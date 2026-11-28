@@ -473,6 +473,7 @@ impl DocumentCore {
             layout_engine: LayoutEngine::new(DEFAULT_DPI),
             clipboard: None,
             table_transpose_clipboard: None,
+            aside_table_transpose_clipboard: None,
             paste_cascade_count: 0,
             saved_clipboards: Vec::new(),
             show_paragraph_marks: false,
@@ -2856,6 +2857,7 @@ impl DocumentCore {
         self.composed = composed;
         self.clipboard = None;
         self.table_transpose_clipboard = None;
+        self.aside_table_transpose_clipboard = None;
         self.saved_clipboards.clear();
         self.dirty_sections = vec![true; sec_count];
         self.measured_tables = Vec::new();
