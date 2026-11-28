@@ -120,6 +120,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "원문·셀 삭제 경계를 공통 함수로 넘긴다. 공통 함수가 대상 구역의 raw_stream을 비운 뒤 삭제를 적용한다.",
     ),
     (
+        "commands/control_codes.rs",
+        "insert_title_mark_native",
+        Exempt::DelegatesTo("refresh_section_native"),
+        "제목 차례 표시를 문단에 넣은 뒤 그 구역을 다시 맞추며, 구역 갱신이 raw_stream을 비운다.",
+    ),
+    (
         "commands/formatting.rs",
         "reflow_body_paragraph_range_native",
         Exempt::DelegatesTo("refresh_section_native"),
