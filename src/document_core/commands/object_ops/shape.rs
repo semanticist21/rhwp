@@ -755,6 +755,9 @@ impl DocumentCore {
             );
         }
 
+        // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다.
+        self.flow_linked_text_boxes(section_idx, parent_para_idx, control_idx);
+
         // 리플로우 + 렌더 트리 캐시 무효화
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
@@ -1632,6 +1635,8 @@ impl DocumentCore {
                     margin_top: 283,
                     margin_bottom: 283,
                     max_width: width,
+                    link_list_id: 0,
+                    link_list_next_id: 0,
                     raw_list_header_extra: vec![0u8; 13],
                     paragraphs: vec![inner_para],
                 })

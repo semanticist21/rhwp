@@ -839,6 +839,8 @@ where
             crate::model::table::VerticalAlign::Top => "TOP",
         };
 
+        let link_id = xml_value(storage, tb.link_list_id)?;
+        let link_next = xml_value(storage, tb.link_list_next_id)?;
         start_tag_attrs_with_storage(
             w,
             "hp:subList",
@@ -847,8 +849,8 @@ where
                 ("textDirection", text_direction),
                 ("lineWrap", "BREAK"),
                 ("vertAlign", vert_align),
-                ("linkListIDRef", "0"),
-                ("linkListNextIDRef", "0"),
+                ("linkListIDRef", &link_id),
+                ("linkListNextIDRef", &link_next),
                 ("textWidth", "0"),
                 ("textHeight", "0"),
                 ("hasTextRef", "0"),

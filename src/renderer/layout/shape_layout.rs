@@ -46,6 +46,15 @@ pub(crate) struct PageSpanningFloatFrames {
 
 /// 묶음의 자식별 글상자 번호를 모든 편집 소비 지점에 같은 원문 순서로 전달한다.
 /// 좌표·clip·paint는 변경하지 않는다. 중첩 묶음에서 이미 구분한 자식 번호에는 바깥 오프셋만 더한다.
+/// 연결된 글상자 하나가 그릴 몫: 묶음 안 순번, 첫 글상자 자리, 첫 글상자 문단의 줄 조각
+/// (문단 번호, 문단, 시작 줄, 끝 줄).
+#[derive(Clone)]
+pub(crate) struct LinkedTextSlice {
+    pub(crate) order: usize,
+    pub(crate) head: (usize, usize),
+    pub(crate) lines: Vec<(usize, Paragraph, usize, usize)>,
+}
+
 fn offset_group_textbox_sources(node: &mut RenderNode, depth: usize, offset: usize) {
     fn adjust(ctx: &mut CellContext, depth: usize, offset: usize) {
         if let Some(entry) = ctx.path.get_mut(depth) {
@@ -1037,6 +1046,34 @@ impl LayoutEngine {
         true
     }
 
+    /// 이번 도형 패스의 연결된 글상자마다 그릴 줄 조각을 모은다.
+    pub(crate) fn scan_linked_textboxes(
+        paragraphs: &[Paragraph],
+        shape_items: &[(i32, usize, usize, f64, Alignment)],
+    ) -> std::collections::HashMap<(usize, usize), LinkedTextSlice> {
+        use crate::model::textbox_link;
+        let mut out = std::collections::HashMap::new();
+        for &(_, pi, ci, _, _) in shape_items {
+            let Some(chain) = textbox_link::chain(paragraphs, pi, ci) else {
+                continue;
+            };
+            let Some(order) = chain.iter().position(|&key| key == (pi, ci)) else {
+                continue;
+            };
+            let head = chain[0];
+            let Some(tb) = textbox_link::body_text_box(paragraphs, head.0, head.1) else {
+                continue;
+            };
+            let segments = textbox_link::split_lines(&tb.paragraphs, chain.len());
+            let lines = segments[order]
+                .iter()
+                .map(|&(p, start, end)| (p, tb.paragraphs[p].clone(), start, end))
+                .collect();
+            out.insert((pi, ci), LinkedTextSlice { order, head, lines });
+        }
+        out
+    }
+
     pub(crate) fn scan_textbox_overflow(
         &self,
         paragraphs: &[Paragraph],
@@ -1069,6 +1106,10 @@ impl LayoutEngine {
                 Some(tb) => tb,
                 None => continue,
             };
+            // 연결 번호가 있는 글상자는 `scan_linked_textboxes`가 맡는다.
+            if tb.link_list_id != 0 {
+                continue;
+            }
 
             // 텍스트가 있는 문단 수
             let has_text = tb.paragraphs.iter().any(|p| !p.text.is_empty());
@@ -4128,6 +4169,78 @@ impl LayoutEngine {
                 .unwrap_or(false)
         });
 
+        // 글상자 연결: 첫 글상자 문단의 줄 조각을 이 글상자에 그린다. 경로는 첫 글상자를
+        // 가리켜 캐럿·누르기·편집이 연결된 글 전체에서 이어진다.
+        let linked = if parent_cell_path.is_empty() && text_direction == 0 {
+            self.linked_textbox_slices
+                .borrow()
+                .get(&(para_index, control_index))
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(slice) = linked.as_ref().filter(|slice| slice.order > 0) {
+            let (head_para, head_ctrl) = slice.head;
+            let mut para_y = inner_area.y;
+            for (head_para_idx, para, start, end) in &slice.lines {
+                let composed =
+                    crate::renderer::composer::compose_paragraph_in_context(para, styles);
+                let numbered = self.apply_paragraph_numbering(Some(&composed), para, styles, 0);
+                let composed = numbered.as_ref().unwrap_or(&composed);
+                let end = (*end).min(composed.lines.len());
+                let start = (*start).min(end);
+                if let Some(first_ls) = para.line_segs.get(start) {
+                    let vpos_y = inner_area.y
+                        + crate::renderer::hwpunit_to_px(first_ls.vertical_pos, self.dpi);
+                    para_y = vpos_y.max(para_y);
+                }
+                let cell_ctx = CellContext {
+                    in_textbox: true,
+                    parent_para_index: head_para,
+                    path: vec![CellPathEntry {
+                        control_index: head_ctrl,
+                        cell_index: 0,
+                        cell_para_index: *head_para_idx,
+                        text_direction: 0,
+                    }],
+                };
+                let para_col_area = LayoutRect {
+                    y: para_y,
+                    ..inner_area
+                };
+                para_y = self.layout_composed_paragraph(
+                    tree,
+                    &mut textbox_node,
+                    composed,
+                    styles,
+                    &para_col_area,
+                    para_y,
+                    start,
+                    end,
+                    section_index,
+                    *head_para_idx,
+                    Some(cell_ctx),
+                    true,
+                    end == composed.lines.len(),
+                    0.0,
+                    None,
+                    Some(para),
+                    None,
+                    None,
+                );
+            }
+            if !textbox_node.children.is_empty() {
+                Self::settle_textbox_clip(&mut textbox_node, shape_node.bbox);
+                shape_node.children.push(textbox_node);
+            }
+            return;
+        }
+        // 첫 글상자는 첫 조각까지만 그린다: (마지막 문단, 그 문단의 끝 줄).
+        let linked_head_end = linked
+            .as_ref()
+            .and_then(|slice| slice.lines.last())
+            .map(|(pi, _, _, end)| (*pi, *end));
+
         // 빈 텍스트박스에 오버플로우 문단이 매핑되어 있는지 확인 (가로/세로 공통)
         let key = (para_index, control_index);
         if let Some(overflow_paras) = overflow_map.get(&key) {
@@ -4255,7 +4368,10 @@ impl LayoutEngine {
         }
 
         // 현재 텍스트박스에 속하는 문단만 사용
-        let para_count = overflow_start_idx.unwrap_or(textbox_paragraphs.len());
+        let para_count = match linked_head_end {
+            Some((last_para, _)) => (last_para + 1).min(textbox_paragraphs.len()),
+            None => overflow_start_idx.unwrap_or(textbox_paragraphs.len()),
+        };
 
         // 세로쓰기: 오버플로우 감지 후 세로 레이아웃으로 분기
         if text_direction != 0 {
@@ -4559,6 +4675,10 @@ impl LayoutEngine {
             };
             let is_last_para = tb_para_idx + 1 == composed_paras.len();
             let para_first_child = textbox_node.children.len();
+            let line_end = match linked_head_end {
+                Some((last_para, end)) if last_para == tb_para_idx => end.min(composed.lines.len()),
+                _ => composed.lines.len(),
+            };
             para_y = self.layout_composed_paragraph(
                 tree,
                 &mut textbox_node,
@@ -4567,7 +4687,7 @@ impl LayoutEngine {
                 &para_col_area,
                 para_y,
                 0,
-                composed.lines.len(),
+                line_end,
                 section_index,
                 tb_para_idx,
                 Some(cell_ctx),

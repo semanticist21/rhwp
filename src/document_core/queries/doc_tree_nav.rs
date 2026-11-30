@@ -1364,6 +1364,10 @@ impl DocumentCore {
                     Some(tb) => tb,
                     None => continue,
                 };
+                // 연결 번호가 있는 글상자는 첫 글상자 경로로 이어 편집한다.
+                if tb.link_list_id != 0 {
+                    continue;
+                }
 
                 let has_text = tb.paragraphs.iter().any(|p| !p.text.is_empty());
                 if !has_text {

@@ -9278,6 +9278,55 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 본문 글상자의 연결 상태 — `{"textBox","linked","head","previous","next","hasText"}`.
+    /// `previous`·`next`는 `{"para","control"}` 또는 null이다.
+    #[wasm_bindgen(js_name = getTextBoxLink)]
+    pub fn get_text_box_link(&self, section_idx: u32, para_idx: u32, control_idx: u32) -> String {
+        self.get_text_box_link_native(
+            section_idx as usize,
+            para_idx as usize,
+            control_idx as usize,
+        )
+    }
+
+    /// 글상자 연결 — 한컴 [글상자 연결]. 앞 글상자의 넘친 글을 뒤 글상자로 잇는다.
+    /// 뒤 글상자에 글이 있으면 `overwrite`일 때만 지우고 잇는다.
+    /// 반환: `{"ok":true}` 또는 `{"ok":false,"reason":"hasText"|"self"|"linked"|"notTextBox"}`.
+    #[wasm_bindgen(js_name = linkTextBoxes)]
+    pub fn link_text_boxes(
+        &mut self,
+        section_idx: u32,
+        src_para_idx: u32,
+        src_control_idx: u32,
+        dst_para_idx: u32,
+        dst_control_idx: u32,
+        overwrite: bool,
+    ) -> Result<String, JsValue> {
+        self.link_text_boxes_native(
+            section_idx as usize,
+            (src_para_idx as usize, src_control_idx as usize),
+            (dst_para_idx as usize, dst_control_idx as usize),
+            overwrite,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 글상자 연결 끊기 — 이 글상자 뒤(마지막이면 앞)를 끊는다. 글은 첫 글상자에 남는다.
+    #[wasm_bindgen(js_name = unlinkTextBox)]
+    pub fn unlink_text_box(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+        control_idx: u32,
+    ) -> Result<String, JsValue> {
+        self.unlink_text_box_native(
+            section_idx as usize,
+            para_idx as usize,
+            control_idx as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 표 셀·글상자·머리말/꼬리말 안 도형에 글상자를 붙이거나 뗀다(경로는 `setCellShapePropertiesByPath`와 같다).
     #[wasm_bindgen(js_name = setTextBoxAtByPath)]
     pub fn set_text_box_at_by_path(

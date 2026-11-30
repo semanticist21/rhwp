@@ -527,10 +527,22 @@ pub struct TextBox {
     pub text_margin_explicit: bool,
     /// 텍스트 최대 폭
     pub max_width: HwpUnit,
+    /// 글상자 연결: 이 글 목록의 번호(HWP LIST_HEADER 추가 바이트 0~3, HWPX `linkListIDRef`).
+    /// 0이면 연결에 쓰이지 않는다.
+    #[serde(skip_serializing_if = "link_id_unset")]
+    pub link_list_id: u32,
+    /// 글상자 연결: 넘친 글을 이어 받는 다음 글 목록 번호(HWP 추가 바이트 4~7,
+    /// HWPX `linkListNextIDRef`). 연결된 글은 모두 첫 글상자 문단에 있다.
+    #[serde(skip_serializing_if = "link_id_unset")]
+    pub link_list_next_id: u32,
     /// LIST_HEADER 레코드의 파싱된 필드 이후 추가 바이트 (라운드트립 보존용)
     pub raw_list_header_extra: Vec<u8>,
     /// 문단 리스트
     pub paragraphs: Vec<Paragraph>,
+}
+
+fn link_id_unset(id: &u32) -> bool {
+    *id == 0
 }
 
 /// 그리기 개체 종류

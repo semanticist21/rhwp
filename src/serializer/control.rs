@@ -2766,12 +2766,18 @@ fn write_text_box_header<W: std::io::Write>(
     // 한컴은 이 contract 가 누락되면 글상자 안 paragraph 를 본문 list 로 인식하여
     // 신규 paragraph (각주) 추가 시 다단계 목록 번호 "1.1.1.1.1.1" 자동 부여.
     // HWP 출처 IR 은 raw_list_header_extra 에 보존 → HWPX 출처 (raw 부재) 는 default 적용.
-    if !text_box.raw_list_header_extra.is_empty() {
-        w.write_bytes(&text_box.raw_list_header_extra)?;
-    } else {
+    // 앞 8바이트는 글상자 연결 번호(자기 글 목록, 다음 글상자)다. 의미 값이 정본이다.
+    let mut extra = if text_box.raw_list_header_extra.is_empty() {
         // HWPX 출처: 한컴 default 13 byte (zero 8 + editable 0 + fieldName flag 0)
-        w.write_bytes(&[0u8; 13])?;
+        vec![0u8; 13]
+    } else {
+        text_box.raw_list_header_extra.clone()
+    };
+    if extra.len() >= 8 {
+        extra[..4].copy_from_slice(&text_box.link_list_id.to_le_bytes());
+        extra[4..8].copy_from_slice(&text_box.link_list_next_id.to_le_bytes());
     }
+    w.write_bytes(&extra)?;
     Ok(())
 }
 

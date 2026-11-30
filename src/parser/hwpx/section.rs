@@ -4896,6 +4896,14 @@ fn parse_draw_text_body(
                                     // — serializer 역방출용 (list_attr 만으로는 구분 불가).
                                     text_box.vertical_all = dir == "VERTICALALL";
                                 }
+                                // 글상자 연결: 자기 글 목록 번호와 다음 글상자 번호.
+                                b"linkListIDRef" => {
+                                    text_box.link_list_id = attr_str(&attr).parse().unwrap_or(0);
+                                }
+                                b"linkListNextIDRef" => {
+                                    text_box.link_list_next_id =
+                                        attr_str(&attr).parse().unwrap_or(0);
+                                }
                                 _ => {}
                             }
                         }

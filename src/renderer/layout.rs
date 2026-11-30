@@ -3935,6 +3935,10 @@ pub struct LayoutEngine {
     /// is_partial_start: 다른 컬럼/페이지에서 이어진 부분 (top edge 미렌더링)
     /// is_partial_end: 다음 컬럼/페이지로 이어지는 부분 (bottom edge 미렌더링)
     /// para_index: 본 range 가 속한 paragraph 인덱스 (Task #468: cross-column 박스 연속 검출용)
+    /// 본문 도형 패스 동안의 글상자 연결 조각: (문단, 컨트롤) → 조각.
+    pub(crate) linked_textbox_slices: std::cell::RefCell<
+        std::collections::HashMap<(usize, usize), shape_layout::LinkedTextSlice>,
+    >,
     para_border_ranges: std::cell::RefCell<
         Vec<(
             u16,
@@ -4273,6 +4277,7 @@ impl LayoutEngine {
             page_border_fill_first_page_only: std::cell::Cell::new((false, false)),
             page_border_fill_hide_first: std::cell::Cell::new((false, false)),
             file_name: std::cell::RefCell::new(String::new()),
+            linked_textbox_slices: std::cell::RefCell::new(std::collections::HashMap::new()),
             para_border_ranges: std::cell::RefCell::new(Vec::new()),
             paragraph_spacing_consumed: std::cell::RefCell::new(std::collections::HashMap::new()),
             collect_cell_para_borders: std::cell::Cell::new(false),
@@ -18580,6 +18585,8 @@ impl LayoutEngine {
         shape_render_items.sort_by_key(|item| item.0);
 
         let overflow_map = self.scan_textbox_overflow(paragraphs, &shape_render_items);
+        *self.linked_textbox_slices.borrow_mut() =
+            Self::scan_linked_textboxes(paragraphs, &shape_render_items);
 
         for (_, para_index, control_index, para_y, alignment) in shape_render_items {
             let ctrl = paragraphs
@@ -18900,6 +18907,7 @@ impl LayoutEngine {
             // 제거. Task #604 Stage 2 의 wrap_anchors 메타데이터 채널로 FullParagraph
             // path 가 cs offset 을 정확히 적용하므로 별도 호출 불필요.
         }
+        self.linked_textbox_slices.borrow_mut().clear();
     }
 
     /// `Control::Shape(ShapeObject::Picture)` 형태의 글자처럼 취급 그림은

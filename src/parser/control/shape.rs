@@ -214,6 +214,11 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
                 text_box.raw_list_header_extra =
                     lr.read_bytes(lr.remaining()).unwrap_or_default().to_vec();
             }
+            // 추가 바이트 앞 8바이트는 글상자 연결 번호다: 자기 글 목록 번호, 다음 글상자 번호.
+            if let Some(ids) = text_box.raw_list_header_extra.get(..8) {
+                text_box.link_list_id = u32::from_le_bytes([ids[0], ids[1], ids[2], ids[3]]);
+                text_box.link_list_next_id = u32::from_le_bytes([ids[4], ids[5], ids[6], ids[7]]);
+            }
         }
 
         drawing.text_box = Some(text_box);
