@@ -1598,6 +1598,7 @@ fn repair_clipped_nested_table_fragment_frame(
 pub(super) fn extend_completed_nested_table_border_clips(
     tree: &mut PageLayoutContext,
     node: &mut RenderNode,
+    keep_parent_cell_clip: bool,
     suppress_bottom_text_residue: bool,
     repair_unclipped_hwpx_top_residue: bool,
     // [#6861] 저장 사다리가 과폭 중첩 표의 자리를 잡아 준 소유 경로들과, 그때 열어 줄
@@ -1612,6 +1613,7 @@ pub(super) fn extend_completed_nested_table_border_clips(
         extend_completed_nested_table_border_clips(
             tree,
             child,
+            keep_parent_cell_clip && matches!(child.node_type, RenderNodeType::TableCell(_)),
             suppress_bottom_text_residue,
             repair_unclipped_hwpx_top_residue,
             if matches!(child.node_type, RenderNodeType::Table(_)) {
@@ -1623,11 +1625,13 @@ pub(super) fn extend_completed_nested_table_border_clips(
         );
     }
     extend_table_horizontal_bbox_to_direct_cell_paint(node);
-    extend_clipped_cell_horizontal_clip_to_nested_table_borders(
-        node,
-        ladder_reserved_tables,
-        ladder_reserved_clip_right_limit,
-    );
+    if !keep_parent_cell_clip {
+        extend_clipped_cell_horizontal_clip_to_nested_table_borders(
+            node,
+            ladder_reserved_tables,
+            ladder_reserved_clip_right_limit,
+        );
+    }
     extend_clipped_cell_vertical_clip_to_nearby_nested_table_borders(node);
     repair_clipped_nested_table_fragment_frame(
         tree,
@@ -3678,13 +3682,13 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
     ) -> f64 {
         let saved_picture_extent =
-            crate::renderer::float_placement::stored_cell_flow_picture_extent_hu(
+            crate::renderer::float_placement::stored_cell_flow_picture_extent(
                 paragraphs,
                 !self.profile.get().session_edited()
                     && (self.profile.get().hwp5_stored_pagination_layout()
                         || self.profile.get().hwpx_stored_layout()),
             )
-            .map(|hu| hwpunit_to_px(hu, self.dpi))
+            .map(|frame| hwpunit_to_px(frame.content_end_hu, self.dpi))
             .unwrap_or(0.0)
             .max(
                 (!self.profile.get().session_edited()
@@ -5217,6 +5221,7 @@ impl LayoutEngine {
         extend_completed_nested_table_border_clips(
             tree,
             &mut table_node,
+            false,
             self.profile.get().hwp5_stored_pagination_layout()
                 || self.profile.get().hwp5_origin_hwpx(),
             self.profile.get().hwpx_container(),
@@ -8206,7 +8211,16 @@ impl LayoutEngine {
             let has_table_ctrl = source_controls
                 .iter()
                 .any(|c| matches!(c, Control::Table(_)));
-            if let Some(frame) = &reflow_picture_frame {
+            if let Some(offsets) = reflow_picture_frame
+                .as_ref()
+                .and_then(|frame| frame.text_paragraph_offsets.as_ref())
+            {
+                para_y = text_y_start + offsets[cp_idx];
+            }
+            if let Some(frame) = reflow_picture_frame
+                .as_ref()
+                .filter(|frame| frame.text_paragraph_offsets.is_none() || cp_idx == 0)
+            {
                 for &(para_idx, ctrl_idx, rect) in &frame.pictures {
                     if para_idx != cp_idx {
                         continue;
@@ -12245,12 +12259,14 @@ impl LayoutEngine {
                 && nested_stored_profile
                 && raw_stored_flow_extent > 0.0
                 && raw_stored_flow_extent <= inner_height + 0.5;
-            let saved_picture_extent =
-                crate::renderer::float_placement::stored_cell_flow_picture_extent_hu(
+            let saved_picture_flow =
+                crate::renderer::float_placement::stored_cell_flow_picture_extent(
                     &cell.paragraphs,
                     nested_stored_profile && !self.profile.get().session_edited(),
-                )
-                .map(|hu| hwpunit_to_px(hu, self.dpi))
+                );
+            let saved_picture_extent = saved_picture_flow
+                .as_ref()
+                .map(|frame| hwpunit_to_px(frame.content_end_hu, self.dpi))
                 .unwrap_or(0.0);
             let raw_stored_flow_extent = raw_stored_flow_extent.max(saved_picture_extent);
             let single_column_flow = self.stored_single_column_cell_flow(&cell.paragraphs);
@@ -12343,12 +12359,17 @@ impl LayoutEngine {
             let stored_inline_frame = (row_filter.is_none() && !single_row_fragment)
                 .then(|| self.stored_inline_content_frame(cell, table))
                 .flatten();
+            let top_caption_flow_fits = row_filter.is_none()
+                && !single_row_fragment
+                && saved_picture_extent <= inner_height + 0.5
+                && saved_picture_flow.is_some_and(|frame| frame.leading_top_caption);
             let trust_stored_cell_flow = stored_inline_frame.is_some()
                 || (stored_flow_shape_is_trusted
                     && (stored_flow_extent + 0.5 < total_content_height
                         || (hwpx_noninline_tac_nested_stored_flow
                             && (stored_flow_extent - total_content_height).abs() <= 0.5)
-                        || tac_nested_stored_anchor_fits));
+                        || tac_nested_stored_anchor_fits
+                        || top_caption_flow_fits));
             let total_content_height = if let Some(frame) = stored_inline_frame {
                 hwpunit_to_px(frame.content_height_hu, self.dpi)
             } else if trust_stored_cell_flow {
@@ -17561,6 +17582,9 @@ impl LayoutEngine {
             let stored_empty_successor_advance = stored_empty_successor_geometry
                 .as_ref()
                 .map(|geometry| geometry.advance);
+            let nested_block_closing_line = is_empty_spacer_para
+                .then(|| self.stored_nested_block_closing_line(cell, table, styles, pi))
+                .flatten();
             let closing_empty_line_advance = is_empty_spacer_para
                 .then(|| {
                     self.stored_closing_empty_line_advance_hu(
@@ -17581,7 +17605,11 @@ impl LayoutEngine {
                         styles,
                     )
                 })
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    let line = nested_block_closing_line?;
+                    line.line_height.checked_add(line.line_spacing)
+                });
             let stored_frame_empty_advance = authenticated_hwpx_frame
                 .then(|| self.stored_empty_line_advance_hu(cell, pi))
                 .flatten()
@@ -17667,6 +17695,8 @@ impl LayoutEngine {
                                     let slot = i64::from(seg.line_height)
                                         + i64::from(seg.line_spacing.max(0));
                                     (forward - slot).abs() <= 2
+                                        || (!next_para.text.trim().is_empty()
+                                            && stored_empty_successor_advance.is_some())
                                 }
                             })
                         }
@@ -17878,26 +17908,28 @@ impl LayoutEngine {
             };
             // 되감김 기하와 강제 컷의 인증은 다른 상태다. 원본 첫 조각의
             // 높이를 대조하는 소비자는 양수·동일 원점의 기하도 보존해야 한다.
-            let paragraph_origin_rewind =
-                (pi > 0 && cell_has_local_vpos_origin && !rewind_follows_unstored_text(pi))
-                    .then(|| {
-                        cell.paragraphs[..pi]
-                            .iter()
-                            .rev()
-                            .find_map(|para| para.line_segs.last())
-                            .zip(p.line_segs.first())
-                    })
-                    .flatten()
-                    .filter(|(previous, current)| {
-                        let end = previous.vertical_pos.saturating_add(previous.line_height);
-                        !line_seg_is_synthetic(previous)
-                            && !line_seg_is_synthetic(current)
-                            && current.vertical_pos >= 0
-                            && end > 0
-                            && current.vertical_pos < end
-                            && (!cell_uses_overlapping_line_boxes
-                                || current.vertical_pos < previous.vertical_pos)
-                    });
+            let paragraph_origin_rewind = (pi > 0
+                && cell_has_local_vpos_origin
+                && nested_block_closing_line.is_none()
+                && !rewind_follows_unstored_text(pi))
+            .then(|| {
+                cell.paragraphs[..pi]
+                    .iter()
+                    .rev()
+                    .find_map(|para| para.line_segs.last())
+                    .zip(p.line_segs.first())
+            })
+            .flatten()
+            .filter(|(previous, current)| {
+                let end = previous.vertical_pos.saturating_add(previous.line_height);
+                !line_seg_is_synthetic(previous)
+                    && !line_seg_is_synthetic(current)
+                    && current.vertical_pos >= 0
+                    && end > 0
+                    && current.vertical_pos < end
+                    && (!cell_uses_overlapping_line_boxes
+                        || current.vertical_pos < previous.vertical_pos)
+            });
             // 그림 띠와 다음 원본 글줄은 셀의 다른 문단을 편집했는지와 무관한
             // 로컬 출처를 공유한다. 인증 함수는 앞뒤 원본 줄·실제 본문 예산·
             // 같은 그림 띠 높이를 대조하며, 재조판한 당사자 문단은 기각한다.
@@ -17940,7 +17972,11 @@ impl LayoutEngine {
             let stored_frame_break_before_para = declared_two_line_frame
                 || source_text_frame_reset
                 || deferred_picture_source_reset
-                || if pi > 0 && cell_has_local_vpos_origin && !rewind_follows_unstored_text(pi) {
+                || if pi > 0
+                    && cell_has_local_vpos_origin
+                    && nested_block_closing_line.is_none()
+                    && !rewind_follows_unstored_text(pi)
+                {
                     let prev_para = &cell.paragraphs[pi - 1];
                     match (prev_para.line_segs.last(), p.line_segs.first()) {
                         (Some(prev), Some(cur)) => is_stored_frame_rewind(prev, cur, pi, 0),

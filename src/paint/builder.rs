@@ -1070,7 +1070,11 @@ impl LayerBuilder {
             }
             RenderNodeType::RawSvg(raw) => Some(vec![PaintOp::raw_svg(
                 node.bbox,
-                crate::paint::metafile::raw_svg(raw, self.metafile_device_pixel_width),
+                crate::paint::metafile::raw_svg(
+                    raw,
+                    self.metafile_device_pixel_width,
+                    self.profile == RenderProfile::Print,
+                ),
             )]),
             _ => None,
         };

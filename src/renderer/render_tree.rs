@@ -637,6 +637,9 @@ pub struct RawSvgNode {
     /// 장치에 맞춘 재생에 필요한 EMF 원문. 표시/선택용 JSON에는 싣지 않는다.
     #[serde(skip)]
     pub emf_source: Option<crate::emf::EmfReplaySource>,
+    /// 화면용 차트 모델과 함께 보존한 저장 OLE의 인쇄 장치 이미지.
+    #[serde(skip)]
+    pub(crate) print_emf_source: Option<crate::emf::EmfReplaySource>,
     /// 삽입할 SVG 조각 (유효한 `<g>...</g>` 또는 개별 요소)
     pub svg: String,
     /// 원본 개체 참조. OLE RawSvg 선택/속성 진입에 사용한다.
@@ -653,6 +656,7 @@ impl RawSvgNode {
     pub fn new(svg: String) -> Self {
         Self {
             emf_source: None,
+            print_emf_source: None,
             svg,
             control_ref: None,
             cell_context: None,
@@ -668,6 +672,7 @@ impl RawSvgNode {
     ) -> Self {
         Self {
             emf_source: None,
+            print_emf_source: None,
             svg,
             control_ref: Some(ObjectControlRef::ole(
                 section_index,
@@ -1269,9 +1274,24 @@ impl TextRunNode {
         let suffix_style = self.style.for_text_fragment(tab + 1);
         let suffix_positions = super::layout::compute_char_positions(&suffix, &suffix_style);
         let suffix_width = *suffix_positions.last()?;
-        // 앞의 공백과 뒤 공백도 자연 전진을 갖는다. 요청 폭이 이보다 작으면
-        // 음수 탭이나 공백 절단 대신 최소 점유 폭을 같은 배열·bbox에 보존한다.
-        let width = requested_width.max(positions[tab] + suffix_width);
+        // 탭 앞의 말미 공백은 다음 블록의 원점까지 남은 폭을 나눠 쓴다.
+        // 앞선 잉크와 탭 뒤 공백의 위치는 그대로 보존한다.
+        let blank_start = chars[..tab]
+            .iter()
+            .rposition(|ch| !matches!(*ch, ' ' | '\u{2007}'))
+            .map_or(0, |index| index + 1);
+        let blank_origin = positions[blank_start];
+        let blank_end = requested_width - suffix_width;
+        let width = if blank_end >= blank_origin && blank_end < positions[tab] {
+            let scale = (blank_end - blank_origin) / (positions[tab] - blank_origin);
+            for position in &mut positions[blank_start..tab] {
+                *position = blank_origin + (*position - blank_origin) * scale;
+            }
+            positions[tab] = blank_end;
+            requested_width
+        } else {
+            requested_width.max(positions[tab] + suffix_width)
+        };
         let tab_end = width - suffix_width;
         if !tab_end.is_finite() || tab_end < positions[tab] {
             return None;

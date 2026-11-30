@@ -3110,9 +3110,14 @@ impl LayoutEngine {
                                             &fallback_bytes,
                                         )
                                     {
-                                        // 두 OOXML 사본이 다른 입력은 미리보기 색을 빌리지 않는다.
-                                        if container.ooxml_chart.as_deref()
-                                            == Some(ole_bytes.as_slice())
+                                        if chart.color_index == Some(-1)
+                                            && container.ooxml_chart.as_deref().is_some_and(
+                                                |saved| {
+                                                    crate::ole_chart::preview_palette_matches_chart(
+                                                        &ole_bytes, saved,
+                                                    )
+                                                },
+                                            )
                                         {
                                             if let (Some(contents), Some(preview)) = (
                                                 container.raw_contents.as_deref(),
@@ -3174,6 +3179,41 @@ impl LayoutEngine {
                                         control_index,
                                         &ole_container_path,
                                     );
+                                    if self.profile.get().hwp5_stored_pagination_layout()
+                                        && !self.profile.get().session_edited()
+                                        && container.raw_contents.as_deref().is_some_and(|contents| {
+                                            crate::ole_chart::saved_presentation_matches_chart_data(contents, &chart)
+                                        })
+                                    {
+                                        // OLE 서버가 저장한 장치 비트맵에는 현재 개체 크기에서의
+                                        // 실제 축과 값 레이블 배치가 들어 있다.
+                                        if let Some(RenderNode {
+                                            node_type: RenderNodeType::RawSvg(raw),
+                                            ..
+                                        }) = parent.children.last_mut()
+                                        {
+                                            let scale = crate::renderer::DEFAULT_DPI / self.dpi;
+                                            raw.print_emf_source = container
+                                                .preview_emf
+                                                .as_deref()
+                                                .filter(|bytes| {
+                                                    crate::emf::saved_ole_bitmap_covers_frame(
+                                                        bytes,
+                                                        render_w * scale,
+                                                        render_h * scale,
+                                                    )
+                                                })
+                                                .map(|bytes| crate::emf::EmfReplaySource {
+                                                    data: std::sync::Arc::from(bytes),
+                                                    render_rect: (
+                                                        render_x as f32,
+                                                        render_y as f32,
+                                                        render_w as f32,
+                                                        render_h as f32,
+                                                    ),
+                                                });
+                                        }
+                                    }
                                     rendered = true;
                                 }
                             }

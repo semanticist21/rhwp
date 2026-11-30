@@ -148,6 +148,99 @@ fn execute(
                 .execute_command(target.revision, command)
                 .map(O::CommandExecuted)
         }
+        C::InsertPicture { target, bytes } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            doc.editor()?
+                .insert_picture(target.revision, &bytes)
+                .map(O::Edited)
+        }
+        C::PictureObjectAt { target, page, x, y } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let session = doc.session();
+            Ok(O::PictureObject {
+                target,
+                font_generation: session.font_generation(),
+                page,
+                picture: session.picture_object_at(target.revision, page, x, y)?,
+            })
+        }
+        C::PictureObject {
+            target,
+            page,
+            address,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let session = doc.session();
+            Ok(O::PictureObject {
+                target,
+                font_generation: session.font_generation(),
+                page,
+                picture: session.picture_object(target.revision, page, address)?,
+            })
+        }
+        C::SelectionFormatting {
+            target,
+            font_generation,
+            selection,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let formatting =
+                doc.editor()?
+                    .selection_formatting(target.revision, font_generation, &selection)?;
+            Ok(O::SelectionFormatting {
+                target,
+                font_generation,
+                selection,
+                formatting,
+            })
+        }
+        C::ParagraphStyles { target, selection } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let paragraph_styles = doc
+                .editor()?
+                .paragraph_styles(target.revision, &selection)?;
+            Ok(O::ParagraphStyles {
+                target,
+                selection,
+                paragraph_styles,
+            })
+        }
+        C::PageSetup {
+            target,
+            page,
+            section,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let page_setup = doc.session().page_setup(target.revision, page, section)?;
+            Ok(O::PageSetup { target, page_setup })
+        }
+        C::TableObject {
+            target,
+            position,
+            page,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let session = doc.session();
+            Ok(O::TableObject {
+                target,
+                font_generation: session.font_generation(),
+                page,
+                table: session.table_object(target.revision, &position, page)?,
+            })
+        }
+        C::SystemFontFamilies { target } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let families = doc.session().system_font_families(target.revision)?;
+            Ok(O::SystemFontFamilies { target, families })
+        }
         C::ImeContext { target } => {
             let doc = document(owner)?;
             doc.check(target)?;
@@ -244,6 +337,18 @@ fn execute(
             *owner = None;
             Ok(O::DocumentClosed)
         }
+        C::ReplaceAllMatches {
+            target,
+            request,
+            text,
+        } => {
+            let doc = document(owner)?;
+            doc.check(target)?;
+            let result = doc
+                .editor()?
+                .replace_all_matches(target.revision, &request, &text)?;
+            Ok(O::ReplaceAllMatches { target, result })
+        }
         C::SearchText { target, request } => {
             let doc = document(owner)?;
             doc.check(target)?;
@@ -336,13 +441,24 @@ fn execute(
             page,
             region,
             scale,
+        }
+        | C::RenderPatch {
+            target,
+            font_generation,
+            page,
+            region,
+            scale,
         } => {
             let doc = document(owner)?;
             doc.check(target)?;
             if doc.session().font_generation() != font_generation {
                 return Err(invalid("stale font generation"));
             }
-            let frame = doc.session().render_region(page, region.into(), scale)?;
+            let frame = if matches!(command, C::RenderPatch { .. }) {
+                doc.session().render_patch(page, region.into(), scale)?
+            } else {
+                doc.session().render_region(page, region.into(), scale)?
+            };
             Ok(O::Frame {
                 document_id: doc.id,
                 frame,
@@ -638,9 +754,10 @@ pub(super) fn worker_loop(
             break;
         }
         let render = request.command.is_render();
-        let exports_snapshot = matches!(
+        let grows_output_reservation = matches!(
             &request.command,
             NativeRuntimeCommand::ExportRenderSnapshot { .. }
+                | NativeRuntimeCommand::ParagraphStyles { .. }
         );
         let mut result = if request
             .phase
@@ -680,12 +797,15 @@ pub(super) fn worker_loop(
                 accessibility_retained_bytes(snapshot)
             }
             Ok(NativeRuntimeOutput::SearchText { result, .. }) => result.retained_bytes(),
+            Ok(NativeRuntimeOutput::ParagraphStyles {
+                paragraph_styles, ..
+            }) => paragraph_styles.retained_bytes(),
             Ok(NativeRuntimeOutput::RenderSnapshot { snapshot, .. }) => {
                 snapshot.usage().estimated_bytes
             }
             _ => 0,
         };
-        let covered = if exports_snapshot {
+        let covered = if grows_output_reservation {
             request.reservation.grow_to(retained)
         } else {
             request.reservation.covers(retained)

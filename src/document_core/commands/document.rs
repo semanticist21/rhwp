@@ -282,6 +282,7 @@ impl DocumentCore {
         // [#4813] 손상 입력 DoS 방어 — 파싱 직후, compose/pagination/layout 이 저장
         // line_seg 를 소비하기 전에 물리적으로 불가능한 과다 line_seg 배열을 제거한다.
         Self::drop_corrupt_oversized_linesegs(&mut document);
+        crate::renderer::equation::document_alignment::prepare(&mut document);
 
         // 번호가 겹치는 메모는 새 번호로 연다. HWP 저장은 메모 본문을 번호로 잇는다.
         crate::document_core::queries::memo_query::make_memo_numbers_unique(&mut document);

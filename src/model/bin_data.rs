@@ -374,13 +374,13 @@ impl From<Vec<u8>> for BinDataBytes {
     }
 }
 
-/// HWP5 연결(Link) 레코드 자리를 지키는 빈 항목.
+/// 연결(Link) 레코드 자리를 지키는 빈 항목(HWP5·HWP3 파서 공통).
 ///
 /// 그림의 `bin_data_id` 는 BIN_DATA 레코드 순번이고 `content_index` 는 그 순번을
 /// 배열 위치로 쓴다. 연결 레코드는 저장 스트림이 없어 건너뛰면 뒤 항목이 한 칸씩
 /// 앞당겨져 뒤 그림이 다른 그림을 가리킨다. 저장 id 0 은 BIN0000 스트림이 될 수
 /// 없는 값이라 실제 항목과 겹치지 않는다.
-pub(crate) fn hwp5_link_slot() -> BinDataContent {
+pub(crate) fn link_slot() -> BinDataContent {
     BinDataContent {
         id: 0,
         data: BinDataBytes::Loaded(Vec::new()),
@@ -388,14 +388,17 @@ pub(crate) fn hwp5_link_slot() -> BinDataContent {
     }
 }
 
-/// 연결(Link) 레코드에 딸린 콘텐츠인가. 읽어 둔 연결 파일 바이트는 화면용이라 저장 스트림·ZIP 항목으로 쓰지 않는다.
+/// 연결(Link) 레코드에 딸린 콘텐츠인가. 연결 레코드는 저장 스트림(HWP)·ZIP 항목(HWPX)이 없고,
+/// 읽어 둔 연결 파일 바이트는 화면용이라 저장할 때 건너뛴다.
 ///
-/// HWP5 연결 레코드는 저장 id가 없어 같은 순번 자리를, 다른 연결 레코드는 저장 id로 콘텐츠를 가리킨다.
+/// 같은 순번 자리의 id 0 항목은 원본 형식과 무관하게 연결 자리다 — HWP5 연결 레코드는 저장 id 가
+/// 없어 0 이고, HWP3 연결 레코드는 그림 번호를 저장 id 로 갖지만 자리 항목은 id 0 이다(devel
+/// `296ae9446`). HWP5 연결 레코드 자리에 순번 id 로 읽어 둔 바이트, 저장 id 로 연결 레코드를
+/// 가리키는 콘텐츠도 연결에 딸린다.
 pub(crate) fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
     let same_slot = list.get(index).is_some_and(|bd| {
         bd.data_type == BinDataType::Link
-            && bd.storage_id == 0
-            && (content.id == 0 || usize::from(content.id) == index + 1)
+            && (content.id == 0 || (bd.storage_id == 0 && usize::from(content.id) == index + 1))
     });
     same_slot
         || (content.id != 0
