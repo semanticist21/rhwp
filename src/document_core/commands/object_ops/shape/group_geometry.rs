@@ -109,6 +109,68 @@ pub(super) fn finish_top_level_edit(
     }
 }
 
+/// 돌리거나 뒤집은 직선의 끝점 끌기. 한/글 12.30은 원본 끝점과 회전각을 두고, 끝점 사이를 돌리기 전
+/// 축으로 늘인 현재 크기(크기 행렬)와 그 외접 틀로 바꾸며 시작점은 그 자리에 둔다. 돌리기 전 축으로
+/// 늘일 수 없는 끝점(길이가 없는 축이나 반대 방향)이면 false다. 좌표는 개체 자리와 같은 HWPUNIT이다.
+pub(in crate::document_core::commands::object_ops) fn move_turned_line_endpoints(
+    line: &mut crate::model::shape::LineShape,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> bool {
+    let (l0, l1) = if line.started_right_or_bottom {
+        (line.end, line.start)
+    } else {
+        (line.start, line.end)
+    };
+    let sa = &line.drawing.shape_attr;
+    let (lx, ly) = (f64::from(l1.x - l0.x), f64::from(l1.y - l0.y));
+    let (sin, cos) = f64::from(sa.rotation_angle).to_radians().sin_cos();
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let fx = if sa.horz_flip { -1.0 } else { 1.0 };
+    let fy = if sa.vert_flip { -1.0 } else { 1.0 };
+    // 그린 끝점 차이를 돌리기 전·뒤집기 전 축으로 되돌린다.
+    let (vx, vy) = (fx * (cos * dx + sin * dy), fy * (cos * dy - sin * dx));
+    let scale = |v: f64, l: f64, original: u32, current: u32| {
+        if l.abs() < 1.0 {
+            (v.abs() < 1.0).then_some(current)
+        } else {
+            let k = v / l;
+            (k > 0.0).then(|| (f64::from(original) * k).round().max(1.0) as u32)
+        }
+    };
+    let (Some(width), Some(height)) = (
+        scale(vx, lx, sa.original_width, sa.current_width),
+        scale(vy, ly, sa.original_height, sa.current_height),
+    ) else {
+        return false;
+    };
+    let before = (
+        line.common.width,
+        line.common.height,
+        line.common.horizontal_offset,
+        line.common.vertical_offset,
+        sa.current_width,
+        sa.current_height,
+        // 틀을 새 크기의 외접 상자로 다시 잡게 한다.
+        sa.rotation_angle.wrapping_add(1),
+        sa.horz_flip,
+        sa.vert_flip,
+    );
+    let sa = &mut line.drawing.shape_attr;
+    sa.current_width = width;
+    sa.current_height = height;
+    finish_line_edit(line, before);
+    let sa = &line.drawing.shape_attr;
+    let (x, y) = (f64::from(l0.x), f64::from(l0.y));
+    let drawn = (
+        sa.render_sx * x + sa.render_b * y + sa.render_tx,
+        sa.render_c * x + sa.render_sy * y + sa.render_ty,
+    );
+    line.common.horizontal_offset = (start.0 - drawn.0).round() as i32 as u32;
+    line.common.vertical_offset = (start.1 - drawn.1).round() as i32 as u32;
+    true
+}
+
 /// 직선의 크기·회전·대칭 편집. 한컴 12.30은 직선을 돌리면 개체 자리(틀 왼쪽 위)를 두고 틀을
 /// 돌린 외접 상자로 바꾸며, 끝점은 그대로 두고 회전·대칭을 저장 행렬(회전 행렬)에 적는다.
 fn finish_line_edit(
@@ -403,7 +465,67 @@ fn rotate_group(
     );
     prepend_transform(sa, &g, shift);
     prepend_descendants(&mut group.children, &g, shift);
+    if group.shape_attr.rotation_angle.rem_euclid(360) != 0 {
+        fit_frame_to_children(group);
+    }
     true
+}
+
+/// 한컴 12.30은 돌린 묶음의 틀을 돌린 자식 상자의 외곽으로 잡고, 그 왼쪽 위가
+/// 틀 원점에 오도록 묶음과 자손의 이동을 옮긴다(개체 자리는 둔다). 틀을 돌린 외접 상자로 두면
+/// 한컴이 자식을 틀 차이만큼 늘여 기울어지게 연다.
+fn fit_frame_to_children(group: &mut crate::model::shape::GroupShape) {
+    let mut bounds = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    leaf_bounds(&group.children, &mut bounds);
+    let (left, top, right, bottom) = bounds;
+    if !(left.is_finite() && top.is_finite() && right > left && bottom > top) {
+        return;
+    }
+    let shift = (-left, -top);
+    let g = [1.0, 0.0, shift.0, 0.0, 1.0, shift.1];
+    prepend_transform(&mut group.shape_attr, &g, shift);
+    prepend_descendants(&mut group.children, &g, shift);
+    group.common.width = (right - left).round() as u32;
+    group.common.height = (bottom - top).round() as u32;
+    let sa = &mut group.shape_attr;
+    sa.rotation_center.x = (f64::from(sa.rotation_center.x) + shift.0).round() as i32;
+    sa.rotation_center.y = (f64::from(sa.rotation_center.y) + shift.1).round() as i32;
+}
+
+/// 자손 잎 도형이 묶음 틀에 그려지는 외곽 상자를 넓힌다. 한/글 12.30처럼 타원도 곡선이 아니라 원본
+/// 상자의 네 모서리를 돌려 잰다(사각형·원 묶음 30도 → 14856×18392).
+fn leaf_bounds(children: &[ShapeObject], bounds: &mut (f64, f64, f64, f64)) {
+    for child in children {
+        if let ShapeObject::Group(group) = child {
+            leaf_bounds(&group.children, bounds);
+            continue;
+        }
+        let sa = child.shape_attr();
+        let (a, b, tx, c, d, ty) = (
+            sa.render_sx,
+            sa.render_b,
+            sa.render_tx,
+            sa.render_c,
+            sa.render_sy,
+            sa.render_ty,
+        );
+        let (w, h) = (f64::from(sa.original_width), f64::from(sa.original_height));
+        let mut add = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            bounds.0 = bounds.0.min(x0);
+            bounds.1 = bounds.1.min(y0);
+            bounds.2 = bounds.2.max(x1);
+            bounds.3 = bounds.3.max(y1);
+        };
+        for (x, y) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+            let (px, py) = (a * x + b * y + tx, c * x + d * y + ty);
+            add(px, py, px, py);
+        }
+    }
 }
 
 fn prepend_descendants(children: &mut [ShapeObject], g: &[f64; 6], shift: (f64, f64)) {

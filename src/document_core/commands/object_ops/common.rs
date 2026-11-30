@@ -593,6 +593,21 @@ impl DocumentCore {
             },
             _ => return Err(HwpError::RenderError("Shape이 아닙니다".to_string())),
         };
+        let sa = &line.drawing.shape_attr;
+        if sa.rotation_angle.rem_euclid(360) != 0 || sa.horz_flip || sa.vert_flip {
+            let point = |x: i32, y: i32| (f64::from(x), f64::from(y));
+            return if super::shape::group_geometry::move_turned_line_endpoints(
+                line,
+                point(start_x, start_y),
+                point(end_x, end_y),
+            ) {
+                Ok(())
+            } else {
+                Err(HwpError::RenderError(
+                    "돌린 직선은 돌리기 전 축 밖으로 끝점을 옮길 수 없습니다".to_string(),
+                ))
+            };
+        }
 
         let min_x = start_x.min(end_x);
         let min_y = start_y.min(end_y);

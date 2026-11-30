@@ -309,3 +309,150 @@ fn rotated_and_flipped_group_turns_children_inside_kept_position() {
         }
     }
 }
+
+/// 그린 도형 노드(사각형·타원·경로)의 쪽 상자, 왼쪽 위 차례
+fn shape_boxes(doc: &DocumentCore) -> Vec<[f64; 4]> {
+    fn visit(node: &RenderNode, out: &mut Vec<[f64; 4]>) {
+        if matches!(
+            node.node_type,
+            RenderNodeType::Rectangle(_) | RenderNodeType::Ellipse(_) | RenderNodeType::Path(_)
+        ) {
+            let b = &node.bbox;
+            out.push([b.x, b.y, b.width, b.height]);
+        }
+        node.children.iter().for_each(|c| visit(c, out));
+    }
+    let mut out = Vec::new();
+    visit(&doc.build_page_render_tree(0).unwrap().root, &mut out);
+    out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    out
+}
+
+#[test]
+fn rotated_group_frame_wraps_rotated_children_like_hancom() {
+    // 사각형과 원을 묶어 한/글 12.30(Mac)에서 30도 돌려 저장한 문서. 한/글은 틀을 돌린 자식 상자의
+    // 외곽으로 잡아 14856×18392로 두고(틀을 돌린 외접 상자면 19856),
+    // 자리(10000, 15000)와 자식의 그린 자리는 같다.
+    let read = |name: &str| {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/group_rotation")
+                .join(name),
+        )
+        .unwrap()
+    };
+    let hancom = DocumentCore::from_bytes(&read("hancom_group_30.hwpx")).unwrap();
+    let mut doc = DocumentCore::from_bytes(&read("group.hwpx")).unwrap();
+    let index = group_index(&doc);
+    set(&mut doc, index, json!({ "rotationAngle": 30 }));
+    let frame = |doc: &DocumentCore| {
+        let Control::Shape(shape) =
+            &doc.document().sections[0].paragraphs[0].controls[group_index(doc)]
+        else {
+            unreachable!()
+        };
+        let c = shape.common();
+        (c.width, c.height, c.horizontal_offset, c.vertical_offset)
+    };
+    let expected = shape_boxes(&hancom);
+    assert_eq!(expected.len(), 2);
+    let check = |stage: &str, doc: &DocumentCore| {
+        let (w, h, x, y) = frame(doc);
+        assert!(
+            w.abs_diff(14856) <= 1 && h.abs_diff(18392) <= 1 && (x, y) == (10000, 15000),
+            "{stage}: 틀 {w}×{h} @ ({x}, {y})"
+        );
+        let actual = shape_boxes(doc);
+        assert_eq!(actual.len(), expected.len(), "{stage}");
+        for (a, e) in actual.iter().zip(&expected) {
+            close(stage, a, e);
+        }
+    };
+    check("직후", &doc);
+    check(
+        "HWPX",
+        &DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap(),
+    );
+    check(
+        "HWP",
+        &DocumentCore::from_bytes(&doc.export_hwp_native().unwrap()).unwrap(),
+    );
+}
+
+#[test]
+fn dragging_a_rotated_line_endpoint_stretches_it_along_its_unrotated_axes_like_hancom() {
+    // 한/글 12.30(Mac)에서 30도 돌린 직선(원본 끝점 0,0→12000,8000)의 끝점을 끌어 저장한 앞뒤 문서.
+    // 한/글은 원본 끝점과 회전각을 두고 현재 크기(20232×7852)와 그 외접 틀(21447×16916)을 바꾸며
+    // 시작점은 그 자리에 둔다.
+    let read = |name: &str| {
+        DocumentCore::from_bytes(
+            &std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/group_rotation")
+                    .join(name),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let hancom = read("hancom_line_30_dragged.hwpx");
+    let mut doc = read("hancom_line_30.hwpx");
+    let (_, target) = listed_line(&hancom);
+    let (_, before) = listed_line(&doc);
+    close("시작점", &before[..2], &target[..2]);
+    let (para, index) = doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(p, para)| {
+            para.controls.iter().position(|c| {
+                matches!(c, Control::Shape(s) if matches!(s.as_ref(), ShapeObject::Line(_)))
+            })
+            .map(|i| (p, i))
+        })
+        .expect("직선");
+    let hu = |px: f64| (px / PX).round() as i32;
+    doc.move_line_endpoint_native(
+        0,
+        para,
+        index,
+        hu(target[0]),
+        hu(target[1]),
+        hu(target[2]),
+        hu(target[3]),
+    )
+    .unwrap();
+    let frame = |doc: &DocumentCore| {
+        let Control::Shape(shape) = &doc.document().sections[0].paragraphs[para].controls[index]
+        else {
+            unreachable!()
+        };
+        let ShapeObject::Line(line) = shape.as_ref() else {
+            unreachable!()
+        };
+        let sa = &line.drawing.shape_attr;
+        [
+            line.common.width as f64,
+            line.common.height as f64,
+            line.common.horizontal_offset as i32 as f64,
+            sa.current_width as f64,
+            sa.current_height as f64,
+            sa.rotation_angle as f64,
+        ]
+    };
+    let expected = frame(&hancom);
+    for (stage, doc) in [("직후", doc)] {
+        let actual = frame(&doc);
+        for (a, e) in actual.iter().zip(&expected) {
+            assert!((a - e).abs() <= 10.0, "{stage}: {actual:?} ≠ {expected:?}");
+        }
+        close(stage, &listed_line(&doc).1, &target);
+        for (label, saved) in [
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+            ("HWP", doc.export_hwp_native().unwrap()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&saved).unwrap();
+            close(label, &listed_line(&reopened).1, &target);
+        }
+    }
+}
