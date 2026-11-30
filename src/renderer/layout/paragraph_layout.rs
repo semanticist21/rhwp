@@ -6287,6 +6287,11 @@ impl LayoutEngine {
         });
         let frame_paragraph = para.map(|source| composed.paragraph_with_frame_geometry(source));
         let para = frame_paragraph.as_deref();
+        // 영어 하이픈 줄 나눔이 낱말 가운데서 나눈 줄 끝에 하이픈을 그린다.
+        let hyphenated = para.and_then(|source| {
+            crate::renderer::composer::with_english_syllable_hyphens(composed, source, styles)
+        });
+        let composed = hyphenated.as_ref().unwrap_or(composed);
         let mut y = y_start;
         let end = end_line.min(composed.lines.len());
         // [#4968 R4D-1] 한 문단의 모든 최종 emitted run이 같은 registry

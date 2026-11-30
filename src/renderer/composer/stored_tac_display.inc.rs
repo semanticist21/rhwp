@@ -578,6 +578,66 @@ fn try_convert_pua_display_text<S: crate::storage::Storage>(
     Ok(())
 }
 
+/// 영어 하이픈 줄 나눔으로 낱말 가운데서 나뉜 줄 끝에 `-` 를 그린 사본. 그릴 하이픈이
+/// 없으면 `None`. 모델 글자와 offset은 그대로 두고 마지막 런의 표시 문자열에만 붙인다.
+///
+/// 한컴은 이런 줄의 LINE_SEG에 bit 19(auto-hyphenation)를 세운다(12.30 Mac 저장본: 원문에
+/// 하이픈 글자 없이 `internationaliza|tion` 줄의 flags 917504). 저장 줄은 그 비트를 따르고,
+/// 하이픈 모드 문단을 우리가 나눈 줄은 줄 나눔과 같은 음절 판정으로 정한다.
+// ponytail: 줄보다 긴 낱말을 글자 단위로 넘기다 우연히 음절 자리에서 끊긴 줄에도 하이픈을
+// 그린다. 줄 나눔 결과에 하이픈 여부를 실어 나르면 없앨 수 있다.
+pub(crate) fn with_english_syllable_hyphens(
+    composed: &ComposedParagraph,
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+) -> Option<ComposedParagraph> {
+    let hyphen_mode = styles
+        .para_styles
+        .get(composed.para_style_id as usize)
+        .is_some_and(|style| style.english_break_unit == 1);
+    let stored_bit = para
+        .line_segs
+        .iter()
+        .any(|line| line.tag & LineSeg::TAG_AUTO_HYPHENATION != 0);
+    if composed.lines.len() < 2 || !hyphen_mode && !stored_bit {
+        return None;
+    }
+    let chars: Vec<char> = para.text.chars().collect();
+    let mut out: Option<ComposedParagraph> = None;
+    for index in 0..composed.lines.len() {
+        let line = &composed.lines[index];
+        let Some(end) = composed.lines[index + 1..]
+            .iter()
+            .map(|next| next.char_start)
+            .find(|&start| start > line.char_start)
+        else {
+            continue;
+        };
+        let mid_word = end < chars.len()
+            && chars[end - 1].is_ascii_alphabetic()
+            && chars[end].is_ascii_alphabetic();
+        if !mid_word
+            || !(para.stored_line_end_hyphenation(end - 1) == Some(true)
+                || hyphen_mode && line_breaking::is_english_syllable_break(&chars, end))
+        {
+            continue;
+        }
+        let copy = out.get_or_insert_with(|| composed.clone());
+        let Some(run) = copy.lines[index]
+            .runs
+            .iter_mut()
+            .rev()
+            .find(|run| !run.text.is_empty())
+        else {
+            continue;
+        };
+        let mut display = run.display_text.take().unwrap_or_else(|| run.text.clone());
+        display.push('-');
+        run.display_text = Some(display);
+    }
+    out
+}
+
 /// 각주 마커를 해당 텍스트 위치의 런에 인라인 삽입
 /// 각주 위치에서 기존 런을 분할하고 마커 런("1)" 등)을 사이에 삽입
 fn inject_footnote_markers(lines: &mut [ComposedLine], positions: &[(usize, u16)]) {

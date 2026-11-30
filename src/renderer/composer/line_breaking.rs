@@ -388,6 +388,81 @@ fn is_nonbreaking_glue(ch: char) -> bool {
     matches!(ch, '\u{00a0}' | '\u{202f}' | '\u{2011}')
 }
 
+/// 영어 하이픈 줄 나눔(문단 영어 줄 나눔 값 1)에서 소문자 낱말 안의 음절 자리 `p`
+/// (`chars[p]` 앞에서 끊는다)를 차례로 넘긴다. `start..end` 안의 자리만 넘긴다.
+///
+/// 한컴 12.30 Mac 실측(47낱말을 너비마다 늘어놓은 견본, LINE_SEG bit 19가 선 줄)을 따른다.
+/// 대문자로 시작하거나 대문자가 섞인 낱말, 여는 괄호·따옴표 뒤 낱말, 마침표·작은따옴표·
+/// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
+/// 붙은 낱말은 나눈다. 앞 2글자·뒤 3글자 안에서는 끊지 않는다. 음절 자리는 TeX 미국 영어
+/// 패턴(`hypher`)이 정한다.
+// ponytail: 한컴 고유 음절 사전과는 다르다(예: 한컴 `internationali-zation`, TeX에 없는 자리).
+// 한컴이 저장한 줄은 bit 19로 그대로 그리므로, 차이는 우리가 새로 나눈 줄에만 남는다.
+pub(crate) fn for_each_english_syllable_break(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    mut emit: impl FnMut(usize),
+) {
+    let mut a = start;
+    while a < end {
+        if !chars[a].is_ascii_lowercase() {
+            a += 1;
+            continue;
+        }
+        let b = a + chars[a..]
+            .iter()
+            .take_while(|c| c.is_ascii_lowercase())
+            .count();
+        let open = a == 0
+            || matches!(
+                chars[a - 1],
+                ' ' | '\t' | '\n' | '-' | '\u{00AD}' | '\u{00A0}' | '\u{FFFC}'
+            )
+            || is_hangul(chars[a - 1])
+            || is_cjk_ideograph(chars[a - 1]);
+        let close = chars.get(b).is_none_or(|c| {
+            !c.is_ascii_alphabetic() && !matches!(c, '.' | '\'' | '"' | '\u{2019}' | '\u{201D}')
+        });
+        // 64글자보다 긴 낱말은 나누지 않는다(줄보다 긴 낱말은 글자 단위로 넘친다).
+        let mut buf = [0u8; 64];
+        if open && close && (5..=buf.len()).contains(&(b - a)) {
+            for (slot, c) in buf.iter_mut().zip(&chars[a..b]) {
+                *slot = *c as u8;
+            }
+            let word = std::str::from_utf8(&buf[..b - a]).expect("ASCII 소문자");
+            let mut p = a;
+            let mut syllables = hypher::hyphenate_bounded(word, hypher::Lang::English, 2, 3);
+            let last = syllables.len().saturating_sub(1);
+            for syllable in syllables.by_ref().take(last) {
+                p += syllable.len();
+                if p < end {
+                    emit(p);
+                }
+            }
+        }
+        a = b;
+    }
+}
+
+/// `p` 자리에서 줄을 나누면 영어 하이픈 줄 나눔의 음절 자리인가.
+pub(crate) fn is_english_syllable_break(chars: &[char], p: usize) -> bool {
+    if p == 0
+        || p >= chars.len()
+        || !chars[p - 1].is_ascii_lowercase()
+        || !chars[p].is_ascii_lowercase()
+    {
+        return false;
+    }
+    let a = chars[..p]
+        .iter()
+        .rposition(|c| !c.is_ascii_lowercase())
+        .map_or(0, |i| i + 1);
+    let mut hit = false;
+    for_each_english_syllable_break(chars, a, p + 1, |q| hit |= q == p);
+    hit
+}
+
 /// 한글 글자 단위 조판에서 비라틴 줄머리 금칙 앞의 숫자는 영문 낱말이 아니다.
 /// 독립 한컴 Print는 `140℃`를 `14|0℃`로 나누지만 `140%`와 `ABC℃`는
 /// 낱말째 이월한다. 마지막 숫자와 금칙 문자는 기존 글자 토큰의 흡수 규칙이
@@ -957,7 +1032,22 @@ fn try_tokenize_paragraph_with_regenerated_space_metric<
                     i += 1;
                 }
 
-                if i > start {
+                // 하이픈 모드는 낱말을 음절 자리마다 나누고 그 사이에 줄 끝 하이픈 자리를 둔다.
+                let mut syllable_ends = storage.vec(0)?;
+                if english_break_unit == 1 {
+                    for_each_english_syllable_break(text_chars, start, i, |p| {
+                        syllable_ends.push(p)
+                    });
+                }
+                storage.push(&mut syllable_ends, i)?;
+                let word_end = i;
+                let mut piece_start = start;
+                for piece_end in syllable_ends {
+                    let (start, i) = (piece_start, piece_end);
+                    piece_start = piece_end;
+                    if i <= start {
+                        continue;
+                    }
                     let (width, _) = try_measure_token_chars(
                         &metric_scope,
                         &text_chars[start..i],
@@ -999,6 +1089,20 @@ fn try_tokenize_paragraph_with_regenerated_space_metric<
                             char_widths: cw,
                         },
                     )?;
+                    if i < word_end {
+                        // 원문 글자가 없는 하이픈: 자리 앞 글자를 idx로 삼아 끊는 자리가 idx + 1이다.
+                        let position = char_offsets.get(i - 1).copied().unwrap_or((i - 1) as u32);
+                        let shape = find_active_char_shape(char_shapes, position);
+                        let style = metric_scope.try_style(styles, shape, 1, i - 1, storage)?;
+                        storage.push(
+                            &mut tokens,
+                            BreakToken::DiscretionaryHyphen {
+                                idx: i - 1,
+                                width: line_break_text_width("-", &style),
+                                max_font_size: token_line_font_size(styles, shape),
+                            },
+                        )?;
+                    }
                 }
                 continue;
             } else if english_break_unit == 2 {

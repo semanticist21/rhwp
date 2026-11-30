@@ -1,0 +1,243 @@
+//! 영어 하이픈 줄 나눔(값 1)의 음절 자리 계약. 한컴 12.30 Mac처럼 소문자 낱말을 음절에서
+//! 나누고 줄 끝에 하이픈을 그리며, 한컴이 저장한 auto-hyphenation 줄(bit 19)도 그린다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::model::paragraph::LineSeg;
+use rhwp::wasm_api::HwpDocument;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+
+fn value(json: &str) -> Value {
+    serde_json::from_str(json).unwrap()
+}
+
+// Courier New 15pt는 글자·공백 모두 12px이므로 줄 경계를 글자 수로 계산한다.
+fn fixture(text: &str, chars_per_line: u32, unit: u8) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.set_page_def_native(
+        0,
+        &json!({"width":chars_per_line*12*75+1500,"height":30000,
+            "marginLeft":750,"marginRight":750,"marginTop":750,"marginBottom":750,
+            "marginHeader":0,"marginFooter":0,"marginGutter":0})
+        .to_string(),
+    )
+    .unwrap();
+    doc.insert_text_native(0, 0, 0, text).unwrap();
+    let id = doc.find_or_create_font_id_native("Courier New");
+    doc.apply_char_format_native(
+        0,
+        0,
+        0,
+        text.chars().count(),
+        &json!({"fontId":id,"fontSize":1500,"useFontSpace":true}).to_string(),
+    )
+    .unwrap();
+    doc.apply_para_format_native(
+        0,
+        0,
+        &json!({"alignment":"left","marginLeft":0,"marginRight":0,"indent":0,
+            "englishBreakUnit":unit})
+        .to_string(),
+    )
+    .unwrap();
+    doc
+}
+
+/// 줄마다 (첫 글자 번호, 그린 문자열). 그린 문자열은 표시 문자열이 있으면 그것을 쓴다.
+fn rows(doc: &HwpDocument) -> Vec<(u64, String)> {
+    let layout = value(&doc.get_page_text_layout_native(0).unwrap());
+    let mut lines: BTreeMap<i64, Vec<(u64, String)>> = BTreeMap::new();
+    for run in layout["runs"].as_array().unwrap() {
+        if run.get("cellIdx").is_some() || run["paraIdx"] != 0 {
+            continue;
+        }
+        let Some(start) = run["charStart"].as_u64() else {
+            continue;
+        };
+        let shown = run
+            .get("displayText")
+            .unwrap_or(&run["text"])
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let y = (run["y"].as_f64().unwrap() * 10.0).round() as i64;
+        lines.entry(y).or_default().push((start, shown));
+    }
+    lines
+        .into_values()
+        .map(|mut runs| {
+            runs.sort_by_key(|(start, _)| *start);
+            let first = runs[0].0;
+            let text: String = runs.into_iter().map(|(_, text)| text).collect();
+            (first, text.trim_end().to_owned())
+        })
+        .collect()
+}
+
+fn reopen(doc: &HwpDocument, hwpx: bool) -> HwpDocument {
+    let bytes = if hwpx {
+        doc.export_hwpx_native().unwrap()
+    } else {
+        doc.export_hwp_native().unwrap()
+    };
+    HwpDocument::from_bytes(&bytes).unwrap()
+}
+
+fn line_text(rows: &[(u64, String)]) -> Vec<&str> {
+    rows.iter().map(|(_, text)| text.as_str()).collect()
+}
+
+#[test]
+fn hyphen_mode_breaks_lowercase_words_at_syllables_and_draws_the_hyphen() {
+    // 줄에 23글자: "aaaa " 뒤 18글자 안에 `internationaliza-`(17)까지 든다.
+    let text = "aaaa internationalization end";
+    let mut doc = fixture(text, 23, 0);
+    assert_eq!(
+        line_text(&rows(&doc)),
+        ["aaaa", "internationalization", "end"]
+    );
+    let word = doc.save_snapshot_native();
+    doc.apply_para_format_native(0, 0, r#"{"englishBreakUnit":1}"#)
+        .unwrap();
+    let hyphenated = rows(&doc);
+    assert_eq!(
+        line_text(&hyphenated),
+        ["aaaa internationaliza-", "tion end"]
+    );
+    assert_eq!(hyphenated[1].0, 21, "하이픈은 원문 글자가 아니다");
+    assert_eq!(doc.document().sections[0].paragraphs[0].text, text);
+    // 캐럿은 원문 글자만 센다: 줄 끝 `a` 뒤와 다음 줄 `t` 앞은 서로 다른 줄이다.
+    let end = value(&doc.get_cursor_rect_native(0, 0, 20).unwrap());
+    let next = value(&doc.get_cursor_rect_native(0, 0, 22).unwrap());
+    assert!(next["y"].as_f64().unwrap() > end["y"].as_f64().unwrap());
+    for hwpx in [false, true] {
+        let saved = reopen(&doc, hwpx);
+        assert_eq!(rows(&saved), hyphenated, "hwpx={hwpx}");
+        assert_eq!(
+            value(&saved.get_para_properties_at_native(0, 0).unwrap())["englishBreakUnit"],
+            1
+        );
+    }
+    let applied = doc.save_snapshot_native();
+    doc.restore_snapshot_native(word).unwrap();
+    assert_eq!(
+        line_text(&rows(&doc)),
+        ["aaaa", "internationalization", "end"]
+    );
+    doc.restore_snapshot_native(applied).unwrap();
+    assert_eq!(rows(&doc), hyphenated);
+
+    // 더 좁은 줄은 더 앞 음절(TeX: in-ter-na-tion-al-iza-tion)에서 나눈다.
+    let doc = fixture(text, 18, 1);
+    assert_eq!(
+        line_text(&rows(&doc)),
+        ["aaaa internation-", "alization end"]
+    );
+}
+
+#[test]
+fn hyphen_mode_keeps_words_hancom_does_not_hyphenate() {
+    // 한컴 12.30 Mac: 대문자로 시작·전부 대문자·여는 괄호 뒤·마침표가 붙은 낱말은 통째로 넘긴다.
+    for word in [
+        "Internationalization",
+        "INTERNATIONALIZATION",
+        "(internationalization",
+        "internationalization.",
+    ] {
+        let doc = fixture(&format!("aaaa {word} end"), 23, 1);
+        assert_eq!(rows(&doc)[1].1.split(' ').next().unwrap(), word);
+    }
+    // 쉼표가 붙은 낱말은 나눈다.
+    let doc = fixture("aaaa internationalization, end", 23, 1);
+    assert_eq!(
+        line_text(&rows(&doc)),
+        ["aaaa internationaliza-", "tion, end"]
+    );
+}
+
+/// HWPX의 문단 머리 설정을 바꾸고 첫 문단에 저장 줄(`segs`)을 넣은 사본. `set_bit`이면 첫 줄에
+/// 한컴 auto-hyphenation 비트(bit 19)를 세운다. 우리 HWPX 저장본은 새로 짠 줄을 생략한다.
+fn patch_hwpx(bytes: &[u8], break_latin: &str, segs: &[LineSeg], set_bit: bool) -> Vec<u8> {
+    let lines: String = segs
+        .iter()
+        .enumerate()
+        .map(|(index, seg)| {
+            let flags = seg.tag | if set_bit && index == 0 { 1 << 19 } else { 0 };
+            format!(
+                "<hp:lineseg textpos=\"{}\" vertpos=\"{}\" vertsize=\"{}\" textheight=\"{}\" \
+                 baseline=\"{}\" spacing=\"{}\" horzpos=\"{}\" horzsize=\"{}\" flags=\"{}\"/>",
+                seg.text_start,
+                seg.vertical_pos,
+                seg.line_height,
+                seg.text_height,
+                seg.baseline_distance,
+                seg.line_spacing,
+                seg.column_start,
+                seg.segment_width,
+                flags
+            )
+        })
+        .collect();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if name == "Contents/header.xml" {
+            data = String::from_utf8(data)
+                .unwrap()
+                .replace(
+                    "breakLatinWord=\"HYPHENATION\"",
+                    &format!("breakLatinWord=\"{break_latin}\""),
+                )
+                .into_bytes();
+        }
+        if name == "Contents/section0.xml" {
+            let xml = String::from_utf8(data).unwrap();
+            assert!(!xml.contains("<hp:linesegarray>"), "저장 줄이 이미 있다");
+            let end = xml.find("</hp:p>").expect("첫 문단");
+            data = format!(
+                "{}<hp:linesegarray>{lines}</hp:linesegarray>{}",
+                &xml[..end],
+                &xml[end..]
+            )
+            .into_bytes();
+        }
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(file.compression());
+        out.start_file(name, options).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn stored_auto_hyphenation_rows_draw_the_hyphen_hancom_saved() {
+    let doc = fixture("aaaa internationalization end", 23, 1);
+    // HWP 저장본은 줄을 남기므로 그 저장 줄(`internationaliza|tion`)을 HWPX에 옮긴다.
+    let segs = reopen(&doc, false).document().sections[0].paragraphs[0]
+        .line_segs
+        .clone();
+    assert_eq!(segs.len(), 2);
+    let bytes = doc.export_hwpx_native().unwrap();
+    // 한컴 저장본처럼 bit 19가 선 저장 줄은 문단 값과 상관없이 그 경계에 하이픈을 그린다.
+    let marked = HwpDocument::from_bytes(&patch_hwpx(&bytes, "KEEP_WORD", &segs, true)).unwrap();
+    assert_eq!(
+        value(&marked.get_para_properties_at_native(0, 0).unwrap())["englishBreakUnit"],
+        0
+    );
+    assert_eq!(
+        line_text(&rows(&marked)),
+        ["aaaa internationaliza-", "tion end"]
+    );
+    let unmarked = HwpDocument::from_bytes(&patch_hwpx(&bytes, "KEEP_WORD", &segs, false)).unwrap();
+    let rows = rows(&unmarked);
+    assert!(
+        rows.iter().all(|(_, text)| !text.ends_with('-')),
+        "{rows:?}"
+    );
+}
