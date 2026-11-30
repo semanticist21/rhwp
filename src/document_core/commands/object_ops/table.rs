@@ -422,6 +422,42 @@ impl DocumentCore {
                         ))
                     })?;
                 }
+                // 머리말·꼬리말과 각주·미주는 경로 중간의 뿌리 마디다(셀 0, 그 안 문단으로 내려간다).
+                // 마지막 마디면 표 칸도 글상자도 아니라 아래에서 거절한다.
+                ctrl @ (crate::model::control::Control::Header(_)
+                | crate::model::control::Control::Footer(_))
+                    if cell_idx == 0 && i + 1 < path.len() =>
+                {
+                    current_para = ctrl
+                        .header_footer_paragraphs()
+                        .and_then(|paragraphs| paragraphs.get(cell_para_idx))
+                        .ok_or_else(|| {
+                            HwpError::RenderError(format!(
+                                "경로[{}]: 머리말·꼬리말 문단 {} 범위 초과",
+                                i, cell_para_idx
+                            ))
+                        })?;
+                }
+                crate::model::control::Control::Footnote(note)
+                    if cell_idx == 0 && i + 1 < path.len() =>
+                {
+                    current_para = note.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 각주 문단 {} 범위 초과",
+                            i, cell_para_idx
+                        ))
+                    })?;
+                }
+                crate::model::control::Control::Endnote(note)
+                    if cell_idx == 0 && i + 1 < path.len() =>
+                {
+                    current_para = note.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 미주 문단 {} 범위 초과",
+                            i, cell_para_idx
+                        ))
+                    })?;
+                }
                 _ => {
                     return Err(HwpError::RenderError(format!(
                         "경로[{}]: controls[{}] 가 표/글상자가 아닙니다",
