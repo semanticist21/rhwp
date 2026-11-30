@@ -5,6 +5,12 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/footnote_ops.rs",
+        "insert_text_in_footnote_native",
+        Exempt::DelegatesTo("insert_text_in_footnote_at_native"),
+        "개체 앞 입력으로 개체 뒤 입력 겸용 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
+    ),
+    (
         "queries/memo_query.rs",
         "remove_memo",
         Exempt::DelegatesTo("remove_memo_only"),

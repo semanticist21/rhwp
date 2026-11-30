@@ -1472,17 +1472,25 @@ fn has_clickhere_field_range(para: &Paragraph) -> bool {
 /// 각주·미주·머리말·꼬리말 문단에 글을 넣는다. 누름틀이 있는 문단은 본문·셀처럼 그 자리의 활성 누름틀이,
 /// 없으면 그 자리의 첫 빈 누름틀만 새 글자를 품는다. 같은 자리의 빈 누름틀이 모두 글을 품지 않는다.
 /// 실제로 넣은 글자 자리를 돌려준다.
+/// `after_inline_control`이면 `char_offset` 자리에 놓인 글자처럼 취급한 개체 뒤에 넣는다.
 pub(super) fn insert_area_text(
     para: &mut Paragraph,
     char_offset: usize,
     text: &str,
     active: Option<usize>,
+    after_inline_control: bool,
 ) -> usize {
     if text.is_empty() || !has_clickhere_field_range(para) {
-        return para.insert_text_at(char_offset, text);
+        return para.insert_text_at_caret(char_offset, text, after_inline_control);
     }
     let inserted_at = char_offset.min(para.text.chars().count());
-    para.replace_text_keeping_slots(inserted_at, 0, text, active, char_offset > inserted_at);
+    para.replace_text_keeping_slots(
+        inserted_at,
+        0,
+        text,
+        active,
+        after_inline_control || char_offset > inserted_at,
+    );
     para.invalidate_layout_inputs();
     inserted_at
 }
@@ -7193,6 +7201,27 @@ impl DocumentCore {
         // IME가 cellPath를 항상 전달하더라도 같은 편집 계약을 사용해야 한다.
         if path.len() == 1 {
             let (control_idx, cell_idx, cell_para_idx) = path[0];
+            // 본문 각주·미주 단계는 주석 문단 입력으로 넣는다(다른 by-path API처럼 주석 문단을 짚는다).
+            let note = self
+                .document
+                .sections
+                .get(section_idx)
+                .and_then(|section| section.paragraphs.get(parent_para_idx))
+                .and_then(|para| para.controls.get(control_idx))
+                .is_some_and(|control| {
+                    matches!(control, Control::Footnote(_) | Control::Endnote(_))
+                });
+            if note && cell_idx == 0 {
+                return self.insert_text_in_footnote_at_native(
+                    section_idx,
+                    parent_para_idx,
+                    control_idx,
+                    cell_para_idx,
+                    char_offset,
+                    text,
+                    after_inline_control,
+                );
+            }
             return self.replace_text_in_cell_field_impl(
                 section_idx,
                 parent_para_idx,

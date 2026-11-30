@@ -647,6 +647,29 @@ impl DocumentCore {
         char_offset: usize,
         text: &str,
     ) -> Result<String, HwpError> {
+        self.insert_text_in_footnote_at_native(
+            section_idx,
+            para_idx,
+            control_idx,
+            fn_para_idx,
+            char_offset,
+            text,
+            false,
+        )
+    }
+
+    /// 각주·미주 문단 텍스트 삽입. `after_inline_control`이면 `char_offset` 자리에 놓인
+    /// 글자처럼 취급한 개체(그림·수식 등) 뒤에 넣는다. 아니면 그 개체를 뒤로 민다.
+    pub fn insert_text_in_footnote_at_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        fn_para_idx: usize,
+        char_offset: usize,
+        text: &str,
+        after_inline_control: bool,
+    ) -> Result<String, HwpError> {
         let new_chars_count = text.chars().count();
         let active = super::text_editing::active_field_control(
             self.active_field.as_ref(),
@@ -656,7 +679,13 @@ impl DocumentCore {
         );
         let fn_para =
             self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
-        let inserted_at = super::text_editing::insert_area_text(fn_para, char_offset, text, active);
+        let inserted_at = super::text_editing::insert_area_text(
+            fn_para,
+            char_offset,
+            text,
+            active,
+            after_inline_control,
+        );
 
         self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, fn_para_idx);
 

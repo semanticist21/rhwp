@@ -373,7 +373,8 @@ impl DocumentCore {
             });
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         let new_chars_count = text.chars().count();
-        let inserted_at = super::text_editing::insert_area_text(hf_para, char_offset, text, active);
+        let inserted_at =
+            super::text_editing::insert_area_text(hf_para, char_offset, text, active, false);
 
         // 리플로우 (머리말/꼬리말 영역 폭 기반)
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);

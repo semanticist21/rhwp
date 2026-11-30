@@ -2560,6 +2560,7 @@ impl HwpDocument {
 
     /// 셀 경로 문단의 글자 자리에 글을 넣는다. `after_inline_control`이면 그 자리에 놓인
     /// 글자처럼 취급한 개체(수식 등) 뒤에, 아니면 앞에 넣는다. 반환은 `insertTextInCellByPath`와 같다.
+    /// 본문 각주·미주는 `[{controlIndex: 주석 컨트롤, cellIndex: 0, cellParaIndex: 주석 문단}]` 한 단계로 짚는다.
     #[wasm_bindgen(js_name = insertTextInCellByPathAt)]
     pub fn insert_text_in_cell_by_path_at_api(
         &mut self,
