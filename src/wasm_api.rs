@@ -76,6 +76,16 @@ type PdfImportInput = JsValue;
 #[cfg(not(target_arch = "wasm32"))]
 type PdfImportInput = [u8];
 
+/// WASM에서는 JS `Error`로 던져, 받은 쪽 오류에 엔진을 부른 JS 호출 스택이 남게 한다.
+#[cfg(target_arch = "wasm32")]
+impl From<HwpError> for JsValue {
+    fn from(err: HwpError) -> Self {
+        js_sys::Error::new(&err.to_string()).into()
+    }
+}
+
+/// 네이티브 빌드에는 JS가 없어 같은 글을 문자열 값으로 둔다.
+#[cfg(not(target_arch = "wasm32"))]
 impl From<HwpError> for JsValue {
     fn from(err: HwpError) -> Self {
         JsValue::from_str(&err.to_string())
