@@ -11,6 +11,7 @@ pub mod document;
 pub(crate) mod document_compatibility;
 pub mod event;
 pub mod footnote;
+pub mod forbidden_chars;
 pub(crate) mod form_script;
 pub mod header_footer;
 pub(crate) mod hwp3_page_ownership;

@@ -382,6 +382,7 @@ pub(crate) fn rebreak_paragraph(
     dpi: f64,
 ) {
     use crate::model::paragraph::LineSeg;
+    let _forbidden = crate::renderer::composer::ForbiddenScope::enter(styles);
     let Some(template) = para.line_segs.first().cloned() else {
         return;
     };

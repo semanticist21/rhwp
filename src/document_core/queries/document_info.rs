@@ -767,6 +767,74 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// 사용자 금칙 문자(한컴 환경 설정 > 일반 > 금칙 처리 설정). 빈 문자열은 기본 값이다.
+    /// `defaultLineStart`·`defaultLineEnd`는 사용자 정의를 고를 때 창에 채울 한컴 기본 목록이다.
+    pub fn forbidden_chars_json(&self) -> String {
+        use crate::model::forbidden_chars as fc;
+        let lists = fc::lists(&self.document.doc_info);
+        serde_json::json!({
+            "lineStart": lists[fc::LINE_START],
+            "lineEnd": lists[fc::LINE_END],
+            "defaultLineStart": fc::HANCOM_LINE_START,
+            "defaultLineEnd": fc::HANCOM_LINE_END,
+        })
+        .to_string()
+    }
+
+    /// 사용자 금칙 문자를 문서에 적고 줄을 다시 나눈다. 빈 문자열은 기본 값이고, 기본 목록과 같은
+    /// 글자 모임도 한컴처럼 기본 값으로 저장한다. 한컴처럼 되돌리기 단계는 만들지 않는다.
+    /// 바뀌었으면 `true`.
+    pub fn set_forbidden_chars(&mut self, line_start: &str, line_end: &str) -> bool {
+        use crate::model::forbidden_chars as fc;
+        let mut lists = fc::lists(&self.document.doc_info);
+        let next_start = fc::normalize(line_start, fc::HANCOM_LINE_START);
+        let next_end = fc::normalize(line_end, fc::HANCOM_LINE_END);
+        if lists[fc::LINE_START] == next_start && lists[fc::LINE_END] == next_end {
+            return false;
+        }
+        lists[fc::LINE_START] = next_start;
+        lists[fc::LINE_END] = next_end;
+        fc::set_lists(&mut self.document.doc_info, &lists);
+        self.document.doc_info.raw_stream_dirty = true;
+        self.rebuild_resolved_styles();
+        // ponytail: 본문·본문 표 셀·각주만 다시 나눈다. 머리말·꼬리말은 합성 경로가 영역 폭으로
+        // 다시 접는다. 글상자·중첩 표 속 문단은 저장 줄을 둔다 — 필요하면 여기에 더한다.
+        for sec in 0..self.document.sections.len() {
+            self.reflow_body_paragraphs_in_section(sec);
+            let tables: Vec<(usize, usize, Vec<(usize, usize)>)> = self.document.sections[sec]
+                .paragraphs
+                .iter()
+                .enumerate()
+                .flat_map(|(pi, para)| {
+                    para.controls
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(ci, ctrl)| match ctrl {
+                            Control::Table(table) => Some((
+                                pi,
+                                ci,
+                                table
+                                    .cells
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, cell)| (i, cell.paragraphs.len()))
+                                    .collect(),
+                            )),
+                            _ => None,
+                        })
+                })
+                .collect();
+            for (pi, ci, cells) in tables {
+                self.reflow_table_cell_paragraphs(sec, pi, ci, &cells);
+            }
+            self.reflow_body_footnotes(sec);
+        }
+        self.recompose_all_with_horizontal_shaping();
+        self.mark_all_sections_dirty();
+        self.paginate_if_needed();
+        true
+    }
+
     /// 문서 통계의 표·그림·글상자 수 — 본문과 그 속(표 셀·글상자·캡션), 머리말·꼬리말, 바탕쪽.
     pub fn object_count(&self) -> ObjectCount {
         let mut n = ObjectCount::default();

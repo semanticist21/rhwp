@@ -284,6 +284,7 @@ pub(crate) fn plan_with_storage<S: crate::storage::Storage>(
     preceding: &[FrameExclusion],
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
+    let _forbidden = super::composer::ForbiddenScope::enter(styles);
     let Some(style) = styles.para_styles.get(para.para_shape_id as usize) else {
         return Ok(None);
     };

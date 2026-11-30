@@ -187,8 +187,64 @@ struct FilledInterval {
     termination: FillTermination,
 }
 
-/// 줄 머리 금칙: 줄 시작에 올 수 없는 문자
+thread_local! {
+    /// 지금 조판하는 문서의 사용자 금칙 문자. 금칙 판정은 문서 문맥 없이 여러 곳에서 불리므로
+    /// 조판 입구(`ForbiddenScope`)가 그 문서의 스타일에서 꺼내 둔다.
+    static USER_FORBIDDEN: std::cell::RefCell<
+        Option<std::sync::Arc<crate::model::forbidden_chars::UserForbiddenChars>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// 조판 입구에서 문서의 사용자 금칙 문자를 걸고, 끝나면 앞의 값으로 돌린다.
+/// ponytail: 스레드 지역 값이라 조판 입구마다 건다. 금칙 판정에 문맥을 넘기게 되면 없앤다.
+pub(crate) struct ForbiddenScope(
+    Option<std::sync::Arc<crate::model::forbidden_chars::UserForbiddenChars>>,
+);
+
+impl ForbiddenScope {
+    pub(crate) fn enter(styles: &ResolvedStyleSet) -> Self {
+        Self(USER_FORBIDDEN.with(|cell| cell.replace(styles.user_forbidden.clone())))
+    }
+}
+
+impl Drop for ForbiddenScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        USER_FORBIDDEN.with(|cell| *cell.borrow_mut() = previous);
+    }
+}
+
+type ForbiddenSide = fn(
+    &crate::model::forbidden_chars::UserForbiddenChars,
+) -> Option<&crate::model::forbidden_chars::ForbiddenDelta>;
+
+fn user_forbidden_decision(ch: char, side: ForbiddenSide) -> Option<bool> {
+    USER_FORBIDDEN.with(|cell| {
+        cell.borrow()
+            .as_deref()
+            .and_then(side)
+            .and_then(|delta| delta.decide(ch))
+    })
+}
+
+/// 사용자 금칙 목록이 더한 글자인가. 긴 토큰을 글자 단위로 쪼개는 넘침 처리에서만 본다.
+/// ponytail: 그 처리는 기본 금칙 글자를 보지 않아 왔으므로(검증용 스칼라 구현과 같게) 더한 글자만 본다.
+fn user_added_forbidden(ch: char, side: ForbiddenSide) -> bool {
+    USER_FORBIDDEN.with(|cell| {
+        cell.borrow()
+            .as_deref()
+            .and_then(side)
+            .is_some_and(|delta| delta.added.contains(&ch))
+    })
+}
+
+/// 줄 머리 금칙: 줄 시작에 올 수 없는 문자. 문서의 사용자 금칙 목록이 더하거나 뺀 글자는 그 목록을 따른다.
 pub(crate) fn is_line_start_forbidden(ch: char) -> bool {
+    user_forbidden_decision(ch, |u| u.line_start.as_ref())
+        .unwrap_or_else(|| builtin_line_start_forbidden(ch))
+}
+
+fn builtin_line_start_forbidden(ch: char) -> bool {
     matches!(
         ch,
         ')' | ']'
@@ -313,6 +369,13 @@ pub(crate) fn can_break_after_text_token(token: &[char], korean_break_unit: u8) 
     let Some((&ch, tail)) = token.split_first() else {
         return false;
     };
+    // 줄 뒤 금칙 문자(사용자 목록이 더한 숫자 등)로 끝나는 토큰 뒤에서는 끊지 않는다.
+    if token
+        .last()
+        .is_some_and(|last| is_line_end_forbidden(*last))
+    {
+        return false;
+    }
     // 글자 단위의 줄 끝은 그 글자에 붙은 줄머리 금칙 문자까지 함께 소비한다.
     if !tail.iter().all(|ch| is_line_start_forbidden(*ch)) {
         return false;
@@ -329,6 +392,11 @@ pub(crate) fn can_break_after_text_token(token: &[char], korean_break_unit: u8) 
 }
 
 pub(crate) fn is_line_end_forbidden(ch: char) -> bool {
+    user_forbidden_decision(ch, |u| u.line_end.as_ref())
+        .unwrap_or_else(|| builtin_line_end_forbidden(ch))
+}
+
+fn builtin_line_end_forbidden(ch: char) -> bool {
     // ASCII 작은/큰따옴표는 여는/닫는 모양이 같아 문자값만으로 줄끝 금칙으로
     // 분류할 수 없다. 독립2020 Print의 공백 뒤 여는 ASCII 따옴표도 줄끝에
     // 남고, 다음 한글은 다음 줄로 간다. A' 같은 기존 닫는 prime 경계도 유지한다.
@@ -2876,11 +2944,9 @@ fn fill_one_interval(
                     .filter(|_| *start_idx > cursor.line_start_idx);
                 if let Some(next_char_idx) = cursor.fallback_char_idx {
                     debug_assert!(*start_idx <= next_char_idx && next_char_idx <= *end_idx);
-                    let mut ci = next_char_idx;
-                    while ci < *end_idx {
-                        let rel_idx = ci - *start_idx;
-                        let char_w = base_char_widths
-                            .get(rel_idx)
+                    let width_at = |ci: usize, line_max_fs: f64| {
+                        base_char_widths
+                            .get(ci - *start_idx)
                             // 한 글자 토큰의 폭은 이미 같은 글리프·속성으로 측정됐다.
                             // 빈 세부 배열을 반각 추정으로 바꾸면 앞선 fit 거절을
                             // 뒤집어 넓은 기호나 보충 평면 문자를 넘치는 줄에 남긴다.
@@ -2890,12 +2956,16 @@ fn fill_one_interval(
                             .unwrap_or_else(|| {
                                 let ch = text_chars[ci];
                                 let char_w_px = if is_cjk_char(ch) {
-                                    cursor.line_max_fs.max(12.0)
+                                    line_max_fs.max(12.0)
                                 } else {
-                                    cursor.line_max_fs.max(12.0) * 0.5
+                                    line_max_fs.max(12.0) * 0.5
                                 };
                                 to_hwp(char_w_px)
-                            });
+                            })
+                    };
+                    let mut ci = next_char_idx;
+                    while ci < *end_idx {
+                        let char_w = width_at(ci, cursor.line_max_fs);
                         let current_width = eff_w(cursor.is_first_line);
                         let candidate_base = cursor.lw + char_w;
                         let candidate_width = if let Some(session) = kerning.as_deref_mut() {
@@ -2908,14 +2978,44 @@ fn fill_one_interval(
                             candidate_base
                         };
                         if candidate_width > current_width && ci > cursor.line_start_idx {
+                            // 사용자 금칙: 줄 끝에 둘 수 없는 글자나 줄 앞에 둘 수 없는 글자에
+                            // 걸리면 앞 글자를 다음 줄로 함께 넘긴다(한컴 12.30 저장본).
+                            // 앞 글자가 앞 토큰의 끝이면 그 토큰이 잰 폭을 쓴다.
+                            let previous_w = if ci > *start_idx {
+                                Some(width_at(ci - 1, cursor.line_max_fs))
+                            } else {
+                                match ti.checked_sub(1).and_then(|p| tokens.get(p)) {
+                                    Some(BreakToken::Text {
+                                        start_idx: ps,
+                                        end_idx: pe,
+                                        base_width: pb,
+                                        base_char_widths: pw,
+                                        ..
+                                    }) if *pe == ci => pw
+                                        .last()
+                                        .copied()
+                                        .or_else(|| (*pe == *ps + 1).then_some(*pb))
+                                        .map(to_hwp),
+                                    _ => None,
+                                }
+                            };
+                            let previous_w = previous_w.filter(|_| {
+                                ci - 1 > cursor.line_start_idx
+                                    && (user_added_forbidden(text_chars[ci - 1], |u| {
+                                        u.line_end.as_ref()
+                                    }) || user_added_forbidden(text_chars[ci], |u| {
+                                        u.line_start.as_ref()
+                                    }))
+                            });
+                            let cut = if previous_w.is_some() { ci - 1 } else { ci };
                             let result = LineBreakResult {
                                 start_idx: cursor.line_start_idx,
-                                end_idx: ci,
+                                end_idx: cut,
                                 max_font_size: cursor.line_max_fs,
                                 has_line_break: false,
                             };
-                            cursor.line_start_idx = ci;
-                            cursor.lw = char_w;
+                            cursor.line_start_idx = cut;
+                            cursor.lw = previous_w.unwrap_or(0) + char_w;
                             cursor.is_first_line = false;
                             cursor.fallback_char_idx = Some(ci + 1);
                             cursor.emitted_any = true;
@@ -5312,6 +5412,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
     purpose: FramePurpose,
     storage: &S,
 ) -> Result<Option<Vec<LineSeg>>, S::Error> {
+    let _forbidden = ForbiddenScope::enter(styles);
     // [#6102] 폭-중립 자리차지 표 host 도 fill 대상 — 표는 줄 폭을 소비하지
     // 않으므로(자기 레이아웃 소유자가 따로 배치) 텍스트만 재래핑하면 된다.
     // [#7160] 저장 줄이 없는 글자처럼 취급 표 host 는 이 채움이 유일한 소유자다.
@@ -7069,6 +7170,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
     object_line_font_basis: bool,
     storage: &S,
 ) -> Result<bool, S::Error> {
+    let _forbidden = ForbiddenScope::enter(styles);
     // An impossible box publishes nothing, and this must be the first thing
     // that happens — before the memo invalidation below, which is already a
     // mutation.

@@ -65,6 +65,9 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
         compatibility.target == crate::model::document_compatibility::CompatibilityTarget::MsWord;
     styles.word_spacing =
         word_compat::WordSpacing::for_document(compatibility, profile.hangul2024_layout());
+    styles.user_forbidden =
+        crate::model::forbidden_chars::UserForbiddenChars::from_doc_info(&document.doc_info)
+            .map(std::sync::Arc::new);
     if document.provenance.format == crate::model::provenance::SourceFormat::Hwp5
         && !document.provenance.hwpx_lineage
     {
@@ -679,6 +682,7 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
         legacy_body_symbols: false,
         word_compat_target: false,
         word_spacing: Default::default(),
+        user_forbidden: None,
         source_program_projection_slots: Default::default(),
         script_metrics: Default::default(),
         native_pua_fonts: Default::default(),

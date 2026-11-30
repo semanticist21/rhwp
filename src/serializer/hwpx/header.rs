@@ -143,6 +143,12 @@ where
                 .map_err(|e| SerializeError::XmlError(format!("head tail splice: {e}")))?;
         }
         None => {
+            let forbidden = crate::model::forbidden_chars::word_list_xml(
+                &crate::model::forbidden_chars::lists(&doc.doc_info),
+            );
+            w.get_mut()
+                .write_all(forbidden.as_bytes())
+                .map_err(|e| SerializeError::XmlError(format!("forbiddenWordList: {e}")))?;
             write_compatible_document(
                 &mut w,
                 DocumentCompatibility::from_records(&doc.doc_info),

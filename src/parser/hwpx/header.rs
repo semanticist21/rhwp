@@ -256,6 +256,14 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     // compatibleDocument/docOption/trackchageConfig 등은 본문과 무관한 전역
     // 설정이라 헤더 재생성 시 splice 로 무손실 복원한다.
     doc_info.hwpx_head_tail = extract_head_tail(xml);
+    // 사용자 금칙 문자는 HWP 레코드에도 옮겨 HWP로 저장해도 남게 한다.
+    if let Some(lists) = doc_info
+        .hwpx_head_tail
+        .as_deref()
+        .and_then(crate::model::forbidden_chars::parse_word_list)
+    {
+        crate::model::forbidden_chars::set_record(&mut doc_info, &lists);
+    }
     let target = match doc_info.hwpx_head_tail.as_deref() {
         Some(tail) => parse_compatibility_target(tail, 0),
         None => parse_compatibility_target(xml, 1),

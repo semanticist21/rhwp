@@ -85,6 +85,7 @@ mod tests {
             legacy_body_symbols: false,
             word_compat_target: false,
             word_spacing: Default::default(),
+            user_forbidden: None,
             source_program_projection_slots: Default::default(),
             unsubstituted_font_slots: Default::default(),
             isolated_jamo_font: None,

@@ -8837,6 +8837,18 @@ impl HwpDocument {
         self.core.set_ccl_license_mark(flag).map_err(|e| e.into())
     }
 
+    /// 사용자 금칙 문자 `{lineStart, lineEnd, defaultLineStart, defaultLineEnd}`. 빈 문자열은 기본 값.
+    #[wasm_bindgen(js_name = getForbiddenChars)]
+    pub fn get_forbidden_chars(&self) -> String {
+        self.core.forbidden_chars_json()
+    }
+
+    /// 줄 앞·줄 뒤 금칙 문자를 문서에 적고 줄을 다시 나눈다. 빈 문자열은 기본 값. 바뀌었으면 `true`.
+    #[wasm_bindgen(js_name = setForbiddenChars)]
+    pub fn set_forbidden_chars(&mut self, line_start: &str, line_end: &str) -> bool {
+        self.core.set_forbidden_chars(line_start, line_end)
+    }
+
     /// 표·그림·글상자 수(본문·머리말·꼬리말·바탕쪽). 문서 정보 > 문서 통계.
     #[wasm_bindgen(js_name = getObjectCount)]
     pub fn get_object_count(&self) -> String {

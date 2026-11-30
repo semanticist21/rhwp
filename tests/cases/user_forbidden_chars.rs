@@ -1,0 +1,130 @@
+//! 사용자 금칙 문자(한컴 환경 설정 > 일반 > 금칙 처리 설정)의 줄 나눔과 저장 계약.
+//! 기준은 한컴 12.30 Mac 저장본(`tests/fixtures/user_forbidden_chars`)이다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::wasm_api::HwpDocument;
+use serde_json::Value;
+
+const DIR: &str = "tests/fixtures/user_forbidden_chars";
+/// 한컴 기본 줄 뒤 금칙 목록에 `1`을 더해 글자 코드 차례로 늘어놓은 것(한컴 저장본의 값).
+const LINE_END_1: &str = "$(1<[\\{¢£¤¥§৲৳฿‘“₠₡₢₣₤₥₦₧₨₩₪₫€〈《「『【〔〖〘〚＄（＜［＼｛￠￡￥￦";
+/// 한컴 저장본의 줄 첫 글자 자리(구역·단 정의 조판 부호 16칸 포함).
+const HANCOM_DEFAULT_ROWS: [u32; 6] = [0, 71, 126, 181, 236, 291];
+const HANCOM_LINE_END_1_ROWS: [u32; 6] = [0, 71, 125, 179, 233, 287];
+
+fn open(name: &str) -> HwpDocument {
+    HwpDocument::from_bytes(&std::fs::read(format!("{DIR}/{name}")).unwrap()).unwrap()
+}
+
+fn forbidden(doc: &HwpDocument) -> Value {
+    serde_json::from_str(&doc.get_forbidden_chars()).unwrap()
+}
+
+fn rows(doc: &HwpDocument) -> Vec<u32> {
+    doc.document().sections[0].paragraphs[0]
+        .line_segs
+        .iter()
+        .map(|seg| seg.text_start)
+        .collect()
+}
+
+fn reopen(doc: &HwpDocument, hwpx: bool) -> HwpDocument {
+    let bytes = if hwpx {
+        doc.export_hwpx_native().unwrap()
+    } else {
+        doc.export_hwp_native().unwrap()
+    };
+    HwpDocument::from_bytes(&bytes).unwrap()
+}
+
+#[test]
+fn hancom_saved_lists_load_from_hwp_and_hwpx() {
+    for name in ["line_end_1.hwp", "line_end_1.hwpx"] {
+        let doc = open(name);
+        let lists = forbidden(&doc);
+        assert_eq!(lists["lineStart"], "", "{name}");
+        assert_eq!(lists["lineEnd"], LINE_END_1, "{name}");
+    }
+    let lists = forbidden(&open("default.hwp"));
+    assert_eq!(lists["lineStart"], "");
+    assert_eq!(lists["lineEnd"], "");
+    assert!(lists["defaultLineEnd"]
+        .as_str()
+        .unwrap()
+        .starts_with("(<[\\{"));
+}
+
+#[test]
+fn line_end_list_moves_the_forbidden_char_to_the_next_line_like_hancom() {
+    let mut doc = open("default.hwp");
+    assert_eq!(rows(&doc), HANCOM_DEFAULT_ROWS);
+    let default_end = forbidden(&doc)["defaultLineEnd"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // 창에 적은 차례·겹친 글자·공백은 한컴 저장 꼴로 맞춘다.
+    assert!(doc.set_forbidden_chars("", &format!("{default_end} 1 1")));
+    assert_eq!(forbidden(&doc)["lineEnd"], LINE_END_1);
+    assert_eq!(rows(&doc), HANCOM_LINE_END_1_ROWS);
+    assert!(
+        !doc.set_forbidden_chars("", LINE_END_1),
+        "같은 값은 바꾸지 않는다"
+    );
+
+    for hwpx in [false, true] {
+        let saved = reopen(&doc, hwpx);
+        assert_eq!(forbidden(&saved)["lineEnd"], LINE_END_1, "hwpx={hwpx}");
+        if !hwpx {
+            // HWP는 줄 나눔(LINE_SEG)을 그대로 싣는다.
+            assert_eq!(rows(&saved), HANCOM_LINE_END_1_ROWS);
+        }
+    }
+    // HWP 출처를 HWPX로 쓰면 한컴과 같은 요소를 쓴다.
+    let hwpx = doc.export_hwpx_native().unwrap();
+    let header = header_xml(&hwpx);
+    let hancom = header_xml(&std::fs::read(format!("{DIR}/line_end_1.hwpx")).unwrap());
+    assert_eq!(word_list(&header), word_list(&hancom));
+
+    // 기본 값으로 돌리면 한컴 기본 줄 나눔으로 돌아가고 기본 레코드(0 넷)를 쓴다.
+    assert!(doc.set_forbidden_chars("", &default_end));
+    assert_eq!(forbidden(&doc)["lineEnd"], "");
+    assert_eq!(rows(&doc), HANCOM_DEFAULT_ROWS);
+    assert!(!header_xml(&doc.export_hwpx_native().unwrap()).contains("forbiddenWordList"));
+}
+
+#[test]
+fn hwpx_source_keeps_the_list_through_hwp_and_after_a_change() {
+    let mut doc = open("line_end_1.hwpx");
+    let via_hwp = reopen(&reopen(&doc, false), true);
+    assert_eq!(forbidden(&via_hwp)["lineEnd"], LINE_END_1);
+    // 줄 앞 금칙에서 `%`를 빼면 HWPX 머리 꼬리의 목록도 바뀐다.
+    let start = forbidden(&doc)["defaultLineStart"]
+        .as_str()
+        .unwrap()
+        .replace('%', "");
+    assert!(doc.set_forbidden_chars(&start, LINE_END_1));
+    let saved = reopen(&doc, true);
+    let lists = forbidden(&saved);
+    assert!(!lists["lineStart"].as_str().unwrap().contains('%'));
+    assert!(lists["lineStart"].as_str().unwrap().contains(')'));
+    assert_eq!(lists["lineEnd"], LINE_END_1);
+    let header = header_xml(&doc.export_hwpx_native().unwrap());
+    assert_eq!(header.matches("<hh:forbiddenWordList").count(), 1);
+}
+
+fn header_xml(hwpx: &[u8]) -> String {
+    use std::io::Read;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(hwpx)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("Contents/header.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+fn word_list(header: &str) -> &str {
+    let start = header.find("<hh:forbiddenWordList").unwrap();
+    let end = header.find("</hh:forbiddenWordList>").unwrap();
+    &header[start..end]
+}
