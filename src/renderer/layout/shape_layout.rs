@@ -1416,8 +1416,7 @@ impl LayoutEngine {
             x += hwpunit_to_px(overlay_margin.0, self.dpi);
             y += hwpunit_to_px(overlay_margin.1, self.dpi);
             y += hwpunit_to_px(
-                crate::renderer::float_placement::topbottom_shape_top_margin_hu(common)
-                    + crate::renderer::float_placement::beside_shape_top_margin_hu(common),
+                crate::renderer::float_placement::topbottom_shape_ink_top_hu(common),
                 self.dpi,
             );
             // [#5808] 어울림(Square) **도형**의 왼쪽 바깥여백은 한글이 가로 위치에
@@ -1433,7 +1432,10 @@ impl LayoutEngine {
                     crate::model::shape::HorzAlign::Left | crate::model::shape::HorzAlign::Inside
                 )
             {
-                x += hwpunit_to_px(i32::from(common.margin.left), self.dpi);
+                x += hwpunit_to_px(
+                    i32::from(crate::renderer::float_placement::shape_ink_margin(common).left),
+                    self.dpi,
+                );
             }
             // 자리차지 OLE의 위 여백은 잉크 원점과 본문 예약 높이에 함께 속한다.
             // 일반 문단도 단 이월과 동일한 확정 프레임을 소비한다.

@@ -2402,6 +2402,22 @@ pub(crate) fn topbottom_shape_top_margin_hu(common: &CommonObjAttr) -> i32 {
     }
 }
 
+/// 위쪽 정렬 자리차지·어울림 도형의 잉크를 미는 위 여백. 점유 높이와 본문 배제 상자는 읽은 여백
+/// 그대로 두고, 잉크만 HWP 그림자 몫을 뺀 여백으로 민다(몫은 그림자 본체 원점이 민다).
+pub(crate) fn topbottom_shape_ink_top_hu(common: &CommonObjAttr) -> i32 {
+    if topbottom_shape_top_margin_hu(common) == 0 && beside_shape_top_margin_hu(common) == 0 {
+        0
+    } else {
+        i32::from(shape_ink_margin(common).top)
+    }
+}
+
+/// 도형 잉크를 바깥 상자 안쪽으로 미는 바깥 여백. 한/글 HWP는 그림자 몫을 바깥 여백에 더해 적는데,
+/// 그 몫은 그림자 본체 원점(`shadow::body_origin_hu`)이 따로 밀므로 몫을 뺀 여백으로 민다.
+pub(crate) fn shape_ink_margin(common: &CommonObjAttr) -> crate::model::Padding {
+    crate::model::shape::shadow::clean_margin(common)
+}
+
 /// [#8399] 본문 줄 옆에 흐르는(어울림·Tight·Through) 비-TAC 도형.
 ///
 /// 한/글은 이 도형의 위치 오프셋을 **바깥 여백 상자의 원점**으로 읽는다. 잉크는 여백만큼
@@ -2446,14 +2462,15 @@ pub(crate) fn overlay_shape_margin_origin_hu(common: &CommonObjAttr) -> (i32, i3
     {
         return (0, 0);
     }
+    let margin = shape_ink_margin(common);
     (
         if matches!(common.horz_align, HorzAlign::Left | HorzAlign::Inside) {
-            i32::from(common.margin.left)
+            i32::from(margin.left)
         } else {
             0
         },
         if matches!(common.vert_align, VertAlign::Top | VertAlign::Inside) {
-            i32::from(common.margin.top)
+            i32::from(margin.top)
         } else {
             0
         },

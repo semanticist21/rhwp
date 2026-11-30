@@ -226,3 +226,24 @@ fn rotated_line_reports_its_frame_size_before_rotation() {
         assert!(props.contains(part), "{part}: {props}");
     }
 }
+
+#[test]
+fn hwp_shadow_margin_does_not_push_the_body_twice() {
+    // 한/글은 같은 문서의 HWP(여백에 그림자 몫)와 HWPX(몫 없는 outMargin)를 같은 자리에 그린다.
+    // 왼쪽·위 그림자의 몫은 그림자 본체 원점이 이미 미므로, HWP 여백으로 한 번 더 밀면 안 된다.
+    let frames = |name: &str| {
+        let core = DocumentCore::from_bytes(&read(name)).expect("열기");
+        let tree = core.build_page_render_tree(0).expect("page");
+        let mut frames = Vec::new();
+        rect_frames(&tree.root, &mut frames);
+        frames
+    };
+    let (hwp, hwpx) = (frames("hancom_shadow.hwp"), frames("hancom_shadow.hwpx"));
+    assert_eq!(hwp.len(), hwpx.len());
+    for (a, b) in hwp.iter().zip(&hwpx) {
+        assert!(
+            (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05,
+            "HWP {hwp:?}\nHWPX {hwpx:?}"
+        );
+    }
+}
