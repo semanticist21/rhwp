@@ -3613,11 +3613,27 @@ impl DocumentCore {
             .sections
             .get(section_idx)
             .and_then(|section| section.section_def.cell_grid());
+        let spacing_before = self
+            .document
+            .sections
+            .get(section_idx)
+            .map(|section| section.section_def.column_spacing);
         self.apply_section_def_json(section_idx, json)?;
         Self::renumber_objects_for_section_def(&mut self.document, json);
         // 구역 기본 탭은 composition/측정/배치가 현재 SectionDef에서 읽는다.
         // 공통 문단·글꼴 스타일을 다시 해소할 필요가 없다.
         self.refit_cell_grid(section_idx, grid_before);
+        // 단 사이 간격이 바뀐 구역은 다단 영역의 저장 단·쪽 넘김을 새 간격으로 다시 나눈다.
+        if spacing_before
+            != Some(
+                self.document.sections[section_idx]
+                    .section_def
+                    .column_spacing,
+            )
+        {
+            self.recompose_and_paginate();
+            self.reflow_column_zone_ladders(section_idx);
+        }
         let page_count = self.recompose_and_paginate();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))
     }
@@ -3665,18 +3681,34 @@ impl DocumentCore {
     /// 모든 구역의 SectionDef를 일괄 변경하고 재페이지네이션 (네이티브 에러 타입)
     pub fn set_section_def_all_native(&mut self, json: &str) -> Result<String, HwpError> {
         let count = self.document.sections.len();
-        let grids_before: Vec<_> = self
+        let before: Vec<_> = self
             .document
             .sections
             .iter()
-            .map(|section| section.section_def.cell_grid())
+            .map(|section| {
+                (
+                    section.section_def.cell_grid(),
+                    section.section_def.column_spacing,
+                )
+            })
             .collect();
         for idx in 0..count {
             self.apply_section_def_json(idx, json)?;
         }
         Self::renumber_objects_for_section_def(&mut self.document, json);
-        for (idx, grid_before) in grids_before.into_iter().enumerate() {
+        let mut spacing_changed = Vec::new();
+        for (idx, (grid_before, spacing_before)) in before.into_iter().enumerate() {
             self.refit_cell_grid(idx, grid_before);
+            if spacing_before != self.document.sections[idx].section_def.column_spacing {
+                spacing_changed.push(idx);
+            }
+        }
+        // 단 사이 간격이 바뀐 구역은 다단 영역의 저장 단·쪽 넘김을 새 간격으로 다시 나눈다.
+        if !spacing_changed.is_empty() {
+            self.recompose_and_paginate();
+        }
+        for idx in spacing_changed {
+            self.reflow_column_zone_ladders(idx);
         }
         let page_count = self.recompose_and_paginate();
         Ok(format!("{{\"ok\":true,\"pageCount\":{}}}", page_count))

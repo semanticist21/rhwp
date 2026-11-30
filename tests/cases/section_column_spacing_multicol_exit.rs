@@ -21,6 +21,10 @@
 //!   (45.48pt)로 넘어간다.
 //! - `samples/section_column_spacing/multicol-first-5669.hwp`(rhwp가 만든 두 단으로 시작하는 구역: 문단 0이
 //!   두 단, 문단 1이 한 단, 문단 2가 두 단, 문단 3이 한 단): 구역 첫 두 단 영역도 6/5줄로 나뉜다.
+//! - shortcut.hwp 간격 0 판: 한컴은 다단 영역을 새 간격으로 다시 나눈다. 4쪽 `글씨 크게/작게`(왼쪽 단)와
+//!   `이전 글꼴`(오른쪽 단)이 같은 줄(133.70pt)이다. 5669 판 5쪽은 `문자표`와 `날짜/시간 형식`이 같은
+//!   줄(437.30pt)이고 `문서 끼워 넣기`는 6쪽 첫머리다. 한컴이 간격 0 판을 다시 저장한 파일의
+//!   줄 세로 위치가 그 나눔이다(`SHORTCUT_GAP0_HANCOM_LADDER`).
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::path::Path;
@@ -282,4 +286,117 @@ fn shortcut_gap0_splits_header_band_paragraph_between_text_and_table_rows() {
         "4쪽은 문단 141의 머리 띠 표 줄로 시작해야 한다"
     );
     assert_eq!(core.page_count(), 7);
+}
+
+fn para_with_text(core: &DocumentCore, prefix: &str) -> usize {
+    core.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.text.trim_start().starts_with(prefix))
+        .unwrap_or_else(|| panic!("`{prefix}` 문단"))
+}
+
+fn left_of(lines: &[BodyBox], pi: usize) -> Option<f64> {
+    lines
+        .iter()
+        .filter(|(p, ..)| *p == pi)
+        .map(|(_, left, ..)| *left)
+        .reduce(f64::min)
+}
+
+/// 간격을 바꾼 구역의 다단 영역은 옛 간격으로 저장한 단·쪽 넘김(줄 세로 위치 되감김)이 아니라
+/// 새 높이로 다시 나눈다.
+#[test]
+fn spacing_change_reflows_stored_column_breaks() {
+    for (spacing, page, left, right, next_page_first) in [
+        (0, 3, "글씨 크게/작게", "이전 글꼴", None),
+        (5669, 4, "문자표", "날짜/시간 형식", Some("문서 끼워")),
+    ] {
+        let core = load("samples/basic/shortcut.hwp", Some(spacing));
+        let (lines, _) = boxes(&core, page);
+        let (l, r) = (para_with_text(&core, left), para_with_text(&core, right));
+        let (Some(lt), Some(rt)) = (top_of(&lines, l), top_of(&lines, r)) else {
+            panic!(
+                "간격 {spacing}: {}쪽에 `{left}`·`{right}`가 함께 있어야 한다",
+                page + 1
+            );
+        };
+        assert!(
+            (lt - rt).abs() <= TOL_PX && left_of(&lines, r) > left_of(&lines, l),
+            "간격 {spacing}: {}쪽 `{right}`는 `{left}` 옆 단 같은 줄이어야 한다 ({lt:.2} / {rt:.2})",
+            page + 1
+        );
+        if let Some(first) = next_page_first {
+            let (next, _) = boxes(&core, page + 1);
+            let pi = para_with_text(&core, first);
+            assert!(
+                top_of(&next, pi).is_some() && top_of(&lines, pi).is_none(),
+                "간격 {spacing}: `{first}`는 {}쪽에 있어야 한다",
+                page + 2
+            );
+        }
+    }
+}
+
+/// 한컴 12.30이 간격 0 판을 다시 저장한 shortcut.hwp에서 저장 줄과 세로 위치가 달라진 한 줄 문단
+/// (문단, 세로 위치). 141(한 단 머리 띠 문단의 쪽 나눔)은 저장 줄을 두고 조판이 나누므로 뺀다.
+const SHORTCUT_GAP0_HANCOM_LADDER: [(usize, i32); 39] = [
+    (159, 10500),
+    (160, 12000),
+    (161, 13500),
+    (162, 0),
+    (163, 1500),
+    (164, 3000),
+    (165, 4500),
+    (166, 6000),
+    (167, 7500),
+    (168, 9000),
+    (169, 10500),
+    (170, 12000),
+    (171, 13500),
+    (203, 0),
+    (204, 1500),
+    (205, 3000),
+    (206, 4500),
+    (207, 0),
+    (208, 0),
+    (251, 1500),
+    (252, 3000),
+    (253, 4500),
+    (254, 6000),
+    (255, 7500),
+    (256, 9000),
+    (257, 10500),
+    (258, 0),
+    (259, 1500),
+    (260, 3000),
+    (261, 4500),
+    (262, 6000),
+    (263, 7500),
+    (264, 9000),
+    (265, 10500),
+    (268, 0),
+    (269, 0),
+    (270, 1500),
+    (271, 0),
+    (272, 1500),
+];
+
+/// 간격 0으로 바꾼 shortcut.hwp의 줄 세로 위치는 한컴이 같은 판을 다시 저장한 줄 위치와 같다.
+#[test]
+fn spacing_change_ladder_matches_hancom_resave() {
+    let stored = load("samples/basic/shortcut.hwp", None);
+    let core = load("samples/basic/shortcut.hwp", Some(0));
+    let before = &stored.document().sections[0].paragraphs;
+    let after = &core.document().sections[0].paragraphs;
+    let vpos = |p: &rhwp::model::paragraph::Paragraph| -> Vec<i32> {
+        p.line_segs.iter().map(|s| s.vertical_pos).collect()
+    };
+    for (pi, (a, b)) in before.iter().zip(after).enumerate() {
+        let expected = SHORTCUT_GAP0_HANCOM_LADDER
+            .iter()
+            .find(|(index, _)| *index == pi)
+            .map_or_else(|| vpos(a), |(_, v)| vec![*v]);
+        assert_eq!(vpos(b), expected, "문단 {pi} 줄 세로 위치");
+    }
 }
