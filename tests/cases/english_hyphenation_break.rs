@@ -149,6 +149,10 @@ fn hyphen_mode_keeps_words_hancom_does_not_hyphenate() {
         let doc = fixture(&format!("aaaa {word} end"), 23, 1);
         assert_eq!(rows(&doc)[1].1.split(' ').next().unwrap(), word);
     }
+    // 45바이트보다 긴 소문자 낱말도 음절 판정을 거친다(줄보다 길면 글자 단위로 넘긴다).
+    let long = "a".repeat(60);
+    let doc = fixture(&format!("aaaa {long} end"), 23, 1);
+    assert_eq!(rows(&doc)[0].1, "aaaa");
     // 쉼표가 붙은 낱말은 나눈다.
     let doc = fixture("aaaa internationalization, end", 23, 1);
     assert_eq!(

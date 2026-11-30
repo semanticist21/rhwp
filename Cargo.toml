@@ -285,7 +285,7 @@ wasm-bindgen = { version = "0.2", optional = true }
 cfb = "0.16"
 crc32fast = "1"
 # 영어 하이픈 줄 나눔의 음절 자리(TeX 미국 영어 패턴, 의존 없음·no_std, MIT/Apache-2.0).
-hypher = { version = "0.1.8", default-features = false, features = ["english"] }
+hypher = { version = "0.1.8", default-features = false, features = ["english", "alloc"] }
 des = "0.9"
 flate2 = "1.0"
 byteorder = "1.5"
