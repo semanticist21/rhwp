@@ -1,7 +1,7 @@
 //! [#7503] 등록 글꼴로 커닝한 글자를 커닝 전 폭으로, 커닝한 자리에 그린다.
 //! 캐럿·클릭 위치는 그린 자리를 따르고, 입력마다 등록 글꼴을 다시 해시하지 않는다.
 //!
-//! 글꼴은 저장소의 합성 글꼴이다(`pos A V -80`, `pos T o -40`, 1000 em, advance 600).
+//! 글꼴은 저장소의 합성 글꼴이다(옛 `kern` 표 `A V -80`, `T o -40`, 1000 em, advance 600).
 //! 26pt(34.67px)에서 `A`의 advance는 24.47px이고 `AV` 커닝은 -2.77px이다.
 //! 같은 문서를 글꼴 등록 없이 그린 결과를 커닝 전 기준으로 쓴다.
 
@@ -10,14 +10,23 @@
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 
-const KERNING_FONT: &[u8] = include_bytes!("../fixtures/fonts/RHWPExactKerningSmoke.ttf");
+const KERNING_FONT: &[u8] = include_bytes!("../fixtures/fonts/RHWPExactLegacyKerningSmoke.ttf");
+/// 같은 쌍을 GPOS에만 둔 글꼴. 한컴 12.30은 GPOS 쌍을 쓰지 않는다.
+const GPOS_ONLY_FONT: &[u8] = include_bytes!("../fixtures/fonts/RHWPExactKerningSmoke.ttf");
 const TEXT: &str = "AVTo";
 
 /// 글자모양을 모두 커닝·26pt로 바꾼 새 문서.
+///
+/// 새 문서의 함초롬 글꼴은 엔진의 내장 `kern` 쌍 표로도 커닝하므로, 표가 없는 합성 글꼴
+/// 이름으로 바꿔 등록한 글꼴만 커닝하게 한다.
 fn kerning_blank() -> DocumentCore {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().expect("새 문서 템플릿");
     let mut document = core.document().clone();
+    for font in document.doc_info.font_faces.iter_mut().flatten() {
+        font.raw_data = None;
+        font.name = "RHWP Kerning Boundary".to_string();
+    }
     for char_shape in &mut document.doc_info.char_shapes {
         char_shape.raw_data = None;
         char_shape.kerning = true;
@@ -162,8 +171,8 @@ fn issue_7503_kerned_glyphs_keep_their_natural_width() {
 }
 
 #[test]
-fn unverified_dedicated_font_preserves_rendered_positions_and_widths() {
-    // 동일 glyph·advance·GPOS를 두고 전용 테이블이 추가된 source의 지원 경계를 검사한다.
+fn hancom_dedicated_table_font_kerns_by_its_kern_table() {
+    // 함초롬 글꼴처럼 한컴 전용 HJCT 표가 있어도 한컴은 `kern` 표 값대로 당긴다.
     // name은 선택 테이블이다. 그 디렉터리 항목만 바꿔 실제 글꼴 bytes를 Git에 넣지 않는다.
     let mut font = KERNING_FONT.to_vec();
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
@@ -181,15 +190,25 @@ fn unverified_dedicated_font_preserves_rendered_positions_and_widths() {
         target.copy_from_slice(record);
     }
 
+    let (kerned, _) = fixture(true);
+    let expected = svg_lines(&kerned.render_page_svg_native(0).expect("커닝 SVG"));
+    let (mut core, _) = fixture(false);
+    register_all(&mut core, &font);
+    let after = svg_lines(&core.render_page_svg_native(0).expect("HJCT source SVG"));
+    assert_eq!(
+        after, expected,
+        "HJCT 표가 있어도 `kern` 표대로 당겨야 한다"
+    );
+}
+
+#[test]
+fn gpos_only_pairs_keep_rendered_positions_like_hancom() {
     let (mut core, _) = fixture(false);
     let before = svg_lines(&core.render_page_svg_native(0).expect("기본 위치 SVG"));
     assert_eq!(before.len(), 4, "본문·셀·머리말·각주");
-    register_all(&mut core, &font);
-    let after = svg_lines(&core.render_page_svg_native(0).expect("전용 source SVG"));
-    assert_eq!(
-        after, before,
-        "지원 계약을 확인하지 못한 source로 기본 위치·자연 폭을 바꾸면 안 된다"
-    );
+    register_all(&mut core, GPOS_ONLY_FONT);
+    let after = svg_lines(&core.render_page_svg_native(0).expect("GPOS source SVG"));
+    assert_eq!(after, before, "GPOS에만 있는 쌍으로 자리를 바꾸면 안 된다");
 }
 
 #[test]

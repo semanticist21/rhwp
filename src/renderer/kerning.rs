@@ -4,19 +4,22 @@
 //! face bytes와 face index만 입력받고, 지원 여부와 bounded pair delta 후보를 계산한다. 실제
 //! layout 적용은 후속 단계의 책임이다.
 
-use rustybuzz::{shape, Direction, Feature, GlyphBuffer, UnicodeBuffer};
+use rustybuzz::{Direction, UnicodeBuffer};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use ttf_parser::{gpos::PositioningSubtable, kern, Face, Tag};
+use ttf_parser::{kern, Face, GlyphId};
+
+#[path = "kerning_builtin.rs"]
+mod builtin;
+pub(crate) use builtin::{builtin_kern_face, BuiltinKernFace};
 
 /// Q1에서 portable font blob 경계와 맞춰 동결한 exact source 상한.
 pub(crate) const MAX_KERNING_FONT_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_KERNING_RUN_CODE_POINTS: usize = 4_096;
 pub(crate) const MAX_KERNING_RUN_GLYPHS: usize = 4_096;
 pub(crate) const MAX_KERNING_ADJACENT_PAIRS: usize = 4_095;
-pub(crate) const MAX_KERNING_TRACE_RECORDS_PER_RUN: usize = 4_096;
 /// 한 문단 transaction에서 최초 run, 공백 fallback, line-boundary 재측정이
 /// 함께 소비할 수 있는 segment 상한이다.
 pub(crate) const MAX_KERNING_PARAGRAPH_SEGMENTS: usize = 256;
@@ -485,7 +488,6 @@ pub(crate) enum ExactFontSourceResolutionReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum KerningCapability {
-    GposKern,
     LegacyKern,
     Unsupported,
 }
@@ -497,7 +499,6 @@ pub(crate) enum KerningCapabilityFallbackReason {
     FontByteLimitExceeded,
     MalformedSfnt,
     PairTableUnsupported,
-    HancomFontPairContractUnverified,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -533,7 +534,6 @@ pub(crate) enum KerningRunFallbackReason {
     FontByteLimitExceeded,
     MalformedSfnt,
     PairTableUnsupported,
-    HancomFontPairContractUnverified,
     RunCodePointLimitExceeded,
     RunGlyphLimitExceeded,
 }
@@ -555,12 +555,6 @@ pub(crate) enum KerningPairCandidateFallbackReason {
     FontSourceMismatch,
     ShapingUnavailable,
     UnsupportedDirection,
-    ShapedGlyphLimitExceeded,
-    NominalGlyphIdentityChanged,
-    NominalClusterChanged,
-    KerningGlyphIdentityChanged,
-    KerningClusterChanged,
-    TraceRecordLimitExceeded,
 }
 
 /// 기존 문자 경계값에 exact pair delta를 반영한 공통 run 측정의 최종 상태다.
@@ -660,6 +654,9 @@ pub(crate) struct KerningParagraphScalarStyle {
     pub requested: bool,
     pub effective_font_size_px: f64,
     pub width_ratio: f64,
+    /// 글꼴 파일을 등록하지 않은 slot이 쓰는 내장 `kern` 쌍 표다.
+    #[serde(skip)]
+    pub builtin: Option<&'static BuiltinKernFace>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -710,10 +707,8 @@ pub(crate) struct KerningParagraphMeasurement {
     pub code_point_count: usize,
     pub code_point_limit_exceeded: bool,
     pub bounded_segment_count: usize,
-    /// 최초 homogeneous run과 공백 fallback run을 실제 측정한 횟수다.
+    /// homogeneous run을 실제 측정한 횟수다.
     pub attempted_segment_count: usize,
-    /// nominal identity 실패 때문에 공백 경계 fallback을 실행한 homogeneous run 수다.
-    pub whitespace_fallback_run_count: usize,
     pub segment_limit_exceeded: bool,
     pub base_positions: Vec<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -754,7 +749,6 @@ pub(crate) fn compose_kerning_paragraph_measurement(
         base_positions,
         segments,
         attempted_segment_count,
-        0,
         false,
     )
 }
@@ -764,7 +758,6 @@ fn compose_kerning_paragraph_measurement_accounted(
     base_positions: Vec<f64>,
     segments: Vec<KerningParagraphSegmentMeasurement>,
     attempted_segment_count: usize,
-    whitespace_fallback_run_count: usize,
     execution_limit_exceeded: bool,
 ) -> KerningParagraphMeasurement {
     let code_point_limit_exceeded = code_point_count > MAX_KERNING_RUN_CODE_POINTS;
@@ -783,7 +776,6 @@ fn compose_kerning_paragraph_measurement_accounted(
                 bounded_segment_count,
                 attempted_segment_count: attempted_segment_count
                     .min(MAX_KERNING_PARAGRAPH_SEGMENTS),
-                whitespace_fallback_run_count,
                 segment_limit_exceeded,
                 base_positions,
                 pair_adjusted_positions: None,
@@ -873,7 +865,6 @@ fn compose_kerning_paragraph_measurement_accounted(
             code_point_limit_exceeded: false,
             bounded_segment_count,
             attempted_segment_count,
-            whitespace_fallback_run_count,
             segment_limit_exceeded: false,
             base_positions,
             pair_adjusted_positions: None,
@@ -907,7 +898,6 @@ fn compose_kerning_paragraph_measurement_accounted(
         code_point_limit_exceeded: false,
         bounded_segment_count,
         attempted_segment_count,
-        whitespace_fallback_run_count,
         segment_limit_exceeded: false,
         base_positions,
         pair_adjusted_positions: Some(adjusted_positions),
@@ -959,7 +949,7 @@ pub(crate) struct KerningPairCandidateDecision {
 
 /// exact source 검증과 face parse를 한 번만 수행하고 여러 bounded run에서 재사용한다.
 pub(crate) struct KerningPairEngine<'a> {
-    face: rustybuzz::Face<'a>,
+    face: Face<'a>,
     capability: KerningCapabilityDecision,
 }
 
@@ -1004,9 +994,6 @@ impl From<KerningCapabilityFallbackReason> for KerningRunFallbackReason {
             KerningCapabilityFallbackReason::FontByteLimitExceeded => Self::FontByteLimitExceeded,
             KerningCapabilityFallbackReason::MalformedSfnt => Self::MalformedSfnt,
             KerningCapabilityFallbackReason::PairTableUnsupported => Self::PairTableUnsupported,
-            KerningCapabilityFallbackReason::HancomFontPairContractUnverified => {
-                Self::HancomFontPairContractUnverified
-            }
         }
     }
 }
@@ -1138,25 +1125,9 @@ fn inspect_verified_exact_font_kerning(
         );
     };
 
-    // 한컴 전용 테이블을 가진 글꼴은 일반 SFNT pair 계약이 검증되지 않았다.
-    // 함초롬바탕 Print는 동일 글리프에서도 GPOS/kern 조정을 쓰지 않는다.
-    // 전용 규칙을 일반 커닝으로 추정하지 않고 기존 기본 위치를 보존한다.
-    if face.raw_face().table(Tag::from_bytes(b"HJCT")).is_some() {
-        return KerningCapabilityDecision {
-            capability: KerningCapability::Unsupported,
-            fallback_reason: Some(
-                KerningCapabilityFallbackReason::HancomFontPairContractUnverified,
-            ),
-            font_source_sha256: Some(digest),
-            font_bytes: source.bytes.len(),
-            face_index: source.face_index,
-            units_per_em: Some(face.units_per_em()),
-        };
-    }
-
-    let capability = if has_gpos_kern_pair_lookup(&face) {
-        KerningCapability::GposKern
-    } else if has_legacy_horizontal_format0(&face) {
+    // 한컴 12.30 Mac은 옛 `kern` 표의 쌍만 쓰고 GPOS `kern`은 쓰지 않는다. 한컴 전용
+    // HJCT 표가 있는 함초롬 글꼴도 `kern` 표 값대로 당긴다(26pt PDF 저장, 2026-12-01).
+    let capability = if has_legacy_horizontal_format0(&face) {
         KerningCapability::LegacyKern
     } else {
         KerningCapability::Unsupported
@@ -1283,8 +1254,8 @@ fn prepare_verified_kerning_pair_engine<'a>(
     source: ExactFontSource<'a>,
     capability: KerningCapabilityDecision,
 ) -> Result<KerningPairEngine<'a>, KerningPairCandidateFallbackReason> {
-    let face = rustybuzz::Face::from_slice(source.bytes, source.face_index)
-        .ok_or(KerningPairCandidateFallbackReason::ShapingUnavailable)?;
+    let face = Face::parse(source.bytes, source.face_index)
+        .map_err(|_| KerningPairCandidateFallbackReason::ShapingUnavailable)?;
     Ok(KerningPairEngine { face, capability })
 }
 
@@ -1416,6 +1387,7 @@ impl<'a> KerningLayoutSession<'a> {
         base_positions: Vec<f64>,
         effective_font_size_px: f64,
         width_ratio: f64,
+        builtin: Option<&BuiltinKernFace>,
     ) -> KerningRunMeasurement {
         let handle = requested
             .then(|| self.registry.handle_for_slot(slot).cloned())
@@ -1427,6 +1399,7 @@ impl<'a> KerningLayoutSession<'a> {
             effective_font_size_px,
             width_ratio,
             handle.as_ref(),
+            builtin,
             &mut self.source_session,
         )
     }
@@ -1438,7 +1411,6 @@ fn paragraph_measurement_fail_closed(
     base_positions: Vec<f64>,
     reason: KerningParagraphMeasurementFallbackReason,
     attempted_segment_count: usize,
-    whitespace_fallback_run_count: usize,
     segment_limit_exceeded: bool,
 ) -> KerningParagraphMeasurement {
     KerningParagraphMeasurement {
@@ -1448,7 +1420,6 @@ fn paragraph_measurement_fail_closed(
         code_point_limit_exceeded,
         bounded_segment_count: 0,
         attempted_segment_count: attempted_segment_count.min(MAX_KERNING_PARAGRAPH_SEGMENTS),
-        whitespace_fallback_run_count,
         segment_limit_exceeded,
         base_positions,
         pair_adjusted_positions: None,
@@ -1464,19 +1435,10 @@ fn same_kerning_scalar_style(
         && left.requested == right.requested
         && left.effective_font_size_px.to_bits() == right.effective_font_size_px.to_bits()
         && left.width_ratio.to_bits() == right.width_ratio.to_bits()
-}
-
-fn needs_whitespace_identity_fallback(measurement: &KerningRunMeasurement) -> bool {
-    matches!(
-        measurement
-            .candidate
-            .as_ref()
-            .and_then(|candidate| candidate.fallback_reason),
-        Some(
-            KerningPairCandidateFallbackReason::NominalGlyphIdentityChanged
-                | KerningPairCandidateFallbackReason::NominalClusterChanged
-        )
-    )
+        && match (left.builtin, right.builtin) {
+            (Some(left), Some(right)) => std::ptr::eq(left, right),
+            (left, right) => left.is_none() && right.is_none(),
+        }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1502,6 +1464,7 @@ fn measure_kerning_paragraph_range(
         base_positions[start_index..=end_index].to_vec(),
         style.effective_font_size_px,
         style.width_ratio,
+        style.builtin,
     );
     Some(KerningParagraphSegmentMeasurement {
         start_index,
@@ -1515,10 +1478,9 @@ fn measure_kerning_paragraph_range(
 ///
 /// `scalar_styles`는 Unicode scalar와 1:1이고 `hard_boundaries`는 `N+1` 문자
 /// 경계와 1:1이다. inline control이 scalar 사이에 있으면 그 위치를 `true`로
-/// 넘긴다. 탭과 강제 줄바꿈은 문자 자체로 차단한다. nominal glyph/cluster identity
-/// 실패 run만 공백 경계의 비공백 sub-run으로 한 번 재분할한다.
+/// 넘긴다. 탭과 강제 줄바꿈은 문자 자체로 차단한다.
 ///
-/// 최초 run과 fallback sub-run을 합쳐 256회까지만 측정한다. 다음 측정이 필요하면
+/// run은 256회까지만 측정한다. 다음 측정이 필요하면
 /// 이미 계산한 일부 결과를 버리고 문단 전체를 base positions로 rollback한다.
 pub(crate) fn measure_kerning_paragraph_segments(
     text: &str,
@@ -1537,7 +1499,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             base_positions,
             KerningParagraphMeasurementFallbackReason::CodePointLimitExceeded,
             0,
-            0,
             false,
         );
     }
@@ -1547,7 +1508,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             false,
             base_positions,
             KerningParagraphMeasurementFallbackReason::ScalarStyleCountMismatch,
-            0,
             0,
             false,
         );
@@ -1559,7 +1519,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             base_positions,
             KerningParagraphMeasurementFallbackReason::HardBoundaryCountMismatch,
             0,
-            0,
             false,
         );
     }
@@ -1569,7 +1528,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             false,
             base_positions,
             KerningParagraphMeasurementFallbackReason::BasePositionCountMismatch,
-            0,
             0,
             false,
         );
@@ -1581,7 +1539,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             base_positions,
             KerningParagraphMeasurementFallbackReason::BasePositionNonFinite,
             0,
-            0,
             false,
         );
     }
@@ -1591,7 +1548,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
             false,
             base_positions,
             KerningParagraphMeasurementFallbackReason::BasePositionNonMonotonic,
-            0,
             0,
             false,
         );
@@ -1607,7 +1563,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
 
     let mut segments = Vec::new();
     let mut attempted_segment_count = 0usize;
-    let mut whitespace_fallback_run_count = 0usize;
     let mut start_index = 0usize;
     while start_index < code_point_count {
         if matches!(characters[start_index], '\t' | '\n' | '\r') {
@@ -1641,54 +1596,11 @@ pub(crate) fn measure_kerning_paragraph_segments(
                 base_positions,
                 KerningParagraphMeasurementFallbackReason::SegmentExecutionLimitExceeded,
                 attempted_segment_count,
-                whitespace_fallback_run_count,
                 true,
             );
         };
 
-        let has_whitespace = characters[start_index..end_index]
-            .iter()
-            .any(|character| character.is_whitespace());
-        if needs_whitespace_identity_fallback(&initial.measurement) && has_whitespace {
-            whitespace_fallback_run_count += 1;
-            let mut fallback_start = start_index;
-            while fallback_start < end_index {
-                while fallback_start < end_index && characters[fallback_start].is_whitespace() {
-                    fallback_start += 1;
-                }
-                if fallback_start == end_index {
-                    break;
-                }
-                let mut fallback_end = fallback_start + 1;
-                while fallback_end < end_index && !characters[fallback_end].is_whitespace() {
-                    fallback_end += 1;
-                }
-                let Some(fallback) = measure_kerning_paragraph_range(
-                    text,
-                    &byte_offsets,
-                    &base_positions,
-                    fallback_start,
-                    fallback_end,
-                    style,
-                    transaction,
-                    &mut attempted_segment_count,
-                ) else {
-                    return paragraph_measurement_fail_closed(
-                        code_point_count,
-                        false,
-                        base_positions,
-                        KerningParagraphMeasurementFallbackReason::SegmentExecutionLimitExceeded,
-                        attempted_segment_count,
-                        whitespace_fallback_run_count,
-                        true,
-                    );
-                };
-                segments.push(fallback);
-                fallback_start = fallback_end;
-            }
-        } else {
-            segments.push(initial);
-        }
+        segments.push(initial);
         start_index = end_index;
     }
 
@@ -1697,7 +1609,6 @@ pub(crate) fn measure_kerning_paragraph_segments(
         base_positions,
         segments,
         attempted_segment_count,
-        whitespace_fallback_run_count,
         false,
     )
 }
@@ -1862,39 +1773,8 @@ impl<'input, 'registry, 'transaction>
                     KerningParagraphMeasurementFallbackReason::SegmentExecutionLimitExceeded,
                 );
             };
-            let has_whitespace = self.characters[run_start..run_end]
-                .iter()
-                .any(|character| character.is_whitespace());
-            if needs_whitespace_identity_fallback(&initial.measurement) && has_whitespace {
-                let mut fallback_start = run_start;
-                while fallback_start < run_end {
-                    while fallback_start < run_end
-                        && self.characters[fallback_start].is_whitespace()
-                    {
-                        fallback_start += 1;
-                    }
-                    if fallback_start == run_end {
-                        break;
-                    }
-                    let mut fallback_end = fallback_start + 1;
-                    while fallback_end < run_end && !self.characters[fallback_end].is_whitespace() {
-                        fallback_end += 1;
-                    }
-                    let Some(fallback) =
-                        self.measure_boundary_segment(fallback_start, fallback_end, style)
-                    else {
-                        return self.fail(
-                            KerningParagraphMeasurementFallbackReason::SegmentExecutionLimitExceeded,
-                        );
-                    };
-                    pair_delta += fallback.measurement.total_width
-                        - positions_width(&fallback.measurement.base_positions);
-                    fallback_start = fallback_end;
-                }
-            } else {
-                pair_delta += initial.measurement.total_width
-                    - positions_width(&initial.measurement.base_positions);
-            }
+            pair_delta += initial.measurement.total_width
+                - positions_width(&initial.measurement.base_positions);
             run_start = run_end;
         }
 
@@ -1995,6 +1875,7 @@ pub(crate) fn compute_kerning_run_measurement(
     effective_font_size_px: f64,
     width_ratio: f64,
     source_handle: Option<&ExactFontSourceHandle>,
+    builtin: Option<&BuiltinKernFace>,
     session: &mut KerningSourceSession<'_>,
 ) -> KerningRunMeasurement {
     let observed_code_points = text.chars().take(MAX_KERNING_RUN_CODE_POINTS + 1).count();
@@ -2065,13 +1946,45 @@ pub(crate) fn compute_kerning_run_measurement(
     }
 
     let Some(handle) = source_handle.as_ref() else {
-        return baseline(
-            KerningRunMeasurementDisposition::ExactSourceUnavailable,
-            Some(KerningRunMeasurementFallbackReason::ExactSourceUnavailable),
-            None,
-            None,
-            base_positions,
-        );
+        // 글꼴 파일이 없으면 한컴이 커닝하는 상용 글꼴의 내장 쌍 표로 당긴다.
+        let Some(face) = builtin else {
+            return baseline(
+                KerningRunMeasurementDisposition::ExactSourceUnavailable,
+                Some(KerningRunMeasurementFallbackReason::ExactSourceUnavailable),
+                None,
+                None,
+                base_positions,
+            );
+        };
+        let candidate = compute_builtin_pair_candidate(text, face);
+        return match candidate.status {
+            KerningPairCandidateStatus::AdjustmentCandidate => apply_pair_candidate(
+                base_positions,
+                effective_font_size_px,
+                width_ratio,
+                None,
+                code_point_count,
+                bounded_segment_count,
+                None,
+                candidate,
+            ),
+            KerningPairCandidateStatus::NoAdjustmentCandidate => baseline(
+                KerningRunMeasurementDisposition::NoPairAdjustment,
+                None,
+                None,
+                Some(candidate),
+                base_positions,
+            ),
+            KerningPairCandidateStatus::NotEligible | KerningPairCandidateStatus::FailClosed => {
+                baseline(
+                    KerningRunMeasurementDisposition::FailClosed,
+                    Some(KerningRunMeasurementFallbackReason::PairCandidateFailClosed),
+                    None,
+                    Some(candidate),
+                    base_positions,
+                )
+            }
+        };
     };
     let session_trace = session.prepare(handle);
     if session_trace.status != KerningSourceSessionStatus::Ready {
@@ -2119,7 +2032,7 @@ pub(crate) fn compute_kerning_run_measurement(
             source_handle,
             code_point_count,
             bounded_segment_count,
-            session_trace,
+            Some(session_trace),
             candidate,
         ),
     }
@@ -2132,7 +2045,7 @@ fn apply_pair_candidate(
     source_handle: Option<ExactFontSourceHandle>,
     code_point_count: usize,
     bounded_segment_count: usize,
-    session: KerningSourceSessionTrace,
+    session: Option<KerningSourceSessionTrace>,
     candidate: KerningPairCandidateDecision,
 ) -> KerningRunMeasurement {
     let fail_closed = |reason, candidate, base_positions: Vec<f64>| KerningRunMeasurement {
@@ -2147,7 +2060,7 @@ fn apply_pair_candidate(
         total_width: positions_width(&base_positions),
         base_positions,
         pair_adjusted_positions: None,
-        session: Some(session.clone()),
+        session: session.clone(),
         candidate: Some(candidate),
     };
 
@@ -2259,7 +2172,7 @@ fn apply_pair_candidate(
         pair_adjusted_positions: Some(pair_adjusted_positions),
         advance_deltas,
         glyph_position_deltas,
-        session: Some(session),
+        session,
         candidate: Some(candidate),
     }
 }
@@ -2295,10 +2208,10 @@ fn capability_for_resolution_failure(
     )
 }
 
-/// 동일 exact face를 `kern=0`과 `kern=1`로 shaping해 위치 delta 후보만 계산한다.
+/// exact face의 옛 `kern` 표에서 인접 글자 쌍의 위치 delta 후보만 계산한다.
 ///
-/// nominal glyph·cluster 및 off/on glyph·cluster가 하나라도 달라지면 기존 layout에 안전하게 투영할 수
-/// 없으므로 fail-closed한다. 반환된 `AdjustmentCandidate`도 아직 positions에 적용됐다는 뜻은 아니다.
+/// 글자마다 cmap의 기본 글리프로 쌍을 찾으므로 글리프·cluster 대응이 바뀌지 않는다.
+/// 반환된 `AdjustmentCandidate`도 아직 positions에 적용됐다는 뜻은 아니다.
 pub(crate) fn compute_kerning_pair_candidate(
     text: &str,
     engine: &KerningPairEngine<'_>,
@@ -2336,169 +2249,144 @@ pub(crate) fn compute_kerning_pair_candidate(
             KerningPairCandidateFallbackReason::FontSourceMismatch,
         );
     }
-
-    let nominal: Vec<(u32, u32)> = text
-        .char_indices()
-        .map(|(cluster, character)| {
-            (
-                engine
-                    .face
-                    .glyph_index(character)
-                    .map_or(0, |glyph| u32::from(glyph.0)),
-                u32::try_from(cluster).expect("bounded run cluster fits in u32"),
-            )
-        })
-        .collect();
-
-    let (direction, off) = shape_with_kerning(&engine.face, text, 0);
-    let (_, on) = shape_with_kerning(&engine.face, text, 1);
-    if direction != Direction::LeftToRight {
+    if !is_left_to_right(text) {
         return KerningPairCandidateDecision::fail_closed(
             gate,
             KerningPairCandidateStatus::FailClosed,
             KerningPairCandidateFallbackReason::UnsupportedDirection,
         );
     }
-    if off.len() > MAX_KERNING_RUN_GLYPHS || on.len() > MAX_KERNING_RUN_GLYPHS {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::ShapedGlyphLimitExceeded,
-        );
-    }
-    if off.len() != nominal.len()
-        || off
-            .glyph_infos()
-            .iter()
-            .zip(&nominal)
-            .any(|(glyph, expected)| glyph.glyph_id != expected.0)
-    {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::NominalGlyphIdentityChanged,
-        );
-    }
-    if off
-        .glyph_infos()
-        .iter()
-        .zip(&nominal)
-        .any(|(glyph, expected)| glyph.cluster != expected.1)
-    {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::NominalClusterChanged,
-        );
-    }
-    if off.len() != on.len()
-        || off
-            .glyph_infos()
-            .iter()
-            .zip(on.glyph_infos())
-            .any(|(left, right)| left.glyph_id != right.glyph_id)
-    {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::KerningGlyphIdentityChanged,
-        );
-    }
-    if off
-        .glyph_infos()
-        .iter()
-        .zip(on.glyph_infos())
-        .any(|(left, right)| left.cluster != right.cluster)
-    {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::KerningClusterChanged,
-        );
-    }
-    if off.len() > MAX_KERNING_TRACE_RECORDS_PER_RUN {
-        return KerningPairCandidateDecision::fail_closed(
-            gate,
-            KerningPairCandidateStatus::FailClosed,
-            KerningPairCandidateFallbackReason::TraceRecordLimitExceeded,
-        );
-    }
 
-    let mut position_deltas = Vec::new();
-    let mut total_x_advance_delta = 0_i64;
-    for (index, ((glyph, off_position), on_position)) in off
-        .glyph_infos()
-        .iter()
-        .zip(off.glyph_positions())
-        .zip(on.glyph_positions())
-        .enumerate()
-    {
-        let delta = KerningGlyphPositionDelta {
-            glyph_index: index,
-            glyph_id: glyph.glyph_id,
-            cluster: glyph.cluster,
-            x_advance: i64::from(on_position.x_advance) - i64::from(off_position.x_advance),
-            y_advance: i64::from(on_position.y_advance) - i64::from(off_position.y_advance),
-            x_offset: i64::from(on_position.x_offset) - i64::from(off_position.x_offset),
-            y_offset: i64::from(on_position.y_offset) - i64::from(off_position.y_offset),
-        };
-        total_x_advance_delta += delta.x_advance;
-        if delta.x_advance != 0
-            || delta.y_advance != 0
-            || delta.x_offset != 0
-            || delta.y_offset != 0
-        {
-            position_deltas.push(delta);
-        }
-    }
+    let face = &engine.face;
+    let glyph = |character: char| face.glyph_index(character).unwrap_or(GlyphId(0));
+    let position_deltas = legacy_pair_deltas(
+        text,
+        |character| u32::from(glyph(character).0),
+        |left, right| legacy_kern_value(face, glyph(left), glyph(right)),
+    );
+    pair_candidate_decision(
+        gate.capability,
+        gate.font_source_sha256.clone(),
+        gate.face_index,
+        gate.units_per_em,
+        observed_code_points,
+        position_deltas,
+    )
+}
 
+/// 내장 쌍 표(`kerning_builtin.rs`)로 같은 후보를 만든다. 글리프 번호 대신 글자 코드를 싣는다.
+fn compute_builtin_pair_candidate(
+    text: &str,
+    face: &BuiltinKernFace,
+) -> KerningPairCandidateDecision {
+    let left_to_right = is_left_to_right(text);
+    let mut decision = pair_candidate_decision(
+        KerningCapability::LegacyKern,
+        None,
+        0,
+        Some(face.units_per_em),
+        text.chars().count(),
+        if left_to_right {
+            legacy_pair_deltas(text, u32::from, |left, right| face.pair(left, right))
+        } else {
+            Vec::new()
+        },
+    );
+    if !left_to_right {
+        decision.status = KerningPairCandidateStatus::FailClosed;
+        decision.fallback_reason = Some(KerningPairCandidateFallbackReason::UnsupportedDirection);
+    }
+    decision
+}
+
+fn pair_candidate_decision(
+    capability: KerningCapability,
+    font_source_sha256: Option<String>,
+    face_index: u32,
+    units_per_em: Option<u16>,
+    glyph_count: usize,
+    position_deltas: Vec<KerningGlyphPositionDelta>,
+) -> KerningPairCandidateDecision {
     KerningPairCandidateDecision {
         status: if position_deltas.is_empty() {
             KerningPairCandidateStatus::NoAdjustmentCandidate
         } else {
             KerningPairCandidateStatus::AdjustmentCandidate
         },
-        capability: gate.capability,
-        font_source_sha256: gate.font_source_sha256.clone(),
-        face_index: gate.face_index,
-        units_per_em: gate.units_per_em,
-        glyph_count: off.len(),
-        examined_pair_count: off.len().saturating_sub(1).min(MAX_KERNING_ADJACENT_PAIRS),
+        capability,
+        font_source_sha256,
+        face_index,
+        units_per_em,
+        glyph_count,
+        examined_pair_count: glyph_count
+            .saturating_sub(1)
+            .min(MAX_KERNING_ADJACENT_PAIRS),
         adjusted_position_count: position_deltas.len(),
-        total_x_advance_delta,
+        total_x_advance_delta: position_deltas.iter().map(|delta| delta.x_advance).sum(),
         position_deltas,
         fallback_reason: None,
     }
 }
 
-fn shape_with_kerning(
-    face: &rustybuzz::Face<'_>,
+/// 인접 글자 쌍의 간격을 왼쪽 글자의 전진에 싣는다.
+///
+/// 한컴은 공백 뒤 글자와의 쌍(` A`)은 당기지 않고, 글자 뒤 공백과의 쌍(`V `)은 당긴다
+/// (Times New Roman 26pt `AV To`에서 `V ` −37/2048em, Arial ` T`는 그대로, 2026-12-01).
+fn legacy_pair_deltas(
     text: &str,
-    feature_value: u32,
-) -> (Direction, GlyphBuffer) {
+    glyph_id: impl Fn(char) -> u32,
+    pair: impl Fn(char, char) -> i16,
+) -> Vec<KerningGlyphPositionDelta> {
+    let mut deltas = Vec::new();
+    let mut previous: Option<(usize, usize, char)> = None;
+    for (index, (cluster, character)) in text.char_indices().enumerate() {
+        if let Some((left_index, left_cluster, left)) = previous {
+            let value = if left.is_whitespace() {
+                0
+            } else {
+                pair(left, character)
+            };
+            if value != 0 {
+                deltas.push(KerningGlyphPositionDelta {
+                    glyph_index: left_index,
+                    glyph_id: glyph_id(left),
+                    cluster: u32::try_from(left_cluster).expect("bounded run cluster fits in u32"),
+                    x_advance: i64::from(value),
+                    y_advance: 0,
+                    x_offset: 0,
+                    y_offset: 0,
+                });
+            }
+        }
+        previous = Some((index, cluster, character));
+    }
+    deltas
+}
+
+fn is_left_to_right(text: &str) -> bool {
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
-    let direction = buffer.direction();
-    let feature = Feature::new(Tag::from_bytes(b"kern"), feature_value, ..);
-    (direction, shape(face, &[feature], buffer))
+    buffer.direction() == Direction::LeftToRight
 }
 
-fn has_gpos_kern_pair_lookup(face: &Face<'_>) -> bool {
-    let Some(gpos) = face.tables().gpos else {
-        return false;
+/// 가로·비교차 format 0 하위 표의 쌍 값을 더한다(Windows `GetKerningPairs`와 같은 범위).
+fn legacy_kern_value(face: &Face<'_>, left: GlyphId, right: GlyphId) -> i16 {
+    let Some(table) = face.tables().kern else {
+        return 0;
     };
-    let Some(feature) = gpos.features.find(Tag::from_bytes(b"kern")) else {
-        return false;
-    };
-    feature.lookup_indices.into_iter().any(|lookup_index| {
-        gpos.lookups.get(lookup_index).is_some_and(|lookup| {
-            lookup
-                .subtables
-                .into_iter::<PositioningSubtable<'_>>()
-                .any(|subtable| matches!(subtable, PositioningSubtable::Pair(_)))
+    table
+        .subtables
+        .into_iter()
+        .filter(|subtable| {
+            subtable.horizontal
+                && !subtable.variable
+                && !subtable.has_cross_stream
+                && !subtable.has_state_machine
+                && matches!(subtable.format, kern::Format::Format0(_))
         })
-    })
+        .filter_map(|subtable| subtable.glyphs_kerning(left, right))
+        .fold(0_i16, i16::saturating_add)
 }
 
 fn has_legacy_horizontal_format0(face: &Face<'_>) -> bool {

@@ -1515,6 +1515,16 @@ fn prepare_paragraph_projection(
             requested: text_style.kerning,
             effective_font_size_px,
             width_ratio,
+            builtin: text_style
+                .kerning
+                .then(|| {
+                    crate::renderer::kerning::builtin_kern_face(
+                        &text_style.font_family,
+                        text_style.italic,
+                        language_index,
+                    )
+                })
+                .flatten(),
         });
         shaping_scalar_styles.push(
             crate::renderer::shaping_paragraph::HorizontalShapingParagraphScalarStyle {
@@ -1588,7 +1598,16 @@ fn prepare_paragraph_kerning(
     if !paragraph_requests_kerning {
         return None;
     }
-    let context = styles.kerning_measurement_context.as_ref()?.clone();
+    // 글꼴 파일을 하나도 등록하지 않은 문서도 내장 `kern` 쌍 표로 당길 수 있다.
+    // 그때는 빈 registry로 이 문단만의 측정 context를 만든다.
+    let context = styles
+        .kerning_measurement_context
+        .clone()
+        .unwrap_or_else(|| {
+            std::sync::Arc::new(crate::renderer::kerning::KerningMeasurementContext::new(
+                Default::default(),
+            ))
+        });
     let projection =
         prepare_paragraph_projection(para, text_chars, styles, space_metric, inline_controls)?;
     if !projection

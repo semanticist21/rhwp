@@ -4,7 +4,7 @@
 mod kerning;
 
 use kerning::{
-    compose_kerning_paragraph_measurement, compute_kerning_pair_candidate,
+    builtin_kern_face, compose_kerning_paragraph_measurement, compute_kerning_pair_candidate,
     compute_kerning_run_measurement, decide_kerning_run_gate, identify_exact_font_source,
     inspect_exact_font_kerning, measure_kerning_paragraph_segments, prepare_kerning_pair_engine,
     resolve_exact_font_source, ExactFontRegistryError, ExactFontRegistryRegistration,
@@ -25,7 +25,11 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 const NOTO_REGULAR: &[u8] = include_bytes!("../../ttfs/opensource/NotoSansKR-Regular.ttf");
 const NO_PAIR_TABLE: &[u8] = include_bytes!("../fixtures/fonts/RHWPBitmapSvgGlyphSmoke.ttf");
-const EXACT_KERNING_SMOKE: &[u8] = include_bytes!("../fixtures/fonts/RHWPExactKerningSmoke.ttf");
+/// 한컴 12.30처럼 옛 `kern` 표 쌍만 쓰므로 exact source 검사는 `kern` 표 글꼴로 한다.
+const EXACT_KERNING_SMOKE: &[u8] =
+    include_bytes!("../fixtures/fonts/RHWPExactLegacyKerningSmoke.ttf");
+/// 같은 글리프·쌍을 GPOS에만 둔 글꼴. R4E fixture는 이 글꼴을 기준으로 만들어졌다.
+const GPOS_KERNING_SMOKE: &[u8] = include_bytes!("../fixtures/fonts/RHWPExactKerningSmoke.ttf");
 #[cfg(not(target_arch = "wasm32"))]
 const R4E_RUNTIME_FIXTURE: &[u8] = include_bytes!(
     "../../mydocs/tech/investigations/issue-4968/fixtures/kerning_runtime_fixture.hwpx"
@@ -327,7 +331,8 @@ fn issue_4968_r4e_native_runtime_probe_registers_exact_slots_and_changes_only_k1
     let manifest: serde_json::Value =
         serde_json::from_str(R4E_RUNTIME_MANIFEST).expect("R4E manifest JSON");
     let fixture_sha256 = issue_4968_r4e_sha256_hex(R4E_RUNTIME_FIXTURE);
-    let font_sha256 = issue_4968_r4e_sha256_hex(EXACT_KERNING_SMOKE);
+    // fixture manifest는 GPOS 글꼴을 기록한다. 등록은 같은 쌍을 `kern` 표에 둔 글꼴로 한다.
+    let font_sha256 = issue_4968_r4e_sha256_hex(GPOS_KERNING_SMOKE);
     assert_eq!(
         manifest
             .get("inputSha256")
@@ -503,12 +508,16 @@ fn replace_table_with_legacy_kern(font: &[u8], replace_tag: &[u8; 4]) -> Vec<u8>
 
 #[test]
 fn issue_4968_capability_precedence_and_failure_reasons_are_structured() {
+    // 한컴 12.30은 GPOS `kern`을 쓰지 않는다. GPOS에만 쌍이 있으면 커닝하지 않는다.
     let gpos = inspect_exact_font_kerning(Some(ExactFontSource {
         bytes: NOTO_REGULAR,
         face_index: 0,
     }));
-    assert_eq!(gpos.capability, KerningCapability::GposKern);
-    assert_eq!(gpos.fallback_reason, None);
+    assert_eq!(gpos.capability, KerningCapability::Unsupported);
+    assert_eq!(
+        gpos.fallback_reason,
+        Some(KerningCapabilityFallbackReason::PairTableUnsupported)
+    );
     assert_eq!(gpos.units_per_em, Some(1000));
     assert_eq!(
         gpos.font_source_sha256.as_deref(),
@@ -528,7 +537,7 @@ fn issue_4968_capability_precedence_and_failure_reasons_are_structured() {
         bytes: &both_font,
         face_index: 0,
     }));
-    assert_eq!(both.capability, KerningCapability::GposKern);
+    assert_eq!(both.capability, KerningCapability::LegacyKern);
 
     let unsupported = inspect_exact_font_kerning(Some(ExactFontSource {
         bytes: NO_PAIR_TABLE,
@@ -661,7 +670,7 @@ fn issue_4968_exact_source_handle_resolves_without_carrying_font_payload() {
 #[test]
 fn issue_4968_layout_session_caches_exact_engine_without_payload_trace() {
     let source = ExactFontSource {
-        bytes: NOTO_REGULAR,
+        bytes: EXACT_KERNING_SMOKE,
         face_index: 0,
     };
     let handle = identify_exact_font_source(source).expect("bounded exact source identity");
@@ -674,7 +683,7 @@ fn issue_4968_layout_session_caches_exact_engine_without_payload_trace() {
     let first = session.prepare(&handle);
     assert_eq!(first.status, KerningSourceSessionStatus::Ready);
     assert!(!first.cache_hit);
-    assert_eq!(first.capability.capability, KerningCapability::GposKern);
+    assert_eq!(first.capability.capability, KerningCapability::LegacyKern);
     assert_eq!(first.resolution_reason, None);
     assert_eq!(first.pair_engine_reason, None);
     assert_eq!(provider.calls.get(), 1);
@@ -695,7 +704,7 @@ fn issue_4968_layout_session_caches_exact_engine_without_payload_trace() {
         candidate.status,
         KerningPairCandidateStatus::AdjustmentCandidate
     );
-    assert_eq!(candidate.total_x_advance_delta, -94);
+    assert_eq!(candidate.total_x_advance_delta, -120);
 
     let trace = serde_json::to_value(&second).expect("session trace JSON");
     assert_eq!(trace["status"], "ready");
@@ -769,10 +778,10 @@ fn issue_4968_public_exact_source_fixture_is_native_wasm_portable() {
         face_index: 0,
     };
     let handle = identify_exact_font_source(source).expect("bounded public fixture identity");
-    assert_eq!(handle.font_bytes, 1_236);
+    assert_eq!(handle.font_bytes, 1_172);
     assert_eq!(
         handle.font_source_sha256,
-        "775667d1980cd734e331f01e9390e02191bc35d669325291c842968cb0a4a9fc"
+        "3eadc75743066f7f85e3dcbfc29e5ef8e5e951ab6b913a7d31f3482280ee33f0"
     );
 
     let provider = BorrowedSourceProvider {
@@ -781,7 +790,7 @@ fn issue_4968_public_exact_source_fixture_is_native_wasm_portable() {
     let mut session = KerningSourceSession::new(&provider);
     let trace = session.prepare(&handle);
     assert_eq!(trace.status, KerningSourceSessionStatus::Ready);
-    assert_eq!(trace.capability.capability, KerningCapability::GposKern);
+    assert_eq!(trace.capability.capability, KerningCapability::LegacyKern);
 
     let text = "AV To WA HH";
     let gate = decide_kerning_run_gate(true, text, text.chars().count(), &trace.capability);
@@ -801,18 +810,18 @@ fn issue_4968_public_exact_source_fixture_is_native_wasm_portable() {
 #[test]
 fn issue_4968_run_gate_is_bounded_and_does_not_claim_pair_application() {
     let gpos = inspect_exact_font_kerning(Some(ExactFontSource {
-        bytes: NOTO_REGULAR,
+        bytes: EXACT_KERNING_SMOKE,
         face_index: 0,
     }));
     let eligible = decide_kerning_run_gate(true, "AV To WA HH", 11, &gpos);
     assert_eq!(eligible.request, KerningRequest::Enabled);
-    assert_eq!(eligible.capability, KerningCapability::GposKern);
+    assert_eq!(eligible.capability, KerningCapability::LegacyKern);
     assert_eq!(eligible.gate, KerningRunGate::Eligible);
     assert_eq!(eligible.candidate_pair_count, 10);
     assert_eq!(eligible.fallback_reason, None);
     let eligible_json = serde_json::to_value(&eligible).expect("run gate JSON");
     assert_eq!(eligible_json["request"], "enabled");
-    assert_eq!(eligible_json["capability"], "gpos-kern");
+    assert_eq!(eligible_json["capability"], "legacy-kern");
     assert_eq!(eligible_json["gate"], "eligible");
     assert!(
         eligible_json.get("text").is_none(),
@@ -860,21 +869,21 @@ fn issue_4968_run_gate_is_bounded_and_does_not_claim_pair_application() {
 #[test]
 fn issue_4968_pair_candidate_is_exact_bounded_and_not_applied() {
     let source = ExactFontSource {
-        bytes: NOTO_REGULAR,
+        bytes: EXACT_KERNING_SMOKE,
         face_index: 0,
     };
     let capability = inspect_exact_font_kerning(Some(source));
-    let engine = prepare_kerning_pair_engine(source, &capability).expect("exact Noto engine");
+    let engine = prepare_kerning_pair_engine(source, &capability).expect("exact smoke engine");
 
     let pair_text = "AV To WA HH";
     let pair_gate =
         decide_kerning_run_gate(true, pair_text, pair_text.chars().count(), &capability);
     let pair = compute_kerning_pair_candidate(pair_text, &engine, &pair_gate);
     assert_eq!(pair.status, KerningPairCandidateStatus::AdjustmentCandidate);
-    assert_eq!(pair.capability, KerningCapability::GposKern);
+    assert_eq!(pair.capability, KerningCapability::LegacyKern);
     assert_eq!(pair.glyph_count, 11);
     assert_eq!(pair.examined_pair_count, 10);
-    assert_eq!(pair.total_x_advance_delta, -94);
+    assert_eq!(pair.total_x_advance_delta, -120);
     assert!(pair.adjusted_position_count > 0);
     assert_eq!(pair.fallback_reason, None);
     let pair_json = serde_json::to_value(&pair).expect("pair candidate JSON");
@@ -947,12 +956,13 @@ fn issue_4968_pair_candidate_is_exact_bounded_and_not_applied() {
         ligature_text.chars().count(),
         &capability,
     );
+    // 옛 `kern` 표는 글자마다 기본 글리프로 쌍을 찾으므로 합자 후보도 실패로 닫지 않는다.
     let ligature = compute_kerning_pair_candidate(ligature_text, &engine, &ligature_gate);
-    assert_eq!(ligature.status, KerningPairCandidateStatus::FailClosed);
     assert_eq!(
-        ligature.fallback_reason,
-        Some(KerningPairCandidateFallbackReason::NominalGlyphIdentityChanged)
+        ligature.status,
+        KerningPairCandidateStatus::NoAdjustmentCandidate
     );
+    assert_eq!(ligature.fallback_reason, None);
 
     let bounded_text = "A".repeat(MAX_KERNING_RUN_CODE_POINTS);
     let bounded_gate =
@@ -994,8 +1004,48 @@ fn issue_4968_pair_candidate_honors_legacy_and_gpos_precedence() {
         prepare_kerning_pair_engine(both_source, &both_capability).expect("GPOS engine");
     let both_gate = decide_kerning_run_gate(true, "AV", 2, &both_capability);
     let both = compute_kerning_pair_candidate("AV", &both_engine, &both_gate);
-    assert_eq!(both.capability, KerningCapability::GposKern);
-    assert_eq!(both.total_x_advance_delta, -18);
+    // GPOS의 `AV` 쌍은 쓰지 않고, 덧붙인 `kern` 표에는 `AV` 쌍이 없다.
+    assert_eq!(both.capability, KerningCapability::LegacyKern);
+    assert_eq!(both.total_x_advance_delta, 0);
+}
+
+#[test]
+fn issue_4968_pair_candidate_skips_pairs_after_whitespace_like_hancom() {
+    // 합성 `kern` 표의 쌍은 글리프 1(공백)·2(`A`)다. 한컴은 공백 뒤 글자와의 쌍을 당기지 않는다.
+    let font = replace_table_with_legacy_kern(EXACT_KERNING_SMOKE, b"name");
+    let source = ExactFontSource {
+        bytes: &font,
+        face_index: 0,
+    };
+    let capability = inspect_exact_font_kerning(Some(source));
+    let engine = prepare_kerning_pair_engine(source, &capability).expect("legacy engine");
+    let gate = decide_kerning_run_gate(true, " A", 2, &capability);
+    let candidate = compute_kerning_pair_candidate(" A", &engine, &gate);
+    assert_eq!(
+        candidate.status,
+        KerningPairCandidateStatus::NoAdjustmentCandidate
+    );
+
+    // 글자 뒤 공백과의 쌍(`V `)은 당긴다(한컴 12.30 Times New Roman 26pt PDF).
+    let trailing = ExactFontSource {
+        bytes: EXACT_KERNING_SMOKE,
+        face_index: 0,
+    };
+    let trailing_capability = inspect_exact_font_kerning(Some(trailing));
+    let trailing_engine =
+        prepare_kerning_pair_engine(trailing, &trailing_capability).expect("smoke engine");
+    let text = "To AV";
+    let trailing_gate = decide_kerning_run_gate(true, text, 5, &trailing_capability);
+    let pulled = compute_kerning_pair_candidate(text, &trailing_engine, &trailing_gate);
+    assert_eq!(pulled.total_x_advance_delta, -120);
+    assert_eq!(
+        pulled
+            .position_deltas
+            .iter()
+            .map(|delta| delta.glyph_index)
+            .collect::<Vec<_>>(),
+        vec![0, 3]
+    );
 }
 
 fn linear_positions(code_points: usize, advance: f64) -> Vec<f64> {
@@ -1039,6 +1089,7 @@ fn issue_4968_common_run_measurement_applies_pair_delta_after_ratio_and_spacing(
             20.0,
             ratio,
             Some(&handle),
+            None,
             &mut session,
         );
 
@@ -1092,6 +1143,7 @@ fn issue_4968_common_run_measurement_applies_pair_delta_after_ratio_and_spacing(
         20.0,
         1.0,
         Some(&handle),
+        None,
         &mut session,
     ))
     .expect("measurement JSON");
@@ -1123,6 +1175,7 @@ fn issue_4968_common_run_measurement_preserves_k0_and_fail_closed_positions() {
         f64::NAN,
         f64::NAN,
         Some(&handle),
+        None,
         &mut session,
     );
     assert_eq!(
@@ -1142,6 +1195,7 @@ fn issue_4968_common_run_measurement_preserves_k0_and_fail_closed_positions() {
         base_positions.clone(),
         20.0,
         1.0,
+        None,
         None,
         &mut session,
     );
@@ -1169,6 +1223,7 @@ fn issue_4968_common_run_measurement_preserves_k0_and_fail_closed_positions() {
         20.0,
         1.0,
         Some(&handle),
+        None,
         &mut session,
     );
     assert_eq!(
@@ -1212,14 +1267,14 @@ fn issue_4968_layout_transaction_pins_slot_generation_and_reuses_face_cache() {
     assert_eq!(transaction.registry_generation(), generation);
     assert_eq!(transaction.source_handle(slot), Some(&expected_handle));
 
-    let first = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0);
+    let first = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0, None);
     assert_eq!(
         first.disposition,
         KerningRunMeasurementDisposition::PairAdjusted
     );
     assert!(!first.session.as_ref().expect("first trace").cache_hit);
 
-    let second = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0);
+    let second = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0, None);
     assert_eq!(
         second.disposition,
         KerningRunMeasurementDisposition::PairAdjusted
@@ -1235,6 +1290,7 @@ fn issue_4968_layout_transaction_pins_slot_generation_and_reuses_face_cache() {
         vec![0.0, 9.25, 18.5],
         f64::NAN,
         f64::NAN,
+        None,
     );
     assert_eq!(
         k0.disposition,
@@ -1261,8 +1317,8 @@ fn issue_4968_paragraph_measurement_commits_segments_to_one_position_map() {
         .expect("public exact source");
     let mut transaction = KerningLayoutSession::new(&registry);
     let base_positions = vec![0.0, 10.0, 20.0, 30.0, 40.0];
-    let left = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0);
-    let right = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0);
+    let left = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0, None);
+    let right = transaction.measure_run(slot, "AV", true, vec![0.0, 10.0, 20.0], 20.0, 1.0, None);
     let left_width = left.total_width;
     let right_width = right.total_width;
     let paragraph = compose_kerning_paragraph_measurement(
@@ -1316,8 +1372,15 @@ fn issue_4968_paragraph_measurement_rolls_back_k0_and_segment_limit() {
     let slot = ExactFontSlot::new(4968, 1);
     let registry = ExactFontSourceRegistry::default();
     let mut transaction = KerningLayoutSession::new(&registry);
-    let k0_run =
-        transaction.measure_run(slot, "AV", false, vec![0.0, 9.25, 18.5], f64::NAN, f64::NAN);
+    let k0_run = transaction.measure_run(
+        slot,
+        "AV",
+        false,
+        vec![0.0, 9.25, 18.5],
+        f64::NAN,
+        f64::NAN,
+        None,
+    );
     let segment = KerningParagraphSegmentMeasurement {
         start_index: 0,
         end_index: 2,
@@ -1360,6 +1423,7 @@ fn paragraph_scalar_style(slot: ExactFontSlot, requested: bool) -> KerningParagr
         requested,
         effective_font_size_px: 20.0,
         width_ratio: 1.0,
+        builtin: None,
     }
 }
 
@@ -1405,7 +1469,6 @@ fn issue_4968_paragraph_segmentation_honors_slot_control_and_inline_boundaries()
     assert_eq!(paragraph.fallback_reason, None);
     assert_eq!(paragraph.bounded_segment_count, 5);
     assert_eq!(paragraph.attempted_segment_count, 5);
-    assert_eq!(paragraph.whitespace_fallback_run_count, 0);
     let ranges: Vec<(usize, usize, ExactFontSlot)> = paragraph
         .segments
         .iter()
@@ -1445,66 +1508,57 @@ fn issue_4968_paragraph_segmentation_honors_slot_control_and_inline_boundaries()
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn issue_4968_paragraph_segmentation_retries_nominal_identity_failure_by_word() {
-    let slot = ExactFontSlot::new(4968, 1);
-    let mut registry = ExactFontSourceRegistry::default();
-    registry
-        .register(
-            slot,
-            ExactFontSource {
-                bytes: NOTO_REGULAR,
-                face_index: 0,
-            },
-        )
-        .expect("public exact source");
+fn issue_4968_paragraph_measurement_uses_builtin_pairs_without_exact_source() {
+    // 글꼴 파일을 등록하지 않아도 한컴이 커닝하는 상용 글꼴은 내장 `kern` 쌍 표로 당긴다.
+    let registry = ExactFontSourceRegistry::default();
     let mut transaction = KerningLayoutSession::new(&registry);
-    let text = "ffi AV";
+    let arial = builtin_kern_face("Arial", false, 1).expect("Arial 내장 쌍 표");
+    let style = KerningParagraphScalarStyle {
+        builtin: Some(arial),
+        ..paragraph_scalar_style(ExactFontSlot::new(4968, 1), true)
+    };
+    let text = "To AV";
     let code_points = text.chars().count();
-    let scalar_styles = vec![paragraph_scalar_style(slot, true); code_points];
-    let hard_boundaries = vec![false; code_points + 1];
-
     let paragraph = measure_kerning_paragraph_segments(
         text,
         linear_positions(code_points, 10.0),
-        &scalar_styles,
-        &hard_boundaries,
+        &vec![style; code_points],
+        &vec![false; code_points + 1],
         &mut transaction,
     );
-
     assert_eq!(
         paragraph.disposition,
         KerningParagraphMeasurementDisposition::PairAdjusted
     );
-    assert_eq!(paragraph.attempted_segment_count, 3);
-    assert_eq!(paragraph.whitespace_fallback_run_count, 1);
-    assert_eq!(paragraph.bounded_segment_count, 2);
-    assert_eq!(
-        paragraph
-            .segments
-            .iter()
-            .map(|segment| (segment.start_index, segment.end_index))
-            .collect::<Vec<_>>(),
-        vec![(0, 3), (4, 6)]
-    );
-    assert_eq!(
-        paragraph.segments[0].measurement.disposition,
-        KerningRunMeasurementDisposition::FailClosed
-    );
-    assert_eq!(
-        paragraph.segments[0]
-            .measurement
-            .candidate
-            .as_ref()
-            .expect("nominal identity trace")
-            .fallback_reason,
-        Some(KerningPairCandidateFallbackReason::NominalGlyphIdentityChanged)
-    );
-    assert_eq!(
-        paragraph.segments[1].measurement.disposition,
-        KerningRunMeasurementDisposition::PairAdjusted
-    );
-    assert_eq!(paragraph.range_width(0, 3), Some(30.0));
-    assert!(paragraph.range_width(4, 6).expect("AV width") < 20.0);
+    // Arial `To` −227/2048em, `AV` −152/2048em(20px). 공백 뒤 ` A`(−113)는 당기지 않는다.
+    let to = 20.0 * 227.0 / 2048.0;
+    let av = 20.0 * 152.0 / 2048.0;
+    let expected = [
+        0.0,
+        10.0 - to,
+        20.0 - to,
+        30.0 - to,
+        40.0 - to - av,
+        50.0 - to - av,
+    ];
+    for (ours, expected) in paragraph.positions().iter().zip(expected) {
+        assert!(
+            (ours - expected).abs() < 1e-9,
+            "{:?}",
+            paragraph.positions()
+        );
+    }
+
+    // 한글 slot(언어 0)과 표가 없는 글꼴에는 내장 표를 주지 않는다. 굵게는 보통 글꼴의 표를 쓴다.
+    assert!(builtin_kern_face("Arial", false, 0).is_none());
+    assert!(builtin_kern_face("Noto Sans KR", false, 1).is_none());
+    assert!(builtin_kern_face("Times New Roman, serif", false, 1).is_some());
+    let italic = builtin_kern_face("Arial", true, 1).expect("Arial 기울임 표");
+    assert!(!std::ptr::eq(arial, italic));
+    assert!(std::ptr::eq(
+        builtin_kern_face("함초롬바탕", true, 2).expect("함초롬바탕"),
+        builtin_kern_face("HCR Batang", false, 1).expect("HCR Batang"),
+    ));
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
@@ -1698,6 +1752,16 @@ fn issue_4968_line_boundary_remeasurement_shares_the_segment_budget() {
     assert_eq!(line_measurement.find_fitting_end(0, 2, 20.0), None);
 }
 
+/// 새 문서의 함초롬 글꼴은 엔진의 내장 `kern` 쌍 표로도 커닝한다. 등록한 exact source만
+/// 커닝하도록 표가 없는 합성 글꼴 이름으로 바꾼다.
+#[cfg(not(target_arch = "wasm32"))]
+fn use_fonts_without_builtin_pairs(document: &mut rhwp::model::document::Document) {
+    for font in document.doc_info.font_faces.iter_mut().flatten() {
+        font.raw_data = None;
+        font.name = "RHWP Kerning Boundary".to_string();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn public_edit_reflow_line_starts(with_exact_source: bool, body_width_hwp: u32) -> Vec<u32> {
     use rhwp::document_core::DocumentCore;
@@ -1707,6 +1771,7 @@ fn public_edit_reflow_line_starts(with_exact_source: bool, body_width_hwp: u32) 
     core.create_blank_document_native()
         .expect("public blank template");
     let mut document = core.document().clone();
+    use_fonts_without_builtin_pairs(&mut document);
     let mut char_shape = document.doc_info.char_shapes[0].clone();
     char_shape.raw_data = None;
     char_shape.kerning = true;
@@ -1863,6 +1928,7 @@ fn public_fresh_render_av_core(
     core.create_blank_document_native()
         .expect("public blank template");
     let mut document = core.document().clone();
+    use_fonts_without_builtin_pairs(&mut document);
     let mut char_shape = document.doc_info.char_shapes[0].clone();
     char_shape.raw_data = None;
     char_shape.kerning = true;
@@ -2365,6 +2431,7 @@ fn public_fresh_table_cell_av_core(
     core.create_blank_document_native()
         .expect("public blank template");
     let mut document = core.document().clone();
+    use_fonts_without_builtin_pairs(&mut document);
     let mut char_shape = document.doc_info.char_shapes[0].clone();
     char_shape.raw_data = None;
     char_shape.kerning = true;
@@ -2436,6 +2503,7 @@ fn public_fresh_text_box_av_core(
     core.create_blank_document_native()
         .expect("public blank template");
     let mut document = core.document().clone();
+    use_fonts_without_builtin_pairs(&mut document);
     let mut char_shape = document.doc_info.char_shapes[0].clone();
     char_shape.raw_data = None;
     char_shape.kerning = true;

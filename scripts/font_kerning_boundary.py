@@ -217,7 +217,12 @@ def analyze_font_bytes(
         font.close()
 
 
-def synthetic_font(*, gpos: bool, legacy: bool) -> bytes:
+def synthetic_font(
+    *,
+    gpos: bool,
+    legacy: bool,
+    legacy_pairs: dict[tuple[str, str], int] | None = None,
+) -> bytes:
     glyph_order = [".notdef", "space", "A", "V", "T", "o", "W", "H"]
     builder = FontBuilder(1000, isTTF=True)
     builder.setupGlyphOrder(glyph_order)
@@ -269,7 +274,7 @@ def synthetic_font(*, gpos: bool, legacy: bool) -> bytes:
         subtable = KernTable_format_0()
         subtable.version = 0
         subtable.coverage = 1
-        subtable.kernTable = {("A", "V"): -70, ("T", "o"): -30}
+        subtable.kernTable = legacy_pairs or {("A", "V"): -70, ("T", "o"): -30}
         table.kernTables = [subtable]
         font["kern"] = table
     stream = BytesIO()

@@ -3323,6 +3323,7 @@ pub(crate) fn compute_kerning_run_measurement(
         effective_font_size_px,
         width_ratio,
         source_handle,
+        None,
         session,
     )
 }

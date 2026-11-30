@@ -809,6 +809,17 @@
       ]
     },
     {
+      "repositoryPath": "tests/fixtures/fonts/RHWPExactLegacyKerningSmoke.ttf",
+      "sha256": "3eadc75743066f7f85e3dcbfc29e5ef8e5e951ab6b913a7d31f3482280ee33f0",
+      "license": "MIT",
+      "licenseFiles": [
+        "LICENSE"
+      ],
+      "copyrightNotices": [
+        "Copyright (c) 2025-2026 Edward Kim"
+      ]
+    },
+    {
       "repositoryPath": "tests/fixtures/fonts/RHWPHftOutline.otf",
       "sha256": "c3eb4ea18997f2a79442f80e51e421bfe496edb431a9247f27dafd4fcc305dda",
       "license": "MIT",

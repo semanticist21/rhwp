@@ -157,10 +157,15 @@ fn emitted_run_layout_positions(
     let corrected_width = leading
         .as_ref()
         .map_or(fallback_width, |(_, delta)| fallback_width - delta);
+    let builtin = crate::renderer::kerning::builtin_kern_face(
+        &style.font_family,
+        style.italic,
+        slot.language_index,
+    );
     let can_kern = eligible
         && style.kerning
         && !replay_text.is_empty()
-        && session.source_handle(slot).is_some();
+        && (session.source_handle(slot).is_some() || builtin.is_some());
     let recover_trailing = trailing_space_count > 0 && style.extra_word_spacing != 0.0;
     if !can_kern
         && leading.is_none()
@@ -216,6 +221,7 @@ fn emitted_run_layout_positions(
         base_positions,
         effective_font_size_px,
         width_ratio,
+        builtin,
     );
     if measurement.disposition != KerningRunMeasurementDisposition::PairAdjusted {
         return fallback();
