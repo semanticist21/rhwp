@@ -227,6 +227,17 @@ pub struct DocProperties {
     pub caret_char_pos: u32,
 }
 
+/// 배포용 문서의 암호와 제한 (DISTRIBUTE_DOC_DATA 256바이트의 내용).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DistributionDoc {
+    /// 쓰기 암호 SHA-1의 대문자 16진수 40자.
+    pub password_hash: String,
+    /// 복사 제한 (옵션 비트 0).
+    pub copy_restricted: bool,
+    /// 인쇄 제한 (옵션 비트 1).
+    pub print_restricted: bool,
+}
+
 /// 문서 정보 (DocInfo 스트림의 ID 매핑 데이터)
 #[derive(Debug, Clone, Default)]
 pub struct DocInfo {
@@ -277,6 +288,12 @@ pub struct DocInfo {
     pub memo_properties_xml: Option<String>,
     /// DISTRIBUTE_DOC_DATA 레코드 제거 플래그 (serializer에서 raw_stream surgical remove 수행)
     pub distribute_doc_data_removed: bool,
+    /// 배포용 문서 설정. 배포용 HWP를 읽으면 첫 배포용 레코드에서 채우고,
+    /// `distribution_save`가 켜져 있을 때만 저장이 이 설정으로 배포용 HWP를 쓴다.
+    pub distribution: Option<DistributionDoc>,
+    /// 저장할 때 `distribution`으로 배포용 문서를 쓴다. 읽은 배포용 문서는 꺼 둔다
+    /// (#1768: 그대로 저장하면 일반 문서로 낮춘다).
+    pub distribution_save: bool,
     /// raw_stream이 model 변경과 동기화되지 않음 (serializer에서 재생성 필요)
     pub raw_stream_dirty: bool,
     /// HWPX 헤더의 `</hh:refList>` 와 `</hh:head>` 사이 문서 설정 블록
@@ -777,6 +794,8 @@ impl Document {
             .retain(|r| r.tag_id != TAG_DISTRIBUTE_DOC_DATA);
         // raw_stream의 surgical remove는 serializer 계층에서 처리
         self.doc_info.distribute_doc_data_removed = true;
+        self.doc_info.distribution = None;
+        self.doc_info.distribution_save = false;
 
         // 3. BodyText: 파싱 시 이미 복호화되어 있으므로 추가 처리 불필요
 

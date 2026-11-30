@@ -3,7 +3,7 @@
 //! HWP3/HWP5/HWPX 비밀번호 암호 알고리즘은 `crate::password_crypto`가 단일
 //! 소유한다. 이 파일은 배포용 ViewText의 별도 계약과 parser 오류형만 유지한다.
 
-use aes::cipher::{Block, BlockCipherDecrypt, KeyInit};
+use aes::cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 
 use super::cfb_reader::{decompress_stream, decompress_stream_limited, CfbError};
@@ -214,6 +214,97 @@ fn decrypt_viewtext_payload(section_data: &[u8]) -> Result<Vec<u8>, CryptoError>
         .get(header_size + first.size as usize..)
         .ok_or_else(|| CryptoError::DecryptionFailed("암호화된 본문 데이터 없음".to_string()))?;
     Ok(decrypt_aes_ecb(encrypted, &key))
+}
+
+/// 배포용 레코드 옵션의 형식 비트. 한컴은 이 비트가 있어야 해시와 제한을 읽는다.
+const DISTRIBUTION_OPTION_FORMAT: u16 = 0x8000;
+/// 배포용 쓰기 암호의 최대 길이(한컴 도움말: 최대 44자).
+pub const DISTRIBUTION_PASSWORD_MAX: usize = 44;
+
+/// 배포용 스트림(ViewText 구역·Scripts) 첫 DISTRIBUTE_DOC_DATA 레코드에서 암호 해시와 제한을 읽는다.
+pub fn read_distribution_doc(stream: &[u8]) -> Option<crate::model::document::DistributionDoc> {
+    let first = read_first_record(stream).ok()?;
+    if first.tag_id != tags::HWPTAG_DISTRIBUTE_DOC_DATA {
+        return None;
+    }
+    let data = decrypt_distribute_doc_data(&first.data).ok()?;
+    let offset = 4 + usize::from(data[0] & 0x0f);
+    let hash: Vec<u16> = data[offset..offset + 80]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    let options = u16::from_le_bytes([data[offset + 80], data[offset + 81]]);
+    Some(crate::model::document::DistributionDoc {
+        password_hash: String::from_utf16(&hash).ok()?,
+        copy_restricted: options & 1 != 0,
+        print_restricted: options & 2 != 0,
+    })
+}
+
+/// 한컴처럼 배포용 쓰기 암호를 SHA-1 대문자 16진수로 만든다. 암호는 글자판에서 치는
+/// ASCII 글자만 받는다(한컴은 ANSI로 바꿔 해시한다).
+pub fn distribution_password_hash(password: &str) -> Result<String, CryptoError> {
+    use sha1::{Digest, Sha1};
+    if password.is_empty()
+        || password.len() > DISTRIBUTION_PASSWORD_MAX
+        || !password.bytes().all(|byte| (0x20..0x7f).contains(&byte))
+    {
+        return Err(CryptoError::KeyExtractionFailed(
+            "배포용 암호는 44자 이하의 영문·숫자·기호여야 합니다".to_string(),
+        ));
+    }
+    Ok(Sha1::digest(password.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect())
+}
+
+/// 저장 형태(압축됐으면 압축된) 스트림을 배포용 스트림으로 감싼다:
+/// DISTRIBUTE_DOC_DATA 레코드 + 해시 앞 16바이트를 키로 한 AES-128 ECB 암호문.
+pub fn encrypt_distribution_stream(
+    data: &[u8],
+    distribution: &crate::model::document::DistributionDoc,
+    seed: u32,
+) -> Vec<u8> {
+    // 씨앗이 0이면 한컴이 시각을 씨앗으로 쓰므로 피한다.
+    let seed = seed.max(1);
+    let mut plain = [0_u8; 256];
+    plain[..4].copy_from_slice(&seed.to_le_bytes());
+    let offset = 4 + usize::from(plain[0] & 0x0f);
+    for (index, unit) in distribution
+        .password_hash
+        .encode_utf16()
+        .take(40)
+        .enumerate()
+    {
+        plain[offset + index * 2..offset + index * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    let options = DISTRIBUTION_OPTION_FORMAT
+        | u16::from(distribution.copy_restricted)
+        | (u16::from(distribution.print_restricted) << 1);
+    plain[offset + 80..offset + 82].copy_from_slice(&options.to_le_bytes());
+    let key: [u8; 16] = plain[offset..offset + 16].try_into().expect("16-byte key");
+    // 같은 키 흐름을 다시 씌우면 원래대로 돌아오므로 복호화 함수로 가린다.
+    let masked = decrypt_distribute_doc_data(&plain).expect("256-byte payload");
+    let cipher = Aes128::new_from_slice(&key).expect("AES-128 key size");
+    let mut output = Vec::with_capacity(4 + 256 + data.len() + 16);
+    output.extend_from_slice(
+        &(u32::from(tags::HWPTAG_DISTRIBUTE_DOC_DATA) | (256 << 20)).to_le_bytes(),
+    );
+    output.extend_from_slice(&masked);
+    for chunk in data.chunks(16) {
+        let mut block = Block::<Aes128>::default();
+        block[..chunk.len()].copy_from_slice(chunk);
+        cipher.encrypt_block(&mut block);
+        output.extend_from_slice(&block);
+    }
+    output
+}
+
+/// 배포용 스트림의 레코드를 벗기고 저장 형태(압축 그대로) 바이트를 돌려준다.
+pub fn distribution_stream_payload(stream: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    decrypt_viewtext_payload(stream)
 }
 
 fn read_first_record(data: &[u8]) -> Result<Record, String> {

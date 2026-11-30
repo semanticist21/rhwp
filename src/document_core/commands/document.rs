@@ -4003,6 +4003,57 @@ impl DocumentCore {
         Ok(format!("{{\"ok\":true,\"converted\":{}}}", converted))
     }
 
+    /// 배포용 문서 여부와 복사·인쇄 제한을 JSON으로 돌려준다. 배포용 레코드를 읽지 못한
+    /// 배포용 문서는 둘 다 제한한다.
+    pub fn distribution_info_native(&self) -> String {
+        let info = &self.document.doc_info.distribution;
+        if info.is_none() && !self.document.header.distribution {
+            return "{\"distribution\":false,\"copyRestricted\":false,\"printRestricted\":false}"
+                .to_string();
+        }
+        let (copy, print) = info.as_ref().map_or((true, true), |value| {
+            (value.copy_restricted, value.print_restricted)
+        });
+        format!("{{\"distribution\":true,\"copyRestricted\":{copy},\"printRestricted\":{print}}}")
+    }
+
+    /// 배포용 쓰기 암호가 맞는지 본다. 한컴처럼 SHA-1 해시를 견준다.
+    pub fn check_distribution_password_native(&self, password: &str) -> bool {
+        match (
+            &self.document.doc_info.distribution,
+            crate::parser::crypto::distribution_password_hash(password),
+        ) {
+            (Some(info), Ok(hash)) => info.password_hash.eq_ignore_ascii_case(&hash),
+            _ => false,
+        }
+    }
+
+    /// 다음 HWP 저장을 배포용 문서로 쓰게 한다(배포용 문서로 저장·배포용 암호 변경).
+    pub fn set_distribution_native(
+        &mut self,
+        password: &str,
+        copy_restricted: bool,
+        print_restricted: bool,
+    ) -> Result<String, HwpError> {
+        let password_hash = crate::parser::crypto::distribution_password_hash(password)
+            .map_err(|error| HwpError::InvalidField(error.to_string()))?;
+        self.document.doc_info.distribution = Some(crate::model::document::DistributionDoc {
+            password_hash,
+            copy_restricted,
+            print_restricted,
+        });
+        self.document.doc_info.distribution_save = true;
+        Ok(self.distribution_info_native())
+    }
+
+    /// 배포용 설정을 지워 일반 문서로 만든다(배포용 암호 해제).
+    pub fn clear_distribution_native(&mut self) -> String {
+        self.document.convert_to_editable();
+        self.document.doc_info.distribution = None;
+        self.document.doc_info.distribution_save = false;
+        self.distribution_info_native()
+    }
+
     /// 문서의 IR 참조를 반환한다 (네이티브 전용).
     pub fn document(&self) -> &Document {
         &self.document

@@ -576,6 +576,20 @@ fn parse_hwp_with_cfb(
         },
     };
 
+    // 배포용 문서의 암호 해시와 제한. 한컴처럼 Scripts의 레코드를 먼저 보고 없으면 첫 구역의 것을 쓴다.
+    if distribution {
+        doc.doc_info.distribution = doc
+            .extra_streams
+            .iter()
+            .filter(|(path, _)| path.trim_start_matches('/').starts_with("Scripts/"))
+            .find_map(|(_, bytes)| crypto::read_distribution_doc(bytes))
+            .or_else(|| {
+                cfb.read_viewtext_section_raw_limited(0, usize::MAX)
+                    .ok()
+                    .and_then(|raw| crypto::read_distribution_doc(&raw))
+            });
+    }
+
     // 자동 번호 할당 (문서 전체에서 순차적으로)
     assign_auto_numbers(&mut doc);
 
@@ -1126,6 +1140,12 @@ fn parse_hwp_with_lenient(
         },
     };
 
+    if distribution {
+        doc.doc_info.distribution = lenient
+            .read_viewtext_section_raw_limited(0, usize::MAX)
+            .ok()
+            .and_then(|raw| crypto::read_distribution_doc(&raw));
+    }
     assign_auto_numbers(&mut doc);
 
     // [Task #554] HWP3 → HWP5 변환본 식별 + page_def margin_bottom 보정

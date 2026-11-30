@@ -10142,6 +10142,37 @@ impl HwpDocument {
         self.convert_to_editable_native().map_err(|e| e.into())
     }
 
+    /// 배포용 문서 여부와 제한: JSON `{"distribution":bool,"copyRestricted":bool,"printRestricted":bool}`.
+    #[wasm_bindgen(js_name = getDistributionInfo)]
+    pub fn get_distribution_info(&self) -> String {
+        self.core.distribution_info_native()
+    }
+
+    /// 배포용 쓰기 암호가 맞는지 본다.
+    #[wasm_bindgen(js_name = checkDistributionPassword)]
+    pub fn check_distribution_password(&self, password: &str) -> bool {
+        self.core.check_distribution_password_native(password)
+    }
+
+    /// 다음 HWP 저장을 배포용 문서로 쓰게 한다. 반환값은 getDistributionInfo와 같다.
+    #[wasm_bindgen(js_name = setDistribution)]
+    pub fn set_distribution(
+        &mut self,
+        password: &str,
+        copy_restricted: bool,
+        print_restricted: bool,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_distribution_native(password, copy_restricted, print_restricted)
+            .map_err(|e| e.into())
+    }
+
+    /// 배포용 설정을 지워 일반 문서로 만든다. 반환값은 getDistributionInfo와 같다.
+    #[wasm_bindgen(js_name = clearDistribution)]
+    pub fn clear_distribution(&mut self) -> String {
+        self.core.clear_distribution_native()
+    }
+
     /// Batch 모드를 시작한다. 이후 Command 호출 시 paginate()를 건너뛴다.
     #[wasm_bindgen(js_name = beginBatch)]
     pub fn begin_batch(&mut self) -> Result<String, JsValue> {

@@ -122,7 +122,34 @@ where
     // 재로드가 "암호 오류: DISTRIBUTE_DOC_DATA 레코드 없음" 으로 실패한다. 일반
     // 문서로 강하(배포용 0x04 · 암호화 0x02 클리어, raw_data 의 플래그와
     // EncryptVersion도 패치).
-    let header_bytes = if let Some(_) = password {
+    // 배포용 저장: 본문을 ViewText에 배포용 레코드와 함께 암호화해 쓴다. 문서 암호와 함께 쓰지 않는다.
+    let distribution = doc
+        .doc_info
+        .distribution
+        .as_ref()
+        .filter(|_| doc.doc_info.distribution_save && password.is_none());
+    if distribution.is_some() && !doc.header.compressed {
+        return Err(SerializeError::UnsupportedInput(
+            "압축하지 않은 문서는 배포용으로 저장하지 않습니다".into(),
+        ));
+    }
+    let header_bytes = if distribution.is_some() {
+        let mut header = doc.header.clone();
+        header.distribution = true;
+        header.encrypted = false;
+        header.flags = (header.flags | 0x04) & !0x02;
+        if let Some(raw) = header.raw_data.as_mut() {
+            if raw.len() >= 40 {
+                let flags =
+                    (u32::from_le_bytes([raw[36], raw[37], raw[38], raw[39]]) | 0x04) & !0x02u32;
+                raw[36..40].copy_from_slice(&flags.to_le_bytes());
+            }
+            if raw.len() >= 48 {
+                raw[44..48].fill(0);
+            }
+        }
+        serialize_file_header(&header)
+    } else if let Some(_) = password {
         let mut header = doc.header.clone();
         header.distribution = false;
         header.encrypted = true;
@@ -521,6 +548,7 @@ where
         &extra_streams,
         compressed,
         password,
+        distribution,
         &mut content_loss,
         storage,
         maximum,
@@ -634,6 +662,7 @@ fn write_hwp_cfb(
         extra_streams,
         compressed,
         password,
+        None,
         content_loss,
         &crate::storage::Unbounded,
         usize::MAX,
@@ -651,6 +680,7 @@ fn write_hwp_cfb_with_storage<S: crate::storage::Storage>(
     extra_streams: &[(String, Vec<u8>)],
     compressed: bool,
     password: Option<&[u8]>,
+    distribution: Option<&crate::model::document::DistributionDoc>,
     content_loss: &mut ContentLossReport,
     storage: &S,
     maximum: usize,
@@ -690,21 +720,34 @@ where
         )
         .map_err(storage_error)?;
 
-    // 3. /BodyText/Section{N} (조건부 압축)
+    // 3. /BodyText/Section{N} (조건부 압축). 배포용은 /ViewText/Section{N}에 암호화해 쓴다.
     for (i, section_bytes) in section_bytes_list.iter().enumerate() {
         let path = storage
-            .display(&format_args!("/BodyText/Section{}", i))
+            .display(&format_args!(
+                "/{}/Section{}",
+                if distribution.is_some() {
+                    "ViewText"
+                } else {
+                    "BodyText"
+                },
+                i
+            ))
             .map_err(storage_error)?;
         let data = if compressed {
             compress_stream_with_storage(section_bytes, storage)?
         } else {
             storage.copy_slice(section_bytes).map_err(storage_error)?
         };
+        let data = match distribution {
+            Some(value) => wrap_distribution(&data, value)?,
+            None => encrypt_if_password(data, password),
+        };
         storage
-            .push(&mut streams, (path, encrypt_if_password(data, password)))
+            .push(&mut streams, (path, data))
             .map_err(storage_error)?;
     }
-    for (index, bytes) in viewtext_history {
+    // 배포용 문서는 ViewText를 본문이 쓰므로 변경 추적 원본 구역은 싣지 않는다.
+    for (index, bytes) in viewtext_history.iter().filter(|_| distribution.is_none()) {
         let data = if compressed {
             compress_stream_with_storage(bytes, storage)?
         } else {
@@ -905,7 +948,20 @@ where
 
     // 6. 추가 스트림 (Scripts, DocOptions 등 — 라운드트립 보존)
     for (path, data) in extra_streams {
-        let payload = if password.is_some()
+        let payload = if let (Some(value), true) = (distribution, path.starts_with("/Scripts/")) {
+            // 한컴은 Scripts의 배포용 레코드부터 읽으므로 스크립트도 같은 설정으로 감싼다.
+            let plain = if data.len() >= 260
+                && data[..4]
+                    == (u32::from(crate::parser::tags::HWPTAG_DISTRIBUTE_DOC_DATA) | (256 << 20))
+                        .to_le_bytes()
+            {
+                crate::parser::crypto::distribution_stream_payload(data)
+                    .map_err(|error| SerializeError::UnsupportedInput(error.to_string()))?
+            } else {
+                data.clone()
+            };
+            wrap_distribution(&plain, value)?
+        } else if password.is_some()
             && (path.starts_with("/Scripts/") || path.starts_with("/BinData/"))
         {
             encrypt_if_password(storage.copy_slice(data).map_err(storage_error)?, password)
@@ -930,6 +986,20 @@ where
         .map_err(storage_error)?;
     mini_cfb::build_cfb_with_storage(&named_streams, [0; 16], storage, maximum)
         .map_err(SerializeError::CfbError)
+}
+
+/// 저장 형태 스트림을 새 씨앗의 배포용 레코드로 감싼다.
+fn wrap_distribution(
+    data: &[u8],
+    distribution: &crate::model::document::DistributionDoc,
+) -> Result<Vec<u8>, SerializeError> {
+    let mut seed = [0_u8; 4];
+    getrandom::fill(&mut seed).map_err(|error| SerializeError::CfbError(error.to_string()))?;
+    Ok(crate::parser::crypto::encrypt_distribution_stream(
+        data,
+        distribution,
+        u32::from_le_bytes(seed),
+    ))
 }
 
 fn encrypt_if_password(data: Vec<u8>, password: Option<&[u8]>) -> Vec<u8> {

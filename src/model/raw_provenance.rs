@@ -146,6 +146,8 @@ pub fn doc_info_model_digest(doc_info: &DocInfo, doc_props: &DocProperties) -> [
         memo_shape_count,
         memo_properties_xml,
         distribute_doc_data_removed: _,
+        distribution: _,
+        distribution_save: _,
         raw_stream_dirty: _,
         hwpx_head_tail,
         hwpml_version,

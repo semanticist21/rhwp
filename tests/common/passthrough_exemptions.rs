@@ -132,6 +132,22 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "제목 차례 표시를 문단에 넣은 뒤 그 구역을 다시 맞추며, 구역 갱신이 raw_stream을 비운다.",
     ),
     (
+        "commands/document.rs",
+        "clear_distribution_native",
+        Exempt::SurgicalRawEdit,
+        "배포용 해제. `convert_to_editable` 과 같은 원본 수술에 더해 배포용 저장 설정 \
+         (`doc_info.distribution`·`distribution_save`)만 지운다. 이 설정은 DocInfo 레코드가 \
+         아니라 직렬화기가 ViewText·Scripts 를 감쌀 때만 읽는다.",
+    ),
+    (
+        "commands/document.rs",
+        "set_distribution_native",
+        Exempt::NoPassthrough,
+        "배포용 저장 설정(`doc_info.distribution`·`distribution_save`)만 바꾼다. DocInfo 레코드도 \
+         본문도 아니며, 직렬화기가 저장할 때 구역·Scripts 스트림을 이 설정으로 감싼다 \
+         (`serializer/cfb_writer.rs`). 구역 패스스루 바이트는 감싸기 전 평문으로 그대로 쓰인다.",
+    ),
+    (
         "commands/formatting.rs",
         "reflow_body_paragraph_range_native",
         Exempt::DelegatesTo("refresh_section_native"),

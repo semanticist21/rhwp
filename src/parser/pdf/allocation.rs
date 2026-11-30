@@ -321,6 +321,8 @@ impl Allocation<'_> {
             memo_shape_count: _,
             memo_properties_xml,
             distribute_doc_data_removed: _,
+            distribution: _,
+            distribution_save: _,
             raw_stream_dirty: _,
             hwpx_head_tail,
             hwpml_version,
