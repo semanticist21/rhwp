@@ -1303,11 +1303,12 @@ impl LayoutEngine {
             }
 
             if let Some(context) = ctx.as_ref() {
+                // 캡션 글줄의 그림 노드는 문맥의 뿌리 문단 번호를 단다. 본문 그림 캡션 안 그림도 찾게 그 번호로 찾는다.
                 self.layout_inline_picture_bottom_captions(
                     tree,
                     parent_node,
                     para,
-                    0,
+                    context.parent_para_index,
                     first_caption_node,
                     context,
                     styles,
