@@ -1051,13 +1051,24 @@ impl SvgRenderer {
                             continue;
                         }
                         self.output.push_str(&format!(
-                            "<text x=\"{}\" y=\"{}\" {} transform=\"rotate({},{},{})\">{}</text>\n",
+                            "<text x=\"{}\" y=\"{}\" {} transform=\"rotate({},{},{}){}\">{}</text>\n",
                             cx,
                             cy,
                             attrs,
                             run.rotation,
                             cx,
                             cy,
+                            // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
+                            if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
+                                format!(
+                                    " translate({cx},{cy}) scale({},1) translate({},{})",
+                                    run.style.ratio,
+                                    -cx,
+                                    -cy
+                                )
+                            } else {
+                                String::new()
+                            },
                             escape_xml(&c.to_string()),
                         ));
                     }

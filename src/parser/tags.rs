@@ -170,6 +170,8 @@ pub const SHAPE_CURVE_ID: u32 = ctrl_id(b"$cur");
 pub const SHAPE_CONNECTOR_ID: u32 = ctrl_id(b"$col");
 /// 묶음 컨테이너 (SHAPE_COMPONENT 내부 ctrl_id)
 pub const SHAPE_CONTAINER_ID: u32 = ctrl_id(b"$con");
+/// 글맵시
+pub const SHAPE_TEXTART_ID: u32 = ctrl_id(b"$tat");
 /// 머리말
 pub const CTRL_HEADER: u32 = ctrl_id(b"head");
 /// 꼬리말

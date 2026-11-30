@@ -52,7 +52,7 @@ pub type HwpUnit16 = i16;
 pub type ColorRef = u32;
 
 /// 2차원 좌표
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Point {
     pub x: i32,
     pub y: i32,

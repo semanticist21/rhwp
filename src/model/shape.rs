@@ -946,7 +946,106 @@ pub struct RectangleShape {
     pub x_coords: [i32; 4],
     /// 꼭짓점 Y 좌표 (4개)
     pub y_coords: [i32; 4],
+    /// 글맵시(`$tat`, HWPTAG_SHAPE_COMPONENT_TEXTART, HWPX `hp:textart`).
+    /// 한컴은 글맵시를 그리기 개체로 다루므로 선·채우기·크기·회전은 사각형과 같은 길을 쓰고,
+    /// 네 꼭짓점은 `x_coords`/`y_coords`에 둔다.
+    pub text_art: Option<Box<TextArt>>,
 }
+
+/// 글맵시 속성. 필드 차례는 HWP 레코드(HWPTAG_SHAPE_COMPONENT_TEXTART) 차례다.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize)]
+pub struct TextArt {
+    /// 내용. 줄은 `\n`으로 나눈다(한컴 HWP는 LF, HWPX는 U+240A로 적는다).
+    pub text: String,
+    /// 글꼴 이름
+    pub font_name: String,
+    /// 글꼴 스타일(HWPX `fontStyle`, 한컴 12.30 저장본은 "보통")
+    pub font_style: String,
+    /// 글꼴 종류(0 대표, 1 TTF, 2 HFT)
+    pub font_type: i32,
+    /// 글맵시 모양(0 평행사변형 … 54 겹 원, [`TEXT_ART_SHAPES`] 차례)
+    pub shape: i32,
+    /// 줄 간격(%)
+    pub line_spacing: i32,
+    /// 글자 간격(%)
+    pub char_spacing: i32,
+    /// 문단 정렬(0 왼쪽, 1 오른쪽, 2 가운데, 3 양 끝, 4 배분)
+    pub align: i32,
+    /// 그림자 종류. 도형 그림자와 같은 값이다(한컴 12.30 비연속 = 1, HWPX `PARELLEL_LEFTTOP`).
+    pub shadow_type: i32,
+    /// 그림자 가로 위치(%)
+    pub shadow_offset_x: i32,
+    /// 그림자 세로 위치(%)
+    pub shadow_offset_y: i32,
+    /// 그림자 색(0x00BBGGRR)
+    pub shadow_color: u32,
+    /// 한컴이 함께 적는 외곽 점(개체 좌표). 그대로 보존한다.
+    pub outline: Vec<Point>,
+    /// 레코드 끝의 알 수 없는 바이트(라운드트립 보존)
+    pub raw_trailing: Vec<u8>,
+}
+
+/// HWPX `textShape` 이름. 차례가 HWP 값이다.
+pub const TEXT_ART_SHAPES: [&str; 55] = [
+    "PARALLELOGRAM",
+    "INVERTED_PARALLELOGRAM",
+    "INVERTED_UPWARD_CASCADE",
+    "INVERTED_DOWNWARD_CASCADE",
+    "UPWARD_CASCADE",
+    "DOWNWARD_CASCADE",
+    "REDUCE_RIGHT",
+    "REDUCE_LEFT",
+    "ISOSCELES_TRAPEZOID",
+    "INVERTED_ISOSCELES_TRAPEZOID",
+    "TOP_RIBBON_RECTANGLE",
+    "BOTTOM_RIBBON_RECTANGLE",
+    "CHEVRON_DOWN",
+    "CHEVRON",
+    "BOW_TIE",
+    "HEXAGON",
+    "WAVE1",
+    "WAVE2",
+    "WAVE3",
+    "WAVE4",
+    "LEFT_TILT_CYLINDER",
+    "RIGHT_TILT_CYLINDER",
+    "BOTTOM_WIDE_CYLINDER",
+    "TOP_WIDE_CYLINDER",
+    "THIN_CURVE_UP1",
+    "THIN_CURVE_UP2",
+    "THIN_CURVE_DOWN1",
+    "THIN_CURVE_DOWN2",
+    "INVERSED_FINGERNAIL",
+    "FINGERNAIL",
+    "GINKO_LEAF1",
+    "GINKO_LEAF2",
+    "INFLATE_RIGHT",
+    "INFLATE_LEFT",
+    "INFLATE_UP_CONVEX",
+    "INFLATE_BOTTOM_CONVEX",
+    "DEFLATE_TOP",
+    "DEFLATE_BOTTOM",
+    "DEFLATE",
+    "INFLATE",
+    "INFLATE_TOP",
+    "INFLATE_BOTTOM",
+    "RECTANGLE",
+    "LEFT_CYLINDER",
+    "CYLINDER",
+    "RIGHT_CYLINDER",
+    "CIRCLE",
+    "CURVE_DOWN",
+    "ARCH_UP",
+    "ARCH_DOWN",
+    "SINGLE_LINE_CIRCLE1",
+    "SINGLE_LINE_CIRCLE2",
+    "TRIPLE_LINE_CIRCLE1",
+    "TRIPLE_LINE_CIRCLE2",
+    "DOUBLE_LINE_CIRCLE",
+];
+
+/// HWPX `align` 이름. 차례가 HWP 값이다(hwplib TextArtAlign).
+pub const TEXT_ART_ALIGNS: [&str; 5] = ["LEFT", "RIGHT", "CENTER", "FULL", "TABLE"];
 
 /// 사각형 기하의 구조적 컨트롤 종류. 글자·그림·채움·선 속성과 독립적이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]

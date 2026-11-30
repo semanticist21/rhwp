@@ -2025,6 +2025,13 @@ fn try_serialize_shape_control<S: crate::storage::Storage>(
             },
             tags::HWPTAG_SHAPE_COMPONENT_LINE,
         ),
+        ShapeObject::Rectangle(v) if v.text_art.is_some() => (
+            &v.common,
+            &v.drawing,
+            &v.drawing.caption,
+            tags::SHAPE_TEXTART_ID,
+            tags::HWPTAG_SHAPE_COMPONENT_TEXTART,
+        ),
         ShapeObject::Rectangle(v) => (
             &v.common,
             &v.drawing,
@@ -2122,6 +2129,43 @@ fn try_serialize_shape_control<S: crate::storage::Storage>(
     )
 }
 
+/// 글맵시 레코드(HWPTAG_SHAPE_COMPONENT_TEXTART)를 읽은 차례 그대로 쓴다.
+fn write_text_art_data<W: std::io::Write>(
+    rect: &crate::model::shape::RectangleShape,
+    w: &mut ByteWriter<W>,
+) -> std::io::Result<()> {
+    let Some(art) = rect.text_art.as_deref() else {
+        return Ok(());
+    };
+    for i in 0..4 {
+        w.write_i32(rect.x_coords[i])?;
+        w.write_i32(rect.y_coords[i])?;
+    }
+    // 한컴 12.30은 줄을 LF(0x000A) 하나로 나눈다.
+    w.write_hwp_string(&art.text)?;
+    w.write_hwp_string(&art.font_name)?;
+    w.write_hwp_string(&art.font_style)?;
+    for v in [
+        art.font_type,
+        art.shape,
+        art.line_spacing,
+        art.char_spacing,
+        art.align,
+        art.shadow_type,
+        art.shadow_offset_x,
+        art.shadow_offset_y,
+    ] {
+        w.write_i32(v)?;
+    }
+    w.write_u32(art.shadow_color)?;
+    w.write_i32(art.outline.len() as i32)?;
+    for p in &art.outline {
+        w.write_i32(p.x)?;
+        w.write_i32(p.y)?;
+    }
+    w.write_bytes(&art.raw_trailing)
+}
+
 fn write_shape_detail<W: std::io::Write>(
     shape: &ShapeObject,
     w: &mut ByteWriter<W>,
@@ -2156,6 +2200,9 @@ fn write_shape_detail<W: std::io::Write>(
             } else {
                 w.write_i32(if line.started_right_or_bottom { 1 } else { 0 })?;
             }
+        }
+        ShapeObject::Rectangle(rect) if rect.text_art.is_some() => {
+            write_text_art_data(rect, w)?;
         }
         ShapeObject::Rectangle(rect) => {
             w.write_u8(rect.round_rate)?;
@@ -2250,6 +2297,7 @@ fn group_container_component_data(
                     tags::SHAPE_LINE_ID
                 }
             }
+            ShapeObject::Rectangle(r) if r.text_art.is_some() => tags::SHAPE_TEXTART_ID,
             ShapeObject::Rectangle(_) => tags::SHAPE_RECT_ID,
             ShapeObject::Ellipse(_) => tags::SHAPE_ELLIPSE_ID,
             ShapeObject::Arc(_) => tags::SHAPE_ARC_ID,
@@ -2357,6 +2405,26 @@ fn serialize_group_child_records(
             }
             records.push(Record {
                 tag_id: tags::HWPTAG_SHAPE_COMPONENT_LINE,
+                level: type_level,
+                size: 0,
+                data: w.into_bytes(),
+            });
+        }
+        ShapeObject::Rectangle(rect) if rect.text_art.is_some() => {
+            records.push(Record {
+                tag_id: tags::HWPTAG_SHAPE_COMPONENT,
+                level: comp_level,
+                size: 0,
+                data: serialize_drawing_shape_component(
+                    tags::SHAPE_TEXTART_ID,
+                    &rect.drawing,
+                    false,
+                ),
+            });
+            let mut w = ByteWriter::new();
+            write_text_art_data(rect, &mut w).unwrap();
+            records.push(Record {
+                tag_id: tags::HWPTAG_SHAPE_COMPONENT_TEXTART,
                 level: type_level,
                 size: 0,
                 data: w.into_bytes(),

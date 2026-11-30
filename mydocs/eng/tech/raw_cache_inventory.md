@@ -110,6 +110,7 @@ rhwp 재생성본으로 바뀐다.
 | `raw_list_header_extra` | `shape.rs:363` | LIST_HEADER 레코드의 파싱된 필드 이후 추가 바이트 (라운드트립 보존용) | 편집이 씀 | 없음 |
 | `raw_trailing` | `shape.rs:607` | SC_LINE 끝 패딩/추가 바이트 (라운드트립 보존) | 순수 passthrough | 없음 |
 | `raw_trailing` | `shape.rs:677` | SHAPE_POLYGON 끝 패딩/추가 바이트 (라운드트립 보존) | 순수 passthrough | 없음 |
+| `raw_trailing` | `shape.rs:985` | SHAPE_COMPONENT_TEXTART(글맵시) 외곽 점 뒤 남은 바이트 (라운드트립 보존) | 순수 passthrough | 없음 |
 | `raw_chart_data` | `shape.rs:825` | CHART_DATA 레코드 원본 바이트(라운드트립 보존용, 하위 태그 전체 병합) | 순수 passthrough | 없음 |
 | `raw_tag_data` | `shape.rs:880` | OLE 레코드 원본 바이트 (라운드트립 보존) | 순수 passthrough | `raw_tag_seal`(shape.rs:885) — #4495 |
 | `raw_tag_seal` | `shape.rs:885` | OLE `raw_tag_data` 무결성 봉인 | —(장치) | 없음 |

@@ -43,6 +43,134 @@ use super::utils::{empty_tag, end_tag, start_tag, start_tag_attrs, text};
 use super::SerializeError;
 
 // =====================================================================
+// <hp:textart>
+// =====================================================================
+
+/// 글맵시를 한컴 12.30 저장본과 같은 차례로 쓴다: 공통 속성 뒤 `text`, 그리기 자식,
+/// 네 꼭짓점, `hp:textartPr`(글자 그림자), 외곽 점이 있으면 `hp:outline`, 배치 자식.
+fn write_text_art_with_storage<W: Write, S: crate::storage::Storage>(
+    w: &mut Writer<W>,
+    rect: &RectangleShape,
+    art: &crate::model::shape::TextArt,
+    ctx: &mut SerializeContext,
+    storage: &S,
+) -> Result<(), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    let c = &rect.common;
+    let sa = &rect.drawing.shape_attr;
+    let id_str = xml_value(storage, c.instance_id)?;
+    let z_order = xml_value(storage, c.z_order)?;
+    let group_level = xml_value(storage, sa.group_level)?;
+    let instid = xml_value(
+        storage,
+        if rect.drawing.inst_id != 0 {
+            rect.drawing.inst_id
+        } else {
+            c.instance_id
+        },
+    )?;
+    start_tag_attrs_with_storage(
+        w,
+        "hp:textart",
+        &[
+            ("id", &id_str),
+            ("zOrder", &z_order),
+            ("numberingType", numbering_type_str(c.numbering_type)),
+            ("textWrap", text_wrap_str(c.text_wrap)),
+            ("textFlow", text_flow_str(c.text_flow)),
+            ("lock", bool01(c.locked)),
+            ("dropcapstyle", drop_cap_style_str(c.drop_cap_style)),
+            ("href", ""),
+            ("groupLevel", &group_level),
+            ("instid", &instid),
+            // 한컴 12.30 HWPX는 줄 바꿈을 U+240A(␊)로 적는다.
+            ("text", &art.text.replace('\n', "\u{240A}")),
+        ],
+        storage,
+    )?;
+    write_offset_with_storage(w, sa, storage)?;
+    write_org_sz_with_storage(w, sa, storage)?;
+    write_cur_sz_with_storage(w, sa, storage)?;
+    write_flip_with_storage(w, sa, storage)?;
+    write_rotation_info_with_storage(w, sa, storage)?;
+    write_rendering_info_with_storage(w, sa, storage)?;
+    write_line_shape_with_storage(w, &rect.drawing.border_line, storage)?;
+    write_fill_brush_with_storage(w, &rect.drawing.fill, ctx, storage)?;
+    write_shadow_with_storage(w, &rect.drawing, storage)?;
+    write_rect_pts_with_storage(w, &rect.x_coords, &rect.y_coords, storage)?;
+
+    let shape = crate::model::shape::TEXT_ART_SHAPES
+        .get(art.shape.max(0) as usize)
+        .copied()
+        .unwrap_or("WAVE2");
+    let align = crate::model::shape::TEXT_ART_ALIGNS
+        .get(art.align.max(0) as usize)
+        .copied()
+        .unwrap_or("LEFT");
+    let font_type = match art.font_type {
+        1 => "TTF",
+        2 => "HFT",
+        _ => "REP",
+    };
+    let line_spacing = xml_value(storage, art.line_spacing)?;
+    let char_spacing = xml_value(storage, art.char_spacing)?;
+    start_tag_attrs_with_storage(
+        w,
+        "hp:textartPr",
+        &[
+            ("fontName", &art.font_name),
+            ("fontStyle", &art.font_style),
+            ("fontType", font_type),
+            ("textShape", shape),
+            ("lineSpacing", &line_spacing),
+            ("charSpacing", &char_spacing),
+            ("align", align),
+        ],
+        storage,
+    )?;
+    let shadow_color = color_to_hex_with_storage(art.shadow_color, storage)?;
+    let ox = xml_value(storage, art.shadow_offset_x)?;
+    let oy = xml_value(storage, art.shadow_offset_y)?;
+    empty_tag_with_storage(
+        w,
+        "hp:shadow",
+        &[
+            (
+                "type",
+                crate::model::shape::shadow::to_hwpx(art.shadow_type.max(0) as u32),
+            ),
+            ("color", &shadow_color),
+            ("offsetX", &ox),
+            ("offsetY", &oy),
+            ("alpha", "0"),
+        ],
+        storage,
+    )?;
+    end_tag_with_storage(w, "hp:textartPr", storage)?;
+    if !art.outline.is_empty() {
+        let cnt = xml_value(storage, art.outline.len())?;
+        start_tag_attrs_with_storage(w, "hp:outline", &[("cnt", &cnt)], storage)?;
+        for p in &art.outline {
+            let x = xml_value(storage, p.x)?;
+            let y = xml_value(storage, p.y)?;
+            empty_tag_with_storage(w, "hc:pt", &[("x", &x), ("y", &y)], storage)?;
+        }
+        end_tag_with_storage(w, "hp:outline", storage)?;
+    }
+    write_sz_with_storage(w, c, storage)?;
+    write_pos_with_storage(w, c, storage)?;
+    write_out_margin_with_storage(w, c, storage)?;
+    if let Some(cap) = &rect.drawing.caption {
+        write_caption_with_storage(w, cap, ctx, storage)?;
+    }
+    write_shape_comment_with_storage(w, c, storage)?;
+    end_tag_with_storage(w, "hp:textart", storage)?;
+    Ok(())
+}
+
+// =====================================================================
 // <hp:rect>
 // =====================================================================
 
@@ -84,6 +212,9 @@ where
         },
     )?;
     let ratio = xml_value(storage, rect.round_rate)?;
+    if let Some(art) = rect.text_art.as_deref() {
+        return write_text_art_with_storage(w, rect, art, ctx, storage);
+    }
 
     start_tag_attrs_with_storage(
         w,

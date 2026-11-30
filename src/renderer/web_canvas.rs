@@ -1133,6 +1133,10 @@ impl WebCanvasRenderer {
             self.ctx.save();
             let _ = self.ctx.translate(cx, cy);
             let _ = self.ctx.rotate(run.rotation * std::f64::consts::PI / 180.0);
+            // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
+            if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
+                let _ = self.ctx.scale(run.style.ratio, 1.0);
+            }
             self.ctx.set_text_align("center");
             self.ctx.set_text_baseline("middle");
             let _ = self.ctx.fill_text(run.display_or_text(), 0.0, 0.0);

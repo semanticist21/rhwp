@@ -1,0 +1,303 @@
+//! 글맵시 배치: 글자를 글맵시 모양(틀)의 윗선·아랫선 사이에 한 글자씩 놓는다.
+//!
+//! 한컴은 글자 윤곽선 자체를 틀에 맞춰 휘지만, 엔진은 글꼴 윤곽을 갖지 않으므로
+//! 글자마다 그 자리 틀의 높이·기울기에 맞춘 크기·장평·회전으로 근사한다.
+//! 틀은 개체 상자를 0~1로 둔 윗선 T(u)·아랫선 B(u)이고, 글자 칸은 T와 B 사이를
+//! 줄 수만큼 나눈 띠다.
+
+use crate::model::shape::TextArt;
+use crate::model::ColorRef;
+use crate::renderer::layout::text_measurement::estimate_text_width;
+use crate::renderer::render_tree::{BoundingBox, FieldMarkerType, TextRunNode};
+use crate::renderer::TextStyle;
+use std::f64::consts::PI;
+
+type Pt = (f64, f64);
+
+/// 글맵시 모양 번호(HWP 값)의 윗선·아랫선 점. u는 글줄 방향 0~1이다.
+pub(crate) fn envelope(shape: i32, u: f64) -> (Pt, Pt) {
+    let s = (PI * u).sin();
+    let v = 1.0 - (2.0 * u - 1.0).abs(); // 가운데 1, 양 끝 0인 산
+    let e = (1.0 - (2.0 * u - 1.0).powi(2)).max(0.0).sqrt(); // 타원
+    let flat = |t: f64, b: f64| ((u, t), (u, b));
+    match shape {
+        0 => ((0.25 + 0.75 * u, 0.0), (0.75 * u, 1.0)),
+        1 => ((0.75 * u, 0.0), (0.25 + 0.75 * u, 1.0)),
+        2 => flat(0.5 * u, 1.0),
+        3 => flat(0.5 - 0.5 * u, 1.0),
+        4 => flat(0.0, 1.0 - 0.5 * u),
+        5 => flat(0.0, 0.5 + 0.5 * u),
+        6 => flat(0.3 * u, 1.0 - 0.3 * u),
+        7 => flat(0.3 * (1.0 - u), 1.0 - 0.3 * (1.0 - u)),
+        8 => ((0.25 + 0.5 * u, 0.0), (u, 1.0)),
+        9 => ((u, 0.0), (0.25 + 0.5 * u, 1.0)),
+        10 => flat(0.25 * v, 1.0),
+        11 => flat(0.0, 1.0 - 0.25 * v),
+        12 => flat(0.25 * v, 0.75 + 0.25 * v),
+        13 => flat(0.25 * (1.0 - v), 1.0 - 0.25 * v),
+        14 => flat(0.25 * v, 1.0 - 0.25 * v),
+        15 => flat(0.25 * (1.0 - v), 1.0 - 0.25 * (1.0 - v)),
+        16..=19 => {
+            // 한컴 12.30 물결 2 저장본(72.32×17.64mm): 글자 띠는 상자 높이의 절반쯤이고 띠 가운데가
+            // 왼쪽 0.35에서 오른쪽 0.65로 내려간다. 물결 1은 그 반대, 물결 3·4는 한 번 더 굽이친다.
+            let turns = if shape < 18 { 1.0 } else { 2.0 };
+            let sign = if shape % 2 == 0 { 1.0 } else { -1.0 };
+            let c = 0.5 + sign * 0.15 * (turns * PI * u).cos();
+            flat(c - 0.25, c + 0.25)
+        }
+        20 => {
+            let f = (PI * u.powf(0.6)).sin();
+            flat(0.25 * f, 0.75 + 0.25 * f)
+        }
+        21 => {
+            let f = (PI * u.powf(1.6)).sin();
+            flat(0.25 * f, 0.75 + 0.25 * f)
+        }
+        22 => flat(0.25 * s, 0.75 + 0.25 * s),
+        23 => flat(0.25 * (1.0 - s), 1.0 - 0.25 * s),
+        24..=27 => {
+            let x = if shape % 2 == 0 { u } else { 1.0 - u };
+            let w = 0.08 * (2.0 * PI * x).sin();
+            if shape < 26 {
+                flat(0.1 + 0.4 * (1.0 - x) + w, 0.9 - 0.25 * x + w)
+            } else {
+                flat(0.1 + 0.4 * x + w, 0.65 + 0.25 * x + w)
+            }
+        }
+        28 => flat(0.3 * s, 0.6 + 0.4 * s),
+        29 => flat(0.4 * (1.0 - s), 1.0 - 0.3 * s),
+        30 => flat(0.1 * u, 1.0 - 0.8 * u * u),
+        31 => flat(0.1 * (1.0 - u), 1.0 - 0.8 * (1.0 - u) * (1.0 - u)),
+        32 => {
+            let k = 0.4 * (1.0 - (PI * u / 2.0).sin());
+            flat(k, 1.0 - k)
+        }
+        33 => {
+            let k = 0.4 * (1.0 - (PI * (1.0 - u) / 2.0).sin());
+            flat(k, 1.0 - k)
+        }
+        34 => flat(0.5 * (1.0 - s), 1.0),
+        35 => flat(0.0, 0.5 + 0.5 * s),
+        36 => flat(0.3 * s, 1.0),
+        37 => flat(0.0, 1.0 - 0.3 * s),
+        38 => flat(0.25 * s, 1.0 - 0.25 * s),
+        39 => flat(0.3 * (1.0 - e), 1.0 - 0.3 * (1.0 - e)),
+        40 => flat(0.3 * (1.0 - e), 1.0),
+        41 => flat(0.0, 1.0 - 0.3 * (1.0 - e)),
+        43 => flat(0.15 * (1.0 - u), 1.0 - 0.15 * (1.0 - u) + 0.0),
+        44 => flat(0.15 * s, 0.85 + 0.15 * s),
+        45 => flat(0.15 * u, 1.0 - 0.15 * u),
+        46 | 50..=54 => {
+            // 원: 왼쪽에서 시작해 위로 시계 방향 한 바퀴. 여러 줄은 안쪽 반지름으로 좁힌다.
+            let start = if shape == 51 { 0.5 * PI } else { PI };
+            let a = start + 2.0 * PI * u;
+            let inner = if matches!(shape, 50 | 51) { 0.3 } else { 0.15 };
+            let p = |r: f64| (0.5 + r * a.cos(), 0.5 + r * a.sin());
+            (p(0.5), p(inner))
+        }
+        47 => flat(0.4 * s, 0.6 + 0.4 * s),
+        48 => {
+            // 위 반원: 바깥(글자 위)이 반지름 1, 안쪽이 0.45.
+            let a = PI + PI * u;
+            let p = |r: f64| (0.5 + 0.5 * r * a.cos(), 1.0 + r * a.sin());
+            (p(1.0), p(0.45))
+        }
+        49 => {
+            // 아래 반원: 글자 위가 안쪽을 본다.
+            let a = PI - PI * u;
+            let p = |r: f64| (0.5 + 0.5 * r * a.cos(), r * a.sin());
+            (p(0.45), p(1.0))
+        }
+        _ => flat(0.0, 1.0),
+    }
+}
+
+/// 글맵시 한 글자의 그리기 자리와 글자.
+pub(crate) struct TextArtGlyph {
+    pub bbox: BoundingBox,
+    pub run: TextRunNode,
+}
+
+/// 개체 상자(x, y, w, h, px)에 글맵시 글자들을 놓는다. 그림자가 있으면 그림자 글자를 먼저 낸다.
+pub(crate) fn layout_text_art(
+    art: &TextArt,
+    color: ColorRef,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Vec<TextArtGlyph> {
+    let lines: Vec<&str> = art.text.split('\n').collect();
+    if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
+        return Vec::new();
+    }
+    // 기준 글꼴 크기에서 글자 폭을 재고 틀에 맞춰 늘인다.
+    let base = 100.0;
+    let style = TextStyle {
+        font_family: art.font_name.clone(),
+        font_size: base,
+        ratio: 1.0,
+        color,
+        ..Default::default()
+    };
+    let char_scale = f64::from(art.char_spacing.max(1)) / 100.0;
+    let line_scale = f64::from(art.line_spacing.max(1)) / 100.0;
+    let measured: Vec<Vec<(char, f64)>> = lines
+        .iter()
+        .map(|line| {
+            line.chars()
+                .map(|c| (c, estimate_text_width(&c.to_string(), &style) * char_scale))
+                .collect()
+        })
+        .collect();
+    let widths: Vec<f64> = measured
+        .iter()
+        .map(|l| l.iter().map(|(_, a)| a).sum::<f64>())
+        .collect();
+    let block_w = widths.iter().cloned().fold(0.0, f64::max).max(1.0);
+    let n = lines.len() as f64;
+    // 줄 높이는 글자 크기 × 줄 간격이고, 마지막 줄은 글자 크기만 차지한다.
+    let block_h = base * (1.0 + (n - 1.0) * line_scale);
+
+    // 한컴 12.30 비연속 그림자(X·Y는 상자 너비·높이의 %): 글자를 그만큼 줄인 상자에 놓고, 그림자는 같은
+    // 글자를 그 거리만큼 옮겨 그린다. 그림자가 상자 밖으로 나가지 않게 글자 상자를 그림자 반대쪽에 붙인다.
+    let shadow = (art.shadow_type != 0).then(|| {
+        (
+            f64::from(art.shadow_offset_x) / 100.0 * w,
+            f64::from(art.shadow_offset_y) / 100.0 * h,
+            ColorRef::from(art.shadow_color),
+        )
+    });
+    let (sx, sy) = shadow.map_or((0.0, 0.0), |(sx, sy, _)| (sx, sy));
+    let (x, y) = (x + (-sx).max(0.0), y + (-sy).max(0.0));
+    let (w, h) = ((w - sx.abs()).max(1.0), (h - sy.abs()).max(1.0));
+    let point = |u: f64, v: f64| {
+        let ((tx, ty), (bx, by)) = envelope(art.shape, u.clamp(0.0, 1.0));
+        (x + (tx + (bx - tx) * v) * w, y + (ty + (by - ty) * v) * h)
+    };
+
+    let mut main = Vec::new();
+    let mut shadows = Vec::new();
+    for (li, line) in measured.iter().enumerate() {
+        let lw = widths[li];
+        let chars = line.len().max(1) as f64;
+        // 정렬: 0 왼쪽, 1 오른쪽, 2 가운데, 3·4 양 끝(글자 사이를 고르게 벌린다).
+        let (mut cursor, gap) = match art.align {
+            1 => (block_w - lw, 0.0),
+            2 => ((block_w - lw) / 2.0, 0.0),
+            3 if li + 1 < lines.len() => (0.0, (block_w - lw) / (chars - 1.0).max(1.0)),
+            4 => (0.0, (block_w - lw) / (chars - 1.0).max(1.0)),
+            _ => (0.0, 0.0),
+        };
+        let top = base * line_scale * li as f64;
+        let v0 = top / block_h;
+        let v1 = (top + base) / block_h;
+        for &(c, adv) in line {
+            let u0 = cursor / block_w;
+            let u1 = (cursor + adv) / block_w;
+            cursor += adv + gap;
+            if c.is_whitespace() {
+                continue;
+            }
+            let uc = (u0 + u1) / 2.0;
+            let vc = (v0 + v1) / 2.0;
+            let (cx, cy) = point(uc, vc);
+            let (lx, ly) = point(u0, vc);
+            let (rx, ry) = point(u1, vc);
+            let (tx, ty) = point(uc, v0);
+            let (bx, by) = point(uc, v1);
+            // 한컴은 세로 기둥이 곧은 틀(물결·팽창 따위)에서 글자를 세운 채 위아래로만 늘이므로 돌리지 않는다.
+            // 아치·원처럼 기둥이 기운 틀에서만 글자를 기둥 방향으로 돌린다.
+            let rotation = if (bx - tx).abs() < 1e-6 * w.max(1.0) {
+                0.0
+            } else {
+                (-(bx - tx)).atan2(by - ty).to_degrees()
+            };
+            let glyph_w = if rotation == 0.0 {
+                (rx - lx).abs()
+            } else {
+                ((rx - lx).powi(2) + (ry - ly).powi(2)).sqrt()
+            };
+            let glyph_h = ((bx - tx).powi(2) + (by - ty).powi(2)).sqrt();
+            if glyph_w < 0.1 || glyph_h < 0.1 {
+                continue;
+            }
+            let font_size = glyph_h;
+            let natural = adv / base * font_size;
+            let ratio = if natural > 0.0 {
+                glyph_w / natural
+            } else {
+                1.0
+            };
+            let mut glyph = |cx: f64, cy: f64, color: ColorRef| {
+                let run_style = TextStyle {
+                    font_family: art.font_name.clone(),
+                    font_size,
+                    ratio,
+                    color,
+                    ..Default::default()
+                };
+                TextArtGlyph {
+                    bbox: BoundingBox::new(
+                        cx - glyph_w / 2.0,
+                        cy - font_size / 2.0,
+                        glyph_w,
+                        font_size,
+                    ),
+                    run: TextRunNode {
+                        text: c.to_string(),
+                        style: run_style,
+                        char_shape_id: None,
+                        para_shape_id: None,
+                        section_index: None,
+                        para_index: None,
+                        char_start: None,
+                        cell_context: None,
+                        is_para_end: false,
+                        is_line_break_end: false,
+                        // 회전 경로는 글자 칸 가운데를 기준으로 그리므로 0도도 아주 작게 둔다.
+                        rotation: if rotation.abs() < 1e-6 {
+                            1e-6
+                        } else {
+                            rotation
+                        },
+                        is_vertical: false,
+                        char_overlap: None,
+                        border_fill_id: 0,
+                        baseline: font_size * 0.85,
+                        field_marker: FieldMarkerType::None,
+                        layout_positions: None,
+                        display_text: None,
+                    },
+                }
+            };
+            if let Some((sx, sy, scolor)) = shadow {
+                shadows.push(glyph(cx + sx, cy + sy, scolor));
+            }
+            main.push(glyph(cx, cy, color));
+        }
+    }
+    shadows.extend(main);
+    shadows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_shape_keeps_top_above_bottom_inside_box() {
+        for shape in 0..55 {
+            for i in 0..=20 {
+                let u = f64::from(i) / 20.0;
+                let ((tx, ty), (bx, by)) = envelope(shape, u);
+                for v in [tx, ty, bx, by] {
+                    assert!((-0.01..=1.01).contains(&v), "shape {shape} u {u}: {v}");
+                }
+                if !matches!(shape, 46..=54) {
+                    assert!(ty < by, "shape {shape} u {u}");
+                }
+            }
+        }
+    }
+}

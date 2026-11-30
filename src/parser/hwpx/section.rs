@@ -910,7 +910,7 @@ fn parse_paragraph_body(
                         parse_lineseg_array(reader, &mut para)?;
                     }
                     b"rect" | b"ellipse" | b"line" | b"connectLine" | b"arc" | b"polygon"
-                    | b"curve" => {
+                    | b"textart" | b"curve" => {
                         // 그리기 객체 파싱
                         let shape = parse_shape_object(local, ce, reader)?;
                         push_object_slot_placeholder(&mut text_parts);
@@ -4943,6 +4943,40 @@ fn parse_draw_text_body(
 
 // ─── 그리기 객체 파싱 (rect, ellipse, line, arc, polygon, curve) ───
 
+/// `<hp:textartPr>` 속성을 HWP 레코드 값으로 읽는다(한컴 12.30 저장본: fontType="TTF",
+/// textShape="WAVE2", align="LEFT").
+fn parse_text_art_pr(e: &quick_xml::events::BytesStart, art: &mut crate::model::shape::TextArt) {
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref().as_bytes() {
+            b"fontName" => art.font_name = attr_str(&attr),
+            b"fontStyle" => art.font_style = attr_str(&attr),
+            b"fontType" => {
+                art.font_type = match attr_str(&attr).as_str() {
+                    "TTF" => 1,
+                    "HFT" => 2,
+                    _ => 0,
+                }
+            }
+            b"textShape" => {
+                let name = attr_str(&attr);
+                art.shape = crate::model::shape::TEXT_ART_SHAPES
+                    .iter()
+                    .position(|n| *n == name)
+                    .unwrap_or(16) as i32;
+            }
+            b"lineSpacing" => art.line_spacing = parse_i32(&attr),
+            b"charSpacing" => art.char_spacing = parse_i32(&attr),
+            b"align" => {
+                art.align = crate::model::shape::TEXT_ART_ALIGNS
+                    .iter()
+                    .position(|n| *n == attr_str(&attr))
+                    .unwrap_or(0) as i32;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `<hp:rect>`, `<hp:ellipse>` 등 그리기 객체를 파싱하여 `Control::Shape`를 반환한다.
 fn parse_shape_object(
     shape_type: &[u8],
@@ -4994,6 +5028,20 @@ fn parse_shape_object(
 
     let tag_name = String::from_utf8_lossy(shape_type).to_string();
     let mut caption: Option<crate::model::shape::Caption> = None;
+    // 글맵시: `text` 속성, `hp:textartPr`(안의 `hp:shadow`는 글자 그림자), `hp:outline`의 점.
+    let mut text_art = (shape_type == b"textart").then(|| {
+        let mut art = crate::model::shape::TextArt::default();
+        for attr in e.attributes().flatten() {
+            if attr.key.as_ref().as_bytes() == b"text" {
+                // 한컴 12.30은 줄 바꿈을 U+240A(␊)로 적는다. 다른 꼴의 줄 바꿈도 받는다.
+                art.text = attr_str(&attr)
+                    .replace("\r\n", "\n")
+                    .replace('\u{240A}', "\n");
+            }
+        }
+        Box::new(art)
+    });
+    let mut in_text_art_pr = false;
     let mut buf = Vec::new();
     loop {
         let event = reader.read_event_into(&mut buf);
@@ -5171,15 +5219,34 @@ fn parse_shape_object(
                             fill = parse_shape_fill_brush(reader)?;
                         }
                     }
+                    b"shadow" if in_text_art_pr => {
+                        if let Some(art) = text_art.as_deref_mut() {
+                            let (kind, color, x, y, _) = parse_shape_shadow_attr(ce);
+                            art.shadow_type = kind as i32;
+                            art.shadow_color = color;
+                            art.shadow_offset_x = x;
+                            art.shadow_offset_y = y;
+                        }
+                    }
                     b"shadow" => {
                         shadow_acc = Some(parse_shape_shadow_attr(ce));
+                    }
+                    b"textartPr" => {
+                        if let Some(art) = text_art.as_deref_mut() {
+                            parse_text_art_pr(ce, art);
+                            in_text_art_pr = !self_closing;
+                        }
                     }
                     _ => {}
                 }
             }
             Ok(Event::End(ref ee)) => {
                 let eename = ee.name();
-                if local_name(eename.as_ref()) == shape_type {
+                let local = local_name(eename.as_ref());
+                if local == b"textartPr" {
+                    in_text_art_pr = false;
+                }
+                if local == shape_type {
                     break;
                 }
             }
@@ -5221,6 +5288,18 @@ fn parse_shape_object(
             round_rate: object_ids.round_rate,
             x_coords,
             y_coords,
+            text_art: None,
+        }),
+        b"textart" => ShapeObject::Rectangle(RectangleShape {
+            common,
+            drawing,
+            round_rate: 0,
+            x_coords,
+            y_coords,
+            text_art: text_art.map(|mut art| {
+                art.outline = std::mem::take(&mut polygon_points);
+                art
+            }),
         }),
         b"ellipse" => ShapeObject::Ellipse(EllipseShape {
             common,
@@ -5305,6 +5384,7 @@ fn parse_shape_object(
             round_rate: object_ids.round_rate,
             x_coords,
             y_coords,
+            text_art: None,
         }),
     };
 
@@ -5400,7 +5480,7 @@ fn parse_container_body(
                         }
                     }
                     b"rect" | b"ellipse" | b"line" | b"connectLine" | b"arc" | b"polygon"
-                    | b"curve"
+                    | b"textart" | b"curve"
                         if !self_closing =>
                     {
                         // 자식 그리기 객체

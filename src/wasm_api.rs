@@ -6772,6 +6772,41 @@ impl HwpDocument {
     /// Shape(글상자) 속성을 변경한다.
     ///
     /// 반환: JSON `{"ok":true}`
+    /// 글맵시 속성 JSON(`text`·`fontName`·`shape`·`lineSpacing`·`charSpacing`·`align`·
+    /// `shadowType`·`shadowOffsetX/Y`·`shadowColor`). 글맵시가 아니면 `null`.
+    #[wasm_bindgen(js_name = getTextArt)]
+    pub fn get_text_art(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        control_idx: u32,
+    ) -> Result<String, JsValue> {
+        self.get_text_art_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            control_idx as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 글맵시 속성을 바꾼다. 사각형에 쓰면 한컴 처음 값의 글맵시로 만든다.
+    #[wasm_bindgen(js_name = setTextArt)]
+    pub fn set_text_art(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        control_idx: u32,
+        props_json: &str,
+    ) -> Result<String, JsValue> {
+        self.set_text_art_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            control_idx as usize,
+            props_json,
+        )
+        .map_err(|e| e.into())
+    }
+
     #[wasm_bindgen(js_name = setShapeProperties)]
     pub fn set_shape_properties(
         &mut self,
@@ -13347,3 +13382,20 @@ fn base64_encode(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// 글맵시 모양(0~54)의 틀 윤곽 점 `[[x,y],…]`(0~1). 윗선을 왼쪽에서 오른쪽으로, 아랫선을 오른쪽에서
+/// 왼쪽으로 잇는다. 모양 고르기 그림을 엔진의 배치와 같은 틀로 그린다.
+#[wasm_bindgen(js_name = textArtShapeOutline)]
+pub fn text_art_shape_outline(shape: i32) -> String {
+    use crate::renderer::layout::shape_layout::text_art::envelope;
+    let steps = 24;
+    let top = (0..=steps).map(|i| envelope(shape, f64::from(i) / f64::from(steps)).0);
+    let bottom = (0..=steps)
+        .rev()
+        .map(|i| envelope(shape, f64::from(i) / f64::from(steps)).1);
+    let points: Vec<[f64; 2]> = top
+        .chain(bottom)
+        .map(|(x, y)| [(x * 1000.0).round() / 1000.0, (y * 1000.0).round() / 1000.0])
+        .collect();
+    serde_json::to_string(&points).unwrap_or_else(|_| "[]".into())
+}

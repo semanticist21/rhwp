@@ -8,6 +8,7 @@ mod line_direction;
 mod overlay_textbox;
 mod path_stroke_arrows;
 mod source_line_frame;
+pub(crate) mod text_art;
 mod textbox_reflow;
 
 use super::super::composer::{
@@ -1764,6 +1765,36 @@ impl LayoutEngine {
                 let node = RenderNode::new(node_id, RenderNodeType::Path(path_node), bbox);
                 parent.children.push(node);
             }
+            ShapeObject::Rectangle(rect) if rect.text_art.is_some() => {
+                // 묶음 안 글맵시: 원래 좌표에서 글자를 놓고 글자 가운데·크기를 묶음 변환으로 옮긴다.
+                let art = rect.text_art.as_deref().expect("text_art");
+                let (ow, oh) = (sa.original_width as f64, sa.original_height as f64);
+                let (style, gradient) = drawing_to_shape_style(&rect.drawing, self.dpi);
+                let color = style
+                    .fill_color
+                    .or_else(|| gradient.as_ref().and_then(|g| g.colors.first().copied()))
+                    .unwrap_or(0);
+                let (x0, y0) = transform_pt(0.0, 0.0);
+                let (x1, y1) = transform_pt(1000.0, 0.0);
+                let unit = ((x1 - x0).hypot(y1 - y0) / 1000.0).max(1e-6);
+                let turn = (y1 - y0).atan2(x1 - x0).to_degrees();
+                for mut glyph in text_art::layout_text_art(art, color, 0.0, 0.0, ow, oh) {
+                    let (cx, cy) = transform_pt(
+                        glyph.bbox.x + glyph.bbox.width / 2.0,
+                        glyph.bbox.y + glyph.bbox.height / 2.0,
+                    );
+                    let (w, h) = (glyph.bbox.width * unit, glyph.bbox.height * unit);
+                    glyph.run.style.font_size *= unit;
+                    glyph.run.baseline *= unit;
+                    glyph.run.rotation += turn;
+                    let id = tree.next_id();
+                    parent.children.push(RenderNode::new(
+                        id,
+                        RenderNodeType::TextRun(glyph.run),
+                        BoundingBox::new(cx - w / 2.0, cy - h / 2.0, w, h),
+                    ));
+                }
+            }
             ShapeObject::Rectangle(rect) => {
                 // 회전된 사각형: 4꼭짓점을 아핀 변환하여 다각형으로 렌더링
                 let ow = sa.original_width as f64;
@@ -2177,6 +2208,40 @@ impl LayoutEngine {
                 // 글상자의 텍스트·채우기와 선의 가시성은 별개다.
                 // 그룹 자식도 원본의 명시된 SOLID/NONE을 그대로 소비한다.
                 let (style, gradient) = drawing_to_shape_style(&rect.drawing, self.dpi);
+                // 글맵시: 상자는 그리지 않고(선택·변환만 맡는다) 채우기 색으로 글자를 놓는다.
+                if let Some(art) = rect.text_art.as_deref() {
+                    let color = style
+                        .fill_color
+                        .or_else(|| gradient.as_ref().and_then(|g| g.colors.first().copied()))
+                        .unwrap_or(0);
+                    let node_id = tree.next_id();
+                    let mut node = RenderNode::new(
+                        node_id,
+                        RenderNodeType::Rectangle(RectangleNode {
+                            section_index: Some(section_index),
+                            para_index: Some(para_index),
+                            control_index: Some(control_index),
+                            transform,
+                            cell_index,
+                            cell_para_index,
+                            outer_table_control_index,
+                            ..RectangleNode::new(0.0, ShapeStyle::default(), None)
+                        }),
+                        BoundingBox::new(render_x, render_y, render_w, render_h),
+                    );
+                    for glyph in text_art::layout_text_art(
+                        art, color, render_x, render_y, render_w, render_h,
+                    ) {
+                        let id = tree.next_id();
+                        node.children.push(RenderNode::new(
+                            id,
+                            RenderNodeType::TextRun(glyph.run),
+                            glyph.bbox,
+                        ));
+                    }
+                    parent.children.push(node);
+                    return;
+                }
                 let round_px = if rect.round_rate > 0 {
                     // 한컴 곡률 50%는 반원이다. 짧은 변의 절반이 반지름이며,
                     // 백분율을 적용한 뒤 다시 2로 나누면 50%도 둥근 모서리에 그친다.

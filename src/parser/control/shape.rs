@@ -113,6 +113,7 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             | tags::HWPTAG_SHAPE_COMPONENT_POLYGON
             | tags::HWPTAG_SHAPE_COMPONENT_CURVE
             | tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+            | tags::HWPTAG_SHAPE_COMPONENT_TEXTART
                 if record.level <= base_level + 1 =>
             {
                 shape_tag_id = Some(record.tag_id);
@@ -273,6 +274,13 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             rect.common = common;
             rect.drawing = drawing;
             parse_rect_shape_data(shape_tag_data, &mut rect);
+            ShapeObject::Rectangle(rect)
+        }
+        Some(tags::HWPTAG_SHAPE_COMPONENT_TEXTART) => {
+            let mut rect = RectangleShape::default();
+            rect.common = common;
+            rect.drawing = drawing;
+            parse_text_art_data(shape_tag_data, &mut rect);
             ShapeObject::Rectangle(rect)
         }
         Some(tags::HWPTAG_SHAPE_COMPONENT_ELLIPSE) => {
@@ -1105,6 +1113,46 @@ fn parse_rect_shape_data(data: &[u8], rect: &mut RectangleShape) {
         rect.x_coords[i] = r.read_i32().unwrap_or(0);
         rect.y_coords[i] = r.read_i32().unwrap_or(0);
     }
+}
+
+/// 글맵시 레코드 파싱 (hwplib `ForControlTextArt`와 같은 차례): 네 꼭짓점, 내용·글꼴 이름·
+/// 글꼴 스타일(HWP 문자열), 글꼴 종류·모양·줄 간격·글자 간격·정렬·그림자 종류·X·Y·색,
+/// 외곽 점 수와 점들. 남은 바이트는 그대로 둔다.
+pub(crate) fn parse_text_art_data(data: &[u8], rect: &mut RectangleShape) {
+    let mut r = ByteReader::new(data);
+    for i in 0..4 {
+        rect.x_coords[i] = r.read_i32().unwrap_or(0);
+        rect.y_coords[i] = r.read_i32().unwrap_or(0);
+    }
+    let mut art = crate::model::shape::TextArt {
+        text: r
+            .read_hwp_string()
+            .unwrap_or_default()
+            .replace("\r\n", "\n"),
+        font_name: r.read_hwp_string().unwrap_or_default(),
+        font_style: r.read_hwp_string().unwrap_or_default(),
+        font_type: r.read_i32().unwrap_or(0),
+        shape: r.read_i32().unwrap_or(0),
+        line_spacing: r.read_i32().unwrap_or(0),
+        char_spacing: r.read_i32().unwrap_or(0),
+        align: r.read_i32().unwrap_or(0),
+        shadow_type: r.read_i32().unwrap_or(0),
+        shadow_offset_x: r.read_i32().unwrap_or(0),
+        shadow_offset_y: r.read_i32().unwrap_or(0),
+        shadow_color: r.read_u32().unwrap_or(0),
+        ..Default::default()
+    };
+    let count = r.read_i32().unwrap_or(0).max(0) as usize;
+    for _ in 0..count {
+        if r.remaining() < 8 {
+            break;
+        }
+        let x = r.read_i32().unwrap_or(0);
+        let y = r.read_i32().unwrap_or(0);
+        art.outline.push(crate::model::Point { x, y });
+    }
+    art.raw_trailing = r.read_bytes(r.remaining()).unwrap_or_default();
+    rect.text_art = Some(Box::new(art));
 }
 
 /// 타원 도형 데이터 파싱 (60바이트)

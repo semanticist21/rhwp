@@ -3,6 +3,7 @@
 pub(super) mod group_geometry;
 // 한컴 다각형 편집의 꼭짓점 읽기·고치기.
 mod points;
+mod text_art;
 
 use super::MIN_SHAPE_SIZE;
 use crate::document_core::helpers::get_textbox_from_shape;
@@ -1802,6 +1803,7 @@ impl DocumentCore {
                 round_rate: 0,
                 x_coords: [0, w_i, w_i, 0],
                 y_coords: [0, 0, h_i, h_i],
+                text_art: None,
             }),
         }
     }
