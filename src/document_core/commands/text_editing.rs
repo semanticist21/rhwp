@@ -1325,6 +1325,31 @@ fn is_empty_topbottom_table_anchor_for_enter(para: &Paragraph) -> bool {
         })
 }
 
+/// 글자 자리 text_pos 앞에 자리차지 표(글자처럼 취급 아님, 세로 기준 문단)가 걸려 있는가.
+fn topbottom_table_at(para: &Paragraph, text_pos: usize) -> bool {
+    para.controls
+        .iter()
+        .zip(para.control_text_positions())
+        .any(|(ctrl, position)| {
+            position == text_pos
+                && matches!(
+                    ctrl,
+                    Control::Table(table)
+                        if !table.common.treat_as_char
+                            && matches!(table.common.text_wrap, TextWrap::TopAndBottom)
+                            && matches!(table.common.vert_rel_to, VertRelTo::Para)
+                )
+        })
+}
+
+/// 캐럿이 문단 끝이고 그 자리에 자리차지 표가 걸려 있는가.
+///
+/// 한컴 12.30은 글 뒤나 빈 문단에 걸린 이런 표의 문단 끝을 표 뒤 자리 하나로만 둔다(표만 든 문단은 표 왼쪽 위,
+/// 글 뒤 표는 표 아래 줄에 캐럿을 그린다). 그 자리에 친 글은 표 다음에 놓이고 Enter는 표 아래에 빈 문단을 둔다.
+fn is_trailing_topbottom_table_end(para: &Paragraph, char_offset: usize) -> bool {
+    char_offset == para.text.chars().count() && topbottom_table_at(para, char_offset)
+}
+
 fn square_ole_anchor_wrap_chain_for_enter(para: &Paragraph) -> Option<SquareOleWrapChainForEnter> {
     if para_has_visible_text_for_enter(para) || !para.char_offsets.is_empty() {
         return None;
@@ -1507,8 +1532,10 @@ pub(super) fn insert_body_text_with_field_affinity(
 ) {
     let active = active_field_control(active_field, section_idx, para_idx, None);
     let inserted_at = char_offset.min(para.text.chars().count());
-    let after =
-        logical.is_some_and(|offset| super::super::helpers::logical_to_text_offset(para, offset).1);
+    // 자리차지 표가 걸린 문단 끝에 붙인 글은 한컴처럼 표 다음에 놓인다.
+    let after = logical
+        .is_some_and(|offset| super::super::helpers::logical_to_text_offset(para, offset).1)
+        || is_trailing_topbottom_table_end(para, char_offset);
     // A text offset and a before/after flag cannot address the gap between two objects.
     let next_control = logical.filter(|_| after).and_then(|offset| {
         para.controls
@@ -1581,13 +1608,20 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
 
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
+        // 자리차지 표가 걸린 문단 끝에 친 글은 한컴처럼 표 다음에 놓인다. 표 바로 뒤 글을 바꾸는 조합도 표 뒤에 둔다.
+        let host = &self.document.sections[section_idx].paragraphs[para_idx];
+        let after_table = if delete_count == 0 {
+            is_trailing_topbottom_table_end(host, char_offset)
+        } else {
+            topbottom_table_at(host, char_offset)
+        };
         let deleted_count = replace_paragraph_text(
             &mut self.document.sections[section_idx].paragraphs[para_idx],
             char_offset,
             delete_count,
             text,
             active,
-            false,
+            after_table,
         );
 
         self.reflow_paragraph(section_idx, para_idx);
@@ -1863,6 +1897,10 @@ impl DocumentCore {
         // 텍스트 삽입
         let new_chars_count = text.chars().count();
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
+        // 한컴처럼 자리차지 표가 걸린 문단 끝(표만 든 문단 포함)은 표 뒤 자리라, 친 글은 표 다음에 놓인다.
+        let after_inline_control = after_inline_control
+            || (objects_before == 0
+                && is_trailing_topbottom_table_end(&section.paragraphs[para_idx], char_offset));
         let apply_insert = |para: &mut Paragraph| {
             if objects_before > 0 {
                 para.insert_text_between_objects(char_offset, text, objects_before);
@@ -4857,10 +4895,9 @@ impl DocumentCore {
             )));
         }
 
-        if char_offset == 0
-            && is_empty_topbottom_table_anchor_for_enter(
-                &self.document.sections[section_idx].paragraphs[para_idx],
-            )
+        let anchor = &self.document.sections[section_idx].paragraphs[para_idx];
+        if (char_offset == 0 && is_empty_topbottom_table_anchor_for_enter(anchor))
+            || is_trailing_topbottom_table_end(anchor, char_offset)
         {
             self.document.sections[section_idx].raw_stream = None;
             let new_para_idx = para_idx + 1;

@@ -183,7 +183,9 @@ fn removing_another_body_paragraphs_field_preserves_active_cell_input() {
         .unwrap();
     // 이 표 앞의 책갈피 때문에 표 번호가 1이다. 다른 본문 문단의 번호 0 삭제와
     // 비교하더라도 같은 부모 문단이 아니라면 활성 셀 주소를 바꾸면 안 된다.
+    // 표만 든 문단에 친 글은 한컴처럼 표 뒤에 가므로, 표 앞 글은 그 글 앞에 다시 넣는다.
     core.insert_text_native(0, first, 0, "표").unwrap();
+    core.insert_text_native(0, first, 0, "앞").unwrap();
     core.add_bookmark_native(0, first, 0, "TABLEMARK").unwrap();
     core.set_field_value_by_name("FIRSTGUIDE", "AAA").unwrap();
     assert!(core.set_active_field_in_cell(0, first, 1, 0, 0, 5, false));

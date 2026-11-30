@@ -26,6 +26,68 @@ fn header_footer_node(
     })
 }
 
+/// 글 뒤 문단 끝에 자리차지 표(글자처럼 취급 아님, 세로 기준 문단)가 걸린 문단의 그 표 번호.
+/// 한컴 12.30은 이 문단의 끝(표 뒤) 캐럿을 표 아래 줄 처음에 그린다.
+fn trailing_topbottom_table_after_text(para: &Paragraph) -> Option<usize> {
+    use crate::model::shape::{TextWrap, VertRelTo};
+    let text_len = para.text.chars().count();
+    if text_len == 0 {
+        return None;
+    }
+    para.controls
+        .iter()
+        .zip(para.control_text_positions())
+        .position(|(ctrl, position)| {
+            position == text_len
+                && matches!(
+                    ctrl,
+                    Control::Table(table)
+                        if !table.common.treat_as_char
+                            && matches!(table.common.text_wrap, TextWrap::TopAndBottom)
+                            && matches!(table.common.vert_rel_to, VertRelTo::Para)
+                )
+        })
+}
+
+/// 쪽 렌더 트리에서 본문 문단의 그 표 노드와 그 문단 첫 글줄의 왼쪽(칸·글상자·머리말 안은 보지 않는다).
+fn body_table_and_line_x(
+    node: &crate::renderer::render_tree::RenderNode,
+    sec: usize,
+    para: usize,
+    control: usize,
+    table: &mut Option<crate::renderer::render_tree::BoundingBox>,
+    line_x: &mut Option<f64>,
+) {
+    use crate::renderer::render_tree::RenderNodeType;
+    match &node.node_type {
+        RenderNodeType::Table(t) => {
+            if t.cell_context.is_none()
+                && t.section_index == Some(sec)
+                && t.para_index == Some(para)
+                && t.control_index == Some(control)
+            {
+                table.get_or_insert(node.bbox);
+            }
+            return;
+        }
+        RenderNodeType::TextLine(line)
+            if line.section_index == Some(sec) && line.para_index == Some(para) =>
+        {
+            line_x.get_or_insert(node.bbox.x);
+        }
+        RenderNodeType::TableCell(_)
+        | RenderNodeType::TextBox
+        | RenderNodeType::Header
+        | RenderNodeType::Footer
+        | RenderNodeType::MasterPage
+        | RenderNodeType::FootnoteArea => return,
+        _ => {}
+    }
+    for child in &node.children {
+        body_table_and_line_x(child, sec, para, control, table, line_x);
+    }
+}
+
 /// 쪽 렌더 트리의 각주 영역들. 다단 쪽은 각 단 아래·오른쪽 단 아래 배치에 따라 영역이 여럿이다.
 fn footnote_area_nodes(
     root: &crate::renderer::render_tree::RenderNode,
@@ -1196,6 +1258,45 @@ impl DocumentCore {
                     })
             })
             .unwrap_or(true);
+
+        // 한컴 12.30처럼 글 뒤에 자리차지 표가 걸린 문단의 끝(표 뒤)은 표 아래 줄 처음에 선다.
+        if let Some((ci, height)) = self
+            .get_render_paragraph_ref(section_idx, para_idx)
+            .ok()
+            .filter(|para| char_offset == navigable_text_len(para))
+            .and_then(|para| {
+                let ci = trailing_topbottom_table_after_text(para)?;
+                let height = para
+                    .char_shapes
+                    .last()
+                    .and_then(|shape| self.styles.char_styles.get(shape.char_shape_id as usize))
+                    .map_or(12.0, |style| style.font_size);
+                Some((ci, height))
+            })
+        {
+            // 쪽을 넘긴 표는 마지막 조각 아래에 선다.
+            for &page_num in pages.iter().rev() {
+                let tree = self.build_page_tree_cached(page_num)?;
+                let (mut table, mut line_x) = (None, None);
+                body_table_and_line_x(
+                    &tree.root,
+                    section_idx,
+                    para_idx,
+                    ci,
+                    &mut table,
+                    &mut line_x,
+                );
+                if let Some(b) = table {
+                    return Ok(format!(
+                        "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
+                        page_num,
+                        line_x.unwrap_or(b.x),
+                        b.y + b.height,
+                        height
+                    ));
+                }
+            }
+        }
 
         // 후보 페이지를 순회하며 커서 위치 탐색
         // 1차: 정확한 앵커(zero-width 노드) 우선 검색, 2차: 일반 검색
