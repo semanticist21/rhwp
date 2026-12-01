@@ -1,4 +1,4 @@
-//! 관계형. 표 칸·글상자·머리말·꼬리말 문단에 `createShapeControl`(`cellPath`)로 띄운 도형·
+//! 관계형. 표 칸·중첩 표 칸·글상자·머리말·꼬리말 문단에 `createShapeControl`(`cellPath`)로 띄운 도형·
 //! 글맵시를 넣으면 그 문단의 개체로 남아 쪽의 요청한 자리(종이 기준)에 그려지고, 경로로 글맵시를
 //! 읽고 바꾸며, HWP·HWPX 저장 뒤에도 같은 자리에 남는다. 한/글 12.30은 표 칸·글상자·머리말 안에서도
 //! 도형을 그리고 글맵시를 넣는다.
@@ -27,7 +27,7 @@ fn n(v: &Value) -> usize {
     v.as_u64().unwrap_or_else(|| panic!("번호가 아니다: {v}")) as usize
 }
 
-/// 본문 "본문" 뒤에 1×1 표, 띄운 글상자, 머리말·꼬리말을 둔 문서와 그 네 문단의 경로
+/// 본문 "본문" 뒤에 1×1 표(칸 안에 1×1 표), 띄운 글상자, 머리말·꼬리말을 둔 문서와 그 다섯 문단의 경로
 /// (바깥 본문 문단, 경로).
 fn document() -> (HwpDocument, Vec<(&'static str, usize, Path)>) {
     let mut doc = HwpDocument::create_empty();
@@ -41,6 +41,29 @@ fn document() -> (HwpDocument, Vec<(&'static str, usize, Path)>) {
     .unwrap();
     let table = parse(&doc.create_table(0, 0, 2, 1, 1).unwrap());
     let (tp, tc) = (n(&table["paraIdx"]), n(&table["controlIdx"]));
+    // 칸 안 표(중첩 표)의 첫 칸.
+    doc.create_table_in_cell_by_path(
+        0,
+        tp as u32,
+        &json_path(&[(tc, 0, 0)]),
+        0,
+        r#"{"rowCount":1,"colCount":1}"#,
+    )
+    .unwrap();
+    let Control::Table(outer) = &doc.document().sections[0].paragraphs[tp].controls[tc] else {
+        panic!("표가 아니다");
+    };
+    let (np, nc) = outer.cells[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(p, para)| {
+            para.controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))
+                .map(|c| (p, c))
+        })
+        .unwrap();
     // 글상자·머리말·꼬리말 컨트롤은 본문 0번 문단에 있다. 넣는 차례로 번호가 밀리므로 종류로 찾는다.
     let find = |kind: fn(&Control) -> bool| {
         doc.document().sections[0].paragraphs[0]
@@ -51,6 +74,7 @@ fn document() -> (HwpDocument, Vec<(&'static str, usize, Path)>) {
     };
     let paths = vec![
         ("표 칸", tp, vec![(tc, 0, 0)]),
+        ("중첩 표 칸", tp, vec![(tc, 0, np), (nc, 0, 0)]),
         (
             "글상자",
             0,

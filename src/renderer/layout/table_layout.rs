@@ -7947,6 +7947,38 @@ impl LayoutEngine {
     /// [Task #2089] 가로쓰기 셀 본문 배치 — 셀 문단/TAC/수식/중첩표 방출.
     /// 원본 무변경 통이동 (탈출은 전부 내부 루프 소속).
     #[allow(clippy::too_many_arguments)]
+    /// 칸 도형의 편집 주소: (구역, 바깥 문단, 표, 칸, 칸 문단, 도형) 문맥과 상위 경로. 중첩 표 칸(칸 문맥이
+    /// 있는 표)은 그림·글처럼 바깥 경로까지 가진 칸 문맥(`cell_context`)을 쓴다. 본문 표 칸은 상위 경로가 없다.
+    fn cell_shape_address<'a>(
+        content_cell_ctx: &Option<CellContext>,
+        cell_context: Option<&'a CellContext>,
+        table_meta: Option<(usize, usize)>,
+        (section_index, cell_idx, cp_idx, ctrl_idx): (usize, usize, usize, usize),
+    ) -> (
+        Option<(usize, usize, usize, usize, usize, usize)>,
+        &'a [CellPathEntry],
+    ) {
+        if let Some(ctx) = cell_context.filter(|_| content_cell_ctx.is_some()) {
+            if let Some(last) = ctx.path.last() {
+                return (
+                    Some((
+                        section_index,
+                        ctx.parent_para_index,
+                        last.control_index,
+                        cell_idx,
+                        cp_idx,
+                        ctrl_idx,
+                    )),
+                    &ctx.path,
+                );
+            }
+        }
+        (
+            table_meta.map(|(opi, otci)| (section_index, opi, otci, cell_idx, cp_idx, ctrl_idx)),
+            &[],
+        )
+    }
+
     fn layout_horizontal_cell_paragraphs(
         &self,
         tree: &mut PageLayoutContext,
@@ -10232,10 +10264,13 @@ impl LayoutEngine {
                                 height: inner_area.height,
                             };
                             // [Task #1138] 셀 컨텍스트 (section, outer_para, outer_table_ctrl, cell, cell_para, inner_ctrl)
-                            let table_cell_ctx = table_meta.map(|(opi, otci)| {
-                                (section_index, opi, otci, cell_idx, cp_idx, ctrl_idx)
-                            });
-                            self.layout_cell_shape(
+                            let (table_cell_ctx, shape_path) = Self::cell_shape_address(
+                                content_cell_ctx,
+                                cell_context.as_ref(),
+                                table_meta,
+                                (section_index, cell_idx, cp_idx, ctrl_idx),
+                            );
+                            self.layout_cell_shape_with_parent_path(
                                 tree,
                                 cell_node,
                                 shape,
@@ -10247,6 +10282,7 @@ impl LayoutEngine {
                                 bin_data_content,
                                 clamp_header_negative_para_offset,
                                 table_cell_ctx,
+                                shape_path,
                             );
                             inline_x += shape_w;
                         } else {
@@ -10259,9 +10295,12 @@ impl LayoutEngine {
                                 para_y
                             };
                             // [Task #1138] 셀 컨텍스트
-                            let table_cell_ctx = table_meta.map(|(opi, otci)| {
-                                (section_index, opi, otci, cell_idx, cp_idx, ctrl_idx)
-                            });
+                            let (table_cell_ctx, shape_path) = Self::cell_shape_address(
+                                content_cell_ctx,
+                                cell_context.as_ref(),
+                                table_meta,
+                                (section_index, cell_idx, cp_idx, ctrl_idx),
+                            );
                             // HWP5가 셀 안의 번호 주석 앞에 남긴 음수 y offset은
                             // 다음 inline TopAndBottom 그림의 저장 줄을 거슬러 올라가는
                             // paint offset이 아니다. 한컴은 그 주석을 그림의 첫 줄에
@@ -10298,7 +10337,7 @@ impl LayoutEngine {
                                 &mut *cell_node
                             };
                             let first_new_child = shape_parent.children.len();
-                            self.layout_cell_shape(
+                            self.layout_cell_shape_with_parent_path(
                                 tree,
                                 shape_parent,
                                 &shape_for_layout,
@@ -10310,6 +10349,7 @@ impl LayoutEngine {
                                 bin_data_content,
                                 clamp_header_negative_para_offset,
                                 table_cell_ctx,
+                                shape_path,
                             );
                             if detached {
                                 for child in &shape_parent.children[first_new_child..] {

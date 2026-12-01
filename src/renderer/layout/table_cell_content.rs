@@ -676,7 +676,7 @@ impl LayoutEngine {
 
     /// 글상자/중첩 표 경로까지 가진 셀 도형을 레이아웃한다.
     #[allow(clippy::too_many_arguments)]
-    fn layout_cell_shape_with_parent_path(
+    pub(crate) fn layout_cell_shape_with_parent_path(
         &self,
         tree: &mut PageLayoutContext,
         cell_node: &mut RenderNode,
