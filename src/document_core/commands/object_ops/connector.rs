@@ -314,6 +314,12 @@ impl DocumentCore {
         use crate::model::shape::OleShape;
         use std::collections::BTreeSet;
 
+        use crate::model::shape::common_obj_offsets::INSTANCE_ID;
+        fn raw_id(bytes: Option<&[u8]>) -> Option<u32> {
+            bytes
+                .and_then(|b| b.try_into().ok())
+                .map(u32::from_le_bytes)
+        }
         fn common_subject(subjects: &mut BTreeSet<u32>, id: u32) {
             subjects.extend([id, subject_alias(id)]);
         }
@@ -334,13 +340,18 @@ impl DocumentCore {
                 let _ = walk(paras, |node| {
                     match node {
                         Node::Control(Control::Picture(p)) => {
-                            common_subject(&mut subjects, p.common.instance_id)
+                            common_subject(&mut subjects, p.common.instance_id);
+                            // 저장본이 그림 자신의 ID로 이었을 수 있어 그것도 남은 개체로 본다.
+                            subjects.insert(p.instance_id);
+                            subjects.extend(raw_id(p.raw_picture_extra.get(1..5)));
                         }
                         Node::Control(Control::Table(t)) => {
-                            common_subject(&mut subjects, t.common.instance_id)
+                            common_subject(&mut subjects, t.common.instance_id);
+                            subjects.extend(raw_id(t.raw_ctrl_data.get(INSTANCE_ID)));
                         }
                         Node::Control(Control::Equation(e)) => {
-                            common_subject(&mut subjects, e.common.instance_id)
+                            common_subject(&mut subjects, e.common.instance_id);
+                            subjects.extend(raw_id(e.raw_ctrl_data.get(INSTANCE_ID)));
                         }
                         Node::Control(Control::Form(f)) => {
                             common_subject(&mut subjects, f.common.instance_id)
@@ -348,8 +359,13 @@ impl DocumentCore {
                         Node::Shape(shape) => {
                             common_subject(&mut subjects, shape.common().instance_id);
                             subjects.extend(shape.drawing().map(|d| d.inst_id));
-                            if let ShapeObject::Ole(ole) = &**shape {
-                                ole_subjects(&mut subjects, ole);
+                            match &**shape {
+                                ShapeObject::Ole(ole) => ole_subjects(&mut subjects, ole),
+                                ShapeObject::Picture(p) => {
+                                    subjects.insert(p.instance_id);
+                                    subjects.extend(raw_id(p.raw_picture_extra.get(1..5)));
+                                }
+                                _ => {}
                             }
                         }
                         _ => {}

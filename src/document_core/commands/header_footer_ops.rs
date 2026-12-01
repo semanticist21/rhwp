@@ -457,6 +457,8 @@ impl DocumentCore {
                 inserted_end_para: hf_para_idx,
                 inserted_end_offset: actual_offset,
             });
+        // 지운 범위에 든 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
+        self.detach_dangling_connectors();
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"charOffset\":{},\"deletedText\":\"{}\"",
             actual_offset,

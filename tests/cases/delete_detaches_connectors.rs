@@ -155,3 +155,91 @@ fn deleting_an_unconnected_shape_keeps_connections() {
         .unwrap();
     assert_eq!(connector(&doc), (ids, drawn));
 }
+
+fn second(doc: &DocumentCore) -> &[Control] {
+    &doc.document().sections[0].paragraphs[1].controls
+}
+
+/// 글 범위를 지울 때 그 범위에 든 떠 있는 개체도 지워진다. 그 개체에 붙어 있던 연결선 끝도 뗀다.
+#[test]
+fn deleting_text_that_holds_a_connected_shape_detaches_that_end() {
+    for logical in [false, true] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "지울 줄").unwrap();
+        doc.split_paragraph_native(0, 0, 4, None).unwrap();
+        doc.insert_text_native(0, 1, 0, "남는 줄").unwrap();
+        let shape = |doc: &mut DocumentCore, para: usize, kind: &str, x: u32| {
+            let result = parse(
+                &doc.create_shape_control_native(
+                    0,
+                    para,
+                    2,
+                    6000,
+                    4500,
+                    x,
+                    5000,
+                    false,
+                    "InFrontOfText",
+                    kind,
+                    false,
+                    false,
+                    &[],
+                )
+                .unwrap(),
+            );
+            result["controlIdx"].as_u64().unwrap() as usize
+        };
+        let right = shape(&mut doc, 0, "rectangle", 30000);
+        let end = match &controls(&doc)[right] {
+            Control::Shape(s) => s.drawing().unwrap().inst_id,
+            _ => unreachable!(),
+        };
+        shape(&mut doc, 1, "rectangle", 5000);
+        let line = shape(&mut doc, 1, "connector-straight", 11000);
+        let left = second(&doc)
+            .iter()
+            .find_map(|c| match c {
+                Control::Shape(s) if s.common().horizontal_offset == 5000 => {
+                    Some(s.drawing().unwrap().inst_id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        doc.update_connector_subject_ids(0, 1, line, left, 1, end, 3);
+        let len = doc.document().sections[0].paragraphs[0]
+            .text
+            .chars()
+            .count();
+        // 앱의 본문 선택 지우기(캐럿 축)와 글자 축 범위 지우기 모두 같다.
+        if logical {
+            doc.delete_range_logical_native(0, 0, 0, 0, len).unwrap();
+        } else {
+            doc.delete_range_native(0, 0, 0, 0, len, None).unwrap();
+        }
+        assert!(
+            !controls(&doc)
+                .iter()
+                .any(|c| matches!(c, Control::Shape(_))),
+            "지운 글 범위의 사각형도 지워진다"
+        );
+        let ids = second(&doc)
+            .iter()
+            .find_map(|c| match c {
+                Control::Shape(s) => match s.as_ref() {
+                    ShapeObject::Line(l) => l.connector.as_ref().map(|c| {
+                        (
+                            c.start_subject_id,
+                            c.start_subject_index,
+                            c.end_subject_id,
+                            c.end_subject_index,
+                        )
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(ids, (left, 1, 0, 0), "캐럿 축={logical}");
+    }
+}
