@@ -119,15 +119,37 @@ fn hancom_note_floating_pictures_render_where_hancom_draws_them() {
             );
             if page == 5 {
                 // 미주는 본문 흐름 경로로 그린다. 미주 영역 자체의 쪽 위 자리는 이 검사 밖이고, 그림은
-                // 미주 문단 첫 줄 위에 둔다. 한/글 HWP 저장본의 어울림 미주 문단은 아직 그림을 마지막
-                // 저장 줄 위에 두어(본문 흐름 경로) 이 검사는 HWPX 저장본만 본다.
-                if name.starts_with("hwpx") {
-                    let top = first_text_top(&doc, page);
-                    assert!(
-                        (cy - top).abs() < 2.5,
-                        "{name} 미주 그림 y={cy} 첫 줄 {top}"
-                    );
-                }
+                // HWP·HWPX 저장본 모두 미주 문단 첫 줄 위에 둔다. 한/글은 어울림 그림 양옆 첫 줄 조각을
+                // 같은 저장 줄 원점으로 적는다.
+                let top = first_text_top(&doc, page);
+                assert!(
+                    (cy - top).abs() < 2.5,
+                    "{name} 미주 그림 y={cy} 첫 줄 {top}"
+                );
+                // 그림 오른쪽 글은 왼쪽 조각과 같은 줄에서 시작해 다섯 줄로 흐르고 서로 겹치지 않는다
+                // (한/글 PDF: 오른쪽 다섯 줄, 첫 줄은 「1) 가나」와 같은 높이).
+                let right = cx + c["w"].as_f64().unwrap();
+                let text: Value =
+                    serde_json::from_str(&doc.get_page_text_layout(page).unwrap()).unwrap();
+                let runs = text["runs"].as_array().unwrap();
+                let rows = |beside: &dyn Fn(f64) -> bool| {
+                    let mut ys: Vec<f64> = runs
+                        .iter()
+                        .filter(|r| beside(r["x"].as_f64().unwrap()))
+                        .map(|r| r["y"].as_f64().unwrap())
+                        .filter(|y| *y > cy - 5.0 && *y < cy + 100.0)
+                        .collect();
+                    ys.sort_by(f64::total_cmp);
+                    ys.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+                    ys
+                };
+                let left_rows = rows(&|x| x < cx);
+                let right_rows = rows(&|x| x >= right);
+                assert_eq!(right_rows.len(), 5, "{name} 오른쪽 줄 {right_rows:?}");
+                assert!(
+                    (right_rows[0] - left_rows[0]).abs() < 1.0,
+                    "{name} 첫 줄 왼쪽 {left_rows:?} 오른쪽 {right_rows:?}"
+                );
             } else {
                 assert!(
                     (cy - pt(y)).abs() < 2.5,
@@ -330,4 +352,78 @@ fn note_picture_turned_floating_is_drawn_and_reported() {
         assert!(y > 900.0, "{c}");
         assert!(doc.render_page_svg_native(0).unwrap().contains("<image"));
     }
+}
+
+/// 한/글 12.30은 다른 문서에서 복사한 그림도 주석에 붙인다. 글자처럼 둔 그림은 글자처럼, 떠 있는 그림은
+/// 떠 있는 채 문단 세로·단 가로 기준 자리 0에 둔다. 앱은 다른 문서의 그림을 그림 HTML로 붙인다.
+#[test]
+fn picture_html_from_another_document_pastes_into_note() {
+    for floating in [false, true] {
+        let mut source = blank();
+        let inserted: Value = serde_json::from_str(
+            &source
+                .insert_picture(0, 0, 0, "", &png(), 3000, 2000, 1, 1, "png", "", None, None)
+                .unwrap(),
+        )
+        .unwrap();
+        let para = inserted["paraIdx"].as_u64().unwrap() as u32;
+        let control = inserted["controlIdx"].as_u64().unwrap() as u32;
+        source
+            .set_picture_properties(
+                0,
+                para,
+                control,
+                if floating {
+                    r#"{"treatAsChar":false,"textWrap":"InFrontOfText","horzRelTo":"Paper","vertRelTo":"Paper","horzOffset":20000,"vertOffset":30000}"#
+                } else {
+                    r#"{"treatAsChar":true}"#
+                },
+            )
+            .unwrap();
+        let html = source.export_control_html(0, para, "", control).unwrap();
+
+        let mut doc = blank();
+        let note = add_footnote(&mut doc, 0);
+        let pasted = doc
+            .paste_html_in_cell_by_path_native(0, 0, &note, 4, &html)
+            .unwrap();
+        assert!(pasted.contains("\"ok\":true"), "{pasted}");
+        let Control::Footnote(n) = &doc.document().sections[0].paragraphs[0].controls[note[0].0]
+        else {
+            panic!("각주");
+        };
+        assert_eq!(n.paragraphs.len(), 1, "그림은 주석 문단에 든다");
+        let picture = n.paragraphs[0]
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Picture(_)))
+            .expect("붙인 그림");
+        for doc in [
+            HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap(),
+            HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap(),
+        ] {
+            let common = note_common(&doc, 0, note[0].0, picture);
+            assert_eq!(common.treat_as_char, !floating, "{common:?}");
+            if floating {
+                assert_eq!(common.vert_rel_to, VertRelTo::Para);
+                assert_eq!(common.horz_rel_to, HorzRelTo::Column);
+                assert_eq!((common.horizontal_offset, common.vertical_offset), (0, 0));
+                assert!((0..doc.page_count())
+                    .any(|p| note_image(&doc, p, note[0].0, picture).is_some()));
+            }
+        }
+    }
+}
+
+/// 주석에는 그림 말고 표 같은 개체가 든 HTML을 붙이지 않는다(문서도 그대로 둔다).
+#[test]
+fn table_html_is_refused_in_note() {
+    let mut doc = blank();
+    let note = add_footnote(&mut doc, 0);
+    let before = doc.export_hwpx_native().unwrap();
+    let html = "<table><tr><td>가</td></tr></table>";
+    assert!(doc
+        .paste_html_in_cell_by_path_native(0, 0, &note, 4, html)
+        .is_err());
+    assert_eq!(doc.export_hwpx_native().unwrap(), before);
 }

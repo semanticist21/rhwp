@@ -2654,7 +2654,7 @@ impl DocumentCore {
 
 /// 한컴 12.30은 각주·미주에 붙인 떠 있는 그림·도형을 떠 있는 채로, 문단 세로·단 가로 기준 자리 0에
 /// 둔다(본문과 함께 움직임). 글자처럼 취급한 개체와 배치(글 앞·뒤·어울림 등)는 그대로 둔다.
-fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
+pub(super) fn place_floats_for_note(paragraphs: &mut [Paragraph]) {
     use crate::model::shape::{HorzAlign, HorzRelTo, VertAlign, VertRelTo};
     for paragraph in paragraphs {
         for control in &mut paragraph.controls {

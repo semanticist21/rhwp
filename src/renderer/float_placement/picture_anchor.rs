@@ -212,6 +212,9 @@ fn stored_exclusion_anchor(
         }
         Some(anchor)
     });
+    // 어울림 개체 양옆 조각은 같은 저장 줄이므로 같은 원점을 한 후보로 센다(한/글 HWP 미주 첫 줄).
     let anchor = candidates.next()?;
-    candidates.next().is_none().then_some(anchor)
+    candidates
+        .all(|other| (other - anchor).abs() <= quantum)
+        .then_some(anchor)
 }

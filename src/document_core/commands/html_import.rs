@@ -707,6 +707,30 @@ impl DocumentCore {
         parsed_paras.map(Self::normalize_html_paragraphs_for_cell_paste)
     }
 
+    /// 각주·미주에 붙일 문단. 한/글 12.30처럼 다른 문서에서 복사한 그림도 주석에 넣는다. 글자처럼 둔 그림은
+    /// 글자처럼, 떠 있는 그림은 떠 있는 채 문단 세로·단 가로 기준 자리 0에 둔다. 표 같은 다른 개체가 든
+    /// HTML은 문서를 그대로 두고 거절한다.
+    fn parse_html_to_note_paragraphs(&mut self, html: &str) -> Result<Vec<Paragraph>, HwpError> {
+        let doc_info = self.document.doc_info.clone();
+        let bin_count = self.document.bin_data_content.len();
+        let mut parsed_paras = self.parse_html_to_paragraphs(html, 42520)?;
+        if parsed_paras.iter().any(|paragraph| {
+            paragraph
+                .controls
+                .iter()
+                .any(|control| !matches!(control, Control::Picture(_)))
+        }) {
+            self.document.doc_info = doc_info;
+            self.document.bin_data_content.truncate(bin_count);
+            self.rebuild_resolved_styles();
+            return Err(HwpError::RenderError(
+                "주석에는 글과 그림만 붙일 수 있습니다".into(),
+            ));
+        }
+        super::clipboard::place_floats_for_note(&mut parsed_paras);
+        Ok(parsed_paras)
+    }
+
     /// HTML 문자열을 파싱하여 셀 내부 캐럿 위치에 삽입한다. 셀 캐럿 `char_offset` 은 글자 위치다.
     pub fn paste_html_in_cell_native(
         &mut self,
@@ -827,7 +851,11 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
 
-        let parsed_paras = self.parse_html_to_cell_paragraphs(html)?;
+        let parsed_paras = if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
+            self.parse_html_to_note_paragraphs(html)?
+        } else {
+            self.parse_html_to_cell_paragraphs(html)?
+        };
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
         }

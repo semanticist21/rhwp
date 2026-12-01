@@ -72,8 +72,16 @@ pub(super) fn normalize_hwpx_note_line_vpos(paragraph: &mut Paragraph, preserve_
     }
 
     let mut expected_vpos = None;
+    let mut previous: Option<(i32, i32, i32)> = None;
     for line_seg in &mut paragraph.line_segs {
-        if let Some(expected) = expected_vpos {
+        let stored = (line_seg.vertical_pos, line_seg.column_start);
+        if let Some((_, _, prev_adjusted)) = previous
+            .filter(|&(prev_vpos, prev_column, _)| stored.0 == prev_vpos && stored.1 > prev_column)
+        {
+            // 어울림 개체 오른쪽 조각은 앞 조각과 같은 저장 줄이다(같은 vpos, 더 오른쪽 가로 시작).
+            // 한/글은 미주 첫 줄의 두 조각을 모두 0으로 적는다. 연속줄로 보고 한 줄 내리면 둘째 줄과 겹친다.
+            line_seg.vertical_pos = prev_adjusted;
+        } else if let Some(expected) = expected_vpos {
             if line_seg.vertical_pos == 0 && expected > 0 {
                 // HWPX 미주/각주 내부에는 실제 단/쪽 리셋이 아닌 후속 줄
                 // vpos=0이 저장되는 사례가 있다. 본문 의미는 유지하고,
@@ -82,6 +90,7 @@ pub(super) fn normalize_hwpx_note_line_vpos(paragraph: &mut Paragraph, preserve_
             }
         }
 
+        previous = Some((stored.0, stored.1, line_seg.vertical_pos));
         expected_vpos = Some(
             line_seg
                 .vertical_pos
