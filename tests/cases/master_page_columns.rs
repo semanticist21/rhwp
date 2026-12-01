@@ -105,3 +105,133 @@ fn master_page_text_flows_into_columns() {
     .unwrap();
     assert!((1..count).all(|p| (caret(core, p).0 - x0).abs() < 1.0));
 }
+
+fn master_with(texts: &[String]) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    doc.create_master_page_native(0, "{\"applyTo\":0}").unwrap();
+    for (n, text) in texts.iter().enumerate().rev() {
+        doc.insert_text_in_header_footer_native(0, false, MASTER, 0, 0, text)
+            .unwrap();
+        if n > 0 {
+            doc.split_paragraph_in_header_footer_native(0, false, MASTER, 0, 0, None)
+                .unwrap();
+        }
+    }
+    doc
+}
+
+fn reopened(core: &DocumentCore) -> Vec<DocumentCore> {
+    vec![
+        DocumentCore::from_bytes(&core.export_hwp_with_adapter_snapshot().unwrap()).unwrap(),
+        DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap(),
+    ]
+}
+
+/// 한컴 쪽 > 단 나누기처럼 바탕쪽 문단을 나누면 뒤 문단은 다음 단 맨 위에서 시작하고, 두 형식에 남는다.
+#[test]
+fn master_page_column_break_starts_the_next_column() {
+    let texts = ["가나", "다라", "마바"].map(String::from);
+    let mut doc = master_with(&texts);
+    let core: &mut DocumentCore = &mut doc;
+    let two = ColumnDef {
+        column_count: 2,
+        same_width: true,
+        spacing: 2268,
+        ..Default::default()
+    };
+    core.set_master_page_column_def_native(0, MASTER, 0, two)
+        .unwrap();
+    let (x0, y0) = caret(core, 0);
+    assert!(
+        (caret(core, 1).0 - x0).abs() < 1.0,
+        "나누기 전에는 한 단에 있다"
+    );
+    let result = core
+        .insert_master_column_break_native(0, MASTER, 1, 1)
+        .unwrap();
+    assert!(result.contains("\"hfParaIndex\":2"), "{result}");
+    let check = |core: &DocumentCore| {
+        let page = &core.document().sections[0].section_def.master_pages[0];
+        assert_eq!(page.paragraphs.len(), 4);
+        assert_eq!(page.paragraphs[2].text, "라");
+        assert_eq!(
+            page.paragraphs[2].column_type,
+            rhwp::model::paragraph::ColumnBreakType::Column
+        );
+        let (x, y) = caret(core, 2);
+        assert!(
+            x > x0 + 200.0 && (y - y0).abs() < 1.0,
+            "다음 단 맨 위: {x},{y}"
+        );
+        // 뒤 문단은 그 아래로 잇는다.
+        let (x3, y3) = caret(core, 3);
+        assert!((x3 - x).abs() < 1.0 && y3 > y);
+    };
+    check(core);
+    for reopened in reopened(core) {
+        check(&reopened);
+    }
+}
+
+/// 너비가 다른 단(좁은 단 1/3, 넓은 단 2/3)은 줄을 그 줄이 놓이는 단의 너비로 접는다. 넓은 단 문단의 첫 줄은
+/// 좁은 단 첫 줄보다 글자를 더 담고, 저장해 다시 열어도(HWPX는 줄 정보 없이 저장된다) 같다.
+#[test]
+fn uneven_master_columns_wrap_each_column_at_its_own_width() {
+    let texts: Vec<String> = (0..70)
+        .map(|n| {
+            format!("{n:02}가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사")
+        })
+        .collect();
+    let mut doc = master_with(&texts);
+    let core: &mut DocumentCore = &mut doc;
+    let uneven = ColumnDef {
+        column_count: 2,
+        same_width: false,
+        spacing: 2268,
+        widths: vec![10000, 20000],
+        gaps: vec![2768],
+        proportional_widths: true,
+        ..Default::default()
+    };
+    core.set_master_page_column_def_native(0, MASTER, 0, uneven)
+        .unwrap();
+    let count = texts.len();
+    let (x0, _) = caret(core, 1);
+    let page = &core.document().sections[0].section_def.master_pages[0];
+    // 좁은 단 문단 첫 줄에 드는 글자 수.
+    let narrow = page.paragraphs[1].line_segs[1].text_start as usize;
+    let narrow_width = page.paragraphs[1].line_segs[0].segment_width;
+    let wide = (1..count)
+        .find(|&p| caret(core, p).0 > x0 + 200.0)
+        .expect("넓은 단으로 넘어간 문단");
+    // 모델: 넓은 단 문단의 줄은 넓은 단 너비로 접혀 있다.
+    let wide_width = page.paragraphs[wide + 1].line_segs[0].segment_width;
+    assert!(
+        wide_width > narrow_width * 3 / 2,
+        "{wide_width} / {narrow_width}"
+    );
+    let check = |core: &DocumentCore| {
+        let wide = (1..count)
+            .find(|&p| caret(core, p).0 > x0 + 200.0)
+            .expect("넓은 단으로 넘어간 문단")
+            + 1;
+        let offset_y = |para: usize, offset: usize| {
+            let rect: serde_json::Value = serde_json::from_str(
+                &core
+                    .get_cursor_rect_in_header_footer_native(0, false, MASTER, para, offset, 0)
+                    .unwrap(),
+            )
+            .unwrap();
+            rect["y"].as_f64().unwrap()
+        };
+        // 좁은 단에서는 다음 줄로 넘어갈 글자가 넓은 단에서는 첫 줄에 남는다.
+        assert!(offset_y(1, narrow + 2) > offset_y(1, 0));
+        assert!((offset_y(wide, narrow + 2) - offset_y(wide, 0)).abs() < 1.0);
+    };
+    check(core);
+    for reopened in reopened(core) {
+        check(&reopened);
+    }
+}

@@ -6464,6 +6464,16 @@ impl LayoutEngine {
                         mp_y_offset = top;
                         zone_bottom = top;
                     }
+                    // 단 나누기 문단은 다음 단 맨 위에서 시작한다.
+                    if pi > 0
+                        && columns.len() > 1
+                        && para.column_type == crate::model::paragraph::ColumnBreakType::Column
+                    {
+                        column += 1;
+                        if let Some(next) = columns.get(column) {
+                            mp_y_offset = next.y;
+                        }
+                    }
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             let layer = self.render_layer_from_master_control(
@@ -6643,61 +6653,76 @@ impl LayoutEngine {
                     } else {
                         true
                     };
-                    // 줄 정보 없이 저장된 다단 바탕쪽 문단(HWPX)은 단 너비로 접은 사본으로 흘린다.
-                    let folded;
-                    let para = if lays_text && columns.len() > 1 && para.line_segs.is_empty() {
-                        let mut copy = para.clone();
-                        let style = styles.para_styles.get(para.para_shape_id as usize);
-                        let width = columns[column.min(columns.len() - 1)].width
-                            - style.map_or(0.0, |s| s.margin_left + s.margin_right);
-                        crate::renderer::composer::reflow_line_segs(
-                            &mut copy,
-                            crate::renderer::composer::ParagraphBox::content_width_px(
-                                width.max(0.0),
-                                self.dpi,
-                            ),
-                            styles,
-                            self.dpi,
-                        );
-                        folded = copy;
-                        &folded
-                    } else {
-                        para
-                    };
                     if lays_text {
-                        let mut comp =
-                            crate::renderer::composer::compose_paragraph_in_context(para, styles);
-                        self.substitute_hf_field_markers(&mut comp, page_number);
-                        // 바탕쪽 글 문단의 쪽 번호·전체 쪽수 자동 번호도 머리말처럼 그 쪽 값으로 그린다
-                        // (한컴 입력 > 상용구는 바탕쪽에도 넣는다).
-                        if para.controls.iter().any(|ctrl| {
-                            matches!(ctrl, Control::AutoNumber(an) if matches!(
-                                an.number_type,
-                                crate::model::control::AutoNumberType::Page
-                                    | crate::model::control::AutoNumberType::TotalPage
-                            ))
-                        }) {
-                            self.substitute_auto_numbers_in_composed(
-                                para,
-                                &mut comp,
-                                page_number,
-                                self.total_pages.get(),
+                        let compose = |para: &crate::model::paragraph::Paragraph| {
+                            let mut comp = crate::renderer::composer::compose_paragraph_in_context(
+                                para, styles,
                             );
-                        }
-                        // 바탕쪽 탭은 레이아웃 위치 지정용이므로 탭 리더를 그리지 않음
-                        comp.tab_extended.clear();
+                            self.substitute_hf_field_markers(&mut comp, page_number);
+                            // 바탕쪽 글 문단의 쪽 번호·전체 쪽수 자동 번호도 머리말처럼 그 쪽 값으로 그린다
+                            // (한컴 입력 > 상용구는 바탕쪽에도 넣는다).
+                            if para.controls.iter().any(|ctrl| {
+                                matches!(ctrl, Control::AutoNumber(an) if matches!(
+                                    an.number_type,
+                                    crate::model::control::AutoNumberType::Page
+                                        | crate::model::control::AutoNumberType::TotalPage
+                                ))
+                            }) {
+                                self.substitute_auto_numbers_in_composed(
+                                    para,
+                                    &mut comp,
+                                    page_number,
+                                    self.total_pages.get(),
+                                );
+                            }
+                            // 바탕쪽 탭은 레이아웃 위치 지정용이므로 탭 리더를 그리지 않음
+                            comp.tab_extended.clear();
+                            comp
+                        };
                         if columns.len() > 1 {
                             // 단마다 들어가는 줄까지 그리고 다음 단 위에서 잇는다. 한컴 저장본처럼 문단 안에서
-                            // 줄 vpos가 되돌아가면 그 줄부터 다음 단이다.
-                            let lines = para.line_segs.len().max(1);
+                            // 줄 vpos가 되돌아가면 그 줄부터 다음 단이다. 너비가 다른 단, 줄 정보 없이 저장된
+                            // 문단(HWPX), 넘쳐서 옮긴 단은 그 단 너비로 그 줄부터 다시 접은 사본으로 흘린다.
+                            let uneven = columns
+                                .windows(2)
+                                .any(|pair| (pair[0].width - pair[1].width).abs() > 0.5);
+                            let margins = styles
+                                .para_styles
+                                .get(para.para_shape_id as usize)
+                                .map_or(0.0, |s| s.margin_left + s.margin_right);
+                            let mut folded: Option<crate::model::paragraph::Paragraph> = None;
+                            let mut refold = uneven || para.line_segs.is_empty();
                             let mut start = 0;
-                            while start < lines && column < columns.len() {
-                                let area = columns[column];
+                            while let Some(&area) = columns.get(column) {
+                                if refold {
+                                    let mut copy = folded.take().unwrap_or_else(|| para.clone());
+                                    let line_box =
+                                        crate::renderer::composer::ParagraphBox::content_width_px(
+                                            (area.width - margins).max(0.0),
+                                            self.dpi,
+                                        );
+                                    if start == 0 {
+                                        crate::renderer::composer::reflow_line_segs(
+                                            &mut copy, line_box, styles, self.dpi,
+                                        );
+                                    } else {
+                                        crate::renderer::composer::reflow_line_segs_after(
+                                            &mut copy, start, line_box, styles, self.dpi,
+                                        );
+                                    }
+                                    folded = Some(copy);
+                                }
+                                let current = folded.as_ref().unwrap_or(para);
+                                let lines = current.line_segs.len().max(1);
+                                if start >= lines {
+                                    break;
+                                }
                                 let bottom = area.y + area.height;
                                 let mut end = start;
                                 let mut y = mp_y_offset;
+                                let mut overflow = false;
                                 while end < lines {
-                                    let Some(line) = para.line_segs.get(end) else {
+                                    let Some(line) = current.line_segs.get(end) else {
                                         end += 1;
                                         break;
                                     };
@@ -6705,20 +6730,25 @@ impl LayoutEngine {
                                         line.line_height + line.line_spacing,
                                         self.dpi,
                                     );
-                                    let reset = end > start
-                                        && line.vertical_pos < para.line_segs[end - 1].vertical_pos;
-                                    if reset || ((end > start || y > area.y) && y + height > bottom)
+                                    if end > start
+                                        && line.vertical_pos
+                                            < current.line_segs[end - 1].vertical_pos
                                     {
+                                        break;
+                                    }
+                                    if (end > start || y > area.y) && y + height > bottom {
+                                        overflow = true;
                                         break;
                                     }
                                     y += height;
                                     end += 1;
                                 }
                                 if end > start {
+                                    let comp = compose(current);
                                     mp_y_offset = self.layout_partial_paragraph(
                                         tree.frame_mut(),
                                         &mut mp_node,
-                                        para,
+                                        current,
                                         Some(&comp),
                                         styles,
                                         false,
@@ -6736,15 +6766,18 @@ impl LayoutEngine {
                                     zone_bottom = zone_bottom.max(mp_y_offset);
                                     start = end;
                                 }
-                                if start < lines {
-                                    column += 1;
-                                    if let Some(next) = columns.get(column) {
-                                        mp_y_offset = next.y;
-                                    }
+                                if start >= lines {
+                                    break;
                                 }
+                                column += 1;
+                                if let Some(next) = columns.get(column) {
+                                    mp_y_offset = next.y;
+                                }
+                                refold = uneven || overflow;
                             }
                             continue;
                         }
+                        let comp = compose(para);
                         // LINE_SEG vpos로 문단 시작 y 결정 (빈 문단 건너뜀 보상)
                         if let Some(first_ls) = para.line_segs.first() {
                             let vpos_y =

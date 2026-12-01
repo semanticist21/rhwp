@@ -1143,31 +1143,27 @@ impl DocumentCore {
     ) {
         use crate::renderer::hwpunit_to_px;
 
-        // 머리말/꼬리말 영역 폭 = 페이지 텍스트 영역 폭
+        // 너비가 다른 단으로 나눈 바탕쪽은 문단이 놓이는 단을 따라 흐름 전체를 다시 접는다.
+        if let Some(slot) = master_page_slot(apply_to) {
+            if self.master_has_uneven_columns(section_idx, slot) {
+                self.reflow_master_columns(section_idx, slot);
+                return;
+            }
+        }
+        // 머리말/꼬리말 영역 폭 = 페이지 텍스트 영역 폭. 다단 바탕쪽 문단은 (모두 같은) 단 너비다.
         let available_width = {
             let section = &self.document.sections[section_idx];
             let page_def = &section.section_def.page_def;
             let text_width =
                 page_def.width as i32 - page_def.margin_left as i32 - page_def.margin_right as i32;
             let width = hwpunit_to_px(text_width, self.dpi);
-            // 다단 바탕쪽 문단은 단 너비로 접는다.
-            // ponytail: 너비가 다른 단은 가장 좁은 단으로 접는다(넓은 단에서 줄이 조금 짧다). 문단이 놓이는
-            // 단을 알면 그 단 너비로 접는다.
             master_page_slot(apply_to)
                 .and_then(|slot| section.section_def.master_pages.get(slot))
                 .and_then(|master| master.column_def_at(hf_para_idx))
-                .filter(|def| def.column_count > 1)
-                .map(|def| {
-                    let frame = crate::renderer::page_layout::LayoutRect {
-                        x: 0.0,
-                        y: 0.0,
-                        width,
-                        height: 1.0,
-                    };
-                    crate::renderer::page_layout::calculate_column_areas(&frame, def, self.dpi)
-                        .iter()
-                        .map(|area| area.width)
-                        .fold(width, f64::min)
+                .and_then(|def| {
+                    super::master_page_ops::master_column_areas(def, width, self.dpi)
+                        .first()
+                        .map(|a| a.width)
                 })
                 .unwrap_or(width)
         };

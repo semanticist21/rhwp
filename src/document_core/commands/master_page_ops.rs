@@ -43,7 +43,225 @@ fn master_page_json(index: usize, master: &MasterPage) -> String {
     )
 }
 
+/// 바탕쪽 글 영역 너비 `width`(px)를 단 정의대로 나눈 단 영역(위 0, 높이 1). 한 단이면 비어 있다.
+pub(crate) fn master_column_areas(
+    def: &crate::model::page::ColumnDef,
+    width: f64,
+    dpi: f64,
+) -> Vec<crate::renderer::page_layout::LayoutRect> {
+    if def.column_count < 2 {
+        return Vec::new();
+    }
+    let frame = crate::renderer::page_layout::LayoutRect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height: 1.0,
+    };
+    crate::renderer::page_layout::calculate_column_areas(&frame, def, dpi)
+}
+
 impl DocumentCore {
+    /// 바탕쪽 글 영역(바탕쪽 조판과 같은 틀)의 너비·높이(px). 너비가 없으면 쪽 글 영역 너비다.
+    fn master_text_frame(&self, section_idx: usize, slot: usize) -> Option<(f64, f64)> {
+        use crate::renderer::hwpunit_to_px;
+        let section = self.document.sections.get(section_idx)?;
+        let master = section.section_def.master_pages.get(slot)?;
+        let page = &section.section_def.page_def;
+        let width = if master.text_width > 0 {
+            master.text_width as i32
+        } else {
+            page.width as i32 - page.margin_left as i32 - page.margin_right as i32
+        };
+        Some((
+            hwpunit_to_px(width, self.dpi),
+            hwpunit_to_px(master.text_height as i32, self.dpi),
+        ))
+    }
+
+    /// 바탕쪽에 너비가 다른 단으로 나눈 단 정의가 있는가.
+    pub(crate) fn master_has_uneven_columns(&self, section_idx: usize, slot: usize) -> bool {
+        let Some((width, _)) = self.master_text_frame(section_idx, slot) else {
+            return false;
+        };
+        let master = &self.document.sections[section_idx].section_def.master_pages[slot];
+        master
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .any(|c| match c {
+                crate::model::control::Control::ColumnDef(def) => {
+                    master_column_areas(def, width, self.dpi)
+                        .windows(2)
+                        .any(|pair| (pair[0].width - pair[1].width).abs() > 0.5)
+                }
+                _ => false,
+            })
+    }
+
+    /// 다단 바탕쪽 글을 바탕쪽 조판처럼 단마다 위에서 아래로 흘리며, 문단의 줄을 그 줄이 놓이는 단의 너비로 접는다.
+    /// 단이 바뀌는 줄은 한컴 저장본처럼 세로 위치를 0으로 되돌린다(조판이 그 줄부터 다음 단으로 안다). 단 나누기
+    /// 문단은 다음 단 맨 위에서, 뒤 문단의 새 단 정의는 그때까지 쓴 글 아래에서 시작한다. 마지막 단을 넘친 줄은 그
+    /// 단 너비로 둔다(그리지 않는다).
+    pub(crate) fn reflow_master_columns(&mut self, section_idx: usize, slot: usize) {
+        use crate::model::control::Control;
+        use crate::model::paragraph::ColumnBreakType;
+        use crate::renderer::composer::{reflow_line_segs, reflow_line_segs_after, ParagraphBox};
+        use crate::renderer::hwpunit_to_px;
+        let Some((width, height)) = self.master_text_frame(section_idx, slot) else {
+            return;
+        };
+        let styles = self.resolve_render_styles();
+        let dpi = self.dpi;
+        let master = &self.document.sections[section_idx].section_def.master_pages[slot];
+        // 문단마다 적용되는 단 정의(조판의 다단 영역 순서와 같다).
+        let defs: Vec<_> = (0..master.paragraphs.len())
+            .map(|p| master.column_def_at(p).cloned())
+            .collect();
+        let columns_at = |def: &Option<crate::model::page::ColumnDef>, top: f64| {
+            let mut areas = def
+                .as_ref()
+                .map(|def| master_column_areas(def, width, dpi))
+                .unwrap_or_default();
+            if areas.is_empty() {
+                areas.push(crate::renderer::page_layout::LayoutRect {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height: 1.0,
+                });
+            }
+            for area in &mut areas {
+                area.y = top;
+                area.height = (height - top).max(0.0);
+            }
+            areas
+        };
+        let paragraphs =
+            &mut self.document.sections[section_idx].section_def.master_pages[slot].paragraphs;
+        let mut columns = columns_at(&defs.first().cloned().flatten(), 0.0);
+        let mut column = 0usize;
+        let mut y = 0.0f64;
+        let mut zone_bottom = 0.0f64;
+        for (pi, para) in paragraphs.iter_mut().enumerate() {
+            if pi > 0
+                && para
+                    .controls
+                    .iter()
+                    .any(|c| matches!(c, Control::ColumnDef(_)))
+            {
+                let top = zone_bottom.max(y);
+                columns = columns_at(&defs[pi], top);
+                column = 0;
+                y = top;
+                zone_bottom = top;
+            }
+            if pi > 0 && para.column_type == ColumnBreakType::Column && columns.len() > 1 {
+                column += 1;
+                if let Some(next) = columns.get(column) {
+                    y = next.y;
+                }
+            }
+            let style = styles.para_styles.get(para.para_shape_id as usize);
+            let margins = style.map_or(0.0, |s| s.margin_left + s.margin_right);
+            let line_box = |column: usize| {
+                let area = columns[column.min(columns.len() - 1)];
+                ParagraphBox::content_width_px((area.width - margins).max(0.0), dpi)
+            };
+            reflow_line_segs(para, line_box(column), &styles, dpi);
+            super::footnote_ops::reserve_tac_caption_lines(para, dpi);
+            // 조판과 같이 글을 그리는 문단만 흐름을 쓴다(개체만 든 문단·글자처럼 취급한 개체 문단은 아니다).
+            let lays_text = para.controls.is_empty()
+                || (!para.text.is_empty()
+                    && !para.controls.iter().any(Control::is_treat_as_char_object));
+            if !lays_text || columns.len() < 2 || column >= columns.len() {
+                continue;
+            }
+            let start_y = y;
+            let mut line_y = y;
+            let mut first = 0;
+            let mut line = 0;
+            while line < para.line_segs.len() {
+                let seg = &para.line_segs[line];
+                let line_height = hwpunit_to_px(seg.line_height + seg.line_spacing, dpi);
+                let area = columns[column];
+                if (line > first || line_y > area.y) && line_y + line_height > area.y + area.height
+                {
+                    if column + 1 >= columns.len() {
+                        break;
+                    }
+                    column += 1;
+                    line_y = columns[column].y;
+                    first = line;
+                    reflow_line_segs_after(para, line, line_box(column), &styles, dpi);
+                    // 다음 단 첫 줄부터 세로 위치를 다시 쌓는다.
+                    let mut vpos = 0;
+                    for seg in &mut para.line_segs[line..] {
+                        seg.vertical_pos = vpos;
+                        vpos += seg.line_height + seg.line_spacing;
+                    }
+                    continue;
+                }
+                line_y += line_height;
+                line += 1;
+            }
+            let before = if first == 0 && line_y >= start_y {
+                style.map_or(0.0, |s| s.spacing_before)
+            } else {
+                0.0
+            };
+            y = line_y + before + style.map_or(0.0, |s| s.spacing_after);
+            zone_bottom = zone_bottom.max(y);
+        }
+    }
+
+    /// 바탕쪽 문단 모두를 그 단 너비로 다시 접는다(너비가 다른 단이면 흐름째).
+    fn reflow_master_paragraphs(
+        &mut self,
+        section_idx: usize,
+        apply_to: u8,
+    ) -> Result<(), HwpError> {
+        let slot = crate::document_core::master_page_slot(apply_to)
+            .ok_or_else(|| HwpError::RenderError("바탕쪽 번호를 확인해 주세요".to_string()))?;
+        if self.master_has_uneven_columns(section_idx, slot) {
+            self.reflow_master_columns(section_idx, slot);
+        } else {
+            let count = self.master_page_ref(section_idx, slot)?.paragraphs.len();
+            for para in 0..count {
+                self.reflow_hf_paragraph(section_idx, false, apply_to, para);
+            }
+        }
+        Ok(())
+    }
+
+    /// 한컴 바탕쪽 화면의 쪽 > 단 나누기: 바탕쪽 문단을 캐럿 자리에서 나누고 뒤 문단을 다음 단 맨 위에서 시작한다.
+    /// 반환: `{"ok":true,"hfParaIndex":N}`(나눈 뒤 문단).
+    pub fn insert_master_column_break_native(
+        &mut self,
+        section_idx: usize,
+        apply_to: u8,
+        para_idx: usize,
+        char_offset: usize,
+    ) -> Result<String, HwpError> {
+        let slot = crate::document_core::master_page_slot(apply_to)
+            .ok_or_else(|| HwpError::RenderError("바탕쪽 번호를 확인해 주세요".to_string()))?;
+        let master = self.master_page_mut(section_idx, slot)?;
+        let paragraph = master.paragraphs.get_mut(para_idx).ok_or_else(|| {
+            HwpError::RenderError(format!("바탕쪽 문단 인덱스 {para_idx} 범위 초과"))
+        })?;
+        let mut next = paragraph.split_at_with(char_offset, true);
+        next.column_type = crate::model::paragraph::ColumnBreakType::Column;
+        next.raw_break_type = 0x08;
+        master.paragraphs.insert(para_idx + 1, next);
+        self.reflow_master_paragraphs(section_idx, apply_to)?;
+        self.sync_master_page_edit(section_idx, apply_to);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(format!("{{\"ok\":true,\"hfParaIndex\":{}}}", para_idx + 1))
+    }
+
     pub(crate) fn master_page_ref(
         &self,
         section_idx: usize,
@@ -365,10 +583,7 @@ impl DocumentCore {
             }
             None => return Ok("{\"ok\":true}".to_string()),
         }
-        let count = self.master_page_ref(section_idx, slot)?.paragraphs.len();
-        for para in 0..count {
-            self.reflow_hf_paragraph(section_idx, false, apply_to, para);
-        }
+        self.reflow_master_paragraphs(section_idx, apply_to)?;
         self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
