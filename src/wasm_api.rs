@@ -6916,6 +6916,28 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// `changeShapeZOrder`의 경로 변형: 표 셀·글상자·머리말/꼬리말·각주 문단에 떠 있는 도형·그림의
+    /// z 순서를 그 문단 목록(같은 셀·글상자·머리말) 안에서 바꾼다. `cell_path_json`은
+    /// `setCellShapePropertiesByPath`와 같은 경로다. 반환은 `changeShapeZOrder`와 같다.
+    #[wasm_bindgen(js_name = changeShapeZOrderByPath)]
+    pub fn change_shape_z_order_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        control_idx: u32,
+        operation: &str,
+    ) -> Result<String, JsValue> {
+        self.change_shape_z_order_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            cell_path_json,
+            control_idx as usize,
+            operation,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 선택된 개체들을 하나의 GroupShape로 묶는다.
     /// json: `{"sectionIdx":N, "targets":[{"paraIdx":N,"controlIdx":N},...]}`
     /// 반환: JSON `{"ok":true, "paraIdx":N, "controlIdx":N}`

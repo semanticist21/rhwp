@@ -2527,8 +2527,10 @@ impl DocumentCore {
         // 기존 resolve_cell_by_path 는 마지막 엔트리가 표일 때만 성공하므로
         // 먼저 표/글상자를 구분한다.
         // 각주·미주 안 그림은 그 주석 문단의 컨트롤로 넣는다(아래 `in_note` 마무리).
-        let in_note =
-            !cell_path.is_empty() && self.path_terminates_at_note(section_idx, para_idx, cell_path);
+        // 머리말·꼬리말 문단에 놓은 그림도 주석처럼 그 문단에 글자처럼 넣는다(한컴 머리말 그림 저장본과 같다).
+        let in_note = !cell_path.is_empty()
+            && (self.path_terminates_at_note(section_idx, para_idx, cell_path)
+                || self.path_terminates_at_header_footer(section_idx, para_idx, cell_path));
         let cell_path_is_textbox = if !cell_path.is_empty() && !in_note {
             let section = &self.document.sections[section_idx];
             let is_textbox = Self::cell_path_terminates_at_textbox(section, para_idx, cell_path)?;

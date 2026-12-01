@@ -1844,85 +1844,16 @@ impl DocumentCore {
             .position(|&(_, pi, ci)| pi == para_idx && ci == control_idx)
             .ok_or_else(|| HwpError::RenderError("대상 Shape를 찾을 수 없습니다".to_string()))?;
         let current_z = shape_infos[target_pos].0;
-        let last_pos = shape_infos.len() - 1;
-
-        // (대상 새 z_order, 이웃 변경 정보 Option<(para_idx, ctrl_idx, 새 z_order)>)
-        let changes: Option<(i32, Option<(usize, usize, i32)>)> = match operation {
-            "front" => {
-                if target_pos == last_pos {
-                    None // 이미 맨 앞
-                } else {
-                    let max_z = shape_infos[last_pos].0;
-                    Some((max_z + 1, None))
-                }
-            }
-            "back" => {
-                if target_pos == 0 {
-                    None // 이미 맨 뒤
-                } else {
-                    let min_z = shape_infos[0].0;
-                    Some((min_z - 1, None))
-                }
-            }
-            "forward" => {
-                if target_pos >= last_pos {
-                    None // 이미 맨 앞
-                } else {
-                    let neighbor = shape_infos[target_pos + 1];
-                    if current_z == neighbor.0 {
-                        // 같은 z_order — 대상만 +1하여 이웃 위로 이동
-                        Some((current_z + 1, None))
-                    } else {
-                        // 다른 z_order — 이웃과 z_order 교환
-                        Some((neighbor.0, Some((neighbor.1, neighbor.2, current_z))))
-                    }
-                }
-            }
-            "backward" => {
-                if target_pos == 0 {
-                    None // 이미 맨 뒤
-                } else {
-                    let neighbor = shape_infos[target_pos - 1];
-                    if current_z == neighbor.0 {
-                        // 같은 z_order — 대상만 -1하여 이웃 아래로 이동
-                        Some((current_z - 1, None))
-                    } else {
-                        // 다른 z_order — 이웃과 z_order 교환
-                        Some((neighbor.0, Some((neighbor.1, neighbor.2, current_z))))
-                    }
-                }
-            }
-            _ => {
-                return Err(HwpError::RenderError(format!(
-                    "알 수 없는 operation: {}",
-                    operation
-                )))
-            }
+        let Some((new_z, neighbor_change)) =
+            Self::plan_z_order_change(&shape_infos, target_pos, operation)?
+        else {
+            return Ok(crate::document_core::helpers::json_ok_with(&format!(
+                "\"zOrder\":{}",
+                current_z
+            )));
         };
-
-        let (new_z, neighbor_change) = match changes {
-            Some(c) => c,
-            None => {
-                return Ok(crate::document_core::helpers::json_ok_with(&format!(
-                    "\"zOrder\":{}",
-                    current_z
-                )))
-            }
-        };
-
-        // [#5769 후속] 자기기술 변경 레코드 — SetZOrderCommand 가 이대로 소비해 undo/redo
-        // 의 절대 대입 쌍으로 쓴다. 교환인 경우 이웃의 이전 값은 new_z 와 같다(둘의 z 를
-        // 맞바꾼 것). 기존 소비자는 zOrder 키만 읽으므로 추가 필드는 안전하다.
-        let mut moves_json = format!(
-            "{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
-            para_idx, control_idx, current_z, new_z
-        );
-        if let Some((n_pi, n_ci, n_z)) = neighbor_change {
-            moves_json.push_str(&format!(
-                ",{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
-                n_pi, n_ci, new_z, n_z
-            ));
-        }
+        let result =
+            Self::z_order_change_json((para_idx, control_idx), current_z, new_z, neighbor_change);
 
         // z_order 변경: 대상 + 이웃
         {
@@ -1941,10 +1872,140 @@ impl DocumentCore {
         self.recompose_section(section_idx);
         self.paginate_if_needed();
 
-        Ok(crate::document_core::helpers::json_ok_with(&format!(
+        Ok(result)
+    }
+
+    /// z 순서 연산의 대상 새 값과 맞바꿀 이웃 `(문단, 컨트롤, 새 값)`. 이미 맨 앞·뒤면 `None`이다.
+    /// `infos`는 `(z, 문단, 컨트롤)`을 그리는 차례(오름차순)로 정렬한 목록이다.
+    fn plan_z_order_change(
+        infos: &[(i32, usize, usize)],
+        target_pos: usize,
+        operation: &str,
+    ) -> Result<Option<(i32, Option<(usize, usize, i32)>)>, HwpError> {
+        let current_z = infos[target_pos].0;
+        let last_pos = infos.len() - 1;
+        Ok(match operation {
+            "front" => (target_pos != last_pos).then(|| (infos[last_pos].0 + 1, None)),
+            "back" => (target_pos != 0).then(|| (infos[0].0 - 1, None)),
+            "forward" | "backward" => {
+                let neighbor = if operation == "forward" {
+                    infos.get(target_pos + 1)
+                } else {
+                    target_pos.checked_sub(1).map(|pos| &infos[pos])
+                };
+                neighbor.map(|&(z, pi, ci)| {
+                    if z == current_z {
+                        // 같은 z_order — 대상만 1 옮겨 이웃 위·아래로 보낸다.
+                        (
+                            current_z + if operation == "forward" { 1 } else { -1 },
+                            None,
+                        )
+                    } else {
+                        // 다른 z_order — 이웃과 z_order 교환
+                        (z, Some((pi, ci, current_z)))
+                    }
+                })
+            }
+            _ => {
+                return Err(HwpError::RenderError(format!(
+                    "알 수 없는 operation: {}",
+                    operation
+                )))
+            }
+        })
+    }
+
+    /// [#5769 후속] 자기기술 변경 레코드 — SetZOrderCommand 가 이대로 소비해 undo/redo
+    /// 의 절대 대입 쌍으로 쓴다. 교환인 경우 이웃의 이전 값은 new_z 와 같다(둘의 z 를
+    /// 맞바꾼 것). 기존 소비자는 zOrder 키만 읽으므로 추가 필드는 안전하다.
+    fn z_order_change_json(
+        (para_idx, control_idx): (usize, usize),
+        current_z: i32,
+        new_z: i32,
+        neighbor_change: Option<(usize, usize, i32)>,
+    ) -> String {
+        let mut moves_json = format!(
+            "{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
+            para_idx, control_idx, current_z, new_z
+        );
+        if let Some((n_pi, n_ci, n_z)) = neighbor_change {
+            moves_json.push_str(&format!(
+                ",{{\"ppi\":{},\"ci\":{},\"before\":{},\"after\":{}}}",
+                n_pi, n_ci, new_z, n_z
+            ));
+        }
+        crate::document_core::helpers::json_ok_with(&format!(
             "\"zOrder\":{},\"moves\":[{}]",
             new_z, moves_json
-        )))
+        ))
+    }
+
+    /// `change_shape_z_order_native`의 경로 변형: 표 셀·글상자·머리말/꼬리말·각주 문단(`cell_path_json`은
+    /// `setCellShapePropertiesByPath`와 같은 경로)에 떠 있는 도형·그림의 z 순서를 바꾼다.
+    /// 견주는 범위는 경로 마지막 단계가 가리키는 문단 목록(같은 셀·글상자·머리말)의 도형과 그림이다 —
+    /// 셀 안 개체는 셀 안에서 (z, 문단, 컨트롤) 차례로 그린다. 반환은 본문 연산과 같고 `ppi`는 그 목록의 문단 번호다.
+    pub fn change_shape_z_order_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        cell_path_json: &str,
+        control_idx: usize,
+        operation: &str,
+    ) -> Result<String, HwpError> {
+        fn z_of(ctrl: &mut Control) -> Option<&mut i32> {
+            match ctrl {
+                Control::Shape(shape) => Some(&mut shape.common_mut().z_order),
+                Control::Picture(picture) => Some(&mut picture.common.z_order),
+                _ => None,
+            }
+        }
+        let mut path = Self::parse_cell_path_json(cell_path_json)?;
+        let last = path.len() - 1;
+        let para_idx = path[last].2;
+        let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
+            HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
+        })?;
+        // 경로 마지막 단계의 문단 번호를 0부터 늘려 같은 목록의 문단을 모두 본다.
+        let mut infos: Vec<(i32, usize, usize)> = Vec::new();
+        for pi in 0.. {
+            path[last].2 = pi;
+            let Ok(para) = Self::resolve_cell_paragraph_mut(section, parent_para_idx, &path) else {
+                break;
+            };
+            for (ci, ctrl) in para.controls.iter_mut().enumerate() {
+                if let Some(z) = z_of(ctrl) {
+                    infos.push((*z, pi, ci));
+                }
+            }
+        }
+        infos.sort();
+        let target_pos = infos
+            .iter()
+            .position(|&(_, pi, ci)| pi == para_idx && ci == control_idx)
+            .ok_or_else(|| HwpError::RenderError("대상 개체를 찾을 수 없습니다".to_string()))?;
+        let current_z = infos[target_pos].0;
+        let Some((new_z, neighbor_change)) =
+            Self::plan_z_order_change(&infos, target_pos, operation)?
+        else {
+            return Ok(crate::document_core::helpers::json_ok_with(&format!(
+                "\"zOrder\":{}",
+                current_z
+            )));
+        };
+        let result =
+            Self::z_order_change_json((para_idx, control_idx), current_z, new_z, neighbor_change);
+        for (pi, ci, z) in std::iter::once((para_idx, control_idx, new_z)).chain(neighbor_change) {
+            path[last].2 = pi;
+            let para = Self::resolve_cell_paragraph_mut(section, parent_para_idx, &path)?;
+            if let Some(slot) = para.controls.get_mut(ci).and_then(z_of) {
+                *slot = z;
+            }
+        }
+        section.raw_stream = None;
+        self.finish_loaded_source_cache_after_object_edit(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(result)
     }
 
     /// [#5769 후속] z 순서 절대 대입 — `SetZOrderCommand` 의 undo/redo 가 쓴다.

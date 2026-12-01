@@ -777,6 +777,7 @@ impl LayoutEngine {
             }
             // 한컴은 머리말·꼬리말 틀을 넘친 문단도 본문 위에 겹쳐 그린다. 넘친 문단을 버리지 않는다.
         }
+        Self::sort_header_footer_objects_by_z(area_node, hf_paragraphs, paragraph_background_index);
         let local_composed: Vec<_> = hf_paragraphs
             .iter()
             .map(|para| self.compose_header_footer_paragraph(para, page_number, styles))
@@ -801,6 +802,56 @@ impl LayoutEngine {
         );
         *self.para_border_ranges.borrow_mut() = parent_border_ranges;
         self.border_box_override.set(parent_border_override);
+    }
+
+    /// 머리말·꼬리말 문단 바로 안 떠 있는 도형·그림을 본문·셀 개체처럼 (z, 문단, 컨트롤) 차례로 그린다.
+    /// 한컴은 머리말 개체도 저장한 zOrder로 겹쳐 그린다. 개체 노드끼리만 자리를 맞바꾸고 글 노드의 자리는
+    /// 두므로, z가 같은 개체(대부분의 문서)는 문서 차례 그대로다.
+    fn sort_header_footer_objects_by_z(
+        area_node: &mut RenderNode,
+        hf_paragraphs: &[Paragraph],
+        first: usize,
+    ) {
+        let z_of = |node: &RenderNode| -> Option<i32> {
+            let path = crate::renderer::render_tree::doc_path_for_node(node)?;
+            let [_, para, control] = path.as_slice() else {
+                return None;
+            };
+            match hf_paragraphs
+                .get(*para as usize)?
+                .controls
+                .get(*control as usize)?
+            {
+                Control::Shape(shape) if !shape.common().treat_as_char => {
+                    Some(shape.common().z_order)
+                }
+                Control::Picture(picture) if !picture.common.treat_as_char => {
+                    Some(picture.common.z_order)
+                }
+                _ => None,
+            }
+        };
+        let tail = area_node
+            .children
+            .split_off(first.min(area_node.children.len()));
+        let keys: Vec<Option<i32>> = tail.iter().map(z_of).collect();
+        let (mut objects, mut others) = (Vec::new(), Vec::new());
+        for (node, key) in tail.into_iter().zip(&keys) {
+            match key {
+                Some(z) => objects.push((*z, node)),
+                None => others.push(node),
+            }
+        }
+        objects.sort_by_key(|(z, _)| *z);
+        let mut objects = objects.into_iter().map(|(_, node)| node);
+        let mut others = others.into_iter();
+        area_node.children.extend(keys.iter().filter_map(|key| {
+            if key.is_some() {
+                objects.next()
+            } else {
+                others.next()
+            }
+        }));
     }
 
     /// 자리차지 도형을 원래 문단 원점에 한 번 배치한다. 그 바깥 상자를 재조판

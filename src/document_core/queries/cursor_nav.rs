@@ -904,6 +904,26 @@ impl DocumentCore {
         )
     }
 
+    /// 경로 마지막 단계가 머리말·꼬리말 문단을 가리키는지(머리말 안 표·글상자를 거치지 않는다).
+    pub(crate) fn path_terminates_at_header_footer(
+        &self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+    ) -> bool {
+        matches!(
+            path,
+            [(ctrl_idx, _, _)] if matches!(
+                self.document
+                    .sections
+                    .get(sec)
+                    .and_then(|section| section.paragraphs.get(parent_para))
+                    .and_then(|para| para.controls.get(*ctrl_idx)),
+                Some(Control::Header(_) | Control::Footer(_))
+            )
+        )
+    }
+
     /// 경로 기반으로 셀/글상자 내 문단을 탐색한다 (표와 글상자 모두 지원).
     pub(crate) fn resolve_paragraph_by_path<'a>(
         &'a self,
