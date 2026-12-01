@@ -126,9 +126,23 @@ fn ellipse_arc_commands(
     original: (u32, u32),
     map: impl Fn(f64, f64) -> (f64, f64),
 ) -> Vec<PathCommand> {
+    arc_bezier_commands(
+        ellipse.arc_frame(original.0, original.1),
+        ellipse.arc_angles(original.0, original.1),
+        kind,
+        map,
+    )
+}
+
+/// 중심 (cx, cy)·반지름 (rx, ry) 타원에서 매개 각 `start`부터 화면 반시계(각이 줄어드는 쪽)로 `end`까지
+/// 긋는 호를 베지어로 만든다. `kind`는 호 종류(0 호, 1 부채꼴, 2 활)다. 점은 `map`으로 옮긴다.
+fn arc_bezier_commands(
+    (cx, cy, rx, ry): (f64, f64, f64, f64),
+    (start, end): (f64, f64),
+    kind: u8,
+    map: impl Fn(f64, f64) -> (f64, f64),
+) -> Vec<PathCommand> {
     use std::f64::consts::{FRAC_PI_2, TAU};
-    let (cx, cy, rx, ry) = ellipse.arc_frame(original.0, original.1);
-    let (start, end) = ellipse.arc_angles(original.0, original.1);
     let mut sweep = (start - end).rem_euclid(TAU);
     if sweep < 1e-9 {
         sweep = TAU;
@@ -940,6 +954,45 @@ fn should_reflow_matrix_textbox_lines(
                 && (width_compressed_group_child
                     || matrix_textbox_lines_overflow_height(para, available_height, dpi))
         })
+}
+
+/// 묶음 안 그림의 저장 행렬이 돌리거나 뒤집은 경우(축이 기울었거나 배율이 음수) 그 행렬이 원래 그림을
+/// 옮긴 외접 상자(px)와, 그 상자에 그린 그림을 행렬대로 옮기는 상자 비율 행렬. 축 정렬·양수 배율이면
+/// 호출자의 상자가 이미 맞으므로 `None`이다. `center`는 원래 그림 가운데가 옮겨 간 쪽 좌표다.
+fn group_picture_frame(
+    sa: &crate::model::shape::ShapeComponentAttr,
+    (cx, cy): (f64, f64),
+    dpi: f64,
+) -> Option<(ShapeTransform, (f64, f64, f64, f64))> {
+    let (a, b, c, d) = (sa.render_sx, sa.render_b, sa.render_c, sa.render_sy);
+    if b.abs() <= 1e-9 && c.abs() <= 1e-9 && a > 0.0 && d > 0.0 {
+        return None;
+    }
+    let unit = dpi / HWPUNIT_PER_INCH;
+    let (ow, oh) = (
+        f64::from(sa.original_width) * unit,
+        f64::from(sa.original_height) * unit,
+    );
+    let (w, h) = (a.abs() * ow + b.abs() * oh, c.abs() * ow + d.abs() * oh);
+    if !(ow > 0.0 && oh > 0.0 && w > 0.0 && h > 0.0) {
+        return None;
+    }
+    // 그림 비율 좌표 (s, t)를 상자 비율 좌표로: 가운데 (½, ½)는 제자리다.
+    let (m00, m10, m01, m11) = (a * ow / w, c * ow / h, b * oh / w, d * oh / h);
+    Some((
+        ShapeTransform {
+            frame_matrix: Some([
+                m00,
+                m10,
+                m01,
+                m11,
+                0.5 - (m00 + m01) / 2.0,
+                0.5 - (m10 + m11) / 2.0,
+            ]),
+            ..ShapeTransform::default()
+        },
+        (cx - w / 2.0, cy - h / 2.0, w, h),
+    ))
 }
 
 /// 한/글 개체 속성의 기울이기만 저장한 독립 도형(회전·대칭 없음)의 쪽 공간 행렬과
@@ -1887,6 +1940,51 @@ impl LayoutEngine {
                     ),
                 );
                 parent.children.push(node);
+            }
+            ShapeObject::Arc(arc) => {
+                // 돌리거나 뒤집은 호: 원래 좌표의 호를 베지어로 만들어 묶음 행렬로 옮긴다.
+                // 두 모서리 축 정렬 상자로 그리면 회전·대칭을 잃는다. 반지름·각은 최상위 호와 같게 읽는다.
+                let (cx, cy) = (f64::from(arc.center.x), f64::from(arc.center.y));
+                let d1 = (f64::from(arc.axis1.x) - cx, f64::from(arc.axis1.y) - cy);
+                let d2 = (f64::from(arc.axis2.x) - cx, f64::from(arc.axis2.y) - cy);
+                let (r1, r2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
+                let (rx, ry) = if r1 > 0.0 && r2 > 0.0 {
+                    let (a1, a2) = (d1.1.atan2(d1.0).abs(), d2.1.atan2(d2.0).abs());
+                    if (a1 - std::f64::consts::FRAC_PI_2).abs() < 0.3 && a2 < 0.3 {
+                        (r2, r1)
+                    } else if a1 < 0.3 && (a2 - std::f64::consts::FRAC_PI_2).abs() < 0.3 {
+                        (r1, r2)
+                    } else {
+                        (r1.max(r2), r1.min(r2))
+                    }
+                } else {
+                    (
+                        f64::from(sa.original_width) / 2.0,
+                        f64::from(sa.original_height) / 2.0,
+                    )
+                };
+                let angle = |(dx, dy): (f64, f64)| (dy / ry).atan2(dx / rx);
+                let commands = arc_bezier_commands(
+                    (cx, cy, rx, ry),
+                    (angle(d1), angle(d2)),
+                    arc.arc_type,
+                    |ox, oy| {
+                        (
+                            group_origin_x + (a * ox + b * oy + tx) * self.dpi / 7200.0,
+                            group_origin_y + (c * ox + d * oy + ty) * self.dpi / 7200.0,
+                        )
+                    },
+                );
+                let Some(bbox) = curve_geometry::control_bounds(&commands) else {
+                    return;
+                };
+                let (style, gradient) = drawing_to_shape_style(&arc.drawing, self.dpi);
+                let node_id = tree.next_id();
+                parent.children.push(RenderNode::new(
+                    node_id,
+                    RenderNodeType::Path(PathNode::new(commands, style, gradient)),
+                    bbox,
+                ));
             }
             ShapeObject::Ellipse(ellipse) => {
                 // 회전된 타원: 원래 상자에 내접한 타원을 베지어 4개로 만들어 아핀 변환한다.
@@ -3070,8 +3168,11 @@ impl LayoutEngine {
                     let first_child = group_node.children.len();
                     let sa = child.shape_attr();
                     let has_rotation = sa.render_b.abs() > 1e-6 || sa.render_c.abs() > 1e-6;
+                    // 축 정렬 상자는 호의 대칭을 담지 못한다. 뒤집은 호도 행렬로 그린다.
+                    let flipped_arc = matches!(child, ShapeObject::Arc(_))
+                        && (sa.render_sx < 0.0 || sa.render_sy < 0.0);
 
-                    if has_rotation {
+                    if has_rotation || flipped_arc {
                         self.layout_group_child_affine(
                             tree,
                             &mut group_node,
@@ -3145,6 +3246,18 @@ impl LayoutEngine {
                 // 압착된다(비율 파괴). 렌더러의 crop 분기는 이 두 필드만 소비한다.
                 let crop = pic.render_crop_rect();
                 let original_size_hu = pic.crop_reference_size();
+                // 묶음 행렬이 돌리거나 뒤집은 그림은 호출자의 축 정렬 상자로는 그 모습을 잃는다.
+                // 상자 가운데(원래 그림 가운데가 옮겨 간 자리)에 행렬의 외접 상자를 두고 행렬을 그대로 싣는다.
+                let (transform, (render_x, render_y, render_w, render_h)) = matrix_positioned
+                    .then(|| {
+                        group_picture_frame(
+                            &pic.shape_attr,
+                            (render_x + render_w / 2.0, render_y + render_h / 2.0),
+                            self.dpi,
+                        )
+                    })
+                    .flatten()
+                    .unwrap_or((transform, (render_x, render_y, render_w, render_h)));
                 let img_id = tree.next_id();
                 let img_node = RenderNode::new(
                     img_id,
