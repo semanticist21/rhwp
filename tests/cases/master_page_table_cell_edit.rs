@@ -846,10 +846,17 @@ fn floating_form_on_a_master_paragraph_is_drawn_with_the_text() {
     form.common.horizontal_offset = 20000;
     form.common.vertical_offset = 30000;
     form.common.text_wrap = TextWrap::InFrontOfText;
-    core.document_mut().sections[0].section_def.master_pages[0].paragraphs[0].controls[control] =
-        Control::Form(Box::new(form));
+    let section = &mut core.document_mut().sections[0];
+    section.section_def.master_pages[0].paragraphs[0].controls[control] =
+        Control::Form(Box::new(form.clone()));
+    // 저장기는 첫 문단의 구역 정의 컨트롤에 실린 바탕쪽을 쓴다.
+    for control_slot in &mut section.paragraphs[0].controls {
+        if let Control::SectionDef(def) = control_slot {
+            def.master_pages[0].paragraphs[0].controls[control] =
+                Control::Form(Box::new(form.clone()));
+        }
+    }
     core.document_mut().sections[0].raw_stream = None;
-    let tree = doc.build_page_render_tree(0).unwrap();
     fn find(node: &RenderNode, found: &mut (bool, String)) {
         match &node.node_type {
             RenderNodeType::FormObject(_) => found.0 = true,
@@ -858,8 +865,20 @@ fn floating_form_on_a_master_paragraph_is_drawn_with_the_text() {
         }
         node.children.iter().for_each(|child| find(child, found));
     }
-    let mut found = (false, String::new());
-    find(&tree.root, &mut found);
-    assert!(found.0, "바탕쪽 양식 개체를 그린다");
-    assert!(found.1.contains("바탕글"), "문단 글도 그린다: {}", found.1);
+    let check = |doc: &HwpDocument| {
+        let tree = doc.build_page_render_tree(0).unwrap();
+        let mut found = (false, String::new());
+        find(&tree.root, &mut found);
+        assert!(found.0, "바탕쪽 양식 개체를 그린다");
+        assert!(found.1.contains("바탕글"), "문단 글도 그린다: {}", found.1);
+    };
+    check(&doc);
+    // HWP에 공통 속성 비트로, HWPX에 hp:pos로 떠 있는 배치를 쓴다(HWPX에서 읽은 것을 HWP로 써도 같다).
+    let hwpx = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        hwpx.export_hwp_with_adapter_snapshot().unwrap(),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap());
+    }
 }

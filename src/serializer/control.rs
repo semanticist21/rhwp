@@ -2928,7 +2928,7 @@ fn set_caption_attr_bit(out: &mut [u8], has_caption: bool) {
 /// - bit 20: size protect when VertRelTo is Para
 /// - bit 26-27: numbering_type (개체 번호 범주, [#8294]·[#8335])
 /// - bit 28: HWPX GenShape numbering category high bit 후보
-pub fn pack_common_attr_bits(common: &CommonObjAttr) -> u32 {
+pub(crate) fn pack_common_attr_bits(common: &CommonObjAttr) -> u32 {
     let mut a: u32 = 0;
     if common.treat_as_char {
         a |= 0x01;
@@ -3573,6 +3573,9 @@ fn serialize_form_control(form: &FormObject, level: u16, records: &mut Vec<Recor
     let from_hwp5_header = c.attr != 0;
     let attr = if from_hwp5_header {
         c.attr
+    } else if !c.treat_as_char {
+        // 떠 있는 양식 개체(HWPX에서 읽었거나 새로 띄운 것)는 배치를 공통 속성 비트로 쓴다. 고정값은 글자처럼 취급이다.
+        pack_common_attr_bits(c)
     } else {
         0x002a_6211
     };

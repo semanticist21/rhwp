@@ -5432,7 +5432,7 @@ fn text_flow_to_hwpx(flow: crate::model::shape::TextFlow) -> &'static str {
     }
 }
 
-fn vert_rel_to_hwpx(rel: VertRelTo) -> &'static str {
+pub(super) fn vert_rel_to_hwpx(rel: VertRelTo) -> &'static str {
     match rel {
         VertRelTo::Paper => "PAPER",
         VertRelTo::Page => "PAGE",
@@ -5440,7 +5440,7 @@ fn vert_rel_to_hwpx(rel: VertRelTo) -> &'static str {
     }
 }
 
-fn horz_rel_to_hwpx(rel: HorzRelTo) -> &'static str {
+pub(super) fn horz_rel_to_hwpx(rel: HorzRelTo) -> &'static str {
     match rel {
         HorzRelTo::Paper => "PAPER",
         HorzRelTo::Page => "PAGE",

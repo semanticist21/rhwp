@@ -194,22 +194,40 @@ pub fn write_form<W: Write>(w: &mut Writer<W>, form: &FormObject) -> Result<(), 
     )?;
 
     // <hp:pos> — 파서가 보존한 앵커링 값(`Pos*`)을 그대로 출력. 없으면 인라인
-    // (treatAsChar=1) 기본값으로 떨어진다.
+    // (treatAsChar=1) 기본값이고, 떠 있는 양식(공통 속성)이면 그 배치를 쓴다.
+    let c = &form.common;
+    let floating = !c.treat_as_char;
+    let (vert_offset, horz_offset) = (
+        c.vertical_offset.to_string(),
+        c.horizontal_offset.to_string(),
+    );
+    let (treat, flow, vert_rel, horz_rel, vert_off, horz_off) = if floating {
+        (
+            "0",
+            if c.flow_with_text { "1" } else { "0" },
+            super::section::vert_rel_to_hwpx(c.vert_rel_to),
+            super::section::horz_rel_to_hwpx(c.horz_rel_to),
+            vert_offset.as_str(),
+            horz_offset.as_str(),
+        )
+    } else {
+        ("1", "1", "PARA", "COLUMN", "0", "0")
+    };
     empty_tag(
         w,
         "hp:pos",
         &[
-            ("treatAsChar", prop(form, "PosTreatAsChar", "1")),
+            ("treatAsChar", prop(form, "PosTreatAsChar", treat)),
             ("affectLSpacing", prop(form, "PosAffectLSpacing", "0")),
-            ("flowWithText", prop(form, "PosFlowWithText", "1")),
+            ("flowWithText", prop(form, "PosFlowWithText", flow)),
             ("allowOverlap", prop(form, "PosAllowOverlap", "1")),
             ("holdAnchorAndSO", prop(form, "PosHoldAnchorAndSO", "0")),
-            ("vertRelTo", prop(form, "PosVertRelTo", "PARA")),
-            ("horzRelTo", prop(form, "PosHorzRelTo", "COLUMN")),
+            ("vertRelTo", prop(form, "PosVertRelTo", vert_rel)),
+            ("horzRelTo", prop(form, "PosHorzRelTo", horz_rel)),
             ("vertAlign", prop(form, "PosVertAlign", "TOP")),
             ("horzAlign", prop(form, "PosHorzAlign", "LEFT")),
-            ("vertOffset", prop(form, "PosVertOffset", "0")),
-            ("horzOffset", prop(form, "PosHorzOffset", "0")),
+            ("vertOffset", prop(form, "PosVertOffset", vert_off)),
+            ("horzOffset", prop(form, "PosHorzOffset", horz_off)),
         ],
     )?;
 
