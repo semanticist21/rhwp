@@ -1657,23 +1657,7 @@ impl DocumentCore {
             std::slice::from_mut(&mut clip_para),
         )?;
 
-        // [Task #1161] 떠 있는 개체(treat_as_char=false) 반복 붙여넣기 시 한컴처럼
-        // cascade 오프셋을 누적해 동일 위치 겹침을 방지한다. inline(글자처럼 취급)은
-        // 텍스트 흐름이 위치를 정하므로 제외(첫 붙여넣기부터 +1*step).
-        {
-            let cascade = self.paste_cascade_count.saturating_add(1);
-            let common = match clip_para.controls.first_mut() {
-                Some(Control::Picture(p)) if !p.common.treat_as_char => Some(&mut p.common),
-                Some(Control::Shape(s)) if !s.common().treat_as_char => Some(s.common_mut()),
-                _ => None,
-            };
-            if let Some(common) = common {
-                let off = cascade.saturating_mul(PASTE_CASCADE_STEP_HU);
-                common.vertical_offset = common.vertical_offset.saturating_add(off);
-                common.horizontal_offset = common.horizontal_offset.saturating_add(off);
-                self.paste_cascade_count = cascade;
-            }
-        }
+        self.cascade_pasted_control(clip_para.controls.first_mut());
 
         self.document.sections[section_idx].raw_stream = None;
 
@@ -1829,6 +1813,94 @@ impl DocumentCore {
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"paraIdx\":{},\"controlIdx\":0",
             insert_para_idx
+        )))
+    }
+
+    /// [Task #1161] 떠 있는 개체(treat_as_char=false) 반복 붙여넣기 시 한컴처럼
+    /// cascade 오프셋을 누적해 동일 위치 겹침을 방지한다. inline(글자처럼 취급)은
+    /// 텍스트 흐름이 위치를 정하므로 제외(첫 붙여넣기부터 +1*step).
+    fn cascade_pasted_control(&mut self, control: Option<&mut Control>) {
+        let cascade = self.paste_cascade_count.saturating_add(1);
+        let common = match control {
+            Some(Control::Picture(p)) if !p.common.treat_as_char => Some(&mut p.common),
+            Some(Control::Shape(s)) if !s.common().treat_as_char => Some(s.common_mut()),
+            _ => None,
+        };
+        if let Some(common) = common {
+            let off = cascade.saturating_mul(PASTE_CASCADE_STEP_HU);
+            common.vertical_offset = common.vertical_offset.saturating_add(off);
+            common.horizontal_offset = common.horizontal_offset.saturating_add(off);
+            self.paste_cascade_count = cascade;
+        }
+    }
+
+    /// 클립보드의 떠 있는 개체 하나를 문단을 나누지 않고 캐럿 문단의 논리 자리 `logical` 에 둔다.
+    /// 한/글처럼 같은 문단에 이미 떠 있는 개체의 기준 문단과 어울림 자리가 그대로다.
+    /// 떠 있는 그림·도형 하나가 아니면 `ok:false` 를 돌려준다.
+    ///
+    /// 반환값: JSON `{"ok":true,"paraIdx":<idx>,"controlIdx":<idx>}`
+    pub fn paste_control_in_place_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        logical: usize,
+    ) -> Result<String, HwpError> {
+        let mut clip_para = match self.clipboard.as_ref().and_then(|c| c.paragraphs.first()) {
+            Some(p)
+                if p.controls.len() == 1
+                    && matches!(
+                        &p.controls[0],
+                        Control::Picture(pic) if !pic.common.treat_as_char
+                    ) | matches!(
+                        &p.controls[0],
+                        Control::Shape(shape) if !shape.common().treat_as_char
+                    ) =>
+            {
+                p.clone()
+            }
+            _ => return Ok("{\"ok\":false,\"error\":\"no floating object in clipboard\"}".into()),
+        };
+        let para = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|section| section.paragraphs.get(para_idx))
+            .ok_or_else(|| HwpError::RenderError("붙일 본문 위치를 확인해 주세요".into()))?;
+        if logical > logical_paragraph_length(para) {
+            return Err(HwpError::RenderError(
+                "붙일 캐럿 위치를 확인해 주세요".into(),
+            ));
+        }
+        let text_offset = logical_to_text_offset(para, logical).0;
+        super::clone_identity::reidentify_clipboard(
+            &self.document,
+            std::slice::from_mut(&mut clip_para),
+        )?;
+        let mut control = clip_para.controls.remove(0);
+        self.cascade_pasted_control(Some(&mut control));
+        self.document.sections[section_idx].raw_stream = None;
+        let control_idx = Self::insert_inline_control(
+            &mut self.document.sections[section_idx].paragraphs[para_idx],
+            text_offset,
+            control,
+        );
+        self.reflow_paragraph(section_idx, para_idx);
+        self.recompose_section(section_idx);
+        self.paginate_if_needed();
+        if self.document.sections[section_idx].paragraphs[para_idx]
+            .controls
+            .iter()
+            .any(crate::renderer::composer::control_owns_body_band)
+        {
+            let _ = self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {});
+        }
+        self.event_log.push(DocumentEvent::ContentPasted {
+            section: section_idx,
+            para: para_idx,
+        });
+        Ok(super::super::helpers::json_ok_with(&format!(
+            "\"paraIdx\":{},\"controlIdx\":{}",
+            para_idx, control_idx
         )))
     }
 
