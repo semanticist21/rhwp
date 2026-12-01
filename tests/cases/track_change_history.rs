@@ -13,9 +13,8 @@ use rhwp::model::track_change;
 const HWPX: &[u8] = include_bytes!(
     "../fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx"
 );
-const HWP: &[u8] = include_bytes!(
-    "../fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwp"
-);
+/// 같은 문서의 한컴 HWP (README의 변환 원본).
+const HWP: &[u8] = include_bytes!("../../samples/issue5169_viewtext_changetracking.hwp");
 
 type Attrs = BTreeMap<String, String>;
 
