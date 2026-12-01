@@ -2632,6 +2632,30 @@ impl HwpDocument {
         .map_err(Into::into)
     }
 
+    /// 글자 좌표로 중첩 셀의 글을 바꾼다. 누름틀 문단은 경계 슬롯과 개체 자리를 지킨다.
+    #[wasm_bindgen(js_name = replaceTextInCellByPath)]
+    pub fn replace_text_in_cell_by_path_js(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        char_offset: u32,
+        count: u32,
+        text: &str,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.replace_text_in_cell_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            char_offset as usize,
+            count as usize,
+            text,
+            false,
+        )
+        .map_err(Into::into)
+    }
+
     #[wasm_bindgen(js_name = getTextAtCellCaretByPath)]
     pub fn get_text_at_cell_caret_by_path(
         &self,

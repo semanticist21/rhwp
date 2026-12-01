@@ -1279,7 +1279,7 @@ fn replace_paragraph_text(
     active: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
-    if !text.is_empty() && has_clickhere_field_range(para) {
+    if !text.is_empty() && para.has_clickhere_field_range() {
         let deleted = para.replace_text_keeping_slots(
             char_offset,
             delete_count,
@@ -1489,18 +1489,6 @@ fn empty_paragraph_after_square_wrap_anchor(anchor: &Paragraph) -> Paragraph {
     para
 }
 
-/// 경계에 친 글자를 필드 밖에 두어야 하는 필드(누름틀·계산식)가 있는 문단인가.
-/// 한/글 12.30은 계산식 결과 3 뒤에 친 9를 필드 밖에 두어, 다시 계산하면 129가 되었다.
-fn has_clickhere_field_range(para: &Paragraph) -> bool {
-    para.field_ranges.iter().any(|fr| {
-        matches!(
-            para.controls.get(fr.control_idx),
-            Some(Control::Field(field))
-                if matches!(field.field_type, FieldType::ClickHere | FieldType::Formula)
-        )
-    })
-}
-
 /// 각주·미주·머리말·꼬리말 문단에 글을 넣는다. 누름틀이 있는 문단은 본문·셀처럼 그 자리의 활성 누름틀이,
 /// 없으면 그 자리의 첫 빈 누름틀만 새 글자를 품는다. 같은 자리의 빈 누름틀이 모두 글을 품지 않는다.
 /// 실제로 넣은 글자 자리를 돌려준다.
@@ -1512,7 +1500,7 @@ pub(super) fn insert_area_text(
     active: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
-    if text.is_empty() || !has_clickhere_field_range(para) {
+    if text.is_empty() || !para.has_clickhere_field_range() {
         return para.insert_text_at_caret(char_offset, text, after_inline_control);
     }
     let inserted_at = char_offset.min(para.text.chars().count());
@@ -1858,7 +1846,7 @@ impl DocumentCore {
             .get(section_idx)
             .and_then(|section| section.paragraphs.get(para_idx))
             .ok_or_else(|| HwpError::RenderError("문단 인덱스 범위 초과".into()))?;
-        if has_clickhere_field_range(para) {
+        if para.has_clickhere_field_range() {
             return Err(HwpError::RenderError(
                 "누름틀이 있는 문단에서는 맞붙은 개체 사이에 입력할 수 없습니다".into(),
             ));

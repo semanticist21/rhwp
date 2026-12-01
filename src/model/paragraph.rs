@@ -3552,10 +3552,16 @@ impl Paragraph {
         }
         let moved = |x: u32, by: i64| u32::try_from(i64::from(x) + by).unwrap_or(0);
         // 옛 좌표 x 는 x 이하에서 시작한 마지막 글자와 함께 움직인다. 문단 시작은 그대로다.
-        let map = |x: u32| match old.partition_point(|&start| start <= x) {
-            _ if x == 0 => 0,
-            0 => x,
-            i => moved(x, shifts[i - 1]),
+        // 갭 안 좌표는 갭이 줄어도 다음 글자를 넘지 않는다(넘으면 그 글자가 앞 글자 모양을 잇는다).
+        let map = |x: u32| {
+            let i = old.partition_point(|&start| start <= x);
+            let to = match i {
+                _ if x == 0 => 0,
+                0 => x,
+                i => moved(x, shifts[i - 1]),
+            };
+            old.get(i)
+                .map_or(to, |&next| to.min(moved(next, shifts[i])))
         };
 
         for shape in &mut self.char_shapes {
@@ -3878,6 +3884,18 @@ impl Paragraph {
         deleted
     }
 
+    /// 경계에 친 글자를 필드 밖에 두어야 하는 필드(누름틀·계산식)가 있는 문단인가.
+    /// 한/글 12.30은 계산식 결과 3 뒤에 친 9를 필드 밖에 두어, 다시 계산하면 129가 되었다.
+    pub(crate) fn has_clickhere_field_range(&self) -> bool {
+        self.field_ranges.iter().any(|fr| {
+            matches!(
+                self.controls.get(fr.control_idx),
+                Some(Control::Field(field))
+                    if matches!(field.field_type, FieldType::ClickHere | FieldType::Formula)
+            )
+        })
+    }
+
     /// Memo fields whose whole non-empty anchor lies in `start..end`. When that
     /// span is replaced, [`Self::regrow_replaced_memos`] gives them the new text.
     pub(crate) fn memos_within(&self, start: usize, end: usize) -> Vec<usize> {
@@ -3929,8 +3947,22 @@ impl Paragraph {
             .map(|offset| self.char_shape_id_at(offset).unwrap_or(0))
             .collect();
         let replaced_memos = self.memos_within(at, old_end);
-        let deleted = self.delete_text_at(at, delete_count);
-        let inserted_at = self.insert_text_at(at, text);
+        // 누름틀 문단은 지운 글자 앞 슬롯을 새 글 앞에, 사이·뒤 슬롯을 새 글 뒤에 두고, 새 글은
+        // 첫 지운 글자의 누름틀 소속을 잇는다. 지우고 넣으면 경계의 개체·빈 누름틀이 새 글 뒤로 밀린다.
+        let (deleted, inserted_at) = if old_end > at && self.has_clickhere_field_range() {
+            let deleted = self.replace_text_keeping_slots(at, delete_count, text, None, false);
+            // 통째로 바뀐 메모는 새 글을 다시 품도록 바꾼 자리로 모은다(아래 regrow).
+            for fr in &mut self.field_ranges {
+                if replaced_memos.contains(&fr.control_idx) {
+                    fr.start_char_idx = at;
+                    fr.end_char_idx = at;
+                }
+            }
+            (deleted, at)
+        } else {
+            let deleted = self.delete_text_at(at, delete_count);
+            (deleted, self.insert_text_at(at, text))
+        };
         let new_len = text.chars().count();
         self.regrow_replaced_memos(&replaced_memos, inserted_at, new_len);
         let Some(&last_id) = old_ids.last() else {
