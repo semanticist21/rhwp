@@ -515,6 +515,19 @@ fn master_page_paragraph_and_cell_take_objects() {
     };
     let expected = (vec!["equation", "floating picture", "shape", "shape"], true);
     assert_eq!(kinds(core), expected);
+    // 개체만 든 바탕쪽 문단에도 캐럿은 본문 영역(바탕쪽 글 영역)의 그 줄에 선다.
+    let caret = core
+        .get_cursor_rect_in_header_footer_native(0, false, MASTER, 1, 0, 0)
+        .unwrap();
+    let page_def = &core.document().sections[0].section_def.page_def;
+    assert!(
+        number(&caret, "x") >= f64::from(page_def.margin_left) * 96.0 / 7200.0,
+        "{caret}"
+    );
+    assert!(
+        number(&caret, "y") >= f64::from(page_def.margin_top) * 96.0 / 7200.0,
+        "{caret}"
+    );
     // 바탕쪽 편집 화면에 그려진다.
     let svg = core.render_page_svg_native(0).unwrap();
     assert!(svg.contains("<image") || svg.contains("data:image"), "그림");

@@ -5556,6 +5556,22 @@ impl DocumentCore {
                             page_num, x, y, h
                         ));
                     }
+                    // 바탕쪽은 개체만 든 빈 문단의 글줄을 그리지 않는다. 그 문단의 줄 자리(바탕쪽 글 영역 =
+                    // 본문 영역 원점에서 저장 줄의 세로 위치)에 캐럿을 둔다.
+                    if crate::document_core::master_page_slot(apply_to).is_some() {
+                        let vpos = self
+                            .get_hf_paragraph_ref(section_idx, is_header, apply_to, hf_para_idx)
+                            .and_then(|para| para.line_segs.first())
+                            .map_or(0, |line| line.vertical_pos);
+                        let body = &self.find_page(page_num)?.0.layout.body_area;
+                        return Ok(format!(
+                            "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
+                            page_num,
+                            body.x,
+                            body.y + crate::renderer::hwpunit_to_px(vpos, self.dpi),
+                            12.0
+                        ));
+                    }
                     // Header/Footer 노드는 있지만 TextRun이 없는 경우 — 영역 좌표 반환
                     return Ok(format!(
                         "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
