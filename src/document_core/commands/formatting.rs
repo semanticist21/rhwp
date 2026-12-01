@@ -1620,7 +1620,12 @@ impl DocumentCore {
         char_offset: usize,
     ) -> Result<String, HwpError> {
         let (char_shape_id, char_style_id) = {
-            let para = self.get_cell_paragraph_mut_by_path(sec_idx, parent_para_idx, path)?;
+            // 바탕쪽 칸은 읽기만 한다. 고칠 문단으로 짚으면 바탕쪽 고침 표시가 걸린다.
+            let para = if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA {
+                self.resolve_paragraph_by_path(sec_idx, parent_para_idx, path)?
+            } else {
+                self.get_cell_paragraph_mut_by_path(sec_idx, parent_para_idx, path)?
+            };
             (
                 para.char_shape_id_at(char_offset).unwrap_or(0),
                 para.char_style_id_at(char_offset),

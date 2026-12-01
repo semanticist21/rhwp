@@ -7124,8 +7124,9 @@ impl DocumentCore {
         Self::paragraphs_by_path_from(para, path)
     }
 
-    /// 바탕쪽 뿌리 경로의 첫 마디가 가리키는 바탕쪽 문단 목록(고칠 것). HWP 원본 레코드의 저장 소유를
-    /// 모델로 넘기고, 다음 구역 dirty 표시에서 HWP 저장이 읽는 구역 정의에 옮기게 한다.
+    /// 바탕쪽 뿌리 경로의 첫 마디가 가리키는 바탕쪽 문단 목록(고칠 것). 고친 뒤 다음 구역 dirty 표시가
+    /// HWP 원본 레코드의 저장 소유를 모델로 넘기고 HWP 저장이 읽는 구역 정의에 옮긴다. 원본 레코드를
+    /// 버릴 수 없는 구역이면 고치기 전에 거절한다. 고치지 않고 읽기만 하면 원본 레코드는 그대로다.
     pub(crate) fn master_root_paragraphs_mut(
         &mut self,
         section_idx: usize,
@@ -7138,12 +7139,13 @@ impl DocumentCore {
                 cell_idx
             )));
         }
-        self.master_page_mut(section_idx, slot)?;
+        self.master_page_ref(section_idx, slot)?;
+        self.raw_master_release_plan(section_idx)?;
         self.master_page_sync_pending = true;
         Ok(&mut self.document.sections[section_idx].section_def.master_pages[slot].paragraphs)
     }
 
-    /// 경로가 바탕쪽 뿌리면 고치기 전에 바탕쪽 원본 레코드를 풀고 HWP 저장용 구역 정의 동기화를 걸어 둔다.
+    /// 경로가 바탕쪽 뿌리면 고치기 전에 바탕쪽 원본 레코드를 바로 풀고 HWP 저장용 구역 정의 동기화를 걸어 둔다.
     /// 구역에서 바로 경로를 따라가는 개체 경로판(`resolve_cell_paragraph_mut`)이 고치기 전에 부른다.
     pub(crate) fn touch_master_root(
         &mut self,
@@ -7158,7 +7160,7 @@ impl DocumentCore {
             .first()
             .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
         self.master_root_paragraphs_mut(section_idx, slot, cell_idx)?;
-        Ok(())
+        self.release_raw_master_pages(section_idx)
     }
 
     /// `para`에서 시작해 path를 따라간 문단 목록. 바탕쪽 문단처럼 본문 밖 뿌리에서도 쓴다.

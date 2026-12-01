@@ -77,7 +77,12 @@ impl DocumentCore {
         start: usize,
         end: usize,
     ) -> Result<String, HwpError> {
-        let paragraph = self.get_cell_paragraph_mut_by_path(sec, para, path)?;
+        // 바탕쪽 칸은 읽기만 한다(`get_cell_char_properties_at_by_path`와 같다).
+        let paragraph = if para == crate::document_core::MASTER_PAGE_ROOT_PARA {
+            self.resolve_paragraph_by_path(sec, para, path)?
+        } else {
+            self.get_cell_paragraph_mut_by_path(sec, para, path)?
+        };
         validate_range(paragraph, start, end)?;
         serde_json::to_string(&paragraph.char_shape_runs(start, end))
             .map_err(|error| range_error(format!("JSON 인코딩 실패: {error}")))

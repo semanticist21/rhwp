@@ -294,3 +294,53 @@ fn master_page_table_cell_read_from_hwp_keeps_edits() {
     let saved = DocumentCore::from_bytes(&reopened.export_hwp_native().unwrap()).unwrap();
     assert_eq!(cell_texts(&saved, &path), ["다시"]);
 }
+
+/// HWP에서 읽은 바탕쪽 표 칸에 캐럿을 두기만 하면(누르기·캐럿·글자 모양·스타일 읽기) 원본 바탕쪽 레코드를
+/// 그대로 두고, 고치지 않고 저장한 바이트도 같다. 고치면 그때 모델이 저장을 맡는다.
+#[test]
+fn master_page_table_caret_reads_keep_raw_hwp_master_records() {
+    let (core, path) = master_with_table();
+    let mut reopened = HwpDocument::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    let raw_lists = |doc: &DocumentCore| {
+        doc.document().sections[0]
+            .section_def
+            .extra_child_records
+            .iter()
+            .filter(|raw| raw.tag_id == tags::HWPTAG_LIST_HEADER)
+            .count()
+    };
+    assert!(
+        raw_lists(&reopened) > 0,
+        "HWP 바탕쪽은 원본 레코드를 지닌다"
+    );
+    let before = reopened.export_hwp_native().unwrap();
+
+    let rect = reopened
+        .get_cursor_rect_by_path_near(0, ROOT as u32, &path_json(&path), 0, 0)
+        .unwrap();
+    let (x, y) = (number(&rect, "x"), number(&rect, "y"));
+    reopened
+        .hit_test_in_header_footer_target_native(0, 0, false, MASTER, x + 1.0, y + 2.0)
+        .unwrap();
+    let doc = c(&mut reopened);
+    doc.get_cell_char_properties_at_by_path(0, ROOT, &path, 0)
+        .unwrap();
+    doc.get_char_shape_runs_in_cell_by_path_native(0, ROOT, &path, 0, 0)
+        .unwrap();
+    doc.get_cell_para_properties_at_by_path(0, ROOT, &path)
+        .unwrap();
+    doc.get_cell_style_at_by_path(0, ROOT, &path).unwrap();
+    doc.get_field_info_at_by_path(0, ROOT, &path, 0);
+    doc.get_text_in_cell_by_path(0, ROOT, &path, 0, 0).unwrap();
+
+    assert!(
+        raw_lists(&reopened) > 0,
+        "읽기만 하면 원본 레코드를 그대로 둔다"
+    );
+    assert_eq!(reopened.export_hwp_native().unwrap(), before);
+
+    c(&mut reopened)
+        .insert_text_in_cell_by_path(0, ROOT, &path, 0, "고침")
+        .unwrap();
+    assert_eq!(raw_lists(&reopened), 0, "고치면 모델이 바탕쪽을 저장한다");
+}
