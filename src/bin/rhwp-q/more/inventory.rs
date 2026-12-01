@@ -224,7 +224,7 @@ pub fn picture_border_width(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
         ),
         _ => None,
     });
@@ -251,7 +251,7 @@ pub fn picture_opacity(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
         ),
         _ => None,
     });
@@ -278,7 +278,7 @@ pub fn picture_href_set(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
         ),
         _ => None,
     });
@@ -1215,7 +1215,7 @@ pub fn lock_pictures_only(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
         ),
         _ => None,
     });
@@ -1242,7 +1242,7 @@ pub fn picture_crop_left(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left, "borderWidth": v.border_width, "opacity": v.border_opacity, "hrefSet": v.href.is_some()}),
         ),
         _ => None,
     });

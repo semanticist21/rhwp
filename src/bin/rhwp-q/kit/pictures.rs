@@ -29,7 +29,7 @@ pub fn run(args: &[String]) -> i32 {
         item["height"] = json!(pic.common.height);
         item["treatAsChar"] = json!(pic.common.treat_as_char);
         item["reverse"] = json!(pic.reverse);
-        item["lock"] = json!(pic.lock);
+        item["lock"] = json!(pic.common.locked);
         item["imgDim"] = json!([pic.img_dim.0, pic.img_dim.1]);
         item["transparency"] = json!(pic.image_attr.transparency);
         item["externalPath"] = json!(&pic.image_attr.external_path);

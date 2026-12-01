@@ -206,7 +206,7 @@ fn find_picture(
             original_height: picture.shape_attr.original_height,
             treat_as_char: picture.common.treat_as_char,
             size_protect: picture.common.size_protect,
-            locked: picture.common.locked || picture.lock,
+            locked: picture.common.locked,
         },
         can_resize: can_resize(picture),
     })
@@ -214,7 +214,6 @@ fn find_picture(
 
 fn can_resize(picture: &Picture) -> bool {
     !picture.common.locked
-        && !picture.lock
         && !picture.common.size_protect
         && picture.common.width_criterion == SizeCriterion::Absolute
         && picture.common.height_criterion == SizeCriterion::Absolute

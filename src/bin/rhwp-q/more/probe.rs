@@ -103,7 +103,7 @@ fn collect_stats(doc: &Document) -> ProbeStats {
                         u64::from(value.instance_id)
                             + u64::from(value.common.width as u32)
                             + u64::from(value.reverse)
-                            + u64::from(value.lock),
+                            + u64::from(value.common.locked),
                     ),
                     Control::Equation(value) => stats.add_feature(
                         Feature::Equation,

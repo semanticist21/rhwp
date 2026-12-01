@@ -499,7 +499,7 @@ pub fn picture_crops(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left}),
         ),
         _ => None,
     });
@@ -913,7 +913,7 @@ pub fn picture_locks(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left}),
         ),
         _ => None,
     });
@@ -940,7 +940,7 @@ pub fn picture_reverse(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left}),
         ),
         _ => None,
     });
@@ -1301,7 +1301,7 @@ pub fn picture_instance(args: &[String]) -> i32 {
     let doc = core.document();
     let items = walk_kind(doc, |c| match c {
         Control::Picture(v) => Some(
-            json!({"instanceId": v.instance_id, "lock": v.lock, "reverse": v.reverse, "cropL": v.crop.left}),
+            json!({"instanceId": v.instance_id, "lock": v.common.locked, "reverse": v.reverse, "cropL": v.crop.left}),
         ),
         _ => None,
     });
