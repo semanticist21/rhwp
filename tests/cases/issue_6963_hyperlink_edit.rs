@@ -314,19 +314,6 @@ fn snapshot_restore_undoes_link_metadata_and_style_boundaries_stay_visible() {
 }
 
 #[test]
-fn unsupported_object_paragraph_is_rejected_without_mutation() {
-    let mut core = blank("본문");
-    core.document_mut().sections[0].paragraphs[0]
-        .controls
-        .push(Control::Picture(Default::default()));
-    let before = format!("{:?}", core.document());
-    assert!(core
-        .insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 0, 2, "https://example.com")
-        .is_err());
-    assert_eq!(format!("{:?}", core.document()), before);
-}
-
-#[test]
 fn new_ids_include_fields_in_footnotes_and_reject_overflow() {
     use rhwp::model::control::Field;
     use rhwp::model::paragraph::Paragraph;

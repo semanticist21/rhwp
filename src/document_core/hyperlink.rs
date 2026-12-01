@@ -744,22 +744,22 @@ impl DocumentCore {
         }) {
             return Err(invalid("필드 범위가 문단과 일치하지 않습니다"));
         }
+        // 각주·개체 같은 다른 컨트롤은 8유닛 슬롯이라 링크 표지를 넣고 빼도 자리 셈이 맞는다.
         if self.document.header.version.major == 3
             || !p.orphan_field_ends.is_empty()
             || !p.title_marks.is_empty()
-            || p.controls.iter().enumerate().any(|(idx, c)| match c {
-                Control::SectionDef(_) | Control::ColumnDef(_) => false,
-                Control::Field(_) => !p.field_ranges.iter().any(|r| {
-                    r.control_idx == idx
-                        && r.start_char_idx <= r.end_char_idx
-                        && r.inner_slot_count == 0
-                }),
-                _ => true,
+            || p.controls.iter().enumerate().any(|(idx, c)| {
+                matches!(c, Control::Field(_))
+                    && !p.field_ranges.iter().any(|r| {
+                        r.control_idx == idx
+                            && r.start_char_idx <= r.end_char_idx
+                            && r.inner_slot_count == 0
+                    })
             })
             || p.char_offsets.len() != p.text.chars().count()
         {
             return Err(invalid(
-                "개체·다단락 필드·HWP3 문단의 링크 편집은 아직 지원하지 않습니다",
+                "다단락 필드·HWP3 문단의 링크 편집은 아직 지원하지 않습니다",
             ));
         }
         // 앞 문단에서 열린 다단락 필드의 중간 문단도 편집 대상에서 제외한다.
