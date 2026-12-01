@@ -298,7 +298,8 @@ fn master_page_table_cell_read_from_hwp_keeps_edits() {
     c(&mut reopened)
         .insert_text_in_cell_by_path(0, ROOT, &path, 0, "다시")
         .unwrap();
-    let saved = DocumentCore::from_bytes(&reopened.export_hwp_native().unwrap()).unwrap();
+    let saved =
+        DocumentCore::from_bytes(&reopened.export_hwp_with_adapter_snapshot().unwrap()).unwrap();
     assert_eq!(cell_texts(&saved, &path), ["다시"]);
 }
 
@@ -320,7 +321,7 @@ fn master_page_table_caret_reads_keep_raw_hwp_master_records() {
         raw_lists(&reopened) > 0,
         "HWP 바탕쪽은 원본 레코드를 지닌다"
     );
-    let before = reopened.export_hwp_native().unwrap();
+    let before = reopened.export_hwp_with_adapter_snapshot().unwrap();
 
     let rect = reopened
         .get_cursor_rect_by_path_near(0, ROOT as u32, &path_json(&path), 0, 0)
@@ -344,7 +345,7 @@ fn master_page_table_caret_reads_keep_raw_hwp_master_records() {
         raw_lists(&reopened) > 0,
         "읽기만 하면 원본 레코드를 그대로 둔다"
     );
-    assert_eq!(reopened.export_hwp_native().unwrap(), before);
+    assert_eq!(reopened.export_hwp_with_adapter_snapshot().unwrap(), before);
 
     c(&mut reopened)
         .insert_text_in_cell_by_path(0, ROOT, &path, 0, "고침")
@@ -687,5 +688,131 @@ fn master_pages_are_imported_from_another_document() {
         target.export_hwpx_native().unwrap(),
     ] {
         check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+/// 한컴 바탕쪽 가져오기: 차트(OLE 저장소·HWPX 차트 파트), 덧말, 글자 겹치기가 든 바탕쪽도 들인다. 차트 저장소는 이
+/// 문서에 새 번호로 실리고, 겹침 글자 모양은 이 문서 글자 모양으로 옮겨진다. HWP·HWPX 원본 모두 그리고 두 형식에 남는다.
+#[test]
+fn master_pages_with_charts_ruby_and_overlap_are_imported() {
+    let host = |para| ComposeHost::HeaderFooter {
+        sec: 0,
+        is_header: false,
+        apply_to: MASTER,
+        para,
+    };
+    let mut blank = HwpDocument::create_empty();
+    blank.create_blank_document_native().unwrap();
+    blank
+        .create_master_page_native(0, "{\"applyTo\":0}")
+        .unwrap();
+    // HWPX 문서에 넣은 차트는 `Chart/chartN.xml` 파트를 함께 지닌다.
+    let hwpx_blank = DocumentCore::from_bytes(&blank.export_hwpx_native().unwrap()).unwrap();
+    let mut sources = Vec::new();
+    for mut src in [
+        DocumentCore::from_bytes(&blank.export_hwp_native().unwrap()).unwrap(),
+        hwpx_blank,
+    ] {
+        src.insert_text_in_header_footer_native(0, false, MASTER, 0, 0, "겹침 앞")
+            .unwrap();
+        src.apply_char_format_in_header_footer_native(
+            0,
+            false,
+            MASTER,
+            0,
+            0,
+            0,
+            3,
+            r#"{"italic":true}"#,
+        )
+        .unwrap();
+        src.insert_ruby_at(host(0), 1, r#"{"mainText":"漢字","rubyText":"한자"}"#)
+            .unwrap();
+        src.insert_char_overlap_at(host(0), 0, r#"{"text":"12","shape":1}"#)
+            .unwrap();
+        src.insert_chart_by_path_native(0, ROOT, &[(0, 0, 0)], 0, "pie", "", "")
+            .unwrap();
+        sources.push(src);
+    }
+
+    for (source_hwpx, target_hwpx) in [(false, false), (true, false), (false, true), (true, true)] {
+        let source = sources[usize::from(source_hwpx)].document();
+        let mut target = HwpDocument::create_empty();
+        target.create_blank_document_native().unwrap();
+        target.insert_text_native(0, 0, 0, "대상").unwrap();
+        if target_hwpx {
+            *c(&mut target) =
+                DocumentCore::from_bytes(&target.export_hwpx_native().unwrap()).unwrap();
+        }
+        let before = target.render_page_svg_native(0).unwrap();
+        c(&mut target)
+            .import_master_pages_native(0, source)
+            .unwrap();
+        let check = |core: &DocumentCore| {
+            let paragraph = &master(core).paragraphs[0];
+            let doc = core.document();
+            let ole = paragraph
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    Control::Shape(s) => match s.as_ref() {
+                        rhwp::model::shape::ShapeObject::Ole(ole) => Some(ole),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("차트 OLE");
+            assert!(
+                doc.bin_data_content
+                    .iter()
+                    .any(|b| u32::from(b.id) == ole.bin_data_id)
+                    || (ole.bin_data_id as usize) <= doc.bin_data_content.len(),
+                "차트 저장소가 이 문서에 있다"
+            );
+            assert!(paragraph
+                .controls
+                .iter()
+                .any(|c| matches!(c, Control::Ruby(r) if r.ruby_text == "한자")));
+            let overlap = paragraph
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    Control::CharOverlap(o) => Some(o),
+                    _ => None,
+                })
+                .expect("글자 겹치기");
+            let shape = overlap.char_shape_ids[0] as usize;
+            assert!(
+                doc.doc_info.char_shapes[shape].italic,
+                "겹침 글자 모양이 옮겨진다"
+            );
+            let charts: Vec<serde_json::Value> =
+                serde_json::from_str(&core.list_charts_native().unwrap()).unwrap();
+            assert_eq!(charts.len(), 1, "{charts:?}");
+        };
+        check(&target);
+        // HWPX 원본 차트는 HWPX 문서에 `Chart/chartN.xml` 파트째 오고, HWP 문서에는 대체 OLE 로 접혀 온다.
+        let hwpx_chart = master(&target).paragraphs[0].controls.iter().any(|c| {
+            matches!(c, Control::Shape(s) if matches!(s.as_ref(),
+                rhwp::model::shape::ShapeObject::Ole(ole) if ole.chart_id_ref.is_some()))
+        });
+        assert_eq!(hwpx_chart, source_hwpx && target_hwpx);
+        let svg = target.render_page_svg_native(0).unwrap();
+        assert!(!svg.contains("BinData #"), "차트를 그린다");
+        assert!(
+            svg.len() > before.len() + 2000,
+            "바탕쪽 차트·덧말이 그려진다"
+        );
+        for bytes in [
+            target.export_hwp_with_adapter_snapshot().unwrap(),
+            target.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            check(&reopened);
+            assert!(!reopened
+                .render_page_svg_native(0)
+                .unwrap()
+                .contains("BinData #"));
+        }
     }
 }

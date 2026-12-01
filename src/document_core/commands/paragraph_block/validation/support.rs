@@ -276,8 +276,8 @@ impl<'a> Scan<'a, '_> {
             Control::IndexMark(_) => Err(self.unsupported("IndexMark")),
             Control::PageNumCtrl(_) => Err(self.unsupported("PageNumCtrl")),
             Control::Hyperlink(_) => Err(self.unsupported("Hyperlink")),
-            Control::Ruby(_) => Err(self.unsupported("Ruby")),
-            Control::CharOverlap(_) => Err(self.unsupported("CharOverlap")),
+            // 덧말·글자 겹치기는 스타일·글자 모양만 가리키고, 자원 수집과 번호 옮김이 그 참조를 맡는다.
+            Control::Ruby(_) | Control::CharOverlap(_) => Ok(()),
             Control::PageHide(_) => Err(self.unsupported("PageHide")),
             Control::HiddenComment(_) => Err(self.unsupported("HiddenComment")),
             Control::Form(_) => Err(self.unsupported("Form")),

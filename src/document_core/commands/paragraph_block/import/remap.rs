@@ -48,6 +48,23 @@ pub(super) fn paragraphs(paras: &mut [Paragraph], resources: &Resources) -> Resu
                     residue.char_shape_id = resources.id(Resource::Char(residue.char_shape_id))?;
                 }
             }
+            Node::Control(Control::CharOverlap(overlap)) => {
+                for id in overlap
+                    .char_shape_ids
+                    .iter_mut()
+                    .filter(|id| **id != u32::MAX)
+                {
+                    *id = resources.id(Resource::Char(*id))?;
+                }
+            }
+            Node::Control(Control::Ruby(ruby)) if ruby.option & 4 != 0 => {
+                let style = u8::try_from(ruby.style_id_ref)
+                    .map_err(|_| invalid("ruby style exceeds u8"))?;
+                ruby.style_id_ref = u16::from(
+                    u8::try_from(resources.id(Resource::Style(style))?)
+                        .map_err(|_| invalid("style exceeds u8"))?,
+                );
+            }
             Node::Shape(shape) => {
                 if let Some(drawing) = shape.drawing_mut() {
                     resources.fill(&mut drawing.fill)?;

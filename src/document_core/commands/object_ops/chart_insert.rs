@@ -299,8 +299,34 @@ impl DocumentCore {
             ..Default::default()
         };
 
-        // OLE 저장소는 HWP·HWPX 모두 DocInfo 의 저장소 레코드와 그 스트림이다(한컴 저장본을 연 모델과
-        // 같다). HWPX 차트 파트(60000+N)는 순번이 아닌 id 로 찾으므로 그 앞에 끼워 순번을 맞춘다.
+        let position_id = self.register_ole_storage(BinDataBytes::from_shared(cfb));
+        if hwpx {
+            // `<hp:switch>`: 바깥 `<hp:chart>` 는 Chart/chartN.xml, `<hp:default><hp:ole>` 는 위 저장소다.
+            let chart_num = self.register_chart_part(xml.into());
+            let mut fallback = ole.clone();
+            fallback.bin_data_id = position_id;
+            fallback.common.instance_id = 0;
+            fallback.hwpx_ole_id = Some(instance_id);
+            // 한컴 `<hp:ole>` 의 `curSz 0`·`rotateimage="1"` 이다.
+            let shape = &mut fallback.drawing.shape_attr;
+            shape.current_width_was_zero = true;
+            shape.current_height_was_zero = true;
+            shape.rotate_image = true;
+            ole.bin_data_id = u32::from(CHART_ID_BASE + chart_num);
+            ole.chart_id_ref = Some(format!("Chart/chart{chart_num}.xml"));
+            ole.chart_switch_fallback = Some(Box::new(fallback));
+        } else {
+            ole.bin_data_id = position_id;
+        }
+        self.bump_bin_data_epoch();
+        Control::Shape(Box::new(ShapeObject::Ole(Box::new(ole))))
+    }
+
+    /// OLE 저장소(CFB)를 DocInfo 저장소 레코드와 함께 싣고 개체가 가리킬 순번을 준다. OLE 저장소는 HWP·HWPX
+    /// 모두 DocInfo 의 저장소 레코드와 그 스트림이다(한컴 저장본을 연 모델과 같다). HWPX 차트 파트(60000+N)는
+    /// 순번이 아닌 id 로 찾으므로 그 앞에 끼워 순번을 맞춘다.
+    fn register_ole_storage(&mut self, data: BinDataBytes) -> u32 {
+        let hwpx = matches!(self.source_format, FileFormat::Hwpx);
         let doc = &mut self.document;
         let storage_id = doc
             .bin_data_content
@@ -320,7 +346,7 @@ impl DocumentCore {
             at,
             BinDataContent {
                 id: storage_id,
-                data: BinDataBytes::from_shared(cfb),
+                data,
                 extension: "OLE".to_string(),
             },
         );
@@ -336,40 +362,91 @@ impl DocumentCore {
             extension: Some("OLE".to_string()),
         });
         doc.doc_info.raw_stream_dirty = true;
-        let position_id = at as u32 + 1;
-
-        if hwpx {
-            // `<hp:switch>`: 바깥 `<hp:chart>` 는 Chart/chartN.xml, `<hp:default><hp:ole>` 는 위 저장소다.
-            let chart_num = doc
-                .bin_data_content
-                .iter()
-                .filter(|c| c.extension == "ooxml_chart")
-                .filter_map(|c| c.id.checked_sub(CHART_ID_BASE))
-                .max()
-                .unwrap_or(0)
-                + 1;
-            doc.bin_data_content.push(BinDataContent {
-                id: CHART_ID_BASE + chart_num,
-                data: xml.into(),
-                extension: "ooxml_chart".to_string(),
-            });
-            let mut fallback = ole.clone();
-            fallback.bin_data_id = position_id;
-            fallback.common.instance_id = 0;
-            fallback.hwpx_ole_id = Some(instance_id);
-            // 한컴 `<hp:ole>` 의 `curSz 0`·`rotateimage="1"` 이다.
-            let shape = &mut fallback.drawing.shape_attr;
-            shape.current_width_was_zero = true;
-            shape.current_height_was_zero = true;
-            shape.rotate_image = true;
-            ole.bin_data_id = u32::from(CHART_ID_BASE + chart_num);
-            ole.chart_id_ref = Some(format!("Chart/chart{chart_num}.xml"));
-            ole.chart_switch_fallback = Some(Box::new(fallback));
-        } else {
-            ole.bin_data_id = position_id;
-        }
         self.bump_bin_data_epoch();
-        Control::Shape(Box::new(ShapeObject::Ole(Box::new(ole))))
+        at as u32 + 1
+    }
+
+    /// HWPX 차트 파트 `Chart/chartN.xml`(id 60000+N)을 싣고 N 을 준다.
+    fn register_chart_part(&mut self, xml: BinDataBytes) -> u16 {
+        let doc = &mut self.document;
+        let chart_num = doc
+            .bin_data_content
+            .iter()
+            .filter(|c| c.extension == "ooxml_chart")
+            .filter_map(|c| c.id.checked_sub(CHART_ID_BASE))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        doc.bin_data_content.push(BinDataContent {
+            id: CHART_ID_BASE + chart_num,
+            data: xml,
+            extension: "ooxml_chart".to_string(),
+        });
+        doc.doc_info.raw_stream_dirty = true;
+        self.bump_bin_data_epoch();
+        chart_num
+    }
+
+    /// 다른 문서(`source`)에서 옮겨 온 OLE 개체(차트 포함)의 저장소와 HWPX 차트 파트를 이 문서에 새 번호로 싣고
+    /// 개체의 번호를 바꾼다. `copied` 는 (차트 파트인가, 원본 번호) → 새 번호라 같은 저장소를 두 번 싣지 않는다.
+    pub(crate) fn import_ole_storage(
+        &mut self,
+        source: &crate::model::document::Document,
+        ole: &mut OleShape,
+        copied: &mut std::collections::HashMap<(bool, u32), u32>,
+    ) -> Result<(), HwpError> {
+        // HWP 문서에는 HWPX 차트 파트를 둘 자리가 없다. HWP 저장처럼 대체 OLE 로 접되, 옮겨 온 위치·캡션은 둔다.
+        if !matches!(self.source_format, FileFormat::Hwpx) && ole.chart_id_ref.is_some() {
+            if let Some(fallback) = ole.chart_switch_fallback.take() {
+                let common = std::mem::take(&mut ole.common);
+                let caption = ole.caption.take();
+                *ole = *fallback;
+                ole.common = common;
+                ole.caption = caption;
+                ole.hwpx_ole_id = None;
+            }
+        }
+        let instance_id = ole.common.instance_id;
+        if let Some(fallback) = ole.chart_switch_fallback.as_deref_mut() {
+            self.import_ole_storage(source, fallback, copied)?;
+            // 대체 OLE 의 `<hp:ole id>` 는 바깥 차트의 새 instance ID 를 따른다.
+            if fallback.hwpx_ole_id.is_some() {
+                fallback.hwpx_ole_id = Some(instance_id);
+            }
+        }
+        let part = ole.chart_id_ref.is_some();
+        let old = ole.bin_data_id;
+        let new = match copied.get(&(part, old)) {
+            Some(&new) => new,
+            None => {
+                let missing = || {
+                    HwpError::RenderError(format!("OLE 저장소 {old} 을 원본에서 찾을 수 없습니다"))
+                };
+                let new = if part {
+                    let content = source
+                        .bin_data_content
+                        .iter()
+                        .find(|c| u32::from(c.id) == old && c.extension == "ooxml_chart")
+                        .ok_or_else(missing)?;
+                    u32::from(CHART_ID_BASE + self.register_chart_part(content.data.clone()))
+                } else {
+                    let index = u16::try_from(old)
+                        .ok()
+                        .and_then(|id| {
+                            crate::model::bin_data::content_index(&source.bin_data_content, id)
+                        })
+                        .ok_or_else(missing)?;
+                    self.register_ole_storage(source.bin_data_content[index].data.clone())
+                };
+                copied.insert((part, old), new);
+                new
+            }
+        };
+        ole.bin_data_id = new;
+        if part {
+            ole.chart_id_ref = Some(format!("Chart/chart{}.xml", new - u32::from(CHART_ID_BASE)));
+        }
+        Ok(())
     }
 
     /// 문서 안 개체와 겹치지 않는 새 instance ID(한컴 계열 bit30).

@@ -198,7 +198,7 @@ impl DocumentCore {
         inert.reverse();
         swap_inert_controls(&mut prepared.paragraphs, &mut inert, true);
         let mut paragraphs = prepared.paragraphs.into_iter();
-        let imported: Vec<_> = masters
+        let mut imported: Vec<_> = masters
             .iter()
             .map(|master| {
                 let mut page = master.clone();
@@ -213,6 +213,19 @@ impl DocumentCore {
             if binary_changed {
                 self.bump_bin_data_epoch();
             }
+        }
+        // 차트·OLE 저장소는 글자·문단 모양 자원을 실은 뒤 싣는다(그림 순번이 먼저 정해진다).
+        let mut copied = std::collections::HashMap::new();
+        for page in &mut imported {
+            crate::model::identity::walk::walk(&mut page.paragraphs, |node| {
+                if let crate::model::identity::walk::Node::Shape(
+                    crate::model::shape::ShapeObject::Ole(ole),
+                ) = node
+                {
+                    self.import_ole_storage(source, ole, &mut copied)?;
+                }
+                Ok(())
+            })?;
         }
         self.rebuild_resolved_styles();
         self.release_raw_master_pages(section_idx)?;
@@ -446,6 +459,25 @@ fn swap_inert_controls(
                     }
                     continue;
                 }
+                if matches!(control, Control::Shape(shape) if shape.common().description == INERT_SCRIPT)
+                {
+                    if let Some(Control::Shape(mut original)) = saved.pop() {
+                        if let Control::Shape(placeholder) = std::mem::replace(
+                            control,
+                            Control::Shape(Box::new(crate::model::shape::ShapeObject::Rectangle(
+                                Default::default(),
+                            ))),
+                        ) {
+                            restore_object_shape(&mut original, *placeholder);
+                        }
+                        *control = Control::Shape(original);
+                    }
+                    continue;
+                }
+            } else if let Some(placeholder) = object_placeholder(control) {
+                // 차트·OLE 개체는 저장소를 따로 옮긴다. 위치·채우기·캡션은 자리 사각형으로 문단 블록 준비를 거친다.
+                saved.push(std::mem::replace(control, placeholder));
+                continue;
             } else if inert_control(control) {
                 let placeholder = Control::Equation(Box::new(crate::model::control::Equation {
                     script: INERT_SCRIPT.to_string(),
@@ -480,6 +512,55 @@ fn swap_inert_controls(
             }
         }
     }
+}
+
+/// 차트·OLE 개체를 같은 공통 속성·그리기 속성·캡션을 지닌 자리 사각형으로 바꾼다. 다른 개체는 `None`.
+fn object_placeholder(
+    control: &crate::model::control::Control,
+) -> Option<crate::model::control::Control> {
+    use crate::model::control::Control;
+    use crate::model::shape::{RectangleShape, ShapeObject};
+    let Control::Shape(shape) = control else {
+        return None;
+    };
+    let (common, drawing, caption) = match shape.as_ref() {
+        ShapeObject::Ole(ole) => (&ole.common, &ole.drawing, &ole.caption),
+        ShapeObject::Chart(chart) => (&chart.common, &chart.drawing, &chart.caption),
+        _ => return None,
+    };
+    let mut rectangle = RectangleShape {
+        common: common.clone(),
+        drawing: drawing.clone(),
+        ..Default::default()
+    };
+    rectangle.common.description = INERT_SCRIPT.to_string();
+    if caption.is_some() {
+        rectangle.drawing.caption = caption.clone();
+    }
+    Some(Control::Shape(Box::new(ShapeObject::Rectangle(rectangle))))
+}
+
+/// 준비를 거친 자리 사각형의 공통 속성(새 개체 아이디)·그리기 속성(옮긴 채우기)·캡션(옮긴 글자 모양)을 원래
+/// 차트·OLE 개체에 되돌린다. 설명은 원래 값을 둔다.
+fn restore_object_shape(
+    original: &mut crate::model::shape::ShapeObject,
+    placeholder: crate::model::shape::ShapeObject,
+) {
+    use crate::model::shape::ShapeObject;
+    let ShapeObject::Rectangle(mut rectangle) = placeholder else {
+        return;
+    };
+    let (common, drawing, caption) = match original {
+        ShapeObject::Ole(ole) => (&mut ole.common, &mut ole.drawing, &mut ole.caption),
+        ShapeObject::Chart(chart) => (&mut chart.common, &mut chart.drawing, &mut chart.caption),
+        _ => return,
+    };
+    rectangle.common.description = std::mem::take(&mut common.description);
+    *common = rectangle.common;
+    if caption.is_some() {
+        *caption = rectangle.drawing.caption.take();
+    }
+    *drawing = rectangle.drawing;
 }
 
 /// 바탕쪽 가져오기 자리 수식의 표지 스크립트.

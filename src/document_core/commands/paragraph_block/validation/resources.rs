@@ -89,6 +89,18 @@ pub(super) fn collect(
                     scan.add(Resource::Char(residue.char_shape_id), path)?;
                 }
             }
+            SourceNode::Control(Control::CharOverlap(overlap)) => {
+                // u32::MAX 는 '글자 모양 없음' 표지다.
+                for &id in overlap.char_shape_ids.iter().filter(|&&id| id != u32::MAX) {
+                    scan.add(Resource::Char(id), path)?;
+                }
+            }
+            // 덧말 스타일은 option 셋째 비트(4)를 켰을 때만 쓴다(renderer::char_overlap).
+            SourceNode::Control(Control::Ruby(ruby)) if ruby.option & 4 != 0 => {
+                let style = u8::try_from(ruby.style_id_ref)
+                    .map_err(|_| reject(path, "missingResource", "ruby style exceeds u8"))?;
+                scan.add(Resource::Style(style), path)?;
+            }
             SourceNode::Control(_) => {} // Support profile was checked before this pass.
         }
         scan.drain(path)?;
