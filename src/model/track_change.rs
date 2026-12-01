@@ -234,3 +234,17 @@ pub fn insert_records(info: &mut DocInfo, authors: Vec<Vec<u8>>, changes: Vec<Ve
         });
     info.extra_records.splice(at..at, records);
 }
+
+/// 변경 추적 이력을 산출물에 다시 쓰지 못했다는 손실 한 건.
+pub(crate) fn history_loss_with_storage<S: crate::storage::Storage>(
+    storage: &S,
+) -> Result<crate::serializer::content_loss::ContentLoss, S::Error> {
+    use crate::serializer::content_loss::*;
+    Ok(ContentLoss {
+        code: ContentLossCode::MetadataReduced,
+        subject: ContentLossSubject::TrackChanges,
+        path: storage.string("변경 추적 기록의 위치와 숨은 삭제 내용")?,
+        reason: ContentLossReason::NotYetSerialized,
+        resource_id: None,
+    })
+}

@@ -157,3 +157,36 @@ fn hwp_history_matches_the_hancom_hwpx_conversion() {
         header_history(HWPX)
     );
 }
+
+#[test]
+fn saving_tracked_history_that_is_not_kept_reports_the_loss() {
+    use rhwp::serializer::content_loss::ContentLossSubject;
+    let tracked = |report: &rhwp::serializer::content_loss::ContentLossReport| {
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.subject == ContentLossSubject::TrackChanges)
+    };
+    let core = open(HWPX);
+    let saved = core.export_hwpx_native_with_report().unwrap();
+    assert!(tracked(saved.content_loss()), "HWPX 저장은 손실을 알린다");
+    let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
+    assert!(
+        tracked(saved.content_loss()),
+        "HWPX 원본의 HWP 저장도 손실을 알린다"
+    );
+
+    // 손대지 않은 HWP 원본은 이력 스트림을 그대로 다시 써 잃는 것이 없다.
+    let mut hwp = open(HWP);
+    let saved = hwp.export_hwp_with_adapter_snapshot_with_report().unwrap();
+    assert!(
+        !tracked(saved.content_loss()),
+        "편집하지 않은 HWP 저장은 이력을 지킨다"
+    );
+    hwp.insert_text_native(0, 3, 0, "가나").unwrap();
+    let saved = hwp.export_hwp_with_adapter_snapshot_with_report().unwrap();
+    assert!(
+        tracked(saved.content_loss()),
+        "편집한 HWP 저장은 손실을 알린다"
+    );
+}

@@ -46,6 +46,8 @@ pub enum ContentLossSubject {
     BinaryData,
     Control,
     FieldParameters,
+    /// 변경 추적 이력(기록 위치·숨은 삭제 내용)
+    TrackChanges,
 }
 
 /// 손실이 필요해진 원인.
@@ -60,6 +62,8 @@ pub enum ContentLossReason {
     RawPassthroughUnavailable,
     /// 대상 형식에 대응 표현이 없다. 후속 컨트롤/메타데이터 생산자용이다.
     UnsupportedByOutputFormat,
+    /// 저장기가 아직 이 내용을 다시 쓰지 못한다.
+    NotYetSerialized,
 }
 
 impl fmt::Display for ContentLossReason {
@@ -75,6 +79,7 @@ impl fmt::Display for ContentLossReason {
                 f.write_str("안전하게 통과시킬 원본 저장 바이트가 없음")
             }
             Self::UnsupportedByOutputFormat => f.write_str("출력 형식에 대응 표현이 없음"),
+            Self::NotYetSerialized => f.write_str("저장기가 아직 다시 쓰지 못함"),
         }
     }
 }
