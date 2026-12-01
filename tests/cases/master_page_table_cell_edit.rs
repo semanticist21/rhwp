@@ -381,6 +381,18 @@ fn master_page_table_structure_edits_through_cell_paths() {
     core.split_table_cells_by_path(0, ROOT, &path, (0, 0, 0, 0), 1, 2, false, false)
         .unwrap();
     assert_eq!(master_table(core, &path).cells.len(), 4);
+    // 셀 블록이 쓰는 칸 상자도 바탕쪽 편집 화면에서 잰다.
+    let table_path = format!(
+        "[{{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}},{{\"controlIndex\":{}}}]",
+        path[1].0
+    );
+    let boxes: serde_json::Value = serde_json::from_str(
+        &core
+            .get_table_cell_bboxes_by_path_native(0, ROOT, &table_path)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(boxes.as_array().unwrap().len(), 4, "{boxes}");
     let fill = r##"{"fillType":"solid","fillColor":"#ff0000"}"##;
     core.set_cell_properties_by_cell_path_native(0, ROOT, &path, 0, fill)
         .unwrap();
@@ -431,20 +443,30 @@ fn master_page_paragraph_and_cell_take_objects() {
     shape(core, "textbox", (20000, 30000));
     core.insert_equation_by_path_native(0, ROOT, &para, 0, "a over b", 1000, 0)
         .unwrap();
-    core.insert_picture_in_cell_native(
+    let inserted = core
+        .insert_picture_in_cell_native(
+            0,
+            ROOT,
+            0,
+            &para,
+            PNG_1X1,
+            3000,
+            3000,
+            1,
+            1,
+            "png",
+            "",
+            Some(9000),
+            Some(40000),
+        )
+        .unwrap();
+    // 바탕쪽 문단 그림의 속성도 경로로 고친다(본문 표 칸 맞춤은 하지 않는다).
+    core.set_cell_picture_properties_by_path_native(
         0,
         ROOT,
-        0,
-        &para,
-        PNG_1X1,
-        3000,
-        3000,
-        1,
-        1,
-        "png",
-        "",
-        Some(9000),
-        Some(40000),
+        &path_json(&para),
+        number(&inserted, "controlIdx") as usize,
+        r#"{"description":"바탕 그림"}"#,
     )
     .unwrap();
     // 표 칸 글맵시: 사각형을 넣고 글맵시로 바꾼다.

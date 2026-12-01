@@ -4968,8 +4968,42 @@ impl DocumentCore {
                 }
             }
         }
-        // 머리말·꼬리말에서 찾았으면 본문 쪽은 훑지 않는다.
-        let body_pages = if cells.is_empty() { total_pages } else { 0 };
+        // 바탕쪽 표: 그 바탕쪽 편집 화면에서 찾는다. 바탕쪽은 고치는 쪽마다 같은 자리에 그리므로 한 번 짠
+        // 화면에서 그 구역(과 이어 쓰는 뒤 구역)의 쪽마다 같은 칸 상자를 준다.
+        // ponytail: 뒤 구역이 제 바탕쪽을 가져도 그 쪽을 넣는다. 앱은 고치는 쪽의 상자만 쓴다.
+        let master_root = parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA;
+        if master_root && path.len() >= 2 {
+            let apply_to = crate::document_core::MASTER_PAGE_APPLY_BASE
+                .checked_add(u8::try_from(path[0].0).unwrap_or(u8::MAX - 16))
+                .unwrap_or(u8::MAX);
+            let pages: Vec<usize> = (0..total_pages)
+                .filter(|&page| self.find_section_for_page(page as u32).0 >= section_idx)
+                .collect();
+            if let Some(&first) = pages.first() {
+                let tree = self.build_header_footer_edit_preview_tree(
+                    first as u32,
+                    section_idx,
+                    false,
+                    apply_to,
+                )?;
+                if let Some(area) = tree
+                    .root
+                    .children
+                    .iter()
+                    .find(|child| matches!(child.node_type, RenderNodeType::MasterPage))
+                {
+                    for &page in &pages {
+                        find_nested_table_cells(area, path[0].2, &path[1..], page, &mut cells);
+                    }
+                }
+            }
+        }
+        // 머리말·꼬리말·바탕쪽에서 찾았으면 본문 쪽은 훑지 않는다.
+        let body_pages = if cells.is_empty() && !master_root {
+            total_pages
+        } else {
+            0
+        };
         let mut found = false;
         for page_num in 0..body_pages {
             // Studio에서 보이거나 prefetch된 페이지는 이미 cache에 있다. 객체 선택

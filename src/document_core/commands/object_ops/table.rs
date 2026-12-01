@@ -1917,27 +1917,32 @@ impl DocumentCore {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         let section = &mut self.document.sections[section_idx];
-        Self::clamp_direct_owner_cell_picture_offsets(
-            section,
-            parent_para_idx,
-            &path,
-            inner_control_idx,
-            clamp_horz,
-            clamp_vert,
-        )?;
-        Self::sync_direct_owner_cell_for_picture(
-            section,
-            parent_para_idx,
-            &path,
-            inner_control_idx,
-        )?;
+        // 바탕쪽 문단 그림은 본문 표 칸 그림이 아니다(칸 맞춤·주석 다시 나누기를 하지 않는다).
+        let master = parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA;
+        if !master {
+            Self::clamp_direct_owner_cell_picture_offsets(
+                section,
+                parent_para_idx,
+                &path,
+                inner_control_idx,
+                clamp_horz,
+                clamp_vert,
+            )?;
+            Self::sync_direct_owner_cell_for_picture(
+                section,
+                parent_para_idx,
+                &path,
+                inner_control_idx,
+            )?;
+        }
         // 각주·미주 바로 안 그림은 그 주석 문단을 다시 나눠 캡션을 줄 높이에 넣는다.
         let note_para = match path.as_slice() {
             [(note_ctrl, 0, note_para)]
-                if matches!(
-                    section.paragraphs[parent_para_idx].controls.get(*note_ctrl),
-                    Some(Control::Footnote(_) | Control::Endnote(_))
-                ) =>
+                if !master
+                    && matches!(
+                        section.paragraphs[parent_para_idx].controls.get(*note_ctrl),
+                        Some(Control::Footnote(_) | Control::Endnote(_))
+                    ) =>
             {
                 Some((*note_ctrl, *note_para))
             }
