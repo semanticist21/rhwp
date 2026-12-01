@@ -308,7 +308,7 @@ impl DocumentCore {
     /// 개체에도 붙지 않는다. 문서 어디에도 없는 개체 ID(그리기 ID, 공통 ID와 그 한컴 별칭)를 가리키는
     /// 연결선 끝의 ID·연결점을 0으로 비운다. 바꾼 구역은 원본 스트림 패스스루를 무효화한다.
     /// 개체 삭제 경로가 지운 뒤 부른다.
-    pub fn detach_dangling_connectors(&mut self) {
+    pub(crate) fn detach_dangling_connectors(&mut self) {
         use crate::model::identity::subject_alias;
         use crate::model::identity::walk::{walk, Node};
         use crate::model::shape::OleShape;
