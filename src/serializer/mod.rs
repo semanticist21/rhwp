@@ -23,6 +23,7 @@ pub mod mini_cfb;
 pub mod ole_container;
 pub mod record_writer;
 mod shape_rendering;
+mod track_history;
 
 pub use cfb_writer::{
     serialize_hwp, serialize_hwp_with_password, serialize_hwp_with_password_and_report,

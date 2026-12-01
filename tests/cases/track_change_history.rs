@@ -108,6 +108,128 @@ fn model_history(core: &DocumentCore) -> (Vec<Attrs>, Vec<Attrs>) {
     (changes, authors)
 }
 
+/// 구역 XML의 변경 추적 영역: (종류, 기록 번호, 문단 끝, 덮는 내용) 문서 순서대로.
+/// 내용은 글자와 개체 요소 이름(`<tbl>`)과 문단 끝(`¶`)이다.
+type Range = (String, String, String, String);
+
+fn section_ranges(xml: &str) -> (Vec<Range>, Vec<(String, String)>, Vec<String>) {
+    const SKIP: [&str; 8] = [
+        "run",
+        "t",
+        "p",
+        "linesegarray",
+        "lineseg",
+        "subList",
+        "tr",
+        "tc",
+    ];
+    let mut reader = Reader::from_str(xml);
+    let mut stream = String::new();
+    let mut open: Vec<(String, String, String, usize)> = Vec::new();
+    let mut ranges: Vec<(usize, Range)> = Vec::new();
+    // 글자 모양 변경 기록이 덮는 글: (기록 번호, 글) — 이웃한 같은 기록은 합친다.
+    let mut char_changes: Vec<(String, String)> = Vec::new();
+    let mut run_changes: Vec<String> = Vec::new();
+    let mut para_changes = Vec::new();
+    let mut in_t = 0usize;
+    loop {
+        let event = reader.read_event().unwrap();
+        let (e, empty) = match &event {
+            Event::Start(e) => (Some(e.clone()), false),
+            Event::Empty(e) => (Some(e.clone()), true),
+            _ => (None, false),
+        };
+        if let Some(e) = e {
+            let name = e.local_name().as_ref().to_string();
+            let attr = |key: &str| {
+                e.attributes()
+                    .flatten()
+                    .find(|a| a.key.local_name().as_ref() == key)
+                    .map(|a| {
+                        a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .unwrap()
+                            .into_owned()
+                    })
+                    .unwrap_or_default()
+            };
+            match name.as_str() {
+                "insertBegin" | "deleteBegin" => open.push((
+                    name[..6].to_string(),
+                    attr("TcId"),
+                    attr("Id"),
+                    stream.len(),
+                )),
+                "insertEnd" | "deleteEnd" => {
+                    let id = attr("Id");
+                    if let Some(i) = open
+                        .iter()
+                        .rposition(|o| o.2 == id && name.starts_with(&o.0))
+                    {
+                        let (kind, tc, _, start) = open.remove(i);
+                        ranges.push((
+                            start,
+                            (kind, tc, attr("paraend"), stream[start..].to_string()),
+                        ));
+                    }
+                }
+                "run" if !empty => run_changes.push(attr("charTcId")),
+                "p" => {
+                    let c = attr("paraTcId");
+                    if !c.is_empty() && c != "0" {
+                        para_changes.push(c);
+                    }
+                }
+                _ if !SKIP.contains(&name.as_str()) => stream.push_str(&format!("<{name}>")),
+                _ => {}
+            }
+            if name == "t" && !empty {
+                in_t += 1;
+            }
+        }
+        match &event {
+            Event::Text(_) | Event::GeneralRef(_) if in_t > 0 => {
+                let text = match &event {
+                    Event::Text(t) => t.as_ref().to_string(),
+                    Event::GeneralRef(r) => match r.as_ref() {
+                        "apos" => "'".into(),
+                        "quot" => "\"".into(),
+                        "lt" => "<".into(),
+                        "gt" => ">".into(),
+                        "amp" => "&".into(),
+                        _ => r
+                            .resolve_char_ref()
+                            .ok()
+                            .flatten()
+                            .unwrap_or('?')
+                            .to_string(),
+                    },
+                    _ => unreachable!(),
+                };
+                stream.push_str(&text);
+                let change = run_changes.last().cloned().unwrap_or_default();
+                let change = if change == "0" { String::new() } else { change };
+                match char_changes.last_mut() {
+                    Some((c, t)) if *c == change => t.push_str(&text),
+                    _ => char_changes.push((change, text)),
+                }
+            }
+            Event::End(e) if e.local_name().as_ref() == "t" => in_t -= 1,
+            Event::End(e) if e.local_name().as_ref() == "run" => {
+                run_changes.pop();
+            }
+            Event::End(e) if e.local_name().as_ref() == "p" => stream.push('¶'),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    ranges.sort_by_key(|(start, _)| *start);
+    (
+        ranges.into_iter().map(|(_, r)| r).collect(),
+        char_changes,
+        para_changes,
+    )
+}
+
 fn open(bytes: &[u8]) -> DocumentCore {
     DocumentCore::from_bytes(bytes).expect("문서를 연다")
 }
@@ -158,35 +280,284 @@ fn hwp_history_matches_the_hancom_hwpx_conversion() {
     );
 }
 
+/// 본문 최상위 문단 가운데 (이력 없는 글 문단, 숨은 조각 바로 앞 자리가 있는 글 문단).
+/// 둘 다 컨트롤이 없어 글자 번호가 캐럿 자리와 같다.
+fn edit_points(core: &DocumentCore) -> ((usize, usize), (usize, usize)) {
+    use rhwp::model::track_change::TrackedItem;
+    let paragraphs = &core.document().sections[0].paragraphs;
+    let plain = paragraphs
+        .iter()
+        .position(|p| p.tracking.is_none() && p.controls.is_empty() && p.text.chars().count() > 4)
+        .map(|i| (i, 2))
+        .expect("이력 없는 글 문단");
+    let tracked = paragraphs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.controls.is_empty())
+        .find_map(|(i, p)| {
+            let t = p.tracking.as_deref()?;
+            t.items.iter().find_map(|t| match t.item {
+                TrackedItem::Hidden(_) if t.pos > 0 && (t.pos as usize) < p.char_offsets.len() => {
+                    Some((i, p.char_offsets.partition_point(|&o| o < t.pos)))
+                }
+                _ => None,
+            })
+        })
+        .expect("숨은 조각이 있는 글 문단");
+    (plain, tracked)
+}
+
+/// 두 글자를 이력 없는 문단과, 숨은 삭제 내용 바로 앞 자리에 넣는다.
+fn edit(core: &mut DocumentCore) {
+    let ((plain, at), (tracked, before_hidden)) = edit_points(core);
+    core.insert_text_native(0, plain, at, "가나").unwrap();
+    core.insert_text_native(0, tracked, before_hidden, "다라")
+        .unwrap();
+}
+
+fn section_text(bytes: &[u8]) -> String {
+    entry(bytes, "Contents/section0.xml")
+}
+
 #[test]
-fn saving_tracked_history_that_is_not_kept_reports_the_loss() {
-    use rhwp::serializer::content_loss::ContentLossSubject;
-    let tracked = |report: &rhwp::serializer::content_loss::ContentLossReport| {
-        report
-            .losses()
-            .iter()
-            .any(|loss| loss.subject == ContentLossSubject::TrackChanges)
-    };
-    let core = open(HWPX);
-    let saved = core.export_hwpx_native_with_report().unwrap();
-    assert!(tracked(saved.content_loss()), "HWPX 저장은 손실을 알린다");
-    let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
+fn edited_saves_keep_every_change_range_in_both_formats() {
+    // HWPX 원본: 편집 뒤 HWPX·HWP 저장
+    let mut core = open(HWPX);
+    edit(&mut core);
+    let hwpx = core.export_hwpx_native().unwrap();
+    assert_edited_history(HWPX, &hwpx, "편집 뒤 HWPX 저장", false);
+    let xml = section_text(&hwpx);
     assert!(
-        tracked(saved.content_loss()),
-        "HWPX 원본의 HWP 저장도 손실을 알린다"
+        xml.contains("가나") && xml.contains("다라"),
+        "넣은 글이 저장된다"
+    );
+    let hwp = core.export_hwp_native().unwrap();
+    assert_edited_history(
+        HWPX,
+        &open(&hwp).export_hwpx_native().unwrap(),
+        "편집 뒤 HWP 저장",
+        true,
     );
 
-    // 손대지 않은 HWP 원본은 이력 스트림을 그대로 다시 써 잃는 것이 없다.
-    let mut hwp = open(HWP);
-    let saved = hwp.export_hwp_with_adapter_snapshot_with_report().unwrap();
-    assert!(
-        !tracked(saved.content_loss()),
-        "편집하지 않은 HWP 저장은 이력을 지킨다"
+    // HWP 원본: 편집하지 않은 HWP를 같은 변환기로 바꾼 것과 대조한다.
+    let baseline = open(HWP).export_hwpx_native().unwrap();
+    let mut core = open(HWP);
+    edit(&mut core);
+    let hwp = core.export_hwp_native().unwrap();
+    let reopened = open(&hwp);
+    assert_edited_history(
+        &baseline,
+        &reopened.export_hwpx_native().unwrap(),
+        "HWP 원본 편집 뒤 HWP 저장",
+        false,
     );
-    hwp.insert_text_native(0, 3, 0, "가나").unwrap();
-    let saved = hwp.export_hwp_with_adapter_snapshot_with_report().unwrap();
-    assert!(
-        tracked(saved.content_loss()),
-        "편집한 HWP 저장은 손실을 알린다"
+    assert_eq!(
+        model_history(&reopened),
+        header_history(HWPX),
+        "기록·검토자"
     );
+    assert!(section_text(&core.export_hwpx_native().unwrap()).contains("다라"));
+}
+
+#[test]
+fn edits_next_to_hidden_content_leave_it_in_place() {
+    use rhwp::model::track_change::TrackedItem;
+    let mut core = open(HWPX);
+    let (_, (para, at)) = edit_points(&core);
+    let hidden_text = |core: &DocumentCore| {
+        core.document().sections[0].paragraphs[para]
+            .tracking
+            .as_deref()
+            .unwrap()
+            .items
+            .iter()
+            .filter_map(|t| match &t.item {
+                TrackedItem::Hidden(f) => Some((t.pos, f.text.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = hidden_text(&core);
+    let text_before = core.document().sections[0].paragraphs[para].text.clone();
+    core.insert_text_native(0, para, at, "다라").unwrap();
+    let after = hidden_text(&core);
+    assert_eq!(before.len(), after.len(), "숨은 조각 수");
+    for ((p0, t0), (p1, t1)) in before.iter().zip(&after) {
+        assert_eq!(t0, t1, "숨은 내용");
+        // 넣은 자리 뒤에 있던 조각만 두 글자만큼 밀린다.
+        let pushed = *p0 > core.document().sections[0].paragraphs[para].char_offsets[at];
+        assert!(*p1 == *p0 || (pushed && *p1 == *p0 + 2), "{p0} → {p1}");
+    }
+    // 지우면 제자리로 돌아온다.
+    core.delete_text_native(0, para, at, 2).unwrap();
+    assert_eq!(
+        core.document().sections[0].paragraphs[para].text,
+        text_before
+    );
+    assert_eq!(hidden_text(&core), before);
+    assert_same_history(HWPX, &core.export_hwpx_native().unwrap(), "넣었다 지운 뒤");
+}
+
+#[test]
+fn tracked_saves_report_no_history_loss() {
+    let tracked = |losses: &[rhwp::serializer::content_loss::ContentLoss]| losses.len();
+    let mut core = open(HWPX);
+    edit(&mut core);
+    let saved = core.export_hwpx_native_with_report().unwrap();
+    assert_eq!(tracked(saved.content_loss().losses()), 0);
+    let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
+    assert_eq!(tracked(saved.content_loss().losses()), 0);
+}
+
+/// 두 HWPX 구역의 변경 추적 영역·문단/글자 모양 변경이 같다.
+fn assert_same_history(expected: &[u8], actual: &[u8], label: &str) {
+    assert_history(expected, actual, label, false, true);
+}
+
+/// 넣은 글(`EDITS`)은 어느 변경 추적 영역에도 들지 않아야 하고, 그 밖은 같아야 한다.
+fn assert_edited_history(expected: &[u8], actual: &[u8], label: &str, converted: bool) {
+    assert_history(expected, actual, label, converted, true);
+}
+
+const EDITS: [&str; 2] = ["가나", "다라"];
+
+/// HWP를 거친 변환은 문단 끝 표지를 덮는 영역을 `paraend="1"`로 쓴다. 한컴 HWPX는 같은 뜻을
+/// `paraend="0"`과 다음 문단 `merged="1"`로도 쓰고 HWP에는 그 구분이 없다. 그 차이만 허용한다.
+fn assert_converted_history(expected: &[u8], actual: &[u8], label: &str, char_runs: bool) {
+    assert_history(expected, actual, label, true, char_runs);
+}
+
+fn assert_history(expected: &[u8], actual: &[u8], label: &str, converted: bool, char_runs: bool) {
+    let original = section_ranges(&entry(expected, "Contents/section0.xml"));
+    let mut after = section_ranges(&entry(actual, "Contents/section0.xml"));
+    // 넣은 글은 변경 추적 밖이라 글자 모양 변경이 덮는 글에서만 걷어 낸다.
+    for (_, text) in &mut after.1 {
+        for edit in EDITS {
+            *text = text.replace(edit, "");
+        }
+    }
+    after.1.dedup_by(|b, a| {
+        if a.0 == b.0 {
+            a.1.push_str(&b.1);
+            true
+        } else {
+            false
+        }
+    });
+    after.1.retain(|(_, t)| !t.is_empty());
+    for (i, (a, b)) in original.0.iter().zip(&after.0).enumerate() {
+        // HWP는 메모 필드 끝도 싣는데 한컴 HWPX는 일부 메모 끝을 생략한다(변경 추적과 무관).
+        let plain = |t: &str| t.replace("<ctrl><fieldEnd>", "");
+        let same = if converted {
+            (&a.0, &a.1, plain(&a.3)) == (&b.0, &b.1, plain(&b.3))
+                && (a.2 == b.2 || (a.2 == "0" && b.2 == "1"))
+        } else {
+            a == b
+        };
+        if !same {
+            let at =
+                a.3.chars()
+                    .zip(b.3.chars())
+                    .take_while(|(x, y)| x == y)
+                    .count();
+            let window = |t: &str| {
+                t.chars()
+                    .skip(at.saturating_sub(30))
+                    .take(80)
+                    .collect::<String>()
+            };
+            panic!(
+                "{label}: 영역 {i} {:?} / {:?}, 내용 {at}째 글자부터 {:?} / {:?}",
+                (&a.0, &a.1, &a.2),
+                (&b.0, &b.1, &b.2),
+                window(&a.3),
+                window(&b.3)
+            );
+        }
+    }
+    assert_eq!(after.0.len(), original.0.len(), "{label}: 영역 수");
+    if after.2 != original.2 {
+        let at = original
+            .2
+            .iter()
+            .zip(&after.2)
+            .take_while(|(a, b)| a == b)
+            .count();
+        panic!(
+            "{label}: 문단 모양 변경 {}개 / {}개, {at}번째부터 {:?} / {:?}",
+            original.2.len(),
+            after.2.len(),
+            &original.2[at..(at + 5).min(original.2.len())],
+            &after.2[at..(at + 5).min(after.2.len())]
+        );
+    }
+    if let Some(i) = (0..original.1.len().max(after.1.len()))
+        .find(|&i| char_runs && original.1.get(i) != after.1.get(i))
+    {
+        let show = |v: &[(String, String)]| {
+            v.get(i)
+                .map(|(c, t)| format!("{c}:{}", t.chars().take(60).collect::<String>()))
+        };
+        panic!(
+            "{label}: 글자 모양 변경이 덮는 글 {i}: {:?} / {:?}",
+            show(&original.1),
+            show(&after.1)
+        );
+    }
+}
+
+#[test]
+fn unedited_hwpx_save_keeps_every_change_range() {
+    let original = section_ranges(&entry(HWPX, "Contents/section0.xml"));
+    assert_eq!(
+        (
+            original.0.iter().filter(|r| r.0 == "insert").count(),
+            original.0.iter().filter(|r| r.0 == "delete").count()
+        ),
+        (328, 182)
+    );
+    let saved = open(HWPX).export_hwpx_native().unwrap();
+    assert_same_history(HWPX, &saved, "HWPX 저장");
+}
+
+#[test]
+fn hwp_and_hwpx_saves_carry_the_same_history_across_formats() {
+    // HWPX 원본 → HWP 저장 → 다시 열어 HWPX
+    let hwp = open(HWPX).export_hwp_native().unwrap();
+    assert_converted_history(
+        HWPX,
+        &open(&hwp).export_hwpx_native().unwrap(),
+        "HWPX→HWP",
+        true,
+    );
+    // HWP 원본 → HWPX 저장은 한컴이 바꾼 HWPX와 같은 이력이다. 글자 모양 변경은 HWP 영역이
+    // run 보다 잘게 나뉘어 있어(한컴 HWPX는 run 하나에 기록 하나만 남긴다) 덮는 글은 대조하지 않는다.
+    let from_hwp = open(HWP).export_hwpx_native().unwrap();
+    assert_converted_history(HWPX, &from_hwp, "HWP→HWPX", false);
+}
+
+#[test]
+fn splitting_and_joining_a_tracked_paragraph_keeps_its_history() {
+    let mut core = open(HWPX);
+    let (_, (para, at)) = edit_points(&core);
+    let paragraphs = core.document().sections[0].paragraphs.len();
+    // Enter: 숨은 조각 자리에서 문단을 나눈다.
+    core.split_paragraph_native(0, para, at, None).unwrap();
+    assert_eq!(core.document().sections[0].paragraphs.len(), paragraphs + 1);
+    let split = core.export_hwpx_native().unwrap();
+    let joined_text = |bytes: &[u8]| {
+        section_ranges(&entry(bytes, "Contents/section0.xml"))
+            .0
+            .iter()
+            .map(|r| format!("{}{}{}", r.0, r.1, r.3))
+            .collect::<String>()
+    };
+    assert_eq!(
+        joined_text(&split),
+        joined_text(HWPX),
+        "나눈 뒤 영역이 덮는 내용"
+    );
+    // Backspace: 다시 합치면 원래 이력과 같다.
+    core.merge_paragraph_native(0, para + 1).unwrap();
+    assert_same_history(HWPX, &core.export_hwpx_native().unwrap(), "나눴다 합친 뒤");
 }

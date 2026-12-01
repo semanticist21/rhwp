@@ -206,7 +206,8 @@ fn try_serialize_section_inner<S: crate::storage::Storage>(
         } else {
             para
         };
-        try_serialize_paragraph_with_msb(para_ref, 0, is_last, &mut records, storage)?;
+        let next_merged = section.paragraphs.get(i + 1).is_some_and(merged_paragraph);
+        try_serialize_paragraph_with_msb(para_ref, 0, is_last, next_merged, &mut records, storage)?;
     }
     let raw_start = records.len();
     if let Some(tail) = &section.trailing_lists {
@@ -377,6 +378,7 @@ fn try_serialize_memo_tail<S: crate::storage::Storage>(
                 &para,
                 1,
                 i + 1 == paragraphs.len(),
+                false,
                 records,
                 storage,
             )?;
@@ -406,7 +408,15 @@ pub(crate) fn try_serialize_paragraph_list<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     let para_count = paragraphs.len();
     for (i, para) in paragraphs.iter().enumerate() {
-        try_serialize_paragraph_with_msb(para, base_level, i == para_count - 1, records, storage)?;
+        let next_merged = paragraphs.get(i + 1).is_some_and(merged_paragraph);
+        try_serialize_paragraph_with_msb(
+            para,
+            base_level,
+            i == para_count - 1,
+            next_merged,
+            records,
+            storage,
+        )?;
     }
     Ok(())
 }
@@ -424,6 +434,7 @@ fn serialize_paragraph_with_msb(
         para,
         base_level,
         is_last,
+        false,
         records,
         &crate::storage::Unbounded,
     ) {
@@ -431,7 +442,45 @@ fn serialize_paragraph_with_msb(
         Err(never) => match never {},
     }
 }
+/// 변경 추적으로 앞 문단에 병합된 저장 문단인가 (PARA_HEADER 끝 UINT16).
+fn merged_paragraph(para: &Paragraph) -> bool {
+    para.raw_header_extra
+        .get(10..12)
+        .is_some_and(|v| v != [0, 0])
+}
+
+/// `next_merged`: 같은 목록의 다음 문단이 병합 문단이다 — 이 문단 글 끝에서 끝나는 삭제 영역은
+/// 문단 끝 표지까지 덮는다(한컴 2020 HWPX↔HWP 대조군에서 삭제 영역 30개 모두 이 규칙).
 fn try_serialize_paragraph_with_msb<S: crate::storage::Storage>(
+    para: &Paragraph,
+    base_level: u16,
+    is_last: bool,
+    next_merged: bool,
+    records: &mut Vec<Record>,
+    storage: &S,
+) -> Result<(), S::Error> {
+    // 변경 추적 이력이 있는 문단은 이력 스트림(ViewText) 모양으로 쓴다 — 숨은 내용과 숨은
+    // 문단 경계를 되살리고 영역 표지를 영역 태그로 싣는다(`track_history`). 본문은 이
+    // 레코드를 투영해 만든다(`cfb_writer`).
+    if let Some(tracking) = para.tracking.as_deref() {
+        let mut plain = para.clone();
+        plain.tracking = None;
+        let mut visible = Vec::new();
+        try_serialize_plain_paragraph_with_msb(&plain, base_level, is_last, &mut visible, storage)?;
+        let stored = super::track_history::unproject(visible, tracking, next_merged, |part| {
+            let mut out = Vec::new();
+            try_serialize_paragraph_with_msb(part, base_level, false, false, &mut out, storage)?;
+            Ok(out)
+        })?;
+        for record in stored {
+            storage.push(records, record)?;
+        }
+        return Ok(());
+    }
+    try_serialize_plain_paragraph_with_msb(para, base_level, is_last, records, storage)
+}
+
+fn try_serialize_plain_paragraph_with_msb<S: crate::storage::Storage>(
     para: &Paragraph,
     base_level: u16,
     is_last: bool,

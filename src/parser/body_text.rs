@@ -244,6 +244,14 @@ fn assign_memo_paragraphs(
                 _ => {}
             }
         }
+        // 변경 추적으로 숨은 내용 안의 메모도 같은 메모 목록을 쓴다.
+        for t in para.tracking.iter_mut().flat_map(|t| t.items.iter_mut()) {
+            if let crate::model::track_change::TrackedItem::Hidden(fragment) = &mut t.item {
+                if assign_memo_paragraphs(std::slice::from_mut(&mut **fragment), number, body) {
+                    return true;
+                }
+            }
+        }
     }
     false
 }
@@ -519,6 +527,10 @@ pub fn parse_paragraph(records: &[Record]) -> Result<Paragraph, BodyTextError> {
             tags::HWPTAG_PARA_RANGE_TAG => {
                 para.range_tags = parse_para_range_tag(&record.data);
             }
+            // 변경 추적 이력 — 투영이 떼어 낸 숨은 내용·문단 경계·영역 표지 (파일에는 없다).
+            super::tracked_viewtext::CAPTURE_TAG => {
+                para.tracking = Some(Box::new(parse_captured_history(&record.data)?));
+            }
             tags::HWPTAG_CTRL_HEADER => {
                 // 컨트롤의 자식 레코드 범위 수집
                 let ctrl_start = i;
@@ -623,6 +635,68 @@ fn drawing_ctrl_data(
         common.drop_cap_style = style;
     }
     component.map(<[u8]>::to_vec)
+}
+
+/// 투영이 남긴 이력 레코드를 문단의 변경 추적 이력으로 읽는다.
+fn parse_captured_history(
+    data: &[u8],
+) -> Result<crate::model::track_change::ParagraphTracking, BodyTextError> {
+    use super::tracked_viewtext::Cap;
+    use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem, PARA_SHAPE};
+    let mut tracking = ParagraphTracking::default();
+    for c in super::tracked_viewtext::decode_capture(data)? {
+        let item = match c.cap {
+            Cap::Begin { kind, change } => TrackedItem::Begin {
+                kind,
+                change,
+                mark: 0,
+            },
+            Cap::End {
+                kind,
+                change,
+                paraend,
+            } => TrackedItem::End {
+                kind,
+                change,
+                mark: 0,
+                paraend,
+            },
+            Cap::Hidden(bytes) => {
+                let records = Record::read_all(&bytes)
+                    .map_err(|e| BodyTextError::RecordError(e.to_string()))?;
+                let mut fragment = parse_paragraph(&records)?;
+                crate::model::track_change::lift_tracking_tags(&mut fragment);
+                TrackedItem::Hidden(Box::new(fragment))
+            }
+            Cap::Break {
+                header,
+                para_change,
+            } => {
+                let mut head = parse_para_header(&header);
+                if para_change != 0 {
+                    let at = |item| TrackedAt { pos: 0, item };
+                    head.tracking = Some(Box::new(ParagraphTracking {
+                        items: vec![
+                            at(TrackedItem::Begin {
+                                kind: PARA_SHAPE,
+                                change: para_change,
+                                mark: 0,
+                            }),
+                            at(TrackedItem::End {
+                                kind: PARA_SHAPE,
+                                change: para_change,
+                                mark: 0,
+                                paraend: true,
+                            }),
+                        ],
+                    }));
+                }
+                TrackedItem::Break(Box::new(head))
+            }
+        };
+        tracking.items.push(TrackedAt { pos: c.pos, item });
+    }
+    Ok(tracking)
 }
 
 /// PARA_HEADER 바이너리 데이터 파싱

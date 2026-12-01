@@ -1,0 +1,347 @@
+//! 문단의 변경 추적 이력을 HWPX 구역에 되살린다.
+//!
+//! 보이는 문단은 원래 직렬화 경로로 쓰고, 이력 항목 자리마다 형광펜 표지 모양의 자리표를
+//! 끼워 넣는다 — 형광펜 표지는 위치 축 위에서 컨트롤 슬롯 사이까지 제자리에 방출되기 때문이다.
+//! 그 뒤 자리표를 실제 요소로 바꾼다.
+//!
+//! - 삽입·삭제 영역: `<hp:insertBegin>`·`<hp:deleteEnd paraend>` 등
+//! - 글자 모양 변경: 그 영역 run 의 `charTcId` (경계에서 run 을 나눈다)
+//! - 숨은 내용: 지금 run 을 닫고 조각 문단의 run 들을 쓴 뒤 같은 run 을 다시 연다
+//! - 숨은 문단 경계: 지금 문단을 닫고 뒤 저장 문단을 연다(`merged`·`paraTcId` 포함)
+//! - 문단 모양 변경: `<hp:p paraTcId>` (`section::render_hp_p_open_with_storage`)
+
+use crate::model::paragraph::{CharShapeRef, MarkpenMark, Paragraph};
+use crate::model::track_change::{
+    ParagraphTracking, TrackedItem, CHAR_SHAPE, DELETE, INSERT, PARA_SHAPE,
+};
+
+use super::context::SerializeContext;
+use super::SerializeError;
+
+/// 자리표 색 접두어 (`<hp:markpenBegin color="…">`).
+const TOKEN: &str = "rhwpTC:";
+
+pub(super) enum Token<'a> {
+    Mark {
+        begin: bool,
+        kind: u8,
+        change: u32,
+        mark: u32,
+        paraend: bool,
+    },
+    Char {
+        begin: bool,
+        change: u32,
+    },
+    Hidden(&'a Paragraph),
+    Break(&'a Paragraph),
+}
+
+/// 이 문단을 이력과 함께 써야 하는가.
+pub(super) fn has_inline_history(para: &Paragraph) -> bool {
+    para.tracking.as_deref().is_some_and(|t| {
+        t.items.iter().any(|t| {
+            !matches!(
+                t.item,
+                TrackedItem::Begin {
+                    kind: PARA_SHAPE,
+                    ..
+                } | TrackedItem::End {
+                    kind: PARA_SHAPE,
+                    ..
+                }
+            )
+        })
+    })
+}
+
+/// 첫 저장 문단의 문단 모양 변경 기록 번호.
+pub(crate) fn para_change(para: &Paragraph) -> Option<u32> {
+    para.tracking
+        .as_deref()?
+        .items
+        .iter()
+        .find_map(|t| match t.item {
+            TrackedItem::Begin {
+                kind: PARA_SHAPE,
+                change,
+                ..
+            } => Some(Some(change)),
+            TrackedItem::Break(_) => Some(None),
+            _ => None,
+        })?
+}
+
+/// 숨은 내용·문단 경계가 있어 보이는 문단과 저장 문단의 글 축이 다른가.
+pub(super) fn restructures(para: &Paragraph) -> bool {
+    para.tracking.as_deref().is_some_and(|t| {
+        t.items
+            .iter()
+            .any(|t| matches!(t.item, TrackedItem::Hidden(_) | TrackedItem::Break(_)))
+    })
+}
+
+/// 자리표를 끼운 복제 문단과 자리표 목록.
+pub(super) fn with_tokens<'a>(
+    para: &Paragraph,
+    tracking: &'a ParagraphTracking,
+    ctx: &mut SerializeContext,
+) -> (Paragraph, Vec<Token<'a>>) {
+    let mut clone = para.clone();
+    clone.tracking = None;
+    let mut tokens = Vec::new();
+    // 짝 없는 표지 번호(HWP 출처)는 저장할 때 새로 붙인다.
+    let mut open: Vec<(u8, u32, u32)> = Vec::new();
+    for t in &tracking.items {
+        let token = match &t.item {
+            TrackedItem::Begin { kind, change, .. } | TrackedItem::End { kind, change, .. }
+                if *kind == PARA_SHAPE =>
+            {
+                let _ = change;
+                continue;
+            }
+            TrackedItem::Begin { kind, change, mark } if *kind == CHAR_SHAPE => {
+                let _ = mark;
+                Token::Char {
+                    begin: true,
+                    change: *change,
+                }
+            }
+            TrackedItem::End { kind, change, .. } if *kind == CHAR_SHAPE => Token::Char {
+                begin: false,
+                change: *change,
+            },
+            TrackedItem::Begin { kind, change, mark } => {
+                let mark = if *mark == 0 {
+                    ctx.track_mark_seq += 1;
+                    ctx.track_mark_seq
+                } else {
+                    *mark
+                };
+                open.push((*kind, *change, mark));
+                Token::Mark {
+                    begin: true,
+                    kind: *kind,
+                    change: *change,
+                    mark,
+                    paraend: false,
+                }
+            }
+            TrackedItem::End {
+                kind,
+                change,
+                mark,
+                paraend,
+            } => {
+                let paired = open
+                    .iter()
+                    .rposition(|&(k, c, _)| k == *kind && c == *change)
+                    .map(|i| open.remove(i).2);
+                Token::Mark {
+                    begin: false,
+                    kind: *kind,
+                    change: *change,
+                    mark: if *mark == 0 {
+                        paired.unwrap_or(0)
+                    } else {
+                        *mark
+                    },
+                    paraend: *paraend,
+                }
+            }
+            TrackedItem::Hidden(fragment) => Token::Hidden(fragment),
+            TrackedItem::Break(head) => Token::Break(head),
+        };
+        if matches!(token, Token::Char { .. }) {
+            // 글자 모양 변경 영역의 경계에서 run 을 나눈다.
+            let id = clone
+                .char_shapes
+                .iter()
+                .rev()
+                .find(|cs| cs.start_pos <= t.pos)
+                .or(clone.char_shapes.first())
+                .map_or(0, |cs| cs.char_shape_id);
+            if !clone.char_shapes.iter().any(|cs| cs.start_pos == t.pos) {
+                let at = clone.char_shapes.partition_point(|cs| cs.start_pos < t.pos);
+                clone.char_shapes.insert(
+                    at,
+                    CharShapeRef {
+                        start_pos: t.pos,
+                        char_shape_id: id,
+                    },
+                );
+            }
+        }
+        let char_idx = clone.char_offsets.partition_point(|&o| o < t.pos);
+        clone.markpen_marks.push(MarkpenMark {
+            char_idx,
+            color: Some(format!("{TOKEN}{}", tokens.len())),
+            utf16_pos: Some(t.pos),
+        });
+        tokens.push(token);
+    }
+    // 원래 형광펜 표지와 함께 위치순으로 둔다(같은 자리는 넣은 순서).
+    clone.markpen_marks.sort_by_key(|m| m.stream_position(para));
+    (clone, tokens)
+}
+
+fn kind_name(kind: u8) -> &'static str {
+    if kind == INSERT {
+        "insert"
+    } else {
+        debug_assert_eq!(kind, DELETE);
+        "delete"
+    }
+}
+
+fn with_char_change(tag: &str, change: Option<u32>) -> String {
+    let base = strip_char_change(tag);
+    match change {
+        Some(change) => {
+            let close = if base.ends_with("/>") { "/>" } else { ">" };
+            format!(
+                r#"{} charTcId="{change}"{close}"#,
+                &base[..base.len() - close.len()]
+            )
+        }
+        None => base,
+    }
+}
+
+fn strip_char_change(tag: &str) -> String {
+    match tag.find(" charTcId=\"") {
+        Some(at) => {
+            let end = at + 11 + tag[at + 11..].find('"').map_or(0, |e| e + 1);
+            format!("{}{}", &tag[..at], &tag[end..])
+        }
+        None => tag.to_string(),
+    }
+}
+
+/// 자리표를 실제 이력 요소로 바꾼다.
+pub(super) fn resolve<S: crate::storage::Storage>(
+    runs: &str,
+    tokens: &[Token<'_>],
+    vert_start: u32,
+    ctx: &mut SerializeContext,
+    storage: &S,
+) -> Result<String, SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    let mut out = String::with_capacity(runs.len());
+    let mut depth = 0usize;
+    // 지금 문단 run 의 여는 태그(자리표 다음에 다시 열 때 쓴다)와 out 안 위치
+    let mut run_tag = String::new();
+    let mut run_at = 0usize;
+    // 지금 문단 run 안의 열린 <hp:t> 여는 태그
+    let mut t_tag: Option<String> = None;
+    let mut active_char: Option<u32> = None;
+    let mut rest = runs;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+        let gt = rest.find('>').map_or(rest.len(), |g| g + 1);
+        let tag = &rest[..gt];
+        let mut handled = false;
+        if tag.starts_with("<hp:run ") || tag.starts_with("<hp:run>") || tag == "<hp:run/>" {
+            let self_closing = tag.ends_with("/>");
+            if depth == 0 {
+                let tag = with_char_change(tag, active_char);
+                if !self_closing {
+                    run_at = out.len();
+                    run_tag = strip_char_change(&tag);
+                }
+                out.push_str(&tag);
+                handled = true;
+            }
+            if !self_closing {
+                depth += 1;
+            }
+        } else if tag == "</hp:run>" {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                t_tag = None;
+            }
+        } else if depth == 1 && (tag.starts_with("<hp:t ") || tag == "<hp:t>") {
+            t_tag = Some(tag.to_string());
+        } else if depth == 1 && tag == "</hp:t>" {
+            t_tag = None;
+        } else if depth == 1 && tag.starts_with(r#"<hp:markpenBegin color=""#) {
+            let value = &tag[r#"<hp:markpenBegin color=""#.len()..];
+            if let Some(index) = value
+                .strip_prefix(TOKEN)
+                .and_then(|v| v.split('"').next())
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                handled = true;
+                let reopen = |out: &mut String, run_at: &mut usize, active: Option<u32>| {
+                    *run_at = out.len();
+                    out.push_str(&with_char_change(&run_tag, active));
+                    if let Some(t) = &t_tag {
+                        out.push_str(t);
+                    }
+                };
+                match &tokens[index] {
+                    Token::Mark {
+                        begin,
+                        kind,
+                        change,
+                        mark,
+                        paraend,
+                    } => {
+                        let name = kind_name(*kind);
+                        if *begin {
+                            out.push_str(&format!(
+                                r#"<hp:{name}Begin Id="{mark}" TcId="{change}"/>"#
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                r#"<hp:{name}End Id="{mark}" TcId="{change}" paraend="{}"/>"#,
+                                u8::from(*paraend)
+                            ));
+                        }
+                    }
+                    Token::Char { begin, change } => {
+                        active_char = begin.then_some(*change);
+                        // 이 run 의 여는 태그를 영역에 맞춘다(경계에서 run 을 나눴다).
+                        let current = &out[run_at..];
+                        let end = current.find('>').map_or(current.len(), |e| e + 1);
+                        let replaced = with_char_change(&current[..end], active_char);
+                        out.replace_range(run_at..run_at + end, &replaced);
+                    }
+                    Token::Hidden(fragment) => {
+                        if t_tag.is_some() {
+                            out.push_str("</hp:t>");
+                        }
+                        out.push_str("</hp:run>");
+                        let (fragment_runs, _, _) =
+                            super::section::render_paragraph_parts_with_storage(
+                                fragment, vert_start, ctx, storage,
+                            )?;
+                        out.push_str(&fragment_runs);
+                        reopen(&mut out, &mut run_at, active_char);
+                    }
+                    Token::Break(head) => {
+                        if t_tag.is_some() {
+                            out.push_str("</hp:t>");
+                        }
+                        out.push_str("</hp:run></hp:p>");
+                        let pid = ctx.para_id(head);
+                        let sid = ctx.effective_style_id(head.style_id);
+                        out.push_str(&super::section::render_hp_p_open_with_storage(
+                            head, pid, sid, storage,
+                        )?);
+                        reopen(&mut out, &mut run_at, active_char);
+                    }
+                }
+            }
+        }
+        if !handled {
+            out.push_str(tag);
+        }
+        rest = &rest[gt..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}

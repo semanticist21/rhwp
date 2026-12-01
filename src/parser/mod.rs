@@ -859,7 +859,7 @@ fn parse_visible_section(
     previous: &mut [crate::model::document::Section],
     doc_info: &crate::model::document::DocInfo,
 ) -> Result<crate::model::document::Section, body_text::BodyTextError> {
-    let projected = tracked_viewtext::project(data, doc_info)?;
+    let projected = tracked_viewtext::project_capturing(data, doc_info)?;
     body_text::parse_section_with_previous(projected.as_deref().unwrap_or(data), previous)
 }
 

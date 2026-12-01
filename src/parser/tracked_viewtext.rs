@@ -60,9 +60,12 @@ impl Visibility {
     }
 }
 
+#[derive(Clone)]
 struct Node {
     record: Record,
     children: Vec<Node>,
+    /// 투영이 떼어 낸 이력 (`project_capturing`일 때만)
+    capture: Vec<CapAt>,
 }
 
 fn read_nodes(
@@ -82,7 +85,11 @@ fn read_nodes(
     {
         let record = records.next().unwrap();
         let children = read_nodes(records, Some(record.level), depth + 1)?;
-        nodes.push(Node { record, children });
+        nodes.push(Node {
+            record,
+            children,
+            capture: Vec::new(),
+        });
     }
     Ok(nodes)
 }
@@ -120,11 +127,11 @@ fn update_header(node: &mut Node) -> Result<(), BodyTextError> {
     Ok(())
 }
 
-fn extended_slot(unit: u16) -> bool {
+pub(crate) fn extended_slot(unit: u16) -> bool {
     matches!(unit, 1..=9 | 11..=12 | 14..=23)
 }
 
-fn owned_slot(unit: u16) -> bool {
+pub(crate) fn owned_slot(unit: u16) -> bool {
     matches!(unit, 1..=3 | 11..=12 | 14..=18 | 21..=23)
 }
 
@@ -153,6 +160,7 @@ fn retain_visible_control_bits(node: &mut Node) {
 fn project_paragraph(
     mut node: Node,
     visibility: &Visibility,
+    capture: bool,
 ) -> Result<(Node, bool, bool), BodyTextError> {
     let text_index = text_child(&node);
     let units = match text_index {
@@ -215,6 +223,11 @@ fn project_paragraph(
         }
         position += width;
     }
+    let captured = if capture {
+        capture_history(&node, &units, &hidden, visibility)?
+    } else {
+        Vec::new()
+    };
     let mut mapping = Vec::with_capacity(units.len() + 1);
     mapping.push(0u32);
     let mut visible = Vec::new();
@@ -303,10 +316,47 @@ fn project_paragraph(
             .iter()
             .any(|c| c.record.tag_id == tags::HWPTAG_CTRL_HEADER);
     update_header(&mut node)?;
+    node.capture = captured;
     Ok((node, join, fully_hidden))
 }
 
+/// 이력: 뒤 저장 문단의 머리와 문단 모양 변경을 경계 항목에 싣고, 뒤 항목은 이어 붙인 자리만큼 민다.
+fn join_capture(first: &mut Node, next: &mut Node) {
+    let joined_at = text_child(first)
+        .map(|i| (first.children[i].record.data.len() / 2).saturating_sub(1) as u32)
+        .unwrap_or(0);
+    let next_capture = std::mem::take(&mut next.capture);
+    if !first.capture.is_empty() || !next_capture.is_empty() {
+        let para_change = next_capture.iter().find_map(|c| match c.cap {
+            Cap::Begin { kind: 0x13, change } => Some(change),
+            _ => None,
+        });
+        first.capture.push(CapAt {
+            pos: joined_at,
+            cap: Cap::Break {
+                header: next.record.data.clone(),
+                para_change: para_change.unwrap_or(0),
+            },
+        });
+        first.capture.extend(
+            next_capture
+                .into_iter()
+                .filter(|c| {
+                    !matches!(
+                        c.cap,
+                        Cap::Begin { kind: 0x13, .. } | Cap::End { kind: 0x13, .. }
+                    )
+                })
+                .map(|c| CapAt {
+                    pos: c.pos + joined_at,
+                    cap: c.cap,
+                }),
+        );
+    }
+}
+
 fn merge_paragraphs(first: &mut Node, mut next: Node) -> Result<(), BodyTextError> {
+    join_capture(first, &mut next);
     // Joining across a hidden paragraph end changes the paragraph partition.
     first
         .children
@@ -327,6 +377,7 @@ fn merge_paragraphs(first: &mut Node, mut next: Node) -> Result<(), BodyTextErro
                     data: vec![13, 0],
                 },
                 children: Vec::new(),
+                capture: Vec::new(),
             },
         );
         0
@@ -390,12 +441,16 @@ fn merge_paragraphs(first: &mut Node, mut next: Node) -> Result<(), BodyTextErro
     update_header(first)
 }
 
-fn project_nodes(nodes: Vec<Node>, visibility: &Visibility) -> Result<Vec<Node>, BodyTextError> {
+fn project_nodes(
+    nodes: Vec<Node>,
+    visibility: &Visibility,
+    capture: bool,
+) -> Result<Vec<Node>, BodyTextError> {
     let mut output: Vec<Node> = Vec::new();
     let mut join = false;
     let mut pending: Option<Node> = None;
     for mut node in nodes {
-        node.children = project_nodes(node.children, visibility)?;
+        node.children = project_nodes(node.children, visibility, capture)?;
         if node.record.tag_id != tags::HWPTAG_PARA_HEADER {
             // A separate list/control is an ownership boundary for paragraph joins.
             join = false;
@@ -415,7 +470,7 @@ fn project_nodes(nodes: Vec<Node>, visibility: &Visibility) -> Result<Vec<Node>,
             output.push(node);
             continue;
         }
-        let (mut node, hidden_end, fully_hidden) = project_paragraph(node, visibility)?;
+        let (mut node, hidden_end, fully_hidden) = project_paragraph(node, visibility, capture)?;
         if join
             && output
                 .last()
@@ -425,8 +480,11 @@ fn project_nodes(nodes: Vec<Node>, visibility: &Visibility) -> Result<Vec<Node>,
         } else if fully_hidden {
             // No visible line is emitted. Retain the first paragraph's format
             // until a visible sibling supplies content across the deleted CR.
-            if pending.is_none() {
-                pending = Some(node);
+            match pending.as_mut() {
+                None => pending = Some(node),
+                // 보이는 것이 없는 문단이 이어지면 보이는 결과는 앞 문단 그대로다. 이력만
+                // 저장 문단 경계로 이어 둔다.
+                Some(first) => join_capture(first, &mut node),
             }
             continue;
         } else {
@@ -454,29 +512,387 @@ fn write_nodes(nodes: &[Node], bytes: &mut Vec<u8>) {
         }
         bytes.extend_from_slice(&record.data);
         write_nodes(&node.children, bytes);
+        if !node.capture.is_empty() {
+            let data = encode_capture(&node.capture);
+            let size = data.len() as u32;
+            bytes.extend(
+                (u32::from(CAPTURE_TAG)
+                    | u32::from(record.level + 1) << 10
+                    | size.min(0xfff) << 20)
+                    .to_le_bytes(),
+            );
+            if size >= 0xfff {
+                bytes.extend(size.to_le_bytes());
+            }
+            bytes.extend_from_slice(&data);
+        }
     }
 }
 
 pub(crate) fn project(data: &[u8], info: &DocInfo) -> Result<Option<Vec<u8>>, BodyTextError> {
+    project_with(data, info, false)
+}
+
+/// 투영하면서 떼어 낸 이력을 문단마다 [`CAPTURE_TAG`] 레코드로 남긴다. 파서가 이 레코드를
+/// 보이는 문단의 변경 추적 이력으로 읽는다. 숨긴 영역이 없어도 변경 추적 영역 태그가 있으면
+/// 이력으로 옮긴다.
+pub(crate) fn project_capturing(
+    data: &[u8],
+    info: &DocInfo,
+) -> Result<Option<Vec<u8>>, BodyTextError> {
+    project_with(data, info, true)
+}
+
+fn project_with(
+    data: &[u8],
+    info: &DocInfo,
+    capture: bool,
+) -> Result<Option<Vec<u8>>, BodyTextError> {
     let visibility = Visibility::from_doc_info(info)?;
-    if !visibility.0.iter().flatten().any(|&(_, hidden)| hidden) {
+    if !capture && !visibility.0.iter().flatten().any(|&(_, hidden)| hidden) {
+        return Ok(None);
+    }
+    if capture && visibility.0.is_empty() {
         return Ok(None);
     }
     let records = Record::read_all(data).map_err(|e| BodyTextError::RecordError(e.to_string()))?;
-    let uses_hidden_ranges = records
-        .iter()
-        .filter(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
-        .any(|r| {
-            r.data
-                .chunks_exact(12)
-                .any(|tag| visibility.hidden(word(tag, 8).unwrap()))
-        });
-    if !uses_hidden_ranges {
+    let range_tags = || {
+        records
+            .iter()
+            .filter(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
+            .flat_map(|r| r.data.chunks_exact(12).map(|tag| word(tag, 8).unwrap()))
+    };
+    let needed = if capture {
+        range_tags().any(crate::model::track_change::is_tracking_tag)
+    } else {
+        range_tags().any(|tag| visibility.hidden(tag))
+    };
+    if !needed {
         return Ok(None);
     }
     let nodes = read_nodes(&mut records.into_iter().peekable(), None, 0)?;
-    let nodes = project_nodes(nodes, &visibility)?;
+    let nodes = project_nodes(nodes, &visibility, capture)?;
     let mut bytes = Vec::new();
     write_nodes(&nodes, &mut bytes);
     Ok(Some(bytes))
+}
+
+/// 투영이 떼어 낸 이력 레코드의 태그 (파서 내부 전용, 파일에는 쓰지 않는다).
+pub(crate) const CAPTURE_TAG: u16 = 0x3ff;
+
+/// 이력 항목 하나 (보이는 문단 글 축의 자리).
+#[derive(Clone)]
+pub(crate) struct CapAt {
+    pub(crate) pos: u32,
+    pub(crate) cap: Cap,
+}
+
+#[derive(Clone)]
+pub(crate) enum Cap {
+    Begin {
+        kind: u8,
+        change: u32,
+    },
+    End {
+        kind: u8,
+        change: u32,
+        paraend: bool,
+    },
+    /// 숨은 조각 문단의 레코드
+    Hidden(Vec<u8>),
+    /// 뒤 저장 문단의 PARA_HEADER 본문과 문단 모양 변경 기록(0 없음)
+    Break {
+        header: Vec<u8>,
+        para_change: u32,
+    },
+}
+
+fn encode_capture(items: &[CapAt]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for item in items {
+        out.extend(item.pos.to_le_bytes());
+        match &item.cap {
+            Cap::Begin { kind, change } => {
+                out.push(0);
+                out.push(*kind);
+                out.extend(change.to_le_bytes());
+            }
+            Cap::End {
+                kind,
+                change,
+                paraend,
+            } => {
+                out.push(1);
+                out.push(*kind);
+                out.extend(change.to_le_bytes());
+                out.push(u8::from(*paraend));
+            }
+            Cap::Hidden(bytes) => {
+                out.push(2);
+                out.extend((bytes.len() as u32).to_le_bytes());
+                out.extend_from_slice(bytes);
+            }
+            Cap::Break {
+                header,
+                para_change,
+            } => {
+                out.push(3);
+                out.extend(para_change.to_le_bytes());
+                out.extend((header.len() as u32).to_le_bytes());
+                out.extend_from_slice(header);
+            }
+        }
+    }
+    out
+}
+
+/// [`CAPTURE_TAG`] 레코드 본문을 이력 항목으로 읽는다.
+pub(crate) fn decode_capture(data: &[u8]) -> Result<Vec<CapAt>, BodyTextError> {
+    let bad = || invalid("bad captured change history");
+    let mut items = Vec::new();
+    let mut at = 0;
+    let take = |at: &mut usize, n: usize| -> Result<&[u8], BodyTextError> {
+        let slice = data.get(*at..*at + n).ok_or_else(bad)?;
+        *at += n;
+        Ok(slice)
+    };
+    while at < data.len() {
+        let pos = word(take(&mut at, 4)?, 0).ok_or_else(bad)?;
+        let cap = match take(&mut at, 1)?[0] {
+            0 => {
+                let kind = take(&mut at, 1)?[0];
+                Cap::Begin {
+                    kind,
+                    change: word(take(&mut at, 4)?, 0).ok_or_else(bad)?,
+                }
+            }
+            1 => {
+                let kind = take(&mut at, 1)?[0];
+                let change = word(take(&mut at, 4)?, 0).ok_or_else(bad)?;
+                Cap::End {
+                    kind,
+                    change,
+                    paraend: take(&mut at, 1)?[0] != 0,
+                }
+            }
+            2 => {
+                let len = word(take(&mut at, 4)?, 0).ok_or_else(bad)? as usize;
+                Cap::Hidden(take(&mut at, len)?.to_vec())
+            }
+            3 => {
+                let para_change = word(take(&mut at, 4)?, 0).ok_or_else(bad)?;
+                let len = word(take(&mut at, 4)?, 0).ok_or_else(bad)? as usize;
+                Cap::Break {
+                    header: take(&mut at, len)?.to_vec(),
+                    para_change,
+                }
+            }
+            _ => return Err(bad()),
+        };
+        items.push(CapAt { pos, cap });
+    }
+    Ok(items)
+}
+
+/// 저장 문단 하나에서 이력을 떼어 낸다 — 숨은 구간은 조각 문단 레코드로, 보이는 변경 추적
+/// 영역은 보이는 글 축의 시작·끝 표지로. 같은 저장 위치에서는 끝·시작·숨은 조각 순이다.
+fn capture_history(
+    node: &Node,
+    units: &[u16],
+    hidden: &[bool],
+    visibility: &Visibility,
+) -> Result<Vec<CapAt>, BodyTextError> {
+    let _ = visibility;
+    let len = units.len();
+    let mut mapping = Vec::with_capacity(len + 1);
+    mapping.push(0u32);
+    let mut visible = 0u32;
+    for &hide in hidden {
+        if !hide {
+            visible += 1;
+        }
+        mapping.push(visible);
+    }
+    let shapes: Vec<(u32, u32)> = node
+        .children
+        .iter()
+        .filter(|c| c.record.tag_id == tags::HWPTAG_PARA_CHAR_SHAPE)
+        .flat_map(|c| {
+            c.record
+                .data
+                .chunks_exact(8)
+                .map(|p| (word(p, 0).unwrap(), word(p, 4).unwrap()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let ranges: Vec<(u32, u32, u32)> = node
+        .children
+        .iter()
+        .filter(|c| c.record.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
+        .flat_map(|c| {
+            c.record
+                .data
+                .chunks_exact(12)
+                .map(|r| {
+                    (
+                        word(r, 0).unwrap(),
+                        word(r, 4).unwrap(),
+                        word(r, 8).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let controls: Vec<&Node> = node
+        .children
+        .iter()
+        .filter(|c| c.record.tag_id == tags::HWPTAG_CTRL_HEADER)
+        .collect();
+    let mut slots = Vec::new();
+    let mut at = 0;
+    while at < len {
+        if owned_slot(units[at]) {
+            slots.push(at);
+        }
+        at += if extended_slot(units[at]) { 8 } else { 1 };
+    }
+
+    // 숨은 구간 [a, b) — 끝 표지(CR)는 조각에 넣지 않는다.
+    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
+    let mut i = 0;
+    while i < len {
+        if !hidden[i] {
+            i += 1;
+            continue;
+        }
+        let a = i;
+        while i < len && hidden[i] {
+            i += 1;
+        }
+        let with_cr = i == len && units[len - 1] == 13;
+        let b = if with_cr { len - 1 } else { i };
+        spans.push((a, b, with_cr));
+    }
+
+    // (저장 위치, 순서, 겹침 순서, 항목). 같은 자리에서 시작하면 바깥(긴) 영역이 먼저 열리고,
+    // 같은 자리에서 끝나면 안쪽(늦게 연) 영역이 먼저 닫힌다. 범위가 같으면 삭제가 바깥이다.
+    let mut events: Vec<(usize, u8, u64, Cap)> = Vec::new();
+    // 숨은 구간 안의 영역은 조각에 담는다. 구간 경계의 빈 영역도 안쪽으로 본다.
+    let inside = |start: usize, end: usize| {
+        spans.iter().any(|&(a, b, cr)| {
+            let b = if cr { b + 1 } else { b };
+            a <= start && end <= b && (start < b || start == end)
+        })
+    };
+    for (seq, &(start, end, tag)) in ranges.iter().enumerate() {
+        if !crate::model::track_change::is_tracking_tag(tag) {
+            continue;
+        }
+        let (start, end) = (start as usize, end as usize);
+        // 문단 모양 변경은 저장 문단 전체의 속성이라 숨은 끝 표지와 함께 있어도 조각에 넣지 않는다.
+        if start > len || end > len || (tag >> 24 != 0x13 && inside(start, end)) {
+            continue;
+        }
+        let kind = (tag >> 24) as u8;
+        let change = tag & 0x00ff_ffff;
+        let paraend = end == len && units.last() == Some(&13);
+        let _ = seq;
+        let order = crate::model::track_change::nesting_order(start as u32, end as u32, kind);
+        events.push((start, 1, order.0, Cap::Begin { kind, change }));
+        let end_key = if start == end { 2 } else { 0 };
+        events.push((
+            end,
+            end_key,
+            order.1,
+            Cap::End {
+                kind,
+                change,
+                paraend,
+            },
+        ));
+    }
+    for (seq, &(a, b, with_cr)) in spans.iter().enumerate() {
+        let mut fragment = Node {
+            record: node.record.clone(),
+            children: Vec::new(),
+            capture: Vec::new(),
+        };
+        let level = node.record.level + 1;
+        let mut text: Vec<u8> = units[a..b].iter().flat_map(|u| u.to_le_bytes()).collect();
+        text.extend(13u16.to_le_bytes());
+        let mut frag_shapes = vec![(
+            0u32,
+            shapes
+                .iter()
+                .rev()
+                .find(|(s, _)| *s as usize <= a)
+                .or(shapes.first())
+                .map_or(0, |(_, id)| *id),
+        )];
+        for &(s, id) in &shapes {
+            if (s as usize) > a && (s as usize) < b {
+                frag_shapes.push((s - a as u32, id));
+            }
+        }
+        let limit = if with_cr { b + 1 } else { b };
+        let frag_ranges: Vec<u8> = ranges
+            .iter()
+            .filter(|&&(s, e, tag)| tag >> 24 != 0x13 && (s as usize) >= a && (e as usize) <= limit)
+            .flat_map(|&(s, e, tag)| {
+                (s - a as u32)
+                    .to_le_bytes()
+                    .into_iter()
+                    .chain((e - a as u32).to_le_bytes())
+                    .chain(tag.to_le_bytes())
+            })
+            .collect();
+        let record = |tag_id, data: Vec<u8>| Node {
+            record: Record {
+                tag_id,
+                level,
+                size: data.len() as u32,
+                data,
+            },
+            children: Vec::new(),
+            capture: Vec::new(),
+        };
+        fragment.children.push(record(tags::HWPTAG_PARA_TEXT, text));
+        fragment.children.push(record(
+            tags::HWPTAG_PARA_CHAR_SHAPE,
+            frag_shapes
+                .iter()
+                .flat_map(|(s, id)| s.to_le_bytes().into_iter().chain(id.to_le_bytes()))
+                .collect(),
+        ));
+        if !frag_ranges.is_empty() {
+            fragment
+                .children
+                .push(record(tags::HWPTAG_PARA_RANGE_TAG, frag_ranges));
+        }
+        for (k, &slot) in slots.iter().enumerate() {
+            if slot >= a && slot < b {
+                if let Some(control) = controls.get(k) {
+                    fragment.children.push((*control).clone());
+                }
+            }
+        }
+        update_header(&mut fragment)?;
+        if fragment.record.data.len() >= 4 {
+            fragment.record.data[3] &= 0x7f;
+        }
+        let mut bytes = Vec::new();
+        write_nodes(std::slice::from_ref(&fragment), &mut bytes);
+        events.push((a, 3, seq as u64, Cap::Hidden(bytes)));
+    }
+    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
+    Ok(events
+        .into_iter()
+        .map(|(pos, _, _, cap)| {
+            let pos = match &cap {
+                Cap::End { paraend: true, .. } => mapping[len - 1],
+                _ => mapping[pos.min(len)],
+            };
+            CapAt { pos, cap }
+        })
+        .collect())
 }

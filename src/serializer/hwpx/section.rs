@@ -994,11 +994,17 @@ where
         } else {
             0
         };
+    // 변경 추적: 앞 문단에 병합된 저장 문단(`merged`)과 문단 모양 변경 기록(`paraTcId`)
+    // HWP5 PARA_HEADER 끝 UINT16(5.0.3.2+)이 같은 값이다 — `raw_header_extra[10..12]`.
+    let merged = u8::from(p.raw_header_extra.get(10..12).is_some_and(|v| v != [0, 0]));
+    let para_change = super::tracking::para_change(p)
+        .map(|change| format!(r#" paraTcId="{change}""#))
+        .unwrap_or_default();
     xml_value(
         storage,
         format_args!(
-            r#"<hp:p id="{}" paraPrIDRef="{}" styleIDRef="{}" pageBreak="{}" columnBreak="{}" merged="0">"#,
-            id, p.para_shape_id, style_id_ref, page_break, column_break,
+            r#"<hp:p id="{}" paraPrIDRef="{}" styleIDRef="{}" pageBreak="{}" columnBreak="{}" merged="{}"{}>"#,
+            id, p.para_shape_id, style_id_ref, page_break, column_break, merged, para_change,
         ),
     )
 }
@@ -1074,6 +1080,37 @@ pub(crate) fn render_paragraph_parts(
 }
 
 pub(super) fn render_paragraph_parts_with_storage<S: crate::storage::Storage>(
+    para: &Paragraph,
+    vert_start: u32,
+    ctx: &mut SerializeContext,
+    storage: &S,
+) -> Result<(String, String, u32), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    // 변경 추적 이력이 있는 문단은 이력 자리표를 끼워 쓰고 실제 요소로 바꾼다
+    // (`tracking`). 숨은 내용·문단 경계가 들어가면 저장 글 축이 보이는 문단과 달라
+    // 저장 줄(linesegarray)은 내지 않는다 — 한글이 열 때 다시 계산한다(#1380).
+    if let Some(tracking) = para
+        .tracking
+        .as_deref()
+        .filter(|_| super::tracking::has_inline_history(para))
+    {
+        let (clone, tokens) = super::tracking::with_tokens(para, tracking, ctx);
+        let (runs, linesegs, vert_end) =
+            render_plain_paragraph_parts_with_storage(&clone, vert_start, ctx, storage)?;
+        let runs = super::tracking::resolve(&runs, &tokens, vert_start, ctx, storage)?;
+        let linesegs = if super::tracking::restructures(para) {
+            String::new()
+        } else {
+            linesegs
+        };
+        return Ok((runs, linesegs, vert_end));
+    }
+    render_plain_paragraph_parts_with_storage(para, vert_start, ctx, storage)
+}
+
+fn render_plain_paragraph_parts_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     vert_start: u32,
     ctx: &mut SerializeContext,

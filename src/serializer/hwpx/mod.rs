@@ -26,6 +26,7 @@ pub mod section;
 pub mod shape;
 pub mod static_assets;
 pub mod table;
+mod tracking;
 pub mod utils;
 pub mod writer;
 
@@ -294,17 +295,6 @@ where
         }
     }
 
-    // ponytail: 본문의 변경 추적 표지·숨은 내용은 아직 HWPX로 다시 쓰지 못한다 — 쓸 수 있게
-    // 되면 이 손실 보고를 거둔다.
-    if crate::model::track_change::has_changes(&doc.doc_info) {
-        ctx.content_loss
-            .record_with_storage(
-                crate::model::track_change::history_loss_with_storage(storage)
-                    .map_err(context::context_error)?,
-                storage,
-            )
-            .map_err(context::context_error)?;
-    }
     if let Some(bytes) = ctx
         .table_row_grids
         .encode_with_storage(storage)

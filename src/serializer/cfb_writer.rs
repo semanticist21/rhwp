@@ -240,8 +240,6 @@ where
         }
     };
     let mut form_id_allocator = None;
-    // 원본 변경 추적 이력을 그대로 다시 쓰지 못한 구역이 있는가.
-    let mut history_rebuilt = false;
     let memos =
         crate::model::section_tail::collect(&doc.sections, storage).map_err(storage_error)?;
     for (section_idx, section) in doc.sections.iter().enumerate() {
@@ -278,7 +276,10 @@ where
                 storage,
             )
             .map_err(storage_error)?;
-            if prepared.raw_provenance_permits_reuse() {
+            // 변경 추적 이력은 편집한 구역도 이력 스트림으로 썼다(`track_history`).
+            if prepared.raw_provenance_permits_reuse()
+                || crate::model::track_change::section_has_history(&prepared)
+            {
                 if let Some(visible) =
                     crate::parser::tracked_viewtext::project(&bytes, &doc.doc_info)
                         .map_err(|error| SerializeError::UnsupportedInput(error.to_string()))?
@@ -293,7 +294,6 @@ where
                     continue;
                 }
             }
-            history_rebuilt = true;
             record_line_seg_semantics(section, &bytes);
             section_bytes_list.push(bytes);
             continue;
@@ -337,7 +337,6 @@ where
                 storage,
             )
             .map_err(storage_error)?;
-            history_rebuilt = true;
             record_line_seg_semantics(&sub, &bytes);
             section_bytes_list.push(bytes);
         }
@@ -386,17 +385,6 @@ where
 
     // 6. CFB 컨테이너 조립
     let mut content_loss = ContentLossReport::new(SerializedFormat::Hwp);
-    // ponytail: 편집한 구역은 IR에 없는 변경 추적 이력(숨은 삭제 내용)을 아직 다시 쓰지 못한다 —
-    // 쓸 수 있게 되면 이 손실 보고를 거둔다.
-    if history_rebuilt && crate::model::track_change::has_changes(&doc.doc_info) {
-        content_loss
-            .record_with_storage(
-                crate::model::track_change::history_loss_with_storage(storage)
-                    .map_err(storage_error)?,
-                storage,
-            )
-            .map_err(storage_error)?;
-    }
     let mut extra_streams = storage
         .clone_record(&doc.extra_streams)
         .map_err(storage_error)?;

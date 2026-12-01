@@ -164,6 +164,12 @@ pub(crate) fn collect<'a, S: crate::storage::Storage>(
                     _ => {}
                 }
             }
+            // 변경 추적으로 숨은 내용 안의 메모도 문서 메모 목록에 둔다.
+            for t in para.tracking.iter().flat_map(|t| t.items.iter()) {
+                if let crate::model::track_change::TrackedItem::Hidden(fragment) = &t.item {
+                    collect(std::slice::from_ref(&**fragment), lists, storage)?;
+                }
+            }
         }
         Ok(())
     }

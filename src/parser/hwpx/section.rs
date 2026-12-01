@@ -679,6 +679,9 @@ fn parse_paragraph_body(
     // HWPX 의 id 값 ("0" 또는 "2147483648"=0x80000000) 이 한컴 정답지의 instance_id 패턴과
     // 정확 일치. 누락 시 한컴편집기가 각주 추가 시 본문 다단계 목록 부여 (Task #1058 본질).
     let mut hp_p_id: u32 = 0;
+    // 변경 추적: 문단 모양 변경 기록 번호(`paraTcId`)와 앞 문단에 병합된 문단(`merged`)
+    let mut para_change: u32 = 0;
+    let mut merged = false;
     let mut has_column_break_attr = false;
     let mut has_page_break_attr = false;
     let mut has_para_shape_ref = false;
@@ -694,6 +697,8 @@ fn parse_paragraph_body(
                 para.para_shape_id = parse_u16(&attr);
             }
             b"styleIDRef" => para.style_id = parse_u8(&attr),
+            b"paraTcId" => para_change = parse_u32(&attr),
+            b"merged" => merged = matches!(attr_str(&attr).as_str(), "1" | "true"),
             b"columnBreak" => {
                 if parse_u8(&attr) == 1 {
                     has_column_break_attr = true;
@@ -755,6 +760,12 @@ fn parse_paragraph_body(
     // [Task #1556] fieldEnd 의 (beginIDRef, fieldid) 를 출현 순서대로 보관 — text_parts 의
     // `\u{0004}` 와 1:1 대응. 고아 fieldEnd 복원에 사용.
     let mut field_end_attrs: Vec<(u32, u32)> = Vec::new();
+    // 변경 추적: 숨은 문단 경계의 뒤 문단 머리, 지금 run 의 글자 모양 변경 기록 번호
+    let mut track_breaks: Vec<Paragraph> = Vec::new();
+    let mut run_change: Option<u32> = None;
+    if para_change != 0 {
+        text_parts.push(track_mark_part(true, PARA_SHAPE, para_change, 0, false));
+    }
 
     // Empty elements share attributes/finalization but must not consume a sibling.
     loop {
@@ -785,6 +796,10 @@ fn parse_paragraph_body(
                             if attr.key.as_ref().as_bytes() == b"charPrIDRef" {
                                 current_char_shape_id = parse_u32(&attr);
                             }
+                        }
+                        run_change = run_char_change(ce);
+                        if let Some(change) = run_change {
+                            open_char_change(&mut text_parts, change);
                         }
                         // 현재 UTF-16 위치에서 글자모양 변경 기록
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
@@ -1021,6 +1036,16 @@ fn parse_paragraph_body(
                         }
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
                         char_shape_changes.push((utf16_pos, current_char_shape_id));
+                        if let Some(change) = run_char_change(ce) {
+                            open_char_change(&mut text_parts, change);
+                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
+                        }
+                    }
+                    // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
+                    b"rhwpBreak" => {
+                        let (head, _) = parse_paragraph_element(ce, reader, true)?;
+                        text_parts.push(format!("{TRACK_PART_PREFIX}K{}", track_breaks.len()));
+                        track_breaks.push(head);
                     }
                     // 줄바꿈은 hp:t의 인라인 요소로만 처리한다.
                     b"softHyphen" => {
@@ -1045,8 +1070,14 @@ fn parse_paragraph_body(
             }
             Ok(Event::End(ref ee)) => {
                 let eename = ee.name();
-                if local_name(eename.as_ref()) == b"p" {
-                    break;
+                match local_name(eename.as_ref()) {
+                    b"p" => break,
+                    b"run" => {
+                        if let Some(change) = run_change.take() {
+                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
+                        }
+                    }
+                    _ => {}
                 }
             }
             Ok(Event::Eof) => break,
@@ -1054,6 +1085,10 @@ fn parse_paragraph_body(
             _ => {}
         }
         buf.clear();
+    }
+
+    if para_change != 0 {
+        text_parts.push(track_mark_part(false, PARA_SHAPE, para_change, 0, true));
     }
 
     // FIELD_BEGIN/FIELD_END 쌍은 HWP PARA_TEXT에서 각각 8 code unit을 차지한다.
@@ -1117,6 +1152,7 @@ fn parse_paragraph_body(
             // 텍스트에는 들어가지 않는다. fieldRange는 visual_text 좌표를 쓰므로 여기서
             // 센티널 길이를 더하면 그 뒤 fieldBegin/fieldEnd가 두 글자 밀린다.
             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => {}
+            p if p.starts_with(TRACK_PART_PREFIX) => {}
             _ => {
                 visible_char_idx += part.chars().count();
             }
@@ -1174,6 +1210,17 @@ fn parse_paragraph_body(
                     ignore: part.as_str() == TITLE_MARK_PART_IGNORE,
                 });
                 utf16_pos += 8;
+            }
+            // 변경 추적 이력 — 보이는 글 축의 자리에 싣고 축은 건드리지 않는다.
+            p if p.starts_with(TRACK_PART_PREFIX) => {
+                let item = decode_track_part(&p[TRACK_PART_PREFIX.len()..], &mut track_breaks)?;
+                para.tracking
+                    .get_or_insert_with(Default::default)
+                    .items
+                    .push(crate::model::track_change::TrackedAt {
+                        pos: utf16_pos,
+                        item,
+                    });
             }
             // [#6956] 형광펜 표지 — 위치만 싣고 축은 건드리지 않는다.
             p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => {
@@ -1325,6 +1372,10 @@ fn parse_paragraph_body(
     let mut header_extra = Vec::with_capacity(10);
     header_extra.extend_from_slice(&[0u8; 6]); // numCharShapes/numRangeTags/numLineSegs 자리
     header_extra.extend_from_slice(&hp_p_id.to_le_bytes()); // instanceId
+                                                            // 변경 추적 병합 문단(`merged`) — HWP5 5.0.3.2+ PARA_HEADER 끝 UINT16 과 같은 자리
+    if merged {
+        header_extra.extend_from_slice(&1u16.to_le_bytes());
+    }
     para.raw_header_extra = header_extra;
 
     Ok((para, sec_def))
@@ -2215,6 +2266,125 @@ const MARKPEN_BEGIN_PART_PREFIX: &str = "\u{0007}B";
 /// [#6956] 형광펜 닫는 표지 sentinel.
 const MARKPEN_END_PART: &str = "\u{0007}E";
 
+/// 변경 추적 이력 sentinel 접두어. 뒤에 항목 종류와 값이 붙는다 (`track_mark_part`).
+const TRACK_PART_PREFIX: &str = "\u{0007}T";
+
+use crate::model::track_change::{CHAR_SHAPE, DELETE, INSERT, PARA_SHAPE};
+
+/// 영역 표지 sentinel: `B종류:기록:표지` 또는 `E종류:기록:표지:문단끝`.
+fn track_mark_part(begin: bool, kind: u8, change: u32, mark: u32, paraend: bool) -> String {
+    if begin {
+        format!("{TRACK_PART_PREFIX}B{kind}:{change}:{mark}")
+    } else {
+        format!(
+            "{TRACK_PART_PREFIX}E{kind}:{change}:{mark}:{}",
+            u8::from(paraend)
+        )
+    }
+}
+
+/// `<hp:t>` 안의 영역 표지·숨은 내용 자리를 sentinel 로.
+fn track_text_part(local: &[u8], e: &quick_xml::events::BytesStart) -> String {
+    let attr = |key: &[u8]| {
+        e.attributes()
+            .flatten()
+            .find(|a| a.key.as_ref().as_bytes() == key)
+            .map(|a| attr_str(&a))
+            .unwrap_or_default()
+    };
+    if local == b"rhwpHidden" {
+        return format!("{TRACK_PART_PREFIX}H{}", attr(b"xml"));
+    }
+    let kind = if local.starts_with(b"insert") {
+        INSERT
+    } else {
+        DELETE
+    };
+    let change = attr(b"TcId").parse().unwrap_or(0);
+    let mark = attr(b"Id").parse().unwrap_or(0);
+    let paraend = matches!(attr(b"paraend").as_str(), "1" | "true");
+    track_mark_part(local.ends_with(b"Begin"), kind, change, mark, paraend)
+}
+
+/// run 의 글자 모양 변경 기록 번호 (`charTcId`, 0 이면 없음).
+fn run_char_change(e: &quick_xml::events::BytesStart) -> Option<u32> {
+    e.attributes()
+        .flatten()
+        .find(|a| a.key.as_ref().as_bytes() == b"charTcId")
+        .map(|a| parse_u32(&a))
+        .filter(|&change| change != 0)
+}
+
+/// 글자 모양 변경 영역을 연다. 바로 앞에서 같은 기록이 닫혔으면 이어 붙인다.
+fn open_char_change(parts: &mut Vec<String>, change: u32) {
+    if parts.last().map(String::as_str)
+        == Some(track_mark_part(false, CHAR_SHAPE, change, 0, false).as_str())
+    {
+        parts.pop();
+    } else {
+        parts.push(track_mark_part(true, CHAR_SHAPE, change, 0, false));
+    }
+}
+
+/// sentinel 하나를 이력 항목으로.
+fn decode_track_part(
+    body: &str,
+    breaks: &mut [Paragraph],
+) -> Result<crate::model::track_change::TrackedItem, HwpxError> {
+    use crate::model::track_change::TrackedItem;
+    let bad = || HwpxError::XmlError(format!("tracking sentinel: {body}"));
+    let (tag, rest) = body.split_at(1);
+    Ok(match tag {
+        "B" | "E" => {
+            let mut f = rest.split(':').map(|v| v.parse::<u32>().map_err(|_| bad()));
+            let kind = f.next().ok_or_else(bad)?? as u8;
+            let change = f.next().ok_or_else(bad)??;
+            let mark = f.next().ok_or_else(bad)??;
+            if tag == "B" {
+                TrackedItem::Begin { kind, change, mark }
+            } else {
+                TrackedItem::End {
+                    kind,
+                    change,
+                    mark,
+                    paraend: f.next().ok_or_else(bad)?? != 0,
+                }
+            }
+        }
+        "H" => TrackedItem::Hidden(Box::new(parse_tracked_fragment(rest)?)),
+        "K" => {
+            let index: usize = rest.parse().map_err(|_| bad())?;
+            let head = breaks.get_mut(index).ok_or_else(bad)?;
+            TrackedItem::Break(Box::new(std::mem::take(head)))
+        }
+        _ => return Err(bad()),
+    })
+}
+
+/// 투영이 떼어 둔 숨은 내용(`<hp:p>` 하나)을 조각 문단으로 읽는다.
+fn parse_tracked_fragment(xml: &str) -> Result<Paragraph, HwpxError> {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"p" => {
+                let e = e.to_owned();
+                return Ok(parse_paragraph_element(&e, &mut reader, false)?.0);
+            }
+            Ok(Event::Empty(ref e)) if local_name(e.name().as_ref()) == b"p" => {
+                let e = e.to_owned();
+                return Ok(parse_paragraph_element(&e, &mut reader, true)?.0);
+            }
+            Ok(Event::Eof) => {
+                return Err(HwpxError::XmlError("tracking fragment without p".into()))
+            }
+            Err(e) => return Err(HwpxError::XmlError(format!("tracking fragment: {e}"))),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
 const TITLE_MARK_PART_IGNORE: &str = "\u{0008}1";
 /// `text_parts` 안의 제목 차례 표시 센티널 — `ignore="0"` 쪽.
 const TITLE_MARK_PART_KEEP: &str = "\u{0008}0";
@@ -2230,6 +2400,7 @@ fn read_text_content(reader: &mut Reader<&[u8]>) -> Result<String, HwpxError> {
         .into_iter()
         .filter(|p| p != TITLE_MARK_PART_IGNORE && p != TITLE_MARK_PART_KEEP)
         .filter(|p| !p.starts_with(MARKPEN_BEGIN_PART_PREFIX) && p.as_str() != MARKPEN_END_PART)
+        .filter(|p| !p.starts_with(TRACK_PART_PREFIX))
         .collect())
 }
 
@@ -2270,6 +2441,7 @@ fn visible_text_part_len(parts: &[String]) -> usize {
             | TITLE_MARK_PART_IGNORE
             | TITLE_MARK_PART_KEEP => 0,
             part if part.starts_with(MARKPEN_BEGIN_PART_PREFIX) || part == MARKPEN_END_PART => 0,
+            part if part.starts_with(TRACK_PART_PREFIX) => 0,
             part => part.chars().count(),
         })
         .sum()
@@ -2375,6 +2547,14 @@ fn read_text_content_with_tabs(reader: &mut Reader<&[u8]>) -> Result<ParsedTextC
                                 .unwrap_or_default();
                             parts.push(format!("{MARKPEN_BEGIN_PART_PREFIX}{color}"));
                         }
+                    }
+                    // 변경 추적 영역 표지와 투영이 남긴 숨은 내용 자리 — 글자 축을 쓰지 않는다.
+                    b"insertBegin" | b"insertEnd" | b"deleteBegin" | b"deleteEnd"
+                    | b"rhwpHidden" => {
+                        if !text.is_empty() {
+                            parts.push(std::mem::take(&mut text));
+                        }
+                        parts.push(track_text_part(local, ce));
                     }
                     // 소프트 하이픈 — 줄바꿈 자리에서만 보인다. 리터럴 '-' 와 구별해야
                     // 저장 왕복에서 단어가 갈라지지 않는다.
@@ -6349,6 +6529,7 @@ fn hwpx_part_utf16_width(s: &str, axis_5251: bool) -> u32 {
         TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => 8,
         // [#6956] 형광펜 표지는 글자 축을 소비하지 않는다.
         p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => 0,
+        p if p.starts_with(TRACK_PART_PREFIX) => 0,
         PAGE_FOOTER_SLOT_PART => {
             if axis_5251 {
                 0
@@ -7422,6 +7603,7 @@ fn calc_utf16_len_from_parts(parts: &[String]) -> u32 {
             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => 8,
             // [#6956] 형광펜 표지는 글자 축을 소비하지 않는다.
             p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => 0,
+            p if p.starts_with(TRACK_PART_PREFIX) => 0,
             PAGE_FOOTER_SLOT_PART => 8,
             _ => s.chars().map(hwpx_char_utf16_width).sum(),
         })

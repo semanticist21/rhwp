@@ -11,6 +11,7 @@
 //! - 검토자: 이름 길이 u16, 예약 u16, 이름 UTF-16, 표시 u32, 예약 u32.
 
 use crate::model::document::{DocInfo, RawRecord};
+use crate::model::paragraph::Paragraph;
 use crate::parser::tags::{HWPTAG_MEMO_SHAPE, HWPTAG_TRACK_CHANGE, HWPTAG_TRACK_CHANGE_AUTHOR};
 
 /// HWPX `date`(UTC)와 HWP 기록 시각(한국 표준시)의 차이, 분.
@@ -235,16 +236,262 @@ pub fn insert_records(info: &mut DocInfo, authors: Vec<Vec<u8>>, changes: Vec<Ve
     info.extra_records.splice(at..at, records);
 }
 
-/// 변경 추적 이력을 산출물에 다시 쓰지 못했다는 손실 한 건.
-pub(crate) fn history_loss_with_storage<S: crate::storage::Storage>(
-    storage: &S,
-) -> Result<crate::serializer::content_loss::ContentLoss, S::Error> {
-    use crate::serializer::content_loss::*;
-    Ok(ContentLoss {
-        code: ContentLossCode::MetadataReduced,
-        subject: ContentLossSubject::TrackChanges,
-        path: storage.string("변경 추적 기록의 위치와 숨은 삭제 내용")?,
-        reason: ContentLossReason::NotYetSerialized,
-        resource_id: None,
-    })
+// ─── 본문의 변경 추적 이력 ───
+//
+// 저장 파일(HWP ViewText·HWPX 구역)은 숨은 삭제 내용과 숨은 문단 끝까지 담은 전체 이력이다.
+// 편집 IR은 보이는 내용만 담고, 이력은 문단마다 보이는 글 축의 자리에 고정한 항목으로 둔다.
+// 저장기는 보이는 문단에 이 항목을 다시 끼워 넣어 전체 이력을 만든다.
+
+/// 삽입 영역 (HWP 영역 태그 종류 0x10, HWPX `insertBegin`)
+pub const INSERT: u8 = 0x10;
+/// 삭제 영역 (0x11, HWPX `deleteBegin`)
+pub const DELETE: u8 = 0x11;
+/// 글자 모양 변경 영역 (0x12, HWPX run `charTcId`)
+pub const CHAR_SHAPE: u8 = 0x12;
+/// 문단 모양 변경 영역 (0x13, HWPX 문단 `paraTcId`)
+pub const PARA_SHAPE: u8 = 0x13;
+
+/// 변경 추적 영역 태그인가 (HWP 영역 태그 상위 바이트).
+pub fn is_tracking_tag(tag: u32) -> bool {
+    matches!(tag >> 24, 0x10..=0x13)
+}
+
+/// 이력 항목 하나.
+#[derive(Debug, Clone)]
+pub enum TrackedItem {
+    /// 영역 시작. `mark`는 HWPX `Id`(HWP에는 없어 0)다.
+    Begin { kind: u8, change: u32, mark: u32 },
+    /// 영역 끝. `paraend`는 저장 문단 끝 표지까지 덮는다.
+    End {
+        kind: u8,
+        change: u32,
+        mark: u32,
+        paraend: bool,
+    },
+    /// 이 자리에 숨은 저장 내용 — 글자·개체와 그 안의 영역 표지를 담은 조각 문단이다.
+    Hidden(Box<Paragraph>),
+    /// 숨은 저장 문단 경계. 담긴 문단은 뒤 저장 문단의 머리(문단 모양·스타일·나누기·
+    /// 인스턴스 번호·병합 표시(`raw_header_extra`)와 자기 `tracking`의 문단 모양 변경)다.
+    Break(Box<Paragraph>),
+}
+
+/// 보이는 글 축의 자리에 고정한 이력 항목.
+#[derive(Debug, Clone)]
+pub struct TrackedAt {
+    /// 보이는 문단 글 축의 UTF-16 위치
+    pub pos: u32,
+    pub item: TrackedItem,
+}
+
+/// 문단 하나의 변경 추적 이력. 같은 자리 항목은 저장 순서대로 둔다.
+#[derive(Debug, Clone, Default)]
+pub struct ParagraphTracking {
+    pub items: Vec<TrackedAt>,
+}
+
+impl ParagraphTracking {
+    fn end_follows(item: &TrackedItem) -> bool {
+        matches!(item, TrackedItem::End { paraend: true, .. })
+    }
+
+    /// `at`에 `len`만큼 글이 들어왔다. 그 자리의 항목은 앞에 남고, 문단 끝까지 덮는 영역 끝만
+    /// 새 글 뒤로 간다.
+    pub fn insert(&mut self, at: u32, len: u32) {
+        for t in &mut self.items {
+            if t.pos > at || (t.pos == at && Self::end_follows(&t.item)) {
+                t.pos += len;
+            }
+        }
+    }
+
+    /// `[start, end)`가 지워졌다. 그 안의 항목은 지운 자리로 모여 순서대로 남는다.
+    pub fn delete(&mut self, start: u32, end: u32) {
+        for t in &mut self.items {
+            if t.pos >= end {
+                t.pos -= end - start;
+            } else if t.pos > start {
+                t.pos = start;
+            }
+        }
+    }
+
+    /// 위치를 `map`으로 옮긴다 (보이는 글 축이 다시 계산된 경우).
+    pub fn map(&mut self, map: impl Fn(u32) -> u32) {
+        for t in &mut self.items {
+            t.pos = map(t.pos);
+        }
+    }
+
+    /// `at`에서 문단을 나눈다. 뒤 문단의 이력을 돌려준다. 나눈 자리를 가로지른 영역은
+    /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다.
+    pub fn split(&mut self, at: u32) -> Option<Box<ParagraphTracking>> {
+        let (mut back, front): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.items).into_iter().partition(|t| {
+                t.pos > at || (t.pos == at && matches!(t.item, TrackedItem::Begin { .. }))
+            });
+        self.items = front;
+        for t in &mut back {
+            t.pos -= at;
+        }
+        let open = open_ranges(&self.items);
+        for &(kind, change, mark) in &open {
+            self.items.push(TrackedAt {
+                pos: at,
+                item: TrackedItem::End {
+                    kind,
+                    change,
+                    mark,
+                    paraend: false,
+                },
+            });
+        }
+        back.splice(
+            0..0,
+            open.into_iter().map(|(kind, change, mark)| TrackedAt {
+                pos: 0,
+                item: TrackedItem::Begin { kind, change, mark },
+            }),
+        );
+        (!back.is_empty()).then(|| Box::new(ParagraphTracking { items: back }))
+    }
+
+    /// 뒤 문단(`other`, 이 문단 글 축의 `offset`부터)을 이어 붙인다. 이 문단 끝까지 덮던
+    /// 영역은 이제 문단 가운데서 끝난다. 나눌 때 닫고 다시 연 영역은 하나로 잇는다.
+    pub fn append(&mut self, other: Option<&ParagraphTracking>, offset: u32) {
+        for t in &mut self.items {
+            if let TrackedItem::End { paraend, .. } = &mut t.item {
+                *paraend = false;
+            }
+        }
+        let Some(other) = other else {
+            return;
+        };
+        let mut incoming: Vec<TrackedAt> = other
+            .items
+            .iter()
+            .map(|t| TrackedAt {
+                pos: t.pos + offset,
+                item: t.item.clone(),
+            })
+            .collect();
+        // 이 문단 끝의 영역 끝과 뒤 문단 처음의 같은 영역 시작은 나누기가 만든 짝이다.
+        while let (Some(last), Some(first)) = (self.items.last(), incoming.first()) {
+            let joined = last.pos == offset
+                && first.pos == offset
+                && matches!(
+                    (&last.item, &first.item),
+                    (
+                        TrackedItem::End { kind: a, change: c, .. },
+                        TrackedItem::Begin { kind: b, change: d, .. },
+                    ) if a == b && c == d
+                );
+            if !joined {
+                break;
+            }
+            self.items.pop();
+            incoming.remove(0);
+        }
+        self.items.extend(incoming);
+    }
+}
+
+/// 열린 채 남은 영역 (종류, 기록 번호, 표지 번호).
+fn open_ranges(items: &[TrackedAt]) -> Vec<(u8, u32, u32)> {
+    let mut open: Vec<(u8, u32, u32)> = Vec::new();
+    for t in items {
+        match t.item {
+            TrackedItem::Begin { kind, change, mark } => open.push((kind, change, mark)),
+            TrackedItem::End { kind, change, .. } => {
+                if let Some(i) = open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
+                    open.remove(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    open
+}
+
+/// 구역에 변경 추적 이력을 가진 문단이 있는가 (표·글상자·주석 안 포함).
+pub fn section_has_history(section: &crate::model::document::Section) -> bool {
+    fn any(paragraphs: &[Paragraph]) -> bool {
+        paragraphs
+            .iter()
+            .any(|p| p.tracking.is_some() || p.controls.iter().any(control))
+    }
+    fn control(c: &crate::model::control::Control) -> bool {
+        use crate::model::control::Control;
+        match c {
+            Control::Table(t) => {
+                t.cells.iter().any(|cell| any(&cell.paragraphs))
+                    || t.caption.as_ref().is_some_and(|cap| any(&cap.paragraphs))
+            }
+            Control::Shape(s) => crate::document_core::helpers::get_textbox_from_shape(s)
+                .is_some_and(|tb| any(&tb.paragraphs)),
+            Control::Picture(p) => p.caption.as_ref().is_some_and(|cap| any(&cap.paragraphs)),
+            Control::Footnote(n) => any(&n.paragraphs),
+            Control::Endnote(n) => any(&n.paragraphs),
+            Control::Header(h) => any(&h.paragraphs),
+            Control::Footer(f) => any(&f.paragraphs),
+            _ => false,
+        }
+    }
+    any(&section.paragraphs)
+}
+
+/// 문단의 변경 추적 영역 태그(HWP 0x10~0x13)를 이력 항목으로 옮긴다. 숨은 조각처럼 문단 전체가
+/// 저장 축 그대로인 경우에 쓴다. 같은 자리에서는 끝이 시작보다 앞선다.
+pub fn lift_tracking_tags(para: &mut Paragraph) {
+    let text_end = para.char_count.saturating_sub(1);
+    let mut events: Vec<(u32, u8, u64, TrackedItem)> = Vec::new();
+    for tag in para.range_tags.iter().filter(|t| is_tracking_tag(t.tag)) {
+        let kind = (tag.tag >> 24) as u8;
+        let change = tag.tag & 0x00ff_ffff;
+        let paraend = tag.end > text_end;
+        let order = nesting_order(tag.start, tag.end, kind);
+        events.push((
+            tag.start,
+            1,
+            order.0,
+            TrackedItem::Begin {
+                kind,
+                change,
+                mark: 0,
+            },
+        ));
+        events.push((
+            tag.end.min(text_end),
+            if tag.start >= tag.end.min(text_end) {
+                2
+            } else {
+                0
+            },
+            order.1,
+            TrackedItem::End {
+                kind,
+                change,
+                mark: 0,
+                paraend,
+            },
+        ));
+    }
+    if events.is_empty() {
+        return;
+    }
+    para.range_tags.retain(|t| !is_tracking_tag(t.tag));
+    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
+    let tracking = para.tracking.get_or_insert_with(Default::default);
+    tracking.items.extend(
+        events
+            .into_iter()
+            .map(|(pos, _, _, item)| TrackedAt { pos, item }),
+    );
+}
+
+/// 같은 자리 영역 표지의 순서 (시작, 끝). 바깥(긴) 영역이 먼저 열리고 안쪽이 먼저 닫힌다.
+/// 범위가 같으면 삭제가 바깥이다(한컴 2020 HWPX 대조군의 겹침 순서).
+pub(crate) fn nesting_order(start: u32, end: u32, kind: u8) -> (u64, u64) {
+    let begin = (u64::from(u32::MAX - end) << 8) | u64::from(u8::MAX - kind);
+    let finish = (u64::from(u32::MAX - start) << 8) | u64::from(kind);
+    (begin, finish)
 }

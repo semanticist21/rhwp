@@ -227,6 +227,10 @@ pub struct Paragraph {
     /// 파일에 실리는 값이 아니라 IR 안에서만 의미가 있다.
     #[serde(skip_serializing)]
     pub numbering_marker: NumberingMarker,
+    /// 변경 추적 이력 — 보이는 글 축(UTF-16)에 고정한 영역 표지·숨은 내용·숨은 문단 경계
+    /// ([`crate::model::track_change`]). 변경 추적이 없는 문단은 `None`이다.
+    #[serde(skip_serializing)]
+    pub tracking: Option<Box<crate::model::track_change::ParagraphTracking>>,
 }
 
 /// [`Paragraph::numbering_marker`] 의 상태.
@@ -1453,6 +1457,9 @@ impl Paragraph {
             rt.start = rt.start.saturating_sub(released);
             rt.end = rt.end.saturating_sub(released);
         }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.map(|pos| pos.saturating_sub(released));
+        }
         for mark in &mut self.markpen_marks {
             if let Some(pos) = &mut mark.utf16_pos {
                 *pos = pos.saturating_sub(released);
@@ -1798,6 +1805,9 @@ impl Paragraph {
             pull(&mut tag.start);
             pull(&mut tag.end);
         }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.delete(slot_start, slot_end);
+        }
         for seg in &mut self.line_segs {
             pull(&mut seg.text_start);
         }
@@ -1837,6 +1847,9 @@ impl Paragraph {
             if rt.end >= insert_pos {
                 rt.end += shift;
             }
+        }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert(insert_pos, shift);
         }
         // [#4347] 줄 시작도 같은 좌표계(UTF-16 code unit)를 쓴다 — 함께 밀지 않으면 저장된
         // 줄 나눔이 삽입 지점 뒤로 8 만큼 어긋난다. 눈에 안 띄다가 문단을 다시 조판하는
@@ -2280,6 +2293,9 @@ impl Paragraph {
                 rt.end += utf16_delta;
             }
         }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert(utf16_insert_pos, utf16_delta);
+        }
 
         super::hyperlink_format::text_edit(self, char_offset, char_offset, new_chars.len());
         // 5-0. tab_extended: 넣은 탭을 그 자리 차례에 끼워 기존 탭과의 짝을 지킨다
@@ -2531,6 +2547,9 @@ impl Paragraph {
             } else if rt.end > utf16_start {
                 rt.end = utf16_start;
             }
+        }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.delete(utf16_start, utf16_end);
         }
 
         super::hyperlink_format::text_edit(self, char_offset, del_end, 0);
@@ -2903,6 +2922,10 @@ impl Paragraph {
             // 경계에 걸치는 태그는 양쪽에서 제거 (단순화)
         }
         self.range_tags = kept_range_tags;
+        let new_tracking = self
+            .tracking
+            .as_mut()
+            .and_then(|tracking| tracking.split(utf16_split));
 
         for fr in &self.field_ranges {
             if fr.start_char_idx < split_pos && split_pos < fr.end_char_idx {
@@ -3126,6 +3149,7 @@ impl Paragraph {
             cell_vpos_reset: Some(false),
             // 번호는 문서 순서로 다시 계산해야 하는 파생값이다 (#7436).
             numbering_marker: NumberingMarker::Unresolved,
+            tracking: new_tracking,
         };
         new_para.refresh_nb_space_control_mask();
         for &char_idx in cut_field_ends.iter().rev() {
@@ -3312,6 +3336,13 @@ impl Paragraph {
             tag,
             ..Default::default()
         }])?);
+
+        // 5-0. 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
+        if self.tracking.is_some() || other.tracking.is_some() {
+            self.tracking
+                .get_or_insert_with(Default::default)
+                .append(other.tracking.as_deref(), utf16_end);
+        }
 
         // 5. range_tags 결합 (other의 start/end에 utf16_end 추가)
         for rt in &other.range_tags {
@@ -3541,6 +3572,9 @@ impl Paragraph {
         for tag in &mut self.range_tags {
             tag.start = map(tag.start);
             tag.end = map(tag.end);
+        }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.map(&map);
         }
         for seg in &mut self.line_segs {
             seg.text_start = map(seg.text_start);

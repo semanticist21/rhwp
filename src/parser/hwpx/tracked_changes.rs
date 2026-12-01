@@ -136,6 +136,7 @@ fn attribute(e: &BytesStart<'_>, key: &[u8]) -> Result<Option<String>, HwpxError
     }
     Ok(None)
 }
+#[derive(Clone)]
 struct Node {
     start: Option<BytesStart<'static>>,
     children: Vec<Node>,
@@ -268,16 +269,20 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
         let starts = stored_line_starts(node)?;
         let mut ranges = Ranges::default();
         let mut axis = Axis::default();
+        let mut capture = Capture::new(node.element().unwrap());
         let (changed, hidden_end) = project_content(
             &mut node.children,
             visibility,
             &mut ranges,
             Some(&mut axis),
             false,
+            &mut capture,
+            &[],
         )?;
         if !ranges.active.is_empty() {
             return Err(structure("unclosed hidden change range in paragraph"));
         }
+        capture.fill(&mut node.children)?;
         if changed {
             clear_lines(node);
         }
@@ -346,6 +351,14 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
             clear_lines(&mut output[previous]);
             clear_lines(&mut node);
             if join {
+                // 저장 문단 경계는 뒤 문단의 머리 속성과 함께 남겨 저장할 때 되살린다.
+                let mut head = node.element().unwrap().to_owned();
+                head.set_name("hp:rhwpBreak");
+                output[previous].children.push(Node {
+                    start: None,
+                    children: Vec::new(),
+                    event: Some(Event::Empty(head)),
+                });
                 output[previous].children.extend(node.children);
                 continue;
             }
@@ -392,12 +405,118 @@ fn element_units(local: &[u8]) -> u32 {
 struct Ranges {
     active: HashSet<(String, String)>,
 }
+/// 문단 하나에서 숨긴 내용을 조각으로 모은다. 조각 자리에는 `<hp:rhwpHidden>`을 남기고,
+/// 문단을 다 본 뒤 그 자리에 조각 원문(`<hp:p>` 하나)을 싣는다. 파서는 이 조각을 보이는 문단의
+/// 변경 추적 이력으로 읽고, 저장기는 그 자리에 되살린다.
+struct Capture {
+    /// 조각 문단의 머리 — 원래 문단의 문단 모양·스타일만 쓴다.
+    head: BytesStart<'static>,
+    fragments: Vec<Vec<Node>>,
+    /// 지금 모으는 조각과, 그 조각 안 깊이별 마지막 run·t 문맥 번호
+    open: Option<(usize, Vec<usize>)>,
+    next_context: usize,
+}
+
+impl Capture {
+    fn new(paragraph: &BytesStart<'_>) -> Self {
+        let mut head = BytesStart::new("hp:p");
+        for a in paragraph.attributes().flatten() {
+            if matches!(a.key.as_ref(), "paraPrIDRef" | "styleIDRef") {
+                head.push_attribute(a);
+            }
+        }
+        Self {
+            head: head.into_owned(),
+            fragments: Vec::new(),
+            open: None,
+            next_context: 0,
+        }
+    }
+
+    fn context(&mut self) -> usize {
+        self.next_context += 1;
+        self.next_context
+    }
+
+    /// 새 조각을 열고 그 자리 표시를 돌려준다.
+    fn start(&mut self) -> Node {
+        let index = self.fragments.len();
+        self.fragments.push(Vec::new());
+        self.open = Some((index, Vec::new()));
+        let mut mark = BytesStart::new("hp:rhwpHidden");
+        mark.push_attribute(("k", index.to_string().as_str()));
+        Node {
+            start: None,
+            children: Vec::new(),
+            event: Some(Event::Empty(mark.into_owned())),
+        }
+    }
+
+    /// 숨은 노드를 지금 조각의 같은 run·t 아래에 담는다.
+    fn push(&mut self, path: &[(usize, BytesStart<'static>)], node: Node) {
+        let Some((index, ids)) = &mut self.open else {
+            return;
+        };
+        let mut list = &mut self.fragments[*index];
+        for (depth, (id, start)) in path.iter().enumerate() {
+            if ids.get(depth) != Some(id) || list.is_empty() {
+                ids.truncate(depth);
+                ids.push(*id);
+                list.push(Node {
+                    start: Some(start.clone()),
+                    children: Vec::new(),
+                    event: None,
+                });
+            }
+            list = &mut list.last_mut().unwrap().children;
+        }
+        list.push(node);
+    }
+
+    fn close(&mut self) {
+        self.open = None;
+    }
+
+    /// 자리 표시마다 조각 원문을 싣는다. 안쪽 문단 목록은 제 문단에서 이미 채웠다.
+    fn fill(&self, nodes: &mut [Node]) -> Result<(), HwpxError> {
+        for node in nodes {
+            if node.is(b"p") {
+                continue;
+            }
+            if let Some(Event::Empty(e)) = &mut node.event {
+                if local_name(e.name().as_ref()) == b"rhwpHidden" {
+                    let Some(index) = attribute(e, b"k")?.and_then(|k| k.parse::<usize>().ok())
+                    else {
+                        continue;
+                    };
+                    let mut writer = Writer::new(Vec::new());
+                    let paragraph = Node {
+                        start: Some(self.head.clone()),
+                        children: self.fragments[index].clone(),
+                        event: None,
+                    };
+                    paragraph.write(&mut writer)?;
+                    let xml = String::from_utf8(writer.into_inner())
+                        .map_err(|e| structure(&e.to_string()))?;
+                    let mut filled = BytesStart::new("hp:rhwpHidden");
+                    filled.push_attribute(("xml", xml.as_str()));
+                    *e = filled.into_owned();
+                }
+            }
+            self.fill(&mut node.children)?;
+        }
+        Ok(())
+    }
+}
+
 fn project_content(
     nodes: &mut Vec<Node>,
     visibility: &Visibility,
     ranges: &mut Ranges,
     mut axis: Option<&mut Axis>,
     in_text: bool,
+    capture: &mut Capture,
+    path: &[(usize, BytesStart<'static>)],
 ) -> Result<(bool, bool), HwpxError> {
     let mut output = Vec::new();
     let mut changed = false;
@@ -425,16 +544,31 @@ fn project_content(
                         if !ranges.active.insert(key) {
                             return Err(structure("duplicate active change range"));
                         }
-                    } else {
-                        if !ranges.active.remove(&key) {
-                            // Encloses no open range: no boundary, no paragraph-end merge.
-                            continue;
+                        if capture.open.is_none() {
+                            output.push(capture.start());
+                            changed = true;
                         }
+                        capture.push(path, node);
+                    } else if ranges.active.remove(&key) {
                         hidden_end |= matches!(
                             attribute(element, b"paraend")?.as_deref(),
                             Some("1" | "true")
                         );
+                        capture.push(path, node);
+                        if ranges.active.is_empty() {
+                            capture.close();
+                        }
+                    } else if capture.open.is_some() {
+                        // Encloses no open range: no boundary, no paragraph-end merge.
+                        capture.push(path, node);
+                    } else {
+                        output.push(node);
                     }
+                } else if capture.open.is_some() {
+                    capture.push(path, node);
+                } else {
+                    // 보이는 영역 표지는 제자리에 두어 파서가 이력으로 읽게 한다.
+                    output.push(node);
                 }
                 continue;
             }
@@ -453,15 +587,23 @@ fn project_content(
             }
             if hidden {
                 changed = true;
+                capture.push(path, node);
                 continue;
             }
             let child_axis = if flow { axis.as_deref_mut() } else { None };
+            let mut child_path = path.to_vec();
+            if flow {
+                let start = element.to_owned();
+                child_path.push((capture.context(), start));
+            }
             let (child_changed, child_end) = project_content(
                 &mut node.children,
                 visibility,
                 ranges,
                 child_axis,
                 child_in_text,
+                capture,
+                &child_path,
             )?;
             changed |= child_changed;
             hidden_end |= child_end;
@@ -479,6 +621,7 @@ fn project_content(
             }
             if hidden {
                 changed = true;
+                capture.push(path, node);
             } else {
                 output.push(node);
             }

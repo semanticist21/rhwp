@@ -190,6 +190,8 @@ pub struct SerializeContext {
     pub content_loss: ContentLossReport,
     pub(crate) table_instance_ids: IdPool<u32>,
     pub(crate) table_row_grids: crate::model::table_row_grid::Writer,
+    /// 표지 번호가 없는(HWP 출처) 변경 추적 영역에 붙이는 HWPX `Id`.
+    pub(crate) track_mark_seq: u32,
 }
 
 impl Default for SerializeContext {
@@ -218,6 +220,7 @@ impl Default for SerializeContext {
             content_loss: ContentLossReport::new(SerializedFormat::Hwpx),
             table_row_grids: Default::default(),
             table_instance_ids: Default::default(),
+            track_mark_seq: 1_000_000,
         }
     }
 }

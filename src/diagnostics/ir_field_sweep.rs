@@ -678,6 +678,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         layout_cell_grid: _,
         layout_field_values: _,
         numbering_marker: _,
+        tracking,
     } = a;
 
     macro_rules! f {
@@ -712,6 +713,7 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
     f!(title_marks);
     f!(markpen_marks);
     f!(numbering_restart);
+    f!(tracking);
 
     sweep_controls(&format!("{base}.controls"), controls, &b.controls, out);
 }
