@@ -90,7 +90,8 @@ fn overlap_from(input: OverlapInput, host: u32) -> Result<CharOverlap, HwpError>
 }
 
 /// 덧말·글자 겹침이 든 문단. 셀 경로는 표 셀(중첩 포함)·글상자·그림 캡션과 머리말·꼬리말 뿌리를
-/// 지나는 `...ByPath` API의 경로이고, 주석은 각주·미주(`...InFootnote` API의 주소)다.
+/// 지나는 `...ByPath` API의 경로이고, 주석은 각주·미주(`...InFootnote` API의 주소)다. 머리말·꼬리말
+/// 주소(`...InHeaderFooter` API)는 셀 경로 뿌리가 없는 바탕쪽(`apply_to = MASTER_PAGE_APPLY_BASE + n`)도 짚는다.
 #[derive(Clone, Copy, Debug)]
 pub enum ComposeHost<'a> {
     Body {
@@ -108,12 +109,21 @@ pub enum ComposeHost<'a> {
         control: usize,
         note_para: usize,
     },
+    HeaderFooter {
+        sec: usize,
+        is_header: bool,
+        apply_to: u8,
+        para: usize,
+    },
 }
 
 impl ComposeHost<'_> {
     fn section(&self) -> usize {
         match *self {
-            Self::Body { sec, .. } | Self::Cell { sec, .. } | Self::Note { sec, .. } => sec,
+            Self::Body { sec, .. }
+            | Self::Cell { sec, .. }
+            | Self::Note { sec, .. }
+            | Self::HeaderFooter { sec, .. } => sec,
         }
     }
 }
@@ -142,6 +152,14 @@ impl DocumentCore {
             } => self
                 .get_footnote_paragraph_ref(sec, para, control, note_para)
                 .ok_or_else(|| invalid("각주·미주 문단을 찾을 수 없습니다.")),
+            ComposeHost::HeaderFooter {
+                sec,
+                is_header,
+                apply_to,
+                para,
+            } => self
+                .get_hf_paragraph_ref(sec, is_header, apply_to, para)
+                .ok_or_else(|| invalid("머리말·꼬리말·바탕쪽 문단을 찾을 수 없습니다.")),
         }
     }
 
@@ -166,6 +184,12 @@ impl DocumentCore {
                 control,
                 note_para,
             } => self.get_footnote_paragraph_mut(sec, para, control, note_para),
+            ComposeHost::HeaderFooter {
+                sec,
+                is_header,
+                apply_to,
+                para,
+            } => self.get_hf_paragraph_mut(sec, is_header, apply_to, para),
         }
     }
 
@@ -227,6 +251,17 @@ impl DocumentCore {
                 ..
             } => {
                 self.reflow_footnote_paragraph(sec, para, control, note_para);
+                self.mark_section_dirty(sec);
+            }
+            // 머리말·꼬리말 글 넣기처럼 그 영역 폭으로 다시 짜고, 바탕쪽은 HWP 저장이 읽는 구역 정의에도 옮긴다.
+            ComposeHost::HeaderFooter {
+                is_header,
+                apply_to,
+                para,
+                ..
+            } => {
+                self.reflow_hf_paragraph(sec, is_header, apply_to, para);
+                self.sync_master_page_edit(sec, apply_to);
                 self.mark_section_dirty(sec);
             }
         }

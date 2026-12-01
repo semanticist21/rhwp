@@ -196,14 +196,14 @@ impl DocumentCore {
     }
 
     /// 바탕쪽을 고쳤으면 HWP 저장이 읽는 문단의 구역 정의에도 옮긴다.
-    fn sync_master_page_edit(&mut self, section_idx: usize, apply_to: u8) {
+    pub(crate) fn sync_master_page_edit(&mut self, section_idx: usize, apply_to: u8) {
         if master_page_slot(apply_to).is_some() {
             self.sync_section_def_controls_from_section(section_idx);
         }
     }
 
     /// 머리말/꼬리말 내부 문단에 대한 가변 참조를 얻는다.
-    fn get_hf_paragraph_mut(
+    pub(crate) fn get_hf_paragraph_mut(
         &mut self,
         section_idx: usize,
         is_header: bool,
@@ -261,7 +261,7 @@ impl DocumentCore {
     }
 
     /// 머리말/꼬리말 내부 문단에 대한 불변 참조를 얻는다.
-    fn get_hf_paragraph_ref(
+    pub(crate) fn get_hf_paragraph_ref(
         &self,
         section_idx: usize,
         is_header: bool,
@@ -310,7 +310,7 @@ impl DocumentCore {
     }
 
     /// 머리말/꼬리말 정의의 전체 문단 벡터를 얻는다.
-    fn get_hf_paragraphs_mut(
+    pub(crate) fn get_hf_paragraphs_mut(
         &mut self,
         section_idx: usize,
         is_header: bool,
@@ -1276,6 +1276,121 @@ impl DocumentCore {
             para: 0,
         });
         Ok("{\"ok\":true}".to_string())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단의 문단 스타일 번호.
+    pub fn get_style_at_in_header_footer_native(
+        &self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: usize,
+    ) -> Result<usize, HwpError> {
+        self.get_hf_paragraph_ref(section_idx, is_header, apply_to, hf_para_idx)
+            .map(|para| para.style_id as usize)
+            .ok_or_else(|| HwpError::RenderError("머리말/꼬리말 문단을 찾을 수 없음".to_string()))
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단에 스타일을 준다. 셀 경로판(`apply_cell_style_by_path`)처럼 문단 스타일은
+    /// 직접 고친 문단 모양을 지키고 스타일 글자 모양을 바꾸며, 글자 스타일은 문단 글 전체에 준다.
+    /// 바탕쪽은 `apply_to = MASTER_PAGE_APPLY_BASE + n`으로 짚고 HWP 저장이 읽는 구역 정의에도 옮긴다.
+    pub fn apply_style_in_header_footer_native(
+        &mut self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: usize,
+        style_id: usize,
+    ) -> Result<String, HwpError> {
+        let style = self
+            .document
+            .doc_info
+            .styles
+            .get(style_id)
+            .cloned()
+            .ok_or_else(|| HwpError::RenderError(format!("스타일 {} 범위 초과", style_id)))?;
+        let char_shape = style.char_shape_id as u32;
+        let (current_style, current_shape) = {
+            let para = self
+                .get_hf_paragraph_ref(section_idx, is_header, apply_to, hf_para_idx)
+                .ok_or_else(|| {
+                    HwpError::RenderError("머리말/꼬리말 문단을 찾을 수 없음".to_string())
+                })?;
+            (para.style_id, para.para_shape_id)
+        };
+        let old_style = self
+            .document
+            .doc_info
+            .styles
+            .get(current_style as usize)
+            .cloned();
+        if style.style_type == 1 {
+            let para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
+            para.apply_char_shape_to_entire_text(char_shape);
+            let len = para.text.chars().count();
+            para.set_char_style_range(0, len, Some(style_id as u32));
+            para.invalidate_layout_inputs();
+        } else {
+            let para_shape = match old_style.as_ref() {
+                Some(old) if current_shape != old.para_shape_id => current_shape,
+                _ => self.resolve_style_para_shape_id(style_id, current_shape),
+            };
+            let (old_indent, new_indent) = self.para_shape_indents(current_shape, para_shape);
+            let para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
+            para.style_id = style_id as u8;
+            para.para_shape_id = para_shape;
+            restamp_indentation(&mut para.line_segs, old_indent, new_indent);
+            match old_style {
+                Some(old) => para.replace_style_char_shape_preserving_overrides(
+                    old.char_shape_id as u32,
+                    char_shape,
+                ),
+                None => para.set_single_char_shape(char_shape),
+            }
+            para.invalidate_layout_inputs();
+        }
+        self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
+        self.sync_master_page_edit(section_idx, apply_to);
+        self.document.sections[section_idx].raw_stream = None;
+        self.rebuild_section(section_idx);
+        self.event_log.push(DocumentEvent::ParaFormatChanged {
+            section: section_idx,
+            para: hf_para_idx,
+        });
+        Ok("{\"ok\":true}".to_string())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단 `first`부터 `order.len()`개를 `order`(원래 순번) 차례로 다시 늘어놓는다.
+    /// 셀 경로판(`reorder_paragraphs_by_path_native`)처럼 문단을 통째로 옮겨 모양과 개체를 지킨다.
+    pub fn reorder_paragraphs_in_header_footer_native(
+        &mut self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: u8,
+        first: usize,
+        order: &[usize],
+    ) -> Result<(), HwpError> {
+        let count = self
+            .get_hf_paragraphs_ref(section_idx, is_header, apply_to)?
+            .len();
+        super::meta_tag::check_paragraph_order(first, order, count)?;
+        if order
+            .iter()
+            .enumerate()
+            .all(|(index, &value)| index == value)
+        {
+            return Ok(());
+        }
+        let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+        super::meta_tag::reorder_paragraph_run(paragraphs, first, order);
+        for hf_para_idx in first..first + order.len() {
+            self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
+        }
+        self.sync_master_page_edit(section_idx, apply_to);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
+        Ok(())
     }
 
     /// 머리말/꼬리말 문단에 필드 마커를 삽입한다.

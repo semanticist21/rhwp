@@ -173,17 +173,10 @@ impl DocumentCore {
         first: usize,
         order: &[usize],
     ) -> Result<(), HwpError> {
-        let mut sorted = order.to_vec();
-        sorted.sort_unstable();
-        if sorted
-            .iter()
-            .enumerate()
-            .any(|(index, &value)| index != value)
-        {
-            return Err(HwpError::RenderError(
-                "정렬 차례가 문단 순번의 순열이 아닙니다".into(),
-            ));
-        }
+        let count = self
+            .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?
+            .len();
+        check_paragraph_order(first, order, count)?;
         if order
             .iter()
             .enumerate()
@@ -193,21 +186,7 @@ impl DocumentCore {
         }
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-        let end = first + order.len();
-        if end > paragraphs.len() {
-            return Err(HwpError::RenderError(format!(
-                "문단 {}..{} 범위 초과 (총 {}개)",
-                first,
-                end,
-                paragraphs.len()
-            )));
-        }
-        let mut moved: Vec<Option<Paragraph>> = paragraphs.drain(first..end).map(Some).collect();
-        let reordered: Vec<Paragraph> = order
-            .iter()
-            .map(|&index| moved[index].take().expect("순열이라 한 번씩만 꺼낸다"))
-            .collect();
-        paragraphs.splice(first..first, reordered);
+        reorder_paragraph_run(paragraphs, first, order);
 
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
@@ -222,6 +201,48 @@ impl DocumentCore {
         self.paginate_if_needed();
         Ok(())
     }
+}
+
+/// 정렬 차례가 문단 순번의 순열이고 `first`부터 그만큼의 문단이 목록(`count`개) 안에 있는가.
+pub(crate) fn check_paragraph_order(
+    first: usize,
+    order: &[usize],
+    count: usize,
+) -> Result<(), HwpError> {
+    let mut sorted = order.to_vec();
+    sorted.sort_unstable();
+    if sorted
+        .iter()
+        .enumerate()
+        .any(|(index, &value)| index != value)
+    {
+        return Err(HwpError::RenderError(
+            "정렬 차례가 문단 순번의 순열이 아닙니다".into(),
+        ));
+    }
+    let end = first + order.len();
+    if end > count {
+        return Err(HwpError::RenderError(format!(
+            "문단 {}..{} 범위 초과 (총 {}개)",
+            first, end, count
+        )));
+    }
+    Ok(())
+}
+
+/// 문단 목록의 `first`부터 `order`(원래 순번, 검사한 순열) 차례로 다시 늘어놓는다.
+pub(crate) fn reorder_paragraph_run(
+    paragraphs: &mut Vec<Paragraph>,
+    first: usize,
+    order: &[usize],
+) {
+    let end = first + order.len();
+    let mut moved: Vec<Option<Paragraph>> = paragraphs.drain(first..end).map(Some).collect();
+    let reordered: Vec<Paragraph> = order
+        .iter()
+        .map(|&index| moved[index].take().expect("순열이라 한 번씩만 꺼낸다"))
+        .collect();
+    paragraphs.splice(first..first, reordered);
 }
 
 #[cfg(test)]

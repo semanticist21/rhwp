@@ -145,6 +145,21 @@ fn compose_note(
     }
 }
 
+/// 머리말·꼬리말·바탕쪽 덧말·글자 겹침 API의 문단 주소(`insertTextInHeaderFooter`와 같다).
+fn compose_header_footer(
+    sec: u32,
+    is_header: bool,
+    apply_to: u8,
+    para: u32,
+) -> crate::document_core::ComposeHost<'static> {
+    crate::document_core::ComposeHost::HeaderFooter {
+        sec: sec as usize,
+        is_header,
+        apply_to,
+        para: para as usize,
+    }
+}
+
 /// [Task #1161] 클립보드 API 의 cellPath JSON 인자 파싱.
 /// 빈 문자열 또는 `"[]"` 면 본문(빈 경로), 그 외에는
 /// `[{"controlIndex","cellIndex","cellParaIndex"}, ...]` 를 파싱한다.
@@ -11500,6 +11515,112 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 머리말·꼬리말·바탕쪽 문단의 문단 스타일을 조회한다. 바탕쪽은 `applyTo = MASTER_PAGE_APPLY_BASE + n`이다.
+    ///
+    /// 반환값: JSON { id, name }
+    #[wasm_bindgen(js_name = getStyleAtInHeaderFooter)]
+    pub fn get_style_at_in_header_footer(
+        &self,
+        section_idx: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: u32,
+    ) -> Result<String, JsValue> {
+        let style_id = self
+            .core
+            .get_style_at_in_header_footer_native(
+                section_idx as usize,
+                is_header,
+                apply_to,
+                hf_para_idx as usize,
+            )
+            .map_err(JsValue::from)?;
+        let name = self
+            .core
+            .document
+            .doc_info
+            .styles
+            .get(style_id)
+            .map(|s| s.local_name.as_str())
+            .unwrap_or("");
+        Ok(format!(
+            "{{\"id\":{},\"name\":\"{}\"}}",
+            style_id,
+            json_escape(name)
+        ))
+    }
+
+    /// 스타일을 적용한다 (머리말·꼬리말·바탕쪽 문단). 규칙은 `applyCellStyleByPath`와 같다.
+    #[wasm_bindgen(js_name = applyStyleInHeaderFooter)]
+    pub fn apply_style_in_header_footer(
+        &mut self,
+        section_idx: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: u32,
+        style_id: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .apply_style_in_header_footer_native(
+                section_idx as usize,
+                is_header,
+                apply_to,
+                hf_para_idx as usize,
+                style_id as usize,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단 글자 범위에 글자 스타일을 주거나(`style_id` ≥ 0) 푼다(-1).
+    /// 규칙은 `setCharStyleRangeByPath`와 같다.
+    #[wasm_bindgen(js_name = setCharStyleRangeInHeaderFooter)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_char_style_range_in_header_footer(
+        &mut self,
+        section_idx: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: u32,
+        start_offset: u32,
+        end_offset: u32,
+        style_id: i32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_char_style_range_in_header_footer_native(
+                section_idx as usize,
+                is_header,
+                apply_to,
+                hf_para_idx as usize,
+                start_offset as usize,
+                end_offset as usize,
+                u32::try_from(style_id).ok(),
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단 `first`부터 `order_json`(원래 순번 배열) 차례로 다시 늘어놓는다.
+    #[wasm_bindgen(js_name = reorderParagraphsInHeaderFooter)]
+    pub fn reorder_paragraphs_in_header_footer(
+        &mut self,
+        section_idx: u32,
+        is_header: bool,
+        apply_to: u8,
+        first: u32,
+        order_json: &str,
+    ) -> Result<(), JsValue> {
+        let order: Vec<usize> =
+            serde_json::from_str(order_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.core
+            .reorder_paragraphs_in_header_footer_native(
+                section_idx as usize,
+                is_header,
+                apply_to,
+                first as usize,
+                &order,
+            )
+            .map_err(|e| e.into())
+    }
+
     /// 스타일을 적용한다 (본문 문단).
     #[wasm_bindgen(js_name = applyStyle)]
     pub fn apply_style(
@@ -13347,6 +13468,105 @@ impl HwpDocument {
         self.core
             .delete_compose_control_at(
                 compose_note(sec, para, control_idx, fn_para),
+                ctrl_idx as usize,
+                keep_main_text,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단에 덧말을 넣는다. 주소는 `insertTextInHeaderFooter`와 같고 바탕쪽은
+    /// `applyTo = MASTER_PAGE_APPLY_BASE + n`이다. 입력은 `insertRuby`와 같다.
+    #[wasm_bindgen(js_name = insertRubyInHeaderFooter)]
+    pub fn insert_ruby_in_header_footer(
+        &mut self,
+        sec: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para: u32,
+        char_offset: u32,
+        json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_ruby_at(
+                compose_header_footer(sec, is_header, apply_to, hf_para),
+                char_offset as usize,
+                json,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단에 글자 겹침을 넣는다.
+    #[wasm_bindgen(js_name = insertCharOverlapInHeaderFooter)]
+    pub fn insert_char_overlap_in_header_footer(
+        &mut self,
+        sec: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para: u32,
+        char_offset: u32,
+        json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_char_overlap_at(
+                compose_header_footer(sec, is_header, apply_to, hf_para),
+                char_offset as usize,
+                json,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단의 덧말·글자 겹침 하나의 값.
+    #[wasm_bindgen(js_name = getComposeControlInHeaderFooter)]
+    pub fn get_compose_control_in_header_footer(
+        &self,
+        sec: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para: u32,
+        ctrl_idx: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .get_compose_control_at(
+                compose_header_footer(sec, is_header, apply_to, hf_para),
+                ctrl_idx as usize,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단의 덧말·글자 겹침 하나를 고친다.
+    #[wasm_bindgen(js_name = setComposeControlInHeaderFooter)]
+    pub fn set_compose_control_in_header_footer(
+        &mut self,
+        sec: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para: u32,
+        ctrl_idx: u32,
+        json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_compose_control_at(
+                compose_header_footer(sec, is_header, apply_to, hf_para),
+                ctrl_idx as usize,
+                json,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단의 덧말·글자 겹침 하나를 지운다. `keep_main_text`면 본말을 글로 남긴다.
+    #[wasm_bindgen(js_name = deleteComposeControlInHeaderFooter)]
+    pub fn delete_compose_control_in_header_footer(
+        &mut self,
+        sec: u32,
+        is_header: bool,
+        apply_to: u8,
+        hf_para: u32,
+        ctrl_idx: u32,
+        keep_main_text: bool,
+    ) -> Result<String, JsValue> {
+        self.core
+            .delete_compose_control_at(
+                compose_header_footer(sec, is_header, apply_to, hf_para),
                 ctrl_idx as usize,
                 keep_main_text,
             )

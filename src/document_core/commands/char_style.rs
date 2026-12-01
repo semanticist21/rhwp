@@ -38,33 +38,8 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let paragraph = self.char_style_paragraph(sec, para, path)?;
         let para_style = paragraph.style_id;
-        // 바꿀 글자 구간: 줄 때는 범위 전체, 풀 때는 글자 스타일을 쓴 글자만.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        for i in start..end.min(paragraph.char_offsets.len()) {
-            if style_id.is_none() && paragraph.char_style_id_at(i).is_none() {
-                continue;
-            }
-            match runs.last_mut() {
-                Some(run) if run.1 == i => run.1 = i + 1,
-                _ => runs.push((i, i + 1)),
-            }
-        }
-        let styles = &self.document.doc_info.styles;
-        let shape = match style_id {
-            Some(id) => {
-                let style = styles
-                    .get(id as usize)
-                    .filter(|s| s.style_type == 1)
-                    .ok_or_else(|| {
-                        HwpError::RenderError(format!("{id}번은 글자 스타일이 아닙니다"))
-                    })?;
-                style.char_shape_id as u32
-            }
-            None => styles
-                .get(para_style as usize)
-                .map(|s| s.char_shape_id as u32)
-                .ok_or_else(|| HwpError::RenderError("문단 스타일이 없습니다".into()))?,
-        };
+        let runs = char_style_runs(paragraph, start, end, style_id);
+        let shape = char_style_shape(&self.document.doc_info.styles, para_style, style_id)?;
         for &(from, to) in &runs {
             if path.is_empty() {
                 self.set_char_shape_id_native(sec, para, from, to, shape)?;
@@ -76,6 +51,40 @@ impl DocumentCore {
         }
         if !runs.is_empty() {
             self.document.sections[sec].raw_stream = None;
+        }
+        let changed: usize = runs.iter().map(|(from, to)| to - from).sum();
+        Ok(format!("{{\"ok\":true,\"changed\":{changed}}}"))
+    }
+
+    /// 머리말·꼬리말·바탕쪽 문단 글자 `[start, end)` 에 글자 스타일을 주거나 푼다
+    /// ([`Self::set_char_style_range_by_path`]와 같은 규칙). 바탕쪽은 `apply_to = MASTER_PAGE_APPLY_BASE + n`
+    /// 으로 짚고 HWP 저장이 읽는 구역 정의에도 옮긴다. 바꾼 글자 수를 돌려준다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_char_style_range_in_header_footer_native(
+        &mut self,
+        sec: usize,
+        is_header: bool,
+        apply_to: u8,
+        para: usize,
+        start: usize,
+        end: usize,
+        style_id: Option<u32>,
+    ) -> Result<String, HwpError> {
+        let paragraph = self
+            .get_hf_paragraph_ref(sec, is_header, apply_to, para)
+            .ok_or_else(|| HwpError::RenderError("머리말/꼬리말 문단을 찾을 수 없음".into()))?;
+        let runs = char_style_runs(paragraph, start, end, style_id);
+        let shape = char_style_shape(&self.document.doc_info.styles, paragraph.style_id, style_id)?;
+        if !runs.is_empty() {
+            let paragraph = self.get_hf_paragraph_mut(sec, is_header, apply_to, para)?;
+            for &(from, to) in &runs {
+                paragraph.apply_char_shape_range(from, to, shape);
+                paragraph.set_char_style_range(from, to, style_id);
+            }
+            self.reflow_hf_paragraph(sec, is_header, apply_to, para);
+            self.sync_master_page_edit(sec, apply_to);
+            self.document.sections[sec].raw_stream = None;
+            self.rebuild_section(sec);
         }
         let changed: usize = runs.iter().map(|(from, to)| to - from).sum();
         Ok(format!("{{\"ok\":true,\"changed\":{changed}}}"))
@@ -134,6 +143,47 @@ impl DocumentCore {
             }
         }
     }
+}
+
+/// 글자 스타일로 바꿀 글자 구간. 줄 때(`Some`)는 범위 전체, 풀 때(`None`)는 글자 스타일을 쓴 글자만.
+fn char_style_runs(
+    paragraph: &Paragraph,
+    start: usize,
+    end: usize,
+    style_id: Option<u32>,
+) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in start..end.min(paragraph.char_offsets.len()) {
+        if style_id.is_none() && paragraph.char_style_id_at(i).is_none() {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 == i => run.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    runs
+}
+
+/// 글자 스타일을 줄 때 쓸 글자 모양. 풀 때는 문단 스타일(`para_style`)의 글자 모양으로 덮어 쓴다.
+fn char_style_shape(
+    styles: &[crate::model::style::Style],
+    para_style: u8,
+    style_id: Option<u32>,
+) -> Result<u32, HwpError> {
+    Ok(match style_id {
+        Some(id) => {
+            let style = styles
+                .get(id as usize)
+                .filter(|s| s.style_type == 1)
+                .ok_or_else(|| HwpError::RenderError(format!("{id}번은 글자 스타일이 아닙니다")))?;
+            style.char_shape_id as u32
+        }
+        None => styles
+            .get(para_style as usize)
+            .map(|s| s.char_shape_id as u32)
+            .ok_or_else(|| HwpError::RenderError("문단 스타일이 없습니다".into()))?,
+    })
 }
 
 /// 컨트롤 안의 문단 목록(표 셀·캡션·글상자·묶음·머리말·꼬리말·각주·미주)을 깊이 우선으로 훑는다.
