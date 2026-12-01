@@ -2134,15 +2134,8 @@ fn insert_memo_field_in_para(
     let gaps = raw_gaps(para)?;
     let begin_pos = gaps[start].1;
     let end_pos = gaps[end].1;
-    let insert_idx = gaps[..=start]
-        .iter()
-        .map(|&(gap_start, gap_end)| ((gap_end - gap_start) / 8) as usize)
-        .sum::<usize>()
-        - para
-            .field_ranges
-            .iter()
-            .filter(|range| range.end_char_idx <= start)
-            .count();
+    let insert_idx =
+        crate::document_core::queries::field_query::control_index_at_gap_end(para, &gaps, start);
 
     for range in &mut para.field_ranges {
         if range.control_idx >= insert_idx {

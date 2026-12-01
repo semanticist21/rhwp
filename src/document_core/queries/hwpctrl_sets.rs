@@ -2497,7 +2497,7 @@ pub(crate) fn insert_auto_number_in_para(
     let char_idx = text_len.min(char_idx);
     // 컨트롤은 문단 안에서 **글자 차례대로** 놓인다 — 앞선 컨트롤 수가 끼울 자리다. 문단 끝 자동
     // 번호는 제 자리표(마지막 글자) 뒤 자리로 읽히므로, 문단 끝에 넣는 번호는 그 번호 뒤에 둔다.
-    let control_index = para
+    let mut control_index = para
         .control_text_positions()
         .iter()
         .enumerate()
@@ -2511,7 +2511,19 @@ pub(crate) fn insert_auto_number_in_para(
     // 파서처럼 자리표 글자 한 칸이 컨트롤 자리(8칸)의 첫 칸을 쓴다. 자리표 글자는 문단이
     // 스스로 넣게 두어 `char_offsets`·`char_shapes`·`line_segs` 를 함께 갱신하고, 남은
     // 일곱 칸만큼 뒤 글자를 민다. 밀지 않으면 갭이 없어 저장할 때 번호가 문단 끝으로 간다.
-    para.insert_text_at(char_idx, " ");
+    if para.field_ranges.is_empty() {
+        para.insert_text_at(char_idx, " ");
+    } else {
+        // 필드가 있는 문단은 글 입력처럼 필드 경계(END·BEGIN 슬롯)의 소속을 지켜 자리표를 넣고,
+        // 번호는 원시 스트림에서 자리표 앞에 놓인 컨트롤 수 자리에 둔다. 범위만 늘고 슬롯이 어긋나면
+        // 저장본에 빈칸이 하나 더 생긴다.
+        para.replace_text_keeping_slots(char_idx, 0, " ", None, false);
+        if let Ok(gaps) = crate::document_core::queries::field_query::raw_slot_gaps(para) {
+            control_index = crate::document_core::queries::field_query::control_index_at_gap_end(
+                para, &gaps, char_idx,
+            );
+        }
+    }
     if let Some(&next) = para.char_offsets.get(char_idx + 1) {
         for offset in &mut para.char_offsets[char_idx + 1..] {
             *offset += (EXTENDED_CTRL_UNITS - 1) as u32;
