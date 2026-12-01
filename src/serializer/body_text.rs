@@ -1457,6 +1457,12 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 }
                 prev_end = offset + 1;
             }
+            // 파서가 만들지 않는 C0 제어 문자(타자·붙이기로 들어온 것)는 HWP에서 컨트롤 코드로 읽혀
+            // 뒤 글을 컨트롤 자리로 삼키거나 문단을 끊는다. 같은 한 칸을 차지하는 빈칸으로 쓴다.
+            c if c < ' ' => {
+                storage.push(&mut code_units, 0x0020)?;
+                prev_end = offset + 1;
+            }
             c => {
                 let mut buf = [0u16; 2];
                 let encoded = c.encode_utf16(&mut buf);
