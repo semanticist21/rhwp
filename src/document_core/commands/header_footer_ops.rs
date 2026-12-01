@@ -1149,7 +1149,27 @@ impl DocumentCore {
             let page_def = &section.section_def.page_def;
             let text_width =
                 page_def.width as i32 - page_def.margin_left as i32 - page_def.margin_right as i32;
-            hwpunit_to_px(text_width, self.dpi)
+            let width = hwpunit_to_px(text_width, self.dpi);
+            // 다단 바탕쪽 문단은 단 너비로 접는다.
+            // ponytail: 너비가 다른 단은 가장 좁은 단으로 접는다(넓은 단에서 줄이 조금 짧다). 문단이 놓이는
+            // 단을 알면 그 단 너비로 접는다.
+            master_page_slot(apply_to)
+                .and_then(|slot| section.section_def.master_pages.get(slot))
+                .and_then(|master| master.column_def_at(hf_para_idx))
+                .filter(|def| def.column_count > 1)
+                .map(|def| {
+                    let frame = crate::renderer::page_layout::LayoutRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width,
+                        height: 1.0,
+                    };
+                    crate::renderer::page_layout::calculate_column_areas(&frame, def, self.dpi)
+                        .iter()
+                        .map(|area| area.width)
+                        .fold(width, f64::min)
+                })
+                .unwrap_or(width)
         };
 
         // [#4324] 호출부(apply_para_format_in_hf_native)가 이 직전에

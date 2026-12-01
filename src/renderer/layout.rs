@@ -6430,8 +6430,40 @@ impl LayoutEngine {
                     height: hwpunit_to_px(mp.text_height as i32, self.dpi),
                 };
                 let mut mp_y_offset = text_area.y;
+                // 한컴처럼 바탕쪽 글도 단 정의를 따라 단마다 위에서 아래로 흐르고, 넘친 글은 그리지 않는다.
+                // 뒤 문단의 새 단 정의는 그때까지 쓴 글 아래에서 새 다단 영역을 연다.
+                let master_columns = |def: Option<&crate::model::page::ColumnDef>, top: f64| {
+                    let zone = LayoutRect {
+                        y: top,
+                        height: (text_area.y + text_area.height - top).max(0.0),
+                        ..text_area
+                    };
+                    match def {
+                        Some(def) if def.column_count > 1 => {
+                            crate::renderer::page_layout::calculate_column_areas(
+                                &zone, def, self.dpi,
+                            )
+                        }
+                        _ => vec![zone],
+                    }
+                };
+                let mut columns = master_columns(mp.column_def_at(0), text_area.y);
+                let mut column = 0usize;
+                let mut zone_bottom = text_area.y;
                 for (pi, para) in mp.paragraphs.iter().enumerate() {
                     let has_controls = !para.controls.is_empty();
+                    if pi > 0
+                        && para
+                            .controls
+                            .iter()
+                            .any(|c| matches!(c, Control::ColumnDef(_)))
+                    {
+                        let top = zone_bottom.max(mp_y_offset);
+                        columns = master_columns(mp.column_def_at(pi), top);
+                        column = 0;
+                        mp_y_offset = top;
+                        zone_bottom = top;
+                    }
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             let layer = self.render_layer_from_master_control(
@@ -6611,6 +6643,27 @@ impl LayoutEngine {
                     } else {
                         true
                     };
+                    // 줄 정보 없이 저장된 다단 바탕쪽 문단(HWPX)은 단 너비로 접은 사본으로 흘린다.
+                    let folded;
+                    let para = if lays_text && columns.len() > 1 && para.line_segs.is_empty() {
+                        let mut copy = para.clone();
+                        let style = styles.para_styles.get(para.para_shape_id as usize);
+                        let width = columns[column.min(columns.len() - 1)].width
+                            - style.map_or(0.0, |s| s.margin_left + s.margin_right);
+                        crate::renderer::composer::reflow_line_segs(
+                            &mut copy,
+                            crate::renderer::composer::ParagraphBox::content_width_px(
+                                width.max(0.0),
+                                self.dpi,
+                            ),
+                            styles,
+                            self.dpi,
+                        );
+                        folded = copy;
+                        &folded
+                    } else {
+                        para
+                    };
                     if lays_text {
                         let mut comp =
                             crate::renderer::composer::compose_paragraph_in_context(para, styles);
@@ -6633,6 +6686,65 @@ impl LayoutEngine {
                         }
                         // 바탕쪽 탭은 레이아웃 위치 지정용이므로 탭 리더를 그리지 않음
                         comp.tab_extended.clear();
+                        if columns.len() > 1 {
+                            // 단마다 들어가는 줄까지 그리고 다음 단 위에서 잇는다. 한컴 저장본처럼 문단 안에서
+                            // 줄 vpos가 되돌아가면 그 줄부터 다음 단이다.
+                            let lines = para.line_segs.len().max(1);
+                            let mut start = 0;
+                            while start < lines && column < columns.len() {
+                                let area = columns[column];
+                                let bottom = area.y + area.height;
+                                let mut end = start;
+                                let mut y = mp_y_offset;
+                                while end < lines {
+                                    let Some(line) = para.line_segs.get(end) else {
+                                        end += 1;
+                                        break;
+                                    };
+                                    let height = hwpunit_to_px(
+                                        line.line_height + line.line_spacing,
+                                        self.dpi,
+                                    );
+                                    let reset = end > start
+                                        && line.vertical_pos < para.line_segs[end - 1].vertical_pos;
+                                    if reset || ((end > start || y > area.y) && y + height > bottom)
+                                    {
+                                        break;
+                                    }
+                                    y += height;
+                                    end += 1;
+                                }
+                                if end > start {
+                                    mp_y_offset = self.layout_partial_paragraph(
+                                        tree.frame_mut(),
+                                        &mut mp_node,
+                                        para,
+                                        Some(&comp),
+                                        styles,
+                                        false,
+                                        &area,
+                                        mp_y_offset,
+                                        start,
+                                        end,
+                                        0,
+                                        usize::MAX - pi,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    );
+                                    zone_bottom = zone_bottom.max(mp_y_offset);
+                                    start = end;
+                                }
+                                if start < lines {
+                                    column += 1;
+                                    if let Some(next) = columns.get(column) {
+                                        mp_y_offset = next.y;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         // LINE_SEG vpos로 문단 시작 y 결정 (빈 문단 건너뜀 보상)
                         if let Some(first_ls) = para.line_segs.first() {
                             let vpos_y =
@@ -6655,6 +6767,7 @@ impl LayoutEngine {
                             None,
                             None, // 바탕쪽 컨텍스트 — wrap zone 무관
                         );
+                        zone_bottom = zone_bottom.max(mp_y_offset);
                     }
                 }
                 // Hancom prepares master-page furniture through object order, not raw XML

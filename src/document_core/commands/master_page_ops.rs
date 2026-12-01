@@ -333,6 +333,50 @@ impl DocumentCore {
     }
 
     /// 바탕쪽 하나를 지운다. `apply_to`는 `16 + n`이다.
+    /// 한컴 바탕쪽 화면의 단 설정: 바탕쪽(`apply_to`) 문단 `para_idx`에 적용되는 단 정의를 `def`로 바꾼다.
+    /// 바탕쪽에 단 정의가 없으면 첫 문단 맨 앞에 넣고(한 단이면 넣지 않는다), 바탕쪽 글을 새 단 너비로 다시 접는다.
+    /// 조판은 바탕쪽 글을 단마다 위에서 아래로 흘린다. 반환: `{"ok":true}`.
+    pub fn set_master_page_column_def_native(
+        &mut self,
+        section_idx: usize,
+        apply_to: u8,
+        para_idx: usize,
+        def: crate::model::page::ColumnDef,
+    ) -> Result<String, HwpError> {
+        use crate::model::control::Control;
+        let slot = crate::document_core::master_page_slot(apply_to)
+            .ok_or_else(|| HwpError::RenderError("바탕쪽 번호를 확인해 주세요".to_string()))?;
+        let master = self.master_page_mut(section_idx, slot)?;
+        match master.column_def_position(para_idx) {
+            Some((p, c)) => master.paragraphs[p].controls[c] = Control::ColumnDef(def),
+            None if def.column_count > 1 => {
+                let paragraph = master
+                    .paragraphs
+                    .first_mut()
+                    .ok_or_else(|| HwpError::RenderError("바탕쪽에 문단이 없습니다".to_string()))?;
+                paragraph.align_ctrl_data_records();
+                paragraph.controls.insert(0, Control::ColumnDef(def));
+                paragraph.ctrl_data_records.insert(0, None);
+                paragraph.shift_for_inline_control_insert(0, 0);
+                paragraph.char_count += 8;
+                // 구역·단 정의 조판 부호(문자 2)
+                paragraph.control_mask |= 1u32 << 2;
+                paragraph.has_para_text = true;
+            }
+            None => return Ok("{\"ok\":true}".to_string()),
+        }
+        let count = self.master_page_ref(section_idx, slot)?.paragraphs.len();
+        for para in 0..count {
+            self.reflow_hf_paragraph(section_idx, false, apply_to, para);
+        }
+        self.sync_master_page_edit(section_idx, apply_to);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok("{\"ok\":true}".to_string())
+    }
+
     pub fn delete_master_page_native(
         &mut self,
         section_idx: usize,

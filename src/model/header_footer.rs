@@ -109,6 +109,32 @@ pub struct MasterPage {
     pub raw_list_header: Vec<u8>,
 }
 
+impl MasterPage {
+    /// 바탕쪽 문단 `para`에 적용되는 단 정의의 (문단, 컨트롤) 번호. 본문처럼 그 문단까지의 마지막 정의이고,
+    /// 앞에 없으면 첫 정의다.
+    pub fn column_def_position(&self, para: usize) -> Option<(usize, usize)> {
+        let is_def =
+            |c: &super::control::Control| matches!(c, super::control::Control::ColumnDef(_));
+        let last = para.min(self.paragraphs.len().checked_sub(1)?);
+        (0..=last)
+            .rev()
+            .find_map(|p| Some((p, self.paragraphs[p].controls.iter().rposition(is_def)?)))
+            .or_else(|| {
+                (last + 1..self.paragraphs.len())
+                    .find_map(|p| Some((p, self.paragraphs[p].controls.iter().position(is_def)?)))
+            })
+    }
+
+    /// 바탕쪽 문단 `para`에 적용되는 단 정의(`column_def_position`).
+    pub fn column_def_at(&self, para: usize) -> Option<&super::page::ColumnDef> {
+        let (p, c) = self.column_def_position(para)?;
+        match &self.paragraphs[p].controls[c] {
+            super::control::Control::ColumnDef(def) => Some(def),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
