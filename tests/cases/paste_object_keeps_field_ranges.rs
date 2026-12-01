@@ -102,3 +102,58 @@ fn pasting_a_field_fragment_into_a_field_paragraph_keeps_both() {
         "{names:?}"
     );
 }
+
+/// 두 문단 조각(각주 포함)을 누름틀 바로 옆에 붙이면 누름틀은 그대로이고, 누름틀 안에 붙이면 한 문단
+/// 필드인 누름틀은 붙인 자리에서 닫혀 첫 문단에 남는다. HWP·HWPX로 저장해 다시 열어도 같다.
+#[test]
+fn pasting_a_two_paragraph_fragment_keeps_the_field_in_a_valid_range() {
+    for (logical, expected) in [
+        (1usize, ("값값", 3u64, 2u64, 4u64)),
+        (2, ("값", 2, 1, 2)),
+        (3, ("값값", 2, 1, 3)),
+        (4, ("값값", 2, 1, 3)),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다").unwrap();
+        core.split_paragraph_native(0, 0, 3, None).unwrap();
+        core.insert_text_native(0, 1, 0, "마바사").unwrap();
+        core.split_paragraph_native(0, 1, 3, None).unwrap();
+        core.insert_footnote_native(0, 0, 1).unwrap();
+        core.insert_text_native(0, 2, 0, "앞뒤끝").unwrap();
+        field(&mut core, 2, 1, "대상", "값값");
+        // 첫 문단 전체(각주 포함)와 둘째 문단 `마바`.
+        core.copy_selection_native(0, 0, 0, 1, 2).unwrap();
+        let result = core.paste_internal_logical_native(0, 2, logical).unwrap();
+        assert!(result.contains("\"ok\":true"), "{result}");
+        let summary = |core: &DocumentCore| -> Vec<(String, u64, u64, u64)> {
+            let fields: Vec<serde_json::Value> =
+                serde_json::from_str(&core.get_field_list_json()).unwrap();
+            fields
+                .iter()
+                .map(|f| {
+                    (
+                        f["value"].as_str().unwrap().to_owned(),
+                        f["location"]["paraIndex"].as_u64().unwrap(),
+                        f["startCharIdx"].as_u64().unwrap(),
+                        f["endCharIdx"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let after = summary(&core);
+        let (value, para, start, end) = expected;
+        assert_eq!(
+            after,
+            vec![(value.to_owned(), para, start, end)],
+            "붙인 자리 {logical}"
+        );
+        for (name, bytes) in [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(summary(&reopened), after, "{name} 다시 열기");
+        }
+    }
+}
