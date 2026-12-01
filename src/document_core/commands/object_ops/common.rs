@@ -200,13 +200,27 @@ impl DocumentCore {
         c.attr = (c.attr & !Self::COMMON_OBJ_ATTR_KNOWN_MASK)
             | (packed & Self::COMMON_OBJ_ATTR_KNOWN_MASK);
     }
+    /// 글 없이 글자 자리를 차지하지 않는 조판 부호(구역·단 정의, 머리말·꼬리말, 쪽 번호 위치·감추기,
+    /// 새 번호, 숨은 설명, 책갈피 등)만 든 빈 줄인가. 한컴처럼 그 줄에 표를 넣으면 부호와 같은 문단에 둔다.
     pub(crate) fn is_structure_only_empty_paragraph(para: &Paragraph) -> bool {
         para.text.is_empty()
             && !para.controls.is_empty()
-            && para
-                .controls
-                .iter()
-                .all(|ctrl| matches!(ctrl, Control::SectionDef(_) | Control::ColumnDef(_)))
+            && para.controls.iter().all(|ctrl| {
+                matches!(
+                    ctrl,
+                    Control::SectionDef(_)
+                        | Control::ColumnDef(_)
+                        | Control::Header(_)
+                        | Control::Footer(_)
+                        | Control::PageNumberPos(_)
+                        | Control::PageHide(_)
+                        | Control::PageNumCtrl(_)
+                        | Control::NewNumber(_)
+                        | Control::HiddenComment(_)
+                        | Control::Bookmark(_)
+                        | Control::IndexMark(_)
+                )
+            })
     }
     /// 본문 컨트롤 배열의 변경을 활성 누름틀의 같은 소유 주소에 반영한다.
     /// 셀 안의 필드는 맨 앞 경로가 본문 소유자이고, 나머지 경로와 필드 번호는 그대로다.
