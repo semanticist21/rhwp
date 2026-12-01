@@ -12680,9 +12680,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 내부 클립보드의 떠 있는 개체를 문단을 나누지 않고 캐럿 문단의 논리 자리에 붙인다.
+    /// 내부 클립보드의 그림·도형을 문단을 나누지 않고 캐럿 문단의 논리 자리에 붙인다.
     ///
-    /// 반환값: JSON `{"ok":true,"paraIdx":<idx>,"controlIdx":<idx>}`
+    /// 반환값: JSON `{"ok":true,"paraIdx":<idx>,"controlIdx":<idx>,"inline":<bool>}`
     #[wasm_bindgen(js_name = pasteControlInPlace)]
     pub fn paste_control_in_place(
         &mut self,

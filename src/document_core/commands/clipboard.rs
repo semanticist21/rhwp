@@ -1834,11 +1834,11 @@ impl DocumentCore {
         }
     }
 
-    /// 클립보드의 떠 있는 개체 하나를 문단을 나누지 않고 캐럿 문단의 논리 자리 `logical` 에 둔다.
-    /// 한/글처럼 같은 문단에 이미 떠 있는 개체의 기준 문단과 어울림 자리가 그대로다.
-    /// 떠 있는 그림·도형 하나가 아니면 `ok:false` 를 돌려준다.
+    /// 클립보드의 그림·도형 하나를 문단을 나누지 않고 캐럿 문단의 논리 자리 `logical` 에 둔다.
+    /// 한/글처럼 같은 문단에 이미 떠 있는 개체의 기준 문단과 어울림 자리, 누름틀 범위가 그대로다.
+    /// 글자처럼 취급한 개체는 그 자리의 글자 칸이 된다. 그림·도형 하나가 아니면 `ok:false` 를 돌려준다.
     ///
-    /// 반환값: JSON `{"ok":true,"paraIdx":<idx>,"controlIdx":<idx>}`
+    /// 반환값: JSON `{"ok":true,"paraIdx":<idx>,"controlIdx":<idx>,"inline":<bool>}`
     pub fn paste_control_in_place_native(
         &mut self,
         section_idx: usize,
@@ -1848,17 +1848,11 @@ impl DocumentCore {
         let mut clip_para = match self.clipboard.as_ref().and_then(|c| c.paragraphs.first()) {
             Some(p)
                 if p.controls.len() == 1
-                    && matches!(
-                        &p.controls[0],
-                        Control::Picture(pic) if !pic.common.treat_as_char
-                    ) | matches!(
-                        &p.controls[0],
-                        Control::Shape(shape) if !shape.common().treat_as_char
-                    ) =>
+                    && matches!(p.controls[0], Control::Picture(_) | Control::Shape(_)) =>
             {
                 p.clone()
             }
-            _ => return Ok("{\"ok\":false,\"error\":\"no floating object in clipboard\"}".into()),
+            _ => return Ok("{\"ok\":false,\"error\":\"no picture or shape in clipboard\"}".into()),
         };
         let para = self
             .document
@@ -1877,8 +1871,14 @@ impl DocumentCore {
             std::slice::from_mut(&mut clip_para),
         )?;
         let mut control = clip_para.controls.remove(0);
+        let inline = match &control {
+            Control::Picture(pic) => pic.common.treat_as_char,
+            Control::Shape(shape) => shape.common().treat_as_char,
+            _ => false,
+        };
         self.cascade_pasted_control(Some(&mut control));
         self.document.sections[section_idx].raw_stream = None;
+        // ponytail: 같은 글자 자리에 개체가 여럿이면 캐럿과 무관하게 그 자리 개체들 뒤에 둔다.
         let control_idx = Self::insert_inline_control(
             &mut self.document.sections[section_idx].paragraphs[para_idx],
             text_offset,
@@ -1899,8 +1899,8 @@ impl DocumentCore {
             para: para_idx,
         });
         Ok(super::super::helpers::json_ok_with(&format!(
-            "\"paraIdx\":{},\"controlIdx\":{}",
-            para_idx, control_idx
+            "\"paraIdx\":{},\"controlIdx\":{},\"inline\":{}",
+            para_idx, control_idx, inline
         )))
     }
 

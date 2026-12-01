@@ -71,7 +71,7 @@ fn floating_object_pastes_into_its_caret_paragraph_without_splitting() {
 }
 
 #[test]
-fn in_place_paste_declines_an_inline_object() {
+fn inline_object_pastes_in_place_as_a_character_slot() {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
     core.insert_text_native(0, 0, 0, "앞뒤").unwrap();
@@ -98,5 +98,19 @@ fn in_place_paste_declines_an_inline_object() {
         .unwrap();
     core.copy_control_native(0, 0, &[], ci).unwrap();
     let result = core.paste_control_in_place_native(0, 0, 0).unwrap();
-    assert!(result.contains("\"ok\":false"), "{result}");
+    assert!(result.contains("\"inline\":true"), "{result}");
+    let after = snapshot(&core);
+    assert_eq!(after.0, 1);
+    assert_eq!(
+        after.2.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![0, 1],
+        "새 글자처럼 취급한 도형은 문단 처음 칸에 든다"
+    );
+    for (name, bytes) in [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(snapshot(&reopened), after, "{name} 다시 열기");
+    }
 }
