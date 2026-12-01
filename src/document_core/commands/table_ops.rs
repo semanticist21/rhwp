@@ -252,9 +252,6 @@ impl DocumentCore {
         control_idx: usize,
         at_row: u16,
     ) -> Result<String, HwpError> {
-        use crate::model::control::Control;
-        use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
-
         let inherit_text_reflow =
             self.table_text_reflowed_path_exists(section_idx, parent_para_idx, control_idx);
         let host_para_shape_id;
@@ -277,139 +274,14 @@ impl DocumentCore {
         // 분할은 자식의 복제가 아니라 이동이다. 새로 생기는 뒤 표만 문서 전체의
         // 미사용 ID를 받는다. 할당 실패 시 원본 표를 변경하지 않는다.
         let back_id = super::clone_identity::next_instance_id(&self.document)?;
-        let back_table = {
-            let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            if at_row == 0 {
-                return Err(HwpError::RenderError(
-                    "첫 번째 줄에서는 표 나누기를 할 수 없습니다".to_string(),
-                ));
-            }
-            if at_row >= table.row_count {
-                return Err(HwpError::RenderError(format!(
-                    "행 인덱스 {} 범위 초과 (총 {}행)",
-                    at_row, table.row_count
-                )));
-            }
-            // 손상된 row/span은 이후 row 이동·그리드 재구축에서 overflow나 wrap을
-            // 만들 수 있으므로, 어떤 문서 변형보다 먼저 거절한다. 세로 병합 셀이
-            // 분할 행을 가로지르면 양쪽 어디에도 온전히 속할 수 없다 — 한컴도 이
-            // 경우 나누기를 막는다.
-            for cell in &table.cells {
-                let row_end = u32::from(cell.row) + u32::from(cell.row_span);
-                if cell.row_span == 0 || row_end > u32::from(table.row_count) {
-                    return Err(HwpError::RenderError(format!(
-                        "손상된 표 셀 행 범위: row={}, row_span={}, 총 {}행",
-                        cell.row, cell.row_span, table.row_count
-                    )));
-                }
-                if cell.row < at_row && row_end > u32::from(at_row) {
-                    return Err(HwpError::RenderError(
-                        "세로로 합쳐진 셀이 걸쳐 있어 이 위치에서 나눌 수 없습니다".to_string(),
-                    ));
-                }
-            }
+        let back_table = split_table_rows(
+            self.get_table_mut(section_idx, parent_para_idx, control_idx)?,
+            at_row,
+            back_id,
+        )?;
 
-            // 뒤 표: 속성 상속을 위해 통째로 복제한 뒤 행을 갈라낸다.
-            let original_table_width = table.common.width;
-            let mut back = table.clone();
-            back.cells.retain(|c| c.row >= at_row);
-            for cell in &mut back.cells {
-                cell.row -= at_row;
-            }
-            back.row_count -= at_row;
-            // row_sizes(행별 셀 수)는 산술 분할 대신 셀에서 재계산한다 — 파싱이
-            // 불완전해 row_sizes 가 row_count 와 어긋난 문서에서도 직렬화가 깨지지
-            // 않게 한다.
-            back.rebuild_row_sizes();
-            // 캡션은 앞 표에 남긴다.
-            back.caption = None;
-            // zone(셀 영역 서식)은 행 범위로 갈라 보존한다. 분할선을 가로지르는
-            // zone 은 양쪽으로 잘라 담는다 (서식 무음 소실 방지).
-            back.zones = table
-                .zones
-                .iter()
-                .filter(|z| z.end_row >= at_row)
-                .map(|z| {
-                    let mut z = z.clone();
-                    z.start_row = z.start_row.saturating_sub(at_row);
-                    z.end_row -= at_row;
-                    z
-                })
-                .collect();
-            // 앞 표와 이동한 셀/내부 컨트롤의 신원은 유지한다.
-            back.common.instance_id = back_id;
-            if back.raw_ctrl_data.len() >= common_obj_offsets::INSTANCE_ID.end {
-                back.raw_ctrl_data[common_obj_offsets::INSTANCE_ID]
-                    .copy_from_slice(&back_id.to_le_bytes());
-            }
-            back.rebuild_grid();
-            back.update_ctrl_dimensions();
-            back.common.width = original_table_width;
-            if back.raw_ctrl_data.len() >= common_obj_offsets::WIDTH.end {
-                back.raw_ctrl_data[common_obj_offsets::WIDTH]
-                    .copy_from_slice(&original_table_width.to_le_bytes());
-            }
-
-            // 앞 표: at_row 이후를 잘라낸다.
-            table.cells.retain(|c| c.row < at_row);
-            table.row_count = at_row;
-            table.rebuild_row_sizes();
-            table.zones.retain(|z| z.start_row < at_row);
-            for z in &mut table.zones {
-                if z.end_row >= at_row {
-                    z.end_row = at_row - 1;
-                }
-            }
-            table.rebuild_grid();
-            table.update_ctrl_dimensions();
-            table.common.width = original_table_width;
-            if table.raw_ctrl_data.len() >= common_obj_offsets::WIDTH.end {
-                table.raw_ctrl_data[common_obj_offsets::WIDTH]
-                    .copy_from_slice(&original_table_width.to_le_bytes());
-            }
-            back
-        };
-
-        // 사이 빈 문단 + 뒤 표 host 문단 (create_table_native 의 문단 골격과 동일 계약).
-        let make_raw_header_extra = || {
-            let mut extra = vec![0u8; 10];
-            extra[0..2].copy_from_slice(&1u16.to_le_bytes());
-            extra[4..6].copy_from_slice(&1u16.to_le_bytes());
-            extra
-        };
-        let make_skeleton_para = || Paragraph {
-            text: String::new(),
-            char_count: 1,
-            control_mask: 0,
-            char_shapes: vec![CharShapeRef {
-                start_pos: 0,
-                char_shape_id: host_char_shape_id,
-            }],
-            line_segs: vec![LineSeg {
-                text_start: 0,
-                line_height: 1000,
-                text_height: 1000,
-                baseline_distance: 850,
-                line_spacing: 600,
-                segment_width: 0,
-                tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
-                ..Default::default()
-            }],
-            para_shape_id: host_para_shape_id,
-            style_id: 0,
-            has_para_text: false,
-            raw_header_extra: make_raw_header_extra(),
-            ..Default::default()
-        };
-        let between_para = make_skeleton_para();
-        let back_para = Paragraph {
-            char_count: 9, // 확장 제어문자(8) + 문단끝(1)
-            control_mask: 0x0000_0800,
-            controls: vec![Control::Table(Box::new(back_table))],
-            ctrl_data_records: vec![None],
-            has_para_text: true,
-            ..make_skeleton_para()
-        };
+        let [between_para, back_para] =
+            split_table_paragraphs(host_para_shape_id, host_char_shape_id, back_table);
 
         let paragraphs = &mut self.document.sections[section_idx].paragraphs;
         paragraphs.insert(parent_para_idx + 1, between_para);
@@ -477,56 +349,7 @@ impl DocumentCore {
             if parent_para_idx >= section.paragraphs.len() {
                 return Err(HwpError::RenderError("문단 인덱스 범위 초과".to_string()));
             }
-            let mut found: Option<(usize, usize, u16, u16)> = None;
-            for (idx, para) in section
-                .paragraphs
-                .iter()
-                .enumerate()
-                .skip(parent_para_idx + 1)
-            {
-                let table_ctrl = para
-                    .controls
-                    .iter()
-                    .position(|c| matches!(c, Control::Table(_)));
-                if let Some(ci) = table_ctrl {
-                    // host 문단에 표 외 내용이 있으면 한컴과 동일하게 거부.
-                    if !para.text.trim().is_empty() || para.controls.len() != 1 {
-                        return Err(HwpError::RenderError(
-                            "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
-                        ));
-                    }
-                    let Control::Table(back) = &para.controls[ci] else {
-                        unreachable!("표 컨트롤 위치 확인됨")
-                    };
-                    // 뒤 표 캡션은 무음 소실 대신 명시 거부 — 사용자가 캡션을
-                    // 지우고 다시 시도할 수 있게 한다.
-                    if back.caption.is_some() {
-                        return Err(HwpError::RenderError(
-                            "뒤 표에 캡션이 있어 붙일 수 없습니다. 캡션을 지운 뒤 다시 시도하세요"
-                                .to_string(),
-                        ));
-                    }
-                    // row_count 뿐 아니라 셀·zone·행별 폭이 실제로 참조하는 최대
-                    // 행도 함께 잰다 — 손상 문서는 row_count 범위 밖 행을 가질 수
-                    // 있고, 그대로 오프셋을 더하면 u16 오버플로가 난다.
-                    let max_row = back
-                        .cells
-                        .iter()
-                        .map(|c| c.row)
-                        .chain(back.zones.iter().map(|z| z.start_row.max(z.end_row)))
-                        .max()
-                        .unwrap_or(0)
-                        .max(back.row_count.saturating_sub(1));
-                    found = Some((idx, ci, back.row_count, max_row));
-                    break;
-                }
-                if !para.text.trim().is_empty() || !para.controls.is_empty() {
-                    return Err(HwpError::RenderError(
-                        "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
-                    ));
-                }
-            }
-            found.ok_or_else(|| HwpError::RenderError("붙일 다음 표가 없습니다".to_string()))?
+            next_table_to_attach(&section.paragraphs, parent_para_idx)?
         };
         let merged_text_reflow =
             self.table_text_reflowed_path_exists(section_idx, parent_para_idx, control_idx)
@@ -564,26 +387,7 @@ impl DocumentCore {
         //    실패하지 않는다 — borrow 를 좁히기 위한 재조회일 뿐이다.)
         {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            let mut back_cells = back_table.cells;
-            for cell in &mut back_cells {
-                cell.row += front_rows;
-            }
-            table.cells.extend(back_cells);
-            table.row_count += back_table.row_count;
-            // row_sizes(행별 셀 수)는 이어붙인 셀에서 재계산한다 — 어느 쪽이든
-            // row_sizes 가 어긋나 있던 문서에서도 결과가 자기 일관된다.
-            table.rebuild_row_sizes();
-            table.col_count = table.col_count.max(back_table.col_count);
-            // 폭은 아래 update_ctrl_dimensions() 가 병합된 칸 폭에서 재계산한다.
-            // zone 서식 보존: 뒤 표 zone 은 행 오프셋을 더해 이어 붙인다.
-            let mut back_zones = back_table.zones;
-            for z in &mut back_zones {
-                z.start_row += front_rows;
-                z.end_row += front_rows;
-            }
-            table.zones.extend(back_zones);
-            table.rebuild_grid();
-            table.update_ctrl_dimensions();
+            append_table_rows(table, back_table, front_rows);
         }
 
         // 5) 사이 빈 문단들과 뒤 표 host 문단 제거.
@@ -3460,36 +3264,7 @@ impl DocumentCore {
 
         let is_treat_as_char = (table.attr & 0x01) != 0;
 
-        // [#6388] 현재 오프셋은 `common` 에서 읽는다 — 종전에는 raw 에서 읽어서 raw 가 빈
-        // 표(HWPX 파스본)를 다루려면 0 확장이 필요했고, 그 확장이 저장 경로를 파괴했다.
-        // `common` 이 정본으로 안전한 근거: 파스본 표 6708개에서 raw V/H_OFFSET 과
-        // `common.vertical_offset`/`horizontal_offset` 불일치가 0건이다(실측).
-        // 쓰기는 `common` 에 하고 raw 에는 길이가 허락할 때만 덧쓴다(dual-write 유지).
-
-        // vertical_offset: CommonObjAttr::V_OFFSET (i32 LE)
-        let mut new_v = if delta_v != 0 {
-            let nv = (table.common.vertical_offset as i32).wrapping_add(delta_v);
-            table.common.vertical_offset = nv as u32;
-            patch_raw_ctrl_field(
-                &mut table.raw_ctrl_data,
-                common_obj_offsets::V_OFFSET,
-                &nv.to_le_bytes(),
-            );
-            nv
-        } else {
-            table.common.vertical_offset as i32
-        };
-
-        // horizontal_offset: CommonObjAttr::H_OFFSET (i32 LE)
-        if delta_h != 0 {
-            let new_h = (table.common.horizontal_offset as i32).wrapping_add(delta_h);
-            table.common.horizontal_offset = new_h as u32;
-            patch_raw_ctrl_field(
-                &mut table.raw_ctrl_data,
-                common_obj_offsets::H_OFFSET,
-                &new_h.to_le_bytes(),
-            );
-        }
+        let mut new_v = shift_table_offset(table, delta_h, delta_v);
 
         // treat_as_char 표: 문단 경계를 넘으면 문단 이동 (다중 경계 루프)
         let mut result_ppi = parent_para_idx;
@@ -4921,6 +4696,273 @@ impl DocumentCore {
         self.paginate_if_needed();
         Ok(r#"{"ok":true,"moved":true}"#.to_string())
     }
+}
+
+/// 표 위치 오프셋을 옮기고 새 세로 오프셋을 돌려준다 (본문·셀 경로 표 옮기기 공통).
+pub(super) fn shift_table_offset(
+    table: &mut crate::model::table::Table,
+    delta_h: i32,
+    delta_v: i32,
+) -> i32 {
+    // [#6388] 현재 오프셋은 `common` 에서 읽는다 — 종전에는 raw 에서 읽어서 raw 가 빈
+    // 표(HWPX 파스본)를 다루려면 0 확장이 필요했고, 그 확장이 저장 경로를 파괴했다.
+    // `common` 이 정본으로 안전한 근거: 파스본 표 6708개에서 raw V/H_OFFSET 과
+    // `common.vertical_offset`/`horizontal_offset` 불일치가 0건이다(실측).
+    // 쓰기는 `common` 에 하고 raw 에는 길이가 허락할 때만 덧쓴다(dual-write 유지).
+
+    // vertical_offset: CommonObjAttr::V_OFFSET (i32 LE)
+    let new_v = if delta_v != 0 {
+        let nv = (table.common.vertical_offset as i32).wrapping_add(delta_v);
+        table.common.vertical_offset = nv as u32;
+        patch_raw_ctrl_field(
+            &mut table.raw_ctrl_data,
+            common_obj_offsets::V_OFFSET,
+            &nv.to_le_bytes(),
+        );
+        nv
+    } else {
+        table.common.vertical_offset as i32
+    };
+
+    // horizontal_offset: CommonObjAttr::H_OFFSET (i32 LE)
+    if delta_h != 0 {
+        let new_h = (table.common.horizontal_offset as i32).wrapping_add(delta_h);
+        table.common.horizontal_offset = new_h as u32;
+        patch_raw_ctrl_field(
+            &mut table.raw_ctrl_data,
+            common_obj_offsets::H_OFFSET,
+            &new_h.to_le_bytes(),
+        );
+    }
+    new_v
+}
+
+/// `host` 문단의 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 사이에는 빈 문단만
+/// 허용한다 (본문·셀 경로 표 붙이기 공통).
+pub(super) fn next_table_to_attach(
+    paragraphs: &[crate::model::paragraph::Paragraph],
+    parent_para_idx: usize,
+) -> Result<(usize, usize, u16, u16), HwpError> {
+    let mut found: Option<(usize, usize, u16, u16)> = None;
+    for (idx, para) in paragraphs.iter().enumerate().skip(parent_para_idx + 1) {
+        let table_ctrl = para
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Table(_)));
+        if let Some(ci) = table_ctrl {
+            // host 문단에 표 외 내용이 있으면 한컴과 동일하게 거부.
+            if !para.text.trim().is_empty() || para.controls.len() != 1 {
+                return Err(HwpError::RenderError(
+                    "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
+                ));
+            }
+            let Control::Table(back) = &para.controls[ci] else {
+                unreachable!("표 컨트롤 위치 확인됨")
+            };
+            // 뒤 표 캡션은 무음 소실 대신 명시 거부 — 사용자가 캡션을
+            // 지우고 다시 시도할 수 있게 한다.
+            if back.caption.is_some() {
+                return Err(HwpError::RenderError(
+                    "뒤 표에 캡션이 있어 붙일 수 없습니다. 캡션을 지운 뒤 다시 시도하세요"
+                        .to_string(),
+                ));
+            }
+            // row_count 뿐 아니라 셀·zone·행별 폭이 실제로 참조하는 최대
+            // 행도 함께 잰다 — 손상 문서는 row_count 범위 밖 행을 가질 수
+            // 있고, 그대로 오프셋을 더하면 u16 오버플로가 난다.
+            let max_row = back
+                .cells
+                .iter()
+                .map(|c| c.row)
+                .chain(back.zones.iter().map(|z| z.start_row.max(z.end_row)))
+                .max()
+                .unwrap_or(0)
+                .max(back.row_count.saturating_sub(1));
+            found = Some((idx, ci, back.row_count, max_row));
+            break;
+        }
+        if !para.text.trim().is_empty() || !para.controls.is_empty() {
+            return Err(HwpError::RenderError(
+                "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
+            ));
+        }
+    }
+    found.ok_or_else(|| HwpError::RenderError("붙일 다음 표가 없습니다".to_string()))
+}
+
+/// 앞 표 끝에 뒤 표의 줄을 잇는다. 폭은 합친 칸 폭에서 다시 잰다 (본문·셀 경로 표 붙이기 공통).
+pub(super) fn append_table_rows(
+    table: &mut crate::model::table::Table,
+    back_table: crate::model::table::Table,
+    front_rows: u16,
+) {
+    let mut back_cells = back_table.cells;
+    for cell in &mut back_cells {
+        cell.row += front_rows;
+    }
+    table.cells.extend(back_cells);
+    table.row_count += back_table.row_count;
+    // row_sizes(행별 셀 수)는 이어붙인 셀에서 재계산한다 — 어느 쪽이든
+    // row_sizes 가 어긋나 있던 문서에서도 결과가 자기 일관된다.
+    table.rebuild_row_sizes();
+    table.col_count = table.col_count.max(back_table.col_count);
+    // 폭은 아래 update_ctrl_dimensions() 가 병합된 칸 폭에서 재계산한다.
+    // zone 서식 보존: 뒤 표 zone 은 행 오프셋을 더해 이어 붙인다.
+    let mut back_zones = back_table.zones;
+    for z in &mut back_zones {
+        z.start_row += front_rows;
+        z.end_row += front_rows;
+    }
+    table.zones.extend(back_zones);
+    table.rebuild_grid();
+    table.update_ctrl_dimensions();
+}
+
+/// 표 나누기의 사이 빈 문단과 뒤 표 문단 (create_table_native 의 문단 골격과 동일 계약).
+pub(super) fn split_table_paragraphs(
+    host_para_shape_id: u16,
+    host_char_shape_id: u32,
+    back_table: crate::model::table::Table,
+) -> [crate::model::paragraph::Paragraph; 2] {
+    use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
+    let make_raw_header_extra = || {
+        let mut extra = vec![0u8; 10];
+        extra[0..2].copy_from_slice(&1u16.to_le_bytes());
+        extra[4..6].copy_from_slice(&1u16.to_le_bytes());
+        extra
+    };
+    let make_skeleton_para = || Paragraph {
+        text: String::new(),
+        char_count: 1,
+        control_mask: 0,
+        char_shapes: vec![CharShapeRef {
+            start_pos: 0,
+            char_shape_id: host_char_shape_id,
+        }],
+        line_segs: vec![LineSeg {
+            text_start: 0,
+            line_height: 1000,
+            text_height: 1000,
+            baseline_distance: 850,
+            line_spacing: 600,
+            segment_width: 0,
+            tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
+            ..Default::default()
+        }],
+        para_shape_id: host_para_shape_id,
+        style_id: 0,
+        has_para_text: false,
+        raw_header_extra: make_raw_header_extra(),
+        ..Default::default()
+    };
+    let back_para = Paragraph {
+        char_count: 9, // 확장 제어문자(8) + 문단끝(1)
+        control_mask: 0x0000_0800,
+        controls: vec![Control::Table(Box::new(back_table))],
+        ctrl_data_records: vec![None],
+        has_para_text: true,
+        ..make_skeleton_para()
+    };
+    [make_skeleton_para(), back_para]
+}
+
+/// 표를 `at_row` 줄에서 갈라 앞 표만 남기고 뒤 표를 돌려준다 (본문·셀 경로 표 나누기 공통).
+///
+/// 뒤 표는 앞 표의 속성을 상속하고 `back_id` 신원을 받는다. 캡션은 앞 표에 남긴다.
+/// 거절할 때는 표를 바꾸지 않는다.
+pub(super) fn split_table_rows(
+    table: &mut crate::model::table::Table,
+    at_row: u16,
+    back_id: u32,
+) -> Result<crate::model::table::Table, HwpError> {
+    if at_row == 0 {
+        return Err(HwpError::RenderError(
+            "첫 번째 줄에서는 표 나누기를 할 수 없습니다".to_string(),
+        ));
+    }
+    if at_row >= table.row_count {
+        return Err(HwpError::RenderError(format!(
+            "행 인덱스 {} 범위 초과 (총 {}행)",
+            at_row, table.row_count
+        )));
+    }
+    // 손상된 row/span은 이후 row 이동·그리드 재구축에서 overflow나 wrap을
+    // 만들 수 있으므로, 어떤 문서 변형보다 먼저 거절한다. 세로 병합 셀이
+    // 분할 행을 가로지르면 양쪽 어디에도 온전히 속할 수 없다 — 한컴도 이
+    // 경우 나누기를 막는다.
+    for cell in &table.cells {
+        let row_end = u32::from(cell.row) + u32::from(cell.row_span);
+        if cell.row_span == 0 || row_end > u32::from(table.row_count) {
+            return Err(HwpError::RenderError(format!(
+                "손상된 표 셀 행 범위: row={}, row_span={}, 총 {}행",
+                cell.row, cell.row_span, table.row_count
+            )));
+        }
+        if cell.row < at_row && row_end > u32::from(at_row) {
+            return Err(HwpError::RenderError(
+                "세로로 합쳐진 셀이 걸쳐 있어 이 위치에서 나눌 수 없습니다".to_string(),
+            ));
+        }
+    }
+
+    // 뒤 표: 속성 상속을 위해 통째로 복제한 뒤 행을 갈라낸다.
+    let original_table_width = table.common.width;
+    let mut back = table.clone();
+    back.cells.retain(|c| c.row >= at_row);
+    for cell in &mut back.cells {
+        cell.row -= at_row;
+    }
+    back.row_count -= at_row;
+    // row_sizes(행별 셀 수)는 산술 분할 대신 셀에서 재계산한다 — 파싱이
+    // 불완전해 row_sizes 가 row_count 와 어긋난 문서에서도 직렬화가 깨지지
+    // 않게 한다.
+    back.rebuild_row_sizes();
+    // 캡션은 앞 표에 남긴다.
+    back.caption = None;
+    // zone(셀 영역 서식)은 행 범위로 갈라 보존한다. 분할선을 가로지르는
+    // zone 은 양쪽으로 잘라 담는다 (서식 무음 소실 방지).
+    back.zones = table
+        .zones
+        .iter()
+        .filter(|z| z.end_row >= at_row)
+        .map(|z| {
+            let mut z = z.clone();
+            z.start_row = z.start_row.saturating_sub(at_row);
+            z.end_row -= at_row;
+            z
+        })
+        .collect();
+    // 앞 표와 이동한 셀/내부 컨트롤의 신원은 유지한다.
+    back.common.instance_id = back_id;
+    if back.raw_ctrl_data.len() >= common_obj_offsets::INSTANCE_ID.end {
+        back.raw_ctrl_data[common_obj_offsets::INSTANCE_ID].copy_from_slice(&back_id.to_le_bytes());
+    }
+    back.rebuild_grid();
+    back.update_ctrl_dimensions();
+    back.common.width = original_table_width;
+    if back.raw_ctrl_data.len() >= common_obj_offsets::WIDTH.end {
+        back.raw_ctrl_data[common_obj_offsets::WIDTH]
+            .copy_from_slice(&original_table_width.to_le_bytes());
+    }
+
+    // 앞 표: at_row 이후를 잘라낸다.
+    table.cells.retain(|c| c.row < at_row);
+    table.row_count = at_row;
+    table.rebuild_row_sizes();
+    table.zones.retain(|z| z.start_row < at_row);
+    for z in &mut table.zones {
+        if z.end_row >= at_row {
+            z.end_row = at_row - 1;
+        }
+    }
+    table.rebuild_grid();
+    table.update_ctrl_dimensions();
+    table.common.width = original_table_width;
+    if table.raw_ctrl_data.len() >= common_obj_offsets::WIDTH.end {
+        table.raw_ctrl_data[common_obj_offsets::WIDTH]
+            .copy_from_slice(&original_table_width.to_le_bytes());
+    }
+    Ok(back)
 }
 
 /// 표에서 계산식을 셀 글 값으로 평가한다. (결과, 참조한 (열, 행), 결과 셀 번호)

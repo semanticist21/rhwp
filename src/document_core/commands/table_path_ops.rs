@@ -661,6 +661,179 @@ impl DocumentCore {
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(transpose_json(rows, cols))
     }
+
+    /// 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 둘로 나눈다(`splitTable`의 경로판).
+    /// 뒤 표는 표를 담은 칸 문단 목록에서 빈 문단 하나 건너 새 문단에 놓인다. 깊이 1이면 평면 API다.
+    /// 반환: `{"ok":true,"frontRows":..,"backParaIdx":..}` — 경로판의 `backParaIdx`는 칸 문단 번호다.
+    pub fn split_table_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        at_row: u16,
+    ) -> Result<String, HwpError> {
+        let Some(&(control_idx, _, _)) = path.last() else {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        };
+        if path.len() == 1 {
+            return self.split_table_native(section_idx, parent_para_idx, control_idx, at_row);
+        }
+        let depth = path.len() - 1;
+        let container = &path[..depth];
+        let host = container[depth - 1].2;
+        let (para_shape, char_shape) = {
+            let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, container)?;
+            (
+                para.para_shape_id,
+                para.char_shapes.first().map_or(0, |cs| cs.char_shape_id),
+            )
+        };
+        let back_id = crate::model::identity::next_instance_id(&self.document)?;
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        let back = super::table_ops::split_table_rows(table, at_row, back_id)?;
+        let [between, back_para] =
+            super::table_ops::split_table_paragraphs(para_shape, char_shape, back);
+        let paras =
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+        paras.insert(host + 1, between);
+        paras.insert(host + 2, back_para);
+        mark_last_paragraph(paras);
+        self.document.sections[section_idx].raw_stream = None;
+        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..host + 3);
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok(json_ok_with(&format!(
+            "\"frontRows\":{},\"backParaIdx\":{}",
+            at_row,
+            host + 2
+        )))
+    }
+
+    /// 경로의 표에 같은 칸 문단 목록의 다음 표를 이어 붙인다(`mergeTableWithNext`의 경로판).
+    /// 사이에는 빈 문단만 있어야 한다. 깊이 1이면 평면 API다. 반환: `{"ok":true,"rowCount":..}`.
+    pub fn merge_table_with_next_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<String, HwpError> {
+        use crate::model::control::Control;
+        let Some(&(control_idx, _, _)) = path.last() else {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        };
+        if path.len() == 1 {
+            return self.merge_table_with_next_native(section_idx, parent_para_idx, control_idx);
+        }
+        let depth = path.len() - 1;
+        let container = &path[..depth];
+        let host = container[depth - 1].2;
+        let front_rows = self
+            .resolve_table_by_path(section_idx, parent_para_idx, path)?
+            .row_count;
+        let paras =
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+        let (back_para, back_ctrl, back_rows, back_max_row) =
+            super::table_ops::next_table_to_attach(paras, host)?;
+        if u32::from(front_rows) + u32::from(back_rows.max(back_max_row)) > u32::from(u16::MAX) {
+            return Err(HwpError::RenderError(
+                "붙인 표의 행 수가 최대치(65535)를 넘습니다".to_string(),
+            ));
+        }
+        let Control::Table(back) = paras[back_para].controls.remove(back_ctrl) else {
+            unreachable!("표 컨트롤 위치 확인됨")
+        };
+        paras.drain(host + 1..=back_para);
+        mark_last_paragraph(paras);
+        self.document.sections[section_idx].raw_stream = None;
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        super::table_ops::append_table_rows(table, *back, front_rows);
+        let rows = table.row_count;
+        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..host + 1);
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok(json_ok_with(&format!("\"rowCount\":{}", rows)))
+    }
+
+    /// 경로의 표 위치 오프셋을 옮긴다(`moveTableOffset`의 경로판). 칸 안 표는 칸 문단을 바꿔 가며
+    /// 옮기지 않고 오프셋만 고친다. 깊이 1이면 평면 API다. 반환: `{"ok":true}`.
+    pub fn move_table_offset_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        delta_h: i32,
+        delta_v: i32,
+    ) -> Result<String, HwpError> {
+        let Some(&(control_idx, _, _)) = path.last() else {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        };
+        if path.len() == 1 {
+            return self.move_table_offset_native(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                delta_h,
+                delta_v,
+            );
+        }
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        super::table_ops::shift_table_offset(table, delta_h, delta_v);
+        self.document.sections[section_idx].raw_stream = None;
+        self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &[]);
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok("{\"ok\":true}".into())
+    }
+
+    /// 경로의 표를 `edit`로 고친 뒤 모든 칸을 다시 짠다. 엔진 밖(래퍼 crate의 표 뒤집기)에서 칸 안
+    /// 표·머리말/꼬리말 표를 고칠 때 쓴다. 깊이 2 이상 경로만 받는다.
+    pub fn edit_nested_table_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        edit: impl FnOnce(&mut Table) -> Result<(), String>,
+    ) -> Result<(), HwpError> {
+        if path.len() < 2 {
+            return Err(HwpError::RenderError("칸 안 표의 경로가 아닙니다".into()));
+        }
+        self.document.sections[section_idx].raw_stream = None;
+        self.edit_table_by_path(section_idx, parent_para_idx, path, false, Reflow::All, edit)?;
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok(())
+    }
+
+    /// 칸(머리말·꼬리말) 문단 목록 `container`에서 `paras` 문단을 다시 짜고 그 첫 문단부터 줄 위치를
+    /// 다시 쌓은 뒤 구역을 다시 조판한다. 문단을 넣거나 뺀 표 나누기·붙이기가 쓴다.
+    fn relayout_container_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        container: &[(usize, usize, usize)],
+        paras: std::ops::Range<usize>,
+    ) {
+        let first = paras.start;
+        for para in paras {
+            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, para);
+        }
+        self.recalculate_cell_paragraph_vpos_by_path(
+            section_idx,
+            parent_para_idx,
+            container,
+            first,
+            None,
+        );
+        self.mark_cell_control_dirty(section_idx, parent_para_idx, container[0].0);
+        self.document.sections[section_idx].raw_stream = None;
+        self.recompose_section(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+    }
+}
+
+/// 칸 문단 목록의 끝 표시(char_count MSB)는 마지막 문단에만 둔다.
+fn mark_last_paragraph(paras: &mut [crate::model::paragraph::Paragraph]) {
+    let last = paras.len().saturating_sub(1);
+    for (i, p) in paras.iter_mut().enumerate() {
+        p.char_count_msb = i == last;
+    }
 }
 
 fn transpose_json(source_rows: u16, source_cols: u16) -> String {

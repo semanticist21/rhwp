@@ -5134,6 +5134,63 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 나눈다. 경로의 마지막 마디가 그
+    /// 표의 칸이다. 깊이 1이면 `splitTable`과 같다. 경로판의 `backParaIdx`는 표를 담은 칸의 문단 번호다.
+    /// 반환: `{"ok":true,"frontRows":..,"backParaIdx":..}`
+    #[wasm_bindgen(js_name = splitTableByPath)]
+    pub fn split_table_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        at_row: u32,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        let at_row = row_index_from_u32(at_row)?;
+        self.split_table_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            at_row,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 셀 경로의 표에 같은 칸의 다음 표를 이어 붙인다. 깊이 1이면 `mergeTableWithNext`와 같다.
+    /// 반환: `{"ok":true,"rowCount":..}`
+    #[wasm_bindgen(js_name = mergeTableWithNextByPath)]
+    pub fn merge_table_with_next_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.merge_table_with_next_by_path(section_idx as usize, parent_para_idx as usize, &path)
+            .map_err(|e| e.into())
+    }
+
+    /// 셀 경로의 표 위치 오프셋을 옮긴다(HWPUNIT). 깊이 1이면 `moveTableOffset`과 같다.
+    #[wasm_bindgen(js_name = moveTableOffsetByPath)]
+    pub fn move_table_offset_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        delta_h: i32,
+        delta_v: i32,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.move_table_offset_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            delta_h,
+            delta_v,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)에 줄을 넣는다. 경로의 마지막 마디가 그 표의
     /// 칸이다(`resizeTableCellsByPath`와 같다). 깊이 1이면 `insertTableRow`와 같다.
     /// 반환: `{"ok":true,"rowCount":..,"colCount":..}`
