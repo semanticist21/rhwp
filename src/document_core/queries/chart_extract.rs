@@ -275,6 +275,29 @@ pub fn collect_charts(doc: &Document) -> Vec<ChartRef> {
             collect_from_paragraph(doc, para, section, paragraph, &[], 0, &mut out);
         }
     }
+    // 바탕쪽 차트는 본문 차트 순번이 흔들리지 않게 맨 뒤에 둔다. 바탕쪽 뿌리 셀 경로처럼 부모 문단은
+    // `MASTER_PAGE_ROOT_PARA`, 첫 컨테이너는 (바탕쪽 번호, 바탕쪽 문단)이다.
+    for (section, sec) in doc.sections.iter().enumerate() {
+        for (slot, master) in sec.section_def.master_pages.iter().enumerate() {
+            for (paragraph, para) in master.paragraphs.iter().enumerate() {
+                let root = [ChartContainerRef {
+                    kind: "master",
+                    control: slot,
+                    paragraph,
+                    cell: None,
+                }];
+                collect_from_paragraph(
+                    doc,
+                    para,
+                    section,
+                    crate::document_core::MASTER_PAGE_ROOT_PARA,
+                    &root,
+                    1,
+                    &mut out,
+                );
+            }
+        }
+    }
     // 컨테이너 재귀로 순번이 흔들리지 않게 다시 매긴다 (`table_extract` 와 같은 처리).
     for (i, chart) in out.iter_mut().enumerate() {
         chart.index = i;

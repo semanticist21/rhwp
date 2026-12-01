@@ -580,3 +580,92 @@ fn master_page_objects_are_laid_out_only_in_the_master_view() {
     assert_eq!(shape["headerFooter"]["outerParaIdx"], ROOT);
     assert_eq!(shape["headerFooter"]["outerControlIdx"], 0);
 }
+
+/// 바탕쪽 문단과 바탕쪽 표 칸에도 차트를 넣는다. 차트 목록은 바탕쪽 차트를 본문 차트 뒤에
+/// (바탕쪽 뿌리, 바탕쪽 컨테이너)로 두고, 두 형식으로 저장해도 남는다.
+#[test]
+fn master_page_paragraph_and_cell_take_charts() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    core.insert_chart_by_path_native(0, ROOT, &[(0, 0, 1)], 0, "pie", "", "")
+        .unwrap();
+    core.insert_chart_by_path_native(0, ROOT, &path, 0, "column", "", "")
+        .unwrap();
+    let charts = |core: &DocumentCore| -> Vec<serde_json::Value> {
+        serde_json::from_str::<Vec<serde_json::Value>>(&core.list_charts_native().unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|chart| chart["paragraph"] == ROOT)
+            .collect()
+    };
+    let listed = charts(core);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    // 바탕쪽 문단 차례: 표 문단(0)의 칸 차트, 다음 문단(1)의 차트.
+    assert_eq!(listed[0]["container"].as_array().unwrap().len(), 2);
+    assert_eq!(listed[1]["container"][0]["kind"], "master");
+    assert_eq!(listed[1]["container"][0]["paragraph"], 1);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(charts(&reopened).len(), 2);
+    }
+}
+
+/// 한컴 바탕쪽 가져오기: 다른 문서의 바탕쪽(굵은 글, 그림, 표)을 이 구역 바탕쪽으로 들인다. 글자 모양·그림은
+/// 이 문서 번호로 옮겨지고 두 형식으로 저장해도 남는다.
+#[test]
+fn master_pages_are_imported_from_another_document() {
+    let (mut source, _) = master_with_table();
+    let src = c(&mut source);
+    src.insert_text_in_header_footer_native(0, false, MASTER, 1, 0, "가져올 바탕")
+        .unwrap();
+    src.apply_char_format_in_header_footer_native(0, false, MASTER, 1, 0, 1, 2, r#"{"bold":true}"#)
+        .unwrap();
+    src.insert_picture_in_cell_native(
+        0,
+        ROOT,
+        0,
+        &[(0, 0, 1)],
+        PNG_1X1,
+        3000,
+        3000,
+        1,
+        1,
+        "png",
+        "",
+        Some(9000),
+        Some(40000),
+    )
+    .unwrap();
+    let mut target = HwpDocument::create_empty();
+    target.create_blank_document_native().unwrap();
+    target.insert_text_native(0, 0, 0, "대상").unwrap();
+    let result = c(&mut target)
+        .import_master_pages_native(0, src.document())
+        .unwrap();
+    assert!(result.contains("\"count\":1"), "{result}");
+    let check = |core: &DocumentCore| {
+        let page = master(core);
+        assert_eq!(page.paragraphs[1].text, "가져올 바탕");
+        assert!(page.paragraphs[0]
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Table(_))));
+        assert!(page.paragraphs[1]
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Picture(_))));
+        let shape = page.paragraphs[1].char_shape_id_at(0).unwrap() as usize;
+        assert!(core.document().doc_info.char_shapes[shape].bold);
+        assert_eq!(core.document().sections[0].paragraphs[0].text, "대상");
+    };
+    check(&target);
+    for bytes in [
+        target.export_hwp_native().unwrap(),
+        target.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}

@@ -144,6 +144,78 @@ impl DocumentCore {
         Ok(prepared.result)
     }
 
+    /// 한컴 바탕쪽 도구 상자의 바탕쪽 가져오기: `source` 문서에서 바탕쪽을 가진 첫 구역의 바탕쪽을 이 구역의
+    /// 바탕쪽으로 들인다(이 구역의 바탕쪽은 바뀐다). 바탕쪽 문단은 문단 블록 가져오기처럼 글자·문단 모양·
+    /// 테두리·그림 자원을 이 문서 번호로 옮기고 개체 아이디를 새로 매긴다. 반환: `{"ok":true,"count":N}`.
+    pub fn import_master_pages_native(
+        &mut self,
+        section_idx: usize,
+        source: &Document,
+    ) -> Result<String, HwpError> {
+        if section_idx >= self.document.sections.len() {
+            return Err(invalid(format!("구역 {section_idx} 범위 초과")));
+        }
+        let Some((source_section, masters)) = source
+            .sections
+            .iter()
+            .enumerate()
+            .find(|(_, section)| !section.section_def.master_pages.is_empty())
+            .map(|(index, section)| (index, section.section_def.master_pages.clone()))
+        else {
+            return Err(invalid("가져올 바탕쪽이 없습니다"));
+        };
+        // 고치기 전에 이 구역의 원본 바탕쪽 레코드를 버릴 수 있는지 본다.
+        self.raw_master_release_plan(section_idx)?;
+        // 문단 블록 가져오기는 구역 본문 문단을 읽으므로, 모든 바탕쪽 문단을 잇대어 본문으로 둔 사본에서 한 번에
+        // 준비한다(자원 번호를 한 번만 매긴다). 준비한 문단을 바탕쪽마다 다시 나눈다.
+        let mut synthetic = source.clone();
+        synthetic.sections[source_section].paragraphs = masters
+            .iter()
+            .flat_map(|master| master.paragraphs.iter().cloned())
+            .collect();
+        let total = synthetic.sections[source_section].paragraphs.len();
+        if total == 0 {
+            return Err(invalid("가져올 바탕쪽 문단이 없습니다"));
+        }
+        let request = ImportParagraphBlockRequest {
+            source_section,
+            source_start: 0,
+            source_end: total,
+            target_section: section_idx,
+            insert_before: self.document.sections[section_idx].paragraphs.len(),
+            count: 1,
+            limits: ImportParagraphBlockLimits::default(),
+        };
+        let prepared = self.prepare_paragraph_block_import(&synthetic, &request)?;
+        let mut paragraphs = prepared.paragraphs.into_iter();
+        let imported: Vec<_> = masters
+            .iter()
+            .map(|master| {
+                let mut page = master.clone();
+                page.paragraphs = paragraphs.by_ref().take(master.paragraphs.len()).collect();
+                page
+            })
+            .collect();
+        if let Some(resources) = prepared.resources {
+            resources.reserve(&mut self.document)?;
+            let binary_changed = !resources.binaries.is_empty();
+            resources.commit(&mut self.document);
+            if binary_changed {
+                self.bump_bin_data_epoch();
+            }
+        }
+        self.rebuild_resolved_styles();
+        self.release_raw_master_pages(section_idx)?;
+        let count = imported.len();
+        self.document.sections[section_idx].section_def.master_pages = imported;
+        self.sync_section_def_controls_from_section(section_idx);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
     fn prepare_paragraph_block_import(
         &self,
         source: &Document,

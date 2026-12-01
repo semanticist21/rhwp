@@ -2122,6 +2122,17 @@ impl HwpDocument {
 
     /// 바탕쪽 편집 화면의 바탕쪽 개체 배치(`getPageControlLayout`과 같은 꼴). 개체마다
     /// `headerFooter: {kind: "master", outerParaIdx, outerControlIdx}`가 바탕쪽 뿌리 셀 경로의 첫 마디다.
+    #[wasm_bindgen(js_name = importMasterPages)]
+    /// 한컴 바탕쪽 가져오기: `source` 문서에서 바탕쪽을 가진 첫 구역의 바탕쪽을 이 구역 바탕쪽으로 들인다.
+    pub fn import_master_pages(
+        &mut self,
+        section_idx: u32,
+        source: &HwpDocument,
+    ) -> Result<String, JsValue> {
+        self.import_master_pages_native(section_idx as usize, source.document())
+            .map_err(|e| e.into())
+    }
+
     #[wasm_bindgen(js_name = getMasterPageControlLayout)]
     pub fn get_master_page_control_layout(
         &self,
