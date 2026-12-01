@@ -5156,6 +5156,27 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 셀 경로의 표(본문 표·칸 안 표·머리말/꼬리말 표·주석 안 표)를 문자열로 바꾼다(한컴 표를 문자열로).
+    /// 줄마다 문단, 칸 사이에 `separator`. 반환: `{"ok":true,"paraIdx":..,"charOffset":..}` — 깊이 1이면
+    /// 본문 문단, 아니면 표를 담은 칸(머리말·주석) 문단 번호와 끝 줄 글 끝의 캐럿 자리다.
+    #[wasm_bindgen(js_name = tableToTextByPath)]
+    pub fn table_to_text_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        separator: &str,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.table_to_text_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            separator,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 셀 경로의 표에 같은 칸의 다음 표를 이어 붙인다. 깊이 1이면 `mergeTableWithNext`와 같다.
     /// 반환: `{"ok":true,"rowCount":..}`
     #[wasm_bindgen(js_name = mergeTableWithNextByPath)]

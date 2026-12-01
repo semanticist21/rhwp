@@ -800,6 +800,142 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// 한컴 표를 문자열로(표 > 표를 문자열로…). 경로의 표(본문 표·칸 안 표·머리말/꼬리말 표·주석 안 표)
+    /// 자리에 줄마다 문단을 하나씩 두고 칸 사이에 `separator`를 넣는다. 셀 문단은 글자 모양·필드·개체를
+    /// 지닌 채 옮기고, 줄·문단은 그것을 시작한 셀 문단의 문단 모양을 따른다. 합친 셀은 첫 자리에서 한 번만
+    /// 쓰고, 구분자는 앞 칸 끝 글자 모양을 따른다. 표 앞 글이 있으면 첫 줄은 그 문단 모양을 지키고, 표 뒤
+    /// 글은 끝 줄에 잇는다.
+    /// 반환: `{"ok":true,"paraIdx":<끝 줄 문단>,"charOffset":<끝 줄 글 끝 캐럿 자리>}` — 깊이 1이면 본문
+    /// 문단, 아니면 표를 담은 칸(머리말·주석) 문단 번호다.
+    pub fn table_to_text_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        separator: &str,
+    ) -> Result<String, HwpError> {
+        use crate::model::control::Control;
+        use crate::model::paragraph::Paragraph;
+        let Some(&(control_idx, _, _)) = path.last() else {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        };
+        let depth = path.len() - 1;
+        let host = if depth == 0 {
+            parent_para_idx
+        } else {
+            path[depth - 1].2
+        };
+        if self.document.sections.get(section_idx).is_none() {
+            return Err(HwpError::RenderError(format!(
+                "구역 {} 범위 초과",
+                section_idx
+            )));
+        }
+        let paras = if depth == 0 {
+            &mut self.document.sections[section_idx].paragraphs
+        } else {
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, &path[..depth])?
+        };
+        let para = paras
+            .get_mut(host)
+            .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", host)))?;
+        if !matches!(para.controls.get(control_idx), Some(Control::Table(_))) {
+            return Err(HwpError::RenderError(
+                "지정된 컨트롤이 표가 아닙니다".into(),
+            ));
+        }
+        // 표를 꺼낸 뒤 그 자리에서 나눈다. 앞이 표 앞 글, 뒤가 표 뒤 글이다.
+        let at = para.logical_control_positions()[control_idx];
+        let Control::Table(table) = para.remove_control(control_idx) else {
+            unreachable!("표 컨트롤 위치 확인됨")
+        };
+        let tail = para.split_at(at);
+        let mut head = std::mem::take(para);
+        let row_count = table.row_count;
+        let mut cells = table.cells;
+        cells.sort_by_key(|c| (c.row, c.col));
+        let mut lines: Vec<Paragraph> = Vec::new();
+        let mut cells = cells.into_iter().peekable();
+        for row in 0..row_count {
+            // 위에서 합친 셀만 있는 줄도 빈 문단 하나가 된다.
+            let mut first_in_row = true;
+            while let Some(cell) = cells.next_if(|c| c.row == row) {
+                for (p, cell_para) in cell.paragraphs.into_iter().enumerate() {
+                    match lines.last_mut() {
+                        Some(line) if !first_in_row && p == 0 => {
+                            let mut sep = Paragraph::new_empty_like(line);
+                            sep.insert_text_at(0, separator);
+                            line.merge_from(&sep);
+                            line.merge_from(&cell_para);
+                        }
+                        _ => lines.push(cell_para),
+                    }
+                    first_in_row = false;
+                }
+            }
+            if first_in_row {
+                let template = lines.last().unwrap_or(&head);
+                lines.push(Paragraph::new_empty_like(template));
+            }
+        }
+        if lines.is_empty() {
+            lines.push(Paragraph::new_empty_like(&head));
+        }
+        // 첫 줄은 표 앞 글(구역·단 정의 포함)에 잇는다. 표 앞에 글이 없으면 첫 셀 문단의 문단 모양을 쓴다.
+        let first = lines.remove(0);
+        if at == 0 {
+            head.para_shape_id = first.para_shape_id;
+            head.style_id = first.style_id;
+        }
+        head.merge_from(&first);
+        lines.insert(0, head);
+        let last = lines.last_mut().expect("줄 하나 이상");
+        let end = crate::document_core::helpers::logical_paragraph_length(last);
+        last.merge_from(&tail);
+        let count = lines.len();
+        for line in &mut lines {
+            line.line_segs.clear();
+        }
+        paras.splice(host..=host, lines);
+        mark_last_paragraph(paras);
+        self.document.sections[section_idx].raw_stream = None;
+        self.detach_dangling_connectors();
+        if depth == 0 {
+            for i in host..host + count {
+                self.reflow_paragraph(section_idx, i);
+            }
+            let hwp3 = self.document.layout_profile().hwp3_layout();
+            crate::renderer::composer::recalculate_section_vpos(
+                &mut self.document.sections[section_idx].paragraphs,
+                host,
+                Some(host..host + count),
+                None,
+                &self.styles,
+                self.dpi,
+                hwp3,
+            );
+            self.recompose_section(section_idx);
+            self.paginate_if_needed();
+            self.invalidate_page_tree_cache();
+        } else {
+            self.relayout_container_by_path(
+                section_idx,
+                parent_para_idx,
+                &path[..depth],
+                host..host + count,
+            );
+        }
+        self.event_log.push(DocumentEvent::ParaFormatChanged {
+            section: section_idx,
+            para: parent_para_idx,
+        });
+        Ok(json_ok_with(&format!(
+            "\"paraIdx\":{},\"charOffset\":{}",
+            host + count - 1,
+            end
+        )))
+    }
+
     /// 칸(머리말·꼬리말) 문단 목록 `container`에서 `paras` 문단을 다시 짜고 그 첫 문단부터 줄 위치를
     /// 다시 쌓은 뒤 구역을 다시 조판한다. 문단을 넣거나 뺀 표 나누기·붙이기가 쓴다.
     fn relayout_container_by_path(
