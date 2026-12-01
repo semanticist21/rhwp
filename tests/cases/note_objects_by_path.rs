@@ -389,9 +389,10 @@ fn table_cell_footnote_objects_by_path() {
     assert_a1_caret(&doc, tp, &got, true);
 }
 
-/// 수식 속성은 주석 경로로 바꾸고, 도형 경로는 주석이 아닌 컨테이너를 받지 않는다.
+/// 수식 속성은 주석 경로로 바꾸고, 주석 경로 도형은 띄워 달라고 해도 글자처럼 취급으로 넣는다
+/// (주석 영역은 띄운 개체를 그리지 않는다).
 #[test]
-fn note_equation_properties_and_shape_path_guard() {
+fn note_equation_properties_and_inline_note_shape() {
     let (mut doc, note) = body_note("footnote");
     let eq: Value = serde_json::from_str(
         &doc.insert_equation_by_path(0, 0, &json_path(&note), 2, "x", 1000, 0)
@@ -406,20 +407,25 @@ fn note_equation_properties_and_shape_path_guard() {
         .unwrap();
     assert!(props.contains("\"script\":\"x over y\""), "{props}");
 
-    let t: Value = serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
-    let cell = [(t["controlIdx"].as_u64().unwrap() as usize, 0, 0)];
-    let rejected = doc.create_shape_control_by_path_native(
-        0,
-        t["paraIdx"].as_u64().unwrap() as usize,
-        &cell,
-        0,
-        2000,
-        1000,
-        "rectangle",
-        (false, false),
-        &[],
-    );
-    assert!(rejected.is_err());
+    let shape: Value = serde_json::from_str(
+        &doc.create_shape_control(
+            &serde_json::json!({
+                "sectionIdx": 0, "paraIdx": 0, "charOffset": 0,
+                "width": 2000, "height": 1000, "shapeType": "rectangle",
+                "treatAsChar": false, "textWrap": "InFrontOfText",
+                "horzOffset": 9000, "vertOffset": 9000,
+                "cellPath": serde_json::from_str::<Value>(&json_path(&note)).unwrap(),
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let si = shape["controlIdx"].as_u64().unwrap() as usize;
+    assert!(matches!(
+        &note_paras(&doc, 0, &note)[0].controls[si],
+        Control::Shape(s) if s.common().treat_as_char
+    ));
 }
 
 /// 주석 글 가운데 넣은 그림 뒤 글도 곧바로 그린다(다시 열기 전에도). 그림은 문단 길이에 8칸을 더한다.

@@ -1343,9 +1343,13 @@ impl DocumentCore {
             insert_para_idx, insert_ctrl_idx
         )))
     }
-    /// 각주·미주 문단(본문·표 칸·글상자 안 주석, `path` 마지막 마디가 주석)의 글자 자리에 도형을
-    /// 넣는다. 주석 영역은 띄운 개체를 그리지 않으므로 한/글 12.30 주석 안 개체처럼 글자처럼
-    /// 취급으로 넣는다. 반환: `{"ok":true,"cellParaIdx":N,"controlIdx":N}` (주석 문단 안 번호).
+    /// 경로 문단(표 칸·글상자·캡션·머리말·꼬리말·각주·미주와 그 안의 중첩 컨테이너)의 글자 자리에
+    /// 도형을 넣는다. 한/글 12.30은 표 칸·글상자·머리말 안에서도 도형·글맵시를 그 문단의 개체로 둔다.
+    /// 띄운 도형은 `offsets`(가로·세로 위치)와 `text_wrap_str` 로 두고(기준은 본문 도형과 같은 종이,
+    /// 머리말·꼬리말에서는 한/글처럼 그 틀 원점이다. 캡션 안 개체는 아직 그리지 않는다),
+    /// 주석 영역은 띄운 개체를 그리지 않으므로 주석 문단(`path` 마지막 마디가 주석)에는 한/글 12.30
+    /// 주석 안 개체처럼 글자처럼 취급으로 넣는다. `segment_types` 는 곡선 구간 종류(0 직선·1 곡선)다.
+    /// 반환: `{"ok":true,"cellParaIdx":N,"controlIdx":N}` (경로 문단 안 번호).
     #[allow(clippy::too_many_arguments)]
     pub fn create_shape_control_by_path_native(
         &mut self,
@@ -1353,17 +1357,15 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         char_offset: usize,
-        width: u32,
-        height: u32,
+        (width, height): (u32, u32),
+        offsets: (u32, u32),
+        treat_as_char: bool,
+        text_wrap_str: &str,
         shape_type: &str,
         line_flips: (bool, bool),
         polygon_points: &[crate::model::Point],
+        segment_types: Option<&[u8]>,
     ) -> Result<String, HwpError> {
-        if !self.path_terminates_at_note(section_idx, parent_para_idx, path) {
-            return Err(HwpError::RenderError(
-                "도형 경로는 각주·미주 문단을 가리켜야 합니다".to_string(),
-            ));
-        }
         if width == 0 && height == 0 {
             return Err(HwpError::RenderError(
                 "폭과 높이가 모두 0입니다".to_string(),
@@ -1374,17 +1376,33 @@ impl DocumentCore {
             para.char_shape_id_at(char_offset).unwrap_or(0),
             para.para_shape_id,
         );
-        let shape_obj = self.new_shape_object(
+        let in_note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
+        let (offsets, treat_as_char, text_wrap_str) = if in_note {
+            ((0, 0), true, "Square")
+        } else {
+            (offsets, treat_as_char, text_wrap_str)
+        };
+        let mut shape_obj = self.new_shape_object(
             section_idx,
             inherited,
             (width, height),
-            (0, 0),
-            true,
-            "Square",
+            offsets,
+            treat_as_char,
+            text_wrap_str,
             shape_type,
             line_flips,
             polygon_points,
         );
+        if let (crate::model::shape::ShapeObject::Curve(curve), Some(types)) =
+            (&mut shape_obj, segment_types)
+        {
+            if types.len() + 1 != curve.points.len() {
+                return Err(HwpError::RenderError(
+                    "구간 종류 수가 꼭짓점 수보다 하나 적어야 합니다".to_string(),
+                ));
+            }
+            curve.segment_types = types.iter().map(|&t| t.min(1)).collect();
+        }
         let cell_para_idx = path[path.len() - 1].2;
         self.document.sections[section_idx].raw_stream = None;
         let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;

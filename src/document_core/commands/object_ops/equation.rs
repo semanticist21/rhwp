@@ -724,9 +724,9 @@ impl DocumentCore {
         ))
     }
 
-    /// 경로 문단에 글자처럼 넣은 개체 뒤처리 — 경로 글자 입력처럼 그 문단을 가장 안쪽
+    /// 경로 문단에 넣은 개체 뒤처리(앱 확장이 자리 수식을 다른 개체로 바꾼 뒤에도 부른다) — 경로 글자 입력처럼 그 문단을 가장 안쪽
     /// 컨테이너 폭(주석은 주석 영역 폭)으로 다시 나누고 바깥 측정을 무효화한 뒤 다시 조판한다.
-    pub(crate) fn reflow_after_inline_insert_by_path(
+    pub fn reflow_after_inline_insert_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,

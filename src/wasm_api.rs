@@ -6644,9 +6644,9 @@ impl HwpDocument {
     /// `curveSegmentTypes`(구간마다 0 직선·1 곡선, 빼면 모두 곡선)도 받는다.
     /// 반환: JSON `{"ok":true,"paraIdx":<N>,"controlIdx":0}`
     ///
-    /// `cellPath`(by-path API 꼴 배열, 마지막 마디가 각주·미주)를 주면 그 주석 문단의 `charOffset`
-    /// 에 글자처럼 취급 도형을 넣고 `{"ok":true,"cellParaIdx":N,"controlIdx":N}` 를 준다. 이때
-    /// `paraIdx` 는 경로의 바깥 본문 문단이고, 곡선 구간 종류·연결선 연결은 적용하지 않는다.
+    /// `cellPath`(by-path API 꼴 배열: 표 칸·글상자·캡션·머리말·꼬리말·각주·미주 문단)를 주면 그 문단의
+    /// `charOffset` 에 도형을 넣고 `{"ok":true,"cellParaIdx":N,"controlIdx":N}` 를 준다. 이때 `paraIdx` 는
+    /// 경로의 바깥 본문 문단이다. 각주·미주 문단에는 글자처럼 취급으로 넣고, 연결선 연결은 적용하지 않는다.
     #[wasm_bindgen(js_name = createShapeControl)]
     pub fn create_shape_control(&mut self, json: &str) -> Result<String, JsValue> {
         let sec = json_u32(json, "sectionIdx").unwrap_or(0) as usize;
@@ -6677,17 +6677,24 @@ impl HwpDocument {
             .filter(|v| v.is_array())
         {
             let path = DocumentCore::parse_cell_path(&path.to_string()).map_err(JsValue::from)?;
+            let segment_types: Option<Vec<u8>> = (shape_type == "curve")
+                .then(|| serde_json::from_str::<serde_json::Value>(json).ok())
+                .flatten()
+                .and_then(|v| serde_json::from_value(v.get("curveSegmentTypes")?.clone()).ok());
             return self
                 .create_shape_control_by_path_native(
                     sec,
                     para,
                     &path,
                     offset,
-                    width,
-                    height,
+                    (width, height),
+                    (horz_offset, vert_offset),
+                    treat_as_char,
+                    &text_wrap,
                     &shape_type,
                     (line_flip_x, line_flip_y),
                     &polygon_points,
+                    segment_types.as_deref(),
                 )
                 .map_err(|e| e.into());
         }
@@ -6785,6 +6792,46 @@ impl HwpDocument {
             section_idx as usize,
             parent_para_idx as usize,
             control_idx as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 경로 문단(표 칸·글상자·캡션·머리말·꼬리말·주석) 안 개체의 글맵시 속성. `getTextArt` 와 같다.
+    #[wasm_bindgen(js_name = getTextArtByPath)]
+    pub fn get_text_art_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        control_idx: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(cell_path_json).map_err(JsValue::from)?;
+        self.get_text_art_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            control_idx as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 경로 문단 안 개체의 글맵시 속성을 바꾼다. `setTextArt` 와 같다.
+    #[wasm_bindgen(js_name = setTextArtByPath)]
+    pub fn set_text_art_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        control_idx: u32,
+        props_json: &str,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(cell_path_json).map_err(JsValue::from)?;
+        self.set_text_art_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            control_idx as usize,
+            props_json,
         )
         .map_err(|e| e.into())
     }

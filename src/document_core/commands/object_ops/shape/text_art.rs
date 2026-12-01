@@ -2,6 +2,7 @@
 
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
+use crate::model::control::Control;
 use crate::model::shape::{ShapeObject, TextArt};
 use serde_json::{json, Value};
 
@@ -75,6 +76,53 @@ fn apply(art: &mut TextArt, v: &Value) -> Result<(), HwpError> {
     Ok(())
 }
 
+/// 글맵시 속성 JSON. 글맵시가 아니면 `null`.
+fn text_art_json(shape: &ShapeObject) -> String {
+    match shape {
+        ShapeObject::Rectangle(r) => r.text_art.as_deref().map(to_json),
+        _ => None,
+    }
+    .unwrap_or(Value::Null)
+    .to_string()
+}
+
+/// 글맵시 속성을 바꾼다. 사각형에 쓰면 그 사각형을 글맵시로 만든다(넣기 경로:
+/// 한컴 처음 값의 글맵시 위에 주어진 키를 얹고, 채우기 파랑·선 없음으로 둔다).
+fn write_text_art(shape: &mut ShapeObject, v: &Value) -> Result<(), HwpError> {
+    let ShapeObject::Rectangle(rect) = shape else {
+        return Err(HwpError::RenderError("글맵시가 아닌 개체입니다".into()));
+    };
+    let mut art = match rect.text_art.as_deref() {
+        Some(art) => art.clone(),
+        None => {
+            // 한컴 12.30 새 글맵시: 채우기 #0000FF, 선 없음, 글상자 없음.
+            rect.drawing.text_box = None;
+            rect.drawing.sync_text_box_storage_bit();
+            rect.drawing.border_line.attr &= !0x3F;
+            rect.drawing.border_line.width = 0;
+            rect.drawing.fill = crate::model::style::Fill {
+                fill_type: crate::model::style::FillType::Solid,
+                solid: Some(crate::model::style::SolidFill {
+                    background_color: 0xFF0000,
+                    pattern_color: 0,
+                    pattern_type: -1,
+                }),
+                ..Default::default()
+            };
+            default_text_art("")
+        }
+    };
+    apply(&mut art, v)?;
+    rect.text_art = Some(Box::new(art));
+    rect.drawing.shape_attr.ctrl_id = crate::parser::tags::SHAPE_TEXTART_ID;
+    Ok(())
+}
+
+fn parse_props(props_json: &str) -> Result<Value, HwpError> {
+    serde_json::from_str(props_json)
+        .map_err(|e| HwpError::RenderError(format!("글맵시 속성 JSON: {e}")))
+}
+
 impl DocumentCore {
     /// 글맵시 속성 JSON. 글맵시가 아니면 `null`.
     pub fn get_text_art_native(
@@ -84,16 +132,10 @@ impl DocumentCore {
         control_idx: usize,
     ) -> Result<String, HwpError> {
         let shape = self.resolve_shape_control_ref(section_idx, parent_para_idx, control_idx)?;
-        Ok(match shape {
-            ShapeObject::Rectangle(r) => r.text_art.as_deref().map(to_json),
-            _ => None,
-        }
-        .unwrap_or(Value::Null)
-        .to_string())
+        Ok(text_art_json(shape))
     }
 
-    /// 글맵시 속성을 바꾼다. 사각형에 쓰면 그 사각형을 글맵시로 만든다(넣기 경로:
-    /// 한컴 처음 값의 글맵시 위에 주어진 키를 얹고, 채우기 파랑·선 없음으로 둔다).
+    /// 글맵시 속성을 바꾼다. 사각형에 쓰면 그 사각형을 글맵시로 만든다.
     pub fn set_text_art_native(
         &mut self,
         section_idx: usize,
@@ -101,38 +143,57 @@ impl DocumentCore {
         control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
-        let v: Value = serde_json::from_str(props_json)
-            .map_err(|e| HwpError::RenderError(format!("글맵시 속성 JSON: {e}")))?;
+        let v = parse_props(props_json)?;
         let shape = self.resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)?;
-        let ShapeObject::Rectangle(rect) = shape else {
-            return Err(HwpError::RenderError("글맵시가 아닌 개체입니다".into()));
-        };
-        let mut art = match rect.text_art.as_deref() {
-            Some(art) => art.clone(),
-            None => {
-                // 한컴 12.30 새 글맵시: 채우기 #0000FF, 선 없음, 글상자 없음.
-                rect.drawing.text_box = None;
-                rect.drawing.sync_text_box_storage_bit();
-                rect.drawing.border_line.attr &= !0x3F;
-                rect.drawing.border_line.width = 0;
-                rect.drawing.fill = crate::model::style::Fill {
-                    fill_type: crate::model::style::FillType::Solid,
-                    solid: Some(crate::model::style::SolidFill {
-                        background_color: 0xFF0000,
-                        pattern_color: 0,
-                        pattern_type: -1,
-                    }),
-                    ..Default::default()
-                };
-                default_text_art("")
-            }
-        };
-        apply(&mut art, &v)?;
-        rect.text_art = Some(Box::new(art));
-        rect.drawing.shape_attr.ctrl_id = crate::parser::tags::SHAPE_TEXTART_ID;
+        write_text_art(shape, &v)?;
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
         self.paginate_if_needed();
+        Ok(crate::document_core::helpers::json_ok())
+    }
+
+    /// 경로 문단(표 칸·글상자·캡션·머리말·꼬리말·주석) 안 개체의 글맵시 속성 JSON. 글맵시가 아니면 `null`.
+    pub fn get_text_art_by_path_native(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control_idx: usize,
+    ) -> Result<String, HwpError> {
+        let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        match para.controls.get(control_idx) {
+            Some(Control::Shape(shape)) => Ok(text_art_json(shape)),
+            _ => Err(HwpError::RenderError(
+                "지정된 컨트롤이 도형이 아닙니다".to_string(),
+            )),
+        }
+    }
+
+    /// 경로 문단 안 개체의 글맵시 속성을 바꾼다. 사각형에 쓰면 그 사각형을 글맵시로 만든다.
+    pub fn set_text_art_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control_idx: usize,
+        props_json: &str,
+    ) -> Result<String, HwpError> {
+        let v = parse_props(props_json)?;
+        let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
+            HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
+        })?;
+        let para = Self::resolve_cell_paragraph_mut(section, parent_para_idx, path)?;
+        let Some(Control::Shape(shape)) = para.controls.get_mut(control_idx) else {
+            return Err(HwpError::RenderError(
+                "지정된 컨트롤이 도형이 아닙니다".to_string(),
+            ));
+        };
+        write_text_art(shape, &v)?;
+        // 경로 도형 속성 변경(`set_cell_shape_properties_by_path_native`)과 같은 뒤처리.
+        section.raw_stream = None;
+        self.finish_loaded_source_cache_after_object_edit(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
         Ok(crate::document_core::helpers::json_ok())
     }
 }
