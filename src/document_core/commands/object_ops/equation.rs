@@ -572,6 +572,8 @@ impl DocumentCore {
 
         Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
         section.raw_stream = None;
+        // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
+        self.detach_dangling_connectors();
         self.recompose_section(section_idx);
         self.paginate_if_needed();
 
@@ -602,6 +604,8 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         paras[cell_para_idx].remove_control(control_idx);
+        // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
+        self.detach_dangling_connectors();
         self.reflow_after_inline_insert_by_path(section_idx, parent_para_idx, path);
         self.event_log.push(DocumentEvent::PictureDeleted {
             section: section_idx,

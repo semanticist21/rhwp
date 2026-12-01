@@ -250,6 +250,92 @@ impl DocumentCore {
             section.raw_stream = None;
         }
     }
+    /// 지운 개체를 가리키던 연결선 끝을 한/글처럼 떼어 낸다. 연결선은 그린 자리에 남고 끝만 어느
+    /// 개체에도 붙지 않는다. 문서 어디에도 없는 개체 ID(그리기 ID, 공통 ID와 그 한컴 별칭)를 가리키는
+    /// 연결선 끝의 ID·연결점을 0으로 비운다. 바꾼 구역은 원본 스트림 패스스루를 무효화한다.
+    /// 개체 삭제 경로가 지운 뒤 부른다.
+    pub fn detach_dangling_connectors(&mut self) {
+        use crate::model::identity::subject_alias;
+        use crate::model::identity::walk::{walk, Node};
+        use crate::model::shape::OleShape;
+        use std::collections::BTreeSet;
+
+        fn common_subject(subjects: &mut BTreeSet<u32>, id: u32) {
+            subjects.extend([id, subject_alias(id)]);
+        }
+        fn ole_subjects(subjects: &mut BTreeSet<u32>, ole: &OleShape) {
+            common_subject(subjects, ole.common.instance_id);
+            subjects.insert(ole.drawing.inst_id);
+            if let Some(fallback) = &ole.chart_switch_fallback {
+                ole_subjects(subjects, fallback);
+            }
+        }
+
+        let mut subjects = BTreeSet::new();
+        for section in &mut self.document.sections {
+            let masters = section.section_def.master_pages.iter_mut();
+            for paras in std::iter::once(&mut section.paragraphs)
+                .chain(masters.map(|master| &mut master.paragraphs))
+            {
+                let _ = walk(paras, |node| {
+                    match node {
+                        Node::Control(Control::Picture(p)) => {
+                            common_subject(&mut subjects, p.common.instance_id)
+                        }
+                        Node::Control(Control::Table(t)) => {
+                            common_subject(&mut subjects, t.common.instance_id)
+                        }
+                        Node::Control(Control::Equation(e)) => {
+                            common_subject(&mut subjects, e.common.instance_id)
+                        }
+                        Node::Control(Control::Form(f)) => {
+                            common_subject(&mut subjects, f.common.instance_id)
+                        }
+                        Node::Shape(shape) => {
+                            common_subject(&mut subjects, shape.common().instance_id);
+                            subjects.extend(shape.drawing().map(|d| d.inst_id));
+                            if let ShapeObject::Ole(ole) = &**shape {
+                                ole_subjects(&mut subjects, ole);
+                            }
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                });
+            }
+        }
+        subjects.remove(&0);
+
+        for section in &mut self.document.sections {
+            let mut changed = false;
+            let masters = section.section_def.master_pages.iter_mut();
+            for paras in std::iter::once(&mut section.paragraphs)
+                .chain(masters.map(|master| &mut master.paragraphs))
+            {
+                let _ = walk(paras, |node| {
+                    if let Node::Shape(ShapeObject::Line(line)) = node {
+                        if let Some(conn) = line.connector.as_mut() {
+                            for (id, index) in [
+                                (&mut conn.start_subject_id, &mut conn.start_subject_index),
+                                (&mut conn.end_subject_id, &mut conn.end_subject_index),
+                            ] {
+                                if *id != 0 && !subjects.contains(id) {
+                                    *id = 0;
+                                    *index = 0;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            if changed {
+                section.raw_stream = None;
+            }
+        }
+    }
+
     /// 구역 내 모든 연결선을 스캔하여 연결된 도형의 현재 위치에 맞게 갱신한다.
     pub fn update_connectors_in_section(&mut self, section_idx: usize) {
         let section = match self.document.sections.get(section_idx) {

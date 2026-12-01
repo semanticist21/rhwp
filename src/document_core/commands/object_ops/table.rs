@@ -2028,6 +2028,8 @@ impl DocumentCore {
             Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
         }
 
+        // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
+        self.detach_dangling_connectors();
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_section(section_idx);
