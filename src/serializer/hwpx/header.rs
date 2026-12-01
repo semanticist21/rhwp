@@ -30,7 +30,8 @@ use super::context::SerializeContext;
 use super::utils::{
     empty_tag_with_storage as empty_tag, end_tag_with_storage as end_tag,
     start_tag_attrs_with_storage as start_tag_attrs, start_tag_with_storage as start_tag,
-    text_with_storage as text, write_xml_decl_with_storage as write_xml_decl, xml_error, xml_value,
+    text_with_storage as text, write_xml_decl_with_storage as write_xml_decl, xml_error,
+    xml_escape, xml_value,
 };
 use super::SerializeError;
 
@@ -132,6 +133,11 @@ where
             .write_all(memo_properties.as_bytes())
             .map_err(|e| SerializeError::XmlError(format!("memoProperties splice: {e}")))?;
     }
+    // 변경 추적 기록·검토자는 refList 끝에 둔다(한컴 2020 순서). 정본은 DocInfo 레코드다.
+    let track_xml = track_changes_xml(&doc.doc_info);
+    w.get_mut()
+        .write_all(track_xml.as_bytes())
+        .map_err(|e| SerializeError::XmlError(format!("trackChanges: {e}")))?;
     end_tag(&mut w, "hh:refList", storage)?;
 
     // 문서 설정 tail: 원본 HWPX 가 있으면 그대로 splice(compatibleDocument/
@@ -161,6 +167,61 @@ where
 
     end_tag(&mut w, "hh:head", storage)?;
     Ok(w.into_inner().into_inner())
+}
+
+/// `<hh:trackChanges>`·`<hh:trackChangeAuthors>` — 기록이 없으면 빈 문자열.
+fn track_changes_xml(info: &DocInfo) -> String {
+    use crate::model::track_change as tc;
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let changes: Vec<_> = tc::change_records(info)
+        .map(|r| tc::change_attrs_from_record(&r.data).unwrap_or_default())
+        .collect();
+    if !changes.is_empty() {
+        let _ = write!(out, r#"<hh:trackChanges itemCnt="{}">"#, changes.len());
+        for (i, c) in changes.iter().enumerate() {
+            let _ = write!(
+                out,
+                r#"<hh:trackChange type="{}" date="{}" authorID="{}" hide="{}" id="{}""#,
+                c.kind,
+                c.date,
+                c.author_id,
+                u8::from(c.hide),
+                i + 1
+            );
+            if let Some(shape) = c.shape_id {
+                let name = if c.kind == "ParaShape" {
+                    "parashapeID"
+                } else {
+                    "charshapeID"
+                };
+                let _ = write!(out, r#" {name}="{shape}""#);
+            }
+            out.push_str("/>");
+        }
+        out.push_str("</hh:trackChanges>");
+    }
+    let authors: Vec<_> = tc::author_records(info)
+        .map(|r| tc::author_from_record(&r.data).unwrap_or_default())
+        .collect();
+    if !authors.is_empty() {
+        let _ = write!(
+            out,
+            r#"<hh:trackChangeAuthors itemCnt="{}">"#,
+            authors.len()
+        );
+        for (i, a) in authors.iter().enumerate() {
+            let _ = write!(
+                out,
+                r#"<hh:trackChangeAuthor name="{}" mark="{}" id="{}"/>"#,
+                xml_escape(&a.name),
+                u8::from(a.mark),
+                i + 1
+            );
+        }
+        out.push_str("</hh:trackChangeAuthors>");
+    }
+    out
 }
 
 // =====================================================================

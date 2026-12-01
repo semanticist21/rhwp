@@ -151,6 +151,9 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     // 현재 <fontface lang="..."> 컨텍스트 추적
     // HANGUL=0, LATIN=1, HANJA=2, JAPANESE=3, OTHER=4, SYMBOL=5, USER=6
     let mut current_font_group: usize = 0;
+    // 변경 추적 기록·검토자 (HWP5 레코드 본문). 머리를 다 읽은 뒤 한컴 HWP 자리에 싣는다.
+    let mut track_changes: Vec<Vec<u8>> = Vec::new();
+    let mut track_authors: Vec<Vec<u8>> = Vec::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -202,6 +205,8 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                         parse_doc_option_linkinfo(e, &mut doc_info);
                     }
                     b"trackchageConfig" => parse_track_change_config(e, &mut doc_info),
+                    b"trackChange" => track_changes.push(parse_track_change(e)),
+                    b"trackChangeAuthor" => track_authors.push(parse_track_change_author(e)),
                     // [Task #1058 후속] BULLET 누락 시 한컴이 default 글머리표를 본문
                     // paragraph 에 자동 부여. HWPX `<hh:bullet id="N" char="❏" useImage="0">`
                     // 4개 → HWP BULLET record 4개. 누락 시 일반 문단 시작 글머리표 부작용.
@@ -240,6 +245,8 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                         parse_doc_option_linkinfo(e, &mut doc_info);
                     }
                     b"trackchageConfig" => parse_track_change_config(e, &mut doc_info),
+                    b"trackChange" => track_changes.push(parse_track_change(e)),
+                    b"trackChangeAuthor" => track_authors.push(parse_track_change_author(e)),
                     _ => {}
                 }
             }
@@ -251,6 +258,7 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     }
 
     doc_props.section_count = 1; // content.hpf에서 갱신됨
+    crate::model::track_change::insert_records(&mut doc_info, track_authors, track_changes);
 
     // 문서 설정 tail(`</hh:refList>` ~ `</hh:head>`)을 원본 그대로 보존.
     // compatibleDocument/docOption/trackchageConfig 등은 본문과 무관한 전역
@@ -398,6 +406,35 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
         level: 1,
         data: track_change,
     });
+}
+
+/// `<hh:trackChange>` 를 HWP5 `TRACK_CHANGE` 레코드 본문으로 옮긴다.
+fn parse_track_change(e: &quick_xml::events::BytesStart) -> Vec<u8> {
+    let mut attrs = crate::model::track_change::TrackChangeAttrs::default();
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref().as_bytes() {
+            b"type" => attrs.kind = attr_str(&attr),
+            b"date" => attrs.date = attr_str(&attr),
+            b"authorID" => attrs.author_id = parse_u16(&attr),
+            b"hide" => attrs.hide = matches!(attr_str(&attr).as_str(), "1" | "true"),
+            b"charshapeID" | b"parashapeID" => attrs.shape_id = Some(parse_u32(&attr)),
+            _ => {}
+        }
+    }
+    crate::model::track_change::change_record_from_hwpx(&attrs)
+}
+
+/// `<hh:trackChangeAuthor>` 를 HWP5 `TRACK_CHANGE_AUTHOR` 레코드 본문으로 옮긴다.
+fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> Vec<u8> {
+    let mut author = crate::model::track_change::TrackChangeAuthor::default();
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref().as_bytes() {
+            b"name" => author.name = attr_str(&attr),
+            b"mark" => author.mark = matches!(attr_str(&attr).as_str(), "1" | "true"),
+            _ => {}
+        }
+    }
+    crate::model::track_change::author_record_from_hwpx(&author)
 }
 
 /// `<hh:trackchageConfig flags>` 를 HWP5 `HWPTAG_TRACKCHANGE` 첫 `u32` 에 싣는다.

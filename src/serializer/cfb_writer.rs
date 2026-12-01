@@ -185,6 +185,10 @@ where
     // 저작권 표시는 HWP FileHeader 자리(속성 bit 11·15, 오프셋 40 조건, 48 언어)에 싣는다.
     // HWPX 원본은 머리 꼬리에 있어 HWP로 저장할 때 여기로 옮긴다.
     let mut header_bytes = header_bytes;
+    // 변경 추적 기록이 있는 문서는 FileHeader 속성 bit 14(변경 추적 문서)를 세운다.
+    if crate::model::track_change::has_changes(&doc.doc_info) && header_bytes.len() >= 40 {
+        header_bytes[37] |= 0x40;
+    }
     let license = doc.license_mark().and_then(|(kind, flag, lang)| {
         use crate::model::document::{LICENSE_CCL_BIT, LICENSE_KOGL_BIT};
         match kind.as_str() {

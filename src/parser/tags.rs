@@ -44,6 +44,8 @@ pub const HWPTAG_LAYOUT_COMPATIBILITY: u16 = HWPTAG_BEGIN + 15;
 pub const HWPTAG_TRACKCHANGE: u16 = HWPTAG_BEGIN + 16;
 /// 변경 추적 내용 및 모양 (DocInfo의 순번이 RangeTag의 1-based ID)
 pub const HWPTAG_TRACK_CHANGE: u16 = HWPTAG_BEGIN + 80;
+/// 변경 추적 검토자 (DocInfo의 순번이 기록의 검토자 번호)
+pub const HWPTAG_TRACK_CHANGE_AUTHOR: u16 = HWPTAG_BEGIN + 81;
 
 // ============================================================
 // BodyText 태그 (HWPTAG_BEGIN + 50 ~)
@@ -406,6 +408,8 @@ pub fn tag_name(tag_id: u16) -> &'static str {
         HWPTAG_COMPATIBLE_DOCUMENT => "COMPATIBLE_DOCUMENT",
         HWPTAG_LAYOUT_COMPATIBILITY => "LAYOUT_COMPATIBILITY",
         HWPTAG_TRACKCHANGE => "TRACKCHANGE",
+        HWPTAG_TRACK_CHANGE => "TRACK_CHANGE",
+        HWPTAG_TRACK_CHANGE_AUTHOR => "TRACK_CHANGE_AUTHOR",
         HWPTAG_PARA_HEADER => "PARA_HEADER",
         HWPTAG_PARA_TEXT => "PARA_TEXT",
         HWPTAG_PARA_CHAR_SHAPE => "PARA_CHAR_SHAPE",

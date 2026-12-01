@@ -12,3 +12,7 @@
 
 검증 source·전쪽 TSV·대표 이미지·한계는 `mydocs/pr/pr_7698_review_impl.md`에 기록한다.
 HWPX 보기 전환 UI·변경 수락/거부 및 이력 전체 저장을 검증한 입력은 아니다.
+
+`issue5169_viewtext_changetracking.hwp`는 HWP 쪽 대조군이다(커밋 00b32d17의 samples 사본,
+SHA-256 `c003cdb0dd9aac5fda9c82d4f3be20a327522cf2deb680dc25134c7c6c8c3462`). 기록 229개·검토자
+4명·ViewText 문단 590개가 HWPX와 같고, BodyText는 최종본(문단 228개, 변경 추적 영역 없음)이다.

@@ -39,6 +39,7 @@ pub(crate) mod table_row_grid;
 pub mod text_clip;
 pub mod text_paint;
 pub mod textbox_link;
+pub mod track_change;
 
 /// HWP 내부 단위 (1/7200 인치, 부호 없음)
 pub type HwpUnit = u32;
