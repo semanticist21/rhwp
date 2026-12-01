@@ -368,6 +368,10 @@ fn cross_paragraph_forms() -> DocumentCore {
     core
 }
 
+fn paragraphs_last_index(core: &DocumentCore) -> usize {
+    core.document().sections[0].paragraphs.len() - 1
+}
+
 fn form_names(core: &DocumentCore) -> Vec<String> {
     core.document().sections[0]
         .paragraphs
@@ -531,6 +535,57 @@ fn cross_paragraph_form_invalid_and_empty_ranges_preserve_state_and_clipboard() 
 #[test]
 fn cross_paragraph_form_metadata_and_mixed_object_guards_run_before_mutation() {
     for guard in 0..5 {
+        if guard == 2 {
+            // 누름틀이 있는 끝 문단은 이제 막지 않는다. 고른 양식을 자리째 걷고 글을 지워 누름틀을 지킨다.
+            for (start_para, forms, text) in [
+                (0, vec!["앞0", "끝2"], "앞🦫끝"),
+                (2, vec!["앞0", "앞1", "앞2", "끝0", "끝2"], "둘🦫끝"),
+            ] {
+                let mut core = cross_paragraph_forms();
+                core.insert_click_here_field_at(0, 2, 1, "안내", "", "이름", true)
+                    .unwrap();
+                core.clear_active_field();
+                core.delete_range_logical_native(0, start_para, 2, 2, 3)
+                    .unwrap();
+                let summary = |core: &DocumentCore| {
+                    let fields: Vec<serde_json::Value> =
+                        serde_json::from_str(&core.get_field_list_json()).unwrap();
+                    let paragraphs = &core.document().sections[0].paragraphs;
+                    (
+                        form_names(core),
+                        paragraphs.last().unwrap().text.clone(),
+                        fields
+                            .iter()
+                            .map(|f| {
+                                (
+                                    f["name"].as_str().unwrap().to_owned(),
+                                    f["location"]["paraIndex"].as_u64().unwrap(),
+                                    f["startCharIdx"].as_u64().unwrap(),
+                                    f["endCharIdx"].as_u64().unwrap(),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let after = summary(&core);
+                assert_eq!(after.0, forms, "guard 2 from {start_para}");
+                assert_eq!(after.1, text, "guard 2 from {start_para}");
+                let last = paragraphs_last_index(&core);
+                assert_eq!(
+                    after.2,
+                    vec![("이름".to_owned(), last as u64, 1, 1)],
+                    "guard 2 from {start_para}"
+                );
+                for bytes in [
+                    core.export_hwp_native().unwrap(),
+                    core.export_hwpx_native().unwrap(),
+                ] {
+                    let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                    assert_eq!(summary(&reopened), after, "guard 2 from {start_para}");
+                }
+            }
+            continue;
+        }
         let mut core = cross_paragraph_forms();
         let mut doc = core.document().clone();
         let paragraph = &mut doc.sections[0].paragraphs[2];
