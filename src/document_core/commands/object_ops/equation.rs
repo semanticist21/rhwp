@@ -735,6 +735,8 @@ impl DocumentCore {
         let Some(&(_, _, cell_para_idx)) = path.last() else {
             return;
         };
+        // 앱 확장도 직접 부르므로 원본 패스스루를 여기서도 무효화한다(#2724).
+        self.document.sections[section_idx].raw_stream = None;
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, cell_para_idx);
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
