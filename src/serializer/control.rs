@@ -937,7 +937,10 @@ fn try_serialize_table<S: crate::storage::Storage>(
     // 비트와 실제 캡션이 어긋나면 레코드 스트림을 오독해 문서 전체 개방을 거부한다
     // (HWP3 변환본 크롤 스윕 COM 이등분: 40429 표 attr bit29 로 확정, 양방향 반증).
     // HWP3 어댑터·HWPX 출처는 캡션을 방출하면서도 이 비트를 안 켰다. 방출 직전 강제한다.
-    let ctrl_data = try_apply_caption_attr_bit(ctrl_data, table.caption.is_some(), storage)?;
+    let mut ctrl_data = try_apply_caption_attr_bit(ctrl_data, table.caption.is_some(), storage)?;
+    // 개체 보호(비트 30)는 원본 바이트를 다시 쓸 때도 모델 값을 따른다 — 잠금 토글은
+    // `common` 만 바꾸므로 새로 만든 표의 원본 바이트는 옛 값을 들고 있다.
+    set_lock_attr_bit(&mut ctrl_data, table.common.locked);
     storage.push(
         records,
         try_make_ctrl_record(tags::CTRL_TABLE, level, &ctrl_data, storage)?,
@@ -2875,6 +2878,17 @@ fn try_apply_caption_attr_bit<S: crate::storage::Storage>(
     set_caption_attr_bit(&mut out, has_caption);
     Ok(out)
 }
+fn set_lock_attr_bit(out: &mut [u8], locked: bool) {
+    if out.len() >= 4 {
+        let mut attr = u32::from_le_bytes([out[0], out[1], out[2], out[3]]);
+        if locked {
+            attr |= 1 << 30;
+        } else {
+            attr &= !(1 << 30);
+        }
+        out[0..4].copy_from_slice(&attr.to_le_bytes());
+    }
+}
 fn set_caption_attr_bit(out: &mut [u8], has_caption: bool) {
     const CAPTION_ATTR_BIT: u32 = 1 << 29;
     if out.len() >= 4 {
@@ -3466,11 +3480,12 @@ fn serialize_equation_control(eq: &Equation, level: u16, records: &mut Vec<Recor
     let raw_permitted = eq
         .raw_ctrl_seal
         .is_none_or(|sealed| sealed == crate::model::raw_provenance::record_digest(&eq.common));
-    let ctrl_data = if eq.raw_ctrl_data.is_empty() || !raw_permitted {
+    let mut ctrl_data = if eq.raw_ctrl_data.is_empty() || !raw_permitted {
         serialize_common_obj_attr(&eq.common)
     } else {
         eq.raw_ctrl_data.clone()
     };
+    set_lock_attr_bit(&mut ctrl_data, eq.common.locked);
     records.push(make_ctrl_record(tags::CTRL_EQUATION, level, &ctrl_data));
 
     // HWPTAG_EQEDIT 자식 레코드
