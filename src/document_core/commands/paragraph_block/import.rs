@@ -412,7 +412,7 @@ fn preview(
     }
 }
 
-/// 바탕쪽 가져오기에서 문단 블록 준비가 받지 않는, 문서 자원을 가리키지 않는 조판 부호인가.
+/// 바탕쪽 가져오기에서 문단 블록 준비가 받지 않는, 문서 자원을 가리키지 않는 조판 부호·양식 개체인가.
 fn inert_control(control: &crate::model::control::Control) -> bool {
     use crate::model::control::{Control, FieldType};
     match control {
@@ -422,7 +422,8 @@ fn inert_control(control: &crate::model::control::Control) -> bool {
         | Control::PageNumCtrl(_)
         | Control::ColumnDef(_)
         | Control::Bookmark(_)
-        | Control::IndexMark(_) => true,
+        | Control::IndexMark(_)
+        | Control::Form(_) => true,
         Control::Field(field) => !matches!(field.field_type, FieldType::ClickHere),
         _ => false,
     }
