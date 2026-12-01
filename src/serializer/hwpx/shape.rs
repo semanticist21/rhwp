@@ -781,6 +781,8 @@ where
     if let Some(cap) = &ole.caption {
         write_caption_with_storage(w, cap, ctx, storage)?;
     }
+    // 설명(shapeComment)도 hp:ole 경로처럼 캡션 뒤에 쓴다. 종전엔 빠져 HWPX 저장에서 사라졌다.
+    write_shape_comment_with_storage(w, c, storage)?;
     end_tag_with_storage(w, "hp:chart", storage)?;
     Ok(())
 }
