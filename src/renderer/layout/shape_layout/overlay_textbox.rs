@@ -128,6 +128,8 @@ pub(super) fn prepare(
         )
         || text_box.list_attr & 0x07 != 0
         || text_box.paint_clip.is_some()
+        // 연결된 글상자는 넘친 글을 다음 글상자로 넘긴다. 마지막 글상자만 그 조각으로 자란다.
+        || text_box.link_list_next_id != 0
         || text_box
             .paragraphs
             .iter()

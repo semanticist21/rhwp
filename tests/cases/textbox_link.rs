@@ -167,6 +167,23 @@ fn two_boxes() -> (DocumentCore, (usize, usize), (usize, usize)) {
     (doc, a, b)
 }
 
+/// 쪽의 글상자 글 영역 높이(px), 왼쪽부터.
+fn textbox_heights(core: &DocumentCore) -> Vec<f64> {
+    fn walk(node: &RenderNode, out: &mut Vec<(f64, f64)>) {
+        if matches!(node.node_type, RenderNodeType::TextBox) {
+            out.push((node.bbox.x, node.bbox.height));
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let tree = core.build_page_render_tree(0).expect("쪽");
+    let mut out = Vec::new();
+    walk(&tree.root, &mut out);
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, h)| h).collect()
+}
+
 fn runs_right_of(core: &DocumentCore, head: (usize, usize), x: f64) -> usize {
     page_runs(core, 0)
         .iter()

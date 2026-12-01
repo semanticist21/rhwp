@@ -46,12 +46,14 @@ pub(crate) struct PageSpanningFloatFrames {
 
 /// 묶음의 자식별 글상자 번호를 모든 편집 소비 지점에 같은 원문 순서로 전달한다.
 /// 좌표·clip·paint는 변경하지 않는다. 중첩 묶음에서 이미 구분한 자식 번호에는 바깥 오프셋만 더한다.
-/// 연결된 글상자 하나가 그릴 몫: 묶음 안 순번, 첫 글상자 자리, 첫 글상자 문단의 줄 조각
+/// 연결된 글상자 하나가 그릴 몫: 묶음 안 순번, 첫 글상자 자리, 자랄지, 첫 글상자 문단의 줄 조각
 /// (문단 번호, 문단, 시작 줄, 끝 줄).
 #[derive(Clone)]
 pub(crate) struct LinkedTextSlice {
     pub(crate) order: usize,
     pub(crate) head: (usize, usize),
+    /// 크기 고정이 아닌 마지막 글상자: 한컴처럼 남은 글에 맞춰 아래로 자란다.
+    pub(crate) grow: bool,
     pub(crate) lines: Vec<(usize, Paragraph, usize, usize)>,
 }
 
@@ -1069,7 +1071,20 @@ impl LayoutEngine {
                 .iter()
                 .map(|&(p, start, end)| (p, tb.paragraphs[p].clone(), start, end))
                 .collect();
-            out.insert((pi, ci), LinkedTextSlice { order, head, lines });
+            let grow = order + 1 == chain.len()
+                && match paragraphs[pi].controls.get(ci) {
+                    Some(Control::Shape(shape)) => !shape.common().size_protect,
+                    _ => false,
+                };
+            out.insert(
+                (pi, ci),
+                LinkedTextSlice {
+                    order,
+                    head,
+                    grow,
+                    lines,
+                },
+            );
         }
         out
     }
@@ -4228,6 +4243,20 @@ impl LayoutEngine {
                     None,
                     None,
                 );
+            }
+            if slice.grow {
+                let text_bottom = textbox_node
+                    .children
+                    .iter()
+                    .map(|c| c.bbox.y + c.bbox.height)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if text_bottom > textbox_node.bbox.y + textbox_node.bbox.height {
+                    textbox_node.bbox.height = text_bottom - textbox_node.bbox.y;
+                    let required = text_bottom + margin_bottom;
+                    if required > shape_node.bbox.y + shape_node.bbox.height {
+                        shape_node.bbox.height = required - shape_node.bbox.y;
+                    }
+                }
             }
             if !textbox_node.children.is_empty() {
                 Self::settle_textbox_clip(&mut textbox_node, shape_node.bbox);
