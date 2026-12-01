@@ -2802,6 +2802,8 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
         self.paginate_if_needed();
+        // 되살린 자식에 붙은 연결선을 최상위 틀의 연결점으로 다시 잇는다.
+        self.update_connectors_in_section(section_idx);
 
         self.event_log.push(DocumentEvent::PictureDeleted {
             section: section_idx,

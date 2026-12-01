@@ -4,6 +4,60 @@ use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::shape::{LineShape, ShapeObject};
 
+/// 묶음 자식(중첩 묶음 포함)의 연결점(위·오른쪽·아래·왼쪽 가운데)을 그리기 ID·공통 ID로 등록한다.
+/// 자식 렌더링 행렬은 최상위 묶음 틀 기준이므로 원래 상자를 그 행렬로 옮긴 외접 상자에 묶음 자리 `origin`을
+/// 더한다. 최상위 개체가 틀(외접 상자)의 가운데 점을 연결점으로 쓰는 것과 같다.
+fn group_child_points(
+    children: &[ShapeObject],
+    origin: (i32, i32),
+    points: &mut std::collections::HashMap<u32, [(i32, i32); 4]>,
+) {
+    for child in children {
+        if let ShapeObject::Group(group) = child {
+            group_child_points(&group.children, origin, points);
+        }
+        if matches!(child, ShapeObject::Line(_)) {
+            continue;
+        }
+        let sa = child.shape_attr();
+        let positive = |v: u32, fallback: u32| f64::from(if v > 0 { v } else { fallback });
+        let ow = positive(sa.original_width, sa.current_width);
+        let oh = positive(sa.original_height, sa.current_height);
+        let corners = [(0.0, 0.0), (ow, 0.0), (ow, oh), (0.0, oh)].map(|(x, y)| {
+            (
+                sa.render_sx * x + sa.render_b * y + sa.render_tx,
+                sa.render_c * x + sa.render_sy * y + sa.render_ty,
+            )
+        });
+        let left = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let right = corners
+            .iter()
+            .map(|p| p.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let top = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let bottom = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let at = |x: f64, y: f64| (origin.0 + x.round() as i32, origin.1 + y.round() as i32);
+        let (cx, cy) = ((left + right) / 2.0, (top + bottom) / 2.0);
+        let pts = [at(cx, top), at(right, cy), at(cx, bottom), at(left, cy)];
+        let common = child.common().instance_id;
+        let ids = [
+            child.drawing().map_or(0, |d| d.inst_id),
+            common,
+            if common == 0 {
+                0
+            } else {
+                (common & 0x3FFF_FFFF) + 1
+            },
+        ];
+        for id in ids.into_iter().filter(|id| *id != 0) {
+            points.insert(id, pts);
+        }
+    }
+}
+
 /// 도형 속성 JSON의 연결선 꼬리: 종류, 안쪽 제어점(type=2) 평균 좌표, 가운데 점 이동 축.
 pub(crate) fn connector_props_json(line: &LineShape) -> String {
     let Some(conn) = line.connector.as_ref() else {
@@ -378,6 +432,12 @@ impl DocumentCore {
                 if common.instance_id != 0 {
                     conn_points.insert(common.instance_id, pts);
                     conn_points.insert((common.instance_id & 0x3FFFFFFF) + 1, pts);
+                }
+                // 한/글처럼 묶음 안 개체에 붙은 연결선도 묶음을 옮기거나 키우거나 돌리면 따라간다.
+                if let Control::Shape(shape) = ctrl {
+                    if let ShapeObject::Group(group) = shape.as_ref() {
+                        group_child_points(&group.children, (x, y), &mut conn_points);
+                    }
                 }
             }
         }
