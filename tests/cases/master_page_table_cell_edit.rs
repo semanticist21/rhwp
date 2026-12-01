@@ -639,6 +639,15 @@ fn master_pages_are_imported_from_another_document() {
         Some(40000),
     )
     .unwrap();
+    // 바탕쪽에 흔한 쪽 번호(자동 번호)도 함께 온다.
+    src.insert_auto_number_by_path(
+        0,
+        ROOT,
+        &[(0, 0, 1)],
+        0,
+        rhwp::model::control::AutoNumberType::Page,
+    )
+    .unwrap();
     let mut target = HwpDocument::create_empty();
     target.create_blank_document_native().unwrap();
     target.insert_text_native(0, 0, 0, "대상").unwrap();
@@ -648,7 +657,7 @@ fn master_pages_are_imported_from_another_document() {
     assert!(result.contains("\"count\":1"), "{result}");
     let check = |core: &DocumentCore| {
         let page = master(core);
-        assert_eq!(page.paragraphs[1].text, "가져올 바탕");
+        assert_eq!(page.paragraphs[1].text.trim_start(), "가져올 바탕");
         assert!(page.paragraphs[0]
             .controls
             .iter()
@@ -657,7 +666,11 @@ fn master_pages_are_imported_from_another_document() {
             .controls
             .iter()
             .any(|c| matches!(c, Control::Picture(_))));
-        let shape = page.paragraphs[1].char_shape_id_at(0).unwrap() as usize;
+        assert!(page.paragraphs[1]
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::AutoNumber(_))));
+        let shape = page.paragraphs[1].char_shape_id_at(1).unwrap() as usize;
         assert!(core.document().doc_info.char_shapes[shape].bold);
         assert_eq!(core.document().sections[0].paragraphs[0].text, "대상");
     };

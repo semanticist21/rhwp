@@ -173,6 +173,14 @@ impl DocumentCore {
             .iter()
             .flat_map(|master| master.paragraphs.iter().cloned())
             .collect();
+        // 문단 블록 가져오기가 받지 않지만 문서 자원을 가리키지 않는 조판 부호(쪽 번호·단 정의·코드 필드 같은
+        // 것)는 바탕쪽에 흔하다. 준비하는 동안 자원 없는 자리 개체로 바꿔 두었다가 같은 차례로 되돌린다.
+        let mut inert = Vec::new();
+        swap_inert_controls(
+            &mut synthetic.sections[source_section].paragraphs,
+            &mut inert,
+            false,
+        );
         let total = synthetic.sections[source_section].paragraphs.len();
         if total == 0 {
             return Err(invalid("가져올 바탕쪽 문단이 없습니다"));
@@ -186,7 +194,9 @@ impl DocumentCore {
             count: 1,
             limits: ImportParagraphBlockLimits::default(),
         };
-        let prepared = self.prepare_paragraph_block_import(&synthetic, &request)?;
+        let mut prepared = self.prepare_paragraph_block_import(&synthetic, &request)?;
+        inert.reverse();
+        swap_inert_controls(&mut prepared.paragraphs, &mut inert, true);
         let mut paragraphs = prepared.paragraphs.into_iter();
         let imported: Vec<_> = masters
             .iter()
@@ -401,3 +411,75 @@ fn preview(
         resources_prepared: false,
     }
 }
+
+/// 바탕쪽 가져오기에서 문단 블록 준비가 받지 않는, 문서 자원을 가리키지 않는 조판 부호인가.
+fn inert_control(control: &crate::model::control::Control) -> bool {
+    use crate::model::control::{Control, FieldType};
+    match control {
+        Control::AutoNumber(_)
+        | Control::NewNumber(_)
+        | Control::PageNumberPos(_)
+        | Control::PageNumCtrl(_)
+        | Control::ColumnDef(_)
+        | Control::Bookmark(_)
+        | Control::IndexMark(_) => true,
+        Control::Field(field) => !matches!(field.field_type, FieldType::ClickHere),
+        _ => false,
+    }
+}
+
+/// `restore`가 거짓이면 자원 없는 조판 부호를 자리 수식으로 바꿔 `saved`에 차례로 담고, 참이면 같은 차례의
+/// 자리 수식을 `saved`(뒤집어 둔 차례)에서 되돌린다. 표 칸·캡션·글상자 안까지 같은 차례로 내려간다.
+fn swap_inert_controls(
+    paragraphs: &mut [Paragraph],
+    saved: &mut Vec<crate::model::control::Control>,
+    restore: bool,
+) {
+    use crate::model::control::Control;
+    for paragraph in paragraphs {
+        for control in &mut paragraph.controls {
+            if restore {
+                if matches!(control, Control::Equation(eq) if eq.script == INERT_SCRIPT) {
+                    if let Some(original) = saved.pop() {
+                        *control = original;
+                    }
+                    continue;
+                }
+            } else if inert_control(control) {
+                let placeholder = Control::Equation(Box::new(crate::model::control::Equation {
+                    script: INERT_SCRIPT.to_string(),
+                    ..Default::default()
+                }));
+                saved.push(std::mem::replace(control, placeholder));
+                continue;
+            }
+            match control {
+                Control::Table(table) => {
+                    for cell in &mut table.cells {
+                        swap_inert_controls(&mut cell.paragraphs, saved, restore);
+                    }
+                    if let Some(caption) = table.caption.as_mut() {
+                        swap_inert_controls(&mut caption.paragraphs, saved, restore);
+                    }
+                }
+                Control::Picture(picture) => {
+                    if let Some(caption) = picture.caption.as_mut() {
+                        swap_inert_controls(&mut caption.paragraphs, saved, restore);
+                    }
+                }
+                Control::Shape(shape) => {
+                    if let Some(text_box) = shape
+                        .drawing_mut()
+                        .and_then(|drawing| drawing.text_box.as_mut())
+                    {
+                        swap_inert_controls(&mut text_box.paragraphs, saved, restore);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// 바탕쪽 가져오기 자리 수식의 표지 스크립트.
+const INERT_SCRIPT: &str = "\u{0}rhwp-master-import-placeholder";
