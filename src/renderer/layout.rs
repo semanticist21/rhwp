@@ -4198,6 +4198,7 @@ mod table_rows;
 mod terminal_tracking;
 mod text_measurement;
 mod utils;
+mod vertical_body;
 
 pub(crate) use super::composer::shape_caption_for_layout;
 pub(crate) use paragraph_layout::ensure_min_baseline;
@@ -5465,6 +5466,15 @@ impl LayoutEngine {
             };
         }
 
+        // 세로쓰기 구역: 눕힌 쪽에 짠 본문을 실제 쪽으로 세운다.
+        if layout.body_text_direction != 0 {
+            vertical_body::erect_body(
+                &mut body_node,
+                layout.page_width,
+                layout.body_text_direction,
+                &mut || tree.next_id(),
+            );
+        }
         tree.root.children.push(body_node);
 
         Self::sort_paper_render_nodes(&mut paper_images);
@@ -7795,6 +7805,7 @@ impl LayoutEngine {
             separator_color: 0,
             pagination_tolerance_px: 0.0,
             even_page: crate::renderer::object_alignment::page_parity(),
+            body_text_direction: 0,
         };
         let col_content = ColumnContent {
             paragraph_origins: Default::default(),

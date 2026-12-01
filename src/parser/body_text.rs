@@ -1218,6 +1218,7 @@ fn parse_section_def(ctrl_data: &[u8], child_records: &[Record], ctrl_level: u16
 
     // extra_child_records에서 바탕쪽 (LIST_HEADER) 파싱
     sd.master_pages = parse_master_pages_from_raw(&sd.extra_child_records, sd.flags);
+    sd.read_text_direction_extra();
 
     sd
 }

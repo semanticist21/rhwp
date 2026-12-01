@@ -433,7 +433,14 @@ fn parse_section_def_start(e: &quick_xml::events::BytesStart, sec_def: &mut Sect
         match attr.key.as_ref().as_bytes() {
             b"textDirection" => {
                 let val = attr_str(&attr);
-                sec_def.text_direction = if val == "VERTICAL" { 1 } else { 0 };
+                sec_def.text_direction = match val.as_str() {
+                    "VERTICAL" => 1,
+                    "VERTICALALL" => 2,
+                    _ => 0,
+                };
+            }
+            b"textVerticalWidthHead" => {
+                sec_def.vertical_header = attr_str(&attr) == "1";
             }
             b"tabStop" => {
                 sec_def.default_tab_spacing = parse_u32(&attr);
@@ -883,6 +890,7 @@ fn parse_paragraph_body(
                         let mut sd = SectionDef::default();
                         parse_section_def_start(ce, &mut sd);
                         let col_def_opt = parse_sec_pr_children(reader, &mut sd)?;
+                        sd.sync_body_direction();
                         sec_def = Some(sd.clone());
                         // [Task #901] SectionDef 도 HWP 바이너리에서 8 utf16 inline marker —
                         // line_seg.text_start (file 값) 가 HWP 인코딩 가정. HWPX parser

@@ -2324,6 +2324,19 @@ impl DocumentCore {
                 }
             }
         }
+        // 세로쓰기 구역: 열(돌린 쪽의 줄)을 그리기와 같은 세로 전진으로 다시 나눈다.
+        let direction = self.document.sections[section_idx]
+            .section_def
+            .text_direction;
+        if direction != 0 {
+            let extent = ParagraphBox::body_for_style(column_width, para_style, self.dpi);
+            crate::renderer::composer::rebreak_vertical_line_segs(
+                &mut self.document.sections[section_idx].paragraphs[para_idx],
+                &self.styles,
+                extent.width_px(self.dpi),
+                direction,
+            );
+        }
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
         crate::renderer::cell_grid::fit_body_paragraph(

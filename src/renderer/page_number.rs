@@ -473,6 +473,7 @@ mod tests {
             separator_color: 0,
             pagination_tolerance_px: 0.0,
             even_page: false,
+            body_text_direction: 0,
         }
     }
 

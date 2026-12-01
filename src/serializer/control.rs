@@ -660,6 +660,7 @@ fn write_section_def<W: std::io::Write>(
         }
         extra[at..at + 2].copy_from_slice(&sd.memo_shape_id.to_le_bytes());
     }
+    sd.write_text_direction_extra(&mut extra);
     w.write_bytes(&extra)?;
     // 대표Language 다음 UINT16(구역 끝 바탕쪽 목록 수)은 구역을 다 쓴 뒤 실제로 쓴 목록 수로 채운다
     // (serializer::body_text::set_tail_master_count).

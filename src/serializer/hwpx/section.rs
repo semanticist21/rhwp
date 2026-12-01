@@ -187,15 +187,24 @@ where
         1,
         storage,
     )?;
-    // 구역 세로쓰기: 파서는 textDirection="VERTICAL" → text_direction=1 로 읽지만
-    // (parser/hwpx/section.rs) 직렬화기는 이 필드를 재출력하지 않아, 세로쓰기 구역이
-    // .hwpx 저장 시 HORIZONTAL 로 유실됐다. text_direction==1 일 때만 치환한다
-    // (기본 0 문서는 템플릿 HORIZONTAL 유지). 템플릿엔 secPr 에만 등장하므로 replacen(1) 안전.
-    let out = if sd.text_direction == 1 {
+    // 구역 글자 방향: 1=VERTICAL(영문 눕힘), 2=VERTICALALL(영문 세움), 머리말·꼬리말 세로는
+    // textVerticalWidthHead="1"(한컴 12.30 저장본). 기본 0 문서는 템플릿 HORIZONTAL 을 둔다.
+    // 템플릿엔 secPr 에만 등장하므로 replacen(1) 안전.
+    let direction = match sd.text_direction {
+        1 => Some(r#"textDirection="VERTICAL""#),
+        2 => Some(r#"textDirection="VERTICALALL""#),
+        _ => None,
+    };
+    let out = if let Some(direction) = direction {
+        xml_replacen(out, r#"textDirection="HORIZONTAL""#, direction, 1, storage)?
+    } else {
+        out
+    };
+    let out = if sd.text_direction != 0 && sd.vertical_header {
         xml_replacen(
             out,
-            r#"textDirection="HORIZONTAL""#,
-            r#"textDirection="VERTICAL""#,
+            r#"textVerticalWidthHead="0""#,
+            r#"textVerticalWidthHead="1""#,
             1,
             storage,
         )?

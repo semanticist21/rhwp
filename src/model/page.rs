@@ -32,6 +32,11 @@ pub struct PageDef {
     pub landscape: bool,
     /// 제책 방법
     pub binding: BindingMethod,
+    /// 본문 글자 방향(0 가로, 1 세로 영문 눕힘, 2 세로 영문 세움). 파일에 쓰지 않는 파생 값으로
+    /// `SectionDef::sync_body_direction`이 구역 정의에서 옮긴다. 세로면 본문 영역을 돌린 쪽에서 잡는다.
+    pub body_text_direction: u8,
+    /// 세로쓰기 구역에서 머리말·꼬리말도 세로로 쓰는지(HWPX `textVerticalWidthHead`). 파생 값.
+    pub body_vertical_header: bool,
 }
 
 impl PageDef {
@@ -205,6 +210,9 @@ impl PageAreas {
     /// 짝수쪽은 좌우 여백을 교대한다. `page_number=0`은 아직 최종 쪽번호가
     /// 확정되지 않은 상태로 보고 기존 방향을 유지한다.
     pub fn from_page_def_for_page(page_def: &PageDef, page_number: u32) -> Self {
+        if page_def.body_text_direction != 0 {
+            return Self::vertical_for_page(page_def, page_number);
+        }
         // landscape=true면 width/height 교환
         let (page_width, page_height) = if page_def.landscape {
             (page_def.height, page_def.width)
@@ -295,6 +303,35 @@ impl PageAreas {
             column_areas: vec![body_area],
             footnote_area: Rect::default(),
             footer_area,
+        }
+    }
+}
+
+impl PageAreas {
+    /// 세로쓰기 구역의 쪽 영역. 한컴 12.30은 쪽을 오른쪽으로 90° 눕혀 본 가로 쪽에 본문을 짜고
+    /// 다시 세운다: 본문 영역은 그 눕힌 쪽(가로·세로를 바꾼 용지)의 좌표로 돌려주고, 레이아웃이
+    /// 본문 노드를 실제 쪽으로 돌린다(`X = 용지 폭 - y`, `Y = x`). 머리말·꼬리말을 세로로 쓰지 않으면
+    /// 머리말·꼬리말은 실제 쪽 위·아래에 남고, 그 높이만큼 열 길이가 줄어든다
+    /// (한컴 저장본의 열 길이 = 용지 높이 - 왼쪽·오른쪽 여백 - 머리말·꼬리말).
+    fn vertical_for_page(page_def: &PageDef, page_number: u32) -> Self {
+        let mut physical = page_def.clone();
+        physical.body_text_direction = 0;
+        let mut logical = physical.clone();
+        logical.landscape = !logical.landscape;
+        if !page_def.body_vertical_header {
+            logical.margin_left = logical.margin_left.saturating_add(logical.margin_header);
+            logical.margin_right = logical.margin_right.saturating_add(logical.margin_footer);
+            logical.margin_header = 0;
+            logical.margin_footer = 0;
+        }
+        let physical = Self::from_page_def_for_page(&physical, page_number);
+        let logical = Self::from_page_def_for_page(&logical, page_number);
+        PageAreas {
+            header_area: physical.header_area,
+            body_area: logical.body_area,
+            column_areas: logical.column_areas,
+            footnote_area: Rect::default(),
+            footer_area: physical.footer_area,
         }
     }
 }

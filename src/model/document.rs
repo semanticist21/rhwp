@@ -438,8 +438,12 @@ pub struct SectionDef {
     pub first_page_fill: bool,
     /// 빈 줄 감추기 (bit 19): 페이지 시작 부분의 빈 줄 2개까지 높이 0 처리
     pub hide_empty_line: bool,
-    /// 텍스트 방향 (0: 가로, 1: 세로)
+    /// 본문 글자 방향 (0: 가로, 1: 세로 영문 눕힘, 2: 세로 영문 세움). HWPX `secPr@textDirection`
+    /// HORIZONTAL/VERTICAL/VERTICALALL, HWP 구역 정의 추가 바이트 8의 0x02/0x04(한컴 12.30 저장본).
     pub text_direction: u8,
+    /// 세로쓰기 구역의 머리말·꼬리말(쪽 번호 포함)도 세로로 쓴다. HWPX `secPr@textVerticalWidthHead`,
+    /// HWP 구역 정의 추가 바이트 8의 0x10(한컴 12.30 저장본).
+    pub vertical_header: bool,
     /// 개요 번호 ID (SectionDef 바이트 14-15, Numbering 테이블 참조, 1-based)
     pub outline_numbering_id: u16,
     /// [#2779] 메모 모양 ID (HWPX `secPr@memoShapeIDRef`, header.xml `hh:memoPr@id` 참조).
@@ -457,7 +461,55 @@ pub struct SectionDef {
     pub master_pages: Vec<MasterPage>,
 }
 
+/// 구역 정의 추가 바이트(`raw_ctrl_extra`) 안 글자 방향 바이트의 자리. 한컴 12.30 Mac에서
+/// 글자 방향을 바꿔 저장한 HWP로 쟀다: 영문 눕힘 0x02, 영문 세움 0x04, 머리말·꼬리말 세로 0x10.
+pub(crate) const TEXT_DIRECTION_EXTRA_AT: usize = 8;
+
 impl SectionDef {
+    /// 글자 방향을 쪽 정의의 파생 값으로 옮긴다. 쪽 영역 계산이 본문을 돌린 쪽에서 잡게 한다.
+    pub fn sync_body_direction(&mut self) {
+        self.page_def.body_text_direction = self.text_direction;
+        self.page_def.body_vertical_header = self.text_direction != 0 && self.vertical_header;
+    }
+
+    /// HWP 구역 정의 추가 바이트에서 글자 방향을 읽는다.
+    pub(crate) fn read_text_direction_extra(&mut self) {
+        let byte = self
+            .raw_ctrl_extra
+            .get(TEXT_DIRECTION_EXTRA_AT)
+            .copied()
+            .unwrap_or(0);
+        self.text_direction = match byte & 0x06 {
+            0x02 => 1,
+            0x04 => 2,
+            _ => 0,
+        };
+        self.vertical_header = self.text_direction != 0 && byte & 0x10 != 0;
+        self.sync_body_direction();
+    }
+
+    /// HWP 구역 정의 추가 바이트에 글자 방향을 적는다. 나머지 비트는 원본을 지킨다.
+    pub(crate) fn write_text_direction_extra(&self, extra: &mut Vec<u8>) {
+        let at = TEXT_DIRECTION_EXTRA_AT;
+        let old = extra.get(at).copied().unwrap_or(0);
+        let mut byte = old & !0x16;
+        byte |= match self.text_direction {
+            1 => 0x02,
+            2 => 0x04,
+            _ => 0,
+        };
+        if self.text_direction != 0 && self.vertical_header {
+            byte |= 0x10;
+        }
+        if byte == old {
+            return;
+        }
+        if extra.len() <= at {
+            extra.resize(at + 1, 0);
+        }
+        extra[at] = byte;
+    }
+
     /// 원고지 정서법 (HWP5 flags bit 22, HWPX `<hp:grid wonggojiFormat>`).
     pub const WONGOJI_FORMAT: u32 = 1 << 22;
 

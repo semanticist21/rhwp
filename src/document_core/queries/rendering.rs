@@ -3444,7 +3444,8 @@ impl DocumentCore {
             \"columnSpacing\":{},\"defaultTabSpacing\":{},\
             \"hideHeader\":{},\"hideFooter\":{},\"hideMasterPage\":{},\
             \"hideBorder\":{},\"hideFill\":{},\"hideEmptyLine\":{},\
-            \"outlineNumberingId\":{},\"lineGrid\":{},\"charGrid\":{},\"wonggojiFormat\":{}}}",
+            \"outlineNumberingId\":{},\"lineGrid\":{},\"charGrid\":{},\"wonggojiFormat\":{},\
+            \"textDirection\":{},\"verticalHeader\":{}}}",
             sd.page_num, sd.page_num_type,
             sd.picture_num, sd.table_num, sd.equation_num,
             sd.column_spacing, sd.default_tab_spacing,
@@ -3452,6 +3453,7 @@ impl DocumentCore {
             sd.hide_border, sd.hide_fill, sd.hide_empty_line,
             sd.outline_numbering_id,
             sd.line_grid, sd.char_grid, sd.wonggoji_format(),
+            sd.text_direction, sd.text_direction != 0 && sd.vertical_header,
         ))
     }
 
@@ -3536,6 +3538,17 @@ impl DocumentCore {
         if let Some(v) = json_bool(json, "wonggojiFormat") {
             sd.set_wonggoji_format(v);
         }
+        // 본문 글자 방향: 0 가로, 1 세로 영문 눕힘, 2 세로 영문 세움(한컴 쪽 > 글자 방향 설정).
+        if let Some(v) = json_u16(json, "textDirection") {
+            if v > 2 {
+                return Err(HwpError::RenderError(format!("글자 방향 {} 없음", v)));
+            }
+            sd.text_direction = v as u8;
+        }
+        if let Some(v) = json_bool(json, "verticalHeader") {
+            sd.vertical_header = v;
+        }
+        sd.sync_body_direction();
 
         // flags 비트플래그 재구성 (파서와 동일한 비트 위치)
         let flags = &mut sd.flags;
@@ -3583,6 +3596,9 @@ impl DocumentCore {
                     s.line_grid = updated_sd.line_grid;
                     s.char_grid = updated_sd.char_grid;
                     s.flags = updated_sd.flags;
+                    s.text_direction = updated_sd.text_direction;
+                    s.vertical_header = updated_sd.vertical_header;
+                    s.sync_body_direction();
                     break;
                 }
             }
@@ -3613,6 +3629,12 @@ impl DocumentCore {
             .sections
             .get(section_idx)
             .and_then(|section| section.section_def.cell_grid());
+        let direction_before = self
+            .document
+            .sections
+            .get(section_idx)
+            .map(|section| Self::text_direction_key(&section.section_def))
+            .unwrap_or_default();
         let spacing_before = self
             .document
             .sections
@@ -3622,7 +3644,7 @@ impl DocumentCore {
         Self::renumber_objects_for_section_def(&mut self.document, json);
         // 구역 기본 탭은 composition/측정/배치가 현재 SectionDef에서 읽는다.
         // 공통 문단·글꼴 스타일을 다시 해소할 필요가 없다.
-        self.refit_cell_grid(section_idx, grid_before);
+        self.refit_cell_grid(section_idx, grid_before, direction_before);
         // 단 사이 간격이 바뀐 구역은 다단 영역의 저장 단·쪽 넘김을 새 간격으로 다시 나눈다.
         if spacing_before
             != Some(
@@ -3652,13 +3674,23 @@ impl DocumentCore {
         }
     }
 
+    fn text_direction_key(sd: &crate::model::document::SectionDef) -> (u8, bool) {
+        (
+            sd.text_direction,
+            sd.text_direction != 0 && sd.vertical_header,
+        )
+    }
+
     /// 원고지 격자가 바뀐 구역의 문단 줄을 새 칸 수로 다시 나누고 문단 세로 위치를 처음부터 잇는다.
     fn refit_cell_grid(
         &mut self,
         section_idx: usize,
         grid_before: Option<crate::model::paragraph::CellGrid>,
+        direction_before: (u8, bool),
     ) {
-        if self.document.sections[section_idx].section_def.cell_grid() == grid_before {
+        let sd = &self.document.sections[section_idx].section_def;
+        // 글자 방향이 바뀌면 열 길이(돌린 쪽의 본문 폭)가 바뀌므로 원고지 격자처럼 줄을 다시 나눈다.
+        if sd.cell_grid() == grid_before && Self::text_direction_key(sd) == direction_before {
             return;
         }
         let count = self.document.sections[section_idx].paragraphs.len();
@@ -3689,6 +3721,7 @@ impl DocumentCore {
                 (
                     section.section_def.cell_grid(),
                     section.section_def.column_spacing,
+                    Self::text_direction_key(&section.section_def),
                 )
             })
             .collect();
@@ -3697,8 +3730,9 @@ impl DocumentCore {
         }
         Self::renumber_objects_for_section_def(&mut self.document, json);
         let mut spacing_changed = Vec::new();
-        for (idx, (grid_before, spacing_before)) in before.into_iter().enumerate() {
-            self.refit_cell_grid(idx, grid_before);
+        for (idx, (grid_before, spacing_before, direction_before)) in before.into_iter().enumerate()
+        {
+            self.refit_cell_grid(idx, grid_before, direction_before);
             if spacing_before != self.document.sections[idx].section_def.column_spacing {
                 spacing_changed.push(idx);
             }
