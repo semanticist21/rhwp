@@ -4397,17 +4397,60 @@ impl DocumentCore {
 
     /// 컨트롤(표, 이미지 등) 레이아웃 정보 (네이티브 에러 타입)
     pub fn get_page_control_layout_native(&self, page_num: u32) -> Result<String, HwpError> {
-        use crate::renderer::render_tree::{RenderNode, RenderNodeType};
-
         let tree = self.build_page_tree_cached(page_num)?;
+        Ok(Self::control_layout_json(&tree.root, &self.document, None))
+    }
+
+    /// 바탕쪽 편집 화면(`applyTo = MASTER_PAGE_APPLY_BASE + n`)에 그린 바탕쪽 개체의 배치.
+    /// 꼴은 `get_page_control_layout_native`와 같고, 개체마다
+    /// `headerFooter: {kind: "master", outerParaIdx: MASTER_PAGE_ROOT_PARA, outerControlIdx: 바탕쪽 번호}`를
+    /// 붙여 바탕쪽 뿌리 셀 경로 `(바탕쪽 번호, 0, paraIdx)`로 짚게 한다.
+    pub fn get_master_page_control_layout_native(
+        &self,
+        page_num: u32,
+        section_idx: usize,
+        apply_to: u8,
+    ) -> Result<String, HwpError> {
+        use crate::renderer::render_tree::RenderNodeType;
+        let slot = crate::document_core::master_page_slot(apply_to)
+            .ok_or_else(|| HwpError::RenderError("바탕쪽 applyTo가 아닙니다".to_string()))?;
+        self.master_page_ref(section_idx, slot)?;
+        let tree =
+            self.build_header_footer_edit_preview_tree(page_num, section_idx, false, apply_to)?;
+        let Some(master) = tree
+            .root
+            .children
+            .iter()
+            .find(|child| matches!(child.node_type, RenderNodeType::MasterPage))
+        else {
+            return Ok("{\"controls\":[]}".to_string());
+        };
+        Ok(Self::control_layout_json(
+            master,
+            &self.document,
+            Some(slot),
+        ))
+    }
+
+    /// 렌더 트리 `root` 아래 개체 배치 JSON. `master`가 없으면 바탕쪽 개체는 넣지 않는다(본문 화면에서는
+    /// 고르지 않고, 바탕쪽 문단 번호가 본문 주소와 겹친다). 있으면 그 바탕쪽 개체로 표시한다.
+    fn control_layout_json(
+        root: &crate::renderer::render_tree::RenderNode,
+        document: &crate::model::document::Document,
+        master: Option<usize>,
+    ) -> String {
+        use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         // 렌더 트리에서 Table, Image 노드를 재귀적으로 수집
         fn collect_controls(
             node: &RenderNode,
             controls: &mut Vec<String>,
             doc: &crate::model::document::Document,
+            master: Option<usize>,
         ) {
-            if node.cell_frame_paint {
+            if node.cell_frame_paint
+                || (master.is_none() && matches!(node.node_type, RenderNodeType::MasterPage))
+            {
                 return;
             }
             // [Task #1280 v2] 컨트롤별 plane/zOrder/stableIndex 노출 — 렌더 정렬키
@@ -4459,8 +4502,13 @@ impl DocumentCore {
                     pi
                 }
             };
-            let hf_extra = match &node.header_footer_source {
-                Some((_, hf)) if !matches!(node.node_type, RenderNodeType::Image(_)) => {
+            let hf_extra = match (&node.header_footer_source, master) {
+                (_, Some(slot)) => format!(
+                    ",\"headerFooter\":{{\"kind\":\"master\",\"outerParaIdx\":{},\"outerControlIdx\":{}}}",
+                    crate::document_core::MASTER_PAGE_ROOT_PARA,
+                    slot
+                ),
+                (Some((_, hf)), None) if !matches!(node.node_type, RenderNodeType::Image(_)) => {
                     let kind = match hf.kind {
                         crate::renderer::render_tree::HeaderFooterKind::Header => "header",
                         crate::renderer::render_tree::HeaderFooterKind::Footer => "footer",
@@ -4470,7 +4518,7 @@ impl DocumentCore {
                         kind, hf.outer_para_index, hf.outer_control_index
                     )
                 }
-                _ => String::new(),
+                (_, None) => String::new(),
             };
             let layer_str = format!(
                 ",\"plane\":{},\"zOrder\":{},\"stableIndex\":{}{}{}",
@@ -4961,14 +5009,14 @@ impl DocumentCore {
                 _ => {}
             }
             for child in &node.children {
-                collect_controls(child, controls, doc);
+                collect_controls(child, controls, doc, master);
             }
         }
 
         let mut controls = Vec::new();
-        collect_controls(&tree.root, &mut controls, &self.document);
+        collect_controls(root, &mut controls, document, master);
 
-        Ok(format!("{{\"controls\":[{}]}}", controls.join(",")))
+        format!("{{\"controls\":[{}]}}", controls.join(","))
     }
 
     /// 구역의 문단들에서 초기 ColumnDef를 추출한다.

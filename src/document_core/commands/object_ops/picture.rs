@@ -2540,7 +2540,9 @@ impl DocumentCore {
         let in_note = !cell_path.is_empty()
             && (self.path_terminates_at_note(section_idx, para_idx, cell_path)
                 || self.path_terminates_at_header_footer(section_idx, para_idx, cell_path));
-        let cell_path_is_textbox = if !cell_path.is_empty() && !in_note {
+        // 바탕쪽 문단 바로 위 그림은 한컴 바탕쪽 그림처럼 그 문단의 개체로 두고 종이 기준으로 띄운다.
+        let master_paragraph = master_root && cell_path.len() == 1;
+        let cell_path_is_textbox = if !cell_path.is_empty() && !in_note && !master_paragraph {
             let section = &self.document.sections[section_idx];
             let is_textbox = Self::cell_path_terminates_at_textbox(section, para_idx, cell_path)?;
             if !is_textbox {
@@ -2553,7 +2555,7 @@ impl DocumentCore {
 
         // 셀 자체가 있어도 마지막 문단 번호는 잘못될 수 있다. BinData 등록 전에
         // 실제 삽입 문단까지 검증해 실패한 요청이 문서 자원을 남기지 않게 한다.
-        if cell_path_is_textbox || anchor_in_cell || in_note {
+        if cell_path_is_textbox || anchor_in_cell || in_note || master_paragraph {
             self.resolve_paragraph_by_path(section_idx, para_idx, cell_path)?;
         }
 
@@ -2563,7 +2565,7 @@ impl DocumentCore {
         let position_id = self.register_embedded_bin_data(image_data, extension);
 
         if !cell_path.is_empty() {
-            if cell_path_is_textbox || anchor_in_cell || in_note {
+            if cell_path_is_textbox || anchor_in_cell || in_note || master_paragraph {
                 // === 글상자 내부 picture 분기 (#1322 maintainer fix) ===
                 // (`insert_picture_in_cell_native` 의 표 셀 문단 삽입도 이 분기를 쓴다.)
                 // hitTest 의 글상자 sentinel path (`cellIdx=0`) 가 넘어온 경우에는
@@ -2586,8 +2588,13 @@ impl DocumentCore {
                 //   bits 21-23=text_wrap(0=Square)
                 // 표 셀 문단 안 그림은 한컴처럼 본문 영역 제한(bit 13)을 켠다. 꺼 두면 한컴은
                 // 셀이 아니라 표를 둔 바깥 문단 기준으로 위치를 잡아 셀 밖(표 머리)에 그린다.
-                let in_table_cell = !cell_path_is_textbox;
-                let common_attr: u32 = (2 << 3)
+                let in_table_cell = !cell_path_is_textbox && !master_paragraph;
+                let (vert_rel_to, vert_rel_bits, horz_rel_to, horz_rel_bits) = if master_paragraph {
+                    (VertRelTo::Paper, 0u32, HorzRelTo::Paper, 0u32)
+                } else {
+                    (VertRelTo::Para, 2u32, horz_rel_to, horz_rel_bits)
+                };
+                let common_attr: u32 = (vert_rel_bits << 3)
                     | (horz_rel_bits << 8)
                     | ((in_table_cell as u32) << 13)
                     | (4 << 15)
@@ -2598,16 +2605,16 @@ impl DocumentCore {
                     attr: common_attr,
                     numbering_type: crate::model::shape::ObjectNumberingType::Picture,
                     treat_as_char: false,
-                    vert_rel_to: VertRelTo::Para,
+                    vert_rel_to,
                     horz_rel_to,
                     text_wrap: crate::model::shape::TextWrap::Square,
                     flow_with_text: in_table_cell,
-                    horizontal_offset: if cell_path_is_textbox {
+                    horizontal_offset: if cell_path_is_textbox || master_paragraph {
                         offset_x_hu.max(0)
                     } else {
                         offset_x_hu
                     } as u32,
-                    vertical_offset: if cell_path_is_textbox {
+                    vertical_offset: if cell_path_is_textbox || master_paragraph {
                         offset_y_hu.max(0)
                     } else {
                         offset_y_hu
@@ -2655,7 +2662,7 @@ impl DocumentCore {
                     (new_ctrl_idx, logical_after)
                 };
 
-                if !cell_path_is_textbox {
+                if !cell_path_is_textbox && !master_paragraph {
                     // 셀 문단이 바뀌었으므로 최외곽 표 host 문단의 측정 revision도 무효화한다.
                     self.mark_cell_control_dirty(section_idx, para_idx, cell_path[0].0);
                 }

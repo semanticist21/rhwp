@@ -2120,6 +2120,19 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 바탕쪽 편집 화면의 바탕쪽 개체 배치(`getPageControlLayout`과 같은 꼴). 개체마다
+    /// `headerFooter: {kind: "master", outerParaIdx, outerControlIdx}`가 바탕쪽 뿌리 셀 경로의 첫 마디다.
+    #[wasm_bindgen(js_name = getMasterPageControlLayout)]
+    pub fn get_master_page_control_layout(
+        &self,
+        page_num: u32,
+        section_idx: u32,
+        apply_to: u8,
+    ) -> Result<String, JsValue> {
+        self.get_master_page_control_layout_native(page_num, section_idx as usize, apply_to)
+            .map_err(|e| e.into())
+    }
+
     /// DPI를 설정한다.
     #[wasm_bindgen(js_name = setDpi)]
     pub fn set_dpi(&mut self, dpi: f64) {

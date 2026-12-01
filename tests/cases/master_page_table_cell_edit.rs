@@ -344,3 +344,204 @@ fn master_page_table_caret_reads_keep_raw_hwp_master_records() {
         .unwrap();
     assert_eq!(raw_lists(&reopened), 0, "고치면 모델이 바탕쪽을 저장한다");
 }
+
+fn master_table(core: &DocumentCore, path: &[(usize, usize, usize)]) -> rhwp::model::table::Table {
+    let Some(Control::Table(table)) = master(core).paragraphs[path[0].2].controls.get(path[1].0)
+    else {
+        panic!("바탕쪽 표가 없다");
+    };
+    (**table).clone()
+}
+
+/// 바탕쪽 표도 줄·칸 넣기·지우기, 셀 합치기·나누기, 셀 속성을 셀 경로로 고치고 두 형식에 남는다.
+#[test]
+fn master_page_table_structure_edits_through_cell_paths() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    core.edit_table_lines_by_path(0, ROOT, &path, true, false, 0, true)
+        .unwrap();
+    core.edit_table_lines_by_path(0, ROOT, &path, false, false, 0, true)
+        .unwrap();
+    let table = master_table(core, &path);
+    assert_eq!((table.row_count, table.col_count), (3, 3));
+    core.edit_table_lines_by_path(0, ROOT, &path, true, true, 2, false)
+        .unwrap();
+    core.edit_table_lines_by_path(0, ROOT, &path, false, true, 2, false)
+        .unwrap();
+    assert_eq!(
+        {
+            let t = master_table(core, &path);
+            (t.row_count, t.col_count)
+        },
+        (2, 2)
+    );
+    core.merge_table_cells_by_path(0, ROOT, &path, 0, 0, 0, 1)
+        .unwrap();
+    assert_eq!(master_table(core, &path).cells.len(), 3);
+    core.split_table_cells_by_path(0, ROOT, &path, (0, 0, 0, 0), 1, 2, false, false)
+        .unwrap();
+    assert_eq!(master_table(core, &path).cells.len(), 4);
+    let fill = r##"{"fillType":"solid","fillColor":"#ff0000"}"##;
+    core.set_cell_properties_by_cell_path_native(0, ROOT, &path, 0, fill)
+        .unwrap();
+    let filled = master_table(core, &path).cells[0].border_fill_id;
+    assert_ne!(filled, master_table(core, &path).cells[1].border_fill_id);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        let table = master_table(&reopened, &path);
+        assert_eq!(
+            (table.row_count, table.col_count, table.cells.len()),
+            (2, 2, 4)
+        );
+        assert_ne!(table.cells[0].border_fill_id, table.cells[1].border_fill_id);
+    }
+}
+
+/// 바탕쪽 문단에도 도형·글상자·수식·그림을 그 문단의 개체로 넣고, 바탕쪽 표 칸에는 글맵시를 넣는다.
+/// 바탕쪽 화면에 그려지고 두 형식에 남는다.
+#[test]
+fn master_page_paragraph_and_cell_take_objects() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    // 표 아래 빈 바탕쪽 문단(1)
+    let para = [(0, 0, 1)];
+    let shape = |core: &mut DocumentCore, kind: &str, at: (u32, u32)| {
+        let made = core
+            .create_shape_control_by_path_native(
+                0,
+                ROOT,
+                &para,
+                0,
+                (7200, 3600),
+                at,
+                false,
+                "InFrontOfText",
+                kind,
+                (false, false),
+                &[],
+                None,
+            )
+            .unwrap();
+        number(&made, "controlIdx") as usize
+    };
+    shape(core, "rectangle", (9000, 30000));
+    shape(core, "textbox", (20000, 30000));
+    core.insert_equation_by_path_native(0, ROOT, &para, 0, "a over b", 1000, 0)
+        .unwrap();
+    core.insert_picture_in_cell_native(
+        0,
+        ROOT,
+        0,
+        &para,
+        PNG_1X1,
+        3000,
+        3000,
+        1,
+        1,
+        "png",
+        "",
+        Some(9000),
+        Some(40000),
+    )
+    .unwrap();
+    // 표 칸 글맵시: 사각형을 넣고 글맵시로 바꾼다.
+    let cell_shape = number(
+        &core
+            .create_shape_control_by_path_native(
+                0,
+                ROOT,
+                &path,
+                0,
+                (7200, 1800),
+                (0, 0),
+                false,
+                "InFrontOfText",
+                "rectangle",
+                (false, false),
+                &[],
+                None,
+            )
+            .unwrap(),
+        "controlIdx",
+    ) as usize;
+    core.set_text_art_by_path_native(0, ROOT, &path, cell_shape, r#"{"text":"바탕글맵시"}"#)
+        .unwrap();
+
+    let kinds = |core: &DocumentCore| {
+        let paragraph = &master(core).paragraphs[1];
+        let mut kinds: Vec<&'static str> = paragraph
+            .controls
+            .iter()
+            .map(|c| match c {
+                Control::Shape(_) => "shape",
+                Control::Equation(_) => "equation",
+                Control::Picture(p) if !p.common.treat_as_char => "floating picture",
+                _ => "other",
+            })
+            .collect();
+        kinds.sort();
+        let art = cell_paragraphs(core, &path)[0].controls.iter().any(|c| {
+            matches!(c, Control::Shape(s) if matches!(
+                s.as_ref(),
+                rhwp::model::shape::ShapeObject::Rectangle(r) if r.text_art.is_some()
+            ))
+        });
+        (kinds, art)
+    };
+    let expected = (vec!["equation", "floating picture", "shape", "shape"], true);
+    assert_eq!(kinds(core), expected);
+    // 바탕쪽 편집 화면에 그려진다.
+    let svg = core.render_page_svg_native(0).unwrap();
+    assert!(svg.contains("<image") || svg.contains("data:image"), "그림");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        assert_eq!(kinds(&DocumentCore::from_bytes(&bytes).unwrap()), expected);
+    }
+}
+
+/// 바탕쪽 개체는 본문 화면의 개체 배치에 들지 않고(본문 주소와 겹치지 않는다), 바탕쪽 편집 화면 배치에
+/// 바탕쪽 뿌리 주소로 나온다.
+#[test]
+fn master_page_objects_are_laid_out_only_in_the_master_view() {
+    let (mut doc, _) = master_with_table();
+    let core = c(&mut doc);
+    core.create_shape_control_by_path_native(
+        0,
+        ROOT,
+        &[(0, 0, 1)],
+        0,
+        (7200, 3600),
+        (9000, 30000),
+        false,
+        "InFrontOfText",
+        "rectangle",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
+    assert_eq!(body["controls"].as_array().unwrap().len(), 0, "{body}");
+    let master: serde_json::Value = serde_json::from_str(
+        &core
+            .get_master_page_control_layout_native(0, 0, MASTER)
+            .unwrap(),
+    )
+    .unwrap();
+    let shape = master["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "shape")
+        .expect("바탕쪽 도형");
+    assert_eq!(shape["paraIdx"], 1, "{shape}");
+    assert_eq!(shape["headerFooter"]["kind"], "master");
+    assert_eq!(shape["headerFooter"]["outerParaIdx"], ROOT);
+    assert_eq!(shape["headerFooter"]["outerControlIdx"], 0);
+}
