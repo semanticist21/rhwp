@@ -5004,16 +5004,29 @@ fn evaluate_formula_on_table(
     Ok((result, references, target_cell_idx))
 }
 
-/// 셀 텍스트에서 숫자를 추출한다 (콤마 제거, 공백 무시).
+/// 셀 글의 첫 숫자를 읽는다. 한컴처럼 글이 섞인 칸("약 30개")은 그 안 첫 숫자(30)를 쓴다.
+/// 숫자 바로 앞 `-`·`+`는 부호, 숫자 사이 `,`는 자리 구분, 한 번의 `.`은 소수점이다.
 pub(super) fn parse_cell_number(text: &str) -> Option<f64> {
-    let cleaned: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .collect();
-    if cleaned.is_empty() {
-        return None;
+    let chars: Vec<char> = text.chars().collect();
+    let digit_at = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    let start = (0..chars.len()).find(|&i| digit_at(i) || (chars[i] == '.' && digit_at(i + 1)))?;
+    let mut number = String::new();
+    if start > 0 && matches!(chars[start - 1], '-' | '+') {
+        number.push(chars[start - 1]);
     }
-    cleaned.parse::<f64>().ok()
+    let mut point = false;
+    for (i, &c) in chars.iter().enumerate().skip(start) {
+        match c {
+            '0'..='9' => number.push(c),
+            ',' if digit_at(i + 1) && !point => {}
+            '.' if !point && digit_at(i + 1) => {
+                point = true;
+                number.push(c);
+            }
+            _ => break,
+        }
+    }
+    number.parse::<f64>().ok()
 }
 
 fn json_escape(s: &str) -> String {
