@@ -12,7 +12,7 @@
 
 use crate::model::paragraph::{CharShapeRef, MarkpenMark, Paragraph};
 use crate::model::track_change::{
-    ParagraphTracking, TrackedItem, CHAR_SHAPE, DELETE, INSERT, PARA_SHAPE,
+    ParagraphTracking, TrackedAt, TrackedItem, CHAR_SHAPE, DELETE, INSERT, PARA_SHAPE,
 };
 
 use super::context::SerializeContext;
@@ -34,7 +34,8 @@ pub(super) enum Token<'a> {
         change: u32,
     },
     Hidden(&'a Paragraph),
-    Break(&'a Paragraph),
+    /// 뒤 저장 문단의 머리와 그 문단 모양 변경 기록
+    Break(&'a Paragraph, Option<u32>),
 }
 
 /// 이 문단을 이력과 함께 써야 하는가.
@@ -92,7 +93,7 @@ pub(super) fn with_tokens<'a>(
     let mut tokens = Vec::new();
     // 짝 없는 표지 번호(HWP 출처)는 저장할 때 새로 붙인다.
     let mut open: Vec<(u8, u32, u32)> = Vec::new();
-    for t in &tracking.items {
+    for (index, t) in tracking.items.iter().enumerate() {
         let token = match &t.item {
             TrackedItem::Begin { kind, change, .. } | TrackedItem::End { kind, change, .. }
                 if *kind == PARA_SHAPE =>
@@ -150,7 +151,21 @@ pub(super) fn with_tokens<'a>(
                 }
             }
             TrackedItem::Hidden(fragment) => Token::Hidden(fragment),
-            TrackedItem::Break(head) => Token::Break(head),
+            TrackedItem::Break(head) => {
+                // 뒤 저장 문단의 문단 모양 변경은 경계 다음 항목에 있다.
+                let next = tracking.items[index + 1..]
+                    .iter()
+                    .take_while(|n| !matches!(n.item, TrackedItem::Break(_)))
+                    .find_map(|n| match n.item {
+                        TrackedItem::Begin {
+                            kind: PARA_SHAPE,
+                            change,
+                            ..
+                        } => Some(change),
+                        _ => None,
+                    });
+                Token::Break(head, next)
+            }
         };
         if matches!(token, Token::Char { .. }) {
             // 글자 모양 변경 영역의 경계에서 run 을 나눈다.
@@ -322,15 +337,28 @@ where
                         out.push_str(&fragment_runs);
                         reopen(&mut out, &mut run_at, active_char);
                     }
-                    Token::Break(head) => {
+                    Token::Break(head, change) => {
                         if t_tag.is_some() {
                             out.push_str("</hp:t>");
                         }
                         out.push_str("</hp:run></hp:p>");
                         let pid = ctx.para_id(head);
                         let sid = ctx.effective_style_id(head.style_id);
+                        let mut head = (*head).clone();
+                        head.tracking = change.map(|change| {
+                            Box::new(ParagraphTracking {
+                                items: vec![TrackedAt {
+                                    pos: 0,
+                                    item: TrackedItem::Begin {
+                                        kind: PARA_SHAPE,
+                                        change,
+                                        mark: 0,
+                                    },
+                                }],
+                            })
+                        });
                         out.push_str(&super::section::render_hp_p_open_with_storage(
-                            head, pid, sid, storage,
+                            &head, pid, sid, storage,
                         )?);
                         reopen(&mut out, &mut run_at, active_char);
                     }

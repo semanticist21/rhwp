@@ -642,7 +642,7 @@ fn parse_captured_history(
     data: &[u8],
 ) -> Result<crate::model::track_change::ParagraphTracking, BodyTextError> {
     use super::tracked_viewtext::Cap;
-    use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem, PARA_SHAPE};
+    use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem};
     let mut tracking = ParagraphTracking::default();
     for c in super::tracked_viewtext::decode_capture(data)? {
         let item = match c.cap {
@@ -668,31 +668,7 @@ fn parse_captured_history(
                 crate::model::track_change::lift_tracking_tags(&mut fragment);
                 TrackedItem::Hidden(Box::new(fragment))
             }
-            Cap::Break {
-                header,
-                para_change,
-            } => {
-                let mut head = parse_para_header(&header);
-                if para_change != 0 {
-                    let at = |item| TrackedAt { pos: 0, item };
-                    head.tracking = Some(Box::new(ParagraphTracking {
-                        items: vec![
-                            at(TrackedItem::Begin {
-                                kind: PARA_SHAPE,
-                                change: para_change,
-                                mark: 0,
-                            }),
-                            at(TrackedItem::End {
-                                kind: PARA_SHAPE,
-                                change: para_change,
-                                mark: 0,
-                                paraend: true,
-                            }),
-                        ],
-                    }));
-                }
-                TrackedItem::Break(Box::new(head))
-            }
+            Cap::Break(header) => TrackedItem::Break(Box::new(parse_para_header(&header))),
         };
         tracking.items.push(TrackedAt { pos: c.pos, item });
     }

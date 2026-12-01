@@ -763,6 +763,8 @@ fn parse_paragraph_body(
     // 변경 추적: 숨은 문단 경계의 뒤 문단 머리, 지금 run 의 글자 모양 변경 기록 번호
     let mut track_breaks: Vec<Paragraph> = Vec::new();
     let mut run_change: Option<u32> = None;
+    // 지금 저장 문단의 문단 모양 변경 기록 (숨은 문단 경계마다 바뀐다)
+    let mut open_para_change = para_change;
     if para_change != 0 {
         text_parts.push(track_mark_part(true, PARA_SHAPE, para_change, 0, false));
     }
@@ -1043,9 +1045,42 @@ fn parse_paragraph_body(
                     }
                     // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
                     b"rhwpBreak" => {
-                        let (head, _) = parse_paragraph_element(ce, reader, true)?;
+                        let (mut head, _) = parse_paragraph_element(ce, reader, true)?;
+                        // 문단 모양 변경은 저장 문단마다 그 경계에서 닫고 다시 연다.
+                        if open_para_change != 0 {
+                            text_parts.push(track_mark_part(
+                                false,
+                                PARA_SHAPE,
+                                open_para_change,
+                                0,
+                                true,
+                            ));
+                        }
+                        open_para_change = head
+                            .tracking
+                            .take()
+                            .and_then(|t| {
+                                t.items.into_iter().find_map(|t| match t.item {
+                                    crate::model::track_change::TrackedItem::Begin {
+                                        kind: PARA_SHAPE,
+                                        change,
+                                        ..
+                                    } => Some(change),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(0);
                         text_parts.push(format!("{TRACK_PART_PREFIX}K{}", track_breaks.len()));
                         track_breaks.push(head);
+                        if open_para_change != 0 {
+                            text_parts.push(track_mark_part(
+                                true,
+                                PARA_SHAPE,
+                                open_para_change,
+                                0,
+                                false,
+                            ));
+                        }
                     }
                     // 줄바꿈은 hp:t의 인라인 요소로만 처리한다.
                     b"softHyphen" => {
@@ -1087,8 +1122,14 @@ fn parse_paragraph_body(
         buf.clear();
     }
 
-    if para_change != 0 {
-        text_parts.push(track_mark_part(false, PARA_SHAPE, para_change, 0, true));
+    if open_para_change != 0 {
+        text_parts.push(track_mark_part(
+            false,
+            PARA_SHAPE,
+            open_para_change,
+            0,
+            true,
+        ));
     }
 
     // FIELD_BEGIN/FIELD_END 쌍은 HWP PARA_TEXT에서 각각 8 code unit을 차지한다.

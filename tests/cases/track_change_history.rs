@@ -560,3 +560,19 @@ fn splitting_and_joining_a_tracked_paragraph_keeps_its_history() {
     core.merge_paragraph_native(0, para + 1).unwrap();
     assert_same_history(HWPX, &core.export_hwpx_native().unwrap(), "나눴다 합친 뒤");
 }
+
+/// 변경 추적 이력이 있는 HWP를 다시 써서(편집한 구역과 같은 경로) 다시 읽으면 IR이 그대로다.
+/// 숨긴 변경이 없는 문서도 이력(보이는 영역 태그)을 지닌 채 같은 IR로 돌아와야 한다.
+#[test]
+fn rebuilt_hwp_history_reads_back_unchanged() {
+    use rhwp::diagnostics::ir_field_sweep::sweep_hwp5_rebuild_roundtrip;
+    for sample in [
+        "samples/issue5169_viewtext_changetracking.hwp",
+        "samples/issue6778/156757920-animal-welfare-husbandry-guidelines.hwp",
+        "samples/task2070/1130000-201900011_D0150004-1-002_2017년기준 시장구조조사.hwp",
+    ] {
+        let bytes = std::fs::read(sample).unwrap();
+        let report = sweep_hwp5_rebuild_roundtrip(&bytes).unwrap();
+        assert_eq!(report.total(), 0, "{sample}: {:?}", report.counts());
+    }
+}

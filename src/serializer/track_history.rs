@@ -6,7 +6,7 @@
 //! 이 레코드를 `parser::tracked_viewtext::project` 로 투영하면 본문(BodyText)이 된다.
 
 use crate::model::paragraph::Paragraph;
-use crate::model::track_change::{ParagraphTracking, TrackedItem, DELETE, PARA_SHAPE};
+use crate::model::track_change::{ParagraphTracking, TrackedItem, DELETE};
 use crate::parser::record::Record;
 use crate::parser::tags;
 use crate::parser::tracked_viewtext::{extended_slot, owned_slot};
@@ -14,6 +14,8 @@ use crate::parser::tracked_viewtext::{extended_slot, owned_slot};
 /// 레코드로 쓴 문단 하나를 나눠 담은 것.
 struct Parts {
     header: Vec<u8>,
+    /// PARA_TEXT 레코드가 있었는가
+    has_text: bool,
     units: Vec<u16>,
     shapes: Vec<(u32, u32)>,
     line_segs: Option<Record>,
@@ -33,6 +35,7 @@ fn split(records: Vec<Record>) -> Parts {
     let level = header.level;
     let mut parts = Parts {
         header: header.data,
+        has_text: false,
         units: Vec::new(),
         shapes: Vec::new(),
         line_segs: None,
@@ -49,6 +52,7 @@ fn split(records: Vec<Record>) -> Parts {
         }
         match record.tag_id {
             tags::HWPTAG_PARA_TEXT => {
+                parts.has_text = true;
                 parts.units = record
                     .data
                     .chunks_exact(2)
@@ -112,12 +116,13 @@ struct Stored {
     controls: Vec<Vec<Record>>,
     /// 영역 표지 (시작이면 true, 종류, 기록, 저장 위치, 문단 끝)
     marks: Vec<(bool, u8, u32, u32, bool)>,
-    para_change: Option<u32>,
     mask: u32,
+    /// PARA_TEXT 레코드를 쓰는가 — 원본에 없던 빈 문단(끝 표지만)은 쓰지 않는다.
+    text_record: bool,
 }
 
 impl Stored {
-    fn new(header: Vec<u8>, para_change: Option<u32>) -> Self {
+    fn new(header: Vec<u8>) -> Self {
         let mask = word(&header, 4);
         Self {
             header,
@@ -126,8 +131,8 @@ impl Stored {
             ranges: Vec::new(),
             controls: Vec::new(),
             marks: Vec::new(),
-            para_change,
             mask,
+            text_record: false,
         }
     }
 
@@ -138,20 +143,38 @@ impl Stored {
     fn shape(&mut self, at: u32, id: u32) {
         match self.shapes.last_mut() {
             Some(last) if last.0 == at => last.1 = id,
-            Some(last) if last.1 == id => {}
             _ => self.shapes.push((at, id)),
         }
     }
 
-    /// 조각(보이는 문단의 `[from, to)` 또는 숨은 조각 전체)을 붙인다.
-    fn append(&mut self, src: &Parts, slots: &[usize], from: usize, to: usize) {
+    /// 조각(보이는 문단의 `[from, to)` 또는 숨은 조각 전체)을 붙인다. 글자 모양 항목은 원본
+    /// 그대로 옮기고(같은 모양이 이어진 항목도 지킨다), 앞 조각이 모양을 바꿔 놓은 자리에서만
+    /// 이어지는 모양을 다시 적는다.
+    /// `fragment`: 숨은 조각이다 — 첫 항목은 떼어 낼 때 적은 이어지는 모양이라 원본 항목이 아니다.
+    /// `last`: 문단 끝까지 붙이는 마지막 조각이다 — 글 끝 자리의 항목도 이때 옮긴다.
+    fn append(
+        &mut self,
+        src: &Parts,
+        slots: &[usize],
+        from: usize,
+        to: usize,
+        fragment: bool,
+        last: bool,
+    ) {
         let offset = self.len();
-        self.shape(offset, shape_at(&src.shapes, from as u32));
+        let exact = !fragment && src.shapes.iter().any(|&(start, _)| start as usize == from);
+        let continuing = shape_at(&src.shapes, from as u32);
+        if !exact && self.shapes.last().is_none_or(|&(_, id)| id != continuing) {
+            self.shape(offset, continuing);
+        }
+        let end = if last { to + 1 } else { to };
         for &(start, id) in &src.shapes {
-            if (start as usize) > from && (start as usize) < to {
+            let original = !fragment || start as usize > from;
+            if original && (start as usize) >= from && (start as usize) < end {
                 self.shape(start - from as u32 + offset, id);
             }
         }
+        self.text_record |= from < to;
         self.units.extend_from_slice(&src.units[from..to]);
         for (k, &slot) in slots.iter().enumerate() {
             if slot >= from && slot < to {
@@ -199,13 +222,6 @@ impl Stored {
                 (u32::from(kind) << 24) | (change & 0x00ff_ffff),
             ));
         }
-        if let Some(change) = self.para_change {
-            self.ranges.push((
-                0,
-                cr_end,
-                (u32::from(PARA_SHAPE) << 24) | (change & 0x00ff_ffff),
-            ));
-        }
         self.ranges
             .sort_by_key(|&(start, end, tag)| (tag >> 24, start, end));
         if self.shapes.is_empty() {
@@ -238,11 +254,13 @@ impl Stored {
             data,
         };
         let mut out = vec![record(tags::HWPTAG_PARA_HEADER, level, header)];
-        out.push(record(
-            tags::HWPTAG_PARA_TEXT,
-            level + 1,
-            self.units.iter().flat_map(|u| u.to_le_bytes()).collect(),
-        ));
+        if self.text_record {
+            out.push(record(
+                tags::HWPTAG_PARA_TEXT,
+                level + 1,
+                self.units.iter().flat_map(|u| u.to_le_bytes()).collect(),
+            ));
+        }
         out.push(record(
             tags::HWPTAG_PARA_CHAR_SHAPE,
             level + 1,
@@ -276,19 +294,6 @@ impl Stored {
     }
 }
 
-/// 문단의 문단 모양 변경 기록 (첫 저장 문단·숨은 경계 뒤 머리).
-fn para_change(tracking: Option<&ParagraphTracking>) -> Option<u32> {
-    tracking?.items.iter().find_map(|t| match t.item {
-        TrackedItem::Begin {
-            kind: PARA_SHAPE,
-            change,
-            ..
-        } => Some(Some(change)),
-        TrackedItem::Break(_) => Some(None),
-        _ => None,
-    })?
-}
-
 /// 보이는 문단의 레코드(`visible`)와 이력에서 저장 문단 레코드들을 만든다.
 ///
 /// `render`는 조각·머리 문단을 같은 깊이의 레코드로 쓴다.
@@ -313,7 +318,8 @@ pub(crate) fn unproject<E>(
     };
 
     let mut done: Vec<Stored> = Vec::new();
-    let mut cur = Stored::new(v.header.clone(), para_change(Some(tracking)));
+    let mut cur = Stored::new(v.header.clone());
+    cur.text_record = v.has_text;
     // 보이는 문단의 영역 태그(변경 추적 외)는 저장 축으로 옮긴다: (보이는 위치, 저장 문단, 저장 위치)
     let mut anchors: Vec<(u32, usize, u32)> = vec![(0, 0, 0)];
     let mut cursor = 0usize;
@@ -322,11 +328,11 @@ pub(crate) fn unproject<E>(
         let pos = (t.pos as usize).min(v_len);
         if pos > cursor {
             anchors.push((cursor as u32, done.len(), cur.len()));
-            cur.append(&v, &v_slots, cursor, pos);
+            cur.append(&v, &v_slots, cursor, pos, false, false);
             cursor = pos;
         }
         match &t.item {
-            TrackedItem::Begin { kind, change, .. } if *kind != PARA_SHAPE => {
+            TrackedItem::Begin { kind, change, .. } => {
                 cur.marks.push((true, *kind, *change, cur.len(), false));
             }
             TrackedItem::End {
@@ -334,10 +340,9 @@ pub(crate) fn unproject<E>(
                 change,
                 paraend,
                 ..
-            } if *kind != PARA_SHAPE => {
+            } => {
                 cur.marks.push((false, *kind, *change, cur.len(), *paraend));
             }
-            TrackedItem::Begin { .. } | TrackedItem::End { .. } => {}
             TrackedItem::Hidden(fragment) => {
                 // 조각 안 영역 표지는 바깥 표지와 짝을 이룰 수 있어 이 저장 문단의 표지로 합친다.
                 let mut plain = (**fragment).clone();
@@ -347,7 +352,7 @@ pub(crate) fn unproject<E>(
                 let offset = cur.len();
                 for t in marks.iter().flat_map(|m| m.items.iter()) {
                     match t.item {
-                        TrackedItem::Begin { kind, change, .. } if kind != PARA_SHAPE => {
+                        TrackedItem::Begin { kind, change, .. } => {
                             cur.marks.push((true, kind, change, offset + t.pos, false));
                         }
                         TrackedItem::End {
@@ -355,7 +360,7 @@ pub(crate) fn unproject<E>(
                             change,
                             paraend,
                             ..
-                        } if kind != PARA_SHAPE => {
+                        } => {
                             cur.marks
                                 .push((false, kind, change, offset + t.pos, paraend));
                         }
@@ -363,25 +368,21 @@ pub(crate) fn unproject<E>(
                     }
                 }
                 cur.mask |= word(&f.header, 4);
-                cur.append(&f, &f_slots, 0, f.units.len());
+                cur.append(&f, &f_slots, 0, f.units.len(), true, true);
                 for &(s, e, tag) in &f.ranges {
                     cur.ranges.push((s + offset, e + offset, tag));
-                }
-                if cursor < v_len {
-                    cur.shape(cur.len(), shape_at(&v.shapes, cursor as u32));
                 }
             }
             TrackedItem::Break(head) => {
                 let h = split(render(head)?);
-                let next = Stored::new(h.header, para_change(head.tracking.as_deref()));
+                let next = Stored::new(h.header);
                 done.push(std::mem::replace(&mut cur, next));
             }
         }
     }
-    if cursor < v_len || v_len == 0 {
-        anchors.push((cursor as u32, done.len(), cur.len()));
-        cur.append(&v, &v_slots, cursor, v_len);
-    }
+    // 마지막 조각은 비어 있어도 붙인다 — 글 끝 자리의 글자 모양 항목이 여기서 옮겨진다.
+    anchors.push((cursor as u32, done.len(), cur.len()));
+    cur.append(&v, &v_slots, cursor, v_len, false, true);
     done.push(cur);
 
     // 보이는 문단의 다른 영역 태그(글자 스타일 등)를 저장 위치로 옮긴다.

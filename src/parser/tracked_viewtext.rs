@@ -320,38 +320,23 @@ fn project_paragraph(
     Ok((node, join, fully_hidden))
 }
 
-/// 이력: 뒤 저장 문단의 머리와 문단 모양 변경을 경계 항목에 싣고, 뒤 항목은 이어 붙인 자리만큼 민다.
+/// 이력: 뒤 저장 문단의 머리를 경계 항목에 싣고, 뒤 항목은 이어 붙인 자리만큼 민다.
 fn join_capture(first: &mut Node, next: &mut Node) {
     let joined_at = text_child(first)
         .map(|i| (first.children[i].record.data.len() / 2).saturating_sub(1) as u32)
         .unwrap_or(0);
     let next_capture = std::mem::take(&mut next.capture);
     if !first.capture.is_empty() || !next_capture.is_empty() {
-        let para_change = next_capture.iter().find_map(|c| match c.cap {
-            Cap::Begin { kind: 0x13, change } => Some(change),
-            _ => None,
-        });
         first.capture.push(CapAt {
             pos: joined_at,
-            cap: Cap::Break {
-                header: next.record.data.clone(),
-                para_change: para_change.unwrap_or(0),
-            },
+            cap: Cap::Break(next.record.data.clone()),
         });
-        first.capture.extend(
-            next_capture
-                .into_iter()
-                .filter(|c| {
-                    !matches!(
-                        c.cap,
-                        Cap::Begin { kind: 0x13, .. } | Cap::End { kind: 0x13, .. }
-                    )
-                })
-                .map(|c| CapAt {
-                    pos: c.pos + joined_at,
-                    cap: c.cap,
-                }),
-        );
+        first
+            .capture
+            .extend(next_capture.into_iter().map(|c| CapAt {
+                pos: c.pos + joined_at,
+                cap: c.cap,
+            }));
     }
 }
 
@@ -600,11 +585,8 @@ pub(crate) enum Cap {
     },
     /// 숨은 조각 문단의 레코드
     Hidden(Vec<u8>),
-    /// 뒤 저장 문단의 PARA_HEADER 본문과 문단 모양 변경 기록(0 없음)
-    Break {
-        header: Vec<u8>,
-        para_change: u32,
-    },
+    /// 뒤 저장 문단의 PARA_HEADER 본문
+    Break(Vec<u8>),
 }
 
 fn encode_capture(items: &[CapAt]) -> Vec<u8> {
@@ -632,12 +614,8 @@ fn encode_capture(items: &[CapAt]) -> Vec<u8> {
                 out.extend((bytes.len() as u32).to_le_bytes());
                 out.extend_from_slice(bytes);
             }
-            Cap::Break {
-                header,
-                para_change,
-            } => {
+            Cap::Break(header) => {
                 out.push(3);
-                out.extend(para_change.to_le_bytes());
                 out.extend((header.len() as u32).to_le_bytes());
                 out.extend_from_slice(header);
             }
@@ -680,12 +658,8 @@ pub(crate) fn decode_capture(data: &[u8]) -> Result<Vec<CapAt>, BodyTextError> {
                 Cap::Hidden(take(&mut at, len)?.to_vec())
             }
             3 => {
-                let para_change = word(take(&mut at, 4)?, 0).ok_or_else(bad)?;
                 let len = word(take(&mut at, 4)?, 0).ok_or_else(bad)? as usize;
-                Cap::Break {
-                    header: take(&mut at, len)?.to_vec(),
-                    para_change,
-                }
+                Cap::Break(take(&mut at, len)?.to_vec())
             }
             _ => return Err(bad()),
         };
