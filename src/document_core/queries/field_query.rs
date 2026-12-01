@@ -2900,6 +2900,26 @@ pub(crate) fn remove_field_control_in_para(
             .position(|range| range.control_idx == control_idx)
             .ok_or_else(invalid_raw_slots)
     };
+    // 지울 내용 안에 든 필드(겹친 누름틀·코드)도 함께 지운다. 안쪽 필드의 BEGIN은 바깥 BEGIN
+    // 뒤라 컨트롤 번호가 크다. 범위 끝 자리의 빈 필드는 END 순서를 알 수 없어 바깥 이웃으로 둔다.
+    loop {
+        let outer = &para.field_ranges[range_of(para)?];
+        let (start, end) = (outer.start_char_idx, outer.end_char_idx);
+        let Some(inner) = para
+            .field_ranges
+            .iter()
+            .find(|range| {
+                range.control_idx > control_idx
+                    && start <= range.start_char_idx
+                    && range.start_char_idx < end
+                    && range.end_char_idx <= end
+            })
+            .map(|range| range.control_idx)
+        else {
+            break;
+        };
+        remove_field_control_in_para(para, inner)?;
+    }
     let gaps = raw_slot_gaps(para)?;
     let range_idx = range_of(para)?;
     let (start, end) = (

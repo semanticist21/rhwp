@@ -175,6 +175,25 @@ fn remove_next_to_hyperlink() {
     assert_saved(&core, "앞 뒤끝  | [3,4]=끝");
 }
 
+/// 다른 필드를 품은 누름틀을 지우면 안쪽 필드도 내용째 지운다. 바깥 이웃은 남긴다.
+#[test]
+fn remove_field_with_nested_fields() {
+    let mut core = build("앞 뒤끝", |core| {
+        field(core, 1, "A");
+        fill(core, 1, "가나다");
+        field(core, 2, "B");
+        fill(core, 2, "속");
+        field(core, 3, "C");
+        field(core, 6, "D");
+    });
+    assert_eq!(
+        state(&core),
+        "앞가속나다 뒤끝  | B[2,3]=속 C[3,3]= A[1,5]=가속나다 D[6,6]="
+    );
+    core.remove_field_at(0, 0, 1).unwrap();
+    assert_saved(&core, "앞 뒤끝  | D[2,2]=");
+}
+
 /// 문단 맨 앞의 빈 누름틀 뒤에 누름틀이 있어도, 그 문단에 넣고 입력하면 모두 제자리에 남는다.
 #[test]
 fn empty_field_at_paragraph_start_keeps_following_fields() {
