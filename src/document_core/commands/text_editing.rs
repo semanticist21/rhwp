@@ -98,39 +98,35 @@ fn boundary_controls_to_delete(
                 .then_some(index)
         })
         .collect();
+    // 필드가 있는 문단은 개체를 저장 자리째 하나씩 걷고 글을 지워 필드 범위를 지킨다
+    // (delete_body_paragraph_range).
     if !selected.is_empty()
-        && (!para.field_ranges.is_empty()
-            || !para.orphan_field_ends.is_empty()
-            || para
-                .controls
-                .iter()
-                .any(|control| matches!(control, Control::Field(_)))
-            || selected.iter().any(|&index| {
-                !matches!(
-                    para.controls[index],
-                    Control::Table(_)
-                        | Control::Picture(_)
-                        | Control::Shape(_)
-                        | Control::Equation(_)
-                        | Control::Footnote(_)
-                        | Control::Endnote(_)
-                        | Control::Form(_)
-                ) || para.controls.iter().enumerate().any(|(other, control)| {
-                    // 캐럿 칸이 없는 떠 있는 개체는 같은 자리 개체와 앞뒤를 가를 수 없고, 양식 줄은
-                    // 양식끼리만 나눈다. 같은 자리의 각주·미주·글자처럼 취급한 개체는 그 사이에서 지운다.
-                    let selected = &para.controls[index];
-                    other != index
-                        && Paragraph::is_split_movable_control(control)
-                        && positions.get(other) == positions.get(index)
-                        && (!Paragraph::occupies_split_slot(control)
-                            || !Paragraph::occupies_split_slot(selected)
-                            || matches!(control, Control::Form(_))
-                                != matches!(selected, Control::Form(_)))
-                })
-            }))
+        && (selected.iter().any(|&index| {
+            !matches!(
+                para.controls[index],
+                Control::Table(_)
+                    | Control::Picture(_)
+                    | Control::Shape(_)
+                    | Control::Equation(_)
+                    | Control::Footnote(_)
+                    | Control::Endnote(_)
+                    | Control::Form(_)
+            ) || para.controls.iter().enumerate().any(|(other, control)| {
+                // 캐럿 칸이 없는 떠 있는 개체는 같은 자리 개체와 앞뒤를 가를 수 없고, 양식 줄은
+                // 양식끼리만 나눈다. 같은 자리의 각주·미주·글자처럼 취급한 개체는 그 사이에서 지운다.
+                let selected = &para.controls[index];
+                other != index
+                    && Paragraph::is_split_movable_control(control)
+                    && positions.get(other) == positions.get(index)
+                    && (!Paragraph::occupies_split_slot(control)
+                        || !Paragraph::occupies_split_slot(selected)
+                        || matches!(control, Control::Form(_))
+                            != matches!(selected, Control::Form(_)))
+            })
+        }))
     {
         return Err(HwpError::RenderError(
-            "필드나 같은 자리의 떠 있는 개체를 포함한 경계 삭제는 아직 지원하지 않습니다".into(),
+            "같은 자리의 떠 있는 개체를 포함한 경계 삭제는 아직 지원하지 않습니다".into(),
         ));
     }
     Ok(selected)
@@ -4561,6 +4557,29 @@ impl DocumentCore {
         let reflowed = self.text_reflowed_table_control_indices_at(section_idx, para_idx);
         self.forget_text_reflowed_tables_in_paragraph_at(section_idx, para_idx);
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        if !para.field_ranges.is_empty()
+            || !para.orphan_field_ends.is_empty()
+            || para.controls.iter().any(|c| matches!(c, Control::Field(_)))
+        {
+            // 나누고 합치면 걸친 필드가 잘린다. 고른 개체만 뒤에서부터 걷고 글을 지운다.
+            let mut removed = selected.to_vec();
+            removed.sort_unstable();
+            for &index in removed.iter().rev() {
+                para.remove_control(index);
+            }
+            crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+                para,
+                start.0,
+                end.0.saturating_sub(start.0),
+            );
+            para.invalidate_layout_inputs();
+            let kept: Vec<usize> = reflowed
+                .into_iter()
+                .filter(|index| !selected.contains(index))
+                .map(|index| index - selected.iter().filter(|&&r| r < index).count())
+                .collect();
+            return self.inherit_text_reflowed_table_controls(section_idx, para_idx, 0, &kept);
+        }
         let from = text_to_split_logical_slot(para, start.0, start.1);
         let to = text_to_split_logical_slot(para, end.0, end.1);
         // 문단 끝의 떠 있는 개체는 캐럿 칸이 없으므로 뒤 조각으로 남기지 않는다.

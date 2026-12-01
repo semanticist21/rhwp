@@ -356,17 +356,50 @@ fn same_position_notes_delete_one_by_one_and_inverted_ranges_keep_original() {
 }
 
 #[test]
-fn boundary_with_field_rejects_before_mutation_and_keeps_clipboard() {
-    let mut core = boundary_document();
-    core.copy_selection_logical_native(0, 1, 0, 1, 1).unwrap();
-    core.insert_click_here_field_at(0, 0, 0, "안내문", "", "이름", true)
-        .unwrap();
-    let before = core.export_hwp_native().unwrap();
-    let clipboard = core.get_clipboard_text_native();
-    assert!(core.delete_range_native(0, 0, 0, 1, 2, None).is_err());
-    assert!(core.delete_range_logical_native(0, 0, 0, 1, 2).is_err());
-    assert_eq!(core.export_hwp_native().unwrap(), before);
-    assert_eq!(core.get_clipboard_text_native(), clipboard);
+fn boundary_with_field_deletes_objects_and_keeps_field_and_clipboard() {
+    for logical in [false, true] {
+        let mut core = boundary_document();
+        core.copy_selection_logical_native(0, 1, 0, 1, 1).unwrap();
+        core.insert_click_here_field_at(0, 0, 0, "안내문", "", "이름", true)
+            .unwrap();
+        let clipboard = core.get_clipboard_text_native();
+        if logical {
+            core.delete_range_logical_native(0, 0, 0, 1, 2).unwrap();
+        } else {
+            core.delete_range_native(0, 0, 0, 1, 2, None).unwrap();
+        }
+        let fields = |core: &DocumentCore| -> Vec<(String, u64)> {
+            let list: Vec<serde_json::Value> =
+                serde_json::from_str(&core.get_field_list_json()).unwrap();
+            list.iter()
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_owned(),
+                        f["location"]["paraIndex"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let after = (
+            fields(&core),
+            core.document().sections[0].paragraphs[0].text.clone(),
+        );
+        assert_eq!(after.0, vec![("이름".to_owned(), 0)], "누름틀은 남는다");
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                (
+                    fields(&reopened),
+                    reopened.document().sections[0].paragraphs[0].text.clone()
+                ),
+                after
+            );
+        }
+        assert_eq!(core.get_clipboard_text_native(), clipboard);
+    }
 }
 
 #[test]
