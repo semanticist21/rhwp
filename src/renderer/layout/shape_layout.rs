@@ -3300,20 +3300,11 @@ impl LayoutEngine {
             }
             ShapeObject::Ole(ole) => {
                 // Task #195 단계 8: BinData에서 OOXML 차트 시도 → 성공 시 네이티브 SVG 렌더
-                // [#4694] 표 셀은 parent_cell_path 가 아니라 table_cell_ref 로 온다(#1138).
-                // ole 노드의 컨테이너 문맥 방출용으로 한 경로에 합친다 — 상위 경로 뒤에 셀 항목.
-                let ole_container_path: Vec<CellPathEntry> = {
-                    let mut p = parent_cell_path.to_vec();
-                    if let Some((cell_idx, cell_para_idx, outer_ctrl)) = table_cell_ref {
-                        p.push(CellPathEntry {
-                            control_index: outer_ctrl,
-                            cell_index: cell_idx,
-                            cell_para_index: cell_para_idx,
-                            text_direction: 0,
-                        });
-                    }
-                    p
-                };
+                // [#4694] 한 겹 표 셀은 parent_cell_path 가 아니라 table_cell_ref 로 온다(#1138).
+                // 중첩 표·글상자 안 표 칸은 상위 경로가 이미 가장 안쪽 칸까지 담는다. 도형 노드와 같은
+                // 규칙(shape_container_path)으로 한 경로를 만들어 가장 안쪽 칸 단계를 거듭 싣지 않는다.
+                let ole_container_path =
+                    Self::shape_container_path(parent_cell_path, table_cell_ref);
                 let mut rendered = false;
                 // [#5582] legacy 차트 `Contents` 파싱 실패는 최종 판정이 아니라 폴백
                 // 사유다 — 라벨만 기억하고 EMF/WMF/네이티브 이미지/hmapsi 폴백을
