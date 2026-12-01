@@ -4102,12 +4102,19 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Option<CellReflowMetrics> {
-        let mut para = self
-            .document
-            .sections
-            .get(section_idx)?
-            .paragraphs
-            .get(parent_para_idx)?;
+        let (mut para, path) = self.path_root(section_idx, parent_para_idx, path).ok()?;
+        // 바탕쪽 마디 하나뿐이면 바탕쪽 문단이다. 머리말·꼬리말처럼 쪽 글 영역 폭으로 짠다.
+        if path.is_empty() {
+            let page_def = &self
+                .document
+                .sections
+                .get(section_idx)?
+                .section_def
+                .page_def;
+            let width =
+                page_def.width as i32 - page_def.margin_left as i32 - page_def.margin_right as i32;
+            return Some(CellReflowMetrics::new(width, 0, 0, false));
+        }
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let control = para.controls.get(ctrl_idx)?;
             if i + 1 == path.len() {
@@ -4204,13 +4211,14 @@ impl DocumentCore {
 
         // 머리말·꼬리말 문단은 그 편집 경로(`reflow_hf_paragraph`)와 같은 상자로 다시 짠다.
         let header_footer = path.len() == 1
-            && self
-                .document
-                .sections
-                .get(section_idx)
-                .and_then(|section| section.paragraphs.get(parent_para_idx))
-                .and_then(|para| para.controls.get(path[0].0))
-                .is_some_and(|control| control.header_footer_paragraphs().is_some());
+            && (parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA
+                || self
+                    .document
+                    .sections
+                    .get(section_idx)
+                    .and_then(|section| section.paragraphs.get(parent_para_idx))
+                    .and_then(|para| para.controls.get(path[0].0))
+                    .is_some_and(|control| control.header_footer_paragraphs().is_some()));
         let note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
         let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         else {
@@ -7088,6 +7096,22 @@ impl DocumentCore {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
+        if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA {
+            let (&(slot, cell_idx, para_idx), rest) =
+                path.split_first().expect("빈 경로는 위에서 막는다");
+            let paragraphs = self.master_root_paragraphs_mut(section_idx, slot, cell_idx)?;
+            if rest.is_empty() {
+                return Ok(paragraphs);
+            }
+            let count = paragraphs.len();
+            let para = paragraphs.get_mut(para_idx).ok_or_else(|| {
+                HwpError::RenderError(format!(
+                    "바탕쪽 문단 {} 범위 초과 (총 {}개)",
+                    para_idx, count
+                ))
+            })?;
+            return Self::paragraphs_by_path_from(para, rest);
+        }
         let section = self
             .document
             .sections
@@ -7098,6 +7122,43 @@ impl DocumentCore {
             .get_mut(parent_para_idx)
             .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para_idx)))?;
         Self::paragraphs_by_path_from(para, path)
+    }
+
+    /// 바탕쪽 뿌리 경로의 첫 마디가 가리키는 바탕쪽 문단 목록(고칠 것). HWP 원본 레코드의 저장 소유를
+    /// 모델로 넘기고, 다음 구역 dirty 표시에서 HWP 저장이 읽는 구역 정의에 옮기게 한다.
+    pub(crate) fn master_root_paragraphs_mut(
+        &mut self,
+        section_idx: usize,
+        slot: usize,
+        cell_idx: usize,
+    ) -> Result<&mut Vec<Paragraph>, HwpError> {
+        if cell_idx != 0 {
+            return Err(HwpError::RenderError(format!(
+                "바탕쪽 마디의 cell_index는 0이어야 합니다 ({})",
+                cell_idx
+            )));
+        }
+        self.master_page_mut(section_idx, slot)?;
+        self.master_page_sync_pending = true;
+        Ok(&mut self.document.sections[section_idx].section_def.master_pages[slot].paragraphs)
+    }
+
+    /// 경로가 바탕쪽 뿌리면 고치기 전에 바탕쪽 원본 레코드를 풀고 HWP 저장용 구역 정의 동기화를 걸어 둔다.
+    /// 구역에서 바로 경로를 따라가는 개체 경로판(`resolve_cell_paragraph_mut`)이 고치기 전에 부른다.
+    pub(crate) fn touch_master_root(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<(), HwpError> {
+        if parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA {
+            return Ok(());
+        }
+        let &(slot, cell_idx, _) = path
+            .first()
+            .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
+        self.master_root_paragraphs_mut(section_idx, slot, cell_idx)?;
+        Ok(())
     }
 
     /// `para`에서 시작해 path를 따라간 문단 목록. 바탕쪽 문단처럼 본문 밖 뿌리에서도 쓴다.

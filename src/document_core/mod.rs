@@ -108,6 +108,13 @@ pub(crate) fn header_footer_apply_from_u8(value: u8) -> HeaderFooterApply {
 /// 서식·캐럿·선택 질의를 같은 API로 편집한다.
 pub const MASTER_PAGE_APPLY_BASE: u8 = 16;
 
+/// 셀 경로 API의 부모 문단 번호가 이 값이면 경로 뿌리는 본문 문단이 아니라 구역의 바탕쪽이다.
+///
+/// 바탕쪽은 본문 문단의 컨트롤이 아니라 구역 정의에 있다. 이 뿌리의 첫 마디는 머리말 마디와 같은 꼴
+/// `(바탕쪽 번호, 0, 바탕쪽 문단)`이고, 그 뒤는 본문 셀 경로처럼 표·글상자를 따라간다. 그래서 바탕쪽
+/// 안 표 칸도 `...ByPath` API로 글 입력·서식·개체·캐럿·선택을 다룬다.
+pub const MASTER_PAGE_ROOT_PARA: usize = 0x7FFF_0000;
+
 /// `applyTo`가 바탕쪽을 가리키면 그 바탕쪽 번호.
 pub(crate) fn master_page_slot(apply_to: u8) -> Option<usize> {
     apply_to
@@ -351,6 +358,8 @@ pub struct DocumentCore {
     pub(crate) batch_mode: bool,
     /// 셀 문단 서식으로 무효화된 vpos. RowBreak 조각별 첫 변경부터 한 번만 갱신한다.
     pub(crate) pending_cell_format_vpos: bool,
+    /// 셀 경로로 바탕쪽을 고쳤다. HWP 저장이 읽는 문단의 구역 정의에 아직 옮기지 않았다.
+    pub(crate) master_page_sync_pending: bool,
     /// 이벤트 로그 (Command 실행 시 누적)
     pub(crate) event_log: Vec<DocumentEvent>,
     /// 글상자 오버플로우 연결 캐시 (섹션별, 지연 계산)
@@ -716,6 +725,7 @@ impl DocumentCore {
             loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
             batch_mode: false,
             pending_cell_format_vpos: false,
+            master_page_sync_pending: false,
             event_log: Vec::new(),
             overflow_links_cache: RefCell::new(HashMap::new()),
             snapshot_store: Vec::new(),

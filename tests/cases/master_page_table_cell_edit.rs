@@ -1,0 +1,289 @@
+//! 관계형 회귀 — 한컴 도움말처럼 바탕쪽 안 표 칸도 본문 표 칸처럼 고친다.
+//! 셀 경로 API의 부모 문단을 `MASTER_PAGE_ROOT_PARA`로 두면 경로 첫 마디 `(바탕쪽 번호, 0, 바탕쪽 문단)`이
+//! 바탕쪽 문단을 뿌리로 고른다. 바탕쪽 편집 화면에서 칸을 누르면 그 경로가 나오고, 그 경로로 글 입력·지우기·
+//! 문단 나누기·캐럿·서식·스타일·덧말·쪽 번호·그림·정렬이 되며 HWP·HWPX로 저장해 다시 열어도 남는다.
+//! 입력은 빈 문서에 만든 합성 바탕쪽이다. API 계약 검사라 시각 일치율은 해당하지 않는다.
+#![cfg(not(target_arch = "wasm32"))]
+use rhwp::document_core::{
+    ComposeHost, DocumentCore, MASTER_PAGE_APPLY_BASE, MASTER_PAGE_ROOT_PARA,
+};
+use rhwp::model::control::{Control, Field, FieldType};
+use rhwp::model::paragraph::Paragraph;
+use rhwp::parser::tags;
+use rhwp::wasm_api::HwpDocument;
+
+const MASTER: u8 = MASTER_PAGE_APPLY_BASE;
+const ROOT: usize = MASTER_PAGE_ROOT_PARA;
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0,
+    0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// 본문 "본문"과, 첫 문단에 2×2 표를 둔 바탕쪽 하나. 표 첫 칸의 셀 경로를 함께 준다.
+fn master_with_table() -> (HwpDocument, Vec<(usize, usize, usize)>) {
+    let mut core = HwpDocument::create_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "본문").unwrap();
+    core.create_master_page_native(0, "{\"applyTo\":0}")
+        .unwrap();
+    let created = core
+        .create_table_in_cell_by_path_native(0, ROOT, &[(0, 0, 0)], 0, 2, 2, None, None, true)
+        .unwrap();
+    assert!(created.contains("\"ok\":true"), "{created}");
+    let table = master(&core).paragraphs[0]
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Table(_)))
+        .expect("바탕쪽 문단에 표가 생긴다");
+    (core, vec![(0, 0, 0), (table, 0, 0)])
+}
+
+fn master(core: &DocumentCore) -> &rhwp::model::header_footer::MasterPage {
+    &core.document().sections[0].section_def.master_pages[0]
+}
+
+fn cell_paragraphs(core: &DocumentCore, path: &[(usize, usize, usize)]) -> Vec<Paragraph> {
+    let Some(Control::Table(table)) = master(core).paragraphs[path[0].2].controls.get(path[1].0)
+    else {
+        panic!("바탕쪽 표가 없다");
+    };
+    table.cells[path[1].1].paragraphs.clone()
+}
+
+fn cell_texts(core: &DocumentCore, path: &[(usize, usize, usize)]) -> Vec<String> {
+    cell_paragraphs(core, path)
+        .into_iter()
+        .map(|paragraph| paragraph.text)
+        .collect()
+}
+
+fn path_json(path: &[(usize, usize, usize)]) -> String {
+    let steps: Vec<String> = path
+        .iter()
+        .map(|(control, cell, para)| {
+            format!("{{\"controlIndex\":{control},\"cellIndex\":{cell},\"cellParaIndex\":{para}}}")
+        })
+        .collect();
+    format!("[{}]", steps.join(","))
+}
+
+fn c(doc: &mut HwpDocument) -> &mut DocumentCore {
+    doc
+}
+
+fn number(json: &str, key: &str) -> f64 {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    value[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{key} 없음: {json}"))
+}
+
+#[test]
+fn master_page_table_cell_takes_caret_typing_and_paragraph_edits() {
+    let (mut doc, path) = master_with_table();
+    c(&mut doc)
+        .insert_text_in_cell_by_path(0, ROOT, &path, 0, "바탕칸")
+        .unwrap();
+    assert_eq!(cell_texts(&doc, &path), ["바탕칸"]);
+
+    // 캐럿: 바탕쪽 편집 화면에서 그 칸 글자 자리를 찾고, 그 자리를 누르면 같은 칸 경로가 돌아온다.
+    let rect = doc
+        .get_cursor_rect_by_path_near(0, ROOT as u32, &path_json(&path), 2, 0)
+        .unwrap();
+    let (x, y, height) = (
+        number(&rect, "x"),
+        number(&rect, "y"),
+        number(&rect, "height"),
+    );
+    let hit = doc
+        .hit_test_in_header_footer_target_native(0, 0, false, MASTER, x + 1.0, y + height / 2.0)
+        .unwrap();
+    let hit: serde_json::Value = serde_json::from_str(&hit).unwrap();
+    assert_eq!(hit["parentParaIndex"], ROOT, "{hit}");
+    assert_eq!(hit["cellPath"][0]["controlIndex"], 0, "{hit}");
+    assert_eq!(hit["cellPath"][1]["controlIndex"], path[1].0, "{hit}");
+    assert_eq!(hit["charOffset"], 2, "{hit}");
+
+    // 문단 나누기·합치기·지우기
+    c(&mut doc)
+        .split_paragraph_in_cell_by_path(0, ROOT, &path, 2, None)
+        .unwrap();
+    assert_eq!(cell_texts(&doc, &path), ["바탕", "칸"]);
+    let second = [path[0], (path[1].0, 0, 1)];
+    assert!(doc
+        .get_cursor_rect_by_path_near(0, ROOT as u32, &path_json(&second), 0, 0)
+        .is_ok());
+    c(&mut doc)
+        .merge_paragraph_in_cell_by_path(0, ROOT, &second)
+        .unwrap();
+    assert_eq!(cell_texts(&doc, &path), ["바탕칸"]);
+    c(&mut doc)
+        .delete_text_in_cell_by_path(0, ROOT, &path, 0, 1)
+        .unwrap();
+    assert_eq!(cell_texts(&doc, &path), ["탕칸"]);
+
+    // 본문은 그대로다.
+    assert_eq!(doc.document().sections[0].paragraphs[0].text, "본문");
+
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(cell_texts(&reopened, &path), ["탕칸"]);
+    }
+}
+
+#[test]
+fn master_page_table_cell_takes_styles_compose_codes_pictures_and_sorting() {
+    let (mut doc, path) = master_with_table();
+    let core: &mut DocumentCore = &mut doc;
+    core.insert_text_in_cell_by_path(0, ROOT, &path, 0, "다다가가")
+        .unwrap();
+    core.split_paragraph_in_cell_by_path(0, ROOT, &path, 2, None)
+        .unwrap();
+
+    // 문단 스타일과 글자 모양
+    let outline = core
+        .document()
+        .doc_info
+        .styles
+        .iter()
+        .position(|style| style.local_name == "개요 1")
+        .unwrap();
+    core.apply_cell_style_by_path(0, ROOT, &path, outline)
+        .unwrap();
+    assert_eq!(
+        core.get_cell_style_at_by_path(0, ROOT, &path).unwrap(),
+        outline
+    );
+    core.apply_char_format_in_cell_by_path(0, ROOT, &path, 0, 1, r#"{"bold":true}"#)
+        .unwrap();
+    assert!(core
+        .get_cell_char_properties_at_by_path(0, ROOT, &path, 0)
+        .unwrap()
+        .contains("\"bold\":true"));
+
+    // 덧말
+    let host = ComposeHost::Cell {
+        sec: 0,
+        parent_para: ROOT,
+        path: &path,
+    };
+    core.insert_ruby_at(host, 1, r#"{"mainText":"漢字","rubyText":"한자"}"#)
+        .unwrap();
+    assert!(core
+        .get_compose_control_at(host, 0)
+        .unwrap()
+        .contains("한자"));
+
+    // 쪽 번호
+    core.insert_auto_number_by_path(
+        0,
+        ROOT,
+        &path,
+        2,
+        rhwp::model::control::AutoNumberType::Page,
+    )
+    .unwrap();
+    assert!(cell_paragraphs(&core, &path)[0]
+        .controls
+        .iter()
+        .any(|control| matches!(control, Control::AutoNumber(_))));
+
+    // 코드 필드(문서 요약). 필드 목록은 바탕쪽 번호·바탕쪽 문단과 그 안 칸 경로로 짚는다.
+    let code = Field {
+        field_type: FieldType::Summary,
+        command: "$author".into(),
+        properties: 1,
+        extra_properties: 8,
+        field_id: 700,
+        ctrl_id: tags::FIELD_SUMMARY,
+        ..Default::default()
+    };
+    core.insert_field_by_path(0, ROOT, &path, 0, code, "지은이")
+        .unwrap();
+    let target = core
+        .field_targets_native()
+        .into_iter()
+        .find(|target| target.field_id == 700)
+        .expect("바탕쪽 칸 코드가 필드 목록에 나온다");
+    assert_eq!(
+        (target.master, target.para, target.cell_path.clone()),
+        (Some(0), 0, vec![path[1]])
+    );
+
+    // 칸 문단 안 그림
+    core.insert_picture_in_cell_native(
+        0,
+        ROOT,
+        0,
+        &path,
+        PNG_1X1,
+        1000,
+        1000,
+        1,
+        1,
+        "png",
+        "",
+        Some(0),
+        Some(0),
+    )
+    .unwrap();
+    let picture = cell_paragraphs(&core, &path)[0]
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Picture(_)))
+        .expect("칸 문단에 그림이 들어간다");
+    // 그림 속성도 같은 경로로 고친다.
+    core.set_cell_picture_properties_by_path_native(
+        0,
+        ROOT,
+        &path_json(&path),
+        picture,
+        r#"{"description":"바탕 그림"}"#,
+    )
+    .unwrap();
+
+    // 문단 정렬: 가가, 다다 차례
+    core.reorder_paragraphs_by_path_native(0, ROOT, &path, 0, &[1, 0])
+        .unwrap();
+    assert_eq!(cell_texts(&core, &path)[0], "가가");
+
+    let check = |core: &DocumentCore| {
+        let paragraphs = cell_paragraphs(core, &path);
+        assert_eq!(paragraphs[0].text, "가가");
+        // 쪽 번호는 글에 자리표 빈칸 하나로 남는다.
+        assert_eq!(paragraphs[1].text.trim_end(), "지은이다다");
+        assert_eq!(paragraphs[1].style_id as usize, outline);
+        let controls = &paragraphs[1].controls;
+        assert!(controls.iter().any(|c| matches!(c, Control::Ruby(_))));
+        assert!(controls.iter().any(|c| matches!(c, Control::AutoNumber(_))));
+        assert!(controls
+            .iter()
+            .any(|c| matches!(c, Control::Picture(p) if p.common.description == "바탕 그림")));
+        assert!(controls.iter().any(|c| matches!(c, Control::Field(_))));
+    };
+    check(core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+/// HWP에서 읽은 바탕쪽(원본 레코드를 지닌 바탕쪽)의 표 칸을 고쳐도 HWP 저장에 남는다.
+#[test]
+fn master_page_table_cell_read_from_hwp_keeps_edits() {
+    let (core, path) = master_with_table();
+    let mut reopened = HwpDocument::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    c(&mut reopened)
+        .insert_text_in_cell_by_path(0, ROOT, &path, 0, "다시")
+        .unwrap();
+    let saved = DocumentCore::from_bytes(&reopened.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(cell_texts(&saved, &path), ["다시"]);
+}

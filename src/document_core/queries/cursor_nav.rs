@@ -14,6 +14,55 @@ use crate::renderer::render_tree::TextRunNode;
 /// 한컴 12.30 Mac에서 10pt·20pt 글자 모두 2.5pt로 같아 글자 크기와 무관한 상수로 둔다.
 const PARAGRAPH_MARK_SELECTION_WIDTH: f64 = 2.5 * 96.0 / 72.0;
 
+/// 바탕쪽 뿌리 경로의 첫 마디 `(바탕쪽 번호, 셀 0, _)`가 가리키는 바탕쪽 문단 목록.
+pub(crate) fn master_root_paragraphs(
+    section: &crate::model::document::Section,
+    slot: usize,
+    cell_idx: usize,
+) -> Result<&Vec<Paragraph>, HwpError> {
+    if cell_idx != 0 {
+        return Err(HwpError::RenderError(format!(
+            "바탕쪽 마디의 cell_index는 0이어야 합니다 ({})",
+            cell_idx
+        )));
+    }
+    section
+        .section_def
+        .master_pages
+        .get(slot)
+        .map(|master| &master.paragraphs)
+        .ok_or_else(|| HwpError::RenderError(format!("{}번째 바탕쪽이 없습니다", slot)))
+}
+
+/// 셀 경로의 뿌리 문단과 그 문단부터 따라갈 나머지 경로. 부모 문단이
+/// [`MASTER_PAGE_ROOT_PARA`](crate::document_core::MASTER_PAGE_ROOT_PARA)이면 첫 마디
+/// `(바탕쪽 번호, 0, 바탕쪽 문단)`이 뿌리 문단을 고른다.
+pub(crate) fn section_path_root<'a, 'p>(
+    section: &'a crate::model::document::Section,
+    parent_para: usize,
+    path: &'p [(usize, usize, usize)],
+) -> Result<(&'a Paragraph, &'p [(usize, usize, usize)]), HwpError> {
+    if parent_para != crate::document_core::MASTER_PAGE_ROOT_PARA {
+        let para = section
+            .paragraphs
+            .get(parent_para)
+            .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para)))?;
+        return Ok((para, path));
+    }
+    let (&(slot, cell_idx, para_idx), rest) = path
+        .split_first()
+        .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
+    let paragraphs = master_root_paragraphs(section, slot, cell_idx)?;
+    let para = paragraphs.get(para_idx).ok_or_else(|| {
+        HwpError::RenderError(format!(
+            "바탕쪽 문단 {} 범위 초과 (총 {}개)",
+            para_idx,
+            paragraphs.len()
+        ))
+    })?;
+    Ok((para, rest))
+}
+
 /// 셀 경로의 머리말·꼬리말 마디. 글상자처럼 셀 0 하나이고 `cell_para_idx`가 머리말·꼬리말 문단이다.
 pub(crate) fn header_footer_step(
     control: &Control,
@@ -731,6 +780,21 @@ impl DocumentCore {
         Ok(entries)
     }
 
+    /// 셀 경로의 뿌리 문단과 그 문단부터 따라갈 나머지 경로([`section_path_root`]).
+    pub(crate) fn path_root<'a, 'p>(
+        &'a self,
+        sec: usize,
+        parent_para: usize,
+        path: &'p [(usize, usize, usize)],
+    ) -> Result<(&'a Paragraph, &'p [(usize, usize, usize)]), HwpError> {
+        let section = self
+            .document
+            .sections
+            .get(sec)
+            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", sec)))?;
+        section_path_root(section, parent_para, path)
+    }
+
     /// 경로 기반으로 표를 탐색한다.
     /// path: [(control_index, cell_index, cell_para_index), ...]
     /// 마지막 엔트리의 control_index로 도달한 표를 반환.
@@ -740,18 +804,12 @@ impl DocumentCore {
         parent_para: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<&'a crate::model::table::Table, HwpError> {
+        let (mut para, path) = self.path_root(sec, parent_para, path)?;
         if path.is_empty() {
-            return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
+            return Err(HwpError::RenderError(
+                "경로가 표를 가리키지 않습니다".to_string(),
+            ));
         }
-
-        let mut para = self
-            .document
-            .sections
-            .get(sec)
-            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", sec)))?
-            .paragraphs
-            .get(parent_para)
-            .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para)))?;
 
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             // [Task #919] 경로 항목이 Shape (글상자) 인 경우 글상자 안 paragraphs 로 traverse.
@@ -935,14 +993,7 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
 
-        let mut para = self
-            .document
-            .sections
-            .get(sec)
-            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", sec)))?
-            .paragraphs
-            .get(parent_para)
-            .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para)))?;
+        let (mut para, path) = self.path_root(sec, parent_para, path)?;
 
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let next_para = match para.controls.get(ctrl_idx) {
@@ -1066,15 +1117,19 @@ impl DocumentCore {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
+        // 바탕쪽 마디 하나뿐이면 그 바탕쪽의 문단 수다.
+        if let (crate::document_core::MASTER_PAGE_ROOT_PARA, [(slot, cell_idx, _)]) =
+            (parent_para, path)
+        {
+            let section = self
+                .document
+                .sections
+                .get(sec)
+                .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", sec)))?;
+            return Ok(master_root_paragraphs(section, *slot, *cell_idx)?.len());
+        }
 
-        let mut para = self
-            .document
-            .sections
-            .get(sec)
-            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", sec)))?
-            .paragraphs
-            .get(parent_para)
-            .ok_or_else(|| HwpError::RenderError(format!("문단 {} 범위 초과", parent_para)))?;
+        let (mut para, path) = self.path_root(sec, parent_para, path)?;
 
         // 중간 경로 탐색 (마지막 엔트리 제외)
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path[..path.len() - 1].iter().enumerate() {

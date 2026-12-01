@@ -5033,6 +5033,10 @@ impl DocumentCore {
         if section_idx < self.dirty_sections.len() {
             self.dirty_sections[section_idx] = true;
         }
+        // 셀 경로로 고친 바탕쪽은 HWP 저장이 읽는 문단의 구역 정의에도 옮긴다.
+        if std::mem::take(&mut self.master_page_sync_pending) {
+            self.sync_section_def_controls_from_section(section_idx);
+        }
         // 문단 dirty는 건드리지 않음 (셀 편집 시 문단 재측정 불필요)
     }
 

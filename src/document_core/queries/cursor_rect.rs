@@ -4416,7 +4416,11 @@ impl DocumentCore {
             header_footer: Option<(bool, u8)>,
         ) -> Option<&RenderNode> {
             match header_footer {
-                Some((is_header, _)) => header_footer_node(&tree.root, is_header),
+                Some((is_header, apply_to)) => {
+                    tree.root.children.iter().find(|child| {
+                        header_footer_edit_node(&child.node_type, is_header, apply_to)
+                    })
+                }
                 None => Some(&tree.root),
             }
         }
@@ -5644,6 +5648,28 @@ impl DocumentCore {
         }))
     }
 
+    /// 머리말·꼬리말·바탕쪽 안 셀 경로의 뿌리 (부모 문단, 첫 마디 컨트롤). 머리말·꼬리말은 그 컨트롤을
+    /// 가진 본문 문단과 컨트롤 번호, 바탕쪽은 [`MASTER_PAGE_ROOT_PARA`](crate::document_core::MASTER_PAGE_ROOT_PARA)와
+    /// 바탕쪽 번호다.
+    pub(crate) fn header_footer_path_host(
+        &self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: u8,
+    ) -> Option<(usize, usize)> {
+        match crate::document_core::master_page_slot(apply_to) {
+            Some(slot) => self
+                .master_page_ref(section_idx, slot)
+                .ok()
+                .map(|_| (crate::document_core::MASTER_PAGE_ROOT_PARA, slot)),
+            None => self.find_header_footer_control(
+                section_idx,
+                is_header,
+                crate::document_core::header_footer_apply_from_u8(apply_to),
+            ),
+        }
+    }
+
     /// 셀 경로의 첫 마디가 머리말·꼬리말이고 그 안의 표를 가리키면 (머리말 여부, 적용 쪽).
     pub(crate) fn header_footer_path_root(
         &self,
@@ -5653,6 +5679,16 @@ impl DocumentCore {
     ) -> Option<(bool, u8)> {
         if path.len() < 2 {
             return None;
+        }
+        // 바탕쪽 뿌리 경로는 그 바탕쪽(applyTo = 기준 + 번호)의 편집 화면에서 찾는다.
+        if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA {
+            let slot = path[0].0;
+            self.master_page_ref(section_idx, slot).ok()?;
+            return Some((
+                false,
+                crate::document_core::MASTER_PAGE_APPLY_BASE
+                    .checked_add(u8::try_from(slot).ok()?)?,
+            ));
         }
         match self
             .document
@@ -5778,11 +5814,7 @@ impl DocumentCore {
             }
         }
 
-        let (host, hf_control) = self.find_header_footer_control(
-            section_idx,
-            is_header,
-            crate::document_core::header_footer_apply_from_u8(apply_to),
-        )?;
+        let (host, hf_control) = self.header_footer_path_host(section_idx, is_header, apply_to)?;
         let (hf_para, table_control, cell_index, cell) = find_cell(hf_node, x, y)?;
         let mut found = Vec::new();
         runs(cell, hf_para, table_control, cell_index, &mut found);
@@ -5986,41 +6018,23 @@ impl DocumentCore {
             Some(n) => n,
             None => return Ok("{\"hit\":false}".to_string()),
         };
-        // 바탕쪽 안 표 칸 편집은 아직 없다. 머리말 표 칸 경로로 해석하지 않는다.
-        if let Some(hit) = (!is_master)
-            .then(|| {
-                self.header_footer_table_cell_hit(
-                    hf_node,
-                    page_num,
-                    section_idx,
-                    is_header,
-                    apply_to,
-                    x,
-                    y,
-                )
-            })
-            .flatten()
-        {
+        // 머리말·꼬리말·바탕쪽 문단에 든 표의 칸이나 캡션을 누르면 그 글자 자리다.
+        if let Some(hit) = self.header_footer_table_cell_hit(
+            hf_node,
+            page_num,
+            section_idx,
+            is_header,
+            apply_to,
+            x,
+            y,
+        ) {
             return Ok(hit);
         }
-        if let Some(hit) = (!is_master)
-            .then(|| {
-                let (host, control) = self.find_header_footer_control(
-                    section_idx,
-                    is_header,
-                    crate::document_core::header_footer_apply_from_u8(apply_to),
-                )?;
-                header_footer_caption_hit(
-                    hf_node,
-                    (host, control),
-                    page_num,
-                    section_idx,
-                    apply_to,
-                    x,
-                    y,
-                )
+        if let Some(hit) = self
+            .header_footer_path_host(section_idx, is_header, apply_to)
+            .and_then(|root| {
+                header_footer_caption_hit(hf_node, root, page_num, section_idx, apply_to, x, y)
             })
-            .flatten()
         {
             return Ok(hit);
         }

@@ -128,9 +128,34 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<&'a mut crate::model::paragraph::Paragraph, HwpError> {
-        let mut current_para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
-            HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
-        })?;
+        // 바탕쪽 뿌리 경로는 첫 마디가 바탕쪽 문단을 고른다. 고치기 전에 호출자가
+        // `touch_master_root`로 바탕쪽 원본 레코드를 풀어 두어야 한다(풀지 않았으면 거절한다).
+        let (mut current_para, path) = if parent_para_idx
+            == crate::document_core::MASTER_PAGE_ROOT_PARA
+        {
+            let (&(slot, cell_idx, para_idx), rest) = path
+                .split_first()
+                .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
+            if cell_idx != 0 || super::super::master_page_ops::holds_raw_master_records(section) {
+                return Err(HwpError::RenderError(
+                    "바탕쪽 경로를 고칠 준비가 되지 않았습니다".to_string(),
+                ));
+            }
+            let para = section
+                .section_def
+                .master_pages
+                .get_mut(slot)
+                .and_then(|master| master.paragraphs.get_mut(para_idx))
+                .ok_or_else(|| {
+                    HwpError::RenderError(format!("바탕쪽 {} 문단 {} 범위 초과", slot, para_idx))
+                })?;
+            (para, rest)
+        } else {
+            let para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
+                HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
+            })?;
+            (para, path)
+        };
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let ctrl = current_para.controls.get_mut(ctrl_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("경로[{}]: controls[{}] 범위 초과", i, ctrl_idx))
@@ -399,9 +424,12 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<bool, HwpError> {
-        let mut current_para = section.paragraphs.get(parent_para_idx).ok_or_else(|| {
-            HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
-        })?;
+        let (mut current_para, path) =
+            crate::document_core::queries::cursor_nav::section_path_root(
+                section,
+                parent_para_idx,
+                path,
+            )?;
 
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let ctrl = current_para.controls.get(ctrl_idx).ok_or_else(|| {
@@ -1528,14 +1556,13 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> bool {
-        let Some(mut para) = self
-            .document
-            .sections
-            .get(section_idx)
-            .and_then(|s| s.paragraphs.get(parent_para_idx))
-        else {
+        // 바탕쪽 뿌리 경로면 첫 마디가 고른 바탕쪽 문단부터 따라간다. 바탕쪽 문단 자체도 표를 받는다.
+        let Ok((mut para, path)) = self.path_root(section_idx, parent_para_idx, path) else {
             return false;
         };
+        if path.is_empty() {
+            return true;
+        }
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let paragraphs = match para.controls.get(ctrl_idx) {
                 Some(Control::Table(t)) => match t.cells.get(cell_idx) {
@@ -1820,6 +1847,7 @@ impl DocumentCore {
         use crate::document_core::helpers::{json_bool, json_i32};
 
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let restrict_change = json_bool(props_json, "restrictInPage");
         let restrict_enabled_by_this_call = restrict_change.unwrap_or(false);
         let clamp_horz =
@@ -2005,6 +2033,7 @@ impl DocumentCore {
         kind_label: &str,
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let deleted_table;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -2063,6 +2092,7 @@ impl DocumentCore {
         attach: bool,
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
             HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
         })?;
@@ -2093,6 +2123,7 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         self.validate_image_fill_reference(props_json)?;
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let (caption_changed, direction_changed) = {

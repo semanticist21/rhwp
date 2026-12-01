@@ -2,7 +2,7 @@ mod body_page_fields;
 mod bookmark_query;
 mod column_zone_reflow;
 pub use bookmark_query::{parse_bookmark_place, BookmarkHeaderFooter, BookmarkPlace};
-mod cursor_nav;
+pub(crate) mod cursor_nav;
 mod cursor_rect;
 pub(crate) mod doc_tree_nav;
 /// 한컴 문서 정보 창의 문서 요약·그림 정보·저작권·개체 수.

@@ -65,6 +65,14 @@ impl DocumentCore {
         if target.header_footer.is_some() && !target.cell_path.is_empty() {
             return Err(error("머리말/꼬리말과 셀 경로를 동시에 지정할 수 없습니다"));
         }
+        if target.header_footer.is_none() {
+            let path: Vec<_> = target
+                .cell_path
+                .iter()
+                .map(|p| (p.control, p.cell, p.paragraph))
+                .collect();
+            self.touch_master_root(target.sec, target.ppi, &path)?;
+        }
         let section = self
             .document
             .sections

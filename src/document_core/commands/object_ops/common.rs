@@ -671,6 +671,7 @@ impl DocumentCore {
         end_y: i32,
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         {
             let section = self
                 .document
@@ -731,6 +732,7 @@ impl DocumentCore {
         dy: i32,
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         {
             let section = self
                 .document

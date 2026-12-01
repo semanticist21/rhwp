@@ -11,6 +11,20 @@ use crate::model::header_footer::{HeaderFooterApply, MasterPage};
 use crate::model::paragraph::Paragraph;
 use crate::parser::tags::HWPTAG_LIST_HEADER;
 
+/// 구역이 아직 HWP 원본 레코드로 바탕쪽을 저장하는가(구역 정의 자식의 기본 바탕쪽이나 구역 끝 목록의
+/// 확장 바탕쪽). 그렇다면 모델을 고쳐도 저장에 실리지 않으므로 먼저 `release_raw_master_pages`로 푼다.
+pub(crate) fn holds_raw_master_records(section: &crate::model::document::Section) -> bool {
+    section
+        .section_def
+        .extra_child_records
+        .iter()
+        .any(|raw| raw.tag_id == HWPTAG_LIST_HEADER)
+        || section
+            .trailing_lists
+            .as_ref()
+            .is_some_and(|tail| tail.master_list_mask().contains(&true))
+}
+
 /// 바탕쪽 하나의 조회 JSON 조각.
 fn master_page_json(index: usize, master: &MasterPage) -> String {
     format!(

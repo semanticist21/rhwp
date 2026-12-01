@@ -179,6 +179,7 @@ impl DocumentCore {
         props_json: &str,
     ) -> Result<String, HwpError> {
         let v = parse_props(props_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, path)?;
         let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
             HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
         })?;

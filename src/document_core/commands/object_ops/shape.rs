@@ -1980,6 +1980,7 @@ impl DocumentCore {
             }
         }
         let mut path = Self::parse_cell_path_json(cell_path_json)?;
+        self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let last = path.len() - 1;
         let para_idx = path[last].2;
         let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {

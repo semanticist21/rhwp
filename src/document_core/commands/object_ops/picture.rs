@@ -1626,6 +1626,8 @@ impl DocumentCore {
                 dst_section
             )));
         }
+        self.touch_master_root(src_section, src_para, src_cell_path)?;
+        self.touch_master_root(dst_section, dst_para, dst_cell_path)?;
         // 옮기기 전에 도착 문단이 있는지 확인해, 실패하면 문서를 바꾸지 않는다.
         Self::resolve_cell_paragraph_mut(
             &mut self.document.sections[dst_section],
@@ -2341,6 +2343,7 @@ impl DocumentCore {
         let pic = if cell_path.is_empty() {
             self.resolve_picture_control_mut(section_idx, parent_para_idx, control_idx)?
         } else {
+            self.touch_master_root(section_idx, parent_para_idx, cell_path)?;
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
             })?;
@@ -2511,7 +2514,11 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
-        if para_idx >= self.document.sections[section_idx].paragraphs.len() {
+        // 바탕쪽 뿌리 경로는 아래 경로 검증이 바탕쪽 문단을 본다.
+        let master_root = para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA;
+        if (!master_root || cell_path.is_empty())
+            && para_idx >= self.document.sections[section_idx].paragraphs.len()
+        {
             return Err(HwpError::RenderError(format!(
                 "문단 인덱스 {} 범위 초과",
                 para_idx
@@ -2619,6 +2626,7 @@ impl DocumentCore {
                 );
 
                 let (new_ctrl_idx, logical_after) = {
+                    self.touch_master_root(section_idx, para_idx, cell_path)?;
                     let section = &mut self.document.sections[section_idx];
                     section.raw_stream = None;
                     let target_para =
