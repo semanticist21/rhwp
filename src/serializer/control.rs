@@ -2928,7 +2928,7 @@ fn set_caption_attr_bit(out: &mut [u8], has_caption: bool) {
 /// - bit 20: size protect when VertRelTo is Para
 /// - bit 26-27: numbering_type (개체 번호 범주, [#8294]·[#8335])
 /// - bit 28: HWPX GenShape numbering category high bit 후보
-pub(crate) fn pack_common_attr_bits(common: &CommonObjAttr) -> u32 {
+pub fn pack_common_attr_bits(common: &CommonObjAttr) -> u32 {
     let mut a: u32 = 0;
     if common.treat_as_char {
         a |= 0x01;

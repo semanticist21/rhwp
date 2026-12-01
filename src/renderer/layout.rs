@@ -6492,7 +6492,7 @@ impl LayoutEngine {
                             });
                             let target_node = temp_parent.as_mut().unwrap_or(&mut mp_node);
                             match ctrl {
-                                Control::Shape(_) | Control::Equation(_) => {
+                                Control::Shape(_) | Control::Equation(_) | Control::Form(_) => {
                                     // [바탕쪽 col_area] 바탕쪽에는 단(column)·문단 흐름이
                                     // 없다. `Para`/`Column` 기준 가로 위치는 물리 용지가
                                     // 아니라 본문 텍스트 영역을 기준으로 해석해야 한다

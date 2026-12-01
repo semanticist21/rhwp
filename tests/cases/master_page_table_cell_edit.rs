@@ -816,3 +816,50 @@ fn master_pages_with_charts_ruby_and_overlap_are_imported() {
         }
     }
 }
+
+/// 바탕쪽 문단에 띄운 양식 개체(종이 기준)는 바탕쪽 조판이 그 자리에 그리고, 문단 글도 그대로 그린다.
+#[test]
+fn floating_form_on_a_master_paragraph_is_drawn_with_the_text() {
+    use rhwp::model::shape::{HorzRelTo, TextWrap, VertRelTo};
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_master_page_native(0, "{\"applyTo\":0}").unwrap();
+    doc.insert_text_in_header_footer_native(0, false, MASTER, 0, 0, "바탕글")
+        .unwrap();
+    let core = c(&mut doc);
+    let result = core
+        .insert_equation_by_path_native(0, ROOT, &[(0, 0, 0)], 3, "x", 1000, 0)
+        .unwrap();
+    let control = number(&result, "controlIdx") as usize;
+    let mut form = rhwp::model::control::FormObject {
+        name: "바탕확인".into(),
+        caption: "확인".into(),
+        width: 9921,
+        height: 1984,
+        ..Default::default()
+    };
+    form.common.width = 9921;
+    form.common.height = 1984;
+    form.common.horz_rel_to = HorzRelTo::Paper;
+    form.common.vert_rel_to = VertRelTo::Paper;
+    form.common.horizontal_offset = 20000;
+    form.common.vertical_offset = 30000;
+    form.common.text_wrap = TextWrap::InFrontOfText;
+    core.document_mut().sections[0].section_def.master_pages[0].paragraphs[0].controls[control] =
+        Control::Form(Box::new(form));
+    core.document_mut().sections[0].raw_stream = None;
+    let tree = doc.build_page_render_tree(0).unwrap();
+    fn find(node: &RenderNode, found: &mut (bool, String)) {
+        match &node.node_type {
+            RenderNodeType::FormObject(_) => found.0 = true,
+            RenderNodeType::TextRun(run) => found.1.push_str(&run.text),
+            _ => {}
+        }
+        node.children.iter().for_each(|child| find(child, found));
+    }
+    let mut found = (false, String::new());
+    find(&tree.root, &mut found);
+    assert!(found.0, "바탕쪽 양식 개체를 그린다");
+    assert!(found.1.contains("바탕글"), "문단 글도 그린다: {}", found.1);
+}
