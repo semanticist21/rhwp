@@ -1353,6 +1353,7 @@ fn parse_sec_pr_children(
                     }
                     b"startNum" => parse_start_num(e, sec_def),
                     b"visibility" => parse_visibility(e, sec_def),
+                    b"lineNumberShape" => parse_line_number_shape(e, sec_def),
                     b"pageBorderFill" => {
                         let (pbf, apply_type) = parse_page_border_fill(e, reader)?;
                         push_page_border_fill(
@@ -1385,6 +1386,7 @@ fn parse_sec_pr_children(
                     }
                     b"startNum" => parse_start_num(e, sec_def),
                     b"visibility" => parse_visibility(e, sec_def),
+                    b"lineNumberShape" => parse_line_number_shape(e, sec_def),
                     b"pageBorderFill" => {
                         let (pbf, apply_type) = parse_page_border_fill_empty(e);
                         push_page_border_fill(
@@ -1860,10 +1862,25 @@ fn parse_start_num(e: &quick_xml::events::BytesStart, sec_def: &mut SectionDef) 
     }
 }
 
+/// `<hp:lineNumberShape>` 요소 파싱
+fn parse_line_number_shape(e: &quick_xml::events::BytesStart, sec_def: &mut SectionDef) {
+    let shape = &mut sec_def.line_number;
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref().as_bytes() {
+            b"restartType" => shape.restart_type = parse_u32(&attr),
+            b"countBy" => shape.count_by = parse_u32(&attr),
+            b"distance" => shape.distance = parse_u32(&attr),
+            b"startNumber" => shape.start_number = parse_u32(&attr),
+            _ => {}
+        }
+    }
+}
+
 /// <hp:visibility> 요소 파싱
 fn parse_visibility(e: &quick_xml::events::BytesStart, sec_def: &mut SectionDef) {
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
+            b"showLineNumber" => sec_def.line_number.show = attr_str(&attr) == "1",
             b"hideFirstHeader" => {
                 sec_def.hide_header = attr_str(&attr) == "1";
                 if sec_def.hide_header {

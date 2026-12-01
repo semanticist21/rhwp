@@ -95,10 +95,14 @@ const TEMPLATE_BODY_COL_PR: &str = r#"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" 
 // (특히 ="1" → "0") 선두 빈줄이 가시화되며 본문이 밀려 페이지네이션이 달라진다 (#1388 동형).
 const TEMPLATE_VISIBILITY: &str = r#"<hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" fill="SHOW_ALL" hideFirstPageNum="0" hideFirstEmptyLine="0" showLineNumber="0"/>"#;
 
+/// 템플릿의 줄 번호 모양. 줄 번호가 켜진 원고의 설정을 IR 값으로 바꿔 쓴다.
+const TEMPLATE_LINE_NUMBER_SHAPE: &str =
+    r#"<hp:lineNumberShape restartType="0" countBy="0" distance="0" startNumber="0"/>"#;
+
 /// SectionDef 의 visibility 플래그를 `<hp:visibility>` 요소로 직렬화.
 ///
-/// 파서가 IR 에 보존하는 6필드(hideFirstHeader/Footer/MasterPage·border·fill·
-/// hideFirstEmptyLine)만 치환하고, IR 미보존 필드(hideFirstPageNum·showLineNumber)는
+/// 파서가 IR 에 보존하는 필드(hideFirstHeader/Footer/MasterPage·border·fill·
+/// hideFirstEmptyLine·showLineNumber)만 치환하고, IR 미보존 필드(hideFirstPageNum)는
 /// 템플릿 기본값("0")을 유지한다.
 fn render_visibility(sd: &SectionDef) -> String {
     render_visibility_with_storage(sd, &crate::storage::Unbounded).expect("unbounded section XML")
@@ -127,13 +131,14 @@ where
     xml_value(
         storage,
         format_args!(
-            r#"<hp:visibility hideFirstHeader="{}" hideFirstFooter="{}" hideFirstMasterPage="{}" border="{}" fill="{}" hideFirstPageNum="0" hideFirstEmptyLine="{}" showLineNumber="0"/>"#,
+            r#"<hp:visibility hideFirstHeader="{}" hideFirstFooter="{}" hideFirstMasterPage="{}" border="{}" fill="{}" hideFirstPageNum="0" hideFirstEmptyLine="{}" showLineNumber="{}"/>"#,
             b(sd.hide_header),
             b(sd.hide_footer),
             b(sd.hide_master_page),
             bf(sd.hide_border, sd.first_page_border),
             bf(sd.hide_fill, sd.first_page_fill),
             b(sd.hide_empty_line),
+            b(sd.line_number.show),
         ),
     )
 }
@@ -152,10 +157,24 @@ fn replace_visibility_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    xml_replacen(
+    let xml = xml_replacen(
         xml,
         TEMPLATE_VISIBILITY,
         &render_visibility_with_storage(sd, storage)?,
+        1,
+        storage,
+    )?;
+    let ln = sd.line_number;
+    xml_replacen(
+        xml,
+        TEMPLATE_LINE_NUMBER_SHAPE,
+        &xml_value(
+            storage,
+            format_args!(
+                r#"<hp:lineNumberShape restartType="{}" countBy="{}" distance="{}" startNumber="{}"/>"#,
+                ln.restart_type, ln.count_by, ln.distance, ln.start_number
+            ),
+        )?,
         1,
         storage,
     )

@@ -386,6 +386,21 @@ pub fn hwp_page_num_type(value: u8) -> u8 {
     }
 }
 
+/// 구역의 줄 번호 설정. 값은 HWPX 속성 원문 그대로다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct LineNumberShape {
+    /// 줄 번호 표시 (`showLineNumber`)
+    pub show: bool,
+    /// 새 번호 시작 방식 (`restartType`)
+    pub restart_type: u32,
+    /// 번호 간격 (`countBy`)
+    pub count_by: u32,
+    /// 본문과의 거리, HWPUNIT (`distance`)
+    pub distance: u32,
+    /// 시작 번호 (`startNumber`)
+    pub start_number: u32,
+}
+
 /// 구역 정의 (HWPTAG_CTRL_HEADER - 'secd')
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SectionDef {
@@ -449,6 +464,9 @@ pub struct SectionDef {
     /// [#2779] 메모 모양 ID (HWPX `secPr@memoShapeIDRef`, header.xml `hh:memoPr@id` 참조).
     /// HWP5 SECTION_DEF 고정 필드에는 대응 슬롯이 없어 HWPX 경로 전용 보존 필드다.
     pub memo_shape_id: u16,
+    /// 줄 번호 (HWPX `visibility@showLineNumber`·`<hp:lineNumberShape>`). HWP5 구역 정의에서
+    /// 자리를 확인하지 못해 HWPX 경로에서만 싣는다.
+    pub line_number: LineNumberShape,
     /// CTRL_HEADER 데이터의 파싱된 필드 이후 추가 바이트 (라운드트립 보존용)
     pub raw_ctrl_extra: Vec<u8>,
     /// 추가 쪽 테두리/배경 (2번째, 3번째 등)
