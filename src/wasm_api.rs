@@ -2122,6 +2122,27 @@ impl HwpDocument {
 
     /// 바탕쪽 편집 화면의 바탕쪽 개체 배치(`getPageControlLayout`과 같은 꼴). 개체마다
     /// `headerFooter: {kind: "master", outerParaIdx, outerControlIdx}`가 바탕쪽 뿌리 셀 경로의 첫 마디다.
+    /// 경로 문단에 고른 번호 모양의 쪽 번호를 넣는다(`insertPageNumberInHf`의 경로판).
+    #[wasm_bindgen(js_name = insertPageNumberByPath)]
+    pub fn insert_page_number_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        char_idx: u32,
+        number_format: u8,
+    ) -> Result<(), JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json).map_err(JsValue::from)?;
+        self.insert_page_number_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            char_idx as usize,
+            number_format,
+        )
+        .map_err(|e| e.into())
+    }
+
     #[wasm_bindgen(js_name = importMasterPages)]
     /// 한컴 바탕쪽 가져오기: `source` 문서에서 바탕쪽을 가진 첫 구역의 바탕쪽을 이 구역 바탕쪽으로 들인다.
     pub fn import_master_pages(

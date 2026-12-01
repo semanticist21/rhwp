@@ -2012,6 +2012,40 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// 경로 문단(표 칸·머리말·바탕쪽 표 칸 등)의 글자 자리에 고른 번호 모양(표 134 코드)의 쪽 번호를 넣는다.
+    /// 머리말·바탕쪽 문단의 `insert_page_number_in_hf_native`와 같은 모양 검사를 쓴다.
+    pub fn insert_page_number_by_path_native(
+        &mut self,
+        sec: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_idx: usize,
+        number_format: u8,
+    ) -> Result<(), HwpError> {
+        if path.is_empty()
+            || !crate::renderer::note_marker::supported_format(number_format)
+            || number_format == 0x81
+        {
+            return Err(HwpError::RenderError(format!(
+                "쪽 번호 경로나 모양을 확인해 주세요: {number_format}"
+            )));
+        }
+        let para = self.get_cell_paragraph_mut_by_path(sec, parent_para_idx, path)?;
+        let char_idx = char_idx.min(para.text.chars().count());
+        let index = para
+            .control_text_positions()
+            .iter()
+            .filter(|position| **position < char_idx)
+            .count();
+        insert_auto_number_in_para(para, char_idx, AutoNumberType::Page);
+        if let Some(Control::AutoNumber(number)) = para.controls.get_mut(index) {
+            number.format = number_format;
+        }
+        self.document.sections[sec].raw_stream = None;
+        self.reflow_field_path_paragraph(sec, parent_para_idx, path, None);
+        Ok(())
+    }
+
     /// 구역마다 **첫 본문 문단 번호** — `MoveSectionUp`·`MoveSectionDown` 이 딛는 자리다.
     ///
     /// 본문 리스트는 구역을 가로질러 이어지므로([`root_para_location`]) 구역 경계는 이 표로만

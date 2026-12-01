@@ -187,6 +187,13 @@ fn master_page_table_cell_takes_styles_compose_codes_pictures_and_sorting() {
         .unwrap()
         .contains("한자"));
 
+    // 고른 모양(원 숫자)의 쪽 번호도 바탕쪽 칸에 넣는다.
+    core.insert_page_number_by_path_native(0, ROOT, &path, 0, 1)
+        .unwrap();
+    assert!(cell_paragraphs(&core, &path)[0]
+        .controls
+        .iter()
+        .any(|control| matches!(control, Control::AutoNumber(n) if n.format == 1)));
     // 쪽 번호
     core.insert_auto_number_by_path(
         0,
@@ -263,8 +270,8 @@ fn master_page_table_cell_takes_styles_compose_codes_pictures_and_sorting() {
     let check = |core: &DocumentCore| {
         let paragraphs = cell_paragraphs(core, &path);
         assert_eq!(paragraphs[0].text, "가가");
-        // 쪽 번호는 글에 자리표 빈칸 하나로 남는다.
-        assert_eq!(paragraphs[1].text.trim_end(), "지은이다다");
+        // 쪽 번호는 글에 자리표 빈칸으로 남는다.
+        assert_eq!(paragraphs[1].text.replace(' ', ""), "지은이다다");
         assert_eq!(paragraphs[1].style_id as usize, outline);
         let controls = &paragraphs[1].controls;
         assert!(controls.iter().any(|c| matches!(c, Control::Ruby(_))));
