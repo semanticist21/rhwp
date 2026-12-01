@@ -3809,7 +3809,7 @@ pub(crate) fn no_lineseg_square_table_host_band(
 
     let width = common.width as i32;
     let offset = common.horizontal_offset as i32;
-    let left = match common.horz_align {
+    let left = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
         HorzAlign::Left => offset,
         HorzAlign::Right => column_width_hu - width - offset,
         _ => return None,

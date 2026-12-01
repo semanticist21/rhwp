@@ -3007,11 +3007,12 @@ impl HeightMeasurer {
         }
         let width = i64::from(common.width as i32).max(0);
         let offset = i64::from(common.horizontal_offset as i32);
-        let visible_left = match common.horz_align {
-            HorzAlign::Left | HorzAlign::Inside => offset,
-            HorzAlign::Center => (reference_width - width).max(0) / 2 + offset,
-            HorzAlign::Right | HorzAlign::Outside => (reference_width - width).max(0) - offset,
-        };
+        let visible_left =
+            match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+                HorzAlign::Left | HorzAlign::Inside => offset,
+                HorzAlign::Center => (reference_width - width).max(0) / 2 + offset,
+                HorzAlign::Right | HorzAlign::Outside => (reference_width - width).max(0) - offset,
+            };
         let left = visible_left - i64::from(common.margin.left as i32);
         let right = visible_left + width + i64::from(common.margin.right as i32);
         (left, right, height)

@@ -736,23 +736,24 @@ impl LayoutEngine {
                 }
                 HorzRelTo::Column => (inner_area.x, inner_area.width),
             };
-            let x = match child_common.horz_align {
-                HorzAlign::Right | HorzAlign::Outside => ref_x + ref_w - child_w - h_offset,
-                HorzAlign::Center => ref_x + (ref_w - child_w) / 2.0 + h_offset,
-                _ => {
-                    // 셀 문단과 함께 흐르는 자리차지 도형은 바깥 여백의 왼쪽에서 정렬한다.
-                    // 자식 변환이나 셀 clip을 적용하기 전에 내용 원점을 안쪽으로 옮긴다.
-                    let margin = if child_common.horz_rel_to == HorzRelTo::Para
-                        && child_common.text_wrap == TextWrap::TopAndBottom
-                        && child_common.flow_with_text
-                    {
-                        hwpunit_to_px(i32::from(child_common.margin.left), self.dpi)
-                    } else {
-                        0.0
-                    };
-                    ref_x + h_offset + margin
-                }
-            };
+            let x =
+                match crate::renderer::object_alignment::page_horz_align(child_common.horz_align) {
+                    HorzAlign::Right | HorzAlign::Outside => ref_x + ref_w - child_w - h_offset,
+                    HorzAlign::Center => ref_x + (ref_w - child_w) / 2.0 + h_offset,
+                    _ => {
+                        // 셀 문단과 함께 흐르는 자리차지 도형은 바깥 여백의 왼쪽에서 정렬한다.
+                        // 자식 변환이나 셀 clip을 적용하기 전에 내용 원점을 안쪽으로 옮긴다.
+                        let margin = if child_common.horz_rel_to == HorzRelTo::Para
+                            && child_common.text_wrap == TextWrap::TopAndBottom
+                            && child_common.flow_with_text
+                        {
+                            hwpunit_to_px(i32::from(child_common.margin.left), self.dpi)
+                        } else {
+                            0.0
+                        };
+                        ref_x + h_offset + margin
+                    }
+                };
             let (ref_y, ref_h) = match child_common.vert_rel_to {
                 VertRelTo::Paper => (0.0, self.current_page_height.get()),
                 VertRelTo::Page => (body_y, body_h),

@@ -655,7 +655,7 @@ fn floating_image_stack_extents(para: &Paragraph, min_height_hu: i32) -> Option<
     use crate::model::shape::{HorzAlign, TextWrap, VertAlign};
 
     fn horizontal_start_twice(offset: i64, size: i64, align: HorzAlign) -> i64 {
-        match align {
+        match crate::renderer::object_alignment::page_horz_align(align) {
             HorzAlign::Left | HorzAlign::Inside => offset.saturating_mul(2),
             HorzAlign::Center => offset.saturating_mul(2).saturating_sub(size),
             HorzAlign::Right | HorzAlign::Outside => offset

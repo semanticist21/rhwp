@@ -1426,7 +1426,7 @@ pub(crate) fn plan_square_table_host(
     let mr = hwpunit_to_px(i32::from(table.outer_margin_right), dpi);
     let object_width = hwpunit_to_px(c.width as i32, dpi) + ml + mr;
     let offset = hwpunit_to_px(signed_hwpunit(c.horizontal_offset), dpi);
-    let outer_left = match c.horz_align {
+    let outer_left = match crate::renderer::object_alignment::page_horz_align(c.horz_align) {
         HorzAlign::Left | HorzAlign::Inside => ref_left + offset,
         HorzAlign::Center => ref_left + (ref_width - object_width) / 2.0 + offset,
         HorzAlign::Right | HorzAlign::Outside => ref_left + ref_width - object_width - offset,

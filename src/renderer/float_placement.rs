@@ -2464,7 +2464,10 @@ pub(crate) fn overlay_shape_margin_origin_hu(common: &CommonObjAttr) -> (i32, i3
     }
     let margin = shape_ink_margin(common);
     (
-        if matches!(common.horz_align, HorzAlign::Left | HorzAlign::Inside) {
+        if matches!(
+            crate::renderer::object_alignment::page_horz_align(common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        ) {
             i32::from(margin.left)
         } else {
             0
@@ -4937,12 +4940,18 @@ pub(crate) fn stored_future_paper_shape_frame(
             } else {
                 (body.x, body.width)
             };
-            let mut left = match common.horz_align {
-                HorzAlign::Left | HorzAlign::Inside => ref_x + offset,
-                HorzAlign::Center => ref_x + (ref_width - width) / 2.0 + offset,
-                HorzAlign::Right | HorzAlign::Outside => ref_x + ref_width - width - offset,
-            };
-            if square_frame && matches!(common.horz_align, HorzAlign::Left | HorzAlign::Inside) {
+            let mut left =
+                match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+                    HorzAlign::Left | HorzAlign::Inside => ref_x + offset,
+                    HorzAlign::Center => ref_x + (ref_width - width) / 2.0 + offset,
+                    HorzAlign::Right | HorzAlign::Outside => ref_x + ref_width - width - offset,
+                };
+            if square_frame
+                && matches!(
+                    crate::renderer::object_alignment::page_horz_align(common.horz_align),
+                    HorzAlign::Left | HorzAlign::Inside
+                )
+            {
                 left += hwpunit_to_px(i32::from(common.margin.left), dpi);
             }
             if left + width < body.x || left > body.x + body.width {
@@ -7293,11 +7302,13 @@ impl ParagraphFloatPlacement {
                 .map_or(0.0, |hu| hwpunit_to_px(hu, dpi));
             let width = area.width - hwpunit_to_px(table.outer_margin_left as i32, dpi) - right;
             let offset = hwpunit_to_px(signed_hwpunit(table.common.horizontal_offset), dpi);
-            self.table_left = Some(match table.common.horz_align {
-                HorzAlign::Left | HorzAlign::Inside => left + offset,
-                HorzAlign::Center => left + (width - table_width) / 2.0 + offset,
-                HorzAlign::Right | HorzAlign::Outside => left + width - table_width - offset,
-            });
+            self.table_left = Some(
+                match crate::renderer::object_alignment::page_horz_align(table.common.horz_align) {
+                    HorzAlign::Left | HorzAlign::Inside => left + offset,
+                    HorzAlign::Center => left + (width - table_width) / 2.0 + offset,
+                    HorzAlign::Right | HorzAlign::Outside => left + width - table_width - offset,
+                },
+            );
         }
         self
     }
@@ -9982,7 +9993,7 @@ fn resolve_float_exclusion(
         }
     };
     let reference_width = reference.end.saturating_sub(reference.start);
-    let visible_left = match common.horz_align {
+    let visible_left = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
         HorzAlign::Left | HorzAlign::Inside => reference.start.saturating_add(horizontal_offset),
         HorzAlign::Center => reference
             .start
@@ -10010,7 +10021,10 @@ fn resolve_float_exclusion(
     let (visible_left, visible_top) = if offset_is_outer_origin {
         (
             // 도형 렌더(#5808)와 같이 왼쪽 정렬만 여백만큼 안쪽으로 옮긴다.
-            if matches!(common.horz_align, HorzAlign::Left | HorzAlign::Inside) {
+            if matches!(
+                crate::renderer::object_alignment::page_horz_align(common.horz_align),
+                HorzAlign::Left | HorzAlign::Inside
+            ) {
                 visible_left.saturating_add(i32::from(common.margin.left))
             } else {
                 visible_left
@@ -11244,7 +11258,10 @@ pub(crate) use rowbreak_frame::{rowbreak_fragment_bounds, rowbreak_fragment_fram
 pub(crate) fn para_relative_left_aligned_outer_margin_left_hu(table: &Table) -> Option<i32> {
     if table.common.treat_as_char
         || !matches!(table.common.horz_rel_to, HorzRelTo::Para)
-        || !matches!(table.common.horz_align, HorzAlign::Left | HorzAlign::Inside)
+        || !matches!(
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        )
         || table.outer_margin_left <= 0
     {
         return None;
@@ -11343,7 +11360,10 @@ pub(crate) fn square_float_outer_margin_top_hu(table: &Table) -> Option<i32> {
         || table.common.treat_as_char
         || !matches!(table.common.vert_rel_to, VertRelTo::Para)
         || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
-        || !matches!(table.common.horz_align, HorzAlign::Left | HorzAlign::Inside)
+        || !matches!(
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        )
         || table.outer_margin_top <= 0
     {
         return None;
@@ -11399,7 +11419,10 @@ pub(crate) fn topbottom_float_outer_margin_left_hu(table: &Table) -> Option<i32>
             table.common.horz_rel_to,
             HorzRelTo::Para | HorzRelTo::Column
         )
-        || !matches!(table.common.horz_align, HorzAlign::Left | HorzAlign::Inside)
+        || !matches!(
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        )
         || table.outer_margin_left <= 0
     {
         return None;
@@ -11417,7 +11440,7 @@ pub(crate) fn topbottom_float_outer_margin_right_hu(table: &Table) -> Option<i32
             HorzRelTo::Para | HorzRelTo::Column
         )
         || !matches!(
-            table.common.horz_align,
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
             HorzAlign::Right | HorzAlign::Outside
         )
         || table.outer_margin_right <= 0
@@ -11448,7 +11471,10 @@ pub(crate) fn original_hwpx_column_rowbreak_equal_outer_margin_hu(
         || !is_para_topbottom_float(&table.common)
         || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
         || !matches!(table.common.horz_rel_to, HorzRelTo::Column)
-        || !matches!(table.common.horz_align, HorzAlign::Left | HorzAlign::Inside)
+        || !matches!(
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        )
         || signed_hwpunit(table.common.horizontal_offset) != 0
         || signed_hwpunit(table.common.vertical_offset) != 0
         || !matches!(table.layout_page_break(), TablePageBreak::RowBreak)

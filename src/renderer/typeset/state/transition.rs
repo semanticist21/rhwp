@@ -14,6 +14,7 @@ impl TypesetState {
         footnote_between_notes_margin: f64,
         column_type: ColumnType,
     ) -> Self {
+        crate::renderer::object_alignment::set_page_parity(layout.even_page);
         Self {
             data: Revised::new(StateView {
                 pages: Vec::new(),
@@ -1276,6 +1277,7 @@ impl TypesetState {
         }
         let page_number = self.data.pages.len() as u32 + 1;
         self.data.layout.apply_column_page_number(page_number);
+        crate::renderer::object_alignment::set_page_parity(self.data.layout.even_page);
         let page = self.new_page_content_with_storage(Vec::new(), storage)?;
         storage.push(&mut self.data.pages, page)?;
         // 합성 어울림 배제 사각형은 쪽 단위 — 새 쪽에서 비운다.

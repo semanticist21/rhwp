@@ -1100,7 +1100,7 @@ fn para_float_horz_intersects_column(
 
     let width_px = hwpunit_to_px(width_hu, dpi);
     let h_offset_px = hwpunit_to_px(common.horizontal_offset as i32, dpi);
-    let left = match common.horz_align {
+    let left = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
         HorzAlign::Left | HorzAlign::Inside => col_area.x + h_offset_px,
         HorzAlign::Center => col_area.x + (col_area.width - width_px) / 2.0 + h_offset_px,
         HorzAlign::Right | HorzAlign::Outside => {
@@ -3811,14 +3811,16 @@ impl LayoutEngine {
                         super::super::float_placement::signed_hwpunit(common.horizontal_offset),
                         self.dpi,
                     );
-                    let left = match common.horz_align {
-                        crate::model::shape::HorzAlign::Left
-                        | crate::model::shape::HorzAlign::Inside => ref_x + offset,
-                        crate::model::shape::HorzAlign::Center => {
-                            ref_x + (ref_w - width) / 2.0 + offset
-                        }
-                        _ => ref_x + ref_w - width - offset,
-                    } + ml;
+                    let left =
+                        match crate::renderer::object_alignment::page_horz_align(common.horz_align)
+                        {
+                            crate::model::shape::HorzAlign::Left
+                            | crate::model::shape::HorzAlign::Inside => ref_x + offset,
+                            crate::model::shape::HorzAlign::Center => {
+                                ref_x + (ref_w - width) / 2.0 + offset
+                            }
+                            _ => ref_x + ref_w - width - offset,
+                        } + ml;
                     let top =
                         y + hwpunit_to_px(
                             super::super::float_placement::signed_hwpunit(common.vertical_offset),

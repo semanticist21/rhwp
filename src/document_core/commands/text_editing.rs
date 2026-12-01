@@ -6709,6 +6709,15 @@ impl DocumentCore {
     // ─── Phase 2 Native: 커서/히트 테스트 API ────────────────────
 
     /// 문단이 포함된 글로벌 페이지 번호 목록을 반환한다.
+    /// 문단이 처음 놓인 쪽이 짝수 쪽인지. 안쪽·바깥쪽 정렬 개체의 위치값을 고칠 때 쓴다.
+    pub(crate) fn paragraph_on_even_page(&self, section_idx: usize, para_idx: usize) -> bool {
+        self.find_pages_for_paragraph(section_idx, para_idx)
+            .ok()
+            .and_then(|pages| pages.first().copied())
+            .and_then(|page| self.find_page(page).ok())
+            .is_some_and(|(page, _, _)| page.layout.even_page)
+    }
+
     pub(crate) fn find_pages_for_paragraph(
         &self,
         section_idx: usize,

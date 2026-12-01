@@ -1039,11 +1039,15 @@ impl LayoutEngine {
                 let h_offset =
                     hwpunit_to_px(signed_hwpunit(table.common.horizontal_offset), self.dpi);
                 let slack = (frame.width - width).max(0.0);
-                Some(match table.common.horz_align {
-                    HorzAlign::Left | HorzAlign::Inside => frame.x + h_offset,
-                    HorzAlign::Center => frame.x + slack / 2.0 + h_offset,
-                    HorzAlign::Right | HorzAlign::Outside => frame.x + slack - h_offset,
-                })
+                Some(
+                    match crate::renderer::object_alignment::page_horz_align(
+                        table.common.horz_align,
+                    ) {
+                        HorzAlign::Left | HorzAlign::Inside => frame.x + h_offset,
+                        HorzAlign::Center => frame.x + slack / 2.0 + h_offset,
+                        HorzAlign::Right | HorzAlign::Outside => frame.x + slack - h_offset,
+                    },
+                )
             }
             HorzRelTo::Column | HorzRelTo::Para => None,
         };

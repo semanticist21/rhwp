@@ -34,8 +34,10 @@ pub struct PageLayoutInfo {
     pub separator_color: u32,
     /// 페이지네이션 하단 허용치 (px). body_area 를 변경하지 않고 paginator 에게만 추가 공간 제공.
     pub pagination_tolerance_px: f64,
+    /// 짝수 쪽인지. 안쪽·바깥쪽 가로 정렬이 이 값으로 왼쪽·오른쪽을 바꾼다.
+    pub even_page: bool,
 }
-crate::storage::clone_fields!(PageLayoutInfo, {page_width, page_height, header_area, body_area, unmirrored_body_x, column_areas, column_direction, footnote_area, footer_area, dpi, separator_type, separator_width, separator_color, pagination_tolerance_px});
+crate::storage::clone_fields!(PageLayoutInfo, {page_width, page_height, header_area, body_area, unmirrored_body_x, column_areas, column_direction, footnote_area, footer_area, dpi, separator_type, separator_width, separator_color, pagination_tolerance_px, even_page});
 
 /// 레이아웃 영역 (픽셀 단위)
 #[derive(Debug, Clone, Copy, Default)]
@@ -164,6 +166,7 @@ impl PageLayoutInfo {
             separator_width: column_def.separator_width,
             separator_color: column_def.separator_color,
             pagination_tolerance_px,
+            even_page: page_number != 0 && page_number.is_multiple_of(2),
         })
     }
 
@@ -255,6 +258,7 @@ impl PageLayoutInfo {
     /// 원본 문단 순회를 유지하면서 단의 물리 위치를 바꾼다.
     /// 렌더링에서 레이아웃을 재사용하므로 같은 쪽 번호로 반복 적용해도 결과가 같다.
     pub(crate) fn apply_column_page_number(&mut self, page_number: u32) {
+        self.even_page = page_number != 0 && page_number.is_multiple_of(2);
         if self.column_areas.len() < 2 {
             return;
         }

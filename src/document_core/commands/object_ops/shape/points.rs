@@ -166,6 +166,9 @@ impl DocumentCore {
                 i64::from(c.height),
             )
         };
+        let _parity = crate::renderer::object_alignment::PageParityScope::enter(
+            self.paragraph_on_even_page(section_idx, parent_para_idx),
+        );
         let shape = self.resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)?;
         match shape {
             ShapeObject::Polygon(poly) => {
@@ -194,7 +197,7 @@ impl DocumentCore {
             // 틀 왼쪽(위)이 min만큼 옮겨 가도록 기준별 위치값을 고친다(렌더러 aligned_horizontal_origin).
             let (dw, dh) = (i64::from(width) - old_width, i64::from(height) - old_height);
             let (min_x, min_y) = (i64::from(min_x), i64::from(min_y));
-            let dx = match c.horz_align {
+            let dx = match crate::renderer::object_alignment::page_horz_align(c.horz_align) {
                 HorzAlign::Left | HorzAlign::Inside => min_x,
                 HorzAlign::Center => min_x + dw.div_euclid(2),
                 HorzAlign::Right | HorzAlign::Outside => -(min_x + dw),

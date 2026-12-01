@@ -2950,7 +2950,7 @@ fn square_wrap_table_line_anchor_y(
         || !matches!(table.common.vert_rel_to, VertRelTo::Para)
         || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
         || !matches!(
-            table.common.horz_align,
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
             HorzAlign::Right | HorzAlign::Outside
         )
         || !para_has_visible_text(para)
@@ -7794,6 +7794,7 @@ impl LayoutEngine {
             separator_width: 0,
             separator_color: 0,
             pagination_tolerance_px: 0.0,
+            even_page: crate::renderer::object_alignment::page_parity(),
         };
         let col_content = ColumnContent {
             paragraph_origins: Default::default(),
@@ -8467,6 +8468,7 @@ impl LayoutEngine {
 
     /// 페이지·바탕쪽·단 프로브가 같은 물리 용지와 본문 좌표계를 소비한다.
     fn prime_page_layout_env(&self, layout: &PageLayoutInfo) {
+        crate::renderer::object_alignment::set_page_parity(layout.even_page);
         self.current_paper_width.set(layout.page_width);
         self.current_paper_origin_x.set(0.0);
         self.current_page_height.set(layout.page_height);
@@ -13904,14 +13906,17 @@ impl LayoutEngine {
                 let om_l = para_relative_left_aligned_outer_margin_left_hu(t)
                     .map(|hu| hwpunit_to_px(hu, self.dpi))
                     .unwrap_or(0.0);
-                let x = match t.common.horz_align {
-                    crate::model::shape::HorzAlign::Right
-                    | crate::model::shape::HorzAlign::Outside => area_x + (area_w - tbl_w).max(0.0),
-                    crate::model::shape::HorzAlign::Center => {
-                        area_x + (area_w - tbl_w).max(0.0) / 2.0
-                    }
-                    _ => area_x + om_l,
-                };
+                let x =
+                    match crate::renderer::object_alignment::page_horz_align(t.common.horz_align) {
+                        crate::model::shape::HorzAlign::Right
+                        | crate::model::shape::HorzAlign::Outside => {
+                            area_x + (area_w - tbl_w).max(0.0)
+                        }
+                        crate::model::shape::HorzAlign::Center => {
+                            area_x + (area_w - tbl_w).max(0.0) / 2.0
+                        }
+                        _ => area_x + om_l,
+                    };
                 Some(x)
             } else if let Some(pen) = is_tac
                 .then(|| {

@@ -156,7 +156,7 @@ pub(super) fn uses_decoration_placement(
             crate::model::shape::HorzRelTo::Column | crate::model::shape::HorzRelTo::Para
         )
         && matches!(
-            table.common.horz_align,
+            crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
             crate::model::shape::HorzAlign::Left | crate::model::shape::HorzAlign::Inside
         )
         && {

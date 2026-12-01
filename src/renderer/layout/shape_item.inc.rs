@@ -472,7 +472,9 @@ impl LayoutEngine {
                                 let pic_width_px = hwpunit_to_px(pic_width_hu, self.dpi);
                                 let h_offset_px =
                                     hwpunit_to_px(pic.common.horizontal_offset as i32, self.dpi);
-                                let pic_emit_x = match pic.common.horz_align {
+                                let pic_emit_x = match crate::renderer::object_alignment::page_horz_align(
+                                    pic.common.horz_align,
+                                ) {
                                     crate::model::shape::HorzAlign::Left
                                     | crate::model::shape::HorzAlign::Inside => {
                                         col_area.x + h_offset_px

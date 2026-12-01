@@ -562,13 +562,17 @@ impl LayoutEngine {
         let (pic_x, pic_y) = if !picture.common.treat_as_char {
             let h_offset = hwpunit_to_px(picture.common.horizontal_offset as i32, self.dpi);
             let v_offset = hwpunit_to_px(picture.common.vertical_offset as i32, self.dpi);
-            let frame_x = match picture.common.horz_align {
-                HorzAlign::Left | HorzAlign::Inside => container.x + h_offset,
-                HorzAlign::Center => container.x + (container.width - block_width) / 2.0 + h_offset,
-                HorzAlign::Right | HorzAlign::Outside => {
-                    container.x + container.width - block_width - h_offset
-                }
-            };
+            let frame_x =
+                match crate::renderer::object_alignment::page_horz_align(picture.common.horz_align)
+                {
+                    HorzAlign::Left | HorzAlign::Inside => container.x + h_offset,
+                    HorzAlign::Center => {
+                        container.x + (container.width - block_width) / 2.0 + h_offset
+                    }
+                    HorzAlign::Right | HorzAlign::Outside => {
+                        container.x + container.width - block_width - h_offset
+                    }
+                };
             let frame_y = match picture.common.vert_align {
                 VertAlign::Top | VertAlign::Inside => container.y + v_offset,
                 VertAlign::Center => {

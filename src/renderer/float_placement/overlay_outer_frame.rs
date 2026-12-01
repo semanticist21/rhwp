@@ -9,7 +9,10 @@ pub(super) fn overlay_outer_margin_left_hu(common: &CommonObjAttr) -> Option<i32
             common.text_wrap,
             TextWrap::BehindText | TextWrap::InFrontOfText
         )
-        && matches!(common.horz_align, HorzAlign::Left | HorzAlign::Inside))
+        && matches!(
+            crate::renderer::object_alignment::page_horz_align(common.horz_align),
+            HorzAlign::Left | HorzAlign::Inside
+        ))
     .then_some(i32::from(common.margin.left))
 }
 

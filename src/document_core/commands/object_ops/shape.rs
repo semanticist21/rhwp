@@ -2318,6 +2318,9 @@ impl DocumentCore {
             .position(|(pi, ci, _)| (*pi, *ci) == insert_target)
             .unwrap();
         let fc = items[anchor].2.common().clone();
+        let _parity = crate::renderer::object_alignment::PageParityScope::enter(
+            self.paragraph_on_even_page(section_idx, insert_target.0),
+        );
 
         // 개체마다 기준(종이/쪽/단/문단)과 정렬이 달라 오프셋을 그대로 더하면 자리가 바뀐다.
         // 실제로 그려진 상자 자리를 공통 좌표(쪽 절대 좌표)로 쓴다. 조판 결과가 없으면
@@ -2360,7 +2363,7 @@ impl DocumentCore {
         let (dw, dh) = (group_w as i32 - anchor_w, group_h as i32 - anchor_h);
         let h_off = fc.horizontal_offset as i32;
         let v_off = fc.vertical_offset as i32;
-        let group_h_off = match fc.horz_align {
+        let group_h_off = match crate::renderer::object_alignment::page_horz_align(fc.horz_align) {
             HorzAlign::Left | HorzAlign::Inside => h_off + dx,
             HorzAlign::Center => h_off + dx + dw / 2,
             HorzAlign::Right | HorzAlign::Outside => h_off - dx - dw,
@@ -2531,6 +2534,9 @@ impl DocumentCore {
                 section_idx
             )));
         }
+        let _parity = crate::renderer::object_alignment::PageParityScope::enter(
+            self.paragraph_on_even_page(section_idx, para_idx),
+        );
         let section = &mut self.document.sections[section_idx];
         if para_idx >= section.paragraphs.len() {
             return Err(HwpError::RenderError(format!(
@@ -2627,13 +2633,14 @@ impl DocumentCore {
                 // 가운데/오른쪽 정렬은 자식과 묶음의 크기 차이만큼 보정해야 같은 자리다.
                 let c = child.common_mut();
                 let (lx, ly, w, h) = (lx as i32, ly as i32, w, h);
-                c.horizontal_offset = match gc.horz_align {
-                    HorzAlign::Left | HorzAlign::Inside => group_x + lx,
-                    HorzAlign::Center => group_x + lx + ((w - group_w) / 2.0).round() as i32,
-                    HorzAlign::Right | HorzAlign::Outside => {
-                        group_x - lx + (group_w - w).round() as i32
-                    }
-                } as u32;
+                c.horizontal_offset =
+                    match crate::renderer::object_alignment::page_horz_align(gc.horz_align) {
+                        HorzAlign::Left | HorzAlign::Inside => group_x + lx,
+                        HorzAlign::Center => group_x + lx + ((w - group_w) / 2.0).round() as i32,
+                        HorzAlign::Right | HorzAlign::Outside => {
+                            group_x - lx + (group_w - w).round() as i32
+                        }
+                    } as u32;
                 c.vertical_offset = match gc.vert_align {
                     VertAlign::Top | VertAlign::Inside => group_y + ly,
                     VertAlign::Center => group_y + ly + ((h - group_h) / 2.0).round() as i32,
