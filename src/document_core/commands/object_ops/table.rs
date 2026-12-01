@@ -23,6 +23,9 @@ enum InlineTableAnchor {
     /// 표 칸 안 문단. 한/글 2020 이 칸 안에 만든 표와 같게 세로 문단 · 가로 단
     /// (`attr` bits 3-4 = 2, bits 8-9 = 2 — 한/글 표본 `0x082a2211`).
     Cell,
+    /// 바탕쪽 문단. 바탕쪽에는 문단 흐름이 없어 글자처럼 취급·문단 기준 표를 용지 원점에 그린다.
+    /// 새 표는 세로·가로 쪽 기준(본문 영역 왼쪽 위)에 띄운다(`attr` bits 3-4 = 1, bits 8-9 = 1).
+    Master,
 }
 
 impl InlineTableAnchor {
@@ -39,6 +42,7 @@ impl InlineTableAnchor {
             #[allow(clippy::identity_op)]
             InlineTableAnchor::Body => ((0 << 3) | (3 << 8), VertRelTo::Page, HorzRelTo::Para),
             InlineTableAnchor::Cell => ((2 << 3) | (2 << 8), VertRelTo::Para, HorzRelTo::Column),
+            InlineTableAnchor::Master => ((1 << 3) | (1 << 8), VertRelTo::Page, HorzRelTo::Page),
         }
     }
 }
@@ -1374,6 +1378,10 @@ impl DocumentCore {
         let &(_, _, cell_para_idx) = path
             .last()
             .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
+        // 바탕쪽 문단에 바로 만드는 표는 쪽 기준으로 띄운다(`InlineTableAnchor::Master`).
+        let master_paragraph =
+            parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA && path.len() == 1;
+        let treat_as_char = treat_as_char && !master_paragraph;
         if !self.innermost_container_takes_table(section_idx, parent_para_idx, path) {
             return Err(HwpError::RenderError(
                 "경로가 표 칸이나 머리말·꼬리말을 가리키지 않습니다".to_string(),
@@ -1420,7 +1428,11 @@ impl DocumentCore {
             default_char_shape_id,
             default_para_shape_id,
             inherited_line,
-            InlineTableAnchor::Cell,
+            if master_paragraph {
+                InlineTableAnchor::Master
+            } else {
+                InlineTableAnchor::Cell
+            },
         )?;
         if !treat_as_char {
             // 본문 표 만들기(`create_table_with_options_native`)의 자리 차지 표와 같은 값이다.

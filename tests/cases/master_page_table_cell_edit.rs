@@ -98,6 +98,13 @@ fn master_page_table_cell_takes_caret_typing_and_paragraph_edits() {
         number(&rect, "y"),
         number(&rect, "height"),
     );
+    // 바탕쪽 문단에 만든 표는 쪽(본문 영역) 기준이라 용지 원점이 아니라 본문 왼쪽 위에 놓인다.
+    let page_def = &doc.document().sections[0].section_def.page_def;
+    let px = |hu| f64::from(hu) * 96.0 / 7200.0;
+    assert!(
+        x >= px(page_def.margin_left) && y >= px(page_def.margin_top),
+        "{rect}"
+    );
     let hit = doc
         .hit_test_in_header_footer_target_native(0, 0, false, MASTER, x + 1.0, y + height / 2.0)
         .unwrap();
