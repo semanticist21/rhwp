@@ -20,6 +20,7 @@ pub use control_codes::ControlCode;
 pub(crate) mod delete_fragment;
 mod document;
 mod tracked_review;
+mod xml_form_group;
 pub(crate) use document::HwpExportSnapshot;
 mod source_line_ladder;
 // [jb] 외부 문서(다른 서식표)를 커서에 끼워 넣기 — 한글 클립보드 문서모델 붙여넣기용

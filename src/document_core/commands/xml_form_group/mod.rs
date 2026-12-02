@@ -1,0 +1,392 @@
+//! XML 서식의 그룹에 속한 표 행과 연결된 Instance 노드를 함께 반복·삭제한다.
+mod binding;
+
+use self::binding::{Binding, Group};
+use crate::document_core::DocumentCore;
+use crate::error::HwpError;
+use crate::model::control::{Control, FormObject, FormType};
+use crate::model::document::Document;
+use crate::model::identity::{
+    used_instance_ids,
+    walk::{walk, walk_ref, Node, RefNode},
+    Allocator,
+};
+use crate::model::table::{Cell, Table};
+use crate::model::xml_template::Part;
+use crate::storage::Unbounded;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn invalid() -> HwpError {
+    HwpError::InvalidField("이 위치에서 XML 필드 그룹을 편집할 수 없습니다.".into())
+}
+
+fn part_text(doc: &Document, part: Part) -> Option<String> {
+    let bytes = part.read(doc).ok()??;
+    let mut words = bytes.chunks_exact(2);
+    let utf16 = words
+        .by_ref()
+        .map(|w| u16::from_le_bytes([w[0], w[1]]))
+        .collect::<Vec<_>>();
+    if !words.remainder().is_empty() {
+        return None;
+    }
+    String::from_utf16(&utf16).ok()
+}
+
+fn field(cell: &Cell) -> Option<&FormObject> {
+    let [p] = &cell.paragraphs[..] else {
+        return None;
+    };
+    let [Control::Form(f)] = &p.controls[..] else {
+        return None;
+    };
+    (f.form_type == FormType::Edit && p.text.trim_matches(['\u{fffc}', '\r']).is_empty())
+        .then_some(f)
+}
+
+struct RowGroup {
+    group: Group,
+    instance: String,
+    row: u16,
+    col: u16,
+}
+
+impl RowGroup {
+    fn find(doc: &Document, table: &Table, index: usize) -> Option<Self> {
+        let cell = table.cells.get(index)?;
+        let selected = Binding::parse(field(cell)?.properties.get("Command")?)?;
+        let schema = part_text(doc, Part::Schema)?;
+        let instance = part_text(doc, Part::Instance)?;
+        let group = Group::find(&schema, &instance, &selected.path)?;
+        let mut paths = Vec::new();
+        for other in &table.cells {
+            if other.row > cell.row || other.row.saturating_add(other.row_span) <= cell.row {
+                continue;
+            }
+            if other.row_span != 1 {
+                return None;
+            }
+            paths.push(Binding::parse(field(other)?.properties.get("Command")?)?.path);
+        }
+        paths.sort_unstable();
+        let mut leaves = group.leaves.clone();
+        leaves.sort_unstable();
+        if paths != leaves {
+            return None;
+        }
+        Some(Self {
+            group,
+            instance,
+            row: cell.row,
+            col: cell.col,
+        })
+    }
+}
+
+impl DocumentCore {
+    pub fn xml_form_group_actions_native(&self, s: usize, p: usize, t: usize, cell: usize) -> u8 {
+        let Ok(table) = self.resolve_table_by_path(s, p, &[(t, 0, 0)]) else {
+            return 0;
+        };
+        let Some(row) = RowGroup::find(&self.document, table, cell) else {
+            return 0;
+        };
+        u8::from(row.group.count < row.group.max) | (u8::from(row.group.count > row.group.min) << 1)
+    }
+
+    pub fn edit_xml_form_group_native(
+        &mut self,
+        s: usize,
+        p: usize,
+        t: usize,
+        cell: usize,
+        repeat: bool,
+    ) -> Result<usize, HwpError> {
+        let table = self.resolve_table_by_path(s, p, &[(t, 0, 0)])?;
+        let RowGroup {
+            group,
+            mut instance,
+            row,
+            col,
+        } = RowGroup::find(&self.document, table, cell).ok_or_else(invalid)?;
+        if (repeat && group.count >= group.max) || (!repeat && group.count <= group.min) {
+            return Err(invalid());
+        }
+
+        // 먼저 문서 전체의 참조와 이름을 확인한다. 한 행 밖의 연결을 끊고 부분 성공하지 않는다.
+        let mut ids = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut changes = BTreeMap::new();
+        let mut ambiguous = false;
+        let mut max_order = 0i32;
+        let order = |form: &FormObject| {
+            form.properties
+                .get("TabOrder")
+                .and_then(|s| s.parse::<i32>().ok())
+        };
+        let mut row_orders = table
+            .cells
+            .iter()
+            .filter(|c| c.row == row)
+            .filter_map(field)
+            .filter_map(order)
+            .collect::<Vec<_>>();
+        row_orders.sort_unstable();
+        let mut collect = |node: RefNode| {
+            if let RefNode::Control(Control::Form(f)) = node {
+                names.insert(f.name.clone());
+                max_order = max_order.max(order(f).unwrap_or_default());
+                if let Some(command) = f
+                    .properties
+                    .get("Command")
+                    .filter(|c| c.starts_with("XML:set:"))
+                {
+                    if let Some(b) = Binding::parse(command) {
+                        if !ids.insert(b.id) || !paths.insert(b.path.clone()) {
+                            ambiguous = true;
+                        }
+                        if let Some(path) = group.shifted(&b.path, repeat) {
+                            changes.insert(b.id, b.command(b.id, &path));
+                        }
+                    } else {
+                        ambiguous = true;
+                    }
+                }
+            }
+            Ok(())
+        };
+        for section in &self.document.sections {
+            let _ = walk_ref(&section.paragraphs, &Unbounded, &mut collect);
+            for master in &section.section_def.master_pages {
+                let _ = walk_ref(&master.paragraphs, &Unbounded, &mut collect);
+            }
+        }
+        if ambiguous
+            || paths
+                .iter()
+                .filter(|path| path.starts_with(&group.path))
+                .count()
+                != group.leaves.len()
+        {
+            return Err(invalid());
+        }
+        let width = i32::try_from(group.leaves.len()).map_err(|_| invalid())?;
+        if max_order.checked_add(width).is_none() {
+            return Err(invalid());
+        }
+        let contiguous = row_orders.len() == width as usize
+            && row_orders
+                .windows(2)
+                .all(|w| w[0].checked_add(1) == Some(w[1]));
+        let boundary = row_orders.last().copied().unwrap_or_default();
+        let mut copy_orders = BTreeSet::new();
+        let mut next = table.clone();
+        if repeat {
+            let mut copied = table
+                .cells
+                .iter()
+                .filter(|c| c.row == row)
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut allocator = Allocator {
+                used: used_instance_ids(&self.document),
+                next: 1,
+            };
+            let mut xml_ids = Allocator { used: ids, next: 1 };
+            for (index, c) in copied.iter_mut().enumerate() {
+                super::clone_identity::reidentify_with_allocator(
+                    &mut c.paragraphs,
+                    &mut allocator,
+                )?;
+                let Control::Form(f) = &mut c.paragraphs[0].controls[0] else {
+                    return Err(invalid());
+                };
+                let b = Binding::parse(&f.properties["Command"]).ok_or_else(invalid)?;
+                let mut path = b.path.clone();
+                path[group.path.len() - 1] += 1;
+                let id = xml_ids.id()?;
+                copy_orders.insert(id);
+                let command = b.command(id, &path);
+                let tab = if contiguous {
+                    order(f).unwrap() + width
+                } else {
+                    max_order + 1 + index as i32
+                };
+                f.properties.insert("TabOrder".into(), tab.to_string());
+                f.properties.insert("Command".into(), command);
+                let base = f.name.clone();
+                let mut i = 1u32;
+                loop {
+                    let name = format!("{base}{i}");
+                    if names.insert(name.clone()) {
+                        f.name = name;
+                        break;
+                    }
+                    i = i.checked_add(1).ok_or_else(invalid)?;
+                }
+            }
+            next.insert_row(row, true).map_err(HwpError::RenderError)?;
+            for mut source in copied {
+                source.row = row + 1;
+                let target = next
+                    .cell_index_at(source.row, source.col)
+                    .ok_or_else(invalid)?;
+                if next.cells[target].col_span != source.col_span {
+                    return Err(invalid());
+                }
+                next.cells[target] = source;
+            }
+            let duplicate = instance[group.range.clone()].to_owned();
+            instance.insert_str(group.range.end, &duplicate);
+        } else {
+            next.delete_row(row).map_err(HwpError::RenderError)?;
+            instance.replace_range(group.range, "");
+        }
+        let caret = next
+            .cell_index_at((row + u16::from(repeat)).min(next.row_count - 1), col)
+            .ok_or_else(invalid)?;
+        let bytes: Vec<u8> = instance.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        Part::Instance
+            .write(&mut self.document, &bytes)
+            .map_err(HwpError::InvalidField)?;
+        *self.get_table_mut(s, p, t)? = next;
+        let mut dirty = vec![s];
+        for (i, section) in self.document.sections.iter_mut().enumerate() {
+            let mut touched = false;
+            let mut rewrite = |node: &mut Node| {
+                if let Node::Control(Control::Form(f)) = node {
+                    let id = f
+                        .properties
+                        .get("Command")
+                        .and_then(|c| Binding::parse(c))
+                        .map(|b| b.id);
+                    if contiguous && !id.is_some_and(|id| copy_orders.contains(&id)) {
+                        if let Some(old) = order(f).filter(|n| *n > boundary) {
+                            let new = if repeat { old + width } else { old - width };
+                            f.properties.insert("TabOrder".into(), new.to_string());
+                            touched = true;
+                        }
+                    }
+                    if let Some(id) = id {
+                        if let Some(command) = changes.get(&id) {
+                            f.properties.insert("Command".into(), command.clone());
+                            touched = true;
+                        }
+                    }
+                }
+                Ok(())
+            };
+            walk(&mut section.paragraphs, &mut rewrite)?;
+            for m in &mut section.section_def.master_pages {
+                walk(&mut m.paragraphs, &mut rewrite)?;
+            }
+            if touched && i != s {
+                dirty.push(i);
+            }
+        }
+        for i in dirty {
+            self.document.sections[i].raw_stream = None;
+            self.recompose_section(i);
+        }
+        self.paginate_if_needed();
+        Ok(caret)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 빈 문서에서 만든 2×2 재료 양식. 상용 문서의 내용이나 파일을 사용하지 않는다.
+    const FORM: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/xml-form-group.hwpx"
+    ));
+
+    fn check(core: &DocumentCore, rows: usize) {
+        let table = core.resolve_table_by_path(0, 0, &[(2, 0, 0)]).unwrap();
+        assert_eq!(usize::from(table.row_count), rows);
+        let instance = part_text(&core.document, Part::Instance).unwrap();
+        let parsed = roxmltree::Document::parse(&instance).unwrap();
+        assert_eq!(
+            parsed
+                .root_element()
+                .children()
+                .filter(|n| n.is_element())
+                .count(),
+            rows
+        );
+        let mut names = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for row in 0..rows {
+            for col in 0..2 {
+                let form =
+                    field(&table.cells[table.cell_index_at(row as u16, col as u16).unwrap()])
+                        .unwrap();
+                let b = Binding::parse(&form.properties["Command"]).unwrap();
+                assert_eq!(b.path, vec![row + 1, col + 1]);
+                assert!(ids.insert(b.id));
+                assert!(names.insert(form.name.clone()));
+                let node = parsed
+                    .root_element()
+                    .children()
+                    .filter(|n| n.is_element())
+                    .nth(row)
+                    .unwrap()
+                    .children()
+                    .filter(|n| n.is_element())
+                    .nth(col)
+                    .unwrap();
+                assert_eq!(form.text, node.text().unwrap_or_default());
+                assert_eq!(form.properties["TabOrder"], (row * 2 + col + 1).to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_delete_and_undo_survive_both_formats() {
+        let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        check(&core, 2);
+        let original = core.save_snapshot_native();
+        assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 1), 3);
+        let copied = core.edit_xml_form_group_native(0, 0, 2, 1, true).unwrap();
+        check(&core, 3);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut opened = DocumentCore::from_bytes(&bytes).unwrap();
+            check(&opened, 3);
+            opened
+                .edit_xml_form_group_native(0, 0, 2, copied, false)
+                .unwrap();
+            check(&opened, 2);
+            opened
+                .edit_xml_form_group_native(0, 0, 2, 1, false)
+                .unwrap();
+            assert_eq!(opened.xml_form_group_actions_native(0, 0, 2, 0), 1);
+            let saved = part_text(&opened.document, Part::Instance);
+            assert!(opened
+                .edit_xml_form_group_native(0, 0, 2, 0, false)
+                .is_err());
+            assert_eq!(part_text(&opened.document, Part::Instance), saved);
+        }
+        core.restore_snapshot_native(original).unwrap();
+        check(&core, 2);
+    }
+
+    #[test]
+    fn regular_cells_and_unbound_rows_stay_intact() {
+        let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        let Control::Form(f) = &mut table.cells[1].paragraphs[0].controls[0] else {
+            panic!()
+        };
+        f.properties.remove("Command");
+        let before = part_text(&core.document, Part::Instance);
+        assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 0), 0);
+        assert!(core.edit_xml_form_group_native(0, 0, 2, 0, true).is_err());
+        assert_eq!(part_text(&core.document, Part::Instance), before);
+    }
+}
