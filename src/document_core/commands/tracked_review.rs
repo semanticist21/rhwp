@@ -1,4 +1,6 @@
 //! 보이는 본문과 숨은 원문을 같은 변경 기록에 연결한다.
+mod format;
+
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -986,9 +988,15 @@ impl DocumentCore {
         let kind = match rec.data.get(..4) {
             Some([0x10, 0, 0, 0]) => tc::INSERT,
             Some([0x11, 0, 0, 0]) => tc::DELETE,
+            Some([0x12, 0, 0, 0]) => tc::CHAR_SHAPE,
+            Some([0x13, 0, 0, 0]) => tc::PARA_SHAPE,
             _ => return Err(unsupported()),
         };
-        let mut found = 0;
+        let mut found = if matches!(kind, tc::CHAR_SHAPE | tc::PARA_SHAPE) {
+            self.apply_verified_format(&mut doc, id, accept)?
+        } else {
+            0
+        };
         let mut masters = Vec::new();
         for (section_idx, section) in doc.sections.iter_mut().enumerate() {
             let mut raw_master_target = false;

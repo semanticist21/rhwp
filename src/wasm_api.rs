@@ -956,7 +956,15 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
-    /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
+    /// 서식 기록에 연결된 본문과 이전·현재 모양 및 전체 판정 가능 여부를 반환한다.
+    #[wasm_bindgen(js_name = getFormatChangeReview)]
+    pub fn get_format_change_review_api(&self, id: u32) -> Result<String, JsValue> {
+        self.core
+            .format_change_review_json(id)
+            .map_err(JsValue::from)
+    }
+
+    /// 선택한 변경 하나를 모든 연결 위치에 수락하거나 거절한다.
     #[wasm_bindgen(js_name = decideTextChange)]
     pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
         self.core
