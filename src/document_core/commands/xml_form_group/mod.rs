@@ -1,7 +1,7 @@
 //! XML 서식의 그룹에 속한 표 행과 연결된 Instance 노드를 함께 반복·삭제한다.
 mod binding;
 
-use self::binding::{Binding, Group};
+use self::binding::{stored_paths, Binding, Group};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FormObject, FormType, Parameter};
@@ -88,8 +88,33 @@ fn set_field_command(field: &mut Field, command: &str, raw: Option<&String>) {
     field.raw_parameters_xml = raw.cloned();
 }
 
+fn visit_controls(doc: &Document, mut visit: impl FnMut(&Control)) {
+    let mut collect = |n: RefNode| {
+        if let RefNode::Control(control) = n {
+            visit(control);
+        }
+        Ok(())
+    };
+    for section in &doc.sections {
+        let _ = walk_ref(&section.paragraphs, &Unbounded, &mut collect);
+        for master in &section.section_def.master_pages {
+            let _ = walk_ref(&master.paragraphs, &Unbounded, &mut collect);
+        }
+    }
+}
+
+fn control_binding(c: &Control) -> Option<(&str, Option<&str>)> {
+    let pair = match c {
+        Control::Form(f) => (f.properties.get("Command")?.as_str(), None),
+        Control::Field(f) => (f.command.as_str(), f.raw_parameters_xml.as_deref()),
+        _ => return None,
+    };
+    (pair.0.contains("XML:set:") && Binding::xml_set(pair.0).is_some()).then_some(pair)
+}
+
 struct RowGroup {
     group: Group,
+    exact: BTreeMap<u32, Vec<usize>>,
     instance: String,
     row: u16,
     col: u16,
@@ -101,6 +126,24 @@ impl RowGroup {
         let selected = Binding::parse(field(cell)?.properties.get("Command")?)?;
         let schema = part_text(doc, Part::Schema)?;
         let instance = part_text(doc, Part::Instance)?;
+        let mut ids = BTreeMap::new();
+        let mut valid = true;
+        visit_controls(doc, |c| {
+            if let Some((cmd, _)) = control_binding(c) {
+                if let Some(b) = Binding::parse(cmd) {
+                    if ids.insert(b.id, (!b.missing).then_some(b.path)).is_some() {
+                        valid = false;
+                    }
+                } else {
+                    valid = false;
+                }
+            }
+        });
+        if !valid {
+            return None;
+        }
+        let exact = stored_paths(&instance, &ids)?;
+        let selected = selected.resolve(&exact)?;
         let group = Group::find(&schema, &instance, &selected.path)?;
         let mut paths = Vec::new();
         for other in &table.cells {
@@ -110,7 +153,11 @@ impl RowGroup {
             if other.row_span != 1 || other.cell_protect() {
                 return None;
             }
-            paths.push(Binding::parse(field(other)?.properties.get("Command")?)?.path);
+            paths.push(
+                Binding::parse(field(other)?.properties.get("Command")?)?
+                    .resolve(&exact)?
+                    .path,
+            );
         }
         paths.sort_unstable();
         let mut leaves = group.leaves.clone();
@@ -120,6 +167,7 @@ impl RowGroup {
         }
         Some(Self {
             group,
+            exact,
             instance,
             row: cell.row,
             col: cell.col,
@@ -149,6 +197,7 @@ impl DocumentCore {
         let table = self.resolve_table_by_path(s, p, &[(t, 0, 0)])?;
         let RowGroup {
             group,
+            exact,
             mut instance,
             row,
             col,
@@ -177,27 +226,19 @@ impl DocumentCore {
             .filter_map(order)
             .collect::<Vec<_>>();
         row_orders.sort_unstable();
-        let mut collect = |node: RefNode| {
-            let (command, raw) = match node {
-                RefNode::Control(Control::Form(f)) => {
-                    names.insert(f.name.clone());
-                    max_order = max_order.max(order(f).unwrap_or_default());
-                    (f.properties.get("Command").map(String::as_str), None)
-                }
-                RefNode::Control(Control::Field(f)) => {
-                    (Some(f.command.as_str()), f.raw_parameters_xml.as_deref())
-                }
-                _ => (None, None),
-            };
-            if let Some(command) =
-                command.filter(|c| c.contains("XML:set:") && Binding::xml_set(c).is_some())
-            {
-                if let Some(b) = Binding::parse(command) {
+        visit_controls(&self.document, |control| {
+            if let Control::Form(f) = control {
+                names.insert(f.name.clone());
+                max_order = max_order.max(order(f).unwrap_or_default());
+            }
+            if let Some((command, raw)) = control_binding(control) {
+                if let Some(b) = Binding::parse(command).and_then(|b| b.resolve(&exact)) {
                     if !ids.insert(b.id) || !paths.insert(b.path.clone()) {
                         ambiguous = true;
                     }
-                    if let Some(path) = group.shifted(&b.path, repeat) {
-                        let command = b.command(b.id, &path);
+                    let shifted = group.shifted(&b.path, repeat);
+                    if shifted.is_some() || b.missing {
+                        let command = b.command(b.id, shifted.as_deref().unwrap_or(&b.path));
                         let changed_raw = raw.and_then(|s| field_parameters(s, &command));
                         if raw.is_some() && changed_raw.is_none() {
                             ambiguous = true;
@@ -208,14 +249,7 @@ impl DocumentCore {
                     ambiguous = true;
                 }
             }
-            Ok(())
-        };
-        for section in &self.document.sections {
-            let _ = walk_ref(&section.paragraphs, &Unbounded, &mut collect);
-            for master in &section.section_def.master_pages {
-                let _ = walk_ref(&master.paragraphs, &Unbounded, &mut collect);
-            }
-        }
+        });
         if ambiguous
             || paths
                 .iter()
@@ -256,7 +290,9 @@ impl DocumentCore {
                 let Control::Form(f) = &mut c.paragraphs[0].controls[0] else {
                     return Err(invalid());
                 };
-                let b = Binding::parse(&f.properties["Command"]).ok_or_else(invalid)?;
+                let b = Binding::parse(&f.properties["Command"])
+                    .and_then(|b| b.resolve(&exact))
+                    .ok_or_else(invalid)?;
                 let mut path = b.path.clone();
                 path[group.path.len() - 1] += 1;
                 let id = xml_ids.id()?;
@@ -454,6 +490,60 @@ mod tests {
         }
         core.restore_snapshot_native(original).unwrap();
         check(&core, 2);
+    }
+
+    #[test]
+    fn mac_saved_ids_must_match_every_instance_leaf_before_editing() {
+        let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        // 같은 자작 파일을 한글 12.30으로 다시 저장한 실제 말단 노드 간격이다.
+        let base = 7452 - 29;
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        for (i, offset) in [0, 6, 17, 23].into_iter().enumerate() {
+            let Control::Form(f) = &mut table.cells[i].paragraphs[0].controls[0] else {
+                panic!()
+            };
+            let set = format!("XNodeID:uint:{} XPath:wstring:0: ", base + offset);
+            f.properties.insert(
+                "Command".to_owned(),
+                format!("XML:set:{}:{set} FormObject:set:0: ", set.len()),
+            );
+        }
+        for p in &mut core.document.sections[0].paragraphs {
+            for c in &mut p.controls {
+                if let Control::Field(f) = c {
+                    let set = "XNodeID:uint:7452 XPath:wstring:0: ";
+                    let cmd = format!(
+                        "Clickhere:set:23:Direction:wstring:2:합계  XML:set:{}:{set} ",
+                        set.len()
+                    );
+                    let raw = f
+                        .raw_parameters_xml
+                        .as_deref()
+                        .and_then(|s| field_parameters(s, &cmd));
+                    set_field_command(f, &cmd, raw.as_ref());
+                }
+            }
+        }
+        assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 0), 3);
+        let snapshot = core.save_snapshot_native();
+        core.edit_xml_form_group_native(0, 0, 2, 0, true).unwrap();
+        check(&core, 3);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let opened = DocumentCore::from_bytes(&bytes).unwrap();
+            check(&opened, 3);
+        }
+        core.restore_snapshot_native(snapshot).unwrap();
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        let Control::Form(f) = &mut table.cells[3].paragraphs[0].controls[0] else {
+            panic!()
+        };
+        let command = f.properties.get_mut("Command").unwrap();
+        *command = command.replace("7446", "7445");
+        assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 0), 0);
+        assert!(core.edit_xml_form_group_native(0, 0, 2, 0, false).is_err());
     }
 
     #[test]
