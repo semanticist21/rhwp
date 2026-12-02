@@ -409,10 +409,8 @@ fn nonshared_category_labels_are_refused_by_csv_commands() {
         "--json",
     ]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert_eq!(
-        json_of(&out)["invalid"][0]["reason"],
-        "sharedCategoryRequired"
-    );
+    // 값만 덮어쓰는 CSV는 둘째 계열의 범주(B, A)와 어긋나 받지 않는다(라벨 변경은 --structure).
+    assert_eq!(json_of(&out)["invalid"][0]["reason"], "categoryMismatch");
     assert!(!output.exists(), "안전하지 않은 HWPX가 만들어졌다");
 }
 

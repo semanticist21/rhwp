@@ -1017,10 +1017,10 @@ fn blank_value_blocks_only_its_own_edit() {
     );
 }
 
-/// CSV가 넘기는 한 라벨 열은 모든 계열에서 같은 의미여야 한다. 계열별 범주가 다르면
-/// native 호출도 labels를 수락하지 않아 CSV의 행-점 오정렬을 막는다.
+/// 한컴 차트 데이터 표처럼 라벨은 한 열이다. 계열마다 범주가 다르면 값만 고치는 호출의 labels는
+/// 어느 계열과도 어긋나면 받지 않고(라벨 변경은 structure 편집), 구조 편집은 넘긴 labels를 모든 계열에 쓴다.
 #[test]
-fn nonshared_category_labels_are_refused_before_writing() {
+fn nonshared_category_labels_are_rewritten_only_by_structure_edits() {
     let path = manifest("samples/chart/세로막대형/묶은세로막대형.hwpx");
     let mut core = core_of(&path);
     replace_chart_representations(
@@ -1030,27 +1030,39 @@ fn nonshared_category_labels_are_refused_before_writing() {
     );
     let before = slot_bytes(&core);
 
-    let read: serde_json::Value =
+    let read = |core: &rhwp::document_core::DocumentCore| -> serde_json::Value {
         serde_json::from_str(&core.get_chart_data_by_index_native(0).expect("주소는 유효"))
-            .expect("JSON");
-    assert_eq!(read["ok"], true, "{read}");
-    assert_eq!(read["labelsShared"], false, "{read}");
+            .expect("JSON")
+    };
+    let first = read(&core);
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["labelsShared"], false, "{first}");
 
-    let edits = serde_json::json!({
-        "labels": ["A", "B"],
-        "series": [
-            {"name": "첫째", "values": ["10", "2"]},
-            {"name": "둘째", "values": ["3", "4"]},
-        ],
-    });
-    let out = set_chart(&mut core, &edits);
+    let values = serde_json::json!([
+        {"name": "첫째", "values": ["10", "2"]},
+        {"name": "둘째", "values": ["3", "4"]},
+    ]);
+    let out = set_chart(
+        &mut core,
+        &serde_json::json!({ "labels": ["A", "B"], "series": values }),
+    );
     assert_eq!(out["ok"], false, "{out}");
-    assert_eq!(out["invalid"][0]["reason"], "sharedCategoryRequired");
+    assert_eq!(out["invalid"][0]["reason"], "categoryMismatch");
+    assert_eq!(out["invalid"][0]["series"], 1);
     assert_eq!(
         slot_bytes(&core),
         before,
-        "비공유 라벨 거부 뒤 바이트가 바뀌었다"
+        "값 편집 거부 뒤 바이트가 바뀌었다"
     );
+
+    let out = set_chart(
+        &mut core,
+        &serde_json::json!({ "structure": true, "labels": ["가", "나"], "series": values }),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let after = read(&core);
+    assert_eq!(after["labelsShared"], true, "{after}");
+    assert_eq!(after["labels"], serde_json::json!(["가", "나"]), "{after}");
 }
 
 /// 편집이 저장·재파스를 넘어 살아남는다 — ②까지 함께.

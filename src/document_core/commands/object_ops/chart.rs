@@ -432,14 +432,9 @@ fn validate_labels(
     scatter: bool,
     out: &mut Vec<serde_json::Value>,
 ) {
-    // CSV 첫 열은 카테고리와 분산형 X 모두 하나뿐이다. 계열마다 다르면 같은 행 번호가
-    // 다른 뜻을 가리켜 조용한 오편집이 된다. 값만 주소로 편집하는 native 호출은 labels를
-    // 생략할 수 있지만, CSV가 넘긴 labels는 반드시 공유됨을 증명해야 한다.
-    if !labels_shared(data) {
-        out.push(shared_labels_refusal(scatter));
-        return;
-    }
-
+    // 한컴 차트 데이터 표처럼 라벨(카테고리·분산형 X)은 한 열이다. 계열마다 라벨이 달라도 넘긴
+    // labels를 라벨을 가진 모든 계열에 쓴다(편집 뒤에는 공유된다). 값만 고치는 호출은 labels를 생략한다.
+    let mut category_reported = false;
     // 라벨이 없는 계열은 대조에서 뺀다 — 없는 것과 다른 것은 다르다.
     for (i, series) in data
         .series
@@ -473,32 +468,20 @@ fn validate_labels(
                         "message": format!("계열 {} X {} 는 빈 값이라 치환 대상이 아닙니다.", i, p),
                     }));
                 }
-            } else if text != &point.text {
+            } else if text != &point.text && !category_reported {
+                // 계열마다 라벨이 다를 수 있어 모든 계열과 대조하고, 불일치는 한 번만 알린다.
+                category_reported = true;
                 out.push(serde_json::json!({
-                    "reason": "categoryMismatch", "point": p,
+                    "reason": "categoryMismatch", "series": i, "point": p,
                     "expected": point.text, "actual": text,
                     "message": format!(
                         "카테고리 라벨 {} 이 다릅니다 — 라벨 변경은 structure:true 로만 합니다.", p
                     ),
                 }));
-                break; // 라벨은 한 열이라 첫 불일치로 충분하다.
+                break; // 계열마다 첫 불일치로 충분하다.
             }
         }
-        if !scatter {
-            break; // 카테고리 대조는 계열 0 하나면 된다.
-        }
     }
-}
-
-fn shared_labels_refusal(scatter: bool) -> serde_json::Value {
-    serde_json::json!({
-        "reason": if scatter { "sharedXRequired" } else { "sharedCategoryRequired" },
-        "message": if scatter {
-            "계열마다 X 값이 달라 CSV 의 X 한 열로 표현할 수 없습니다."
-        } else {
-            "계열마다 카테고리 라벨이 달라 CSV 의 한 라벨 열로 표현할 수 없습니다."
-        },
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -670,13 +653,16 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                         "라벨 개수 {} 가 목표 행 수 {} 와 다릅니다.", labels.len(), rows
                     ),
                 }));
-            } else if !labels_shared(data) {
-                out.push(shared_labels_refusal(scatter));
             } else {
-                // 라벨 텍스트 — 바뀌는 칸·새 칸만 본다.
+                // 라벨 텍스트 — 바뀌는 칸·새 칸만 본다. 계열마다 라벨이 다르면 어느 계열에서든 바뀌는 칸이다.
                 let have = label_texts(data);
                 for (p, text) in labels.iter().enumerate() {
-                    let changed = have.get(p) != Some(&text.as_str());
+                    let changed = have.get(p) != Some(&text.as_str())
+                        || data
+                            .series
+                            .iter()
+                            .take(k_new)
+                            .any(|s| s.labels.get(p).is_some_and(|point| point.text != *text));
                     if !changed {
                         continue;
                     }
