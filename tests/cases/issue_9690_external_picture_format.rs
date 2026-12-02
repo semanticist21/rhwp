@@ -74,7 +74,7 @@ fn document_with_png_link() -> Vec<u8> {
     output.finish().unwrap().into_inner()
 }
 
-fn rendered_picture_bytes(doc: &HwpDocument) -> Vec<u8> {
+fn picture_location(doc: &HwpDocument) -> (u32, u32, u32) {
     let layout: serde_json::Value =
         serde_json::from_str(&doc.get_page_control_layout(0).unwrap()).unwrap();
     let pictures: Vec<_> = layout["controls"]
@@ -86,27 +86,57 @@ fn rendered_picture_bytes(doc: &HwpDocument) -> Vec<u8> {
     assert_eq!(pictures.len(), 1);
     let picture = pictures[0];
     let index = |key: &str| picture[key].as_u64().unwrap() as u32;
-    doc.get_control_image_data(index("secIdx"), index("paraIdx"), "", index("controlIdx"))
+    (index("secIdx"), index("paraIdx"), index("controlIdx"))
+}
+
+fn rendered_picture_bytes(doc: &HwpDocument) -> Vec<u8> {
+    let (section, paragraph, control) = picture_location(doc);
+    doc.get_control_image_data(section, paragraph, "", control)
         .unwrap()
 }
 
-fn inject_picture(source: &[u8], replacement: &[u8], by_key: bool) -> HwpDocument {
+fn embedded_picture(source: &[u8], replacement: &[u8], by_key: bool, refresh: bool) -> HwpDocument {
     let mut doc = HwpDocument::from_bytes(source).unwrap();
+    let png = image_bytes(image::ImageFormat::Png);
+    let first = if refresh { &png } else { replacement };
     let injected = if by_key {
-        doc.inject_external_image_by_key("binData:1", replacement, "")
+        doc.inject_external_image_by_key("binData:1", first, "")
     } else {
-        doc.inject_external_image("missing.png", replacement, "")
+        doc.inject_external_image("missing.png", first, "")
     };
     assert_eq!(injected, 1);
+    if refresh {
+        assert_eq!(
+            doc.reload_external_image_by_key("binData:1", replacement, ""),
+            1
+        );
+    }
+    assert_eq!(rendered_picture_bytes(&doc), replacement);
+    let mut linked = zip::ZipArchive::new(Cursor::new(doc.export_hwpx().unwrap())).unwrap();
+    let mut manifest = String::new();
+    linked
+        .by_name(MANIFEST)
+        .unwrap()
+        .read_to_string(&mut manifest)
+        .unwrap();
+    assert!(
+        manifest.contains(r#"href="C:/fixtures/missing.png" media-type="image/png" isEmbeded="0""#),
+        "{manifest}"
+    );
+    assert!(!linked.file_names().any(|name| name.starts_with("BinData/")));
+
+    let (section, paragraph, control) = picture_location(&doc);
+    doc.embed_picture_image(section, paragraph, "", control)
+        .unwrap();
     doc
 }
 
 #[test]
-fn external_injection_persists_replacement_extension_and_mime() {
+fn explicit_embedding_persists_replacement_extension_and_mime() {
     let source = document_with_png_link();
     for (replacement, extension, mime) in replacements() {
-        for by_key in [false, true] {
-            let doc = inject_picture(&source, &replacement, by_key);
+        for (by_key, refresh) in [(false, false), (true, false), (true, true)] {
+            let doc = embedded_picture(&source, &replacement, by_key, refresh);
             let saved = doc.export_hwpx().unwrap();
             let mut zip = zip::ZipArchive::new(Cursor::new(&saved)).unwrap();
             let mut manifest = String::new();
@@ -118,7 +148,7 @@ fn external_injection_persists_replacement_extension_and_mime() {
             let expected = format!(r#"href="{href}" media-type="{mime}" isEmbeded="1""#);
             assert!(
                 manifest.contains(&expected),
-                "{extension}, by key: {by_key}"
+                "{extension}, by key: {by_key}, refresh: {refresh}"
             );
             if extension != "png" {
                 assert!(!manifest.contains("BinData/image1.png"));
@@ -134,25 +164,26 @@ fn external_injection_persists_replacement_extension_and_mime() {
 }
 
 #[test]
-fn hwp_reopen_after_hwpx_embedding_preserves_replacement_format() {
+fn hwp_reopen_after_embedding_preserves_replacement_format() {
     let source = document_with_png_link();
     for (replacement, extension, _) in replacements() {
-        for by_key in [false, true] {
-            let doc = inject_picture(&source, &replacement, by_key);
+        for (by_key, refresh) in [(false, false), (true, false), (true, true)] {
+            let doc = embedded_picture(&source, &replacement, by_key, refresh);
 
-            // HWP export does not convert a Link DocInfo record into an embedding.
-            let embedded = HwpDocument::from_bytes(&doc.export_hwpx().unwrap()).unwrap();
-            let saved = embedded.export_hwp().unwrap();
-            let parsed = rhwp::parse_document(&saved).unwrap();
-            let contents = &parsed.bin_data_content;
-            assert_eq!(contents.len(), 1);
-            assert_eq!(contents[0].data.load(), replacement);
-            assert!(
-                contents[0].extension.eq_ignore_ascii_case(extension),
-                "{extension}, by key: {by_key}"
-            );
-            let reopened = HwpDocument::from_bytes(&saved).unwrap();
-            assert_eq!(rendered_picture_bytes(&reopened), replacement);
+            let via_hwpx = HwpDocument::from_bytes(&doc.export_hwpx().unwrap()).unwrap();
+            for embedded in [&doc, &via_hwpx] {
+                let saved = embedded.export_hwp().unwrap();
+                let parsed = rhwp::parse_document(&saved).unwrap();
+                let contents = &parsed.bin_data_content;
+                assert_eq!(contents.len(), 1);
+                assert_eq!(contents[0].data.load(), replacement);
+                assert!(
+                    contents[0].extension.eq_ignore_ascii_case(extension),
+                    "{extension}, by key: {by_key}, refresh: {refresh}"
+                );
+                let reopened = HwpDocument::from_bytes(&saved).unwrap();
+                assert_eq!(rendered_picture_bytes(&reopened), replacement);
+            }
         }
     }
 }
