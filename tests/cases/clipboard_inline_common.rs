@@ -855,8 +855,33 @@ fn inline_v2_quoted_hidden_image_cannot_bypass_the_zero_preflight_count() {
     reject_atomically(&hidden);
 }
 
+/// 셀의 개체 수(글자처럼·떠 있는 그림과 표).
+fn cell_objects(core: &DocumentCore, path: &[(usize, usize, usize)]) -> (usize, usize) {
+    let mut paragraphs = &core.document().sections[0].paragraphs;
+    let mut cell = None;
+    for &(control, index, _) in path {
+        let host = cell.map_or(&paragraphs[0], |c: &rhwp::model::table::Cell| {
+            &c.paragraphs[0]
+        });
+        let Control::Table(table) = &host.controls[control] else {
+            unreachable!()
+        };
+        cell = Some(&table.cells[index]);
+        paragraphs = &table.cells[index].paragraphs;
+    }
+    let controls = || paragraphs.iter().flat_map(|p| &p.controls);
+    (
+        controls()
+            .filter(|c| matches!(c, Control::Picture(_)))
+            .count(),
+        controls()
+            .filter(|c| matches!(c, Control::Table(_)))
+            .count(),
+    )
+}
+
 #[test]
-fn owned_common_table_and_picture_cell_paste_rejects_atomically_but_unmarked_html_stays_allowed() {
+fn owned_common_table_and_picture_and_unmarked_html_paste_into_cells_like_hancom() {
     for inline in [false, true] {
         let original = source(false, false, inline, inline);
         for origin in saved(&original) {
@@ -882,63 +907,43 @@ fn owned_common_table_and_picture_cell_paste_rejects_atomically_but_unmarked_htm
                         assert_eq!(inner.len(), 1);
                         path.push((inner[0].0, 0, 0));
                     }
-                    assert_eq!(
-                        target
-                            .get_text_in_cell_by_path(0, 0, &path, 0, 100)
-                            .unwrap(),
-                        "셀 원문🦦"
-                    );
-                    let before = format!("{:?}", target.document());
-                    let doc_info = format!("{:?}", target.document().doc_info);
-                    let bins = target.document().bin_data_content.len();
-                    let events = target.serialize_event_log();
-                    let bytes = [
-                        target.export_hwp_with_adapter().unwrap(),
-                        target.export_hwpx_native().unwrap(),
-                    ];
-                    // 파싱 순서상 앞의 정상 글·그림도 금지된 개체와 함께 부분 적용하지 않는다.
+                    let previous = ids(&target.document().sections[0].paragraphs);
+                    let (pictures, tables) = cell_objects(&target, &path);
+                    // 한컴처럼 앞선 글·일반 그림과 원문 개체를 모두 셀에 넣는다.
                     let prelude =
                         format!("<p><i>앞선 글</i>{}</p>", raw_image("title", "일반 그림"));
                     let html = format!("{prelude}{}", fragment(&owned));
-                    let result = if nested {
+                    ok(&if nested {
                         target.paste_html_in_cell_by_path_native(0, 0, &path, 2, &html)
                     } else {
                         target.paste_html_in_cell_native(0, 0, outer_index, 0, 0, 2, &html)
-                    };
-                    assert!(
-                        result.is_err(),
+                    }
+                    .unwrap());
+                    let expected = (
+                        pictures + 1 + usize::from(picture),
+                        tables + usize::from(!picture),
+                    );
+                    assert_eq!(
+                        cell_objects(&target, &path),
+                        expected,
                         "inline={inline}, picture={picture}, nested={nested}"
                     );
-                    assert_eq!(format!("{:?}", target.document()), before);
-                    assert_eq!(format!("{:?}", target.document().doc_info), doc_info);
-                    assert_eq!(target.document().bin_data_content.len(), bins);
-                    assert_eq!(target.serialize_event_log(), events);
-                    assert_eq!(
-                        [
-                            target.export_hwp_with_adapter().unwrap(),
-                            target.export_hwpx_native().unwrap()
-                        ],
-                        bytes
-                    );
-                    let ordinary = format!("<p>앞{}뒤</p>", raw_image("title", "표시 없는 그림"));
-                    let result = if nested {
-                        target.paste_html_in_cell_by_path_native(0, 0, &path, 2, &ordinary)
-                    } else {
-                        target.paste_html_in_cell_native(0, 0, outer_index, 0, 0, 2, &ordinary)
-                    };
-                    ok(&result.unwrap());
-                    assert_eq!(
-                        target
-                            .get_text_in_cell_by_path(0, 0, &path, 0, 100)
-                            .unwrap(),
-                        "셀 앞뒤원문🦦"
-                    );
-                    assert_eq!(target.document().bin_data_content.len(), bins);
-                    assert_ne!(
-                        target.serialize_event_log(),
-                        events,
-                        "일반 HTML은 기존 편집 이력에 기록한다"
-                    );
+                    // 붙인 개체는 문서의 다른 개체와 겹치지 않는 새 식별자를 받는다.
+                    let mut added = ids(&target.document().sections[0].paragraphs);
+                    for id in &previous {
+                        let at = added.iter().position(|v| v == id).unwrap();
+                        added.remove(at);
+                    }
+                    assert!(!added.is_empty());
+                    assert!(added.iter().all(|id| !previous.contains(id)), "{added:?}");
+                    assert_eq!(added.len(), added.iter().collect::<BTreeSet<_>>().len());
+                    for reopened in saved(&target) {
+                        assert_eq!(
+                            cell_objects(&reopened, &path),
+                            expected,
+                            "저장 뒤에도 셀 개체가 남아야 한다: inline={inline}, picture={picture}, nested={nested}"
+                        );
+                    }
                 }
             }
         }

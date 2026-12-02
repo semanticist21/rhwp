@@ -369,3 +369,88 @@ fn stale_crop_and_noncanonical_mask_reject_before_structural_changes() {
         assert_eq!(c.export_hwpx_native().unwrap(), before);
     }
 }
+
+/// 원래 테두리와 같은 기본 테두리로 바꿀 수 있는 PDF 표도 한컴처럼 합치고 나누고 너비를 같게 맞춘다.
+/// 칸 테두리 그림은 기본 테두리가 되고, 글과 칸 안 표는 그대로이며 두 형식 저장에도 남는다.
+#[test]
+fn merge_split_and_equalize_convert_proven_paint_to_native_borders() {
+    let edits: [(
+        &str,
+        fn(&mut DocumentCore, usize) -> Result<String, rhwp::error::HwpError>,
+        usize,
+    ); 6] = [
+        (
+            "merge row",
+            |c, ci| c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1),
+            3,
+        ),
+        (
+            "merge column",
+            |c, ci| c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 0),
+            3,
+        ),
+        (
+            "split into",
+            |c, ci| c.split_table_cell_into_native(0, 0, ci, 0, 0, 2, 2, false, true),
+            7,
+        ),
+        (
+            "split range",
+            |c, ci| c.split_table_cells_in_range_native(0, 0, ci, 0, 0, 1, 1, 2, 2, false),
+            0,
+        ),
+        (
+            "merge then unmerge",
+            |c, ci| {
+                c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1)?;
+                c.split_table_cell_native(0, 0, ci, 0, 0)
+            },
+            4,
+        ),
+        (
+            "equal widths",
+            |c, ci| {
+                c.equalize_table_cell_sizes_native(
+                    0,
+                    0,
+                    ci,
+                    (0, 0, 1, 1),
+                    rhwp::model::table::CellSizeAxis::Width,
+                )
+            },
+            4,
+        ),
+    ];
+    for (label, edit, cells) in edits {
+        let mut c = load();
+        let want = text(&c.document().sections[0].paragraphs);
+        let ci = root(&c).0;
+        edit(&mut c, ci).unwrap_or_else(|e| panic!("{label}: {e}"));
+        all_borders(&c);
+        if cells == 0 {
+            assert!(root(&c).1.cells.len() > 4, "{label}");
+        } else {
+            assert_eq!(root(&c).1.cells.len(), cells, "{label}");
+        }
+        let cells = root(&c).1.cells.len();
+        // 합친 칸은 문단을 첫 칸으로 모으므로 글의 차례만 바뀐다.
+        let sorted = |s: String| {
+            let mut v: Vec<char> = s.chars().collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            sorted(text(&c.document().sections[0].paragraphs)),
+            sorted(want.clone()),
+            "{label}"
+        );
+        for bytes in [
+            c.export_hwp_with_adapter_snapshot().unwrap(),
+            c.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            all_borders(&reopened);
+            assert_eq!(root(&reopened).1.cells.len(), cells, "{label}");
+        }
+    }
+}

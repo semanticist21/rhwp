@@ -79,6 +79,20 @@ impl Bands {
         }
         Ok(out)
     }
+    /// `resolve`와 같되 굵기 검사 없이 푼다(제 굵기 0인 셀을 맞추기 전에 쓴다).
+    fn resolve_partial(table: &crate::model::table::Table, cells: &CellPens) -> EdgePens {
+        let mut edges = BTreeMap::<Key, u32>::new();
+        for cell in &table.cells {
+            let own = cells.get(&(cell.row, cell.col)).copied().unwrap_or([0; 4]);
+            for (side, &own_pen) in own.iter().enumerate() {
+                for key in side_keys(cell, side) {
+                    let pen = edges.entry(key).or_default();
+                    *pen = (*pen).max(own_pen);
+                }
+            }
+        }
+        edges
+    }
     fn resolve(table: &crate::model::table::Table, cells: &CellPens) -> Result<EdgePens, HwpError> {
         let mut edges = BTreeMap::<Key, u32>::new();
         for cell in &table.cells {
@@ -103,6 +117,9 @@ impl Bands {
         table: &mut crate::model::table::Table,
         edit: StructureEdit,
     ) -> Result<(), HwpError> {
+        if edit.topology() {
+            return self.edit_topology(table, edit);
+        }
         let mut cells = CellPens::new();
         for cell in &table.cells {
             if let Some(at) = edit.destination(cell) {
@@ -128,10 +145,170 @@ impl Bands {
         Ok(())
     }
 }
+impl Bands {
+    /// 합치기·나누기. 셀 좌표가 바뀌므로 셀 상자의 자리로 원래 띠를 잇는다. 원래 경계선 위의 선은 그 선의
+    /// 굵기를, 나누며 새로 생긴 선은 나눈 셀의 같은 방향 선 굵기(둘 중 굵은 것)를 받는다. 한컴처럼 셀의
+    /// 한 변은 한 굵기라, 합친 셀의 변이 여러 굵기였으면 가장 굵은 것으로 맞춘다. 상자가 그대로인 셀은
+    /// 제 굵기(진 굵기 포함)를 지킨다.
+    fn edit_topology(
+        &mut self,
+        table: &mut crate::model::table::Table,
+        edit: StructureEdit,
+    ) -> Result<(), HwpError> {
+        type Frame = [f64; 4];
+        let frame = |g: &super::border_paint_structure::Grid, c: &crate::model::table::Cell| {
+            [
+                g.x[usize::from(c.col)],
+                g.y[usize::from(c.row)],
+                g.x[usize::from(c.col + c.col_span)],
+                g.y[usize::from(c.row + c.row_span)],
+            ]
+        };
+        let before = grid(table)?;
+        let old: Vec<(Frame, [u32; 4], [u32; 4])> = table
+            .cells
+            .iter()
+            .map(|c| {
+                Ok((
+                    frame(&before, c),
+                    physical_pens(c, &self.pens)?,
+                    *self.cells.get(&(c.row, c.col)).ok_or_else(error)?,
+                ))
+            })
+            .collect::<Result<_, HwpError>>()?;
+        edit.apply(table, |_, _| {})
+            .map_err(HwpError::RenderError)?;
+        let after = grid(table)?;
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        let mut pens = EdgePens::new();
+        for &(horizontal, b, i) in &after.edges {
+            let (line, cross, old_line, old_cross) = if horizontal {
+                (&after.y, &after.x, &before.y, &before.x)
+            } else {
+                (&after.x, &after.y, &before.x, &before.y)
+            };
+            let (at, s, e) = (line[b], cross[i], cross[i + 1]);
+            // 원래 선 위의 구간: 덮는 원래 구간 굵기 가운데 가장 굵은 것(합친 칸의 변은 여러 구간을 덮는다).
+            let kept = old_line.iter().position(|&v| near(v, at)).and_then(|ob| {
+                old_cross
+                    .windows(2)
+                    .enumerate()
+                    .filter(|(_, w)| w[0] < e - 0.5 && s + 0.5 < w[1])
+                    .filter_map(|(oi, _)| self.pens.get(&(horizontal, ob, oi)).copied())
+                    .max()
+            });
+            let pen = match kept {
+                Some(pen) => pen,
+                None => {
+                    // 나누며 새로 생긴 선: 그 선이 지나는 원래 셀의 같은 방향 선을 잇는다.
+                    let mid = (s + e) / 2.;
+                    let (px, py) = if horizontal { (mid, at) } else { (at, mid) };
+                    let (_, physical, _) = old
+                        .iter()
+                        .find(|(f, _, _)| f[0] < px && px < f[2] && f[1] < py && py < f[3])
+                        .ok_or_else(error)?;
+                    if horizontal {
+                        physical[2].max(physical[3])
+                    } else {
+                        physical[0].max(physical[1])
+                    }
+                }
+            };
+            pens.insert((horizontal, b, i), pen);
+        }
+        // 상자가 그대로인 셀은 제 굵기를, 바뀐 셀은 실제 선 굵기를 제 굵기로 둔다.
+        let mut cells = CellPens::new();
+        for cell in &table.cells {
+            let f = frame(&after, cell);
+            let own = old
+                .iter()
+                .find(|(o, _, _)| o.iter().zip(&f).all(|(a, b)| near(*a, *b)))
+                .map(|(_, _, own)| *own);
+            cells.insert((cell.row, cell.col), own.unwrap_or([0; 4]));
+        }
+        self.settle(table, pens, cells)
+    }
+    /// 셀 너비·높이를 같게. 셀은 제 굵기를 들고 새 자리로 가고, 실제 선은 그 굵기로 다시 푼다.
+    pub(super) fn edit_equalize(
+        &mut self,
+        table: &mut crate::model::table::Table,
+        axis: crate::model::table::CellSizeAxis,
+        block: (u16, u16, u16, u16),
+        bounds: &[i64],
+    ) -> Result<(Vec<usize>, Vec<usize>), HwpError> {
+        let own: Vec<[u32; 4]> = table
+            .cells
+            .iter()
+            .map(|c| self.cells.get(&(c.row, c.col)).copied().ok_or_else(error))
+            .collect::<Result<_, _>>()?;
+        let (moved_to, widened) = table
+            .equalize_cell_block(axis, block, bounds)
+            .map_err(HwpError::RenderError)?;
+        grid(table)?;
+        let mut cells = CellPens::new();
+        for (from, &to) in moved_to.iter().enumerate() {
+            let cell = table.cells.get(to).ok_or_else(error)?;
+            cells.insert((cell.row, cell.col), own[from]);
+        }
+        let pens = Self::resolve(table, &cells)?;
+        self.settle(table, pens, cells)?;
+        Ok((moved_to, widened))
+    }
+    /// 실제 선과 셀 제 굵기를 맞춘다. 셀의 한 변은 한 굵기라 여러 굵기에 걸친 변은 가장 굵은 것으로
+    /// 맞추고, 제 굵기로 다시 푼 선이 실제 선과 다른 변(제 굵기 0 포함)은 실제 굵기를 제 굵기로 둔다.
+    fn settle(
+        &mut self,
+        table: &crate::model::table::Table,
+        mut pens: EdgePens,
+        mut cells: CellPens,
+    ) -> Result<(), HwpError> {
+        // 셀의 한 변은 한 굵기다. 여러 굵기에 걸친 변(합친 셀)은 가장 굵은 것으로 맞춘다.
+        for _ in 0..table.cells.len() + 1 {
+            let mut changed = false;
+            for cell in &table.cells {
+                for side in 0..4 {
+                    let keys: Vec<Key> = side_keys(cell, side).collect();
+                    let widest = keys.iter().filter_map(|k| pens.get(k)).copied().max();
+                    let Some(widest) = widest else {
+                        return Err(error());
+                    };
+                    for key in keys {
+                        let pen = pens.get_mut(&key).ok_or_else(error)?;
+                        if *pen != widest {
+                            *pen = widest;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // 제 굵기로 실제 선을 다시 풀어 맞지 않는 변은 그 변의 실제 굵기를 제 굵기로 둔다.
+        let resolved = Self::resolve_partial(table, &cells);
+        for cell in &table.cells {
+            let physical = physical_pens(cell, &pens)?;
+            let own = cells.get_mut(&(cell.row, cell.col)).ok_or_else(error)?;
+            for side in 0..4 {
+                if own[side] == 0 || side_keys(cell, side).any(|k| resolved.get(&k) != pens.get(&k))
+                {
+                    own[side] = physical[side];
+                }
+            }
+        }
+        if Self::resolve(table, &cells)? != pens {
+            return Err(error());
+        }
+        self.pens = pens;
+        self.cells = cells;
+        Ok(())
+    }
+}
 fn error() -> HwpError {
     HwpError::RenderError("연속 실선 경계 띠의 구조 편집 범위를 표현할 수 없습니다".into())
 }
-fn append(p: &mut Paragraph, c: Control) {
+pub(super) fn append(p: &mut Paragraph, c: Control) {
     let mut positions = p.logical_control_positions();
     positions.push(p.text.chars().count());
     p.controls.push(c);

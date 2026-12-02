@@ -475,12 +475,19 @@ impl DocumentCore {
         end_row: u16,
         end_col: u16,
     ) -> Result<String, HwpError> {
-        self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        table
-            .merge_cells(start_row, start_col, end_row, end_col)
-            .map_err(|e| HwpError::RenderError(e))?;
-        let cell_count = table.cells.len();
+        // PDF에서 가져온 표의 칸 테두리 그림도 합친 칸에 맞춰 다시 그린다.
+        self.mutate_table_structure(
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            super::border_paint_structure::StructureEdit::Merge(
+                start_row, start_col, end_row, end_col,
+            ),
+        )?;
+        let cell_count = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .cells
+            .len();
 
         // 주 셀 폭이 흡수된 셀들만큼 넓어졌으므로 문단들을 새 폭으로 재배치(line_segs
         // 재계산)한다. set_table_column_widths_native/resize_table_cells_native와 동일 규약
@@ -542,12 +549,16 @@ impl DocumentCore {
         row: u16,
         col: u16,
     ) -> Result<String, HwpError> {
-        self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        table
-            .split_cell(row, col)
-            .map_err(|e| HwpError::RenderError(e))?;
-        let cell_count = table.cells.len();
+        self.mutate_table_structure(
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            super::border_paint_structure::StructureEdit::Unmerge(row, col),
+        )?;
+        let cell_count = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .cells
+            .len();
 
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
@@ -580,13 +591,28 @@ impl DocumentCore {
         merge_first: bool,
     ) -> Result<String, HwpError> {
         if n_rows != 1 || m_cols != 1 {
-            self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
+            self.mutate_table_structure(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                super::border_paint_structure::StructureEdit::SplitInto(
+                    row,
+                    col,
+                    n_rows,
+                    m_cols,
+                    equal_row_height,
+                    merge_first,
+                ),
+            )?;
+        } else {
+            self.get_table_mut(section_idx, parent_para_idx, control_idx)?
+                .split_cell_into(row, col, n_rows, m_cols, equal_row_height, merge_first)
+                .map_err(HwpError::RenderError)?;
         }
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        table
-            .split_cell_into(row, col, n_rows, m_cols, equal_row_height, merge_first)
-            .map_err(|e| HwpError::RenderError(e))?;
-        let cell_count = table.cells.len();
+        let cell_count = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .cells
+            .len();
 
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
@@ -618,7 +644,7 @@ impl DocumentCore {
     /// 줄 수가 늘어난 문단 뒤에서 사다리가 역행하고(실측: para[5] 끝 22920 뒤
     /// para[6] 시작 17160) 컷 기계가 이를 RowBreak hard break 로 오판해 페이지를
     /// 과소 적재한다. 재래핑한 셀은 사다리를 처음부터 단조 재구축한다.
-    fn reflow_stale_cells_after_split(
+    pub(super) fn reflow_stale_cells_after_split(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -679,21 +705,37 @@ impl DocumentCore {
         equal_row_height: bool,
     ) -> Result<String, HwpError> {
         if n_rows != 1 || m_cols != 1 {
-            self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
+            self.mutate_table_structure(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                super::border_paint_structure::StructureEdit::SplitRange(
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    n_rows,
+                    m_cols,
+                    equal_row_height,
+                ),
+            )?;
+        } else {
+            self.get_table_mut(section_idx, parent_para_idx, control_idx)?
+                .split_cells_in_range(
+                    start_row,
+                    start_col,
+                    end_row,
+                    end_col,
+                    n_rows,
+                    m_cols,
+                    equal_row_height,
+                )
+                .map_err(HwpError::RenderError)?;
         }
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        table
-            .split_cells_in_range(
-                start_row,
-                start_col,
-                end_row,
-                end_col,
-                n_rows,
-                m_cols,
-                equal_row_height,
-            )
-            .map_err(|e| HwpError::RenderError(e))?;
-        let cell_count = table.cells.len();
+        let cell_count = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .cells
+            .len();
 
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
@@ -3062,6 +3104,20 @@ impl DocumentCore {
         Ok("{\"ok\":true}".to_string())
     }
 
+    /// 행마다 저장한 칸 경계가 어긋난 표의 칸 경계(HWPUNIT, 길이 = 열 수 + 1). 한컴처럼 화면에
+    /// 그리는 열 격자(열마다 가장 넓은 셀)를 쓴다. 셀 너비를 같게 맞추면 블록 밖 셀도 이 격자로 맞춰진다.
+    pub(crate) fn drawn_column_bounds(&self, table: &crate::model::table::Table) -> Vec<i64> {
+        let engine = crate::renderer::layout::LayoutEngine::new(self.dpi);
+        engine.set_layout_profile(self.effective_layout_profile());
+        let mut bounds = vec![0i64];
+        let mut total = 0.0f64;
+        for px in engine.resolve_column_widths(table, usize::from(table.col_count)) {
+            total += px * 7200.0 / self.dpi;
+            bounds.push(total.round() as i64);
+        }
+        bounds
+    }
+
     /// 셀 블록의 너비 또는 높이를 같게 맞춘다 (한컴 [표 - 셀 너비를 같게 / 셀 높이를 같게]).
     ///
     /// 블록은 `(start_row, start_col)`~`(end_row, end_col)` 격자 범위의 직사각형이다.
@@ -3079,16 +3135,17 @@ impl DocumentCore {
         axis: crate::model::table::CellSizeAxis,
     ) -> Result<String, HwpError> {
         use crate::model::table::CellSizeAxis;
-        self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
         let bounds = match axis {
-            CellSizeAxis::Width => self
-                .get_table_mut(section_idx, parent_para_idx, control_idx)?
-                .column_bounds()
-                .ok_or_else(|| {
-                    HwpError::RenderError(
-                        "행마다 칸 경계가 달라 셀 너비를 같게 맞출 수 없습니다".to_string(),
-                    )
-                })?,
+            CellSizeAxis::Width => {
+                let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+                match table.column_bounds() {
+                    Some(bounds) => bounds,
+                    None => {
+                        let table = table.clone();
+                        self.drawn_column_bounds(&table)
+                    }
+                }
+            }
             CellSizeAxis::Height => {
                 self.paginate_if_needed();
                 let row_count = usize::from(
@@ -3120,10 +3177,16 @@ impl DocumentCore {
                 bounds
             }
         };
+        // PDF에서 가져온 표의 칸 테두리 그림도 맞춘 셀에 따라 다시 그린다.
+        let (moved_to, widened) = self.equalize_painted_table(
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            axis,
+            block,
+            &bounds,
+        )?;
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        let (moved_to, widened) = table
-            .equalize_cell_block(axis, block, &bounds)
-            .map_err(HwpError::RenderError)?;
         let (row_count, col_count) = (table.row_count, table.col_count);
         let reflow: Vec<(usize, usize)> = widened
             .into_iter()

@@ -483,6 +483,41 @@ fn child_lists(
 }
 
 impl DocumentCore {
+    /// 본문 문단에서 글자 자리 표지(U+FFFC)를 차지한 쪽 부호(감추기·새 번호·쪽 번호 위치·숨은 설명)를
+    /// 표지 없이 같은 자리에 둔다. HWP3에서 바꾼 문단의 글을 지워도 쪽 부호가 문단에 남게 한다.
+    /// 한컴처럼 문자열을 표로 바꿀 때 쪽 부호를 표 문단에 남기려고 쓴다. 반환: `{"ok":true,"count":n}`.
+    pub fn release_page_code_markers_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+    ) -> Result<String, HwpError> {
+        let section = self
+            .document
+            .sections
+            .get_mut(section_idx)
+            .ok_or_else(|| HwpError::RenderError(format!("구역 {section_idx} 범위 초과")))?;
+        let paragraph = section
+            .paragraphs
+            .get_mut(para_idx)
+            .ok_or_else(|| HwpError::RenderError(format!("문단 {para_idx} 범위 초과")))?;
+        let count = paragraph.release_control_markers(|control| {
+            matches!(
+                control,
+                Control::NewNumber(_)
+                    | Control::PageNumberPos(_)
+                    | Control::PageHide(_)
+                    | Control::HiddenComment(_)
+            )
+        });
+        if count > 0 {
+            section.raw_stream = None;
+            self.reflow_paragraph(section_idx, para_idx);
+            self.recompose_section(section_idx);
+            self.paginate_if_needed();
+        }
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
     /// `kinds`(한컴 목록 이름) 갈래의 조판 부호 자리를 문서 차례로 준다.
     pub fn control_codes_native(&self, kinds: &[String]) -> Vec<ControlCode> {
         self.control_codes_walk(kinds, false)

@@ -14,7 +14,8 @@ use crate::model::event::DocumentEvent;
 use crate::model::table::Table;
 
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
-enum Reflow {
+#[derive(Clone, Copy)]
+pub(super) enum Reflow {
     /// 줄·칸 넣기·지우기: 남은 칸의 폭이 그대로라 다시 짜지 않는다(평면 API와 같다).
     None,
     /// 합친 칸: 여러 칸의 문단이 한 칸으로 모여 새 폭과 새 사다리가 필요하다.
@@ -27,8 +28,8 @@ enum Reflow {
 }
 
 impl DocumentCore {
-    /// 경로의 표를 `edit`로 고치고 다시 짠다. 칸 모양 테두리 원본(PDF 칸 테두리)이 있는
-    /// 표의 합치기·나누기는 평면 API처럼 거절한다.
+    /// 경로의 표를 `edit`로 고치고 다시 짠다. 칸 모양 테두리 원본(PDF 칸 테두리)이 있는 표의
+    /// 합치기·나누기는 그 원본을 같은 굵기의 기본 테두리로 바꾼 뒤 고친다.
     fn edit_table_by_path(
         &mut self,
         section_idx: usize,
@@ -39,22 +40,29 @@ impl DocumentCore {
         edit: impl FnOnce(&mut Table) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        if topology
+        let painted = topology
             && table
                 .cells
                 .iter()
                 .flat_map(|c| &c.paragraphs)
                 .flat_map(|p| &p.controls)
                 .filter_map(PaintRef::from_control)
-                .any(|p| p.common().cell_border_paint.is_some())
-        {
-            return Err(HwpError::RenderError(
-                "이 표의 원본 테두리를 보존하는 셀 병합·나누기는 아직 지원하지 않습니다".into(),
-            ));
+                .any(|p| p.common().cell_border_paint.is_some());
+        if painted {
+            self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
+        } else {
+            edit(table).map_err(HwpError::RenderError)?;
         }
-        edit(table).map_err(HwpError::RenderError)?;
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let counts = (table.row_count, table.col_count, table.cells.len());
-        let cells: Vec<(usize, usize)> = match reflow {
+        let cells = Self::reflow_targets(table, reflow);
+        self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &cells);
+        Ok(counts)
+    }
+
+    /// `reflow`가 고른 칸(칸 번호, 문단 수).
+    pub(super) fn reflow_targets(table: &Table, reflow: Reflow) -> Vec<(usize, usize)> {
+        match reflow {
             Reflow::None => Vec::new(),
             Reflow::Cell(row, col) => table
                 .cells
@@ -85,14 +93,11 @@ impl DocumentCore {
                 .enumerate()
                 .map(|(i, cell)| (i, cell.paragraphs.len()))
                 .collect(),
-        };
-        self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &cells);
-        Ok(counts)
+        }
     }
 
-    /// 경로 표의 `cells`(칸 번호, 문단 수)를 다시 짜고 칸마다 줄 위치를 처음부터 쌓은 뒤, 표를 담은
-    /// 칸 문단과 구역을 다시 조판한다. 깊이 2 이상 경로만 받는다.
-    pub(crate) fn relayout_table_cells_by_path(
+    /// 경로 표의 `cells`(칸 번호, 문단 수)를 다시 짜고 칸마다 줄 위치를 처음부터 쌓는다.
+    pub(super) fn reflow_cells_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -110,6 +115,19 @@ impl DocumentCore {
             cell_path[depth] = (control, cell, 0);
             self.rebuild_cell_vpos_ladder_by_path(section_idx, parent_para_idx, &cell_path);
         }
+    }
+
+    /// 경로 표의 `cells`(칸 번호, 문단 수)를 다시 짜고 칸마다 줄 위치를 처음부터 쌓은 뒤, 표를 담은
+    /// 칸 문단과 구역을 다시 조판한다. 깊이 2 이상 경로만 받는다.
+    pub(crate) fn relayout_table_cells_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        cells: &[(usize, usize)],
+    ) {
+        let depth = path.len() - 1;
+        self.reflow_cells_by_path(section_idx, parent_para_idx, path, cells);
         // 표를 담은 칸(머리말·꼬리말) 문단의 줄 높이와 뒤 문단 위치도 표 크기를 따른다.
         let container = &path[..depth];
         let host = container[depth - 1].2;
@@ -431,14 +449,12 @@ impl DocumentCore {
             );
         }
         let bounds = match axis {
-            CellSizeAxis::Width => self
-                .resolve_table_by_path(section_idx, parent_para_idx, path)?
-                .column_bounds()
-                .ok_or_else(|| {
-                    HwpError::RenderError(
-                        "행마다 칸 경계가 달라 셀 너비를 같게 맞출 수 없습니다".into(),
-                    )
-                })?,
+            CellSizeAxis::Width => {
+                let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+                table
+                    .column_bounds()
+                    .unwrap_or_else(|| self.drawn_column_bounds(table))
+            }
             CellSizeAxis::Height => {
                 self.drawn_row_bounds_by_path(section_idx, parent_para_idx, path)?
             }

@@ -96,3 +96,57 @@ fn merge_keeps_empty_paragraphs_and_skips_empty_cell() {
     // 셀 1의 빈 둘째 문단은 남고, 빈 셀 2는 문단을 보태지 않는다.
     assert_eq!(merged_texts(&doc, at), vec!["A", "B", ""]);
 }
+
+/// 한컴처럼 그림·표가 든 셀도 합치고, 개체는 합친 셀에 모여 HWP·HWPX 저장 뒤에도 남는다.
+#[test]
+fn merge_keeps_pictures_and_nested_tables_across_save() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let mut doc = blank_document();
+    let at = create_table(&mut doc, 3);
+    doc.paste_html_in_cell_native(
+        0,
+        at.0,
+        at.1,
+        1,
+        0,
+        0,
+        &format!(r#"<p>앞<img src="data:image/png;base64,{PNG}" width="20" height="20">뒤</p>"#),
+    )
+    .expect("셀 1 그림");
+    doc.paste_html_in_cell_native(
+        0,
+        at.0,
+        at.1,
+        2,
+        0,
+        0,
+        "<table><tr><td>안쪽</td></tr></table>",
+    )
+    .expect("셀 2 표");
+    doc.merge_table_cells_native(0, at.0, at.1, 0, 0, 0, 2)
+        .expect("셀 합치기");
+    let kinds = |doc: &HwpDocument| {
+        let cell = table_of(doc, at).cell_at(0, 0).expect("합친 셀");
+        let mut kinds: Vec<&str> = cell
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .filter_map(|c| match c {
+                Control::Picture(_) => Some("picture"),
+                Control::Table(_) => Some("table"),
+                _ => None,
+            })
+            .collect();
+        kinds.sort();
+        kinds.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&doc), ["picture", "table"]);
+    assert_eq!(table_of(&doc, at).cells.len(), 1);
+    for bytes in [
+        doc.export_hwp_native().expect("HWP"),
+        doc.export_hwpx_native().expect("HWPX"),
+    ] {
+        let reopened = HwpDocument::from_bytes(&bytes).expect("다시 열기");
+        assert_eq!(kinds(&reopened), ["picture", "table"]);
+    }
+}
