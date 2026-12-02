@@ -107,6 +107,53 @@ mod tests {
     }
 
     #[test]
+    fn named_citation_and_bibliography_keep_text_identity_and_source_tag() {
+        let mut core = crate::document_core::DocumentCore::new_empty();
+        for (i, kind, name, value) in [
+            (1, "CITATION", "KIM", "Kim (2026)"),
+            (2, "BIBLIOGRAPHY", "쓱싹 참고 문헌", "인용 문헌"),
+        ] {
+            let field = crate::model::control::Field {
+                field_id: i,
+                instance_id: Some(i),
+                ctrl_id: tags::owpml_extra_field_ctrl_id(kind).unwrap(),
+                ctrl_data_name: Some(name.to_owned()),
+                raw_type: Some(kind.to_owned()),
+                ..Default::default()
+            };
+            let offset = core.document.sections[0].paragraphs[0].text.chars().count();
+            core.insert_field_by_path(0, 0, &[], offset, field, value)
+                .unwrap();
+        }
+        for data in [
+            serialize_hwp(&core.document).unwrap(),
+            serialize_hwpx(&core.document).unwrap(),
+        ] {
+            let doc = parse_document(&data).unwrap();
+            let para = &doc.sections[0].paragraphs[0];
+            let names = para
+                .controls
+                .iter()
+                .filter_map(|control| match control {
+                    crate::model::control::Control::Field(f) => {
+                        Some((f.field_type_str(), f.ctrl_data_name.as_deref()))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                vec![
+                    ("citation", Some("KIM")),
+                    ("bibliography", Some("쓱싹 참고 문헌"))
+                ]
+            );
+            assert!(para.text.contains("Kim (2026)"));
+            assert!(para.text.contains("인용 문헌"));
+        }
+    }
+
+    #[test]
     fn source_text_accepts_bom_and_unicode_and_rejects_invalid_xml() {
         let xml = format!(
             r#"<Sources xmlns="{SOURCE_NS}"><Source><Title>한국의 기록 📖</Title></Source></Sources>"#
