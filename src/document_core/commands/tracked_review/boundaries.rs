@@ -350,6 +350,40 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_boundaries_keep_deleted_text_on_its_original_side_after_merge() {
+        let date = "2026-12-02T00:00:00Z";
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "하나둘셋").unwrap();
+        core.split_paragraph_native(0, 0, 2).unwrap();
+        core.record_text_edit(0, 0, &[], 1, 2, "", "검토자", date, true)
+            .unwrap();
+        core.record_text_edit(0, 1, &[], 0, 1, "", "검토자", date, true)
+            .unwrap();
+        core.record_boundary_before_merge(0, 0, &[], 1, "검토자", date)
+            .unwrap();
+        core.merge_paragraph_native(0, 1).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "하셋");
+        for bytes in [
+            core.export_hwpx_native().unwrap(),
+            core.export_hwp_native().unwrap(),
+        ] {
+            for order in [[3, 2, 1], [2, 1, 1]] {
+                let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
+                for id in order {
+                    copy.decide_text_change(id, false).unwrap();
+                }
+                let lines = copy.document.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(lines, ["하나", "둘셋"]);
+            }
+        }
+    }
+
+    #[test]
     fn paragraph_boundaries_review_after_hwp_and_hwpx_roundtrip() {
         for hwp in [true, false] {
             for inserted in [true, false] {
