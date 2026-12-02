@@ -431,14 +431,12 @@ impl DocumentCore {
             );
         }
         let bounds = match axis {
-            CellSizeAxis::Width => self
-                .resolve_table_by_path(section_idx, parent_para_idx, path)?
-                .column_bounds()
-                .ok_or_else(|| {
-                    HwpError::RenderError(
-                        "행마다 칸 경계가 달라 셀 너비를 같게 맞출 수 없습니다".into(),
-                    )
-                })?,
+            CellSizeAxis::Width => {
+                let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+                table
+                    .column_bounds()
+                    .unwrap_or_else(|| self.drawn_column_bounds(table))
+            }
             CellSizeAxis::Height => {
                 self.drawn_row_bounds_by_path(section_idx, parent_para_idx, path)?
             }

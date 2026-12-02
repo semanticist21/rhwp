@@ -3062,6 +3062,20 @@ impl DocumentCore {
         Ok("{\"ok\":true}".to_string())
     }
 
+    /// 행마다 저장한 칸 경계가 어긋난 표의 칸 경계(HWPUNIT, 길이 = 열 수 + 1). 한컴처럼 화면에
+    /// 그리는 열 격자(열마다 가장 넓은 셀)를 쓴다. 셀 너비를 같게 맞추면 블록 밖 셀도 이 격자로 맞춰진다.
+    pub(crate) fn drawn_column_bounds(&self, table: &crate::model::table::Table) -> Vec<i64> {
+        let engine = crate::renderer::layout::LayoutEngine::new(self.dpi);
+        engine.set_layout_profile(self.effective_layout_profile());
+        let mut bounds = vec![0i64];
+        let mut total = 0.0f64;
+        for px in engine.resolve_column_widths(table, usize::from(table.col_count)) {
+            total += px * 7200.0 / self.dpi;
+            bounds.push(total.round() as i64);
+        }
+        bounds
+    }
+
     /// 셀 블록의 너비 또는 높이를 같게 맞춘다 (한컴 [표 - 셀 너비를 같게 / 셀 높이를 같게]).
     ///
     /// 블록은 `(start_row, start_col)`~`(end_row, end_col)` 격자 범위의 직사각형이다.
@@ -3081,14 +3095,16 @@ impl DocumentCore {
         use crate::model::table::CellSizeAxis;
         self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
         let bounds = match axis {
-            CellSizeAxis::Width => self
-                .get_table_mut(section_idx, parent_para_idx, control_idx)?
-                .column_bounds()
-                .ok_or_else(|| {
-                    HwpError::RenderError(
-                        "행마다 칸 경계가 달라 셀 너비를 같게 맞출 수 없습니다".to_string(),
-                    )
-                })?,
+            CellSizeAxis::Width => {
+                let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+                match table.column_bounds() {
+                    Some(bounds) => bounds,
+                    None => {
+                        let table = table.clone();
+                        self.drawn_column_bounds(&table)
+                    }
+                }
+            }
             CellSizeAxis::Height => {
                 self.paginate_if_needed();
                 let row_count = usize::from(

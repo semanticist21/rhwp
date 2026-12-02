@@ -292,3 +292,57 @@ fn empty_selected_grid_line_rejects_before_mutation() {
         );
     }
 }
+
+/// 행마다 저장한 칸 경계가 몇 HU 어긋난 표도 한컴처럼 그리는 열 격자로 너비를 같게 맞춘다.
+#[test]
+fn drifting_stored_column_edges_still_equalize_on_the_drawn_grid() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.create_table_native(0, 0, 0, 2, 3).unwrap();
+    let (control, _) = table_control(&core, 0);
+    {
+        let paragraph = &mut core.document_mut().sections[0].paragraphs[0];
+        paragraph.controls.iter_mut().for_each(|c| {
+            if let Control::Table(table) = c {
+                // 둘째 줄의 첫 경계를 저장 반올림 허용(2HU)보다 크게 민다.
+                table.common.width = 18000;
+                for cell in &mut table.cells {
+                    match (cell.row, cell.col) {
+                        (0, 0) => cell.width = 3000,
+                        (0, 1) => cell.width = 6000,
+                        (0, 2) => cell.width = 9000,
+                        (1, 0) => cell.width = 3010,
+                        (1, 1) => cell.width = 5990,
+                        (1, 2) => cell.width = 9000,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        core.document_mut().sections[0].raw_stream = None;
+    }
+    assert!(table_at(&core, 0).column_bounds().is_none());
+    core.equalize_table_cell_sizes_native(0, 0, control, (0, 0, 1, 2), CellSizeAxis::Width)
+        .expect("어긋난 칸 경계도 너비를 같게 맞춘다");
+    let check = |core: &DocumentCore, label: &str| {
+        let table = table_at(core, 0);
+        assert_eq!(table.col_count, 3, "{label}");
+        for cell in &table.cells {
+            assert!(
+                (i64::from(cell.width) - 6003).abs() <= 2,
+                "{label}: ({}, {}) {}",
+                cell.row,
+                cell.col,
+                cell.width
+            );
+        }
+        assert!(table.column_bounds().is_some(), "{label}");
+    };
+    check(&core, "편집");
+    for (format, bytes) in [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap(), format);
+    }
+}
