@@ -1,0 +1,242 @@
+//! 실제 문단 나누기·합치기가 끝난 자리에 한글의 문단 끝 변경 표지를 붙인다.
+use super::*;
+use crate::model::paragraph::ParaMeta;
+
+impl DocumentCore {
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_paragraph_boundary(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        offset: usize,
+        removed: Option<ParaMeta>,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        let author = author.trim();
+        if self.document.header.distribution
+            || author.is_empty()
+            || author.encode_utf16().count() > usize::from(u16::MAX)
+            || iso_to_filetime(date).is_none()
+            || tc::change_records(&self.document.doc_info).count() >= 0x00ff_fffe
+        {
+            return Err(unsupported());
+        }
+        for depth in 1..=path.len() {
+            if self
+                .resolve_cell_by_path(section, parent, &path[..depth])
+                .is_ok_and(|cell| cell.cell_protect())
+            {
+                return Err(unsupported());
+            }
+        }
+        let mut p = self.code_paragraph_mut(section, parent, path)?.clone();
+        if !plain_span(&p, offset, offset)
+            || (removed.is_none() && offset != p.text.chars().count())
+        {
+            return Err(unsupported());
+        }
+        let pos = axis(&p, offset);
+        let items = &mut p.tracking.get_or_insert_with(Default::default).items;
+        let index = items.partition_point(|entry| entry.pos <= pos);
+        if covered_by_other(&items[..index], 0) {
+            return Err(unsupported());
+        }
+        let kind = if removed.is_some() {
+            tc::DELETE
+        } else {
+            tc::INSERT
+        };
+        let info = &mut self.document.doc_info;
+        let author_id = author_record(info, author)?;
+        let id = record(info, kind, author_id, date);
+        let mut pair = markers(kind, id, pos, pos);
+        if let TrackedItem::End { paraend, .. } = &mut pair[1].item {
+            *paraend = true;
+        }
+        let head = removed.map(|meta| {
+            let mut next = Paragraph::default();
+            next.apply_meta(meta);
+            if next.raw_header_extra.len() < 12 {
+                next.raw_header_extra.resize(12, 0);
+            }
+            next.raw_header_extra[10] |= 1;
+            TrackedAt {
+                pos,
+                item: TrackedItem::Break(Box::new(next)),
+            }
+        });
+        items.splice(index..index, pair.into_iter().chain(head));
+        info.raw_stream_dirty = true;
+        self.finish_recorded_text(section, parent, path, p)
+    }
+}
+
+/// 한 글자도 덮지 않고 문단 끝 하나만 덮는 표지 쌍만 구조 편집으로 처리한다.
+pub(super) fn resolve(
+    paragraphs: &mut Vec<Paragraph>,
+    id: u32,
+    kind: u8,
+    accept: bool,
+) -> Result<usize, HwpError> {
+    let mut count = 0;
+    for index in (0..paragraphs.len()).rev() {
+        loop {
+            let p = &paragraphs[index];
+            let Some(history) = p.tracking.as_ref() else {
+                break;
+            };
+            let Some(i) = history.items.windows(2).rposition(|items| {
+                matches!(
+                    (&items[0].item, &items[1].item),
+                    (TrackedItem::Begin {kind:k, change:c, mark:a}, TrackedItem::End {kind:l, change:d, mark:b, paraend:true})
+                    if *k == kind && k == l && *c == id && c == d && a == b && items[0].pos == items[1].pos
+                )
+            }) else { break };
+            let pos = history.items[i].pos;
+            let char_index = p.utf16_pos_to_char_idx(pos);
+            if axis(p, char_index) != pos || covered_by_other(&history.items[..i], id) {
+                return Err(unsupported());
+            }
+            if kind == tc::INSERT {
+                if index + 1 >= paragraphs.len()
+                    || char_index != p.text.chars().count()
+                    || (!accept
+                        && (paragraphs[index + 1]
+                            .controls
+                            .iter()
+                            .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+                            || !plain_span(p, char_index, char_index)
+                            || !plain_span(&paragraphs[index + 1], 0, 0)))
+                {
+                    return Err(unsupported());
+                }
+                paragraphs[index]
+                    .tracking
+                    .as_mut()
+                    .unwrap()
+                    .items
+                    .drain(i..i + 2);
+                if !accept {
+                    let right = paragraphs.remove(index + 1);
+                    paragraphs[index].merge_from(&right);
+                }
+            } else if kind == tc::DELETE {
+                let Some(TrackedAt {
+                    pos: next_pos,
+                    item: TrackedItem::Break(head),
+                }) = history.items.get(i + 2)
+                else {
+                    return Err(unsupported());
+                };
+                if *next_pos != pos || (!accept && !plain_span(p, char_index, char_index)) {
+                    return Err(unsupported());
+                }
+                let mut meta = head.capture_meta();
+                if let Some(flag) = meta.raw_header_extra.get_mut(10) {
+                    *flag &= !1;
+                }
+                let split = p.control_text_positions();
+                // 실제 분할은 글자와 인라인 개체가 함께 쓰는 캐럿 축을 받는다.
+                let split = char_index
+                    + p.controls
+                        .iter()
+                        .zip(split)
+                        .filter(|(ctrl, at)| {
+                            *at < char_index && Paragraph::occupies_split_slot(ctrl)
+                        })
+                        .count();
+                let p = &mut paragraphs[index];
+                p.tracking.as_mut().unwrap().items.drain(i..i + 3);
+                if !accept {
+                    let mut right = p.split_at(split);
+                    right.apply_meta(meta);
+                    paragraphs.insert(index + 1, right);
+                }
+            } else {
+                return Err(unsupported());
+            }
+            if paragraphs[index]
+                .tracking
+                .as_ref()
+                .is_some_and(|t| t.items.is_empty())
+            {
+                paragraphs[index].tracking = None;
+            }
+            paragraphs[index].invalidate_layout_inputs();
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paragraph_boundaries_review_after_hwp_and_hwpx_roundtrip() {
+        for hwp in [true, false] {
+            for inserted in [true, false] {
+                for accept in [true, false] {
+                    let mut core = DocumentCore::new_empty();
+                    core.create_blank_document_native().unwrap();
+                    core.document.sections[0].paragraphs[0].insert_text_at(0, "원🔎끝");
+                    core.split_paragraph_native(0, 0, 2, None).unwrap();
+                    let removed = if inserted {
+                        None
+                    } else {
+                        let meta = core.document.sections[0].paragraphs[1].capture_meta();
+                        core.merge_paragraph_native(0, 1).unwrap();
+                        Some(meta)
+                    };
+                    core.record_paragraph_boundary(
+                        0,
+                        0,
+                        &[],
+                        2,
+                        removed,
+                        "검토자",
+                        "2026-12-02T06:15:00Z",
+                    )
+                    .unwrap();
+                    let reopen = |core: &mut DocumentCore| {
+                        let doc = if hwp {
+                            crate::parser::parse_hwp(
+                                &crate::serializer::serialize_document(&core.document).unwrap(),
+                            )
+                            .unwrap()
+                        } else {
+                            crate::parser::hwpx::parse_hwpx(
+                                &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+                            )
+                            .unwrap()
+                        };
+                        core.set_document(doc);
+                    };
+                    reopen(&mut core);
+                    core.decide_text_change(1, accept).unwrap_or_else(|e| {
+                        panic!("hwp={hwp} inserted={inserted} accept={accept}: {e}")
+                    });
+                    reopen(&mut core);
+                    let lines: Vec<_> = core.document.sections[0]
+                        .paragraphs
+                        .iter()
+                        .map(|p| p.text.as_str())
+                        .collect();
+                    let expected = if inserted == accept {
+                        vec!["원🔎", "끝"]
+                    } else {
+                        vec!["원🔎끝"]
+                    };
+                    assert_eq!(
+                        lines, expected,
+                        "hwp={hwp} inserted={inserted} accept={accept}"
+                    );
+                    assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+                }
+            }
+        }
+    }
+}

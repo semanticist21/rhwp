@@ -1,4 +1,6 @@
 //! 보이는 본문과 숨은 원문을 같은 변경 기록에 연결한다.
+mod boundaries;
+
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -672,7 +674,7 @@ fn remap_tag(tag: &mut u32, id: u32, modified: &mut bool) -> Result<(), HwpError
 }
 
 // 표·글상자·캡션·주석·바탕쪽에 같은 보호 규칙을 적용한다.
-type OwnedVisitor<'a> = dyn FnMut(&mut [Paragraph], bool, bool) -> Result<(), HwpError> + 'a;
+type OwnedVisitor<'a> = dyn FnMut(&mut Vec<Paragraph>, bool, bool) -> Result<(), HwpError> + 'a;
 fn visit_owned(p: &mut Paragraph, visit: &mut OwnedVisitor<'_>) -> Result<(), HwpError> {
     use crate::model::shape::ShapeObject;
     fn shape(s: &mut ShapeObject, visit: &mut OwnedVisitor<'_>) -> Result<(), HwpError> {
@@ -725,6 +727,23 @@ fn visit_owned(p: &mut Paragraph, visit: &mut OwnedVisitor<'_>) -> Result<(), Hw
     Ok(())
 }
 
+fn visit_paragraph_list(
+    paragraphs: &mut Vec<Paragraph>,
+    id: u32,
+    kind: u8,
+    accept: bool,
+    editable: bool,
+    modified: &mut bool,
+) -> Result<usize, HwpError> {
+    let boundaries = if editable {
+        boundaries::resolve(paragraphs, id, kind, accept)?
+    } else {
+        0
+    };
+    *modified |= boundaries > 0;
+    Ok(boundaries + visit_paragraphs(paragraphs, id, kind, accept, editable, modified)?)
+}
+
 fn visit_paragraphs(
     paragraphs: &mut [Paragraph],
     id: u32,
@@ -769,7 +788,7 @@ fn visit_paragraphs(
             }
         }
         visit_owned(p, &mut |ps, writable, _| {
-            found += visit_paragraphs(ps, id, kind, accept, editable && writable, modified)?;
+            found += visit_paragraph_list(ps, id, kind, accept, editable && writable, modified)?;
             Ok(())
         })?;
     }
@@ -1011,7 +1030,7 @@ impl DocumentCore {
             }
             let mut master_changed = false;
             for m in &mut section.section_def.master_pages {
-                found += visit_paragraphs(
+                found += visit_paragraph_list(
                     &mut m.paragraphs,
                     id,
                     kind,
@@ -1027,7 +1046,7 @@ impl DocumentCore {
             if raw_master_target && !master_changed {
                 return Err(unsupported());
             }
-            found += visit_paragraphs(
+            found += visit_paragraph_list(
                 &mut section.paragraphs,
                 id,
                 kind,

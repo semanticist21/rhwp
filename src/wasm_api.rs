@@ -956,6 +956,33 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// 나누거나 합친 문단 경계를 작성자와 함께 저장한다.
+    #[wasm_bindgen(js_name = recordParagraphBoundary)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        removed: Option<String>,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .record_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                parse_removed_para_meta(removed)?,
+                author,
+                date,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
     #[wasm_bindgen(js_name = decideTextChange)]
     pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
