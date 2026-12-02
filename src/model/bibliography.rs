@@ -187,12 +187,12 @@ mod tests {
             );
         }
         assert_eq!(
-            tags::owpml_extra_field_type_str(tags::ctrl_id(b"%cit")),
+            tags::owpml_extra_field_type_str(u32::from_be_bytes(*b"%cit")),
             Some("CITATION")
         );
         assert_eq!(
             tags::owpml_extra_field_ctrl_id("BIBLIOGRAPHY"),
-            Some(tags::ctrl_id(b"%bib"))
+            Some(u32::from_be_bytes(*b"%bib"))
         );
     }
 
