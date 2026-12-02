@@ -8596,6 +8596,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_stored_paragraph_owns_the_final_character_format_mark() {
+        let xml =
+            r#"<hp:p><hp:run charPrIDRef="98" charTcId="39"><hp:t>원문</hp:t></hp:run></hp:p>"#;
+        let fragment = parse_tracked_fragment(xml).unwrap();
+        let mut reader = Reader::from_str(xml);
+        let Event::Start(start) = reader.read_event().unwrap().into_owned() else {
+            panic!("문단이 없습니다");
+        };
+        let normal = parse_paragraph(&start, &mut reader).unwrap().0;
+        for (p, expected) in [(fragment, false), (normal, true)] {
+            let history = p.tracking.unwrap();
+            assert!(history.items.iter().any(|it| matches!(it.item,
+                crate::model::track_change::TrackedItem::End {
+                    kind: CHAR_SHAPE, change: 39, paraend, ..
+                } if paraend == expected
+            )));
+        }
+    }
+
+    #[test]
     fn test_parse_simple_section() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"
