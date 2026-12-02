@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct Visibility {
     hidden: HashMap<String, String>,
-    // HWP5는 기록의 순서를, HWPX는 선언된 번호를 가리킨다. 같으면 바꿀 XML이 없다.
+    // HWP5는 기록의 순서를, HWPX는 헤더에 선언된 번호를 가리킨다.
     numbers: HashMap<String, (String, String)>,
 }
 impl Visibility {
@@ -19,24 +19,26 @@ impl Visibility {
         let mut reader = Reader::from_str(xml);
         let mut hidden = HashMap::new();
         let mut numbers = HashMap::new();
-        let mut changed = false;
         loop {
             match reader.read_event().map_err(xml_error)? {
                 Event::Start(e) | Event::Empty(e)
                     if local_name(e.name().as_ref()) == b"trackChange" =>
                 {
                     let ordinal = (numbers.len() + 1).to_string();
-                    let declared =
-                        attribute(&e, b"id")?.ok_or_else(|| structure("missing change ID"))?;
+                    let kind = attribute(&e, b"type")?.unwrap_or_default();
+                    let hidden_text =
+                        matches!(attribute(&e, b"hide")?.as_deref(), Some("1" | "true"))
+                            && matches!(kind.as_str(), "Insert" | "Delete");
+                    let declared = match attribute(&e, b"id")? {
+                        Some(id) => id,
+                        None if !hidden_text => ordinal.clone(),
+                        None => return Err(structure("missing change ID")),
+                    };
                     let id = super::utils::reference_number(&declared)
                         .ok_or_else(|| structure("invalid change ID"))?;
-                    let kind = attribute(&e, b"type")?.unwrap_or_default();
-                    if matches!(attribute(&e, b"hide")?.as_deref(), Some("1" | "true"))
-                        && matches!(kind.as_str(), "Insert" | "Delete")
-                    {
+                    if hidden_text {
                         hidden.insert(ordinal.clone(), kind.clone());
                     }
-                    changed |= declared != ordinal;
                     if numbers.insert(id.to_owned(), (ordinal, kind)).is_some() {
                         return Err(structure("duplicate change ID"));
                     }
@@ -44,9 +46,6 @@ impl Visibility {
                 Event::Eof => break,
                 _ => {}
             }
-        }
-        if !changed {
-            numbers.clear();
         }
         Ok(Self { hidden, numbers })
     }
@@ -56,55 +55,65 @@ impl Visibility {
             return Ok(xml);
         }
         let mut reader = Reader::from_str(&xml);
-        let mut writer = Writer::new(Vec::with_capacity(xml.len()));
+        let mut writer = Writer::new(Vec::new());
+        let mut copied = 0;
         loop {
+            let start = reader.buffer_position() as usize;
             let event = reader.read_event().map_err(xml_error)?;
             let empty = matches!(event, Event::Empty(_));
-            match event {
-                Event::Start(tag) | Event::Empty(tag) => {
-                    let name = tag.name();
-                    let reference = match local_name(name.as_ref()) {
-                        b"deleteBegin" | b"deleteEnd" => Some((&b"TcId"[..], "Delete")),
-                        b"insertBegin" | b"insertEnd" => Some((&b"TcId"[..], "Insert")),
-                        b"p" => Some((&b"paraTcId"[..], "ParaShape")),
-                        b"run" => Some((&b"charTcId"[..], "CharShape")),
-                        _ => None,
-                    };
-                    let mut updated = tag.clone();
-                    if let Some((key, kind)) = reference {
-                        if let Some(value) = attribute(&tag, key)? {
-                            let id = super::utils::reference_number(&value).unwrap_or(&value);
-                            let number = self
-                                .numbers
-                                .get(id)
-                                .filter(|(_, expected)| expected == kind)
-                                .map_or("0", |(ordinal, _)| ordinal.as_str());
-                            if number != value {
-                                updated.clear_attributes();
-                                for attr in tag.attributes() {
-                                    let mut attr = attr.map_err(|e| structure(&e.to_string()))?;
-                                    if attr.key.as_ref().as_bytes() == key {
-                                        attr.value = std::borrow::Cow::Borrowed(number);
-                                    }
-                                    updated.push_attribute(attr);
-                                }
-                            }
-                        }
-                    }
-                    writer
-                        .write_event(if empty {
-                            Event::Empty(updated)
-                        } else {
-                            Event::Start(updated)
-                        })
-                        .map_err(|e| structure(&e.to_string()))?;
-                }
+            let tag = match event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
                 Event::Eof => break,
-                other => writer
-                    .write_event(other)
-                    .map_err(|e| structure(&e.to_string()))?,
+                _ => continue,
+            };
+            let name = tag.name();
+            let (key, kind) = match local_name(name.as_ref()) {
+                b"deleteBegin" | b"deleteEnd" => (&b"TcId"[..], "Delete"),
+                b"insertBegin" | b"insertEnd" => (&b"TcId"[..], "Insert"),
+                b"p" => (&b"paraTcId"[..], "ParaShape"),
+                b"run" => (&b"charTcId"[..], "CharShape"),
+                _ => continue,
+            };
+            let Some(value) = attribute(&tag, key)? else {
+                continue;
+            };
+            let id = super::utils::reference_number(&value).unwrap_or(&value);
+            let number = self
+                .numbers
+                .get(id)
+                .filter(|(_, expected)| expected == kind)
+                .map_or("0", |(ordinal, _)| ordinal.as_str());
+            if number == value {
+                continue;
             }
+            // 바뀌는 시작 태그 외의 바이트는 저장 원문과 그대로 맞춘다.
+            writer
+                .get_mut()
+                .extend_from_slice(&xml.as_bytes()[copied..start]);
+            let mut updated = tag.clone();
+            updated.clear_attributes();
+            for attr in tag.attributes() {
+                let mut attr = attr.map_err(|e| structure(&e.to_string()))?;
+                if attr.key.as_ref().as_bytes() == key {
+                    attr.value = std::borrow::Cow::Borrowed(number);
+                }
+                updated.push_attribute(attr);
+            }
+            writer
+                .write_event(if empty {
+                    Event::Empty(updated)
+                } else {
+                    Event::Start(updated)
+                })
+                .map_err(|e| structure(&e.to_string()))?;
+            copied = reader.buffer_position() as usize;
         }
+        if copied == 0 {
+            return Ok(xml);
+        }
+        writer
+            .get_mut()
+            .extend_from_slice(&xml.as_bytes()[copied..]);
         String::from_utf8(writer.into_inner()).map_err(|e| structure(&e.to_string()))
     }
     pub(super) fn project(&self, xml: &str) -> Result<Option<String>, HwpxError> {
@@ -729,6 +738,23 @@ fn project_content(
 #[cfg(test)]
 mod reference_tests {
     use super::*;
+
+    #[test]
+    fn stored_marker_number_uses_xml_integer_semantics_and_preserves_unrelated_bytes() {
+        let ids =
+            Visibility::from_header(r#"<hh:trackChange id="1" type="Delete" hide="1"/>"#).unwrap();
+        let xml = r#"<?xml version="1.0"?> <hp:sec><hp:p><hp:run><hp:t>앞<hp:deleteBegin Id="7" TcId="  +001 "/>안<hp:deleteEnd Id="7" TcId="01"/>뒤</hp:t></hp:run></hp:p></hp:sec>"#;
+        let expected = xml
+            .replace("  +001 ", "1")
+            .replace(r#"TcId="01""#, r#"TcId="1""#);
+        let normalized = ids.normalize_references(xml.to_owned()).unwrap();
+        assert_eq!(normalized, expected);
+        assert!(ids.project(&normalized).unwrap().is_some());
+        assert_eq!(
+            ids.normalize_references(expected.clone()).unwrap(),
+            expected
+        );
+    }
 
     #[test]
     fn sparse_review_ids_bind_markers_and_shapes_to_the_declared_record() {
