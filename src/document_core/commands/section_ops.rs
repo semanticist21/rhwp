@@ -44,12 +44,6 @@ impl DocumentCore {
                 section.paragraphs.len()
             ))
         })?;
-        let tail_blocks = section.trailing_lists.is_some();
-        if tail_blocks && !self.release_memo_only_tail(section_idx) {
-            return Err(unsupported_tail());
-        }
-        let section = &self.document.sections[section_idx];
-        let para = &section.paragraphs[para_idx];
         let length = logical_paragraph_length(para);
         let char_offset = char_offset.min(length);
         let last = para_idx + 1 == section.paragraphs.len();
@@ -155,13 +149,20 @@ impl DocumentCore {
         // 새 구역은 새 쪽 맨 위에서 시작한다.
         self.reconnect_moved_lines(&mut paragraphs, 0, true);
 
+        // 구역 끝 원본 목록의 바탕쪽 목록은 그 구역의 확장 바탕쪽이라 앞 구역에 남는다. 메모 목록은
+        // 마지막 구역 끝에 쓰므로 마지막 구역을 나누면 새 마지막 구역으로 옮긴다.
+        let trailing_lists = if section_idx + 1 == self.document.sections.len() {
+            take_memo_groups(&mut self.document.sections[section_idx])
+        } else {
+            None
+        };
         let new_section_idx = section_idx + 1;
         self.document.sections.insert(
             new_section_idx,
             Section {
                 section_def,
                 paragraphs,
-                trailing_lists: None,
+                trailing_lists,
                 raw_stream: None,
                 raw_provenance: None,
             },
@@ -187,13 +188,6 @@ impl DocumentCore {
             )));
         }
         let previous = section_idx - 1;
-        for index in [previous, section_idx] {
-            if self.document.sections[index].trailing_lists.is_some()
-                && !self.release_memo_only_tail(index)
-            {
-                return Err(unsupported_tail());
-            }
-        }
         if self.document.sections[section_idx].paragraphs.is_empty() {
             return Err(HwpError::RenderError(format!(
                 "합칠 구역 {}에 문단이 없습니다",
@@ -205,7 +199,11 @@ impl DocumentCore {
         let rewrap = (self.body_wrap_width(section_idx) - self.body_wrap_width(previous)).abs()
             > f64::EPSILON;
         let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        let mut paragraphs = self.document.sections.remove(section_idx).paragraphs;
+        let mut removed = self.document.sections.remove(section_idx);
+        // 지운 구역의 바탕쪽은 사라지므로 그 구역 끝의 바탕쪽 목록도 버린다. 마지막 구역 끝에 쓰는
+        // 메모 목록은 합친 구역 끝으로 옮긴다.
+        self.keep_memo_groups(&mut removed, previous);
+        let mut paragraphs = removed.paragraphs;
         if rewrap {
             for para in &mut paragraphs {
                 para.invalidate_layout_inputs();
@@ -359,7 +357,11 @@ impl DocumentCore {
         }
         self.flush_cell_format_vpos();
         let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        self.document.sections.remove(index);
+        let mut removed = self.document.sections.remove(index);
+        // 마지막 구역 끝에 쓰는 원본 메모 목록은 새 마지막 구역으로 옮긴다.
+        if index + 1 == count {
+            self.keep_memo_groups(&mut removed, index - 1);
+        }
         if sealed {
             self.document.seal_section_tail_provenance();
         }
@@ -383,30 +385,47 @@ impl DocumentCore {
 }
 
 impl DocumentCore {
-    /// 구역 끝 원본 목록이 문서 모델과 같은 메모 목록뿐이면 버리고 모델이 마지막 구역 끝에 쓰게 한다.
-    /// 바탕쪽 목록이나 모델에 없는 메모(변경 추적으로 숨긴 메모)가 남은 목록은 그대로 두고 false다.
-    fn release_memo_only_tail(&mut self, section_idx: usize) -> bool {
-        let sections = &self.document.sections;
-        let Some(tail) = sections[section_idx].trailing_lists.as_ref() else {
-            return true;
+    /// 지우는 구역 끝의 원본 메모 목록을 `target` 구역 끝으로 옮긴다. 메모 봉인도 함께 옮겨 바뀌지 않은
+    /// 메모는 원본 그대로 다시 쓴다.
+    fn keep_memo_groups(&mut self, removed: &mut Section, target: usize) {
+        let Some(memos) = take_memo_groups(removed) else {
+            return;
         };
-        let lists = crate::model::section_tail::collect(sections, &crate::storage::Unbounded)
-            .unwrap_or_else(|never| match never {});
-        let owned = tail.memo_seal == Some(crate::model::section_tail::memo_digest(&lists));
-        if !owned || !tail.record_groups().all(|(memo, _)| memo) {
-            return false;
+        let target = &mut self.document.sections[target];
+        match target.trailing_lists.as_mut() {
+            Some(tail) => {
+                tail.records.extend(memos.records);
+                tail.memo_seal = memos.memo_seal;
+            }
+            None => target.trailing_lists = Some(memos),
         }
-        let section = &mut self.document.sections[section_idx];
-        section.trailing_lists = None;
-        section.raw_stream = None;
-        true
+        target.raw_stream = None;
     }
 }
 
-fn unsupported_tail() -> HwpError {
-    HwpError::RenderError(
-        "바탕쪽·메모 목록을 원본 그대로 저장하는 구역은 아직 나누거나 합칠 수 없습니다".to_string(),
-    )
+/// 구역 끝 원본 목록에서 메모 목록만 떼어 낸 목록. 메모 목록이 없으면 None이다. 남은 목록이 비면
+/// 구역의 원본 목록을 없앤다. 떼어 낸 목록은 메모 봉인을 그대로 가져가 원본 그대로 다시 쓸 수 있다.
+fn take_memo_groups(section: &mut Section) -> Option<crate::model::section_tail::SectionTail> {
+    let tail = section.trailing_lists.as_mut()?;
+    let mut memo = Vec::new();
+    let mut rest = Vec::new();
+    for (is_memo, group) in tail.record_groups() {
+        if is_memo { &mut memo } else { &mut rest }.extend_from_slice(group);
+    }
+    if memo.is_empty() {
+        return None;
+    }
+    let taken = crate::model::section_tail::SectionTail {
+        records: memo,
+        memo_seal: tail.memo_seal.take(),
+        projection_seal: tail.projection_seal,
+    };
+    tail.records = rest;
+    if tail.records.is_empty() {
+        section.trailing_lists = None;
+    }
+    section.raw_stream = None;
+    Some(taken)
 }
 
 /// 문단 맨 앞 `at`번째 컨트롤 자리(앞의 선행 정의 뒤)에 확장 제어 문자 하나를 넣고 그 8유닛만큼

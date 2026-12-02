@@ -294,80 +294,32 @@ impl DocumentCore {
     /// 자식의 기본 바탕쪽과 구역 끝 목록의 확장 바탕쪽)를 버려 모델에서 저장하게 한다. 구역 끝의 메모
     /// 목록은 그대로 둔다.
     pub(crate) fn release_raw_master_pages(&mut self, section_idx: usize) -> Result<(), HwpError> {
-        let (base_start, tail_mask) = self.raw_master_release_plan(section_idx)?;
-        if base_start.is_none() && tail_mask.is_none() {
+        let plan = self.raw_master_release_plan(section_idx)?;
+        if plan.0.is_none() && plan.1.is_none() {
             return Ok(());
         }
         // 원본을 버리기 전에 구역 끝 목록의 봉인이 맞았으면, 버린 뒤의 투영으로 다시 봉인한다.
         // 이 구역의 바탕쪽은 이제 모델이 저장하므로 끝 목록과 어긋나지 않는다.
         let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        let section = &mut self.document.sections[section_idx];
-        if let Some(start) = base_start {
-            section.section_def.extra_child_records.truncate(start);
-        }
-        if let Some(mask) = tail_mask {
-            if let Some(tail) = section.trailing_lists.as_mut() {
-                let mut flags = mask.into_iter();
-                tail.records.retain(|_| !flags.next().unwrap_or(false));
-                if tail.records.is_empty() {
-                    section.trailing_lists = None;
-                }
-            }
-        }
-        section.raw_stream = None;
+        self.document.sections[section_idx].release_raw_master_records(plan);
         if sealed {
-            let digest = crate::model::section_tail::projection_digest(&self.document);
-            for section in &mut self.document.sections {
-                if let Some(tail) = section.trailing_lists.as_mut() {
-                    tail.projection_seal = Some(digest);
-                }
-            }
+            self.document.seal_section_tail_provenance();
         }
         Ok(())
     }
 
     /// 버릴 바탕쪽 원본 레코드 (구역 정의 자식에서 기본 바탕쪽이 시작하는 자리, 구역 끝 목록의 확장 바탕쪽 표시).
     /// 바탕쪽이 아닌 원본 목록이 섞여 버릴 수 없으면 오류다. 문서는 바꾸지 않는다.
-    #[allow(clippy::type_complexity)]
     pub(crate) fn raw_master_release_plan(
         &self,
         section_idx: usize,
-    ) -> Result<(Option<usize>, Option<Vec<bool>>), HwpError> {
-        let section = self
-            .document
+    ) -> Result<crate::model::section_tail::RawMasterRelease, HwpError> {
+        self.document
             .sections
             .get(section_idx)
-            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?;
-        let records = &section.section_def.extra_child_records;
-        let top_level = records
-            .iter()
-            .filter(|raw| raw.tag_id == HWPTAG_LIST_HEADER)
-            .map(|raw| raw.level)
-            .min();
-        let base_start = top_level.map(|top_level| {
-            records
-                .iter()
-                .position(|raw| raw.tag_id == HWPTAG_LIST_HEADER && raw.level == top_level)
-                .unwrap_or(records.len())
-        });
-        if let (Some(top_level), Some(start)) = (top_level, base_start) {
-            // 영역이 0×0인 목록은 바탕쪽이 아니다(파서가 건너뛴 메모 목록). 함께 버리면 잃으므로 막는다.
-            let all_masters = records[start..]
-                .iter()
-                .filter(|raw| raw.tag_id == HWPTAG_LIST_HEADER && raw.level == top_level)
-                .all(|raw| raw.data.get(8..16).is_some_and(|area| area != [0u8; 8]));
-            if !all_masters {
-                return Err(HwpError::RenderError(
-                    "바탕쪽이 아닌 원본 목록이 함께 저장된 구역입니다".to_string(),
-                ));
-            }
-        }
-        let tail_mask = section
-            .trailing_lists
-            .as_ref()
-            .map(|tail| tail.master_list_mask())
-            .filter(|mask| mask.contains(&true));
-        Ok((base_start, tail_mask))
+            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?
+            .raw_master_release_plan()
+            .map_err(HwpError::RenderError)
     }
 
     /// 구역의 바탕쪽 목록. 반환: `{"ok":true,"masterPages":[{index,applyTo,isExtension,...}]}`

@@ -105,8 +105,16 @@ fn serialize_hwp_inner_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    crate::model::section_tail::validate_preservation(doc)
-        .map_err(SerializeError::UnsupportedInput)?;
+    // 원본 바탕쪽 목록이 바탕쪽 모델과 어긋났으면 낡은 원본 대신 모델로 다시 쓴다.
+    let rewritten;
+    let doc = match crate::model::section_tail::validate_preservation(doc) {
+        Ok(()) => doc,
+        Err(_) => {
+            rewritten = crate::model::section_tail::rewrite_stale_master_lists(doc)
+                .map_err(SerializeError::UnsupportedInput)?;
+            &rewritten
+        }
+    };
     let storage_error = |error| SerializeError::CfbError(format!("{error}"));
     storage
         .bytes(

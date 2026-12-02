@@ -86,6 +86,91 @@ pub(crate) fn projection_digest(doc: &Document) -> [u8; 32] {
     crate::model::raw_provenance::value_digest(&masters, "구역 끝 바탕쪽 투영")
 }
 
+/// 버릴 바탕쪽 원본 레코드: 구역 정의 자식에서 기본 바탕쪽이 시작하는 자리와 구역 끝 목록의 확장 바탕쪽 표시.
+pub(crate) type RawMasterRelease = (Option<usize>, Option<Vec<bool>>);
+
+impl Section {
+    /// 이 구역이 원본 레코드로 저장하는 바탕쪽을 버릴 계획. 바탕쪽이 아닌 원본 목록이 섞여 버리면
+    /// 잃는 구역은 오류다. 구역은 바꾸지 않는다.
+    pub(crate) fn raw_master_release_plan(&self) -> Result<RawMasterRelease, String> {
+        use crate::parser::tags::HWPTAG_LIST_HEADER;
+        let records = &self.section_def.extra_child_records;
+        let top_level = records
+            .iter()
+            .filter(|raw| raw.tag_id == HWPTAG_LIST_HEADER)
+            .map(|raw| raw.level)
+            .min();
+        let base_start = top_level.map(|top_level| {
+            records
+                .iter()
+                .position(|raw| raw.tag_id == HWPTAG_LIST_HEADER && raw.level == top_level)
+                .unwrap_or(records.len())
+        });
+        if let (Some(top_level), Some(start)) = (top_level, base_start) {
+            // 영역이 0×0인 목록은 바탕쪽이 아니다(파서가 건너뛴 메모 목록). 함께 버리면 잃으므로 막는다.
+            let all_masters = records[start..]
+                .iter()
+                .filter(|raw| raw.tag_id == HWPTAG_LIST_HEADER && raw.level == top_level)
+                .all(|raw| raw.data.get(8..16).is_some_and(|area| area != [0u8; 8]));
+            if !all_masters {
+                return Err("바탕쪽이 아닌 원본 목록이 함께 저장된 구역입니다".to_string());
+            }
+        }
+        let tail_mask = self
+            .trailing_lists
+            .as_ref()
+            .map(|tail| tail.master_list_mask())
+            .filter(|mask| mask.contains(&true));
+        Ok((base_start, tail_mask))
+    }
+
+    /// 계획한 바탕쪽 원본 레코드를 버려 모델이 바탕쪽을 저장하게 한다. 구역 끝의 메모 목록은 남긴다.
+    /// 봉인은 부르는 쪽이 다시 맞춘다.
+    pub(crate) fn release_raw_master_records(&mut self, (base_start, tail_mask): RawMasterRelease) {
+        if let Some(start) = base_start {
+            self.section_def.extra_child_records.truncate(start);
+        }
+        if let Some(mask) = tail_mask {
+            if let Some(tail) = self.trailing_lists.as_mut() {
+                let mut flags = mask.into_iter();
+                tail.records.retain(|_| !flags.next().unwrap_or(false));
+                if tail.records.is_empty() {
+                    self.trailing_lists = None;
+                }
+            }
+        }
+        self.raw_stream = None;
+    }
+}
+
+/// 원본 바탕쪽 목록이 지금 바탕쪽 모델과 어긋난 문서를, 모델이 바탕쪽을 쓰는 사본으로 바꾼다.
+/// 어긋난 원본은 낡은 바탕쪽이므로 다시 쓰지 않는다. 바탕쪽이 아닌 원본 목록이 섞여 버리면 잃는
+/// 구역이 있으면 오류다. 봉인이 맞는 문서는 그대로 쓰므로 부르지 않는다.
+pub(crate) fn rewrite_stale_master_lists(doc: &Document) -> Result<Document, String> {
+    let plans = doc
+        .sections
+        .iter()
+        .map(Section::raw_master_release_plan)
+        .collect::<Result<Vec<_>, _>>()?;
+    // ponytail: 어긋난 드문 경우에만 문서를 통째로 복제한다. 저장 예산(storage)에 세지 않는다.
+    let mut doc = doc.clone();
+    for (section, plan) in doc.sections.iter_mut().zip(plans) {
+        section.release_raw_master_records(plan);
+        // HWP 저장은 첫 문단의 구역 정의 컨트롤을 쓴다. 바탕쪽은 구역 모델이 주인이므로 그 컨트롤에 옮긴다.
+        let def = &section.section_def;
+        if let Some(Control::SectionDef(control)) = section
+            .paragraphs
+            .first_mut()
+            .and_then(|para| para.controls.first_mut())
+        {
+            control.master_pages = def.master_pages.clone();
+            control.extra_child_records = def.extra_child_records.clone();
+        }
+    }
+    doc.seal_section_tail_provenance();
+    Ok(doc)
+}
+
 pub(crate) fn validate_preservation(doc: &Document) -> Result<(), String> {
     if !doc.sections.iter().any(|s| s.trailing_lists.is_some()) {
         return Ok(());
@@ -94,7 +179,9 @@ pub(crate) fn validate_preservation(doc: &Document) -> Result<(), String> {
     for (index, section) in doc.sections.iter().enumerate() {
         if let Some(tail) = &section.trailing_lists {
             if tail.projection_seal != Some(digest) {
-                return Err(format!("구역 {index}의 원본 바탕쪽 목록과 현재 모델의 참조가 달라졌습니다. 이 목록 자체의 재작성은 아직 지원하지 않습니다."));
+                return Err(format!(
+                    "구역 {index}의 원본 바탕쪽 목록과 현재 모델의 참조가 달라졌습니다."
+                ));
             }
         }
     }
