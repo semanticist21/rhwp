@@ -962,6 +962,33 @@ impl DocumentCore {
         )
     }
 
+    /// 경로 마지막 단계가 그림 캡션(셀 0)이나 표·도형 캡션(셀 65534) 문단을 가리키는지.
+    pub(crate) fn path_terminates_at_caption(
+        &self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+    ) -> bool {
+        let Some((&(ctrl_idx, cell_idx, _), outer)) = path.split_last() else {
+            return false;
+        };
+        let para = if outer.is_empty() {
+            self.document
+                .sections
+                .get(sec)
+                .and_then(|section| section.paragraphs.get(parent_para))
+        } else {
+            self.resolve_paragraph_by_path(sec, parent_para, outer).ok()
+        };
+        match para.and_then(|para| para.controls.get(ctrl_idx)) {
+            Some(Control::Picture(_)) => true,
+            Some(Control::Table(_) | Control::Shape(_)) => {
+                cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL
+            }
+            _ => false,
+        }
+    }
+
     /// 경로 마지막 단계가 머리말·꼬리말 문단을 가리키는지(머리말 안 표·글상자를 거치지 않는다).
     pub(crate) fn path_terminates_at_header_footer(
         &self,

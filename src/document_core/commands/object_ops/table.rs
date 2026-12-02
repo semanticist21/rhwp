@@ -165,11 +165,31 @@ impl DocumentCore {
                 HwpError::RenderError(format!("경로[{}]: controls[{}] 범위 초과", i, ctrl_idx))
             })?;
             current_para = match ctrl {
+                // 셀 65534는 표·도형 캡션이다(`paragraphs_by_path_from`과 같은 꼴).
                 crate::model::control::Control::Table(t) => {
-                    let cell = t.cells.get_mut(cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!("경로[{}]: cells[{}] 범위 초과", i, cell_idx))
-                    })?;
-                    cell.paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
+                    let paragraphs = if cell_idx
+                        == crate::document_core::TABLE_CAPTION_CELL_SENTINEL
+                    {
+                        &mut t
+                            .caption
+                            .as_mut()
+                            .ok_or_else(|| {
+                                HwpError::RenderError(format!("경로[{}]: 표에 캡션이 없습니다", i))
+                            })?
+                            .paragraphs
+                    } else {
+                        &mut t
+                            .cells
+                            .get_mut(cell_idx)
+                            .ok_or_else(|| {
+                                HwpError::RenderError(format!(
+                                    "경로[{}]: cells[{}] 범위 초과",
+                                    i, cell_idx
+                                ))
+                            })?
+                            .paragraphs
+                    };
+                    paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: paragraphs[{}] 범위 초과",
                             i, cell_para_idx
@@ -178,13 +198,28 @@ impl DocumentCore {
                 }
                 // [Task #1171] 글상자(Shape text_box) — cell_index=0 sentinel.
                 crate::model::control::Control::Shape(shape) => {
-                    let text_box = get_textbox_at_mut(shape, cell_idx).ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "경로[{}]: controls[{}]가 텍스트 글상자가 아닙니다",
-                            i, ctrl_idx
-                        ))
-                    })?;
-                    text_box.paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
+                    let paragraphs =
+                        if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+                            &mut Self::shape_caption_mut(shape)
+                                .as_mut()
+                                .ok_or_else(|| {
+                                    HwpError::RenderError(format!(
+                                        "경로[{}]: 도형에 캡션이 없습니다",
+                                        i
+                                    ))
+                                })?
+                                .paragraphs
+                        } else {
+                            &mut get_textbox_at_mut(shape, cell_idx)
+                                .ok_or_else(|| {
+                                    HwpError::RenderError(format!(
+                                        "경로[{}]: controls[{}]가 텍스트 글상자가 아닙니다",
+                                        i, ctrl_idx
+                                    ))
+                                })?
+                                .paragraphs
+                        };
+                    paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 글상자문단 {} 범위 초과",
                             i, cell_para_idx
@@ -296,6 +331,10 @@ impl DocumentCore {
         }
 
         let (table_ctrl_idx, cell_idx, cell_para_idx) = path[0];
+        // 표 캡션(셀 65534) 그림은 셀 크기·여백과 무관하다.
+        if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+            return Ok(());
+        }
         let para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
             HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
         })?;
@@ -377,6 +416,10 @@ impl DocumentCore {
         }
 
         let (table_ctrl_idx, cell_idx, cell_para_idx) = path[0];
+        // 표 캡션(셀 65534) 그림은 셀 크기·여백과 무관하다.
+        if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+            return Ok(());
+        }
         let para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
             HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
         })?;

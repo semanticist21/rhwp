@@ -1438,9 +1438,8 @@ impl LayoutEngine {
             let Control::Picture(pic) = ctrl else {
                 continue;
             };
-            if !matches!(pic.common.text_wrap, TextWrap::TopAndBottom) {
-                continue;
-            }
+            // 캡션 조판은 글줄을 개체 둘레로 흘리지 않는다. 자리차지가 아닌 떠 있는 그림(어울림·글 앞·뒤)도
+            // 자리에 그린다. 빼면 붙여 넣은 캡션 그림이 아예 보이지 않는다.
             if tree
                 .get_inline_shape_position(0, 0, ctrl_idx, cell_ctx)
                 .is_some()

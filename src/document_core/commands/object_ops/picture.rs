@@ -2537,9 +2537,11 @@ impl DocumentCore {
         // 먼저 표/글상자를 구분한다.
         // 각주·미주 안 그림은 그 주석 문단의 컨트롤로 넣는다(아래 `in_note` 마무리).
         // 머리말·꼬리말 문단에 놓은 그림도 주석처럼 그 문단에 글자처럼 넣는다(한컴 머리말 그림 저장본과 같다).
+        // 캡션 문단도 주석처럼 그 문단에 글자처럼 넣는다(캡션 조판은 글줄 안 개체를 그린다).
         let in_note = !cell_path.is_empty()
             && (self.path_terminates_at_note(section_idx, para_idx, cell_path)
-                || self.path_terminates_at_header_footer(section_idx, para_idx, cell_path));
+                || self.path_terminates_at_header_footer(section_idx, para_idx, cell_path)
+                || self.path_terminates_at_caption(section_idx, para_idx, cell_path));
         // 바탕쪽 문단 바로 위 그림은 한컴 바탕쪽 그림처럼 그 문단의 개체로 두고 종이 기준으로 띄운다.
         let master_paragraph = master_root && cell_path.len() == 1;
         let cell_path_is_textbox = if !cell_path.is_empty() && !in_note && !master_paragraph {
