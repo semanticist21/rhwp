@@ -9388,6 +9388,30 @@ impl HwpDocument {
 
     /// 문서의 모든 필드(머리말·꼬리말·주석·바탕쪽 안 포함)와 문단 주소. JSON
     /// `[{section, para, cellPath, master?, fieldId, fieldType, command, start, end, value}]`.
+    /// 선택한 영문·전각/반각 글자를 문단의 원래 문자 위치에서 고친다.
+    #[wasm_bindgen(js_name = convertLettersAtPath)]
+    pub fn convert_letters_at_path_api(
+        &mut self,
+        section: u32,
+        paragraph: u32,
+        address: &str,
+        master: Option<u8>,
+        edits: &str,
+    ) -> Result<(), JsValue> {
+        let path: Vec<(usize, usize, usize)> =
+            serde_json::from_str(address).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let changes: Vec<(usize, String, String)> =
+            serde_json::from_str(edits).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.convert_letters_at_path(
+            section as usize,
+            paragraph as usize,
+            &path,
+            master,
+            &changes,
+        )
+        .map_err(Into::into)
+    }
+
     /// `master`가 있으면 `para`는 그 바탕쪽의 문단 번호다.
     #[wasm_bindgen(js_name = getFieldTargets)]
     pub fn get_field_targets(&self) -> String {

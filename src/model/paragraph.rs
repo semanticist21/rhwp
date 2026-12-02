@@ -4,6 +4,7 @@ use super::control::{Control, FieldType, CTRL_CHAR_CODE_UNITS};
 use serde::{Deserialize, Serialize};
 
 mod char_style;
+mod character_conversion;
 mod control_source;
 mod marker_head;
 

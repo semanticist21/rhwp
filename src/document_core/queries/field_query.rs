@@ -341,6 +341,42 @@ impl DocumentCore {
         out
     }
 
+    /// 한 문단의 원문을 확인한 뒤 글자 모양과 조판 부호의 위치를 지키며 변환한다.
+    pub fn convert_letters_at_path(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        path: &[(usize, usize, usize)],
+        master: Option<u8>,
+        changes: &[(usize, String, String)],
+    ) -> Result<(), HwpError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        if let Some(slot) = master {
+            let apply = crate::document_core::MASTER_PAGE_APPLY_BASE
+                .checked_add(slot)
+                .filter(|_| path.is_empty())
+                .ok_or_else(|| {
+                    HwpError::InvalidField("바탕쪽 문단 위치가 잘못되었습니다".into())
+                })?;
+            self.get_hf_paragraph_mut(section, true, apply, paragraph)?
+                .convert_letters(changes)?;
+            self.document.sections[section].raw_stream = None;
+            self.reflow_hf_paragraph(section, true, apply, paragraph);
+            self.sync_master_page_edit(section, apply);
+            self.mark_section_dirty(section);
+            self.paginate_if_needed();
+            self.invalidate_page_tree_cache();
+        } else {
+            let end = self.field_path_flow_end(section, paragraph, path);
+            self.field_path_paragraph_mut(section, paragraph, path)?
+                .convert_letters(changes)?;
+            self.reflow_field_path_paragraph(section, paragraph, path, end);
+        }
+        Ok(())
+    }
+
     fn field_path_paragraph_mut(
         &mut self,
         section_idx: usize,
