@@ -2717,6 +2717,9 @@ pub struct FieldTarget {
     pub field_id: u32,
     pub field_type: &'static str,
     pub command: String,
+    /// 이름이 있는 필드의 한글 기본 이름(CTRL_DATA). 인용은 이 이름으로 출처 태그와 연결할 수 있다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub start: usize,
     pub end: usize,
     pub value: String,
@@ -2739,6 +2742,7 @@ fn collect_field_targets(
                 field_id: field.field_id,
                 field_type: field.field_type_str(),
                 command: field.command.clone(),
+                name: field.ctrl_data_name.clone(),
                 start: range.start_char_idx,
                 end: range.end_char_idx,
                 value: p

@@ -8318,6 +8318,51 @@ impl HwpDocument {
     // 메모 API
     // ─────────────────────────────────────────────
 
+    /// 문서의 원생 참고 문헌 목록. 읽지 못한 기존 카탈로그는 빈 목록으로 바꾸지 않는다.
+    #[wasm_bindgen(js_name = getBibliographyXml)]
+    pub fn get_bibliography_xml(&self) -> Result<String, JsValue> {
+        let doc = self.document();
+        let raw = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+        match raw {
+            Some(xml) => crate::model::bibliography::source_text(xml)
+                .map(|text| text.into_owned())
+                .ok_or_else(|| JsValue::from_str("참고 문헌 정보를 읽지 못했습니다.")),
+            None if doc
+                .extra_streams
+                .iter()
+                .any(|(name, _)| name == crate::model::bibliography::HWP_STREAM) =>
+            {
+                Err(JsValue::from_str("참고 문헌 정보를 읽지 못했습니다."))
+            }
+            None => Ok(String::new()),
+        }
+    }
+
+    /// 검증이 끝난 뒤 원생 출처 목록 한 개만 교체한다.
+    #[wasm_bindgen(js_name = setBibliographyXml)]
+    pub fn set_bibliography_xml(&mut self, xml: &str) -> Result<(), JsValue> {
+        if xml.len() > crate::parser::hwpx::reader::MAX_XML_SIZE
+            || crate::model::bibliography::source_text(xml.as_bytes()).is_none()
+        {
+            return Err(JsValue::from_str("참고 문헌 정보 형식을 확인해 주세요."));
+        }
+        self.get_bibliography_xml()?;
+        let doc = self.document_mut();
+        if let Some((_, entry)) = doc
+            .hwpx_aux_entries
+            .iter_mut()
+            .find(|(name, _)| name == crate::model::bibliography::HWPX_ENTRY)
+        {
+            *entry = xml.as_bytes().to_vec();
+        } else {
+            doc.hwpx_aux_entries.push((
+                crate::model::bibliography::HWPX_ENTRY.into(),
+                xml.as_bytes().to_vec(),
+            ));
+        }
+        Ok(())
+    }
+
     /// 문서의 메모를 문서 순서대로 반환한다.
     ///
     /// 반환: `[{id,index,parentId,author,date,text,place,sectionIndex,paraIndex,
