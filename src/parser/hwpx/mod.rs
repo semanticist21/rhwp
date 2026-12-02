@@ -451,22 +451,25 @@ fn attach_hwpx_master_page(
     section: &mut Section,
     master_page_href: &str,
     bin_data_items: &[content::PackageItem],
+    visibility: &tracked_changes::Visibility,
 ) -> Result<bool, HwpxError> {
     match reader.read_file(master_page_href) {
-        Ok(master_page_xml) => match section::parse_hwpx_master_page(&canonicalize_bin_item_refs(
-            &master_page_xml,
-            bin_data_items,
-        )) {
-            Ok(master_page) => {
-                section.section_def.master_pages.push(master_page);
-                Ok(true)
+        Ok(master_page_xml) => {
+            let stored = canonicalize_bin_item_refs(&master_page_xml, bin_data_items);
+            // 바탕쪽의 삽입·삭제도 본문처럼 저장 원문을 보관하고 보이는 글만 조판한다.
+            let projected = visibility.project(&stored)?;
+            match section::parse_hwpx_master_page(projected.as_deref().unwrap_or(&stored)) {
+                Ok(master_page) => {
+                    section.section_def.master_pages.push(master_page);
+                    Ok(true)
+                }
+                Err(e @ HwpxError::DrawingTextStructure(_)) => Err(e),
+                Err(e) => {
+                    eprintln!("경고: {} 파싱 실패: {}", master_page_href, e);
+                    Ok(false)
+                }
             }
-            Err(e @ HwpxError::DrawingTextStructure(_)) => Err(e),
-            Err(e) => {
-                eprintln!("경고: {} 파싱 실패: {}", master_page_href, e);
-                Ok(false)
-            }
-        },
+        }
         Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => Err(e),
         Err(e) => {
             eprintln!("경고: {} 읽기 실패: {}", master_page_href, e);
@@ -810,6 +813,7 @@ fn parse_hwpx_package(
                         &mut section,
                         master_page_href,
                         &package_info.bin_data_items,
+                        &tracking_visibility,
                     )? {
                         attached_master_page_count += 1;
                     }
@@ -827,6 +831,7 @@ fn parse_hwpx_package(
                                     &mut section,
                                     master_page_href,
                                     &package_info.bin_data_items,
+                                    &tracking_visibility,
                                 )?;
                             }
                         }
