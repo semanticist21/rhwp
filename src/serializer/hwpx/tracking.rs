@@ -32,7 +32,8 @@ pub(super) enum Token<'a> {
     Char {
         begin: bool,
         change: u32,
-        empty_shape: Option<u32>,
+        shape: Option<u32>,
+        paragraph_end: bool,
     },
     Hidden(&'a Paragraph),
     /// 뒤 저장 문단의 머리와 그 문단 모양 변경 기록
@@ -110,13 +111,20 @@ pub(super) fn with_tokens<'a>(
                 Token::Char {
                     begin: true,
                     change: *change,
-                    empty_shape: mark.checked_sub(1).filter(|_| zero),
+                    shape: mark.checked_sub(1).filter(|_| zero),
+                    paragraph_end: false,
                 }
             }
-            TrackedItem::End { kind, change, .. } if *kind == CHAR_SHAPE => Token::Char {
+            TrackedItem::End {
+                kind,
+                change,
+                mark,
+                paraend,
+            } if *kind == CHAR_SHAPE => Token::Char {
                 begin: false,
                 change: *change,
-                empty_shape: None,
+                shape: mark.checked_sub(1),
+                paragraph_end: *paraend,
             },
             TrackedItem::Begin { kind, change, mark } => {
                 let mark = if *mark == 0 {
@@ -244,8 +252,14 @@ fn empty_run_content(run: &str, text_tag: Option<&str>) -> bool {
     let Some((_, content)) = run.split_once('>') else {
         return false;
     };
-    matches!(content, "" | "<hp:t/>" | "<hp:t></hp:t>")
-        || text_tag.is_some_and(|tag| content == tag)
+    let mut rest = content;
+    while let Some(after) = rest
+        .strip_prefix("<hp:t/>")
+        .or_else(|| rest.strip_prefix("<hp:t></hp:t>"))
+    {
+        rest = after;
+    }
+    rest.is_empty() || text_tag.is_some_and(|tag| rest == tag)
 }
 
 fn set_run_change(out: &mut String, at: usize, change: Option<u32>) {
@@ -253,6 +267,43 @@ fn set_run_change(out: &mut String, at: usize, change: Option<u32>) {
         let range = at..at + end + 1;
         let tag = with_char_change(&out[range.clone()], change);
         out.replace_range(range, &tag);
+    }
+}
+
+// 숨은 원문을 나간 뒤 다시 연 빈 감싸개가 실제 문단 끝의 모양을 덮지 않게 한다.
+fn finish_paragraph_end(out: &mut String, from: usize, ending: Option<(u32, Option<u32>)>) {
+    let Some((change, shape)) = ending else {
+        return;
+    };
+    let change = format!(r#" charTcId="{change}""#);
+    let shape = shape.map(|id| format!(r#" charPrIDRef="{id}""#));
+    let mut end = out.len();
+    let mut keep = None;
+    while let Some(at) = out[from..end].rfind("<hp:run ") {
+        let at = from + at;
+        let Some(run) = out[at..end].strip_suffix("</hp:run>") else {
+            break;
+        };
+        let Some((tag, _)) = run.split_once('>') else {
+            break;
+        };
+        let matches = tag.contains(&change);
+        let empty = empty_run_content(run, None);
+        if matches && shape.as_ref().is_none_or(|shape| tag.contains(shape)) {
+            if end == out.len() {
+                return;
+            }
+            if keep.is_none() || !empty {
+                keep = Some(end);
+            }
+        }
+        if !empty || (!matches && tag.contains(" charTcId=")) {
+            break;
+        }
+        end = at;
+    }
+    if let Some(keep) = keep {
+        out.truncate(keep);
     }
 }
 
@@ -279,6 +330,8 @@ where
     // 같은 위치에서 열고 닫아도 그 빈 run 자체가 글자 모양 변경의 대상이다.
     let mut char_opened_at = None;
     let mut lines = source_lines;
+    let mut storage_start = 0;
+    let mut ending = None;
     let mut rest = runs;
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
@@ -353,8 +406,12 @@ where
                     Token::Char {
                         begin,
                         change,
-                        empty_shape,
+                        shape,
+                        paragraph_end,
                     } => {
+                        if *paragraph_end {
+                            ending = Some((*change, *shape));
+                        }
                         let next = begin.then_some(*change);
                         let next_tags = &rest[gt..];
                         let closes_run = next_tags.starts_with("</hp:t></hp:run>")
@@ -371,7 +428,7 @@ where
                             out.push_str("</hp:run>");
                             reopen(&mut out, &mut run_at, next);
                         }
-                        if let Some(shape) = empty_shape {
+                        if let Some(shape) = shape.filter(|_| *begin) {
                             // 같은 글 위치에 서로 다른 빈 run이 있으면 자리표는 다음 글의 run에 모인다.
                             // 입력 파일에 남은 빈 run 자신의 모양을 그 구간에만 쓴다.
                             let open = &out[run_at..];
@@ -402,6 +459,7 @@ where
                             out.push_str("</hp:t>");
                         }
                         out.push_str("</hp:run>");
+                        finish_paragraph_end(&mut out, storage_start, ending.take());
                         out.push_str(&super::section::tracked_line_array(lines, storage)?);
                         out.push_str("</hp:p>");
                         lines = source_lines.and(
@@ -428,6 +486,7 @@ where
                         out.push_str(&super::section::render_hp_p_open_with_storage(
                             &head, pid, sid, storage,
                         )?);
+                        storage_start = out.len();
                         reopen(&mut out, &mut run_at, active_char);
                     }
                 }
@@ -439,6 +498,7 @@ where
         rest = &rest[gt..];
     }
     out.push_str(rest);
+    finish_paragraph_end(&mut out, storage_start, ending);
     Ok((out, super::section::tracked_line_array(lines, storage)?))
 }
 
@@ -525,11 +585,32 @@ mod empty_format_ranges {
             }
             found
         }
+        fn endings(xml: &str) -> Vec<(usize, String, String)> {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            doc.descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "p")
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let run = p
+                        .children()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "run")
+                        .last()?;
+                    Some((
+                        i,
+                        run.attribute("charTcId")?.to_owned(),
+                        run.attribute("charPrIDRef")?.to_owned(),
+                    ))
+                })
+                .collect()
+        }
+        let source_ends = endings(&expected);
+        assert_eq!(source_ends.len(), 43);
         let original = fields(&expected);
         assert_eq!(original.len(), 16);
         for model in [&doc, &reopened] {
             let saved = section(&super::super::serialize_hwpx(model).unwrap());
             assert_eq!(fields(&saved), original);
+            assert_eq!(endings(&saved), source_ends);
             for tag in ["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"] {
                 let tag = format!("<hp:{tag} ");
                 assert_eq!(saved.matches(&tag).count(), expected.matches(&tag).count());
