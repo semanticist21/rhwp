@@ -700,7 +700,9 @@ impl DocumentCore {
             },
             cell_idx,
         );
-        let parsed_paras = self.parse_html_to_paragraphs(html, width)?;
+        let mut parsed_paras = self.parse_html_to_paragraphs(html, width)?;
+        // 셀 안에 떠 있는 개체는 주석처럼 그 셀 문단 세로·단 가로 기준 자리 0에 둔다.
+        super::clipboard::place_floats_for_note(&mut parsed_paras);
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
         }
@@ -817,7 +819,9 @@ impl DocumentCore {
                     .ok(),
                 path[path.len() - 1].1,
             );
-            self.parse_html_to_paragraphs(html, width)?
+            let mut parsed = self.parse_html_to_paragraphs(html, width)?;
+            super::clipboard::place_floats_for_note(&mut parsed);
+            parsed
         };
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
