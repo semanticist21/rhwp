@@ -599,6 +599,36 @@ fn resolve_paragraph(
     Ok(resolved)
 }
 
+// 검토 결정으로 보이는 값이 달라진 셀만 찾는다. 다른 표의 수동 계산 결과는 유지한다.
+fn changed_table_inputs(
+    before: &Paragraph,
+    after: &Paragraph,
+    path: &mut Vec<(usize, usize, usize)>,
+    inputs: &mut Vec<Vec<(usize, usize, usize)>>,
+) {
+    for (control, (before, after)) in before.controls.iter().zip(&after.controls).enumerate() {
+        let (Control::Table(before), Control::Table(after)) = (before, after) else {
+            continue;
+        };
+        for (cell, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
+            path.push((control, cell, 0));
+            if before
+                .paragraphs
+                .iter()
+                .map(|p| &p.text)
+                .ne(after.paragraphs.iter().map(|p| &p.text))
+            {
+                inputs.push(path.clone());
+            }
+            for (index, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                path.last_mut().unwrap().2 = index;
+                changed_table_inputs(old, new, path, inputs);
+            }
+            path.pop();
+        }
+    }
+}
+
 // 기록 번호는 파일의 DocInfo 순번이므로 하나를 없애면 뒤 기록을 가리키는 표지도 함께 옮긴다.
 fn remap_tag(tag: &mut u32, id: u32, modified: &mut bool) -> Result<(), HwpError> {
     if tc::is_tracking_tag(*tag) {
@@ -820,7 +850,7 @@ impl DocumentCore {
         &mut self,
         candidate: crate::model::document::Document,
         masters: &[usize],
-    ) -> Result<(), HwpError> {
+    ) -> Result<crate::model::document::Document, HwpError> {
         let sealed = !masters.is_empty()
             && crate::model::section_tail::validate_preservation(&self.document).is_ok();
         let original = std::mem::replace(&mut self.document, candidate);
@@ -839,7 +869,7 @@ impl DocumentCore {
                 }
             }
         }
-        Ok(())
+        Ok(original)
     }
 
     /// 개인 정보 찾기가 보이지 않는 원문까지 확인해야 하는지 먼저 살핀다.
@@ -906,7 +936,7 @@ impl DocumentCore {
             return Err(unsupported());
         }
         doc.discard_saved_previews();
-        self.install_review_document(doc, &masters)
+        self.install_review_document(doc, &masters).map(|_| ())
     }
 
     /// 검증된 삽입·삭제의 원문과 결과를 적용한다. 한 부분이라도 해석할 수 없으면 문서 전체를 유지한다.
@@ -993,8 +1023,32 @@ impl DocumentCore {
                 *byte &= !0x40;
             }
         }
-        self.install_review_document(doc, &masters)?;
+        let original = self.install_review_document(doc, &masters)?;
         self.rebuild_derived_state();
+        let mut path = Vec::new();
+        let mut tables = Vec::new();
+        for (section, (before, after)) in original
+            .sections
+            .iter()
+            .zip(&self.document.sections)
+            .enumerate()
+        {
+            for (para, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                let mut inputs = Vec::new();
+                changed_table_inputs(old, new, &mut path, &mut inputs);
+                tables.extend(inputs.into_iter().map(|p| (section, para, p)));
+            }
+        }
+        for (section, para, path) in tables {
+            let edited_cell = path.last().map(|entry| entry.1);
+            if let Err(error) =
+                self.recalculate_table_formulas_by_path(section, para, &path, edited_cell, true)
+            {
+                self.document = original;
+                self.rebuild_derived_state();
+                return Err(error);
+            }
+        }
         Ok(())
     }
 }
