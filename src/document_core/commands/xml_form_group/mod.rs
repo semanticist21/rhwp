@@ -50,11 +50,11 @@ fn field_parameters(raw: &str, command: &str) -> Option<String> {
     while let Ok(event) = reader.read_event() {
         match event {
             Event::Start(start)
-                if start.local_name().as_ref() == b"stringParam"
+                if start.local_name().as_ref() == "stringParam"
                     && start
                         .attributes()
                         .flatten()
-                        .any(|a| a.key.as_ref() == b"name" && a.value.as_ref() == b"Command") =>
+                        .any(|a| a.key.as_ref() == "name" && a.value.as_ref() == "Command") =>
             {
                 let range = reader.read_to_end(start.name()).ok()?;
                 let mut changed = raw.to_string();
