@@ -614,16 +614,37 @@ fn resolve_paragraph(
             if k != kind || change != id || i == 0 {
                 return Err(unsupported());
             }
-            let begin = &tracking.items[i - 1];
+            let erase = (kind == tc::INSERT) != accept;
+            // HWPX는 삽입 표지와 그 안의 글자 모양 표지를 같은 순서에 둔다.
+            // 삽입을 수락할 때는 글을 지우지 않으므로 글자 모양 표지를 남기고 바깥 표지만 제거한다.
+            let begin_index = if kind == tc::INSERT && accept {
+                tracking.items[..i]
+                    .iter()
+                    .rposition(|entry| {
+                        !matches!(
+                            entry.item,
+                            TrackedItem::Begin {
+                                kind: tc::CHAR_SHAPE,
+                                ..
+                            } | TrackedItem::End {
+                                kind: tc::CHAR_SHAPE,
+                                ..
+                            }
+                        )
+                    })
+                    .ok_or_else(unsupported)?
+            } else {
+                i - 1
+            };
+            let begin = &tracking.items[begin_index];
             if !matches!(begin.item,TrackedItem::Begin{kind:k,change,mark:m} if k==kind && change==id && m==mark)
             {
                 return Err(unsupported());
             }
             let a = p.utf16_pos_to_char_idx(begin.pos);
             let b = p.utf16_pos_to_char_idx(at);
-            let erase = (kind == tc::INSERT) != accept;
             if erase
-                && (covered_by_other(&tracking.items[..i - 1], id)
+                && (covered_by_other(&tracking.items[..begin_index], id)
                     || !plain_span(p, a, b)
                     || axis(p, a) != begin.pos
                     || axis(p, b) != at
@@ -631,7 +652,9 @@ fn resolve_paragraph(
             {
                 return Err(unsupported());
             }
-            p.tracking.as_mut().unwrap().items.drain(i - 1..=i);
+            let items = &mut p.tracking.as_mut().unwrap().items;
+            items.remove(i);
+            items.remove(begin_index);
             if erase {
                 p.delete_text_at(a, b - a);
             }
@@ -1437,6 +1460,59 @@ mod tests {
                 );
                 assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
             }
+        }
+    }
+
+    #[test]
+    fn accepting_formatted_insertion_keeps_the_separate_format_change() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다라마바사").unwrap();
+        let date = "2026-12-02T06:15:00Z";
+        core.record_text_edit(0, 0, &[], 2, 2, "검수", "검토자", date, true)
+            .unwrap();
+        let old = core.document.sections[0].paragraphs[0]
+            .char_shape_id_at(2)
+            .unwrap();
+        core.apply_char_format_native(0, 0, 2, 4, r#"{"fontSize":2600}"#)
+            .unwrap();
+        let new = core.document.sections[0].paragraphs[0]
+            .char_shape_id_at(2)
+            .unwrap();
+        let format = serde_json::json!([{
+            "kind": "CharShape", "sectionIndex": 0, "paragraphIndex": 0,
+            "charOffset": 2, "endCharOffset": 4,
+            "previousShapeId": old, "currentShapeId": new
+        }]);
+        assert_ne!(old, new);
+        core.record_format_changes_json(&format.to_string(), "검토자", date)
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let old = reopened.document.sections[0].paragraphs[0]
+                .char_shape_id_at(1)
+                .unwrap();
+            let new = reopened.document.sections[0].paragraphs[0]
+                .char_shape_id_at(2)
+                .unwrap();
+            assert_ne!(old, new);
+            assert!(reopened.decide_text_change(1, false).is_err());
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 2);
+            reopened.decide_text_change(1, true).unwrap();
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 1);
+            let p = &reopened.document.sections[0].paragraphs[0];
+            assert_eq!(p.text, "가나검수다라마바사");
+            assert_eq!(p.char_shape_id_at(2), Some(new));
+            assert_eq!(p.char_shape_id_at(3), Some(new));
+            reopened.decide_text_change(1, false).unwrap();
+            let p = &reopened.document.sections[0].paragraphs[0];
+            assert_eq!(p.text, "가나검수다라마바사");
+            assert_eq!(p.char_shape_id_at(2), Some(old));
+            assert_eq!(p.char_shape_id_at(3), Some(old));
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 0);
         }
     }
 
