@@ -68,6 +68,8 @@ pub struct PackageInfo {
     /// section XML의 `<hp:masterPage idRef="...">`와 manifest item id를 매칭해
     /// 명시적으로 연결하기 위한 원본 정보다.
     pub master_page_items: Vec<PackageItem>,
+    /// 한글 XML 서식 파트의 선언 경로.
+    pub(crate) template_parts: Vec<(crate::model::xml_template::Part, String)>,
     /// BinData 항목 목록
     pub bin_data_items: Vec<PackageItem>,
 }
@@ -158,6 +160,24 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     // image 가 누락되어 HWP3 → HWPX 변환본의 image 가 표시되지 않음.
     // 정정: media_type 이 image/* 인 모든 item 도 수집.
     for (id, href, media_type, is_embedded) in &all_items {
+        if let Some(part) = crate::model::xml_template::Part::ALL
+            .into_iter()
+            .find(|p| p.id() == id || p.path() == href)
+        {
+            if !is_embedded
+                || info
+                    .template_parts
+                    .iter()
+                    .any(|(existing, _)| *existing == part)
+            {
+                return Err(HwpxError::ConversionError(format!(
+                    "XML 서식 파트 선언을 확인할 수 없습니다: {href}"
+                )));
+            }
+            info.template_parts.push((part, href.clone()));
+            continue;
+        }
+
         let is_image = media_type.starts_with("image/");
         let is_bin_data_path = href.starts_with("BinData/") || href.contains("/BinData/");
         // [#1891] 외부 참조(isEmbeded="0")는 media-type 과 무관하게 BinData 항목이다.

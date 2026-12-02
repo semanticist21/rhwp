@@ -390,6 +390,17 @@ where
         .map_err(storage_error)?;
     // [#8374] Scripts 는 이 파일의 압축 비트를 따른다 — 원본과 형태가 다르면 맞춘다.
     for (path, bytes) in &mut extra_streams {
+        if let Some(part) = crate::model::xml_template::Part::ALL
+            .into_iter()
+            .find(|p| p.matches_stream(path))
+        {
+            if let Some(converted) = part
+                .for_hwp(doc, compressed)
+                .map_err(SerializeError::UnsupportedInput)?
+            {
+                *bytes = converted;
+            }
+        }
         if path.trim_start_matches('/') == "Scripts/DefaultJScript" {
             if let Some(converted) =
                 crate::model::form_script::script_stream_for_hwp(doc, bytes, compressed)

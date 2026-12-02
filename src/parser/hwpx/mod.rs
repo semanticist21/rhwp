@@ -989,6 +989,17 @@ fn parse_hwpx_package(
             stored_rows_before_hancom_2020: false,
         },
     };
+    for part in crate::model::xml_template::Part::ALL {
+        let declared = package_info.template_parts.iter().find(|(p, _)| *p == part);
+        let path = match declared {
+            Some((_, href)) => href.as_str(),
+            None if reader.contains_entry(part.path()) => part.path(),
+            None => continue,
+        };
+        let bytes = reader.read_xml_bytes_limited(path, reader::MAX_XML_SIZE)?;
+        part.write(&mut doc, &bytes)
+            .map_err(HwpxError::ConversionError)?;
+    }
     // HWP3-origin 마커가 있으면 계보를 복원한다 — 직파싱 HWP3 와 같은
     // 레이아웃 계약(저장-스텝)을 밟아 왕복 등식이 성립한다.
     if doc

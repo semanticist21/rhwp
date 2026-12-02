@@ -516,12 +516,26 @@ where
             is_embedded: entry.is_embedded,
         });
     }
+    let mut template_parts = Vec::new();
+    for part in crate::model::xml_template::Part::ALL {
+        if let Some(bytes) = part.read(doc).map_err(SerializeError::UnsupportedInput)? {
+            z.write_deflated(part.path(), &bytes)?;
+            template_parts.push(part);
+        }
+    }
+    if template_parts.is_empty() && doc.header.flags & crate::model::xml_template::HEADER_FLAG != 0
+    {
+        return Err(SerializeError::UnsupportedInput(
+            "XML 서식 데이터를 찾을 수 없습니다".into(),
+        ));
+    }
     let content_hpf = content::write_content_hpf_with_parts(
         &section_hrefs,
         &content_bin_entries,
         &master_items,
         doc.hwpx_aux_entry("Contents/content.hpf"),
         &converted_script_items,
+        &template_parts,
         !memo_links.is_empty(),
     )?;
     z.write_deflated("Contents/content.hpf", &content_hpf)?;
