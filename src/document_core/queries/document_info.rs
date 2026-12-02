@@ -298,13 +298,11 @@ fn summary_from_stream(data: &[u8]) -> Option<DocumentSummary> {
     })
 }
 
-fn write_summary_stream(original: Option<&[u8]>, summary: &DocumentSummary) -> Vec<u8> {
-    let mut set = original
-        .and_then(PropertySet::parse)
-        .unwrap_or_else(|| PropertySet {
-            head: SUMMARY_HEADER.to_vec(),
-            props: Vec::new(),
-        });
+fn write_summary_stream(original: Option<PropertySet>, summary: &DocumentSummary) -> Vec<u8> {
+    let mut set = original.unwrap_or_else(|| PropertySet {
+        head: SUMMARY_HEADER.to_vec(),
+        props: Vec::new(),
+    });
     for (pid, value) in [
         (PID_TITLE, &summary.title),
         (PID_SUBJECT, &summary.subject),
@@ -610,7 +608,53 @@ fn count_objects(paragraphs: &[Paragraph], n: &mut ObjectCount) {
     }
 }
 
+/// 내보낼 동안에만 저장 정보를 바꾸고 되돌릴 원문. 본문과 실행 취소 이력은 복사하지 않는다.
+pub struct OriginalDocumentSummary {
+    streams: Vec<Vec<u8>>,
+    manifest: Option<Vec<u8>>,
+}
+
 impl DocumentCore {
+    pub fn capture_document_summary(&self) -> OriginalDocumentSummary {
+        OriginalDocumentSummary {
+            streams: self
+                .document
+                .extra_streams
+                .iter()
+                .filter(|(path, _)| is_summary_stream(path))
+                .map(|(_, bytes)| bytes.clone())
+                .collect(),
+            manifest: self
+                .document
+                .hwpx_aux_entry(CONTENT_HPF)
+                .map(<[u8]>::to_vec),
+        }
+    }
+
+    pub fn restore_document_summary(&mut self, original: OriginalDocumentSummary) {
+        // update_document_summary는 기존 항목을 제자리에서 고치고, 없는 항목만 끝에 붙인다.
+        let mut streams = original.streams.into_iter();
+        self.document.extra_streams.retain_mut(|(path, value)| {
+            if !is_summary_stream(path) {
+                return true;
+            }
+            if let Some(bytes) = streams.next() {
+                *value = bytes;
+                true
+            } else {
+                false
+            }
+        });
+        let entries = &mut self.document.hwpx_aux_entries;
+        if let Some(i) = entries.iter().position(|(path, _)| path == CONTENT_HPF) {
+            if let Some(bytes) = original.manifest {
+                entries[i].1 = bytes;
+            } else {
+                entries.remove(i);
+            }
+        }
+    }
+
     /// 문서 요약을 읽는다. HWPX 의 metadata 가 있으면 그것을, 없으면 HWP 요약 스트림을 읽는다.
     pub fn document_summary(&self) -> DocumentSummary {
         let doc = &self.document;
@@ -636,7 +680,11 @@ impl DocumentCore {
         let mut wrote = false;
         for (path, data) in doc.extra_streams.iter_mut() {
             if is_summary_stream(path) {
-                *data = write_summary_stream(Some(data), &summary);
+                // 손대지 않은 FILETIME의 100ns와 원래 문자열 형식을 보존한다.
+                *data = match PropertySet::parse(data) {
+                    Some(set) => write_summary_stream(Some(set), &patch),
+                    None => write_summary_stream(None, &summary),
+                };
                 wrote = true;
             }
         }
@@ -915,7 +963,7 @@ mod tests {
             props: vec![(0x0E, vec![3, 0, 0, 0, 7, 0, 0, 0])],
         };
         base.set(PID_AUTHOR, lpwstr("아주 긴 원래 지은이"));
-        let bytes = write_summary_stream(Some(&base.to_bytes()), &summary);
+        let bytes = write_summary_stream(Some(base), &summary);
         let set = PropertySet::parse(&bytes).unwrap();
         assert_eq!(set.get(0x0E), Some(&[3, 0, 0, 0, 7, 0, 0, 0][..]));
         let read = summary_from_stream(&bytes).unwrap();
@@ -924,6 +972,49 @@ mod tests {
         assert_eq!(read.subject.as_deref(), Some(""));
         assert_eq!(read.created_at.as_deref(), Some("2010-02-06T10:09:42Z"));
         assert_eq!(read.last_saved_at, None);
+    }
+
+    #[test]
+    fn temporary_summary_restores_original_storages_and_stamp_only_patches_named_fields() {
+        let mut core = DocumentCore::new_empty();
+        let ft = 127_397_241_120_310_000u64;
+        let stream = PropertySet {
+            head: SUMMARY_HEADER.to_vec(),
+            props: vec![
+                (PID_CREATED, filetime(ft)),
+                (PID_LAST_SAVED, filetime(ft + 1)),
+            ],
+        }
+        .to_bytes();
+        let hpf = br#"<opf:metadata><opf:meta name="ModifiedDate" content="text">2004-09-15T12:15:12.031+00:00</opf:meta></opf:metadata>"#;
+        let stamp = r#"{"lastSavedBy":"Kim","lastSavedAt":"2026-12-01T08:00:00Z"}"#;
+        for (has_stream, has_hpf) in [(false, false), (false, true), (true, false), (true, true)] {
+            core.document.extra_streams = has_stream
+                .then(|| ("/HwpSummaryInformation".into(), stream.clone()))
+                .into_iter()
+                .collect();
+            core.document.hwpx_aux_entries = has_hpf
+                .then(|| (CONTENT_HPF.into(), hpf.to_vec()))
+                .into_iter()
+                .collect();
+            let original = core.capture_document_summary();
+            let before = (
+                core.document.extra_streams.clone(),
+                core.document.hwpx_aux_entries.clone(),
+            );
+            core.set_document_summary_json(stamp).unwrap();
+            assert_eq!(
+                core.document_summary().last_saved_by.as_deref(),
+                Some("Kim")
+            );
+            if has_stream {
+                let set = PropertySet::parse(&core.document.extra_streams[0].1).unwrap();
+                assert_eq!(set.get(PID_CREATED).and_then(prop_filetime), Some(ft));
+            }
+            core.restore_document_summary(original);
+            assert_eq!(core.document.extra_streams, before.0);
+            assert_eq!(core.document.hwpx_aux_entries, before.1);
+        }
     }
 
     #[test]

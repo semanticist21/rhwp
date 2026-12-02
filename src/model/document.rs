@@ -642,6 +642,16 @@ impl Document {
         })
     }
 
+    /// 선택한 글을 가린 뒤, 원문을 담을 수 있는 입력 파일의 미리보기를 두 저장 형식에서 모두 무효화한다.
+    pub fn discard_saved_previews(&mut self) {
+        self.preview = None;
+        self.extra_streams.retain(|(path, _)| {
+            !path.eq_ignore_ascii_case("/PrvText") && !path.eq_ignore_ascii_case("/PrvImage")
+        });
+        self.hwpx_aux_entries
+            .retain(|(path, _)| !path.starts_with("Preview/"));
+    }
+
     /// HWPX 원본 보조 엔트리를 경로로 조회한다.
     ///
     /// 직렬화기가 하드코딩 상수 대신 원본 바이트를 출력할지 결정할 때 사용한다.
@@ -1078,6 +1088,36 @@ mod tests {
         let doc = Document::default();
         assert_eq!(doc.sections.len(), 0);
         assert_eq!(doc.doc_properties.section_count, 0);
+    }
+
+    #[test]
+    fn discards_saved_preview_in_both_formats_only() {
+        let mut document = Document::default();
+        document.preview = Some(Preview {
+            text: Some("이전 전화번호".to_string()),
+            image: None,
+        });
+        document.extra_streams = ["/PrvText", "/PrvImage", "/DocOptions/Other"]
+            .map(|path| (path.to_string(), vec![1]))
+            .into();
+        document.hwpx_aux_entries = [
+            "Preview/PrvText.txt",
+            "Preview/PrvImage.png",
+            "Preview/PrvImage.bmp",
+            "settings.xml",
+        ]
+        .map(|path| (path.to_string(), vec![2]))
+        .into();
+        document.discard_saved_previews();
+        assert!(document.preview.is_none());
+        assert_eq!(
+            document.extra_streams,
+            [("/DocOptions/Other".into(), vec![1])]
+        );
+        assert_eq!(
+            document.hwpx_aux_entries,
+            [("settings.xml".into(), vec![2])]
+        );
     }
 
     #[test]

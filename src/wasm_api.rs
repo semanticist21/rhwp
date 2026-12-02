@@ -490,6 +490,12 @@ pub struct HwpDocument {
     core: DocumentCore,
 }
 
+/// 임시 저장 정보를 쓰기 전의 HWP 요약 스트림과 HWPX 패키지 원문.
+#[wasm_bindgen]
+pub struct SavedSummarySource {
+    original: crate::document_core::queries::document_info::OriginalDocumentSummary,
+}
+
 /// 한 번의 문서 내보내기 결과.
 ///
 /// 바이트와 content-loss 보고서가 같은 객체에 있어 다른 저장의 상태와 섞이지 않는다.
@@ -846,6 +852,12 @@ impl HwpDocument {
         DocumentCore::from_bytes(data)
             .map(|core| HwpDocument { core })
             .map_err(|e| e.into())
+    }
+
+    /// 선택한 개인 정보를 실제로 바꾼 뒤 저장할 때 예전 텍스트·그림 미리보기를 내보내지 않는다.
+    #[wasm_bindgen(js_name = discardSavedPreviews)]
+    pub fn discard_saved_previews(&mut self) {
+        self.core.document_mut().discard_saved_previews();
     }
 
     /// 현재 WASM 빌드에서 PDF 입력을 사용할 수 있는지 문서 생성 전에 조회한다.
@@ -9093,6 +9105,22 @@ impl HwpDocument {
         self.core
             .set_document_summary_json(json)
             .map_err(|e| e.into())
+    }
+
+    /// 내보내기 한 번에만 사용할 요약을 설정한다. 반환값으로 restoreDocumentSummary를 호출해 원문을 되돌린다.
+    #[wasm_bindgen(js_name = setTemporaryDocumentSummary)]
+    pub fn set_temporary_document_summary(
+        &mut self,
+        json: &str,
+    ) -> Result<SavedSummarySource, JsValue> {
+        let original = self.core.capture_document_summary();
+        self.set_document_summary(json)?;
+        Ok(SavedSummarySource { original })
+    }
+
+    #[wasm_bindgen(js_name = restoreDocumentSummary)]
+    pub fn restore_document_summary_source(&mut self, saved: SavedSummarySource) {
+        self.core.restore_document_summary(saved.original);
     }
 
     /// 문서에 든 그림 파일(BinData) — 삽입·연결, 경로, 처음 그리는 쪽. 문서 정보 > 그림 정보.

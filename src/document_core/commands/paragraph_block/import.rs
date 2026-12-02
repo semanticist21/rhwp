@@ -1,6 +1,7 @@
 //! Cross-document preflight and staged boundary insertion.
 mod remap;
 mod resources;
+mod section_layout;
 use super::{
     invalid, owned, validation, ParagraphBlockBudget, ParagraphBlockLimits,
     RepeatParagraphBlockRequest,

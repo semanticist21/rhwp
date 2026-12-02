@@ -108,6 +108,30 @@ pub(super) fn collect(
     Ok(scan.seen)
 }
 
+/// 구역 정의가 가리키는 개요 번호와 쪽 테두리·배경의 글꼴·그림까지 검사한다.
+pub(crate) fn layout_resources(
+    doc: &Document,
+    section: usize,
+    limit: usize,
+) -> Result<BTreeSet<Resource>, Error> {
+    let def = &doc.sections[section].section_def;
+    let mut scan = Scan {
+        doc,
+        outline: def.outline_numbering_id,
+        remaining: limit,
+        seen: BTreeSet::new(),
+        pending: Vec::new(),
+    };
+    if def.outline_numbering_id != 0 {
+        scan.add(Resource::Number(def.outline_numbering_id), &[])?;
+    }
+    for fill in std::iter::once(&def.page_border_fill).chain(&def.extra_page_border_fills) {
+        scan.border(fill.border_fill_id, &[])?;
+    }
+    scan.drain(&[])?;
+    Ok(scan.seen)
+}
+
 struct Scan<'a> {
     doc: &'a Document,
     outline: u16,

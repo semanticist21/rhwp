@@ -2,7 +2,7 @@
 mod references;
 mod resources;
 mod support;
-pub(super) use resources::Resource;
+pub(super) use resources::{layout_resources, Resource};
 pub(super) use support::paths;
 
 use super::{ParagraphBlockBudget, RepeatParagraphBlockRequest};

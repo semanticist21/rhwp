@@ -303,6 +303,52 @@ impl DocumentCore {
         );
     }
 
+    /// 다른 문서의 독립 구역을 끼운다. 앞에 삽입할 때 기존 첫 문단의 책갈피·번호·머리말을 건드리지 않는다.
+    pub(crate) fn insert_imported_section(
+        &mut self,
+        at: usize,
+        def: crate::model::document::SectionDef,
+        columns: ColumnDef,
+        replace_empty: bool,
+    ) {
+        let reuse = replace_empty
+            && self.document.sections.get(at).is_some_and(|sec| {
+                sec.paragraphs.len() == 1
+                    && sec.paragraphs[0].text.is_empty()
+                    && sec.paragraphs[0]
+                        .controls
+                        .iter()
+                        .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+                    && sec.trailing_lists.is_none()
+                    && sec.section_def.master_pages.is_empty()
+                    && sec.section_def.extra_child_records.is_empty()
+            });
+        let mut first = Paragraph::new_empty();
+        insert_leading_control_at(&mut first, 0, Control::SectionDef(Box::new(def.clone())));
+        insert_leading_control_at(&mut first, 1, Control::ColumnDef(columns));
+        first.column_type = ColumnBreakType::Section;
+        first.raw_break_type = SECTION_START_BREAK;
+        first.invalidate_layout_inputs();
+        let new = Section {
+            section_def: def,
+            paragraphs: vec![first],
+            trailing_lists: None,
+            raw_stream: None,
+            raw_provenance: None,
+        };
+        self.flush_cell_format_vpos();
+        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        if reuse {
+            self.document.sections[at] = new;
+        } else {
+            self.document.sections.insert(at, new);
+        }
+        if tail_sealed {
+            self.document.seal_section_tail_provenance();
+        }
+        self.rebuild_after_section_change(at);
+    }
+
     /// 구역 수가 바뀌면 구역 번호로 맞춘 파생 상태를 모두 다시 만들고 주석 번호를 다시 매긴다.
     fn rebuild_after_section_change(&mut self, section_idx: usize) {
         self.rebuild_derived_state();

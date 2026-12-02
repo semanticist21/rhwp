@@ -16,6 +16,24 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// 문서 끼워 넣기의 쪽 모양 유지. 원본 문서는 바꾸지 않는다.
+    #[wasm_bindgen(js_name = importSectionLayout)]
+    pub fn import_section_layout(
+        &mut self,
+        source: &HwpDocument,
+        from: u32,
+        to: u32,
+        replace_empty: bool,
+    ) -> Result<(), JsValue> {
+        self.import_section_layout_native(
+            source.document(),
+            from as usize,
+            to as usize,
+            replace_empty,
+        )
+        .map_err(JsValue::from)
+    }
+
     /// Options JSON: {operation:{action,request},dryRun?:boolean}.
     /// Preview prepares detached changes; it never mutates or saves the document.
     #[wasm_bindgen(js_name = applyTemplateOperation)]
