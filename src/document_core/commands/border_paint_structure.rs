@@ -1009,7 +1009,8 @@ impl DocumentCore {
     }
 
     /// 칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
-    /// 그 테두리로 바꾼 뒤 고친다. 띠가 필요한 칸 안 표는 쪽 기준 그리기 차례를 증명할 수 없어 받지 않는다.
+    /// 그 테두리로 바꾼 뒤 고치고, 아니면 원본 그림을 같은 자리의 새 셀 변으로 옮기며 새 경계만 기본
+    /// 테두리로 그린다(`border_paint_rehome`).
     pub(super) fn edit_painted_table_by_path<R>(
         &mut self,
         si: usize,
@@ -1028,22 +1029,35 @@ impl DocumentCore {
             .get(para)
             .cloned()
             .ok_or_else(error)?;
-        let Some(mut prepared) = prepare_in(&self.document, &parent, ti, None)? else {
-            let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
-            return edit(table).map_err(HwpError::RenderError);
+        let (result, parent, fills) = match prepare_in(&self.document, &parent, ti, None) {
+            Ok(None) => {
+                let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
+                return edit(table).map_err(HwpError::RenderError);
+            }
+            Ok(Some(mut prepared)) if prepared.bands.is_none() => {
+                let Control::Table(table) = &mut prepared.parent.controls[ti] else {
+                    unreachable!()
+                };
+                let result = edit(table).map_err(HwpError::RenderError)?;
+                (result, prepared.parent, prepared.fills)
+            }
+            // 기본 테두리나 실선 띠로 증명되지 않는 그림은 건드리지 않는 변에 그대로 둔다.
+            _ => {
+                let mut parent = parent;
+                let (result, fills, _) = super::border_paint_rehome::edit_unproven(
+                    &self.document,
+                    &mut parent,
+                    ti,
+                    edit,
+                )?;
+                (result, parent, fills)
+            }
         };
-        if prepared.bands.is_some() {
-            return Err(error());
-        }
-        let Control::Table(table) = &mut prepared.parent.controls[ti] else {
-            unreachable!()
-        };
-        let result = edit(table).map_err(HwpError::RenderError)?;
         *self
             .get_cell_paragraphs_mut_by_path(si, pi, outer)?
             .get_mut(para)
-            .ok_or_else(error)? = prepared.parent;
-        self.document.doc_info.border_fills.extend(prepared.fills);
+            .ok_or_else(error)? = parent;
+        self.document.doc_info.border_fills.extend(fills);
         self.document.doc_info.raw_stream_dirty = true;
         self.document.sections[si].raw_stream = None;
         self.rebuild_resolved_styles();
@@ -1088,7 +1102,34 @@ impl DocumentCore {
         ti: usize,
         edit: StructureEdit,
     ) -> Result<(u16, u16), HwpError> {
-        if let Some(mut prepared) = prepare(&self.document, si, pi, ti)? {
+        let prepared = match prepare(&self.document, si, pi, ti) {
+            Err(_) if edit.topology() => {
+                // 실선과 같다고 증명할 수 없는 그림: 건드리지 않는 변은 원본 그림 그대로, 새 경계만 기본 테두리.
+                let mut parent = self.document.sections[si].paragraphs[pi].clone();
+                let (_, fills, outside) = super::border_paint_rehome::edit_unproven(
+                    &self.document,
+                    &mut parent,
+                    ti,
+                    |t| edit.apply(t, |_, _| {}),
+                )?;
+                let Control::Table(table) = &parent.controls[ti] else {
+                    unreachable!()
+                };
+                if outside {
+                    // 쪽 기준 바깥 조각은 원래 격자에 놓여 있으므로 실제 배치도 그 격자여야 한다.
+                    self.ensure_banded_layout_grid(table, si, pi, ti)?;
+                }
+                let counts = (table.row_count, table.col_count);
+                self.document.sections[si].paragraphs[pi] = parent;
+                self.document.doc_info.border_fills.extend(fills);
+                self.document.doc_info.raw_stream_dirty = true;
+                self.document.sections[si].raw_stream = None;
+                self.rebuild_resolved_styles();
+                return Ok(counts);
+            }
+            other => other?,
+        };
+        if let Some(mut prepared) = prepared {
             let Control::Table(table) = &mut prepared.parent.controls[ti] else {
                 unreachable!()
             };

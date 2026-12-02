@@ -365,7 +365,7 @@ fn collapse_unused_lines(table: &mut crate::model::table::Table) {
 fn error() -> HwpError {
     HwpError::RenderError("연속 실선 경계 띠의 구조 편집 범위를 표현할 수 없습니다".into())
 }
-fn append(p: &mut Paragraph, c: Control) {
+pub(super) fn append(p: &mut Paragraph, c: Control) {
     let mut positions = p.logical_control_positions();
     positions.push(p.text.chars().count());
     p.controls.push(c);

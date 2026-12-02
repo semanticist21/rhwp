@@ -2262,42 +2262,222 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
     }
 }
 
-/// 칸 안 표의 PDF 칸 테두리가 점선·무늬 그림이면 같은 굵기의 기본 테두리나 실선 띠로 바꿀 수 없다.
-/// 합치기는 그 까닭(실선 동등성)을 알리고 문서를 바꾸지 않는다. 실선이면 기본 테두리로 바꿔 합친다.
-#[test]
-fn nested_painted_tables_merge_only_when_the_paint_is_provable() {
-    for key in ["nested-dash-image", "nested-periodic-image"] {
-        let mut c = DocumentCore::from_pdf_bytes(
-            &std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join(format!("pdf/issue7998/{key}.pdf")),
-            )
-            .unwrap(),
-            &PdfImportOptions::default(),
+fn load_nested(key: &str) -> (DocumentCore, [(usize, usize, usize); 2]) {
+    let c = DocumentCore::from_pdf_bytes(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("pdf/issue7998/{key}.pdf")),
         )
+        .unwrap(),
+        &PdfImportOptions::default(),
+    )
+    .unwrap();
+    let ci = root(&c).0;
+    let (cell, para, inner) = root(&c)
+        .1
+        .cells
+        .iter()
+        .enumerate()
+        .find_map(|(i, cell)| {
+            cell.paragraphs.iter().enumerate().find_map(|(p, para)| {
+                para.controls
+                    .iter()
+                    .position(|c| matches!(c, Control::Table(_)))
+                    .map(|n| (i, p, n))
+            })
+        })
         .unwrap();
-        let ci = root(&c).0;
-        let (cell, para, inner) = root(&c)
-            .1
+    (c, [(ci, cell, para), (inner, 0, 0)])
+}
+/// 바깥 표 칸 안의 첫 표(다시 연 문서에서도 같은 표를 찾는다).
+fn nested(c: &DocumentCore, _path: &[(usize, usize, usize); 2]) -> Table {
+    root(c)
+        .1
+        .cells
+        .iter()
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|p| &p.controls)
+        .find_map(|ctrl| match ctrl {
+            Control::Table(t) => Some((**t).clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+/// 칸 테두리 그림 조각: (표 기준 x, y, 너비, 높이, 그림 잘라내기 또는 사각형, 변).
+type Piece = (i64, i64, u32, u32, [i32; 4], u8);
+fn pieces(t: &Table) -> std::collections::BTreeSet<Piece> {
+    let x: Vec<i64> = std::iter::once(0)
+        .chain(t.get_column_widths().iter().scan(0i64, |a, w| {
+            *a += i64::from(*w);
+            Some(*a)
+        }))
+        .collect();
+    let y: Vec<i64> = std::iter::once(0)
+        .chain(t.get_row_heights().iter().scan(0i64, |a, h| {
+            *a += i64::from(*h);
+            Some(*a)
+        }))
+        .collect();
+    let mut out = std::collections::BTreeSet::new();
+    for cell in &t.cells {
+        for ctrl in cell.paragraphs.iter().flat_map(|p| &p.controls) {
+            let (a, crop) = match ctrl {
+                Control::Picture(p) => (
+                    &p.common,
+                    [p.crop.left, p.crop.top, p.crop.right, p.crop.bottom],
+                ),
+                Control::Shape(s) => (s.common(), [0; 4]),
+                _ => continue,
+            };
+            let Some(tag) = a.cell_border_paint else {
+                continue;
+            };
+            assert_eq!(tag.sides, 0, "one side per source piece");
+            out.insert((
+                x[cell.col as usize]
+                    + i64::from(cell.padding.left)
+                    + i64::from(a.horizontal_offset as i32),
+                y[cell.row as usize]
+                    + i64::from(cell.padding.top)
+                    + i64::from(a.vertical_offset as i32),
+                a.width,
+                a.height,
+                crop,
+                tag.side as u8,
+            ));
+        }
+    }
+    out
+}
+fn reopened(c: &DocumentCore) -> [DocumentCore; 2] {
+    [
+        DocumentCore::from_bytes(&c.export_hwp_with_adapter_snapshot().unwrap()).unwrap(),
+        DocumentCore::from_bytes(&c.export_hwpx_native().unwrap()).unwrap(),
+    ]
+}
+
+/// 칸 안 표의 PDF 칸 테두리가 점선 그림·무늬 조각이라 실선과 같다고 증명할 수 없어도 한컴처럼
+/// 셀을 합친다. 합친 셀 안으로 사라진 변의 그림만 지우고, 나머지 변의 원본 그림은 같은 자리·같은
+/// 잘라내기 그대로 합친 셀로 옮긴다. 되돌리기와 HWP·HWPX 다시 열기도 그 상태를 지킨다.
+#[test]
+fn nested_dashed_paint_merges_keeping_every_untouched_edge_exact() {
+    for key in ["nested-dash-image", "nested-periodic-image"] {
+        let (mut c, path) = load_nested(key);
+        let table = nested(&c, &path);
+        let before = pieces(&table);
+        assert!(!before.is_empty(), "{key}: source paint is tagged");
+        // 합치면 사라지는 변: 첫 줄 두 칸 사이의 세로선(x=첫 칸 너비).
+        let mid = i64::from(table.get_column_widths()[0]);
+        let height = i64::from(table.get_row_heights()[0]);
+        let gone = |p: &Piece| p.5 < 2 && (p.0 - mid).abs() <= 250 && p.1 < height;
+        let kept: std::collections::BTreeSet<_> =
+            before.iter().filter(|p| !gone(p)).copied().collect();
+        assert!(kept.len() < before.len(), "{key}: the inner line had paint");
+        let fills_before: Vec<_> = table
             .cells
             .iter()
-            .enumerate()
-            .find_map(|(i, cell)| {
-                cell.paragraphs.iter().enumerate().find_map(|(p, para)| {
-                    para.controls
-                        .iter()
-                        .position(|c| matches!(c, Control::Table(_)))
-                        .map(|n| (i, p, n))
-                })
+            .map(|cell| {
+                c.document().doc_info.border_fills[cell.border_fill_id as usize - 1].clone()
             })
+            .collect();
+        let original = c.export_hwpx_native().unwrap();
+        let snapshot = c.save_snapshot_native();
+        c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)
+            .unwrap_or_else(|e| panic!("{key}: {e}"));
+        let merged = nested(&c, &path);
+        assert_eq!(merged.cells.len(), 3, "{key}");
+        assert_eq!(
+            pieces(&merged),
+            kept,
+            "{key}: untouched edges keep exact paint"
+        );
+        // 새 경계가 없으므로 기본 테두리는 그대로다.
+        assert_eq!(
+            c.document().doc_info.border_fills[merged.cells[0].border_fill_id as usize - 1],
+            fills_before[0],
+            "{key}"
+        );
+        let edited = c.export_hwpx_native().unwrap();
+        for n in reopened(&c) {
+            let t = nested(&n, &path);
+            assert_eq!(t.cells.len(), 3, "{key}");
+            assert_eq!(pieces(&t), kept, "{key}: reopened paint");
+        }
+        c.restore_snapshot_native(snapshot).unwrap();
+        assert_eq!(c.export_hwpx_native().unwrap(), original, "{key}: undo");
+        assert_eq!(pieces(&nested(&c, &path)), before, "{key}: undo");
+        for n in reopened(&c) {
+            assert_eq!(nested(&n, &path).cells.len(), 4, "{key}");
+            assert_eq!(pieces(&nested(&n, &path)), before, "{key}: undo reopened");
+        }
+        // 다시 합쳐도 같은 결과다.
+        c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)
             .unwrap();
-        let before = c.export_hwpx_native().unwrap();
-        let error = c
-            .merge_table_cells_by_path(0, 0, &[(ci, cell, para), (inner, 0, 0)], 0, 0, 0, 1)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("실선"), "{key}: {error}");
-        assert!(!error.contains("아직"), "{key}: {error}");
-        assert_eq!(c.export_hwpx_native().unwrap(), before, "{key}");
+        assert_eq!(c.export_hwpx_native().unwrap(), edited, "{key}: redo");
+    }
+}
+
+/// 셀을 나누면 새로 생긴 경계만 원본 점선에 가장 가까운 한컴 선(0.5pt 선의 2pt 켜짐·2pt 꺼짐은 파선)
+/// 으로 그리고, 원래 바깥 변의 그림은 새 셀 경계에서 잘라 나눠 같은 자리에 그대로 둔다.
+#[test]
+fn nested_dashed_paint_split_draws_only_the_new_line_natively() {
+    let (mut c, path) = load_nested("nested-dash-image");
+    let table = nested(&c, &path);
+    let before = pieces(&table);
+    let width = i64::from(table.get_column_widths()[0]);
+    let height = i64::from(table.get_row_heights()[0]);
+    c.split_table_cells_by_path(0, 0, &path, (0, 0, 0, 0), 1, 2, false, false)
+        .unwrap();
+    for t in std::iter::once(nested(&c, &path)).chain(reopened(&c).iter().map(|n| nested(n, &path)))
+    {
+        let after = pieces(&t);
+        // 나뉜 첫 칸의 위·아래 변 그림은 두 조각이 되고, 나머지 그림은 그대로다.
+        let untouched = |p: &&Piece| !(p.5 >= 2 && p.0 < width && p.1 < height);
+        assert_eq!(
+            after.iter().filter(untouched).collect::<Vec<_>>(),
+            before.iter().filter(untouched).collect::<Vec<_>>()
+        );
+        for side in [2u8, 3] {
+            let old: Vec<_> = before
+                .iter()
+                .filter(|p| p.5 == side && p.0 < width && p.1 < height)
+                .collect();
+            let new: Vec<_> = after
+                .iter()
+                .filter(|p| p.5 == side && p.0 < width && p.1 < height)
+                .collect();
+            assert_eq!((old.len(), new.len()), (1, 2));
+            // 두 조각은 원래 조각의 자리와 잘라내기 구간을 빈틈없이 나눈다.
+            assert_eq!(new[0].0, old[0].0);
+            assert_eq!(new[0].0 + i64::from(new[0].2), new[1].0);
+            assert_eq!(
+                new[1].0 + i64::from(new[1].2),
+                old[0].0 + i64::from(old[0].2)
+            );
+            assert_eq!((new[0].4[0], new[1].4[2]), (old[0].4[0], old[0].4[2]));
+            assert_eq!(new[0].4[2], new[1].4[0]);
+        }
+    }
+    // 새 세로선 양쪽 셀에만 파선 기본 테두리가 생긴다.
+    for (n, doc) in std::iter::once(&c).chain(reopened(&c).iter()).enumerate() {
+        let t = nested(doc, &path);
+        let fill = |r: u16, col: u16| {
+            let cell = t.cells.iter().find(|x| x.row == r && x.col == col).unwrap();
+            doc.document().doc_info.border_fills[cell.border_fill_id as usize - 1].clone()
+        };
+        let (left, right) = (fill(0, 0), fill(0, 1));
+        assert_eq!(left.borders[1].line_type, BorderLineType::Dash, "copy {n}");
+        assert_eq!(right.borders[0].line_type, BorderLineType::Dash, "copy {n}");
+        assert_eq!(left.borders[1].color, 0, "copy {n}");
+        for (f, side) in [
+            (&left, 0),
+            (&left, 2),
+            (&left, 3),
+            (&right, 1),
+            (&right, 2),
+            (&right, 3),
+        ] {
+            assert_eq!(f.borders[side].line_type, BorderLineType::None, "copy {n}");
+        }
     }
 }
