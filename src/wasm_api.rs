@@ -956,6 +956,30 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// 같은 작성자가 이전에 바꾼 문단 끝이면 반대 편집으로 원래 구조를 되살린다.
+    #[wasm_bindgen(js_name = reverseOwnParagraphBoundary)]
+    pub fn reverse_own_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        inserted: bool,
+        author: &str,
+    ) -> Result<bool, JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .reverse_own_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                inserted,
+                author,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// 나누거나 합친 문단 경계를 작성자와 함께 저장한다.
     #[wasm_bindgen(js_name = recordParagraphBoundary)]
     #[allow(clippy::too_many_arguments)]

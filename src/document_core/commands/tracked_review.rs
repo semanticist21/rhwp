@@ -191,18 +191,25 @@ fn own_insertion(
         {
             return None;
         }
-        let attrs = tc::change_attrs_from_record(
-            &tc::change_records(info)
-                .nth(change.checked_sub(1)? as usize)?
-                .data,
-        )?;
-        let id = attrs
-            .author_id
-            .checked_sub(1)
-            .or_else(|| (tc::author_records(info).count() == 1).then_some(0))?;
-        let who = tc::author_from_record(&tc::author_records(info).nth(id as usize)?.data)?;
-        (attrs.kind == "Insert" && who.name == author).then_some((index, change))
+        change_belongs_to(info, change, "Insert", author).then_some((index, change))
     })
+}
+
+fn change_belongs_to(info: &DocInfo, change: u32, kind: &str, author: &str) -> bool {
+    let Some(attrs) = change
+        .checked_sub(1)
+        .and_then(|i| tc::change_records(info).nth(i as usize))
+        .and_then(|r| tc::change_attrs_from_record(&r.data))
+    else {
+        return false;
+    };
+    let reviewer = attrs
+        .author_id
+        .checked_sub(1)
+        .or_else(|| (tc::author_records(info).count() == 1).then_some(0))
+        .and_then(|i| tc::author_records(info).nth(i as usize))
+        .and_then(|r| tc::author_from_record(&r.data));
+    attrs.kind == kind && reviewer.is_some_and(|who| who.name == author)
 }
 
 impl DocumentCore {
@@ -988,6 +995,10 @@ impl DocumentCore {
 
     /// 검증된 삽입·삭제의 원문과 결과를 적용한다. 한 부분이라도 해석할 수 없으면 문서 전체를 유지한다.
     pub fn decide_text_change(&mut self, id: u32, accept: bool) -> Result<(), HwpError> {
+        self.decide_change(id, accept, false)
+    }
+
+    fn decide_change(&mut self, id: u32, accept: bool, single: bool) -> Result<(), HwpError> {
         if self.document.header.distribution {
             return Err(unsupported());
         }
@@ -1065,7 +1076,7 @@ impl DocumentCore {
                 section.raw_stream = None;
             }
         }
-        if found == 0 {
+        if found == 0 || (single && found != 1) {
             return Err(unsupported());
         }
         doc.doc_info.extra_records.remove(index);

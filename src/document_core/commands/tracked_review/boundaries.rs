@@ -3,6 +3,57 @@ use super::*;
 use crate::model::paragraph::ParaMeta;
 
 impl DocumentCore {
+    /// 내가 방금 바꾼 한 문단 끝에서 반대 키를 누르면 변경을 한 번만 되돌린다.
+    pub fn reverse_own_paragraph_boundary(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        offset: usize,
+        inserted: bool,
+        author: &str,
+    ) -> Result<bool, HwpError> {
+        let p = self.code_paragraph_mut(section, parent, path)?;
+        let Some(history) = p.tracking.as_ref() else {
+            return Ok(false);
+        };
+        let pos = axis(p, offset);
+        let kind = if inserted { tc::INSERT } else { tc::DELETE };
+        let mut ids = history
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| match entry.item {
+                TrackedItem::Begin {
+                    kind: k, change, ..
+                } if k == kind
+                    && entry.pos == pos
+                    && tc::ParagraphTracking::boundary_len(&history.items[i..])
+                        == if inserted { 2 } else { 3 } =>
+                {
+                    Some(change)
+                }
+                _ => None,
+            });
+        let Some(id) = ids.next() else {
+            return Ok(false);
+        };
+        if ids.next().is_some()
+            || !change_belongs_to(
+                &self.document.doc_info,
+                id,
+                if inserted { "Insert" } else { "Delete" },
+                author,
+            )
+        {
+            return Err(HwpError::RenderError(
+                "이 문단 끝의 변경을 검토 창에서 먼저 수락하거나 거절해 주세요.".into(),
+            ));
+        }
+        self.decide_change(id, false, true)?;
+        Ok(true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn record_paragraph_boundary(
         &mut self,
@@ -178,6 +229,25 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_boundaries_reverse_only_the_single_change_owned_by_the_typist() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.document.sections[0].paragraphs[0].insert_text_at(0, "원고끝");
+        core.split_paragraph_native(0, 0, 2, None).unwrap();
+        core.record_paragraph_boundary(0, 0, &[], 2, None, "검토자", "2026-12-02T06:15:00Z")
+            .unwrap();
+        assert!(core
+            .reverse_own_paragraph_boundary(0, 0, &[], 2, true, "다른 사람")
+            .is_err());
+        assert_eq!(core.document.sections[0].paragraphs.len(), 2);
+        assert!(core
+            .reverse_own_paragraph_boundary(0, 0, &[], 2, true, "검토자")
+            .unwrap());
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "원고끝");
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+    }
 
     #[test]
     fn paragraph_boundaries_move_together_when_typing_splitting_and_merging() {
