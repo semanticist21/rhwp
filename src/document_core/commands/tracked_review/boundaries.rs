@@ -275,6 +275,24 @@ pub(super) fn resolve(
                         })
                         .count();
                 let following_start = boundary + 1;
+                if accept
+                    && history.items[following_start..]
+                        .iter()
+                        .take_while(|entry| !matches!(entry.item, TrackedItem::Break(_)))
+                        .any(|entry| {
+                            matches!(
+                                entry.item,
+                                TrackedItem::Begin {
+                                    kind: tc::PARA_SHAPE,
+                                    ..
+                                }
+                            )
+                        })
+                {
+                    return Err(HwpError::RenderError(
+                        "뒤 문단의 서식 변경을 먼저 수락하거나 거절해 주세요.".into(),
+                    ));
+                }
                 if !accept
                     && (history.items[..i].iter().any(|m| m.pos > pos)
                         || history.items[following_start..].iter().any(|m| m.pos < pos))
@@ -436,6 +454,63 @@ mod tests {
                     .collect::<Vec<_>>();
                 assert_eq!(lines, ["하나", "둘셋"]);
             }
+        }
+    }
+
+    #[test]
+    fn paragraph_boundaries_keep_the_right_paragraph_format_review_actionable() {
+        let date = "2026-12-02T06:15:00Z";
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞문단뒤문단").unwrap();
+        core.split_paragraph_native(0, 0, 3, None).unwrap();
+        let previous = core.document.sections[0].paragraphs[1].para_shape_id;
+        core.apply_para_format_native(0, 1, r#"{"lineSpacing":200}"#)
+            .unwrap();
+        let current = core.document.sections[0].paragraphs[1].para_shape_id;
+        let rows = serde_json::json!([{"kind":"ParaShape","sectionIndex":0,"paragraphIndex":1,"charOffset":0,"endCharOffset":0,"previousShapeId":previous,"currentShapeId":current}]);
+        core.record_format_changes_json(&rows.to_string(), "작성자", date)
+            .unwrap();
+        core.record_boundary_before_merge(0, 0, &[], 3, "작성자", date)
+            .unwrap();
+        core.merge_paragraph_native(0, 1).unwrap();
+
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let format_review = reopened.format_change_review_json(1).unwrap();
+            let format = serde_json::from_str::<serde_json::Value>(&format_review).unwrap();
+            assert_eq!(format["canDecide"], true);
+            let before = reopened.export_hwpx_native().unwrap();
+            let error = reopened.decide_text_change(2, true).unwrap_err();
+            assert!(error.to_string().contains("뒤 문단의 서식 변경"));
+            assert_eq!(reopened.export_hwpx_native().unwrap(), before);
+            assert_eq!(
+                reopened.format_change_review_json(1).unwrap(),
+                format_review
+            );
+
+            reopened.decide_text_change(2, false).unwrap();
+            let ps = &reopened.document.sections[0].paragraphs;
+            assert_eq!(
+                (ps[0].text.as_str(), ps[1].text.as_str()),
+                ("앞문단", "뒤문단")
+            );
+            assert_eq!(ps[1].para_shape_id, current);
+            reopened.decide_text_change(1, false).unwrap();
+            assert_eq!(
+                reopened.document.sections[0].paragraphs[1].para_shape_id,
+                previous
+            );
+
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            reopened.decide_text_change(1, true).unwrap();
+            reopened.decide_text_change(1, true).unwrap();
+            let ps = &reopened.document.sections[0].paragraphs;
+            assert_eq!(ps.len(), 1);
+            assert_eq!(ps[0].text, "앞문단뒤문단");
         }
     }
 
