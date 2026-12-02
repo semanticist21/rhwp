@@ -76,6 +76,8 @@ impl DocumentCore {
         if let Some(shapes) = add_memo {
             set_memo_shapes(&mut self.document.doc_info, &shapes);
         }
+        // 옮긴 자원과 메모 모양은 DocInfo 에 들었다. 원본 DocInfo 스트림을 그대로 다시 쓰지 않는다.
+        self.document.doc_info.raw_stream_dirty = true;
         self.rebuild_resolved_styles();
         self.insert_imported_section(
             to,

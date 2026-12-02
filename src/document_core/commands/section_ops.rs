@@ -457,9 +457,11 @@ impl DocumentCore {
         self.flush_cell_format_vpos();
         let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
         let mut removed = self.document.sections.remove(index);
-        // 마지막 구역 끝에 쓰는 원본 메모 목록은 새 마지막 구역으로 옮긴다.
+        // 마지막 구역 끝에 쓰는 원본 메모 목록은 새 마지막 구역으로 옮긴다. 새 마지막 구역은 문서 메모 목록을
+        // 맡으므로 원본 스트림을 그대로 다시 쓰지 않는다.
         if index + 1 == count {
             self.keep_memo_groups(&mut removed, index - 1);
+            self.document.sections[index - 1].raw_stream = None;
         }
         if sealed {
             self.document.seal_section_tail_provenance();

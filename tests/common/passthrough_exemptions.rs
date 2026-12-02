@@ -447,6 +447,13 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "queries/document_info.rs",
+        "restore_document_summary",
+        Exempt::SurgicalRawEdit,
+        "update_document_summary 가 고친 요약 스트림(extra_streams)과 HWPX content.hpf 원문을 \
+         되돌리기용 원래 바이트로 바꿔 놓는다. 구역·DocInfo 패스스루와 무관하다.",
+    ),
+    (
+        "queries/document_info.rs",
         "set_document_summary_json",
         Exempt::SurgicalRawEdit,
         "JSON 을 풀어 update_document_summary 로 요약 원문만 고쳐 쓴다. 구역·DocInfo 패스스루와 무관하다.",
