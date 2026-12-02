@@ -75,6 +75,8 @@ enum Exempt {
     SessionState,
     /// 문서 전체를 교체·생성한다 — 패스스루가 새 문서와 함께 재설정된다.
     WholeDocument,
+    /// 구역 목록만 교체한다. 파일의 구역 목록은 모델에서 새로 쓰며 남겨 둔 구역의 본문은 그대로다.
+    SectionList,
     /// 무효화 대신 원본 스트림을 직접 수술(surgical)해 반영한다.
     SurgicalRawEdit,
     /// 패스스루 자체가 존재하지 않는 경로(HWP3 원본은 파서가 `raw_stream: None`).

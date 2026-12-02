@@ -401,6 +401,9 @@ fn unvalidated_range_tags_and_field_parameter_extensions_are_rejected() {
     c.document_mut().sections[0].paragraphs[1]
         .range_tags
         .push(Default::default());
+    assert!(c.validate_paragraph_block_native(&request()).is_ok());
+    // 바탕 범위는 복사할 수 있지만 종류를 알 수 없는 태그는 그대로 옮길 수 없다.
+    c.document_mut().sections[0].paragraphs[1].range_tags[0].tag = 0xff00_0000;
     assert_eq!(code(&c), "unsupported");
     c.document_mut().sections[0].paragraphs[1]
         .range_tags

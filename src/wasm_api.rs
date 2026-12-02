@@ -6526,8 +6526,12 @@ impl HwpDocument {
             {
                 return 0;
             }
-            self.document_mut().bin_data_content[index].data =
-                crate::model::bin_data::BinDataBytes::from_shared(data.to_vec());
+            let content = &mut self.document_mut().bin_data_content[index];
+            *content = crate::model::bin_data::BinDataContent::external_image(
+                content.id,
+                data.to_vec(),
+                std::mem::take(&mut content.extension),
+            );
             if !display_path.is_empty() {
                 self.document_mut()
                     .update_external_image_display_path(bin_data_id, display_path);

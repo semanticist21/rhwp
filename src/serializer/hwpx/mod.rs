@@ -537,12 +537,6 @@ where
             auxiliary_parts.push((part.id(), part.path(), part.mime()));
         }
     }
-    if auxiliary_parts.is_empty() && doc.header.flags & crate::model::xml_template::HEADER_FLAG != 0
-    {
-        return Err(SerializeError::UnsupportedInput(
-            "XML 서식 데이터를 찾을 수 없습니다".into(),
-        ));
-    }
     if bibliography.is_some() {
         auxiliary_parts.push((
             "bibliography",

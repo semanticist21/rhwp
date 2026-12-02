@@ -5,6 +5,60 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/document.rs",
+        "begin_group_snapshot_native",
+        Exempt::SessionState,
+        "임시 스냅샷에 현재 모델을 복사한다.",
+    ),
+    (
+        "commands/document.rs",
+        "commit_group_snapshot_native",
+        Exempt::SessionState,
+        "임시 스냅샷을 실행 취소 이력으로 옮긴다.",
+    ),
+    (
+        "commands/paragraph_block/import.rs",
+        "import_master_pages_native",
+        Exempt::DelegatesTo("import_master_pages_from_section"),
+        "원본 구역을 찾은 뒤 대상 바탕쪽 변경과 구역 원문 갱신을 위임한다.",
+    ),
+    (
+        "commands/paragraph_block/import/section_layout.rs",
+        "import_section_layout_native",
+        Exempt::DelegatesTo("commit"),
+        "자원 반영은 Resources::commit이 DocInfo를 갱신한다. 새 구역은 원본 스트림 없이 만들고 바탕쪽은 구역 원문을 따로 갱신한다.",
+    ),
+    (
+        "commands/section_ops.rs",
+        "remove_page_section",
+        Exempt::SectionList,
+        "선택한 구역을 문서에서 제거한다. 남은 구역의 본문은 유지하고 각주 번호 갱신은 공통 구역 갱신 경로가 맡는다.",
+    ),
+    (
+        "commands/tracked_review.rs",
+        "propose_text_change",
+        Exempt::DelegatesTo("record_text_edit"),
+        "기록 입력 경로가 변경 기록과 대상 구역 원문을 함께 갱신한다.",
+    ),
+    (
+        "queries/document_info.rs",
+        "restore_document_summary",
+        Exempt::SurgicalRawEdit,
+        "취소할 때 HWP 요약 스트림과 HWPX 문서 정보 원문을 직접 복원한다.",
+    ),
+    (
+        "queries/field_query.rs",
+        "convert_letters_at_path",
+        Exempt::DelegatesTo("edit_text_at_path"),
+        "본문과 내부 영역의 글자 변환을 공통 문단 갱신에 위임한다.",
+    ),
+    (
+        "queries/field_query.rs",
+        "mask_text_at_path",
+        Exempt::DelegatesTo("edit_text_at_path"),
+        "개인정보 가림 후 해당 영역의 원문과 조판을 공통 경로가 갱신한다.",
+    ),
+    (
         "commands/footnote_ops.rs",
         "insert_text_in_footnote_native",
         Exempt::DelegatesTo("insert_text_in_footnote_at_native"),
