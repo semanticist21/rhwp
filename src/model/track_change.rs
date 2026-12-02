@@ -283,40 +283,76 @@ pub struct ParagraphTracking {
 }
 
 impl ParagraphTracking {
-    /// 글 없이 문단 끝 하나를 가리키는 표지는 나란히 움직인다. 삭제에는 뒤 문단 머리까지 딸린다.
-    pub(crate) fn boundary_len(items: &[TrackedAt]) -> usize {
-        let [first, second, rest @ ..] = items else {
-            return 0;
+    /// 다시 연 문서는 삭제된 문단 끝의 표지를 빈 원문 조각 안에 담는다.
+    pub(crate) fn reopened_paragraph_deletion(items: &[TrackedAt]) -> Option<(&Paragraph, u32)> {
+        let [TrackedAt {
+            pos,
+            item: TrackedItem::Hidden(fragment),
+        }, TrackedAt {
+            pos: next,
+            item: TrackedItem::Break(_),
+        }, ..] = items
+        else {
+            return None;
+        };
+        if pos != next
+            || !fragment.text.is_empty()
+            || !fragment.controls.is_empty()
+            || !fragment.range_tags.is_empty()
+            || !fragment.orphan_field_ends.is_empty()
+            || !fragment.title_marks.is_empty()
+            || !fragment.markpen_marks.is_empty()
+        {
+            return None;
+        }
+        let pair = &fragment.tracking.as_ref()?.items;
+        if pair.len() != 2 || pair[0].pos != 0 {
+            return None;
+        }
+        let (kind, change) = Self::paragraph_end_pair(pair)?;
+        (kind == DELETE).then_some((fragment, change))
+    }
+
+    /// 같은 자리에서 시작하고 끝나는 문단 끝 표지 쌍.
+    pub(crate) fn paragraph_end_pair(items: &[TrackedAt]) -> Option<(u8, u32)> {
+        let [begin, end, ..] = items else {
+            return None;
         };
         let (
             TrackedItem::Begin { kind, change, mark },
             TrackedItem::End {
-                kind: k,
-                change: c,
-                mark: m,
+                kind: end_kind,
+                change: end_change,
+                mark: end_mark,
                 paraend: true,
             },
-        ) = (&first.item, &second.item)
+        ) = (&begin.item, &end.item)
         else {
-            return 0;
+            return None;
         };
-        if first.pos != second.pos
-            || kind != k
-            || change != c
-            || mark != m
-            || !matches!(*kind, INSERT | DELETE | CHAR_SHAPE | PARA_SHAPE)
-        {
-            return 0;
+        (begin.pos == end.pos && kind == end_kind && change == end_change && mark == end_mark)
+            .then_some((*kind, *change))
+    }
+
+    /// 글 없이 문단 끝 하나를 가리키는 표지는 나란히 움직인다. 삭제에는 뒤 문단 머리까지 딸린다.
+    pub(crate) fn boundary_len(items: &[TrackedAt]) -> usize {
+        if let Some((kind, _)) = Self::paragraph_end_pair(items) {
+            return match kind {
+                DELETE
+                    if items.get(2).is_some_and(|entry| {
+                        entry.pos == items[0].pos && matches!(entry.item, TrackedItem::Break(_))
+                    }) =>
+                {
+                    3
+                }
+                INSERT | DELETE | CHAR_SHAPE | PARA_SHAPE => 2,
+                _ => 0,
+            };
         }
-        if *kind == DELETE
-            && rest.first().is_some_and(|entry| {
-                entry.pos == first.pos && matches!(entry.item, TrackedItem::Break(_))
-            })
-        {
-            3
-        } else {
-            2
+        if Self::reopened_paragraph_deletion(items).is_some() {
+            return 2;
         }
+        0
     }
 
     /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.

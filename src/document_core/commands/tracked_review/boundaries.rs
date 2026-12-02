@@ -36,22 +36,23 @@ impl DocumentCore {
                 "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
             ));
         }
-        let mut ids = history
-            .items
-            .iter()
-            .enumerate()
-            .filter_map(|(i, entry)| match entry.item {
-                TrackedItem::Begin {
-                    kind: k, change, ..
-                } if k == kind
-                    && entry.pos == pos
-                    && tc::ParagraphTracking::boundary_len(&history.items[i..])
-                        == if inserted { 2 } else { 3 } =>
+        let mut ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
+            if entry.pos != pos {
+                return None;
+            }
+            if !inserted {
+                if let Some((_, id)) =
+                    tc::ParagraphTracking::reopened_paragraph_deletion(&history.items[i..])
                 {
-                    Some(change)
+                    return Some(id);
                 }
-                _ => None,
-            });
+            }
+            let items = &history.items[i..];
+            let (pair_kind, change) = tc::ParagraphTracking::paragraph_end_pair(items)?;
+            (pair_kind == kind
+                && tc::ParagraphTracking::boundary_len(items) == if inserted { 2 } else { 3 })
+            .then_some(change)
+        });
         let Some(id) = ids.next() else {
             return Ok(false);
         };
@@ -198,13 +199,27 @@ pub(super) fn resolve(
             let Some(history) = p.tracking.as_ref() else {
                 break;
             };
-            let Some(i) = history.items.windows(2).rposition(|items| {
-                matches!(
-                    (&items[0].item, &items[1].item),
-                    (TrackedItem::Begin {kind:k, change:c, mark:a}, TrackedItem::End {kind:l, change:d, mark:b, paraend:true})
-                    if *k == kind && k == l && *c == id && c == d && a == b && items[0].pos == items[1].pos
-                )
-            }) else { break };
+            let Some((i, marker_count, deleted_end_shape)) = history
+                .items
+                .windows(2)
+                .enumerate()
+                .rev()
+                .find_map(|(i, items)| {
+                    if kind == tc::DELETE {
+                        if let Some((fragment, change)) =
+                            tc::ParagraphTracking::reopened_paragraph_deletion(items)
+                        {
+                            if change == id {
+                                return Some((i, 1, fragment.char_shape_id_at(0)));
+                            }
+                        }
+                    }
+                    (tc::ParagraphTracking::paragraph_end_pair(items) == Some((kind, id)))
+                        .then_some((i, 2, None))
+                })
+            else {
+                break;
+            };
             let pos = history.items[i].pos;
             let char_index = p.utf16_pos_to_char_idx(pos);
             if axis(p, char_index) != pos || covered_by_other(&history.items[..i], id) {
@@ -234,10 +249,11 @@ pub(super) fn resolve(
                     paragraphs[index].merge_from(&right);
                 }
             } else if kind == tc::DELETE {
+                let boundary = i + marker_count;
                 let Some(TrackedAt {
                     pos: next_pos,
                     item: TrackedItem::Break(head),
-                }) = history.items.get(i + 2)
+                }) = history.items.get(boundary)
                 else {
                     return Err(unsupported());
                 };
@@ -258,24 +274,36 @@ pub(super) fn resolve(
                             *at < char_index && Paragraph::occupies_split_slot(ctrl)
                         })
                         .count();
+                let following_start = boundary + 1;
                 if !accept
                     && (history.items[..i].iter().any(|m| m.pos > pos)
-                        || history.items[i + 3..].iter().any(|m| m.pos < pos))
+                        || history.items[following_start..].iter().any(|m| m.pos < pos))
                 {
                     return Err(unsupported());
                 }
                 let p = &mut paragraphs[index];
                 if accept {
-                    p.tracking.as_mut().unwrap().items.drain(i..i + 3);
+                    p.tracking.as_mut().unwrap().items.drain(i..following_start);
                 } else {
                     // 경계에 겹친 양쪽의 숨은 원문은 보이는 글자 위치가 같다. 원래 저장 순서로 나눈다.
                     let mut left = p.tracking.take().unwrap();
-                    let mut following = left.items.split_off(i + 3);
+                    let mut following = left.items.split_off(following_start);
                     left.items.truncate(i);
                     for item in &mut following {
                         item.pos -= pos;
                     }
                     let mut right = p.split_at(split);
+                    if let Some(char_shape_id) = deleted_end_shape {
+                        if p.char_shape_id_at(char_index) != Some(char_shape_id) {
+                            // 문단 끝에만 붙어 있던 서식을 뒤 문단의 첫 글자와 섞지 않는다.
+                            let at = axis(p, char_index);
+                            p.char_shapes.retain(|shape| shape.start_pos < at);
+                            p.char_shapes.push(crate::model::paragraph::CharShapeRef {
+                                start_pos: at,
+                                char_shape_id,
+                            });
+                        }
+                    }
                     right.apply_meta(meta);
                     p.tracking = (!left.items.is_empty()).then_some(left);
                     right.tracking = (!following.is_empty()).then(|| {
@@ -420,23 +448,29 @@ mod tests {
                     core.create_blank_document_native().unwrap();
                     core.document.sections[0].paragraphs[0].insert_text_at(0, "원🔎끝");
                     core.split_paragraph_native(0, 0, 2, None).unwrap();
-                    let removed = if inserted {
-                        None
+                    if inserted {
+                        core.record_paragraph_boundary(
+                            0,
+                            0,
+                            &[],
+                            2,
+                            None,
+                            "검토자",
+                            "2026-12-02T06:15:00Z",
+                        )
+                        .unwrap();
                     } else {
-                        let meta = core.document.sections[0].paragraphs[1].capture_meta();
+                        core.record_boundary_before_merge(
+                            0,
+                            0,
+                            &[],
+                            2,
+                            "검토자",
+                            "2026-12-02T06:15:00Z",
+                        )
+                        .unwrap();
                         core.merge_paragraph_native(0, 1).unwrap();
-                        Some(meta)
-                    };
-                    core.record_paragraph_boundary(
-                        0,
-                        0,
-                        &[],
-                        2,
-                        removed,
-                        "검토자",
-                        "2026-12-02T06:15:00Z",
-                    )
-                    .unwrap();
+                    }
                     let reopen = |core: &mut DocumentCore| {
                         let doc = if hwp {
                             crate::parser::parse_hwp(
@@ -452,19 +486,31 @@ mod tests {
                         core.set_document(doc);
                     };
                     reopen(&mut core);
-                    core.decide_text_change(1, accept).unwrap_or_else(|e| {
-                        panic!("hwp={hwp} inserted={inserted} accept={accept}: {e}")
-                    });
+                    if !inserted && !accept {
+                        assert!(core
+                            .reverse_own_paragraph_boundary(0, 0, &[], 2, false, "다른 작성자")
+                            .is_err());
+                        // 경계 좌표에서 일반 글을 입력한 후에도 삭제 표지와 문단 머리가 같이 움직인다.
+                        core.insert_text_native(0, 0, 2, "추가").unwrap();
+                        reopen(&mut core);
+                        assert!(core
+                            .reverse_own_paragraph_boundary(0, 0, &[], 4, false, "검토자")
+                            .unwrap());
+                    } else {
+                        core.decide_text_change(1, accept).unwrap_or_else(|e| {
+                            panic!("hwp={hwp} inserted={inserted} accept={accept}: {e}")
+                        });
+                    }
                     reopen(&mut core);
                     let lines: Vec<_> = core.document.sections[0]
                         .paragraphs
                         .iter()
                         .map(|p| p.text.as_str())
                         .collect();
-                    let expected = if inserted == accept {
-                        vec!["원🔎", "끝"]
-                    } else {
-                        vec!["원🔎끝"]
+                    let expected = match (inserted, accept) {
+                        (false, false) => vec!["원🔎추가", "끝"],
+                        (true, true) => vec!["원🔎", "끝"],
+                        _ => vec!["원🔎끝"],
                     };
                     assert_eq!(
                         lines, expected,
