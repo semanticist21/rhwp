@@ -805,7 +805,7 @@ fn parse_paragraph_body(
                         final_run_end = None;
                         run_change = run_char_change(ce);
                         if let Some(change) = run_change {
-                            open_char_change(&mut text_parts, change);
+                            open_char_change(&mut text_parts, change, current_char_shape_id);
                         }
                         // 현재 UTF-16 위치에서 글자모양 변경 기록
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
@@ -1043,10 +1043,12 @@ fn parse_paragraph_body(
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
                         char_shape_changes.push((utf16_pos, current_char_shape_id));
                         final_run_end = run_char_change(ce).map(|change| {
-                            open_char_change(&mut text_parts, change);
+                            open_char_change(&mut text_parts, change, current_char_shape_id);
                             let index = text_parts.len();
-                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
-                            (index, change)
+                            let shape = current_char_shape_id.saturating_add(1);
+                            text_parts
+                                .push(track_mark_part(false, CHAR_SHAPE, change, shape, false));
+                            (index, change, shape)
                         });
                     }
                     b"rhwpHistoryLine" => {
@@ -1124,8 +1126,10 @@ fn parse_paragraph_body(
                     b"p" => break,
                     b"run" => {
                         if let Some(change) = run_change.take() {
-                            final_run_end = Some((text_parts.len(), change));
-                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
+                            let shape = current_char_shape_id.saturating_add(1);
+                            final_run_end = Some((text_parts.len(), change, shape));
+                            text_parts
+                                .push(track_mark_part(false, CHAR_SHAPE, change, shape, false));
                         }
                     }
                     _ => {}
@@ -2377,20 +2381,21 @@ fn run_char_change(e: &quick_xml::events::BytesStart) -> Option<u32> {
 }
 
 /// 글자 모양 변경 영역을 연다. 바로 앞에서 같은 기록이 닫혔으면 이어 붙인다.
-fn open_char_change(parts: &mut Vec<String>, change: u32) {
+fn open_char_change(parts: &mut Vec<String>, change: u32, shape: u32) {
+    let mark = shape.saturating_add(1);
     if parts.last().map(String::as_str)
-        == Some(track_mark_part(false, CHAR_SHAPE, change, 0, false).as_str())
+        == Some(track_mark_part(false, CHAR_SHAPE, change, mark, false).as_str())
     {
         parts.pop();
     } else {
-        parts.push(track_mark_part(true, CHAR_SHAPE, change, 0, false));
+        parts.push(track_mark_part(true, CHAR_SHAPE, change, mark, false));
     }
 }
 
 // 한글의 마지막 run에 걸린 글자 모양 변경은 저장 문단의 끝 표지까지 덮는다.
-fn finish_stored_char_run(parts: &mut [String], last: Option<(usize, u32)>) {
-    if let Some((at, change)) = last {
-        parts[at] = track_mark_part(false, CHAR_SHAPE, change, 0, true);
+fn finish_stored_char_run(parts: &mut [String], last: Option<(usize, u32, u32)>) {
+    if let Some((at, change, shape)) = last {
+        parts[at] = track_mark_part(false, CHAR_SHAPE, change, shape, true);
     }
 }
 

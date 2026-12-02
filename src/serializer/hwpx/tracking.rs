@@ -32,6 +32,7 @@ pub(super) enum Token<'a> {
     Char {
         begin: bool,
         change: u32,
+        empty_shape: Option<u32>,
     },
     Hidden(&'a Paragraph),
     /// 뒤 저장 문단의 머리와 그 문단 모양 변경 기록
@@ -102,15 +103,20 @@ pub(super) fn with_tokens<'a>(
                 continue;
             }
             TrackedItem::Begin { kind, change, mark } if *kind == CHAR_SHAPE => {
-                let _ = mark;
+                let zero = tracking.items[index + 1..].iter()
+                    .take_while(|next| next.pos == t.pos)
+                    .find(|next| matches!(next.item, TrackedItem::Begin { kind: CHAR_SHAPE, .. } | TrackedItem::End { kind: CHAR_SHAPE, .. } | TrackedItem::Break(_)))
+                    .is_some_and(|next| matches!(next.item, TrackedItem::End { kind: CHAR_SHAPE, change: end, .. } if end == *change));
                 Token::Char {
                     begin: true,
                     change: *change,
+                    empty_shape: mark.checked_sub(1).filter(|_| zero),
                 }
             }
             TrackedItem::End { kind, change, .. } if *kind == CHAR_SHAPE => Token::Char {
                 begin: false,
                 change: *change,
+                empty_shape: None,
             },
             TrackedItem::Begin { kind, change, mark } => {
                 let mark = if *mark == 0 {
@@ -344,7 +350,11 @@ where
                             ));
                         }
                     }
-                    Token::Char { begin, change } => {
+                    Token::Char {
+                        begin,
+                        change,
+                        empty_shape,
+                    } => {
                         let next = begin.then_some(*change);
                         let next_tags = &rest[gt..];
                         let closes_run = next_tags.starts_with("</hp:t></hp:run>")
@@ -360,6 +370,17 @@ where
                             }
                             out.push_str("</hp:run>");
                             reopen(&mut out, &mut run_at, next);
+                        }
+                        if let Some(shape) = empty_shape {
+                            // 같은 글 위치에 서로 다른 빈 run이 있으면 자리표는 다음 글의 run에 모인다.
+                            // 입력 파일에 남은 빈 run 자신의 모양을 그 구간에만 쓴다.
+                            let open = &out[run_at..];
+                            if let Some(start) = open.find(" charPrIDRef=\"") {
+                                let start = run_at + start + " charPrIDRef=\"".len();
+                                if let Some(end) = out[start..].find('"') {
+                                    out.replace_range(start..start + end, &shape.to_string());
+                                }
+                            }
                         }
                         active_char = next;
                         char_opened_at = begin.then_some(run_at);
@@ -436,6 +457,38 @@ mod empty_format_ranges {
         xml
     }
 
+    #[test]
+    fn adjacent_empty_format_runs_keep_their_own_character_shape() {
+        let xml = r#"<hs:sec xmlns:hs="urn:sec" xmlns:hp="urn:p"><hp:p>
+            <hp:run charPrIDRef="6"><hp:t>앞</hp:t></hp:run>
+            <hp:run charPrIDRef="98" charTcId="39"><hp:t/></hp:run>
+            <hp:run charPrIDRef="99" charTcId="35"><hp:t/></hp:run>
+            <hp:run charPrIDRef="101"><hp:t>뒤</hp:t></hp:run>
+        </hp:p></hs:sec>"#;
+        let parsed = crate::parser::hwpx::section::parse_hwpx_section(xml).unwrap();
+        let (runs, _, _) = super::super::section::render_paragraph_parts(
+            &parsed.paragraphs[0],
+            0,
+            &mut super::SerializeContext::default(),
+        );
+        let xml = format!(r#"<root xmlns:hp="urn:p">{runs}</root>"#);
+        let stored = roxmltree::Document::parse(&xml).unwrap();
+        let marked: Vec<_> = stored
+            .descendants()
+            .filter_map(|run| {
+                let id = run.attribute("charTcId")?;
+                assert!(run.descendants().all(|n| !n.is_text()));
+                Some((id, run.attribute("charPrIDRef").unwrap()))
+            })
+            .collect();
+        assert_eq!(marked, [("39", "98"), ("35", "99")]);
+        let text: String = stored
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect();
+        assert_eq!(text, "앞뒤");
+    }
     #[test]
     fn empty_final_runs_keep_their_format_and_neighboring_changes_in_both_formats() {
         let source = include_bytes!("../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");

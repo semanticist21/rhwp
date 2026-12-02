@@ -259,7 +259,8 @@ pub fn is_tracking_tag(tag: u32) -> bool {
 /// 이력 항목 하나.
 #[derive(Debug, Clone)]
 pub enum TrackedItem {
-    /// 영역 시작. `mark`는 HWPX `Id`(HWP에는 없어 0)다.
+    /// 영역 시작. 삽입·삭제의 `mark`는 HWPX `Id`다. 글자 모양에는 XML 표지 Id가 없어
+    /// 같은 자리에 겹친 빈 run의 현재 모양 번호+1을 보관한다. 0이면 원본 값이 없다.
     Begin { kind: u8, change: u32, mark: u32 },
     /// 영역 끝. `paraend`는 저장 문단 끝 표지까지 덮는다.
     End {
