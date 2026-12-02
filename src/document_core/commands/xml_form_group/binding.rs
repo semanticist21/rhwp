@@ -1,11 +1,12 @@
 //! 한글 XML 양식의 입력 상자는 Instance의 절대 위치와 양식 노드 번호를 함께 가진다.
 use roxmltree::{Document, Node};
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 #[derive(Clone, Debug)]
 pub(super) struct Binding<'a> {
     pub id: u32,
     pub path: Vec<usize>,
+    pub missing: bool,
     prefix: &'a str,
     tail: &'a str,
 }
@@ -43,19 +44,31 @@ impl<'a> Binding<'a> {
         if xpath.len() != length.parse::<usize>().ok()? {
             return None;
         }
-        let mut parts = xpath.split('/');
-        if !parts.next()?.is_empty() || parts.next()? != "XMLELEMENT" {
-            return None;
-        }
-        let path = parts
-            .map(|s| position(s, "XMLELEMENT"))
-            .collect::<Option<Vec<_>>>()?;
+        let path = if xpath.is_empty() {
+            Vec::new()
+        } else {
+            let mut parts = xpath.split('/');
+            if !parts.next()?.is_empty() || parts.next()? != "XMLELEMENT" {
+                return None;
+            }
+            parts
+                .map(|s| position(s, "XMLELEMENT"))
+                .collect::<Option<Vec<_>>>()?
+        };
         Some(Self {
             id: id.parse().ok()?,
             path,
+            missing: xpath.is_empty(),
             prefix,
             tail,
         })
+    }
+
+    pub fn resolve(mut self, exact: &BTreeMap<u32, Vec<usize>>) -> Option<Self> {
+        if self.missing {
+            self.path = exact.get(&self.id)?.clone();
+        }
+        Some(self)
     }
 
     pub fn command(&self, id: u32, path: &[usize]) -> String {
@@ -66,6 +79,69 @@ impl<'a> Binding<'a> {
         let set = format!("XNodeID:uint:{id} XPath:wstring:{}:{xpath} ", xpath.len());
         format!("{}XML:set:{}:{set}{}", self.prefix, set.len(), self.tail)
     }
+}
+
+/// 한글은 주소를 생략할 때 XNodeID에 XML DOM 노드 번호를 남긴다. 전체 말단과 전체
+/// 필드가 같은 간격으로 일대일 대응하는 경우에만 이 번호를 주소로 되돌린다.
+pub(super) fn stored_paths(
+    instance: &str,
+    ids: &BTreeMap<u32, Option<Vec<usize>>>,
+) -> Option<BTreeMap<u32, Vec<usize>>> {
+    if ids.values().all(Option::is_some) {
+        return Some(BTreeMap::new());
+    }
+    // 네임스페이스·엔터티·CDATA의 내부 노드 배치는 한글의 서식 시료로 확인되지 않았다.
+    if ids.len() < 2
+        || ["xmlns", "&", "<![CDATA["]
+            .iter()
+            .any(|token| instance.contains(token))
+    {
+        return None;
+    }
+    let tree = Document::parse(instance).ok()?;
+    let mut cursor = 0u64;
+    let mut stack = vec![(tree.root_element(), Vec::new())];
+    let mut leaves = Vec::new();
+    while let Some((node, path)) = stack.pop() {
+        if !node.has_tag_name("XMLELEMENT")
+            || !node.has_attribute("Name")
+            || !node.has_attribute("SchemaXPath")
+        {
+            return None;
+        }
+        let start = cursor;
+        // 요소 자체, 각 속성과 그 값의 텍스트 노드를 센다.
+        cursor += 1 + 2 * node.attributes().len() as u64;
+        let children = node.children().collect::<Vec<_>>();
+        if children.iter().all(Node::is_text) {
+            leaves.push((start, path));
+            cursor += children.len() as u64;
+        } else {
+            if !children.iter().all(Node::is_element) {
+                return None;
+            }
+            for (i, child) in children.into_iter().enumerate().rev() {
+                let mut next = path.clone();
+                next.push(i + 1);
+                stack.push((child, next));
+            }
+        }
+    }
+    if ids.len() != leaves.len() {
+        return None;
+    }
+    let first_slot = leaves.first()?.0;
+    let first_id = *ids.first_key_value()?.0;
+    let mut paths = BTreeMap::new();
+    for ((&id, known), (slot, path)) in ids.iter().zip(leaves) {
+        if u64::from(id - first_id) != slot - first_slot
+            || known.as_ref().is_some_and(|p| p != &path)
+        {
+            return None;
+        }
+        paths.insert(id, path);
+    }
+    Some(paths)
 }
 
 fn position(s: &str, name: &str) -> Option<usize> {
