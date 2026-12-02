@@ -11,7 +11,7 @@ pub(super) struct Binding<'a> {
 }
 
 impl<'a> Binding<'a> {
-    pub fn parse(command: &'a str) -> Option<Self> {
+    pub fn xml_set(command: &'a str) -> Option<&'a str> {
         // 누름틀은 XML 앞에 안내문 집합이 있다. 안내문 안의 같은 문자열은 헤더가 아니다.
         let mut xml = command;
         while !xml.starts_with("XML:set:") {
@@ -24,6 +24,11 @@ impl<'a> Binding<'a> {
             }
             xml = chars.as_str().trim_start_matches(' ');
         }
+        Some(xml)
+    }
+
+    pub fn parse(command: &'a str) -> Option<Self> {
+        let xml = Self::xml_set(command)?;
         let prefix = &command[..command.len() - xml.len()];
         let (length, rest) = xml.strip_prefix("XML:set:")?.split_once(':')?;
         let length: usize = length.parse().ok()?;
@@ -39,7 +44,7 @@ impl<'a> Binding<'a> {
             return None;
         }
         let mut parts = xpath.split('/');
-        if parts.next()? != "" || parts.next()? != "XMLELEMENT" {
+        if !parts.next()?.is_empty() || parts.next()? != "XMLELEMENT" {
             return None;
         }
         let path = parts
@@ -79,7 +84,7 @@ const HWP: &str = "http://www.haansoft.com/HWP";
 fn schema_node<'a>(schema: &'a Document, path: &str) -> Option<Node<'a, 'a>> {
     let mut n = schema.root_element();
     let mut parts = path.split('/');
-    if parts.next()? != ""
+    if !parts.next()?.is_empty()
         || parts.next()?.split_once(':')?.1 != "schema"
         || !n.has_tag_name((XSD, "schema"))
     {
