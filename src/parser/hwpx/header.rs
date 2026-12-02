@@ -448,14 +448,7 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
 
 // 원본 번호는 자리 수 제한이 없는 XML 정수다. HWP의 16비트 번호는 검토자를 연결한 뒤 정한다.
 fn reviewer_key(attr: &quick_xml::events::attributes::Attribute) -> Option<String> {
-    let raw = attr_str(attr);
-    let value = raw.trim();
-    let digits = value.strip_prefix('+').unwrap_or(value);
-    if digits.is_empty() || !digits.bytes().all(|n| n.is_ascii_digit()) {
-        return None;
-    }
-    let canonical = digits.trim_start_matches('0');
-    Some(if canonical.is_empty() { "0" } else { canonical }.to_owned())
+    super::utils::reference_number(&attr_str(attr)).map(str::to_owned)
 }
 
 /// `<hh:trackChange>` 를 HWP5 `TRACK_CHANGE` 레코드 본문으로 옮긴다.
