@@ -83,14 +83,18 @@ fn other_fields(core: &DocumentCore) -> (Vec<(usize, bool)>, Vec<usize>) {
         .iter()
         .enumerate()
         .flat_map(|(index, p)| {
-            p.controls.iter().enumerate().filter_map(move |(ci, c)| {
-                matches!(c, Control::Field(f) if f.field_type != FieldType::Hyperlink).then(|| {
+            p.controls
+                .iter()
+                .enumerate()
+                .filter(
+                    |(_, c)| matches!(c, Control::Field(f) if f.field_type != FieldType::Hyperlink),
+                )
+                .map(move |(ci, _)| {
                     (
                         index,
                         p.field_ranges.iter().any(|range| range.control_idx == ci),
                     )
                 })
-            })
         })
         .collect();
     let ends = paragraphs
