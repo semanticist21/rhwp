@@ -126,3 +126,136 @@ fn setting_text_direction_reflows_columns_to_column_length() {
         .set_section_def_native(0, r#"{"textDirection":3}"#)
         .is_err());
 }
+
+fn value(text: String) -> serde_json::Value {
+    serde_json::from_str(&text).expect("JSON")
+}
+
+fn vertical_doc() -> rhwp::wasm_api::HwpDocument {
+    rhwp::wasm_api::HwpDocument::from_bytes(
+        &std::fs::read("tests/fixtures/vertical_section/lie.hwpx").unwrap(),
+    )
+    .unwrap()
+}
+
+/// 캐럿 (x, y, 폭, 높이). 세로 본문 캐럿은 글자 칸 위 변의 가로 막대다.
+fn bar(doc: &rhwp::wasm_api::HwpDocument, para: usize, offset: usize) -> (f64, f64, f64, f64) {
+    let c = value(doc.get_cursor_rect_native(0, para, offset).unwrap());
+    assert_eq!(c["vertical"], true, "세로 캐럿: {c}");
+    let f = |k: &str| c[k].as_f64().unwrap();
+    (f("x"), f("y"), f("width"), f("height"))
+}
+
+#[test]
+fn vertical_body_caret_is_a_bar_moving_down_the_column() {
+    let doc = vertical_doc();
+    let (x0, y0, w0, h0) = bar(&doc, 0, 0);
+    let (x1, y1, w1, _) = bar(&doc, 0, 1);
+    // 첫 열(오른쪽)의 첫 글자 칸 위, 다음 자리는 한 칸 아래 같은 열이다.
+    assert!(x0 > 793.7 - 75.6 - 25.0 && x0 < 793.7 - 75.6, "{x0}");
+    assert!((y0 - 170.1).abs() < 2.0, "{y0}");
+    assert!(w0 > 10.0 && (w0 - w1).abs() < 0.1 && (x0 - x1).abs() < 0.1);
+    assert!((y1 - y0 - h0).abs() < 0.5, "{y0} {y1} {h0}");
+    // 문단 끝은 마지막 글자 칸 아래 변이다.
+    let len = doc.document().sections[0].paragraphs[0]
+        .text
+        .chars()
+        .count();
+    let (xe, ye, _, _) = bar(&doc, 0, len);
+    assert!((xe - x0).abs() < 0.1 && ye > y1 + 100.0, "{xe} {ye}");
+}
+
+#[test]
+fn vertical_body_line_moves_go_to_the_next_column_keeping_height() {
+    let doc = vertical_doc();
+    // 둘째 문단은 두 열이다(65자에서 넘어간다). 다음 줄은 왼쪽 열, 같은 높이다.
+    let (x, y, _, _) = bar(&doc, 1, 10);
+    let moved = value(
+        doc.move_vertical(0, 1, 10, 1, y, u32::MAX, 0, 0, 0)
+            .unwrap(),
+    );
+    assert_eq!(moved["paragraphIndex"], 1, "{moved}");
+    let offset = moved["charOffset"].as_u64().unwrap() as usize;
+    assert!(offset > 65, "{moved}");
+    let (nx, ny, _, _) = bar(&doc, 1, offset);
+    assert!(
+        nx < x - 10.0 && (ny - y).abs() < 10.0,
+        "{x},{y} -> {nx},{ny}"
+    );
+    assert_eq!(moved["vertical"], true);
+    // 앞 줄로 돌아오면 첫 문단(오른쪽 열)으로 넘어간다.
+    let back = value(
+        doc.move_vertical(0, 1, 3, -1, -1.0, u32::MAX, 0, 0, 0)
+            .unwrap(),
+    );
+    assert_eq!(back["paragraphIndex"], 0, "{back}");
+    let (bx, by, _, _) = bar(&doc, 0, back["charOffset"].as_u64().unwrap() as usize);
+    let (x3, y3, _, _) = bar(&doc, 1, 3);
+    assert!(bx > x3 + 10.0 && (by - y3).abs() < 10.0, "{back}");
+}
+
+#[test]
+fn vertical_body_selection_and_clicks_follow_columns() {
+    let doc = vertical_doc();
+    let (x0, y0, w0, _) = bar(&doc, 0, 0);
+    let (_, y3, _, _) = bar(&doc, 0, 3);
+    let rects = value(doc.get_selection_rects(0, 0, 0, 0, 3).unwrap());
+    let rects = rects.as_array().unwrap();
+    assert_eq!(rects.len(), 1, "{rects:?}");
+    let r = &rects[0];
+    let f = |k: &str| r[k].as_f64().unwrap();
+    assert!(
+        (f("x") - x0).abs() < 0.2 && (f("width") - w0).abs() < 0.2,
+        "{r}"
+    );
+    assert!(
+        (f("y") - y0).abs() < 0.2 && (f("y") + f("height") - y3).abs() < 0.5,
+        "{r}"
+    );
+    // 두 열에 걸친 선택은 열마다 한 상자다.
+    let both = value(doc.get_selection_rects(0, 1, 60, 1, 70).unwrap());
+    assert_eq!(both.as_array().unwrap().len(), 2, "{both}");
+
+    // 글자 아래 반을 누르면 그 뒤, 열 끝 아래 빈자리를 누르면 그 열의 끝이다.
+    let (_, y2, _, h2) = bar(&doc, 0, 2);
+    let hit = value(
+        doc.hit_test_native(0, x0 + w0 / 2.0, y2 + h2 * 0.75)
+            .unwrap(),
+    );
+    assert_eq!(
+        (hit["paragraphIndex"].as_u64(), hit["charOffset"].as_u64()),
+        (Some(0), Some(3)),
+        "{hit}"
+    );
+    let len = doc.document().sections[0].paragraphs[0]
+        .text
+        .chars()
+        .count() as u64;
+    let below = value(doc.hit_test_native(0, x0 + w0 / 2.0, 1000.0).unwrap());
+    assert_eq!(
+        (
+            below["paragraphIndex"].as_u64(),
+            below["charOffset"].as_u64()
+        ),
+        (Some(0), Some(len)),
+        "{below}"
+    );
+}
+
+#[test]
+fn vertical_periods_and_commas_stand_at_the_top_right_of_their_cell() {
+    // 한컴 12.30: 마침표·쉼표(., 。, ,)는 영문 눕힘에서도 돌리지 않고 。、 모양으로 칸 오른쪽 위에 둔다.
+    let core = open("lie.hwpx");
+    let runs = body_runs(&core);
+    let da = runs.iter().position(|r| r.0 == "다").unwrap();
+    let stop = &runs[da + 1];
+    assert_eq!((stop.0.as_str(), stop.3), ("\u{3002}", 0.0), "{stop:?}");
+    assert!(
+        stop.1 > runs[da].1 + 3.0,
+        "칸 오른쪽: {stop:?} {:?}",
+        runs[da]
+    );
+    let commas: Vec<_> = runs.iter().filter(|r| r.0 == "\u{3001}").collect();
+    assert_eq!(commas.len(), 2, "{runs:?}");
+    assert!(commas.iter().all(|r| r.3 == 0.0));
+}

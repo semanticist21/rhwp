@@ -481,6 +481,10 @@ impl DocumentCore {
         preferred_x: f64,
         cell_ctx: Option<(usize, usize, usize, usize)>,
     ) -> Result<String, HwpError> {
+        // 세로쓰기 본문: 줄 이동은 열 이동이고 preferredX 자리에 열 안의 y를 싣는다.
+        if cell_ctx.is_none() && self.body_is_vertical(sec) {
+            return self.move_vertical_in_vertical_body(sec, para, char_offset, delta, preferred_x);
+        }
         // ═══ PHASE 1: preferredX 결정 ═══
         let actual_px = if preferred_x < 0.0 {
             match self.get_cursor_rect_values(sec, para, char_offset, cell_ctx) {
@@ -2148,6 +2152,15 @@ impl DocumentCore {
         page_hints: Option<(u32, u32)>,
     ) -> Result<String, HwpError> {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
+
+        if cell_target.is_none() && self.body_is_vertical(section_idx) {
+            return self.vertical_body_selection_rects(
+                section_idx,
+                (start_para_idx, start_char_offset),
+                (end_para_idx, end_char_offset),
+                PARAGRAPH_MARK_SELECTION_WIDTH,
+            );
+        }
 
         // ── 커서 위치를 pre-built tree에서 직접 찾는 헬퍼 ──
         #[derive(Clone)]
