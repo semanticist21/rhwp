@@ -93,19 +93,35 @@ impl Part {
     }
 
     fn validate(self, bytes: &[u8]) -> Result<(), String> {
-        if bytes.len() > MAX_XML_SIZE
-            || bytes.len() % 2 != 0
-            || char::decode_utf16(
-                bytes
-                    .chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
-            )
-            .any(|c| c.is_err())
-        {
-            return Err(format!(
+        let invalid = || {
+            format!(
                 "{}: XML 서식의 UTF-16 데이터가 올바르지 않습니다",
                 self.path()
-            ));
+            )
+        };
+        if bytes.len() > MAX_XML_SIZE || !bytes.len().is_multiple_of(2) {
+            return Err(invalid());
+        }
+        let text = char::decode_utf16(
+            bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]])),
+        )
+        .collect::<Result<String, _>>()
+        .map_err(|_| invalid())?;
+        if self != Self::Name {
+            let xml = roxmltree::Document::parse(text.trim_start_matches('\u{feff}'))
+                .map_err(|err| format!("{}: {err}", self.path()))?;
+            if self == Self::Schema
+                && !xml
+                    .root_element()
+                    .has_tag_name(("http://www.w3.org/2001/XMLSchema", "schema"))
+            {
+                return Err(format!(
+                    "{}: XML 스키마의 루트 요소가 올바르지 않습니다",
+                    self.path()
+                ));
+            }
         }
         Ok(())
     }
@@ -245,6 +261,19 @@ mod tests {
                 assert_eq!(part.read(&reopened).unwrap().as_ref(), Some(expected));
             }
         }
+    }
+
+    #[test]
+    fn xml_template_rejects_truncated_xml_and_preserves_valid_bom() {
+        let mut doc = parser::parse_hwp(include_bytes!("../../saved/blank2010.hwp")).unwrap();
+        for part in [Part::Schema, Part::Instance] {
+            assert!(part.write(&mut doc, &utf16("<foo")).is_err());
+            assert!(part.read(&doc).unwrap().is_none());
+        }
+        assert!(Part::Schema.write(&mut doc, &utf16("<schema/>")).is_err());
+        let bom = utf16("\u{feff}<?xml version='1.0' encoding='UTF-16'?><데이터/>");
+        Part::Instance.write(&mut doc, &bom).unwrap();
+        assert_eq!(Part::Instance.read(&doc).unwrap(), Some(bom));
     }
 
     #[test]
