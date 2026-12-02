@@ -40,7 +40,11 @@ impl DocumentCore {
         let pos = axis(&p, offset);
         let items = &mut p.tracking.get_or_insert_with(Default::default).items;
         let index = items.partition_point(|entry| entry.pos <= pos);
-        if covered_by_other(&items[..index], 0) {
+        // 변경을 기록하며 이미 삽입된 문단 끝을 지우면 일반 합치기가 같은 자리의 빈 쌍을 남긴다.
+        // 기존 검토자의 제안을 먼저 판정할 수 있도록 호출 스냅샷이 합치기를 되돌린다.
+        let previous_boundary = removed.is_some() && items.windows(2).any(|pair| pair[0].pos == pos && pair[1].pos == pos &&
+            matches!((&pair[0].item,&pair[1].item),(TrackedItem::Begin{kind:tc::INSERT,change:a,..},TrackedItem::End{kind:tc::INSERT,change:b,..}) if a==b));
+        if previous_boundary || covered_by_other(&items[..index], 0) {
             return Err(unsupported());
         }
         let kind = if removed.is_some() {
@@ -174,6 +178,36 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_boundaries_move_together_when_typing_splitting_and_merging() {
+        use crate::model::track_change::ParagraphTracking;
+        let mut items = markers(tc::DELETE, 1, 2, 2);
+        if let TrackedItem::End { paraend, .. } = &mut items[1].item {
+            *paraend = true;
+        }
+        let mut history = ParagraphTracking {
+            items: Vec::from(items),
+            ..Default::default()
+        };
+        history.items.push(TrackedAt {
+            pos: 2,
+            item: TrackedItem::Break(Box::default()),
+        });
+        history.insert(2, 3);
+        assert_eq!(
+            history.items.iter().map(|t| t.pos).collect::<Vec<_>>(),
+            [5, 5, 5]
+        );
+        let right = history.split(5).unwrap();
+        assert!(history.items.is_empty());
+        assert_eq!(ParagraphTracking::boundary_len(&right.items), 3);
+        history.append(Some(&right), 5);
+        history.append(None, 5);
+        assert_eq!(ParagraphTracking::boundary_len(&history.items), 3);
+        history.append(None, 12);
+        assert_eq!(ParagraphTracking::boundary_len(&history.items), 3);
+    }
 
     #[test]
     fn paragraph_boundaries_review_after_hwp_and_hwpx_roundtrip() {

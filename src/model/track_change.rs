@@ -292,16 +292,63 @@ pub struct ParagraphTracking {
 }
 
 impl ParagraphTracking {
-    fn end_follows(item: &TrackedItem) -> bool {
-        matches!(item, TrackedItem::End { paraend: true, .. })
+    /// 글 없이 문단 끝 하나를 가리키는 표지는 나란히 움직인다. 삭제에는 뒤 문단 머리까지 딸린다.
+    pub(crate) fn boundary_len(items: &[TrackedAt]) -> usize {
+        let [first, second, rest @ ..] = items else {
+            return 0;
+        };
+        let (
+            TrackedItem::Begin { kind, change, mark },
+            TrackedItem::End {
+                kind: k,
+                change: c,
+                mark: m,
+                paraend: true,
+            },
+        ) = (&first.item, &second.item)
+        else {
+            return 0;
+        };
+        if first.pos != second.pos
+            || kind != k
+            || change != c
+            || mark != m
+            || !matches!(*kind, INSERT | DELETE)
+        {
+            return 0;
+        }
+        if *kind == DELETE
+            && rest.first().is_some_and(|entry| {
+                entry.pos == first.pos && matches!(entry.item, TrackedItem::Break(_))
+            })
+        {
+            3
+        } else {
+            2
+        }
     }
 
-    /// `at`에 `len`만큼 글이 들어왔다. 그 자리의 항목은 앞에 남고, 문단 끝까지 덮는 영역 끝만
-    /// 새 글 뒤로 간다.
+    /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.
     pub fn insert(&mut self, at: u32, len: u32) {
-        for t in &mut self.items {
-            if t.pos > at || (t.pos == at && Self::end_follows(&t.item)) {
-                t.pos += len;
+        let mut index = 0;
+        while index < self.items.len() {
+            let group = Self::boundary_len(&self.items[index..]);
+            if group > 0 {
+                for item in &mut self.items[index..index + group] {
+                    if item.pos >= at {
+                        item.pos += len;
+                    }
+                }
+                index += group;
+            } else {
+                let entry = &mut self.items[index];
+                if entry.pos > at
+                    || (entry.pos == at
+                        && matches!(entry.item, TrackedItem::End { paraend: true, .. }))
+                {
+                    entry.pos += len;
+                }
+                index += 1;
             }
         }
     }
@@ -327,10 +374,21 @@ impl ParagraphTracking {
     /// `at`에서 문단을 나눈다. 뒤 문단의 이력을 돌려준다. 나눈 자리를 가로지른 영역은
     /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다.
     pub fn split(&mut self, at: u32) -> Option<Box<ParagraphTracking>> {
-        let (mut back, front): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.items).into_iter().partition(|t| {
-                t.pos > at || (t.pos == at && matches!(t.item, TrackedItem::Begin { .. }))
-            });
+        let mut back = Vec::new();
+        let mut front = Vec::new();
+        let mut input = std::mem::take(&mut self.items).into_iter();
+        while let Some(first) = input.as_slice().first() {
+            let group = Self::boundary_len(input.as_slice());
+            let to = if first.pos > at
+                || (first.pos == at
+                    && (group > 0 || matches!(first.item, TrackedItem::Begin { .. })))
+            {
+                &mut back
+            } else {
+                &mut front
+            };
+            to.extend(input.by_ref().take(group.max(1)));
+        }
         self.items = front;
         for t in &mut back {
             t.pos -= at;
@@ -365,9 +423,15 @@ impl ParagraphTracking {
     /// 뒤 문단(`other`, 이 문단 글 축의 `offset`부터)을 이어 붙인다. 이 문단 끝까지 덮던
     /// 영역은 이제 문단 가운데서 끝난다. 나눌 때 닫고 다시 연 영역은 하나로 잇는다.
     pub fn append(&mut self, other: Option<&ParagraphTracking>, offset: u32) {
-        for t in &mut self.items {
-            if let TrackedItem::End { paraend, .. } = &mut t.item {
-                *paraend = false;
+        let mut hidden_break = None;
+        for t in self.items.iter_mut().rev() {
+            if matches!(t.item, TrackedItem::Break(_)) {
+                hidden_break = Some(t.pos);
+            }
+            if t.pos == offset && hidden_break != Some(t.pos) {
+                if let TrackedItem::End { paraend, .. } = &mut t.item {
+                    *paraend = false;
+                }
             }
         }
         let Some(other) = other else {
