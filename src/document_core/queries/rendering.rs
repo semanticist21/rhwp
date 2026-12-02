@@ -5147,6 +5147,17 @@ impl DocumentCore {
         }
     }
 
+    /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
+    /// 짜면 바뀐 문단을 가릴 수 없어, 칸이 자란 글자처럼 취급 표의 저장 줄을 맞추지 못한다
+    /// (`tac_host_rows`). 바탕쪽 문단처럼 본문 문단이 아닌 자리는 구역 전체를 다시 짠다.
+    pub(crate) fn recompose_cell_host(&mut self, section_idx: usize, para_idx: usize) {
+        if para_idx < self.document.sections[section_idx].paragraphs.len() {
+            self.recompose_paragraph(section_idx, para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
+    }
+
     /// 구역을 dirty로 표시만 한다 (재조판 없이).
     /// 셀 내부 편집처럼 composed 데이터가 불변인 경우 사용.
     pub(crate) fn mark_section_dirty(&mut self, section_idx: usize) {

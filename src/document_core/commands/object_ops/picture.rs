@@ -2747,7 +2747,7 @@ impl DocumentCore {
                     )?;
                 }
                 self.mark_section_dirty(section_idx);
-                self.recompose_section(section_idx);
+                self.recompose_cell_host(section_idx, para_idx);
                 self.paginate_if_needed();
                 self.invalidate_page_tree_cache();
 

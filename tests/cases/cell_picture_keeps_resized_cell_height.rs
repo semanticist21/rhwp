@@ -1,0 +1,91 @@
+//! 관계형 회귀: 키운 표 칸에 그림을 넣고 옮겨도 칸이 그림 높이로 줄지 않는다. 고정 rhwp는 칸 그림의 자리를
+//! 맞추며 칸 높이를 그림 높이(+안 여백)로 덮어써, 표 크기를 조절해 키운 표(또는 그림보다 글이 높은 칸)가
+//! 그림을 넣는 순간 줄고 뒤 본문이 올라갔다(사용자 보고: 붙여넣은 표 크기 조절 → 저장 → 칸에 그림 넣기).
+//! 한/글 12.30은 칸에 그림을 넣어도 칸 높이(cellSz)를 줄이지 않는다
+//! (`issue_6874/seizure-list-hancom-2020.hwpx` 큰 표 첫 칸에 넣고 한컴이 저장한 파일: 칸 2968 그대로).
+//! 주석 갱신: 2026-12-03 KST(+09:00). 쪽·픽셀 좌표는 고정하지 않는다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+
+const SAMPLE: &str = "tests/fixtures/table_equal_cell_sizes/original.hwp";
+
+const PNG: [u8; 65] = [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
+    0x82,
+];
+
+/// 쪽 1 첫 본문 표의 (문단, 컨트롤, 윗변, 아랫변).
+fn first_table(doc: &DocumentCore) -> (usize, usize, f64, f64) {
+    fn find(node: &RenderNode) -> Option<(usize, usize, f64, f64)> {
+        if let RenderNodeType::Table(table) = &node.node_type {
+            if let (None, Some(para), Some(control)) =
+                (&table.cell_context, table.para_index, table.control_index)
+            {
+                return Some((para, control, node.bbox.y, node.bbox.y + node.bbox.height));
+            }
+        }
+        node.children.iter().find_map(find)
+    }
+    find(&doc.build_page_render_tree(0).expect("쪽 1").root).expect("쪽 1 본문 표")
+}
+
+#[test]
+fn picture_in_a_grown_cell_keeps_the_cell_height() {
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(SAMPLE).expect("견본")).expect("열기");
+    let (para, control, _, _) = first_table(&doc);
+    doc.resize_table_cells_by_cell_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        "[{\"cellIdx\":0,\"heightDelta\":3000}]",
+    )
+    .expect("칸 키우기");
+    let mut doc =
+        DocumentCore::from_bytes(&doc.export_hwp_native().expect("저장")).expect("다시 열기");
+    let (_, _, top, bottom) = first_table(&doc);
+
+    doc.insert_picture_in_cell_native(
+        0,
+        para,
+        0,
+        &[(control, 0, 0)],
+        &PNG,
+        1000,
+        1000,
+        1,
+        1,
+        "png",
+        "그림",
+        None,
+        None,
+    )
+    .expect("칸 안 그림 넣기");
+    let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[control]
+    else {
+        panic!("표");
+    };
+    let picture = table.cells[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Picture(_)))
+        .expect("칸 그림");
+    let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+    doc.set_cell_picture_properties_by_path_native(0, para, &path, picture, "{\"vertOffset\":100}")
+        .expect("칸 그림 옮기기");
+
+    let (_, _, after_top, after_bottom) = first_table(&doc);
+    assert!(
+        (after_top - top).abs() <= 0.5,
+        "표 윗변: {after_top:.2} != {top:.2}"
+    );
+    assert!(
+        after_bottom >= bottom - 0.5,
+        "작은 그림을 넣어도 키운 표가 줄지 않는다: {after_bottom:.2} < {bottom:.2}"
+    );
+}

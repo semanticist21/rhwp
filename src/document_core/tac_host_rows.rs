@@ -9,6 +9,7 @@ use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{LineSeg, Paragraph};
+use crate::model::shape::CaptionDirection;
 use crate::renderer::composer::paragraph_flow_end;
 use crate::renderer::layout::control_line_seg_index;
 use crate::renderer::pagination::{PageContent, PageItem};
@@ -61,18 +62,24 @@ impl DocumentCore {
         let rounding = crate::renderer::hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
         let mut changed = false;
         for &(section_idx, para_idx, control_idx, previous) in candidates {
-            let Some(current) = self
+            let Some((current, caption)) = self
                 .measured_sections
                 .get(section_idx)
                 .and_then(|section| section.get_measured_table(para_idx, control_idx))
-                .map(|table| table.total_height)
+                .map(|table| (table.total_height, table.caption_height))
             else {
                 continue;
             };
             if (current - previous).abs() <= rounding {
                 continue;
             }
-            changed |= self.sync_tac_host_row(section_idx, para_idx, control_idx, current);
+            changed |= self.sync_tac_host_row(
+                section_idx,
+                para_idx,
+                control_idx,
+                (previous, current),
+                caption,
+            );
         }
         changed
     }
@@ -136,7 +143,8 @@ impl DocumentCore {
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
-        measured_px: f64,
+        (previous_px, measured_px): (f64, f64),
+        caption_px: f64,
     ) -> bool {
         let Some(para) = self
             .document
@@ -149,9 +157,27 @@ impl DocumentCore {
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
             return false;
         };
-        if !table.common.treat_as_char || table.caption.is_some() || table.common.height == 0 {
+        if !table.common.treat_as_char || table.common.height == 0 {
             return false;
         }
+        // 위·아래 캡션은 표 아래·위에 캡션 높이와 간격만큼 줄을 더 차지한다. 표가 자라도 캡션
+        // 몫은 그대로라 표 높이 차이만 줄에 더한다. 왼쪽·오른쪽 캡션 줄은 아직 맞추지 않는다.
+        let caption_hu = match &table.caption {
+            None => 0,
+            Some(caption)
+                if matches!(
+                    caption.direction,
+                    CaptionDirection::Top | CaptionDirection::Bottom
+                ) =>
+            {
+                if caption_px > 0.0 {
+                    i64::from(px_to_hwpunit(caption_px, self.dpi)) + i64::from(caption.spacing)
+                } else {
+                    0
+                }
+            }
+            Some(_) => return false,
+        };
         // 표 외곽 상자 전체가 그 줄의 글자 높이일 때만 표가 그 저장 줄을 소유한다.
         let Some(row) = control_line_seg_index(para, control_idx) else {
             return false;
@@ -160,15 +186,22 @@ impl DocumentCore {
             return false;
         };
         let declared = i64::from(table.common.height);
-        let old_band =
-            declared + i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
+        let margins = i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
+        // 줄이 담은 표 높이가 선언 높이와 같아야 한다. 칸 그림 속성 변경처럼 표 크기를 먼저 고친 편집은 선언 높이가 줄보다 앞서 있으므로,
+        // 직전 쪽 나누기가 잰 높이를 담은 줄도 그 표의 줄로 본다.
+        let old_band = i64::from(seg.text_height);
+        let row_table = old_band - margins - caption_hu;
+        let previous = i64::from(px_to_hwpunit(previous_px, self.dpi)) - caption_hu;
+        // 캡션 높이는 px 왕복 반올림만큼 저장값과 어긋날 수 있다.
+        let tolerance = if caption_hu == 0 { 0 } else { ROUNDING_HU };
         if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-            || i64::from(seg.text_height) != old_band
+            || ((row_table - declared).abs() > tolerance
+                && (row_table - previous).abs() > ROUNDING_HU)
         {
             return false;
         }
-        let content = i64::from(px_to_hwpunit(measured_px, self.dpi));
-        let delta = content - declared;
+        let content = i64::from(px_to_hwpunit(measured_px, self.dpi)) - caption_hu;
+        let delta = content - row_table;
         if delta.abs() <= ROUNDING_HU || content <= 0 {
             return false;
         }
@@ -188,8 +221,9 @@ impl DocumentCore {
             table.sync_ctrl_height(content);
         }
         for (index, seg) in para.line_segs.iter_mut().enumerate() {
-            // 한컴은 문단의 모든 줄 line_height에 가장 높은 줄 높이를 적는다.
-            if seg.line_height == old_band {
+            // 한컴은 문단의 모든 줄 line_height에 가장 높은 줄 높이를 적는다. 제 높이만 적은 다른
+            // 줄(line_height == text_height, 같은 높이의 표가 줄마다 놓인 문단)은 그대로 둔다.
+            if seg.line_height == old_band && (index == row || seg.text_height != old_band) {
                 seg.line_height = new_band;
             }
             if index == row {
