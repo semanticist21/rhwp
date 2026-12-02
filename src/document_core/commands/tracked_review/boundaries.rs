@@ -19,6 +19,23 @@ impl DocumentCore {
         };
         let pos = axis(p, offset);
         let kind = if inserted { tc::INSERT } else { tc::DELETE };
+        if inserted
+            && history.items.iter().any(|entry| {
+                entry.pos == pos
+                    && matches!(
+                        entry.item,
+                        TrackedItem::End {
+                            kind: tc::CHAR_SHAPE | tc::PARA_SHAPE,
+                            paraend: true,
+                            ..
+                        }
+                    )
+            })
+        {
+            return Err(HwpError::RenderError(
+                "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
+            ));
+        }
         let mut ids = history
             .items
             .iter()
@@ -230,6 +247,27 @@ pub(super) fn resolve(
 mod tests {
     use super::*;
 
+    #[test]
+    fn paragraph_boundaries_preserve_hancom_empty_format_run_at_enter() {
+        let mut p = Paragraph::new_empty();
+        let mut marks = markers(tc::CHAR_SHAPE, 196, 0, 0);
+        if let TrackedItem::End { paraend, .. } = &mut marks[1].item {
+            *paraend = true;
+        }
+        p.tracking.get_or_insert_with(Default::default).items = Vec::from(marks);
+        let right = p.split_at(0);
+        assert!(p.tracking.as_ref().is_none_or(|t| t.items.is_empty()));
+        let history = right.tracking.unwrap();
+        assert_eq!(tc::ParagraphTracking::boundary_len(&history.items), 2);
+        assert!(matches!(
+            history.items[0].item,
+            TrackedItem::Begin {
+                kind: tc::CHAR_SHAPE,
+                change: 196,
+                ..
+            }
+        ));
+    }
     #[test]
     fn paragraph_boundaries_reverse_only_the_single_change_owned_by_the_typist() {
         let mut core = DocumentCore::new_empty();

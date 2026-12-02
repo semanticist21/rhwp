@@ -302,7 +302,7 @@ impl ParagraphTracking {
             || kind != k
             || change != c
             || mark != m
-            || !matches!(*kind, INSERT | DELETE)
+            || !matches!(*kind, INSERT | DELETE | CHAR_SHAPE | PARA_SHAPE)
         {
             return 0;
         }
@@ -366,12 +366,32 @@ impl ParagraphTracking {
         let mut back = Vec::new();
         let mut front = Vec::new();
         let mut input = std::mem::take(&mut self.items).into_iter();
+        let mut opened_here = Vec::new();
         while let Some(first) = input.as_slice().first() {
             let group = Self::boundary_len(input.as_slice());
-            let to = if first.pos > at
-                || (first.pos == at
-                    && (group > 0 || matches!(first.item, TrackedItem::Begin { .. })))
-            {
+            let follows = first.pos == at
+                && (group > 0
+                    || match first.item {
+                        TrackedItem::Begin { kind, change, mark } => {
+                            opened_here.push((kind, change, mark));
+                            true
+                        }
+                        TrackedItem::End {
+                            kind, change, mark, ..
+                        } => {
+                            if let Some(i) = opened_here
+                                .iter()
+                                .rposition(|key| *key == (kind, change, mark))
+                            {
+                                opened_here.remove(i);
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    });
+            let to = if first.pos > at || follows {
                 &mut back
             } else {
                 &mut front
