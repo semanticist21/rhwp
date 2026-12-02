@@ -55,66 +55,57 @@ impl Visibility {
             return Ok(xml);
         }
         let mut reader = Reader::from_str(&xml);
-        let mut writer = Writer::new(Vec::new());
+        let mut out = String::new();
         let mut copied = 0;
         loop {
-            let start = reader.buffer_position() as usize;
-            let event = reader.read_event().map_err(xml_error)?;
-            let empty = matches!(event, Event::Empty(_));
-            let tag = match event {
+            let tag = match reader.read_event().map_err(xml_error)? {
                 Event::Start(tag) | Event::Empty(tag) => tag,
                 Event::Eof => break,
                 _ => continue,
             };
             let name = tag.name();
             let (key, kind) = match local_name(name.as_ref()) {
-                b"deleteBegin" | b"deleteEnd" => (&b"TcId"[..], "Delete"),
-                b"insertBegin" | b"insertEnd" => (&b"TcId"[..], "Insert"),
-                b"p" => (&b"paraTcId"[..], "ParaShape"),
-                b"run" => (&b"charTcId"[..], "CharShape"),
+                b"deleteBegin" | b"deleteEnd" => ("TcId", "Delete"),
+                b"insertBegin" | b"insertEnd" => ("TcId", "Insert"),
+                b"p" => ("paraTcId", "ParaShape"),
+                b"run" => ("charTcId", "CharShape"),
                 _ => continue,
             };
-            let Some(value) = attribute(&tag, key)? else {
+            let Some(attr) = tag
+                .try_get_attribute(key)
+                .map_err(|e| structure(&e.to_string()))?
+            else {
                 continue;
             };
+            let value = attr
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map_err(xml_error)?;
             let id = super::utils::reference_number(&value).unwrap_or(&value);
             let number = self
                 .numbers
                 .get(id)
                 .filter(|(_, expected)| expected == kind)
                 .map_or("0", |(ordinal, _)| ordinal.as_str());
-            if number == value {
+            let raw = attr.value.as_ref();
+            if number == raw {
                 continue;
             }
-            // 바뀌는 시작 태그 외의 바이트는 저장 원문과 그대로 맞춘다.
-            writer
-                .get_mut()
-                .extend_from_slice(&xml.as_bytes()[copied..start]);
-            let mut updated = tag.clone();
-            updated.clear_attributes();
-            for attr in tag.attributes() {
-                let mut attr = attr.map_err(|e| structure(&e.to_string()))?;
-                if attr.key.as_ref().as_bytes() == key {
-                    attr.value = std::borrow::Cow::Borrowed(number);
-                }
-                updated.push_attribute(attr);
-            }
-            writer
-                .write_event(if empty {
-                    Event::Empty(updated)
-                } else {
-                    Event::Start(updated)
-                })
-                .map_err(|e| structure(&e.to_string()))?;
-            copied = reader.buffer_position() as usize;
+            // 문자열 리더의 속성 값은 원본의 부분 문자열이다. 따옴표·다른 속성까지 다시 쓰지 않는다.
+            let start = raw
+                .as_ptr()
+                .addr()
+                .checked_sub(xml.as_ptr().addr())
+                .filter(|&start| xml.get(start..).is_some_and(|rest| rest.starts_with(raw)))
+                .ok_or_else(|| structure("invalid review attribute span"))?;
+            out.push_str(&xml[copied..start]);
+            out.push_str(number);
+            copied = start + raw.len();
         }
         if copied == 0 {
             return Ok(xml);
         }
-        writer
-            .get_mut()
-            .extend_from_slice(&xml.as_bytes()[copied..]);
-        String::from_utf8(writer.into_inner()).map_err(|e| structure(&e.to_string()))
+        out.push_str(&xml[copied..]);
+        Ok(out)
     }
     pub(super) fn project(&self, xml: &str) -> Result<Option<String>, HwpxError> {
         if self.hidden.is_empty() {
@@ -743,7 +734,7 @@ mod reference_tests {
     fn stored_marker_number_uses_xml_integer_semantics_and_preserves_unrelated_bytes() {
         let ids =
             Visibility::from_header(r#"<hh:trackChange id="1" type="Delete" hide="1"/>"#).unwrap();
-        let xml = r#"<?xml version="1.0"?> <hp:sec><hp:p><hp:run><hp:t>앞<hp:deleteBegin Id="7" TcId="  +001 "/>안<hp:deleteEnd Id="7" TcId="01"/>뒤</hp:t></hp:run></hp:p></hp:sec>"#;
+        let xml = r#"<?xml version="1.0"?> <hp:sec><hp:p><hp:run><hp:t>앞<hp:deleteBegin Id="7" ext:label='그는 "예"라고 함'  TcId  = '  +001 '/>안<hp:deleteEnd Id="7" TcId="01"/>뒤</hp:t></hp:run></hp:p></hp:sec>"#;
         let expected = xml
             .replace("  +001 ", "1")
             .replace(r#"TcId="01""#, r#"TcId="1""#);
