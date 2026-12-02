@@ -8,7 +8,7 @@ use super::*;
 pub mod shadow;
 pub(crate) mod shadow_margin_provenance;
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct StoredHwpShapeMargin {
     pub(crate) physical: Padding,
     pub(crate) logical: Padding,

@@ -388,6 +388,14 @@ pub(crate) fn link_slot() -> BinDataContent {
     }
 }
 
+/// 저장 ID가 없는 빈 외부 링크는 삭제할 때 레코드 순번으로 구분한다.
+pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -> bool {
+    content.id == 0
+        && content.extension.is_empty()
+        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && record.is_some_and(|bd| bd.data_type == BinDataType::Link)
+}
+
 /// 연결(Link) 레코드에 딸린 콘텐츠인가. 연결 레코드는 저장 스트림(HWP)·ZIP 항목(HWPX)이 없고,
 /// 읽어 둔 연결 파일 바이트는 화면용이라 저장할 때 건너뛴다.
 ///
