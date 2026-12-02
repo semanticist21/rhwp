@@ -518,7 +518,7 @@ impl DocumentCore {
                 } else {
                     p.para_shape_id = review.previous;
                 }
-                p.invalidate_layout_inputs();
+                p.invalidate_format_layout_inputs();
             }
             s.raw_stream = None;
         }
@@ -656,6 +656,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn join_evidence_survives_format_decision_but_expires_when_its_text_moves() {
+        let mut core = DocumentCore::from_bytes(HWPX).unwrap();
+        let location = core.verified_format(39).unwrap().locations.remove(0);
+        core.decide_text_change(39, false).unwrap();
+        let paragraph =
+            &mut core.document.sections[location.section].paragraphs[location.paragraph];
+        assert!(paragraph.stored_text_partition_dirty);
+        assert!(paragraph.tracking.as_ref().unwrap().keep_hwpx_join_lines);
+        paragraph.insert_text_at(0, "앞");
+        assert!(!paragraph.tracking.as_ref().unwrap().keep_hwpx_join_lines);
+        paragraph.invalidate_format_layout_inputs();
+        assert!(!paragraph.tracking.as_ref().unwrap().keep_hwpx_join_lines);
     }
 
     #[test]

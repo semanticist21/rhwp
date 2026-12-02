@@ -277,6 +277,8 @@ pub struct ParagraphTracking {
     pub items: Vec<TrackedAt>,
     /// HWPX가 숨은 원문을 포함한 저장 문단 축에서 계산한 줄. 보이는 문단의 조판에는 쓰지 않는다.
     pub hwpx_source_lines: Vec<LineSeg>,
+    /// 서식만 바뀌어도 원본 줄 시작은 병합된 저장 문단의 경계를 구분한다.
+    pub keep_hwpx_join_lines: bool,
 }
 
 impl ParagraphTracking {
