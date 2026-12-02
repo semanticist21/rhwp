@@ -199,6 +199,7 @@ mod tests {
     #[test]
     fn named_citation_and_bibliography_keep_text_identity_and_source_tag() {
         let mut core = crate::document_core::DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
         for (i, kind, name, value) in [
             (1, "CITATION", "KIM", "Kim (2026)"),
             (2, "BIBLIOGRAPHY", "쓱싹 참고 문헌", "인용 문헌"),
