@@ -1509,6 +1509,14 @@ fn watermark_jpeg_bytes_to_hancom_baked_png_bytes_uncached(data: &[u8]) -> Optio
     Some(out)
 }
 
+/// 플레이서블 헤더와 메모리·디스크 메타파일 헤더를 인식한다.
+pub(super) fn is_wmf(data: &[u8]) -> bool {
+    matches!(
+        data.get(..4),
+        Some(b"\xd7\xcd\xc6\x9a" | b"\x01\x00\x09\x00" | b"\x02\x00\x09\x00")
+    )
+}
+
 /// 이미지 데이터에서 MIME 타입 감지
 pub(crate) fn detect_image_mime_type(data: &[u8]) -> &'static str {
     if data.len() >= 8 {
@@ -1524,9 +1532,7 @@ pub(crate) fn detect_image_mime_type(data: &[u8]) -> &'static str {
         if data.starts_with(&[0x42, 0x4D]) {
             return "image/bmp";
         }
-        if data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
-            || data.starts_with(&[0x01, 0x00, 0x09, 0x00])
-        {
+        if is_wmf(data) {
             return "image/x-wmf";
         }
         // EMF: EMR_HEADER(Type=1) + offset 40 의 " EMF" 시그니처 (MS-EMF 2.3.4.2)

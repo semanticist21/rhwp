@@ -930,6 +930,8 @@ fn mime_from_ext(ext: &str) -> &'static str {
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
         "svg" => "image/svg+xml",
+        "wmf" => "image/wmf",
+        "emf" => "image/emf",
         _ => "application/octet-stream",
     }
 }
