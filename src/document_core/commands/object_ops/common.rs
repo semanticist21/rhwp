@@ -395,7 +395,7 @@ impl DocumentCore {
         };
         let desc_escaped = crate::document_core::helpers::json_escape(&c.description);
         // 개체 속성 창의 바깥 여백은 HWP가 더해 둔 그림자 몫을 뺀 값이다(한/글 12.30).
-        let margin = crate::model::shape::shadow::clean_margin(c);
+        let margin = c.margin;
         format!(
             "\"width\":{},\"height\":{},\"treatAsChar\":{},\
              \"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\

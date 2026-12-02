@@ -1225,7 +1225,7 @@ mod direct_pdf_preflight_contract {
         layer_trees_to_pdf, preflight_direct_pdf, DirectPdfExportOptions, DirectPdfPreflightLimit,
         DirectPdfPreflightLimits, DirectPdfPreflightLocation, DirectPdfPreflightReason as Reason,
     };
-    use rhwp::renderer::render_tree::{BoundingBox, ImageNode, RectangleNode};
+    use rhwp::renderer::render_tree::{BoundingBox, ImageNode, RawSvgNode, RectangleNode};
     use rhwp::renderer::{GradientFillInfo, PatternFillInfo, ShadowStyle, ShapeStyle};
 
     fn bounds() -> BoundingBox {
@@ -1378,6 +1378,74 @@ mod direct_pdf_preflight_contract {
             layer_trees_to_pdf(&pages).unwrap_err(),
             report.issues[0].message
         );
+    }
+
+    #[test]
+    fn source_page_diagnostic_is_stable_across_different_selections() {
+        use rhwp::renderer::pdf::{layer_trees_to_pdf_with_source_pages, DirectPdfFailureStage};
+        let bad = page(leaf(vec![PaintOp::image(
+            bounds(),
+            ImageNode::new(1, Some(b"unrecognized image payload".to_vec())),
+            None,
+        )]));
+        let good = page(leaf(vec![]));
+        let options = DirectPdfExportOptions::default();
+        let selected = layer_trees_to_pdf_with_source_pages(
+            std::slice::from_ref(&bad),
+            &[vec![]],
+            &[],
+            &[129],
+            &options,
+        )
+        .unwrap_err();
+        let combined = layer_trees_to_pdf_with_source_pages(
+            &[good, bad],
+            &[vec![], vec![]],
+            &[],
+            &[128, 129],
+            &options,
+        )
+        .unwrap_err();
+        assert_eq!(selected.selection_index, Some(0));
+        assert_eq!(combined.selection_index, Some(1));
+        for failure in [selected, combined] {
+            assert_eq!(failure.source_page, Some(129));
+            assert_eq!(failure.backend, "direct");
+            assert_eq!(failure.stage, DirectPdfFailureStage::Preflight);
+            assert_eq!(failure.reason, Some(Reason::UnsupportedImageFormat));
+            assert_eq!(failure.suggested_backend, Some("svg"));
+            assert!(failure.to_string().contains("원본 130쪽"));
+            let runtime = rhwp::native_host::runtime::NativeRuntimeFailure::from(
+                rhwp::native_host::NativeHostError::DirectPdf(failure.clone()),
+            );
+            assert_eq!(runtime.code, "documentError");
+            assert_eq!(runtime.pdf_diagnostic, Some(failure));
+        }
+    }
+
+    #[test]
+    fn replay_error_reports_source_page_separately_from_static_preflight() {
+        use rhwp::renderer::pdf::{layer_trees_to_pdf_with_source_pages, DirectPdfFailureStage};
+        let bad = page(leaf(vec![PaintOp::raw_svg(
+            BoundingBox::new(8.0, 8.0, 20.0, 20.0),
+            RawSvgNode::new("<path".to_owned()),
+        )]));
+        let options = DirectPdfExportOptions::default();
+        assert!(preflight_direct_pdf(
+            std::slice::from_ref(&bad),
+            &options,
+            DirectPdfPreflightLimits::default(),
+        )
+        .is_admitted());
+        let failure =
+            layer_trees_to_pdf_with_source_pages(&[bad], &[vec![]], &[], &[129], &options)
+                .unwrap_err();
+        assert_eq!(failure.source_page, Some(129));
+        assert_eq!(failure.selection_index, Some(0));
+        assert_eq!(failure.stage, DirectPdfFailureStage::Replay);
+        assert_eq!(failure.reason, None);
+        assert_eq!(failure.suggested_backend, None);
+        assert!(failure.message.contains("raw SVG raster fallback failed"));
     }
 
     #[test]
@@ -2156,6 +2224,55 @@ mod metafile_font_snapshot {
             "paint 공급이 저장 IR과 원래 WMF 바이트를 바꾸지 않는다"
         );
     }
+}
+
+#[cfg(feature = "pdf-import")]
+#[test]
+fn direct_pdf_exposes_the_wingdings_bullet_between_adjacent_text() {
+    use rhwp::paint::{LayerNode, PageLayerTree, PaintOp, RenderProfile};
+    use rhwp::renderer::pdf::layer_trees_to_pdf_with_options;
+    use rhwp::renderer::render_tree::{BoundingBox, TextRunNode};
+    use rhwp::renderer::TextStyle;
+
+    let run = TextRunNode {
+        text: "A\u{f09f}한".into(),
+        style: TextStyle {
+            font_family: "Noto Sans KR".into(),
+            font_size: 20.0,
+            ..Default::default()
+        },
+        baseline: 24.0,
+        char_shape_id: None,
+        para_shape_id: None,
+        section_index: None,
+        para_index: None,
+        char_start: None,
+        cell_context: None,
+        is_para_end: true,
+        is_line_break_end: false,
+        rotation: 0.0,
+        is_vertical: false,
+        char_overlap: None,
+        border_fill_id: 0,
+        field_marker: Default::default(),
+        layout_positions: None,
+        display_text: None,
+    };
+    let bounds = BoundingBox::new(0.0, 0.0, 180.0, 48.0);
+    let tree = PageLayerTree::with_profile(
+        bounds.width,
+        bounds.height,
+        LayerNode::leaf(bounds, None, vec![PaintOp::text_run(bounds, run)]),
+        RenderProfile::Print,
+    );
+    let mut options = DirectPdfExportOptions::default();
+    options
+        .font_paths
+        .push(Path::new(env!("CARGO_MANIFEST_DIR")).join("ttfs/opensource/NotoSansKR-Regular.ttf"));
+    let bytes = layer_trees_to_pdf_with_options(&[tree], &options).unwrap();
+    let pdf = pdf_oxide::PdfDocument::from_bytes_with_limits(bytes, Default::default()).unwrap();
+    let extracted: String = pdf.extract_text(0).unwrap().split_whitespace().collect();
+    assert_eq!(extracted, "A•한");
 }
 
 #[cfg(feature = "pdf-import")]
