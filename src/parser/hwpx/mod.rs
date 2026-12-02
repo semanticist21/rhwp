@@ -538,7 +538,6 @@ fn parse_hwpx_package(
         "settings.xml",
         "Preview/PrvText.txt",
         "Preview/PrvImage.png",
-        crate::model::bibliography::HWPX_ENTRY,
         crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH,
         crate::model::document::HWPX_ORIGIN_HWPX_MARKER_PATH,
         crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH,
@@ -547,10 +546,7 @@ fn parse_hwpx_package(
     ];
     let mut hwpx_aux_entries: Vec<(String, Vec<u8>)> = Vec::new();
     for path in HWPX_AUX_PATHS {
-        let entry = if matches!(
-            *path,
-            "version.xml" | "settings.xml" | crate::model::bibliography::HWPX_ENTRY
-        ) {
+        let entry = if matches!(*path, "version.xml" | "settings.xml") {
             reader.read_xml_bytes_limited(path, reader::MAX_XML_SIZE)
         } else if *path == "Preview/PrvImage.png" {
             reader.read_file_bytes_limited(path, super::MAX_THUMBNAIL_BYTES)
@@ -562,6 +558,12 @@ fn parse_hwpx_package(
             Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => return Err(e),
             Err(_) => {}
         }
+    }
+    // 출처가 들어 있는 파일을 읽지 못하면 빈 목록으로 저장하지 않는다.
+    let bibliography = crate::model::bibliography::HWPX_ENTRY;
+    if reader.contains_entry(bibliography) {
+        let bytes = reader.read_xml_bytes_limited(bibliography, reader::MAX_XML_SIZE)?;
+        hwpx_aux_entries.push((bibliography.to_owned(), bytes));
     }
     // [#3557] Scripts/* — IR 로 모델링되지 않는 패키지 스크립트를 원본 그대로
     // 보존한다. 소실되면 문서 동작이 조용히 사라지는데 --verify(IR 대조)로는
