@@ -63,7 +63,9 @@ impl DocumentCore {
         };
         let children_supported = src.section_def.extra_child_records.is_empty()
             || (has_masters
-                && base_mask.as_ref().is_some_and(|mask| mask.first() == Some(&true))
+                && base_mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.first() == Some(&true))
                 && known_master_records(&src.section_def.extra_child_records));
         let tail_supported = src.trailing_lists.as_ref().is_none_or(|tail| {
             tail.records.is_empty()
