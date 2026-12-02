@@ -523,6 +523,11 @@ where
             .map_err(storage_error)?;
     }
     if let Some(xml) = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY) {
+        if crate::model::bibliography::source_text(xml).is_none() {
+            return Err(SerializeError::UnsupportedInput(
+                "참고 문헌을 읽을 수 없어 HWP로 변환할 수 없습니다.".into(),
+            ));
+        }
         let mut data = storage
             .vec(xml.len().saturating_add(4))
             .map_err(storage_error)?;

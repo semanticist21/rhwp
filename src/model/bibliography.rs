@@ -5,6 +5,21 @@ use super::document::Document;
 pub const HWPX_ENTRY: &str = "Custom/bibliography.xml";
 pub const HWP_STREAM: &str = "/Bibliography";
 
+const SOURCE_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
+
+/// 저장할 때는 원본 바이트를 보관하고, 구조를 읽을 때만 BOM에 맞게 해석한다.
+pub(crate) fn source_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    let (encoding, offset) =
+        encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
+    let text = encoding.decode_without_bom_handling_and_without_replacement(&bytes[offset..])?;
+    let tree = roxmltree::Document::parse(&text).ok()?;
+    let root = tree.root_element();
+    if !root.has_tag_name((SOURCE_NS, "Sources")) {
+        return None;
+    }
+    Some(text)
+}
+
 pub(crate) fn read_hwp_part(doc: &mut Document) {
     let Some(index) = doc
         .extra_streams
@@ -28,7 +43,9 @@ pub(crate) fn read_hwp_part(doc: &mut Document) {
     let Some((prefix, xml)) = data.split_at_checked(4) else {
         return;
     };
-    if u32::from_le_bytes(prefix.try_into().unwrap()) as usize != xml.len() {
+    if u32::from_le_bytes(prefix.try_into().unwrap()) as usize != xml.len()
+        || source_text(xml).is_none()
+    {
         return;
     }
     doc.hwpx_aux_entries
@@ -90,16 +107,48 @@ mod tests {
     }
 
     #[test]
+    fn source_text_accepts_bom_and_unicode_and_rejects_invalid_xml() {
+        let xml = format!(
+            r#"<Sources xmlns="{SOURCE_NS}"><Source><Title>한국의 기록 📖</Title></Source></Sources>"#
+        );
+        let mut utf8 = vec![0xef, 0xbb, 0xbf];
+        utf8.extend_from_slice(xml.as_bytes());
+        let mut utf16 = vec![0xff, 0xfe];
+        for unit in xml.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(source_text(&utf8).as_deref(), Some(xml.as_str()));
+        assert_eq!(source_text(&utf16).as_deref(), Some(xml.as_str()));
+        for bad in [
+            "garbage",
+            "<Sources>",
+            "<Arbitrary/>",
+            "<Sources/>",
+            "<Sources/><Other/>",
+        ] {
+            assert!(source_text(bad.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
     fn damaged_bibliography_is_kept_in_binary_and_blocks_lossy_conversion() {
-        let mut doc = crate::document_core::DocumentCore::new_empty().document;
-        doc.extra_streams
-            .push((HWP_STREAM.to_owned(), vec![9, 0, 0, 0, 1]));
-        let binary = serialize_hwp(&doc).unwrap();
-        let reopened = parse_document(&binary).unwrap();
-        assert!(reopened
-            .extra_streams
-            .iter()
-            .any(|(name, bytes)| name == HWP_STREAM && bytes == &[9, 0, 0, 0, 1]));
-        assert!(serialize_hwpx(&reopened).is_err());
+        for record in [
+            vec![9, 0, 0, 0, 1],
+            [4_u32.to_le_bytes().as_slice(), b"<bad"].concat(),
+        ] {
+            let mut doc = crate::document_core::DocumentCore::new_empty().document;
+            doc.header.compressed = false;
+            doc.header.raw_data = None;
+            doc.header.flags &= !1;
+            doc.extra_streams
+                .push((HWP_STREAM.to_owned(), record.clone()));
+            let binary = serialize_hwp(&doc).unwrap();
+            let reopened = parse_document(&binary).unwrap();
+            assert!(reopened
+                .extra_streams
+                .iter()
+                .any(|(name, bytes)| name == HWP_STREAM && bytes == &record));
+            assert!(serialize_hwpx(&reopened).is_err());
+        }
     }
 }
