@@ -4,6 +4,67 @@ use super::Paragraph;
 use crate::error::HwpError;
 
 impl Paragraph {
+    /// 글자를 가려도 선택 끝에 붙은 삭제 원문 등이 선택 앞으로 이동하지 않도록 저장 축을 보존한다.
+    pub(crate) fn mask_text_preserving_review(
+        &mut self,
+        start: usize,
+        text: &str,
+        mask: char,
+    ) -> Result<(), HwpError> {
+        let invalid = || HwpError::InvalidField("가릴 원문의 글자나 위치가 바뀌었습니다".into());
+        let chars: Vec<_> = text.chars().collect();
+        let end = start.checked_add(chars.len()).ok_or_else(invalid)?;
+        if chars.is_empty()
+            || mask.is_control()
+            || mask.is_whitespace()
+            || mask == '\u{fffc}'
+            || self.char_offsets.get(start..end).is_none()
+            || text.contains('\u{fffc}')
+            || self
+                .text
+                .chars()
+                .skip(start)
+                .take(chars.len())
+                .ne(chars.iter().copied())
+        {
+            return Err(invalid());
+        }
+        let mut mapped = Vec::new();
+        if let Some(history) = &self.tracking {
+            let mut delta = 0i64;
+            let mut after = Vec::with_capacity(chars.len());
+            for (i, c) in chars.iter().enumerate() {
+                let last = self.char_offsets[start + i]
+                    .checked_add(Self::char_stream_len(*c))
+                    .ok_or_else(invalid)?;
+                delta +=
+                    i64::from(Self::char_stream_len(mask)) - i64::from(Self::char_stream_len(*c));
+                after.push((last, delta));
+            }
+            for entry in &history.items {
+                let offset = after.partition_point(|(last, _)| *last <= entry.pos);
+                if offset < chars.len() && self.char_offsets[start + offset] < entry.pos {
+                    return Err(invalid());
+                }
+                let shift = offset.checked_sub(1).map_or(0, |i| after[i].1);
+                mapped.push(u32::try_from(i64::from(entry.pos) + shift).map_err(|_| invalid())?);
+            }
+        }
+        let mut history = self.tracking.take();
+        self.replace_text_inheriting_char_shapes(
+            start,
+            chars.len(),
+            &mask.to_string().repeat(chars.len()),
+        );
+        if let Some(tracking) = &mut history {
+            for (entry, pos) in tracking.items.iter_mut().zip(mapped) {
+                entry.pos = pos;
+            }
+        }
+        self.tracking = history;
+        Ok(())
+    }
+
     pub(crate) fn convert_letters(
         &mut self,
         changes: &[(usize, String, String)],

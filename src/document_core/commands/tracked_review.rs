@@ -1004,6 +1004,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn visible_redaction_preserves_the_order_of_hidden_text_at_its_end() {
+        for mask in ['*', '🔒'] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            let email = "user@example.com";
+            let outside = format!("화면 {email}");
+            let deleted = format!("이전 {email} 끝");
+            let full = format!("{outside}{deleted}");
+            core.document.sections[0].paragraphs[0].insert_text_at(0, &full);
+            core.propose_text_change(
+                0,
+                0,
+                &[],
+                outside.chars().count(),
+                full.chars().count(),
+                "",
+                "검토자",
+                "2026-12-02T06:15:00Z",
+            )
+            .unwrap();
+            core.mask_text_at_path(0, 0, &[], None, 3, email, mask)
+                .unwrap();
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                format!("화면 {}{deleted}", mask.to_string().repeat(email.len()))
+            );
+        }
+    }
+
+    #[test]
     fn redaction_changes_hidden_fragment_but_keeps_review_and_allows_rejection() {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
