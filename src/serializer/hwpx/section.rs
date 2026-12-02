@@ -5449,7 +5449,7 @@ pub(super) fn horz_rel_to_hwpx(rel: HorzRelTo) -> &'static str {
     }
 }
 
-fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
+pub(super) fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
     match align {
         VertAlign::Top => "TOP",
         VertAlign::Center => "CENTER",
@@ -5459,7 +5459,7 @@ fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
     }
 }
 
-fn horz_align_to_hwpx(align: HorzAlign) -> &'static str {
+pub(super) fn horz_align_to_hwpx(align: HorzAlign) -> &'static str {
     match align {
         HorzAlign::Left => "LEFT",
         HorzAlign::Center => "CENTER",

@@ -82,6 +82,15 @@ fn floating_form_is_listed_moved_resized_saved_and_deleted_like_other_objects() 
         assert!(layout_entry(&reopened, para, ci).is_some());
     }
 
+    // HWPX에서 읽은 양식은 원래 앵커링 값을 속성으로 지닌다. 옮긴 자리가 그 값보다 앞서 저장돼야 한다.
+    let mut hwpx = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    hwpx.set_form_object_layout_native(0, para, ci, r#"{"horzOffset":25000,"vertAlign":"Center"}"#)
+        .unwrap();
+    let again = DocumentCore::from_bytes(&hwpx.export_hwpx_native().unwrap()).unwrap();
+    let saved = props(&again, para, ci);
+    assert_eq!(saved["horzOffset"], 25000);
+    assert_eq!(saved["vertAlign"], "Center");
+
     let forms = |core: &DocumentCore| {
         core.document().sections[0]
             .paragraphs

@@ -193,43 +193,49 @@ pub fn write_form<W: Write>(w: &mut Writer<W>, form: &FormObject) -> Result<(), 
         ],
     )?;
 
-    // <hp:pos> — 파서가 보존한 앵커링 값(`Pos*`)을 그대로 출력. 없으면 인라인
-    // (treatAsChar=1) 기본값이고, 떠 있는 양식(공통 속성)이면 그 배치를 쓴다.
+    // <hp:pos> — 글자처럼 취급한 양식은 파서가 보존한 앵커링 값(`Pos*`)을 그대로, 없으면 인라인 기본값을
+    // 쓴다. 떠 있는 양식은 옮기고 배치를 바꿀 수 있으므로 공통 개체 속성이 정본이다.
     let c = &form.common;
-    let floating = !c.treat_as_char;
     let (vert_offset, horz_offset) = (
         c.vertical_offset.to_string(),
         c.horizontal_offset.to_string(),
     );
-    let (treat, flow, vert_rel, horz_rel, vert_off, horz_off) = if floating {
-        (
-            "0",
-            if c.flow_with_text { "1" } else { "0" },
-            super::section::vert_rel_to_hwpx(c.vert_rel_to),
-            super::section::horz_rel_to_hwpx(c.horz_rel_to),
-            vert_offset.as_str(),
-            horz_offset.as_str(),
-        )
-    } else {
-        ("1", "1", "PARA", "COLUMN", "0", "0")
-    };
-    empty_tag(
-        w,
-        "hp:pos",
-        &[
-            ("treatAsChar", prop(form, "PosTreatAsChar", treat)),
+    let pos: [(&str, &str); 11] = if c.treat_as_char {
+        [
+            ("treatAsChar", prop(form, "PosTreatAsChar", "1")),
             ("affectLSpacing", prop(form, "PosAffectLSpacing", "0")),
-            ("flowWithText", prop(form, "PosFlowWithText", flow)),
+            ("flowWithText", prop(form, "PosFlowWithText", "1")),
             ("allowOverlap", prop(form, "PosAllowOverlap", "1")),
             ("holdAnchorAndSO", prop(form, "PosHoldAnchorAndSO", "0")),
-            ("vertRelTo", prop(form, "PosVertRelTo", vert_rel)),
-            ("horzRelTo", prop(form, "PosHorzRelTo", horz_rel)),
+            ("vertRelTo", prop(form, "PosVertRelTo", "PARA")),
+            ("horzRelTo", prop(form, "PosHorzRelTo", "COLUMN")),
             ("vertAlign", prop(form, "PosVertAlign", "TOP")),
             ("horzAlign", prop(form, "PosHorzAlign", "LEFT")),
-            ("vertOffset", prop(form, "PosVertOffset", vert_off)),
-            ("horzOffset", prop(form, "PosHorzOffset", horz_off)),
-        ],
-    )?;
+            ("vertOffset", prop(form, "PosVertOffset", "0")),
+            ("horzOffset", prop(form, "PosHorzOffset", "0")),
+        ]
+    } else {
+        [
+            ("treatAsChar", "0"),
+            ("affectLSpacing", prop(form, "PosAffectLSpacing", "0")),
+            ("flowWithText", if c.flow_with_text { "1" } else { "0" }),
+            ("allowOverlap", prop(form, "PosAllowOverlap", "1")),
+            ("holdAnchorAndSO", prop(form, "PosHoldAnchorAndSO", "0")),
+            ("vertRelTo", super::section::vert_rel_to_hwpx(c.vert_rel_to)),
+            ("horzRelTo", super::section::horz_rel_to_hwpx(c.horz_rel_to)),
+            (
+                "vertAlign",
+                super::section::vert_align_to_hwpx(c.vert_align),
+            ),
+            (
+                "horzAlign",
+                super::section::horz_align_to_hwpx(c.horz_align),
+            ),
+            ("vertOffset", vert_offset.as_str()),
+            ("horzOffset", horz_offset.as_str()),
+        ]
+    };
+    empty_tag(w, "hp:pos", &pos)?;
 
     empty_tag(
         w,
@@ -364,12 +370,14 @@ mod tests {
         props.insert("SzProtect".to_string(), "1".to_string());
         props.insert("listItem0".to_string(), "v0".to_string());
         props.insert("listItemDisplay0".to_string(), "표시0".to_string());
-        let form = FormObject {
+        // 글자처럼 취급한 양식은 보존한 앵커링 값을 그대로 쓴다.
+        let mut form = FormObject {
             form_type: FormType::ComboBox,
             name: "ComboBox".to_string(),
             properties: props,
             ..Default::default()
         };
+        form.common.treat_as_char = true;
         let xml = to_string(|w| write_form(w, &form));
         assert!(xml.contains(r#"vertOffset="1234""#), "{xml}");
         assert!(xml.contains(r#"vertRelTo="PAPER""#), "{xml}");
@@ -380,5 +388,26 @@ mod tests {
             xml.contains(r#"<hp:listItem displayText="표시0" value="v0"/>"#),
             "{xml}"
         );
+    }
+
+    #[test]
+    fn floating_form_position_comes_from_common_attributes() {
+        // 떠 있는 양식은 옮긴 자리(공통 개체 속성)가 보존한 원래 앵커링 값보다 앞선다.
+        let mut props = HashMap::new();
+        props.insert("PosHorzOffset".to_string(), "100".to_string());
+        props.insert("PosHorzAlign".to_string(), "RIGHT".to_string());
+        let mut form = FormObject {
+            form_type: FormType::CheckBox,
+            name: "CheckBox".to_string(),
+            properties: props,
+            ..Default::default()
+        };
+        form.common.treat_as_char = false;
+        form.common.horizontal_offset = 2500;
+        form.common.horz_align = crate::model::shape::HorzAlign::Left;
+        let xml = to_string(|w| write_form(w, &form));
+        assert!(xml.contains(r#"treatAsChar="0""#), "{xml}");
+        assert!(xml.contains(r#"horzOffset="2500""#), "{xml}");
+        assert!(xml.contains(r#"horzAlign="LEFT""#), "{xml}");
     }
 }
