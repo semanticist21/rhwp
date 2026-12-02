@@ -6,8 +6,7 @@
 //!
 //! - 기록: 종류 u32(0x10 삽입·0x11 삭제·0x12 글자 모양·0x13 문단 모양), 현지 시각 연·월·일·
 //!   시·분 u16 다섯, 검토자 u16, 예약 u16, 속성 u32, (모양 변경이면 모양 번호 u32), 숨김 u32.
-//!   HWPX `date`는 UTC(`Z`)라 한국 표준시(UTC+9)와 9시간 차이가 난다. 문단 모양 번호는 HWP가
-//!   HWPX `parashapeID`보다 1 크다.
+//!   HWPX `date`는 UTC(`Z`)라 한국 표준시(UTC+9)와 9시간 차이가 난다. 모양 번호는 해당 파일의 글자·문단 모양 표를 직접 가리킨다.
 //! - 검토자: 이름 길이 u16, 예약 u16, 이름 UTF-16, 표시 u32, 예약 u32.
 
 use crate::model::document::{DocInfo, RawRecord};
@@ -117,14 +116,7 @@ pub fn change_record_from_hwpx(attrs: &TrackChangeAttrs) -> Vec<u8> {
     }
     data.extend(attrs.author_id.to_le_bytes());
     data.extend(0u16.to_le_bytes());
-    let shape = matches!(kind, 0x12 | 0x13).then(|| {
-        let id = attrs.shape_id.unwrap_or(0);
-        if kind == 0x13 {
-            id + 1
-        } else {
-            id
-        }
-    });
+    let shape = matches!(kind, 0x12 | 0x13).then(|| attrs.shape_id.unwrap_or(u32::MAX));
     data.extend(if shape.is_some() { 4u32 } else { 0 }.to_le_bytes());
     if let Some(shape) = shape {
         data.extend(shape.to_le_bytes());
@@ -144,11 +136,7 @@ pub fn change_attrs_from_record(data: &[u8]) -> Option<TrackChangeAttrs> {
     let shape = matches!(kind, 0x12 | 0x13);
     let shape_id = if shape {
         let id = word(data, 22)?;
-        Some(if kind == 0x13 {
-            id.saturating_sub(1)
-        } else {
-            id
-        })
+        (word(data, 18)? == 4 && id != u32::MAX).then_some(id)
     } else {
         None
     };
