@@ -6,6 +6,54 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+fn same_name(a: &Style, b: &Style) -> bool {
+    a.style_type == b.style_type
+        && ((!a.local_name.is_empty() && a.local_name == b.local_name)
+            || (!a.english_name.is_empty() && a.english_name == b.english_name))
+}
+
+// 구역마다 따로 가져와도 같은 원본 스타일에는 같은 사본 이름을 쓴다.
+fn copy_names(
+    source: &[Style],
+    initial: &[Style],
+    meter: &mut Meter,
+) -> Result<BTreeMap<usize, Style>, HwpError> {
+    let mut copies = BTreeMap::new();
+    for (id, style) in source.iter().take(usize::from(u8::MAX) + 1).enumerate() {
+        if !initial.iter().any(|other| same_name(other, style)) {
+            continue;
+        }
+        let name = |base: &str, index| {
+            if base.is_empty() {
+                String::new()
+            } else {
+                format!("{base} 사본({index})")
+            }
+        };
+        let mut index = 1;
+        loop {
+            meter.tick()?;
+            let renamed = Style {
+                style_type: style.style_type,
+                local_name: name(&style.local_name, index),
+                english_name: name(&style.english_name, index),
+                ..Style::default()
+            };
+            if !initial
+                .iter()
+                .chain(source)
+                .chain(copies.values())
+                .any(|other| same_name(other, &renamed))
+            {
+                copies.insert(id, renamed);
+                break;
+            }
+            index += 1;
+        }
+    }
+    Ok(copies)
+}
+
 pub(super) fn prepare(
     result: &mut Resources,
     source: &DocInfo,
@@ -14,6 +62,15 @@ pub(super) fn prepare(
     meter: &mut Meter,
     policy: Option<super::super::InsertStyles>,
 ) -> Result<(), HwpError> {
+    let initial = target
+        .styles
+        .get(..policy.map_or(0, |p| p.initial_style_count))
+        .ok_or_else(|| invalid("invalid initial style count"))?;
+    let mut copies = if policy.is_some_and(|p| p.copy) {
+        copy_names(&source.styles, initial, meter)?
+    } else {
+        BTreeMap::new()
+    };
     let mut source_styles = BTreeMap::new();
     for &resource in reachable {
         let Resource::Style(id) = resource else {
@@ -25,20 +82,11 @@ pub(super) fn prepare(
         style.para_shape_id = result.id16(Resource::Para(style.para_shape_id))?;
         style.char_shape_id = result.id16(Resource::Char(u32::from(style.char_shape_id)))?;
         if let Some(policy) = policy {
-            let initial = target
-                .styles
-                .get(..policy.initial_style_count)
-                .ok_or_else(|| invalid("invalid initial style count"))?;
-            let same = |a: &Style, b: &Style| {
-                a.style_type == b.style_type
-                    && ((!a.local_name.is_empty() && a.local_name == b.local_name)
-                        || (!a.english_name.is_empty() && a.english_name == b.english_name))
-            };
             // 영문 별칭이 다른 스타일에도 있으면 화면에 표시된 이름을 먼저 맞춘다.
             let matching = initial
                 .iter()
                 .enumerate()
-                .filter(|(_, t)| same(t, &style))
+                .filter(|(_, t)| same_name(t, &style))
                 .min_by_key(|(_, t)| {
                     style.local_name.is_empty() || t.local_name != style.local_name
                 });
@@ -57,25 +105,9 @@ pub(super) fn prepare(
                             )),
                         },
                     );
-                } else {
-                    let local = style.local_name.clone();
-                    let english = style.english_name.clone();
-                    for copy in 1..=usize::from(u8::MAX) + 1 {
-                        meter.tick()?;
-                        if !local.is_empty() {
-                            style.local_name = format!("{local} 사본({copy})");
-                        }
-                        if !english.is_empty() {
-                            style.english_name = format!("{english} 사본({copy})");
-                        }
-                        if !initial
-                            .iter()
-                            .chain(source.styles.iter())
-                            .any(|t| same(t, &style))
-                        {
-                            break;
-                        }
-                    }
+                } else if let Some(names) = copies.remove(&usize::from(id)) {
+                    style.local_name = names.local_name;
+                    style.english_name = names.english_name;
                 }
             }
         }
