@@ -9,33 +9,115 @@ use quick_xml::{
 };
 use std::collections::{HashMap, HashSet};
 
-pub(super) struct Visibility(HashMap<String, String>);
+pub(super) struct Visibility {
+    hidden: HashMap<String, String>,
+    // HWP5는 기록의 순서를, HWPX는 헤더에 선언된 번호를 가리킨다.
+    numbers: HashMap<String, (String, String)>,
+}
 impl Visibility {
     pub(super) fn from_header(xml: &str) -> Result<Self, HwpxError> {
         let mut reader = Reader::from_str(xml);
         let mut hidden = HashMap::new();
+        let mut numbers = HashMap::new();
         loop {
             match reader.read_event().map_err(xml_error)? {
                 Event::Start(e) | Event::Empty(e)
                     if local_name(e.name().as_ref()) == b"trackChange" =>
                 {
-                    if matches!(attribute(&e, b"hide")?.as_deref(), Some("1" | "true")) {
-                        let kind = attribute(&e, b"type")?.unwrap_or_default();
-                        if matches!(kind.as_str(), "Insert" | "Delete") {
-                            let id = attribute(&e, b"id")?
-                                .ok_or_else(|| structure("missing change ID"))?;
-                            hidden.insert(id, kind);
-                        }
+                    let ordinal = (numbers.len() + 1).to_string();
+                    let kind = attribute(&e, b"type")?.unwrap_or_default();
+                    let hidden_text =
+                        matches!(attribute(&e, b"hide")?.as_deref(), Some("1" | "true"))
+                            && matches!(kind.as_str(), "Insert" | "Delete");
+                    let declared = match attribute(&e, b"id")? {
+                        Some(id) => id,
+                        None if !hidden_text => ordinal.clone(),
+                        None => return Err(structure("missing change ID")),
+                    };
+                    let id = super::utils::reference_number(&declared)
+                        .ok_or_else(|| structure("invalid change ID"))?;
+                    if hidden_text {
+                        hidden.insert(ordinal.clone(), kind.clone());
+                    }
+                    if numbers.insert(id.to_owned(), (ordinal, kind)).is_some() {
+                        return Err(structure("duplicate change ID"));
                     }
                 }
                 Event::Eof => break,
                 _ => {}
             }
         }
-        Ok(Self(hidden))
+        Ok(Self { hidden, numbers })
+    }
+
+    pub(super) fn normalize_references(&self, xml: String) -> Result<String, HwpxError> {
+        if self.numbers.is_empty() {
+            return Ok(xml);
+        }
+        let mut reader = Reader::from_str(&xml);
+        let mut writer = Writer::new(Vec::new());
+        let mut copied = 0;
+        loop {
+            let start = reader.buffer_position() as usize;
+            let event = reader.read_event().map_err(xml_error)?;
+            let empty = matches!(event, Event::Empty(_));
+            let tag = match event {
+                Event::Start(tag) | Event::Empty(tag) => tag,
+                Event::Eof => break,
+                _ => continue,
+            };
+            let name = tag.name();
+            let (key, kind) = match local_name(name.as_ref()) {
+                b"deleteBegin" | b"deleteEnd" => (&b"TcId"[..], "Delete"),
+                b"insertBegin" | b"insertEnd" => (&b"TcId"[..], "Insert"),
+                b"p" => (&b"paraTcId"[..], "ParaShape"),
+                b"run" => (&b"charTcId"[..], "CharShape"),
+                _ => continue,
+            };
+            let Some(value) = attribute(&tag, key)? else {
+                continue;
+            };
+            let id = super::utils::reference_number(&value).unwrap_or(&value);
+            let number = self
+                .numbers
+                .get(id)
+                .filter(|(_, expected)| expected == kind)
+                .map_or("0", |(ordinal, _)| ordinal.as_str());
+            if number == value {
+                continue;
+            }
+            // 바뀌는 시작 태그 외의 바이트는 저장 원문과 그대로 맞춘다.
+            writer
+                .get_mut()
+                .extend_from_slice(&xml.as_bytes()[copied..start]);
+            let mut updated = tag.clone();
+            updated.clear_attributes();
+            for attr in tag.attributes() {
+                let mut attr = attr.map_err(|e| structure(&e.to_string()))?;
+                if attr.key.as_ref().as_bytes() == key {
+                    attr.value = std::borrow::Cow::Borrowed(number);
+                }
+                updated.push_attribute(attr);
+            }
+            writer
+                .write_event(if empty {
+                    Event::Empty(updated)
+                } else {
+                    Event::Start(updated)
+                })
+                .map_err(|e| structure(&e.to_string()))?;
+            copied = reader.buffer_position() as usize;
+        }
+        if copied == 0 {
+            return Ok(xml);
+        }
+        writer
+            .get_mut()
+            .extend_from_slice(&xml.as_bytes()[copied..]);
+        String::from_utf8(writer.into_inner()).map_err(|e| structure(&e.to_string()))
     }
     pub(super) fn project(&self, xml: &str) -> Result<Option<String>, HwpxError> {
-        if self.0.is_empty() {
+        if self.hidden.is_empty() {
             return Ok(None);
         }
         // A header can retain unused history. Such a section must keep its
@@ -53,7 +135,7 @@ impl Visibility {
                         _ => continue,
                     };
                     if attribute(&e, b"TcId")?
-                        .is_some_and(|id| self.0.get(&id).is_some_and(|k| k == kind))
+                        .is_some_and(|id| self.hidden.get(&id).is_some_and(|k| k == kind))
                     {
                         used = true;
                         break;
@@ -558,7 +640,7 @@ fn project_content(
                 };
                 let tc_id = attribute(element, b"TcId")?
                     .ok_or_else(|| structure("missing range change ID"))?;
-                if visibility.0.get(&tc_id).is_some_and(|k| k == kind) {
+                if visibility.hidden.get(&tc_id).is_some_and(|k| k == kind) {
                     let id =
                         attribute(element, b"Id")?.ok_or_else(|| structure("missing range ID"))?;
                     let key = (kind.to_owned(), id);
@@ -651,4 +733,47 @@ fn project_content(
     }
     *nodes = output;
     Ok((changed, hidden_end))
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn stored_marker_number_uses_xml_integer_semantics_and_preserves_unrelated_bytes() {
+        let ids =
+            Visibility::from_header(r#"<hh:trackChange id="1" type="Delete" hide="1"/>"#).unwrap();
+        let xml = r#"<?xml version="1.0"?> <hp:sec><hp:p><hp:run><hp:t>앞<hp:deleteBegin Id="7" TcId="  +001 "/>안<hp:deleteEnd Id="7" TcId="01"/>뒤</hp:t></hp:run></hp:p></hp:sec>"#;
+        let expected = xml
+            .replace("  +001 ", "1")
+            .replace(r#"TcId="01""#, r#"TcId="1""#);
+        let normalized = ids.normalize_references(xml.to_owned()).unwrap();
+        assert_eq!(normalized, expected);
+        assert!(ids.project(&normalized).unwrap().is_some());
+        assert_eq!(
+            ids.normalize_references(expected.clone()).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn sparse_review_ids_bind_markers_and_shapes_to_the_declared_record() {
+        let ids = Visibility::from_header(
+            r#"<hh:head>
+            <hh:trackChange id="8" type="Delete" hide="1"/>
+            <hh:trackChange id="999999999999999999999" type="Insert" hide="0"/>
+            <hh:trackChange id="0" type="CharShape" hide="0"/>
+            <hh:trackChange id="44" type="ParaShape" hide="0"/>
+        </hh:head>"#,
+        )
+        .unwrap();
+        let xml = r#"<hp:sec><hp:p paraTcId="0044"><hp:run charTcId="0"><hp:t>앞<hp:deleteBegin Id="56" TcId="8"/>원문<hp:deleteEnd Id="56" TcId="8"/><hp:insertBegin Id="57" TcId="999999999999999999999"/>제안<hp:insertEnd Id="57" TcId="999999999999999999999"/>뒤</hp:t></hp:run><hp:run charTcId="1"><hp:t>기록 밖</hp:t></hp:run></hp:p></hp:sec>"#;
+        let normalized = ids.normalize_references(xml.into()).unwrap();
+        assert!(normalized.contains(r#"paraTcId="4""#));
+        assert!(normalized.contains(r#"charTcId="3""#));
+        assert!(normalized.contains(r#"charTcId="0""#));
+        assert_eq!(normalized.matches(r#"Id="56" TcId="1""#).count(), 2);
+        assert_eq!(normalized.matches(r#"Id="57" TcId="2""#).count(), 2);
+        assert!(ids.project(&normalized).unwrap().is_some());
+    }
 }
