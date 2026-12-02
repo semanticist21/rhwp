@@ -801,6 +801,50 @@ const UNSHARED_CATEGORY_CHART: &str = concat!(
     r#"</c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
 );
 
+const UNSHARED_X_CHART: &str = concat!(
+    r#"<c:chartSpace><c:chart><c:plotArea><c:scatterChart>"#,
+    r#"<c:ser><c:tx><c:v>첫째</c:v></c:tx><c:xVal><c:numLit>"#,
+    r#"<c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt>"#,
+    r#"</c:numLit></c:xVal><c:yVal><c:numLit><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>6</c:v></c:pt></c:numLit></c:yVal></c:ser>"#,
+    r#"<c:ser><c:tx><c:v>둘째</c:v></c:tx><c:xVal><c:numLit>"#,
+    r#"<c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt>"#,
+    r#"</c:numLit></c:xVal><c:yVal><c:numLit><c:pt idx="0"><c:v>7</c:v></c:pt><c:pt idx="1"><c:v>8</c:v></c:pt></c:numLit></c:yVal></c:ser>"#,
+    r#"</c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#,
+);
+
+/// 계열마다 X가 다른 분산형은 X 한 칸 편집이 다른 계열의 X 전체를 덮으므로 X 열을 받지 않는다(Y 값만 고친다).
+#[test]
+fn nonshared_scatter_x_is_refused_without_touching_other_series() {
+    let path = manifest("samples/chart/세로막대형/묶은세로막대형.hwpx");
+    let mut core = core_of(&path);
+    replace_chart_representations(
+        &mut core,
+        UNSHARED_X_CHART.as_bytes(),
+        UNSHARED_X_CHART.as_bytes(),
+    );
+    let before = slot_bytes(&core);
+    let series = serde_json::json!([{"values": ["5", "6"]}, {"values": ["7", "8"]}]);
+    for edits in [
+        serde_json::json!({ "labels": ["3", "2"], "series": series }),
+        serde_json::json!({
+            "structure": true,
+            "labels": ["3", "2"],
+            "series": [{"name": "첫째", "values": ["5", "6"]}, {"name": "둘째", "values": ["7", "8"]}],
+        }),
+    ] {
+        let out = set_chart(&mut core, &edits);
+        assert_eq!(out["ok"], false, "{out}");
+        assert_eq!(out["invalid"][0]["reason"], "sharedXRequired", "{out}");
+        assert_eq!(slot_bytes(&core), before, "X 거부 뒤 바이트가 바뀌었다");
+    }
+    // Y 값만 고치는 편집은 받는다.
+    let out = set_chart(
+        &mut core,
+        &serde_json::json!({ "series": [{"values": ["9", "6"]}, {"values": ["7", "8"]}] }),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+}
+
 /// **편집이 ①②에 함께 실린다** (수용 기준 1 의 코어 층).
 ///
 /// HWPX 는 두 표현 모두, HWP5 는 ②가 새 값이다. ③(레거시)·④(EMF)는 바이트 그대로 —
