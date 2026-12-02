@@ -1308,7 +1308,7 @@ impl LayoutEngine {
 
             if let Some(context) = ctx.as_ref() {
                 // 캡션 글줄의 그림 노드는 문맥의 뿌리 문단 번호를 단다. 본문 그림 캡션 안 그림도 찾게 그 번호로 찾는다.
-                self.layout_inline_picture_bottom_captions(
+                self.layout_inline_picture_captions(
                     tree,
                     parent_node,
                     para,
@@ -1390,6 +1390,53 @@ impl LayoutEngine {
                     node.equation_owner = ctx
                         .as_ref()
                         .map(|c| (c.parent_para_index, c.path.clone(), ci));
+                }
+            }
+            // 한컴 12.30은 캡션에 글자처럼 둔 그림·표·도형(옆 캡션 포함)이 캡션 칸보다 넓으면
+            // 캡션 폭에서 자른다(옆 캡션 글도 잘린다). 세로로는 자르지 않는다.
+            if para.controls.iter().any(|ctrl| {
+                let (common, caption) = match ctrl {
+                    Control::Picture(picture) => (&picture.common, picture.caption.clone()),
+                    Control::Table(table) => (&table.common, table.caption.clone()),
+                    Control::Shape(shape) => {
+                        (shape.common(), super::shape_caption_for_layout(shape))
+                    }
+                    _ => return false,
+                };
+                let side = caption.filter(|c| {
+                    matches!(
+                        c.direction,
+                        CaptionDirection::Left | CaptionDirection::Right
+                    )
+                });
+                let width =
+                    common.width as i32 + side.map_or(0, |c| c.width as i32 + i32::from(c.spacing));
+                common.treat_as_char && hwpunit_to_px(width, self.dpi) > content_width + 0.5
+            }) {
+                for node in &mut parent_node.children[first_caption_node..] {
+                    // 옆 캡션의 세로 자름 범위는 그대로 두고 가로 범위만 겹친다.
+                    let (top, bottom) = node
+                        .paint_clip
+                        .iter()
+                        .flatten()
+                        .flat_map(|path| path.commands.iter())
+                        .filter_map(|command| match command {
+                            crate::model::text_clip::ClipCommand::Move(_, y)
+                            | crate::model::text_clip::ClipCommand::Line(_, y) => Some(*y),
+                            _ => None,
+                        })
+                        .fold(None, |span: Option<(f64, f64)>, y| {
+                            Some(span.map_or((y, y), |(t, b)| (t.min(y), b.max(y))))
+                        })
+                        .unwrap_or((-1.0e6, 1.0e6));
+                    node.paint_clip.get_or_insert_with(Vec::new).push(
+                        crate::model::text_clip::TextClipPath::rect(
+                            content_x,
+                            top,
+                            content_width,
+                            bottom - top,
+                        ),
+                    );
                 }
             }
         }
@@ -1524,12 +1571,29 @@ impl LayoutEngine {
                     Alignment::Left,
                 )
             };
+            // 한컴 12.30처럼 도형의 캡션도 그린다. 글자처럼 취급 도형은 글줄이 캡션까지 품은 상자
+            // 원점을 등록하므로 위·왼쪽 캡션만큼 도형을 옮긴다.
+            let caption = super::shape_caption_for_layout(shape);
+            let caption_height = self.calculate_caption_height(&caption, styles);
+            let (top, left) = match caption.as_ref() {
+                Some(c) if common.treat_as_char => {
+                    let spacing = hwpunit_to_px(c.spacing as i32, self.dpi);
+                    match c.direction {
+                        CaptionDirection::Top => (caption_height + spacing, 0.0),
+                        CaptionDirection::Left => {
+                            (0.0, hwpunit_to_px(c.width as i32, self.dpi) + spacing)
+                        }
+                        _ => (0.0, 0.0),
+                    }
+                }
+                _ => (0.0, 0.0),
+            };
             self.layout_shape_object(
                 tree,
                 parent_node,
                 shape,
-                x,
-                y,
+                x + left,
+                y + top,
                 width,
                 height,
                 section_index,
@@ -1542,6 +1606,24 @@ impl LayoutEngine {
                 None,
                 false,
             );
+            if let Some(caption) = caption.as_ref() {
+                self.layout_shape_caption(
+                    tree,
+                    parent_node,
+                    caption,
+                    common,
+                    (x, y),
+                    (x + left, y + top),
+                    (width, height),
+                    caption_height,
+                    styles,
+                    caption_area,
+                    bin_data_content,
+                    cell_ctx.cloned(),
+                    ci,
+                    None,
+                );
+            }
         }
     }
 

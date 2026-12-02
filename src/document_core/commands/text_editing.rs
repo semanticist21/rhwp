@@ -4212,11 +4212,18 @@ impl DocumentCore {
                 .with_hwpx_stored_layout(profile.hwpx_stored_layout())
                 .with_session_edited(profile.session_edited())
                 .measure_table(table, 0, path[depth].0, &self.styles);
-            let content = i64::from(crate::renderer::px_to_hwpunit(
-                measured.total_height,
-                self.dpi,
-            ));
-            (measured.total_height.is_finite() && content > i64::from(table.common.height) + 10)
+            // 측정 높이는 캡션 띠(캡션과 간격)를 품는다. 표 높이(sz)는 행만이라 그 띠를 뺀다.
+            // 빼지 않으면 캡션 안 표의 캡션을 고칠 때마다 마지막 행이 캡션 띠만큼 늘어난다.
+            let caption_band = match table.caption.as_ref() {
+                Some(caption) if measured.caption_height > 0.0 => {
+                    measured.caption_height
+                        + crate::renderer::hwpunit_to_px(caption.spacing as i32, self.dpi)
+                }
+                _ => 0.0,
+            };
+            let frame_height = measured.total_height - caption_band;
+            let content = i64::from(crate::renderer::px_to_hwpunit(frame_height, self.dpi));
+            (frame_height.is_finite() && content > i64::from(table.common.height) + 10)
                 .then_some(content as u32)
         };
         // 이 표가 그대로면 더 바깥 표도 그대로다.

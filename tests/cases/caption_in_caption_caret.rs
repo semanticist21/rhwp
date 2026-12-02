@@ -29,3 +29,67 @@ fn caption_of_a_picture_inside_a_body_picture_caption_has_a_caret() {
     assert_eq!(hit["parentParaIndex"].as_u64(), Some(3), "{hit}");
     assert_eq!(hit["cellPath"].as_array().map(Vec::len), Some(2), "{hit}");
 }
+
+fn open(name: &str) -> HwpDocument {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/caption_in_caption")
+        .join(name);
+    HwpDocument::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// 속 캡션 첫 자리의 캐럿과, 그 자리를 누르면 닿는 경로.
+fn caret_and_hit(doc: &HwpDocument, path: &str) -> ((f64, f64), serde_json::Value) {
+    let at = rect(&doc.get_cursor_rect_by_path(0, 3, path, 0).unwrap());
+    let hit: serde_json::Value =
+        serde_json::from_str(&doc.hit_test_native(0, at.0 + 2.0, at.1 + 6.0).unwrap()).unwrap();
+    (at, hit["cellPath"].clone())
+}
+
+const INNER_PICTURE: &str = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0},{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#;
+
+#[test]
+fn top_left_right_captions_of_a_picture_inside_a_caption_have_carets() {
+    // 한컴 12.30 저장본: 바깥 캡션 안 그림의 캡션 방향만 다르다. 기준은 아래 캡션이다.
+    let (bottom, _) = caret_and_hit(&open("picture-caption-in-caption.hwp"), INNER_PICTURE);
+    for (name, check) in [
+        // 위 캡션은 그림 위(바깥 캡션 줄 위끝), 왼쪽·오른쪽 캡션은 그림 옆 위끝에 둔다.
+        (
+            "picture-caption-top-in-caption.hwp",
+            (|at: (f64, f64), b: (f64, f64)| at.1 < b.1 - 50.0) as fn(_, _) -> bool,
+        ),
+        ("picture-caption-left-in-caption.hwp", |at, b| {
+            at.1 < b.1 - 50.0 && (at.0 - b.0).abs() < 5.0
+        }),
+        ("picture-caption-right-in-caption.hwp", |at, b| {
+            at.1 < b.1 - 50.0 && at.0 > b.0 + 50.0
+        }),
+    ] {
+        let (at, hit) = caret_and_hit(&open(name), INNER_PICTURE);
+        assert!(check(at, bottom), "{name}: {at:?} {bottom:?}");
+        assert_eq!(hit.as_array().map(Vec::len), Some(2), "{name}: {hit}");
+    }
+}
+
+#[test]
+fn caption_of_a_table_inside_a_caption_keeps_the_table_when_edited() {
+    // 한컴 12.30 저장본: 바깥 캡션 둘째 문단에 글자처럼 둔 표가 있고 그 표가 아래 캡션을 가진다.
+    let path = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":1},{"controlIndex":0,"cellIndex":65534,"cellParaIndex":0}]"#;
+    let mut doc = open("table-caption-in-caption.hwp");
+    let (before, hit) = caret_and_hit(&doc, path);
+    assert_eq!(hit[1]["cellIndex"].as_u64(), Some(65534), "{hit}");
+    doc.insert_text_in_cell_by_path(0, 3, &[(0, 0, 1), (0, 65534, 0)], 0, "속")
+        .unwrap();
+    // 캡션 높이를 표 높이로 세면 마지막 행이 늘어나 캡션이 내려갔다.
+    let after = rect(&doc.get_cursor_rect_by_path(0, 3, path, 0).unwrap());
+    assert!((after.1 - before.1).abs() < 0.5, "{before:?} {after:?}");
+}
+
+#[test]
+fn caption_of_a_shape_inside_a_caption_is_drawn_with_a_caret() {
+    // 한컴 12.30 저장본: 바깥 캡션 문단에 글자처럼 둔 사각형이 아래 캡션을 가진다.
+    let doc = open("shape-caption-in-caption.hwp");
+    let path = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0},{"controlIndex":1,"cellIndex":65534,"cellParaIndex":0}]"#;
+    let (_, hit) = caret_and_hit(&doc, path);
+    assert_eq!(hit[1]["controlIndex"].as_u64(), Some(1), "{hit}");
+    assert_eq!(hit[1]["cellIndex"].as_u64(), Some(65534), "{hit}");
+}
