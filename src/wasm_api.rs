@@ -992,8 +992,27 @@ impl HwpDocument {
         removed: Option<String>,
         author: &str,
         date: &str,
+        before_merge: Option<bool>,
     ) -> Result<(), JsValue> {
         let path = parse_cell_path_arg(path_json)?;
+        if before_merge == Some(true) {
+            if removed.is_some() {
+                return Err(JsValue::from_str(
+                    "합치기 전에는 지운 문단을 따로 주지 않습니다.",
+                ));
+            }
+            return self
+                .core
+                .record_boundary_before_merge(
+                    section as usize,
+                    para as usize,
+                    &path,
+                    offset as usize,
+                    author,
+                    date,
+                )
+                .map_err(JsValue::from);
+        }
         self.core
             .record_paragraph_boundary(
                 section as usize,
