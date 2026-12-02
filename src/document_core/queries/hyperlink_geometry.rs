@@ -265,26 +265,29 @@ impl DocumentCore {
                         if clipped_rect(*bbox, clip).is_none() {
                             continue;
                         }
-                        if run.is_vertical
+                        // 회전·세로쓰기·글자 겹침·표시값 치환 조각은 글자 경계가 가로 진행과 맞지 않는다.
+                        // 그 조각에 걸친 링크는 조각 상자 전체를 누를 자리로 둔다.
+                        let rect = if run.is_vertical
                             || run.rotation != 0.0
                             || run.char_overlap.is_some()
                             || run.display_or_text().chars().count() != count
                         {
-                            return Err(HwpError::RenderError("회전·세로쓰기·표시값 치환 링크의 출력 영역은 아직 지원하지 않습니다".into()));
-                        }
-                        // K1은 layout owner의 실제 경계, K0은 SVG/Skia와 같은 replay 경계를 사용한다.
-                        let positions = run.replay_positions_for(run.display_or_text());
-                        let Some((&x1, &x2)) = positions
-                            .get(start - char_start)
-                            .zip(positions.get(end - char_start))
-                        else {
-                            continue;
-                        };
-                        let rect = BoundingBox {
-                            x: bbox.x + x1,
-                            y: bbox.y,
-                            width: x2 - x1,
-                            height: bbox.height,
+                            *bbox
+                        } else {
+                            // K1은 layout owner의 실제 경계, K0은 SVG/Skia와 같은 replay 경계를 사용한다.
+                            let positions = run.replay_positions_for(run.display_or_text());
+                            let Some((&x1, &x2)) = positions
+                                .get(start - char_start)
+                                .zip(positions.get(end - char_start))
+                            else {
+                                continue;
+                            };
+                            BoundingBox {
+                                x: bbox.x + x1,
+                                y: bbox.y,
+                                width: x2 - x1,
+                                height: bbox.height,
+                            }
                         };
                         if let Some(rect) = clipped_rect(rect, clip) {
                             links.push(PageHyperlink {
