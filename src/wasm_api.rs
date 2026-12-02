@@ -8341,24 +8341,27 @@ impl HwpDocument {
     /// 검증이 끝난 뒤 원생 출처 목록 한 개만 교체한다.
     #[wasm_bindgen(js_name = setBibliographyXml)]
     pub fn set_bibliography_xml(&mut self, xml: &str) -> Result<(), JsValue> {
-        if xml.len() > crate::parser::hwpx::reader::MAX_XML_SIZE
-            || crate::model::bibliography::source_text(xml.as_bytes()).is_none()
-        {
-            return Err(JsValue::from_str("참고 문헌 정보 형식을 확인해 주세요."));
+        let invalid = || JsValue::from_str("참고 문헌 정보 형식을 확인해 주세요.");
+        if xml.len() > crate::parser::hwpx::reader::MAX_XML_SIZE {
+            return Err(invalid());
         }
         self.get_bibliography_xml()?;
+        let previous = self
+            .document()
+            .hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+        let bytes = crate::model::bibliography::encode_source(xml, previous)
+            .filter(|data| data.len() <= crate::parser::hwpx::reader::MAX_XML_SIZE)
+            .ok_or_else(invalid)?;
         let doc = self.document_mut();
         if let Some((_, entry)) = doc
             .hwpx_aux_entries
             .iter_mut()
             .find(|(name, _)| name == crate::model::bibliography::HWPX_ENTRY)
         {
-            *entry = xml.as_bytes().to_vec();
+            *entry = bytes;
         } else {
-            doc.hwpx_aux_entries.push((
-                crate::model::bibliography::HWPX_ENTRY.into(),
-                xml.as_bytes().to_vec(),
-            ));
+            doc.hwpx_aux_entries
+                .push((crate::model::bibliography::HWPX_ENTRY.into(), bytes));
         }
         Ok(())
     }
