@@ -258,11 +258,32 @@ pub(super) fn resolve(
                             *at < char_index && Paragraph::occupies_split_slot(ctrl)
                         })
                         .count();
+                if !accept
+                    && (history.items[..i].iter().any(|m| m.pos > pos)
+                        || history.items[i + 3..].iter().any(|m| m.pos < pos))
+                {
+                    return Err(unsupported());
+                }
                 let p = &mut paragraphs[index];
-                p.tracking.as_mut().unwrap().items.drain(i..i + 3);
-                if !accept {
+                if accept {
+                    p.tracking.as_mut().unwrap().items.drain(i..i + 3);
+                } else {
+                    // 경계에 겹친 양쪽의 숨은 원문은 보이는 글자 위치가 같다. 원래 저장 순서로 나눈다.
+                    let mut left = p.tracking.take().unwrap();
+                    let mut following = left.items.split_off(i + 3);
+                    left.items.truncate(i);
+                    for item in &mut following {
+                        item.pos -= pos;
+                    }
                     let mut right = p.split_at(split);
                     right.apply_meta(meta);
+                    p.tracking = (!left.items.is_empty()).then_some(left);
+                    right.tracking = (!following.is_empty()).then(|| {
+                        Box::new(tc::ParagraphTracking {
+                            items: following,
+                            ..Default::default()
+                        })
+                    });
                     paragraphs.insert(index + 1, right);
                 }
             } else {
