@@ -74,6 +74,17 @@ pub fn parse_i8(attr: &quick_xml::events::attributes::Attribute) -> i8 {
     attr_str(attr).parse().unwrap_or(0)
 }
 
+// OWPML 참조 번호는 자리 수 제한이 없는 음이 아닌 XML 정수다.
+pub(super) fn reference_number(raw: &str) -> Option<&str> {
+    let value = raw.trim();
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|n| n.is_ascii_digit()) {
+        return None;
+    }
+    let canonical = digits.trim_start_matches('0');
+    Some(if canonical.is_empty() { "0" } else { canonical })
+}
+
 pub fn parse_u16(attr: &quick_xml::events::attributes::Attribute) -> u16 {
     attr_str(attr).parse().unwrap_or(0)
 }

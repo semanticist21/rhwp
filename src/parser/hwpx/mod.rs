@@ -451,22 +451,27 @@ fn attach_hwpx_master_page(
     section: &mut Section,
     master_page_href: &str,
     bin_data_items: &[content::PackageItem],
+    visibility: &tracked_changes::Visibility,
 ) -> Result<bool, HwpxError> {
     match reader.read_file(master_page_href) {
-        Ok(master_page_xml) => match section::parse_hwpx_master_page(&canonicalize_bin_item_refs(
-            &master_page_xml,
-            bin_data_items,
-        )) {
-            Ok(master_page) => {
-                section.section_def.master_pages.push(master_page);
-                Ok(true)
+        Ok(master_page_xml) => {
+            let xml = visibility.normalize_references(canonicalize_bin_item_refs(
+                &master_page_xml,
+                bin_data_items,
+            ))?;
+            let projected = visibility.project(&xml)?;
+            match section::parse_hwpx_master_page(projected.as_deref().unwrap_or(&xml)) {
+                Ok(master_page) => {
+                    section.section_def.master_pages.push(master_page);
+                    Ok(true)
+                }
+                Err(e @ HwpxError::DrawingTextStructure(_)) => Err(e),
+                Err(e) => {
+                    eprintln!("경고: {} 파싱 실패: {}", master_page_href, e);
+                    Ok(false)
+                }
             }
-            Err(e @ HwpxError::DrawingTextStructure(_)) => Err(e),
-            Err(e) => {
-                eprintln!("경고: {} 파싱 실패: {}", master_page_href, e);
-                Ok(false)
-            }
-        },
+        }
         Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => Err(e),
         Err(e) => {
             eprintln!("경고: {} 읽기 실패: {}", master_page_href, e);
@@ -774,7 +779,10 @@ fn parse_hwpx_package(
         let stored_xml_digest = hwp3_page_ownership
             .as_ref()
             .map(|_| crate::model::hwp3_page_ownership::digest(section_xml.as_bytes()));
-        let section_xml = canonicalize_bin_item_refs(&section_xml, &package_info.bin_data_items);
+        let section_xml = tracking_visibility.normalize_references(canonicalize_bin_item_refs(
+            &section_xml,
+            &package_info.bin_data_items,
+        ))?;
         let projected_xml = tracking_visibility.project(&section_xml)?;
         let can_restore_page_ownership = projected_xml.is_none();
         let section_xml = projected_xml.unwrap_or(section_xml);
@@ -810,6 +818,7 @@ fn parse_hwpx_package(
                         &mut section,
                         master_page_href,
                         &package_info.bin_data_items,
+                        &tracking_visibility,
                     )? {
                         attached_master_page_count += 1;
                     }
@@ -827,6 +836,7 @@ fn parse_hwpx_package(
                                     &mut section,
                                     master_page_href,
                                     &package_info.bin_data_items,
+                                    &tracking_visibility,
                                 )?;
                             }
                         }
