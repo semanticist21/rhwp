@@ -1,4 +1,4 @@
-//! 각주·미주 문단의 떠 있는(글자처럼 취급하지 않은) 그림·도형을 주석 영역에 배치한다.
+//! 각주·미주 문단의 떠 있는(글자처럼 취급하지 않은) 그림·도형·수식을 주석 영역에 배치한다.
 //!
 //! 한컴 12.30(Mac) 실측: 주석 안 떠 있는 개체의 가로 기준은 문단이면 문단 왼쪽, 단·쪽·종이면 주석
 //! 영역 왼쪽이다. 세로 기준은 문단·쪽이면 주석 문단 위에서 잰다. 종이 기준 개체는 그리지 않는다.
@@ -7,7 +7,7 @@
 use super::*;
 use crate::model::shape::{CommonObjAttr, TextWrap, VertAlign, VertRelTo};
 
-/// 주석 문단의 떠 있는 그림·도형.
+/// 주석 문단의 떠 있는 그림·도형·수식.
 fn note_floats(para: &Paragraph) -> impl Iterator<Item = (usize, &CommonObjAttr)> {
     para.controls
         .iter()
@@ -17,6 +17,7 @@ fn note_floats(para: &Paragraph) -> impl Iterator<Item = (usize, &CommonObjAttr)
                 Some((index, &picture.common))
             }
             Control::Shape(shape) if !shape.common().treat_as_char => Some((index, shape.common())),
+            Control::Equation(eq) if !eq.common.treat_as_char => Some((index, &eq.common)),
             _ => None,
         })
 }
@@ -211,6 +212,21 @@ impl LayoutEngine {
                         None,
                     );
                     relabel_para(&mut holder, para_index, marker_para);
+                }
+                Control::Equation(eq) => {
+                    self.layout_floating_equation(
+                        tree,
+                        &mut holder,
+                        eq,
+                        marker_section,
+                        marker_para,
+                        control_index,
+                        &container,
+                        &body,
+                        area,
+                        para_top,
+                        alignment,
+                    );
                 }
                 _ => continue,
             }

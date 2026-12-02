@@ -1,5 +1,5 @@
-//! 표 칸·글상자·머리말·캡션 안 떠 있는 수식. 한컴 12.30은 이런 수식도 글자처럼 취급을 끄고 개체 위치에 띄운다.
-//! 칸·글상자 배치는 수식을 늘 글줄에 그렸고 머리말·캡션은 떠 있는 수식을 그리지 않아, 글자처럼 취급을 끈 수식이
+//! 표 칸·글상자·머리말·캡션·각주 안 떠 있는 수식. 한컴 12.30은 이런 수식도 글자처럼 취급을 끄고 개체 위치에 띄운다.
+//! 칸·글상자 배치는 수식을 늘 글줄에 그렸고 머리말·캡션·각주는 떠 있는 수식을 그리지 않아, 글자처럼 취급을 끈 수식이
 //! 사라지거나 글줄에 남았다.
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -97,6 +97,15 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
     .unwrap();
     doc.insert_equation_by_path_native(0, 0, &[(pic_ctrl as usize, 0, 0)], 0, "c", 1000, 0)
         .unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    doc.insert_footnote_native(0, 0, 1).unwrap();
+    let note_ctrl = doc.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(|c| matches!(c, Control::Footnote(_)))
+        .unwrap();
+    doc.insert_equation_by_path_native(0, 0, &[(note_ctrl, 0, 0)], 0, "n", 1000, 0)
+        .unwrap();
     // 넣은 차례로 컨트롤 번호가 밀렸으니 문서에서 다시 찾는다.
     let find = |doc: &HwpDocument, pick: fn(&Control) -> bool| {
         doc.document().sections[0]
@@ -110,6 +119,16 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
     let (bp, box_ctrl) = find(&doc, |c| matches!(c, Control::Shape(_)));
     let (pp, pic_ctrl) = find(&doc, |c| matches!(c, Control::Picture(_)));
     let (hp, hf_ctrl) = find(&doc, |c| matches!(c, Control::Header(_)));
+    let (np, note_ctrl) = find(&doc, |c| matches!(c, Control::Footnote(_)));
+    // 각주 문단은 각주 번호 컨트롤 뒤에 수식이 든다.
+    let note_eq = match &doc.document().sections[0].paragraphs[np].controls[note_ctrl] {
+        Control::Footnote(note) => note.paragraphs[0]
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Equation(_)))
+            .unwrap(),
+        _ => unreachable!(),
+    };
 
     let targets = [
         (tp, vec![(tc, 0, 0)], 0, "a"),
@@ -117,6 +136,7 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
         (bp, vec![(box_ctrl, 0, 0)], 0, "t"),
         (hp, vec![(hf_ctrl, 0, 0)], 0, "h"),
         (pp, vec![(pic_ctrl, 0, 0)], 0, "c"),
+        (np, vec![(note_ctrl, 0, 0)], note_eq, "n"),
     ];
     let before: Vec<_> = targets
         .iter()
@@ -132,7 +152,7 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
             *para,
             path,
             *ci,
-            r#"{"treatAsChar":false,"vertRelTo":"Para","horzRelTo":"Para","horzOffset":2000,"vertOffset":1500,"textWrap":"InFrontOfText"}"#,
+            r#"{"treatAsChar":false,"vertRelTo":"Para","horzRelTo":"Para","horzOffset":2000,"vertOffset":3000,"textWrap":"InFrontOfText"}"#,
         )
         .unwrap();
         let props = parse(
@@ -150,11 +170,16 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
                 "{label}: 떠 있는 수식 {} 하나: {nodes:?}",
                 t.3
             );
+            // 각주는 쪽 아래 끝에 붙어 세로로 밀 자리가 없어 가로 오프셋만 본다.
+            let moved = if t.3 == "n" {
+                (nodes[0].0 - old.0).abs() > 5.0
+            } else {
+                nodes[0].1 > old.1 + 10.0
+            };
             assert!(
-                nodes[0].1 > old.1 + 10.0,
-                "{label}: {} 은 세로 오프셋만큼 아래에: {old:?} → {:?}",
-                t.3,
-                nodes[0]
+                moved,
+                "{label}: {} 은 개체 오프셋 자리에: {old:?} → {:?}",
+                t.3, nodes[0]
             );
         }
     };
