@@ -264,6 +264,55 @@ mod tests {
     }
 
     #[test]
+    fn xml_form_and_bibliography_keep_their_parts_in_the_same_document() {
+        use crate::model::bibliography::HWPX_ENTRY;
+        use std::io::{Cursor, Read};
+
+        let mut doc = parser::parse_hwp(include_bytes!("../../saved/blank2010.hwp")).unwrap();
+        let catalog = br#"<b:Sources xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/>"#;
+        doc.hwpx_aux_entries
+            .push((HWPX_ENTRY.into(), catalog.to_vec()));
+        for (part, payload) in template() {
+            part.write(&mut doc, &payload).unwrap();
+        }
+        let hwp = serializer::cfb_writer::serialize_hwp(&doc).unwrap();
+        let hwpx = serializer::hwpx::serialize_hwpx(&parser::parse_hwp(&hwp).unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(&hwpx)).unwrap();
+        let mut manifest = String::new();
+        zip.by_name("Contents/content.hpf")
+            .unwrap()
+            .read_to_string(&mut manifest)
+            .unwrap();
+        let tree = roxmltree::Document::parse(&manifest).unwrap();
+        for (id, path) in Part::ALL
+            .into_iter()
+            .map(|part| (part.id(), part.path()))
+            .chain(std::iter::once(("bibliography", HWPX_ENTRY)))
+        {
+            assert_eq!(
+                tree.descendants()
+                    .filter(|n| n.attribute("id") == Some(id) && n.attribute("href") == Some(path))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                tree.descendants()
+                    .filter(|n| n.attribute("idref") == Some(id))
+                    .count(),
+                1
+            );
+        }
+        let reopened = parser::hwpx::parse_hwpx(&hwpx).unwrap();
+        assert_eq!(
+            reopened.hwpx_aux_entry(HWPX_ENTRY),
+            Some(catalog.as_slice())
+        );
+        for (part, payload) in template() {
+            assert_eq!(part.read(&reopened).unwrap(), Some(payload));
+        }
+    }
+
+    #[test]
     fn xml_template_rejects_truncated_xml_and_preserves_valid_bom() {
         let mut doc = parser::parse_hwp(include_bytes!("../../saved/blank2010.hwp")).unwrap();
         for part in [Part::Schema, Part::Instance] {
