@@ -160,10 +160,15 @@ pub fn parse_content_hpf(xml: &str) -> Result<PackageInfo, HwpxError> {
     // image 가 누락되어 HWP3 → HWPX 변환본의 image 가 표시되지 않음.
     // 정정: media_type 이 image/* 인 모든 item 도 수집.
     for (id, href, media_type, is_embedded) in &all_items {
-        if let Some(part) = crate::model::xml_template::Part::ALL
-            .into_iter()
-            .find(|p| p.id() == id || p.path() == href)
-        {
+        let parts = crate::model::xml_template::Part::ALL;
+        let by_id = parts.into_iter().find(|p| p.id() == id);
+        let by_path = parts.into_iter().find(|p| p.path() == href);
+        if by_id.is_some() && by_path.is_some() && by_id != by_path {
+            return Err(HwpxError::ConversionError(format!(
+                "XML 서식 참조와 경로가 일치하지 않습니다: {id}, {href}"
+            )));
+        }
+        if let Some(part) = by_id.or(by_path) {
             if !is_embedded
                 || info
                     .template_parts
@@ -277,6 +282,12 @@ fn local_tag_name(name: &str) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml_template_conflicting_manifest_reference_is_rejected() {
+        let xml = r#"<package><manifest><item id="xmltemplateschema" href="XMLTemplate/TemplateInstance.xml" media-type="application/xml"/></manifest></package>"#;
+        assert!(parse_content_hpf(xml).is_err());
+    }
 
     #[test]
     fn test_parse_content_hpf() {
