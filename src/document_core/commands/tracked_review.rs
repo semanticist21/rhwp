@@ -119,12 +119,39 @@ fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
     if b > p.text.chars().count() || a > b {
         return false;
     }
-    if !p.field_ranges.is_empty() || !p.range_tags.is_empty() || !p.orphan_field_ends.is_empty() {
+    // 필드 경계와 개체 슬롯을 걸치면 같은 글자 자리라도 제안 표지가 놓일 쪽을 정할 수 없다.
+    // 범위 밖의 필드와 개체는 문단의 글 편집이 옮겨 주므로 그 앞뒤의 일반 글은 검토할 수 있다.
+    if p.field_ranges
+        .iter()
+        .any(|f| a <= f.end_char_idx && f.start_char_idx <= b)
+        || p.orphan_field_ends.iter().any(|f| a <= f.char_idx)
+        || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
+    {
         return false;
     }
-    p.controls
+    let at = axis(p, a);
+    let until = axis(p, b);
+    if p.range_tags.iter().any(|r| at <= r.end && r.start <= until) {
+        return false;
+    }
+    if p.controls
         .iter()
         .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    {
+        return true;
+    }
+    let positions = p.control_text_positions();
+    p.controls.iter().enumerate().all(|(i, c)| {
+        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
+            return true;
+        }
+        positions.get(i).is_some_and(|pos| {
+            !(a..=b).contains(pos)
+                && (!matches!(c, Control::Field(_))
+                    || p.field_ranges.iter().any(|r| r.control_idx == i)
+                    || b < *pos)
+        })
+    })
 }
 
 // 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
@@ -1091,6 +1118,56 @@ mod tests {
             .unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "원문");
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+    }
+
+    #[test]
+    fn reviewed_typing_and_rejection_keep_a_separate_hyperlink() {
+        use crate::document_core::hyperlink::HyperlinkTarget;
+        let link = HyperlinkTarget::body(0, 0);
+        let when = "2026-12-02T06:15:00Z";
+        for hwp in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞문장 출처 뒷문장");
+            core.insert_hyperlink_native(&link, 4, 6, "https://example.com")
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 0, 1, "새", "김", when, true)
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 9, 10, "끝", "김", when, true)
+                .unwrap();
+            assert!(core
+                .record_text_edit(0, 0, &[], 3, 5, "겹침", "김", when, true)
+                .is_err());
+            let reopened = if hwp {
+                crate::parser::parse_hwp(
+                    &crate::serializer::serialize_document(&core.document).unwrap(),
+                )
+                .unwrap()
+            } else {
+                crate::parser::hwpx::parse_hwpx(
+                    &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+                )
+                .unwrap()
+            };
+            core.set_document(reopened);
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "새문장 출처 뒷문끝"
+            );
+            for id in [4, 3, 2, 1] {
+                core.decide_text_change(id, false).unwrap();
+            }
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "앞문장 출처 뒷문장"
+            );
+            let links = core.hyperlinks_native(&link).unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(
+                (links[0].start, links[0].end, links[0].text.as_str()),
+                (4, 6, "출처")
+            );
+        }
     }
 
     #[test]
