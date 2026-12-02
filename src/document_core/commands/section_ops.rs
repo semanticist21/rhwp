@@ -349,6 +349,24 @@ impl DocumentCore {
         self.rebuild_after_section_change(at);
     }
 
+    /// 쪽 지우기에서 전체 구역을 없앨 때 인접 구역의 용지·번호·머리말을 그대로 둔다.
+    pub fn remove_page_section(&mut self, index: usize) -> Result<(), HwpError> {
+        let count = self.document.sections.len();
+        if count <= 1 || index >= count {
+            return Err(HwpError::RenderError(
+                "마지막 구역을 없앨 수 없습니다".into(),
+            ));
+        }
+        self.flush_cell_format_vpos();
+        let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        self.document.sections.remove(index);
+        if sealed {
+            self.document.seal_section_tail_provenance();
+        }
+        self.rebuild_after_section_change(index.min(count - 2));
+        Ok(())
+    }
+
     /// 구역 수가 바뀌면 구역 번호로 맞춘 파생 상태를 모두 다시 만들고 주석 번호를 다시 매긴다.
     fn rebuild_after_section_change(&mut self, section_idx: usize) {
         self.rebuild_derived_state();
@@ -401,4 +419,23 @@ fn insert_leading_control_at(para: &mut Paragraph, at: usize, control: Control) 
     }
     para.char_count += EXTENDED_CONTROL_UNITS;
     para.control_mask |= SECTION_COLUMN_DEF_MASK;
+}
+
+#[cfg(test)]
+mod remove_page_section_tests {
+    use super::*;
+    #[test]
+    fn deleting_whole_pages_keeps_surviving_section_layout() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.split_section_native(0, 0, 0).unwrap();
+        doc.set_page_def_native(1, r#"{"landscape":true,"marginLeft":8123}"#)
+            .unwrap();
+        let survivor = doc.get_page_def_native(1).unwrap();
+        doc.remove_page_section(0).unwrap();
+        assert_eq!(doc.document.sections.len(), 1);
+        assert_eq!(doc.get_page_def_native(0).unwrap(), survivor);
+        assert!(doc.remove_page_section(0).is_err());
+        assert!(doc.remove_page_section(9).is_err());
+    }
 }

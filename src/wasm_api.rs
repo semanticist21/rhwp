@@ -3923,6 +3923,13 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 쪽 범위에 전부 들어온 구역을 그 설정과 함께 제거한다.
+    #[wasm_bindgen(js_name = removePageSection)]
+    pub fn remove_page_section_api(&mut self, section_idx: u32) -> Result<(), JsValue> {
+        self.remove_page_section(section_idx as usize)
+            .map_err(JsValue::from)
+    }
+
     /// 구역(Section) 수를 반환한다.
     #[wasm_bindgen(js_name = getSectionCount)]
     pub fn get_section_count(&self) -> u32 {
