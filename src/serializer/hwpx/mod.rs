@@ -350,6 +350,20 @@ where
     {
         z.write_deflated(crate::model::hyperlink_format::HWPX_ENTRY, &bytes)?;
     }
+    let bibliography = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+    if bibliography.is_none()
+        && doc
+            .extra_streams
+            .iter()
+            .any(|(name, _)| name == crate::model::bibliography::HWP_STREAM)
+    {
+        return Err(SerializeError::UnsupportedInput(
+            "참고 문헌을 읽을 수 없어 HWPX로 변환할 수 없습니다.".into(),
+        ));
+    }
+    if let Some(xml) = bibliography {
+        z.write_deflated(crate::model::bibliography::HWPX_ENTRY, xml)?;
+    }
     // 메모 댓글 관계(한컴 Contents/memoExtended.xml). 문서에 남은 메모끼리만 쓴다.
     let memo_links = crate::model::memo_extended::live_links(doc);
     if !memo_links.is_empty() {
@@ -516,17 +530,24 @@ where
             is_embedded: entry.is_embedded,
         });
     }
-    let mut template_parts = Vec::new();
+    let mut auxiliary_parts = Vec::new();
     for part in crate::model::xml_template::Part::ALL {
         if let Some(bytes) = part.read(doc).map_err(SerializeError::UnsupportedInput)? {
             z.write_deflated(part.path(), &bytes)?;
-            template_parts.push(part);
+            auxiliary_parts.push((part.id(), part.path(), part.mime()));
         }
     }
-    if template_parts.is_empty() && doc.header.flags & crate::model::xml_template::HEADER_FLAG != 0
+    if auxiliary_parts.is_empty() && doc.header.flags & crate::model::xml_template::HEADER_FLAG != 0
     {
         return Err(SerializeError::UnsupportedInput(
             "XML 서식 데이터를 찾을 수 없습니다".into(),
+        ));
+    }
+    if bibliography.is_some() {
+        auxiliary_parts.push((
+            "bibliography",
+            crate::model::bibliography::HWPX_ENTRY,
+            "application/xml",
         ));
     }
     let content_hpf = content::write_content_hpf_with_parts(
@@ -535,7 +556,7 @@ where
         &master_items,
         doc.hwpx_aux_entry("Contents/content.hpf"),
         &converted_script_items,
-        &template_parts,
+        &auxiliary_parts,
         !memo_links.is_empty(),
     )?;
     z.write_deflated("Contents/content.hpf", &content_hpf)?;

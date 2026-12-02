@@ -270,6 +270,9 @@ pub const FIELD_PROOFREADING_SIMPLECHANGE: u32 = ctrl_id(b"%%*c");
 /// 인구조사도 `%%*c:3` 이고, rhwp 산출의 type 만 이 값으로 바꿔 재측정하면 인구조사가
 /// **원본과 완전히 일치**한다(`%%*c:3,%%*d:1,%clk:34,…`). 종전에는 `CROSSREF` 로 굳었다.
 pub const OWPML_EXTRA_FIELD_TYPES: &[(&str, u32)] = &[
+    // 한글 12.30이 두 원생 필드를 HWP로 저장한 CTRL_HEADER에서 확인했다.
+    ("CITATION", ctrl_id(b"%cit")),
+    ("BIBLIOGRAPHY", ctrl_id(b"%bib")),
     ("PROOFREADING_MARKS_DELETE", FIELD_PROOFREADING_DELETE),
     (
         "PROOFREADING_MARKS_SIMPLECHANGE",

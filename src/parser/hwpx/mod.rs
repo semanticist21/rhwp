@@ -538,6 +538,7 @@ fn parse_hwpx_package(
         "settings.xml",
         "Preview/PrvText.txt",
         "Preview/PrvImage.png",
+        crate::model::bibliography::HWPX_ENTRY,
         crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH,
         crate::model::document::HWPX_ORIGIN_HWPX_MARKER_PATH,
         crate::model::document::HWP3_ORIGIN_HWPX_MARKER_PATH,
@@ -546,7 +547,10 @@ fn parse_hwpx_package(
     ];
     let mut hwpx_aux_entries: Vec<(String, Vec<u8>)> = Vec::new();
     for path in HWPX_AUX_PATHS {
-        let entry = if matches!(*path, "version.xml" | "settings.xml") {
+        let entry = if matches!(
+            *path,
+            "version.xml" | "settings.xml" | crate::model::bibliography::HWPX_ENTRY
+        ) {
             reader.read_xml_bytes_limited(path, reader::MAX_XML_SIZE)
         } else if *path == "Preview/PrvImage.png" {
             reader.read_file_bytes_limited(path, super::MAX_THUMBNAIL_BYTES)
