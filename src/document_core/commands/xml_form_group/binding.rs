@@ -6,12 +6,26 @@ use std::ops::Range;
 pub(super) struct Binding<'a> {
     pub id: u32,
     pub path: Vec<usize>,
+    prefix: &'a str,
     tail: &'a str,
 }
 
 impl<'a> Binding<'a> {
     pub fn parse(command: &'a str) -> Option<Self> {
-        let (length, rest) = command.strip_prefix("XML:set:")?.split_once(':')?;
+        // 누름틀은 XML 앞에 안내문 집합이 있다. 안내문 안의 같은 문자열은 헤더가 아니다.
+        let mut xml = command;
+        while !xml.starts_with("XML:set:") {
+            let (_, payload) = xml.split_once(":set:")?;
+            let (count, payload) = payload.split_once(':')?;
+            let mut remaining = count.parse::<usize>().ok()?;
+            let mut chars = payload.chars();
+            while remaining > 0 {
+                remaining = remaining.checked_sub(chars.next()?.len_utf16())?;
+            }
+            xml = chars.as_str().trim_start_matches(' ');
+        }
+        let prefix = &command[..command.len() - xml.len()];
+        let (length, rest) = xml.strip_prefix("XML:set:")?.split_once(':')?;
         let length: usize = length.parse().ok()?;
         // 이 집합의 식별자와 절대 위치는 ASCII다. 뒤의 도움말은 임의의 유니코드다.
         let set = rest.get(..length)?;
@@ -34,6 +48,7 @@ impl<'a> Binding<'a> {
         Some(Self {
             id: id.parse().ok()?,
             path,
+            prefix,
             tail,
         })
     }
@@ -44,7 +59,7 @@ impl<'a> Binding<'a> {
             xpath.push_str(&format!("/XMLELEMENT[position()={i}]"));
         }
         let set = format!("XNodeID:uint:{id} XPath:wstring:{}:{xpath} ", xpath.len());
-        format!("XML:set:{}:{set}{}", set.len(), self.tail)
+        format!("{}XML:set:{}:{set}{}", self.prefix, set.len(), self.tail)
     }
 }
 
