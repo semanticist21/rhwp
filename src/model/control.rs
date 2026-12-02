@@ -975,7 +975,13 @@ impl Field {
     /// FieldType을 문자열로 변환한다.
     pub fn field_type_str(&self) -> &'static str {
         match self.field_type {
-            FieldType::Unknown => "unknown",
+            FieldType::Unknown => {
+                match crate::parser::tags::owpml_extra_field_type_str(self.ctrl_id) {
+                    Some("CITATION") => "citation",
+                    Some("BIBLIOGRAPHY") => "bibliography",
+                    _ => "unknown",
+                }
+            }
             FieldType::Date => "date",
             FieldType::DocDate => "docdate",
             FieldType::Path => "path",

@@ -238,7 +238,7 @@ fn filetime_to_iso(ft: u64) -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` → FILETIME. 꼴이 다르면 `None`.
-fn iso_to_filetime(iso: &str) -> Option<u64> {
+pub(crate) fn iso_to_filetime(iso: &str) -> Option<u64> {
     let b = iso.as_bytes();
     if b.len() != 20
         || b[4] != b'-'
@@ -335,11 +335,14 @@ fn write_summary_stream(original: Option<PropertySet>, summary: &DocumentSummary
 
 /// 한컴 12.30이 CCL 표시에 적는 언어(문서 정보 > 저작권의 재판 관할 '국제').
 const CCL_LANG: u32 = 6;
+/// HWP FileHeader의 공공누리(KOGL) 라이선스 지원 국가(한글문서파일형식 5.0 FileHeader): 6 한국, 15 미국.
+const KOGL_LANG_KOR: u32 = 6;
+const KOGL_LANG_US: u32 = 15;
 
 /// HWPX 머리 꼬리(`compatibleDocument`·`docOption`·`trackchageConfig`)의 `hh:licensemark`를
-/// CCL `flag`로 바꾼다. 없으면 한컴 저장본처럼 `hh:docOption` 끝(`hh:linkinfo` 뒤)에 넣는다.
-fn splice_license_mark(tail: &str, flag: u32) -> String {
-    let mark = format!(r#"<hh:licensemark type="CCL" flag="{flag}" lang="{CCL_LANG}"/>"#);
+/// `kind`(CCL·KOGL) 표시로 바꾼다. 없으면 한컴 저장본처럼 `hh:docOption` 끝(`hh:linkinfo` 뒤)에 넣는다.
+fn splice_license_mark(tail: &str, kind: &str, flag: u32, lang: u32) -> String {
+    let mark = format!(r#"<hh:licensemark type="{kind}" flag="{flag}" lang="{lang}"/>"#);
     if let Some(start) = tail.find("<hh:licensemark") {
         let rest = &tail[start..];
         let len = match (rest.find("/>"), rest.find('>')) {
@@ -794,10 +797,34 @@ impl DocumentCore {
         if flag & !0b111 != 0 || flag & 0b110 == 0b110 {
             return Err(HwpError::InvalidField(format!("CCL 조건이 아님: {flag}")));
         }
+        self.write_license_mark(LICENSE_CCL_BIT, flag, CCL_LANG);
+        Ok(())
+    }
+
+    /// 한컴 공공누리 넣기처럼 문서 정보 > 저작권에 공공누리(KOGL)를 적는다. `flag`는 CCL과 같은
+    /// 조건 비트(1 상업적 이용 금지, 2 변경 금지)로 제1~4유형이고, `lang`은 HWP FileHeader의
+    /// 공공누리 지원 국가(6 한국, 15 미국)다. 저장 자리는 [`Self::set_ccl_license_mark`]와 같다.
+    pub fn set_kogl_license_mark(&mut self, flag: u32, lang: u32) -> Result<(), HwpError> {
+        if flag & !0b11 != 0 || !matches!(lang, KOGL_LANG_KOR | KOGL_LANG_US) {
+            return Err(HwpError::InvalidField(format!(
+                "공공누리 조건이 아님: {flag}, {lang}"
+            )));
+        }
+        self.write_license_mark(LICENSE_KOGL_BIT, flag, lang);
+        Ok(())
+    }
+
+    /// 저작권 표시 하나를 원본 형식의 자리에 적는다. CCL·공공누리는 함께 두지 않는다.
+    fn write_license_mark(&mut self, bit: u32, flag: u32, lang: u32) {
         let doc = &mut self.document;
         if let Some(tail) = doc.doc_info.hwpx_head_tail.as_mut() {
-            *tail = splice_license_mark(tail, flag);
-            return Ok(());
+            let kind = if bit == LICENSE_KOGL_BIT {
+                "KOGL"
+            } else {
+                "CCL"
+            };
+            *tail = splice_license_mark(tail, kind, flag, lang);
+            return;
         }
         let mut raw = doc
             .header
@@ -806,13 +833,12 @@ impl DocumentCore {
             .unwrap_or_else(|| crate::serializer::header::serialize_file_header(&doc.header));
         // FileHeader는 256바이트다.
         raw.resize(raw.len().max(256), 0);
-        let props = (u32_at(&raw, 36).unwrap_or(0) & !LICENSE_KOGL_BIT) | LICENSE_CCL_BIT;
+        let props = (u32_at(&raw, 36).unwrap_or(0) & !(LICENSE_KOGL_BIT | LICENSE_CCL_BIT)) | bit;
         raw[36..40].copy_from_slice(&props.to_le_bytes());
         raw[40..44].copy_from_slice(&flag.to_le_bytes());
-        raw[48..52].copy_from_slice(&CCL_LANG.to_le_bytes());
+        raw[48..52].copy_from_slice(&lang.to_le_bytes());
         doc.header.raw_data = Some(raw);
         doc.header.flags = props;
-        Ok(())
     }
 
     /// 사용자 금칙 문자(한컴 환경 설정 > 일반 > 금칙 처리 설정). 빈 문자열은 기본 값이다.

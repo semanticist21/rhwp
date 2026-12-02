@@ -9,7 +9,9 @@
 use crate::document_core::helpers::find_control_text_positions;
 use crate::document_core::{header_footer_apply_from_u8, master_page_slot, DocumentCore};
 use crate::error::HwpError;
-use crate::model::control::{Bookmark, Control, Field, FieldType, Parameter, ParameterList};
+use crate::model::control::{
+    Bookmark, Control, Field, FieldType, IndexMark, Parameter, ParameterList,
+};
 use crate::model::paragraph::{FieldRange, OrphanFieldEnd, Paragraph};
 use crate::parser::tags;
 
@@ -108,6 +110,41 @@ impl DocumentCore {
         Ok(r#"{"ok":true}"#.to_string())
     }
 
+    /// 한컴 색인 표시 넣기(Ctrl+K,I): 주소 문단의 글자 자리에 찾아보기 표시(`idxm`)를 넣고 그 컨트롤 번호를 돌려준다.
+    /// 같은 자리의 개체·각주 뒤에 든다.
+    pub fn add_index_mark_at_native(
+        &mut self,
+        place: &BookmarkPlace,
+        offset: usize,
+        first: &str,
+        second: &str,
+    ) -> Result<usize, HwpError> {
+        let (first_key, second_key) = index_mark_keys(first, second)?;
+        let (list, idx) = self.bookmark_list_mut(place)?;
+        let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+        if offset > paragraph.text.chars().count() {
+            return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
+        }
+        let insert_idx = find_control_insert_index(paragraph, offset);
+        paragraph.controls.insert(
+            insert_idx,
+            Control::IndexMark(IndexMark {
+                first_key,
+                second_key,
+            }),
+        );
+        if paragraph.ctrl_data_records.len() >= insert_idx {
+            paragraph.ctrl_data_records.insert(insert_idx, None);
+        }
+        // 책갈피처럼 스트림에서 8유닛을 차지한다.
+        paragraph.shift_for_inline_control_insert(insert_idx, offset);
+        paragraph.char_count += 8;
+        paragraph.stored_text_partition_dirty = true;
+        self.shift_active_field(place, insert_idx, true);
+        self.bookmark_edited(place);
+        Ok(insert_idx)
+    }
+
     /// `addBlockBookmark`: 주소 문단의 `start`부터 같은 문단 목록의 `end_para` 문단 `end`까지를
     /// 한컴 블록 책갈피(`%bmk` 필드)로 감싼다. 글은 그대로 두고, 다른 필드와 엇갈리는 범위는 거절한다.
     pub fn add_block_bookmark_native(
@@ -122,36 +159,6 @@ impl DocumentCore {
             return Ok(error);
         }
         let field_id = self.next_click_here_field_id();
-        let (list, idx) = self.bookmark_list_mut(place)?;
-        let lengths = |p: &Paragraph| p.text.chars().count();
-        if idx >= list.len() || end_para >= list.len() {
-            return Err(invalid("문단 범위 초과"));
-        }
-        if end_para < idx || (end_para == idx && end <= start) {
-            return Err(invalid(
-                "블록 책갈피는 비어 있지 않은 앞에서 뒤로의 범위가 필요합니다",
-            ));
-        }
-        if start > lengths(&list[idx]) || end > lengths(&list[end_para]) {
-            return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
-        }
-        // 글자별 원시 좌표가 없는 문단(HWP3 개체 표지)은 슬롯 자리를 셀 수 없다.
-        if list[idx..=end_para]
-            .iter()
-            .any(|p| p.text.contains('\u{fffc}') || p.char_offsets.len() != lengths(p))
-        {
-            return Err(invalid("이 문단에는 블록 책갈피를 넣을 수 없습니다"));
-        }
-        let range = ((idx, start), (end_para, end));
-        if field_spans(list)
-            .into_iter()
-            .any(|span| crosses(span, range))
-        {
-            return Ok(
-                r#"{"ok":false,"error":"다른 블록 책갈피나 필드와 겹치는 범위에는 넣을 수 없습니다."}"#
-                    .to_string(),
-            );
-        }
         let field = Field {
             field_type: FieldType::Bookmark,
             ctrl_id: tags::FIELD_BOOKMARK,
@@ -168,6 +175,201 @@ impl DocumentCore {
             },
             ..Default::default()
         };
+        if !self.wrap_field(
+            place,
+            start,
+            end_para,
+            end,
+            field,
+            ("블록 책갈피는", "블록 책갈피를"),
+        )? {
+            return Ok(
+                r#"{"ok":false,"error":"다른 블록 책갈피나 필드와 겹치는 범위에는 넣을 수 없습니다."}"#
+                    .to_string(),
+            );
+        }
+        Ok(r#"{"ok":true}"#.to_string())
+    }
+
+    /// 한컴 차례 만들기 '필드로 넣기': 본문 문단 `first`부터 `last` 끝까지를 차례 필드(`%toc`,
+    /// HWPX `TABLEOFCONTENTS`)로 감싼다. `command`는 차례를 새로 고칠 때 다시 쓰는 만들기 선택이다.
+    /// 한글 2022 저장본처럼 매개변수는 `Prop`과 `Command`다. 필드 ID를 돌려준다.
+    pub fn wrap_table_of_contents_native(
+        &mut self,
+        section: usize,
+        first: usize,
+        last: usize,
+        command: &str,
+    ) -> Result<u32, HwpError> {
+        let end = self
+            .document
+            .sections
+            .get(section)
+            .and_then(|s| s.paragraphs.get(last))
+            .map(|p| p.text.chars().count())
+            .ok_or_else(|| invalid("문단 범위 초과"))?;
+        let field_id = self.next_click_here_field_id();
+        let field = Field {
+            field_type: FieldType::TableOfContents,
+            ctrl_id: tags::FIELD_TOC,
+            field_id,
+            command: command.to_string(),
+            parameters: ParameterList {
+                name: Some(String::new()),
+                items: vec![
+                    Parameter::Integer {
+                        name: Some("Prop".into()),
+                        value: 8,
+                    },
+                    Parameter::String {
+                        name: Some("Command".into()),
+                        value: command.to_string(),
+                        preserve_space: false,
+                    },
+                ],
+            },
+            ..Default::default()
+        };
+        let place = BookmarkPlace {
+            section,
+            para: first,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        if first == last && end == 0 {
+            return Err(invalid("감쌀 차례가 비어 있습니다"));
+        }
+        if !self.wrap_field(&place, 0, last, end, field, ("차례는", "차례를"))? {
+            return Err(HwpError::refusal(
+                "다른 필드와 겹치는 범위는 차례로 감쌀 수 없습니다",
+            ));
+        }
+        Ok(field_id)
+    }
+
+    /// 본문의 차례 필드를 문서 차례로 준다: 시작 문단·컨트롤, 끝 문단(같은 문단에서 닫히면 시작 문단)과 만들기 선택.
+    pub fn table_of_contents_fields_native(&self) -> serde_json::Value {
+        let mut out = Vec::new();
+        for (section, s) in self.document.sections.iter().enumerate() {
+            for (para, p) in s.paragraphs.iter().enumerate() {
+                for (control, c) in p.controls.iter().enumerate() {
+                    let Control::Field(field) = c else { continue };
+                    if field.field_type != FieldType::TableOfContents {
+                        continue;
+                    }
+                    let closed = p.field_ranges.iter().any(|r| r.control_idx == control);
+                    let end_para = if closed {
+                        Some(para)
+                    } else {
+                        (field.field_id != 0)
+                            .then(|| orphan_end_of(&s.paragraphs, para, field.field_id))
+                            .flatten()
+                            .map(|(end, _)| end)
+                    };
+                    let Some(end_para) = end_para else { continue };
+                    out.push(serde_json::json!({
+                        "section": section,
+                        "para": para,
+                        "control": control,
+                        "endPara": end_para,
+                        "command": field.command,
+                    }));
+                }
+            }
+        }
+        serde_json::Value::Array(out)
+    }
+
+    /// 본문 문단 `para`의 `control` 차례 필드를 풀고 감싼 글은 남긴다.
+    pub fn unwrap_table_of_contents_native(
+        &mut self,
+        section: usize,
+        para: usize,
+        control: usize,
+    ) -> Result<(), HwpError> {
+        let place = BookmarkPlace {
+            section,
+            para,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        let (list, idx) = self.bookmark_list_mut(&place)?;
+        let paragraph = list.get(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+        let Some(Control::Field(field)) = paragraph.controls.get(control) else {
+            return Err(invalid("차례 필드가 아닙니다"));
+        };
+        if field.field_type != FieldType::TableOfContents {
+            return Err(invalid("차례 필드가 아닙니다"));
+        }
+        let field_id = field.field_id;
+        let closed = paragraph
+            .field_ranges
+            .iter()
+            .any(|range| range.control_idx == control);
+        let removed = if closed {
+            list[idx].unwrap_field_control(control)
+        } else {
+            let end = (field_id != 0)
+                .then(|| orphan_end_of(list, idx, field_id))
+                .flatten()
+                .ok_or_else(|| invalid("차례 필드의 끝을 찾을 수 없습니다"))?;
+            let ok = list[idx].remove_unclosed_field_begin(control);
+            if ok {
+                list[end.0].remove_orphan_field_end(end.1);
+                list[end.0].invalidate_layout_inputs();
+            }
+            ok
+        };
+        if !removed {
+            return Err(invalid("차례 필드의 자리를 확인할 수 없습니다"));
+        }
+        self.shift_active_field(&place, control, false);
+        self.bookmark_edited(&place);
+        Ok(())
+    }
+
+    /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 `field`로 감싼다. 글은 그대로 둔다.
+    /// 다른 필드와 엇갈리면 바꾸지 않고 `false`다. 여러 문단에 걸치면 끝 문단에 고아 끝 표지를 둔다.
+    fn wrap_field(
+        &mut self,
+        place: &BookmarkPlace,
+        start: usize,
+        end_para: usize,
+        end: usize,
+        field: Field,
+        (topic, object): (&str, &str),
+    ) -> Result<bool, HwpError> {
+        let field_id = field.field_id;
+        let ctrl_id = field.ctrl_id;
+        let (list, idx) = self.bookmark_list_mut(place)?;
+        let lengths = |p: &Paragraph| p.text.chars().count();
+        if idx >= list.len() || end_para >= list.len() {
+            return Err(invalid("문단 범위 초과"));
+        }
+        if end_para < idx || (end_para == idx && end <= start) {
+            return Err(invalid(&format!(
+                "{topic} 비어 있지 않은 앞에서 뒤로의 범위가 필요합니다"
+            )));
+        }
+        if start > lengths(&list[idx]) || end > lengths(&list[end_para]) {
+            return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
+        }
+        // 글자별 원시 좌표가 없는 문단(HWP3 개체 표지)은 슬롯 자리를 셀 수 없다.
+        if list[idx..=end_para]
+            .iter()
+            .any(|p| p.text.contains('\u{fffc}') || p.char_offsets.len() != lengths(p))
+        {
+            return Err(HwpError::refusal(format!(
+                "이 문단에는 {object} 넣을 수 없습니다"
+            )));
+        }
+        let range = ((idx, start), (end_para, end));
+        if field_spans(list)
+            .into_iter()
+            .any(|span| crosses(span, range))
+        {
+            return Ok(false);
+        }
         let paragraph = &mut list[idx];
         let positions = find_control_text_positions(paragraph);
         let insert_idx = find_control_insert_index(paragraph, start);
@@ -212,7 +414,7 @@ impl DocumentCore {
                 OrphanFieldEnd {
                     char_idx: end,
                     begin_id_ref: field_id,
-                    begin_ctrl_id: tags::FIELD_BOOKMARK,
+                    begin_ctrl_id: ctrl_id,
                     ..Default::default()
                 },
             );
@@ -220,7 +422,7 @@ impl DocumentCore {
         }
         self.shift_active_field(place, insert_idx, true);
         self.bookmark_edited(place);
-        Ok(r#"{"ok":true}"#.to_string())
+        Ok(true)
     }
 
     /// `renameBookmarkAt`: 주소 문단의 `ctrl_idx` 책갈피(보통·블록)의 이름을 바꾼다.
@@ -337,7 +539,9 @@ impl DocumentCore {
         };
         if let Some(slot) = master_page_slot(hf.apply_to) {
             if !place.cell_path.is_empty() {
-                return Err(invalid("바탕쪽 안 개체의 책갈피는 고칠 수 없습니다"));
+                return Err(HwpError::refusal(
+                    "바탕쪽 안 개체의 책갈피는 고칠 수 없습니다",
+                ));
             }
             return Ok((
                 &mut self.master_page_mut(section, slot)?.paragraphs,
@@ -523,8 +727,8 @@ impl DocumentCore {
                     .is_some_and(|path| path.first().is_some_and(|&(table, _, _)| table > ctrl_idx))
         }) {
             // 현재 셀 활성 주소에는 본문 부모 문단 번호가 없어 호스트를 판별할 수 없다.
-            return Err(HwpError::InvalidField(
-                "셀 누름틀 편집을 끝낸 뒤 책갈피를 삭제하세요.".into(),
+            return Err(HwpError::refusal(
+                "셀 누름틀 편집을 끝낸 뒤 책갈피를 삭제하세요.",
             ));
         }
         remove_point_bookmark(paragraph, ctrl_idx)?;
@@ -807,6 +1011,11 @@ fn child_lists(ctrl: &Control) -> Vec<(usize, &'static str, &[Paragraph])> {
             }
         }
         Control::Picture(picture) => {
+            if let Some(caption) = &picture.caption {
+                lists.push((0, "caption", &caption.paragraphs));
+            }
+        }
+        Control::Equation(picture) => {
             if let Some(caption) = &picture.caption {
                 lists.push((0, "caption", &caption.paragraphs));
             }
@@ -1305,6 +1514,17 @@ fn json_escape(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// 한컴 색인 표시 넣기 창의 두 낱말. 첫 번째 낱말은 비울 수 없고, 한컴처럼 앞뒤 빈칸도 낱말로 본다.
+pub(crate) fn index_mark_keys(first: &str, second: &str) -> Result<(String, String), HwpError> {
+    if first.is_empty() {
+        return Err(HwpError::refusal("첫 번째 낱말을 입력해 주세요"));
+    }
+    if first.chars().chain(second.chars()).any(char::is_control) {
+        return Err(HwpError::refusal("낱말은 한 줄로 입력해 주세요"));
+    }
+    Ok((first.to_string(), second.to_string()))
 }
 
 #[cfg(test)]

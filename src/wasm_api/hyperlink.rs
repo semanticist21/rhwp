@@ -104,6 +104,16 @@ impl HwpDocument {
         self.core.link_destinations_native().to_string()
     }
 
+    /// 상호 참조 대상(`kind`: table·figure·equation·footnote·endnote·outline)의 인스턴스 ID.
+    /// 없거나 겹치면 새로 매긴다. `at_json`은 [`LinkObjectAddress`]다.
+    #[wasm_bindgen(js_name = crossReferenceTargetId)]
+    pub fn cross_reference_target_id(&mut self, kind: &str, at_json: &str) -> Result<u32, JsValue> {
+        let at: LinkObjectAddress = parse(at_json)?;
+        self.core
+            .cross_reference_target_id_native(kind, &at)
+            .map_err(Into::into)
+    }
+
     #[wasm_bindgen(js_name = insertHyperlinkEx)]
     pub fn insert_hyperlink_ex(&mut self, options_json: &str) -> Result<u32, JsValue> {
         let o: InsertOptions = parse(options_json)?;

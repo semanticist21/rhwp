@@ -246,6 +246,26 @@ impl DocumentCore {
                         ))
                     })?
                 }
+                crate::model::control::Control::Equation(pic) => {
+                    if cell_idx != 0 {
+                        return Err(HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                            i, cell_idx
+                        )));
+                    }
+                    let caption = pic.caption.as_mut().ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: controls[{}] 수식에 캡션이 없습니다",
+                            i, ctrl_idx
+                        ))
+                    })?;
+                    caption.paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션문단 {} 범위 초과",
+                            i, cell_para_idx
+                        ))
+                    })?
+                }
                 ctrl @ (crate::model::control::Control::Header(_)
                 | crate::model::control::Control::Footer(_)) => {
                     if cell_idx != 0 {
@@ -2113,8 +2133,14 @@ impl DocumentCore {
                 )));
             }
 
-            deleted_table = matches!(para.remove_control(inner_control_idx), Control::Table(_));
-            Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+            let removed = para.remove_control(inner_control_idx);
+            deleted_table = matches!(removed, Control::Table(_));
+            Self::reflow_paragraph_line_segs_after_control_delete(
+                para,
+                &removed,
+                &self.styles,
+                self.dpi,
+            );
         }
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.

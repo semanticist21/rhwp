@@ -168,7 +168,8 @@ pub fn serialize_control(
             // "책갈피 이름 밖에 없다"고 못박으므로 item ID 를 새로 발명할 필요가 없다
             // (#4396 이 되돌린 것은 MEMO·수식의 이름 없는 named param 들이고, 이 건은
             // 그 반대 — 스펙과 정답지가 둘 다 있는 유일한 item ID 다).
-            if matches!(f.field_type, FieldType::ClickHere | FieldType::Bookmark)
+            if (matches!(f.field_type, FieldType::ClickHere | FieldType::Bookmark)
+                || matches!(f.field_type_str(), "citation" | "bibliography"))
                 && ctrl_data_record.is_none()
             {
                 if let Some(name) = &f.ctrl_data_name {
@@ -3512,6 +3513,10 @@ fn serialize_equation_control(eq: &Equation, level: u16, records: &mut Vec<Recor
     };
     set_lock_attr_bit(&mut ctrl_data, eq.common.locked);
     records.push(make_ctrl_record(tags::CTRL_EQUATION, level, &ctrl_data));
+    // 캡션은 EQEDIT 앞의 LIST_HEADER(+캡션 문단)다.
+    if let Some(caption) = &eq.caption {
+        serialize_caption(caption, level + 1, records);
+    }
 
     // HWPTAG_EQEDIT 자식 레코드
     let mut w = ByteWriter::new();

@@ -17,6 +17,7 @@
 
 mod auto_numbers;
 pub(crate) use auto_numbers::{assign_auto_numbers, assign_auto_numbers_from_fields};
+pub use auto_numbers::{body_object_numbers, BodyObjectNumber};
 
 pub mod bin_data;
 pub mod body_text;
@@ -659,6 +660,7 @@ fn parse_hwp_with_cfb(
             crate::model::hyperlink_format::decode(&mut doc, &bytes);
         }
     }
+    crate::model::bibliography::read_hwp_part(&mut doc);
     // 메모 댓글 관계. 읽지 못한 스트림은 원본으로 남긴다.
     if let Some(idx) = doc
         .extra_streams

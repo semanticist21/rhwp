@@ -709,7 +709,7 @@ impl DocumentCore {
     }
 
     /// 경로의 표에 같은 칸 문단 목록의 다음 표를 이어 붙인다(`mergeTableWithNext`의 경로판).
-    /// 사이에는 빈 문단만 있어야 한다. 깊이 1이면 평면 API다. 반환: `{"ok":true,"rowCount":..}`.
+    /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. 반환: `{"ok":true,"rowCount":..}`.
     pub fn merge_table_with_next_by_path(
         &mut self,
         section_idx: usize,
@@ -734,20 +734,21 @@ impl DocumentCore {
         let (back_para, back_ctrl, back_rows, back_max_row) =
             super::table_ops::next_table_to_attach(paras, host)?;
         if u32::from(front_rows) + u32::from(back_rows.max(back_max_row)) > u32::from(u16::MAX) {
-            return Err(HwpError::RenderError(
-                "붙인 표의 행 수가 최대치(65535)를 넘습니다".to_string(),
+            return Err(HwpError::refusal(
+                "붙인 표의 행 수가 최대치(65535)를 넘습니다",
             ));
         }
-        let Control::Table(back) = paras[back_para].controls.remove(back_ctrl) else {
-            unreachable!("표 컨트롤 위치 확인됨")
-        };
-        paras.drain(host + 1..=back_para);
+        let back_had_caption = matches!(&paras[back_para].controls[back_ctrl], Control::Table(t) if t.caption.is_some());
+        let (back, keep_back) =
+            super::table_ops::take_attached_table(paras, host, back_para, back_ctrl);
         mark_last_paragraph(paras);
         self.document.sections[section_idx].raw_stream = None;
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        super::table_ops::append_table_rows(table, *back, front_rows);
+        super::table_ops::append_table_rows(table, back, front_rows);
         let rows = table.row_count;
-        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..host + 1);
+        self.reflow_attached_caption(section_idx, parent_para_idx, path, back_had_caption)?;
+        let relaid = if keep_back { host + 2 } else { host + 1 };
+        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..relaid);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"rowCount\":{}", rows)))
     }
@@ -965,7 +966,7 @@ impl DocumentCore {
 }
 
 /// 칸 문단 목록의 끝 표시(char_count MSB)는 마지막 문단에만 둔다.
-fn mark_last_paragraph(paras: &mut [crate::model::paragraph::Paragraph]) {
+pub(super) fn mark_last_paragraph(paras: &mut [crate::model::paragraph::Paragraph]) {
     let last = paras.len().saturating_sub(1);
     for (i, p) in paras.iter_mut().enumerate() {
         p.char_count_msb = i == last;

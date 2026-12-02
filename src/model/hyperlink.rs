@@ -25,7 +25,7 @@ pub fn command_uri(command: &str) -> String {
 /// 한컴 12.30은 `\ : ; # ?`를 escape한다(HWPX `https\://a.example.org/x\?y=1;1;0;0;`).
 /// 이 검사는 scheme/authority/공백 계약이며 DNS 조회나 접속 가능성 검사가 아니다.
 pub fn web_command(uri: &str) -> Result<String, HwpError> {
-    let invalid = || HwpError::InvalidField("공백 없는 HTTP/HTTPS 절대 주소가 필요합니다".into());
+    let invalid = || HwpError::refusal("공백 없는 HTTP/HTTPS 절대 주소가 필요합니다");
     let (scheme, rest) = uri.split_once("://").ok_or_else(invalid)?;
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         || uri
@@ -172,8 +172,8 @@ pub fn file_link(command: &str) -> Option<String> {
 
 fn escaped(text: &str, special: &[char], out: &mut String) -> Result<(), HwpError> {
     if text.chars().any(char::is_control) {
-        return Err(HwpError::InvalidField(
-            "링크 대상에 제어 문자를 넣을 수 없습니다".into(),
+        return Err(HwpError::refusal(
+            "링크 대상에 제어 문자를 넣을 수 없습니다",
         ));
     }
     for c in text.chars() {
@@ -196,7 +196,7 @@ pub fn hwp_link_command(link: &HwpLink) -> Result<String, HwpError> {
         ));
     }
     if link.target_type != 0 && link.anchor.is_empty() {
-        return Err(HwpError::InvalidField("연결할 대상을 골라 주세요".into()));
+        return Err(HwpError::refusal("연결할 대상을 골라 주세요"));
     }
     let mut command = String::new();
     escaped(&link.path, &[';', '?'], &mut command)?;
@@ -211,7 +211,7 @@ pub fn hwp_link_command(link: &HwpLink) -> Result<String, HwpError> {
 /// 외부 파일 링크의 한컴 Command(`경로;3;0;0;`, HWPX `Category=HWPHYPERLINK_TYPE_EX`)를 만든다.
 pub fn file_link_command(path: &str) -> Result<String, HwpError> {
     if path.trim().is_empty() {
-        return Err(HwpError::InvalidField("연결할 파일을 골라 주세요".into()));
+        return Err(HwpError::refusal("연결할 파일을 골라 주세요"));
     }
     let mut command = String::new();
     escaped(path.trim(), &[';'], &mut command)?;

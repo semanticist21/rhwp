@@ -533,144 +533,138 @@ fn cross_paragraph_form_invalid_and_empty_ranges_preserve_state_and_clipboard() 
 }
 
 #[test]
-fn cross_paragraph_form_metadata_and_mixed_object_guards_run_before_mutation() {
+fn cross_paragraph_form_metadata_and_mixed_objects_delete_selected_slots() {
+    // 끝 문단(`둘[앞0..2]🦫끝`)에 누름틀·범위 태그·형광펜·떠 있는 양식·그림이 섞여도 지운다.
+    // 고른 개체는 자리째 걷고, 같은 자리 개체는 저장 순서로 경계와 견준다.
+    let all = ["앞0", "앞1", "앞2", "끝0", "끝1", "끝2"];
+    let without = |gone: &[&str]| -> Vec<String> {
+        all.iter()
+            .filter(|name| !gone.contains(name))
+            .map(|name| name.to_string())
+            .collect()
+    };
     for guard in 0..5 {
-        if guard == 2 {
-            // 누름틀이 있는 끝 문단은 이제 막지 않는다. 고른 양식을 자리째 걷고 글을 지워 누름틀을 지킨다.
-            for (start_para, forms, text) in [
-                (0, vec!["앞0", "끝2"], "앞🦫끝"),
-                (2, vec!["앞0", "앞1", "앞2", "끝0", "끝2"], "둘🦫끝"),
-            ] {
-                let mut core = cross_paragraph_forms();
+        // (시작 문단, 남는 양식, 끝 문단 글)
+        let cases = [
+            (
+                0,
+                if guard == 3 {
+                    // 떠 있는 끝1은 끝0 뒤·끝2 앞에 저장되어 끝2 뒤까지의 범위에 든다.
+                    without(&["앞1", "앞2", "끝0", "끝1", "끝2"])
+                } else {
+                    without(&["앞1", "앞2", "끝0", "끝1"])
+                },
+                "앞🦫끝",
+            ),
+            (
+                2,
+                if guard == 3 {
+                    without(&["끝1", "끝2"])
+                } else {
+                    without(&["끝1"])
+                },
+                "둘🦫끝",
+            ),
+        ];
+        for (start_para, forms, text) in cases {
+            let mut core = cross_paragraph_forms();
+            let mut doc = core.document().clone();
+            let paragraph = &mut doc.sections[0].paragraphs[2];
+            match guard {
+                0 => {
+                    paragraph.range_tags = vec![RangeTag {
+                        start: 0,
+                        end: 28,
+                        tag: 0x03000001,
+                    }]
+                }
+                1 => {
+                    paragraph.markpen_marks = vec![
+                        MarkpenMark {
+                            char_idx: 0,
+                            color: Some("#FFFF00".into()),
+                            utf16_pos: Some(0),
+                        },
+                        MarkpenMark {
+                            char_idx: 2,
+                            color: None,
+                            utf16_pos: Some(27),
+                        },
+                    ]
+                }
+                3 => {
+                    let Control::Form(form) = &mut paragraph.controls[1] else {
+                        unreachable!()
+                    };
+                    form.common.treat_as_char = false;
+                }
+                4 => {
+                    let mut picture = rhwp::model::image::Picture::default();
+                    picture.common.treat_as_char = true;
+                    paragraph.controls.push(Control::Picture(Box::new(picture)));
+                    paragraph.char_offsets = vec![0, 33, 35];
+                    paragraph.char_count = 37;
+                }
+                _ => {}
+            }
+            core.set_document(doc);
+            if guard == 2 {
                 core.insert_click_here_field_at(0, 2, 1, "안내", "", "이름", true)
                     .unwrap();
                 core.clear_active_field();
-                core.delete_range_logical_native(0, start_para, 2, 2, 3)
-                    .unwrap();
-                let summary = |core: &DocumentCore| {
-                    let fields: Vec<serde_json::Value> =
-                        serde_json::from_str(&core.get_field_list_json()).unwrap();
-                    let paragraphs = &core.document().sections[0].paragraphs;
-                    (
-                        form_names(core),
-                        paragraphs.last().unwrap().text.clone(),
-                        fields
-                            .iter()
-                            .map(|f| {
-                                (
-                                    f["name"].as_str().unwrap().to_owned(),
-                                    f["location"]["paraIndex"].as_u64().unwrap(),
-                                    f["startCharIdx"].as_u64().unwrap(),
-                                    f["endCharIdx"].as_u64().unwrap(),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                };
-                let after = summary(&core);
-                assert_eq!(after.0, forms, "guard 2 from {start_para}");
-                assert_eq!(after.1, text, "guard 2 from {start_para}");
-                let last = paragraphs_last_index(&core);
-                assert_eq!(
-                    after.2,
-                    vec![("이름".to_owned(), last as u64, 1, 1)],
-                    "guard 2 from {start_para}"
+            }
+            core.delete_range_logical_native(0, start_para, 2, 2, 3)
+                .unwrap_or_else(|e| panic!("guard {guard} from {start_para}: {e}"));
+            let summary = |core: &DocumentCore| {
+                let fields: Vec<serde_json::Value> =
+                    serde_json::from_str(&core.get_field_list_json()).unwrap();
+                let paragraphs = &core.document().sections[0].paragraphs;
+                (
+                    form_names(core),
+                    paragraphs.last().unwrap().text.clone(),
+                    fields
+                        .iter()
+                        .map(|f| {
+                            (
+                                f["name"].as_str().unwrap().to_owned(),
+                                f["location"]["paraIndex"].as_u64().unwrap(),
+                                f["startCharIdx"].as_u64().unwrap(),
+                                f["endCharIdx"].as_u64().unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            };
+            let after = summary(&core);
+            let label = format!("guard {guard} from {start_para}");
+            assert_eq!(after.0, forms, "{label}");
+            assert_eq!(after.1, text, "{label}");
+            let last = paragraphs_last_index(&core) as u64;
+            let fields = if guard == 2 {
+                vec![("이름".to_owned(), last, 1, 1)]
+            } else {
+                vec![]
+            };
+            assert_eq!(after.2, fields, "{label}");
+            if guard < 2 {
+                // 남은 글의 범위 태그·형광펜은 지운 만큼 당겨진다.
+                let p = &core.document().sections[0].paragraphs[last as usize];
+                assert!(
+                    !p.range_tags.is_empty() || !p.markpen_marks.is_empty(),
+                    "{label}"
                 );
+            }
+            // 기본 그림은 저장 자원이 없어 다시 열기를 보지 않는다.
+            if guard != 4 {
                 for bytes in [
                     core.export_hwp_native().unwrap(),
                     core.export_hwpx_native().unwrap(),
                 ] {
                     let reopened = DocumentCore::from_bytes(&bytes).unwrap();
-                    assert_eq!(summary(&reopened), after, "guard 2 from {start_para}");
+                    assert_eq!(summary(&reopened), after, "{label}");
                 }
             }
-            continue;
         }
-        let mut core = cross_paragraph_forms();
-        let mut doc = core.document().clone();
-        let paragraph = &mut doc.sections[0].paragraphs[2];
-        match guard {
-            0 => {
-                paragraph.range_tags = vec![RangeTag {
-                    start: 0,
-                    end: 28,
-                    tag: 0x03000001,
-                }]
-            }
-            1 => {
-                paragraph.markpen_marks = vec![
-                    MarkpenMark {
-                        char_idx: 0,
-                        color: Some("#FFFF00".into()),
-                        utf16_pos: Some(0),
-                    },
-                    MarkpenMark {
-                        char_idx: 2,
-                        color: None,
-                        utf16_pos: Some(27),
-                    },
-                ]
-            }
-            2 => {
-                paragraph.controls.push(Control::Field(Default::default()));
-                paragraph
-                    .field_ranges
-                    .push(rhwp::model::paragraph::FieldRange {
-                        start_char_idx: 0,
-                        end_char_idx: 1,
-                        control_idx: 3,
-                        ..Default::default()
-                    });
-                paragraph.char_offsets = vec![8, 41, 43];
-                paragraph.char_count = 45;
-            }
-            3 => {
-                let Control::Form(form) = &mut paragraph.controls[1] else {
-                    unreachable!()
-                };
-                form.common.treat_as_char = false;
-            }
-            _ => {
-                let mut picture = rhwp::model::image::Picture::default();
-                picture.common.treat_as_char = true;
-                paragraph.controls.push(Control::Picture(Box::new(picture)));
-                paragraph.char_offsets = vec![0, 33, 35];
-                paragraph.char_count = 37;
-            }
-        }
-        core.set_document(doc);
-        core.copy_selection_logical_native(0, 0, 1, 0, 2).unwrap();
-        let before = format!("{:?}", core.document());
-        let events = core.serialize_event_log();
-        assert!(
-            core.delete_range_logical_native(0, 0, 2, 2, 3).is_err(),
-            "guard {guard}"
-        );
-        assert_eq!(format!("{:?}", core.document()), before, "guard {guard}");
-        assert_eq!(core.serialize_event_log(), events, "guard {guard}");
-        assert!(
-            core.delete_range_logical_native(0, 2, 2, 2, 3).is_err(),
-            "같은 문단의 guard {guard}"
-        );
-        assert_eq!(
-            format!("{:?}", core.document()),
-            before,
-            "같은 문단의 guard {guard}"
-        );
-        assert_eq!(
-            core.serialize_event_log(),
-            events,
-            "같은 문단의 guard {guard}"
-        );
-        core.paste_internal_native(0, 0, 0).unwrap();
-        assert_eq!(
-            form_names(&core)
-                .iter()
-                .filter(|name| name.as_str() == "앞0")
-                .count(),
-            2,
-            "guard {guard}"
-        );
     }
 }
 

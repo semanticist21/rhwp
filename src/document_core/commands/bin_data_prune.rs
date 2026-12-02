@@ -176,6 +176,12 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>)) {
                         visit_paragraphs(&mut caption.paragraphs, f);
                     }
                 }
+                // 수식 캡션 안 그림도 저장소를 쓴다.
+                Control::Equation(eq) => {
+                    if let Some(caption) = eq.caption.as_mut() {
+                        visit_paragraphs(&mut caption.paragraphs, f);
+                    }
+                }
                 Control::Shape(shape) => visit_shape(shape, f),
                 Control::Table(table) => {
                     for cell in &mut table.cells {

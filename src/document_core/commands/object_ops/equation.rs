@@ -261,12 +261,95 @@ impl DocumentCore {
         format!(
             concat!(
                 "{{{},\"script\":\"{}\",\"fontSize\":{},\"color\":{},",
-                "\"baseline\":{},\"fontName\":\"{}\",",
-                "\"hasCaption\":false,\"captionDirection\":\"None\",",
-                "\"captionWidth\":0,\"captionSpacing\":0}}"
+                "\"baseline\":{},\"fontName\":\"{}\"{}}}"
             ),
-            common_json, script_escaped, eq.font_size, eq.color, eq.baseline, font_name_escaped,
+            common_json,
+            script_escaped,
+            eq.font_size,
+            eq.color,
+            eq.baseline,
+            font_name_escaped,
+            Self::equation_caption_json(eq.caption.as_ref()),
         )
+    }
+
+    /// 그림·도형 속성과 같은 캡션 키(hasCaption·captionDirection…).
+    fn equation_caption_json(caption: Option<&crate::model::shape::Caption>) -> String {
+        use crate::model::shape::{CaptionDirection, CaptionVertAlign};
+        format!(
+            ",\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{}",
+            caption.is_some(),
+            caption.map_or("Bottom", |cap| match cap.direction {
+                CaptionDirection::Left => "Left",
+                CaptionDirection::Right => "Right",
+                CaptionDirection::Top => "Top",
+                CaptionDirection::Bottom => "Bottom",
+            }),
+            caption.map_or("Top", |cap| match cap.vert_align {
+                CaptionVertAlign::Top => "Top",
+                CaptionVertAlign::Center => "Center",
+                CaptionVertAlign::Bottom => "Bottom",
+            }),
+            caption.map_or(0, |cap| cap.width),
+            caption.map_or(0, |cap| cap.spacing),
+            caption.map_or(0, |cap| cap.max_width),
+            caption.is_some_and(|cap| cap.include_margin),
+        )
+    }
+
+    /// 캡션 속성(hasCaption 등)을 적용한다. 새 캡션은 한컴처럼 "수식 " 머리말과 수식 자동 번호로 시작한다.
+    fn apply_equation_caption(eq: &mut crate::model::control::Equation, props_json: &str) {
+        use crate::document_core::helpers::{json_bool, json_i16, json_str, json_u32};
+        use crate::model::shape::{Caption, CaptionDirection, CaptionVertAlign};
+
+        let Some(has_caption) = json_bool(props_json, "hasCaption") else {
+            return;
+        };
+        if !has_caption {
+            eq.caption = None;
+            eq.common.attr &= !(1 << 29);
+            return;
+        }
+        let caption = eq.caption.get_or_insert_with(|| {
+            let auto_number = crate::model::control::AutoNumber {
+                number_type: crate::model::control::AutoNumberType::Equation,
+                ..Default::default()
+            };
+            Caption {
+                max_width: eq.common.width,
+                paragraphs: vec![crate::model::paragraph::Paragraph::new_auto_number_caption(
+                    "수식 ",
+                    auto_number,
+                )],
+                ..Default::default()
+            }
+        });
+        if let Some(v) = json_str(props_json, "captionDirection") {
+            caption.direction = match v.as_str() {
+                "Left" => CaptionDirection::Left,
+                "Right" => CaptionDirection::Right,
+                "Top" => CaptionDirection::Top,
+                _ => CaptionDirection::Bottom,
+            };
+        }
+        if let Some(v) = json_str(props_json, "captionVertAlign") {
+            caption.vert_align = match v.as_str() {
+                "Center" => CaptionVertAlign::Center,
+                "Bottom" => CaptionVertAlign::Bottom,
+                _ => CaptionVertAlign::Top,
+            };
+        }
+        if let Some(v) = json_u32(props_json, "captionWidth") {
+            caption.width = v;
+        }
+        if let Some(v) = json_i16(props_json, "captionSpacing") {
+            caption.spacing = v;
+        }
+        if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
+            caption.include_margin = v;
+        }
+        // attr bit 29: 캡션 존재 플래그 (한컴 호환성)
+        eq.common.attr |= 1 << 29;
     }
     pub(crate) fn apply_equation_properties(
         eq: &mut crate::model::control::Equation,
@@ -298,6 +381,7 @@ impl DocumentCore {
             eq.font_name = fn_;
         }
         Self::apply_common_obj_attr_from_json(&mut eq.common, props_json);
+        Self::apply_equation_caption(eq, props_json);
 
         // [#5890] 파생(자동 크기)은 봉지가 크기를 지정하지 않은 축에만 적용한다.
         // 종전에는 무조건 덧써서 getter 가 낸 봉지를 그대로 먹여도 크기가 바뀌었다
@@ -383,7 +467,7 @@ impl DocumentCore {
         )?;
         let previous_flow = (
             eq.common.treat_as_char,
-            crate::renderer::equation::flow_metrics_hwp(eq),
+            crate::renderer::equation::line_flow_metrics_hwp(eq),
             (
                 eq.common.margin.left,
                 eq.common.margin.right,
@@ -409,7 +493,7 @@ impl DocumentCore {
         }
         let current_flow = (
             eq.common.treat_as_char,
-            crate::renderer::equation::flow_metrics_hwp(eq),
+            crate::renderer::equation::line_flow_metrics_hwp(eq),
             (
                 eq.common.margin.left,
                 eq.common.margin.right,
@@ -456,6 +540,10 @@ impl DocumentCore {
             self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         }
 
+        // 캡션을 넣거나 빼면 수식 자동 번호를 다시 매긴다.
+        if crate::document_core::helpers::json_bool(props_json, "hasCaption").is_some() {
+            crate::parser::assign_auto_numbers(&mut self.document);
+        }
         // 재조판
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
@@ -504,6 +592,9 @@ impl DocumentCore {
         let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         if let Some(Control::Equation(eq)) = paras[cell_para_idx].controls.get_mut(control_idx) {
             Self::apply_equation_properties(eq, dpi, props_json);
+        }
+        if crate::document_core::helpers::json_bool(props_json, "hasCaption").is_some() {
+            crate::parser::assign_auto_numbers(&mut self.document);
         }
         self.document.sections[section_idx].raw_stream = None;
         self.reflow_after_inline_insert_by_path(section_idx, parent_para_idx, path);
@@ -568,9 +659,14 @@ impl DocumentCore {
             return Err(not_an_equation_error(&para.controls[control_idx]));
         }
 
-        para.remove_control(control_idx);
+        let removed = para.remove_control(control_idx);
 
-        Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+        Self::reflow_paragraph_line_segs_after_control_delete(
+            para,
+            &removed,
+            &self.styles,
+            self.dpi,
+        );
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();

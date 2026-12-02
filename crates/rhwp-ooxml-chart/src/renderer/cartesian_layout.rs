@@ -31,6 +31,19 @@ pub(super) fn title_height(chart: &OoxmlChart, has_title: bool) -> f64 {
         }
 }
 
+/// 다층 카테고리 바깥 층 한 줄의 높이(em).
+pub(super) const OUTER_ROW_EM: f64 = 1.3;
+
+/// 축 아래에 그릴 다층 카테고리 바깥 층 줄 수. 세로 막대·꺾은선 같은 2D 아래 축만 그린다.
+// ponytail: 가로 막대·3D 의 바깥 층은 그리지 않는다(안쪽 층만). 실물 표본이 생기면 왼쪽·투영 축에 더한다.
+pub(super) fn outer_category_rows(chart: &OoxmlChart, horizontal: bool) -> usize {
+    if horizontal || chart.is_3d {
+        0
+    } else {
+        chart.category_levels.len()
+    }
+}
+
 pub(super) fn category_text_bottom(font: f64) -> f64 {
     font * 2.0 + TICK_GAP
 }
@@ -591,6 +604,7 @@ impl CartesianLayout {
                 font * hancom_default::PIE_BOTTOM_PAD_EM
             } else {
                 category.bottom_reservation(chart, crosses_inside)
+                    + outer_category_rows(chart, horizontal) as f64 * font * OUTER_ROW_EM
             };
             let remaining_height = height - title_height - legend_height - bottom;
             let plot_height = if pie || chart.is_3d {

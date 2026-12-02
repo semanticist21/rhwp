@@ -228,6 +228,10 @@ fn resolve_paragraphs<'a>(
                 // Picture 캡션 내부 텍스트 편집
                 let cap = pic.caption.as_ref()?;
                 paragraphs = &cap.paragraphs;
+            } else if let Control::Equation(eq) = ctrl {
+                // 수식 캡션 내부 텍스트 편집
+                let cap = eq.caption.as_ref()?;
+                paragraphs = &cap.paragraphs;
             } else {
                 return None;
             }

@@ -22,3 +22,32 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 }
+
+#[wasm_bindgen]
+impl HwpDocument {
+    #[wasm_bindgen(js_name = getXmlFormGroupActions)]
+    pub fn get_xml_form_group_actions(
+        &self,
+        section: usize,
+        para: usize,
+        table: usize,
+        cell: usize,
+    ) -> u8 {
+        self.core
+            .xml_form_group_actions_native(section, para, table, cell)
+    }
+
+    #[wasm_bindgen(js_name = editXmlFormGroup)]
+    pub fn edit_xml_form_group(
+        &mut self,
+        section: usize,
+        para: usize,
+        table: usize,
+        cell: usize,
+        repeat: bool,
+    ) -> Result<usize, JsValue> {
+        self.core
+            .edit_xml_form_group_native(section, para, table, cell, repeat)
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}

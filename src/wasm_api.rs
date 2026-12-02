@@ -76,11 +76,19 @@ type PdfImportInput = JsValue;
 #[cfg(not(target_arch = "wasm32"))]
 type PdfImportInput = [u8];
 
+/// 사용자 안내 거절(`HwpError::Refusal`)을 던질 때 JS `Error`의 name. 앱은 이것으로 내부 오류와 가른다.
+pub const REFUSAL_ERROR_NAME: &str = "HwpRefusal";
+
 /// WASM에서는 JS `Error`로 던져, 받은 쪽 오류에 엔진을 부른 JS 호출 스택이 남게 한다.
+/// 사용자 안내 거절은 name을 [`REFUSAL_ERROR_NAME`]으로 바꿔 보낸다.
 #[cfg(target_arch = "wasm32")]
 impl From<HwpError> for JsValue {
     fn from(err: HwpError) -> Self {
-        js_sys::Error::new(&err.to_string()).into()
+        let error = js_sys::Error::new(&err.to_string());
+        if matches!(err, HwpError::Refusal(_)) {
+            error.set_name(REFUSAL_ERROR_NAME);
+        }
+        error.into()
     }
 }
 
@@ -858,6 +866,59 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = discardSavedPreviews)]
     pub fn discard_saved_previews(&mut self) {
         self.core.document_mut().discard_saved_previews();
+    }
+
+    #[wasm_bindgen(js_name = hasHiddenReviewText)]
+    pub fn has_hidden_review_text(&self) -> bool {
+        self.core.has_hidden_review_text()
+    }
+
+    #[wasm_bindgen(js_name = maskHiddenReviewText)]
+    pub fn mask_hidden_review_text(&mut self, edits: &str) -> Result<(), JsValue> {
+        let edits: Vec<(u32, String, String, usize)> =
+            serde_json::from_str(edits).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        self.core
+            .mask_hidden_review_text(&edits)
+            .map_err(JsValue::from)
+    }
+
+    /// 선택 원문과 새 글을 파일에 남기는 글자 변경 제안.
+    #[wasm_bindgen(js_name = proposeTextChange)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_text_change_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        author: &str,
+        date: &str,
+        typing: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .record_text_edit(
+                section as usize,
+                para as usize,
+                &path,
+                start as usize,
+                end as usize,
+                text,
+                author,
+                date,
+                typing.unwrap_or(false),
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
+    #[wasm_bindgen(js_name = decideTextChange)]
+    pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
+        self.core
+            .decide_text_change(id, accept)
+            .map_err(JsValue::from)
     }
 
     /// 현재 WASM 빌드에서 PDF 입력을 사용할 수 있는지 문서 생성 전에 조회한다.
@@ -2783,6 +2844,27 @@ impl HwpDocument {
             end_offset as usize,
         )
         .map_err(|e| e.into())
+    }
+
+    /// 쪽을 지울 때 셀 경계 안에 전부 들어온 문단을 이웃 문단과 합치지 않고 지운다.
+    #[wasm_bindgen(js_name = removeCellParagraphsByPath)]
+    pub fn remove_cell_paragraphs_by_path_api(
+        &mut self,
+        section: u32,
+        parent: u32,
+        path_json: &str,
+        first: u32,
+        end: u32,
+    ) -> Result<(), JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.remove_cell_paragraphs_by_path(
+            section as usize,
+            parent as usize,
+            &path,
+            first as usize,
+            end as usize,
+        )
+        .map_err(JsValue::from)
     }
 
     #[wasm_bindgen(js_name = splitParagraphInCellByPath)]
@@ -8273,6 +8355,54 @@ impl HwpDocument {
     // 메모 API
     // ─────────────────────────────────────────────
 
+    /// 문서의 원생 참고 문헌 목록. 읽지 못한 기존 카탈로그는 빈 목록으로 바꾸지 않는다.
+    #[wasm_bindgen(js_name = getBibliographyXml)]
+    pub fn get_bibliography_xml(&self) -> Result<String, JsValue> {
+        let doc = self.document();
+        let raw = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+        match raw {
+            Some(xml) => crate::model::bibliography::source_text(xml)
+                .map(|text| text.into_owned())
+                .ok_or_else(|| JsValue::from_str("참고 문헌 정보를 읽지 못했습니다.")),
+            None if doc
+                .extra_streams
+                .iter()
+                .any(|(name, _)| name == crate::model::bibliography::HWP_STREAM) =>
+            {
+                Err(JsValue::from_str("참고 문헌 정보를 읽지 못했습니다."))
+            }
+            None => Ok(String::new()),
+        }
+    }
+
+    /// 검증이 끝난 뒤 원생 출처 목록 한 개만 교체한다.
+    #[wasm_bindgen(js_name = setBibliographyXml)]
+    pub fn set_bibliography_xml(&mut self, xml: &str) -> Result<(), JsValue> {
+        let invalid = || JsValue::from_str("참고 문헌 정보 형식을 확인해 주세요.");
+        if xml.len() > crate::parser::hwpx::reader::MAX_XML_SIZE {
+            return Err(invalid());
+        }
+        self.get_bibliography_xml()?;
+        let previous = self
+            .document()
+            .hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+        let bytes = crate::model::bibliography::encode_source(xml, previous)
+            .filter(|data| data.len() <= crate::parser::hwpx::reader::MAX_XML_SIZE)
+            .ok_or_else(invalid)?;
+        let doc = self.document_mut();
+        if let Some((_, entry)) = doc
+            .hwpx_aux_entries
+            .iter_mut()
+            .find(|(name, _)| name == crate::model::bibliography::HWPX_ENTRY)
+        {
+            *entry = bytes;
+        } else {
+            doc.hwpx_aux_entries
+                .push((crate::model::bibliography::HWPX_ENTRY.into(), bytes));
+        }
+        Ok(())
+    }
+
     /// 문서의 메모를 문서 순서대로 반환한다.
     ///
     /// 반환: `[{id,index,parentId,author,date,text,place,sectionIndex,paraIndex,
@@ -9177,6 +9307,15 @@ impl HwpDocument {
         self.core.set_ccl_license_mark(flag).map_err(|e| e.into())
     }
 
+    /// 문서 정보 > 저작권에 공공누리를 적는다. `flag`는 조건 비트(1 상업적 이용 금지, 2 변경 금지),
+    /// `lang`은 공공누리 지원 국가(6 한국, 15 미국)다.
+    #[wasm_bindgen(js_name = setKoglLicenseMark)]
+    pub fn set_license_mark_kogl(&mut self, flag: u32, lang: u32) -> Result<(), JsValue> {
+        self.core
+            .set_kogl_license_mark(flag, lang)
+            .map_err(|e| e.into())
+    }
+
     /// 사용자 금칙 문자 `{lineStart, lineEnd, defaultLineStart, defaultLineEnd}`. 빈 문자열은 기본 값.
     #[wasm_bindgen(js_name = getForbiddenChars)]
     pub fn get_forbidden_chars(&self) -> String {
@@ -9446,6 +9585,33 @@ impl HwpDocument {
             &changes,
         )
         .map_err(Into::into)
+    }
+
+    #[wasm_bindgen(js_name=maskTextAtPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn mask_text_at_path_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        address: &str,
+        master: Option<u8>,
+        start: u32,
+        text: &str,
+        mask: char,
+    ) -> Result<(), JsValue> {
+        let path: Vec<(usize, usize, usize)> =
+            serde_json::from_str(address).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.core
+            .mask_text_at_path(
+                section as usize,
+                para as usize,
+                &path,
+                master,
+                start as usize,
+                text,
+                mask,
+            )
+            .map_err(Into::into)
     }
 
     /// `master`가 있으면 `para`는 그 바탕쪽의 문단 번호다.
@@ -10612,6 +10778,18 @@ impl HwpDocument {
         self.save_snapshot_native()
     }
 
+    /// 묶음 편집을 위해 이력 상한과 별도로 시작 상태 하나를 잡는다.
+    #[wasm_bindgen(js_name = beginGroupSnapshot)]
+    pub fn begin_group_snapshot(&mut self) -> Result<u32, JsValue> {
+        self.begin_group_snapshot_native().map_err(Into::into)
+    }
+
+    /// 성공한 묶음의 시작 상태를 일반 이력에 넘긴다.
+    #[wasm_bindgen(js_name = commitGroupSnapshot)]
+    pub fn commit_group_snapshot(&mut self, id: u32) -> Result<(), JsValue> {
+        self.commit_group_snapshot_native(id).map_err(Into::into)
+    }
+
     /// 지정 ID의 스냅샷으로 Document를 복원한다.
     #[wasm_bindgen(js_name = restoreSnapshot)]
     pub fn restore_snapshot(&mut self, id: u32) -> Result<String, JsValue> {
@@ -11238,7 +11416,7 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&format!("스타일 이름 목록을 읽지 못했습니다: {e}")))?;
         let ids = self
             .import_styles_native(&source.core.document, &names, overwrite)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            .map_err(JsValue::from)?;
         Ok(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()))
     }
 

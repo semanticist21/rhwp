@@ -397,6 +397,17 @@ where
         .map_err(storage_error)?;
     // [#8374] Scripts 는 이 파일의 압축 비트를 따른다 — 원본과 형태가 다르면 맞춘다.
     for (path, bytes) in &mut extra_streams {
+        if let Some(part) = crate::model::xml_template::Part::ALL
+            .into_iter()
+            .find(|p| p.matches_stream(path))
+        {
+            if let Some(converted) = part
+                .for_hwp(doc, compressed)
+                .map_err(SerializeError::UnsupportedInput)?
+            {
+                *bytes = converted;
+            }
+        }
         if path.trim_start_matches('/') == "Scripts/DefaultJScript" {
             if let Some(converted) =
                 crate::model::form_script::script_stream_for_hwp(doc, bytes, compressed)
@@ -527,6 +538,32 @@ where
                     bytes,
                 ),
             )
+            .map_err(storage_error)?;
+    }
+    if let Some(xml) = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY) {
+        if crate::model::bibliography::source_text(xml).is_none() {
+            return Err(SerializeError::UnsupportedInput(
+                "참고 문헌을 읽을 수 없어 HWP로 변환할 수 없습니다.".into(),
+            ));
+        }
+        let mut data = storage
+            .vec(xml.len().saturating_add(4))
+            .map_err(storage_error)?;
+        let len = u32::try_from(xml.len())
+            .map_err(|_| SerializeError::UnsupportedInput("참고 문헌이 너무 큽니다.".into()))?;
+        data.extend_from_slice(&len.to_le_bytes());
+        data.extend_from_slice(xml);
+        let bytes = if compressed {
+            compress_stream_with_storage(&data, storage)?
+        } else {
+            data
+        };
+        let path = storage
+            .string(crate::model::bibliography::HWP_STREAM)
+            .map_err(storage_error)?;
+        extra_streams.retain(|(name, _)| name != &path);
+        storage
+            .push(&mut extra_streams, (path, bytes))
             .map_err(storage_error)?;
     }
     // 메모 댓글 관계는 문서에 남은 메모끼리만 쓴다. 읽지 못해 원본으로 둔 스트림은 관계가 없을 때만 남는다.

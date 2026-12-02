@@ -227,7 +227,7 @@ impl DocumentCore {
                 }
             }
 
-            para.controls.remove(control_idx);
+            let removed = para.controls.remove(control_idx);
             if control_idx < para.ctrl_data_records.len() {
                 para.ctrl_data_records.remove(control_idx);
             }
@@ -250,7 +250,12 @@ impl DocumentCore {
             }
             para.forget_para_text_if_emptied();
 
-            Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+            Self::reflow_paragraph_line_segs_after_control_delete(
+                para,
+                &removed,
+                &self.styles,
+                self.dpi,
+            );
             section.raw_stream = None;
         }
 

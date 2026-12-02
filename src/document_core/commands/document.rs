@@ -15,7 +15,7 @@ mod word_compatibility_cache;
 use crate::document_core::validation::{
     CellPath, ValidationReport, ValidationWarning, WarningKind,
 };
-use crate::document_core::{DocumentCore, DEFAULT_FALLBACK_FONT};
+use crate::document_core::{DocumentCore, StoredSnapshot, DEFAULT_FALLBACK_FONT};
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -514,6 +514,7 @@ impl DocumentCore {
             event_log: Vec::new(),
             overflow_links_cache: RefCell::new(HashMap::new()),
             snapshot_store: Vec::new(),
+            group_snapshot: None,
             next_snapshot_id: 0,
             fragment_store: Vec::new(),
             next_fragment_id: 0,
@@ -712,6 +713,10 @@ impl DocumentCore {
                             crate::renderer::layout::picture_flow_frame_size_hu(picture);
                         (&mut picture.caption, width)
                     }
+                    Control::Equation(eq) => (
+                        &mut eq.caption,
+                        crate::renderer::float_placement::signed_hwpunit(eq.common.width),
+                    ),
                     Control::Shape(shape) => {
                         let width =
                             crate::renderer::float_placement::signed_hwpunit(shape.common().width);
@@ -2290,6 +2295,11 @@ impl DocumentCore {
                     Self::clear_missing_lineseg_placeholders_in_caption(caption);
                 }
             }
+            Control::Equation(picture) => {
+                if let Some(caption) = &mut picture.caption {
+                    Self::clear_missing_lineseg_placeholders_in_caption(caption);
+                }
+            }
             Control::Header(header) => {
                 for para in &mut header.paragraphs {
                     Self::clear_missing_lineseg_placeholder_in_paragraph(para);
@@ -2868,6 +2878,7 @@ impl DocumentCore {
         self.para_column_map = Vec::new();
         self.invalidate_page_tree_cache();
         self.snapshot_store.clear();
+        self.group_snapshot = None;
         self.next_snapshot_id = 0;
         self.source_format = crate::parser::FileFormat::Hwp;
         #[cfg(feature = "pdf-import")]
@@ -2982,7 +2993,12 @@ impl DocumentCore {
     pub fn export_hwp_native(&self) -> Result<Vec<u8>, HwpError> {
         // PDF has no original HWP wire metadata to preserve. Both public save
         // entry points must use the same format-lowered, disposable snapshot.
-        if self.source_format == crate::parser::FileFormat::Pdf {
+        // HWPX 출처도 같다: 어댑터를 건너뛰면 차트가 HWP5에 없는 가상 저장소(60000+N)를
+        // 가리킨 채 저장돼, 손대지 않은 문서도 다시 열면 차트가 그려지지 않는다.
+        if matches!(
+            self.source_format,
+            crate::parser::FileFormat::Pdf | crate::parser::FileFormat::Hwpx
+        ) {
             return self.export_hwp_with_adapter();
         }
         // [#7114] 어댑터 없는 경로도 같은 저장 프레임을 낸다 — 두 진입점이 다른 조판을
@@ -3899,6 +3915,11 @@ impl DocumentCore {
                     Self::materialize_missing_lineseg_paragraphs_in_caption(caption);
                 }
             }
+            Control::Equation(picture) => {
+                if let Some(caption) = &mut picture.caption {
+                    Self::materialize_missing_lineseg_paragraphs_in_caption(caption);
+                }
+            }
             Control::Header(header) => {
                 for para in &mut header.paragraphs {
                     Self::materialize_missing_lineseg_paragraph(para);
@@ -4341,21 +4362,51 @@ impl DocumentCore {
     /// 축출돼 undo 예외가 재발한다(#2328).
     pub const MAX_SNAPSHOTS: usize = 100;
 
-    pub fn save_snapshot_native(&mut self) -> u32 {
+    fn capture_snapshot(&mut self) -> StoredSnapshot {
         self.flush_cell_format_vpos();
         let id = self.next_snapshot_id;
         self.next_snapshot_id += 1;
-        self.snapshot_store.push((
+        (
             id,
             self.document.clone(),
             self.text_reflowed_table_paths_for_snapshot(),
-        ));
+        )
+    }
+
+    /// 오류나 무변경으로 끝나는 편집을 위해 기존 이력을 먼저 내보내지 않는다.
+    pub fn begin_group_snapshot_native(&mut self) -> Result<u32, HwpError> {
+        if self.group_snapshot.is_some() {
+            return Err(HwpError::RenderError("이미 묶음 편집 중입니다.".into()));
+        }
+        let snapshot = self.capture_snapshot();
+        let id = snapshot.0;
+        self.group_snapshot = Some(snapshot);
+        Ok(id)
+    }
+
+    pub fn commit_group_snapshot_native(&mut self, id: u32) -> Result<(), HwpError> {
+        let snapshot = self
+            .group_snapshot
+            .take_if(|s| s.0 == id)
+            .ok_or_else(|| HwpError::RenderError(format!("묶음 스냅샷 {id} 없음")))?;
+        self.store_snapshot(snapshot);
+        Ok(())
+    }
+
+    pub fn save_snapshot_native(&mut self) -> u32 {
+        let snapshot = self.capture_snapshot();
+        let id = snapshot.0;
+        self.store_snapshot(snapshot);
+        id
+    }
+
+    fn store_snapshot(&mut self, snapshot: StoredSnapshot) {
+        self.snapshot_store.push(snapshot);
         // 초과 시 가장 오래된 스냅샷 제거. 상한은 `Self::MAX_SNAPSHOTS` 하나뿐이고
         // studio 는 `snapshotCapacity()` 로 그 값을 받아 예산을 계산한다(#7002 후속).
         while self.snapshot_store.len() > Self::MAX_SNAPSHOTS {
             self.snapshot_store.remove(0);
         }
-        id
     }
 
     /// 그림 신원 키의 세대를 올린다 (Task #3315).
@@ -4380,12 +4431,13 @@ impl DocumentCore {
     /// 지정 ID의 스냅샷으로 Document를 복원한다.
     /// 스타일 재해소 + 문단 구성 + 페이지네이션까지 수행.
     pub fn restore_snapshot_native(&mut self, id: u32) -> Result<String, HwpError> {
-        let idx = self
-            .snapshot_store
+        let (_, doc, text_reflowed_table_paths) = self
+            .group_snapshot
             .iter()
-            .position(|(sid, _, _)| *sid == id)
+            .chain(&self.snapshot_store)
+            .find(|(sid, _, _)| *sid == id)
+            .cloned()
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
-        let (_, doc, text_reflowed_table_paths) = self.snapshot_store[idx].clone();
         self.document = doc;
         self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_table_paths);
         self.bump_bin_data_epoch();
@@ -4396,7 +4448,9 @@ impl DocumentCore {
 
     /// 지정 ID의 스냅샷을 저장소에서 제거하여 메모리를 해제한다.
     pub fn discard_snapshot_native(&mut self, id: u32) {
-        self.snapshot_store.retain(|(sid, _, _)| *sid != id);
+        if self.group_snapshot.take_if(|s| s.0 == id).is_none() {
+            self.snapshot_store.retain(|(sid, _, _)| *sid != id);
+        }
     }
 
     pub fn measure_width_diagnostic_native(
@@ -4579,6 +4633,27 @@ mod validate_linesegs_tests {
     use super::*;
     use crate::model::document::{Document, Section};
     use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
+
+    #[test]
+    fn rejected_group_keeps_every_full_history_snapshot_and_allows_retry() {
+        let mut core = DocumentCore::new_empty();
+        let existing: Vec<_> = (0..DocumentCore::MAX_SNAPSHOTS)
+            .map(|_| core.save_snapshot_native())
+            .collect();
+        let group = core.begin_group_snapshot_native().unwrap();
+        assert!(core.begin_group_snapshot_native().is_err());
+        assert!(core.commit_group_snapshot_native(existing[0]).is_err());
+        core.restore_snapshot_native(group).unwrap();
+        core.discard_snapshot_native(group);
+        for &id in &existing {
+            core.restore_snapshot_native(id).unwrap();
+        }
+        let retry = core.begin_group_snapshot_native().unwrap();
+        core.commit_group_snapshot_native(retry).unwrap();
+        assert!(core.restore_snapshot_native(existing[0]).is_err());
+        core.restore_snapshot_native(existing[1]).unwrap();
+        core.restore_snapshot_native(retry).unwrap();
+    }
 
     #[test]
     fn from_bytes_retains_hml_import_metadata_outside_document_ir() {

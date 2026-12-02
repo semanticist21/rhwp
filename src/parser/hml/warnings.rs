@@ -38,6 +38,17 @@ impl HmlWarning {
         }
     }
 
+    pub(crate) fn untested_version(version: &str) -> Self {
+        Self {
+            code: HmlWarningCode::UnsupportedAttribute,
+            xml_path: "/HWPML/@Version".to_string(),
+            message: format!(
+                "확인하지 않은 HWPML {version} 문서입니다. 일부 내용이 다르게 보일 수 있습니다"
+            ),
+            preserved: false,
+        }
+    }
+
     pub(crate) fn unsupported_equation_semantics(xml_path: String, semantics: &str) -> Self {
         Self {
             code: HmlWarningCode::UnsupportedEquationSemantics,

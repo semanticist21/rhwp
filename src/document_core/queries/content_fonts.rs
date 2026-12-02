@@ -25,6 +25,9 @@ pub(crate) fn collect(
                     if !equation.font_name.trim().is_empty() {
                         fonts.insert(equation.font_name.clone());
                     }
+                    if let Some(caption) = &equation.caption {
+                        collect(&caption.paragraphs, fonts, legacy_symbols);
+                    }
                 }
                 Control::Table(table) => {
                     for cell in &table.cells {

@@ -324,6 +324,54 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "#3587: 자원 준비 후 Resources::commit은 DocInfo를 dirty로 표시하고, 공통 commit_block_content가 삽입한 구역 raw_stream을 무효화한다. 실패 무변경 및 HWP/HWPX 재열기는 issue_3587_block_import에서 검사한다.",
     ),
     (
+        "commands/paragraph_block/import/section_layout.rs",
+        "import_section_layout_native",
+        Exempt::DelegatesTo("commit"),
+        "쪽 모양을 유지한 끼워 넣기. Resources::commit이 DocInfo를 dirty로 표시하고(메모 모양은 set_memo_shapes도 표시), insert_imported_section은 raw_stream 없는 새 구역을 넣거나 빈 구역을 그것으로 바꾼다. DocInfo 구역 수는 저장할 때 cfb_writer가 고친다.",
+    ),
+    (
+        "commands/section_ops.rs",
+        "remove_page_section",
+        Exempt::SurgicalRawEdit,
+        "구역을 통째로 지운다. 남은 구역의 원본 스트림은 그대로 맞고, DocInfo 구역 수는 cfb_writer가 원본 스트림에서 직접 고친다(surgical_update_section_count). 끝 구역의 메모 목록이 어긋나면 직렬화기가 메모 봉인을 보고 다시 만든다.",
+    ),
+    (
+        "commands/document.rs",
+        "begin_group_snapshot_native",
+        Exempt::SessionState,
+        "묶음 편집의 되돌리기 스냅샷만 잡는다. 문서 IR 무변경.",
+    ),
+    (
+        "commands/document.rs",
+        "commit_group_snapshot_native",
+        Exempt::SessionState,
+        "잡아 둔 묶음 스냅샷을 이력에 넣을 뿐이다. 문서 IR 무변경.",
+    ),
+    (
+        "commands/paragraph_block/import.rs",
+        "import_master_pages_native",
+        Exempt::DelegatesTo("import_master_pages_from_section"),
+        "바탕쪽을 가진 첫 원본 구역을 찾아 공통 바탕쪽 가져오기에 맡긴다. 그 함수가 대상 구역의 패스스루를 무효화한다.",
+    ),
+    (
+        "commands/tracked_review.rs",
+        "propose_text_change",
+        Exempt::DelegatesTo("record_text_edit"),
+        "변경 제안을 공통 변경 기록 함수에 맡긴다. 그 함수가 고친 구역의 패스스루를 무효화한다.",
+    ),
+    (
+        "queries/field_query.rs",
+        "convert_letters_at_path",
+        Exempt::DelegatesTo("edit_text_at_path"),
+        "글자 변환을 경로 문단 공통 편집에 맡긴다. 그 함수가 고친 구역의 패스스루를 무효화한다.",
+    ),
+    (
+        "queries/field_query.rs",
+        "mask_text_at_path",
+        Exempt::DelegatesTo("edit_text_at_path"),
+        "개인정보 가리기를 경로 문단 공통 편집에 맡긴다. 그 함수가 고친 구역의 패스스루를 무효화한다.",
+    ),
+    (
         "commands/paragraph_block/repeat.rs",
         "repeat_paragraph_block_native",
         Exempt::DelegatesTo("repeat_paragraph_block_prepared"),
@@ -449,8 +497,7 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "queries/document_info.rs",
         "restore_document_summary",
         Exempt::SurgicalRawEdit,
-        "update_document_summary 가 고친 요약 스트림(extra_streams)과 HWPX content.hpf 원문을 \
-         되돌리기용 원래 바이트로 바꿔 놓는다. 구역·DocInfo 패스스루와 무관하다.",
+        "update_document_summary가 고친 요약 원문(HWP 요약 스트림, HWPX content.hpf)을 처음 바이트로 되돌린다. 구역·DocInfo 패스스루와 무관하다.",
     ),
     (
         "queries/document_info.rs",
@@ -1041,8 +1088,26 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "queries/bookmark_query.rs",
         "add_block_bookmark_native",
+        Exempt::DelegatesTo("wrap_field"),
+        "블록 책갈피를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "add_index_mark_at_native",
         Exempt::DelegatesTo("bookmark_edited"),
-        "블록 책갈피를 넣은 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+        "색인 표시를 넣은 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "wrap_table_of_contents_native",
+        Exempt::DelegatesTo("wrap_field"),
+        "차례 필드를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "unwrap_table_of_contents_native",
+        Exempt::DelegatesTo("bookmark_edited"),
+        "차례 필드를 푼 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다.",
     ),
     (
         "queries/bookmark_query.rs",
@@ -1142,6 +1207,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "hyperlink.rs",
+        "cross_reference_target_id_native",
+        Exempt::DelegatesTo("set_link_object_id"),
+        "상호 참조 대상의 인스턴스 ID를 읽고, 새로 매길 때만 set_link_object_id에 맡긴다. 그 함수가 구역 raw_stream을 무효화한다.",
+    ),
+    (
+        "hyperlink.rs",
         "insert_file_hyperlink_native",
         Exempt::DelegatesTo("insert_hyperlink_command"),
         "외부 파일 링크 Command를 공통 삽입 경로에 넘긴다. 그 경로가 commit helper로 구역 raw_stream과 페이지 캐시를 무효화한다.",
@@ -1233,6 +1304,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "queries/document_info.rs",
         "set_ccl_license_mark",
+        Exempt::SurgicalRawEdit,
+        "저작권 표시는 구역·DocInfo 밖 저장 자리다. HWP FileHeader 원문(raw_data)이나 HWPX 머리 꼬리 원문을 직접 고쳐 쓴다.",
+    ),
+    (
+        "queries/document_info.rs",
+        "set_kogl_license_mark",
         Exempt::SurgicalRawEdit,
         "저작권 표시는 구역·DocInfo 밖 저장 자리다. HWP FileHeader 원문(raw_data)이나 HWPX 머리 꼬리 원문을 직접 고쳐 쓴다.",
     ),

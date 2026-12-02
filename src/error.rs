@@ -15,6 +15,16 @@ pub enum HwpError {
     ResourceLimit(String),
     /// 필드 관련 오류
     InvalidField(String),
+    /// 사용자가 선택·입력·문서 상태를 바꾸면 할 수 있는 편집의 거절(안내). 내부 오류가 아니다.
+    /// 접두사 없이 문장 그대로 보이고, WASM에서는 name이 `HwpRefusal`인 JS `Error`로 던진다.
+    Refusal(String),
+}
+
+impl HwpError {
+    /// 사용자 안내 거절을 만든다.
+    pub fn refusal(message: impl Into<String>) -> Self {
+        HwpError::Refusal(message.into())
+    }
 }
 
 impl From<crate::parser::ParseError> for HwpError {
@@ -44,6 +54,7 @@ impl std::fmt::Display for HwpError {
             HwpError::RenderError(msg) => write!(f, "렌더링 오류: {}", msg),
             HwpError::ResourceLimit(msg) => write!(f, "자원 상한 초과: {}", msg),
             HwpError::InvalidField(msg) => write!(f, "필드 오류: {}", msg),
+            HwpError::Refusal(msg) => f.write_str(msg),
         }
     }
 }
@@ -54,6 +65,15 @@ impl std::error::Error for HwpError {}
 mod tests {
     use super::*;
     use crate::parser::ParseError;
+
+    #[test]
+    fn refusal_display_has_no_prefix() {
+        let refusal = HwpError::refusal("첫 번째 줄에서는 표 나누기를 할 수 없습니다");
+        assert_eq!(
+            refusal.to_string(),
+            "첫 번째 줄에서는 표 나누기를 할 수 없습니다"
+        );
+    }
 
     #[test]
     fn parse_error_to_hwp_error_uses_display_not_debug() {

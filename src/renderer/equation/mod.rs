@@ -454,6 +454,39 @@ pub(crate) fn flow_height_hwp(equation: &crate::model::control::Equation) -> u32
     flow_metrics_hwp(equation).1
 }
 
+/// 글자처럼 취급 수식의 위·아래 캡션이 줄에 더하는 높이(위, 아래 HWPUNIT). 그림 캡션처럼
+/// 간격 + 캡션 높이이고, 왼쪽·오른쪽 캡션은 수식 높이에서 잘리므로 줄을 늘리지 않는다.
+pub(crate) fn caption_line_extension_hwp(equation: &crate::model::control::Equation) -> (i32, i32) {
+    use crate::model::shape::CaptionDirection;
+    let Some(caption) = equation.caption.as_ref() else {
+        return (0, 0);
+    };
+    let extra = super::px_to_hwpunit(
+        super::composer::caption_height_px(&equation.caption, super::DEFAULT_DPI),
+        super::DEFAULT_DPI,
+    ) + i32::from(caption.spacing);
+    match caption.direction {
+        CaptionDirection::Top => (extra, 0),
+        CaptionDirection::Bottom => (0, extra),
+        CaptionDirection::Left | CaptionDirection::Right => (0, 0),
+    }
+}
+
+/// 줄 구성이 쓰는 수식 상자(폭, 높이, 기준선): 글리프 상자에 위·아래 캡션을 더한다.
+/// 수식 글리프는 기준선에 그대로 놓이고 위 캡션은 그 위, 아래 캡션은 그 아래 자리를 차지한다.
+pub(crate) fn line_flow_metrics_hwp(equation: &crate::model::control::Equation) -> (u32, u32, i32) {
+    let (width, height, baseline) = flow_metrics_hwp(equation);
+    let (above, below) = caption_line_extension_hwp(equation);
+    if above == 0 && below == 0 {
+        return (width, height, baseline);
+    }
+    (
+        width,
+        height.saturating_add((above + below).max(0) as u32),
+        baseline.saturating_add(above),
+    )
+}
+
 /// 줄 측정과 실제 인라인 원점이 같은 수식 기준선 거리를 소비한다.
 /// 저장 기준선이 없는 입력만 실제 수식 메트릭으로 되돌아간다.
 pub(crate) fn inline_baseline_px(

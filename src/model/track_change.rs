@@ -11,7 +11,7 @@
 //! - 검토자: 이름 길이 u16, 예약 u16, 이름 UTF-16, 표시 u32, 예약 u32.
 
 use crate::model::document::{DocInfo, RawRecord};
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::parser::tags::{HWPTAG_MEMO_SHAPE, HWPTAG_TRACK_CHANGE, HWPTAG_TRACK_CHANGE_AUTHOR};
 
 /// HWPX `date`(UTC)와 HWP 기록 시각(한국 표준시)의 차이, 분.
@@ -287,6 +287,8 @@ pub struct TrackedAt {
 #[derive(Debug, Clone, Default)]
 pub struct ParagraphTracking {
     pub items: Vec<TrackedAt>,
+    /// HWPX가 숨은 원문을 포함한 저장 문단 축에서 계산한 줄. 보이는 문단의 조판에는 쓰지 않는다.
+    pub hwpx_source_lines: Vec<LineSeg>,
 }
 
 impl ParagraphTracking {
@@ -352,7 +354,12 @@ impl ParagraphTracking {
                 item: TrackedItem::Begin { kind, change, mark },
             }),
         );
-        (!back.is_empty()).then(|| Box::new(ParagraphTracking { items: back }))
+        (!back.is_empty()).then(|| {
+            Box::new(ParagraphTracking {
+                items: back,
+                ..Default::default()
+            })
+        })
     }
 
     /// 뒤 문단(`other`, 이 문단 글 축의 `offset`부터)을 이어 붙인다. 이 문단 끝까지 덮던

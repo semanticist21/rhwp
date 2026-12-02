@@ -86,17 +86,19 @@ pub fn write_content_hpf_with_scripts(
         master_items,
         original_content_hpf,
         additional_scripts,
+        &[],
         false,
     )
 }
 
 /// content.hpf. `memo_extended`면 한컴처럼 header 다음에 메모 댓글 관계 파트를 올린다.
-pub fn write_content_hpf_with_parts(
+pub(super) fn write_content_hpf_with_parts(
     section_hrefs: &[String],
     bin_data: &[BinDataEntry],
     master_items: &[(usize, String, String)],
     original_content_hpf: Option<&[u8]>,
     additional_scripts: &[(&str, &str)],
+    auxiliary_parts: &[(&str, &str, &str)],
     memo_extended: bool,
 ) -> Result<Vec<u8>, SerializeError> {
     // 원본 metadata 블록(있으면) — 본문과 무관한 저작자/일자/주제 보존용.
@@ -282,6 +284,22 @@ pub fn write_content_hpf_with_parts(
             .map_err(|e| SerializeError::XmlError(format!("script item splice: {e}")))?;
     }
 
+    for &(part_id, href, media_type) in auxiliary_parts {
+        if bin_data.iter().any(|item| item.id == part_id)
+            || script_items.iter().any(|(id, _)| id == part_id)
+            || master_items.iter().any(|(_, id, _)| id == part_id)
+        {
+            return Err(SerializeError::UnsupportedInput(format!(
+                "문서 항목의 참조 이름이 중복됩니다: {part_id}"
+            )));
+        }
+        empty_tag(
+            &mut w,
+            "opf:item",
+            &[("id", part_id), ("href", href), ("media-type", media_type)],
+        )?;
+    }
+
     for entry in bin_data {
         empty_tag(
             &mut w,
@@ -321,6 +339,13 @@ pub fn write_content_hpf_with_parts(
                 &[("idref", id.as_str()), ("linear", "yes")],
             )?;
         }
+    }
+    for &(part_id, _, _) in auxiliary_parts {
+        empty_tag(
+            &mut w,
+            "opf:itemref",
+            &[("idref", part_id), ("linear", "yes")],
+        )?;
     }
     end_tag(&mut w, "opf:spine")?;
 

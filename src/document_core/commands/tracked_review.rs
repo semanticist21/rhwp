@@ -1,0 +1,1449 @@
+//! 보이는 본문과 숨은 원문을 같은 변경 기록에 연결한다.
+use crate::document_core::queries::document_info::iso_to_filetime;
+use crate::document_core::DocumentCore;
+use crate::error::HwpError;
+use crate::model::control::Control;
+use crate::model::document::{DocInfo, RawRecord};
+use crate::model::paragraph::Paragraph;
+use crate::model::track_change::{self as tc, TrackedAt, TrackedItem};
+use crate::parser::tags::{HWPTAG_TRACK_CHANGE, HWPTAG_TRACK_CHANGE_AUTHOR};
+
+fn unsupported() -> HwpError {
+    HwpError::RenderError(
+        "다른 변경이나 개체가 걸친 범위에서는 글자 제안을 적용할 수 없습니다.".into(),
+    )
+}
+
+fn axis(p: &Paragraph, index: usize) -> u32 {
+    p.char_offsets.get(index).copied().unwrap_or_else(|| {
+        p.char_offsets
+            .last()
+            .copied()
+            .zip(p.text.chars().next_back())
+            .map_or_else(
+                || p.control_utf16_positions().len() as u32 * 8,
+                |(at, c)| at + c.len_utf16() as u32,
+            )
+    })
+}
+
+fn author_record(info: &mut DocInfo, name: &str) -> Result<u16, HwpError> {
+    let found = tc::author_records(info)
+        .position(|r| tc::author_from_record(&r.data).is_some_and(|a| a.name == name));
+    if let Some(index) = found {
+        return u16::try_from(index + 1).map_err(|_| unsupported());
+    }
+    let id = u16::try_from(tc::author_records(info).count() + 1).map_err(|_| unsupported())?;
+    let at = info
+        .extra_records
+        .iter()
+        .position(|r| r.tag_id == HWPTAG_TRACK_CHANGE)
+        .or_else(|| {
+            info.extra_records
+                .iter()
+                .rposition(|r| r.tag_id == HWPTAG_TRACK_CHANGE_AUTHOR)
+                .map(|i| i + 1)
+        });
+    let data = tc::author_record_from_hwpx(&tc::TrackChangeAuthor {
+        name: name.into(),
+        mark: true,
+    });
+    if let Some(at) = at {
+        info.extra_records.insert(
+            at,
+            RawRecord {
+                tag_id: HWPTAG_TRACK_CHANGE_AUTHOR,
+                level: 1,
+                data,
+            },
+        );
+    } else {
+        tc::insert_records(info, vec![data], vec![]);
+    }
+    Ok(id)
+}
+
+fn record(info: &mut DocInfo, kind: u8, author_id: u16, date: &str) -> u32 {
+    let id = tc::change_records(info).count() as u32 + 1;
+    let at = info
+        .extra_records
+        .iter()
+        .rposition(|r| matches!(r.tag_id, HWPTAG_TRACK_CHANGE | HWPTAG_TRACK_CHANGE_AUTHOR))
+        .map_or(0, |i| i + 1);
+    let data = tc::change_record_from_hwpx(&tc::TrackChangeAttrs {
+        kind: if kind == tc::INSERT {
+            "Insert"
+        } else {
+            "Delete"
+        }
+        .into(),
+        date: date.into(),
+        author_id,
+        hide: kind == tc::DELETE,
+        shape_id: None,
+    });
+    info.extra_records.insert(
+        at,
+        RawRecord {
+            tag_id: HWPTAG_TRACK_CHANGE,
+            level: 1,
+            data,
+        },
+    );
+    id
+}
+
+fn markers(kind: u8, change: u32, a: u32, b: u32) -> [TrackedAt; 2] {
+    [
+        TrackedAt {
+            pos: a,
+            item: TrackedItem::Begin {
+                kind,
+                change,
+                mark: change,
+            },
+        },
+        TrackedAt {
+            pos: b,
+            item: TrackedItem::End {
+                kind,
+                change,
+                mark: change,
+                paraend: false,
+            },
+        },
+    ]
+}
+
+fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
+    if b > p.text.chars().count() || a > b {
+        return false;
+    }
+    // 필드 경계와 개체 슬롯을 걸치면 같은 글자 자리라도 제안 표지가 놓일 쪽을 정할 수 없다.
+    // 범위 밖의 필드와 개체는 문단의 글 편집이 옮겨 주므로 그 앞뒤의 일반 글은 검토할 수 있다.
+    if p.field_ranges
+        .iter()
+        .any(|f| a <= f.end_char_idx && f.start_char_idx <= b)
+        || p.orphan_field_ends.iter().any(|f| a <= f.char_idx)
+        || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
+    {
+        return false;
+    }
+    let at = axis(p, a);
+    let until = axis(p, b);
+    if p.range_tags.iter().any(|r| at <= r.end && r.start <= until) {
+        return false;
+    }
+    if p.controls
+        .iter()
+        .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    {
+        return true;
+    }
+    let positions = p.control_text_positions();
+    p.controls.iter().enumerate().all(|(i, c)| {
+        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
+            return true;
+        }
+        positions.get(i).is_some_and(|pos| {
+            !(a..=b).contains(pos)
+                && (!matches!(c, Control::Field(_))
+                    || p.field_ranges.iter().any(|r| r.control_idx == i)
+                    || b < *pos)
+        })
+    })
+}
+
+// 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
+fn own_insertion(
+    items: &[TrackedAt],
+    at: u32,
+    until: u32,
+    info: &DocInfo,
+    author: &str,
+) -> Option<(usize, u32)> {
+    items.windows(2).enumerate().find_map(|(index, pair)| {
+        let TrackedItem::Begin {
+            kind: tc::INSERT,
+            change,
+            mark,
+        } = pair[0].item
+        else {
+            return None;
+        };
+        let TrackedItem::End {
+            kind: tc::INSERT,
+            change: end,
+            mark: end_mark,
+            paraend: false,
+        } = pair[1].item
+        else {
+            return None;
+        };
+        if change != end
+            || mark != end_mark
+            || pair[0].pos > at
+            || pair[1].pos < until
+            || covered_by_other(&items[..index], change)
+        {
+            return None;
+        }
+        let attrs = tc::change_attrs_from_record(
+            &tc::change_records(info)
+                .nth(change.checked_sub(1)? as usize)?
+                .data,
+        )?;
+        let id = attrs
+            .author_id
+            .checked_sub(1)
+            .or_else(|| (tc::author_records(info).count() == 1).then_some(0))?;
+        let who = tc::author_from_record(&tc::author_records(info).nth(id as usize)?.data)?;
+        (attrs.kind == "Insert" && who.name == author).then_some((index, change))
+    })
+}
+
+impl DocumentCore {
+    /// 한 문단의 선택 원문을 보존하고 새 글을 현재 본문에 표시한다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_text_change(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        new_text: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        self.record_text_edit(
+            section, para, path, start, end, new_text, author, date, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_text_edit(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        new_text: &str,
+        author: &str,
+        date: &str,
+        typing: bool,
+    ) -> Result<(), HwpError> {
+        if self.document.header.distribution {
+            return Err(unsupported());
+        }
+        let author = author.trim();
+        if author.is_empty()
+            || author.encode_utf16().count() > usize::from(u16::MAX)
+            || iso_to_filetime(date).is_none()
+            || new_text.chars().any(char::is_control)
+            || (start == end && new_text.is_empty())
+            || tc::change_records(&self.document.doc_info).count() > 0x00ff_fffd
+        {
+            return Err(unsupported());
+        }
+        for depth in 1..=path.len() {
+            if self
+                .resolve_cell_by_path(section, para, &path[..depth])
+                .is_ok_and(|cell| cell.cell_protect())
+            {
+                return Err(unsupported());
+            }
+        }
+        let mut p = self.code_paragraph_mut(section, para, path)?.clone();
+        let at = axis(&p, start);
+        let until = axis(&p, end);
+        if !plain_span(&p, start, end) {
+            return Err(unsupported());
+        }
+        let length = new_text.encode_utf16().count() as u32;
+        let owned = typing
+            .then(|| {
+                own_insertion(
+                    &p.tracking.as_ref()?.items,
+                    at,
+                    until,
+                    &self.document.doc_info,
+                    author,
+                )
+            })
+            .flatten();
+        if let Some((index, id)) = owned {
+            let items = &p.tracking.as_ref().unwrap().items;
+            if at == items[index].pos && until == items[index + 1].pos && new_text.is_empty() {
+                return self.decide_text_change(id, false);
+            }
+            let finish = items[index + 1].pos - (until - at) + length;
+            let mut later = p.tracking.as_mut().unwrap().items.split_off(index + 2);
+            for item in &mut later {
+                item.pos = item.pos - (until - at) + length;
+            }
+            p.delete_text_at(start, end - start);
+            p.insert_text_at(start, new_text);
+            let items = &mut p.tracking.as_mut().unwrap().items;
+            items[index + 1].pos = finish;
+            items.append(&mut later);
+            return self.finish_recorded_text(section, para, path, p);
+        }
+        // 자기 삽입과 기존 글을 함께 덮으면 각 경계에서 나누어 뒤부터 지운다.
+        // 다른 사람의 변경이 섞인 범위는 앞에서 처리한 조각까지 복구한다.
+        if typing && at < until {
+            let mut edges = vec![start];
+            if let Some(tracking) = &p.tracking {
+                for marker in tracking
+                    .items
+                    .iter()
+                    .filter(|m| m.pos > at && m.pos < until)
+                {
+                    let index = p.utf16_pos_to_char_idx(marker.pos);
+                    if axis(&p, index) != marker.pos {
+                        return Err(unsupported());
+                    }
+                    if edges.last() != Some(&index) {
+                        edges.push(index);
+                    }
+                }
+            }
+            if edges.len() > 1 {
+                edges.push(end);
+                let original = self.document.clone();
+                let edited = (|| {
+                    for pair in edges.windows(2).rev() {
+                        self.record_text_edit(
+                            section, para, path, pair[0], pair[1], "", author, date, true,
+                        )?;
+                    }
+                    if !new_text.is_empty() {
+                        self.record_text_edit(
+                            section, para, path, start, start, new_text, author, date, true,
+                        )?;
+                    }
+                    Ok(())
+                })();
+                if edited.is_err() {
+                    self.document = original;
+                    self.rebuild_derived_state();
+                }
+                return edited;
+            }
+        }
+        // 같은 자리의 앞 변경 끝과 숨은 원문은 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다.
+        let mut later = Vec::new();
+        if let Some(tracking) = &mut p.tracking {
+            let before = if typing {
+                tracking
+                    .items
+                    .iter()
+                    .take_while(|m| {
+                        m.pos < at
+                            || (m.pos == at
+                                && matches!(
+                                    m.item,
+                                    TrackedItem::End { paraend: false, .. }
+                                        | TrackedItem::Hidden(_)
+                                ))
+                    })
+                    .count()
+            } else {
+                tracking.items.partition_point(|m| m.pos < at)
+            };
+            if covered_by_other(&tracking.items[..before], 0)
+                || tracking.items.get(before).is_some_and(|m| {
+                    if typing {
+                        m.pos < until
+                    } else {
+                        m.pos <= until
+                    }
+                })
+            {
+                return Err(unsupported());
+            }
+            later = tracking.items.split_off(before);
+            for item in &mut later {
+                item.pos = item.pos - (until - at) + length;
+            }
+        }
+        if p.text
+            .chars()
+            .skip(start)
+            .take(end - start)
+            .eq(new_text.chars())
+        {
+            return Err(HwpError::RenderError("바뀐 글자가 없습니다.".into()));
+        }
+        let mut removed = if end > start {
+            let mut head = p.clone();
+            head.tracking = None;
+            head.split_at_with(end, false);
+            let fragment = head.split_at_with(start, false);
+            if !fragment.controls.is_empty() {
+                return Err(unsupported());
+            }
+            Some(fragment)
+        } else {
+            None
+        };
+        let info = &mut self.document.doc_info;
+        let author_id = author_record(info, author)?;
+        let mut changes = Vec::new();
+        if let Some(ref mut fragment) = removed {
+            let change = record(info, tc::DELETE, author_id, date);
+            let end_pos = axis(fragment, fragment.text.chars().count());
+            fragment
+                .tracking
+                .get_or_insert_with(Default::default)
+                .items
+                .extend(markers(tc::DELETE, change, 0, end_pos));
+            changes.push(TrackedAt {
+                pos: at,
+                item: TrackedItem::Hidden(Box::new(std::mem::take(fragment))),
+            });
+            p.delete_text_at(start, end - start);
+        }
+        if !new_text.is_empty() {
+            let change = record(info, tc::INSERT, author_id, date);
+            p.insert_text_at(start, new_text);
+            changes.extend(markers(
+                tc::INSERT,
+                change,
+                at,
+                at + new_text.encode_utf16().count() as u32,
+            ));
+        }
+        let history = p.tracking.get_or_insert_with(Default::default);
+        history.items.extend(changes);
+        history.items.append(&mut later);
+        info.raw_stream_dirty = true;
+        self.finish_recorded_text(section, para, path, p)
+    }
+
+    fn finish_recorded_text(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        mut p: Paragraph,
+    ) -> Result<(), HwpError> {
+        p.invalidate_layout_inputs();
+        *self.code_paragraph_mut(section, para, path)? = p;
+        self.document.sections[section].raw_stream = None;
+        let (body, nested) = if path.is_empty() {
+            (vec![(section, para)], vec![])
+        } else {
+            (vec![], vec![(section, para, path.to_vec())])
+        };
+        self.reflow_after_code_erase(body, nested, &[section]);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(())
+    }
+}
+
+fn target(item: &TrackedItem, id: u32) -> bool {
+    matches!(item,TrackedItem::Begin{change,..}|TrackedItem::End{change,..} if *change==id)
+}
+
+fn has_target(p: &Paragraph, id: u32) -> bool {
+    p.tracking.as_ref().is_some_and(|t| t.items.iter().any(|m|
+        target(&m.item,id) || matches!(&m.item,TrackedItem::Hidden(f)|TrackedItem::Break(f) if has_target(f,id))))
+}
+
+fn covered_by_other(items: &[TrackedAt], id: u32) -> bool {
+    let mut active = Vec::new();
+    for item in items {
+        match item.item {
+            TrackedItem::Begin { kind, change, mark } if change != id => {
+                active.push((kind, change, mark))
+            }
+            TrackedItem::End {
+                kind, change, mark, ..
+            } if change != id => {
+                if let Some(at) = active.iter().rposition(|key| *key == (kind, change, mark)) {
+                    active.remove(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    !active.is_empty()
+}
+
+struct HiddenSpan {
+    id: u32,
+    kind: u8,
+    start: usize,
+    end: usize,
+}
+
+// HWP는 붙은 삭제 범위의 원문을 하나로 합칠 수 있다. 같은 원문 조각 안에서 순서가 증명된 표지만 사용한다.
+fn plain_hidden_spans(p: &Paragraph) -> Option<Vec<HiddenSpan>> {
+    if !p.controls.is_empty() || !plain_span(p, 0, p.text.chars().count()) {
+        return None;
+    }
+    let history = p.tracking.as_ref()?;
+    let mut spans = Vec::new();
+    for pair in history.items.chunks(2) {
+        let [TrackedAt {
+            pos: from,
+            item: TrackedItem::Begin { kind, change, mark },
+        }, TrackedAt {
+            pos: to,
+            item:
+                TrackedItem::End {
+                    kind: end_kind,
+                    change: end_id,
+                    mark: end_mark,
+                    paraend: false,
+                },
+        }] = pair
+        else {
+            return None;
+        };
+        let start = p.utf16_pos_to_char_idx(*from);
+        let end = p.utf16_pos_to_char_idx(*to);
+        if kind != end_kind
+            || change != end_id
+            || mark != end_mark
+            || start >= end
+            || axis(p, start) != *from
+            || axis(p, end) != *to
+            || spans
+                .last()
+                .is_some_and(|prior: &HiddenSpan| prior.end > start)
+        {
+            return None;
+        }
+        spans.push(HiddenSpan {
+            id: *change,
+            kind: *kind,
+            start,
+            end,
+        });
+    }
+    (!spans.is_empty()).then_some(spans)
+}
+
+fn resolve_paragraph(
+    p: &mut Paragraph,
+    id: u32,
+    kind: u8,
+    accept: bool,
+) -> Result<usize, HwpError> {
+    let mut resolved = 0;
+    while let Some(tracking) = &p.tracking {
+        let relevant=tracking.items.iter().rposition(|entry| target(&entry.item,id) ||
+            matches!(&entry.item,TrackedItem::Hidden(f)|TrackedItem::Break(f) if has_target(f,id)));
+        let Some(i) = relevant else { break };
+        let row = &tracking.items[i];
+        let at = row.pos;
+        if let TrackedItem::Hidden(original) = &row.item {
+            let spans = plain_hidden_spans(original).ok_or_else(unsupported)?;
+            if spans.iter().any(|span| span.id != id || span.kind != kind)
+                || spans[0].start != 0
+                || spans
+                    .last()
+                    .is_none_or(|span| span.end != original.text.chars().count())
+                || spans.windows(2).any(|pair| pair[0].end != pair[1].start)
+            {
+                return Err(unsupported());
+            }
+            let show = (kind == tc::INSERT) == accept;
+            let mut fragment = original.as_ref().clone();
+            fragment.tracking = None;
+            let index = p.utf16_pos_to_char_idx(at);
+            if show
+                && (covered_by_other(&tracking.items[..i], id)
+                    || !plain_span(p, index, index)
+                    || axis(p, index) != at)
+            {
+                return Err(unsupported());
+            }
+            p.tracking.as_mut().unwrap().items.remove(i);
+            if show {
+                // 갈라진 경계에 놓인 다른 표지는 저장 순서에 따라 원문 앞이나 뒤에 남긴다.
+                let mut later = p.tracking.as_mut().unwrap().items.split_off(i);
+                let mut right = p.split_at_with(index, false);
+                right.tracking = None;
+                p.merge_from(&fragment);
+                p.merge_from(&right);
+                let length = fragment.text.encode_utf16().count() as u32;
+                for m in &mut later {
+                    m.pos += length;
+                }
+                p.tracking
+                    .get_or_insert_with(Default::default)
+                    .items
+                    .extend(later);
+            }
+        } else {
+            let TrackedItem::End {
+                kind: k,
+                change,
+                mark,
+                paraend: false,
+            } = row.item
+            else {
+                return Err(unsupported());
+            };
+            if k != kind || change != id || i == 0 {
+                return Err(unsupported());
+            }
+            let begin = &tracking.items[i - 1];
+            if !matches!(begin.item,TrackedItem::Begin{kind:k,change,mark:m} if k==kind && change==id && m==mark)
+            {
+                return Err(unsupported());
+            }
+            let a = p.utf16_pos_to_char_idx(begin.pos);
+            let b = p.utf16_pos_to_char_idx(at);
+            let erase = (kind == tc::INSERT) != accept;
+            if erase
+                && (covered_by_other(&tracking.items[..i - 1], id)
+                    || !plain_span(p, a, b)
+                    || axis(p, a) != begin.pos
+                    || axis(p, b) != at
+                    || a >= b)
+            {
+                return Err(unsupported());
+            }
+            p.tracking.as_mut().unwrap().items.drain(i - 1..=i);
+            if erase {
+                p.delete_text_at(a, b - a);
+            }
+        }
+        resolved += 1;
+    }
+    if p.tracking.as_ref().is_some_and(|t| t.items.is_empty()) {
+        p.tracking = None;
+    }
+    if resolved > 0 {
+        p.invalidate_layout_inputs();
+    }
+    Ok(resolved)
+}
+
+// 검토 결정으로 보이는 값이 달라진 셀만 찾는다. 다른 표의 수동 계산 결과는 유지한다.
+fn changed_table_inputs(
+    before: &Paragraph,
+    after: &Paragraph,
+    path: &mut Vec<(usize, usize, usize)>,
+    inputs: &mut Vec<Vec<(usize, usize, usize)>>,
+) {
+    for (control, (before, after)) in before.controls.iter().zip(&after.controls).enumerate() {
+        let (Control::Table(before), Control::Table(after)) = (before, after) else {
+            continue;
+        };
+        for (cell, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
+            path.push((control, cell, 0));
+            if before
+                .paragraphs
+                .iter()
+                .map(|p| &p.text)
+                .ne(after.paragraphs.iter().map(|p| &p.text))
+            {
+                inputs.push(path.clone());
+            }
+            for (index, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                path.last_mut().unwrap().2 = index;
+                changed_table_inputs(old, new, path, inputs);
+            }
+            path.pop();
+        }
+    }
+}
+
+// 기록 번호는 파일의 DocInfo 순번이므로 하나를 없애면 뒤 기록을 가리키는 표지도 함께 옮긴다.
+fn remap_tag(tag: &mut u32, id: u32, modified: &mut bool) -> Result<(), HwpError> {
+    if tc::is_tracking_tag(*tag) {
+        let number = *tag & 0x00ff_ffff;
+        if number == id {
+            return Err(unsupported());
+        }
+        if number > id {
+            *modified = true;
+            *tag -= 1;
+        }
+    }
+    Ok(())
+}
+
+// 표·글상자·캡션·주석·바탕쪽에 같은 보호 규칙을 적용한다.
+type OwnedVisitor<'a> = dyn FnMut(&mut [Paragraph], bool, bool) -> Result<(), HwpError> + 'a;
+fn visit_owned(p: &mut Paragraph, visit: &mut OwnedVisitor<'_>) -> Result<(), HwpError> {
+    use crate::model::shape::ShapeObject;
+    fn shape(s: &mut ShapeObject, visit: &mut OwnedVisitor<'_>) -> Result<(), HwpError> {
+        if let ShapeObject::Group(g) = s {
+            for child in &mut g.children {
+                shape(child, visit)?;
+            }
+        }
+        if let Some(tb) = s.drawing_mut().and_then(|d| d.text_box.as_mut()) {
+            visit(&mut tb.paragraphs, true, false)?;
+        }
+        if let Some(cap) = DocumentCore::shape_caption_mut(s) {
+            visit(&mut cap.paragraphs, true, false)?;
+        }
+        Ok(())
+    }
+    for ctl in &mut p.controls {
+        match ctl {
+            Control::SectionDef(s) => {
+                for m in &mut s.master_pages {
+                    visit(&mut m.paragraphs, true, true)?;
+                }
+            }
+            Control::Table(t) => {
+                for c in &mut t.cells {
+                    let can_edit = !c.cell_protect();
+                    visit(&mut c.paragraphs, can_edit, false)?;
+                }
+                if let Some(c) = &mut t.caption {
+                    visit(&mut c.paragraphs, true, false)?;
+                }
+            }
+            Control::Header(h) => visit(&mut h.paragraphs, true, false)?,
+            Control::Footer(h) => visit(&mut h.paragraphs, true, false)?,
+            Control::Footnote(n) => visit(&mut n.paragraphs, true, false)?,
+            Control::Endnote(n) => visit(&mut n.paragraphs, true, false)?,
+            Control::HiddenComment(c) => visit(&mut c.paragraphs, true, false)?,
+            Control::Field(f) => visit(&mut f.memo_paragraphs, true, false)?,
+            Control::Picture(pic) => {
+                if let Some(c) = &mut pic.caption {
+                    visit(&mut c.paragraphs, true, false)?;
+                }
+            }
+            Control::Shape(s) => {
+                shape(s, visit)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn visit_paragraphs(
+    paragraphs: &mut [Paragraph],
+    id: u32,
+    kind: u8,
+    accept: bool,
+    editable: bool,
+    modified: &mut bool,
+) -> Result<usize, HwpError> {
+    let mut found = 0;
+    for p in paragraphs {
+        if editable {
+            let count = resolve_paragraph(p, id, kind, accept)?;
+            *modified |= count > 0;
+            found += count;
+        }
+        for tag in &mut p.range_tags {
+            remap_tag(&mut tag.tag, id, modified)?;
+        }
+        if let Some(t) = &mut p.tracking {
+            for it in &mut t.items {
+                match &mut it.item {
+                    TrackedItem::Begin { change, .. } | TrackedItem::End { change, .. } => {
+                        if *change == id {
+                            return Err(unsupported());
+                        }
+                        if *change > id {
+                            *modified = true;
+                            *change -= 1;
+                        }
+                    }
+                    TrackedItem::Hidden(f) | TrackedItem::Break(f) => {
+                        found += visit_paragraphs(
+                            std::slice::from_mut(f.as_mut()),
+                            id,
+                            kind,
+                            accept,
+                            false,
+                            modified,
+                        )?;
+                    }
+                }
+            }
+        }
+        visit_owned(p, &mut |ps, writable, _| {
+            found += visit_paragraphs(ps, id, kind, accept, editable && writable, modified)?;
+            Ok(())
+        })?;
+    }
+    Ok(found)
+}
+
+fn mask_hidden_paragraphs(
+    paragraphs: &mut [Paragraph],
+    editable: bool,
+    edits: &[(u32, String, String, usize)],
+    seen: &mut [usize],
+    count: bool,
+) -> Result<bool, HwpError> {
+    let mut modified = false;
+    for paragraph in paragraphs {
+        if let Some(tracking) = &mut paragraph.tracking {
+            for entry in &mut tracking.items {
+                let TrackedItem::Hidden(original) = &mut entry.item else {
+                    continue;
+                };
+                if !edits.iter().any(|(id, _, _, _)| has_target(original, *id)) {
+                    continue;
+                }
+                let Some(spans) = plain_hidden_spans(original) else {
+                    continue;
+                };
+                let chars: Vec<_> = original.text.chars().collect();
+                let mut target = chars.clone();
+                let mut touched = false;
+                for span in &spans {
+                    let source = chars[span.start..span.end].iter().collect::<String>();
+                    let mut matching = edits
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (id, old, _, _))| *id == span.id && *old == source);
+                    let Some((index, (_, _, replacement, _))) = matching.next() else {
+                        continue;
+                    };
+                    if !editable
+                        || matching.next().is_some()
+                        || replacement.chars().count() != span.end - span.start
+                    {
+                        return Err(unsupported());
+                    }
+                    for (slot, new) in target[span.start..span.end]
+                        .iter_mut()
+                        .zip(replacement.chars())
+                    {
+                        if *slot != new
+                            && (slot.is_control()
+                                || new.is_control()
+                                || *slot == '\u{fffc}'
+                                || new == '\u{fffc}')
+                        {
+                            return Err(unsupported());
+                        }
+                        *slot = new;
+                    }
+                    if count {
+                        seen[index] += 1;
+                    }
+                    touched = true;
+                }
+                if touched {
+                    // 문서 번호·검토자·원문 순서를 보존한다. 대체 문자가 두 UTF-16 단위여도 조각 끝을 다시 맞춘다.
+                    let mut history = original.tracking.take().ok_or_else(unsupported)?;
+                    for (at, (old, new)) in chars.iter().zip(&target).enumerate() {
+                        if old != new
+                            && original.replace_text_inheriting_char_shapes(at, 1, &new.to_string())
+                                != 1
+                        {
+                            return Err(unsupported());
+                        }
+                    }
+                    if original.text.chars().ne(target) {
+                        return Err(unsupported());
+                    }
+                    for (pair, span) in history.items.chunks_exact_mut(2).zip(spans) {
+                        pair[0].pos = axis(original, span.start);
+                        pair[1].pos = axis(original, span.end);
+                    }
+                    original.tracking = Some(history);
+                    modified = true;
+                }
+            }
+        }
+        visit_owned(paragraph, &mut |children, writable, master_copy| {
+            modified |= mask_hidden_paragraphs(
+                children,
+                editable && writable,
+                edits,
+                seen,
+                count && !master_copy,
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(modified)
+}
+
+impl DocumentCore {
+    // 바탕쪽을 바꾼 뒤에도 HWP가 원본 레코드를 다시 쓰지 않게 한다.
+    // 새 문서를 설치하는 동안 원본을 보관해 어느 구역이든 해제하지 못하면 함께 원복한다.
+    fn install_review_document(
+        &mut self,
+        candidate: crate::model::document::Document,
+        masters: &[usize],
+    ) -> Result<crate::model::document::Document, HwpError> {
+        let sealed = !masters.is_empty()
+            && crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let original = std::mem::replace(&mut self.document, candidate);
+        for &section in masters {
+            if let Err(error) = self.release_raw_master_pages(section) {
+                self.document = original;
+                return Err(error);
+            }
+            self.sync_section_def_controls_from_section(section);
+        }
+        if sealed {
+            let digest = crate::model::section_tail::projection_digest(&self.document);
+            for section in &mut self.document.sections {
+                if let Some(tail) = section.trailing_lists.as_mut() {
+                    tail.projection_seal = Some(digest);
+                }
+            }
+        }
+        Ok(original)
+    }
+
+    /// 개인 정보 찾기가 보이지 않는 원문까지 확인해야 하는지 먼저 살핀다.
+    pub fn has_hidden_review_text(&self) -> bool {
+        tc::change_records(&self.document.doc_info).any(|record| {
+            tc::change_attrs_from_record(&record.data)
+                .is_some_and(|a| a.hide && matches!(a.kind.as_str(), "Insert" | "Delete"))
+        })
+    }
+
+    /// 검토 기록의 원문만 같은 위치에서 마스킹해 제안·작성자·서식을 보존한다.
+    pub fn mask_hidden_review_text(
+        &mut self,
+        edits: &[(u32, String, String, usize)],
+    ) -> Result<(), HwpError> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if self.document.header.distribution {
+            return Err(unsupported());
+        }
+        let mut doc = self.document.clone();
+        let mut seen = vec![0; edits.len()];
+        let mut masters = Vec::new();
+        for (index, section) in doc.sections.iter_mut().enumerate() {
+            // 원본 HWP의 목록을 그대로 다시 쓰면 그 안의 바꾸기 전 원문이 되살아난다.
+            if section.trailing_lists.as_ref().is_some_and(|tail| {
+                tail.records
+                    .iter()
+                    .zip(tail.master_list_mask())
+                    .filter(|(_, master)| !*master)
+                    .map(|(r, _)| r)
+                    .filter(|r| r.tag_id == crate::parser::tags::HWPTAG_PARA_RANGE_TAG)
+                    .flat_map(|r| r.data.chunks_exact(12))
+                    .map(|r| u32::from_le_bytes(r[8..12].try_into().unwrap()))
+                    .any(|t| {
+                        tc::is_tracking_tag(t)
+                            && edits.iter().any(|(id, _, _, _)| *id == t & 0x00ff_ffff)
+                    })
+            }) {
+                return Err(unsupported());
+            }
+            let mut changed =
+                mask_hidden_paragraphs(&mut section.paragraphs, true, edits, &mut seen, true)?;
+            let mut master_changed = false;
+            for master in &mut section.section_def.master_pages {
+                master_changed |=
+                    mask_hidden_paragraphs(&mut master.paragraphs, true, edits, &mut seen, true)?;
+            }
+            if master_changed {
+                masters.push(index);
+                changed = true;
+            }
+            if changed {
+                section.raw_stream = None
+            }
+        }
+        // 바탕쪽 원본과 본문 안의 같은 사본은 한 곳으로 센다. 미확인 원문이 하나라도 있으면 바꾸지 않는다.
+        if seen
+            .iter()
+            .zip(edits)
+            .any(|(actual, (_, _, _, expected))| *expected == 0 || actual != expected)
+        {
+            return Err(unsupported());
+        }
+        doc.discard_saved_previews();
+        self.install_review_document(doc, &masters).map(|_| ())
+    }
+
+    /// 검증된 삽입·삭제의 원문과 결과를 적용한다. 한 부분이라도 해석할 수 없으면 문서 전체를 유지한다.
+    pub fn decide_text_change(&mut self, id: u32, accept: bool) -> Result<(), HwpError> {
+        if self.document.header.distribution {
+            return Err(unsupported());
+        }
+        let mut doc = self.document.clone();
+        let (index, rec) = doc
+            .doc_info
+            .extra_records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.tag_id == HWPTAG_TRACK_CHANGE)
+            .nth(
+                usize::try_from(id.checked_sub(1).ok_or_else(unsupported)?)
+                    .map_err(|_| unsupported())?,
+            )
+            .ok_or_else(unsupported)?;
+        let kind = match rec.data.get(..4) {
+            Some([0x10, 0, 0, 0]) => tc::INSERT,
+            Some([0x11, 0, 0, 0]) => tc::DELETE,
+            _ => return Err(unsupported()),
+        };
+        let mut found = 0;
+        let mut masters = Vec::new();
+        for (section_idx, section) in doc.sections.iter_mut().enumerate() {
+            let mut raw_master_target = false;
+            let mut modified = false;
+            if let Some(tail) = &mut section.trailing_lists {
+                let master_mask = tail.master_list_mask();
+                for (record, master) in tail.records.iter_mut().zip(master_mask) {
+                    if record.tag_id == crate::parser::tags::HWPTAG_PARA_RANGE_TAG {
+                        for r in record.data.chunks_exact_mut(12) {
+                            let mut tag = u32::from_le_bytes(r[8..12].try_into().unwrap());
+                            if master && tc::is_tracking_tag(tag) && tag & 0x00ff_ffff == id {
+                                raw_master_target = true;
+                                continue;
+                            }
+                            remap_tag(&mut tag, id, &mut modified)?;
+                            r[8..12].copy_from_slice(&tag.to_le_bytes());
+                        }
+                    }
+                }
+            }
+            let mut master_changed = false;
+            for m in &mut section.section_def.master_pages {
+                found += visit_paragraphs(
+                    &mut m.paragraphs,
+                    id,
+                    kind,
+                    accept,
+                    true,
+                    &mut master_changed,
+                )?;
+            }
+            if master_changed {
+                masters.push(section_idx);
+                modified = true;
+            }
+            if raw_master_target && !master_changed {
+                return Err(unsupported());
+            }
+            found += visit_paragraphs(
+                &mut section.paragraphs,
+                id,
+                kind,
+                accept,
+                true,
+                &mut modified,
+            )?;
+            if modified {
+                section.raw_stream = None;
+            }
+        }
+        if found == 0 {
+            return Err(unsupported());
+        }
+        doc.doc_info.extra_records.remove(index);
+        doc.doc_info.raw_stream_dirty = true;
+        if !tc::has_changes(&doc.doc_info) {
+            doc.header.flags &= !(1 << 14);
+            if let Some(byte) = doc.header.raw_data.as_mut().and_then(|d| d.get_mut(37)) {
+                *byte &= !0x40;
+            }
+        }
+        let original = self.install_review_document(doc, &masters)?;
+        self.rebuild_derived_state();
+        let mut path = Vec::new();
+        let mut tables = Vec::new();
+        for (section, (before, after)) in original
+            .sections
+            .iter()
+            .zip(&self.document.sections)
+            .enumerate()
+        {
+            for (para, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                let mut inputs = Vec::new();
+                changed_table_inputs(old, new, &mut path, &mut inputs);
+                tables.extend(inputs.into_iter().map(|p| (section, para, p)));
+            }
+        }
+        for (section, para, path) in tables {
+            let edited_cell = path.last().map(|entry| entry.1);
+            if let Err(error) =
+                self.recalculate_table_formulas_by_path(section, para, &path, edited_cell, true)
+            {
+                self.document = original;
+                self.rebuild_derived_state();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_redaction_preserves_the_order_of_hidden_text_at_its_end() {
+        for mask in ['*', '🔒'] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            let email = "user@example.com";
+            let outside = format!("화면 {email}");
+            let deleted = format!("이전 {email} 끝");
+            let full = format!("{outside}{deleted}");
+            core.document.sections[0].paragraphs[0].insert_text_at(0, &full);
+            core.propose_text_change(
+                0,
+                0,
+                &[],
+                outside.chars().count(),
+                full.chars().count(),
+                "",
+                "검토자",
+                "2026-12-02T06:15:00Z",
+            )
+            .unwrap();
+            core.mask_text_at_path(0, 0, &[], None, 3, email, mask)
+                .unwrap();
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                format!("화면 {}{deleted}", mask.to_string().repeat(email.len()))
+            );
+        }
+    }
+
+    #[test]
+    fn redaction_changes_hidden_fragment_but_keeps_review_and_allows_rejection() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        assert!(!core.has_hidden_review_text());
+        let original = "문의 user@example.com 끝";
+        let masked = format!("문의 {} 끝", "🔒".repeat(16));
+        core.document.sections[0].paragraphs[0].insert_text_at(0, original);
+        core.propose_text_change(
+            0,
+            0,
+            &[],
+            0,
+            original.chars().count(),
+            "새 연락처",
+            "검토자",
+            "2026-12-02T06:15:00Z",
+        )
+        .unwrap();
+        assert!(core.has_hidden_review_text());
+        let edit = (1, original.to_owned(), masked.clone(), 1);
+        let before = format!("{:?}", core.document);
+        assert!(core
+            .mask_hidden_review_text(&[edit.clone(), (42, "다른 원문".into(), "*****".into(), 1)])
+            .is_err());
+        assert_eq!(format!("{:?}", core.document), before);
+        assert!(core
+            .mask_hidden_review_text(&[(1, original.into(), masked.clone(), 2)])
+            .is_err());
+        assert_eq!(format!("{:?}", core.document), before);
+        core.mask_hidden_review_text(&[edit]).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "새 연락처");
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 2);
+        core.decide_text_change(2, false).unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, masked);
+    }
+
+    #[test]
+    fn rejecting_numeric_cell_typing_refreshes_dependent_formulas() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 3).unwrap()).unwrap();
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let ctl = table["controlIdx"].as_u64().unwrap() as usize;
+        for (cell, text) in [(0, "10"), (1, "2")] {
+            core.insert_text_in_cell_native(0, para, ctl, cell, 0, 0, text)
+                .unwrap();
+        }
+        core.set_table_cell_formula(0, para, ctl, 2, "=SUM(LEFT)", "%g")
+            .unwrap();
+        core.record_text_edit(
+            0,
+            para,
+            &[(ctl, 0, 0)],
+            1,
+            2,
+            "",
+            "김",
+            "2026-12-02T06:15:00Z",
+            true,
+        )
+        .unwrap();
+        core.recalculate_table_formulas(0, para, ctl, Some(0), true)
+            .unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "3"
+        );
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "12"
+        );
+    }
+
+    #[test]
+    fn live_typing_can_extend_edit_and_erase_its_own_insertion() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.document.sections[0].paragraphs[0].insert_text_at(0, "원문");
+        let when = "2026-12-02T06:15:00Z";
+        for (a, b, t) in [(1, 1, "한"), (2, 2, "국"), (2, 3, "글😀"), (2, 3, "")] {
+            core.record_text_edit(0, 0, &[], a, b, t, "김", when, true)
+                .unwrap();
+        }
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "원한😀문");
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 1);
+        assert!(core
+            .record_text_edit(0, 0, &[], 2, 3, "외", "이", when, true)
+            .is_err());
+        core.record_text_edit(0, 0, &[], 1, 3, "", "김", when, true)
+            .unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "원문");
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+    }
+
+    #[test]
+    fn reviewed_typing_and_rejection_keep_a_separate_hyperlink() {
+        use crate::document_core::hyperlink::HyperlinkTarget;
+        let link = HyperlinkTarget::body(0, 0);
+        let when = "2026-12-02T06:15:00Z";
+        for hwp in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞문장 출처 뒷문장");
+            core.insert_hyperlink_native(&link, 4, 6, "https://example.com")
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 0, 1, "새", "김", when, true)
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 9, 10, "끝", "김", when, true)
+                .unwrap();
+            assert!(core
+                .record_text_edit(0, 0, &[], 3, 5, "겹침", "김", when, true)
+                .is_err());
+            let reopened = if hwp {
+                crate::parser::parse_hwp(
+                    &crate::serializer::serialize_document(&core.document).unwrap(),
+                )
+                .unwrap()
+            } else {
+                crate::parser::hwpx::parse_hwpx(
+                    &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+                )
+                .unwrap()
+            };
+            core.set_document(reopened);
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "새문장 출처 뒷문끝"
+            );
+            for id in [4, 3, 2, 1] {
+                core.decide_text_change(id, false).unwrap();
+            }
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "앞문장 출처 뒷문장"
+            );
+            let links = core.hyperlinks_native(&link).unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(
+                (links[0].start, links[0].end, links[0].text.as_str()),
+                (4, 6, "출처")
+            );
+        }
+    }
+
+    #[test]
+    fn live_typing_replaces_own_insertions_and_originals_as_one_range() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.document.sections[0].paragraphs[0].insert_text_at(0, "앞가나뒤");
+        let when = "2026-12-02T06:15:00Z";
+        core.record_text_edit(0, 0, &[], 2, 2, "추가", "김", when, true)
+            .unwrap();
+        let original = core.document.clone();
+        assert!(core
+            .record_text_edit(0, 0, &[], 1, 5, "덮기", "이", when, true)
+            .is_err());
+        assert_eq!(format!("{:?}", core.document), format!("{original:?}"));
+        core.record_text_edit(0, 0, &[], 1, 5, "교체", "김", when, true)
+            .unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "앞교체뒤");
+        while tc::has_changes(&core.document.doc_info) {
+            let id = tc::change_records(&core.document.doc_info).count() as u32;
+            core.decide_text_change(id, false).unwrap();
+        }
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "앞가나뒤");
+    }
+
+    #[test]
+    fn live_typing_keeps_source_order_for_adjacent_deletions_and_neighbor_insertions() {
+        for backward in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞가나뒤");
+            let when = "2026-12-02T06:15:00Z";
+            for i in [if backward { 2 } else { 1 }, 1] {
+                core.record_text_edit(0, 0, &[], i, i + 1, "", "김", when, true)
+                    .unwrap();
+            }
+            core.record_text_edit(0, 0, &[], 1, 1, "끝", "김", when, true)
+                .unwrap();
+            assert_eq!(core.document.sections[0].paragraphs[0].text, "앞끝뒤");
+            for id in [3, 2, 1] {
+                core.decide_text_change(id, false).unwrap();
+            }
+            assert_eq!(core.document.sections[0].paragraphs[0].text, "앞가나뒤");
+        }
+    }
+
+    #[test]
+    fn creates_paired_proposal_and_preserves_original_text() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.document.sections[0].paragraphs[0].insert_text_at(0, "연구제안서");
+        core.propose_text_change(0, 0, &[], 2, 4, "계획", "검토자", "2026-12-02T06:15:00Z")
+            .unwrap();
+        let p = &core.document.sections[0].paragraphs[0];
+        assert_eq!(p.text, "연구계획서");
+        let items = &p.tracking.as_ref().unwrap().items;
+        assert!(matches!(&items[0].item, TrackedItem::Hidden(original) if original.text=="제안"));
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 2);
+        assert_eq!(tc::author_records(&core.document.doc_info).count(), 1);
+        assert!(core
+            .propose_text_change(0, 0, &[], 2, 3, "겹침", "별도", "2026-12-02T06:15:00Z")
+            .is_err());
+        assert_eq!(tc::author_records(&core.document.doc_info).count(), 1);
+    }
+    #[test]
+    fn separate_proposals_in_one_paragraph_keep_the_other_original() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.document.sections[0].paragraphs[0].insert_text_at(0, "가나다라마바사");
+        core.propose_text_change(0, 0, &[], 1, 2, "둘", "가", "2026-12-02T06:15:00Z")
+            .unwrap();
+        core.propose_text_change(0, 0, &[], 4, 5, "다섯", "나", "2026-12-02T06:16:00Z")
+            .unwrap();
+        let ids: Vec<_> = tc::change_records(&core.document.doc_info)
+            .map(|r| tc::change_attrs_from_record(&r.data).unwrap().author_id)
+            .collect();
+        assert_eq!(ids, [1, 1, 2, 2]);
+        core.decide_text_change(1, false).unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(
+            core.document.sections[0].paragraphs[0].text,
+            "가나다라다섯바사"
+        );
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 2);
+    }
+    #[test]
+    fn individual_decisions_survive_hwp_and_hwpx() {
+        for accept in [true, false] {
+            for hwp in [true, false] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.document.sections[0].paragraphs[0].insert_text_at(0, "연구제안서");
+                core.propose_text_change(0, 0, &[], 2, 4, "계획", "검토자", "2026-12-02T06:15:00Z")
+                    .unwrap();
+                let reload = |c: &mut DocumentCore| {
+                    let doc = if hwp {
+                        crate::parser::parse_hwp(
+                            &crate::serializer::serialize_document(&c.document).unwrap(),
+                        )
+                        .unwrap()
+                    } else {
+                        crate::parser::hwpx::parse_hwpx(
+                            &crate::serializer::hwpx::serialize_hwpx(&c.document).unwrap(),
+                        )
+                        .unwrap()
+                    };
+                    c.set_document(doc);
+                };
+                reload(&mut core);
+                assert_eq!(core.document.sections[0].paragraphs[0].text, "연구계획서");
+                core.decide_text_change(1, accept).unwrap();
+                reload(&mut core);
+                core.decide_text_change(1, accept).unwrap();
+                reload(&mut core);
+                assert_eq!(
+                    core.document.sections[0].paragraphs[0].text,
+                    if accept {
+                        "연구계획서"
+                    } else {
+                        "연구제안서"
+                    }
+                );
+                assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn independent_decision_preserves_other_hancom_changes() {
+        fn subject(doc: &crate::model::document::Document) -> &str {
+            let table = doc.sections[0].paragraphs[0]
+                .controls
+                .iter()
+                .find_map(|control| match control {
+                    Control::Table(table) => Some(table),
+                    _ => None,
+                })
+                .expect("한컴 원본의 첫 표");
+            &table.cell_at(0, 0).expect("제목 셀").paragraphs[0].text
+        }
+
+        let bytes=include_bytes!("../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");
+        for id in [11u32, 12] {
+            let mut core = DocumentCore::new_empty();
+            core.set_document(crate::parser::hwpx::parse_hwpx(bytes).unwrap());
+            assert_eq!(subject(&core.document), "연구계획서");
+            let original: Vec<_> = tc::change_records(&core.document.doc_info)
+                .map(|r| r.data.clone())
+                .collect();
+            assert!(core.decide_text_change(27, true).is_err());
+            assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
+            core.decide_text_change(id, false).unwrap();
+            let expected = if id == 11 {
+                "연구제안계획서"
+            } else {
+                "연구서"
+            };
+            assert_eq!(subject(&core.document), expected);
+            let after: Vec<_> = tc::change_records(&core.document.doc_info)
+                .map(|r| r.data.clone())
+                .collect();
+            assert_eq!(
+                after,
+                original
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| (i + 1 != id as usize).then_some(r))
+                    .collect::<Vec<_>>()
+            );
+            let reload = crate::parser::hwpx::parse_hwpx(
+                &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(subject(&reload), expected);
+            let binary = crate::serializer::cfb_writer::serialize_hwp(&core.document).unwrap();
+            assert_eq!(
+                subject(&crate::parser::parse_hwp(&binary).unwrap()),
+                expected
+            );
+        }
+    }
+}

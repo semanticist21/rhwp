@@ -174,6 +174,9 @@ fn track_changes_xml(info: &DocInfo) -> String {
     use crate::model::track_change as tc;
     use std::fmt::Write as _;
     let mut out = String::new();
+    let authors: Vec<_> = tc::author_records(info)
+        .map(|r| tc::author_from_record(&r.data).unwrap_or_default())
+        .collect();
     let changes: Vec<_> = tc::change_records(info)
         .map(|r| tc::change_attrs_from_record(&r.data).unwrap_or_default())
         .collect();
@@ -185,7 +188,11 @@ fn track_changes_xml(info: &DocInfo) -> String {
                 r#"<hh:trackChange type="{}" date="{}" authorID="{}" hide="{}" id="{}""#,
                 c.kind,
                 c.date,
-                c.author_id,
+                if c.author_id == 0 && authors.len() == 1 {
+                    1
+                } else {
+                    c.author_id
+                },
                 u8::from(c.hide),
                 i + 1
             );
@@ -201,9 +208,6 @@ fn track_changes_xml(info: &DocInfo) -> String {
         }
         out.push_str("</hh:trackChanges>");
     }
-    let authors: Vec<_> = tc::author_records(info)
-        .map(|r| tc::author_from_record(&r.data).unwrap_or_default())
-        .collect();
     if !authors.is_empty() {
         let _ = write!(
             out,
@@ -1776,6 +1780,30 @@ mod tests {
     /// 이름과 달리 조판에 영향을 준다 — 한글은 `flags="0"` 문서를 같은 내용인데도
     /// 한 쪽 더 늘려 연다(00295 실측: 원본 1쪽 / 저장본 2쪽 / 이 값만 56 으로
     /// 바꾸면 1쪽). 종전에는 `0` 을 하드코딩했다.
+    #[test]
+    fn legacy_zero_reviewer_is_resolved_only_for_a_single_author() {
+        use crate::model::track_change as tc;
+        for (names, expected_id) in [(vec!["첫째"], 1), (vec!["첫째", "둘째"], 0)] {
+            let mut info = DocInfo::default();
+            let authors = names
+                .into_iter()
+                .map(|name| {
+                    tc::author_record_from_hwpx(&tc::TrackChangeAuthor {
+                        name: name.into(),
+                        mark: false,
+                    })
+                })
+                .collect();
+            let change = tc::change_record_from_hwpx(&tc::TrackChangeAttrs {
+                kind: "Insert".into(),
+                author_id: 0,
+                ..Default::default()
+            });
+            tc::insert_records(&mut info, authors, vec![change]);
+            assert!(track_changes_xml(&info).contains(&format!("authorID=\"{expected_id}\"")));
+        }
+    }
+
     #[test]
     fn track_change_flags_come_from_the_original_record() {
         use crate::model::document::RawRecord;

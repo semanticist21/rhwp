@@ -1197,7 +1197,7 @@ impl DocumentCore {
             ));
         }
 
-        para.remove_control(control_idx);
+        let removed = para.remove_control(control_idx);
         // 활성 필드 자신 또는 셀의 본문 소유자 번호를 같은 제거 결과로 갱신한다.
         Self::remap_active_field_root_control(
             &mut self.active_field,
@@ -1211,7 +1211,12 @@ impl DocumentCore {
         );
 
         // line_segs 재계산: 도형 높이가 반영된 line_segs를 텍스트 기반으로 리셋
-        Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+        Self::reflow_paragraph_line_segs_after_control_delete(
+            para,
+            &removed,
+            &self.styles,
+            self.dpi,
+        );
 
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
@@ -1352,7 +1357,7 @@ impl DocumentCore {
     /// 경로 문단(표 칸·글상자·캡션·머리말·꼬리말·각주·미주와 그 안의 중첩 컨테이너)의 글자 자리에
     /// 도형을 넣는다. 한/글 12.30은 표 칸·글상자·머리말 안에서도 도형·글맵시를 그 문단의 개체로 둔다.
     /// 띄운 도형은 `offsets`(가로·세로 위치)와 `text_wrap_str` 로 두고(기준은 본문 도형과 같은 종이,
-    /// 머리말·꼬리말에서는 한/글처럼 그 틀 원점이다. 캡션 안 개체는 아직 그리지 않는다),
+    /// 머리말·꼬리말에서는 한/글처럼 그 틀 원점이고, 캡션에서는 캡션 칸 원점이다),
     /// 주석 영역은 띄운 개체를 그리지 않으므로 주석 문단(`path` 마지막 마디가 주석)에는 한/글 12.30
     /// 주석 안 개체처럼 글자처럼 취급으로 넣는다. `segment_types` 는 곡선 구간 종류(0 직선·1 곡선)다.
     /// 반환: `{"ok":true,"cellParaIdx":N,"controlIdx":N}` (경로 문단 안 번호).
@@ -3584,7 +3589,7 @@ fn validated_skew(
             | ShapeObject::Polygon(_)
             | ShapeObject::Curve(_)
     ) {
-        return Err(HwpError::RenderError("이 개체는 기울일 수 없습니다".into()));
+        return Err(HwpError::refusal("이 개체는 기울일 수 없습니다"));
     }
     let limit = f64::from(MAX_SKEW_DEGREES);
     if requested.0.abs() > limit || requested.1.abs() > limit {
@@ -3598,8 +3603,8 @@ fn validated_skew(
             || json_bool(props, "horzFlip").unwrap_or(sa.horz_flip)
             || json_bool(props, "vertFlip").unwrap_or(sa.vert_flip))
     {
-        return Err(HwpError::RenderError(
-            "회전하거나 뒤집은 개체는 기울일 수 없습니다".into(),
+        return Err(HwpError::refusal(
+            "회전하거나 뒤집은 개체는 기울일 수 없습니다",
         ));
     }
     Ok(axes)

@@ -283,49 +283,45 @@ impl DocumentCore {
     }
     /// 컨트롤 삭제 후 문단의 line_segs를 재계산한다.
     ///
-    /// 그림/도형 삭제 시 문단의 line_segs에 컨트롤 높이가 그대로 남아,
-    /// 레이아웃이 갱신되지 않는 문제를 방지한다.
+    /// `removed`는 방금 `remove_control`로 뺀 컨트롤이다. 줄을 차지하던 개체(글자처럼 취급,
+    /// 어울림·자리 차지)를 지웠으면 남은 글과 개체로 줄을 다시 나누고, 줄을 차지하지 않던 개체는
+    /// 저장 줄을 그대로 둔다.
     pub(crate) fn reflow_paragraph_line_segs_after_control_delete(
         para: &mut Paragraph,
+        removed: &Control,
         styles: &crate::renderer::style_resolver::ResolvedStyleSet,
         dpi: f64,
     ) {
-        // [#4149] 컨트롤 삭제는 char_offsets −8 시프트로 compose 입력을 바꾼다 —
-        // 높이만 조정하고 reflow_line_segs 를 타지 않는 분기(남은 컨트롤/빈 문단)도
-        // 포함해 단일줄 과밀 memo 를 무효화한다. 삽입 쌍둥이
-        // `shift_for_inline_control_insert` 와 대칭 (셀 그림/도형/수식/각주 삭제
-        // 가족이 전부 이 함수로 수렴).
-        para.invalidate_layout_inputs();
-        // 남은 컨트롤 중 가장 큰 높이 계산
-        let max_remaining_ctrl_height = para
-            .controls
-            .iter()
-            .filter_map(|ctrl| match ctrl {
+        fn common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
+            match ctrl {
                 Control::Picture(pic) => Some(&pic.common),
                 Control::Shape(shape) => Some(shape.common()),
                 Control::Equation(eq) => Some(&eq.common),
                 _ => None,
-            })
-            // 본문 앞/뒤에 떠 있는 개체는 글줄의 높이를 점유하지 않는다.
-            .filter(|common| {
-                common.treat_as_char
-                    || !matches!(
-                        common.text_wrap,
-                        TextWrap::InFrontOfText | TextWrap::BehindText
-                    )
-            })
-            .map(|common| common.height as i32)
-            .max()
-            .unwrap_or(0);
-
-        if max_remaining_ctrl_height > 0 {
-            // 아직 컨트롤이 남아있으면 가장 큰 컨트롤 높이로 설정
-            if let Some(ls) = para.line_segs.first_mut() {
-                ls.line_height = max_remaining_ctrl_height;
-                ls.text_height = max_remaining_ctrl_height;
-                ls.baseline_distance = (max_remaining_ctrl_height * 850) / 1000;
             }
-        } else if para.text.is_empty() {
+        }
+        // 한컴 12.30처럼 글 앞으로·글 뒤로 띄운 개체는 줄 높이도 줄 나눔도 차지하지 않는다.
+        // `remove_control`이 그 8유닛 자리를 줄 시작까지 당겼으므로 저장 줄이 곧 지금 줄이다.
+        // 넣을 때(`create_shape_control_native`) 줄을 다시 짜지 않는 것과 같다.
+        if common(removed).is_some_and(|c| {
+            !c.treat_as_char
+                && matches!(c.text_wrap, TextWrap::InFrontOfText | TextWrap::BehindText)
+        }) {
+            return;
+        }
+        // [#4149] 컨트롤 삭제는 char_offsets −8 시프트로 compose 입력을 바꾼다 —
+        // 빈 문단 분기도 포함해 단일줄 과밀 memo 를 무효화한다. 삽입 쌍둥이
+        // `shift_for_inline_control_insert` 와 대칭 (셀 그림/도형/수식/각주 삭제
+        // 가족이 전부 이 함수로 수렴).
+        para.invalidate_layout_inputs();
+        // 글자처럼 취급한 개체는 줄 나눔이 그 높이를 잰다. 어울림·자리 차지 개체는 줄 높이가 아니라
+        // 조판이 줄을 비켜 놓으므로, 남은 개체 높이를 첫 줄 높이로 쓰지 않는다.
+        let inline_object_remains = para
+            .controls
+            .iter()
+            .filter_map(common)
+            .any(|c| c.treat_as_char);
+        if para.text.is_empty() && !inline_object_remains {
             // 글도 높이를 차지하는 컨트롤도 없음 → 기본 텍스트 높이의 한 줄로 다시 둔다.
             // 글 없는 문단의 줄 나눔은 0에서 시작하는 한 줄뿐이라 이 줄이 곧 새 줄 구성이다.
             // 위 무효화 표지만 남기면 저장기가 이 문단을 줄 없이 써서, 한/글이 쓰는 빈 문단
@@ -617,8 +613,8 @@ impl DocumentCore {
             ) {
                 Ok(())
             } else {
-                Err(HwpError::RenderError(
-                    "돌린 직선은 돌리기 전 축 밖으로 끝점을 옮길 수 없습니다".to_string(),
+                Err(HwpError::refusal(
+                    "돌린 직선은 돌리기 전 축 밖으로 끝점을 옮길 수 없습니다",
                 ))
             };
         }
@@ -839,9 +835,7 @@ impl crate::document_core::DocumentCore {
         use crate::model::control::{AutoNumberType, Control, NewNumber};
 
         if number_type == AutoNumberType::TotalPage {
-            return Err(HwpError::RenderError(
-                "총 쪽수는 새 번호로 시작할 수 없습니다".to_string(),
-            ));
+            return Err(HwpError::refusal("총 쪽수는 새 번호로 시작할 수 없습니다"));
         }
 
         if section_idx >= self.document.sections.len() {

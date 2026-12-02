@@ -1054,6 +1054,98 @@ pub fn apply_chart_edits(
     splice(xml, planner.splices)
 }
 
+/// 데이터 표의 열 이름(0 → `A`, 26 → `AA`).
+fn column_name(mut index: usize) -> String {
+    let mut name = Vec::new();
+    loop {
+        name.push(b'A' + (index % 26) as u8);
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    name.reverse();
+    String::from_utf8(name).unwrap_or_default()
+}
+
+/// 카테고리 블록 `<c:cat>…</c:cat>` 하나를 합성한다. `levels` 는 바깥 층(데이터 표 왼쪽 열부터)이다.
+///
+/// 한 층이면 한컴 저장본과 같은 `strRef/strCache`, 여러 층이면 `multiLvlStrRef/multiLvlStrCache`
+/// 이다. 다층 캐시는 첫 `c:lvl` 이 축에 붙은 안쪽 층이고 바깥으로 갈수록 뒤에 온다. 바깥 층은
+/// 빈 칸이 묶음이 이어진다는 뜻이라 글이 있는 칸만 `c:pt` 로 쓴다.
+fn category_block(prefix: &str, labels: &[String], levels: &[Vec<String>]) -> String {
+    let p = prefix;
+    let rows = labels.len();
+    // ponytail: 계열 값·이름의 `c:f` 열은 옮기지 않는다(행 증감도 `c:f` 를 고치지 않는 기존 규칙과 같다).
+    let formula = format!("Sheet1!$A$2:${}${}", column_name(levels.len()), rows + 1);
+    let points = |texts: &[String], sparse: bool| {
+        texts
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !(sparse && text.is_empty()))
+            .map(|(i, text)| point_element(p, i, text))
+            .collect::<String>()
+    };
+    if levels.is_empty() {
+        return format!(
+            "<{p}cat><{p}strRef><{p}f>{formula}</{p}f><{p}strCache><{p}ptCount val=\"{rows}\"/>{}</{p}strCache></{p}strRef></{p}cat>",
+            points(labels, false)
+        );
+    }
+    let mut lvls = format!("<{p}lvl>{}</{p}lvl>", points(labels, false));
+    for level in levels.iter().rev() {
+        lvls.push_str(&format!("<{p}lvl>{}</{p}lvl>", points(level, true)));
+    }
+    format!(
+        "<{p}cat><{p}multiLvlStrRef><{p}f>{formula}</{p}f><{p}multiLvlStrCache><{p}ptCount val=\"{rows}\"/>{lvls}</{p}multiLvlStrCache></{p}multiLvlStrRef></{p}cat>"
+    )
+}
+
+/// 카테고리 계열의 라벨 블록(`c:cat`)을 통째로 다시 쓴다 — 다층 라벨을 넣고 빼는 길이다.
+///
+/// `target` 이 `None` 이면 계열마다 안쪽 층만 남겨 한 층으로 접는다(다층 차트의 행·계열 편집을
+/// 한 층 경로로 돌리기 위한 앞 단계). `Some((labels, levels))` 면 라벨 블록을 가진 모든 카테고리
+/// 계열에 그 라벨을 쓴다. `levels` 는 바깥 층(데이터 표 왼쪽 열부터)이고 각 층의 길이는
+/// `labels` 와 같아야 한다. 비면 한 층이다. 텍스트 검사는 호출자 몫이다.
+pub fn set_category_levels(
+    xml: &[u8],
+    data: &ChartData,
+    target: Option<(&[String], &[Vec<String>])>,
+) -> Result<Vec<u8>, PatchError> {
+    let mut planned = Vec::new();
+    for (series, s) in data.series.iter().enumerate() {
+        let Some(shape) = s.labels_shape.as_ref() else {
+            continue;
+        };
+        if s.axis != super::data::SeriesAxis::Category {
+            continue;
+        }
+        let bytes = match target {
+            Some((labels, levels)) => {
+                if let Some(level) = levels.iter().find(|level| level.len() != labels.len()) {
+                    return Err(PatchError::LengthMismatch {
+                        series,
+                        expected: labels.len(),
+                        actual: level.len(),
+                    });
+                }
+                category_block(&s.prefix, labels, levels)
+            }
+            None => {
+                let labels: Vec<String> = s.labels.iter().map(|p| p.text.clone()).collect();
+                category_block(&s.prefix, &labels, &[])
+            }
+        };
+        planned.push(Splice {
+            span: shape.element_span.clone(),
+            bytes: bytes.into_bytes(),
+            seq: planned.len(),
+            addr: Addr::Structure { series },
+        });
+    }
+    splice(xml, planned)
+}
+
 /// 값 구간을 새 텍스트로 갈아끼운 XML 을 만든다.
 ///
 /// `data` 는 **같은 `xml`** 에서 나온 스캔이어야 한다 — 구간이 그 바이트 기준이다.

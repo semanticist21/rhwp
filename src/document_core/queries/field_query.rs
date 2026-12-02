@@ -353,6 +353,35 @@ impl DocumentCore {
         if changes.is_empty() {
             return Ok(());
         }
+        self.edit_text_at_path(section, paragraph, path, master, |p| {
+            p.convert_letters(changes)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mask_text_at_path(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        path: &[(usize, usize, usize)],
+        master: Option<u8>,
+        start: usize,
+        text: &str,
+        mask: char,
+    ) -> Result<(), HwpError> {
+        self.edit_text_at_path(section, paragraph, path, master, |p| {
+            p.mask_text_preserving_review(start, text, mask)
+        })
+    }
+
+    fn edit_text_at_path(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        path: &[(usize, usize, usize)],
+        master: Option<u8>,
+        change: impl FnOnce(&mut Paragraph) -> Result<(), HwpError>,
+    ) -> Result<(), HwpError> {
         if let Some(slot) = master {
             let apply = crate::document_core::MASTER_PAGE_APPLY_BASE
                 .checked_add(slot)
@@ -360,8 +389,7 @@ impl DocumentCore {
                 .ok_or_else(|| {
                     HwpError::InvalidField("바탕쪽 문단 위치가 잘못되었습니다".into())
                 })?;
-            self.get_hf_paragraph_mut(section, true, apply, paragraph)?
-                .convert_letters(changes)?;
+            change(self.get_hf_paragraph_mut(section, true, apply, paragraph)?)?;
             self.document.sections[section].raw_stream = None;
             self.reflow_hf_paragraph(section, true, apply, paragraph);
             self.sync_master_page_edit(section, apply);
@@ -370,8 +398,7 @@ impl DocumentCore {
             self.invalidate_page_tree_cache();
         } else {
             let end = self.field_path_flow_end(section, paragraph, path);
-            self.field_path_paragraph_mut(section, paragraph, path)?
-                .convert_letters(changes)?;
+            change(self.field_path_paragraph_mut(section, paragraph, path)?)?;
             self.reflow_field_path_paragraph(section, paragraph, path, end);
         }
         Ok(())
@@ -2637,6 +2664,13 @@ pub(crate) fn collect_max_field_id(para: &Paragraph, max_id: &mut u32) {
                     }
                 }
             }
+            Control::Equation(pic) => {
+                if let Some(caption) = &pic.caption {
+                    for cap_para in &caption.paragraphs {
+                        collect_max_field_id(cap_para, max_id);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2690,6 +2724,9 @@ pub struct FieldTarget {
     pub field_id: u32,
     pub field_type: &'static str,
     pub command: String,
+    /// 이름이 있는 필드의 한글 기본 이름(CTRL_DATA). 인용은 이 이름으로 출처 태그와 연결할 수 있다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub start: usize,
     pub end: usize,
     pub value: String,
@@ -2712,6 +2749,7 @@ fn collect_field_targets(
                 field_id: field.field_id,
                 field_type: field.field_type_str(),
                 command: field.command.clone(),
+                name: field.ctrl_data_name.clone(),
                 start: range.start_char_idx,
                 end: range.end_char_idx,
                 value: p

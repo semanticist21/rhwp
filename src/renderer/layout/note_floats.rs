@@ -226,6 +226,12 @@ impl LayoutEngine {
                         area,
                         para_top,
                         alignment,
+                        &super::floating_equation::EquationCaptionHost {
+                            styles,
+                            bin_data_content,
+                            outer: None,
+                            editable: false,
+                        },
                     );
                 }
                 _ => continue,

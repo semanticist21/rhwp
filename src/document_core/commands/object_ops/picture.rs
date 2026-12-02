@@ -1650,8 +1650,8 @@ impl DocumentCore {
             match para.controls.get(src_control) {
                 Some(Control::Picture(pic)) if !pic.common.treat_as_char => {}
                 Some(Control::Picture(_)) => {
-                    return Err(HwpError::RenderError(
-                        "글자처럼 취급하는 그림은 옮겨 붙일 수 없습니다".to_string(),
+                    return Err(HwpError::refusal(
+                        "글자처럼 취급하는 그림은 옮겨 붙일 수 없습니다",
                     ))
                 }
                 _ => {
@@ -1661,7 +1661,12 @@ impl DocumentCore {
                 }
             }
             let removed = para.remove_control(src_control);
-            Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+            Self::reflow_paragraph_line_segs_after_control_delete(
+                para,
+                &removed,
+                &self.styles,
+                self.dpi,
+            );
             section.raw_stream = None;
             removed
         };
@@ -1797,7 +1802,7 @@ impl DocumentCore {
             ));
         }
 
-        para.remove_control(control_idx);
+        let removed = para.remove_control(control_idx);
         // 컨트롤 배열이 줄어도 활성 누름틀은 같은 필드를 가리켜야 한다.
         if let Some(active) = self.active_field.as_mut() {
             if active.section_idx == section_idx
@@ -1810,7 +1815,12 @@ impl DocumentCore {
         }
 
         // line_segs 재계산: 그림 높이가 반영된 line_segs를 텍스트 기반으로 리셋
-        Self::reflow_paragraph_line_segs_after_control_delete(para, &self.styles, self.dpi);
+        Self::reflow_paragraph_line_segs_after_control_delete(
+            para,
+            &removed,
+            &self.styles,
+            self.dpi,
+        );
 
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.

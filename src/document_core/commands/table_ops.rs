@@ -326,11 +326,33 @@ impl DocumentCore {
         )))
     }
 
+    /// 붙인 표의 캡션 글을 붙인 표 폭으로 다시 줄 나눈다. 뒤 표 캡션이 옮겨 왔으면 번호를 다시 매긴다.
+    pub(super) fn reflow_attached_caption(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        renumber: bool,
+    ) -> Result<(), HwpError> {
+        if renumber {
+            crate::parser::assign_auto_numbers(&mut self.document);
+        }
+        let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
+        let styles = self.styles.clone();
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        if let Some(caption) = table.caption.as_mut() {
+            let width = caption.text_width(table.common.width, &table.common.margin);
+            super::text_editing::reflow_caption_to_width(caption, width, &styles, dpi, hwp3_layout);
+        }
+        Ok(())
+    }
+
     /// 현재 표에 다음 표를 이어 붙인다 (한컴 [표-표 붙이기], table(attach).htm).
     ///
-    /// 표 사이에 빈 문단만 있어야 하며, 내용(텍스트·컨트롤)이 있으면 거부한다.
-    /// 칸 수가 달라도 붙는다 — 뒤 표 행들은 자기 칸 배치를 유지한다. 폭은 두 표 중
-    /// 큰 쪽을 따른다. 뒤 표의 host 문단과 사이 빈 문단들은 제거된다.
+    /// 표 사이에는 빈칸·빈 줄과 숨은 컨트롤만 있어야 하며, 글자·개체가 있으면 거부한다
+    /// ([`next_table_to_attach`]). 칸 수가 달라도 붙는다 — 뒤 표 행들은 자기 칸 배치를 유지한다.
+    /// 폭은 두 표 중 큰 쪽을 따른다. 사이 문단과 뒤 표 문단은 걷고([`take_attached_table`]),
+    /// 뒤 표 캡션은 앞 표에 남긴다.
     pub fn merge_table_with_next_native(
         &mut self,
         section_idx: usize,
@@ -339,7 +361,7 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         use crate::model::control::Control;
 
-        // 1) 다음 표 위치 탐색 — 사이에는 빈 문단만 허용.
+        // 1) 다음 표 위치 탐색 — 사이에는 빈칸·숨은 컨트롤만 허용.
         let (back_para_idx, back_ctrl_idx, back_rows, back_max_row) = {
             let section = self
                 .document
@@ -350,6 +372,17 @@ impl DocumentCore {
                 return Err(HwpError::RenderError("문단 인덱스 범위 초과".to_string()));
             }
             next_table_to_attach(&section.paragraphs, parent_para_idx)?
+        };
+        // 재배치 출처 키는 뒤 표 Box의 자리라 떼어 내기 전에 잰다.
+        let (back_had_caption, back_reflow_key) = match &self.document.sections[section_idx]
+            .paragraphs[back_para_idx]
+            .controls[back_ctrl_idx]
+        {
+            Control::Table(t) => (
+                t.caption.is_some(),
+                super::super::TableTextReflowKey::from_table(t.as_ref()),
+            ),
+            _ => unreachable!("표 컨트롤 위치 확인됨"),
         };
         let merged_text_reflow =
             self.table_text_reflowed_path_exists(section_idx, parent_para_idx, control_idx)
@@ -363,22 +396,18 @@ impl DocumentCore {
         if front_rows as u32 + back_rows as u32 > u16::MAX as u32
             || front_rows as u32 + back_max_row as u32 > u16::MAX as u32
         {
-            return Err(HwpError::RenderError(
-                "붙인 표의 행 수가 최대치(65535)를 넘습니다".to_string(),
+            return Err(HwpError::refusal(
+                "붙인 표의 행 수가 최대치(65535)를 넘습니다",
             ));
         }
 
-        // 3) 뒤 표 분리 회수.
-        let (back_table, back_reflow_key) = {
-            let para = &mut self.document.sections[section_idx].paragraphs[back_para_idx];
-            match para.controls.remove(back_ctrl_idx) {
-                Control::Table(t) => {
-                    let key = super::super::TableTextReflowKey::from_table(t.as_ref());
-                    (*t, key)
-                }
-                _ => unreachable!("표 컨트롤 위치 확인됨"),
-            }
-        };
+        // 3) 뒤 표를 떼고 사이 문단·뒤 표 문단을 걷는다(숨은 컨트롤은 앞 표 문단으로).
+        let (back_table, keep_back) = take_attached_table(
+            &mut self.document.sections[section_idx].paragraphs,
+            parent_para_idx,
+            back_para_idx,
+            back_ctrl_idx,
+        );
         self.render_normalization
             .text_reflowed_tables
             .remove(&back_reflow_key);
@@ -389,11 +418,12 @@ impl DocumentCore {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             append_table_rows(table, back_table, front_rows);
         }
-
-        // 5) 사이 빈 문단들과 뒤 표 host 문단 제거.
-        self.document.sections[section_idx]
-            .paragraphs
-            .drain(parent_para_idx + 1..=back_para_idx);
+        self.reflow_attached_caption(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, 0, 0)],
+            back_had_caption,
+        )?;
         if merged_text_reflow {
             self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx)?;
         }
@@ -405,6 +435,9 @@ impl DocumentCore {
             &self.document.sections[section_idx].paragraphs[parent_para_idx],
         );
         self.reflow_paragraph(section_idx, parent_para_idx);
+        if keep_back {
+            self.reflow_paragraph(section_idx, parent_para_idx + 1);
+        }
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         crate::renderer::composer::recalculate_section_vpos(
             &mut self.document.sections[section_idx].paragraphs,
@@ -928,12 +961,12 @@ impl DocumentCore {
         let mut block: Table = match self.clipboard.as_ref().map(|c| c.paragraphs.as_slice()) {
             Some([para]) => match para.controls.as_slice() {
                 [Control::Table(table)] => (**table).clone(),
-                _ => return Err(err("붙일 셀 블록이 없습니다")),
+                _ => return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string())),
             },
-            _ => return Err(err("붙일 셀 블록이 없습니다")),
+            _ => return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string())),
         };
         if block.row_count == 0 || block.col_count == 0 || block.cells.is_empty() {
-            return Err(err("붙일 셀 블록이 없습니다"));
+            return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string()));
         }
         block.rebuild_grid();
         let (row_count, col_count, anchor) = {
@@ -4737,57 +4770,110 @@ pub(super) fn shift_table_offset(
     new_v
 }
 
-/// `host` 문단의 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 사이에는 빈 문단만
-/// 허용한다 (본문·셀 경로 표 붙이기 공통).
+/// 표 붙이기가 지나치는 숨은 컨트롤. 걷는 문단에 있었으면 앞 표 문단 끝으로 옮긴다.
+/// 보이는 개체(그림·글상자·도형·수식·양식, 한/글 3.0 하이퍼텍스트 상자)와 글자를 차지하는 컨트롤,
+/// 단·구역 정의는 표 사이의 내용이다(한컴 table(attach).htm: 글자·그림·글상자가 사이에 있으면
+/// 붙이지 않는다).
+fn attach_hidden_control(control: &Control) -> bool {
+    matches!(
+        control,
+        Control::Bookmark(_)
+            | Control::IndexMark(_)
+            | Control::HiddenComment(_)
+            | Control::Field(_)
+            | Control::PageHide(_)
+            | Control::PageNumberPos(_)
+            | Control::PageNumCtrl(_)
+            | Control::NewNumber(_)
+            | Control::Header(_)
+            | Control::Footer(_)
+    )
+}
+
+const ATTACH_BETWEEN_CONTENT: &str = "표 사이에 다른 내용이 있어 붙일 수 없습니다";
+
+/// `host` 문단의 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 사이 문단에는 빈칸과
+/// 숨은 컨트롤만, 뒤 표 문단의 표 앞에는 빈칸·숨은 컨트롤·글자처럼 취급하지 않은 개체·단 정의만
+/// 허용한다. 뒤 표 뒤의 내용은 그 문단에 남는다 (본문·셀 경로 표 붙이기 공통).
 pub(super) fn next_table_to_attach(
     paragraphs: &[crate::model::paragraph::Paragraph],
     parent_para_idx: usize,
 ) -> Result<(usize, usize, u16, u16), HwpError> {
-    let mut found: Option<(usize, usize, u16, u16)> = None;
+    let between = || HwpError::refusal(ATTACH_BETWEEN_CONTENT);
     for (idx, para) in paragraphs.iter().enumerate().skip(parent_para_idx + 1) {
-        let table_ctrl = para
+        let Some(ci) = para
             .controls
             .iter()
-            .position(|c| matches!(c, Control::Table(_)));
-        if let Some(ci) = table_ctrl {
-            // host 문단에 표 외 내용이 있으면 한컴과 동일하게 거부.
-            if !para.text.trim().is_empty() || para.controls.len() != 1 {
-                return Err(HwpError::RenderError(
-                    "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
-                ));
+            .position(|c| matches!(c, Control::Table(_)))
+        else {
+            if !para.text.trim().is_empty() || !para.controls.iter().all(attach_hidden_control) {
+                return Err(between());
             }
-            let Control::Table(back) = &para.controls[ci] else {
-                unreachable!("표 컨트롤 위치 확인됨")
-            };
-            // 뒤 표 캡션은 무음 소실 대신 명시 거부 — 사용자가 캡션을
-            // 지우고 다시 시도할 수 있게 한다.
-            if back.caption.is_some() {
-                return Err(HwpError::RenderError(
-                    "뒤 표에 캡션이 있어 붙일 수 없습니다. 캡션을 지운 뒤 다시 시도하세요"
-                        .to_string(),
-                ));
-            }
-            // row_count 뿐 아니라 셀·zone·행별 폭이 실제로 참조하는 최대
-            // 행도 함께 잰다 — 손상 문서는 row_count 범위 밖 행을 가질 수
-            // 있고, 그대로 오프셋을 더하면 u16 오버플로가 난다.
-            let max_row = back
-                .cells
-                .iter()
-                .map(|c| c.row)
-                .chain(back.zones.iter().map(|z| z.start_row.max(z.end_row)))
-                .max()
-                .unwrap_or(0)
-                .max(back.row_count.saturating_sub(1));
-            found = Some((idx, ci, back.row_count, max_row));
-            break;
+            continue;
+        };
+        let positions = para.control_text_positions();
+        let at = positions.get(ci).copied().unwrap_or(0);
+        let before_text: String = para.text.chars().take(at).collect();
+        let before_ok = para.controls[..ci].iter().all(|c| {
+            attach_hidden_control(c)
+                || matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
+                || (matches!(
+                    c,
+                    Control::Shape(_)
+                        | Control::Picture(_)
+                        | Control::Equation(_)
+                        | Control::Form(_)
+                        | Control::Table(_)
+                ) && !c.is_treat_as_char_object())
+        });
+        if !before_text.trim().is_empty() || !before_ok {
+            return Err(between());
         }
-        if !para.text.trim().is_empty() || !para.controls.is_empty() {
-            return Err(HwpError::RenderError(
-                "표 사이에 다른 내용이 있어 붙일 수 없습니다".to_string(),
-            ));
-        }
+        let Control::Table(back) = &para.controls[ci] else {
+            unreachable!("표 컨트롤 위치 확인됨")
+        };
+        // row_count 뿐 아니라 셀·zone·행별 폭이 실제로 참조하는 최대
+        // 행도 함께 잰다 — 손상 문서는 row_count 범위 밖 행을 가질 수
+        // 있고, 그대로 오프셋을 더하면 u16 오버플로가 난다.
+        let max_row = back
+            .cells
+            .iter()
+            .map(|c| c.row)
+            .chain(back.zones.iter().map(|z| z.start_row.max(z.end_row)))
+            .max()
+            .unwrap_or(0)
+            .max(back.row_count.saturating_sub(1));
+        return Ok((idx, ci, back.row_count, max_row));
     }
-    found.ok_or_else(|| HwpError::RenderError("붙일 다음 표가 없습니다".to_string()))
+    Err(HwpError::refusal("붙일 다음 표가 없습니다"))
+}
+
+/// 뒤 표를 떼어 내고 사이 문단과 뒤 표 문단을 걷는다. 걷는 문단의 숨은 컨트롤은 글을 비우고 앞 표
+/// 문단 끝에 잇는다. 뒤 표 문단에 글이나 개체·단 정의가 남으면 그 문단은 제자리에 둔다.
+/// 반환: (뒤 표, 남긴 뒤 표 문단이 있는가).
+pub(super) fn take_attached_table(
+    paras: &mut Vec<crate::model::paragraph::Paragraph>,
+    host: usize,
+    back_para: usize,
+    back_ctrl: usize,
+) -> (crate::model::table::Table, bool) {
+    let Control::Table(back) = paras[back_para].remove_control(back_ctrl) else {
+        unreachable!("표 컨트롤 위치 확인됨")
+    };
+    let rest = &paras[back_para];
+    let keep_back =
+        !rest.text.trim().is_empty() || !rest.controls.iter().all(attach_hidden_control);
+    let end = if keep_back { back_para } else { back_para + 1 };
+    let removed: Vec<_> = paras.drain(host + 1..end).collect();
+    for mut para in removed {
+        if para.controls.is_empty() && para.orphan_field_ends.is_empty() {
+            continue;
+        }
+        let len = para.text.chars().count();
+        para.delete_text_at(0, len);
+        paras[host].merge_from(&para);
+    }
+    (*back, keep_back)
 }
 
 /// 앞 표 끝에 뒤 표의 줄을 잇는다. 폭은 합친 칸 폭에서 다시 잰다 (본문·셀 경로 표 붙이기 공통).
@@ -4814,6 +4900,22 @@ pub(super) fn append_table_rows(
         z.end_row += front_rows;
     }
     table.zones.extend(back_zones);
+    // 한컴 도움말은 뒤 표 캡션을 말하지 않는다. 글을 잃지 않게 앞 표 캡션 뒤에 문단으로 잇고,
+    // 앞 표에 캡션이 없으면 그대로 넘겨받는다.
+    if let Some(back_caption) = back_table.caption {
+        match &mut table.caption {
+            Some(front) => {
+                front.paragraphs.extend(back_caption.paragraphs);
+                super::table_path_ops::mark_last_paragraph(&mut front.paragraphs);
+            }
+            None => {
+                table.caption = Some(back_caption);
+                // attr bit 29: 캡션 존재 플래그(개체 공통 속성, set_table_properties와 같은 계약)
+                table.attr |= 1 << 29;
+                table.common.attr = table.attr;
+            }
+        }
+    }
     table.rebuild_grid();
     table.update_ctrl_dimensions();
 }
@@ -4876,8 +4978,8 @@ pub(super) fn split_table_rows(
     back_id: u32,
 ) -> Result<crate::model::table::Table, HwpError> {
     if at_row == 0 {
-        return Err(HwpError::RenderError(
-            "첫 번째 줄에서는 표 나누기를 할 수 없습니다".to_string(),
+        return Err(HwpError::refusal(
+            "첫 번째 줄에서는 표 나누기를 할 수 없습니다",
         ));
     }
     if at_row >= table.row_count {
@@ -4899,8 +5001,8 @@ pub(super) fn split_table_rows(
             )));
         }
         if cell.row < at_row && row_end > u32::from(at_row) {
-            return Err(HwpError::RenderError(
-                "세로로 합쳐진 셀이 걸쳐 있어 이 위치에서 나눌 수 없습니다".to_string(),
+            return Err(HwpError::refusal(
+                "세로로 합쳐진 셀이 걸쳐 있어 이 위치에서 나눌 수 없습니다",
             ));
         }
     }

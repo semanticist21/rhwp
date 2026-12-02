@@ -510,6 +510,17 @@ pub(crate) fn collect_exact_font_slots_from_paragraphs_selected(
                         );
                     }
                 }
+                Control::Equation(picture) => {
+                    if let Some(caption) = &picture.caption {
+                        collect_exact_font_slots_from_paragraphs_selected(
+                            &caption.paragraphs,
+                            slots,
+                            remaining_work_units,
+                            depth + 1,
+                            selection,
+                        );
+                    }
+                }
                 Control::Header(header) => collect_exact_font_slots_from_paragraphs_selected(
                     &header.paragraphs,
                     slots,
@@ -7390,6 +7401,22 @@ impl DocumentCore {
                 if !valid {
                     return Err(HwpError::RenderError(format!(
                         "render normalization picture-caption path mismatch: control={control_idx} para={cell_para_idx}"
+                    )));
+                }
+                RenderPathEntry::PictureCaption {
+                    control_index: control_idx,
+                    paragraph_index: cell_para_idx,
+                }
+            }
+            // 수식 캡션도 그림 캡션처럼 셀 0 경로다(같은 열쇠 꼴).
+            Control::Equation(eq) => {
+                let valid = eq
+                    .caption
+                    .as_ref()
+                    .is_some_and(|caption| cell_para_idx < caption.paragraphs.len());
+                if !valid {
+                    return Err(HwpError::RenderError(format!(
+                        "render normalization equation-caption path mismatch: control={control_idx} para={cell_para_idx}"
                     )));
                 }
                 RenderPathEntry::PictureCaption {

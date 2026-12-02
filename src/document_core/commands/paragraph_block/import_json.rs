@@ -9,6 +9,8 @@ struct ImportOptions {
     request: ImportParagraphBlockRequest,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    styles: Option<super::import::InsertStyles>,
 }
 
 impl DocumentCore {
@@ -24,11 +26,12 @@ impl DocumentCore {
         }
         let options: ImportOptions = serde_json::from_str(options_json)
             .map_err(|e| invalid(format!("import options JSON: {e}")))?;
-        let result = if options.dry_run {
-            self.preview_paragraph_block_import_native(source, &options.request)?
-        } else {
-            self.import_paragraph_block_native(source, &options.request)?
-        };
+        let result = self.import_block_with_styles(
+            source,
+            &options.request,
+            options.styles,
+            options.dry_run,
+        )?;
         // Native staging already validates serializability before commit. The envelope
         // contains only bounded paths/counts and constants, never source document text.
         Ok(serde_json::json!({

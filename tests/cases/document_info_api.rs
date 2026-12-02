@@ -262,3 +262,35 @@ fn hwp_picture_link_is_read_as_href() {
     let mut hwpx = HwpDocument::from_bytes(&hwp.export_hwpx().unwrap()).unwrap();
     assert_eq!(first_picture(&mut hwpx).href.as_deref(), Some(url));
 }
+
+/// 공공누리 넣기 — 공공누리 표시(FileHeader 속성 bit 15, HWPX `type="KOGL"`)가 두 형식 저장 뒤에도
+/// 남고, 이미 있던 CCL 표시를 갈음한다. 조건 비트는 1 상업적 이용 금지·2 변경 금지(제1~4유형)다.
+#[test]
+fn kogl_license_mark_is_written_to_both_formats() {
+    for name in ["field-01.hwp", "pic2.hwpx"] {
+        let mut doc = open(name);
+        doc.set_ccl_license_mark(5).unwrap();
+        doc.set_kogl_license_mark(3, 6).unwrap();
+        assert_eq!(doc.license_mark(), Some(("KOGL".into(), 3, 6)), "{name}");
+        assert!(doc.set_kogl_license_mark(4, 6).is_err());
+        assert!(doc.set_kogl_license_mark(1, 7).is_err());
+        doc.set_kogl_license_mark(1, 15).unwrap();
+
+        let hwp = HwpDocument::from_bytes(&doc.export_hwp().unwrap()).unwrap();
+        let raw = hwp.document().header.raw_data.clone().unwrap();
+        let at = |off: usize| u32::from_le_bytes(raw[off..off + 4].try_into().unwrap());
+        assert_ne!(at(36) & (1 << 15), 0, "{name}: FileHeader 속성 bit 15");
+        assert_eq!(at(36) & (1 << 11), 0, "{name}: CCL 비트는 지운다");
+        assert_eq!((at(40), at(48)), (1, 15), "{name}");
+        assert_eq!(hwp.license_mark(), Some(("KOGL".into(), 1, 15)), "{name}");
+
+        let hwpx = HwpDocument::from_bytes(&doc.export_hwpx().unwrap()).unwrap();
+        let tail = hwpx.document().doc_info.hwpx_head_tail.clone().unwrap();
+        assert_eq!(tail.matches("<hh:licensemark").count(), 1, "{name}: {tail}");
+        assert!(
+            tail.contains(r#"<hh:licensemark type="KOGL" flag="1" lang="15"/></hh:docOption>"#),
+            "{name}: {tail}"
+        );
+        assert_eq!(hwpx.license_mark(), Some(("KOGL".into(), 1, 15)), "{name}");
+    }
+}

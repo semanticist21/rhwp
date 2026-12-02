@@ -16,7 +16,7 @@ use crate::ooxml_chart::data::{
     scan_chart_values, ChartData, ChartScanError, ChartSeries, PlotKind, SeriesAxis,
 };
 use crate::ooxml_chart::patch::{
-    apply_chart_edits, is_safe_text, ChartEdit, EditTarget, ValueEdit,
+    apply_chart_edits, is_safe_text, set_category_levels, ChartEdit, EditTarget, ValueEdit,
 };
 use crate::ooxml_chart::title::{chart_title, set_chart_title};
 use crate::serializer::ole_container::replace_ole_stream;
@@ -62,6 +62,17 @@ fn same_chart_data(left: &ChartData, right: &ChartData) -> bool {
                 && left.axis == right.axis
                 && left.plot == right.plot
                 && left.labels_multi_level == right.labels_multi_level
+                && left.label_levels.len() == right.label_levels.len()
+                && left
+                    .label_levels
+                    .iter()
+                    .zip(&right.label_levels)
+                    .all(|(left, right)| {
+                        left.len() == right.len()
+                            && left.iter().zip(right).all(|(left, right)| {
+                                left.idx == right.idx && left.text == right.text
+                            })
+                    })
                 && left.labels.len() == right.labels.len()
                 && left.values.len() == right.values.len()
                 && left
@@ -186,6 +197,29 @@ fn label_texts(data: &ChartData) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+/// 다층 카테고리의 바깥 층 — 데이터 표 왼쪽 열(가장 바깥 층)부터, 행마다 한 칸(묶음이 이어지는
+/// 칸은 "")이다. 라벨을 가진 첫 계열 기준이며 다층이 아니면 비어 있다.
+fn label_level_texts(data: &ChartData) -> Vec<Vec<String>> {
+    let Some(series) = data.series.iter().find(|s| !s.labels.is_empty()) else {
+        return Vec::new();
+    };
+    let rows = series.labels.len();
+    series
+        .label_levels
+        .iter()
+        .rev()
+        .map(|level| {
+            let mut texts = vec![String::new(); rows];
+            for point in level {
+                if let Some(slot) = texts.get_mut(point.idx as usize) {
+                    *slot = point.text.clone();
+                }
+            }
+            texts
+        })
+        .collect()
+}
+
 /// 라벨(카테고리 또는 분산형 X)이 **가진 계열들 사이에서** 같은가.
 ///
 /// OOXML 은 계열마다 다른 라벨/X 를 허용하지만 CSV 는 한 열로 표현한다. 코퍼스는 전건
@@ -249,6 +283,8 @@ fn chart_data_json(chart: &ChartRef, data: &ChartData, source: ChartSource) -> s
         "labelsShared": labels_shared(data),
         "labelsMultiLevel": data.series.iter().any(|s| s.labels_multi_level),
         "labels": labels,
+        // 다층 카테고리의 바깥 층(데이터 표 왼쪽 열부터). `labels` 는 축에 붙은 안쪽 층이다.
+        "labelLevels": label_level_texts(data),
         "series": data
             .series
             .iter()
@@ -282,6 +318,10 @@ struct ChartEdits {
     /// `structure: true` 면 목표 라벨이다 — 행 수가 바뀌면 필수.
     #[serde(default)]
     labels: Option<Vec<String>>,
+    /// 다층 카테고리의 바깥 층 — 데이터 표 왼쪽 열부터, 각 층은 행 수만큼(묶음이 이어지는 칸은 "").
+    /// `structure: true` 에서만 쓴다. 빈 목록은 한 층 라벨로 되돌린다. 생략하면 지금 층을 둔다.
+    #[serde(default, rename = "labelLevels")]
+    label_levels: Option<Vec<Vec<String>>>,
     series: Vec<SeriesEdits>,
     /// 검증과 diff 만 하고 쓰지 않는다.
     #[serde(default, rename = "dryRun")]
@@ -332,6 +372,121 @@ fn validate(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
         ));
     }
     out
+}
+
+/// 다층 라벨을 다시 쓰는 구조 편집의 목표 바깥 층. `None` 이면 한 층 편집 경로 그대로다.
+///
+/// 다층 차트의 구조 편집은 바깥 층을 주지 않으면 지금 층을 그대로 둔다. 한 층 차트에 바깥 층을
+/// 주면 다층으로 바뀌고, 다층 차트에 빈 목록을 주면 한 층으로 돌아간다.
+fn target_levels(data: &ChartData, edits: &ChartEdits) -> Option<Vec<Vec<String>>> {
+    if !edits.structure {
+        return None;
+    }
+    let multi = data.series.iter().any(|s| s.labels_multi_level);
+    match &edits.label_levels {
+        Some(levels) if multi || !levels.is_empty() => Some(levels.clone()),
+        None if multi => Some(label_level_texts(data)),
+        _ => None,
+    }
+}
+
+/// 바깥 층 편집의 검증 — 원본(다층 그대로)을 기준으로 본다.
+fn validate_levels(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let current = label_level_texts(data);
+    let rows = edits
+        .labels
+        .as_ref()
+        .map_or_else(|| label_texts(data).len(), Vec::len);
+    let Some(levels) = &edits.label_levels else {
+        // 다층 차트의 행 수를 바꾸면서 바깥 층을 주지 않으면 새 행이 어느 묶음인지 알 수 없다.
+        if edits.structure && !current.is_empty() && current[0].len() != rows {
+            out.push(invalid(
+                "labelLevelsRequired",
+                "다층 라벨 차트의 행 수를 바꾸려면 바깥 층 라벨(labelLevels)도 같은 행 수로 주어야 합니다."
+                    .to_string(),
+            ));
+        }
+        return out;
+    };
+    if !edits.structure {
+        out.push(invalid(
+            "labelLevelsRequireStructure",
+            "바깥 층 라벨(labelLevels)은 structure:true 편집에서만 바꿀 수 있습니다.".to_string(),
+        ));
+        return out;
+    }
+    let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
+    if scatter && !levels.is_empty() {
+        out.push(invalid(
+            "labelLevelsScatter",
+            "분산형 X 값은 여러 층으로 나눌 수 없습니다.".to_string(),
+        ));
+        return out;
+    }
+    for (l, level) in levels.iter().enumerate() {
+        if level.len() != rows {
+            out.push(serde_json::json!({
+                "reason": "labelLevelCountMismatch", "level": l, "expected": rows, "actual": level.len(),
+                "message": format!("바깥 층 {} 의 라벨 개수 {} 가 행 수 {} 와 다릅니다.", l, level.len(), rows),
+            }));
+            continue;
+        }
+        for (p, text) in level.iter().enumerate() {
+            let unchanged = current.get(l).and_then(|c| c.get(p)) == Some(text);
+            if !unchanged && !is_safe_text(text) {
+                out.push(serde_json::json!({
+                    "reason": "unsafeText", "level": l, "point": p, "value": text,
+                    "message": format!("라벨 `{}` 에 XML 특수문자(<, >, &, 제어문자)가 있습니다 — 이스케이프하지 않고 거부합니다.", text),
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// 다층 라벨 구조 편집의 앞 단계 — 다층 라벨 블록을 한 층으로 접고 다시 읽는다. 한 층 편집
+/// 경로(행·계열 증감, 라벨 치환)가 그대로 돌고, 바깥 층은 [`with_levels`] 가 끝에 다시 쓴다.
+fn flattened(xml: &[u8], data: &ChartData) -> Result<(Vec<u8>, ChartData), String> {
+    if !data.series.iter().any(|s| s.labels_multi_level) {
+        return Ok((xml.to_vec(), data.clone()));
+    }
+    let flat =
+        set_category_levels(xml, data, None).map_err(|e| refused("chartPatch", e.to_string()))?;
+    let data = scan_chart_values(&flat).map_err(|e| scan_refusal(&e))?;
+    Ok((flat, data))
+}
+
+/// 한 층 편집을 마친 XML 에 바깥 층을 쓴다. 바깥 층이 없으면(한 층 차트) 그대로다.
+fn with_levels(xml: Vec<u8>, levels: Option<&[Vec<String>]>) -> Result<Vec<u8>, String> {
+    let Some(levels) = levels.filter(|levels| !levels.is_empty()) else {
+        return Ok(xml);
+    };
+    let data = scan_chart_values(&xml).map_err(|e| {
+        refused(
+            "selfCheckFailed",
+            format!("편집 산출을 다시 읽지 못합니다 — 쓰지 않습니다: {e}"),
+        )
+    })?;
+    let labels: Vec<String> = label_texts(&data).into_iter().map(str::to_string).collect();
+    set_category_levels(&xml, &data, Some((&labels, levels)))
+        .map_err(|e| refused("chartPatch", e.to_string()))
+}
+
+/// 계획한 편집·제목·바깥 층을 한 표현에 적용한다.
+fn edited_xml(
+    xml: &[u8],
+    data: &ChartData,
+    plan: &[ChartEdit],
+    title: Option<&str>,
+    levels: Option<&[Vec<String>]>,
+) -> Result<Vec<u8>, String> {
+    let patched = if plan.is_empty() {
+        xml.to_vec()
+    } else {
+        apply_chart_edits(xml, data, plan).map_err(|e| refused("chartPatch", e.to_string()))?
+    };
+    with_levels(with_title(patched, title)?, levels)
 }
 
 /// 바꿀 제목. 화면 제목과 같으면 쓰지 않는다(한컴도 칸을 고치지 않으면 제목을 쓰지 않는다).
@@ -617,20 +772,6 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                 "message": "주식형 캔들(c:upDownBars)은 첫 계열과 끝 계열을 몸통으로 삼습니다 — 어느 한쪽이 바뀌면 몸통이 엉뚱한 짝으로 다시 잡혀 캔들이 전부 검은 박스가 됩니다(#6037 한컴 실측). 새 계열은 양끝 사이에 두고, 첫·끝 계열은 지우지 마십시오.",
             }));
         }
-    }
-    // 다층 카테고리 — 행 수 변화나 라벨 지정은 거부, 값만 바꾸는 건 허용.
-    let row_change_anywhere = data
-        .series
-        .iter()
-        .take(k_new)
-        .any(|s| s.values.len() != rows);
-    if data.series.iter().any(|s| s.labels_multi_level)
-        && (row_change_anywhere || edits.labels.is_some())
-    {
-        out.push(serde_json::json!({
-            "reason": "multiLevelLabelsUnsupported",
-            "message": "다층 카테고리(multiLvlStrRef) 차트의 행·라벨 구조 편집은 지원하지 않습니다 — 값만 바꿀 수 있습니다.",
-        }));
     }
     if !out.is_empty() {
         return out;
@@ -1211,7 +1352,18 @@ fn plan_edits(
 
 /// [#5652] 패치 산출을 다시 읽어 목표 행렬과 같은지 본다 — "rhwp 가 자기 산출을 다시 읽을 수
 /// 있다"(수용 기준 2)를 쓰기 전에 코드로 강제한다. 다르면 한 바이트도 쓰지 않는다.
-fn rescan_matches(rescan: &ChartData, edits: &ChartEdits, scatter: bool) -> Result<(), String> {
+fn rescan_matches(
+    rescan: &ChartData,
+    edits: &ChartEdits,
+    scatter: bool,
+    levels: Option<&[Vec<String>]>,
+) -> Result<(), String> {
+    if let Some(levels) = levels {
+        let have = label_level_texts(rescan);
+        if have != levels {
+            return Err(format!("바깥 층 {have:?} ≠ 목표 {levels:?}"));
+        }
+    }
     if rescan.series.len() != edits.series.len() {
         return Err(format!(
             "계열 수 {} ≠ 목표 {}",
@@ -1257,26 +1409,32 @@ fn rescan_matches(rescan: &ChartData, edits: &ChartEdits, scatter: bool) -> Resu
 pub(crate) fn patched_chart_xml(xml: &[u8], edits_json: &str) -> Result<Vec<u8>, String> {
     let edits: ChartEdits = serde_json::from_str(edits_json)
         .map_err(|e| refused("editsParse", format!("편집 JSON 을 읽을 수 없습니다: {e}")))?;
-    let data = scan_chart_values(xml).map_err(|e| scan_refusal(&e))?;
-    let invalid = validate(&data, &edits);
+    let original = scan_chart_values(xml).map_err(|e| scan_refusal(&e))?;
+    let levels = target_levels(&original, &edits);
+    let mut invalid = validate_levels(&original, &edits);
+    let (xml, data) = if levels.is_some() {
+        flattened(xml, &original)?
+    } else {
+        (xml.to_vec(), original.clone())
+    };
+    invalid.extend(validate(&data, &edits));
     if !invalid.is_empty() {
         return Err(serde_json::json!({ "ok": false, "invalid": invalid }).to_string());
     }
     let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
     let (plan, _) = plan_edits(&data, &edits, scatter);
-    let title = title_change(xml, &edits);
-    if plan.is_empty() {
-        return with_title(xml.to_vec(), title);
+    let title = title_change(&xml, &edits);
+    if plan.is_empty() && levels.is_none() {
+        return with_title(xml, title);
     }
-    let patched =
-        apply_chart_edits(xml, &data, &plan).map_err(|e| refused("chartPatch", e.to_string()))?;
+    let patched = edited_xml(&xml, &data, &plan, None, levels.as_deref())?;
     let rescan = scan_chart_values(&patched).map_err(|e| {
         refused(
             "selfCheckFailed",
             format!("편집 산출을 다시 읽지 못합니다 — 쓰지 않습니다: {e}"),
         )
     })?;
-    rescan_matches(&rescan, &edits, scatter).map_err(|why| {
+    rescan_matches(&rescan, &edits, scatter, levels.as_deref()).map_err(|why| {
         refused(
             "selfCheckFailed",
             format!("편집 산출이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),
@@ -1403,13 +1561,32 @@ impl DocumentCore {
             Ok(v) => v,
             Err(response) => return response,
         };
-        let (data, _) = representations.primary().expect("표현 하나 이상 확인함");
-        let (nested_xml, nested_data) = match representations.nested_for_write() {
+        let (original, _) = representations.primary().expect("표현 하나 이상 확인함");
+        if let Err(response) = representations.nested_for_write() {
+            return response;
+        }
+        // 다층 라벨을 다시 쓰는 편집은 라벨 블록을 한 층으로 접은 사본에서 계획·적용한다.
+        let levels = target_levels(original, &edits);
+        let levels_changed = levels
+            .as_ref()
+            .is_some_and(|levels| *levels != label_level_texts(original));
+        let mut invalid = validate_levels(original, &edits);
+        let prepare = |rep: &Option<(Vec<u8>, ChartData)>| match rep {
+            Some((xml, data)) if levels.is_some() => flattened(xml, data).map(Some),
+            other => Ok(other.clone()),
+        };
+        let zip = match prepare(&representations.zip) {
             Ok(v) => v,
             Err(response) => return response,
         };
+        let (nested_xml, nested_data) = match prepare(&representations.nested) {
+            Ok(Some(v)) => v,
+            Ok(None) => unreachable!("nested_for_write 로 확인함"),
+            Err(response) => return response,
+        };
+        let data = zip.as_ref().map_or(&nested_data, |(_, data)| data);
 
-        let invalid = validate(&data, &edits);
+        invalid.extend(validate(data, &edits));
         if !invalid.is_empty() {
             return serde_json::json!({
                 "ok": false, "chart": chart.index + 1, "invalid": invalid, "wrote": [],
@@ -1418,15 +1595,18 @@ impl DocumentCore {
         }
 
         let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
-        let (plan, mut changed) = plan_edits(&data, &edits, scatter);
-        let title = title_change(nested_xml, &edits);
+        let (plan, mut changed) = plan_edits(data, &edits, scatter);
+        let title = title_change(&nested_xml, &edits);
         if let Some(title) = title {
             changed.push(serde_json::json!({ "target": "title", "after": title }));
+        }
+        if levels_changed {
+            changed.push(serde_json::json!({ "target": "labelLevels", "after": levels }));
         }
 
         // 바뀐 칸이 없으면 **한 바이트도 건드리지 않는다.** 슬롯을 되쓰기만 해도
         // 중첩 CFB 재포장이 섹터 배치를 바꿔 무편집 왕복의 바이트 동일이 깨진다.
-        if plan.is_empty() && title.is_none() {
+        if plan.is_empty() && title.is_none() && !levels_changed {
             return serde_json::json!({
                 "ok": true, "chart": chart.index + 1,
                 "changedCount": 0, "changed": [], "wrote": [], "dryRun": edits.dry_run,
@@ -1434,23 +1614,18 @@ impl DocumentCore {
             .to_string();
         }
 
-        let zip_patched = match &representations.zip {
-            Some((xml, data)) => match apply_chart_edits(xml, data, &plan)
-                .map_err(|e| refused("chartPatch", e.to_string()))
-                .and_then(|v| with_title(v, title))
-            {
+        let zip_patched = match &zip {
+            Some((xml, data)) => match edited_xml(xml, data, &plan, title, levels.as_deref()) {
                 Ok(v) => Some(v),
                 Err(response) => return response,
             },
             None => None,
         };
-        let nested_patched = match apply_chart_edits(nested_xml, nested_data, &plan)
-            .map_err(|e| refused("chartPatch", e.to_string()))
-            .and_then(|v| with_title(v, title))
-        {
-            Ok(v) => v,
-            Err(response) => return response,
-        };
+        let nested_patched =
+            match edited_xml(&nested_xml, &nested_data, &plan, title, levels.as_deref()) {
+                Ok(v) => v,
+                Err(response) => return response,
+            };
 
         // [#5652] self-check — 산출을 다시 읽어 목표 행렬과 같을 때만 쓴다. 스캐너가 못 읽거나
         // (비순차 idx·계열 0건) 목표와 다르면 한 바이트도 쓰지 않는다. ①② 둘 다 있으면 두
@@ -1464,7 +1639,7 @@ impl DocumentCore {
                 )
             }
         };
-        if let Err(why) = rescan_matches(&nested_rescan, &edits, scatter) {
+        if let Err(why) = rescan_matches(&nested_rescan, &edits, scatter, levels.as_deref()) {
             return refused(
                 "selfCheckFailed",
                 format!("편집 산출(②)이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),
@@ -1480,7 +1655,7 @@ impl DocumentCore {
                     )
                 }
             };
-            if let Err(why) = rescan_matches(&zip_rescan, &edits, scatter) {
+            if let Err(why) = rescan_matches(&zip_rescan, &edits, scatter, levels.as_deref()) {
                 return refused(
                     "selfCheckFailed",
                     format!("편집 산출(①)이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),

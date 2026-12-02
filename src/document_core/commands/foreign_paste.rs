@@ -825,6 +825,11 @@ fn collect_max_field_id_from_control(ctrl: &Control, max_id: &mut u32) {
                 collect_max_field_id(&caption.paragraphs, max_id);
             }
         }
+        Control::Equation(picture) => {
+            if let Some(caption) = &picture.caption {
+                collect_max_field_id(&caption.paragraphs, max_id);
+            }
+        }
         Control::Shape(shape) => collect_max_field_id_from_shape(shape, max_id),
         Control::Header(header) => collect_max_field_id(&header.paragraphs, max_id),
         Control::Footer(footer) => collect_max_field_id(&footer.paragraphs, max_id),

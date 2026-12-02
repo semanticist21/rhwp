@@ -3,6 +3,7 @@
 //! HWP 파일에서 파싱된 데이터를 렌더링 백엔드에 독립적인
 //! 구조체로 표현한다. 모든 크기 단위는 HWPUNIT(1/7200인치)을 사용한다.
 
+pub mod bibliography;
 pub mod bin_data;
 pub mod border_paint;
 pub mod color;
@@ -40,6 +41,7 @@ pub mod text_clip;
 pub mod text_paint;
 pub mod textbox_link;
 pub mod track_change;
+pub(crate) mod xml_template;
 
 /// HWP 내부 단위 (1/7200 인치, 부호 없음)
 pub type HwpUnit = u32;

@@ -3638,9 +3638,10 @@ fn scatter_rows_require_synchronized_x() {
     assert_eq!(b2_representations(&core).0.as_deref(), Some(spike.as_str()));
 }
 
-/// 다층 카테고리(`multiLvlStrRef`)는 구조 편집을 거부한다 — 코퍼스 0건, 합성 주입.
+/// 다층 카테고리(`multiLvlStrRef`)도 행 구조 편집을 받는다 — 코퍼스 0건, 합성 주입.
+/// 행을 더하려면 한 층 차트처럼 라벨을 함께 줘야 한다.
 #[test]
-fn multi_level_labels_refuse_structure_edits() {
+fn multi_level_labels_take_structure_edits() {
     const MULTI: &str = concat!(
         r#"<c:chartSpace><c:chart><c:plotArea><c:barChart><c:ser><c:idx val="0"/><c:order val="0"/>"#,
         r#"<c:cat><c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="2"/>"#,
@@ -3662,7 +3663,7 @@ fn multi_level_labels_refuse_structure_edits() {
     let out = set_chart(&mut core, &e);
     assert_eq!(out["ok"], false, "{out}");
     assert!(
-        b2_reasons(&out).contains(&"multiLevelLabelsUnsupported".to_string()),
+        b2_reasons(&out).contains(&"labelsRequired".to_string()),
         "{out}"
     );
     assert_eq!(slot_bytes(&core), before);
@@ -3670,6 +3671,15 @@ fn multi_level_labels_refuse_structure_edits() {
     let out = set_chart(
         &mut core,
         &serde_json::json!({"structure": true, "series": [{"values": ["7", "2"]}]}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let out = set_chart(
+        &mut core,
+        &serde_json::json!({
+            "structure": true,
+            "labels": ["상반기", "하반기", "연말"],
+            "series": [{"values": ["7", "2", "3"]}],
+        }),
     );
     assert_eq!(out["ok"], true, "{out}");
 }

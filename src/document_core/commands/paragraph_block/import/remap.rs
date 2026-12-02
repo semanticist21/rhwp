@@ -16,6 +16,7 @@ pub(super) fn paragraphs(paras: &mut [Paragraph], resources: &Resources) -> Resu
     walk(paras, |node| {
         match node {
             Node::Paragraph(p) => {
+                let source_style = p.style_id;
                 p.style_id = u8::try_from(resources.id(Resource::Style(p.style_id))?)
                     .map_err(|_| invalid("style exceeds u8"))?;
                 p.para_shape_id = resources.id16(Resource::Para(p.para_shape_id))?;
@@ -28,6 +29,60 @@ pub(super) fn paragraphs(paras: &mut [Paragraph], resources: &Resources) -> Resu
                     for run in &mut p.char_shapes {
                         run.char_shape_id = resources.id(Resource::Char(run.char_shape_id))?;
                     }
+                }
+                if let Some((old, new)) = resources
+                    .style_shapes
+                    .get(&source_style)
+                    .and_then(|s| s.para)
+                {
+                    if p.para_shape_id == old {
+                        p.para_shape_id = new;
+                    }
+                }
+                if !resources.style_shapes.is_empty() {
+                    let mut cuts: Vec<_> = p.char_shapes.iter().map(|r| r.start_pos).collect();
+                    for tag in p.range_tags.iter().filter(|r| r.tag >> 24 == 1) {
+                        cuts.extend([tag.start, tag.end]);
+                    }
+                    cuts.sort_unstable();
+                    cuts.dedup();
+                    let mut shapes = Vec::new();
+                    for pos in cuts {
+                        let char_idx = p.utf16_pos_to_char_idx(pos);
+                        let style = p
+                            .char_style_id_at(char_idx)
+                            .and_then(|id| u8::try_from(id).ok())
+                            .unwrap_or(source_style);
+                        let current = p
+                            .char_shapes
+                            .get(
+                                p.char_shapes
+                                    .partition_point(|r| r.start_pos <= pos)
+                                    .saturating_sub(1),
+                            )
+                            .map_or(0, |r| r.char_shape_id);
+                        let next = resources
+                            .style_shapes
+                            .get(&style)
+                            .and_then(|s| s.chars)
+                            .filter(|(old, _)| *old == current)
+                            .map_or(current, |(_, new)| new);
+                        if shapes
+                            .last()
+                            .is_none_or(|r: &CharShapeRef| r.char_shape_id != next)
+                        {
+                            shapes.push(CharShapeRef {
+                                start_pos: pos,
+                                char_shape_id: next,
+                            });
+                        }
+                    }
+                    p.char_shapes = shapes;
+                }
+                for tag in p.range_tags.iter_mut().filter(|r| r.tag >> 24 == 1) {
+                    let old = u8::try_from(tag.tag & 0x00ff_ffff)
+                        .map_err(|_| invalid("invalid character style"))?;
+                    tag.tag = 0x0100_0000 | resources.id(Resource::Style(old))?;
                 }
             }
             Node::Control(Control::Table(t)) => {

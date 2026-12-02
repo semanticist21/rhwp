@@ -9,6 +9,7 @@ use quick_xml::Reader;
 use crate::model::document::{DocInfo, DocProperties, RawRecord};
 use crate::model::document_compatibility::CompatibilityTarget;
 use crate::model::style::*;
+use crate::model::track_change as tc;
 use crate::parser::tags;
 
 use super::utils::{
@@ -152,8 +153,8 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     // HANGUL=0, LATIN=1, HANJA=2, JAPANESE=3, OTHER=4, SYMBOL=5, USER=6
     let mut current_font_group: usize = 0;
     // 변경 추적 기록·검토자 (HWP5 레코드 본문). 머리를 다 읽은 뒤 한컴 HWP 자리에 싣는다.
-    let mut track_changes: Vec<Vec<u8>> = Vec::new();
-    let mut track_authors: Vec<Vec<u8>> = Vec::new();
+    let mut track_changes = Vec::new();
+    let mut track_authors = Vec::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -258,7 +259,44 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     }
 
     doc_props.section_count = 1; // content.hpf에서 갱신됨
-    crate::model::track_change::insert_records(&mut doc_info, track_authors, track_changes);
+
+    // HWP 검토자 번호는 레코드 순서(1부터)이고 HWPX 검토자 번호는 XML의 id다.
+    let mut author_numbers = std::collections::HashMap::new();
+    for (index, (id, _)) in track_authors.iter().enumerate() {
+        if let Ok(number) = u16::try_from(index + 1) {
+            author_numbers
+                .entry(id.clone().unwrap_or_else(|| number.to_string()))
+                .and_modify(|number| *number = 0)
+                .or_insert(number);
+        }
+    }
+    let changes = track_changes
+        .into_iter()
+        .map(|(id, mut change)| {
+            let original = id.as_deref().and_then(|s| s.parse::<u16>().ok());
+            change.author_id = match id.as_ref().and_then(|key| author_numbers.get(key)) {
+                Some(&number) => number,
+                None if original == Some(0) && track_authors.len() == 1 => 1,
+                // 원래 연결이 없으면 새 순번이 다른 사람을 가리키지 않아야 한다.
+                None => original
+                    .filter(|&n| usize::from(n) > track_authors.len())
+                    .unwrap_or(if track_authors.len() == 1 {
+                        u16::MAX
+                    } else {
+                        0
+                    }),
+            };
+            tc::change_record_from_hwpx(&change)
+        })
+        .collect();
+    tc::insert_records(
+        &mut doc_info,
+        track_authors
+            .into_iter()
+            .map(|(_, record)| record)
+            .collect(),
+        changes,
+    );
 
     // 문서 설정 tail(`</hh:refList>` ~ `</hh:head>`)을 원본 그대로 보존.
     // compatibleDocument/docOption/trackchageConfig 등은 본문과 무관한 전역
@@ -408,33 +446,41 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
     });
 }
 
+// 원본 번호는 자리 수 제한이 없는 XML 정수다. HWP의 16비트 번호는 검토자를 연결한 뒤 정한다.
+fn reviewer_key(attr: &quick_xml::events::attributes::Attribute) -> Option<String> {
+    super::utils::reference_number(&attr_str(attr)).map(str::to_owned)
+}
+
 /// `<hh:trackChange>` 를 HWP5 `TRACK_CHANGE` 레코드 본문으로 옮긴다.
-fn parse_track_change(e: &quick_xml::events::BytesStart) -> Vec<u8> {
-    let mut attrs = crate::model::track_change::TrackChangeAttrs::default();
+fn parse_track_change(e: &quick_xml::events::BytesStart) -> (Option<String>, tc::TrackChangeAttrs) {
+    let mut author_id = None;
+    let mut attrs = tc::TrackChangeAttrs::default();
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"type" => attrs.kind = attr_str(&attr),
             b"date" => attrs.date = attr_str(&attr),
-            b"authorID" => attrs.author_id = parse_u16(&attr),
+            b"authorID" => author_id = reviewer_key(&attr),
             b"hide" => attrs.hide = matches!(attr_str(&attr).as_str(), "1" | "true"),
             b"charshapeID" | b"parashapeID" => attrs.shape_id = Some(parse_u32(&attr)),
             _ => {}
         }
     }
-    crate::model::track_change::change_record_from_hwpx(&attrs)
+    (author_id, attrs)
 }
 
 /// `<hh:trackChangeAuthor>` 를 HWP5 `TRACK_CHANGE_AUTHOR` 레코드 본문으로 옮긴다.
-fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> Vec<u8> {
-    let mut author = crate::model::track_change::TrackChangeAuthor::default();
+fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> (Option<String>, Vec<u8>) {
+    let mut author = tc::TrackChangeAuthor::default();
+    let mut id = None;
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
+            b"id" => id = reviewer_key(&attr),
             b"name" => author.name = attr_str(&attr),
             b"mark" => author.mark = matches!(attr_str(&attr).as_str(), "1" | "true"),
             _ => {}
         }
     }
-    crate::model::track_change::author_record_from_hwpx(&author)
+    (id, tc::author_record_from_hwpx(&author))
 }
 
 /// `<hh:trackchageConfig flags>` 를 HWP5 `HWPTAG_TRACKCHANGE` 첫 `u32` 에 싣는다.
@@ -2650,6 +2696,20 @@ fn parse_border_width(attr: &quick_xml::events::attributes::Attribute) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_reviewer_ids_survive_internal_renumbering() {
+        let xml = r#"<hh:head><hh:trackChange id="1" type="Insert" authorID="0"/><hh:trackChange id="2" type="Delete" authorID="000999999999999999999999"/><hh:trackChange id="3" type="Insert" authorID="1"/><hh:trackChange id="4" type="Delete"/><hh:trackChangeAuthor id="999999999999999999999" name="첫째"/><hh:trackChangeAuthor id="0" name="둘째"/></hh:head>"#;
+        let (info, _) = parse_hwpx_header(xml).unwrap();
+        let names: Vec<_> = tc::author_records(&info)
+            .map(|r| tc::author_from_record(&r.data).unwrap().name)
+            .collect();
+        let ids: Vec<_> = tc::change_records(&info)
+            .map(|r| tc::change_attrs_from_record(&r.data).unwrap().author_id)
+            .collect();
+        assert_eq!(names, ["첫째", "둘째"]);
+        assert_eq!(ids, [2, 1, 0, 0]);
+    }
 
     #[test]
     fn parse_memo_line_type_dot_is_distinct_from_solid() {

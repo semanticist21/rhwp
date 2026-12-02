@@ -507,8 +507,15 @@ impl<'a> ReadState<'a> {
             return Err(HmlError::InvalidXml("multiple HWPML roots".to_string()));
         }
         let version = attribute(element, b"Version")?.unwrap_or_default();
-        if !matches!(version.as_str(), "2.1" | "2.7" | "2.9" | "2.91") {
+        // 한컴은 2.x HWPML을 모두 연다. 확인한 판(2.1·2.7·2.9·2.91)이 아니면 열되 다르게 보일 수 있다고 알린다.
+        let minor = version.strip_prefix("2.").unwrap_or_default();
+        if minor.is_empty() || !minor.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(HmlError::UnsupportedVersion(version));
+        }
+        if !matches!(minor, "1" | "7" | "9" | "91") {
+            self.source
+                .warnings
+                .push(HmlWarning::untested_version(&version));
         }
         self.source.version = version;
         self.source.sub_version = attribute(element, b"SubVersion")?;
