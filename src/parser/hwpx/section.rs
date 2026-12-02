@@ -650,26 +650,28 @@ fn parse_paragraph(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
-    parse_paragraph_element(e, reader, false)
+    parse_paragraph_element(e, reader, false, true)
 }
 
 fn parse_paragraph_element(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     self_closing: bool,
+    owns_paragraph_end: bool,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
     // [#4759] 문단-경유 상호재귀(표·글상자·서브리스트) 깊이 상한 — 위 가드 참고.
     // 가드는 큰 본문 프레임을 쌓기 전에 실행한다. 상한 초과 호출이
     // `Paragraph`·`SectionDef` 지역 상태를 먼저 잡으면 기본 스택에서
     // 가드보다 SIGSEGV 가 앞설 수 있다.
     let _depth_guard = SectionDepthGuard::enter()?;
-    parse_paragraph_body(e, reader, self_closing)
+    parse_paragraph_body(e, reader, self_closing, owns_paragraph_end)
 }
 
 fn parse_paragraph_body(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     self_closing: bool,
+    owns_paragraph_end: bool,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
     let mut para = Paragraph::default();
     let mut sec_def: Option<SectionDef> = None;
@@ -763,6 +765,7 @@ fn parse_paragraph_body(
     // 변경 추적: 숨은 문단 경계의 뒤 문단 머리, 지금 run 의 글자 모양 변경 기록 번호
     let mut track_breaks: Vec<Paragraph> = Vec::new();
     let mut run_change: Option<u32> = None;
+    let mut final_run_end = None;
     // 지금 저장 문단의 문단 모양 변경 기록 (숨은 문단 경계마다 바뀐다)
     let mut open_para_change = para_change;
     if para_change != 0 {
@@ -799,9 +802,10 @@ fn parse_paragraph_body(
                                 current_char_shape_id = parse_u32(&attr);
                             }
                         }
+                        final_run_end = None;
                         run_change = run_char_change(ce);
                         if let Some(change) = run_change {
-                            open_char_change(&mut text_parts, change);
+                            open_char_change(&mut text_parts, change, current_char_shape_id);
                         }
                         // 현재 UTF-16 위치에서 글자모양 변경 기록
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
@@ -1038,10 +1042,14 @@ fn parse_paragraph_body(
                         }
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
                         char_shape_changes.push((utf16_pos, current_char_shape_id));
-                        if let Some(change) = run_char_change(ce) {
-                            open_char_change(&mut text_parts, change);
-                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
-                        }
+                        final_run_end = run_char_change(ce).map(|change| {
+                            open_char_change(&mut text_parts, change, current_char_shape_id);
+                            let index = text_parts.len();
+                            let shape = current_char_shape_id.saturating_add(1);
+                            text_parts
+                                .push(track_mark_part(false, CHAR_SHAPE, change, shape, false));
+                            (index, change, shape)
+                        });
                     }
                     b"rhwpHistoryLine" => {
                         let owner = track_breaks.last_mut().unwrap_or(&mut para);
@@ -1053,7 +1061,8 @@ fn parse_paragraph_body(
                     }
                     // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
                     b"rhwpBreak" => {
-                        let (mut head, _) = parse_paragraph_element(ce, reader, true)?;
+                        finish_stored_char_run(&mut text_parts, final_run_end.take());
+                        let (mut head, _) = parse_paragraph_element(ce, reader, true, true)?;
                         // 문단 모양 변경은 저장 문단마다 그 경계에서 닫고 다시 연다.
                         if open_para_change != 0 {
                             text_parts.push(track_mark_part(
@@ -1117,7 +1126,10 @@ fn parse_paragraph_body(
                     b"p" => break,
                     b"run" => {
                         if let Some(change) = run_change.take() {
-                            text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
+                            let shape = current_char_shape_id.saturating_add(1);
+                            final_run_end = Some((text_parts.len(), change, shape));
+                            text_parts
+                                .push(track_mark_part(false, CHAR_SHAPE, change, shape, false));
                         }
                     }
                     _ => {}
@@ -1130,6 +1142,10 @@ fn parse_paragraph_body(
         buf.clear();
     }
 
+    // 숨은 삭제 원문을 감싼 임시 문단은 실제 끝 표지를 소유하지 않는다.
+    if owns_paragraph_end {
+        finish_stored_char_run(&mut text_parts, final_run_end);
+    }
     if open_para_change != 0 {
         text_parts.push(track_mark_part(
             false,
@@ -2365,13 +2381,21 @@ fn run_char_change(e: &quick_xml::events::BytesStart) -> Option<u32> {
 }
 
 /// 글자 모양 변경 영역을 연다. 바로 앞에서 같은 기록이 닫혔으면 이어 붙인다.
-fn open_char_change(parts: &mut Vec<String>, change: u32) {
+fn open_char_change(parts: &mut Vec<String>, change: u32, shape: u32) {
+    let mark = shape.saturating_add(1);
     if parts.last().map(String::as_str)
-        == Some(track_mark_part(false, CHAR_SHAPE, change, 0, false).as_str())
+        == Some(track_mark_part(false, CHAR_SHAPE, change, mark, false).as_str())
     {
         parts.pop();
     } else {
-        parts.push(track_mark_part(true, CHAR_SHAPE, change, 0, false));
+        parts.push(track_mark_part(true, CHAR_SHAPE, change, mark, false));
+    }
+}
+
+// 한글의 마지막 run에 걸린 글자 모양 변경은 저장 문단의 끝 표지까지 덮는다.
+fn finish_stored_char_run(parts: &mut [String], last: Option<(usize, u32, u32)>) {
+    if let Some((at, change, shape)) = last {
+        parts[at] = track_mark_part(false, CHAR_SHAPE, change, shape, true);
     }
 }
 
@@ -2418,11 +2442,11 @@ fn parse_tracked_fragment(xml: &str) -> Result<Paragraph, HwpxError> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"p" => {
                 let e = e.to_owned();
-                return Ok(parse_paragraph_element(&e, &mut reader, false)?.0);
+                return Ok(parse_paragraph_element(&e, &mut reader, false, false)?.0);
             }
             Ok(Event::Empty(ref e)) if local_name(e.name().as_ref()) == b"p" => {
                 let e = e.to_owned();
-                return Ok(parse_paragraph_element(&e, &mut reader, true)?.0);
+                return Ok(parse_paragraph_element(&e, &mut reader, true, false)?.0);
             }
             Ok(Event::Eof) => {
                 return Err(HwpxError::XmlError("tracking fragment without p".into()))
@@ -5172,7 +5196,7 @@ fn parse_draw_text_body(
                     // 태우면 다음 `</hp:p>` 까지, 즉 뒤 문단·형제 도형을 삼킨다.
                     b"p" => {
                         // subList 내 p를 독립 파싱
-                        let (para, _) = parse_paragraph_element(ce, reader, self_closing)?;
+                        let (para, _) = parse_paragraph_element(ce, reader, self_closing, true)?;
                         text_box.paragraphs.push(para);
                     }
                     b"textMargin" => {
@@ -8575,6 +8599,26 @@ fn parse_common_shape_children(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_stored_paragraph_owns_the_final_character_format_mark() {
+        let xml =
+            r#"<hp:p><hp:run charPrIDRef="98" charTcId="39"><hp:t>원문</hp:t></hp:run></hp:p>"#;
+        let fragment = parse_tracked_fragment(xml).unwrap();
+        let mut reader = Reader::from_str(xml);
+        let Event::Start(start) = reader.read_event().unwrap().into_owned() else {
+            panic!("문단이 없습니다");
+        };
+        let normal = parse_paragraph(&start, &mut reader).unwrap().0;
+        for (p, expected) in [(fragment, false), (normal, true)] {
+            let history = p.tracking.unwrap();
+            assert!(history.items.iter().any(|it| matches!(it.item,
+                crate::model::track_change::TrackedItem::End {
+                    kind: CHAR_SHAPE, change: 39, paraend, ..
+                } if paraend == expected
+            )));
+        }
+    }
 
     #[test]
     fn test_parse_simple_section() {
