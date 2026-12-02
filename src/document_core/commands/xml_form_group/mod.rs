@@ -107,7 +107,7 @@ impl RowGroup {
             if other.row > cell.row || other.row.saturating_add(other.row_span) <= cell.row {
                 continue;
             }
-            if other.row_span != 1 {
+            if other.row_span != 1 || other.cell_protect() {
                 return None;
             }
             paths.push(Binding::parse(field(other)?.properties.get("Command")?)?.path);
@@ -189,10 +189,9 @@ impl DocumentCore {
                 }
                 _ => (None, None),
             };
-            if let Some(command) = command.filter(|c| {
-                c.contains("XML:set:")
-                    && (c.starts_with("XML:set:") || c.starts_with("Clickhere:set:"))
-            }) {
+            if let Some(command) =
+                command.filter(|c| c.contains("XML:set:") && Binding::xml_set(c).is_some())
+            {
                 if let Some(b) = Binding::parse(command) {
                     if !ids.insert(b.id) || !paths.insert(b.path.clone()) {
                         ambiguous = true;
@@ -460,6 +459,10 @@ mod tests {
     #[test]
     fn regular_cells_and_unbound_rows_stay_intact() {
         let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        core.get_table_mut(0, 0, 2).unwrap().cells[1].set_cell_protect(true);
+        assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 0), 0);
+        assert!(core.edit_xml_form_group_native(0, 0, 2, 0, false).is_err());
+        core.get_table_mut(0, 0, 2).unwrap().cells[1].set_cell_protect(false);
         let table = core.get_table_mut(0, 0, 2).unwrap();
         let Control::Form(f) = &mut table.cells[1].paragraphs[0].controls[0] else {
             panic!()
