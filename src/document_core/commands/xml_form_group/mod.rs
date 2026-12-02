@@ -4,7 +4,7 @@ mod binding;
 use self::binding::{Binding, Group};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
-use crate::model::control::{Control, FormObject, FormType};
+use crate::model::control::{Control, Field, FormObject, FormType, Parameter};
 use crate::model::document::Document;
 use crate::model::identity::{
     used_instance_ids,
@@ -42,6 +42,50 @@ fn field(cell: &Cell) -> Option<&FormObject> {
     };
     (f.form_type == FormType::Edit && p.text.trim_matches(['\u{fffc}', '\r']).is_empty())
         .then_some(f)
+}
+
+fn field_parameters(raw: &str, command: &str) -> Option<String> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_str(raw);
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(start)
+                if start.local_name().as_ref() == b"stringParam"
+                    && start
+                        .attributes()
+                        .flatten()
+                        .any(|a| a.key.as_ref() == b"name" && a.value.as_ref() == b"Command") =>
+            {
+                let range = reader.read_to_end(start.name()).ok()?;
+                let mut changed = raw.to_string();
+                changed.replace_range(
+                    range.start as usize..range.end as usize,
+                    &quick_xml::escape::escape(command),
+                );
+                return Some(changed);
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn set_field_command(field: &mut Field, command: &str, raw: Option<&String>) {
+    field.command = command.to_owned();
+    for param in &mut field.parameters.items {
+        if let Parameter::String {
+            name: Some(name),
+            value,
+            ..
+        } = param
+        {
+            if name == "Command" {
+                *value = command.to_owned();
+            }
+        }
+    }
+    field.raw_parameters_xml = raw.cloned();
 }
 
 struct RowGroup {
@@ -134,24 +178,35 @@ impl DocumentCore {
             .collect::<Vec<_>>();
         row_orders.sort_unstable();
         let mut collect = |node: RefNode| {
-            if let RefNode::Control(Control::Form(f)) = node {
-                names.insert(f.name.clone());
-                max_order = max_order.max(order(f).unwrap_or_default());
-                if let Some(command) = f
-                    .properties
-                    .get("Command")
-                    .filter(|c| c.starts_with("XML:set:"))
-                {
-                    if let Some(b) = Binding::parse(command) {
-                        if !ids.insert(b.id) || !paths.insert(b.path.clone()) {
-                            ambiguous = true;
-                        }
-                        if let Some(path) = group.shifted(&b.path, repeat) {
-                            changes.insert(b.id, b.command(b.id, &path));
-                        }
-                    } else {
+            let (command, raw) = match node {
+                RefNode::Control(Control::Form(f)) => {
+                    names.insert(f.name.clone());
+                    max_order = max_order.max(order(f).unwrap_or_default());
+                    (f.properties.get("Command").map(String::as_str), None)
+                }
+                RefNode::Control(Control::Field(f)) => {
+                    (Some(f.command.as_str()), f.raw_parameters_xml.as_deref())
+                }
+                _ => (None, None),
+            };
+            if let Some(command) = command.filter(|c| {
+                c.contains("XML:set:")
+                    && (c.starts_with("XML:set:") || c.starts_with("Clickhere:set:"))
+            }) {
+                if let Some(b) = Binding::parse(command) {
+                    if !ids.insert(b.id) || !paths.insert(b.path.clone()) {
                         ambiguous = true;
                     }
+                    if let Some(path) = group.shifted(&b.path, repeat) {
+                        let command = b.command(b.id, &path);
+                        let changed_raw = raw.and_then(|s| field_parameters(s, &command));
+                        if raw.is_some() && changed_raw.is_none() {
+                            ambiguous = true;
+                        }
+                        changes.insert(b.id, (command, changed_raw));
+                    }
+                } else {
+                    ambiguous = true;
                 }
             }
             Ok(())
@@ -269,8 +324,16 @@ impl DocumentCore {
                         }
                     }
                     if let Some(id) = id {
-                        if let Some(command) = changes.get(&id) {
+                        if let Some((command, _)) = changes.get(&id) {
                             f.properties.insert("Command".into(), command.clone());
+                            touched = true;
+                        }
+                    }
+                }
+                if let Node::Control(Control::Field(f)) = node {
+                    if let Some(b) = Binding::parse(&f.command) {
+                        if let Some((command, raw)) = changes.get(&b.id) {
+                            set_field_command(f, command, raw.as_ref());
                             touched = true;
                         }
                     }
@@ -313,10 +376,28 @@ mod tests {
             parsed
                 .root_element()
                 .children()
-                .filter(|n| n.is_element())
+                .filter(|n| n.attribute("Name") == Some("내역"))
                 .count(),
             rows
         );
+        let summary = core.document.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                Control::Field(f) if f.command.starts_with("Clickhere:set:") => Some(f),
+                _ => None,
+            })
+            .unwrap();
+        let summary_binding = Binding::parse(&summary.command).unwrap();
+        assert_eq!(summary_binding.path, vec![rows + 1]);
+        assert_eq!(summary_binding.id, 7452);
+        assert!(summary
+            .command
+            .starts_with("Clickhere:set:23:Direction:wstring:2:합계  "));
+        if let Some(raw) = &summary.raw_parameters_xml {
+            assert!(raw.contains(&summary.command));
+        }
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for row in 0..rows {
