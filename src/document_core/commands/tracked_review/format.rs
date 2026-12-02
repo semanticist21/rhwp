@@ -1,5 +1,6 @@
 //! 저장 문단의 서식 기록을 표시 문단 주소에 대응시킨다. 하나라도 확인할 수 없으면 전체 결정을 보류한다.
 use super::*;
+use crate::document_core::helpers::text_to_logical_offset;
 use crate::model::{document::Document, shape::ShapeObject};
 use serde_json::{json, Value};
 
@@ -9,6 +10,7 @@ struct Location {
     start: usize,
     end: usize,
     current: u16,
+    paragraph_end: bool,
     // 병합된 문단에서 뒤 저장 문단의 실제 모양을 소유하는 Break 항목.
     head: Option<usize>,
 }
@@ -70,6 +72,7 @@ impl Review {
         let Some(history) = &p.tracking else { return };
         let mut head = None;
         let mut open = None;
+        let mut other_format = 0u32;
         for (index, m) in history.items.iter().enumerate() {
             match &m.item {
                 TrackedItem::Break(inner) | TrackedItem::Hidden(inner) => {
@@ -97,7 +100,12 @@ impl Review {
                         self.complete = false;
                     }
                 }
-                TrackedItem::End { kind, change, .. } if *change == id => {
+                TrackedItem::End {
+                    kind,
+                    change,
+                    paraend,
+                    ..
+                } if *change == id => {
                     let Some((first, from, owner)) = open.take() else {
                         self.complete = false;
                         continue;
@@ -137,11 +145,31 @@ impl Review {
                             start,
                             end,
                             current: shape,
+                            paragraph_end: false,
                             head,
                         });
                     } else {
-                        if start>=end || !plain_span(p,start,end) || history.items[first+1..index].iter().any(|entry|matches!(&entry.item,TrackedItem::Begin{kind,..}|TrackedItem::End{kind,..} if *kind==tc::CHAR_SHAPE)) {
-                            self.complete=false;continue
+                        let crosses_format = history.items[first+1..index].iter().any(|entry| {
+                            matches!(&entry.item, TrackedItem::Begin{kind,..} | TrackedItem::End{kind,..} if *kind == tc::CHAR_SHAPE)
+                        });
+                        if start >= end
+                            || !plain_span(p, start, end)
+                            || crosses_format
+                            || other_format > 0
+                        {
+                            self.complete = false;
+                            continue;
+                        }
+                        // 뒤 저장 문단의 첫 글자가 같은 축을 쓰면 왼쪽 문단 끝의 모양을 추측하지 않는다.
+                        if *paraend
+                            && (end != p.char_offsets.len()
+                                || p.char_shape_id_at(end) != p.char_shape_id_at(end - 1)
+                                || history.items[index + 1..]
+                                    .iter()
+                                    .any(|m| matches!(m.item, TrackedItem::Break(_))))
+                        {
+                            self.complete = false;
+                            continue;
                         }
                         let mut at = start;
                         while at < end {
@@ -168,11 +196,16 @@ impl Review {
                                 start: at,
                                 end: following,
                                 current: shape,
+                                paragraph_end: *paraend && following == end,
                                 head: None,
                             });
                             at = following;
                         }
                     }
+                }
+                TrackedItem::Begin { kind, .. } if *kind == self.kind => other_format += 1,
+                TrackedItem::End { kind, .. } if *kind == self.kind => {
+                    other_format = other_format.saturating_sub(1)
                 }
                 _ => {}
             }
@@ -250,7 +283,15 @@ impl DocumentCore {
         };
         let mut locations = Vec::new();
         for l in &review.locations {
-            locations.push(json!({"sectionIndex":l.section,"paragraphIndex":l.paragraph,"charOffset":l.start,"endCharOffset":l.end,"currentShapeId":l.current,"currentProperties":props(l.current,l.section)?}));
+            let paragraph = &self.document.sections[l.section].paragraphs[l.paragraph];
+            locations.push(json!({
+                "sectionIndex":l.section,
+                "paragraphIndex":l.paragraph,
+                "charOffset":text_to_logical_offset(paragraph,l.start),
+                "endCharOffset":text_to_logical_offset(paragraph,l.end),
+                "currentShapeId":l.current,
+                "currentProperties":props(l.current,l.section)?
+            }));
         }
         Ok(json!({"previousShapeId":review.previous,"previousProperties":props(review.previous,review.locations.first().map_or(0,|l|l.section))?,"canDecide":review.complete,"locations":locations}).to_string())
     }
@@ -271,6 +312,22 @@ impl DocumentCore {
             if !accept {
                 if review.kind == tc::CHAR_SHAPE {
                     p.apply_char_shape_range(l.start, l.end, u32::from(review.previous));
+                    if l.paragraph_end {
+                        let position = axis(p, l.end);
+                        let index = p
+                            .char_shapes
+                            .partition_point(|shape| shape.start_pos < position);
+                        let after = p
+                            .char_shapes
+                            .partition_point(|shape| shape.start_pos <= position);
+                        p.char_shapes.splice(
+                            index..after,
+                            [crate::model::paragraph::CharShapeRef {
+                                start_pos: position,
+                                char_shape_id: u32::from(review.previous),
+                            }],
+                        );
+                    }
                 } else if let Some(i) = l.head {
                     let TrackedItem::Break(head) = &mut p.tracking.as_mut().unwrap().items[i].item
                     else {
@@ -348,7 +405,9 @@ mod tests {
                         .iter()
                         .map(|p| p.text.clone())
                         .collect();
+                    let undo = core.save_snapshot_native();
                     core.decide_text_change(id, accept).unwrap();
+                    let redo = core.save_snapshot_native();
                     for bytes in [
                         core.export_hwpx_native().unwrap(),
                         core.export_hwp_native().unwrap(),
@@ -401,6 +460,15 @@ mod tests {
                             )
                         }
                     }
+                    core.restore_snapshot_native(undo).unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&core.format_change_review_json(id).unwrap())
+                            .unwrap(),
+                        before
+                    );
+                    assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
+                    core.restore_snapshot_native(redo).unwrap();
+                    assert_eq!(tc::change_records(&core.document.doc_info).count(), 228);
                 }
             }
         }
@@ -443,6 +511,45 @@ mod tests {
                     .iter()
                     .map(|s| (s.start_pos, s.char_shape_id))
                     .eq(p.char_shapes.iter().map(|s| (s.start_pos, s.char_shape_id)))));
+        }
+    }
+    #[test]
+    fn same_format_in_body_and_protected_cell_remains_atomic() {
+        let mut core = DocumentCore::from_bytes(HWPX).unwrap();
+        let mut cell = crate::model::table::Cell::default();
+        cell.set_cell_protect(true);
+        let mut p = Paragraph::default();
+        p.insert_text_at(0, "보호");
+        p.tracking
+            .get_or_insert_with(Default::default)
+            .items
+            .extend(markers(tc::PARA_SHAPE, 79, 0, 2));
+        cell.paragraphs.push(p);
+        let table = crate::model::table::Table {
+            cells: vec![cell],
+            ..Default::default()
+        };
+        core.document.sections[0].paragraphs[0]
+            .controls
+            .push(Control::Table(Box::new(table)));
+        let original: Vec<_> = core.document.sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.para_shape_id)
+            .collect();
+        let result = core.verified_format(79).unwrap();
+        assert!(!result.locations.is_empty() && !result.complete);
+        for accept in [true, false] {
+            assert!(core.decide_text_change(79, accept).is_err());
+            assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
+            assert_eq!(
+                original,
+                core.document.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.para_shape_id)
+                    .collect::<Vec<_>>()
+            );
         }
     }
 }
