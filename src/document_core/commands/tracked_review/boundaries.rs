@@ -2,6 +2,41 @@
 use super::*;
 use crate::model::paragraph::ParaMeta;
 
+// 파일을 다시 열면 문단 끝의 삭제 쌍이 바로 앞 숨은 원문의 마지막 두 표지가 된다.
+fn captured_deleted_boundary(items: &[TrackedAt]) -> Option<u32> {
+    let [entry, next, ..] = items else {
+        return None;
+    };
+    let (TrackedItem::Hidden(fragment), TrackedItem::Break(_)) = (&entry.item, &next.item) else {
+        return None;
+    };
+    let [.., begin, end] = &fragment.tracking.as_ref()?.items[..] else {
+        return None;
+    };
+    let (
+        TrackedItem::Begin {
+            kind: tc::DELETE,
+            change,
+            mark,
+        },
+        TrackedItem::End {
+            kind: tc::DELETE,
+            change: other,
+            mark: other_mark,
+            paraend: true,
+        },
+    ) = (&begin.item, &end.item)
+    else {
+        return None;
+    };
+    (entry.pos == next.pos
+        && begin.pos == end.pos
+        && begin.pos == axis(fragment, fragment.char_offsets.len())
+        && change == other
+        && mark == other_mark)
+        .then_some(*change)
+}
+
 impl DocumentCore {
     /// 내가 방금 바꾼 한 문단 끝에서 반대 키를 누르면 변경을 한 번만 되돌린다.
     pub fn reverse_own_paragraph_boundary(
@@ -49,6 +84,9 @@ impl DocumentCore {
                         == if inserted { 2 } else { 3 } =>
                 {
                     Some(change)
+                }
+                _ if !inserted && entry.pos == pos => {
+                    captured_deleted_boundary(&history.items[i..])
                 }
                 _ => None,
             });
@@ -198,6 +236,28 @@ pub(super) fn resolve(
             let Some(history) = p.tracking.as_ref() else {
                 break;
             };
+            if kind == tc::DELETE {
+                if let Some(i) = (0..history.items.len())
+                    .find(|&i| captured_deleted_boundary(&history.items[i..]) == Some(id))
+                {
+                    let items = &mut paragraphs[index].tracking.as_mut().unwrap().items;
+                    let entry = &mut items[i];
+                    let TrackedItem::Hidden(fragment) = &mut entry.item else {
+                        unreachable!()
+                    };
+                    let hidden = &mut fragment.tracking.as_mut().unwrap().items;
+                    let mut pair = hidden.split_off(hidden.len() - 2);
+                    for mark in &mut pair {
+                        mark.pos = entry.pos;
+                    }
+                    let bare = hidden.is_empty()
+                        && fragment.text.is_empty()
+                        && fragment.controls.is_empty()
+                        && fragment.range_tags.is_empty();
+                    items.splice(if bare { i..i + 1 } else { i + 1..i + 1 }, pair);
+                    continue;
+                }
+            }
             let Some(i) = history.items.windows(2).rposition(|items| {
                 matches!(
                     (&items[0].item, &items[1].item),
