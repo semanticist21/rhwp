@@ -97,6 +97,42 @@ pub struct BinDataContent {
     pub extension: String,
 }
 
+impl BinDataContent {
+    pub(crate) fn external_image(id: u16, data: Vec<u8>, extension: String) -> Self {
+        // 연결 파일의 이름과 실제로 읽은 그림의 형식은 서로 다를 수 있다.
+        let actual_extension = match crate::renderer::image_resolver::detect_image_mime_type(&data)
+        {
+            "image/png" => Some("png"),
+            "image/bmp" => Some("bmp"),
+            "image/gif" => Some("gif"),
+            "image/x-wmf" => Some("wmf"),
+            "image/x-emf" => Some("emf"),
+            "image/svg+xml" => Some("svg"),
+            "image/jpeg" => Some(if extension.eq_ignore_ascii_case("jpeg") {
+                "jpeg"
+            } else {
+                "jpg"
+            }),
+            "image/tiff" => Some(if extension.eq_ignore_ascii_case("tif") {
+                "tif"
+            } else {
+                "tiff"
+            }),
+            _ => None,
+        };
+        let extension = match actual_extension {
+            Some(actual) if !extension.eq_ignore_ascii_case(actual) => actual.to_string(),
+            _ => extension,
+        };
+
+        Self {
+            id,
+            data: BinDataBytes::from_shared(data),
+            extension,
+        }
+    }
+}
+
 /// 지연 로딩 대상 BinData 를 원본 컨테이너에서 다시 읽어오는 주체.
 ///
 /// [Task #2263] 압축 해제된 이미지 바이트를 IR 에 상주시키지 않기 위해,
@@ -386,6 +422,14 @@ pub(crate) fn link_slot() -> BinDataContent {
         data: BinDataBytes::Loaded(Vec::new()),
         extension: String::new(),
     }
+}
+
+/// 저장 ID가 없는 빈 외부 링크는 삭제할 때 레코드 순번으로 구분한다.
+pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -> bool {
+    content.id == 0
+        && content.extension.is_empty()
+        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && record.is_some_and(|bd| bd.data_type == BinDataType::Link)
 }
 
 /// 연결(Link) 레코드에 딸린 콘텐츠인가. 연결 레코드는 저장 스트림(HWP)·ZIP 항목(HWPX)이 없고,

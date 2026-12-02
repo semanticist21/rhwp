@@ -7436,6 +7436,9 @@ impl LayoutEngine {
                     .or_else(|| {
                         crate::renderer::float_placement::overlay_table_outer_margin_left_hu(table)
                     })
+                    .or_else(|| {
+                        crate::renderer::float_placement::column_relative_left_aligned_square_outer_margin_left_hu(table)
+                    })
                     .filter(|_| !topbottom_outer_margin_already_applied)
                     .map(|hu| hwpunit_to_px(hu, self.dpi))
                     .unwrap_or(0.0);
@@ -8576,9 +8579,13 @@ impl LayoutEngine {
                         Control::Picture(pic) if pic.common.treat_as_char => {
                             (true, hwpunit_to_px(pic.common.width as i32, self.dpi))
                         }
-                        Control::Shape(shape) if shape.common().treat_as_char => {
-                            (true, hwpunit_to_px(shape.common().width as i32, self.dpi))
-                        }
+                        Control::Shape(shape) if shape.common().treat_as_char => (
+                            true,
+                            hwpunit_to_px(
+                                crate::renderer::composer::inline_shape_occupied_size_hu(shape).0,
+                                self.dpi,
+                            ),
+                        ),
                         Control::Equation(eq) if eq.common.treat_as_char => (
                             true,
                             hwpunit_to_px(
@@ -10029,6 +10036,15 @@ impl LayoutEngine {
                         }
                         if shape.common().treat_as_char {
                             let shape_w = hwpunit_to_px(shape.common().width as i32, self.dpi);
+                            let occupied_width = hwpunit_to_px(
+                                crate::renderer::composer::inline_shape_occupied_size_hu(shape).0,
+                                self.dpi,
+                            );
+                            let (margin_left, _, margin_top, _) =
+                                super::paragraph_layout::tac_object_outer_margins_px(
+                                    shape.common(),
+                                    self.dpi,
+                                );
                             // [Task #928] paragraph_layout 의 run_tacs 처리 (라인 2026-2034)
                             // 가 inline Shape 위치를 set_inline_shape_position 으로 등록
                             // 하므로, 본 가드는 등록 여부로 판정한다. Picture 분기와 동일
@@ -10246,6 +10262,7 @@ impl LayoutEngine {
                             // [Task #928] will_render_inline=true 인 경우 paragraph_layout 이
                             // 등록한 inline_shape_position 좌표를 사용해 도형 위치를
                             // run_tacs split 에서 reserve 한 gap 과 정확히 정합시킨다.
+                            let fallback = (inline_x + margin_left, tac_img_y + margin_top);
                             let (shape_x, shape_y) = if will_render_inline {
                                 tree.get_inline_shape_position(
                                     section_index,
@@ -10253,9 +10270,9 @@ impl LayoutEngine {
                                     ctrl_idx,
                                     cell_context.as_ref(),
                                 )
-                                .unwrap_or((inline_x, tac_img_y))
+                                .unwrap_or(fallback)
                             } else {
-                                (inline_x, tac_img_y)
+                                fallback
                             };
                             let shape_area = LayoutRect {
                                 x: shape_x,
@@ -10284,7 +10301,7 @@ impl LayoutEngine {
                                 table_cell_ctx,
                                 shape_path,
                             );
-                            inline_x += shape_w;
+                            inline_x += occupied_width;
                         } else {
                             let shape_anchor_y = if matches!(
                                 shape.common().vert_rel_to,
@@ -12081,13 +12098,13 @@ impl LayoutEngine {
                                     }
                                 }
                             }
-                            Control::Shape(shape) => {
-                                let shape_h = hwpunit_to_px(shape.common().height as i32, self.dpi);
-                                if shape.common().treat_as_char {
-                                    if shape_h > max_inline_height {
-                                        max_inline_height = shape_h;
-                                    }
-                                }
+                            Control::Shape(shape) if shape.common().treat_as_char => {
+                                let shape_h = hwpunit_to_px(
+                                    crate::renderer::composer::inline_shape_occupied_size_hu(shape)
+                                        .1,
+                                    self.dpi,
+                                );
+                                max_inline_height = max_inline_height.max(shape_h);
                             }
                             Control::Equation(eq) => {
                                 let eq_h = hwpunit_to_px(
@@ -17908,9 +17925,13 @@ impl LayoutEngine {
             // 가시 범위가 비어 배치 루프가 이 문단을 통째로 건너뛰고(`start_line >=
             // end_line`) 흐름이 전진하지 않는다. 그러면 측정만 커지고 내용은 제자리라
             // 조각 상자와 내용이 갈린다.
+            let owns_reduced_line_box = stored_empty_successor_geometry
+                .as_ref()
+                .is_some_and(|geometry| geometry.owns_reduced_line_box);
             let collapse_empty_rowbreak_spacer = (legacy_single_cell_empty_spacer
                 || collapse_native_float_ladder_spacer
                 || collapse_stored_square_picture_empty_run)
+                && !owns_reduced_line_box
                 && stored_overlap_spacer_advance_px.is_none()
                 && closing_empty_line_advance.is_none();
             let is_last_para = pi + 1 == para_count;
@@ -20287,7 +20308,7 @@ impl LayoutEngine {
                     mixed_nested_source_para_idx: None,
                     recursive_block_prelude_role: RecursiveBlockPreludeRole::None,
                     top_and_bottom_flow: para_top_and_bottom_flow_unit,
-                    empty_spacer: is_empty_spacer_para,
+                    empty_spacer: is_empty_spacer_para && !owns_reduced_line_box,
                     owns_stored_closing_line: closing_empty_line_advance.is_some(),
                     nested_host_closing_line_height: 0.0,
                     non_inline_control_range: None,
@@ -20463,7 +20484,7 @@ impl LayoutEngine {
                             RecursiveBlockPreludeRole::None
                         },
                         top_and_bottom_flow: para_top_and_bottom_flow_unit,
-                        empty_spacer: is_empty_spacer_para,
+                        empty_spacer: is_empty_spacer_para && !owns_reduced_line_box,
                         owns_stored_closing_line: closing_empty_line_advance.is_some(),
                         nested_host_closing_line_height: 0.0,
                         non_inline_control_range: None,
@@ -23290,6 +23311,19 @@ impl LayoutEngine {
     /// 가시 높이만 더한 것과 같은 회계를 물리 밴드 재맞춤과 세로 정렬 높이에도 준다 —
     /// 7336 4쪽 가운데 정렬 칸은 이 여백(줄간격 452HU)을 내용으로 세어 칸 내용 전체가
     /// 3px 위로 올라갔다. 칸 끝까지 소비한 컷은 여백이 칸 상자 안에 남으므로 0 이다.
+    /// [#8715] 칸 유닛 컷 경계 `at` 이 한 중첩 표의 두 행 사이를 지나는가(표가 두 조각에 걸친다).
+    pub(super) fn cut_boundary_splits_nested_table(units: &[CellUnit], at: usize) -> bool {
+        at > 0
+            && units
+                .get(at - 1)
+                .zip(units.get(at))
+                .is_some_and(|(before, after)| {
+                    before.nested_row.is_some()
+                        && after.nested_row.is_some()
+                        && before.para_idx == after.para_idx
+                })
+    }
+
     pub(super) fn continued_cut_nested_atom_tail(
         &self,
         cell: &crate::model::table::Cell,
@@ -26828,7 +26862,20 @@ impl LayoutEngine {
         let mut row_y = 0.0;
         let mut prev_row: Option<u16> = None;
         let mut prev_row_h = 0.0;
+        // [#8715] 이 조각에서 끝까지 소비하지 못한 셀의 마지막 행. 그 아래 행에서 시작하는
+        // 셀은 앞 행이 다음 쪽으로 이어지므로 이 조각에서 진행하지 않는다(행은 위에서
+        // 아래로 차례로 놓인다). 블록 예산은 셀마다 같아 아래 행이 먼저 소비될 수 있었다.
+        let mut carried_row: Option<u16> = None;
         for (i, cell) in cells.iter().enumerate() {
+            if carried_row.is_some_and(|row| cell.row > row) {
+                let units = self.cell_units(cell, table, styles);
+                let start = start_cut.get(i).copied().unwrap_or(0).min(units.len());
+                if start < units.len() {
+                    fully_consumed = false;
+                }
+                end_cut.push(start);
+                continue;
+            }
             if prev_row.is_some_and(|row| row != cell.row) {
                 row_y += prev_row_h + cell_spacing_px;
                 prev_row_h = 0.0;
@@ -27007,6 +27054,8 @@ impl LayoutEngine {
             }
             if j < units.len() {
                 fully_consumed = false;
+                let last_row = cell.row + cell.row_span.max(1) - 1;
+                carried_row = Some(carried_row.map_or(last_row, |row| row.min(last_row)));
             }
             if h > consumed_height {
                 consumed_height = h;
@@ -27507,15 +27556,17 @@ impl LayoutEngine {
                 continue;
             }
             let follower_range = host_index + 1..host_index + 1 + followers;
-            let Some(band_first) = units
-                .iter()
-                .position(|unit| unit.para_idx == host_index && unit.mixed_nested_fragment)
-            else {
+            // 표 예약 조각: 혼합 조각이거나 행 단위로 나눈 중첩 표 행 조각(#8715).
+            let in_band = |unit: &CellUnit| {
+                unit.para_idx == host_index
+                    && (unit.mixed_nested_fragment || unit.nested_row.is_some())
+            };
+            let Some(band_first) = units.iter().position(in_band) else {
                 continue;
             };
             let band_end = units[band_first..]
                 .iter()
-                .position(|unit| !(unit.para_idx == host_index && unit.mixed_nested_fragment))
+                .position(|unit| !in_band(unit))
                 .map_or(units.len(), |offset| band_first + offset);
             let follower_end = units[band_end..]
                 .iter()
@@ -27546,6 +27597,8 @@ impl LayoutEngine {
             for unit in &mut units[band_first..band_end] {
                 let take = remaining.min(unit.height);
                 unit.height -= take;
+                // 행 조각의 앞쪽 오프셋(`carried_float_lead`)도 같은 빈 공간이다.
+                unit.carried_float_lead = (unit.carried_float_lead - take).max(0.0);
                 remaining -= take;
                 if remaining <= 0.0 {
                     break;

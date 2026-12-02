@@ -233,10 +233,7 @@ fn detect_image_mime_type(data: &[u8]) -> &'static str {
             || data.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]))
     {
         "image/tiff"
-    } else if data.len() >= 4
-        && (data.starts_with(&[0xD7, 0xCD, 0xC6, 0x9A])
-            || data.starts_with(&[0x01, 0x00, 0x09, 0x00]))
-    {
+    } else if super::image_resolver::is_wmf(data) {
         "image/x-wmf"
     } else if data.len() >= 44
         && data.starts_with(&[0x01, 0x00, 0x00, 0x00])

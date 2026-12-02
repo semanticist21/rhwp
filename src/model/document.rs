@@ -817,19 +817,12 @@ impl Document {
             return false;
         }
 
-        let idx = (bin_data_id as usize).saturating_sub(1);
+        let content = BinDataContent::external_image(bin_data_id, data, extension);
+        let idx = usize::from(bin_data_id - 1);
         if idx < self.bin_data_content.len() {
-            self.bin_data_content[idx].id = bin_data_id;
-            self.bin_data_content[idx].data =
-                crate::model::bin_data::BinDataBytes::from_shared(data);
-            self.bin_data_content[idx].extension = extension;
+            self.bin_data_content[idx] = content;
         } else {
-            self.bin_data_content
-                .push(crate::model::bin_data::BinDataContent {
-                    id: bin_data_id,
-                    data: crate::model::bin_data::BinDataBytes::from_shared(data),
-                    extension,
-                });
+            self.bin_data_content.push(content);
         }
 
         true
