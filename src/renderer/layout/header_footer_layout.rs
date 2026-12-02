@@ -791,6 +791,12 @@ impl LayoutEngine {
                             &frame,
                             paragraph_origin_y,
                             Alignment::Left,
+                            &super::floating_equation::EquationCaptionHost {
+                                styles,
+                                bin_data_content,
+                                outer: None,
+                                editable: false,
+                            },
                         );
                     }
                 }

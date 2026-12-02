@@ -137,6 +137,11 @@ fn link_orphan_field_ends_in_control(control: &mut Control) {
                 link_orphan_field_ends_recursive(&mut caption.paragraphs);
             }
         }
+        Control::Equation(pic) => {
+            if let Some(caption) = pic.caption.as_mut() {
+                link_orphan_field_ends_recursive(&mut caption.paragraphs);
+            }
+        }
         Control::Footnote(fnote) => link_orphan_field_ends_recursive(&mut fnote.paragraphs),
         Control::Endnote(en) => link_orphan_field_ends_recursive(&mut en.paragraphs),
         Control::Header(h) => link_orphan_field_ends_recursive(&mut h.paragraphs),
@@ -7536,6 +7541,7 @@ fn parse_equation(
 
     let mut script = String::new();
     let mut in_script = false;
+    let mut caption: Option<crate::model::shape::Caption> = None;
 
     let mut buf = Vec::new();
     loop {
@@ -7557,6 +7563,10 @@ fn parse_equation(
                     }
                     b"script" => {
                         in_script = !self_closing;
+                    }
+                    // 수식 캡션 — 그림 캡션과 같은 `hp:caption`
+                    b"caption" if !self_closing => {
+                        caption = Some(parse_caption(ce, reader)?);
                     }
                     // 수식 설명 (#1392) — 미적재 시 roundtrip 에서 소실
                     b"shapeComment" if !self_closing => {
@@ -7626,6 +7636,7 @@ fn parse_equation(
         unknown: 0,
         eqedit,
         font_name,
+        caption,
         version_info,
         implicit_legacy_font: false,
         raw_ctrl_data: Vec::new(),

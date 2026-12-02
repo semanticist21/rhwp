@@ -60,6 +60,56 @@ struct AutoNumberCounters {
     current_objects: [Option<u16>; 3],
     use_object_categories: bool,
     assign_other_fields: bool,
+    /// 틀 번호만 모으는 읽기 전용 순회. 켜면 표시 번호를 쓰지 않는다.
+    record: bool,
+    /// 지금 순회하는 본문 문단(구역, 문단). 안쪽 문단 목록으로 내려가면 비운다.
+    body: Option<(usize, usize)>,
+    found: Vec<BodyObjectNumber>,
+}
+
+/// 본문 문단에 바로 놓인 개체의 틀 번호. 한컴 차례 만들기는 캡션 없는 개체를 이 번호로 적는다.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BodyObjectNumber {
+    pub section: usize,
+    pub para: usize,
+    pub control: usize,
+    /// `table`·`picture`·`equation`·`shape`
+    pub kind: &'static str,
+    /// 번호 종류(그림·표·수식) 안의 번호
+    pub number: u16,
+}
+
+/// 본문 표·그림·도형·수식의 틀 번호를 문서 차례로 모은다. 번호 종류가 없는 개체는 뺀다.
+/// 표시 번호를 매기는 순회와 같은 카운터를 쓰되 문서는 바꾸지 않는다.
+pub fn body_object_numbers(doc: &mut Document) -> Vec<BodyObjectNumber> {
+    let mut counters = new_counters(doc, true, false);
+    counters.record = true;
+    walk_sections(doc, &mut counters);
+    counters.found
+}
+
+fn new_counters(
+    doc: &Document,
+    use_object_categories: bool,
+    assign_other_fields: bool,
+) -> AutoNumberCounters {
+    // 번호 종류별 카운터 — DocProperties 시작번호로 초기화
+    AutoNumberCounters {
+        values: [
+            doc.doc_properties.page_start_num.saturating_sub(1),
+            doc.doc_properties.footnote_start_num.saturating_sub(1),
+            doc.doc_properties.endnote_start_num.saturating_sub(1),
+            doc.doc_properties.picture_start_num.saturating_sub(1),
+            doc.doc_properties.table_start_num.saturating_sub(1),
+            doc.doc_properties.equation_start_num.saturating_sub(1),
+        ],
+        current_objects: [None; 3],
+        use_object_categories,
+        assign_other_fields,
+        record: false,
+        body: None,
+        found: Vec::new(),
+    }
 }
 
 impl AutoNumberCounters {
@@ -101,23 +151,13 @@ fn assign_auto_numbers_with_source(
     use_object_categories: bool,
     assign_other_fields: bool,
 ) {
-    // 번호 종류별 카운터 — DocProperties 시작번호로 초기화
-    let mut counters = AutoNumberCounters {
-        values: [
-            doc.doc_properties.page_start_num.saturating_sub(1),
-            doc.doc_properties.footnote_start_num.saturating_sub(1),
-            doc.doc_properties.endnote_start_num.saturating_sub(1),
-            doc.doc_properties.picture_start_num.saturating_sub(1),
-            doc.doc_properties.table_start_num.saturating_sub(1),
-            doc.doc_properties.equation_start_num.saturating_sub(1),
-        ],
-        current_objects: [None; 3],
-        use_object_categories,
-        assign_other_fields,
-    };
+    let mut counters = new_counters(doc, use_object_categories, assign_other_fields);
+    walk_sections(doc, &mut counters);
+}
 
+fn walk_sections(doc: &mut Document, counters: &mut AutoNumberCounters) {
     // 모든 섹션, 문단, 컨트롤 순회
-    for section in &mut doc.sections {
+    for (section_index, section) in doc.sections.iter_mut().enumerate() {
         // 구역별 시작번호 반영: 0이 아니면 해당 카운터를 리셋
         let sd = &section.section_def;
         if sd.picture_num > 0 {
@@ -134,10 +174,13 @@ fn assign_auto_numbers_with_source(
         }
 
         // 본문 문단
-        for para in &mut section.paragraphs {
+        for (para_index, para) in section.paragraphs.iter_mut().enumerate() {
+            if counters.record {
+                counters.body = Some((section_index, para_index));
+            }
             assign_auto_numbers_in_controls(
                 &mut para.controls,
-                &mut counters,
+                counters,
                 non_note_counter_index,
                 None,
             );
@@ -183,8 +226,25 @@ fn assign_auto_numbers_in_controls(
         }
     }
 
-    for ctrl in controls.iter_mut() {
+    // 안쪽 문단 목록(셀·캡션·글상자)은 본문 문단이 아니므로 넘기지 않는다.
+    let body = counters.body.take();
+    for (control_index, ctrl) in controls.iter_mut().enumerate() {
+        let before = counters.values;
         let object_number = counters.enter_object(ctrl).unwrap_or(1);
+        if let Some((section, para)) = body.filter(|_| before != counters.values) {
+            counters.found.push(BodyObjectNumber {
+                section,
+                para,
+                control: control_index,
+                kind: match ctrl {
+                    Control::Table(_) => "table",
+                    Control::Picture(_) => "picture",
+                    Control::Equation(_) => "equation",
+                    _ => "shape",
+                },
+                number: object_number,
+            });
+        }
         match ctrl {
             Control::AutoNumber(an) => {
                 // 독립 Print: 캡션은 개체 번호를 반복 표시하고, 개체 밖의 필드는
@@ -196,6 +256,9 @@ fn assign_auto_numbers_in_controls(
                         AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation
                     )
                 {
+                    if counters.record {
+                        continue;
+                    }
                     let index = counter_index_for_notes(an.number_type).unwrap();
                     an.assigned_number = caption_number
                         .or(counters.current_objects[index - 3])
@@ -255,6 +318,15 @@ fn assign_auto_numbers_in_controls(
                 // 그림 캡션 처리
                 assign_caption_auto_numbers(
                     &mut pic.caption,
+                    counters,
+                    counter_index,
+                    object_number,
+                );
+            }
+            Control::Equation(eq) => {
+                // 수식 캡션 처리
+                assign_caption_auto_numbers(
+                    &mut eq.caption,
                     counters,
                     counter_index,
                     object_number,

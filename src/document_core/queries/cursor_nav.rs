@@ -883,6 +883,28 @@ impl DocumentCore {
                         ))
                     })?;
                 }
+                Control::Equation(pic) => {
+                    if cell_idx != 0 {
+                        return Err(HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                            i, cell_idx
+                        )));
+                    }
+                    let caption = pic.caption.as_ref().ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: controls[{}] 수식에 캡션이 없습니다",
+                            i, ctrl_idx
+                        ))
+                    })?;
+                    para = caption.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션 paragraph {} 범위 초과 (총 {}개)",
+                            i,
+                            cell_para_idx,
+                            caption.paragraphs.len()
+                        ))
+                    })?;
+                }
                 Control::Header(_) | Control::Footer(_) => {
                     para = header_footer_step(ctrl, i, cell_idx, cell_para_idx)?;
                 }
@@ -981,7 +1003,7 @@ impl DocumentCore {
             self.resolve_paragraph_by_path(sec, parent_para, outer).ok()
         };
         match para.and_then(|para| para.controls.get(ctrl_idx)) {
-            Some(Control::Picture(_)) => true,
+            Some(Control::Picture(_) | Control::Equation(_)) => true,
             Some(Control::Table(_) | Control::Shape(_)) => {
                 cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL
             }
@@ -1069,6 +1091,28 @@ impl DocumentCore {
                     caption.paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 그림 캡션문단 {} 범위 초과 (총 {}개)",
+                            i,
+                            cell_para_idx,
+                            caption.paragraphs.len()
+                        ))
+                    })?
+                }
+                Some(Control::Equation(pic)) => {
+                    if cell_idx != 0 {
+                        return Err(HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                            i, cell_idx
+                        )));
+                    }
+                    let caption = pic.caption.as_ref().ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: controls[{}] 수식에 캡션이 없습니다",
+                            i, ctrl_idx
+                        ))
+                    })?;
+                    caption.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션문단 {} 범위 초과 (총 {}개)",
                             i,
                             cell_para_idx,
                             caption.paragraphs.len()
@@ -1201,6 +1245,26 @@ impl DocumentCore {
                         ))
                     })?
                 }
+                Some(Control::Equation(pic)) => {
+                    if cell_idx != 0 {
+                        return Err(HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                            i, cell_idx
+                        )));
+                    }
+                    let caption = pic.caption.as_ref().ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: controls[{}] 수식에 캡션이 없습니다",
+                            i, ctrl_idx
+                        ))
+                    })?;
+                    caption.paragraphs.get(cell_para_idx).ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션문단 {} 범위 초과",
+                            i, cell_para_idx
+                        ))
+                    })?
+                }
                 Some(ctrl @ (Control::Header(_) | Control::Footer(_))) => {
                     header_footer_step(ctrl, i, cell_idx, cell_para_idx)?
                 }
@@ -1253,6 +1317,19 @@ impl DocumentCore {
                     .caption
                     .as_ref()
                     .ok_or_else(|| HwpError::RenderError("그림에 캡션이 없습니다".to_string()))?;
+                Ok(caption.paragraphs.len())
+            }
+            Some(Control::Equation(pic)) => {
+                if last.1 != 0 {
+                    return Err(HwpError::RenderError(format!(
+                        "수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                        last.1
+                    )));
+                }
+                let caption = pic
+                    .caption
+                    .as_ref()
+                    .ok_or_else(|| HwpError::RenderError("수식에 캡션이 없습니다".to_string()))?;
                 Ok(caption.paragraphs.len())
             }
             Some(ctrl @ (Control::Header(_) | Control::Footer(_))) if last.1 == 0 => Ok(ctrl

@@ -3719,6 +3719,74 @@ impl DocumentCore {
             }
         }
 
+        // 쪽 나누기가 개체로 놓은 표(떠 있는 표)는 쪽 아래로 넘치면 다음 쪽에 이어 그려지지만, 쪽 나누기 목록에는
+        // 표 문단의 쪽만 있다. 후보 쪽에서 못 찾았을 때만 뒤 쪽에 이어 그린 같은 표에서 찾는다 — 찾은 결과는 그대로다.
+        fn has_table(node: &RenderNode, parent_para: usize, ctrl_idx: usize) -> bool {
+            matches!(&node.node_type, RenderNodeType::Table(tn)
+                if tn.para_index == Some(parent_para) && tn.control_index == Some(ctrl_idx))
+                || node
+                    .children
+                    .iter()
+                    .any(|child| has_table(child, parent_para, ctrl_idx))
+        }
+        let mut page_num = pages.iter().copied().max().unwrap_or(first_page) + 1;
+        while page_num < self.page_count() {
+            let mut tree = self.build_page_tree(page_num)?;
+            tree.root.remove_page_areas();
+            if !has_table(&tree.root, parent_para_idx, control_idx) {
+                break;
+            }
+            let cell_bounds = table_cell_bounds(&tree.root);
+            if let Some(hit) = find_cursor_in_cell_node(
+                &tree.root,
+                self.get_cell_paragraph_ref(
+                    section_idx,
+                    parent_para_idx,
+                    control_idx,
+                    cell_idx,
+                    cell_para_idx,
+                ),
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+                char_offset,
+                page_num,
+            ) {
+                return Ok(format_cursor_rect_json(
+                    hit.page_index,
+                    hit.x,
+                    hit.y,
+                    hit.height,
+                    hit.char_offset_y,
+                    cell_bounds,
+                ));
+            }
+            if let Some((cx, cy, cw, ch)) = find_table_cell_bbox(
+                &tree.root,
+                parent_para_idx,
+                control_idx,
+                cell_pos.0,
+                cell_pos.1,
+            ) {
+                return Ok(format_cursor_rect_json(
+                    page_num,
+                    cx + cell_pos.2,
+                    cy + cell_pos.3,
+                    (ch - cell_pos.3 - cell_pos.4).max(10.0),
+                    0.0,
+                    Some(CellCursorBounds {
+                        x: cx,
+                        y: cy,
+                        w: cw,
+                        h: ch,
+                    }),
+                ));
+            }
+            page_num += 1;
+        }
+
         Err(HwpError::RenderError(format!(
             "셀 커서 위치를 찾을 수 없습니다: sec={}, parentPara={}, ctrl={}, cell={}, cellPara={}, offset={}",
             section_idx, parent_para_idx, control_idx, cell_idx, cell_para_idx, char_offset

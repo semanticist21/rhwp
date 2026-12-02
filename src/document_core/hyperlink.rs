@@ -148,7 +148,7 @@ impl DocumentCore {
         let mut link = link.clone();
         let mut assign = None;
         if link.path.is_empty() && link.target_type != 0 {
-            let at = at.ok_or_else(|| invalid("연결할 대상을 골라 주세요"))?;
+            let at = at.ok_or_else(|| HwpError::refusal("연결할 대상을 골라 주세요"))?;
             let (id, fresh) = self.link_object_id(link.target_type, at)?;
             link.anchor = format!("#{id}");
             assign = fresh.then_some((at.clone(), id));
@@ -164,6 +164,33 @@ impl DocumentCore {
             self.set_link_object_id(link.target_type, &at, id)?;
         }
         Ok(field_id)
+    }
+
+    /// 상호 참조가 가리킬 지금 문서 대상의 인스턴스 ID. `kind`는 한컴 상호 참조 대상 종류
+    /// (`table`·`figure`·`equation`·`footnote`·`endnote`·`outline`)이고 `at`은 그 개체(개요는 문단)
+    /// 자리다. 한컴 링크처럼 ID가 없거나 겹치면 새로 매겨 적는다. 상호 참조 Command는 `?#번호`로 잇는다.
+    pub fn cross_reference_target_id_native(
+        &mut self,
+        kind: &str,
+        at: &LinkObjectAddress,
+    ) -> Result<u32, HwpError> {
+        let target_type = match kind {
+            "outline" => LINK_TARGET_OUTLINE,
+            "table" => LINK_TARGET_TABLE,
+            "figure" => LINK_TARGET_FIGURE,
+            "equation" => LINK_TARGET_EQUATION,
+            "footnote" => XREF_TARGET_FOOTNOTE,
+            "endnote" => XREF_TARGET_ENDNOTE,
+            _ => return Err(invalid("상호 참조 대상 종류를 확인해 주세요")),
+        };
+        if (target_type == LINK_TARGET_OUTLINE) != at.control.is_none() {
+            return Err(invalid("연결할 대상을 골라 주세요"));
+        }
+        let (id, fresh) = self.link_object_id(target_type, at)?;
+        if fresh {
+            self.set_link_object_id(target_type, at, id)?;
+        }
+        Ok(id)
     }
 
     /// 한컴 하이퍼링크 창 한글 문서 탭의 대상 목록: 개요 문단(번호·제목)과 표·그림·수식을 문서 순서로
@@ -203,18 +230,20 @@ impl DocumentCore {
                 }))
             })
             .collect();
-        let mut objects: [Vec<serde_json::Value>; 3] = Default::default();
+        let mut objects: [Vec<serde_json::Value>; 5] = Default::default();
         for (section, sec) in self.document.sections.iter().enumerate() {
             for (para, p) in sec.paragraphs.iter().enumerate() {
                 collect_link_objects(p, section, para, &mut Vec::new(), &mut objects);
             }
         }
-        let [tables, figures, equations] = objects;
+        let [tables, figures, equations, footnotes, endnotes] = objects;
         serde_json::json!({
             "outlines": outlines,
             "tables": tables,
             "figures": figures,
             "equations": equations,
+            "footnotes": footnotes,
+            "endnotes": endnotes,
         })
     }
 
@@ -277,13 +306,15 @@ impl DocumentCore {
             }
             (_, Some(idx)) => match (target_type, p.controls.get(idx)) {
                 (LINK_TARGET_TABLE, Some(c @ Control::Table(_)))
-                | (LINK_TARGET_FIGURE, Some(c @ Control::Picture(_)))
-                | (LINK_TARGET_EQUATION, Some(c @ Control::Equation(_))) => {
+                | (LINK_TARGET_FIGURE, Some(c @ (Control::Picture(_) | Control::Shape(_))))
+                | (LINK_TARGET_EQUATION, Some(c @ Control::Equation(_)))
+                | (XREF_TARGET_FOOTNOTE, Some(c @ Control::Footnote(_)))
+                | (XREF_TARGET_ENDNOTE, Some(c @ Control::Endnote(_))) => {
                     Ok(object_instance_id(c).unwrap_or(0))
                 }
                 _ => Err(invalid("연결할 개체를 찾을 수 없습니다")),
             },
-            _ => Err(invalid("연결할 대상을 골라 주세요")),
+            _ => Err(HwpError::refusal("연결할 대상을 골라 주세요")),
         }
     }
 
@@ -312,7 +343,10 @@ impl DocumentCore {
             match at.control.and_then(|idx| p.controls.get_mut(idx)) {
                 Some(Control::Table(t)) => t.common.instance_id = id,
                 Some(Control::Picture(pic)) => pic.common.instance_id = id,
+                Some(Control::Shape(shape)) => shape.common_mut().instance_id = id,
                 Some(Control::Equation(eq)) => eq.common.instance_id = id,
+                Some(Control::Footnote(note)) => note.instance_id = id,
+                Some(Control::Endnote(note)) => note.instance_id = id,
                 _ => return Err(invalid("연결할 개체를 찾을 수 없습니다")),
             }
         }
@@ -457,7 +491,7 @@ impl DocumentCore {
             None => command_bookmark(&field.command).is_some(),
         };
         if !same_kind {
-            return Err(invalid(
+            return Err(HwpError::refusal(
                 "다른 종류의 하이퍼링크는 이 주소로 수정할 수 없습니다",
             ));
         }
@@ -529,7 +563,7 @@ impl DocumentCore {
         text: &str,
     ) -> Result<bool, HwpError> {
         if text.trim().is_empty() || text.chars().any(char::is_control) {
-            return Err(invalid("표시할 글자를 한 줄로 입력해 주세요"));
+            return Err(HwpError::refusal("표시할 글자를 한 줄로 입력해 주세요"));
         }
         self.validate_hyperlink_paragraph(target)?;
         let mut candidate = self.hyperlink_paragraph(target)?.clone();
@@ -547,7 +581,9 @@ impl DocumentCore {
             .enumerate()
             .any(|(idx, r)| idx != range_idx && start < r.end_char_idx && r.start_char_idx < end)
         {
-            return Err(invalid("겹치는 필드의 표시 문자열은 수정할 수 없습니다"));
+            return Err(HwpError::refusal(
+                "겹치는 필드의 표시 문자열은 수정할 수 없습니다",
+            ));
         }
         let old: String = candidate
             .text
@@ -848,6 +884,7 @@ fn path_paragraphs(control: &Control, cell_idx: usize) -> Option<&[Paragraph]> {
         }
         Control::Shape(shape) => Some(&super::helpers::get_textbox_at(shape, cell_idx)?.paragraphs),
         Control::Picture(picture) if cell_idx == 0 => Some(&picture.caption.as_ref()?.paragraphs),
+        Control::Equation(picture) if cell_idx == 0 => Some(&picture.caption.as_ref()?.paragraphs),
         Control::Footnote(note) if cell_idx == 0 => Some(&note.paragraphs),
         Control::Endnote(note) if cell_idx == 0 => Some(&note.paragraphs),
         _ if cell_idx == 0 => control.header_footer_paragraphs().map(Vec::as_slice),
@@ -880,19 +917,22 @@ pub(crate) fn walk_paragraphs<'a>(paragraphs: &'a [Paragraph], f: &mut dyn FnMut
     }
 }
 
-/// 문단 `p`와 그 안의 표·그림·수식을 [표, 그림, 수식] 목록에 문서 순서로 더한다.
+/// 문단 `p`와 그 안의 표·그림(그리기 개체 포함)·수식·각주·미주를 [표, 그림, 수식, 각주, 미주]
+/// 목록에 문서 순서로 더한다.
 fn collect_link_objects(
     p: &Paragraph,
     section: usize,
     para: usize,
     path: &mut Vec<(usize, usize, usize)>,
-    out: &mut [Vec<serde_json::Value>; 3],
+    out: &mut [Vec<serde_json::Value>; 5],
 ) {
     for (ctrl_idx, control) in p.controls.iter().enumerate() {
         let kind = match control {
             Control::Table(_) => Some(0),
-            Control::Picture(_) => Some(1),
+            Control::Picture(_) | Control::Shape(_) => Some(1),
             Control::Equation(_) => Some(2),
+            Control::Footnote(_) => Some(3),
+            Control::Endnote(_) => Some(4),
             _ => None,
         };
         if let Some(kind) = kind {
@@ -921,19 +961,28 @@ pub(crate) fn paragraph_instance_id(p: &Paragraph) -> u32 {
         .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
-/// 링크 대상이 되는 개체(표·그림·도형·수식)의 인스턴스 ID.
+/// 링크·상호 참조 대상이 되는 개체(표·그림·도형·수식·각주·미주)의 인스턴스 ID.
 fn object_instance_id(control: &Control) -> Option<u32> {
     match control {
         Control::Table(t) => Some(t.common.instance_id),
         Control::Picture(p) => Some(p.common.instance_id),
         Control::Equation(e) => Some(e.common.instance_id),
         Control::Shape(s) => Some(s.common().instance_id),
+        Control::Footnote(n) => Some(n.instance_id),
+        Control::Endnote(n) => Some(n.instance_id),
         _ => None,
     }
 }
 
-/// 문서의 개요 링크(`?#번호;0;1;…`, 지금 문서)가 가리키는 문단 인스턴스 ID. HWPX 저장이 이
-/// 문단의 `hp:p id`를 지켜야 링크가 산다.
+/// 상호 참조 Command(`?#번호;종류;내용;링크;열기;`)의 대상 종류 번호(한컴 표·그림·수식·각주·미주·
+/// 개요·책갈피 차례)에서 개요. 하이퍼링크 대상 번호와는 다른 차례다.
+const XREF_COMMAND_OUTLINE: &str = "5";
+/// 상호 참조 대상 ID를 매길 때만 쓰는 각주·미주 종류(하이퍼링크 대상 번호 밖의 값).
+const XREF_TARGET_FOOTNOTE: u8 = 101;
+const XREF_TARGET_ENDNOTE: u8 = 102;
+
+/// 문서의 개요 링크(`?#번호;0;1;…`, 지금 문서)와 개요 상호 참조(`?#번호;5;…`)가 가리키는 문단
+/// 인스턴스 ID. HWPX 저장이 이 문단의 `hp:p id`를 지켜야 링크·참조가 산다.
 pub(crate) fn linked_outline_ids(
     doc: &crate::model::document::Document,
 ) -> std::collections::HashSet<u32> {
@@ -942,6 +991,15 @@ pub(crate) fn linked_outline_ids(
         walk_paragraphs(&sec.paragraphs, &mut |p| {
             for c in &p.controls {
                 let Control::Field(f) = c else { continue };
+                if f.field_type == FieldType::CrossRef {
+                    let mut parts = f.command.split(';');
+                    if let (Some(path), Some(XREF_COMMAND_OUTLINE)) = (parts.next(), parts.next()) {
+                        if let Some(id) = path.strip_prefix("?#").and_then(|n| n.parse().ok()) {
+                            ids.insert(id);
+                        }
+                    }
+                    continue;
+                }
                 if let Some(link) = hwp_link(&f.command) {
                     if link.path.is_empty() && link.target_type == LINK_TARGET_OUTLINE {
                         if let Some(id) = link.anchor.strip_prefix('#').and_then(|n| n.parse().ok())

@@ -115,10 +115,13 @@ pub struct ChartSeries {
     pub values: Vec<ChartPoint>,
     /// 라벨이 `c:multiLvlStrRef`(다층 카테고리)에서 왔는가.
     ///
-    /// 코퍼스 0건이다. 스캐너는 표지만 세우고 판단하지 않는다 — `multiLvlStrCache`
-    /// 는 캐시 목록에 없어 층 라벨이 실리지 않는다(`labels` 빈 목록). 라벨을 행
-    /// 머리로 쓰는 CSV 층이 이 표지를 보고 거부한다. 값 편집 자체는 막지 않는다.
+    /// 다층이면 `labels` 는 첫 `c:lvl`(축에 붙은 안쪽 층)이고, 바깥 층은 [`Self::label_levels`] 다.
+    /// `multiLvlStrCache` 는 개수 변경용 캐시 좌표(`ptCount`·삽입 앵커)를 싣지 않는다 — 다층
+    /// 라벨 블록은 통째로 다시 쓴다(`patch::set_category_levels`).
     pub labels_multi_level: bool,
+    /// 다층 카테고리의 바깥 층들 — OOXML `c:lvl` 순서(안쪽 층 다음 층이 0번)다. 바깥 층은
+    /// 묶음이 시작하는 점에만 `c:pt` 가 있어 `idx` 가 띄엄띄엄이다. 다층이 아니면 비어 있다.
+    pub label_levels: Vec<Vec<ChartPoint>>,
     /// [#5652] 둘러싼 plot 요소의 종류.
     pub plot: PlotKind,
     /// [#5652] `c:ser` qname 의 접두어(코퍼스 `"c:"`, 접두어 없으면 `""`). 스캐너는
@@ -270,6 +273,10 @@ struct ScanState {
     v_start: Option<usize>,
     /// 현재 계열의 라벨이 다층 참조에서 왔는가.
     multi_level: bool,
+    /// `multiLvlStrCache` 안인가. 층 점은 캐시 좌표 없이 거둔다.
+    in_multi_cache: bool,
+    /// 지금 몇 번째 `c:lvl` 안인가(첫 층 0). 다음 `c:lvl` 이 열릴 때 늘린다.
+    lvl: Option<usize>,
     /// [#5652] 지금 둘러싼 plot 요소의 종류. plot 요소 밖이면 `Other`.
     plot: PlotKind,
     /// [#5652] 현재 `<c:ser>` 여는 태그 `<` 오프셋.
@@ -301,6 +308,8 @@ impl ScanState {
             cur_idx: None,
             v_start: None,
             multi_level: false,
+            in_multi_cache: false,
+            lvl: None,
             plot: PlotKind::Other,
             ser_start: 0,
             pt_start: None,
@@ -356,6 +365,7 @@ impl ScanState {
         match self.section {
             Section::None => false,
             Section::Tx => true,
+            Section::Cat if self.in_multi_cache => self.lvl.is_some() && self.cur_idx.is_some(),
             _ => self.in_cache && self.cur_idx.is_some(),
         }
     }
@@ -513,6 +523,16 @@ fn push_point(state: &mut ScanState, point: ChartPoint) {
     let Some(cur) = state.cur.as_mut() else {
         return;
     };
+    // 다층 캐시의 바깥 층(둘째 `c:lvl` 부터)은 따로 싣는다. 첫 층은 축 라벨이다.
+    if section == Section::Cat && state.in_multi_cache {
+        if let Some(level) = state.lvl.filter(|&level| level > 0) {
+            if cur.label_levels.len() < level {
+                cur.label_levels.resize_with(level, Vec::new);
+            }
+            cur.label_levels[level - 1].push(point);
+            return;
+        }
+    }
     match section {
         Section::Tx => {
             if cur.name.is_none() {
@@ -607,6 +627,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             labels: Vec::new(),
                             values: Vec::new(),
                             labels_multi_level: false,
+                            label_levels: Vec::new(),
                             plot: state.plot,
                             prefix: prefix_of(e),
                             element_span: pos_before..pos_before,
@@ -640,6 +661,13 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                         state.symbol_start = Some(pos_before);
                     }
                     b"multiLvlStrRef" => state.multi_level = true,
+                    b"multiLvlStrCache" => {
+                        state.in_multi_cache = true;
+                        state.lvl = None;
+                    }
+                    b"lvl" if state.in_multi_cache => {
+                        state.lvl = Some(state.lvl.map_or(0, |level| level + 1));
+                    }
                     b"numCache" | b"numLit" | b"strCache" | b"strLit" => state.in_cache = true,
                     b"pt" => {
                         state.cur_idx = Some(pt_index(e));
@@ -688,6 +716,16 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                         if state.in_cache {
                             if let Some(block) = state.block.as_mut() {
                                 block.insert_at = Some(tag_range.end);
+                            }
+                        }
+                    }
+                    // 빈 층 `<c:lvl/>` 도 층 번호를 차지한다.
+                    b"lvl" if state.in_multi_cache => {
+                        let level = state.lvl.map_or(0, |level| level + 1);
+                        state.lvl = Some(level);
+                        if let (Some(cur), true) = (state.cur.as_mut(), level > 0) {
+                            if cur.label_levels.len() < level {
+                                cur.label_levels.resize_with(level, Vec::new);
                             }
                         }
                     }
@@ -764,6 +802,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             }
                         }
                     }
+                    b"multiLvlStrCache" => state.in_multi_cache = false,
                     b"numCache" | b"numLit" | b"strCache" | b"strLit" => {
                         if state.in_cache {
                             if let Some(block) = state.block.as_mut() {
@@ -785,6 +824,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                         }
                         state.section = Section::None;
                         state.in_cache = false;
+                        state.in_multi_cache = false;
                         state.cur_idx = None;
                         state.block = None;
                         state.sp_pr_depth = 0;
@@ -845,15 +885,9 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
     for (si, series) in state.series.iter().enumerate() {
         let scatter = series.axis == SeriesAxis::Scatter;
         let blocks: [(&'static str, &[ChartPoint], bool); 2] = [
-            // 다층 카테고리의 labels 는 면제한다. 지금은 `multiLvlStrCache` 가 캐시
-            // 목록에 없어 층 라벨이 실리지도 않지만(빈 목록 — 자명 통과), 실리게
-            // 되면 idx 가 층마다 0..n-1 로 **반복되는 것이 정상 형상**이라 이 검사를
-            // 통과할 수 없다. values 는 다층 여부와 무관하게 검사한다.
-            (
-                if scatter { "xVal" } else { "cat" },
-                &series.labels,
-                series.labels_multi_level,
-            ),
+            // 다층 카테고리의 안쪽 층(labels)도 점마다 하나라 순차여야 한다. 바깥 층은 묶음
+            // 시작 점에만 있어 띄엄띄엄인 것이 정상이라 검사하지 않는다(label_levels).
+            (if scatter { "xVal" } else { "cat" }, &series.labels, false),
             (if scatter { "yVal" } else { "val" }, &series.values, false),
         ];
         for (block, points, multi_level_exempt) in blocks {
@@ -1196,12 +1230,7 @@ mod tests {
         );
     }
 
-    /// 다층 카테고리(`c:multiLvlStrRef`) 문서는 여전히 읽힌다 — 면제의 회귀 가드.
-    ///
-    /// 층 라벨은 idx 가 층마다 0..n-1 로 반복되는 것이 정상 형상이라 순차 검사
-    /// 대상이 아니다. 현재 스캐너는 `multiLvlStrCache` 를 캐시 목록에 넣지 않아
-    /// 층 라벨을 싣지도 않는다(빈 목록) — 표지(`labels_multi_level`)만 세운다.
-    /// 값 쪽은 다층 여부와 무관하게 검사된다.
+    /// 다층 카테고리(`c:multiLvlStrRef`) 문서는 첫 층을 라벨로, 다음 층을 바깥 층으로 읽는다.
     #[test]
     fn multi_level_labels_keep_the_document_readable() {
         let xml = concat!(
@@ -1216,8 +1245,13 @@ mod tests {
             r#"</c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
         );
         let data = scan_chart_values(xml.as_bytes()).expect("다층 라벨 문서는 읽혀야 한다");
-        assert!(data.series[0].labels_multi_level);
-        assert!(data.series[0].labels.is_empty(), "층 라벨은 실리지 않는다");
-        assert_eq!(data.series[0].values.len(), 2, "값은 그대로 읽힌다");
+        let series = &data.series[0];
+        assert!(series.labels_multi_level);
+        let texts =
+            |points: &[ChartPoint]| points.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&series.labels), ["상반기", "하반기"]);
+        assert_eq!(series.label_levels.len(), 1);
+        assert_eq!(texts(&series.label_levels[0]), ["1월", "7월"]);
+        assert_eq!(series.values.len(), 2, "값은 그대로 읽힌다");
     }
 }

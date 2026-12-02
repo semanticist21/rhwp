@@ -1339,6 +1339,17 @@ impl LayoutEngine {
                 bin_data_content,
                 styles,
             );
+            self.layout_caption_shapes(
+                tree,
+                parent_node,
+                para,
+                &caption_area,
+                para_y_before_layout,
+                caption_owner.map_or(0, |owner| owner.sec_idx),
+                ctx.as_ref(),
+                styles,
+                bin_data_content,
+            );
             // 글자처럼 취급하지 않은 캡션 수식은 캡션 칸을 기준으로 개체 위치에 띄운다.
             for (ci, ctrl) in para.controls.iter().enumerate() {
                 let Control::Equation(eq) = ctrl else {
@@ -1359,6 +1370,12 @@ impl LayoutEngine {
                     &caption_area,
                     para_y_before_layout,
                     Alignment::Left,
+                    &super::floating_equation::EquationCaptionHost {
+                        styles,
+                        bin_data_content,
+                        outer: ctx.as_ref(),
+                        editable: ctx.is_some(),
+                    },
                 );
                 if let Some(node) = parent_node.children.last_mut() {
                     // 글줄 수식처럼 캡션 주인 개체와 캡션 칸·문단을 단다.
@@ -1447,6 +1464,83 @@ impl LayoutEngine {
                 bin_data_content,
                 host_align,
                 None,
+            );
+        }
+    }
+
+    /// 캡션 문단의 도형(글상자·글맵시 포함)을 그린다. 글자처럼 취급 도형은 글줄 조판이 등록한
+    /// 자리에, 떠 있는 도형은 캡션 칸을 기준으로 개체 위치에 놓는다. 캡션 조판은 글줄을 개체
+    /// 둘레로 흘리지 않으므로 떠 있는 도형은 배치와 무관하게 자리에만 그린다(캡션 그림과 같다).
+    #[allow(clippy::too_many_arguments)]
+    fn layout_caption_shapes(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent_node: &mut RenderNode,
+        para: &Paragraph,
+        caption_area: &LayoutRect,
+        para_y: f64,
+        section_index: usize,
+        cell_ctx: Option<&super::CellContext>,
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) {
+        let anchor_y = para
+            .line_segs
+            .first()
+            .filter(|seg| seg.vertical_pos >= 0)
+            .map(|seg| caption_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi))
+            .unwrap_or(para_y);
+        for (ci, ctrl) in para.controls.iter().enumerate() {
+            let Control::Shape(shape) = ctrl else {
+                continue;
+            };
+            let common = shape.common();
+            let width = hwpunit_to_px(common.width as i32, self.dpi);
+            let height = hwpunit_to_px(common.height as i32, self.dpi);
+            let (x, y) = if common.treat_as_char {
+                // 문맥이 없는 캡션 글줄은 본문 문단 열쇠로 자리를 등록하므로 읽지 않는다.
+                let Some(position) = cell_ctx.and_then(|ctx| {
+                    tree.get_inline_shape_position(section_index, 0, ci, Some(ctx))
+                }) else {
+                    continue;
+                };
+                position
+            } else {
+                let area = LayoutRect {
+                    x: caption_area.x,
+                    y: anchor_y,
+                    width: caption_area.width,
+                    height: height.max(caption_area.height),
+                };
+                self.compute_object_position(
+                    common,
+                    width,
+                    height,
+                    &area,
+                    &area,
+                    &area,
+                    &area,
+                    anchor_y,
+                    Alignment::Left,
+                )
+            };
+            self.layout_shape_object(
+                tree,
+                parent_node,
+                shape,
+                x,
+                y,
+                width,
+                height,
+                section_index,
+                cell_ctx.map_or(0, |ctx| ctx.parent_para_index),
+                ci,
+                styles,
+                bin_data_content,
+                &std::collections::HashMap::new(),
+                cell_ctx.map_or(&[], |ctx| ctx.path.as_slice()),
+                None,
+                false,
             );
         }
     }

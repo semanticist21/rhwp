@@ -507,8 +507,8 @@ impl DocumentCore {
                 width as i64 - paragraph_margin - outer_width
             };
         if available_width < i64::from(col_count) {
-            return Err(crate::error::HwpError::RenderError(
-                "표를 넣을 가로 공간이 부족합니다. 문단이나 셀의 여백을 줄여 주세요".to_string(),
+            return Err(crate::error::HwpError::refusal(
+                "표를 넣을 가로 공간이 부족합니다. 문단이나 셀의 여백을 줄여 주세요",
             ));
         }
         let available_width = available_width as u32;

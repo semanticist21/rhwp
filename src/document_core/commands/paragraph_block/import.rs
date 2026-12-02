@@ -182,7 +182,7 @@ impl DocumentCore {
             .sections
             .iter()
             .position(|sec| !sec.section_def.master_pages.is_empty())
-            .ok_or_else(|| invalid("가져올 바탕쪽이 없습니다"))?;
+            .ok_or_else(|| HwpError::refusal("가져올 바탕쪽이 없습니다"))?;
         self.import_master_pages_from_section(section_idx, source, from)
     }
 
@@ -203,7 +203,7 @@ impl DocumentCore {
             .section_def
             .master_pages;
         if masters.is_empty() {
-            return Err(invalid("가져올 바탕쪽이 없습니다"));
+            return Err(HwpError::refusal("가져올 바탕쪽이 없습니다"));
         }
         // 고치기 전에 이 구역의 원본 바탕쪽 레코드를 버릴 수 있는지 본다.
         self.raw_master_release_plan(section_idx)?;

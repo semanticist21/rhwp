@@ -949,11 +949,23 @@ fn parse_equation_control(ctrl_data: &[u8], child_records: &[Record]) -> Control
         ..Default::default()
     };
 
-    // HWPTAG_EQEDIT 자식 레코드 탐색
-    if let Some(eq_rec) = child_records
+    // 캡션: CTRL_HEADER 바로 뒤 직계 LIST_HEADER(+캡션 문단)가 EQEDIT 앞에 온다(hwplib ForControlEquation).
+    let direct_level = child_records.iter().map(|r| r.level).min();
+    let eqedit_idx = child_records
         .iter()
-        .find(|r| r.tag_id == tags::HWPTAG_EQEDIT)
-    {
+        .position(|r| r.tag_id == tags::HWPTAG_EQEDIT && Some(r.level) == direct_level);
+    if let (Some(first), Some(end)) = (child_records.first(), eqedit_idx) {
+        if first.tag_id == tags::HWPTAG_LIST_HEADER && end > 0 {
+            equation.caption = Some(parse_caption(&child_records[..end]));
+        }
+    }
+
+    // HWPTAG_EQEDIT 자식 레코드 탐색
+    if let Some(eq_rec) = eqedit_idx.map(|i| &child_records[i]).or_else(|| {
+        child_records
+            .iter()
+            .find(|r| r.tag_id == tags::HWPTAG_EQEDIT)
+    }) {
         let data = &eq_rec.data;
         let mut r = ByteReader::new(data);
 

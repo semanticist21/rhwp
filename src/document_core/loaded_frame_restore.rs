@@ -70,6 +70,9 @@ impl<'a> PersistenceInputs<'a> {
                     Control::Picture(picture) => {
                         self.caption_with_storage(picture.caption.as_ref(), storage)?
                     }
+                    Control::Equation(picture) => {
+                        self.caption_with_storage(picture.caption.as_ref(), storage)?
+                    }
                     Control::Shape(shape) => self.shape_with_storage(shape, storage)?,
                     Control::Header(header) => {
                         self.visit_with_storage(&header.paragraphs, storage)?

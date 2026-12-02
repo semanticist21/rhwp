@@ -4174,7 +4174,7 @@ fn inline_control_line_height_hwp(para: &Paragraph) -> Option<i32> {
             }
             Control::Table(table) if table.common.treat_as_char => Some(table.common.height as i32),
             Control::Equation(eq) if eq.common.treat_as_char => {
-                Some(crate::renderer::equation::flow_height_hwp(eq) as i32)
+                Some(crate::renderer::equation::line_flow_metrics_hwp(eq).1 as i32)
             }
             Control::Form(form) if form.common.treat_as_char => Some(form.height as i32),
             _ => None,
@@ -4209,7 +4209,7 @@ pub(crate) fn inline_control_size_hwp_with_storage<S: crate::storage::Storage>(
             }
             Control::Equation(eq) if eq.common.treat_as_char => (
                 crate::renderer::equation::inline_box::horizontal_metrics(eq).occupied_width_hwp(),
-                crate::renderer::equation::flow_height_hwp(eq) as i32,
+                crate::renderer::equation::line_flow_metrics_hwp(eq).1 as i32,
             ),
             Control::Form(form) if form.common.treat_as_char => {
                 (form.width as i32, form.height as i32)
@@ -4305,7 +4305,7 @@ fn inline_control_spacing_height_hwp(control: &Control) -> Option<i32> {
         Control::Equation(equation)
             if equation.common.treat_as_char && equation.common.affect_line_spacing =>
         {
-            Some(crate::renderer::equation::flow_height_hwp(equation) as i32)
+            Some(crate::renderer::equation::line_flow_metrics_hwp(equation).1 as i32)
         }
         _ => None,
     }
@@ -4384,7 +4384,7 @@ fn flow_inline_baseline_hwp(control: &Control, _height_hwp: i32) -> Option<i32> 
     match control {
         // 현재 브랜치의 공통 수식 메트릭을 일반 흐름과 편집 프레임이 함께 소비한다.
         Control::Equation(equation) => {
-            let baseline = crate::renderer::equation::flow_metrics_hwp(equation).2;
+            let baseline = crate::renderer::equation::line_flow_metrics_hwp(equation).2;
             (baseline > 0).then_some(baseline)
         }
         _ => None,
@@ -5054,7 +5054,7 @@ fn apply_reflowed_equation_row_metrics(
         let mut affects_spacing = false;
         let seg = &mut segments[line];
         for equation in &equations[line] {
-            let (_, height, baseline) = crate::renderer::equation::flow_metrics_hwp(equation);
+            let (_, height, baseline) = crate::renderer::equation::line_flow_metrics_hwp(equation);
             let height = height as i32;
             seg.line_height = seg.line_height.max(height);
             seg.text_height = seg.text_height.max(height);
@@ -5692,11 +5692,12 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                 .filter_map(|control| match control {
                     Control::Equation(equation)
                         if equation.common.treat_as_char
-                            && crate::renderer::equation::flow_height_hwp(equation) as i32
+                            && crate::renderer::equation::line_flow_metrics_hwp(equation).1
+                                as i32
                                 == height_hwp
                             && equation.baseline > 0 =>
                     {
-                        Some(crate::renderer::equation::flow_metrics_hwp(equation).2)
+                        Some(crate::renderer::equation::line_flow_metrics_hwp(equation).2)
                     }
                     _ => None,
                 })

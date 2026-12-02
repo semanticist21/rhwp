@@ -68,6 +68,9 @@ pub struct OoxmlChart {
     pub legend_size_pt: Option<f64>,
     pub series: Vec<OoxmlSeries>,
     pub categories: Vec<String>,
+    /// 다층 카테고리의 바깥 층 — OOXML `c:lvl` 순서(축에 붙은 층 다음이 0번)다. 각 층은 점
+    /// 자리마다 한 칸이며 묶음이 이어지는 칸은 빈 문자열이다(뒤쪽 빈 칸은 생략될 수 있다).
+    pub category_levels: Vec<Vec<String>>,
     /// 시리즈 중 하나라도 보조축을 쓰면 true
     pub has_secondary_axis: bool,
     /// [#6624] `c:plotArea` 의 축 선언(`c:catAx`/`c:valAx`/`c:dateAx`/`c:serAx`) — 문서 순서.

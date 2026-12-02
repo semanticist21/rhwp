@@ -72,6 +72,10 @@ struct ParseState {
     in_tx: bool,
     in_cat: bool,
     collect_categories: bool,
+    // 다층 카테고리 캐시(`c:multiLvlStrCache`) 안인가, 지금 몇 번째 `c:lvl` 인가, 지금 점의 idx.
+    in_multi_cache: bool,
+    cat_lvl: Option<usize>,
+    cat_pt_idx: usize,
     in_val: bool,
     in_x_val: bool, // c:xVal (분산형 X 값)
     in_y_val: bool, // c:yVal (분산형 Y 값)
@@ -565,6 +569,18 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
                 };
             }
         }
+        b"multiLvlStrCache" => {
+            st.in_multi_cache = true;
+            st.cat_lvl = None;
+        }
+        b"lvl" if st.in_multi_cache => {
+            st.cat_lvl = Some(st.cat_lvl.map_or(0, |level| level + 1));
+        }
+        b"pt" if st.in_multi_cache => {
+            st.cat_pt_idx = attr_val(e, "idx")
+                .and_then(|idx| idx.parse().ok())
+                .unwrap_or(0);
+        }
         b"v" => {
             st.in_v = true;
             st.cur_text_buf.clear();
@@ -771,8 +787,21 @@ fn handle_end(name: &[u8], chart: &mut OoxmlChart, st: &mut ParseState) {
                         ser.name = text;
                     }
                 } else if st.in_cat {
-                    if st.collect_categories {
-                        chart.categories.push(text);
+                    // 다층 카테고리는 첫 층이 축 라벨이고, 바깥 층은 묶음 시작 점에만 있다.
+                    match st.cat_lvl.filter(|&level| st.in_multi_cache && level > 0) {
+                        Some(level) if st.collect_categories => {
+                            if chart.category_levels.len() < level {
+                                chart.category_levels.resize_with(level, Vec::new);
+                            }
+                            let row = &mut chart.category_levels[level - 1];
+                            if row.len() <= st.cat_pt_idx {
+                                row.resize(st.cat_pt_idx + 1, String::new());
+                            }
+                            row[st.cat_pt_idx] = text;
+                        }
+                        Some(_) => {}
+                        None if st.collect_categories => chart.categories.push(text),
+                        None => {}
                     }
                 } else if st.in_val || st.in_y_val {
                     if let Ok(v) = text.parse::<f64>() {
@@ -811,6 +840,7 @@ fn handle_end(name: &[u8], chart: &mut OoxmlChart, st: &mut ParseState) {
             st.in_cat = false;
             st.collect_categories = false;
         }
+        b"multiLvlStrCache" => st.in_multi_cache = false,
         b"val" => st.in_val = false,
         b"dPt" => st.in_d_pt = false,
         b"dLbls" => st.in_d_lbls = false,

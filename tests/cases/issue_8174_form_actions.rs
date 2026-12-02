@@ -319,8 +319,9 @@ fn compressed_script_producers_still_export_to_hwpx() {
 }
 
 /// [#8374] HWP 저장은 `DefaultJScript` 를 그 파일의 압축 비트에 맞춰 쓴다. HWPX 원본을
-/// 비압축 HWP 로 쓰면 스크립트도 원문(글자 수 + UTF-16LE)이어야 하고, 내용은 원본 HWPX
-/// 의 `Scripts/*` 와 같다.
+/// 스크립트는 파일 압축 형식을 따른다(비압축 HWP 면 원문 글자 수 + UTF-16LE, 압축 HWP 면 그
+/// deflate). HWPX 출처의 HWP 저장은 어댑터를 거쳐 한컴 HWP 처럼 압축본이 된다. 내용은 원본
+/// HWPX 의 `Scripts/*` 와 같다.
 #[test]
 fn hwp_export_stores_scripts_in_the_file_compression_form() {
     let original = sample();
@@ -337,7 +338,6 @@ fn hwp_export_stores_scripts_in_the_file_compression_form() {
             .to_vec(),
     ];
     let reopened = DocumentCore::from_bytes(&original.export_hwp_native().unwrap()).unwrap();
-    assert!(!reopened.document().header.compressed);
     let stream = &reopened
         .document()
         .extra_streams
@@ -345,5 +345,15 @@ fn hwp_export_stores_scripts_in_the_file_compression_form() {
         .find(|(p, _)| p.trim_start_matches('/') == "Scripts/DefaultJScript")
         .unwrap()
         .1;
-    assert_eq!(raw_script_parts(stream), expected);
+    let raw = if reopened.document().header.compressed {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::DeflateDecoder::new(stream.as_slice())
+            .read_to_end(&mut out)
+            .expect("압축 HWP 의 스크립트는 deflate 다");
+        out
+    } else {
+        stream.clone()
+    };
+    assert_eq!(raw_script_parts(&raw), expected);
 }

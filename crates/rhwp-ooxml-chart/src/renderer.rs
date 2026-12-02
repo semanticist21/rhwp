@@ -2202,6 +2202,23 @@ fn render_category_labels_at(
                 ));
             }
         }
+    } // 다층 카테고리의 바깥 층 — 안쪽 라벨 아래에 한 줄씩, 묶음(다음 글이 있는 칸 앞까지) 가운데에 놓는다.
+    if paint_axis && cartesian_layout::outer_category_rows(chart, horizontal) > 0 {
+        let base = py + ph + layout.bottom_reservation(chart, false) - FRAME_PAD;
+        for (row, level) in chart.category_levels.iter().enumerate() {
+            let y = base + font * cartesian_layout::OUTER_ROW_EM * (row as f64 + 1.0);
+            let starts: Vec<usize> = (0..cat_count)
+                .filter(|&i| level.get(i).is_some_and(|t| !t.is_empty()))
+                .collect();
+            for (k, &start) in starts.iter().enumerate() {
+                let end = starts.get(k + 1).copied().unwrap_or(cat_count);
+                let cx = px + cat_span * (start + end) as f64 / 2.0;
+                svg.push_str(&format!(
+                    "<text class=\"hwp-chart-cat-level\" x=\"{:.2}\" y=\"{:.2}\" font-family=\"inherit\" font-size=\"{:.2}\" fill=\"{}\" text-anchor=\"middle\" dominant-baseline=\"text-after-edge\">{}</text>\n",
+                    cx, y, font, hancom_default::TEXT_COLOR, xml_escape(&level[start])
+                ));
+            }
+        }
     }
 }
 

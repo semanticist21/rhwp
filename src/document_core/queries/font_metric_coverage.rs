@@ -783,6 +783,18 @@ fn walk_paragraphs(
                         )?;
                     }
                 }
+                Control::Equation(picture) => {
+                    if let Some(caption) = &picture.caption {
+                        walk_paragraphs(
+                            core,
+                            &caption.paragraphs,
+                            context | CTX_CAPTION,
+                            stats,
+                            budget,
+                            depth + 1,
+                        )?;
+                    }
+                }
                 Control::Header(header) => {
                     walk_paragraphs(
                         core,

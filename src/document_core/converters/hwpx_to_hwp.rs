@@ -452,17 +452,20 @@ fn fold_hwpx_chart_ole_for_hwp(doc: &mut Document, report: &mut AdapterReport) {
         }
         match ole.chart_switch_fallback.take() {
             Some(fallback) => {
-                // 편집한 차트의 인라인 속성은 저장용 대체 OLE에도 유지한다.
-                let treat_as_char = ole.common.treat_as_char;
-                // [#4319] 파서가 `<hp:chart>` 와 `<hp:default><hp:ole>` 양쪽의
-                // `<hp:caption>` 을 읽는다. 실물은 두 브랜치가 같은 캡션을 중복
-                // 기록하지만, chart 쪽에만 있는 경우 fallback 채택으로 조용히
-                // 사라지지 않게 이월한다.
-                let chart_caption = ole.caption.take();
-                *ole = *fallback;
-                ole.common.treat_as_char = treat_as_char;
+                // 편집은 바깥 차트(`<hp:chart>`)에만 닿는다. 대체 OLE 에서는 HWP5 저장소
+                // 참조(bin_data_id·instance_id·rotate_image·drawing_aspect)만 가져오고,
+                // 배치·크기·설명·선·캡션은 바깥 차트 값을 쓴다. 대체 OLE 를 통째로 쓰면
+                // 앱에서 바꾼 설명·선·위치가 HWP 저장에서 사라진다.
+                let chart = std::mem::replace(ole, *fallback);
+                let instance_id = ole.common.instance_id;
+                ole.common = chart.common;
+                ole.common.instance_id = instance_id;
+                ole.drawing.border_line = chart.drawing.border_line;
+                // [#4319] 파서가 양쪽 `<hp:caption>` 을 읽는다. 원본 대체 OLE 캡션은 그대로 두고
+                // (화면에서 고친 캡션은 저장 전에 앱이 대체 OLE 에도 적는다), 대체 OLE 에 캡션이
+                // 없을 때만 바깥 캡션을 이월한다.
                 if ole.caption.is_none() {
-                    ole.caption = chart_caption;
+                    ole.caption = chart.caption;
                 }
                 debug_assert!(
                     ole.chart_id_ref.is_none() && ole.chart_switch_fallback.is_none(),
@@ -1298,7 +1301,12 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
                 }
                 Control::Shape(shape) => walk_shape(shape, source_is_hwpx, storage)?,
                 // [#4367] 수식 EQEDIT 계약 정규화 — 위 normalize_equation_for_hwp 참조.
-                Control::Equation(eq) => normalize_equation_for_hwp(eq, storage)?,
+                Control::Equation(eq) => {
+                    normalize_equation_for_hwp(eq, storage)?;
+                    if let Some(caption) = &mut eq.caption {
+                        walk_caption(caption, source_is_hwpx, storage)?;
+                    }
+                }
                 Control::Table(table) => {
                     for cell in &mut table.cells {
                         walk_paragraphs(&mut cell.paragraphs, source_is_hwpx, storage)?;
@@ -1851,7 +1859,17 @@ fn adapt_paragraph_with_context<S: crate::storage::Storage>(
                 materialize_picture_caption_common_attr(pic, report);
             }
             Control::Shape(shape) => adapt_shape_with_context(shape, report, context, storage)?,
-            Control::Equation(eq) => adapt_equation(eq, report),
+            Control::Equation(eq) => {
+                adapt_equation(eq, report);
+                if let Some(caption) = &mut eq.caption {
+                    adapt_paragraphs_with_context(
+                        &mut caption.paragraphs,
+                        report,
+                        context,
+                        storage,
+                    )?;
+                }
+            }
             // 각주/미주/숨은설명 문단도 body 문단과 동일하게 보강해야 한다.
             // bin 참조 수집·리맵 워크(collect_bin_order/remap_bin_refs)는 이미 이들을
             // 재귀하므로 adapt 워크만 빠져 있으면, 이 안의 그림 href·표 ctrl_data 등이
@@ -2151,7 +2169,12 @@ fn materialize_object_attr_bit28(doc: &mut Document, report: &mut AdapterReport)
                 }
             }
             Control::Shape(shape) => walk_shape(shape, all, page_frame, report),
-            Control::Equation(eq) => stamp(&mut eq.common, on, report),
+            Control::Equation(eq) => {
+                stamp(&mut eq.common, on, report);
+                if let Some(caption) = &mut eq.caption {
+                    walk_paragraphs(&mut caption.paragraphs, all, page_frame, report);
+                }
+            }
             Control::Header(header) => walk_paragraphs(&mut header.paragraphs, all, true, report),
             Control::Footer(footer) => walk_paragraphs(&mut footer.paragraphs, all, true, report),
             Control::Footnote(note) => {

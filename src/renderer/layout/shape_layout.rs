@@ -1299,6 +1299,12 @@ impl LayoutEngine {
                 paper_area,
                 para_y,
                 alignment,
+                &super::floating_equation::EquationCaptionHost {
+                    styles,
+                    bin_data_content,
+                    outer: None,
+                    editable: true,
+                },
             );
             return;
         }
@@ -5539,6 +5545,12 @@ impl LayoutEngine {
                             &inner_area,
                             inline_y,
                             para_alignment,
+                            &super::floating_equation::EquationCaptionHost {
+                                styles,
+                                bin_data_content,
+                                outer: None,
+                                editable: false,
+                            },
                         );
                         if let Some(node) = textbox_node.children.last_mut() {
                             let mut path = parent_cell_path.to_vec();

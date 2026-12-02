@@ -119,7 +119,7 @@ fn try_refresh_rows<S: crate::storage::Storage>(
                     let old_baseline =
                         old_height.saturating_mul(i32::from(equation.baseline)) / 100;
                     let (_, height, baseline) =
-                        crate::renderer::equation::flow_metrics_hwp(equation);
+                        crate::renderer::equation::line_flow_metrics_hwp(equation);
                     let height = height as i32;
                     old_ascent = old_ascent.max(old_baseline);
                     old_logical_height = old_logical_height.max(old_height);

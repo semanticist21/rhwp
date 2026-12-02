@@ -17,6 +17,7 @@
 
 mod auto_numbers;
 pub(crate) use auto_numbers::{assign_auto_numbers, assign_auto_numbers_from_fields};
+pub use auto_numbers::{body_object_numbers, BodyObjectNumber};
 
 pub mod bin_data;
 pub mod body_text;

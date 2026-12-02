@@ -76,11 +76,19 @@ type PdfImportInput = JsValue;
 #[cfg(not(target_arch = "wasm32"))]
 type PdfImportInput = [u8];
 
+/// 사용자 안내 거절(`HwpError::Refusal`)을 던질 때 JS `Error`의 name. 앱은 이것으로 내부 오류와 가른다.
+pub const REFUSAL_ERROR_NAME: &str = "HwpRefusal";
+
 /// WASM에서는 JS `Error`로 던져, 받은 쪽 오류에 엔진을 부른 JS 호출 스택이 남게 한다.
+/// 사용자 안내 거절은 name을 [`REFUSAL_ERROR_NAME`]으로 바꿔 보낸다.
 #[cfg(target_arch = "wasm32")]
 impl From<HwpError> for JsValue {
     fn from(err: HwpError) -> Self {
-        js_sys::Error::new(&err.to_string()).into()
+        let error = js_sys::Error::new(&err.to_string());
+        if matches!(err, HwpError::Refusal(_)) {
+            error.set_name(REFUSAL_ERROR_NAME);
+        }
+        error.into()
     }
 }
 
@@ -9270,6 +9278,15 @@ impl HwpDocument {
         self.core.set_ccl_license_mark(flag).map_err(|e| e.into())
     }
 
+    /// 문서 정보 > 저작권에 공공누리를 적는다. `flag`는 조건 비트(1 상업적 이용 금지, 2 변경 금지),
+    /// `lang`은 공공누리 지원 국가(6 한국, 15 미국)다.
+    #[wasm_bindgen(js_name = setKoglLicenseMark)]
+    pub fn set_license_mark_kogl(&mut self, flag: u32, lang: u32) -> Result<(), JsValue> {
+        self.core
+            .set_kogl_license_mark(flag, lang)
+            .map_err(|e| e.into())
+    }
+
     /// 사용자 금칙 문자 `{lineStart, lineEnd, defaultLineStart, defaultLineEnd}`. 빈 문자열은 기본 값.
     #[wasm_bindgen(js_name = getForbiddenChars)]
     pub fn get_forbidden_chars(&self) -> String {
@@ -11370,7 +11387,7 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&format!("스타일 이름 목록을 읽지 못했습니다: {e}")))?;
         let ids = self
             .import_styles_native(&source.core.document, &names, overwrite)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            .map_err(JsValue::from)?;
         Ok(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()))
     }
 

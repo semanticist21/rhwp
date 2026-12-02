@@ -957,9 +957,7 @@ impl DocumentCore {
                             if table.common.treat_as_char
                                 && occupied as f64 > f64::from(width) - margin
                             {
-                                return Err(HwpError::RenderError(
-                                    "표를 넣을 가로 공간이 부족합니다. 문단이나 셀의 여백을 줄여 주세요"
-                                        .into(),
+                                return Err(HwpError::refusal("표를 넣을 가로 공간이 부족합니다. 문단이나 셀의 여백을 줄여 주세요",
                                 ));
                             }
                         }

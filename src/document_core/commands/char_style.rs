@@ -224,6 +224,11 @@ fn visit_nested_paragraphs(
                     list(&mut c.paragraphs, f);
                 }
             }
+            Control::Equation(pic) => {
+                if let Some(c) = &mut pic.caption {
+                    list(&mut c.paragraphs, f);
+                }
+            }
             Control::Shape(s) => shape(s, f),
             Control::Header(h) => list(&mut h.paragraphs, f),
             Control::Footer(h) => list(&mut h.paragraphs, f),
@@ -280,6 +285,11 @@ fn collect_paragraph_paths(
                 }
             }
             Control::Picture(p) => {
+                if let Some(c) = &p.caption {
+                    lists.push((0, &c.paragraphs));
+                }
+            }
+            Control::Equation(p) => {
                 if let Some(c) = &p.caption {
                     lists.push((0, &c.paragraphs));
                 }

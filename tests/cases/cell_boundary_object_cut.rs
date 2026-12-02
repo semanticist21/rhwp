@@ -207,7 +207,7 @@ fn invalid_cell_ranges_keep_document_and_clipboard() {
 }
 
 #[test]
-fn cell_boundary_with_field_is_rejected_before_mutation() {
+fn cell_boundary_with_field_or_coanchored_objects_deletes_selected_objects() {
     for flat in [true, false] {
         for coanchored in [false, true] {
             let (mut core, path) = fixture(1, false);
@@ -222,11 +222,31 @@ fn cell_boundary_with_field_is_rejected_before_mutation() {
                     .push(Control::Field(Field::default()));
             }
             core.set_document(document);
-            let before = format!("{:?}", core.document());
-            let events = core.serialize_event_log();
-            assert!(delete(&mut core, &path, flat, (0, 0), (2, 2)).is_err());
-            assert_eq!(format!("{:?}", core.document()), before);
-            assert_eq!(core.serialize_event_log(), events);
+            delete(&mut core, &path, flat, (0, 0), (2, 2)).unwrap();
+            let after = cell(core.document(), &path);
+            assert_eq!(after.len(), 1);
+            assert_eq!(
+                after[0].text, "끝말",
+                "flat={flat}, coanchored={coanchored}"
+            );
+            assert_eq!(names(after), ["끝 문단 밖"]);
+            let fields = after[0]
+                .controls
+                .iter()
+                .filter(|c| matches!(c, Control::Field(_)))
+                .count();
+            assert_eq!(fields, usize::from(!coanchored), "범위 밖 필드는 남는다");
+            if coanchored {
+                for bytes in [
+                    core.export_hwp_native().unwrap(),
+                    core.export_hwpx_native().unwrap(),
+                ] {
+                    let reopened = HwpDocument::from_bytes(&bytes).unwrap();
+                    let saved = cell(reopened.document(), &path);
+                    assert_eq!(saved[0].text, "끝말");
+                    assert_eq!(names(saved), ["끝 문단 밖"]);
+                }
+            }
         }
     }
 }
@@ -264,7 +284,38 @@ fn empty_cell_ranges_keep_tail_objects_raw_stream_and_events() {
     }
 }
 
-fn reject_boundary_metadata(
+/// 범위 태그·형광펜이 덮은 글자. 형광펜 표지가 있으면 그것을, 없으면 범위 태그를 본다.
+fn highlighted(p: &Paragraph) -> String {
+    let chars: Vec<char> = p.text.chars().collect();
+    let mut covered = vec![false; chars.len()];
+    if p.markpen_marks.is_empty() {
+        for tag in &p.range_tags {
+            for (i, &offset) in p.char_offsets.iter().enumerate() {
+                covered[i] |= tag.start <= offset && offset < tag.end;
+            }
+        }
+    } else {
+        let mut from = None;
+        for mark in &p.markpen_marks {
+            match (&mark.color, from) {
+                (Some(_), _) => from = Some(mark.char_idx),
+                (None, Some(start)) => {
+                    covered[start..mark.char_idx.min(chars.len())].fill(true);
+                    from = None;
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    chars
+        .iter()
+        .zip(covered)
+        .filter_map(|(c, on)| on.then_some(*c))
+        .collect()
+}
+
+/// 첫 세 글자를 덮은 범위 태그·형광펜이 있는 경계를 지우면 태그는 남은 글자로 줄어든다.
+fn delete_boundary_metadata(
     flat: bool,
     tables: bool,
     end_para: usize,
@@ -293,43 +344,52 @@ fn reject_boundary_metadata(
     }
     core.set_document(document);
     // HWP는 범위 태그로, HWPX는 형광펜 표지로 저장한다. HWPX를 읽으면 그리기용 범위 태그도 함께 만든다.
-    let bytes = if tag.is_some() {
-        core.export_hwp_native().unwrap()
-    } else {
-        core.export_hwpx_native().unwrap()
+    let export = |core: &DocumentCore| {
+        if tag.is_some() {
+            core.export_hwp_native().unwrap()
+        } else {
+            core.export_hwpx_native().unwrap()
+        }
     };
-    core.set_document(HwpDocument::from_bytes(&bytes).unwrap().document().clone());
-    let paragraph = &cell(core.document(), &path)[tagged];
-    if tag.is_some() {
-        assert_eq!(paragraph.range_tags.len(), 1);
-        assert!(core.document().sections[0].raw_stream.is_some());
-    } else {
-        assert_eq!(paragraph.range_tags.len(), 1);
-        assert_eq!(paragraph.markpen_marks.len(), 2);
-    }
-    core.copy_selection_native(0, 0, 0, 0, 1).unwrap();
-    let before = format!("{:?}", core.document());
-    let stored = core.export_hwp_native().unwrap();
-    let events = core.serialize_event_log();
-    let clipboard = core.get_clipboard_text_native();
-    let end_offset = if end_para == 0 { 4 } else { 2 };
-    assert!(
-        delete(&mut core, &path, flat, (0, 2), (end_para, end_offset)).is_err(),
-        "flat={flat}, tables={tables}, end={end_para}, tagged={tagged}, tag={tag:?}"
+    core.set_document(
+        HwpDocument::from_bytes(&export(&core))
+            .unwrap()
+            .document()
+            .clone(),
     );
-    assert_eq!(format!("{:?}", core.document()), before);
-    assert_eq!(core.export_hwp_native().unwrap(), stored);
-    assert_eq!(core.serialize_event_log(), events);
-    assert_eq!(core.get_clipboard_text_native(), clipboard);
+    let label =
+        format!("flat={flat}, tables={tables}, end={end_para}, tagged={tagged}, tag={tag:?}");
+    let end_offset = if end_para == 0 { 4 } else { 2 };
+    delete(&mut core, &path, flat, (0, 2), (end_para, end_offset))
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+    let (text, objects, marked) = match (end_para, tagged) {
+        (0, _) => ("가🦦라", vec!["첫 문단 밖"], "가🦦"),
+        (_, 0) => ("가🦦끝말", vec!["첫 문단 밖", "끝 문단 밖"], "가🦦"),
+        _ => ("가🦦끝말", vec!["첫 문단 밖", "끝 문단 밖"], "끝"),
+    };
+    let check = |paragraphs: &[Paragraph], when: &str| {
+        assert_eq!(paragraphs[0].text, text, "{label} {when}");
+        // HWP 표는 개체 설명을 저장하지 않으므로 표는 개체 수만 본다.
+        let found = names(&paragraphs[..1]);
+        if tables {
+            assert_eq!(found.len(), objects.len(), "{label} {when}");
+        } else {
+            assert_eq!(found, objects, "{label} {when}");
+        }
+        assert_eq!(highlighted(&paragraphs[0]), marked, "{label} {when}");
+    };
+    check(cell(core.document(), &path), "지운 직후");
+    let reopened = HwpDocument::from_bytes(&export(&core)).unwrap();
+    check(cell(reopened.document(), &path), "다시 열기");
 }
 
 #[test]
-fn cell_boundary_range_tags_are_rejected_before_mutation() {
+fn cell_boundary_range_tags_shrink_with_deleted_objects() {
     for flat in [true, false] {
         for tables in [false, true] {
             for (end_para, tagged) in [(0, 0), (2, 0), (2, 2)] {
                 for tag in [0x0100_0003, 0x0300_0003, 0x0200_ff00] {
-                    reject_boundary_metadata(flat, tables, end_para, tagged, Some(tag));
+                    delete_boundary_metadata(flat, tables, end_para, tagged, Some(tag));
                 }
             }
         }
@@ -337,11 +397,11 @@ fn cell_boundary_range_tags_are_rejected_before_mutation() {
 }
 
 #[test]
-fn cell_boundary_markpen_marks_are_rejected_before_mutation() {
+fn cell_boundary_markpen_marks_shrink_with_deleted_objects() {
     for flat in [true, false] {
         for tables in [false, true] {
             for (end_para, tagged) in [(0, 0), (2, 0), (2, 2)] {
-                reject_boundary_metadata(flat, tables, end_para, tagged, None);
+                delete_boundary_metadata(flat, tables, end_para, tagged, None);
             }
         }
     }

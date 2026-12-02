@@ -46,7 +46,7 @@ fn invalid(message: &str) -> HwpError {
 
 fn ruby_from(input: RubyInput, base: Option<&Ruby>) -> Result<Ruby, HwpError> {
     if input.main_text.trim().is_empty() || input.ruby_text.trim().is_empty() {
-        return Err(invalid("본말과 덧말을 입력하세요."));
+        return Err(HwpError::refusal("본말과 덧말을 입력하세요."));
     }
     let mut ruby = base.cloned().unwrap_or(Ruby {
         // 한컴 12.30 창이 넣는 값: 가운데 정렬, 크기 비율 0(본말의 절반).

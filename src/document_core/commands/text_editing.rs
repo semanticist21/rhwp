@@ -45,191 +45,82 @@ impl CellReflowMetrics {
     }
 }
 
-fn validate_form_boundary_metadata(
-    paragraph: &Paragraph,
-    from: usize,
-    to: usize,
-) -> Result<(), HwpError> {
-    if paragraph.range_tags.is_empty() && paragraph.markpen_marks.is_empty() {
-        return Ok(());
-    }
-    let mut prefix = paragraph.clone();
-    let suffix = prefix.split_at(to);
-    let selected = prefix.split_at(from);
-    let fragments = [&prefix, &selected, &suffix];
-    // 기존 분할기가 경계에 걸친 범위 표지를 버리므로 원문 변경 전에 막는다.
-    if fragments.iter().map(|p| p.range_tags.len()).sum::<usize>() != paragraph.range_tags.len()
-        || fragments
-            .iter()
-            .map(|p| p.effective_markpen_range_tags().len())
-            .sum::<usize>()
-            != paragraph.effective_markpen_range_tags().len()
-    {
-        return Err(HwpError::RenderError(
-            "양식 선택 경계에 걸친 범위 태그나 형광펜은 아직 지원하지 않습니다".into(),
-        ));
-    }
-    Ok(())
+/// 양식만 든 문단을 양식 논리 칸으로 나눠 지워도 되는가. 나누기는 경계에 걸친 범위 태그·형광펜을
+/// 버리므로 그런 문단은 개체를 자리째 걷고 글을 지우는 일반 경로로 보낸다.
+fn splits_inline_forms(para: &Paragraph) -> bool {
+    super::clipboard::has_only_inline_forms(para)
+        && para.range_tags.is_empty()
+        && para.markpen_marks.is_empty()
 }
 
-/// 복사와 같은 경계로 지울 개체를 먼저 검증하여 실패 시 원문을 지킨다.
+/// 복사와 같은 경계로 지울 개체를 고른다.
+///
+/// 같은 글자 자리의 개체는 저장 순서대로 줄을 세우고, 그 앞에 있는 칸 차지 개체 수(순위)로
+/// 경계와 견준다. 떠 있는 개체도 같은 순위를 써서 문단 나누기(`split_at`)가 옮기는 쪽과 맞는다.
 fn boundary_controls_to_delete(
     para: &Paragraph,
     start: (usize, usize),
     end: (usize, usize),
-) -> Result<Vec<usize>, HwpError> {
+) -> Vec<usize> {
     let positions = para.control_text_positions();
-    let selected: Vec<usize> = para
-        .controls
+    para.controls
         .iter()
         .enumerate()
         .filter_map(|(index, control)| {
             let at = positions.get(index).copied()?;
-            // 같은 자리 개체는 경계가 지나온 수로 가른다. 칸이 없는 개체는 글자 자리 경계만 본다.
-            let (after_start, before_end) = if Paragraph::occupies_split_slot(control) {
-                let rank = split_slot_rank(para, &positions, index);
-                (rank >= start.1, rank < end.1)
-            } else {
-                (start.1 == 0, end.1 > 0)
-            };
+            let rank = split_slot_rank(para, &positions, index);
             (Paragraph::is_split_movable_control(control)
-                && (at > start.0 || (at == start.0 && after_start))
-                && (at < end.0 || (at == end.0 && before_end)))
+                && (at > start.0 || (at == start.0 && rank >= start.1))
+                && (at < end.0 || (at == end.0 && rank < end.1)))
                 .then_some(index)
         })
-        .collect();
-    // 필드가 있는 문단은 개체를 저장 자리째 하나씩 걷고 글을 지워 필드 범위를 지킨다
-    // (delete_body_paragraph_range).
-    if !selected.is_empty()
-        && (selected.iter().any(|&index| {
-            !matches!(
-                para.controls[index],
-                Control::Table(_)
-                    | Control::Picture(_)
-                    | Control::Shape(_)
-                    | Control::Equation(_)
-                    | Control::Footnote(_)
-                    | Control::Endnote(_)
-                    | Control::Form(_)
-            ) || para.controls.iter().enumerate().any(|(other, control)| {
-                // 캐럿 칸이 없는 떠 있는 개체는 같은 자리 개체와 앞뒤를 가를 수 없고, 양식 줄은
-                // 양식끼리만 나눈다. 같은 자리의 각주·미주·글자처럼 취급한 개체는 그 사이에서 지운다.
-                let selected = &para.controls[index];
-                other != index
-                    && Paragraph::is_split_movable_control(control)
-                    && positions.get(other) == positions.get(index)
-                    && (!Paragraph::occupies_split_slot(control)
-                        || !Paragraph::occupies_split_slot(selected)
-                        || matches!(control, Control::Form(_))
-                            != matches!(selected, Control::Form(_)))
-            })
-        }))
-    {
-        return Err(HwpError::RenderError(
-            "같은 자리의 떠 있는 개체를 포함한 경계 삭제는 아직 지원하지 않습니다".into(),
-        ));
-    }
-    Ok(selected)
+        .collect()
 }
 
-/// 복사와 같은 글자 경계에 든 표·그림만 지울 수 있는지 변경 전에 확인한다.
-fn cell_boundary_has_objects(
-    paragraph: &Paragraph,
-    start: usize,
-    end: usize,
-) -> Result<bool, HwpError> {
-    let positions = paragraph.control_text_positions();
-    let end_after = end >= paragraph.text.chars().count();
-    let selected: Vec<usize> = paragraph
-        .controls
-        .iter()
-        .enumerate()
-        .filter_map(|(ci, control)| {
-            let at = positions.get(ci).copied()?;
-            (!matches!(
-                control,
-                Control::SectionDef(_) | Control::ColumnDef(_) | Control::Field(_)
-            ) && at >= start
-                && (at < end || (at == end && end_after)))
-                .then_some(ci)
-        })
-        .collect();
-    let has_objects = selected.iter().any(|&ci| {
-        matches!(
-            paragraph.controls[ci],
-            Control::Table(_) | Control::Picture(_)
-        )
-    });
-    if !has_objects {
-        return Ok(false);
-    }
-    if !paragraph.range_tags.is_empty() || !paragraph.markpen_marks.is_empty() {
-        return Err(HwpError::RenderError(
-            "범위 태그나 형광펜이 있는 문단의 경계 개체 삭제는 아직 지원하지 않습니다".into(),
-        ));
-    }
-    if !paragraph.field_ranges.is_empty()
-        || !paragraph.orphan_field_ends.is_empty()
-        || paragraph
-            .controls
-            .iter()
-            .any(|c| matches!(c, Control::Field(_)))
-        || selected.iter().any(|&ci| {
-            !matches!(
-                paragraph.controls[ci],
-                Control::Table(_) | Control::Picture(_)
-            ) || paragraph
-                .controls
-                .iter()
-                .enumerate()
-                .any(|(other, control)| {
-                    other != ci
-                        && Paragraph::is_split_movable_control(control)
-                        && positions.get(other) == positions.get(ci)
-                })
-        })
-    {
-        return Err(HwpError::RenderError(
-            "필드나 같은 자리의 여러 개체를 포함한 셀 경계 삭제는 아직 지원하지 않습니다".into(),
-        ));
-    }
-    Ok(true)
-}
-
-fn delete_paragraph_boundary(
+/// 고른 개체를 뒤에서부터 저장 자리째 걷고 글을 지운다. 필드 범위·범위 태그·형광펜은 글 지우기가
+/// 줄이거나 옮긴다. 자동 번호는 자리표 글자를 지울 때 함께 사라지므로 따로 걷지 않는다.
+fn remove_controls_and_text(
     paragraph: &mut Paragraph,
+    selected: &[usize],
     start: usize,
     end: usize,
-    has_objects: bool,
 ) {
-    let text_len = paragraph.text.chars().count();
-    let end = end.min(text_len);
-    if start > end {
-        return;
-    }
-    if has_objects {
-        let end_after = end == text_len;
-        let positions = paragraph.control_text_positions();
-        // 복사와 같은 반개방 글자 범위를 쓴다. 문단 끝 경계는 후행 개체까지 포함한다.
-        // 슬롯 제거를 공통 모델 연산에 맡겨 글자 모양과 필드의 컨트롤 번호도 함께 옮긴다.
-        for control in (0..paragraph.controls.len()).rev() {
-            let at = positions[control];
-            if matches!(
-                paragraph.controls[control],
-                Control::Table(_) | Control::Picture(_)
-            ) && at >= start
-                && (at < end || (at == end && end_after))
-            {
-                paragraph.remove_control(control);
-            }
+    let mut removed = selected.to_vec();
+    removed.sort_unstable();
+    for &index in removed.iter().rev() {
+        if !matches!(paragraph.controls[index], Control::AutoNumber(_)) {
+            paragraph.remove_control(index);
         }
     }
     // 기준 글자를 통째로 지운 메모는 한컴처럼 함께 지운다.
     crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
         paragraph,
         start,
-        end - start,
+        end.saturating_sub(start),
     );
+}
+
+/// 셀 문단의 글자 범위 [start, end)를 지운다. 문단 끝 경계는 뒤에 붙은 개체까지 포함한다.
+/// 셀 API는 글자 자리만 받으므로 범위의 표·그림만 함께 지운다. 수식·도형 같은 다른 칸은 앱이
+/// 논리 축으로 먼저 걷는다.
+fn delete_paragraph_boundary(paragraph: &mut Paragraph, start: usize, end: usize) {
+    let text_len = paragraph.text.chars().count();
+    let end = end.min(text_len);
+    if start > end {
+        return;
+    }
+    let mut selected = boundary_controls_to_delete(
+        paragraph,
+        (start, 0),
+        (end, passed_objects(end == text_len)),
+    );
+    selected.retain(|&index| {
+        matches!(
+            paragraph.controls[index],
+            Control::Table(_) | Control::Picture(_)
+        )
+    });
+    remove_controls_and_text(paragraph, &selected, start, end);
 }
 
 /// flat·중첩 경로 모두 같은 문단 범위를 검증한 뒤 적용한다.
@@ -258,34 +149,12 @@ fn delete_cell_range(
     if start_para == end_para && start_offset == end_offset {
         return Ok(false);
     }
-    let first_end = if start_para == end_para {
-        end_offset
-    } else {
-        first_len
-    };
-    let first_objects = cell_boundary_has_objects(first, start_offset, first_end)?;
-    let last_objects = if start_para == end_para {
-        false
-    } else {
-        cell_boundary_has_objects(last, 0, end_offset)?
-    };
-    // 끝 경계까지 검증을 마친 뒤에만 원문을 바꿔 실패 시 부분 삭제를 막는다.
     if start_para == end_para {
-        delete_paragraph_boundary(
-            &mut paragraphs[start_para],
-            start_offset,
-            end_offset,
-            first_objects,
-        );
+        delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, end_offset);
     } else {
-        delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset, last_objects);
+        delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
         paragraphs.drain(start_para + 1..end_para);
-        delete_paragraph_boundary(
-            &mut paragraphs[start_para],
-            start_offset,
-            first_end,
-            first_objects,
-        );
+        delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, first_len);
         let next = paragraphs.remove(start_para + 1);
         paragraphs[start_para].merge_from(&next);
     }
@@ -3423,6 +3292,19 @@ impl DocumentCore {
                 }
                 Ok(&mut cap.paragraphs[cell_para_idx])
             }
+            Control::Equation(pic) => {
+                let cap = pic.caption.as_mut().ok_or_else(|| {
+                    HwpError::RenderError("지정된 수식 컨트롤에 캡션이 없습니다".to_string())
+                })?;
+                if cell_para_idx >= cap.paragraphs.len() {
+                    return Err(HwpError::RenderError(format!(
+                        "캡션 문단 인덱스 {} 범위 초과 (총 {}개)",
+                        cell_para_idx,
+                        cap.paragraphs.len()
+                    )));
+                }
+                Ok(&mut cap.paragraphs[cell_para_idx])
+            }
             _ => Err(HwpError::RenderError(
                 "지정된 컨트롤이 표, 글상자 또는 그림이 아닙니다".to_string(),
             )),
@@ -3806,6 +3688,13 @@ impl DocumentCore {
                     }
                 }
             }
+            Some(Control::Equation(pic)) => {
+                if let Some(ref mut cap) = pic.caption {
+                    if let Some(cell_para) = cap.paragraphs.get_mut(cell_para_idx) {
+                        reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -3855,6 +3744,12 @@ impl DocumentCore {
                 &mut textbox.paragraphs
             }
             Control::Picture(picture) => {
+                let Some(caption) = picture.caption.as_mut() else {
+                    return;
+                };
+                &mut caption.paragraphs
+            }
+            Control::Equation(picture) => {
                 let Some(caption) = picture.caption.as_mut() else {
                     return;
                 };
@@ -4089,6 +3984,14 @@ impl DocumentCore {
                 0,
                 false,
             )),
+            Control::Equation(pic) => Some(CellReflowMetrics::new(
+                pic.caption.as_ref().map_or(pic.common.width, |caption| {
+                    caption.text_width(pic.common.width, &pic.common.margin)
+                }) as i32,
+                0,
+                0,
+                false,
+            )),
             _ => None,
         }
     }
@@ -4152,6 +4055,7 @@ impl DocumentCore {
                     super::super::helpers::shape_cell_paragraphs(s, cell_idx)?.get(cell_para_idx)?
                 }
                 Control::Picture(p) => p.caption.as_ref()?.paragraphs.get(cell_para_idx)?,
+                Control::Equation(p) => p.caption.as_ref()?.paragraphs.get(cell_para_idx)?,
                 Control::Header(_) | Control::Footer(_) if cell_idx == 0 => {
                     control.header_footer_paragraphs()?.get(cell_para_idx)?
                 }
@@ -4464,15 +4368,8 @@ impl DocumentCore {
                 start_para, start_logical
             )));
         }
-        if start_para == end_para
-            && super::clipboard::has_only_inline_forms(para(start_para).unwrap())
-        {
+        if start_para == end_para && splits_inline_forms(para(start_para).unwrap()) {
             if start_logical != end_logical {
-                validate_form_boundary_metadata(
-                    para(start_para).unwrap(),
-                    start_logical,
-                    end_logical,
-                )?;
                 let paragraph = &mut self.document.sections[section_idx].paragraphs[start_para];
                 let suffix = paragraph.split_at(end_logical);
                 paragraph.split_at(start_logical);
@@ -4567,19 +4464,12 @@ impl DocumentCore {
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
         if !para.field_ranges.is_empty()
             || !para.orphan_field_ends.is_empty()
+            || !para.range_tags.is_empty()
+            || !para.markpen_marks.is_empty()
             || para.controls.iter().any(|c| matches!(c, Control::Field(_)))
         {
-            // 나누고 합치면 걸친 필드가 잘린다. 고른 개체만 뒤에서부터 걷고 글을 지운다.
-            let mut removed = selected.to_vec();
-            removed.sort_unstable();
-            for &index in removed.iter().rev() {
-                para.remove_control(index);
-            }
-            crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
-                para,
-                start.0,
-                end.0.saturating_sub(start.0),
-            );
+            // 나누고 합치면 걸친 필드·범위 태그·형광펜이 잘린다. 고른 개체만 자리째 걷고 글을 지운다.
+            remove_controls_and_text(para, selected, start.0, end.0);
             para.invalidate_layout_inputs();
             let kept: Vec<usize> = reflowed
                 .into_iter()
@@ -4653,7 +4543,7 @@ impl DocumentCore {
         if cell_ctx.is_none() {
             let paragraphs = &self.document.sections[section_idx].paragraphs;
             if let Some((from, to)) = form_logical_offsets {
-                if super::clipboard::has_only_inline_forms(&paragraphs[start_para]) {
+                if splits_inline_forms(&paragraphs[start_para]) {
                     first_form_range = Some((
                         from,
                         if start_para == end_para {
@@ -4662,11 +4552,8 @@ impl DocumentCore {
                             logical_paragraph_length(&paragraphs[start_para])
                         },
                     ));
-                    let (from, to) = first_form_range.unwrap();
-                    validate_form_boundary_metadata(&paragraphs[start_para], from, to)?;
                 }
-                if super::clipboard::has_only_inline_forms(&paragraphs[end_para]) {
-                    validate_form_boundary_metadata(&paragraphs[end_para], 0, to)?;
+                if splits_inline_forms(&paragraphs[end_para]) {
                     last_form_range = Some((0, to));
                 }
             }
@@ -4677,12 +4564,11 @@ impl DocumentCore {
             };
             if first_form_range.is_none() {
                 first_controls =
-                    boundary_controls_to_delete(&paragraphs[start_para], start, first_end)?;
+                    boundary_controls_to_delete(&paragraphs[start_para], start, first_end);
             }
             if start_para != end_para {
                 if last_form_range.is_none() {
-                    last_controls =
-                        boundary_controls_to_delete(&paragraphs[end_para], (0, 0), end)?;
+                    last_controls = boundary_controls_to_delete(&paragraphs[end_para], (0, 0), end);
                 }
             }
         }
@@ -4911,6 +4797,7 @@ impl DocumentCore {
                 .paragraphs
                 .get(cell_para_idx),
             Control::Picture(pic) => pic.caption.as_ref()?.paragraphs.get(cell_para_idx),
+            Control::Equation(pic) => pic.caption.as_ref()?.paragraphs.get(cell_para_idx),
             _ => None,
         }
     }
@@ -5962,6 +5849,11 @@ impl DocumentCore {
                     cap.paragraphs.insert(new_cell_para_idx, new_para);
                 }
             }
+            Some(Control::Equation(pic)) => {
+                if let Some(ref mut cap) = pic.caption {
+                    cap.paragraphs.insert(new_cell_para_idx, new_para);
+                }
+            }
             _ => {}
         }
 
@@ -6110,6 +6002,17 @@ impl DocumentCore {
                 } else {
                     return Err(HwpError::RenderError(
                         "지정된 그림 컨트롤에 캡션이 없습니다".to_string(),
+                    ));
+                }
+            }
+            Some(Control::Equation(pic)) => {
+                if let Some(ref mut cap) = pic.caption {
+                    let removed = cap.paragraphs.remove(cell_para_idx);
+                    removed_meta = removed.capture_meta();
+                    merge_point = cap.paragraphs[prev_idx].merge_from(&removed);
+                } else {
+                    return Err(HwpError::RenderError(
+                        "지정된 수식 컨트롤에 캡션이 없습니다".to_string(),
                     ));
                 }
             }
@@ -6669,6 +6572,13 @@ impl DocumentCore {
                     .caption
                     .as_ref()
                     .ok_or_else(|| HwpError::RenderError("그림에 캡션이 없습니다".to_string()))?;
+                Ok(caption.paragraphs.len())
+            }
+            Some(Control::Equation(pic)) => {
+                let caption = pic
+                    .caption
+                    .as_ref()
+                    .ok_or_else(|| HwpError::RenderError("수식에 캡션이 없습니다".to_string()))?;
                 Ok(caption.paragraphs.len())
             }
             _ => Err(HwpError::RenderError(format!(
@@ -7242,6 +7152,21 @@ impl DocumentCore {
                     let caption = pic.caption.as_mut().ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: controls[{}] 그림에 캡션이 없습니다",
+                            i, ctrl_idx
+                        ))
+                    })?;
+                    &mut caption.paragraphs
+                }
+                Some(Control::Equation(pic)) => {
+                    if cell_idx != 0 {
+                        return Err(HwpError::RenderError(format!(
+                            "경로[{}]: 수식 캡션의 cell_index는 0이어야 합니다 ({})",
+                            i, cell_idx
+                        )));
+                    }
+                    let caption = pic.caption.as_mut().ok_or_else(|| {
+                        HwpError::RenderError(format!(
+                            "경로[{}]: controls[{}] 수식에 캡션이 없습니다",
                             i, ctrl_idx
                         ))
                     })?;

@@ -197,7 +197,9 @@ fn paragraph_mut<'a>(
             .get_mut(ctrl)
             .ok_or_else(|| invalid("상위 개체 주소가 잘못되었습니다"))?;
         if protect && locked(control) {
-            return Err(invalid("잠긴 개체 내부의 개체를 옮길 수 없습니다"));
+            return Err(HwpError::refusal(
+                "잠긴 개체 내부의 개체를 옮길 수 없습니다",
+            ));
         }
         para = match control {
             Control::Table(t) => {
@@ -206,13 +208,16 @@ fn paragraph_mut<'a>(
                     .get_mut(cell)
                     .ok_or_else(|| invalid("셀 주소가 잘못되었습니다"))?;
                 if protect && cell.cell_protect() {
-                    return Err(invalid("보호된 셀의 개체를 옮길 수 없습니다"));
+                    return Err(HwpError::refusal("보호된 셀의 개체를 옮길 수 없습니다"));
                 }
                 cell.paragraphs.get_mut(child)
             }
             Control::Shape(s) => super::helpers::shape_cell_paragraphs_mut(s, cell)
                 .and_then(|paragraphs| paragraphs.get_mut(child)),
             Control::Picture(p) if cell == 0 => {
+                p.caption.as_mut().and_then(|c| c.paragraphs.get_mut(child))
+            }
+            Control::Equation(p) if cell == 0 => {
                 p.caption.as_mut().and_then(|c| c.paragraphs.get_mut(child))
             }
             Control::Header(h) if cell == 0 => h.paragraphs.get_mut(child),
@@ -238,7 +243,7 @@ fn adjust_path_after_remove(
     {
         let step = &mut target.path[source.path.len()];
         if step.0 == control {
-            return Err(invalid("개체를 자기 내부로 옮길 수 없습니다"));
+            return Err(HwpError::refusal("개체를 자기 내부로 옮길 수 없습니다"));
         }
         if step.0 > control {
             step.0 -= 1;
@@ -690,7 +695,7 @@ impl DocumentCore {
         destination: &InlineControlCaret,
     ) -> Result<InlineControlMoveResult, HwpError> {
         if self.document.header.distribution {
-            return Err(invalid("배포용 문서의 개체를 옮길 수 없습니다"));
+            return Err(HwpError::refusal("배포용 문서의 개체를 옮길 수 없습니다"));
         }
         let source_address = source.owner.resolve(self)?;
         let mut destination_address = destination.owner.resolve(self)?;
@@ -714,7 +719,7 @@ impl DocumentCore {
             .get(source.control_index)
             .ok_or_else(|| invalid("개체 주소가 잘못되었습니다"))?;
         if locked(control) {
-            return Err(invalid("잠긴 개체를 옮길 수 없습니다"));
+            return Err(HwpError::refusal("잠긴 개체를 옮길 수 없습니다"));
         }
         if !control.is_treat_as_char_object() {
             return Err(invalid(

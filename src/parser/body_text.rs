@@ -216,6 +216,13 @@ fn assign_memo_paragraphs(
                         }
                     }
                 }
+                Control::Equation(picture) => {
+                    if let Some(caption) = &mut picture.caption {
+                        if assign_memo_paragraphs(&mut caption.paragraphs, number, body) {
+                            return true;
+                        }
+                    }
+                }
                 Control::Shape(shape) => {
                     if assign_memo_in_shape(shape, number, body) {
                         return true;

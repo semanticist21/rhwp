@@ -323,8 +323,9 @@ fn loaded_hwpx_delete_preserves_floating_neighbors_and_text_flow() {
     }
 }
 
+/// 지운 개체가 글 앞으로 떠 있었으면 남은 이웃이 무엇이든 저장 줄을 그대로 둔다.
 #[test]
-fn tac_and_other_wrap_modes_keep_their_existing_height_contract() {
+fn floating_delete_keeps_stored_rows_beside_any_neighbor() {
     for remaining in KINDS {
         for (tac, wraps) in [
             (true, WRAPS.as_slice()),
@@ -341,10 +342,11 @@ fn tac_and_other_wrap_modes_keep_their_existing_height_contract() {
         ] {
             for &wrap in wraps {
                 let mut core = fixture(Kind::Shape, remaining, tac, wrap);
+                let rows = core.document().sections[0].paragraphs[1].line_segs.clone();
                 delete(&mut core, Kind::Shape);
                 assert_eq!(
-                    core.document().sections[0].paragraphs[1].line_segs[0].line_height,
-                    3000,
+                    core.document().sections[0].paragraphs[1].line_segs,
+                    rows,
                     "{remaining:?} {tac} {wrap:?}"
                 );
             }
@@ -352,27 +354,41 @@ fn tac_and_other_wrap_modes_keep_their_existing_height_contract() {
     }
 }
 
+/// 지운 개체가 줄을 차지했으면 줄을 다시 나눈다. 남은 개체는 글자처럼 취급할 때만 줄 높이를 정하고,
+/// 어울림·자리 차지 이웃이나 더 큰 글 앞 개체의 높이는 글줄 높이가 되지 않는다.
 #[test]
-fn taller_overlay_does_not_override_remaining_tac_object_height() {
+fn space_taking_delete_reflows_without_borrowing_neighbor_height() {
     for remaining in KINDS {
-        for wrap in WRAPS {
-            let mut core = fixture(Kind::Shape, remaining, true, wrap);
+        for (tac, wrap) in [
+            (true, TextWrap::InFrontOfText),
+            (false, TextWrap::Square),
+            (false, TextWrap::TopAndBottom),
+            (false, TextWrap::InFrontOfText),
+        ] {
+            let mut core = fixture(Kind::Shape, remaining, tac, wrap);
             let mut doc = core.document().clone();
             let para = &mut doc.sections[0].paragraphs[1];
-            para.controls.push(object(Kind::Shape, 9000, false, wrap));
+            if let Control::Shape(shape) = &mut para.controls[0] {
+                shape.common_mut().text_wrap = TextWrap::TopAndBottom;
+            }
+            para.controls
+                .push(object(Kind::Shape, 9000, false, TextWrap::InFrontOfText));
             para.char_count += 8;
             core.set_document(doc);
             delete(&mut core, Kind::Shape);
-            assert_eq!(
-                core.document().sections[0].paragraphs[1].line_segs[0].line_height,
-                3000
-            );
+            let height = core.document().sections[0].paragraphs[1].line_segs[0].line_height;
+            if tac {
+                assert_eq!(height, 3000, "{remaining:?}");
+            } else {
+                assert_eq!(height, 1500, "{remaining:?} {wrap:?}");
+            }
         }
     }
 }
 
+/// 글 없는 문단에서 떠 있는 개체를 지워도 그 문단 글자 크기의 저장 줄이 남는다.
 #[test]
-fn empty_host_keeps_default_line_height_with_floating_neighbor() {
+fn empty_host_keeps_stored_line_with_floating_neighbor() {
     for remaining in KINDS {
         for wrap in WRAPS {
             let mut core = fixture(Kind::Shape, remaining, false, wrap);
@@ -382,18 +398,9 @@ fn empty_host_keeps_default_line_height_with_floating_neighbor() {
             para.char_offsets.clear();
             para.char_count = 17;
             core.set_document(doc);
+            let rows = core.document().sections[0].paragraphs[1].line_segs.clone();
             delete(&mut core, Kind::Shape);
-            let ls = &core.document().sections[0].paragraphs[1].line_segs[0];
-            assert_eq!(
-                (
-                    ls.line_height,
-                    ls.text_height,
-                    ls.baseline_distance,
-                    ls.line_spacing
-                ),
-                (1000, 1000, 850, 600)
-            );
-            assert_eq!(ls.vertical_pos, 1600);
+            assert_eq!(core.document().sections[0].paragraphs[1].line_segs, rows);
         }
     }
 }

@@ -10380,6 +10380,12 @@ impl LayoutEngine {
                             &inner_area,
                             anchor_y,
                             para_alignment,
+                            &super::floating_equation::EquationCaptionHost {
+                                styles,
+                                bin_data_content,
+                                outer: cell_context.as_ref(),
+                                editable: cell_context.is_some(),
+                            },
                         );
                         if let Some(node) = cell_node.children.last_mut() {
                             if let RenderNodeType::Equation(eq_node) = &mut node.node_type {

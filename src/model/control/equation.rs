@@ -45,6 +45,8 @@ pub struct Equation {
     pub version_info: String,
     /// 수식 글꼴명
     pub font_name: String,
+    /// 캡션 (HWP: CTRL_HEADER 바로 뒤 LIST_HEADER, HWPX: `hp:caption`)
+    pub caption: Option<crate::model::shape::Caption>,
     /// HWP5 EQEDIT에서 버전·글꼴 선택 문자열이 아예 생략된 입력 출처.
     /// 명시한 빈 HWPX 속성과 구분하며, HWP 저장 시 같은 생략을 보존한다.
     #[serde(skip)]

@@ -1379,6 +1379,13 @@ impl DocumentCore {
                         .ok_or_else(|| HwpError::RenderError("캡션 없음".to_string()))?
                         .paragraphs
                 }
+                Control::Equation(p) => {
+                    &mut p
+                        .caption
+                        .as_mut()
+                        .ok_or_else(|| HwpError::RenderError("캡션 없음".to_string()))?
+                        .paragraphs
+                }
                 _ => return Err(HwpError::RenderError("표/글상자/캡션이 아님".to_string())),
             };
             Self::paste_paragraphs_into_cell_paragraphs(

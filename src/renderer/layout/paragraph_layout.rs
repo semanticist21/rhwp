@@ -6232,7 +6232,156 @@ impl LayoutEngine {
         )
     }
 
+    /// 글줄을 배치하고, 그 글줄이 그린 글자처럼 취급 수식의 캡션을 이어 그린다.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn layout_composed_paragraph_in_frame(
+        &self,
+        tree: &mut PageLayoutContext,
+        col_node: &mut RenderNode,
+        composed: &ComposedParagraph,
+        styles: &ResolvedStyleSet,
+        col_area: &LayoutRect,
+        y_start: f64,
+        start_line: usize,
+        end_line: usize,
+        section_index: usize,
+        para_index: usize,
+        cell_ctx: Option<CellContext>,
+        suppress_column_top_vpos_fallback: bool,
+        is_last_cell_para: bool,
+        first_line_x_offset: f64,
+        multi_col_width_hu: Option<i32>,
+        para: Option<&Paragraph>,
+        bin_data_content: Option<&[BinDataContent]>,
+        wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
+        physical_frame_rows: bool,
+        computed_body_rows: bool,
+        vertical_spacing: Option<ParagraphVerticalSpacing>,
+        stored_cell_content_origin: Option<f64>,
+        cell_line_wrap_squeeze: bool,
+    ) -> f64 {
+        let first_node = col_node.children.len();
+        let caption_ctx = cell_ctx.clone();
+        let y = self.layout_composed_paragraph_lines(
+            tree,
+            col_node,
+            composed,
+            styles,
+            col_area,
+            y_start,
+            start_line,
+            end_line,
+            section_index,
+            para_index,
+            cell_ctx,
+            suppress_column_top_vpos_fallback,
+            is_last_cell_para,
+            first_line_x_offset,
+            multi_col_width_hu,
+            para,
+            bin_data_content,
+            wrap_anchor,
+            physical_frame_rows,
+            computed_body_rows,
+            vertical_spacing,
+            stored_cell_content_origin,
+            cell_line_wrap_squeeze,
+        );
+        if let Some(para) = para.filter(|para| {
+            para.controls.iter().any(|control| {
+                matches!(control, Control::Equation(eq) if eq.common.treat_as_char && eq.caption.is_some())
+            })
+        }) {
+            self.layout_inline_equation_captions(
+                tree,
+                col_node,
+                para,
+                first_node,
+                section_index,
+                para_index,
+                caption_ctx.as_ref(),
+                styles,
+                col_area,
+                bin_data_content.unwrap_or(&[]),
+            );
+        }
+        y
+    }
+
+    /// 글줄이 실제로 그린 글자처럼 취급 수식 노드를 찾아 그 둘레에 캡션을 그린다.
+    /// 줄 높이는 줄 구성(`line_flow_metrics_hwp`)이 위·아래 캡션까지 예약한다.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_inline_equation_captions(
+        &self,
+        tree: &mut PageLayoutContext,
+        col_node: &mut RenderNode,
+        para: &Paragraph,
+        first_node: usize,
+        section_index: usize,
+        para_index: usize,
+        cell_ctx: Option<&CellContext>,
+        styles: &ResolvedStyleSet,
+        col_area: &LayoutRect,
+        bin_data_content: &[BinDataContent],
+    ) {
+        fn equation_box(
+            node: &RenderNode,
+            owner: &Option<(usize, Vec<crate::renderer::layout::CellPathEntry>, usize)>,
+            para: usize,
+            control: usize,
+        ) -> Option<BoundingBox> {
+            if let RenderNodeType::Equation(ref eq) = node.node_type {
+                let matches = match owner {
+                    Some(owner) => node.equation_owner.as_ref() == Some(owner),
+                    None => {
+                        node.equation_owner.is_none()
+                            && eq.para_index == Some(para)
+                            && eq.control_index == Some(control)
+                    }
+                };
+                if matches {
+                    return Some(node.bbox);
+                }
+            }
+            node.children
+                .iter()
+                .find_map(|child| equation_box(child, owner, para, control))
+        }
+        for (ci, control) in para.controls.iter().enumerate() {
+            let Control::Equation(eq) = control else {
+                continue;
+            };
+            if !eq.common.treat_as_char || eq.caption.is_none() {
+                continue;
+            }
+            let owner = cell_ctx.map(|ctx| (ctx.parent_para_index, ctx.path.clone(), ci));
+            let Some(frame) = col_node.children[first_node..]
+                .iter()
+                .find_map(|node| equation_box(node, &owner, para_index, ci))
+            else {
+                continue;
+            };
+            self.layout_equation_caption(
+                tree,
+                col_node,
+                eq,
+                frame,
+                &super::floating_equation::EquationCaptionHost {
+                    styles,
+                    bin_data_content,
+                    outer: cell_ctx,
+                    editable: true,
+                },
+                section_index,
+                cell_ctx.map_or(para_index, |ctx| ctx.parent_para_index),
+                ci,
+                col_area,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_composed_paragraph_lines(
         &self,
         tree: &mut PageLayoutContext,
         col_node: &mut RenderNode,

@@ -91,6 +91,9 @@ pub struct ControlCode {
     pub char: Option<usize>,
     /// 지우면 그 문단에서 줄어드는 논리 칸 수(글자, 글자처럼 취급한 개체·주석·덧말·겹침).
     pub width: usize,
+    /// 찾아보기(색인 표시)의 첫 번째·두 번째 낱말.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_keys: Option<(String, String)>,
     #[serde(skip)]
     erase: Erase,
     /// 바탕쪽 안 자리면 그 바탕쪽 번호. `para`는 그 바탕쪽의 문단이다.
@@ -309,6 +312,7 @@ impl Walk<'_> {
             control,
             char,
             width,
+            index_keys: None,
             erase,
             master: at.master,
         });
@@ -399,7 +403,11 @@ impl Walk<'_> {
                 Erase::Control(_) => usize::from(control.is_logical_inline()),
                 _ => 0,
             };
+            let before = self.out.len();
             self.push_wide(&kinds, at, pos, erase, width);
+            if let (Control::IndexMark(mark), Some(code)) = (control, self.out.get_mut(before)) {
+                code.index_keys = Some((mark.first_key.clone(), mark.second_key.clone()));
+            }
         }
         for (cell, area, apply_to, paragraphs) in child_lists(control, self.deep) {
             for (i, child) in paragraphs.iter().enumerate() {
@@ -443,6 +451,11 @@ fn child_lists(
             }
         }
         Control::Picture(picture) => {
+            if let Some(caption) = &picture.caption {
+                lists.push((0, "caption", None, &caption.paragraphs));
+            }
+        }
+        Control::Equation(picture) => {
             if let Some(caption) = &picture.caption {
                 lists.push((0, "caption", None, &caption.paragraphs));
             }
@@ -495,6 +508,31 @@ impl DocumentCore {
         }
         self.refresh_section_native(section)?;
         Ok(true)
+    }
+
+    /// 한컴 색인 표시 고치기: 조판 부호 자리(`steps` 경로 문단, 빈 경로면 본문 문단)의 `control` 찾아보기 낱말을 바꾼다.
+    pub fn set_index_mark_native(
+        &mut self,
+        section: usize,
+        para: usize,
+        steps: &[Step],
+        control: usize,
+        first: &str,
+        second: &str,
+    ) -> Result<(), HwpError> {
+        let (first, second) = crate::document_core::queries::index_mark_keys(first, second)?;
+        let host = self.code_paragraph_mut(section, para, steps)?;
+        let Some(Control::IndexMark(mark)) = host.controls.get_mut(control) else {
+            return Err(HwpError::RenderError("색인 표시가 아닙니다".into()));
+        };
+        mark.first_key = first;
+        mark.second_key = second;
+        // 보이지 않는 표시라 조판은 그대로다. 원본 스트림만 버려 저장기가 새 낱말을 쓰게 한다.
+        if let Some(&(control, _, _)) = steps.first() {
+            self.mark_cell_control_dirty(section, para, control);
+        }
+        self.document.sections[section].raw_stream = None;
+        Ok(())
     }
 
     /// `deep`이면 바탕쪽·숨은 설명 안 자리도 준다(문서 전체 지우기).

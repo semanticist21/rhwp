@@ -3518,6 +3518,10 @@ fn serialize_equation_control(eq: &Equation, level: u16, records: &mut Vec<Recor
     };
     set_lock_attr_bit(&mut ctrl_data, eq.common.locked);
     records.push(make_ctrl_record(tags::CTRL_EQUATION, level, &ctrl_data));
+    // 캡션은 EQEDIT 앞의 LIST_HEADER(+캡션 문단)다.
+    if let Some(caption) = &eq.caption {
+        serialize_caption(caption, level + 1, records);
+    }
 
     // HWPTAG_EQEDIT 자식 레코드
     let mut w = ByteWriter::new();
