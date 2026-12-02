@@ -531,17 +531,13 @@ where
         });
     }
     let mut auxiliary_parts = Vec::new();
+    // 한컴 문서는 XML 서식 저장소 없이 FileHeader의 XML 서식 비트만 켜고 오기도 한다. 그때는 서식 없이 저장하고,
+    // 저장소가 있는데 읽을 수 없을 때만 멈춘다.
     for part in crate::model::xml_template::Part::ALL {
         if let Some(bytes) = part.read(doc).map_err(SerializeError::UnsupportedInput)? {
             z.write_deflated(part.path(), &bytes)?;
             auxiliary_parts.push((part.id(), part.path(), part.mime()));
         }
-    }
-    if auxiliary_parts.is_empty() && doc.header.flags & crate::model::xml_template::HEADER_FLAG != 0
-    {
-        return Err(SerializeError::UnsupportedInput(
-            "XML 서식 데이터를 찾을 수 없습니다".into(),
-        ));
     }
     if bibliography.is_some() {
         auxiliary_parts.push((

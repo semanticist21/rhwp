@@ -398,9 +398,12 @@ fn table_common_and_cell_raw_boundaries_follow_existing_writer() {
 #[test]
 fn unvalidated_range_tags_and_field_parameter_extensions_are_rejected() {
     let mut c = core();
+    // 바탕 범위(종류 0)·글자 스타일(1)·형광펜(2)은 옮기므로, 검증하지 않은 다른 종류만 거절한다.
     c.document_mut().sections[0].paragraphs[1]
         .range_tags
         .push(Default::default());
+    assert!(c.validate_paragraph_block_native(&request()).is_ok());
+    c.document_mut().sections[0].paragraphs[1].range_tags[0].tag = 3 << 24;
     assert_eq!(code(&c), "unsupported");
     c.document_mut().sections[0].paragraphs[1]
         .range_tags
