@@ -233,3 +233,59 @@ fn hwp_reopen_after_embedding_preserves_replacement_format() {
         }
     }
 }
+
+#[test]
+fn changing_a_link_writes_the_new_file_path_without_including_its_bytes() {
+    let source = document_with_png_link();
+    let as_hwp = HwpDocument::from_bytes(&source)
+        .unwrap()
+        .export_hwp()
+        .unwrap();
+    let new_path = "D:/이동한 그림/달라진 그림.jpg";
+    let picture = image_bytes(image::ImageFormat::Jpeg);
+    for source in [&source, &as_hwp] {
+        for loaded in [false, true] {
+            let mut doc = HwpDocument::from_bytes(source).unwrap();
+            if loaded {
+                assert_eq!(
+                    doc.inject_external_image_by_key(
+                        "binData:1",
+                        &image_bytes(image::ImageFormat::Png),
+                        "",
+                    ),
+                    1
+                );
+            }
+            doc.set_image_data_link(1, new_path).unwrap();
+            let links =
+                serde_json::from_str::<serde_json::Value>(&doc.get_external_image_references())
+                    .unwrap();
+            assert_eq!(links[0]["originalPath"], new_path);
+            assert_eq!(links[0]["loaded"], false);
+            assert_eq!(
+                doc.reload_external_image_by_key("binData:1", &picture, new_path),
+                1
+            );
+
+            let hwpx = doc.export_hwpx().unwrap();
+            let archive = zip::ZipArchive::new(Cursor::new(&hwpx)).unwrap();
+            assert!(!archive
+                .file_names()
+                .any(|name| name.starts_with("BinData/")));
+            for saved in [hwpx, doc.export_hwp().unwrap()] {
+                let mut reopened = HwpDocument::from_bytes(&saved).unwrap();
+                let links = serde_json::from_str::<serde_json::Value>(
+                    &reopened.get_external_image_references(),
+                )
+                .unwrap();
+                assert_eq!(links[0]["originalPath"], new_path);
+                assert_eq!(links[0]["loaded"], false);
+                assert_eq!(
+                    reopened.inject_external_image_by_key("binData:1", &picture, new_path),
+                    1
+                );
+                assert_eq!(rendered_picture_bytes(&reopened), picture);
+            }
+        }
+    }
+}
