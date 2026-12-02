@@ -27,8 +27,8 @@ enum Reflow {
 }
 
 impl DocumentCore {
-    /// 경로의 표를 `edit`로 고치고 다시 짠다. 칸 모양 테두리 원본(PDF 칸 테두리)이 있는
-    /// 표의 합치기·나누기는 평면 API처럼 거절한다.
+    /// 경로의 표를 `edit`로 고치고 다시 짠다. 칸 모양 테두리 원본(PDF 칸 테두리)이 있는 표의
+    /// 합치기·나누기는 그 원본을 같은 굵기의 기본 테두리로 바꾼 뒤 고친다.
     fn edit_table_by_path(
         &mut self,
         section_idx: usize,
@@ -39,20 +39,20 @@ impl DocumentCore {
         edit: impl FnOnce(&mut Table) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        if topology
+        let painted = topology
             && table
                 .cells
                 .iter()
                 .flat_map(|c| &c.paragraphs)
                 .flat_map(|p| &p.controls)
                 .filter_map(PaintRef::from_control)
-                .any(|p| p.common().cell_border_paint.is_some())
-        {
-            return Err(HwpError::RenderError(
-                "이 표의 원본 테두리를 보존하는 셀 병합·나누기는 아직 지원하지 않습니다".into(),
-            ));
+                .any(|p| p.common().cell_border_paint.is_some());
+        if painted {
+            self.edit_painted_table_by_path(section_idx, parent_para_idx, path, edit)?;
+        } else {
+            edit(table).map_err(HwpError::RenderError)?;
         }
-        edit(table).map_err(HwpError::RenderError)?;
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let counts = (table.row_count, table.col_count, table.cells.len());
         let cells: Vec<(usize, usize)> = match reflow {
             Reflow::None => Vec::new(),

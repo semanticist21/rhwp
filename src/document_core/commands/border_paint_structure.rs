@@ -626,6 +626,17 @@ fn prepare(doc: &Document, si: usize, pi: usize, ti: usize) -> Result<Option<Pre
     let Some(parent) = doc.sections.get(si).and_then(|s| s.paragraphs.get(pi)) else {
         return Ok(None); // Preserve the ordinary API's index/type diagnostics.
     };
+    prepare_in(doc, parent, ti, Some((si, pi)))
+}
+
+/// `prepare`를 표가 든 아무 문단(칸 안 표면 바깥 칸의 문단)에서 한다. `layer`는 본문 문단 자리이며,
+/// 칸 안 표처럼 없으면 쪽 기준 띠의 그리기 차례를 증명할 수 없어 띠가 필요한 표는 받지 않는다.
+fn prepare_in(
+    doc: &Document,
+    parent: &Paragraph,
+    ti: usize,
+    layer: Option<(usize, usize)>,
+) -> Result<Option<Prepared>, HwpError> {
     let Some(Control::Table(table)) = parent.controls.get(ti) else {
         return Ok(None);
     };
@@ -755,6 +766,9 @@ fn prepare(doc: &Document, si: usize, pi: usize, ti: usize) -> Result<Option<Pre
         if proof.edges.keys().copied().collect::<BTreeSet<_>>() != expected {
             return Err(error());
         }
+        let Some((si, pi)) = layer else {
+            return Err(error());
+        };
         if !preserves_layer_order(
             doc,
             si,
@@ -992,6 +1006,48 @@ impl DocumentCore {
             false, // This proof is the direct, non-TAC paper-anchored table.
         );
         (columns, rows)
+    }
+
+    /// 칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
+    /// 그 테두리로 바꾼 뒤 고친다. 띠가 필요한 칸 안 표는 쪽 기준 그리기 차례를 증명할 수 없어 받지 않는다.
+    pub(super) fn edit_painted_table_by_path<R>(
+        &mut self,
+        si: usize,
+        pi: usize,
+        path: &[(usize, usize, usize)],
+        edit: impl FnOnce(&mut Table) -> Result<R, String>,
+    ) -> Result<R, HwpError> {
+        let Some((&(ti, _, _), outer)) = path.split_last() else {
+            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
+        };
+        let Some(&(_, _, para)) = outer.last() else {
+            return Err(error());
+        };
+        let parent = self
+            .get_cell_paragraphs_mut_by_path(si, pi, outer)?
+            .get(para)
+            .cloned()
+            .ok_or_else(error)?;
+        let Some(mut prepared) = prepare_in(&self.document, &parent, ti, None)? else {
+            let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
+            return edit(table).map_err(HwpError::RenderError);
+        };
+        if prepared.bands.is_some() {
+            return Err(error());
+        }
+        let Control::Table(table) = &mut prepared.parent.controls[ti] else {
+            unreachable!()
+        };
+        let result = edit(table).map_err(HwpError::RenderError)?;
+        *self
+            .get_cell_paragraphs_mut_by_path(si, pi, outer)?
+            .get_mut(para)
+            .ok_or_else(error)? = prepared.parent;
+        self.document.doc_info.border_fills.extend(prepared.fills);
+        self.document.doc_info.raw_stream_dirty = true;
+        self.document.sections[si].raw_stream = None;
+        self.rebuild_resolved_styles();
+        Ok(result)
     }
 
     /// PDF 칸 테두리 그림이 든 표의 셀 너비·높이를 같게 맞춘다. 원래 굵기와 같은 기본 테두리로 바꿀 수

@@ -2261,3 +2261,43 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
         }
     }
 }
+
+/// 칸 안 표의 PDF 칸 테두리가 점선·무늬 그림이면 같은 굵기의 기본 테두리나 실선 띠로 바꿀 수 없다.
+/// 합치기는 그 까닭(실선 동등성)을 알리고 문서를 바꾸지 않는다. 실선이면 기본 테두리로 바꿔 합친다.
+#[test]
+fn nested_painted_tables_merge_only_when_the_paint_is_provable() {
+    for key in ["nested-dash-image", "nested-periodic-image"] {
+        let mut c = DocumentCore::from_pdf_bytes(
+            &std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("pdf/issue7998/{key}.pdf")),
+            )
+            .unwrap(),
+            &PdfImportOptions::default(),
+        )
+        .unwrap();
+        let ci = root(&c).0;
+        let (cell, para, inner) = root(&c)
+            .1
+            .cells
+            .iter()
+            .enumerate()
+            .find_map(|(i, cell)| {
+                cell.paragraphs.iter().enumerate().find_map(|(p, para)| {
+                    para.controls
+                        .iter()
+                        .position(|c| matches!(c, Control::Table(_)))
+                        .map(|n| (i, p, n))
+                })
+            })
+            .unwrap();
+        let before = c.export_hwpx_native().unwrap();
+        let error = c
+            .merge_table_cells_by_path(0, 0, &[(ci, cell, para), (inner, 0, 0)], 0, 0, 0, 1)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("실선"), "{key}: {error}");
+        assert!(!error.contains("아직"), "{key}: {error}");
+        assert_eq!(c.export_hwpx_native().unwrap(), before, "{key}");
+    }
+}
