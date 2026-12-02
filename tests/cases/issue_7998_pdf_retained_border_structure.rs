@@ -1477,11 +1477,15 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
     let hwp = source.export_hwp_with_adapter_snapshot().unwrap();
     let hwpx = source.export_hwpx_native().unwrap();
     for source in [None, Some(hwp.as_slice()), Some(hwpx.as_slice())] {
-        for mode in 0..6 {
+        for mode in 0..7 {
             let mut c = source.map_or_else(load, |b| DocumentCore::from_bytes(b).unwrap());
             let want = text(&c.document().sections[0].paragraphs);
             let cells_before = root(&c).1.cells.len();
-            if mode == 5 {
+            if mode == 6 {
+                // 표 전체를 합치면 한컴처럼 한 칸 표가 된다.
+                let ci = root(&c).0;
+                c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 1)
+            } else if mode == 5 {
                 let ci = root(&c).0;
                 c.equalize_table_cell_sizes_native(
                     0,
@@ -1497,6 +1501,11 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
             topology_bands(&c, &format!("mode {mode} edited"));
             let cells = root(&c).1.cells.len();
             match mode {
+                6 => {
+                    assert_eq!(cells, 1, "mode {mode}");
+                    let t = root(&c).1;
+                    assert_eq!((t.row_count, t.col_count), (1, 1), "mode {mode}");
+                }
                 0 | 1 => assert_eq!(cells, cells_before - 1, "mode {mode}"),
                 2 | 5 => assert_eq!(cells, cells_before, "mode {mode}"),
                 _ => assert!(cells > cells_before, "mode {mode}"),

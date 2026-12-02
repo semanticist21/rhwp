@@ -178,6 +178,7 @@ impl Bands {
             .collect::<Result<_, HwpError>>()?;
         edit.apply(table, |_, _| {})
             .map_err(HwpError::RenderError)?;
+        collapse_unused_lines(table);
         let after = grid(table)?;
         let near = |a: f64, b: f64| (a - b).abs() < 0.5;
         let mut pens = EdgePens::new();
@@ -188,11 +189,14 @@ impl Bands {
                 (&after.x, &after.y, &before.x, &before.y)
             };
             let (at, s, e) = (line[b], cross[i], cross[i + 1]);
+            // 원래 선 위의 구간: 덮는 원래 구간 굵기 가운데 가장 굵은 것(합친 칸의 변은 여러 구간을 덮는다).
             let kept = old_line.iter().position(|&v| near(v, at)).and_then(|ob| {
-                let oi = old_cross
+                old_cross
                     .windows(2)
-                    .position(|w| w[0] <= s + 0.5 && e <= w[1] + 0.5)?;
-                self.pens.get(&(horizontal, ob, oi)).copied()
+                    .enumerate()
+                    .filter(|(_, w)| w[0] < e - 0.5 && s + 0.5 < w[1])
+                    .filter_map(|(oi, _)| self.pens.get(&(horizontal, ob, oi)).copied())
+                    .max()
             });
             let pen = match kept {
                 Some(pen) => pen,
@@ -301,6 +305,62 @@ impl Bands {
         self.cells = cells;
         Ok(())
     }
+}
+/// 어느 셀 경계도 쓰지 않는 격자선을 걷는다. 한컴처럼 줄·칸 전체를 합치면 그 줄·칸이 하나가 된다.
+/// 남겨 두면 그 선의 자리를 셀 폭으로 알 수 없어 띠를 그릴 격자를 세우지 못한다.
+fn collapse_unused_lines(table: &mut crate::model::table::Table) {
+    for rows in [false, true] {
+        let count = usize::from(if rows {
+            table.row_count
+        } else {
+            table.col_count
+        });
+        let mut used = vec![false; count + 1];
+        used[0] = true;
+        used[count] = true;
+        for c in &table.cells {
+            let (start, span) = if rows {
+                (c.row, c.row_span)
+            } else {
+                (c.col, c.col_span)
+            };
+            for line in [usize::from(start), usize::from(start) + usize::from(span)] {
+                if let Some(u) = used.get_mut(line) {
+                    *u = true;
+                }
+            }
+        }
+        if used.iter().all(|&u| u) {
+            continue;
+        }
+        // 선 번호를 남는 선의 차례로 옮긴다.
+        let mut index = Vec::with_capacity(count + 1);
+        let mut next = 0u16;
+        for &u in &used {
+            index.push(next);
+            next += u16::from(u);
+        }
+        let line = |at: u16| index[usize::from(at)];
+        for c in &mut table.cells {
+            let (start, span) = if rows {
+                (&mut c.row, &mut c.row_span)
+            } else {
+                (&mut c.col, &mut c.col_span)
+            };
+            let (from, to) = (line(*start), line(*start + *span));
+            *start = from;
+            *span = to - from;
+        }
+        let lines = next - 1;
+        if rows {
+            table.row_count = lines;
+        } else {
+            table.col_count = lines;
+        }
+    }
+    table.cells.sort_by_key(|c| (c.row, c.col));
+    table.rebuild_row_sizes();
+    table.rebuild_grid();
 }
 fn error() -> HwpError {
     HwpError::RenderError("연속 실선 경계 띠의 구조 편집 범위를 표현할 수 없습니다".into())
