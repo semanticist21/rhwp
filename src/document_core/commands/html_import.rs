@@ -635,76 +635,21 @@ impl DocumentCore {
         Ok(())
     }
 
-    fn normalize_html_paragraphs_for_cell_paste(parsed_paras: Vec<Paragraph>) -> Vec<Paragraph> {
-        // 셀 내부에는 Table Control 중첩 불가 → 컨트롤 포함 문단은 텍스트만 추출
-        parsed_paras
-            .into_iter()
-            .map(|mut p| {
-                if !p.controls.is_empty() {
-                    let keep_text = !(p.text.is_empty() || p.text == "\u{0002}");
-                    let text = if !keep_text {
-                        match p.controls.first() {
-                            Some(Control::Table(tbl)) => tbl
-                                .cells
-                                .iter()
-                                .map(|c| {
-                                    c.paragraphs
-                                        .iter()
-                                        .map(|cp| cp.text.clone())
-                                        .collect::<Vec<_>>()
-                                        .join(" ")
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\t"),
-                            _ => String::new(),
-                        }
-                    } else {
-                        p.text.clone()
-                    };
-                    p.controls.clear();
-                    p.text = text;
-                    // [#3494] char_count 는 문단 종결자를 포함한다 (model/paragraph.rs:1042).
-                    p.char_count = p.text.encode_utf16().count() as u32 + 1;
-                    let gapped_offsets = std::mem::replace(
-                        &mut p.char_offsets,
-                        p.text
-                            .chars()
-                            .scan(0u32, |acc, c| {
-                                let off = *acc;
-                                *acc += c.len_utf16() as u32;
-                                Some(off)
-                            })
-                            .collect(),
-                    );
-                    if keep_text {
-                        // 글 사이 그림을 빼면 그 자리(8칸 갭)도 사라진다.
-                        // 글자 모양 시작을 같은 글자의 새 위치로 옮긴다.
-                        for cs in &mut p.char_shapes {
-                            let idx = gapped_offsets.partition_point(|&off| off < cs.start_pos);
-                            cs.start_pos =
-                                p.char_offsets.get(idx).copied().unwrap_or(p.char_count - 1);
-                        }
-                    }
-                }
-                p
+    /// 셀에 붙일 문단의 글 폭. 한컴처럼 그림(data: URL)과 표도 셀 안에 넣고, 표는 이 폭에 맞춰 만든다.
+    /// 셀을 찾지 못하면(글상자 글 등) 본문 기본 폭을 쓴다.
+    fn html_cell_width(table: Option<&crate::model::table::Table>, cell_idx: usize) -> u32 {
+        table
+            .and_then(|table| {
+                Self::table_cell_reflow_metrics(table)
+                    .get(cell_idx)
+                    .copied()
             })
-            .collect()
-    }
-
-    /// 셀에 붙일 문단. 셀에는 개체를 넣지 않으므로 파싱하며 등록한 그림 데이터도 되돌린다.
-    fn parse_html_to_cell_paragraphs(&mut self, html: &str) -> Result<Vec<Paragraph>, HwpError> {
-        // 원문 배치를 보존해야 하는 개체를 글만 남긴 부분 성공으로 처리하지 않는다.
-        if crate::document_core::html_table_import::validate_html_common(html_fragment(html))? > 0 {
-            return Err(HwpError::RenderError(
-                "개체가 있는 HTML은 아직 셀 안에 붙일 수 없습니다".into(),
-            ));
-        }
-        let bin_content_len = self.document.bin_data_content.len();
-        let bin_list_len = self.document.doc_info.bin_data_list.len();
-        let parsed_paras = self.parse_html_to_paragraphs(html, 42520);
-        self.document.bin_data_content.truncate(bin_content_len);
-        self.document.doc_info.bin_data_list.truncate(bin_list_len);
-        parsed_paras.map(Self::normalize_html_paragraphs_for_cell_paste)
+            .map_or(42520, |metrics| {
+                metrics
+                    .width
+                    .saturating_sub(metrics.horizontal_padding)
+                    .max(1) as u32
+            })
     }
 
     /// 각주·미주에 붙일 문단. 한/글 12.30처럼 다른 문서에서 복사한 그림도 주석에 넣는다. 글자처럼 둔 그림은
@@ -742,7 +687,20 @@ impl DocumentCore {
         char_offset: usize,
         html: &str,
     ) -> Result<String, HwpError> {
-        let parsed_paras = self.parse_html_to_cell_paragraphs(html)?;
+        let width = Self::html_cell_width(
+            match self
+                .document
+                .sections
+                .get(section_idx)
+                .and_then(|section| section.paragraphs.get(parent_para_idx))
+                .and_then(|para| para.controls.get(control_idx))
+            {
+                Some(Control::Table(table)) => Some(table),
+                _ => None,
+            },
+            cell_idx,
+        );
+        let parsed_paras = self.parse_html_to_paragraphs(html, width)?;
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
         }
@@ -854,7 +812,12 @@ impl DocumentCore {
         let parsed_paras = if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
             self.parse_html_to_note_paragraphs(html)?
         } else {
-            self.parse_html_to_cell_paragraphs(html)?
+            let width = Self::html_cell_width(
+                self.resolve_table_by_path(section_idx, parent_para_idx, path)
+                    .ok(),
+                path[path.len() - 1].1,
+            );
+            self.parse_html_to_paragraphs(html, width)?
         };
         if parsed_paras.is_empty() {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());

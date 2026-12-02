@@ -128,7 +128,7 @@ fn image_only_list_item_and_span_keep_their_image() {
 }
 
 #[test]
-fn cell_paste_drops_the_image_without_shifting_styles_or_keeping_its_data() {
+fn cell_paste_keeps_the_image_between_text_like_hancom() {
     for html in [
         format!("<p>앞{}<b>뒤</b></p>", img()),
         format!("<p>앞{}<b>뒤</b></p><p>다음</p>", img()),
@@ -147,17 +147,121 @@ fn cell_paste_drops_the_image_without_shifting_styles_or_keeping_its_data() {
             unreachable!()
         };
         let cell = &table.cells[0].paragraphs[0];
-        assert_eq!(text_and_pictures(cell), ("앞뒤", vec![]), "{html}");
+        assert_eq!(text_and_pictures(cell), ("앞뒤", vec![1]), "{html}");
         let bold = |char_offset| {
             let id = cell.char_shape_id_at(char_offset).expect("글자 모양");
             core.document().doc_info.char_shapes[id as usize].bold
         };
         assert!(!bold(0), "{html}: '앞'은 굵지 않다");
         assert!(bold(1), "{html}: '뒤'만 굵다");
-        assert!(
-            core.document().doc_info.bin_data_list.is_empty(),
-            "{html}: 셀에 넣지 않은 그림 데이터가 문서에 남으면 안 된다"
+        assert_eq!(
+            core.document().doc_info.bin_data_list.len(),
+            1,
+            "{html}: 셀에 넣은 그림의 데이터만 남는다"
         );
+        for (format, bytes) in [
+            ("HWP", core.export_hwp_native()),
+            ("HWPX", core.export_hwpx_native()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes.expect("export")).expect(format);
+            let Control::Table(table) = &paragraphs(&reopened)[0].controls[control_idx] else {
+                unreachable!()
+            };
+            assert_eq!(
+                text_and_pictures(&table.cells[0].paragraphs[0]),
+                ("앞뒤", vec![1]),
+                "{format}: {html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cell_paste_puts_tables_and_images_inside_the_cell_like_hancom() {
+    let html = format!(
+        "<p>위{}</p><table><tr><td>안쪽</td><td>이웃</td></tr></table><p>아래</p>",
+        img()
+    );
+    for nested in [false, true] {
+        let mut core = document_with("");
+        core.create_table_native(0, 0, 0, 1, 1).expect("1×1 표");
+        let outer = paragraphs(&core)[0]
+            .controls
+            .iter()
+            .position(|control| matches!(control, Control::Table(_)))
+            .expect("표");
+        let mut path = vec![(outer, 0, 0)];
+        if nested {
+            core.paste_html_in_cell_native(
+                0,
+                0,
+                outer,
+                0,
+                0,
+                0,
+                "<table><tr><td>칸</td></tr></table>",
+            )
+            .expect("셀 안 표");
+            let Control::Table(table) = &paragraphs(&core)[0].controls[outer] else {
+                unreachable!()
+            };
+            let inner = table.cells[0].paragraphs[0]
+                .controls
+                .iter()
+                .position(|control| matches!(control, Control::Table(_)))
+                .expect("셀 안 표");
+            path.push((inner, 0, 0));
+        }
+        if nested {
+            core.paste_html_in_cell_by_path_native(0, 0, &path, 0, &html)
+        } else {
+            core.paste_html_in_cell_native(0, 0, outer, 0, 0, 0, &html)
+        }
+        .expect("셀 HTML 붙여넣기");
+        let check = |core: &DocumentCore, label: &str| {
+            let cell = path.iter().fold(
+                None,
+                |cell: Option<&rhwp::model::table::Cell>, &(control, index, _)| {
+                    let host = cell.map_or(&paragraphs(core)[0], |c| &c.paragraphs[0]);
+                    let Control::Table(table) = &host.controls[control] else {
+                        unreachable!()
+                    };
+                    Some(&table.cells[index])
+                },
+            );
+            let cell = cell.expect("셀");
+            let texts: Vec<&str> = cell.paragraphs.iter().map(|p| p.text.as_str()).collect();
+            assert!(
+                cell.paragraphs
+                    .iter()
+                    .any(|p| text_and_pictures(p) == ("위", vec![1])),
+                "{label}: 글 뒤 그림 {texts:?}"
+            );
+            // 붙인 끝 뒤에 원래 셀 글이 이어진다.
+            assert!(
+                texts.iter().any(|t| t.starts_with("아래")),
+                "{label}: {texts:?}"
+            );
+            let table = cell
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .find_map(|control| match control {
+                    Control::Table(table) if table.cells.len() == 2 => Some(table),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label}: 셀 안에 붙인 표"));
+            assert_eq!(table.cells[0].paragraphs[0].text, "안쪽", "{label}");
+            assert_eq!(table.cells[1].paragraphs[0].text, "이웃", "{label}");
+        };
+        check(&core, if nested { "중첩 셀" } else { "셀" });
+        for (format, bytes) in [
+            ("HWP", core.export_hwp_native()),
+            ("HWPX", core.export_hwpx_native()),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes.expect("export")).expect(format);
+            check(&reopened, format);
+        }
     }
 }
 
