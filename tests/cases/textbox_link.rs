@@ -73,7 +73,8 @@ fn assert_hancom_flow(core: &DocumentCore) {
     let head = (0..section.paragraphs.len())
         .flat_map(|p| (0..section.paragraphs[p].controls.len()).map(move |c| (p, c)))
         .find(|&(p, c)| {
-            chain(&section.paragraphs, p, c).is_some_and(|ch| ch[0] == (p, c) && ch.len() == 2)
+            chain(&section.paragraphs, (p, c, 0))
+                .is_some_and(|ch| ch[0] == (p, c, 0) && ch.len() == 2)
                 && rhwp::model::textbox_link::body_text_box(&section.paragraphs, p, c)
                     .is_some_and(|tb| tb.paragraphs.iter().any(|q| q.text.contains("함수관계")))
         })
@@ -126,15 +127,20 @@ fn number(json: &str, key: &str) -> usize {
 
 /// 빈 문서에 왼쪽·오른쪽 글상자를 두고 왼쪽에 긴 글을 넣는다.
 fn two_boxes() -> (DocumentCore, (usize, usize), (usize, usize)) {
+    two_boxes_sized(14000, 14000)
+}
+
+/// 너비가 `width_a`·`width_b`(HWPUNIT)인 왼쪽·오른쪽 글상자. 왼쪽에 긴 글 한 문단이 있다.
+fn two_boxes_sized(width_a: u32, width_b: u32) -> (DocumentCore, (usize, usize), (usize, usize)) {
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().unwrap();
-    let mut make = |doc: &mut DocumentCore, x: u32| {
+    let mut make = |doc: &mut DocumentCore, x: u32, width: u32| {
         let r = doc
             .create_shape_control_native(
                 0,
                 0,
                 0,
-                14000,
+                width,
                 7000,
                 x,
                 0,
@@ -148,8 +154,8 @@ fn two_boxes() -> (DocumentCore, (usize, usize), (usize, usize)) {
             .unwrap();
         (number(&r, "paraIdx"), number(&r, "controlIdx"))
     };
-    let a = make(&mut doc, 0);
-    let b = make(&mut doc, 24000);
+    let a = make(&mut doc, 0, width_a);
+    let b = make(&mut doc, 24000, width_b);
     // 뒤 도형이 앞 문단 컨트롤 앞에 들어가면 앞 번호가 밀린다.
     let a = if a.0 == b.0 && b.1 <= a.1 {
         (a.0, a.1 + 1)
@@ -262,4 +268,312 @@ fn linking_into_box_with_text_needs_overwrite() {
         r#"{"ok":false,"reason":"linked"}"#,
         "연결된 글상자는 다시 연결하지 않는다"
     );
+}
+
+/// 첫 글상자 문단의 줄 너비(HWPUNIT)를 글상자마다 모은다.
+fn line_widths_per_box(core: &DocumentCore, head: (usize, usize)) -> Vec<Vec<i32>> {
+    let tb = rhwp::model::textbox_link::body_text_box(
+        &core.document().sections[0].paragraphs,
+        head.0,
+        head.1,
+    )
+    .unwrap();
+    split_lines(&tb.paragraphs, 2)
+        .iter()
+        .map(|slice| {
+            slice
+                .iter()
+                .flat_map(|&(p, start, end)| {
+                    let lines = &tb.paragraphs[p].line_segs;
+                    lines[start..end.min(lines.len())]
+                        .iter()
+                        .map(|l| l.segment_width)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// 한컴처럼 문단 중간에 폭이 다른 글상자로 넘어가면 넘어간 줄은 그 글상자 폭으로 나눈다.
+#[test]
+fn linked_lines_break_at_each_box_width() {
+    for (wa, wb) in [(14000, 7000), (7000, 14000)] {
+        let (mut doc, a, b) = two_boxes_sized(wa, wb);
+        doc.link_text_boxes_native(0, a, b, false).unwrap();
+        let check = |core: &DocumentCore, label: &str| {
+            let widths = line_widths_per_box(core, a);
+            assert!(
+                !widths[0].is_empty() && !widths[1].is_empty(),
+                "{label}: 두 글상자에 줄이 있다 {widths:?}"
+            );
+            let (first, next) = (widths[0][0], widths[1][0]);
+            assert!(
+                widths[0].iter().all(|&w| w == first) && widths[1].iter().all(|&w| w == next),
+                "{label}: 글상자 안 줄은 같은 폭 {widths:?}"
+            );
+            // 글상자 안쪽 폭 차이(7000HU)만큼 줄 폭이 다르다.
+            assert!(
+                (next - first - (wb as i32 - wa as i32)).abs() <= 2,
+                "{label}: 넘어간 줄은 다음 글상자 폭 {widths:?}"
+            );
+        };
+        check(&doc, "연결");
+        let tb = rhwp::model::textbox_link::body_text_box(
+            &doc.document().sections[0].paragraphs,
+            a.0,
+            a.1,
+        )
+        .unwrap();
+        assert_eq!(tb.paragraphs.len(), 1, "글은 한 문단이다");
+        let starts: Vec<u32> = tb.paragraphs[0]
+            .line_segs
+            .iter()
+            .map(|l| l.text_start)
+            .collect();
+        assert!(
+            starts.windows(2).all(|w| w[0] < w[1]),
+            "줄 시작이 앞으로만 간다 {starts:?}"
+        );
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap(), "다시 연 문서");
+        }
+    }
+}
+
+/// (글, x, 바깥 문단, 경로 (컨트롤, 셀, 문단))
+type PathRun = (String, f64, usize, Vec<(usize, usize, usize)>);
+
+fn path_runs(core: &DocumentCore) -> Vec<PathRun> {
+    fn walk(node: &RenderNode, out: &mut Vec<PathRun>) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            if let Some(ctx) = &run.cell_context {
+                out.push((
+                    run.text.clone(),
+                    node.bbox.x,
+                    ctx.parent_para_index,
+                    ctx.path
+                        .iter()
+                        .map(|e| (e.control_index, e.cell_index, e.cell_para_index))
+                        .collect(),
+                ));
+            }
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let tree = core.build_page_render_tree(0).expect("쪽");
+    let mut out = Vec::new();
+    walk(&tree.root, &mut out);
+    out
+}
+
+const LONG: &str = "연결된 글상자 안의 글이 넘치면 다음 글상자로 이어진다. ";
+
+/// 경로 문단에 띄운 글상자를 (x, y)에 넣는다. 반환: 그 문단 안 컨트롤 번호.
+fn path_box(
+    doc: &mut DocumentCore,
+    parent: usize,
+    path: &[(usize, usize, usize)],
+    (x, y): (u32, u32),
+) -> usize {
+    let r = doc
+        .create_shape_control_by_path_native(
+            0,
+            parent,
+            path,
+            0,
+            (12000, 4000),
+            (x, y),
+            false,
+            "InFrontOfText",
+            "textbox",
+            (false, false),
+            &[],
+            None,
+        )
+        .unwrap();
+    number(&r, "controlIdx")
+}
+
+/// 표 칸·머리말 안 글상자 둘을 잇고, 넘친 글이 오른쪽 글상자에 첫 글상자 경로로 그려지는지 본다.
+/// 머리말 글은 머리말 문단 목록 기준 경로(`local`)로 그린다.
+fn assert_path_link(mut doc: DocumentCore, parent: usize, container: (usize, usize), local: bool) {
+    let outer = [(container.0, container.1, 0usize)];
+    let b = path_box(&mut doc, parent, &outer, (24000, 0));
+    let a = path_box(&mut doc, parent, &outer, (0, 0));
+    let b = if b >= a { b + 1 } else { b };
+    doc.insert_text_in_cell_by_path(0, parent, &[outer[0], (a, 0, 0)], 0, &LONG.repeat(6))
+        .unwrap();
+    let res = doc
+        .link_text_boxes_at_native(0, parent, &outer, (0, a, 0), (0, b, 0), false)
+        .unwrap();
+    assert_eq!(res, r#"{"ok":true}"#);
+    let link: serde_json::Value =
+        serde_json::from_str(&doc.get_text_box_link_at_native(0, parent, &outer, (0, b, 0)))
+            .unwrap();
+    assert_eq!(link["previous"]["control"], a, "{link}");
+    // 첫 글상자 경로로 그린 글인가.
+    let is_head = move |r: &PathRun| {
+        if local {
+            r.3.len() == 1 && r.3[0].0 == a
+        } else {
+            r.2 == parent && r.3.len() == 2 && r.3[0].0 == container.0 && r.3[1].0 == a
+        }
+    };
+    let check = |core: &DocumentCore, label: &str| {
+        let runs = path_runs(core);
+        let head_runs: Vec<_> = runs.iter().filter(|r| is_head(r)).collect();
+        let left = head_runs.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+        assert!(
+            head_runs.iter().any(|r| r.1 > left + 250.0),
+            "{label}: 넘친 글이 오른쪽 글상자에 첫 글상자 경로로 그려진다 {head_runs:?}"
+        );
+    };
+    check(&doc, "연결");
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap(), "다시 연 문서");
+    }
+    doc.unlink_text_box_at_native(0, parent, &outer, (0, a, 0))
+        .unwrap();
+    let runs = path_runs(&doc);
+    let left = runs
+        .iter()
+        .filter(|r| is_head(r))
+        .map(|r| r.1)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        !runs.iter().any(|r| is_head(r) && r.1 > left + 250.0),
+        "끊으면 오른쪽 글상자는 빈다"
+    );
+}
+
+#[test]
+fn text_boxes_link_inside_a_table_cell() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    let t = doc.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (tp, tc) = (number(&t, "paraIdx"), number(&t, "controlIdx"));
+    assert_path_link(doc, tp, (tc, 0), false);
+}
+
+#[test]
+fn text_boxes_link_inside_a_header() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    let h = doc.create_header_footer_native(0, true, 0).unwrap();
+    let (hp, hc) = (number(&h, "paraIndex"), number(&h, "controlIndex"));
+    assert_path_link(doc, hp, (hc, 0), true);
+}
+
+#[test]
+fn text_boxes_link_inside_a_group() {
+    let (mut doc, a, b) = two_boxes();
+    let g = doc.group_shapes_native(0, &[a, b]).unwrap();
+    let (gp, gc) = (number(&g, "paraIdx"), number(&g, "controlIdx"));
+    // 글이 든 글상자의 묶음 안 순번.
+    let has_text = |doc: &DocumentCore, k: usize| {
+        rhwp::model::textbox_link::text_box_at(&doc.document().sections[0].paragraphs, (gp, gc, k))
+            .is_some_and(|tb| tb.paragraphs.iter().any(|p| !p.text.is_empty()))
+    };
+    let first = if has_text(&doc, 0) { 0 } else { 1 };
+    let res = doc
+        .link_text_boxes_at_native(0, gp, &[], (gp, gc, first), (gp, gc, 1 - first), false)
+        .unwrap();
+    assert_eq!(res, r#"{"ok":true}"#);
+    let check = |core: &DocumentCore, label: &str| {
+        let runs = path_runs(core);
+        let head: Vec<_> = runs
+            .iter()
+            .filter(|r| r.2 == gp && r.3.len() == 1 && r.3[0].0 == gc && r.3[0].1 == first)
+            .collect();
+        let left = head.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+        assert!(
+            head.iter().any(|r| r.1 > left + 250.0),
+            "{label}: 넘친 글이 묶음 안 다음 글상자에 첫 글상자 경로로 그려진다 {runs:?}"
+        );
+    };
+    check(&doc, "연결");
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap(), "다시 연 문서");
+    }
+}
+
+/// 세로쓰기 글상자도 이어진다: 넘친 열은 오른쪽(다음) 글상자에 세로로 그리고, 높이가 낮은
+/// 다음 글상자로 넘어간 열은 그 글상자 높이로 다시 나눈다.
+#[test]
+fn vertical_linked_boxes_flow_columns_at_each_box_height() {
+    use rhwp::model::control::Control;
+    let (mut doc, a, b) = two_boxes_sized(14000, 14000);
+    for (at, height) in [(a, 7000u32), (b, 3500)] {
+        let Control::Shape(shape) =
+            &mut doc.document_mut().sections[0].paragraphs[at.0].controls[at.1]
+        else {
+            panic!("도형 아님");
+        };
+        shape.common_mut().height = height;
+        let tb = shape.drawing_mut().unwrap().text_box.as_mut().unwrap();
+        tb.list_attr = (tb.list_attr & !0x07) | 1;
+    }
+    doc.link_text_boxes_native(0, a, b, false).unwrap();
+    let check = |core: &DocumentCore, label: &str| {
+        let tb = rhwp::model::textbox_link::body_text_box(
+            &core.document().sections[0].paragraphs,
+            a.0,
+            a.1,
+        )
+        .unwrap();
+        let pieces = split_lines(&tb.paragraphs, 2);
+        assert!(
+            !pieces[0].is_empty() && !pieces[1].is_empty(),
+            "{label}: 두 글상자에 열이 있다 {pieces:?}"
+        );
+        // 열마다 글자 수: 다음 글상자(높이 절반) 열은 첫 글상자 열보다 짧다.
+        let para = &tb.paragraphs[0];
+        let starts: Vec<u32> = para.line_segs.iter().map(|l| l.text_start).collect();
+        let count = |i: usize| starts[i + 1] - starts[i];
+        let (_, s0, e0) = pieces[0][0];
+        let (_, s1, e1) = pieces[1][0];
+        let first = (s0..e0.min(starts.len() - 1)).map(count).min().unwrap();
+        let next = (s1..e1.min(starts.len() - 1)).map(count).max().unwrap();
+        assert!(
+            next < first,
+            "{label}: 열 글자 수 {first} vs {next} {starts:?}"
+        );
+        // 넘친 열은 오른쪽 글상자에 세로로, 첫 글상자 경로로 그린다.
+        let tree = core.build_page_render_tree(0).expect("쪽");
+        fn walk(node: &RenderNode, head: (usize, usize), out: &mut usize) {
+            if let RenderNodeType::TextRun(run) = &node.node_type {
+                let in_head = run.cell_context.as_ref().is_some_and(|c| {
+                    c.parent_para_index == head.0
+                        && c.path.first().is_some_and(|e| e.control_index == head.1)
+                });
+                if in_head && run.is_vertical && node.bbox.x >= 300.0 && !run.text.is_empty() {
+                    *out += 1;
+                }
+            }
+            for child in &node.children {
+                walk(child, head, out);
+            }
+        }
+        let mut right = 0;
+        walk(&tree.root, a, &mut right);
+        assert!(right > 0, "{label}: 오른쪽 글상자에 세로 글자가 있다");
+    };
+    check(&doc, "연결");
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap(), "다시 연 문서");
+    }
 }

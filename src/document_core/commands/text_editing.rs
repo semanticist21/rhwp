@@ -3765,8 +3765,15 @@ impl DocumentCore {
             dpi,
             is_hwp3_variant,
         );
-        // 연결된 글상자면 넘친 줄을 다음 글상자로 다시 나눈다.
-        self.flow_linked_text_boxes(section_idx, parent_para_idx, control_idx);
+        // 연결된 글상자면 넘친 줄을 다음 글상자로 다시 나눈다(묶음 안 글상자는 셀 번호가 순번이다).
+        if cell_idx != super::super::TABLE_CAPTION_CELL_SENTINEL {
+            self.flow_linked_text_boxes_at(
+                section_idx,
+                parent_para_idx,
+                &[],
+                (parent_para_idx, control_idx, cell_idx),
+            );
+        }
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
@@ -4219,9 +4226,7 @@ impl DocumentCore {
                 is_hwp3_variant,
             );
         }
-        if let [(control_idx, 0, _)] = path {
-            self.flow_linked_text_boxes(section_idx, parent_para_idx, *control_idx);
-        }
+        self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
         self.grow_nested_tac_table_by_path(section_idx, parent_para_idx, path);
     }
 

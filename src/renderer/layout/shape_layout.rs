@@ -46,12 +46,15 @@ pub(crate) struct PageSpanningFloatFrames {
 
 /// 묶음의 자식별 글상자 번호를 모든 편집 소비 지점에 같은 원문 순서로 전달한다.
 /// 좌표·clip·paint는 변경하지 않는다. 중첩 묶음에서 이미 구분한 자식 번호에는 바깥 오프셋만 더한다.
-/// 연결된 글상자 하나가 그릴 몫: 묶음 안 순번, 첫 글상자 자리, 자랄지, 첫 글상자 문단의 줄 조각
+/// 연결된 글상자 하나가 그릴 몫: 묶음 안 차례, 첫 글상자 문단 경로, 자랄지, 첫 글상자 문단의 줄 조각
 /// (문단 번호, 문단, 시작 줄, 끝 줄).
 #[derive(Clone)]
 pub(crate) struct LinkedTextSlice {
     pub(crate) order: usize,
-    pub(crate) head: (usize, usize),
+    /// 첫 글상자 글의 경로: 바깥 본문 문단과, 첫 글상자 마디(끝 마디)까지의 경로. 끝 마디의
+    /// `cell_para_index`는 줄마다 첫 글상자 문단 번호로 채운다.
+    pub(crate) head_parent: usize,
+    pub(crate) head_path: Vec<CellPathEntry>,
     /// 크기 고정이 아닌 마지막 글상자: 한컴처럼 남은 글에 맞춰 아래로 자란다.
     pub(crate) grow: bool,
     pub(crate) lines: Vec<(usize, Paragraph, usize, usize)>,
@@ -60,7 +63,8 @@ pub(crate) struct LinkedTextSlice {
 fn offset_group_textbox_sources(node: &mut RenderNode, depth: usize, offset: usize) {
     fn adjust(ctx: &mut CellContext, depth: usize, offset: usize) {
         if let Some(entry) = ctx.path.get_mut(depth) {
-            entry.cell_index += offset;
+            // 연결된 글상자 조각은 첫 글상자 순번에서 자기 순번을 미리 뺐다(`scan_linked_textboxes`).
+            entry.cell_index = entry.cell_index.wrapping_add(offset);
         }
     }
     if let Some((_, ctx)) = &mut node.textbox_source {
@@ -1101,45 +1105,117 @@ impl LayoutEngine {
         true
     }
 
-    /// 이번 도형 패스의 연결된 글상자마다 그릴 줄 조각을 모은다.
+    /// 구역 문단과 그 안(표 칸·머리말/꼬리말)의 연결된 글상자마다 그릴 줄 조각을 연결 번호로 모은다.
     pub(crate) fn scan_linked_textboxes(
         paragraphs: &[Paragraph],
-        shape_items: &[(i32, usize, usize, f64, Alignment)],
-    ) -> std::collections::HashMap<(usize, usize), LinkedTextSlice> {
+        out: &mut std::collections::HashMap<u32, LinkedTextSlice>,
+    ) {
+        Self::scan_linked_textboxes_in(paragraphs, None, &[], out);
+    }
+
+    /// `paragraphs` 목록 하나. `parent`·`prefix`는 그 목록까지의 바깥 본문 문단과 경로다(본문이면
+    /// 없음). `prefix` 끝 마디의 `cell_para_index`는 그 목록 안 문단 번호로 채워 쓴다.
+    fn scan_linked_textboxes_in(
+        paragraphs: &[Paragraph],
+        parent: Option<usize>,
+        prefix: &[CellPathEntry],
+        out: &mut std::collections::HashMap<u32, LinkedTextSlice>,
+    ) {
         use crate::model::textbox_link;
-        let mut out = std::collections::HashMap::new();
-        for &(_, pi, ci, _, _) in shape_items {
-            let Some(chain) = textbox_link::chain(paragraphs, pi, ci) else {
-                continue;
-            };
-            let Some(order) = chain.iter().position(|&key| key == (pi, ci)) else {
-                continue;
-            };
-            let head = chain[0];
-            let Some(tb) = textbox_link::body_text_box(paragraphs, head.0, head.1) else {
-                continue;
-            };
-            let segments = textbox_link::split_lines(&tb.paragraphs, chain.len());
-            let lines = segments[order]
-                .iter()
-                .map(|&(p, start, end)| (p, tb.paragraphs[p].clone(), start, end))
-                .collect();
-            let grow = order + 1 == chain.len()
-                && match paragraphs[pi].controls.get(ci) {
-                    Some(Control::Shape(shape)) => !shape.common().size_protect,
-                    _ => false,
-                };
-            out.insert(
-                (pi, ci),
-                LinkedTextSlice {
-                    order,
-                    head,
-                    grow,
-                    lines,
-                },
-            );
+        let entry = |control_index, cell_index, cell_para_index| CellPathEntry {
+            control_index,
+            cell_index,
+            cell_para_index,
+            text_direction: 0,
+        };
+        // 목록 안 문단 `p`의 컨트롤 `c` 마디까지의 경로.
+        let path_to = |p: usize, c: usize, cell: usize| -> (usize, Vec<CellPathEntry>) {
+            let mut path = prefix.to_vec();
+            if let Some(last) = path.last_mut() {
+                last.cell_para_index = p;
+            }
+            path.push(entry(c, cell, 0));
+            (parent.unwrap_or(p), path)
+        };
+        for (pi, para) in paragraphs.iter().enumerate() {
+            for (ci, control) in para.controls.iter().enumerate() {
+                match control {
+                    Control::Shape(shape) => {
+                        for k in 0..shape.textbox_shape_count() {
+                            let key = (pi, ci, k);
+                            let Some(tb) = textbox_link::text_box_at(paragraphs, key) else {
+                                continue;
+                            };
+                            if tb.link_list_id == 0 || out.contains_key(&tb.link_list_id) {
+                                continue;
+                            }
+                            let Some(chain) = textbox_link::chain(paragraphs, key) else {
+                                continue;
+                            };
+                            let Some(order) = chain.iter().position(|&b| b == key) else {
+                                continue;
+                            };
+                            let head = chain[0];
+                            let Some(head_tb) = textbox_link::text_box_at(paragraphs, head) else {
+                                continue;
+                            };
+                            let segments =
+                                textbox_link::split_lines(&head_tb.paragraphs, chain.len());
+                            let (head_parent, mut head_path) = path_to(head.0, head.1, head.2);
+                            // 묶음 자식이면 그린 뒤 묶음이 자기 순번을 더하므로 미리 뺀다.
+                            if matches!(shape.as_ref(), crate::model::shape::ShapeObject::Group(_))
+                            {
+                                if let Some(last) = head_path.last_mut() {
+                                    last.cell_index = last.cell_index.wrapping_sub(k);
+                                }
+                            }
+                            let lines = segments[order]
+                                .iter()
+                                .map(|&(p, start, end)| {
+                                    (p, head_tb.paragraphs[p].clone(), start, end)
+                                })
+                                .collect();
+                            let grow = order + 1 == chain.len()
+                                && !shape
+                                    .textbox_shape_at(k)
+                                    .is_some_and(|owner| owner.common().size_protect)
+                                && !matches!(
+                                    shape.as_ref(),
+                                    crate::model::shape::ShapeObject::Group(_)
+                                );
+                            out.insert(
+                                tb.link_list_id,
+                                LinkedTextSlice {
+                                    order,
+                                    head_parent,
+                                    head_path,
+                                    grow,
+                                    lines,
+                                },
+                            );
+                        }
+                    }
+                    Control::Table(table) => {
+                        for (cell_index, cell) in table.cells.iter().enumerate() {
+                            let (outer, path) = path_to(pi, ci, cell_index);
+                            Self::scan_linked_textboxes_in(
+                                &cell.paragraphs,
+                                Some(outer),
+                                &path,
+                                out,
+                            );
+                        }
+                    }
+                    // 머리말·꼬리말 글은 그 문단 목록 기준 경로로 그린다(머리말 출처는 따로 붙는다).
+                    Control::Header(_) | Control::Footer(_) => {
+                        if let Some(paras) = control.header_footer_paragraphs() {
+                            Self::scan_linked_textboxes_in(paras, None, &[], out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
-        out
     }
 
     pub(crate) fn scan_textbox_overflow(
@@ -4318,16 +4394,38 @@ impl LayoutEngine {
 
         // 글상자 연결: 첫 글상자 문단의 줄 조각을 이 글상자에 그린다. 경로는 첫 글상자를
         // 가리켜 캐럿·누르기·편집이 연결된 글 전체에서 이어진다.
-        let linked = if parent_cell_path.is_empty() && text_direction == 0 {
+        // 연결 번호는 문서에서 하나뿐이라 본문·표 칸·머리말·묶음 어디의 글상자든 번호로 찾는다.
+        let linked = if text_box.link_list_id != 0 {
             self.linked_textbox_slices
                 .borrow()
-                .get(&(para_index, control_index))
+                .get(&text_box.link_list_id)
                 .cloned()
         } else {
             None
         };
+        // 세로쓰기는 첫 글상자도 제 조각만 세로로 그린다.
+        if let Some(slice) = linked.as_ref().filter(|_| text_direction != 0) {
+            self.layout_vertical_textbox_text_with_paras(
+                tree,
+                &mut textbox_node,
+                &[],
+                text_box,
+                styles,
+                &inner_area,
+                text_direction,
+                section_index,
+                para_index,
+                control_index,
+                parent_cell_path,
+                Some(slice),
+            );
+            if !textbox_node.children.is_empty() {
+                Self::settle_textbox_clip(&mut textbox_node, shape_node.bbox);
+                shape_node.children.push(textbox_node);
+            }
+            return;
+        }
         if let Some(slice) = linked.as_ref().filter(|slice| slice.order > 0) {
-            let (head_para, head_ctrl) = slice.head;
             let mut para_y = inner_area.y;
             for (head_para_idx, para, start, end) in &slice.lines {
                 let composed =
@@ -4341,15 +4439,14 @@ impl LayoutEngine {
                         + crate::renderer::hwpunit_to_px(first_ls.vertical_pos, self.dpi);
                     para_y = vpos_y.max(para_y);
                 }
+                let mut path = slice.head_path.clone();
+                if let Some(last) = path.last_mut() {
+                    last.cell_para_index = *head_para_idx;
+                }
                 let cell_ctx = CellContext {
                     in_textbox: true,
-                    parent_para_index: head_para,
-                    path: vec![CellPathEntry {
-                        control_index: head_ctrl,
-                        cell_index: 0,
-                        cell_para_index: *head_para_idx,
-                        text_direction: 0,
-                    }],
+                    parent_para_index: slice.head_parent,
+                    path,
                 };
                 let para_col_area = LayoutRect {
                     y: para_y,
@@ -4419,6 +4516,7 @@ impl LayoutEngine {
                     para_index,
                     control_index,
                     parent_cell_path,
+                    None,
                 );
             } else {
                 // 이 텍스트박스는 연결된 텍스트박스의 타겟: 오버플로우 문단 렌더링
@@ -4548,6 +4646,7 @@ impl LayoutEngine {
                 para_index,
                 control_index,
                 parent_cell_path,
+                None,
             );
             if !textbox_node.children.is_empty() {
                 if parent_treat_as_char {
@@ -5869,6 +5968,7 @@ impl LayoutEngine {
         para_index: usize,
         control_index: usize,
         parent_cell_path: &[CellPathEntry],
+        linked: Option<&LinkedTextSlice>,
     ) {
         use super::super::composer::compose_paragraph;
 
@@ -5896,9 +5996,39 @@ impl LayoutEngine {
             cell_para_index: usize,
         }
 
-        let composed_paras: Vec<_> = paragraphs
+        // (경로 문단 번호, 문단, 그릴 첫 줄, 끝 줄). 연결된 글상자는 첫 글상자 문단의 제 조각만 그린다.
+        let items: Vec<(usize, &Paragraph, usize, usize)> = match linked {
+            Some(slice) => slice
+                .lines
+                .iter()
+                .map(|(pi, para, start, end)| (*pi, para, *start, *end))
+                .collect(),
+            None => paragraphs
+                .iter()
+                .enumerate()
+                .map(|(pi, para)| (pi, para, 0, usize::MAX))
+                .collect(),
+        };
+        // 글자 경로의 바탕: 끝 마디가 글상자다. 연결된 조각은 첫 글상자를 가리킨다.
+        let (parent_para_index, mut base_path) = match linked {
+            Some(slice) => (slice.head_parent, slice.head_path.clone()),
+            None => {
+                let mut path = parent_cell_path.to_vec();
+                path.push(CellPathEntry {
+                    control_index,
+                    cell_index: 0,
+                    cell_para_index: 0,
+                    text_direction,
+                });
+                (para_index, path)
+            }
+        };
+        if let Some(last) = base_path.last_mut() {
+            last.text_direction = text_direction;
+        }
+        let composed_paras: Vec<_> = items
             .iter()
-            .map(|p| crate::renderer::composer::compose_paragraph_in_context(p, styles))
+            .map(|(_, p, _, _)| crate::renderer::composer::compose_paragraph_in_context(p, styles))
             .collect();
 
         let get_alignment = |para_style_id: u16| -> Alignment {
@@ -5927,11 +6057,13 @@ impl LayoutEngine {
                 }
             };
 
-        for (cp_idx, composed) in composed_paras.iter().enumerate() {
-            let para = &paragraphs[cp_idx];
+        for (composed, &(cp_idx, para, first_line, end_line)) in composed_paras.iter().zip(&items) {
             let alignment = get_alignment(composed.para_style_id);
 
             if composed.lines.is_empty() {
+                if first_line > 0 {
+                    continue;
+                }
                 // 빈 문단: 빈 열 추가
                 // 칼럼 너비 = line_height + line_spacing (전체 피치를 칼럼에 흡수)
                 let ls = para.line_segs.first();
@@ -5959,6 +6091,15 @@ impl LayoutEngine {
 
             let mut char_offset = 0usize;
             for (line_idx, line) in composed.lines.iter().enumerate() {
+                if line_idx < first_line || line_idx >= end_line {
+                    // 다른 글상자에 놓이는 줄: 글자 자리만 센다.
+                    char_offset += line
+                        .runs
+                        .iter()
+                        .map(|r| r.text.chars().count())
+                        .sum::<usize>();
+                    continue;
+                }
                 let ls = para.line_segs.get(line_idx);
                 // 칼럼 너비 = line_height + line_spacing (전체 피치 흡수)
                 let col_width = ls
@@ -6112,15 +6253,12 @@ impl LayoutEngine {
 
                 let cell_ctx = CellContext {
                     in_textbox: true,
-                    parent_para_index: para_index,
+                    parent_para_index,
                     path: {
-                        let mut p = parent_cell_path.to_vec();
-                        p.push(CellPathEntry {
-                            control_index,
-                            cell_index: 0,
-                            cell_para_index: ci.cell_para_index,
-                            text_direction,
-                        });
+                        let mut p = base_path.clone();
+                        if let Some(last) = p.last_mut() {
+                            last.cell_para_index = ci.cell_para_index;
+                        }
                         p
                     },
                 };

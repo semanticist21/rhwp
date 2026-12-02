@@ -7030,8 +7030,29 @@ pub(crate) fn rebreak_vertical_line_segs(
     extent_px: f64,
     text_direction: u8,
 ) {
-    let Some(first) = para.line_segs.first().cloned() else {
+    rebreak_vertical_line_segs_after(para, 0, styles, extent_px, text_direction);
+}
+
+/// 앞 `kept`줄(열)은 두고 그 뒤를 `extent_px` 열 길이로 다시 나눈다(연결된 세로 글상자가
+/// 문단 가운데서 높이가 다른 글상자로 넘어갈 때). `kept`가 0이면 문단 전체를 나눈다.
+pub(crate) fn rebreak_vertical_line_segs_after(
+    para: &mut Paragraph,
+    kept: usize,
+    styles: &ResolvedStyleSet,
+    extent_px: f64,
+    text_direction: u8,
+) {
+    if para.line_segs.is_empty() || (kept > 0 && kept >= para.line_segs.len()) {
         return;
+    }
+    // 다시 나누기 시작하는 글자 번호(그 줄의 첫 글자).
+    let start_at = match para.line_segs.get(kept).filter(|_| kept > 0) {
+        Some(seg) => para
+            .char_offsets
+            .iter()
+            .position(|&o| o >= seg.text_start)
+            .unwrap_or(seg.text_start as usize),
+        None => 0,
     };
     let composed = super::compose_paragraph_in_context(para, styles);
     let mut starts = Vec::new();
@@ -7039,6 +7060,13 @@ pub(crate) fn rebreak_vertical_line_segs(
     for run in composed.lines.iter().flat_map(|line| &line.runs) {
         let font_size = run.text_style(styles).font_size;
         for ch in run.text.chars() {
+            if index < start_at {
+                index += 1;
+                continue;
+            }
+            if index == start_at && start_at > 0 && starts.is_empty() {
+                starts.push(index);
+            }
             if ch == '\n' || ch == '\r' {
                 index += 1;
                 forced = true;
@@ -7046,6 +7074,11 @@ pub(crate) fn rebreak_vertical_line_segs(
             }
             let advance =
                 crate::renderer::layout::vertical_char_advance(ch, font_size, text_direction);
+            // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
+            if ch == ' ' && !forced && filled > 0.0 && filled + advance > extent_px + 0.5 {
+                index += 1;
+                continue;
+            }
             if forced || (filled > 0.0 && filled + advance > extent_px + 0.5) {
                 starts.push(index);
                 filled = 0.0;
@@ -7056,10 +7089,11 @@ pub(crate) fn rebreak_vertical_line_segs(
         }
     }
     let template = std::mem::take(&mut para.line_segs);
-    let mut segs = vec![first];
-    for (i, start) in starts.into_iter().enumerate() {
-        let prev = &segs[i];
-        let mut seg = template[(i + 1).min(template.len() - 1)].clone();
+    let keep = kept.max(1);
+    let mut segs = template[..keep].to_vec();
+    for start in starts {
+        let prev = &segs[segs.len() - 1];
+        let mut seg = template[segs.len().min(template.len() - 1)].clone();
         seg.text_start = para
             .char_offsets
             .get(start)
