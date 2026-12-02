@@ -87,6 +87,7 @@ pub fn write_content_hpf_with_scripts(
         original_content_hpf,
         additional_scripts,
         false,
+        false,
     )
 }
 
@@ -98,6 +99,7 @@ pub fn write_content_hpf_with_parts(
     original_content_hpf: Option<&[u8]>,
     additional_scripts: &[(&str, &str)],
     memo_extended: bool,
+    bibliography: bool,
 ) -> Result<Vec<u8>, SerializeError> {
     // 원본 metadata 블록(있으면) — 본문과 무관한 저작자/일자/주제 보존용.
     let original_str = original_content_hpf.and_then(|b| std::str::from_utf8(b).ok());
@@ -295,6 +297,17 @@ pub fn write_content_hpf_with_parts(
         )?;
     }
 
+    if bibliography {
+        empty_tag(
+            &mut w,
+            "opf:item",
+            &[
+                ("id", "bibliography"),
+                ("href", crate::model::bibliography::HWPX_ENTRY),
+                ("media-type", "application/xml"),
+            ],
+        )?;
+    }
     end_tag(&mut w, "opf:manifest")?;
 
     // <opf:spine> — 한컴 원본은 itemref 마다 linear="yes"(OPF 기본값)를 명시한다.
@@ -321,6 +334,13 @@ pub fn write_content_hpf_with_parts(
                 &[("idref", id.as_str()), ("linear", "yes")],
             )?;
         }
+    }
+    if bibliography {
+        empty_tag(
+            &mut w,
+            "opf:itemref",
+            &[("idref", "bibliography"), ("linear", "yes")],
+        )?;
     }
     end_tag(&mut w, "opf:spine")?;
 

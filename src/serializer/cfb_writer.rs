@@ -522,6 +522,27 @@ where
             )
             .map_err(storage_error)?;
     }
+    if let Some(xml) = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY) {
+        let mut data = storage
+            .vec(xml.len().saturating_add(4))
+            .map_err(storage_error)?;
+        let len = u32::try_from(xml.len())
+            .map_err(|_| SerializeError::UnsupportedInput("참고 문헌이 너무 큽니다.".into()))?;
+        data.extend_from_slice(&len.to_le_bytes());
+        data.extend_from_slice(xml);
+        let bytes = if compressed {
+            compress_stream_with_storage(&data, storage)?
+        } else {
+            data
+        };
+        let path = storage
+            .string(crate::model::bibliography::HWP_STREAM)
+            .map_err(storage_error)?;
+        extra_streams.retain(|(name, _)| name != &path);
+        storage
+            .push(&mut extra_streams, (path, bytes))
+            .map_err(storage_error)?;
+    }
     // 메모 댓글 관계는 문서에 남은 메모끼리만 쓴다. 읽지 못해 원본으로 둔 스트림은 관계가 없을 때만 남는다.
     let memo_links = crate::model::memo_extended::live_links(doc);
     if !memo_links.is_empty() {

@@ -350,6 +350,20 @@ where
     {
         z.write_deflated(crate::model::hyperlink_format::HWPX_ENTRY, &bytes)?;
     }
+    let bibliography = doc.hwpx_aux_entry(crate::model::bibliography::HWPX_ENTRY);
+    if bibliography.is_none()
+        && doc
+            .extra_streams
+            .iter()
+            .any(|(name, _)| name == crate::model::bibliography::HWP_STREAM)
+    {
+        return Err(SerializeError::UnsupportedInput(
+            "참고 문헌을 읽을 수 없어 HWPX로 변환할 수 없습니다.".into(),
+        ));
+    }
+    if let Some(xml) = bibliography {
+        z.write_deflated(crate::model::bibliography::HWPX_ENTRY, xml)?;
+    }
     // 메모 댓글 관계(한컴 Contents/memoExtended.xml). 문서에 남은 메모끼리만 쓴다.
     let memo_links = crate::model::memo_extended::live_links(doc);
     if !memo_links.is_empty() {
@@ -523,6 +537,7 @@ where
         doc.hwpx_aux_entry("Contents/content.hpf"),
         &converted_script_items,
         !memo_links.is_empty(),
+        bibliography.is_some(),
     )?;
     z.write_deflated("Contents/content.hpf", &content_hpf)?;
 
