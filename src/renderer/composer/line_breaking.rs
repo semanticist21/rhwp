@@ -4149,16 +4149,12 @@ fn header_footer_anchor_font_sizes<S: Storage>(
     )
 }
 
-/// [#8167] 글자처럼 취급한 도형이 줄에서 차지하는 상자(HU) — 도형 크기에 바깥 여백을 더한다.
-/// 한/글 저장 줄은 이 상자 높이를 줄 높이로 쓴다(samples HWPX 의 바깥 여백 있는 글자처럼
-/// 사각형 78줄 전부 `vertsize = 높이 + 위 + 아래 여백`). 배치도 같은 상자로 줄 안 폭과
-/// 기준선 자리를 센다(`tac_object_outer_margins_px`).
+/// 재조판에 쓰는 실제 흐름 크기에 일반 여백과 그림자가 차지하는 몫을 포함한다.
 fn tac_shape_box_hu(shape: &crate::model::shape::ShapeObject) -> (i32, i32) {
-    let common = shape.common();
-    let margin = &common.margin;
+    let [left, right, top, bottom] = super::inline_shape_outsets_hu(shape);
     (
-        shape.flow_width_hu() + i32::from(margin.left) + i32::from(margin.right),
-        shape.flow_height_hu() + i32::from(margin.top) + i32::from(margin.bottom),
+        shape.flow_width_hu().saturating_add(left + right),
+        shape.flow_height_hu().saturating_add(top + bottom),
     )
 }
 
@@ -8114,7 +8110,35 @@ pub(crate) fn recalculate_section_vpos(
     dpi: f64,
     is_hwp3_variant: bool,
 ) {
-    let previous = start_stored_end.into();
+    recalculate_section_vpos_with_start(
+        paragraphs,
+        start_para,
+        ignore_reset_range,
+        SectionReflowStart {
+            previous: start_stored_end.into(),
+            retained_origin: None,
+        },
+        styles,
+        dpi,
+        is_hwp3_variant,
+    );
+}
+
+pub(crate) struct SectionReflowStart {
+    pub(crate) previous: ParagraphFlowState,
+    pub(crate) retained_origin: Option<i32>,
+}
+
+pub(crate) fn recalculate_section_vpos_with_start(
+    paragraphs: &mut [Paragraph],
+    start_para: usize,
+    ignore_reset_range: Option<std::ops::Range<usize>>,
+    start: SectionReflowStart,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    let previous = start.previous;
     let start_stored_end = previous.end;
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
@@ -8254,8 +8278,32 @@ pub(crate) fn recalculate_section_vpos(
                 });
                 next_vpos.saturating_sub(end).saturating_add(gap_delta)
             });
-        let delta = if is_reset {
-            // 단/쪽 리셋 경계 — 저장 좌표 유지.
+        // [#9620] 편집한 문단의 저장 첫 줄이 앞 자리차지 표의 바깥 상자 끝이면
+        // 그 끝이 글줄 원점을 소유한다. 표 호스트의 줄 전진량만으로 다시 이으면
+        // 개체가 이미 소비한 높이를 잃고 글줄이 표 안으로 올라간다.
+        let follows_stored_float = pi == start_para
+            && !is_ignored(pi)
+            && prev_idx.is_some_and(|owner| {
+                use crate::renderer::float_placement::{
+                    is_para_topbottom_float, para_relative_float_table_host,
+                    stored_float_successor_at_box_end,
+                };
+
+                let host = &paragraphs[owner];
+                owner + 1 == pi
+                    && para_relative_float_table_host(host)
+                    && host.controls.iter().any(|control| {
+                        matches!(control, Control::Table(table)
+                            if is_para_topbottom_float(&table.common)
+                                && table.common.flow_with_text
+                                && matches!(table.common.vert_align, crate::model::shape::VertAlign::Top)
+                                && stored_float_successor_at_box_end(host, table, &paragraphs[pi]))
+                    })
+            });
+        let retained_start =
+            pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
+        let delta = if is_reset || follows_stored_float || retained_start {
+            // 단/쪽 리셋 또는 편집한 글줄의 표 끝 원점은 저장 좌표를 유지한다.
             0
         } else if let Some(delta) = bridge_delta {
             // 미수정 개체 호스트 다리는 아래 일반 경로의 끝 이동에 편집 문단의 간격 변화까지 더한다.
@@ -8302,21 +8350,33 @@ pub(crate) fn recalculate_section_vpos(
         let orig_first = current_start;
         let orig_end = seg_end(&paragraphs[pi]);
 
+        let mut tail_delta = delta;
         if delta != 0 {
-            // 모든 LineSeg의 vpos를 delta만큼 이동
+            let mut saved_line_end = None;
             for seg in &mut paragraphs[pi].line_segs {
+                // [#9593] 바뀌지 않은 문단이 여러 쪽에 걸치면 첫 쪽의 이동량만
+                // 전달한다. 다음 저장 쪽의 줄과 그 뒤 문단은 별도 원점을 쓴다.
+                if !para_modified
+                    && is_original_lineseg
+                    && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    && saved_line_end.is_some_and(|end| seg.vertical_pos < end)
+                {
+                    tail_delta = 0;
+                    break;
+                }
+                saved_line_end = Some(seg.vertical_pos.saturating_add(seg_advance(seg)));
                 seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
             }
         }
 
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
         if let Some(end) = orig_end {
-            next_vpos = end.saturating_add(delta);
+            next_vpos = end.saturating_add(tail_delta);
         }
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
         prev_modified = para_modified;
-        prev_delta = delta;
+        prev_delta = tail_delta;
         prev_idx = Some(pi);
         skipped_unlined = false;
         if !para_modified {

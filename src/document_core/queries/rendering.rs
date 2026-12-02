@@ -1952,8 +1952,11 @@ impl DocumentCore {
         if !profile.shows_editor_visuals() {
             let links = self
                 .hyperlinks_in_layer_tree(&layer_tree)?
-                .iter()
-                .map(|l| l.pdf_link())
+                .into_iter()
+                .map(|link| crate::renderer::hyperlinks::PdfLink {
+                    uri: link.uri,
+                    rect: link.rect,
+                })
                 .collect::<Vec<_>>();
             crate::renderer::hyperlinks::append_svg_links(&mut svg, &links);
         }
@@ -2010,6 +2013,18 @@ impl DocumentCore {
         profile: RenderProfile,
         options: &crate::renderer::pdf::PdfExportOptions,
     ) -> Result<Vec<u8>, HwpError> {
+        self.render_pages_pdf_native_with_report(page_nums, profile, options)
+            .map(|export| export.bytes)
+    }
+
+    /// SVG compatibility PDF and the outcome of each requested page.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_pages_pdf_native_with_report(
+        &self,
+        page_nums: &[u32],
+        profile: RenderProfile,
+        options: &crate::renderer::pdf::PdfExportOptions,
+    ) -> Result<crate::renderer::pdf::SvgPdfExport, HwpError> {
         if page_nums.is_empty() {
             return Err(HwpError::RenderError(
                 "PDF export requires at least one page".to_string(),
@@ -2030,7 +2045,7 @@ impl DocumentCore {
                     .collect(),
             );
         }
-        crate::renderer::pdf::svgs_to_pdf_with_annotations(
+        crate::renderer::pdf::svgs_to_pdf_with_annotations_report(
             &svg_pages,
             &page_links,
             &destinations,
@@ -2097,33 +2112,71 @@ impl DocumentCore {
         profile: RenderProfile,
         options: &crate::renderer::pdf::DirectPdfExportOptions,
     ) -> Result<Vec<u8>, HwpError> {
-        if page_nums.is_empty() {
-            return Err(HwpError::RenderError(
-                "PDF export requires at least one page".to_string(),
-            ));
-        }
+        self.render_pages_pdf_direct_with_source_diagnostic(
+            page_nums,
+            profile,
+            options,
+            |_, _, error| error,
+            |failure| HwpError::RenderError(failure.to_string()),
+        )
+    }
 
+    /// Direct PDF export with structured source-page diagnostics.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+    pub fn render_pages_pdf_direct_native_with_diagnostics(
+        &self,
+        page_nums: &[u32],
+        profile: RenderProfile,
+        options: &crate::renderer::pdf::DirectPdfExportOptions,
+    ) -> Result<Vec<u8>, crate::renderer::pdf::DirectPdfFailure> {
+        use crate::renderer::pdf::{DirectPdfFailure, DirectPdfFailureStage};
+        self.render_pages_pdf_direct_with_source_diagnostic(
+            page_nums,
+            profile,
+            options,
+            |index, page, error| {
+                DirectPdfFailure::new(DirectPdfFailureStage::LayerTree, error.to_string())
+                    .with_page(index, Some(page))
+            },
+            std::convert::identity,
+        )
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
+    fn render_pages_pdf_direct_with_source_diagnostic<E>(
+        &self,
+        page_nums: &[u32],
+        profile: RenderProfile,
+        options: &crate::renderer::pdf::DirectPdfExportOptions,
+        page_error: impl Fn(usize, u32, HwpError) -> E,
+        export_error: impl Fn(crate::renderer::pdf::DirectPdfFailure) -> E,
+    ) -> Result<Vec<u8>, E> {
         let mut layer_trees = Vec::with_capacity(page_nums.len());
         let mut page_links = Vec::with_capacity(page_nums.len());
         let mut destinations = Vec::with_capacity(page_nums.len());
-        for &page_num in page_nums {
-            let tree = self.build_page_layer_tree_with_profile(page_num, profile)?;
-            destinations.push(self.bookmarks_in_layer_tree(&tree)?);
+        for (index, &page_num) in page_nums.iter().enumerate() {
+            let prepare_error = |error| page_error(index, page_num, error);
+            let tree = self
+                .build_page_layer_tree_with_profile(page_num, profile)
+                .map_err(prepare_error)?;
+            destinations.push(self.bookmarks_in_layer_tree(&tree).map_err(prepare_error)?);
             page_links.push(
-                self.hyperlinks_in_layer_tree(&tree)?
+                self.hyperlinks_in_layer_tree(&tree)
+                    .map_err(prepare_error)?
                     .iter()
                     .map(|l| l.pdf_link())
                     .collect(),
             );
             layer_trees.push(tree);
         }
-        crate::renderer::pdf::layer_trees_to_pdf_with_annotations(
+        crate::renderer::pdf::layer_trees_to_pdf_with_source_pages(
             &layer_trees,
             &page_links,
             &destinations,
+            page_nums,
             options,
         )
-        .map_err(HwpError::RenderError)
+        .map_err(export_error)
     }
 
     /// Direct PageLayerTree PDF export for the full document.
@@ -5321,25 +5374,26 @@ impl DocumentCore {
 
     pub(crate) fn text_reflowed_table_paths_for_snapshot(
         &self,
-    ) -> std::collections::HashSet<crate::renderer::render_normalization::RenderPath> {
-        let mut paths = std::collections::HashSet::new();
+    ) -> super::super::table_reflow_owners::TableReflowSnapshot {
+        let mut paths = super::super::table_reflow_owners::TableReflowSnapshot::new();
+        let owners = &self.render_normalization.text_reflowed_tables;
         for (section_index, section) in self.document.sections.iter().enumerate() {
             for (paragraph_index, paragraph) in section.paragraphs.iter().enumerate() {
                 for (control_index, control) in paragraph.controls.iter().enumerate() {
                     let Control::Table(table) = control else {
                         continue;
                     };
-                    if self
-                        .render_normalization
-                        .text_reflowed_tables
-                        .contains(&super::super::TableTextReflowKey::from_table(table))
-                    {
-                        paths.insert(crate::renderer::render_normalization::RenderPath {
-                            section_index,
-                            parent_paragraph_index: paragraph_index,
-                            entries: Vec::new(),
-                            target_control_index: Some(control_index),
-                        });
+                    let key = super::super::TableTextReflowKey::from_table(table);
+                    if owners.contains(&key) {
+                        paths.insert(
+                            crate::renderer::render_normalization::RenderPath {
+                                section_index,
+                                parent_paragraph_index: paragraph_index,
+                                entries: Vec::new(),
+                                target_control_index: Some(control_index),
+                            },
+                            owners.owns_body_shift(&key),
+                        );
                     }
                 }
             }
@@ -5349,10 +5403,10 @@ impl DocumentCore {
 
     pub(crate) fn restore_text_reflowed_tables_from_snapshot(
         &mut self,
-        paths: &std::collections::HashSet<crate::renderer::render_normalization::RenderPath>,
+        paths: &super::super::table_reflow_owners::TableReflowSnapshot,
     ) {
         self.render_normalization.text_reflowed_tables.clear();
-        for path in paths {
+        for (path, body_shift) in paths {
             let Some(control_index) = path.target_control_index else {
                 continue;
             };
@@ -5363,9 +5417,13 @@ impl DocumentCore {
                 .and_then(|section| section.paragraphs.get(path.parent_paragraph_index))
                 .and_then(|paragraph| paragraph.controls.get(control_index))
             {
-                self.render_normalization
-                    .text_reflowed_tables
-                    .insert(super::super::TableTextReflowKey::from_table(table));
+                let key = super::super::TableTextReflowKey::from_table(table);
+                let owners = &mut self.render_normalization.text_reflowed_tables;
+                if *body_shift {
+                    owners.insert_body_shift(key);
+                } else {
+                    owners.insert(key);
+                }
             }
         }
     }

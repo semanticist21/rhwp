@@ -204,6 +204,23 @@ mod tests {
     }
 
     #[test]
+    fn xml_template_flag_without_parts_still_allows_ordinary_hwp_documents_to_export() {
+        // 한글 법원 보고서 원본은 XML 서식 비트가 있지만 OLE의 XMLTemplate 저장소는 없다.
+        let source = include_bytes!("../../samples/issue6034/2912735_court_report_form.hwp");
+        let doc = parser::parse_hwp(source).unwrap();
+        assert_ne!(doc.header.flags & HEADER_FLAG, 0);
+        assert!(Part::ALL
+            .into_iter()
+            .all(|part| part.read(&doc).unwrap().is_none()));
+        let bytes = serializer::hwpx::serialize_hwpx(&doc).unwrap();
+        let reopened = parser::hwpx::parse_hwpx(&bytes).unwrap();
+        assert_eq!(reopened.sections.len(), doc.sections.len());
+        assert!(Part::ALL
+            .into_iter()
+            .all(|part| part.read(&reopened).unwrap().is_none()));
+    }
+
+    #[test]
     fn xml_template_survives_both_containers_and_instance_edits() {
         let blank = include_bytes!("../../saved/blank2010.hwp");
         let mut doc = parser::parse_hwp(blank).unwrap();
