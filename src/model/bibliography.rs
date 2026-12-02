@@ -326,6 +326,24 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_catalog_in_hwpx_is_not_opened_as_an_empty_source_list() {
+        let mut doc = crate::document_core::DocumentCore::new_empty().document;
+        let sources = format!(r#"<Sources xmlns="{SOURCE_NS}"/>"#);
+        doc.hwpx_aux_entries
+            .push((HWPX_ENTRY.into(), sources.into_bytes()));
+        let mut bytes = serialize_hwpx(&doc).unwrap();
+        // 중앙 디렉터리의 이 항목 CRC만 실제 내용과 다르게 한다.
+        let header = bytes
+            .windows(46 + HWPX_ENTRY.len())
+            .position(|record| {
+                record.starts_with(b"PK\x01\x02") && &record[46..] == HWPX_ENTRY.as_bytes()
+            })
+            .unwrap();
+        bytes[header + 16] ^= 1;
+        assert!(parse_document(&bytes).is_err());
+    }
+
+    #[test]
     fn damaged_bibliography_is_kept_in_binary_and_blocks_lossy_conversion() {
         for record in [
             vec![9, 0, 0, 0, 1],
