@@ -9493,6 +9493,33 @@ impl HwpDocument {
         .map_err(Into::into)
     }
 
+    #[wasm_bindgen(js_name=maskTextAtPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn mask_text_at_path_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        address: &str,
+        master: Option<u8>,
+        start: u32,
+        text: &str,
+        mask: char,
+    ) -> Result<(), JsValue> {
+        let path: Vec<(usize, usize, usize)> =
+            serde_json::from_str(address).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.core
+            .mask_text_at_path(
+                section as usize,
+                para as usize,
+                &path,
+                master,
+                start as usize,
+                text,
+                mask,
+            )
+            .map_err(Into::into)
+    }
+
     /// `master`가 있으면 `para`는 그 바탕쪽의 문단 번호다.
     #[wasm_bindgen(js_name = getFieldTargets)]
     pub fn get_field_targets(&self) -> String {
