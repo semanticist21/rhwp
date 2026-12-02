@@ -1098,8 +1098,8 @@ where
         let (clone, tokens) = super::tracking::with_tokens(para, tracking, ctx);
         let (runs, linesegs, vert_end) =
             render_plain_paragraph_parts_with_storage(&clone, vert_start, ctx, storage)?;
-        let saved =
-            (!para.stored_text_partition_dirty).then_some(tracking.hwpx_source_lines.as_slice());
+        let saved = (!para.stored_text_partition_dirty || tracking.keep_hwpx_join_lines)
+            .then_some(tracking.hwpx_source_lines.as_slice());
         let (runs, last_saved) =
             super::tracking::resolve(&runs, &tokens, saved, vert_start, ctx, storage)?;
         let linesegs = if !last_saved.is_empty() {

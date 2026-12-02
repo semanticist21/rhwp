@@ -198,9 +198,31 @@ impl DocumentCore {
                     (from, to)
                 }
             };
+            let end_marker = row.kind == Kind::CharShape && from == to;
+            let hint = if end_marker {
+                u32::from(row.current_shape_id) + 1
+            } else {
+                0
+            };
             if let Some(existing) = existing_range(p, row.kind, from, to)? {
                 if !author_owns_format(&doc.doc_info, existing, author) {
                     return Err(invalid_format());
+                }
+                if end_marker {
+                    // 빈 run은 자기 글자가 없어 HWPX 저장기가 표지에 담긴 최신 글자 모양을 사용한다.
+                    for entry in &mut p.tracking.as_mut().unwrap().items {
+                        if entry.pos == from {
+                            match &mut entry.item {
+                                TrackedItem::Begin { kind, change, mark }
+                                | TrackedItem::End {
+                                    kind, change, mark, ..
+                                } if *kind == tc::CHAR_SHAPE && *change == existing => {
+                                    *mark = hint;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
                 amended.insert(existing);
                 continue;
@@ -220,12 +242,6 @@ impl DocumentCore {
                         Some(row.previous_shape_id.into()),
                     )
                 });
-            let end_marker = row.kind == Kind::CharShape && from == to;
-            let hint = if end_marker {
-                u32::from(row.current_shape_id) + 1
-            } else {
-                0
-            };
             let history = p.tracking.get_or_insert_with(Default::default);
             // 같은 위치에 끝나는 앞 마디의 표지는 새 시작 앞에 남긴다. 문단 모양 표지는 문단 전체를 감싼다.
             let begin = if row.kind == Kind::ParaShape {
@@ -447,6 +463,20 @@ mod tests {
         }
         core.record_format_changes_json(&json!(rows).to_string(), "작성자", DATE)
             .unwrap();
+        let mut latest = Vec::new();
+        for (pi, row) in rows.iter_mut().enumerate() {
+            let len = core.document.sections[0].paragraphs[pi].char_offsets.len();
+            core.apply_char_format_native(0, pi, 0, len, r#"{"fontSize":1800}"#)
+                .unwrap();
+            let current = core.document.sections[0].paragraphs[pi]
+                .char_shape_id_at(0)
+                .unwrap();
+            row["previousShapeId"] = row["currentShapeId"].clone();
+            row["currentShapeId"] = json!(current);
+            latest.push(current);
+        }
+        core.record_format_changes_json(&json!(rows).to_string(), "작성자", DATE)
+            .unwrap();
         for bytes in [
             core.export_hwpx_native().unwrap(),
             core.export_hwp_native().unwrap(),
@@ -458,6 +488,15 @@ mod tests {
                 .locations
                 .iter()
                 .any(|l| l.paragraph == 1 && l.start == 0 && l.end == 0));
+            let undo = reopened.save_snapshot_native();
+            reopened.decide_text_change(1, true).unwrap();
+            for (pi, expected) in latest.iter().enumerate() {
+                assert_eq!(
+                    reopened.document.sections[0].paragraphs[pi].char_shape_id_at(0),
+                    Some(*expected)
+                );
+            }
+            reopened.restore_snapshot_native(undo).unwrap();
             reopened.decide_text_change(1, false).unwrap();
             for (pi, old) in previous.iter().enumerate() {
                 assert_eq!(

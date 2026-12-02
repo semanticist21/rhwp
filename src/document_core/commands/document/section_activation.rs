@@ -77,7 +77,7 @@ pub(super) fn rebase_body_frames(
                 .chars()
                 .any(|ch| !ch.is_whitespace() && !ch.is_control() && ch != '\u{FFFC}')
             {
-                paragraph.stored_text_partition_dirty = true;
+                paragraph.invalidate_stored_text_partition();
             }
             next = next.saturating_add(px_to_hwpunit(before, dpi));
             // 원본 바이트는 raw provenance가 보존한다. 무효한 옛 쪽 좌표를
