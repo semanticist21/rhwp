@@ -353,6 +353,35 @@ impl DocumentCore {
         if changes.is_empty() {
             return Ok(());
         }
+        self.edit_text_at_path(section, paragraph, path, master, |p| {
+            p.convert_letters(changes)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mask_text_at_path(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        path: &[(usize, usize, usize)],
+        master: Option<u8>,
+        start: usize,
+        text: &str,
+        mask: char,
+    ) -> Result<(), HwpError> {
+        self.edit_text_at_path(section, paragraph, path, master, |p| {
+            p.mask_text_preserving_review(start, text, mask)
+        })
+    }
+
+    fn edit_text_at_path(
+        &mut self,
+        section: usize,
+        paragraph: usize,
+        path: &[(usize, usize, usize)],
+        master: Option<u8>,
+        change: impl FnOnce(&mut Paragraph) -> Result<(), HwpError>,
+    ) -> Result<(), HwpError> {
         if let Some(slot) = master {
             let apply = crate::document_core::MASTER_PAGE_APPLY_BASE
                 .checked_add(slot)
@@ -360,8 +389,7 @@ impl DocumentCore {
                 .ok_or_else(|| {
                     HwpError::InvalidField("바탕쪽 문단 위치가 잘못되었습니다".into())
                 })?;
-            self.get_hf_paragraph_mut(section, true, apply, paragraph)?
-                .convert_letters(changes)?;
+            change(self.get_hf_paragraph_mut(section, true, apply, paragraph)?)?;
             self.document.sections[section].raw_stream = None;
             self.reflow_hf_paragraph(section, true, apply, paragraph);
             self.sync_master_page_edit(section, apply);
@@ -370,8 +398,7 @@ impl DocumentCore {
             self.invalidate_page_tree_cache();
         } else {
             let end = self.field_path_flow_end(section, paragraph, path);
-            self.field_path_paragraph_mut(section, paragraph, path)?
-                .convert_letters(changes)?;
+            change(self.field_path_paragraph_mut(section, paragraph, path)?)?;
             self.reflow_field_path_paragraph(section, paragraph, path, end);
         }
         Ok(())

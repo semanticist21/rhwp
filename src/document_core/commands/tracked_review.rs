@@ -119,12 +119,39 @@ fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
     if b > p.text.chars().count() || a > b {
         return false;
     }
-    if !p.field_ranges.is_empty() || !p.range_tags.is_empty() || !p.orphan_field_ends.is_empty() {
+    // 필드 경계와 개체 슬롯을 걸치면 같은 글자 자리라도 제안 표지가 놓일 쪽을 정할 수 없다.
+    // 범위 밖의 필드와 개체는 문단의 글 편집이 옮겨 주므로 그 앞뒤의 일반 글은 검토할 수 있다.
+    if p.field_ranges
+        .iter()
+        .any(|f| a <= f.end_char_idx && f.start_char_idx <= b)
+        || p.orphan_field_ends.iter().any(|f| a <= f.char_idx)
+        || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
+    {
         return false;
     }
-    p.controls
+    let at = axis(p, a);
+    let until = axis(p, b);
+    if p.range_tags.iter().any(|r| at <= r.end && r.start <= until) {
+        return false;
+    }
+    if p.controls
         .iter()
         .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    {
+        return true;
+    }
+    let positions = p.control_text_positions();
+    p.controls.iter().enumerate().all(|(i, c)| {
+        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
+            return true;
+        }
+        positions.get(i).is_some_and(|pos| {
+            !(a..=b).contains(pos)
+                && (!matches!(c, Control::Field(_))
+                    || p.field_ranges.iter().any(|r| r.control_idx == i)
+                    || b < *pos)
+        })
+    })
 }
 
 // 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
@@ -599,6 +626,36 @@ fn resolve_paragraph(
     Ok(resolved)
 }
 
+// 검토 결정으로 보이는 값이 달라진 셀만 찾는다. 다른 표의 수동 계산 결과는 유지한다.
+fn changed_table_inputs(
+    before: &Paragraph,
+    after: &Paragraph,
+    path: &mut Vec<(usize, usize, usize)>,
+    inputs: &mut Vec<Vec<(usize, usize, usize)>>,
+) {
+    for (control, (before, after)) in before.controls.iter().zip(&after.controls).enumerate() {
+        let (Control::Table(before), Control::Table(after)) = (before, after) else {
+            continue;
+        };
+        for (cell, (before, after)) in before.cells.iter().zip(&after.cells).enumerate() {
+            path.push((control, cell, 0));
+            if before
+                .paragraphs
+                .iter()
+                .map(|p| &p.text)
+                .ne(after.paragraphs.iter().map(|p| &p.text))
+            {
+                inputs.push(path.clone());
+            }
+            for (index, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                path.last_mut().unwrap().2 = index;
+                changed_table_inputs(old, new, path, inputs);
+            }
+            path.pop();
+        }
+    }
+}
+
 // 기록 번호는 파일의 DocInfo 순번이므로 하나를 없애면 뒤 기록을 가리키는 표지도 함께 옮긴다.
 fn remap_tag(tag: &mut u32, id: u32, modified: &mut bool) -> Result<(), HwpError> {
     if tc::is_tracking_tag(*tag) {
@@ -820,7 +877,7 @@ impl DocumentCore {
         &mut self,
         candidate: crate::model::document::Document,
         masters: &[usize],
-    ) -> Result<(), HwpError> {
+    ) -> Result<crate::model::document::Document, HwpError> {
         let sealed = !masters.is_empty()
             && crate::model::section_tail::validate_preservation(&self.document).is_ok();
         let original = std::mem::replace(&mut self.document, candidate);
@@ -839,7 +896,7 @@ impl DocumentCore {
                 }
             }
         }
-        Ok(())
+        Ok(original)
     }
 
     /// 개인 정보 찾기가 보이지 않는 원문까지 확인해야 하는지 먼저 살핀다.
@@ -906,7 +963,7 @@ impl DocumentCore {
             return Err(unsupported());
         }
         doc.discard_saved_previews();
-        self.install_review_document(doc, &masters)
+        self.install_review_document(doc, &masters).map(|_| ())
     }
 
     /// 검증된 삽입·삭제의 원문과 결과를 적용한다. 한 부분이라도 해석할 수 없으면 문서 전체를 유지한다.
@@ -993,8 +1050,32 @@ impl DocumentCore {
                 *byte &= !0x40;
             }
         }
-        self.install_review_document(doc, &masters)?;
+        let original = self.install_review_document(doc, &masters)?;
         self.rebuild_derived_state();
+        let mut path = Vec::new();
+        let mut tables = Vec::new();
+        for (section, (before, after)) in original
+            .sections
+            .iter()
+            .zip(&self.document.sections)
+            .enumerate()
+        {
+            for (para, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                let mut inputs = Vec::new();
+                changed_table_inputs(old, new, &mut path, &mut inputs);
+                tables.extend(inputs.into_iter().map(|p| (section, para, p)));
+            }
+        }
+        for (section, para, path) in tables {
+            let edited_cell = path.last().map(|entry| entry.1);
+            if let Err(error) =
+                self.recalculate_table_formulas_by_path(section, para, &path, edited_cell, true)
+            {
+                self.document = original;
+                self.rebuild_derived_state();
+                return Err(error);
+            }
+        }
         Ok(())
     }
 }
@@ -1002,6 +1083,37 @@ impl DocumentCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_redaction_preserves_the_order_of_hidden_text_at_its_end() {
+        for mask in ['*', '🔒'] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            let email = "user@example.com";
+            let outside = format!("화면 {email}");
+            let deleted = format!("이전 {email} 끝");
+            let full = format!("{outside}{deleted}");
+            core.document.sections[0].paragraphs[0].insert_text_at(0, &full);
+            core.propose_text_change(
+                0,
+                0,
+                &[],
+                outside.chars().count(),
+                full.chars().count(),
+                "",
+                "검토자",
+                "2026-12-02T06:15:00Z",
+            )
+            .unwrap();
+            core.mask_text_at_path(0, 0, &[], None, 3, email, mask)
+                .unwrap();
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                format!("화면 {}{deleted}", mask.to_string().repeat(email.len()))
+            );
+        }
+    }
 
     #[test]
     fn redaction_changes_hidden_fragment_but_keeps_review_and_allows_rejection() {
@@ -1042,6 +1154,49 @@ mod tests {
     }
 
     #[test]
+    fn rejecting_numeric_cell_typing_refreshes_dependent_formulas() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 3).unwrap()).unwrap();
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let ctl = table["controlIdx"].as_u64().unwrap() as usize;
+        for (cell, text) in [(0, "10"), (1, "2")] {
+            core.insert_text_in_cell_native(0, para, ctl, cell, 0, 0, text)
+                .unwrap();
+        }
+        core.set_table_cell_formula(0, para, ctl, 2, "=SUM(LEFT)", "%g")
+            .unwrap();
+        core.record_text_edit(
+            0,
+            para,
+            &[(ctl, 0, 0)],
+            1,
+            2,
+            "",
+            "김",
+            "2026-12-02T06:15:00Z",
+            true,
+        )
+        .unwrap();
+        core.recalculate_table_formulas(0, para, ctl, Some(0), true)
+            .unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "3"
+        );
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "12"
+        );
+    }
+
+    #[test]
     fn live_typing_can_extend_edit_and_erase_its_own_insertion() {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
@@ -1060,6 +1215,56 @@ mod tests {
             .unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "원문");
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+    }
+
+    #[test]
+    fn reviewed_typing_and_rejection_keep_a_separate_hyperlink() {
+        use crate::document_core::hyperlink::HyperlinkTarget;
+        let link = HyperlinkTarget::body(0, 0);
+        let when = "2026-12-02T06:15:00Z";
+        for hwp in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞문장 출처 뒷문장");
+            core.insert_hyperlink_native(&link, 4, 6, "https://example.com")
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 0, 1, "새", "김", when, true)
+                .unwrap();
+            core.record_text_edit(0, 0, &[], 9, 10, "끝", "김", when, true)
+                .unwrap();
+            assert!(core
+                .record_text_edit(0, 0, &[], 3, 5, "겹침", "김", when, true)
+                .is_err());
+            let reopened = if hwp {
+                crate::parser::parse_hwp(
+                    &crate::serializer::serialize_document(&core.document).unwrap(),
+                )
+                .unwrap()
+            } else {
+                crate::parser::hwpx::parse_hwpx(
+                    &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+                )
+                .unwrap()
+            };
+            core.set_document(reopened);
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "새문장 출처 뒷문끝"
+            );
+            for id in [4, 3, 2, 1] {
+                core.decide_text_change(id, false).unwrap();
+            }
+            assert_eq!(
+                core.document.sections[0].paragraphs[0].text,
+                "앞문장 출처 뒷문장"
+            );
+            let links = core.hyperlinks_native(&link).unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(
+                (links[0].start, links[0].end, links[0].text.as_str()),
+                (4, 6, "출처")
+            );
+        }
     }
 
     #[test]
