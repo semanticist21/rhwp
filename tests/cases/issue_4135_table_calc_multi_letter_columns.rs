@@ -85,3 +85,54 @@ fn merged_header_does_not_shift_formula_sources_or_result_target() {
     assert_eq!(text_at(1, 3), "6", "결과는 D2에 기록되어야 한다");
     assert_eq!(text_at(2, 0), "", "다음 행 A3를 바꾸면 안 된다");
 }
+
+/// 한컴 도움말 '시트 함수'의 함수를 모두 계산하고, 목록에 없는 함수만 지원하지 않는다고 알린다.
+#[test]
+fn every_hancom_sheet_function_evaluates() {
+    let ctx = TableContext {
+        row_count: 2,
+        col_count: 2,
+        current_row: 1,
+        current_col: 1,
+    };
+    let cells = |col: usize, row: usize| match (col, row) {
+        (0, 0) => Some(-2.5),
+        (1, 0) => Some(4.5),
+        (0, 1) => Some(0.5),
+        _ => None,
+    };
+    for (formula, expected) in [
+        ("=SUM(A1:B1)", 2.0),
+        ("=AVERAGE(A1:B1)", 1.0),
+        ("=AVG(A1:B1)", 1.0),
+        ("=PRODUCT(A1:B1)", -11.25),
+        ("=MIN(A1:B1)", -2.5),
+        ("=MAX(A1:B1)", 4.5),
+        ("=COUNT(A1:B1)", 2.0),
+        ("=COS(0)", 1.0),
+        ("=SIN(0)", 0.0),
+        ("=TAN(0)", 0.0),
+        ("=ACOS(1)", 0.0),
+        ("=ASIN(0)", 0.0),
+        ("=ATAN(0)", 0.0),
+        ("=ABS(A1)", 2.5),
+        ("=EXP(0)", 1.0),
+        ("=LN(1)", 0.0),
+        ("=LOG(100)", 2.0),
+        ("=SQRT(16)", 4.0),
+        ("=RADTODEG(DEGTORAD(180))", 180.0),
+        ("=RADTODEG(RADIAN(90))", 90.0),
+        ("=SIGN(A1)", -1.0),
+        ("=CEILING(A1)", -2.0),
+        ("=FLOOR(A1)", -3.0),
+        ("=INT(A1)", -2.0),
+        ("=ROUND(B1,0)", 5.0),
+        ("=MOD(7,3)", 1.0),
+    ] {
+        let value =
+            evaluate_formula(formula, &ctx, &cells).unwrap_or_else(|e| panic!("{formula}: {e}"));
+        assert!((value - expected).abs() < 1e-9, "{formula}: {value}");
+    }
+    let unknown = evaluate_formula("=FOO(A1)", &ctx, &cells).unwrap_err();
+    assert!(unknown.contains("지원하지 않는 함수: FOO"), "{unknown}");
+}
