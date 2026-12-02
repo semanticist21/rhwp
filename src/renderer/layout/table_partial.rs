@@ -3502,7 +3502,7 @@ impl LayoutEngine {
                         Control::Shape(shape) if shape.common().treat_as_char => {
                             hwpunit_to_px(shape.common().width as i32, self.dpi)
                         }
-                        Control::Equation(eq) => hwpunit_to_px(
+                        Control::Equation(eq) if eq.common.treat_as_char => hwpunit_to_px(
                             crate::renderer::equation::inline_box::horizontal_metrics(eq)
                                 .occupied_width_hwp(),
                             self.dpi,
@@ -3524,7 +3524,7 @@ impl LayoutEngine {
                             Control::Shape(shape) if shape.common().treat_as_char => {
                                 (true, hwpunit_to_px(shape.common().width as i32, self.dpi))
                             }
-                            Control::Equation(eq) => (
+                            Control::Equation(eq) if eq.common.treat_as_char => (
                                 true,
                                 hwpunit_to_px(
                                     crate::renderer::equation::inline_box::horizontal_metrics(eq)
@@ -3818,11 +3818,13 @@ impl LayoutEngine {
                             Control::Shape(shape) if shape.common().treat_as_char => {
                                 Some(hwpunit_to_px(shape.common().width as i32, self.dpi))
                             }
-                            Control::Equation(eq) => Some(hwpunit_to_px(
-                                crate::renderer::equation::inline_box::horizontal_metrics(eq)
-                                    .occupied_width_hwp(),
-                                self.dpi,
-                            )),
+                            Control::Equation(eq) if eq.common.treat_as_char => {
+                                Some(hwpunit_to_px(
+                                    crate::renderer::equation::inline_box::horizontal_metrics(eq)
+                                        .occupied_width_hwp(),
+                                    self.dpi,
+                                ))
+                            }
                             _ => None,
                         })
                         .map(|width| width.min(inner_area.width))

@@ -233,3 +233,91 @@ fn floating_equation_in_the_continued_part_of_a_split_table_is_drawn_at_its_offs
         "세로 오프셋만큼 아래: {before:?} → {after:?}"
     );
 }
+
+/// 쪽의 그림 노드 x 목록.
+fn image_xs(doc: &HwpDocument) -> Vec<f64> {
+    fn walk(node: &RenderNode, out: &mut Vec<f64>) {
+        if matches!(node.node_type, RenderNodeType::Image(_)) {
+            out.push(node.bbox.x);
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&doc.build_page_render_tree(0).unwrap().root, &mut out);
+    out
+}
+
+/// 가운데 정렬한 칸·글상자 문단의 글자처럼 그림은 같은 문단의 떠 있는 수식 폭을 정렬 폭에 넣지 않는다.
+#[test]
+fn floating_equation_does_not_shift_a_centred_inline_picture() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_table(0, 0, 0, 1, 1).unwrap();
+    doc.create_shape_control(
+        r#"{"sectionIdx":0,"paraIdx":0,"charOffset":0,"width":20000,"height":15000,"horzOffset":3000,"vertOffset":30000,"treatAsChar":false,"textWrap":"InFrontOfText","shapeType":"textbox"}"#,
+    )
+    .unwrap();
+    let find = |doc: &HwpDocument, pick: fn(&Control) -> bool| {
+        doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(p, para)| para.controls.iter().position(pick).map(|c| (p, c)))
+            .unwrap()
+    };
+    let (tp, tc) = find(&doc, |c| matches!(c, Control::Table(_)));
+    let (bp, box_ctrl) = find(&doc, |c| matches!(c, Control::Shape(_)));
+    let hosts = [(tp, (tc, 0, 0)), (bp, (box_ctrl, 0, 0))];
+    for (para, step) in hosts {
+        doc.apply_para_format_in_cell_by_path(0, para, &[step], r#"{"alignment":"center"}"#)
+            .unwrap();
+        doc.insert_picture_in_cell_native(
+            0,
+            para,
+            0,
+            &[step],
+            &png(),
+            3000,
+            3000,
+            1,
+            1,
+            "png",
+            "",
+            None,
+            None,
+        )
+        .unwrap();
+        doc.set_cell_picture_properties_by_path_native(
+            0,
+            para,
+            &json_path(&[step]),
+            0,
+            r#"{"treatAsChar":true}"#,
+        )
+        .unwrap();
+    }
+    let before = image_xs(&doc);
+    assert_eq!(before.len(), 2, "{before:?}");
+    for (para, step) in hosts {
+        doc.insert_equation_by_path_native(0, para, &[step], 1, "w+w+w+w", 3000, 0)
+            .unwrap();
+        doc.set_equation_properties_by_path_native(
+            0,
+            para,
+            &[step],
+            1,
+            r#"{"treatAsChar":false,"vertRelTo":"Para","horzRelTo":"Para","horzOffset":0,"vertOffset":4000,"textWrap":"InFrontOfText"}"#,
+        )
+        .unwrap();
+    }
+    let after = image_xs(&doc);
+    assert_eq!(after.len(), 2, "{after:?}");
+    for (b, a) in before.iter().zip(&after) {
+        assert!(
+            (a - b).abs() < 0.5,
+            "가운데 그림이 밀리지 않는다: {before:?} → {after:?}"
+        );
+    }
+}

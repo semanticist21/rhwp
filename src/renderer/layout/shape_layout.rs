@@ -5012,7 +5012,7 @@ impl LayoutEngine {
                                 .max(hwpunit_to_px(pic.common.height as i32, self.dpi));
                         }
                     }
-                    Control::Equation(eq) => {
+                    Control::Equation(eq) if eq.common.treat_as_char => {
                         total_inline_width += hwpunit_to_px(
                             crate::renderer::equation::inline_box::horizontal_metrics(eq)
                                 .occupied_width_hwp(),
@@ -5146,7 +5146,7 @@ impl LayoutEngine {
                             hwpunit_to_px(pic.common.width as i32, self.dpi),
                             hwpunit_to_px(pic.common.height as i32, self.dpi),
                         )),
-                        Control::Equation(eq) => Some((
+                        Control::Equation(eq) if eq.common.treat_as_char => Some((
                             hwpunit_to_px(
                                 crate::renderer::equation::flow_width_hwp(eq) as i32,
                                 self.dpi,
