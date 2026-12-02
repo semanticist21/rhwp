@@ -33,6 +33,11 @@ fn parse(json: &str) -> serde_json::Value {
 
 /// 스크립트가 같은 수식 노드의 (x, y).
 fn equation_nodes(doc: &HwpDocument, script: &str) -> Vec<(f64, f64)> {
+    page_equation_nodes(doc, 0, script)
+}
+
+/// 쪽 `page`에서 스크립트가 같은 수식 노드의 (x, y).
+fn page_equation_nodes(doc: &HwpDocument, page: u32, script: &str) -> Vec<(f64, f64)> {
     fn walk(node: &RenderNode, script: &str, out: &mut Vec<(f64, f64)>) {
         if let RenderNodeType::Equation(eq) = &node.node_type {
             if eq.script == script {
@@ -45,7 +50,7 @@ fn equation_nodes(doc: &HwpDocument, script: &str) -> Vec<(f64, f64)> {
     }
     let mut out = Vec::new();
     walk(
-        &doc.build_page_render_tree(0).unwrap().root,
+        &doc.build_page_render_tree(page).unwrap().root,
         script,
         &mut out,
     );
@@ -190,4 +195,41 @@ fn floating_equations_in_containers_are_drawn_at_their_offsets() {
     ] {
         check(&HwpDocument::from_bytes(&bytes).unwrap(), label);
     }
+}
+
+/// 쪽을 넘어 나뉜 표의 뒤 조각(부분 표 배치)도 칸 안 떠 있는 수식을 개체 자리에 그린다.
+#[test]
+fn floating_equation_in_the_continued_part_of_a_split_table_is_drawn_at_its_offset() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let rows = 60;
+    let table = parse(&doc.create_table(0, 0, 0, rows, 1).unwrap());
+    let (tp, tc) = (
+        table["paraIdx"].as_u64().unwrap() as usize,
+        table["controlIdx"].as_u64().unwrap() as usize,
+    );
+    let last = rows as usize - 1;
+    doc.insert_text_in_cell_by_path_api(0, tp as u32, &json_path(&[(tc, last, 0)]), 0, "칸")
+        .unwrap();
+    doc.insert_equation_by_path_native(0, tp, &[(tc, last, 0)], 1, "z", 1000, 0)
+        .unwrap();
+    let page = doc.page_count() - 1;
+    assert!(page >= 1, "표가 두 쪽에 걸친다");
+    let before = page_equation_nodes(&doc, page, "z");
+    assert_eq!(before.len(), 1, "뒤 쪽 칸의 글자처럼 수식: {before:?}");
+    doc.set_equation_properties_by_path_native(
+        0,
+        tp,
+        &[(tc, last, 0)],
+        0,
+        r#"{"treatAsChar":false,"vertRelTo":"Para","horzRelTo":"Para","horzOffset":2000,"vertOffset":1500,"textWrap":"InFrontOfText"}"#,
+    )
+    .unwrap();
+    let after = page_equation_nodes(&doc, doc.page_count() - 1, "z");
+    assert_eq!(after.len(), 1, "떠 있는 수식 하나: {after:?}");
+    // 글 '칸' 뒤 글줄 자리가 아니라 칸 문단에서 세로 오프셋만큼 아래에 띄운다.
+    assert!(
+        after[0].1 > before[0].1 + 10.0,
+        "세로 오프셋만큼 아래: {before:?} → {after:?}"
+    );
 }
