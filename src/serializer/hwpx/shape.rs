@@ -726,7 +726,10 @@ where
             write_chart_element_with_storage(w, ole, chart_id_ref, ctx, storage)?;
             end_tag_with_storage(w, "hp:case", storage)?;
             start_tag_with_storage(w, "hp:default", storage)?;
-            write_ole_with_storage(w, fallback, ctx, storage)?;
+            // 차트 선은 대체 hp:ole 의 lineShape 에만 쓸 수 있다(hp:chart 에는 선 자리가 없다).
+            let mut fallback = fallback.clone();
+            fallback.drawing.border_line = ole.drawing.border_line;
+            write_ole_with_storage(w, &fallback, ctx, storage)?;
             end_tag_with_storage(w, "hp:default", storage)?;
             end_tag_with_storage(w, "hp:switch", storage)?;
             Ok(())

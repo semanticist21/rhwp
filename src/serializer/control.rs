@@ -2647,8 +2647,38 @@ fn serialize_ole_data(ole: &OleShape) -> Vec<u8> {
     let raw_permitted = ole
         .raw_tag_seal
         .is_none_or(|sealed| sealed == crate::model::raw_provenance::ole_payload_digest(ole));
-    if !ole.raw_tag_data.is_empty() && raw_permitted {
-        return ole.raw_tag_data.clone();
+    let border = &ole.drawing.border_line;
+    let mut raw = (raw_permitted && !ole.raw_tag_data.is_empty()).then(|| ole.raw_tag_data.clone());
+    // 26바이트 레코드는 2바이트 BinData ID 뒤에 테두리 색·굵기·속성을 싣는다(파서와 같은 배치).
+    // 개체 속성에서 고친 테두리를 그 자리에 쓴다.
+    if let Some(bytes) = raw.as_mut().filter(|bytes| bytes.len() == 26) {
+        bytes[14..18].copy_from_slice(&border.color.to_le_bytes());
+        bytes[18..22].copy_from_slice(&border.width.to_le_bytes());
+        bytes[22..26].copy_from_slice(&border.attr.to_le_bytes());
+        return raw.unwrap_or_default();
+    }
+    let id16 = u16::try_from(ole.bin_data_id).ok();
+    match (raw, id16) {
+        // 테두리 자리가 없는 레코드에 보이는 테두리를 주면 26바이트 배치로 다시 쓴다.
+        (raw, Some(id)) if border.attr & 0x3F != 0 => {
+            let property = raw
+                .as_deref()
+                .and_then(|bytes| bytes.get(..4))
+                .map_or(1, |head| {
+                    u32::from_le_bytes([head[0], head[1], head[2], head[3]])
+                });
+            let mut w = ByteWriter::new();
+            w.write_u32(property).unwrap();
+            w.write_i32(ole.extent_x).unwrap();
+            w.write_i32(ole.extent_y).unwrap();
+            w.write_u16(id).unwrap();
+            w.write_u32(border.color).unwrap();
+            w.write_i32(border.width).unwrap();
+            w.write_u32(border.attr).unwrap();
+            return w.into_bytes();
+        }
+        (Some(raw), _) => return raw,
+        _ => {}
     }
 
     let mut w = ByteWriter::new();

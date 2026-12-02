@@ -8073,6 +8073,10 @@ fn parse_switch_chart_or_ole(reader: &mut Reader<&[u8]>) -> Result<Option<Contro
                 if let (ShapeObject::Ole(chart_ole), ShapeObject::Ole(fallback)) =
                     (chart_shape.as_mut(), *ole_shape)
                 {
+                    // hp:chart 에는 선 자리가 없다. 한컴은 차트 선을 대체 hp:ole 의 lineShape 에 쓴다.
+                    if chart_ole.drawing.border_line.attr & 0x3F == 0 {
+                        chart_ole.drawing.border_line = fallback.drawing.border_line;
+                    }
                     chart_ole.chart_switch_fallback = Some(fallback);
                 }
             }

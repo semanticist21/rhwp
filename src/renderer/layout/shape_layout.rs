@@ -1980,9 +1980,13 @@ impl LayoutEngine {
                 };
                 let (style, gradient) = drawing_to_shape_style(&arc.drawing, self.dpi);
                 let node_id = tree.next_id();
+                let mut path_node = PathNode::new(commands, style, gradient);
+                if arc.arc_type == 0 {
+                    path_stroke_arrows::publish(&mut path_node, &arc.drawing);
+                }
                 parent.children.push(RenderNode::new(
                     node_id,
-                    RenderNodeType::Path(PathNode::new(commands, style, gradient)),
+                    RenderNodeType::Path(path_node),
                     bbox,
                 ));
             }
@@ -2909,11 +2913,27 @@ impl LayoutEngine {
                 }
                 let large_arc = sweep_angle > std::f64::consts::PI;
 
+                let arrows = arc.arc_type == 0 && {
+                    let line = drawing_to_line_style(&arc.drawing);
+                    line.start_arrow != super::super::ArrowStyle::None
+                        || line.end_arrow != super::super::ArrowStyle::None
+                };
                 let mut commands = Vec::new();
-                commands.push(PathCommand::MoveTo(ax1, ay1));
-                commands.push(PathCommand::ArcTo(
-                    ell_rx, ell_ry, 0.0, large_arc, false, ax2, ay2,
-                ));
+                if arrows {
+                    // 화살표가 있는 열린 호는 같은 호를 베지어로 긋는다. 화살촉은 끝 접선을 베지어 제어점에서 읽는다.
+                    let angle = |dx: f64, dy: f64| (dy / ell_ry).atan2(dx / ell_rx);
+                    commands = arc_bezier_commands(
+                        (cx, cy, ell_rx, ell_ry),
+                        (angle(dx1, dy1), angle(dx2, dy2)),
+                        0,
+                        |x, y| (x, y),
+                    );
+                } else {
+                    commands.push(PathCommand::MoveTo(ax1, ay1));
+                    commands.push(PathCommand::ArcTo(
+                        ell_rx, ell_ry, 0.0, large_arc, false, ax2, ay2,
+                    ));
+                }
 
                 match arc.arc_type {
                     1 => {
@@ -2932,6 +2952,9 @@ impl LayoutEngine {
 
                 let node_id = tree.next_id();
                 let mut path_node = PathNode::new(commands, style, gradient);
+                if arrows {
+                    path_stroke_arrows::publish(&mut path_node, &arc.drawing);
+                }
                 path_node.section_index = Some(section_index);
                 path_node.para_index = Some(para_index);
                 path_node.control_index = Some(control_index);
@@ -3840,8 +3863,7 @@ impl LayoutEngine {
                             &ole_container_path,
                         );
                     }
-                } else if ole.raw_tag_data.len() == 26
-                    && ole.drawing.border_line.attr & 0x3F != 0
+                } else if ole.drawing.border_line.attr & 0x3F != 0
                     && parent
                         .children
                         .last()
