@@ -676,7 +676,6 @@ fn capture_history(
     hidden: &[bool],
     visibility: &Visibility,
 ) -> Result<Vec<CapAt>, BodyTextError> {
-    let _ = visibility;
     let len = units.len();
     let mut mapping = Vec::with_capacity(len + 1);
     mapping.push(0u32);
@@ -731,6 +730,22 @@ fn capture_history(
         at += if extended_slot(units[at]) { 8 } else { 1 };
     }
 
+    // 글자 삭제에 문단 끝 삭제가 붙어 있어도 서로 다른 기록이면 조각을 나눈다.
+    // 다른 태그가 끝 표지와 겹친 경우에는 원래 조각을 통째로 보존한다.
+    let isolated_deleted_end = units.last() == Some(&13) && {
+        let end_mark = len - 1;
+        let mut covering = ranges.iter().copied().filter(|&(start, end, tag)| {
+            tag >> 24 != u32::from(crate::model::track_change::PARA_SHAPE)
+                && (end as usize > end_mark || (start == end && start as usize == end_mark))
+        });
+        covering.next().is_some_and(|(start, end, tag)| {
+            start as usize == end_mark
+                && end as usize == len
+                && tag >> 24 == u32::from(crate::model::track_change::DELETE)
+                && visibility.hidden(tag)
+        }) && covering.next().is_none()
+    };
+
     // 숨은 구간 [a, b) — 끝 표지(CR)는 조각에 넣지 않는다.
     let mut spans: Vec<(usize, usize, bool)> = Vec::new();
     let mut i = 0;
@@ -745,7 +760,12 @@ fn capture_history(
         }
         let with_cr = i == len && units[len - 1] == 13;
         let b = if with_cr { len - 1 } else { i };
-        spans.push((a, b, with_cr));
+        if with_cr && isolated_deleted_end && a < b {
+            spans.push((a, b, false));
+            spans.push((b, b, true));
+        } else {
+            spans.push((a, b, with_cr));
+        }
     }
 
     // (저장 위치, 순서, 겹침 순서, 항목). 같은 자리에서 시작하면 바깥(긴) 영역이 먼저 열리고,
