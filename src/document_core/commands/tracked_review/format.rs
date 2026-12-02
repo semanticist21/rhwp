@@ -1,4 +1,6 @@
 //! 저장 문단의 서식 기록을 표시 문단 주소에 대응시킨다. 하나라도 확인할 수 없으면 전체 결정을 보류한다.
+mod record;
+
 use super::*;
 use crate::document_core::helpers::text_to_logical_offset;
 use crate::model::{document::Document, shape::ShapeObject};
@@ -155,7 +157,8 @@ impl Review {
                     }
                     let start = p.utf16_pos_to_char_idx(from);
                     let end = p.utf16_pos_to_char_idx(to);
-                    if axis(p, start) != from || axis(p, end) != to {
+                    if self.kind == tc::CHAR_SHAPE && (axis(p, start) != from || axis(p, end) != to)
+                    {
                         self.complete = false;
                         continue;
                     }
@@ -172,7 +175,12 @@ impl Review {
                             .iter()
                             .find(|v| matches!(&v.item, TrackedItem::Break(_)))
                             .map_or_else(|| axis(p, p.char_offsets.len()), |v| v.pos);
-                        if from != head_start || to != head_end || usize::from(shape) >= shape_count
+                        if from != head_start
+                            || (to != head_end
+                                && !(to == p.char_count.saturating_sub(1)
+                                    && end == p.char_offsets.len()
+                                    && head_end == axis(p, end)))
+                            || usize::from(shape) >= shape_count
                         {
                             self.complete = false;
                             continue;

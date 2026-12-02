@@ -66,6 +66,15 @@ fn author_record(info: &mut DocInfo, name: &str) -> Result<u16, HwpError> {
 }
 
 fn record(info: &mut DocInfo, kind: u8, author_id: u16, date: &str) -> u32 {
+    record_with_shape(info, kind, author_id, date, None)
+}
+fn record_with_shape(
+    info: &mut DocInfo,
+    kind: u8,
+    author_id: u16,
+    date: &str,
+    shape_id: Option<u32>,
+) -> u32 {
     let id = tc::change_records(info).count() as u32 + 1;
     let at = info
         .extra_records
@@ -73,16 +82,18 @@ fn record(info: &mut DocInfo, kind: u8, author_id: u16, date: &str) -> u32 {
         .rposition(|r| matches!(r.tag_id, HWPTAG_TRACK_CHANGE | HWPTAG_TRACK_CHANGE_AUTHOR))
         .map_or(0, |i| i + 1);
     let data = tc::change_record_from_hwpx(&tc::TrackChangeAttrs {
-        kind: if kind == tc::INSERT {
-            "Insert"
-        } else {
-            "Delete"
+        kind: match kind {
+            tc::INSERT => "Insert",
+            tc::DELETE => "Delete",
+            tc::CHAR_SHAPE => "CharShape",
+            tc::PARA_SHAPE => "ParaShape",
+            _ => unreachable!(),
         }
         .into(),
         date: date.into(),
         author_id,
         hide: kind == tc::DELETE,
-        shape_id: None,
+        shape_id,
     });
     info.extra_records.insert(
         at,

@@ -1,0 +1,315 @@
+//! 실제 서식 명령이 읽은 이전 모양과 적용한 모양이 모두 확인된 범위만 기록한다.
+use super::*;
+use crate::document_core::helpers::logical_to_text_offset;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddressStep {
+    control_index: usize,
+    cell_index: usize,
+    cell_para_index: usize,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+enum Kind {
+    CharShape,
+    ParaShape,
+}
+impl Kind {
+    fn code(self) -> u8 {
+        match self {
+            Self::CharShape => tc::CHAR_SHAPE,
+            Self::ParaShape => tc::PARA_SHAPE,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Edit {
+    kind: Kind,
+    section_index: usize,
+    paragraph_index: usize,
+    #[serde(default)]
+    cell_path: Vec<AddressStep>,
+    char_offset: usize,
+    end_char_offset: usize,
+    previous_shape_id: u16,
+    current_shape_id: u16,
+}
+
+fn can_add_range(p: &Paragraph, kind: Kind, from: u32, to: u32) -> bool {
+    if p.range_tags
+        .iter()
+        .any(|r| tc::is_tracking_tag(r.tag) && r.start <= to && from <= r.end)
+    {
+        return false;
+    }
+    let Some(history) = &p.tracking else {
+        return true;
+    };
+    let mut open = None;
+    for at in &history.items {
+        match at.item {
+            TrackedItem::Begin {
+                kind: k, change, ..
+            } if k == kind.code() => {
+                if open.replace((change, at.pos)).is_some() {
+                    return false;
+                }
+            }
+            TrackedItem::End {
+                kind: k, change, ..
+            } if k == kind.code() => {
+                let Some((begin, start)) = open.take() else {
+                    return false;
+                };
+                if begin != change
+                    || kind == Kind::ParaShape
+                    || (start < to && from < at.pos)
+                    || (start == at.pos && start > from && start < to)
+                {
+                    return false;
+                }
+            }
+            TrackedItem::Hidden(_) | TrackedItem::Break(_) if at.pos >= from && at.pos <= to => {
+                return false
+            }
+            _ => {}
+        }
+    }
+    open.is_none()
+}
+
+impl DocumentCore {
+    pub fn record_format_changes_json(
+        &mut self,
+        changes: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        let rows: Vec<Edit> = serde_json::from_str(changes).map_err(|_| invalid_format())?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let author = author.trim();
+        let count = tc::change_records(&self.document.doc_info).count();
+        if self.document.header.distribution
+            || author.is_empty()
+            || author.encode_utf16().count() > u16::MAX as usize
+            || iso_to_filetime(date).is_none()
+            || count.saturating_add(rows.len()) > 0x00ff_ffff
+        {
+            return Err(invalid_format());
+        }
+        let mut doc = self.document.clone();
+        let mut author_id = None;
+        let mut records = BTreeMap::new();
+        for row in rows {
+            if row.previous_shape_id == row.current_shape_id {
+                continue;
+            }
+            let path: Vec<_> = row
+                .cell_path
+                .iter()
+                .map(|s| (s.control_index, s.cell_index, s.cell_para_index))
+                .collect();
+            let target = self.format_path(row.section_index, row.paragraph_index, &path)?;
+            if !target.editable {
+                return Err(invalid_format());
+            }
+            let shapes = match row.kind {
+                Kind::CharShape => doc.doc_info.char_shapes.len(),
+                Kind::ParaShape => doc.doc_info.para_shapes.len(),
+            };
+            if usize::from(row.previous_shape_id) >= shapes
+                || usize::from(row.current_shape_id) >= shapes
+            {
+                return Err(invalid_format());
+            }
+            let section = &mut doc.sections[row.section_index];
+            let p = paragraph_mut(&mut section.paragraphs[row.paragraph_index], &path)?;
+            let (from, to) = match row.kind {
+                Kind::ParaShape => {
+                    if p.para_shape_id != row.current_shape_id {
+                        return Err(invalid_format());
+                    }
+                    (0, p.char_count.saturating_sub(1))
+                }
+                Kind::CharShape => {
+                    let a = logical_to_text_offset(p, row.char_offset).0;
+                    let b = logical_to_text_offset(p, row.end_char_offset).0;
+                    if a >= b
+                        || b > p.char_offsets.len()
+                        || text_to_logical_offset(p, a) != row.char_offset
+                        || text_to_logical_offset(p, b) != row.end_char_offset
+                        || !plain_span(p, a, b)
+                    {
+                        return Err(invalid_format());
+                    }
+                    let from = axis(p, a);
+                    let to = axis(p, b);
+                    if p.char_shape_id_at(a) != Some(row.current_shape_id.into())
+                        || p.char_shapes.iter().any(|r| {
+                            r.start_pos > from
+                                && r.start_pos < to
+                                && r.char_shape_id != u32::from(row.current_shape_id)
+                        })
+                    {
+                        return Err(invalid_format());
+                    }
+                    (from, to)
+                }
+            };
+            if !can_add_range(p, row.kind, from, to) {
+                return Err(invalid_format());
+            }
+            let writer = match author_id {
+                Some(id) => id,
+                None => *author_id.insert(author_record(&mut doc.doc_info, author)?),
+            };
+            let id = *records
+                .entry((row.kind.code(), row.previous_shape_id))
+                .or_insert_with(|| {
+                    record_with_shape(
+                        &mut doc.doc_info,
+                        row.kind.code(),
+                        writer,
+                        date,
+                        Some(row.previous_shape_id.into()),
+                    )
+                });
+            let history = p.tracking.get_or_insert_with(Default::default);
+            // 같은 위치에 끝나는 앞 마디의 표지는 새 시작 앞에 남긴다. 문단 모양 표지는 문단 전체를 감싼다.
+            let begin = if row.kind == Kind::ParaShape {
+                history.items.partition_point(|m| m.pos < from)
+            } else {
+                history.items.partition_point(|m| m.pos <= from)
+            };
+            history.items.insert(
+                begin,
+                TrackedAt {
+                    pos: from,
+                    item: TrackedItem::Begin {
+                        kind: row.kind.code(),
+                        change: id,
+                        mark: 0,
+                    },
+                },
+            );
+            let end = if row.kind == Kind::ParaShape {
+                history.items.partition_point(|m| m.pos <= to)
+            } else {
+                history.items.partition_point(|m| m.pos < to)
+            };
+            history.items.insert(
+                end,
+                TrackedAt {
+                    pos: to,
+                    item: TrackedItem::End {
+                        kind: row.kind.code(),
+                        change: id,
+                        mark: 0,
+                        paraend: row.kind == Kind::ParaShape,
+                    },
+                },
+            );
+            section.raw_stream = None;
+        }
+        if author_id.is_some() {
+            doc.doc_info.raw_stream_dirty = true;
+            self.install_review_document(doc, &[])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATE: &str = "2026-12-02T00:00:00Z";
+    #[test]
+    fn toolbar_format_changes_save_as_native_shapes_and_reject_to_original_values() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "한글 기록").unwrap();
+        let p = &core.document.sections[0].paragraphs[0];
+        let old_char = p.char_shape_id_at(0).unwrap();
+        let old_para = p.para_shape_id;
+        core.apply_char_format_native(0, 0, 0, 2, r#"{"fontSize":1800}"#)
+            .unwrap();
+        core.apply_para_format_native(0, 0, r#"{"lineSpacing":180}"#)
+            .unwrap();
+        let p = &core.document.sections[0].paragraphs[0];
+        let new_char = p.char_shape_id_at(0).unwrap();
+        let new_para = p.para_shape_id;
+        let rows = json!([
+            {"kind":"CharShape","sectionIndex":0,"paragraphIndex":0,"charOffset":0,"endCharOffset":2,"previousShapeId":old_char,"currentShapeId":new_char},
+            {"kind":"ParaShape","sectionIndex":0,"paragraphIndex":0,"charOffset":0,"endCharOffset":0,"previousShapeId":old_para,"currentShapeId":new_para}
+        ]);
+        assert_ne!(old_char, new_char);
+        assert_ne!(old_para, new_para);
+        core.record_format_changes_json(&rows.to_string(), "검토자", DATE)
+            .unwrap();
+        assert!(core.verified_format(1).unwrap().complete);
+        assert!(core.verified_format(2).unwrap().complete);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let author = tc::author_records(&reopened.document.doc_info)
+                .last()
+                .unwrap();
+            assert_eq!(tc::author_from_record(&author.data).unwrap().name, "검토자");
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 2);
+            let undo = reopened.save_snapshot_native();
+            reopened.decide_text_change(2, false).unwrap();
+            reopened.decide_text_change(1, false).unwrap();
+            let p = &reopened.document.sections[0].paragraphs[0];
+            assert_eq!(p.text, "한글 기록");
+            assert_eq!(p.para_shape_id, old_para);
+            assert_eq!(p.char_shape_id_at(0), Some(old_char));
+            assert_eq!(p.char_shape_id_at(1), Some(old_char));
+            assert_eq!(p.char_shape_id_at(2), Some(old_char));
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 0);
+            reopened.restore_snapshot_native(undo).unwrap();
+            reopened.decide_text_change(2, true).unwrap();
+            reopened.decide_text_change(1, true).unwrap();
+            assert_eq!(
+                reopened.document.sections[0].paragraphs[0].char_shape_id_at(0),
+                Some(new_char)
+            );
+            assert_eq!(
+                reopened.document.sections[0].paragraphs[0].para_shape_id,
+                new_para
+            );
+        }
+    }
+
+    #[test]
+    fn mismatched_second_format_leaves_no_first_record_or_author() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "서식").unwrap();
+        let old = core.document.sections[0].paragraphs[0]
+            .char_shape_id_at(0)
+            .unwrap();
+        core.apply_char_format_native(0, 0, 0, 2, r#"{"fontSize":1850}"#)
+            .unwrap();
+        let new = core.document.sections[0].paragraphs[0]
+            .char_shape_id_at(0)
+            .unwrap();
+        let row = json!({"kind":"CharShape","sectionIndex":0,"paragraphIndex":0,"charOffset":0,"endCharOffset":2,"previousShapeId":old,"currentShapeId":new});
+        let mut wrong = row.clone();
+        wrong["paragraphIndex"] = json!(999999);
+        assert!(core
+            .record_format_changes_json(&json!([row, wrong]).to_string(), "미등록", DATE)
+            .is_err());
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+        assert_eq!(tc::author_records(&core.document.doc_info).count(), 0);
+    }
+}
