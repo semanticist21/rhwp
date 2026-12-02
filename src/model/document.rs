@@ -817,43 +817,12 @@ impl Document {
             return false;
         }
 
-        // Link metadata describes the old file, not the replacement payload.
-        let actual_extension = match crate::renderer::image_resolver::detect_image_mime_type(&data)
-        {
-            "image/png" => Some("png"),
-            "image/bmp" => Some("bmp"),
-            "image/gif" => Some("gif"),
-            "image/svg+xml" => Some("svg"),
-            "image/jpeg" => Some(if extension.eq_ignore_ascii_case("jpeg") {
-                "jpeg"
-            } else {
-                "jpg"
-            }),
-            "image/tiff" => Some(if extension.eq_ignore_ascii_case("tif") {
-                "tif"
-            } else {
-                "tiff"
-            }),
-            _ => None,
-        };
-        let extension = match actual_extension {
-            Some(actual) if !extension.eq_ignore_ascii_case(actual) => actual.to_string(),
-            _ => extension,
-        };
-
-        let idx = (bin_data_id as usize).saturating_sub(1);
+        let content = BinDataContent::external_image(bin_data_id, data, extension);
+        let idx = usize::from(bin_data_id - 1);
         if idx < self.bin_data_content.len() {
-            self.bin_data_content[idx].id = bin_data_id;
-            self.bin_data_content[idx].data =
-                crate::model::bin_data::BinDataBytes::from_shared(data);
-            self.bin_data_content[idx].extension = extension;
+            self.bin_data_content[idx] = content;
         } else {
-            self.bin_data_content
-                .push(crate::model::bin_data::BinDataContent {
-                    id: bin_data_id,
-                    data: crate::model::bin_data::BinDataBytes::from_shared(data),
-                    extension,
-                });
+            self.bin_data_content.push(content);
         }
 
         true
