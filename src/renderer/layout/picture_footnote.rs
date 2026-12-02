@@ -1339,6 +1339,42 @@ impl LayoutEngine {
                 bin_data_content,
                 styles,
             );
+            // 글자처럼 취급하지 않은 캡션 수식은 캡션 칸을 기준으로 개체 위치에 띄운다.
+            for (ci, ctrl) in para.controls.iter().enumerate() {
+                let Control::Equation(eq) = ctrl else {
+                    continue;
+                };
+                if eq.common.treat_as_char {
+                    continue;
+                }
+                self.layout_floating_equation(
+                    tree,
+                    parent_node,
+                    eq,
+                    caption_owner.map_or(0, |owner| owner.sec_idx),
+                    ctx.as_ref().map_or(0, |c| c.parent_para_index),
+                    ci,
+                    &caption_area,
+                    &caption_area,
+                    &caption_area,
+                    para_y_before_layout,
+                    Alignment::Left,
+                );
+                if let Some(node) = parent_node.children.last_mut() {
+                    // 글줄 수식처럼 캡션 주인 개체와 캡션 칸·문단을 단다.
+                    if let (RenderNodeType::Equation(eq_node), Some(last)) = (
+                        &mut node.node_type,
+                        ctx.as_ref().and_then(|c| c.path.last()),
+                    ) {
+                        eq_node.control_index = Some(last.control_index);
+                        eq_node.cell_index = Some(last.cell_index);
+                        eq_node.cell_para_index = Some(last.cell_para_index);
+                    }
+                    node.equation_owner = ctx
+                        .as_ref()
+                        .map(|c| (c.parent_para_index, c.path.clone(), ci));
+                }
+            }
         }
     }
 

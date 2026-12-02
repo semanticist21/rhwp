@@ -1,0 +1,168 @@
+//! 표 칸·글상자·머리말·캡션 안 떠 있는 수식. 한컴 12.30은 이런 수식도 글자처럼 취급을 끄고 개체 위치에 띄운다.
+//! 칸·글상자 배치는 수식을 늘 글줄에 그렸고 머리말·캡션은 떠 있는 수식을 그리지 않아, 글자처럼 취급을 끈 수식이
+//! 사라지거나 글줄에 남았다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::model::control::Control;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+use rhwp::wasm_api::HwpDocument;
+
+fn json_path(path: &[(usize, usize, usize)]) -> String {
+    serde_json::json!(path
+        .iter()
+        .map(|&(c, cell, p)| serde_json::json!({
+            "controlIndex": c, "cellIndex": cell, "cellParaIndex": p
+        }))
+        .collect::<Vec<_>>())
+    .to_string()
+}
+
+fn png() -> Vec<u8> {
+    vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+        0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]
+}
+
+fn parse(json: &str) -> serde_json::Value {
+    serde_json::from_str(json).unwrap()
+}
+
+/// 스크립트가 같은 수식 노드의 (x, y).
+fn equation_nodes(doc: &HwpDocument, script: &str) -> Vec<(f64, f64)> {
+    fn walk(node: &RenderNode, script: &str, out: &mut Vec<(f64, f64)>) {
+        if let RenderNodeType::Equation(eq) = &node.node_type {
+            if eq.script == script {
+                out.push((node.bbox.x, node.bbox.y));
+            }
+        }
+        for child in &node.children {
+            walk(child, script, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &doc.build_page_render_tree(0).unwrap().root,
+        script,
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn floating_equations_in_containers_are_drawn_at_their_offsets() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let table = parse(&doc.create_table(0, 0, 0, 1, 2).unwrap());
+    let (tp, tc) = (
+        table["paraIdx"].as_u64().unwrap() as usize,
+        table["controlIdx"].as_u64().unwrap() as usize,
+    );
+    // 수식만 든 칸(A1)과 글 뒤 수식이 든 칸(B1).
+    doc.insert_equation_by_path(0, tp as u32, &json_path(&[(tc, 0, 0)]), 0, "a", 1000, 0)
+        .unwrap();
+    doc.insert_text_in_cell_by_path_api(0, tp as u32, &json_path(&[(tc, 1, 0)]), 0, "칸")
+        .unwrap();
+    doc.insert_equation_by_path(0, tp as u32, &json_path(&[(tc, 1, 0)]), 1, "b", 1000, 0)
+        .unwrap();
+    let shape = parse(
+        &doc.create_shape_control(
+            r#"{"sectionIdx":0,"paraIdx":0,"charOffset":0,"width":20000,"height":15000,"horzOffset":3000,"vertOffset":30000,"treatAsChar":false,"textWrap":"InFrontOfText","shapeType":"textbox"}"#,
+        )
+        .unwrap(),
+    );
+    let box_ctrl = shape["controlIdx"].as_u64().unwrap() as usize;
+    doc.insert_text_in_cell_by_path_api(0, 0, &json_path(&[(box_ctrl, 0, 0)]), 0, "상자")
+        .unwrap();
+    doc.insert_equation_by_path(0, 0, &json_path(&[(box_ctrl, 0, 0)]), 2, "t", 1000, 0)
+        .unwrap();
+    let hf = parse(&doc.create_header_footer(0, true, 0).unwrap());
+    let hf_ctrl = hf["controlIndex"].as_u64().unwrap() as usize;
+    doc.insert_equation_by_path_native(0, 0, &[(hf_ctrl, 0, 0)], 0, "h", 1000, 0)
+        .unwrap();
+    let pic = parse(
+        &doc.insert_picture(0, 0, 0, "", &png(), 9600, 9600, 1, 1, "png", "", None, None)
+            .unwrap(),
+    );
+    let pic_ctrl = pic["controlIdx"].as_u64().unwrap() as u32;
+    doc.set_picture_properties(
+        0,
+        0,
+        pic_ctrl,
+        r#"{"treatAsChar":false,"horzOffset":30000,"vertOffset":50000,"textWrap":"InFrontOfText","hasCaption":true,"captionDirection":"Bottom"}"#,
+    )
+    .unwrap();
+    doc.insert_equation_by_path_native(0, 0, &[(pic_ctrl as usize, 0, 0)], 0, "c", 1000, 0)
+        .unwrap();
+    // 넣은 차례로 컨트롤 번호가 밀렸으니 문서에서 다시 찾는다.
+    let find = |doc: &HwpDocument, pick: fn(&Control) -> bool| {
+        doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(p, para)| para.controls.iter().position(pick).map(|c| (p, c)))
+            .unwrap()
+    };
+    let (tp, tc) = find(&doc, |c| matches!(c, Control::Table(_)));
+    let (bp, box_ctrl) = find(&doc, |c| matches!(c, Control::Shape(_)));
+    let (pp, pic_ctrl) = find(&doc, |c| matches!(c, Control::Picture(_)));
+    let (hp, hf_ctrl) = find(&doc, |c| matches!(c, Control::Header(_)));
+
+    let targets = [
+        (tp, vec![(tc, 0, 0)], 0, "a"),
+        (tp, vec![(tc, 1, 0)], 0, "b"),
+        (bp, vec![(box_ctrl, 0, 0)], 0, "t"),
+        (hp, vec![(hf_ctrl, 0, 0)], 0, "h"),
+        (pp, vec![(pic_ctrl, 0, 0)], 0, "c"),
+    ];
+    let before: Vec<_> = targets
+        .iter()
+        .map(|t| {
+            let nodes = equation_nodes(&doc, t.3);
+            assert_eq!(nodes.len(), 1, "글자처럼 수식 {}", t.3);
+            nodes[0]
+        })
+        .collect();
+    for (para, path, ci, script) in &targets {
+        doc.set_equation_properties_by_path_native(
+            0,
+            *para,
+            path,
+            *ci,
+            r#"{"treatAsChar":false,"vertRelTo":"Para","horzRelTo":"Para","horzOffset":2000,"vertOffset":1500,"textWrap":"InFrontOfText"}"#,
+        )
+        .unwrap();
+        let props = parse(
+            &doc.get_equation_properties_by_path_native(0, *para, path, *ci)
+                .unwrap(),
+        );
+        assert_eq!(props["treatAsChar"], false, "{script}: {props}");
+    }
+    let check = |doc: &HwpDocument, label: &str| {
+        for (t, old) in targets.iter().zip(&before) {
+            let nodes = equation_nodes(doc, t.3);
+            assert_eq!(
+                nodes.len(),
+                1,
+                "{label}: 떠 있는 수식 {} 하나: {nodes:?}",
+                t.3
+            );
+            assert!(
+                nodes[0].1 > old.1 + 10.0,
+                "{label}: {} 은 세로 오프셋만큼 아래에: {old:?} → {:?}",
+                t.3,
+                nodes[0]
+            );
+        }
+    };
+    check(&doc, "편집");
+    for (label, bytes) in [
+        ("hwp", doc.export_hwp_native().unwrap()),
+        ("hwpx", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), label);
+    }
+}

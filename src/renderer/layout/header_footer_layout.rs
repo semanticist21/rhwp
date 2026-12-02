@@ -775,6 +775,26 @@ impl LayoutEngine {
                     }
                 }
             }
+            // 글자처럼 취급하지 않은 머리말·꼬리말 수식은 도형처럼 머리말·꼬리말 틀 안 개체 위치에 띄운다.
+            for (ci, control) in para.controls.iter().enumerate() {
+                if let Control::Equation(eq) = control {
+                    if !eq.common.treat_as_char {
+                        self.layout_floating_equation(
+                            tree,
+                            area_node,
+                            eq,
+                            0,
+                            i,
+                            ci,
+                            area,
+                            &frame,
+                            &frame,
+                            paragraph_origin_y,
+                            Alignment::Left,
+                        );
+                    }
+                }
+            }
             // 한컴은 머리말·꼬리말 틀을 넘친 문단도 본문 위에 겹쳐 그린다. 넘친 문단을 버리지 않는다.
         }
         Self::sort_header_footer_objects_by_z(area_node, hf_paragraphs, paragraph_background_index);

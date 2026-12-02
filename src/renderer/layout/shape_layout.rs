@@ -5525,8 +5525,34 @@ impl LayoutEngine {
                             max_inline_height = max_inline_height.max(pic_h);
                         }
                     }
+                    Control::Equation(eq) if !eq.common.treat_as_char => {
+                        // 글자처럼 취급하지 않은 글상자 수식: 글상자 안 영역을 기준으로 개체 위치에 띄운다.
+                        self.layout_floating_equation(
+                            tree,
+                            &mut textbox_node,
+                            eq,
+                            section_index,
+                            para_index,
+                            ctrl_idx_in_para,
+                            &inner_area,
+                            &inner_area,
+                            &inner_area,
+                            inline_y,
+                            para_alignment,
+                        );
+                        if let Some(node) = textbox_node.children.last_mut() {
+                            let mut path = parent_cell_path.to_vec();
+                            path.push(CellPathEntry {
+                                control_index,
+                                cell_index: 0,
+                                cell_para_index: pi,
+                                text_direction: 0,
+                            });
+                            node.equation_owner = Some((para_index, path, ctrl_idx_in_para));
+                        }
+                    }
                     Control::Equation(eq) => {
-                        // 글상자 내 수식: 항상 글자처럼 인라인 배치
+                        // 글상자 내 수식: 글자처럼 인라인 배치
                         let eq_w = hwpunit_to_px(
                             crate::renderer::equation::inline_box::horizontal_metrics(eq)
                                 .occupied_width_hwp(),

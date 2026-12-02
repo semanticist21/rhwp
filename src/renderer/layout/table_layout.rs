@@ -10361,6 +10361,36 @@ impl LayoutEngine {
                             }
                         }
                     }
+                    Control::Equation(eq) if !eq.common.treat_as_char => {
+                        // 글자처럼 취급하지 않은 칸 수식: 칸 안 영역을 기준으로 개체 위치에 띄운다(칸 도형과 같은 기준).
+                        let anchor_y = if matches!(eq.common.vert_rel_to, VertRelTo::Para) {
+                            para_y_before_compose
+                        } else {
+                            para_y
+                        };
+                        self.layout_floating_equation(
+                            tree,
+                            cell_node,
+                            eq,
+                            section_index,
+                            table_meta.map_or(0, |(pi, _)| pi),
+                            ctrl_idx,
+                            &inner_area,
+                            &inner_area,
+                            &inner_area,
+                            anchor_y,
+                            para_alignment,
+                        );
+                        if let Some(node) = cell_node.children.last_mut() {
+                            if let RenderNodeType::Equation(eq_node) = &mut node.node_type {
+                                eq_node.cell_index = Some(cell_idx);
+                                eq_node.cell_para_index = Some(cp_idx);
+                            }
+                            node.equation_owner = cell_context
+                                .as_ref()
+                                .map(|ctx| (ctx.parent_para_index, ctx.path.clone(), ctrl_idx));
+                        }
+                    }
                     Control::Equation(eq) => {
                         // 수식 컨트롤: 글자처럼 인라인 배치
                         let eq_w = hwpunit_to_px(
