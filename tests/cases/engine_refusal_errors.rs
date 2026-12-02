@@ -64,3 +64,53 @@ fn out_of_range_split_stays_internal_error() {
         other => panic!("범위 밖 행은 내부 오류여야 한다: {other:?}"),
     }
 }
+
+#[test]
+fn transposed_paste_overflow_is_refusal_and_bad_section_is_internal() {
+    let (mut core, para, ctrl) = body_table(3);
+    core.copy_table_cells_transposed_native(0, para, ctrl, 0, 0, 1, 1)
+        .unwrap();
+    let before = core.export_hwp_native().unwrap();
+    // 3×2 표의 셋째 줄에 2×2를 붙이면 표 밖으로 넘친다. 위·왼쪽에서 붙이면 되는 사용자 조건이다.
+    refusal(core.paste_table_cells_transposed_native(0, para, ctrl, 2, 0));
+    assert_eq!(core.export_hwp_native().unwrap(), before);
+    match core.paste_table_cells_transposed_native(9, para, ctrl, 0, 0) {
+        Err(HwpError::Refusal(message)) => panic!("없는 구역은 내부 오류여야 한다: {message}"),
+        Err(_) => {}
+        Ok(json) => panic!("없는 구역에 붙었다: {json}"),
+    }
+}
+
+#[test]
+fn hyperlink_target_kind_mismatch_is_internal() {
+    use rhwp::document_core::hyperlink::{HyperlinkTarget, LinkObjectAddress};
+    use rhwp::model::hyperlink::HwpLink;
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가나다라").unwrap();
+    let target = HyperlinkTarget::body(0, 0);
+    // 앱은 표 대상에 표 컨트롤 주소를 보낸다. 컨트롤 없는 주소는 앱 결함이라 거절이 아니다.
+    let table_link = HwpLink {
+        target_type: 2,
+        ..Default::default()
+    };
+    let at = LinkObjectAddress {
+        section: 0,
+        para: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        core.insert_hwp_hyperlink_native(&target, 0, 1, &table_link, Some(&at)),
+        Err(HwpError::InvalidField(_))
+    ));
+    // 웹 링크를 책갈피 주소로 고치는 것도 앱이 종류를 어긴 것이다.
+    let result = core.add_bookmark_native(0, 0, 3, "끝").unwrap();
+    assert!(result.contains("\"ok\":true"), "{result}");
+    let id = core
+        .insert_hyperlink_native(&target, 0, 2, "https://example.com/")
+        .unwrap();
+    assert!(matches!(
+        core.update_bookmark_hyperlink_native(&target, id, "끝"),
+        Err(HwpError::InvalidField(_))
+    ));
+}

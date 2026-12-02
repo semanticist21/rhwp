@@ -644,8 +644,7 @@ impl DocumentCore {
             .clone();
         let changed = self
             .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
-            .paste_transposed_cells(start_row, start_col, &data)
-            .map_err(HwpError::RenderError)?;
+            .paste_transposed_cells(start_row, start_col, &data)?;
         self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &changed);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(transpose_json(data.source_rows, data.source_cols))

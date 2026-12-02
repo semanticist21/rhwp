@@ -1192,7 +1192,10 @@ fn test_transpose_paste_out_of_bounds_fails() {
 
     let data = table.copy_transpose_range(0, 0, 1, 1).unwrap();
 
-    assert!(table.paste_transposed_cells(1, 1, &data).is_err());
+    assert!(matches!(
+        table.paste_transposed_cells(1, 1, &data),
+        Err(crate::error::HwpError::Refusal(_))
+    ));
     assert_eq!(cell_text(&table, 1, 1), "d");
 }
 
@@ -1209,7 +1212,18 @@ fn test_transpose_rejects_merged_cells_across_range() {
     set_cell_text(&mut target_table, 1, 0, "b");
     let data = target_table.copy_transpose_range(0, 0, 1, 0).unwrap();
     target_table.merge_cells(0, 1, 1, 1).unwrap();
-    assert!(target_table.paste_transposed_cells(0, 1, &data).is_err());
+    assert!(matches!(
+        target_table.paste_transposed_cells(0, 1, &data),
+        Err(crate::error::HwpError::Refusal(_))
+    ));
+    // 대상 범위 경계에 걸친 병합 셀도 붙일 자리 문제라 거절이다.
+    let mut boundary = make_table(3, 3);
+    let data = boundary.copy_transpose_range(0, 0, 1, 0).unwrap();
+    boundary.merge_cells(0, 1, 0, 2).unwrap();
+    assert!(matches!(
+        boundary.paste_transposed_cells(0, 0, &data),
+        Err(crate::error::HwpError::Refusal(_))
+    ));
 }
 
 #[test]

@@ -314,7 +314,8 @@ impl DocumentCore {
                 }
                 _ => Err(invalid("연결할 개체를 찾을 수 없습니다")),
             },
-            _ => Err(HwpError::refusal("연결할 대상을 골라 주세요")),
+            // 앱이 종류에 맞는 주소를 보내므로 어긋남은 내부 오류다.
+            _ => Err(invalid("연결할 대상의 종류와 주소가 맞지 않습니다")),
         }
     }
 
@@ -490,8 +491,9 @@ impl DocumentCore {
             }
             None => command_bookmark(&field.command).is_some(),
         };
+        // 앱은 고친 링크의 종류대로 주소를 보내므로 어긋남은 내부 오류다.
         if !same_kind {
-            return Err(HwpError::refusal(
+            return Err(invalid(
                 "다른 종류의 하이퍼링크는 이 주소로 수정할 수 없습니다",
             ));
         }
