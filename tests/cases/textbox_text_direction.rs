@@ -194,6 +194,20 @@ fn vertical_textbox_column_holds_seven_hangul_and_draws_all() {
     assert_eq!(drawn, text.chars().count(), "모든 글자를 그린다");
 }
 
+/// 한/글 12.30은 열 끝을 넘는 빈칸을 그 열 끝에 매달고 다음 열을 글자부터 연다
+/// (연결된 세로 글상자 확인, 2026-12-02 맥미니).
+#[test]
+fn vertical_textbox_hangs_overflowing_space_at_column_end() {
+    let text = "가나다라마바사 아자";
+    let (doc, para, control) = vertical_box(text);
+    let lines = &text_box(&doc, para, control).paragraphs[0].line_segs;
+    assert_eq!(
+        lines.iter().map(|l| l.text_start).collect::<Vec<_>>(),
+        vec![0, 8],
+        "둘째 열은 빈칸 뒤 글자부터"
+    );
+}
+
 /// 세로 글상자의 캐럿은 열을 따라 위에서 아래로 나아가는 가로 막대다. 빈 상자에도 자리가
 /// 있다. 종전 rhwp는 빈 상자에서 오류를, 글 끝에서 가로로 옮긴 자리를 줬다.
 #[test]

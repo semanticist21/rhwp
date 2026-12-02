@@ -845,6 +845,13 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                         text_box.raw_list_header_extra =
                             lr.read_bytes(lr.remaining()).unwrap_or_default().to_vec();
                     }
+                    // 묶음 안 글상자도 앞 8바이트가 글상자 연결 번호다.
+                    if let Some(ids) = text_box.raw_list_header_extra.get(..8) {
+                        text_box.link_list_id =
+                            u32::from_le_bytes([ids[0], ids[1], ids[2], ids[3]]);
+                        text_box.link_list_next_id =
+                            u32::from_le_bytes([ids[4], ids[5], ids[6], ids[7]]);
+                    }
                 } else if let Some((ml, mr, mt, mb, max_w, list_attr)) = tb_attr {
                     // LIST_HEADER 레코드가 없으면 SHAPE_COMPONENT 인라인 속성 사용
                     text_box.margin_left = ml;

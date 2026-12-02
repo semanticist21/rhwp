@@ -755,8 +755,22 @@ impl DocumentCore {
             );
         }
 
-        // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다.
-        self.flow_linked_text_boxes(section_idx, parent_para_idx, control_idx);
+        // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다(묶음은 안의 글상자마다).
+        let boxes = match self.document.sections[section_idx].paragraphs[parent_para_idx]
+            .controls
+            .get(control_idx)
+        {
+            Some(Control::Shape(shape)) => shape.textbox_shape_count(),
+            _ => 0,
+        };
+        for k in 0..boxes {
+            self.flow_linked_text_boxes_at(
+                section_idx,
+                parent_para_idx,
+                &[],
+                (parent_para_idx, control_idx, k),
+            );
+        }
 
         // 리플로우 + 렌더 트리 캐시 무효화
         let section = &mut self.document.sections[section_idx];

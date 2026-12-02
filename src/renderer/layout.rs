@@ -3935,10 +3935,9 @@ pub struct LayoutEngine {
     /// is_partial_start: 다른 컬럼/페이지에서 이어진 부분 (top edge 미렌더링)
     /// is_partial_end: 다음 컬럼/페이지로 이어지는 부분 (bottom edge 미렌더링)
     /// para_index: 본 range 가 속한 paragraph 인덱스 (Task #468: cross-column 박스 연속 검출용)
-    /// 본문 도형 패스 동안의 글상자 연결 조각: (문단, 컨트롤) → 조각.
-    pub(crate) linked_textbox_slices: std::cell::RefCell<
-        std::collections::HashMap<(usize, usize), shape_layout::LinkedTextSlice>,
-    >,
+    /// 쪽을 그리는 동안의 글상자 연결 조각: 연결 번호 → 조각(`build_render_tree`가 채운다).
+    pub(crate) linked_textbox_slices:
+        std::cell::RefCell<std::collections::HashMap<u32, shape_layout::LinkedTextSlice>>,
     para_border_ranges: std::cell::RefCell<
         Vec<(
             u16,
@@ -5229,6 +5228,17 @@ impl LayoutEngine {
                 paragraphs,
                 super::px_to_hwpunit(layout.body_area.y, self.dpi),
             );
+        // 글상자 연결 조각: 본문·표 칸·머리말(다른 구역에서 이어받은 머리말·꼬리말 포함).
+        {
+            let mut slices = self.linked_textbox_slices.borrow_mut();
+            slices.clear();
+            Self::scan_linked_textboxes(paragraphs, &mut slices);
+            for other in [header_paragraphs, footer_paragraphs] {
+                if !std::ptr::eq(other, paragraphs) {
+                    Self::scan_linked_textboxes(other, &mut slices);
+                }
+            }
+        }
         let mut tree = PageRenderTree::new(
             page_content.page_index,
             layout.page_width,
@@ -18747,8 +18757,6 @@ impl LayoutEngine {
         shape_render_items.sort_by_key(|item| item.0);
 
         let overflow_map = self.scan_textbox_overflow(paragraphs, &shape_render_items);
-        *self.linked_textbox_slices.borrow_mut() =
-            Self::scan_linked_textboxes(paragraphs, &shape_render_items);
 
         for (_, para_index, control_index, para_y, alignment) in shape_render_items {
             let ctrl = paragraphs
@@ -19069,7 +19077,6 @@ impl LayoutEngine {
             // 제거. Task #604 Stage 2 의 wrap_anchors 메타데이터 채널로 FullParagraph
             // path 가 cs offset 을 정확히 적용하므로 별도 호출 불필요.
         }
-        self.linked_textbox_slices.borrow_mut().clear();
     }
 
     /// `Control::Shape(ShapeObject::Picture)` 형태의 글자처럼 취급 그림은
