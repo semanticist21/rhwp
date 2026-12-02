@@ -383,7 +383,7 @@ mod tests {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
         core.insert_text_native(0, 0, 0, "하나둘셋").unwrap();
-        core.split_paragraph_native(0, 0, 2).unwrap();
+        core.split_paragraph_native(0, 0, 2, None).unwrap();
         core.record_text_edit(0, 0, &[], 1, 2, "", "검토자", date, true)
             .unwrap();
         core.record_text_edit(0, 1, &[], 0, 1, "", "검토자", date, true)
