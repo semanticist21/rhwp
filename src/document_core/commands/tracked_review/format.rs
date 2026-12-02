@@ -1,12 +1,24 @@
 //! 저장 문단의 서식 기록을 표시 문단 주소에 대응시킨다. 하나라도 확인할 수 없으면 전체 결정을 보류한다.
+mod record;
+
 use super::*;
 use crate::document_core::helpers::text_to_logical_offset;
 use crate::model::{document::Document, shape::ShapeObject};
 use serde_json::{json, Value};
 
+type Step = (usize, usize, usize);
+
+struct FormatPath<'a> {
+    paragraph: &'a Paragraph,
+    areas: Vec<&'static str>,
+    header: Option<(bool, u8)>,
+    editable: bool,
+}
+
 struct Location {
     section: usize,
     paragraph: usize,
+    path: Vec<Step>,
     start: usize,
     end: usize,
     current: u16,
@@ -16,6 +28,8 @@ struct Location {
 }
 
 struct Review {
+    id: u32,
+    shape_count: usize,
     kind: u8,
     previous: u16,
     locations: Vec<Location>,
@@ -30,44 +44,73 @@ fn raw_target(tag: u32, id: u32) -> bool {
     tc::is_tracking_tag(tag) && (tag & 0x00ff_ffff) == id
 }
 
-// 편집 주소를 제공하지 않는 하위 문단은 검토 대상이 하나라도 있으면 전체 결정을 보류한다.
-fn nested_target(p: &Paragraph, id: u32) -> bool {
-    fn paragraphs(ps: &[Paragraph], id: u32) -> bool {
-        ps.iter().any(|p| {
-            has_target(p, id)
-                || p.range_tags.iter().any(|t| raw_target(t.tag, id))
-                || nested_target(p, id)
-        })
-    }
-    fn shape(s: &ShapeObject, id: u32) -> bool {
+// 편집 주소가 없는 저장 문단도 검사해, 같은 변경의 일부만 결정하지 않는다.
+fn tree_target(p: &Paragraph, id: u32) -> bool {
+    p.range_tags.iter().any(|r|raw_target(r.tag,id)) ||
+    p.tracking.iter().flat_map(|t|&t.items).any(|m|target(&m.item,id)||matches!(&m.item,TrackedItem::Hidden(child)|TrackedItem::Break(child) if tree_target(child,id))) ||
+    p.controls.iter().any(|c|unaddressed_target(c,id)||crate::document_core::hyperlink::child_lists(c).iter().flat_map(|(_,ps)|*ps).any(|p|tree_target(p,id)))
+}
+fn unaddressed_target(c: &Control, id: u32) -> bool {
+    fn shape_target(s: &ShapeObject, id: u32) -> bool {
         s.drawing()
             .and_then(|d| d.text_box.as_ref())
-            .is_some_and(|b| paragraphs(&b.paragraphs, id))
-            || DocumentCore::shape_caption_ref(s).is_some_and(|c| paragraphs(&c.paragraphs, id))
-            || matches!(s, ShapeObject::Group(g) if g.children.iter().any(|v| shape(v,id)))
+            .is_some_and(|b| b.paragraphs.iter().any(|p| tree_target(p, id)))
+            || DocumentCore::shape_caption_ref(s)
+                .is_some_and(|c| c.paragraphs.iter().any(|p| tree_target(p, id)))
+            || matches!(s,ShapeObject::Group(g) if g.children.iter().any(|s|shape_target(s,id)))
     }
-    p.controls.iter().any(|c| match c {
-        Control::Shape(s) => shape(s, id),
-        Control::SectionDef(s) => s.master_pages.iter().any(|m| paragraphs(&m.paragraphs, id)),
-        Control::HiddenComment(c) => paragraphs(&c.paragraphs, id),
-        Control::Field(f) => paragraphs(&f.memo_paragraphs, id),
-        _ => crate::document_core::hyperlink::child_lists(c)
+    match c {
+        Control::SectionDef(sec) => sec
+            .master_pages
             .iter()
-            .any(|(_, ps)| paragraphs(ps, id)),
-    })
+            .flat_map(|m| &m.paragraphs)
+            .any(|p| tree_target(p, id)),
+        Control::HiddenComment(c) => c.paragraphs.iter().any(|p| tree_target(p, id)),
+        Control::Field(f) => f.memo_paragraphs.iter().any(|p| tree_target(p, id)),
+        Control::Shape(s) if matches!(s.as_ref(), ShapeObject::Group(_)) => shape_target(s, id),
+        _ => false,
+    }
+}
+fn paragraph_mut<'a>(
+    root: &'a mut Paragraph,
+    path: &[Step],
+) -> Result<&'a mut Paragraph, HwpError> {
+    match path.last() {
+        None => Ok(root),
+        Some(&(_, _, inner)) => DocumentCore::paragraphs_by_path_from(root, path)?
+            .get_mut(inner)
+            .ok_or_else(invalid_format),
+    }
 }
 
 impl Review {
     fn collect(
         &mut self,
         p: &Paragraph,
-        id: u32,
         section: usize,
         paragraph: usize,
-        shape_count: usize,
+        path: &mut Vec<Step>,
+        writable: bool,
     ) {
-        if p.range_tags.iter().any(|t| raw_target(t.tag, id)) || nested_target(p, id) {
+        let id = self.id;
+        let shape_count = self.shape_count;
+        if p.range_tags.iter().any(|t| raw_target(t.tag, id)) || (!writable && has_target(p, id)) {
             self.complete = false;
+        }
+        for (index, c) in p.controls.iter().enumerate() {
+            // 도형 그룹의 자식 캡션과 바탕쪽·숨은 메모에는 같은 캐럿 주소가 없다.
+            if unaddressed_target(c, id) {
+                self.complete = false;
+            }
+            for (cell, ps) in crate::document_core::hyperlink::child_lists(c) {
+                let editable = writable
+                    && !matches!(c,Control::Table(table) if table.cells.get(cell).is_some_and(|v|v.cell_protect()));
+                for (pi, inner) in ps.iter().enumerate() {
+                    path.push((index, cell, pi));
+                    self.collect(inner, section, paragraph, path, editable);
+                    path.pop();
+                }
+            }
         }
         let Some(history) = &p.tracking else { return };
         let mut head = None;
@@ -76,10 +119,7 @@ impl Review {
         for (index, m) in history.items.iter().enumerate() {
             match &m.item {
                 TrackedItem::Break(inner) | TrackedItem::Hidden(inner) => {
-                    if has_target(inner, id)
-                        || inner.range_tags.iter().any(|t| raw_target(t.tag, id))
-                        || nested_target(inner, id)
-                    {
+                    if tree_target(inner, id) {
                         self.complete = false;
                     }
                     if matches!(m.item, TrackedItem::Break(_)) {
@@ -117,7 +157,8 @@ impl Review {
                     }
                     let start = p.utf16_pos_to_char_idx(from);
                     let end = p.utf16_pos_to_char_idx(to);
-                    if axis(p, start) != from || axis(p, end) != to {
+                    if self.kind == tc::CHAR_SHAPE && (axis(p, start) != from || axis(p, end) != to)
+                    {
                         self.complete = false;
                         continue;
                     }
@@ -134,7 +175,12 @@ impl Review {
                             .iter()
                             .find(|v| matches!(&v.item, TrackedItem::Break(_)))
                             .map_or_else(|| axis(p, p.char_offsets.len()), |v| v.pos);
-                        if from != head_start || to != head_end || usize::from(shape) >= shape_count
+                        if from != head_start
+                            || (to != head_end
+                                && !(to == p.char_count.saturating_sub(1)
+                                    && end == p.char_offsets.len()
+                                    && head_end == axis(p, end)))
+                            || usize::from(shape) >= shape_count
                         {
                             self.complete = false;
                             continue;
@@ -142,6 +188,7 @@ impl Review {
                         self.locations.push(Location {
                             section,
                             paragraph,
+                            path: path.clone(),
                             start,
                             end,
                             current: shape,
@@ -193,6 +240,7 @@ impl Review {
                             self.locations.push(Location {
                                 section,
                                 paragraph,
+                                path: path.clone(),
                                 start: at,
                                 end: following,
                                 current: shape,
@@ -217,6 +265,75 @@ impl Review {
 }
 
 impl DocumentCore {
+    fn format_path<'a>(
+        &'a self,
+        section: usize,
+        para: usize,
+        path: &[Step],
+    ) -> Result<FormatPath<'a>, HwpError> {
+        let mut p = self
+            .document
+            .sections
+            .get(section)
+            .and_then(|s| s.paragraphs.get(para))
+            .ok_or_else(invalid_format)?;
+        let mut areas = Vec::new();
+        let mut header = None;
+        let mut editable = true;
+        for (depth, &(control, cell, inner)) in path.iter().enumerate() {
+            let c = p.controls.get(control).ok_or_else(invalid_format)?;
+            let area = match c {
+                Control::Table(t) if cell != 65534 => {
+                    editable &= !t.cells.get(cell).ok_or_else(invalid_format)?.cell_protect();
+                    "table"
+                }
+                Control::Table(_) | Control::Picture(_) => "caption",
+                Control::Shape(s) if matches!(s.as_ref(), ShapeObject::Group(_)) => {
+                    return Err(invalid_format())
+                }
+                Control::Shape(_) if cell == 65534 => "caption",
+                Control::Shape(_) => "textBox",
+                Control::Footnote(_) => "footnote",
+                Control::Endnote(_) => "endnote",
+                Control::Header(_) | Control::Footer(_) => {
+                    let (is_header, apply) = match c {
+                        Control::Header(h) => (true, h.apply_to),
+                        Control::Footer(f) => (false, f.apply_to),
+                        _ => unreachable!(),
+                    };
+                    if depth != 0
+                        || self.find_header_footer_control(section, is_header, apply)
+                            != Some((para, control))
+                    {
+                        return Err(invalid_format());
+                    }
+                    header = Some((
+                        is_header,
+                        crate::document_core::header_footer_apply_to_u8(apply),
+                    ));
+                    if is_header {
+                        "header"
+                    } else {
+                        "footer"
+                    }
+                }
+                _ => return Err(invalid_format()),
+            };
+            areas.push(area);
+            p = crate::document_core::hyperlink::child_lists(c)
+                .into_iter()
+                .find(|(index, _)| *index == cell)
+                .and_then(|(_, ps)| ps.get(inner))
+                .ok_or_else(invalid_format)?;
+        }
+        Ok(FormatPath {
+            paragraph: p,
+            areas,
+            header,
+            editable,
+        })
+    }
+
     fn verified_format(&self, id: u32) -> Result<Review, HwpError> {
         let doc = self.document();
         let raw = tc::change_records(&doc.doc_info)
@@ -234,6 +351,8 @@ impl DocumentCore {
             .filter(|id| usize::from(*id) < count)
             .ok_or_else(invalid_format)?;
         let mut review = Review {
+            id,
+            shape_count: count,
             kind,
             previous,
             locations: Vec::new(),
@@ -245,11 +364,7 @@ impl DocumentCore {
                 .master_pages
                 .iter()
                 .flat_map(|m| &m.paragraphs)
-                .any(|p| {
-                    has_target(p, id)
-                        || p.range_tags.iter().any(|t| raw_target(t.tag, id))
-                        || nested_target(p, id)
-                })
+                .any(|p| tree_target(p, id))
                 || sec
                     .trailing_lists
                     .iter()
@@ -264,9 +379,21 @@ impl DocumentCore {
                 review.complete = false;
             }
             for (pi, p) in sec.paragraphs.iter().enumerate() {
-                review.collect(p, id, si, pi, count);
+                review.collect(p, si, pi, &mut Vec::new(), true);
             }
         }
+        review.locations.retain(
+            |l| match self.format_path(l.section, l.paragraph, &l.path) {
+                Ok(path) => {
+                    review.complete &= path.editable;
+                    true
+                }
+                Err(_) => {
+                    review.complete = false;
+                    false
+                }
+            },
+        );
         review.complete &= !review.locations.is_empty();
         Ok(review)
     }
@@ -283,10 +410,18 @@ impl DocumentCore {
         };
         let mut locations = Vec::new();
         for l in &review.locations {
-            let paragraph = &self.document.sections[l.section].paragraphs[l.paragraph];
+            let FormatPath {
+                paragraph,
+                areas,
+                header,
+                ..
+            } = self.format_path(l.section, l.paragraph, &l.path)?;
             locations.push(json!({
                 "sectionIndex":l.section,
+                "areas":areas,
+                "headerFooter":header.map(|(is_header,apply)|json!({"isHeader":is_header,"applyTo":apply})),
                 "paragraphIndex":l.paragraph,
+                "cellPath":l.path.iter().map(|&(control,cell,para)|json!({"controlIndex":control,"cellIndex":cell,"cellParaIndex":para})).collect::<Vec<_>>(),
                 "charOffset":text_to_logical_offset(paragraph,l.start),
                 "endCharOffset":text_to_logical_offset(paragraph,l.end),
                 "currentShapeId":l.current,
@@ -308,7 +443,7 @@ impl DocumentCore {
         }
         for l in &review.locations {
             let s = &mut doc.sections[l.section];
-            let p = &mut s.paragraphs[l.paragraph];
+            let p = paragraph_mut(&mut s.paragraphs[l.paragraph], &l.path)?;
             if !accept {
                 if review.kind == tc::CHAR_SHAPE {
                     p.apply_char_shape_range(l.start, l.end, u32::from(review.previous));
@@ -343,11 +478,14 @@ impl DocumentCore {
         }
         let mut last = None;
         for l in &review.locations {
-            if last == Some((l.section, l.paragraph)) {
+            if last == Some((l.section, l.paragraph, &l.path)) {
                 continue;
             }
-            last = Some((l.section, l.paragraph));
-            let p = &mut doc.sections[l.section].paragraphs[l.paragraph];
+            last = Some((l.section, l.paragraph, &l.path));
+            let p = paragraph_mut(
+                &mut doc.sections[l.section].paragraphs[l.paragraph],
+                &l.path,
+            )?;
             let history = p.tracking.as_mut().ok_or_else(invalid_format)?;
             history.items.retain(|m| !target(&m.item, id));
             if history.items.is_empty() {

@@ -1007,6 +1007,19 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// 편집 전·후 모양이 확인된 범위들을 한글 서식 변경 기록으로 함께 남긴다.
+    #[wasm_bindgen(js_name = recordFormatChanges)]
+    pub fn record_format_changes_api(
+        &mut self,
+        changes: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .record_format_changes_json(changes, author, date)
+            .map_err(JsValue::from)
+    }
+
     /// 서식 기록에 연결된 본문과 이전·현재 모양 및 전체 판정 가능 여부를 반환한다.
     #[wasm_bindgen(js_name = getFormatChangeReview)]
     pub fn get_format_change_review_api(&self, id: u32) -> Result<String, JsValue> {
