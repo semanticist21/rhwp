@@ -97,9 +97,16 @@ impl DocumentCore {
         } else {
             parent.checked_add(1).ok_or_else(unsupported)?
         };
-        let meta = self
-            .code_paragraph_mut(section, next_parent, &next_path)?
-            .capture_meta();
+        let next = self.code_paragraph_mut(section, next_parent, &next_path)?;
+        if !plain_span(next, 0, 0)
+            || next
+                .controls
+                .iter()
+                .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+        {
+            return Err(unsupported());
+        }
+        let meta = next.capture_meta();
         self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)
     }
 
