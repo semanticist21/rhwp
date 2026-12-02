@@ -792,9 +792,7 @@ impl DocumentCore {
         let source_cols = data.source_cols;
         let changed_cells = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            table
-                .paste_transposed_cells(start_row, start_col, &data)
-                .map_err(HwpError::RenderError)?
+            table.paste_transposed_cells(start_row, start_col, &data)?
         };
 
         self.document.sections[section_idx].raw_stream = None;

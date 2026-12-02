@@ -1542,9 +1542,14 @@ impl Table {
         start_row: u16,
         start_col: u16,
         data: &TableTransposeData,
-    ) -> Result<Vec<(usize, usize)>, String> {
+    ) -> Result<Vec<(usize, usize)>, crate::error::HwpError> {
+        use crate::error::HwpError;
+        // 사용자가 고칠 수 있는 붙일 자리 문제만 거절이고, 복사 데이터가 어긋난 것은 내부 오류다.
+        const MERGE_SHAPE: &str = "병합 모양이 다른 셀에는 행·열을 바꿔 붙일 수 없습니다";
         if data.source_rows == 0 || data.source_cols == 0 || data.cells.is_empty() {
-            return Err("행/열 바꿈 복사 데이터가 비어 있습니다".to_string());
+            return Err(HwpError::RenderError(
+                "행/열 바꿈 복사 데이터가 비어 있습니다".to_string(),
+            ));
         }
         if data.cells.len() != data.source_rows as usize
             || data
@@ -1552,18 +1557,27 @@ impl Table {
                 .iter()
                 .any(|row| row.len() != data.source_cols as usize)
         {
-            return Err("행/열 바꿈 복사 데이터의 행/열 크기가 일치하지 않습니다".to_string());
+            return Err(HwpError::RenderError(
+                "행/열 바꿈 복사 데이터의 행/열 크기가 일치하지 않습니다".to_string(),
+            ));
         }
 
         let target_rows = data.source_cols;
         let target_cols = data.source_rows;
         let end_row = start_row
             .checked_add(target_rows - 1)
-            .ok_or_else(|| "대상 행 범위가 너무 큽니다".to_string())?;
+            .ok_or_else(|| HwpError::RenderError("대상 행 범위가 너무 큽니다".to_string()))?;
         let end_col = start_col
             .checked_add(target_cols - 1)
-            .ok_or_else(|| "대상 열 범위가 너무 큽니다".to_string())?;
-        self.validate_whole_cells_rect(start_row, start_col, end_row, end_col)?;
+            .ok_or_else(|| HwpError::RenderError("대상 열 범위가 너무 큽니다".to_string()))?;
+        if end_row >= self.row_count || end_col >= self.col_count {
+            return Err(HwpError::refusal(
+                "행·열을 바꾼 셀이 표 밖으로 넘칩니다. 더 위·왼쪽 셀에서 붙여 주세요",
+            ));
+        }
+        // 범위가 표 안이고 순서가 맞으므로 남은 실패는 경계에 걸친 병합 셀뿐이다.
+        self.validate_whole_cells_rect(start_row, start_col, end_row, end_col)
+            .map_err(|_| HwpError::refusal(MERGE_SHAPE))?;
 
         // 원본 병합 (줄, 칸, 줄 수, 칸 수)는 대상에서 (칸, 줄, 칸 수, 줄 수)가 된다.
         let merges: Vec<(u16, u16, u16, u16)> = data
@@ -1578,10 +1592,7 @@ impl Table {
                 && cell.col <= end_col;
             let span = (cell.row_span.max(1), cell.col_span.max(1));
             if inside && span != (1, 1) && !merges.contains(&(cell.row, cell.col, span.0, span.1)) {
-                return Err(format!(
-                    "병합 모양이 다른 셀 ({},{})에는 행/열을 바꿔 붙일 수 없습니다",
-                    cell.row, cell.col
-                ));
+                return Err(HwpError::refusal(MERGE_SHAPE));
             }
         }
         for &(row, col, rs, cs) in &merges {
@@ -1589,7 +1600,8 @@ impl Table {
                 (cell.row, cell.col, cell.row_span, cell.col_span) == (row, col, rs, cs)
             });
             if !already {
-                self.merge_cells(row, col, row + rs - 1, col + cs - 1)?;
+                self.merge_cells(row, col, row + rs - 1, col + cs - 1)
+                    .map_err(HwpError::RenderError)?;
             }
         }
         self.rebuild_grid();
@@ -1603,7 +1615,10 @@ impl Table {
                 let target_row = start_row + source_col;
                 let target_col = start_col + source_row;
                 let cell_idx = self.cell_index_at(target_row, target_col).ok_or_else(|| {
-                    format!("셀 ({},{})을 찾을 수 없습니다", target_row, target_col)
+                    HwpError::RenderError(format!(
+                        "셀 ({},{})을 찾을 수 없습니다",
+                        target_row, target_col
+                    ))
                 })?;
                 let mut paragraphs = data.cells[source_row as usize][source_col as usize].clone();
                 if paragraphs.is_empty() {

@@ -357,11 +357,18 @@ impl DocumentCore {
         // 글자별 원시 좌표가 없는 문단(HWP3 개체 표지)은 슬롯 자리를 셀 수 없다.
         if list[idx..=end_para]
             .iter()
-            .any(|p| p.text.contains('\u{fffc}') || p.char_offsets.len() != lengths(p))
+            .any(|p| p.text.contains('\u{fffc}'))
         {
             return Err(HwpError::refusal(format!(
                 "이 문단에는 {object} 넣을 수 없습니다"
             )));
+        }
+        // 그 밖에 좌표 수가 글자 수와 어긋나면 모델이 깨진 것이라 내부 오류다.
+        if list[idx..=end_para]
+            .iter()
+            .any(|p| p.char_offsets.len() != lengths(p))
+        {
+            return Err(invalid("문단의 글자 좌표 수가 글자 수와 맞지 않습니다"));
         }
         let range = ((idx, start), (end_para, end));
         if field_spans(list)
@@ -2027,5 +2034,33 @@ mod tests {
             vec![block("한", 0, 2, 0, 5), block("끝까지", 0, 6, 1, 7)]
         );
         survives_save(&core);
+    }
+
+    #[test]
+    fn block_bookmark_object_marker_is_refusal_but_offset_desync_is_internal() {
+        let body = super::BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        // 개체 표지(HWP3) 문단은 사용자가 다른 자리를 고를 수 있어 거절이다.
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다").unwrap();
+        core.document.sections[0].paragraphs[0].text = "가\u{fffc}다".into();
+        assert!(matches!(
+            core.add_block_bookmark_native(&body, 0, 0, 3, "끝"),
+            Err(crate::error::HwpError::Refusal(_))
+        ));
+        // 글자 좌표 수가 어긋난 것은 모델이 깨진 것이라 내부 오류로 남긴다.
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다").unwrap();
+        core.document.sections[0].paragraphs[0].char_offsets.pop();
+        assert!(matches!(
+            core.add_block_bookmark_native(&body, 0, 0, 3, "끝"),
+            Err(crate::error::HwpError::InvalidField(_))
+        ));
     }
 }
