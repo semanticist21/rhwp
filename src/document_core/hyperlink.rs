@@ -1,6 +1,6 @@
 //! 본문·표 셀·글상자 단일 문단의 텍스트 하이퍼링크 편집 계약 (#6963).
 //! offset은 UTF-16/바이트가 아닌 Unicode scalar 인덱스이며 범위는 [start, end)다.
-//! 개체를 감싼 필드·다단락 필드·캡션은 이 API의 대상이 아니다.
+//! 링크는 한 문단 안의 글 범위에 건다. 다른 필드·제목 차례 표시가 든 문단과 여러 문단 필드 안 문단도 같다.
 
 use super::DocumentCore;
 use crate::error::HwpError;
@@ -98,7 +98,7 @@ impl DocumentCore {
     }
 
     /// 선택한 표시 문자열에 웹 링크를 붙인다. 텍스트·글자 서식은 보존한다.
-    /// 겹치는 필드와 빈 범위는 오류다. 무선택 삽입은 host가 텍스트 삽입과 함께 한 snapshot으로 묶는다.
+    /// 한쪽 끝만 걸친 필드와 빈 범위는 오류다. 다른 필드 안이나 필드를 감싼 범위는 받는다. 무선택 삽입은 host가 텍스트 삽입과 함께 한 snapshot으로 묶는다.
     pub fn insert_hyperlink_native(
         &mut self,
         target: &HyperlinkTarget,
@@ -336,13 +336,15 @@ impl DocumentCore {
                 "하이퍼링크는 문단 안의 비어 있지 않은 범위가 필요합니다",
             ));
         }
+        // 필드는 서로 안에 들 수만 있다. 한쪽 끝만 다른 필드 안에 든 범위는 필드 표지가 엇갈려 저장할 수 없다.
         if candidate.field_ranges.iter().any(|r| {
-            start < r.end_char_idx && r.start_char_idx < end
-                || (r.start_char_idx == r.end_char_idx
-                    && start <= r.start_char_idx
-                    && r.start_char_idx < end)
+            let inside = r.start_char_idx <= start && end <= r.end_char_idx;
+            let around = start <= r.start_char_idx && r.end_char_idx <= end;
+            start < r.end_char_idx && r.start_char_idx < end && !inside && !around
         }) {
-            return Err(invalid("기존 필드와 겹치는 하이퍼링크는 지원하지 않습니다"));
+            return Err(invalid(
+                "다른 필드의 한쪽 끝에 걸친 글에는 하이퍼링크를 넣을 수 없습니다. 필드 전체나 필드 안의 글을 골라 주세요",
+            ));
         }
         let mut max_id = 0;
         for s in &self.document.sections {
@@ -360,12 +362,14 @@ impl DocumentCore {
             .iter()
             .enumerate()
             .position(|(idx, _)| {
-                candidate
-                    .field_ranges
-                    .iter()
-                    .find(|r| r.control_idx == idx)
-                    .map_or(positions[idx], |r| r.start_char_idx)
-                    > start
+                match candidate.field_ranges.iter().find(|r| r.control_idx == idx) {
+                    // 같은 자리에서 시작하는 필드를 감싸는 링크는 그 필드보다 먼저 연다.
+                    Some(r) => {
+                        r.start_char_idx > start
+                            || (r.start_char_idx == start && r.end_char_idx < end)
+                    }
+                    None => positions[idx] > start,
+                }
             })
             .unwrap_or(candidate.controls.len());
         let original_format = crate::model::hyperlink_format::OriginalFormat::capture(
@@ -741,47 +745,12 @@ impl DocumentCore {
             r.start_char_idx > r.end_char_idx
                 || r.end_char_idx > p.text.chars().count()
                 || r.control_idx >= p.controls.len()
-        }) {
+        }) || p.char_offsets.len() != p.text.chars().count()
+        {
             return Err(invalid("필드 범위가 문단과 일치하지 않습니다"));
         }
-        // 각주·개체 같은 다른 컨트롤은 8유닛 슬롯이라 링크 표지를 넣고 빼도 자리 셈이 맞는다.
-        if self.document.header.version.major == 3
-            || !p.orphan_field_ends.is_empty()
-            || !p.title_marks.is_empty()
-            || p.controls.iter().enumerate().any(|(idx, c)| {
-                matches!(c, Control::Field(_))
-                    && !p.field_ranges.iter().any(|r| {
-                        r.control_idx == idx
-                            && r.start_char_idx <= r.end_char_idx
-                            && r.inner_slot_count == 0
-                    })
-            })
-            || p.char_offsets.len() != p.text.chars().count()
-        {
-            return Err(invalid(
-                "다단락 필드·HWP3 문단의 링크 편집은 아직 지원하지 않습니다",
-            ));
-        }
-        // 앞 문단에서 열린 다단락 필드의 중간 문단도 편집 대상에서 제외한다.
-        let mut open = std::collections::HashSet::new();
-        let (paragraphs, para_idx) = self.hyperlink_paragraph_list(target)?;
-        for preceding in &paragraphs[..para_idx] {
-            for (idx, c) in preceding.controls.iter().enumerate() {
-                if let Control::Field(f) = c {
-                    if !preceding.field_ranges.iter().any(|r| r.control_idx == idx) {
-                        open.insert(f.field_id);
-                    }
-                }
-            }
-            for end in &preceding.orphan_field_ends {
-                open.remove(&end.begin_id_ref);
-            }
-        }
-        if !open.is_empty() {
-            return Err(invalid(
-                "다단락 필드 안의 링크 편집은 아직 지원하지 않습니다",
-            ));
-        }
+        // 각주·개체·다른 필드의 표지·제목 차례 표시·여러 문단 필드의 끝 표지는 모두 8유닛 슬롯이라 링크
+        // 표지를 넣고 빼도 글자 자리 셈이 맞는다. 저장기가 갭 안 차례를 정한다.
         Ok(())
     }
 
