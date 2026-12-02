@@ -32,6 +32,14 @@ pub(super) enum StructureEdit {
     InsertColumn(u16, bool),
     DeleteRow(u16),
     DeleteColumn(u16),
+    /// 셀 합치기: (시작 행, 시작 열, 끝 행, 끝 열).
+    Merge(u16, u16, u16, u16),
+    /// 합친 셀 풀기: (행, 열).
+    Unmerge(u16, u16),
+    /// 셀 하나 나누기: (행, 열, 줄 수, 칸 수, 줄 높이를 같게, 먼저 합치기 풀기).
+    SplitInto(u16, u16, u16, u16, bool, bool),
+    /// 셀 범위 나누기: (시작 행, 시작 열, 끝 행, 끝 열, 줄 수, 칸 수, 줄 높이를 같게).
+    SplitRange(u16, u16, u16, u16, u16, u16, bool),
 }
 impl StructureEdit {
     pub(super) fn apply(
@@ -44,7 +52,22 @@ impl StructureEdit {
             Self::InsertColumn(i, right) => table.insert_column_inheriting(i, right, inherit),
             Self::DeleteRow(i) => table.delete_row(i),
             Self::DeleteColumn(i) => table.delete_column(i),
+            Self::Merge(r0, c0, r1, c1) => table.merge_cells(r0, c0, r1, c1),
+            Self::Unmerge(r, c) => table.split_cell(r, c),
+            Self::SplitInto(r, c, n, m, equal, merge_first) => {
+                table.split_cell_into(r, c, n, m, equal, merge_first)
+            }
+            Self::SplitRange(r0, c0, r1, c1, n, m, equal) => {
+                table.split_cells_in_range(r0, c0, r1, c1, n, m, equal)
+            }
         }
+    }
+    /// 합치기·나누기는 셀 좌표가 아니라 셀 상자의 자리로 원래 테두리를 잇는다.
+    pub(super) fn topology(self) -> bool {
+        matches!(
+            self,
+            Self::Merge(..) | Self::Unmerge(..) | Self::SplitInto(..) | Self::SplitRange(..)
+        )
     }
     /// Coordinates of a surviving original cell, never a template guess.
     pub(super) fn destination(self, cell: &crate::model::table::Cell) -> Option<(u16, u16)> {
@@ -62,6 +85,9 @@ impl StructureEdit {
             Self::DeleteColumn(i) if col == i && cell.col_span == 1 => return None,
             Self::DeleteRow(i) => (row - u16::from(row > i), col),
             Self::DeleteColumn(i) => (row, col - u16::from(col > i)),
+            Self::Merge(..) | Self::Unmerge(..) | Self::SplitInto(..) | Self::SplitRange(..) => {
+                return None
+            }
         })
     }
 }
@@ -880,6 +906,64 @@ impl DocumentCore {
         pi: usize,
         ti: usize,
     ) -> Result<(), HwpError> {
+        let (columns, rows) = self.banded_layout(table, si, pi, ti);
+        let frame = grid(table)?;
+        for (actual, axis) in [(&columns, &frame.x), (&rows, &frame.y)] {
+            if actual.len() + 1 != axis.len()
+                || actual.iter().zip(axis.windows(2)).any(|(&px, cut)| {
+                    !px.is_finite() || (px * 7200.0 / self.dpi - (cut[1] - cut[0])).abs() > 1.00001
+                })
+            {
+                return Err(HwpError::RenderError(
+                    "실제 셀 배치가 원본 경계의 물리 격자를 유지하지 않아 이 행·열 편집을 지원하지 않습니다".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// 합치거나 나눈 셀의 글이 줄 높이보다 크면 한컴처럼 그 줄을 글 높이까지 늘린다. 띠는 늘린 격자에
+    /// 다시 그리므로 실제 배치와 어긋나지 않는다. 줄이지는 않는다.
+    fn fit_banded_rows(&self, table: &mut Table, si: usize, pi: usize, ti: usize) {
+        for _ in 0..3 {
+            let (_, rows) = self.banded_layout(table, si, pi, ti);
+            let stored = table.get_row_heights();
+            if rows.len() != stored.len() {
+                return;
+            }
+            let heights: Vec<u32> = rows
+                .iter()
+                .zip(&stored)
+                .map(|(&px, &hu)| {
+                    let measured = (px * 7200.0 / self.dpi).round();
+                    if measured.is_finite() && measured > f64::from(hu) + 1.0 {
+                        measured as u32
+                    } else {
+                        hu
+                    }
+                })
+                .collect();
+            if heights == stored {
+                return;
+            }
+            for cell in &mut table.cells {
+                let (from, to) = (usize::from(cell.row), usize::from(cell.row + cell.row_span));
+                if let Some(rows) = heights.get(from..to) {
+                    cell.height = rows.iter().sum();
+                }
+            }
+            table.common.height = heights.iter().sum();
+        }
+    }
+
+    /// 표의 실제 칸 폭·줄 높이(px). 측정한 줄을 마지막 배치 계산이 다시 정하므로 그 결과를 쓴다.
+    fn banded_layout(
+        &self,
+        table: &Table,
+        si: usize,
+        pi: usize,
+        ti: usize,
+    ) -> (Vec<f64>, Vec<f64>) {
         let profile = self.effective_layout_profile();
         let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
             .with_hwp3_variant(profile.hwp3_layout())
@@ -907,60 +991,38 @@ impl DocumentCore {
             &self.styles,
             false, // This proof is the direct, non-TAC paper-anchored table.
         );
-        let frame = grid(table)?;
-        for (actual, axis) in [(&columns, &frame.x), (&rows, &frame.y)] {
-            if actual.len() + 1 != axis.len()
-                || actual.iter().zip(axis.windows(2)).any(|(&px, cut)| {
-                    !px.is_finite() || (px * 7200.0 / self.dpi - (cut[1] - cut[0])).abs() > 1.00001
-                })
-            {
-                return Err(HwpError::RenderError(
-                    "실제 셀 배치가 원본 경계의 물리 격자를 유지하지 않아 이 행·열 편집을 지원하지 않습니다".into(),
-                ));
-            }
-        }
-        Ok(())
+        (columns, rows)
     }
 
-    /// Merge/split moves cell paragraphs and changes the logical border owners.
-    /// Until those edits have a source-paint closure, reject before touching the
-    /// model, reflow, events or serializer. Ordinary drawings are not ownership.
-    pub(super) fn ensure_table_cell_topology_supported(
-        &self,
+    /// PDF 칸 테두리 그림이 든 표의 셀 너비·높이를 같게 맞춘다. 원래 굵기와 같은 기본 테두리로 바꿀 수
+    /// 있으면 그 테두리로, 아니면 띠를 셀과 함께 옮겨 다시 그린다. 반환은 `equalize_cell_block`과 같다.
+    pub(super) fn equalize_painted_table(
+        &mut self,
         si: usize,
         pi: usize,
         ti: usize,
-    ) -> Result<(), HwpError> {
-        let Some(parent) = self
-            .document
-            .sections
-            .get(si)
-            .and_then(|s| s.paragraphs.get(pi))
-        else {
-            return Ok(()); // The existing table getter owns index/type errors.
+        axis: crate::model::table::CellSizeAxis,
+        block: (u16, u16, u16, u16),
+        bounds: &[i64],
+    ) -> Result<(Vec<usize>, Vec<usize>), HwpError> {
+        let Some(mut prepared) = prepare(&self.document, si, pi, ti)? else {
+            return self
+                .get_table_mut(si, pi, ti)?
+                .equalize_cell_block(axis, block, bounds)
+                .map_err(HwpError::RenderError);
         };
-        let Some(Control::Table(table)) = parent.controls.get(ti) else {
-            return Ok(());
+        let Control::Table(table) = &mut prepared.parent.controls[ti] else {
+            unreachable!()
         };
-        let has_cell = table
-            .cells
-            .iter()
-            .flat_map(|c| &c.paragraphs)
-            .flat_map(|p| &p.controls)
-            .filter_map(PaintRef::from_control)
-            .any(|p| p.common().cell_border_paint.is_some());
-        let has_outside = parent
-            .controls
-            .iter()
-            .filter_map(PaintRef::from_control)
-            .filter_map(outside_binding)
-            .any(|binding| binding.0 == table.common.instance_id);
-        if has_cell || has_outside {
-            return Err(HwpError::RenderError(
-                "이 표의 원본 테두리를 보존하는 셀 병합·나누기는 아직 지원하지 않습니다".into(),
-            ));
-        }
-        Ok(())
+        let result = if let Some(bands) = &mut prepared.bands {
+            bands.edit_equalize(table, axis, block, bounds)?
+        } else {
+            table
+                .equalize_cell_block(axis, block, bounds)
+                .map_err(HwpError::RenderError)?
+        };
+        self.commit_prepared(si, pi, ti, prepared)?;
+        Ok(result)
     }
 
     pub(super) fn mutate_table_structure(
@@ -981,7 +1043,29 @@ impl DocumentCore {
                     .map_err(HwpError::RenderError)?;
             }
             let counts = (table.row_count, table.col_count);
+            self.commit_prepared(si, pi, ti, prepared)?;
+            Ok(counts)
+        } else {
+            let table = self.get_table_mut(si, pi, ti)?;
+            edit.apply(table, |_, _| {})
+                .map_err(HwpError::RenderError)?;
+            Ok((table.row_count, table.col_count))
+        }
+    }
+
+    /// 고친 후보 문단을 문서에 올린다. 띠가 있으면 다시 그리고 실제 배치가 원본 격자를 지키는지 본다.
+    fn commit_prepared(
+        &mut self,
+        si: usize,
+        pi: usize,
+        ti: usize,
+        mut prepared: Prepared,
+    ) -> Result<(), HwpError> {
+        {
             if let Some(bands) = prepared.bands {
+                if let Control::Table(table) = &mut prepared.parent.controls[ti] {
+                    self.fit_banded_rows(table, si, pi, ti);
+                }
                 super::border_paint_bands::apply(&self.document, &mut prepared.parent, ti, bands)?;
                 let Control::Table(table) = &prepared.parent.controls[ti] else {
                     unreachable!()
@@ -991,13 +1075,9 @@ impl DocumentCore {
             self.document.sections[si].paragraphs[pi] = prepared.parent;
             self.document.doc_info.border_fills.extend(prepared.fills);
             self.document.doc_info.raw_stream_dirty = true;
+            self.document.sections[si].raw_stream = None;
             self.rebuild_resolved_styles();
-            Ok(counts)
-        } else {
-            let table = self.get_table_mut(si, pi, ti)?;
-            edit.apply(table, |_, _| {})
-                .map_err(HwpError::RenderError)?;
-            Ok((table.row_count, table.col_count))
+            Ok(())
         }
     }
 }

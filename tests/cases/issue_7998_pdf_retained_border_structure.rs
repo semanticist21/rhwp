@@ -1430,38 +1430,96 @@ fn topology_edit(c: &mut DocumentCore, mode: usize) -> Result<String, rhwp::erro
     match mode {
         0 => c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1),
         1 => c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 0),
-        2 => c.split_table_cell_native(0, 0, ci, 0, 0),
+        2 => {
+            c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1)?;
+            c.split_table_cell_native(0, 0, ci, 0, 0)
+        }
         3 => c.split_table_cell_into_native(0, 0, ci, 0, 0, 2, 2, false, true),
         _ => c.split_table_cells_in_range_native(0, 0, ci, 0, 0, 1, 1, 2, 2, false),
     }
 }
 
+/// 합치거나 나눈 표의 띠: 셀마다 네 변 띠, 바깥 변마다 쪽 쪽 띠 하나.
+fn topology_bands(c: &DocumentCore, label: &str) {
+    let t = root(c).1;
+    let mut outside = 0;
+    for cell in &t.cells {
+        let fill = &c.document().doc_info.border_fills[cell.border_fill_id as usize - 1];
+        assert!(fill.borders[..4]
+            .iter()
+            .all(|b| b.line_type == BorderLineType::None));
+        assert_eq!(
+            cell.paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .filter(|ctrl| matches!(ctrl, Control::Shape(s) if s.common().cell_border_paint.is_some()))
+                .count(),
+            4,
+            "{label}: cell ({}, {}) span ({}, {})",
+            cell.row,
+            cell.col,
+            cell.row_span,
+            cell.col_span
+        );
+        outside += usize::from(cell.col == 0)
+            + usize::from(cell.row == 0)
+            + usize::from(cell.col + cell.col_span == t.col_count)
+            + usize::from(cell.row + cell.row_span == t.row_count);
+    }
+    assert_eq!(tagged(c), 4 * t.cells.len() + outside, "{label}");
+}
+
+/// 기본 테두리로 바꿀 수 없는 굵기(띠)의 PDF 표도 한컴처럼 합치고 나누고 너비를 같게 맞춘다. 띠는 바뀐
+/// 셀 상자에 맞춰 다시 그리고, 원래 경계선 위의 띠는 굵기를 지키며, 글은 그대로이고 두 형식 저장에도 남는다.
 #[test]
-fn unsupported_retained_merge_and_split_preserve_model_events_render_and_both_saves() {
+fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
     let source = load();
     let hwp = source.export_hwp_with_adapter_snapshot().unwrap();
     let hwpx = source.export_hwpx_native().unwrap();
     for source in [None, Some(hwp.as_slice()), Some(hwpx.as_slice())] {
-        for mode in 0..5 {
+        for mode in 0..6 {
             let mut c = source.map_or_else(load, |b| DocumentCore::from_bytes(b).unwrap());
-            let model = serde_json::to_value(&c.document().sections[0].paragraphs).unwrap();
-            let event_log = c.serialize_event_log();
-            let render = c.render_page_svg_native(0).unwrap();
-            let before = (
+            let want = text(&c.document().sections[0].paragraphs);
+            let cells_before = root(&c).1.cells.len();
+            if mode == 5 {
+                let ci = root(&c).0;
+                c.equalize_table_cell_sizes_native(
+                    0,
+                    0,
+                    ci,
+                    (0, 0, 1, 1),
+                    rhwp::model::table::CellSizeAxis::Width,
+                )
+            } else {
+                topology_edit(&mut c, mode)
+            }
+            .unwrap_or_else(|e| panic!("mode {mode}: {e}"));
+            topology_bands(&c, &format!("mode {mode} edited"));
+            let cells = root(&c).1.cells.len();
+            match mode {
+                0 | 1 => assert_eq!(cells, cells_before - 1, "mode {mode}"),
+                2 | 5 => assert_eq!(cells, cells_before, "mode {mode}"),
+                _ => assert!(cells > cells_before, "mode {mode}"),
+            }
+            // 합친 칸은 문단을 첫 칸으로 모으므로 글의 차례만 바뀐다.
+            let sorted = |s: String| {
+                let mut v: Vec<char> = s.chars().collect();
+                v.sort_unstable();
+                v
+            };
+            assert_eq!(
+                sorted(text(&c.document().sections[0].paragraphs)),
+                sorted(want.clone()),
+                "mode {mode}"
+            );
+            for bytes in [
                 c.export_hwp_with_adapter_snapshot().unwrap(),
                 c.export_hwpx_native().unwrap(),
-            );
-            let error = topology_edit(&mut c, mode).unwrap_err().to_string();
-            assert!(error.contains("아직 지원하지 않습니다"));
-            assert_eq!(
-                serde_json::to_value(&c.document().sections[0].paragraphs).unwrap(),
-                model
-            );
-            assert_eq!(c.serialize_event_log(), event_log);
-            assert_eq!(c.render_page_svg_native(0).unwrap(), render);
-            // Dynamic transaction/restoration equality, not a fixed layout golden.
-            assert_eq!(c.export_hwp_with_adapter_snapshot().unwrap(), before.0);
-            assert_eq!(c.export_hwpx_native().unwrap(), before.1);
+            ] {
+                let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                topology_bands(&reopened, &format!("mode {mode} reopened"));
+                assert_eq!(root(&reopened).1.cells.len(), cells, "mode {mode}");
+            }
         }
     }
 }
@@ -2143,11 +2201,31 @@ fn merged_retained_neighbors_inherit_real_sides_across_structure_edits_and_both_
         }
     }
 }
+/// 줄을 넣어 합친 칸의 글이 줄보다 커지면 한컴처럼 줄을 글 높이까지 늘리고 띠를 그 격자에 다시 그린다.
+#[test]
+fn merged_retained_rows_grow_to_fit_content_instead_of_rejecting() {
+    for mode in [0, 6] {
+        let mut c = load_merged_retained("rowspan-retained");
+        let original = text(&c.document().sections[0].paragraphs);
+        merged_structure_edit(&mut c, mode).unwrap_or_else(|e| panic!("mode {mode}: {e}"));
+        assert!(tagged(&c) > 0);
+        assert_eq!(text(&c.document().sections[0].paragraphs), original);
+        for bytes in [
+            c.export_hwp_with_adapter_snapshot().unwrap(),
+            c.export_hwpx_native().unwrap(),
+        ] {
+            let n = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(tagged(&n), tagged(&c), "mode {mode}");
+            assert_eq!(text(&n.document().sections[0].paragraphs), original);
+        }
+    }
+}
+
 #[test]
 fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes() {
     for (name, modes) in [
         ("colspan-retained", &[4][..]),
-        ("rowspan-retained", &[0, 1, 4, 5, 6, 8][..]),
+        ("rowspan-retained", &[1, 4, 5, 8][..]),
         ("colspan-varying-side", &[0, 1, 2, 3, 4, 5][..]),
     ] {
         for &mode in modes {
@@ -2160,10 +2238,7 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
                 c.export_hwpx_native().unwrap(),
                 c.render_page_svg_native(0).unwrap(),
             );
-            let error = merged_structure_edit(&mut c, mode).unwrap_err().to_string();
-            if name == "rowspan-retained" && (mode == 0 || mode == 6) {
-                assert!(error.contains("실제 셀 배치"));
-            }
+            merged_structure_edit(&mut c, mode).unwrap_err();
             assert_eq!(
                 before,
                 (
