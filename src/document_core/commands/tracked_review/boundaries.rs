@@ -71,6 +71,38 @@ impl DocumentCore {
         Ok(true)
     }
 
+    /// 뒤 문단의 같은 자리에 붙은 삭제 원문보다 앞에 문단 끝 기록을 놓는다.
+    pub fn record_boundary_before_merge(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        offset: usize,
+        author: &str,
+        date: &str,
+    ) -> Result<(), HwpError> {
+        if self
+            .code_paragraph_mut(section, parent, path)?
+            .text
+            .chars()
+            .count()
+            != offset
+        {
+            return Err(unsupported());
+        }
+        let mut next_path = path.to_vec();
+        let next_parent = if let Some((_, _, index)) = next_path.last_mut() {
+            *index = index.checked_add(1).ok_or_else(unsupported)?;
+            parent
+        } else {
+            parent.checked_add(1).ok_or_else(unsupported)?
+        };
+        let meta = self
+            .code_paragraph_mut(section, next_parent, &next_path)?
+            .capture_meta();
+        self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn record_paragraph_boundary(
         &mut self,
