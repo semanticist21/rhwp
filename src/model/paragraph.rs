@@ -3470,10 +3470,6 @@ impl Paragraph {
         Ok(self_text_len)
     }
 
-    /// `controls[ci]` 가 갭의 슬롯 대신 `at` 번째 글자 자체를 차지하는가.
-    ///
-    /// 자동 번호의 공백 자리표시자와 HWP3 개체 표식(`U+FFFC`)은 글자 하나가 8유닛을 쓴다.
-    /// `control_text_positions` 는 그런 컨트롤에 그 글자 번호를 준다.
     /// 글자 자리 표지(U+FFFC)가 차지한 컨트롤을 표지 없이 같은 글자 자리에 둔다(HWP3 변환 문단).
     /// 표지 글자를 지우면 그 컨트롤도 지워지므로, 글을 지우면서 컨트롤은 남겨야 하는 편집이 먼저 쓴다.
     /// `keep`인 컨트롤만 푼다. 컨트롤의 글자 자리와 차례, 컨트롤 데이터는 그대로다. 푼 수를 돌려준다.
@@ -3521,6 +3517,10 @@ impl Paragraph {
         released
     }
 
+    /// `controls[ci]` 가 갭의 슬롯 대신 `at` 번째 글자 자체를 차지하는가.
+    ///
+    /// 자동 번호의 공백 자리표시자와 HWP3 개체 표식(`U+FFFC`)은 글자 하나가 8유닛을 쓴다.
+    /// `control_text_positions` 는 그런 컨트롤에 그 글자 번호를 준다.
     fn control_owns_char(&self, ci: usize, at: usize, chars: &[char], offsets: &[u32]) -> bool {
         let marker = match chars.get(at) {
             Some('\u{FFFC}') => true,
