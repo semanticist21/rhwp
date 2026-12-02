@@ -11,8 +11,51 @@ fn image_bytes(format: image::ImageFormat) -> Vec<u8> {
     bytes.into_inner()
 }
 
-fn replacements() -> [(Vec<u8>, &'static str, &'static str); 6] {
+fn replacements() -> [(Vec<u8>, &'static str, &'static str); 9] {
     let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"><rect width="2" height="3" fill="red"/></svg>"#;
+    let wmf = include_bytes!("../fixtures/wmf_monthly_trade_curve.wmf");
+    let mut disk_wmf = wmf.to_vec();
+    assert_eq!(&disk_wmf[..4], b"\x01\x00\x09\x00");
+    disk_wmf[0] = 2;
+    // 사각형 하나를 그리는 EMF. 헤더 88바이트, EMR_RECTANGLE 24바이트, EMR_EOF 20바이트다.
+    let emf = [
+        1u32,
+        88,
+        0,
+        0,
+        100,
+        100,
+        0,
+        0,
+        2540,
+        2540,
+        0x464D_4520,
+        0x0001_0000,
+        132,
+        3,
+        1,
+        0,
+        0,
+        0,
+        1920,
+        1080,
+        508,
+        286,
+        0x2B,
+        24,
+        10,
+        10,
+        90,
+        80,
+        0x0E,
+        20,
+        0,
+        0,
+        20,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
     [
         (image_bytes(image::ImageFormat::Png), "png", "image/png"),
         (image_bytes(image::ImageFormat::Bmp), "bmp", "image/bmp"),
@@ -20,6 +63,9 @@ fn replacements() -> [(Vec<u8>, &'static str, &'static str); 6] {
         (image_bytes(image::ImageFormat::Jpeg), "jpg", "image/jpeg"),
         (image_bytes(image::ImageFormat::Tiff), "tiff", "image/tiff"),
         (svg.to_vec(), "svg", "image/svg+xml"),
+        (wmf.to_vec(), "wmf", "image/wmf"),
+        (disk_wmf, "wmf", "image/wmf"),
+        (emf, "emf", "image/emf"),
     ]
 }
 

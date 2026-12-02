@@ -105,6 +105,8 @@ impl BinDataContent {
             "image/png" => Some("png"),
             "image/bmp" => Some("bmp"),
             "image/gif" => Some("gif"),
+            "image/x-wmf" => Some("wmf"),
+            "image/x-emf" => Some("emf"),
             "image/svg+xml" => Some("svg"),
             "image/jpeg" => Some(if extension.eq_ignore_ascii_case("jpeg") {
                 "jpeg"
