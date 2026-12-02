@@ -867,7 +867,7 @@ impl HwpDocument {
 
     #[wasm_bindgen(js_name = maskHiddenReviewText)]
     pub fn mask_hidden_review_text(&mut self, edits: &str) -> Result<(), JsValue> {
-        let edits: Vec<(u32, String, String)> =
+        let edits: Vec<(u32, String, String, usize)> =
             serde_json::from_str(edits).map_err(|error| JsValue::from_str(&error.to_string()))?;
         self.core
             .mask_hidden_review_text(&edits)
@@ -887,10 +887,11 @@ impl HwpDocument {
         text: &str,
         author: &str,
         date: &str,
+        typing: Option<bool>,
     ) -> Result<(), JsValue> {
         let path = parse_cell_path_arg(path_json)?;
         self.core
-            .propose_text_change(
+            .record_text_edit(
                 section as usize,
                 para as usize,
                 &path,
@@ -899,6 +900,7 @@ impl HwpDocument {
                 text,
                 author,
                 date,
+                typing.unwrap_or(false),
             )
             .map_err(JsValue::from)
     }

@@ -259,26 +259,32 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     }
 
     doc_props.section_count = 1; // content.hpf에서 갱신됨
-                                 // HWP 검토자 번호는 레코드 순서(1부터)이고 HWPX 검토자 번호는 XML의 id다.
+
+    // HWP 검토자 번호는 레코드 순서(1부터)이고 HWPX 검토자 번호는 XML의 id다.
     let mut author_numbers = std::collections::HashMap::new();
     for (index, (id, _)) in track_authors.iter().enumerate() {
         if let Ok(number) = u16::try_from(index + 1) {
             author_numbers
-                .entry(id.unwrap_or(number))
+                .entry(id.clone().unwrap_or_else(|| number.to_string()))
                 .and_modify(|number| *number = 0)
                 .or_insert(number);
         }
     }
     let changes = track_changes
         .into_iter()
-        .map(|mut change| {
-            let id = change.author_id;
-            change.author_id = match author_numbers.get(&id) {
+        .map(|(id, mut change)| {
+            let original = id.as_deref().and_then(|s| s.parse::<u16>().ok());
+            change.author_id = match id.as_ref().and_then(|key| author_numbers.get(key)) {
                 Some(&number) => number,
-                None if id == 0 && track_authors.len() == 1 => 1,
-                // 등록되지 않은 id가 재번호된 다른 검토자의 자리를 가리키지 않게 한다.
-                None if usize::from(id) <= track_authors.len() => 0,
-                None => id,
+                None if original == Some(0) && track_authors.len() == 1 => 1,
+                // 원래 연결이 없으면 새 순번이 다른 사람을 가리키지 않아야 한다.
+                None => original
+                    .filter(|&n| usize::from(n) > track_authors.len())
+                    .unwrap_or(if track_authors.len() == 1 {
+                        u16::MAX
+                    } else {
+                        0
+                    }),
             };
             tc::change_record_from_hwpx(&change)
         })
@@ -440,29 +446,42 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
     });
 }
 
+// 원본 번호는 자리 수 제한이 없는 XML 정수다. HWP의 16비트 번호는 검토자를 연결한 뒤 정한다.
+fn reviewer_key(attr: &quick_xml::events::attributes::Attribute) -> Option<String> {
+    let raw = attr_str(attr);
+    let value = raw.trim();
+    let digits = value.strip_prefix('+').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|n| n.is_ascii_digit()) {
+        return None;
+    }
+    let canonical = digits.trim_start_matches('0');
+    Some(if canonical.is_empty() { "0" } else { canonical }.to_owned())
+}
+
 /// `<hh:trackChange>` 를 HWP5 `TRACK_CHANGE` 레코드 본문으로 옮긴다.
-fn parse_track_change(e: &quick_xml::events::BytesStart) -> tc::TrackChangeAttrs {
+fn parse_track_change(e: &quick_xml::events::BytesStart) -> (Option<String>, tc::TrackChangeAttrs) {
+    let mut author_id = None;
     let mut attrs = tc::TrackChangeAttrs::default();
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"type" => attrs.kind = attr_str(&attr),
             b"date" => attrs.date = attr_str(&attr),
-            b"authorID" => attrs.author_id = parse_u16(&attr),
+            b"authorID" => author_id = reviewer_key(&attr),
             b"hide" => attrs.hide = matches!(attr_str(&attr).as_str(), "1" | "true"),
             b"charshapeID" | b"parashapeID" => attrs.shape_id = Some(parse_u32(&attr)),
             _ => {}
         }
     }
-    attrs
+    (author_id, attrs)
 }
 
 /// `<hh:trackChangeAuthor>` 를 HWP5 `TRACK_CHANGE_AUTHOR` 레코드 본문으로 옮긴다.
-fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> (Option<u16>, Vec<u8>) {
+fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> (Option<String>, Vec<u8>) {
     let mut author = tc::TrackChangeAuthor::default();
     let mut id = None;
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
-            b"id" => id = attr_str(&attr).parse().ok(),
+            b"id" => id = reviewer_key(&attr),
             b"name" => author.name = attr_str(&attr),
             b"mark" => author.mark = matches!(attr_str(&attr).as_str(), "1" | "true"),
             _ => {}
@@ -2687,7 +2706,7 @@ mod tests {
 
     #[test]
     fn explicit_reviewer_ids_survive_internal_renumbering() {
-        let xml = r#"<hh:head><hh:trackChange id="1" type="Insert" authorID="0"/><hh:trackChange id="2" type="Delete" authorID="15"/><hh:trackChange id="3" type="Insert" authorID="1"/><hh:trackChangeAuthor id="15" name="첫째"/><hh:trackChangeAuthor id="0" name="둘째"/></hh:head>"#;
+        let xml = r#"<hh:head><hh:trackChange id="1" type="Insert" authorID="0"/><hh:trackChange id="2" type="Delete" authorID="000999999999999999999999"/><hh:trackChange id="3" type="Insert" authorID="1"/><hh:trackChange id="4" type="Delete"/><hh:trackChangeAuthor id="999999999999999999999" name="첫째"/><hh:trackChangeAuthor id="0" name="둘째"/></hh:head>"#;
         let (info, _) = parse_hwpx_header(xml).unwrap();
         let names: Vec<_> = tc::author_records(&info)
             .map(|r| tc::author_from_record(&r.data).unwrap().name)
@@ -2696,7 +2715,7 @@ mod tests {
             .map(|r| tc::change_attrs_from_record(&r.data).unwrap().author_id)
             .collect();
         assert_eq!(names, ["첫째", "둘째"]);
-        assert_eq!(ids, [2, 1, 0]);
+        assert_eq!(ids, [2, 1, 0, 0]);
     }
 
     #[test]
