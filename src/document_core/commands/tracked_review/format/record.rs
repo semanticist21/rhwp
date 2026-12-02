@@ -40,7 +40,7 @@ struct Edit {
     current_shape_id: u16,
 }
 
-// 같은 검토자가 같은 범위의 서식을 다시 바꾸면 최초의 모양과 작성자를 유지한다.
+// 같은 검토자가 이미 고친 범위 안의 서식을 다시 바꾸면 최초의 모양과 작성자를 유지한다.
 fn existing_range(p: &Paragraph, kind: Kind, from: u32, to: u32) -> Result<Option<u32>, HwpError> {
     if p.range_tags
         .iter()
@@ -71,7 +71,9 @@ fn existing_range(p: &Paragraph, kind: Kind, from: u32, to: u32) -> Result<Optio
                 if begin != change {
                     return Err(invalid_format());
                 }
-                if (start, at.pos) == (from, to) {
+                let is_contained_char_shape =
+                    kind == Kind::CharShape && start <= from && from < to && to <= at.pos;
+                if (start, at.pos) == (from, to) || is_contained_char_shape {
                     if exact.replace(change).is_some() {
                         return Err(invalid_format());
                     }
@@ -437,6 +439,65 @@ mod tests {
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
         assert_eq!(get(&core), initial);
     }
+    #[test]
+    fn same_author_can_reformat_part_of_an_existing_change() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "글자모양확인").unwrap();
+        let shape = |core: &DocumentCore, offset| {
+            core.document.sections[0].paragraphs[0]
+                .char_shape_id_at(offset)
+                .unwrap()
+        };
+        let row = |start, end, previous, current| {
+            json!([{"kind":"CharShape", "sectionIndex":0, "paragraphIndex":0,
+                "charOffset":start, "endCharOffset":end,
+                "previousShapeId":previous, "currentShapeId":current}])
+            .to_string()
+        };
+        let initial = shape(&core, 1);
+        core.apply_char_format_native(0, 0, 1, 5, r#"{"bold":true}"#)
+            .unwrap();
+        let bold = shape(&core, 1);
+        core.record_format_changes_json(&row(1, 5, initial, bold), "작성자", DATE)
+            .unwrap();
+        core.apply_char_format_native(0, 0, 2, 4, r#"{"fontSize":2600}"#)
+            .unwrap();
+        let large = shape(&core, 2);
+        let subset = row(2, 4, bold, large);
+        assert!(core
+            .record_format_changes_json(&subset, "다른 작성자", DATE)
+            .is_err());
+        core.record_format_changes_json(&subset, "작성자", DATE)
+            .unwrap();
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 1);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let review = reopened.verified_format(1).unwrap();
+            assert!(review.complete);
+            assert_eq!(
+                review
+                    .locations
+                    .iter()
+                    .flat_map(|location| location.start..location.end)
+                    .collect::<Vec<_>>(),
+                [1, 2, 3, 4]
+            );
+            let p = &reopened.document.sections[0].paragraphs[0];
+            assert_ne!(p.char_shape_id_at(1), p.char_shape_id_at(2));
+            assert_eq!(p.char_shape_id_at(1), p.char_shape_id_at(4));
+            assert_eq!(p.char_shape_id_at(2), p.char_shape_id_at(3));
+            reopened.decide_text_change(1, false).unwrap();
+            let p = &reopened.document.sections[0].paragraphs[0];
+            let initial = p.char_shape_id_at(0).unwrap();
+            assert!((0..6).all(|offset| p.char_shape_id_at(offset) == Some(initial)));
+            assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 0);
+        }
+    }
+
     #[test]
     fn full_selection_includes_the_empty_paragraph_end_between_texts() {
         let mut core = DocumentCore::new_empty();
