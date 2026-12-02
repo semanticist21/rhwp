@@ -650,26 +650,28 @@ fn parse_paragraph(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
-    parse_paragraph_element(e, reader, false)
+    parse_paragraph_element(e, reader, false, true)
 }
 
 fn parse_paragraph_element(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     self_closing: bool,
+    owns_paragraph_end: bool,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
     // [#4759] 문단-경유 상호재귀(표·글상자·서브리스트) 깊이 상한 — 위 가드 참고.
     // 가드는 큰 본문 프레임을 쌓기 전에 실행한다. 상한 초과 호출이
     // `Paragraph`·`SectionDef` 지역 상태를 먼저 잡으면 기본 스택에서
     // 가드보다 SIGSEGV 가 앞설 수 있다.
     let _depth_guard = SectionDepthGuard::enter()?;
-    parse_paragraph_body(e, reader, self_closing)
+    parse_paragraph_body(e, reader, self_closing, owns_paragraph_end)
 }
 
 fn parse_paragraph_body(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
     self_closing: bool,
+    owns_paragraph_end: bool,
 ) -> Result<(Paragraph, Option<SectionDef>), HwpxError> {
     let mut para = Paragraph::default();
     let mut sec_def: Option<SectionDef> = None;
@@ -1058,7 +1060,7 @@ fn parse_paragraph_body(
                     // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
                     b"rhwpBreak" => {
                         finish_stored_char_run(&mut text_parts, final_run_end.take());
-                        let (mut head, _) = parse_paragraph_element(ce, reader, true)?;
+                        let (mut head, _) = parse_paragraph_element(ce, reader, true, true)?;
                         // 문단 모양 변경은 저장 문단마다 그 경계에서 닫고 다시 연다.
                         if open_para_change != 0 {
                             text_parts.push(track_mark_part(
@@ -1136,7 +1138,10 @@ fn parse_paragraph_body(
         buf.clear();
     }
 
-    finish_stored_char_run(&mut text_parts, final_run_end);
+    // 숨은 삭제 원문을 감싼 임시 문단은 실제 끝 표지를 소유하지 않는다.
+    if owns_paragraph_end {
+        finish_stored_char_run(&mut text_parts, final_run_end);
+    }
     if open_para_change != 0 {
         text_parts.push(track_mark_part(
             false,
@@ -2432,11 +2437,11 @@ fn parse_tracked_fragment(xml: &str) -> Result<Paragraph, HwpxError> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"p" => {
                 let e = e.to_owned();
-                return Ok(parse_paragraph_element(&e, &mut reader, false)?.0);
+                return Ok(parse_paragraph_element(&e, &mut reader, false, false)?.0);
             }
             Ok(Event::Empty(ref e)) if local_name(e.name().as_ref()) == b"p" => {
                 let e = e.to_owned();
-                return Ok(parse_paragraph_element(&e, &mut reader, true)?.0);
+                return Ok(parse_paragraph_element(&e, &mut reader, true, false)?.0);
             }
             Ok(Event::Eof) => {
                 return Err(HwpxError::XmlError("tracking fragment without p".into()))
@@ -5186,7 +5191,7 @@ fn parse_draw_text_body(
                     // 태우면 다음 `</hp:p>` 까지, 즉 뒤 문단·형제 도형을 삼킨다.
                     b"p" => {
                         // subList 내 p를 독립 파싱
-                        let (para, _) = parse_paragraph_element(ce, reader, self_closing)?;
+                        let (para, _) = parse_paragraph_element(ce, reader, self_closing, true)?;
                         text_box.paragraphs.push(para);
                     }
                     b"textMargin" => {
