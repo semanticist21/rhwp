@@ -1096,6 +1096,49 @@ mod tests {
     }
 
     #[test]
+    fn rejecting_numeric_cell_typing_refreshes_dependent_formulas() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 3).unwrap()).unwrap();
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let ctl = table["controlIdx"].as_u64().unwrap() as usize;
+        for (cell, text) in [(0, "10"), (1, "2")] {
+            core.insert_text_in_cell_native(0, para, ctl, cell, 0, 0, text)
+                .unwrap();
+        }
+        core.set_table_cell_formula(0, para, ctl, 2, "=SUM(LEFT)", "%g")
+            .unwrap();
+        core.record_text_edit(
+            0,
+            para,
+            &[(ctl, 0, 0)],
+            1,
+            2,
+            "",
+            "김",
+            "2026-12-02T06:15:00Z",
+            true,
+        )
+        .unwrap();
+        core.recalculate_table_formulas(0, para, ctl, Some(0), true)
+            .unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "3"
+        );
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(
+            core.code_paragraph_mut(0, para, &[(ctl, 2, 0)])
+                .unwrap()
+                .text,
+            "12"
+        );
+    }
+
+    #[test]
     fn live_typing_can_extend_edit_and_erase_its_own_insertion() {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
