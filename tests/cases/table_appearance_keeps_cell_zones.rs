@@ -38,17 +38,36 @@ fn table_and_cell_fills_keep_the_zone_and_its_fill() {
         table(doc, at)
             .zones
             .iter()
-            .map(|z| (z.start_row, z.start_col, z.end_row, z.end_col, z.border_fill_id))
+            .map(|z| {
+                (
+                    z.start_row,
+                    z.start_col,
+                    z.end_row,
+                    z.end_col,
+                    z.border_fill_id,
+                )
+            })
             .collect::<Vec<_>>()
     };
     let before = zones(&doc);
     assert_eq!(before.len(), 1);
     let zone_fill = doc.document().doc_info.border_fills[usize::from(before[0].4) - 1].clone();
-    doc.set_table_properties_native(0, at.0, at.1, r##"{"fillType":"solid","fillColor":"#102030"}"##)
-        .expect("표 배경");
+    doc.set_table_properties_native(
+        0,
+        at.0,
+        at.1,
+        r##"{"fillType":"solid","fillColor":"#102030"}"##,
+    )
+    .expect("표 배경");
     for cell in 0..4 {
-        doc.set_cell_properties_native(0, at.0, at.1, cell, r##"{"fillType":"solid","fillColor":"#102030"}"##)
-            .expect("셀 배경");
+        doc.set_cell_properties_native(
+            0,
+            at.0,
+            at.1,
+            cell,
+            r##"{"fillType":"solid","fillColor":"#102030"}"##,
+        )
+        .expect("셀 배경");
     }
     assert_eq!(zones(&doc), before);
     let check = |doc: &HwpDocument, label: &str| {
