@@ -641,7 +641,7 @@ impl DocumentCore {
             candidate.char_shapes.push(shape);
             candidate.char_shapes.sort_by_key(|s| s.start_pos);
         }
-        candidate.stored_text_partition_dirty = true;
+        candidate.invalidate_stored_text_partition();
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
         Ok(true)
     }
@@ -1153,7 +1153,7 @@ fn shift_axis(p: &mut Paragraph, boundary: u32, delta: i32) -> Result<(), HwpErr
         }
     }
     // 기존 저장 줄 경계는 HWPX 별도 축일 수 있으므로 재조판한다.
-    p.stored_text_partition_dirty = true;
+    p.invalidate_stored_text_partition();
     p.char_count = p
         .char_count
         .checked_add_signed(delta)

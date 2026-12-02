@@ -964,7 +964,98 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
-    /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
+    /// 같은 작성자가 이전에 바꾼 문단 끝이면 반대 편집으로 원래 구조를 되살린다.
+    #[wasm_bindgen(js_name = reverseOwnParagraphBoundary)]
+    pub fn reverse_own_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        inserted: bool,
+        author: &str,
+    ) -> Result<bool, JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .reverse_own_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                inserted,
+                author,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 나누거나 합친 문단 경계를 작성자와 함께 저장한다.
+    #[wasm_bindgen(js_name = recordParagraphBoundary)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        removed: Option<String>,
+        author: &str,
+        date: &str,
+        before_merge: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        if before_merge == Some(true) {
+            if removed.is_some() {
+                return Err(JsValue::from_str(
+                    "합치기 전에는 지운 문단을 따로 주지 않습니다.",
+                ));
+            }
+            return self
+                .core
+                .record_boundary_before_merge(
+                    section as usize,
+                    para as usize,
+                    &path,
+                    offset as usize,
+                    author,
+                    date,
+                )
+                .map_err(JsValue::from);
+        }
+        self.core
+            .record_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                parse_removed_para_meta(removed)?,
+                author,
+                date,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 편집 전·후 모양이 확인된 범위들을 한글 서식 변경 기록으로 함께 남긴다.
+    #[wasm_bindgen(js_name = recordFormatChanges)]
+    pub fn record_format_changes_api(
+        &mut self,
+        changes: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .record_format_changes_json(changes, author, date)
+            .map_err(JsValue::from)
+    }
+
+    /// 서식 기록에 연결된 본문과 이전·현재 모양 및 전체 판정 가능 여부를 반환한다.
+    #[wasm_bindgen(js_name = getFormatChangeReview)]
+    pub fn get_format_change_review_api(&self, id: u32) -> Result<String, JsValue> {
+        self.core
+            .format_change_review_json(id)
+            .map_err(JsValue::from)
+    }
+
+    /// 선택한 변경 하나를 모든 연결 위치에 수락하거나 거절한다.
     #[wasm_bindgen(js_name = decideTextChange)]
     pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
         self.core

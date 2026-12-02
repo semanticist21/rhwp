@@ -455,16 +455,23 @@ fn reviewer_key(attr: &quick_xml::events::attributes::Attribute) -> Option<Strin
 fn parse_track_change(e: &quick_xml::events::BytesStart) -> (Option<String>, tc::TrackChangeAttrs) {
     let mut author_id = None;
     let mut attrs = tc::TrackChangeAttrs::default();
+    let (mut char_shape, mut para_shape) = (None, None);
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"type" => attrs.kind = attr_str(&attr),
             b"date" => attrs.date = attr_str(&attr),
             b"authorID" => author_id = reviewer_key(&attr),
             b"hide" => attrs.hide = matches!(attr_str(&attr).as_str(), "1" | "true"),
-            b"charshapeID" | b"parashapeID" => attrs.shape_id = Some(parse_u32(&attr)),
+            b"charshapeID" => char_shape = attr_str(&attr).parse().ok(),
+            b"parashapeID" => para_shape = attr_str(&attr).parse().ok(),
             _ => {}
         }
     }
+    attrs.shape_id = match attrs.kind.as_str() {
+        "CharShape" => char_shape,
+        "ParaShape" => para_shape,
+        _ => None,
+    };
     (author_id, attrs)
 }
 
