@@ -14,11 +14,7 @@ use crate::parser::tags::HWPTAG_LIST_HEADER;
 /// 구역이 아직 HWP 원본 레코드로 바탕쪽을 저장하는가(구역 정의 자식의 기본 바탕쪽이나 구역 끝 목록의
 /// 확장 바탕쪽). 그렇다면 모델을 고쳐도 저장에 실리지 않으므로 먼저 `release_raw_master_pages`로 푼다.
 pub(crate) fn holds_raw_master_records(section: &crate::model::document::Section) -> bool {
-    section
-        .section_def
-        .extra_child_records
-        .iter()
-        .any(|raw| raw.tag_id == HWPTAG_LIST_HEADER)
+    crate::model::section_tail::holds_base_master_lists(&section.section_def.extra_child_records)
         || section
             .trailing_lists
             .as_ref()
@@ -309,17 +305,17 @@ impl DocumentCore {
     }
 
     /// 버릴 바탕쪽 원본 레코드 (구역 정의 자식에서 기본 바탕쪽이 시작하는 자리, 구역 끝 목록의 확장 바탕쪽 표시).
-    /// 바탕쪽이 아닌 원본 목록이 섞여 버릴 수 없으면 오류다. 문서는 바꾸지 않는다.
+    /// 바탕쪽이 아닌 원본 목록은 남긴다. 문서는 바꾸지 않는다.
     pub(crate) fn raw_master_release_plan(
         &self,
         section_idx: usize,
     ) -> Result<crate::model::section_tail::RawMasterRelease, HwpError> {
-        self.document
+        Ok(self
+            .document
             .sections
             .get(section_idx)
             .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?
-            .raw_master_release_plan()
-            .map_err(HwpError::RenderError)
+            .raw_master_release_plan())
     }
 
     /// 구역의 바탕쪽 목록. 반환: `{"ok":true,"masterPages":[{index,applyTo,isExtension,...}]}`

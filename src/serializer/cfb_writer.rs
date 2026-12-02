@@ -110,8 +110,7 @@ where
     let doc = match crate::model::section_tail::validate_preservation(doc) {
         Ok(()) => doc,
         Err(_) => {
-            rewritten = crate::model::section_tail::rewrite_stale_master_lists(doc)
-                .map_err(SerializeError::UnsupportedInput)?;
+            rewritten = crate::model::section_tail::rewrite_stale_master_lists(doc);
             &rewritten
         }
     };

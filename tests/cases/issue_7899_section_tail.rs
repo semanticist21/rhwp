@@ -448,3 +448,87 @@ fn hwpx_without_native_tail_keeps_existing_memo_materialization() {
     );
     assert!(DocumentCore::from_bytes(&saved).is_ok());
 }
+
+/// 구역 정의 자식에 바탕쪽 둘(양 쪽·홀수 쪽)을 두고, 그 사이에 영역 0×0 목록(바탕쪽이 아닌 원본 목록)을 끼운
+/// HWP. 0×0 목록은 첫 바탕쪽 목록을 그대로 복제하고 영역만 0으로 바꾼다. (저장본, 끼운 레코드)를 돌려준다.
+fn hwp_with_zero_area_list_between_masters() -> (Vec<u8>, Vec<RecordTuple>) {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "첫 문단").unwrap();
+    core.split_paragraph_native(0, 0, 4, None).unwrap();
+    core.insert_text_native(0, 1, 0, "둘째 문단").unwrap();
+    core.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    core.create_master_page_native(0, r#"{"applyTo":2}"#)
+        .unwrap();
+    let mut doc = rhwp::parser::parse_hwp(&core.export_hwp_native().unwrap()).unwrap();
+    let section = &mut doc.sections[0];
+    let records = &section.section_def.extra_child_records;
+    let top = records
+        .iter()
+        .filter(|r| r.tag_id == 72)
+        .map(|r| r.level)
+        .min()
+        .unwrap();
+    let starts: Vec<usize> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.tag_id == 72 && r.level == top)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(starts.len(), 2, "바탕쪽 목록 둘");
+    let mut zero: Vec<_> = records[starts[0]..starts[1]].to_vec();
+    zero[0].data[8..16].fill(0);
+    let inserted: Vec<RecordTuple> = zero
+        .iter()
+        .map(|r| (r.tag_id, r.level, r.data.clone()))
+        .collect();
+    let mut with_zero = records[..starts[1]].to_vec();
+    with_zero.extend(zero);
+    with_zero.extend_from_slice(&records[starts[1]..]);
+    section.section_def.extra_child_records = with_zero.clone();
+    // HWP 저장은 첫 문단의 구역 정의 컨트롤을 쓴다.
+    for control in &mut section.paragraphs[0].controls {
+        if let Control::SectionDef(def) = control {
+            def.extra_child_records = with_zero.clone();
+        }
+    }
+    section.raw_stream = None;
+    (serialize_hwp(&doc).unwrap(), inserted)
+}
+
+/// 구역 레코드 안에 `group`이 그대로(같은 차례·태그·수준·바이트) 들어 있는지.
+fn contains_group(records: &[RecordTuple], group: &[RecordTuple]) -> bool {
+    records.windows(group.len()).any(|window| window == group)
+}
+
+#[test]
+fn zero_area_section_def_list_survives_split_merge_and_master_rewrite_byte_for_byte() {
+    let (bytes, zero) = hwp_with_zero_area_list_between_masters();
+    assert!(contains_group(&section_records(&bytes, 0), &zero));
+    let masters = |core: &DocumentCore| core.document().sections[0].section_def.master_pages.len();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    assert_eq!(masters(&core), 2, "0×0 목록은 바탕쪽이 아니다");
+
+    core.split_section_native(0, 1, 0)
+        .expect("0×0 목록이 있는 구역도 나눈다");
+    core.merge_section_native(1)
+        .expect("0×0 목록이 있는 구역도 합친다");
+    let saved = core.export_hwp_native().expect("나누고 합친 문서 저장");
+    assert!(
+        contains_group(&section_records(&saved, 0), &zero),
+        "0×0 목록은 원본 그대로 남는다"
+    );
+    let reopened = DocumentCore::from_bytes(&saved).unwrap();
+    assert_eq!(masters(&reopened), 2);
+
+    // 바탕쪽을 고쳐 원본 바탕쪽 목록을 모델이 다시 써도 0×0 목록은 원본 그대로 남는다.
+    core.delete_master_page_native(0, 17)
+        .expect("바탕쪽을 지운다");
+    let saved = core
+        .export_hwp_native()
+        .expect("0×0 목록이 있어도 바탕쪽을 다시 써 저장한다");
+    assert!(contains_group(&section_records(&saved, 0), &zero));
+    let reopened = DocumentCore::from_bytes(&saved).unwrap();
+    assert_eq!(masters(&reopened), 1, "남은 바탕쪽 하나");
+}

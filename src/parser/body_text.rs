@@ -1318,9 +1318,25 @@ fn parse_master_pages_from_raw(raw_records: &[RawRecord], section_flags: u32) ->
         HeaderFooterApply::Even,
     ];
 
+    // 영역 0×0 목록은 바탕쪽이 아니므로 바탕쪽 종류의 차례를 셀 때 뺀다.
+    let has_area = |at: usize| {
+        records[at]
+            .data
+            .get(8..16)
+            .is_some_and(|area| area != [0u8; 8])
+    };
+    let master_count = list_header_positions
+        .iter()
+        .filter(|&&at| has_area(at))
+        .count();
+    let mut master_ordinal = 0;
     for (mp_idx, &start) in list_header_positions.iter().enumerate() {
-        let apply_to = master_page_apply_to(section_flags, list_header_positions.len(), mp_idx)
-            .or_else(|| apply_order.get(mp_idx).copied())
+        let ordinal = master_ordinal;
+        if has_area(start) {
+            master_ordinal += 1;
+        }
+        let apply_to = master_page_apply_to(section_flags, master_count, ordinal)
+            .or_else(|| apply_order.get(ordinal).copied())
             .unwrap_or(HeaderFooterApply::Both);
 
         // LIST_HEADER 데이터 파싱
