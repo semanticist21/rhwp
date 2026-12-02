@@ -1039,12 +1039,35 @@ impl Paragraph {
             })
     }
 
+    pub(crate) fn invalidate_stored_text_partition(&mut self) {
+        self.stored_text_partition_dirty = true;
+        if let Some(tracking) = &mut self.tracking {
+            tracking.keep_hwpx_join_lines = false;
+        }
+    }
+
+    /// 표시 줄은 다시 계산한다. 글자 축이 그대로면 저장 문단을 잇는 원본 줄 시작은 유효하다.
+    pub(crate) fn invalidate_format_layout_inputs(&mut self) {
+        let keep = self.tracking.as_ref().is_some_and(|tracking| {
+            (!self.stored_text_partition_dirty || tracking.keep_hwpx_join_lines)
+                && !tracking.hwpx_source_lines.is_empty()
+                && tracking
+                    .items
+                    .iter()
+                    .any(|at| matches!(at.item, crate::model::track_change::TrackedItem::Break(_)))
+        });
+        self.invalidate_layout_inputs();
+        if let Some(tracking) = &mut self.tracking {
+            tracking.keep_hwpx_join_lines = keep;
+        }
+    }
+
     /// Invalidate every layout result derived from text or CharShapeRef input.
     /// Existing rows remain as edit-reflow metric templates, but cannot be
     /// admitted or serialized as the current text partition.
     #[inline]
     pub fn invalidate_layout_inputs(&mut self) {
-        self.stored_text_partition_dirty = true;
+        self.invalidate_stored_text_partition();
         self.layout_stored_first_origin = None;
         self.hwp3_saved_space_corrections.clear();
         self.layout_object_projection = false;

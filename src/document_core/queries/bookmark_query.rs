@@ -1113,7 +1113,7 @@ fn insert_point_bookmark(paragraph: &mut Paragraph, char_offset: usize, name: &s
     // 같은 축의 참조를 함께 민다. 삭제와 같은 이유로 저장 줄 경계는 새 조판 결과를 쓴다.
     paragraph.shift_for_inline_control_insert(insert_idx, char_offset);
     paragraph.char_count += 8;
-    paragraph.stored_text_partition_dirty = true;
+    paragraph.invalidate_stored_text_partition();
     insert_idx
 }
 
@@ -1144,7 +1144,7 @@ fn remove_point_bookmark(paragraph: &mut Paragraph, ctrl_idx: usize) -> Result<(
     }
     paragraph.char_count -= 8;
     // 저장 줄 경계는 HWPX 별도 축일 수 있으므로 새 조판 결과를 사용한다.
-    paragraph.stored_text_partition_dirty = true;
+    paragraph.invalidate_stored_text_partition();
     paragraph.controls.remove(ctrl_idx);
     if ctrl_idx < paragraph.ctrl_data_records.len() {
         paragraph.ctrl_data_records.remove(ctrl_idx);

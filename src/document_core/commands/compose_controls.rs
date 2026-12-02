@@ -212,7 +212,7 @@ impl DocumentCore {
         paragraph.char_count += 8;
         paragraph.control_mask |= 1u32 << 0x0017;
         paragraph.has_para_text = true;
-        paragraph.stored_text_partition_dirty = true;
+        paragraph.invalidate_stored_text_partition();
         if let ComposeHost::Body { sec, para } = host {
             self.shift_active_field_for_control_insert(sec, para, insert_idx);
         }
@@ -369,7 +369,7 @@ impl DocumentCore {
         if let Some(record) = paragraph.ctrl_data_records.get_mut(ctrl_idx) {
             *record = None;
         }
-        paragraph.stored_text_partition_dirty = true;
+        paragraph.invalidate_stored_text_partition();
         self.after_compose_edit(host);
         Ok(r#"{"ok":true}"#.to_string())
     }
@@ -394,7 +394,7 @@ impl DocumentCore {
             .unwrap_or(0);
         let paragraph = self.compose_paragraph_mut(host)?;
         paragraph.remove_control(ctrl_idx);
-        paragraph.stored_text_partition_dirty = true;
+        paragraph.invalidate_stored_text_partition();
         if let ComposeHost::Body { sec, para } = host {
             Self::remap_active_field_root_control(&mut self.active_field, sec, para, |index| {
                 match index.cmp(&ctrl_idx) {
