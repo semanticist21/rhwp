@@ -92,16 +92,19 @@ fn issue_3773_subset_error_skips_only_the_failing_page() {
         page_svg("subset-fail", 200, 80),
         page_svg("good-3", 120, 80),
     ];
-    let export = svgs_to_pdf_with_report_and_to_chunk(
-        &pages,
-        &PdfExportOptions::default(),
-        |tree, embed_text| {
-            if is_isolated_page(tree.size().width()) {
-                return Err(svg2pdf_subset_error_stub());
-            }
-            svg2pdf_to_chunk(tree, embed_text)
-        },
-    )
+    // 정상 쪽은 작업자에 설치된 글꼴과 관계없이 같은 임베딩 가능한 글꼴을 쓴다.
+    let pages = pages.map(|svg| svg.replace("<text ", r#"<text font-family="Source Code Pro" "#));
+    let options = PdfExportOptions {
+        font_paths: vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fonts/source-code-pro")],
+        ..Default::default()
+    };
+    let export = svgs_to_pdf_with_report_and_to_chunk(&pages, &options, |tree, embed_text| {
+        if is_isolated_page(tree.size().width()) {
+            return Err(svg2pdf_subset_error_stub());
+        }
+        svg2pdf_to_chunk(tree, embed_text)
+    })
     .expect("실패한 페이지만 건너뛰고 나머지를 유지해야 한다");
 
     assert!(export.bytes.starts_with(b"%PDF-"), "PDF 헤더가 없다");
