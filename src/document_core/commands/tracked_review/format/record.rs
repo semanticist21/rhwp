@@ -166,6 +166,13 @@ impl DocumentCore {
                     }
                     (0, p.char_count.saturating_sub(1))
                 }
+                Kind::CharShape if row.char_offset == 0 && row.end_char_offset == 0 => {
+                    if empty_end_shape(p) != Some(row.current_shape_id) {
+                        return Err(invalid_format());
+                    }
+                    let end = p.char_count.saturating_sub(1);
+                    (end, end)
+                }
                 Kind::CharShape => {
                     let a = logical_to_text_offset(p, row.char_offset).0;
                     let b = logical_to_text_offset(p, row.end_char_offset).0;
@@ -213,6 +220,12 @@ impl DocumentCore {
                         Some(row.previous_shape_id.into()),
                     )
                 });
+            let end_marker = row.kind == Kind::CharShape && from == to;
+            let hint = if end_marker {
+                u32::from(row.current_shape_id) + 1
+            } else {
+                0
+            };
             let history = p.tracking.get_or_insert_with(Default::default);
             // 같은 위치에 끝나는 앞 마디의 표지는 새 시작 앞에 남긴다. 문단 모양 표지는 문단 전체를 감싼다.
             let begin = if row.kind == Kind::ParaShape {
@@ -227,11 +240,11 @@ impl DocumentCore {
                     item: TrackedItem::Begin {
                         kind: row.kind.code(),
                         change: id,
-                        mark: 0,
+                        mark: hint,
                     },
                 },
             );
-            let end = if row.kind == Kind::ParaShape {
+            let end = if row.kind == Kind::ParaShape || end_marker {
                 history.items.partition_point(|m| m.pos <= to)
             } else {
                 history.items.partition_point(|m| m.pos < to)
@@ -243,8 +256,8 @@ impl DocumentCore {
                     item: TrackedItem::End {
                         kind: row.kind.code(),
                         change: id,
-                        mark: 0,
-                        paraend: row.kind == Kind::ParaShape,
+                        mark: hint,
+                        paraend: row.kind == Kind::ParaShape || end_marker,
                     },
                 },
             );
@@ -407,5 +420,51 @@ mod tests {
             .unwrap();
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
         assert_eq!(get(&core), initial);
+    }
+    #[test]
+    fn full_selection_includes_the_empty_paragraph_end_between_texts() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞").unwrap();
+        core.split_paragraph_native(0, 0, 1).unwrap();
+        core.split_paragraph_native(0, 1, 0).unwrap();
+        core.insert_text_native(0, 2, 0, "뒤").unwrap();
+        let mut rows = Vec::new();
+        let mut previous = Vec::new();
+        for pi in 0..3 {
+            let len = core.document.sections[0].paragraphs[pi].char_offsets.len();
+            let old = core.document.sections[0].paragraphs[pi]
+                .char_shape_id_at(0)
+                .unwrap();
+            core.apply_char_format_native(0, pi, 0, len, r#"{"bold":true}"#)
+                .unwrap();
+            let new = core.document.sections[0].paragraphs[pi]
+                .char_shape_id_at(0)
+                .unwrap();
+            assert_ne!(old, new);
+            previous.push(old);
+            rows.push(json!({"kind":"CharShape","sectionIndex":0,"paragraphIndex":pi,"charOffset":0,"endCharOffset":len,"previousShapeId":old,"currentShapeId":new}));
+        }
+        core.record_format_changes_json(&json!(rows).to_string(), "작성자", DATE)
+            .unwrap();
+        for bytes in [
+            core.export_hwpx_native().unwrap(),
+            core.export_hwp_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let review = reopened.verified_format(1).unwrap();
+            assert!(review.complete);
+            assert!(review
+                .locations
+                .iter()
+                .any(|l| l.paragraph == 1 && l.start == 0 && l.end == 0));
+            reopened.decide_text_change(1, false).unwrap();
+            for (pi, old) in previous.iter().enumerate() {
+                assert_eq!(
+                    reopened.document.sections[0].paragraphs[pi].char_shape_id_at(0),
+                    Some(*old)
+                );
+            }
+        }
     }
 }

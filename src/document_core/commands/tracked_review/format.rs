@@ -40,6 +40,29 @@ fn invalid_format() -> HwpError {
     HwpError::RenderError("변경 위치와 원래 서식을 모두 확인할 수 없습니다.".into())
 }
 
+// 실제로 비어 있는 저장 문단 자체의 끝 글자만 대상으로 삼는다. 이웃한 빈 run의 모양은 추측하지 않는다.
+fn empty_end_shape(p: &Paragraph) -> Option<u16> {
+    if !p.text.is_empty()
+        || !p.char_offsets.is_empty()
+        || !p
+            .controls
+            .iter()
+            .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+        || p.tracking
+            .iter()
+            .flat_map(|t| &t.items)
+            .any(|m| matches!(&m.item, TrackedItem::Break(_) | TrackedItem::Hidden(_)))
+    {
+        return None;
+    }
+    let id = p.char_shape_id_at(0)?;
+    p.char_shapes
+        .iter()
+        .all(|s| s.char_shape_id == id)
+        .then_some(())?;
+    u16::try_from(id).ok()
+}
+
 fn raw_target(tag: u32, id: u32) -> bool {
     tc::is_tracking_tag(tag) && (tag & 0x00ff_ffff) == id
 }
@@ -157,6 +180,29 @@ impl Review {
                     }
                     let start = p.utf16_pos_to_char_idx(from);
                     let end = p.utf16_pos_to_char_idx(to);
+                    if self.kind == tc::CHAR_SHAPE
+                        && *paraend
+                        && from == to
+                        && from == p.char_count.saturating_sub(1)
+                    {
+                        if let Some(current) =
+                            empty_end_shape(p).filter(|v| usize::from(*v) < shape_count)
+                        {
+                            self.locations.push(Location {
+                                section,
+                                paragraph,
+                                path: path.clone(),
+                                start: 0,
+                                end: 0,
+                                current,
+                                paragraph_end: true,
+                                head: None,
+                            });
+                        } else {
+                            self.complete = false;
+                        }
+                        continue;
+                    }
                     if self.kind == tc::CHAR_SHAPE && (axis(p, start) != from || axis(p, end) != to)
                     {
                         self.complete = false;
