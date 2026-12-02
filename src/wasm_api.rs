@@ -10369,6 +10369,17 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 본문 문단의 글자 자리 표지를 차지한 쪽 부호를 표지 없이 남긴다(`release_page_code_markers_native`).
+    #[wasm_bindgen(js_name = releasePageCodeMarkers)]
+    pub fn release_page_code_markers(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+    ) -> Result<String, JsValue> {
+        self.release_page_code_markers_native(section_idx as usize, para_idx as usize)
+            .map_err(|e| e.into())
+    }
+
     /// 본문 선택을 개체·각주 칸을 포함한 캐럿 위치로 지운다.
     #[wasm_bindgen(js_name = deleteRangeLogical)]
     pub fn delete_range_logical(

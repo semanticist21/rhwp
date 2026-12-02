@@ -3474,6 +3474,53 @@ impl Paragraph {
     ///
     /// 자동 번호의 공백 자리표시자와 HWP3 개체 표식(`U+FFFC`)은 글자 하나가 8유닛을 쓴다.
     /// `control_text_positions` 는 그런 컨트롤에 그 글자 번호를 준다.
+    /// 글자 자리 표지(U+FFFC)가 차지한 컨트롤을 표지 없이 같은 글자 자리에 둔다(HWP3 변환 문단).
+    /// 표지 글자를 지우면 그 컨트롤도 지워지므로, 글을 지우면서 컨트롤은 남겨야 하는 편집이 먼저 쓴다.
+    /// `keep`인 컨트롤만 푼다. 컨트롤의 글자 자리와 차례, 컨트롤 데이터는 그대로다. 푼 수를 돌려준다.
+    pub fn release_control_markers(&mut self, keep: impl Fn(&Control) -> bool) -> usize {
+        let mut released = 0;
+        // 앞 표지부터 하나씩 푼다. 한 자리에는 갭 컨트롤이 먼저, 표지를 차지한 컨트롤이 마지막에 온다.
+        let mut from = 0;
+        loop {
+            let chars: Vec<char> = self.text.chars().collect();
+            let positions = self.control_text_positions();
+            let found = (from..chars.len())
+                .filter(|&at| chars[at] == '\u{FFFC}')
+                .find_map(|at| {
+                    let owner = (0..self.controls.len())
+                        .rev()
+                        .find(|&ci| positions.get(ci) == Some(&at))?;
+                    (keep(&self.controls[owner])
+                        && self.control_owns_char(owner, at, &chars, &self.char_offsets))
+                    .then_some(at)
+                });
+            let Some(at) = found else {
+                break;
+            };
+            // 표지 글자(1유닛)만 지우고 그 1유닛을 다시 채워 8유닛 슬롯을 컨트롤 자리로 남긴다.
+            // 글자 번호를 쓰는 메타데이터는 지우기가, 유닛 좌표는 다시 채우기가 맞춘다.
+            self.delete_text_at(at, 1);
+            let insert_pos = self.char_offsets.get(at).copied().unwrap_or(
+                self.char_offsets.last().map_or(0, |&last| {
+                    last + self.text.chars().last().map_or(1, Self::char_stream_len)
+                }),
+            );
+            for offset in &mut self.char_offsets[at..] {
+                *offset += 1;
+            }
+            self.shift_position_metadata_for_stream_insertion(insert_pos, 1);
+            self.char_count += 1;
+            released += 1;
+            from = at;
+        }
+        if released > 0 {
+            self.control_mask =
+                Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
+            self.has_para_text = true;
+        }
+        released
+    }
+
     fn control_owns_char(&self, ci: usize, at: usize, chars: &[char], offsets: &[u32]) -> bool {
         let marker = match chars.get(at) {
             Some('\u{FFFC}') => true,
