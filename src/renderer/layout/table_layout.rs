@@ -8579,7 +8579,7 @@ impl LayoutEngine {
                         Control::Shape(shape) if shape.common().treat_as_char => {
                             (true, hwpunit_to_px(shape.common().width as i32, self.dpi))
                         }
-                        Control::Equation(eq) => (
+                        Control::Equation(eq) if eq.common.treat_as_char => (
                             true,
                             hwpunit_to_px(
                                 crate::renderer::equation::inline_box::horizontal_metrics(eq)

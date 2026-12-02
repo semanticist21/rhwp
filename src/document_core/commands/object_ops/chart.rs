@@ -432,8 +432,13 @@ fn validate_labels(
     scatter: bool,
     out: &mut Vec<serde_json::Value>,
 ) {
-    // 한컴 차트 데이터 표처럼 라벨(카테고리·분산형 X)은 한 열이다. 계열마다 라벨이 달라도 넘긴
-    // labels를 라벨을 가진 모든 계열에 쓴다(편집 뒤에는 공유된다). 값만 고치는 호출은 labels를 생략한다.
+    // 한컴 차트 데이터 표처럼 카테고리 라벨은 한 열이다. 계열마다 라벨이 달라도 구조 편집이 넘긴 labels를
+    // 라벨을 가진 모든 계열에 쓴다(편집 뒤에는 공유된다). 값만 고치는 호출은 labels를 생략한다.
+    // 분산형 X는 계열마다 다른 값이 곧 데이터라, 한 X 칸을 고치면 다른 계열의 X 전체를 덮는다. 받지 않는다.
+    if scatter && !labels_shared(data) {
+        out.push(nonshared_x_refusal());
+        return;
+    }
     let mut category_reported = false;
     // 라벨이 없는 계열은 대조에서 뺀다 — 없는 것과 다른 것은 다르다.
     for (i, series) in data
@@ -482,6 +487,13 @@ fn validate_labels(
             }
         }
     }
+}
+
+fn nonshared_x_refusal() -> serde_json::Value {
+    serde_json::json!({
+        "reason": "sharedXRequired",
+        "message": "계열마다 X 값이 다른 분산형 차트는 X 열을 고칠 수 없습니다 — 계열의 Y 값만 고쳐 주세요.",
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +665,8 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                         "라벨 개수 {} 가 목표 행 수 {} 와 다릅니다.", labels.len(), rows
                     ),
                 }));
+            } else if scatter && !labels_shared(data) {
+                out.push(nonshared_x_refusal());
             } else {
                 // 라벨 텍스트 — 바뀌는 칸·새 칸만 본다. 계열마다 라벨이 다르면 어느 계열에서든 바뀌는 칸이다.
                 let have = label_texts(data);
