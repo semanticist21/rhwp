@@ -233,6 +233,23 @@ fn strip_char_change(tag: &str) -> String {
     }
 }
 
+// 여는 태그와 텍스트 감싸개만 나왔으면 아직 글이나 검토 표지를 쓰지 않았다.
+fn empty_run_content(run: &str, text_tag: Option<&str>) -> bool {
+    let Some((_, content)) = run.split_once('>') else {
+        return false;
+    };
+    matches!(content, "" | "<hp:t/>" | "<hp:t></hp:t>")
+        || text_tag.is_some_and(|tag| content == tag)
+}
+
+fn set_run_change(out: &mut String, at: usize, change: Option<u32>) {
+    if let Some(end) = out[at..].find('>') {
+        let range = at..at + end + 1;
+        let tag = with_char_change(&out[range.clone()], change);
+        out.replace_range(range, &tag);
+    }
+}
+
 /// 자리표를 실제 이력 요소로 바꾼다.
 pub(super) fn resolve<S: crate::storage::Storage>(
     runs: &str,
@@ -253,6 +270,8 @@ where
     // 지금 문단 run 안의 열린 <hp:t> 여는 태그
     let mut t_tag: Option<String> = None;
     let mut active_char: Option<u32> = None;
+    // 같은 위치에서 열고 닫아도 그 빈 run 자체가 글자 모양 변경의 대상이다.
+    let mut char_opened_at = None;
     let mut lines = source_lines;
     let mut rest = runs;
     while let Some(lt) = rest.find('<') {
@@ -278,6 +297,12 @@ where
         } else if tag == "</hp:run>" {
             depth = depth.saturating_sub(1);
             if depth == 0 {
+                if active_char.is_some()
+                    && char_opened_at != Some(run_at)
+                    && empty_run_content(&out[run_at..], t_tag.as_deref())
+                {
+                    set_run_change(&mut out, run_at, None);
+                }
                 t_tag = None;
             }
         } else if depth == 1 && (tag.starts_with("<hp:t ") || tag == "<hp:t>") {
@@ -320,12 +345,24 @@ where
                         }
                     }
                     Token::Char { begin, change } => {
-                        active_char = begin.then_some(*change);
-                        // 이 run 의 여는 태그를 영역에 맞춘다(경계에서 run 을 나눴다).
-                        let current = &out[run_at..];
-                        let end = current.find('>').map_or(current.len(), |e| e + 1);
-                        let replaced = with_char_change(&current[..end], active_char);
-                        out.replace_range(run_at..run_at + end, &replaced);
+                        let next = begin.then_some(*change);
+                        let next_tags = &rest[gt..];
+                        let closes_run = next_tags.starts_with("</hp:t></hp:run>")
+                            || next_tags.starts_with("</hp:run>");
+                        let keep = !empty_run_content(&out[run_at..], t_tag.as_deref())
+                            || char_opened_at == Some(run_at);
+                        if !keep {
+                            set_run_change(&mut out, run_at, next);
+                        } else if *begin || !closes_run {
+                            // 이미 쓴 앞 글과 삽입·삭제 표지의 서식은 바꾸지 않는다.
+                            if t_tag.is_some() {
+                                out.push_str("</hp:t>");
+                            }
+                            out.push_str("</hp:run>");
+                            reopen(&mut out, &mut run_at, next);
+                        }
+                        active_char = next;
+                        char_opened_at = begin.then_some(run_at);
                     }
                     Token::Hidden(fragment) => {
                         if t_tag.is_some() {
@@ -382,4 +419,68 @@ where
     }
     out.push_str(rest);
     Ok((out, super::section::tracked_line_array(lines, storage)?))
+}
+
+#[cfg(test)]
+mod empty_format_ranges {
+    use std::io::{Cursor, Read};
+
+    fn section(bytes: &[u8]) -> String {
+        let mut xml = String::new();
+        zip::ZipArchive::new(Cursor::new(bytes))
+            .unwrap()
+            .by_name("Contents/section0.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    }
+
+    #[test]
+    fn empty_final_runs_keep_their_format_and_neighboring_changes_in_both_formats() {
+        let source = include_bytes!("../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");
+        let expected = section(source);
+        let doc = crate::parser::hwpx::parse_hwpx(source).unwrap();
+        let via_hwp = crate::serializer::serialize_document(&doc).unwrap();
+        let reopened = crate::parser::parse_hwp(&via_hwp).unwrap();
+        fn fields(xml: &str) -> Vec<(usize, String, String)> {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let mut found = vec![];
+            for (index, p) in doc
+                .descendants()
+                .filter(|e| e.has_tag_name(("http://www.hancom.co.kr/hwpml/2011/paragraph", "p")))
+                .enumerate()
+            {
+                for run in p
+                    .children()
+                    .filter(|e| e.is_element() && e.tag_name().name() == "run")
+                {
+                    let Some(id) = run.attribute("charTcId") else {
+                        continue;
+                    };
+                    if ["63", "73", "75", "85", "87", "98", "99", "196"].contains(&id) {
+                        assert!(!run
+                            .descendants()
+                            .any(|e| e.is_text() && !e.text().unwrap_or_default().is_empty()));
+                        found.push((
+                            index,
+                            id.to_owned(),
+                            run.attribute("charPrIDRef").unwrap().to_owned(),
+                        ));
+                    }
+                }
+            }
+            found
+        }
+        let original = fields(&expected);
+        assert_eq!(original.len(), 16);
+        for model in [&doc, &reopened] {
+            let saved = section(&super::super::serialize_hwpx(model).unwrap());
+            assert_eq!(fields(&saved), original);
+            for tag in ["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"] {
+                let tag = format!("<hp:{tag} ");
+                assert_eq!(saved.matches(&tag).count(), expected.matches(&tag).count());
+            }
+        }
+    }
 }

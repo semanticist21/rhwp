@@ -763,6 +763,7 @@ fn parse_paragraph_body(
     // 변경 추적: 숨은 문단 경계의 뒤 문단 머리, 지금 run 의 글자 모양 변경 기록 번호
     let mut track_breaks: Vec<Paragraph> = Vec::new();
     let mut run_change: Option<u32> = None;
+    let mut final_run_end = None;
     // 지금 저장 문단의 문단 모양 변경 기록 (숨은 문단 경계마다 바뀐다)
     let mut open_para_change = para_change;
     if para_change != 0 {
@@ -799,6 +800,7 @@ fn parse_paragraph_body(
                                 current_char_shape_id = parse_u32(&attr);
                             }
                         }
+                        final_run_end = None;
                         run_change = run_char_change(ce);
                         if let Some(change) = run_change {
                             open_char_change(&mut text_parts, change);
@@ -1038,10 +1040,12 @@ fn parse_paragraph_body(
                         }
                         let utf16_pos = calc_utf16_len_from_parts(&text_parts);
                         char_shape_changes.push((utf16_pos, current_char_shape_id));
-                        if let Some(change) = run_char_change(ce) {
+                        final_run_end = run_char_change(ce).map(|change| {
                             open_char_change(&mut text_parts, change);
+                            let index = text_parts.len();
                             text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
-                        }
+                            (index, change)
+                        });
                     }
                     b"rhwpHistoryLine" => {
                         let owner = track_breaks.last_mut().unwrap_or(&mut para);
@@ -1053,6 +1057,7 @@ fn parse_paragraph_body(
                     }
                     // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
                     b"rhwpBreak" => {
+                        finish_stored_char_run(&mut text_parts, final_run_end.take());
                         let (mut head, _) = parse_paragraph_element(ce, reader, true)?;
                         // 문단 모양 변경은 저장 문단마다 그 경계에서 닫고 다시 연다.
                         if open_para_change != 0 {
@@ -1117,6 +1122,7 @@ fn parse_paragraph_body(
                     b"p" => break,
                     b"run" => {
                         if let Some(change) = run_change.take() {
+                            final_run_end = Some((text_parts.len(), change));
                             text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
                         }
                     }
@@ -1130,6 +1136,7 @@ fn parse_paragraph_body(
         buf.clear();
     }
 
+    finish_stored_char_run(&mut text_parts, final_run_end);
     if open_para_change != 0 {
         text_parts.push(track_mark_part(
             false,
@@ -2372,6 +2379,13 @@ fn open_char_change(parts: &mut Vec<String>, change: u32) {
         parts.pop();
     } else {
         parts.push(track_mark_part(true, CHAR_SHAPE, change, 0, false));
+    }
+}
+
+// 한글의 마지막 run에 걸린 글자 모양 변경은 저장 문단의 끝 표지까지 덮는다.
+fn finish_stored_char_run(parts: &mut [String], last: Option<(usize, u32)>) {
+    if let Some((at, change)) = last {
+        parts[at] = track_mark_part(false, CHAR_SHAPE, change, 0, true);
     }
 }
 
