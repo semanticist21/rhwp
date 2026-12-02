@@ -1187,7 +1187,11 @@ impl DocumentCore {
                 control_idx
             )));
         }
-        if !matches!(&para.controls[control_idx], Control::Shape(_)) {
+        // 떠 있는 양식 개체도 그리기 개체처럼 골라 지운다.
+        if !matches!(
+            &para.controls[control_idx],
+            Control::Shape(_) | Control::Form(_)
+        ) {
             return Err(HwpError::RenderError(
                 "지정된 컨트롤이 Shape이 아닙니다".to_string(),
             ));

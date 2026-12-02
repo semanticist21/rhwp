@@ -127,6 +127,59 @@ impl DocumentCore {
         }
     }
 
+    /// 본문 양식 개체의 공통 개체 속성(위치·크기·배치·글자처럼 취급)을 그림·도형과 같은 JSON 꼴로 준다.
+    /// 떠 있는 양식을 다른 떠 있는 개체처럼 고르고 옮기는 데 쓴다.
+    pub fn get_form_object_layout_native(
+        &self,
+        sec: usize,
+        para: usize,
+        ci: usize,
+    ) -> Result<String, crate::error::HwpError> {
+        match self
+            .document
+            .sections
+            .get(sec)
+            .and_then(|s| s.paragraphs.get(para))
+            .and_then(|p| p.controls.get(ci))
+        {
+            Some(Control::Form(f)) => {
+                Ok(format!("{{{}}}", Self::common_obj_attr_to_json(&f.common)))
+            }
+            _ => Err(crate::error::HwpError::InvalidField(
+                "본문 양식 개체를 찾을 수 없습니다".into(),
+            )),
+        }
+    }
+
+    /// 본문 양식 개체의 공통 개체 속성을 바꾼다. 받는 키는 그림·도형 속성과 같다(`horzOffset`·`width` 등).
+    /// 크기는 양식 자체의 너비·높이에도 옮겨 양식 속성 창과 어긋나지 않게 한다.
+    pub fn set_form_object_layout_native(
+        &mut self,
+        sec: usize,
+        para: usize,
+        ci: usize,
+        props_json: &str,
+    ) -> Result<String, crate::error::HwpError> {
+        let Some(Control::Form(f)) = self
+            .document
+            .sections
+            .get_mut(sec)
+            .and_then(|s| s.paragraphs.get_mut(para))
+            .and_then(|p| p.controls.get_mut(ci))
+        else {
+            return Err(crate::error::HwpError::InvalidField(
+                "본문 양식 개체를 찾을 수 없습니다".into(),
+            ));
+        };
+        Self::apply_common_obj_attr_from_json(&mut f.common, props_json);
+        f.width = f.common.width;
+        f.height = f.common.height;
+        self.document.sections[sec].raw_stream = None;
+        self.recompose_section(sec);
+        self.paginate_if_needed();
+        Ok(r#"{"ok":true}"#.to_string())
+    }
+
     /// 셀 내부 양식 개체 값을 설정한다.
     ///
     /// table_para: 표를 포함한 최상위 문단 인덱스

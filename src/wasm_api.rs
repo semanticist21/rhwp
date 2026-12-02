@@ -3903,6 +3903,26 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 본문 양식 개체의 공통 개체 속성(위치·크기·배치) JSON. 그림·도형 속성과 같은 꼴이다.
+    #[wasm_bindgen(js_name = getFormObjectLayout)]
+    pub fn get_form_object_layout(&self, sec: u32, para: u32, ci: u32) -> Result<String, JsValue> {
+        self.get_form_object_layout_native(sec as usize, para as usize, ci as usize)
+            .map_err(|e| e.into())
+    }
+
+    /// 본문 양식 개체의 공통 개체 속성을 바꾼다(`horzOffset`·`vertOffset`·`width`·`height` 등).
+    #[wasm_bindgen(js_name = setFormObjectLayout)]
+    pub fn set_form_object_layout(
+        &mut self,
+        sec: u32,
+        para: u32,
+        ci: u32,
+        props_json: &str,
+    ) -> Result<String, JsValue> {
+        self.set_form_object_layout_native(sec as usize, para as usize, ci as usize, props_json)
+            .map_err(|e| e.into())
+    }
+
     /// 본문 캐럿 자리(`charOffset`은 논리 오프셋)에서 구역을 나눈다 — 한/글 [쪽-구역 나누기].
     /// 새 구역은 앞 구역의 구역 정의와 캐럿 자리의 단 정의를 잇고 새 쪽에서 시작한다.
     ///
