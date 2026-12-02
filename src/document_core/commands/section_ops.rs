@@ -244,6 +244,105 @@ impl DocumentCore {
         )))
     }
 
+    /// 한컴 메일 머지가 레코드마다 서식 전체를 잇듯이, 문서의 모든 구역을 `count`벌이 되게 문서 끝에
+    /// 차례로 복제한다. 벌마다 필드 번호와 메모 번호를 새로 매겨, 벌마다 누름틀·메모를 따로 채우고
+    /// 저장할 수 있게 한다. 구역 정의(용지·바탕쪽·머리말 등)와 글·개체는 원본 구역 그대로다.
+    /// 반환: `{"ok":true,"sections":<벌 하나의 구역 수>}`
+    pub fn repeat_sections_native(&mut self, count: usize) -> Result<String, HwpError> {
+        let per_copy = self.document.sections.len();
+        if count == 0 || per_copy == 0 {
+            return Err(HwpError::RenderError(
+                "늘릴 벌 수와 구역을 확인해 주세요".to_string(),
+            ));
+        }
+        self.flush_cell_format_vpos();
+        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut next_field = 0u32;
+        let mut next_memo = 0u32;
+        for section in &self.document.sections {
+            for para in &section.paragraphs {
+                crate::document_core::queries::field_query::collect_max_field_id(
+                    para,
+                    &mut next_field,
+                );
+            }
+        }
+        for (memo, _) in
+            crate::model::section_tail::collect(&self.document.sections, &crate::storage::Unbounded)
+                .unwrap_or_else(|never| match never {})
+        {
+            next_memo = next_memo.max(memo);
+        }
+        let originals = self.document.sections.clone();
+        for _ in 1..count {
+            let mut fields = std::collections::HashMap::new();
+            let mut memos = std::collections::HashMap::new();
+            let mut field = |id: u32| -> u32 {
+                if id == 0 {
+                    return 0;
+                }
+                *fields.entry(id).or_insert_with(|| {
+                    next_field += 1;
+                    next_field
+                })
+            };
+            let mut memo = |index: u32| -> u32 {
+                if index == 0 {
+                    return 0;
+                }
+                *memos.entry(index).or_insert_with(|| {
+                    next_memo += 1;
+                    next_memo
+                })
+            };
+            for original in &originals {
+                let mut copy = original.clone();
+                // 구역 끝 원본 목록은 원본 구역의 것이다. 복제한 바탕쪽·메모는 모델이 저장한다.
+                copy.trailing_lists = None;
+                copy.raw_stream = None;
+                copy.raw_provenance = None;
+                crate::model::identity::walk::walk(&mut copy.paragraphs, |node| {
+                    let crate::model::identity::walk::Node::Paragraph(para) = node else {
+                        return Ok(());
+                    };
+                    for end in &mut para.orphan_field_ends {
+                        end.begin_id_ref = field(end.begin_id_ref);
+                        end.field_id = field(end.field_id);
+                        end.memo_index = memo(end.memo_index);
+                    }
+                    for range in &mut para.field_ranges {
+                        range.end_field_id = field(range.end_field_id);
+                    }
+                    for control in &mut para.controls {
+                        if let Control::Field(f) = control {
+                            f.field_id = field(f.field_id);
+                            f.instance_id = f.instance_id.map(&mut field);
+                            if f.is_memo() {
+                                let index = memo(f.memo_index_from_command());
+                                f.memo_index = index;
+                                // 메모 명령의 번호 칸도 새 번호로 맞춘다(`MEMO/<글쓴이>/<번호>/…`).
+                                let mut parts: Vec<String> =
+                                    f.command.split('/').map(str::to_string).collect();
+                                if parts.len() > 2 && parts[2].parse::<u32>().is_ok() {
+                                    parts[2] = index.to_string();
+                                    f.command = parts.join("/");
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .expect("필드 번호 방문자는 오류를 반환하지 않는다");
+                self.document.sections.push(copy);
+            }
+        }
+        if tail_sealed {
+            self.document.seal_section_tail_provenance();
+        }
+        self.rebuild_after_section_change(per_copy);
+        Ok(json_ok_with(&format!("\"sections\":{}", per_copy)))
+    }
+
     /// 옮긴 `start` 문단부터 저장 줄 위치(쪽 안 좌표)를 다시 잇는다. `page_top`이면 `start` 문단의
     /// 줄을 새 쪽 맨 위(0)부터 차례로 다시 쌓고, 원래 쪽이 바뀌던 자리(저장 끝보다 앞선 시작)는 그대로
     /// 둔다. 아니면 `start` 문단의 저장 위치를 쪽 바뀜으로 읽지 않고 앞 글에 잇는다.

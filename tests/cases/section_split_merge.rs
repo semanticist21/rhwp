@@ -672,3 +672,62 @@ fn paragraph_start_with_page_break_leaves_the_break_in_previous_section() {
         assert_eq!(pages(&saved), vec![(0, 1), (0, 2), (1, 3)]);
     }
 }
+
+#[test]
+fn repeated_sections_copy_every_section_with_fresh_field_and_memo_numbers() {
+    // 메일 머지가 여러 구역 서식을 레코드마다 통째로 잇는다. 벌마다 필드·메모 번호가 달라야 따로 채운다.
+    let mut doc = three_paragraphs();
+    split(&mut doc, 0, 1, 0);
+    let target = rhwp::document_core::hyperlink::HyperlinkTarget::body(1, 0);
+    doc.insert_hyperlink_native(&target, 0, 2, "https://example.com")
+        .unwrap();
+    let before = texts(&doc);
+    let defs: Vec<_> = (0..2).map(|s| page_def(&doc, s)).collect();
+    assert_eq!(json(&doc.repeat_sections_native(3).unwrap())["sections"], 2);
+    let ids = |doc: &HwpDocument| -> Vec<u32> {
+        (0..doc.document().sections.len())
+            .flat_map(|section| {
+                let target = rhwp::document_core::hyperlink::HyperlinkTarget::body(section, 0);
+                doc.hyperlinks_native(&target)
+                    .unwrap()
+                    .into_iter()
+                    .map(|link| link.field_id)
+            })
+            .collect()
+    };
+    let expected: Vec<_> = before.iter().cycle().take(6).cloned().collect();
+    for doc in std::iter::once(&doc).chain(&reopened(&doc)) {
+        assert_eq!(texts(doc), expected);
+        assert_eq!(
+            (0..6).map(|s| page_def(doc, s)).collect::<Vec<_>>(),
+            [&defs[..], &defs[..], &defs[..]].concat()
+        );
+        let found = ids(doc);
+        assert_eq!(found.len(), 3, "벌마다 링크가 하나씩 있다");
+        assert_eq!(
+            found.iter().collect::<std::collections::HashSet<_>>().len(),
+            3,
+            "벌마다 필드 번호가 다르다"
+        );
+    }
+
+    let bytes = std::fs::read("samples/issue5866/memo_field_hwp5.hwp").unwrap();
+    let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+    let memos = |doc: &HwpDocument| -> Vec<String> {
+        let list: Value = json(&doc.get_memo_list());
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|memo| memo["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let one = memos(&doc);
+    assert!(!one.is_empty());
+    doc.repeat_sections_native(2).unwrap();
+    let reopened = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(
+        memos(&reopened),
+        [&one[..], &one[..]].concat(),
+        "벌마다 메모가 따로 남는다"
+    );
+}
