@@ -1,3 +1,7 @@
+//! 관계형: PDF 칸 테두리 그림이 든 표의 줄·칸 편집 뒤 그림 소유, 셀 배치, 두 형식 저장을 편집 전과 비교한다.
+//! 주석 갱신: 2026-12-03 06:28 KST.
+//! 직전 파일 변경: 7c24f4af1de4df0cae7acbcf5c6cc1d79bd7036c (2026-12-03 05:43:56 +09:00).
+//! 생성 PDF 원본의 편집 상태 검사이며 실물 조판의 px 좌표나 Print 일치율을 고정하지 않는다.
 #![cfg(feature = "pdf-import")]
 use rhwp::{
     model::{border_paint, control::Control, style::BorderLineType, table::Table},
@@ -1482,7 +1486,7 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
             let want = text(&c.document().sections[0].paragraphs);
             let cells_before = root(&c).1.cells.len();
             if mode == 6 {
-                // 표 전체를 합치면 한컴처럼 한 칸 표가 된다.
+                // 표 전체를 합치면 한컴처럼 줄·칸 수는 그대로인 한 칸 표가 된다.
                 let ci = root(&c).0;
                 c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 1)
             } else if mode == 5 {
@@ -1504,7 +1508,8 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
                 6 => {
                     assert_eq!(cells, 1, "mode {mode}");
                     let t = root(&c).1;
-                    assert_eq!((t.row_count, t.col_count), (1, 1), "mode {mode}");
+                    assert_eq!((t.row_count, t.col_count), (2, 2), "mode {mode}");
+                    assert_eq!((t.cells[0].row_span, t.cells[0].col_span), (2, 2));
                 }
                 0 | 1 => assert_eq!(cells, cells_before - 1, "mode {mode}"),
                 2 | 5 => assert_eq!(cells, cells_before, "mode {mode}"),
@@ -2386,11 +2391,16 @@ fn nested_dashed_paint_merges_keeping_every_untouched_edge_exact() {
             .unwrap_or_else(|e| panic!("{key}: {e}"));
         let merged = nested(&c, &path);
         assert_eq!(merged.cells.len(), 3, "{key}");
-        assert_eq!(
-            pieces(&merged),
-            kept,
-            "{key}: untouched edges keep exact paint"
+        // 합친 칸의 글이 줄보다 크면 줄이 늘고 그 아래 그림은 함께 내려간다. 늘지 않으면 그대로다.
+        assert_refit(
+            &before,
+            gone,
+            &lines(&table),
+            &lines(&merged),
+            &pieces(&merged),
+            key,
         );
+        let kept = pieces(&merged);
         // 새 경계가 없으므로 기본 테두리는 그대로다.
         assert_eq!(
             c.document().doc_info.border_fills[merged.cells[0].border_fill_id as usize - 1],
@@ -2478,6 +2488,397 @@ fn nested_dashed_paint_split_draws_only_the_new_line_natively() {
             (&right, 3),
         ] {
             assert_eq!(f.borders[side].line_type, BorderLineType::None, "copy {n}");
+        }
+    }
+}
+
+/// 표의 줄 경계선 자리(HWPUNIT, 표 위 기준).
+fn lines(t: &Table) -> Vec<i64> {
+    std::iter::once(0)
+        .chain(t.get_row_heights().iter().scan(0i64, |a, h| {
+            *a += i64::from(*h);
+            Some(*a)
+        }))
+        .collect()
+}
+
+/// 줄 높이를 늘린 편집 뒤 셀 안 칸 테두리 그림(`pieces`)이 있어야 할 자리. `gone`은 편집으로 사라진
+/// 변의 조각이다. 가로 변 그림은 제 줄 경계선과 함께 옮긴다. 높이가 그대로인 줄의 세로 변 그림도
+/// 그 줄과 함께 그대로 옮긴다. 늘어난 줄의 세로 변은 원본과 같은 그림(너비, 가로 잘라내기)의 조각이
+/// 그 변을 빈틈없이 덮는다. 그 밖의 그림은 없다.
+fn assert_refit(
+    before: &std::collections::BTreeSet<Piece>,
+    gone: impl Fn(&Piece) -> bool,
+    y0: &[i64],
+    y1: &[i64],
+    after: &std::collections::BTreeSet<Piece>,
+    label: &str,
+) {
+    assert_eq!(y0.len(), y1.len(), "{label}: rows are kept");
+    let line = |y: i64| y0.iter().position(|&v| (v - y).abs() <= 1);
+    let row = |p: &Piece| {
+        (0..y0.len() - 1).find(|&r| p.1 >= y0[r] - 1 && p.1 + i64::from(p.3) <= y0[r + 1] + 1)
+    };
+    let grown = |r: usize| y1[r + 1] - y1[r] != y0[r + 1] - y0[r];
+    assert!(
+        (0..y0.len() - 1).all(|r| y1[r + 1] - y1[r] >= y0[r + 1] - y0[r]),
+        "{label}: rows never shrink"
+    );
+    let mut exact = std::collections::BTreeSet::new();
+    let mut groups: std::collections::BTreeMap<(i64, u8, usize), Vec<Piece>> =
+        std::collections::BTreeMap::new();
+    for p in before.iter().filter(|p| !gone(p)) {
+        if p.5 >= 2 {
+            let at = if p.5 == 2 { p.1 } else { p.1 + i64::from(p.3) };
+            let b = line(at).unwrap_or_else(|| panic!("{label}: {p:?} is off the grid"));
+            exact.insert((p.0, p.1 + y1[b] - y0[b], p.2, p.3, p.4, p.5));
+            continue;
+        }
+        let r = row(p).unwrap_or_else(|| panic!("{label}: {p:?} spans rows"));
+        if grown(r) {
+            groups.entry((p.0, p.5, r)).or_default().push(*p);
+        } else {
+            exact.insert((p.0, p.1 + y1[r] - y0[r], p.2, p.3, p.4, p.5));
+        }
+    }
+    let mut rest: Vec<Piece> = after
+        .iter()
+        .filter(|p| !exact.contains(*p))
+        .copied()
+        .collect();
+    assert_eq!(
+        after.len() - rest.len(),
+        exact.len(),
+        "{label}: unchanged and moved pieces stay exact"
+    );
+    for ((x, side, r), group) in groups {
+        let g0 = group.iter().map(|p| p.1).min().unwrap();
+        let g1 = group.iter().map(|p| p.1 + i64::from(p.3)).max().unwrap();
+        let (want0, want1) = (g0 + y1[r] - y0[r], g1 + y1[r + 1] - y0[r + 1]);
+        let (mut mine, others): (Vec<Piece>, Vec<Piece>) = rest.into_iter().partition(|p| {
+            p.0 == x && p.5 == side && p.1 >= y1[r] - 2 && p.1 + i64::from(p.3) <= y1[r + 1] + 2
+        });
+        rest = others;
+        mine.sort_by_key(|p| p.1);
+        assert!(
+            !mine.is_empty(),
+            "{label}: grown side ({x}, {side}) keeps paint"
+        );
+        assert!(mine[0].1 <= want0 + 2, "{label}: {:?} starts late", mine[0]);
+        let mut end = want0;
+        for p in &mine {
+            assert!(p.1 <= end + 1, "{label}: gap before {p:?}");
+            assert!(
+                group
+                    .iter()
+                    .any(|g| g.2 == p.2 && g.4[0] == p.4[0] && g.4[2] == p.4[2]),
+                "{label}: {p:?} repeats the source stroke instead of stretching it"
+            );
+            end = end.max(p.1 + i64::from(p.3));
+        }
+        assert!(
+            end >= want1 - 2,
+            "{label}: grown side ({x}, {side}) ends at {end} < {want1}"
+        );
+    }
+    assert!(rest.is_empty(), "{label}: stray paint {rest:?}");
+}
+
+/// 배치한 셀 상자 높이가 저장한 셀 높이와 같다: 칸 테두리 그림을 그린 격자가 실제 배치다.
+/// `nested`면 바깥 표 칸 안의 표를 본다.
+fn assert_layout_on_grid(c: &DocumentCore, model: &Table, nested: bool, label: &str) {
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    use rhwp::renderer::{hwpunit_to_px, DEFAULT_DPI};
+    fn find(n: &RenderNode, nested: bool) -> Option<&RenderNode> {
+        if matches!(&n.node_type, RenderNodeType::Table(t) if t.cell_context.is_some() == nested) {
+            return Some(n);
+        }
+        n.children.iter().find_map(|n| find(n, nested))
+    }
+    let tree = c.build_page_render_tree(0).unwrap();
+    let table = find(&tree.root, nested).unwrap_or_else(|| panic!("{label}: table"));
+    let mut seen = 0;
+    for n in &table.children {
+        let RenderNodeType::TableCell(t) = &n.node_type else {
+            continue;
+        };
+        let cell = &model.cells[t.model_cell_index.unwrap() as usize];
+        let want = hwpunit_to_px(cell.height as i32, DEFAULT_DPI);
+        assert!(
+            (n.bbox.height - want).abs() <= 0.05,
+            "{label}: cell ({}, {}) is laid out {} px tall, stored {want} px",
+            cell.row,
+            cell.col,
+            n.bbox.height
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, model.cells.len(), "{label}");
+}
+
+/// 칸 안 표의 `(row, col)` 칸 끝에 `count`개 문단을 더한다.
+fn add_nested_lines(
+    c: &mut DocumentCore,
+    path: &[(usize, usize, usize); 2],
+    row: u16,
+    col: u16,
+    count: usize,
+) {
+    let cell = nested(c, path)
+        .cells
+        .iter()
+        .position(|x| x.row == row && x.col == col)
+        .unwrap();
+    for k in 0..count {
+        let len = nested(c, path).cells[cell].paragraphs[k]
+            .text
+            .chars()
+            .count();
+        let at = [path[0], (path[1].0, cell, k)];
+        c.split_paragraph_in_cell_by_path(0, 0, &at, len, None)
+            .unwrap();
+        let at = [path[0], (path[1].0, cell, k + 1)];
+        c.insert_text_in_cell_by_path(0, 0, &at, 0, &format!("LINE {k}"))
+            .unwrap();
+    }
+}
+
+/// 본문 표의 `(row, col)` 칸 끝에 `count`개 문단을 더한다.
+fn add_root_lines(c: &mut DocumentCore, row: u16, col: u16, count: usize) {
+    let (ci, t) = root(c);
+    let cell = t
+        .cells
+        .iter()
+        .position(|x| x.row == row && x.col == col)
+        .unwrap();
+    for k in 0..count {
+        let len = root(c).1.cells[cell].paragraphs[k].text.chars().count();
+        c.split_paragraph_in_cell_native(0, 0, ci, cell, k, len, None)
+            .unwrap();
+        c.insert_text_in_cell_native(0, 0, ci, cell, k + 1, 0, &format!("LINE {k}"))
+            .unwrap();
+    }
+}
+
+/// 점선 그림 표에서 줄보다 큰 글을 모은 칸 합치기는 한컴처럼 그 줄을 글 높이까지 늘린다. 셀 안 그림은
+/// 늘어난 격자로 옮겨 아래 변·아래 줄의 그림이 새 자리로 내려가고, 늘어난 세로 변은 원본 점선을 이어
+/// 붙여 덮는다. 합친 칸의 글은 새 폭으로 다시 짠 뒤 재므로(낡은 줄 정보가 아니다) 명령이 끝난 뒤의
+/// 실제 배치도 그 격자다. 되돌리기와 HWP·HWPX 다시 열기도 같은 상태다.
+#[test]
+fn dashed_paint_merge_grows_the_row_and_moves_its_paint() {
+    for key in ["nested-dash-image", "nested-periodic-image"] {
+        let (mut c, path) = load_nested(key);
+        // B 칸을 세 줄로 만든다. A와 합치면 네 줄 이상이라 30pt 줄을 넘는다.
+        add_nested_lines(&mut c, &path, 0, 1, 2);
+        let table = nested(&c, &path);
+        let before = pieces(&table);
+        let mid = i64::from(table.get_column_widths()[0]);
+        let height = i64::from(table.get_row_heights()[0]);
+        let gone = |p: &Piece| p.5 < 2 && (p.0 - mid).abs() <= 250 && p.1 < height;
+        let original = c.export_hwpx_native().unwrap();
+        let tagged_before = tagged(&c);
+        let snapshot = c.save_snapshot_native();
+        c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)
+            .unwrap_or_else(|e| panic!("{key}: {e}"));
+        let merged = nested(&c, &path);
+        assert_eq!(
+            (merged.row_count, merged.col_count, merged.cells.len()),
+            (2, 2, 3)
+        );
+        assert!(
+            merged.get_row_heights()[0] > table.get_row_heights()[0],
+            "{key}: the merged row grows to its text"
+        );
+        assert_eq!(
+            merged.get_row_heights()[1],
+            table.get_row_heights()[1],
+            "{key}"
+        );
+        let after = pieces(&merged);
+        assert_refit(&before, gone, &lines(&table), &lines(&merged), &after, key);
+        assert_layout_on_grid(&c, &merged, true, key);
+        let edited = c.export_hwpx_native().unwrap();
+        for (i, n) in reopened(&c).iter().enumerate() {
+            let t = nested(n, &path);
+            assert_eq!(lines(&t), lines(&merged), "{key} reopen {i}");
+            assert_eq!(pieces(&t), after, "{key} reopen {i}");
+            assert_eq!(tagged(n), tagged(&c), "{key} reopen {i}");
+            assert_layout_on_grid(n, &t, true, key);
+        }
+        c.restore_snapshot_native(snapshot).unwrap();
+        assert_eq!(c.export_hwpx_native().unwrap(), original, "{key}: undo");
+        assert_eq!(pieces(&nested(&c, &path)), before, "{key}: undo");
+        assert_eq!(tagged(&c), tagged_before, "{key}: undo");
+        for n in reopened(&c) {
+            assert_eq!(pieces(&nested(&n, &path)), before, "{key}: undo reopened");
+        }
+        c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)
+            .unwrap();
+        assert_eq!(c.export_hwpx_native().unwrap(), edited, "{key}: redo");
+    }
+}
+
+/// 본문 표의 점선 그림(쪽 기준 바깥 절반 포함)도 칸 합치기로 줄이 늘면 셀 안 그림을 늘어난 격자로 옮기고
+/// 바깥 절반을 새 격자에 다시 묶는다. 되돌리기와 HWP·HWPX 다시 열기도 같은 상태다.
+#[test]
+fn root_dashed_paint_merge_grows_the_row_and_rebinds_outside_halves() {
+    let mut c = DocumentCore::from_pdf_bytes(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("pdf/issue7998/nested-dash-parent.pdf"),
+        )
+        .unwrap(),
+        &PdfImportOptions::default(),
+    )
+    .unwrap();
+    // 첫 줄 오른쪽 칸에 문단 여섯 개를 더한다. 왼쪽 칸(글 두 줄과 칸 안 표)과 합치면 150pt 줄을 넘는다.
+    add_root_lines(&mut c, 0, 1, 6);
+    let table = root(&c).1.clone();
+    let before = pieces(&table);
+    assert!(!before.is_empty());
+    let mid = i64::from(table.get_column_widths()[0]);
+    let height = i64::from(table.get_row_heights()[0]);
+    let gone = |p: &Piece| p.5 < 2 && (p.0 - mid).abs() <= 250 && p.1 < height;
+    let tagged_before = tagged(&c);
+    let original = c.export_hwpx_native().unwrap();
+    let text_before = text(&c.document().sections[0].paragraphs);
+    let snapshot = c.save_snapshot_native();
+    let ci = root(&c).0;
+    c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1).unwrap();
+    let merged = root(&c).1.clone();
+    assert_eq!(
+        (merged.row_count, merged.col_count, merged.cells.len()),
+        (2, 2, 3)
+    );
+    assert!(merged.get_row_heights()[0] > table.get_row_heights()[0]);
+    let after = pieces(&merged);
+    assert_refit(
+        &before,
+        gone,
+        &lines(&table),
+        &lines(&merged),
+        &after,
+        "root",
+    );
+    // 바깥 절반은 지운 안쪽 경계선의 것이 없어 그대로 묶인다(셀 안 절반 수만 줄었다).
+    let gone_count = before.iter().filter(|p| gone(p)).count();
+    assert!(
+        tagged(&c) >= tagged_before - gone_count,
+        "outside halves stay owned"
+    );
+    let sorted = |s: String| {
+        let mut v: Vec<char> = s.chars().collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(
+        sorted(text(&c.document().sections[0].paragraphs)),
+        sorted(text_before)
+    );
+    for (i, n) in reopened(&c).iter().enumerate() {
+        let t = root(n).1;
+        assert_eq!(lines(t), lines(&merged), "reopen {i}");
+        assert_eq!(pieces(t), after, "reopen {i}");
+        assert_eq!(tagged(n), tagged(&c), "reopen {i}");
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), original, "undo");
+    assert_eq!(pieces(root(&c).1), before, "undo");
+    assert_eq!(tagged(&c), tagged_before, "undo");
+}
+
+/// 실선 띠 표에서도 칸 합치기는 합친 칸의 글을 새 폭으로 다시 짠 뒤 그 높이로 줄을 늘린다. 명령이 끝난
+/// 뒤(호출자의 다시 짜기 뒤)의 실제 배치가 띠를 그린 격자와 같고, 되돌리기와 두 형식 저장도 그 상태다.
+#[test]
+fn banded_merge_fits_rows_to_reflowed_text() {
+    let mut c = load();
+    add_root_lines(&mut c, 0, 1, 10);
+    let rows_before = root(&c).1.get_row_heights();
+    let original = c.export_hwpx_native().unwrap();
+    let snapshot = c.save_snapshot_native();
+    let ci = root(&c).0;
+    c.merge_table_cells_native(0, 0, ci, 0, 0, 0, 1).unwrap();
+    let merged = root(&c).1.clone();
+    assert!(
+        merged.get_row_heights()[0] > rows_before[0],
+        "the merged row grows"
+    );
+    assert_eq!(merged.get_row_heights()[1], rows_before[1]);
+    topology_bands(&c, "merged");
+    assert_layout_on_grid(&c, &merged, false, "merged");
+    for n in reopened(&c) {
+        assert_eq!(root(&n).1.get_row_heights(), merged.get_row_heights());
+        topology_bands(&n, "reopened");
+        assert_layout_on_grid(&n, root(&n).1, false, "reopened");
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), original, "undo");
+    assert_eq!(root(&c).1.get_row_heights(), rows_before, "undo");
+}
+
+/// 줄·칸 전체를 합쳐도 한컴처럼 격자선은 남아 줄·칸 수가 그대로다. 실선 띠, 증명되지 않는 점선 그림,
+/// 기본 테두리 표가 같게 동작한다. 되돌리기와 HWP·HWPX 다시 열기도 같은 격자다.
+#[test]
+fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
+    let loaders: [(&str, fn() -> DocumentCore); 3] = [
+        ("band", load),
+        ("unproven", || {
+            DocumentCore::from_pdf_bytes(
+                &std::fs::read(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("pdf/issue7998/nested-dash-parent.pdf"),
+                )
+                .unwrap(),
+                &PdfImportOptions::default(),
+            )
+            .unwrap()
+        }),
+        // 첫 줄이 이미 한 칸으로 합쳐진 기본 테두리 표.
+        ("native", || load_native_topology("colspan")),
+    ];
+    for (label, load_path) in loaders {
+        for whole_table in [false, true] {
+            let mut c = load_path();
+            let ci = root(&c).0;
+            let (rows, cols) = (root(&c).1.row_count, root(&c).1.col_count);
+            assert_eq!((rows, cols), (2, 2), "{label}");
+            let painted = tagged(&c) > 0;
+            let original = c.export_hwpx_native().unwrap();
+            let snapshot = c.save_snapshot_native();
+            if whole_table {
+                c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 1).unwrap();
+            } else {
+                // 두 줄을 차례로 합치면 가운데 세로 격자선을 쓰는 셀이 없다. 이미 한 칸인 줄은 그대로 둔다.
+                for row in 0..2u16 {
+                    if root(&c).1.cells.iter().filter(|x| x.row == row).count() > 1 {
+                        c.merge_table_cells_native(0, 0, ci, row, 0, row, 1)
+                            .unwrap_or_else(|e| panic!("{label}: {e}"));
+                    }
+                }
+            }
+            let spans = |t: &Table| {
+                t.cells
+                    .iter()
+                    .map(|x| (x.row, x.col, x.row_span, x.col_span))
+                    .collect::<Vec<_>>()
+            };
+            let want = if whole_table {
+                vec![(0, 0, 2, 2)]
+            } else {
+                vec![(0, 0, 1, 2), (1, 0, 1, 2)]
+            };
+            let t = root(&c).1;
+            assert_eq!((t.row_count, t.col_count), (2, 2), "{label} {whole_table}");
+            assert_eq!(spans(t), want, "{label} {whole_table}");
+            assert_eq!(tagged(&c) > 0, painted, "{label}: paint stays owned");
+            for n in reopened(&c) {
+                let t = root(&n).1;
+                assert_eq!((t.row_count, t.col_count), (2, 2), "{label} reopened");
+                assert_eq!(spans(t), want, "{label} reopened");
+                assert_eq!(tagged(&n), tagged(&c), "{label} reopened");
+            }
+            c.restore_snapshot_native(snapshot).unwrap();
+            assert_eq!(c.export_hwpx_native().unwrap(), original, "{label}: undo");
         }
     }
 }

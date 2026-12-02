@@ -1,5 +1,6 @@
 //! Structural edits may inherit a native border only after proving the complete
 //! retained source ink has that native equivalent. Arbitrary paint is not a style.
+use super::table_path_ops::Reflow;
 use crate::{
     document_core::DocumentCore,
     error::HwpError,
@@ -138,6 +139,52 @@ pub(super) struct Grid {
     pub y: Vec<f64>,
     pub edges: BTreeSet<Key>,
 }
+/// 어느 셀 변도 지나지 않는 격자선(줄·칸 전체를 합친 뒤 남는 선)을 뺀 선 번호. 한컴은 그 선을
+/// 지우지 않고 격자에 남겨 두므로 줄·칸 수는 그대로다. `used[line]`이 거짓인 선은 셀 폭·높이로
+/// 자리를 알 수 없다.
+pub(super) fn used_lines(table: &Table, rows: bool) -> Vec<bool> {
+    let count = usize::from(if rows {
+        table.row_count
+    } else {
+        table.col_count
+    });
+    let mut used = vec![false; count + 1];
+    used[0] = true;
+    used[count] = true;
+    for c in &table.cells {
+        let (start, span) = if rows {
+            (c.row, c.row_span)
+        } else {
+            (c.col, c.col_span)
+        };
+        for line in [usize::from(start), usize::from(start) + usize::from(span)] {
+            if let Some(u) = used.get_mut(line) {
+                *u = true;
+            }
+        }
+    }
+    used
+}
+/// 쓰는 선만으로 잰 자리를 원래 선 번호로 펼친다. 쓰지 않는 선은 양옆 쓰는 선 사이에 고르게 둔다:
+/// 어느 셀 변도 아니므로 그 자리는 테두리 그림에 쓰이지 않고 구간을 나눌 뿐이다.
+fn expand(compact: &[f64], used: &[bool]) -> Vec<f64> {
+    let mut out = vec![0.; used.len()];
+    let mut k = 0;
+    let mut prev = 0;
+    for line in 1..used.len() {
+        if !used[line] {
+            continue;
+        }
+        k += 1;
+        out[line] = compact[k];
+        for gap in prev + 1..line {
+            let t = (gap - prev) as f64 / (line - prev) as f64;
+            out[gap] = (out[prev] + (out[line] - out[prev]) * t).round();
+        }
+        prev = line;
+    }
+    out
+}
 /// A complete tiling, not a dense set of 1x1 origins. An interior cut of a
 /// merged cell is not a physical border and must never be synthesized.
 pub(super) fn grid(table: &Table) -> Result<Grid, HwpError> {
@@ -145,8 +192,63 @@ pub(super) fn grid(table: &Table) -> Result<Grid, HwpError> {
     if slots == 0 || slots > 4096 || table.cell_spacing != 0 || !table.zones.is_empty() {
         return Err(error());
     }
-    let x = boundaries(table.get_column_widths());
-    let y = boundaries(table.get_row_heights());
+    for c in &table.cells {
+        let end_row = c.row.checked_add(c.row_span).ok_or_else(error)?;
+        let end_col = c.col.checked_add(c.col_span).ok_or_else(error)?;
+        if c.row_span == 0
+            || c.col_span == 0
+            || end_row > table.row_count
+            || end_col > table.col_count
+        {
+            return Err(error());
+        }
+    }
+    let (used_x, used_y) = (used_lines(table, false), used_lines(table, true));
+    let (x, y) = if used_x.iter().chain(&used_y).all(|&u| u) {
+        (
+            boundaries(table.get_column_widths()),
+            boundaries(table.get_row_heights()),
+        )
+    } else {
+        // 쓰지 않는 선을 뺀 표에서 칸 폭·줄 높이를 잰다.
+        let index = |used: &[bool]| {
+            let mut next = 0u16;
+            used.iter()
+                .map(|&u| {
+                    let at = next;
+                    next += u16::from(u);
+                    at
+                })
+                .collect::<Vec<u16>>()
+        };
+        let (ix, iy) = (index(&used_x), index(&used_y));
+        let compact = Table {
+            row_count: iy[usize::from(table.row_count)],
+            col_count: ix[usize::from(table.col_count)],
+            cells: table
+                .cells
+                .iter()
+                .map(|c| {
+                    let (r, col) = (usize::from(c.row), usize::from(c.col));
+                    let (rb, cb) = (r + usize::from(c.row_span), col + usize::from(c.col_span));
+                    crate::model::table::Cell {
+                        row: iy[r],
+                        col: ix[col],
+                        row_span: iy[rb] - iy[r],
+                        col_span: ix[cb] - ix[col],
+                        width: c.width,
+                        height: c.height,
+                        ..Default::default()
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+        (
+            expand(&boundaries(compact.get_column_widths()), &used_x),
+            expand(&boundaries(compact.get_row_heights()), &used_y),
+        )
+    };
     if x.last().copied() != Some(f64::from(table.common.width))
         || y.last().copied() != Some(f64::from(table.common.height))
     {
@@ -155,13 +257,8 @@ pub(super) fn grid(table: &Table) -> Result<Grid, HwpError> {
     let mut covered = vec![false; slots];
     let mut edges = BTreeSet::new();
     for c in &table.cells {
-        let end_row = c.row.checked_add(c.row_span).ok_or_else(error)?;
-        let end_col = c.col.checked_add(c.col_span).ok_or_else(error)?;
-        if c.row_span == 0
-            || c.col_span == 0
-            || end_row > table.row_count
-            || end_col > table.col_count
-            || f64::from(c.width) != x[end_col as usize] - x[c.col as usize]
+        let (end_row, end_col) = (c.row + c.row_span, c.col + c.col_span);
+        if f64::from(c.width) != x[end_col as usize] - x[c.col as usize]
             || f64::from(c.height) != y[end_row as usize] - y[c.row as usize]
         {
             return Err(error());
@@ -912,7 +1009,8 @@ impl DocumentCore {
     /// Page-owned outer halves and cell-owned inner halves use the same source
     /// grid. If actual content measurement/placement grows a row, that grid no
     /// longer authorizes fixed bands. Do not alter paragraph origins or clamp
-    /// the content to manufacture an equivalent frame.
+    /// the content to manufacture an equivalent frame. 셀 변이 지나지 않는 선은 배치가
+    /// 어떻게 나누든 그림에 쓰이지 않으므로 쓰는 선의 자리만 맞춘다.
     fn ensure_banded_layout_grid(
         &self,
         table: &Table,
@@ -922,10 +1020,16 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         let (columns, rows) = self.banded_layout(table, si, pi, ti);
         let frame = grid(table)?;
-        for (actual, axis) in [(&columns, &frame.x), (&rows, &frame.y)] {
-            if actual.len() + 1 != axis.len()
-                || actual.iter().zip(axis.windows(2)).any(|(&px, cut)| {
-                    !px.is_finite() || (px * 7200.0 / self.dpi - (cut[1] - cut[0])).abs() > 1.00001
+        for (actual, axis, used) in [
+            (&columns, &frame.x, used_lines(table, false)),
+            (&rows, &frame.y, used_lines(table, true)),
+        ] {
+            let at = self.layout_lines(actual);
+            let used: Vec<usize> = (0..used.len()).filter(|&line| used[line]).collect();
+            if at.len() != axis.len()
+                || used.windows(2).any(|w| {
+                    let size = at[w[1]] - at[w[0]];
+                    !size.is_finite() || (size - (axis[w[1]] - axis[w[0]])).abs() > 1.00001
                 })
             {
                 return Err(HwpError::RenderError(
@@ -936,37 +1040,49 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// 배치한 칸 폭·줄 높이(px)를 표 왼쪽 위에서 잰 선 자리(HWPUNIT)로 바꾼다.
+    fn layout_lines(&self, sizes: &[f64]) -> Vec<f64> {
+        let mut at = vec![0.];
+        for &px in sizes {
+            at.push(at.last().unwrap() + px * 7200.0 / self.dpi);
+        }
+        at
+    }
+
     /// 합치거나 나눈 셀의 글이 줄 높이보다 크면 한컴처럼 그 줄을 글 높이까지 늘린다. 띠는 늘린 격자에
-    /// 다시 그리므로 실제 배치와 어긋나지 않는다. 줄이지는 않는다.
+    /// 다시 그리므로 실제 배치와 어긋나지 않는다. 줄이지는 않는다. 셀 변이 지나지 않는 선은 셀 높이로
+    /// 정해지지 않으므로 쓰는 선 사이를 한 단으로 잰다.
     fn fit_banded_rows(&self, table: &mut Table, si: usize, pi: usize, ti: usize) {
         for _ in 0..3 {
+            let Ok(frame) = grid(table) else { return };
             let (_, rows) = self.banded_layout(table, si, pi, ti);
-            let stored = table.get_row_heights();
-            if rows.len() != stored.len() {
+            let at = self.layout_lines(&rows);
+            if at.len() != frame.y.len() {
                 return;
             }
-            let heights: Vec<u32> = rows
-                .iter()
-                .zip(&stored)
-                .map(|(&px, &hu)| {
-                    let measured = (px * 7200.0 / self.dpi).round();
-                    if measured.is_finite() && measured > f64::from(hu) + 1.0 {
-                        measured as u32
-                    } else {
-                        hu
-                    }
-                })
-                .collect();
-            if heights == stored {
+            let used = used_lines(table, true);
+            let mut fitted = frame.y.clone();
+            let (mut grown, mut prev) = (0., 0);
+            for line in 1..fitted.len() {
+                if !used[line] {
+                    continue;
+                }
+                let stored = frame.y[line] - frame.y[prev];
+                let measured = (at[line] - at[prev]).round();
+                if measured.is_finite() && measured > stored + 1.0 {
+                    grown += measured - stored;
+                }
+                fitted[line] = frame.y[line] + grown;
+                prev = line;
+            }
+            if grown == 0. {
                 return;
             }
             for cell in &mut table.cells {
                 let (from, to) = (usize::from(cell.row), usize::from(cell.row + cell.row_span));
-                if let Some(rows) = heights.get(from..to) {
-                    cell.height = rows.iter().sum();
-                }
+                cell.height = (fitted[to] - fitted[from]) as u32;
             }
-            table.common.height = heights.iter().sum();
+            table.common.height = *fitted.last().unwrap() as u32;
         }
     }
 
@@ -1010,26 +1126,20 @@ impl DocumentCore {
 
     /// 칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
     /// 그 테두리로 바꾼 뒤 고치고, 아니면 원본 그림을 같은 자리의 새 셀 변으로 옮기며 새 경계만 기본
-    /// 테두리로 그린다(`border_paint_rehome`).
+    /// 테두리로 그린다(`border_paint_rehome`). 본문 표처럼 바뀐 칸을 다시 짠 뒤 줄을 글 높이까지 늘린다.
     pub(super) fn edit_painted_table_by_path<R>(
         &mut self,
         si: usize,
         pi: usize,
         path: &[(usize, usize, usize)],
+        reflow: Reflow,
         edit: impl FnOnce(&mut Table) -> Result<R, String>,
     ) -> Result<R, HwpError> {
-        let Some((&(ti, _, _), outer)) = path.split_last() else {
+        let Some(&(ti, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".into()));
         };
-        let Some(&(_, _, para)) = outer.last() else {
-            return Err(error());
-        };
-        let parent = self
-            .get_cell_paragraphs_mut_by_path(si, pi, outer)?
-            .get(para)
-            .cloned()
-            .ok_or_else(error)?;
-        let (result, parent, fills) = match prepare_in(&self.document, &parent, ti, None) {
+        let parent = self.painted_host(si, pi, Some(path))?.clone();
+        let (result, parent, fills, paint) = match prepare_in(&self.document, &parent, ti, None) {
             Ok(None) => {
                 let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
                 return edit(table).map_err(HwpError::RenderError);
@@ -1039,28 +1149,21 @@ impl DocumentCore {
                     unreachable!()
                 };
                 let result = edit(table).map_err(HwpError::RenderError)?;
-                (result, prepared.parent, prepared.fills)
+                (result, prepared.parent, prepared.fills, Paint::Native)
             }
             // 기본 테두리나 실선 띠로 증명되지 않는 그림은 건드리지 않는 변에 그대로 둔다.
             _ => {
                 let mut parent = parent;
-                let (result, fills, _) = super::border_paint_rehome::edit_unproven(
+                let (result, fills) = super::border_paint_rehome::edit_unproven(
                     &self.document,
                     &mut parent,
                     ti,
                     edit,
                 )?;
-                (result, parent, fills)
+                (result, parent, fills, Paint::Unproven)
             }
         };
-        *self
-            .get_cell_paragraphs_mut_by_path(si, pi, outer)?
-            .get_mut(para)
-            .ok_or_else(error)? = parent;
-        self.document.doc_info.border_fills.extend(fills);
-        self.document.doc_info.raw_stream_dirty = true;
-        self.document.sections[si].raw_stream = None;
-        self.rebuild_resolved_styles();
+        self.commit_painted(si, pi, Some(path), ti, parent, fills, paint, reflow)?;
         Ok(result)
     }
 
@@ -1091,7 +1194,7 @@ impl DocumentCore {
                 .equalize_cell_block(axis, block, bounds)
                 .map_err(HwpError::RenderError)?
         };
-        self.commit_prepared(si, pi, ti, prepared)?;
+        self.commit_prepared(si, pi, ti, prepared, Reflow::All)?;
         Ok(result)
     }
 
@@ -1102,11 +1205,16 @@ impl DocumentCore {
         ti: usize,
         edit: StructureEdit,
     ) -> Result<(u16, u16), HwpError> {
+        let reflow = match edit {
+            StructureEdit::Merge(r0, c0, ..) => Reflow::Cell(r0, c0),
+            _ if edit.topology() => Reflow::Stale,
+            _ => Reflow::None,
+        };
         let prepared = match prepare(&self.document, si, pi, ti) {
             Err(_) if edit.topology() => {
                 // 실선과 같다고 증명할 수 없는 그림: 건드리지 않는 변은 원본 그림 그대로, 새 경계만 기본 테두리.
                 let mut parent = self.document.sections[si].paragraphs[pi].clone();
-                let (_, fills, outside) = super::border_paint_rehome::edit_unproven(
+                let (_, fills) = super::border_paint_rehome::edit_unproven(
                     &self.document,
                     &mut parent,
                     ti,
@@ -1115,16 +1223,8 @@ impl DocumentCore {
                 let Control::Table(table) = &parent.controls[ti] else {
                     unreachable!()
                 };
-                if outside {
-                    // 쪽 기준 바깥 조각은 원래 격자에 놓여 있으므로 실제 배치도 그 격자여야 한다.
-                    self.ensure_banded_layout_grid(table, si, pi, ti)?;
-                }
                 let counts = (table.row_count, table.col_count);
-                self.document.sections[si].paragraphs[pi] = parent;
-                self.document.doc_info.border_fills.extend(fills);
-                self.document.doc_info.raw_stream_dirty = true;
-                self.document.sections[si].raw_stream = None;
-                self.rebuild_resolved_styles();
+                self.commit_painted(si, pi, None, ti, parent, fills, Paint::Unproven, reflow)?;
                 return Ok(counts);
             }
             other => other?,
@@ -1140,7 +1240,7 @@ impl DocumentCore {
                     .map_err(HwpError::RenderError)?;
             }
             let counts = (table.row_count, table.col_count);
-            self.commit_prepared(si, pi, ti, prepared)?;
+            self.commit_prepared(si, pi, ti, prepared, reflow)?;
             Ok(counts)
         } else {
             let table = self.get_table_mut(si, pi, ti)?;
@@ -1150,31 +1250,163 @@ impl DocumentCore {
         }
     }
 
-    /// 고친 후보 문단을 문서에 올린다. 띠가 있으면 다시 그리고 실제 배치가 원본 격자를 지키는지 본다.
     fn commit_prepared(
         &mut self,
         si: usize,
         pi: usize,
         ti: usize,
-        mut prepared: Prepared,
+        prepared: Prepared,
+        reflow: Reflow,
     ) -> Result<(), HwpError> {
-        {
-            if let Some(bands) = prepared.bands {
-                if let Control::Table(table) = &mut prepared.parent.controls[ti] {
-                    self.fit_banded_rows(table, si, pi, ti);
-                }
-                super::border_paint_bands::apply(&self.document, &mut prepared.parent, ti, bands)?;
-                let Control::Table(table) = &prepared.parent.controls[ti] else {
-                    unreachable!()
-                };
-                self.ensure_banded_layout_grid(table, si, pi, ti)?;
+        let paint = match prepared.bands {
+            Some(bands) => Paint::Bands(bands),
+            None => Paint::Native,
+        };
+        self.commit_painted(
+            si,
+            pi,
+            None,
+            ti,
+            prepared.parent,
+            prepared.fills,
+            paint,
+            reflow,
+        )
+    }
+
+    /// 표를 담은 문단: 본문 문단, 또는 경로의 마지막 칸 문단.
+    fn painted_host(
+        &mut self,
+        si: usize,
+        pi: usize,
+        path: Option<&[(usize, usize, usize)]>,
+    ) -> Result<&mut Paragraph, HwpError> {
+        let Some(path) = path else {
+            return self.document.sections[si]
+                .paragraphs
+                .get_mut(pi)
+                .ok_or_else(error);
+        };
+        let outer = &path[..path.len().saturating_sub(1)];
+        let &(_, _, para) = outer.last().ok_or_else(error)?;
+        self.get_cell_paragraphs_mut_by_path(si, pi, outer)?
+            .get_mut(para)
+            .ok_or_else(error)
+    }
+
+    /// 고친 후보 문단을 문서에 올리고 바뀐 칸의 글을 새 폭으로 다시 짠다. 그 글 높이로 줄을 늘리고 띠를
+    /// 다시 그리거나 원본 그림을 늘린 격자로 옮긴 뒤, 실제 배치가 그 격자를 지키는지 본다. 지키지
+    /// 않으면 원래 문단과 테두리 모양으로 되돌린다. 호출자가 뒤에 다시 짜는 것은 같은 결과를 낸다.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_painted(
+        &mut self,
+        si: usize,
+        pi: usize,
+        path: Option<&[(usize, usize, usize)]>,
+        ti: usize,
+        parent: Paragraph,
+        fills: Vec<BorderFill>,
+        paint: Paint,
+        reflow: Reflow,
+    ) -> Result<(), HwpError> {
+        let fill_count = self.document.doc_info.border_fills.len();
+        let old = std::mem::replace(self.painted_host(si, pi, path)?, parent);
+        self.document.doc_info.border_fills.extend(fills);
+        self.rebuild_resolved_styles();
+        let fitted = self.fit_painted(si, pi, path, ti, paint, reflow);
+        let host = self.painted_host(si, pi, path)?;
+        let failed = match fitted {
+            Ok(parent) => {
+                *host = parent;
+                None
             }
-            self.document.sections[si].paragraphs[pi] = prepared.parent;
-            self.document.doc_info.border_fills.extend(prepared.fills);
-            self.document.doc_info.raw_stream_dirty = true;
-            self.document.sections[si].raw_stream = None;
-            self.rebuild_resolved_styles();
-            Ok(())
+            Err(e) => {
+                *host = old;
+                self.document.doc_info.border_fills.truncate(fill_count);
+                Some(e)
+            }
+        };
+        self.document.doc_info.raw_stream_dirty = true;
+        self.document.sections[si].raw_stream = None;
+        self.mark_paragraph_dirty(si, pi);
+        self.rebuild_resolved_styles();
+        failed.map_or(Ok(()), Err)
+    }
+
+    fn fit_painted(
+        &mut self,
+        si: usize,
+        pi: usize,
+        path: Option<&[(usize, usize, usize)]>,
+        ti: usize,
+        paint: Paint,
+        reflow: Reflow,
+    ) -> Result<Paragraph, HwpError> {
+        match path {
+            None => self.reflow_painted_cells(si, pi, ti, reflow),
+            Some(path) => {
+                let cells = Self::reflow_targets(self.resolve_table_by_path(si, pi, path)?, reflow);
+                self.reflow_cells_by_path(si, pi, path, &cells);
+            }
+        }
+        let mut parent = self.painted_host(si, pi, path)?.clone();
+        let Control::Table(table) = &mut parent.controls[ti] else {
+            return Err(error());
+        };
+        match paint {
+            Paint::Native => return Ok(parent),
+            Paint::Bands(bands) => {
+                self.fit_banded_rows(table, si, pi, ti);
+                super::border_paint_bands::apply(&self.document, &mut parent, ti, bands)?;
+            }
+            Paint::Unproven => {
+                let mut fitted = table.clone();
+                self.fit_banded_rows(&mut fitted, si, pi, ti);
+                if fitted.common.height != table.common.height {
+                    super::border_paint_rehome::refit_unproven(
+                        &self.document,
+                        &mut parent,
+                        ti,
+                        &fitted,
+                    )?;
+                }
+            }
+        }
+        let Control::Table(table) = &parent.controls[ti] else {
+            unreachable!()
+        };
+        self.ensure_banded_layout_grid(table, si, pi, ti)?;
+        Ok(parent)
+    }
+
+    /// 본문 표에서 칸 테두리 그림을 맞추기 전에 바뀐 칸을 호출자와 같은 규칙으로 다시 짠다.
+    fn reflow_painted_cells(&mut self, si: usize, pi: usize, ti: usize, reflow: Reflow) {
+        let cells = match self.document.sections[si].paragraphs[pi].controls.get(ti) {
+            Some(Control::Table(table)) => Self::reflow_targets(table, reflow),
+            _ => return,
+        };
+        match reflow {
+            Reflow::None => {}
+            Reflow::Stale => self.reflow_stale_cells_after_split(si, pi, ti),
+            Reflow::All => self.reflow_table_cell_paragraphs(si, pi, ti, &cells),
+            Reflow::Cell(..) => {
+                for &(cell, count) in &cells {
+                    for para in 0..count {
+                        self.reflow_cell_paragraph(si, pi, ti, cell, para);
+                    }
+                    self.rebuild_table_cell_vpos_ladder_native(si, pi, ti, cell);
+                }
+            }
         }
     }
+}
+
+/// 칸 테두리 그림을 맞추는 방법.
+enum Paint {
+    /// 원래 굵기의 기본 테두리로 바꿨다. 실제 배치를 따라가므로 맞출 그림이 없다.
+    Native,
+    /// 실선 띠: 늘린 격자에 다시 그린다.
+    Bands(super::border_paint_bands::Bands),
+    /// 증명되지 않는 원본 그림: 늘린 격자로 옮긴다.
+    Unproven,
 }

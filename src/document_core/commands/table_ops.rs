@@ -644,7 +644,7 @@ impl DocumentCore {
     /// 줄 수가 늘어난 문단 뒤에서 사다리가 역행하고(실측: para[5] 끝 22920 뒤
     /// para[6] 시작 17160) 컷 기계가 이를 RowBreak hard break 로 오판해 페이지를
     /// 과소 적재한다. 재래핑한 셀은 사다리를 처음부터 단조 재구축한다.
-    fn reflow_stale_cells_after_split(
+    pub(super) fn reflow_stale_cells_after_split(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,

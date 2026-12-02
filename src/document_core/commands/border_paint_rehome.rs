@@ -17,7 +17,7 @@ use crate::{
         identity::{used_instance_ids, Allocator},
         paragraph::Paragraph,
         pdf_stroke::PdfStroke,
-        shape::ShapeObject,
+        shape::{HorzAlign, HorzRelTo, ShapeObject, VertAlign, VertRelTo},
         style::{border_width_index, BorderFill, BorderLineType},
         table::{Table, VerticalAlign},
     },
@@ -111,10 +111,6 @@ fn slice(piece: &Piece, s0: i64, s1: i64, id: Option<u32>) -> Result<Piece, HwpE
             p.shape_attr.current_height = h32 as u32;
             p.border_x = [0, 0, w32, 0];
             p.border_y = [w32, h32, 0, h32];
-            if let Some(id) = id {
-                p.common.instance_id = id;
-                p.instance_id = id;
-            }
         }
         Control::Shape(s) => {
             let ShapeObject::Rectangle(r) = s.as_mut() else {
@@ -132,12 +128,11 @@ fn slice(piece: &Piece, s0: i64, s1: i64, id: Option<u32>) -> Result<Piece, HwpE
             let a = &mut r.drawing.shape_attr;
             (a.original_width, a.current_width) = (w32 as u32, w32 as u32);
             (a.original_height, a.current_height) = (h32 as u32, h32 as u32);
-            if let Some(id) = id {
-                r.common.instance_id = id;
-                r.drawing.inst_id = id;
-            }
         }
         _ => return Err(error(STALE)),
+    }
+    if let Some(id) = id {
+        reid(&mut out.control, id);
     }
     if horizontal {
         (out.rect[0], out.rect[2]) = (s0, s1);
@@ -145,6 +140,187 @@ fn slice(piece: &Piece, s0: i64, s1: i64, id: Option<u32>) -> Result<Piece, HwpE
         (out.rect[1], out.rect[3]) = (s0, s1);
     }
     Ok(out)
+}
+
+/// 그림에 새 개체 번호를 준다(한 원본을 여러 조각으로 나눌 때).
+fn reid(control: &mut Control, id: u32) {
+    match control {
+        Control::Picture(p) => {
+            p.common.instance_id = id;
+            p.instance_id = id;
+        }
+        Control::Shape(s) => {
+            if let ShapeObject::Rectangle(r) = s.as_mut() {
+                r.common.instance_id = id;
+                r.drawing.inst_id = id;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 그림을 `dy`만큼 아래로 옮긴다.
+fn shift_down(piece: &Piece, dy: i64) -> Result<Piece, HwpError> {
+    let mut out = piece.clone();
+    let d = i32::try_from(dy).map_err(|_| error(STALE))?;
+    let a = match &mut out.control {
+        Control::Picture(p) => &mut p.common,
+        Control::Shape(s) => s.common_mut(),
+        _ => return Err(error(STALE)),
+    };
+    a.vertical_offset = (a.vertical_offset as i32 + d) as u32;
+    out.rect[1] += dy;
+    out.rect[3] += dy;
+    Ok(out)
+}
+
+/// 줄 높이를 늘리기 전 격자의 세로 자리 `v`가 늘린 격자에서 갈 자리. 표 위·아래 밖은 가장 가까운
+/// 끝선과 함께 옮긴다.
+fn map_down(v: i64, from: &[i64], to: &[i64]) -> i64 {
+    let last = from.len() - 1;
+    if v <= from[0] {
+        return v - from[0] + to[0];
+    }
+    if v >= from[last] {
+        return v - from[last] + to[last];
+    }
+    let k = from
+        .windows(2)
+        .position(|w| w[0] <= v && v < w[1])
+        .unwrap_or(last - 1);
+    let (f0, f1, t0, t1) = (from[k], from[k + 1], to[k], to[k + 1]);
+    if f1 <= f0 {
+        return t0 + (v - f0);
+    }
+    t0 + ((v - f0) as f64 * (t1 - t0) as f64 / (f1 - f0) as f64).round() as i64
+}
+
+/// 줄 높이를 늘린 격자로 그림을 옮긴다. 가로 변 그림은 제 선을 따라 내려간다. 세로 변은 늘어난 길이를
+/// 그 변의 원본 그림 묶음을 처음부터 다시 이어 붙여 채운다: 늘이면 점선 무늬의 주기가 바뀐다.
+fn refit_pieces(
+    pieces: Vec<Piece>,
+    y: &[i64],
+    ny: &[i64],
+    ids: &mut Allocator,
+) -> Result<Vec<Piece>, HwpError> {
+    let mut out = Vec::with_capacity(pieces.len());
+    let mut groups: std::collections::BTreeMap<(usize, usize, bool), Vec<Piece>> =
+        std::collections::BTreeMap::new();
+    for piece in pieces {
+        if piece.side >= 2 {
+            let b = y
+                .iter()
+                .position(|&v| v == piece.line)
+                .ok_or_else(|| error(STALE))?;
+            let mut moved = shift_down(&piece, ny[b] - y[b])?;
+            moved.line = ny[b];
+            out.push(moved);
+        } else {
+            groups
+                .entry((piece.owner, piece.side, piece.outside))
+                .or_default()
+                .push(piece);
+        }
+    }
+    for group in groups.into_values() {
+        let g0 = group
+            .iter()
+            .map(|p| p.rect[1])
+            .min()
+            .ok_or_else(|| error(STALE))?;
+        let g1 = group
+            .iter()
+            .map(|p| p.rect[3])
+            .max()
+            .ok_or_else(|| error(STALE))?;
+        let (n0, n1) = (map_down(g0, y, ny), map_down(g1, y, ny));
+        let period = g1 - g0;
+        // ponytail: 한 변을 원본 길이의 64배까지 잇는다. 더 길게 늘어나는 셀은 거절한다.
+        if period <= 0 || n1 - n0 > period * 64 {
+            return Err(error(STALE));
+        }
+        let mut start = n0;
+        let mut first = true;
+        while start < n1 {
+            for piece in &group {
+                let a0 = piece.rect[1] - g0 + start;
+                if a0 >= n1 {
+                    continue;
+                }
+                let mut tile = shift_down(piece, a0 - piece.rect[1])?;
+                if !first {
+                    reid(&mut tile.control, ids.common()?);
+                }
+                if tile.rect[3] > n1 {
+                    tile = slice(&tile, a0, n1, None)?;
+                }
+                out.push(tile);
+            }
+            first = false;
+            start += period;
+        }
+    }
+    Ok(out)
+}
+
+/// 쪽 기준 바깥 조각을 표 왼쪽 위 기준으로 옮길 표의 쪽 위 원점. 표가 쪽 왼쪽 위 기준이면 그 자리를
+/// 그대로 쓴다. 아니면 바깥 조각이 제 셀 경계선에서 셀 안 절반과 만나는 자리로 잰다(세로 변은 x,
+/// 가로 변은 y). 그 축을 가로지르는 바깥 조각이 없으면 같은 셀 변의 셀 안 조각과 길이 방향 시작을
+/// 맞춘다. 조각마다 잰 원점이 1 HWPUNIT 넘게 다르면 자리를 정할 수 없다.
+fn table_origin(
+    table: &Table,
+    outside: &[Piece],
+    inside: &[Piece],
+) -> Result<(i64, i64), HwpError> {
+    let a = &table.common;
+    if !a.treat_as_char
+        && a.horz_rel_to == HorzRelTo::Paper
+        && a.vert_rel_to == VertRelTo::Paper
+        && a.horz_align == HorzAlign::Left
+        && a.vert_align == VertAlign::Top
+    {
+        return Ok((
+            i64::from(a.horizontal_offset as i32),
+            i64::from(a.vertical_offset as i32),
+        ));
+    }
+    let mut at: [Vec<i64>; 2] = [Vec::new(), Vec::new()];
+    for o in outside {
+        let edge = match o.side {
+            0 => o.rect[2],
+            1 => o.rect[0],
+            2 => o.rect[3],
+            _ => o.rect[1],
+        };
+        at[o.side / 2].push(edge - o.line);
+    }
+    for axis in 0..2 {
+        if !at[axis].is_empty() {
+            continue;
+        }
+        for o in outside.iter().filter(|o| (o.side < 2) == (axis == 1)) {
+            let start = |pieces: &[Piece]| {
+                pieces
+                    .iter()
+                    .filter(|p| p.owner == o.owner && p.side == o.side)
+                    .map(|p| p.along().0)
+                    .min()
+            };
+            if let (Some(paper), Some(cell)) = (start(outside), start(inside)) {
+                at[axis].push(paper - cell);
+            }
+        }
+    }
+    let pick = |v: &[i64]| {
+        let (lo, hi) = (*v.iter().min()?, *v.iter().max()?);
+        (hi - lo <= 1).then_some(lo)
+    };
+    match (pick(&at[0]), pick(&at[1])) {
+        (Some(x), Some(y)) => Ok((x, y)),
+        _ => Err(error(
+            "표 밖 PDF 테두리 조각의 자리를 표와 맞출 수 없습니다",
+        )),
+    }
 }
 
 /// 원본 그림의 선 모양: (켜짐·꺼짐 길이 HWPUNIT, 선 굵기 HWPUNIT, 색).
@@ -245,13 +421,44 @@ fn nearest_line(dash: &[f64], width: u8) -> BorderLineType {
 }
 
 /// `parent.controls[ti]`의 표를 `edit`로 고치며 칸 테두리 그림을 옮기거나 나누고, 새 경계에 기본
-/// 테두리를 단다. 반환: (`edit` 결과, 새로 더할 테두리 모양, 표 밖 그림이 있었는지).
+/// 테두리를 단다. 반환: (`edit` 결과, 새로 더할 테두리 모양).
 pub(super) fn edit_unproven<R>(
     doc: &Document,
     parent: &mut Paragraph,
     ti: usize,
     edit: impl FnOnce(&mut Table) -> Result<R, String>,
-) -> Result<(R, Vec<BorderFill>, bool), HwpError> {
+) -> Result<(R, Vec<BorderFill>), HwpError> {
+    rehome(doc, parent, ti, edit, false)
+}
+
+/// 고친 표의 줄 높이를 글 높이까지 늘린 `fitted`로 바꾸고 그림을 늘린 격자로 옮긴다. 셀 배치는 그대로라
+/// 새 경계는 없다.
+pub(super) fn refit_unproven(
+    doc: &Document,
+    parent: &mut Paragraph,
+    ti: usize,
+    fitted: &Table,
+) -> Result<(), HwpError> {
+    let fit = |t: &mut Table| {
+        if t.cells.len() != fitted.cells.len() {
+            return Err("늘린 표의 셀 배치가 다릅니다".to_string());
+        }
+        for (cell, fit) in t.cells.iter_mut().zip(&fitted.cells) {
+            cell.height = fit.height;
+        }
+        t.common.height = fitted.common.height;
+        Ok(())
+    };
+    rehome(doc, parent, ti, fit, true).map(|_| ())
+}
+
+fn rehome<R>(
+    doc: &Document,
+    parent: &mut Paragraph,
+    ti: usize,
+    edit: impl FnOnce(&mut Table) -> Result<R, String>,
+    refit: bool,
+) -> Result<(R, Vec<BorderFill>), HwpError> {
     let mut resources = Resources::new(&doc.bin_data_content);
     let Some(Control::Table(table)) = parent.controls.get(ti) else {
         return Err(error("표를 찾을 수 없습니다"));
@@ -260,10 +467,6 @@ pub(super) fn edit_unproven<R>(
     let before = grid(table)?;
     let x: Vec<i64> = before.x.iter().map(|v| *v as i64).collect();
     let y: Vec<i64> = before.y.iter().map(|v| *v as i64).collect();
-    let (tx, ty) = (
-        i64::from(table.common.horizontal_offset as i32),
-        i64::from(table.common.vertical_offset as i32),
-    );
     let single = |tag: CellBorderPaint| {
         tag.mask()
             .filter(|m| m.count_ones() == 1)
@@ -273,6 +476,7 @@ pub(super) fn edit_unproven<R>(
             })
     };
     let mut pieces = Vec::new();
+    let mut outside_pieces = Vec::new();
     let mut outside_at = Vec::new();
     let last_table = parent
         .controls
@@ -292,11 +496,12 @@ pub(super) fn edit_unproven<R>(
         }
         let side = single(tag)?;
         let a = p.common();
+        // 쪽 기준 자리. 표 원점은 셀 안 조각을 모은 뒤 잰다(`table_origin`).
         let (rx, ry) = (
-            i64::from(a.horizontal_offset as i32) - tx,
-            i64::from(a.vertical_offset as i32) - ty,
+            i64::from(a.horizontal_offset as i32),
+            i64::from(a.vertical_offset as i32),
         );
-        pieces.push(Piece {
+        outside_pieces.push(Piece {
             control: ctrl.clone(),
             side,
             tag,
@@ -353,6 +558,18 @@ pub(super) fn edit_unproven<R>(
         }
         stripped.push(paragraphs);
     }
+    if had_outside {
+        let (ox, oy) = table_origin(table, &outside_pieces, &pieces)?;
+        for mut o in outside_pieces {
+            o.rect = [
+                o.rect[0] - ox,
+                o.rect[1] - oy,
+                o.rect[2] - ox,
+                o.rect[3] - oy,
+            ];
+            pieces.push(o);
+        }
+    }
     // 표 밖 절반은 같은 셀 변의 셀 안 절반이 있어야 그 변의 소유로 확정된다.
     if pieces.iter().filter(|p| p.outside).any(|o| {
         !pieces
@@ -387,6 +604,12 @@ pub(super) fn edit_unproven<R>(
         used: used_instance_ids(doc),
         next: 1,
     };
+    if refit {
+        if nx != x {
+            return Err(error(STALE));
+        }
+        pieces = refit_pieces(pieces, &y, &ny, &mut ids)?;
+    }
     let mut cell_paint: Vec<Vec<Control>> = vec![Vec::new(); table.cells.len()];
     let mut outside = Vec::new();
     for piece in &pieces {
@@ -448,10 +671,12 @@ pub(super) fn edit_unproven<R>(
         }
     }
 
-    // 2. 편집 전 셀 안을 지나는 새 경계에만 그 셀 그림에 가장 가까운 기본 테두리를 단다.
+    // 2. 편집 전 셀 안을 지나는 새 경계에만 그 셀 그림에 가장 가까운 기본 테두리를 단다. 줄 높이만
+    // 늘린 표에는 새 경계가 없다.
     let mut fills = Vec::new();
     let mut style_of = std::collections::BTreeMap::new();
-    for ci in 0..table.cells.len() {
+    let edited = if refit { 0 } else { table.cells.len() };
+    for ci in 0..edited {
         let cell = &table.cells[ci];
         let mut fill: Option<BorderFill> = None;
         for side in 0..4 {
@@ -549,7 +774,7 @@ pub(super) fn edit_unproven<R>(
     for control in bound {
         super::border_paint_bands::append(parent, control);
     }
-    Ok((result, fills, had_outside))
+    Ok((result, fills))
 }
 
 #[cfg(test)]
