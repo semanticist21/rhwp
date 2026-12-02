@@ -860,6 +860,57 @@ impl HwpDocument {
         self.core.document_mut().discard_saved_previews();
     }
 
+    #[wasm_bindgen(js_name = hasHiddenReviewText)]
+    pub fn has_hidden_review_text(&self) -> bool {
+        self.core.has_hidden_review_text()
+    }
+
+    #[wasm_bindgen(js_name = maskHiddenReviewText)]
+    pub fn mask_hidden_review_text(&mut self, edits: &str) -> Result<(), JsValue> {
+        let edits: Vec<(u32, String, String)> =
+            serde_json::from_str(edits).map_err(|error| JsValue::from_str(&error.to_string()))?;
+        self.core
+            .mask_hidden_review_text(&edits)
+            .map_err(JsValue::from)
+    }
+
+    /// 선택 원문과 새 글을 파일에 남기는 글자 변경 제안.
+    #[wasm_bindgen(js_name = proposeTextChange)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_text_change_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        start: u32,
+        end: u32,
+        text: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .propose_text_change(
+                section as usize,
+                para as usize,
+                &path,
+                start as usize,
+                end as usize,
+                text,
+                author,
+                date,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
+    #[wasm_bindgen(js_name = decideTextChange)]
+    pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
+        self.core
+            .decide_text_change(id, accept)
+            .map_err(JsValue::from)
+    }
+
     /// 현재 WASM 빌드에서 PDF 입력을 사용할 수 있는지 문서 생성 전에 조회한다.
     #[wasm_bindgen(js_name = supportsPdfImport)]
     pub fn supports_pdf_import() -> bool {
@@ -2783,6 +2834,27 @@ impl HwpDocument {
             end_offset as usize,
         )
         .map_err(|e| e.into())
+    }
+
+    /// 쪽을 지울 때 셀 경계 안에 전부 들어온 문단을 이웃 문단과 합치지 않고 지운다.
+    #[wasm_bindgen(js_name = removeCellParagraphsByPath)]
+    pub fn remove_cell_paragraphs_by_path_api(
+        &mut self,
+        section: u32,
+        parent: u32,
+        path_json: &str,
+        first: u32,
+        end: u32,
+    ) -> Result<(), JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.remove_cell_paragraphs_by_path(
+            section as usize,
+            parent as usize,
+            &path,
+            first as usize,
+            end as usize,
+        )
+        .map_err(JsValue::from)
     }
 
     #[wasm_bindgen(js_name = splitParagraphInCellByPath)]
@@ -10581,6 +10653,18 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = saveSnapshot)]
     pub fn save_snapshot(&mut self) -> u32 {
         self.save_snapshot_native()
+    }
+
+    /// 묶음 편집을 위해 이력 상한과 별도로 시작 상태 하나를 잡는다.
+    #[wasm_bindgen(js_name = beginGroupSnapshot)]
+    pub fn begin_group_snapshot(&mut self) -> Result<u32, JsValue> {
+        self.begin_group_snapshot_native().map_err(Into::into)
+    }
+
+    /// 성공한 묶음의 시작 상태를 일반 이력에 넘긴다.
+    #[wasm_bindgen(js_name = commitGroupSnapshot)]
+    pub fn commit_group_snapshot(&mut self, id: u32) -> Result<(), JsValue> {
+        self.commit_group_snapshot_native(id).map_err(Into::into)
     }
 
     /// 지정 ID의 스냅샷으로 Document를 복원한다.

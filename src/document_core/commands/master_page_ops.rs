@@ -338,6 +338,13 @@ impl DocumentCore {
             .sections
             .get(section_idx)
             .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?;
+        Self::raw_master_release_plan_for(section)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn raw_master_release_plan_for(
+        section: &crate::model::document::Section,
+    ) -> Result<(Option<usize>, Option<Vec<bool>>), HwpError> {
         let records = &section.section_def.extra_child_records;
         let top_level = records
             .iter()

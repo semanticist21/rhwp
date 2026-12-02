@@ -238,7 +238,7 @@ fn filetime_to_iso(ft: u64) -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` → FILETIME. 꼴이 다르면 `None`.
-fn iso_to_filetime(iso: &str) -> Option<u64> {
+pub(crate) fn iso_to_filetime(iso: &str) -> Option<u64> {
     let b = iso.as_bytes();
     if b.len() != 20
         || b[4] != b'-'

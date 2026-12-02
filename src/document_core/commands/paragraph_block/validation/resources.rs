@@ -53,6 +53,12 @@ pub(super) fn collect(
         match located.node {
             SourceNode::Paragraph(p) => {
                 scan.add(Resource::Style(p.style_id), path)?;
+                for tag in p.range_tags.iter().filter(|r| r.tag >> 24 == 1) {
+                    let id = u8::try_from(tag.tag & 0x00ff_ffff).map_err(|_| {
+                        reject(path, "unsupportedInput", "character style exceeds u8")
+                    })?;
+                    scan.add(Resource::Style(id), path)?;
+                }
                 scan.add(Resource::Para(p.para_shape_id), path)?;
                 // Empty runs use the existing character-shape zero fallback.
                 if p.char_shapes.is_empty() {

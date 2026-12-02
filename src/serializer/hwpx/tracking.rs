@@ -237,10 +237,11 @@ fn strip_char_change(tag: &str) -> String {
 pub(super) fn resolve<S: crate::storage::Storage>(
     runs: &str,
     tokens: &[Token<'_>],
+    source_lines: Option<&[crate::model::paragraph::LineSeg]>,
     vert_start: u32,
     ctx: &mut SerializeContext,
     storage: &S,
-) -> Result<String, SerializeError>
+) -> Result<(String, String), SerializeError>
 where
     S::Error: std::fmt::Display,
 {
@@ -252,6 +253,7 @@ where
     // 지금 문단 run 안의 열린 <hp:t> 여는 태그
     let mut t_tag: Option<String> = None;
     let mut active_char: Option<u32> = None;
+    let mut lines = source_lines;
     let mut rest = runs;
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
@@ -341,7 +343,14 @@ where
                         if t_tag.is_some() {
                             out.push_str("</hp:t>");
                         }
-                        out.push_str("</hp:run></hp:p>");
+                        out.push_str("</hp:run>");
+                        out.push_str(&super::section::tracked_line_array(lines, storage)?);
+                        out.push_str("</hp:p>");
+                        lines = source_lines.and(
+                            head.tracking
+                                .as_deref()
+                                .map(|t| t.hwpx_source_lines.as_slice()),
+                        );
                         let pid = ctx.para_id(head);
                         let sid = ctx.effective_style_id(head.style_id);
                         let mut head = (*head).clone();
@@ -355,6 +364,7 @@ where
                                         mark: 0,
                                     },
                                 }],
+                                ..Default::default()
                             })
                         });
                         out.push_str(&super::section::render_hp_p_open_with_storage(
@@ -371,5 +381,5 @@ where
         rest = &rest[gt..];
     }
     out.push_str(rest);
-    Ok(out)
+    Ok((out, super::section::tracked_line_array(lines, storage)?))
 }

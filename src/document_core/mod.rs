@@ -235,6 +235,8 @@ pub(crate) struct RenderNormalizationState {
     pub(crate) overlay: Arc<RenderNormalizationOverlay>,
 }
 
+pub(crate) type StoredSnapshot = (u32, Document, std::collections::HashSet<RenderPath>);
+
 /// HWP 문서 핵심 도메인 모델
 ///
 /// 문서 데이터, 레이아웃 상태, 설정, 캐시를 포함한다.
@@ -366,7 +368,9 @@ pub struct DocumentCore {
     pub(crate) overflow_links_cache:
         RefCell<HashMap<usize, Vec<queries::doc_tree_nav::OverflowLink>>>,
     /// Undo/Redo용 Document 스냅샷 저장소 (ID → Document 클론)
-    pub(crate) snapshot_store: Vec<(u32, Document, std::collections::HashSet<RenderPath>)>,
+    pub(crate) snapshot_store: Vec<StoredSnapshot>,
+    /// 진행 중인 묶음 편집의 시작 상태. 성공할 때만 되돌리기 저장소에 넘긴다.
+    pub(crate) group_snapshot: Option<StoredSnapshot>,
     /// 다음 스냅샷 ID
     pub(crate) next_snapshot_id: u32,
     /// [#5769] Undo/Redo용 삭제 조각 저장소 (ID → DeleteFragment).
@@ -729,6 +733,7 @@ impl DocumentCore {
             event_log: Vec::new(),
             overflow_links_cache: RefCell::new(HashMap::new()),
             snapshot_store: Vec::new(),
+            group_snapshot: None,
             next_snapshot_id: 0,
             fragment_store: Vec::new(),
             next_fragment_id: 0,

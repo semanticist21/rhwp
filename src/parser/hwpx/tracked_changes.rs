@@ -183,9 +183,31 @@ fn append(stack: &mut [Node], roots: &mut Vec<Node>, node: Node) {
         roots.push(node);
     }
 }
-fn clear_lines(node: &mut Node) {
-    node.children
-        .retain(|n| !n.is(b"linesegarray") && !n.is(b"lineseg"));
+/// 숨긴 위치까지 포함하는 원래 줄을 조판 입력에서 빼고 해당 저장 문단의 검토 이력으로 넘긴다.
+fn preserve_source_lines(node: &mut Node) {
+    fn line(node: &Node) -> Option<Node> {
+        if !node.is(b"lineseg") {
+            return None;
+        }
+        let mut tag = node.element()?.clone();
+        tag.set_name("hp:rhwpHistoryLine");
+        Some(Node {
+            start: None,
+            children: Vec::new(),
+            event: Some(Event::Empty(tag.into_owned())),
+        })
+    }
+    let mut kept = Vec::with_capacity(node.children.len());
+    for child in std::mem::take(&mut node.children) {
+        if child.is(b"linesegarray") {
+            kept.extend(child.children.iter().filter_map(line));
+        } else if let Some(mark) = line(&child) {
+            kept.push(mark);
+        } else {
+            kept.push(child);
+        }
+    }
+    node.children = kept;
 }
 
 /// One paragraph of a list after projection, on the stored text axis.
@@ -284,7 +306,7 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
         }
         capture.fill(&mut node.children)?;
         if changed {
-            clear_lines(node);
+            preserve_source_lines(node);
         }
         pieces.push(Some(Piece {
             merged,
@@ -348,8 +370,8 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
         hidden_end = piece.hidden_end;
         if let Some(previous) = previous.filter(|_| join || chained) {
             // The stored lines of the chain no longer describe either part.
-            clear_lines(&mut output[previous]);
-            clear_lines(&mut node);
+            preserve_source_lines(&mut output[previous]);
+            preserve_source_lines(&mut node);
             if join {
                 // 저장 문단 경계는 뒤 문단의 머리 속성과 함께 남겨 저장할 때 되살린다.
                 let mut head = node.element().unwrap().to_owned();

@@ -7589,6 +7589,56 @@ impl DocumentCore {
         )))
     }
 
+    /// 연속한 셀 문단만 들어낸다. 이웃 문단의 스타일·개체·문단 나눔은 그대로 둔다.
+    pub fn remove_cell_paragraphs_by_path(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        first: usize,
+        end: usize,
+    ) -> Result<(), HwpError> {
+        self.resolve_cell_by_path(section, parent, path)?;
+        if (1..=path.len()).any(|depth| {
+            self.resolve_cell_by_path(section, parent, &path[..depth])
+                .is_ok_and(|cell| cell.cell_protect())
+        }) {
+            return Err(HwpError::RenderError(
+                "보호한 셀의 문단은 지울 수 없습니다".into(),
+            ));
+        }
+        let paras = self.get_cell_paragraphs_mut_by_path(section, parent, path)?;
+        if first >= end || end > paras.len() || end - first == paras.len() {
+            return Err(HwpError::RenderError(
+                "지울 셀 문단의 범위를 확인해 주세요".into(),
+            ));
+        }
+        let origin = paras[first].line_segs.first().map(|seg| seg.vertical_pos);
+        paras.drain(first..end);
+        if let (Some(origin), Some(next)) = (origin, paras.get_mut(first)) {
+            shift_paragraph_vpos_origin(next, origin);
+        }
+        self.recalculate_cell_paragraph_vpos_by_path(
+            section,
+            parent,
+            path,
+            first.saturating_sub(1),
+            Some(first),
+        );
+        let (ctrl, cell, _) = path[0];
+        self.mark_cell_control_dirty(section, parent, ctrl);
+        self.document.sections[section].raw_stream = None;
+        self.mark_section_dirty(section);
+        self.paginate_if_needed();
+        self.event_log.push(DocumentEvent::CellTextChanged {
+            section,
+            para: parent,
+            ctrl,
+            cell,
+        });
+        Ok(())
+    }
+
     /// path 기반 셀 내 범위 삭제 (중첩 표 지원). `deleteRangeInCell`(flat)의 cellPath 변형.
     ///
     /// flat deleteRangeInCell 은 controlIndex/cellIndex 를 최외곽(cellPath[0]) 축으로 받아
@@ -8153,6 +8203,60 @@ mod tests {
             cell_equation_after_insert(false),
             ("가\tX다".to_string(), 3)
         );
+    }
+
+    #[test]
+    fn removing_whole_cell_paragraphs_keeps_the_following_style() {
+        use crate::model::control::Control;
+        use crate::model::table::{Cell, Table};
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let paras = ["앞", "가운데", "뒤"]
+            .iter()
+            .enumerate()
+            .map(|(id, text)| Paragraph {
+                text: text.to_string(),
+                style_id: id as u8,
+                ..Default::default()
+            })
+            .collect();
+        let controls = &mut core.document.sections[0].paragraphs[0].controls;
+        let path = [(controls.len(), 0, 0)];
+        controls.push(Control::Table(Box::new(Table {
+            cells: vec![Cell {
+                paragraphs: paras,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })));
+        assert!(core
+            .remove_cell_paragraphs_by_path(0, 0, &path, 0, 3)
+            .is_err());
+        let set_protected = |doc: &mut DocumentCore, value| {
+            let Control::Table(table) =
+                &mut doc.document.sections[0].paragraphs[0].controls[path[0].0]
+            else {
+                unreachable!()
+            };
+            table.cells[0].set_cell_protect(value);
+        };
+        set_protected(&mut core, true);
+        assert!(core
+            .remove_cell_paragraphs_by_path(0, 0, &path, 1, 2)
+            .is_err());
+        assert_eq!(
+            core.resolve_cell_by_path(0, 0, &path)
+                .unwrap()
+                .paragraphs
+                .len(),
+            3
+        );
+        set_protected(&mut core, false);
+        core.remove_cell_paragraphs_by_path(0, 0, &path, 0, 2)
+            .unwrap();
+        let kept = core.get_cell_paragraphs_mut_by_path(0, 0, &path).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((&kept[0].text[..], kept[0].style_id), ("뒤", 2));
     }
 
     #[test]

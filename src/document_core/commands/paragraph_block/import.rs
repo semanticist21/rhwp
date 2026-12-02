@@ -106,6 +106,16 @@ pub struct ImportParagraphBlockPreview {
     pub resources_prepared: bool,
 }
 
+/// 끼워 넣는 파일에만 적용한다. 기존 대상 스타일의 정의는 바꾸지 않는다.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct InsertStyles {
+    pub keep_char: bool,
+    pub keep_para: bool,
+    pub copy: bool,
+    pub initial_style_count: usize,
+}
+
 impl DocumentCore {
     /// Full native dry-run: stage the same resources, identities and return paths as execution.
     /// It is a snapshot query, not a persistent permit that can be applied to another head.
@@ -114,7 +124,9 @@ impl DocumentCore {
         source: &Document,
         request: &ImportParagraphBlockRequest,
     ) -> Result<ImportParagraphBlockResult, HwpError> {
-        Ok(self.prepare_paragraph_block_import(source, request)?.result)
+        Ok(self
+            .prepare_paragraph_block_import(source, request, None)?
+            .result)
     }
 
     /// No source mutation or whole-document clone. Every recoverable error precedes commit.
@@ -123,7 +135,20 @@ impl DocumentCore {
         source: &Document,
         request: &ImportParagraphBlockRequest,
     ) -> Result<ImportParagraphBlockResult, HwpError> {
-        let prepared = self.prepare_paragraph_block_import(source, request)?;
+        self.import_block_with_styles(source, request, None, false)
+    }
+
+    pub(super) fn import_block_with_styles(
+        &mut self,
+        source: &Document,
+        request: &ImportParagraphBlockRequest,
+        styles: Option<InsertStyles>,
+        dry_run: bool,
+    ) -> Result<ImportParagraphBlockResult, HwpError> {
+        let prepared = self.prepare_paragraph_block_import(source, request, styles)?;
+        if dry_run {
+            return Ok(prepared.result);
+        }
         let Some(resources) = prepared.resources else {
             return Ok(prepared.result);
         };
@@ -153,18 +178,33 @@ impl DocumentCore {
         section_idx: usize,
         source: &Document,
     ) -> Result<String, HwpError> {
+        let from = source
+            .sections
+            .iter()
+            .position(|sec| !sec.section_def.master_pages.is_empty())
+            .ok_or_else(|| invalid("가져올 바탕쪽이 없습니다"))?;
+        self.import_master_pages_from_section(section_idx, source, from)
+    }
+
+    /// 바탕쪽 가져오기는 첫 원본 구역을, 문서 끼워 넣기는 지정한 원본 구역을 쓴다.
+    fn import_master_pages_from_section(
+        &mut self,
+        section_idx: usize,
+        source: &Document,
+        source_section: usize,
+    ) -> Result<String, HwpError> {
         if section_idx >= self.document.sections.len() {
             return Err(invalid(format!("구역 {section_idx} 범위 초과")));
         }
-        let Some((source_section, masters)) = source
+        let masters = &source
             .sections
-            .iter()
-            .enumerate()
-            .find(|(_, section)| !section.section_def.master_pages.is_empty())
-            .map(|(index, section)| (index, section.section_def.master_pages.clone()))
-        else {
+            .get(source_section)
+            .ok_or_else(|| invalid("가져올 원본 구역이 없습니다"))?
+            .section_def
+            .master_pages;
+        if masters.is_empty() {
             return Err(invalid("가져올 바탕쪽이 없습니다"));
-        };
+        }
         // 고치기 전에 이 구역의 원본 바탕쪽 레코드를 버릴 수 있는지 본다.
         self.raw_master_release_plan(section_idx)?;
         // 문단 블록 가져오기는 구역 본문 문단을 읽으므로, 모든 바탕쪽 문단을 잇대어 본문으로 둔 사본에서 한 번에
@@ -195,7 +235,7 @@ impl DocumentCore {
             count: 1,
             limits: ImportParagraphBlockLimits::default(),
         };
-        let mut prepared = self.prepare_paragraph_block_import(&synthetic, &request)?;
+        let mut prepared = self.prepare_paragraph_block_import(&synthetic, &request, None)?;
         inert.reverse();
         swap_inert_controls(&mut prepared.paragraphs, &mut inert, true);
         let mut paragraphs = prepared.paragraphs.into_iter();
@@ -244,6 +284,7 @@ impl DocumentCore {
         &self,
         source: &Document,
         request: &ImportParagraphBlockRequest,
+        styles: Option<InsertStyles>,
     ) -> Result<PreparedImport, HwpError> {
         let budget = self.inspect_paragraph_block_import_native(source, request)?;
         let mut result = ImportParagraphBlockResult {
@@ -300,6 +341,7 @@ impl DocumentCore {
                 .section_def
                 .outline_numbering_id,
             request.limits,
+            styles,
         )?;
         let original = &source.sections[request.source_section].paragraphs
             [request.source_start..request.source_end];
@@ -566,3 +608,111 @@ fn restore_object_shape(
 
 /// 바탕쪽 가져오기 자리 수식의 표지 스크립트.
 const INERT_SCRIPT: &str = "\u{0}rhwp-master-import-placeholder";
+
+#[cfg(test)]
+mod insert_style_tests {
+    use super::*;
+    use crate::model::paragraph::CharShapeRef;
+
+    #[test]
+    fn prefer_the_matching_display_name_when_an_earlier_style_shares_the_english_name() {
+        let mut target = DocumentCore::new_empty();
+        target.create_blank_document_native().unwrap();
+        let mut src = target.document.clone();
+        let original_count = target.document.doc_info.styles.len();
+        let styles = &mut target.document.doc_info.styles;
+        styles[0].local_name = "도표 설명".into();
+        styles[0].english_name = "Report".into();
+        styles[1].local_name = "보고서 제목".into();
+        styles[1].english_name = "Heading".into();
+        styles[1].style_type = styles[0].style_type;
+        src.doc_info.styles[0].local_name = "보고서 제목".into();
+        src.doc_info.styles[0].english_name = "Report".into();
+        let mut p = Paragraph::new_empty();
+        p.insert_text_at(0, "들어온 제목");
+        p.style_id = 0;
+        src.sections[0].paragraphs.push(p);
+        let request=serde_json::json!({"request":{"sourceSection":0,"sourceStart":1,"sourceEnd":2,"targetSection":0,"insertBefore":1,"count":1},"styles":{"keepChar":false,"keepPara":false,"copy":false,"initialStyleCount":original_count}}).to_string();
+        target
+            .import_paragraph_block_json_native(&src, &request)
+            .unwrap();
+        assert_eq!(target.document.sections[0].paragraphs[1].style_id, 1);
+    }
+
+    #[test]
+    fn same_name_style_choices_keep_source_overrides_and_destination_definitions() {
+        for (keep_char, keep_para, copy) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let mut target = DocumentCore::new_empty();
+            target.create_blank_document_native().unwrap();
+            let original_count = target.document.doc_info.styles.len();
+            let mut src = target.document.clone();
+            let src_style = src.doc_info.styles[0].clone();
+            let original = target.document.doc_info.styles[0].clone();
+            let mut source_chars =
+                src.doc_info.char_shapes[src_style.char_shape_id as usize].clone();
+            source_chars.raw_data = None;
+            source_chars.base_size = 2400;
+            let char_base = src.doc_info.char_shapes.len();
+            src.doc_info.char_shapes.push(source_chars.clone());
+            source_chars.bold = true;
+            source_chars.attr |= 2;
+            src.doc_info.char_shapes.push(source_chars);
+            let mut source_para =
+                src.doc_info.para_shapes[src_style.para_shape_id as usize].clone();
+            source_para.raw_data = None;
+            source_para.margin_left = 1234;
+            let para_base = src.doc_info.para_shapes.len();
+            src.doc_info.para_shapes.push(source_para);
+            src.doc_info.styles[0].char_shape_id = char_base as u16;
+            src.doc_info.styles[0].para_shape_id = para_base as u16;
+            let mut p = Paragraph::new_empty();
+            p.insert_text_at(0, "가나");
+            p.style_id = 0;
+            p.para_shape_id = para_base as u16;
+            p.char_shapes = vec![
+                CharShapeRef {
+                    start_pos: 0,
+                    char_shape_id: char_base as u32,
+                },
+                CharShapeRef {
+                    start_pos: 1,
+                    char_shape_id: (char_base + 1) as u32,
+                },
+            ];
+            src.sections[0].paragraphs.push(p);
+            let json=serde_json::json!({"request":{"sourceSection":0,"sourceStart":1,"sourceEnd":2,"targetSection":0,"insertBefore":1,"count":1},
+            "styles":{"keepChar":keep_char,"keepPara":keep_para,"copy":copy,"initialStyleCount":original_count}}).to_string();
+            target
+                .import_paragraph_block_json_native(&src, &json)
+                .unwrap();
+            let result = &target.document.sections[0].paragraphs[1];
+            let info = &target.document.doc_info;
+            assert_eq!(info.styles[0].char_shape_id, original.char_shape_id);
+            assert_eq!(info.styles[0].para_shape_id, original.para_shape_id);
+            if copy {
+                assert_eq!(
+                    info.styles[result.style_id as usize].local_name,
+                    format!("{} 사본(1)", original.local_name)
+                );
+            } else {
+                assert_eq!(result.style_id, 0);
+                assert_eq!(info.styles.len(), original_count);
+            }
+            assert_eq!(
+                info.para_shapes[result.para_shape_id as usize].margin_left == 1234,
+                keep_para || copy
+            );
+            assert_eq!(
+                info.char_shapes[result.char_shapes[0].char_shape_id as usize].base_size == 2400,
+                keep_char || copy
+            );
+            assert!(info.char_shapes[result.char_shapes[1].char_shape_id as usize].bold);
+        }
+    }
+}

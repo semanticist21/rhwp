@@ -131,10 +131,11 @@ impl<'a> Scan<'a, '_> {
         Ok(())
     }
     fn para(&mut self, p: &'a Paragraph) -> Result<(), Error> {
-        // RangeTag's kind/data namespace can carry extension semantics. No
-        // identity remap contract exists for it in the initial strict profile.
-        // 형광펜(종류 2)은 색만 담아 다시 매길 ID가 없고, HWPX 형광펜 표지도 이 범위로 실린다.
-        if p.range_tags.iter().any(|r| r.tag >> 24 != 2) {
+        // 글자 스타일(종류 1)은 참조 번호를 바꾸고, 바탕 범위(0)와 형광펜(2)은 원래대로 옮긴다.
+        if p.range_tags
+            .iter()
+            .any(|r| !(r.tag == 0 || matches!(r.tag >> 24, 1 | 2)))
+        {
             return Err(self.unsupported("unvalidated paragraph range tags"));
         }
         if p.ctrl_data_records.len()
@@ -199,7 +200,9 @@ impl<'a> Scan<'a, '_> {
     }
     fn picture(&mut self, p: &'a Picture) -> Result<(), Error> {
         self.common(&p.common, &[])?;
-        if !matches!(p.raw_picture_extra.len(), 0 | 5 | 17 | 18) {
+        // 한글 12.30은 효과 없는 그림에 테두리 투명도·개체 번호와 효과 플래그 0까지만 쓴다.
+        let empty_effects = p.raw_picture_extra.get(5..) == Some(&[0, 0, 0, 0]);
+        if !matches!(p.raw_picture_extra.len(), 0 | 5 | 17 | 18) && !empty_effects {
             return Err(self.unsupported("picture raw extension"));
         }
         self.caption(p.caption.as_ref())

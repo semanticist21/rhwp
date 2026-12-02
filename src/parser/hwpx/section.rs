@@ -1043,6 +1043,14 @@ fn parse_paragraph_body(
                             text_parts.push(track_mark_part(false, CHAR_SHAPE, change, 0, false));
                         }
                     }
+                    b"rhwpHistoryLine" => {
+                        let owner = track_breaks.last_mut().unwrap_or(&mut para);
+                        owner
+                            .tracking
+                            .get_or_insert_with(Default::default)
+                            .hwpx_source_lines
+                            .push(parse_lineseg_element(ce));
+                    }
                     // 숨은 저장 문단 경계 — 투영이 뒤 문단의 머리 속성을 실어 둔다.
                     b"rhwpBreak" => {
                         let (mut head, _) = parse_paragraph_element(ce, reader, true)?;

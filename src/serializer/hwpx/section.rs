@@ -1089,18 +1089,22 @@ where
     S::Error: std::fmt::Display,
 {
     // 변경 추적 이력이 있는 문단은 이력 자리표를 끼워 쓰고 실제 요소로 바꾼다
-    // (`tracking`). 숨은 내용·문단 경계가 들어가면 저장 글 축이 보이는 문단과 달라
-    // 저장 줄(linesegarray)은 내지 않는다 — 한글이 열 때 다시 계산한다(#1380).
+    // (`tracking`). 보이는 글의 줄과 숨은 원문까지 포함한 저장 줄은 서로 다른 축이다.
     if let Some(tracking) = para
         .tracking
         .as_deref()
-        .filter(|_| super::tracking::has_inline_history(para))
+        .filter(|t| super::tracking::has_inline_history(para) || !t.hwpx_source_lines.is_empty())
     {
         let (clone, tokens) = super::tracking::with_tokens(para, tracking, ctx);
         let (runs, linesegs, vert_end) =
             render_plain_paragraph_parts_with_storage(&clone, vert_start, ctx, storage)?;
-        let runs = super::tracking::resolve(&runs, &tokens, vert_start, ctx, storage)?;
-        let linesegs = if super::tracking::restructures(para) {
+        let saved =
+            (!para.stored_text_partition_dirty).then_some(tracking.hwpx_source_lines.as_slice());
+        let (runs, last_saved) =
+            super::tracking::resolve(&runs, &tokens, saved, vert_start, ctx, storage)?;
+        let linesegs = if !last_saved.is_empty() {
+            last_saved
+        } else if super::tracking::restructures(para) {
             String::new()
         } else {
             linesegs
@@ -5479,6 +5483,27 @@ fn horz_align_to_hwpx(align: HorzAlign) -> &'static str {
 fn render_lineseg_array_from_ir(segs: &[LineSeg], vpos_override: Option<&[i32]>) -> String {
     render_lineseg_array_from_ir_with_storage(segs, vpos_override, &crate::storage::Unbounded)
         .expect("unbounded run XML")
+}
+
+pub(super) fn tracked_line_array<S: crate::storage::Storage>(
+    lines: Option<&[LineSeg]>,
+    storage: &S,
+) -> Result<String, SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    let Some(lines) = lines.filter(|v| !v.is_empty()) else {
+        return Ok(String::new());
+    };
+    xml_value(
+        storage,
+        format_args!(
+            "{}{}{}",
+            LINESEG_SLOT_OPEN,
+            render_lineseg_array_from_ir_with_storage(lines, None, storage)?,
+            LINESEG_SLOT_CLOSE
+        ),
+    )
 }
 
 fn render_lineseg_array_from_ir_with_storage<S: crate::storage::Storage>(

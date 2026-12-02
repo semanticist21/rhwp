@@ -234,6 +234,33 @@ fn open(bytes: &[u8]) -> DocumentCore {
 }
 
 #[test]
+fn unchanged_hwpx_retains_stored_line_arrays_and_visible_pages() {
+    let original = open(HWPX);
+    let pages = |doc: &DocumentCore| {
+        (0..doc.page_count())
+            .map(|n| doc.extract_page_text_native(n).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let text = |doc: &DocumentCore| {
+        doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let expected = pages(&original);
+    let paragraphs = text(&original);
+    assert_eq!((paragraphs.len(), expected.len()), (99, 6));
+    let mut file = original.export_hwpx_native().unwrap();
+    for _ in 0..2 {
+        let reopened = open(&file);
+        assert_eq!(text(&reopened), paragraphs);
+        assert_eq!(pages(&reopened), expected);
+        file = reopened.export_hwpx_native().unwrap();
+    }
+}
+
+#[test]
 fn hwpx_history_is_kept_by_hwpx_and_hwp_save() {
     let original = header_history(HWPX);
     assert_eq!((original.0.len(), original.1.len()), (229, 4));

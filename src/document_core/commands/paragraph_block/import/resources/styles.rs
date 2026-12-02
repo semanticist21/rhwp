@@ -1,5 +1,5 @@
 //! next_style_id is an edge, not an attribute used before mapping its graph.
-use super::{invalid, Meter, Resource, Resources};
+use super::{invalid, Meter, Resource, Resources, StyleShapes};
 use crate::{
     error::HwpError,
     model::{document::DocInfo, style::Style},
@@ -12,6 +12,7 @@ pub(super) fn prepare(
     target: &DocInfo,
     reachable: &BTreeSet<Resource>,
     meter: &mut Meter,
+    policy: Option<super::super::InsertStyles>,
 ) -> Result<(), HwpError> {
     let mut source_styles = BTreeMap::new();
     for &resource in reachable {
@@ -23,6 +24,61 @@ pub(super) fn prepare(
         style.raw_data = None;
         style.para_shape_id = result.id16(Resource::Para(style.para_shape_id))?;
         style.char_shape_id = result.id16(Resource::Char(u32::from(style.char_shape_id)))?;
+        if let Some(policy) = policy {
+            let initial = target
+                .styles
+                .get(..policy.initial_style_count)
+                .ok_or_else(|| invalid("invalid initial style count"))?;
+            let same = |a: &Style, b: &Style| {
+                a.style_type == b.style_type
+                    && ((!a.local_name.is_empty() && a.local_name == b.local_name)
+                        || (!a.english_name.is_empty() && a.english_name == b.english_name))
+            };
+            // 영문 별칭이 다른 스타일에도 있으면 화면에 표시된 이름을 먼저 맞춘다.
+            let matching = initial
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| same(t, &style))
+                .min_by_key(|(_, t)| {
+                    style.local_name.is_empty() || t.local_name != style.local_name
+                });
+            if let Some((index, existing)) = matching {
+                if !policy.copy {
+                    result.map.insert(Resource::Style(id), index as u32);
+                    result.counts.reused += 1;
+                    result.style_shapes.insert(
+                        id,
+                        StyleShapes {
+                            para: (!policy.keep_para)
+                                .then_some((style.para_shape_id, existing.para_shape_id)),
+                            chars: (!policy.keep_char).then_some((
+                                u32::from(style.char_shape_id),
+                                u32::from(existing.char_shape_id),
+                            )),
+                        },
+                    );
+                } else {
+                    let local = style.local_name.clone();
+                    let english = style.english_name.clone();
+                    for copy in 1..=usize::from(u8::MAX) + 1 {
+                        meter.tick()?;
+                        if !local.is_empty() {
+                            style.local_name = format!("{local} 사본({copy})");
+                        }
+                        if !english.is_empty() {
+                            style.english_name = format!("{english} 사본({copy})");
+                        }
+                        if !initial
+                            .iter()
+                            .chain(source.styles.iter())
+                            .any(|t| same(t, &style))
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         source_styles.insert(id, style);
     }
     for &root in source_styles.keys() {

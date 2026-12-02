@@ -26,11 +26,16 @@ pub struct ImportResourceCounts {
     pub binary_bytes_read: usize,
 }
 
+pub(super) struct StyleShapes {
+    pub para: Option<(u16, u16)>,
+    pub chars: Option<(u32, u32)>,
+}
 pub(super) struct Resources {
     pub delta: DocInfo,
     pub binaries: Vec<crate::model::bin_data::BinDataContent>,
     pub map: BTreeMap<Resource, u32>,
     pub counts: ImportResourceCounts,
+    pub style_shapes: BTreeMap<u8, StyleShapes>,
 }
 
 pub(super) struct Meter {
@@ -139,12 +144,14 @@ impl Resources {
         reachable: &BTreeSet<Resource>,
         outline: u16,
         limits: ImportParagraphBlockLimits,
+        policy: Option<super::InsertStyles>,
     ) -> Result<Self, HwpError> {
         let mut result = Self {
             delta: DocInfo::default(),
             binaries: vec![],
             map: BTreeMap::new(),
             counts: ImportResourceCounts::default(),
+            style_shapes: BTreeMap::new(),
         };
         let mut meter = Meter {
             left: limits.max_resource_metadata_bytes,
@@ -351,6 +358,7 @@ impl Resources {
             &target.doc_info,
             reachable,
             &mut meter,
+            policy,
         )?;
         result.counts.metadata_bytes = limits.max_resource_metadata_bytes - meter.left;
         Ok(result)
