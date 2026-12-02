@@ -975,13 +975,13 @@ impl Field {
     /// FieldType을 문자열로 변환한다.
     pub fn field_type_str(&self) -> &'static str {
         match self.field_type {
-            FieldType::Unknown if self.ctrl_id == crate::parser::tags::ctrl_id(b"%cit") => {
-                "citation"
+            FieldType::Unknown => {
+                match crate::parser::tags::owpml_extra_field_type_str(self.ctrl_id) {
+                    Some("CITATION") => "citation",
+                    Some("BIBLIOGRAPHY") => "bibliography",
+                    _ => "unknown",
+                }
             }
-            FieldType::Unknown if self.ctrl_id == crate::parser::tags::ctrl_id(b"%bib") => {
-                "bibliography"
-            }
-            FieldType::Unknown => "unknown",
             FieldType::Date => "date",
             FieldType::DocDate => "docdate",
             FieldType::Path => "path",
