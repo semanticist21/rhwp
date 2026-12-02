@@ -8,22 +8,36 @@ use super::control::Control;
 use super::paragraph::Paragraph;
 use super::shape::TextBox;
 
-/// 본문 문단 목록의 (문단, 컨트롤) 자리 글상자. 묶음 자식·표 셀 안 글상자는 다루지 않는다.
-pub fn body_text_box(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> Option<&TextBox> {
+/// 문단 목록 안 글상자 자리: (문단, 컨트롤, 글상자 순번). 순번은 독립 글상자면 0, 묶음이면
+/// 원본 자식 순서의 글상자 번호다(`ShapeObject::textbox_shape_at`, 편집 경로의 셀 번호와 같다).
+pub type BoxKey = (usize, usize, usize);
+
+/// 문단 목록(본문·표 칸·머리말 …)의 그 자리 글상자.
+pub fn text_box_at(paragraphs: &[Paragraph], (para, ctrl, k): BoxKey) -> Option<&TextBox> {
     match paragraphs.get(para)?.controls.get(ctrl)? {
-        Control::Shape(shape) => shape.drawing()?.text_box.as_ref(),
+        Control::Shape(shape) => shape.textbox_shape_at(k)?.drawing()?.text_box.as_ref(),
         _ => None,
     }
 }
 
-/// 연결 번호가 있는 본문 글상자: (번호, 다음 번호, 문단, 컨트롤).
-fn numbered_boxes(paragraphs: &[Paragraph]) -> Vec<(u32, u32, usize, usize)> {
+/// 본문 문단 목록의 (문단, 컨트롤) 자리 독립 글상자.
+pub fn body_text_box(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> Option<&TextBox> {
+    text_box_at(paragraphs, (para, ctrl, 0))
+}
+
+/// 연결 번호가 있는 글상자(묶음 안 글상자 포함): (번호, 다음 번호, 자리).
+fn numbered_boxes(paragraphs: &[Paragraph]) -> Vec<(u32, u32, BoxKey)> {
     let mut out = Vec::new();
     for (pi, para) in paragraphs.iter().enumerate() {
-        for ci in 0..para.controls.len() {
-            if let Some(tb) = body_text_box(paragraphs, pi, ci) {
-                if tb.link_list_id != 0 {
-                    out.push((tb.link_list_id, tb.link_list_next_id, pi, ci));
+        for (ci, control) in para.controls.iter().enumerate() {
+            let Control::Shape(shape) = control else {
+                continue;
+            };
+            for k in 0..shape.textbox_shape_count() {
+                if let Some(tb) = text_box_at(paragraphs, (pi, ci, k)) {
+                    if tb.link_list_id != 0 {
+                        out.push((tb.link_list_id, tb.link_list_next_id, (pi, ci, k)));
+                    }
                 }
             }
         }
@@ -32,12 +46,13 @@ fn numbered_boxes(paragraphs: &[Paragraph]) -> Vec<(u32, u32, usize, usize)> {
 }
 
 /// 이 글상자가 든 연결 묶음을 첫 글상자부터 차례로 준다. 연결이 없으면 `None`.
-pub fn chain(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> Option<Vec<(usize, usize)>> {
-    if body_text_box(paragraphs, para, ctrl)?.link_list_id == 0 {
+/// 연결은 한 문단 목록(본문·같은 표 칸·같은 머리말) 안에서만 찾는다.
+pub fn chain(paragraphs: &[Paragraph], key: BoxKey) -> Option<Vec<BoxKey>> {
+    if text_box_at(paragraphs, key)?.link_list_id == 0 {
         return None;
     }
     let boxes = numbered_boxes(paragraphs);
-    let mut head = boxes.iter().find(|b| b.2 == para && b.3 == ctrl)?;
+    let mut head = boxes.iter().find(|b| b.2 == key)?;
     // 앞 글상자를 따라 첫 글상자로 간다. 고리가 있으면 연결이 없는 것으로 본다.
     for _ in 0..=boxes.len() {
         match boxes.iter().find(|b| b.1 == head.0) {
@@ -48,12 +63,12 @@ pub fn chain(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> Option<Vec<(
     if boxes.iter().any(|b| b.1 == head.0) {
         return None;
     }
-    let mut out = vec![(head.2, head.3)];
+    let mut out = vec![head.2];
     let mut cur = head;
     while cur.1 != 0 {
         match boxes.iter().find(|b| b.0 == cur.1) {
-            Some(next) if !out.contains(&(next.2, next.3)) => {
-                out.push((next.2, next.3));
+            Some(next) if !out.contains(&next.2) => {
+                out.push(next.2);
                 cur = next;
             }
             _ => break,
@@ -63,15 +78,40 @@ pub fn chain(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> Option<Vec<(
 }
 
 /// 이 글상자 앞 글상자가 있는가(연결 받는 글상자인가).
-pub fn has_previous(paragraphs: &[Paragraph], para: usize, ctrl: usize) -> bool {
-    chain(paragraphs, para, ctrl).is_some_and(|c| c[0] != (para, ctrl))
+pub fn has_previous(paragraphs: &[Paragraph], key: BoxKey) -> bool {
+    chain(paragraphs, key).is_some_and(|c| c[0] != key)
 }
 
-/// 문서 안 가장 큰 연결 번호.
+/// 문단 목록과 그 안(표 칸·머리말·글상자·묶음)의 가장 큰 연결 번호.
 pub fn max_link_id(paragraphs: &[Paragraph]) -> u32 {
-    numbered_boxes(paragraphs)
+    fn shape_max(shape: &super::shape::ShapeObject) -> u32 {
+        (0..shape.textbox_shape_count())
+            .filter_map(|k| shape.textbox_shape_at(k)?.drawing()?.text_box.as_ref())
+            .map(|tb| {
+                tb.link_list_id
+                    .max(tb.link_list_next_id)
+                    .max(max_link_id(&tb.paragraphs))
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    paragraphs
         .iter()
-        .map(|b| b.0.max(b.1))
+        .flat_map(|p| &p.controls)
+        .map(|control| match control {
+            Control::Shape(shape) => shape_max(shape),
+            Control::Table(table) => table
+                .cells
+                .iter()
+                .map(|cell| max_link_id(&cell.paragraphs))
+                .max()
+                .unwrap_or(0),
+            Control::Header(_) | Control::Footer(_) => control
+                .header_footer_paragraphs()
+                .map(|paras| max_link_id(paras))
+                .unwrap_or(0),
+            _ => 0,
+        })
         .max()
         .unwrap_or(0)
 }

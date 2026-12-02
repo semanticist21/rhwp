@@ -79,6 +79,20 @@ type PdfImportInput = [u8];
 /// 사용자 안내 거절(`HwpError::Refusal`)을 던질 때 JS `Error`의 name. 앱은 이것으로 내부 오류와 가른다.
 pub const REFUSAL_ERROR_NAME: &str = "HwpRefusal";
 
+/// 글상자 연결 API의 문단 목록 경로. 본문은 빈 배열이다.
+fn link_container_path(json: &str) -> Result<Vec<(usize, usize, usize)>, HwpError> {
+    if json
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .is_empty()
+    {
+        return Ok(Vec::new());
+    }
+    DocumentCore::parse_cell_path_json(json)
+}
+
 /// WASM에서는 JS `Error`로 던져, 받은 쪽 오류에 엔진을 부른 JS 호출 스택이 남게 한다.
 /// 사용자 안내 거절은 name을 [`REFUSAL_ERROR_NAME`]으로 바꿔 보낸다.
 #[cfg(target_arch = "wasm32")]
@@ -9808,6 +9822,93 @@ impl HwpDocument {
             section_idx as usize,
             para_idx as usize,
             control_idx as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 표 칸·머리말/꼬리말·묶음 안 글상자의 연결 상태. `container_path_json`은 글상자를 든 문단 목록의
+    /// 경로다: 본문이면 `[]`, 아니면 by-path 경로(끝 마디의 cellParaIndex는 보지 않는다).
+    /// 글상자는 그 목록 안 (문단, 컨트롤, 글상자 순번)이다. 순번은 독립 글상자 0, 묶음은 글상자 번호다.
+    #[wasm_bindgen(js_name = getTextBoxLinkAt)]
+    pub fn get_text_box_link_at(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        container_path_json: &str,
+        para_idx: u32,
+        control_idx: u32,
+        text_box_idx: u32,
+    ) -> Result<String, JsValue> {
+        let path = link_container_path(container_path_json)?;
+        Ok(self.get_text_box_link_at_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            (
+                para_idx as usize,
+                control_idx as usize,
+                text_box_idx as usize,
+            ),
+        ))
+    }
+
+    /// 같은 문단 목록 안 두 글상자를 잇는다(`linkTextBoxes`의 경로판, 경로는 `getTextBoxLinkAt`과 같다).
+    #[wasm_bindgen(js_name = linkTextBoxesAt)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn link_text_boxes_at(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        container_path_json: &str,
+        src_para_idx: u32,
+        src_control_idx: u32,
+        src_text_box_idx: u32,
+        dst_para_idx: u32,
+        dst_control_idx: u32,
+        dst_text_box_idx: u32,
+        overwrite: bool,
+    ) -> Result<String, JsValue> {
+        let path = link_container_path(container_path_json)?;
+        self.link_text_boxes_at_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            (
+                src_para_idx as usize,
+                src_control_idx as usize,
+                src_text_box_idx as usize,
+            ),
+            (
+                dst_para_idx as usize,
+                dst_control_idx as usize,
+                dst_text_box_idx as usize,
+            ),
+            overwrite,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 글상자 연결 끊기의 경로판(경로는 `getTextBoxLinkAt`과 같다).
+    #[wasm_bindgen(js_name = unlinkTextBoxAt)]
+    pub fn unlink_text_box_at(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        container_path_json: &str,
+        para_idx: u32,
+        control_idx: u32,
+        text_box_idx: u32,
+    ) -> Result<String, JsValue> {
+        let path = link_container_path(container_path_json)?;
+        self.unlink_text_box_at_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            (
+                para_idx as usize,
+                control_idx as usize,
+                text_box_idx as usize,
+            ),
         )
         .map_err(|e| e.into())
     }

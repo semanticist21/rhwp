@@ -2250,6 +2250,10 @@ impl DocumentCore {
         if caption_changed {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
+        // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다.
+        let mut textbox_path = path.clone();
+        textbox_path.push((inner_control_idx, 0, 0));
+        self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, &textbox_path);
         // 각주·미주 안 도형은 그 주석 문단을 다시 나눠 줄 높이와 어울림 둘레를 맞춘다(그림과 같다).
         if self.path_terminates_at_note(section_idx, parent_para_idx, &path) {
             if let Some(&(_, _, note_para)) = path.last() {

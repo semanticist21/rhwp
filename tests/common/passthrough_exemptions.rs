@@ -5,6 +5,18 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/textbox_link.rs",
+        "link_text_boxes_native",
+        Exempt::DelegatesTo("link_text_boxes_at_native"),
+        "본문 글상자 연결을 경로 연결 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "commands/textbox_link.rs",
+        "unlink_text_box_native",
+        Exempt::DelegatesTo("unlink_text_box_at_native"),
+        "본문 글상자 연결 끊기를 경로 끊기 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
+    ),
+    (
         "commands/footnote_ops.rs",
         "insert_text_in_footnote_native",
         Exempt::DelegatesTo("insert_text_in_footnote_at_native"),
