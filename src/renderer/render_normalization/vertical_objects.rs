@@ -16,11 +16,34 @@ pub(crate) type VerticalObject = (usize, usize, Control);
 
 fn common_of(control: &Control) -> Option<&CommonObjAttr> {
     match control {
-        Control::Table(table) if table.caption.is_none() => Some(&table.common),
-        Control::Picture(picture) if picture.caption.is_none() => Some(&picture.common),
+        Control::Table(table) => Some(&table.common),
+        Control::Picture(picture) => Some(&picture.common),
         _ => None,
     }
     .filter(|common| common.treat_as_char)
+}
+
+/// 표 옆(왼쪽·오른쪽) 캡션이 더하는 폭. 위·아래 캡션은 표 측정 높이에 이미 들어 있고, 그림은
+/// 점유 크기에 캡션이 모두 들어 있다.
+fn side_caption_hu(control: &Control) -> i32 {
+    use crate::model::shape::CaptionDirection;
+    match control {
+        Control::Table(table) => table
+            .caption
+            .as_ref()
+            .filter(|c| {
+                matches!(
+                    c.direction,
+                    CaptionDirection::Left | CaptionDirection::Right
+                )
+            })
+            .map_or(0, |c| {
+                i32::try_from(c.width)
+                    .unwrap_or(i32::MAX)
+                    .saturating_add(i32::from(c.spacing).max(0))
+            }),
+        _ => 0,
+    }
 }
 
 /// 대역으로 바꿀 개체가 있는 문단인가.
@@ -31,7 +54,7 @@ pub(crate) fn has_objects(para: &Paragraph) -> bool {
 }
 
 /// 문단의 글자처럼 둔 표·그림을 대역 그림으로 바꾸고 원래 개체를 (컨트롤 번호, 개체)로 돌려준다.
-/// ponytail: 캡션 달린 개체는 그대로 둔다(캡션 띠의 세로 자리는 따로 재야 한다).
+/// 캡션은 한컴처럼 개체와 함께 가로로 서므로 캡션까지 든 상자의 가로·세로를 바꾼다.
 pub(crate) fn stand_in(
     para: &mut Paragraph,
     styles: &ResolvedStyleSet,
@@ -47,6 +70,7 @@ pub(crate) fn stand_in(
         else {
             continue;
         };
+        let width = width.saturating_add(side_caption_hu(control));
         let common = CommonObjAttr {
             width: height.max(1) as u32,
             height: width.max(1) as u32,

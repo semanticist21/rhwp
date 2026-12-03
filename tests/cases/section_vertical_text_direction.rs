@@ -494,3 +494,109 @@ fn editing_beside_an_inline_table_keeps_its_column_thickness() {
     let thickest = para.line_segs.iter().map(|s| s.line_height).max();
     assert_eq!(thickest, Some(9070), "{:?}", para.line_segs);
 }
+
+/// 본문 글자 런 (글자, x, y) mm — 가로로 선 캡션 글자도 든다.
+fn body_texts(core: &DocumentCore) -> Vec<(String, f64, f64)> {
+    fn walk(node: &RenderNode, in_body: bool, out: &mut Vec<(String, f64, f64)>) {
+        let in_body = in_body || matches!(node.node_type, RenderNodeType::Body { .. });
+        if let (true, RenderNodeType::TextRun(run)) = (in_body, &node.node_type) {
+            if !run.text.trim().is_empty() {
+                out.push((run.text.clone(), node.bbox.x * MM, node.bbox.y * MM));
+            }
+        }
+        for child in &node.children {
+            walk(child, in_body, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &core.build_page_render_tree(0).unwrap().root,
+        false,
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn captions_stand_with_their_upright_objects() {
+    // 한컴 12.30: 캡션은 개체와 함께 가로로 선다. 그림 왼쪽 캡션은 열 두께에 들어가고(18954 =
+    // 그림 9600 + 캡션 8504 + 간격 850) 그림은 그 열 오른쪽에, 표 아래 캡션은 표 밑에 놓인다.
+    let core = open("captions.hwpx");
+    let near = |a: f64, b: f64, tolerance: f64| (a - b).abs() < tolerance;
+    let hu = |v: f64| v / 7200.0 * 25.4;
+    let objects = body_objects(&core, 0);
+    let image = objects.iter().find(|o| o.0 == "image").expect("그림");
+    let column_right = 190.0 - hu(3200.0);
+    assert!(
+        near(image.1 + image.3, column_right, 1.0),
+        "그림: {image:?}"
+    );
+    let texts = body_texts(&core);
+    let caption_left = texts
+        .iter()
+        .filter(|t| t.0.contains('그') && t.1 < image.1)
+        .map(|t| t.1)
+        .reduce(f64::min)
+        .expect("그림 캡션");
+    assert!(
+        near(caption_left, column_right - hu(18954.0), 1.5),
+        "그림 캡션 {caption_left}"
+    );
+    let table = objects.iter().find(|o| o.0 == "table").expect("표");
+    assert!(
+        near(table.1, 61.8, 1.0) && near(table.1 + table.3, 91.8, 1.0),
+        "표: {table:?}"
+    );
+    let caption = texts.iter().find(|t| t.0.contains('표')).expect("표 캡션");
+    assert!(
+        caption.2 > table.2 + table.4 && near(caption.1, table.1, 2.0),
+        "표 캡션: {caption:?}"
+    );
+    // 표 다음 열은 표 열(9070) 왼쪽: 190 - 37224 HU에서 끝나는 1000 두께 열.
+    let bracket = texts.iter().find(|t| t.0 == "괄").expect("괄");
+    assert!(
+        near(bracket.1, 190.0 - hu(37224.0) - hu(1000.0), 1.0),
+        "괄: {bracket:?}"
+    );
+}
+
+#[test]
+fn editing_beside_a_captioned_picture_counts_its_side_caption() {
+    let mut core = open("captions.hwpx");
+    core.insert_text_native(0, 2, 0, "가").unwrap();
+    let para = &core.document().sections[0].paragraphs[2];
+    let thickest = para.line_segs.iter().map(|s| s.line_height).max();
+    assert_eq!(thickest, Some(18954), "{:?}", para.line_segs);
+}
+
+#[test]
+fn clicking_a_cell_of_an_upright_table_enters_that_cell() {
+    // 세운 표의 칸을 누르면 그 칸에 들어가고, 칸 캐럿도 세운 표 안에 선다.
+    let core = open("objects.hwpx");
+    let table = *body_objects(&core, 0)
+        .iter()
+        .find(|o| o.0 == "table")
+        .expect("표");
+    let px = |mm: f64| mm / MM;
+    let hit = value(
+        core.hit_test_native(0, px(table.1 + 2.0), px(table.2 + 2.0))
+            .unwrap(),
+    );
+    assert_eq!(hit["parentParaIndex"].as_u64(), Some(5), "{hit}");
+    assert_eq!(hit["cellIndex"].as_u64(), Some(0), "{hit}");
+    let caret = value(
+        core.get_cursor_rect_in_cell_native(0, 5, 0, 0, 0, 0)
+            .unwrap(),
+    );
+    let (x, y) = (
+        caret["x"].as_f64().unwrap() * MM,
+        caret["y"].as_f64().unwrap() * MM,
+    );
+    assert!(
+        x >= table.1
+            && x <= table.1 + table.3 / 2.0
+            && y >= table.2
+            && y <= table.2 + table.4 / 2.0,
+        "칸 캐럿 ({x}, {y}) 표 {table:?}"
+    );
+}

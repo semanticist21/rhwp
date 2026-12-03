@@ -499,17 +499,12 @@ impl LayoutEngine {
                 }
                 _ => (0, 0),
             };
-            // 개체 본체를 자리 + 바깥 여백에 맞춘다.
-            if let Some(main) = placed.children.iter().find(|n| {
-                matches!(
-                    n.node_type,
-                    RenderNodeType::Table(_)
-                        | RenderNodeType::Image(_)
-                        | RenderNodeType::Placeholder(_)
-                )
-            }) {
-                let dx = area.x + hwpunit_to_px(i32::from(margin_left), self.dpi) - main.bbox.x;
-                let dy = area.y + hwpunit_to_px(i32::from(margin_top), self.dpi) - main.bbox.y;
+            // 개체와 캡션을 함께 담은 상자를 자리 + 바깥 여백에 맞춘다.
+            let left = placed.children.iter().map(|n| n.bbox.x).reduce(f64::min);
+            let top = placed.children.iter().map(|n| n.bbox.y).reduce(f64::min);
+            if let (Some(left), Some(top)) = (left, top) {
+                let dx = area.x + hwpunit_to_px(i32::from(margin_left), self.dpi) - left;
+                let dy = area.y + hwpunit_to_px(i32::from(margin_top), self.dpi) - top;
                 for n in &mut placed.children {
                     translate(n, dx, dy);
                 }
