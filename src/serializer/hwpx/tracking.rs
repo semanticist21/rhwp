@@ -619,7 +619,7 @@ mod empty_format_ranges {
                     let run = p
                         .children()
                         .filter(|n| n.is_element() && n.tag_name().name() == "run")
-                        .last()?;
+                        .next_back()?;
                     Some((
                         i,
                         run.attribute("charTcId")?.to_owned(),

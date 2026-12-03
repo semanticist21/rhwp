@@ -301,7 +301,7 @@ fn missing_embed_before_a_link_cannot_overwrite_the_following_embedding() {
     let mut source = HwpDocument::create_empty();
     source.create_blank_document().unwrap();
     for paragraph in 0..2 {
-        source.split_paragraph(0, paragraph, 0).unwrap();
+        source.split_paragraph(0, paragraph, 0, None).unwrap();
     }
     let mut link_at = None;
     for (slot, (bytes, ext)) in [(&png, "png"), (&png, "png"), (&jpg, "jpg")]
