@@ -2,6 +2,7 @@
 mod boundaries;
 mod format;
 
+use crate::document_core::helpers::text_to_logical_offset;
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -25,7 +26,7 @@ fn axis(p: &Paragraph, index: usize) -> u32 {
             .zip(p.text.chars().next_back())
             .map_or_else(
                 || p.control_utf16_positions().len() as u32 * 8,
-                |(at, c)| at + c.len_utf16() as u32,
+                |(at, c)| at + Paragraph::char_stream_len(c),
             )
     })
 }
@@ -400,8 +401,10 @@ impl DocumentCore {
         let mut removed = if end > start {
             let mut head = p.clone();
             head.tracking = None;
-            head.split_at_with(end, false);
-            let fragment = head.split_at_with(start, false);
+            let from = text_to_logical_offset(&head, start);
+            let to = text_to_logical_offset(&head, end);
+            head.split_at_with(to, false);
+            let fragment = head.split_at_with(from, false);
             if !fragment.controls.is_empty() {
                 return Err(unsupported());
             }
@@ -587,12 +590,17 @@ fn resolve_paragraph(
             p.tracking.as_mut().unwrap().items.remove(i);
             if show {
                 // 갈라진 경계에 놓인 다른 표지는 저장 순서에 따라 원문 앞이나 뒤에 남긴다.
+                let split = text_to_logical_offset(p, index);
                 let mut tracking = p.tracking.take().unwrap();
                 let mut later = tracking.items.split_off(i);
-                let right = p.split_at_with(index, false);
+                let right = p.split_at_with(split, false);
                 p.merge_from(&fragment);
                 p.merge_from(&right);
-                let length = fragment.text.encode_utf16().count() as u32;
+                let length = fragment
+                    .text
+                    .chars()
+                    .map(Paragraph::char_stream_len)
+                    .sum::<u32>();
                 for m in &mut later {
                     m.pos += length;
                 }
@@ -1284,6 +1292,62 @@ mod tests {
             .unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "원문");
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+    }
+
+    #[test]
+    fn rejecting_recorded_deletions_restores_tabs_and_text_after_inline_controls() {
+        let date = "2026-12-02T06:15:00Z";
+        for (original, deletions, edited, footnote) in [
+            ("앞가\t나사뒤", &[(1, 4), (2, 3)][..], "앞사", false),
+            ("앞가\t", &[(2, 3)], "앞가", false),
+            ("가나다라마바사", &[(3, 5)], "가나다바사", true),
+        ] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, original).unwrap();
+            if footnote {
+                core.insert_footnote_native(0, 0, 1).unwrap();
+            }
+            for &(from, to) in deletions {
+                core.record_text_edit(0, 0, &[], from, to, "", "검토자", date, true)
+                    .unwrap();
+            }
+
+            for format in ["live", "HWP", "HWPX"] {
+                let mut reviewed = match format {
+                    "HWP" => DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap(),
+                    "HWPX" => {
+                        DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
+                    }
+                    _ => {
+                        let mut copy = DocumentCore::new_empty();
+                        copy.set_document(core.document.clone());
+                        copy
+                    }
+                };
+                assert_eq!(reviewed.document.sections[0].paragraphs[0].text, edited);
+                for step in 0..deletions.len() {
+                    reviewed
+                        .decide_text_change(1, false)
+                        .unwrap_or_else(|error| {
+                            panic!("format={format} original={original:?} step={step}: {error}")
+                        });
+                }
+                let paragraph = &reviewed.document.sections[0].paragraphs[0];
+                assert_eq!(paragraph.text, original, "format={format}");
+                assert!(!tc::has_changes(&reviewed.document.doc_info));
+                if footnote {
+                    let position = paragraph
+                        .controls
+                        .iter()
+                        .zip(paragraph.control_text_positions())
+                        .find_map(|(control, pos)| {
+                            matches!(control, Control::Footnote(_)).then_some(pos)
+                        });
+                    assert_eq!(position, Some(1), "format={format}");
+                }
+            }
+        }
     }
 
     #[test]

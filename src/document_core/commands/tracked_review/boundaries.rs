@@ -264,16 +264,8 @@ pub(super) fn resolve(
                 if let Some(flag) = meta.raw_header_extra.get_mut(10) {
                     *flag &= !1;
                 }
-                let split = p.control_text_positions();
                 // 실제 분할은 글자와 인라인 개체가 함께 쓰는 캐럿 축을 받는다.
-                let split = char_index
-                    + p.controls
-                        .iter()
-                        .zip(split)
-                        .filter(|(ctrl, at)| {
-                            *at < char_index && Paragraph::occupies_split_slot(ctrl)
-                        })
-                        .count();
+                let split = text_to_logical_offset(p, char_index);
                 let following_start = boundary + 1;
                 if accept
                     && history.items[following_start..]
