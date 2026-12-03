@@ -559,8 +559,22 @@ impl DocumentCore {
         if start_para_idx == end_para_idx && start_logical == end_logical {
             return Ok(super::super::helpers::json_ok_with("\"text\":\"\""));
         }
-        if has_only_inline_forms(para(start_para_idx).unwrap())
-            || has_only_inline_forms(para(end_para_idx).unwrap())
+        let split_by_caret = |paragraph: &Paragraph| {
+            // 글자가 없는 문단의 원시 위치는 개체 순서를 나타낸다. 문단 나누기와
+            // 같은 캐럿 축을 써 맞붙은 인라인 개체 사이를 가른다.
+            has_only_inline_forms(paragraph)
+                || (paragraph.text.is_empty()
+                    && paragraph.char_offsets.is_empty()
+                    && paragraph.field_ranges.is_empty()
+                    && paragraph.orphan_field_ends.is_empty()
+                    && paragraph.controls.iter().any(Control::is_logical_inline)
+                    && paragraph.controls.iter().all(|ctrl| {
+                        ctrl.is_logical_inline()
+                            || matches!(ctrl, Control::SectionDef(_) | Control::ColumnDef(_))
+                    }))
+        };
+        if split_by_caret(para(start_para_idx).unwrap())
+            || split_by_caret(para(end_para_idx).unwrap())
         {
             let mut selected = Vec::new();
             for index in start_para_idx..=end_para_idx {
@@ -579,8 +593,8 @@ impl DocumentCore {
                 } else {
                     logical_paragraph_length(paragraph)
                 };
-                if has_only_inline_forms(paragraph) {
-                    // 같은 글자 자리의 양식도 문단 경계에서 각 논리 칸으로 나눈다.
+                if split_by_caret(paragraph) {
+                    // 양식과 글자 없이 맞붙은 개체를 각 캐럿 자리에서 자른다.
                     let mut fragment = paragraph.clone();
                     fragment.split_at(to);
                     if from > 0 {
