@@ -300,17 +300,36 @@ fn missing_embed_before_a_link_cannot_overwrite_the_following_embedding() {
     let new_path = "C:/fixtures/other.png";
     let mut source = HwpDocument::create_empty();
     source.create_blank_document().unwrap();
+    for paragraph in 0..2 {
+        source.split_paragraph(0, paragraph, 0).unwrap();
+    }
+    let mut link_at = None;
     for (slot, (bytes, ext)) in [(&png, "png"), (&png, "png"), (&jpg, "jpg")]
         .into_iter()
         .enumerate()
     {
         let placed = source
-            .insert_picture(0, 0, 0, "", bytes, 3000, 3000, 2, 3, ext, "", None, None)
+            .insert_picture(
+                0,
+                slot as u32,
+                0,
+                "",
+                bytes,
+                3000,
+                3000,
+                2,
+                3,
+                ext,
+                "",
+                None,
+                None,
+            )
             .unwrap();
         if slot == 1 {
             let item: serde_json::Value = serde_json::from_str(&placed).unwrap();
             let paragraph = item["paraIdx"].as_u64().unwrap() as u32;
             let control = item["controlIdx"].as_u64().unwrap() as u32;
+            link_at = Some((paragraph as usize, control as usize));
             source
                 .link_picture_image(0, paragraph, "", control, original_path)
                 .unwrap();
@@ -332,6 +351,9 @@ fn missing_embed_before_a_link_cannot_overwrite_the_following_embedding() {
     assert_eq!(doc.document().bin_data_content[1].id, 2);
     assert_eq!(doc.document().bin_data_content[1].data.load(), jpg);
     assert!(doc.set_image_data_link_native(2, new_path).is_err());
+    assert!(doc.set_image_data_link_native(2, "").is_err());
+    let (para, ctrl) = link_at.unwrap();
+    assert!(doc.embed_picture_image_native(0, para, &[], ctrl).is_err());
     assert_eq!(
         doc.reload_external_image_by_key("binData:2", &png, new_path),
         0
