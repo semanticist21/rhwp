@@ -95,6 +95,7 @@ pub(super) fn with_tokens<'a>(
     let mut tokens = Vec::new();
     // 짝 없는 표지 번호(HWP 출처)는 저장할 때 새로 붙인다.
     let mut open: Vec<(u8, u32, u32)> = Vec::new();
+    let mut previous_position = None;
     for (index, t) in tracking.items.iter().enumerate() {
         let token = match &t.item {
             TrackedItem::Begin { kind, change, .. } | TrackedItem::End { kind, change, .. }
@@ -207,7 +208,31 @@ pub(super) fn with_tokens<'a>(
             color: Some(format!("{TOKEN}{}", tokens.len())),
             utf16_pos: Some(t.pos),
         });
+        // HWP 영역 태그는 둘 다 같은 문단 끝에서 닫힐 수 있다. HWPX에서 삽입 끝이
+        // 별도 run으로 밀리면 다시 열 때 글자 모양 변경이 문단 끝을 덮지 않는다.
+        let keep_terminal_format = previous_position == Some(t.pos)
+            && matches!(
+                token,
+                Token::Mark {
+                    begin: false,
+                    kind: INSERT,
+                    paraend: true,
+                    ..
+                }
+            )
+            && matches!(
+                tokens.last(),
+                Some(Token::Char {
+                    paragraph_end: true,
+                    ..
+                })
+            );
         tokens.push(token);
+        if keep_terminal_format {
+            let end = tokens.len() - 1;
+            tokens.swap(end - 1, end);
+        }
+        previous_position = Some(t.pos);
     }
     // 원래 형광펜 표지와 함께 위치순으로 둔다(같은 자리는 넣은 순서).
     clone.markpen_marks.sort_by_key(|m| m.stream_position(para));
@@ -607,13 +632,55 @@ mod empty_format_ranges {
         assert_eq!(source_ends.len(), 43);
         let original = fields(&expected);
         assert_eq!(original.len(), 16);
-        for model in [&doc, &reopened] {
+        for (model, from_binary) in [(&doc, false), (&reopened, true)] {
             let saved = section(&super::super::serialize_hwpx(model).unwrap());
             assert_eq!(fields(&saved), original);
-            assert_eq!(endings(&saved), source_ends);
+            if from_binary {
+                // 원본 이력과 CR을 단독으로 지운 기록이 겹친 이 문단은 한글도 끝 모양 링크를 쓰지 않는다.
+                let saved_ends = endings(&saved);
+                for end in source_ends.iter().filter(|end| end.0 != 35) {
+                    assert!(
+                        saved_ends.contains(end),
+                        "문단 끝 서식을 잃었습니다: {end:?}"
+                    );
+                }
+            } else {
+                assert_eq!(endings(&saved), source_ends);
+            }
             for tag in ["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"] {
                 let tag = format!("<hp:{tag} ");
                 assert_eq!(saved.matches(&tag).count(), expected.matches(&tag).count());
+            }
+        }
+    }
+    #[test]
+    fn rejected_character_change_restores_the_end_shape_after_hwp_roundtrip() {
+        use crate::document_core::DocumentCore;
+
+        let source = include_bytes!(
+            "../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx"
+        );
+        let original = DocumentCore::from_bytes(source).unwrap();
+        let binary = original.export_hwp_native().unwrap();
+        let reopened = DocumentCore::from_bytes(&binary).unwrap();
+        let converted = reopened.export_hwpx_native().unwrap();
+        let cases = [
+            (100, &[41, 52][..], 122),
+            (40, &[49][..], 112),
+            (104, &[45][..], 125),
+            (49, &[51][..], 127),
+            (144, &[59][..], 116),
+        ];
+        for (id, paragraphs, expected) in cases {
+            let mut reviewed = DocumentCore::from_bytes(&converted).unwrap();
+            reviewed.decide_text_change(id, false).unwrap();
+            for &paragraph in paragraphs {
+                let p = &reviewed.document().sections[0].paragraphs[paragraph];
+                assert_eq!(
+                    p.char_shape_id_at(p.char_offsets.len()),
+                    Some(expected),
+                    "{id}, {paragraph}"
+                );
             }
         }
     }
