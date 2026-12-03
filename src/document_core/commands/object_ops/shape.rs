@@ -2231,16 +2231,19 @@ impl DocumentCore {
             .unwrap_or(-1)
     }
 
-    /// 개체가 실제로 그려진 쪽 번호와 개체 틀의 왼쪽 위 꼭짓점 (쪽 절대 좌표, HWPUNIT).
+    /// 개체가 실제로 그려진 쪽 번호, 개체 틀의 왼쪽 위 꼭짓점 (쪽 절대 좌표, HWPUNIT)과 그려진 틀 높이.
     /// 회전·대칭된 도형은 현재 크기 상자를 틀 중심에 그리므로 노드 중심에서 틀 크기의 반을 뺀다.
+    /// 넘친 글로 자란 글상자는 위 변을 둔 채 아래로 늘어나 그려지므로, 돌리지 않았으면 그려진 위 변이
+    /// 틀 위 변이고 높이는 자란 높이다(한컴 12.30도 이 높이로 묶음 상자를 잡는다).
     fn rendered_object_origin_hu(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
-        common: &crate::model::shape::CommonObjAttr,
-    ) -> Option<(u32, (i32, i32))> {
+        shape: &crate::model::shape::ShapeObject,
+    ) -> Option<(u32, (i32, i32), i32)> {
         use crate::renderer::render_tree::{doc_path_for_node, RenderNode, RenderNodeType};
+        let common = shape.common();
 
         fn find(node: &RenderNode, key: [usize; 3]) -> Option<&RenderNode> {
             if node.node_type.is_page_area()
@@ -2301,11 +2304,20 @@ impl DocumentCore {
             }
             let cx = node.bbox.x + node.bbox.width / 2.0;
             let cy = node.bbox.y + node.bbox.height / 2.0;
+            let frame_h = common.height as i32;
+            let drawn_h = crate::renderer::px_to_hwpunit(node.bbox.height, self.dpi);
+            let grown = drawn_h > frame_h + 1
+                && shape.shape_attr().rotation_angle == 0
+                && shape.drawing().is_some_and(|d| d.text_box.is_some());
             let origin = (
                 crate::renderer::px_to_hwpunit(cx, self.dpi) - common.width as i32 / 2,
-                crate::renderer::px_to_hwpunit(cy, self.dpi) - common.height as i32 / 2,
+                if grown {
+                    crate::renderer::px_to_hwpunit(node.bbox.y, self.dpi)
+                } else {
+                    crate::renderer::px_to_hwpunit(cy, self.dpi) - frame_h / 2
+                },
             );
-            placement = Some((page, origin));
+            placement = Some((page, origin, if grown { drawn_h } else { frame_h }));
         }
         placement
     }
@@ -2580,9 +2592,9 @@ impl DocumentCore {
         // 배치를 확인할 수 없는 대상도 문서를 수정하기 전에 거절한다.
         let mut on_page = None;
         let mut origins = Vec::with_capacity(items.len());
-        for (pi, ci, shape) in &items {
-            let (page, origin) = self
-                .rendered_object_origin_hu(section_idx, *pi, *ci, shape.common())
+        for (pi, ci, shape) in &mut items {
+            let (page, origin, drawn_h) = self
+                .rendered_object_origin_hu(section_idx, *pi, *ci, shape)
                 .ok_or_else(|| {
                     HwpError::RenderError(format!(
                         "개체 ({pi},{ci})가 배치된 쪽을 확인할 수 없습니다"
@@ -2594,6 +2606,14 @@ impl DocumentCore {
                 ));
             }
             on_page = Some(page);
+            // 한컴 12.30처럼 넘친 글로 자라 그려진 글상자는 자란 높이를 묶음 자식 크기 행렬에 새긴다
+            // (14000×7000 → 세로 배율 4.109428). 묶음 상자도 이 높이까지 덮는다.
+            if drawn_h > shape.common().height as i32 {
+                shape.common_mut().height = drawn_h as u32;
+                let sa = shape.shape_attr_mut();
+                sa.current_height = drawn_h as u32;
+                sa.rotation_center.y = drawn_h / 2;
+            }
             origins.push(origin);
         }
         // HWP 묶음 자식은 캡션을 가질 수 없다. 사용자 결정대로 캡션은 묶음 안의 글상자 자식으로 바꿔 글·글자·

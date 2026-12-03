@@ -132,9 +132,27 @@ fn two_boxes() -> (DocumentCore, (usize, usize), (usize, usize)) {
 
 /// 너비가 `width_a`·`width_b`(HWPUNIT)인 왼쪽·오른쪽 글상자. 왼쪽에 긴 글 한 문단이 있다.
 fn two_boxes_sized(width_a: u32, width_b: u32) -> (DocumentCore, (usize, usize), (usize, usize)) {
+    let (mut doc, a, b) = empty_boxes(width_a, width_b, 0);
+    doc.insert_text_in_cell_by_path(
+        0,
+        a.0,
+        &[(a.1, 0, 0)],
+        0,
+        &"가나다라마바사아자차카타파하 ".repeat(30),
+    )
+    .unwrap();
+    (doc, a, b)
+}
+
+/// 빈 왼쪽 글상자(0, 0)와 오른쪽 글상자(24000, `b_y`). 높이는 7000이다.
+fn empty_boxes(
+    width_a: u32,
+    width_b: u32,
+    b_y: u32,
+) -> (DocumentCore, (usize, usize), (usize, usize)) {
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().unwrap();
-    let mut make = |doc: &mut DocumentCore, x: u32, width: u32| {
+    let mut make = |doc: &mut DocumentCore, x: u32, y: u32, width: u32| {
         let r = doc
             .create_shape_control_native(
                 0,
@@ -143,7 +161,7 @@ fn two_boxes_sized(width_a: u32, width_b: u32) -> (DocumentCore, (usize, usize),
                 width,
                 7000,
                 x,
-                0,
+                y,
                 false,
                 "InFrontOfText",
                 "textbox",
@@ -154,22 +172,14 @@ fn two_boxes_sized(width_a: u32, width_b: u32) -> (DocumentCore, (usize, usize),
             .unwrap();
         (number(&r, "paraIdx"), number(&r, "controlIdx"))
     };
-    let a = make(&mut doc, 0, width_a);
-    let b = make(&mut doc, 24000, width_b);
+    let a = make(&mut doc, 0, 0, width_a);
+    let b = make(&mut doc, 24000, b_y, width_b);
     // 뒤 도형이 앞 문단 컨트롤 앞에 들어가면 앞 번호가 밀린다.
     let a = if a.0 == b.0 && b.1 <= a.1 {
         (a.0, a.1 + 1)
     } else {
         a
     };
-    doc.insert_text_in_cell_by_path(
-        0,
-        a.0,
-        &[(a.1, 0, 0)],
-        0,
-        &"가나다라마바사아자차카타파하 ".repeat(30),
-    )
-    .unwrap();
     (doc, a, b)
 }
 
@@ -472,21 +482,60 @@ fn text_boxes_link_inside_a_header() {
     assert_path_link(doc, hp, (hc, 0), true);
 }
 
+/// (묶음 높이, 글상자 순번마다 묶음 안에 그려지는 높이) — 묶음 자식 높이는 원본 높이 × 세로 배율이다.
+fn group_heights(core: &DocumentCore) -> (u32, Vec<i64>) {
+    use rhwp::model::control::Control;
+    use rhwp::model::shape::ShapeObject;
+    for para in &core.document().sections[0].paragraphs {
+        for control in &para.controls {
+            if let Control::Shape(shape) = control {
+                if let ShapeObject::Group(g) = shape.as_ref() {
+                    let boxes = (0..shape.textbox_shape_count())
+                        .map(|k| {
+                            let sa = shape.textbox_shape_at(k).unwrap().shape_attr();
+                            (f64::from(sa.original_height) * sa.render_sy).round() as i64
+                        })
+                        .collect();
+                    return (g.common.height, boxes);
+                }
+            }
+        }
+    }
+    panic!("묶음이 없다");
+}
+
+/// 묶음 안 글상자도 잇는다. 한컴 12.30(2026-12-03 맥미니)은 묶음 안 연결의 마지막 글상자가 남은 글에
+/// 맞춰 자란 높이를 그 자식의 크기 행렬과 묶음 크기에 새겨 저장한다
+/// (`tests/fixtures/group_linked_textbox_hancom.hwp(x)`: 14000×7000 → 22366, 묶음 38000×25366).
+/// 새기지 않은 저장본은 한컴이 그 글상자에 첫 줄부터 다시 그렸다.
 #[test]
 fn text_boxes_link_inside_a_group() {
-    let (mut doc, a, b) = two_boxes();
+    let (mut doc, a, b) = empty_boxes(14000, 14000, 3000);
     let g = doc.group_shapes_native(0, &[a, b]).unwrap();
     let (gp, gc) = (number(&g, "paraIdx"), number(&g, "controlIdx"));
-    // 글이 든 글상자의 묶음 안 순번.
-    let has_text = |doc: &DocumentCore, k: usize| {
-        rhwp::model::textbox_link::text_box_at(&doc.document().sections[0].paragraphs, (gp, gc, k))
-            .is_some_and(|tb| tb.paragraphs.iter().any(|p| !p.text.is_empty()))
+    // 왼쪽 글상자의 묶음 안 순번.
+    let first = {
+        let paras = &doc.document().sections[0].paragraphs;
+        let left = |k: usize| match &paras[gp].controls[gc] {
+            rhwp::model::control::Control::Shape(s) => {
+                s.textbox_shape_at(k).unwrap().shape_attr().render_tx
+            }
+            _ => unreachable!(),
+        };
+        usize::from(left(1) < left(0))
     };
-    let first = if has_text(&doc, 0) { 0 } else { 1 };
     let res = doc
         .link_text_boxes_at_native(0, gp, &[], (gp, gc, first), (gp, gc, 1 - first), false)
         .unwrap();
     assert_eq!(res, r#"{"ok":true}"#);
+    doc.insert_text_in_cell_by_path(
+        0,
+        gp,
+        &[(gc, first, 0)],
+        0,
+        &format!("{}왼쪽 글상자", "가나다라마바사 ".repeat(30)),
+    )
+    .unwrap();
     let check = |core: &DocumentCore, label: &str| {
         let runs = path_runs(core);
         let head: Vec<_> = runs
@@ -499,12 +548,140 @@ fn text_boxes_link_inside_a_group() {
             "{label}: 넘친 글이 묶음 안 다음 글상자에 첫 글상자 경로로 그려진다 {runs:?}"
         );
     };
+    let hancom = |name: &str| {
+        let (height, mut boxes) = group_heights(&load(name));
+        boxes.sort();
+        (height, boxes)
+    };
+    for name in [
+        "group_linked_textbox_hancom.hwp",
+        "group_linked_textbox_hancom.hwpx",
+    ] {
+        assert_eq!(hancom(name), (25366, vec![7000, 22366]), "{name}");
+    }
+    let ours = |core: &DocumentCore| {
+        let (height, mut boxes) = group_heights(core);
+        boxes.sort();
+        (height, boxes)
+    };
     check(&doc, "연결");
+    assert_eq!(
+        ours(&doc),
+        (25366, vec![7000, 22366]),
+        "연결 뒤 자란 마지막 글상자"
+    );
     for bytes in [
         doc.export_hwp_native().unwrap(),
         doc.export_hwpx_native().unwrap(),
     ] {
-        check(&DocumentCore::from_bytes(&bytes).unwrap(), "다시 연 문서");
+        let again = DocumentCore::from_bytes(&bytes).unwrap();
+        check(&again, "다시 연 문서");
+        assert_eq!(ours(&again), (25366, vec![7000, 22366]), "다시 연 문서");
+    }
+    // 한컴 저장본(묶음 현재 크기 0)에 이어 친 글도 마지막 글상자와 묶음을 함께 키운다.
+    for name in [
+        "group_linked_textbox_hancom.hwp",
+        "group_linked_textbox_hancom.hwpx",
+    ] {
+        let mut core = load(name);
+        let (p, c, k) = core.document().sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(p, para)| {
+                para.controls
+                    .iter()
+                    .enumerate()
+                    .map(move |(c, x)| (p, c, x))
+            })
+            .find_map(|(p, c, control)| {
+                let rhwp::model::control::Control::Shape(s) = control else {
+                    return None;
+                };
+                (0..s.textbox_shape_count())
+                    .find(|&k| {
+                        let drawing = s.textbox_shape_at(k).and_then(|b| b.drawing());
+                        drawing
+                            .and_then(|d| d.text_box.as_ref())
+                            .is_some_and(|t| t.paragraphs.iter().any(|p| !p.text.is_empty()))
+                    })
+                    .map(|k| (p, c, k))
+            })
+            .expect("글이 든 글상자");
+        core.insert_text_in_cell_by_path(0, p, &[(c, k, 0)], 0, &"가나다라마바사 ".repeat(10))
+            .unwrap();
+        let (height, boxes) = ours(&core);
+        assert!(
+            height > 25366 && boxes[0] == 7000 && i64::from(height) == boxes[1] + 3000,
+            "{name}: 이어 친 글 {height} {boxes:?}"
+        );
+    }
+}
+
+/// 크기를 바꾼 묶음과 묶음 안 묶음에서도 마지막 글상자가 남은 글만큼 자라고, 글상자를 품은 묶음마다
+/// 틀이 함께 늘며, 저장본이 같은 크기로 열린다.
+#[test]
+fn last_linked_box_grows_in_resized_and_nested_groups() {
+    for nested in [false, true] {
+        let (mut doc, a, b) = empty_boxes(14000, 14000, 3000);
+        let g = doc.group_shapes_native(0, &[a, b]).unwrap();
+        let mut at = (number(&g, "paraIdx"), number(&g, "controlIdx"));
+        if nested {
+            let r = doc
+                .create_shape_control_native(
+                    0,
+                    0,
+                    0,
+                    3000,
+                    2000,
+                    0,
+                    8000,
+                    false,
+                    "InFrontOfText",
+                    "rectangle",
+                    false,
+                    false,
+                    &[],
+                )
+                .unwrap();
+            let rect = (number(&r, "paraIdx"), number(&r, "controlIdx"));
+            if rect.0 == at.0 && rect.1 <= at.1 {
+                at.1 += 1;
+            }
+            let g = doc.group_shapes_native(0, &[at, rect]).unwrap();
+            at = (number(&g, "paraIdx"), number(&g, "controlIdx"));
+        } else {
+            let (height, _) = group_heights(&doc);
+            doc.set_shape_properties_native(
+                0,
+                at.0,
+                at.1,
+                &format!(r#"{{"height":{}}}"#, height * 3 / 2),
+            )
+            .unwrap();
+        }
+        let before = group_heights(&doc);
+        let (p, c) = at;
+        doc.link_text_boxes_at_native(0, p, &[], (p, c, 0), (p, c, 1), false)
+            .unwrap();
+        doc.insert_text_in_cell_by_path(0, p, &[(c, 0, 0)], 0, &"가나다라마바사 ".repeat(30))
+            .unwrap();
+        let after = group_heights(&doc);
+        assert!(
+            after.1[0] == before.1[0] && after.1[1] > before.1[1] + 7000 && after.0 > before.0,
+            "묶음 안 묶음 {nested}: {before:?} → {after:?}"
+        );
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let again = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                group_heights(&again),
+                after,
+                "다시 연 문서(묶음 안 묶음 {nested})"
+            );
+        }
     }
 }
 

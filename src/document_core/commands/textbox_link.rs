@@ -21,6 +21,7 @@ use crate::renderer::composer::{
 type Path = [(usize, usize, usize)];
 
 /// 묶음 자식은 독립 개체 크기가 없어 원본 크기와 묶음 배율로 잰다(`cell_metrics_for_control`과 같다).
+/// 한컴 12.30도 배율을 곱한 높이의 소수를 버린다(7000 × 4.109428 → 28765라 28766을 채우던 마지막 줄이 넘어간다).
 fn box_height(control: &Control, k: usize) -> Option<i32> {
     let Control::Shape(shape) = control else {
         return None;
@@ -326,6 +327,15 @@ impl DocumentCore {
             return;
         }
         self.relayout_linked_paragraphs(sec, parent, path, &chain, &heights);
+        let last = chain[chain.len() - 1];
+        if let Some(needed) = self
+            .link_paragraphs(sec, parent, path)
+            .and_then(|paras| last_box_text_height(paras, &chain))
+        {
+            if let Some(paras) = self.link_paragraphs_mut(sec, parent, path) {
+                grow_last_group_box(paras, last, needed);
+            }
+        }
     }
 
     /// 첫 글상자 문단을 줄 나눔·세로 위치까지 다시 짜서 글상자 `chain`에 나눈다.
@@ -433,6 +443,114 @@ impl DocumentCore {
             para.cell_vpos_reset = None;
         }
         self.mark_paragraph_dirty(sec, if path.is_empty() { head.0 } else { parent });
+    }
+}
+
+/// 묶음 안 연결의 마지막 글상자가 남은 글을 다 담는 높이(여백 포함, HWPUNIT). 가로쓰기만 잰다.
+fn last_box_text_height(paras: &[Paragraph], chain: &[BoxKey]) -> Option<i32> {
+    let last = *chain.last()?;
+    match paras.get(last.0)?.controls.get(last.1)? {
+        Control::Shape(shape) if matches!(shape.as_ref(), ShapeObject::Group(_)) => {}
+        _ => return None,
+    }
+    let head = textbox_link::text_box_at(paras, chain[0])?;
+    if head.list_attr & 0x07 != 0 {
+        return None;
+    }
+    // 마지막 조각의 줄 세로 위치는 그 글상자 위에서 잰 값이다(`distribute_lines`).
+    let slices = textbox_link::split_lines(&head.paragraphs, chain.len());
+    let text = slices
+        .last()?
+        .iter()
+        .flat_map(|&(p, start, end)| {
+            let segs = &head.paragraphs[p].line_segs;
+            let end = end.min(segs.len());
+            &segs[start.min(end)..end]
+        })
+        .map(|line| line.vertical_pos + line.line_height)
+        .max()?;
+    let tb = textbox_link::text_box_at(paras, last)?;
+    Some(text + i32::from(tb.margin_top) + i32::from(tb.margin_bottom))
+}
+
+/// 한컴 12.30은 묶음 안 연결의 마지막 글상자가 남은 글에 맞춰 자란 높이를 그 자식의 크기 행렬과
+/// 묶음 크기에 새겨 저장한다(14000×7000 → 세로 배율 3.195143, 묶음 38000×25366). 새기지 않으면
+/// 한컴은 그 글상자에 첫 줄부터 다시 그린다. 묶음 밖 글상자는 그릴 때 자라므로 여기서 두지 않는다.
+/// 줄이지는 않는다.
+// ponytail: 돌리거나 뒤집은 글상자는 키우지 않는다. 글상자 글 높이(`box_height`)도 회전을 재지 않는다.
+fn grow_last_group_box(paras: &mut [Paragraph], (p, c, mut k): BoxKey, needed: i32) {
+    let Some(Control::Shape(shape)) = paras.get_mut(p).and_then(|para| para.controls.get_mut(c))
+    else {
+        return;
+    };
+    let Some(child) = shape.textbox_shape_at_mut(k) else {
+        return;
+    };
+    let sa = child.shape_attr();
+    let drawn = f64::from(sa.original_height) * sa.render_sy;
+    if child.common().size_protect
+        || sa.render_b != 0.0
+        || sa.render_c != 0.0
+        || drawn <= 0.0
+        || drawn.round() as i32 >= needed
+    {
+        return;
+    }
+    let bottom = sa.render_ty + f64::from(needed);
+    child.common_mut().height = needed as u32;
+    let sa = child.shape_attr_mut();
+    scale_own_height(sa, f64::from(needed) / drawn);
+    sa.current_height = needed as u32;
+    sa.rotation_center.y = needed / 2;
+
+    // 글상자를 품은 묶음마다 틀 아래를 늘린다. 현재 크기와 원본 크기의 배율은 지킨다.
+    let mut shape = shape.as_mut();
+    while let ShapeObject::Group(group) = shape {
+        let sa = &mut group.shape_attr;
+        let frame = f64::from(sa.original_height) * sa.render_sy;
+        let height = bottom - sa.render_ty;
+        if frame > 0.0 && height > frame + 0.5 {
+            let grow = |v: u32| (f64::from(v) * height / frame).round() as u32;
+            sa.original_height = grow(sa.original_height);
+            sa.current_height = grow(sa.current_height);
+            group.common.height = height.round() as u32;
+            sa.rotation_center.y = (group.common.height / 2) as i32;
+        }
+        let mut next = None;
+        for child in &mut group.children {
+            let count = child.textbox_shape_count();
+            if k < count {
+                next = Some(child);
+                break;
+            }
+            k -= count;
+        }
+        let Some(child) = next else {
+            return;
+        };
+        shape = child;
+    }
+}
+
+/// 묶음 자식을 제 위쪽 변에 둔 채 세로로 늘인다. 자식 자신의 크기 행렬(마지막 쌍)에 배율을 새긴다.
+fn scale_own_height(sa: &mut crate::model::shape::ShapeComponentAttr, factor: f64) {
+    sa.render_b *= factor;
+    sa.render_sy *= factor;
+    // 개수(2바이트), 이동, (크기, 회전) 쌍. 행렬은 f64 여섯 개다. 없으면 저장기가 합성 행렬로 만든다.
+    const MATRIX: usize = 6 * 8;
+    let raw = &mut sa.raw_rendering;
+    if raw.len() < 2 + 3 * MATRIX {
+        return;
+    }
+    let pairs = usize::from(u16::from_le_bytes([raw[0], raw[1]]));
+    let end = 2 + MATRIX + pairs * 2 * MATRIX;
+    if pairs == 0 || raw.len() < end {
+        return;
+    }
+    for column in [1, 4] {
+        let at = end - 2 * MATRIX + column * 8;
+        let v = f64::from_le_bytes(raw[at..at + 8].try_into().expect("8바이트"));
+        raw[at..at + 8].copy_from_slice(&(v * factor).to_le_bytes());
     }
 }
 
