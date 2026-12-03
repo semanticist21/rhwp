@@ -674,6 +674,50 @@ mod tests {
     }
 
     #[test]
+    fn formatting_decision_and_subsequent_text_edits_preserve_visible_paragraphs_on_save() {
+        let visible = |core: &DocumentCore| {
+            core.document.sections[0]
+                .paragraphs
+                .iter()
+                .map(|paragraph| paragraph.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let reopen = |core: &DocumentCore| {
+            DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
+        };
+        for id in [39, 79] {
+            let mut core = DocumentCore::from_bytes(HWPX).unwrap();
+            let original = visible(&core);
+            assert_eq!(original.len(), 99);
+            let p = core
+                .verified_format(id)
+                .unwrap()
+                .locations
+                .remove(0)
+                .paragraph;
+
+            core.decide_text_change(id, false).unwrap();
+            assert_eq!(visible(&reopen(&core)), original, "format only: {id}");
+
+            // 옛 줄 183은 48글자를 앞에 넣으면 뒤 저장 문단의 첫 가시 글에 걸린다.
+            for prefix in ["ㅁ".repeat(48), "앞".repeat(128)] {
+                let mut saved = reopen(&core);
+                saved.insert_text_native(0, p, 0, &prefix).unwrap();
+                let mut expected = original.clone();
+                expected[p].insert_str(0, &prefix);
+                assert_eq!(visible(&saved), expected);
+                let mut edited = reopen(&saved);
+                assert_eq!(visible(&edited), expected, "insert: {id}, {}", prefix.len());
+                edited
+                    .delete_text_native(0, p, 0, prefix.chars().count())
+                    .unwrap();
+                assert_eq!(visible(&edited), original);
+                assert_eq!(visible(&reopen(&edited)), original, "delete: {id}");
+            }
+        }
+    }
+
+    #[test]
     fn format_review_refuses_orphans_and_does_not_decide_only_the_visible_part() {
         let mut core = DocumentCore::from_bytes(HWPX).unwrap();
         assert!(!core.verified_format(27).unwrap().complete);

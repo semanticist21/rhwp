@@ -355,8 +355,21 @@ impl ParagraphTracking {
         0
     }
 
+    fn stored_width(entry: &TrackedAt) -> u32 {
+        match &entry.item {
+            TrackedItem::Hidden(original) => original.char_count.saturating_sub(1),
+            TrackedItem::Break(_) => 1,
+            _ => 0,
+        }
+    }
+
     /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.
     pub fn insert(&mut self, at: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        self.keep_hwpx_join_lines = false;
+        let mut stored_at = at;
         let mut index = 0;
         while index < self.items.len() {
             let group = Self::boundary_len(&self.items[index..]);
@@ -364,6 +377,8 @@ impl ParagraphTracking {
                 for item in &mut self.items[index..index + group] {
                     if item.pos >= at {
                         item.pos += len;
+                    } else {
+                        stored_at += Self::stored_width(item);
                     }
                 }
                 index += group;
@@ -374,14 +389,48 @@ impl ParagraphTracking {
                         && matches!(entry.item, TrackedItem::End { paraend: true, .. }))
                 {
                     entry.pos += len;
+                } else {
+                    stored_at += Self::stored_width(entry);
                 }
                 index += 1;
+            }
+        }
+        // 저장 줄은 숨은 글과 CR도 센다. 삽입점에 시작하는 줄은 그 자리에 둔다.
+        for line in &mut self.hwpx_source_lines {
+            if line.text_start > stored_at {
+                line.text_start += len;
             }
         }
     }
 
     /// `[start, end)`가 지워졌다. 그 안의 항목은 지운 자리로 모여 순서대로 남는다.
     pub fn delete(&mut self, start: u32, end: u32) {
+        if start >= end {
+            return;
+        }
+        self.keep_hwpx_join_lines = false;
+        for line in &mut self.hwpx_source_lines {
+            // 한 줄 시작 전까지 포함된 숨은 조각·CR을 빼면 같은 자리의 보이는 글 축이다.
+            // 줄 시작과 같은 자리에 숨은 조각 일부가 있는 경우에도 보이는 글만 지운다.
+            let mut hidden = 0;
+            for entry in &self.items {
+                let width = Self::stored_width(entry);
+                if width == 0 {
+                    continue;
+                }
+                let stored = entry.pos + hidden;
+                if stored >= line.text_start {
+                    break;
+                }
+                let before_line = width.min(line.text_start - stored);
+                hidden += before_line;
+                if before_line < width {
+                    break;
+                }
+            }
+            let visible = line.text_start - hidden;
+            line.text_start -= visible.min(end).saturating_sub(start);
+        }
         for t in &mut self.items {
             if t.pos >= end {
                 t.pos -= end - start;
