@@ -5,8 +5,10 @@ use crate::renderer::layout_frame::{FrameExclusion, FrameExclusionPolicy, Layout
 
 impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
-    /// 글줄이 실제로 출력한 그림 원점에서 아래 캡션을 배치하고 편집 경로를 이어 준다.
-    pub(super) fn layout_inline_picture_bottom_captions(
+    /// 글줄이 실제로 출력한 그림 원점에서 캡션을 배치하고 편집 경로를 이어 준다. 한컴 12.30처럼
+    /// 위 캡션은 줄 위끝에 두고 그림을 그만큼 내리며, 왼쪽·오른쪽 캡션은 줄 배치가 비워 둔 그림
+    /// 옆 자리에 그림 높이 안에서 맞춰 그린다(머리말 글자처럼 취급 그림 캡션과 같은 규칙).
+    pub(super) fn layout_inline_picture_captions(
         &self,
         tree: &mut PageLayoutContext,
         area_node: &mut RenderNode,
@@ -28,6 +30,7 @@ impl LayoutEngine {
                 .iter()
                 .find_map(|child| image_box(child, para, control))
         }
+        use crate::model::shape::CaptionDirection;
         let mut bottom = f64::MIN;
         for (ci, ctrl) in para.controls.iter().enumerate() {
             let Control::Picture(pic) = ctrl else {
@@ -36,17 +39,30 @@ impl LayoutEngine {
             let Some(caption) = pic.caption.as_ref() else {
                 continue;
             };
-            if !pic.common.treat_as_char
-                || caption.direction != crate::model::shape::CaptionDirection::Bottom
-            {
+            if !pic.common.treat_as_char {
                 continue;
             }
-            let Some(image) = area_node.children[first_node..]
+            let Some((line, image)) = area_node
+                .children
                 .iter()
-                .filter(|node| matches!(node.node_type, RenderNodeType::TextLine(_)))
-                .find_map(|node| image_box(node, emitted_para, ci))
+                .enumerate()
+                .skip(first_node)
+                .filter(|(_, node)| matches!(node.node_type, RenderNodeType::TextLine(_)))
+                .find_map(|(i, node)| image_box(node, emitted_para, ci).map(|bbox| (i, bbox)))
             else {
                 continue;
+            };
+            let spacing = hwpunit_to_px(caption.spacing as i32, self.dpi);
+            let caption_h = self.calculate_caption_height(&pic.caption, styles);
+            let cap_y = match caption.direction {
+                CaptionDirection::Top => {
+                    // 바깥 개체가 같은 문단·컨트롤 번호를 달 수 있어 그림을 담은 글줄 안에서만 옮긴다.
+                    let line = &mut area_node.children[line];
+                    let lift = Self::lift_top_caption_line(line, image);
+                    Self::offset_inline_image_y(line, emitted_para, ci, lift + caption_h + spacing);
+                    image.y + lift
+                }
+                _ => image.y + image.height + spacing,
             };
             let mut context = parent_context.clone();
             context.path.push(CellPathEntry {
@@ -65,21 +81,43 @@ impl LayoutEngine {
                 self.dpi,
             )
             .max(0.0);
-            let cap_y = image.y + image.height + hwpunit_to_px(caption.spacing as i32, self.dpi);
+            let (cap_x, cap_w, cap_y, clip_top, clip_bottom) = self
+                .inline_side_caption_place(caption, pic, image, caption_h)
+                .unwrap_or((
+                    image.x - ext_left,
+                    image.width + ext_w,
+                    cap_y,
+                    image.y,
+                    image.y + image.height,
+                ));
+            let caption_first = area_node.children.len();
             self.layout_caption(
                 tree,
                 area_node,
                 caption,
                 styles,
                 area,
-                image.x - ext_left,
-                image.width + ext_w,
+                cap_x,
+                cap_w,
                 cap_y,
                 bin_data_content,
                 Some(context),
                 None,
             );
-            bottom = bottom.max(cap_y + self.calculate_caption_height(&pic.caption, styles));
+            Self::clip_side_caption(
+                area_node,
+                caption_first,
+                caption,
+                cap_x,
+                cap_w,
+                clip_top,
+                clip_bottom,
+            );
+            bottom = bottom.max(match caption.direction {
+                CaptionDirection::Top => cap_y + caption_h + spacing + image.height,
+                CaptionDirection::Bottom => cap_y + caption_h,
+                _ => image.y + image.height,
+            });
         }
         bottom
     }

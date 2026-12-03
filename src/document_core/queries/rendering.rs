@@ -5147,6 +5147,17 @@ impl DocumentCore {
         }
     }
 
+    /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
+    /// 짜면 바뀐 문단을 가릴 수 없어, 칸이 자란 글자처럼 취급 표의 저장 줄을 맞추지 못한다
+    /// (`tac_host_rows`). 바탕쪽 문단처럼 본문 문단이 아닌 자리는 구역 전체를 다시 짠다.
+    pub(crate) fn recompose_cell_host(&mut self, section_idx: usize, para_idx: usize) {
+        if para_idx < self.document.sections[section_idx].paragraphs.len() {
+            self.recompose_paragraph(section_idx, para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
+    }
+
     /// 구역을 dirty로 표시만 한다 (재조판 없이).
     /// 셀 내부 편집처럼 composed 데이터가 불변인 경우 사용.
     pub(crate) fn mark_section_dirty(&mut self, section_idx: usize) {
@@ -7025,9 +7036,15 @@ impl DocumentCore {
                     .filter(|(_, para)| unplaced_rows && has_widthless_stored_rows(para))
                     .map(|(index, _)| index),
             )?;
+            // 세로쓰기 구역의 글자처럼 둔 표·그림은 가로·세로를 바꾼 대역 그림으로 짠다.
+            let vertical = section.section_def.text_direction != 0
+                && source_paragraphs
+                    .iter()
+                    .any(crate::renderer::render_normalization::vertical_objects::has_objects);
             let mut inline_frames = storage.vec(0)?;
             if (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
                 && !profile.session_edited()
+                && !vertical
             {
                 for (index, paragraph) in source_paragraphs.iter().enumerate() {
                     let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(paragraph, &self.styles, self.dpi, storage)?;
@@ -7068,6 +7085,7 @@ impl DocumentCore {
                 && !paragraph_geometry_changed
                 && text_metrics.is_none()
                 && cell_grid.is_none()
+                && !vertical
             {
                 storage.push(&mut out, None)?;
                 continue;
@@ -7190,6 +7208,24 @@ impl DocumentCore {
             for &i in &matches {
                 reclassify_floating_pictures_inline(&mut np[i]);
             }
+            let mut vertical_objects = Vec::new();
+            let mut vertical_changes = Vec::new();
+            if vertical {
+                for (index, paragraph) in np.iter_mut().enumerate() {
+                    let originals =
+                        crate::renderer::render_normalization::vertical_objects::stand_in(
+                            paragraph,
+                            &self.styles,
+                            self.dpi,
+                        );
+                    if !originals.is_empty() {
+                        storage.push(&mut vertical_changes, index)?;
+                    }
+                    for (control, original) in originals {
+                        storage.push(&mut vertical_objects, (index, control, original))?;
+                    }
+                }
+            }
             let base = self.composed.get(idx);
             let nc: Vec<ComposedParagraph> = storage
                 .try_collect(np.iter().enumerate().map(|(i, p)| {
@@ -7198,6 +7234,7 @@ impl DocumentCore {
                     || frame_changes.binary_search(&i).is_ok()
                     || text_metric_changes.binary_search(&i).is_ok()
                     || grid_rows.binary_search(&i).is_ok()
+                    || vertical_changes.binary_search(&i).is_ok()
                     || paragraph_geometry_changed
                 {
                     let mut c =
@@ -7258,6 +7295,7 @@ impl DocumentCore {
                     source_revision,
                     paragraphs: std::sync::Arc::new(np),
                     composed: std::sync::Arc::new(nc),
+                    vertical_objects: std::sync::Arc::new(vertical_objects),
                 }),
             )?;
         }
@@ -9282,6 +9320,17 @@ impl DocumentCore {
             (&combined_paragraphs, &combined_composed)
         };
 
+        self.layout_engine.set_vertical_objects(
+            self.render_normalization
+                .sections
+                .get(sec_idx)
+                .and_then(|section| section.as_ref())
+                .filter(|section| {
+                    self.render_normalization.section_revisions.get(sec_idx)
+                        == Some(&section.source_revision)
+                })
+                .map(|section| (sec_idx, std::sync::Arc::clone(&section.vertical_objects))),
+        );
         let mut tree = self.layout_engine.build_render_tree(
             page_content,
             render_paragraphs,

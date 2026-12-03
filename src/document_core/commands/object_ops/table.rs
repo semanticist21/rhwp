@@ -340,11 +340,41 @@ impl DocumentCore {
             .saturating_add(padding_top.max(0) as u32)
             .saturating_add(padding_bottom.max(0) as u32)
     }
+    /// 표 바로 안 칸 그림이 지금 요구하는 칸 높이. 칸·그림이 아니면 None.
+    fn direct_owner_picture_required_height(
+        section: &crate::model::document::Section,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        inner_control_idx: usize,
+    ) -> Option<u32> {
+        let [(table_ctrl_idx, cell_idx, cell_para_idx)] = *path else {
+            return None;
+        };
+        let Some(Control::Table(table)) = section
+            .paragraphs
+            .get(parent_para_idx)?
+            .controls
+            .get(table_ctrl_idx)
+        else {
+            return None;
+        };
+        let cell = table.cells.get(cell_idx)?;
+        match cell
+            .paragraphs
+            .get(cell_para_idx)?
+            .controls
+            .get(inner_control_idx)?
+        {
+            Control::Picture(pic) => Some(Self::required_cell_height_for_picture(cell, pic)),
+            _ => None,
+        }
+    }
     fn sync_direct_owner_cell_for_picture(
         section: &mut crate::model::document::Section,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         inner_control_idx: usize,
+        previous_required: Option<u32>,
     ) -> Result<(), HwpError> {
         if path.len() != 1 {
             return Ok(());
@@ -402,7 +432,14 @@ impl DocumentCore {
         if let (Some(required_height), Some(cell)) =
             (required_height, table.cells.get_mut(cell_idx))
         {
-            let synced_height = required_height.max(MIN_SHAPE_SIZE);
+            // 바꾸기 전 그림이 요구한 높이보다 칸이 높았으면(사용자가 표 크기 조절로 키운 칸, 그림보다
+            // 높은 글) 칸을 줄이지 않는다. 줄이면 그림을 넣거나 옮길 때 표가 줄어 뒤 본문이 올라간다
+            // (한컴 12.30은 칸 그림을 넣어도 칸 높이를 줄이지 않는다). 그림이 키운 칸은 그림을 따라 준다.
+            let mut synced_height = required_height.max(MIN_SHAPE_SIZE);
+            if previous_required.is_some_and(|previous| cell.height > previous.max(MIN_SHAPE_SIZE))
+            {
+                synced_height = synced_height.max(cell.height);
+            }
             if cell.height != synced_height {
                 cell.height = synced_height;
             }
@@ -1932,6 +1969,14 @@ impl DocumentCore {
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let mut room_changed = false;
+        let previous_required = self.document.sections.get(section_idx).and_then(|section| {
+            Self::direct_owner_picture_required_height(
+                section,
+                parent_para_idx,
+                &path,
+                inner_control_idx,
+            )
+        });
         let caption_changed = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -1996,6 +2041,7 @@ impl DocumentCore {
                 parent_para_idx,
                 &path,
                 inner_control_idx,
+                previous_required,
             )?;
         }
         // 각주·미주 바로 안 그림은 그 주석 문단을 다시 나눠 캡션을 줄 높이에 넣는다.
@@ -2027,7 +2073,7 @@ impl DocumentCore {
         }
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         let outer_table_ctrl = path.first().unwrap().0;
@@ -2147,7 +2193,7 @@ impl DocumentCore {
         self.detach_dangling_connectors();
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 

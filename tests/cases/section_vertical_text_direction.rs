@@ -259,3 +259,344 @@ fn vertical_periods_and_commas_stand_at_the_top_right_of_their_cell() {
     assert_eq!(commas.len(), 2, "{runs:?}");
     assert!(commas.iter().all(|r| r.3 == 0.0));
 }
+
+/// 머리말·꼬리말·쪽 번호(가운데 아래)·각주를 넣은 세로 본문(영문 눕힘) 쪽.
+fn vertical_page_areas(vertical_header: bool) -> DocumentCore {
+    let mut core = open("lie.hwpx");
+    core.set_section_def_native(
+        0,
+        &format!(r#"{{"textDirection":1,"verticalHeader":{vertical_header}}}"#),
+    )
+    .unwrap();
+    for is_header in [true, false] {
+        core.create_header_footer_native(0, is_header, 0).unwrap();
+        core.insert_text_in_header_footer_native(0, is_header, 0, 0, 0, "머리글")
+            .unwrap();
+    }
+    core.set_page_number_position_native(0, 5, 0, false)
+        .unwrap();
+    let note = value(core.insert_footnote_native(0, 0, 4).unwrap());
+    let control = note["controlIdx"].as_u64().unwrap() as usize;
+    core.insert_text_in_footnote_native(0, 0, control, 0, 0, "각주글")
+        .unwrap();
+    core
+}
+
+/// 영역 노드 안의 (글자, x, y, 세로 여부).
+fn area_runs(node: &RenderNode, out: &mut Vec<(String, f64, f64, bool)>) {
+    if let RenderNodeType::TextRun(run) = &node.node_type {
+        if !run.text.trim().is_empty() {
+            out.push((run.text.clone(), node.bbox.x, node.bbox.y, run.is_vertical));
+        }
+    }
+    for child in &node.children {
+        area_runs(child, out);
+    }
+}
+
+fn page_areas(core: &DocumentCore) -> Vec<(&'static str, Vec<(String, f64, f64, bool)>)> {
+    let tree = core.build_page_render_tree(0).unwrap();
+    let mut out = Vec::new();
+    for node in &tree.root.children {
+        let kind = match node.node_type {
+            RenderNodeType::Header => "header",
+            RenderNodeType::Footer => "footer",
+            RenderNodeType::FootnoteArea => "footnote",
+            RenderNodeType::Body { .. } => "body",
+            _ => continue,
+        };
+        let mut runs = Vec::new();
+        area_runs(node, &mut runs);
+        out.push((kind, runs));
+    }
+    out
+}
+
+fn runs_of<'a>(
+    areas: &'a [(&'static str, Vec<(String, f64, f64, bool)>)],
+    kind: &str,
+) -> &'a [(String, f64, f64, bool)] {
+    &areas
+        .iter()
+        .find(|a| a.0 == kind)
+        .unwrap_or_else(|| panic!("{kind}"))
+        .1
+}
+
+#[test]
+fn vertical_footnote_is_a_column_left_of_the_body_with_a_vertical_separator() {
+    // 한컴 12.30: 각주는 본문 왼쪽 끝에서 위에서 아래로 쓴 열이고, 그 오른쪽에 세로 구분선이 있다.
+    let core = vertical_page_areas(false);
+    let areas = page_areas(&core);
+    let body_left = runs_of(&areas, "body")
+        .iter()
+        .map(|r| r.1)
+        .fold(f64::MAX, f64::min);
+    let note = runs_of(&areas, "footnote");
+    let ga = note.iter().find(|r| r.0 == "각").expect("각주 글");
+    let geul = note.iter().find(|r| r.0 == "글").expect("각주 글");
+    assert!(ga.3 && geul.3, "{note:?}");
+    assert!((ga.1 - geul.1).abs() < 0.5 && geul.2 > ga.2, "{note:?}");
+    assert!(ga.1 < body_left, "{ga:?} 본문 왼쪽 {body_left}");
+    let tree = core.build_page_render_tree(0).unwrap();
+    let area = tree
+        .root
+        .children
+        .iter()
+        .find(|n| matches!(n.node_type, RenderNodeType::FootnoteArea))
+        .unwrap();
+    assert!(area.bbox.height > area.bbox.width, "{:?}", area.bbox);
+    let separator = area
+        .children
+        .iter()
+        .find_map(|n| match &n.node_type {
+            RenderNodeType::Line(line) => Some((line.x1, line.y1, line.x2, line.y2)),
+            _ => None,
+        })
+        .expect("구분선");
+    assert!(
+        (separator.0 - separator.2).abs() < 0.5 && separator.3 > separator.1 + 20.0,
+        "{separator:?}"
+    );
+    assert!(
+        separator.0 > ga.1,
+        "구분선은 각주 열 오른쪽: {separator:?} {ga:?}"
+    );
+}
+
+#[test]
+fn horizontal_header_stays_on_top_when_only_the_body_is_vertical() {
+    let areas = page_areas(&vertical_page_areas(false));
+    let header = runs_of(&areas, "header");
+    assert!(
+        !header.is_empty() && header.iter().all(|r| !r.3),
+        "{header:?}"
+    );
+    let body_top = runs_of(&areas, "body")
+        .iter()
+        .map(|r| r.2)
+        .fold(f64::MAX, f64::min);
+    assert!(header.iter().all(|r| r.2 < body_top), "{header:?}");
+}
+
+#[test]
+fn vertical_header_footer_and_page_number_stand_in_the_side_margins() {
+    // 한컴 12.30: 머리말은 본문 오른쪽, 꼬리말은 본문 왼쪽 여백의 세로 열이고,
+    // 가운데 아래 쪽 번호는 왼쪽 여백의 세로 가운데에 있다.
+    let areas = page_areas(&vertical_page_areas(true));
+    let body = runs_of(&areas, "body");
+    let body_left = body.iter().map(|r| r.1).fold(f64::MAX, f64::min);
+    let body_right = body.iter().map(|r| r.1).fold(f64::MIN, f64::max);
+    let body_top = body.iter().map(|r| r.2).fold(f64::MAX, f64::min);
+    let header = runs_of(&areas, "header");
+    assert_eq!(header.len(), 3, "{header:?}");
+    assert!(header.iter().all(|r| r.3 && r.1 > body_right), "{header:?}");
+    assert!((header[0].1 - header[2].1).abs() < 0.5 && header[2].2 > header[0].2);
+    assert!(
+        (header[0].2 - body_top).abs() < 5.0,
+        "{header:?} {body_top}"
+    );
+    let footer = runs_of(&areas, "footer");
+    let (text, number): (Vec<_>, Vec<_>) = footer.iter().partition(|r| r.0 != "1");
+    assert_eq!(text.len(), 3, "{footer:?}");
+    assert!(text.iter().all(|r| r.3 && r.1 < body_left), "{footer:?}");
+    let number = number.first().expect("쪽 번호");
+    assert!(number.3 && number.1 < body_left, "{number:?}");
+    // A4 높이 1122.5px의 가운데.
+    assert!((number.2 - 561.0).abs() < 30.0, "{number:?}");
+}
+
+const MM: f64 = 25.4 / 96.0;
+
+/// 본문의 (종류, x, y, 폭, 높이) mm. 종류는 "table"·"image".
+fn body_objects(core: &DocumentCore, page: u32) -> Vec<(&'static str, f64, f64, f64, f64)> {
+    fn walk(node: &RenderNode, out: &mut Vec<(&'static str, f64, f64, f64, f64)>) {
+        let kind = match node.node_type {
+            RenderNodeType::Table(_) => Some("table"),
+            RenderNodeType::Image(_) => Some("image"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let b = node.bbox;
+            out.push((kind, b.x * MM, b.y * MM, b.width * MM, b.height * MM));
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let tree = core.build_page_render_tree(page).unwrap();
+    let mut out = Vec::new();
+    for node in &tree.root.children {
+        if matches!(node.node_type, RenderNodeType::Body { .. }) {
+            walk(node, &mut out);
+        }
+    }
+    out
+}
+
+#[test]
+fn inline_table_and_picture_stand_upright_across_their_column() {
+    // 한컴 12.30: 글자처럼 둔 개체는 돌리지 않고 세운다. 열 두께는 개체 폭 + 좌우 여백(표 9070),
+    // 열을 따라서는 개체 높이만큼 나아가며, 개체는 열 가운데에 선다.
+    let core = open("objects.hwpx");
+    let objects = body_objects(&core, 0);
+    let tables: Vec<_> = objects.iter().filter(|o| o.0 == "table").collect();
+    assert_eq!(tables.len(), 1, "{objects:?}");
+    let t = tables[0];
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    assert!(near(t.1, 94.9) && near(t.1 + t.3, 125.0), "표 가로: {t:?}");
+    assert!(near(t.2, 46.4) && near(t.2 + t.4, 66.3), "표 세로: {t:?}");
+    // 그림(9600): 쪽 오른쪽 190mm에서 3200 HU 들어간 9600 두께 열의 가운데, 본문 위 45mm부터.
+    let image = objects.iter().find(|o| o.0 == "image").expect("그림");
+    assert!(
+        near(
+            image.1 + image.3 / 2.0,
+            190.0 - 3200.0 / 7200.0 * 25.4 - 9600.0 / 7200.0 * 25.4 / 2.0
+        ),
+        "그림: {image:?}"
+    );
+    assert!(
+        near(image.3, 9600.0 / 7200.0 * 25.4) && near(image.4, image.3),
+        "그림 크기: {image:?}"
+    );
+    assert!(near(image.2, 45.0), "그림 위: {image:?}");
+    // 표 다음 열은 표 열(9070) 왼쪽에 선다.
+    let bracket = body_runs(&core)
+        .into_iter()
+        .find(|r| r.0 == "괄")
+        .expect("괄");
+    assert!(near(bracket.1 * MM, 88.8), "괄: {bracket:?}");
+}
+
+#[test]
+fn wide_inline_table_takes_a_page_of_its_own() {
+    // 한컴 12.30: 폭 148mm 표는 열 두께 42520이라 혼자 2쪽에 서고 뒤 문단은 3쪽으로 간다.
+    let core = open("objects_wide.hwpx");
+    assert_eq!(core.page_count(), 3);
+    assert!(body_objects(&core, 0).iter().all(|o| o.0 != "table"));
+    let tables: Vec<_> = body_objects(&core, 1)
+        .into_iter()
+        .filter(|o| o.0 == "table")
+        .collect();
+    assert_eq!(tables.len(), 1, "{tables:?}");
+    assert!(
+        (tables[0].3 - 41954.0 / 7200.0 * 25.4).abs() < 1.0,
+        "{tables:?}"
+    );
+}
+
+#[test]
+fn editing_beside_an_inline_table_keeps_its_column_thickness() {
+    // 편집 재조판도 표를 세운 크기로 줄을 나눈다: 줄 높이(열 두께)는 표 폭 + 좌우 여백이다.
+    let mut core = open("objects.hwpx");
+    core.insert_text_native(0, 5, 0, "가").unwrap();
+    let para = &core.document().sections[0].paragraphs[5];
+    let thickest = para.line_segs.iter().map(|s| s.line_height).max();
+    assert_eq!(thickest, Some(9070), "{:?}", para.line_segs);
+}
+
+/// 본문 글자 런 (글자, x, y) mm — 가로로 선 캡션 글자도 든다.
+fn body_texts(core: &DocumentCore) -> Vec<(String, f64, f64)> {
+    fn walk(node: &RenderNode, in_body: bool, out: &mut Vec<(String, f64, f64)>) {
+        let in_body = in_body || matches!(node.node_type, RenderNodeType::Body { .. });
+        if let (true, RenderNodeType::TextRun(run)) = (in_body, &node.node_type) {
+            if !run.text.trim().is_empty() {
+                out.push((run.text.clone(), node.bbox.x * MM, node.bbox.y * MM));
+            }
+        }
+        for child in &node.children {
+            walk(child, in_body, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        &core.build_page_render_tree(0).unwrap().root,
+        false,
+        &mut out,
+    );
+    out
+}
+
+#[test]
+fn captions_stand_with_their_upright_objects() {
+    // 한컴 12.30: 캡션은 개체와 함께 가로로 선다. 그림 왼쪽 캡션은 열 두께에 들어가고(18954 =
+    // 그림 9600 + 캡션 8504 + 간격 850) 그림은 그 열 오른쪽에, 표 아래 캡션은 표 밑에 놓인다.
+    let core = open("captions.hwpx");
+    let near = |a: f64, b: f64, tolerance: f64| (a - b).abs() < tolerance;
+    let hu = |v: f64| v / 7200.0 * 25.4;
+    let objects = body_objects(&core, 0);
+    let image = objects.iter().find(|o| o.0 == "image").expect("그림");
+    let column_right = 190.0 - hu(3200.0);
+    assert!(
+        near(image.1 + image.3, column_right, 1.0),
+        "그림: {image:?}"
+    );
+    let texts = body_texts(&core);
+    let caption_left = texts
+        .iter()
+        .filter(|t| t.0.contains('그') && t.1 < image.1)
+        .map(|t| t.1)
+        .reduce(f64::min)
+        .expect("그림 캡션");
+    assert!(
+        near(caption_left, column_right - hu(18954.0), 1.5),
+        "그림 캡션 {caption_left}"
+    );
+    let table = objects.iter().find(|o| o.0 == "table").expect("표");
+    assert!(
+        near(table.1, 61.8, 1.0) && near(table.1 + table.3, 91.8, 1.0),
+        "표: {table:?}"
+    );
+    let caption = texts.iter().find(|t| t.0.contains('표')).expect("표 캡션");
+    assert!(
+        caption.2 > table.2 + table.4 && near(caption.1, table.1, 2.0),
+        "표 캡션: {caption:?}"
+    );
+    // 표 다음 열은 표 열(9070) 왼쪽: 190 - 37224 HU에서 끝나는 1000 두께 열.
+    let bracket = texts.iter().find(|t| t.0 == "괄").expect("괄");
+    assert!(
+        near(bracket.1, 190.0 - hu(37224.0) - hu(1000.0), 1.0),
+        "괄: {bracket:?}"
+    );
+}
+
+#[test]
+fn editing_beside_a_captioned_picture_counts_its_side_caption() {
+    let mut core = open("captions.hwpx");
+    core.insert_text_native(0, 2, 0, "가").unwrap();
+    let para = &core.document().sections[0].paragraphs[2];
+    let thickest = para.line_segs.iter().map(|s| s.line_height).max();
+    assert_eq!(thickest, Some(18954), "{:?}", para.line_segs);
+}
+
+#[test]
+fn clicking_a_cell_of_an_upright_table_enters_that_cell() {
+    // 세운 표의 칸을 누르면 그 칸에 들어가고, 칸 캐럿도 세운 표 안에 선다.
+    let core = open("objects.hwpx");
+    let table = *body_objects(&core, 0)
+        .iter()
+        .find(|o| o.0 == "table")
+        .expect("표");
+    let px = |mm: f64| mm / MM;
+    let hit = value(
+        core.hit_test_native(0, px(table.1 + 2.0), px(table.2 + 2.0))
+            .unwrap(),
+    );
+    assert_eq!(hit["parentParaIndex"].as_u64(), Some(5), "{hit}");
+    assert_eq!(hit["cellIndex"].as_u64(), Some(0), "{hit}");
+    let caret = value(
+        core.get_cursor_rect_in_cell_native(0, 5, 0, 0, 0, 0)
+            .unwrap(),
+    );
+    let (x, y) = (
+        caret["x"].as_f64().unwrap() * MM,
+        caret["y"].as_f64().unwrap() * MM,
+    );
+    assert!(
+        x >= table.1
+            && x <= table.1 + table.3 / 2.0
+            && y >= table.2
+            && y <= table.2 + table.4 / 2.0,
+        "칸 캐럿 ({x}, {y}) 표 {table:?}"
+    );
+}

@@ -213,6 +213,9 @@ pub(crate) struct RenderNormalizedSection {
     pub(crate) source_revision: u64,
     pub(crate) paragraphs: Arc<Vec<Paragraph>>,
     pub(crate) composed: Arc<Vec<ComposedParagraph>>,
+    /// 세로쓰기 구역에서 대역 그림으로 짠 글자처럼 둔 표·그림의 원래 개체.
+    pub(crate) vertical_objects:
+        Arc<Vec<crate::renderer::render_normalization::vertical_objects::VerticalObject>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

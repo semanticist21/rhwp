@@ -1755,8 +1755,8 @@ impl LayoutEngine {
 
         // 캡션 렌더링
         if let Some(caption) = caption {
-            use crate::model::shape::CaptionVertAlign;
             // 머리말·꼬리말 도형 캡션은 머리말 표 캡션처럼 머리말 문단이 뿌리인 같은 주소를 갖는다.
+            // 바탕쪽 개체에는 주소를 만들지 않는다.
             let body_caption = matches!(
                 parent.node_type,
                 RenderNodeType::Column(_)
@@ -1764,66 +1764,24 @@ impl LayoutEngine {
                     | RenderNodeType::Header
                     | RenderNodeType::Footer
             );
-            // '여백 부분까지 너비 확대'면 위·아래 캡션이 왼쪽·오른쪽 바깥 여백까지 넓어진다(한컴 12.30).
-            let ext_left = hwpunit_to_px(
-                caption.margin_extension_left(&common.margin) as i32,
-                self.dpi,
-            );
-            let ext_w = hwpunit_to_px(
-                caption.text_width(common.width, &common.margin) as i32 - common.width as i32,
-                self.dpi,
-            )
-            .max(0.0);
-            let (cap_x, cap_w, cap_y) = match caption.direction {
-                CaptionDirection::Top => (adjusted_shape_x - ext_left, shape_w + ext_w, shape_y),
-                CaptionDirection::Bottom => (
-                    adjusted_shape_x - ext_left,
-                    shape_w + ext_w,
-                    adjusted_shape_y + shape_h + caption_spacing,
-                ),
-                CaptionDirection::Left | CaptionDirection::Right => {
-                    let cw = hwpunit_to_px(caption.width as i32, self.dpi);
-                    let cx = if caption.direction == CaptionDirection::Left {
-                        shape_x
-                    } else {
-                        adjusted_shape_x + shape_w + caption_spacing
-                    };
-                    // Left/Right 캡션의 세로 정렬
-                    let cy = match caption.vert_align {
-                        CaptionVertAlign::Top => adjusted_shape_y,
-                        CaptionVertAlign::Center => {
-                            adjusted_shape_y + (shape_h - caption_height).max(0.0) / 2.0
-                        }
-                        CaptionVertAlign::Bottom => {
-                            adjusted_shape_y + (shape_h - caption_height).max(0.0)
-                        }
-                    };
-                    (cx, cw, cy)
-                }
-            };
-            let caption_first = parent.children.len();
-            self.layout_caption(
+            self.layout_shape_caption(
                 tree,
                 parent,
                 caption,
+                common,
+                (shape_x, shape_y),
+                (adjusted_shape_x, adjusted_shape_y),
+                (shape_w, shape_h),
+                caption_height,
                 styles,
                 col_area,
-                cap_x,
-                cap_w,
-                cap_y,
                 bin_data_content,
-                // 표 캡션처럼 셀 65534 주소를 달아 캡션 글의 캐럿·누르기가 셀 API로 이어지게 한다.
-                // 바탕쪽 개체에는 주소를 만들지 않는다.
                 body_caption.then(|| super::CellContext {
                     in_textbox: false,
                     parent_para_index: para_index,
-                    path: vec![super::CellPathEntry {
-                        control_index,
-                        cell_index: 65534,
-                        cell_para_index: 0,
-                        text_direction: 0,
-                    }],
+                    path: Vec::new(),
                 }),
+                control_index,
                 CaptionOwner::new(
                     Some(section_index),
                     Some(para_index),
@@ -1831,16 +1789,100 @@ impl LayoutEngine {
                     CaptionControlKind::Shape,
                 ),
             );
-            Self::clip_side_caption(
-                parent,
-                caption_first,
-                caption,
-                cap_x,
-                cap_w,
-                adjusted_shape_y,
-                adjusted_shape_y + shape_h,
-            );
         }
+    }
+
+    /// 도형 캡션을 그린다. 첫 좌표는 캡션까지 품은 상자, 다음 좌표는 도형의 왼쪽 위다.
+    /// `context`가 있으면 표 캡션처럼 그 경로에 셀 65534 마디를 이어, 캡션 글의 캐럿·누르기가
+    /// 셀 API로 이어지게 한다.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layout_shape_caption(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        caption: &crate::model::shape::Caption,
+        common: &crate::model::shape::CommonObjAttr,
+        (shape_x, shape_y): (f64, f64),
+        (adjusted_shape_x, adjusted_shape_y): (f64, f64),
+        (shape_w, shape_h): (f64, f64),
+        caption_height: f64,
+        styles: &ResolvedStyleSet,
+        col_area: &LayoutRect,
+        bin_data_content: &[BinDataContent],
+        context: Option<super::CellContext>,
+        control_index: usize,
+        owner: Option<CaptionOwner>,
+    ) {
+        use crate::model::shape::{CaptionDirection, CaptionVertAlign};
+        let caption_spacing = hwpunit_to_px(caption.spacing as i32, self.dpi);
+        // '여백 부분까지 너비 확대'면 위·아래 캡션이 왼쪽·오른쪽 바깥 여백까지 넓어진다(한컴 12.30).
+        let ext_left = hwpunit_to_px(
+            caption.margin_extension_left(&common.margin) as i32,
+            self.dpi,
+        );
+        let ext_w = hwpunit_to_px(
+            caption.text_width(common.width, &common.margin) as i32 - common.width as i32,
+            self.dpi,
+        )
+        .max(0.0);
+        let (cap_x, cap_w, cap_y) = match caption.direction {
+            CaptionDirection::Top => (adjusted_shape_x - ext_left, shape_w + ext_w, shape_y),
+            CaptionDirection::Bottom => (
+                adjusted_shape_x - ext_left,
+                shape_w + ext_w,
+                adjusted_shape_y + shape_h + caption_spacing,
+            ),
+            CaptionDirection::Left | CaptionDirection::Right => {
+                let cw = hwpunit_to_px(caption.width as i32, self.dpi);
+                let cx = if caption.direction == CaptionDirection::Left {
+                    shape_x
+                } else {
+                    adjusted_shape_x + shape_w + caption_spacing
+                };
+                // Left/Right 캡션의 세로 정렬
+                let cy = match caption.vert_align {
+                    CaptionVertAlign::Top => adjusted_shape_y,
+                    CaptionVertAlign::Center => {
+                        adjusted_shape_y + (shape_h - caption_height).max(0.0) / 2.0
+                    }
+                    CaptionVertAlign::Bottom => {
+                        adjusted_shape_y + (shape_h - caption_height).max(0.0)
+                    }
+                };
+                (cx, cw, cy)
+            }
+        };
+        let caption_first = parent.children.len();
+        self.layout_caption(
+            tree,
+            parent,
+            caption,
+            styles,
+            col_area,
+            cap_x,
+            cap_w,
+            cap_y,
+            bin_data_content,
+            context.map(|mut context| {
+                context.path.push(super::CellPathEntry {
+                    control_index,
+                    cell_index: 65534,
+                    cell_para_index: 0,
+                    text_direction: 0,
+                });
+                context
+            }),
+            owner,
+        );
+        Self::clip_side_caption(
+            parent,
+            caption_first,
+            caption,
+            cap_x,
+            cap_w,
+            adjusted_shape_y,
+            adjusted_shape_y + shape_h,
+        );
     }
 
     /// 회전이 있는 그룹 자식 도형을 전체 아핀 변환으로 렌더링한다.

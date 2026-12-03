@@ -312,7 +312,8 @@ impl PageAreas {
     /// 다시 세운다: 본문 영역은 그 눕힌 쪽(가로·세로를 바꾼 용지)의 좌표로 돌려주고, 레이아웃이
     /// 본문 노드를 실제 쪽으로 돌린다(`X = 용지 폭 - y`, `Y = x`). 머리말·꼬리말을 세로로 쓰지 않으면
     /// 머리말·꼬리말은 실제 쪽 위·아래에 남고, 그 높이만큼 열 길이가 줄어든다
-    /// (한컴 저장본의 열 길이 = 용지 높이 - 왼쪽·오른쪽 여백 - 머리말·꼬리말).
+    /// (한컴 저장본의 열 길이 = 용지 높이 - 왼쪽·오른쪽 여백 - 머리말·꼬리말). 세로로 쓰면 머리말·꼬리말
+    /// 영역은 눕힌 쪽의 위·아래 띠를 실제 쪽으로 돌린 오른쪽·왼쪽 띠다.
     fn vertical_for_page(page_def: &PageDef, page_number: u32) -> Self {
         let mut physical = page_def.clone();
         physical.body_text_direction = 0;
@@ -324,14 +325,31 @@ impl PageAreas {
             logical.margin_header = 0;
             logical.margin_footer = 0;
         }
+        let page_width = if physical.landscape {
+            physical.height
+        } else {
+            physical.width
+        } as i32;
         let physical = Self::from_page_def_for_page(&physical, page_number);
         let logical = Self::from_page_def_for_page(&logical, page_number);
+        // 머리말·꼬리말도 세로로 쓰면 눕힌 쪽의 위·아래 띠가 실제 쪽의 오른쪽·왼쪽 띠가 된다.
+        let turn = |r: Rect| Rect {
+            left: page_width - r.bottom,
+            top: r.left,
+            right: page_width - r.top,
+            bottom: r.right,
+        };
+        let (header_area, footer_area) = if page_def.body_vertical_header && page_width > 0 {
+            (turn(logical.header_area), turn(logical.footer_area))
+        } else {
+            (physical.header_area, physical.footer_area)
+        };
         PageAreas {
-            header_area: physical.header_area,
+            header_area,
             body_area: logical.body_area,
             column_areas: logical.column_areas,
             footnote_area: Rect::default(),
-            footer_area: physical.footer_area,
+            footer_area,
         }
     }
 }

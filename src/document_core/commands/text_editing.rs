@@ -2096,7 +2096,20 @@ impl DocumentCore {
         let mixed = pieces
             .windows(2)
             .any(|pair| (width_of(pair[0].0) - width_of(pair[1].0)).abs() > 0.5);
+        let direction = self.document.sections[section_idx]
+            .section_def
+            .text_direction;
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        // 세로쓰기 구역: 글자처럼 둔 표·그림은 세워 두므로 가로·세로를 바꾼 크기로 줄을 나눈다.
+        let originals = if direction != 0 {
+            crate::renderer::render_normalization::vertical_objects::stand_in(
+                para,
+                &self.styles,
+                self.dpi,
+            )
+        } else {
+            Vec::new()
+        };
         reflow_line_segs(
             para,
             ParagraphBox::body_for_style(
@@ -2128,17 +2141,16 @@ impl DocumentCore {
             }
         }
         // 세로쓰기 구역: 열(돌린 쪽의 줄)을 그리기와 같은 세로 전진으로 다시 나눈다.
-        let direction = self.document.sections[section_idx]
-            .section_def
-            .text_direction;
         if direction != 0 {
             let extent = ParagraphBox::body_for_style(column_width, para_style, self.dpi);
+            let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
             crate::renderer::composer::rebreak_vertical_line_segs(
-                &mut self.document.sections[section_idx].paragraphs[para_idx],
+                para,
                 &self.styles,
                 extent.width_px(self.dpi),
                 direction,
             );
+            crate::renderer::render_normalization::vertical_objects::restore(para, originals);
         }
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
@@ -4212,11 +4224,18 @@ impl DocumentCore {
                 .with_hwpx_stored_layout(profile.hwpx_stored_layout())
                 .with_session_edited(profile.session_edited())
                 .measure_table(table, 0, path[depth].0, &self.styles);
-            let content = i64::from(crate::renderer::px_to_hwpunit(
-                measured.total_height,
-                self.dpi,
-            ));
-            (measured.total_height.is_finite() && content > i64::from(table.common.height) + 10)
+            // 측정 높이는 캡션 띠(캡션과 간격)를 품는다. 표 높이(sz)는 행만이라 그 띠를 뺀다.
+            // 빼지 않으면 캡션 안 표의 캡션을 고칠 때마다 마지막 행이 캡션 띠만큼 늘어난다.
+            let caption_band = match table.caption.as_ref() {
+                Some(caption) if measured.caption_height > 0.0 => {
+                    measured.caption_height
+                        + crate::renderer::hwpunit_to_px(caption.spacing as i32, self.dpi)
+                }
+                _ => 0.0,
+            };
+            let frame_height = measured.total_height - caption_band;
+            let content = i64::from(crate::renderer::px_to_hwpunit(frame_height, self.dpi));
+            (frame_height.is_finite() && content > i64::from(table.common.height) + 10)
                 .then_some(content as u32)
         };
         // 이 표가 그대로면 더 바깥 표도 그대로다.

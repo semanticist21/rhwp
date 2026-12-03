@@ -20,6 +20,7 @@ pub(crate) mod stored_band_crossing_line;
 pub(crate) mod stored_equation_ladder;
 pub(crate) mod stored_text_metrics;
 pub(crate) mod stored_word_tail;
+pub(crate) mod vertical_objects;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum RenderPathEntry {
