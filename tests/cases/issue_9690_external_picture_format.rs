@@ -169,7 +169,9 @@ fn embedded_picture(source: &[u8], replacement: &[u8], by_key: bool, refresh: bo
         manifest.contains(r#"href="C:/fixtures/missing.png" media-type="image/png" isEmbeded="0""#),
         "{manifest}"
     );
-    assert!(!linked.file_names().any(|name| name.starts_with("BinData/")));
+    assert!(!linked
+        .file_names()
+        .any(|name| name.expect("링크 패키지 항목 이름").starts_with("BinData/")));
 
     let (section, paragraph, control) = picture_location(&doc);
     doc.embed_picture_image(section, paragraph, "", control)
@@ -271,7 +273,7 @@ fn changing_a_link_writes_the_new_file_path_without_including_its_bytes() {
             let archive = zip::ZipArchive::new(Cursor::new(&hwpx)).unwrap();
             assert!(!archive
                 .file_names()
-                .any(|name| name.starts_with("BinData/")));
+                .any(|name| name.expect("링크 패키지 항목 이름").starts_with("BinData/")));
             for saved in [hwpx, doc.export_hwp().unwrap()] {
                 let mut reopened = HwpDocument::from_bytes(&saved).unwrap();
                 let links = serde_json::from_str::<serde_json::Value>(
@@ -288,4 +290,79 @@ fn changing_a_link_writes_the_new_file_path_without_including_its_bytes() {
             }
         }
     }
+}
+
+#[test]
+fn missing_embed_before_a_link_cannot_overwrite_the_following_embedding() {
+    let png = image_bytes(image::ImageFormat::Png);
+    let jpg = image_bytes(image::ImageFormat::Jpeg);
+    let original_path = "C:/fixtures/original.png";
+    let new_path = "C:/fixtures/other.png";
+    let mut source = HwpDocument::create_empty();
+    source.create_blank_document().unwrap();
+    for (slot, (bytes, ext)) in [(&png, "png"), (&png, "png"), (&jpg, "jpg")]
+        .into_iter()
+        .enumerate()
+    {
+        let placed = source
+            .insert_picture(0, 0, 0, "", bytes, 3000, 3000, 2, 3, ext, "", None, None)
+            .unwrap();
+        if slot == 1 {
+            let item: serde_json::Value = serde_json::from_str(&placed).unwrap();
+            let paragraph = item["paraIdx"].as_u64().unwrap() as u32;
+            let control = item["controlIdx"].as_u64().unwrap() as u32;
+            source
+                .link_picture_image(0, paragraph, "", control, original_path)
+                .unwrap();
+        }
+    }
+    {
+        // HWP 연결은 스토리지 번호가 없다. 다음 삽입 그림은 우연히 같은 번호를 쓴다.
+        let model = source.document_mut();
+        model.doc_info.bin_data_list[1].storage_id = 0;
+        model.doc_info.bin_data_list[2].storage_id = 2;
+        model.bin_data_content[2].id = 2;
+    }
+    let mut container = cfb::CompoundFile::open(Cursor::new(source.export_hwp().unwrap())).unwrap();
+    container.remove_stream("/BinData/BIN0001.png").unwrap();
+    let mut doc = HwpDocument::from_bytes(&container.into_inner().into_inner()).unwrap();
+
+    let previous = doc.get_external_image_references();
+    assert_eq!(doc.document().bin_data_content.len(), 2);
+    assert_eq!(doc.document().bin_data_content[1].id, 2);
+    assert_eq!(doc.document().bin_data_content[1].data.load(), jpg);
+    assert!(doc.set_image_data_link_native(2, new_path).is_err());
+    assert_eq!(
+        doc.reload_external_image_by_key("binData:2", &png, new_path),
+        0
+    );
+    assert_eq!(
+        doc.inject_external_image_by_key("binData:2", &png, original_path),
+        0
+    );
+    assert_eq!(doc.get_external_image_references(), previous);
+    assert_eq!(doc.document().bin_data_content[1].data.load(), jpg);
+
+    let reopened = rhwp::parse_document(&doc.export_hwp().unwrap()).unwrap();
+    assert!(reopened
+        .bin_data_content
+        .iter()
+        .any(|content| content.id == 2 && content.data.load() == jpg));
+
+    let hwpx = doc.export_hwpx().unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&hwpx)).unwrap();
+    let preserved = (0..zip.len()).any(|index| {
+        let mut part = zip.by_index(index).unwrap();
+        let name = part.name().unwrap();
+        if !name.starts_with("BinData/") || !name.ends_with(".jpg") {
+            return false;
+        }
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        bytes == jpg
+    });
+    assert!(
+        preserved,
+        "뒤 그림의 원래 JPEG는 HWPX 내보내기에 남아야 한다"
+    );
 }
