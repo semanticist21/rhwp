@@ -787,8 +787,25 @@ impl Document {
     }
 
     pub(crate) fn external_image_loaded(&self, bin_data_id: u16) -> bool {
-        self.external_image_content_index(bin_data_id)
-            .is_some_and(|index| !self.bin_data_content[index].data.is_empty())
+        let index = if self.provenance.format == crate::model::provenance::SourceFormat::Hwp3 {
+            // HWP3는 그림 목록과 콘텐츠 자리를 함께 정규화한다. 표시 여부는 렌더러와 같은 순번으로 읽는다.
+            bin_data_id
+                .checked_sub(1)
+                .map(usize::from)
+                .filter(|&index| {
+                    self.doc_info
+                        .bin_data_list
+                        .get(index)
+                        .is_some_and(|record| {
+                            record.data_type == super::bin_data::BinDataType::Link
+                        })
+                })
+        } else {
+            self.external_image_content_index(bin_data_id)
+        };
+        index
+            .and_then(|index| self.bin_data_content.get(index))
+            .is_some_and(|content| !content.data.is_empty())
     }
 
     /// 편집 중 신규 BinData 의 storage id 를 채번한다.
