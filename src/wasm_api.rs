@@ -10994,8 +10994,9 @@ impl HwpDocument {
         self.core.check_private_info_password_native(password)
     }
 
-    /// 범위(`[{section,para,path,offset,length}]`)의 글을 보호 문자로 가리고 원래 글을 암호화해
-    /// 둔다. `mark`가 비면 `*`. `{"ok":true,"count":n}`.
+    /// 범위(`[{section,para,path,offset,length,display?}]`)의 글을 보호 문자로 가리고 원래 글을
+    /// 암호화해 둔다. `display`(한컴 표시 형식으로 보일 글)가 있으면 그 글을 보인다. `mark`가 비면
+    /// `*`. `{"ok":true,"count":n}`.
     #[wasm_bindgen(js_name = protectPrivateInfo)]
     pub fn protect_private_info(
         &mut self,

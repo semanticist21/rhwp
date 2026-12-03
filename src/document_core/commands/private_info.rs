@@ -40,6 +40,9 @@ pub struct PrivateInfoRange {
     pub path: Vec<PrivateInfoStep>,
     pub offset: usize,
     pub length: usize,
+    /// 한컴 표시 형식으로 보일 글(보호할 글의 제어 문자가 아닌 글자마다 한 글자). 없으면 모두 보호 문자다.
+    #[serde(default)]
+    pub display: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -300,11 +303,11 @@ impl DocumentCore {
         out
     }
 
-    /// 개인 정보 찾기에 쓰는 본문·표 셀·글상자 문단 글과 이미 보호한 범위.
+    /// 개인 정보 찾기에 쓰는 문단(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주) 글과 이미 보호한 범위.
     pub fn private_info_paragraphs_native(&self) -> Vec<PrivateInfoParagraph> {
         let mut out = Vec::new();
         self.walk_private_paragraphs(&mut |p, section, para, path| {
-            if path.iter().any(|s| !matches!(s.area, "cell" | "textBox")) || p.text.is_empty() {
+            if p.text.is_empty() {
                 return;
             }
             let protected = p
@@ -362,7 +365,8 @@ impl DocumentCore {
         {
             return Err(invalid("개인 정보 보호 암호가 맞지 않습니다"));
         }
-        let mut ranges: Vec<(usize, usize, Vec<Step>, usize, usize)> = ranges
+        #[allow(clippy::type_complexity)]
+        let mut ranges: Vec<(usize, usize, Vec<Step>, usize, usize, Option<Vec<char>>)> = ranges
             .iter()
             .filter(|r| r.length > 0)
             .map(|r| {
@@ -371,7 +375,15 @@ impl DocumentCore {
                     .iter()
                     .map(|s| (s.control_index, s.cell_index, s.cell_para_index))
                     .collect();
-                (r.section, r.para, steps, r.offset, r.offset + r.length)
+                let display = r.display.as_ref().map(|d| d.chars().collect());
+                (
+                    r.section,
+                    r.para,
+                    steps,
+                    r.offset,
+                    r.offset + r.length,
+                    display,
+                )
             })
             .collect();
         // 같은 문단의 뒤 조각부터 감싸야 앞 조각의 글자 번호가 그대로다.
@@ -388,7 +400,7 @@ impl DocumentCore {
             }
         }
         // 모두 확인한 뒤에 바꾼다.
-        for (section, para, steps, start, end) in &ranges {
+        for (section, para, steps, start, end, display) in &ranges {
             let p = self.code_paragraph_mut(*section, *para, steps)?;
             if *end > p.text.chars().count() {
                 return Err(invalid("보호할 범위가 문단 끝을 넘습니다"));
@@ -406,6 +418,18 @@ impl DocumentCore {
             }
             if units > MAX_PROTECTED_UNITS {
                 return Err(invalid("한 번에 보호할 수 있는 글자는 1024자까지입니다"));
+            }
+            if let Some(display) = display {
+                let shown = p
+                    .text
+                    .chars()
+                    .skip(*start)
+                    .take(end - start)
+                    .filter(|&c| (c as u32) > 0x1f)
+                    .count();
+                if display.len() != shown || display.iter().any(|&c| (c as u32) <= 0x1f) {
+                    return Err(invalid("표시 형식이 보호할 글과 맞지 않습니다"));
+                }
             }
             // 필드 경계를 가로지르거나 보호한 글 안이면 감싸지 않는다.
             for r in &p.field_ranges {
@@ -426,18 +450,22 @@ impl DocumentCore {
         let mut body = Vec::new();
         let mut nested = Vec::new();
         let mut sections = Vec::new();
-        let mark_text = mark.to_string();
-        for (section, para, steps, start, end) in &ranges {
+        for (section, para, steps, start, end, display) in &ranges {
             let p = self.code_paragraph_mut(*section, *para, steps)?;
             let chars: Vec<char> = p.text.chars().collect();
             let mut original = Vec::new();
+            // 표시 형식이 있으면 그 글자를, 없으면 보호 문자를 보인다. 원래 글은 모두 암호화해 둔다.
+            let mut shown = display.iter().flatten();
             for (i, &ch) in chars.iter().enumerate().take(*end).skip(*start) {
                 if (ch as u32) <= 0x1f {
                     continue;
                 }
                 let mut buf = [0u16; 2];
                 original.extend_from_slice(ch.encode_utf16(&mut buf));
-                p.replace_text_inheriting_char_shapes(i, 1, &mark_text);
+                let visible = shown.next().copied().unwrap_or(mark);
+                if visible != ch {
+                    p.replace_text_inheriting_char_shapes(i, 1, &visible.to_string());
+                }
             }
             let field = Field {
                 field_type: FieldType::PrivateInfoSecurity,
@@ -624,6 +652,7 @@ mod tests {
             path: Vec::new(),
             offset,
             length,
+            display: None,
         }
     }
 
@@ -770,6 +799,104 @@ mod tests {
                     .and_then(|text| std::str::from_utf8(text).ok()),
                 doc.hwpx_aux_entry("Preview/PrvImage.png"),
             )
+        }
+    }
+
+    #[test]
+    fn display_format_masks_part_and_unprotect_restores() {
+        let mut core = blank_with("전화 010-1234-5678 끝");
+        let shown = |display: &str| PrivateInfoRange {
+            display: Some(display.to_string()),
+            ..range(3, 13)
+        };
+        // 보이는 글자 수가 다르면 보호하지 않는다.
+        assert!(core
+            .protect_private_info_native(&[shown("010-****")], "secret1", '*')
+            .is_err());
+        core.protect_private_info_native(&[shown("010-****-5678")], "secret1", '*')
+            .unwrap();
+        assert_eq!(body_text(&core), "전화 010-****-5678 끝");
+        assert_eq!(
+            core.private_info_paragraphs_native()[0].protected,
+            vec![[3, 16]]
+        );
+        let hwpx = core.export_hwpx_native().unwrap();
+        let mut back = DocumentCore::from_bytes(&hwpx).unwrap();
+        assert_eq!(back.unprotect_private_info_native("secret1").unwrap(), 1);
+        assert_eq!(body_text(&back), "전화 010-1234-5678 끝");
+    }
+
+    #[test]
+    fn header_and_footnote_text_is_found_and_protected() {
+        let mut core = blank_with("본문");
+        core.create_header_footer_native(0, true, 0).unwrap();
+        core.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리 010-1111-2222")
+            .unwrap();
+        core.insert_footnote_native(0, 0, 2).unwrap();
+        let note = core.document.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Footnote(_)))
+            .unwrap();
+        core.insert_text_in_footnote_native(0, 0, note, 0, 0, "각주 a@b.kr")
+            .unwrap();
+        let found = core.private_info_paragraphs_native();
+        let target = |area: &str, text: &str| {
+            let p = found
+                .iter()
+                .find(|p| p.path.first().is_some_and(|s| s.area == area))
+                .unwrap_or_else(|| panic!("{area} 문단이 없습니다"));
+            let offset = p
+                .text
+                .find(text)
+                .map(|at| p.text[..at].chars().count())
+                .unwrap();
+            PrivateInfoRange {
+                section: p.section,
+                para: p.para,
+                path: p
+                    .path
+                    .iter()
+                    .map(|s| PrivateInfoStep {
+                        control_index: s.control_index,
+                        cell_index: s.cell_index,
+                        cell_para_index: s.cell_para_index,
+                    })
+                    .collect(),
+                offset,
+                length: text.chars().count(),
+                display: None,
+            }
+        };
+        let ranges = [
+            target("header", "010-1111-2222"),
+            target("footnote", "a@b.kr"),
+        ];
+        assert_eq!(
+            core.protect_private_info_native(&ranges, "secret1", '*')
+                .unwrap(),
+            2
+        );
+        let texts = |core: &DocumentCore| {
+            core.private_info_paragraphs_native()
+                .into_iter()
+                .filter(|p| !p.path.is_empty())
+                .map(|p| p.text)
+                .collect::<Vec<_>>()
+        };
+        // 새 각주 문단은 번호 자리 빈칸 둘을 끝에 둔다.
+        let has = |core: &DocumentCore, text: &str| texts(core).iter().any(|t| t.contains(text));
+        assert!(has(&core, "머리 *************"), "{:?}", texts(&core));
+        assert!(has(&core, "각주 ******"), "{:?}", texts(&core));
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut back = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(back.private_info_count_native(), 2);
+            assert_eq!(back.unprotect_private_info_native("secret1").unwrap(), 2);
+            assert!(has(&back, "머리 010-1111-2222"), "{:?}", texts(&back));
+            assert!(has(&back, "각주 a@b.kr"), "{:?}", texts(&back));
         }
     }
 
