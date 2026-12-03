@@ -285,6 +285,8 @@ pub enum BinDataBytes {
     },
 }
 
+const SHARED_MEMORY_KEY: &str = "<in-memory>";
+
 impl BinDataBytes {
     /// 저장소 내부에서 신규 바이트를 공유 보관한다.
     ///
@@ -294,7 +296,7 @@ impl BinDataBytes {
     pub fn from_shared(data: impl Into<std::sync::Arc<[u8]>>) -> Self {
         Self::Lazy {
             resolver: std::sync::Arc::new(InMemorySharedBinDataResolver { bytes: data.into() }),
-            key: "<in-memory>".to_string(),
+            key: SHARED_MEMORY_KEY.to_string(),
         }
     }
 
@@ -432,6 +434,20 @@ pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -
         && record.is_some_and(|bd| bd.data_type == BinDataType::Link)
 }
 
+/// 이 자리의 Link 레코드가 소유한 빈 사용 자리나 읽기 캐시인가.
+pub(crate) fn link_content_matches_record(
+    content: &BinDataContent,
+    index: usize,
+    record: &BinData,
+) -> bool {
+    record.data_type == BinDataType::Link
+        && (is_link_slot(content, Some(record))
+            || (record.storage_id != 0 && record.storage_id == content.id)
+            || (record.storage_id == 0
+                && usize::from(content.id) == index + 1
+                && matches!(&content.data, BinDataBytes::Lazy { key, .. } if key == SHARED_MEMORY_KEY)))
+}
+
 /// 연결(Link) 레코드에 딸린 콘텐츠인가. 연결 레코드는 저장 스트림(HWP)·ZIP 항목(HWPX)이 없고,
 /// 읽어 둔 연결 파일 바이트는 화면용이라 저장할 때 건너뛴다.
 ///
@@ -440,10 +456,9 @@ pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -
 /// `296ae9446`). HWP5 연결 레코드 자리에 순번 id 로 읽어 둔 바이트, 저장 id 로 연결 레코드를
 /// 가리키는 콘텐츠도 연결에 딸린다.
 pub(crate) fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
-    let same_slot = list.get(index).is_some_and(|bd| {
-        bd.data_type == BinDataType::Link
-            && (content.id == 0 || (bd.storage_id == 0 && usize::from(content.id) == index + 1))
-    });
+    let same_slot = list
+        .get(index)
+        .is_some_and(|record| link_content_matches_record(content, index, record));
     same_slot
         || (content.id != 0
             && list

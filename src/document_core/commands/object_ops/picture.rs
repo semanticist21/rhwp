@@ -2179,6 +2179,12 @@ impl DocumentCore {
                     .is_some_and(|link| link.data_type == BinDataType::Link)
         });
         if let Some(slot) = relink {
+            let index = self
+                .document
+                .external_image_content_index(bin_data_id)
+                .ok_or_else(|| {
+                    HwpError::RenderError("연결 그림의 원본 자리를 찾을 수 없습니다".into())
+                })?;
             let link = &mut self.document.doc_info.bin_data_list[slot];
             let basename = crate::model::image::external_picture_basename(path);
             if basename.is_empty() {
@@ -2200,10 +2206,7 @@ impl DocumentCore {
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .map(str::to_owned);
-            if let Some(data) = self.document.bin_data_content.get_mut(slot) {
-                data.data = Default::default();
-                data.extension = link.extension.clone().unwrap_or_default();
-            }
+            self.document.bin_data_content[index] = crate::model::bin_data::link_slot();
             self.document
                 .update_external_image_display_path(bin_data_id, path);
             self.document.doc_info.raw_stream = None;

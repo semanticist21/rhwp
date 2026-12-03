@@ -6562,21 +6562,11 @@ impl HwpDocument {
         let Some(bin_data_id) = parse_external_image_key(key) else {
             return 0;
         };
-        let loaded = self.document().external_image_loaded(bin_data_id);
-        if loaded {
+        let Some(index) = self.document().external_image_content_index(bin_data_id) else {
+            return 0;
+        };
+        if !self.document().bin_data_content[index].data.is_empty() {
             // 같은 순번의 바이트를 바꾸므로 그림 캐시 키를 새로 매긴다.
-            let Some(index) = crate::model::bin_data::content_index(
-                &self.document().bin_data_content,
-                bin_data_id,
-            ) else {
-                return 0;
-            };
-            if collect_external_image_references(self.document())
-                .iter()
-                .all(|r| r.bin_data_id != bin_data_id)
-            {
-                return 0;
-            }
             let content = &mut self.document_mut().bin_data_content[index];
             *content = crate::model::bin_data::BinDataContent::external_image(
                 content.id,
