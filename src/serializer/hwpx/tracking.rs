@@ -32,6 +32,8 @@ pub(super) enum Token<'a> {
     Char {
         begin: bool,
         change: u32,
+        shape: Option<u32>,
+        paragraph_end: bool,
     },
     Hidden(&'a Paragraph),
     /// 뒤 저장 문단의 머리와 그 문단 모양 변경 기록
@@ -93,6 +95,7 @@ pub(super) fn with_tokens<'a>(
     let mut tokens = Vec::new();
     // 짝 없는 표지 번호(HWP 출처)는 저장할 때 새로 붙인다.
     let mut open: Vec<(u8, u32, u32)> = Vec::new();
+    let mut previous_position = None;
     for (index, t) in tracking.items.iter().enumerate() {
         let token = match &t.item {
             TrackedItem::Begin { kind, change, .. } | TrackedItem::End { kind, change, .. }
@@ -102,15 +105,27 @@ pub(super) fn with_tokens<'a>(
                 continue;
             }
             TrackedItem::Begin { kind, change, mark } if *kind == CHAR_SHAPE => {
-                let _ = mark;
+                let zero = tracking.items[index + 1..].iter()
+                    .take_while(|next| next.pos == t.pos)
+                    .find(|next| matches!(next.item, TrackedItem::Begin { kind: CHAR_SHAPE, .. } | TrackedItem::End { kind: CHAR_SHAPE, .. } | TrackedItem::Break(_)))
+                    .is_some_and(|next| matches!(next.item, TrackedItem::End { kind: CHAR_SHAPE, change: end, .. } if end == *change));
                 Token::Char {
                     begin: true,
                     change: *change,
+                    shape: mark.checked_sub(1).filter(|_| zero),
+                    paragraph_end: false,
                 }
             }
-            TrackedItem::End { kind, change, .. } if *kind == CHAR_SHAPE => Token::Char {
+            TrackedItem::End {
+                kind,
+                change,
+                mark,
+                paraend,
+            } if *kind == CHAR_SHAPE => Token::Char {
                 begin: false,
                 change: *change,
+                shape: mark.checked_sub(1),
+                paragraph_end: *paraend,
             },
             TrackedItem::Begin { kind, change, mark } => {
                 let mark = if *mark == 0 {
@@ -193,7 +208,31 @@ pub(super) fn with_tokens<'a>(
             color: Some(format!("{TOKEN}{}", tokens.len())),
             utf16_pos: Some(t.pos),
         });
+        // HWP 영역 태그는 둘 다 같은 문단 끝에서 닫힐 수 있다. HWPX에서 삽입 끝이
+        // 별도 run으로 밀리면 다시 열 때 글자 모양 변경이 문단 끝을 덮지 않는다.
+        let keep_terminal_format = previous_position == Some(t.pos)
+            && matches!(
+                token,
+                Token::Mark {
+                    begin: false,
+                    kind: INSERT,
+                    paraend: true,
+                    ..
+                }
+            )
+            && matches!(
+                tokens.last(),
+                Some(Token::Char {
+                    paragraph_end: true,
+                    ..
+                })
+            );
         tokens.push(token);
+        if keep_terminal_format {
+            let end = tokens.len() - 1;
+            tokens.swap(end - 1, end);
+        }
+        previous_position = Some(t.pos);
     }
     // 원래 형광펜 표지와 함께 위치순으로 둔다(같은 자리는 넣은 순서).
     clone.markpen_marks.sort_by_key(|m| m.stream_position(para));
@@ -233,6 +272,66 @@ fn strip_char_change(tag: &str) -> String {
     }
 }
 
+// 여는 태그와 텍스트 감싸개만 나왔으면 아직 글이나 검토 표지를 쓰지 않았다.
+fn empty_run_content(run: &str, text_tag: Option<&str>) -> bool {
+    let Some((_, content)) = run.split_once('>') else {
+        return false;
+    };
+    let mut rest = content;
+    while let Some(after) = rest
+        .strip_prefix("<hp:t/>")
+        .or_else(|| rest.strip_prefix("<hp:t></hp:t>"))
+    {
+        rest = after;
+    }
+    rest.is_empty() || text_tag.is_some_and(|tag| rest == tag)
+}
+
+fn set_run_change(out: &mut String, at: usize, change: Option<u32>) {
+    if let Some(end) = out[at..].find('>') {
+        let range = at..at + end + 1;
+        let tag = with_char_change(&out[range.clone()], change);
+        out.replace_range(range, &tag);
+    }
+}
+
+// 숨은 원문을 나간 뒤 다시 연 빈 감싸개가 실제 문단 끝의 모양을 덮지 않게 한다.
+fn finish_paragraph_end(out: &mut String, from: usize, ending: Option<(u32, Option<u32>)>) {
+    let Some((change, shape)) = ending else {
+        return;
+    };
+    let change = format!(r#" charTcId="{change}""#);
+    let shape = shape.map(|id| format!(r#" charPrIDRef="{id}""#));
+    let mut end = out.len();
+    let mut keep = None;
+    while let Some(at) = out[from..end].rfind("<hp:run ") {
+        let at = from + at;
+        let Some(run) = out[at..end].strip_suffix("</hp:run>") else {
+            break;
+        };
+        let Some((tag, _)) = run.split_once('>') else {
+            break;
+        };
+        let matches = tag.contains(&change);
+        let empty = empty_run_content(run, None);
+        if matches && shape.as_ref().is_none_or(|shape| tag.contains(shape)) {
+            if end == out.len() {
+                return;
+            }
+            if keep.is_none() || !empty {
+                keep = Some(end);
+            }
+        }
+        if !empty || (!matches && tag.contains(" charTcId=")) {
+            break;
+        }
+        end = at;
+    }
+    if let Some(keep) = keep {
+        out.truncate(keep);
+    }
+}
+
 /// 자리표를 실제 이력 요소로 바꾼다.
 pub(super) fn resolve<S: crate::storage::Storage>(
     runs: &str,
@@ -253,7 +352,11 @@ where
     // 지금 문단 run 안의 열린 <hp:t> 여는 태그
     let mut t_tag: Option<String> = None;
     let mut active_char: Option<u32> = None;
+    // 같은 위치에서 열고 닫아도 그 빈 run 자체가 글자 모양 변경의 대상이다.
+    let mut char_opened_at = None;
     let mut lines = source_lines;
+    let mut storage_start = 0;
+    let mut ending = None;
     let mut rest = runs;
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
@@ -278,6 +381,12 @@ where
         } else if tag == "</hp:run>" {
             depth = depth.saturating_sub(1);
             if depth == 0 {
+                if active_char.is_some()
+                    && char_opened_at != Some(run_at)
+                    && empty_run_content(&out[run_at..], t_tag.as_deref())
+                {
+                    set_run_change(&mut out, run_at, None);
+                }
                 t_tag = None;
             }
         } else if depth == 1 && (tag.starts_with("<hp:t ") || tag == "<hp:t>") {
@@ -319,13 +428,44 @@ where
                             ));
                         }
                     }
-                    Token::Char { begin, change } => {
-                        active_char = begin.then_some(*change);
-                        // 이 run 의 여는 태그를 영역에 맞춘다(경계에서 run 을 나눴다).
-                        let current = &out[run_at..];
-                        let end = current.find('>').map_or(current.len(), |e| e + 1);
-                        let replaced = with_char_change(&current[..end], active_char);
-                        out.replace_range(run_at..run_at + end, &replaced);
+                    Token::Char {
+                        begin,
+                        change,
+                        shape,
+                        paragraph_end,
+                    } => {
+                        if *paragraph_end {
+                            ending = Some((*change, *shape));
+                        }
+                        let next = begin.then_some(*change);
+                        let next_tags = &rest[gt..];
+                        let closes_run = next_tags.starts_with("</hp:t></hp:run>")
+                            || next_tags.starts_with("</hp:run>");
+                        let keep = !empty_run_content(&out[run_at..], t_tag.as_deref())
+                            || char_opened_at == Some(run_at);
+                        if !keep {
+                            set_run_change(&mut out, run_at, next);
+                        } else if *begin || !closes_run {
+                            // 이미 쓴 앞 글과 삽입·삭제 표지의 서식은 바꾸지 않는다.
+                            if t_tag.is_some() {
+                                out.push_str("</hp:t>");
+                            }
+                            out.push_str("</hp:run>");
+                            reopen(&mut out, &mut run_at, next);
+                        }
+                        if let Some(shape) = shape.filter(|_| *begin) {
+                            // 같은 글 위치에 서로 다른 빈 run이 있으면 자리표는 다음 글의 run에 모인다.
+                            // 입력 파일에 남은 빈 run 자신의 모양을 그 구간에만 쓴다.
+                            let open = &out[run_at..];
+                            if let Some(start) = open.find(" charPrIDRef=\"") {
+                                let start = run_at + start + " charPrIDRef=\"".len();
+                                if let Some(end) = out[start..].find('"') {
+                                    out.replace_range(start..start + end, &shape.to_string());
+                                }
+                            }
+                        }
+                        active_char = next;
+                        char_opened_at = begin.then_some(run_at);
                     }
                     Token::Hidden(fragment) => {
                         if t_tag.is_some() {
@@ -344,6 +484,7 @@ where
                             out.push_str("</hp:t>");
                         }
                         out.push_str("</hp:run>");
+                        finish_paragraph_end(&mut out, storage_start, ending.take());
                         out.push_str(&super::section::tracked_line_array(lines, storage)?);
                         out.push_str("</hp:p>");
                         lines = source_lines.and(
@@ -370,6 +511,7 @@ where
                         out.push_str(&super::section::render_hp_p_open_with_storage(
                             &head, pid, sid, storage,
                         )?);
+                        storage_start = out.len();
                         reopen(&mut out, &mut run_at, active_char);
                     }
                 }
@@ -381,5 +523,164 @@ where
         rest = &rest[gt..];
     }
     out.push_str(rest);
+    finish_paragraph_end(&mut out, storage_start, ending);
     Ok((out, super::section::tracked_line_array(lines, storage)?))
+}
+
+#[cfg(test)]
+mod empty_format_ranges {
+    use std::io::{Cursor, Read};
+
+    fn section(bytes: &[u8]) -> String {
+        let mut xml = String::new();
+        zip::ZipArchive::new(Cursor::new(bytes))
+            .unwrap()
+            .by_name("Contents/section0.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    }
+
+    #[test]
+    fn adjacent_empty_format_runs_keep_their_own_character_shape() {
+        let xml = r#"<hs:sec xmlns:hs="urn:sec" xmlns:hp="urn:p"><hp:p>
+            <hp:run charPrIDRef="6"><hp:t>앞</hp:t></hp:run>
+            <hp:run charPrIDRef="98" charTcId="39"><hp:t/></hp:run>
+            <hp:run charPrIDRef="99" charTcId="35"><hp:t/></hp:run>
+            <hp:run charPrIDRef="101"><hp:t>뒤</hp:t></hp:run>
+        </hp:p></hs:sec>"#;
+        let parsed = crate::parser::hwpx::section::parse_hwpx_section(xml).unwrap();
+        let (runs, _, _) = super::super::section::render_paragraph_parts(
+            &parsed.paragraphs[0],
+            0,
+            &mut super::SerializeContext::default(),
+        );
+        let xml = format!(r#"<root xmlns:hp="urn:p">{runs}</root>"#);
+        let stored = roxmltree::Document::parse(&xml).unwrap();
+        let marked: Vec<_> = stored
+            .descendants()
+            .filter_map(|run| {
+                let id = run.attribute("charTcId")?;
+                assert!(run.descendants().all(|n| !n.is_text()));
+                Some((id, run.attribute("charPrIDRef").unwrap()))
+            })
+            .collect();
+        assert_eq!(marked, [("39", "98"), ("35", "99")]);
+        let text: String = stored
+            .descendants()
+            .filter(|n| n.is_text())
+            .filter_map(|n| n.text())
+            .collect();
+        assert_eq!(text, "앞뒤");
+    }
+    #[test]
+    fn empty_final_runs_keep_their_format_and_neighboring_changes_in_both_formats() {
+        let source = include_bytes!("../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");
+        let expected = section(source);
+        let doc = crate::parser::hwpx::parse_hwpx(source).unwrap();
+        let via_hwp = crate::serializer::serialize_document(&doc).unwrap();
+        let reopened = crate::parser::parse_hwp(&via_hwp).unwrap();
+        fn fields(xml: &str) -> Vec<(usize, String, String)> {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            let mut found = vec![];
+            for (index, p) in doc
+                .descendants()
+                .filter(|e| e.has_tag_name(("http://www.hancom.co.kr/hwpml/2011/paragraph", "p")))
+                .enumerate()
+            {
+                for run in p
+                    .children()
+                    .filter(|e| e.is_element() && e.tag_name().name() == "run")
+                {
+                    let Some(id) = run.attribute("charTcId") else {
+                        continue;
+                    };
+                    if ["63", "73", "75", "85", "87", "98", "99", "196"].contains(&id) {
+                        assert!(!run
+                            .descendants()
+                            .any(|e| e.is_text() && !e.text().unwrap_or_default().is_empty()));
+                        found.push((
+                            index,
+                            id.to_owned(),
+                            run.attribute("charPrIDRef").unwrap().to_owned(),
+                        ));
+                    }
+                }
+            }
+            found
+        }
+        fn endings(xml: &str) -> Vec<(usize, String, String)> {
+            let doc = roxmltree::Document::parse(xml).unwrap();
+            doc.descendants()
+                .filter(|n| n.is_element() && n.tag_name().name() == "p")
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let run = p
+                        .children()
+                        .rfind(|n| n.is_element() && n.tag_name().name() == "run")?;
+                    Some((
+                        i,
+                        run.attribute("charTcId")?.to_owned(),
+                        run.attribute("charPrIDRef")?.to_owned(),
+                    ))
+                })
+                .collect()
+        }
+        let source_ends = endings(&expected);
+        assert_eq!(source_ends.len(), 43);
+        let original = fields(&expected);
+        assert_eq!(original.len(), 16);
+        for (model, from_binary) in [(&doc, false), (&reopened, true)] {
+            let saved = section(&super::super::serialize_hwpx(model).unwrap());
+            assert_eq!(fields(&saved), original);
+            if from_binary {
+                // 원본 이력과 CR을 단독으로 지운 기록이 겹친 이 문단은 한글도 끝 모양 링크를 쓰지 않는다.
+                let saved_ends = endings(&saved);
+                for end in source_ends.iter().filter(|end| end.0 != 35) {
+                    assert!(
+                        saved_ends.contains(end),
+                        "문단 끝 서식을 잃었습니다: {end:?}"
+                    );
+                }
+            } else {
+                assert_eq!(endings(&saved), source_ends);
+            }
+            for tag in ["insertBegin", "insertEnd", "deleteBegin", "deleteEnd"] {
+                let tag = format!("<hp:{tag} ");
+                assert_eq!(saved.matches(&tag).count(), expected.matches(&tag).count());
+            }
+        }
+    }
+    #[test]
+    fn rejected_character_change_restores_the_end_shape_after_hwp_roundtrip() {
+        use crate::document_core::DocumentCore;
+
+        let source = include_bytes!(
+            "../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx"
+        );
+        let original = DocumentCore::from_bytes(source).unwrap();
+        let binary = original.export_hwp_native().unwrap();
+        let reopened = DocumentCore::from_bytes(&binary).unwrap();
+        let converted = reopened.export_hwpx_native().unwrap();
+        let cases = [
+            (100, &[41, 52][..], 122),
+            (40, &[49][..], 112),
+            (104, &[45][..], 125),
+            (49, &[51][..], 127),
+            (144, &[59][..], 116),
+        ];
+        for (id, paragraphs, expected) in cases {
+            let mut reviewed = DocumentCore::from_bytes(&converted).unwrap();
+            reviewed.decide_text_change(id, false).unwrap();
+            for &paragraph in paragraphs {
+                let p = &reviewed.document().sections[0].paragraphs[paragraph];
+                assert_eq!(
+                    p.char_shape_id_at(p.char_offsets.len()),
+                    Some(expected),
+                    "{id}, {paragraph}"
+                );
+            }
+        }
+    }
 }

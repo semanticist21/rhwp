@@ -325,8 +325,16 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             ShapeObject::Rectangle(rect)
         }
     };
-    // 한/글 12.30은 HWP 바깥 여백 칸에 그림자 몫을 더해 적는다. 그 몫을 적어 HWPX·개체 속성이 뺀 값을 쓰게 한다.
-    crate::model::shape::shadow::record_hwp_margin(&mut shape);
+    if let Some(shadow_extent) = crate::model::shape::shadow::hwp_margin_extents(&shape) {
+        let logical = super::super::shadow_margin_scope::logical_margin(ctrl_data, &shape);
+        let common = shape.common_mut();
+        common.hwp_shadow_margin = Some(crate::model::shape::StoredHwpShapeMargin {
+            physical: common.margin,
+            logical,
+            shadow_extent,
+        });
+        common.margin = logical;
+    }
     Control::Shape(Box::new(shape))
 }
 

@@ -15,7 +15,7 @@ mod word_compatibility_cache;
 use crate::document_core::validation::{
     CellPath, ValidationReport, ValidationWarning, WarningKind,
 };
-use crate::document_core::{DocumentCore, StoredSnapshot, DEFAULT_FALLBACK_FONT};
+use crate::document_core::{DocumentCore, DocumentSnapshot, DEFAULT_FALLBACK_FONT};
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -431,6 +431,7 @@ impl DocumentCore {
             );
         }
         Self::clear_missing_lineseg_placeholders(&mut document);
+        tac_cache_repair::repair_legacy_cell_shape_ladders(&mut document, &styles, DEFAULT_DPI)?;
         if !document.layout_profile().hwp3_native_layout() {
             Self::project_unstored_float_bands(&mut document, &styles, DEFAULT_DPI);
         }
@@ -507,7 +508,7 @@ impl DocumentCore {
             page_layer_tree_cache: RefCell::new(Vec::new()),
             print_alpha_prefix: RefCell::new(Vec::new()),
             bin_data_epoch: 0,
-            loaded_unreferenced_bin_data: std::collections::BTreeSet::new(),
+            loaded_unreferenced_bin_data: Default::default(),
             batch_mode: false,
             pending_cell_format_vpos: false,
             master_page_sync_pending: false,
@@ -2881,6 +2882,7 @@ impl DocumentCore {
         self.group_snapshot = None;
         self.next_snapshot_id = 0;
         self.source_format = crate::parser::FileFormat::Hwp;
+        self.hml_metadata = None;
         #[cfg(feature = "pdf-import")]
         {
             self.pdf_metadata = None;
@@ -3379,7 +3381,17 @@ impl DocumentCore {
                 continue;
             };
             write_reflowed_nested_source_frames(cell, &nested_frames);
-            if !write_parent_frames || resets.is_empty() {
+            let body_shift = self.document.sections[section_idx].paragraphs[para_idx]
+                .controls
+                .get(control_idx)
+                .is_some_and(|control| match control {
+                    Control::Table(table) => self
+                        .render_normalization
+                        .text_reflowed_tables
+                        .owns_body_shift(&super::super::TableTextReflowKey::from_table(table)),
+                    _ => false,
+                });
+            if (!write_parent_frames && !body_shift) || resets.is_empty() {
                 continue;
             }
             let resets: BTreeSet<(usize, usize)> = storage.set_from(resets)?;
@@ -3431,6 +3443,15 @@ impl DocumentCore {
                         }
                     };
                     seg.vertical_pos = next;
+                    if body_shift {
+                        if let Some(origin) = cell_para
+                            .source_line_seg_vertical_pos
+                            .as_mut()
+                            .and_then(|origins| origins.get_mut(line_idx))
+                        {
+                            *origin = next;
+                        }
+                    }
                     previous = Some((stored, next, occupied));
                 }
             }
@@ -3653,10 +3674,8 @@ impl DocumentCore {
         // live IR과 불러올 때부터 참조가 없던 자원은 원래 계약대로 보존한다.
         let keep = &self.loaded_unreferenced_bin_data;
         let consume = |document: &Document| {
-            if document
-                .bin_data_content
-                .iter()
-                .all(|c| keep.contains(&c.id))
+            if (0..document.bin_data_content.len())
+                .all(|index| keep.contains(&super::bin_data_prune::retention_key(document, index)))
             {
                 return consume(document);
             }
@@ -4362,15 +4381,16 @@ impl DocumentCore {
     /// 축출돼 undo 예외가 재발한다(#2328).
     pub const MAX_SNAPSHOTS: usize = 100;
 
-    fn capture_snapshot(&mut self) -> StoredSnapshot {
+    fn capture_snapshot(&mut self) -> DocumentSnapshot {
         self.flush_cell_format_vpos();
         let id = self.next_snapshot_id;
         self.next_snapshot_id += 1;
-        (
+        DocumentSnapshot {
             id,
-            self.document.clone(),
-            self.text_reflowed_table_paths_for_snapshot(),
-        )
+            document: self.document.clone(),
+            text_reflowed_tables: self.text_reflowed_table_paths_for_snapshot(),
+            loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
+        }
     }
 
     /// 오류나 무변경으로 끝나는 편집을 위해 기존 이력을 먼저 내보내지 않는다.
@@ -4379,7 +4399,7 @@ impl DocumentCore {
             return Err(HwpError::RenderError("이미 묶음 편집 중입니다.".into()));
         }
         let snapshot = self.capture_snapshot();
-        let id = snapshot.0;
+        let id = snapshot.id;
         self.group_snapshot = Some(snapshot);
         Ok(id)
     }
@@ -4387,7 +4407,7 @@ impl DocumentCore {
     pub fn commit_group_snapshot_native(&mut self, id: u32) -> Result<(), HwpError> {
         let snapshot = self
             .group_snapshot
-            .take_if(|s| s.0 == id)
+            .take_if(|s| s.id == id)
             .ok_or_else(|| HwpError::RenderError(format!("묶음 스냅샷 {id} 없음")))?;
         self.store_snapshot(snapshot);
         Ok(())
@@ -4395,12 +4415,12 @@ impl DocumentCore {
 
     pub fn save_snapshot_native(&mut self) -> u32 {
         let snapshot = self.capture_snapshot();
-        let id = snapshot.0;
+        let id = snapshot.id;
         self.store_snapshot(snapshot);
         id
     }
 
-    fn store_snapshot(&mut self, snapshot: StoredSnapshot) {
+    fn store_snapshot(&mut self, snapshot: DocumentSnapshot) {
         self.snapshot_store.push(snapshot);
         // 초과 시 가장 오래된 스냅샷 제거. 상한은 `Self::MAX_SNAPSHOTS` 하나뿐이고
         // studio 는 `snapshotCapacity()` 로 그 값을 받아 예산을 계산한다(#7002 후속).
@@ -4431,25 +4451,30 @@ impl DocumentCore {
     /// 지정 ID의 스냅샷으로 Document를 복원한다.
     /// 스타일 재해소 + 문단 구성 + 페이지네이션까지 수행.
     pub fn restore_snapshot_native(&mut self, id: u32) -> Result<String, HwpError> {
-        let (_, doc, text_reflowed_table_paths) = self
+        let snapshot = self
             .group_snapshot
             .iter()
             .chain(&self.snapshot_store)
-            .find(|(sid, _, _)| *sid == id)
+            .find(|snapshot| snapshot.id == id)
             .cloned()
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
-        self.document = doc;
-        self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_table_paths);
+        self.document = snapshot.document;
+        self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
+        self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
         self.bump_bin_data_epoch();
         // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다.
         self.rebuild_derived_state();
         Ok(super::super::helpers::json_ok())
     }
 
+    pub(crate) fn snapshot_count(&self) -> usize {
+        self.snapshot_store.len()
+    }
+
     /// 지정 ID의 스냅샷을 저장소에서 제거하여 메모리를 해제한다.
     pub fn discard_snapshot_native(&mut self, id: u32) {
-        if self.group_snapshot.take_if(|s| s.0 == id).is_none() {
-            self.snapshot_store.retain(|(sid, _, _)| *sid != id);
+        if self.group_snapshot.take_if(|s| s.id == id).is_none() {
+            self.snapshot_store.retain(|s| s.id != id);
         }
     }
 

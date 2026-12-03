@@ -101,7 +101,7 @@ use crate::model::control::Control;
 use crate::model::image::Picture;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
-    CommonObjAttr, HorzAlign, HorzRelTo, TextFlow, TextWrap, VertAlign, VertRelTo,
+    CommonObjAttr, HorzAlign, HorzRelTo, ShapeObject, TextFlow, TextWrap, VertAlign, VertRelTo,
 };
 use crate::model::style::Alignment;
 use crate::model::table::{Table, TablePageBreak};
@@ -2415,7 +2415,7 @@ pub(crate) fn topbottom_shape_ink_top_hu(common: &CommonObjAttr) -> i32 {
 /// 도형 잉크를 바깥 상자 안쪽으로 미는 바깥 여백. 한/글 HWP는 그림자 몫을 바깥 여백에 더해 적는데,
 /// 그 몫은 그림자 본체 원점(`shadow::body_origin_hu`)이 따로 밀므로 몫을 뺀 여백으로 민다.
 pub(crate) fn shape_ink_margin(common: &CommonObjAttr) -> crate::model::Padding {
-    crate::model::shape::shadow::clean_margin(common)
+    common.margin
 }
 
 /// [#8399] 본문 줄 옆에 흐르는(어울림·Tight·Through) 비-TAC 도형.
@@ -2451,9 +2451,11 @@ pub(crate) fn beside_shape_top_margin_hu(common: &CommonObjAttr) -> i32 {
     }
 }
 
-/// 글 앞/뒤 도형도 위치 오프셋은 바깥 상자를 지정한다. 흐름을 깎지 않는
-/// 것과 잉크 원점의 안쪽 여백은 독립적이다 (한컴 Print container-charts).
-pub(crate) fn overlay_shape_margin_origin_hu(common: &CommonObjAttr) -> (i32, i32) {
+/// 글 앞·뒤 도형의 오프셋은 바깥 상자를 지정한다. 용지·쪽 기준의 가운데와
+/// 끝 정렬에는 그 상자의 일반 여백과 틀 밖 그림자 크기를 모두 반영한다.
+/// 도형 본체를 그림자 안쪽으로 옮기는 일은 실제 그리기에서 맡는다.
+pub(crate) fn overlay_shape_margin_origin_hu(shape: &ShapeObject) -> (i32, i32) {
+    let common = shape.common();
     if common.treat_as_char
         || !matches!(
             common.text_wrap,
@@ -2462,22 +2464,29 @@ pub(crate) fn overlay_shape_margin_origin_hu(common: &CommonObjAttr) -> (i32, i3
     {
         return (0, 0);
     }
-    let margin = shape_ink_margin(common);
-    (
-        if matches!(
-            crate::renderer::object_alignment::page_horz_align(common.horz_align),
-            HorzAlign::Left | HorzAlign::Inside
-        ) {
-            i32::from(margin.left)
-        } else {
-            0
-        },
-        if matches!(common.vert_align, VertAlign::Top | VertAlign::Inside) {
-            i32::from(margin.top)
-        } else {
-            0
-        },
-    )
+    let [shadow_left, shadow_right, shadow_top, shadow_bottom] =
+        crate::model::shape::shadow::hwp_margin_extents(shape)
+            .unwrap_or_default()
+            .map(i32::from);
+    let fixed_x = matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page);
+    let fixed_y = matches!(common.vert_rel_to, VertRelTo::Paper | VertRelTo::Page);
+    let left = i32::from(common.margin.left);
+    let right = i32::from(common.margin.right) + shadow_left + shadow_right;
+    let top = i32::from(common.margin.top);
+    let bottom = i32::from(common.margin.bottom) + shadow_top + shadow_bottom;
+    let x = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+        HorzAlign::Left | HorzAlign::Inside => left,
+        HorzAlign::Center if fixed_x => (left - right) / 2,
+        HorzAlign::Right | HorzAlign::Outside if fixed_x => -right,
+        _ => 0,
+    };
+    let y = match common.vert_align {
+        VertAlign::Top | VertAlign::Inside => top,
+        VertAlign::Center if fixed_y => (top - bottom) / 2,
+        VertAlign::Bottom | VertAlign::Outside if fixed_y => -bottom,
+        _ => 0,
+    };
+    (x, y)
 }
 
 /// 원본 HWPX noAdjust 셀의 완전한 저장 줄 프레임이 점유하는 끝점.
@@ -10328,16 +10337,69 @@ pub(crate) fn split_float_successor_spacing_before(
             fragment_bottom,
         ));
     }
-    let stored = |seg: &&crate::model::paragraph::LineSeg| seg.tag & 0x8000_0000 == 0;
-    let host_line = fragment_host.line_segs.first().filter(stored)?;
-    let successor_line = successor.line_segs.first().filter(stored)?;
-    let box_end = i64::from(host_line.vertical_pos)
+    stored_float_successor_at_box_end(fragment_host, table, successor)
+        .then(|| float_pushed_line_spacing_before(column_top, spacing_before, fragment_bottom))
+}
+
+/// 저장된 문단 기준 표의 바깥 상자와 바로 뒤 글줄이 같은 경계에서 만나는지 확인한다.
+pub(crate) fn stored_float_successor_at_box_end(
+    host: &Paragraph,
+    table: &Table,
+    successor: &Paragraph,
+) -> bool {
+    successor.line_segs.first().is_some_and(|line| {
+        line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+            && stored_float_box_end(host, table) == Some(line.vertical_pos)
+    })
+}
+
+/// 끝 조각이 실제로 소비한 단 흐름과 뒤 문단의 저장 시작이 같은 원점인지 확인한다.
+pub(crate) fn stored_float_successor_origin_at_flow_end(
+    successor: &Paragraph,
+    styles: &super::style_resolver::ResolvedStyleSet,
+    flow_end: f64,
+    dpi: f64,
+) -> Option<i32> {
+    use crate::model::paragraph::{ColumnBreakType, LineSeg};
+
+    let line = successor.line_segs.first()?;
+    let style = styles.para_styles.get(successor.para_shape_id as usize)?;
+    if successor.column_type != ColumnBreakType::None
+        || successor.cell_format_vpos_dirty
+        || style.page_break_before
+        || line.is_first_line_of_page()
+        || line.is_first_line_of_column()
+        || line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+        || line.line_height <= 0
+        || !flow_end.is_finite()
+        || flow_end <= 0.0
+        || !style.spacing_before.is_finite()
+        || style.spacing_before < 0.0
+        || successor
+            .source_line_seg_vertical_pos
+            .as_ref()
+            .is_some_and(|source| source.first() != Some(&line.vertical_pos))
+    {
+        return None;
+    }
+    // 조각의 실수 픽셀 합을 정수로 절삭하면 한 저장 단위의 차이가
+    // 두 단위로 바뀔 수 있다. 끝 조각의 원점은 절삭하기 전 좌표에서 대조한다.
+    let source_start = hwpunit_to_px(line.vertical_pos, dpi);
+    let flow_start = flow_end + style.spacing_before;
+    let tolerance = hwpunit_to_px(1, dpi) + f64::EPSILON * source_start.abs().max(1.0) * 4.0;
+    ((source_start - flow_start).abs() <= tolerance).then_some(line.vertical_pos)
+}
+
+pub(crate) fn stored_float_box_end(host: &Paragraph, table: &Table) -> Option<i32> {
+    let line = host.line_segs.first().filter(|line| {
+        line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+    })?;
+    let box_end = i64::from(line.vertical_pos)
         + i64::from(signed_hwpunit(table.common.vertical_offset))
         + i64::from(table.outer_margin_top)
         + i64::from(table.common.height)
         + i64::from(table.outer_margin_bottom);
-    (i64::from(successor_line.vertical_pos) == box_end)
-        .then(|| float_pushed_line_spacing_before(column_top, spacing_before, fragment_bottom))
+    i32::try_from(box_end).ok()
 }
 
 /// 저장 줄 없이 재조판한 host의 이어받기 표는 현재 단 위끝을 앞 간격의 원점으로 쓴다.
@@ -11216,6 +11278,7 @@ pub(crate) fn native_single_cell_rowbreak_page_fragment(
 /// [#8105] 표의 문단 기준 세로 오프셋은 첫 조각에서 소진되므로 이어지는 조각의 여백과
 /// 무관하다. 1342000 구역 1 표(오프셋 5280·752HU)의 한/글 2020 이어지는 조각 윗변은
 /// 26·27·28·29·31·34·55쪽 모두 본문 위 + 141HU 다(종전 `vertical_offset == 0` 조건은 여백을 빠뜨렸다).
+/// 반복 머리행이 시작하는 문단 기준 어울림 표도 같은 바깥 상자를 연다.
 pub(crate) fn native_multirow_rowbreak_reopens_outer_top(
     native_hwp5_layout: bool,
     table: &Table,
@@ -11228,8 +11291,17 @@ pub(crate) fn native_multirow_rowbreak_reopens_outer_top(
         && table.col_count > 1
         && !start_cut.is_empty()
         && table.outer_margin_top > 0
-        && is_para_topbottom_float(&table.common)
+        && (is_para_topbottom_float(&table.common) || native_square_repeated_header_rowbreak(table))
         && matches!(table.layout_page_break(), TablePageBreak::RowBreak)
+}
+
+pub(crate) fn native_square_repeated_header_rowbreak(table: &Table) -> bool {
+    !table.common.treat_as_char
+        && matches!(table.common.text_wrap, TextWrap::Square)
+        && matches!(table.common.vert_rel_to, VertRelTo::Para)
+        && matches!(table.layout_page_break(), TablePageBreak::RowBreak)
+        && table.repeat_header
+        && !table.leading_header_rows().is_empty()
 }
 
 /// Physical bottom of a nonterminal single-cell page fragment. Callers use
@@ -11255,6 +11327,28 @@ pub(crate) use rowbreak_frame::{rowbreak_fragment_bounds, rowbreak_fragment_fram
 /// `#6378` 이 연 `HorzRelTo::Column` 형상과 겹치지 않게 `Para` 기준으로만 열고,
 /// 오른쪽·가운데 정렬은 `ref_w` 산식이 달라 건드리지 않는다. 여백이 0 이면
 /// 더해질 값이 없어 no-op 다.
+/// [#8715] 단 기준 왼쪽 정렬 **어울림(Square)** 표의 왼쪽 바깥여백 (HU).
+///
+/// 문단 기준 어울림 표(`#6887`)와 같은 규칙이다 — 저장 `horzOffset` 은 바깥 여백 상자의
+/// 왼끝을 가리키고 표 자신은 `outMargin.left` 만큼 안쪽이다. 빈 host 의 비분할 경로
+/// (`layout.rs` 의 `empty_square_host_geometry` 단 기준 갈래)는 이미 이 여백을 연다. 분할 표
+/// 조각은 `compute_table_x_position` 의 단 기준 갈래를 지나므로 여기서 같은 값을 준다.
+/// 정본: 상주시 별표(20579561) 5~8쪽 16×3 표(단 기준·오프셋 0·바깥 왼쪽 141HU) 의 왼 괘선이
+/// 한/글 2020 PDF 에서 77.5px(= 본문 75.6 + 1.9), 종전 rhwp 75.6.
+pub(crate) fn column_relative_left_aligned_square_outer_margin_left_hu(
+    table: &Table,
+) -> Option<i32> {
+    if table.common.treat_as_char
+        || !matches!(table.common.text_wrap, TextWrap::Square)
+        || !matches!(table.common.horz_rel_to, HorzRelTo::Column)
+        || !matches!(table.common.horz_align, HorzAlign::Left | HorzAlign::Inside)
+        || table.outer_margin_left <= 0
+    {
+        return None;
+    }
+    Some(i32::from(table.outer_margin_left))
+}
+
 pub(crate) fn para_relative_left_aligned_outer_margin_left_hu(table: &Table) -> Option<i32> {
     if table.common.treat_as_char
         || !matches!(table.common.horz_rel_to, HorzRelTo::Para)
@@ -11973,6 +12067,32 @@ pub(crate) fn ranges_overlap(a_start: f64, a_end: f64, b_start: f64, b_end: f64)
     let b0 = b_start.min(b_end);
     let b1 = b_start.max(b_end);
     a0 < b1 && b0 < a1
+}
+
+/// [#8715] 문단 기준 어울림 표의 첫 조각이 오프셋 위에 더 여는 바깥 위 여백(px).
+///
+/// 문단 기준 양수 오프셋은 표의 바깥 상자(바깥 여백 포함)를 문단 위끝에서 띄운다. 그래서
+/// 괘선 위끝은 `문단 위끝 + 오프셋 + outer_margin_top` 이다 — 자리차지 표의 비분할 경로
+/// (`compute_table_y_position`, #898·#6598)와 같은 기준이다. 정본: 상주시 장기요양기관 지정
+/// 심사 기준(20579561) 1쪽, 오프셋 1859HU·바깥 위 141HU 어울림 표의 위 괘선이 한/글 2020
+/// PDF 에서 163.5px(= 137.4 + 24.8 + 1.9)이고 rhwp 는 162.2 였다. 분할 예산과 조각 배치가
+/// 같은 값을 쓴다. 자리차지(TopAndBottom) 분할 조각은 앞 표·host 여백 갈래가 따로 정하므로
+/// 이 값을 쓰지 않는다. 글자 없는 host 의 표는 빈 host 원점 갈래가 이미 바깥 위 여백을 연다
+/// (같은 문서 5쪽 오프셋 98HU 표: 한/글 위 괘선 140 = 137.4 + 1.3 + 1.9, 종전 rhwp 와 같다).
+pub(crate) fn para_square_first_fragment_outer_top_px(
+    para: &Paragraph,
+    table: &Table,
+    dpi: f64,
+) -> f64 {
+    if !para_has_non_whitespace_text(para)
+        || table.common.treat_as_char
+        || !matches!(table.common.text_wrap, TextWrap::Square)
+        || !matches!(table.common.vert_rel_to, VertRelTo::Para)
+        || signed_hwpunit(table.common.vertical_offset) <= 0
+    {
+        return 0.0;
+    }
+    hwpunit_to_px(i32::from(table.outer_margin_top).max(0), dpi)
 }
 
 /// [#8810] 쪽 기준(`VertRelTo::Page`) 자리차지 표의 첫 조각 세로 오프셋(px, 부호 있음).

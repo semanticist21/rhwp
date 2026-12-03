@@ -590,10 +590,61 @@ impl HwpDocument {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TableFormulaOptions {
+    section_idx: u32,
+    parent_para_idx: u32,
+    control_idx: Option<u32>,
+    cell_path: Option<serde_json::Value>,
+    target_row: u32,
+    target_col: u32,
+    formula: String,
+    #[serde(default)]
+    write_result: bool,
+}
+
 /// 네이티브(비-WASM) 환경용 래퍼 메서드.
-///
 /// 테스트 및 CLI 환경에서 `HwpDocument::from_bytes()` 등을 직접 호출할 수 있도록 한다.
 impl HwpDocument {
+    fn evaluate_table_formula_options(&mut self, options_json: &str) -> Result<String, HwpError> {
+        if !options_json.trim_start().starts_with('{') {
+            return Err(HwpError::RenderError(
+                "표 계산식 옵션은 JSON 객체여야 함".into(),
+            ));
+        }
+        let options: TableFormulaOptions = serde_json::from_str(options_json)
+            .map_err(|e| HwpError::RenderError(format!("표 계산식 옵션 오류: {e}")))?;
+        if let Some(path) = options.cell_path {
+            if options.write_result {
+                return Err(HwpError::RenderError(
+                    "셀 경로로 계산한 결과는 쓸 수 없습니다".into(),
+                ));
+            }
+            let path = DocumentCore::parse_cell_path(&path.to_string())?;
+            return self.core.evaluate_table_formula_by_path(
+                options.section_idx as usize,
+                options.parent_para_idx as usize,
+                &path,
+                options.target_row as usize,
+                options.target_col as usize,
+                &options.formula,
+            );
+        }
+        let control_idx = options.control_idx.ok_or_else(|| {
+            HwpError::RenderError("표 계산식 옵션 오류: controlIdx가 없습니다".into())
+        })?;
+        self.core.evaluate_table_formula(
+            options.section_idx as usize,
+            options.parent_para_idx as usize,
+            control_idx as usize,
+            options.target_row as usize,
+            options.target_col as usize,
+            &options.formula,
+            options.write_result,
+        )
+    }
+
     pub fn from_bytes(data: &[u8]) -> Result<HwpDocument, HwpError> {
         DocumentCore::from_bytes(data).map(|core| HwpDocument { core })
     }
@@ -927,7 +978,98 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
-    /// 파일에 기록된 삽입·삭제를 하나씩 수락하거나 거절한다.
+    /// 같은 작성자가 이전에 바꾼 문단 끝이면 반대 편집으로 원래 구조를 되살린다.
+    #[wasm_bindgen(js_name = reverseOwnParagraphBoundary)]
+    pub fn reverse_own_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        inserted: bool,
+        author: &str,
+    ) -> Result<bool, JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .reverse_own_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                inserted,
+                author,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 나누거나 합친 문단 경계를 작성자와 함께 저장한다.
+    #[wasm_bindgen(js_name = recordParagraphBoundary)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_paragraph_boundary_api(
+        &mut self,
+        section: u32,
+        para: u32,
+        path_json: &str,
+        offset: u32,
+        removed: Option<String>,
+        author: &str,
+        date: &str,
+        before_merge: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        if before_merge == Some(true) {
+            if removed.is_some() {
+                return Err(JsValue::from_str(
+                    "합치기 전에는 지운 문단을 따로 주지 않습니다.",
+                ));
+            }
+            return self
+                .core
+                .record_boundary_before_merge(
+                    section as usize,
+                    para as usize,
+                    &path,
+                    offset as usize,
+                    author,
+                    date,
+                )
+                .map_err(JsValue::from);
+        }
+        self.core
+            .record_paragraph_boundary(
+                section as usize,
+                para as usize,
+                &path,
+                offset as usize,
+                parse_removed_para_meta(removed)?,
+                author,
+                date,
+            )
+            .map_err(JsValue::from)
+    }
+
+    /// 편집 전·후 모양이 확인된 범위들을 한글 서식 변경 기록으로 함께 남긴다.
+    #[wasm_bindgen(js_name = recordFormatChanges)]
+    pub fn record_format_changes_api(
+        &mut self,
+        changes: &str,
+        author: &str,
+        date: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .record_format_changes_json(changes, author, date)
+            .map_err(JsValue::from)
+    }
+
+    /// 서식 기록에 연결된 본문과 이전·현재 모양 및 전체 판정 가능 여부를 반환한다.
+    #[wasm_bindgen(js_name = getFormatChangeReview)]
+    pub fn get_format_change_review_api(&self, id: u32) -> Result<String, JsValue> {
+        self.core
+            .format_change_review_json(id)
+            .map_err(JsValue::from)
+    }
+
+    /// 선택한 변경 하나를 모든 연결 위치에 수락하거나 거절한다.
     #[wasm_bindgen(js_name = decideTextChange)]
     pub fn decide_text_change_api(&mut self, id: u32, accept: bool) -> Result<(), JsValue> {
         self.core
@@ -6420,23 +6562,17 @@ impl HwpDocument {
         let Some(bin_data_id) = parse_external_image_key(key) else {
             return 0;
         };
-        let loaded = self.document().external_image_loaded(bin_data_id);
-        if loaded {
+        let Some(index) = self.document().external_image_content_index(bin_data_id) else {
+            return 0;
+        };
+        if !self.document().bin_data_content[index].data.is_empty() {
             // 같은 순번의 바이트를 바꾸므로 그림 캐시 키를 새로 매긴다.
-            let Some(index) = crate::model::bin_data::content_index(
-                &self.document().bin_data_content,
-                bin_data_id,
-            ) else {
-                return 0;
-            };
-            if collect_external_image_references(self.document())
-                .iter()
-                .all(|r| r.bin_data_id != bin_data_id)
-            {
-                return 0;
-            }
-            self.document_mut().bin_data_content[index].data =
-                crate::model::bin_data::BinDataBytes::from_shared(data.to_vec());
+            let content = &mut self.document_mut().bin_data_content[index];
+            *content = crate::model::bin_data::BinDataContent::external_image(
+                content.id,
+                data.to_vec(),
+                std::mem::take(&mut content.extension),
+            );
             if !display_path.is_empty() {
                 self.document_mut()
                     .update_external_image_display_path(bin_data_id, display_path);
@@ -12264,44 +12400,11 @@ impl HwpDocument {
     /// `evaluateTableFormula` 의 options object 변형 (#1413).
     ///
     /// options JSON 키: `{ sectionIdx, parentParaIdx, controlIdx, targetRow, targetCol,
-    /// formula: string, writeResult? }`. positional 과 동일 동작.
-    ///
-    /// `cellPath`(다른 by-path API 와 같은 경로, 마지막 마디가 표)를 주면 `controlIdx` 대신 그
-    /// 표에서 계산한다. 중첩 표와 머리말·꼬리말 표도 받으며 결과는 쓰지 않는다.
+    /// formula: string, writeResult? }`. `writeResult`를 생략하면 읽기 전용이다.
+    /// 필수 주소는 0 이상의 u32 정수이며, 누락되거나 잘못된 옵션은 계산 전에 거절한다.
     #[wasm_bindgen(js_name = evaluateTableFormulaEx)]
     pub fn evaluate_table_formula_ex(&mut self, options_json: &str) -> Result<String, JsValue> {
-        use crate::document_core::helpers::{json_bool, json_str, json_u32};
-        let options: serde_json::Value = serde_json::from_str(options_json)
-            .map_err(|e| JsValue::from_str(&format!("options JSON 파싱 실패: {}", e)))?;
-        if let Some(path) = options.get("cellPath") {
-            if json_bool(options_json, "writeResult").unwrap_or(false) {
-                return Err(JsValue::from_str(
-                    "cellPath 계산은 결과를 쓰지 않는다 (writeResult 는 받지 않는다)",
-                ));
-            }
-            let path = DocumentCore::parse_cell_path(&path.to_string())?;
-            return self
-                .core
-                .evaluate_table_formula_by_path(
-                    json_u32(options_json, "sectionIdx").unwrap_or(0) as usize,
-                    json_u32(options_json, "parentParaIdx").unwrap_or(0) as usize,
-                    &path,
-                    json_u32(options_json, "targetRow").unwrap_or(0) as usize,
-                    json_u32(options_json, "targetCol").unwrap_or(0) as usize,
-                    &json_str(options_json, "formula").unwrap_or_default(),
-                )
-                .map_err(|e| e.into());
-        }
-        self.core
-            .evaluate_table_formula(
-                json_u32(options_json, "sectionIdx").unwrap_or(0) as usize,
-                json_u32(options_json, "parentParaIdx").unwrap_or(0) as usize,
-                json_u32(options_json, "controlIdx").unwrap_or(0) as usize,
-                json_u32(options_json, "targetRow").unwrap_or(0) as usize,
-                json_u32(options_json, "targetCol").unwrap_or(0) as usize,
-                &json_str(options_json, "formula").unwrap_or_default(),
-                json_bool(options_json, "writeResult").unwrap_or(false),
-            )
+        self.evaluate_table_formula_options(options_json)
             .map_err(|e| e.into())
     }
 

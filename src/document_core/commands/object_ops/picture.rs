@@ -2121,6 +2121,9 @@ impl DocumentCore {
         }
         let id = pic.image_attr.bin_data_id;
         let not_loaded = || HwpError::RenderError("연결 파일을 아직 읽지 못했습니다".to_string());
+        self.document
+            .external_image_content_index(id)
+            .ok_or_else(not_loaded)?;
         let (content, record) = self.picture_bin_slots(id).ok_or_else(not_loaded)?;
         if self.document.bin_data_content[content].data.is_empty() {
             return Err(not_loaded());
@@ -2159,7 +2162,8 @@ impl DocumentCore {
 
     /// 채우기 그림(셀·도형 배경)의 BinData를 `path` 파일 연결로 바꾸거나(`path`가 비어 있지 않으면),
     /// 읽어 둔 연결 바이트로 문서에 넣는다(비어 있으면). 한컴 배경 그림의 '문서에 포함' 끄기·켜기다.
-    /// 순번은 그대로라 그 그림을 쓰는 채우기가 모두 함께 바뀐다. 읽어 둔 연결 바이트는 저장하지 않는다.
+    /// 이미 연결한 그림의 경로도 바꾼다. 순번은 그대로라 같은 그림을 참조하는 자리가 함께 바뀐다.
+    /// 읽어 둔 연결 바이트는 저장하지 않는다.
     ///
     /// 반환: `{"ok":true,"changed":bool}`
     pub fn set_image_data_link_native(
@@ -2168,14 +2172,66 @@ impl DocumentCore {
         path: &str,
     ) -> Result<String, HwpError> {
         use crate::model::bin_data::{BinData, BinDataStatus, BinDataType};
+        let relink = bin_data_id.checked_sub(1).map(usize::from).filter(|&slot| {
+            !path.is_empty()
+                && self
+                    .document
+                    .doc_info
+                    .bin_data_list
+                    .get(slot)
+                    .is_some_and(|link| link.data_type == BinDataType::Link)
+        });
+        if let Some(slot) = relink {
+            let index = self
+                .document
+                .external_image_content_index(bin_data_id)
+                .ok_or_else(|| {
+                    HwpError::RenderError("연결 그림의 원본 자리를 찾을 수 없습니다".into())
+                })?;
+            let link = &mut self.document.doc_info.bin_data_list[slot];
+            let basename = crate::model::image::external_picture_basename(path);
+            if basename.is_empty() {
+                return Err(HwpError::RenderError(
+                    "연결할 파일 경로가 비어 있습니다".into(),
+                ));
+            }
+            let before = link
+                .abs_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+                .or(link.rel_path.as_deref());
+            if before == Some(path) {
+                return Ok("{\"ok\":true,\"changed\":false}".into());
+            }
+            link.abs_path = Some(path.into());
+            link.rel_path = Some(basename.into());
+            link.extension = std::path::Path::new(basename)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_owned);
+            self.document.bin_data_content[index] = crate::model::bin_data::link_slot();
+            self.document
+                .update_external_image_display_path(bin_data_id, path);
+            self.document.doc_info.raw_stream = None;
+            self.document.doc_info.raw_stream_dirty = true;
+            self.bump_bin_data_epoch();
+            self.invalidate_page_tree_cache();
+            return Ok("{\"ok\":true,\"changed\":true}".into());
+        }
         let (content, record) = self
             .picture_bin_slots(bin_data_id)
             .ok_or_else(|| HwpError::RenderError("그림 데이터가 없습니다".to_string()))?;
         let linked = self.document.doc_info.bin_data_list[record].data_type == BinDataType::Link;
-        if linked == !path.is_empty() {
-            return Ok("{\"ok\":true,\"changed\":false}".to_string());
+        if !linked && path.is_empty() {
+            return Ok("{\"ok\":true,\"changed\":false}".into());
         }
-        if self.document.bin_data_content[content].data.is_empty() {
+        if linked
+            && self
+                .document
+                .external_image_content_index(bin_data_id)
+                .is_none()
+            || self.document.bin_data_content[content].data.is_empty()
+        {
             return Err(HwpError::RenderError(
                 "연결 파일을 아직 읽지 못했습니다".to_string(),
             ));
