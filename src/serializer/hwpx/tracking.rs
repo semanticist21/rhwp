@@ -287,6 +287,34 @@ fn empty_run_content(run: &str, text_tag: Option<&str>) -> bool {
     rest.is_empty() || text_tag.is_some_and(|tag| rest == tag)
 }
 
+fn contains_only_inline_insert_ends(run: &str) -> bool {
+    let Some((_, mut rest)) = run.split_once('>') else {
+        return false;
+    };
+    let mut found = false;
+    while !rest.is_empty() {
+        if let Some(tail) = rest
+            .strip_prefix("<hp:t>")
+            .or_else(|| rest.strip_prefix("<hp:t/>"))
+            .or_else(|| rest.strip_prefix("</hp:t>"))
+        {
+            rest = tail;
+        } else if let Some((attrs, tail)) = rest
+            .strip_prefix("<hp:insertEnd ")
+            .and_then(|marker| marker.split_once("/>"))
+        {
+            if !attrs.ends_with(r#" paraend="0""#) {
+                return false;
+            }
+            found = true;
+            rest = tail;
+        } else {
+            return false;
+        }
+    }
+    found
+}
+
 fn set_run_change(out: &mut String, at: usize, change: Option<u32>) {
     if let Some(end) = out[at..].find('>') {
         let range = at..at + end + 1;
@@ -441,6 +469,14 @@ where
                         let next_tags = &rest[gt..];
                         let closes_run = next_tags.starts_with("</hp:t></hp:run>")
                             || next_tags.starts_with("</hp:run>");
+                        // 앞 글의 모양 변경을 물려받은 run에 삽입 끝 표지만 있으면 글자 모양은 그대로 두고 변경 번호만 뺀다.
+                        if !*begin
+                            && !*paragraph_end
+                            && char_opened_at != Some(run_at)
+                            && contains_only_inline_insert_ends(&out[run_at..])
+                        {
+                            set_run_change(&mut out, run_at, None);
+                        }
                         let keep = !empty_run_content(&out[run_at..], t_tag.as_deref())
                             || char_opened_at == Some(run_at);
                         if !keep {
@@ -652,6 +688,51 @@ mod empty_format_ranges {
             }
         }
     }
+
+    #[test]
+    fn unedited_hwpx_keeps_a_character_change_reviewable_across_an_insert_end() {
+        use crate::document_core::DocumentCore;
+
+        let source = include_bytes!(
+            "../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx"
+        );
+        let original = DocumentCore::from_bytes(source).unwrap();
+        let text = |doc: &DocumentCore| {
+            doc.document().sections[0]
+                .paragraphs
+                .iter()
+                .map(|p| p.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let expected = text(&original);
+        assert_eq!(expected.len(), 99);
+        let review = original.format_change_review_json(39).unwrap();
+        let converted = original.export_hwpx_native().unwrap();
+        let xml = section(&converted);
+        let section = roxmltree::Document::parse(&xml).unwrap();
+        let mark = section
+            .descendants()
+            .find(|node| {
+                node.is_element()
+                    && node.tag_name().name() == "insertEnd"
+                    && node.attribute("Id") == Some("60")
+                    && node.attribute("TcId") == Some("43")
+            })
+            .unwrap();
+        let run = mark
+            .ancestors()
+            .find(|node| node.is_element() && node.tag_name().name() == "run")
+            .unwrap();
+        assert_eq!(run.attribute("charPrIDRef"), Some("99"));
+        assert_eq!(run.attribute("charTcId"), None);
+        for accept in [true, false] {
+            let mut reopened = DocumentCore::from_bytes(&converted).unwrap();
+            assert_eq!(reopened.format_change_review_json(39).unwrap(), review);
+            reopened.decide_text_change(39, accept).unwrap();
+            assert_eq!(text(&reopened), expected);
+        }
+    }
+
     #[test]
     fn rejected_character_change_restores_the_end_shape_after_hwp_roundtrip() {
         use crate::document_core::DocumentCore;
