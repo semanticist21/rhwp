@@ -303,40 +303,6 @@ impl Stored {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inferred_hwp_paragraph_deletion_requires_no_explicit_boundary() {
-        for (next_merged, explicit, expected) in
-            [(false, false, 2), (true, false, 3), (true, true, 2)]
-        {
-            let mut stored = Stored::new(vec![0; 24]);
-            stored.units.extend([0xd558, 0xb098]);
-            stored
-                .marks
-                .extend([(true, DELETE, 1, 1, false), (false, DELETE, 1, 2, false)]);
-            if explicit {
-                stored
-                    .marks
-                    .extend([(true, DELETE, 2, 2, false), (false, DELETE, 2, 2, true)]);
-            }
-            let records = stored.finish(0, false, next_merged, None);
-            let ranges = &records
-                .iter()
-                .find(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
-                .unwrap()
-                .data;
-            assert_eq!(ranges.len(), if explicit { 24 } else { 12 });
-            assert_eq!((word(ranges, 0), word(ranges, 4)), (1, expected));
-            if explicit {
-                assert_eq!((word(ranges, 12), word(ranges, 16)), (2, 3));
-            }
-        }
-    }
-}
-
 /// 보이는 문단의 레코드(`visible`)와 이력에서 저장 문단 레코드들을 만든다.
 ///
 /// `render`는 조각·머리 문단을 같은 깊이의 레코드로 쓴다.
@@ -462,4 +428,38 @@ pub(crate) fn unproject<E>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inferred_hwp_paragraph_deletion_requires_no_explicit_boundary() {
+        for (next_merged, explicit, expected) in
+            [(false, false, 2), (true, false, 3), (true, true, 2)]
+        {
+            let mut stored = Stored::new(vec![0; 24]);
+            stored.units.extend([0xd558, 0xb098]);
+            stored
+                .marks
+                .extend([(true, DELETE, 1, 1, false), (false, DELETE, 1, 2, false)]);
+            if explicit {
+                stored
+                    .marks
+                    .extend([(true, DELETE, 2, 2, false), (false, DELETE, 2, 2, true)]);
+            }
+            let records = stored.finish(0, false, next_merged, None);
+            let ranges = &records
+                .iter()
+                .find(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
+                .unwrap()
+                .data;
+            assert_eq!(ranges.len(), if explicit { 24 } else { 12 });
+            assert_eq!((word(ranges, 0), word(ranges, 4)), (1, expected));
+            if explicit {
+                assert_eq!((word(ranges, 12), word(ranges, 16)), (2, 3));
+            }
+        }
+    }
 }

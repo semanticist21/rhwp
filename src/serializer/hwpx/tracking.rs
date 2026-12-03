@@ -618,8 +618,7 @@ mod empty_format_ranges {
                 .filter_map(|(i, p)| {
                     let run = p
                         .children()
-                        .filter(|n| n.is_element() && n.tag_name().name() == "run")
-                        .next_back()?;
+                        .rfind(|n| n.is_element() && n.tag_name().name() == "run")?;
                     Some((
                         i,
                         run.attribute("charTcId")?.to_owned(),
