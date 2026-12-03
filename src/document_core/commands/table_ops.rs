@@ -4853,7 +4853,7 @@ fn attach_hidden_control(control: &Control) -> bool {
     )
 }
 
-const ATTACH_BETWEEN_CONTENT: &str = "표 사이에 다른 내용이 있어 붙일 수 없습니다";
+const ATTACH_BETWEEN_CONTENT: &str = "표 사이의 글자나 개체를 지우거나 옮긴 뒤 다시 붙여 주세요";
 
 /// `host` 문단의 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 사이 문단에는 빈칸과
 /// 숨은 컨트롤만, 뒤 표 문단의 표 앞에는 빈칸·숨은 컨트롤·글자처럼 취급하지 않은 개체·단 정의만

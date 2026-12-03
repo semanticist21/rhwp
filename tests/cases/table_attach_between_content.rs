@@ -7,7 +7,7 @@ use std::path::Path;
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 
-const BETWEEN: &str = "표 사이에 다른 내용이 있어 붙일 수 없습니다";
+const BETWEEN: &str = "표 사이의 글자나 개체를 지우거나 옮긴 뒤 다시 붙여 주세요";
 
 fn json_usize(json: &str, key: &str) -> usize {
     let v: serde_json::Value = serde_json::from_str(json).unwrap();
