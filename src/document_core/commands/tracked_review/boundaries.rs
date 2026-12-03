@@ -458,6 +458,102 @@ mod tests {
     }
 
     #[test]
+    fn multiple_paragraph_deletions_and_composed_replacements_stay_reviewable_in_hwp() {
+        let date = "2026-12-02T06:15:00Z";
+        let author = "검토자";
+        let original = "하나\n둘이\n셋끝";
+        for in_cell in [false, true] {
+            for (replacement, edited, count) in [("", "하끝", 5), ("한", "하한끝", 6)] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                let (parent, control) = if in_cell {
+                    let table: serde_json::Value =
+                        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap())
+                            .unwrap();
+                    (
+                        table["paraIdx"].as_u64().unwrap() as usize,
+                        table["controlIdx"].as_u64().unwrap() as usize,
+                    )
+                } else {
+                    (0, 0)
+                };
+                let scope = |index| {
+                    if in_cell {
+                        (parent, vec![(control, 0, index)])
+                    } else {
+                        (index, Vec::new())
+                    }
+                };
+                let lines = |doc: &DocumentCore| {
+                    let paragraphs = if in_cell {
+                        &doc.resolve_cell_by_path(0, parent, &[(control, 0, 0)])
+                            .unwrap()
+                            .paragraphs
+                    } else {
+                        &doc.document.sections[0].paragraphs
+                    };
+                    paragraphs
+                        .iter()
+                        .map(|p| p.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                for (index, text) in original.split('\n').enumerate() {
+                    let (para, path) = scope(index);
+                    core.code_paragraph_mut(0, para, &path)
+                        .unwrap()
+                        .insert_text_at(0, text);
+                    if index < 2 {
+                        if in_cell {
+                            core.split_paragraph_in_cell_by_path(0, para, &path, 2, None)
+                                .unwrap();
+                        } else {
+                            core.split_paragraph_native(0, para, 2, None).unwrap();
+                        }
+                    }
+                }
+                // 세 문단에 걸친 선택을 지우거나 조합 입력으로 덮을 때 앱이 기록하는 순서다.
+                for (index, from, to, text) in
+                    [(0, 1, 2, replacement), (1, 0, 2, ""), (2, 0, 1, "")]
+                {
+                    let (para, path) = scope(index);
+                    core.record_text_edit(0, para, &path, from, to, text, author, date, true)
+                        .unwrap();
+                }
+                for (index, offset) in [(1, 0), (0, 1 + replacement.chars().count())] {
+                    let (para, path) = scope(index);
+                    core.record_boundary_before_merge(0, para, &path, offset, author, date)
+                        .unwrap();
+                    let (next, next_path) = scope(index + 1);
+                    if in_cell {
+                        core.merge_paragraph_in_cell_by_path(0, next, &next_path)
+                            .unwrap();
+                    } else {
+                        core.merge_paragraph_native(0, next).unwrap();
+                    }
+                }
+                assert_eq!(lines(&core), edited);
+                let hwp = core.export_hwp_native().unwrap();
+                for accept in [true, false] {
+                    let mut reopened = DocumentCore::from_bytes(&hwp).unwrap();
+                    assert_eq!(lines(&reopened), edited);
+                    assert_eq!(
+                        tc::change_records(&reopened.document.doc_info).count(),
+                        count
+                    );
+                    for id in (1..=count as u32).rev() {
+                        reopened.decide_text_change(id, accept).unwrap_or_else(|error| {
+                            panic!("in_cell={in_cell} replacement={replacement:?} accept={accept} id={id}: {error}")
+                        });
+                    }
+                    assert_eq!(lines(&reopened), if accept { edited } else { original });
+                    assert!(!tc::has_changes(&reopened.document.doc_info));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn paragraph_boundaries_keep_the_right_paragraph_format_review_actionable() {
         let date = "2026-12-02T06:15:00Z";
         let mut core = DocumentCore::new_empty();
