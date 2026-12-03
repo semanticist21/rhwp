@@ -438,21 +438,24 @@ mod tests {
             .unwrap();
         core.merge_paragraph_native(0, 1).unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "하셋");
-        for bytes in [
-            core.export_hwpx_native().unwrap(),
-            core.export_hwp_native().unwrap(),
+        for (format, bytes) in [
+            ("HWPX", core.export_hwpx_native().unwrap()),
+            ("HWP", core.export_hwp_native().unwrap()),
         ] {
+            // 각 결정을 마치면 그 뒤에 있던 기록 번호가 하나씩 당겨진다.
             for order in [[3, 2, 1], [2, 1, 1]] {
                 let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
                 for id in order {
-                    copy.decide_text_change(id, false).unwrap();
+                    copy.decide_text_change(id, false).unwrap_or_else(|error| {
+                        panic!("format={format} order={order:?} id={id}: {error}")
+                    });
                 }
                 let lines = copy.document.sections[0]
                     .paragraphs
                     .iter()
                     .map(|p| p.text.as_str())
                     .collect::<Vec<_>>();
-                assert_eq!(lines, ["하나", "둘셋"]);
+                assert_eq!(lines, ["하나", "둘셋"], "format={format} order={order:?}");
             }
         }
     }

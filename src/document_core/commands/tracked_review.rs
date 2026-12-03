@@ -587,19 +587,17 @@ fn resolve_paragraph(
             p.tracking.as_mut().unwrap().items.remove(i);
             if show {
                 // 갈라진 경계에 놓인 다른 표지는 저장 순서에 따라 원문 앞이나 뒤에 남긴다.
-                let mut later = p.tracking.as_mut().unwrap().items.split_off(i);
-                let mut right = p.split_at_with(index, false);
-                right.tracking = None;
+                let mut tracking = p.tracking.take().unwrap();
+                let mut later = tracking.items.split_off(i);
+                let right = p.split_at_with(index, false);
                 p.merge_from(&fragment);
                 p.merge_from(&right);
                 let length = fragment.text.encode_utf16().count() as u32;
                 for m in &mut later {
                     m.pos += length;
                 }
-                p.tracking
-                    .get_or_insert_with(Default::default)
-                    .items
-                    .extend(later);
+                tracking.items.extend(later);
+                p.tracking = Some(tracking);
             }
         } else {
             let TrackedItem::End {
