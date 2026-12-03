@@ -442,8 +442,8 @@ mod tests {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
         core.insert_text_native(0, 0, 0, "앞").unwrap();
-        core.split_paragraph_native(0, 0, 1).unwrap();
-        core.split_paragraph_native(0, 1, 0).unwrap();
+        core.split_paragraph_native(0, 0, 1, None).unwrap();
+        core.split_paragraph_native(0, 1, 0, None).unwrap();
         core.insert_text_native(0, 2, 0, "뒤").unwrap();
         let mut rows = Vec::new();
         let mut previous = Vec::new();
