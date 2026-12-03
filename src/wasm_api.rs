@@ -10964,7 +10964,6 @@ impl HwpDocument {
         self.core.distribution_info_native()
     }
 
-    /// 배포용 쓰기 암호가 맞는지 본다.
     /// 개인 정보 찾기에 쓰는 본문·표 셀·글상자 문단 글과 이미 보호한 범위(JSON 배열).
     #[wasm_bindgen(js_name = getPrivateInfoParagraphs)]
     pub fn get_private_info_paragraphs(&self) -> Result<String, JsValue> {
@@ -11027,6 +11026,7 @@ impl HwpDocument {
         Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
     }
 
+    /// 배포용 쓰기 암호가 맞는지 본다.
     #[wasm_bindgen(js_name = checkDistributionPassword)]
     pub fn check_distribution_password(&self, password: &str) -> bool {
         self.core.check_distribution_password_native(password)
