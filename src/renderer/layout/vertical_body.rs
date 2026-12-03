@@ -116,6 +116,15 @@ fn advance(ch: char, width: f64, font_size: f64, direction: u8) -> f64 {
     }
 }
 
+/// 세로 본문에서 칸 오른쪽 위로 옮겨 세우는 마침표·쉼표와 그 모양 글자.
+fn vertical_stop(ch: char) -> Option<char> {
+    match ch {
+        '.' | '\u{3002}' => Some('\u{3002}'),
+        ',' | '\u{3001}' => Some('\u{3001}'),
+        _ => None,
+    }
+}
+
 /// 한 줄(눕힌 쪽의 가로 줄)을 실제 쪽의 열로 세운다.
 fn erect_line(
     line: &mut RenderNode,
@@ -183,19 +192,23 @@ fn erect_line(
                 y = start + positions.get(i).copied().unwrap_or(0.0);
                 width
             };
-            let upright = is_cjk_char(ch) || (direction == 2 && ch.is_ascii_alphanumeric());
-            let rotate = is_vertical_rotate_char(ch) || !upright;
+            // 한컴 12.30은 마침표·쉼표를 영문 방향과 상관없이 고리점·모점(。、) 모양으로 세워 칸
+            // 오른쪽 위에 둔다. 가로 글꼴의 。、는 칸 왼쪽 아래에 있으므로 반 칸씩 오른쪽 위로 옮긴다.
+            let stop = vertical_stop(ch);
+            let upright =
+                stop.is_some() || is_cjk_char(ch) || (direction == 2 && ch.is_ascii_alphanumeric());
+            let rotate = stop.is_none() && (is_vertical_rotate_char(ch) || !upright);
             // 한컴 12.30은 괄호·낫표도 세로 모양 글자로 바꾸지 않고 돌려 그린다(세로 모양 글리프가 없는
             // 글꼴에서도 보인다).
             let rotation = if rotate { 90.0 } else { 0.0 };
             // 세운 영숫자는 제 폭으로 열 가운데에 둔다.
-            let glyph_width = if !rotate && !is_cjk_char(ch) {
+            let glyph_width = if !rotate && stop.is_none() && !is_cjk_char(ch) {
                 width.max(1.0)
             } else {
                 font_size
             };
             let mut glyph = run.clone();
-            glyph.text = ch.to_string();
+            glyph.text = stop.unwrap_or(ch).to_string();
             glyph.display_text = None;
             glyph.layout_positions = None;
             glyph.char_start = run.char_start.map(|s| s + i);
@@ -203,13 +216,14 @@ fn erect_line(
             glyph.is_line_break_end = run.is_line_break_end && i == last;
             glyph.rotation = rotation;
             glyph.is_vertical = true;
-            glyph.baseline = font_size * 0.85;
+            let shift = if stop.is_some() { font_size / 2.0 } else { 0.0 };
+            glyph.baseline = font_size * 0.85 - shift;
             let id = if i == 0 { child.id } else { next_id() };
             let mut node = RenderNode::new(
                 id,
                 RenderNodeType::TextRun(glyph),
                 BoundingBox::new(
-                    column_x + (column_width - glyph_width) / 2.0,
+                    column_x + (column_width - glyph_width) / 2.0 + shift,
                     y,
                     glyph_width,
                     step,

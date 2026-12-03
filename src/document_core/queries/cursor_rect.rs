@@ -589,6 +589,10 @@ impl DocumentCore {
         para_idx: usize,
         char_offset: usize,
     ) -> Result<String, HwpError> {
+        // 세로쓰기 본문: 글자 칸 위 변의 가로 막대(한컴 12.30).
+        if let Some(caret) = self.vertical_body_caret(section_idx, para_idx, char_offset) {
+            return Ok(caret.json());
+        }
         use crate::renderer::layout::{
             compute_char_positions, estimate_text_width, resolved_to_text_style,
         };
@@ -3206,6 +3210,14 @@ impl DocumentCore {
         // 본문 hit (1차 hit 검사에서 발견된 본문 paragraph)
         if let Some((idx, offset)) = hit_body {
             return Ok(format_hit(&runs[idx], offset, page_num));
+        }
+
+        // 세로쓰기 본문: 열 끝 아래·열 사이를 누르면 가장 가까운 열의 글자 경계로 간다.
+        let page_section = self.find_page(page_num)?.0.section_index;
+        if self.body_is_vertical(page_section) {
+            if let Some(hit) = self.vertical_body_hit(page_section, page_num, x, y) {
+                return Ok(hit);
+            }
         }
 
         // 같은 줄(y 범위)에서 가장 가까운 본문 TextRun 찾기

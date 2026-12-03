@@ -14,6 +14,7 @@ pub mod explain;
 pub mod explore;
 mod flow_equation_hit;
 mod transformed_text;
+mod vertical_body_caret;
 // [#3281] `fields` CLI 가 필드 위치(NestedEntry)를 읽어야 하므로 공개한다.
 // 읽기 전용 질의 모듈이며 `structure`·`rendering` 과 같은 가시성이다.
 pub mod field_query;
