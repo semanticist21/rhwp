@@ -2111,6 +2111,9 @@ impl DocumentCore {
         }
         let id = pic.image_attr.bin_data_id;
         let not_loaded = || HwpError::RenderError("연결 파일을 아직 읽지 못했습니다".to_string());
+        self.document
+            .external_image_content_index(id)
+            .ok_or_else(not_loaded)?;
         let (content, record) = self.picture_bin_slots(id).ok_or_else(not_loaded)?;
         if self.document.bin_data_content[content].data.is_empty() {
             return Err(not_loaded());
@@ -2212,7 +2215,13 @@ impl DocumentCore {
         if !linked && path.is_empty() {
             return Ok("{\"ok\":true,\"changed\":false}".into());
         }
-        if self.document.bin_data_content[content].data.is_empty() {
+        if linked
+            && self
+                .document
+                .external_image_content_index(bin_data_id)
+                .is_none()
+            || self.document.bin_data_content[content].data.is_empty()
+        {
             return Err(HwpError::RenderError(
                 "연결 파일을 아직 읽지 못했습니다".to_string(),
             ));
