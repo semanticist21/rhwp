@@ -1,6 +1,6 @@
 //! 관계형: PDF 칸 테두리 그림이 든 표의 줄·칸 편집 뒤 그림 소유, 셀 배치, 두 형식 저장을 편집 전과 비교한다.
-//! 주석 갱신: 2026-12-03 06:28 KST.
-//! 직전 파일 변경: 7c24f4af1de4df0cae7acbcf5c6cc1d79bd7036c (2026-12-03 05:43:56 +09:00).
+//! 주석 갱신: 2026-12-03 08:47 KST.
+//! 직전 파일 변경: 09165963e409723c81d7e2e542ad44ff32835ddb (2026-12-03 06:32:28 +09:00).
 //! 생성 PDF 원본의 편집 상태 검사이며 실물 조판의 px 좌표나 Print 일치율을 고정하지 않는다.
 #![cfg(feature = "pdf-import")]
 use rhwp::{
@@ -89,8 +89,10 @@ fn load_other(name: &str) -> DocumentCore {
     DocumentCore::from_pdf_bytes(&bytes, &PdfImportOptions::default()).unwrap()
 }
 fn tagged(c: &DocumentCore) -> usize {
-    let bytes = border_paint::encode(c.document()).unwrap().unwrap();
-    u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize
+    // 그림 소유가 하나도 없으면 기록 자체가 없다.
+    border_paint::encode(c.document()).unwrap().map_or(0, |b| {
+        u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize
+    })
 }
 fn owned_bands(c: &DocumentCore) {
     let t = root(c).1;
@@ -2239,7 +2241,7 @@ fn merged_retained_rows_grow_to_fit_content_instead_of_rejecting() {
 fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes() {
     for (name, modes) in [
         ("colspan-retained", &[4][..]),
-        ("rowspan-retained", &[1, 4, 5, 8][..]),
+        ("rowspan-retained", &[1, 4, 8][..]),
         ("colspan-varying-side", &[0, 1, 2, 3, 4, 5][..]),
     ] {
         for &mode in modes {
@@ -2252,7 +2254,10 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
                 c.export_hwpx_native().unwrap(),
                 c.render_page_svg_native(0).unwrap(),
             );
-            merged_structure_edit(&mut c, mode).unwrap_err();
+            assert!(
+                merged_structure_edit(&mut c, mode).is_err(),
+                "{name} mode {mode}"
+            );
             assert_eq!(
                 before,
                 (
@@ -2265,6 +2270,54 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
             );
         }
     }
+}
+
+/// 세로 병합 셀 옆 칸을 지우면 한컴처럼 줄 격자선은 남고(2×1) 병합 셀 하나만 남는다. 그 셀은 네
+/// 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다.
+#[test]
+fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
+    let mut c = load_merged_retained("rowspan-retained");
+    let original = text(&c.document().sections[0].paragraphs);
+    let removed: Vec<String> = root(&c)
+        .1
+        .cells
+        .iter()
+        .filter(|x| x.col == 1)
+        .map(|x| text(&x.paragraphs))
+        .collect();
+    assert_eq!(removed.len(), 2);
+    let want_text = removed
+        .iter()
+        .fold(original.clone(), |t, r| t.replacen(r.as_str(), "", 1));
+    let tagged_before = tagged(&c);
+    let source = c.export_hwpx_native().unwrap();
+    let snapshot = c.save_snapshot_native();
+    merged_structure_edit(&mut c, 5).unwrap();
+    let spans = |t: &Table| {
+        t.cells
+            .iter()
+            .map(|x| (x.row, x.col, x.row_span, x.col_span))
+            .collect::<Vec<_>>()
+    };
+    let t = root(&c).1;
+    assert_eq!((t.row_count, t.col_count), (2, 1));
+    assert_eq!(spans(t), vec![(0, 0, 2, 1)]);
+    assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
+    assert_merged_owned_sides(&c);
+    assert_merged_text_in_cells(&c);
+    for n in reopened(&c) {
+        let t = root(&n).1;
+        assert_eq!((t.row_count, t.col_count), (2, 1), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 2, 1)], "reopened");
+        assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
+        assert_eq!(tagged(&n), tagged(&c), "reopened");
+        assert_merged_owned_sides(&n);
+        assert_merged_text_in_cells(&n);
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), source, "undo");
+    assert_eq!(tagged(&c), tagged_before, "undo");
+    assert_eq!(text(&c.document().sections[0].paragraphs), original, "undo");
 }
 
 fn load_nested(key: &str) -> (DocumentCore, [(usize, usize, usize); 2]) {

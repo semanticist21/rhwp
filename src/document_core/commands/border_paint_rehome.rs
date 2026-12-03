@@ -206,6 +206,7 @@ fn refit_pieces(
     let mut out = Vec::with_capacity(pieces.len());
     let mut groups: std::collections::BTreeMap<(usize, usize, bool), Vec<Piece>> =
         std::collections::BTreeMap::new();
+    let last = y.len() - 1;
     for piece in pieces {
         if piece.side >= 2 {
             let b = y
@@ -215,6 +216,10 @@ fn refit_pieces(
             let mut moved = shift_down(&piece, ny[b] - y[b])?;
             moved.line = ny[b];
             out.push(moved);
+        } else if piece.rect[3] <= y[0] || piece.rect[1] >= y[last] {
+            // 표 위·아래 밖의 모서리 조각은 늘어난 변이 아니라 가까운 끝선과 함께 옮긴다.
+            let dy = map_down(piece.rect[1], y, ny) - piece.rect[1];
+            out.push(shift_down(&piece, dy)?);
         } else {
             groups
                 .entry((piece.owner, piece.side, piece.outside))
@@ -614,13 +619,21 @@ fn rehome<R>(
     let mut outside = Vec::new();
     for piece in &pieces {
         let (a0, a1) = piece.along();
+        // 표 끝에 닿은 셀 변은 표 밖으로 이어진다: 모서리를 덮는 바깥 조각은 표 끝 너머에 있다.
+        let ends = if piece.side < 2 {
+            (ny[0], ny[ny.len() - 1])
+        } else {
+            (nx[0], nx[nx.len() - 1])
+        };
         let mut hits: Vec<(usize, i64, i64)> = table
             .cells
             .iter()
             .enumerate()
             .filter_map(|(ci, c)| {
                 let (line, b0, b1) = side_geometry(&nx, &ny, c, piece.side);
-                (line == piece.line && a1.min(b1) - a0.max(b0) > 1).then_some((ci, b0, b1))
+                let e0 = if b0 <= ends.0 { i64::MIN / 2 } else { b0 };
+                let e1 = if b1 >= ends.1 { i64::MAX / 2 } else { b1 };
+                (line == piece.line && a1.min(e1) - a0.max(e0) > 1).then_some((ci, b0, b1))
             })
             .collect();
         hits.sort_by_key(|h| h.1);

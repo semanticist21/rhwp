@@ -249,8 +249,11 @@ pub(super) fn grid(table: &Table) -> Result<Grid, HwpError> {
             expand(&boundaries(compact.get_row_heights()), &used_y),
         )
     };
+    // 한컴처럼 글이 줄보다 크면 칸 높이는 그대로 두고 표 높이만 늘어난다. 그 표도 셀 높이가 격자다.
     if x.last().copied() != Some(f64::from(table.common.width))
-        || y.last().copied() != Some(f64::from(table.common.height))
+        || !y
+            .last()
+            .is_some_and(|&h| h <= f64::from(table.common.height))
     {
         return Err(error());
     }
