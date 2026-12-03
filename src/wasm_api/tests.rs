@@ -20026,6 +20026,30 @@ fn test_table_modification_empty_cell_serialization() {
 }
 
 #[test]
+fn imported_shape_caption_table_reports_each_cells_protection() {
+    let doc = HwpDocument::from_bytes(include_bytes!(
+        "../../tests/fixtures/shape-caption-cell-protection.hwpx"
+    ))
+    .unwrap();
+    let fields = doc.field_targets_native();
+    assert_eq!(fields.len(), 2);
+    for (cell, (field, protected)) in fields.iter().zip([false, true]).enumerate() {
+        assert_eq!(field.field_type, "citation");
+        assert_eq!(field.cell_path, [(2, 65_534, 0), (0, cell, 0)]);
+        let props = doc
+            .get_cell_properties_by_cell_path_native(
+                field.section,
+                field.para,
+                &field.cell_path,
+                cell,
+            )
+            .unwrap();
+        let props: Value = serde_json::from_str(&props).unwrap();
+        assert_eq!(props["cellProtect"].as_bool(), Some(protected));
+    }
+}
+
+#[test]
 fn test_task105_nested_table_path_api() {
     let data = std::fs::read("samples/inner-table-01.hwp").unwrap();
     let doc = HwpDocument::from_bytes(&data).unwrap();
