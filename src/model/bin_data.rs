@@ -97,6 +97,42 @@ pub struct BinDataContent {
     pub extension: String,
 }
 
+impl BinDataContent {
+    pub(crate) fn external_image(id: u16, data: Vec<u8>, extension: String) -> Self {
+        // 연결 파일의 이름과 실제로 읽은 그림의 형식은 서로 다를 수 있다.
+        let actual_extension = match crate::renderer::image_resolver::detect_image_mime_type(&data)
+        {
+            "image/png" => Some("png"),
+            "image/bmp" => Some("bmp"),
+            "image/gif" => Some("gif"),
+            "image/x-wmf" => Some("wmf"),
+            "image/x-emf" => Some("emf"),
+            "image/svg+xml" => Some("svg"),
+            "image/jpeg" => Some(if extension.eq_ignore_ascii_case("jpeg") {
+                "jpeg"
+            } else {
+                "jpg"
+            }),
+            "image/tiff" => Some(if extension.eq_ignore_ascii_case("tif") {
+                "tif"
+            } else {
+                "tiff"
+            }),
+            _ => None,
+        };
+        let extension = match actual_extension {
+            Some(actual) if !extension.eq_ignore_ascii_case(actual) => actual.to_string(),
+            _ => extension,
+        };
+
+        Self {
+            id,
+            data: BinDataBytes::from_shared(data),
+            extension,
+        }
+    }
+}
+
 /// 지연 로딩 대상 BinData 를 원본 컨테이너에서 다시 읽어오는 주체.
 ///
 /// [Task #2263] 압축 해제된 이미지 바이트를 IR 에 상주시키지 않기 위해,
@@ -249,6 +285,8 @@ pub enum BinDataBytes {
     },
 }
 
+const SHARED_MEMORY_KEY: &str = "<in-memory>";
+
 impl BinDataBytes {
     /// 저장소 내부에서 신규 바이트를 공유 보관한다.
     ///
@@ -258,7 +296,7 @@ impl BinDataBytes {
     pub fn from_shared(data: impl Into<std::sync::Arc<[u8]>>) -> Self {
         Self::Lazy {
             resolver: std::sync::Arc::new(InMemorySharedBinDataResolver { bytes: data.into() }),
-            key: "<in-memory>".to_string(),
+            key: SHARED_MEMORY_KEY.to_string(),
         }
     }
 
@@ -388,6 +426,28 @@ pub(crate) fn link_slot() -> BinDataContent {
     }
 }
 
+/// 저장 ID가 없는 빈 외부 링크는 삭제할 때 레코드 순번으로 구분한다.
+pub(crate) fn is_link_slot(content: &BinDataContent, record: Option<&BinData>) -> bool {
+    content.id == 0
+        && content.extension.is_empty()
+        && matches!(&content.data, BinDataBytes::Loaded(v) if v.is_empty())
+        && record.is_some_and(|bd| bd.data_type == BinDataType::Link)
+}
+
+/// 이 자리의 Link 레코드가 소유한 빈 사용 자리나 읽기 캐시인가.
+pub(crate) fn link_content_matches_record(
+    content: &BinDataContent,
+    index: usize,
+    record: &BinData,
+) -> bool {
+    record.data_type == BinDataType::Link
+        && (is_link_slot(content, Some(record))
+            || (record.storage_id != 0 && record.storage_id == content.id)
+            || (record.storage_id == 0
+                && usize::from(content.id) == index + 1
+                && matches!(&content.data, BinDataBytes::Lazy { key, .. } if key == SHARED_MEMORY_KEY)))
+}
+
 /// 연결(Link) 레코드에 딸린 콘텐츠인가. 연결 레코드는 저장 스트림(HWP)·ZIP 항목(HWPX)이 없고,
 /// 읽어 둔 연결 파일 바이트는 화면용이라 저장할 때 건너뛴다.
 ///
@@ -396,10 +456,9 @@ pub(crate) fn link_slot() -> BinDataContent {
 /// `296ae9446`). HWP5 연결 레코드 자리에 순번 id 로 읽어 둔 바이트, 저장 id 로 연결 레코드를
 /// 가리키는 콘텐츠도 연결에 딸린다.
 pub(crate) fn is_link_content(content: &BinDataContent, index: usize, list: &[BinData]) -> bool {
-    let same_slot = list.get(index).is_some_and(|bd| {
-        bd.data_type == BinDataType::Link
-            && (content.id == 0 || (bd.storage_id == 0 && usize::from(content.id) == index + 1))
-    });
+    let same_slot = list
+        .get(index)
+        .is_some_and(|record| link_content_matches_record(content, index, record));
     same_slot
         || (content.id != 0
             && list

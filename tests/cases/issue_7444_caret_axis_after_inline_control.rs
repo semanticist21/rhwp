@@ -101,3 +101,44 @@ fn copy_selection_logical_to_paragraph_end_keeps_trailing_floating_shape() {
     doc.paste_internal_native(0, 0, 2).expect("붙여넣기");
     assert_eq!(shapes(&doc), 2);
 }
+
+#[test]
+fn copy_selection_uses_slots_of_a_paragraph_with_only_inline_tables() {
+    let rows = |doc: &HwpDocument, para: usize| -> Vec<u16> {
+        doc.document().sections[0].paragraphs[para]
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                Control::Table(table) => Some(table.row_count),
+                _ => None,
+            })
+            .collect()
+    };
+    for (start_para, start, end_para, end, expected) in [
+        (1, 0, 1, 1, [vec![1], vec![]]),
+        (1, 1, 1, 2, [vec![2], vec![]]),
+        (1, 2, 2, 1, [vec![], vec![3]]),
+        (1, 1, 2, 1, [vec![2], vec![3]]),
+        (1, 0, 2, 1, [vec![1, 2], vec![3]]),
+        (0, 0, 1, 1, [vec![], vec![1]]),
+    ] {
+        let mut doc = HwpDocument::create_empty();
+        for para in 0..4 {
+            doc.split_paragraph_native(0, para, 0, None).unwrap();
+        }
+        for (para, row_count) in [(1, 1), (1, 2), (2, 3)] {
+            doc.create_table_ex_native(0, para, 0, row_count, 1, true, None, None)
+                .unwrap();
+        }
+
+        doc.copy_selection_logical(0, start_para, start, end_para, end)
+            .unwrap();
+        doc.paste_internal_native(0, 3, 0).unwrap();
+        assert_eq!([rows(&doc, 1), rows(&doc, 2)], [vec![1, 2], vec![3]]);
+        assert_eq!(
+            [rows(&doc, 3), rows(&doc, 4)],
+            expected,
+            "{start_para}:{start}..{end_para}:{end}"
+        );
+    }
+}

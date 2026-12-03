@@ -5,6 +5,24 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/tracked_review.rs",
+        "decide_text_change",
+        Exempt::DelegatesTo("decide_change"),
+        "수락·거절하는 공통 경로가 바뀐 구역의 원문과 DocInfo를 갱신한다.",
+    ),
+    (
+        "commands/tracked_review/boundaries.rs",
+        "reverse_own_paragraph_boundary",
+        Exempt::DelegatesTo("decide_change"),
+        "같은 검토자의 문단 경계 기록은 거절하는 공통 경로가 원문에 반영한다.",
+    ),
+    (
+        "commands/tracked_review/boundaries.rs",
+        "record_boundary_before_merge",
+        Exempt::DelegatesTo("record_paragraph_boundary"),
+        "다음 문단의 정보를 읽고 경계 기록과 원문 갱신을 위임한다.",
+    ),
+    (
         "commands/textbox_link.rs",
         "link_text_boxes_native",
         Exempt::DelegatesTo("link_text_boxes_at_native"),

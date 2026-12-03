@@ -293,16 +293,34 @@ fn hwpx_history_is_kept_by_hwpx_and_hwp_save() {
     );
 }
 
+/// 이 한컴 HWP 원본의 문단 모양 표에는 같은 문서의 한컴 HWPX보다 앞에 한 항목이 더 있다.
+/// 두 원본을 비교할 때만 각 기록이 참조한 이전 모양의 값을 대조하고 그 표의 번호에 맞춘다.
+fn hancom_binary_header() -> (Vec<Attrs>, Vec<Attrs>) {
+    let (mut changes, authors) = header_history(HWPX);
+    let binary = open(HWP);
+    let xml = open(HWPX);
+    for change in &mut changes {
+        if let Some(id) = change.get_mut("parashapeID") {
+            let index = id.parse::<usize>().unwrap();
+            let previous = &xml.document().doc_info.para_shapes[index];
+            let native = &binary.document().doc_info.para_shapes[index + 1];
+            assert_eq!(previous.line_spacing, native.line_spacing);
+            *id = (index + 1).to_string();
+        }
+    }
+    (changes, authors)
+}
+
 #[test]
 fn hwp_history_matches_the_hancom_hwpx_conversion() {
-    // 같은 문서를 한컴이 HWPX로 바꾼 머리와 HWP 레코드가 같은 기록·검토자를 뜻한다.
+    let expected = hancom_binary_header();
     let core = open(HWP);
-    assert_eq!(model_history(&core), header_history(HWPX));
+    assert_eq!(model_history(&core), expected);
     let hwpx = core.export_hwpx_native().unwrap();
-    assert_eq!(header_history(&hwpx), header_history(HWPX));
+    assert_eq!(header_history(&hwpx), expected);
     assert_eq!(
         model_history(&open(&core.export_hwp_native().unwrap())),
-        header_history(HWPX)
+        expected
     );
 }
 
@@ -379,7 +397,7 @@ fn edited_saves_keep_every_change_range_in_both_formats() {
     );
     assert_eq!(
         model_history(&reopened),
-        header_history(HWPX),
+        hancom_binary_header(),
         "기록·검토자"
     );
     assert!(section_text(&core.export_hwpx_native().unwrap()).contains("다라"));

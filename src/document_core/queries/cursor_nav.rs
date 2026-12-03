@@ -816,8 +816,7 @@ impl DocumentCore {
         }
 
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
-            // [Task #919] 경로 항목이 Shape (글상자) 인 경우 글상자 안 paragraphs 로 traverse.
-            // 글상자 cellPath 첫 항목: control_index=글상자, cell_index=0, cell_para_index=글상자 안 paragraph.
+            // 도형 중간 경로는 글상자 순번 또는 도형 캡션 번호가 가리키는 문단으로 내려간다.
             // 마지막 path 항목은 반드시 Table (실제 표).
             let ctrl = para.controls.get(ctrl_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("경로[{}]: controls[{}] 범위 초과", i, ctrl_idx))
@@ -834,7 +833,7 @@ impl DocumentCore {
                 };
             }
 
-            // 중간 항목: Table 또는 Shape(글상자)
+            // 중간 항목은 표 셀, 도형 캡션, 글상자처럼 문단을 담은 개체다.
             match ctrl {
                 Control::Table(table) => {
                     let paragraphs = table_step_paragraphs(table, i, cell_idx)?;
@@ -848,17 +847,16 @@ impl DocumentCore {
                     })?;
                 }
                 Control::Shape(shape) => {
-                    let inner_paras = super::super::helpers::get_textbox_at(shape, cell_idx)
-                        .map(|textbox| &textbox.paragraphs);
-                    let inner = inner_paras.ok_or_else(|| {
-                        HwpError::RenderError(format!(
-                            "경로[{}]: controls[{}] Shape 에 텍스트박스가 없습니다",
-                            i, ctrl_idx
-                        ))
-                    })?;
+                    let inner = super::super::helpers::shape_cell_paragraphs(shape, cell_idx)
+                        .ok_or_else(|| {
+                            HwpError::RenderError(format!(
+                                "경로[{}]: controls[{}] 도형에 글상자나 캡션이 없습니다",
+                                i, ctrl_idx
+                            ))
+                        })?;
                     para = inner.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
-                            "경로[{}]: 글상자 안 paragraph {} 범위 초과 (총 {}개)",
+                            "경로[{}]: 도형 안 문단 {} 범위 초과 (총 {}개)",
                             i,
                             cell_para_idx,
                             inner.len()

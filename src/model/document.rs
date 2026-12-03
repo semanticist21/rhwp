@@ -761,23 +761,51 @@ impl Document {
         )
     }
 
-    /// 외부 이미지 binDataId가 이미 로드되었는지 확인한다.
-    ///
-    /// 렌더러는 `bin_data_id - 1` 인덱스를 먼저 조회하므로, 저장소 엔트리의
-    /// `id` 필드보다 인덱스 위치를 우선한다. 인덱스가 없을 때만 `id` 검색으로
-    /// fallback한다.
-    pub(crate) fn external_image_loaded(&self, bin_data_id: u16) -> bool {
-        if bin_data_id == 0 {
-            return false;
-        }
+    /// 누락된 HWP 스트림이 앞에 있으면 콘텐츠 배열이 당겨질 수 있다.
+    /// 레코드와 콘텐츠의 대응이 증명된 연결 자리만 쓰기 대상으로 삼는다.
+    pub(crate) fn external_image_content_index(&self, bin_data_id: u16) -> Option<usize> {
+        use super::bin_data::{link_content_matches_record, BinDataType};
 
-        if let Some(content) = self.bin_data_content.get((bin_data_id - 1) as usize) {
-            return !content.data.is_empty();
+        let index = usize::from(bin_data_id.checked_sub(1)?);
+        let records = self.doc_info.bin_data_list.get(..=index)?;
+        let contents = self.bin_data_content.get(..=index)?;
+        if records[index].data_type != BinDataType::Link {
+            return None;
         }
-
-        self.bin_data_content
+        records
             .iter()
-            .any(|content| content.id == bin_data_id && !content.data.is_empty())
+            .zip(contents)
+            .enumerate()
+            .all(|(slot, (record, content))| {
+                if record.data_type == BinDataType::Link {
+                    link_content_matches_record(content, slot, record)
+                } else {
+                    content.id != 0 && content.id == record.storage_id
+                }
+            })
+            .then_some(index)
+    }
+
+    pub(crate) fn external_image_loaded(&self, bin_data_id: u16) -> bool {
+        let index = if self.provenance.format == crate::model::provenance::SourceFormat::Hwp3 {
+            // HWP3는 그림 목록과 콘텐츠 자리를 함께 정규화한다. 표시 여부는 렌더러와 같은 순번으로 읽는다.
+            bin_data_id
+                .checked_sub(1)
+                .map(usize::from)
+                .filter(|&index| {
+                    self.doc_info
+                        .bin_data_list
+                        .get(index)
+                        .is_some_and(|record| {
+                            record.data_type == super::bin_data::BinDataType::Link
+                        })
+                })
+        } else {
+            self.external_image_content_index(bin_data_id)
+        };
+        index
+            .and_then(|index| self.bin_data_content.get(index))
+            .is_some_and(|content| !content.data.is_empty())
     }
 
     /// 편집 중 신규 BinData 의 storage id 를 채번한다.
@@ -813,24 +841,16 @@ impl Document {
         data: Vec<u8>,
         extension: String,
     ) -> bool {
-        if bin_data_id == 0 {
+        let Some(index) = self.external_image_content_index(bin_data_id) else {
             return false;
-        }
-
-        let idx = (bin_data_id as usize).saturating_sub(1);
-        if idx < self.bin_data_content.len() {
-            self.bin_data_content[idx].id = bin_data_id;
-            self.bin_data_content[idx].data =
-                crate::model::bin_data::BinDataBytes::from_shared(data);
-            self.bin_data_content[idx].extension = extension;
+        };
+        let storage_id = self.doc_info.bin_data_list[index].storage_id;
+        let id = if storage_id == 0 {
+            bin_data_id
         } else {
-            self.bin_data_content
-                .push(crate::model::bin_data::BinDataContent {
-                    id: bin_data_id,
-                    data: crate::model::bin_data::BinDataBytes::from_shared(data),
-                    extension,
-                });
-        }
+            storage_id
+        };
+        self.bin_data_content[index] = BinDataContent::external_image(id, data, extension);
 
         true
     }

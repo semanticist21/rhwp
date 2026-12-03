@@ -6,6 +6,7 @@
 //! 그 입력을 실물 조판 golden으로 주장하지 않는다. XML 예산과 비이미지 거부 계약은 유지한다.
 #![cfg(not(target_arch = "wasm32"))]
 
+use rhwp::model::bin_data::{BinData, BinDataContent};
 use rhwp::model::control::Control;
 use rhwp::model::image::{ImageAttr, Picture};
 use rhwp::model::shape::CommonObjAttr;
@@ -39,6 +40,15 @@ fn linked(path: &str) -> DocumentCore {
     core.create_blank_document_native().unwrap();
     core.insert_text_native(0, 0, 0, "X").unwrap();
     let mut doc = core.document().clone();
+    doc.doc_info.bin_data_list.push(BinData {
+        abs_path: Some(path.into()),
+        ..Default::default()
+    });
+    doc.bin_data_content.push(BinDataContent {
+        id: 0,
+        data: Vec::new().into(),
+        extension: String::new(),
+    });
     doc.sections[0].paragraphs[0]
         .controls
         .push(Control::Picture(Box::new(Picture {
@@ -73,7 +83,7 @@ fn nonimage_sidecar_is_never_loaded_or_exported_as_a_linked_picture() {
     std::fs::write(directory.0.join("secret.png"), b"PRIVATE_NONIMAGE_CONTENT").unwrap();
     let mut core = linked(r"C:\OriginalOwner\secret.png");
     assert_eq!(core.populate_external_images_from_dir(&directory.0), 0);
-    assert!(core.document().bin_data_content.is_empty());
+    assert!(core.document().bin_data_content[0].data.is_empty());
     let svg = core.render_page_svg_native(0).unwrap();
     assert!(!svg.contains("PRIVATE_NONIMAGE_CONTENT"));
     assert!(!svg.contains("data:application/octet-stream"));

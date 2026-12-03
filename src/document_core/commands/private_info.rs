@@ -462,6 +462,9 @@ impl DocumentCore {
         for &section in &sections {
             self.document.sections[section].raw_stream = None;
         }
+        if !ranges.is_empty() {
+            self.document.discard_saved_previews();
+        }
         self.reflow_after_code_erase(body, nested, &sections);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
@@ -687,6 +690,86 @@ mod tests {
             let protected = DocumentCore::from_bytes(&saved).unwrap();
             assert_eq!(body_text(&protected), "메일 ****** 번호 123");
             assert_eq!(protected.private_info_count_native(), 1);
+        }
+    }
+
+    #[test]
+    fn private_info_protection_discards_hwp_preview() {
+        protection_discards_previews(true);
+    }
+
+    #[test]
+    fn private_info_protection_discards_hwpx_preview() {
+        protection_discards_previews(false);
+    }
+
+    fn protection_discards_previews(hwp: bool) {
+        use crate::model::document::{Preview, PreviewImage, PreviewImageFormat};
+
+        let secret = "private.person@example.test";
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([64, 128, 160, 255]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let mut core = blank_with(secret);
+        let doc = core.document_mut();
+        doc.preview = Some(Preview {
+            text: Some(secret.into()),
+            image: Some(PreviewImage {
+                format: PreviewImageFormat::Png,
+                data: png.clone(),
+            }),
+        });
+        doc.hwpx_aux_entries.extend([
+            ("Preview/PrvText.txt".into(), secret.as_bytes().to_vec()),
+            ("Preview/PrvImage.png".into(), png.clone()),
+        ]);
+        let save = |core: &DocumentCore| {
+            if hwp {
+                core.export_hwp_native()
+            } else {
+                core.export_hwpx_native()
+            }
+            .unwrap()
+        };
+        let mut reopened = DocumentCore::from_bytes(&save(&core)).unwrap();
+        assert_eq!(
+            saved_preview(&reopened, hwp),
+            (Some(secret), Some(png.as_slice()))
+        );
+        reopened
+            .protect_private_info_native(&[range(0, secret.len())], "secret1", '*')
+            .unwrap();
+        let saved = DocumentCore::from_bytes(&save(&reopened)).unwrap();
+        assert_eq!(body_text(&saved), "*".repeat(secret.len()));
+        let (text, image) = saved_preview(&saved, hwp);
+        assert_eq!(
+            (
+                text.is_some_and(|text| text.contains(secret)),
+                image == Some(png.as_slice()),
+            ),
+            (false, false),
+            "보호 전 미리보기 보존 여부 (원문, 이미지)"
+        );
+    }
+
+    fn saved_preview(core: &DocumentCore, hwp: bool) -> (Option<&str>, Option<&[u8]>) {
+        let doc = core.document();
+        if hwp {
+            (
+                doc.preview.as_ref().and_then(|p| p.text.as_deref()),
+                doc.preview
+                    .as_ref()
+                    .and_then(|p| p.image.as_ref())
+                    .map(|image| image.data.as_slice()),
+            )
+        } else {
+            (
+                doc.hwpx_aux_entry("Preview/PrvText.txt")
+                    .and_then(|text| std::str::from_utf8(text).ok()),
+                doc.hwpx_aux_entry("Preview/PrvImage.png"),
+            )
         }
     }
 

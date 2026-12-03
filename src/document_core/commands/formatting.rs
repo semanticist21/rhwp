@@ -1839,7 +1839,7 @@ impl DocumentCore {
         // 이전 머리 배치는 새 줄을 생산하기 전에 무효화한다.
         // 재조판 후의 bit 21·줄 분할은 유효한 저장 결과로 남긴다.
         if marker_changed {
-            self.document.sections[sec_idx].paragraphs[para_idx].invalidate_layout_inputs();
+            self.document.sections[sec_idx].paragraphs[para_idx].invalidate_format_layout_inputs();
         }
 
         // 줄바꿈에 영향을 주는 변경 시 LineSeg 재계산 (compose는 LineSeg 값을 그대로
@@ -1952,7 +1952,7 @@ impl DocumentCore {
             para.para_shape_id = para_shape_id;
             restamp_indentation(&mut para.line_segs, old_indent, new_indent);
             if marker_changed {
-                para.invalidate_layout_inputs();
+                para.invalidate_format_layout_inputs();
             }
             reflow_line_segs(para, available_box, &styles, self.dpi);
         }
@@ -2081,7 +2081,7 @@ impl DocumentCore {
             restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
             cell_para.cell_format_vpos_dirty |= affects_vpos;
             if marker_changed {
-                cell_para.invalidate_layout_inputs();
+                cell_para.invalidate_format_layout_inputs();
             }
         }
 
@@ -2186,7 +2186,7 @@ impl DocumentCore {
             restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
             cell_para.cell_format_vpos_dirty |= affects_vpos;
             if marker_changed {
-                cell_para.invalidate_layout_inputs();
+                cell_para.invalidate_format_layout_inputs();
             }
         }
 
