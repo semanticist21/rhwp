@@ -809,10 +809,7 @@ impl DocumentCore {
         out
     }
 
-    fn validate_hyperlink_paragraph(
-        &self,
-        target: &HyperlinkTarget,
-    ) -> Result<(), HwpError> {
+    fn validate_hyperlink_paragraph(&self, target: &HyperlinkTarget) -> Result<(), HwpError> {
         let p = self.hyperlink_paragraph(target)?;
         if p.field_ranges.iter().any(|r| {
             r.start_char_idx > r.end_char_idx
