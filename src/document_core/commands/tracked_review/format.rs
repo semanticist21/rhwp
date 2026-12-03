@@ -700,19 +700,24 @@ mod tests {
             assert_eq!(visible(&reopen(&core)), original, "format only: {id}");
 
             // 옛 줄 183은 48글자를 앞에 넣으면 뒤 저장 문단의 첫 가시 글에 걸린다.
-            for prefix in ["ㅁ".repeat(48), "앞".repeat(128)] {
+            for (offset, prefix) in [(0, "ㅁ".repeat(48)), (20, "앞".repeat(128))] {
                 let mut saved = reopen(&core);
-                saved.insert_text_native(0, p, 0, &prefix).unwrap();
+                saved.insert_text_native(0, p, offset, &prefix).unwrap();
                 let mut expected = original.clone();
-                expected[p].insert_str(0, &prefix);
+                let byte = expected[p].char_indices().nth(offset).unwrap().0;
+                expected[p].insert_str(byte, &prefix);
                 assert_eq!(visible(&saved), expected);
                 let mut edited = reopen(&saved);
-                assert_eq!(visible(&edited), expected, "insert: {id}, {}", prefix.len());
+                assert_eq!(visible(&edited), expected, "insert: {id}, {offset}");
                 edited
-                    .delete_text_native(0, p, 0, prefix.chars().count())
+                    .delete_text_native(0, p, offset, prefix.chars().count())
                     .unwrap();
                 assert_eq!(visible(&edited), original);
-                assert_eq!(visible(&reopen(&edited)), original, "delete: {id}");
+                assert_eq!(
+                    visible(&reopen(&edited)),
+                    original,
+                    "delete: {id}, {offset}"
+                );
             }
         }
     }

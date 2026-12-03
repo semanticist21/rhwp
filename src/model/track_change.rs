@@ -363,42 +363,54 @@ impl ParagraphTracking {
         }
     }
 
+    fn insert_saved_lines(&mut self, at: u32, len: u32) {
+        self.keep_hwpx_join_lines = false;
+        // 삽입점에서 시작한 줄은 그 자리에 둔다.
+        for line in &mut self.hwpx_source_lines {
+            if line.text_start > at {
+                line.text_start += len;
+            }
+        }
+    }
+
     /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.
     pub fn insert(&mut self, at: u32, len: u32) {
         if len == 0 {
             return;
         }
-        self.keep_hwpx_join_lines = false;
-        let mut stored_at = at;
+        let mut hidden_width = 0;
+        let mut owner = None;
         let mut index = 0;
         while index < self.items.len() {
             let group = Self::boundary_len(&self.items[index..]);
-            if group > 0 {
-                for item in &mut self.items[index..index + group] {
-                    if item.pos >= at {
-                        item.pos += len;
-                    } else {
-                        stored_at += Self::stored_width(item);
-                    }
-                }
-                index += group;
-            } else {
-                let entry = &mut self.items[index];
-                if entry.pos > at
+            for (offset, entry) in self.items[index..index + group.max(1)]
+                .iter_mut()
+                .enumerate()
+            {
+                let moves = entry.pos > at
                     || (entry.pos == at
-                        && matches!(entry.item, TrackedItem::End { paraend: true, .. }))
-                {
+                        && (group > 0
+                            || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
+                if moves {
                     entry.pos += len;
                 } else {
-                    stored_at += Self::stored_width(entry);
+                    hidden_width += Self::stored_width(entry);
+                    if matches!(entry.item, TrackedItem::Break(_)) {
+                        owner = Some((index + offset, entry.pos + hidden_width));
+                    }
                 }
-                index += 1;
             }
+            index += group.max(1);
         }
-        // 저장 줄은 숨은 글과 CR도 센다. 삽입점에 시작하는 줄은 그 자리에 둔다.
-        for line in &mut self.hwpx_source_lines {
-            if line.text_start > stored_at {
-                line.text_start += len;
+        // 첫 저장 문단의 줄 좌표는 병합된 저장 문단 전체를 가리킨다.
+        let stored_at = at + hidden_width;
+        self.insert_saved_lines(stored_at, len);
+        // 뒤 저장 문단에 따로 줄 배열이 있으면 자기 머리를 기준으로 옮긴다.
+        if let Some((index, origin)) = owner {
+            if let TrackedItem::Break(head) = &mut self.items[index].item {
+                if let Some(tracking) = &mut head.tracking {
+                    tracking.insert_saved_lines(stored_at - origin, len);
+                }
             }
         }
     }
@@ -409,27 +421,52 @@ impl ParagraphTracking {
             return;
         }
         self.keep_hwpx_join_lines = false;
-        for line in &mut self.hwpx_source_lines {
-            // 한 줄 시작 전까지 포함된 숨은 조각·CR을 빼면 같은 자리의 보이는 글 축이다.
-            // 줄 시작과 같은 자리에 숨은 조각 일부가 있는 경우에도 보이는 글만 지운다.
-            let mut hidden = 0;
-            for entry in &self.items {
-                let width = Self::stored_width(entry);
-                if width == 0 {
-                    continue;
-                }
-                let stored = entry.pos + hidden;
-                if stored >= line.text_start {
-                    break;
-                }
-                let before_line = width.min(line.text_start - stored);
-                hidden += before_line;
-                if before_line < width {
-                    break;
+        let has_saved_lines = !self.hwpx_source_lines.is_empty()
+            || self.items.iter().any(|entry| match &entry.item {
+                TrackedItem::Break(head) => head
+                    .tracking
+                    .as_deref()
+                    .is_some_and(|tracking| !tracking.hwpx_source_lines.is_empty()),
+                _ => false,
+            });
+        if has_saved_lines {
+            let mut hidden_width = 0;
+            let spans: Vec<_> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    let width = Self::stored_width(entry);
+                    let stored = entry.pos + hidden_width;
+                    hidden_width += width;
+                    (width > 0).then_some((i, stored, width))
+                })
+                .collect();
+            // 저장 축에서 해당 위치까지 숨은 문자와 CR을 빼면 실제로 지워진
+            // 가시 글자 수를 알 수 있다. 구간 머리 이전에 지운 글은 지역 좌표와 무관하다.
+            let removed_before = |pos: u32| {
+                let hidden: u32 = spans
+                    .iter()
+                    .take_while(|(_, stored, _)| *stored < pos)
+                    .map(|(_, stored, width)| (*width).min(pos - stored))
+                    .sum();
+                (pos - hidden).min(end).saturating_sub(start)
+            };
+            for line in &mut self.hwpx_source_lines {
+                line.text_start -= removed_before(line.text_start);
+            }
+            for &(i, stored, width) in &spans {
+                if let TrackedItem::Break(head) = &mut self.items[i].item {
+                    if let Some(tracking) = &mut head.tracking {
+                        let origin = stored + width;
+                        let removed = removed_before(origin);
+                        tracking.keep_hwpx_join_lines = false;
+                        for line in &mut tracking.hwpx_source_lines {
+                            line.text_start -= removed_before(origin + line.text_start) - removed;
+                        }
+                    }
                 }
             }
-            let visible = line.text_start - hidden;
-            line.text_start -= visible.min(end).saturating_sub(start);
         }
         for t in &mut self.items {
             if t.pos >= end {
@@ -661,4 +698,74 @@ pub(crate) fn nesting_order(start: u32, end: u32, kind: u8) -> (u64, u64) {
     let begin = (u64::from(u32::MAX - end) << 8) | u64::from(u8::MAX - kind);
     let finish = (u64::from(u32::MAX - start) << 8) | u64::from(kind);
     (begin, finish)
+}
+
+#[cfg(test)]
+mod saved_line_tests {
+    use super::*;
+
+    fn lines(starts: &[u32]) -> Vec<LineSeg> {
+        starts
+            .iter()
+            .map(|&text_start| LineSeg {
+                text_start,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edits_inside_a_joined_paragraph_shift_global_and_local_line_starts() {
+        let hidden = Paragraph {
+            char_count: 4,
+            text: "숨은글".into(),
+            ..Default::default()
+        };
+        let head = Paragraph {
+            tracking: Some(Box::new(ParagraphTracking {
+                hwpx_source_lines: lines(&[0, 3, 6]),
+                keep_hwpx_join_lines: true,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut tracking = ParagraphTracking {
+            items: vec![
+                TrackedAt {
+                    pos: 2,
+                    item: TrackedItem::Hidden(Box::new(hidden)),
+                },
+                TrackedAt {
+                    pos: 4,
+                    item: TrackedItem::Break(Box::new(head)),
+                },
+            ],
+            hwpx_source_lines: lines(&[0, 6, 11, 15]),
+            keep_hwpx_join_lines: true,
+        };
+        let snapshot = |tracking: &ParagraphTracking| {
+            let TrackedItem::Break(head) = &tracking.items[1].item else {
+                panic!("문단 끝이 없습니다.");
+            };
+            let local = head.tracking.as_ref().unwrap();
+            assert!(!tracking.keep_hwpx_join_lines);
+            assert!(!local.keep_hwpx_join_lines);
+            (
+                tracking
+                    .hwpx_source_lines
+                    .iter()
+                    .map(|row| row.text_start)
+                    .collect::<Vec<_>>(),
+                local
+                    .hwpx_source_lines
+                    .iter()
+                    .map(|row| row.text_start)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        tracking.insert(6, 2);
+        assert_eq!(snapshot(&tracking), (vec![0, 6, 13, 17], vec![0, 5, 8]));
+        tracking.delete(6, 8);
+        assert_eq!(snapshot(&tracking), (vec![0, 6, 11, 15], vec![0, 3, 6]));
+    }
 }
