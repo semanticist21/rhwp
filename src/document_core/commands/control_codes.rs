@@ -426,7 +426,7 @@ impl Walk<'_> {
 }
 
 /// 컨트롤이 품은 문단 목록과 그 셀 번호. 셀 경로 API가 짚는 것만 준다. 숨은 설명은 `deep`일 때만 준다.
-fn child_lists(
+pub(super) fn child_lists(
     control: &Control,
     deep: bool,
 ) -> Vec<(usize, &'static str, Option<u8>, &[Paragraph])> {

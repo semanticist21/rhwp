@@ -105,16 +105,32 @@ fn cross_page_run_fragments_intersect_the_same_logical_link() {
 }
 
 #[test]
-fn clipped_out_links_are_absent_and_unsupported_rotation_is_reported() {
+fn clipped_out_links_are_absent_and_turned_runs_link_their_whole_box() {
     let mut core = blank("Wi😀X");
     core.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 1, 3, "https://example.com")
         .unwrap();
-    let mut run = text_run("Wi😀X", 0, vec![0.0, 24.0, 28.0, 51.0, 65.0]);
+    let run = text_run("Wi😀X", 0, vec![0.0, 24.0, 28.0, 51.0, 65.0]);
     let hidden = synthetic_tree(run.clone(), BoundingBox::new(0.0, 50.0, 10.0, 10.0));
     assert!(core.hyperlinks_in_layer_tree(&hidden).unwrap().is_empty());
-    run.rotation = 90.0;
-    let tree = synthetic_tree(run, BoundingBox::new(0.0, 0.0, 100.0, 100.0));
-    assert!(core.hyperlinks_in_layer_tree(&tree).is_err());
+    // 회전·세로쓰기·표시값 치환 조각은 쪽 출력을 막지 않고 조각 상자 전체를 링크 자리로 둔다.
+    let turned: [fn(&mut TextRunNode); 3] = [
+        |run| run.rotation = 90.0,
+        |run| run.is_vertical = true,
+        |run| run.display_text = Some("12".into()),
+    ];
+    for turn in turned {
+        let mut run = run.clone();
+        turn(&mut run);
+        let tree = synthetic_tree(run, BoundingBox::new(0.0, 0.0, 100.0, 100.0));
+        let links = core.hyperlinks_in_layer_tree(&tree).unwrap();
+        assert_eq!(links.len(), 1);
+        let rect = links[0].rect;
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (10.0, 20.0, 65.0, 12.0)
+        );
+        assert_eq!((links[0].start, links[0].end), (1, 3));
+    }
 }
 
 fn tiny_svg(width: u32) -> String {

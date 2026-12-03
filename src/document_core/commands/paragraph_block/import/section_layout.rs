@@ -23,7 +23,7 @@ impl DocumentCore {
             return Err(invalid("구역을 끼울 위치를 찾지 못했습니다"));
         }
         let has_masters = !src.section_def.master_pages.is_empty();
-        let (base_start, tail_mask) = Self::raw_master_release_plan_for(src)?;
+        let (base_mask, tail_mask) = src.raw_master_release_plan();
         // 양식의 원본 구역에서 모델이 소유하는 바탕쪽 목록만 다시 쓸 수 있다.
         // 구역 정의와 같은 깊이에 놓인 알려지지 않은 형제 레코드는 바탕쪽 문단에 속하지 않는다.
         // 목록 머리 자체도 파서가 읽은 원본 머리와 짝지어, 잘리거나 모델에 없는 목록을 버리지 않는다.
@@ -63,7 +63,9 @@ impl DocumentCore {
         };
         let children_supported = src.section_def.extra_child_records.is_empty()
             || (has_masters
-                && base_start == Some(0)
+                && base_mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.first() == Some(&true))
                 && known_master_records(&src.section_def.extra_child_records));
         let tail_supported = src.trailing_lists.as_ref().is_none_or(|tail| {
             tail.records.is_empty()
@@ -138,6 +140,8 @@ impl DocumentCore {
         if let Some(shapes) = add_memo {
             set_memo_shapes(&mut self.document.doc_info, &shapes);
         }
+        // 옮긴 자원과 메모 모양은 DocInfo 에 들었다. 원본 DocInfo 스트림을 그대로 다시 쓰지 않는다.
+        self.document.doc_info.raw_stream_dirty = true;
         self.rebuild_resolved_styles();
         self.insert_imported_section(
             to,

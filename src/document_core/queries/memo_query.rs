@@ -2114,7 +2114,7 @@ fn raw_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, MemoError> {
         .map_err(|_| MemoError::insert_failed("메모 자리의 원시 위치를 확인할 수 없음"))
 }
 
-fn insert_memo_field_in_para(
+pub(crate) fn insert_memo_field_in_para(
     para: &mut Paragraph,
     start: usize,
     end: usize,

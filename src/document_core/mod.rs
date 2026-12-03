@@ -50,9 +50,12 @@ pub use commands::paragraph_block::{
     TemplateFillTarget, TemplateOperation, TemplateOperationResult, TemplateScope,
     TEMPLATE_REQUEST_MAX_BYTES,
 };
+pub(crate) use commands::private_info::{
+    document_has_private_info, private_info_command_from_parameters, private_info_hwpx_parameters,
+};
 pub use commands::{
-    check_picture_props, check_shape_props, ComposeHost, ControlCode, TableColumnWidths,
-    TableCreationOptions,
+    check_picture_props, check_shape_props, ComposeHost, ControlCode, PrivateInfoRange,
+    TableColumnWidths, TableCreationOptions,
 };
 pub mod converters;
 pub(crate) mod html_table_import;

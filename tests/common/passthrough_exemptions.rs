@@ -336,18 +336,6 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "#3587: 자원 준비 후 Resources::commit은 DocInfo를 dirty로 표시하고, 공통 commit_block_content가 삽입한 구역 raw_stream을 무효화한다. 실패 무변경 및 HWP/HWPX 재열기는 issue_3587_block_import에서 검사한다.",
     ),
     (
-        "commands/paragraph_block/import/section_layout.rs",
-        "import_section_layout_native",
-        Exempt::DelegatesTo("commit"),
-        "쪽 모양을 유지한 끼워 넣기. Resources::commit이 DocInfo를 dirty로 표시하고(메모 모양은 set_memo_shapes도 표시), insert_imported_section은 raw_stream 없는 새 구역을 넣거나 빈 구역을 그것으로 바꾼다. DocInfo 구역 수는 저장할 때 cfb_writer가 고친다.",
-    ),
-    (
-        "commands/section_ops.rs",
-        "remove_page_section",
-        Exempt::SurgicalRawEdit,
-        "구역을 통째로 지운다. 남은 구역의 원본 스트림은 그대로 맞고, DocInfo 구역 수는 cfb_writer가 원본 스트림에서 직접 고친다(surgical_update_section_count). 끝 구역의 메모 목록이 어긋나면 직렬화기가 메모 봉인을 보고 다시 만든다.",
-    ),
-    (
         "commands/document.rs",
         "begin_group_snapshot_native",
         Exempt::SessionState,

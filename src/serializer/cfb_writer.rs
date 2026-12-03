@@ -105,8 +105,15 @@ fn serialize_hwp_inner_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    crate::model::section_tail::validate_preservation(doc)
-        .map_err(SerializeError::UnsupportedInput)?;
+    // 원본 바탕쪽 목록이 바탕쪽 모델과 어긋났으면 낡은 원본 대신 모델로 다시 쓴다.
+    let rewritten;
+    let doc = match crate::model::section_tail::validate_preservation(doc) {
+        Ok(()) => doc,
+        Err(_) => {
+            rewritten = crate::model::section_tail::rewrite_stale_master_lists(doc);
+            &rewritten
+        }
+    };
     let storage_error = |error| SerializeError::CfbError(format!("{error}"));
     storage
         .bytes(
@@ -188,6 +195,14 @@ where
     // 변경 추적 기록이 있는 문서는 FileHeader 속성 bit 14(변경 추적 문서)를 세운다.
     if crate::model::track_change::has_changes(&doc.doc_info) && header_bytes.len() >= 40 {
         header_bytes[37] |= 0x40;
+    }
+    // 개인 정보 보호 필드가 있는 문서는 FileHeader 속성 bit 13(개인 정보 보안 문서)을 세운다.
+    if header_bytes.len() >= 40 {
+        if crate::document_core::document_has_private_info(doc) {
+            header_bytes[37] |= 0x20;
+        } else {
+            header_bytes[37] &= !0x20;
+        }
     }
     let license = doc.license_mark().and_then(|(kind, flag, lang)| {
         use crate::model::document::{LICENSE_CCL_BIT, LICENSE_KOGL_BIT};

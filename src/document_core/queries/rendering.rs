@@ -4608,6 +4608,23 @@ impl DocumentCore {
                     ));
                     // Table 내부도 탐색 (셀 내 수식 등 수집)
                 }
+                // 본문에 떠 있는 양식 개체. 표 셀 안 양식과 머리말·꼬리말 양식은 편집 주소 체계가 달라 내지 않는다.
+                RenderNodeType::FormObject(form)
+                    if form.cell_location.is_none() && node.header_footer_source.is_none() =>
+                {
+                    controls.push(format!(
+                        "{{\"type\":\"form\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}}}",
+                        node.bbox.x,
+                        node.bbox.y,
+                        node.bbox.width,
+                        node.bbox.height,
+                        form.section_index,
+                        form.para_index,
+                        form.control_index,
+                        layer_str
+                    ));
+                    return;
+                }
                 RenderNodeType::Equation(eq_node) => {
                     let doc_coords = match (
                         public_section(eq_node.section_index),

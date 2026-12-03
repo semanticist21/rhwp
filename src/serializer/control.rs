@@ -579,10 +579,9 @@ fn try_serialize_section_def<S: crate::storage::Storage>(
 
     // HWPX 출처 바탕쪽은 raw child record가 없으므로 MasterPage 모델에서 HWP5 LIST_HEADER
     // + 문단 목록을 materialize한다. HWP 출처는 raw 바탕쪽 LIST_HEADER가 있으면 중복 출력하지 않는다.
-    let has_raw_master_page_records = sd
-        .extra_child_records
-        .iter()
-        .any(|raw| raw.tag_id == tags::HWPTAG_LIST_HEADER && raw.level == level + 1);
+    // 영역이 0×0인 목록은 바탕쪽이 아니므로 원본으로 남아도 모델 바탕쪽을 쓴다.
+    let has_raw_master_page_records =
+        crate::model::section_tail::holds_base_master_lists(&sd.extra_child_records);
     if !has_raw_master_page_records {
         // 한컴은 기본 바탕쪽 목록을 양 쪽·짝수 쪽·홀수 쪽 차례로 저장한다(구역 정의 bit 29·30·31 차례).
         let mut base: Vec<_> = sd
@@ -620,11 +619,7 @@ fn write_section_def<W: std::io::Write>(
     // 모델이 저장하는 기본 바탕쪽은 한컴처럼 bit 29·30·31에 양 쪽·짝수 쪽·홀수 쪽이 있는지 적는다.
     // 한컴 12.30은 이 비트가 목록과 맞지 않는 HWP를 손상된 파일로 거절한다. 원본 레코드를 다시 쓰는
     // 바탕쪽은 원본의 비트를 그대로 둔다.
-    if !sd
-        .extra_child_records
-        .iter()
-        .any(|raw| raw.tag_id == tags::HWPTAG_LIST_HEADER)
-    {
+    if !crate::model::section_tail::holds_base_master_lists(&sd.extra_child_records) {
         flags = (flags & !MASTER_PAGE_KIND_FLAGS)
             | sd.master_pages
                 .iter()

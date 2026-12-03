@@ -3990,6 +3990,35 @@ impl HwpDocument {
 
     // ─── Phase 1: 기본 편집 보조 API ───────────────────────────
 
+    /// 한컴 메일 머지처럼 모든 구역을 `count`벌로 늘려 문서 끝에 잇는다. 벌마다 필드·메모 번호를 새로 매긴다.
+    ///
+    /// 반환: `{"ok":true,"sections":<벌 하나의 구역 수>}`
+    #[wasm_bindgen(js_name = repeatSections)]
+    pub fn repeat_sections(&mut self, count: u32) -> Result<String, JsValue> {
+        self.repeat_sections_native(count as usize)
+            .map_err(|e| e.into())
+    }
+
+    /// 본문 양식 개체의 공통 개체 속성(위치·크기·배치) JSON. 그림·도형 속성과 같은 꼴이다.
+    #[wasm_bindgen(js_name = getFormObjectLayout)]
+    pub fn get_form_object_layout(&self, sec: u32, para: u32, ci: u32) -> Result<String, JsValue> {
+        self.get_form_object_layout_native(sec as usize, para as usize, ci as usize)
+            .map_err(|e| e.into())
+    }
+
+    /// 본문 양식 개체의 공통 개체 속성을 바꾼다(`horzOffset`·`vertOffset`·`width`·`height` 등).
+    #[wasm_bindgen(js_name = setFormObjectLayout)]
+    pub fn set_form_object_layout(
+        &mut self,
+        sec: u32,
+        para: u32,
+        ci: u32,
+        props_json: &str,
+    ) -> Result<String, JsValue> {
+        self.set_form_object_layout_native(sec as usize, para as usize, ci as usize, props_json)
+            .map_err(|e| e.into())
+    }
+
     /// 본문 캐럿 자리(`charOffset`은 논리 오프셋)에서 구역을 나눈다 — 한/글 [쪽-구역 나누기].
     /// 새 구역은 앞 구역의 구역 정의와 캐럿 자리의 단 정의를 잇고 새 쪽에서 시작한다.
     ///
@@ -10811,6 +10840,68 @@ impl HwpDocument {
     }
 
     /// 배포용 쓰기 암호가 맞는지 본다.
+    /// 개인 정보 찾기에 쓰는 본문·표 셀·글상자 문단 글과 이미 보호한 범위(JSON 배열).
+    #[wasm_bindgen(js_name = getPrivateInfoParagraphs)]
+    pub fn get_private_info_paragraphs(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.core.private_info_paragraphs_native())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// 문서의 개인 정보 보호 필드 수.
+    #[wasm_bindgen(js_name = privateInfoCount)]
+    pub fn private_info_count(&self) -> usize {
+        self.core.private_info_count_native()
+    }
+
+    /// 개인 정보 보호 암호가 맞는지 본다. 보호한 글이 없으면 `false`.
+    #[wasm_bindgen(js_name = checkPrivateInfoPassword)]
+    pub fn check_private_info_password(&self, password: &str) -> bool {
+        self.core.check_private_info_password_native(password)
+    }
+
+    /// 범위(`[{section,para,path,offset,length}]`)의 글을 보호 문자로 가리고 원래 글을 암호화해
+    /// 둔다. `mark`가 비면 `*`. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = protectPrivateInfo)]
+    pub fn protect_private_info(
+        &mut self,
+        ranges_json: &str,
+        password: &str,
+        mark: &str,
+    ) -> Result<String, JsValue> {
+        let ranges: Vec<crate::document_core::PrivateInfoRange> =
+            serde_json::from_str(ranges_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mark = mark.chars().next().unwrap_or('*');
+        let count = self
+            .core
+            .protect_private_info_native(&ranges, password, mark)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
+    /// 모든 개인 정보 보호를 풀어 원래 글로 되돌린다. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = unprotectPrivateInfo)]
+    pub fn unprotect_private_info(&mut self, password: &str) -> Result<String, JsValue> {
+        let count = self
+            .core
+            .unprotect_private_info_native(password)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
+    /// 개인 정보 보호 암호를 바꾼다. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = changePrivateInfoPassword)]
+    pub fn change_private_info_password(
+        &mut self,
+        current: &str,
+        next: &str,
+    ) -> Result<String, JsValue> {
+        let count = self
+            .core
+            .change_private_info_password_native(current, next)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
     #[wasm_bindgen(js_name = checkDistributionPassword)]
     pub fn check_distribution_password(&self, password: &str) -> bool {
         self.core.check_distribution_password_native(password)

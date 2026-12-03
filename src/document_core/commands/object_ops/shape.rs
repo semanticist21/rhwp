@@ -1201,7 +1201,11 @@ impl DocumentCore {
                 control_idx
             )));
         }
-        if !matches!(&para.controls[control_idx], Control::Shape(_)) {
+        // 떠 있는 양식 개체도 그리기 개체처럼 골라 지운다.
+        if !matches!(
+            &para.controls[control_idx],
+            Control::Shape(_) | Control::Form(_)
+        ) {
             return Err(HwpError::RenderError(
                 "지정된 컨트롤이 Shape이 아닙니다".to_string(),
             ));
@@ -2355,6 +2359,124 @@ impl DocumentCore {
         );
     }
 
+    /// 개체의 캡션을 떼어 같은 자리의 글상자(선·채우기 없는 사각형)로 만든다. (x, y)는 그려진 개체의 왼쪽 위
+    /// HWPUNIT 이고, 돌려주는 자리도 같은 좌표계의 글상자 왼쪽 위다. 셋째 값은 캡션을 포함한 틀 원점에서
+    /// 그려진 개체까지의 거리다. 캡션이 없으면 None이다.
+    /// 글상자 여백은 0이라 캡션 글이 캡션 자리에 그대로 선다.
+    fn caption_to_text_box(
+        &self,
+        shape: &mut ShapeObject,
+        x: i32,
+        y: i32,
+    ) -> Option<(ShapeObject, (i32, i32), (i32, i32))> {
+        use crate::model::shape::*;
+        let caption = match &mut *shape {
+            ShapeObject::Group(g) => g.caption.take(),
+            ShapeObject::Picture(p) => p.caption.take(),
+            ShapeObject::Chart(c) => c.caption.take().or_else(|| c.drawing.caption.take()),
+            ShapeObject::Ole(o) => o.caption.take().or_else(|| o.drawing.caption.take()),
+            other => other.drawing_mut().and_then(|d| d.caption.take()),
+        }?;
+        // attr bit 29는 캡션이 있다는 표시다(한컴 호환). 캡션을 뗐으니 끈다.
+        shape.common_mut().attr &= !(1 << 29);
+        let common = shape.common().clone();
+        let height = crate::renderer::px_to_hwpunit(
+            crate::renderer::composer::caption_height_px_in_context(
+                &Some(caption.clone()),
+                Some(&self.styles),
+                self.dpi,
+            ),
+            self.dpi,
+        )
+        .max(1);
+        let spacing = i32::from(caption.spacing);
+        let width = caption.text_width(common.width, &common.margin).max(1) as i32;
+        let (ow, oh) = (common.width as i32, common.height as i32);
+        let side_y = match caption.vert_align {
+            CaptionVertAlign::Top => 0,
+            CaptionVertAlign::Center => (oh - height).max(0) / 2,
+            CaptionVertAlign::Bottom => (oh - height).max(0),
+        };
+        let left = caption.margin_extension_left(&common.margin) as i32;
+        let (bx, by) = match caption.direction {
+            CaptionDirection::Top => (-left, -(height + spacing)),
+            CaptionDirection::Bottom => (-left, oh + spacing),
+            CaptionDirection::Left => (-(width + spacing), side_y),
+            CaptionDirection::Right => (ow + spacing, side_y),
+        };
+        let (w, h) = (width as u32, height as u32);
+        let instance_id = common.instance_id.wrapping_add(1) | 0x4000_0000;
+        let ctrl_id = 0x24726563; // '$rec'
+        let mut drawing = DrawingObjAttr {
+            shape_attr: ShapeComponentAttr {
+                ctrl_id,
+                is_two_ctrl_id: true,
+                original_width: w,
+                original_height: h,
+                current_width: w,
+                current_height: h,
+                local_file_version: 1,
+                flip: 0x00080000,
+                rotation_center: crate::model::Point {
+                    x: width / 2,
+                    y: height / 2,
+                },
+                ..Default::default()
+            },
+            // 선 종류 0은 선 없음이다. 채우기도 없어 캡션처럼 글만 보인다.
+            border_line: crate::model::style::ShapeBorderLine {
+                color: 0,
+                width: 0,
+                attr: 0xD100_0040,
+                outline_style: 0,
+                alpha: 0,
+            },
+            text_box: Some(TextBox {
+                font_line_heights_refreshed: false,
+                paint_clip: None,
+                list_attr: 0,
+                vertical_all: false,
+                text_margin_explicit: true,
+                vertical_align: crate::model::table::VerticalAlign::Top,
+                margin_left: 0,
+                margin_right: 0,
+                margin_top: 0,
+                margin_bottom: 0,
+                max_width: w,
+                link_list_id: 0,
+                link_list_next_id: 0,
+                raw_list_header_extra: vec![0u8; 13],
+                paragraphs: caption.paragraphs,
+            }),
+            inst_id: (instance_id & 0x3FFF_FFFF) + 1,
+            ..Default::default()
+        };
+        drawing.sync_text_box_storage_bit();
+        let text_box = ShapeObject::Rectangle(RectangleShape {
+            common: CommonObjAttr {
+                ctrl_id,
+                width: w,
+                height: h,
+                instance_id,
+                z_order: common.z_order,
+                description: "글상자입니다.".to_string(),
+                ..Default::default()
+            },
+            drawing,
+            round_rate: 0,
+            x_coords: [0, width, width, 0],
+            y_coords: [0, 0, height, height],
+            text_art: None,
+        });
+        // 틀 원점에서 그려진 개체까지의 거리(왼쪽 캡션은 가로, 위 캡션은 세로).
+        let frame_shift = match caption.direction {
+            CaptionDirection::Left => (width + spacing, 0),
+            CaptionDirection::Top => (0, height + spacing),
+            _ => (0, 0),
+        };
+        Some((text_box, (x + bx, y + by), frame_shift))
+    }
+
     // ─── 개체 묶기/풀기 API ──────────────────────────────
     /// 선택된 개체들을 GroupShape로 묶는다.
     /// targets: [(para_idx, control_idx), ...] — 같은 구역 내 Shape 또는 Picture
@@ -2439,6 +2561,30 @@ impl DocumentCore {
                     })
                     .collect()
             });
+        // HWP 묶음 자식은 캡션을 가질 수 없다. 사용자 결정대로 캡션은 묶음 안의 글상자 자식으로 바꿔 글·글자·
+        // 문단 모양과 개체에 대한 자리를 그대로 둔다.
+        // 기준 개체의 위치값은 캡션을 포함한 틀 기준이라, 왼쪽·위 캡션만큼 그려진 자리에서 되돌린 틀 원점을 쓴다.
+        let mut anchor_frame = origins[anchor];
+        let (items, origins): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .zip(origins)
+            .enumerate()
+            .flat_map(|(index, ((pi, ci, mut shape), (x, y)))| {
+                let caption_box = self.caption_to_text_box(&mut shape, x, y);
+                if index == anchor {
+                    if let Some((_, _, (sx, sy))) = &caption_box {
+                        anchor_frame = (x - sx, y - sy);
+                    }
+                }
+                std::iter::once(((pi, ci, shape), (x, y))).chain(
+                    caption_box.map(|(text_box, at, _)| ((usize::MAX, usize::MAX, text_box), at)),
+                )
+            })
+            .unzip();
+        let anchor = items
+            .iter()
+            .position(|(pi, ci, _)| (*pi, *ci) == insert_target)
+            .unwrap();
         let mut group_min_x = i32::MAX;
         let mut group_min_y = i32::MAX;
         let mut group_max_x = i32::MIN;
@@ -2458,7 +2604,7 @@ impl DocumentCore {
 
         // 묶음 상자를 기준 개체와 같은 기준·정렬에 놓는 오프셋. 같은 기준이면 그려진 자리
         // 차이가 곧 오프셋 차이고, 가운데/오른쪽 정렬은 폭 차이만큼 더 보정한다.
-        let (anchor_x, anchor_y) = origins[anchor];
+        let (anchor_x, anchor_y) = anchor_frame;
         let (anchor_w, anchor_h) = (fc.width as i32, fc.height as i32);
         let (dx, dy) = (group_min_x - anchor_x, group_min_y - anchor_y);
         let (dw, dh) = (group_w as i32 - anchor_w, group_h as i32 - anchor_h);

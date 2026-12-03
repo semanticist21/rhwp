@@ -3956,6 +3956,12 @@ fn generated_field_parameters(field: &Field) -> Option<String> {
             shape = xml_escape(shape),
         ));
     }
+    // 개인 정보 보호 필드는 한컴 HWPX 필터처럼 명령 항목을 이름 붙은 매개변수로 쓴다.
+    if field.field_type == crate::model::control::FieldType::PrivateInfoSecurity {
+        if let Some(xml) = crate::document_core::private_info_hwpx_parameters(&field.command) {
+            return Some(xml);
+        }
+    }
     Some(format!(
         r#"<hp:parameters cnt="1" name=""><hp:stringParam name="Command">{}</hp:stringParam></hp:parameters>"#,
         xml_escape(&field.command),
@@ -5468,7 +5474,7 @@ pub(super) fn horz_rel_to_hwpx(rel: HorzRelTo) -> &'static str {
     }
 }
 
-fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
+pub(super) fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
     match align {
         VertAlign::Top => "TOP",
         VertAlign::Center => "CENTER",
@@ -5478,7 +5484,7 @@ fn vert_align_to_hwpx(align: VertAlign) -> &'static str {
     }
 }
 
-fn horz_align_to_hwpx(align: HorzAlign) -> &'static str {
+pub(super) fn horz_align_to_hwpx(align: HorzAlign) -> &'static str {
     match align {
         HorzAlign::Left => "LEFT",
         HorzAlign::Center => "CENTER",

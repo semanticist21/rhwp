@@ -1,0 +1,710 @@
+//! 한컴 보안 > 개인 정보 보호(한컴 Windows 한글 2022·2024, 한컴 12.30 Mac에는 메뉴가 없다).
+//!
+//! 보호한 글은 `%cpr`(HWPX `PRIVATE_INFO`) 필드로 감싸고 글자마다 보호 문자로 바꾼다. 원래 글은
+//! 필드 명령에 암호화해 둔다. 한컴 12.30 Mac `HwpApp`(`CHwpFieldPrivateInfoSecurity`)에서 읽은 형식이다.
+//!
+//! - 명령: `PrivateInfo:set:N:EncryptMode:int:4 EncryptLength:int:L DecryptLength:int:D
+//!   EncryptString:wstring:n:<base64> MarkChar:wstring:1:<보호 문자> `.
+//! - 평문은 `Hwp Private Information Security;` 뒤에 보호한 글자(제어 문자 0x1f 이하를 뺀 것)를
+//!   UTF-16LE로 이은 것이다. 0으로 16바이트 배수까지 채워 문서 암호와 같은 HWP 암호 버전 4(AES-128
+//!   1비트 CFB, `HENCreate`)로 암호화하고, 72글자마다 줄을 바꾸는 base64로 적는다. `EncryptLength`는
+//!   암호문 바이트 수, `DecryptLength`는 평문 UTF-16 글자 수다. 암호는 따로 저장하지 않고, 풀어 본
+//!   평문이 머리말로 시작하는지로 맞는지 가린다.
+//! - 보호를 풀면 필드 안의 보이는 글자를 차례로 평문의 글자로 되돌리고 필드를 걷는다.
+
+use base64::Engine as _;
+
+use super::control_codes::{child_lists, ControlCodeStep};
+use crate::document_core::DocumentCore;
+use crate::error::HwpError;
+use crate::model::control::{Control, Field, FieldType};
+use crate::model::paragraph::Paragraph;
+use crate::parser::tags;
+
+/// 풀어 본 평문의 머리말. 이것으로 암호가 맞는지 가린다.
+const PREFIX: &str = "Hwp Private Information Security;";
+/// 한컴 평문 버퍼(1057 UTF-16 글자)에 머리말과 함께 들어가는 글자 수.
+const MAX_PROTECTED_UNITS: usize = 1024;
+/// 보호 문자를 고르지 않았을 때 한컴이 쓰는 문자.
+pub const DEFAULT_MARK: char = '*';
+
+type Step = (usize, usize, usize);
+
+/// 보호할 글 한 조각(한 문단 안). `offset`·`length`는 그 문단의 글자 번호다.
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateInfoRange {
+    pub section: usize,
+    pub para: usize,
+    #[serde(default)]
+    pub path: Vec<PrivateInfoStep>,
+    pub offset: usize,
+    pub length: usize,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateInfoStep {
+    pub control_index: usize,
+    pub cell_index: usize,
+    pub cell_para_index: usize,
+}
+
+/// 찾기에 쓰는 문단 하나. `protected`는 이미 보호한 글자 범위다.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateInfoParagraph {
+    pub section: usize,
+    pub para: usize,
+    pub path: Vec<ControlCodeStep>,
+    pub text: String,
+    pub protected: Vec<[usize; 2]>,
+}
+
+/// 보호 필드 하나의 자리.
+struct Protected {
+    section: usize,
+    para: usize,
+    steps: Vec<Step>,
+    control: usize,
+    command: String,
+}
+
+/// 원래 글자를 암호화한 필드 명령을 만든다.
+fn build_command(original: &[u16], password: &str, mark: char) -> String {
+    let mut plain: Vec<u16> = PREFIX.encode_utf16().collect();
+    plain.extend_from_slice(original);
+    let units = plain.len();
+    let mut bytes: Vec<u8> = plain.iter().flat_map(|u| u.to_le_bytes()).collect();
+    // 한컴 CHncEncryption::EncryptBuffer처럼 0으로 8바이트, 다시 16바이트 배수까지 채운다.
+    bytes.resize(bytes.len().div_ceil(16) * 16, 0);
+    let cipher = crate::password_crypto::encrypt_hwp5_stream(&bytes, password.as_bytes());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&cipher);
+    // 한컴 HncAsciiToBase64는 72글자마다 줄을 바꾼다.
+    let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 72);
+    for (i, ch) in encoded.chars().enumerate() {
+        if i > 0 && i % 72 == 0 {
+            wrapped.push('\n');
+        }
+        wrapped.push(ch);
+    }
+    private_info_command(cipher.len(), units, &wrapped, &mark.to_string())
+}
+
+/// 보호 필드 명령 문자열을 조립한다(HWPX 매개변수에서 되살릴 때도 쓴다).
+pub(crate) fn private_info_command(
+    encrypt_length: usize,
+    decrypt_length: usize,
+    encoded: &str,
+    mark: &str,
+) -> String {
+    let body = format!(
+        "EncryptMode:int:4 EncryptLength:int:{} DecryptLength:int:{} EncryptString:wstring:{}:{} MarkChar:wstring:{}:{} ",
+        encrypt_length,
+        decrypt_length,
+        encoded.chars().count(),
+        encoded,
+        mark.chars().count(),
+        mark
+    );
+    format!("PrivateInfo:set:{}:{} ", body.chars().count(), body)
+}
+
+/// HWPX `<hp:parameters>`. 한컴 HWPX 필터처럼 명령 항목을 이름 붙은 매개변수로 푼다.
+pub(crate) fn private_info_hwpx_parameters(command: &str) -> Option<String> {
+    let item = |name| command_item(command, name);
+    let mode = match item("EncryptMode")?.trim() {
+        "4" => "AES_CFB1".to_string(),
+        other => other.to_string(),
+    };
+    let esc = crate::serializer::hwpx::utils::xml_escape;
+    Some(format!(
+        concat!(
+            r#"<hp:parameters cnt="5" name="">"#,
+            r#"<hp:stringParam name="EncryptMode">{}</hp:stringParam>"#,
+            r#"<hp:integerParam name="EncryptLength">{}</hp:integerParam>"#,
+            r#"<hp:integerParam name="DecryptLength">{}</hp:integerParam>"#,
+            r#"<hp:stringParam name="EncryptString">{}</hp:stringParam>"#,
+            r#"<hp:stringParam name="MarkChar">{}</hp:stringParam>"#,
+            r#"</hp:parameters>"#,
+        ),
+        esc(&mode),
+        item("EncryptLength")?.trim(),
+        item("DecryptLength")?.trim(),
+        esc(&item("EncryptString")?),
+        esc(&item("MarkChar").unwrap_or_else(|| DEFAULT_MARK.to_string())),
+    ))
+}
+
+/// HWPX 매개변수 트리에서 보호 필드 명령을 되살린다.
+pub(crate) fn private_info_command_from_parameters(
+    list: &crate::model::control::ParameterList,
+) -> Option<String> {
+    use crate::model::control::Parameter;
+    let value = |key: &str| {
+        list.items.iter().find_map(|p| match p {
+            Parameter::String { name, value, .. } if name.as_deref() == Some(key) => {
+                Some(value.clone())
+            }
+            Parameter::Integer { name, value } if name.as_deref() == Some(key) => {
+                Some(value.to_string())
+            }
+            _ => None,
+        })
+    };
+    if !matches!(value("EncryptMode")?.trim(), "AES_CFB1" | "4") {
+        return None;
+    }
+    Some(private_info_command(
+        value("EncryptLength")?.trim().parse().ok()?,
+        value("DecryptLength")?.trim().parse().ok()?,
+        &value("EncryptString")?,
+        &value("MarkChar").unwrap_or_else(|| DEFAULT_MARK.to_string()),
+    ))
+}
+
+/// 명령 `이름:형:길이:값`에서 항목 값을 꺼낸다(int는 길이 없이 값).
+pub(crate) fn command_item(command: &str, name: &str) -> Option<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let key: Vec<char> = format!("{name}:").chars().collect();
+    let mut i = 0;
+    while i + key.len() <= chars.len() {
+        let at_start = i == 0 || matches!(chars[i - 1], ' ' | ':');
+        if at_start && chars[i..i + key.len()] == key[..] {
+            let rest: String = chars[i + key.len()..].iter().collect();
+            let (kind, after) = rest.split_once(':')?;
+            if kind == "wstring" {
+                let (len, value) = after.split_once(':')?;
+                let len: usize = len.parse().ok()?;
+                return Some(value.chars().take(len).collect());
+            }
+            return Some(after.split(' ').next()?.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 명령을 암호로 풀어 원래 글자(UTF-16)를 준다. 암호가 틀리면 `None`.
+fn decrypt_command(command: &str, password: &str) -> Option<Vec<u16>> {
+    if command_item(command, "EncryptMode")?.trim() != "4" {
+        return None;
+    }
+    let units: usize = command_item(command, "DecryptLength")?
+        .trim()
+        .parse()
+        .ok()?;
+    let encoded: String = command_item(command, "EncryptString")?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let cipher = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
+    let plain = crate::password_crypto::decrypt_hwp5_stream(&cipher, password.as_bytes());
+    let mut text: Vec<u16> = plain
+        .chunks_exact(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    let prefix: Vec<u16> = PREFIX.encode_utf16().collect();
+    if !text.starts_with(&prefix) {
+        return None;
+    }
+    text.truncate(units.max(prefix.len()));
+    // 한컴처럼 평문 안의 NUL에서 끝낸다.
+    if let Some(end) = text.iter().position(|&u| u == 0) {
+        text.truncate(end);
+    }
+    Some(text.split_off(prefix.len()))
+}
+
+fn is_private_field(control: &Control) -> Option<&Field> {
+    match control {
+        Control::Field(f) if f.field_type == FieldType::PrivateInfoSecurity => Some(f),
+        _ => None,
+    }
+}
+
+/// 문단과 그 안 개체의 문단을 문서 차례로 훑는다.
+fn walk_paragraph<'a>(
+    p: &'a Paragraph,
+    section: usize,
+    para: usize,
+    path: &mut Vec<ControlCodeStep>,
+    visit: &mut dyn FnMut(&'a Paragraph, usize, usize, &[ControlCodeStep]),
+) {
+    visit(p, section, para, path);
+    for (ci, control) in p.controls.iter().enumerate() {
+        for (cell, area, apply_to, paragraphs) in child_lists(control, false) {
+            for (i, child) in paragraphs.iter().enumerate() {
+                path.push(ControlCodeStep {
+                    control_index: ci,
+                    cell_index: cell,
+                    cell_para_index: i,
+                    area,
+                    apply_to,
+                });
+                walk_paragraph(child, section, para, path, visit);
+                path.pop();
+            }
+        }
+    }
+}
+
+fn steps_of(path: &[ControlCodeStep]) -> Vec<Step> {
+    path.iter()
+        .map(|s| (s.control_index, s.cell_index, s.cell_para_index))
+        .collect()
+}
+
+/// 문서에 개인 정보 보호 필드가 있는지(HWP FileHeader 속성 bit 13).
+pub(crate) fn document_has_private_info(document: &crate::model::document::Document) -> bool {
+    let mut found = false;
+    for (section, s) in document.sections.iter().enumerate() {
+        for (para, p) in s.paragraphs.iter().enumerate() {
+            walk_paragraph(p, section, para, &mut Vec::new(), &mut |p, _, _, _| {
+                found |= p.controls.iter().any(|c| is_private_field(c).is_some());
+            });
+        }
+    }
+    found
+}
+
+impl DocumentCore {
+    fn walk_private_paragraphs<'a>(
+        &'a self,
+        visit: &mut dyn FnMut(&'a Paragraph, usize, usize, &[ControlCodeStep]),
+    ) {
+        for (section, s) in self.document.sections.iter().enumerate() {
+            for (para, p) in s.paragraphs.iter().enumerate() {
+                walk_paragraph(p, section, para, &mut Vec::new(), visit);
+            }
+        }
+    }
+
+    fn protected_fields(&self) -> Vec<Protected> {
+        let mut out = Vec::new();
+        self.walk_private_paragraphs(&mut |p, section, para, path| {
+            for range in &p.field_ranges {
+                if let Some(field) = p.controls.get(range.control_idx).and_then(is_private_field) {
+                    out.push(Protected {
+                        section,
+                        para,
+                        steps: steps_of(path),
+                        control: range.control_idx,
+                        command: field.command.clone(),
+                    });
+                }
+            }
+        });
+        out
+    }
+
+    /// 개인 정보 찾기에 쓰는 본문·표 셀·글상자 문단 글과 이미 보호한 범위.
+    pub fn private_info_paragraphs_native(&self) -> Vec<PrivateInfoParagraph> {
+        let mut out = Vec::new();
+        self.walk_private_paragraphs(&mut |p, section, para, path| {
+            if path.iter().any(|s| !matches!(s.area, "cell" | "textBox")) || p.text.is_empty() {
+                return;
+            }
+            let protected = p
+                .field_ranges
+                .iter()
+                .filter(|r| {
+                    p.controls
+                        .get(r.control_idx)
+                        .and_then(is_private_field)
+                        .is_some()
+                })
+                .map(|r| [r.start_char_idx, r.end_char_idx])
+                .collect();
+            out.push(PrivateInfoParagraph {
+                section,
+                para,
+                path: path.to_vec(),
+                text: p.text.clone(),
+                protected,
+            });
+        });
+        out
+    }
+
+    /// 문서의 개인 정보 보호 필드 수.
+    pub fn private_info_count_native(&self) -> usize {
+        self.protected_fields().len()
+    }
+
+    /// 보호 암호가 맞는지 본다. 보호한 글이 없으면 `false`.
+    pub fn check_private_info_password_native(&self, password: &str) -> bool {
+        self.protected_fields()
+            .first()
+            .is_some_and(|f| decrypt_command(&f.command, password).is_some())
+    }
+
+    /// 조각마다 글자를 보호 문자로 바꾸고 원래 글을 암호화한 보호 필드로 감싼다. 보호한 수를 준다.
+    ///
+    /// 문서에 이미 보호한 글이 있으면 같은 암호여야 한다(한컴은 문서에 암호 하나를 둔다).
+    pub fn protect_private_info_native(
+        &mut self,
+        ranges: &[PrivateInfoRange],
+        password: &str,
+        mark: char,
+    ) -> Result<usize, HwpError> {
+        let invalid = |m: &str| HwpError::InvalidField(m.to_string());
+        if password.chars().count() < 5 {
+            return Err(invalid("보호 암호는 5글자 이상이어야 합니다"));
+        }
+        if (mark as u32) <= 0x1f {
+            return Err(invalid("보호 문자를 확인해 주세요"));
+        }
+        if self.private_info_count_native() > 0
+            && !self.check_private_info_password_native(password)
+        {
+            return Err(invalid("개인 정보 보호 암호가 맞지 않습니다"));
+        }
+        let mut ranges: Vec<(usize, usize, Vec<Step>, usize, usize)> = ranges
+            .iter()
+            .filter(|r| r.length > 0)
+            .map(|r| {
+                let steps = r
+                    .path
+                    .iter()
+                    .map(|s| (s.control_index, s.cell_index, s.cell_para_index))
+                    .collect();
+                (r.section, r.para, steps, r.offset, r.offset + r.length)
+            })
+            .collect();
+        // 같은 문단의 뒤 조각부터 감싸야 앞 조각의 글자 번호가 그대로다.
+        ranges.sort_by(|a, b| b.cmp(a));
+        ranges.dedup();
+        for pair in ranges.windows(2) {
+            let (later, earlier) = (&pair[0], &pair[1]);
+            if later.0 == earlier.0
+                && later.1 == earlier.1
+                && later.2 == earlier.2
+                && earlier.4 > later.3
+            {
+                return Err(invalid("보호할 범위가 겹칩니다"));
+            }
+        }
+        // 모두 확인한 뒤에 바꾼다.
+        for (section, para, steps, start, end) in &ranges {
+            let p = self.code_paragraph_mut(*section, *para, steps)?;
+            if *end > p.text.chars().count() {
+                return Err(invalid("보호할 범위가 문단 끝을 넘습니다"));
+            }
+            let units: usize = p
+                .text
+                .chars()
+                .skip(*start)
+                .take(end - start)
+                .filter(|&c| (c as u32) > 0x1f)
+                .map(char::len_utf16)
+                .sum();
+            if units == 0 {
+                return Err(invalid("보호할 글자가 없습니다"));
+            }
+            if units > MAX_PROTECTED_UNITS {
+                return Err(invalid("한 번에 보호할 수 있는 글자는 1024자까지입니다"));
+            }
+            // 필드 경계를 가로지르거나 보호한 글 안이면 감싸지 않는다.
+            for r in &p.field_ranges {
+                let crosses = (r.start_char_idx > *start && r.start_char_idx < *end)
+                    || (r.end_char_idx > *start && r.end_char_idx < *end);
+                let inside_private = r.start_char_idx <= *start
+                    && *end <= r.end_char_idx
+                    && p.controls
+                        .get(r.control_idx)
+                        .and_then(is_private_field)
+                        .is_some();
+                if crosses || inside_private {
+                    return Err(invalid("필드에 걸친 글은 보호할 수 없습니다"));
+                }
+            }
+        }
+        let mut field_id = self.next_click_here_field_id();
+        let mut body = Vec::new();
+        let mut nested = Vec::new();
+        let mut sections = Vec::new();
+        let mark_text = mark.to_string();
+        for (section, para, steps, start, end) in &ranges {
+            let p = self.code_paragraph_mut(*section, *para, steps)?;
+            let chars: Vec<char> = p.text.chars().collect();
+            let mut original = Vec::new();
+            for (i, &ch) in chars.iter().enumerate().take(*end).skip(*start) {
+                if (ch as u32) <= 0x1f {
+                    continue;
+                }
+                let mut buf = [0u16; 2];
+                original.extend_from_slice(ch.encode_utf16(&mut buf));
+                p.replace_text_inheriting_char_shapes(i, 1, &mark_text);
+            }
+            let field = Field {
+                field_type: FieldType::PrivateInfoSecurity,
+                command: build_command(&original, password, mark),
+                field_id,
+                ctrl_id: tags::FIELD_PRIVATE_INFO,
+                ..Default::default()
+            };
+            field_id += 1;
+            crate::document_core::queries::memo_query::insert_memo_field_in_para(
+                p, *start, *end, field, false,
+            )
+            .map_err(|e| invalid(&e.message))?;
+            sections.push(*section);
+            if steps.is_empty() {
+                body.push((*section, *para));
+            } else {
+                nested.push((*section, *para, steps.clone()));
+            }
+        }
+        // 고친 구역은 원본 스트림을 버려야 HWP 저장에 보호가 남는다.
+        for &section in &sections {
+            self.document.sections[section].raw_stream = None;
+        }
+        self.reflow_after_code_erase(body, nested, &sections);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(ranges.len())
+    }
+
+    /// 보호 암호로 모든 보호 필드를 풀어 원래 글로 되돌린다. 푼 수를 준다. 암호가 틀리면 아무것도
+    /// 바꾸지 않고 오류를 낸다.
+    pub fn unprotect_private_info_native(&mut self, password: &str) -> Result<usize, HwpError> {
+        let fields = self.protected_fields();
+        let mut originals = Vec::with_capacity(fields.len());
+        for f in &fields {
+            originals.push(decrypt_command(&f.command, password).ok_or_else(|| {
+                HwpError::InvalidField("개인 정보 보호 암호가 맞지 않습니다".into())
+            })?);
+        }
+        let mut body = Vec::new();
+        let mut nested = Vec::new();
+        let mut sections = Vec::new();
+        // 뒤 필드부터 걷어야 앞 필드의 컨트롤 번호가 그대로다.
+        for (f, original) in fields.iter().zip(originals).rev() {
+            let p = self.code_paragraph_mut(f.section, f.para, &f.steps)?;
+            let range = p
+                .field_ranges
+                .iter()
+                .find(|r| r.control_idx == f.control)
+                .map(|r| (r.start_char_idx, r.end_char_idx))
+                .ok_or_else(|| {
+                    HwpError::InvalidField("보호 필드 자리를 찾을 수 없습니다".into())
+                })?;
+            if !p.unwrap_field_control(f.control) {
+                return Err(HwpError::InvalidField(
+                    "보호 필드 자리를 찾을 수 없습니다".into(),
+                ));
+            }
+            // 한컴처럼 보이는 글자마다 평문의 다음 글자로 되돌린다(제어 문자는 그대로 둔다).
+            let mut source = char::decode_utf16(original.iter().copied())
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            let chars: Vec<char> = p.text.chars().collect();
+            for (i, &ch) in chars.iter().enumerate().take(range.1).skip(range.0) {
+                if (ch as u32) <= 0x1f {
+                    continue;
+                }
+                let Some(next) = source.next() else { break };
+                if next != ch {
+                    p.replace_text_inheriting_char_shapes(i, 1, &next.to_string());
+                }
+            }
+            Self::remap_active_field_control(
+                &mut self.active_field,
+                f.section,
+                f.para,
+                &f.steps,
+                |index| match index.cmp(&f.control) {
+                    std::cmp::Ordering::Less => Some(index),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some(index - 1),
+                },
+            );
+            sections.push(f.section);
+            if f.steps.is_empty() {
+                body.push((f.section, f.para));
+            } else {
+                nested.push((f.section, f.para, f.steps.clone()));
+            }
+        }
+        if !fields.is_empty() {
+            for &section in &sections {
+                self.document.sections[section].raw_stream = None;
+            }
+            self.reflow_after_code_erase(body, nested, &sections);
+            self.paginate_if_needed();
+            self.invalidate_page_tree_cache();
+        }
+        Ok(fields.len())
+    }
+
+    /// 보호 암호를 바꾼다. 현재 암호가 틀리면 아무것도 바꾸지 않는다. 다시 암호화한 수를 준다.
+    pub fn change_private_info_password_native(
+        &mut self,
+        current: &str,
+        next: &str,
+    ) -> Result<usize, HwpError> {
+        if next.chars().count() < 5 {
+            return Err(HwpError::InvalidField(
+                "보호 암호는 5글자 이상이어야 합니다".into(),
+            ));
+        }
+        let fields = self.protected_fields();
+        let mut commands = Vec::with_capacity(fields.len());
+        for f in &fields {
+            let original = decrypt_command(&f.command, current).ok_or_else(|| {
+                HwpError::InvalidField("개인 정보 보호 암호가 맞지 않습니다".into())
+            })?;
+            let mark = command_item(&f.command, "MarkChar")
+                .and_then(|m| m.chars().next())
+                .unwrap_or(DEFAULT_MARK);
+            commands.push(build_command(&original, next, mark));
+        }
+        for (f, command) in fields.iter().zip(commands) {
+            let p = self.code_paragraph_mut(f.section, f.para, &f.steps)?;
+            if let Some(Control::Field(field)) = p.controls.get_mut(f.control) {
+                field.command = command;
+                field.raw_parameters_xml = None;
+                field.parameters = Default::default();
+            }
+            self.document.sections[f.section].raw_stream = None;
+        }
+        Ok(fields.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_round_trips_with_password() {
+        let original: Vec<u16> = "010-1234-5678".encode_utf16().collect();
+        let command = build_command(&original, "secret1", '*');
+        assert!(command.starts_with("PrivateInfo:set:"));
+        assert_eq!(command_item(&command, "EncryptMode").as_deref(), Some("4"));
+        assert_eq!(command_item(&command, "MarkChar").as_deref(), Some("*"));
+        // 머리말 33글자 + 13글자, 92바이트를 16바이트 배수로 채운다.
+        assert_eq!(
+            command_item(&command, "DecryptLength").as_deref(),
+            Some("46")
+        );
+        assert_eq!(
+            command_item(&command, "EncryptLength").as_deref(),
+            Some("96")
+        );
+        assert_eq!(decrypt_command(&command, "secret1"), Some(original));
+        assert_eq!(decrypt_command(&command, "wrong!"), None);
+    }
+
+    #[test]
+    fn set_length_counts_body_chars() {
+        let command = build_command(&[0x41], "abcde", '*');
+        let rest = command.strip_prefix("PrivateInfo:set:").unwrap();
+        let (len, body) = rest.split_once(':').unwrap();
+        assert_eq!(body.chars().count(), len.parse::<usize>().unwrap() + 1);
+        assert!(body.ends_with("MarkChar:wstring:1:*  "));
+    }
+
+    fn blank_with(text: &str) -> DocumentCore {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, text).unwrap();
+        core
+    }
+
+    fn range(offset: usize, length: usize) -> PrivateInfoRange {
+        PrivateInfoRange {
+            section: 0,
+            para: 0,
+            path: Vec::new(),
+            offset,
+            length,
+        }
+    }
+
+    fn body_text(core: &DocumentCore) -> String {
+        core.document.sections[0].paragraphs[0].text.clone()
+    }
+
+    #[test]
+    fn protect_masks_and_unprotect_restores() {
+        let mut core = blank_with("전화 010-1234-5678 끝");
+        let count = core
+            .protect_private_info_native(&[range(3, 13)], "secret1", '*')
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(body_text(&core), "전화 ************* 끝");
+        assert_eq!(core.private_info_count_native(), 1);
+        let paragraphs = core.private_info_paragraphs_native();
+        assert_eq!(paragraphs[0].protected, vec![[3, 16]]);
+        // 문서의 보호 암호와 다르면 더 보호하지 않는다.
+        assert!(core
+            .protect_private_info_native(&[range(0, 2)], "other12", '*')
+            .is_err());
+        // 이미 보호한 글은 다시 보호하지 않는다.
+        assert!(core
+            .protect_private_info_native(&[range(4, 2)], "secret1", '*')
+            .is_err());
+        assert!(core.unprotect_private_info_native("wrong12").is_err());
+        assert_eq!(body_text(&core), "전화 ************* 끝");
+        assert_eq!(core.unprotect_private_info_native("secret1").unwrap(), 1);
+        assert_eq!(body_text(&core), "전화 010-1234-5678 끝");
+        assert_eq!(core.private_info_count_native(), 0);
+    }
+
+    #[test]
+    fn protected_fields_survive_hwp_and_hwpx_round_trip() {
+        let mut core = blank_with("메일 a@b.kr 번호 123");
+        core.protect_private_info_native(&[range(3, 6), range(13, 3)], "secret1", '#')
+            .unwrap();
+        assert_eq!(body_text(&core), "메일 ###### 번호 ###");
+        core.change_private_info_password_native("secret1", "next123")
+            .unwrap();
+        let hwp = core.export_hwp_native().unwrap();
+        // FileHeader 속성 bit 13(개인 정보 보안 문서).
+        assert_eq!(hwp_header_flags(&hwp) & 0x2000, 0x2000);
+        let hwpx = core.export_hwpx_native().unwrap();
+        for bytes in [hwp, hwpx] {
+            let mut back = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(body_text(&back), "메일 ###### 번호 ###");
+            assert_eq!(back.private_info_count_native(), 2);
+            assert!(!back.check_private_info_password_native("secret1"));
+            assert!(back.check_private_info_password_native("next123"));
+            assert_eq!(back.unprotect_private_info_native("next123").unwrap(), 2);
+            assert_eq!(body_text(&back), "메일 a@b.kr 번호 123");
+            let plain = back.export_hwp_native().unwrap();
+            assert_eq!(hwp_header_flags(&plain) & 0x2000, 0);
+            // 연 HWP의 원본 스트림을 버려야 풀기와 다시 보호하기가 저장에 남는다.
+            let mut reread = DocumentCore::from_bytes(&plain).unwrap();
+            assert_eq!(body_text(&reread), "메일 a@b.kr 번호 123");
+            assert_eq!(reread.private_info_count_native(), 0);
+            reread
+                .protect_private_info_native(&[range(3, 6)], "again12", '*')
+                .unwrap();
+            let saved = reread.export_hwp_native().unwrap();
+            let protected = DocumentCore::from_bytes(&saved).unwrap();
+            assert_eq!(body_text(&protected), "메일 ****** 번호 123");
+            assert_eq!(protected.private_info_count_native(), 1);
+        }
+    }
+
+    fn hwp_header_flags(hwp: &[u8]) -> u32 {
+        let mut cfb = cfb::CompoundFile::open(std::io::Cursor::new(hwp)).unwrap();
+        let mut header = Vec::new();
+        std::io::Read::read_to_end(&mut cfb.open_stream("/FileHeader").unwrap(), &mut header)
+            .unwrap();
+        u32::from_le_bytes(header[36..40].try_into().unwrap())
+    }
+
+    #[test]
+    fn base64_wraps_every_72_chars() {
+        let original: Vec<u16> = "가".repeat(200).encode_utf16().collect();
+        let command = build_command(&original, "abcde", '*');
+        let encoded = command_item(&command, "EncryptString").unwrap();
+        assert!(encoded.split('\n').all(|line| line.len() <= 72));
+        assert!(encoded.contains('\n'));
+        assert_eq!(decrypt_command(&command, "abcde"), Some(original));
+    }
+}
