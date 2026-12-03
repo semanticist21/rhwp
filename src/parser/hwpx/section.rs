@@ -6784,6 +6784,14 @@ fn parse_ctrl_field_begin(
         }
         buf.clear();
     }
+    // 한컴 HWPX의 개인 정보 보호 필드는 Command 없이 이름 붙은 매개변수만 둔다.
+    if f.field_type == FieldType::PrivateInfoSecurity && f.command.is_empty() {
+        if let Some(command) =
+            crate::document_core::private_info_command_from_parameters(&f.parameters)
+        {
+            f.command = command;
+        }
+    }
     Ok(Control::Field(f))
 }
 

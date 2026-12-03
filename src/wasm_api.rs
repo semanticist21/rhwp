@@ -10829,6 +10829,68 @@ impl HwpDocument {
     }
 
     /// 배포용 쓰기 암호가 맞는지 본다.
+    /// 개인 정보 찾기에 쓰는 본문·표 셀·글상자 문단 글과 이미 보호한 범위(JSON 배열).
+    #[wasm_bindgen(js_name = getPrivateInfoParagraphs)]
+    pub fn get_private_info_paragraphs(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.core.private_info_paragraphs_native())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// 문서의 개인 정보 보호 필드 수.
+    #[wasm_bindgen(js_name = privateInfoCount)]
+    pub fn private_info_count(&self) -> usize {
+        self.core.private_info_count_native()
+    }
+
+    /// 개인 정보 보호 암호가 맞는지 본다. 보호한 글이 없으면 `false`.
+    #[wasm_bindgen(js_name = checkPrivateInfoPassword)]
+    pub fn check_private_info_password(&self, password: &str) -> bool {
+        self.core.check_private_info_password_native(password)
+    }
+
+    /// 범위(`[{section,para,path,offset,length}]`)의 글을 보호 문자로 가리고 원래 글을 암호화해
+    /// 둔다. `mark`가 비면 `*`. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = protectPrivateInfo)]
+    pub fn protect_private_info(
+        &mut self,
+        ranges_json: &str,
+        password: &str,
+        mark: &str,
+    ) -> Result<String, JsValue> {
+        let ranges: Vec<crate::document_core::PrivateInfoRange> =
+            serde_json::from_str(ranges_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let mark = mark.chars().next().unwrap_or('*');
+        let count = self
+            .core
+            .protect_private_info_native(&ranges, password, mark)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
+    /// 모든 개인 정보 보호를 풀어 원래 글로 되돌린다. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = unprotectPrivateInfo)]
+    pub fn unprotect_private_info(&mut self, password: &str) -> Result<String, JsValue> {
+        let count = self
+            .core
+            .unprotect_private_info_native(password)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
+    /// 개인 정보 보호 암호를 바꾼다. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = changePrivateInfoPassword)]
+    pub fn change_private_info_password(
+        &mut self,
+        current: &str,
+        next: &str,
+    ) -> Result<String, JsValue> {
+        let count = self
+            .core
+            .change_private_info_password_native(current, next)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
     #[wasm_bindgen(js_name = checkDistributionPassword)]
     pub fn check_distribution_password(&self, password: &str) -> bool {
         self.core.check_distribution_password_native(password)

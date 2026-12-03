@@ -196,6 +196,14 @@ where
     if crate::model::track_change::has_changes(&doc.doc_info) && header_bytes.len() >= 40 {
         header_bytes[37] |= 0x40;
     }
+    // 개인 정보 보호 필드가 있는 문서는 FileHeader 속성 bit 13(개인 정보 보안 문서)을 세운다.
+    if header_bytes.len() >= 40 {
+        if crate::document_core::document_has_private_info(doc) {
+            header_bytes[37] |= 0x20;
+        } else {
+            header_bytes[37] &= !0x20;
+        }
+    }
     let license = doc.license_mark().and_then(|(kind, flag, lang)| {
         use crate::model::document::{LICENSE_CCL_BIT, LICENSE_KOGL_BIT};
         match kind.as_str() {
