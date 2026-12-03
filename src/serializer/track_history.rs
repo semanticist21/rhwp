@@ -2,7 +2,7 @@
 //!
 //! 보이는 문단을 평소대로 레코드로 쓴 뒤, 이력 항목 자리에 숨은 조각의 글자·글자 모양·
 //! 컨트롤을 끼우고 숨은 문단 경계에서 저장 문단을 나눈다. 영역 표지는 저장 문단 축의
-//! 영역 태그(종류 0x10~0x13)로 쓴다. 저장 문단 끝까지 덮는 영역은 문단 끝 표지까지 덮는다.
+//! 영역 태그(종류 0x10~0x13)로 쓴다. 글 삭제와 문단 끝 표지의 삭제는 별도로 기록한다.
 //! 이 레코드를 `parser::tracked_viewtext::project` 로 투영하면 본문(BodyText)이 된다.
 
 use crate::model::paragraph::Paragraph;
@@ -185,7 +185,7 @@ impl Stored {
         }
     }
 
-    /// `next_merged`: 다음 저장 문단이 병합 문단이면 글 끝에서 끝나는 삭제 영역이 끝 표지를 덮는다.
+    /// `next_merged`: 명시적인 끝 표지 삭제가 없으면 뒤 문단의 병합 표시로 끝 표지 삭제를 추정한다.
     fn finish(
         mut self,
         level: u16,
@@ -198,6 +198,8 @@ impl Stored {
         let cr_end = self.len();
         // 영역 표지를 영역 태그로 — 같은 종류·기록끼리 안쪽부터 짝짓는다.
         let mut open: Vec<(u8, u32, u32)> = Vec::new();
+        let first_mark_range = self.ranges.len();
+        let mut explicit_end_deletion = false;
         for &(begin, kind, change, pos, paraend) in &self.marks {
             if begin {
                 open.push((kind, change, pos));
@@ -206,14 +208,21 @@ impl Stored {
             let start = open
                 .iter()
                 .rposition(|&(k, c, _)| k == kind && c == change)
-                .map_or(0, |i| open.remove(i).2);
-            let end = if paraend || (next_merged && kind == DELETE && pos == text_len) {
-                cr_end
-            } else {
-                pos
-            };
-            self.ranges
-                .push((start, end, (u32::from(kind) << 24) | (change & 0x00ff_ffff)));
+                .map(|i| open.remove(i).2);
+            explicit_end_deletion |=
+                kind == DELETE && paraend && pos == text_len && start == Some(text_len);
+            self.ranges.push((
+                start.unwrap_or(0),
+                if paraend { cr_end } else { pos },
+                (u32::from(kind) << 24) | (change & 0x00ff_ffff),
+            ));
+        }
+        if next_merged && !explicit_end_deletion {
+            for (_, end, tag) in &mut self.ranges[first_mark_range..] {
+                if *tag >> 24 == u32::from(DELETE) && *end == text_len {
+                    *end = cr_end;
+                }
+            }
         }
         for (kind, change, start) in open {
             self.ranges.push((
@@ -419,4 +428,38 @@ pub(crate) fn unproject<E>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inferred_hwp_paragraph_deletion_requires_no_explicit_boundary() {
+        for (next_merged, explicit, expected) in
+            [(false, false, 2), (true, false, 3), (true, true, 2)]
+        {
+            let mut stored = Stored::new(vec![0; 24]);
+            stored.units.extend([0xd558, 0xb098]);
+            stored
+                .marks
+                .extend([(true, DELETE, 1, 1, false), (false, DELETE, 1, 2, false)]);
+            if explicit {
+                stored
+                    .marks
+                    .extend([(true, DELETE, 2, 2, false), (false, DELETE, 2, 2, true)]);
+            }
+            let records = stored.finish(0, false, next_merged, None);
+            let ranges = &records
+                .iter()
+                .find(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
+                .unwrap()
+                .data;
+            assert_eq!(ranges.len(), if explicit { 24 } else { 12 });
+            assert_eq!((word(ranges, 0), word(ranges, 4)), (1, expected));
+            if explicit {
+                assert_eq!((word(ranges, 12), word(ranges, 16)), (2, 3));
+            }
+        }
+    }
 }

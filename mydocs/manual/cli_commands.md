@@ -338,9 +338,15 @@ HWP/HWPX → PNG(Skia raster, AI 파이프라인/VLM 연동). 상세: [export_pn
 
 ### `export-pdf <파일> [옵션]`
 HWP/HWPX → PDF (svg2pdf + pdf-writer).
-- `--json` (#3596): 산출물 매니페스트를 stdout 에 JSON 으로 출력한다(렌더 동작 무변경).
-  `{"schemaVersion":"1.0","source","format":"pdf","backend","output","bytes","pageCount","renderedCount"}`
-  실패 경로의 stdout 은 비운다(export-svg 규약).
+- `--json` (#3596): PDF 산출물의 매니페스트를 stdout에 JSON으로 출력한다.
+  `pageCount`는 원본 전체 쪽 수, `requestedCount`는 요청한 쪽 수, `renderedCount`는
+  PDF에 실제로 기록한 쪽 수다. `pageResults`의 `sourcePage`와 `outputPage`는 0부터 시작한다.
+  SVG 변환은 `status`에 `embeddingEnabled`, `pathsRequested`, `pathsFallback`,
+  `skippedSubsetError`를 기록한다. 특히 `pathsFallback` 쪽의 글자는 윤곽선으로 출력된다.
+  Direct 변환에서 기록한 쪽의 상태는 `rendered`다.
+- 일부 쪽만 SVG PDF에 기록하면 파일을 보존하고 종료 코드 1을 반환한다. JSON에서는
+  `exportStatus: "partial"`과 생략한 쪽의 `outputPage: null`을 확인할 수 있다.
+  전체 쪽을 기록하면 `exportStatus`는 `complete`다. PDF 생성 자체가 실패하면 stdout은 비운다.
 - `-o <파일>`, `--output <파일>` — 출력 PDF 파일(기본 `output/<입력명>.pdf`)
 - `-p <번호>`, `--page <번호>` — 0-based 단일 페이지 선택. 생략하면 전체 문서를 다중 페이지 PDF로 내보낸다.
 - `--compat 2022|2024` — 목표 한글 조판 세대. [조판 세대](#조판-세대-compat)
@@ -374,6 +380,9 @@ HWP/HWPX → PDF (svg2pdf + pdf-writer).
   `direct`는 `PageLayerTree → PDF` direct/vector 경로. `direct`는 `native-skia` feature로
   빌드한 native CLI가 필요하며, 해당 feature 없이 빌드된 CLI에서 `--backend direct`를 쓰면
   종료코드 1과 함께 오류 메시지를 반환한다.
+  Direct PDF의 실패는 `--json`을 지정하면 stderr에 `pdfDiagnostic` JSON으로 출력한다.
+  `sourcePage`는 원본 쪽, `selectionIndex`는 내보내기 요청 안의 순서이며 모두 0부터 시작한다.
+  `stage`는 사전 검사·디코딩·재생 등을 구분한다. `suggestedBackend`가 있으면 해당 백엔드로 다시 요청할 수 있다.
 - `--raster-dpi <DPI>` — `direct` backend fallback raster DPI(기본값: 144). `direct` backend
   에서만 사용할 수 있다.
 - `--fallback-serif <family>` — PDF serif generic fallback family
@@ -1464,7 +1473,8 @@ MCP `hwp_insert_table`은 `atField`, `widths`, `alignments`, `repeatHeader`로 �
 각주/미주 문단에서 글자를 지운다. 코어 `delete_text_in_footnote_native`. `--count` 는 1 이상.
 
 ### `edit group-shapes <파일> --targets P,C;P,C [--section N] [-o <출력>] [--dry-run] [--verify] [--json]`
-같은 구역의 도형/그림을 하나로 묶는다. 코어 `group_shapes_native`. `--targets` 는
+같은 구역의 같은 쪽에 배치된 도형·그림을 하나로 묶는다. 코어 `group_shapes_native`.
+대상 개체의 배치 쪽을 확인할 수 없거나 여러 쪽에 걸쳐 선택하면 문서를 수정하기 전에 거절한다. `--targets`는
 `para,ctrl;para,ctrl` (0 기준, 2개 이상). `--target P,C` 를 여러 번 써도 같다.
 
 ### `edit add-bookmark <파일> --name <이름> [--section N] [--para N] [--offset N] [-o <출력>] [--dry-run] [--verify] [--json]` (#5026)

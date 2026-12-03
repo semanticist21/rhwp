@@ -911,6 +911,9 @@ impl TypesetEngine {
                 let v = table.common.vertical_offset as i32;
                 if is_para_relative_table && v > 0 {
                     hwpunit_to_px(v, self.dpi)
+                        + crate::renderer::float_placement::para_square_first_fragment_outer_top_px(
+                            para, table, self.dpi,
+                        )
                 } else {
                     // [#8810] 분할 예산(`budget.rs`)과 같은 쪽 기준 첫 조각 원점.
                     crate::renderer::float_placement::page_relative_first_fragment_offset_px(
@@ -1118,6 +1121,20 @@ impl TypesetEngine {
                 .unwrap_or(0.0)
                 .max(cut_row_h.first().copied().unwrap_or(0.0))
         };
+        // CellBreak keeps a single cell's measured contents together even when
+        // they exceed a fresh page. The ordinary first-row deferral moves that
+        // unit once and the scanner then emits the whole row; paint owns the
+        // paper boundary. A recorded internal split still owns its source cuts.
+        let fresh_row_budget = (base_available - first_frag_overhead).max(0.0);
+        let keep_oversized_cell = atomic_rule_applies
+            && cell_unit_row_is_atomic_here(table)
+            && row_count == 1
+            && table.col_count == 1
+            && table.cells.len() == 1
+            && cut_row_h
+                .first()
+                .is_some_and(|&height| height > fresh_row_budget);
+        let can_intra_split = can_intra_split && !keep_oversized_cell;
         // [#8081] 이월 판정에서 표 자신의 각주 예약을 되돌릴지. 한/글은 각주를 앵커 줄과
         // 함께 옮긴다 — 첫 단위(위 `split_unit_h`) 안에 각주 앵커가 하나도 없으면 그 각주는
         // 이 쪽에 오지 않으므로, 표 전체 각주를 미리 뺀 잔여로 첫 단위를 이월하지 않는다.
@@ -1224,7 +1241,8 @@ impl TypesetEngine {
             // the real note boundary. An earlier safety-band probe must not
             // discard its page owner before that shared plan is consulted.
             && !source_row_first_frame_fits
-            && (stored_page_top_tac_table
+            && (keep_oversized_cell
+                || stored_page_top_tac_table
                 || (remaining_on_page_for_first_unit < split_unit_h && !st.current_items.is_empty()))
         {
             // [#7288] 원자 단위가 새 쪽에 통째로 들어가면 여기서 자르지 않고 이월한다.
@@ -1235,8 +1253,7 @@ impl TypesetEngine {
             let atomic_host_band_h =
                 layout_engine.reflow_cellbreak_row_host_band_height(row_geometry_table, 0, styles);
             let atomic_band_h = atomic_host_band_h.unwrap_or(split_unit_h);
-            let unit_fits_fresh_page =
-                atomic_band_h <= (base_available - first_frag_overhead).max(0.0);
+            let unit_fits_fresh_page = atomic_band_h <= fresh_row_budget;
             let intra_row_cut_here = !atomic_rule_applies || !unit_fits_fresh_page;
             let first_row_splittable = (first_block_is_single_row || !first_block_protected)
                 && can_intra_split
@@ -1477,7 +1494,8 @@ impl TypesetEngine {
                     multirow_clean_defer
                 );
             }
-            if stored_page_top_tac_table
+            if keep_oversized_cell
+                || stored_page_top_tac_table
                 || (!first_row_splittable && !first_row_force_splittable)
                 || (remaining_on_page_for_first_unit < min_content && !opening_unit_fits_here)
                 || multirow_clean_defer
@@ -1521,7 +1539,9 @@ impl TypesetEngine {
                                 }
                             )
                         });
-                    if atomic_host_band_h.is_some() || computed_empty_float {
+                    let defer_only_cell =
+                        keep_oversized_cell && is_para_topbottom_float(&table.common);
+                    if defer_only_cell || atomic_host_band_h.is_some() || computed_empty_float {
                         self.prefill_computed_deferred_float(
                             st,
                             para_idx,
@@ -1529,6 +1549,7 @@ impl TypesetEngine {
                             paragraphs_all,
                             composed_all,
                             styles,
+                            defer_only_cell,
                         );
                     }
                     // [Task #1753] visible-host 자리차지 RowBreak 표가 다음 쪽으로 이월되기
@@ -1542,6 +1563,7 @@ impl TypesetEngine {
                         paragraphs_all,
                         composed_all,
                         styles,
+                        defer_only_cell,
                     );
                     // #8997 한컴 Print 90쪽. 실제 이월 지점에서 앞 쪽의 빈 줄과
                     // 새 쪽의 표 끝을 구분한다. 저장 후속 vpos가 선언 높이와
@@ -1679,6 +1701,7 @@ impl TypesetEngine {
                     paragraphs_all,
                     composed_all,
                     styles,
+                    false,
                 );
                 st.advance_column_or_new_page();
             }
@@ -1781,41 +1804,10 @@ impl TypesetEngine {
                 para, table, ctrl_idx,
             )
         {
-            if let (Some(placement), Some(next)) =
-                (fragment_host_placement, paragraphs_all.get(para_idx + 1))
-            {
-                let next_idx = para_idx + 1;
-                let next_style_id = composed_all
-                    .get(next_idx)
-                    .map_or(next.para_shape_id as usize, |p| p.para_style_id as usize);
-                if !st.prefilled_line_prefixes.contains_key(&next_idx)
-                    && !st.prefilled_paras.contains(&next_idx)
-                    && !styles
-                        .para_styles
-                        .get(next_style_id)
-                        .is_some_and(|style| style.page_break_before)
-                {
-                    let fmt_next = self.format_paragraph(
-                        next,
-                        composed_all.get(next_idx),
-                        styles,
-                        Some(st.inline_flow_column().width),
-                    );
-                    if let Some(prefix) = super::super::super::paragraph::plan_stored_float_text_prefix(
-                        para,
-                        next,
-                        &fmt_next,
-                        next_idx,
-                        placement,
-                        st.current_height,
-                        self.dpi,
-                    ) {
-                        if let PageItem::PartialParagraph { end_line, .. } = prefix.item {
-                            st.record_prefilled_line_prefix(next_idx, end_line);
-                            st.commit_split_paragraph_fragment(prefix);
-                        }
-                    }
-                }
+            if let Some(placement) = fragment_host_placement {
+                self.prefill_stored_float_text_prefix(
+                    st, para_idx, paragraphs_all, composed_all, styles, placement,
+                );
             }
         }
         let legacy_source_top =
