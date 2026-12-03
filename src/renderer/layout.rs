@@ -4149,6 +4149,15 @@ pub struct LayoutEngine {
     /// 조판·배치 범위에서만 켜므로 표·칸 포인터를 키로 쓴다.
     reflow_measure_cache: std::cell::RefCell<Option<table_layout::ScanMeasureCache>>,
     section_tab_key: std::cell::Cell<u64>,
+    /// 이 쪽 구역(번호)의 세로쓰기 대역 그림 자리에 그릴 원래 표·그림.
+    vertical_objects: std::cell::RefCell<
+        Option<(
+            usize,
+            std::sync::Arc<
+                Vec<crate::renderer::render_normalization::vertical_objects::VerticalObject>,
+            >,
+        )>,
+    >,
     /// Issue #2214 test-only: cache miss가 실제 table-wide scan으로 이어진 횟수.
     #[cfg(test)]
     table_nested_text_flag_scan_count: std::cell::Cell<usize>,
@@ -4344,6 +4353,7 @@ impl LayoutEngine {
             single_line_overflow_cache: Default::default(),
             reflow_measure_cache: Default::default(),
             section_tab_key: Default::default(),
+            vertical_objects: Default::default(),
             #[cfg(test)]
             table_nested_text_flag_scan_count: std::cell::Cell::new(0),
         }
@@ -5504,6 +5514,14 @@ impl LayoutEngine {
                 layout.page_width,
                 layout.body_text_direction,
                 &mut || tree.next_id(),
+            );
+            self.place_vertical_objects(
+                &mut tree,
+                &mut body_node,
+                page_content.section_index,
+                paragraphs,
+                styles,
+                bin_data_content,
             );
         }
         tree.root.children.push(body_node);

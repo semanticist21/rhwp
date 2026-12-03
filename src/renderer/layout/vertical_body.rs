@@ -11,9 +11,23 @@
 //! 각주는 눕힌 쪽 본문 아래에 짜서 함께 세우므로 본문 왼쪽 끝의 열이 되고 구분선도 세로가 된다.
 //! 머리말·꼬리말을 세로로 쓰면 머리말·꼬리말·쪽 번호도 눕힌 쪽의 위·아래 띠에 짜서 세운다:
 //! 머리말은 본문 오른쪽, 꼬리말과 아래쪽 쪽 번호는 본문 왼쪽 여백의 열이 된다.
+//!
+//! 글자처럼 둔 표·그림은 눕힌 쪽에서 가로·세로를 바꾼 대역 그림으로 짠다
+//! (`render_normalization::vertical_objects`). 본문을 세운 뒤 대역 자리에 원래 개체를 그린다:
+//! 열을 따라서는 대역이 차지한 길이(실제 높이)에, 열 두께 방향으로는 열 가운데에 선다.
 use super::text_measurement::{compute_char_positions, is_cjk_char, is_vertical_rotate_char};
+use super::LayoutEngine;
+use crate::model::bin_data::BinDataContent;
+use crate::model::control::Control;
+use crate::model::paragraph::Paragraph;
+use crate::model::style::Alignment;
+use crate::renderer::hwpunit_to_px;
 use crate::renderer::page_layout::{LayoutRect, PageLayoutInfo};
-use crate::renderer::render_tree::{BoundingBox, NodeId, RenderNode, RenderNodeType};
+use crate::renderer::render_normalization::vertical_objects::VerticalObject;
+use crate::renderer::render_tree::{
+    BoundingBox, NodeId, PageRenderTree, RenderNode, RenderNodeType,
+};
+use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::PathCommand;
 
 /// 눕힌 쪽의 상자를 실제 쪽 상자로 돌린다.
@@ -142,7 +156,11 @@ fn move_upright(node: &mut RenderNode, page_width: f64) {
 fn translate(node: &mut RenderNode, dx: f64, dy: f64) {
     node.bbox.x += dx;
     node.bbox.y += dy;
-    node.paint_clip = None;
+    if let Some(paths) = &mut node.paint_clip {
+        for path in paths {
+            *path = path.map(|x, y| (x + dx, y + dy));
+        }
+    }
     match &mut node.node_type {
         RenderNodeType::Line(line) => {
             line.x1 += dx;
@@ -315,5 +333,193 @@ fn erect_line(
             y += step;
         }
         cursor = y;
+    }
+}
+
+/// 세운 본문의 대역 그림 노드가 가리키는 (문단, 컨트롤) 번호. 표 칸 안의 그림은 대역이 아니다.
+fn stand_in_key(node: &RenderNode, section_index: usize) -> Option<(usize, usize)> {
+    match &node.node_type {
+        RenderNodeType::Image(image)
+            if image.cell_context.is_none()
+                && image.section_index.is_none_or(|s| s == section_index) =>
+        {
+            image.para_index.zip(image.control_index)
+        }
+        RenderNodeType::Placeholder(placeholder) if placeholder.cell_context.is_none() => {
+            placeholder
+                .control_ref
+                .as_ref()
+                .filter(|r| r.section_index == section_index)
+                .map(|r| (r.para_index, r.control_index))
+        }
+        _ => None,
+    }
+}
+
+impl LayoutEngine {
+    pub(crate) fn set_vertical_objects(
+        &self,
+        objects: Option<(usize, std::sync::Arc<Vec<VerticalObject>>)>,
+    ) {
+        *self.vertical_objects.borrow_mut() = objects;
+    }
+
+    /// 세운 본문의 대역 그림 자리에 원래 표·그림을 그린다.
+    pub(crate) fn place_vertical_objects(
+        &self,
+        tree: &mut PageRenderTree,
+        body: &mut RenderNode,
+        section_index: usize,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) {
+        let objects = match &*self.vertical_objects.borrow() {
+            Some((section, objects)) if *section == section_index && !objects.is_empty() => {
+                std::sync::Arc::clone(objects)
+            }
+            _ => return,
+        };
+        let mut lifted = Vec::new();
+        self.place_in(
+            tree,
+            body,
+            None,
+            &mut lifted,
+            &objects,
+            section_index,
+            paragraphs,
+            styles,
+            bin_data_content,
+        );
+        body.children.extend(lifted);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_in(
+        &self,
+        tree: &mut PageRenderTree,
+        node: &mut RenderNode,
+        column: Option<BoundingBox>,
+        lifted: &mut Vec<RenderNode>,
+        objects: &[VerticalObject],
+        section_index: usize,
+        paragraphs: &[Paragraph],
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) {
+        // 세운 줄 상자가 곧 열이다(가로 = 열 두께).
+        let in_line = matches!(node.node_type, RenderNodeType::TextLine(_));
+        let column = if in_line { Some(node.bbox) } else { column };
+        for mut child in std::mem::take(&mut node.children) {
+            let object = stand_in_key(&child, section_index)
+                .and_then(|(para, ctrl)| objects.iter().find(|(p, c, _)| *p == para && *c == ctrl));
+            let Some((para, ctrl, control)) = object else {
+                let mut inner = Vec::new();
+                self.place_in(
+                    tree,
+                    &mut child,
+                    column,
+                    &mut inner,
+                    objects,
+                    section_index,
+                    paragraphs,
+                    styles,
+                    bin_data_content,
+                );
+                node.children.push(child);
+                node.children.extend(inner);
+                continue;
+            };
+            // 대역은 가운데를 지킨 채 눕힌 쪽의 크기로 섰다: 가로가 열 따라 길이, 세로가 열 두께.
+            let b = child.bbox;
+            let (width, height) = (b.height, b.width);
+            let center_x = column.map_or(b.x + b.width / 2.0, |c| c.x + c.width / 2.0);
+            let area = LayoutRect {
+                x: center_x - width / 2.0,
+                y: b.y + b.height / 2.0 - height / 2.0,
+                width,
+                height,
+            };
+            let mut placed = RenderNode::new(
+                tree.next_id(),
+                RenderNodeType::Column(0),
+                BoundingBox::new(area.x, area.y, area.width, area.height),
+            );
+            let (margin_left, margin_top) = match control {
+                Control::Table(table) => {
+                    self.layout_table(
+                        tree.frame_mut(),
+                        &mut placed,
+                        table,
+                        section_index,
+                        styles,
+                        0,
+                        &area,
+                        area.y,
+                        bin_data_content,
+                        None,
+                        0,
+                        Some((*para, *ctrl)),
+                        Alignment::Left,
+                        None,
+                        0.0,
+                        0.0,
+                        Some(area.x),
+                        None,
+                        None,
+                        None,
+                        false,
+                        false,
+                        0.0,
+                        None,
+                        Self::standalone_table_char_border_fill(
+                            paragraphs.get(*para),
+                            table,
+                            styles,
+                        ),
+                    );
+                    (table.outer_margin_left, table.outer_margin_top)
+                }
+                Control::Picture(picture) => {
+                    self.layout_picture(
+                        tree.frame_mut(),
+                        &mut placed,
+                        picture,
+                        &area,
+                        bin_data_content,
+                        Alignment::Left,
+                        Some(section_index),
+                        Some(*para),
+                        Some(*ctrl),
+                        None,
+                        styles,
+                    );
+                    (picture.common.margin.left, picture.common.margin.top)
+                }
+                _ => (0, 0),
+            };
+            // 개체 본체를 자리 + 바깥 여백에 맞춘다.
+            if let Some(main) = placed.children.iter().find(|n| {
+                matches!(
+                    n.node_type,
+                    RenderNodeType::Table(_)
+                        | RenderNodeType::Image(_)
+                        | RenderNodeType::Placeholder(_)
+                )
+            }) {
+                let dx = area.x + hwpunit_to_px(i32::from(margin_left), self.dpi) - main.bbox.x;
+                let dy = area.y + hwpunit_to_px(i32::from(margin_top), self.dpi) - main.bbox.y;
+                for n in &mut placed.children {
+                    translate(n, dx, dy);
+                }
+            }
+            // 표는 줄 밖(열과 같은 층)에 둔다.
+            if in_line && matches!(control, Control::Table(_)) {
+                lifted.append(&mut placed.children);
+            } else {
+                node.children.append(&mut placed.children);
+            }
+        }
     }
 }

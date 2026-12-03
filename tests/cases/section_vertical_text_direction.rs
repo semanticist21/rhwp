@@ -405,3 +405,92 @@ fn vertical_header_footer_and_page_number_stand_in_the_side_margins() {
     // A4 높이 1122.5px의 가운데.
     assert!((number.2 - 561.0).abs() < 30.0, "{number:?}");
 }
+
+const MM: f64 = 25.4 / 96.0;
+
+/// 본문의 (종류, x, y, 폭, 높이) mm. 종류는 "table"·"image".
+fn body_objects(core: &DocumentCore, page: u32) -> Vec<(&'static str, f64, f64, f64, f64)> {
+    fn walk(node: &RenderNode, out: &mut Vec<(&'static str, f64, f64, f64, f64)>) {
+        let kind = match node.node_type {
+            RenderNodeType::Table(_) => Some("table"),
+            RenderNodeType::Image(_) => Some("image"),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let b = node.bbox;
+            out.push((kind, b.x * MM, b.y * MM, b.width * MM, b.height * MM));
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let tree = core.build_page_render_tree(page).unwrap();
+    let mut out = Vec::new();
+    for node in &tree.root.children {
+        if matches!(node.node_type, RenderNodeType::Body { .. }) {
+            walk(node, &mut out);
+        }
+    }
+    out
+}
+
+#[test]
+fn inline_table_and_picture_stand_upright_across_their_column() {
+    // 한컴 12.30: 글자처럼 둔 개체는 돌리지 않고 세운다. 열 두께는 개체 폭 + 좌우 여백(표 9070),
+    // 열을 따라서는 개체 높이만큼 나아가며, 개체는 열 가운데에 선다.
+    let core = open("objects.hwpx");
+    let objects = body_objects(&core, 0);
+    let tables: Vec<_> = objects.iter().filter(|o| o.0 == "table").collect();
+    assert_eq!(tables.len(), 1, "{objects:?}");
+    let t = tables[0];
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    assert!(near(t.1, 94.9) && near(t.1 + t.3, 125.0), "표 가로: {t:?}");
+    assert!(near(t.2, 46.4) && near(t.2 + t.4, 66.3), "표 세로: {t:?}");
+    // 그림(9600): 쪽 오른쪽 190mm에서 3200 HU 들어간 9600 두께 열의 가운데, 본문 위 45mm부터.
+    let image = objects.iter().find(|o| o.0 == "image").expect("그림");
+    assert!(
+        near(
+            image.1 + image.3 / 2.0,
+            190.0 - 3200.0 / 7200.0 * 25.4 - 9600.0 / 7200.0 * 25.4 / 2.0
+        ),
+        "그림: {image:?}"
+    );
+    assert!(
+        near(image.3, 9600.0 / 7200.0 * 25.4) && near(image.4, image.3),
+        "그림 크기: {image:?}"
+    );
+    assert!(near(image.2, 45.0), "그림 위: {image:?}");
+    // 표 다음 열은 표 열(9070) 왼쪽에 선다.
+    let bracket = body_runs(&core)
+        .into_iter()
+        .find(|r| r.0 == "괄")
+        .expect("괄");
+    assert!(near(bracket.1 * MM, 88.8), "괄: {bracket:?}");
+}
+
+#[test]
+fn wide_inline_table_takes_a_page_of_its_own() {
+    // 한컴 12.30: 폭 148mm 표는 열 두께 42520이라 혼자 2쪽에 서고 뒤 문단은 3쪽으로 간다.
+    let core = open("objects_wide.hwpx");
+    assert_eq!(core.page_count(), 3);
+    assert!(body_objects(&core, 0).iter().all(|o| o.0 != "table"));
+    let tables: Vec<_> = body_objects(&core, 1)
+        .into_iter()
+        .filter(|o| o.0 == "table")
+        .collect();
+    assert_eq!(tables.len(), 1, "{tables:?}");
+    assert!(
+        (tables[0].3 - 41954.0 / 7200.0 * 25.4).abs() < 1.0,
+        "{tables:?}"
+    );
+}
+
+#[test]
+fn editing_beside_an_inline_table_keeps_its_column_thickness() {
+    // 편집 재조판도 표를 세운 크기로 줄을 나눈다: 줄 높이(열 두께)는 표 폭 + 좌우 여백이다.
+    let mut core = open("objects.hwpx");
+    core.insert_text_native(0, 5, 0, "가").unwrap();
+    let para = &core.document().sections[0].paragraphs[5];
+    let thickest = para.line_segs.iter().map(|s| s.line_height).max();
+    assert_eq!(thickest, Some(9070), "{:?}", para.line_segs);
+}
