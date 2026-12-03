@@ -474,6 +474,7 @@ mod tests {
             pagination_tolerance_px: 0.0,
             even_page: false,
             body_text_direction: 0,
+            body_vertical_header: false,
         }
     }
 

@@ -259,3 +259,149 @@ fn vertical_periods_and_commas_stand_at_the_top_right_of_their_cell() {
     assert_eq!(commas.len(), 2, "{runs:?}");
     assert!(commas.iter().all(|r| r.3 == 0.0));
 }
+
+/// 머리말·꼬리말·쪽 번호(가운데 아래)·각주를 넣은 세로 본문(영문 눕힘) 쪽.
+fn vertical_page_areas(vertical_header: bool) -> DocumentCore {
+    let mut core = open("lie.hwpx");
+    core.set_section_def_native(
+        0,
+        &format!(r#"{{"textDirection":1,"verticalHeader":{vertical_header}}}"#),
+    )
+    .unwrap();
+    for is_header in [true, false] {
+        core.create_header_footer_native(0, is_header, 0).unwrap();
+        core.insert_text_in_header_footer_native(0, is_header, 0, 0, 0, "머리글")
+            .unwrap();
+    }
+    core.set_page_number_position_native(0, 5, 0, false)
+        .unwrap();
+    let note = value(core.insert_footnote_native(0, 0, 4).unwrap());
+    let control = note["controlIdx"].as_u64().unwrap() as usize;
+    core.insert_text_in_footnote_native(0, 0, control, 0, 0, "각주글")
+        .unwrap();
+    core
+}
+
+/// 영역 노드 안의 (글자, x, y, 세로 여부).
+fn area_runs(node: &RenderNode, out: &mut Vec<(String, f64, f64, bool)>) {
+    if let RenderNodeType::TextRun(run) = &node.node_type {
+        if !run.text.trim().is_empty() {
+            out.push((run.text.clone(), node.bbox.x, node.bbox.y, run.is_vertical));
+        }
+    }
+    for child in &node.children {
+        area_runs(child, out);
+    }
+}
+
+fn page_areas(core: &DocumentCore) -> Vec<(&'static str, Vec<(String, f64, f64, bool)>)> {
+    let tree = core.build_page_render_tree(0).unwrap();
+    let mut out = Vec::new();
+    for node in &tree.root.children {
+        let kind = match node.node_type {
+            RenderNodeType::Header => "header",
+            RenderNodeType::Footer => "footer",
+            RenderNodeType::FootnoteArea => "footnote",
+            RenderNodeType::Body { .. } => "body",
+            _ => continue,
+        };
+        let mut runs = Vec::new();
+        area_runs(node, &mut runs);
+        out.push((kind, runs));
+    }
+    out
+}
+
+fn runs_of<'a>(
+    areas: &'a [(&'static str, Vec<(String, f64, f64, bool)>)],
+    kind: &str,
+) -> &'a [(String, f64, f64, bool)] {
+    &areas
+        .iter()
+        .find(|a| a.0 == kind)
+        .unwrap_or_else(|| panic!("{kind}"))
+        .1
+}
+
+#[test]
+fn vertical_footnote_is_a_column_left_of_the_body_with_a_vertical_separator() {
+    // 한컴 12.30: 각주는 본문 왼쪽 끝에서 위에서 아래로 쓴 열이고, 그 오른쪽에 세로 구분선이 있다.
+    let core = vertical_page_areas(false);
+    let areas = page_areas(&core);
+    let body_left = runs_of(&areas, "body")
+        .iter()
+        .map(|r| r.1)
+        .fold(f64::MAX, f64::min);
+    let note = runs_of(&areas, "footnote");
+    let ga = note.iter().find(|r| r.0 == "각").expect("각주 글");
+    let geul = note.iter().find(|r| r.0 == "글").expect("각주 글");
+    assert!(ga.3 && geul.3, "{note:?}");
+    assert!((ga.1 - geul.1).abs() < 0.5 && geul.2 > ga.2, "{note:?}");
+    assert!(ga.1 < body_left, "{ga:?} 본문 왼쪽 {body_left}");
+    let tree = core.build_page_render_tree(0).unwrap();
+    let area = tree
+        .root
+        .children
+        .iter()
+        .find(|n| matches!(n.node_type, RenderNodeType::FootnoteArea))
+        .unwrap();
+    assert!(area.bbox.height > area.bbox.width, "{:?}", area.bbox);
+    let separator = area
+        .children
+        .iter()
+        .find_map(|n| match &n.node_type {
+            RenderNodeType::Line(line) => Some((line.x1, line.y1, line.x2, line.y2)),
+            _ => None,
+        })
+        .expect("구분선");
+    assert!(
+        (separator.0 - separator.2).abs() < 0.5 && separator.3 > separator.1 + 20.0,
+        "{separator:?}"
+    );
+    assert!(
+        separator.0 > ga.1,
+        "구분선은 각주 열 오른쪽: {separator:?} {ga:?}"
+    );
+}
+
+#[test]
+fn horizontal_header_stays_on_top_when_only_the_body_is_vertical() {
+    let areas = page_areas(&vertical_page_areas(false));
+    let header = runs_of(&areas, "header");
+    assert!(
+        !header.is_empty() && header.iter().all(|r| !r.3),
+        "{header:?}"
+    );
+    let body_top = runs_of(&areas, "body")
+        .iter()
+        .map(|r| r.2)
+        .fold(f64::MAX, f64::min);
+    assert!(header.iter().all(|r| r.2 < body_top), "{header:?}");
+}
+
+#[test]
+fn vertical_header_footer_and_page_number_stand_in_the_side_margins() {
+    // 한컴 12.30: 머리말은 본문 오른쪽, 꼬리말은 본문 왼쪽 여백의 세로 열이고,
+    // 가운데 아래 쪽 번호는 왼쪽 여백의 세로 가운데에 있다.
+    let areas = page_areas(&vertical_page_areas(true));
+    let body = runs_of(&areas, "body");
+    let body_left = body.iter().map(|r| r.1).fold(f64::MAX, f64::min);
+    let body_right = body.iter().map(|r| r.1).fold(f64::MIN, f64::max);
+    let body_top = body.iter().map(|r| r.2).fold(f64::MAX, f64::min);
+    let header = runs_of(&areas, "header");
+    assert_eq!(header.len(), 3, "{header:?}");
+    assert!(header.iter().all(|r| r.3 && r.1 > body_right), "{header:?}");
+    assert!((header[0].1 - header[2].1).abs() < 0.5 && header[2].2 > header[0].2);
+    assert!(
+        (header[0].2 - body_top).abs() < 5.0,
+        "{header:?} {body_top}"
+    );
+    let footer = runs_of(&areas, "footer");
+    let (text, number): (Vec<_>, Vec<_>) = footer.iter().partition(|r| r.0 != "1");
+    assert_eq!(text.len(), 3, "{footer:?}");
+    assert!(text.iter().all(|r| r.3 && r.1 < body_left), "{footer:?}");
+    let number = number.first().expect("쪽 번호");
+    assert!(number.3 && number.1 < body_left, "{number:?}");
+    // A4 높이 1122.5px의 가운데.
+    assert!((number.2 - 561.0).abs() < 30.0, "{number:?}");
+}

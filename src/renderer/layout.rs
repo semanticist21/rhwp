@@ -5297,17 +5297,38 @@ impl LayoutEngine {
             .as_ref()
             .map(|ph| ph.hide_header)
             .unwrap_or(false);
+        // 세로쓰기 구역에서 머리말·꼬리말도 세로로 쓰면 눕힌 쪽에 짜서 세운다.
+        let turned = (layout.body_text_direction != 0 && layout.body_vertical_header)
+            .then(|| vertical_body::turned_layout(layout));
+        let page_area_layout = turned.as_ref().unwrap_or(layout);
+        let erect_from = |tree: &mut PageRenderTree, first: usize, erect: bool| {
+            if !erect {
+                return;
+            }
+            let mut nodes = tree.root.children.split_off(first);
+            for node in &mut nodes {
+                vertical_body::erect_area(
+                    node,
+                    layout.page_width,
+                    layout.body_text_direction,
+                    &mut || tree.next_id(),
+                );
+            }
+            tree.root.children.append(&mut nodes);
+        };
         if !hide_header {
+            let first = tree.root.children.len();
             self.build_header(
                 &mut tree,
                 page_content,
                 header_paragraphs,
                 composed,
                 styles,
-                layout,
+                page_area_layout,
                 bin_data_content,
                 page_border_fill,
             );
+            erect_from(&mut tree, first, turned.is_some());
         }
 
         // 본문 영역 노드 (clip_rect은 콘텐츠 레이아웃 후 확정)
@@ -5496,7 +5517,8 @@ impl LayoutEngine {
             tree.root.children.push(img_node);
         }
 
-        // 각주 영역
+        // 각주 영역 (세로쓰기 구역은 본문처럼 눕힌 쪽에 짜서 세운다)
+        let first = tree.root.children.len();
         self.build_footnote_area(
             &mut tree,
             page_content,
@@ -5507,6 +5529,7 @@ impl LayoutEngine {
             bin_data_content,
             &body_flow_bottoms,
         );
+        erect_from(&mut tree, first, layout.body_text_direction != 0);
 
         // 꼬리말 + 쪽 번호 (감추기 설정 시 건너뜀)
         let hide_footer = page_content
@@ -5514,6 +5537,7 @@ impl LayoutEngine {
             .as_ref()
             .map(|ph| ph.hide_footer)
             .unwrap_or(false);
+        let first = tree.root.children.len();
         let mut footer_node = if !hide_footer {
             self.build_footer(
                 tree.frame_mut(),
@@ -5521,7 +5545,7 @@ impl LayoutEngine {
                 footer_paragraphs,
                 composed,
                 styles,
-                layout,
+                page_area_layout,
                 bin_data_content,
             )
         } else {
@@ -5529,7 +5553,7 @@ impl LayoutEngine {
             RenderNode::new(
                 fid,
                 RenderNodeType::Footer,
-                layout_rect_to_bbox(&layout.footer_area),
+                layout_rect_to_bbox(&page_area_layout.footer_area),
             )
         };
         self.build_page_number(
@@ -5537,10 +5561,12 @@ impl LayoutEngine {
             &mut footer_node,
             page_content,
             styles,
-            layout,
+            page_area_layout,
             page_border_fill,
         );
+        // 머리말 쪽 번호는 build_page_number가 루트에 먼저 넣는다. 꼬리말을 그 뒤에 둔다.
         tree.root.children.push(footer_node);
+        erect_from(&mut tree, first, turned.is_some());
 
         // [#6121] 셀 안 anchored 개체 ↔ 셀 본문 텍스트 페인트 순서 정합.
         Self::settle_cell_anchored_objects(&mut tree.root);
@@ -7962,6 +7988,7 @@ impl LayoutEngine {
             pagination_tolerance_px: 0.0,
             even_page: crate::renderer::object_alignment::page_parity(),
             body_text_direction: 0,
+            body_vertical_header: false,
         };
         let col_content = ColumnContent {
             paragraph_origins: Default::default(),

@@ -7,7 +7,12 @@
 //! 놓이는 열이 되고, 글자는 한 자씩 열 가운데에 세운다. 영문 눕힘이면 한글·한자 밖의 글자를
 //! 오른쪽으로 90° 돌리고, 영문 세움이면 영숫자도 세워 한 칸씩 내린다. 표·그림 같은 개체는
 //! 한컴처럼 돌리지 않고 가운데 자리만 옮긴다.
+//!
+//! 각주는 눕힌 쪽 본문 아래에 짜서 함께 세우므로 본문 왼쪽 끝의 열이 되고 구분선도 세로가 된다.
+//! 머리말·꼬리말을 세로로 쓰면 머리말·꼬리말·쪽 번호도 눕힌 쪽의 위·아래 띠에 짜서 세운다:
+//! 머리말은 본문 오른쪽, 꼬리말과 아래쪽 쪽 번호는 본문 왼쪽 여백의 열이 된다.
 use super::text_measurement::{compute_char_positions, is_cjk_char, is_vertical_rotate_char};
+use crate::renderer::page_layout::{LayoutRect, PageLayoutInfo};
 use crate::renderer::render_tree::{BoundingBox, NodeId, RenderNode, RenderNodeType};
 use crate::renderer::PathCommand;
 
@@ -26,6 +31,39 @@ pub(crate) fn erect_body(
     erect_container(body, page_width, direction, next_id);
 }
 
+/// 눕힌 쪽에 짠 머리말·꼬리말·각주 영역이나 쪽 번호 줄을 실제 쪽으로 세운다.
+pub(crate) fn erect_area(
+    node: &mut RenderNode,
+    page_width: f64,
+    direction: u8,
+    next_id: &mut dyn FnMut() -> NodeId,
+) {
+    match node.node_type {
+        RenderNodeType::TextLine(_) => erect_line(node, page_width, direction, next_id),
+        RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::FootnoteArea => {
+            erect_container(node, page_width, direction, next_id)
+        }
+        _ => move_upright(node, page_width),
+    }
+}
+
+/// 머리말·꼬리말을 세로로 쓰는 구역에서 머리말·꼬리말·쪽 번호를 짤 눕힌 쪽.
+/// 실제 쪽의 오른쪽·왼쪽 띠인 머리말·꼬리말 영역을 눕힌 쪽의 위·아래 띠로 되돌린다.
+pub(crate) fn turned_layout(layout: &PageLayoutInfo) -> PageLayoutInfo {
+    let unturn = |r: &LayoutRect| LayoutRect {
+        x: r.y,
+        y: layout.page_width - r.x - r.width,
+        width: r.height,
+        height: r.width,
+    };
+    let mut turned = layout.clone();
+    turned.page_width = layout.page_height;
+    turned.page_height = layout.page_width;
+    turned.header_area = unturn(&layout.header_area);
+    turned.footer_area = unturn(&layout.footer_area);
+    turned
+}
+
 fn erect_container(
     node: &mut RenderNode,
     page_width: f64,
@@ -40,12 +78,55 @@ fn erect_container(
     {
         *clip = rotate_box(clip, page_width);
     }
+    // 각주 구분선은 개체가 아니라 영역의 일부라서 열과 함께 세로로 돌린다.
+    let footnote = matches!(node.node_type, RenderNodeType::FootnoteArea);
     for child in &mut node.children {
         match child.node_type {
             RenderNodeType::Column(_) => erect_container(child, page_width, direction, next_id),
             RenderNodeType::TextLine(_) => erect_line(child, page_width, direction, next_id),
+            RenderNodeType::Line(_) | RenderNodeType::Path(_) if footnote => {
+                turn(child, page_width)
+            }
             _ => move_upright(child, page_width),
         }
+    }
+}
+
+/// 선·경로를 모양째 돌린다: 눕힌 쪽의 점 `(x, y)`는 실제 쪽의 `(용지 폭 - y, x)`다.
+fn turn(node: &mut RenderNode, page_width: f64) {
+    let point = |x: &mut f64, y: &mut f64| {
+        let (px, py) = (page_width - *y, *x);
+        *x = px;
+        *y = py;
+    };
+    node.bbox = rotate_box(&node.bbox, page_width);
+    node.paint_clip = None;
+    match &mut node.node_type {
+        RenderNodeType::Line(line) => {
+            point(&mut line.x1, &mut line.y1);
+            point(&mut line.x2, &mut line.y2);
+        }
+        RenderNodeType::Path(path) => {
+            for cmd in &mut path.commands {
+                match cmd {
+                    PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => point(x, y),
+                    PathCommand::CurveTo(x1, y1, x2, y2, x, y) => {
+                        point(x1, y1);
+                        point(x2, y2);
+                        point(x, y);
+                    }
+                    PathCommand::ArcTo(_, _, rotation, _, _, x, y) => {
+                        *rotation += 90.0;
+                        point(x, y);
+                    }
+                    PathCommand::ClosePath => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    for child in &mut node.children {
+        turn(child, page_width);
     }
 }
 

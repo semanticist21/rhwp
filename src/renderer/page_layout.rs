@@ -38,8 +38,10 @@ pub struct PageLayoutInfo {
     pub even_page: bool,
     /// 본문 글자 방향(`PageDef::body_text_direction`). 0이 아니면 본문·단 영역은 돌린 쪽 좌표다.
     pub body_text_direction: u8,
+    /// 세로쓰기 구역에서 머리말·꼬리말도 세로로 쓰는지. 참이면 머리말·꼬리말 영역은 실제 쪽의 오른쪽·왼쪽 띠다.
+    pub body_vertical_header: bool,
 }
-crate::storage::clone_fields!(PageLayoutInfo, {page_width, page_height, header_area, body_area, unmirrored_body_x, column_areas, column_direction, footnote_area, footer_area, dpi, separator_type, separator_width, separator_color, pagination_tolerance_px, even_page, body_text_direction});
+crate::storage::clone_fields!(PageLayoutInfo, {page_width, page_height, header_area, body_area, unmirrored_body_x, column_areas, column_direction, footnote_area, footer_area, dpi, separator_type, separator_width, separator_color, pagination_tolerance_px, even_page, body_text_direction, body_vertical_header});
 
 /// 레이아웃 영역 (픽셀 단위)
 #[derive(Debug, Clone, Copy, Default)]
@@ -170,6 +172,8 @@ impl PageLayoutInfo {
             pagination_tolerance_px,
             even_page: page_number != 0 && page_number.is_multiple_of(2),
             body_text_direction: page_def.body_text_direction,
+            body_vertical_header: page_def.body_text_direction != 0
+                && page_def.body_vertical_header,
         })
     }
 
