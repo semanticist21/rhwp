@@ -3269,6 +3269,7 @@ impl LayoutEngine {
                     && composed.lines.len() == 1)
                     .then(|| self.stored_nested_before_visible_host(table, cell, cp_idx, styles))
                     .flatten();
+                let unsnapped_flow_y = para_y;
                 let mut table_host_has_stored_origin = false;
                 let mut single_column_snap_spacing_before = false;
                 let mut stored_linear_spacing_before = None;
@@ -3388,6 +3389,24 @@ impl LayoutEngine {
                         }
                     }
                 }
+
+                // 그림 아래로 민 글은 그림을 가진 조각에서만 그림 뒤에 온다. 그림이 다음 조각으로 넘어가면 글은
+                // 제자리에 남는다.
+                let pushing_picture_top = (start_line == 0 && end_line > 0)
+                    .then(|| crate::renderer::height_measurer::pushing_square_picture(cell, cp_idx))
+                    .flatten()
+                    .and_then(|(ctrl_idx, extent)| {
+                        let visible = cut_units.is_none_or(|(start, end)| {
+                            self.cell_cut_starts_non_inline_control(
+                                cell, table, styles, start, end, cp_idx, ctrl_idx,
+                            )
+                        });
+                        para_y = unsnapped_flow_y;
+                        visible.then(|| {
+                            para_y += hwpunit_to_px(extent, self.dpi);
+                            unsnapped_flow_y
+                        })
+                    });
 
                 let stored_host_flow_entry = para_y;
                 // [#3637 진단] 조각 셀에서 실제로 배치되는 문단과 그 y. 컷 범위 밖
@@ -4250,7 +4269,9 @@ impl LayoutEngine {
                                             &cell.paragraphs, cp_idx, self.dpi,
                                         )
                                         .is_some();
-                                    let anchor_y = if parallel_picture_owner
+                                    let anchor_y = if let Some(top) = pushing_picture_top {
+                                        top
+                                    } else if parallel_picture_owner
                                         || empty_top_anchored_square_with_inline_sibling
                                     {
                                         if parallel_picture_owner {
@@ -4782,9 +4803,11 @@ impl LayoutEngine {
                                         crate::model::shape::TextWrap::TopAndBottom
                                     ) {
                                         rendered_top_and_bottom_non_inline = true;
-                                    } else if stored_square_picture_has_adjacent_text(
-                                        cell, cp_idx, ctrl_idx,
-                                    ) {
+                                    } else if pushing_picture_top.is_some()
+                                        || stored_square_picture_has_adjacent_text(
+                                            cell, cp_idx, ctrl_idx,
+                                        )
+                                    {
                                         // 인접한 저장 텍스트가 이 Square 그림의 세로 띠를 이미 소유한다.
                                         // 분할된 쪽에서도 같은 소유 관계를 적용한다.
                                     } else if fragment_owned_square_flow {

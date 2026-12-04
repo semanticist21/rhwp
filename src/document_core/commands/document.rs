@@ -2051,10 +2051,18 @@ impl DocumentCore {
                             .max(0.0)
                                 * dpi
                                 / 7200.0;
+                            let wrapped = admit_stored
+                                && cell.text_direction == 0
+                                && super::text_editing::wrap_unstored_area_text(
+                                    &mut cell.paragraphs,
+                                    content_width,
+                                    styles,
+                                    dpi,
+                                );
                             Self::project_container_float_bands(
                                 &mut cell.paragraphs,
                                 content_width,
-                                true,
+                                !wrapped,
                                 admit_stored,
                                 styles,
                                 dpi,

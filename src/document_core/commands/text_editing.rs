@@ -18,8 +18,8 @@ use crate::model::paragraph::{normalize_text_newlines, LineSeg, ParaMeta, Paragr
 use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
-    compose_paragraph, control_owns_body_band, layout_picture_band, reflow_line_segs,
-    reflow_line_segs_after, ParagraphBox,
+    compose_paragraph, control_owns_body_band, layout_paragraph_in_frame, layout_picture_band,
+    reflow_line_segs, reflow_line_segs_after, ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
@@ -300,6 +300,153 @@ fn block_table_host_end(para: &Paragraph) -> Option<i32> {
     })
 }
 
+/// 칸 문단 `pair[0]`과 `pair[1]` 사이 간격(HWPUNIT).
+fn cell_paragraph_gap(
+    pair: &[Paragraph],
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> i32 {
+    let style = |para: &Paragraph| styles.para_styles.get(para.para_shape_id as usize);
+    let spacing_after = style(&pair[0]).map_or(0.0, |style| style.spacing_after);
+    let spacing_before = crate::renderer::hwp3_variant_flow_spacing_before(
+        style(&pair[1]).map_or(0.0, |style| style.spacing_before),
+        is_hwp3_variant,
+    );
+    crate::renderer::px_to_hwpunit(spacing_after + spacing_before, dpi)
+}
+
+/// 칸 글을 그 안 문단 기준 어울림 개체 둘레로 접는다. 한컴 12.30은 개체 옆에 남은 폭에 글을 두고,
+/// 넣을 폭이 없으면 개체 아래로 내린다. 글 없는 그림 문단의 줄은 폭 없이 제자리에 두고 다음 문단을 개체
+/// 아래에서 시작한다. 개체가 떠나 좁은 줄이 남은 문단은 전폭으로 되돌린다. 접은 줄이 있으면 true다.
+pub(super) fn wrap_area_text_around_objects(
+    paragraphs: &mut [Paragraph],
+    width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> bool {
+    use super::footnote_ops::{publish_float_band, wraps_text};
+    // 저장 줄이 없는 칸은 문단마다 제 원점에서 시작할 수 있어 모든 줄을 다시 낸다.
+    if paragraphs
+        .iter()
+        .all(crate::renderer::para_has_no_stored_line_segs)
+    {
+        for para in paragraphs.iter_mut() {
+            para.line_segs.clear();
+        }
+    }
+    let has_flow = |para: &Paragraph| {
+        para.text.chars().any(|ch| !ch.is_whitespace())
+            || para
+                .controls
+                .iter()
+                .any(|control| control.is_treat_as_char_object())
+    };
+    let released: Vec<bool> = paragraphs
+        .iter()
+        .map(|para| para.layout_float_band)
+        .collect();
+    let (mut wrapped, mut below, mut index) = (false, None, 0);
+    while index < paragraphs.len() {
+        let top = below.take().unwrap_or_else(|| {
+            let Some(previous) = index.checked_sub(1) else {
+                return 0;
+            };
+            cell_paragraph_flow_end(&paragraphs[previous], dpi)
+                .unwrap_or(0)
+                .saturating_add(cell_paragraph_gap(
+                    &paragraphs[previous..=index],
+                    styles,
+                    dpi,
+                    is_hwp3_variant,
+                ))
+        });
+        let last = index + 1 == paragraphs.len();
+        let host = paragraphs[index].controls.iter().any(wraps_text)
+            && (!last || has_flow(&paragraphs[index]));
+        let range = host
+            .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi))
+            .flatten();
+        let Some(range) = range else {
+            let para = &mut paragraphs[index];
+            // 실제 폭과 다른 인라인 표의 저장 줄은 줄 나눔 근거가 아니다.
+            let reflowed = released[index]
+                || para.line_segs.is_empty()
+                || para.controls.iter().any(|control| {
+                    matches!(control, Control::Table(table)
+                        if crate::renderer::composer::inline_table_width_cache_is_stale(table))
+                });
+            if reflowed {
+                para.line_segs.clear();
+                let style = styles.para_styles.get(para.para_shape_id as usize);
+                let area = ParagraphBox::content_for_style(width_px, style, dpi);
+                let mut frame = area.frame(0);
+                let table_rows = (wrapped
+                    && para.controls.iter().any(|control| {
+                        matches!(control, Control::Table(table) if table.common.treat_as_char)
+                    }))
+                .then(|| layout_paragraph_in_frame(para, &mut frame, styles, dpi))
+                .flatten();
+                if let Some(rows) = table_rows {
+                    // 개체 아래 문단의 인라인 표도 같은 프레임이 낸 줄에 둔다.
+                    para.publish_float_band_rows(rows, frame.project_space_metrics_since(0));
+                } else {
+                    reflow_line_segs(para, area, styles, dpi);
+                }
+            }
+            if wrapped || reflowed {
+                shift_paragraph_vpos_origin(para, top);
+            }
+            index += 1;
+            continue;
+        };
+        wrapped = true;
+        for para in &mut paragraphs[range.clone()] {
+            for seg in &mut para.line_segs {
+                seg.vertical_pos = seg.vertical_pos.saturating_add(top);
+            }
+        }
+        if !has_flow(&paragraphs[index]) {
+            if let Some(row) = paragraphs[index]
+                .line_segs
+                .first_mut()
+                .filter(|row| row.vertical_pos > top)
+            {
+                below = Some(row.vertical_pos);
+                row.vertical_pos = top;
+                row.segment_width = 0;
+            }
+        }
+        index = range.end.max(index + 1);
+    }
+    wrapped
+}
+
+/// 어울림 개체 문단에 저장 줄이 없는 칸을 열 때 편집과 같은 줄을 낸다. 접을 개체가 없으면 그대로 두고
+/// false다.
+pub(super) fn wrap_unstored_area_text(
+    paragraphs: &mut Vec<Paragraph>,
+    width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> bool {
+    if width_px <= 0.0
+        || !paragraphs.iter().any(|para| {
+            crate::renderer::para_has_no_stored_line_segs(para)
+                && para.controls.iter().any(super::footnote_ops::wraps_text)
+        })
+    {
+        return false;
+    }
+    let mut projected = paragraphs.clone();
+    let wrapped = wrap_area_text_around_objects(&mut projected, width_px, styles, dpi, false);
+    if wrapped {
+        *paragraphs = projected;
+    }
+    wrapped
+}
+
 /// [#4138] `[start_para, stop_para)` 구간의 셀 문단 vpos 사다리를 문단 간격·줄간격
 /// 계산으로 재배치한다. `recalculate_cell_paragraph_vpos` 의 적용 루프를 분리한 것으로,
 /// 호출자가 정지 지점(stop_para)을 결정한다 — 텍스트 편집 경로는 RowBreak 조각 경계를
@@ -319,21 +466,7 @@ fn apply_cell_vpos_ladder(
 
     let boundary_gaps: Vec<i32> = paragraphs
         .windows(2)
-        .map(|pair| {
-            let spacing_after = styles
-                .para_styles
-                .get(pair[0].para_shape_id as usize)
-                .map(|style| style.spacing_after)
-                .unwrap_or(0.0);
-            let spacing_before = styles
-                .para_styles
-                .get(pair[1].para_shape_id as usize)
-                .map(|style| style.spacing_before)
-                .unwrap_or(0.0);
-            let spacing_before =
-                crate::renderer::hwp3_variant_flow_spacing_before(spacing_before, is_hwp3_variant);
-            crate::renderer::px_to_hwpunit(spacing_after + spacing_before, dpi)
-        })
+        .map(|pair| cell_paragraph_gap(pair, styles, dpi, is_hwp3_variant))
         .collect();
 
     let mut next_vpos = if start_para > 0 {
@@ -3727,6 +3860,11 @@ impl DocumentCore {
         );
         // 연결된 글상자면 넘친 줄을 다음 글상자로 다시 나눈다(묶음 안 글상자는 셀 번호가 순번이다).
         if cell_idx != super::super::TABLE_CAPTION_CELL_SENTINEL {
+            self.wrap_cell_text_around_objects(
+                section_idx,
+                parent_para_idx,
+                &[(control_idx, cell_idx, start_para)],
+            );
             self.flow_linked_text_boxes_at(
                 section_idx,
                 parent_para_idx,
@@ -4141,25 +4279,34 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> u8 {
-        let Some((&(ctrl_idx, cell_idx, _), outer)) = path.split_last() else {
-            return 0;
-        };
-        let control = if outer.is_empty() {
-            self.document
-                .sections
-                .get(section_idx)
-                .and_then(|section| section.paragraphs.get(parent_para_idx))
-                .and_then(|para| para.controls.get(ctrl_idx))
-        } else {
-            self.resolve_paragraph_by_path(section_idx, parent_para_idx, outer)
-                .ok()
-                .and_then(|para| para.controls.get(ctrl_idx))
-        };
-        match control {
-            Some(Control::Shape(shape)) => super::super::helpers::get_textbox_at(shape, cell_idx)
-                .map_or(0, |tb| (tb.list_attr & 0x07) as u8),
+        match self.innermost_path_control(section_idx, parent_para_idx, path) {
+            Some((Control::Shape(shape), cell_idx)) => {
+                super::super::helpers::get_textbox_at(shape, cell_idx)
+                    .map_or(0, |tb| (tb.list_attr & 0x07) as u8)
+            }
             _ => 0,
         }
+    }
+
+    /// 경로가 끝나는 개체와 그 안의 칸 번호.
+    fn innermost_path_control(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Option<(&Control, usize)> {
+        let (&(ctrl_idx, cell_idx, _), outer) = path.split_last()?;
+        let para = if outer.is_empty() {
+            self.document
+                .sections
+                .get(section_idx)?
+                .paragraphs
+                .get(parent_para_idx)?
+        } else {
+            self.resolve_paragraph_by_path(section_idx, parent_para_idx, outer)
+                .ok()?
+        };
+        Some((para.controls.get(ctrl_idx)?, cell_idx))
     }
 
     /// [#2755] path 기반 셀 문단 vpos 재계산 (깊이 ≥ 2 중첩 표 지원).
@@ -4186,8 +4333,57 @@ impl DocumentCore {
                 is_hwp3_variant,
             );
         }
+        self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
         self.grow_nested_tac_table_by_path(section_idx, parent_para_idx, path);
+    }
+
+    /// 경로가 끝나는 표 칸의 글을 그 안 어울림 개체 둘레로 접는다. 주석·머리말·꼬리말은 그 영역의 소유자가
+    /// 맡는다.
+    /// ponytail: 세로쓰기 칸과 글상자는 접지 않는다. 글상자는 그리는 쪽이 그림을 첫 줄에 맞춰 둔다.
+    pub(crate) fn wrap_cell_text_around_objects(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) {
+        use super::footnote_ops::wraps_text;
+        // 글 입력마다 지나는 길이다. 밀어낼 개체가 없는 칸은 바로 끝낸다.
+        let wrapped = self
+            .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+            .is_ok_and(|paragraphs| {
+                paragraphs
+                    .iter()
+                    .any(|para| para.layout_float_band || para.controls.iter().any(wraps_text))
+            });
+        if !wrapped {
+            return;
+        }
+        let horizontal_cell = matches!(
+            self.innermost_path_control(section_idx, parent_para_idx, path),
+            Some((Control::Table(table), cell_idx))
+                if table.cells.get(cell_idx).is_some_and(|cell| cell.text_direction == 0)
+        );
+        if !horizontal_cell {
+            return;
+        }
+        let Some(metrics) = self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
+        else {
+            return;
+        };
+        let styles = self.resolve_render_styles();
+        let dpi = self.dpi;
+        let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
+        let width = crate::renderer::hwpunit_to_px(
+            metrics.width.saturating_sub(metrics.horizontal_padding),
+            dpi,
+        )
+        .max(0.0);
+        if let Ok(paragraphs) =
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+        {
+            wrap_area_text_around_objects(paragraphs, width, &styles, dpi, is_hwp3_variant);
+        }
     }
 
     /// 칸 안 글자처럼 취급 표가 칸 내용으로 자라면 표 높이와 그 표가 놓인 바깥 칸 줄을 함께 키운다.

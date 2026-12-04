@@ -5739,10 +5739,21 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
     // 4 HU 격자로 내린 칸에도 26 HU 초과 글자가 들어가 격자 계약이 무효화된다.
     cursor.allow_metric_tolerance = false;
 
+    let minimum_width = frame.minimum_width;
     let result = (|| {
         while !cursor.finished {
             let row_frame_checkpoint = frame.try_append_checkpoint(storage)?;
             let cursor_checkpoint = cursor.clone();
+            // 줄을 여는 글자처럼 취급 개체는 나눌 수 없다. 개체 옆 남은 폭에 들어가지 않으면 그 아래에 놓인다.
+            frame.minimum_width = inline_controls
+                .iter()
+                .filter(|control| control.char_position == cursor.line_start_idx)
+                .map(|control| {
+                    control
+                        .width_hwp
+                        .min(frame.horizontal.end - frame.horizontal.start)
+                })
+                .fold(minimum_width, i32::max);
             let mut candidate_height = frame_metrics_for_line(
                 fallback_font_size,
                 fallback_font_size,
@@ -6119,6 +6130,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
         // 첫/후속 줄을 다시 추측하면 같은 물리 행의 뒤 구간에 내어쓰기가 붙는다.
         Ok(Some(frame.try_project_line_segs_since(first_row, storage)?))
     })();
+    frame.minimum_width = minimum_width;
 
     let kerning_failed = kerning_break_session
         .as_ref()
@@ -6785,8 +6797,13 @@ fn layout_picture_band_impl(
     // position, not necessarily at the first visible character. Lay out a
     // clean, full-width host first so the anchor row has no stored-LineSeg
     // dependency.
-    let mut anchor_input = host.clone();
-    anchor_input.line_segs.clear();
+    let frame_input = |paragraph: &Paragraph| {
+        let mut input = paragraph.clone();
+        input.line_segs.clear();
+        super::nested_table_frames::leave_float_slots(&mut input);
+        input
+    };
+    let anchor_input = frame_input(host);
     let mut anchor_frame = host_box.frame(0);
     let anchor_rows = layout_paragraph_in_frame(&anchor_input, &mut anchor_frame, styles, dpi)?;
     let raw_positions = host.control_utf16_positions();
@@ -6859,7 +6876,6 @@ fn layout_picture_band_impl(
             return None;
         }
 
-        let mut input = paragraph.clone();
         // A picture-band projection is freshly computed implementation state,
         // even when the source paragraph had authentic cached rows. Clearing
         // the cache prevents row-local flags from leaking and keeps vpos ladder
@@ -6879,8 +6895,7 @@ fn layout_picture_band_impl(
                 true,
             )? == StoredRowResolution::Stored
         } else {
-            input.line_segs.clear();
-            layout_paragraph_in_frame(&input, &mut frame, styles, dpi)?;
+            layout_paragraph_in_frame(&frame_input(paragraph), &mut frame, styles, dpi)?;
             false
         };
         let paragraph_lines = if preserved {

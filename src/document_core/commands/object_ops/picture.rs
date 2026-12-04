@@ -2746,6 +2746,7 @@ impl DocumentCore {
                         "{\"treatAsChar\":true}",
                     )?;
                 }
+                self.wrap_cell_text_around_objects(section_idx, para_idx, cell_path);
                 self.mark_section_dirty(section_idx);
                 self.recompose_cell_host(section_idx, para_idx);
                 self.paginate_if_needed();

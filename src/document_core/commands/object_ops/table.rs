@@ -2076,6 +2076,8 @@ impl DocumentCore {
                     None,
                 );
             }
+        } else {
+            self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
         }
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
@@ -2197,6 +2199,7 @@ impl DocumentCore {
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
+        self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
@@ -2311,6 +2314,8 @@ impl DocumentCore {
             if let Some(&(_, _, note_para)) = path.last() {
                 self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, note_para);
             }
+        } else {
+            self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
         }
         self.finish_loaded_source_cache_after_object_edit(section_idx);
         self.paginate_if_needed();

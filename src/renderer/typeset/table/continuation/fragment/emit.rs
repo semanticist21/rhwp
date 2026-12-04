@@ -2952,8 +2952,17 @@ impl TypesetEngine {
                 } else {
                     // 최소 높이가 전체 내용의 점유 높이보다 클 때만 물리 잔여가 생긴다.
                     // 내용에서 비롯된 높이는 이미 남은 유닛으로 표현되므로,
-                    // 이중으로 이어받지 않는다.
-                    minimum?
+                    // 이중으로 이어받지 않는다. 새 쪽보다 큰 선언 행은 그림이 있는 칸도 선언 띠를 잇는다.
+                    minimum.or_else(|| {
+                        table::scan::row::declared_row_exceeds_page(
+                            table,
+                            row,
+                            (st.base_available_height() - header_overhead).max(0.0),
+                            f64::MAX,
+                            self.dpi,
+                        )
+                        .then(|| mt.row_heights[row])
+                    })?
                 };
                 let start = if row == cursor_row { start_cut.as_slice() } else { &[] };
                 let used = end_row_height_override.unwrap_or_else(|| {

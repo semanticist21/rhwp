@@ -6161,14 +6161,18 @@ impl LayoutEngine {
                         inner_width,
                         cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
                     );
-                    let line_based = crate::renderer::float_placement::reflow_picture_cell_frame(
+                    let picture_frame = crate::renderer::float_placement::reflow_picture_cell_frame(
                         cell,
                         inner_width,
                         styles,
                         self.dpi,
-                    )
-                    .map(|frame| frame.content_height)
-                    .unwrap_or(line_based);
+                    );
+                    let placed_rows = picture_frame
+                        .as_ref()
+                        .is_some_and(|frame| frame.rows_are_placed);
+                    let line_based = picture_frame
+                        .map(|frame| frame.content_height)
+                        .unwrap_or(line_based);
                     // [#3386] 저장 cellSz 가 저장 줄 흐름보다 작은 모순 셀은 한글이
                     // 줄 흐름 + 상하 여백으로 재성장한다 (156678235 p5 내부 표 r0:
                     // cellSz 3.8px·lineseg 14.7px → 한글 PDF 실측 18.4px = 14.7+1.9×2).
@@ -6185,7 +6189,9 @@ impl LayoutEngine {
                                 .table_text_reflowed(table),
                             relaxed_pad,
                         );
-                    let line_req = if let Some(height) =
+                    let line_req = if placed_rows {
+                        line_based + pad_top + pad_bottom
+                    } else if let Some(height) =
                         self.stored_plain_closed_cell_height(cell, table, styles)
                     {
                         height
@@ -6221,7 +6227,7 @@ impl LayoutEngine {
                     } else {
                         line_based + pad_top + pad_bottom
                     };
-                    let object_req = if object_based > 0.0 {
+                    let object_req = if object_based > 0.0 && !placed_rows {
                         object_based + pad_top + pad_bottom
                     } else {
                         0.0
@@ -8054,6 +8060,10 @@ impl LayoutEngine {
                 )
             })
             .flatten();
+        let placed_rows = reflow_picture_frame
+            .as_ref()
+            .filter(|frame| frame.rows_are_placed)
+            .and_then(|frame| frame.text_paragraph_offsets.clone());
         let inner_area = LayoutRect {
             x: inner_x,
             y: text_y_start,
@@ -8261,6 +8271,7 @@ impl LayoutEngine {
             }
             if let Some(frame) = reflow_picture_frame
                 .as_ref()
+                .filter(|frame| !frame.rows_are_placed)
                 .filter(|frame| frame.text_paragraph_offsets.is_none() || cp_idx == 0)
             {
                 for &(para_idx, ctrl_idx, rect) in &frame.pictures {
@@ -8556,6 +8567,10 @@ impl LayoutEngine {
                         );
                 }
             }
+            if let Some(offsets) = &placed_rows {
+                para_y = text_y_start + offsets[cp_idx];
+                snap_anchored_with_spacing_before = false;
+            }
             let para_y_before_compose = para_y;
             let paragraph_picture_band =
                 crate::renderer::float_placement::paragraph_picture_band(para, self.dpi)
@@ -8706,7 +8721,20 @@ impl LayoutEngine {
                             inner_area.y + origin
                                 - hwpunit_to_px(para.line_segs[0].vertical_pos, self.dpi)
                         })
-                        .or_else(|| stored_inline_frame.map(|_| text_y_start)),
+                        .or_else(|| stored_inline_frame.map(|_| text_y_start))
+                        .or_else(|| {
+                            // 다시 짠 줄은 문단 원점에서 시작하므로 원본 첫 줄 자리만큼 내린다.
+                            placed_rows.as_ref()?;
+                            let source = cell.paragraphs[cp_idx].line_segs.first()?;
+                            let line = para.line_segs.first()?;
+                            Some(
+                                text_y_start
+                                    + hwpunit_to_px(
+                                        source.vertical_pos - line.vertical_pos,
+                                        self.dpi,
+                                    ),
+                            )
+                        }),
                     cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
                 );
                 self.keep_continuation_column_top_spacing_before
@@ -12486,7 +12514,7 @@ impl LayoutEngine {
             let reflow_picture_frame = (row_filter.is_none() && !single_row_fragment)
                 .then(|| {
                     crate::renderer::float_placement::reflow_picture_cell_frame(
-                        cell,
+                        source_cell,
                         inner_width,
                         styles,
                         self.dpi,
@@ -12682,6 +12710,21 @@ impl LayoutEngine {
                     content_cell_y
                         + pad_top
                         + frame.paragraph_origin_offset_px(inner_height, effective_valign, self.dpi)
+                })
+                .or_else(|| {
+                    let frame = reflow_picture_frame
+                        .as_ref()
+                        .filter(|frame| frame.rows_are_placed)?;
+                    let free = (inner_height - frame.content_height).max(0.0);
+                    Some(
+                        content_cell_y
+                            + pad_top
+                            + match effective_valign {
+                                VerticalAlign::Top => 0.0,
+                                VerticalAlign::Center => free / 2.0,
+                                VerticalAlign::Bottom => free,
+                            },
+                    )
                 })
                 .unwrap_or(text_y_start)
                 + upper_page_clip_line_reservation;
@@ -26329,6 +26372,16 @@ impl LayoutEngine {
                             break;
                         }
                     }
+                }
+                // 글이 옆에 놓인 그림도 첫 줄이 있는 조각이 온전히 소유한다.
+                if h > 0.5
+                    && u.vis_start == 0
+                    && crate::renderer::height_measurer::published_square_picture_extent(
+                        cell, u.para_idx,
+                    )
+                    .is_some_and(|extent| h + hwpunit_to_px(extent, self.dpi) > avail_height + 0.5)
+                {
+                    break;
                 }
                 if h > 0.0
                     && Self::block_following_host_needs_fresh_band(

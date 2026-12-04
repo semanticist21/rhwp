@@ -1,5 +1,6 @@
 //! 부동 개체의 흐름 예약과 실제 배치가 함께 쓰는 프레임.
 
+mod cell_wrap_rows;
 mod column_frame;
 mod column_ole;
 mod computed_host_origin;
@@ -1012,6 +1013,8 @@ pub(crate) struct ReflowPictureCellFrame {
     pub pictures: Vec<(usize, usize, LayoutRect)>,
     pub content_height: f64,
     pub text_paragraph_offsets: Option<Vec<f64>>,
+    /// 줄이 개체를 피한 자리를 이미 담고 있다. 그림은 앵커 문단에 놓고 줄은 자기 vpos 자리에 그린다.
+    pub rows_are_placed: bool,
 }
 
 struct ReflowPictureParagraphFrame {
@@ -1026,6 +1029,11 @@ pub(crate) fn reflow_picture_cell_frame(
     styles: &super::style_resolver::ResolvedStyleSet,
     dpi: f64,
 ) -> Option<ReflowPictureCellFrame> {
+    if cell.text_direction == 0 {
+        if let Some(frame) = cell_wrap_rows::frame(&cell.paragraphs, inner_width, styles, dpi) {
+            return Some(frame);
+        }
+    }
     // 병합 셀은 여러 행에 점유 높이를 나누는 별도 계약을 사용한다.
     if cell.row_span != 1 || cell.text_direction != 0 || cell.paragraphs.is_empty() {
         return None;
@@ -1057,6 +1065,7 @@ pub(crate) fn reflow_picture_cell_frame(
         pictures,
         content_height,
         text_paragraph_offsets: None,
+        rows_are_placed: false,
     })
 }
 
@@ -1124,6 +1133,7 @@ fn reflow_picture_and_text_frame(
             .collect(),
         content_height,
         text_paragraph_offsets: Some(text_paragraph_offsets),
+        rows_are_placed: false,
     })
 }
 

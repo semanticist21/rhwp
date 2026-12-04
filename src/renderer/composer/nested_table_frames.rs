@@ -16,6 +16,27 @@ pub(crate) fn table_cells_have_no_stored_lines(table: &Table) -> bool {
         })
 }
 
+/// 인라인 표와 한 문단에 있는 떠 있는 그림·도형은 줄 안에서 자리를 차지하지 않고 따로 놓인다. 그대로 두면
+/// 줄 구성이 사양해 인라인 표들이 옛 선언 폭으로 한 줄에 몰린다. 제어 문자 자리만 남긴다.
+pub(super) fn leave_float_slots(paragraph: &mut Paragraph) {
+    if !paragraph
+        .controls
+        .iter()
+        .any(|control| matches!(control, Control::Table(table) if table.common.treat_as_char))
+    {
+        return;
+    }
+    for control in &mut paragraph.controls {
+        if matches!(control, Control::Picture(_) | Control::Shape(_))
+            && !control.is_treat_as_char_object()
+        {
+            *control = Control::Unknown(UnknownControl {
+                ctrl_id: crate::parser::tags::CTRL_GEN_SHAPE,
+            });
+        }
+    }
+}
+
 /// 측정과 배치는 같은 폭·개체 크기로 기존 프레임 조판기를 호출한다.
 /// 원본 모델은 유지하고, 파생 프레임에 실측 개체 높이와 줄 소속을 함께 보존한다.
 #[allow(clippy::too_many_arguments)]
@@ -67,7 +88,9 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
     let original = source;
     // 표의 물리 폭이 바뀌면 이전 폭으로 저장한 host 줄도 재사용할 수 없다.
     // 모델은 보존하고 같은 셀 폭에서 글자·개체 슬롯을 함께 다시 구성한다.
+    // 어울림 밴드 소유자가 낸 줄은 이미 현재 표 폭으로 나눈 줄이다.
     let width_projection = (!stored_geometry_policy.preserve_hwp3_origins
+        && !source.layout_float_band
         && source.controls.iter().any(|control| {
             matches!(control, Control::Table(table)
                 if super::inline_table_width_cache_is_stale(table))
@@ -109,6 +132,7 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
     let mut heights = Vec::new();
     let reflowed_table_host = (!native_hwp5 || width_projection.is_some())
         && !stored_geometry_policy.preserve_hwp3_origins
+        && !source.layout_float_band
         && crate::renderer::para_has_no_stored_line_segs(source)
         && source.controls.iter().any(|control| {
             matches!(control, Control::Table(table)
@@ -145,17 +169,7 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
                     table.common.height = height;
                 }
             }
-            // 떠 있는 그림·도형은 줄 안에서 자리를 차지하지 않고 따로 놓인다. 그대로 두면 줄 구성이
-            // 사양해 인라인 표들이 옛 선언 폭으로 한 줄에 몰린다. 제어 문자 자리만 남긴다.
-            for control in &mut paragraph.controls {
-                if matches!(control, Control::Picture(_) | Control::Shape(_))
-                    && !control.is_treat_as_char_object()
-                {
-                    *control = Control::Unknown(UnknownControl {
-                        ctrl_id: crate::parser::tags::CTRL_GEN_SHAPE,
-                    });
-                }
-            }
+            leave_float_slots(&mut paragraph);
             projected = Some(paragraph);
         }
     }

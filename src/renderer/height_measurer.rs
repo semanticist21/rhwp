@@ -303,6 +303,102 @@ pub(crate) fn stored_square_picture_has_adjacent_text(
     control_idx: usize,
 ) -> bool {
     stored_square_picture_wrap_anchor_for_control(cell, para_idx, control_idx, None).is_some()
+        || published_square_picture_has_adjacent_text(cell, para_idx, control_idx)
+}
+
+/// 밴드 소유자가 글을 옆에 둔 그림 가운데 문단 첫 줄에서 가장 아래까지 내려가는 높이.
+pub(crate) fn published_square_picture_extent(
+    cell: &crate::model::table::Cell,
+    para_idx: usize,
+) -> Option<i32> {
+    let para = cell
+        .paragraphs
+        .get(para_idx)
+        .filter(|para| para.layout_float_band)?;
+    (0..para.controls.len())
+        .filter(|index| published_square_picture_has_adjacent_text(cell, para_idx, *index))
+        .filter_map(|index| match &para.controls[index] {
+            Control::Picture(picture) => Some(
+                signed_hwpunit(picture.common.vertical_offset)
+                    .max(0)
+                    .saturating_add(signed_hwpunit(picture.common.height)),
+            ),
+            _ => None,
+        })
+        .max()
+}
+
+/// 글 전체를 그림 아래로 민 문단의 그림과 민 높이. 저장본은 앞 문단과의 사이에 그림이 들어갈 자리가 있어야 한다.
+pub(crate) fn pushing_square_picture(
+    cell: &crate::model::table::Cell,
+    para_idx: usize,
+) -> Option<(usize, i32)> {
+    let para = cell.paragraphs.get(para_idx).filter(|para| {
+        !para.text.trim().is_empty() && published_square_picture_extent(cell, para_idx).is_none()
+    })?;
+    let first = para.line_segs.first()?.vertical_pos;
+    let above = if para.layout_float_band || para_idx == 0 {
+        0
+    } else {
+        let last = cell.paragraphs[para_idx - 1].line_segs.last()?;
+        last.vertical_pos + last.line_height + last.line_spacing
+    };
+    para.controls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, control)| match control {
+            Control::Picture(picture)
+                if !picture.common.treat_as_char
+                    && picture.common.text_wrap == TextWrap::Square
+                    && picture.common.vert_rel_to == VertRelTo::Para =>
+            {
+                let common = &picture.common;
+                let extent = signed_hwpunit(common.vertical_offset)
+                    .max(0)
+                    .saturating_add(signed_hwpunit(common.height))
+                    .saturating_add(i32::from(common.margin.top))
+                    .saturating_add(i32::from(common.margin.bottom));
+                Some((index, extent))
+            }
+            _ => None,
+        })
+        .max_by_key(|(_, extent)| *extent)
+        .filter(|(_, extent)| first - above >= *extent)
+}
+
+/// 어울림 밴드 소유자가 그림 옆에 낸 글줄. 저장 줄과 같이 그림의 세로 띠를 이미 소유한다.
+fn published_square_picture_has_adjacent_text(
+    cell: &crate::model::table::Cell,
+    para_idx: usize,
+    control_idx: usize,
+) -> bool {
+    let Some(Control::Picture(picture)) = cell
+        .paragraphs
+        .get(para_idx)
+        .filter(|para| para.layout_float_band)
+        .and_then(|para| para.controls.get(control_idx))
+    else {
+        return false;
+    };
+    let common = &picture.common;
+    if common.treat_as_char
+        || common.text_wrap != TextWrap::Square
+        || common.vert_rel_to != VertRelTo::Para
+    {
+        return false;
+    }
+    let left = signed_hwpunit(common.horizontal_offset);
+    let right = left.saturating_add(signed_hwpunit(common.width));
+    cell.paragraphs[para_idx..]
+        .iter()
+        .take_while(|para| para.layout_float_band)
+        .filter(|para| !para.text.trim().is_empty())
+        .flat_map(|para| &para.line_segs)
+        .any(|line| {
+            line.segment_width > 0
+                && (line.column_start >= right
+                    || line.column_start.saturating_add(line.segment_width) <= left)
+        })
 }
 
 /// A distinct empty anchor row can precede the text inside a Square wrap band.
@@ -5353,7 +5449,7 @@ let body_height=match nested_body_heights
                 };
 
                 let picture_frame = crate::renderer::float_placement::reflow_picture_cell_frame(
-                    cell,
+                    &table.cells[cell_index],
                     cell_inner_width,
                     styles,
                     self.dpi,
@@ -5443,7 +5539,12 @@ let body_height=match nested_body_heights
                         self.dpi,
                     )
                 });
-                let required_height = if let Some(height) = closed_plain_frame {
+                let required_height = if picture_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.rows_are_placed)
+                {
+                    content_height + total_pad
+                } else if let Some(height) = closed_plain_frame {
                     height
                 } else if let Some(frame) = stored_inline_frame {
                     hwpunit_to_px(frame.body_height_hu, self.dpi)
@@ -5997,6 +6098,16 @@ let body_height=match nested_body_heights
                         self.dpi,
                     )
                 });
+                let closed_plain_frame =
+                    crate::renderer::float_placement::reflow_picture_cell_frame(
+                        &table.cells[cell_index],
+                        cell_inner_width,
+                        styles,
+                        self.dpi,
+                    )
+                    .filter(|frame| frame.rows_are_placed)
+                    .map(|frame| frame.content_height + pad_top + pad_bottom)
+                    .or(closed_plain_frame);
                 let required_height = closed_plain_frame
                     .or_else(|| {
                         crate::renderer::float_placement::stored_hwpx_no_adjust_cell_content_end(

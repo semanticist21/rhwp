@@ -57,15 +57,21 @@ fn has_displaced_cell(paragraph: &Paragraph, styles: &ResolvedStyleSet, dpi: f64
 fn discard(paragraphs: &mut [Paragraph], implicit_char_table: bool) {
     // 이미 있는 공통 소유 트리 순회로 표·글상자·캡션·각주도 같은 캐시 수명을 쓴다.
     walk(paragraphs, |node| {
-        if let Node::Paragraph(paragraph) = node {
-            paragraph.replace_line_segs_with_space_metrics(Vec::new(), Vec::new());
-            if implicit_char_table && paragraph.char_shapes.is_empty() {
-                paragraph
-                    .char_shapes
-                    .push(crate::model::paragraph::CharShapeRef {
-                        start_pos: 0,
-                        char_shape_id: 0,
-                    });
+        if let Node::Paragraphs(paragraphs) = node {
+            // 편집이 어울림 개체 둘레로 다시 낸 칸의 줄은 다른 소유자의 저장 캐시가 아니다.
+            let placed = paragraphs.iter().any(|para| para.layout_float_band);
+            for paragraph in paragraphs.iter_mut() {
+                if !placed {
+                    paragraph.replace_line_segs_with_space_metrics(Vec::new(), Vec::new());
+                }
+                if implicit_char_table && paragraph.char_shapes.is_empty() {
+                    paragraph
+                        .char_shapes
+                        .push(crate::model::paragraph::CharShapeRef {
+                            start_pos: 0,
+                            char_shape_id: 0,
+                        });
+                }
             }
         }
         Ok(())
