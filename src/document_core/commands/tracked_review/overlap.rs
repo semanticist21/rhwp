@@ -1,0 +1,839 @@
+//! 여러 변경이 겹친 문단에서 한 변경만 처리한다.
+//!
+//! 편집 IR은 숨은 원문을 보이는 글 사이의 조각으로 둔다. 겹친 변경의 표지는 조각 안팎을 넘나들며 짝을
+//! 이루므로, 그 변경이 닿는 조각만 문단에 펴고 표지와 글을 처리한 뒤 남은 삭제 표지대로 다시 접는다.
+use super::*;
+
+/// 검토자의 결정 하나. `hidden`은 기록 번호 순서로, 글을 숨기는 기록의 종류다.
+pub(super) struct Decision {
+    pub id: u32,
+    pub kind: u8,
+    pub accept: bool,
+    pub hidden: Vec<Option<u8>>,
+}
+
+impl Decision {
+    fn hides(&self, kind: u8, change: u32) -> bool {
+        change
+            .checked_sub(1)
+            .and_then(|i| self.hidden.get(i as usize))
+            .is_some_and(|k| *k == Some(kind))
+    }
+
+    fn is_mark(&self, item: &TrackedItem, begin: bool) -> bool {
+        matches!(key(item), Some((b, kind, change, _)) if b == begin && kind == self.kind && change == self.id)
+    }
+
+    /// 항목이나 그 숨은 조각에 이 결정의 시작·끝 표지가 있는가.
+    fn marks(&self, entry: &TrackedAt, begin: bool) -> bool {
+        match &entry.item {
+            TrackedItem::Hidden(f) => f
+                .tracking
+                .iter()
+                .flat_map(|t| &t.items)
+                .any(|at| self.is_mark(&at.item, begin)),
+            item => self.is_mark(item, begin),
+        }
+    }
+}
+
+/// 문단의 변경 추적 항목을 편 순서의 표지. `inner`면 숨은 조각 안에 있던 표지다.
+struct Mark {
+    pos: u32,
+    item: TrackedItem,
+    inner: bool,
+}
+
+fn length(p: &Paragraph) -> u32 {
+    p.char_count.saturating_sub(1)
+}
+
+/// 저장 축의 정확한 자리에서 나눈다. 필드나 다른 영역을 가르거나 자리가 어긋나면 거절한다.
+fn split_exact(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
+    let total = length(p);
+    let index = p.char_offsets.partition_point(|&at| at < pos);
+    if pos > total
+        || p.range_tags.iter().any(|r| r.start < pos && pos < r.end)
+        || p.field_ranges
+            .iter()
+            .any(|f| f.start_char_idx < index && index < f.end_char_idx)
+    {
+        return Err(unsupported());
+    }
+    let right = p.split_at_stream(pos);
+    if length(p) != pos || length(&right) != total - pos {
+        return Err(unsupported());
+    }
+    Ok(right)
+}
+
+fn key(item: &TrackedItem) -> Option<(bool, u8, u32, u32)> {
+    match *item {
+        TrackedItem::Begin { kind, change, mark } => Some((true, kind, change, mark)),
+        TrackedItem::End {
+            kind, change, mark, ..
+        } => Some((false, kind, change, mark)),
+        _ => None,
+    }
+}
+
+fn ends_paragraph(item: &TrackedItem) -> bool {
+    matches!(item, TrackedItem::End { paraend: true, .. })
+}
+
+/// 항목 하나를 표지로 편다. 조각은 자기 글을 문단에 넣고 안쪽 표지를 내놓는다.
+fn unfold(
+    p: &mut Paragraph,
+    entry: TrackedAt,
+    shift: &mut u32,
+    out: &mut Vec<Mark>,
+) -> Result<(), HwpError> {
+    let pos = entry.pos + *shift;
+    let TrackedItem::Hidden(mut fragment) = entry.item else {
+        out.push(Mark {
+            pos,
+            item: entry.item,
+            inner: false,
+        });
+        return Ok(());
+    };
+    let width = length(&fragment);
+    for at in fragment.tracking.take().into_iter().flat_map(|t| t.items) {
+        if key(&at.item).is_none() || at.pos > width {
+            return Err(unsupported());
+        }
+        out.push(Mark {
+            pos: pos + at.pos,
+            item: at.item,
+            inner: true,
+        });
+    }
+    if width > 0 {
+        let right = split_exact(p, pos)?;
+        p.merge_from(&fragment);
+        p.merge_from(&right);
+        if length(p) != pos + width + length(&right) {
+            return Err(unsupported());
+        }
+        *shift += width;
+    }
+    Ok(())
+}
+
+/// `[from, to)`를 떼어 낸다.
+fn cut(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError> {
+    let right = split_exact(p, to)?;
+    let middle = split_exact(p, from)?;
+    p.merge_from(&right);
+    if length(p) != from + length(&right) {
+        return Err(unsupported());
+    }
+    Ok(middle)
+}
+
+/// 남은 숨김 표지대로 글을 다시 조각에 담는다.
+fn fold(
+    p: &mut Paragraph,
+    marks: Vec<Mark>,
+    decision: &Decision,
+) -> Result<Vec<TrackedAt>, HwpError> {
+    let mut out: Vec<TrackedAt> = Vec::new();
+    let mut open: Vec<(u8, u32, u32)> = Vec::new();
+    let mut fragment: Vec<TrackedAt> = Vec::new();
+    let mut start = 0;
+    let mut removed = 0;
+    for mark in marks {
+        let pos = mark.pos - removed;
+        let hides = mark.inner
+            && matches!(key(&mark.item), Some((_, kind, change, _)) if decision.hides(kind, change));
+        let Some((begin, kind, change, id)) = key(&mark.item).filter(|_| hides) else {
+            if open.is_empty() {
+                out.push(TrackedAt {
+                    pos,
+                    item: mark.item,
+                });
+            } else if matches!(mark.item, TrackedItem::Break(_)) {
+                return Err(unsupported());
+            } else {
+                fragment.push(TrackedAt {
+                    pos: pos - start,
+                    item: mark.item,
+                });
+            }
+            continue;
+        };
+        if begin {
+            if open.is_empty() {
+                start = pos;
+            }
+            open.push((kind, change, id));
+        }
+        fragment.push(TrackedAt {
+            pos: pos - start,
+            item: mark.item,
+        });
+        if !begin {
+            let at = open
+                .iter()
+                .rposition(|&o| o == (kind, change, id))
+                .ok_or_else(unsupported)?;
+            open.remove(at);
+            if open.is_empty() {
+                let mut body = if pos > start {
+                    cut(p, start, pos)?
+                } else {
+                    let mut empty = Paragraph::new_empty_like(p);
+                    empty.char_shapes = vec![crate::model::paragraph::CharShapeRef {
+                        start_pos: 0,
+                        char_shape_id: p
+                            .char_shape_id_at(p.utf16_pos_to_char_idx(pos))
+                            .unwrap_or_default(),
+                    }];
+                    empty
+                };
+                body.tracking = Some(Box::new(tc::ParagraphTracking {
+                    items: std::mem::take(&mut fragment),
+                    ..Default::default()
+                }));
+                out.push(TrackedAt {
+                    pos: start,
+                    item: TrackedItem::Hidden(Box::new(body)),
+                });
+                removed += pos - start;
+            }
+        }
+    }
+    if open.is_empty() {
+        Ok(out)
+    } else {
+        Err(unsupported())
+    }
+}
+
+/// `at` 앞의 저장 문단 끝에서 닫히는 표지 가운데 `wanted`가 있는가. `at`은 숨은 문단 경계나 목록의 끝이다.
+fn reaches(
+    items: &[TrackedAt],
+    at: usize,
+    pos: u32,
+    wanted: impl Fn(&TrackedItem) -> bool,
+) -> bool {
+    for entry in items[..at].iter().rev() {
+        if entry.pos != pos {
+            return false;
+        }
+        match &entry.item {
+            TrackedItem::Break(_) => return false,
+            TrackedItem::Hidden(f) => {
+                let width = length(f);
+                if f.tracking
+                    .iter()
+                    .flat_map(|t| &t.items)
+                    .any(|at| at.pos >= width && wanted(&at.item))
+                {
+                    return true;
+                }
+                // 글이 든 조각 앞의 표지는 문단 끝에 닿지 않는다.
+                if width > 0 {
+                    return false;
+                }
+            }
+            item if wanted(item) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn history(items: Vec<TrackedAt>) -> Option<Box<tc::ParagraphTracking>> {
+    (!items.is_empty()).then(|| {
+        Box::new(tc::ParagraphTracking {
+            items,
+            ..Default::default()
+        })
+    })
+}
+
+/// 문단 경계가 사라지면 앞쪽 범위는 더는 문단 끝을 덮지 않는다.
+fn forget_end(items: &mut [TrackedAt], pos: u32) {
+    for entry in items.iter_mut().rev().take_while(|e| e.pos == pos) {
+        if let TrackedItem::End { paraend, .. } = &mut entry.item {
+            *paraend = false;
+        }
+    }
+}
+
+/// 숨은 문단 경계를 되살려 뒤 문단을 나눈다.
+fn reopen(
+    paragraphs: &mut Vec<Paragraph>,
+    index: usize,
+    at: usize,
+    end_shape: Option<u32>,
+) -> Result<(), HwpError> {
+    let p = &mut paragraphs[index];
+    let mut left = p.tracking.take().ok_or_else(unsupported)?.items;
+    let mut following = left.split_off(at);
+    let TrackedAt {
+        pos,
+        item: TrackedItem::Break(head),
+    } = following.remove(0)
+    else {
+        return Err(unsupported());
+    };
+    let mut meta = head.capture_meta();
+    if let Some(flag) = meta.raw_header_extra.get_mut(10) {
+        *flag &= !1;
+    }
+    let mut right = split_exact(p, pos)?;
+    right.apply_meta(meta);
+    for entry in &mut following {
+        entry.pos = entry.pos.checked_sub(pos).ok_or_else(unsupported)?;
+    }
+    if let Some(char_shape_id) = end_shape {
+        // 문단 끝에만 붙어 있던 서식을 뒤 문단의 첫 글자와 섞지 않는다.
+        if p.char_shape_id_at(p.text.chars().count()) != Some(char_shape_id) {
+            p.char_shapes.retain(|shape| shape.start_pos < pos);
+            p.char_shapes.push(crate::model::paragraph::CharShapeRef {
+                start_pos: pos,
+                char_shape_id,
+            });
+        }
+    }
+    p.tracking = history(left);
+    right.tracking = history(following);
+    right.invalidate_layout_inputs();
+    paragraphs.insert(index + 1, right);
+    Ok(())
+}
+
+/// 넣은 문단 끝을 거절하면 뒤 문단과 잇는다. 통째로 넣은 문단은 뒤 문단의 서식을 건드리지 않고 없앤다.
+fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpError> {
+    if index + 1 >= paragraphs.len() {
+        return Ok(());
+    }
+    let p = &paragraphs[index];
+    let empty = p.text.is_empty()
+        && p.controls.is_empty()
+        && p.tracking
+            .iter()
+            .flat_map(|t| &t.items)
+            .all(|e| match &e.item {
+                TrackedItem::Hidden(f) => length(f) == 0,
+                TrackedItem::Break(_) => false,
+                _ => true,
+            });
+    if empty {
+        paragraphs.remove(index);
+        return Ok(());
+    }
+    if paragraphs[index + 1]
+        .controls
+        .iter()
+        .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+    {
+        return Err(unsupported());
+    }
+    let right = paragraphs.remove(index + 1);
+    paragraphs[index].merge_from(&right);
+    paragraphs[index].invalidate_layout_inputs();
+    Ok(())
+}
+
+/// 목록의 문단에서 결정한 변경의 범위를 모두 처리하고 그 수를 돌려준다.
+pub(super) fn resolve(
+    paragraphs: &mut Vec<Paragraph>,
+    decision: &Decision,
+) -> Result<usize, HwpError> {
+    let erase = (decision.kind == tc::INSERT) != decision.accept;
+    let mut count = 0;
+    for index in (0..paragraphs.len()).rev() {
+        let ends = Ends::of(&paragraphs[index], decision, erase);
+        let p = &mut paragraphs[index];
+        if erase || decision.hides(decision.kind, decision.id) {
+            while resolve_last(p, decision, erase)? {
+                count += 1;
+            }
+        } else {
+            count += strip(p, decision);
+        }
+        ends.apply(paragraphs, index, erase)?;
+    }
+    Ok(count)
+}
+
+/// 결정한 변경이 덮는 문단 끝. 글을 지우면 떨어져 있던 표지가 문단 끝에 닿으므로 글보다 먼저 정한다.
+struct Ends {
+    /// 숨은 문단 경계의 순서와, 그 끝에만 붙어 있던 글자 모양.
+    hidden: Vec<(usize, Option<u32>)>,
+    /// 보이는 문단 끝까지 덮는가.
+    visible: bool,
+}
+
+impl Ends {
+    fn of(p: &Paragraph, decision: &Decision, erase: bool) -> Self {
+        let mut ends = Self {
+            hidden: Vec::new(),
+            visible: false,
+        };
+        let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
+            return ends;
+        };
+        let insert = decision.kind == tc::INSERT;
+        // 삭제는 저장 문단의 끝에서 닫히면 그 끝도 지운다. 삽입은 문단 끝까지 넣었다고 적은 것만 해당한다.
+        let own =
+            |item: &TrackedItem| decision.is_mark(item, false) && (!insert || ends_paragraph(item));
+        let other = |item: &TrackedItem| {
+            !decision.is_mark(item, false)
+                && matches!(*item, TrackedItem::End { kind: tc::DELETE, change, .. }
+                    if decision.hides(tc::DELETE, change))
+        };
+        if insert && !erase {
+            return ends;
+        }
+        let breaks = items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e.item, TrackedItem::Break(_)));
+        for (order, (at, entry)) in breaks.enumerate() {
+            if reaches(items, at, entry.pos, own)
+                && (erase || !reaches(items, at, entry.pos, other))
+            {
+                let shape = items[..at].iter().rev().find_map(|e| match &e.item {
+                    TrackedItem::Hidden(f) if e.pos == entry.pos && length(f) == 0 => {
+                        f.char_shape_id_at(0)
+                    }
+                    _ => None,
+                });
+                ends.hidden.push((order, shape));
+            }
+        }
+        ends.visible = insert && reaches(items, items.len(), length(p), own);
+        ends
+    }
+
+    fn apply(
+        self,
+        paragraphs: &mut Vec<Paragraph>,
+        index: usize,
+        erase: bool,
+    ) -> Result<(), HwpError> {
+        if self.visible {
+            join_next(paragraphs, index)?;
+        }
+        for (order, shape) in self.hidden.into_iter().rev() {
+            let items = &mut paragraphs[index]
+                .tracking
+                .as_mut()
+                .ok_or_else(unsupported)?
+                .items;
+            let at = items
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(e.item, TrackedItem::Break(_)))
+                .nth(order)
+                .ok_or_else(unsupported)?
+                .0;
+            if erase {
+                drop_break(items, at);
+                if items.is_empty() {
+                    paragraphs[index].tracking = None;
+                }
+            } else {
+                reopen(paragraphs, index, at, shape)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 숨은 문단 경계를 없앤다. 앞 문단에 합쳐지는 문단의 서식 변경은 바꿀 문단이 없으므로 함께 뺀다.
+fn drop_break(items: &mut Vec<TrackedAt>, at: usize) {
+    let pos = items.remove(at).pos;
+    forget_end(&mut items[..at], pos);
+    let next = items[at..]
+        .iter()
+        .position(|e| matches!(e.item, TrackedItem::Break(_)))
+        .map_or(items.len(), |i| at + i);
+    let mut index = 0;
+    items.retain(|entry| {
+        let own = (at..next).contains(&index);
+        index += 1;
+        !own || !matches!(key(&entry.item), Some((_, tc::PARA_SHAPE, _, _)))
+    });
+}
+
+/// 보이는 글을 그대로 두는 결정은 표지만 뺀다.
+fn strip(p: &mut Paragraph, decision: &Decision) -> usize {
+    let Some(tracking) = &mut p.tracking else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut keep = |item: &TrackedItem| {
+        count += usize::from(decision.is_mark(item, false));
+        !decision.is_mark(item, false) && !decision.is_mark(item, true)
+    };
+    for entry in &mut tracking.items {
+        if let TrackedItem::Hidden(f) = &mut entry.item {
+            if let Some(inner) = &mut f.tracking {
+                inner.items.retain(|at| keep(&at.item));
+            }
+        }
+    }
+    tracking.items.retain(|at| keep(&at.item));
+    if tracking.items.is_empty() {
+        p.tracking = None;
+    }
+    if count > 0 {
+        p.invalidate_layout_inputs();
+    }
+    count
+}
+
+fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<bool, HwpError> {
+    let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
+        return Ok(false);
+    };
+    let Some(mut last) = items.iter().rposition(|e| decision.marks(e, false)) else {
+        return Ok(false);
+    };
+    let Some(mut first) = items[..=last].iter().rposition(|e| decision.marks(e, true)) else {
+        // 한글은 여는 짝이 없는 끝 표지를 남기기도 한다. 감싼 내용이 없으므로 표지만 뺀다.
+        strip(p, decision);
+        return Ok(true);
+    };
+    if items[first..=last]
+        .iter()
+        .any(|e| matches!(e.item, TrackedItem::Break(_)))
+    {
+        return Err(unsupported());
+    }
+    // 같은 글을 바깥에서 감싼 다른 변경의 표지까지 함께 본다.
+    while first > 0
+        && items[first - 1].pos == items[first].pos
+        && key(&items[first - 1].item).is_some()
+    {
+        first -= 1;
+    }
+    while items
+        .get(last + 1)
+        .is_some_and(|e| e.pos == items[last].pos && key(&e.item).is_some())
+    {
+        last += 1;
+    }
+    // 이 범위 뒤에 글 없이 숨은 문단 경계가 이어지는가.
+    let edge = items[last].pos;
+    let meets_break = items[last + 1..]
+        .iter()
+        .take_while(|e| {
+            e.pos == edge && !matches!(&e.item, TrackedItem::Hidden(f) if length(f) > 0)
+        })
+        .any(|e| matches!(e.item, TrackedItem::Break(_)));
+    let before = length(p);
+
+    let mut items = p.tracking.take().unwrap().items;
+    let mut tail = items.split_off(last + 1);
+    let mut marks = Vec::new();
+    let (mut shift, mut flat_end) = (0, 0);
+    for entry in items.split_off(first) {
+        let pos = entry.pos;
+        unfold(p, entry, &mut shift, &mut marks)?;
+        flat_end = pos + shift;
+    }
+    let end = marks
+        .iter()
+        .rposition(|m| decision.is_mark(&m.item, false))
+        .ok_or_else(unsupported)?;
+    let closing = marks.remove(end);
+    let begin = marks[..end]
+        .iter()
+        .rposition(|m| decision.is_mark(&m.item, true))
+        .ok_or_else(unsupported)?;
+    let (from, to) = (marks.remove(begin).pos, closing.pos);
+    let end = end - 1;
+    let ending = matches!(closing.item, TrackedItem::End { paraend: true, .. });
+    // 지우는 삽입이 문단 끝은 두고 글만 덮으면, 그 끝을 숨기는 다른 삭제는 남아야 한다.
+    let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
+    if erase {
+        if from < to
+            && cut(p, from, to)?
+                .controls
+                .iter()
+                .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+        {
+            return Err(unsupported());
+        }
+        if from < to || ending {
+            // 지운 글에만 걸린 다른 변경은 함께 사라진다. 남는 문단 끝까지 덮거나 그 끝을 숨기는 것은 남긴다.
+            let mut open: Vec<usize> = Vec::new();
+            let mut gone = vec![false; marks.len()];
+            for at in 0..marks.len() {
+                let Some((starts, kind, change, mark)) = key(&marks[at].item) else {
+                    continue;
+                };
+                if starts {
+                    open.push(at);
+                    continue;
+                }
+                let Some(pair) = open
+                    .iter()
+                    .rposition(|&o| key(&marks[o].item) == Some((true, kind, change, mark)))
+                else {
+                    continue;
+                };
+                let pair = open.remove(pair);
+                let (start, stop) = (marks[pair].pos, marks[at].pos);
+                let within = begin <= pair && at < end;
+                let keeps = (!ending && ends_paragraph(&marks[at].item))
+                    || (spares_end
+                        && stop == to
+                        && kind == tc::DELETE
+                        && decision.hides(kind, change));
+                let erased = from <= start && stop <= to && (within || start < stop) && !keeps;
+                gone[pair] = erased;
+                gone[at] = erased;
+            }
+            let mut gone = gone.into_iter();
+            marks.retain(|_| !gone.next().unwrap());
+        }
+        for mark in &mut marks {
+            mark.pos = if mark.pos >= to {
+                mark.pos - (to - from)
+            } else {
+                mark.pos.min(from)
+            };
+        }
+    }
+    items.extend(fold(p, marks, decision)?);
+    let after = length(p);
+    for entry in &mut tail {
+        entry.pos = entry.pos + after - before;
+    }
+    items.extend(tail);
+    p.tracking = history(items);
+    p.invalidate_layout_inputs();
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// 저장된 글자 하나와 그 글자를 덮는 변경 번호. 문단 끝은 `¶`다.
+    type Flow = Vec<(String, BTreeSet<u32>)>;
+
+    fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        tag.split_once(&format!(" {name}=\""))?
+            .1
+            .split_once('"')
+            .map(|found| found.0)
+    }
+
+    /// 엔진의 모델을 거치지 않고 저장된 XML만 읽어, 글자마다 걸린 변경을 센다.
+    fn flow(bytes: &[u8]) -> (Flow, BTreeMap<u32, String>) {
+        let mut file = crate::parser::hwpx::reader::HwpxReader::open(bytes).unwrap();
+        let header = file.read_file("Contents/header.xml").unwrap();
+        let records = header
+            .split("<hh:trackChange ")
+            .skip(1)
+            .map(|rest| {
+                let tag = format!(" {}", rest.split_once('>').unwrap().0);
+                let part = |name| attribute(&tag, name).unwrap_or_default().to_string();
+                (
+                    part("id").parse().unwrap(),
+                    ["type", "date", "authorID", "hide"].map(part).join("|"),
+                )
+            })
+            .collect();
+        let section = file.read_file("Contents/section0.xml").unwrap();
+        let (mut out, mut open) = (Flow::new(), Vec::<Vec<u32>>::new());
+        // 문단 끝까지 덮는 변경
+        let mut ends = Vec::<[BTreeSet<u32>; 2]>::new();
+        // 깊이마다 바로 앞 문단의 끝과, 거기서 닫힌 삭제
+        let mut previous = Vec::<(usize, BTreeSet<u32>)>::new();
+        let mut text = 0;
+        for piece in section.split('<').skip(1) {
+            let (tag, body) = piece.split_once('>').unwrap();
+            let name = tag.split([' ', '/']).next().unwrap();
+            let covers = |open: &[Vec<u32>]| open.iter().flatten().copied().collect();
+            match name {
+                "hp:p" => {
+                    // 삭제는 다음 문단이 앞에 합쳐져 숨은 경계일 때만 문단 끝을 덮는다.
+                    if attribute(tag, "merged") == Some("1") {
+                        if let Some((at, deletes)) = previous.get(open.len()).cloned() {
+                            out[at].1.extend(deletes);
+                        }
+                    }
+                    previous.truncate(open.len() + 1);
+                    open.push(Vec::new());
+                    ends.push([BTreeSet::new(), BTreeSet::new()]);
+                }
+                "hp:t" if !tag.ends_with('/') => text += 1,
+                "hp:insertBegin" | "hp:deleteBegin" => open
+                    .last_mut()
+                    .unwrap()
+                    .push(attribute(tag, "TcId").unwrap().parse().unwrap()),
+                "hp:insertEnd" | "hp:deleteEnd" => {
+                    let id = attribute(tag, "TcId").unwrap().parse().unwrap();
+                    let list = open.last_mut().unwrap();
+                    if let Some(at) = list.iter().rposition(|&o| o == id) {
+                        list.remove(at);
+                    }
+                    let [inserted, deleted] = ends.last_mut().unwrap();
+                    if name == "hp:deleteEnd" {
+                        deleted.insert(id);
+                    } else if attribute(tag, "paraend") == Some("1") {
+                        inserted.insert(id);
+                    }
+                }
+                "hp:tab" | "hp:lineBreak" | "hp:fwSpace" | "hp:nbSpace" | "hp:tbl" | "hp:pic" => {
+                    if !tag.starts_with('/') {
+                        ends.last_mut().unwrap()[1].clear();
+                        out.push((name.into(), covers(&open)));
+                    }
+                }
+                "" if tag == "/hp:t" => text -= 1,
+                "" if tag == "/hp:p" => {
+                    open.pop();
+                    let [mut end, deletes] = ends.pop().unwrap();
+                    end.extend(open.iter().flatten());
+                    previous.resize(open.len() + 1, Default::default());
+                    previous[open.len()] = (out.len(), deletes);
+                    out.push(("¶".into(), end));
+                }
+                _ => {}
+            }
+            if text > 0 && !body.is_empty() {
+                ends.last_mut().unwrap()[1].clear();
+                for c in body.chars() {
+                    out.push((c.into(), covers(&open)));
+                }
+            }
+        }
+        (out, records)
+    }
+
+    /// 변경 하나를 처리한 뒤 남아야 할 글과 다른 변경.
+    fn expected(flow: &Flow, id: u32, erase: bool) -> Flow {
+        flow.iter()
+            .filter(|(_, covers)| !erase || !covers.contains(&id))
+            .map(|(c, covers)| {
+                (
+                    c.clone(),
+                    covers.iter().copied().filter(|&o| o != id).collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn named(flow: &Flow, records: &BTreeMap<u32, String>) -> Vec<String> {
+        flow.iter()
+            .filter(|(c, _)| c != "¶")
+            .map(|(c, covers)| {
+                let mut names: Vec<_> = covers.iter().map(|id| records[id].as_str()).collect();
+                names.sort_unstable();
+                format!("{c}{names:?}")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deciding_one_change_keeps_the_others() {
+        let source = include_bytes!("../../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");
+        let mut core = DocumentCore::new_empty();
+        core.set_document(crate::parser::hwpx::parse_hwpx(source).unwrap());
+        let (before, records) =
+            flow(&crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap());
+        let mut wrong = Vec::new();
+        // 저장이 느려 일부만 대조한다. 모든 변경을 처리할 수 있는지는 아래 시험이 확인한다.
+        for (&id, record) in records.iter().step_by(13) {
+            let insert = record.starts_with("Insert|");
+            if !insert && !record.starts_with("Delete|") {
+                continue;
+            }
+            for accept in [true, false] {
+                let decided = match core.decided_document(id, accept, false) {
+                    Ok((decided, _)) => decided,
+                    Err(error) => {
+                        wrong.push(format!("{id} {accept} {record}: {error}"));
+                        continue;
+                    }
+                };
+                let (after, left) =
+                    flow(&crate::serializer::hwpx::serialize_hwpx(&decided).unwrap());
+                let want = expected(&before, id, insert != accept);
+                let (got, wanted) = (named(&after, &left), named(&want, &records));
+                if got != wanted {
+                    let at = got.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
+                    let near = |list: &[String]| {
+                        list.iter()
+                            .skip(at.saturating_sub(3))
+                            .take(7)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    wrong.push(format!(
+                        "{id} {accept} {record}: 글 {}/{}\n  결과 {}\n  정답 {}",
+                        got.len(),
+                        wanted.len(),
+                        near(&got),
+                        near(&wanted)
+                    ));
+                    continue;
+                }
+                let ends = |flow: &Flow| flow.iter().filter(|(c, _)| c == "¶").count();
+                if ends(&after) != ends(&want) {
+                    wrong.push(format!(
+                        "{id} {accept} {record}: 문단 {}/{}",
+                        ends(&after),
+                        ends(&want)
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+    }
+    #[test]
+    fn deciding_every_change_in_turn_leaves_only_the_chosen_text() {
+        let source = include_bytes!("../../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");
+        let mut core = DocumentCore::new_empty();
+        core.set_document(crate::parser::hwpx::parse_hwpx(source).unwrap());
+        let (before, records) =
+            flow(&crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap());
+        for accept in [true, false] {
+            let erased = if accept { "Delete|" } else { "Insert|" };
+            let want: Vec<_> = before
+                .iter()
+                .filter(|(_, covers)| !covers.iter().any(|id| records[id].starts_with(erased)))
+                .map(|(c, _)| c.clone())
+                .collect();
+            let mut core = DocumentCore::new_empty();
+            core.document = crate::parser::hwpx::parse_hwpx(source).unwrap();
+            while let Some(id) = tc::change_records(&core.document.doc_info)
+                .map(|r| r.data[0])
+                .collect::<Vec<_>>()
+                .iter()
+                .rposition(|kind| matches!(kind, 0x10 | 0x11))
+            {
+                core.document = core
+                    .decided_document(id as u32 + 1, accept, false)
+                    .unwrap_or_else(|error| panic!("{accept} {}: {error}", id + 1))
+                    .0;
+            }
+            let hwp = crate::serializer::serialize_document(&core.document).unwrap();
+            for document in [&core.document, &crate::parser::parse_hwp(&hwp).unwrap()] {
+                let (after, _) = flow(&crate::serializer::hwpx::serialize_hwpx(document).unwrap());
+                let got: Vec<_> = after.into_iter().map(|(c, _)| c).collect();
+                let at = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
+                assert!(
+                    got == want,
+                    "{accept} {}/{} {:?} | {:?}",
+                    got.len(),
+                    want.len(),
+                    &got[at.saturating_sub(20)..(at + 20).min(got.len())],
+                    &want[at.saturating_sub(20)..(at + 20).min(want.len())]
+                );
+            }
+        }
+    }
+}

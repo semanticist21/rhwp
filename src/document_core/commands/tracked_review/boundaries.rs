@@ -185,162 +185,6 @@ impl DocumentCore {
     }
 }
 
-/// 한 글자도 덮지 않고 문단 끝 하나만 덮는 표지 쌍만 구조 편집으로 처리한다.
-pub(super) fn resolve(
-    paragraphs: &mut Vec<Paragraph>,
-    id: u32,
-    kind: u8,
-    accept: bool,
-) -> Result<usize, HwpError> {
-    let mut count = 0;
-    for index in (0..paragraphs.len()).rev() {
-        loop {
-            let p = &paragraphs[index];
-            let Some(history) = p.tracking.as_ref() else {
-                break;
-            };
-            let Some((i, marker_count, deleted_end_shape)) = history
-                .items
-                .windows(2)
-                .enumerate()
-                .rev()
-                .find_map(|(i, items)| {
-                    if kind == tc::DELETE {
-                        if let Some((fragment, change)) =
-                            tc::ParagraphTracking::reopened_paragraph_deletion(items)
-                        {
-                            if change == id {
-                                return Some((i, 1, fragment.char_shape_id_at(0)));
-                            }
-                        }
-                    }
-                    (tc::ParagraphTracking::paragraph_end_pair(items) == Some((kind, id)))
-                        .then_some((i, 2, None))
-                })
-            else {
-                break;
-            };
-            let pos = history.items[i].pos;
-            let char_index = p.utf16_pos_to_char_idx(pos);
-            if axis(p, char_index) != pos || covered_by_other(&history.items[..i], id) {
-                return Err(unsupported());
-            }
-            if kind == tc::INSERT {
-                if index + 1 >= paragraphs.len()
-                    || char_index != p.text.chars().count()
-                    || (!accept
-                        && (paragraphs[index + 1]
-                            .controls
-                            .iter()
-                            .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
-                            || !plain_span(p, char_index, char_index)
-                            || !plain_span(&paragraphs[index + 1], 0, 0)))
-                {
-                    return Err(unsupported());
-                }
-                paragraphs[index]
-                    .tracking
-                    .as_mut()
-                    .unwrap()
-                    .items
-                    .drain(i..i + 2);
-                if !accept {
-                    let right = paragraphs.remove(index + 1);
-                    paragraphs[index].merge_from(&right);
-                }
-            } else if kind == tc::DELETE {
-                let boundary = i + marker_count;
-                let Some(TrackedAt {
-                    pos: next_pos,
-                    item: TrackedItem::Break(head),
-                }) = history.items.get(boundary)
-                else {
-                    return Err(unsupported());
-                };
-                if *next_pos != pos || (!accept && !plain_span(p, char_index, char_index)) {
-                    return Err(unsupported());
-                }
-                let mut meta = head.capture_meta();
-                if let Some(flag) = meta.raw_header_extra.get_mut(10) {
-                    *flag &= !1;
-                }
-                // 실제 분할은 글자와 인라인 개체가 함께 쓰는 캐럿 축을 받는다.
-                let split = text_to_logical_offset(p, char_index);
-                let following_start = boundary + 1;
-                if accept
-                    && history.items[following_start..]
-                        .iter()
-                        .take_while(|entry| !matches!(entry.item, TrackedItem::Break(_)))
-                        .any(|entry| {
-                            matches!(
-                                entry.item,
-                                TrackedItem::Begin {
-                                    kind: tc::PARA_SHAPE,
-                                    ..
-                                }
-                            )
-                        })
-                {
-                    return Err(HwpError::RenderError(
-                        "뒤 문단의 서식 변경을 먼저 수락하거나 거절해 주세요.".into(),
-                    ));
-                }
-                if !accept
-                    && (history.items[..i].iter().any(|m| m.pos > pos)
-                        || history.items[following_start..].iter().any(|m| m.pos < pos))
-                {
-                    return Err(unsupported());
-                }
-                let p = &mut paragraphs[index];
-                if accept {
-                    p.tracking.as_mut().unwrap().items.drain(i..following_start);
-                } else {
-                    // 경계에 겹친 양쪽의 숨은 원문은 보이는 글자 위치가 같다. 원래 저장 순서로 나눈다.
-                    let mut left = p.tracking.take().unwrap();
-                    let mut following = left.items.split_off(following_start);
-                    left.items.truncate(i);
-                    for item in &mut following {
-                        item.pos -= pos;
-                    }
-                    let mut right = p.split_at(split);
-                    if let Some(char_shape_id) = deleted_end_shape {
-                        if p.char_shape_id_at(char_index) != Some(char_shape_id) {
-                            // 문단 끝에만 붙어 있던 서식을 뒤 문단의 첫 글자와 섞지 않는다.
-                            let at = axis(p, char_index);
-                            p.char_shapes.retain(|shape| shape.start_pos < at);
-                            p.char_shapes.push(crate::model::paragraph::CharShapeRef {
-                                start_pos: at,
-                                char_shape_id,
-                            });
-                        }
-                    }
-                    right.apply_meta(meta);
-                    p.tracking = (!left.items.is_empty()).then_some(left);
-                    right.tracking = (!following.is_empty()).then(|| {
-                        Box::new(tc::ParagraphTracking {
-                            items: following,
-                            ..Default::default()
-                        })
-                    });
-                    paragraphs.insert(index + 1, right);
-                }
-            } else {
-                return Err(unsupported());
-            }
-            if paragraphs[index]
-                .tracking
-                .as_ref()
-                .is_some_and(|t| t.items.is_empty())
-            {
-                paragraphs[index].tracking = None;
-            }
-            paragraphs[index].invalidate_layout_inputs();
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,17 +415,15 @@ mod tests {
             core.export_hwpx_native().unwrap(),
         ] {
             let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
-            let format_review = reopened.format_change_review_json(1).unwrap();
-            let format = serde_json::from_str::<serde_json::Value>(&format_review).unwrap();
+            let format = serde_json::from_str::<serde_json::Value>(
+                &reopened.format_change_review_json(1).unwrap(),
+            )
+            .unwrap();
             assert_eq!(format["canDecide"], true);
-            let before = reopened.export_hwpx_native().unwrap();
-            let error = reopened.decide_text_change(2, true).unwrap_err();
-            assert!(error.to_string().contains("뒤 문단의 서식 변경"));
-            assert_eq!(reopened.export_hwpx_native().unwrap(), before);
-            assert_eq!(
-                reopened.format_change_review_json(1).unwrap(),
-                format_review
-            );
+            // 문단 합치기를 수락하면 뒤 문단이 사라지므로 그 문단의 서식 변경도 함께 사라진다.
+            let (joined, _) = reopened.decided_document(2, true, false).unwrap();
+            assert_eq!(joined.sections[0].paragraphs.len(), 1);
+            assert_eq!(tc::change_records(&joined.doc_info).count(), 0);
 
             reopened.decide_text_change(2, false).unwrap();
             let ps = &reopened.document.sections[0].paragraphs;

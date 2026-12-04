@@ -2710,10 +2710,24 @@ impl Paragraph {
     /// 모두 지운 블록 책갈피가 나누는 자리에 있으면 시작은 앞 문단 끝에 남기고 끝 표지만 새 문단 맨
     /// 앞으로 보내 블록이 문단 나누기를 품게 한다.
     pub fn split_at_with(&mut self, char_offset: usize, enter: bool) -> Paragraph {
+        self.split_inner(char_offset, enter, None)
+    }
+
+    /// 저장 스트림의 UTF-16 자리에서 나눈다. 캐럿이 구분하지 못하는 떠 있는 개체와 구조 컨트롤 사이도
+    /// 나누며, 컨트롤은 종류와 관계없이 자기 자리를 따라간다.
+    pub(crate) fn split_at_stream(&mut self, pos: u32) -> Paragraph {
+        self.split_inner(0, false, Some(pos))
+    }
+
+    fn split_inner(&mut self, char_offset: usize, enter: bool, stream: Option<u32>) -> Paragraph {
         self.layout_object_projection = false;
         self.layout_float_band = false;
         let control_positions = self.split_logical_control_positions();
-        let split_pos = self.split_text_pos_for_logical_offset(char_offset, &control_positions);
+        let stream_positions = stream.map(|_| self.control_utf16_positions());
+        let split_pos = match stream {
+            Some(pos) => self.char_offsets.partition_point(|&at| at < pos),
+            None => self.split_text_pos_for_logical_offset(char_offset, &control_positions),
+        };
         let nb_spaces = self.materialized_nb_space_controls();
         let new_nb_spaces = nb_spaces
             .iter()
@@ -2781,6 +2795,9 @@ impl Paragraph {
             .iter()
             .enumerate()
             .map(|(ci, ctrl)| {
+                if let (Some(pos), Some(positions)) = (stream, &stream_positions) {
+                    return positions.get(ci).is_none_or(|&at| at >= pos);
+                }
                 ((Self::is_split_movable_control(ctrl)
                     && control_positions.get(ci).copied().unwrap_or(usize::MAX) >= char_offset)
                     || self
@@ -2800,7 +2817,9 @@ impl Paragraph {
             .collect();
 
         // 분할 지점의 UTF-16 위치
-        let utf16_split: u32 = if split_pos < self.char_offsets.len() {
+        let utf16_split: u32 = if let Some(pos) = stream {
+            pos
+        } else if split_pos < self.char_offsets.len() {
             // 나누는 글자 바로 앞 갭에서 새 문단으로 가는 슬롯(옮기는 컨트롤, 그 글자의 제목
             // 차례 표시)은 새 문단 첫 글자 앞에 남긴다. 남기지 않으면 `앞[각주]뒤` 를 각주
             // 앞에서 나눈 새 문단이 `뒤[각주]` 가 된다. 그 글자 위치로 보고되는 컨트롤 가운데
