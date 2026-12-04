@@ -127,6 +127,7 @@ impl TypesetEngine {
                 table,
                 r,
                 (st.base_available_height() - header_overhead).max(0.0),
+                v.avail_for_rows - consumed - cs_before,
                 self.dpi,
             );
         let avail_for_rows = v.plain_row_available_height(owns_plain_row_frame, plain_body_band);

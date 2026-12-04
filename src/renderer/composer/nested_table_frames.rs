@@ -1,7 +1,11 @@
 //! 저장 줄 없는 셀 문단의 인라인 표 크기를 현재 줄 구성에 전달한다.
 
 use super::{ComposedParagraph, ResolvedStyleSet, SingleLineOverflowCache};
-use crate::model::{control::Control, paragraph::Paragraph, table::Table};
+use crate::model::{
+    control::{Control, UnknownControl},
+    paragraph::Paragraph,
+    table::Table,
+};
 
 pub(crate) fn table_cells_have_no_stored_lines(table: &Table) -> bool {
     !table.cells.is_empty()
@@ -139,6 +143,17 @@ pub(crate) fn recompose_cell_lines_with_nested_tables_with_storage<S: crate::sto
             for &(index, height) in &heights {
                 if let Control::Table(table) = &mut paragraph.controls[index] {
                     table.common.height = height;
+                }
+            }
+            // 떠 있는 그림·도형은 줄 안에서 자리를 차지하지 않고 따로 놓인다. 그대로 두면 줄 구성이
+            // 사양해 인라인 표들이 옛 선언 폭으로 한 줄에 몰린다. 제어 문자 자리만 남긴다.
+            for control in &mut paragraph.controls {
+                if matches!(control, Control::Picture(_) | Control::Shape(_))
+                    && !control.is_treat_as_char_object()
+                {
+                    *control = Control::Unknown(UnknownControl {
+                        ctrl_id: crate::parser::tags::CTRL_GEN_SHAPE,
+                    });
                 }
             }
             projected = Some(paragraph);

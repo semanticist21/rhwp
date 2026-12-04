@@ -278,18 +278,42 @@ pub(in crate::renderer::typeset) fn ordinary_band_row_shape(
 /// 한/글 12.30은 이 행을 어느 쪽에도 통째로 넣지 못하므로 내용이 끝난 뒤에도 선언 높이의
 /// 빈 띠를 쪽 아래 닫는 선에서 자르고 남은 몫을 다음 쪽 첫머리로 잇는다(2×2 표 칸 112964HU
 /// = 1506px: 한/글 인쇄 57.3 · 867.8 · 581.0px 로 세 쪽에 걸쳐 그린다).
+/// 칸 그림이 이 쪽에 남은 높이(`rest`) 안에 다 들어가면 같은 띠에서 자른다(한/글 12.30도
+/// 그런 칸에 그림을 넣으면 표를 쪽 아래에서 자르고 남은 띠를 다음 쪽으로 잇는다).
 pub(in crate::renderer::typeset) fn declared_row_exceeds_page(
     table: &crate::model::table::Table,
     row: usize,
     fresh_budget: f64,
+    rest: f64,
     dpi: f64,
 ) -> bool {
-    row_content_is_line_units_only(table, row)
-        && table
-            .cells
-            .iter()
-            .filter(|cell| cell.row as usize == row)
-            .all(|cell| cell.row_span == 1 && cell.height < 0x8000_0000)
+    row_content_is_line_units_or(table, row, |cell, paragraph, control| {
+        let Control::Picture(picture) = control else {
+            return false;
+        };
+        let common = &picture.common;
+        if !common.treat_as_char && common.vert_rel_to != crate::model::shape::VertRelTo::Para {
+            return false;
+        }
+        let top = i64::from(cell.effective_padding(&table.padding).top)
+            + paragraph
+                .line_segs
+                .first()
+                .map_or(0, |line| i64::from(line.vertical_pos.max(0)));
+        let offset = if common.treat_as_char {
+            0
+        } else {
+            i64::from(
+                crate::renderer::float_placement::signed_hwpunit(common.vertical_offset).max(0),
+            )
+        };
+        let bottom = top + offset + i64::from(common.height);
+        crate::renderer::hwpunit_to_px(bottom.min(i64::from(i32::MAX)) as i32, dpi) <= rest
+    }) && table
+        .cells
+        .iter()
+        .filter(|cell| cell.row as usize == row)
+        .all(|cell| cell.row_span == 1 && cell.height < 0x8000_0000)
         && declared_row_height_px(table, row, dpi) > fresh_budget + 0.5
 }
 
@@ -305,24 +329,38 @@ fn declared_row_height_px(table: &crate::model::table::Table, row: usize, dpi: f
 
 /// 행의 칸들이 글줄 유닛 밖의 개체(표·도형·그림·수식·양식·각주/미주)를 품지 않는가.
 fn row_content_is_line_units_only(table: &crate::model::table::Table, row: usize) -> bool {
+    row_content_is_line_units_or(table, row, |_, _, _| false)
+}
+
+/// 위와 같되, `accepts` 가 받는 개체는 품어도 된다.
+fn row_content_is_line_units_or(
+    table: &crate::model::table::Table,
+    row: usize,
+    accepts: impl Fn(&crate::model::table::Cell, &crate::model::paragraph::Paragraph, &Control) -> bool,
+) -> bool {
     table
         .cells
         .iter()
         .filter(|cell| cell.row as usize == row)
-        .flat_map(|cell| cell.paragraphs.iter())
-        .flat_map(|paragraph| paragraph.controls.iter())
-        .all(|control| {
-            !matches!(
-                control,
-                Control::Table(_)
-                    | Control::Shape(_)
-                    | Control::Picture(_)
-                    | Control::Equation(_)
-                    | Control::Form(_)
-                    | Control::Footnote(_)
-                    | Control::Endnote(_)
-                    | Control::Unknown(_)
-            )
+        .flat_map(|cell| cell.paragraphs.iter().map(move |para| (cell, para)))
+        .flat_map(|(cell, para)| {
+            para.controls
+                .iter()
+                .map(move |control| (cell, para, control))
+        })
+        .all(|(cell, para, control)| {
+            accepts(cell, para, control)
+                || !matches!(
+                    control,
+                    Control::Table(_)
+                        | Control::Shape(_)
+                        | Control::Picture(_)
+                        | Control::Equation(_)
+                        | Control::Form(_)
+                        | Control::Footnote(_)
+                        | Control::Endnote(_)
+                        | Control::Unknown(_)
+                )
         })
 }
 

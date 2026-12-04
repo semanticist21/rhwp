@@ -1126,11 +1126,14 @@ impl TypesetEngine {
         // 재설정한다. #1860 의 budget_para_start_height 는 별도 예산 계약이므로 불변이다.
         let mut placement_para_start_height = para_start_height;
         let mut sibling_anchor_stays_in_previous_column = false;
+        // 나누지 않는 표도 앞 표의 이어진 조각 아래에 들어가지 않으면 통째로 다음 쪽에 놓인다.
+        let moves_whole = match table.layout_page_break() {
+            crate::model::table::TablePageBreak::RowBreak => true,
+            crate::model::table::TablePageBreak::None => page_has_table_continuation,
+            crate::model::table::TablePageBreak::CellBreak => false,
+        };
         if is_para_topbottom_float(&table.common)
-            && matches!(
-                table.layout_page_break(),
-                crate::model::table::TablePageBreak::RowBreak
-            )
+            && moves_whole
             && has_preceding_coanchored_float
             && !st.current_items.is_empty()
             && st.current_height + table_total > available

@@ -1199,9 +1199,17 @@ impl TypesetEngine {
                 // 스캔이 인증한 빈 종료 상자는 줄 유닛을 모두 소비한 뒤에도 물리 공간을 소유한다.
                 && !input.closes_blank_source_row()
                 // 재조판한 선언 잔여는 마지막 내용 유닛 뒤에도 실제 물리 공간을 차지한다.
-                // 이 프레임을 작은 빈 조각으로 간주해 지우지 않는다.
+                // 이 프레임을 작은 빈 조각으로 간주해 지우지 않는다. 새 쪽보다 큰 선언 행의
+                // 흡수 한도를 넘는 빈 띠도 같다(한/글 12.30은 22px 띠를 다음 쪽 첫머리에 그린다).
                 && !(start_row_height_override.is_some()
-                    && layout_engine.row_uses_reflow_physical_frame(table, cursor_row))
+                    && (layout_engine.row_uses_reflow_physical_frame(table, cursor_row)
+                        || table::scan::row::declared_row_exceeds_page(
+                            table,
+                            cursor_row,
+                            (st.base_available_height() - header_overhead).max(0.0),
+                            f64::MAX,
+                            self.dpi,
+                        )))
                 && !start_cut.is_empty()
                 && !start_cut_is_block
                 && mt.allows_row_break_split()

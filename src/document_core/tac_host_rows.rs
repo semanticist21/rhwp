@@ -178,6 +178,18 @@ impl DocumentCore {
             }
             Some(_) => return false,
         };
+        // 저장 줄이 없는 문단(표 크기를 바꾼 뒤 등)은 줄을 맞출 것 없이 표 높이만 다시 정한다. 옛
+        // 높이로 저장하면 다시 열 때 표를 그 높이로 눌러 앞 쪽에 끼워 넣는다.
+        if crate::renderer::para_has_no_stored_line_segs(para) {
+            let content = i64::from(px_to_hwpunit(measured_px, self.dpi)) - caption_hu;
+            let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+            if let (Ok(content @ 1..), Some(Control::Table(table))) =
+                (u32::try_from(content), para.controls.get_mut(control_idx))
+            {
+                table.sync_ctrl_height(content);
+            }
+            return false;
+        }
         // 표 외곽 상자 전체가 그 줄의 글자 높이일 때만 표가 그 저장 줄을 소유한다.
         let Some(row) = control_line_seg_index(para, control_idx) else {
             return false;
