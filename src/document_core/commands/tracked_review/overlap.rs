@@ -51,7 +51,7 @@ struct Mark {
 }
 
 fn length(p: &Paragraph) -> u32 {
-    p.char_count.saturating_sub(1)
+    p.stream_len()
 }
 
 /// 저장 축의 정확한 자리에서 나눈다. 필드나 다른 영역을 가르거나 자리가 어긋나면 거절한다.
@@ -641,6 +641,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     items.extend(tail);
     p.tracking = history(items);
     p.invalidate_layout_inputs();
+    p.char_count = after + 1;
     Ok(true)
 }
 
@@ -851,6 +852,46 @@ mod tests {
         resolve(&mut paragraphs, &decision).unwrap();
         assert_eq!(paragraphs[0].text, "라마바");
         assert!(paragraphs[0].tracking.is_none());
+    }
+
+    #[test]
+    fn changes_after_a_note_number_are_decided() {
+        let when = "2026-12-02T06:15:00Z";
+        for accept in [true, false] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, "본문").unwrap();
+            core.insert_footnote_native(0, 0, 1).unwrap();
+            let note = core.document.sections[0].paragraphs[0]
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Footnote(_)))
+                .unwrap();
+            let path = [(note, 0, 0)];
+            let p = core.code_paragraph_mut(0, 0, &path).unwrap();
+            let (number, start) = (p.text.clone(), p.text.chars().count());
+            p.insert_text_at(start, "하나둘");
+            for (from, to, new) in [(start + 1, start + 1, "글"), (start + 3, start + 4, "")] {
+                core.record_text_edit(0, 0, &path, from, to, new, "김", when, false)
+                    .unwrap();
+            }
+            let hwp = crate::serializer::serialize_document(&core.document).unwrap();
+            let hwpx = crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap();
+            for document in [
+                crate::parser::parse_hwp(&hwp).unwrap(),
+                crate::parser::hwpx::parse_hwpx(&hwpx).unwrap(),
+                core.document.clone(),
+            ] {
+                let mut core = DocumentCore::new_empty();
+                core.set_document(document);
+                core.decide_text_change(1, accept).unwrap();
+                core.decide_text_change(1, accept).unwrap();
+                let p = core.code_paragraph_mut(0, 0, &path).unwrap();
+                let left = if accept { "하글나" } else { "하나둘" };
+                assert_eq!(p.text, format!("{number}{left}"));
+                assert_eq!(p.char_count, p.stream_len() + 1);
+            }
+        }
     }
 
     #[test]

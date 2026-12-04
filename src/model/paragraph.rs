@@ -1268,6 +1268,26 @@ impl Paragraph {
         })
     }
 
+    /// 글과 컨트롤이 실제로 차지하는 저장 폭. 자동 번호의 자리 글자는 번호의 8유닛에 들어 따로 세지 않는다.
+    /// 나누기·합치기가 어림한 `char_count`와 달리 자동 번호가 든 문단에서도 맞는다.
+    pub(crate) fn stream_len(&self) -> u32 {
+        let positions = self.control_text_positions();
+        let trailing = self.trailing_auto_number(&positions);
+        let chars: Vec<char> = self.text.chars().collect();
+        let owned = (0..self.controls.len())
+            .filter(|&ci| {
+                Some(ci) == trailing
+                    || positions.get(ci).is_some_and(|&at| {
+                        self.control_owns_char(ci, at, &chars, &self.char_offsets)
+                    })
+            })
+            .count();
+        let slots = self.controls.len() + self.field_ranges.len() + self.orphan_field_ends.len();
+        chars.iter().map(|&c| Self::char_stream_len(c)).sum::<u32>()
+            + slots as u32 * CTRL_CHAR_CODE_UNITS
+            - owned as u32
+    }
+
     /// `idx` 번째 글자가 끝나는 스트림 위치. 문단 끝 자동 번호의 자리표(마지막 글자)는 번호의
     /// 8유닛을 함께 차지한다 ([`Self::trailing_auto_number`]).
     fn char_stream_end(
