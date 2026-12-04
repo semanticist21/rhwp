@@ -4047,7 +4047,7 @@ pub struct LayoutEngine {
     /// (x, y, width, height). 미설정 시 (0, 0, 0, 0) — 호출부에서 col_area로 폴백.
     current_body_area: std::cell::Cell<(f64, f64, f64, f64)>,
     /// 셀 제한을 해제한 NO_LS 자식이 참조하는 외부 호스트 문단 원점.
-    reflow_block_host_anchor: std::cell::Cell<Option<(f64, f64)>>,
+    reflow_block_host_anchor: std::cell::Cell<Option<table_layout::TableHostAnchor>>,
     /// 현재 페이지의 물리 높이 (px).
     ///
     /// [#3637] 셀 안 넘침 진단의 기준선이다. 본문 하단이 아니라 **쪽 하단**이어야 한다 —
@@ -14010,9 +14010,30 @@ impl LayoutEngine {
                 col_area.width,
                 self.dpi,
             );
+            // 앞 표를 피해 내려간 문단은 조판이 확정한 표·줄 자리에서 문단 위끝을 되찾는다.
+            let host_para_y = if let Some(placement) = flow_placement {
+                (para.line_segs.len() <= 1).then_some(placement.y)
+            } else {
+                ctx.paragraph_float_placements
+                    .get(&(para_index, control_index))
+                    .filter(|_| is_first_empty_para_float_control)
+                    .map(|placement| {
+                        let above = i32::from(t.outer_margin_top)
+                            + signed_hwpunit(t.common.vertical_offset);
+                        placement.table_top - hwpunit_to_px(above, self.dpi)
+                    })
+            }
+            .map_or(para_y_for_table, |y| col_area.y + y);
             // 여백·이동이 반영된 표 원점과 원래 문단 앵커를 구분한다.
-            let _host_scope =
-                self.reflow_block_host_scope(true, col_area.x + effective_margin, para_y_for_table);
+            let _host_scope = self.reflow_block_host_scope(
+                true,
+                table_layout::TableHostAnchor {
+                    column: (col_area.x, col_area.width),
+                    margins: (effective_margin, margin_right),
+                    table_y: para_y_for_table,
+                    para_y: Some(host_para_y),
+                },
+            );
             let table_y_before = y_offset;
             let tbl_is_square = matches!(t.common.text_wrap, crate::model::shape::TextWrap::Square);
             // [#4533 ⑥] '위 예약' Square float — 저장 사다리가 표 공간을

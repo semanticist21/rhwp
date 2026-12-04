@@ -11,6 +11,7 @@ mod plain_cell_flow;
 mod reflow_block_frames;
 mod reflow_external_cut;
 mod reflow_external_flow;
+pub(in crate::renderer::layout) use reflow_block_frames::TableHostAnchor;
 pub(in crate::renderer) use reflow_block_frames::{ReflowMeasurementScope, ScanMeasureCache};
 pub(in crate::renderer) use reflow_external_cut::ReflowExternalCutFrame;
 mod reflow_fragment_content;
@@ -4101,8 +4102,14 @@ impl LayoutEngine {
         let _rows = self.table_rows_scope(table);
         let _host = self.reflow_block_host_scope(
             depth == 0 && enclosing_cell_ctx.is_none(),
-            col_area.x + host_margin_left,
-            y_start,
+            TableHostAnchor {
+                column: (col_area.x, col_area.width),
+                margins: (host_margin_left, host_margin_right),
+                table_y: y_start,
+                para_y: para_y.or_else(|| {
+                    Some(y_start - hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi))
+                }),
+            },
         );
         self.layout_table_with_wrapper_margin(
             tree,
@@ -9984,6 +9991,8 @@ impl LayoutEngine {
                                 pic_y,
                                 self.dpi,
                             );
+                            let host_origin = self.cell_object_host_origin(&pic.common, pic_w);
+                            let (pic_x, pic_y) = host_origin.unwrap_or((pic_x, pic_y));
                             let pic_x = pic_x + picture_box.map_or(0.0, |frame| frame.margin_left);
                             let pic_y = pic_y + picture_box.map_or(0.0, |frame| frame.margin_top);
                             let pic_area = LayoutRect {
@@ -10000,6 +10009,7 @@ impl LayoutEngine {
                             // [Task #1151 v4] 셀 안 부동 그림에도 바깥 문단 번호,
                             // 내부 그림 개체 번호와 셀 문맥을 전달한다.
                             let picture_parent = if detached_from_inline_table_flow
+                                || host_origin.is_some()
                                 || unrestricted_take_place_cell_float
                             {
                                 &mut *table_node
@@ -10020,6 +10030,7 @@ impl LayoutEngine {
                                 styles,
                             );
                             if matches!(pic.common.text_wrap, TextWrap::Square)
+                                && host_origin.is_none()
                                 && !detached_from_inline_table_flow
                                 && !unrestricted_take_place_cell_float
                             {

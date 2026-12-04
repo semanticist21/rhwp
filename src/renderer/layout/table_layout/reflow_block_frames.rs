@@ -7,8 +7,20 @@ use crate::renderer::float_placement::{ReflowBlockCellFlow, ReflowBlockOrigin};
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::page_layout::LayoutRect;
 
+/// 표를 둔 바깥 문단의 자리.
+#[derive(Clone, Copy)]
+pub(in crate::renderer::layout) struct TableHostAnchor {
+    /// 문단이 놓인 단의 (왼쪽, 폭).
+    pub column: (f64, f64),
+    /// 문단의 (왼쪽, 오른쪽) 여백.
+    pub margins: (f64, f64),
+    pub table_y: f64,
+    /// 문단 위끝. 앞 쪽에서 이어진 표 조각에는 없다.
+    pub para_y: Option<f64>,
+}
+
 pub(in crate::renderer::layout) struct ReflowBlockHostScope<'a> {
-    slot: &'a std::cell::Cell<Option<(f64, f64)>>,
+    slot: &'a std::cell::Cell<Option<TableHostAnchor>>,
 }
 
 /// 문서가 바뀌지 않는 한 범위에서 반복되는 전체 측정을 담는다.
@@ -260,16 +272,50 @@ impl LayoutEngine {
     pub(in crate::renderer::layout) fn reflow_block_host_scope(
         &self,
         root: bool,
-        x: f64,
-        y: f64,
+        anchor: TableHostAnchor,
     ) -> Option<ReflowBlockHostScope<'_>> {
         if !root || self.reflow_block_host_anchor.get().is_some() {
             return None;
         }
-        self.reflow_block_host_anchor.set(Some((x, y)));
+        self.reflow_block_host_anchor.set(Some(anchor));
         Some(ReflowBlockHostScope {
             slot: &self.reflow_block_host_anchor,
         })
+    }
+
+    /// 칸 틀을 벗어난 개체의 왼쪽 위. 표를 둔 바깥 문단과 단을 기준으로 한다.
+    pub(in crate::renderer::layout) fn cell_object_host_origin(
+        &self,
+        common: &crate::model::shape::CommonObjAttr,
+        width: f64,
+    ) -> Option<(f64, f64)> {
+        use crate::model::shape::{HorzAlign, HorzRelTo, VertAlign};
+        if !crate::renderer::float_placement::leaves_cell_frame(common)
+            || !matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+        {
+            return None;
+        }
+        let host = self.reflow_block_host_anchor.get()?;
+        let (left, frame) = match common.horz_rel_to {
+            HorzRelTo::Paper => (0.0, self.current_paper_width.get()),
+            HorzRelTo::Page => {
+                let body = self.current_body_area.get();
+                (body.0, body.2)
+            }
+            HorzRelTo::Column => host.column,
+            HorzRelTo::Para => (
+                host.column.0 + host.margins.0,
+                host.column.1 - host.margins.0 - host.margins.1,
+            ),
+        };
+        let offset = hwpunit_to_px(common.horizontal_offset as i32, self.dpi);
+        let x = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+            HorzAlign::Right | HorzAlign::Outside => left + frame - width - offset,
+            HorzAlign::Center => left + (frame - width) / 2.0 + offset,
+            _ => left + offset,
+        };
+        let y = host.para_y? + hwpunit_to_px(common.vertical_offset as i32, self.dpi);
+        Some((x, y))
     }
 
     /// 빈 재조판 호스트의 글자 높이가 아니라 실제 첫 소유 유닛의 컷 높이.
@@ -462,10 +508,11 @@ impl LayoutEngine {
         let offset = hwpunit_to_px(table.common.horizontal_offset as i32, self.dpi);
         let margin_left = hwpunit_to_px(i32::from(table.outer_margin_left), self.dpi);
         if origin.host_relative {
-            let (x, y) = self.reflow_block_host_anchor.get()?;
+            let host = self.reflow_block_host_anchor.get()?;
             return Some((
-                Some(x + offset + margin_left),
-                y + origin.top
+                Some(host.column.0 + host.margins.0 + offset + margin_left),
+                host.table_y
+                    + origin.top
                     + if opens_outer_top {
                         hwpunit_to_px(i32::from(table.outer_margin_top), self.dpi)
                     } else {

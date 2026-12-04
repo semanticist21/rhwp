@@ -47,6 +47,7 @@ pub(super) fn frame(
                 _ => continue,
             };
             if common.treat_as_char
+                || super::leaves_cell_frame(common)
                 || matches!(
                     common.text_wrap,
                     TextWrap::BehindText | TextWrap::InFrontOfText

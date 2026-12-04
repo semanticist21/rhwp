@@ -132,10 +132,15 @@ fn assert_case(key: &str) {
     // 동일한 원본 좌표도 중심/너비 연산 뒤에는 약 1e-14px 달라질 수 있다.
     // 관계는 원본의 정수 HWPUNIT 격자에서, 독립 Print 좌표는 위 ±2px로 검사한다.
     let source_unit = |px: f64| (px * 7200.0 / 96.0).round() as i64;
+    // 종이에 놓은 표라도 '쪽 영역 안으로 제한'을 끈 그림은 표를 둔 본문 문단에서 시작한다.
+    let start = match key {
+        "floating-page-order" | "floating-picture-z2" => (8504, 9920),
+        _ => (source_unit(cell.bbox.x), source_unit(cell.bbox.y)),
+    };
     assert_eq!(
         (source_unit(image.bbox.x), source_unit(image.bbox.y)),
-        (source_unit(cell.bbox.x), source_unit(cell.bbox.y)),
-        "{key}: 원본의 0 offset 그림이 셀에서 시작한다: image={:?}, cell={:?}",
+        start,
+        "{key}: 원본의 0 offset 그림이 제 기준에서 시작한다: image={:?}, cell={:?}",
         image.bbox,
         cell.bbox
     );

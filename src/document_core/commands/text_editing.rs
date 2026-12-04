@@ -316,6 +316,17 @@ fn cell_paragraph_gap(
     crate::renderer::px_to_hwpunit(spacing_after + spacing_before, dpi)
 }
 
+/// 칸 글을 밀어내는 개체. 칸 틀을 벗어나 바깥 문단에 놓이는 개체는 밀지 않는다.
+fn wraps_cell_text(control: &Control) -> bool {
+    let common = match control {
+        Control::Picture(picture) => &picture.common,
+        Control::Shape(shape) => shape.common(),
+        _ => return false,
+    };
+    super::footnote_ops::wraps_text(control)
+        && !crate::renderer::float_placement::leaves_cell_frame(common)
+}
+
 /// 칸 글을 그 안 문단 기준 어울림 개체 둘레로 접는다. 한컴 12.30은 개체 옆에 남은 폭에 글을 두고,
 /// 넣을 폭이 없으면 개체 아래로 내린다. 글 없는 그림 문단의 줄은 폭 없이 제자리에 두고 다음 문단을 개체
 /// 아래에서 시작한다. 개체가 떠나 좁은 줄이 남은 문단은 전폭으로 되돌린다. 접은 줄이 있으면 true다.
@@ -326,7 +337,7 @@ pub(super) fn wrap_area_text_around_objects(
     dpi: f64,
     is_hwp3_variant: bool,
 ) -> bool {
-    use super::footnote_ops::{publish_float_band, wraps_text};
+    use super::footnote_ops::publish_float_band;
     // 저장 줄이 없는 칸은 문단마다 제 원점에서 시작할 수 있어 모든 줄을 다시 낸다.
     if paragraphs
         .iter()
@@ -363,7 +374,7 @@ pub(super) fn wrap_area_text_around_objects(
                 ))
         });
         let last = index + 1 == paragraphs.len();
-        let host = paragraphs[index].controls.iter().any(wraps_text)
+        let host = paragraphs[index].controls.iter().any(wraps_cell_text)
             && (!last || has_flow(&paragraphs[index]));
         let range = host
             .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi))
@@ -434,7 +445,7 @@ pub(super) fn wrap_unstored_area_text(
     if width_px <= 0.0
         || !paragraphs.iter().any(|para| {
             crate::renderer::para_has_no_stored_line_segs(para)
-                && para.controls.iter().any(super::footnote_ops::wraps_text)
+                && para.controls.iter().any(wraps_cell_text)
         })
     {
         return false;
@@ -4347,14 +4358,13 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) {
-        use super::footnote_ops::wraps_text;
         // 글 입력마다 지나는 길이다. 밀어낼 개체가 없는 칸은 바로 끝낸다.
         let wrapped = self
             .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
             .is_ok_and(|paragraphs| {
                 paragraphs
                     .iter()
-                    .any(|para| para.layout_float_band || para.controls.iter().any(wraps_text))
+                    .any(|para| para.layout_float_band || para.controls.iter().any(wraps_cell_text))
             });
         if !wrapped {
             return;

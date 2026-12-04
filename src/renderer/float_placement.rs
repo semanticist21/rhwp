@@ -3096,6 +3096,13 @@ fn detached_from_anchor_line(common: &crate::model::shape::CommonObjAttr) -> boo
 /// 밖이다(칸 안 사례 없음, 종전 회계 유지).
 pub(crate) fn cell_object_detached_from_cell_flow(common: &CommonObjAttr) -> bool {
     detached_from_anchor_line(common) && !matches!(common.text_wrap, TextWrap::TopAndBottom)
+        || leaves_cell_frame(common)
+}
+
+/// '쪽 영역 안으로 제한'을 끈 문단 기준 칸 개체. 한컴은 칸이 아니라 표를 둔 바깥 문단을 기준으로 놓고, 칸 높이와
+/// 칸 글은 이 개체를 피하지 않는다.
+pub(crate) fn leaves_cell_frame(common: &CommonObjAttr) -> bool {
+    !common.treat_as_char && !common.flow_with_text && common.vert_rel_to == VertRelTo::Para
 }
 
 /// 자리차지하지 않는 표 하나만 든 폭0 저장 줄은 그 개체의 앵커다.

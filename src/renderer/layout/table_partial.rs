@@ -27,7 +27,7 @@ use super::table_layout::{
     border_style_has_diagonal, calc_nested_split_rows, effective_margin_left_line,
     expand_page_fragment_clip_to_own_text_lines, extend_completed_nested_table_border_clips,
     native_terminal_child_host_line_spacing, translate_render_subtree_y, unwrapped_table_cell_ctx,
-    NestedTableSplit, StoredNestedHostFlow, INLINE_WRAP_WIDTH_EPSILON_PX,
+    NestedTableSplit, StoredNestedHostFlow, TableHostAnchor, INLINE_WRAP_WIDTH_EPSILON_PX,
 };
 use super::text_measurement::{estimate_text_width, resolved_to_text_style};
 use super::{
@@ -4755,6 +4755,9 @@ impl LayoutEngine {
                                             pic_y,
                                             self.dpi,
                                         );
+                                    let host_origin =
+                                        self.cell_object_host_origin(&pic.common, pic_w);
+                                    let (pic_x, pic_y) = host_origin.unwrap_or((pic_x, pic_y));
                                     let pic_area = LayoutRect {
                                         x: pic_x,
                                         y: pic_y,
@@ -4769,7 +4772,7 @@ impl LayoutEngine {
                                     pic_for_layout.common.vert_align =
                                         crate::model::shape::VertAlign::Top;
                                     // [Task #1151 v4] 셀 안 non-inline picture (partial 표 path).
-                                    if unrestricted_take_place_cell_float {
+                                    if host_origin.is_some() || unrestricted_take_place_cell_float {
                                         self.layout_picture(
                                             tree,
                                             &mut *table_node,
@@ -6991,8 +6994,12 @@ impl LayoutEngine {
         } = host;
         let _host_scope = self.reflow_block_host_scope(
             enclosing_cell_ctx.is_none(),
-            col_area.x + host_margin_left,
-            y_start,
+            TableHostAnchor {
+                column: (col_area.x, col_area.width),
+                margins: (host_margin_left, host_margin_right),
+                table_y: y_start,
+                para_y: (!is_continuation).then_some(y_start),
+            },
         );
 
         // [Issue #4326] 쪽 나누기는 투명한 1×1 감싸기 표 안의 중첩 표 행을 의도적으로 사용할 수 있다.

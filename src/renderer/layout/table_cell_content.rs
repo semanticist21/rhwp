@@ -764,6 +764,9 @@ impl LayoutEngine {
                 VertAlign::Center => ref_y + (ref_h - child_h) / 2.0 + v_offset,
                 _ => ref_y + v_offset,
             };
+            let (x, y) = self
+                .cell_object_host_origin(child_common, child_w)
+                .unwrap_or((x, y));
             let (margin_x, margin_y) =
                 crate::renderer::float_placement::overlay_shape_margin_origin_hu(shape);
             (
