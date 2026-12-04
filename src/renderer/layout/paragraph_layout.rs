@@ -6931,7 +6931,11 @@ impl LayoutEngine {
         let para_topbottom_line_vpos_base: Option<(i32, f64)> = {
             if cell_ctx.is_none() && (has_para_topbottom_float || has_spanning_float_frame_jump) {
                 para.and_then(|p| {
-                    if p.stored_text_partition_dirty {
+                    // 편집에 밀려 다음 쪽으로 넘어온 문단의 vpos는 앞 쪽 좌표라 이 단의
+                    // 위끝에서 재면 안 된다. 흐름 y에 둔다.
+                    if p.stored_text_partition_dirty
+                        || (p.stored_flow_shifted && self.column_keeps_previous_vpos_axis.get())
+                    {
                         return None;
                     }
                     let range = p.line_segs.get(start_line..end)?;

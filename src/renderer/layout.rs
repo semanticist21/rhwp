@@ -4078,6 +4078,9 @@ pub struct LayoutEngine {
     /// 저장한다. 앵커가 다른 단에 있어도 문단 안 줄 사이의 저장 vpos 점프가 이 높이와
     /// 같으면 그 문단의 줄을 저장 vpos 로 놓는다.
     page_spanning_float_frames: std::cell::RefCell<shape_layout::PageSpanningFloatFrames>,
+    /// 지금 배치하는 단의 첫 문단이 앞 쪽·단의 저장 좌표를 그대로 이어받는지. 편집이 흐름을
+    /// 다음 쪽으로 넘기면 저장 vpos는 여전히 앞 쪽 위끝부터 잰 값이다.
+    column_keeps_previous_vpos_axis: std::cell::Cell<bool>,
     /// [#5601] 셀 저장-앵커 스냅이 `para_y = anchored − spacing_before` 로 준비한
     /// 문단에서만 set. 스냅 계약은 composed 가 spacing_before 를 재가산하는 것인데,
     /// Center/Bottom 셀의 column-top 문단은 suppress 플래그가 그 재가산까지 막아
@@ -4339,6 +4342,7 @@ impl LayoutEngine {
             )),
             keep_continuation_column_top_spacing_before: std::cell::Cell::new(false),
             page_spanning_float_frames: std::cell::RefCell::new(Default::default()),
+            column_keeps_previous_vpos_axis: std::cell::Cell::new(false),
             reapply_snap_anchored_spacing_before: std::cell::Cell::new(false),
             page_top_float_caption_spacing_para: std::cell::Cell::new(None),
             page_top_axis_restart_spacing: std::cell::Cell::new(None),
@@ -9151,6 +9155,12 @@ impl LayoutEngine {
             false,
             col_content.endnote_flow && col_content.start_height < -0.5,
             col_content.endnote_flow,
+        );
+        self.column_keeps_previous_vpos_axis.set(
+            col_content
+                .items
+                .first()
+                .is_some_and(|item| !stored_anchor_starts_column(paragraphs, item.para_index())),
         );
         hcursor.suppress_hwpx_stale_forward = self.profile.get().hwpx_stored_layout();
         hcursor.stored_equation_reflow = self.profile.get().hwp5_container();
