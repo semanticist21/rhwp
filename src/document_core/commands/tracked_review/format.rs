@@ -1,4 +1,5 @@
-//! 저장 문단의 서식 기록을 표시 문단 주소에 대응시킨다. 하나라도 확인할 수 없으면 전체 결정을 보류한다.
+//! 저장 문단의 서식 기록을 표시 문단 주소에 대응시킨다. 편집할 수 없는 자리가 있으면 전체 결정을 보류하고,
+//! 이전 모양을 줄 자리를 하나라도 확인할 수 없으면 거절을 보류한다.
 mod record;
 
 use super::*;
@@ -22,8 +23,17 @@ struct Location {
     start: usize,
     end: usize,
     current: u16,
-    paragraph_end: bool,
     // 병합된 문단에서 뒤 저장 문단의 실제 모양을 소유하는 Break 항목.
+    head: Option<usize>,
+}
+
+// 한 저장 문단 안에서 이전 모양을 줄 범위.
+struct Span {
+    start: usize,
+    end: usize,
+    current: u16,
+    // 글자 범위와 함께 바꿀 문단 끝 표지의 UTF-16 자리.
+    mark: Option<u32>,
     head: Option<usize>,
 }
 
@@ -33,6 +43,11 @@ struct Review {
     kind: u8,
     previous: u16,
     locations: Vec<Location>,
+    // 삭제된 글 속의 범위 수. 캐럿을 둘 자리가 없어 위치로 보이지 않는다.
+    hidden: usize,
+    // 편집할 수 없는 자리가 없다.
+    editable: bool,
+    // 모든 자리의 이전 모양을 되돌릴 수 있다.
     complete: bool,
 }
 
@@ -40,27 +55,12 @@ fn invalid_format() -> HwpError {
     HwpError::RenderError("변경 위치와 원래 서식을 모두 확인할 수 없습니다.".into())
 }
 
-// 실제로 비어 있는 저장 문단 자체의 끝 글자만 대상으로 삼는다. 이웃한 빈 run의 모양은 추측하지 않는다.
-fn empty_end_shape(p: &Paragraph) -> Option<u16> {
-    if !p.text.is_empty()
-        || !p.char_offsets.is_empty()
-        || !p
-            .controls
-            .iter()
-            .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
-        || p.tracking
-            .iter()
-            .flat_map(|t| &t.items)
-            .any(|m| matches!(&m.item, TrackedItem::Break(_) | TrackedItem::Hidden(_)))
-    {
-        return None;
-    }
-    let id = p.char_shape_id_at(0)?;
-    p.char_shapes
-        .iter()
-        .all(|s| s.char_shape_id == id)
-        .then_some(())?;
-    u16::try_from(id).ok()
+// 보이는 글자가 이어지는 자리에서는 마지막 모양이 그 글자의 것이므로 문단 끝 표지의 후보에서 뺀다.
+fn mark_shapes(p: &Paragraph, at: u32) -> std::ops::Range<usize> {
+    let first = p.char_shapes.partition_point(|s| s.start_pos < at);
+    let after = p.char_shapes.partition_point(|s| s.start_pos <= at);
+    let followed = after > first && at < p.char_count.saturating_sub(1);
+    first..after - usize::from(followed)
 }
 
 fn raw_target(tag: u32, id: u32) -> bool {
@@ -94,18 +94,6 @@ fn unaddressed_target(c: &Control, id: u32) -> bool {
         _ => false,
     }
 }
-fn paragraph_mut<'a>(
-    root: &'a mut Paragraph,
-    path: &[Step],
-) -> Result<&'a mut Paragraph, HwpError> {
-    match path.last() {
-        None => Ok(root),
-        Some(&(_, _, inner)) => DocumentCore::paragraphs_by_path_from(root, path)?
-            .get_mut(inner)
-            .ok_or_else(invalid_format),
-    }
-}
-
 impl Review {
     fn collect(
         &mut self,
@@ -114,53 +102,81 @@ impl Review {
         paragraph: usize,
         path: &mut Vec<Step>,
         writable: bool,
+        hidden: bool,
     ) {
         let id = self.id;
-        let shape_count = self.shape_count;
         if p.range_tags.iter().any(|t| raw_target(t.tag, id)) || (!writable && has_target(p, id)) {
-            self.complete = false;
+            self.editable = false;
         }
         for (index, c) in p.controls.iter().enumerate() {
             // 도형 그룹의 자식 캡션과 바탕쪽·숨은 메모에는 같은 캐럿 주소가 없다.
             if unaddressed_target(c, id) {
-                self.complete = false;
+                self.editable = false;
             }
             for (cell, ps) in crate::document_core::hyperlink::child_lists(c) {
                 let editable = writable
                     && !matches!(c,Control::Table(table) if table.cells.get(cell).is_some_and(|v|v.cell_protect()));
                 for (pi, inner) in ps.iter().enumerate() {
                     path.push((index, cell, pi));
-                    self.collect(inner, section, paragraph, path, editable);
+                    self.collect(inner, section, paragraph, path, editable, hidden);
                     path.pop();
                 }
             }
         }
-        let Some(history) = &p.tracking else { return };
+        for m in p.tracking.iter().flat_map(|t| &t.items) {
+            if let TrackedItem::Break(inner) | TrackedItem::Hidden(inner) = &m.item {
+                self.collect(inner, section, paragraph, path, writable, true);
+            }
+        }
+        let (spans, complete) = self.spans(p);
+        self.complete &= complete;
+        if hidden {
+            self.hidden += spans.len();
+            return;
+        }
+        self.locations.extend(spans.into_iter().map(|s| Location {
+            section,
+            paragraph,
+            path: path.clone(),
+            start: s.start,
+            end: s.end,
+            current: s.current,
+            head: s.head,
+        }));
+    }
+
+    // 이 저장 문단에 걸린 범위와, 범위를 빠짐없이 확인했는지.
+    fn spans(&self, p: &Paragraph) -> (Vec<Span>, bool) {
+        let (id, shape_count) = (self.id, self.shape_count);
+        let mut spans = Vec::new();
+        let mut complete = true;
+        let Some(history) = &p.tracking else {
+            return (spans, complete);
+        };
         let mut head = None;
         let mut open = None;
         let mut other_format = 0u32;
         for (index, m) in history.items.iter().enumerate() {
             match &m.item {
-                TrackedItem::Break(inner) | TrackedItem::Hidden(inner) => {
-                    if tree_target(inner, id) {
-                        self.complete = false;
+                TrackedItem::Break(_) => {
+                    if open.is_some() {
+                        complete = false;
                     }
-                    if matches!(m.item, TrackedItem::Break(_)) {
-                        if open.is_some() {
-                            self.complete = false;
-                        }
-                        head = Some(index);
-                    } else if open.is_some()
+                    head = Some(index);
+                }
+                TrackedItem::Hidden(inner) => {
+                    if open.is_some()
                         && self.kind == tc::CHAR_SHAPE
                         && !inner.text.is_empty()
+                        && !has_target(inner, id)
                     {
                         // 표시 범위 속 다른 저장 글의 모양을 함께 바꾸지 않는다.
-                        self.complete = false;
+                        complete = false;
                     }
                 }
-                TrackedItem::Begin { kind, change, .. } if *change == id => {
-                    if *kind != self.kind || open.replace((index, m.pos, head)).is_some() {
-                        self.complete = false;
+                TrackedItem::Begin { kind, change, mark } if *change == id => {
+                    if *kind != self.kind || open.replace((index, m.pos, head, *mark)).is_some() {
+                        complete = false;
                     }
                 }
                 TrackedItem::End {
@@ -169,43 +185,42 @@ impl Review {
                     paraend,
                     ..
                 } if *change == id => {
-                    let Some((first, from, owner)) = open.take() else {
-                        self.complete = false;
+                    let Some((first, from, owner, shape)) = open.take() else {
+                        complete = false;
                         continue;
                     };
                     let to = m.pos;
                     if *kind != self.kind || owner != head || from > to {
-                        self.complete = false;
+                        complete = false;
                         continue;
                     }
                     let start = p.utf16_pos_to_char_idx(from);
                     let end = p.utf16_pos_to_char_idx(to);
-                    if self.kind == tc::CHAR_SHAPE
-                        && *paraend
-                        && from == to
-                        && from == p.char_count.saturating_sub(1)
-                    {
-                        if let Some(current) =
-                            empty_end_shape(p).filter(|v| usize::from(*v) < shape_count)
-                        {
-                            self.locations.push(Location {
-                                section,
-                                paragraph,
-                                path: path.clone(),
-                                start: 0,
-                                end: 0,
-                                current,
-                                paragraph_end: true,
-                                head: None,
-                            });
-                        } else {
-                            self.complete = false;
-                        }
+                    if self.kind == tc::CHAR_SHAPE && from == to {
+                        // 글자가 없는 범위는 문단 끝 표지나 빈 run의 모양만 가진다.
+                        let shapes = &p.char_shapes[mark_shapes(p, to)];
+                        let current = shape
+                            .checked_sub(1)
+                            .or_else(|| shapes.last().map(|s| s.char_shape_id))
+                            .or_else(|| p.char_shape_id_at(start))
+                            .and_then(|v| u16::try_from(v).ok())
+                            .filter(|v| usize::from(*v) < shape_count);
+                        let Some(current) = current else {
+                            complete = false;
+                            continue;
+                        };
+                        spans.push(Span {
+                            start,
+                            end: start,
+                            current,
+                            mark: Some(to),
+                            head: None,
+                        });
                         continue;
                     }
                     if self.kind == tc::CHAR_SHAPE && (axis(p, start) != from || axis(p, end) != to)
                     {
-                        self.complete = false;
+                        complete = false;
                         continue;
                     }
                     if self.kind == tc::PARA_SHAPE {
@@ -221,24 +236,22 @@ impl Review {
                             .iter()
                             .find(|v| matches!(&v.item, TrackedItem::Break(_)))
                             .map_or_else(|| axis(p, p.char_offsets.len()), |v| v.pos);
-                        if from != head_start
-                            || (to != head_end
+                        // 문단 모양은 문단 전체의 것이므로 범위가 문단 일부만 덮어도 그 저장 문단을 가리킨다.
+                        if from < head_start
+                            || (to > head_end
                                 && !(to == p.char_count.saturating_sub(1)
                                     && end == p.char_offsets.len()
                                     && head_end == axis(p, end)))
                             || usize::from(shape) >= shape_count
                         {
-                            self.complete = false;
+                            complete = false;
                             continue;
                         }
-                        self.locations.push(Location {
-                            section,
-                            paragraph,
-                            path: path.clone(),
+                        spans.push(Span {
                             start,
                             end,
                             current: shape,
-                            paragraph_end: false,
+                            mark: None,
                             head,
                         });
                     } else {
@@ -250,18 +263,7 @@ impl Review {
                             || crosses_format
                             || other_format > 0
                         {
-                            self.complete = false;
-                            continue;
-                        }
-                        // 뒤 저장 문단의 첫 글자가 같은 축을 쓰면 왼쪽 문단 끝의 모양을 추측하지 않는다.
-                        if *paraend
-                            && (end != p.char_offsets.len()
-                                || p.char_shape_id_at(end) != p.char_shape_id_at(end - 1)
-                                || history.items[index + 1..]
-                                    .iter()
-                                    .any(|m| matches!(m.item, TrackedItem::Break(_))))
-                        {
-                            self.complete = false;
+                            complete = false;
                             continue;
                         }
                         let mut at = start;
@@ -271,7 +273,7 @@ impl Review {
                                 .and_then(|id| u16::try_from(id).ok())
                                 .filter(|id| usize::from(*id) < shape_count)
                             else {
-                                self.complete = false;
+                                complete = false;
                                 break;
                             };
                             let following = p
@@ -280,17 +282,14 @@ impl Review {
                                 .find(|r| r.start_pos > p.char_offsets[at] && r.start_pos < to)
                                 .map_or(end, |r| p.utf16_pos_to_char_idx(r.start_pos));
                             if following <= at {
-                                self.complete = false;
+                                complete = false;
                                 break;
                             }
-                            self.locations.push(Location {
-                                section,
-                                paragraph,
-                                path: path.clone(),
+                            spans.push(Span {
                                 start: at,
                                 end: following,
                                 current: shape,
-                                paragraph_end: *paraend && following == end,
+                                mark: (*paraend && following == end).then_some(to),
                                 head: None,
                             });
                             at = following;
@@ -304,10 +303,86 @@ impl Review {
                 _ => {}
             }
         }
-        if open.is_some() {
-            self.complete = false;
-        }
+        (spans, complete && open.is_none())
     }
+
+    // 이전 모양을 되돌리고(수락이면 그대로 두고) 이 기록의 표지를 지운다.
+    fn settle(&self, p: &mut Paragraph, accept: bool) -> Result<bool, HwpError> {
+        let mut changed = false;
+        if has_own_target(p, self.id) {
+            changed = true;
+            if !accept {
+                for span in self.spans(p).0 {
+                    self.restore(p, &span)?;
+                }
+            }
+            p.invalidate_format_layout_inputs();
+        }
+        if let Some(history) = &mut p.tracking {
+            history.items.retain(|m| !target(&m.item, self.id));
+            for m in &mut history.items {
+                if let TrackedItem::Break(inner) | TrackedItem::Hidden(inner) = &mut m.item {
+                    changed |= self.settle(inner, accept)?;
+                }
+            }
+            if history.items.is_empty() {
+                p.tracking = None;
+            }
+        }
+        visit_owned(p, &mut |children, _, _| {
+            for child in children {
+                changed |= self.settle(child, accept)?;
+            }
+            Ok(())
+        })?;
+        Ok(changed)
+    }
+
+    fn restore(&self, p: &mut Paragraph, span: &Span) -> Result<(), HwpError> {
+        if self.kind == tc::PARA_SHAPE {
+            match span.head {
+                None => p.para_shape_id = self.previous,
+                Some(i) => match &mut p.tracking.as_mut().ok_or_else(invalid_format)?.items[i].item
+                {
+                    TrackedItem::Break(head) => head.para_shape_id = self.previous,
+                    _ => return Err(invalid_format()),
+                },
+            }
+            return Ok(());
+        }
+        let previous = u32::from(self.previous);
+        if span.start < span.end {
+            p.apply_char_shape_range(span.start, span.end, previous);
+        }
+        let Some(at) = span.mark else {
+            return Ok(());
+        };
+        let shapes = mark_shapes(p, at);
+        if shapes.is_empty() && at >= p.char_count.saturating_sub(1) {
+            p.char_shapes.insert(
+                shapes.start,
+                crate::model::paragraph::CharShapeRef {
+                    start_pos: at,
+                    char_shape_id: previous,
+                },
+            );
+            return Ok(());
+        }
+        // 같은 자리에 다른 저장 문단의 끝 표지가 겹치면 이 변경이 준 모양만 되돌린다.
+        for shape in &mut p.char_shapes[shapes] {
+            if shape.char_shape_id == u32::from(span.current) {
+                shape.char_shape_id = previous;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn has_own_target(p: &Paragraph, id: u32) -> bool {
+    p.tracking
+        .iter()
+        .flat_map(|t| &t.items)
+        .any(|m| target(&m.item, id))
 }
 
 impl DocumentCore {
@@ -402,7 +477,9 @@ impl DocumentCore {
             kind,
             previous,
             locations: Vec::new(),
-            complete: !doc.header.distribution,
+            hidden: 0,
+            editable: !doc.header.distribution,
+            complete: true,
         };
         for (si, sec) in doc.sections.iter().enumerate() {
             if sec
@@ -422,25 +499,26 @@ impl DocumentCore {
                         })
                     })
             {
-                review.complete = false;
+                review.editable = false;
             }
             for (pi, p) in sec.paragraphs.iter().enumerate() {
-                review.collect(p, si, pi, &mut Vec::new(), true);
+                review.collect(p, si, pi, &mut Vec::new(), true, false);
             }
         }
         review.locations.retain(
             |l| match self.format_path(l.section, l.paragraph, &l.path) {
                 Ok(path) => {
-                    review.complete &= path.editable;
+                    review.editable &= path.editable;
                     true
                 }
                 Err(_) => {
-                    review.complete = false;
+                    review.editable = false;
                     false
                 }
             },
         );
-        review.complete &= !review.locations.is_empty();
+        // HWPX에서 글과 연결이 끊긴 기록은 되돌릴 자리가 없어 수락만 할 수 있다.
+        review.complete &= review.editable && review.locations.len() + review.hidden > 0;
         Ok(review)
     }
 
@@ -474,7 +552,7 @@ impl DocumentCore {
                 "currentProperties":props(l.current,l.section)?
             }));
         }
-        Ok(json!({"previousShapeId":review.previous,"previousProperties":props(review.previous,review.locations.first().map_or(0,|l|l.section))?,"canDecide":review.complete,"locations":locations}).to_string())
+        Ok(json!({"previousShapeId":review.previous,"previousProperties":props(review.previous,review.locations.first().map_or(0,|l|l.section))?,"canAccept":review.editable,"canDecide":review.complete,"locations":locations}).to_string())
     }
 
     pub(super) fn apply_verified_format(
@@ -484,61 +562,20 @@ impl DocumentCore {
         accept: bool,
     ) -> Result<usize, HwpError> {
         let review = self.verified_format(id)?;
-        if !review.complete {
+        if !review.editable || !(accept || review.complete) {
             return Err(invalid_format());
         }
-        for l in &review.locations {
-            let s = &mut doc.sections[l.section];
-            let p = paragraph_mut(&mut s.paragraphs[l.paragraph], &l.path)?;
-            if !accept {
-                if review.kind == tc::CHAR_SHAPE {
-                    p.apply_char_shape_range(l.start, l.end, u32::from(review.previous));
-                    if l.paragraph_end {
-                        let position = axis(p, l.end);
-                        let index = p
-                            .char_shapes
-                            .partition_point(|shape| shape.start_pos < position);
-                        let after = p
-                            .char_shapes
-                            .partition_point(|shape| shape.start_pos <= position);
-                        p.char_shapes.splice(
-                            index..after,
-                            [crate::model::paragraph::CharShapeRef {
-                                start_pos: position,
-                                char_shape_id: u32::from(review.previous),
-                            }],
-                        );
-                    }
-                } else if let Some(i) = l.head {
-                    let TrackedItem::Break(head) = &mut p.tracking.as_mut().unwrap().items[i].item
-                    else {
-                        return Err(invalid_format());
-                    };
-                    head.para_shape_id = review.previous;
-                } else {
-                    p.para_shape_id = review.previous;
-                }
-                p.invalidate_format_layout_inputs();
+        for s in &mut doc.sections {
+            let mut changed = false;
+            for p in &mut s.paragraphs {
+                changed |= review.settle(p, accept)?;
             }
-            s.raw_stream = None;
-        }
-        let mut last = None;
-        for l in &review.locations {
-            if last == Some((l.section, l.paragraph, &l.path)) {
-                continue;
-            }
-            last = Some((l.section, l.paragraph, &l.path));
-            let p = paragraph_mut(
-                &mut doc.sections[l.section].paragraphs[l.paragraph],
-                &l.path,
-            )?;
-            let history = p.tracking.as_mut().ok_or_else(invalid_format)?;
-            history.items.retain(|m| !target(&m.item, id));
-            if history.items.is_empty() {
-                p.tracking = None;
+            if changed {
+                s.raw_stream = None;
             }
         }
-        Ok(review.locations.len())
+        // 연결된 글이 없는 기록을 수락하면 기록만 지운다.
+        Ok((review.locations.len() + review.hidden).max(1))
     }
 }
 
@@ -723,10 +760,66 @@ mod tests {
     }
 
     #[test]
-    fn format_review_refuses_orphans_and_does_not_decide_only_the_visible_part() {
+    fn every_stored_format_change_can_be_accepted_and_rejected() {
+        for (source, orphans) in [(HWP, &[][..]), (HWPX, &[27, 34, 71, 86, 101][..])] {
+            let core = DocumentCore::from_bytes(source).unwrap();
+            let refused: Vec<_> = (1..=229)
+                .filter(|&id| {
+                    core.verified_format(id)
+                        .is_ok_and(|r| !r.editable || !r.complete)
+                })
+                .collect();
+            assert_eq!(refused, orphans);
+            let visible = |core: &DocumentCore| {
+                core.document.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|p| p.text.clone())
+                    .collect::<Vec<_>>()
+            };
+            let shapes = |core: &DocumentCore| {
+                core.document.sections[0]
+                    .paragraphs
+                    .iter()
+                    .map(|p| {
+                        (0..p.char_offsets.len())
+                            .map(|i| p.char_shape_id_at(i))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            for id in [10, 24, 30, 46, 73, 83, 84, 95] {
+                for accept in [true, false] {
+                    let mut core = DocumentCore::from_bytes(source).unwrap();
+                    let review = core.verified_format(id).unwrap();
+                    let mut expected = shapes(&core);
+                    if !accept && review.kind == tc::CHAR_SHAPE {
+                        for l in review.locations.iter().filter(|l| l.path.is_empty()) {
+                            expected[l.paragraph][l.start..l.end]
+                                .fill(Some(u32::from(review.previous)));
+                        }
+                    }
+                    core.decide_text_change(id, accept).unwrap();
+                    assert_eq!(shapes(&core), expected, "{id} {accept}");
+                    for bytes in [
+                        core.export_hwpx_native().unwrap(),
+                        core.export_hwp_native().unwrap(),
+                    ] {
+                        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                        assert_eq!(visible(&reopened), visible(&core), "{id} {accept}");
+                        assert_eq!(shapes(&reopened), expected, "{id} {accept} saved");
+                        assert_eq!(tc::change_records(&reopened.document.doc_info).count(), 228);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_without_text_is_only_accepted_and_a_partly_verified_one_is_not_rejected() {
         let mut core = DocumentCore::from_bytes(HWPX).unwrap();
-        assert!(!core.verified_format(27).unwrap().complete);
         assert!(core.decide_text_change(27, false).is_err());
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
         let mut hidden = Paragraph::default();
         hidden.tracking = Some(Box::default());
         hidden
@@ -743,24 +836,17 @@ mod tests {
                 pos: 0,
                 item: TrackedItem::Hidden(Box::new(hidden)),
             });
-        let before = core.document.sections[0]
-            .paragraphs
-            .iter()
-            .map(|p| p.char_shapes.clone())
-            .collect::<Vec<_>>();
-        assert!(!core.verified_format(39).unwrap().complete);
-        for accept in [true, false] {
-            assert!(core.decide_text_change(39, accept).is_err());
-            assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
-            assert!(before
-                .iter()
-                .zip(&core.document.sections[0].paragraphs)
-                .all(|(a, p)| a
-                    .iter()
-                    .map(|s| (s.start_pos, s.char_shape_id))
-                    .eq(p.char_shapes.iter().map(|s| (s.start_pos, s.char_shape_id)))));
-        }
+        let before = format!("{:?}", core.document.sections[0].paragraphs);
+        assert!(core.decide_text_change(39, false).is_err());
+        assert_eq!(
+            format!("{:?}", core.document.sections[0].paragraphs),
+            before
+        );
+        core.decide_text_change(39, true).unwrap();
+        core.decide_text_change(27, true).unwrap();
+        assert_eq!(tc::change_records(&core.document.doc_info).count(), 227);
     }
+
     #[test]
     fn same_format_in_body_and_protected_cell_remains_atomic() {
         let mut core = DocumentCore::from_bytes(HWPX).unwrap();
@@ -786,7 +872,7 @@ mod tests {
             .map(|p| p.para_shape_id)
             .collect();
         let result = core.verified_format(79).unwrap();
-        assert!(!result.locations.is_empty() && !result.complete);
+        assert!(!result.locations.is_empty() && !result.editable);
         for accept in [true, false] {
             assert!(core.decide_text_change(79, accept).is_err());
             assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);

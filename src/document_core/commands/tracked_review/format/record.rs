@@ -4,6 +4,41 @@ use crate::document_core::helpers::logical_to_text_offset;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+// 실제로 비어 있는 저장 문단 자체의 끝 글자만 대상으로 삼는다. 이웃한 빈 run의 모양은 추측하지 않는다.
+fn empty_end_shape(p: &Paragraph) -> Option<u16> {
+    if !p.text.is_empty()
+        || !p.char_offsets.is_empty()
+        || !p
+            .controls
+            .iter()
+            .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+        || p.tracking
+            .iter()
+            .flat_map(|t| &t.items)
+            .any(|m| matches!(&m.item, TrackedItem::Break(_) | TrackedItem::Hidden(_)))
+    {
+        return None;
+    }
+    let id = p.char_shape_id_at(0)?;
+    p.char_shapes
+        .iter()
+        .all(|s| s.char_shape_id == id)
+        .then_some(())?;
+    u16::try_from(id).ok()
+}
+
+fn paragraph_mut<'a>(
+    root: &'a mut Paragraph,
+    path: &[Step],
+) -> Result<&'a mut Paragraph, HwpError> {
+    match path.last() {
+        None => Ok(root),
+        Some(&(_, _, inner)) => DocumentCore::paragraphs_by_path_from(root, path)?
+            .get_mut(inner)
+            .ok_or_else(invalid_format),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AddressStep {

@@ -1552,7 +1552,7 @@ mod tests {
             let original: Vec<_> = tc::change_records(&core.document.doc_info)
                 .map(|r| r.data.clone())
                 .collect();
-            assert!(core.decide_text_change(27, true).is_err());
+            assert!(core.decide_text_change(27, false).is_err());
             assert_eq!(tc::change_records(&core.document.doc_info).count(), 229);
             core.decide_text_change(id, false).unwrap();
             let expected = if id == 11 {
