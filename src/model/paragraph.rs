@@ -1873,6 +1873,13 @@ impl Paragraph {
         if shift == 0 {
             return;
         }
+        self.shift_format_positions(insert_pos, shift);
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert(insert_pos, shift);
+        }
+    }
+
+    fn shift_format_positions(&mut self, insert_pos: u32, shift: u32) {
         for mark in &mut self.markpen_marks {
             if let Some(pos) = &mut mark.utf16_pos {
                 if *pos >= insert_pos {
@@ -1893,9 +1900,6 @@ impl Paragraph {
             if rt.end >= insert_pos {
                 rt.end += shift;
             }
-        }
-        if let Some(tracking) = &mut self.tracking {
-            tracking.insert(insert_pos, shift);
         }
         // [#4347] 줄 시작도 같은 좌표계(UTF-16 code unit)를 쓴다 — 함께 밀지 않으면 저장된
         // 줄 나눔이 삽입 지점 뒤로 8 만큼 어긋난다. 눈에 안 띄다가 문단을 다시 조판하는

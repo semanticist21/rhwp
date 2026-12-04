@@ -375,15 +375,15 @@ impl ParagraphTracking {
 
     /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.
     pub fn insert(&mut self, at: u32, len: u32) {
-        self.insert_space(at, len, false);
+        self.shift_after(at, len, true);
     }
 
-    /// `end`에서 끝나는 글자가 `len`만큼 길어졌다. 그 글자 바로 뒤의 표지도 모두 뒤로 민다.
-    pub(crate) fn widen(&mut self, end: u32, len: u32) {
-        self.insert_space(end, len, true);
+    /// 한 글자가 길어지면 그 글 앞의 문단 끝과 숨은 원문은 그대로 두고 뒤 표지를 모두 민다.
+    pub(crate) fn expand_character(&mut self, at: u32) {
+        self.shift_after(at, 1, false);
     }
 
-    fn insert_space(&mut self, at: u32, len: u32, before_marks: bool) {
+    fn shift_after(&mut self, at: u32, len: u32, move_paragraph_end: bool) {
         if len == 0 {
             return;
         }
@@ -397,9 +397,9 @@ impl ParagraphTracking {
                 .enumerate()
             {
                 let moves = entry.pos > at
-                    || (entry.pos == at
-                        && (before_marks
-                            || group > 0
+                    || (move_paragraph_end
+                        && entry.pos == at
+                        && (group > 0
                             || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
                 if moves {
                     entry.pos += len;
@@ -722,6 +722,17 @@ mod saved_line_tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    #[test]
+    fn kana_expansion_moves_the_next_saved_line_but_keeps_the_current_start() {
+        let mut tracking = ParagraphTracking {
+            hwpx_source_lines: lines(&[0, 3, 4]),
+            ..Default::default()
+        };
+        tracking.expand_character(3);
+        assert_eq!(tracking.hwpx_source_lines[1].text_start, 3);
+        assert_eq!(tracking.hwpx_source_lines[2].text_start, 5);
     }
 
     #[test]
