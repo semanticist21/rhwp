@@ -12,7 +12,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{ShapeObject, TextBox};
+use crate::model::shape::{turned_text_box, ShapeObject, TextBox};
 use crate::model::textbox_link::{self, BoxKey};
 use crate::renderer::composer::{
     rebreak_vertical_line_segs_after, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
@@ -31,11 +31,11 @@ fn box_height(control: &Control, k: usize) -> Option<i32> {
     // 세로쓰기는 열이 오른쪽에서 왼쪽으로 쌓이므로 글상자 너비가 담는 양이다.
     let vertical = tb.list_attr & 0x07 != 0;
     let extent = if matches!(shape.as_ref(), ShapeObject::Group(_)) {
-        let attr = owner.shape_attr();
+        let (width, height) = owner.shape_attr().rendered_extent();
         if vertical {
-            (attr.original_width as f64 * attr.render_sx.abs()) as i32
+            width as i32
         } else {
-            (attr.original_height as f64 * attr.render_sy.abs()) as i32
+            height as i32
         }
     } else if vertical {
         owner.common().width as i32
@@ -477,7 +477,6 @@ fn last_box_text_height(paras: &[Paragraph], chain: &[BoxKey]) -> Option<i32> {
 /// 묶음 크기에 새겨 저장한다(14000×7000 → 세로 배율 3.195143, 묶음 38000×25366). 새기지 않으면
 /// 한컴은 그 글상자에 첫 줄부터 다시 그린다. 묶음 밖 글상자는 그릴 때 자라므로 여기서 두지 않는다.
 /// 줄이지는 않는다.
-// ponytail: 돌리거나 뒤집은 글상자는 키우지 않는다. 글상자 글 높이(`box_height`)도 회전을 재지 않는다.
 fn grow_last_group_box(paras: &mut [Paragraph], (p, c, mut k): BoxKey, needed: i32) {
     let Some(Control::Shape(shape)) = paras.get_mut(p).and_then(|para| para.controls.get_mut(c))
     else {
@@ -487,20 +486,36 @@ fn grow_last_group_box(paras: &mut [Paragraph], (p, c, mut k): BoxKey, needed: i
         return;
     };
     let sa = child.shape_attr();
-    let drawn = f64::from(sa.original_height) * sa.render_sy;
-    if child.common().size_protect
-        || sa.render_b != 0.0
-        || sa.render_c != 0.0
-        || drawn <= 0.0
-        || drawn.round() as i32 >= needed
-    {
+    let (_, drawn) = sa.rendered_extent();
+    if child.common().size_protect || drawn <= 0.0 || drawn.round() as i32 >= needed {
         return;
     }
-    let bottom = sa.render_ty + f64::from(needed);
+    let factor = f64::from(needed) / drawn;
+    let turned =
+        sa.render_b != 0.0 || sa.render_c != 0.0 || sa.render_sx < 0.0 || sa.render_sy < 0.0;
     child.common_mut().height = needed as u32;
     let sa = child.shape_attr_mut();
-    scale_own_height(sa, f64::from(needed) / drawn);
-    sa.current_height = needed as u32;
+    // 그려진 외접 상자의 위 변. 돌리거나 뒤집은 글상자는 이 변을 둔 채 쪽 세로로 늘인다.
+    let top = sa.render_ty
+        + (sa.render_c * f64::from(sa.original_width)).min(0.0)
+        + (sa.render_sy * f64::from(sa.original_height)).min(0.0);
+    let bottom = top + f64::from(needed);
+    if turned {
+        let (scale, rotation) = turned_text_box::scale_and_rotation(
+            sa,
+            [
+                sa.render_sx,
+                sa.render_b,
+                sa.render_c * factor,
+                sa.render_sy * factor,
+            ],
+        );
+        let at = (sa.render_tx, top + (sa.render_ty - top) * factor);
+        DocumentCore::store_group_rendering(sa, at, scale, rotation);
+    } else {
+        scale_own_height(sa, factor);
+        sa.current_height = needed as u32;
+    }
     sa.rotation_center.y = needed / 2;
 
     // 글상자를 품은 묶음마다 틀 아래를 늘린다. 현재 크기와 원본 크기의 배율은 지킨다.

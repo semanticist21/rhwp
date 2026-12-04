@@ -1,6 +1,6 @@
 //! 묶음 경계와 자식 저장 행렬이 함께 사용하는 원본 → 현재 프레임 변환.
 
-use crate::model::shape::ShapeObject;
+use crate::model::shape::{turned_text_box, ShapeObject};
 
 /// 최상위 도형의 표시 중심은 유지하고, 저장 프레임만 회전 후 외곽 크기로 맞춘다.
 /// 원본 꼭짓점과 current 크기는 회전 전 로컬 좌표계이므로 변경하지 않는다.
@@ -45,6 +45,14 @@ pub(super) fn finish_top_level_edit(
         return;
     }
     if shape.shape_attr().rotation_angle != before.6 {
+        // 넘친 글이 늘인 돌린 글상자의 현재 크기는 늘인 행렬의 대각 성분이다. 늘이기 전 크기에서 돌린다.
+        if shape.drawing().is_some_and(|d| d.text_box.is_some())
+            && turned_text_box::saved_stretch(shape.shape_attr()) != 1.0
+        {
+            let sa = shape.shape_attr_mut();
+            let (w, h) = turned_text_box::unstretched_size(sa);
+            (sa.current_width, sa.current_height) = (w.round() as u32, h.round() as u32);
+        }
         refresh_top_level_frame(shape);
     }
     // 다각형은 공통 affine 편집기가 원본 행렬의 잔여 변환을 보존한다.
@@ -269,14 +277,13 @@ pub(super) struct Placement {
 impl Placement {
     pub(super) fn bounds(&self) -> (f64, f64, f64, f64) {
         let (w, h) = self.original_size;
-        let [sx, _, _, _, sy, _] = self.scale;
-        let [a, b, _, c, d, _] = self.rotation;
+        let [a, b, _, c, d, _] = compose(&self.rotation, &self.scale);
         [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
             .into_iter()
             .map(|(x, y)| {
                 (
-                    a * sx * x + b * sy * y + self.translation.0,
-                    c * sx * x + d * sy * y + self.translation.1,
+                    a * x + b * y + self.translation.0,
+                    c * x + d * y + self.translation.1,
                 )
             })
             .fold(
@@ -295,7 +302,34 @@ impl Placement {
 
 /// 최상위 프레임 중심을 유지하며 원본 좌표에 크기·대칭·회전을 차례로 적용한다.
 pub(super) fn placement(child: &ShapeObject, x: f64, y: f64) -> Placement {
-    placement_from_attributes(child.common(), child.shape_attr(), x, y)
+    let mut placed = placement_from_attributes(child.common(), child.shape_attr(), x, y);
+    if !turned_text_box::has_upright_text(child) {
+        return placed;
+    }
+    // 한컴 12.30은 넘친 글로 자란 돌린 글상자를 쪽 세로로 늘인 크기 행렬 R⁻¹·늘임·R·S로 적는다
+    // (14000×7000을 30도 돌려 19166까지 늘이면 [1.116828 .202351; .202351 1.350482]).
+    let attr = child.shape_attr();
+    let (w, h) = turned_text_box::unstretched_size(attr);
+    let [_, ay, _, by] = turned_text_box::axes(attr, 1.0);
+    let (frame_w, frame_h) = (
+        f64::from(child.common().width),
+        f64::from(child.common().height),
+    );
+    let extent = ay.abs() * w + by.abs() * h;
+    let grown = extent > 0.0 && frame_h > extent + 2.0;
+    if !grown && turned_text_box::saved_stretch(attr) == 1.0 {
+        return placed;
+    }
+    let stretch = if grown { frame_h / extent } else { 1.0 };
+    let [ax, ay, bx, by] = turned_text_box::axes(attr, stretch);
+    let (ow, oh) = placed.original_size;
+    let (a, c, b, d) = (ax * w / ow, ay * w / ow, bx * h / oh, by * h / oh);
+    (placed.scale, placed.rotation) = turned_text_box::scale_and_rotation(attr, [a, b, c, d]);
+    placed.translation = (
+        x + (frame_w - a * ow - b * oh) / 2.0,
+        y + (frame_h - c * ow - d * oh) / 2.0,
+    );
+    placed
 }
 
 fn placement_from_attributes(

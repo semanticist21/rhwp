@@ -35,6 +35,7 @@ use super::utils::{
 };
 use super::LayoutEngine;
 use super::{CellContext, CellPathEntry};
+use crate::model::shape::turned_text_box;
 
 /// 여러 단 걸침 개체의 원본 자리차지 높이와 실제 Square 배제 상자(HU).
 /// Square는 폭/높이만 재추정하지 않고 조판이 사용하는 ObjectPlacementFrame 결과를 소비한다.
@@ -1025,6 +1026,60 @@ fn skew_page_matrix(
     ))
 }
 
+/// 돌린 글상자의 글을 담는 외접 상자 노드. 선·채우기와 개체 주소는 외곽 노드가 가진다.
+fn text_frame_node(
+    tree: &mut PageLayoutContext,
+    (x, y, width, height): (f64, f64, f64, f64),
+) -> RenderNode {
+    RenderNode::new(
+        tree.next_id(),
+        RenderNodeType::Rectangle(RectangleNode::new(0.0, ShapeStyle::default(), None)),
+        BoundingBox::new(x, y, width, height),
+    )
+}
+
+/// 돌린 글상자 외곽의 변환과 돌리기 전 상자(px). `frame`은 글이 선 외접 상자다. 글이 저장 틀보다 크게
+/// 키웠으면 외곽을 쪽 세로 방향으로 늘인다.
+// ponytail: 비스듬히 늘인 외곽은 선 두께도 함께 기운다. 눈에 띄면 네 꼭짓점 경로로 그린다.
+fn turned_text_box_outline(
+    shape: &crate::model::shape::ShapeObject,
+    frame: BoundingBox,
+    dpi: f64,
+) -> (ShapeTransform, (f64, f64, f64, f64)) {
+    let (common, attr) = (shape.common(), shape.shape_attr());
+    let unit = dpi / HWPUNIT_PER_INCH;
+    let (w, h) = turned_text_box::unstretched_size(attr);
+    let [_, ay, _, by] = turned_text_box::axes(attr, 1.0);
+    // 저장 틀은 늘이기 전 높이다. 90도 단위로 돌린 상자는 늘인 높이가 이미 크기에 들어 있고,
+    // 묶음에서 풀린 상자는 늘인 높이가 틀에도 들어 있다.
+    let mut drawn = (ay.abs() * w + by.abs() * h) * unit;
+    if turned_text_box::saved_stretch(attr) == 1.0 {
+        drawn = drawn.max(hwpunit_to_px(common.height as i32, dpi));
+    }
+    let stretch = if common.height_criterion == crate::model::shape::SizeCriterion::Absolute
+        && drawn > 0.0
+        && frame.height > drawn + 0.5
+    {
+        frame.height / drawn
+    } else {
+        1.0
+    };
+    let [ax, ay, bx, by] = turned_text_box::axes(attr, stretch);
+    let (na, nb) = (ax.hypot(ay), bx.hypot(by));
+    let (w, h) = (w * na * unit, h * nb * unit);
+    let (cx, cy) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+    let transform = if (ax * bx + ay * by).abs() < 1e-9 {
+        extract_shape_transform(attr)
+    } else {
+        let (a, b, c, d) = (ax / na, ay / na, bx / nb, by / nb);
+        ShapeTransform {
+            skew: Some([a, b, c, d, cx - a * cx - c * cy, cy - b * cx - d * cy]),
+            ..ShapeTransform::default()
+        }
+    };
+    (transform, (cx - w / 2.0, cy - h / 2.0, w, h))
+}
+
 fn reflow_matrix_textbox_para(
     para: &mut Paragraph,
     available_width: f64,
@@ -1530,7 +1585,10 @@ impl LayoutEngine {
         // 부동 글상자의 내용 하한은 원점을 정하기 전에 확정한다. 아래 정렬,
         // 쪽 안 제한, 캡션과 실제 paint가 같은 높이·같은 글줄을 소비한다.
         // 묶음/셀의 직접 배치는 각 로컬·아핀 프레임의 소유를 유지한다.
-        let prepared_textbox = if !extract_shape_transform(shape.shape_attr()).has_transform() {
+        // 돌린 글상자는 외접 상자에 똑바로 앉힌 글로 자란다(한/글 12.30).
+        let prepared_textbox = if !extract_shape_transform(shape.shape_attr()).has_transform()
+            || turned_text_box::has_upright_text(shape)
+        {
             overlay_textbox::prepare(shape, shape_w, shape_h, styles, self.dpi)
         } else {
             None
@@ -2053,17 +2111,42 @@ impl LayoutEngine {
                 }
                 commands.push(PathCommand::ClosePath);
                 let node_id = tree.next_id();
+                let frame = (
+                    min_x,
+                    min_y,
+                    (max_x - min_x).max(0.0),
+                    (max_y - min_y).max(0.0),
+                );
                 let node = RenderNode::new(
                     node_id,
                     RenderNodeType::Path(PathNode::new(commands, style, gradient)),
-                    BoundingBox::new(
-                        min_x,
-                        min_y,
-                        (max_x - min_x).max(0.0),
-                        (max_y - min_y).max(0.0),
-                    ),
+                    BoundingBox::new(frame.0, frame.1, frame.2, frame.3),
                 );
                 parent.children.push(node);
+                if rect.drawing.text_box.is_some() {
+                    // 글은 최상위 글상자처럼 돌린 외곽의 외접 상자에 똑바로 선다.
+                    let mut text_frame = text_frame_node(tree, frame);
+                    self.layout_textbox_content(
+                        tree,
+                        &mut text_frame,
+                        &rect.drawing,
+                        frame.0,
+                        frame.1,
+                        frame.2,
+                        frame.3,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        &std::collections::HashMap::new(),
+                        parent_cell_path,
+                        false,
+                        true,
+                        textbox_vpos_origin_hu(child.common(), true),
+                    );
+                    parent.children.push(text_frame);
+                }
             }
             ShapeObject::Arc(arc) => {
                 // 돌리거나 뒤집은 호: 원래 좌표의 호를 베지어로 만들어 묶음 행렬로 옮긴다.
@@ -2481,6 +2564,42 @@ impl LayoutEngine {
             (base_x, base_y, w, h)
         };
 
+        // 돌린 글상자의 글은 외곽과 함께 돌지 않도록 외접 상자 노드에 따로 담는다. 글이 상자를 키우면
+        // 외곽도 그 높이로 늘린다.
+        let text_frame = match shape {
+            ShapeObject::Rectangle(rect)
+                if !matrix_positioned && turned_text_box::has_upright_text(shape) =>
+            {
+                let mut frame = text_frame_node(tree, (base_x, base_y, w, h));
+                self.layout_textbox_content(
+                    tree,
+                    &mut frame,
+                    &rect.drawing,
+                    base_x,
+                    base_y,
+                    w,
+                    h,
+                    section_index,
+                    para_index,
+                    control_index,
+                    styles,
+                    bin_data_content,
+                    overflow_map,
+                    &textbox_parent_path,
+                    shape.common().treat_as_char,
+                    matrix_positioned,
+                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                );
+                frame.set_rectangle_control_kind(rect.control_kind());
+                Some(frame)
+            }
+            _ => None,
+        };
+        let (transform, (render_x, render_y, render_w, render_h)) = match &text_frame {
+            Some(frame) => turned_text_box_outline(shape, frame.bbox, self.dpi),
+            None => (transform, (render_x, render_y, render_w, render_h)),
+        };
+
         match shape {
             ShapeObject::Rectangle(rect) => {
                 // 본문에서 바로 배치하는 도형도 같은 글줄 높이를 소비한다.
@@ -2565,6 +2684,11 @@ impl LayoutEngine {
                     bin_data_content,
                 );
                 compound_rectangle::append_border(tree, &mut node, &rect.drawing);
+                if let Some(text_frame) = text_frame {
+                    parent.children.push(node);
+                    parent.children.push(text_frame);
+                    return;
+                }
                 // TextBox가 있으면 자식으로 텍스트 레이아웃
                 self.layout_textbox_content(
                     tree,
@@ -3336,7 +3460,7 @@ impl LayoutEngine {
                             control_index,
                             styles,
                             bin_data_content,
-                            parent_cell_path,
+                            &textbox_parent_path,
                         );
                     } else {
                         // render_tx/ty와 render_sx/sy에는 top-level group 로컬 좌표계

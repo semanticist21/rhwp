@@ -12,7 +12,9 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{Caption, CaptionDirection, CaptionVertAlign, ShapeObject};
+use crate::model::shape::{
+    turned_text_box, Caption, CaptionDirection, CaptionVertAlign, ShapeObject,
+};
 
 impl DocumentCore {
     pub(crate) fn shape_caption_ref(shape: &ShapeObject) -> Option<&Caption> {
@@ -443,6 +445,18 @@ impl DocumentCore {
             .get(section_idx)
             .and_then(|section| section.paragraphs.get(parent_para_idx))
             .and_then(crate::renderer::composer::paragraph_flow_end);
+        // 한컴 12.30은 넘친 글로 자란 글상자를 돌리면 자란 높이를 새 크기로 굳힌 뒤 돌린다
+        // (14000×7000이 19166으로 자란 상자를 90도 돌리면 19166×14000).
+        let shape = self.resolve_shape_control_ref(section_idx, parent_para_idx, control_idx)?;
+        let turning = json_i32(props_json, "rotationAngle")
+            .is_some_and(|angle| angle != i32::from(shape.shape_attr().rotation_angle));
+        let grown_height = (turning
+            && shape.shape_attr().rotation_angle == 0
+            && matches!(shape, ShapeObject::Rectangle(_)))
+        .then(|| self.rendered_object_origin_hu(section_idx, parent_para_idx, control_idx, shape))
+        .flatten()
+        .map(|(_, _, height)| height as u32)
+        .filter(|&height| height > shape.common().height);
         let shape = self.resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)?;
         let skew = validated_skew(shape, props_json)?;
         let caption_width_before = shape_caption_text_width(shape);
@@ -453,6 +467,11 @@ impl DocumentCore {
         // [#6740] 변환 파생 상태 무효화 판정용 — 어떤 대입보다 먼저 잰다.
         let transform_before =
             super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
+
+        if let Some(height) = grown_height {
+            shape.common_mut().height = height;
+            shape.shape_attr_mut().current_height = height;
+        }
 
         // CommonObjAttr 업데이트
         // 리사이즈 핸들을 반대편으로 끌어당길 때 studio가 width/height=0 을 보내
@@ -504,6 +523,9 @@ impl DocumentCore {
 
             // 회전/기울임
             if let Some(v) = json_i32(props_json, "rotationAngle") {
+                // 돌린 글상자의 글은 새 외접 상자 폭으로 다시 나눈다.
+                direction_changed |=
+                    d.text_box.is_some() && d.shape_attr.rotation_angle != v as i16;
                 d.shape_attr.rotation_angle = v as i16;
             }
             // 대칭(flip)
@@ -966,6 +988,9 @@ impl DocumentCore {
                 );
             }
             if let Some(v) = json_i32(props_json, "rotationAngle") {
+                // 돌린 글상자의 글은 새 외접 상자 폭으로 다시 나눈다.
+                direction_changed |=
+                    d.text_box.is_some() && d.shape_attr.rotation_angle != v as i16;
                 d.shape_attr.rotation_angle = v as i16;
             }
             if let Some(v) = json_bool(props_json, "horzFlip") {
@@ -2233,8 +2258,8 @@ impl DocumentCore {
 
     /// 개체가 실제로 그려진 쪽 번호, 개체 틀의 왼쪽 위 꼭짓점 (쪽 절대 좌표, HWPUNIT)과 그려진 틀 높이.
     /// 회전·대칭된 도형은 현재 크기 상자를 틀 중심에 그리므로 노드 중심에서 틀 크기의 반을 뺀다.
-    /// 넘친 글로 자란 글상자는 위 변을 둔 채 아래로 늘어나 그려지므로, 돌리지 않았으면 그려진 위 변이
-    /// 틀 위 변이고 높이는 자란 높이다(한컴 12.30도 이 높이로 묶음 상자를 잡는다).
+    /// 넘친 글로 자란 글상자는 위 변을 둔 채 아래로 늘어나 그려지므로, 그려진 위 변이 틀 위 변이고
+    /// 높이는 자란 높이다(한컴 12.30도 이 높이로 묶음 상자를 잡는다).
     fn rendered_object_origin_hu(
         &self,
         section_idx: usize,
@@ -2305,14 +2330,26 @@ impl DocumentCore {
             let cx = node.bbox.x + node.bbox.width / 2.0;
             let cy = node.bbox.y + node.bbox.height / 2.0;
             let frame_h = common.height as i32;
-            let drawn_h = crate::renderer::px_to_hwpunit(node.bbox.height, self.dpi);
+            // 돌린 글상자는 늘인 외곽의 외접 상자가 그려진 틀이다.
+            let drawn = match &node.node_type {
+                RenderNodeType::Rectangle(rect) => {
+                    let [_, b, _, d, _, _] = rect
+                        .transform
+                        .skew
+                        .unwrap_or_else(|| rect.transform.matrix_about(node.bbox));
+                    b.abs() * node.bbox.width + d.abs() * node.bbox.height
+                }
+                _ => node.bbox.height,
+            };
+            let drawn_h = crate::renderer::px_to_hwpunit(drawn, self.dpi);
             let grown = drawn_h > frame_h + 1
-                && shape.shape_attr().rotation_angle == 0
+                && (shape.shape_attr().rotation_angle == 0
+                    || turned_text_box::has_upright_text(shape))
                 && shape.drawing().is_some_and(|d| d.text_box.is_some());
             let origin = (
                 crate::renderer::px_to_hwpunit(cx, self.dpi) - common.width as i32 / 2,
                 if grown {
-                    crate::renderer::px_to_hwpunit(node.bbox.y, self.dpi)
+                    crate::renderer::px_to_hwpunit(cy - drawn / 2.0, self.dpi)
                 } else {
                     crate::renderer::px_to_hwpunit(cy, self.dpi) - frame_h / 2
                 },
@@ -2325,7 +2362,7 @@ impl DocumentCore {
     /// 렌더링 행렬을 그룹 깊이에 맞는 원본 바이트(이동 + 그룹 단계별 (크기, 회전) 쌍)와
     /// 합성값으로 함께 기록한다. 바깥 단계 쌍은 단위행렬이고 마지막 쌍이 개체 자신의 것이다.
     /// 파서와 같은 합성(이동 × 회전 × 크기)이라 HWP/HWPX 저장 후 다시 열어도 같은 행렬이 된다.
-    fn store_group_rendering(
+    pub(in crate::document_core::commands) fn store_group_rendering(
         sa: &mut crate::model::shape::ShapeComponentAttr,
         (tx, ty): (f64, f64),
         sca: [f64; 6],
@@ -2610,8 +2647,12 @@ impl DocumentCore {
             // (14000×7000 → 세로 배율 4.109428). 묶음 상자도 이 높이까지 덮는다.
             if drawn_h > shape.common().height as i32 {
                 shape.common_mut().height = drawn_h as u32;
+                // 돌린 글상자는 돌리기 전 크기를 두고 늘인 틀로 행렬을 만든다(`placement`).
+                let turned = turned_text_box::has_upright_text(shape);
                 let sa = shape.shape_attr_mut();
-                sa.current_height = drawn_h as u32;
+                if !turned {
+                    sa.current_height = drawn_h as u32;
+                }
                 sa.rotation_center.y = drawn_h / 2;
             }
             origins.push(origin);
@@ -2899,12 +2940,23 @@ impl DocumentCore {
             // 중심에 현재 크기로 회전·대칭해 그리므로 같은 모습이 된다.
             {
                 let frame = (child.common().width as f64, child.common().height as f64);
+                let stretched = child.drawing().is_some_and(|d| d.text_box.is_some())
+                    && turned_text_box::saved_stretch(child.shape_attr()) != 1.0;
                 let sa = child.shape_attr_mut();
                 let positive = |v: u32, fallback: f64| if v > 0 { v as f64 } else { fallback };
                 let ow = positive(sa.original_width, positive(sa.current_width, frame.0));
                 let oh = positive(sa.original_height, positive(sa.current_height, frame.1));
-                let w = (ow * sa.render_sx.hypot(sa.render_c)).round().max(1.0);
-                let h = (oh * sa.render_b.hypot(sa.render_sy)).round().max(1.0);
+                // 넘친 글이 늘인 돌린 글상자는 한컴 12.30처럼 늘인 행렬을 두고 외접 상자를 틀로 삼는다
+                // (14000×7000을 30도 돌려 늘인 상자를 풀면 틀 15624×19166, 현재 크기 15635×9453).
+                let (w, h) = if stretched {
+                    sa.rendered_extent()
+                } else {
+                    (
+                        ow * sa.render_sx.hypot(sa.render_c),
+                        oh * sa.render_b.hypot(sa.render_sy),
+                    )
+                };
+                let (w, h) = (w.round().max(1.0), h.round().max(1.0));
                 let cx = sa.render_sx * ow / 2.0 + sa.render_b * oh / 2.0 + sa.render_tx;
                 let cy = sa.render_c * ow / 2.0 + sa.render_sy * oh / 2.0 + sa.render_ty;
                 let (lx, ly) = ((cx - w / 2.0).round(), (cy - h / 2.0).round());
@@ -2920,13 +2972,26 @@ impl DocumentCore {
                 sa.is_two_ctrl_id = true;
                 // 최상위 개체의 회전·크기는 rotation_angle·current/original 로 표현한다.
                 // 행렬을 비워야 저장 시 그 값들로 다시 만든다.
-                sa.raw_rendering = Vec::new();
-                sa.render_tx = 0.0;
-                sa.render_ty = 0.0;
-                sa.render_sx = 1.0;
-                sa.render_sy = 1.0;
-                sa.render_b = 0.0;
-                sa.render_c = 0.0;
+                if stretched {
+                    let (scale, rotation) = turned_text_box::scale_and_rotation(
+                        sa,
+                        [sa.render_sx, sa.render_b, sa.render_c, sa.render_sy],
+                    );
+                    sa.current_width = (ow * scale[0]) as u32;
+                    sa.current_height = (oh * scale[4]) as u32;
+                    sa.rotation_center.x = (w / 2.0) as i32;
+                    sa.rotation_center.y = (h / 2.0) as i32;
+                    let at = (sa.render_tx - lx, sa.render_ty - ly);
+                    Self::store_group_rendering(sa, at, scale, rotation);
+                } else {
+                    sa.raw_rendering = Vec::new();
+                    sa.render_tx = 0.0;
+                    sa.render_ty = 0.0;
+                    sa.render_sx = 1.0;
+                    sa.render_sy = 1.0;
+                    sa.render_b = 0.0;
+                    sa.render_c = 0.0;
+                }
 
                 // 묶음과 같은 기준·정렬에서 묶음 상자 안 (lx, ly) 에 오도록 오프셋을 정한다.
                 // 가운데/오른쪽 정렬은 자식과 묶음의 크기 차이만큼 보정해야 같은 자리다.
@@ -2957,7 +3022,9 @@ impl DocumentCore {
                 c.attr = gc.attr;
                 c.treat_as_char = gc.treat_as_char;
             }
-            group_geometry::refresh_top_level_frame(&mut child);
+            if child.shape_attr().raw_rendering.is_empty() {
+                group_geometry::refresh_top_level_frame(&mut child);
+            }
 
             // 문단에 삽입
             // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.

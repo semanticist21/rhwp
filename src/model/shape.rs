@@ -7,6 +7,7 @@ use super::*;
 
 pub mod shadow;
 pub(crate) mod shadow_margin_provenance;
+pub mod turned_text_box;
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct StoredHwpShapeMargin {
@@ -439,6 +440,18 @@ impl Default for ShapeComponentAttr {
 }
 
 impl ShapeComponentAttr {
+    /// 묶음 자식의 합성 행렬이 원본 상자를 옮긴 외접 상자 크기(HWPUNIT).
+    pub(crate) fn rendered_extent(&self) -> (f64, f64) {
+        let (w, h) = (
+            f64::from(self.original_width),
+            f64::from(self.original_height),
+        );
+        (
+            self.render_sx.abs() * w + self.render_b.abs() * h,
+            self.render_c.abs() * w + self.render_sy.abs() * h,
+        )
+    }
+
     /// 명시적으로 저장된 유효한 변환인지 확인한다.
     /// 기본 identity 블록은 current/original 크기의 저장 경로이므로 별도 기하가 아니다.
     pub(crate) fn has_saved_affine_geometry(&self) -> bool {

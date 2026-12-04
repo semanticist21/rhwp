@@ -4074,11 +4074,11 @@ impl DocumentCore {
                 // layout_group_child와 같은 원본 폭을 쓰고, 바깥 Group의 폭으로 재래핑하지 않는다.
                 let extent = if matches!(shape.as_ref(), crate::model::shape::ShapeObject::Group(_))
                 {
-                    let attr = owner.shape_attr();
+                    let (width, height) = owner.shape_attr().rendered_extent();
                     if vertical {
-                        (attr.original_height as f64 * attr.render_sy.abs()) as i32
+                        height as i32
                     } else {
-                        (attr.original_width as f64 * attr.render_sx.abs()) as i32
+                        width as i32
                     }
                 } else if vertical {
                     owner.common().height as i32
