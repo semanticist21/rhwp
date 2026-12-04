@@ -24,17 +24,23 @@ impl Decision {
         matches!(key(item), Some((b, kind, change, _)) if b == begin && kind == self.kind && change == self.id)
     }
 
-    /// 항목이나 그 숨은 조각에 이 결정의 시작·끝 표지가 있는가.
-    fn marks(&self, entry: &TrackedAt, begin: bool) -> bool {
-        match &entry.item {
-            TrackedItem::Hidden(f) => f
-                .tracking
-                .iter()
-                .flat_map(|t| &t.items)
-                .any(|at| self.is_mark(&at.item, begin)),
-            item => self.is_mark(item, begin),
-        }
+    fn begins(&self, item: &TrackedItem, pair: u32) -> bool {
+        self.is_mark(item, true) && key(item).is_some_and(|(_, _, _, mark)| mark == pair)
     }
+}
+
+/// 항목이나 그 숨은 조각에서 `wanted`인 마지막 표지의 번호.
+fn last_mark(entry: &TrackedAt, wanted: impl Fn(&TrackedItem) -> bool) -> Option<u32> {
+    let found = match &entry.item {
+        TrackedItem::Hidden(f) => f
+            .tracking
+            .iter()
+            .flat_map(|t| &t.items)
+            .map(|at| &at.item)
+            .rfind(|item| wanted(item)),
+        item => Some(item).filter(|item| wanted(item)),
+    };
+    found.and_then(key).map(|(_, _, _, mark)| mark)
 }
 
 /// 문단의 변경 추적 항목을 편 순서의 표지. `inner`면 숨은 조각 안에 있던 표지다.
@@ -488,16 +494,41 @@ fn strip(p: &mut Paragraph, decision: &Decision) -> usize {
     count
 }
 
+/// 항목에 있는 이 결정의 마지막 끝 표지 하나만 뺀다.
+fn drop_end(p: &mut Paragraph, at: usize, decision: &Decision) {
+    let Some(tracking) = &mut p.tracking else {
+        return;
+    };
+    let removed = match &mut tracking.items[at].item {
+        TrackedItem::Hidden(f) => f.tracking.as_mut().and_then(|t| {
+            let ends = |e: &TrackedAt| decision.is_mark(&e.item, false);
+            let end = t.items.iter().rposition(ends)?;
+            Some(t.items.remove(end))
+        }),
+        _ => Some(tracking.items.remove(at)),
+    };
+    debug_assert!(removed.is_some());
+    if tracking.items.is_empty() {
+        p.tracking = None;
+    }
+    p.invalidate_layout_inputs();
+}
+
 fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<bool, HwpError> {
     let Some(items) = p.tracking.as_ref().map(|t| &t.items) else {
         return Ok(false);
     };
-    let Some(mut last) = items.iter().rposition(|e| decision.marks(e, false)) else {
+    let closing = |e: &TrackedAt| last_mark(e, |item| decision.is_mark(item, false));
+    let Some(mut last) = items.iter().rposition(|e| closing(e).is_some()) else {
         return Ok(false);
     };
-    let Some(mut first) = items[..=last].iter().rposition(|e| decision.marks(e, true)) else {
-        // 한글은 여는 짝이 없는 끝 표지를 남기기도 한다. 감싼 내용이 없으므로 표지만 뺀다.
-        strip(p, decision);
+    let pair = closing(&items[last]).ok_or_else(unsupported)?;
+    let Some(mut first) = items[..=last]
+        .iter()
+        .rposition(|e| last_mark(e, |item| decision.begins(item, pair)).is_some())
+    else {
+        // 한글은 여는 짝이 없는 끝 표지를 남기기도 한다. 감싼 내용이 없으므로 그 표지만 뺀다.
+        drop_end(p, last, decision);
         return Ok(true);
     };
     if items[first..=last]
@@ -545,7 +576,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     let closing = marks.remove(end);
     let begin = marks[..end]
         .iter()
-        .rposition(|m| decision.is_mark(&m.item, true))
+        .rposition(|m| decision.begins(&m.item, pair))
         .ok_or_else(unsupported)?;
     let (from, to) = (marks.remove(begin).pos, closing.pos);
     let end = end - 1;
@@ -793,6 +824,35 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
     }
+    #[test]
+    fn an_end_mark_without_its_begin_covers_no_text() {
+        let mark = |pos, item| TrackedAt { pos, item };
+        let end = |mark| TrackedItem::End {
+            kind: tc::INSERT,
+            change: 1,
+            mark,
+            paraend: false,
+        };
+        let begin = TrackedItem::Begin {
+            kind: tc::INSERT,
+            change: 1,
+            mark: 7,
+        };
+        let mut p = Paragraph::new_empty();
+        p.insert_text_at(0, "가나다라마바");
+        p.tracking = history(vec![mark(0, begin), mark(3, end(7)), mark(6, end(8))]);
+        let mut paragraphs = vec![p];
+        let decision = Decision {
+            id: 1,
+            kind: tc::INSERT,
+            accept: false,
+            hidden: vec![None],
+        };
+        resolve(&mut paragraphs, &decision).unwrap();
+        assert_eq!(paragraphs[0].text, "라마바");
+        assert!(paragraphs[0].tracking.is_none());
+    }
+
     #[test]
     fn deciding_every_change_in_turn_leaves_only_the_chosen_text() {
         let source = include_bytes!("../../../../tests/fixtures/issue5169_tracked_visibility/issue5169_viewtext_changetracking.hwpx");

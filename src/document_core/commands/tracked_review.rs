@@ -781,7 +781,8 @@ fn remove_change(
             masters.push(section_idx);
             modified = true;
         }
-        if raw_master_target && !master_changed {
+        // 이미 바꾼 바탕쪽의 원본 목록은 결정을 마칠 때 버린다.
+        if raw_master_target && !masters.contains(&section_idx) {
             return Err(unsupported());
         }
         found += visit_paragraph_list(&mut section.paragraphs, id, decision, &mut modified)?;
@@ -1062,6 +1063,7 @@ impl DocumentCore {
         {
             remove_change(&mut doc, orphan, None, &mut masters)?;
         }
+        masters.sort_unstable();
         masters.dedup();
         doc.doc_info.raw_stream_dirty = true;
         if !tc::has_changes(&doc.doc_info) {
