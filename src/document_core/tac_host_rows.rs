@@ -1,4 +1,5 @@
-//! 편집으로 높이가 바뀐 글자처럼 취급 표의 크기와 그 표가 놓인 본문 저장 줄을 맞춘다.
+//! 편집으로 높이가 바뀐 글자처럼 취급 표의 크기와 그 표가 놓인 본문 저장 줄을 맞춘다. 본문을 아래로
+//! 미는 쪽·종이 기준 어울림 표(쪽 위 제목 표)도 같은 차이만큼 뒤 줄을 옮긴다.
 //!
 //! 한컴은 칸 높이(cellSz)는 그대로 두고 표 높이(sz)를 행 내용으로 다시 정한다. 표가 놓인
 //! 저장 줄도 같은 차이만큼 키우거나 줄이고, 그 뒤 줄과 뒤 문단의 vpos를 같은 차이만큼
@@ -8,12 +9,17 @@
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
-use crate::model::paragraph::{LineSeg, Paragraph};
-use crate::model::shape::CaptionDirection;
-use crate::renderer::composer::paragraph_flow_end;
-use crate::renderer::layout::control_line_seg_index;
-use crate::renderer::pagination::{PageContent, PageItem};
+use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
+use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
+use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin};
+use crate::renderer::page_layout::PageLayoutInfo;
+use crate::renderer::pagination::PageItem;
 use crate::renderer::px_to_hwpunit;
+use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
+
+/// 저장할 때 쪽 자리를 다시 적을 줄: (구역, (문단, 줄), 쪽 맨 앞인가).
+pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 
 /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
 const ROUNDING_HU: i64 = 10;
@@ -39,7 +45,9 @@ impl DocumentCore {
                     continue;
                 }
                 for (control_idx, control) in para.controls.iter().enumerate() {
-                    if !matches!(control, Control::Table(table) if table.common.treat_as_char) {
+                    if !matches!(control, Control::Table(table)
+                        if table.common.treat_as_char || is_page_square(&table.common))
+                    {
                         continue;
                     }
                     if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
@@ -81,61 +89,195 @@ impl DocumentCore {
                 caption,
             );
         }
-        changed
+        changed || self.join_moved_page_starts()
     }
 
-    /// 표 줄을 맞추며 옮긴 문단이 지금 쪽 나누기에서 한 단짜리 쪽 맨 앞에 놓였는데 저장 줄은
-    /// 앞 쪽에 이어 있는 자리: (구역, 문단).
-    pub(crate) fn shifted_page_starts(&self) -> Vec<(usize, usize)> {
+    /// 사용자가 표 높이를 `prior_height`에서 바꾼 만큼 표가 소유한 저장 줄과 뒤 문단을 옮긴다.
+    pub(crate) fn sync_resized_tac_host_row(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        prior_height: u32,
+    ) -> bool {
+        let Some(Control::Table(table)) = self.document.sections[section_idx].paragraphs[para_idx]
+            .controls
+            .get(control_idx)
+        else {
+            return false;
+        };
+        let caption = self
+            .measured_sections
+            .get(section_idx)
+            .and_then(|section| section.get_measured_table(para_idx, control_idx))
+            .map_or(0.0, |measured| measured.caption_height);
+        let spacing = match &table.caption {
+            Some(table_caption) if caption > 0.0 => i32::from(table_caption.spacing),
+            _ => 0,
+        };
+        let outer = |height: u32| {
+            caption
+                + crate::renderer::hwpunit_to_px((height as i32).saturating_add(spacing), self.dpi)
+        };
+        let heights = (outer(prior_height), outer(table.common.height));
+        let synced = self.sync_tac_host_row(section_idx, para_idx, control_idx, heights, caption);
+        // 내용보다 낮게 정한 표는 실제로 줄지 않는다. 다음 쪽 나누기가 새 줄 높이와 견줘 되돌린다.
+        if synced {
+            let measured = self.measured_sections.get_mut(section_idx);
+            for table in measured.into_iter().flat_map(|section| &mut section.tables) {
+                if (table.para_index, table.control_index) == (para_idx, control_idx) {
+                    table.total_height = heights.1;
+                }
+            }
+        }
+        synced
+    }
+
+    /// 표 줄을 맞추며 흐름을 옮긴 뒤 저장 줄의 쪽 경계가 지금 쪽 나누기와 어긋난 자리. 한 단짜리
+    /// 쪽에서 맨 앞에 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
+    pub(crate) fn shifted_page_starts(&self) -> Vec<ShiftedPageEdge> {
         let mut starts = Vec::new();
         for (section_idx, result) in self.pagination.iter().enumerate() {
             let Some(section) = self.document.sections.get(section_idx) else {
                 continue;
             };
-            for para_idx in result.pages.iter().skip(1).filter_map(page_start_paragraph) {
-                if section
-                    .paragraphs
-                    .get(para_idx)
+            let paragraphs = &section.paragraphs;
+            let shifted = |index: usize| {
+                paragraphs
+                    .get(index)
                     .is_some_and(|para| para.stored_flow_shifted)
-                    && continues_previous(&section.paragraphs, para_idx).is_some()
-                {
-                    starts.push((section_idx, para_idx));
+            };
+            for (page_idx, page) in result.pages.iter().enumerate() {
+                let [column] = page.column_contents.as_slice() else {
+                    continue;
+                };
+                if let Some(at) = column.items.first().and_then(item_start) {
+                    if page_idx > 0 && shifted(at.0) && continues_previous(paragraphs, at).is_some()
+                    {
+                        starts.push((section_idx, at, true));
+                    }
+                }
+                for (index, item) in column.items.iter().enumerate() {
+                    let next = item.para_index();
+                    // 미주는 본문 문단 번호 밖의 자리를 쓴다.
+                    let follows = index > 0
+                        && next.checked_sub(1) == Some(column.items[index - 1].para_index());
+                    if follows
+                        && shifted(next - 1)
+                        && restarts_flow(paragraphs, (next, 0)).is_some()
+                    {
+                        starts.push((section_idx, (next, 0), false));
+                    }
+                    if shifted(next) {
+                        starts.extend(
+                            item_inner_lines(item, &paragraphs[next])
+                                .filter(|&line| restarts_flow(paragraphs, (next, line)).is_some())
+                                .map(|line| (section_idx, (next, line), false)),
+                        );
+                    }
                 }
             }
         }
         starts
     }
 
-    /// 저장 사본에서 그 문단부터 쪽 원점 좌표로 적는다. 한컴은 쪽 첫 문단의 첫 줄 vpos를 그
-    /// 문단 위 간격으로 적는다. 앞 쪽에 잇는 저장 줄이 남으면 다시 열 때 저장 사다리를 따르는
-    /// 조판이 그 문단을 앞 쪽에 둔다. 편집 중인 저장 줄은 이어 둔 채라 다음 편집도 쪽을 새로
-    /// 나눈다(쪽 원점을 편집 중에 적으면 표가 더 자랄 때 그 자리가 강제 쪽 나눔으로 남는다).
-    pub(crate) fn write_page_starts(&self, document: &mut Document, starts: &[(usize, usize)]) {
-        for &(section_idx, para_idx) in starts {
-            let Some(paragraphs) = document
-                .sections
-                .get_mut(section_idx)
-                .map(|section| &mut section.paragraphs)
-            else {
-                continue;
-            };
-            let Some((first, previous_end)) = continues_previous(paragraphs, para_idx) else {
-                continue;
-            };
-            let spacing_before = self
-                .styles
-                .para_styles
-                .get(paragraphs[para_idx].para_shape_id as usize)
-                .map_or(0, |style| {
-                    px_to_hwpunit(style.spacing_before, self.dpi).max(0)
-                });
-            shift_following(
-                paragraphs,
-                para_idx,
-                Some(previous_end),
-                spacing_before.saturating_sub(first),
-            );
+    /// 저장 사본에서 그 문단부터 지금 쪽 나누기에 맞는 좌표로 적는다. 옛 쪽 경계가 남으면 다시 열 때
+    /// 저장 사다리를 따르는 조판이 그 문단을 다른 쪽에 둔다. 새 쪽 원점은 편집 중인 저장 줄에는 적지
+    /// 않는다. 적으면 표가 더 자랄 때 그 자리가 강제 쪽 나눔으로 남는다.
+    pub(crate) fn write_page_starts(&self, document: &mut Document, starts: &[ShiftedPageEdge]) {
+        for &edge in starts {
+            if let Some(section) = document.sections.get_mut(edge.0) {
+                write_page_edge(&mut section.paragraphs, edge, &self.styles, self.dpi);
+            }
         }
+    }
+
+    /// 앞 쪽에 이어 놓이게 된 옛 쪽 첫 문단의 저장 줄을 앞 문단에 잇는다. 쪽 맨 앞 좌표가 남으면 바로
+    /// 앞 문단을 쪽의 마지막 문단으로 보고 쪽 아래에 겹쳐 놓는다.
+    fn join_moved_page_starts(&mut self) -> bool {
+        let mut joined = false;
+        for edge in self.shifted_page_starts() {
+            let (section_idx, _, page_start) = edge;
+            if page_start {
+                continue;
+            }
+            let moved = write_page_edge(
+                &mut self.document.sections[section_idx].paragraphs,
+                edge,
+                &self.styles,
+                self.dpi,
+            );
+            joined |= !moved.is_empty();
+            for index in moved {
+                self.mark_paragraph_dirty(section_idx, index);
+            }
+            self.mark_section_dirty(section_idx);
+        }
+        joined
+    }
+
+    /// 한컴은 쪽 위 어울림 표가 자라면 표 높이를 다시 정하고 그 표 바깥 상자 아래에서 시작한 쪽의 줄을
+    /// 모두 같은 차이만큼 내린다. 저장 줄이 옛 바닥에 남으면 표 아래에서 시작한 쪽으로 읽지 못해 본문이
+    /// 쪽 위로 올라간다.
+    fn sync_page_square_table(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        (previous_px, measured_px): (f64, f64),
+    ) -> bool {
+        let section = &mut self.document.sections[section_idx];
+        let layout = PageLayoutInfo::from_page_def(
+            &section.section_def.page_def,
+            &Self::find_column_def_for_paragraph(&section.paragraphs, para_idx),
+            self.dpi,
+        );
+        let paragraphs = &mut section.paragraphs;
+        let first_vpos =
+            |para: &Paragraph| para.line_segs.first().map_or(0, |seg| seg.vertical_pos);
+        let opener = (1..=para_idx)
+            .rev()
+            .find(|&index| {
+                paragraphs[index].column_type != ColumnBreakType::None
+                    || first_vpos(&paragraphs[index]) < first_vpos(&paragraphs[index - 1])
+            })
+            .unwrap_or(0);
+        let Control::Table(table) = &mut paragraphs[para_idx].controls[control_idx] else {
+            return false;
+        };
+        let (Ok(previous), Ok(content @ 1..)) = (
+            u32::try_from(px_to_hwpunit(previous_px, self.dpi)),
+            u32::try_from(px_to_hwpunit(measured_px, self.dpi)),
+        ) else {
+            return false;
+        };
+        if table.caption.is_some() {
+            return false;
+        }
+        let declared = table.common.height;
+        // 저장 줄은 선언 높이의 바닥을 가리킨다. 표 크기를 먼저 고친 편집은 직전 쪽 나누기가 잰 높이다.
+        let owned = [declared, previous].into_iter().find_map(|height| {
+            if let Control::Table(table) = &mut paragraphs[para_idx].controls[control_idx] {
+                table.common.height = height;
+            }
+            stored_page_square_origin(paragraphs, opener, &layout, self.dpi)
+                .filter(|&(owner, control, _)| (owner, control) == (para_idx, control_idx))
+                .map(|(_, _, below)| (height, below))
+        });
+        let Control::Table(table) = &mut paragraphs[para_idx].controls[control_idx] else {
+            return false;
+        };
+        table.common.height = declared;
+        let Some((height, below)) = owned.filter(|&(height, _)| height != content) else {
+            return false;
+        };
+        table.sync_ctrl_height(content);
+        let delta = content as i32 - height as i32;
+        for index in shift_following(paragraphs, (below, 0), None, delta) {
+            self.mark_paragraph_dirty(section_idx, index);
+        }
+        self.recompose_paragraph(section_idx, para_idx);
+        true
     }
 
     fn sync_tac_host_row(
@@ -157,6 +299,14 @@ impl DocumentCore {
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
             return false;
         };
+        if is_page_square(&table.common) {
+            return self.sync_page_square_table(
+                section_idx,
+                para_idx,
+                control_idx,
+                (previous_px, measured_px),
+            );
+        }
         if !table.common.treat_as_char || table.common.height == 0 {
             return false;
         }
@@ -225,9 +375,9 @@ impl DocumentCore {
             return false;
         };
         let new_band = old_band.saturating_add(delta);
-        let old_end = paragraph_flow_end(para);
 
         let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        let shifted = shift_following(paragraphs, (para_idx, row + 1), None, delta);
         let para = &mut paragraphs[para_idx];
         if let Some(Control::Table(table)) = para.controls.get_mut(control_idx) {
             table.sync_ctrl_height(content);
@@ -243,12 +393,8 @@ impl DocumentCore {
                 seg.baseline_distance = ((i64::from(seg.baseline_distance) * i64::from(new_band)
                     + i64::from(old_band) / 2)
                     / i64::from(old_band)) as i32;
-            } else if index > row {
-                seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
             }
         }
-        shift_source_positions(para, row + 1, delta);
-        let shifted = shift_following(paragraphs, para_idx + 1, old_end, delta);
         self.recompose_paragraph(section_idx, para_idx);
         self.mark_paragraph_dirty(section_idx, para_idx);
         for index in shifted {
@@ -259,64 +405,146 @@ impl DocumentCore {
     }
 }
 
-/// `from` 문단부터 같은 저장 흐름의 문단 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
-/// 쪽·단 시작으로 vpos가 앞 문단 끝보다 작아지는 문단부터는 저장 좌표를 그대로 둔다.
+/// 본문을 아래로 밀 수 있는 쪽·종이 기준 어울림 개체.
+fn is_page_square(common: &CommonObjAttr) -> bool {
+    !common.treat_as_char
+        && common.text_wrap == TextWrap::Square
+        && matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
+}
+
+/// `from`(문단, 줄)부터 같은 저장 흐름의 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
+/// 쪽·단 시작으로 vpos가 앞줄보다 작아지는 줄부터는 저장 좌표를 그대로 둔다. 한컴이 쪽 아래에
+/// 맞춰 앞 문단에 겹쳐 적은 마지막 문단은 쪽 아래를 떠나므로 앞 문단 끝에 이어 붙인다.
 fn shift_following(
     paragraphs: &mut [Paragraph],
-    from: usize,
+    from: (usize, usize),
     mut previous_end: Option<i32>,
-    delta: i32,
+    mut delta: i32,
 ) -> Vec<usize> {
     let mut shifted = Vec::new();
-    for (index, next) in paragraphs.iter_mut().enumerate().skip(from) {
-        let Some(first) = next.line_segs.first() else {
+    let mut previous_first = None;
+    for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
+        let start = if index == from.0 { from.1 } else { 0 };
+        let end = paragraph_flow_end(next);
+        let Some(first) = next.line_segs.get(start).map(|seg| seg.vertical_pos) else {
+            previous_end = end.or(previous_end);
             continue;
         };
-        if previous_end.is_some_and(|end| first.vertical_pos < end) {
-            break;
+        if let Some(end) = previous_end.filter(|&end| first < end) {
+            if previous_first.is_none_or(|previous| first < previous) {
+                break;
+            }
+            delta = delta.saturating_add(end - first);
         }
-        previous_end = paragraph_flow_end(next);
+        previous_first = Some(first);
+        previous_end = end;
+        let stop = (start + 1..next.line_segs.len())
+            .find(|&line| next.line_segs[line].vertical_pos < next.line_segs[line - 1].vertical_pos)
+            .unwrap_or(next.line_segs.len());
         next.stored_flow_shifted = true;
-        for seg in &mut next.line_segs {
+        for seg in &mut next.line_segs[start..stop] {
             seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
         }
-        shift_source_positions(next, 0, delta);
+        // HWPX 저장이 되돌려 쓰는 원본 vpos도 같은 줄만큼 옮긴다.
+        if let Some(positions) = next.source_line_seg_vertical_pos.as_mut() {
+            for position in positions.iter_mut().take(stop).skip(start) {
+                *position = position.saturating_add(delta);
+            }
+        }
         shifted.push(index);
+        if stop < next.line_segs.len() {
+            break;
+        }
     }
     shifted
 }
 
-/// 한 단짜리 쪽의 첫 항목이 문단 첫 줄에서 시작하면 그 문단.
-fn page_start_paragraph(page: &PageContent) -> Option<usize> {
-    let [column] = page.column_contents.as_slice() else {
-        return None;
-    };
-    match column.items.first()? {
+/// 항목이 시작하는 (문단, 줄).
+fn item_start(item: &PageItem) -> Option<(usize, usize)> {
+    match item {
         PageItem::FullParagraph { para_index } | PageItem::Table { para_index, .. } => {
-            Some(*para_index)
+            Some((*para_index, 0))
         }
         PageItem::PartialParagraph {
             para_index,
-            start_line: 0,
+            start_line,
             ..
-        } => Some(*para_index),
+        } => Some((*para_index, *start_line)),
         _ => None,
     }
 }
 
-/// 저장 줄이 앞 문단 흐름에 이어 있으면 (첫 줄 vpos, 앞 문단 끝).
-fn continues_previous(paragraphs: &[Paragraph], para_idx: usize) -> Option<(i32, i32)> {
-    let first = paragraphs.get(para_idx)?.line_segs.first()?;
-    let previous_end = paragraph_flow_end(paragraphs.get(para_idx.checked_sub(1)?)?)?;
-    (first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0 && first.vertical_pos >= previous_end)
-        .then_some((first.vertical_pos, previous_end))
+/// 항목에서 같은 문단의 앞줄에 이어 놓인 줄.
+fn item_inner_lines(item: &PageItem, para: &Paragraph) -> std::ops::Range<usize> {
+    let count = para.line_segs.len();
+    match item {
+        PageItem::FullParagraph { .. } => 1..count,
+        PageItem::PartialParagraph {
+            start_line,
+            end_line,
+            ..
+        } => start_line + 1..(*end_line).min(count),
+        _ => 0..0,
+    }
 }
 
-/// HWPX 저장이 되돌려 쓰는 원본 vpos도 같은 줄만큼 옮긴다.
-fn shift_source_positions(para: &mut Paragraph, from: usize, delta: i32) {
-    if let Some(positions) = para.source_line_seg_vertical_pos.as_mut() {
-        for position in positions.iter_mut().skip(from) {
-            *position = position.saturating_add(delta);
-        }
-    }
+/// 그 줄부터 지금 쪽 나누기에 맞는 좌표로 적고 옮긴 문단을 돌려준다. 한컴은 쪽 첫 문단의 첫 줄
+/// vpos를 그 문단 위 간격으로, 나뉜 문단의 이어진 첫 줄은 0으로, 나머지 줄은 앞줄 끝에 이어 적는다.
+fn write_page_edge(
+    paragraphs: &mut [Paragraph],
+    (_, at, page_start): ShiftedPageEdge,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Vec<usize> {
+    let edge = if page_start {
+        continues_previous(paragraphs, at)
+    } else {
+        restarts_flow(paragraphs, at)
+    };
+    let Some((first, previous_end)) = edge else {
+        return Vec::new();
+    };
+    let spacing = |index: usize, side: fn(&ResolvedParaStyle) -> f64| {
+        styles
+            .para_styles
+            .get(paragraphs[index].para_shape_id as usize)
+            .filter(|_| at.1 == 0)
+            .map_or(0, |style| px_to_hwpunit(side(style), dpi).max(0))
+    };
+    let before = spacing(at.0, |style| style.spacing_before);
+    let (top, limit) = if page_start {
+        (before, Some(previous_end))
+    } else {
+        let after = spacing(at.0.saturating_sub(1), |style| style.spacing_after);
+        (previous_end.saturating_add(after + before), None)
+    };
+    shift_following(paragraphs, at, limit, top.saturating_sub(first))
+}
+
+/// 저장 줄이 앞줄 흐름에 이어 있으면 (그 줄 vpos, 앞줄 끝).
+fn continues_previous(paragraphs: &[Paragraph], at: (usize, usize)) -> Option<(i32, i32)> {
+    let (first, previous) = stored_line_pair(paragraphs, at)?;
+    let previous_end = line_flow_end(previous);
+    (first >= previous_end).then_some((first, previous_end))
+}
+
+/// 저장 줄이 쪽·단 맨 앞으로 되감겨 있으면 (그 줄 vpos, 앞줄 끝).
+fn restarts_flow(paragraphs: &[Paragraph], at: (usize, usize)) -> Option<(i32, i32)> {
+    let (first, previous) = stored_line_pair(paragraphs, at)?;
+    (first < previous.vertical_pos).then(|| (first, line_flow_end(previous)))
+}
+
+/// 한컴이 저장한 그 줄의 vpos와 바로 앞줄.
+fn stored_line_pair(
+    paragraphs: &[Paragraph],
+    (para_idx, line): (usize, usize),
+) -> Option<(i32, &LineSeg)> {
+    let segs = &paragraphs.get(para_idx)?.line_segs;
+    let first = segs.get(line)?;
+    let previous = match line.checked_sub(1) {
+        Some(previous) => &segs[previous],
+        None => paragraphs.get(para_idx.checked_sub(1)?)?.line_segs.last()?,
+    };
+    (first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+        .then_some((first.vertical_pos, previous))
 }

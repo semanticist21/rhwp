@@ -2616,7 +2616,8 @@ fn paragraph_saved_vpos_reset_starts_new_page_after(
     col_count: u16,
     is_hwp3_variant: bool,
 ) -> bool {
-    if para_is_page_bottom_fixed_table_anchor(next_para) {
+    // 편집으로 옮긴 문단의 끝은 저장 당시 쪽의 끝이 아니다.
+    if current_para.stored_flow_shifted || para_is_page_bottom_fixed_table_anchor(next_para) {
         return false;
     }
 

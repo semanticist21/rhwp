@@ -3626,18 +3626,25 @@ pub(crate) fn stored_page_square_preserves_source_origin(
     layout: &PageLayoutInfo,
     dpi: f64,
 ) -> bool {
+    stored_page_square_origin(paragraphs, first_index, layout, dpi).is_some()
+}
+
+/// 위 판정을 세운 표와 그 표 바깥 상자 바닥에서 시작하는 문단: (표 문단, 컨트롤, 아래 첫 문단).
+pub(crate) fn stored_page_square_origin(
+    paragraphs: &[Paragraph],
+    first_index: usize,
+    layout: &PageLayoutInfo,
+    dpi: f64,
+) -> Option<(usize, usize, usize)> {
     /// 저장 vpos와 상자 바닥이 같다고 볼 허용치(약 2px).
     const TOLERANCE_HU: i32 = 150;
-    let Some(first_seg) = paragraphs
+    let first_seg = paragraphs
         .get(first_index)
-        .and_then(|p| p.line_segs.first())
-    else {
-        return false;
-    };
+        .and_then(|p| p.line_segs.first())?;
     if first_seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
         || first_seg.vertical_pos < 0
     {
-        return false;
+        return None;
     }
     let paper = LayoutRect {
         x: 0.0,
@@ -3682,7 +3689,7 @@ pub(crate) fn stored_page_square_preserves_source_origin(
         if !same_page {
             break;
         }
-        for control in &para.controls {
+        for (control_index, control) in para.controls.iter().enumerate() {
             let Control::Table(table) = control else {
                 continue;
             };
@@ -3724,12 +3731,15 @@ pub(crate) fn stored_page_square_preserves_source_origin(
                                     <= i64::from(TOLERANCE_HU)
                         })
                 });
-            if first_clears_bottom || first_is_page_origin {
-                return true;
+            if first_clears_bottom {
+                return Some((index, control_index, first_index));
+            }
+            if first_is_page_origin {
+                return Some((index, control_index, index + 1));
             }
         }
     }
-    false
+    None
 }
 
 pub(crate) fn para_has_overlay_shape(para: &Paragraph) -> bool {

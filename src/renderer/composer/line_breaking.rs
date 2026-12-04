@@ -8446,15 +8446,18 @@ pub(crate) fn paragraph_flow_state(para: &Paragraph) -> ParagraphFlowState {
 }
 
 pub(crate) fn paragraph_flow_end(para: &Paragraph) -> Option<i32> {
-    para.line_segs.last().map(|ls| {
-        let height = if ls.line_height > ls.text_height && ls.text_height > 0 {
-            ls.text_height
-        } else {
-            ls.line_height
-        };
-        ls.vertical_pos
-            .saturating_add(height.saturating_add(ls.line_spacing))
-    })
+    para.line_segs.last().map(line_flow_end)
+}
+
+/// 저장 줄의 흐름 끝(vpos + 전진량, TAC th-관례).
+pub(crate) fn line_flow_end(ls: &LineSeg) -> i32 {
+    let height = if ls.line_height > ls.text_height && ls.text_height > 0 {
+        ls.text_height
+    } else {
+        ls.line_height
+    };
+    ls.vertical_pos
+        .saturating_add(height.saturating_add(ls.line_spacing))
 }
 
 /// font_size(px)를 LineSeg의 line_height(HWPUNIT)로 변환한다.

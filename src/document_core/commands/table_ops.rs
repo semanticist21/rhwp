@@ -1755,7 +1755,7 @@ impl DocumentCore {
             CellTable::Path(_) => Vec::new(),
         };
 
-        let (needs_reflow, wrap_changed, reflow_para_count, inline_height_changed) = {
+        let (needs_reflow, wrap_changed, reflow_para_count, resized_from) = {
             let mut needs_reflow = false;
             let mut width_changed = false;
             let table = self.cell_table_mut(section_idx, parent_para_idx, site)?;
@@ -1862,19 +1862,24 @@ impl DocumentCore {
                 needs_reflow || wrap_changed,
                 wrap_changed,
                 table.cells[cell_idx].paragraphs.len(),
-                height_changed
-                    && table.common.treat_as_char
-                    && table.common.height != original_height,
+                (height_changed
+                    && table.common.height != original_height
+                    && (table.common.treat_as_char || matches!(site, CellTable::Body(_))))
+                .then_some(original_height),
             )
         };
 
-        if inline_height_changed {
-            // 글자처럼 취급한 표를 담은 문단(경로 표면 바깥 칸 문단)의 줄을 다시 짠다.
-            let host_path = match site {
-                CellTable::Body(_) => &[][..],
-                CellTable::Path(path) => &path[..path.len() - 1],
-            };
-            self.invalidate_resized_table_host(section_idx, parent_para_idx, host_path)?;
+        // 표를 담은 문단(경로 표면 바깥 칸 문단)의 줄을 맞춘다.
+        match (resized_from, site) {
+            (Some(prior), CellTable::Body(control_idx)) => {
+                self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior)?
+            }
+            (Some(_), CellTable::Path(path)) => self.invalidate_resized_table_host(
+                section_idx,
+                parent_para_idx,
+                &path[..path.len() - 1],
+            )?,
+            (None, _) => {}
         }
         if needs_reflow {
             let para_count = reflow_para_count;
@@ -2021,7 +2026,11 @@ impl DocumentCore {
             CellTable::Path(_) => None,
         };
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        if resized_from.is_some() {
+            self.recompose_cell_host(section_idx, parent_para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
         self.paginate_if_needed();
 
         // [#5959] self-describing 변경 기록 — TS 커맨드가 undo 때 이대로 되돌린다
@@ -2814,6 +2823,27 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
+    /// 크기를 바꾼 본문 표의 저장 줄을 함께 키운다. 표가 소유한 줄이 아니면 그 문단의 저장 줄을 버린다.
+    /// 부르는 쪽은 구역이 아니라 이 문단만 다시 짜야 쪽 나누기가 잰 높이로 줄을 마저 맞춘다.
+    fn sync_resized_table_host(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        prior_height: u32,
+    ) -> Result<(), HwpError> {
+        let inline = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .common
+            .treat_as_char;
+        if self.sync_resized_tac_host_row(section_idx, parent_para_idx, control_idx, prior_height)
+            || !inline
+        {
+            return Ok(());
+        }
+        self.invalidate_resized_table_host(section_idx, parent_para_idx, &[])
+    }
+
     /// 줄에 참여하는 표의 높이가 바뀌면 원래 표를 기준으로 저장한 줄 높이와 기준선도 만료된다.
     fn invalidate_resized_table_host(
         &mut self,
@@ -3088,15 +3118,20 @@ impl DocumentCore {
             debug_assert!(updates.iter().all(|update| update.height_delta == 0));
             table.sync_ctrl_height(height);
         }
-        if table.common.treat_as_char && prior_height != table.common.height {
-            self.invalidate_resized_table_host(section_idx, parent_para_idx, &[])?;
+        let resized = prior_height != table.common.height;
+        if resized {
+            self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
         }
 
         // 너비가 변경된 셀의 모든 문단에 대해 line_segs 재계산 (텍스트 리플로우)
         self.reflow_table_cell_paragraphs(section_idx, parent_para_idx, control_idx, &reflow_cells);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        if resized {
+            self.recompose_cell_host(section_idx, parent_para_idx);
+        } else {
+            self.recompose_section(section_idx);
+        }
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())

@@ -310,15 +310,10 @@ impl DocumentCore {
         }
         Ok(current_para)
     }
+    /// 여백은 측정·배치와 같은 유효 안 여백이다(안 여백을 따로 정하지 않은 칸은 표의 안 여백).
     fn required_cell_height_for_picture(
         cell: &crate::model::table::Cell,
-        pic: &crate::model::image::Picture,
-    ) -> u32 {
-        Self::required_cell_height_for_picture_padding(cell.padding.top, cell.padding.bottom, pic)
-    }
-    fn required_cell_height_for_picture_padding(
-        padding_top: i16,
-        padding_bottom: i16,
+        table_padding: &crate::model::Padding,
         pic: &crate::model::image::Picture,
     ) -> u32 {
         let vert_offset = (pic.common.vertical_offset as i32).max(0) as u32;
@@ -337,8 +332,7 @@ impl DocumentCore {
         };
         vert_offset
             .saturating_add(visual_height)
-            .saturating_add(padding_top.max(0) as u32)
-            .saturating_add(padding_bottom.max(0) as u32)
+            .saturating_add(cell.effective_vertical_padding_hu(table_padding).max(0) as u32)
     }
     /// 표 바로 안 칸 그림이 지금 (칸 흐름에 있는가, 요구하는 칸 높이). 칸·그림이 아니면 None.
     fn direct_owner_picture_required_height(
@@ -367,7 +361,7 @@ impl DocumentCore {
         {
             Control::Picture(pic) => Some((
                 pic.common.flow_with_text,
-                Self::required_cell_height_for_picture(cell, pic),
+                Self::required_cell_height_for_picture(cell, &table.padding, pic),
             )),
             _ => None,
         }
@@ -427,7 +421,11 @@ impl DocumentCore {
                 }
             }
             if pic.common.flow_with_text {
-                Some(Self::required_cell_height_for_picture(cell, pic))
+                Some(Self::required_cell_height_for_picture(
+                    cell,
+                    &table.padding,
+                    pic,
+                ))
             } else {
                 None
             }
@@ -491,10 +489,11 @@ impl DocumentCore {
             HwpError::RenderError(format!("경로[0]: cells[{}] 범위 초과", cell_idx))
         })?;
 
+        let padding = cell.effective_padding(&table.padding);
         let inner_width = cell
             .width
-            .saturating_sub(cell.padding.left.max(0) as u32)
-            .saturating_sub(cell.padding.right.max(0) as u32) as i64;
+            .saturating_sub(padding.left.max(0) as u32)
+            .saturating_sub(padding.right.max(0) as u32) as i64;
         let cell_para = cell.paragraphs.get_mut(cell_para_idx).ok_or_else(|| {
             HwpError::RenderError(format!("경로[0]: paragraphs[{}] 범위 초과", cell_para_idx))
         })?;
