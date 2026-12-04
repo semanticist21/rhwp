@@ -1395,6 +1395,57 @@ mod tests {
     }
 
     #[test]
+    fn adjacent_deletions_stay_separate_after_hwp_and_hwpx_reopen() {
+        for hwp in [true, false] {
+            for (first, kept) in [(1, "앞가뒤"), (2, "앞나뒤")] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.document.sections[0].paragraphs[0].insert_text_at(0, "앞가나뒤");
+                for (author, date) in [
+                    ("김", "2026-12-02T06:15:00Z"),
+                    ("이", "2026-12-02T06:16:00Z"),
+                ] {
+                    core.record_text_edit(0, 0, &[], 1, 2, "", author, date, true)
+                        .unwrap();
+                }
+                let doc = if hwp {
+                    crate::parser::parse_hwp(
+                        &crate::serializer::serialize_document(&core.document).unwrap(),
+                    )
+                    .unwrap()
+                } else {
+                    crate::parser::hwpx::parse_hwpx(
+                        &crate::serializer::hwpx::serialize_hwpx(&core.document).unwrap(),
+                    )
+                    .unwrap()
+                };
+                core.set_document(doc);
+                core.decide_text_change(first, false).unwrap();
+                assert_eq!(core.document.sections[0].paragraphs[0].text, kept);
+                core.decide_text_change(1, true).unwrap();
+                assert_eq!(core.document.sections[0].paragraphs[0].text, kept);
+                assert_eq!(tc::change_records(&core.document.doc_info).count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn rejecting_a_change_after_letter_conversion_keeps_the_split_voicing_mark() {
+        for typed in [true, false] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "ガ뒤");
+            let (end, text) = if typed { (1, "새") } else { (2, "") };
+            core.record_text_edit(0, 0, &[], 1, end, text, "김", "2026-12-02T06:15:00Z", false)
+                .unwrap();
+            core.convert_letters_at_path(0, 0, &[], None, &[(0, "ガ".into(), "ｶﾞ".into())])
+                .unwrap();
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(core.document.sections[0].paragraphs[0].text, "ｶﾞ뒤");
+        }
+    }
+
+    #[test]
     fn creates_paired_proposal_and_preserves_original_text() {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();

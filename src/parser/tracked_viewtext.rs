@@ -668,6 +668,36 @@ pub(crate) fn decode_capture(data: &[u8]) -> Result<Vec<CapAt>, BodyTextError> {
     Ok(items)
 }
 
+/// 숨은 구간 `(a, b)` 안에서 한 삭제 기록이 끝나고 다른 삭제 기록이 시작하는 자리.
+fn deleted_boundaries(
+    ranges: &[(u32, u32, u32)],
+    visibility: &Visibility,
+    a: usize,
+    b: usize,
+) -> Vec<usize> {
+    let deleted = |tag: u32| {
+        tag >> 24 == u32::from(crate::model::track_change::DELETE) && visibility.hidden(tag)
+    };
+    let mut found: Vec<usize> = ranges
+        .iter()
+        .filter(|&&(start, _, tag)| (a + 1..b).contains(&(start as usize)) && deleted(tag))
+        .filter(|&&(at, _, next)| {
+            ranges
+                .iter()
+                .any(|&(start, end, tag)| start < end && end == at && tag != next && deleted(tag))
+                && ranges.iter().all(|&(start, end, tag)| {
+                    tag >> 24 == u32::from(crate::model::track_change::PARA_SHAPE)
+                        || (start < end && (end <= at || at <= start))
+                        || (start == end && start != at)
+                })
+        })
+        .map(|&(start, _, _)| start as usize)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 /// 저장 문단 하나에서 이력을 떼어 낸다 — 숨은 구간은 조각 문단 레코드로, 보이는 변경 추적
 /// 영역은 보이는 글 축의 시작·끝 표지로. 같은 저장 위치에서는 끝·시작·숨은 조각 순이다.
 fn capture_history(
@@ -760,6 +790,13 @@ fn capture_history(
         }
         let with_cr = i == len && units[len - 1] == 13;
         let b = if with_cr { len - 1 } else { i };
+        // 잇달아 지운 서로 다른 기록은 조각을 나눠야 하나씩 수락하거나 거절할 수 있다.
+        // 경계를 걸친 범위가 하나라도 있으면 통째로 보존한다.
+        let mut a = a;
+        for p in deleted_boundaries(&ranges, visibility, a, b) {
+            spans.push((a, p, false));
+            a = p;
+        }
         if with_cr && isolated_deleted_end && a < b {
             spans.push((a, b, false));
             spans.push((b, b, true));

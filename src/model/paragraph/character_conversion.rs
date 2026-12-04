@@ -122,7 +122,13 @@ impl Paragraph {
             // 탁점을 펼칠 때 본체 바로 뒤, 뒤따르는 책갈피·필드 슬롯 앞에 한 칸 늘린다.
             // 캐럿 입력은 같은 자리의 표식을 안팎으로 고를 수 있어 여기서는 원문 스트림 축을 쓴다.
             let unit = self.char_offsets[at] + 1;
+            // 늘어난 칸은 본체 글자에 속하므로, 바로 뒤에서 시작하는 변경 기록도 함께 민다.
+            let mut tracking = self.tracking.take();
             self.shift_position_metadata_for_stream_insertion(unit, 1);
+            if let Some(tracking) = &mut tracking {
+                tracking.widen(unit, 1);
+            }
+            self.tracking = tracking;
             for pos in &mut self.char_offsets[after..] {
                 *pos += 1;
             }

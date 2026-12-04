@@ -375,6 +375,15 @@ impl ParagraphTracking {
 
     /// 같은 자리에 입력하면 문단 끝 표지는 그 글 뒤에 둔다.
     pub fn insert(&mut self, at: u32, len: u32) {
+        self.insert_space(at, len, false);
+    }
+
+    /// `end`에서 끝나는 글자가 `len`만큼 길어졌다. 그 글자 바로 뒤의 표지도 모두 뒤로 민다.
+    pub(crate) fn widen(&mut self, end: u32, len: u32) {
+        self.insert_space(end, len, true);
+    }
+
+    fn insert_space(&mut self, at: u32, len: u32, before_marks: bool) {
         if len == 0 {
             return;
         }
@@ -389,7 +398,8 @@ impl ParagraphTracking {
             {
                 let moves = entry.pos > at
                     || (entry.pos == at
-                        && (group > 0
+                        && (before_marks
+                            || group > 0
                             || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
                 if moves {
                     entry.pos += len;
