@@ -6,7 +6,8 @@ mod points;
 mod text_art;
 
 use super::MIN_SHAPE_SIZE;
-use crate::document_core::helpers::get_textbox_from_shape;
+use crate::document_core::commands::text_editing::CellReflowMetrics;
+use crate::document_core::helpers::{get_textbox_at, get_textbox_from_shape};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -15,6 +16,8 @@ use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
     turned_text_box, Caption, CaptionDirection, CaptionVertAlign, ShapeObject,
 };
+use crate::renderer::layout::shape_layout::grown_text_box_height;
+use crate::renderer::style_resolver::ResolvedStyleSet;
 
 impl DocumentCore {
     pub(crate) fn shape_caption_ref(shape: &ShapeObject) -> Option<&Caption> {
@@ -255,9 +258,8 @@ impl DocumentCore {
             )),
         }
     }
-    /// 글 방향을 바꾼 글상자의 문단을 새 줄 길이로 다시 나눈다. 세로쓰기는 상자 높이가
-    /// 줄 길이다(`cell_metrics_for_control`). `path` 마지막 항목은 (도형, 0, _)이다.
-    pub(crate) fn reflow_textbox_after_direction_change(
+    /// 글상자의 문단을 지금 줄 길이로 다시 나눈다. `path` 마지막 항목은 (도형, 글상자, _)이다.
+    pub(crate) fn reflow_text_box(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -445,22 +447,18 @@ impl DocumentCore {
             .get(section_idx)
             .and_then(|section| section.paragraphs.get(parent_para_idx))
             .and_then(crate::renderer::composer::paragraph_flow_end);
-        // 한컴 12.30은 넘친 글로 자란 글상자를 돌리면 자란 높이를 새 크기로 굳힌 뒤 돌린다
-        // (14000×7000이 19166으로 자란 상자를 90도 돌리면 19166×14000).
+        // 그려진 높이는 연결된 글상자가 앞 상자에서 넘겨받은 글도 담는다.
         let shape = self.resolve_shape_control_ref(section_idx, parent_para_idx, control_idx)?;
-        let turning = json_i32(props_json, "rotationAngle")
-            .is_some_and(|angle| angle != i32::from(shape.shape_attr().rotation_angle));
-        let grown_height = (turning
-            && shape.shape_attr().rotation_angle == 0
-            && matches!(shape, ShapeObject::Rectangle(_)))
-        .then(|| self.rendered_object_origin_hu(section_idx, parent_para_idx, control_idx, shape))
-        .flatten()
-        .map(|(_, _, height)| height as u32)
-        .filter(|&height| height > shape.common().height);
+        let drawn_height = starts_turning(shape, props_json)
+            .then(|| {
+                self.rendered_object_origin_hu(section_idx, parent_para_idx, control_idx, shape)
+            })
+            .flatten()
+            .map(|(_, _, height)| height as u32);
         let shape = self.resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)?;
         let skew = validated_skew(shape, props_json)?;
         let caption_width_before = shape_caption_text_width(shape);
-        let mut direction_changed = false;
+        let text_frames = text_frames(shape);
 
         // [#8399] 어울림 배제 밴드 지문 — 그림 속성 편집(#6204)과 같은 재투영 판정.
         let band_geometry_before = super::picture::picture_band_geometry(shape.common());
@@ -468,9 +466,10 @@ impl DocumentCore {
         let transform_before =
             super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
 
-        if let Some(height) = grown_height {
-            shape.common_mut().height = height;
-            shape.shape_attr_mut().current_height = height;
+        if starts_turning(shape, props_json) {
+            let height =
+                drawn_height.or_else(|| grown_text_box_height(shape, &caption_styles, dpi));
+            bake_height(shape, height);
         }
 
         // CommonObjAttr 업데이트
@@ -523,9 +522,6 @@ impl DocumentCore {
 
             // 회전/기울임
             if let Some(v) = json_i32(props_json, "rotationAngle") {
-                // 돌린 글상자의 글은 새 외접 상자 폭으로 다시 나눈다.
-                direction_changed |=
-                    d.text_box.is_some() && d.shape_attr.rotation_angle != v as i16;
                 d.shape_attr.rotation_angle = v as i16;
             }
             // 대칭(flip)
@@ -704,7 +700,7 @@ impl DocumentCore {
                         _ => tb.vertical_align,
                     };
                 }
-                direction_changed |= apply_textbox_direction(tb, props_json);
+                apply_textbox_direction(tb, props_json);
             }
         }
 
@@ -745,17 +741,14 @@ impl DocumentCore {
 
         super::common::update_changed_polygon_geometry(shape, transform_before);
         apply_skew(shape, skew);
+        let rewrap = changed_text_frames(&text_frames, shape);
 
         if caption_changed {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
 
-        if direction_changed {
-            self.reflow_textbox_after_direction_change(
-                section_idx,
-                parent_para_idx,
-                &[(control_idx, 0, 0)],
-            );
+        for k in rewrap {
+            self.reflow_text_box(section_idx, parent_para_idx, &[(control_idx, k, 0)]);
         }
 
         // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다(묶음은 안의 글상자마다).
@@ -939,12 +932,14 @@ impl DocumentCore {
     /// [Task #1138] Shape 속성 JSON 적용 (mutation only). 후처리 (recompose /
     /// paginate / cache invalidate / event log) 는 호출자 책임.
     /// set_shape_properties_native + set_cell_shape_properties_by_path_native 공유.
-    /// 반환: (caption_changed, direction_changed). caption이면 호출자가 AutoNumber 후처리,
-    /// 글 방향이면 글상자 문단 재조판을 맡는다.
+    /// 반환: (caption_changed, 줄 길이가 바뀐 글상자). caption이면 호출자가 AutoNumber 후처리,
+    /// 글상자면 문단 재조판을 맡는다.
     pub(crate) fn apply_shape_props_inner(
         shape: &mut crate::model::shape::ShapeObject,
         props_json: &str,
-    ) -> Result<(bool, bool), HwpError> {
+        styles: &ResolvedStyleSet,
+        dpi: f64,
+    ) -> Result<(bool, Vec<usize>), HwpError> {
         use crate::document_core::helpers::{json_bool, json_i32, json_str};
 
         let skew = validated_skew(shape, props_json)?;
@@ -952,8 +947,11 @@ impl DocumentCore {
         let transform_before =
             super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
 
-        // 글 방향은 호출자가 글상자 문단을 다시 나눌지 정하는 데만 쓴다.
-        let mut direction_changed = false;
+        let text_frames = text_frames(shape);
+        if starts_turning(shape, props_json) {
+            let height = grown_text_box_height(shape, styles, dpi);
+            bake_height(shape, height);
+        }
         let c = shape.common_mut();
         // [#6806] 클램프는 퇴화값 0(리사이즈 핸들을 반대편으로 넘긴 경우)에만 건다.
         // 한컴 문서의 가로선은 높이 3·4 로 저장되어 있어(corpus 도형 894 중 95건이 200 미만)
@@ -988,9 +986,6 @@ impl DocumentCore {
                 );
             }
             if let Some(v) = json_i32(props_json, "rotationAngle") {
-                // 돌린 글상자의 글은 새 외접 상자 폭으로 다시 나눈다.
-                direction_changed |=
-                    d.text_box.is_some() && d.shape_attr.rotation_angle != v as i16;
                 d.shape_attr.rotation_angle = v as i16;
             }
             if let Some(v) = json_bool(props_json, "horzFlip") {
@@ -1157,7 +1152,7 @@ impl DocumentCore {
                         _ => tb.vertical_align,
                     };
                 }
-                direction_changed |= apply_textbox_direction(tb, props_json);
+                apply_textbox_direction(tb, props_json);
             }
         }
 
@@ -1176,7 +1171,7 @@ impl DocumentCore {
         }
         super::common::update_changed_polygon_geometry(shape, transform_before);
         apply_skew(shape, skew);
-        Ok((caption_changed, direction_changed))
+        Ok((caption_changed, changed_text_frames(&text_frames, shape)))
     }
     /// 글상자(Shape) 삭제 (네이티브).
     ///
@@ -2270,7 +2265,7 @@ impl DocumentCore {
         use crate::renderer::render_tree::{doc_path_for_node, RenderNode, RenderNodeType};
         let common = shape.common();
 
-        fn find(node: &RenderNode, key: [usize; 3]) -> Option<&RenderNode> {
+        fn find<'a>(node: &'a RenderNode, key: &[usize]) -> Option<&'a RenderNode> {
             if node.node_type.is_page_area()
                 || node.header_footer_source.is_some()
                 || node.cell_frame_paint
@@ -2297,7 +2292,7 @@ impl DocumentCore {
                 | RenderNodeType::Line(_)
                 | RenderNodeType::Image(_)
                 | RenderNodeType::Group(_) => doc_path_for_node(node)
-                    .is_some_and(|path| path.as_slice() == key.map(|i| i as u32)),
+                    .is_some_and(|path| path.iter().map(|&i| i as usize).eq(key.iter().copied())),
                 _ => false,
             };
             if owns_target {
@@ -2320,7 +2315,10 @@ impl DocumentCore {
         let mut placement = None;
         for page in pages {
             let tree = self.build_page_tree_cached(page).ok()?;
-            let Some(node) = find(&tree.root, [section_idx, para_idx, control_idx]) else {
+            // 돌린 글상자는 글을 담은 외접 상자가 그려진 틀이다.
+            let frame = [section_idx, para_idx, control_idx, 0, 0];
+            let Some(node) = find(&tree.root, &frame).or_else(|| find(&tree.root, &frame[..3]))
+            else {
                 continue;
             };
             // 명령에는 쪽 번호가 없으므로 여러 쪽에 배치된 주소를 특정할 수 없다.
@@ -2329,32 +2327,17 @@ impl DocumentCore {
             }
             let cx = node.bbox.x + node.bbox.width / 2.0;
             let cy = node.bbox.y + node.bbox.height / 2.0;
-            let frame_h = common.height as i32;
-            // 돌린 글상자는 늘인 외곽의 외접 상자가 그려진 틀이다.
-            let drawn = match &node.node_type {
-                RenderNodeType::Rectangle(rect) => {
-                    let [_, b, _, d, _, _] = rect
-                        .transform
-                        .skew
-                        .unwrap_or_else(|| rect.transform.matrix_about(node.bbox));
-                    b.abs() * node.bbox.width + d.abs() * node.bbox.height
-                }
-                _ => node.bbox.height,
-            };
-            let drawn_h = crate::renderer::px_to_hwpunit(drawn, self.dpi);
-            let grown = drawn_h > frame_h + 1
+            let drawn = crate::renderer::px_to_hwpunit(node.bbox.height, self.dpi);
+            let grown = drawn > common.height as i32 + 1
                 && (shape.shape_attr().rotation_angle == 0
                     || turned_text_box::has_upright_text(shape))
                 && shape.drawing().is_some_and(|d| d.text_box.is_some());
+            let height = if grown { drawn } else { common.height as i32 };
             let origin = (
                 crate::renderer::px_to_hwpunit(cx, self.dpi) - common.width as i32 / 2,
-                if grown {
-                    crate::renderer::px_to_hwpunit(cy - drawn / 2.0, self.dpi)
-                } else {
-                    crate::renderer::px_to_hwpunit(cy, self.dpi) - frame_h / 2
-                },
+                crate::renderer::px_to_hwpunit(cy, self.dpi) - height / 2,
             );
-            placement = Some((page, origin, if grown { drawn_h } else { frame_h }));
+            placement = Some((page, origin, height));
         }
         placement
     }
@@ -3601,21 +3584,58 @@ fn textbox_direction_name(tb: &crate::model::shape::TextBox) -> &'static str {
 }
 
 /// `tbTextDirection`("Horizontal"|"Vertical"|"VerticalAll")을 적는다. HWPX 파서와 같이
-/// 세로쓰기는 bit 0~2 = 1이고 VERTICALALL은 `vertical_all`로 가른다. 바뀌면 true.
-fn apply_textbox_direction(tb: &mut crate::model::shape::TextBox, props_json: &str) -> bool {
+/// 세로쓰기는 bit 0~2 = 1이고 VERTICALALL은 `vertical_all`로 가른다.
+fn apply_textbox_direction(tb: &mut crate::model::shape::TextBox, props_json: &str) {
     let Some(v) = crate::document_core::helpers::json_str(props_json, "tbTextDirection") else {
-        return false;
+        return;
     };
     let (code, all) = match v.as_str() {
         "Horizontal" => (0, false),
         "Vertical" => (1, false),
         "VerticalAll" => (1, true),
-        _ => return false,
+        _ => return,
     };
-    let changed = tb.list_attr & 0x07 != code || tb.vertical_all != all;
     tb.list_attr = (tb.list_attr & !0x07) | code;
     tb.vertical_all = all;
-    changed
+}
+
+/// 이 편집이 돌지 않은 도형을 돌리는가.
+fn starts_turning(shape: &ShapeObject, props: &str) -> bool {
+    crate::document_core::helpers::json_i32(props, "rotationAngle")
+        .is_some_and(|angle| angle != 0 && shape.shape_attr().rotation_angle == 0)
+}
+
+/// 한컴 12.30은 넘친 글로 자란 글상자를 돌리면 자란 높이를 새 크기로 굳힌 뒤 돌린다
+/// (14000×7000이 19166으로 자란 상자를 90도 돌리면 19166×14000).
+fn bake_height(shape: &mut ShapeObject, grown: Option<u32>) {
+    if let Some(height) = grown.filter(|&height| height > shape.common().height) {
+        shape.common_mut().height = height;
+        shape.shape_attr_mut().current_height = height;
+    }
+}
+
+type TextFrame = (u32, bool, Option<CellReflowMetrics>);
+
+/// 안에 든 글상자마다의 글 방향과 줄 길이.
+fn text_frames(shape: &ShapeObject) -> Vec<TextFrame> {
+    (0..shape.textbox_shape_count())
+        .map(|k| {
+            let direction = get_textbox_at(shape, k);
+            (
+                direction.map_or(0, |tb| tb.list_attr & 0x07),
+                direction.is_some_and(|tb| tb.vertical_all),
+                DocumentCore::text_box_metrics(shape, k),
+            )
+        })
+        .collect()
+}
+
+/// 편집으로 글 방향이나 줄 길이가 바뀐 글상자 번호. 한/글 12.30은 이때 들어맞던 글도 다시 나눈다.
+fn changed_text_frames(before: &[TextFrame], shape: &ShapeObject) -> Vec<usize> {
+    let after = text_frames(shape);
+    (0..after.len())
+        .filter(|&k| before.get(k) != after.get(k))
+        .collect()
 }
 
 /// 호로 바꾼 타원의 종류와 시작·끝 매개 각(도, 아래로 내려가는 y축에서 시계 방향 +).

@@ -436,21 +436,24 @@ impl LayerBuilder {
                 skew,
                 [node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height],
             );
-            if let Some(parts) =
+            if let Some(mut parts) =
                 super::parallel_shadow::split_on(&local, BoundingBox::new(x, y, w, h))
             {
                 let shadow = self.build_node(&parts.silhouette, previous_text)?;
+                let stroke = skewed_stroke::take(&mut parts.body, skew);
                 let body = self.build_node(&parts.body, previous_text)?;
+                let mut children = vec![
+                    super::parallel_shadow::transformed(
+                        super::parallel_shadow::transformed(shadow, skew),
+                        parts.matrix,
+                    ),
+                    super::parallel_shadow::transformed(body, skew),
+                ];
+                children.extend(stroke.and_then(|line| self.build_node(&line, previous_text)));
                 let mut group = LayerNode::group(
                     node.bbox,
                     Some(node.id),
-                    vec![
-                        super::parallel_shadow::transformed(
-                            super::parallel_shadow::transformed(shadow, skew),
-                            parts.matrix,
-                        ),
-                        super::parallel_shadow::transformed(body, skew),
-                    ],
+                    children,
                     CacheHint::None,
                     GroupKind::Generic,
                 )
@@ -458,19 +461,18 @@ impl LayerBuilder {
                 group.bounds = group.visual_bounds(true);
                 return Some(group);
             }
+            let stroke = skewed_stroke::take(&mut local, skew);
             let child = self.build_node(&local, previous_text)?;
+            let body = super::parallel_shadow::transformed(child, skew).with_layer(node.layer);
+            let Some(stroke) = stroke.and_then(|line| self.build_node(&line, previous_text)) else {
+                return Some(body);
+            };
             let mut group = LayerNode::group(
                 node.bbox,
                 Some(node.id),
-                vec![child],
+                vec![body, stroke],
                 CacheHint::None,
-                GroupKind::Group(GroupNode {
-                    paint_transform: Some(skew),
-                    section_index: None,
-                    para_index: None,
-                    control_index: None,
-                    cell_context: None,
-                }),
+                GroupKind::Generic,
             )
             .with_layer(node.layer);
             group.bounds = group.visual_bounds(true);
@@ -1467,6 +1469,8 @@ fn clear_skew(node: &mut RenderNode) {
     }
 }
 
+#[path = "builder/skewed_stroke.rs"]
+mod skewed_stroke;
 #[cfg(test)]
 #[path = "builder/tests.rs"]
 mod tests;

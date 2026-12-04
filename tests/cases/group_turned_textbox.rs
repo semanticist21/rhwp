@@ -4,7 +4,8 @@
 //! (왼쪽 (12000, 14000), 오른쪽 (38000, 14000), 14000×7000, 바깥 여백 0). `tNN-un`은 왼쪽을 NN도 돌린 뒤
 //! 글을 넘치게 쳐 저장한 것, `tNN-g`는 이어서 둘을 묶은 것, `tNN-ug`는 묶은 뒤 바로 푼 것이다.
 //! `rNN`은 왼쪽 글상자가 넘친 글로 자란 뒤에 돌린 것이고, `lkr`은 두 글상자를 연결하고 오른쪽을 30도 돌린
-//! 뒤 글을 넘치게 친 것이다.
+//! 뒤 글을 넘치게 친 것이다. `e30-un`은 우리가 만든 넘치는 타원 셋(0·30·90도)과 다각형이고, `e30-g`는 한컴에서
+//! 그 타원 셋을 묶은 것이다.
 //!
 //! 한컴은 돌린 글상자의 글을 돌리지 않고 돌린 외곽의 외접 상자에 똑바로 앉힌다. 글이 넘치면 위 변을 둔 채
 //! 외곽을 쪽 세로로 늘이고, 묶을 때 그 늘임을 자식 크기 행렬에 새긴다. 전에는 글을 도형과 함께 돌려
@@ -62,8 +63,12 @@ fn corners(sa: &ShapeComponentAttr) -> Vec<(i64, i64)> {
 /// 묶음 하나의 (자리, 크기, 글상자마다 네 모서리).
 fn group(core: &DocumentCore) -> (Vec<i64>, Vec<Vec<(i64, i64)>>) {
     let shapes = shapes(core);
-    let [(_, ShapeObject::Group(group))] = shapes.as_slice() else {
-        panic!("묶음 하나가 아니다");
+    let Some(ShapeObject::Group(group)) = shapes
+        .iter()
+        .map(|(_, shape)| *shape)
+        .find(|shape| matches!(shape, ShapeObject::Group(_)))
+    else {
+        panic!("묶음이 없다");
     };
     let c = &group.common;
     (
@@ -348,4 +353,128 @@ fn a_linked_chain_in_a_group_flows_through_turned_boxes() {
         doc.ungroup_shape_native(0, p, c).unwrap();
         assert_eq!(all_text(&doc), want, "{label}: 푼 글");
     }
+}
+
+#[test]
+fn text_in_turned_ellipses_and_polygons_stays_upright_and_groups_like_hancom() {
+    let hancom = load("e30-g.hwp");
+    let mut doc = load("e30-un.hwp");
+    assert_texts_like(&doc, &hancom, "타원·다각형");
+    let ellipses: Vec<_> = shapes(&doc)
+        .into_iter()
+        .filter(|(_, shape)| matches!(shape, ShapeObject::Ellipse(_)))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(ellipses.len(), 3);
+    doc.group_shapes_native(0, &ellipses).unwrap();
+    assert_group_like(&doc, &hancom, "타원");
+    assert_texts_like(&doc, &hancom, "묶은 타원");
+}
+
+/// 그린 글줄 수.
+fn rows(core: &DocumentCore) -> usize {
+    let mut tops: Vec<i64> = texts(core).into_iter().map(|t| t.2).collect();
+    tops.sort();
+    tops.dedup();
+    tops.len()
+}
+
+#[test]
+fn resizing_a_text_box_rewraps_text_that_already_fits() {
+    let (mut doc, boxes) = overflowing();
+    let (p, c) = boxes[0];
+    assert_eq!(rows(&doc), 12);
+    // 한컴: 폭을 두 배로 늘리면 들어맞던 글도 새 폭으로 나눈다.
+    doc.set_shape_properties_native(0, p, c, r#"{"width":28000,"height":30000}"#)
+        .unwrap();
+    let wide = rows(&doc);
+    assert!(wide <= 6, "{wide}줄");
+    doc.set_shape_properties_native(0, p, c, r#"{"width":14000}"#)
+        .unwrap();
+    assert_eq!(rows(&doc), 12);
+    // 여백도 줄 길이를 바꾼다.
+    doc.set_shape_properties_native(0, p, c, r#"{"tbMarginLeft":4000}"#)
+        .unwrap();
+    assert!(rows(&doc) > 12);
+    // 묶음을 늘려도 안의 글상자마다 다시 나눈다.
+    let (mut doc, boxes) = overflowing();
+    doc.group_shapes_native(0, &boxes).unwrap();
+    let (p, c) = at(&doc)[0];
+    let width = shapes(&doc)[0].1.common().width * 2;
+    doc.set_shape_properties_native(0, p, c, &format!(r#"{{"width":{width}}}"#))
+        .unwrap();
+    assert_eq!(rows(&doc), wide);
+}
+
+#[test]
+fn turning_a_grown_text_box_in_a_cell_keeps_its_grown_height_like_hancom() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    let table = doc.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (p, t) = (number(&table, "paraIdx"), number(&table, "controlIdx"));
+    let made = doc
+        .create_shape_control_by_path_native(
+            0,
+            p,
+            &[(t, 0, 0)],
+            0,
+            (14000, 7000),
+            (5000, 3000),
+            false,
+            "InFrontOfText",
+            "textbox",
+            (false, false),
+            &[],
+            None,
+        )
+        .unwrap();
+    let c = number(&made, "controlIdx");
+    doc.insert_text_in_cell_by_path(
+        0,
+        p,
+        &[(t, 0, 0), (c, 0, 0)],
+        0,
+        &format!("{}끝", "가나다라마바사 ".repeat(20)),
+    )
+    .unwrap();
+    let want = all_text(&doc);
+    assert!(want.ends_with('끝'), "칸 안 글상자도 글만큼 자란다: {want}");
+    let path = format!(r#"[{{"controlIndex":{t},"cellIndex":0,"cellParaIndex":0}}]"#);
+    doc.set_cell_shape_properties_by_path_native(0, p, &path, c, r#"{"rotationAngle":90}"#)
+        .unwrap();
+    // 한컴: 19166으로 자란 상자를 돌리면 틀이 19166×14000이다.
+    let paras = &doc.document().sections[0].paragraphs;
+    let Control::Table(table) = &paras[p].controls[t] else {
+        panic!("표가 아니다");
+    };
+    let Control::Shape(shape) = &table.cells[0].paragraphs[0].controls[c] else {
+        panic!("도형이 아니다");
+    };
+    let common = shape.common();
+    assert_near(
+        &[i64::from(common.width), i64::from(common.height)],
+        &[19166, 14000],
+        "틀",
+    );
+    assert_eq!(all_text(&doc), want, "돌린 글");
+}
+
+#[test]
+fn a_slanted_stretched_outline_keeps_an_even_border() {
+    // 한컴은 점만 기울이고 선은 고른 굵기로 긋는다.
+    let mut doc = load("t30-un.hwp");
+    let (p, c) = shapes(&doc)
+        .into_iter()
+        .find(|(_, shape)| shape.shape_attr().rotation_angle == 30)
+        .unwrap()
+        .0;
+    doc.set_shape_properties_native(0, p, c, r#"{"borderWidth":1400}"#)
+        .unwrap();
+    let svg = doc.render_page_svg_native(0).unwrap();
+    let border = svg
+        .lines()
+        .find(|line| line.contains("stroke-width=\"18."))
+        .expect("굵은 변");
+    // 변환 묶음 안의 <rect>로 그으면 선 굵기도 기운다.
+    assert!(border.trim_start().starts_with("<path"), "{border}");
 }

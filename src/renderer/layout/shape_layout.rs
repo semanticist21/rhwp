@@ -5,7 +5,7 @@ mod compound_rectangle;
 mod connector_style;
 mod curve_geometry;
 mod line_direction;
-mod overlay_textbox;
+pub(super) mod overlay_textbox;
 mod path_stroke_arrows;
 mod source_line_frame;
 pub(crate) mod text_art;
@@ -1026,6 +1026,21 @@ fn skew_page_matrix(
     ))
 }
 
+/// 넘친 글로 자란 글상자의 높이(HWPUNIT). 자라지 않았으면 없다.
+pub(crate) fn grown_text_box_height(
+    shape: &crate::model::shape::ShapeObject,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<u32> {
+    let common = shape.common();
+    let (w, h) = (
+        hwpunit_to_px(common.width as i32, dpi),
+        hwpunit_to_px(common.height as i32, dpi),
+    );
+    let grown = overlay_textbox::prepare(shape, w, h, styles, dpi)?;
+    Some(px_to_hwpunit(grown.height, dpi) as u32)
+}
+
 /// 돌린 글상자의 글을 담는 외접 상자 노드. 선·채우기와 개체 주소는 외곽 노드가 가진다.
 fn text_frame_node(
     tree: &mut PageLayoutContext,
@@ -1040,7 +1055,6 @@ fn text_frame_node(
 
 /// 돌린 글상자 외곽의 변환과 돌리기 전 상자(px). `frame`은 글이 선 외접 상자다. 글이 저장 틀보다 크게
 /// 키웠으면 외곽을 쪽 세로 방향으로 늘인다.
-// ponytail: 비스듬히 늘인 외곽은 선 두께도 함께 기운다. 눈에 띄면 네 꼭짓점 경로로 그린다.
 fn turned_text_box_outline(
     shape: &crate::model::shape::ShapeObject,
     frame: BoundingBox,
@@ -1584,15 +1598,7 @@ impl LayoutEngine {
 
         // 부동 글상자의 내용 하한은 원점을 정하기 전에 확정한다. 아래 정렬,
         // 쪽 안 제한, 캡션과 실제 paint가 같은 높이·같은 글줄을 소비한다.
-        // 묶음/셀의 직접 배치는 각 로컬·아핀 프레임의 소유를 유지한다.
-        // 돌린 글상자는 외접 상자에 똑바로 앉힌 글로 자란다(한/글 12.30).
-        let prepared_textbox = if !extract_shape_transform(shape.shape_attr()).has_transform()
-            || turned_text_box::has_upright_text(shape)
-        {
-            overlay_textbox::prepare(shape, shape_w, shape_h, styles, self.dpi)
-        } else {
-            None
-        };
+        let prepared_textbox = overlay_textbox::prepare(shape, shape_w, shape_h, styles, self.dpi);
         if let Some(prepared) = &prepared_textbox {
             shape_h = prepared.height;
         }
@@ -2111,42 +2117,17 @@ impl LayoutEngine {
                 }
                 commands.push(PathCommand::ClosePath);
                 let node_id = tree.next_id();
-                let frame = (
-                    min_x,
-                    min_y,
-                    (max_x - min_x).max(0.0),
-                    (max_y - min_y).max(0.0),
-                );
                 let node = RenderNode::new(
                     node_id,
                     RenderNodeType::Path(PathNode::new(commands, style, gradient)),
-                    BoundingBox::new(frame.0, frame.1, frame.2, frame.3),
+                    BoundingBox::new(
+                        min_x,
+                        min_y,
+                        (max_x - min_x).max(0.0),
+                        (max_y - min_y).max(0.0),
+                    ),
                 );
                 parent.children.push(node);
-                if rect.drawing.text_box.is_some() {
-                    // 글은 최상위 글상자처럼 돌린 외곽의 외접 상자에 똑바로 선다.
-                    let mut text_frame = text_frame_node(tree, frame);
-                    self.layout_textbox_content(
-                        tree,
-                        &mut text_frame,
-                        &rect.drawing,
-                        frame.0,
-                        frame.1,
-                        frame.2,
-                        frame.3,
-                        section_index,
-                        para_index,
-                        control_index,
-                        styles,
-                        bin_data_content,
-                        &std::collections::HashMap::new(),
-                        parent_cell_path,
-                        false,
-                        true,
-                        textbox_vpos_origin_hu(child.common(), true),
-                    );
-                    parent.children.push(text_frame);
-                }
             }
             ShapeObject::Arc(arc) => {
                 // 돌리거나 뒤집은 호: 원래 좌표의 호를 베지어로 만들어 묶음 행렬로 옮긴다.
@@ -2286,6 +2267,43 @@ impl LayoutEngine {
                     Some((group_origin_x, group_origin_y)),
                 );
             }
+        }
+
+        // 글은 최상위 글상자처럼 돌린 외곽의 외접 상자에 똑바로 선다.
+        if let Some(drawing) = child.drawing().filter(|d| d.text_box.is_some()) {
+            let (w, h) = (f64::from(sa.original_width), f64::from(sa.original_height));
+            let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| transform_pt(x, y));
+            let left = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+            let top = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+            let right = corners
+                .iter()
+                .map(|p| p.0)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let bottom = corners
+                .iter()
+                .map(|p| p.1)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut text_frame = text_frame_node(tree, (left, top, right - left, bottom - top));
+            self.layout_textbox_content(
+                tree,
+                &mut text_frame,
+                drawing,
+                left,
+                top,
+                right - left,
+                bottom - top,
+                section_index,
+                para_index,
+                control_index,
+                styles,
+                bin_data_content,
+                &std::collections::HashMap::new(),
+                parent_cell_path,
+                false,
+                true,
+                textbox_vpos_origin_hu(child.common(), true),
+            );
+            parent.children.push(text_frame);
         }
     }
 
@@ -2566,15 +2584,15 @@ impl LayoutEngine {
 
         // 돌린 글상자의 글은 외곽과 함께 돌지 않도록 외접 상자 노드에 따로 담는다. 글이 상자를 키우면
         // 외곽도 그 높이로 늘린다.
-        let text_frame = match shape {
-            ShapeObject::Rectangle(rect)
-                if !matrix_positioned && turned_text_box::has_upright_text(shape) =>
-            {
+        let text_frame = shape
+            .drawing()
+            .filter(|_| !matrix_positioned && turned_text_box::has_upright_text(shape))
+            .map(|drawing| {
                 let mut frame = text_frame_node(tree, (base_x, base_y, w, h));
                 self.layout_textbox_content(
                     tree,
                     &mut frame,
-                    &rect.drawing,
+                    drawing,
                     base_x,
                     base_y,
                     w,
@@ -2590,11 +2608,11 @@ impl LayoutEngine {
                     matrix_positioned,
                     textbox_vpos_origin_hu(shape.common(), matrix_positioned),
                 );
-                frame.set_rectangle_control_kind(rect.control_kind());
-                Some(frame)
-            }
-            _ => None,
-        };
+                if let ShapeObject::Rectangle(rect) = shape {
+                    frame.set_rectangle_control_kind(rect.control_kind());
+                }
+                frame
+            });
         let (transform, (render_x, render_y, render_w, render_h)) = match &text_frame {
             Some(frame) => turned_text_box_outline(shape, frame.bbox, self.dpi),
             None => (transform, (render_x, render_y, render_w, render_h)),
@@ -2684,32 +2702,29 @@ impl LayoutEngine {
                     bin_data_content,
                 );
                 compound_rectangle::append_border(tree, &mut node, &rect.drawing);
-                if let Some(text_frame) = text_frame {
-                    parent.children.push(node);
-                    parent.children.push(text_frame);
-                    return;
-                }
                 // TextBox가 있으면 자식으로 텍스트 레이아웃
-                self.layout_textbox_content(
-                    tree,
-                    &mut node,
-                    &rect.drawing,
-                    render_x,
-                    render_y,
-                    render_w,
-                    render_h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    overflow_map,
-                    &textbox_parent_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
-                node.set_rectangle_control_kind(rect.control_kind());
+                if text_frame.is_none() {
+                    self.layout_textbox_content(
+                        tree,
+                        &mut node,
+                        &rect.drawing,
+                        render_x,
+                        render_y,
+                        render_w,
+                        render_h,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        overflow_map,
+                        &textbox_parent_path,
+                        shape.common().treat_as_char,
+                        matrix_positioned,
+                        textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                    );
+                    node.set_rectangle_control_kind(rect.control_kind());
+                }
                 parent.children.push(node);
             }
             ShapeObject::Line(line) => {
@@ -3079,25 +3094,27 @@ impl LayoutEngine {
                     bin_data_content,
                 );
                 let empty_map = std::collections::HashMap::new();
-                self.layout_textbox_content(
-                    tree,
-                    &mut node,
-                    &ellipse.drawing,
-                    render_x,
-                    render_y,
-                    render_w,
-                    render_h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    &empty_map,
-                    &textbox_parent_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
+                if text_frame.is_none() {
+                    self.layout_textbox_content(
+                        tree,
+                        &mut node,
+                        &ellipse.drawing,
+                        render_x,
+                        render_y,
+                        render_w,
+                        render_h,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        &empty_map,
+                        &textbox_parent_path,
+                        shape.common().treat_as_char,
+                        matrix_positioned,
+                        textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                    );
+                }
                 parent.children.push(node);
             }
             ShapeObject::Arc(arc) => {
@@ -3246,6 +3263,12 @@ impl LayoutEngine {
                     (render_w, render_h),
                     (sx, sy),
                 );
+                // 넘친 글로 자란 틀이 저장 행렬보다 크면 위 변을 둔 채 외곽도 쪽 세로로 늘인다.
+                let drawn_h = sa.rendered_extent().1 * self.dpi / HWPUNIT_PER_INCH;
+                let grown = poly.drawing.text_box.is_some()
+                    && drawn_h > 0.0
+                    && h > hwpunit_to_px(shape.common().height as i32, self.dpi) + 0.5;
+                let stretch = if grown { h / drawn_h } else { 1.0 };
                 let mut commands = Vec::new();
                 let mut path_bounds = (
                     f64::INFINITY,
@@ -3260,7 +3283,10 @@ impl LayoutEngine {
                         let unit = self.dpi / crate::renderer::HWPUNIT_PER_INCH;
                         (
                             base_x + (sa.render_sx * x + sa.render_b * y + sa.render_tx) * unit,
-                            base_y + (sa.render_c * x + sa.render_sy * y + sa.render_ty) * unit,
+                            base_y
+                                + (sa.render_c * x + sa.render_sy * y + sa.render_ty)
+                                    * stretch
+                                    * unit,
                         )
                     } else {
                         (
@@ -3328,25 +3354,27 @@ impl LayoutEngine {
                     bin_data_content,
                 );
                 let empty_map = std::collections::HashMap::new();
-                self.layout_textbox_content(
-                    tree,
-                    &mut node,
-                    &poly.drawing,
-                    base_x,
-                    base_y,
-                    w,
-                    h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    &empty_map,
-                    &textbox_parent_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
+                if text_frame.is_none() {
+                    self.layout_textbox_content(
+                        tree,
+                        &mut node,
+                        &poly.drawing,
+                        base_x,
+                        base_y,
+                        w,
+                        h,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        &empty_map,
+                        &textbox_parent_path,
+                        shape.common().treat_as_char,
+                        matrix_positioned,
+                        textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                    );
+                }
                 parent.children.push(node);
             }
             ShapeObject::Curve(curve) => {
@@ -3396,25 +3424,27 @@ impl LayoutEngine {
                     bin_data_content,
                 );
                 let empty_map = std::collections::HashMap::new();
-                self.layout_textbox_content(
-                    tree,
-                    &mut node,
-                    &curve.drawing,
-                    base_x,
-                    base_y,
-                    w,
-                    h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    &empty_map,
-                    &textbox_parent_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
+                if text_frame.is_none() {
+                    self.layout_textbox_content(
+                        tree,
+                        &mut node,
+                        &curve.drawing,
+                        base_x,
+                        base_y,
+                        w,
+                        h,
+                        section_index,
+                        para_index,
+                        control_index,
+                        styles,
+                        bin_data_content,
+                        &empty_map,
+                        &textbox_parent_path,
+                        shape.common().treat_as_char,
+                        matrix_positioned,
+                        textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                    );
+                }
                 parent.children.push(node);
             }
             ShapeObject::Group(group) => {
@@ -4135,6 +4165,8 @@ impl LayoutEngine {
                 }
             }
         }
+        // 글은 외곽 위에 그린다.
+        parent.children.extend(text_frame);
     }
 
     /// 도형의 이미지 채우기를 자식 이미지 노드로 추가한다.

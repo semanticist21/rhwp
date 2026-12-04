@@ -9,6 +9,7 @@ use super::border_rendering::{
     build_row_col_x, collect_cell_borders, mark_cell_span_interior_covered, render_edge_borders,
     render_spaced_cell_borders, render_transparent_borders, BorderEdge,
 };
+use super::shape_layout::overlay_textbox;
 use super::text_measurement::{
     is_cjk_char, is_vertical_rotate_char, resolved_to_text_style, vertical_substitute_char,
 };
@@ -691,10 +692,14 @@ impl LayoutEngine {
         table_cell_ctx: Option<(usize, usize, usize, usize, usize, usize)>,
         parent_cell_path: &[CellPathEntry],
     ) {
+        let child_w = hwpunit_to_px(shape.common().width as i32, self.dpi);
+        let child_h = hwpunit_to_px(shape.common().height as i32, self.dpi);
+        // 칸 안 글상자도 본문처럼 넘친 글로 자란다.
+        let prepared = overlay_textbox::prepare(shape, child_w, child_h, styles, self.dpi);
+        let (shape, child_h) = prepared
+            .as_ref()
+            .map_or((shape, child_h), |p| (&p.shape, p.height));
         let child_common = shape.common();
-
-        let child_w = hwpunit_to_px(child_common.width as i32, self.dpi);
-        let child_h = hwpunit_to_px(child_common.height as i32, self.dpi);
 
         let (child_x, child_y) = if child_common.treat_as_char {
             // 인라인: 문단 정렬에 따라 배치

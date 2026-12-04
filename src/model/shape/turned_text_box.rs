@@ -3,15 +3,15 @@
 
 use super::{RectangleShape, ShapeComponentAttr, ShapeObject};
 
-/// 글이 도형을 따라 돌지 않고 외접 상자에 똑바로 서는 글상자.
+/// 글이 도형을 따라 돌지 않고 외접 상자에 똑바로 서는 글상자. 타원·다각형·곡선 안의 글도 그렇다.
 pub fn has_upright_text(shape: &ShapeObject) -> bool {
-    let ShapeObject::Rectangle(rect) = shape else {
+    let Some(drawing) = shape.drawing() else {
         return false;
     };
-    let attr = &rect.drawing.shape_attr;
+    let attr = &drawing.shape_attr;
     (attr.rotation_angle != 0 || attr.horz_flip || attr.vert_flip)
-        && rect.drawing.text_box.is_some()
-        && !is_positioned_line(rect)
+        && drawing.text_box.is_some()
+        && !matches!(shape, ShapeObject::Rectangle(rect) if is_positioned_line(rect))
 }
 
 /// PDF에서 가져온 돌린 글줄. 글줄이 여백 없는 상자의 원본 크기와 같고 상자를 따라 돈다.

@@ -2240,16 +2240,14 @@ fn doc_path_single_cell_level(
 /// 않는 것이 이 이슈의 목적이다).
 pub fn doc_path_for_node(node: &RenderNode) -> Option<DocPath> {
     let Some(path) = doc_path_from_fields(node) else {
-        // 돌린 글상자의 글 노드는 개체 주소가 없다. 외곽 노드와 떨어지지 않게 글의 소유 경로를 쓴다.
+        // 돌린 글상자의 글 노드는 개체 주소가 없다. 글상자 안 자리를 써서 외곽 노드 바로 뒤에 둔다.
         let (RenderNodeType::Rectangle(_), Some((section, context))) =
             (&node.node_type, &node.textbox_source)
         else {
             return None;
         };
-        let (own, outer) = context.path.split_last()?;
         let mut path: DocPath = vec![*section as u32, context.parent_para_index as u32];
-        push_cell_path(&mut path, outer);
-        path.push(own.control_index as u32);
+        push_cell_path(&mut path, &context.path);
         return Some(path);
     };
     // 글상자 안·중첩 표 칸 도형은 칸 스칼라만으로는 글상자 자신과 주소가 겹친다.

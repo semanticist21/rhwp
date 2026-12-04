@@ -28,7 +28,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 mod stored_vertical_frame;
 use stored_vertical_frame::{StoredFloatPageBreak, StoredVerticalFrame};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CellReflowMetrics {
     pub(crate) width: i32,
     pub(crate) horizontal_padding: i32,
@@ -4025,6 +4025,38 @@ impl DocumentCore {
             .collect()
     }
 
+    /// 도형의 `index`번째 글상자가 줄을 나누는 폭.
+    pub(crate) fn text_box_metrics(
+        shape: &crate::model::shape::ShapeObject,
+        index: usize,
+    ) -> Option<CellReflowMetrics> {
+        let tb = super::super::helpers::get_textbox_at(shape, index)?;
+        let owner = shape.textbox_shape_at(index)?;
+        // 세로쓰기 글상자는 글이 위에서 아래로 나아가므로 줄 길이는 상자 높이와
+        // 위·아래 여백이다(세로 셀의 `inline_extent_px`와 같은 축).
+        let vertical = tb.list_attr & 0x07 != 0;
+        // 묶음 자식은 독립 개체 common.sz가 없으며 orgSz와 합성 변환이 물리 프레임을 정한다.
+        // layout_group_child와 같은 원본 폭을 쓰고, 바깥 Group의 폭으로 재래핑하지 않는다.
+        let extent = if matches!(shape, crate::model::shape::ShapeObject::Group(_)) {
+            let (width, height) = owner.shape_attr().rendered_extent();
+            if vertical {
+                height as i32
+            } else {
+                width as i32
+            }
+        } else if vertical {
+            owner.common().height as i32
+        } else {
+            owner.common().width as i32
+        };
+        let (before, after) = if vertical {
+            (tb.margin_top, tb.margin_bottom)
+        } else {
+            (tb.margin_left, tb.margin_right)
+        };
+        Some(CellReflowMetrics::new(extent, before, after, false))
+    }
+
     pub(crate) fn cell_metrics_for_control(
         control: &Control,
         cell_idx: usize,
@@ -4064,34 +4096,7 @@ impl DocumentCore {
                     false,
                 ))
             }
-            Control::Shape(shape) => {
-                let tb = super::super::helpers::get_textbox_at(shape, cell_idx)?;
-                let owner = shape.textbox_shape_at(cell_idx)?;
-                // 세로쓰기 글상자는 글이 위에서 아래로 나아가므로 줄 길이는 상자 높이와
-                // 위·아래 여백이다(세로 셀의 `inline_extent_px`와 같은 축).
-                let vertical = tb.list_attr & 0x07 != 0;
-                // 묶음 자식은 독립 개체 common.sz가 없으며 orgSz와 합성 변환이 물리 프레임을 정한다.
-                // layout_group_child와 같은 원본 폭을 쓰고, 바깥 Group의 폭으로 재래핑하지 않는다.
-                let extent = if matches!(shape.as_ref(), crate::model::shape::ShapeObject::Group(_))
-                {
-                    let (width, height) = owner.shape_attr().rendered_extent();
-                    if vertical {
-                        height as i32
-                    } else {
-                        width as i32
-                    }
-                } else if vertical {
-                    owner.common().height as i32
-                } else {
-                    owner.common().width as i32
-                };
-                let (before, after) = if vertical {
-                    (tb.margin_top, tb.margin_bottom)
-                } else {
-                    (tb.margin_left, tb.margin_right)
-                };
-                Some(CellReflowMetrics::new(extent, before, after, false))
-            }
+            Control::Shape(shape) => Self::text_box_metrics(shape, cell_idx),
             Control::Picture(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
                     caption.text_width(pic.common.width, &pic.common.margin)

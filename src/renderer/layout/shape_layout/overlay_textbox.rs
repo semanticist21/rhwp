@@ -1,6 +1,8 @@
 //! 흐름을 밀지 않는 글상자의 현재 글줄과 두 안 여백이 소유하는 최소 상자.
 
-use crate::model::shape::{ShapeObject, SizeCriterion, TextWrap, VertAlign, VertRelTo};
+use crate::model::shape::{
+    turned_text_box, ShapeObject, SizeCriterion, TextWrap, VertAlign, VertRelTo,
+};
 use crate::model::table::VerticalAlign;
 use crate::renderer::composer::{
     compose_paragraph_in_context, paragraph_flow_end, recalculate_section_vpos, reflow_line_segs,
@@ -9,9 +11,9 @@ use crate::renderer::composer::{
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
 
-pub(super) struct PreparedTextBox {
-    pub(super) shape: ShapeObject,
-    pub(super) height: f64,
+pub(in crate::renderer::layout) struct PreparedTextBox {
+    pub(in crate::renderer::layout) shape: ShapeObject,
+    pub(in crate::renderer::layout) height: f64,
 }
 
 /// 열린 문서에서 복원한 글줄이 차지하는 본체 높이. 원래 줄바꿈을 유지하며
@@ -110,9 +112,10 @@ fn line_box_content_height_hu(shape: &ShapeObject) -> Option<i32> {
 }
 
 /// 내용이 선언 상자를 넘으면 현재 문단 프레임으로 높이와 그릴 글줄을 함께 만든다.
-/// 원본 도형·저장 줄은 변경하지 않는다. 자리차지·인라인·변환된 상자는 각 흐름과
-/// 아핀 프레임의 소유를 유지하며, 이 경로는 흐름 없는 가로 글상자만 담당한다.
-pub(super) fn prepare(
+/// 원본 도형·저장 줄은 변경하지 않는다. 자리차지·인라인 상자는 각 흐름의 소유를 유지하며,
+/// 이 경로는 흐름 없는 가로 글상자만 담당한다. 돌린 글상자는 외접 상자에 똑바로 앉힌 글로
+/// 자란다(한/글 12.30).
+pub(in crate::renderer::layout) fn prepare(
     shape: &ShapeObject,
     width: f64,
     height: f64,
@@ -122,6 +125,8 @@ pub(super) fn prepare(
     let common = shape.common();
     let text_box = shape.drawing()?.text_box.as_ref()?;
     if common.treat_as_char
+        || (super::extract_shape_transform(shape.shape_attr()).has_transform()
+            && !turned_text_box::has_upright_text(shape))
         || !matches!(
             common.text_wrap,
             TextWrap::InFrontOfText | TextWrap::BehindText

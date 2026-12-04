@@ -2267,7 +2267,7 @@ impl DocumentCore {
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
-        let (caption_changed, direction_changed) = {
+        let (caption_changed, rewrap) = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
             })?;
@@ -2287,7 +2287,7 @@ impl DocumentCore {
                 }
             };
             let caption_width_before = super::shape::shape_caption_text_width(shape);
-            let changed = Self::apply_shape_props_inner(shape, props_json)?;
+            let changed = Self::apply_shape_props_inner(shape, props_json, &caption_styles, dpi)?;
             super::shape::reflow_shape_caption_if_width_changed(
                 shape,
                 caption_width_before,
@@ -2297,10 +2297,10 @@ impl DocumentCore {
             );
             changed
         };
-        if direction_changed {
+        for k in rewrap {
             let mut textbox_path = path.clone();
-            textbox_path.push((inner_control_idx, 0, 0));
-            self.reflow_textbox_after_direction_change(section_idx, parent_para_idx, &textbox_path);
+            textbox_path.push((inner_control_idx, k, 0));
+            self.reflow_text_box(section_idx, parent_para_idx, &textbox_path);
         }
         if caption_changed {
             crate::parser::assign_auto_numbers(&mut self.document);
