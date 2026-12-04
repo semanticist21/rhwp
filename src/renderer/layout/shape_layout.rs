@@ -1054,7 +1054,7 @@ fn text_frame_node(
 }
 
 /// 돌린 글상자 외곽의 변환과 돌리기 전 상자(px). `frame`은 글이 선 외접 상자다. 글이 저장 틀보다 크게
-/// 키웠으면 외곽을 쪽 세로 방향으로 늘인다.
+/// 키웠으면 외곽을 쪽 세로 방향으로 늘인다. 저장 행렬이 기울인 외곽은 늘 틀 높이에 맞춘다.
 fn turned_text_box_outline(
     shape: &crate::model::shape::ShapeObject,
     frame: BoundingBox,
@@ -1062,30 +1062,34 @@ fn turned_text_box_outline(
 ) -> (ShapeTransform, (f64, f64, f64, f64)) {
     let (common, attr) = (shape.common(), shape.shape_attr());
     let unit = dpi / HWPUNIT_PER_INCH;
-    let (w, h) = turned_text_box::unstretched_size(attr);
-    let [_, ay, _, by] = turned_text_box::axes(attr, 1.0);
-    // 저장 틀은 늘이기 전 높이다. 90도 단위로 돌린 상자는 늘인 높이가 이미 크기에 들어 있고,
-    // 묶음에서 풀린 상자는 늘인 높이가 틀에도 들어 있다.
-    let mut drawn = (ay.abs() * w + by.abs() * h) * unit;
-    if turned_text_box::saved_stretch(attr) == 1.0 {
+    let [ax, ay, bx, by] = attr.outline_edges().map(|v| v * unit);
+    let sheared = attr.is_sheared();
+    let mut drawn = ay.abs() + by.abs();
+    if !sheared {
         drawn = drawn.max(hwpunit_to_px(common.height as i32, dpi));
     }
-    let stretch = if common.height_criterion == crate::model::shape::SizeCriterion::Absolute
-        && drawn > 0.0
-        && frame.height > drawn + 0.5
-    {
+    let grown = common.height_criterion == crate::model::shape::SizeCriterion::Absolute
+        && frame.height > drawn + 0.5;
+    let stretch = if drawn > 0.0 && (sheared || grown) {
         frame.height / drawn
     } else {
         1.0
     };
-    let [ax, ay, bx, by] = turned_text_box::axes(attr, stretch);
-    let (na, nb) = (ax.hypot(ay), bx.hypot(by));
-    let (w, h) = (w * na * unit, h * nb * unit);
+    let (ay, by) = (ay * stretch, by * stretch);
+    // 저장 행렬로 기울인 외곽은 글 없는 기울인 도형처럼 원래 크기로 그려 그 행렬로 옮긴다.
+    let (w, h) = if sheared {
+        (
+            f64::from(attr.original_width) * unit,
+            f64::from(attr.original_height) * unit,
+        )
+    } else {
+        (ax.hypot(ay), bx.hypot(by))
+    };
     let (cx, cy) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
-    let transform = if (ax * bx + ay * by).abs() < 1e-9 {
+    let transform = if (ax * bx + ay * by).abs() <= 1e-9 * w * h {
         extract_shape_transform(attr)
     } else {
-        let (a, b, c, d) = (ax / na, ay / na, bx / nb, by / nb);
+        let (a, b, c, d) = (ax / w, ay / w, bx / h, by / h);
         ShapeTransform {
             skew: Some([a, b, c, d, cx - a * cx - c * cy, cy - b * cx - d * cy]),
             ..ShapeTransform::default()
@@ -2546,12 +2550,17 @@ impl LayoutEngine {
         };
 
         // 기울인 독립 도형은 원래 크기로 그리고 저장 행렬로 기울인다. 개체 틀은 기울인 외접 상자다.
-        let (w, h) = match (!matrix_positioned)
+        // 글이 똑바로 서는 글상자는 글이 자란 틀에 외곽을 맞춘다(`turned_text_box_outline`).
+        let upright_text = !matrix_positioned && turned_text_box::has_upright_text(shape);
+        let (w, h) = match (!matrix_positioned && !upright_text)
             .then(|| skew_page_matrix(shape, base_x, base_y, self.dpi))
             .flatten()
         {
             Some((matrix, width, height)) => {
-                transform.skew = Some(matrix);
+                transform = ShapeTransform {
+                    skew: Some(matrix),
+                    ..ShapeTransform::default()
+                };
                 (width, height)
             }
             None => (w, h),
@@ -2584,35 +2593,32 @@ impl LayoutEngine {
 
         // 돌린 글상자의 글은 외곽과 함께 돌지 않도록 외접 상자 노드에 따로 담는다. 글이 상자를 키우면
         // 외곽도 그 높이로 늘린다.
-        let text_frame = shape
-            .drawing()
-            .filter(|_| !matrix_positioned && turned_text_box::has_upright_text(shape))
-            .map(|drawing| {
-                let mut frame = text_frame_node(tree, (base_x, base_y, w, h));
-                self.layout_textbox_content(
-                    tree,
-                    &mut frame,
-                    drawing,
-                    base_x,
-                    base_y,
-                    w,
-                    h,
-                    section_index,
-                    para_index,
-                    control_index,
-                    styles,
-                    bin_data_content,
-                    overflow_map,
-                    &textbox_parent_path,
-                    shape.common().treat_as_char,
-                    matrix_positioned,
-                    textbox_vpos_origin_hu(shape.common(), matrix_positioned),
-                );
-                if let ShapeObject::Rectangle(rect) = shape {
-                    frame.set_rectangle_control_kind(rect.control_kind());
-                }
-                frame
-            });
+        let text_frame = shape.drawing().filter(|_| upright_text).map(|drawing| {
+            let mut frame = text_frame_node(tree, (base_x, base_y, w, h));
+            self.layout_textbox_content(
+                tree,
+                &mut frame,
+                drawing,
+                base_x,
+                base_y,
+                w,
+                h,
+                section_index,
+                para_index,
+                control_index,
+                styles,
+                bin_data_content,
+                overflow_map,
+                &textbox_parent_path,
+                shape.common().treat_as_char,
+                matrix_positioned,
+                textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+            );
+            if let ShapeObject::Rectangle(rect) = shape {
+                frame.set_rectangle_control_kind(rect.control_kind());
+            }
+            frame
+        });
         let (transform, (render_x, render_y, render_w, render_h)) = match &text_frame {
             Some(frame) => turned_text_box_outline(shape, frame.bbox, self.dpi),
             None => (transform, (render_x, render_y, render_w, render_h)),
@@ -3244,7 +3250,9 @@ impl LayoutEngine {
                 let sa = &poly.drawing.shape_attr;
                 // 저장 행렬은 원본 꼭짓점의 최종 변환이다. 독립 도형도 묶음
                 // 자식과 같이 한 번만 적용하며 current 크기·회전을 다시 합치지 않는다.
+                // 기울인 다각형은 다른 도형처럼 `skew`가 행렬을 적용한다.
                 let source_affine = !matrix_positioned
+                    && transform.skew.is_none()
                     && (sa.has_saved_affine_geometry() || poly.affine_edit_reference.is_some());
                 let sx = if sa.original_width > 0 {
                     render_w / hwpunit_to_px(sa.original_width as i32, self.dpi)

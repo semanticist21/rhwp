@@ -146,6 +146,8 @@ pub(crate) const SHAPE_PROPS: &[PropSpec] = &[
     prop("rotationAngle", I16),
     prop("horzFlip", PropKind::Bool),
     prop("vertFlip", PropKind::Bool),
+    prop("edgeWidth", U32),
+    prop("edgeHeight", U32),
     prop("skewX", PropKind::Int(-MAX_SKEW, MAX_SKEW)),
     prop("skewY", PropKind::Int(-MAX_SKEW, MAX_SKEW)),
     prop("borderColor", COLOR),

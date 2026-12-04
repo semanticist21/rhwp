@@ -452,6 +452,41 @@ impl ShapeComponentAttr {
         )
     }
 
+    /// 저장 행렬이 두 축을 비스듬히 기울였는가. 돌리거나 뒤집기만 한 행렬의 두 축은 직각이다.
+    pub(crate) fn is_sheared(&self) -> bool {
+        let (a, b, c, d) = (self.render_sx, self.render_b, self.render_c, self.render_sy);
+        self.has_saved_affine_geometry() && (a * b + c * d).abs() > 1e-3 * a.hypot(c) * b.hypot(d)
+    }
+
+    /// 그린 외곽의 위 변과 왼 변이 쪽에서 가리키는 벡터 `[ax, ay, bx, by]`(HWPUNIT). 기울인 외곽은
+    /// 저장 행렬이 정하고, 나머지는 현재 크기를 대칭한 뒤 돌린다.
+    pub(crate) fn outline_edges(&self) -> [f64; 4] {
+        let (ow, oh) = (
+            f64::from(self.original_width),
+            f64::from(self.original_height),
+        );
+        if self.is_sheared() {
+            return [
+                self.render_sx * ow,
+                self.render_c * ow,
+                self.render_b * oh,
+                self.render_sy * oh,
+            ];
+        }
+        let size = |current: u32, original: f64| {
+            if current > 0 {
+                f64::from(current)
+            } else {
+                original
+            }
+        };
+        let (w, h) = (size(self.current_width, ow), size(self.current_height, oh));
+        let (sin, cos) = f64::from(self.rotation_angle).to_radians().sin_cos();
+        let w = if self.horz_flip { -w } else { w };
+        let h = if self.vert_flip { -h } else { h };
+        [cos * w, sin * w, -sin * h, cos * h]
+    }
+
     /// 명시적으로 저장된 유효한 변환인지 확인한다.
     /// 기본 identity 블록은 current/original 크기의 저장 경로이므로 별도 기하가 아니다.
     pub(crate) fn has_saved_affine_geometry(&self) -> bool {
@@ -636,6 +671,18 @@ impl ShapeObject {
             ShapeObject::Ole(o) => Some(&o.drawing),
             ShapeObject::Group(_) | ShapeObject::Picture(_) => None,
         }
+    }
+
+    /// 원래 크기의 외곽을 배율·회전·기울임으로 놓는 그리기 도형인가.
+    pub(crate) fn draws_outline(&self) -> bool {
+        matches!(
+            self,
+            Self::Rectangle(_)
+                | Self::Ellipse(_)
+                | Self::Arc(_)
+                | Self::Polygon(_)
+                | Self::Curve(_)
+        )
     }
 
     /// 그리기 공통 속성 가변 참조 반환 (Group/Picture는 None)

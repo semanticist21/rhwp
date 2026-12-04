@@ -27,12 +27,13 @@ fn fixture() -> DocumentCore {
 
 /// 사각형·타원 노드의 그린 상자(너비, 높이)
 fn shape_boxes(node: &RenderNode, out: &mut Vec<(f64, f64)>) {
-    // 쪽 배경 같은 큰 사각형은 빼고 표본 도형만 본다.
-    if matches!(
-        node.node_type,
-        RenderNodeType::Rectangle(_) | RenderNodeType::Ellipse(_)
-    ) && node.bbox.width < 300.0
-    {
+    // 쪽 배경과 기울인 글상자의 글이 똑바로 서는 상자(컨트롤 번호 없음)는 빼고 표본 도형만 본다.
+    let drawn = match &node.node_type {
+        RenderNodeType::Rectangle(rect) => rect.control_index.is_some(),
+        RenderNodeType::Ellipse(_) => true,
+        _ => false,
+    };
+    if drawn {
         out.push((node.bbox.width, node.bbox.height));
     }
     node.children

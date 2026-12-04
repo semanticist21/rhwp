@@ -478,3 +478,126 @@ fn a_slanted_stretched_outline_keeps_an_even_border() {
     // 변환 묶음 안의 <rect>로 그으면 선 굵기도 기운다.
     assert!(border.trim_start().starts_with("<path"), "{border}");
 }
+
+/// 최상위 도형마다 (`placed`면 왼쪽과 위), 너비, 높이, 틀 안의 네 모서리.
+fn outlines(core: &DocumentCore, placed: bool) -> Vec<i64> {
+    let mut found: Vec<Vec<i64>> = shapes(core)
+        .into_iter()
+        // 앱은 돌린 직선의 크기 칸을 잠그므로 직선은 견주지 않는다.
+        .filter(|(_, shape)| !matches!(shape, ShapeObject::Line(_)))
+        .map(|(_, shape)| {
+            let (c, sa) = (shape.common(), shape.shape_attr());
+            [c.horizontal_offset, c.vertical_offset, c.width, c.height]
+                [if placed { 0 } else { 2 }..]
+                .iter()
+                .map(|&v| i64::from(v as i32))
+                .chain(corners(sa).into_iter().flat_map(|(x, y)| [x, y]))
+                .collect()
+        })
+        .collect();
+    found.sort();
+    found.concat()
+}
+
+/// 쪽 1에 그린 도형 외곽마다의 외접 상자(px). 기울인 외곽은 쪽 행렬로 옮긴다.
+fn drawn(core: &DocumentCore) -> Vec<Vec<i64>> {
+    fn walk(node: &RenderNode, out: &mut Vec<Vec<i64>>) {
+        let transform = match &node.node_type {
+            RenderNodeType::Rectangle(r) if r.control_index.is_some() => Some(r.transform),
+            RenderNodeType::Ellipse(e) => Some(e.transform),
+            RenderNodeType::Path(p) => Some(p.transform),
+            _ => None,
+        };
+        if let Some(transform) = transform {
+            let b = node.bbox;
+            let [a, c, b2, d, e, f] = transform
+                .paint_skew(b)
+                .unwrap_or_else(|| transform.matrix_about(b));
+            let mut points = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
+                let (x, y) = (b.x + u * b.width, b.y + v * b.height);
+                (
+                    (a * x + b2 * y + e).round() as i64,
+                    (c * x + d * y + f).round() as i64,
+                )
+            });
+            points.sort();
+            out.push(points.iter().flat_map(|&(x, y)| [x, y]).collect());
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&core.build_page_render_tree(0).expect("쪽").root, &mut out);
+    out.sort();
+    out
+}
+
+/// 입력 `size*-un`은 우리가 만든 돌린 도형이고, `size-w`는 한컴 배치 창에서 모두 너비를 40mm로, `size2-h`는 왼쪽
+/// 위 글상자의 높이를 30mm로, `size2-90`은 90도 글상자의 너비를 50mm로 바꿔 저장한 것이다. `size-turned`는 이어서
+/// `size-w`의 사각형을 60도, 글상자를 0도, 타원을 90도로 돌린 것이다.
+#[test]
+fn resizing_a_turned_shape_fits_its_outline_to_the_frame_like_hancom() {
+    let number = |core: &DocumentCore, x: i32, y: i32| {
+        *shapes(core)
+            .iter()
+            .find(|(_, s)| {
+                let c = s.common();
+                (c.horizontal_offset as i32, c.vertical_offset as i32) == (x, y)
+            })
+            .map(|(at, _)| at)
+            .unwrap_or_else(|| panic!("({x}, {y})에 도형이 없다"))
+    };
+    let edit = |core: &mut DocumentCore, (p, c): (usize, usize), props: &str| {
+        core.set_shape_properties_native(0, p, c, props).unwrap();
+    };
+    let mut core = load("size-un.hwp");
+    for at in at(&core) {
+        edit(&mut core, at, r#"{"width":11338}"#);
+    }
+    let want = load("size-w.hwp");
+    assert_near(&outlines(&core, true), &outlines(&want, true), "너비");
+    assert_texts_like(&core, &want, "너비");
+    let same_drawing = |got: &DocumentCore, want: &DocumentCore, label: &str| {
+        let (got, want) = (drawn(got), drawn(want));
+        assert_eq!(got.len(), want.len(), "{label}");
+        for (got, want) in got.iter().zip(&want) {
+            assert!(
+                got.iter().zip(want).all(|(a, b)| (a - b).abs() <= 1),
+                "{label}: {got:?} / {want:?}"
+            );
+        }
+    };
+    same_drawing(&core, &want, "너비");
+    // 저장하고 다시 열어도 같다.
+    let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    same_drawing(&saved, &want, "다시 연 너비");
+    let saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    same_drawing(&saved, &want, "다시 연 HWPX 너비");
+
+    // 기울인 도형은 그 모양째 돈다. 한컴 배치 창은 틀의 왼쪽 위를 두고 돌려 자리는 견주지 않는다.
+    for (place, angle) in [
+        ((8755, 6853), 60),
+        ((29755, 42853), 0),
+        ((29755, 6853), 90),
+        ((8755, 42853), 0),
+    ] {
+        let at = number(&core, place.0, place.1);
+        edit(&mut core, at, &format!(r#"{{"rotationAngle":{angle}}}"#));
+    }
+    let want = load("size-turned.hwp");
+    assert_near(&outlines(&core, false), &outlines(&want, false), "회전");
+
+    for (name, place, props) in [
+        ("size2-h.hwp", (6755, 5853), r#"{"height":8503}"#),
+        ("size2-90.hwp", (11000, 37000), r#"{"width":14173}"#),
+    ] {
+        let mut core = load("size2-un.hwp");
+        let at = number(&core, place.0, place.1);
+        edit(&mut core, at, props);
+        let want = load(name);
+        assert_near(&outlines(&core, true), &outlines(&want, true), name);
+        same_drawing(&core, &want, name);
+        assert_texts_like(&core, &want, name);
+    }
+}

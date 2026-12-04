@@ -165,29 +165,30 @@ pub fn body_origin_hu(kind: u32, x: i32, y: i32, w: f64, h: f64) -> Option<(f64,
     extents_hu(kind, (x, y), w, h, None).map(|[left, top, _, _]| (left, top))
 }
 
-/// 기울이기만 저장한 독립 도형(사각형·타원·호·곡선, 회전·대칭 없음)의 틀 행렬 `[a, b, c, d, e, f]`
-/// (x' = a·x + c·y + e, HWPUNIT). 원래 크기 좌표를 틀(외접 상자) 안으로 옮긴다.
-/// 다각형은 꼭짓점에 저장 행렬을 이미 적용하므로 없다.
+/// 저장 행렬로 기울인 독립 도형의 틀 행렬 `[a, b, c, d, e, f]`(x' = a·x + c·y + e, HWPUNIT).
+/// 원래 크기 좌표를 틀(외접 상자) 안으로 옮긴다. 돌린 도형의 너비·높이를 바꾸면 한/글 12.30은 외곽을
+/// 쪽 가로·세로로 늘여 비스듬히 기울인다. 돌리지 않은 다각형은 꼭짓점에 저장 행렬을 이미 적용하므로 없다.
 pub fn frame_skew_hu(shape: &super::ShapeObject) -> Option<[f64; 6]> {
     use super::ShapeObject;
-    if !matches!(
-        shape,
-        ShapeObject::Rectangle(_)
-            | ShapeObject::Ellipse(_)
-            | ShapeObject::Arc(_)
-            | ShapeObject::Curve(_)
-    ) {
-        return None;
-    }
     let sa = shape.shape_attr();
-    if sa.rotation_angle.rem_euclid(360) != 0
-        || sa.horz_flip
-        || sa.vert_flip
-        || (sa.render_b.abs() <= 1e-6 && sa.render_c.abs() <= 1e-6)
-        || sa.original_width == 0
-        || sa.original_height == 0
-        || !sa.has_saved_affine_geometry()
-    {
+    let turned = sa.rotation_angle.rem_euclid(360) != 0 || sa.horz_flip || sa.vert_flip;
+    let skewed = match shape {
+        ShapeObject::Rectangle(_)
+        | ShapeObject::Ellipse(_)
+        | ShapeObject::Arc(_)
+        | ShapeObject::Curve(_)
+            if !turned =>
+        {
+            sa.has_saved_affine_geometry() && (sa.render_b.abs() > 1e-6 || sa.render_c.abs() > 1e-6)
+        }
+        ShapeObject::Rectangle(_)
+        | ShapeObject::Ellipse(_)
+        | ShapeObject::Arc(_)
+        | ShapeObject::Curve(_)
+        | ShapeObject::Polygon(_) => turned && sa.is_sheared(),
+        _ => false,
+    };
+    if !skewed || sa.original_width == 0 || sa.original_height == 0 {
         return None;
     }
     Some([

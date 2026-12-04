@@ -723,7 +723,7 @@ impl DocumentCore {
 
         // 꼭짓점은 original 좌표계로 보존한다. current/common 크기로 덮으면
         // 저장 시 current/original 배율이 두 번 적용된다.
-        group_geometry::finish_top_level_edit(shape, transform_before);
+        let scaled = group_geometry::finish_top_level_edit(shape, transform_before);
 
         let caption_changed = Self::apply_shape_caption_props(shape, props_json);
         reflow_shape_caption_if_width_changed(
@@ -739,8 +739,11 @@ impl DocumentCore {
             group_geometry::finish_group_edit(group, transform_before, new_w, new_h, props_json);
         }
 
-        super::common::update_changed_polygon_geometry(shape, transform_before);
+        if !scaled {
+            super::common::update_changed_polygon_geometry(shape, transform_before);
+        }
         apply_skew(shape, skew);
+        group_geometry::apply_edges(shape, props_json);
         let rewrap = changed_text_frames(&text_frames, shape);
 
         if caption_changed {
@@ -1162,15 +1165,18 @@ impl DocumentCore {
             }
         }
 
-        group_geometry::finish_top_level_edit(shape, transform_before);
+        let scaled = group_geometry::finish_top_level_edit(shape, transform_before);
 
         let caption_changed = Self::apply_shape_caption_props(shape, props_json);
 
         if let crate::model::shape::ShapeObject::Group(ref mut group) = shape {
             group_geometry::finish_group_edit(group, transform_before, new_w, new_h, props_json);
         }
-        super::common::update_changed_polygon_geometry(shape, transform_before);
+        if !scaled {
+            super::common::update_changed_polygon_geometry(shape, transform_before);
+        }
         apply_skew(shape, skew);
+        group_geometry::apply_edges(shape, props_json);
         Ok((caption_changed, changed_text_frames(&text_frames, shape)))
     }
     /// 글상자(Shape) 삭제 (네이티브).
@@ -2923,15 +2929,14 @@ impl DocumentCore {
             // 중심에 현재 크기로 회전·대칭해 그리므로 같은 모습이 된다.
             {
                 let frame = (child.common().width as f64, child.common().height as f64);
-                let stretched = child.drawing().is_some_and(|d| d.text_box.is_some())
-                    && turned_text_box::saved_stretch(child.shape_attr()) != 1.0;
+                let sheared = child.draws_outline() && child.shape_attr().is_sheared();
                 let sa = child.shape_attr_mut();
                 let positive = |v: u32, fallback: f64| if v > 0 { v as f64 } else { fallback };
                 let ow = positive(sa.original_width, positive(sa.current_width, frame.0));
                 let oh = positive(sa.original_height, positive(sa.current_height, frame.1));
-                // 넘친 글이 늘인 돌린 글상자는 한컴 12.30처럼 늘인 행렬을 두고 외접 상자를 틀로 삼는다
+                // 넘친 글이 늘이거나 크기를 바꿔 기울인 도형은 한컴 12.30처럼 그 행렬을 두고 외접 상자를 틀로 삼는다
                 // (14000×7000을 30도 돌려 늘인 상자를 풀면 틀 15624×19166, 현재 크기 15635×9453).
-                let (w, h) = if stretched {
+                let (w, h) = if sheared {
                     sa.rendered_extent()
                 } else {
                     (
@@ -2955,7 +2960,7 @@ impl DocumentCore {
                 sa.is_two_ctrl_id = true;
                 // 최상위 개체의 회전·크기는 rotation_angle·current/original 로 표현한다.
                 // 행렬을 비워야 저장 시 그 값들로 다시 만든다.
-                if stretched {
+                if sheared {
                     let (scale, rotation) = turned_text_box::scale_and_rotation(
                         sa,
                         [sa.render_sx, sa.render_b, sa.render_c, sa.render_sy],
@@ -3931,9 +3936,10 @@ mod resize_clamp_tests {
         }
     }
 
-    /// 회전한 도형의 너비는 회전 외접 틀이다. 틀 너비를 바꾸면 그림처럼 로컬 크기를 같은 비율로 바꾼다.
+    /// 회전한 도형의 너비는 회전 외접 틀이다. 틀 너비를 바꾸면 한/글 12.30처럼 외곽을 쪽 가로로만 늘이고,
+    /// 현재 크기는 늘인 크기 행렬의 대각 성분이다.
     #[test]
-    fn rotated_frame_width_scales_local_width() {
+    fn rotated_frame_width_stretches_the_outline() {
         let mut core = make_test_core();
         let (p, c) = create_rectangle(&mut core);
         core.set_shape_properties_native(0, p, c, r#"{"rotationAngle":30}"#)
@@ -3947,8 +3953,8 @@ mod resize_clamp_tests {
             panic!("expected shape");
         };
         assert_eq!(s.common().width, frame + 283);
-        assert_eq!(s.shape_attr().current_width, 9228);
-        assert_eq!(s.shape_attr().current_height, 6750);
+        assert_eq!(s.shape_attr().current_width, 9171);
+        assert_eq!(s.shape_attr().current_height, 6792);
     }
 
     /// 위치만 옮기면 개체 틀 기준인 저장 행렬을 지우지 않는다. 크기를 바꾸면 비운다.

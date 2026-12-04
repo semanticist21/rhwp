@@ -5,15 +5,19 @@ use crate::model::shape::{turned_text_box, ShapeObject};
 /// 최상위 도형의 표시 중심은 유지하고, 저장 프레임만 회전 후 외곽 크기로 맞춘다.
 /// 원본 꼭짓점과 current 크기는 회전 전 로컬 좌표계이므로 변경하지 않는다.
 pub(super) fn refresh_top_level_frame(shape: &mut ShapeObject) {
-    use crate::model::shape::{HorzAlign, VertAlign};
-
     let sa = shape.shape_attr();
     let (w, h) = (sa.current_width, sa.current_height);
-    let (bw, bh) =
+    let bounds =
         crate::document_core::DocumentCore::picture_rotated_bounds(w, h, sa.rotation_angle);
-    if w == 0 || h == 0 {
-        return;
+    if w != 0 && h != 0 {
+        resize_top_level_frame(shape, bounds);
     }
+}
+
+/// 표시 중심을 두고 저장 프레임의 크기를 바꾼다.
+fn resize_top_level_frame(shape: &mut ShapeObject, (bw, bh): (u32, u32)) {
+    use crate::model::shape::{HorzAlign, VertAlign};
+
     let common = shape.common_mut();
     // 가운데 정렬은 프레임 크기 변화가 이미 정렬 원점에 반영된다.
     if common.horz_align != HorzAlign::Center {
@@ -33,32 +37,29 @@ pub(super) fn refresh_top_level_frame(shape: &mut ShapeObject) {
 }
 
 /// 크기·회전·대칭 변경에서만 캐시를 비우며, 위치 이동은 원본 로컬 행렬을 보존한다.
+/// 외곽 행렬을 이미 새로 썼으면 true다.
 pub(super) fn finish_top_level_edit(
     shape: &mut ShapeObject,
     before: (u32, u32, u32, u32, u32, u32, i16, bool, bool),
-) {
+) -> bool {
     if matches!(shape, ShapeObject::Group(_)) {
-        return;
+        return false;
     }
     if let ShapeObject::Line(line) = shape {
         finish_line_edit(line, before);
-        return;
+        return false;
+    }
+    if scales_outline(shape, before) {
+        scale_outline(shape, before);
+        return true;
     }
     if shape.shape_attr().rotation_angle != before.6 {
-        // 넘친 글이 늘인 돌린 글상자의 현재 크기는 늘인 행렬의 대각 성분이다. 늘이기 전 크기에서 돌린다.
-        if shape.drawing().is_some_and(|d| d.text_box.is_some())
-            && turned_text_box::saved_stretch(shape.shape_attr()) != 1.0
-        {
-            let sa = shape.shape_attr_mut();
-            let (w, h) = turned_text_box::unstretched_size(sa);
-            (sa.current_width, sa.current_height) = (w.round() as u32, h.round() as u32);
-        }
         refresh_top_level_frame(shape);
     }
     // 다각형은 공통 affine 편집기가 원본 행렬의 잔여 변환을 보존한다.
     // 먼저 행렬을 초기화하면 원본의 skew·이동을 복구할 수 없다.
     if matches!(shape, ShapeObject::Polygon(_)) {
-        return;
+        return false;
     }
     // 독립 도형의 너비·높이는 기울기까지 포함한 외접 상자다. 한컴의 크기 편집은
     // 저장 행렬의 행에 외접 상자의 배율을 합성하며 원본 꼭짓점과 로컬 offset을 보존한다.
@@ -97,7 +98,7 @@ pub(super) fn finish_top_level_edit(
         }
         sa.rotation_center.x = (w / 2) as i32;
         sa.rotation_center.y = (h / 2) as i32;
-        return;
+        return false;
     }
     let after =
         super::super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
@@ -107,13 +108,105 @@ pub(super) fn finish_top_level_edit(
         |f: (u32, u32, u32, u32, u32, u32, i16, bool, bool)| (f.0, f.1, f.4, f.5, f.6, f.7, f.8);
     if geometry(after) != geometry(before) {
         let sa = shape.shape_attr_mut();
-        sa.raw_rendering.clear();
-        sa.render_tx = 0.0;
-        sa.render_ty = 0.0;
-        sa.render_sx = 1.0;
-        sa.render_sy = 1.0;
-        sa.render_b = 0.0;
-        sa.render_c = 0.0;
+        clear_rendering(sa);
+    }
+    false
+}
+
+/// 저장 행렬이 정하는 비스듬한 외곽을 고치는 편집인가. 돌린 도형의 너비·높이를 바꾸거나 이미 기울인
+/// 도형을 돌리고 뒤집을 때다.
+fn scales_outline(shape: &ShapeObject, before: Fingerprint) -> bool {
+    let polygon = matches!(shape, ShapeObject::Polygon(_));
+    let (common, sa) = (shape.common(), shape.shape_attr());
+    let was_turned = before.6.rem_euclid(360) != 0 || before.7 || before.8;
+    let resized = (common.width, common.height) != (before.0, before.1);
+    let turns = (sa.rotation_angle, sa.horz_flip, sa.vert_flip) != (before.6, before.7, before.8);
+    shape.draws_outline()
+        && before.0 > 0
+        && before.1 > 0
+        && (was_turned && resized || sa.is_sheared() && (turns || polygon && resized))
+}
+
+/// 한/글 12.30은 돌린 도형의 너비·높이를 바꾸면 외곽을 쪽 가로·세로로 늘여 새 틀에 맞춘다. 회전각은 두고
+/// 크기 행렬만 R⁻¹·배율·R·S로 바꾼다(15000×9000을 30도 돌려 너비를 17490에서 11338로 줄이면
+/// [.736192 .15231; .15231 .912064], 현재 크기는 그 대각 성분 11042×8208). 기울인 외곽을 돌리면 그 모양째 돈다.
+fn scale_outline(shape: &mut ShapeObject, before: Fingerprint) {
+    let (common, sa) = (shape.common(), shape.shape_attr());
+    let frame = (common.width, common.height);
+    let turn = (sa.rotation_angle, sa.horz_flip, sa.vert_flip);
+    let common = shape.common_mut();
+    (common.width, common.height) = (before.0, before.1);
+    let sa = shape.shape_attr_mut();
+    (sa.current_width, sa.current_height) = (before.4, before.5);
+    (sa.rotation_angle, sa.horz_flip, sa.vert_flip) = (before.6, before.7, before.8);
+
+    let placed = placement(shape, 0.0, 0.0);
+    let (ow, oh) = placed.original_size;
+    let [a, b, _, c, d, _] = compose(&placed.rotation, &placed.scale);
+    let kx = f64::from(frame.0) / f64::from(before.0);
+    let ky = f64::from(frame.1) / f64::from(before.1);
+    let common = shape.common_mut();
+    (common.width, common.height) = frame;
+    let sa = shape.shape_attr_mut();
+    let (mut scale, _) = turned_text_box::scale_and_rotation(sa, [a * kx, b * kx, c * ky, d * ky]);
+    // 뒤집기는 돌리기 전 축에서 건다.
+    for (row, flipped) in [(0, turn.1 != before.7), (3, turn.2 != before.8)] {
+        if flipped {
+            scale[row] = -scale[row];
+            scale[row + 1] = -scale[row + 1];
+        }
+    }
+    (sa.rotation_angle, sa.horz_flip, sa.vert_flip) = turn;
+    let (sin, cos) = f64::from(turn.0).to_radians().sin_cos();
+    let [a, b, _, c, d, _] = compose(&[cos, -sin, 0.0, sin, cos, 0.0], &scale);
+    let turned = turn != (before.6, before.7, before.8);
+    set_outline(shape, (ow, oh), [a, b, c, d], turned);
+}
+
+/// 그린 외곽의 변 길이(`edgeWidth`·`edgeHeight`, HWPUNIT)를 바꾼다. 한/글 12.30에서 도형 손잡이를 끌면 기울인
+/// 외곽도 그 변을 따라 늘고(저장 행렬의 열에 배율을 곱한다) 다른 변은 그대로다. 표시 중심은 둔다.
+pub(super) fn apply_edges(shape: &mut ShapeObject, props: &str) {
+    use crate::document_core::helpers::json_u32;
+    let edges = (json_u32(props, "edgeWidth"), json_u32(props, "edgeHeight"));
+    if edges == (None, None) || !shape.draws_outline() {
+        return;
+    }
+    let placed = placement(shape, 0.0, 0.0);
+    let (ow, oh) = placed.original_size;
+    let [a, b, _, c, d, _] = compose(&placed.rotation, &placed.scale);
+    let ratio = |edge: Option<u32>, length: f64| match edge {
+        Some(edge) if length > 0.0 => f64::from(edge.max(1)) / length,
+        _ => 1.0,
+    };
+    let kx = ratio(edges.0, a.hypot(c) * ow);
+    let ky = ratio(edges.1, b.hypot(d) * oh);
+    set_outline(shape, (ow, oh), [a * kx, b * ky, c * kx, d * ky], true);
+}
+
+/// 원본 → 쪽 선형 행렬 `[a, b, c, d]`를 저장하고 외곽을 틀 가운데에 놓는다. `refit`이면 표시 중심을 두고 틀을
+/// 외곽의 외접 상자로 바꾼다.
+fn set_outline(shape: &mut ShapeObject, (ow, oh): (f64, f64), [a, b, c, d]: [f64; 4], refit: bool) {
+    if refit {
+        let bounds = (
+            ((a.abs() * ow + b.abs() * oh).round() as u32).max(1),
+            ((c.abs() * ow + d.abs() * oh).round() as u32).max(1),
+        );
+        resize_top_level_frame(shape, bounds);
+    }
+    let (w, h) = (shape.common().width, shape.common().height);
+    let at = (
+        (f64::from(w) - a * ow - b * oh) / 2.0,
+        (f64::from(h) - c * ow - d * oh) / 2.0,
+    );
+    let sa = shape.shape_attr_mut();
+    let (scale, rotation) = turned_text_box::scale_and_rotation(sa, [a, b, c, d]);
+    sa.current_width = (ow * scale[0].abs()) as u32;
+    sa.current_height = (oh * scale[4].abs()) as u32;
+    sa.rotation_center.x = (w / 2) as i32;
+    sa.rotation_center.y = (h / 2) as i32;
+    crate::document_core::DocumentCore::store_group_rendering(sa, at, scale, rotation);
+    if let ShapeObject::Polygon(polygon) = shape {
+        polygon.affine_edit_reference = None;
     }
 }
 
@@ -213,13 +306,7 @@ fn finish_line_edit(
     sa.rotation_center.x = (line.common.width / 2) as i32;
     sa.rotation_center.y = (line.common.height / 2) as i32;
     if sa.rotation_angle.rem_euclid(360) == 0 && !sa.horz_flip && !sa.vert_flip {
-        sa.raw_rendering.clear();
-        sa.render_tx = 0.0;
-        sa.render_ty = 0.0;
-        sa.render_sx = 1.0;
-        sa.render_sy = 1.0;
-        sa.render_b = 0.0;
-        sa.render_c = 0.0;
+        clear_rendering(sa);
         return;
     }
     let ratio = |current: u32, original: u32| {
@@ -267,6 +354,17 @@ fn finish_line_edit(
     sa.raw_rendering = raw;
 }
 
+/// 저장 행렬을 비워 현재 크기·회전·대칭으로 다시 만들게 한다.
+fn clear_rendering(sa: &mut crate::model::shape::ShapeComponentAttr) {
+    sa.raw_rendering.clear();
+    sa.render_tx = 0.0;
+    sa.render_ty = 0.0;
+    sa.render_sx = 1.0;
+    sa.render_sy = 1.0;
+    sa.render_b = 0.0;
+    sa.render_c = 0.0;
+}
+
 pub(super) struct Placement {
     pub translation: (f64, f64),
     pub scale: [f64; 6],
@@ -303,27 +401,25 @@ impl Placement {
 /// 최상위 프레임 중심을 유지하며 원본 좌표에 크기·대칭·회전을 차례로 적용한다.
 pub(super) fn placement(child: &ShapeObject, x: f64, y: f64) -> Placement {
     let mut placed = placement_from_attributes(child.common(), child.shape_attr(), x, y);
-    if !turned_text_box::has_upright_text(child) {
-        return placed;
-    }
     // 한컴 12.30은 넘친 글로 자란 돌린 글상자를 쪽 세로로 늘인 크기 행렬 R⁻¹·늘임·R·S로 적는다
     // (14000×7000을 30도 돌려 19166까지 늘이면 [1.116828 .202351; .202351 1.350482]).
     let attr = child.shape_attr();
-    let (w, h) = turned_text_box::unstretched_size(attr);
-    let [_, ay, _, by] = turned_text_box::axes(attr, 1.0);
+    let [ax, ay, bx, by] = attr.outline_edges();
     let (frame_w, frame_h) = (
         f64::from(child.common().width),
         f64::from(child.common().height),
     );
-    let extent = ay.abs() * w + by.abs() * h;
-    let grown = extent > 0.0 && frame_h > extent + 2.0;
-    if !grown && turned_text_box::saved_stretch(attr) == 1.0 {
+    let extent = ay.abs() + by.abs();
+    let sheared = child.draws_outline() && attr.is_sheared();
+    let grown = turned_text_box::has_upright_text(child)
+        && extent > 0.0
+        && (frame_h > extent + 2.0 || sheared);
+    if !grown && !sheared {
         return placed;
     }
     let stretch = if grown { frame_h / extent } else { 1.0 };
-    let [ax, ay, bx, by] = turned_text_box::axes(attr, stretch);
     let (ow, oh) = placed.original_size;
-    let (a, c, b, d) = (ax * w / ow, ay * w / ow, bx * h / oh, by * h / oh);
+    let (a, b, c, d) = (ax / ow, bx / oh, ay * stretch / ow, by * stretch / oh);
     (placed.scale, placed.rotation) = turned_text_box::scale_and_rotation(attr, [a, b, c, d]);
     placed.translation = (
         x + (frame_w - a * ow - b * oh) / 2.0,
