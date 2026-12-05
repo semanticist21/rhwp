@@ -1500,7 +1500,7 @@ impl DocumentCore {
         self.cell_properties_json(table, cell_idx, true)
     }
 
-    fn cell_properties_json(
+    pub(crate) fn cell_properties_json(
         &self,
         table: &crate::model::table::Table,
         cell_idx: usize,
