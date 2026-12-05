@@ -496,3 +496,65 @@ fn a_table_made_with_row_heights_keeps_the_height_it_draws() {
         }
     }
 }
+
+#[test]
+fn a_row_stretched_by_the_table_size_survives_saving_after_a_cell_picture() {
+    // 칸 높이(282)보다 표 높이(10386)가 커서 불러온 행이 표 크기로 늘어나 있다. 그림 둘레로 다시 짠
+    // 칸 줄이 합성 줄로 남으면 저장 파일에 줄이 빠지고, 다시 연 표는 그 행을 늘리지 않았다.
+    const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
+    let path = "[{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}]";
+    for inline in [false, true] {
+        let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
+        let loaded = first_cell(&doc, 1).1;
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_picture_in_cell_native(
+                0,
+                1,
+                0,
+                &[(0, 0, 0)],
+                &PNG,
+                2000,
+                2000,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기"),
+        )
+        .expect("JSON");
+        let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+        if inline {
+            doc.set_cell_picture_properties_by_path_native(
+                0,
+                1,
+                path,
+                picture,
+                "{\"treatAsChar\":true}",
+            )
+            .expect("글자처럼");
+        }
+        let with_picture = [
+            ("HWP", doc.export_hwp_native().expect("HWP 저장")),
+            ("HWPX", doc.export_hwpx_native().expect("HWPX 저장")),
+        ];
+        doc.delete_cell_picture_control_by_path_native(0, 1, path, picture)
+            .expect("그림 지우기");
+        let deleted = [
+            ("HWP", doc.export_hwp_native().expect("HWP 저장")),
+            ("HWPX", doc.export_hwpx_native().expect("HWPX 저장")),
+        ];
+        for (step, saves) in [("그림", with_picture), ("지운 뒤", deleted)] {
+            for (format, bytes) in saves {
+                let reopened = DocumentCore::from_bytes(&bytes).expect("다시 열기");
+                let row = first_cell(&reopened, 1).1;
+                assert!(
+                    (row - loaded).abs() <= 0.5,
+                    "글자처럼 {inline} {step} {format}: 다시 연 행 {row:.1}, 처음 {loaded:.1}"
+                );
+            }
+        }
+    }
+}

@@ -366,6 +366,48 @@ impl DocumentCore {
                 .max(0),
         )
     }
+    /// 칸 문단마다 저장 줄(합성이 아닌 줄)이 있는가. 개체를 넣고 빼기 전에 재어 둔다.
+    pub(crate) fn cell_stored_lines(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Vec<bool> {
+        // 바탕쪽 경로는 그 문단을 고칠 수 있는지부터 따지는 길이라 여기서 열지 않는다.
+        if parent_para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA {
+            return Vec::new();
+        }
+        self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+            .map(|paras| {
+                paras
+                    .iter()
+                    .map(|para| !crate::renderer::para_has_no_stored_line_segs(para))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// 저장 줄이 있던 칸 문단은 개체를 넣고 뺀 뒤에도 저장 줄로 둔다. 개체 둘레로 다시 짠 줄은
+    /// 견본 줄 없이 합성 표지를 달고 나오는데, 저장기는 합성 줄을 싣지 않고 다시 연 표는 저장 줄
+    /// 없는 칸을 표 높이로 늘리지 않는다(표 높이로 늘어난 행이 다시 열면 준다).
+    pub(crate) fn keep_cell_lines_stored(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        stored: &[bool],
+    ) {
+        let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+        else {
+            return;
+        };
+        for (para, _) in paras.iter_mut().zip(stored).filter(|(_, &stored)| stored) {
+            for seg in &mut para.line_segs {
+                seg.tag &= !crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+            }
+        }
+    }
+
     fn clamp_direct_owner_cell_picture_offsets(
         section: &mut crate::model::document::Section,
         parent_para_idx: usize,
@@ -1876,6 +1918,7 @@ impl DocumentCore {
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let mut room_changed = false;
+        let stored = self.cell_stored_lines(section_idx, parent_para_idx, &path);
         let host_offset_before = self.take_place_host_line_offset(
             section_idx,
             parent_para_idx,
@@ -1976,6 +2019,9 @@ impl DocumentCore {
             }
         } else {
             self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
+        }
+        if note_para.is_none() {
+            self.keep_cell_lines_stored(section_idx, parent_para_idx, &path, &stored);
         }
         // 줄의 세로 위치는 쪽 안 흐름 위치다. 그림이 줄을 내린 만큼의 차이만 옮긴다.
         // 0으로 놓으면 본문 가운데 표의 줄이 쪽 맨 위로 가서 표가 다음 쪽으로 넘어간다.
@@ -2084,8 +2130,8 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
+        let stored = self.cell_stored_lines(section_idx, parent_para_idx, &path);
         let deleted_table;
-        let beside_text;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -2106,7 +2152,6 @@ impl DocumentCore {
 
             let removed = para.remove_control(inner_control_idx);
             deleted_table = matches!(removed, Control::Table(_));
-            beside_text = Self::wraps_beside_text(&removed);
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
@@ -2114,16 +2159,15 @@ impl DocumentCore {
                 self.dpi,
             );
         }
-        // 어울림·자리 차지 개체가 비켜 놓은 저장 줄은 그 개체 옆 폭이다. 개체가 사라졌으니
-        // 타자처럼 칸 전체 폭으로 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다.
-        if beside_text {
-            let cell_para_idx = path.last().map_or(0, |entry| entry.2);
-            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
-        }
+        // 개체가 차지하던 자리(어울림 개체 옆 폭, 글자처럼 놓인 칸)가 비었으니 타자처럼 칸 폭으로
+        // 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다.
+        let cell_para_idx = path.last().map_or(0, |entry| entry.2);
+        self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
+        self.keep_cell_lines_stored(section_idx, parent_para_idx, &path, &stored);
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
