@@ -1935,7 +1935,7 @@ impl DocumentCore {
                 && bd.data_type == crate::model::bin_data::BinDataType::Embedding
         });
         let mut uses = 0usize;
-        super::super::bin_data_prune::visit_bin_data_refs(&mut self.document, &mut |id| {
+        super::super::bin_data_prune::visit_bin_data_refs(&mut self.document, &mut |id, _| {
             uses += usize::from(*id == bin_data_id);
         });
         (embedded && uses == 1).then_some(index)
@@ -2297,7 +2297,7 @@ impl DocumentCore {
     /// 문서에서 이 BinData 순번을 쓰는 곳의 수.
     fn bin_data_uses(&mut self, bin_data_id: u16) -> usize {
         let mut uses = 0usize;
-        super::super::bin_data_prune::visit_bin_data_refs(&mut self.document, &mut |id| {
+        super::super::bin_data_prune::visit_bin_data_refs(&mut self.document, &mut |id, _| {
             uses += usize::from(*id == bin_data_id);
         });
         uses
@@ -5143,6 +5143,13 @@ mod bindata_storage_id_collision_tests {
             storage_id: 2,
             extension: Some("png".to_string()),
         });
+        // [#9878] 주입한 이미지를 불러온 원본 자원으로 기록한다. 불러오기 때처럼 기록하지
+        // 않으면 참조 없는 항목이라 HWP 저장의 #8941 정리가 뺀다.
+        core.loaded_unreferenced_bin_data =
+            crate::document_core::commands::bin_data_prune::unreferenced_bin_data_retention_keys(
+                &mut core.document,
+            )
+            .into();
         core
     }
 
