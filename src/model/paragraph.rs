@@ -3676,6 +3676,20 @@ impl Paragraph {
         released
     }
 
+    /// 컨트롤이 차지한 글자(자동 번호의 공백 자리표시자, `U+FFFC`)의 번호.
+    pub(crate) fn control_owned_chars(&self) -> Vec<usize> {
+        let chars: Vec<char> = self.text.chars().collect();
+        let positions = self.control_text_positions();
+        (0..self.controls.len())
+            .filter_map(|ci| {
+                positions
+                    .get(ci)
+                    .copied()
+                    .filter(|&at| self.control_owns_char(ci, at, &chars, &self.char_offsets))
+            })
+            .collect()
+    }
+
     /// `controls[ci]` 가 갭의 슬롯 대신 `at` 번째 글자 자체를 차지하는가.
     ///
     /// 자동 번호의 공백 자리표시자와 HWP3 개체 표식(`U+FFFC`)은 글자 하나가 8유닛을 쓴다.

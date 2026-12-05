@@ -605,7 +605,9 @@ impl DocumentCore {
                         // 캐럿에 친 글처럼 자리 글자를 넣어 개체 앞·입력 중인 누름틀 안·하이퍼링크 밖을
                         // 고르고, 그 글자 바로 앞에 필드를 넣는다. 자리 글자는 결과를 채운 뒤 지워
                         // 그동안 누름틀이 비지 않게 한다(빈 필드 둘은 안팎을 가릴 수 없다).
-                        if para.field_ranges.is_empty() {
+                        // 친 글과 같은 갈래다. 누름틀이 없으면 책갈피·링크처럼 캐럿에서 끝나는 필드가 결과를
+                        // 품지 않고(insert_text_at_caret), 누름틀이 있으면 누름틀 경계를 따진다.
+                        if !para.has_clickhere_field_range() {
                             para.insert_text_at_caret(at, "0", after);
                         } else {
                             // 한컴은 입력 중이 아닌 빈 누름틀을 결과 뒤에 둔다(블록 계산, 누름틀 밖 캐럿).
@@ -634,9 +636,25 @@ impl DocumentCore {
                         while let Some(control) = para.field_ranges.first().map(|r| r.control_idx) {
                             remove_field_control_in_para(para, control)?;
                         }
-                        let len = para.text.chars().count();
-                        if len > 0 {
-                            para.replace_text_keeping_slots(0, len, "", None, false);
+                        // 쪽 번호 같은 자동 번호의 자리표시자는 번호째 남기고 그 밖의 글자만 뒤에서부터
+                        // 지운다(자리표시자를 지우면 번호 컨트롤의 원시 슬롯이 어긋난다).
+                        let owned = para.control_owned_chars();
+                        let mut end = para.text.chars().count();
+                        while end > 0 {
+                            let start = (0..end)
+                                .rev()
+                                .find(|i| owned.contains(i))
+                                .map_or(0, |i| i + 1);
+                            if start < end {
+                                para.replace_text_keeping_slots(
+                                    start,
+                                    end - start,
+                                    "",
+                                    None,
+                                    false,
+                                );
+                            }
+                            end = start.saturating_sub(1);
                         }
                         0
                     }

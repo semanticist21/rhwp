@@ -484,6 +484,8 @@ fn cell_runs(doc: &DocumentCore, cell: usize) -> Vec<String> {
             runs.push("end".into());
         } else if tag.starts_with("hp:pic ") || tag == "hp:pic" {
             runs.push("pic".into());
+        } else if tag.starts_with("hp:autoNum ") {
+            runs.push("autonum".into());
         } else if tag == "hp:t" || tag.starts_with("hp:t ") {
             let text = &rest[tag_end + 1..rest.find("</hp:t>").unwrap()];
             if !text.is_empty() {
@@ -674,4 +676,72 @@ fn a_formula_without_a_caret_updates_the_formula_in_a_later_paragraph() {
             "end"
         ])
     );
+}
+
+#[test]
+fn a_formula_without_a_caret_keeps_page_numbers_in_the_cell() {
+    // 쪽 번호·전체 쪽수의 자리표시자는 글처럼 지우지 않는다. 지우면 번호 컨트롤의 원시 슬롯이
+    // 어긋나 "누름틀의 원시 슬롯 위치를 확인할 수 없습니다"로 멈췄다.
+    use rhwp::model::control::AutoNumberType;
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    doc.insert_auto_number_by_path(0, pi, &[(ci, 14, 0)], 1, AutoNumberType::Page)
+        .unwrap();
+    doc.insert_auto_number_by_path(0, pi, &[(ci, 13, 0)], 0, AutoNumberType::TotalPage)
+        .unwrap();
+    for cell in [14, 13] {
+        doc.set_table_cell_formula(0, pi, ci, cell, "=A1+A2", "%g")
+            .unwrap();
+    }
+    let hwpx = doc.export_hwpx_native().unwrap();
+    for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            cell_runs(&reopened, 14),
+            runs(&["begin:FORMULA", "text:5", "end", "autonum"])
+        );
+        assert_eq!(
+            cell_runs(&reopened, 13),
+            runs(&["begin:FORMULA", "text:5", "end", "autonum"])
+        );
+    }
+}
+
+#[test]
+fn easy_formula_at_the_end_of_a_block_bookmark_stays_outside_it_like_typing() {
+    // 블록 책갈피 "4" 끝 캐럿의 결과는 친 글처럼 책갈피 밖에 둔다. 안에 넣으면 HWPX 필드 끝이
+    // 엇갈렸다.
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+        serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
+    )
+    .unwrap();
+    doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+        .unwrap();
+    let before = cell_runs(&doc, 13);
+    doc.set_table_cell_formula_by_path(
+        0,
+        pi,
+        &[(ci, 13, 0)],
+        Some((0, 1, false)),
+        "=PRODUCT(ABOVE)",
+        "%g,",
+    )
+    .unwrap();
+    assert_eq!(before, runs(&["begin:BOOKMARK", "text:4", "end"]));
+    let want = runs(&[
+        "begin:BOOKMARK",
+        "text:4",
+        "end",
+        "begin:FORMULA",
+        "text:6",
+        "end",
+    ]);
+    assert_eq!(cell_runs(&doc, 13), want);
+    let hwpx = doc.export_hwpx_native().unwrap();
+    for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(cell_runs(&reopened, 13), want);
+    }
 }
