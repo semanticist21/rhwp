@@ -59,7 +59,28 @@ const INNER_PICTURE: &str = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":
 #[test]
 fn top_left_right_captions_of_a_picture_inside_a_caption_have_carets() {
     // 한컴 12.30 저장본: 바깥 캡션 안 그림의 캡션 방향만 다르다. 기준은 아래 캡션이다.
-    let (bottom, _) = caret_and_hit(&open("picture-caption-in-caption.hwp"), INNER_PICTURE);
+    let bottom_doc = open("picture-caption-in-caption.hwp");
+    let (bottom, _) = caret_and_hit(&bottom_doc, INNER_PICTURE);
+    let outer = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#;
+    let check_outer = |doc: &HwpDocument, name: &str| {
+        let caret = |offset| {
+            let json = doc.get_cursor_rect_by_path(0, 3, outer, offset).unwrap();
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()
+        };
+        let before = caret(0);
+        let after = caret(1);
+        // 네 문서 모두 개체 앞은 같은 왼쪽 끝이고, 앞뒤 캐럿은 같은 글줄을 채운다.
+        assert!(
+            (before["x"].as_f64().unwrap() - bottom.0).abs() < 0.5,
+            "{name}: {before}"
+        );
+        assert_eq!(before["y"], after["y"], "{name}: {before} {after}");
+        assert_eq!(
+            before["height"], after["height"],
+            "{name}: {before} {after}"
+        );
+    };
+    check_outer(&bottom_doc, "bottom");
     for (name, check) in [
         // 위 캡션은 그림 위(바깥 캡션 줄 위끝), 왼쪽·오른쪽 캡션은 그림 옆 위끝에 둔다.
         (
@@ -73,7 +94,9 @@ fn top_left_right_captions_of_a_picture_inside_a_caption_have_carets() {
             at.1 < b.1 - 50.0 && at.0 > b.0 + 50.0
         }),
     ] {
-        let (at, hit) = caret_and_hit(&open(name), INNER_PICTURE);
+        let doc = open(name);
+        check_outer(&doc, name);
+        let (at, hit) = caret_and_hit(&doc, INNER_PICTURE);
         assert!(check(at, bottom), "{name}: {at:?} {bottom:?}");
         assert_eq!(hit.as_array().map(Vec::len), Some(2), "{name}: {hit}");
     }

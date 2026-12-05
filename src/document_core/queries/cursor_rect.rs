@@ -4431,9 +4431,15 @@ impl DocumentCore {
         let inline_picture = find_logical_control_positions(para)
             .into_iter()
             .zip(&para.controls)
-            .position(|(pos, control)| {
-                pos == char_offset
-                    && matches!(control, Control::Picture(pic) if pic.common.treat_as_char)
+            .enumerate()
+            .find_map(|(ci, (pos, control))| {
+                let Control::Picture(pic) = control else {
+                    return None;
+                };
+                (pos == char_offset && pic.common.treat_as_char).then(|| {
+                    let left = crate::renderer::composer::inline_picture_margins_hu(pic)[0];
+                    (ci, crate::renderer::hwpunit_to_px(left, self.dpi))
+                })
             });
 
         // 머리말·꼬리말 표는 그 머리말·꼬리말 노드 안에서, 머리말 문단을 뿌리로 한 경로로 찾는다.
@@ -4625,7 +4631,7 @@ impl DocumentCore {
             parent_para: usize,
             path: &[(usize, usize, usize)],
             offset: usize,
-            inline_picture: Option<usize>,
+            inline_picture: Option<(usize, f64)>,
             page: u32,
             current_table_ctx: Option<CellContext>,
             current_cell_ctx: Option<CellContext>,
@@ -4650,23 +4656,6 @@ impl DocumentCore {
                         w: node.bbox.width,
                         h: node.bbox.height,
                     });
-                }
-            }
-            // 그림만 든 글줄의 빈 글자 노드는 그림 뒤에 있다. 앞자리는 속 캡션으로
-            // 내려가지 않고 같은 경로에 놓인 그림의 왼쪽에서 찾는다.
-            if let (Some(ci), RenderNodeType::Image(image)) = (inline_picture, &node.node_type) {
-                if image.control_index == Some(ci)
-                    && cell_context_matches(&image.cell_context, parent_para, path)
-                {
-                    let hit = CellCursorHit {
-                        page_index: page,
-                        x: node.bbox.x,
-                        y: node.bbox.y,
-                        height: node.bbox.height,
-                        char_offset_y: 0.0,
-                        at_run_end: false,
-                    };
-                    return Some((hit, child_cell_bounds));
                 }
             }
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
@@ -4710,6 +4699,30 @@ impl DocumentCore {
                 }
             }
             for child in &node.children {
+                // 그림만 든 줄의 빈 글자 노드는 그림 뒤에 있다. 앞자리는 옆 캡션과
+                // 효과 여백까지 포함한 왼쪽에 두고, 위 캡션도 담은 글줄 높이를 쓴다.
+                if let (Some((ci, left)), RenderNodeType::Image(image)) =
+                    (inline_picture, &child.node_type)
+                {
+                    if image.control_index == Some(ci)
+                        && cell_context_matches(&image.cell_context, parent_para, path)
+                    {
+                        let line = if matches!(node.node_type, RenderNodeType::TextLine(_)) {
+                            node.bbox
+                        } else {
+                            child.bbox
+                        };
+                        let hit = CellCursorHit {
+                            page_index: page,
+                            x: child.bbox.x - left,
+                            y: line.y,
+                            height: line.height,
+                            char_offset_y: 0.0,
+                            at_run_end: false,
+                        };
+                        return Some((hit, child_cell_bounds));
+                    }
+                }
                 if let Some(hit) = find_cursor_by_path(
                     core,
                     child,
