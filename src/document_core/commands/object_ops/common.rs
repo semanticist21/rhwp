@@ -6,6 +6,15 @@ use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{ShapeObject, TextWrap};
 
+fn common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
+    match ctrl {
+        Control::Picture(pic) => Some(&pic.common),
+        Control::Shape(shape) => Some(shape.common()),
+        Control::Equation(eq) => Some(&eq.common),
+        _ => None,
+    }
+}
+
 /// [#6740] 변환 파생 상태(`raw_rendering`)의 무효화 판정용 지문.
 ///
 /// 직렬화기는 `raw_rendering` 이 비어 있을 때만 변환 행렬을 새로 만든다
@@ -281,6 +290,12 @@ impl DocumentCore {
             },
         );
     }
+    /// 글 옆이나 위아래로 글을 비켜 놓는 개체(어울림·자리 차지, 글자처럼 아님)인가.
+    pub(crate) fn wraps_beside_text(ctrl: &Control) -> bool {
+        common(ctrl).is_some_and(|c| {
+            !c.treat_as_char && matches!(c.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
+        })
+    }
     /// 컨트롤 삭제 후 문단의 line_segs를 재계산한다.
     ///
     /// `removed`는 방금 `remove_control`로 뺀 컨트롤이다. 줄을 차지하던 개체(글자처럼 취급,
@@ -292,14 +307,6 @@ impl DocumentCore {
         styles: &crate::renderer::style_resolver::ResolvedStyleSet,
         dpi: f64,
     ) {
-        fn common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
-            match ctrl {
-                Control::Picture(pic) => Some(&pic.common),
-                Control::Shape(shape) => Some(shape.common()),
-                Control::Equation(eq) => Some(&eq.common),
-                _ => None,
-            }
-        }
         // 한컴 12.30처럼 글 앞으로·글 뒤로 띄운 개체는 줄 높이도 줄 나눔도 차지하지 않는다.
         // `remove_control`이 그 8유닛 자리를 줄 시작까지 당겼으므로 저장 줄이 곧 지금 줄이다.
         // 넣을 때(`create_shape_control_native`) 줄을 다시 짜지 않는 것과 같다.

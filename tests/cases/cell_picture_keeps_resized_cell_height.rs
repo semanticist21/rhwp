@@ -314,6 +314,74 @@ fn a_picture_in_a_row_kept_at_its_loaded_height_settles_the_table_height() {
 }
 
 #[test]
+fn deleting_a_picture_the_text_wrapped_around_gives_the_text_the_full_cell_width() {
+    for wrap in ["Square", "TopAndBottom"] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        doc.create_table_ex_native(0, 0, 0, 2, 1, false, None, None)
+            .expect("표");
+        let (para, control, ..) = declared(&doc);
+        doc.insert_text_in_cell_native(
+            0,
+            para,
+            control,
+            0,
+            0,
+            0,
+            "[별지 제13호서식] <개정 2007.11.6> 가나다라마바사",
+        )
+        .expect("칸 글");
+        let before = first_cell(&doc, para).1;
+        let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_picture_in_cell_native(
+                0,
+                para,
+                0,
+                &[(control, 0, 0)],
+                &PNG,
+                7500,
+                7500,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기"),
+        )
+        .expect("JSON");
+        let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+        doc.set_cell_picture_properties_by_path_native(
+            0,
+            para,
+            &path,
+            picture,
+            &format!("{{\"treatAsChar\":false,\"textWrap\":\"{wrap}\",\"vertOffset\":0}}"),
+        )
+        .expect("칸 그림 속성");
+        assert!(
+            first_cell(&doc, para).1 > before + 50.0,
+            "{wrap}: 그림이 행을 키운다"
+        );
+        doc.delete_cell_picture_control_by_path_native(0, para, &path, picture)
+            .expect("그림 지우기");
+        let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표");
+        };
+        let lines = &table.cells[0].paragraphs[0].line_segs;
+        assert_eq!(lines.len(), 1, "{wrap}: 글이 그림 옆 폭으로 접힌 채 남는다");
+        let after = first_cell(&doc, para).1;
+        assert!(
+            (after - before).abs() <= 1.0,
+            "{wrap}: 행이 돌아오지 않는다: {after:.1}, 처음 {before:.1}"
+        );
+    }
+}
+
+#[test]
 fn typing_and_deleting_in_a_row_stretched_by_the_table_size_keeps_the_row() {
     // 칸 높이(282)보다 표 높이(10386)가 커서 불러온 행이 표 크기로 늘어나 있다.
     const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";

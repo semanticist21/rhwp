@@ -2058,6 +2058,7 @@ impl DocumentCore {
         let path = Self::parse_cell_path_json(cell_path_json)?;
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let deleted_table;
+        let beside_text;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -2078,12 +2079,19 @@ impl DocumentCore {
 
             let removed = para.remove_control(inner_control_idx);
             deleted_table = matches!(removed, Control::Table(_));
+            beside_text = Self::wraps_beside_text(&removed);
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
                 &self.styles,
                 self.dpi,
             );
+        }
+        // 어울림·자리 차지 개체가 비켜 놓은 저장 줄은 그 개체 옆 폭이다. 개체가 사라졌으니
+        // 타자처럼 칸 전체 폭으로 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다.
+        if beside_text {
+            let cell_para_idx = path.last().map_or(0, |entry| entry.2);
+            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
         }
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
