@@ -259,7 +259,7 @@ impl Review {
                             matches!(&entry.item, TrackedItem::Begin{kind,..} | TrackedItem::End{kind,..} if *kind == tc::CHAR_SHAPE)
                         });
                         if start >= end
-                            || !plain_span(p, start, end)
+                            || !review_span(p, start, end, true)
                             || crosses_format
                             || other_format > 0
                         {

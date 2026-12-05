@@ -132,6 +132,10 @@ fn markers(kind: u8, change: u32, a: u32, b: u32) -> [TrackedAt; 2] {
 }
 
 fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
+    review_span(p, a, b, false)
+}
+
+fn review_span(p: &Paragraph, a: usize, b: usize, format_only: bool) -> bool {
     if b > p.text.chars().count() || a > b {
         return false;
     }
@@ -147,7 +151,10 @@ fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
     }
     let at = axis(p, a);
     let until = axis(p, b);
-    if p.range_tags.iter().any(|r| at <= r.end && r.start <= until) {
+    // 모양만 바꾸거나 거절할 때는 글자 위치와 스타일 연결을 그대로 둔다.
+    if p.range_tags.iter().any(|r| {
+        at <= r.end && r.start <= until && !(format_only && r.char_style_id().is_some())
+    }) {
         return false;
     }
     if p.controls

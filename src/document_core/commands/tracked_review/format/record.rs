@@ -217,7 +217,7 @@ impl DocumentCore {
                         || b > p.char_offsets.len()
                         || text_to_logical_offset(p, a) != row.char_offset
                         || text_to_logical_offset(p, b) != row.end_char_offset
-                        || !plain_span(p, a, b)
+                        || !review_span(p, a, b, true)
                     {
                         return Err(invalid_format());
                     }
