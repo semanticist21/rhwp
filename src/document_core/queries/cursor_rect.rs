@@ -2386,6 +2386,29 @@ impl DocumentCore {
             .to_string()
         }
 
+        /// 글이나 개체의 셀 경로가 그 글상자 안인지.
+        fn in_textbox(section_index: usize, ctx: &CellContext, tb: &TextBoxBboxInfo) -> bool {
+            tb.section_index == section_index
+                && tb.parent_para_index == ctx.parent_para_index
+                && tb.context.path.len() <= ctx.path.len()
+                && tb
+                    .context
+                    .path
+                    .iter()
+                    .zip(&ctx.path)
+                    .enumerate()
+                    .all(|(i, (a, b))| {
+                        a.control_index == b.control_index
+                            && a.cell_index == b.cell_index
+                            && (i + 1 == tb.context.path.len()
+                                || a.cell_para_index == b.cell_para_index)
+                    })
+        }
+
+        fn textbox_contains(tb: &TextBoxBboxInfo, x: f64, y: f64) -> bool {
+            x >= tb.x && x <= tb.x + tb.w && y >= tb.y && y <= tb.y + tb.h
+        }
+
         fn text_run_hit_allowed_by_textbox_bbox(
             run: &RunInfo,
             textbox_bboxes: &[TextBoxBboxInfo],
@@ -2398,31 +2421,9 @@ impl DocumentCore {
             let Some(ctx) = run.cell_context.as_ref() else {
                 return false;
             };
-            let Some(outer) = ctx.path.first() else {
-                return false;
-            };
-            textbox_bboxes.iter().any(|tb| {
-                tb.section_index == run.section_index
-                    && tb.parent_para_index == ctx.parent_para_index
-                    && tb.control_index == outer.control_index
-                    && tb.context.path.len() <= ctx.path.len()
-                    && tb
-                        .context
-                        .path
-                        .iter()
-                        .zip(&ctx.path)
-                        .enumerate()
-                        .all(|(i, (a, b))| {
-                            a.control_index == b.control_index
-                                && a.cell_index == b.cell_index
-                                && (i + 1 == tb.context.path.len()
-                                    || a.cell_para_index == b.cell_para_index)
-                        })
-                    && x >= tb.x
-                    && x <= tb.x + tb.w
-                    && y >= tb.y
-                    && y <= tb.y + tb.h
-            })
+            textbox_bboxes
+                .iter()
+                .any(|tb| in_textbox(run.section_index, ctx, tb) && textbox_contains(tb, x, y))
         }
 
         // 같은 칸 또는 글상자의 다른 문단은 허용하되, 자식·형제 컨테이너의 글은 고르지 않는다.
@@ -2649,17 +2650,20 @@ impl DocumentCore {
         // 메타가 없을 수 있으므로 같은 RenderNode 표 안의 TextRun cell_context를 템플릿으로 쓴다.
         // cell_index는 표마다 반복되므로 같은 table_id 범위 안에서만 매칭해야 한다.
         for cb in &mut cell_bboxes {
-            let same_cell_run = runs.iter().find(|r| {
+            // 칸 안 글상자의 글도 같은 표에 들므로, 그 글상자 주소를 칸 주소로 삼지 않는다.
+            let mut cell_runs = runs.iter().filter(|r| {
                 r.table_id == cb.table_id
-                    && r.cell_context.as_ref().is_some_and(|ctx| {
-                        ctx.innermost()
-                            .is_some_and(|e| e.cell_index == cb.cell_index)
-                    })
+                    && r.cell_context.as_ref().is_some_and(|ctx| !ctx.in_textbox)
             });
-            let template_run = same_cell_run.or_else(|| {
-                runs.iter()
-                    .find(|r| r.table_id == cb.table_id && r.cell_context.is_some())
-            });
+            let template_run = cell_runs
+                .clone()
+                .find(|r| {
+                    r.cell_context
+                        .as_ref()
+                        .and_then(CellContext::innermost)
+                        .is_some_and(|e| e.cell_index == cb.cell_index)
+                })
+                .or_else(|| cell_runs.next());
 
             if let Some(run) = template_run {
                 if let Some(ref ctx) = run.cell_context {
@@ -2722,6 +2726,118 @@ impl DocumentCore {
                 if let Some(inner) = ctx.innermost() {
                     cb.cell_index = inner.cell_index;
                 }
+            }
+        }
+
+        // 한컴 12.30처럼 글 뒤로 글상자는 그 위의 본문·칸 글과 클릭을 나눠 받는다. 누른 줄에 가까운 글이,
+        // 같으면 누른 글자에 가까운 글이 받고, 글자가 겹치면 본문·칸 글이 먼저다.
+        let is_behind = |tb: &TextBoxBboxInfo| {
+            let Some((last, host)) = tb.context.path.split_last() else {
+                return false;
+            };
+            let host: Vec<_> = host
+                .iter()
+                .map(|e| (e.control_index, e.cell_index, e.cell_para_index))
+                .collect();
+            self.resolve_control_para(tb.section_index, tb.parent_para_index, &host)
+                .ok()
+                .and_then(|para| para.controls.get(last.control_index))
+                .is_some_and(|control| match control {
+                    Control::Shape(shape) => {
+                        let common = shape.common();
+                        !common.treat_as_char
+                            && common.text_wrap == crate::model::shape::TextWrap::BehindText
+                    }
+                    _ => false,
+                })
+        };
+        while let Some(index) = (0..textbox_bboxes.len())
+            .filter(|&i| {
+                textbox_contains(&textbox_bboxes[i], x, y) && is_behind(&textbox_bboxes[i])
+            })
+            .min_by(|&a, &b| {
+                let area = |i: usize| textbox_bboxes[i].w * textbox_bboxes[i].h;
+                area(a).total_cmp(&area(b))
+            })
+        {
+            let tb = textbox_bboxes.remove(index);
+            let inside = |section: usize, ctx: Option<&CellContext>| {
+                ctx.is_some_and(|ctx| in_textbox(section, ctx, &tb))
+            };
+            let holds_box =
+                |other: &TextBoxBboxInfo| in_textbox(tb.section_index, &tb.context, other);
+            // 글상자 위에 놓인 다른 글상자를 누르면 그 글상자가 받는다.
+            let covered = textbox_bboxes.iter().any(|other| {
+                textbox_contains(other, x, y)
+                    && !holds_box(other)
+                    && !inside(other.section_index, Some(&other.context))
+                    && !is_behind(other)
+            });
+            // 누른 자리에서 글상자와 겨루는 글: 그 자리의 칸이나 이 글상자를 품은 글상자의 글, 없으면 본문.
+            let host = cell_bboxes
+                .iter()
+                .filter(|cb| x >= cb.x && x <= cb.x + cb.w && y >= cb.y && y <= cb.y + cb.h)
+                .filter(|cb| !inside(cb.section_index, cb.cell_context.as_ref()))
+                .filter_map(|cb| cb.cell_context.as_ref())
+                .chain(
+                    textbox_bboxes
+                        .iter()
+                        .filter(|other| holds_box(other))
+                        .map(|other| &other.context),
+                )
+                .max_by_key(|ctx| ctx.path.len());
+            let column = self.find_column_at_x(page_num, x);
+            let (own, rivals): (Vec<&RunInfo>, Vec<&RunInfo>) = runs
+                .iter()
+                .filter(|run| {
+                    inside(run.section_index, run.cell_context.as_ref())
+                        || match (host, &run.cell_context) {
+                            (Some(host), Some(ctx)) => same_text_container(ctx, host),
+                            (None, None) => {
+                                column.is_none()
+                                    || run.column_index.is_none()
+                                    || run.column_index == column
+                            }
+                            _ => false,
+                        }
+                })
+                .partition(|run| inside(run.section_index, run.cell_context.as_ref()));
+            // 누른 줄까지의 세로 거리와 그 줄 글자까지의 가로 거리. 줄은 다음 줄 앞의 줄 간격까지다.
+            let distance = |runs: &[&RunInfo]| {
+                runs.iter()
+                    .map(|run| {
+                        let bottom = run.bbox_y + run.bbox_h;
+                        let spacing = runs
+                            .iter()
+                            .map(|next| next.bbox_y - bottom)
+                            .filter(|gap| *gap >= 0.0)
+                            .fold(f64::MAX, f64::min);
+                        // 개체 자리만큼 벌어진 줄 사이는 줄 간격이 아니다.
+                        let spacing = if spacing <= run.bbox_h { spacing } else { 0.0 };
+                        // 빈 줄의 런은 줄 너비만큼 넓다.
+                        let width = if run.has_text { run.bbox_w } else { 0.0 };
+                        let gap =
+                            |at: f64, start: f64, end: f64| (start - at).max(at - end).max(0.0);
+                        (
+                            gap(y, run.bbox_y, bottom + spacing),
+                            gap(x, run.bbox_x, run.bbox_x + width),
+                        )
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            };
+            let wins = !covered
+                && match (distance(&own), distance(&rivals)) {
+                    (Some(own), Some(rival)) => own < rival,
+                    (own, _) => own.is_some(),
+                };
+            runs.retain(|run| inside(run.section_index, run.cell_context.as_ref()) == wins);
+            guide_runs.retain(|run| inside(run.section_index, run.cell_context.as_ref()) == wins);
+            cell_bboxes.retain(|cb| inside(cb.section_index, cb.cell_context.as_ref()) == wins);
+            textbox_bboxes
+                .retain(|other| inside(other.section_index, Some(&other.context)) == wins);
+            if wins {
+                textbox_bboxes.push(tb);
+                break;
             }
         }
 
