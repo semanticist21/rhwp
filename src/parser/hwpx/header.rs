@@ -19,6 +19,34 @@ use super::utils::{
 };
 use super::HwpxError;
 
+/// 다시 쓰는 머리의 기본 선언과 다른 원본 선언만 원문 조각에 옮긴다.
+pub(crate) const HEAD_NAMESPACES: &[(&str, &str)] = &[
+    ("xmlns:ha", "http://www.hancom.co.kr/hwpml/2011/app"),
+    ("xmlns:hp", "http://www.hancom.co.kr/hwpml/2011/paragraph"),
+    ("xmlns:hp10", "http://www.hancom.co.kr/hwpml/2016/paragraph"),
+    ("xmlns:hs", "http://www.hancom.co.kr/hwpml/2011/section"),
+    ("xmlns:hc", "http://www.hancom.co.kr/hwpml/2011/core"),
+    ("xmlns:hh", crate::model::document_link::HEAD_NS),
+    ("xmlns:hhs", "http://www.hancom.co.kr/hwpml/2011/history"),
+    ("xmlns:hm", "http://www.hancom.co.kr/hwpml/2011/master-page"),
+    ("xmlns:dc", "http://purl.org/dc/elements/1.1/"),
+    ("xmlns:opf", "http://www.idpf.org/2007/opf/"),
+    ("xmlns:epub", "http://www.idpf.org/2007/ops"),
+    (
+        "xmlns:ooxmlchart",
+        "http://www.hancom.co.kr/hwpml/2016/ooxmlchart",
+    ),
+    (
+        "xmlns:hwpunitchar",
+        "http://www.hancom.co.kr/hwpml/2016/HwpUnitChar",
+    ),
+    ("xmlns:hpf", "http://www.hancom.co.kr/schema/2011/hpf"),
+    (
+        "xmlns:config",
+        "urn:oasis:names:tc:opendocument:xmlns:config:1.0",
+    ),
+];
+
 /// 리소스 테이블(charShapes/paraShapes 등)의 `id` 속성 상한.
 ///
 /// [#4281] `id` 는 XML 텍스트에서 `parse_u32`로 그대로 온 값이라, 상한 없이
@@ -258,7 +286,31 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
         buf.clear();
     }
 
+    doc_info.memo_properties_xml = extract_memo_properties(xml);
+    let bindings = inherited_namespaces(xml);
     doc_info.hwpx_head_tail = extract_head_tail(xml);
+    if !bindings.is_empty() {
+        let mut remaining = super::reader::MAX_XML_SIZE.saturating_sub(xml.len());
+        for fragment in doc_info
+            .hwpx_head_tail
+            .iter_mut()
+            .chain(doc_info.memo_properties_xml.iter_mut())
+            .chain(
+                doc_info
+                    .numberings
+                    .iter_mut()
+                    .filter_map(|n| n.raw_para_heads.as_mut()),
+            )
+            .chain(
+                doc_info
+                    .bullets
+                    .iter_mut()
+                    .filter_map(|b| b.raw_para_head.as_mut()),
+            )
+        {
+            bind_fragment(fragment, &bindings, &mut remaining)?;
+        }
+    }
     if doc_info
         .hwpx_head_tail
         .as_deref()
@@ -330,8 +382,6 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
             .preset()
             .insert_hwpx_records(&mut doc_info, before);
     }
-    doc_info.memo_properties_xml = extract_memo_properties(xml);
-
     Ok((doc_info, doc_props))
 }
 
@@ -355,66 +405,136 @@ fn extract_memo_properties(xml: &str) -> Option<String> {
     Some(tail[..end].to_string())
 }
 
-/// 참조 목록 뒤의 전역 설정을 원문 그대로 옮긴다. 머리에서만 선언한 별칭은
-/// 새 머리에도 연결이 남도록 docOption에 선언한다. 요소 안의 재선언이 우선한다.
+fn inherited_namespaces(xml: &str) -> std::collections::BTreeMap<String, String> {
+    let mut reader = Reader::from_str(xml);
+    let mut bindings = std::collections::BTreeMap::new();
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(tag) => {
+                for attr in tag.attributes().flatten() {
+                    let key = attr.key.as_ref();
+                    if key != "xmlns" && !key.starts_with("xmlns:") {
+                        continue;
+                    }
+                    let uri = attr_str(&attr);
+                    if !HEAD_NAMESPACES.contains(&(key, uri.as_str())) {
+                        let prefix = key.strip_prefix("xmlns:").unwrap_or("");
+                        bindings.insert(
+                            prefix.to_owned(),
+                            format!(r#" {key}="{}""#, quick_xml::escape::escape(uri)),
+                        );
+                    }
+                }
+                break;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    bindings
+}
+
+/// 떼어 낸 각 최상위 요소에서 실제로 상속하는 선언만 복원한다.
+/// 안쪽에서 다시 선언한 접두사는 그 요소의 범위에서만 유효하다.
+fn bind_fragment(
+    xml: &mut String,
+    bindings: &std::collections::BTreeMap<String, String>,
+    remaining: &mut usize,
+) -> Result<(), HwpxError> {
+    use quick_xml::{name::ResolveResult, NsReader};
+    let mut reader = NsReader::from_str(xml);
+    let mut depth = 0usize;
+    let mut local_default = None;
+    let mut insert = 0;
+    let mut needed = std::collections::BTreeSet::new();
+    let mut out = String::new();
+    let mut copied = 0;
+    loop {
+        let at = reader.buffer_position() as usize;
+        let event = reader
+            .read_event()
+            .map_err(|e| HwpxError::XmlError(e.to_string()))?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(tag) | Event::Empty(tag) => {
+                if depth == 0 {
+                    insert = at + 1 + tag.name().as_ref().len();
+                }
+                for attr in tag.attributes().flatten() {
+                    // xmlns=""도 바깥 기본 선언을 가린다.
+                    if attr.key.as_ref() == "xmlns" {
+                        local_default.get_or_insert(depth);
+                    } else if let ResolveResult::Unknown(prefix) =
+                        reader.resolver().resolve_attribute(attr.key).0
+                    {
+                        needed.insert(prefix);
+                    }
+                }
+                match reader.resolver().resolve_element(tag.name()).0 {
+                    ResolveResult::Unknown(prefix) => {
+                        needed.insert(prefix);
+                    }
+                    ResolveResult::Unbound if local_default.is_none() => {
+                        needed.insert(String::new());
+                    }
+                    _ => {}
+                }
+                if !empty {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => break,
+            _ => continue,
+        }
+        if local_default == Some(depth) {
+            local_default = None;
+        }
+        if depth == 0 {
+            for prefix in std::mem::take(&mut needed) {
+                if let Some(declaration) = bindings.get(&prefix) {
+                    // 긴 선언 하나를 많은 형제에 반복해 XML 크기 제한을 넘지 않게 한다.
+                    *remaining = remaining.checked_sub(declaration.len()).ok_or_else(|| {
+                        HwpxError::XmlError("머리의 네임스페이스 선언이 너무 큽니다.".into())
+                    })?;
+                    out.push_str(&xml[copied..insert]);
+                    out.push_str(declaration);
+                    copied = insert;
+                }
+            }
+        }
+    }
+    if copied != 0 {
+        out.push_str(&xml[copied..]);
+        *xml = out;
+    }
+    Ok(())
+}
+
+/// 참조 목록 뒤의 전역 설정을 원문 그대로 옮긴다.
 fn extract_head_tail(xml: &str) -> Option<String> {
-    use crate::model::document_link::HEAD_NS;
     let mut reader = Reader::from_str(xml);
     let mut start = None;
-    let mut aliases = Vec::new();
-    let mut declarations = Vec::new();
     loop {
         let at = reader.buffer_position() as usize;
         let event = reader.read_event().ok()?;
         let empty = matches!(event, Event::Empty(_));
         match event {
-            Event::Start(tag) if tag.local_name().as_ref() == "head" => {
-                for attr in tag.attributes().flatten() {
-                    let key = attr.key.as_ref();
-                    if (key == "xmlns" || key.starts_with("xmlns:"))
-                        && key != "xmlns:hh"
-                        && attr_str(&attr) == HEAD_NS
-                    {
-                        aliases.push(key.to_owned());
-                    }
-                }
-            }
+            Event::Start(tag) if tag.local_name().as_ref() == "head" => {}
             Event::Start(tag) | Event::Empty(tag) => {
                 if !empty {
                     reader.read_to_end(tag.name()).ok()?;
                 }
                 match tag.local_name().as_ref() {
                     "refList" => start = Some(reader.buffer_position() as usize),
-                    "compatibleDocument" => {
+                    "compatibleDocument" | "docOption" => {
                         start.get_or_insert(at);
-                    }
-                    "docOption" => {
-                        start.get_or_insert(at);
-                        for key in &aliases {
-                            if !tag
-                                .attributes()
-                                .flatten()
-                                .any(|a| a.key.as_ref() == key.as_str())
-                            {
-                                declarations.push((
-                                    at + 1 + tag.name().as_ref().len(),
-                                    format!(r#" {key}="{HEAD_NS}""#),
-                                ));
-                            }
-                        }
                     }
                     _ => {}
                 }
             }
             Event::End(tag) if tag.local_name().as_ref() == "head" => {
-                let start = start?;
-                let mut tail = xml[start..at].to_owned();
-                for (pos, declaration) in declarations.into_iter().rev() {
-                    if pos >= start {
-                        tail.insert_str(pos - start, &declaration);
-                    }
-                }
-                return Some(tail);
+                return Some(xml[start?..at].to_string())
             }
             Event::Eof => return None,
             _ => {}
@@ -3571,7 +3691,11 @@ mod tests {
             r#"<hh:head xmlns:h="{ns}"><hh:refList/><h:docOption><h:linkinfo path="next.hwp"/></h:docOption></hh:head>"#
         );
         assert!(crate::model::document_link::has_xml_link(
-            &extract_head_tail(&aliased).unwrap()
+            &parse_hwpx_header(&aliased)
+                .unwrap()
+                .0
+                .hwpx_head_tail
+                .unwrap()
         ));
         assert_eq!(
             extract_head_tail("<hh:head><hh:refList/><hh:docOption/></hh:head>").as_deref(),

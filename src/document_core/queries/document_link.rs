@@ -111,6 +111,93 @@ mod tests {
     }
 
     #[test]
+    fn document_link_keeps_root_bindings_across_the_whole_header() {
+        use crate::parser::hwpx::header::parse_hwpx_header;
+        use crate::serializer::hwpx::{context::SerializeContext, header::write_header};
+
+        let mut core = DocumentCore::from_bytes(&blank().export_hwpx_native().unwrap()).unwrap();
+        let ns = document_link::HEAD_NS;
+        let xml = format!(
+            r#"<h:head xmlns:h="{ns}" xmlns:hh="urn:other" xmlns:v="urn:vendor">
+            <h:refList/>
+            <h:compatibleDocument targetProgram="HWP201X"><h:layoutCompatibility/></h:compatibleDocument>
+            <h:docOption v:extra="keep"><hh:linkinfo path="foreign"/><h:linkinfo path="real"/></h:docOption>
+            <h:trackchageConfig flags="56"/>
+            <v:extension xmlns:h="urn:local"><h:item/></v:extension>
+        </h:head>"#
+        );
+        core.document_mut().doc_info.hwpx_head_tail =
+            parse_hwpx_header(&xml).unwrap().0.hwpx_head_tail;
+        check(&core, &link("real", 0));
+        core.set_document_link_json(&link("changed", 1).to_string())
+            .unwrap();
+
+        let doc = core.document();
+        let xml = write_header(doc, &SerializeContext::collect_from_document(doc)).unwrap();
+        let parsed = roxmltree::Document::parse(std::str::from_utf8(&xml).unwrap()).unwrap();
+        for name in ["compatibleDocument", "trackchageConfig", "docOption"] {
+            assert!(parsed.descendants().any(|n| n.has_tag_name((ns, name))));
+        }
+        let path = |uri| {
+            parsed
+                .descendants()
+                .find(|n| n.has_tag_name((uri, "linkinfo")))
+                .unwrap()
+                .attribute("path")
+        };
+        assert_eq!(path("urn:other"), Some("foreign"));
+        assert_eq!(path(ns), Some("changed"));
+        assert!(parsed
+            .descendants()
+            .any(|n| n.has_tag_name(("urn:local", "item"))));
+        assert!(parsed
+            .descendants()
+            .any(|n| n.attribute(("urn:vendor", "extra")) == Some("keep")));
+        let reopened = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        check(&reopened, &link("changed", 1));
+        let hwp = DocumentCore::from_bytes(&reopened.export_hwp_with_adapter().unwrap()).unwrap();
+        check(&hwp, &link("changed", 1));
+    }
+
+    #[test]
+    fn document_link_explicit_clear_repairs_bad_stream_but_refuses_ambiguous_xml() {
+        let mut core = blank();
+        let mut invalid_utf16 = vec![0; 524];
+        invalid_utf16[..2].copy_from_slice(&0xd800u16.to_le_bytes());
+        invalid_utf16[520] = 0x83;
+        for broken in [vec![1, 2], invalid_utf16] {
+            core.document_mut()
+                .extra_streams
+                .iter_mut()
+                .find(|(p, _)| p == "/DocOptions/_LinkDoc")
+                .unwrap()
+                .1 = broken.clone();
+            assert!(core.document_link_json().contains("error"));
+            let saved = core.save_snapshot_native();
+            core.set_document_link_json(&link("", 0).to_string())
+                .unwrap();
+            let reopened =
+                DocumentCore::from_bytes(&core.export_hwp_with_adapter().unwrap()).unwrap();
+            check(&reopened, &link("", 0));
+            assert_eq!(
+                stream(&reopened)[520],
+                if broken.len() == 524 { 0x80 } else { 0 }
+            );
+            core.restore_snapshot_native(saved).unwrap();
+            assert_eq!(stream(&core), broken.as_slice());
+        }
+        let ambiguous = r#"<hh:docOption><hh:linkinfo path="one" path="two"/></hh:docOption>"#;
+        core.document_mut().doc_info.hwpx_head_tail = Some(ambiguous.into());
+        assert!(core
+            .set_document_link_json(&link("", 0).to_string())
+            .is_err());
+        assert_eq!(
+            core.document().doc_info.hwpx_head_tail.as_deref(),
+            Some(ambiguous)
+        );
+    }
+
+    #[test]
     fn document_link_hancom_bits_round_trip_and_clear_with_undo() {
         // 한컴에서 next.hwp로 연결한 세 저장본의 마지막 DWORD는 각각 1, 2, 3이다.
         let mut core = blank();
