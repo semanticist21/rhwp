@@ -273,7 +273,7 @@ impl DocumentCore {
         };
         table.sync_ctrl_height(content);
         let delta = content as i32 - height as i32;
-        for index in shift_following(paragraphs, (below, 0), None, delta) {
+        for index in shift_following(paragraphs, (below, 0), None, delta, Flow::Body) {
             self.mark_paragraph_dirty(section_idx, index);
         }
         self.recompose_paragraph(section_idx, para_idx);
@@ -363,38 +363,17 @@ impl DocumentCore {
             return false;
         }
         let content = i64::from(px_to_hwpunit(measured_px, self.dpi)) - caption_hu;
-        let delta = content - row_table;
-        if delta.abs() <= ROUNDING_HU || content <= 0 {
-            return false;
-        }
-        let (Ok(content), Ok(delta), Ok(old_band)) = (
-            u32::try_from(content),
-            i32::try_from(delta),
-            i32::try_from(old_band),
+        let Some(shifted) = resize_owned_row(
+            &mut self.document.sections[section_idx].paragraphs,
+            para_idx,
+            control_idx,
+            row,
+            row_table,
+            content,
+            Flow::Body,
         ) else {
             return false;
         };
-        let new_band = old_band.saturating_add(delta);
-
-        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-        let shifted = shift_following(paragraphs, (para_idx, row + 1), None, delta);
-        let para = &mut paragraphs[para_idx];
-        if let Some(Control::Table(table)) = para.controls.get_mut(control_idx) {
-            table.sync_ctrl_height(content);
-        }
-        for (index, seg) in para.line_segs.iter_mut().enumerate() {
-            // 한컴은 문단의 모든 줄 line_height에 가장 높은 줄 높이를 적는다. 제 높이만 적은 다른
-            // 줄(line_height == text_height, 같은 높이의 표가 줄마다 놓인 문단)은 그대로 둔다.
-            if seg.line_height == old_band && (index == row || seg.text_height != old_band) {
-                seg.line_height = new_band;
-            }
-            if index == row {
-                seg.text_height = new_band;
-                seg.baseline_distance = ((i64::from(seg.baseline_distance) * i64::from(new_band)
-                    + i64::from(old_band) / 2)
-                    / i64::from(old_band)) as i32;
-            }
-        }
         self.recompose_paragraph(section_idx, para_idx);
         self.mark_paragraph_dirty(section_idx, para_idx);
         for index in shifted {
@@ -412,6 +391,12 @@ fn is_page_square(common: &CommonObjAttr) -> bool {
         && matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
 }
 
+#[derive(Clone, Copy)]
+enum Flow {
+    Body,
+    Nested,
+}
+
 /// `from`(문단, 줄)부터 같은 저장 흐름의 vpos를 `delta`만큼 옮기고 옮긴 문단을 돌려준다.
 /// 쪽·단 시작으로 vpos가 앞줄보다 작아지는 줄부터는 저장 좌표를 그대로 둔다. 한컴이 쪽 아래에
 /// 맞춰 앞 문단에 겹쳐 적은 마지막 문단은 쪽 아래를 떠나므로 앞 문단 끝에 이어 붙인다.
@@ -420,10 +405,14 @@ fn shift_following(
     from: (usize, usize),
     mut previous_end: Option<i32>,
     mut delta: i32,
+    flow: Flow,
 ) -> Vec<usize> {
     let mut shifted = Vec::new();
     let mut previous_first = None;
     for (index, next) in paragraphs.iter_mut().enumerate().skip(from.0) {
+        if index > from.0 && next.column_type != ColumnBreakType::None {
+            break;
+        }
         let start = if index == from.0 { from.1 } else { 0 };
         let end = paragraph_flow_end(next);
         let Some(first) = next.line_segs.get(start).map(|seg| seg.vertical_pos) else {
@@ -431,7 +420,10 @@ fn shift_following(
             continue;
         };
         if let Some(end) = previous_end.filter(|&end| first < end) {
-            if previous_first.is_none_or(|previous| first < previous) {
+            // 쪽 아래에서 겹친 본문만 이어 붙인다. 칸 안에서는 앞 문단 끝보다 작은 자리가 새 흐름이다.
+            if matches!(flow, Flow::Nested)
+                || previous_first.is_none_or(|previous| first < previous)
+            {
                 break;
             }
             delta = delta.saturating_add(end - first);
@@ -518,7 +510,7 @@ fn write_page_edge(
         let after = spacing(at.0.saturating_sub(1), |style| style.spacing_after);
         (previous_end.saturating_add(after + before), None)
     };
-    shift_following(paragraphs, at, limit, top.saturating_sub(first))
+    shift_following(paragraphs, at, limit, top.saturating_sub(first), Flow::Body)
 }
 
 /// 저장 줄이 앞줄 흐름에 이어 있으면 (그 줄 vpos, 앞줄 끝).
@@ -547,4 +539,244 @@ fn stored_line_pair(
     };
     (first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
         .then_some((first.vertical_pos, previous))
+}
+
+/// 한 문단 목록(본문·셀·글상자) 안에서 `paragraphs[para_idx]`의 글자처럼 취급 표가
+/// `declared`에서 `content`로 높이가 바뀌었을 때, 표가 놓인 저장 줄과 같은 저장 흐름의
+/// 뒤 문단 vpos를 같은 차이만큼 옮기고 표 높이를 갱신한다.
+/// 바뀐 뒤 문단 번호 목록을 돌려주며, 아무것도 바꾸지 않으면 None이다.
+pub(crate) fn move_host_row(
+    paragraphs: &mut [Paragraph],
+    para_idx: usize,
+    control_idx: usize,
+    declared: i64,
+    content: i64,
+) -> Option<Vec<usize>> {
+    let para = paragraphs.get(para_idx)?;
+    let Some(Control::Table(table)) = para.controls.get(control_idx) else {
+        return None;
+    };
+    if !table.common.treat_as_char
+        || table.caption.is_some()
+        || table.common.height == 0
+        || declared <= 0
+    {
+        return None;
+    }
+    // 표 외곽 상자 전체가 그 줄의 글자 높이일 때만 표가 그 저장 줄을 소유한다.
+    let row = control_line_seg_index(para, control_idx)?;
+    let seg = para.line_segs.get(row)?;
+    let old_band =
+        declared + i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
+    if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 || i64::from(seg.text_height) != old_band
+    {
+        return None;
+    }
+    resize_owned_row(
+        paragraphs,
+        para_idx,
+        control_idx,
+        row,
+        declared,
+        content,
+        Flow::Nested,
+    )
+}
+
+/// 본문과 중첩 표의 줄 소유 판정은 다르지만, 높이와 저장 좌표는 같은 방식으로 고친다.
+fn resize_owned_row(
+    paragraphs: &mut [Paragraph],
+    para_idx: usize,
+    control_idx: usize,
+    row: usize,
+    previous: i64,
+    content: i64,
+    flow: Flow,
+) -> Option<Vec<usize>> {
+    let delta = i32::try_from(content.checked_sub(previous)?).ok()?;
+    let content = u32::try_from(content).ok()?;
+    let old_band = paragraphs[para_idx].line_segs[row].text_height;
+    let new_band = old_band.checked_add(delta)?;
+    if content == 0 || delta.unsigned_abs() <= ROUNDING_HU as u32 || old_band <= 0 || new_band <= 0
+    {
+        return None;
+    }
+    // 줄 높이를 고치기 전에 옛 문단 끝을 기준으로 다음 문단의 쪽 경계를 판정한다.
+    let limit = paragraphs[para_idx].line_segs[row].vertical_pos;
+    let mut moved = shift_following(paragraphs, (para_idx, row + 1), Some(limit), delta, flow);
+    moved.retain(|&index| index != para_idx);
+    let para = &mut paragraphs[para_idx];
+    if let Control::Table(table) = &mut para.controls[control_idx] {
+        table.sync_ctrl_height(content);
+    }
+    for (index, seg) in para.line_segs.iter_mut().enumerate() {
+        // 문단 최대 높이를 공유한 줄만 맞춘다. 같은 높이의 다른 표가 소유한 줄은 그대로 둔다.
+        if seg.line_height == old_band && (index == row || seg.text_height != old_band) {
+            seg.line_height = new_band;
+        }
+        if index == row {
+            seg.text_height = new_band;
+            seg.baseline_distance = ((i64::from(seg.baseline_distance) * i64::from(new_band)
+                + i64::from(old_band) / 2)
+                / i64::from(old_band)) as i32;
+        }
+    }
+    Some(moved)
+}
+
+/// 한 문단 목록 안에서 `paragraphs[para_idx]`에 문단 기준으로 붙은 위아래 배치 표
+/// (글자처럼 취급 아님)가 `declared`에서 `height`로 높이가 바뀌었을 때, 옛 표 아래 끝보다
+/// 아래에 저장된 그 문단의 줄과 같은 저장 흐름의 뒤 문단 vpos를 같은 차이만큼 옮긴다.
+/// 표 높이(sz)는 바꾸지 않는다. 옮긴 뒤 문단 번호 목록을 돌려주며, 옮길 것이 없으면 None이다.
+pub(crate) fn move_block_below(
+    paragraphs: &mut [Paragraph],
+    para_idx: usize,
+    control_idx: usize,
+    declared: i64,
+    height: i64,
+) -> Option<Vec<usize>> {
+    let para = paragraphs.get(para_idx)?;
+    let Some(Control::Table(table)) = para.controls.get(control_idx) else {
+        return None;
+    };
+    if table.common.treat_as_char
+        || table.common.text_wrap != TextWrap::TopAndBottom
+        || table.common.vert_rel_to != VertRelTo::Para
+        || declared <= 0
+    {
+        return None;
+    }
+    let delta = i32::try_from(height - declared).ok()?;
+    if i64::from(delta).abs() <= ROUNDING_HU {
+        return None;
+    }
+    // 표 윗변은 앵커 문단 첫 줄에서 세로 오프셋만큼 내려온 자리다.
+    let first = para.line_segs.first()?;
+    let old_bottom =
+        i64::from(first.vertical_pos) + i64::from(table.common.vertical_offset as i32) + declared;
+    let below = |seg: &LineSeg| {
+        seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+            && i64::from(seg.vertical_pos) >= old_bottom
+    };
+    // 앵커와 같은 흐름에 있는 줄만 옮긴다. 다음 문단을 따로 시작하면 앵커 끝과의 비교가 빠진다.
+    let mut row = 0;
+    while let Some(seg) = para.line_segs.get(row) {
+        if row > 0 && seg.vertical_pos < para.line_segs[row - 1].vertical_pos {
+            return None;
+        }
+        if below(seg) {
+            break;
+        }
+        row += 1;
+    }
+    let next_below = paragraphs[para_idx + 1..]
+        .iter()
+        .find_map(|next| next.line_segs.first())
+        .is_some_and(below);
+    if row == para.line_segs.len() && !next_below {
+        return None;
+    }
+    let end = if next_below {
+        paragraphs.len()
+    } else {
+        para_idx + 1
+    };
+    let mut moved = shift_following(
+        &mut paragraphs[..end],
+        (para_idx, row),
+        None,
+        delta,
+        Flow::Nested,
+    );
+    if moved.is_empty() {
+        return None;
+    }
+    moved.retain(|&index| index != para_idx);
+    Some(moved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::table::Table;
+
+    fn lines(positions: &[i32]) -> Paragraph {
+        Paragraph {
+            line_segs: positions
+                .iter()
+                .enumerate()
+                .map(|(i, &vertical_pos)| LineSeg {
+                    text_start: i as u32 * 8,
+                    vertical_pos,
+                    text_height: 100,
+                    line_height: 100,
+                    baseline_distance: 80,
+                    ..Default::default()
+                })
+                .collect(),
+            source_line_seg_vertical_pos: Some(positions.to_vec()),
+            ..Default::default()
+        }
+    }
+
+    fn host(positions: &[i32], inline: bool) -> Paragraph {
+        let mut para = lines(positions);
+        let mut table = Table::default();
+        table.common.treat_as_char = inline;
+        table.common.height = 100;
+        table.common.vert_rel_to = VertRelTo::Para;
+        table.common.text_wrap = TextWrap::TopAndBottom;
+        para.controls.push(Control::Table(Box::new(table)));
+        para
+    }
+
+    fn assert_positions(para: &Paragraph, positions: &[i32]) {
+        assert_eq!(
+            para.line_segs
+                .iter()
+                .map(|line| line.vertical_pos)
+                .collect::<Vec<_>>(),
+            positions
+        );
+        assert_eq!(
+            para.source_line_seg_vertical_pos.as_deref(),
+            Some(positions)
+        );
+    }
+
+    #[test]
+    fn nested_host_stops_at_rewind_inside_host_and_keeps_other_table_height() {
+        let mut paras = [host(&[200, 300, 0], true), lines(&[100])];
+        assert_eq!(move_host_row(&mut paras, 0, 0, 100, 150), Some(vec![]));
+        assert_positions(&paras[0], &[200, 350, 0]);
+        assert_positions(&paras[1], &[100]);
+        assert_eq!(paras[0].line_segs[0].baseline_distance, 120);
+        assert_eq!(paras[0].line_segs[1].line_height, 100);
+        assert!(paras[0].stored_flow_shifted);
+    }
+
+    #[test]
+    fn nested_host_checks_old_end_and_moves_each_continuation_once() {
+        let mut paras = [host(&[100], true), lines(&[200]), lines(&[250])];
+        assert_eq!(move_host_row(&mut paras, 0, 0, 100, 150), Some(vec![1]));
+        assert_positions(&paras[1], &[250]);
+        assert_positions(&paras[2], &[250]);
+        assert!(!paras[2].stored_flow_shifted);
+        let mut reset = [host(&[100, 0], true), lines(&[100])];
+        assert_eq!(move_host_row(&mut reset, 0, 0, 100, 150), Some(vec![]));
+        assert_positions(&reset[0], &[100, 0]);
+        assert_positions(&reset[1], &[100]);
+    }
+
+    #[test]
+    fn nested_block_moves_only_rows_below_table_in_same_flow() {
+        let mut paras = [host(&[0, 100, 200], false), lines(&[300, 0]), lines(&[100])];
+        assert_eq!(move_block_below(&mut paras, 0, 0, 100, 70), Some(vec![1]));
+        assert_positions(&paras[0], &[0, 70, 170]);
+        assert_positions(&paras[1], &[270, 0]);
+        assert_positions(&paras[2], &[100]);
+        let mut reset = [host(&[0, 100], false), lines(&[150])];
+        assert_eq!(move_block_below(&mut reset, 0, 0, 100, 150), Some(vec![]));
+        assert_positions(&reset[1], &[150]);
+    }
 }

@@ -1545,17 +1545,16 @@ impl DocumentCore {
         cell_idx: usize,
         json: &str,
     ) -> Result<String, HwpError> {
-        self.set_cell_properties_at(
+        self.set_cell_properties_at_path_native(
             section_idx,
             parent_para_idx,
-            CellTable::Body(control_idx),
+            &[(control_idx, cell_idx, 0)],
             cell_idx,
             json,
+            true,
         )
     }
 
-    /// 중첩 표·글상자 안 표·머리말·꼬리말 표의 셀 속성을 셀 경로로 수정한다.
-    /// 응답은 `set_cell_properties_native`와 같다(`borderPaintUndoId`는 늘 null).
     pub fn set_cell_properties_by_cell_path_native(
         &mut self,
         section_idx: usize,
@@ -1564,18 +1563,28 @@ impl DocumentCore {
         cell_idx: usize,
         json: &str,
     ) -> Result<String, HwpError> {
-        let site = CellTable::from_path(path)?;
-        self.set_cell_properties_at(section_idx, parent_para_idx, site, cell_idx, json)
+        self.set_cell_properties_at_path_native(
+            section_idx,
+            parent_para_idx,
+            path,
+            cell_idx,
+            json,
+            path.len() == 1,
+        )
     }
 
-    fn set_cell_properties_at(
+    pub(crate) fn set_cell_properties_at_path_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
-        site: CellTable<'_>,
+        path: &[(usize, usize, usize)],
         cell_idx: usize,
         json: &str,
+        capture_inverse: bool,
     ) -> Result<String, HwpError> {
+        let site = CellTable::from_path(path)?;
+        let (&(control_idx, _, _), container) = path.split_last().unwrap();
+        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
         let parsed: serde_json::Value =
             serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
         let obj = parsed.as_object();
@@ -1691,10 +1700,13 @@ impl DocumentCore {
                 }
             }
         }
-        // ponytail: 그린 테두리 조각 교체는 본문 표만 한다. 경로 표의 조각은 그대로 둔다.
-        let paint_plan = if let CellTable::Body(control_idx) = site {
-            self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-            let parent = &self.document.sections[section_idx].paragraphs[parent_para_idx];
+        let paint_plan = {
+            self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+            let parent = if container.is_empty() {
+                &self.document.sections[section_idx].paragraphs[parent_para_idx]
+            } else {
+                self.resolve_paragraph_by_path(section_idx, parent_para_idx, container)?
+            };
             let Control::Table(table) = &parent.controls[control_idx] else {
                 unreachable!()
             };
@@ -1706,10 +1718,9 @@ impl DocumentCore {
                 control_idx,
                 &mut crate::model::border_paint::Resources::new(&self.document.bin_data_content),
             )?
-        } else {
-            Vec::new()
         };
-        if !paint_plan.is_empty()
+        if capture_inverse
+            && !paint_plan.is_empty()
             && (self.border_paint_store.len() >= 4096 || self.next_border_paint_id == u32::MAX)
         {
             return Err(HwpError::RenderError(
@@ -2020,13 +2031,25 @@ impl DocumentCore {
             }
         }
 
-        let border_paint_undo_id = match site {
-            CellTable::Body(control_idx) => self
-                .commit_border_paint_plan((section_idx, parent_para_idx, control_idx), paint_plan),
-            CellTable::Path(_) => None,
+        let border_paint_undo_id = if paint_plan.is_empty() {
+            None
+        } else if capture_inverse {
+            self.commit_border_paint_plan((section_idx, parent_para_idx, control_idx), paint_plan)
+        } else {
+            // 중첩 표는 편집기의 문서 스냅숏으로 실행 취소한다.
+            let parent = if container.is_empty() {
+                &mut self.document.sections[section_idx].paragraphs[parent_para_idx]
+            } else {
+                self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, container)?
+            };
+            super::border_paint_edit::apply_to_parent(parent, control_idx, &paint_plan);
+            None
         };
+
         self.document.sections[section_idx].raw_stream = None;
-        if resized_from.is_some() {
+        if self.batch_mode {
+            self.mark_section_dirty(section_idx);
+        } else if resized_from.is_some() {
             self.recompose_cell_host(section_idx, parent_para_idx);
         } else {
             self.recompose_section(section_idx);
@@ -2223,7 +2246,7 @@ impl DocumentCore {
     }
 
     /// 선택 영역을 하나의 셀처럼 취급하는 cellzone 테두리/배경 속성을 적용한다.
-    pub(crate) fn set_cell_zone_properties_native(
+    pub fn set_cell_zone_properties_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -2238,21 +2261,53 @@ impl DocumentCore {
             section_idx,
             parent_para_idx,
             &[(control_idx, 0, 0)],
-            (start_row, start_col, end_row, end_col),
+            start_row,
+            start_col,
+            end_row,
+            end_col,
             json,
         )
     }
 
     /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)에 하나의 셀처럼 적용(cellzone)한다. 경로의
     /// 마지막 마디가 그 표의 칸이다. 깊이 1이면 본문 표다. 반환은 `setCellZoneProperties`와 같다.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_cell_zone_properties_by_path_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
-        (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
         json: &str,
     ) -> Result<String, HwpError> {
+        self.set_cell_zone_properties_at_path_native(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+            json,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_cell_zone_properties_at_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
+        json: &str,
+    ) -> Result<String, HwpError> {
+        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
         // [#5959] 역연산 기록 기준선 — 생성 전 스타일 테이블 길이·dirty 플래그와
         // 매칭 zone 의 이전 id(None 이면 신설)를 응답으로 돌려 undo 가 쓴다.
         let border_fill_len_before = self.document.doc_info.border_fills.len();
@@ -2305,8 +2360,12 @@ impl DocumentCore {
             self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
-        self.paginate_if_needed();
+        if self.batch_mode {
+            self.mark_section_dirty(section_idx);
+        } else {
+            self.recompose_section(section_idx);
+            self.paginate_if_needed();
+        }
 
         let response = serde_json::json!({
             "ok": true,
@@ -2351,6 +2410,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         json: &str,
     ) -> Result<String, HwpError> {
+        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
         let site = CellTable::from_path(path)?;
         self.apply_cell_border_fill_ids_at(section_idx, parent_para_idx, site, json)
     }
@@ -3454,7 +3514,7 @@ impl DocumentCore {
     }
 
     /// 표 속성을 조회한다 (네이티브).
-    pub(crate) fn get_table_properties_native(
+    pub fn get_table_properties_native(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -3649,6 +3709,7 @@ impl DocumentCore {
         json: &str,
     ) -> Result<String, HwpError> {
         use super::super::helpers::{json_bool, json_i16, json_i32, json_str, json_u32, json_u8};
+        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
         let Some(&(control_idx, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         };

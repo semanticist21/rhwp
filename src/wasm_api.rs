@@ -5089,8 +5089,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// `getCellOwnProperties`의 셀 경로 변형. 중첩 표·글상자 안 표와 머리말·꼬리말 표
-    /// (경로 첫 항목이 머리말·꼬리말 컨트롤, cellIndex 0, cellParaIndex = 그 문단)를 읽는다.
+    /// 경로가 가리키는 표의 셀 고유 속성(cellzone 제외)을 조회한다 (`getCellOwnProperties`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = getCellOwnPropertiesByPath)]
     pub fn get_cell_own_properties_by_path(
         &self,
@@ -5099,8 +5100,8 @@ impl HwpDocument {
         cell_path_json: &str,
         cell_idx: u32,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.get_cell_own_properties_by_cell_path_native(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.get_cell_own_properties_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -5109,8 +5110,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// `setCellProperties`의 셀 경로 변형. 경로의 마지막 항목이 고칠 표이고 `cell_idx`가 그 셀이다.
-    /// 반환은 `setCellProperties`와 같고 `borderPaintUndoId`는 늘 null이다.
+    /// 경로가 가리키는 표의 셀 속성을 수정한다 (`setCellProperties`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = setCellPropertiesByPath)]
     pub fn set_cell_properties_by_path(
         &mut self,
@@ -5120,8 +5122,8 @@ impl HwpDocument {
         cell_idx: u32,
         json: &str,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.set_cell_properties_by_cell_path_native(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.set_cell_properties_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -5243,7 +5245,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// `applyCellBorderFillIds`의 셀 경로 변형(undo·redo 전용). `borderPaintUndoIds`는 받지 않는다.
+    /// 경로가 가리키는 표의 셀·zone `borderFillId`를 직접 대입한다 (`applyCellBorderFillIds`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = applyCellBorderFillIdsByPath)]
     pub fn apply_cell_border_fill_ids_by_path(
         &mut self,
@@ -5252,8 +5256,8 @@ impl HwpDocument {
         cell_path_json: &str,
         json: &str,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.apply_cell_border_fill_ids_by_cell_path_native(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.apply_cell_border_fill_ids_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -5323,8 +5327,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)에 하나의 셀처럼 적용한다. 경로의 마지막 마디가
-    /// 그 표의 칸이다. 반환은 `setCellZoneProperties`와 같다.
+    /// 경로가 가리키는 표에 cellzone 테두리·배경을 적용한다 (`setCellZoneProperties`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = setCellZonePropertiesByPath)]
     #[allow(clippy::too_many_arguments)]
     pub fn set_cell_zone_properties_by_path(
@@ -5332,18 +5337,21 @@ impl HwpDocument {
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        start_row: u16,
-        start_col: u16,
-        end_row: u16,
-        end_col: u16,
+        start_row: u32,
+        start_col: u32,
+        end_row: u32,
+        end_col: u32,
         json: &str,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
         self.set_cell_zone_properties_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
-            (start_row, start_col, end_row, end_col),
+            row_index_from_u32(start_row)?,
+            row_index_from_u32(start_col)?,
+            row_index_from_u32(end_row)?,
+            row_index_from_u32(end_col)?,
             json,
         )
         .map_err(|e| e.into())
@@ -5543,124 +5551,209 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)에 줄을 넣는다. 경로의 마지막 마디가 그 표의
-    /// 칸이다(`resizeTableCellsByPath`와 같다). 깊이 1이면 `insertTableRow`와 같다.
-    /// 반환: `{"ok":true,"rowCount":..,"colCount":..}`
+    /// 경로가 가리키는 표에 행을 삽입한다 (`insertTableRow`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = insertTableRowByPath)]
     pub fn insert_table_row_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        row_idx: u16,
+        row_idx: u32,
         below: bool,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.edit_table_lines_by_path(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.insert_table_row_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
-            true,
-            false,
-            row_idx,
+            row_index_from_u32(row_idx)?,
             below,
         )
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표에 칸을 넣는다. 깊이 1이면 `insertTableColumn`과 같다.
+    /// 경로가 가리키는 표에 열을 삽입한다 (`insertTableColumn`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = insertTableColumnByPath)]
     pub fn insert_table_column_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        col_idx: u16,
+        col_idx: u32,
         right: bool,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.edit_table_lines_by_path(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.insert_table_column_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
-            false,
-            false,
-            col_idx,
+            row_index_from_u32(col_idx)?,
             right,
         )
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표에서 줄을 지운다. 깊이 1이면 `deleteTableRow`와 같다.
+    /// 경로가 가리키는 표에서 행을 삭제한다 (`deleteTableRow`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = deleteTableRowByPath)]
     pub fn delete_table_row_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        row_idx: u16,
+        row_idx: u32,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.edit_table_lines_by_path(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.delete_table_row_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
-            true,
-            true,
-            row_idx,
-            false,
+            row_index_from_u32(row_idx)?,
         )
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표에서 칸을 지운다. 깊이 1이면 `deleteTableColumn`과 같다.
+    /// 경로가 가리키는 표에서 열을 삭제한다 (`deleteTableColumn`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = deleteTableColumnByPath)]
     pub fn delete_table_column_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        col_idx: u16,
+        col_idx: u32,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.edit_table_lines_by_path(
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.delete_table_column_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
-            false,
-            true,
-            col_idx,
-            false,
+            row_index_from_u32(col_idx)?,
         )
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표에서 칸 범위를 합친다. 깊이 1이면 `mergeTableCells`와 같다.
-    /// 반환: `{"ok":true,"cellCount":..}`
-    #[allow(clippy::too_many_arguments)]
+    /// 경로가 가리키는 표의 셀을 병합한다 (`mergeTableCells`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = mergeTableCellsByPath)]
+    #[allow(clippy::too_many_arguments)]
     pub fn merge_table_cells_by_path(
         &mut self,
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
-        start_row: u16,
-        start_col: u16,
-        end_row: u16,
-        end_col: u16,
+        start_row: u32,
+        start_col: u32,
+        end_row: u32,
+        end_col: u32,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
-        self.core
-            .merge_table_cells_by_path(
-                section_idx as usize,
-                parent_para_idx as usize,
-                &path,
-                start_row,
-                start_col,
-                end_row,
-                end_col,
-            )
-            .map_err(|e| e.into())
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.merge_table_cells_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            row_index_from_u32(start_row)?,
+            row_index_from_u32(start_col)?,
+            row_index_from_u32(end_row)?,
+            row_index_from_u32(end_col)?,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 경로가 가리키는 표의 병합된 셀을 나눈다 (`splitTableCell`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
+    #[wasm_bindgen(js_name = splitTableCellByPath)]
+    pub fn split_table_cell_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        row: u32,
+        col: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.split_table_cell_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            row_index_from_u32(row)?,
+            row_index_from_u32(col)?,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 경로가 가리키는 표의 셀을 N줄 × M칸으로 나눈다 (`splitTableCellInto`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
+    #[wasm_bindgen(js_name = splitTableCellIntoByPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_table_cell_into_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        row: u32,
+        col: u32,
+        n_rows: u32,
+        m_cols: u32,
+        equal_row_height: bool,
+        merge_first: bool,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.split_table_cell_into_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            row_index_from_u32(row)?,
+            row_index_from_u32(col)?,
+            row_index_from_u32(n_rows)?,
+            row_index_from_u32(m_cols)?,
+            equal_row_height,
+            merge_first,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 경로가 가리키는 표의 범위 셀을 N줄 × M칸으로 나눈다 (`splitTableCellsInRange`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
+    #[wasm_bindgen(js_name = splitTableCellsInRangeByPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_table_cells_in_range_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+        start_row: u32,
+        start_col: u32,
+        end_row: u32,
+        end_col: u32,
+        n_rows: u32,
+        m_cols: u32,
+        equal_row_height: bool,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
+        self.split_table_cells_in_range_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            row_index_from_u32(start_row)?,
+            row_index_from_u32(start_col)?,
+            row_index_from_u32(end_row)?,
+            row_index_from_u32(end_col)?,
+            row_index_from_u32(n_rows)?,
+            row_index_from_u32(m_cols)?,
+            equal_row_height,
+        )
+        .map_err(|e| e.into())
     }
 
     /// 셀 경로의 표에서 칸 하나나 칸 범위를 `n_rows`줄 × `m_cols`칸으로 나눈다. 한 칸이면
@@ -5758,8 +5851,9 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표) 속성을 조회한다. 경로의 마지막 마디가 그 표의
-    /// 칸이다(`resizeTableCellsByPath`와 같다). 반환은 `getTableProperties`와 같다.
+    /// 경로가 가리키는 표의 속성을 조회한다 (`getTableProperties`의 경로판).
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = getTablePropertiesByPath)]
     pub fn get_table_properties_by_path(
         &self,
@@ -5767,7 +5861,7 @@ impl HwpDocument {
         parent_para_idx: u32,
         cell_path_json: &str,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
         self.get_table_properties_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -5776,7 +5870,10 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
-    /// 셀 경로의 표 속성을 수정한다. 키는 `setTableProperties`와 같다.
+    /// 경로가 가리키는 표의 속성을 수정한다 (`setTableProperties`의 경로판).
+    /// 안쪽 표의 캡션을 넣거나 빼거나 바꾸는 JSON은 거절한다.
+    ///
+    /// `cell_path_json` 형식과 중첩 예시는 `getTableDimensionsByPath` 설명을 본다.
     #[wasm_bindgen(js_name = setTablePropertiesByPath)]
     pub fn set_table_properties_by_path(
         &mut self,
@@ -5785,7 +5882,7 @@ impl HwpDocument {
         cell_path_json: &str,
         json: &str,
     ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(cell_path_json)?;
+        let path = DocumentCore::parse_table_path(cell_path_json).map_err(JsValue::from)?;
         self.set_table_properties_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
@@ -7432,37 +7529,61 @@ impl HwpDocument {
     /// 반환: JSON `{"ok":true, "paraIdx":N, "controlIdx":N}`
     #[wasm_bindgen(js_name = groupShapes)]
     pub fn group_shapes(&mut self, json: &str) -> Result<String, JsValue> {
-        let sec = json_u32(json, "sectionIdx").unwrap_or(0) as usize;
-        // targets 배열 파싱
-        let targets: Vec<(usize, usize)> = {
-            let mut result = Vec::new();
-            // 간단한 JSON 배열 파싱: "targets":[{"paraIdx":N,"controlIdx":N},...]
-            if let Some(start) = json.find("\"targets\"") {
-                let rest = &json[start..];
-                if let Some(arr_start) = rest.find('[') {
-                    if let Some(arr_end) = rest.find(']') {
-                        let arr = &rest[arr_start + 1..arr_end];
-                        // 각 {} 블록에서 paraIdx, controlIdx 추출
-                        let mut pos = 0;
-                        while let Some(obj_start) = arr[pos..].find('{') {
-                            let obj_start = pos + obj_start;
-                            if let Some(obj_end) = arr[obj_start..].find('}') {
-                                let obj = &arr[obj_start..obj_start + obj_end + 1];
-                                let pi = json_u32(obj, "paraIdx").unwrap_or(0) as usize;
-                                let ci = json_u32(obj, "controlIdx").unwrap_or(0) as usize;
-                                result.push((pi, ci));
-                                pos = obj_start + obj_end + 1;
-                            } else {
-                                break;
-                            }
-                        }
+        // serde's derived structs also accept positional arrays by default.
+        struct JsonObject<T>(T);
+
+        impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for JsonObject<T> {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+                impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+                    type Value = JsonObject<T>;
+
+                    fn expecting(
+                        &self,
+                        formatter: &mut std::fmt::Formatter<'_>,
+                    ) -> std::fmt::Result {
+                        formatter.write_str("a JSON object")
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                            .map(JsonObject)
                     }
                 }
+
+                deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
             }
-            result
-        };
-        self.group_shapes_native(sec, &targets)
-            .map_err(|e| e.into())
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Target {
+            para_idx: u32,
+            control_idx: u32,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Options {
+            section_idx: u32,
+            targets: Vec<JsonObject<Target>>,
+        }
+
+        let JsonObject(options): JsonObject<Options> =
+            serde_json::from_str(json).map_err(|error| {
+                HwpError::RenderError(format!("도형 묶기 대상 JSON이 올바르지 않습니다: {error}"))
+            })?;
+        let targets: Vec<_> = options
+            .targets
+            .into_iter()
+            .map(|JsonObject(target)| (target.para_idx as usize, target.control_idx as usize))
+            .collect();
+        self.group_shapes_native(options.section_idx as usize, &targets)
+            .map_err(|error| error.into())
     }
 
     /// GroupShape를 풀어 자식 개체들을 개별로 복원한다.
@@ -8734,18 +8855,35 @@ impl HwpDocument {
     ///
     /// options JSON 키: `{ sec, tablePara, tableCi, cellIdx, cellPara, formCi, value: object }`.
     /// positional 과 동일 동작.
+    /// 여섯 주소는 모두 필수 u32 정수이며, value는 JSON 객체여야 한다.
     #[wasm_bindgen(js_name = setFormValueInCellEx)]
     pub fn set_form_value_in_cell_ex(&mut self, options_json: &str) -> Result<String, JsValue> {
-        use crate::document_core::helpers::{json_object, json_u32};
-        let value_json = json_object(options_json, "value").unwrap_or_else(|| "{}".to_string());
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Options {
+            sec: u32,
+            table_para: u32,
+            table_ci: u32,
+            cell_idx: u32,
+            cell_para: u32,
+            form_ci: u32,
+            value: serde_json::Map<String, serde_json::Value>,
+        }
+
+        if !options_json.trim_start().starts_with('{') {
+            return Err(HwpError::RenderError("표 셀 양식 옵션은 JSON 객체여야 함".into()).into());
+        }
+        let options: Options = serde_json::from_str(options_json)
+            .map_err(|error| HwpError::RenderError(format!("표 셀 양식 옵션 오류: {error}")))?;
+        let value_json = serde_json::Value::Object(options.value).to_string();
         self.core
             .set_form_value_in_cell_native(
-                json_u32(options_json, "sec").unwrap_or(0) as usize,
-                json_u32(options_json, "tablePara").unwrap_or(0) as usize,
-                json_u32(options_json, "tableCi").unwrap_or(0) as usize,
-                json_u32(options_json, "cellIdx").unwrap_or(0) as usize,
-                json_u32(options_json, "cellPara").unwrap_or(0) as usize,
-                json_u32(options_json, "formCi").unwrap_or(0) as usize,
+                options.sec as usize,
+                options.table_para as usize,
+                options.table_ci as usize,
+                options.cell_idx as usize,
+                options.cell_para as usize,
+                options.form_ci as usize,
                 &value_json,
             )
             .map_err(|e| e.into())
@@ -13805,14 +13943,22 @@ impl HwpViewer {
     #[wasm_bindgen(constructor)]
     pub fn new(document: HwpDocument) -> Self {
         let page_count = document.page_count();
-        let scheduler = RenderScheduler::new(page_count);
+        let mut scheduler = RenderScheduler::new(page_count);
+        let heights: Vec<f64> = document
+            .core
+            .pagination
+            .iter()
+            .flat_map(|result| &result.pages)
+            .map(|page| page.layout.page_height)
+            .collect();
+        scheduler.set_page_heights(&heights);
         Self {
             document,
             scheduler,
         }
     }
 
-    /// 뷰포트 업데이트 (스크롤/리사이즈 시 호출)
+    /// 확대된 문서의 CSS px 단위로 뷰포트를 업데이트한다 (쪽 간격은 기준 배율에서 10px).
     #[wasm_bindgen(js_name = updateViewport)]
     pub fn update_viewport(&mut self, scroll_x: f64, scroll_y: f64, width: f64, height: f64) {
         let event = RenderEvent::ViewportChanged(Viewport {
@@ -13820,7 +13966,7 @@ impl HwpViewer {
             scroll_y,
             width,
             height,
-            zoom: self.scheduler_zoom(),
+            zoom: self.scheduler.zoom(),
         });
         self.scheduler.on_event(&event);
     }
@@ -13877,12 +14023,6 @@ impl HwpViewer {
     #[wasm_bindgen(js_name = renderPageHtml)]
     pub fn render_page_html(&self, page_num: u32) -> Result<String, JsValue> {
         self.document.render_page_html(page_num)
-    }
-}
-
-impl HwpViewer {
-    fn scheduler_zoom(&self) -> f64 {
-        1.0
     }
 }
 

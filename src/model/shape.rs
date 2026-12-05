@@ -141,6 +141,14 @@ pub struct CommonObjAttr {
     pub meta_tag: Option<String>,
 }
 
+impl CommonObjAttr {
+    pub(crate) fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        let lock_bit = 1 << 30;
+        self.attr = (self.attr & !lock_bit) | (u32::from(locked) << 30);
+    }
+}
+
 /// HWPX 개체 `numberingType` (캡션 번호 범주)
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ObjectNumberingType {
@@ -298,6 +306,16 @@ pub enum TextWrap {
     TopAndBottom,
     BehindText,
     InFrontOfText,
+}
+
+impl TextWrap {
+    pub(crate) fn paint_plane(self) -> u8 {
+        match self {
+            Self::BehindText => 1,
+            Self::InFrontOfText => 3,
+            _ => 2,
+        }
+    }
 }
 
 /// 텍스트가 흐르는 방향 (attr bit 24-25)

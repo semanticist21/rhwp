@@ -608,7 +608,7 @@ impl DocumentCore {
                 "\"vertOffset\":{},\"horzOffset\":{},",
                 "\"textWrap\":\"{}\",\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},",
                 "\"brightness\":{},\"contrast\":{},\"effect\":\"{}\",\"transparency\":{},",
-                "\"description\":\"{}\",\"href\":\"{}\",",
+                "\"description\":\"{}\",\"href\":\"{}\",\"locked\":{},",
                 // 회전/대칭
                 "\"rotationAngle\":{},\"horzFlip\":{},\"vertFlip\":{},",
                 // 원본 크기
@@ -638,6 +638,7 @@ impl DocumentCore {
             pic.image_attr.clamped_transparency(),
             desc_escaped,
             crate::document_core::helpers::json_escape(pic.href.as_deref().unwrap_or("")),
+            pic.is_locked(),
             // 회전/대칭
             sa.rotation_angle, sa.horz_flip, sa.vert_flip,
             // 원본 크기
@@ -2365,21 +2366,7 @@ impl DocumentCore {
             )?;
             pic.image_attr.bin_data_id = position_id;
             pic.image_attr.external_path = None;
-            pic.img_dim = (natural_width_px * 75, natural_height_px * 75);
-            // HWP 저장은 원본 꼬리 바이트의 imgDim을 그대로 쓴다. 새 크기로 덧쓴다.
-            if let Some(at) =
-                crate::model::image::picture_extra_layout(&pic.raw_picture_extra).dim_offset
-            {
-                let (w, h) = pic.img_dim;
-                pic.raw_picture_extra[at..at + 4].copy_from_slice(&w.to_le_bytes());
-                pic.raw_picture_extra[at + 4..at + 8].copy_from_slice(&h.to_le_bytes());
-            }
-            pic.crop = crate::model::image::CropInfo {
-                left: 0,
-                top: 0,
-                right: (natural_width_px * 75) as i32,
-                bottom: (natural_height_px * 75) as i32,
-            };
+            pic.set_replacement_size(natural_width_px * 75, natural_height_px * 75);
         }
 
         let section = &mut self.document.sections[section_idx];

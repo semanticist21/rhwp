@@ -7,11 +7,16 @@
 //! 깊이 1 경로는 평면 API에 그대로 맡긴다.
 
 use crate::document_core::helpers::json_ok_with;
+use crate::document_core::tac_host_rows::{move_block_below, move_host_row};
 use crate::document_core::{DocumentCore, TableTransposeClipboard};
 use crate::error::HwpError;
-use crate::model::border_paint::PaintRef;
+use crate::model::border_paint::{valid_paint, PaintRef, Resources};
+use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
+use crate::model::paragraph::Paragraph;
 use crate::model::table::Table;
+
+type CellPath = [(usize, usize, usize)];
 
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
@@ -28,6 +33,256 @@ pub(super) enum Reflow {
 }
 
 impl DocumentCore {
+    pub fn insert_table_row_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        row_idx: u16,
+        below: bool,
+    ) -> Result<String, HwpError> {
+        self.edit_table_lines_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            true,
+            false,
+            row_idx,
+            below,
+        )
+    }
+
+    pub fn insert_table_column_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        col_idx: u16,
+        right: bool,
+    ) -> Result<String, HwpError> {
+        self.edit_table_lines_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            false,
+            false,
+            col_idx,
+            right,
+        )
+    }
+
+    pub fn delete_table_row_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        row_idx: u16,
+    ) -> Result<String, HwpError> {
+        self.edit_table_lines_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            true,
+            true,
+            row_idx,
+            false,
+        )
+    }
+
+    pub fn delete_table_column_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        col_idx: u16,
+    ) -> Result<String, HwpError> {
+        self.edit_table_lines_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            false,
+            true,
+            col_idx,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn merge_table_cells_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
+    ) -> Result<String, HwpError> {
+        self.merge_table_cells_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_row,
+            start_col,
+            end_row,
+            end_col,
+        )
+    }
+
+    pub fn split_table_cell_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        row: u16,
+        col: u16,
+    ) -> Result<String, HwpError> {
+        if let [(control, _, _)] = *path {
+            return self.split_table_cell_native(section_idx, parent_para_idx, control, row, col);
+        }
+        let (_, _, count) = self.edit_table_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            true,
+            Reflow::Stale,
+            |table| table.split_cell(row, col),
+        )?;
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok(json_ok_with(&format!("\"cellCount\":{}", count)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_table_cell_into_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        row: u16,
+        col: u16,
+        n_rows: u16,
+        m_cols: u16,
+        equal_row_height: bool,
+        merge_first: bool,
+    ) -> Result<String, HwpError> {
+        self.split_table_cells_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            (row, col, row, col),
+            n_rows,
+            m_cols,
+            equal_row_height,
+            merge_first,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_table_cells_in_range_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        start_row: u16,
+        start_col: u16,
+        end_row: u16,
+        end_col: u16,
+        n_rows: u16,
+        m_cols: u16,
+        equal_row_height: bool,
+    ) -> Result<String, HwpError> {
+        self.split_table_cells_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            (start_row, start_col, end_row, end_col),
+            n_rows,
+            m_cols,
+            equal_row_height,
+            false,
+        )
+    }
+
+    pub fn set_cell_properties_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        cell_idx: usize,
+        json: &str,
+    ) -> Result<String, HwpError> {
+        self.set_cell_properties_by_cell_path_native(
+            section_idx,
+            parent_para_idx,
+            path,
+            cell_idx,
+            json,
+        )
+    }
+
+    pub fn get_cell_own_properties_by_path_native(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        cell_idx: usize,
+    ) -> Result<String, HwpError> {
+        self.get_cell_own_properties_by_cell_path_native(
+            section_idx,
+            parent_para_idx,
+            path,
+            cell_idx,
+        )
+    }
+
+    pub fn apply_cell_border_fill_ids_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        json: &str,
+    ) -> Result<String, HwpError> {
+        self.apply_cell_border_fill_ids_by_cell_path_native(
+            section_idx,
+            parent_para_idx,
+            path,
+            json,
+        )
+    }
+
+    // 중첩 표에서 소유 관계를 증명할 수 없는 테두리 조각은 편집 전에 거절한다.
+    pub(super) fn check_nested_border_paint(
+        &self,
+        si: usize,
+        pi: usize,
+        path: &CellPath,
+    ) -> Result<bool, HwpError> {
+        let table = self.resolve_table_by_path(si, pi, path)?;
+        let mut resources = Resources::new(&self.document.bin_data_content);
+        let mut painted = false;
+        for cell in &table.cells {
+            for paint in cell
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.controls)
+                .filter_map(PaintRef::from_control)
+            {
+                if paint.common().cell_border_paint.is_none() {
+                    continue;
+                }
+                painted = true;
+                if path.len() > 1
+                    && valid_paint(table.common.instance_id, cell, paint, &mut resources).is_none()
+                {
+                    return Err(HwpError::RenderError(
+                        "테두리 그림의 소유 셀을 확인할 수 없습니다".into(),
+                    ));
+                }
+            }
+        }
+        Ok(painted)
+    }
+
     /// 경로의 표를 `edit`로 고치고 다시 짠다. 칸 모양 테두리 원본(PDF 칸 테두리)이 있는 표의
     /// 합치기·나누기는 그 원본을 같은 굵기의 기본 테두리로 바꾼 뒤 고친다.
     fn edit_table_by_path(
@@ -39,16 +294,22 @@ impl DocumentCore {
         reflow: Reflow,
         edit: impl FnOnce(&mut Table) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
+        let painted = self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
+        // 표의 여유 높이는 유지하고 행 내용이 바뀐 만큼만 안쪽에서 바깥쪽으로 반영한다.
+        let measurer = self.table_content_measurer();
+        let before: Vec<Option<(i64, i64)>> = (0..path.len())
+            .map(|depth| {
+                let declared = self
+                    .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
+                    .ok()
+                    .map(|table| i64::from(table.common.height))?;
+                let content =
+                    self.path_table_content(section_idx, parent_para_idx, path, depth, &measurer)?;
+                Some((declared, content))
+            })
+            .collect();
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        let painted = topology
-            && table
-                .cells
-                .iter()
-                .flat_map(|c| &c.paragraphs)
-                .flat_map(|p| &p.controls)
-                .filter_map(PaintRef::from_control)
-                .any(|p| p.common().cell_border_paint.is_some());
-        if painted {
+        if painted && topology {
             self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
         } else {
             edit(table).map_err(HwpError::RenderError)?;
@@ -56,8 +317,155 @@ impl DocumentCore {
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let counts = (table.row_count, table.col_count, table.cells.len());
         let cells = Self::reflow_targets(table, reflow);
-        self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &cells);
+        self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
+        // 안쪽에서 바깥쪽으로: 바깥 표의 행은 그 안에서 바뀐 칸 하나가 바뀐 만큼보다 더
+        // 바뀔 수 없다. 측정기가 여러 겹 중첩 칸의 내용을 겹쳐 세는 경우에도 바깥 표가
+        // 안쪽 표보다 더 자라거나 줄지 않게, 바로 안쪽 표가 바뀐 양으로 범위를 둔다.
+        let mut inner_change: Option<i64> = None;
+        for depth in (0..path.len()).rev() {
+            let Some((declared, content_before)) = before[depth] else {
+                inner_change = None;
+                continue;
+            };
+            let Some(content_after) =
+                self.path_table_content(section_idx, parent_para_idx, path, depth, &measurer)
+            else {
+                inner_change = None;
+                continue;
+            };
+            let mut change = content_after - content_before;
+            if change.abs() <= 10 {
+                change = 0;
+            }
+            if let Some(inner) = inner_change {
+                change = change.clamp(inner.min(0), inner.max(0));
+            }
+            self.settle_path_table_height(
+                section_idx,
+                parent_para_idx,
+                path,
+                depth,
+                declared,
+                declared + change,
+            );
+            inner_change = Some(change);
+        }
+        self.finish_path_layout(section_idx, parent_para_idx, path);
         Ok(counts)
+    }
+
+    /// 경로 `depth`번째 표의 행 내용 높이 합(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
+    /// 재므로, 내용이 줄어든 것도 보이도록 표 높이를 잠시 0으로 두고 잰다.
+    fn path_table_content(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        depth: usize,
+        measurer: &crate::renderer::height_measurer::HeightMeasurer,
+    ) -> Option<i64> {
+        let declared = std::mem::take(
+            &mut self
+                .path_table_mut(section_idx, parent_para_idx, path, depth)?
+                .common
+                .height,
+        );
+        let content = self
+            .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
+            .ok()
+            .map(|table| self.table_content_height(measurer, table));
+        if let Some(table) = self.path_table_mut(section_idx, parent_para_idx, path, depth) {
+            table.common.height = declared;
+        }
+        content
+    }
+
+    fn path_table_mut(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        depth: usize,
+    ) -> Option<&mut Table> {
+        let (paragraphs, host_idx) =
+            self.path_host_paragraphs(section_idx, parent_para_idx, path, depth)?;
+        match paragraphs
+            .get_mut(host_idx)?
+            .controls
+            .get_mut(path[depth].0)?
+        {
+            Control::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// 경로 `depth`번째 표가 놓인 문단 목록(본문·칸·글상자)과 그 안의 문단 번호.
+    fn path_host_paragraphs(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        depth: usize,
+    ) -> Option<(&mut Vec<Paragraph>, usize)> {
+        if depth == 0 {
+            let paragraphs = &mut self.document.sections.get_mut(section_idx)?.paragraphs;
+            return Some((paragraphs, parent_para_idx));
+        }
+        let paragraphs = self
+            .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, &path[..depth])
+            .ok()?;
+        Some((paragraphs, path[depth - 1].2))
+    }
+
+    /// 경로 `depth`번째 표의 높이를 `declared`에서 `height`로 적는다. 글자처럼 취급 표는
+    /// 놓인 저장 줄과 같은 컨테이너 뒤 문단 vpos를, 문단 기준 위아래 배치 표는 표 아래
+    /// 저장 줄과 뒤 문단 vpos를 같은 차이만큼 옮긴다.
+    fn settle_path_table_height(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        depth: usize,
+        declared: i64,
+        height: i64,
+    ) {
+        let Ok(height_hu) = u32::try_from(height) else {
+            return;
+        };
+        let Some((paragraphs, host_idx)) =
+            self.path_host_paragraphs(section_idx, parent_para_idx, path, depth)
+        else {
+            return;
+        };
+        let control_idx = path[depth].0;
+        let treat_as_char = matches!(
+            paragraphs.get(host_idx).and_then(|para| para.controls.get(control_idx)),
+            Some(Control::Table(table)) if table.common.treat_as_char && table.caption.is_none()
+        );
+        let moved = if treat_as_char {
+            move_host_row(paragraphs, host_idx, control_idx, declared, height)
+        } else {
+            move_block_below(paragraphs, host_idx, control_idx, declared, height)
+        };
+        if let Some(Control::Table(table)) = paragraphs
+            .get_mut(host_idx)
+            .and_then(|para| para.controls.get_mut(control_idx))
+        {
+            if i64::from(table.common.height) != height {
+                table.sync_ctrl_height(height_hu);
+            }
+        }
+        if depth > 0 && moved.is_none() {
+            let host = &path[..depth];
+            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, host, host_idx);
+            self.recalculate_cell_paragraph_vpos_by_path(
+                section_idx,
+                parent_para_idx,
+                host,
+                host_idx,
+                None,
+            );
+        }
     }
 
     /// `reflow`가 고른 칸(칸 번호, 문단 수).
@@ -139,6 +547,10 @@ impl DocumentCore {
             host,
             None,
         );
+        self.finish_path_layout(section_idx, parent_para_idx, path);
+    }
+
+    fn finish_path_layout(&mut self, section_idx: usize, parent_para_idx: usize, path: &CellPath) {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);

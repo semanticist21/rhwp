@@ -384,7 +384,10 @@ fn cell_zone_by_path_reaches_inner_and_header_tables() {
                 0,
                 para,
                 &path,
-                (0, 0, 1, 1),
+                0,
+                0,
+                1,
+                1,
                 r##"{"fillType":"solid","fillColor":"#ff0000","patternType":-1}"##,
             )
             .unwrap();

@@ -3925,9 +3925,7 @@ fn parse_picture(
     pic.caption = caption;
     pic.img_dim = img_dim;
     pic.reverse = reverse;
-    // 개체 보호는 다른 개체와 같은 `common.locked` 한 곳에 싣는다 — HWP 저장(비트 30)과
-    // 잠금 토글이 모두 이 값을 읽고 쓴다.
-    pic.common.locked = lock;
+    pic.set_locked(lock);
 
     Ok(Control::Picture(Box::new(pic)))
 }

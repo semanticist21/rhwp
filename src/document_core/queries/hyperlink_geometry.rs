@@ -68,7 +68,15 @@ impl DocumentCore {
         Ok(links)
     }
 
-    /// Bookmarks use the same actual text replay positions as link rectangles.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn pdf_links_in_layer_tree(&self, tree: &PageLayerTree) -> Result<Vec<PdfLink>, HwpError> {
+        self.hyperlinks_in_layer_tree(tree)
+            .map(|links| links.iter().map(PageHyperlink::pdf_link).collect())
+    }
+
+    /// Point and block bookmarks use the same text replay positions as link rectangles.
+    /// Header, footer, master-page and note runs need a qualified source owner before
+    /// their paragraph indices can be used as PDF destinations.
     pub fn bookmarks_in_layer_tree(
         &self,
         tree: &PageLayerTree,
@@ -76,8 +84,9 @@ impl DocumentCore {
         fn walk(
             core: &DocumentCore,
             node: &LayerNode,
+            clip: BoundingBox,
             found: &mut std::collections::BTreeMap<String, PdfNamedDestination>,
-        ) -> Result<(), HwpError> {
+        ) {
             match &node.kind {
                 LayerNodeKind::Group {
                     children,
@@ -91,14 +100,21 @@ impl DocumentCore {
                             | GroupKind::MasterPage
                             | GroupKind::FootnoteArea
                     ) {
-                        return Ok(());
+                        return;
                     }
                     for child in children {
-                        walk(core, child, found)?;
+                        walk(core, child, clip, found);
                     }
                 }
-                LayerNodeKind::ClipPath { child, .. } | LayerNodeKind::ClipRect { child, .. } => {
-                    walk(core, child, found)?
+                LayerNodeKind::ClipPath { child, .. } => walk(core, child, clip, found),
+                LayerNodeKind::ClipRect {
+                    clip: child_clip,
+                    child,
+                    ..
+                } => {
+                    if let Some(clip) = clipped_rect(*child_clip, clip) {
+                        walk(core, child, clip, found);
+                    }
                 }
                 LayerNodeKind::Leaf { ops } => {
                     for op in ops {
@@ -111,6 +127,9 @@ impl DocumentCore {
                             continue;
                         };
                         let target = if let Some(cell) = &run.cell_context {
+                            if cell.path.is_empty() {
+                                continue;
+                            }
                             HyperlinkTarget {
                                 section,
                                 para: cell.parent_para_index,
@@ -126,22 +145,38 @@ impl DocumentCore {
                         let Ok(paragraph) = core.hyperlink_paragraph(&target) else {
                             continue;
                         };
-                        if !paragraph
-                            .controls
-                            .iter()
-                            .any(|control| matches!(control, Control::Bookmark(_)))
-                        {
+                        if !paragraph.controls.iter().any(|control| match control {
+                            Control::Bookmark(_) => true,
+                            Control::Field(field) => field.field_type == FieldType::Bookmark,
+                            _ => false,
+                        }) {
                             continue;
                         }
                         let positions = paragraph.control_text_positions();
-                        let count = run.text.chars().count();
+                        let count = run.logical_char_count();
                         let replay = run.replay_positions_for(run.display_or_text());
                         for (index, control) in paragraph.controls.iter().enumerate() {
-                            let Control::Bookmark(bookmark) = control else {
+                            let Some(&control_position) = positions.get(index) else {
                                 continue;
                             };
-                            let Some(&position) = positions.get(index) else {
-                                continue;
+                            let (name, position) = match control {
+                                Control::Bookmark(bookmark) => {
+                                    (bookmark.name.as_str(), control_position)
+                                }
+                                Control::Field(field)
+                                    if field.field_type == FieldType::Bookmark =>
+                                {
+                                    let Some(name) = field.ctrl_data_name.as_deref() else {
+                                        continue;
+                                    };
+                                    let position = paragraph
+                                        .field_ranges
+                                        .iter()
+                                        .find(|range| range.control_idx == index)
+                                        .map_or(control_position, |range| range.start_char_idx);
+                                    (name, position)
+                                }
+                                _ => continue,
                             };
                             if position < start
                                 || position > start + count
@@ -150,9 +185,6 @@ impl DocumentCore {
                             {
                                 continue;
                             }
-                            let Some(&offset) = replay.get(position - start) else {
-                                continue;
-                            };
                             // A PDF destination navigates to the owning line.
                             // Complex runs use that line's actual paint bounds;
                             // ordinary horizontal runs retain the exact advance.
@@ -162,13 +194,20 @@ impl DocumentCore {
                                 || run.display_or_text().chars().count() != count
                             {
                                 bbox.x
-                            } else {
+                            } else if let Some(&offset) = replay.get(position - start) {
                                 bbox.x + offset
+                            } else {
+                                continue;
                             };
+                            if !(clip.x..=clip.x + clip.width).contains(&x)
+                                || !(clip.y..=clip.y + clip.height).contains(&bbox.y)
+                            {
+                                continue;
+                            }
                             found
-                                .entry(bookmark.name.clone())
-                                .or_insert(PdfNamedDestination {
-                                    name: bookmark.name.clone(),
+                                .entry(name.to_owned())
+                                .or_insert_with(|| PdfNamedDestination {
+                                    name: name.to_owned(),
                                     x,
                                     y: bbox.y,
                                 });
@@ -176,10 +215,10 @@ impl DocumentCore {
                     }
                 }
             }
-            Ok(())
         }
         let mut found = std::collections::BTreeMap::new();
-        walk(self, &tree.root, &mut found)?;
+        let page = BoundingBox::new(0.0, 0.0, tree.page_width, tree.page_height);
+        walk(self, &tree.root, page, &mut found);
         Ok(found.into_values().collect())
     }
 

@@ -2827,6 +2827,12 @@ fn measure_scalar_advance<'a>(
             // 전각으로 전진한다. 실제 글리프 메트릭이 있으면 위의 hit 또는
             // 아래의 준비된 OTF 전진이 우선한다.
             || (style.source_font_is_hft && matches!(c, '\u{223C}' | '\u{203B}'))
+            // HFT 기호 슬롯의 ⦁(U+2981)도 전각으로 전진한다. 한/글 2020 Print는 한양중고딕
+            // 글자모양의 ⦁를 한컴바탕 글리프로 찍고 1em 뒤에서 다음 글자를 시작한다
+            // (`samples/issue7198/156403546_negative_spacing_host_after_table`: 13pt·자간 −5%
+            // 에서 원점 간격 16.47px = 17.33 × 0.95, 14pt에서 17.75px = 18.67 × 0.95).
+            // 한컴바탕이 없던 인쇄 기기의 PDF도 굴림 glyph 0을 같은 전진으로 찍었다.
+            || (style.source_font_is_hft && c == '\u{2981}')
             || (latin.is_none() && embedded.metric.is_some() && c == '\u{2024}')
         {
             (
@@ -2962,8 +2968,11 @@ fn measure_scalar_advance<'a>(
     // 독립 Print의 반각 이중선처럼 같은 run 안에서도 공급 프로그램이 다르면
     // 본문용 굵기 자간을 빌리지 않는다. 준비된 원 PUA 프로그램·본문 글리프와
     // 리터럴 Unicode 문자는 기존의 자기 프로그램 계약을 유지한다.
-    let include_hft_bold_tracking =
-        purpose != AdvancePurpose::GlyphFit && width_source != "implicitSymbolProgram";
+    let include_hft_bold_tracking = purpose != AdvancePurpose::GlyphFit
+        && width_source != "implicitSymbolProgram"
+        && !crate::renderer::legacy_font_advances::uses_hanyang_bracket_ink_without_tracking(
+            style, latin, c,
+        );
     // 원본 HFT의 굵기는 intrinsic 글리프 폭을 바꾸지 않고 약0.05em의
     // 추가 전진을 준다. 독립 Print 22행의 굵기·크기·자간 대조를 따른다.
     // 표시용 TTF의 bold 메트릭이나 배분 자간과 구분하고 원본 자간을 함께 소비한다.
@@ -3564,33 +3573,25 @@ fn is_fullwidth_symbol(c: char) -> bool {
 /// 옛한글(아래아 등)이 올바르게 합성될 수 있도록 한다.
 /// 반환값: Vec<(시작_문자_인덱스, 클러스터_문자열)>
 pub fn split_into_clusters(text: &str) -> Vec<(usize, String)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut clusters: Vec<(usize, String)> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        // 초성으로 시작하는 자모 조합 시퀀스 감지
-        if is_hangul_choseong(chars[i]) {
-            let start = i;
-            let mut cluster = String::new();
-            cluster.push(chars[i]);
-            i += 1;
-            // 중성 (필수)
-            if i < chars.len() && is_hangul_jungseong(chars[i]) {
-                cluster.push(chars[i]);
-                i += 1;
-                // 종성 (선택)
-                if i < chars.len() && is_hangul_jongseong(chars[i]) {
-                    cluster.push(chars[i]);
-                    i += 1;
-                }
-            }
-            clusters.push((start, cluster));
-        } else {
-            clusters.push((i, chars[i].to_string()));
-            i += 1;
+    borrowed_clusters(text)
+        .map(|(index, cluster)| (index, cluster.to_owned()))
+        .collect()
+}
+
+pub(crate) fn borrowed_clusters(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut chars = text.char_indices().enumerate().peekable();
+    std::iter::from_fn(move || {
+        let (index, (start, first)) = chars.next()?;
+        if is_hangul_choseong(first)
+            && chars
+                .next_if(|(_, (_, ch))| is_hangul_jungseong(*ch))
+                .is_some()
+        {
+            chars.next_if(|(_, (_, ch))| is_hangul_jongseong(*ch));
         }
-    }
-    clusters
+        let end = chars.peek().map_or(text.len(), |(_, (byte, _))| *byte);
+        Some((index, &text[start..end]))
+    })
 }
 
 /// 세로쓰기 글상자에서 한 글자가 열 아래로 나아가는 길이(px). 회전하는 글자와 한글·영숫자가

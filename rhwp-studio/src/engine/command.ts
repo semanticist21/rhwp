@@ -427,7 +427,7 @@ export function cellAxisPath(pos: DocumentPosition): CellPathEntry[] {
 }
 
 /** 셀 문단 구조 편집 뒤 flat/path 커서 위치를 같은 문단으로 맞춘다. */
-function cellParagraphPosition(
+export function cellParagraphPosition(
   pos: DocumentPosition,
   cellParaIndex: number,
   charOffset: number,
@@ -439,6 +439,7 @@ function cellParagraphPosition(
     ...pos,
     paragraphIndex: cellParaIndex,
     cellParaIndex,
+    ...cellPath?.[0],
     cellPath,
     charOffset,
     cursorRect: undefined,
@@ -2826,6 +2827,7 @@ export interface ZOrderMove {
   ci: number;
   before: number;
   after: number;
+  kind?: 'equation';
 }
 
 /**
@@ -2860,7 +2862,7 @@ export class SetZOrderCommand implements EditCommand {
 
   private pairsJson(dir: 'before' | 'after'): string {
     return JSON.stringify(
-      (this.moves ?? []).map((m) => ({ ppi: m.ppi, ci: m.ci, z: m[dir] })),
+      (this.moves ?? []).map((m) => ({ ppi: m.ppi, ci: m.ci, z: m[dir], kind: m.kind })),
     );
   }
 

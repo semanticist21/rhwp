@@ -41,6 +41,24 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "개체 앞 입력으로 개체 뒤 입력 겸용 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
     ),
     (
+        "commands/object_ops/shape.rs",
+        "apply_shape_z_order_pairs_native",
+        Exempt::DelegatesTo("write_shape_z_order_pairs"),
+        "순위 대입을 위임한다. 대상 검증이 끝난 뒤 대입과 구역 raw_stream 무효화를 함께 수행한다.",
+    ),
+    (
+        "commands/table_ops.rs",
+        "set_cell_properties_native",
+        Exempt::DelegatesTo("set_cell_properties_at_path_native"),
+        "최상위 셀을 Native 경로 편집으로 전달한다. 위임 함수가 구역 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_ops.rs",
+        "set_cell_zone_properties_native",
+        Exempt::DelegatesTo("set_cell_zone_properties_at_path_native"),
+        "최상위 표의 셀 영역 편집을 Native 경로 함수에 위임한다. 위임 함수가 구역 원본 스트림을 무효화한다.",
+    ),
+    (
         "queries/memo_query.rs",
         "remove_memo",
         Exempt::DelegatesTo("remove_memo_only"),
@@ -1153,6 +1171,72 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_path_ops.rs",
+        "insert_table_row_by_path_native",
+        Exempt::DelegatesTo("edit_table_lines_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "insert_table_column_by_path_native",
+        Exempt::DelegatesTo("edit_table_lines_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "delete_table_row_by_path_native",
+        Exempt::DelegatesTo("edit_table_lines_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "delete_table_column_by_path_native",
+        Exempt::DelegatesTo("edit_table_lines_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "merge_table_cells_by_path_native",
+        Exempt::DelegatesTo("merge_table_cells_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "split_table_cell_by_path_native",
+        Exempt::DelegatesTo("edit_table_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "split_table_cell_into_by_path_native",
+        Exempt::DelegatesTo("split_table_cells_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "split_table_cells_in_range_by_path_native",
+        Exempt::DelegatesTo("split_table_cells_by_path"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "set_cell_properties_by_path_native",
+        Exempt::DelegatesTo("set_cell_properties_by_cell_path_native"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "apply_cell_border_fill_ids_by_path_native",
+        Exempt::DelegatesTo("apply_cell_border_fill_ids_by_cell_path_native"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_ops.rs",
+        "set_cell_zone_properties_by_path_native",
+        Exempt::DelegatesTo("set_cell_zone_properties_at_path_native"),
+        "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
         "equalize_table_cell_sizes_by_path",
         Exempt::DelegatesTo("edit_table_by_path"),
         "깊이 1은 평면 API에, 칸 안·머리말 표는 경로 표 편집 helper에 맡긴다.",
@@ -1279,14 +1363,8 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_ops.rs",
-        "set_cell_properties_native",
-        Exempt::DelegatesTo("set_cell_properties_at"),
-        "본문 표 자리로 셀 속성 공통 함수에 위임한다. 공통 함수가 구역의 raw_stream을 비운다.",
-    ),
-    (
-        "commands/table_ops.rs",
         "set_cell_properties_by_cell_path_native",
-        Exempt::DelegatesTo("set_cell_properties_at"),
+        Exempt::DelegatesTo("set_cell_properties_at_path_native"),
         "셀 경로 표 자리로 셀 속성 공통 함수에 위임한다. 공통 함수가 구역의 raw_stream을 비운다.",
     ),
     (
