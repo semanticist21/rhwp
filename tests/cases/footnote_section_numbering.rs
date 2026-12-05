@@ -145,7 +145,7 @@ fn linked_print_carries_both_numbers_through_a_document_without_notes() {
 fn linked_print_preserves_explicit_page_and_footnote_restarts() {
     use rhwp::model::control::AutoNumberType;
     let mut doc = open("new-number-20.hwpx");
-    doc.insert_new_number_native(0, 3, 0, 42).unwrap();
+    doc.insert_new_number_native(0, 1, 0, 42).unwrap();
     doc.continue_print_numbers(Some(8), Some(12)).unwrap();
     let page = |index| {
         serde_json::from_str::<Value>(&doc.get_page_info_native(index).unwrap()).unwrap()
@@ -154,6 +154,8 @@ fn linked_print_preserves_explicit_page_and_footnote_restarts() {
     };
     assert_eq!(page(0), 8);
     assert_eq!(page(1), 42);
+    assert_eq!(page(2), 43);
+    assert_eq!(page(3), 44);
     assert_eq!(numbers(&doc), [vec![], vec![20, 21]]);
     assert_eq!(doc.next_print_footnote().unwrap(), 22);
 
