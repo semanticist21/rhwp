@@ -203,25 +203,30 @@ fn batched_cell_heights_redraw_each_row() {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
     let created: serde_json::Value = serde_json::from_str(
-        &doc.create_table_ex_native(0, 0, 0, 3, 2, true, None, Some(&[2000, 4000, 2000]))
+        &doc.create_table_ex_native(0, 0, 0, 3, 2, false, None, None)
             .unwrap(),
     )
     .unwrap();
     let para = created["paraIdx"].as_u64().unwrap() as usize;
     let control = created["controlIdx"].as_u64().unwrap() as usize;
-    assert_rows(
-        "편집 전",
-        &drawn_rows(&doc, para, control),
-        &[2000.0, 4000.0, 2000.0],
-    );
-
+    // 떠 있는 표의 가운데 행만 내용으로 자란 상태에서 세 행을 함께 키운다.
+    for line in 0..4 {
+        if line > 0 {
+            doc.split_paragraph_in_cell_native(0, para, control, 2, line - 1, 1, None)
+                .unwrap();
+        }
+        doc.insert_text_in_cell_native(0, para, control, 2, line, 0, "가")
+            .unwrap();
+    }
+    let before = drawn_rows(&doc, para, control);
+    assert!(before[0] < before[1] && before[1] < 7680.0);
     doc.begin_batch_native().unwrap();
-    set_cell_height(&mut doc, para, control, &[0, 1, 2, 3, 4, 5], 4000);
+    set_cell_height(&mut doc, para, control, &[0, 1, 2, 3, 4, 5], 7680);
     doc.end_batch_native().unwrap();
     assert_rows(
         "일괄 편집 뒤",
         &drawn_rows(&doc, para, control),
-        &[4000.0; 3],
+        &[7680.0; 3],
     );
 }
 
