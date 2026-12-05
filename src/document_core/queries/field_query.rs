@@ -9,6 +9,84 @@ use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{FieldRange, Paragraph};
 use crate::parser::tags;
 
+fn bookmark_path(name: &str) -> String {
+    let prefix = if name.starts_with('#') { "?\\" } else { "?" };
+    format!(
+        "{prefix}{};",
+        name.replace('\\', "\\\\").replace(';', "\\;")
+    )
+}
+
+/// 원문 매개변수에는 모델에 없는 속성도 있다. 최상위 Command와 RefPath의 글만 바꾼다.
+fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(), HwpError> {
+    use crate::model::control::Parameter;
+    use quick_xml::events::Event;
+
+    let command = format!("{path}6;{suffix}");
+    let value_for = |name: &str| match name {
+        "Command" => Some(command.as_str()),
+        "RefPath" => Some(path),
+        _ => None,
+    };
+    if let Some(raw) = &field.raw_parameters_xml {
+        let invalid =
+            || HwpError::InvalidField("상호 참조의 원래 매개변수를 읽을 수 없습니다".into());
+        let mut reader = quick_xml::Reader::from_str(raw);
+        let mut output = String::new();
+        let mut copied = 0;
+        let mut found = false;
+        loop {
+            match reader.read_event().map_err(|_| invalid())? {
+                Event::Start(tag) if tag.local_name().as_ref() == "parameters" => {}
+                Event::Start(tag) => {
+                    let range = reader.read_to_end(tag.name()).map_err(|_| invalid())?;
+                    if tag.local_name().as_ref() != "stringParam" {
+                        continue;
+                    }
+                    let Some(name) = tag
+                        .attributes()
+                        .flatten()
+                        .find(|a| a.key.as_ref() == "name")
+                    else {
+                        continue;
+                    };
+                    let Some(value) = value_for(name.value.as_ref()) else {
+                        continue;
+                    };
+                    found |= name.value.as_ref() == "Command";
+                    if raw[range.start as usize..range.end as usize].contains('<') {
+                        return Err(invalid());
+                    }
+                    output.push_str(&raw[copied..range.start as usize]);
+                    output.push_str(&quick_xml::escape::escape(value));
+                    copied = range.end as usize;
+                }
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        if !found {
+            return Err(invalid());
+        }
+        output.push_str(&raw[copied..]);
+        field.raw_parameters_xml = Some(output);
+    }
+    for item in &mut field.parameters.items {
+        if let Parameter::String {
+            name: Some(name),
+            value,
+            ..
+        } = item
+        {
+            if let Some(next) = value_for(name) {
+                *value = next.to_owned();
+            }
+        }
+    }
+    field.command = command;
+    Ok(())
+}
+
 /// 필드 위치 정보
 #[derive(Debug, Clone)]
 pub struct FieldLocation {
@@ -353,14 +431,7 @@ impl DocumentCore {
             return rename(self);
         }
         // 한글은 책갈피의 첫 #을 개체 번호와 구별한다. 구버전이 그대로 쓴 #도 찾는다.
-        let path = |name: &str| {
-            let prefix = if name.starts_with('#') { "?\\" } else { "?" };
-            format!(
-                "{prefix}{};",
-                name.replace('\\', "\\\\").replace(';', "\\;")
-            )
-        };
-        let old_prefix = format!("{}6;", path(old));
+        let old_prefix = format!("{}6;", bookmark_path(old));
         let legacy_prefix = old_prefix
             .strip_prefix(r"?\#")
             .map(|tail| format!("?#{tail}"));
@@ -369,7 +440,7 @@ impl DocumentCore {
                 .chain(legacy_prefix.as_deref())
                 .find(|prefix| command.starts_with(*prefix))
         };
-        let new_path = path(new);
+        let new_path = bookmark_path(new);
         // 같은 문단에 번호가 겹치는 필드가 있어도 각 범위를 한 번씩만 고친다.
         let mut targets = std::collections::BTreeSet::new();
         for target in self.field_targets_native() {
@@ -413,22 +484,9 @@ impl DocumentCore {
                         let Some(prefix) = matching_prefix(&field.command) else {
                             continue;
                         };
-                        let rest = &field.command[prefix.len()..];
+                        let rest = field.command[prefix.len()..].to_owned();
                         let show_name = rest.starts_with("1;");
-                        field.command = format!("{new_path}6;{rest}");
-                        field.raw_parameters_xml = None;
-                        for item in &mut field.parameters.items {
-                            if let crate::model::control::Parameter::String {
-                                name, value, ..
-                            } = item
-                            {
-                                match name.as_deref() {
-                                    Some("Command") => value.clone_from(&field.command),
-                                    Some("RefPath") => value.clone_from(&new_path),
-                                    _ => {}
-                                }
-                            }
-                        }
+                        set_reference_path(field, &new_path, &rest)?;
                         if show_name {
                             write_field_text_keeping_properties(p, index, new)?;
                         }
@@ -443,6 +501,53 @@ impl DocumentCore {
             self.rebuild_derived_state();
         }
         result
+    }
+
+    /// 사용자가 상호 참조를 갱신할 때만 옛 첫 # 표기를 고친다. 글이 같으면 서식도 건드리지 않는다.
+    pub fn repair_bookmark_reference(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        field_id: u32,
+        name: &str,
+        text: &str,
+    ) -> Result<(), HwpError> {
+        let invalid = || HwpError::InvalidField("고칠 책갈피 참조를 확인할 수 없습니다".into());
+        if !name.starts_with('#')
+            || !self.has_bookmark_named(name)
+            || (1..=path.len()).any(|depth| {
+                self.resolve_cell_by_path(section, para, &path[..depth])
+                    .is_ok_and(|cell| cell.cell_protect())
+            })
+        {
+            return Err(invalid());
+        }
+        let next = bookmark_path(name);
+        let old = format!("{}6;", next.replacen(r"?\#", "?#", 1));
+        self.edit_text_at_path(section, para, path, None, |p| {
+            let mut matches = p.field_ranges.iter().enumerate().filter(|(_, range)| {
+                matches!(p.controls.get(range.control_idx), Some(Control::Field(f)) if f.field_id == field_id)
+            });
+            let (index, range) = matches.next().ok_or_else(invalid)?;
+            if matches.next().is_some() {
+                return Err(invalid());
+            }
+            let Some(Control::Field(field)) = p.controls.get_mut(range.control_idx) else {
+                return Err(invalid());
+            };
+            if field.field_type != FieldType::CrossRef {
+                return Err(invalid());
+            }
+            let suffix = field.command.strip_prefix(&old).ok_or_else(invalid)?.to_owned();
+            set_reference_path(field, &next, &suffix)?;
+            let current = p.text.chars().skip(range.start_char_idx)
+                .take(range.end_char_idx.saturating_sub(range.start_char_idx));
+            if !current.eq(text.chars()) {
+                write_field_text_keeping_properties(p, index, text)?;
+            }
+            Ok(())
+        })
     }
 
     /// 한 문단의 원문을 확인한 뒤 글자 모양과 조판 부호의 위치를 지키며 변환한다.

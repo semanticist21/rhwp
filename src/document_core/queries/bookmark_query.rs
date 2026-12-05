@@ -1735,6 +1735,63 @@ mod tests {
     }
 
     #[test]
+    fn repair_bookmark_reference_keeps_extra_xml_and_rename_updates_only_top_level_paths() {
+        use crate::model::control::{Field, FieldType};
+
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "대상").unwrap();
+        core.split_paragraph_native(0, 0, logical(&core, 0, 2), None)
+            .unwrap();
+        core.add_bookmark_native(0, 0, 0, "#가&나").unwrap();
+        let xml = r#"<hp:parameters cnt="3" name="" extra="유지"><hp:stringParam name="Command" custom="그대로">?#가&amp;나;6;1;1;0;</hp:stringParam><hp:stringParam name="RefPath">?#가&amp;나;</hp:stringParam><hp:listParam name="기타" cnt="1"><hp:stringParam name="RefPath">?#가&amp;나;</hp:stringParam></hp:listParam></hp:parameters>"#;
+        let field = Field {
+            field_type: FieldType::CrossRef,
+            ctrl_id: crate::parser::tags::FIELD_CROSSREF,
+            field_id: 51,
+            command: "?#가&나;6;1;1;0;".into(),
+            raw_parameters_xml: Some(xml.into()),
+            ..Field::default()
+        };
+        core.insert_field_by_path(0, 1, &[], 0, field, "?").unwrap();
+        let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        core.repair_bookmark_reference(0, 1, &[], 51, "#가&나", "#가&나")
+            .unwrap();
+        let check = |core: &DocumentCore, path: &str, value: &str| {
+            let copy = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+            let field = copy.document.sections[0].paragraphs[1]
+                .controls
+                .iter()
+                .find_map(|c| match c {
+                    Control::Field(f) if f.field_id == 51 => Some(f),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                field.raw_parameters_xml.as_ref().unwrap(),
+                &xml.replacen("?#가&amp;나", path, 2)
+            );
+            assert_eq!(
+                copy.field_targets_native()
+                    .iter()
+                    .find(|f| f.field_id == 51)
+                    .unwrap()
+                    .value,
+                value
+            );
+        };
+        check(&core, r"?\#가&amp;나", "#가&나");
+        let bookmark = core
+            .collect_bookmarks()
+            .into_iter()
+            .find(|b| b.name == "#가&나")
+            .unwrap();
+        core.rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "새&이름")
+            .unwrap();
+        check(&core, "?새&amp;이름", "새&이름");
+    }
+
+    #[test]
     fn rename_bookmark_updates_local_cross_references_and_saved_parameters() {
         use crate::model::control::{Field, FieldType, Parameter, ParameterList};
 
