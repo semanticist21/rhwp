@@ -405,3 +405,49 @@ fn typing_and_deleting_in_a_row_stretched_by_the_table_size_keeps_the_row() {
         );
     }
 }
+
+#[test]
+fn a_take_place_picture_keeps_an_inline_table_below_body_text_on_its_page() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    for para in 0..10 {
+        doc.insert_text_native(0, para, 0, "줄").expect("글");
+        doc.split_paragraph_native(0, para, 1, None)
+            .expect("문단 나누기");
+    }
+    doc.create_table_ex_native(0, 10, 0, 1, 1, true, None, None)
+        .expect("표");
+    let (para, control, ..) = declared(&doc);
+    let top = first_cell(&doc, para).0;
+    doc.insert_picture_in_cell_native(
+        0,
+        para,
+        0,
+        &[(control, 0, 0)],
+        &PNG,
+        4500,
+        4500,
+        1,
+        1,
+        "png",
+        "그림",
+        None,
+        None,
+    )
+    .expect("칸 안 그림 넣기");
+    let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+    doc.set_cell_picture_properties_by_path_native(
+        0,
+        para,
+        &path,
+        0,
+        "{\"treatAsChar\":false,\"textWrap\":\"TopAndBottom\"}",
+    )
+    .expect("자리 차지");
+    // 줄의 세로 위치를 0으로 두면 본문 아래 표의 줄이 쪽 맨 위가 되어 표가 다음 쪽으로 넘어간다.
+    let after = first_cell(&doc, para).0;
+    assert!(
+        (after - top).abs() <= 1.0,
+        "표가 제자리에 있지 않다: {after:.1}, 처음 {top:.1}"
+    );
+}

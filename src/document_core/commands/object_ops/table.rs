@@ -309,29 +309,27 @@ impl DocumentCore {
         }
         Ok(current_para)
     }
-    /// 쪽 영역 제한을 끈 자리차지 칸 그림은 글자처럼 취급한 표가 놓인 줄을 그림 아래 끝(세로 위치 + 높이)에
-    /// 둔다. 위로 옮긴 그림은 아래 표를 당긴다. 제한하면 줄은 맨 위로 돌아온다.
-    fn place_take_place_host_line(
-        &mut self,
+    /// 쪽 영역 제한을 끈 자리차지 칸 그림은 글자처럼 취급한 표가 놓인 줄을 그림 아래 끝(세로 위치 + 높이)만큼
+    /// 내린다. 위로 옮긴 그림은 아래 표를 당긴다. 제한하면 줄은 제자리다. 그런 그림이 아니면 None이다.
+    /// 바탕쪽 칸 경로는 본문 문단이 아닌 표지 번호로 오므로 None이다.
+    fn take_place_host_line_offset(
+        &self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         inner_control_idx: usize,
-    ) {
+    ) -> Option<i32> {
         let &[(control_idx, cell_idx, cell_para_idx)] = path else {
-            return;
+            return None;
         };
-        // 바탕쪽 칸 경로는 본문 문단이 아닌 표지 번호로 온다. 본문 문단에 놓인 표만 맞춘다.
-        let Some(para) = self
+        let para = self
             .document
             .sections
-            .get_mut(section_idx)
-            .and_then(|section| section.paragraphs.get_mut(parent_para_idx))
-        else {
-            return;
-        };
+            .get(section_idx)?
+            .paragraphs
+            .get(parent_para_idx)?;
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
-            return;
+            return None;
         };
         let Some(Control::Picture(pic)) = table
             .cells
@@ -339,7 +337,7 @@ impl DocumentCore {
             .and_then(|cell| cell.paragraphs.get(cell_para_idx))
             .and_then(|cell_para| cell_para.controls.get(inner_control_idx))
         else {
-            return;
+            return None;
         };
         let common = &pic.common;
         if !table.common.treat_as_char
@@ -347,7 +345,10 @@ impl DocumentCore {
             || common.text_wrap != crate::model::shape::TextWrap::TopAndBottom
             || common.vert_rel_to != crate::model::shape::VertRelTo::Para
         {
-            return;
+            return None;
+        }
+        if common.flow_with_text {
+            return Some(0);
         }
         // 돌린 그림은 돌린 상자의 높이로 흐름을 차지한다.
         let height = if pic.shape_attr.rotation_angle.rem_euclid(360) != 0
@@ -359,16 +360,11 @@ impl DocumentCore {
             Self::picture_rotated_bounds(common.width, common.height, pic.shape_attr.rotation_angle)
                 .1
         };
-        let vertical_pos = if common.flow_with_text {
-            0
-        } else {
+        Some(
             (common.vertical_offset as i32)
                 .saturating_add(height.min(i32::MAX as u32) as i32)
-                .max(0)
-        };
-        if let Some(seg) = para.line_segs.first_mut() {
-            seg.vertical_pos = vertical_pos;
-        }
+                .max(0),
+        )
     }
     fn clamp_direct_owner_cell_picture_offsets(
         section: &mut crate::model::document::Section,
@@ -1880,6 +1876,12 @@ impl DocumentCore {
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let mut room_changed = false;
+        let host_offset_before = self.take_place_host_line_offset(
+            section_idx,
+            parent_para_idx,
+            &path,
+            inner_control_idx,
+        );
         let caption_changed = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -1975,7 +1977,24 @@ impl DocumentCore {
         } else {
             self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
         }
-        self.place_take_place_host_line(section_idx, parent_para_idx, &path, inner_control_idx);
+        // 줄의 세로 위치는 쪽 안 흐름 위치다. 그림이 줄을 내린 만큼의 차이만 옮긴다.
+        // 0으로 놓으면 본문 가운데 표의 줄이 쪽 맨 위로 가서 표가 다음 쪽으로 넘어간다.
+        let host_offset = self.take_place_host_line_offset(
+            section_idx,
+            parent_para_idx,
+            &path,
+            inner_control_idx,
+        );
+        if host_offset != host_offset_before {
+            let shift = host_offset.unwrap_or(0) - host_offset_before.unwrap_or(0);
+            if let Some(seg) = self.document.sections[section_idx]
+                .paragraphs
+                .get_mut(parent_para_idx)
+                .and_then(|para| para.line_segs.first_mut())
+            {
+                seg.vertical_pos = seg.vertical_pos.saturating_add(shift).max(0);
+            }
+        }
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
