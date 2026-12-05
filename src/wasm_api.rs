@@ -116,6 +116,19 @@ impl From<HwpError> for JsValue {
 
 /// WASM 경계의 u32 행 인덱스를 u16 으로 변환한다. 묵시적 `as u16` 절단은
 /// 65537 을 1 로 바꿔 요청 밖 행에서 표를 조작하게 되므로 명시적으로 거부한다.
+/// 계산식 API의 선택 캐럿(셀 문단, 글자, 개체 뒤). 문단과 글자가 있어야 캐럿으로 본다.
+fn formula_caret(
+    para: Option<u32>,
+    offset: Option<u32>,
+    after_object: Option<bool>,
+) -> Option<(usize, usize, bool)> {
+    Some((
+        para? as usize,
+        offset? as usize,
+        after_object.unwrap_or(false),
+    ))
+}
+
 fn row_index_from_u32(v: u32) -> Result<u16, HwpError> {
     u16::try_from(v)
         .map_err(|_| HwpError::RenderError(format!("행 인덱스 {} 가 최대치(65535)를 넘습니다", v)))
@@ -12609,8 +12622,12 @@ impl HwpDocument {
     /// 셀에 계산식 필드를 넣거나 그 셀 계산식을 바꾼다(한/글 표 > 계산식·쉬운 계산식·블록 계산식).
     ///
     /// result_format: `%g`(기본)·`%.Nf`(소수 N자리), 세 자리 쉼표면 끝에 `,`.
+    /// `caret_para`·`caret_offset`(결과 셀 안 캐럿, 글자 자리)을 주면 한/글 쉬운 계산식처럼 셀의
+    /// 글·개체·필드를 두고 캐럿 자리에 넣는다. `caret_after_object`면 그 자리 개체 뒤다
+    /// (`set_table_cell_formula_at_by_path`).
     /// 결과: `{"ok":true,"result":number|null,"text":"…","formula":"…","cells":[{row,col}…]}`.
     #[wasm_bindgen(js_name = setTableCellFormula)]
+    #[allow(clippy::too_many_arguments)]
     pub fn set_table_cell_formula(
         &mut self,
         section_idx: u32,
@@ -12619,13 +12636,16 @@ impl HwpDocument {
         cell_idx: u32,
         formula: &str,
         result_format: &str,
+        caret_para: Option<u32>,
+        caret_offset: Option<u32>,
+        caret_after_object: Option<bool>,
     ) -> Result<String, JsValue> {
         self.core
-            .set_table_cell_formula(
+            .set_table_cell_formula_at_by_path(
                 section_idx as usize,
                 parent_para_idx as usize,
-                control_idx as usize,
-                cell_idx as usize,
+                &[(control_idx as usize, cell_idx as usize, 0)],
+                formula_caret(caret_para, caret_offset, caret_after_object),
                 formula,
                 result_format,
             )
@@ -12675,8 +12695,9 @@ impl HwpDocument {
     }
 
     /// `setTableCellFormula`의 셀 경로 변형. `cell_path_json`의 마지막 마디가 결과 셀이고,
-    /// 중첩 표와 머리말·꼬리말 표(첫 마디가 머리말·꼬리말)도 받는다.
+    /// 중첩 표와 머리말·꼬리말 표(첫 마디가 머리말·꼬리말)도 받는다. 캐럿은 `setTableCellFormula`와 같다.
     #[wasm_bindgen(js_name = setTableCellFormulaByPath)]
+    #[allow(clippy::too_many_arguments)]
     pub fn set_table_cell_formula_by_path(
         &mut self,
         section_idx: u32,
@@ -12684,13 +12705,17 @@ impl HwpDocument {
         cell_path_json: &str,
         formula: &str,
         result_format: &str,
+        caret_para: Option<u32>,
+        caret_offset: Option<u32>,
+        caret_after_object: Option<bool>,
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
         self.core
-            .set_table_cell_formula_by_path(
+            .set_table_cell_formula_at_by_path(
                 section_idx as usize,
                 parent_para_idx as usize,
                 &path,
+                formula_caret(caret_para, caret_offset, caret_after_object),
                 formula,
                 result_format,
             )

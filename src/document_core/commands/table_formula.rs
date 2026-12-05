@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use super::super::DocumentCore;
 use super::table_ops::parse_cell_number;
 use crate::document_core::queries::field_query::{
-    insert_field_in_para, remove_field_control_in_para,
+    insert_field_in_para, raw_slot_gaps, remove_field_control_in_para,
 };
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_command, formula_references,
@@ -435,6 +435,34 @@ impl DocumentCore {
         formula: &str,
         result_format: &str,
     ) -> Result<String, HwpError> {
+        self.set_table_cell_formula_at_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            None,
+            formula,
+            result_format,
+        )
+    }
+
+    /// [`DocumentCore::set_table_cell_formula_by_path`]에 결과 셀 안 캐럿 `(셀 문단, 글자, 개체 뒤)`를
+    /// 준다. 개체 뒤면 그 글자 자리의 글자처럼 취급한 개체 뒤에 넣는다(캐럿에 친 글과 같다).
+    ///
+    /// 캐럿을 주면 한/글 12.30 쉬운 계산식처럼 셀의 글·개체·필드를 그대로 두고 캐럿 자리에 친
+    /// 글처럼 식을 넣는다(한/글: 그림 앞 캐럿은 `24`+그림, 하이퍼링크 끝은 링크 밖 `링크24`, 그림+글
+    /// 셀은 `24`+그림+`뒤 글`, 떠 있는 그림만 든 셀은 그림 뒤 `24`). 입력 중이 아닌 빈 누름틀은 결과
+    /// 뒤에 남는다(한/글 블록 합계: `9`+누름틀, 누름틀 안 캐럿이면 그 안). 캐럿 문단에 계산식이
+    /// 있으면 그 식을 바꾼다. 캐럿이 없으면 첫 문단의 글을 결과로 바꾸고, 그 문단에 개체나 다른
+    /// 필드가 있으면 문단 처음에 넣어 그대로 둔다.
+    pub fn set_table_cell_formula_at_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        caret: Option<(usize, usize, bool)>,
+        formula: &str,
+        result_format: &str,
+    ) -> Result<String, HwpError> {
         let formula = formula.trim();
         if !valid_result_format(result_format) {
             return Err(HwpError::RenderError(format!(
@@ -451,27 +479,60 @@ impl DocumentCore {
             .get(cell_idx)
             .ok_or_else(|| HwpError::RenderError(format!("셀 인덱스 {cell_idx} 범위 초과")))?;
         let (row, col) = (cell.row as usize, cell.col as usize);
+        let para_idx = caret.map_or(0, |(para, _, _)| para);
         let para = cell
             .paragraphs
-            .first()
+            .get(para_idx)
             .ok_or_else(|| HwpError::RenderError("결과 셀 문단을 찾을 수 없음".into()))?;
-        // 셀에 계산식 필드가 있으면 그 식을 바꾼다. 다른 개체·필드가 든 셀은 받지 않는다.
+        // 문단에 계산식 필드가 있으면 그 식을 바꾼다.
         let existing = para.field_ranges.iter().position(|range| {
             matches!(
                 para.controls.get(range.control_idx),
                 Some(Control::Field(f)) if f.field_type == FieldType::Formula
             )
         });
-        let other_controls = para
+        let text_len = para.text.chars().count();
+        // 새 식을 넣을 글자 자리. 글만 든 문단은 캐럿이 없으면 글째 바꾸고(None), 개체·다른 필드는
+        // 남긴다.
+        let only_text = para
             .controls
             .iter()
-            .filter(|c| !matches!(c, Control::Field(f) if f.field_type == FieldType::Formula));
-        if other_controls.count() > 0 || (existing.is_none() && !para.field_ranges.is_empty()) {
-            return Err(HwpError::RenderError(
-                "계산식 오류: 결과 셀에 개체나 다른 필드가 있습니다".into(),
-            ));
+            .all(|c| matches!(c, Control::Field(f) if f.field_type == FieldType::Formula))
+            && (existing.is_some() || para.field_ranges.is_empty());
+        // 한컴은 떠 있는 개체(글자처럼 취급 아님)만 놓인 자리에서 결과를 그 개체 뒤에 넣는다.
+        let positions = para.control_text_positions();
+        let floating_only = |at: usize| {
+            let mut spot = para
+                .controls
+                .iter()
+                .zip(&positions)
+                .filter(|&(_, &pos)| pos == at)
+                .peekable();
+            spot.peek().is_some()
+                && spot.all(|(c, _)| {
+                    matches!(
+                        c,
+                        Control::Shape(_)
+                            | Control::Picture(_)
+                            | Control::Table(_)
+                            | Control::Equation(_)
+                    ) && !c.is_treat_as_char_object()
+                })
+        };
+        let insert_at = match caret {
+            Some((_, offset, after)) => Some((offset.min(text_len), after)),
+            None if only_text => None,
+            None => Some((0, false)),
         }
-        let text_len = para.text.chars().count();
+        .map(|(at, after)| (at, after || floating_only(at)));
+        // 새 필드는 원시 슬롯 자리를 읽어 넣는다. 읽을 수 없는 문단은 고치기 전에 거절한다.
+        if existing.is_none() {
+            raw_slot_gaps(para).map_err(|_| {
+                HwpError::RenderError(
+                    "계산식 오류: 결과 셀 문단의 글자 자리를 읽을 수 없습니다".into(),
+                )
+            })?;
+        }
 
         let ctx = TableContext {
             row_count: table.row_count as usize,
@@ -518,8 +579,13 @@ impl DocumentCore {
 
         let (control, start, old_len) = match existing {
             Some(range_idx) => {
-                let para =
-                    self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, 0)?;
+                let para = self.formula_cell_para_mut(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    cell_idx,
+                    para_idx,
+                )?;
                 let range = para.field_ranges[range_idx].clone();
                 (
                     range.control_idx,
@@ -529,11 +595,54 @@ impl DocumentCore {
             }
             None => {
                 let field_id = self.next_click_here_field_id();
-                let para =
-                    self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, 0)?;
-                if text_len > 0 {
-                    para.replace_text_keeping_slots(0, text_len, "", None, false);
-                }
+                let active = super::text_editing::active_field_control(
+                    self.active_field.as_ref(),
+                    section_idx,
+                    parent_para_idx,
+                    Some(&formula_cell_path(path, cell_idx, para_idx)),
+                );
+                let para = self.formula_cell_para_mut(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    cell_idx,
+                    para_idx,
+                )?;
+                let at = match insert_at {
+                    Some((at, after)) => {
+                        // 캐럿에 친 글처럼 자리 글자를 넣어 개체 앞·입력 중인 누름틀 안·하이퍼링크 밖을
+                        // 고르고, 그 글자 바로 앞에 필드를 넣는다. 자리 글자는 결과를 채운 뒤 지워
+                        // 그동안 누름틀이 비지 않게 한다(빈 필드 둘은 안팎을 가릴 수 없다).
+                        if para.field_ranges.is_empty() {
+                            para.insert_text_at_caret(at, "0", after);
+                        } else {
+                            // 한컴은 입력 중이 아닌 빈 누름틀을 결과 뒤에 둔다(블록 계산, 누름틀 밖 캐럿).
+                            let empty = para
+                                .field_ranges
+                                .iter()
+                                .find(|r| {
+                                    r.start_char_idx == at
+                                        && r.end_char_idx == at
+                                        && Some(r.control_idx) != active
+                                        && matches!(
+                                            para.controls.get(r.control_idx),
+                                            Some(Control::Field(f)) if f.field_type == FieldType::ClickHere
+                                        )
+                                })
+                                .map(|r| r.control_idx);
+                            para.replace_text_at_control_boundary(
+                                at, 0, "0", active, after, empty, false,
+                            );
+                        }
+                        at
+                    }
+                    None => {
+                        if text_len > 0 {
+                            para.replace_text_keeping_slots(0, text_len, "", None, false);
+                        }
+                        0
+                    }
+                };
                 let field = Field {
                     field_type: FieldType::Formula,
                     extra_properties: FORMULA_FIELD_PROP,
@@ -543,7 +652,7 @@ impl DocumentCore {
                     instance_id: Some(tags::FIELD_FORMULA),
                     ..Default::default()
                 };
-                let (start, control) = insert_field_in_para(para, 0, field)?;
+                let (start, control) = insert_field_in_para(para, at, field)?;
                 if let Some(range) = para
                     .field_ranges
                     .iter_mut()
@@ -556,7 +665,7 @@ impl DocumentCore {
         };
         {
             let para =
-                self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, 0)?;
+                self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, para_idx)?;
             if let Some(Control::Field(field)) = para.controls.get_mut(control) {
                 set_formula_command(field, formula, result_format, &text);
             }
@@ -569,12 +678,25 @@ impl DocumentCore {
             parent_para_idx,
             path,
             cell_idx,
-            0,
+            para_idx,
             start,
             old_len,
             &text,
             Some(control),
         )?;
+        if existing.is_none() && insert_at.is_some() {
+            self.replace_formula_cell_text(
+                section_idx,
+                parent_para_idx,
+                path,
+                cell_idx,
+                para_idx,
+                start + text.chars().count(),
+                1,
+                "",
+                None,
+            )?;
+        }
         // 이 셀을 쓰는 계산식은 손으로 고친 결과까지 다시 계산한다. 쪽은 끝에 한 번 나눈다.
         self.recalculate_table_formulas_by_path(
             section_idx,

@@ -3843,9 +3843,11 @@ impl Paragraph {
             active,
             after_inline_control,
             None,
+            true,
         )
     }
 
+    /// `absorb_empty` 가 거짓이면 그 자리의 빈 누름틀은 `active` 가 아닌 한 새 글자를 품지 않는다.
     pub(crate) fn replace_text_at_control_boundary(
         &mut self,
         char_offset: usize,
@@ -3854,6 +3856,7 @@ impl Paragraph {
         active: Option<usize>,
         after_inline_control: bool,
         next_control: Option<usize>,
+        absorb_empty: bool,
     ) -> usize {
         /// 갭 하나의 슬롯. 직렬화기가 같은 갭 안에서 내는 순서대로 늘어놓는다.
         #[derive(Clone, Copy, PartialEq)]
@@ -3960,7 +3963,7 @@ impl Paragraph {
 
             let order = |slot: Slot| gap.iter().position(|&s| s == slot);
             let first_empty = (ranges.iter().enumerate())
-                .filter(|(_, r)| empty_here(r) && Some(r.control_idx) != active)
+                .filter(|(_, r)| absorb_empty && empty_here(r) && Some(r.control_idx) != active)
                 .filter_map(|(ri, r)| order(Slot::Control(r.control_idx)).map(|p| (p, ri)))
                 .min()
                 .map(|(_, ri)| ri);

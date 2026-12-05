@@ -455,3 +455,167 @@ fn circular_formulas_keep_their_results_and_self_references_are_invalid() {
     assert_eq!(cell(&doc, "B1").1, "6");
     assert_eq!(cell(&doc, "A2").1, "잘못된 계산식");
 }
+
+/// HWPX 저장본에서 표의 `cell`번째 셀이 내는 필드 시작(종류)·글·필드 끝·그림 차례.
+fn cell_runs(doc: &DocumentCore, cell: usize) -> Vec<String> {
+    let hwpx = doc.export_hwpx_native().unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&hwpx)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("Contents/section0.xml").unwrap(), &mut xml)
+        .unwrap();
+    let chunk = xml.split("<hp:tc").nth(cell + 1).unwrap();
+    let chunk = chunk.split("</hp:tc>").next().unwrap();
+    let mut runs = Vec::new();
+    let mut rest = chunk;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        let tag_end = rest.find('>').unwrap();
+        let tag = &rest[..tag_end];
+        if let Some(attrs) = tag.strip_prefix("hp:fieldBegin ") {
+            let kind = attrs
+                .split("type=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            runs.push(format!("begin:{kind}"));
+        } else if tag.starts_with("hp:fieldEnd") {
+            runs.push("end".into());
+        } else if tag.starts_with("hp:pic ") || tag == "hp:pic" {
+            runs.push("pic".into());
+        } else if tag == "hp:t" || tag.starts_with("hp:t ") {
+            let text = &rest[tag_end + 1..rest.find("</hp:t>").unwrap()];
+            if !text.is_empty() {
+                runs.push(format!("text:{text}"));
+            }
+        }
+    }
+    runs
+}
+
+fn runs(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn easy_formula_at_the_caret_keeps_cell_objects_and_fields_like_hancom() {
+    // `easy-objects.hwp` 마지막 줄(2·3·4 아래): A4 글자처럼 취급한 그림, B4 하이퍼링크 "링크",
+    // C4 빈 누름틀, D4 그림+"뒤 글", E4 떠 있는 그림. 한/글 12.30 Mac은 그 칸에 캐럿을 두고 세로 곱을
+    // 실행하자 아무것도 지우지 않고 캐럿 자리에 24를 넣었다(그림 앞 캐럿은 24+그림, 링크 끝은 링크
+    // 밖 링크24, 그림+글은 24+그림+뒤 글, 떠 있는 그림 칸은 그림을 둔 채 24).
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    let set = |doc: &mut DocumentCore, cell: usize, offset: usize| -> Value {
+        serde_json::from_str(
+            &doc.set_table_cell_formula_at_by_path(
+                0,
+                pi,
+                &[(ci, cell, 0)],
+                Some((0, offset, false)),
+                "=PRODUCT(ABOVE)",
+                "%g,",
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(cell_runs(&doc, 15), runs(&["pic"]));
+    assert_eq!(cell_runs(&doc, 18), runs(&["pic", "text:뒤 글"]));
+    assert_eq!(set(&mut doc, 15, 0)["text"], "24");
+    assert_eq!(set(&mut doc, 16, 2)["text"], "24");
+    // 누름틀 안 캐럿은 앱이 그 누름틀을 입력 중인 필드로 둔다.
+    assert!(doc.set_active_field_in_cell(0, pi, ci, 17, 0, 0, false));
+    assert_eq!(set(&mut doc, 17, 0)["text"], "24");
+    doc.clear_active_field();
+    assert_eq!(set(&mut doc, 18, 0)["text"], "24");
+    assert_eq!(set(&mut doc, 19, 0)["text"], "24");
+
+    let formula = ["begin:FORMULA", "text:24", "end"];
+    let expected = [
+        runs(&[&formula[..], &["pic"]].concat()),
+        runs(&[&["begin:HYPERLINK", "text:링크", "end"], &formula[..]].concat()),
+        runs(&[&["begin:CLICK_HERE"], &formula[..], &["end"]].concat()),
+        runs(&[&formula[..], &["pic", "text:뒤 글"]].concat()),
+        runs(&[&["pic"], &formula[..]].concat()),
+    ];
+    for (i, want) in expected.iter().enumerate() {
+        assert_eq!(
+            &cell_runs(&doc, 15 + i),
+            want,
+            "{}4",
+            (b'A' + i as u8) as char
+        );
+    }
+    assert_eq!(formula_commands(&doc).len(), 5);
+
+    // 두 저장 형식으로 다시 열어도 식·개체·필드가 그대로이고, 원본을 고치면 결과만 다시 계산한다.
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        for (i, want) in expected.iter().enumerate() {
+            assert_eq!(&cell_runs(&reopened, 15 + i), want);
+        }
+        retype(&mut reopened, "A1", "5");
+        recalculate(&mut reopened);
+        let mut want = expected[0].clone();
+        want[1] = "text:60".into();
+        assert_eq!(cell_runs(&reopened, 15), want);
+    }
+}
+
+#[test]
+fn a_formula_without_a_caret_keeps_cell_objects_and_writes_at_the_start() {
+    // 캐럿이 없는 넣기(블록 계산식·계산식 창)는 글만 든 첫 문단을 결과로 바꾸고, 개체나 다른 필드가
+    // 든 문단은 거절하지 않고 그대로 둔 채 처음에 넣는다. 한/글 12.30 블록 합계 저장본과 같다:
+    // 9+그림, 9+링크, 9+빈 누름틀, 9+그림+뒤 글, 떠 있는 그림 뒤 9.
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    for cell in 15..20 {
+        doc.set_table_cell_formula(0, pi, ci, cell, "=PRODUCT(ABOVE)", "%g,")
+            .unwrap();
+    }
+    let f = ["begin:FORMULA", "text:24", "end"];
+    let expected = [
+        [&f[..], &["pic"]].concat(),
+        [&f[..], &["begin:HYPERLINK", "text:링크", "end"]].concat(),
+        [&f[..], &["begin:CLICK_HERE", "end"]].concat(),
+        [&f[..], &["pic", "text:뒤 글"]].concat(),
+        [&["pic"], &f[..]].concat(),
+    ];
+    for (cell, want) in (15..).zip(expected) {
+        assert_eq!(cell_runs(&doc, cell), runs(&want), "셀 {cell}");
+    }
+    // 입력 중이 아닌 빈 누름틀 앞 캐럿도 한/글처럼 누름틀 앞에 넣는다.
+    let mut doc = open("easy-objects.hwp");
+    doc.set_table_cell_formula_at_by_path(
+        0,
+        pi,
+        &[(ci, 17, 0)],
+        Some((0, 0, false)),
+        "=PRODUCT(ABOVE)",
+        "%g,",
+    )
+    .unwrap();
+    assert_eq!(
+        cell_runs(&doc, 17),
+        runs(&["begin:FORMULA", "text:24", "end", "begin:CLICK_HERE", "end"])
+    );
+    // 그림 뒤 캐럿은 친 글처럼 그림 뒤에 넣는다.
+    let mut doc = open("easy-objects.hwp");
+    doc.set_table_cell_formula_at_by_path(
+        0,
+        pi,
+        &[(ci, 15, 0)],
+        Some((0, 0, true)),
+        "=PRODUCT(ABOVE)",
+        "%g,",
+    )
+    .unwrap();
+    assert_eq!(
+        cell_runs(&doc, 15),
+        runs(&["pic", "begin:FORMULA", "text:24", "end"])
+    );
+}

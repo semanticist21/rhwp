@@ -1581,6 +1581,7 @@ pub(super) fn insert_body_text_with_field_affinity(
             active,
             after,
             next_control,
+            true,
         );
         para.invalidate_layout_inputs();
     } else {
