@@ -87,8 +87,6 @@ fn worst_overflow(doc: &Document, printed_input: &[u8]) -> f64 {
     use rhwp::renderer::render_tree::RenderNodeType;
     use std::io::Read;
     let bytes = serialize_hwpx(doc).expect("HWPX 직렬화 실패");
-    // #8318: header.xml의 0xFFFFFFFF 센티넬이 "none"에서 "#FFFFFFFF"로 바뀌었을 뿐
-    // 독립 Print 입력의 본문·레이아웃 엔트리는 바이트 단위로 동일해야 한다.
     let mut actual_zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).expect("actual zip");
     let mut expected_zip =
         zip::ZipArchive::new(std::io::Cursor::new(printed_input)).expect("expected zip");
@@ -109,7 +107,39 @@ fn worst_overflow(doc: &Document, printed_input: &[u8]) -> f64 {
         let mut actual_buf = Vec::new();
         expected_entry.read_to_end(&mut expected_buf).unwrap();
         actual_entry.read_to_end(&mut actual_buf).unwrap();
-        if name == "Contents/header.xml" {
+        if name == "Contents/content.hpf" {
+            // 독립 인쇄본은 작성자가 rhwp다. 요약이 없는 새 문서는 모든 요약 필드를 비운다.
+            // 두 블록의 정확한 내용과 앞뒤 바이트를 모두 대조한다.
+            let printed = concat!(
+                "<opf:metadata><opf:title/><opf:language>ko</opf:language>",
+                r#"<opf:meta name="creator" content="text">rhwp</opf:meta>"#,
+                r#"<opf:meta name="CreatedDate" content="text"/>"#,
+                r#"<opf:meta name="ModifiedDate" content="text"/>"#,
+                "</opf:metadata>",
+            );
+            let blank = concat!(
+                "<opf:metadata><opf:title/><opf:language>ko</opf:language>",
+                r#"<opf:meta name="creator" content="text"/>"#,
+                r#"<opf:meta name="subject" content="text"/>"#,
+                r#"<opf:meta name="description" content="text"/>"#,
+                r#"<opf:meta name="lastsaveby" content="text"/>"#,
+                r#"<opf:meta name="CreatedDate" content="text"/>"#,
+                r#"<opf:meta name="ModifiedDate" content="text"/>"#,
+                r#"<opf:meta name="date" content="text"/>"#,
+                r#"<opf:meta name="keyword" content="text"/>"#,
+                "</opf:metadata>",
+            );
+            let expected = std::str::from_utf8(&expected_buf).unwrap();
+            let actual = std::str::from_utf8(&actual_buf).unwrap();
+            assert_eq!(
+                actual.split_once(blank).expect("새 문서의 빈 요약"),
+                expected
+                    .split_once(printed)
+                    .expect("독립 인쇄본의 원래 요약"),
+                "요약 외의 content.hpf 바이트가 달라졌다"
+            );
+        } else if name == "Contents/header.xml" {
+            // #8318: 0xFFFFFFFF 센티넬 표기가 바뀌었다.
             let expected_str = String::from_utf8(expected_buf)
                 .unwrap()
                 .replace("=\"none\"", "=\"#FFFFFFFF\"");
