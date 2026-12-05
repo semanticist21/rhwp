@@ -250,6 +250,41 @@ impl DocumentCore {
         )
     }
 
+    /// 뒤집기는 일반 테두리만 옮긴다. 셀 안이나 표 밖에 따로 그린 선을 남겨 두면
+    /// 다음 편집에서 어느 칸의 선인지 알아내지 못하므로 표를 바꾸기 전에 거절한다.
+    pub fn check_table_flip(
+        &self,
+        si: usize,
+        pi: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<(), HwpError> {
+        let table = self.resolve_table_by_path(si, pi, path)?;
+        let parent = if path.len() == 1 {
+            self.path_root(si, pi, path)?.0
+        } else {
+            self.resolve_paragraph_by_path(si, pi, &path[..path.len() - 1])?
+        };
+        let inside = table
+            .cells
+            .iter()
+            .flat_map(|cell| &cell.paragraphs)
+            .flat_map(|p| &p.controls)
+            .filter_map(PaintRef::from_control)
+            .any(|paint| paint.common().cell_border_paint.is_some());
+        let outside = parent
+            .controls
+            .iter()
+            .filter_map(PaintRef::from_control)
+            .filter_map(outside_binding)
+            .any(|v| v.0 == table.common.instance_id);
+        if inside || outside {
+            return Err(HwpError::RenderError(
+                "테두리를 그림으로 그린 표는 뒤집거나 돌릴 수 없습니다.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     // 중첩 표에서 소유 관계를 증명할 수 없는 테두리 조각은 편집 전에 거절한다.
     pub(super) fn check_nested_border_paint(
         &self,
