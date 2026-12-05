@@ -8885,6 +8885,7 @@ impl LayoutEngine {
             paragraphs,
             composed,
             styles,
+            measured_tables,
             bin_data_content,
             layout,
             col_area,
@@ -12249,6 +12250,7 @@ impl LayoutEngine {
             paragraphs,
             composed,
             styles,
+            measured_tables,
             bin_data_content,
             layout,
             col_area,
@@ -18944,6 +18946,7 @@ impl LayoutEngine {
         paragraphs: &[Paragraph],
         composed: &[ComposedParagraph],
         styles: &ResolvedStyleSet,
+        measured_tables: &[MeasuredTable],
         bin_data_content: &[BinDataContent],
         layout: &PageLayoutInfo,
         col_area: &LayoutRect,
@@ -19210,7 +19213,11 @@ impl LayoutEngine {
                             &[],
                             margin_left,
                             margin_right,
-                            None,
+                            // 조판이 컷을 정한 그 측정으로 온전한 행을 그린다.
+                            measured_tables.iter().find(|measured| {
+                                measured.para_index == para_index
+                                    && measured.control_index == control_index
+                            }),
                             None,
                             false,
                             None,

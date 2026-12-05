@@ -121,6 +121,22 @@ pub(super) fn frame(
                 .checked_add(signed_hwpunit(common.height))?
                 .checked_add(i32::from(common.margin.top) + i32::from(common.margin.bottom))?;
             bottoms.push(bottom);
+            // 아래 캡션은 글을 밀지 않지만 칸 내용에는 든다(`caption_extra`와 같은 규칙).
+            let bottom = match control {
+                Control::Picture(picture)
+                    if picture.caption.as_ref().is_some_and(|caption| {
+                        caption.direction == crate::model::shape::CaptionDirection::Bottom
+                    }) =>
+                {
+                    crate::renderer::composer::captioned_shape_height_px(
+                        f64::from(bottom),
+                        &picture.caption,
+                        crate::renderer::HWPUNIT_PER_INCH,
+                    )
+                    .round() as i32
+                }
+                _ => bottom,
+            };
             content_end = content_end.max(bottom);
             if splits {
                 continue;

@@ -198,3 +198,89 @@ fn the_row_returns_to_its_height_when_its_picture_goes_away() {
         );
     }
 }
+
+/// 쪽 1 본문 표의 첫 칸 (윗변, 높이).
+fn first_cell(doc: &DocumentCore, para: usize) -> (f64, f64) {
+    fn cell(node: &RenderNode) -> Option<(f64, f64)> {
+        if matches!(node.node_type, RenderNodeType::TableCell(_)) {
+            return Some((node.bbox.y, node.bbox.height));
+        }
+        node.children.iter().find_map(cell)
+    }
+    fn find(node: &RenderNode, para: usize) -> Option<(f64, f64)> {
+        match &node.node_type {
+            RenderNodeType::Table(table)
+                if table.cell_context.is_none() && table.para_index == Some(para) =>
+            {
+                cell(node)
+            }
+            _ => node.children.iter().find_map(|child| find(child, para)),
+        }
+    }
+    find(&doc.build_page_render_tree(0).expect("쪽 1").root, para).expect("쪽 1 본문 표 칸")
+}
+
+/// 문서의 `para` 문단 표 첫 칸에 100px 그림을 넣고 속성을 정한다.
+fn add_picture(doc: &mut DocumentCore, para: usize, props: &str) {
+    doc.insert_picture_in_cell_native(
+        0,
+        para,
+        0,
+        &[(0, 0, 0)],
+        &PNG,
+        7500,
+        7500,
+        1,
+        1,
+        "png",
+        "그림",
+        None,
+        None,
+    )
+    .expect("칸 안 그림 넣기");
+    let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[0] else {
+        panic!("표");
+    };
+    let picture = table.cells[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(
+            |control| matches!(control, Control::Picture(picture) if picture.common.width == 7500),
+        )
+        .expect("넣은 그림");
+    let path = "[{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}]";
+    doc.set_cell_picture_properties_by_path_native(0, para, path, picture, props)
+        .expect("칸 그림 속성");
+}
+
+#[test]
+fn the_row_holds_the_caption_of_a_wrapped_picture_beside_an_inline_one() {
+    // 첫 칸에 아래 캡션이 있는 어울림 그림이 있다. 캡션까지의 높이가 새 그림보다 높다.
+    const CAPTIONED: &str = "tests/fixtures/caption_in_caption/table-caption-in-caption.hwp";
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(CAPTIONED).expect("견본")).expect("열기");
+    let before = first_cell(&doc, 5).1;
+    add_picture(&mut doc, 5, "{\"treatAsChar\":true}");
+    let after = first_cell(&doc, 5).1;
+    assert!(
+        after >= before - 0.5,
+        "캡션이 잘린다: {after:.1} < {before:.1}"
+    );
+}
+
+#[test]
+fn a_wrapped_picture_grows_its_row_in_an_overlay_table_that_spans_pages() {
+    const OVERLAY: &str = "samples/pk40991_overlay_nested/grow-tail-only-continuation.hwpx";
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(OVERLAY).expect("견본")).expect("열기");
+    let before = first_cell(&doc, 1).1;
+    add_picture(
+        &mut doc,
+        1,
+        "{\"treatAsChar\":false,\"textWrap\":\"Square\",\"vertOffset\":0}",
+    );
+    assert_eq!(doc.page_count(), 2, "표가 두 쪽에 걸친다");
+    let after = first_cell(&doc, 1).1;
+    assert!(
+        after >= before + 75.0,
+        "그림이 잘린다: {after:.1}, 처음 {before:.1}"
+    );
+}
