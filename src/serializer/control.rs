@@ -1772,9 +1772,7 @@ fn write_picture_extra<W: std::io::Write>(
             w.write_bytes(&extra[start..])?;
             // 생략된 alpha는 기본 불투명이다. 투명도를 실제로 편집한 경우만
             // 새 꼬리를 붙이며 원본의 누락된 크기를 임의로 materialize하지 않는다.
-            if pic.image_attr.clamped_transparency() > 0
-                || (extra.len() == start && pic.img_dim != (0, 0))
-            {
+            if pic.image_attr.clamped_transparency() > 0 {
                 if extra.len() == start {
                     // crop 끝점은 전체 원본 크기가 아니다. 알려지지 않은
                     // imgDim은 0으로 유지해 실제 bitmap의 기존 기준을 보존한다.
@@ -1790,32 +1788,17 @@ fn write_picture_extra<W: std::io::Write>(
         w.write_bytes(&extra[..alpha_offset])?;
         w.write_u8(transparency)?;
         w.write_bytes(&extra[alpha_offset + 1..])?;
-    } else if extra.len() > 18 {
-        // 그림 효과 정보가 있고 투명도 바이트가 생략된 꼬리: 원본 크기 뒤에 붙인다.
-        w.write_bytes(extra)?;
-        if transparency > 0 {
-            w.write_u8(transparency)?;
-        }
     } else {
         w.write_bytes(extra)?;
-        if layout.dim_offset.is_none() && pic.img_dim != (0, 0) {
-            // 원본 크기가 없는 옛 꼬리: 자르기로 굳힌 imgDim을 한컴처럼 투명도와 함께 붙인다.
-            w.write_u32(pic.img_dim.0)?;
-            w.write_u32(pic.img_dim.1)?;
-            w.write_u8(transparency)?;
-        } else if transparency > 0 {
-            let width = if pic.shape_attr.original_width > 0 {
-                pic.shape_attr.original_width
-            } else {
-                pic.crop.right.max(0) as u32
-            };
-            let height = if pic.shape_attr.original_height > 0 {
-                pic.shape_attr.original_height
-            } else {
-                pic.crop.bottom.max(0) as u32
-            };
-            w.write_u32(width)?;
-            w.write_u32(height)?;
+        if transparency > 0 {
+            // 투명도 앞에 생략된 필드만 채운다. 기존 치수를 다시 붙이면 꼬리 위치가 어긋난다.
+            if matches!(extra.len(), 1 | 5) {
+                w.write_bytes(&[0; 8][..9 - extra.len()])?;
+            }
+            if layout.dim_offset.is_none() {
+                w.write_u32(pic.img_dim.0)?;
+                w.write_u32(pic.img_dim.1)?;
+            }
             w.write_u8(transparency)?;
         }
     }

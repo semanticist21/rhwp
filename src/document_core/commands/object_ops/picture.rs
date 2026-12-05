@@ -261,7 +261,11 @@ impl DocumentCore {
             && Self::picture_crop_ui_amounts(pic, pixel_size)
                 != (left.max(0), top.max(0), right.max(0), bottom.max(0))
         {
-            pic.img_dim = (extent_w.unsigned_abs(), extent_h.unsigned_abs());
+            pic.set_crop_reference_size(
+                extent_w.unsigned_abs(),
+                extent_h.unsigned_abs(),
+                Some(pic.image_attr.transparency_alpha_byte()),
+            );
         }
         pic.crop.left = left.max(0);
         pic.crop.top = top.max(0);

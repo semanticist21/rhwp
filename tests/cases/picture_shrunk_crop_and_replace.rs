@@ -218,36 +218,39 @@ fn crop_extent_without_img_dim_follows_decoded_pixels() {
 #[test]
 fn cropping_picture_without_img_dim_keeps_crop_extent() {
     let (core, para, ctrl) = with_picture(20000);
-    let mut old = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
-    {
-        let Control::Picture(p) =
-            &mut old.document_mut().sections[0].paragraphs[para].controls[ctrl]
-        else {
-            unreachable!()
+    for tail_len in [1, 5, 9] {
+        let mut old = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        {
+            let Control::Picture(p) =
+                &mut old.document_mut().sections[0].paragraphs[para].controls[ctrl]
+            else {
+                unreachable!()
+            };
+            // 16px 그림을 옛 꼬리(원본 크기 없음)와 픽셀×75(1200)와 다른 자르기 끝점 1215로 만든다.
+            p.img_dim = (0, 0);
+            p.raw_picture_extra.truncate(tail_len);
+            p.crop.bottom = 1215;
+            p.shape_attr.original_width = 1200;
+            p.shape_attr.original_height = 1215;
+        }
+        let props = |core: &DocumentCore| -> serde_json::Value {
+            serde_json::from_str(&core.get_picture_properties_native(0, para, ctrl).unwrap())
+                .unwrap()
         };
-        // 16px 그림을 옛 꼬리(원본 크기 없음)와 픽셀×75(1200)와 다른 자르기 끝점 1215로 만든다.
-        p.img_dim = (0, 0);
-        p.raw_picture_extra.truncate(9);
-        p.crop.bottom = 1215;
-        p.shape_attr.original_width = 1200;
-        p.shape_attr.original_height = 1215;
-    }
-    let props = |core: &DocumentCore| -> serde_json::Value {
-        serde_json::from_str(&core.get_picture_properties_native(0, para, ctrl).unwrap()).unwrap()
-    };
-    assert_eq!(props(&old)["cropExtentHeight"], 1215);
-    old.set_picture_properties_native(0, para, ctrl, r#"{"cropBottom":300}"#)
-        .unwrap();
-    assert_eq!(picture(&old).img_dim, (1200, 1215));
-    assert_eq!(picture(&old).crop.bottom, 915);
-    for (format, reopened) in reopened(&old) {
-        let v = props(&reopened);
-        assert_eq!(
-            (&v["cropExtentHeight"], &v["cropBottom"]),
-            (&serde_json::json!(1215), &serde_json::json!(300)),
-            "{format}"
-        );
-        assert_eq!(picture(&reopened).img_dim, (1200, 1215), "{format}");
+        assert_eq!(props(&old)["cropExtentHeight"], 1215);
+        old.set_picture_properties_native(0, para, ctrl, r#"{"cropBottom":300}"#)
+            .unwrap();
+        assert_eq!(picture(&old).img_dim, (1200, 1215));
+        assert_eq!(picture(&old).crop.bottom, 915);
+        for (format, reopened) in reopened(&old) {
+            let v = props(&reopened);
+            assert_eq!(
+                (&v["cropExtentHeight"], &v["cropBottom"]),
+                (&serde_json::json!(1215), &serde_json::json!(300)),
+                "{format}"
+            );
+            assert_eq!(picture(&reopened).img_dim, (1200, 1215), "{format}");
+        }
     }
 }
 
@@ -286,5 +289,28 @@ fn original_size_can_differ_from_inserted_frame() {
             before,
             "{format}"
         );
+    }
+}
+
+#[test]
+fn transparency_completes_legacy_tail_without_duplicating_dimensions() {
+    let (core, para, ctrl) = with_picture(600);
+    for tail_len in [1, 5, 9, 17] {
+        let mut old = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        let Control::Picture(p) =
+            &mut old.document_mut().sections[0].paragraphs[para].controls[ctrl]
+        else {
+            unreachable!()
+        };
+        p.raw_picture_extra.truncate(tail_len);
+        let expected_size = if tail_len == 17 { (1200, 1200) } else { (0, 0) };
+        p.img_dim = expected_size;
+        old.set_picture_properties_native(0, para, ctrl, r#"{"transparency":50}"#)
+            .unwrap();
+        let saved = DocumentCore::from_bytes(&old.export_hwp_native().unwrap()).unwrap();
+        let p = picture(&saved);
+        assert_eq!(p.raw_picture_extra.len(), 18);
+        assert_eq!(p.img_dim, expected_size);
+        assert_eq!(p.image_attr.transparency, 50);
     }
 }

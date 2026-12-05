@@ -164,14 +164,18 @@ impl Picture {
 
     /// 교체한 그림의 전체 자르기 창과 HWP 원본 크기를 같은 단위로 갱신한다.
     pub(crate) fn set_replacement_size(&mut self, width: u32, height: u32) {
-        self.img_dim = (width, height);
+        self.set_crop_reference_size(width, height, None);
         self.crop = CropInfo {
             left: 0,
             top: 0,
             right: width as i32,
             bottom: height as i32,
         };
+    }
 
+    /// 자르기 기준을 바꿀 때만 원본 꼬리도 갱신한다. 새 치수 뒤의 투명도는 교체 시 생략할 수 있다.
+    pub(crate) fn set_crop_reference_size(&mut self, width: u32, height: u32, alpha: Option<u8>) {
+        self.img_dim = (width, height);
         let extra = &mut self.raw_picture_extra;
         // 구형 레코드가 테두리 투명도나 인스턴스 ID에서 끝나면, 생략한 효과 플래그는 0이다.
         if matches!(extra.len(), 1 | 5) {
@@ -184,6 +188,7 @@ impl Picture {
             } else {
                 extra.extend_from_slice(&width.to_le_bytes());
                 extra.extend_from_slice(&height.to_le_bytes());
+                extra.extend(alpha);
             }
         }
     }
