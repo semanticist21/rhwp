@@ -712,6 +712,28 @@ impl DocumentCore {
                 "",
                 None,
             )?;
+            // 자리 글자를 지우면 캐럿에서 끝나던 바깥 필드(책갈피 등)와 계산식의 끝이 한 자리에 모인다.
+            // 같은 자리의 필드 끝은 field_ranges 차례로 쓰이므로 안쪽 계산식을 바깥 필드보다 앞에 둬
+            // 필드가 엇갈리지 않게 한다.
+            let para =
+                self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, para_idx)?;
+            if let Some(mine) = para
+                .field_ranges
+                .iter()
+                .position(|r| r.control_idx == control)
+            {
+                let (from, to) = (
+                    para.field_ranges[mine].start_char_idx,
+                    para.field_ranges[mine].end_char_idx,
+                );
+                if let Some(outer) = para.field_ranges[..mine]
+                    .iter()
+                    .position(|r| r.end_char_idx == to && r.start_char_idx <= from)
+                {
+                    let range = para.field_ranges.remove(mine);
+                    para.field_ranges.insert(outer, range);
+                }
+            }
         }
         // 이 셀을 쓰는 계산식은 손으로 고친 결과까지 다시 계산한다. 쪽은 끝에 한 번 나눈다.
         self.recalculate_table_formulas_by_path(

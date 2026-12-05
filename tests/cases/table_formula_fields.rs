@@ -456,6 +456,50 @@ fn circular_formulas_keep_their_results_and_self_references_are_invalid() {
     assert_eq!(cell(&doc, "A2").1, "잘못된 계산식");
 }
 
+#[test]
+fn easy_formula_at_a_bookmark_end_beside_a_click_here_closes_inside_the_bookmark() {
+    // 같은 문단에 누름틀이 있으면 책갈피 "4" 끝 캐럿의 결과는 친 글처럼 책갈피 안에 든다. 자리 글자를
+    // 지운 뒤 책갈피 끝이 계산식 끝보다 먼저 쓰여 HWPX 필드가 엇갈렸다.
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, " ")
+        .unwrap();
+    let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+        serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
+    )
+    .unwrap();
+    doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+        .unwrap();
+    doc.insert_click_here_field_at_by_path(0, pi, &[(ci, 13, 0)], 2, "여기", "", "칸", true)
+        .unwrap();
+    doc.set_table_cell_formula_by_path(
+        0,
+        pi,
+        &[(ci, 13, 0)],
+        Some((0, 1, false)),
+        "=PRODUCT(ABOVE)",
+        "%g,",
+    )
+    .unwrap();
+    let want = runs(&[
+        "begin:BOOKMARK",
+        "text:4",
+        "begin:FORMULA",
+        "text:6",
+        "end",
+        "end",
+        "text: ",
+        "begin:CLICK_HERE",
+        "end",
+    ]);
+    assert_eq!(cell_runs(&doc, 13), want);
+    let hwpx = doc.export_hwpx_native().unwrap();
+    for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(cell_runs(&reopened, 13), want);
+    }
+}
+
 /// HWPX 저장본에서 표의 `cell`번째 셀이 내는 필드 시작(종류)·글·필드 끝·그림 차례.
 fn cell_runs(doc: &DocumentCore, cell: usize) -> Vec<String> {
     let hwpx = doc.export_hwpx_native().unwrap();
