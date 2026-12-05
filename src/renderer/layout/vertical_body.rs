@@ -20,12 +20,12 @@ use super::{CellContext, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{HorzAlign, VertAlign};
+use crate::model::shape::{HorzAlign, TextWrap, VertAlign};
 use crate::model::style::Alignment;
 use crate::renderer::composer::inline_control_occupied_size_hwp;
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::page_layout::{LayoutRect, PageLayoutInfo};
-use crate::renderer::render_normalization::vertical_objects::VerticalObject;
+use crate::renderer::render_normalization::vertical_objects::{FloatAnchor, VerticalObject};
 use crate::renderer::render_tree::{
     BoundingBox, NodeId, PageLayoutContext, PageRenderTree, RenderNode, RenderNodeType,
 };
@@ -591,17 +591,19 @@ impl LayoutEngine {
     }
 
     /// 세로쓰기 칸·글상자에 떠 있는 그림을 저장 위치에 그린다. 한컴 12.30은 본문처럼 눕힌 칸에서 위치를 재므로
-    /// 가로 위치는 위에서 아래로, 세로 위치는 오른쪽에서 왼쪽으로 간다. `first_column`은 그 문단 첫 열의 오른쪽 끝이다.
+    /// 가로 위치는 위에서 아래로, 세로 위치는 오른쪽에서 왼쪽으로 간다. `anchors`의 `column`은 닻이 든 열의 오른쪽 끝이다.
+    /// 글 앞으로 두지 않은 그림은 `under`번 자식 앞(글 아래)에 넣어 겹친 글이 보이게 한다.
     /// '쪽 영역 안으로 제한'을 끈 칸 그림은 칸 밖 문단이 기준이라 `outer`(표)에 그린다.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn place_vertical_floats(
         &self,
         tree: &mut PageLayoutContext,
         parent: &mut RenderNode,
+        under: &mut usize,
         mut outer: Option<&mut RenderNode>,
         host: &Paragraph,
         inner_area: &LayoutRect,
-        first_column: f64,
+        anchors: &[FloatAnchor],
         section_index: usize,
         cell_ctx: &CellContext,
         styles: &ResolvedStyleSet,
@@ -614,13 +616,11 @@ impl LayoutEngine {
             width: inner_area.height,
             height: inner_area.width,
         };
-        for (ctrl, control) in host.controls.iter().enumerate() {
-            let Control::Picture(picture) = control else {
+        for anchor in anchors {
+            let ctrl = anchor.control;
+            let Control::Picture(picture) = &host.controls[ctrl] else {
                 continue;
             };
-            if picture.common.treat_as_char {
-                continue;
-            }
             let width = hwpunit_to_px(picture.common.width as i32, self.dpi);
             let height = hwpunit_to_px(picture.common.height as i32, self.dpi);
             let host_origin = outer
@@ -636,12 +636,16 @@ impl LayoutEngine {
                     &lying,
                     &lying,
                     &lying,
-                    right - first_column,
+                    right - anchor.column,
                     Alignment::Left,
                 );
+                // 한컴은 왼쪽으로 칸 밖에 나간 그림을 칸 끝에서 자르므로 칸(`outer`)은 자르게 둔다. 글상자는 자르지 않아
+                // 안으로 당긴다. 아래로 넘친 그림은 한컴이 그리지 않지만 고를 수 있게 칸 안으로 당긴다.
                 if picture.common.flow_with_text {
                     down = down.min((lying.width - height).max(0.0));
-                    left = left.min((lying.height - width).max(0.0));
+                    if outer.is_none() {
+                        left = left.min((lying.height - width).max(0.0));
+                    }
                 }
                 (right - left - width, inner_area.y + down)
             });
@@ -650,10 +654,12 @@ impl LayoutEngine {
             placed.common.vertical_offset = 0;
             placed.common.horz_align = HorzAlign::Left;
             placed.common.vert_align = VertAlign::Top;
+            let outside = host_origin.is_some();
             let parent = match &mut outer {
-                Some(outer) if host_origin.is_some() => &mut **outer,
+                Some(outer) if outside => &mut **outer,
                 _ => &mut *parent,
             };
+            let first = parent.children.len();
             self.layout_picture(
                 tree,
                 parent,
@@ -672,6 +678,11 @@ impl LayoutEngine {
                 Some(cell_ctx),
                 styles,
             );
+            if !outside && placed.common.text_wrap != TextWrap::InFrontOfText {
+                let count = parent.children.len() - first;
+                parent.children[*under..].rotate_right(count);
+                *under += count;
+            }
         }
     }
 }

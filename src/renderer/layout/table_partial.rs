@@ -2778,7 +2778,8 @@ impl LayoutEngine {
                     width: inner_width,
                     height: inner_height,
                 };
-                let first_columns = self.layout_vertical_cell_text(
+                let text_start = cell_node.children.len();
+                let anchors = self.layout_vertical_cell_text(
                     tree,
                     &mut cell_node,
                     composed_store.eager_slice(),
@@ -2800,7 +2801,8 @@ impl LayoutEngine {
                     &mut cell_node,
                     cell,
                     &vert_inner_area,
-                    &first_columns,
+                    &anchors,
+                    text_start,
                     section_index,
                     Some((para_index, control_index)),
                     cell_idx,

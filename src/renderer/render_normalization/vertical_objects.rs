@@ -8,7 +8,7 @@
 use crate::model::control::Control;
 use crate::model::image::Picture;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{CommonObjAttr, SizeCriterion, TextWrap};
+use crate::model::shape::{CommonObjAttr, SizeCriterion, TextWrap, VertAlign, VertRelTo};
 use crate::renderer::composer::{
     control_slot_line_index, inline_control_occupied_size_hwp, rebreak_vertical_line_segs,
     reflow_line_segs, ComposedParagraph, ParagraphBox,
@@ -113,27 +113,100 @@ pub(crate) fn project(
     direction: u8,
     dpi: f64,
 ) -> Option<Paragraph> {
-    para.controls.iter().any(is_inline_picture).then(|| {
-        let mut para = para.clone();
-        stand_in(&mut para, styles, dpi);
-        let style = styles.para_styles.get(para.para_shape_id as usize);
-        reflow_line_segs(
-            &mut para,
-            ParagraphBox::content_for_style(extent_px, style, dpi),
-            styles,
-            dpi,
-        );
-        rebreak_vertical_line_segs(&mut para, styles, extent_px, direction, dpi);
-        para
-    })
+    para.controls
+        .iter()
+        .any(is_inline_picture)
+        .then(|| rebreak(para, styles, extent_px, direction, dpi))
+}
+
+fn rebreak(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    extent_px: f64,
+    direction: u8,
+    dpi: f64,
+) -> Paragraph {
+    let mut para = para.clone();
+    stand_in(&mut para, styles, dpi);
+    let style = styles.para_styles.get(para.para_shape_id as usize);
+    reflow_line_segs(
+        &mut para,
+        ParagraphBox::content_for_style(extent_px, style, dpi),
+        styles,
+        dpi,
+    );
+    rebreak_vertical_line_segs(&mut para, styles, extent_px, direction, dpi);
+    para
+}
+
+/// 떠 있는 그림의 자리: 블록 오른쪽 끝에서 닻이 든 열까지(`column`), 거기 선 그림의 왼쪽 끝까지(`end`) px.
+pub(crate) struct FloatAnchor {
+    pub control: usize,
+    pub column: f64,
+    /// 글과 한 덩어리로 정렬되는 그림만 있고 나머지는 0이다. 끌어 옮긴 거리만큼 움직이도록 저장 위치는 빼고 잰다.
+    pub end: f64,
+}
+
+/// 문단에 떠 있는 그림들의 자리. `starts`는 블록 오른쪽 끝에서 잰 열마다의 시작이다. 한컴 12.30은 그림을
+/// 피하기 전에 나눈 열에서 닻이 든 열을 고르므로 저장된 줄 대신 다시 나눈 줄에서 찾는다.
+pub(crate) fn float_anchors(
+    para: &Paragraph,
+    starts: &[f64],
+    styles: &ResolvedStyleSet,
+    extent_px: f64,
+    direction: u8,
+    dpi: f64,
+) -> Vec<FloatAnchor> {
+    let mut broken = None;
+    let mut anchors = Vec::new();
+    for (control, object) in para.controls.iter().enumerate() {
+        let Control::Picture(picture) = object else {
+            continue;
+        };
+        if picture.common.treat_as_char {
+            continue;
+        }
+        let broken = broken.get_or_insert_with(|| rebreak(para, styles, extent_px, direction, dpi));
+        let line = control_slot_line_index(broken, control).unwrap_or(0);
+        let column = starts.get(line).or(starts.last()).copied().unwrap_or(0.0);
+        let common = &picture.common;
+        let end = if is_wrapped_picture(object)
+            && common.vert_rel_to == VertRelTo::Para
+            && common.vert_align == VertAlign::Top
+        {
+            column + hwpunit_to_px(common.width as i32, dpi)
+        } else {
+            0.0
+        };
+        anchors.push(FloatAnchor {
+            control,
+            column,
+            end,
+        });
+    }
+    anchors
+}
+
+/// 글이 피해 가는 떠 있는 그림인가.
+fn is_wrapped_picture(control: &Control) -> bool {
+    matches!(control, Control::Picture(picture) if !picture.common.treat_as_char
+        && !matches!(picture.common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText))
 }
 
 /// 글이 피해 가는 떠 있는 그림이 있는가.
 pub(crate) fn has_wrapped_picture(paragraphs: &[Paragraph]) -> bool {
-    paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
-        matches!(control, Control::Picture(picture) if !picture.common.treat_as_char
-            && !matches!(picture.common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText))
-    })
+    paragraphs
+        .iter()
+        .flat_map(|p| &p.controls)
+        .any(is_wrapped_picture)
+}
+
+/// 한컴이 그림 위아래로 나눠 저장한 한 열의 뒤쪽 줄인가.
+pub(crate) fn shares_column(para: &Paragraph, composed: &ComposedParagraph, line: usize) -> bool {
+    line > 0
+        && composed.lines.len() == para.line_segs.len()
+        && para.line_segs[line].vertical_pos == para.line_segs[line - 1].vertical_pos
+        && para.line_segs[line].column_start > para.line_segs[line - 1].column_start
 }
 
 /// 한컴이 떠 있는 그림을 피해 저장한 `line`번 열: (앞 열과 벌린 폭, 열 머리에서 비운 길이) px.

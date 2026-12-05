@@ -2393,6 +2393,15 @@ impl HeightMeasurer {
         top_offset + object_height
     }
 
+    /// 행 높이에 떠 있는 개체 바닥을 세는 문단. 세로쓰기 칸은 세로 위치가 왼쪽으로 가므로 세지 않는다.
+    fn wrap_object_paragraphs(cell: &crate::model::table::Cell) -> &[Paragraph] {
+        if cell.text_direction == 0 {
+            &cell.paragraphs
+        } else {
+            &[]
+        }
+    }
+
     /// `flow_heights` 는 같은 칸을 측정한 문단별 흐름 높이(앞 간격·줄·뒤 간격)다.
     ///
     /// 저장 줄이 없는 칸은 문단 원점을 저장 vpos 로 알 수 없어 종전 회계는 원점을 0 으로
@@ -3159,6 +3168,9 @@ impl HeightMeasurer {
         table_padding: &crate::model::Padding,
         storage: &S,
     ) -> Result<f64, S::Error> {
+        if cell.text_direction != 0 {
+            return Ok(0.0);
+        }
         let padding = if cell.apply_inner_margin {
             cell.padding
         } else {
@@ -5089,7 +5101,7 @@ let body_height=match nested_body_heights
                     )?;
                     let stored_end = hwpunit_to_px(last_seg_end, self.dpi);
                     let wrap_bottom = self.cell_wrap_objects_bottom_height(
-                        &cell.paragraphs,
+                        Self::wrap_object_paragraphs(cell),
                         styles,
                         Some(&para_flow_heights),
                     );
@@ -5178,7 +5190,7 @@ let body_height=match nested_body_heights
                     };
                     let non_inline_h = ordinary_non_inline_h.max(stacked_stored_picture_h);
                     let wrap_bottom = self.cell_wrap_objects_bottom_height(
-                        &cell.paragraphs,
+                        Self::wrap_object_paragraphs(cell),
                         styles,
                         Some(&para_flow_heights),
                     );
@@ -5242,7 +5254,8 @@ let body_height=match nested_body_heights
                         .iter()
                         .enumerate()
                         .filter(|(pi, _)| {
-                            pi + 1 == cell.paragraphs.len()
+                            cell.text_direction == 0
+                                && pi + 1 == cell.paragraphs.len()
                                 && !unstored_multi_flow_picture_cell
                                 && (non_inline_h > declared_cell_h
                                     || (declared_cell_h.is_finite()
@@ -5298,10 +5311,7 @@ let body_height=match nested_body_heights
                                     )
                                     .occupied_before()
                                 };
-                                // 세로쓰기 칸은 가로 흐름 높이를 재지 않아 값이 없다.
-                                return (para_flow_heights.get(pi).copied().unwrap_or(0.0)
-                                    - before)
-                                    .max(0.0);
+                                return (para_flow_heights[pi] - before).max(0.0);
                             }
                             // [#8427] 개체가 이 문단 기준(vert=문단)이면 한/글은 개체를 문단
                             // 앞 간격 **전** 원점에 놓는다(30396 18쪽: 문단 앞 간격 500HU 인
@@ -5624,7 +5634,7 @@ let body_height=match nested_body_heights
                         storage,
                     )?;
                     let object_based = non_inline_h.max(self.cell_wrap_objects_bottom_height(
-                        &cell.paragraphs,
+                        Self::wrap_object_paragraphs(cell),
                         styles,
                         Some(&para_flow_heights),
                     ));
@@ -6074,7 +6084,7 @@ let body_height=match nested_body_heights
                     table, cell, styles, depth, cell_w_px, storage,
                 )?;
                 let wrap_bottom = self.cell_wrap_objects_bottom_height(
-                    &cell.paragraphs,
+                    Self::wrap_object_paragraphs(cell),
                     styles,
                     Some(&para_flow_heights),
                 );
@@ -6955,7 +6965,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                 line_start = end;
             }
             let wrap_bottom = self.cell_wrap_objects_bottom_height(
-                &cell.paragraphs,
+                Self::wrap_object_paragraphs(cell),
                 styles,
                 Some(&para_flow_heights),
             );

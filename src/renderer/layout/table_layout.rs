@@ -12912,7 +12912,8 @@ impl LayoutEngine {
                     width: inner_width,
                     height: inner_height,
                 };
-                let first_columns = self.layout_vertical_cell_text(
+                let text_start = cell_node.children.len();
+                let anchors = self.layout_vertical_cell_text(
                     tree,
                     &mut cell_node,
                     &composed_paras,
@@ -12934,7 +12935,8 @@ impl LayoutEngine {
                     &mut cell_node,
                     cell,
                     &vert_inner_area,
-                    &first_columns,
+                    &anchors,
+                    text_start,
                     section_index,
                     table_meta,
                     cell_idx,
@@ -19764,6 +19766,8 @@ impl LayoutEngine {
                         let object_row_floor = nt
                             .cells
                             .iter()
+                            // 세로쓰기 칸의 그림은 세로 위치가 왼쪽으로 간다.
+                            .filter(|c| c.text_direction == 0)
                             .map(|c| {
                                 let obj = self
                                     .calc_cell_wrap_objects_bottom_height(&c.paragraphs, styles);

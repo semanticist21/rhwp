@@ -6341,6 +6341,7 @@ impl LayoutEngine {
         let mut chars: Vec<CharInfo> = Vec::new();
         let mut columns: Vec<ColumnInfo> = Vec::new();
         let detours = linked.is_none() && vertical_objects::has_wrapped_picture(paragraphs);
+        let mut line_starts: Vec<Vec<f64>> = Vec::new();
         // 글자 없는 줄(빈 문단)의 캐럿 자리. 열 머리에 빈 런을 둔다.
         let empty_anchor =
             |para: &Paragraph, para_style_id: u16, cell_para_index: usize, char_offset: usize| {
@@ -6357,15 +6358,18 @@ impl LayoutEngine {
                 }
             };
 
-        for (composed, &(cp_idx, host, para, first_line, end_line)) in
-            composed_paras.iter().zip(&items)
+        for (item, (composed, &(cp_idx, host, para, first_line, end_line))) in
+            composed_paras.iter().zip(&items).enumerate()
         {
             let alignment = get_alignment(composed.para_style_id);
+            line_starts.push(Vec::new());
 
             if composed.lines.is_empty() {
                 if first_line > 0 {
                     continue;
                 }
+                let used = columns.iter().map(|c| c.col_width + c.col_spacing).sum();
+                line_starts[item].push(used);
                 // 빈 문단: 빈 열 추가
                 // 칼럼 너비 = line_height + line_spacing (전체 피치를 칼럼에 흡수)
                 let ls = para.line_segs.first();
@@ -6473,9 +6477,16 @@ impl LayoutEngine {
                     }
                 }
 
+                if detours && vertical_objects::shares_column(para, composed, line_idx) {
+                    // 그림 위아래로 나뉜 한 열은 같은 자리에 겹쳐 둔다.
+                    if let Some(last) = columns.last_mut() {
+                        last.col_spacing = -last.col_width;
+                    }
+                }
+                let used: f64 = columns.iter().map(|c| c.col_width + c.col_spacing).sum();
+                line_starts[item].push(used);
                 let mut start = 0.0;
-                if let Some(para) = Some(para).filter(|_| detours) {
-                    let used = columns.iter().map(|c| c.col_width).sum();
+                if detours {
                     let area = (inner_area.width, inner_area.height);
                     let (gap, skip) = vertical_objects::stored_detour(
                         para, composed, line_idx, used, col_height, area, self.dpi,
@@ -6533,6 +6544,29 @@ impl LayoutEngine {
                     .sum::<f64>()
         };
 
+        // 한컴 12.30은 글과 그림을 한 덩어리로 정렬한다.
+        let mut anchors: Vec<_> = items
+            .iter()
+            .zip(&line_starts)
+            .map(|(&(_, host, _, first_line, _), starts)| {
+                if first_line > 0 {
+                    return Vec::new();
+                }
+                vertical_objects::float_anchors(
+                    host,
+                    starts,
+                    styles,
+                    inner_area.height,
+                    text_direction,
+                    self.dpi,
+                )
+            })
+            .collect();
+        let total_cols_width = anchors
+            .iter()
+            .flatten()
+            .fold(total_cols_width, |width, anchor| width.max(anchor.end));
+
         use crate::model::table::VerticalAlign;
         // 열이 셀보다 넓으면 첫 열이 오른쪽 가장자리에서 시작하도록 클램핑
         let right_aligned = inner_area.x + inner_area.width - total_cols_width;
@@ -6559,6 +6593,7 @@ impl LayoutEngine {
         };
         let mut col_x = cols_x_start + total_cols_width;
 
+        let mut under = shape_node.children.len();
         for col in &columns {
             col_x -= col.col_width;
 
@@ -6681,23 +6716,23 @@ impl LayoutEngine {
 
             col_x -= col.col_spacing;
         }
-        for &(cp_idx, host, _, first_line, _) in &items {
-            if first_line == 0 {
-                let before = columns.iter().take_while(|c| c.cell_para_index != cp_idx);
-                let before = before.map(|c| c.col_width + c.col_spacing).sum::<f64>();
-                self.place_vertical_floats(
-                    tree,
-                    shape_node,
-                    None,
-                    host,
-                    inner_area,
-                    cols_x_start + total_cols_width - before,
-                    section_index,
-                    &cell_ctx(cp_idx),
-                    styles,
-                    bin_data_content,
-                );
-            }
+        for anchor in anchors.iter_mut().flatten() {
+            anchor.column = cols_x_start + total_cols_width - anchor.column;
+        }
+        for (&(cp_idx, host, ..), anchors) in items.iter().zip(&anchors) {
+            self.place_vertical_floats(
+                tree,
+                shape_node,
+                &mut under,
+                None,
+                host,
+                inner_area,
+                anchors,
+                section_index,
+                &cell_ctx(cp_idx),
+                styles,
+                bin_data_content,
+            );
         }
     }
 

@@ -207,6 +207,11 @@ fn an_inline_picture_stands_in_its_column() {
 fn a_picture_that_does_not_fit_opens_the_next_column() {
     for cell in [false, true] {
         let (mut doc, para, control) = container(cell, 1);
+        if cell {
+            // 세로쓰기 칸 행은 칸 너비만큼 자라므로 너비를 안쪽 높이보다 좁힌다.
+            doc.set_cell_properties_native(0, para, control, 0, r#"{"width":9000}"#)
+                .unwrap();
+        }
         for _ in 0..4 {
             let path = [(control, 0, 0)];
             let made = parse(
@@ -279,19 +284,13 @@ fn a_floating_picture_stands_at_its_stored_offset() {
     }
 }
 
-/// 한컴 12.30이 저장한 세로 칸·글상자(두 방향, 글자처럼·어울림·자리차지). 그림은 한컴처럼 안쪽 오른쪽 끝에 붙고
-/// 저장된 열은 그림을 피한다.
-#[test]
-fn stored_columns_stay_clear_of_the_pictures() {
-    let bytes = include_bytes!("../fixtures/vertical_container_pictures_hancom.hwpx");
+/// 저장된 열이 그림과 겹치지 않는지 보고 그림 상자를 돌려준다.
+fn clear_pictures(bytes: &[u8]) -> Vec<BoundingBox> {
     let doc = HwpDocument::from_bytes(bytes).unwrap();
-    let mut count = 0;
+    let mut all = Vec::new();
     for page in 0..doc.page_count() {
         let (texts, images) = drawn_on(&doc, page);
-        count += images.len();
         for image in &images {
-            let right = image.x + image.width;
-            assert!((384.0..391.0).contains(&right), "{page}쪽 {image:?}");
             for (text, b) in &texts {
                 let overlap = |a: f64, aw: f64, b: f64, bw: f64| (a + aw).min(b + bw) - a.max(b);
                 assert!(
@@ -301,6 +300,121 @@ fn stored_columns_stay_clear_of_the_pictures() {
                 );
             }
         }
+        all.extend(images);
     }
-    assert_eq!(count, 12);
+    all
 }
+
+/// 한컴 12.30이 저장한 세로 칸·글상자(두 방향, 글자처럼·어울림·자리차지). 그림은 한컴처럼 안쪽 오른쪽 끝에 붙고
+/// 저장된 열은 그림을 피한다.
+#[test]
+fn stored_columns_stay_clear_of_the_pictures() {
+    let images = clear_pictures(include_bytes!(
+        "../fixtures/vertical_container_pictures_hancom.hwpx"
+    ));
+    assert_eq!(images.len(), 12);
+    for image in images {
+        let right = image.x + image.width;
+        assert!((384.0..391.0).contains(&right), "{image:?}");
+    }
+}
+
+/// 위치를 옮긴 그림(아래·왼쪽)과 가운데·아래 정렬, 닻이 셋째 열에 든 그림도 한컴이 비워 둔 자리에 선다.
+#[test]
+fn moved_and_aligned_pictures_stand_in_their_stored_gaps() {
+    let moved = clear_pictures(include_bytes!(
+        "../fixtures/vertical_container_picture_offsets_hancom.hwpx"
+    ));
+    let aligned = clear_pictures(include_bytes!(
+        "../fixtures/vertical_container_picture_alignment_hancom.hwpx"
+    ));
+    assert_eq!((moved.len(), aligned.len()), (24, 22));
+}
+
+/// 쪽 트리에서 칸 상자와, 그려지는 차례대로 놓인 (그림인가, 상자) 목록.
+fn cell_and_order(doc: &DocumentCore) -> (BoundingBox, Vec<(bool, BoundingBox)>) {
+    fn walk(
+        node: &RenderNode,
+        cell: &mut Option<BoundingBox>,
+        order: &mut Vec<(bool, BoundingBox)>,
+    ) {
+        match &node.node_type {
+            RenderNodeType::TableCell(_) => *cell = Some(node.bbox),
+            RenderNodeType::TextRun(run) if run.is_vertical && !run.text.is_empty() => {
+                order.push((false, node.bbox))
+            }
+            RenderNodeType::Image(_) => order.push((true, node.bbox)),
+            _ => {}
+        }
+        for child in &node.children {
+            walk(child, cell, order);
+        }
+    }
+    let (mut cell, mut order) = (None, Vec::new());
+    let tree = doc.build_page_render_tree(0).unwrap();
+    walk(&tree.root, &mut cell, &mut order);
+    (cell.unwrap_or_default(), order)
+}
+
+/// 글자처럼 둔 그림이 든 낮은 칸에 글을 더 쳐도 글이 칸 밖으로 나가지 않는다.
+#[test]
+fn typing_beside_an_inline_picture_stays_in_the_cell() {
+    let (mut doc, para, control) = with_picture(true, 1, None);
+    doc.set_cell_properties_native(0, para, control, 0, r#"{"height":2700}"#)
+        .unwrap();
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, &"가나다라마바".repeat(12))
+        .unwrap();
+    let (cell, order) = cell_and_order(&doc);
+    assert_eq!(order.len(), 77);
+    for (_, b) in &order {
+        assert!(
+            b.x > cell.x - 0.6
+                && b.x + b.width < cell.x + cell.width + 0.6
+                && b.y > cell.y - 0.6
+                && b.y + b.height < cell.y + cell.height + 0.6,
+            "{b:?} {cell:?}"
+        );
+    }
+}
+
+/// 글이 그림을 피하지 못해도 그림에 가려 안 보이지 않는다. 글 앞으로 둔 그림만 글 위에 그린다.
+#[test]
+fn only_a_picture_in_front_of_text_covers_the_text() {
+    for cell in [false, true] {
+        for (wrap, last) in [("Square", false), ("InFrontOfText", true)] {
+            let (mut doc, para, control) = with_picture(cell, 1, Some((0, 0)));
+            wrap_picture(&mut doc, para, control, &json!({ "textWrap": wrap }));
+            let (_, order) = cell_and_order(&doc);
+            let image = order.iter().position(|(image, _)| *image).unwrap();
+            assert_eq!(image, if last { 4 } else { 0 }, "칸 {cell} {wrap}");
+        }
+    }
+}
+
+fn wrap_picture(doc: &mut HwpDocument, para: usize, control: usize, props: &Value) {
+    let path = json!([{ "controlIndex": control, "cellIndex": 0, "cellParaIndex": 0 }]);
+    doc.set_cell_picture_properties_by_path_native(
+        0,
+        para,
+        &path.to_string(),
+        0,
+        &props.to_string(),
+    )
+    .unwrap();
+}
+
+/// 그림을 왼쪽으로 옮기면(세로 위치가 커지면) 행은 그대로다.
+#[test]
+fn moving_a_floating_picture_left_keeps_the_row_height() {
+    for wrap in ["Square", "TopAndBottom"] {
+        let height = |offset| {
+            let (mut doc, para, control) = with_picture(true, 1, Some((0, 0)));
+            let props = json!({ "textWrap": wrap, "vertOffset": offset });
+            wrap_picture(&mut doc, para, control, &props);
+            cell_and_order(&doc).0.height
+        };
+        let (before, after) = (height(0), height(30000));
+        assert!(near(before, after), "{wrap}: {before} → {after}");
+    }
+}
+
