@@ -152,9 +152,10 @@ fn review_span(p: &Paragraph, a: usize, b: usize, format_only: bool) -> bool {
     let at = axis(p, a);
     let until = axis(p, b);
     // 모양만 바꾸거나 거절할 때는 글자 위치와 스타일 연결을 그대로 둔다.
-    if p.range_tags.iter().any(|r| {
-        at <= r.end && r.start <= until && !(format_only && r.char_style_id().is_some())
-    }) {
+    if p.range_tags
+        .iter()
+        .any(|r| at <= r.end && r.start <= until && !(format_only && r.char_style_id().is_some()))
+    {
         return false;
     }
     if p.controls
