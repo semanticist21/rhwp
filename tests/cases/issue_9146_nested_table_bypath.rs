@@ -8,7 +8,7 @@
 //!
 //! #9146: 평면 표 호출(`insertTableRow`, `mergeTableCells`, `setCellProperties`,
 //! `setTableProperties` 등)은 본문 표만 가리켜 표 안의 표나 글상자 안의 표를 고칠 수 없었다.
-//! 경로판 호출은 지정한 안쪽 표만 고치고, 잘못된 경로·개체 테두리 표·캡션 변경은 문서를
+//! 경로판 호출은 지정한 안쪽 표와 캡션을 고친다. 잘못된 경로나 소유 셀이 불명확한 테두리는 문서를
 //! 바꾸지 않고 거절하며, 글자처럼 취급 안쪽 표의 높이 변화에 맞춰 저장 줄과 뒤 문단 vpos를
 //! 옮긴다.
 
@@ -825,6 +825,30 @@ fn host_line(doc: &DocumentCore, para: usize, path: &Path) -> (i64, i64, Option<
             .and_then(|n| n.line_segs.first())
             .map(|s| s.vertical_pos),
     )
+}
+
+#[test]
+fn a_cell_height_edit_moves_the_stored_line_and_reports_the_outer_cell() {
+    let (doc, para, tables) = nested(1);
+    let mut doc = reopened(&doc.export_hwp_native().unwrap());
+    let path = &tables[1];
+    let outer = &mut doc.document_mut().sections[0].paragraphs[para];
+    host_paragraph_mut(outer, &path[..1]).line_segs[0].tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+    let (line, band, next) = host_line(&doc, para, path);
+    assert_eq!(line, band);
+    let height = table(&doc, para, path).common.height + 3600;
+    doc.set_cell_properties_by_path_native(0, para, path, 0, &format!(r#"{{"height":{height}}}"#))
+        .unwrap();
+    let (new_line, new_band, new_next) = host_line(&doc, para, path);
+    assert!(new_band > band);
+    assert_eq!(new_line, new_band);
+    assert_eq!(new_next.unwrap() - next.unwrap(), (new_band - band) as i32);
+    let log = json(&doc.serialize_event_log());
+    let event = log["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(event["type"], "CellTextChanged");
+    assert_eq!(event["para"], para);
+    assert_eq!(event["ctrl"], path[0].0);
+    assert_eq!(event["cell"], path[0].1);
 }
 
 #[test]

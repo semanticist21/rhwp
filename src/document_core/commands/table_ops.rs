@@ -1584,7 +1584,6 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let site = CellTable::from_path(path)?;
         let (&(control_idx, _, _), container) = path.split_last().unwrap();
-        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
         let parsed: serde_json::Value =
             serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
         let obj = parsed.as_object();
@@ -1618,6 +1617,38 @@ impl DocumentCore {
                 .and_then(|v| v.as_str())
                 .map(ToOwned::to_owned)
         };
+
+        if !container.is_empty() {
+            // 원본과 적용 후의 소유 관계를 모두 확인한 뒤에만 스타일·셀·실행 취소 기록을 바꾼다.
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            let cell = table
+                .cells
+                .get(cell_idx)
+                .ok_or_else(|| HwpError::RenderError("셀 인덱스 범위 초과".into()))?;
+            let projected = crate::model::table::Cell {
+                row: cell.row,
+                col: cell.col,
+                row_span: cell.row_span,
+                col_span: cell.col_span,
+                width: top_u32("width").unwrap_or(cell.width),
+                height: top_u32("height").unwrap_or(cell.height),
+                padding: crate::model::Padding {
+                    left: top_i16("paddingLeft").unwrap_or(cell.padding.left),
+                    top: top_i16("paddingTop").unwrap_or(cell.padding.top),
+                    ..cell.padding
+                },
+                ..Default::default()
+            };
+            let changed = projected.width != cell.width
+                || projected.height != cell.height
+                || projected.padding != cell.padding;
+            self.check_nested_border_paint(
+                section_idx,
+                parent_para_idx,
+                path,
+                changed.then_some((cell_idx, &projected)),
+            )?;
+        }
 
         let has_border_fill_change = super::border_paint_edit::KEYS
             .iter()
@@ -1885,11 +1916,27 @@ impl DocumentCore {
             (Some(prior), CellTable::Body(control_idx)) => {
                 self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior)?
             }
-            (Some(_), CellTable::Path(path)) => self.invalidate_resized_table_host(
-                section_idx,
-                parent_para_idx,
-                &path[..path.len() - 1],
-            )?,
+            (Some(prior), CellTable::Path(path)) => {
+                // 표가 저장 줄을 단독으로 차지하면 줄과 뒤 문단을 같은 양만큼 옮긴다.
+                let height = self
+                    .resolve_table_by_path(section_idx, parent_para_idx, path)?
+                    .common
+                    .height;
+                let host_idx = container.last().unwrap().2;
+                let paragraphs =
+                    self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+                if crate::document_core::tac_host_rows::move_host_row(
+                    paragraphs,
+                    host_idx,
+                    control_idx,
+                    i64::from(prior),
+                    i64::from(height),
+                )
+                .is_none()
+                {
+                    self.invalidate_resized_table_host(section_idx, parent_para_idx, container)?;
+                }
+            }
             (None, _) => {}
         }
         if needs_reflow {
@@ -2046,6 +2093,7 @@ impl DocumentCore {
             None
         };
 
+        self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         self.document.sections[section_idx].raw_stream = None;
         if self.batch_mode {
             self.mark_section_dirty(section_idx);
@@ -2307,7 +2355,7 @@ impl DocumentCore {
         end_col: u16,
         json: &str,
     ) -> Result<String, HwpError> {
-        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
+        self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         // [#5959] 역연산 기록 기준선 — 생성 전 스타일 테이블 길이·dirty 플래그와
         // 매칭 zone 의 이전 id(None 이면 신설)를 응답으로 돌려 undo 가 쓴다.
         let border_fill_len_before = self.document.doc_info.border_fills.len();
@@ -2356,9 +2404,7 @@ impl DocumentCore {
             });
         }
 
-        if path.len() > 1 {
-            self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
-        }
+        self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         self.document.sections[section_idx].raw_stream = None;
         if self.batch_mode {
             self.mark_section_dirty(section_idx);
@@ -2410,7 +2456,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         json: &str,
     ) -> Result<String, HwpError> {
-        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
+        self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         let site = CellTable::from_path(path)?;
         self.apply_cell_border_fill_ids_at(section_idx, parent_para_idx, site, json)
     }
@@ -2553,6 +2599,9 @@ impl DocumentCore {
         }
         self.rebuild_resolved_styles();
 
+        if let CellTable::Path(path) = site {
+            self.nested_table_properties_changed(section_idx, parent_para_idx, path);
+        }
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
         self.paginate_if_needed();
@@ -3709,7 +3758,7 @@ impl DocumentCore {
         json: &str,
     ) -> Result<String, HwpError> {
         use super::super::helpers::{json_bool, json_i16, json_i32, json_str, json_u32, json_u8};
-        self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
+        self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         let Some(&(control_idx, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         };
@@ -4169,7 +4218,7 @@ impl DocumentCore {
                 host,
                 None,
             );
-            self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
+            self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         } else if (caption_created || caption_changed)
             && self
                 .get_table_mut(section_idx, parent_para_idx, control_idx)?

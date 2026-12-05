@@ -2414,6 +2414,53 @@ fn reopened(c: &DocumentCore) -> [DocumentCore; 2] {
     ]
 }
 
+#[test]
+fn nested_painted_cell_geometry_rejects_only_edits_that_break_ownership() {
+    let (mut doc, path) = load_nested("nested-dash-image");
+    let table = nested(&doc, &path);
+    let cell = &table.cells[0];
+    let snapshot = |doc: &DocumentCore| {
+        (
+            serde_json::to_value(&doc.document().sections[0].paragraphs).unwrap(),
+            doc.serialize_event_log(),
+            doc.export_hwp_with_adapter_snapshot().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        )
+    };
+    let before = snapshot(&doc);
+    for patch in [
+        serde_json::json!({"width":cell.width+100}),
+        serde_json::json!({"height":cell.height+100}),
+        serde_json::json!({"paddingLeft":cell.padding.left+100}),
+        serde_json::json!({"paddingTop":cell.padding.top+100,"verticalAlign":2,"fillType":"solid","fillColor":"#ff0000"}),
+    ] {
+        assert!(
+            doc.set_cell_properties_by_path_native(0, 0, &path, 0, &patch.to_string())
+                .is_err(),
+            "{patch}"
+        );
+        assert_eq!(snapshot(&doc), before, "{patch}");
+    }
+    // 같은 폭과 소유 판정에 쓰이지 않는 여백은 허용한다. 다른 칸도 계속 편집할 수 있어야 한다.
+    let allowed = serde_json::json!({"width":cell.width,"paddingRight":cell.padding.right+100,"paddingBottom":cell.padding.bottom+100});
+    doc.set_cell_properties_by_path_native(0, 0, &path, 0, &allowed.to_string())
+        .unwrap();
+    doc.set_cell_properties_by_path_native(0, 0, &path, 1, r#"{"verticalAlign":2}"#)
+        .unwrap();
+    let expected = pieces(&table);
+    assert!(!expected.is_empty());
+    for saved in std::iter::once(&doc).chain(reopened(&doc).iter()) {
+        let after = nested(saved, &path);
+        assert_eq!(after.cells[0].padding.right, cell.padding.right + 100);
+        assert_eq!(after.cells[0].padding.bottom, cell.padding.bottom + 100);
+        assert_eq!(
+            after.cells[1].vertical_align,
+            rhwp::model::table::VerticalAlign::Bottom
+        );
+        assert_eq!(pieces(&after), expected);
+    }
+}
+
 /// 칸 안 표의 PDF 칸 테두리가 점선 그림·무늬 조각이라 실선과 같다고 증명할 수 없어도 한컴처럼
 /// 셀을 합친다. 합친 셀 안으로 사라진 변의 그림만 지우고, 나머지 변의 원본 그림은 같은 자리·같은
 /// 잘라내기 그대로 합친 셀로 옮긴다. 되돌리기와 HWP·HWPX 다시 열기도 그 상태를 지킨다.

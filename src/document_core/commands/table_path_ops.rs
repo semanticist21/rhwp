@@ -10,7 +10,7 @@ use crate::document_core::helpers::json_ok_with;
 use crate::document_core::tac_host_rows::{move_block_below, move_host_row};
 use crate::document_core::{DocumentCore, TableTransposeClipboard};
 use crate::error::HwpError;
-use crate::model::border_paint::{valid_paint, PaintRef, Resources};
+use crate::model::border_paint::{outside_binding, valid_paint, PaintRef, Resources};
 use crate::model::control::Control;
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::Paragraph;
@@ -256,11 +256,33 @@ impl DocumentCore {
         si: usize,
         pi: usize,
         path: &CellPath,
+        projected: Option<(usize, &crate::model::table::Cell)>,
     ) -> Result<bool, HwpError> {
+        if path.len() == 1 {
+            return Ok(false);
+        }
         let table = self.resolve_table_by_path(si, pi, path)?;
         let mut resources = Resources::new(&self.document.bin_data_content);
         let mut painted = false;
-        for cell in &table.cells {
+        let would_lose_owner = || {
+            HwpError::RenderError(
+                "셀 크기나 여백을 바꾸면 테두리 그림의 소유 셀을 확인할 수 없습니다".into(),
+            )
+        };
+        // 표 밖 그림은 표 전체의 셀 치수에 묶여 있다.
+        if projected.is_some() {
+            let parent = self.resolve_paragraph_by_path(si, pi, &path[..path.len() - 1])?;
+            if parent
+                .controls
+                .iter()
+                .filter_map(PaintRef::from_control)
+                .filter_map(outside_binding)
+                .any(|v| v.0 == table.common.instance_id)
+            {
+                return Err(would_lose_owner());
+            }
+        }
+        for (idx, cell) in table.cells.iter().enumerate() {
             for paint in cell
                 .paragraphs
                 .iter()
@@ -271,12 +293,16 @@ impl DocumentCore {
                     continue;
                 }
                 painted = true;
-                if path.len() > 1
-                    && valid_paint(table.common.instance_id, cell, paint, &mut resources).is_none()
-                {
+                if valid_paint(table.common.instance_id, cell, paint, &mut resources).is_none() {
                     return Err(HwpError::RenderError(
                         "테두리 그림의 소유 셀을 확인할 수 없습니다".into(),
                     ));
+                }
+                if let Some((_, next)) = projected.filter(|(target, _)| *target == idx) {
+                    if valid_paint(table.common.instance_id, next, paint, &mut resources).is_none()
+                    {
+                        return Err(would_lose_owner());
+                    }
                 }
             }
         }
@@ -294,10 +320,16 @@ impl DocumentCore {
         reflow: Reflow,
         edit: impl FnOnce(&mut Table) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
-        let painted = self.check_nested_border_paint(section_idx, parent_para_idx, path)?;
+        let painted = self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         // 표의 여유 높이는 유지하고 행 내용이 바뀐 만큼만 안쪽에서 바깥쪽으로 반영한다.
         let measurer = self.table_content_measurer();
-        let before: Vec<Option<(i64, i64)>> = (0..path.len())
+        // 크기 맞춤 등 표 전체의 치수를 직접 지정한 경우에는 그 값을 보존한다.
+        let levels = if matches!(reflow, Reflow::All) {
+            0
+        } else {
+            path.len()
+        };
+        let before: Vec<Option<(i64, i64)>> = (0..levels)
             .map(|depth| {
                 let declared = self
                     .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
@@ -317,6 +349,10 @@ impl DocumentCore {
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let counts = (table.row_count, table.col_count, table.cells.len());
         let cells = Self::reflow_targets(table, reflow);
+        if levels == 0 {
+            self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &cells);
+            return Ok(counts);
+        }
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
         // 안쪽에서 바깥쪽으로: 바깥 표의 행은 그 안에서 바뀐 칸 하나가 바뀐 만큼보다 더
         // 바뀔 수 없다. 측정기가 여러 겹 중첩 칸의 내용을 겹쳐 세는 경우에도 바깥 표가
@@ -556,6 +592,18 @@ impl DocumentCore {
         self.recompose_section(section_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
+    }
+
+    pub(super) fn nested_table_properties_changed(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &CellPath,
+    ) {
+        if path.len() > 1 {
+            self.mark_cell_control_dirty(section, para, path[0].0);
+            self.table_path_event(section, para, path);
+        }
     }
 
     fn table_path_event(&mut self, section: usize, para: usize, path: &[(usize, usize, usize)]) {
