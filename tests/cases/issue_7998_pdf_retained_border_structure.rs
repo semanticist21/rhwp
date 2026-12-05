@@ -2469,6 +2469,7 @@ fn nested_dashed_paint_merges_keeping_every_untouched_edge_exact() {
     for key in ["nested-dash-image", "nested-periodic-image"] {
         let (mut c, path) = load_nested(key);
         let table = nested(&c, &path);
+        assert_layout_on_grid(&c, &table, true, key);
         let before = pieces(&table);
         assert!(!before.is_empty(), "{key}: source paint is tagged");
         // 합치면 사라지는 변: 첫 줄 두 칸 사이의 세로선(x=첫 칸 너비).
@@ -2517,8 +2518,10 @@ fn nested_dashed_paint_merges_keeping_every_untouched_edge_exact() {
         assert_eq!(c.export_hwpx_native().unwrap(), original, "{key}: undo");
         assert_eq!(pieces(&nested(&c, &path)), before, "{key}: undo");
         for n in reopened(&c) {
-            assert_eq!(nested(&n, &path).cells.len(), 4, "{key}");
-            assert_eq!(pieces(&nested(&n, &path)), before, "{key}: undo reopened");
+            let t = nested(&n, &path);
+            assert_eq!(t.cells.len(), 4, "{key}");
+            assert_eq!(pieces(&t), before, "{key}: undo reopened");
+            assert_layout_on_grid(&n, &t, true, key);
         }
         // 다시 합쳐도 같은 결과다.
         c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)

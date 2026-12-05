@@ -2481,6 +2481,8 @@ pub(crate) fn cell_wrap_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
 pub(crate) fn para_overlay_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
     let offset = signed_hwpunit(common.vertical_offset);
     if !common.treat_as_char
+        // 셀 테두리는 음수 오프셋으로 안 여백을 상쇄해 칸 경계에 맞춘다.
+        && !crate::model::border_paint::is_cell_frame_attributes(common)
         && common.flow_with_text
         && common.vert_rel_to == VertRelTo::Para
         && matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
