@@ -1879,6 +1879,18 @@ impl DocumentCore {
 
     /// 페이지 좌표에서 문서 위치 찾기 (네이티브)
     pub fn hit_test_native(&self, page_num: u32, x: f64, y: f64) -> Result<String, HwpError> {
+        self.hit_test_within_native(page_num, x, y, None)
+    }
+
+    /// `within`(구역, 바깥 본문 문단, 셀 경로)을 주면 그 글에 머문다. 그 글이 든 글 뒤로 글상자는 그 위의
+    /// 글보다 먼저 받고, 다른 글 뒤로 글상자는 받지 않는다. 본문 글은 경로가 빈다.
+    pub fn hit_test_within_native(
+        &self,
+        page_num: u32,
+        x: f64,
+        y: f64,
+        within: Option<(usize, usize, &[(usize, usize, usize)])>,
+    ) -> Result<String, HwpError> {
         use crate::renderer::layout::{CellContext, CellPathEntry};
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
@@ -1916,6 +1928,8 @@ impl DocumentCore {
             // 소속 표 RenderNode id. 중첩 표에서 같은 cell_index가 반복되므로
             // TextRun과 TableCell bbox를 같은 표 단위로 묶는 데 사용한다.
             table_id: Option<u32>,
+            // 글을 그린 글상자 RenderNode id. 연결된 글상자의 글은 모두 첫 글상자 주소다.
+            textbox_id: Option<u32>,
         }
 
         /// 안내문(guide text) TextRun 정보 (char_start: None)
@@ -1950,6 +1964,7 @@ impl DocumentCore {
         /// (Rectangle/Ellipse/Path) 가 layout_textbox_content 로 자식에 텍스트를 가진 경우.
         /// 글상자 안 빈 영역 클릭 시 첫 paragraph 진입에 사용.
         struct TextBoxBboxInfo {
+            id: u32,
             section_index: usize,
             parent_para_index: usize,
             control_index: usize,
@@ -2054,12 +2069,13 @@ impl DocumentCore {
             // 표가 잘린 자리는 한컴처럼 클릭으로 고를 수 없다(Tab으로만 들어간다). 쪽에서 나뉜
             // 행의 칸도 위아래 clip 밖 줄은 그 쪽에 보이지 않으므로 고르지 않는다.
             current_clip: Option<(f64, f64, f64, f64)>,
+            current_textbox_id: Option<u32>,
         ) {
-            // 머리말·꼬리말은 본문 히트의 대상이 아니다. 그 안 표 칸·캡션의 셀 문맥은 머리말 문단
+            // 머리말·꼬리말·바탕쪽은 본문 히트의 대상이 아니다. 그 안 표 칸·캡션의 셀 문맥은 머리말 문단
             // 기준이라, 본문 주소로 돌려주면 본문에 없는 칸을 가리킨다(머리말 히트가 따로 찾는다).
             if matches!(
                 node.node_type,
-                RenderNodeType::Header | RenderNodeType::Footer
+                RenderNodeType::Header | RenderNodeType::Footer | RenderNodeType::MasterPage
             ) {
                 return;
             }
@@ -2107,9 +2123,14 @@ impl DocumentCore {
             // 노드가 layout_textbox_content 로 자식에 텍스트를 가진 경우. 외곽 도형 노드의
             // section/para/control 메타 + bbox 가 모두 채워져 있으므로 그대로 사용.
             // (글상자 안 빈 영역 클릭 시 첫 paragraph 진입에 사용)
+            let textbox_id = node
+                .textbox_source
+                .as_ref()
+                .map_or(current_textbox_id, |_| Some(node.id));
             if let Some((si, context)) = &node.textbox_source {
                 let outer = context.path.first().expect("글상자의 소유 경로");
                 textbox_bboxes.push(TextBoxBboxInfo {
+                    id: node.id,
                     section_index: *si,
                     parent_para_index: context.parent_para_index,
                     control_index: outer.control_index,
@@ -2228,6 +2249,7 @@ impl DocumentCore {
                             is_textbox: false,
                             column_index: col,
                             table_id: current_table_id,
+                            textbox_id,
                         });
                     } else {
                         // char_start: None → 안내문 TextRun
@@ -2257,6 +2279,7 @@ impl DocumentCore {
                     table_ctx.clone(),
                     child_cell_ctx.clone(),
                     clip,
+                    textbox_id,
                 );
             }
         }
@@ -2386,13 +2409,11 @@ impl DocumentCore {
             .to_string()
         }
 
-        /// 글이나 개체의 셀 경로가 그 글상자 안인지.
-        fn in_textbox(section_index: usize, ctx: &CellContext, tb: &TextBoxBboxInfo) -> bool {
-            tb.section_index == section_index
-                && tb.parent_para_index == ctx.parent_para_index
-                && tb.context.path.len() <= ctx.path.len()
-                && tb
-                    .context
+        /// 셀 경로 `ctx`가 칸이나 글상자 `outer`의 글이거나 그 안인지.
+        fn holds(outer: &CellContext, ctx: &CellContext) -> bool {
+            outer.parent_para_index == ctx.parent_para_index
+                && outer.path.len() <= ctx.path.len()
+                && outer
                     .path
                     .iter()
                     .zip(&ctx.path)
@@ -2400,9 +2421,13 @@ impl DocumentCore {
                     .all(|(i, (a, b))| {
                         a.control_index == b.control_index
                             && a.cell_index == b.cell_index
-                            && (i + 1 == tb.context.path.len()
-                                || a.cell_para_index == b.cell_para_index)
+                            && (i + 1 == outer.path.len() || a.cell_para_index == b.cell_para_index)
                     })
+        }
+
+        /// 글이나 개체가 그 글상자 안인지.
+        fn in_textbox(section_index: usize, ctx: &CellContext, tb: &TextBoxBboxInfo) -> bool {
+            tb.section_index == section_index && holds(&tb.context, ctx)
         }
 
         fn textbox_contains(tb: &TextBoxBboxInfo, x: f64, y: f64) -> bool {
@@ -2626,6 +2651,7 @@ impl DocumentCore {
             None,
             None,
             None,
+            None,
         );
         // 떠 있는 개체만 있는 빈 문단의 줄은 그리지 않지만 클릭하면 그 문단으로 간다.
         for line in tree.caret_only_lines() {
@@ -2635,6 +2661,7 @@ impl DocumentCore {
                 &mut guide_runs,
                 &mut cell_bboxes,
                 &mut textbox_bboxes,
+                None,
                 None,
                 None,
                 None,
@@ -2730,7 +2757,8 @@ impl DocumentCore {
         }
 
         // 한컴 12.30처럼 글 뒤로 글상자는 그 위의 본문·칸 글과 클릭을 나눠 받는다. 누른 줄에 가까운 글이,
-        // 같으면 누른 글자에 가까운 글이 받고, 글자가 겹치면 본문·칸 글이 먼저다.
+        // 같으면 누른 글자에 가까운 글이 받고, 글자가 겹치면 본문·칸 글이 먼저다. 글상자를 품은 칸이 아니면
+        // 누른 칸이 겹친 글과 상관없이 받는다.
         let is_behind = |tb: &TextBoxBboxInfo| {
             let Some((last, host)) = tb.context.path.split_last() else {
                 return false;
@@ -2751,6 +2779,29 @@ impl DocumentCore {
                     _ => false,
                 })
         };
+        let within = within.map(|(section, parent_para_index, path)| {
+            let ctx = CellContext {
+                parent_para_index,
+                path: path
+                    .iter()
+                    .map(
+                        |&(control_index, cell_index, cell_para_index)| CellPathEntry {
+                            control_index,
+                            cell_index,
+                            cell_para_index,
+                            text_direction: 0,
+                        },
+                    )
+                    .collect(),
+                in_textbox: false,
+            };
+            (section, (!path.is_empty()).then_some(ctx))
+        });
+        let pressed_cells: Vec<(usize, CellContext)> = cell_bboxes
+            .iter()
+            .filter(|cb| x >= cb.x && x <= cb.x + cb.w && y >= cb.y && y <= cb.y + cb.h)
+            .filter_map(|cb| Some((cb.section_index, cb.cell_context.clone()?)))
+            .collect();
         while let Some(index) = (0..textbox_bboxes.len())
             .filter(|&i| {
                 textbox_contains(&textbox_bboxes[i], x, y) && is_behind(&textbox_bboxes[i])
@@ -2764,73 +2815,101 @@ impl DocumentCore {
             let inside = |section: usize, ctx: Option<&CellContext>| {
                 ctx.is_some_and(|ctx| in_textbox(section, ctx, &tb))
             };
-            let holds_box =
-                |other: &TextBoxBboxInfo| in_textbox(tb.section_index, &tb.context, other);
-            // 글상자 위에 놓인 다른 글상자를 누르면 그 글상자가 받는다.
-            let covered = textbox_bboxes.iter().any(|other| {
-                textbox_contains(other, x, y)
-                    && !holds_box(other)
-                    && !inside(other.section_index, Some(&other.context))
-                    && !is_behind(other)
-            });
-            // 누른 자리에서 글상자와 겨루는 글: 그 자리의 칸이나 이 글상자를 품은 글상자의 글, 없으면 본문.
-            let host = cell_bboxes
+            // 연결된 글상자의 글은 주소가 아니라 그린 글상자로 가린다.
+            let own_boxes: Vec<u32> = textbox_bboxes
                 .iter()
-                .filter(|cb| x >= cb.x && x <= cb.x + cb.w && y >= cb.y && y <= cb.y + cb.h)
-                .filter(|cb| !inside(cb.section_index, cb.cell_context.as_ref()))
-                .filter_map(|cb| cb.cell_context.as_ref())
-                .chain(
-                    textbox_bboxes
-                        .iter()
-                        .filter(|other| holds_box(other))
-                        .map(|other| &other.context),
-                )
-                .max_by_key(|ctx| ctx.path.len());
-            let column = self.find_column_at_x(page_num, x);
-            let (own, rivals): (Vec<&RunInfo>, Vec<&RunInfo>) = runs
-                .iter()
-                .filter(|run| {
-                    inside(run.section_index, run.cell_context.as_ref())
-                        || match (host, &run.cell_context) {
-                            (Some(host), Some(ctx)) => same_text_container(ctx, host),
-                            (None, None) => {
-                                column.is_none()
-                                    || run.column_index.is_none()
-                                    || run.column_index == column
-                            }
-                            _ => false,
-                        }
-                })
-                .partition(|run| inside(run.section_index, run.cell_context.as_ref()));
-            // 누른 줄까지의 세로 거리와 그 줄 글자까지의 가로 거리. 줄은 다음 줄 앞의 줄 간격까지다.
-            let distance = |runs: &[&RunInfo]| {
-                runs.iter()
-                    .map(|run| {
-                        let bottom = run.bbox_y + run.bbox_h;
-                        let spacing = runs
-                            .iter()
-                            .map(|next| next.bbox_y - bottom)
-                            .filter(|gap| *gap >= 0.0)
-                            .fold(f64::MAX, f64::min);
-                        // 개체 자리만큼 벌어진 줄 사이는 줄 간격이 아니다.
-                        let spacing = if spacing <= run.bbox_h { spacing } else { 0.0 };
-                        // 빈 줄의 런은 줄 너비만큼 넓다.
-                        let width = if run.has_text { run.bbox_w } else { 0.0 };
-                        let gap =
-                            |at: f64, start: f64, end: f64| (start - at).max(at - end).max(0.0);
-                        (
-                            gap(y, run.bbox_y, bottom + spacing),
-                            gap(x, run.bbox_x, run.bbox_x + width),
-                        )
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+                .filter(|other| inside(other.section_index, Some(&other.context)))
+                .map(|other| other.id)
+                .chain([tb.id])
+                .collect();
+            let run_inside = |run: &RunInfo| match run.textbox_id {
+                Some(id) => own_boxes.contains(&id),
+                None => inside(run.section_index, run.cell_context.as_ref()),
             };
-            let wins = !covered
-                && match (distance(&own), distance(&rivals)) {
-                    (Some(own), Some(rival)) => own < rival,
-                    (own, _) => own.is_some(),
+            let wins = if let Some((section, within)) = &within {
+                inside(*section, within.as_ref())
+                    || runs.iter().any(|run| {
+                        run_inside(run)
+                            && run.section_index == *section
+                            && run
+                                .cell_context
+                                .as_ref()
+                                .zip(within.as_ref())
+                                .is_some_and(|(run, within)| same_text_container(run, within))
+                    })
+            } else {
+                let holds_box =
+                    |other: &TextBoxBboxInfo| in_textbox(tb.section_index, &tb.context, other);
+                // 글상자 위에 놓인 다른 글상자를 누르면 그 글상자가 받는다.
+                let covered = textbox_bboxes.iter().any(|other| {
+                    textbox_contains(other, x, y)
+                        && !holds_box(other)
+                        && !inside(other.section_index, Some(&other.context))
+                        && !is_behind(other)
+                });
+                // 누른 자리에서 글상자와 겨루는 글: 이 글상자를 품은 칸이나 글상자의 글, 없으면 본문.
+                let host = pressed_cells
+                    .iter()
+                    .map(|(_, cell)| cell)
+                    .chain(
+                        textbox_bboxes
+                            .iter()
+                            .filter(|other| holds_box(other))
+                            .map(|other| &other.context),
+                    )
+                    .max_by_key(|ctx| ctx.path.len());
+                let pressed_cell = pressed_cells
+                    .iter()
+                    .filter(|(section, cell)| {
+                        *section != tb.section_index || !holds(cell, &tb.context)
+                    })
+                    .map(|(section, cell)| inside(*section, Some(cell)))
+                    .reduce(|a, b| a && b);
+                let column = self.find_column_at_x(page_num, x);
+                let (own, others): (Vec<&RunInfo>, Vec<&RunInfo>) =
+                    runs.iter().partition(|run| run_inside(run));
+                let rivals: Vec<&RunInfo> = others
+                    .into_iter()
+                    .filter(|run| match (host, &run.cell_context) {
+                        (Some(host), Some(ctx)) => same_text_container(ctx, host),
+                        (None, None) => {
+                            column.is_none()
+                                || run.column_index.is_none()
+                                || run.column_index == column
+                        }
+                        _ => false,
+                    })
+                    .collect();
+                // 누른 줄까지의 세로 거리와 그 줄 글자까지의 가로 거리. 줄은 다음 줄 앞의 줄 간격까지다.
+                let distance = |runs: &[&RunInfo]| {
+                    runs.iter()
+                        .map(|run| {
+                            let bottom = run.bbox_y + run.bbox_h;
+                            let spacing = runs
+                                .iter()
+                                .map(|next| next.bbox_y - bottom)
+                                .filter(|gap| *gap >= 0.0)
+                                .fold(f64::MAX, f64::min);
+                            // 개체 자리만큼 벌어진 줄 사이는 줄 간격이 아니다.
+                            let spacing = if spacing <= run.bbox_h { spacing } else { 0.0 };
+                            // 빈 줄의 런은 줄 너비만큼 넓다.
+                            let width = if run.has_text { run.bbox_w } else { 0.0 };
+                            let gap =
+                                |at: f64, start: f64, end: f64| (start - at).max(at - end).max(0.0);
+                            (
+                                gap(y, run.bbox_y, bottom + spacing),
+                                gap(x, run.bbox_x, run.bbox_x + width),
+                            )
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
                 };
-            runs.retain(|run| inside(run.section_index, run.cell_context.as_ref()) == wins);
+                !covered
+                    && pressed_cell.unwrap_or_else(|| match (distance(&own), distance(&rivals)) {
+                        (Some(own), Some(rival)) => own < rival,
+                        (own, _) => own.is_some(),
+                    })
+            };
+            runs.retain(|run| run_inside(run) == wins);
             guide_runs.retain(|run| inside(run.section_index, run.cell_context.as_ref()) == wins);
             cell_bboxes.retain(|cb| inside(cb.section_index, cb.cell_context.as_ref()) == wins);
             textbox_bboxes

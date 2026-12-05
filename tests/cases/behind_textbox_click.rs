@@ -6,6 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
+use rhwp::wasm_api::HwpDocument;
 use serde_json::Value;
 
 #[derive(Debug, PartialEq)]
@@ -25,7 +26,11 @@ fn load(name: &str) -> DocumentCore {
 }
 
 fn press(core: &DocumentCore, x: f64, y: f64) -> At {
-    let hit: Value = serde_json::from_str(&core.hit_test_native(0, x, y).unwrap()).unwrap();
+    at(&core.hit_test_native(0, x, y).unwrap())
+}
+
+fn at(hit: &str) -> At {
+    let hit: Value = serde_json::from_str(hit).unwrap();
     let paragraph = hit["paragraphIndex"].as_u64().unwrap();
     match hit["cellPath"].as_array().map_or(0, Vec::len) {
         0 => Body(paragraph),
@@ -96,5 +101,106 @@ fn click_over_a_behind_text_box_with_little_text_goes_to_the_body() {
             .unwrap();
         assert_eq!(press(&core, 524.0, 292.0), Box(0), "{wrap}");
         assert_eq!(press(&core, 381.0, 347.0), Box(0), "{wrap}");
+    }
+}
+
+#[test]
+fn hit_within_a_text_stays_in_that_text() {
+    let core = load("body-and-cell.hwpx");
+    let within = |x, y, parent, path: &[(usize, usize, usize)]| {
+        at(&core
+            .hit_test_within_native(0, x, y, Some((0, parent, path)))
+            .unwrap())
+    };
+    let (body, text_box) = (&[][..], &[(0, 0, 0)][..]);
+    // 상자 글자만 있는 자리와 본문 글자가 덮은 자리.
+    assert_eq!(within(367.0, 207.0, 0, body), Body(3));
+    assert_eq!(within(367.0, 207.0, 1, text_box), Box(1));
+    assert_eq!(within(131.4, 204.3, 0, body), Body(3));
+    assert_eq!(within(131.4, 204.3, 1, text_box), Box(1));
+    // 칸 안 글상자.
+    assert_eq!(within(203.0, 488.6, 14, text_box), Cell(2));
+    assert_eq!(
+        within(147.0, 464.3, 14, &[(0, 0, 0), (0, 0, 0)]),
+        CellBox(1)
+    );
+}
+
+#[test]
+fn click_ignores_master_page_text() {
+    let core = load("master-page-box.hwp");
+    assert_eq!(press(&core, 200.0, 199.0), Body(0));
+}
+
+/// 본문 문단에 글 뒤로 글상자를 만든다.
+fn behind_box(doc: &mut HwpDocument, left: u32, width: u32, text: &str) {
+    let made: Value = serde_json::from_str(
+        &doc.create_shape_control(&format!(
+            r#"{{"sectionIdx":0,"paraIdx":0,"charOffset":0,"width":{width},"height":7000,"horzOffset":{left},"vertOffset":0,"treatAsChar":false,"textWrap":"BehindText","shapeType":"textbox"}}"#
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let index = |key: &str| made[key].as_u64().unwrap() as u32;
+    let (para, control) = (index("paraIdx"), index("controlIdx"));
+    doc.insert_text_in_cell(0, para, control, 0, 0, 0, text)
+        .unwrap();
+    let place = format!(
+        r#"{{"textWrap":"BehindText","horzRelTo":"Column","vertRelTo":"Para","horzOffset":{left},"vertOffset":0}}"#
+    );
+    doc.set_shape_properties(0, para, control, &place).unwrap();
+}
+
+fn control_boxes(core: &DocumentCore, kind: &str) -> Vec<Value> {
+    let layout: Value =
+        serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
+    layout["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|control| control["type"] == kind)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn click_reaches_the_text_in_the_second_of_two_linked_boxes() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document().unwrap();
+    behind_box(&mut doc, 0, 14000, &"가나다라마바사 ".repeat(60));
+    behind_box(&mut doc, 24000, 14000, "");
+    let linked = doc.link_text_boxes(0, 0, 2, 0, 3, false).unwrap();
+    assert!(linked.contains("ok"), "{linked}");
+    doc.insert_text(0, 0, 0, "본문").unwrap();
+    let boxes = control_boxes(&doc, "shape");
+    assert_eq!(boxes.len(), 2);
+    for shape in boxes {
+        let side = |key: &str| shape[key].as_f64().unwrap();
+        let (x, y) = (side("x") + side("w") / 2.0, side("y") + side("h") / 2.0);
+        assert_eq!(press(&doc, x, y), Box(0), "{shape}");
+    }
+}
+
+/// 표의 칸을 누르면 글상자 글이나 본문 글자가 겹쳐도 그 칸이다. 표가 글상자 위에 있든 안에 있든 같다.
+#[test]
+fn click_in_a_cell_stays_in_the_cell_over_box_or_body_letters() {
+    for (name, depth) in [("table-over-box.hwpx", 1), ("table-in-box.hwpx", 2)] {
+        let core = load(name);
+        let tables = control_boxes(&core, "table");
+        for cell in tables[0]["cells"].as_array().unwrap() {
+            let side = |key: &str| cell[key].as_f64().unwrap();
+            for part in [0.2, 0.4, 0.6, 0.8] {
+                let (x, y) = (side("x") + side("w") * part, side("y") + side("h") * part);
+                let hit: Value =
+                    serde_json::from_str(&core.hit_test_native(0, x, y).unwrap()).unwrap();
+                let path = hit["cellPath"].as_array().map_or(&[][..], Vec::as_slice);
+                assert_eq!(path.len(), depth, "{name} {x} {y} {hit}");
+                assert_eq!(
+                    path[depth - 1]["cellIndex"],
+                    cell["cellIdx"],
+                    "{name} {hit}"
+                );
+            }
+        }
     }
 }

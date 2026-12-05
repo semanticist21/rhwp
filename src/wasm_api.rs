@@ -4639,6 +4639,28 @@ impl HwpDocument {
         self.hit_test_native(page_num, x, y).map_err(|e| e.into())
     }
 
+    /// 주어진 글에 머물며 페이지 좌표에서 문서 위치를 찾는다. 그 글이 든 글 뒤로 글상자는 그 위의 글보다
+    /// 먼저 받고, 다른 글 뒤로 글상자는 받지 않는다. 본문 글은 `cell_path_json`이 빈 배열이다.
+    #[wasm_bindgen(js_name = hitTestWithin)]
+    pub fn hit_test_within(
+        &self,
+        page_num: u32,
+        x: f64,
+        y: f64,
+        section_idx: u32,
+        parent_para_idx: u32,
+        cell_path_json: &str,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(cell_path_json)?;
+        self.hit_test_within_native(
+            page_num,
+            x,
+            y,
+            Some((section_idx as usize, parent_para_idx as usize, &path)),
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 머리말/꼬리말 내 커서 위치의 픽셀 좌표를 반환한다.
     ///
     /// `preview_page_hint`: 편집 정의를 투영할 대표 페이지 힌트. Studio는 구역의 첫 페이지를
