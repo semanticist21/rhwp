@@ -403,6 +403,18 @@ fn wrap_picture(doc: &mut HwpDocument, para: usize, control: usize, props: &Valu
     .unwrap();
 }
 
+/// 한컴이 저장한 세로쓰기 칸의 자리차지 그림을 왼쪽으로 옮겨도 표가 커져 다음 쪽으로 밀리지 않는다.
+#[test]
+fn moving_a_stored_picture_left_keeps_the_table_on_its_page() {
+    let bytes = include_bytes!("../fixtures/vertical_container_pictures_hancom.hwpx");
+    for para in [6, 12] {
+        let mut doc = HwpDocument::from_bytes(bytes).unwrap();
+        let pages = doc.page_count();
+        wrap_picture(&mut doc, para, 0, &json!({ "vertOffset": 3750 }));
+        assert_eq!(doc.page_count(), pages, "{para}");
+    }
+}
+
 /// 그림을 왼쪽으로 옮기면(세로 위치가 커지면) 행은 그대로다.
 #[test]
 fn moving_a_floating_picture_left_keeps_the_row_height() {
@@ -418,3 +430,21 @@ fn moving_a_floating_picture_left_keeps_the_row_height() {
     }
 }
 
+/// 좁고 높은 칸에서도 그림을 아래로(가로 위치) 칸 너비보다 멀리 옮길 수 있고, 왼쪽으로는 칸 너비까지 옮긴다.
+/// 위 정렬 칸이라 위치 0이 안쪽 오른쪽 끝이다. 가운데·아래 정렬이면 원점이 글 덩이와 함께 왼쪽으로 간다.
+#[test]
+fn a_narrow_tall_cell_does_not_limit_the_way_down() {
+    let (mut doc, para, control) = with_picture(true, 1, Some((0, 0)));
+    let props = r#"{"width":6000,"verticalAlign":0}"#;
+    doc.set_cell_properties_native(0, para, control, 0, props)
+        .unwrap();
+    let top = drawn(&doc).1[0].y;
+    wrap_picture(&mut doc, para, control, &json!({ "horzOffset": 12000 }));
+    let image = drawn(&doc).1[0];
+    assert!(near(image.y - top, 160.0), "{top} → {image:?}");
+    // 왼쪽(세로 위치)으로는 칸 너비가 한계라 그림이 칸 안에 남는다.
+    wrap_picture(&mut doc, para, control, &json!({ "vertOffset": 100000 }));
+    let (cell, order) = cell_and_order(&doc);
+    let image = order.iter().find(|(image, _)| *image).unwrap().1;
+    assert!(image.x > cell.x - 0.6, "{image:?} {cell:?}");
+}

@@ -331,9 +331,11 @@ impl DocumentCore {
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
             return None;
         };
+        // 세로쓰기 칸 그림의 세로 위치는 왼쪽으로 가므로 표 줄을 내리지 않는다.
         let Some(Control::Picture(pic)) = table
             .cells
             .get(cell_idx)
+            .filter(|cell| cell.text_direction == 0)
             .and_then(|cell| cell.paragraphs.get(cell_para_idx))
             .and_then(|cell_para| cell_para.controls.get(inner_control_idx))
         else {
@@ -497,6 +499,7 @@ impl DocumentCore {
             HwpError::RenderError(format!("경로[0]: cells[{}] 범위 초과", cell_idx))
         })?;
 
+        let vertical_text = cell.text_direction != 0;
         let padding = cell.effective_padding(&table.padding);
         let inner_width = cell
             .width
@@ -514,15 +517,22 @@ impl DocumentCore {
             return Ok(());
         }
 
+        let across = (inner_width - pic.common.width as i64)
+            .max(0)
+            .min(i32::MAX as i64) as i32;
+        // 세로쓰기 칸에서는 가로 위치가 아래로, 세로 위치가 왼쪽으로 가므로 칸 너비는 세로 위치를 묶는다.
+        // 아래로는 행이 자랄 수 있어 그릴 때 칸 안에 맞춘다.
+        let (max_horz, max_vert) = if vertical_text {
+            (i32::MAX, across)
+        } else {
+            (across, i32::MAX)
+        };
         if clamp_horz {
-            let max_horz = (inner_width - pic.common.width as i64)
-                .max(0)
-                .min(i32::MAX as i64);
-            let horz = (pic.common.horizontal_offset as i32).clamp(0, max_horz as i32);
+            let horz = (pic.common.horizontal_offset as i32).clamp(0, max_horz);
             pic.common.horizontal_offset = horz as u32;
         }
         if clamp_vert {
-            let vert = (pic.common.vertical_offset as i32).max(0);
+            let vert = (pic.common.vertical_offset as i32).clamp(0, max_vert);
             pic.common.vertical_offset = vert as u32;
         }
         Ok(())
