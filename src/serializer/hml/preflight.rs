@@ -41,6 +41,13 @@ fn collect_with_equation_layout(
     implicit_equations: bool,
 ) -> Vec<HmlSaveBlocker> {
     let mut blockers = Vec::new();
+    if crate::model::document_link::read(document) != Ok(Default::default()) {
+        blockers.push(HmlSaveBlocker {
+            code: "HML_DOCUMENT_LINK",
+            xml_path: "/HWPML/HEAD".into(),
+            message: "연결 문서 설정을 유지하려면 HWP 또는 HWPX로 저장해 주세요.".into(),
+        });
+    }
     validate_metadata(document, metadata, &mut blockers);
     validate_resources(document, &mut blockers);
     validate_binary_data(document, &mut blockers);

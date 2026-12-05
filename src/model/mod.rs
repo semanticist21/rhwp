@@ -10,6 +10,7 @@ pub mod color;
 pub mod control;
 pub mod document;
 pub(crate) mod document_compatibility;
+pub(crate) mod document_link;
 pub mod event;
 pub mod footnote;
 pub mod forbidden_chars;

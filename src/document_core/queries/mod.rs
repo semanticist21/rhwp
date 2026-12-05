@@ -8,6 +8,7 @@ mod cursor_rect;
 pub(crate) mod doc_tree_nav;
 /// 한컴 문서 정보 창의 문서 요약·그림 정보·저작권·개체 수.
 pub mod document_info;
+mod document_link;
 /// [#3828] `explain` 명령 전용 집계(각주/미주 개수) — 다른 조회가 채우지 못하는 구멍.
 pub mod explain;
 /// [#gym] `explore` 명령의 어포던스 라우터 — 기존 조회 개수에서 문서별 행동 메뉴를 유도.
@@ -30,6 +31,7 @@ mod memo_reply_tests;
 mod memo_shape_query;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
 pub mod png_export;
+mod print_numbers;
 pub mod rendering;
 // [#3283] `grep` 이 같은 매칭 규칙(find_matches)을 쓰도록 크레이트 내부 공개.
 /// [프롬프트 주입 방패] 문서 본문을 nonce 격벽으로 감싸 LLM 에 안전하게 넘긴다 — 읽기 전용.

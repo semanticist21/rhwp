@@ -160,7 +160,9 @@ where
                 DocumentCompatibility::from_records(&doc.doc_info),
                 storage,
             )?;
-            write_doc_option(&mut w, doc.license_mark(), storage)?;
+            let link =
+                crate::model::document_link::read(doc).map_err(SerializeError::UnsupportedInput)?;
+            write_doc_option(&mut w, &link, doc.license_mark(), storage)?;
             write_track_change_config(&mut w, doc.doc_info.track_change_flags(), storage)?;
         }
     }
@@ -1726,6 +1728,7 @@ where
 /// HWP 원본의 저작권 표시(FileHeader)는 한컴 HWPX 저장본처럼 `hh:linkinfo` 뒤 `hh:licensemark`로 싣는다.
 fn write_doc_option<W: Write, S: crate::storage::Storage>(
     w: &mut Writer<W>,
+    link: &crate::model::document_link::DocumentLink,
     license: Option<(String, u32, u32)>,
     storage: &S,
 ) -> Result<(), SerializeError>
@@ -1733,12 +1736,7 @@ where
     S::Error: std::fmt::Display,
 {
     start_tag(w, "hh:docOption", storage)?;
-    empty_tag(
-        w,
-        "hh:linkinfo",
-        &[("path", ""), ("pageInherit", "0"), ("footnoteInherit", "0")],
-        storage,
-    )?;
+    empty_tag(w, "hh:linkinfo", &link.attributes(), storage)?;
     if let Some((kind, flag, lang)) = license {
         empty_tag(
             w,

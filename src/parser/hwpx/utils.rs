@@ -44,6 +44,46 @@ pub fn local_name<T: XmlNameBytes + ?Sized>(name: &T) -> &[u8] {
     }
 }
 
+/// 검증된 시작 태그에서 따옴표 안의 속성 값 범위를 찾는다. 다른 속성 값에 같은
+/// 이름이나 `>`가 있어도 그 값 전체를 건너뛰므로 문자열 치환으로 오인하지 않는다.
+pub(crate) fn raw_attribute_value_range(tag: &str, wanted: &str) -> Option<std::ops::Range<usize>> {
+    let bytes = tag.as_bytes();
+    let mut at = tag.find(char::is_whitespace)?;
+    loop {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        let key_start = at;
+        while bytes
+            .get(at)
+            .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'=')
+        {
+            at += 1;
+        }
+        let key = &tag[key_start..at];
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        if bytes.get(at) != Some(&b'=') {
+            return None;
+        }
+        at += 1;
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        let quote = *bytes.get(at)?;
+        if quote != b'\'' && quote != b'"' {
+            return None;
+        }
+        let value_start = at + 1;
+        at = value_start + bytes[value_start..].iter().position(|b| *b == quote)?;
+        if key == wanted {
+            return Some(value_start..at);
+        }
+        at += 1;
+    }
+}
+
 /// 속성 값을 String으로 변환 (XML 엔티티 unescape 포함).
 ///
 /// quick-xml 은 속성값을 **원문 그대로**(`&amp;` 등 이스케이프된 형태) 보관한다.

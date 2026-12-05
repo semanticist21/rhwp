@@ -156,8 +156,16 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     let mut track_changes = Vec::new();
     let mut track_authors = Vec::new();
 
+    let mut track_flags = 56;
     loop {
         match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e) | Event::Empty(ref e))
+                if e.local_name().as_ref() == "trackchageConfig" =>
+            {
+                if let Some(attr) = e.attributes().flatten().find(|a| a.key.as_ref() == "flags") {
+                    track_flags = parse_u32(&attr);
+                }
+            }
             Ok(Event::Start(ref e)) => {
                 let name = e.name();
                 let local = local_name(name.as_ref());
@@ -202,10 +210,6 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                     b"memoPr" => {
                         parse_memo_shape(e, &mut doc_info);
                     }
-                    b"linkinfo" => {
-                        parse_doc_option_linkinfo(e, &mut doc_info);
-                    }
-                    b"trackchageConfig" => parse_track_change_config(e, &mut doc_info),
                     b"trackChange" => track_changes.push(parse_track_change(e)),
                     b"trackChangeAuthor" => track_authors.push(parse_track_change_author(e)),
                     // [Task #1058 후속] BULLET 누락 시 한컴이 default 글머리표를 본문
@@ -242,10 +246,6 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
                     b"memoPr" => {
                         parse_memo_shape(e, &mut doc_info);
                     }
-                    b"linkinfo" => {
-                        parse_doc_option_linkinfo(e, &mut doc_info);
-                    }
-                    b"trackchageConfig" => parse_track_change_config(e, &mut doc_info),
                     b"trackChange" => track_changes.push(parse_track_change(e)),
                     b"trackChangeAuthor" => track_authors.push(parse_track_change_author(e)),
                     _ => {}
@@ -258,6 +258,14 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
         buf.clear();
     }
 
+    doc_info.hwpx_head_tail = extract_head_tail(xml);
+    if doc_info
+        .hwpx_head_tail
+        .as_deref()
+        .is_some_and(crate::model::document_link::has_xml_link)
+    {
+        insert_doc_option_records(&mut doc_info, track_flags);
+    }
     doc_props.section_count = 1; // content.hpf에서 갱신됨
 
     // HWP 검토자 번호는 레코드 순서(1부터)이고 HWPX 검토자 번호는 XML의 id다.
@@ -298,10 +306,6 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
         changes,
     );
 
-    // 문서 설정 tail(`</hh:refList>` ~ `</hh:head>`)을 원본 그대로 보존.
-    // compatibleDocument/docOption/trackchageConfig 등은 본문과 무관한 전역
-    // 설정이라 헤더 재생성 시 splice 로 무손실 복원한다.
-    doc_info.hwpx_head_tail = extract_head_tail(xml);
     // 사용자 금칙 문자는 HWP 레코드에도 옮겨 HWP로 저장해도 남게 한다.
     if let Some(lists) = doc_info
         .hwpx_head_tail
@@ -351,15 +355,71 @@ fn extract_memo_properties(xml: &str) -> Option<String> {
     Some(tail[..end].to_string())
 }
 
-/// HWPX 헤더 문자열에서 `</hh:refList>` 닫는 태그와 `</hh:head>` 사이 구간을
-/// 그대로 추출한다(빈 구간이면 `Some("")` — 원본에 설정이 없었음을 보존).
-/// 두 경계 마커가 없으면(비-HWPX/HWP5 경로) `None` 을 돌려 하드코딩 폴백.
+/// 참조 목록 뒤의 전역 설정을 원문 그대로 옮긴다. 머리에서만 선언한 별칭은
+/// 새 머리에도 연결이 남도록 docOption에 선언한다. 요소 안의 재선언이 우선한다.
 fn extract_head_tail(xml: &str) -> Option<String> {
-    const REF_END: &str = "</hh:refList>";
-    const HEAD_END: &str = "</hh:head>";
-    let start = xml.find(REF_END)? + REF_END.len();
-    let end = xml[start..].find(HEAD_END)? + start;
-    Some(xml[start..end].to_string())
+    use crate::model::document_link::HEAD_NS;
+    let mut reader = Reader::from_str(xml);
+    let mut start = None;
+    let mut aliases = Vec::new();
+    let mut declarations = Vec::new();
+    loop {
+        let at = reader.buffer_position() as usize;
+        let event = reader.read_event().ok()?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(tag) if tag.local_name().as_ref() == "head" => {
+                for attr in tag.attributes().flatten() {
+                    let key = attr.key.as_ref();
+                    if (key == "xmlns" || key.starts_with("xmlns:"))
+                        && key != "xmlns:hh"
+                        && attr_str(&attr) == HEAD_NS
+                    {
+                        aliases.push(key.to_owned());
+                    }
+                }
+            }
+            Event::Start(tag) | Event::Empty(tag) => {
+                if !empty {
+                    reader.read_to_end(tag.name()).ok()?;
+                }
+                match tag.local_name().as_ref() {
+                    "refList" => start = Some(reader.buffer_position() as usize),
+                    "compatibleDocument" => {
+                        start.get_or_insert(at);
+                    }
+                    "docOption" => {
+                        start.get_or_insert(at);
+                        for key in &aliases {
+                            if !tag
+                                .attributes()
+                                .flatten()
+                                .any(|a| a.key.as_ref() == key.as_str())
+                            {
+                                declarations.push((
+                                    at + 1 + tag.name().as_ref().len(),
+                                    format!(r#" {key}="{HEAD_NS}""#),
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::End(tag) if tag.local_name().as_ref() == "head" => {
+                let start = start?;
+                let mut tail = xml[start..at].to_owned();
+                for (pos, declaration) in declarations.into_iter().rev() {
+                    if pos >= start {
+                        tail.insert_str(pos - start, &declaration);
+                    }
+                }
+                return Some(tail);
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
 }
 
 /// `<head>`의 직접 자식만 읽는다. 다른 요소의 문자열·주석·하위 동명 요소는 무관하다.
@@ -387,18 +447,8 @@ fn parse_compatibility_target(xml: &str, parent_depth: usize) -> Option<Compatib
     }
 }
 
-fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut DocInfo) {
-    let mut page_inherit = false;
-    let mut footnote_inherit = false;
-
-    for attr in e.attributes().flatten() {
-        match attr.key.as_ref().as_bytes() {
-            b"pageInherit" => page_inherit = parse_bool(&attr),
-            b"footnoteInherit" => footnote_inherit = parse_bool(&attr),
-            _ => {}
-        }
-    }
-
+fn insert_doc_option_records(doc_info: &mut DocInfo, track_flags: u32) {
+    // 쪽·각주 번호 잇기는 _LinkDoc의 비트다. 인쇄 설정에 섞지 않는다.
     let mut data = Vec::with_capacity(80);
     data.extend_from_slice(&0x021c_u16.to_le_bytes());
     data.extend_from_slice(&1_u16.to_le_bytes());
@@ -412,8 +462,8 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
     let items = [
         (0x400a_u16, 0x0006_u16, 0_u32),
         (0x400e_u16, 0x0006_u16, 0_u32),
-        (0x4006_u16, 0x0006_u16, u32::from(page_inherit)),
-        (0x4010_u16, 0x0007_u16, u32::from(footnote_inherit)),
+        (0x4006_u16, 0x0006_u16, 0_u32),
+        (0x4010_u16, 0x0007_u16, 0_u32),
         (0x401a_u16, 0x0006_u16, 0_u32),
         (0x401d_u16, 0x0006_u16, 0_u32),
         (0x401f_u16, 0x0007_u16, 100_u32),
@@ -438,7 +488,7 @@ fn parse_doc_option_linkinfo(e: &quick_xml::events::BytesStart, doc_info: &mut D
     });
 
     let mut track_change = vec![0; 1032];
-    track_change[..4].copy_from_slice(&56_u32.to_le_bytes());
+    track_change[..4].copy_from_slice(&track_flags.to_le_bytes());
     doc_info.extra_records.push(RawRecord {
         tag_id: tags::HWPTAG_TRACKCHANGE,
         level: 1,
@@ -488,33 +538,6 @@ fn parse_track_change_author(e: &quick_xml::events::BytesStart) -> (Option<Strin
         }
     }
     (id, tc::author_record_from_hwpx(&author))
-}
-
-/// `<hh:trackchageConfig flags>` 를 HWP5 `HWPTAG_TRACKCHANGE` 첫 `u32` 에 싣는다.
-///
-/// 레코드는 `parse_doc_option_linkinfo` 가 한컴 기본값(56)으로 먼저 만든다 — 헤더에서
-/// `docOption` 이 `trackchageConfig` 앞에 온다. 한글 2024 는 HWPX 를 HWP 로 저장할 때 이
-/// 값을 그대로 옮긴다(exam_social 의 flags 를 0·1·2·4·8·16·24·32·40·48·56·64 로 바꿔
-/// 저장한 레코드가 모두 같은 값). 종전에는 56 을 고정해 `flags="0"` 문서가 HWP 저장에서
-/// 56 으로 바뀌었다.
-fn parse_track_change_config(e: &quick_xml::events::BytesStart, doc_info: &mut DocInfo) {
-    let Some(flags) = e
-        .attributes()
-        .flatten()
-        .find(|attr| attr.key.as_ref().as_bytes() == b"flags")
-        .map(|attr| parse_u32(&attr))
-    else {
-        return;
-    };
-    if let Some(record) = doc_info
-        .extra_records
-        .iter_mut()
-        .find(|r| r.tag_id == tags::HWPTAG_TRACKCHANGE)
-    {
-        if record.data.len() >= 4 {
-            record.data[..4].copy_from_slice(&flags.to_le_bytes());
-        }
-    }
 }
 
 fn parse_memo_shape(e: &quick_xml::events::BytesStart, doc_info: &mut DocInfo) {
@@ -3543,6 +3566,17 @@ mod tests {
 
     #[test]
     fn extract_head_tail_captures_settings_region() {
+        let ns = crate::model::document_link::HEAD_NS;
+        let aliased = format!(
+            r#"<hh:head xmlns:h="{ns}"><hh:refList/><h:docOption><h:linkinfo path="next.hwp"/></h:docOption></hh:head>"#
+        );
+        assert!(crate::model::document_link::has_xml_link(
+            &extract_head_tail(&aliased).unwrap()
+        ));
+        assert_eq!(
+            extract_head_tail("<hh:head><hh:refList/><hh:docOption/></hh:head>").as_deref(),
+            Some("<hh:docOption/>")
+        );
         let xml = r##"<hh:head><hh:beginNum/><hh:refList><hh:fontfaces/></hh:refList><hh:compatibleDocument targetProgram="HWP201X"><hh:layoutCompatibility/></hh:compatibleDocument><hh:trackchageConfig flags="56"/></hh:head>"##;
         assert_eq!(
             extract_head_tail(xml),

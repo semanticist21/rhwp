@@ -453,25 +453,33 @@ impl DocumentCore {
         }
         self.paginate_if_needed();
         if shape.numbering == FootnoteNumbering::RestartPage && !self.batch_mode {
-            for _ in 0..3 {
-                if !self.number_footnotes_per_page(section_idx) {
-                    break;
-                }
-                self.recompose_section(section_idx);
-                self.paginate();
-            }
+            self.renumber_page_footnotes(section_idx, 1);
         }
         self.invalidate_page_tree_cache();
     }
 
-    /// 쪽마다 각주를 1부터 센다. 번호가 바뀐 각주가 있으면 true.
-    fn number_footnotes_per_page(&mut self, section_idx: usize) -> bool {
+    pub(crate) fn renumber_page_footnotes(&mut self, section_idx: usize, first: u16) {
+        for _ in 0..3 {
+            if !self.number_footnotes_per_page(section_idx, first) {
+                break;
+            }
+            self.recompose_section(section_idx);
+            self.paginate();
+        }
+    }
+
+    /// 연결 인쇄에서 첫 쪽만 앞 문서 번호를 이을 수 있다. 이후 쪽은 1부터 센다.
+    fn number_footnotes_per_page(&mut self, section_idx: usize, first: u16) -> bool {
         let Some(pagination) = self.pagination.get(section_idx) else {
             return false;
         };
         let mut numbers = Vec::new();
-        for page in &pagination.pages {
-            let mut number = 0u16;
+        for (index, page) in pagination.pages.iter().enumerate() {
+            let mut number = if index == 0 {
+                first.saturating_sub(1)
+            } else {
+                0
+            };
             for note in &page.footnotes {
                 // 쪽을 넘어 이어지는 각주 조각은 번호를 다시 세지 않는다.
                 if note.fragment.is_some_and(|fragment| !fragment.draw_number) {

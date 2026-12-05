@@ -451,8 +451,16 @@ where
             .push(&mut extra_streams, summary)
             .map_err(storage_error)?;
     }
+    if let Some(link) = crate::model::document_link::converted_stream(doc)
+        .map_err(SerializeError::UnsupportedInput)?
+    {
+        storage
+            .push(&mut extra_streams, link)
+            .map_err(storage_error)?;
+    }
     // [#8374] Scripts 는 이 파일의 압축 비트를 따른다 — 원본과 형태가 다르면 맞춘다.
     for (path, bytes) in &mut extra_streams {
+        crate::model::document_link::clear_path_padding(path, bytes);
         if let Some(part) = crate::model::xml_template::Part::ALL
             .into_iter()
             .find(|p| p.matches_stream(path))

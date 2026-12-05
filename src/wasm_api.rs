@@ -9546,6 +9546,32 @@ impl HwpDocument {
         self.table_edit_at_cursor(list_id, op).map_err(|e| e.into())
     }
 
+    #[wasm_bindgen(js_name = getDocumentLink)]
+    pub fn get_document_link(&self) -> String {
+        self.core.document_link_json()
+    }
+
+    #[wasm_bindgen(js_name = setDocumentLink)]
+    pub fn set_document_link(&mut self, json: &str) -> Result<(), JsValue> {
+        self.core.set_document_link_json(json).map_err(Into::into)
+    }
+
+    #[wasm_bindgen(js_name = nextPrintFootnote)]
+    pub fn next_print_footnote(&self) -> Result<u16, JsValue> {
+        self.core.next_print_footnote().map_err(Into::into)
+    }
+
+    #[wasm_bindgen(js_name = continuePrintNumbers)]
+    pub fn continue_print_numbers(
+        &mut self,
+        page: Option<u32>,
+        footnote: Option<u16>,
+    ) -> Result<(), JsValue> {
+        self.core
+            .continue_print_numbers(page, footnote)
+            .map_err(Into::into)
+    }
+
     /// 문서 요약(제목·주제·지은이·날짜·키워드·기타·마지막 저장한 사람·만든 날짜·마지막 저장한 날짜) —
     /// 한컴 파일 > 문서 정보의 문서 요약·문서 통계 탭.
     #[wasm_bindgen(js_name = getDocumentSummary)]

@@ -74,8 +74,6 @@ pub(super) fn extract_contract_streams(
         scripts_default_jscript,
     ));
 
-    // 빈 연결에도 524바이트를 쓴다. 예제의 종료 문자 뒤에는 사용자 경로가 남아 있다.
-    streams.push(("/DocOptions/_LinkDoc".to_string(), vec![0; 524]));
     streams.push((
         "/Scripts/JScriptVersion".to_string(),
         FALLBACK_SCRIPTS_JSCRIPT_VERSION.to_vec(),

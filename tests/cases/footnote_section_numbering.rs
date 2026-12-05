@@ -123,3 +123,68 @@ fn section_after_a_page_restart_continues_from_two() {
     doc.insert_footnote_native(0, 1, end).unwrap();
     assert_saved(&doc, &[vec![1, 2, 1, 2, 3], vec![2, 3, 4]]);
 }
+
+#[test]
+fn linked_print_carries_both_numbers_through_a_document_without_notes() {
+    use rhwp::document_core::DocumentCore;
+    let mut middle = DocumentCore::new_empty();
+    middle.create_blank_document_native().unwrap();
+    middle.continue_print_numbers(Some(8), Some(12)).unwrap();
+    let page: Value = serde_json::from_str(&middle.get_page_info_native(0).unwrap()).unwrap();
+    assert_eq!(page["pageNumber"], 8);
+    assert_eq!(middle.next_print_footnote().unwrap(), 12);
+
+    let mut next = open("restart-5-empty.hwpx");
+    next.continue_print_numbers(None, Some(middle.next_print_footnote().unwrap()))
+        .unwrap();
+    assert_eq!(numbers(&next), [vec![], vec![12, 13]]);
+    assert_eq!(next.next_print_footnote().unwrap(), 14);
+}
+
+#[test]
+fn linked_print_preserves_explicit_page_and_footnote_restarts() {
+    use rhwp::model::control::AutoNumberType;
+    let mut doc = open("new-number-20.hwpx");
+    doc.insert_new_number_native(0, 3, 0, 42).unwrap();
+    doc.continue_print_numbers(Some(8), Some(12)).unwrap();
+    let page = |index| {
+        serde_json::from_str::<Value>(&doc.get_page_info_native(index).unwrap()).unwrap()
+            ["pageNumber"]
+            .clone()
+    };
+    assert_eq!(page(0), 8);
+    assert_eq!(page(1), 42);
+    assert_eq!(numbers(&doc), [vec![], vec![20, 21]]);
+    assert_eq!(doc.next_print_footnote().unwrap(), 22);
+
+    let mut empty = rhwp::document_core::DocumentCore::new_empty();
+    empty.create_blank_document_native().unwrap();
+    empty
+        .insert_new_number_of_kind_native(0, 0, 0, 30, AutoNumberType::Footnote)
+        .unwrap();
+    empty.continue_print_numbers(None, Some(12)).unwrap();
+    assert_eq!(empty.next_print_footnote().unwrap(), 30);
+}
+
+#[test]
+fn linked_print_starts_only_the_first_page_of_a_page_restart_section() {
+    let mut doc = open("page-restart-then-continue.hwpx");
+    doc.continue_print_numbers(None, Some(8)).unwrap();
+    assert_eq!(numbers(&doc), [vec![8, 9, 1, 2], vec![2, 3]]);
+    assert_eq!(doc.next_print_footnote().unwrap(), 4);
+}
+
+#[test]
+fn linked_print_checks_number_limits_before_changing_the_document() {
+    use rhwp::document_core::DocumentCore;
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_footnote_native(0, 0, 0).unwrap();
+    assert!(doc.continue_print_numbers(Some(65536), Some(10)).is_err());
+    assert!(doc.continue_print_numbers(Some(3), Some(0)).is_err());
+    assert_eq!(doc.next_print_footnote().unwrap(), 2);
+    let page: Value = serde_json::from_str(&doc.get_page_info_native(0).unwrap()).unwrap();
+    assert_eq!(page["pageNumber"], 1);
+    doc.continue_print_numbers(None, Some(u16::MAX)).unwrap();
+    assert!(doc.next_print_footnote().is_err());
+}

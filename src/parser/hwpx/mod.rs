@@ -666,35 +666,46 @@ fn parse_hwpx_package(
         .iter()
         .find(|(path, _)| path == "settings.xml")
         .and_then(|(_, bytes)| Document::hwpx_print_crop_mark(bytes));
-    if let Some(enabled) = crop_mark {
-        let mut found = false;
-        for record in &mut doc_info.extra_records {
-            if record.tag_id != crate::parser::tags::HWPTAG_DOC_DATA {
-                continue;
-            }
-            for pair in record.data.chunks_exact_mut(8) {
-                if u32::from_le_bytes(pair[..4].try_into().unwrap()) == 0x0006_401a {
-                    pair[4..].copy_from_slice(&u32::from(enabled).to_le_bytes());
-                    found = true;
+    let mut settings = [
+        (
+            crate::model::document::HWP5_DOC_DATA_KEY_PRINT_METHOD,
+            doc_info.print_method,
+        ),
+        (0x0006_401a, crop_mark.map(u32::from)),
+    ];
+    for record in &mut doc_info.extra_records {
+        if record.tag_id != crate::parser::tags::HWPTAG_DOC_DATA {
+            continue;
+        }
+        for pair in record.data.chunks_exact_mut(8) {
+            let key = u32::from_le_bytes(pair[..4].try_into().unwrap());
+            if let Some((_, value)) = settings.iter_mut().find(|(k, _)| *k == key) {
+                if let Some(value) = value.take() {
+                    pair[4..].copy_from_slice(&value.to_le_bytes());
                 }
             }
         }
-        if !found {
-            // linkInfo가 없는 HWPX도 유효한 DOC_DATA 매개변수 집합을 만든다.
-            let mut data = Vec::with_capacity(24);
-            for word in [0x021c_u16, 1, 0, 0x0207, 0x8000, 0x0207, 1, 0] {
-                data.extend_from_slice(&word.to_le_bytes());
-            }
-            data.extend_from_slice(&0x0006_401a_u32.to_le_bytes());
-            data.extend_from_slice(&u32::from(enabled).to_le_bytes());
-            doc_info
-                .extra_records
-                .push(crate::model::document::RawRecord {
-                    tag_id: crate::parser::tags::HWPTAG_DOC_DATA,
-                    level: 0,
-                    data,
-                });
+    }
+    let count = settings.iter().filter(|(_, value)| value.is_some()).count();
+    if count != 0 {
+        // linkInfo가 없는 HWPX도 유효한 DOC_DATA 매개변수 집합을 만든다.
+        let mut data = Vec::with_capacity(16 + 8 * count);
+        for word in [0x021c_u16, 1, 0, 0x0207, 0x8000, 0x0207, count as u16, 0] {
+            data.extend_from_slice(&word.to_le_bytes());
         }
+        for (key, value) in settings {
+            if let Some(value) = value {
+                data.extend_from_slice(&key.to_le_bytes());
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        doc_info
+            .extra_records
+            .push(crate::model::document::RawRecord {
+                tag_id: crate::parser::tags::HWPTAG_DOC_DATA,
+                level: 0,
+                data,
+            });
     }
 
     // BinData 목록을 DocInfo에 등록
