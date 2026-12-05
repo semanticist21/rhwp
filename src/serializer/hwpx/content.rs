@@ -7,7 +7,7 @@ use std::io::{Cursor, Write};
 
 use quick_xml::Writer;
 
-use super::utils::{empty_tag, end_tag, start_tag_attrs, text, write_xml_decl};
+use super::utils::{empty_tag, end_tag, start_tag_attrs, write_xml_decl};
 use super::SerializeError;
 
 /// BinData 엔트리 (manifest 등록용)
@@ -20,13 +20,6 @@ pub struct BinDataEntry {
     pub is_embedded: bool,
 }
 
-/// 원본 content.hpf 에서 `<opf:metadata> … </opf:metadata>` 블록(태그 포함)을
-/// 그대로 추출한다.
-///
-/// metadata 는 본문(섹션/BinData)과 무관한 저작자·일자·주제 정보라, manifest/spine 을
-/// IR 로 재생성하더라도 이 블록만은 원본을 보존해야 손실이 없다. self-closing
-/// (`<opf:metadata/>`) 형태도 처리한다. 형태를 인식하지 못하면 `None` 을 돌려
-/// 호출자가 하드코딩 기본값으로 폴백하도록 한다.
 /// [#3557] 원본 content.hpf 에서 `Scripts/` 항목의 `<opf:item .../>` 태그 원문과
 /// 그 id 목록을 추출한다 — 스크립트 파트는 IR 로 모델링되지 않으므로 매니페스트
 /// 참조도 원문 그대로 보존해야 패키지가 정합한다(zip 통과는 mod.rs).
@@ -84,7 +77,7 @@ pub fn write_content_hpf_with_scripts(
         section_hrefs,
         bin_data,
         master_items,
-        original_content_hpf,
+        (original_content_hpf, &[]),
         additional_scripts,
         &[],
         false,
@@ -96,7 +89,7 @@ pub(super) fn write_content_hpf_with_parts(
     section_hrefs: &[String],
     bin_data: &[BinDataEntry],
     master_items: &[(usize, String, String)],
-    original_content_hpf: Option<&[u8]>,
+    (original_content_hpf, streams): (Option<&[u8]>, &[(String, Vec<u8>)]),
     additional_scripts: &[(&str, &str)],
     auxiliary_parts: &[(&str, &str, &str)],
     memo_extended: bool,
@@ -145,38 +138,19 @@ pub(super) fn write_content_hpf_with_parts(
         ],
     )?;
 
-    // <opf:metadata> — 원본 블록이 있으면 그대로 splice(저작자/일자/주제 보존),
-    // 없으면(HWP5 등) 하드코딩 기본값으로 폴백.
-    if let Some(meta) = original_metadata {
-        // quick_xml Writer 가 동기 쓰기이므로 현재 위치에 raw 바이트를 직접 기록한다.
-        w.get_mut()
-            .write_all(meta.as_bytes())
-            .map_err(|e| SerializeError::XmlError(format!("metadata splice: {e}")))?;
-    } else {
-        start_tag_attrs(&mut w, "opf:metadata", &[])?;
-        empty_tag(&mut w, "opf:title", &[])?;
-        start_tag_attrs(&mut w, "opf:language", &[])?;
-        text(&mut w, "ko")?;
-        end_tag(&mut w, "opf:language")?;
-        start_tag_attrs(
-            &mut w,
-            "opf:meta",
-            &[("name", "creator"), ("content", "text")],
-        )?;
-        text(&mut w, "rhwp")?;
-        end_tag(&mut w, "opf:meta")?;
-        empty_tag(
-            &mut w,
-            "opf:meta",
-            &[("name", "CreatedDate"), ("content", "text")],
-        )?;
-        empty_tag(
-            &mut w,
-            "opf:meta",
-            &[("name", "ModifiedDate"), ("content", "text")],
-        )?;
-        end_tag(&mut w, "opf:metadata")?;
-    }
+    // HWPX 원문은 확장 속성까지 그대로 둔다. 원문이 없을 때만 HWP 요약을 옮긴다.
+    let converted;
+    let meta = match original_metadata {
+        Some(block) => block,
+        None => {
+            converted =
+                crate::document_core::queries::document_info::metadata_from_streams(streams);
+            &converted
+        }
+    };
+    w.get_mut()
+        .write_all(meta.as_bytes())
+        .map_err(|e| SerializeError::XmlError(format!("metadata splice: {e}")))?;
 
     // <opf:manifest>
     start_tag_attrs(&mut w, "opf:manifest", &[])?;
@@ -401,13 +375,13 @@ mod tests {
         );
     }
 
-    /// 원본이 없으면(HWP5 등) 하드코딩 metadata 로 폴백한다.
+    /// 원본이 없으면 작성자를 비워 둔다.
     #[test]
     fn metadata_falls_back_when_no_original() {
         let out = write_content_hpf(&["Contents/section0.xml".to_string()], &[], &[], None)
             .expect("serialize");
         let s = String::from_utf8(out).expect("utf8");
-        assert!(s.contains(r#"<opf:meta name="creator" content="text">rhwp</opf:meta>"#));
+        assert!(s.contains(r#"<opf:meta name="creator" content="text"/>"#));
         assert!(s.contains(r#"<opf:itemref idref="section0" linear="yes"/>"#));
     }
 

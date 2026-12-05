@@ -1,9 +1,7 @@
 //! 한컴 파일 > 문서 정보 창이 읽고 쓰는 값 — 문서 요약, 그림 정보, 저작권, 개체 수.
 //!
-//! 문서 요약은 HWP 의 `\u{5}HwpSummaryInformation`(OLE 속성 집합)과 HWPX 의
-//! `Contents/content.hpf` `<opf:metadata>` 두 곳에 있다. 직렬화기는 두 원문을 그대로
-//! 싣으므로(HWP 스트림 복사, HWPX metadata splice) 고칠 때는 두 원문을 함께 고친다.
-//! 그래야 HWP 로 연 문서를 HWPX 로(또는 거꾸로) 저장해도 요약이 따라간다.
+//! 같은 형식으로 저장할 때는 요약 원문을 보존한다. 다른 형식의 요약이 없으면
+//! 저장할 때 현재 값을 변환한다. 요약을 직접 편집할 때는 양쪽을 함께 고친다.
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -14,7 +12,7 @@ use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::bin_data::BinDataType;
 use crate::model::control::Control;
-use crate::model::document::{LICENSE_CCL_BIT, LICENSE_KOGL_BIT};
+use crate::model::document::{Document, LICENSE_CCL_BIT, LICENSE_KOGL_BIT};
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::ShapeObject;
 
@@ -77,13 +75,15 @@ const SUMMARY_HEADER: [u8; 48] = [
     0x61, 0x10, 0xD4, 0x11, 0xB4, 0xC6, 0x00, 0x60, 0x97, 0xC0, 0x9D, 0x8C, 0x30, 0x00, 0x00, 0x00,
 ];
 
+const SUMMARY_PATH: &str = "/\u{5}HwpSummaryInformation";
+
 fn is_summary_stream(path: &str) -> bool {
     path.trim_start_matches(['/', '\u{5}'])
         .eq_ignore_ascii_case("HwpSummaryInformation")
 }
 
 fn u32_at(d: &[u8], off: usize) -> Option<u32> {
-    d.get(off..off + 4)
+    d.get(off..off.checked_add(4)?)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -102,7 +102,7 @@ impl PropertySet {
         }
         let at = u32_at(data, 44)? as usize;
         let size = u32_at(data, at)? as usize;
-        let count = u32_at(data, at + 4)? as usize;
+        let count = u32_at(data, at.checked_add(4)?)? as usize;
         let table_end = 8usize.checked_add(count.checked_mul(8)?)?;
         if count > 4096 || at.checked_add(size)? > data.len() || table_end > size {
             return None;
@@ -170,7 +170,7 @@ fn prop_string(value: &[u8]) -> Option<String> {
     match u32_at(value, 0)? {
         VT_LPWSTR => {
             let units: Vec<u16> = value
-                .get(8..8 + cch.checked_mul(2)?)?
+                .get(8..8usize.checked_add(cch.checked_mul(2)?)?)?
                 .chunks_exact(2)
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .take_while(|u| *u != 0)
@@ -178,7 +178,7 @@ fn prop_string(value: &[u8]) -> Option<String> {
             Some(String::from_utf16_lossy(&units))
         }
         VT_LPSTR => {
-            let bytes = value.get(8..8 + cch)?;
+            let bytes = value.get(8..8usize.checked_add(cch)?)?;
             let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
             Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
         }
@@ -441,7 +441,14 @@ fn summary_from_metadata(block: &str) -> DocumentSummary {
             .map(|(_, v)| v.clone())
     };
     let text = |name: &str| Some(get(name).unwrap_or_default());
-    let time = |name: &str| get(name).filter(|v| iso_to_filetime(v).is_some());
+    // 한컴은 초 소수부와 시간대 오프셋도 쓴다. 문서 정보의 UTC 초 단위로 맞춘다.
+    let time = |name: &str| {
+        let date = chrono::DateTime::parse_from_rfc3339(&get(name)?).ok()?;
+        let utc = date
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        iso_to_filetime(&utc).map(|_| utc)
+    };
     DocumentSummary {
         title: text("title"),
         subject: text("subject"),
@@ -469,7 +476,7 @@ fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
         ("keyword", summary.keywords.as_deref()),
     ];
     fn element(name: &str, value: &str) -> String {
-        let escaped = quick_xml::escape::escape(value);
+        let escaped = crate::serializer::hwpx::utils::xml_escape(value);
         match (name, value.is_empty()) {
             ("title", true) => "<opf:title/>".into(),
             ("title", false) => {
@@ -551,6 +558,38 @@ fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
     out.push_str("</opf:metadata>");
     out.push_str(&block[copied..]);
     out
+}
+
+fn metadata_summary(doc: &Document) -> Option<DocumentSummary> {
+    let hpf = std::str::from_utf8(doc.hwpx_aux_entry(CONTENT_HPF)?).ok()?;
+    let (s, e) = metadata_range(hpf)?;
+    Some(summary_from_metadata(&hpf[s..e]))
+}
+
+fn stream_summary(streams: &[(String, Vec<u8>)]) -> Option<DocumentSummary> {
+    streams
+        .iter()
+        .find(|(path, _)| is_summary_stream(path))
+        .and_then(|(_, data)| summary_from_stream(data))
+}
+
+/// HWP 원본 스트림은 알 수 없는 속성까지 그대로 둔다. HWPX에서 넘어올 때만
+/// 현재 요약을 옮긴다. 작성자가 없는 문서에도 한컴이 읽는 빈 요약을 넣는다.
+pub(crate) fn missing_summary_stream(doc: &Document) -> Option<(String, Vec<u8>)> {
+    if doc
+        .extra_streams
+        .iter()
+        .any(|(path, _)| is_summary_stream(path))
+    {
+        return None;
+    }
+    doc.hwpx_aux_entry(CONTENT_HPF)?;
+    let summary = metadata_summary(doc).unwrap_or_else(|| summary_from_metadata(""));
+    Some((SUMMARY_PATH.into(), write_summary_stream(None, &summary)))
+}
+
+pub(crate) fn metadata_from_streams(streams: &[(String, Vec<u8>)]) -> String {
+    write_metadata(None, &stream_summary(streams).unwrap_or_default())
 }
 
 const CONTENT_HPF: &str = "Contents/content.hpf";
@@ -660,18 +699,8 @@ impl DocumentCore {
 
     /// 문서 요약을 읽는다. HWPX 의 metadata 가 있으면 그것을, 없으면 HWP 요약 스트림을 읽는다.
     pub fn document_summary(&self) -> DocumentSummary {
-        let doc = &self.document;
-        if let Some(block) = doc
-            .hwpx_aux_entry(CONTENT_HPF)
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .and_then(|hpf| metadata_range(hpf).map(|(s, e)| &hpf[s..e]))
-        {
-            return summary_from_metadata(block);
-        }
-        doc.extra_streams
-            .iter()
-            .find(|(path, _)| is_summary_stream(path))
-            .and_then(|(_, data)| summary_from_stream(data))
+        metadata_summary(&self.document)
+            .or_else(|| stream_summary(&self.document.extra_streams))
             .unwrap_or_else(|| summary_from_metadata(""))
     }
 
@@ -693,7 +722,7 @@ impl DocumentCore {
         }
         if !wrote {
             doc.extra_streams.push((
-                "/\u{5}HwpSummaryInformation".to_string(),
+                SUMMARY_PATH.to_string(),
                 write_summary_stream(None, &summary),
             ));
         }
@@ -998,6 +1027,79 @@ mod tests {
         assert_eq!(read.subject.as_deref(), Some(""));
         assert_eq!(read.created_at.as_deref(), Some("2010-02-06T10:09:42Z"));
         assert_eq!(read.last_saved_at, None);
+    }
+
+    #[test]
+    fn summary_converts_both_ways_without_editing_document_info() {
+        use crate::parser::parse_document;
+        use crate::serializer::{serialize_hwp, serialize_hwpx};
+
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/samples/hwpx/form-01.hwpx"
+        ))
+        .unwrap();
+        let mut doc = parse_document(&bytes).unwrap();
+        let hpf = &mut doc
+            .hwpx_aux_entries
+            .iter_mut()
+            .find(|(path, _)| path == CONTENT_HPF)
+            .unwrap()
+            .1;
+        let original = std::str::from_utf8(hpf).unwrap();
+        let (s, e) = metadata_range(original).unwrap();
+        let meta = r#"<opf:metadata xml:lang="ko"><opf:title>제목 &amp; 부제</opf:title><opf:meta name="creator">작성자</opf:meta><opf:meta name="lastsaveby">수정자</opf:meta><opf:meta name="CreatedDate">2025-03-01T12:00:00.031+09:00</opf:meta><opf:meta name="ModifiedDate">2026-01-01T00:00:00Z</opf:meta><opf:meta name="keyword">키워드</opf:meta><opf:meta name="subject">주제</opf:meta><opf:meta name="description">첫 줄
+둘째 줄</opf:meta><opf:meta name="date">날짜</opf:meta><opf:meta name="extension">추가</opf:meta></opf:metadata>"#;
+        *hpf = format!("{}{}{}", &original[..s], meta, &original[e..]).into_bytes();
+        let expected = summary_from_metadata(meta);
+        assert_eq!(expected.created_at.as_deref(), Some("2025-03-01T03:00:00Z"));
+
+        // 양식 자체의 예제 정보 대신 저장 직전 요약만 사용해야 한다.
+        let hwpx = parse_document(&serialize_hwpx(&doc).unwrap()).unwrap();
+        assert!(
+            std::str::from_utf8(hwpx.hwpx_aux_entry(CONTENT_HPF).unwrap())
+                .unwrap()
+                .contains(meta)
+        );
+        let hwp = parse_document(&serialize_hwp(&hwpx).unwrap()).unwrap();
+        let summaries: Vec<_> = hwp
+            .extra_streams
+            .iter()
+            .filter(|(p, _)| is_summary_stream(p))
+            .collect();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].0, SUMMARY_PATH);
+        assert_eq!(summaries[0].1, write_summary_stream(None, &expected));
+        let converted = parse_document(&serialize_hwpx(&hwp).unwrap()).unwrap();
+        assert_eq!(metadata_summary(&converted), Some(expected));
+
+        // 원본에서 요약을 지운 경우에도 이전 작성자나 예제의 다른 속성을 넣지 않는다.
+        let hpf = &mut doc
+            .hwpx_aux_entries
+            .iter_mut()
+            .find(|(path, _)| path == CONTENT_HPF)
+            .unwrap()
+            .1;
+        *hpf = std::str::from_utf8(hpf)
+            .unwrap()
+            .replace(meta, "<opf:metadata/>")
+            .into_bytes();
+        let blank = parse_document(&serialize_hwp(&doc).unwrap()).unwrap();
+        let bytes = &blank
+            .extra_streams
+            .iter()
+            .find(|(p, _)| p == SUMMARY_PATH)
+            .unwrap()
+            .1;
+        assert_eq!(
+            *bytes,
+            write_summary_stream(None, &summary_from_metadata(""))
+        );
+        let converted = parse_document(&serialize_hwpx(&blank).unwrap()).unwrap();
+        assert_eq!(
+            metadata_summary(&converted),
+            Some(summary_from_metadata(""))
+        );
     }
 
     #[test]

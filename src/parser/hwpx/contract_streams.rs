@@ -1,35 +1,8 @@
-//! [Task #852] HWPX → HWP OLE contract 스트림 변환
-//!
-//! 한컴 HWP 5.0 정답지는 다음 9 스트림 contract 를 요구한다:
-//!
-//! ```text
-//! FileHeader, DocInfo, BodyText/Section0,        // 본문 (rhwp 기본 작성)
-//! HwpSummaryInformation, DocOptions/_LinkDoc,    // 메타 (본 모듈)
-//! Scripts/DefaultJScript, Scripts/JScriptVersion, // 스크립트 (본 모듈)
-//! PrvImage, PrvText                              // 미리보기 (본 모듈)
-//! ```
-//!
-//! HWPX 컨테이너에 동등 데이터가 있으면 (Preview, Scripts) 변환·passthrough,
-//! 없으면 (HwpSummary, DocOptions/_LinkDoc, Scripts/JScriptVersion) 정적
-//! fallback (`saved/blank2010.hwp` 추출) 사용.
-//!
-//! Stage 2.1 = HWPX 컨테이너 → extra_streams (정공법, Preview/Scripts).
-//! Stage 2.2 (본 모듈) = 정적 fallback (HwpSummary/DocOptions/JScriptVersion).
+//! HWPX의 미리보기와 스크립트를 한컴 HWP 스트림으로 옮긴다.
+//! 문서 요약은 저장 시점의 content.hpf를 기준으로 cfb_writer가 만든다.
 
 use super::reader::HwpxReader;
 
-// [Task #852 Stage 2.2] 정적 fallback 자산.
-//
-// HWPX 컨테이너에 동등 데이터가 없는 contract 스트림 3 개를 `samples/form-01.hwp`
-// (한컴 정답지) 및 `saved/blank2010.hwp` 에서 사전 추출. 변환 결과가 한컴
-// 호환을 보장하기 위한 최소 contract.
-//
-// - hwp_summary_information.bin (461 B) — `samples/form-01.hwp` 추출.
-//   title/creator/subject 등 OLE Property Set. HWPX content.hpf opf:metadata
-//   기반 패치는 후속 task.
-// - scripts_jscript_version.bin (13 B) — `saved/blank2010.hwp` 추출.
-//   `cd 64 80 00 ...` 13 바이트 헤더.
-const FALLBACK_HWP_SUMMARY: &[u8] = include_bytes!("blank2010_assets/hwp_summary_information.bin");
 const FALLBACK_SCRIPTS_JSCRIPT_VERSION: &[u8] =
     include_bytes!("blank2010_assets/scripts_jscript_version.bin");
 /// [Task #852 Stage 2.2] HWPX 컨테이너에 `Scripts/sourceScripts` 가 없는 경우
@@ -49,15 +22,6 @@ pub(super) struct ContractStreams {
     pub streams: Vec<(String, Vec<u8>)>,
 }
 
-/// HWPX ZIP reader 로부터 contract 스트림 4 개를 추출/변환.
-///
-/// - `Preview/PrvText.txt` (UTF-8) → `/PrvText` (UTF-16 LE)
-/// - `Preview/PrvImage.png` → `/PrvImage` (passthrough)
-/// - `Scripts/sourceScripts` → `/Scripts/DefaultJScript` (zlib deflate)
-/// - `Scripts/headerScripts` → 정적 fallback 사용 (Stage 2.2)
-///
-/// HWPX 에 동등 파일이 없으면 해당 스트림은 생략. cfb_writer 가 한컴 정답지
-/// 와 비교하여 추가 fallback (HwpSummary / DocOptions/_LinkDoc) 가 필요.
 pub(super) fn extract_contract_streams(
     reader: &mut HwpxReader,
     max_preview_image_bytes: usize,
@@ -110,17 +74,6 @@ pub(super) fn extract_contract_streams(
         scripts_default_jscript,
     ));
 
-    // [Stage 2.2] HWPX 컨테이너에 동등 데이터가 없는 contract 3 스트림 fallback.
-    // 한컴 정답지가 모든 HWP 파일에 요구하는 최소 OLE Property Set / 메타.
-    //
-    // 주의: 스트림 경로는 OLE 표준의 `\x05` 선두 prefix (Property Set 표시) 가
-    // 정답지의 실제 이름이나, mini_cfb 가 path 형식으로 처리하므로 일반
-    // ASCII path 로 작성 후 한컴이 정상 인식. form-01 정답지의 실제 경로
-    // `\x05HwpSummaryInformation` 와 byte-level 차이는 Stage 2.3 검증.
-    streams.push((
-        "/HwpSummaryInformation".to_string(),
-        FALLBACK_HWP_SUMMARY.to_vec(),
-    ));
     // 빈 연결에도 524바이트를 쓴다. 예제의 종료 문자 뒤에는 사용자 경로가 남아 있다.
     streams.push(("/DocOptions/_LinkDoc".to_string(), vec![0; 524]));
     streams.push((

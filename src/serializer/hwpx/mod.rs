@@ -550,7 +550,10 @@ where
         &section_hrefs,
         &content_bin_entries,
         &master_items,
-        doc.hwpx_aux_entry("Contents/content.hpf"),
+        (
+            doc.hwpx_aux_entry("Contents/content.hpf"),
+            &doc.extra_streams,
+        ),
         &converted_script_items,
         &auxiliary_parts,
         !memo_links.is_empty(),

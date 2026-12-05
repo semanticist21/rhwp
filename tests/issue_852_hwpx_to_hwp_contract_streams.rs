@@ -101,7 +101,7 @@ fn form_01_keeps_nine_cfb_streams() {
         "/FileHeader",
         "/DocInfo",
         "/BodyText/Section0",
-        "/HwpSummaryInformation",
+        "/\u{5}HwpSummaryInformation",
         "/DocOptions/_LinkDoc",
         "/Scripts/DefaultJScript",
         "/Scripts/JScriptVersion",

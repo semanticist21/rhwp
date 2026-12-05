@@ -11,7 +11,7 @@ use super::HwpxError;
 /// Byte range of the package's direct metadata child (or a detached metadata
 /// block). Use XML event boundaries so comments, CDATA and quoted attribute
 /// values cannot truncate the bytes retained by the editor and serializer.
-pub(crate) fn metadata_range(xml: &str) -> Option<(usize, usize)> {
+pub fn metadata_range(xml: &str) -> Option<(usize, usize)> {
     let mut reader = Reader::from_str(xml);
     let mut in_package = false;
     loop {

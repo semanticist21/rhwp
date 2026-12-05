@@ -475,25 +475,35 @@ fn sanitize_summary_information(data: &mut [u8]) -> Vec<(String, String)> {
             continue;
         };
         match vt {
-            // VT_LPWSTR — UTF-16LE, cch 는 종단 NUL 을 포함한 문자 수.
-            0x1F => {
+            // 요약을 다른 형식으로 옮길 때 읽는 두 문자열 형식을 모두 지운다.
+            0x1F | 0x1E => {
                 let Some(cch) = u32_at(data, abs + 4).map(|v| v as usize) else {
                     continue;
                 };
+                let width = if vt == 0x1F { 2 } else { 1 };
                 let start = abs + 8;
-                let Some(raw) = data.get(start..start + cch * 2) else {
+                let Some(end) = cch.checked_mul(width).and_then(|n| start.checked_add(n)) else {
                     continue;
                 };
-                let units: Vec<u16> = raw
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .take_while(|u| *u != 0)
-                    .collect();
-                if units.is_empty() {
+                let Some(raw) = data.get_mut(start..end) else {
+                    continue;
+                };
+                if raw.iter().all(|b| *b == 0) {
                     continue;
                 }
-                removed.push((field.to_string(), String::from_utf16_lossy(&units)));
-                data[start..start + cch * 2].fill(0);
+                let value = if vt == 0x1F {
+                    let units: Vec<u16> = raw
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|u| *u != 0)
+                        .collect();
+                    String::from_utf16_lossy(&units)
+                } else {
+                    let len = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+                    String::from_utf8_lossy(&raw[..len]).into_owned()
+                };
+                removed.push((field.to_string(), value));
+                raw.fill(0);
                 data[abs + 4..abs + 8].copy_from_slice(&1u32.to_le_bytes());
             }
             // VT_FILETIME.
@@ -525,8 +535,7 @@ fn sanitize_hwpx_metadata(entry: &mut Vec<u8>) -> Option<String> {
     const NEUTRAL: &str =
         "<opf:metadata><opf:title/><opf:language>ko</opf:language></opf:metadata>";
     let text = String::from_utf8(entry.clone()).ok()?;
-    let open = text.find("<opf:metadata>")?;
-    let close = text[open..].find("</opf:metadata>")? + open + "</opf:metadata>".len();
+    let (open, close) = rhwp::parser::hwpx::content::metadata_range(&text)?;
     let before = text[open..close].to_string();
     if before == NEUTRAL {
         return None;
@@ -634,29 +643,16 @@ pub(super) fn edit_sanitize(args: &[String]) -> i32 {
     };
 
     let out_format = edit_output_format(&bytes, out_path.as_deref());
-    // HWPX 원본의 `/HwpSummaryInformation` 은 **파일에 없던** 계약 fallback 상수다
-    // (`parser::hwpx::contract_streams`). HWPX 로 저장하면 산출물에도 실리지 않으므로
-    // 손대지 않는다 — 없던 것을 지웠다고 보고하면 감사 기록이 거짓이 된다. HWP5 로
-    // 변환할 때만 실제 산출물에 들어가므로 그때는 지운다.
-    let source_is_hwpx = matches!(
-        rhwp::parser::detect_format(&bytes),
-        rhwp::parser::FileFormat::Hwpx
-    );
-    let touch_summary = !(source_is_hwpx && out_format == EditOutputFormat::Hwpx);
-
     let mut removed: Vec<(String, String)> = Vec::new();
     {
         let document = doc.document_mut();
 
-        // ① OLE 요약 정보 (HWP5 원본 · HWPX→HWP5 변환 계약 스트림).
-        if touch_summary {
-            for (path, data) in document.extra_streams.iter_mut() {
-                if !path
-                    .trim_start_matches(['/', '\u{5}'])
-                    .eq_ignore_ascii_case("HwpSummaryInformation")
-                {
-                    continue;
-                }
+        // ① OLE 요약 정보. 형식 변환은 저장할 때 지운 결과를 사용한다.
+        for (path, data) in &mut document.extra_streams {
+            if path
+                .trim_start_matches(['/', '\u{5}'])
+                .eq_ignore_ascii_case("HwpSummaryInformation")
+            {
                 removed.extend(sanitize_summary_information(data));
             }
         }
@@ -799,4 +795,33 @@ pub(super) fn edit_sanitize(args: &[String]) -> i32 {
         println!("  {field}: {before}");
     }
     EXIT_OK
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_summary_handles_xml_attributes_and_narrow_strings() {
+        let mut xml = br#"<opf:package><opf:metadata xml:lang="ko"><opf:meta name="creator"><![CDATA[private </opf:metadata>]]></opf:meta></opf:metadata><opf:manifest/></opf:package>"#.to_vec();
+        assert!(sanitize_hwpx_metadata(&mut xml)
+            .unwrap()
+            .contains("private"));
+        let clean = std::str::from_utf8(&xml).unwrap();
+        assert!(!clean.contains("private"));
+        assert!(clean.ends_with("<opf:manifest/></opf:package>"));
+
+        let mut stream = vec![0; 48];
+        stream[..2].copy_from_slice(&[0xfe, 0xff]);
+        stream[44..48].copy_from_slice(&48u32.to_le_bytes());
+        for n in [32u32, 1, 4, 16, 0x1e, 8] {
+            stream.extend(n.to_le_bytes());
+        }
+        stream.extend(b"private\0");
+        assert_eq!(
+            sanitize_summary_information(&mut stream),
+            vec![("author".to_string(), "private".to_string())]
+        );
+        assert_eq!(&stream[72..], &[0; 8]);
+    }
 }

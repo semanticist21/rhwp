@@ -445,6 +445,12 @@ where
     let mut extra_streams = storage
         .clone_record(&doc.extra_streams)
         .map_err(storage_error)?;
+    if let Some(summary) = crate::document_core::queries::document_info::missing_summary_stream(doc)
+    {
+        storage
+            .push(&mut extra_streams, summary)
+            .map_err(storage_error)?;
+    }
     // [#8374] Scripts 는 이 파일의 압축 비트를 따른다 — 원본과 형태가 다르면 맞춘다.
     for (path, bytes) in &mut extra_streams {
         if let Some(part) = crate::model::xml_template::Part::ALL
