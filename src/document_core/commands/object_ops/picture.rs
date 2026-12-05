@@ -2660,10 +2660,13 @@ impl DocumentCore {
                 );
 
                 let in_table_cell = in_table_cell && !in_note && !master_root;
-                let stored = if in_table_cell {
-                    self.cell_stored_lines(section_idx, para_idx, cell_path)
+                let (stored, bands) = if in_table_cell {
+                    (
+                        self.cell_stored_lines(section_idx, para_idx, cell_path),
+                        self.cell_float_bands(section_idx, para_idx, cell_path),
+                    )
                 } else {
-                    Vec::new()
+                    (Vec::new(), Vec::new())
                 };
                 let (new_ctrl_idx, logical_after) = {
                     self.touch_master_root(section_idx, para_idx, cell_path)?;
@@ -2721,7 +2724,7 @@ impl DocumentCore {
                         cell_para_idx,
                     );
                 }
-                self.wrap_cell_text_around_objects(section_idx, para_idx, cell_path);
+                self.release_cell_float_bands(section_idx, para_idx, cell_path, &bands);
                 self.keep_cell_lines_stored(section_idx, para_idx, cell_path, &stored);
                 self.mark_section_dirty(section_idx);
                 self.recompose_cell_host(section_idx, para_idx);

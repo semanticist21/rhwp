@@ -4341,7 +4341,7 @@ impl DocumentCore {
     }
 
     /// 경로가 끝나는 개체와 그 안의 칸 번호.
-    fn innermost_path_control(
+    pub(crate) fn innermost_path_control(
         &self,
         section_idx: usize,
         parent_para_idx: usize,

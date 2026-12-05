@@ -387,6 +387,42 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
+    /// 표 칸 문단마다 어울림 띠 줄인가. 표 칸이 아니면 비어 있다.
+    pub(crate) fn cell_float_bands(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Vec<bool> {
+        if !matches!(
+            self.innermost_path_control(section_idx, parent_para_idx, path),
+            Some((Control::Table(_), _))
+        ) {
+            return Vec::new();
+        }
+        self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+            .map(|paras| paras.iter().map(|para| para.layout_float_band).collect())
+            .unwrap_or_default()
+    }
+
+    /// 다시 짜기는 띠 표지를 지우고 띠가 내린 자리에서 줄을 쌓는다. 표지를 되살려 둘레 감싸기가 개체가
+    /// 남은 띠는 다시 내고 개체가 떠난 띠는 풀어 제자리로 올리게 한다.
+    pub(crate) fn release_cell_float_bands(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        bands: &[bool],
+    ) {
+        if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+        {
+            for (para, _) in paras.iter_mut().zip(bands).filter(|(_, &band)| band) {
+                para.layout_float_band = true;
+            }
+        }
+        self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
+    }
+
     /// 저장 줄이 있던 칸 문단은 개체를 넣고 뺀 뒤에도 저장 줄로 둔다. 개체 둘레로 다시 짠 줄은
     /// 견본 줄 없이 합성 표지를 달고 나오는데, 저장기는 합성 줄을 싣지 않고 다시 연 표는 저장 줄
     /// 없는 칸을 표 높이로 늘리지 않는다(표 높이로 늘어난 행이 다시 열면 준다).
@@ -2008,7 +2044,9 @@ impl DocumentCore {
             self.reflow_footnote_paragraph(section_idx, parent_para_idx, note_ctrl, note_para);
         } else if room_changed {
             if let Some(&(_, _, cell_para)) = path.last() {
+                let bands = self.cell_float_bands(section_idx, parent_para_idx, &path);
                 self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para);
+                self.release_cell_float_bands(section_idx, parent_para_idx, &path, &bands);
                 self.recalculate_cell_paragraph_vpos_by_path(
                     section_idx,
                     parent_para_idx,
@@ -2135,6 +2173,7 @@ impl DocumentCore {
         let path = Self::parse_cell_path_json(cell_path_json)?;
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let stored = self.cell_stored_lines(section_idx, parent_para_idx, &path);
+        let bands = self.cell_float_bands(section_idx, parent_para_idx, &path);
         let deleted_table;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -2167,10 +2206,20 @@ impl DocumentCore {
         // 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다.
         let cell_para_idx = path.last().map_or(0, |entry| entry.2);
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
+        self.release_cell_float_bands(section_idx, parent_para_idx, &path, &bands);
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
-        self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
+        // 표 칸은 개체 높이만큼 내려가 있던 뒤 문단을 다시 쌓는다.
+        if !bands.is_empty() {
+            self.recalculate_cell_paragraph_vpos_by_path(
+                section_idx,
+                parent_para_idx,
+                &path,
+                cell_para_idx,
+                None,
+            );
+        }
         self.keep_cell_lines_stored(section_idx, parent_para_idx, &path, &stored);
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;

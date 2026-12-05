@@ -560,6 +560,78 @@ fn a_row_stretched_by_the_table_size_survives_saving_after_a_cell_picture() {
 }
 
 #[test]
+fn deleting_a_cell_picture_returns_the_table_to_its_loaded_height() {
+    // 칸 줄을 저장 줄로 두면 그림이 내린 줄 자리(어울림 띠, 글자처럼 그림 줄 뒤 문단)가 지운 뒤에도,
+    // 어울림 그림을 글자처럼으로 바꾼 뒤에도 그대로 남아 표가 그림을 넣었을 때 높이로 머물렀다.
+    for (file, inline) in [
+        (
+            "tests/fixtures/stored_inline_table_suffix/two-digits-table-wrap-2020.hwp",
+            false,
+        ),
+        (
+            "tests/fixtures/issue_6874/seizure-list-candidate.hwpx",
+            false,
+        ),
+        (
+            "tests/fixtures/issue9276-windows-direct-pdf/guide.hwpx",
+            true,
+        ),
+        // 어울림으로 넣어 띠가 내린 줄을 글자처럼으로 바꾼 뒤 지운다.
+        (
+            "tests/fixtures/stored_inline_table_suffix/two-digits-wrap-2020.hwp",
+            true,
+        ),
+    ] {
+        let mut doc = DocumentCore::from_bytes(&std::fs::read(file).expect("견본")).expect("열기");
+        let (para, control, height, _) = declared(&doc);
+        let loaded = drawn_height(&doc);
+        let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_picture_in_cell_native(
+                0,
+                para,
+                0,
+                &[(control, 0, 0)],
+                &PNG,
+                7664,
+                7664,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기"),
+        )
+        .expect("JSON");
+        let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+        let props = format!("{{\"vertOffset\":0,\"treatAsChar\":{inline}}}");
+        doc.set_cell_picture_properties_by_path_native(0, para, &path, picture, &props)
+            .expect("그림 속성");
+        doc.delete_cell_picture_control_by_path_native(0, para, &path, picture)
+            .expect("그림 지우기");
+        assert_eq!(declared(&doc).2, height, "{file}: 표 높이");
+        let drawn = drawn_height(&doc);
+        assert!(
+            (drawn - loaded).abs() <= 0.5,
+            "{file}: 지운 뒤 {drawn:.1}, 처음 {loaded:.1}"
+        );
+        let saved = if file.ends_with(".hwpx") {
+            doc.export_hwpx_native().expect("HWPX 저장")
+        } else {
+            doc.export_hwp_native().expect("HWP 저장")
+        };
+        let reopened = DocumentCore::from_bytes(&saved).expect("다시 열기");
+        let drawn = drawn_height(&reopened);
+        assert!(
+            (drawn - loaded).abs() <= 0.5,
+            "{file}: 다시 연 표 {drawn:.1}, 처음 {loaded:.1}"
+        );
+    }
+}
+
+#[test]
 fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().expect("빈 문서");
