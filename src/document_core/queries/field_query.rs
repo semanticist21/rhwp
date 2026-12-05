@@ -352,13 +352,28 @@ impl DocumentCore {
         if old.is_empty() || old == new {
             return rename(self);
         }
-        let path = |name: &str| format!("?{};", name.replace('\\', "\\\\").replace(';', "\\;"));
+        // 한글은 책갈피의 첫 #을 개체 번호와 구별한다. 구버전이 그대로 쓴 #도 찾는다.
+        let path = |name: &str| {
+            let prefix = if name.starts_with('#') { "?\\" } else { "?" };
+            format!(
+                "{prefix}{};",
+                name.replace('\\', "\\\\").replace(';', "\\;")
+            )
+        };
         let old_prefix = format!("{}6;", path(old));
+        let legacy_prefix = old_prefix
+            .strip_prefix(r"?\#")
+            .map(|tail| format!("?#{tail}"));
+        let matching_prefix = |command: &str| {
+            std::iter::once(old_prefix.as_str())
+                .chain(legacy_prefix.as_deref())
+                .find(|prefix| command.starts_with(*prefix))
+        };
         let new_path = path(new);
         // 같은 문단에 번호가 겹치는 필드가 있어도 각 범위를 한 번씩만 고친다.
         let mut targets = std::collections::BTreeSet::new();
         for target in self.field_targets_native() {
-            if target.field_type != "crossref" || !target.command.starts_with(&old_prefix) {
+            if target.field_type != "crossref" || matching_prefix(&target.command).is_none() {
                 continue;
             }
             let mut path = target.cell_path;
@@ -395,9 +410,10 @@ impl DocumentCore {
                         if field.field_type != FieldType::CrossRef {
                             continue;
                         }
-                        let Some(rest) = field.command.strip_prefix(&old_prefix) else {
+                        let Some(prefix) = matching_prefix(&field.command) else {
                             continue;
                         };
+                        let rest = &field.command[prefix.len()..];
                         let show_name = rest.starts_with("1;");
                         field.command = format!("{new_path}6;{rest}");
                         field.raw_parameters_xml = None;

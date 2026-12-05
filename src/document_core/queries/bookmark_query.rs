@@ -1739,15 +1739,22 @@ mod tests {
         use crate::model::control::{Field, FieldType, Parameter, ParameterList};
 
         let mut core = two_blocks();
+        let bookmark = core
+            .collect_bookmarks()
+            .into_iter()
+            .find(|b| b.name == "한")
+            .unwrap();
+        core.rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "#42")
+            .unwrap();
         let param = |key: &str, value: &str| Parameter::String {
             name: Some(key.into()),
             value: value.into(),
             preserve_space: false,
         };
         for (id, path, content, text) in [
-            (51, "?한;", 1, "한"),
-            (52, "?한;", 0, "1"),
-            (53, "other.hwp?한;", 1, "한"),
+            (51, r"?\#42;", 1, "#42"),
+            (52, "?#42;", 0, "1"),
+            (53, "other.hwp?\\#42;", 1, "한"),
         ] {
             let command = format!("{path}6;{content};1;0;");
             let field = Field {
@@ -1770,7 +1777,7 @@ mod tests {
         let bookmark = core
             .collect_bookmarks()
             .into_iter()
-            .find(|b| b.name == "한")
+            .find(|b| b.name == "#42")
             .unwrap();
         core.rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "#새;이름")
             .unwrap();
@@ -1781,9 +1788,9 @@ mod tests {
             let copy = DocumentCore::from_bytes(&bytes).unwrap();
             let fields = copy.field_targets_native();
             for (id, command, value) in [
-                (51, r"?#새\;이름;6;1;1;0;", "#새;이름"),
-                (52, r"?#새\;이름;6;0;1;0;", "1"),
-                (53, "other.hwp?한;6;1;1;0;", "한"),
+                (51, r"?\#새\;이름;6;1;1;0;", "#새;이름"),
+                (52, r"?\#새\;이름;6;0;1;0;", "1"),
+                (53, "other.hwp?\\#42;6;1;1;0;", "한"),
             ] {
                 let field = fields.iter().find(|f| f.field_id == id).unwrap();
                 assert_eq!(field.command, command);
@@ -1795,7 +1802,7 @@ mod tests {
         assert!(fields
             .iter()
             .any(|c| matches!(c, Control::Field(f) if f.field_id == 51
-            && f.parameters.items.contains(&param("RefPath", r"?#새\;이름;")))));
+            && f.parameters.items.contains(&param("RefPath", r"?\#새\;이름;")))));
     }
 
     /// 두 블록 책갈피의 문서: 한 문단 블록 "한"(0,2)-(0,5)과 두 문단에 걸친 "여러"(0,6)-(1,3).
