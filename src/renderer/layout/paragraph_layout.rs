@@ -6267,6 +6267,7 @@ impl LayoutEngine {
         let first_node = col_node.children.len();
         let caption_ctx = cell_ctx.clone();
         let y = self.layout_composed_paragraph_lines(
+            reflow_picture_lead,
             tree,
             col_node,
             composed,
@@ -6387,6 +6388,7 @@ impl LayoutEngine {
     #[allow(clippy::too_many_arguments)]
     fn layout_composed_paragraph_lines(
         &self,
+        reflow_picture_lead: Option<super::table_inline_picture_origin::ReflowPictureLead>,
         tree: &mut PageLayoutContext,
         col_node: &mut RenderNode,
         composed: &ComposedParagraph,
