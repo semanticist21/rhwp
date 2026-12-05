@@ -5298,7 +5298,10 @@ let body_height=match nested_body_heights
                                     )
                                     .occupied_before()
                                 };
-                                return (para_flow_heights[pi] - before).max(0.0);
+                                // 세로쓰기 칸은 가로 흐름 높이를 재지 않아 값이 없다.
+                                return (para_flow_heights.get(pi).copied().unwrap_or(0.0)
+                                    - before)
+                                    .max(0.0);
                             }
                             // [#8427] 개체가 이 문단 기준(vert=문단)이면 한/글은 개체를 문단
                             // 앞 간격 **전** 원점에 놓는다(30396 18쪽: 문단 앞 간격 500HU 인

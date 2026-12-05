@@ -101,6 +101,7 @@ use crate::model::paragraph::Paragraph;
 use crate::model::shape::{Caption, CommonObjAttr, DrawingObjAttr, ShapeObject, TextBox};
 use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use crate::model::style::{Alignment, FillType};
+use crate::renderer::render_normalization::vertical_objects;
 
 /// 묶음 자식의 AABB에서 부호 있는 점 좌표 원점과 배율을 복원한다.
 /// 음수 축의 원점은 오른쪽/아래쪽 변이다. 상자·텍스트 소속은 이동하지 않고
@@ -4636,6 +4637,7 @@ impl LayoutEngine {
                 control_index,
                 parent_cell_path,
                 Some(slice),
+                bin_data_content,
             );
             if !textbox_node.children.is_empty() {
                 Self::settle_textbox_clip(&mut textbox_node, shape_node.bbox);
@@ -4735,6 +4737,7 @@ impl LayoutEngine {
                     control_index,
                     parent_cell_path,
                     None,
+                    bin_data_content,
                 );
             } else {
                 // 이 텍스트박스는 연결된 텍스트박스의 타겟: 오버플로우 문단 렌더링
@@ -4865,6 +4868,7 @@ impl LayoutEngine {
                 control_index,
                 parent_cell_path,
                 None,
+                bin_data_content,
             );
             if !textbox_node.children.is_empty() {
                 if parent_treat_as_char {
@@ -6238,6 +6242,7 @@ impl LayoutEngine {
         control_index: usize,
         parent_cell_path: &[CellPathEntry],
         linked: Option<&LinkedTextSlice>,
+        bin_data_content: &[BinDataContent],
     ) {
         use super::super::composer::compose_paragraph;
 
@@ -6254,15 +6259,18 @@ impl LayoutEngine {
             anchor: bool,
         }
 
-        struct ColumnInfo {
+        struct ColumnInfo<'p> {
             start_idx: usize,
             end_idx: usize,
             col_width: f64, // line_height + line_spacing (px), 마지막 칼럼은 line_height만
             col_spacing: f64, // 항상 0 (line_spacing이 col_width에 흡수됨)
             total_height: f64,
+            start: f64, // 떠 있는 그림을 피해 열 머리에서 비운 길이
             alignment: Alignment,
             absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
             cell_para_index: usize,
+            // 글자처럼 둔 그림: (그 앞에 놓는 글자 번호, 문단, 컨트롤 번호)
+            pictures: Vec<(usize, &'p Paragraph, usize)>,
         }
 
         // (경로 문단 번호, 문단, 그릴 첫 줄, 끝 줄). 연결된 글상자는 첫 글상자 문단의 제 조각만 그린다.
@@ -6295,9 +6303,31 @@ impl LayoutEngine {
         if let Some(last) = base_path.last_mut() {
             last.text_direction = text_direction;
         }
+        // 연결된 글상자는 줄을 글상자마다 나눠 갖으므로 저장 줄을 그대로 쓴다.
+        let projected: Vec<_> = items
+            .iter()
+            .map(|(_, p, _, _)| {
+                linked.is_none().then(|| {
+                    vertical_objects::project(
+                        p,
+                        styles,
+                        inner_area.height,
+                        text_direction,
+                        self.dpi,
+                    )
+                })?
+            })
+            .collect();
+        let items: Vec<_> = items
+            .iter()
+            .zip(&projected)
+            .map(|(&(pi, host, start, end), p)| (pi, host, p.as_ref().unwrap_or(host), start, end))
+            .collect();
         let composed_paras: Vec<_> = items
             .iter()
-            .map(|(_, p, _, _)| crate::renderer::composer::compose_paragraph_in_context(p, styles))
+            .map(|(_, _, p, _, _)| {
+                crate::renderer::composer::compose_paragraph_in_context(p, styles)
+            })
             .collect();
 
         let get_alignment = |para_style_id: u16| -> Alignment {
@@ -6310,6 +6340,7 @@ impl LayoutEngine {
 
         let mut chars: Vec<CharInfo> = Vec::new();
         let mut columns: Vec<ColumnInfo> = Vec::new();
+        let detours = linked.is_none() && vertical_objects::has_wrapped_picture(paragraphs);
         // 글자 없는 줄(빈 문단)의 캐럿 자리. 열 머리에 빈 런을 둔다.
         let empty_anchor =
             |para: &Paragraph, para_style_id: u16, cell_para_index: usize, char_offset: usize| {
@@ -6326,7 +6357,9 @@ impl LayoutEngine {
                 }
             };
 
-        for (composed, &(cp_idx, para, first_line, end_line)) in composed_paras.iter().zip(&items) {
+        for (composed, &(cp_idx, host, para, first_line, end_line)) in
+            composed_paras.iter().zip(&items)
+        {
             let alignment = get_alignment(composed.para_style_id);
 
             if composed.lines.is_empty() {
@@ -6351,13 +6384,18 @@ impl LayoutEngine {
                         .unwrap_or(13.0),
                     col_spacing: 0.0,
                     total_height: 0.0,
+                    start: 0.0,
                     alignment,
                     absorbed_spacing: spacing,
                     cell_para_index: cp_idx,
+                    pictures: Vec::new(),
                 });
                 continue;
             }
 
+            // 캐럿 자리는 가로쓰기처럼 글자처럼 둔 개체도 한 자리로 센다.
+            let starts = crate::renderer::inline_flow::text_logical_starts(host);
+            let caret = |offset: usize| starts.get(offset).copied().unwrap_or(offset);
             let mut char_offset = 0usize;
             for (line_idx, line) in composed.lines.iter().enumerate() {
                 if line_idx < first_line || line_idx >= end_line {
@@ -6397,7 +6435,7 @@ impl LayoutEngine {
                             char_style_id: run.char_style_id,
                             para_style_id: composed.para_style_id,
                             cell_para_index: cp_idx,
-                            char_offset,
+                            char_offset: caret(char_offset),
                             is_para_end: false,
                             anchor: false,
                         });
@@ -6406,12 +6444,24 @@ impl LayoutEngine {
                     }
                 }
 
-                if chars.len() == col_start {
+                let mut pictures = Vec::new();
+                for (pos, ctrl, length) in vertical_objects::pictures_in_line(
+                    host, para, composed, line_idx, styles, self.dpi,
+                ) {
+                    let before = chars[col_start..].partition_point(|c| c.char_offset < pos);
+                    pictures.push((col_start + before, host, ctrl));
+                    col_height += length;
+                }
+
+                // 그림만 든 열은 문단 끝일 때만 캐럿 자리를 둔다.
+                if chars.len() == col_start
+                    && (pictures.is_empty() || line_idx + 1 == composed.lines.len())
+                {
                     chars.push(empty_anchor(
                         para,
                         composed.para_style_id,
                         cp_idx,
-                        char_offset,
+                        caret(char_offset),
                     ));
                 }
 
@@ -6423,15 +6473,42 @@ impl LayoutEngine {
                     }
                 }
 
+                let mut start = 0.0;
+                if let Some(para) = Some(para).filter(|_| detours) {
+                    let used = columns.iter().map(|c| c.col_width).sum();
+                    let area = (inner_area.width, inner_area.height);
+                    let (gap, skip) = vertical_objects::stored_detour(
+                        para, composed, line_idx, used, col_height, area, self.dpi,
+                    );
+                    start = skip;
+                    if gap > 0.0 {
+                        // 그림이 차지한 빈 열
+                        columns.push(ColumnInfo {
+                            start_idx: col_start,
+                            end_idx: col_start,
+                            col_width: gap,
+                            col_spacing: 0.0,
+                            total_height: 0.0,
+                            start: 0.0,
+                            alignment,
+                            absorbed_spacing: 0.0,
+                            cell_para_index: cp_idx,
+                            pictures: Vec::new(),
+                        });
+                    }
+                }
+
                 columns.push(ColumnInfo {
                     start_idx: col_start,
                     end_idx: chars.len(),
                     col_width,
                     col_spacing,
                     total_height: col_height,
+                    start,
                     alignment,
                     absorbed_spacing,
                     cell_para_index: cp_idx,
+                    pictures,
                 });
             }
         }
@@ -6469,13 +6546,25 @@ impl LayoutEngine {
         };
 
         // 3. 각 글자를 TextLine + TextRun 노드로 생성
+        let cell_ctx = |cell_para_index| {
+            let mut path = base_path.clone();
+            if let Some(last) = path.last_mut() {
+                last.cell_para_index = cell_para_index;
+            }
+            CellContext {
+                in_textbox: true,
+                parent_para_index,
+                path,
+            }
+        };
         let mut col_x = cols_x_start + total_cols_width;
 
         for col in &columns {
             col_x -= col.col_width;
 
-            let free_space = (inner_area.height - col.total_height).max(0.0);
+            let free_space = (inner_area.height - col.start - col.total_height).max(0.0);
             let y_start = inner_area.y
+                + col.start
                 + match col.alignment {
                     Alignment::Center | Alignment::Distribute => free_space / 2.0,
                     Alignment::Right => free_space,
@@ -6483,8 +6572,28 @@ impl LayoutEngine {
                 };
             let mut char_y = y_start;
             let col_bottom = inner_area.y + inner_area.height;
+            let mut pictures = col.pictures.iter().peekable();
+            let place = |tree: &mut PageLayoutContext,
+                         shape_node: &mut RenderNode,
+                         y: f64,
+                         &(_, host, ctrl): &(usize, &Paragraph, usize)| {
+                self.place_column_picture(
+                    tree,
+                    shape_node,
+                    host,
+                    ctrl,
+                    (col_x + col.col_width / 2.0, y),
+                    section_index,
+                    &cell_ctx(col.cell_para_index),
+                    styles,
+                    bin_data_content,
+                )
+            };
 
             for i in col.start_idx..col.end_idx {
+                while let Some(picture) = pictures.next_if(|p| p.0 <= i) {
+                    char_y += place(tree, shape_node, char_y, picture);
+                }
                 let ci = &chars[i];
                 let is_rotate = is_vertical_rotate_char(ci.ch);
                 let needs_rotation =
@@ -6495,8 +6604,8 @@ impl LayoutEngine {
                     vertical_char_advance(ci.ch, ci.style.font_size, text_direction)
                 };
 
-                // 열 높이 초과 시 렌더링 중단
-                if char_y + advance > col_bottom + 0.5 {
+                // 열 높이 초과 시 렌더링 중단. 그림이 열을 채운 문단의 캐럿 자리는 남긴다.
+                if !ci.anchor && char_y + advance > col_bottom + 0.5 {
                     break;
                 }
 
@@ -6518,18 +6627,6 @@ impl LayoutEngine {
                     }
                 } else {
                     (ci.ch, 0.0)
-                };
-
-                let cell_ctx = CellContext {
-                    in_textbox: true,
-                    parent_para_index,
-                    path: {
-                        let mut p = base_path.clone();
-                        if let Some(last) = p.last_mut() {
-                            last.cell_para_index = ci.cell_para_index;
-                        }
-                        p
-                    },
                 };
 
                 let line_id = tree.next_id();
@@ -6554,7 +6651,7 @@ impl LayoutEngine {
                         section_index: Some(section_index),
                         para_index: Some(ci.cell_para_index),
                         char_start: Some(ci.char_offset),
-                        cell_context: Some(cell_ctx),
+                        cell_context: Some(cell_ctx(ci.cell_para_index)),
                         is_para_end: ci.is_para_end,
                         is_line_break_end: false,
                         rotation,
@@ -6578,8 +6675,29 @@ impl LayoutEngine {
 
                 char_y += advance;
             }
+            for picture in pictures {
+                char_y += place(tree, shape_node, char_y, picture);
+            }
 
             col_x -= col.col_spacing;
+        }
+        for &(cp_idx, host, _, first_line, _) in &items {
+            if first_line == 0 {
+                let before = columns.iter().take_while(|c| c.cell_para_index != cp_idx);
+                let before = before.map(|c| c.col_width + c.col_spacing).sum::<f64>();
+                self.place_vertical_floats(
+                    tree,
+                    shape_node,
+                    None,
+                    host,
+                    inner_area,
+                    cols_x_start + total_cols_width - before,
+                    section_index,
+                    &cell_ctx(cp_idx),
+                    styles,
+                    bin_data_content,
+                );
+            }
         }
     }
 

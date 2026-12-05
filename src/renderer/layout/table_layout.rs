@@ -12912,7 +12912,7 @@ impl LayoutEngine {
                     width: inner_width,
                     height: inner_height,
                 };
-                self.layout_vertical_cell_text(
+                let first_columns = self.layout_vertical_cell_text(
                     tree,
                     &mut cell_node,
                     &composed_paras,
@@ -12926,6 +12926,21 @@ impl LayoutEngine {
                     cell_idx,
                     table.cells.len(),
                     content_cell_ctx.clone(),
+                    bin_data_content,
+                );
+                self.layout_vertical_cell_floats(
+                    tree,
+                    table_node,
+                    &mut cell_node,
+                    cell,
+                    &vert_inner_area,
+                    &first_columns,
+                    section_index,
+                    table_meta,
+                    cell_idx,
+                    content_cell_ctx.as_ref(),
+                    styles,
+                    bin_data_content,
                 );
             } else {
                 self.layout_horizontal_cell_paragraphs(

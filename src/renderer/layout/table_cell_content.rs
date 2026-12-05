@@ -21,6 +21,7 @@ use crate::model::paragraph::Paragraph;
 use crate::model::style::Alignment;
 use crate::model::table::VerticalAlign;
 use crate::renderer::kerning::ExactFontSlot;
+use crate::renderer::render_normalization::vertical_objects;
 use crate::renderer::shaping_vertical::{
     BoundedVerticalHwp5TableCellSidecar, TypedVerticalIntent, VerticalLatinOrientation,
     VerticalLegacyGeometry, VerticalPoint, VerticalRect, VerticalShapingContextRequest,
@@ -52,13 +53,87 @@ fn commit_bounded_vertical_hwp5_table_cell(
     Ok(())
 }
 
+/// 세로쓰기 칸의 문단·그림이 가리키는 경로.
+fn vertical_cell_context(
+    enclosing: Option<&CellContext>,
+    table_meta: Option<(usize, usize)>,
+    cell_index: usize,
+    cell_para_index: usize,
+    text_direction: u8,
+) -> Option<CellContext> {
+    if let Some(ctx) = enclosing {
+        let mut ctx = ctx.clone();
+        if let Some(last) = ctx.path.last_mut() {
+            last.cell_index = cell_index;
+            last.cell_para_index = cell_para_index;
+            last.text_direction = text_direction;
+        }
+        return Some(ctx);
+    }
+    table_meta.map(|(parent_para_index, control_index)| CellContext {
+        in_textbox: false,
+        parent_para_index,
+        path: vec![CellPathEntry {
+            control_index,
+            cell_index,
+            cell_para_index,
+            text_direction: 0,
+        }],
+    })
+}
+
 impl LayoutEngine {
+    /// 세로쓰기 칸에 떠 있는 그림을 그린다. `first_columns`는 `layout_vertical_cell_text`가 준 문단별 첫 열이다.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn layout_vertical_cell_floats(
+        &self,
+        tree: &mut PageLayoutContext,
+        table_node: &mut RenderNode,
+        cell_node: &mut RenderNode,
+        cell: &crate::model::table::Cell,
+        inner_area: &LayoutRect,
+        first_columns: &[f64],
+        section_index: usize,
+        table_meta: Option<(usize, usize)>,
+        cell_idx: usize,
+        enclosing_cell_ctx: Option<&CellContext>,
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) {
+        for ((cp_idx, para), &first_column) in cell.paragraphs.iter().enumerate().zip(first_columns)
+        {
+            let Some(ctx) = vertical_cell_context(
+                enclosing_cell_ctx,
+                table_meta,
+                cell_idx,
+                cp_idx,
+                cell.text_direction,
+            ) else {
+                return;
+            };
+            self.place_vertical_floats(
+                tree,
+                cell_node,
+                Some(&mut *table_node),
+                para,
+                inner_area,
+                first_column,
+                section_index,
+                &ctx,
+                styles,
+                bin_data_content,
+            );
+        }
+    }
+
     /// 세로쓰기 셀의 텍스트를 수직 방향으로 배치한다.
     ///
     /// HWP 세로쓰기 규칙:
     /// - 텍스트 방향: 위→아래, 열(column)은 오른쪽→왼쪽
     /// - text_direction: 1=영문 눕힘(회전), 2=영문 세움(직립)
     /// - 정렬 매핑: Top→오른쪽(첫 열), Center→중앙, Bottom→왼쪽
+    ///
+    /// 문단마다 첫 열의 오른쪽 끝 x를 돌려준다.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn layout_vertical_cell_text(
         &self,
@@ -75,7 +150,8 @@ impl LayoutEngine {
         cell_idx: usize,
         table_cell_count: usize,
         enclosing_cell_ctx: Option<CellContext>,
-    ) {
+        bin_data_content: &[BinDataContent],
+    ) -> Vec<f64> {
         // 1. line_seg 기반으로 composed lines를 열(column)로 변환
         //    세로쓰기에서 각 composed line = 하나의 열
         //    line_seg.line_height = 열 폭, line_seg.line_spacing = 열 간격
@@ -96,8 +172,11 @@ impl LayoutEngine {
             col_width: f64,   // line_height + line_spacing (px), 마지막 칼럼은 line_height만
             col_spacing: f64, // 항상 0 (line_spacing이 col_width에 흡수됨)
             total_height: f64,
+            start: f64, // 떠 있는 그림을 피해 열 머리에서 비운 길이
             alignment: Alignment,
             absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
+            // 글자처럼 둔 그림: (그 앞에 놓는 글자 번호, 문단 번호, 컨트롤 번호)
+            pictures: Vec<(usize, usize, usize)>,
         }
 
         let get_alignment = |para_style_id: u16| -> Alignment {
@@ -110,6 +189,8 @@ impl LayoutEngine {
 
         let mut chars: Vec<CharInfo> = Vec::new();
         let mut columns: Vec<ColumnInfo> = Vec::new();
+        let detours = vertical_objects::has_wrapped_picture(paragraphs);
+        let mut first_columns: Vec<usize> = Vec::new();
 
         // [#6029] 세로쓰기의 줄(세로줄) 예산은 **칸 높이**다. 호출자가 넘긴
         // composed 는 가로쓰기 계약의 칸-너비 재분할(recompose, Task #671)을
@@ -119,10 +200,21 @@ impl LayoutEngine {
         // 직함 27자 중 18자가 칸 밖으로 밀려 소실됐다(한글 2020 은 칸 높이
         // ~113pt 한 열에 11자). 여기서 원문으로 다시 compose 해(저장 lineseg
         // 의 열 구조 보존) 칸 **높이** measure 로만 재분할한다.
-        let height_recomposed: Vec<Option<ComposedParagraph>> = paragraphs
+        let projected: Vec<Option<Paragraph>> = paragraphs
             .iter()
             .map(|para| {
-                if !para.text.is_empty() {
+                vertical_objects::project(para, styles, inner_area.height, text_direction, self.dpi)
+            })
+            .collect();
+        let height_recomposed: Vec<Option<ComposedParagraph>> = paragraphs
+            .iter()
+            .zip(&projected)
+            .map(|(para, projected)| {
+                if let Some(projected) = projected {
+                    Some(crate::renderer::composer::compose_paragraph_in_context(
+                        projected, styles,
+                    ))
+                } else if !para.text.is_empty() {
                     // 가로 축에서 합성한 줄은 원본 저장 줄이 아니다. 최종 칸 높이를
                     // 소유한 공통 구성 경로가 다시 나누고 일반/부분 표가 함께 소비한다.
                     Some(crate::renderer::composer::compose_vertical_cell_lines(
@@ -148,8 +240,12 @@ impl LayoutEngine {
             })
             .collect();
         for (cp_idx, &composed) in composed_paras.iter().enumerate() {
-            let para = paragraphs.get(cp_idx);
+            let para = match projected.get(cp_idx) {
+                Some(Some(projected)) => Some(projected),
+                _ => paragraphs.get(cp_idx),
+            };
             let alignment = get_alignment(composed.para_style_id);
+            first_columns.push(columns.len());
 
             if composed.lines.is_empty() {
                 // 빈 문단: 빈 열 추가 (개행)
@@ -166,12 +262,20 @@ impl LayoutEngine {
                         .unwrap_or(13.0),
                     col_spacing: 0.0,
                     total_height: 0.0,
+                    start: 0.0,
                     alignment,
                     absorbed_spacing: spacing,
+                    pictures: Vec::new(),
                 });
                 continue;
             }
 
+            // 캐럿 자리는 가로쓰기처럼 글자처럼 둔 개체도 한 자리로 센다.
+            let starts = para.map(crate::renderer::inline_flow::text_logical_starts);
+            let caret = |offset: usize| {
+                let start = starts.as_ref().and_then(|starts| starts.get(offset));
+                start.copied().unwrap_or(offset)
+            };
             let mut char_offset = 0usize;
             for (line_idx, line) in composed.lines.iter().enumerate() {
                 let ls = para.and_then(|p| p.line_segs.get(line_idx));
@@ -212,7 +316,7 @@ impl LayoutEngine {
                             lang_index: run.lang_index,
                             para_style_id: composed.para_style_id,
                             cell_para_index: cp_idx,
-                            char_offset,
+                            char_offset: caret(char_offset),
                             is_para_end: false,
                         });
                         col_height += advance;
@@ -229,20 +333,58 @@ impl LayoutEngine {
                     }
                 }
 
+                let mut pictures = Vec::new();
+                if let Some(Some(projected)) = projected.get(cp_idx) {
+                    for (pos, ctrl, length) in vertical_objects::pictures_in_line(
+                        &paragraphs[cp_idx],
+                        projected,
+                        composed,
+                        line_idx,
+                        styles,
+                        self.dpi,
+                    ) {
+                        let before = chars[col_start..].partition_point(|c| c.char_offset < pos);
+                        pictures.push((col_start + before, cp_idx, ctrl));
+                        col_height += length;
+                    }
+                }
+
+                let mut start = 0.0;
+                if let Some(para) = para.filter(|_| detours) {
+                    let used = columns.iter().map(|c| c.col_width).sum();
+                    let area = (inner_area.width, inner_area.height);
+                    let (gap, skip) = vertical_objects::stored_detour(
+                        para, composed, line_idx, used, col_height, area, self.dpi,
+                    );
+                    start = skip;
+                    if gap > 0.0 {
+                        // 그림이 차지한 빈 열
+                        columns.push(ColumnInfo {
+                            start_idx: col_start,
+                            end_idx: col_start,
+                            col_width: gap,
+                            col_spacing: 0.0,
+                            total_height: 0.0,
+                            start: 0.0,
+                            alignment,
+                            absorbed_spacing: 0.0,
+                            pictures: Vec::new(),
+                        });
+                    }
+                }
+
                 columns.push(ColumnInfo {
                     start_idx: col_start,
                     end_idx: chars.len(),
                     col_width,
                     col_spacing,
                     total_height: col_height,
+                    start,
                     alignment,
                     absorbed_spacing,
+                    pictures,
                 });
             }
-        }
-
-        if chars.is_empty() && columns.iter().all(|c| c.start_idx == c.end_idx) {
-            return;
         }
 
         // 마지막 칼럼은 뒤에 간격이 불필요하므로 흡수된 line_spacing분 제거
@@ -272,6 +414,14 @@ impl LayoutEngine {
             }
             VerticalAlign::Bottom => inner_area.x.min(right_aligned),
         };
+
+        let first_columns = first_columns
+            .into_iter()
+            .map(|first| {
+                let before = columns[..first].iter().map(|c| c.col_width + c.col_spacing);
+                cols_x_start + total_cols_width - before.sum::<f64>()
+            })
+            .collect();
 
         // Q4-D2 first activation lane. Every target check, exact-source shape,
         // geometry projection, ID preview, node build, and sidecar build happens
@@ -523,18 +673,28 @@ impl LayoutEngine {
         })();
         if let Some(commit) = bounded_commit {
             if commit_bounded_vertical_hwp5_table_cell(tree, cell_node, commit).is_ok() {
-                return;
+                return first_columns;
             }
         }
 
         // 3. 각 글자를 TextLine + TextRun 노드로 생성
+        let cell_ctx = |cell_para_index| {
+            vertical_cell_context(
+                enclosing_cell_ctx.as_ref(),
+                table_meta,
+                cell_idx,
+                cell_para_index,
+                text_direction,
+            )
+        };
         let mut col_x = cols_x_start + total_cols_width;
 
         for col in &columns {
             col_x -= col.col_width;
 
-            let free_space = (inner_area.height - col.total_height).max(0.0);
+            let free_space = (inner_area.height - col.start - col.total_height).max(0.0);
             let y_start = inner_area.y
+                + col.start
                 + match col.alignment {
                     Alignment::Center | Alignment::Distribute => free_space / 2.0,
                     Alignment::Right => free_space,
@@ -542,8 +702,31 @@ impl LayoutEngine {
                 };
             let mut char_y = y_start;
             let col_bottom = inner_area.y + inner_area.height;
+            let mut pictures = col.pictures.iter().peekable();
+            let place = |tree: &mut PageLayoutContext,
+                         cell_node: &mut RenderNode,
+                         y: f64,
+                         &(_, cp_idx, ctrl): &(usize, usize, usize)| {
+                let Some(ctx) = cell_ctx(cp_idx) else {
+                    return 0.0;
+                };
+                self.place_column_picture(
+                    tree,
+                    cell_node,
+                    &paragraphs[cp_idx],
+                    ctrl,
+                    (col_x + col.col_width / 2.0, y),
+                    section_index,
+                    &ctx,
+                    styles,
+                    bin_data_content,
+                )
+            };
 
             for i in col.start_idx..col.end_idx {
+                while let Some(picture) = pictures.next_if(|p| p.0 <= i) {
+                    char_y += place(tree, cell_node, char_y, picture);
+                }
                 let ci = &chars[i];
                 let is_rotate = is_vertical_rotate_char(ci.ch);
                 let needs_rotation = is_rotate || (text_direction == 1 && !is_cjk_char(ci.ch));
@@ -594,26 +777,7 @@ impl LayoutEngine {
                         section_index: Some(section_index),
                         para_index: Some(ci.cell_para_index),
                         char_start: Some(ci.char_offset),
-                        cell_context: if let Some(ref ctx) = enclosing_cell_ctx {
-                            let mut new_ctx = ctx.clone();
-                            if let Some(last) = new_ctx.path.last_mut() {
-                                last.cell_index = cell_idx;
-                                last.cell_para_index = ci.cell_para_index;
-                                last.text_direction = text_direction;
-                            }
-                            Some(new_ctx)
-                        } else {
-                            table_meta.map(|(pi, ctrl_ci)| CellContext {
-                                in_textbox: false,
-                                parent_para_index: pi,
-                                path: vec![CellPathEntry {
-                                    control_index: ctrl_ci,
-                                    cell_index: cell_idx,
-                                    cell_para_index: ci.cell_para_index,
-                                    text_direction: 0,
-                                }],
-                            })
-                        },
+                        cell_context: cell_ctx(ci.cell_para_index),
                         is_para_end: ci.is_para_end,
                         is_line_break_end: false,
                         rotation,
@@ -637,9 +801,13 @@ impl LayoutEngine {
 
                 char_y += advance;
             }
+            for picture in pictures {
+                char_y += place(tree, cell_node, char_y, picture);
+            }
 
             col_x -= col.col_spacing;
         }
+        first_columns
     }
 
     /// 테이블 셀 내 도형(Shape) 컨트롤을 레이아웃한다.

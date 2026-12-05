@@ -8,7 +8,12 @@
 use crate::model::control::Control;
 use crate::model::image::Picture;
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{CommonObjAttr, SizeCriterion};
+use crate::model::shape::{CommonObjAttr, SizeCriterion, TextWrap};
+use crate::renderer::composer::{
+    control_slot_line_index, inline_control_occupied_size_hwp, rebreak_vertical_line_segs,
+    reflow_line_segs, ComposedParagraph, ParagraphBox,
+};
+use crate::renderer::hwpunit_to_px;
 use crate::renderer::style_resolver::ResolvedStyleSet;
 
 /// 세운 뒤 다시 그릴 원래 개체: (문단 번호, 컨트롤 번호, 개체).
@@ -65,9 +70,7 @@ pub(crate) fn stand_in(
         let Some(common) = common_of(control) else {
             continue;
         };
-        let Some((width, height)) =
-            crate::renderer::composer::inline_control_occupied_size_hwp(control, styles, dpi)
-        else {
+        let Some((width, height)) = inline_control_occupied_size_hwp(control, styles, dpi) else {
             continue;
         };
         let width = width.saturating_add(side_caption_hu(control));
@@ -97,4 +100,102 @@ pub(crate) fn restore(para: &mut Paragraph, originals: Vec<(usize, Control)>) {
     for (index, control) in originals {
         para.controls[index] = control;
     }
+}
+
+/// 세로쓰기 칸·글상자에서 글자처럼 둔 그림이 든 문단을 `extent_px` 열 길이의 대역 문단으로 짠다.
+/// 그런 그림이 없으면 `None`.
+/// ponytail: 저장 줄을 쓰지 않고 늘 다시 나눈다. 표 칸 편집은 칸 너비로 줄을 나눠 두고 예전 파일의 줄은
+/// 그림 자리를 빼놓았기 때문이다. 한컴이 저장한 열 경계까지 지키려면 줄 폭으로 그 줄을 가려 쓴다.
+pub(crate) fn project(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    extent_px: f64,
+    direction: u8,
+    dpi: f64,
+) -> Option<Paragraph> {
+    para.controls.iter().any(is_inline_picture).then(|| {
+        let mut para = para.clone();
+        stand_in(&mut para, styles, dpi);
+        let style = styles.para_styles.get(para.para_shape_id as usize);
+        reflow_line_segs(
+            &mut para,
+            ParagraphBox::content_for_style(extent_px, style, dpi),
+            styles,
+            dpi,
+        );
+        rebreak_vertical_line_segs(&mut para, styles, extent_px, direction, dpi);
+        para
+    })
+}
+
+/// 글이 피해 가는 떠 있는 그림이 있는가.
+pub(crate) fn has_wrapped_picture(paragraphs: &[Paragraph]) -> bool {
+    paragraphs.iter().flat_map(|p| &p.controls).any(|control| {
+        matches!(control, Control::Picture(picture) if !picture.common.treat_as_char
+            && !matches!(picture.common.text_wrap, TextWrap::BehindText | TextWrap::InFrontOfText))
+    })
+}
+
+/// 한컴이 떠 있는 그림을 피해 저장한 `line`번 열: (앞 열과 벌린 폭, 열 머리에서 비운 길이) px.
+/// `used`는 이 열 앞까지 쓴 폭, `length`는 열에 든 글의 길이, `area`는 안쪽 (폭, 높이)다. 칸을 넘기는 값은 버린다.
+/// ponytail: 저장 줄이 없거나 다시 나눈 글은 그림을 피하지 않는다. 피하려면 열 나누기가 그림 띠를 알아야 한다.
+pub(crate) fn stored_detour(
+    para: &Paragraph,
+    composed: &ComposedParagraph,
+    line: usize,
+    used: f64,
+    length: f64,
+    area: (f64, f64),
+    dpi: f64,
+) -> (f64, f64) {
+    let Some(seg) = para.line_segs.get(line) else {
+        return (0.0, 0.0);
+    };
+    if composed.lines.len() != para.line_segs.len() {
+        return (0.0, 0.0);
+    }
+    let within = |value: i32, size: f64, limit: f64| {
+        let value = hwpunit_to_px(value, dpi);
+        if value + size <= limit + 0.5 {
+            value
+        } else {
+            0.0
+        }
+    };
+    let top = within(
+        seg.vertical_pos,
+        hwpunit_to_px(seg.line_height, dpi),
+        area.0,
+    );
+    (
+        (top - used).max(0.0),
+        within(seg.column_start, length, area.1).max(0.0),
+    )
+}
+
+fn is_inline_picture(control: &Control) -> bool {
+    matches!(control, Control::Picture(picture) if picture.common.treat_as_char)
+}
+
+/// `line`번 열에 놓이는 글자처럼 둔 그림: (캐럿 자리, 컨트롤 번호, 열을 나아가는 길이 px).
+/// `host`는 원래 그림을 든 문단, `para`는 줄을 나눈 문단(대역 문단이나 저장 줄 그대로)이다.
+pub(crate) fn pictures_in_line(
+    host: &Paragraph,
+    para: &Paragraph,
+    composed: &ComposedParagraph,
+    line: usize,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Vec<(usize, usize, f64)> {
+    let carets = host.logical_control_positions();
+    composed
+        .tac_controls
+        .iter()
+        .filter_map(|&(_, _, index)| {
+            let control = host.controls.get(index).filter(|c| is_inline_picture(c))?;
+            let (_, height) = inline_control_occupied_size_hwp(control, styles, dpi)?;
+            (control_slot_line_index(para, index).unwrap_or(0) == line)
+                .then(|| (carets[index], index, hwpunit_to_px(height, dpi)))
+        })
+        .collect()
 }

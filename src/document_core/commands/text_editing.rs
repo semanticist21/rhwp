@@ -23,6 +23,7 @@ use crate::renderer::composer::{
 };
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
+use crate::renderer::render_normalization::vertical_objects;
 use crate::renderer::style_resolver::ResolvedStyleSet;
 
 mod stored_vertical_frame;
@@ -913,6 +914,38 @@ fn next_picture_band_column(
         "그림 배치 영역({}..)의 단 배치가 수렴하지 않습니다",
         host_index
     )))
+}
+
+/// 세로쓰기 표 칸이면 (저장된 칸 안쪽 높이 px, 글 방향).
+fn vertical_cell_column(control: &Control, cell_idx: usize, dpi: f64) -> Option<(f64, u8)> {
+    let Control::Table(table) = control else {
+        return None;
+    };
+    let cell = table.cells.get(cell_idx)?;
+    let padding = cell.paragraph_frame_padding(&table.padding);
+    let height = cell.height as i32 - i32::from(padding.top) - i32::from(padding.bottom);
+    (cell.text_direction != 0).then(|| {
+        (
+            crate::renderer::hwpunit_to_px(height.max(0), dpi),
+            cell.text_direction,
+        )
+    })
+}
+
+/// 세로쓰기 칸에서 글자처럼 둔 그림이 든 문단은 파일을 열 때처럼 칸 높이로 열을 나눈다. HWPX는 이런
+/// 문단의 줄을 저장하지 않으므로, 칸 너비로 나눠 두면 저장하고 다시 열 때 행 높이와 그림 자리가 바뀐다.
+fn rebreak_vertical_cell_pictures(
+    para: &mut Paragraph,
+    column: Option<(f64, u8)>,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) {
+    let projected = column.and_then(|(height, direction)| {
+        vertical_objects::project(para, styles, height, direction, dpi)
+    });
+    if let Some(projected) = projected {
+        para.replace_line_segs(projected.line_segs);
+    }
 }
 
 impl DocumentCore {
@@ -2282,11 +2315,7 @@ impl DocumentCore {
         let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
         // 세로쓰기 구역: 글자처럼 둔 표·그림은 세워 두므로 가로·세로를 바꾼 크기로 줄을 나눈다.
         let originals = if direction != 0 {
-            crate::renderer::render_normalization::vertical_objects::stand_in(
-                para,
-                &self.styles,
-                self.dpi,
-            )
+            vertical_objects::stand_in(para, &self.styles, self.dpi)
         } else {
             Vec::new()
         };
@@ -2329,8 +2358,9 @@ impl DocumentCore {
                 &self.styles,
                 extent.width_px(self.dpi),
                 direction,
+                self.dpi,
             );
-            crate::renderer::render_normalization::vertical_objects::restore(para, originals);
+            vertical_objects::restore(para, originals);
         }
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
@@ -3701,6 +3731,11 @@ impl DocumentCore {
         let paragraph_box = ParagraphBox::content_for_style(available_width, para_style, self.dpi)
             .with_line_wrap_squeeze(metrics.squeeze);
 
+        let vertical_cell = self.document.sections[section_idx].paragraphs[parent_para_idx]
+            .controls
+            .get(control_idx)
+            .and_then(|control| vertical_cell_column(control, cell_idx, self.dpi));
+
         // 가변 참조로 리플로우 실행
         match self.document.sections[section_idx].paragraphs[parent_para_idx]
             .controls
@@ -3794,6 +3829,7 @@ impl DocumentCore {
                             reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         }
                     }
+                    rebreak_vertical_cell_pictures(cell_para, vertical_cell, &styles, self.dpi);
                     cell_para.cell_lines_edited = true;
                 }
             }
@@ -3809,6 +3845,12 @@ impl DocumentCore {
                 if let Some(tb) = super::super::helpers::get_textbox_at_mut(shape, cell_idx) {
                     let direction = (tb.list_attr & 0x07) as u8;
                     if let Some(cell_para) = tb.paragraphs.get_mut(cell_para_idx) {
+                        // 세로쓰기: 글자처럼 둔 그림은 세워 두므로 가로·세로를 바꾼 크기로 열을 나눈다.
+                        let originals = if direction != 0 {
+                            vertical_objects::stand_in(cell_para, &styles, self.dpi)
+                        } else {
+                            Vec::new()
+                        };
                         reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
                         if direction != 0 {
                             crate::renderer::composer::rebreak_vertical_line_segs(
@@ -3816,7 +3858,9 @@ impl DocumentCore {
                                 &styles,
                                 available_width,
                                 direction,
+                                self.dpi,
                             );
+                            vertical_objects::restore(cell_para, originals);
                         }
                     }
                 }
@@ -4264,6 +4308,9 @@ impl DocumentCore {
         let vertical = self.innermost_textbox_direction(section_idx, parent_para_idx, path);
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
+        let vertical_cell = self
+            .innermost_path_control(section_idx, parent_para_idx, path)
+            .and_then(|(control, cell_idx)| vertical_cell_column(control, cell_idx, dpi));
         let available_width = hwpunit_to_px(
             metrics.width.saturating_sub(metrics.horizontal_padding),
             dpi,
@@ -4296,6 +4343,11 @@ impl DocumentCore {
             ParagraphBox::content_for_style(available_width, para_style, dpi)
                 .with_line_wrap_squeeze(metrics.squeeze)
         };
+        let originals = if vertical != 0 {
+            vertical_objects::stand_in(cell_para, &styles, dpi)
+        } else {
+            Vec::new()
+        };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
         match edit_char_offset {
             Some(offset) => {
@@ -4309,6 +4361,7 @@ impl DocumentCore {
             }
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
+        rebreak_vertical_cell_pictures(cell_para, vertical_cell, &styles, dpi);
         cell_para.cell_lines_edited = true;
         if vertical != 0 {
             crate::renderer::composer::rebreak_vertical_line_segs(
@@ -4316,7 +4369,9 @@ impl DocumentCore {
                 &styles,
                 available_width,
                 vertical,
+                dpi,
             );
+            vertical_objects::restore(cell_para, originals);
         }
         // 각주·미주 글은 그 안 문단 기준 어울림·자리차지 개체 둘레로 접는다(한컴 12.30).
         if note {

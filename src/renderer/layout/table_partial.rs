@@ -2778,7 +2778,7 @@ impl LayoutEngine {
                     width: inner_width,
                     height: inner_height,
                 };
-                self.layout_vertical_cell_text(
+                let first_columns = self.layout_vertical_cell_text(
                     tree,
                     &mut cell_node,
                     composed_store.eager_slice(),
@@ -2792,6 +2792,21 @@ impl LayoutEngine {
                     cell_idx,
                     table.cells.len(),
                     enclosing_cell_ctx.cloned(),
+                    bin_data_content,
+                );
+                self.layout_vertical_cell_floats(
+                    tree,
+                    table_node,
+                    &mut cell_node,
+                    cell,
+                    &vert_inner_area,
+                    &first_columns,
+                    section_index,
+                    Some((para_index, control_index)),
+                    cell_idx,
+                    enclosing_cell_ctx,
+                    styles,
+                    bin_data_content,
                 );
                 // 세로쓰기 셀도 테두리를 엣지 그리드에 수집
                 {

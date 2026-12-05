@@ -7112,77 +7112,108 @@ pub(crate) fn rebreak_vertical_line_segs(
     styles: &ResolvedStyleSet,
     extent_px: f64,
     text_direction: u8,
+    dpi: f64,
 ) {
-    rebreak_vertical_line_segs_after(para, 0, styles, extent_px, text_direction);
+    rebreak_vertical_line_segs_after(para, 0, styles, extent_px, text_direction, dpi);
 }
 
 /// 앞 `kept`줄(열)은 두고 그 뒤를 `extent_px` 열 길이로 다시 나눈다(연결된 세로 글상자가
 /// 문단 가운데서 높이가 다른 글상자로 넘어갈 때). `kept`가 0이면 문단 전체를 나눈다.
+///
+/// 글자처럼 둔 그림은 가로·세로를 바꾼 대역(`vertical_objects::stand_in`)이어야 한다. 대역의
+/// 가로만큼 열을 나아가고, 대역이 든 열은 대역의 세로만큼 두껍다.
 pub(crate) fn rebreak_vertical_line_segs_after(
     para: &mut Paragraph,
     kept: usize,
     styles: &ResolvedStyleSet,
     extent_px: f64,
     text_direction: u8,
+    dpi: f64,
 ) {
-    if para.line_segs.is_empty() || (kept > 0 && kept >= para.line_segs.len()) {
+    if para.line_segs.get(kept).is_none() {
         return;
     }
-    // 다시 나누기 시작하는 글자 번호(그 줄의 첫 글자).
-    let start_at = match para.line_segs.get(kept).filter(|_| kept > 0) {
-        Some(seg) => para
-            .char_offsets
-            .iter()
-            .position(|&o| o >= seg.text_start)
-            .unwrap_or(seg.text_start as usize),
-        None => 0,
-    };
+    let from = para.line_segs[kept].text_start;
     let composed = super::compose_paragraph_in_context(para, styles);
-    let mut starts = Vec::new();
-    let (mut index, mut filled, mut forced) = (0usize, 0.0f64, false);
+    // 열에 놓이는 차례대로 (UTF-16 자리, 글자, 전진, 글자 높이나 개체 두께).
+    let mut slots: Vec<(u32, Option<char>, f64, i32)> = Vec::new();
+    let controls = para.control_utf16_positions();
+    let mut objects = composed
+        .tac_controls
+        .iter()
+        .filter_map(|&(pos, length, control)| match para.controls.get(control) {
+            Some(Control::Picture(picture)) => Some((
+                pos,
+                *controls.get(control)?,
+                crate::renderer::hwpunit_to_px(length, dpi),
+                picture.common.height as i32,
+            )),
+            _ => None,
+        })
+        .peekable();
+    let has_objects = objects.peek().is_some();
+    let mut index = 0usize;
     for run in composed.lines.iter().flat_map(|line| &line.runs) {
         let font_size = run.text_style(styles).font_size;
         for ch in run.text.chars() {
-            if index < start_at {
-                index += 1;
-                continue;
+            while let Some((_, start, length, thickness)) = objects.next_if(|o| o.0 <= index) {
+                slots.push((start, None, length, thickness));
             }
-            if index == start_at && start_at > 0 && starts.is_empty() {
-                starts.push(index);
-            }
-            if ch == '\n' || ch == '\r' {
-                index += 1;
-                forced = true;
-                continue;
-            }
-            let advance =
-                crate::renderer::layout::vertical_char_advance(ch, font_size, text_direction);
-            // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
-            if ch == ' ' && !forced && filled > 0.0 && filled + advance > extent_px + 0.5 {
-                index += 1;
-                continue;
-            }
-            if forced || (filled > 0.0 && filled + advance > extent_px + 0.5) {
-                starts.push(index);
-                filled = 0.0;
-                forced = false;
-            }
-            filled += advance;
+            slots.push((
+                para.char_offsets
+                    .get(index)
+                    .copied()
+                    .unwrap_or(index as u32),
+                Some(ch),
+                crate::renderer::layout::vertical_char_advance(ch, font_size, text_direction),
+                font_size_to_line_height(font_size, dpi),
+            ));
             index += 1;
         }
     }
+    slots.extend(objects.map(|(_, start, length, thickness)| (start, None, length, thickness)));
+
+    // 열마다 (첫 자리, 가장 높은 글자, 가장 두꺼운 개체).
+    let mut columns = vec![(from, 0i32, 0i32)];
+    let (mut filled, mut forced) = (0.0f64, false);
+    for (start, ch, advance, thickness) in slots {
+        if kept > 0 && start < from {
+            continue;
+        }
+        if matches!(ch, Some('\n' | '\r')) {
+            forced = true;
+            continue;
+        }
+        let overflows = filled > 0.0 && filled + advance > extent_px + 0.5;
+        // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
+        if ch == Some(' ') && !forced && overflows {
+            continue;
+        }
+        if forced || overflows {
+            columns.push((start, 0, 0));
+            filled = 0.0;
+            forced = false;
+        }
+        filled += advance;
+        if let Some((_, text, object)) = columns.last_mut() {
+            let height = if ch.is_some() { text } else { object };
+            *height = (*height).max(thickness);
+        }
+    }
     let template = std::mem::take(&mut para.line_segs);
-    let keep = kept.max(1);
-    let mut segs = template[..keep].to_vec();
-    for start in starts {
-        let prev = &segs[segs.len() - 1];
+    let mut segs = template[..kept].to_vec();
+    for (start, text, object) in columns {
         let mut seg = template[segs.len().min(template.len() - 1)].clone();
-        seg.text_start = para
-            .char_offsets
-            .get(start)
-            .copied()
-            .unwrap_or(start as u32);
-        seg.vertical_pos = prev.vertical_pos + prev.line_height + prev.line_spacing;
+        seg.text_start = start;
+        if has_objects && text.max(object) > 0 {
+            // 다시 나누면 개체가 든 열이 앞서 짠 줄과 달라지므로 두께를 열마다 정한다.
+            seg.line_height = text.max(object);
+            seg.text_height = seg.line_height;
+            seg.baseline_distance = baseline_distance_hwp(seg.line_height);
+        }
+        if let Some(prev) = segs.last() {
+            seg.vertical_pos = prev.vertical_pos + prev.line_height + prev.line_spacing;
+        }
         segs.push(seg);
     }
     para.line_segs = segs;

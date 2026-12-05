@@ -374,40 +374,57 @@ fn find_cursor_in_cell_node(
 
 /// 세로쓰기 글상자의 캐럿 자리. 세로 그리기는 글자마다 런 하나를 두므로(빈 문단은 빈 런)
 /// 캐럿 자리 글자의 칸 상자를, 문단·열 끝이면 앞 글자 바로 아래 칸을 준다. 캐럿은 그 칸
-/// 위 변의 가로 막대다(`vertical`, `width`). `height`는 그 칸의 세로 길이다.
+/// 위 변의 가로 막대다(`vertical`, `width`). `height`는 그 칸의 세로 길이다. 글자 칸이
+/// 없으면 캐럿과 맞붙은 글자처럼 둔 그림(`picture`: 컨트롤 번호, 그 뒤인지)의 위·아래 변 가운데다.
 fn vertical_textbox_cursor(
     root: &crate::renderer::render_tree::RenderNode,
     parent_para: usize,
     (ctrl_idx, cell_idx, cp_idx): (usize, usize, usize),
     offset: usize,
+    picture: Option<(usize, bool)>,
     page_index: u32,
 ) -> Option<String> {
+    use crate::renderer::layout::CellContext;
     use crate::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
     fn walk(
         node: &RenderNode,
-        key: (usize, usize, usize, usize),
+        owned: &dyn Fn(&Option<CellContext>) -> bool,
+        picture: Option<usize>,
         out: &mut Vec<(usize, bool, BoundingBox)>,
+        picture_box: &mut Option<BoundingBox>,
     ) {
-        if let RenderNodeType::TextRun(run) = &node.node_type {
-            let (parent, ctrl, cell, para) = key;
-            let owned = run.is_vertical
-                && run.cell_context.as_ref().is_some_and(|ctx| {
-                    ctx.parent_para_index == parent
-                        && ctx.path.len() == 1
-                        && ctx.path[0].control_index == ctrl
-                        && ctx.path[0].cell_index == cell
-                        && ctx.path[0].cell_para_index == para
-                });
-            if let (true, Some(start)) = (owned, run.char_start) {
-                out.push((start, run.text.is_empty(), node.bbox));
+        match &node.node_type {
+            RenderNodeType::TextRun(run) if run.is_vertical && owned(&run.cell_context) => {
+                if let Some(start) = run.char_start {
+                    out.push((start, run.text.is_empty(), node.bbox));
+                }
             }
+            RenderNodeType::Image(image)
+                if picture.is_some()
+                    && image.control_index == picture
+                    && owned(&image.cell_context) =>
+            {
+                *picture_box = Some(node.bbox);
+            }
+            _ => {}
         }
         for child in &node.children {
-            walk(child, key, out);
+            walk(child, owned, picture, out, picture_box);
         }
     }
+    let owned = |ctx: &Option<CellContext>| {
+        ctx.as_ref().is_some_and(|ctx| {
+            ctx.parent_para_index == parent_para
+                && ctx.path.len() == 1
+                && ctx.path[0].control_index == ctrl_idx
+                && ctx.path[0].cell_index == cell_idx
+                && ctx.path[0].cell_para_index == cp_idx
+        })
+    };
     let mut runs = Vec::new();
-    walk(root, (parent_para, ctrl_idx, cell_idx, cp_idx), &mut runs);
+    let mut picture_box = None;
+    let control = picture.map(|(control, _)| control);
+    walk(root, &owned, control, &mut runs, &mut picture_box);
     let (x, y, w, h) = runs
         .iter()
         .find(|(start, _, _)| *start == offset)
@@ -416,6 +433,13 @@ fn vertical_textbox_cursor(
             runs.iter()
                 .find(|(start, empty, _)| !empty && start + 1 == offset)
                 .map(|(_, _, b)| (b.x, b.y + b.height, b.width, b.height))
+        })
+        .or_else(|| {
+            let b = picture_box?;
+            // 글자가 없으면 10pt 글자 폭이다.
+            let w = runs.first().map_or(40.0 / 3.0, |(_, _, run)| run.width);
+            let y = if picture?.1 { b.y + b.height } else { b.y };
+            Some((b.x + (b.width - w) / 2.0, y, w, w))
         })?;
     Some(format!(
         "{{\"pageIndex\":{page_index},\"x\":{x:.1},\"y\":{y:.1},\"height\":{h:.1},\"width\":{w:.1},\"vertical\":true}}"
@@ -3713,6 +3737,42 @@ impl DocumentCore {
             Some((cell_para_idx, char_offset)),
         )?;
 
+        // 세로쓰기 칸·글상자에서 캐럿과 맞붙은 글자처럼 둔 그림: (컨트롤 번호, 캐럿이 그 뒤인지).
+        let picture = self
+            .get_cell_paragraph_ref(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            )
+            .filter(|_| {
+                let host = &self.document.sections[section_idx].paragraphs[parent_para_idx];
+                match &host.controls[control_idx] {
+                    Control::Table(table) => table
+                        .cells
+                        .get(cell_idx)
+                        .is_some_and(|c| c.text_direction != 0),
+                    Control::Shape(shape) => {
+                        crate::document_core::helpers::get_textbox_at(shape, cell_idx)
+                            .is_some_and(|tb| tb.list_attr & 0x07 != 0)
+                    }
+                    _ => false,
+                }
+            })
+            .and_then(|para| {
+                let carets = para.logical_control_positions();
+                let picture = para
+                    .controls
+                    .iter()
+                    .zip(&carets)
+                    .position(|(control, &caret)| {
+                        (caret == char_offset || caret + 1 == char_offset)
+                            && control.is_treat_as_char_object()
+                    })?;
+                Some((picture, carets[picture] < char_offset))
+            });
+
         for &page_num in &pages {
             // 본문 칸이다. 같은 문단·컨트롤 번호의 머리말·꼬리말 표 칸을 잡지 않는다.
             let mut tree = self.build_page_tree(page_num)?;
@@ -3722,6 +3782,7 @@ impl DocumentCore {
                 parent_para_idx,
                 (control_idx, cell_idx, cell_para_idx),
                 char_offset,
+                picture,
                 page_num,
             ) {
                 return Ok(hit);

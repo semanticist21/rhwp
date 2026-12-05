@@ -16,16 +16,18 @@
 //! (`render_normalization::vertical_objects`). 본문을 세운 뒤 대역 자리에 원래 개체를 그린다:
 //! 열을 따라서는 대역이 차지한 길이(실제 높이)에, 열 두께 방향으로는 열 가운데에 선다.
 use super::text_measurement::{compute_char_positions, is_cjk_char, is_vertical_rotate_char};
-use super::LayoutEngine;
+use super::{CellContext, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
+use crate::model::shape::{HorzAlign, VertAlign};
 use crate::model::style::Alignment;
+use crate::renderer::composer::inline_control_occupied_size_hwp;
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::page_layout::{LayoutRect, PageLayoutInfo};
 use crate::renderer::render_normalization::vertical_objects::VerticalObject;
 use crate::renderer::render_tree::{
-    BoundingBox, NodeId, PageRenderTree, RenderNode, RenderNodeType,
+    BoundingBox, NodeId, PageLayoutContext, PageRenderTree, RenderNode, RenderNodeType,
 };
 use crate::renderer::style_resolver::ResolvedStyleSet;
 use crate::renderer::PathCommand;
@@ -441,80 +443,235 @@ impl LayoutEngine {
                 width,
                 height,
             };
-            let mut placed = RenderNode::new(
-                tree.next_id(),
-                RenderNodeType::Column(0),
-                BoundingBox::new(area.x, area.y, area.width, area.height),
+            let mut placed = self.upright_object(
+                tree.frame_mut(),
+                control,
+                &area,
+                section_index,
+                (*para, *ctrl),
+                paragraphs.get(*para),
+                None,
+                styles,
+                bin_data_content,
             );
-            let (margin_left, margin_top) = match control {
-                Control::Table(table) => {
-                    self.layout_table(
-                        tree.frame_mut(),
-                        &mut placed,
-                        table,
-                        section_index,
-                        styles,
-                        0,
-                        &area,
-                        area.y,
-                        bin_data_content,
-                        None,
-                        0,
-                        Some((*para, *ctrl)),
-                        Alignment::Left,
-                        None,
-                        0.0,
-                        0.0,
-                        Some(area.x),
-                        None,
-                        None,
-                        None,
-                        false,
-                        false,
-                        0.0,
-                        None,
-                        Self::standalone_table_char_border_fill(
-                            paragraphs.get(*para),
-                            table,
-                            styles,
-                        ),
-                    );
-                    (table.outer_margin_left, table.outer_margin_top)
-                }
-                Control::Picture(picture) => {
-                    self.layout_picture(
-                        tree.frame_mut(),
-                        &mut placed,
-                        picture,
-                        &area,
-                        bin_data_content,
-                        Alignment::Left,
-                        Some(section_index),
-                        Some(*para),
-                        Some(*ctrl),
-                        None,
-                        styles,
-                    );
-                    (picture.common.margin.left, picture.common.margin.top)
-                }
-                _ => (0, 0),
-            };
-            // 개체와 캡션을 함께 담은 상자를 자리 + 바깥 여백에 맞춘다.
-            let left = placed.children.iter().map(|n| n.bbox.x).reduce(f64::min);
-            let top = placed.children.iter().map(|n| n.bbox.y).reduce(f64::min);
-            if let (Some(left), Some(top)) = (left, top) {
-                let dx = area.x + hwpunit_to_px(i32::from(margin_left), self.dpi) - left;
-                let dy = area.y + hwpunit_to_px(i32::from(margin_top), self.dpi) - top;
-                for n in &mut placed.children {
-                    translate(n, dx, dy);
-                }
-            }
             // 표는 줄 밖(열과 같은 층)에 둔다.
             if in_line && matches!(control, Control::Table(_)) {
                 lifted.append(&mut placed.children);
             } else {
                 node.children.append(&mut placed.children);
             }
+        }
+    }
+
+    /// 세운 개체를 `area` 자리에 그린 노드들을 담아 준다. `cell_ctx`는 칸·글상자 안 그림의 경로다.
+    #[allow(clippy::too_many_arguments)]
+    fn upright_object(
+        &self,
+        tree: &mut PageLayoutContext,
+        control: &Control,
+        area: &LayoutRect,
+        section_index: usize,
+        (para, ctrl): (usize, usize),
+        host: Option<&Paragraph>,
+        cell_ctx: Option<&CellContext>,
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) -> RenderNode {
+        let mut placed = RenderNode::new(
+            tree.next_id(),
+            RenderNodeType::Column(0),
+            BoundingBox::new(area.x, area.y, area.width, area.height),
+        );
+        let (margin_left, margin_top) = match control {
+            Control::Table(table) => {
+                self.layout_table(
+                    tree,
+                    &mut placed,
+                    table,
+                    section_index,
+                    styles,
+                    0,
+                    area,
+                    area.y,
+                    bin_data_content,
+                    None,
+                    0,
+                    Some((para, ctrl)),
+                    Alignment::Left,
+                    None,
+                    0.0,
+                    0.0,
+                    Some(area.x),
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    0.0,
+                    None,
+                    Self::standalone_table_char_border_fill(host, table, styles),
+                );
+                (table.outer_margin_left, table.outer_margin_top)
+            }
+            Control::Picture(picture) => {
+                self.layout_picture(
+                    tree,
+                    &mut placed,
+                    picture,
+                    area,
+                    bin_data_content,
+                    Alignment::Left,
+                    Some(section_index),
+                    Some(para),
+                    Some(ctrl),
+                    cell_ctx,
+                    styles,
+                );
+                (picture.common.margin.left, picture.common.margin.top)
+            }
+            _ => (0, 0),
+        };
+        // 개체와 캡션을 함께 담은 상자를 자리 + 바깥 여백에 맞춘다.
+        let left = placed.children.iter().map(|n| n.bbox.x).reduce(f64::min);
+        let top = placed.children.iter().map(|n| n.bbox.y).reduce(f64::min);
+        if let (Some(left), Some(top)) = (left, top) {
+            let dx = area.x + hwpunit_to_px(i32::from(margin_left), self.dpi) - left;
+            let dy = area.y + hwpunit_to_px(i32::from(margin_top), self.dpi) - top;
+            for n in &mut placed.children {
+                translate(n, dx, dy);
+            }
+        }
+        placed
+    }
+
+    /// 세로쓰기 칸·글상자 열에 글자처럼 둔 그림을 본문과 같게 열 가운데에 세우고, 열을 나아간 길이를 준다.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_column_picture(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        host: &Paragraph,
+        ctrl: usize,
+        (center_x, y): (f64, f64),
+        section_index: usize,
+        cell_ctx: &CellContext,
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) -> f64 {
+        let Some((control, (width, height))) = host
+            .controls
+            .get(ctrl)
+            .and_then(|c| Some((c, inline_control_occupied_size_hwp(c, styles, self.dpi)?)))
+        else {
+            return 0.0;
+        };
+        let (width, height) = (
+            hwpunit_to_px(width, self.dpi),
+            hwpunit_to_px(height, self.dpi),
+        );
+        let area = LayoutRect {
+            x: center_x - width / 2.0,
+            y,
+            width,
+            height,
+        };
+        let mut placed = self.upright_object(
+            tree,
+            control,
+            &area,
+            section_index,
+            (cell_ctx.parent_para_index, ctrl),
+            None,
+            Some(cell_ctx),
+            styles,
+            bin_data_content,
+        );
+        parent.children.append(&mut placed.children);
+        height
+    }
+
+    /// 세로쓰기 칸·글상자에 떠 있는 그림을 저장 위치에 그린다. 한컴 12.30은 본문처럼 눕힌 칸에서 위치를 재므로
+    /// 가로 위치는 위에서 아래로, 세로 위치는 오른쪽에서 왼쪽으로 간다. `first_column`은 그 문단 첫 열의 오른쪽 끝이다.
+    /// '쪽 영역 안으로 제한'을 끈 칸 그림은 칸 밖 문단이 기준이라 `outer`(표)에 그린다.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_vertical_floats(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        mut outer: Option<&mut RenderNode>,
+        host: &Paragraph,
+        inner_area: &LayoutRect,
+        first_column: f64,
+        section_index: usize,
+        cell_ctx: &CellContext,
+        styles: &ResolvedStyleSet,
+        bin_data_content: &[BinDataContent],
+    ) {
+        let right = inner_area.x + inner_area.width;
+        let lying = LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: inner_area.height,
+            height: inner_area.width,
+        };
+        for (ctrl, control) in host.controls.iter().enumerate() {
+            let Control::Picture(picture) = control else {
+                continue;
+            };
+            if picture.common.treat_as_char {
+                continue;
+            }
+            let width = hwpunit_to_px(picture.common.width as i32, self.dpi);
+            let height = hwpunit_to_px(picture.common.height as i32, self.dpi);
+            let host_origin = outer
+                .is_some()
+                .then(|| self.cell_object_host_origin(&picture.common, width))
+                .flatten();
+            let (x, y) = host_origin.unwrap_or_else(|| {
+                let (mut down, mut left) = self.compute_object_position(
+                    &picture.common,
+                    height,
+                    width,
+                    &lying,
+                    &lying,
+                    &lying,
+                    &lying,
+                    right - first_column,
+                    Alignment::Left,
+                );
+                if picture.common.flow_with_text {
+                    down = down.min((lying.width - height).max(0.0));
+                    left = left.min((lying.height - width).max(0.0));
+                }
+                (right - left - width, inner_area.y + down)
+            });
+            let mut placed = picture.clone();
+            placed.common.horizontal_offset = 0;
+            placed.common.vertical_offset = 0;
+            placed.common.horz_align = HorzAlign::Left;
+            placed.common.vert_align = VertAlign::Top;
+            let parent = match &mut outer {
+                Some(outer) if host_origin.is_some() => &mut **outer,
+                _ => &mut *parent,
+            };
+            self.layout_picture(
+                tree,
+                parent,
+                &placed,
+                &LayoutRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                bin_data_content,
+                Alignment::Left,
+                Some(section_index),
+                Some(cell_ctx.parent_para_index),
+                Some(ctrl),
+                Some(cell_ctx),
+                styles,
+            );
         }
     }
 }

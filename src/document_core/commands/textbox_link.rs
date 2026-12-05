@@ -17,6 +17,7 @@ use crate::model::textbox_link::{self, BoxKey};
 use crate::renderer::composer::{
     rebreak_vertical_line_segs_after, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
 };
+use crate::renderer::render_normalization::vertical_objects;
 
 type Path = [(usize, usize, usize)];
 
@@ -416,6 +417,11 @@ impl DocumentCore {
                 }
                 let style = styles.para_styles.get(para.para_shape_id as usize);
                 let paragraph_box = ParagraphBox::content_for_style(widths[b], style, dpi);
+                let originals = if text_direction != 0 {
+                    vertical_objects::stand_in(para, &styles, dpi)
+                } else {
+                    Vec::new()
+                };
                 if line == 0 {
                     reflow_line_segs(para, paragraph_box, &styles, dpi);
                 } else {
@@ -429,7 +435,9 @@ impl DocumentCore {
                         &styles,
                         widths[b],
                         text_direction,
+                        dpi,
                     );
+                    vertical_objects::restore(para, originals);
                 }
                 changed = true;
             }
