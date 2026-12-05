@@ -372,6 +372,7 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
         .unwrap();
     doc.apply_char_format_in_cell_native(0, parent, control, 0, 0, 0, 3, r#"{"fontSize":3600}"#)
         .unwrap();
+    // 글 앞·뒤 개체는 쪽에 직접 그리므로 본문 clip을 거치는 어울림 개체를 쓴다.
     doc.create_shape_control_native(
         0,
         0,
@@ -381,14 +382,15 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
         4_000,
         0,
         false,
-        "InFrontOfText",
+        "Square",
         "textbox",
         false,
         false,
         &[],
     )
     .unwrap();
-    let paper_hu = doc.document().sections[0].section_def.page_def.height;
+    let page = &doc.document().sections[0].section_def.page_def;
+    let paper_bottom_from_para = page.height - page.margin_top - page.margin_header;
     doc.create_shape_control_native(
         0,
         0,
@@ -396,9 +398,9 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
         9_000,
         6_000,
         4_000,
-        paper_hu - 3_000,
+        paper_bottom_from_para - 3_000,
         false,
-        "InFrontOfText",
+        "Square",
         "rectangle",
         false,
         false,
@@ -447,24 +449,23 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
     }];
     doc.set_document(model.clone());
     let before = doc.build_page_render_tree(0).unwrap();
-    let (_, clip) = body(&before.root);
+    let (body_node, clip) = body(&before.root);
     let paper_height = before.root.bbox.height;
     assert!(
         (clip.y + clip.height - paper_height).abs() < EPS,
         "실제 용지 아래로 나온 부동 개체가 상한에서 잘린다"
     );
     fn overflows(node: &RenderNode, paper_height: f64) -> bool {
-        (matches!(
-            node.node_type,
-            RenderNodeType::Rectangle(_) | RenderNodeType::TextBox
-        ) && node.bbox.y + node.bbox.height > paper_height)
+        (matches!(node.node_type, RenderNodeType::Rectangle(_))
+            && node.bbox.y < paper_height
+            && node.bbox.y + node.bbox.height > paper_height)
             || node
                 .children
                 .iter()
                 .any(|child| overflows(child, paper_height))
     }
     assert!(
-        overflows(&before.root, paper_height),
+        overflows(body_node, paper_height),
         "용지 하단을 넘는 부동 개체 대조군"
     );
     fn clips(node: &RenderNode, result: &mut Vec<Value>) {
@@ -480,7 +481,7 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
         }
     }
     let mut original_clips = Vec::new();
-    clips(&before.root, &mut original_clips);
+    clips(body_node, &mut original_clips);
     assert!(original_clips.iter().any(|clip| clip["kind"] == "textbox"));
     assert!(original_clips.iter().any(|clip| clip["kind"] == "cell"));
     let mut top_shape = model.doc_info.char_shapes[shape_id as usize].clone();
@@ -512,7 +513,7 @@ fn clipped_textbox_and_cell_ink_keep_their_clips_and_the_floating_paper_limit() 
     doc.set_document(model);
     let after = doc.build_page_render_tree(0).unwrap();
     let mut after_clips = Vec::new();
-    clips(&after.root, &mut after_clips);
+    clips(body(&after.root).0, &mut after_clips);
     assert_eq!(
         after_clips, original_clips,
         "셀·글상자의 실제 clip은 유지한다"
