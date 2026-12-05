@@ -253,8 +253,9 @@ fn field_next_to_other_controls_keeps_them_while_typing() {
 #[test]
 fn shape_in_field_paragraph_keeps_place_while_typing() {
     for (at, expected) in [
-        // 본문 문단처럼 같은 자리 개체 앞에 친다.
-        (0, "새앞더값 뒤끝 shape@1 | N[2,4]=더값"),
+        // 떠 있는 도형의 기준 위치는 캐럿이 멈추지 않아 문단 맨 앞에 친 글이 도형 뒤에 붙는다
+        // (한/글 12.30 실측: 누름틀이 있든 없든, 글 앞으로·어울림 모두 같다).
+        (0, "새앞더값 뒤끝 shape@0 | N[2,4]=더값"),
         // 누름틀 시작 자리 도형은 누름틀 안 첫 개체라 누름틀에 친 글이 그 앞에 온다.
         (1, "새앞더값 뒤끝 shape@3 | N[2,4]=더값"),
         (4, "새앞더값 뒤끝 shape@6 | N[2,4]=더값"),
