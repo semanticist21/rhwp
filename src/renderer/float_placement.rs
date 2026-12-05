@@ -1087,6 +1087,40 @@ pub(crate) fn cell_paragraph_has_mixed_object_frame(para: &Paragraph) -> bool {
     has_flow_picture && has_overlay_shape
 }
 
+/// 글이 있는 문단에 걸려 그 글줄을 위아래로 가르는 문단 기준 자리차지 그림인가.
+/// 글 없는 그림 문단은 칸 세로 정렬을 따르는 별도 소유자가 놓는다.
+pub(crate) fn picture_splits_area_text(para: &Paragraph, picture: &Picture) -> bool {
+    picture_splits_text(para, picture) && !leaves_cell_frame(&picture.common)
+}
+
+/// 글 있는 문단의 앵커 줄 자리에 놓여 그 줄부터 아래로 미는 문단 기준 자리차지 그림.
+pub(crate) fn picture_splits_text(para: &Paragraph, picture: &Picture) -> bool {
+    let common = &picture.common;
+    !common.treat_as_char
+        && common.text_wrap == TextWrap::TopAndBottom
+        && common.vert_rel_to == VertRelTo::Para
+        && common.vert_align == VertAlign::Top
+        && para.text.chars().any(|ch| !ch.is_whitespace())
+}
+
+/// [`picture_splits_area_text`] 그림이 폭 전체에서 막는 세로 띠.
+pub(crate) fn topbottom_text_exclusion(
+    picture: &Picture,
+    horizontal: Range<i32>,
+    anchor_top: i32,
+) -> FrameExclusion {
+    let common = &picture.common;
+    let top = anchor_top.saturating_add(topbottom_flow_vertical_offset_hu(common));
+    let bottom = top
+        .saturating_add(picture_flow_frame_size_hu(picture).1)
+        .saturating_add(i32::from(common.margin.top) + i32::from(common.margin.bottom));
+    FrameExclusion {
+        horizontal,
+        vertical: top..bottom,
+        policy: FrameExclusionPolicy::BothSides,
+    }
+}
+
 /// 저장 줄이 없는 그림 전용 셀의 자리차지 띠와 인라인 줄을 함께 배치한다.
 /// 측정과 paint 모두 이 상대 좌표와 점유 높이를 소비한다.
 pub(crate) struct ReflowPictureCellFrame {
@@ -1094,7 +1128,28 @@ pub(crate) struct ReflowPictureCellFrame {
     pub content_height: f64,
     pub text_paragraph_offsets: Option<Vec<f64>>,
     /// 줄이 개체를 피한 자리를 이미 담고 있다. 그림은 앵커 문단에 놓고 줄은 자기 vpos 자리에 그린다.
+    /// `pictures` 의 `y` 는 문단 첫 줄이 아닌 앵커 줄에 걸린 개체의 그 줄 위끝이다.
     pub rows_are_placed: bool,
+}
+
+impl ReflowPictureCellFrame {
+    /// 개체를 피해 놓인 칸·글상자에서 이 개체가 걸린 줄의 위끝. 문단 첫 줄에 걸린 개체는 문단 원점을 쓴다.
+    pub(crate) fn placed_anchor_top(&self, para: usize, control: usize) -> Option<f64> {
+        self.pictures
+            .iter()
+            .find(|&&(p, c, _)| self.rows_are_placed && (p, c) == (para, control))
+            .map(|(_, _, rect)| rect.y)
+    }
+}
+
+/// 개체를 피해 놓인 글상자 줄의 배치 프레임. 칸과 같은 규칙을 쓴다.
+pub(crate) fn placed_area_rows_frame(
+    paragraphs: &[Paragraph],
+    inner_width: f64,
+    styles: &super::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+) -> Option<ReflowPictureCellFrame> {
+    cell_wrap_rows::frame(paragraphs, inner_width, styles, dpi)
 }
 
 struct ReflowPictureParagraphFrame {

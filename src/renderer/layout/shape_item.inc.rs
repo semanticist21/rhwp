@@ -254,6 +254,11 @@ impl LayoutEngine {
                                     styles,
                                     self.dpi,
                                 )
+                                // 앞 쪽에서 시작한 문단의 전체 줄 자리는 이 쪽의 자리가 아니다.
+                                .filter(|_| {
+                                    !anchor_starts_on_earlier_page
+                                        || !crate::renderer::para_has_no_stored_line_segs(para)
+                                })
                                 .or_else(|| {
                                     // [#9396] 마지막 줄 앵커 그림이 다음 문단을 민 저장 띠는
                                     // 앵커 줄 자리에서 오프셋을 잰다(typeset 쪽 소속과 같은 증거).
@@ -265,6 +270,16 @@ impl LayoutEngine {
                                             + i64::from(pic.common.margin.bottom),
                                         control_index,
                                     )
+                                    .or_else(|| {
+                                        // 앵커 줄과 그 뒤를 아래로 민 자리차지 그림은 앞 줄 끝에 놓인다.
+                                        crate::renderer::layout::stored_pushed_anchor_line_offset_hu(
+                                            para,
+                                            &pic.common,
+                                            i64::from(pic.common.margin.top)
+                                                + i64::from(pic.common.margin.bottom),
+                                            control_index,
+                                        )
+                                    })
                                     .map(|hu| hwpunit_to_px(hu, self.dpi))
                                 })
                                 .or_else(|| {
@@ -310,8 +325,11 @@ impl LayoutEngine {
                             // gap 은 이미 소비된 공간이라, 그림을 gap 안(base 위)으로
                             // 올리면 커진 표 하단에 겹친다(셀 Enter 재현: 그림이
                             // 표 하단 위에 그려짐).
+                            // 확정한 줄이 앵커 줄에 놓인 그림을 이미 비켰으면 문단의 흐름 끝은 줄이 정한다.
+                            let rows_clear_picture = ctx.inline_flow_plans.contains_key(&para_index)
+                                && crate::renderer::float_placement::picture_splits_text(para, pic);
                             let vpos_accounts_for_height =
-                                !self.profile.get().session_edited() && para_index > 0 && {
+                                !rows_clear_picture && !self.profile.get().session_edited() && para_index > 0 && {
                                     const PUSHDOWN_GAP_TOL_PX: f64 = 8.0;
                                     let obj_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
                                     let v_cur = paragraphs[para_index]
@@ -646,11 +664,12 @@ impl LayoutEngine {
                             // 후속 문단은 앵커 단락 직후(shape item y_offset)부터 시작해야 한다.
                             // layout_body_picture의 y_offset은 pic_y(=단락 시작 y)이므로
                             // 반환값이 para_start_y로 거슬러 올라감 — 이를 shape item y로 복원.
-                            if matches!(pic.common.text_wrap, crate::model::shape::TextWrap::Square)
-                                && matches!(
-                                    pic.common.vert_rel_to,
-                                    crate::model::shape::VertRelTo::Para
-                                )
+                            if rows_clear_picture
+                                || matches!(pic.common.text_wrap, crate::model::shape::TextWrap::Square)
+                                    && matches!(
+                                        pic.common.vert_rel_to,
+                                        crate::model::shape::VertRelTo::Para
+                                    )
                             {
                                 result_y = y_offset;
                             }

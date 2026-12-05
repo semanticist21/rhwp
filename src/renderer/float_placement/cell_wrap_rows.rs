@@ -7,6 +7,27 @@ use super::{
     VertRelTo,
 };
 
+/// 개체의 원시 자리 `slot` 이 걸린 줄. 한컴은 글을 개체 옆으로 좁히기 전 줄로 자리를 정한다. 좁힌 탓에
+/// 아랫줄로 밀린 앵커는 같은 개체가 깎은 첫 줄로 되돌린다.
+fn anchor_row(para: &Paragraph, slot: u32, paragraph_box: &std::ops::Range<i32>) -> usize {
+    let carved = |row: &crate::model::paragraph::LineSeg| {
+        crate::renderer::composer::row_is_carved_from_box(
+            row.column_start,
+            row.segment_width,
+            paragraph_box,
+        )
+    };
+    let mut row = para
+        .line_segs
+        .iter()
+        .rposition(|row| row.text_start <= slot)
+        .unwrap_or(0);
+    while row > 0 && carved(&para.line_segs[row]) && carved(&para.line_segs[row - 1]) {
+        row -= 1;
+    }
+    row
+}
+
 pub(super) fn frame(
     paragraphs: &[Paragraph],
     inner_width: f64,
@@ -15,6 +36,7 @@ pub(super) fn frame(
 ) -> Option<ReflowPictureCellFrame> {
     let published = paragraphs.iter().any(|para| para.layout_float_band);
     let mut pushed = false;
+    let mut pictures = Vec::new();
     let mut origins = Vec::with_capacity(paragraphs.len());
     // 앞 문단 아래 간격까지의 끝, 마지막 줄 위치, 내용 끝(HWPUNIT).
     let (mut flow_end, mut previous, mut content_end) = (0i32, 0i32, 0i32);
@@ -39,7 +61,8 @@ pub(super) fn frame(
             crate::renderer::px_to_hwpunit(style.spacing_after, dpi)
         });
         let mut hosts = false;
-        for control in &para.controls {
+        let mut split = false;
+        for (control_index, control) in para.controls.iter().enumerate() {
             let common = match control {
                 Control::Picture(picture) => &picture.common,
                 Control::Shape(shape) => shape.common(),
@@ -55,19 +78,53 @@ pub(super) fn frame(
             {
                 continue;
             }
-            if common.text_wrap == TextWrap::TopAndBottom
+            let splits = matches!(control, Control::Picture(picture)
+                if super::picture_splits_area_text(para, picture));
+            // 겹치지 않게 서로 미는 자리차지 그림 여럿은 개체 쌓기가 자리를 정한다.
+            if (common.text_wrap == TextWrap::TopAndBottom && (!splits || split))
                 || common.vert_rel_to != VertRelTo::Para
                 || common.vert_align != VertAlign::Top
             {
                 return None;
             }
             hosts = true;
-            let bottom = flow_end
+            split |= splits;
+            let anchor_row = anchor_row(
+                para,
+                *para.control_utf16_positions().get(control_index)?,
+                &crate::renderer::composer::ParagraphBox::body_for_style(inner_width, style, dpi)
+                    .effective(),
+            );
+            let anchor_top = match anchor_row.checked_sub(1) {
+                Some(previous) => {
+                    let row = &para.line_segs[previous];
+                    row.vertical_pos
+                        .checked_add(row.line_height)?
+                        .checked_add(row.line_spacing)?
+                }
+                None => flow_end,
+            };
+            if anchor_row > 0 || splits {
+                pictures.push((
+                    para_index,
+                    control_index,
+                    super::LayoutRect {
+                        x: 0.0,
+                        y: hwpunit_to_px(anchor_top, dpi),
+                        width: 0.0,
+                        height: 0.0,
+                    },
+                ));
+            }
+            let bottom = anchor_top
                 .checked_add(signed_hwpunit(common.vertical_offset).max(0))?
                 .checked_add(signed_hwpunit(common.height))?
                 .checked_add(i32::from(common.margin.top) + i32::from(common.margin.bottom))?;
             bottoms.push(bottom);
             content_end = content_end.max(bottom);
+            if splits {
+                continue;
+            }
             beside = beside.max(
                 crate::renderer::px_to_hwpunit(inner_width, dpi)
                     .saturating_sub(signed_hwpunit(common.width))
@@ -124,8 +181,8 @@ pub(super) fn frame(
         }
         .checked_add(after)?;
     }
-    (published || pushed).then(|| ReflowPictureCellFrame {
-        pictures: Vec::new(),
+    (published || pushed || !pictures.is_empty()).then(|| ReflowPictureCellFrame {
+        pictures,
         content_height: hwpunit_to_px(content_end, dpi),
         text_paragraph_offsets: Some(origins),
         rows_are_placed: true,

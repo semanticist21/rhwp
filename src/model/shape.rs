@@ -614,6 +614,13 @@ pub struct TextBox {
     pub paragraphs: Vec<Paragraph>,
 }
 
+impl TextBox {
+    /// 글을 제 폭 안에서 가로로 접는 글상자인가. 연결된 글상자는 묶음의 글 나눔이 줄을 정한다.
+    pub(crate) fn wraps_around_objects(&self) -> bool {
+        self.list_attr & 0x07 == 0 && self.link_list_next_id == 0
+    }
+}
+
 fn link_id_unset(id: &u32) -> bool {
     *id == 0
 }

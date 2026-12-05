@@ -7,6 +7,7 @@ use super::picture_anchor_projection::{self, FramePurpose};
 use super::supplemental_clusters::ParagraphMetricScope;
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
 use crate::model::control::{Control, CTRL_CHAR_CODE_UNITS};
+use crate::model::image::Picture;
 use crate::model::paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph, SpaceMetric};
 use crate::model::style::{Alignment, HeadType, LineSpacingType};
 use crate::renderer::equation_tac_flow::indent_leaves_line_room_hwp;
@@ -5685,7 +5686,12 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
     // 글자 토큰은 크기 0 을 대체 크기(12px)로 세므로, 모든 글자가 크기 0 인 문단은
     // 줄의 글자 높이를 0 으로 되돌린다(한컴: 이 문단은 줄간격 설정만 남는다).
     let zero_size_paragraph = explicit_zero_size_paragraph(para, styles);
-    let header_footer_anchors = header_footer_anchor_font_sizes(para, styles, storage)?;
+    // 개체 옆이나 아래로 나뉜 줄도 기준 문자 크기를 줄 높이에 넣는다(`reflow_line_segs` 와 같은 규칙).
+    let mut anchors = floating_anchor_char_font_sizes_with_storage(para, styles, storage)?;
+    storage.extend(
+        &mut anchors,
+        header_footer_anchor_font_sizes(para, styles, storage)?,
+    )?;
     let fallback_font_size = if para.text.is_empty() {
         let size = para
             .char_shapes
@@ -5972,7 +5978,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                         }
                     }
                     maximum_font_size = maximum_font_size.max(floating_anchor_font_size_px(
-                        &header_footer_anchors,
+                        &anchors,
                         line.start_idx..line.end_idx,
                         filled.termination == FillTermination::ParagraphEnd,
                         text_chars.len(),
@@ -6739,11 +6745,14 @@ pub(crate) fn layout_picture_band(
         dpi,
         paper_origin_px,
         false,
+        crate::renderer::float_placement::picture_splits_text,
+        false,
     )
 }
 
 /// Container flows carry the actual exclusion geometry, so stored rows can be
 /// admitted against that frame instead of being treated as full-width text.
+/// `split_by_topbottom` 이면 글 있는 문단의 자리차지 그림도 폭 전체를 막는 배제 띠로 본다(칸·글상자).
 pub(crate) fn layout_container_picture_band(
     paragraphs: &[Paragraph],
     host_index: usize,
@@ -6751,7 +6760,13 @@ pub(crate) fn layout_container_picture_band(
     styles: &ResolvedStyleSet,
     dpi: f64,
     admit_stored: bool,
+    split_by_topbottom: bool,
 ) -> Option<PictureBandLayout> {
+    let splits: fn(&Paragraph, &Picture) -> bool = if split_by_topbottom {
+        crate::renderer::float_placement::picture_splits_area_text
+    } else {
+        |_, _| false
+    };
     layout_picture_band_impl(
         paragraphs,
         host_index,
@@ -6760,6 +6775,8 @@ pub(crate) fn layout_container_picture_band(
         dpi,
         (0.0, 0.0),
         admit_stored,
+        splits,
+        true,
     )
 }
 
@@ -6771,6 +6788,9 @@ fn layout_picture_band_impl(
     dpi: f64,
     paper_origin_px: (f64, f64),
     admit_stored: bool,
+    // 폭 전체를 막아 글을 위아래로 나누는 자리차지 그림인가.
+    splits: fn(&Paragraph, &Picture) -> bool,
+    in_area: bool,
 ) -> Option<PictureBandLayout> {
     let host = paragraphs.get(host_index)?;
     let column_horizontal = 0..px_to_hwpunit(column_width_px, dpi);
@@ -6846,6 +6866,7 @@ fn layout_picture_band_impl(
             .unwrap_or(0),
     };
     let mut exclusions = Vec::with_capacity(band_objects.len());
+    let mut splits_text = false;
     for (control_index, control) in band_objects {
         let raw_start = raw_positions.get(control_index).copied()?;
         let anchor_top = anchor_rows
@@ -6853,6 +6874,14 @@ fn layout_picture_band_impl(
             .rfind(|row| row.text_start <= raw_start)
             .map(|row| row.vertical_pos)?;
         let exclusion = match control {
+            Control::Picture(picture) if splits(host, picture) => {
+                splits_text = true;
+                Some(crate::renderer::float_placement::topbottom_text_exclusion(
+                    picture,
+                    column_horizontal.clone(),
+                    anchor_top,
+                ))
+            }
             Control::Picture(picture) => {
                 crate::renderer::float_placement::resolve_picture_exclusion(
                     picture,
@@ -6873,6 +6902,9 @@ fn layout_picture_band_impl(
         }?;
         exclusions.push(exclusion);
     }
+    if splits_text && !in_area && exclusions.len() > 1 {
+        return None;
+    }
     let exclusion_end = exclusions
         .iter()
         .map(|exclusion| exclusion.vertical.end)
@@ -6891,6 +6923,10 @@ fn layout_picture_band_impl(
         // [#8399] host 앞의 나눔(구역 첫 문단의 구역 나눔 등)은 밴드가 시작하기 전의 경계다.
         // 밴드 안에서 새 단·쪽을 여는 것은 뒤 문단의 나눔뿐이다.
         let successor = paragraph_index != host_index;
+        // 본문에서 다음 문단은 자리차지 그림을 품은 문단의 흐름 끝에서 시작한다.
+        if successor && splits_text && !in_area {
+            break;
+        }
         if (successor && paragraph.column_type != ColumnBreakType::None)
             || paragraph_style.is_some_and(|style| {
                 style.spacing_before.abs() > f64::EPSILON
@@ -6925,11 +6961,18 @@ fn layout_picture_band_impl(
             layout_paragraph_in_frame(&frame_input(paragraph), &mut frame, styles, dpi)?;
             false
         };
-        let paragraph_lines = if preserved {
+        let mut paragraph_lines = if preserved {
             paragraph.line_segs.clone()
         } else {
             frame.project_line_segs_since(first_row)
         };
+        // 본문 문단의 첫 줄 자리는 문단 원점이다. 그림이 민 만큼을 원점에 남기면 그림을 지워도 빈자리가 남는다.
+        if splits_text && !in_area {
+            let origin = paragraph_lines.first().map_or(0, |row| row.vertical_pos);
+            for row in &mut paragraph_lines {
+                row.vertical_pos -= origin;
+            }
+        }
         space_metrics.push(frame.project_space_metrics_since(first_row));
         line_segs.push(paragraph_lines);
         preserved_stored.push(preserved);
@@ -6938,7 +6981,9 @@ fn layout_picture_band_impl(
     // 구역의 마지막 문단에서 끝난 밴드는 더 깎을 줄이 없다 — 남은 배제 높이는 흐름에 영향이
     // 없다(#8399: 한/글도 마지막 문단만 깎고 끝낸다). 다만 글이 있는 줄을 하나도 깎지 않았으면 밴드가
     // 흐름을 바꾸지 않는다 — 그 문단들의 줄은 평범한 소유자(빈 그림 문단은 #1151)가 낸다.
+    // 자리차지 그림은 옆에 줄을 두지 않으므로 그 위에 다 들어간 글도 밴드가 낸 줄이다.
     let band_closed = frame.top >= exclusion_end
+        || (splits_text && (!in_area || host_index + line_segs.len() == paragraphs.len()))
         || (host_index + line_segs.len() == paragraphs.len()
             && paragraphs[host_index..]
                 .iter()

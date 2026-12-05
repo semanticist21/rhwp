@@ -2036,6 +2036,7 @@ impl Paragraph {
         let char_end = |idx: usize| self.char_stream_end(&text_chars, idx, trailing_number);
         let is_inline_object = |ctrl: &Control| {
             !super::border_paint::is_cell_frame_paint(ctrl)
+                && !ctrl.is_floating_object()
                 && matches!(
                     ctrl,
                     Control::Shape(_)
@@ -2074,8 +2075,15 @@ impl Paragraph {
             same_position
                 .clone()
                 .position(|(_, (ctrl, _))| is_inline_object(ctrl))
-                .or_else(|| before_trailing_number.then(|| same_position.count()))
+                .or_else(|| before_trailing_number.then(|| same_position.clone().count()))
         };
+        // 한/글은 떠 있는 개체가 걸린 자리에 친 글을 앵커 뒤에 둔다. 앞에 두면 글이 늘수록
+        // 앵커가 아랫줄로 밀려 개체도 따라 내려간다.
+        let after_inline_control = after_inline_control
+            || (controls_before_object.is_none()
+                && same_position
+                    .clone()
+                    .any(|(_, (ctrl, _))| ctrl.is_floating_object()));
         let inserts_before_inline_control =
             !after_inline_control && char_offset <= text_len && controls_before_object.is_some();
 
@@ -3976,7 +3984,7 @@ impl Paragraph {
                 })
                 .collect();
             let object = |slot: &Slot| {
-                matches!(slot, Slot::Control(ci) if !super::border_paint::is_cell_frame_paint(&self.controls[*ci]) && matches!(
+                matches!(slot, Slot::Control(ci) if !super::border_paint::is_cell_frame_paint(&self.controls[*ci]) && !self.controls[*ci].is_floating_object() && matches!(
                     self.controls[*ci],
                     Control::Shape(_)
                         | Control::Table(_)
@@ -4089,6 +4097,18 @@ impl Paragraph {
         })
     }
 
+    /// 글자 `start` 뒤부터 `end` 까지 떠 있는 개체가 걸려 있는가. 그 글을 바꿀 때 지우고 넣으면
+    /// 새 글이 앵커 뒤로 넘어가므로, 이런 범위는 슬롯을 지키며 바꾼다.
+    pub(crate) fn anchors_floating_object(&self, start: usize, end: usize) -> bool {
+        start < end
+            && self.controls.iter().any(Control::is_floating_object)
+            && self
+                .controls
+                .iter()
+                .zip(self.control_text_positions())
+                .any(|(ctrl, at)| ctrl.is_floating_object() && start < at && at <= end)
+    }
+
     /// Memo fields whose whole non-empty anchor lies in `start..end`. When that
     /// span is replaced, [`Self::regrow_replaced_memos`] gives them the new text.
     pub(crate) fn memos_within(&self, start: usize, end: usize) -> Vec<usize> {
@@ -4142,7 +4162,9 @@ impl Paragraph {
         let replaced_memos = self.memos_within(at, old_end);
         // 누름틀 문단은 지운 글자 앞 슬롯을 새 글 앞에, 사이·뒤 슬롯을 새 글 뒤에 두고, 새 글은
         // 첫 지운 글자의 누름틀 소속을 잇는다. 지우고 넣으면 경계의 개체·빈 누름틀이 새 글 뒤로 밀린다.
-        let (deleted, inserted_at) = if old_end > at && self.has_clickhere_field_range() {
+        let (deleted, inserted_at) = if old_end > at
+            && (self.has_clickhere_field_range() || self.anchors_floating_object(at, old_end))
+        {
             let deleted = self.replace_text_keeping_slots(at, delete_count, text, None, false);
             // 통째로 바뀐 메모는 새 글을 다시 품도록 바꾼 자리로 모은다(아래 regrow).
             for fr in &mut self.field_ranges {

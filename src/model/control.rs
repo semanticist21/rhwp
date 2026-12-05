@@ -115,6 +115,16 @@ impl Control {
         }
     }
 
+    /// 글자처럼 취급하지 않는 그림·도형·수식·양식 개체인가. 표는 제 입력 규칙이 따로 있고
+    /// (`topbottom_table_at`), 셀 테두리를 그리는 숨은 도형은 글 흐름의 개체가 아니다.
+    pub fn is_floating_object(&self) -> bool {
+        matches!(
+            self,
+            Control::Shape(_) | Control::Picture(_) | Control::Equation(_) | Control::Form(_)
+        ) && !self.is_treat_as_char_object()
+            && !super::border_paint::is_cell_frame_paint(self)
+    }
+
     /// 편집/커서 이동에서 논리적으로 한 글자 폭을 차지하는 컨트롤인가.
     ///
     /// `treat_as_char` 개체에 각주·미주·글자겹침·덧말을 더한 것. `SectionDef`/`ColumnDef` 같은

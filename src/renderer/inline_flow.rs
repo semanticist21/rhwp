@@ -1195,7 +1195,7 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
         && para
             .controls
             .iter()
-            .any(super::composer::control_is_square_float_object)
+            .any(|control| control_places_own_rows(para, control))
         && para.controls.iter().all(|control| match control {
             Control::Picture(picture) => picture.caption.is_none(),
             Control::Shape(shape) => {
@@ -1215,6 +1215,13 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
         && super::composer::supports_picture_band_frame_controls(para)
 }
 
+/// 자기 문단의 줄을 옆이나 위아래로 비키게 하는 부동 개체인가.
+pub(crate) fn control_places_own_rows(para: &Paragraph, control: &Control) -> bool {
+    super::composer::control_is_square_float_object(control)
+        || matches!(control, Control::Picture(picture)
+            if super::float_placement::picture_splits_text(para, picture))
+}
+
 pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
     para: &Paragraph,
     styles: &ResolvedStyleSet,
@@ -1226,8 +1233,29 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
         return Ok(None);
     }
     let mut exclusions = storage.collect(preceding.iter().cloned())?;
+    let mut split_end = None;
     for (index, control) in para.controls.iter().enumerate() {
         let own = match control {
+            Control::Picture(picture)
+                if super::float_placement::picture_splits_text(para, picture) =>
+            {
+                let anchor = super::float_placement::stored_picture_anchor_delta(
+                    para,
+                    index,
+                    placement.column.width,
+                    styles,
+                    placement.dpi,
+                )
+                .unwrap_or(0.0);
+                let hu = |px| px_to_hwpunit(px, placement.dpi);
+                let band = super::float_placement::topbottom_text_exclusion(
+                    picture,
+                    hu(placement.column.x)..hu(placement.column.x + placement.column.width),
+                    hu(placement.paragraph_y + anchor),
+                );
+                split_end = Some(hwpunit_to_px(band.vertical.end, placement.dpi));
+                Some(band)
+            }
             Control::Picture(picture) => placement.picture_exclusion(picture, para, index, styles),
             Control::Shape(shape) => placement.shape_exclusion(shape),
             _ => None,
@@ -1236,7 +1264,18 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
             storage.push(&mut exclusions, own)?;
         }
     }
-    plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)
+    let mut plan = plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)?;
+    if let Some((planned, end)) = plan.as_mut().zip(split_end) {
+        // 글을 밀지 않은 그림이 단을 넘으면 그림만 다음 쪽으로 옮기는 기존 개체 흐름에 맡긴다.
+        if !planned.carved && end > placement.column.y + placement.column.height {
+            return Ok(None);
+        }
+        // 글이 모두 그림 위에 들어가도 다음 문단은 그림 아래에서 시작한다.
+        planned.carved = true;
+        planned.end = planned.end.max(end);
+        planned.next_row_top = planned.end;
+    }
+    Ok(plan)
 }
 
 /// 앞 개체와 자기 개체의 배제 영역을 받은 현재 물리 frame 에서 본문 줄을 한 번 짠다.

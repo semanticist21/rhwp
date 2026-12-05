@@ -31,9 +31,29 @@ pub(crate) fn stored_picture_anchor_delta(
             picture.common.height,
         );
     }
-    if picture.common.treat_as_char
-        || picture.common.text_wrap != TextWrap::Square
-        || picture.common.vert_rel_to != VertRelTo::Para
+    let common = &picture.common;
+    if common.treat_as_char
+        || !matches!(common.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
+        || common.vert_rel_to != VertRelTo::Para
+    {
+        return None;
+    }
+    // rhwp가 나눈 줄에는 한/글이 정한 앵커 줄의 증거가 없다. 전폭으로 나눈 줄에서 바로 정한다.
+    if crate::renderer::para_has_no_stored_line_segs(paragraph) {
+        // 둘째 줄부터는 문단 위 간격 아래의 줄 윗변이다.
+        let before = styles
+            .para_styles
+            .get(paragraph.para_shape_id as usize)
+            .map_or(0.0, |style| style.spacing_before);
+        return full_width_anchor(paragraph, control_index, column_width, styles, dpi).map(|top| {
+            if top > 0.0 {
+                top + before
+            } else {
+                top
+            }
+        });
+    }
+    if common.text_wrap != TextWrap::Square
         || paragraph.stored_text_partition_is_dirty()
         || paragraph.line_segs.iter().any(|line| {
             line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 || line.line_height <= 0
@@ -42,9 +62,6 @@ pub(crate) fn stored_picture_anchor_delta(
             pair[1].vertical_pos < pair[0].vertical_pos || pair[1].text_start < pair[0].text_start
         })
     {
-        return None;
-    }
-    if paragraph.line_segs.is_empty() {
         return None;
     }
     // 같은 저장 줄의 수식 메트릭이 갱신됐다면 본문과 같은 물리 줄 원점을 쓴다.
@@ -69,6 +86,17 @@ pub(crate) fn stored_picture_anchor_delta(
         }
         return Some(anchor);
     }
+    full_width_anchor(paragraph, control_index, column_width, styles, dpi)
+}
+
+/// 개체를 빼고 단 전체 폭으로 나눈 줄에서 원본 control 슬롯이 있는 줄의 문단 상대 위치.
+fn full_width_anchor(
+    paragraph: &Paragraph,
+    control_index: usize,
+    column_width: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<f64> {
     let raw_start = *paragraph.control_utf16_positions().get(control_index)?;
     let paragraph_box = ParagraphBox::body_for_style(
         column_width,
@@ -84,7 +112,7 @@ pub(crate) fn stored_picture_anchor_delta(
     let rows = composer::layout_picture_anchor_in_frame(paragraph, &mut frame, styles, dpi)?;
     let first = rows.first()?;
     let anchor = rows.iter().rfind(|row| row.text_start <= raw_start)?;
-    if debug {
+    if std::env::var_os("RHWP_PICTURE_ANCHOR_DEBUG").is_some() {
         eprintln!(
             "PICTURE_ANCHOR_FULL_WIDTH ci={} raw={} rows={} owner_start={} owner_vpos={} first_vpos={}",
             control_index,

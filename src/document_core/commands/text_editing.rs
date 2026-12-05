@@ -377,7 +377,7 @@ pub(super) fn wrap_area_text_around_objects(
         let host = paragraphs[index].controls.iter().any(wraps_cell_text)
             && (!last || has_flow(&paragraphs[index]));
         let range = host
-            .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi))
+            .then(|| publish_float_band(paragraphs, index, width_px, styles, dpi, true))
             .flatten();
         let Some(range) = range else {
             let para = &mut paragraphs[index];
@@ -1130,10 +1130,8 @@ impl DocumentCore {
             self.dpi,
             paper_origin_px,
         ) else {
-            return Err(HwpError::RenderError(format!(
-                "그림 배치 영역({}..)의 편집 결과를 완전한 줄 배치로 만들 수 없습니다",
-                host_index
-            )));
+            // 편집으로 개체 옆·아래에 놓일 글이 없어졌다(글을 모두 지움). 평범한 편집이 줄을 낸다.
+            return Ok(None);
         };
         let new_range = new_band.paragraph_range.clone();
         if new_range.start != host_index || !new_range.contains(&para_idx) {
@@ -1288,7 +1286,10 @@ fn replace_paragraph_text(
     active: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
-    if !text.is_empty() && para.has_clickhere_field_range() {
+    if !text.is_empty()
+        && (para.has_clickhere_field_range()
+            || para.anchors_floating_object(char_offset, char_offset + delete_count))
+    {
         let deleted = para.replace_text_keeping_slots(
             char_offset,
             delete_count,
@@ -2178,6 +2179,15 @@ impl DocumentCore {
                 );
                 self.recompose_paragraph(section_idx, para_idx);
                 self.paginate_if_needed();
+            }
+            // 빈 문단의 부동 그림은 글이 들어와야 줄을 깎는다. 편집 전에 없던 밴드를 여기서 낸다.
+            let section = &self.document.sections[section_idx];
+            if section.paragraphs[para_idx]
+                .controls
+                .iter()
+                .any(control_owns_body_band)
+            {
+                self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {})?;
             }
         }
 
@@ -4356,7 +4366,7 @@ impl DocumentCore {
 
     /// 경로가 끝나는 표 칸의 글을 그 안 어울림 개체 둘레로 접는다. 주석·머리말·꼬리말은 그 영역의 소유자가
     /// 맡는다.
-    /// ponytail: 세로쓰기 칸과 글상자는 접지 않는다. 글상자는 그리는 쪽이 그림을 첫 줄에 맞춰 둔다.
+    /// ponytail: 세로쓰기 칸·글상자와 연결된 글상자는 접지 않는다.
     pub(crate) fn wrap_cell_text_around_objects(
         &mut self,
         section_idx: usize,
@@ -4374,12 +4384,18 @@ impl DocumentCore {
         if !wrapped {
             return;
         }
-        let horizontal_cell = matches!(
-            self.innermost_path_control(section_idx, parent_para_idx, path),
-            Some((Control::Table(table), cell_idx))
-                if table.cells.get(cell_idx).is_some_and(|cell| cell.text_direction == 0)
-        );
-        if !horizontal_cell {
+        let horizontal = match self.innermost_path_control(section_idx, parent_para_idx, path) {
+            Some((Control::Table(table), cell_idx)) => table
+                .cells
+                .get(cell_idx)
+                .is_some_and(|cell| cell.text_direction == 0),
+            Some((Control::Shape(shape), index)) => {
+                super::super::helpers::get_textbox_at(shape, index)
+                    .is_some_and(crate::model::shape::TextBox::wraps_around_objects)
+            }
+            _ => false,
+        };
+        if !horizontal {
             return;
         }
         let Some(metrics) = self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)

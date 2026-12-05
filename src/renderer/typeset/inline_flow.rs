@@ -64,7 +64,7 @@ impl TypesetEngine {
             && !para
                 .controls
                 .iter()
-                .any(crate::renderer::composer::control_is_square_float_object)
+                .any(|control| inline_flow::control_places_own_rows(para, control))
         {
             // 어울림 입력이 없는 기존 inline 문단에서는 토큰/plan도 만들지 않는다.
             return Ok(false);

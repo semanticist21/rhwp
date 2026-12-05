@@ -1,0 +1,355 @@
+//! 관계형 회귀: 떠 있는 그림은 앵커가 놓인 줄 위끝에 걸리고, 글은 그림을 비켜난다.
+//! 한/글 12.30이 저장한 문서를 그대로 열었을 때와 저장 줄을 모두 지우고 열었을 때, 표 칸·글상자의 글줄이
+//! 한/글 줄 자리(HWPUNIT)에 놓이고 그림이 글을 덮지 않는지 본다. 고정 rhwp는 문단 첫 줄이 아닌 줄에 걸린
+//! 그림과 글이 있는 문단의 자리차지 그림을 글 위에 그렸다.
+//! 주석 갱신: 2026-12-05 KST(+09:00).
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::io::{Cursor, Read, Write};
+
+use rhwp::document_core::DocumentCore;
+use serde_json::Value;
+
+const FIXTURES: [&[u8]; 3] = [
+    include_bytes!("../fixtures/float_anchor_line/hancom-cell-offsets.hwpx"),
+    include_bytes!("../fixtures/float_anchor_line/hancom-cell-and-box.hwpx"),
+    include_bytes!("../fixtures/float_anchor_line/hancom-topbottom.hwpx"),
+];
+const SECTION: &str = "Contents/section0.xml";
+/// 글자 높이. 줄 간격은 그림과 겹쳐도 된다.
+const INK: i32 = 1000;
+
+/// 한/글이 저장한 한 그릇(표 칸·글상자): 바깥 문단 번호, 제목, 문단마다 줄 (문단, 왼끝, 위끝).
+struct Area {
+    para: usize,
+    title: String,
+    rows: Vec<(i64, i32, i32)>,
+}
+
+fn section_xml(bytes: &[u8]) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut xml = String::new();
+    archive
+        .by_name(SECTION)
+        .expect("구역")
+        .read_to_string(&mut xml)
+        .expect("UTF-8");
+    xml
+}
+
+/// 저장 줄이 없는 같은 문서.
+fn without_stored_lines(bytes: &[u8]) -> Vec<u8> {
+    let mut xml = section_xml(bytes);
+    while let Some(start) = xml.find("<hp:linesegarray>") {
+        const END: &str = "</hp:linesegarray>";
+        let end = xml[start..].find(END).expect("줄 목록 끝") + start + END.len();
+        xml.replace_range(start..end, "");
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).expect("항목");
+        let name = entry.name().expect("이름").to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).expect("읽기");
+        if name == SECTION {
+            data = xml.clone().into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .expect("쓰기");
+        out.write_all(&data).expect("쓰기");
+    }
+    out.finish().expect("zip").into_inner()
+}
+
+fn hancom_areas(bytes: &[u8]) -> Vec<Area> {
+    let xml = section_xml(bytes);
+    let doc = roxmltree::Document::parse(&xml).expect("XML");
+    let named = |node: roxmltree::Node, name: &str| node.tag_name().name() == name;
+    let paragraphs: Vec<_> = doc
+        .root_element()
+        .children()
+        .filter(|node| named(*node, "p"))
+        .collect();
+    let text = |node: roxmltree::Node| -> String {
+        node.descendants()
+            .filter(|n| named(*n, "t"))
+            .filter_map(|n| n.text())
+            .collect()
+    };
+    let number = |node: roxmltree::Node, name: &str| -> i32 {
+        node.attribute(name)
+            .and_then(|v| v.parse().ok())
+            .expect(name)
+    };
+    (1..paragraphs.len())
+        .filter_map(|para| {
+            let list = paragraphs[para]
+                .descendants()
+                .find(|n| named(*n, "subList"))?;
+            let inner: Vec<_> = list.children().filter(|n| named(*n, "p")).collect();
+            // 글 없는 그림 문단은 칸 세로 정렬을 따르는 다른 규칙이다.
+            let hosts_text = inner
+                .iter()
+                .any(|p| p.descendants().any(|n| named(n, "pic")) && !text(*p).trim().is_empty());
+            let rows = inner
+                .iter()
+                .enumerate()
+                .flat_map(|(index, p)| {
+                    p.descendants()
+                        .filter(|n| named(*n, "lineseg"))
+                        .map(move |seg| {
+                            (index as i64, number(seg, "horzpos"), number(seg, "vertpos"))
+                        })
+                })
+                .collect();
+            hosts_text.then(|| Area {
+                para,
+                title: text(paragraphs[para - 1]),
+                rows,
+            })
+        })
+        .collect()
+}
+
+fn hu(value: &Value, key: &str) -> i32 {
+    (value[key].as_f64().expect(key) * 75.0).round() as i32
+}
+
+/// 바깥 문단 `para`의 그릇 안 글줄 (문단, x, y)과 그림 (x, y, 너비, 높이).
+fn drawn(doc: &DocumentCore, para: usize) -> (Vec<(i64, i32, i32)>, (i32, i32, i32, i32)) {
+    let (mut rows, mut picture) = (Vec::<(i64, i32, i32)>::new(), None);
+    for page in 0..doc.page_count() {
+        let parse = |json: String| serde_json::from_str::<Value>(&json).expect("JSON");
+        let text = parse(doc.get_page_text_layout_native(page).expect("글 배치"));
+        for run in text["runs"].as_array().expect("글") {
+            if run["parentParaIdx"] == para && run["cellParaIdx"].is_i64() {
+                let row = (
+                    run["cellParaIdx"].as_i64().expect("문단"),
+                    hu(run, "x"),
+                    hu(run, "y"),
+                );
+                if rows.last().is_none_or(|last| last.2 != row.2) {
+                    rows.push(row);
+                }
+            }
+        }
+        let layout = parse(doc.get_page_control_layout_native(page).expect("개체 배치"));
+        for control in layout["controls"].as_array().expect("개체") {
+            let owner = control.get("parentParaIdx").unwrap_or(&control["paraIdx"]);
+            if control["type"] == "image" && owner == para {
+                picture = Some((
+                    hu(control, "x"),
+                    hu(control, "y"),
+                    hu(control, "w"),
+                    hu(control, "h"),
+                ));
+            }
+        }
+    }
+    (rows, picture.expect("그림"))
+}
+
+fn check(doc: &DocumentCore, area: &Area, how: &str) -> Result<(), String> {
+    let (rows, (x, y, width, height)) = drawn(doc, area.para);
+    let fail = |why: &str| {
+        Err(format!(
+            "{how} {}: {why}\n  한컴 {:?}\n  결과 {rows:?}\n  그림 {:?}",
+            area.title,
+            area.rows,
+            (x, y, width, height)
+        ))
+    };
+    // 세로 정렬과 그릇 여백은 첫 줄 자리로 맞춘다.
+    let (Some(first), Some(want)) = (rows.first(), area.rows.first()) else {
+        return fail("줄이 없다");
+    };
+    let (left, top) = (first.1 - want.1, first.2 - want.2);
+    let close = |a: i32, b: i32| (a - b).abs() <= 25;
+    if rows.len() != area.rows.len()
+        || rows.iter().zip(&area.rows).any(|(got, want)| {
+            got.0 != want.0 || !close(got.1 - left, want.1) || !close(got.2 - top, want.2)
+        })
+    {
+        return fail("줄 자리가 다르다");
+    }
+    if !close(x, left) {
+        return fail("그림이 왼끝에 있지 않다");
+    }
+    // 옆으로 비켜난 줄만 그림과 나란하다.
+    let beside = |row: &(i64, i32, i32)| row.2 + 25 < y + height && y + 25 < row.2 + INK;
+    if rows
+        .iter()
+        .any(|row| beside(row) != (row.1 - left > 0) || (beside(row) && row.1 + 25 < x + width))
+    {
+        return fail("그림이 글을 덮거나 글과 떨어졌다");
+    }
+    // 옆 글이 없는 그림은 바로 아래 줄을 민다.
+    if !rows.iter().any(beside) && !rows.iter().any(|row| close(row.2, y + height)) {
+        return fail("그림 아래에 붙은 줄이 없다");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_floating_picture_hangs_on_its_anchor_line_in_cells_and_text_boxes() {
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for bytes in FIXTURES {
+        let stored = DocumentCore::from_bytes(bytes).expect("한컴 저장본");
+        let computed =
+            DocumentCore::from_bytes(&without_stored_lines(bytes)).expect("저장 줄 없음");
+        for area in hancom_areas(bytes) {
+            for (doc, how) in [(&stored, "저장 줄"), (&computed, "새 줄")] {
+                failures.extend(check(doc, &area, how).err());
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "견본 {checked}");
+    assert!(
+        failures.is_empty(),
+        "{}\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// 한/글은 떠 있는 그림이 걸린 자리에 친 글을 앵커 뒤에 둔다. 앞에 두면 줄이 늘 때 그림이 따라 내려간다.
+#[test]
+fn text_typed_at_a_floating_picture_goes_after_its_anchor() {
+    const PNG: &[u8] = include_bytes!("../fixtures/float_anchor_line/dot.png");
+    let anchor = |doc: &DocumentCore| {
+        let para = &doc.document().sections[0].paragraphs[0];
+        let at = para
+            .controls
+            .iter()
+            .position(|control| matches!(control, rhwp::model::control::Control::Picture(_)))
+            .expect("그림");
+        (para.text.clone(), para.control_text_positions()[at])
+    };
+    for offset in [0, 3, 6] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("새 문서");
+        doc.insert_text_native(0, 0, 0, "가나다라마바").expect("글");
+        doc.insert_picture_native(
+            0,
+            0,
+            offset,
+            &[],
+            PNG,
+            6000,
+            4800,
+            1,
+            1,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .expect("그림 넣기");
+        let long = "칸".repeat(110);
+        doc.insert_text_native(0, 0, offset, &long).expect("입력");
+        assert_eq!(anchor(&doc).1, offset, "{offset}번 자리에 친 글");
+
+        // 조합 중인 글자를 바꿔도 앵커는 글 앞에 남는다.
+        doc.replace_body_text_local_native(0, 0, offset, 1, "감")
+            .expect("조합");
+        assert_eq!(anchor(&doc).1, offset, "{offset}번 자리 조합");
+        doc.delete_text_native(0, 0, offset, 110).expect("지우기");
+        assert_eq!(anchor(&doc), ("가나다라마바".into(), offset));
+
+        // 앵커 바로 앞 글자를 바꾼 글은 앵커 앞에 남는다.
+        if offset > 0 {
+            doc.replace_body_text_local_native(0, 0, offset - 1, 1, "둘둘")
+                .expect("바꾸기");
+            assert_eq!(anchor(&doc).1, offset + 1, "{offset}번 앞 글자");
+        }
+    }
+}
+
+/// 본문에 넣은 그림도 앵커 줄에 걸리고, 글을 한꺼번에 넣거나 저장했다 다시 열어도 글을 덮지 않는다.
+#[test]
+fn a_body_picture_stays_on_its_anchor_line_while_typing_and_after_reopening() {
+    const PNG: &[u8] = include_bytes!("../fixtures/float_anchor_line/dot.png");
+    const PITCH: i32 = 1600;
+    let mut failures = Vec::new();
+    // 한 줄은 43자, 그림 옆 줄은 37자다.
+    for (wrap, before, typed, anchor_line, want) in [
+        ("Square", 0, 110, 0, vec![(6000, 0), (6000, 1), (6000, 2)]),
+        ("Square", 45, 45, 1, vec![(0, 0), (6000, 1), (6000, 2)]),
+        ("TopAndBottom", 0, 110, 0, vec![(0, 3), (0, 4), (0, 5)]),
+        ("TopAndBottom", 45, 45, 1, vec![(0, 0), (0, 4), (0, 5)]),
+    ] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("새 문서");
+        doc.insert_text_native(0, 0, 0, &"앞".repeat(before))
+            .expect("앞 글");
+        let inserted: Value = serde_json::from_str(
+            &doc.insert_picture_native(
+                0,
+                0,
+                before,
+                &[],
+                PNG,
+                6000,
+                4800,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("그림 넣기"),
+        )
+        .expect("JSON");
+        let control = inserted["controlIdx"].as_u64().expect("개체 번호") as usize;
+        doc.set_picture_properties_native(
+            0,
+            0,
+            control,
+            &format!(
+                r#"{{"treatAsChar":false,"textWrap":"{wrap}","vertRelTo":"Para","horzRelTo":"Para","vertOffset":0,"horzOffset":0}}"#
+            ),
+        )
+        .expect("배치");
+        doc.insert_text_native(0, 0, before, &"뒤".repeat(typed))
+            .expect("뒤 글");
+        let hwpx =
+            DocumentCore::from_bytes(&doc.export_hwpx_native().expect("HWPX")).expect("HWPX");
+        let hwp = DocumentCore::from_bytes(&doc.export_hwp_native().expect("HWP")).expect("HWP");
+        for (doc, how) in [(&doc, "편집"), (&hwpx, "HWPX"), (&hwp, "HWP")] {
+            let parse = |json: String| serde_json::from_str::<Value>(&json).expect("JSON");
+            let text = parse(doc.get_page_text_layout_native(0).expect("글 배치"));
+            let layout = parse(doc.get_page_control_layout_native(0).expect("개체 배치"));
+            let picture = layout["controls"]
+                .as_array()
+                .expect("개체")
+                .iter()
+                .find(|control| control["type"] == "image")
+                .expect("그림");
+            let (left, top) = (hu(picture, "x"), hu(picture, "y") - anchor_line * PITCH);
+            let mut rows = Vec::new();
+            for run in text["runs"].as_array().expect("글") {
+                let row = (hu(run, "x") - left, hu(run, "y") - top);
+                if rows.last().is_none_or(|last: &(i32, i32)| last.1 != row.1) {
+                    rows.push(row);
+                }
+            }
+            let same = rows.len() == want.len()
+                && rows.iter().zip(&want).all(|(row, (x, line))| {
+                    (row.0 - x).abs() <= 25 && (row.1 - line * PITCH).abs() <= 25
+                });
+            if !same {
+                failures.push(format!(
+                    "{wrap} {before}+{typed} {how}: {rows:?}, 한컴 줄 {want:?}"
+                ));
+            }
+        }
+        // 그림 옆 글을 모두 지울 수 있다.
+        doc.delete_text_native(0, 0, 0, before + typed)
+            .expect("모두 지우기");
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

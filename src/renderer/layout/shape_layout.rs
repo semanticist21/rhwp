@@ -5108,6 +5108,27 @@ impl LayoutEngine {
             }
         };
 
+        // 개체를 피해 놓인 줄은 표 칸과 같은 프레임으로 정렬하고 제자리에 그린다.
+        let placed_rows = (linked_head_end.is_none() && textbox_vpos_origin_hu.is_none())
+            .then(|| {
+                crate::renderer::float_placement::placed_area_rows_frame(
+                    &textbox_paragraphs[..para_count],
+                    inner_area.width,
+                    styles,
+                    self.dpi,
+                )
+            })
+            .flatten();
+        if let Some(frame) = &placed_rows {
+            let free = (inner_area.height - frame.content_height).max(0.0);
+            vert_offset = match text_box.vertical_align {
+                crate::model::table::VerticalAlign::Top => 0.0,
+                crate::model::table::VerticalAlign::Center => free / 2.0,
+                crate::model::table::VerticalAlign::Bottom => free,
+            };
+        }
+        let placed_origin = placed_rows.as_ref().map(|_| inner_area.y + vert_offset);
+
         let flow_first_child = textbox_node.children.len();
         let flow_first_border_range = self.para_border_ranges.borrow().len();
         let mut paragraph_origins = Vec::with_capacity(composed_paras.len());
@@ -5128,6 +5149,12 @@ impl LayoutEngine {
                     + vert_offset
                     + textbox_vpos_px(first_ls.vertical_pos, textbox_vpos_origin_hu, self.dpi);
                 para_y = vpos_y.max(para_y);
+            }
+            if let Some(offsets) = placed_rows
+                .as_ref()
+                .and_then(|frame| frame.text_paragraph_offsets.as_ref())
+            {
+                para_y = inner_area.y + vert_offset + offsets[tb_para_idx];
             }
             paragraph_origins.push(para_y);
             // [#6651] 글자처럼 개체 폭 합을 첫 줄 글자 오프셋(`first_line_x_offset`)으로
@@ -5160,7 +5187,8 @@ impl LayoutEngine {
                 Some((last_para, end)) if last_para == tb_para_idx => end.min(composed.lines.len()),
                 _ => composed.lines.len(),
             };
-            para_y = self.layout_composed_paragraph(
+            para_y = self.layout_composed_paragraph_in_frame(
+                None,
                 tree,
                 &mut textbox_node,
                 composed,
@@ -5179,6 +5207,11 @@ impl LayoutEngine {
                 Some(para),
                 None,
                 None, // 도형 컨텍스트 — wrap zone 무관
+                false,
+                false,
+                None,
+                placed_origin,
+                false,
             );
             // [PK-40987] 빈 앵커 문단의 자리차지 표는 흐름을 차지한다. 다음 문단은 표 띠 아래에서
             // 시작하고 앵커 문단의 빈 줄은 띠에 흡수된다(띠가 줄보다 짧으면 줄을 지킨다).
@@ -5268,6 +5301,14 @@ impl LayoutEngine {
             // 글과 개체가 같은 실제 문단 배치 결과를 소비한다. 떠 있는 개체의
             // paint 끝을 다음 문단 원점으로 사용하면 글 흐름과 소유가 갈라진다.
             let para_start_y = paragraph_origins[pi];
+            // 개체를 피해 놓인 줄의 개체는 제 앵커 줄에 걸린다.
+            let placed_anchor_y = |control: usize| {
+                placed_rows.as_ref().map(|frame| {
+                    frame
+                        .placed_anchor_top(pi, control)
+                        .map_or(para_start_y, |top| inner_area.y + vert_offset + top)
+                })
+            };
 
             // 문단 정렬 조회
             let para_alignment = if pi < composed_paras.len() {
@@ -5676,7 +5717,7 @@ impl LayoutEngine {
                                 child_common.vert_rel_to,
                                 crate::model::shape::VertRelTo::Para
                             ) {
-                                para_start_y
+                                placed_anchor_y(ctrl_idx_in_para).unwrap_or(para_start_y)
                             } else {
                                 base_y
                             };
@@ -5830,11 +5871,15 @@ impl LayoutEngine {
                                 );
                         } else {
                             // 절대 위치 이미지
-                            let pic_container = LayoutRect {
-                                x: inner_area.x,
-                                y: inline_y,
-                                width: inner_area.width,
-                                height: (inner_area.height - (inline_y - inner_area.y)).max(0.0),
+                            let pic_container = match placed_anchor_y(ctrl_idx_in_para) {
+                                Some(y) => LayoutRect { y, ..inner_area },
+                                None => LayoutRect {
+                                    x: inner_area.x,
+                                    y: inline_y,
+                                    width: inner_area.width,
+                                    height: (inner_area.height - (inline_y - inner_area.y))
+                                        .max(0.0),
+                                },
                             };
                             // [Task #1151 v4] 글상자 내부 picture (absolute) — section/para/control 전달.
                             self.layout_picture(

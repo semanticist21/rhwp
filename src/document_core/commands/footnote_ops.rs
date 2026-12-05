@@ -36,12 +36,19 @@ pub(super) fn publish_float_band(
     width_px: f64,
     styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     dpi: f64,
+    split_by_topbottom: bool,
 ) -> Option<std::ops::Range<usize>> {
     if !paragraphs[host].controls.iter().any(wraps_text) {
         return None;
     }
     let band = crate::renderer::composer::layout_container_picture_band(
-        paragraphs, host, width_px, styles, dpi, false,
+        paragraphs,
+        host,
+        width_px,
+        styles,
+        dpi,
+        false,
+        split_by_topbottom,
     )
     .filter(|band| band.paragraph_range.start == host)?;
     let range = band.paragraph_range.clone();
@@ -63,7 +70,7 @@ pub(crate) fn project_note_float_bands(
 ) {
     let mut host = 0;
     while host < paragraphs.len() {
-        host = publish_float_band(paragraphs, host, width_px, styles, dpi)
+        host = publish_float_band(paragraphs, host, width_px, styles, dpi, false)
             .map_or(host + 1, |range| range.end.max(host + 1));
     }
 }

@@ -2054,6 +2054,7 @@ impl DocumentCore {
                     styles,
                     dpi,
                     admit_stored,
+                    false,
                 ) {
                     let range = band.paragraph_range.clone();
                     if range.start == host
@@ -2168,10 +2169,18 @@ impl DocumentCore {
                             .max(0.0)
                                 * dpi
                                 / 7200.0;
+                            let wrapped = admit_stored
+                                && text.wraps_around_objects()
+                                && super::text_editing::wrap_unstored_area_text(
+                                    &mut text.paragraphs,
+                                    content_width,
+                                    styles,
+                                    dpi,
+                                );
                             Self::project_container_float_bands(
                                 &mut text.paragraphs,
                                 content_width,
-                                true,
+                                !wrapped,
                                 admit_stored,
                                 styles,
                                 dpi,

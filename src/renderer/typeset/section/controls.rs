@@ -809,6 +809,15 @@ impl TypesetEngine {
                             .map_or(0.0, |style| style.spacing_after);
                         // (obj_h, extra=obj_h+margin_bottom, h_left, h_right px)
                         let pushdown_h: Option<(f64, f64, f64, f64)> = match ctrl {
+                            // 확정한 줄이 이미 그림 자리를 비켰다.
+                            Control::Picture(pic)
+                                if st.inline_flow_plans.contains_key(&para_idx)
+                                    && crate::renderer::float_placement::picture_splits_text(
+                                        para, pic,
+                                    ) =>
+                            {
+                                None
+                            }
                             Control::Picture(pic)
                                 if !pic.common.treat_as_char
                                     && matches!(pic.common.text_wrap, TextWrap::TopAndBottom)

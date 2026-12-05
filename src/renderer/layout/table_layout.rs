@@ -9728,6 +9728,19 @@ impl LayoutEngine {
                             //   BOTTOM = content_bottom − pic_h − vOffset
                             let pic_y = if let Some(band) = reflow_lead.filter(|band| band.control == ctrl_idx) {
                                 band.picture_top(cell_node, section_index, cp_idx, para_y)
+                            } else if let Some(top) = reflow_picture_frame
+                                .as_ref()
+                                .and_then(|frame| frame.placed_anchor_top(cp_idx, ctrl_idx))
+                            {
+                                // 앵커 줄의 위끝에서 잰다. 줄은 이미 이 그림을 피해 놓여 있다.
+                                text_y_start
+                                    + top
+                                    + hwpunit_to_px(
+                                        crate::renderer::float_placement::topbottom_flow_vertical_offset_hu(
+                                            &pic.common,
+                                        ),
+                                        self.dpi,
+                                    )
                             } else if continued_square_picture == Some(cp_idx) {
                                 content_cell_y + pad_top
                             } else if fragment_owned_square_flow {
@@ -10470,7 +10483,12 @@ impl LayoutEngine {
                             );
                             inline_x += occupied_width;
                         } else {
-                            let shape_anchor_y = if matches!(
+                            let shape_anchor_y = if let Some(top) = reflow_picture_frame
+                                .as_ref()
+                                .and_then(|frame| frame.placed_anchor_top(cp_idx, ctrl_idx))
+                            {
+                                text_y_start + top
+                            } else if matches!(
                                 shape.common().vert_rel_to,
                                 crate::model::shape::VertRelTo::Para
                             ) {
@@ -11593,6 +11611,7 @@ impl LayoutEngine {
             ) {
                 para_y = inner_area.y + height;
             } else if rendered_top_and_bottom_non_inline
+                && placed_rows.is_none()
                 && !reflow_lead.is_some_and(|band| (start_line..end_line).contains(&band.line))
             {
                 if let Some(advance) = self.cell_picture_host_flow_advance(
