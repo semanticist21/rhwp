@@ -312,3 +312,28 @@ fn a_picture_in_a_row_kept_at_its_loaded_height_settles_the_table_height() {
     insert_picture(&mut doc, 1);
     assert!(first_cell(&doc, 1).1 >= before - 0.5);
 }
+
+#[test]
+fn typing_and_deleting_in_a_row_stretched_by_the_table_size_keeps_the_row() {
+    // 칸 높이(282)보다 표 높이(10386)가 커서 불러온 행이 표 크기로 늘어나 있다.
+    const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
+    let loaded = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
+    for (format, bytes) in [
+        ("HWP", std::fs::read(TALL).expect("견본")),
+        ("HWPX", loaded.export_hwpx_native().expect("HWPX 저장")),
+    ] {
+        let mut doc = DocumentCore::from_bytes(&bytes).expect("열기");
+        let (_, _, height, _) = declared(&doc);
+        let before = first_cell(&doc, 1).1;
+        doc.insert_text_in_cell_native(0, 1, 0, 0, 0, 0, "가")
+            .expect("글자 넣기");
+        doc.delete_text_in_cell_native(0, 1, 0, 0, 0, 0, 1)
+            .expect("글자 지우기");
+        assert_eq!(declared(&doc).2, height, "{format}: 표 높이");
+        let after = first_cell(&doc, 1).1;
+        assert!(
+            (after - before).abs() <= 0.5,
+            "{format}: 행이 준다: {after:.1}, 처음 {before:.1}"
+        );
+    }
+}

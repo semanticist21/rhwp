@@ -7065,6 +7065,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             mt,
             prev,
             cell_spacing,
+            true,
             &crate::storage::Unbounded,
         ) {
             Ok(value) => value,
@@ -7076,6 +7077,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         mt: &mut MeasuredTable,
         prev: &MeasuredTable,
         cell_spacing: f64,
+        floor: bool,
         storage: &S,
     ) -> Result<(), S::Error> {
         // 하한 기준은 직전 측정이 아니라 **로드 시점 배분**이다 — 직전 측정을
@@ -7098,6 +7100,11 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             &mut mt.baseline_declared_row_heights,
             crate::storage::try_clone(&prev.baseline_declared_row_heights, storage)?,
         );
+        // 저장 조판을 따르는 문서(HWPX, 편집을 되돌려 불러온 그대로가 된 HWP5)는 행을 누르지 않고
+        // 로드 배분만 잇는다. 표 높이를 다시 정할 때(`fit_table_height`) 이 배분이 하한이다.
+        if !floor {
+            return Ok(());
+        }
         let declared_shrink = |row: usize| match (
             prev.baseline_declared_row_heights.get(row),
             declared_now.get(row),
@@ -7205,16 +7212,15 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                         );
                     }
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
-                    if self.session_edited {
-                        if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
-                            let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-                            Self::floor_rows_to_prev_with_storage(
-                                &mut measured_table,
-                                prev,
-                                cs,
-                                storage,
-                            )?;
-                        }
+                    if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
+                        let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
+                        Self::floor_rows_to_prev_with_storage(
+                            &mut measured_table,
+                            prev,
+                            cs,
+                            self.session_edited,
+                            storage,
+                        )?;
                     }
                     storage.push(&mut measured_tables, measured_table)?;
                 }
@@ -7355,11 +7361,15 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                         );
                     }
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
-                    if self.session_edited {
-                        if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
-                            let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
-                            Self::floor_rows_to_prev_with_storage(&mut mt, prev, cs, storage)?;
-                        }
+                    if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
+                        let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
+                        Self::floor_rows_to_prev_with_storage(
+                            &mut mt,
+                            prev,
+                            cs,
+                            self.session_edited,
+                            storage,
+                        )?;
                     }
                     storage.push(&mut measured_tables, mt)?;
                 }
