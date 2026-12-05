@@ -63,7 +63,7 @@ fn sum_table(doc: &mut HwpDocument, host: usize, create_at: &[(usize, usize, usi
         .unwrap();
     let set: serde_json::Value = serde_json::from_str(
         &core(doc)
-            .set_table_cell_formula_by_path(0, host, &at(&table, 2), "=SUM(LEFT)", "%g")
+            .set_table_cell_formula_by_path(0, host, &at(&table, 2), None, "=SUM(LEFT)", "%g")
             .unwrap(),
     )
     .unwrap();

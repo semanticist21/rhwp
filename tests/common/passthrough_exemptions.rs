@@ -1363,12 +1363,6 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_formula.rs",
-        "set_table_cell_formula_by_path",
-        Exempt::DelegatesTo("set_table_cell_formula_at_by_path"),
-        "캐럿 없이 캐럿 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",
-    ),
-    (
-        "commands/table_formula.rs",
         "remove_table_cell_formulas",
         Exempt::DelegatesTo("remove_table_cell_formulas_by_path"),
         "본문 표 주소를 한 마디 셀 경로로 바꿔 셀 경로 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",

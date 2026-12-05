@@ -114,8 +114,6 @@ impl From<HwpError> for JsValue {
     }
 }
 
-/// WASM 경계의 u32 행 인덱스를 u16 으로 변환한다. 묵시적 `as u16` 절단은
-/// 65537 을 1 로 바꿔 요청 밖 행에서 표를 조작하게 되므로 명시적으로 거부한다.
 /// 계산식 API의 선택 캐럿(셀 문단, 글자, 개체 뒤). 문단과 글자가 있어야 캐럿으로 본다.
 fn formula_caret(
     para: Option<u32>,
@@ -129,6 +127,8 @@ fn formula_caret(
     ))
 }
 
+/// WASM 경계의 u32 행 인덱스를 u16 으로 변환한다. 묵시적 `as u16` 절단은
+/// 65537 을 1 로 바꿔 요청 밖 행에서 표를 조작하게 되므로 명시적으로 거부한다.
 fn row_index_from_u32(v: u32) -> Result<u16, HwpError> {
     u16::try_from(v)
         .map_err(|_| HwpError::RenderError(format!("행 인덱스 {} 가 최대치(65535)를 넘습니다", v)))
@@ -12623,8 +12623,7 @@ impl HwpDocument {
     ///
     /// result_format: `%g`(기본)·`%.Nf`(소수 N자리), 세 자리 쉼표면 끝에 `,`.
     /// `caret_para`·`caret_offset`(결과 셀 안 캐럿, 글자 자리)을 주면 한/글 쉬운 계산식처럼 셀의
-    /// 글·개체·필드를 두고 캐럿 자리에 넣는다. `caret_after_object`면 그 자리 개체 뒤다
-    /// (`set_table_cell_formula_at_by_path`).
+    /// 글·개체·필드를 두고 캐럿 자리에 넣는다. `caret_after_object`면 그 자리 개체 뒤다.
     /// 결과: `{"ok":true,"result":number|null,"text":"…","formula":"…","cells":[{row,col}…]}`.
     #[wasm_bindgen(js_name = setTableCellFormula)]
     #[allow(clippy::too_many_arguments)]
@@ -12641,7 +12640,7 @@ impl HwpDocument {
         caret_after_object: Option<bool>,
     ) -> Result<String, JsValue> {
         self.core
-            .set_table_cell_formula_at_by_path(
+            .set_table_cell_formula_by_path(
                 section_idx as usize,
                 parent_para_idx as usize,
                 &[(control_idx as usize, cell_idx as usize, 0)],
@@ -12711,7 +12710,7 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
         self.core
-            .set_table_cell_formula_at_by_path(
+            .set_table_cell_formula_by_path(
                 section_idx as usize,
                 parent_para_idx as usize,
                 &path,

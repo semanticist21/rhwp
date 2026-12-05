@@ -508,7 +508,7 @@ fn easy_formula_at_the_caret_keeps_cell_objects_and_fields_like_hancom() {
     let (pi, ci) = first_table(&doc);
     let set = |doc: &mut DocumentCore, cell: usize, offset: usize| -> Value {
         serde_json::from_str(
-            &doc.set_table_cell_formula_at_by_path(
+            &doc.set_table_cell_formula_by_path(
                 0,
                 pi,
                 &[(ci, cell, 0)],
@@ -567,15 +567,21 @@ fn easy_formula_at_the_caret_keeps_cell_objects_and_fields_like_hancom() {
 }
 
 #[test]
-fn a_formula_without_a_caret_keeps_cell_objects_and_writes_at_the_start() {
-    // 캐럿이 없는 넣기(블록 계산식·계산식 창)는 글만 든 첫 문단을 결과로 바꾸고, 개체나 다른 필드가
-    // 든 문단은 거절하지 않고 그대로 둔 채 처음에 넣는다. 한/글 12.30 블록 합계 저장본과 같다:
+fn block_formula_at_the_cell_start_keeps_cell_objects_like_hancom() {
+    // 블록 계산식은 셀 처음 캐럿으로 넣는다. 한/글 12.30 블록 합계 저장본과 같다:
     // 9+그림, 9+링크, 9+빈 누름틀, 9+그림+뒤 글, 떠 있는 그림 뒤 9.
     let mut doc = open("easy-objects.hwp");
     let (pi, ci) = first_table(&doc);
     for cell in 15..20 {
-        doc.set_table_cell_formula(0, pi, ci, cell, "=PRODUCT(ABOVE)", "%g,")
-            .unwrap();
+        doc.set_table_cell_formula_by_path(
+            0,
+            pi,
+            &[(ci, cell, 0)],
+            Some((0, 0, false)),
+            "=PRODUCT(ABOVE)",
+            "%g,",
+        )
+        .unwrap();
     }
     let f = ["begin:FORMULA", "text:24", "end"];
     let expected = [
@@ -590,7 +596,7 @@ fn a_formula_without_a_caret_keeps_cell_objects_and_writes_at_the_start() {
     }
     // 입력 중이 아닌 빈 누름틀 앞 캐럿도 한/글처럼 누름틀 앞에 넣는다.
     let mut doc = open("easy-objects.hwp");
-    doc.set_table_cell_formula_at_by_path(
+    doc.set_table_cell_formula_by_path(
         0,
         pi,
         &[(ci, 17, 0)],
@@ -605,7 +611,7 @@ fn a_formula_without_a_caret_keeps_cell_objects_and_writes_at_the_start() {
     );
     // 그림 뒤 캐럿은 친 글처럼 그림 뒤에 넣는다.
     let mut doc = open("easy-objects.hwp");
-    doc.set_table_cell_formula_at_by_path(
+    doc.set_table_cell_formula_by_path(
         0,
         pi,
         &[(ci, 15, 0)],
@@ -617,5 +623,55 @@ fn a_formula_without_a_caret_keeps_cell_objects_and_writes_at_the_start() {
     assert_eq!(
         cell_runs(&doc, 15),
         runs(&["pic", "begin:FORMULA", "text:24", "end"])
+    );
+}
+
+#[test]
+fn a_formula_without_a_caret_replaces_the_paragraph_text_and_keeps_objects() {
+    // 캐럿이 없는 넣기(계산식 창·AI 도구)는 예전처럼 하이퍼링크·누름틀을 풀어 글째 결과로 바꾸고
+    // 개체는 둔다.
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    for cell in 16..19 {
+        doc.set_table_cell_formula(0, pi, ci, cell, "=PRODUCT(ABOVE)", "%g,")
+            .unwrap();
+    }
+    let formula = runs(&["begin:FORMULA", "text:24", "end"]);
+    assert_eq!(cell_runs(&doc, 16), formula);
+    assert_eq!(cell_runs(&doc, 17), formula);
+    let got = cell_runs(&doc, 18);
+    assert!(!got.contains(&"text:뒤 글".to_string()), "{got:?}");
+    assert_eq!(got.iter().filter(|r| *r == "pic").count(), 1, "{got:?}");
+    assert!(got.windows(3).any(|w| w == formula), "{got:?}");
+}
+
+#[test]
+fn a_formula_without_a_caret_updates_the_formula_in_a_later_paragraph() {
+    // 식이 둘째 문단에 있으면 캐럿 없는 고치기(계산식 창·AI 도구)도 그 식을 바꾸고 첫 문단은 둔다.
+    let mut doc = open("easy-objects.hwp");
+    let (pi, ci) = first_table(&doc);
+    doc.split_paragraph_in_cell_native(0, pi, ci, 16, 0, 2, None)
+        .unwrap();
+    doc.set_table_cell_formula_by_path(
+        0,
+        pi,
+        &[(ci, 16, 0)],
+        Some((1, 0, false)),
+        "=PRODUCT(ABOVE)",
+        "%g,",
+    )
+    .unwrap();
+    doc.set_table_cell_formula(0, pi, ci, 16, "=SUM(ABOVE)", "%g,")
+        .unwrap();
+    assert_eq!(
+        cell_runs(&doc, 16),
+        runs(&[
+            "begin:HYPERLINK",
+            "text:링크",
+            "end",
+            "begin:FORMULA",
+            "text:9",
+            "end"
+        ])
     );
 }
