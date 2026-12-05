@@ -108,6 +108,13 @@ fn form_01_keeps_nine_cfb_streams() {
         "/PrvImage",
         "/PrvText",
     ];
+    let link = read_stream(&hwp, "/DocOptions/_LinkDoc");
+    assert_eq!(link.len(), 524);
+    assert_eq!(
+        &link[..520],
+        &[0; 520],
+        "빈 연결에 예제 경로가 남으면 안 된다"
+    );
     for r in required {
         assert!(
             actual.contains(r),

@@ -27,13 +27,9 @@ use super::reader::HwpxReader;
 // - hwp_summary_information.bin (461 B) — `samples/form-01.hwp` 추출.
 //   title/creator/subject 등 OLE Property Set. HWPX content.hpf opf:metadata
 //   기반 패치는 후속 task.
-// - doc_options_link_doc.bin (524 B) — `saved/blank2010.hwp` 추출. UTF-16 LE
-//   임시 파일 경로 메타.
 // - scripts_jscript_version.bin (13 B) — `saved/blank2010.hwp` 추출.
 //   `cd 64 80 00 ...` 13 바이트 헤더.
 const FALLBACK_HWP_SUMMARY: &[u8] = include_bytes!("blank2010_assets/hwp_summary_information.bin");
-const FALLBACK_DOC_OPTIONS_LINK_DOC: &[u8] =
-    include_bytes!("blank2010_assets/doc_options_link_doc.bin");
 const FALLBACK_SCRIPTS_JSCRIPT_VERSION: &[u8] =
     include_bytes!("blank2010_assets/scripts_jscript_version.bin");
 /// [Task #852 Stage 2.2] HWPX 컨테이너에 `Scripts/sourceScripts` 가 없는 경우
@@ -125,10 +121,8 @@ pub(super) fn extract_contract_streams(
         "/HwpSummaryInformation".to_string(),
         FALLBACK_HWP_SUMMARY.to_vec(),
     ));
-    streams.push((
-        "/DocOptions/_LinkDoc".to_string(),
-        FALLBACK_DOC_OPTIONS_LINK_DOC.to_vec(),
-    ));
+    // 빈 연결에도 524바이트를 쓴다. 예제의 종료 문자 뒤에는 사용자 경로가 남아 있다.
+    streams.push(("/DocOptions/_LinkDoc".to_string(), vec![0; 524]));
     streams.push((
         "/Scripts/JScriptVersion".to_string(),
         FALLBACK_SCRIPTS_JSCRIPT_VERSION.to_vec(),
