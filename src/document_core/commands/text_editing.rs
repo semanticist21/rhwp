@@ -985,6 +985,25 @@ impl DocumentCore {
             .picture_band_owning_body_paragraph(section_idx, para_idx)
             .is_none()
         {
+            // 밴드를 낼 수 없게 된 문단(예: 자리차지 그림 옆에 다른 개체가 생김)에 예전 밴드 줄이 남아 있으면
+            // 평범한 줄로 다시 낸다. 남기면 저장본은 밀린 줄로 열리고 첫 입력이 그 줄을 되돌린다.
+            let stale = self.document.sections[section_idx]
+                .paragraphs
+                .get(para_idx)
+                .is_some_and(|para| para.layout_float_band);
+            if stale {
+                self.reflow_paragraph(section_idx, para_idx);
+                let hwp3_layout = self.document.layout_profile().hwp3_layout();
+                crate::renderer::composer::recalculate_section_vpos(
+                    &mut self.document.sections[section_idx].paragraphs,
+                    para_idx,
+                    None,
+                    None::<i32>,
+                    &self.styles,
+                    self.dpi,
+                    hwp3_layout,
+                );
+            }
             return Ok(false);
         }
 
@@ -1130,8 +1149,14 @@ impl DocumentCore {
             self.dpi,
             paper_origin_px,
         ) else {
-            // 편집으로 개체 옆·아래에 놓일 글이 없어졌다(글을 모두 지움). 평범한 편집이 줄을 낸다.
-            return Ok(None);
+            // 글을 모두 지워 개체 옆·아래에 놓일 글이 없어졌으면 평범한 편집이 줄을 낸다.
+            if staged_paragraphs[para_idx].text.is_empty() {
+                return Ok(None);
+            }
+            return Err(HwpError::RenderError(format!(
+                "그림 배치 영역({}..)의 편집 결과를 완전한 줄 배치로 만들 수 없습니다",
+                host_index
+            )));
         };
         let new_range = new_band.paragraph_range.clone();
         if new_range.start != host_index || !new_range.contains(&para_idx) {

@@ -40,6 +40,15 @@ impl Obj {
     fn inline(self) -> bool {
         matches!(self, Obj::InlineRect | Obj::InlinePicture | Obj::Footnote)
     }
+
+    /// Enter 로 나눌 때의 종류.
+    fn anchor(self) -> Anchor {
+        if self.inline() {
+            Anchor::Inline
+        } else {
+            Anchor::Float
+        }
+    }
 }
 
 /// 문단 1 의 `at` 번째 글자 앞에 개체를 둔다.
@@ -126,19 +135,31 @@ fn objects(p: &Paragraph) -> Vec<(&'static str, usize)> {
         .collect()
 }
 
+/// 개체가 캐럿 축과 문단 나누기에서 어떻게 움직이는가.
+#[derive(Clone, Copy, PartialEq)]
+enum Anchor {
+    /// 캐럿이 한 칸 지나간다.
+    Inline,
+    /// 칸이 없고, 글 가운데서 Enter 로 그 자리를 나누면 앞 문단에 남는다(한/글 12.30 떠 있는 그림·도형).
+    Float,
+    /// 칸이 없고, 그 자리에서 나누면 새 문단으로 간다.
+    Moves,
+}
+
 /// 캐럿 `caret` 에서 나눌 때 앞 문단에 남는 글자 수와 개체 수.
 ///
-/// `anchors` 는 흐름 순서대로 (글자 위치, 한 칸 개체인가)다. 캐럿은 글자와 한 칸 개체마다
-/// 한 칸 나아가고, 캐럿보다 앞에 있는 개체만 앞 문단에 남는다.
-fn expected(len: usize, anchors: &[(usize, bool)], caret: usize) -> (usize, usize) {
+/// `anchors` 는 흐름 순서대로 (글자 위치, 종류)다. 캐럿은 글자와 한 칸 개체마다 한 칸
+/// 나아가고, 캐럿보다 앞에 있는 개체와 캐럿 자리의 [`Anchor::Float`] 만 앞 문단에 남는다.
+fn expected(len: usize, anchors: &[(usize, Anchor)], caret: usize) -> (usize, usize) {
     let mut at = 0;
     let mut kept = 0;
     for chars in 0..=len {
         while kept < anchors.len() && anchors[kept].0 == chars {
-            if at == caret {
+            let kind = anchors[kept].1;
+            if at == caret && (kind != Anchor::Float || caret == 0 || chars == len) {
                 return (chars, kept);
             }
-            at += usize::from(anchors[kept].1);
+            at += usize::from(kind == Anchor::Inline);
             kept += 1;
         }
         if at == caret {
@@ -225,7 +246,7 @@ fn enter_after_each_object_kind_splits_at_caret() {
                     &mut broken,
                     format!("{obj:?} {format} Enter {caret}"),
                     (TEXT, &objs),
-                    expected(5, &[(2, obj.inline())], caret),
+                    expected(5, &[(2, obj.anchor())], caret),
                     (body(&core, 1), body(&core, 2)),
                 );
             }
@@ -246,11 +267,20 @@ fn mixed() -> DocumentCore {
     core
 }
 
+/// `mixed` 의 개체. 떠 있는 도형은 Enter 때만 앞 문단에 남고 쪽·단 나누기는 새 문단으로 보낸다.
+fn mixed_anchors(column_type: ColumnBreakType) -> [(usize, Anchor); 3] {
+    let float = if column_type == ColumnBreakType::None {
+        Anchor::Float
+    } else {
+        Anchor::Moves
+    };
+    [(0, float), (1, Anchor::Inline), (3, float)]
+}
+
 #[test]
 fn enter_page_and_column_break_after_mixed_anchors_split_at_caret() {
     let objs = objects(body(&mixed(), 1));
     assert_eq!(objs, [("도형", 0), ("그림", 1), ("도형", 3)]);
-    let anchors = [(0, false), (1, true), (3, false)];
     let mut broken = Vec::new();
     for (format, open) in variants(mixed) {
         for caret in 0..=6 {
@@ -274,7 +304,7 @@ fn enter_page_and_column_break_after_mixed_anchors_split_at_caret() {
                     &mut broken,
                     label,
                     (TEXT, &objs),
-                    expected(5, &anchors, caret),
+                    expected(5, &mixed_anchors(column_type), caret),
                     (body(&core, 1), body(&core, 2)),
                 );
             }
@@ -387,7 +417,7 @@ fn floating_table_and_auto_number_split_at_caret() {
                     &mut broken,
                     format!("{name} {format} Enter {caret}"),
                     (&text, &objs),
-                    expected(len, &[(2, false)], caret),
+                    expected(len, &[(2, Anchor::Moves)], caret),
                     (body(&core, 1), body(&core, 2)),
                 );
             }
@@ -551,7 +581,7 @@ fn cell_and_header_paragraphs_split_at_caret_after_floating_anchor() {
                     &mut broken,
                     format!("{name} {format} Enter {caret}"),
                     (TEXT, &objs),
-                    expected(5, &[(2, false)], caret),
+                    expected(5, &[(2, Anchor::Float)], caret),
                     (&got[0], &got[1]),
                 );
             }
@@ -605,7 +635,7 @@ fn footnote_paragraph_splits_at_caret_after_its_number() {
                 &mut broken,
                 format!("{format} Enter {caret}"),
                 (&first.text, &objs),
-                expected(first.text.chars().count(), &[(0, false)], caret),
+                expected(first.text.chars().count(), &[(0, Anchor::Moves)], caret),
                 (&got[0], &got[1]),
             );
         }

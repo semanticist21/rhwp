@@ -1234,6 +1234,7 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
     }
     let mut exclusions = storage.collect(preceding.iter().cloned())?;
     let mut split_end = None;
+    let mut own_count = 0;
     for (index, control) in para.controls.iter().enumerate() {
         let own = match control {
             Control::Picture(picture)
@@ -1261,8 +1262,14 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
             _ => None,
         };
         if let Some(own) = own {
+            own_count += 1;
             storage.push(&mut exclusions, own)?;
         }
+    }
+    // 자리차지 그림이 다른 개체와 함께 있으면 편집 밴드(`layout_picture_band_impl`)처럼 기존 흐름에 맡긴다.
+    // 열 때와 편집할 때가 같은 배치를 내야 한다.
+    if split_end.is_some() && own_count > 1 {
+        return Ok(None);
     }
     let mut plan = plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)?;
     if let Some((planned, end)) = plan.as_mut().zip(split_end) {

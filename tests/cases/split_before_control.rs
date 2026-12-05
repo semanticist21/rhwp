@@ -3,6 +3,7 @@
 //! `앞[각주]뒤` 를 각주 바로 앞 캐럿에서 나누면 `앞` | `[각주]뒤` 다. 새 문단 첫 글자 앞에
 //! 개체 자리를 남기지 않으면 개체가 새 문단 끝으로 밀려 `뒤[각주]` 가 되고, 저장본도 그렇게
 //! 남는다. 합치기를 되돌려도, 개체부터 복사해 붙여도 같다.
+//! 떠 있는 개체만은 글 가운데 Enter 에서 앞 문단에 남는다(한/글 12.30 실측 EA/EB).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -186,7 +187,13 @@ fn enter_right_before_object_starts_new_paragraph_with_it() {
                 "{obj:?} {source}"
             );
             core.split_paragraph_native(0, 1, 1, None).unwrap();
-            let want = pair(("앞", &[]), ("뒤", &[(obj.kind(), 0)]));
+            // 떠 있는 개체는 글 가운데서 Enter 해도 앞 문단에 남는다
+            // (한/글 12.30 실측 verify-A/hc/out/vc/EA.hwpx, EB.hwpx).
+            let want = if matches!(obj, Obj::FloatRect) {
+                pair(("앞", &[(obj.kind(), 1)]), ("뒤", &[]))
+            } else {
+                pair(("앞", &[]), ("뒤", &[(obj.kind(), 0)]))
+            };
             check(
                 &mut broken,
                 format!("{obj:?} {source} Enter 1"),
@@ -243,7 +250,9 @@ fn merge_undo_restores_paragraph_that_starts_with_object() {
         let merged: serde_json::Value =
             serde_json::from_str(&core.merge_paragraph_native(0, 2).unwrap()).unwrap();
         let merge_point = merged["charOffset"].as_u64().unwrap() as usize;
-        core.split_paragraph_native(0, 1, merge_point, None)
+        // 앱의 합치기 되돌리기처럼 지운 문단 메타를 넘긴다(Enter 가 아닌 복원 분할).
+        let meta = serde_json::from_value(merged["removedParaMeta"].clone()).unwrap();
+        core.split_paragraph_native(0, 1, merge_point, Some(meta))
             .unwrap();
         check(
             &mut broken,

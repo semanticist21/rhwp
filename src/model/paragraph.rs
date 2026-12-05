@@ -2853,6 +2853,13 @@ impl Paragraph {
         // 이관되는 FieldRange가 참조하는 Field control은 범위와 함께 이동해야 한다.
         // 일반 이동형 컨트롤로 분류하면 split의 논리 offset 계산에 Field가 더해져
         // ClickHere 복사/붙여넣기 경계가 한 글자씩 어긋난다.
+        let logical_len = text_chars.len()
+            + self
+                .controls
+                .iter()
+                .filter(|ctrl| Self::occupies_split_slot(ctrl))
+                .count();
+        let keeps_floating_at_split = 0 < char_offset && char_offset < logical_len;
         let moves: Vec<bool> = self
             .controls
             .iter()
@@ -2861,8 +2868,14 @@ impl Paragraph {
                 if let (Some(pos), Some(positions)) = (stream, &stream_positions) {
                     return positions.get(ci).is_none_or(|&at| at >= pos);
                 }
+                // Enter: 글 가운데서 나누면 그 자리에 걸린 떠 있는 개체는 앞 문단에 남는다(한/글 12.30 실측:
+                // 개체는 캐럿 자리가 아니고 그 자리에 친 글은 개체 뒤로 가므로, 개체는 앞 글에 붙어 있다).
+                // ponytail: 문단 맨 앞·맨 끝은 실측이 없어 예전처럼 새 문단으로 보낸다.
+                let at = control_positions.get(ci).copied().unwrap_or(usize::MAX);
                 ((Self::is_split_movable_control(ctrl)
-                    && control_positions.get(ci).copied().unwrap_or(usize::MAX) >= char_offset)
+                    && (at > char_offset
+                        || (at == char_offset
+                            && !(enter && keeps_floating_at_split && ctrl.is_floating_object()))))
                     || self
                         .field_ranges
                         .iter()

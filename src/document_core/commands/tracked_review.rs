@@ -136,6 +136,21 @@ fn plain_span(p: &Paragraph, a: usize, b: usize) -> bool {
 }
 
 fn review_span(p: &Paragraph, a: usize, b: usize, format_only: bool) -> bool {
+    span_is_reviewable(p, a, b, format_only, false)
+}
+
+/// `ignore_floating` 이면 범위에 걸린 떠 있는 개체는 보지 않는다(그 개체 뒤 문단 끝 표지).
+fn plain_span_with(p: &Paragraph, a: usize, b: usize, ignore_floating: bool) -> bool {
+    span_is_reviewable(p, a, b, false, ignore_floating)
+}
+
+fn span_is_reviewable(
+    p: &Paragraph,
+    a: usize,
+    b: usize,
+    format_only: bool,
+    ignore_floating: bool,
+) -> bool {
     if b > p.text.chars().count() || a > b {
         return false;
     }
@@ -166,7 +181,9 @@ fn review_span(p: &Paragraph, a: usize, b: usize, format_only: bool) -> bool {
     }
     let positions = p.control_text_positions();
     p.controls.iter().enumerate().all(|(i, c)| {
-        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
+        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
+            || (ignore_floating && c.is_floating_object())
+        {
             return true;
         }
         positions.get(i).is_some_and(|pos| {

@@ -353,3 +353,142 @@ fn a_body_picture_stays_on_its_anchor_line_while_typing_and_after_reopening() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// 문단 `para` 의 글 앞에 떠 있는 그림을 `at` 글자 자리에 둔다. 돌려주는 값은 개체 번호다.
+fn put_picture(doc: &mut DocumentCore, para: usize, at: usize, props: &str) -> usize {
+    const PNG: &[u8] = include_bytes!("../fixtures/float_anchor_line/dot.png");
+    let inserted: Value = serde_json::from_str(
+        &doc.insert_picture_native(
+            0,
+            para,
+            at,
+            &[],
+            PNG,
+            6000,
+            4800,
+            1,
+            1,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .expect("그림 넣기"),
+    )
+    .expect("JSON");
+    let control = inserted["controlIdx"].as_u64().expect("개체 번호") as usize;
+    doc.set_picture_properties_native(0, para, control, props)
+        .expect("배치");
+    control
+}
+
+/// 문단마다 (글, 그림의 가로 오프셋들).
+fn paragraphs_with_pictures(doc: &DocumentCore) -> Vec<(String, Vec<u32>)> {
+    use rhwp::model::control::Control;
+    doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .map(|para| {
+            let offsets = para
+                .controls
+                .iter()
+                .filter_map(|control| match control {
+                    Control::Picture(picture) => Some(picture.common.horizontal_offset),
+                    _ => None,
+                })
+                .collect();
+            (para.text.clone(), offsets)
+        })
+        .collect()
+}
+
+#[test]
+fn enter_at_a_floating_picture_keeps_it_in_the_first_paragraph() {
+    // 한/글 12.30 실측(verify-A/hc/out/vc/EA.hwpx·EB.hwpx): 그림은 앞 문단에 남고 오프셋도 그대로다.
+    for tracked in [false, true] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("새 문서");
+        doc.insert_text_native(0, 0, 0, "앞글뒷글").expect("글");
+        put_picture(
+            &mut doc,
+            0,
+            2,
+            r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Para","vertOffset":0,"horzOffset":20000}"#,
+        );
+        doc.split_paragraph_native(0, 0, 2, None).expect("Enter");
+        if tracked {
+            doc.record_paragraph_boundary(0, 0, &[], 2, None, "검토자", "2026-12-05T00:00:00Z")
+                .expect("변경 기록");
+        }
+        let want = vec![
+            ("앞글".to_string(), vec![20000]),
+            ("뒷글".to_string(), vec![]),
+        ];
+        assert_eq!(paragraphs_with_pictures(&doc), want, "변경 기록 {tracked}");
+        for bytes in [
+            doc.export_hwp_native().expect("HWP"),
+            doc.export_hwpx_native().expect("HWPX"),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).expect("다시 열기");
+            assert_eq!(
+                paragraphs_with_pictures(&reopened),
+                want,
+                "변경 기록 {tracked} 다시 열기"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_body_paragraph_with_topbottom_and_another_object_opens_as_it_edits() {
+    // 저장본(HWP, 저장 줄 없는 HWPX)을 연 배치와 글자 하나를 넣었다 지운 배치가 같아야 한다. 자리차지 그림만
+    // 있을 때 낸 밴드 줄이 둘째 개체를 넣은 뒤에도 남으면 저장본이 밀린 줄로 열린다.
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("새 문서");
+    doc.insert_text_native(0, 0, 0, &"가나다라마바사아자차".repeat(12))
+        .expect("글");
+    put_picture(
+        &mut doc,
+        0,
+        70,
+        r#"{"treatAsChar":false,"textWrap":"TopAndBottom","vertRelTo":"Para","horzRelTo":"Column","vertOffset":0,"horzOffset":0}"#,
+    );
+    put_picture(
+        &mut doc,
+        0,
+        100,
+        r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","vertOffset":0,"horzOffset":30000}"#,
+    );
+    let layout = |doc: &DocumentCore| {
+        let parse = |json: String| serde_json::from_str::<Value>(&json).expect("JSON");
+        let text = parse(doc.get_page_text_layout_native(0).expect("글 배치"));
+        let controls = parse(doc.get_page_control_layout_native(0).expect("개체 배치"));
+        let rows: Vec<(i32, i32)> = text["runs"]
+            .as_array()
+            .expect("글")
+            .iter()
+            .map(|run| (hu(run, "x"), hu(run, "y")))
+            .collect();
+        let pictures: Vec<(i32, i32)> = controls["controls"]
+            .as_array()
+            .expect("개체")
+            .iter()
+            .filter(|control| control["type"] == "image")
+            .map(|control| (hu(control, "x"), hu(control, "y")))
+            .collect();
+        (rows, pictures)
+    };
+    for (how, bytes) in [
+        ("HWP", doc.export_hwp_native().expect("HWP")),
+        (
+            "저장 줄 없는 HWPX",
+            without_stored_lines(&doc.export_hwpx_native().expect("HWPX")),
+        ),
+    ] {
+        let mut opened = DocumentCore::from_bytes(&bytes).expect("열기");
+        let before = layout(&opened);
+        opened.insert_text_native(0, 0, 0, "A").expect("넣기");
+        opened.delete_text_native(0, 0, 0, 1).expect("지우기");
+        assert_eq!(layout(&opened), before, "{how}");
+    }
+}

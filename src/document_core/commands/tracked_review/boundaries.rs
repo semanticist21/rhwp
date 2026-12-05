@@ -140,12 +140,24 @@ impl DocumentCore {
             }
         }
         let mut p = self.code_paragraph_mut(section, parent, path)?.clone();
-        if !plain_span(&p, offset, offset)
-            || (removed.is_none() && offset != p.text.chars().count())
+        // Enter 로 나눈 앞 문단 끝에는 그 자리에 걸린 떠 있는 개체가 남는다(한/글 12.30). 문단 끝 표지는 그 뒤다.
+        let len = p.text.chars().count();
+        let floats_at_end = removed.is_none()
+            && offset == len
+            && p.controls
+                .iter()
+                .zip(p.control_text_positions())
+                .any(|(control, at)| at == len && control.is_floating_object());
+        if !plain_span_with(&p, offset, offset, floats_at_end)
+            || (removed.is_none() && offset != len)
         {
             return Err(unsupported());
         }
-        let pos = axis(&p, offset);
+        let pos = if floats_at_end {
+            p.stream_len()
+        } else {
+            axis(&p, offset)
+        };
         let items = &mut p.tracking.get_or_insert_with(Default::default).items;
         let index = items.partition_point(|entry| entry.pos <= pos);
         // 변경을 기록하며 이미 삽입된 문단 끝을 지우면 일반 합치기가 같은 자리의 빈 쌍을 남긴다.

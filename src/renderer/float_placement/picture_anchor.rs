@@ -45,13 +45,15 @@ pub(crate) fn stored_picture_anchor_delta(
             .para_styles
             .get(paragraph.para_shape_id as usize)
             .map_or(0.0, |style| style.spacing_before);
-        return full_width_anchor(paragraph, control_index, column_width, styles, dpi).map(|top| {
-            if top > 0.0 {
-                top + before
-            } else {
-                top
-            }
-        });
+        return full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug).map(
+            |top| {
+                if top > 0.0 {
+                    top + before
+                } else {
+                    top
+                }
+            },
+        );
     }
     if common.text_wrap != TextWrap::Square
         || paragraph.stored_text_partition_is_dirty()
@@ -86,7 +88,7 @@ pub(crate) fn stored_picture_anchor_delta(
         }
         return Some(anchor);
     }
-    full_width_anchor(paragraph, control_index, column_width, styles, dpi)
+    full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug)
 }
 
 /// 개체를 빼고 단 전체 폭으로 나눈 줄에서 원본 control 슬롯이 있는 줄의 문단 상대 위치.
@@ -96,6 +98,7 @@ fn full_width_anchor(
     column_width: f64,
     styles: &ResolvedStyleSet,
     dpi: f64,
+    debug: bool,
 ) -> Option<f64> {
     let raw_start = *paragraph.control_utf16_positions().get(control_index)?;
     let paragraph_box = ParagraphBox::body_for_style(
@@ -112,7 +115,7 @@ fn full_width_anchor(
     let rows = composer::layout_picture_anchor_in_frame(paragraph, &mut frame, styles, dpi)?;
     let first = rows.first()?;
     let anchor = rows.iter().rfind(|row| row.text_start <= raw_start)?;
-    if std::env::var_os("RHWP_PICTURE_ANCHOR_DEBUG").is_some() {
+    if debug {
         eprintln!(
             "PICTURE_ANCHOR_FULL_WIDTH ci={} raw={} rows={} owner_start={} owner_vpos={} first_vpos={}",
             control_index,

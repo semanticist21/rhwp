@@ -1,7 +1,8 @@
 //! 구역·단 정의는 문단 맨 앞을 지킨다.
 //!
 //! 개체나 각주로 시작하는 구역 첫 문단의 맨 앞에 글을 넣으면, 글은 정의 뒤와 개체 앞에
-//! 놓여야 한다. 그 자리에서 문단을 나누면 개체는 뒷문단 맨 앞에 남아야 한다. 한컴
+//! 놓여야 한다. 떠 있는 개체만은 기준 위치에 캐럿이 멈추지 않아 글이 그 뒤에 붙는다
+//! (한/글 12.30 실측). 그 자리에서 문단을 나누면 개체는 뒷문단 맨 앞에 남아야 한다. 한컴
 //! 산출물은 언제나 정의 제어문자가 글자보다 앞이고, 한글 2022는 정의가 글 뒤에 놓인
 //! 문서를 열다 멈춘다(#4680).
 
@@ -14,6 +15,15 @@ type Para = (String, Vec<(&'static str, usize)>);
 
 /// 문단 맨 앞에 둘 개체: 각주, 미주, 글자처럼 취급한 수식·표, 떠 있는 사각형.
 const OBJECTS: [&str; 5] = ["fn", "en", "eqed", "tbl", "gso"];
+
+/// 맨 앞 입력 뒤 개체 위치: 떠 있는 개체는 맨 앞에 남고, 나머지는 넣은 글 `n` 자 뒤로 간다.
+fn after_typed(object: &str, n: usize) -> usize {
+    if object == "gso" {
+        0
+    } else {
+        n
+    }
+}
 
 fn kind(control: &Control) -> &'static str {
     match control {
@@ -138,7 +148,10 @@ fn typing_before_a_leading_object_keeps_definitions_first() {
         core.insert_text_native(0, 0, 0, "제목").unwrap();
         let [p1, p2] = rest();
         let expected = [
-            para("제목가나다", &[("secd", 0), ("cold", 0), (object, 2)]),
+            para(
+                "제목가나다",
+                &[("secd", 0), ("cold", 0), (object, after_typed(object, 2))],
+            ),
             p1,
             p2,
         ];
@@ -161,7 +174,10 @@ fn composing_before_a_leading_object_keeps_definitions_first() {
             .unwrap();
         let [p1, p2] = rest();
         let expected = [
-            para("한가나다", &[("secd", 0), ("cold", 0), (object, 1)]),
+            para(
+                "한가나다",
+                &[("secd", 0), ("cold", 0), (object, after_typed(object, 1))],
+            ),
             p1,
             p2,
         ];
@@ -210,7 +226,10 @@ fn pasting_before_a_leading_object_keeps_definitions_first() {
         core.paste_internal_native(0, 0, 0).unwrap();
         let [p1, p2] = rest();
         let expected = [
-            para("라마가나다", &[("secd", 0), ("cold", 0), (object, 2)]),
+            para(
+                "라마가나다",
+                &[("secd", 0), ("cold", 0), (object, after_typed(object, 2))],
+            ),
             p1,
             p2,
         ];
@@ -233,7 +252,10 @@ fn pasting_before_a_leading_object_keeps_definitions_first() {
         core.paste_html_native(0, 0, 0, "<p>X</p>").unwrap();
         let [p1, p2] = rest();
         let expected = [
-            para("X가나다", &[("secd", 0), ("cold", 0), (object, 1)]),
+            para(
+                "X가나다",
+                &[("secd", 0), ("cold", 0), (object, after_typed(object, 1))],
+            ),
             p1,
             p2,
         ];
