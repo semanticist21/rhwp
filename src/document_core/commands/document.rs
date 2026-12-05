@@ -2901,9 +2901,10 @@ impl DocumentCore {
     pub fn create_blank_document_native(&mut self) -> Result<String, HwpError> {
         const BLANK_TEMPLATE: &[u8] = include_bytes!("../../../saved/blank2010.hwp");
 
-        let document = crate::parser::parse_hwp(BLANK_TEMPLATE)
+        let mut document = crate::parser::parse_hwp(BLANK_TEMPLATE)
             .map_err(|e| HwpError::InvalidFile(e.to_string()))?;
 
+        crate::document_core::queries::document_info::clear_template_summary(&mut document);
         let composed = document
             .sections
             .iter()

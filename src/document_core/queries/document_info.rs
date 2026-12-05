@@ -600,6 +600,16 @@ fn stream_summary(streams: &[(String, Vec<u8>)]) -> Option<DocumentSummary> {
         .and_then(|(_, data)| summary_from_stream(data))
 }
 
+/// 새 문서는 내장 서식의 작성자·저장 이력·날짜를 물려받지 않는다.
+/// 사용자가 직접 연 문서의 요약은 그대로 둔다.
+pub(crate) fn clear_template_summary(doc: &mut Document) {
+    for (path, bytes) in &mut doc.extra_streams {
+        if is_summary_stream(path) {
+            *bytes = write_summary_stream(None, &summary_from_metadata(""));
+        }
+    }
+}
+
 /// HWP 원본 스트림은 알 수 없는 속성까지 그대로 둔다. HWPX에서 넘어올 때만
 /// 현재 요약을 옮긴다. 작성자가 없는 문서에도 한컴이 읽는 빈 요약을 넣는다.
 pub(crate) fn missing_summary_stream(doc: &Document) -> Option<(String, Vec<u8>)> {
@@ -1030,6 +1040,21 @@ mod tests {
         // 없는 날짜는 다음 달로 넘기지 않고 거부한다(devel의 날짜 검증).
         assert_eq!(iso_to_filetime("2026-02-29T00:00:00Z"), None);
         assert_eq!(iso_to_filetime("2004-09-15 12:15:12"), None);
+    }
+
+    #[test]
+    fn blank_document_does_not_inherit_template_identity() {
+        use crate::parser::parse_document;
+        use crate::serializer::{serialize_hwp, serialize_hwpx};
+
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let empty = summary_from_metadata("");
+        assert_eq!(core.document_summary(), empty);
+        let hwp = parse_document(&serialize_hwp(&core.document).unwrap()).unwrap();
+        assert_eq!(stream_summary(&hwp.extra_streams), Some(empty.clone()));
+        let hwpx = parse_document(&serialize_hwpx(&core.document).unwrap()).unwrap();
+        assert_eq!(metadata_summary(&hwpx), Some(empty));
     }
 
     #[test]
