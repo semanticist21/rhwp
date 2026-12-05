@@ -6984,6 +6984,8 @@ fn parse_field_parameters(
     field: &mut Field,
 ) -> Result<(), HwpxError> {
     let mut buf = Vec::new();
+    // 확장 요소나 listParam 안의 동명 매개변수는 필드 자체의 명령이 아니다.
+    let mut depth = 0usize;
     let mut in_command = false;
     let mut in_memo_number = false;
 
@@ -7018,6 +7020,7 @@ fn parse_field_parameters(
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref ce)) => {
+                depth += 1;
                 let cname = ce.name();
                 let local = local_name(cname.as_ref());
                 let tag = cname.as_ref().to_string();
@@ -7031,7 +7034,7 @@ fn parse_field_parameters(
                     raw.push('"');
                 }
                 raw.push('>');
-                if local == b"stringParam" {
+                if depth == 1 && local == b"stringParam" {
                     for attr in ce.attributes().flatten() {
                         if attr.key.as_ref().as_bytes() == b"name" && attr_str(&attr) == "Command" {
                             in_command = true;
@@ -7065,7 +7068,7 @@ fn parse_field_parameters(
                     raw.push('"');
                 }
                 raw.push_str("/>");
-                if local == b"stringParam" {
+                if depth == 0 && local == b"stringParam" {
                     for attr in ce.attributes().flatten() {
                         if attr.key.as_ref().as_bytes() == b"name" && attr_str(&attr) == "Command" {
                             field.command.clear();
@@ -7122,7 +7125,7 @@ fn parse_field_parameters(
             Ok(Event::End(ref ee)) => {
                 let eename = ee.name();
                 let local = local_name(eename.as_ref());
-                if local == b"parameters" {
+                if depth == 0 && local == b"parameters" {
                     raw.push_str("</hp:parameters>");
                     // 루트 프레임을 팝해 최종 트리로 확정한다.
                     if let Some(ParamFrame::List { name, items }) = stack.pop() {
@@ -7130,6 +7133,7 @@ fn parse_field_parameters(
                     }
                     break;
                 }
+                depth -= 1;
                 // 임의 깊이 중첩(listParam 안의 stringParam 등)에서도 균형 잡힌 XML 을
                 // 재조립하도록, 단일 open_param 추적 대신 End 이벤트 자신의 정규화 이름으로 닫는다.
                 // 종전엔 open_param 이 마지막 Start 로 덮여, 바깥 태그의 닫는 태그가 누락됐다.
@@ -10229,6 +10233,21 @@ mod tests {
                 );
             }
             other => panic!("상한 초과 listParam 이 XmlError 로 거부되지 않았다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nested_command_does_not_replace_or_clear_the_field_command() {
+        for inner in [
+            r#"<hp:stringParam name="Command">?B;6;1;1;0;</hp:stringParam>"#,
+            r#"<hp:stringParam name="Command"/>"#,
+        ] {
+            let xml = format!(
+                r#"<hp:parameters><hp:stringParam name="Command">?A;6;1;1;0;</hp:stringParam><hp:listParam name="extra">{inner}</hp:listParam></hp:parameters>"#
+            );
+            let field = parse_parameters_xml(&xml).unwrap();
+            assert_eq!(field.command, "?A;6;1;1;0;");
+            assert_eq!(field.raw_parameters_xml.as_deref(), Some(xml.as_str()));
         }
     }
 

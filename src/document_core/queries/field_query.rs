@@ -36,10 +36,18 @@ fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(),
         let mut copied = 0;
         let mut found = false;
         loop {
-            match reader.read_event().map_err(|_| invalid())? {
-                Event::Start(tag) if tag.local_name().as_ref() == "parameters" => {}
-                Event::Start(tag) => {
-                    let range = reader.read_to_end(tag.name()).map_err(|_| invalid())?;
+            let root = reader.buffer_position() == 0;
+            let event = reader.read_event().map_err(|_| invalid())?;
+            let empty = matches!(event, Event::Empty(_));
+            match event {
+                Event::Start(tag) if root && tag.local_name().as_ref() == "parameters" => {}
+                Event::Start(tag) | Event::Empty(tag) => {
+                    let range = if empty {
+                        let end = reader.buffer_position();
+                        end - 2..end
+                    } else {
+                        reader.read_to_end(tag.name()).map_err(|_| invalid())?
+                    };
                     if tag.local_name().as_ref() != "stringParam" {
                         continue;
                     }
@@ -58,7 +66,16 @@ fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(),
                         return Err(invalid());
                     }
                     output.push_str(&raw[copied..range.start as usize]);
+                    if empty {
+                        // 빈 태그의 속성과 접두사는 보존하고 끝의 />만 여닫는 형태로 바꾼다.
+                        output.push('>');
+                    }
                     output.push_str(&quick_xml::escape::escape(value));
+                    if empty {
+                        output.push_str("</");
+                        output.push_str(tag.name().as_ref());
+                        output.push('>');
+                    }
                     copied = range.end as usize;
                 }
                 Event::Eof => break,

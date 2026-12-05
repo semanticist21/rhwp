@@ -1744,7 +1744,7 @@ mod tests {
         core.split_paragraph_native(0, 0, logical(&core, 0, 2), None)
             .unwrap();
         core.add_bookmark_native(0, 0, 0, "#가&나").unwrap();
-        let xml = r#"<hp:parameters cnt="3" name="" extra="유지"><hp:stringParam name="Command" custom="그대로">?#가&amp;나;6;1;1;0;</hp:stringParam><hp:stringParam name="RefPath">?#가&amp;나;</hp:stringParam><hp:listParam name="기타" cnt="1"><hp:stringParam name="RefPath">?#가&amp;나;</hp:stringParam></hp:listParam></hp:parameters>"#;
+        let xml = r#"<hp:parameters cnt="3" name="" extra="유지"><hp:stringParam name="Command" custom="그대로">?#가&amp;나;6;1;1;0;</hp:stringParam><hp:stringParam name="RefPath" custom="유지"/><hp:listParam name="기타" cnt="2"><hp:stringParam name="Command">?다른대상;6;1;1;0;</hp:stringParam><hp:stringParam name="RefPath">?#가&amp;나;</hp:stringParam></hp:listParam></hp:parameters>"#;
         let field = Field {
             field_type: FieldType::CrossRef,
             ctrl_id: crate::parser::tags::FIELD_CROSSREF,
@@ -1769,7 +1769,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 field.raw_parameters_xml.as_ref().unwrap(),
-                &xml.replacen("?#가&amp;나", path, 2)
+                &xml.replacen("?#가&amp;나", path, 1).replace(
+                    r#"custom="유지"/>"#,
+                    &format!(r#"custom="유지">{path};</hp:stringParam>"#),
+                )
             );
             assert_eq!(
                 copy.field_targets_native()
