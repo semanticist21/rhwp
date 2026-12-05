@@ -54,6 +54,7 @@ impl DocumentSummary {
 }
 
 // HWP5 `HWPPIDSI_*` 속성 번호.
+const PID_CODEPAGE: u32 = 1;
 const PID_TITLE: u32 = 0x02;
 const PID_SUBJECT: u32 = 0x03;
 const PID_AUTHOR: u32 = 0x04;
@@ -140,9 +141,16 @@ impl PropertySet {
     }
 
     fn set(&mut self, pid: u32, value: Vec<u8>) {
-        match self.props.iter_mut().find(|(p, _)| *p == pid) {
-            Some((_, v)) => *v = value,
-            None => self.props.push((pid, value)),
+        if let Some(index) = self.props.iter().position(|(p, _)| *p == pid) {
+            // 중복된 속성에 편집 전 값이 남지 않게 한다.
+            self.props[index].1 = value;
+            for i in (index + 1..self.props.len()).rev() {
+                if self.props[i].0 == pid {
+                    self.props.remove(i);
+                }
+            }
+        } else {
+            self.props.push((pid, value));
         }
     }
 
@@ -165,7 +173,7 @@ impl PropertySet {
     }
 }
 
-fn prop_string(value: &[u8]) -> Option<String> {
+fn prop_string(value: &[u8], encoding: &'static encoding_rs::Encoding) -> Option<String> {
     let cch = u32_at(value, 4)? as usize;
     match u32_at(value, 0)? {
         VT_LPWSTR => {
@@ -179,8 +187,9 @@ fn prop_string(value: &[u8]) -> Option<String> {
         }
         VT_LPSTR => {
             let bytes = value.get(8..8usize.checked_add(cch)?)?;
-            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-            Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+            // 코드 페이지 1200에서는 문자 중간에도 0 바이트가 있으므로 디코딩 후 끊는다.
+            let (decoded, _) = encoding.decode_without_bom_handling(bytes);
+            Some(decoded.split('\0').next().unwrap_or_default().to_owned())
         }
         _ => None,
     }
@@ -283,7 +292,22 @@ pub(crate) fn iso_to_filetime(iso: &str) -> Option<u64> {
 
 fn summary_from_stream(data: &[u8]) -> Option<DocumentSummary> {
     let set = PropertySet::parse(data)?;
-    let text = |pid| Some(set.get(pid).and_then(prop_string).unwrap_or_default());
+    // PID_CODEPAGE는 VT_I2이며 65001 같은 번호도 부호 없는 16비트로 읽는다.
+    let encoding = set
+        .get(PID_CODEPAGE)
+        .filter(|value| u32_at(value, 0) == Some(2))
+        .and_then(|value| value.get(4..6))
+        .and_then(|bytes| {
+            codepage::to_encoding_no_replacement(u16::from_le_bytes([bytes[0], bytes[1]]))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let text = |pid| {
+        Some(
+            set.get(pid)
+                .and_then(|v| prop_string(v, encoding))
+                .unwrap_or_default(),
+        )
+    };
     let time = |pid| set.get(pid).and_then(prop_filetime).map(filetime_to_iso);
     Some(DocumentSummary {
         title: text(PID_TITLE),
@@ -464,7 +488,7 @@ fn summary_from_metadata(block: &str) -> DocumentSummary {
 
 /// 새 블록에서는 한컴이 쓰는 순서를 따르고, 기존 블록에서는 수정한 직계 자식만 교체한다.
 fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
-    let mut fields = [
+    let fields = [
         ("title", summary.title.as_deref()),
         ("creator", summary.author.as_deref()),
         ("subject", summary.subject.as_deref()),
@@ -504,6 +528,7 @@ fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
     };
 
     let mut reader = Reader::from_str(block);
+    let mut pending = fields;
     let mut copied = 0;
     let mut out = String::new();
     loop {
@@ -530,15 +555,17 @@ fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
                 if !empty && reader.read_to_end(e.name()).is_err() {
                     return block.to_owned();
                 }
-                if let Some((name, field)) = fields
-                    .iter_mut()
-                    .find(|(name, _)| Some(*name) == key.as_deref())
+                if let Some(index) = fields
+                    .iter()
+                    .position(|(name, value)| value.is_some() && Some(*name) == key.as_deref())
                 {
+                    // 수정한 항목은 첫 자리에 한 번만 쓰고 중복된 옛 값은 모두 걷어 낸다.
+                    out.push_str(&block[copied..start]);
+                    let (name, field) = &mut pending[index];
                     if let Some(value) = field.take() {
-                        out.push_str(&block[copied..start]);
                         out.push_str(&element(name, value));
-                        copied = reader.buffer_position() as usize;
                     }
+                    copied = reader.buffer_position() as usize;
                 }
             }
             Event::End(e) if e.name().as_ref() == "opf:metadata" => {
@@ -550,7 +577,7 @@ fn write_metadata(original: Option<&str>, summary: &DocumentSummary) -> String {
             _ => {}
         }
     }
-    for (name, value) in fields {
+    for (name, value) in pending {
         if let Some(value) = value {
             out.push_str(&element(name, value));
         }
@@ -1003,6 +1030,81 @@ mod tests {
         // 없는 날짜는 다음 달로 넘기지 않고 거부한다(devel의 날짜 검증).
         assert_eq!(iso_to_filetime("2026-02-29T00:00:00Z"), None);
         assert_eq!(iso_to_filetime("2004-09-15 12:15:12"), None);
+    }
+
+    #[test]
+    fn summary_uses_ole_codepage_when_converting_to_hwpx() {
+        for (page, raw, expected) in [
+            (949u16, &[0xb0, 0xa1, 0][..], "가"),
+            (1252, &[0xe9, 0], "é"),
+            (1200, &[65, 0, 66, 0, 0, 0], "AB"),
+            (65001, "한글\0".as_bytes(), "한글"),
+        ] {
+            let mut narrow = VT_LPSTR.to_le_bytes().to_vec();
+            narrow.extend((raw.len() as u32).to_le_bytes());
+            narrow.extend(raw);
+            let mut codepage = 2u32.to_le_bytes().to_vec();
+            codepage.extend(page.to_le_bytes());
+            let stream = PropertySet {
+                head: SUMMARY_HEADER.to_vec(),
+                props: vec![(PID_AUTHOR, narrow), (PID_CODEPAGE, codepage)],
+            }
+            .to_bytes();
+            let xml = metadata_from_streams(&[(SUMMARY_PATH.into(), stream)]);
+            assert_eq!(
+                summary_from_metadata(&xml).author.as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn summary_clears_duplicate_identities_and_keeps_unedited_extensions() {
+        let xml = r#"<opf:metadata><opf:meta name="creator">old1</opf:meta><opf:meta name="lastsaveby">old2</opf:meta><opf:meta name="extension"><opf:meta name="creator">nested</opf:meta></opf:meta><opf:meta name="creator"><![CDATA[old3]]></opf:meta><opf:meta name="lastsaveby">old4</opf:meta></opf:metadata>"#;
+        let mut core = DocumentCore::new_empty();
+        core.document
+            .hwpx_aux_entries
+            .push((CONTENT_HPF.into(), xml.as_bytes().to_vec()));
+        let stream = PropertySet {
+            head: SUMMARY_HEADER.to_vec(),
+            props: vec![
+                (PID_AUTHOR, lpwstr("old1")),
+                (PID_LAST_SAVED_BY, lpwstr("old2")),
+                (PID_AUTHOR, lpwstr("old3")),
+                (PID_LAST_SAVED_BY, lpwstr("old4")),
+            ],
+        }
+        .to_bytes();
+        core.document
+            .extra_streams
+            .push((SUMMARY_PATH.into(), stream));
+        core.set_document_summary_json(r#"{"author":"","lastSavedBy":"new"}"#)
+            .unwrap();
+        let xml = std::str::from_utf8(core.document.hwpx_aux_entry(CONTENT_HPF).unwrap()).unwrap();
+        assert!(!xml.contains("old"));
+        assert!(xml.contains(
+            r#"<opf:meta name="extension"><opf:meta name="creator">nested</opf:meta></opf:meta>"#
+        ));
+        assert_eq!(
+            metadata_entries(xml)
+                .iter()
+                .filter(|(k, _)| k == "creator")
+                .count(),
+            1
+        );
+        assert_eq!(
+            metadata_entries(xml)
+                .iter()
+                .filter(|(k, _)| k == "lastsaveby")
+                .count(),
+            1
+        );
+        let set = PropertySet::parse(&core.document.extra_streams[0].1).unwrap();
+        assert_eq!(set.props.len(), 2);
+        let summary = stream_summary(&core.document.extra_streams).unwrap();
+        assert_eq!(summary.author.as_deref(), Some(""));
+        assert_eq!(summary.last_saved_by.as_deref(), Some("new"));
+        assert_eq!(summary, core.document_summary());
     }
 
     #[test]
