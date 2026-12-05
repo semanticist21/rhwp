@@ -4427,7 +4427,14 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
 
-        let _para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        let inline_picture = find_logical_control_positions(para)
+            .into_iter()
+            .zip(&para.controls)
+            .position(|(pos, control)| {
+                pos == char_offset
+                    && matches!(control, Control::Picture(pic) if pic.common.treat_as_char)
+            });
 
         // 머리말·꼬리말 표는 그 머리말·꼬리말 노드 안에서, 머리말 문단을 뿌리로 한 경로로 찾는다.
         // 그 노드의 칸 글은 머리말 문단 번호를 부모 문단으로 갖는다. 구역 번호는 본문 것이 아니므로
@@ -4618,6 +4625,7 @@ impl DocumentCore {
             parent_para: usize,
             path: &[(usize, usize, usize)],
             offset: usize,
+            inline_picture: Option<usize>,
             page: u32,
             current_table_ctx: Option<CellContext>,
             current_cell_ctx: Option<CellContext>,
@@ -4642,6 +4650,23 @@ impl DocumentCore {
                         w: node.bbox.width,
                         h: node.bbox.height,
                     });
+                }
+            }
+            // 그림만 든 글줄의 빈 글자 노드는 그림 뒤에 있다. 앞자리는 속 캡션으로
+            // 내려가지 않고 같은 경로에 놓인 그림의 왼쪽에서 찾는다.
+            if let (Some(ci), RenderNodeType::Image(image)) = (inline_picture, &node.node_type) {
+                if image.control_index == Some(ci)
+                    && cell_context_matches(&image.cell_context, parent_para, path)
+                {
+                    let hit = CellCursorHit {
+                        page_index: page,
+                        x: node.bbox.x,
+                        y: node.bbox.y,
+                        height: node.bbox.height,
+                        char_offset_y: 0.0,
+                        at_run_end: false,
+                    };
+                    return Some((hit, child_cell_bounds));
                 }
             }
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
@@ -4692,6 +4717,7 @@ impl DocumentCore {
                     parent_para,
                     path,
                     offset,
+                    inline_picture,
                     page,
                     table_ctx.clone(),
                     child_cell_ctx.clone(),
@@ -4730,6 +4756,7 @@ impl DocumentCore {
                 search_parent,
                 path,
                 char_offset,
+                inline_picture,
                 page_num,
                 None,
                 None,

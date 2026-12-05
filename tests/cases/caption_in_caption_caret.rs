@@ -17,7 +17,16 @@ fn caption_of_a_picture_inside_a_body_picture_caption_has_a_caret() {
     let doc = HwpDocument::from_bytes(&std::fs::read(path).unwrap()).unwrap();
     let outer = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#;
     let inner = r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0},{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#;
+    let after_picture = rect(&doc.get_cursor_rect_by_path(0, 3, outer, 1).unwrap());
     let outer = rect(&doc.get_cursor_rect_by_path(0, 3, outer, 0).unwrap());
+    assert!(
+        after_picture.0 > outer.0 + 50.0,
+        "{outer:?} {after_picture:?}"
+    );
+    assert!(
+        (after_picture.1 - outer.1).abs() < 0.5,
+        "{outer:?} {after_picture:?}"
+    );
     let inner = rect(&doc.get_cursor_rect_by_path(0, 3, inner, 0).unwrap());
     // 속 캡션은 바깥 캡션 줄의 그림 아래에 그린다.
     assert!(inner.1 > outer.1 + 50.0, "{outer:?} {inner:?}");
