@@ -122,6 +122,8 @@ mod tests {
             <h:refList/>
             <h:compatibleDocument targetProgram="HWP201X"><h:layoutCompatibility/></h:compatibleDocument>
             <h:docOption v:extra="keep"><hh:linkinfo path="foreign"/><h:linkinfo path="real"/></h:docOption>
+            <v:refList/>
+            <v:head><h:refList/><h:docOption><h:linkinfo path="nested"/></h:docOption></v:head>
             <h:trackchageConfig flags="56"/>
             <v:extension xmlns:h="urn:local"><h:item/></v:extension>
         </h:head>"#
@@ -147,6 +149,11 @@ mod tests {
         };
         assert_eq!(path("urn:other"), Some("foreign"));
         assert_eq!(path(ns), Some("changed"));
+        for name in ["refList", "head"] {
+            assert!(parsed
+                .descendants()
+                .any(|n| n.has_tag_name(("urn:vendor", name))));
+        }
         assert!(parsed
             .descendants()
             .any(|n| n.has_tag_name(("urn:local", "item"))));
@@ -186,15 +193,21 @@ mod tests {
             core.restore_snapshot_native(saved).unwrap();
             assert_eq!(stream(&core), broken.as_slice());
         }
-        let ambiguous = r#"<hh:docOption><hh:linkinfo path="one" path="two"/></hh:docOption>"#;
-        core.document_mut().doc_info.hwpx_head_tail = Some(ambiguous.into());
-        assert!(core
-            .set_document_link_json(&link("", 0).to_string())
-            .is_err());
-        assert_eq!(
-            core.document().doc_info.hwpx_head_tail.as_deref(),
-            Some(ambiguous)
-        );
+        for ambiguous in [
+            r#"<hh:docOption><hh:linkinfo path="one" path="two"/></hh:docOption>"#,
+            r#"<hh:docOption><hh:linkinfo path="one"/><hh:linkinfo path="two"/></hh:docOption>"#,
+            r#"<hh:docOption/><hh:docOption><hh:linkinfo path="two"/></hh:docOption>"#,
+            r#"<hh:docOption><hh:linkinfo path="one"/>"#,
+        ] {
+            core.document_mut().doc_info.hwpx_head_tail = Some(ambiguous.into());
+            assert!(core
+                .set_document_link_json(&link("", 0).to_string())
+                .is_err());
+            assert_eq!(
+                core.document().doc_info.hwpx_head_tail.as_deref(),
+                Some(ambiguous)
+            );
+        }
     }
 
     #[test]

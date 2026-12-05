@@ -123,16 +123,22 @@ enum Location {
     MissingOption(usize),
 }
 
-/// 머리의 직접 자식 docOption 아래에서만 찾는다. 주석이나 확장 요소의 동명 태그는 건드리지 않는다.
-fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
-    let mut reader = NsReader::from_str(tail);
-    // 머리 원문에서 떼어 낸 조각이라 바깥 hh 선언을 복원한다. 안쪽의 재선언이 우선한다.
+/// 머리 원문에서 떼어 낸 조각도 읽도록 바깥 hh 선언을 복원한다. 실제 선언이 우선한다.
+pub(crate) fn head_reader(xml: &str) -> Result<NsReader<&[u8]>, String> {
+    let mut reader = NsReader::from_str(xml);
     let head = BytesStart::new("hh:head").with_attributes([("xmlns:hh", HEAD_NS)]);
     reader
         .resolver_mut()
         .push(&head)
         .map_err(|e| e.to_string())?;
+    Ok(reader)
+}
+
+/// 머리의 직접 자식 docOption 아래에서만 찾는다. 주석이나 확장 요소의 동명 태그는 건드리지 않는다.
+fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
+    let mut reader = head_reader(tail)?;
     let mut option = None;
+    let mut inside_option = false;
     let mut insert = tail.len();
     let mut link = DocumentLink::default();
     loop {
@@ -144,8 +150,13 @@ fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
             Event::Start(tag) | Event::Empty(tag) => {
                 let (ns, local) = reader.resolver().resolve_element(tag.name());
                 if ns == ResolveResult::Bound(Namespace(HEAD_NS)) {
-                    match (option.is_some(), local.as_ref()) {
+                    match (inside_option, local.as_ref()) {
                         (false, "docOption") => {
+                            if option.is_some() {
+                                return Err(
+                                    "문서 옵션이 여러 개라 연결 문서를 확인할 수 없습니다.".into(),
+                                );
+                            }
                             let prefix = tag
                                 .name()
                                 .prefix()
@@ -156,9 +167,7 @@ fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
                                 prefix,
                                 empty,
                             };
-                            if empty {
-                                return Ok((link, target));
-                            }
+                            inside_option = !empty;
                             option = Some(target);
                             continue;
                         }
@@ -166,6 +175,11 @@ fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
                             insert = insert.min(start)
                         }
                         (true, "linkinfo") => {
+                            if matches!(option, Some(Location::Tag(_))) {
+                                return Err(
+                                    "연결 문서 설정이 여러 개라 대상을 확인할 수 없습니다.".into(),
+                                );
+                            }
                             for attr in tag.attributes() {
                                 let attr = attr.map_err(|e| e.to_string())?;
                                 match attr.key.as_ref() {
@@ -175,7 +189,7 @@ fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
                                     _ => {}
                                 }
                             }
-                            return Ok((link, Location::Tag(start..end)));
+                            option = Some(Location::Tag(start..end));
                         }
                         _ => {}
                     }
@@ -184,9 +198,9 @@ fn locate(tail: &str) -> Result<(DocumentLink, Location), String> {
                     reader.read_to_end(tag.name()).map_err(|e| e.to_string())?;
                 }
             }
-            Event::End(_) | Event::Eof => {
-                return Ok((link, option.unwrap_or(Location::MissingOption(insert))))
-            }
+            Event::End(_) => inside_option = false,
+            Event::Eof if inside_option => return Err("문서 옵션의 끝을 찾을 수 없습니다.".into()),
+            Event::Eof => return Ok((link, option.unwrap_or(Location::MissingOption(insert)))),
             _ => {}
         }
     }

@@ -513,29 +513,51 @@ fn bind_fragment(
 
 /// 참조 목록 뒤의 전역 설정을 원문 그대로 옮긴다.
 fn extract_head_tail(xml: &str) -> Option<String> {
-    let mut reader = Reader::from_str(xml);
+    use crate::model::document_link::{head_reader, HEAD_NS};
+    use quick_xml::name::{Namespace, ResolveResult};
+
+    let mut reader = head_reader(xml).ok()?;
+    let head_ns = ResolveResult::Bound(Namespace(HEAD_NS));
+    // 실제 머리 루트에 들어간 다음에는 직접 자식 하나씩 통째로 건너뛴다.
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(tag) => {
+                let (ns, name) = reader.resolver().resolve_element(tag.name());
+                if ns != head_ns || name.as_ref() != "head" {
+                    return None;
+                }
+                break;
+            }
+            Event::Empty(_) | Event::Eof => return None,
+            _ => {}
+        }
+    }
     let mut start = None;
     loop {
         let at = reader.buffer_position() as usize;
         let event = reader.read_event().ok()?;
         let empty = matches!(event, Event::Empty(_));
         match event {
-            Event::Start(tag) if tag.local_name().as_ref() == "head" => {}
             Event::Start(tag) | Event::Empty(tag) => {
+                let (ns, name) = reader.resolver().resolve_element(tag.name());
+                let in_head = ns == head_ns;
                 if !empty {
                     reader.read_to_end(tag.name()).ok()?;
                 }
-                match tag.local_name().as_ref() {
-                    "refList" => start = Some(reader.buffer_position() as usize),
+                if !in_head {
+                    continue;
+                }
+                match name.as_ref() {
+                    "refList" => {
+                        start.get_or_insert(reader.buffer_position() as usize);
+                    }
                     "compatibleDocument" | "docOption" => {
                         start.get_or_insert(at);
                     }
                     _ => {}
                 }
             }
-            Event::End(tag) if tag.local_name().as_ref() == "head" => {
-                return Some(xml[start?..at].to_string())
-            }
+            Event::End(_) => return Some(xml[start?..at].to_string()),
             Event::Eof => return None,
             _ => {}
         }
@@ -3714,6 +3736,12 @@ mod tests {
         );
         // 경계 마커가 없으면 None → serializer 하드코딩 폴백.
         assert_eq!(extract_head_tail("<other/>"), None);
+        assert_eq!(
+            extract_head_tail(
+                r#"<v:head xmlns:v="urn:other"><hh:refList/><hh:docOption/></v:head>"#
+            ),
+            None
+        );
     }
 
     #[test]
