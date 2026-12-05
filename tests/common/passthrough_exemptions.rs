@@ -397,6 +397,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "queries/field_query.rs",
+        "repair_bookmark_reference",
+        Exempt::DelegatesTo("edit_text_at_path"),
+        "책갈피 참조를 고치면 edit_text_at_path가 reflow_field_path_paragraph를 통해 해당 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "queries/field_query.rs",
         "convert_letters_at_path",
         Exempt::DelegatesTo("edit_text_at_path"),
         "글자 변환을 경로 문단 공통 편집에 맡긴다. 그 함수가 고친 구역의 패스스루를 무효화한다.",
@@ -1147,6 +1153,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "queries/bookmark_query.rs",
+        "rename_bookmark_native",
+        Exempt::DelegatesTo("rename_bookmark_at_native"),
+        "본문 책갈피의 주소를 만들어 이름 변경을 맡긴다. 변경 후 bookmark_edited가 해당 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
         "rename_bookmark_at_native",
         Exempt::DelegatesTo("bookmark_edited"),
         "책갈피 이름을 바꾼 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
@@ -1408,6 +1420,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "set_kogl_license_mark",
         Exempt::SurgicalRawEdit,
         "저작권 표시는 구역·DocInfo 밖 저장 자리다. HWP FileHeader 원문(raw_data)이나 HWPX 머리 꼬리 원문을 직접 고쳐 쓴다.",
+    ),
+    (
+        "queries/document_link.rs",
+        "set_document_link_json",
+        Exempt::SurgicalRawEdit,
+        "document_link::set이 HWP의 _LinkDoc 스트림을 직접 쓰거나 HWPX 머리말 XML을 고치고 DocInfo의 raw_stream_dirty를 설정한다.",
     ),
     (
         "queries/hwpctrl_sets.rs",

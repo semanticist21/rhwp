@@ -61,9 +61,9 @@ use std::path::{Path, PathBuf};
 const SCAN_ROOT: &str = "src/document_core";
 
 /// 공통 계층으로 옮긴 무효화도 밀도 검사에 포함한다 (`SCAN_ROOT` 기준 상대 경로).
-/// #665의 BinData 등록은 기존 DocInfo 무효화를 그대로 model helper로 이동했다.
+/// BinData 등록과 문서 연결은 모델에서 DocInfo를 무효화한다.
 /// DocumentCore 메서드 분류 범위는 유지하고, 이동한 사이트의 삭제도 계속 차단한다.
-const DENSITY_EXTRA_FILES: &[&str] = &["../model/bin_data.rs"];
+const DENSITY_EXTRA_FILES: &[&str] = &["../model/bin_data.rs", "../model/document_link.rs"];
 
 /// 패스스루 무효화 관용구. rustfmt 정규화로 공백 1칸 형태가 보장된다.
 const INVALIDATION_TOKENS: [&str; 2] = ["raw_stream = None", "raw_stream_dirty = true"];
@@ -112,6 +112,7 @@ const INVALIDATION_LEDGER: &[(&str, usize)] = &[
     // #665: 등록 helper의 DocInfo 무효화 1곳을 model로 옮겼다. 합계 8곳을 유지한다.
     ("commands/object_ops/picture.rs", 7),
     ("../model/bin_data.rs", 1),
+    ("../model/document_link.rs", 1),
     ("commands/object_ops/shape.rs", 7),
     ("commands/object_ops/table.rs", 7),
     ("commands/table_ops.rs", 19),
@@ -119,7 +120,7 @@ const INVALIDATION_LEDGER: &[(&str, usize)] = &[
     ("converters/hwpx_to_hwp.rs", 3),
     ("html_table_import.rs", 2),
     ("queries/bookmark_query.rs", 3),
-    ("queries/field_query.rs", 7),
+    ("queries/field_query.rs", 14),
     ("queries/form_query.rs", 2),
     ("queries/rendering.rs", 3),
     ("queries/search_query.rs", 1),
