@@ -341,6 +341,94 @@ impl DocumentCore {
         out
     }
 
+    /// 한글의 책갈피 상호 참조는 이름을 경로로 쓴다. 같은 문서에서 그 이름을 가리키는
+    /// 코드만 옮기고, 이름을 표시하는 참조는 보이는 글도 함께 바꾼다.
+    pub(super) fn rename_with_bookmark_references(
+        &mut self,
+        old: &str,
+        new: &str,
+        rename: impl FnOnce(&mut Self) -> Result<(), HwpError>,
+    ) -> Result<(), HwpError> {
+        if old.is_empty() || old == new {
+            return rename(self);
+        }
+        let path = |name: &str| format!("?{};", name.replace('\\', "\\\\").replace(';', "\\;"));
+        let old_prefix = format!("{}6;", path(old));
+        let new_path = path(new);
+        // 같은 문단에 번호가 겹치는 필드가 있어도 각 범위를 한 번씩만 고친다.
+        let mut targets = std::collections::BTreeSet::new();
+        for target in self.field_targets_native() {
+            if target.field_type != "crossref" || !target.command.starts_with(&old_prefix) {
+                continue;
+            }
+            let mut path = target.cell_path;
+            let mut para = target.para;
+            if let Some(slot) = target.master {
+                path.insert(0, (slot, 0, para));
+                para = crate::document_core::MASTER_PAGE_ROOT_PARA;
+            }
+            // 안쪽 칸뿐 아니라 그 칸이나 주석·글상자를 품은 바깥 칸도 고치기 전에 확인한다.
+            if (1..=path.len()).any(|depth| {
+                self.resolve_cell_by_path(target.section, para, &path[..depth])
+                    .is_ok_and(|cell| cell.cell_protect())
+            }) {
+                return Err(HwpError::refusal(
+                    "보호한 셀에 이 책갈피를 가리키는 상호 참조가 있어 이름을 바꿀 수 없습니다",
+                ));
+            }
+            targets.insert((target.section, para, path));
+        }
+        if targets.is_empty() {
+            return rename(self);
+        }
+        // 앱의 실행 취소 이력이 없는 직접 호출에서도 뒤쪽 경로를 고치지 못하면 앞선 편집까지 복원한다.
+        let original = self.document.clone();
+        let result = (|| {
+            rename(self)?;
+            for (section, para, path) in targets {
+                self.edit_text_at_path(section, para, &path, None, |p| {
+                    for index in (0..p.field_ranges.len()).rev() {
+                        let control = p.field_ranges[index].control_idx;
+                        let Some(Control::Field(field)) = p.controls.get_mut(control) else {
+                            continue;
+                        };
+                        if field.field_type != FieldType::CrossRef {
+                            continue;
+                        }
+                        let Some(rest) = field.command.strip_prefix(&old_prefix) else {
+                            continue;
+                        };
+                        let show_name = rest.starts_with("1;");
+                        field.command = format!("{new_path}6;{rest}");
+                        field.raw_parameters_xml = None;
+                        for item in &mut field.parameters.items {
+                            if let crate::model::control::Parameter::String {
+                                name, value, ..
+                            } = item
+                            {
+                                match name.as_deref() {
+                                    Some("Command") => value.clone_from(&field.command),
+                                    Some("RefPath") => value.clone_from(&new_path),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if show_name {
+                            write_field_text_keeping_properties(p, index, new)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.document = original;
+            self.rebuild_derived_state();
+        }
+        result
+    }
+
     /// 한 문단의 원문을 확인한 뒤 글자 모양과 조판 부호의 위치를 지키며 변환한다.
     pub fn convert_letters_at_path(
         &mut self,

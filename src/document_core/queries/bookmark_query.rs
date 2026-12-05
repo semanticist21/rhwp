@@ -442,28 +442,48 @@ impl DocumentCore {
         if let Some(error) = self.bookmark_name_error(new_name, Some((place, ctrl_idx))) {
             return Ok(error);
         }
-        let (list, idx) = self.bookmark_list_mut(place)?;
-        let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
-        match paragraph.controls.get_mut(ctrl_idx) {
-            Some(Control::Bookmark(bookmark)) => {
-                bookmark.name = new_name.to_string();
-                if ctrl_idx < paragraph.ctrl_data_records.len() {
-                    paragraph.ctrl_data_records[ctrl_idx] =
-                        Some(build_bookmark_ctrl_data(new_name));
+        let (_, host, path, lists) = self.place_lists(place)?;
+        for (depth, &(control, cell, _)) in path.iter().enumerate() {
+            let para = if depth == 0 { host } else { path[depth - 1].2 };
+            if let Control::Table(table) = &lists[depth].0[para].controls[control] {
+                if table.cells.get(cell).is_some_and(|c| c.cell_protect()) {
+                    return Err(HwpError::refusal(
+                        "보호한 셀의 책갈피 이름은 바꿀 수 없습니다",
+                    ));
                 }
             }
+        }
+        let para = path.last().map_or(host, |step| step.2);
+        let old = match lists[path.len()].0[para].controls.get(ctrl_idx) {
+            Some(Control::Bookmark(bookmark)) => bookmark.name.clone(),
             Some(Control::Field(field)) if field.field_type == FieldType::Bookmark => {
-                field.ctrl_data_name = Some(new_name.to_string());
-                // 원본 CTRL_DATA가 옛 이름을 싣고 있으면 저장기가 새 이름으로 다시 만들게 한다.
-                if ctrl_idx < paragraph.ctrl_data_records.len() {
-                    paragraph.ctrl_data_records[ctrl_idx] = None;
-                }
+                field.ctrl_data_name.clone().unwrap_or_default()
             }
             _ => {
                 return Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string())
             }
-        }
-        self.bookmark_edited(place);
+        };
+        self.rename_with_bookmark_references(&old, new_name, |core| {
+            let (list, idx) = core.bookmark_list_mut(place)?;
+            let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+            let data = match paragraph.controls.get_mut(ctrl_idx) {
+                Some(Control::Bookmark(bookmark)) => {
+                    bookmark.name = new_name.to_string();
+                    Some(build_bookmark_ctrl_data(new_name))
+                }
+                Some(Control::Field(field)) if field.field_type == FieldType::Bookmark => {
+                    field.ctrl_data_name = Some(new_name.to_string());
+                    // 저장기가 새 이름으로 CTRL_DATA를 다시 만든다.
+                    None
+                }
+                _ => return Err(invalid("해당 컨트롤이 책갈피가 아닙니다.")),
+            };
+            if let Some(record) = paragraph.ctrl_data_records.get_mut(ctrl_idx) {
+                *record = data;
+            }
+            core.bookmark_edited(place);
+            Ok(())
+        })?;
         Ok(r#"{"ok":true}"#.to_string())
     }
 
@@ -766,51 +786,27 @@ impl DocumentCore {
         ctrl_idx: usize,
         new_name: &str,
     ) -> Result<String, HwpError> {
-        if new_name.trim().is_empty() {
-            return Ok(r#"{"ok":false,"error":"책갈피 이름을 입력하세요."}"#.to_string());
-        }
-
-        // 중복 검사 (자기 자신 제외)
-        let existing = self.collect_bookmarks();
-        if existing.iter().any(|b| {
-            b.name == new_name && !(b.sec == sec && b.para == para && b.ctrl_idx == ctrl_idx)
-        }) {
-            return Ok(
-                r#"{"ok":false,"error":"같은 이름의 책갈피가 이미 등록되어 있습니다."}"#
-                    .to_string(),
-            );
-        }
-
-        let section = self
+        let paragraph = self
             .document
             .sections
-            .get_mut(sec)
-            .ok_or_else(|| HwpError::RenderError("구역 범위 초과".into()))?;
-        let paragraph = section
+            .get(sec)
+            .ok_or_else(|| HwpError::RenderError("구역 범위 초과".into()))?
             .paragraphs
-            .get_mut(para)
+            .get(para)
             .ok_or_else(|| HwpError::RenderError("문단 범위 초과".into()))?;
-
-        if ctrl_idx >= paragraph.controls.len() {
-            return Ok(r#"{"ok":false,"error":"컨트롤 인덱스 범위 초과"}"#.to_string());
-        }
-
-        if let Control::Bookmark(ref mut bm) = paragraph.controls[ctrl_idx] {
-            bm.name = new_name.to_string();
-            // CTRL_DATA도 갱신
-            if ctrl_idx < paragraph.ctrl_data_records.len() {
-                paragraph.ctrl_data_records[ctrl_idx] = Some(build_bookmark_ctrl_data(new_name));
-            }
-            // 원본 스트림 무효화 — 비우지 않으면 이름 변경이 저장 시 옛 이름으로 되돌아간다.
-            // add/delete 와 달리 이 함수는 recompose_section 도 호출하지 않았다 — 무효화와
-            // 함께 추가한다(다른 뮤테이터와 동일하게 편집 후 구성/커서를 갱신).
-            if let Some(s) = self.document.sections.get_mut(sec) {
-                s.raw_stream = None;
-            }
-            self.recompose_section(sec);
-            Ok(r#"{"ok":true}"#.to_string())
-        } else {
-            Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string())
+        match paragraph.controls.get(ctrl_idx) {
+            Some(Control::Bookmark(_)) => self.rename_bookmark_at_native(
+                &BookmarkPlace {
+                    section: sec,
+                    para,
+                    cell_path: Vec::new(),
+                    header_footer: None,
+                },
+                ctrl_idx,
+                new_name,
+            ),
+            Some(_) => Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string()),
+            None => Ok(r#"{"ok":false,"error":"컨트롤 인덱스 범위 초과"}"#.to_string()),
         }
     }
 
@@ -1647,6 +1643,159 @@ mod tests {
             core.document.sections[0].raw_stream.is_none(),
             "raw_stream 이 남으면 이름 변경이 저장 시 옛 이름으로 되돌아간다"
         );
+    }
+
+    #[test]
+    fn rename_bookmark_refuses_protected_reference_or_ancestor_before_any_edit() {
+        use crate::model::control::{Field, FieldType};
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+        let host = table["paraIdx"].as_u64().unwrap() as usize;
+        let control = table["controlIdx"].as_u64().unwrap() as usize;
+        let inner: serde_json::Value = serde_json::from_str(
+            &core
+                .create_table_in_cell_by_path_native(
+                    0,
+                    host,
+                    &[(control, 0, 0)],
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    true,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let path: Vec<_> = inner["cellPath"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| {
+                let index = |key: &str| step[key].as_u64().unwrap() as usize;
+                (
+                    index("controlIndex"),
+                    index("cellIndex"),
+                    index("cellParaIndex"),
+                )
+            })
+            .collect();
+        assert_eq!(path.len(), 2);
+        let body = core.document.sections[0].paragraphs.len() - 1;
+        core.add_bookmark_native(0, body, 0, "원본").unwrap();
+        let reference = |id, content| Field {
+            field_type: FieldType::CrossRef,
+            ctrl_id: crate::parser::tags::FIELD_CROSSREF,
+            field_id: id,
+            command: format!("?원본;6;{content};1;0;"),
+            ..Field::default()
+        };
+        core.insert_field_by_path(0, body, &[], 0, reference(51, 1), "원본")
+            .unwrap();
+        // 쪽 번호는 표시 글이 안 바뀌어도 경로를 고쳐야 하므로 보호 검사 대상이다.
+        core.insert_field_by_path(0, host, &path, 0, reference(52, 0), "1")
+            .unwrap();
+        let bookmark = core.collect_bookmarks().remove(0);
+        for depth in [2, 1] {
+            let protect = |core: &mut DocumentCore, on: bool| {
+                core.set_cell_properties_by_cell_path_native(
+                    0,
+                    host,
+                    &path[..depth],
+                    0,
+                    &format!(r#"{{"cellProtect":{on}}}"#),
+                )
+                .unwrap();
+            };
+            protect(&mut core, true);
+            let before = serialize_section(&core.document.sections[0]);
+            let error = core
+                .rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "새이름")
+                .unwrap_err();
+            assert!(error.to_string().contains("보호한 셀"));
+            assert!(core
+                .rename_bookmark_native(0, body, bookmark.ctrl_idx, "새이름")
+                .is_err());
+            assert_eq!(serialize_section(&core.document.sections[0]), before);
+            protect(&mut core, false);
+        }
+        core.rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "새이름")
+            .unwrap();
+        assert_eq!(core.collect_bookmarks()[0].name, "새이름");
+        let fields = core.field_targets_native();
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|f| f.command.starts_with("?새이름;6;")));
+        assert_eq!(
+            fields.iter().find(|f| f.field_id == 51).unwrap().value,
+            "새이름"
+        );
+    }
+
+    #[test]
+    fn rename_bookmark_updates_local_cross_references_and_saved_parameters() {
+        use crate::model::control::{Field, FieldType, Parameter, ParameterList};
+
+        let mut core = two_blocks();
+        let param = |key: &str, value: &str| Parameter::String {
+            name: Some(key.into()),
+            value: value.into(),
+            preserve_space: false,
+        };
+        for (id, path, content, text) in [
+            (51, "?한;", 1, "한"),
+            (52, "?한;", 0, "1"),
+            (53, "other.hwp?한;", 1, "한"),
+        ] {
+            let command = format!("{path}6;{content};1;0;");
+            let field = Field {
+                field_type: FieldType::CrossRef,
+                ctrl_id: crate::parser::tags::FIELD_CROSSREF,
+                field_id: id,
+                parameters: ParameterList {
+                    name: Some(String::new()),
+                    items: vec![param("Command", &command), param("RefPath", path)],
+                },
+                command,
+                ..Field::default()
+            };
+            let end = core.document.sections[0].paragraphs[1].text.chars().count();
+            core.insert_field_by_path(0, 1, &[], end, field, text)
+                .unwrap();
+        }
+        // 한 번 저장해 읽으면 원문 매개변수 캐시도 생긴다.
+        let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        let bookmark = core
+            .collect_bookmarks()
+            .into_iter()
+            .find(|b| b.name == "한")
+            .unwrap();
+        core.rename_bookmark_at_native(&bookmark.place, bookmark.ctrl_idx, "#새;이름")
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let copy = DocumentCore::from_bytes(&bytes).unwrap();
+            let fields = copy.field_targets_native();
+            for (id, command, value) in [
+                (51, r"?#새\;이름;6;1;1;0;", "#새;이름"),
+                (52, r"?#새\;이름;6;0;1;0;", "1"),
+                (53, "other.hwp?한;6;1;1;0;", "한"),
+            ] {
+                let field = fields.iter().find(|f| f.field_id == id).unwrap();
+                assert_eq!(field.command, command);
+                assert_eq!(field.value, value);
+            }
+        }
+        let copy = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        let fields = &copy.document.sections[0].paragraphs[1].controls;
+        assert!(fields
+            .iter()
+            .any(|c| matches!(c, Control::Field(f) if f.field_id == 51
+            && f.parameters.items.contains(&param("RefPath", r"?#새\;이름;")))));
     }
 
     /// 두 블록 책갈피의 문서: 한 문단 블록 "한"(0,2)-(0,5)과 두 문단에 걸친 "여러"(0,6)-(1,3).
