@@ -67,6 +67,11 @@ impl DocumentLink {
     }
 
     fn from_stream(bytes: &[u8]) -> Result<Self, String> {
+        // hwpers의 create_doc_options는 이 자리에 버전과 보기·편집 기본값만 쓴다.
+        // 잘린 연결 경로와 구별하려고 길이와 여섯 DWORD가 모두 일치할 때만 인정한다.
+        if bytes == [1, 0, 100, 0, 1, 0].map(u32::to_le_bytes).as_flattened() {
+            return Ok(Self::default());
+        }
         let raw = bytes
             .get(..STREAM_BYTES)
             .ok_or("연결 문서 정보가 불완전합니다.")?;

@@ -167,12 +167,44 @@ mod tests {
     }
 
     #[test]
+    fn document_link_preserves_hwpers_display_defaults_until_linked() {
+        let mut core = blank();
+        let defaults = [
+            1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        core.document_mut()
+            .extra_streams
+            .iter_mut()
+            .find(|(p, _)| p == "/DocOptions/_LinkDoc")
+            .unwrap()
+            .1 = defaults.to_vec();
+        let mut reopened =
+            DocumentCore::from_bytes(&core.export_hwp_with_adapter().unwrap()).unwrap();
+        assert_eq!(stream(&reopened), defaults);
+        check(&reopened, &link("", 0));
+        let hwpx = DocumentCore::from_bytes(&reopened.export_hwpx_native().unwrap()).unwrap();
+        check(&hwpx, &link("", 0));
+        let expected = link("next.hwp", 3);
+        reopened
+            .set_document_link_json(&expected.to_string())
+            .unwrap();
+        let linked =
+            DocumentCore::from_bytes(&reopened.export_hwp_with_adapter().unwrap()).unwrap();
+        check(&linked, &expected);
+    }
+
+    #[test]
     fn document_link_explicit_clear_repairs_bad_stream_but_refuses_ambiguous_xml() {
         let mut core = blank();
         let mut invalid_utf16 = vec![0; 524];
         invalid_utf16[..2].copy_from_slice(&0xd800u16.to_le_bytes());
         invalid_utf16[520] = 0x83;
-        for broken in [vec![1, 2], invalid_utf16] {
+        let truncated = "document.hwp"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(truncated.len(), 24);
+        for broken in [vec![1, 2], invalid_utf16, truncated] {
             core.document_mut()
                 .extra_streams
                 .iter_mut()
@@ -180,6 +212,7 @@ mod tests {
                 .unwrap()
                 .1 = broken.clone();
             assert!(core.document_link_json().contains("error"));
+            assert!(core.export_hwpx_native().is_err());
             let saved = core.save_snapshot_native();
             core.set_document_link_json(&link("", 0).to_string())
                 .unwrap();

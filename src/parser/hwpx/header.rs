@@ -168,6 +168,8 @@ pub(super) fn parse_hwpx_header_with_plain_margin_units(
     xml: &str,
     physical_plain_margin: bool,
 ) -> Result<(DocInfo, DocProperties), HwpxError> {
+    // quick-xml의 바이트 위치는 BOM을 건너뛴 뒤부터 센다. 원문 조각도 같은 기준으로 자른다.
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     let mut doc_info = DocInfo::default();
     let mut doc_props = DocProperties::default();
 
@@ -511,7 +513,7 @@ fn bind_fragment(
     Ok(())
 }
 
-/// 참조 목록 뒤의 전역 설정을 원문 그대로 옮긴다.
+/// 전역 설정을 원문 그대로 옮긴다. 구형 머리는 설정 다음에 참조 목록을 두기도 한다.
 fn extract_head_tail(xml: &str) -> Option<String> {
     use crate::model::document_link::{head_reader, HEAD_NS};
     use quick_xml::name::{Namespace, ResolveResult};
@@ -533,6 +535,7 @@ fn extract_head_tail(xml: &str) -> Option<String> {
         }
     }
     let mut start = None;
+    let mut tail = String::new();
     loop {
         let at = reader.buffer_position() as usize;
         let event = reader.read_event().ok()?;
@@ -544,20 +547,22 @@ fn extract_head_tail(xml: &str) -> Option<String> {
                 if !empty {
                     reader.read_to_end(tag.name()).ok()?;
                 }
-                if !in_head {
-                    continue;
-                }
-                match name.as_ref() {
-                    "refList" => {
-                        start.get_or_insert(reader.buffer_position() as usize);
+                // 다시 만드는 두 요소는 순서와 무관하게 원문에서 한 번만 제외한다.
+                if in_head && matches!(name.as_ref(), "refList" | "beginNum") {
+                    if let Some(from) = start {
+                        tail.push_str(&xml[from..at]);
                     }
-                    "compatibleDocument" | "docOption" => {
-                        start.get_or_insert(at);
+                    if start.is_some() || name.as_ref() == "refList" {
+                        start = Some(reader.buffer_position() as usize);
                     }
-                    _ => {}
+                } else {
+                    start.get_or_insert(at);
                 }
             }
-            Event::End(_) => return Some(xml[start?..at].to_string()),
+            Event::End(_) => {
+                tail.push_str(&xml[start?..at]);
+                return Some(tail);
+            }
             Event::Eof => return None,
             _ => {}
         }
@@ -3703,6 +3708,29 @@ mod tests {
         assert_eq!(
             hft.default_name,
             Some("Sinmyeong Gyeonmyeongjo".to_string())
+        );
+    }
+
+    #[test]
+    fn header_bom_does_not_shift_raw_option_offsets() {
+        let options = r#"<hh:docOption><hh:linkinfo path="다음.hwp"/></hh:docOption>"#;
+        let xml =
+            format!("\u{feff}<?xml version=\"1.0\"?><hh:head><hh:refList/>{options}</hh:head>");
+        let (info, _) = parse_hwpx_header(&xml).unwrap();
+        let tail = info.hwpx_head_tail.unwrap();
+        assert_eq!(tail, options);
+        assert!(crate::model::document_link::has_xml_link(&tail));
+    }
+
+    #[test]
+    fn header_settings_before_ref_list_do_not_duplicate_generated_resources() {
+        let options = r#"<hh:compatibleDocument/><hh:docOption><hh:linkinfo path="next.hwp"/></hh:docOption>"#;
+        let extension = r#"<v:refList xmlns:v="urn:other"/>"#;
+        let xml = format!("<hh:head><hh:beginNum/>{options}\n<hh:refList><hh:fontfaces/></hh:refList>{extension}</hh:head>");
+        let (info, _) = parse_hwpx_header(&xml).unwrap();
+        assert_eq!(
+            info.hwpx_head_tail.unwrap(),
+            format!("{options}\n{extension}")
         );
     }
 
