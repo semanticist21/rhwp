@@ -2096,6 +2096,8 @@ impl DocumentCore {
         self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         self.document.sections[section_idx].raw_stream = None;
         if self.batch_mode {
+            // 구역만 표시하면 일괄 편집이 끝나도 표를 담은 문단의 옛 행 높이를 재사용한다.
+            self.mark_paragraph_dirty(section_idx, parent_para_idx);
             self.mark_section_dirty(section_idx);
         } else if resized_from.is_some() {
             self.recompose_cell_host(section_idx, parent_para_idx);
