@@ -12,11 +12,14 @@ use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::height_measurer::{
+    declared_and_object_row_heights, HeightMeasurer, MeasuredTable,
+};
 use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin};
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
-use crate::renderer::px_to_hwpunit;
 use crate::renderer::style_resolver::{ResolvedParaStyle, ResolvedStyleSet};
+use crate::renderer::{hwpunit_to_px, px_to_hwpunit};
 
 /// 저장할 때 쪽 자리를 다시 적을 줄: (구역, (문단, 줄), 쪽 맨 앞인가).
 pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
@@ -24,11 +27,11 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
 const ROUNDING_HU: i64 = 10;
 
-/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px).
-pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64);
+/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px).
+pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, f64);
 
 impl DocumentCore {
-    /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 글자처럼 취급 표와 직전 측정 높이.
+    /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
     /// 구역 전체를 다시 재는 경우(불러오기 등)는 편집한 표를 가릴 수 없어 넣지 않는다.
     pub(crate) fn tac_host_row_candidates(&self) -> Vec<TacHostRowCandidate> {
         let mut candidates = Vec::new();
@@ -45,17 +48,23 @@ impl DocumentCore {
                     continue;
                 }
                 for (control_idx, control) in para.controls.iter().enumerate() {
-                    if !matches!(control, Control::Table(table)
-                        if table.common.treat_as_char || is_page_square(&table.common))
-                    {
+                    let Control::Table(table) = control else {
                         continue;
-                    }
+                    };
                     if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
+                        let Ok(heights) = declared_and_object_row_heights(
+                            table,
+                            previous.row_heights.len(),
+                            self.dpi,
+                            &crate::storage::Unbounded,
+                        );
                         candidates.push((
                             section_idx,
                             para_idx,
                             control_idx,
                             previous.total_height,
+                            heights.iter().sum::<f64>()
+                                - previous.baseline_declared_row_heights.iter().sum::<f64>(),
                         ));
                     }
                 }
@@ -67,10 +76,10 @@ impl DocumentCore {
     /// 쪽 나누기가 방금 잰 높이가 직전과 달라진 표의 저장 줄을 맞춘다. 바꾼 것이 있으면 true다.
     /// 쪽 나누기와 같은 측정값을 쓰므로, 다시 쪽을 나누면 저장 줄 경로가 표를 받아들인다.
     pub(crate) fn sync_tac_host_rows(&mut self, candidates: &[TacHostRowCandidate]) -> bool {
-        let rounding = crate::renderer::hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
+        let rounding = hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
         let mut changed = false;
-        for &(section_idx, para_idx, control_idx, previous) in candidates {
-            let Some((current, caption)) = self
+        for &(section_idx, para_idx, control_idx, previous, object_growth) in candidates {
+            let Some((mut current, caption)) = self
                 .measured_sections
                 .get(section_idx)
                 .and_then(|section| section.get_measured_table(para_idx, control_idx))
@@ -78,6 +87,15 @@ impl DocumentCore {
             else {
                 continue;
             };
+            let fitted = self.fit_table_height(
+                section_idx,
+                para_idx,
+                control_idx,
+                object_growth,
+                current + rounding < previous,
+            );
+            changed |= fitted != 0.0;
+            current += fitted;
             if (current - previous).abs() <= rounding {
                 continue;
             }
@@ -90,6 +108,86 @@ impl DocumentCore {
             );
         }
         changed || self.join_moved_page_starts()
+    }
+
+    /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
+    /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
+    /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
+    /// 바꾼 높이(px)를 돌려준다.
+    fn fit_table_height(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        object_growth: f64,
+        shrank: bool,
+    ) -> f64 {
+        let profile = self.effective_layout_profile();
+        let Some(current) = self
+            .measured_sections
+            .get(section_idx)
+            .and_then(|section| section.get_measured_table(para_idx, control_idx))
+        else {
+            return 0.0;
+        };
+        let Control::Table(table) =
+            &mut self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx]
+        else {
+            return 0.0;
+        };
+        if table.common.height == 0 || is_page_square(&table.common) {
+            return 0.0;
+        }
+        let spacing = i64::from(table.outer_cell_spacing_hu());
+        let rows_hu = |measured: &MeasuredTable| {
+            let rows = measured.cumulative_heights.last().copied().unwrap_or(0.0);
+            px_to_rounded_hu(rows, self.dpi) + spacing
+        };
+        let declared = i64::from(table.common.height);
+        let drawn = rows_hu(current);
+        let fits = (drawn - declared).abs() <= ROUNDING_HU;
+        let inline = table.common.treat_as_char;
+        let growth = i64::from(px_to_hwpunit(object_growth, self.dpi));
+        let most = if growth > ROUNDING_HU {
+            drawn.max(declared + growth)
+        } else {
+            declared
+        };
+        let least = if !inline
+            && (fits || shrank)
+            && i64::from(table.edited_row_height_sum(&[])) < declared
+        {
+            0
+        } else {
+            declared
+        };
+        // 글자처럼 취급한 표의 높이가 행과 다르면 `sync_tac_host_row`가 그 줄과 함께 정한다.
+        if least == most || (inline && !fits) {
+            return 0.0;
+        }
+        let stored = std::mem::take(&mut table.common.height);
+        let mut content = HeightMeasurer::new(self.dpi)
+            .with_hwp3_variant(profile.hwp3_layout())
+            .with_stored_geometry_policy(profile.stored_geometry_policy())
+            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
+            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
+            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
+            .with_session_edited(profile.session_edited())
+            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
+            .measure_table(table, para_idx, control_idx, &self.styles);
+        table.common.height = stored;
+        if profile.session_edited() {
+            let cell_spacing = hwpunit_to_px(i32::from(table.cell_spacing), self.dpi);
+            HeightMeasurer::floor_rows_to_prev(&mut content, current, cell_spacing);
+        }
+        let height = rows_hu(&content).clamp(least, most);
+        if height <= 0 || (height - declared).abs() <= ROUNDING_HU {
+            return 0.0;
+        }
+        table.sync_ctrl_height(height as u32);
+        self.mark_paragraph_dirty(section_idx, para_idx);
+        self.mark_section_dirty(section_idx);
+        hwpunit_to_px((height - declared) as i32, self.dpi)
     }
 
     /// 사용자가 표 높이를 `prior_height`에서 바꾼 만큼 표가 소유한 저장 줄과 뒤 문단을 옮긴다.
@@ -116,8 +214,7 @@ impl DocumentCore {
             _ => 0,
         };
         let outer = |height: u32| {
-            caption
-                + crate::renderer::hwpunit_to_px((height as i32).saturating_add(spacing), self.dpi)
+            caption + hwpunit_to_px((height as i32).saturating_add(spacing), self.dpi)
         };
         let heights = (outer(prior_height), outer(table.common.height));
         let synced = self.sync_tac_host_row(section_idx, para_idx, control_idx, heights, caption);
@@ -331,14 +428,20 @@ impl DocumentCore {
         // 저장 줄이 없는 문단(표 크기를 바꾼 뒤 등)은 줄을 맞출 것 없이 표 높이만 다시 정한다. 옛
         // 높이로 저장하면 다시 열 때 표를 그 높이로 눌러 앞 쪽에 끼워 넣는다.
         if crate::renderer::para_has_no_stored_line_segs(para) {
-            let content = i64::from(px_to_hwpunit(measured_px, self.dpi)) - caption_hu;
+            let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-            if let (Ok(content @ 1..), Some(Control::Table(table))) =
+            let (Ok(content @ 1..), Some(Control::Table(table))) =
                 (u32::try_from(content), para.controls.get_mut(control_idx))
-            {
-                table.sync_ctrl_height(content);
+            else {
+                return false;
+            };
+            if table.common.height == content {
+                return false;
             }
-            return false;
+            table.sync_ctrl_height(content);
+            // 이번 쪽 나누기는 옛 높이로 뒤 문단을 놓았다.
+            self.recompose_paragraph(section_idx, para_idx);
+            return true;
         }
         // 표 외곽 상자 전체가 그 줄의 글자 높이일 때만 표가 그 저장 줄을 소유한다.
         let Some(row) = control_line_seg_index(para, control_idx) else {
@@ -362,7 +465,7 @@ impl DocumentCore {
         {
             return false;
         }
-        let content = i64::from(px_to_hwpunit(measured_px, self.dpi)) - caption_hu;
+        let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
         let Some(shifted) = resize_owned_row(
             &mut self.document.sections[section_idx].paragraphs,
             para_idx,
@@ -382,6 +485,11 @@ impl DocumentCore {
         self.mark_section_dirty(section_idx);
         true
     }
+}
+
+/// 잰 행 높이 합(px)을 HWPUNIT으로 되돌린다. 행마다 HWPUNIT에서 바꾼 px를 더한 값이라 버리면 1씩 모자란다.
+fn px_to_rounded_hu(px: f64, dpi: f64) -> i64 {
+    (px * crate::renderer::HWPUNIT_PER_INCH / dpi).round() as i64
 }
 
 /// 본문을 아래로 밀 수 있는 쪽·종이 기준 어울림 개체.

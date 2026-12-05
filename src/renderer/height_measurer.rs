@@ -1009,8 +1009,8 @@ pub struct MeasuredTable {
     /// 직전 측정이 아니라 이 값을 하한으로 써야 undo/삭제로 내용이 줄었을 때
     /// 행이 로드 배분까지 되돌아온다. 비편집 측정은 None(자기 자신이 기준).
     pub baseline_row_heights: Option<Vec<f64>>,
-    /// 행별 하한 기준(`baseline_row_heights`, 없으면 이 측정)을 잰 때의 행 선언 높이(px).
-    /// 편집으로 줄인 행 선언만큼 그 행의 하한을 낮추는 데 쓴다. 비어 있으면 낮추지 않는다.
+    /// 행별 하한 기준(`baseline_row_heights`, 없으면 이 측정)을 잰 때의 행 선언 높이와 칸 개체 높이의 합(px).
+    /// 편집으로 줄인 선언·개체만큼 그 행의 하한을 낮추는 데 쓴다. 비어 있으면 낮추지 않는다.
     pub baseline_declared_row_heights: Vec<f64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
@@ -1063,6 +1063,61 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .filter(|cell| cell.row as usize == row && cell.row_span == 1)
         .map(|cell| hwpunit_to_px(cell.height as i32, dpi))
         .fold(0.0f64, f64::max)
+}
+
+/// 행별 선언 높이에 칸 흐름 그림·도형 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
+/// 그 행은 불러온 높이보다 낮아질 수 있다. 개체 밖 내용은 세지 않아, 글을 다시 짠 차이로는 낮아지지 않는다.
+pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
+    table: &Table,
+    row_count: usize,
+    dpi: f64,
+    storage: &S,
+) -> Result<Vec<f64>, S::Error> {
+    let object_height = |control: &Control| {
+        let (common, caption) = match control {
+            Control::Picture(picture) => (&picture.common, &picture.caption),
+            Control::Shape(shape) => (shape.common(), &None),
+            _ => return 0.0,
+        };
+        if crate::renderer::float_placement::leaves_cell_frame(common) {
+            return 0.0;
+        }
+        let offset = if common.treat_as_char {
+            0
+        } else {
+            crate::renderer::float_placement::topbottom_flow_vertical_offset_hu(common)
+        };
+        crate::renderer::composer::captioned_shape_height_px(
+            hwpunit_to_px(offset.saturating_add(common.height as i32), dpi),
+            caption,
+            dpi,
+        )
+    };
+    let mut heights = storage.filled(row_count, 0.0f64)?;
+    let mut objects = storage.filled(row_count, 0.0f64)?;
+    for cell in &table.cells {
+        let first = usize::from(cell.row);
+        if let (1, Some(height)) = (cell.row_span, heights.get_mut(first)) {
+            *height = height.max(hwpunit_to_px(cell.height as i32, dpi));
+        }
+        let held: f64 = cell
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .map(object_height)
+            .sum();
+        for object in objects
+            .iter_mut()
+            .skip(first)
+            .take(usize::from(cell.row_span))
+        {
+            *object = object.max(held);
+        }
+    }
+    for (height, object) in heights.iter_mut().zip(objects) {
+        *height += object;
+    }
+    Ok(heights)
 }
 
 /// 비편집 HWPX의 `noAdjust` 표에서 저장 행 경계를 측정·배치에 함께 적용한다.
@@ -6960,9 +7015,8 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         }
         let (row_block_start, row_block_end) =
             compute_row_blocks_with_storage(table, row_heights.len(), storage)?;
-        let baseline_declared_row_heights = storage.collect(
-            (0..row_heights.len()).map(|row| declared_row_height_px(table, row, self.dpi)),
-        )?;
+        let baseline_declared_row_heights =
+            declared_and_object_row_heights(table, row_heights.len(), self.dpi, storage)?;
         if std::env::var("RHWP_DIAG_MEASURED_TABLE").is_ok_and(|filter| {
             filter == "all"
                 || filter
@@ -7002,7 +7056,11 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
     /// 편집기의 행 배분은 선언 높이 비례 팽창이라, 한 셀이 자라면 다른 행의
     /// 몫을 잠식해 행 경계가 위로 밀린다. 한글은 편집한 행만 키우고 나머지
     /// 행의 저장 배분을 보존한다.
-    fn floor_rows_to_prev(mt: &mut MeasuredTable, prev: &MeasuredTable, cell_spacing: f64) {
+    pub(crate) fn floor_rows_to_prev(
+        mt: &mut MeasuredTable,
+        prev: &MeasuredTable,
+        cell_spacing: f64,
+    ) {
         match Self::floor_rows_to_prev_with_storage(
             mt,
             prev,

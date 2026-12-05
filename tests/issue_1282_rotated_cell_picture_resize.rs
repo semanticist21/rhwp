@@ -7,7 +7,7 @@ use rhwp::parser::parse_document;
 use rhwp::renderer::composer::compose_paragraph;
 use rhwp::renderer::height_measurer::HeightMeasurer;
 use rhwp::renderer::style_resolver::resolve_styles_with_variant;
-use rhwp::renderer::{hwpunit_to_px, DEFAULT_DPI};
+use rhwp::renderer::{hwpunit_to_px, px_to_hwpunit, DEFAULT_DPI};
 
 fn read_fixture(path: &str) -> Vec<u8> {
     std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
@@ -79,12 +79,12 @@ fn required_cell_height_for_picture(cell: &Cell, pic: &Picture) -> u32 {
 /// 그림 칸의 행이 그림을 담는 높이인지 확인하고 그 행 높이를 돌려준다. 한컴은 칸 선언 높이(cellSz)를 두고
 /// 표 높이(sz)만 행 내용으로 다시 정한다(`ta-pic-001-r*.hwp` 세 파일: 칸은 모두 17476, 표는 19924·45025·18958).
 fn assert_row_fits_picture(doc: &Document, step: &str) -> u32 {
-    let (table, cell) = (target_table(doc), target_cell(doc));
+    let cell = target_cell(doc);
     assert_eq!(cell.height, 17476, "{step}: 칸 선언 높이는 그대로다");
     let required = cell
         .height
         .max(required_cell_height_for_picture(cell, target_picture(doc)));
-    let row = table.common.height - table.cells[0].height;
+    let row = px_to_hwpunit(measured_target_row_heights(doc)[1], DEFAULT_DPI) as u32;
     assert!(
         row.abs_diff(required) <= 10,
         "{step}: 행 높이 {row}, 그림이 요구하는 높이 {required}"

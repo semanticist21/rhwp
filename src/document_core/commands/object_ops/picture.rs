@@ -1201,38 +1201,6 @@ impl DocumentCore {
             })
             .sum()
     }
-    pub(crate) fn take_place_picture_flow_offset(
-        pic: &crate::model::image::Picture,
-    ) -> Option<i32> {
-        if pic.common.treat_as_char
-            || !matches!(
-                pic.common.text_wrap,
-                crate::model::shape::TextWrap::TopAndBottom
-            )
-            || !matches!(pic.common.vert_rel_to, crate::model::shape::VertRelTo::Para)
-        {
-            return None;
-        }
-
-        let visual_height = if pic.shape_attr.rotation_angle.rem_euclid(360) != 0
-            && pic.shape_attr.current_width > 0
-            && pic.shape_attr.current_height > 0
-        {
-            pic.common.height
-        } else {
-            let (_, height) = Self::picture_rotated_bounds(
-                pic.common.width,
-                pic.common.height,
-                pic.shape_attr.rotation_angle,
-            );
-            height
-        };
-        Some(
-            (pic.common.vertical_offset as i32)
-                .saturating_add(visual_height.min(i32::MAX as u32) as i32)
-                .max(0),
-        )
-    }
     /// [Task #825] Picture 속성 JSON 적용 (mutation only). 후처리 (AutoNumber /
     /// recompose / paginate / event log) 는 호출자 책임.
     /// 반환: caption_created (true 면 호출자가 AutoNumber 후처리 필요).
@@ -2691,8 +2659,6 @@ impl DocumentCore {
                     natural_height_px,
                 );
 
-                let content_before =
-                    self.cell_table_content_height(section_idx, para_idx, cell_path);
                 let (new_ctrl_idx, logical_after) = {
                     self.touch_master_root(section_idx, para_idx, cell_path)?;
                     let section = &mut self.document.sections[section_idx];
@@ -2740,16 +2706,6 @@ impl DocumentCore {
                     )?;
                 }
                 self.wrap_cell_text_around_objects(section_idx, para_idx, cell_path);
-                // 그림을 넣어 칸 글을 다시 짜도 표는 줄지 않는다.
-                let content_after =
-                    self.cell_table_content_height(section_idx, para_idx, cell_path);
-                self.shift_cell_table_height(
-                    section_idx,
-                    para_idx,
-                    cell_path,
-                    content_before.min(content_after),
-                    content_after,
-                );
                 self.mark_section_dirty(section_idx);
                 self.recompose_cell_host(section_idx, para_idx);
                 self.paginate_if_needed();

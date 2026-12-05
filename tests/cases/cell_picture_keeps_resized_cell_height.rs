@@ -220,8 +220,8 @@ fn first_cell(doc: &DocumentCore, para: usize) -> (f64, f64) {
     find(&doc.build_page_render_tree(0).expect("쪽 1").root, para).expect("쪽 1 본문 표 칸")
 }
 
-/// 문서의 `para` 문단 표 첫 칸에 100px 그림을 넣고 속성을 정한다.
-fn add_picture(doc: &mut DocumentCore, para: usize, props: &str) {
+/// 문서의 `para` 문단 표 첫 칸에 100px 그림을 넣는다.
+fn insert_picture(doc: &mut DocumentCore, para: usize) {
     doc.insert_picture_in_cell_native(
         0,
         para,
@@ -238,6 +238,11 @@ fn add_picture(doc: &mut DocumentCore, para: usize, props: &str) {
         None,
     )
     .expect("칸 안 그림 넣기");
+}
+
+/// 문서의 `para` 문단 표 첫 칸에 100px 그림을 넣고 속성을 정한다.
+fn add_picture(doc: &mut DocumentCore, para: usize, props: &str) {
+    insert_picture(doc, para);
     let Control::Table(table) = &doc.document().sections[0].paragraphs[para].controls[0] else {
         panic!("표");
     };
@@ -283,4 +288,27 @@ fn a_wrapped_picture_grows_its_row_in_an_overlay_table_that_spans_pages() {
         after >= before + 75.0,
         "그림이 잘린다: {after:.1}, 처음 {before:.1}"
     );
+}
+
+#[test]
+fn the_body_below_a_table_without_stored_lines_moves_with_its_picture() {
+    const UNSTORED: &str = "tests/fixtures/issue8834/36387608-approval-original.hwpx";
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(UNSTORED).expect("견본")).expect("열기");
+    let before = first_cell(&doc, 6).0;
+    insert_picture(&mut doc, 4);
+    let after = first_cell(&doc, 6).0;
+    assert!(
+        after >= before + 50.0,
+        "다음 표가 겹친다: {after:.1}, 처음 {before:.1}"
+    );
+}
+
+#[test]
+fn a_picture_in_a_row_kept_at_its_loaded_height_settles_the_table_height() {
+    // 불러온 행이 내용보다 높다. 표 높이를 내용과 행에 번갈아 맞추면 쪽 나누기가 끝나지 않는다.
+    const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
+    let before = first_cell(&doc, 1).1;
+    insert_picture(&mut doc, 1);
+    assert!(first_cell(&doc, 1).1 >= before - 0.5);
 }
