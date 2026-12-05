@@ -122,3 +122,22 @@ fn undecided_characters_and_controls_keep_their_slot() {
     assert_faces(&faces, &[0x3131], "맑은 고딕");
     assert_faces(&faces, &[0x2192, 0xFF01], "궁서");
 }
+
+/// 한컴 Mac에서 외국어만 상대 크기 180%로 둔 10pt 문서를 PDF로 저장하면
+/// 히브리·아랍·페르시아 문자와 아랍 숫자는 18pt로 찍힌다.
+#[test]
+fn foreign_slot_keeps_hancom_boundaries() {
+    use rhwp::renderer::style_resolver::detect_lang_category;
+
+    for ch in "אװبپگ١ﬀ﷽ﻻ".chars() {
+        assert_eq!(detect_lang_category(ch), 4, "{ch}");
+    }
+    for (start, end) in [(0x0590, 0x06ff), (0xfb00, 0xfdff), (0xfe70, 0xfeff)] {
+        for cp in [start, end] {
+            assert_eq!(detect_lang_category(char::from_u32(cp).unwrap()), 4);
+        }
+        for cp in [start - 1, end + 1] {
+            assert_ne!(detect_lang_category(char::from_u32(cp).unwrap()), 4);
+        }
+    }
+}

@@ -1315,6 +1315,10 @@ pub fn detect_lang_category(ch: char) -> usize {
         // 독립 41자 표본에서 2020/2024 모두 같은 선택을 확인했다.
         0x2160..=0x2188 => 5,
 
+        // 한컴 Mac 12.30의 HncDRGetCharLang으로 기본 다국어 평면 전체를 대조했다.
+        // 외국어에는 히브리·아랍 문자 외에 FB00부터 시작하는 라틴 합자도 들어간다.
+        0x0590..=0x06FF | 0xFB00..=0xFDFF | 0xFE70..=0xFEFF => 4,
+
         // 한국어: Hangul Jamo, Compatibility Jamo, Syllables
         0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF |
         // Hangul Jamo Extended-A/B
