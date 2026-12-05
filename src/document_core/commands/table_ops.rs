@@ -2910,7 +2910,7 @@ impl DocumentCore {
     }
 
     /// 좌표가 가리키는 최상위 표의 내용 맞춤 행에만 현재 측정 높이를 공급한다.
-    fn measured_top_level_row_heights(
+    pub(crate) fn measured_top_level_row_heights(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -2989,8 +2989,10 @@ impl DocumentCore {
     ) -> (Vec<(usize, usize)>, bool) {
         let original_width = table.common.width;
         let original_height = table.common.height;
+        // 내용으로 자란 행은 그린 높이로 센다. 표 높이가 그 행을 담으려 셀 높이 합보다 커졌어도
+        // 그 차이는 여유분이 아니다(새 표의 최소 셀 높이: 크기를 정해 만든 표가 커지던 까닭).
         let height_surplus = if updates.iter().any(|u| u.height_delta != 0) {
-            table.row_height_surplus(drawn_rows)
+            table.occupied_row_height_surplus(drawn_rows)
         } else {
             0
         };

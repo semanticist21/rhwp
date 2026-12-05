@@ -293,6 +293,12 @@ impl NativeEditor {
         width: Option<u32>,
         height: Option<u32>,
     ) -> Result<NativeEditOutcome, NativeHostError> {
+        let (section, paragraph, control) = address.indices();
+        // 크기 조절 명령과 같은 그린 행 높이로 여유분을 잰다.
+        let drawn_rows = self
+            .session()
+            .document()
+            .measured_top_level_row_heights(section, paragraph, control);
         let table = self.editable_table_object(address)?;
         let (columns, rows) = fixed_grid(table).ok_or_else(|| {
             unsupported("table resizing requires a consistent rectangular, absolute-size grid")
@@ -316,7 +322,7 @@ impl NativeEditor {
             // These rows have stored fixed sizes. The shared resize command
             // preserves the table's existing outer height beyond their sum.
             let content_height = height
-                .checked_sub(table.row_height_surplus(&[]))
+                .checked_sub(table.occupied_row_height_surplus(&drawn_rows))
                 .ok_or_else(|| {
                     invalid("requested height is smaller than the table's outer height allowance")
                 })?;
@@ -347,7 +353,6 @@ impl NativeEditor {
             && updates.iter().all(|update| update.height_delta == 0))
         .then_some(height);
         let json = serde_json::to_string(&updates).map_err(table_json_error)?;
-        let (section, paragraph, control) = address.indices();
         let selection = self.selection().clone();
         self.edit_explicit_ranges_transaction(revision, |core| {
             core.resize_top_level_table_cells(

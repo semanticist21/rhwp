@@ -451,3 +451,48 @@ fn a_take_place_picture_keeps_an_inline_table_below_body_text_on_its_page() {
         "표가 제자리에 있지 않다: {after:.1}, 처음 {top:.1}"
     );
 }
+
+#[test]
+fn a_table_made_with_row_heights_keeps_the_height_it_draws() {
+    // 앱의 표 만들기(높이 지정)·표 그리기처럼 첫 셀 높이를 정하고 나머지 셀을 같은 줄 높이로 조절한다.
+    for (rows, row_height) in [(5u16, 1600u32), (2, 10000)] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        doc.create_table_ex_native(0, 0, 0, rows, 2, false, None, None)
+            .expect("표");
+        let (para, control, _, cells) = declared(&doc);
+        doc.set_cell_properties_native(
+            0,
+            para,
+            control,
+            0,
+            &format!("{{\"height\":{row_height}}}"),
+        )
+        .expect("첫 셀 높이");
+        let updates: Vec<String> = (1..cells.len())
+            .map(|cell| {
+                format!(
+                    "{{\"cellIdx\":{cell},\"widthDelta\":0,\"heightDelta\":{}}}",
+                    row_height as i64 - i64::from(cells[0])
+                )
+            })
+            .collect();
+        doc.resize_table_cells_by_cell_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            &format!("[{}]", updates.join(",")),
+        )
+        .expect("나머지 셀 높이");
+        let expected = u32::from(rows) * row_height;
+        let saved =
+            DocumentCore::from_bytes(&doc.export_hwp_native().expect("저장")).expect("다시 열기");
+        for (label, doc) in [("편집", &doc), ("다시 연 HWP", &saved)] {
+            let height = declared(doc).2;
+            assert!(
+                height.abs_diff(expected) <= 10,
+                "{rows}줄 {label}: 표 높이 {height}, 줄 높이 합 {expected}"
+            );
+        }
+    }
+}
