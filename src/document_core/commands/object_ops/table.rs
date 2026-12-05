@@ -2025,6 +2025,7 @@ impl DocumentCore {
         }
         // 줄의 세로 위치는 쪽 안 흐름 위치다. 그림이 줄을 내린 만큼의 차이만 옮긴다.
         // 0으로 놓으면 본문 가운데 표의 줄이 쪽 맨 위로 가서 표가 다음 쪽으로 넘어간다.
+        // 표가 문단 가운데 줄에 있으면 그 줄부터 뒤 줄을 함께 옮긴다.
         let host_offset = self.take_place_host_line_offset(
             section_idx,
             parent_para_idx,
@@ -2033,12 +2034,15 @@ impl DocumentCore {
         );
         if host_offset != host_offset_before {
             let shift = host_offset.unwrap_or(0) - host_offset_before.unwrap_or(0);
-            if let Some(seg) = self.document.sections[section_idx]
+            if let Some(para) = self.document.sections[section_idx]
                 .paragraphs
                 .get_mut(parent_para_idx)
-                .and_then(|para| para.line_segs.first_mut())
             {
-                seg.vertical_pos = seg.vertical_pos.saturating_add(shift).max(0);
+                let row =
+                    crate::renderer::layout::control_line_seg_index(para, path[0].0).unwrap_or(0);
+                for seg in para.line_segs.iter_mut().skip(row) {
+                    seg.vertical_pos = seg.vertical_pos.saturating_add(shift).max(0);
+                }
             }
         }
         let section = &mut self.document.sections[section_idx];

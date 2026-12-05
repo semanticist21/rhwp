@@ -558,3 +558,70 @@ fn a_row_stretched_by_the_table_size_survives_saving_after_a_cell_picture() {
         }
     }
 }
+
+#[test]
+fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    let text = "가나다라마바사아자차카타파하".repeat(10);
+    doc.insert_text_native(0, 0, 0, &text).expect("글");
+    doc.create_table_ex_native(0, 0, text.chars().count(), 1, 1, true, None, None)
+        .expect("표");
+    let (para, control, ..) = declared(&doc);
+    let inserted: serde_json::Value = serde_json::from_str(
+        &doc.insert_picture_in_cell_native(
+            0,
+            para,
+            0,
+            &[(control, 0, 0)],
+            &PNG,
+            4500,
+            4500,
+            1,
+            1,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .expect("칸 안 그림 넣기"),
+    )
+    .expect("JSON");
+    let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+    let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+    doc.set_cell_picture_properties_by_path_native(
+        0,
+        para,
+        &path,
+        picture,
+        "{\"treatAsChar\":false,\"textWrap\":\"TopAndBottom\"}",
+    )
+    .expect("자리 차지");
+    let lines = |doc: &DocumentCore| -> Vec<i32> {
+        doc.document().sections[0].paragraphs[para]
+            .line_segs
+            .iter()
+            .map(|line| line.vertical_pos)
+            .collect()
+    };
+    let before = lines(&doc);
+    assert!(before.len() > 1, "표가 글 뒤 줄에 있어야 한다: {before:?}");
+    // 쪽 영역 제한을 끄면 그림이 표가 놓인 줄을 그림 높이만큼 내린다. 앞 글 줄은 제자리다.
+    doc.set_cell_picture_properties_by_path_native(
+        0,
+        para,
+        &path,
+        picture,
+        "{\"restrictInPage\":false}",
+    )
+    .expect("쪽 영역 제한 끄기");
+    let after = lines(&doc);
+    let last = before.len() - 1;
+    assert_eq!(after[..last], before[..last], "표 앞 글 줄이 움직인다");
+    assert!(
+        after[last] >= before[last] + 4500 - 10,
+        "표가 놓인 줄이 그림만큼 내려가지 않는다: {} → {}",
+        before[last],
+        after[last]
+    );
+}
