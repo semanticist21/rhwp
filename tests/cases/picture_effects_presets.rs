@@ -196,3 +196,41 @@ fn picture_style_border_writes_hancom_line() {
         (serde_json::json!(0x41), serde_json::json!(1))
     );
 }
+
+#[test]
+fn legacy_picture_keeps_added_effect_after_transparency_or_replacement() {
+    for len in [1, 5] {
+        for (json, effect) in [
+            (SHADOW_JSON, hex(SHADOW_45)),
+            (
+                GLOW_JSON,
+                [hex(GLOW_PURPLE), hex(GLOW_PURPLE_TAIL)].concat(),
+            ),
+        ] {
+            for replace in [false, true] {
+                let mut doc = doc_with_picture();
+                let (para, ctrl, pic) = picture(&mut doc);
+                pic.img_dim = (0, 0);
+                pic.raw_picture_extra = vec![7; len];
+                doc.set_picture_effects_native(0, para, &[], ctrl, json)
+                    .unwrap();
+                if replace {
+                    doc.assign_picture_image_native(0, para, &[], ctrl, PNG, 32, 32, "png")
+                        .unwrap();
+                } else {
+                    doc.set_picture_properties_native(0, para, ctrl, r#"{"transparency":50}"#)
+                        .unwrap();
+                }
+                let mut reopened = HwpDocument::from_bytes(&doc.export_hwp().unwrap()).unwrap();
+                let pic = picture(&mut reopened).2;
+                assert_eq!(&pic.raw_picture_extra[..len], &[7; 5][..len]);
+                assert_eq!(
+                    &pic.raw_picture_extra[5..5 + effect.len()],
+                    effect.as_slice()
+                );
+                assert_eq!(pic.img_dim, if replace { (2400, 2400) } else { (0, 0) });
+                assert_eq!(pic.image_attr.transparency, if replace { 0 } else { 50 });
+            }
+        }
+    }
+}

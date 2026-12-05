@@ -138,6 +138,9 @@ impl Picture {
     pub(crate) fn set_effects(&mut self, effects: PictureEffects) {
         let encoded = super::picture_effects::encode_hwp_picture_effects(&effects);
         self.effects = effects;
+        if !self.effects.is_empty() {
+            self.expand_legacy_picture_header();
+        }
         let extra = &self.raw_picture_extra;
         if extra.len() < 9 {
             return;
@@ -176,11 +179,8 @@ impl Picture {
     /// 자르기 기준을 바꿀 때만 원본 꼬리도 갱신한다. 새 치수 뒤의 투명도는 교체 시 생략할 수 있다.
     pub(crate) fn set_crop_reference_size(&mut self, width: u32, height: u32, alpha: Option<u8>) {
         self.img_dim = (width, height);
+        self.expand_legacy_picture_header();
         let extra = &mut self.raw_picture_extra;
-        // 구형 레코드가 테두리 투명도나 인스턴스 ID에서 끝나면, 생략한 효과 플래그는 0이다.
-        if matches!(extra.len(), 1 | 5) {
-            extra.resize(9, 0);
-        }
         if let Some(layout) = known_picture_extra_layout(extra) {
             if let Some(offset) = layout.dim_offset {
                 extra[offset..offset + 4].copy_from_slice(&width.to_le_bytes());
@@ -191,6 +191,17 @@ impl Picture {
                 extra.extend(alpha);
             }
         }
+    }
+
+    fn expand_legacy_picture_header(&mut self) {
+        // 구형 레코드가 테두리 투명도나 인스턴스 ID에서 끝나면, 생략한 효과 플래그는 0이다.
+        if matches!(self.raw_picture_extra.len(), 1 | 5) {
+            self.raw_picture_extra.resize(9, 0);
+        }
+    }
+
+    pub(crate) fn has_complete_img_dim(&self) -> bool {
+        self.img_dim.0 > 0 && self.img_dim.1 > 0
     }
 
     /// 저장된 자르기 폭이 있으면 높이가 비어 있어도 그 선택을 보존한다.
@@ -205,7 +216,7 @@ impl Picture {
     /// HWPX `imgClip`은 디코딩된 비트맵 픽셀과 항상 75 HU/px 관계가 아니며,
     /// 이 경우 `imgDim`이 실제 좌표 범위를 보존한다.
     pub fn crop_reference_size(&self) -> Option<(u32, u32)> {
-        if self.img_dim.0 > 0 && self.img_dim.1 > 0 {
+        if self.has_complete_img_dim() {
             return Some(self.img_dim);
         }
         // 원본 개체 좌표와 crop이 같은 전체 창이면 별도 imgDim이 없어도

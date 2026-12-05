@@ -218,7 +218,13 @@ fn crop_extent_without_img_dim_follows_decoded_pixels() {
 #[test]
 fn cropping_picture_without_img_dim_keeps_crop_extent() {
     let (core, para, ctrl) = with_picture(20000);
-    for tail_len in [1, 5, 9] {
+    for (tail_len, size) in [
+        (1, (0, 0)),
+        (5, (0, 0)),
+        (9, (0, 0)),
+        (17, (1200, 0)),
+        (18, (0, 1215)),
+    ] {
         let mut old = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
         {
             let Control::Picture(p) =
@@ -227,8 +233,16 @@ fn cropping_picture_without_img_dim_keeps_crop_extent() {
                 unreachable!()
             };
             // 16px 그림을 옛 꼬리(원본 크기 없음)와 픽셀×75(1200)와 다른 자르기 끝점 1215로 만든다.
-            p.img_dim = (0, 0);
+            p.img_dim = size;
             p.raw_picture_extra.truncate(tail_len);
+            if tail_len >= 17 {
+                p.raw_picture_extra[9..13].copy_from_slice(&size.0.to_le_bytes());
+                p.raw_picture_extra[13..17].copy_from_slice(&size.1.to_le_bytes());
+            }
+            if tail_len == 18 {
+                p.raw_picture_extra[17] = 128;
+                p.image_attr.transparency = 50;
+            }
             p.crop.bottom = 1215;
             p.shape_attr.original_width = 1200;
             p.shape_attr.original_height = 1215;
@@ -250,6 +264,9 @@ fn cropping_picture_without_img_dim_keeps_crop_extent() {
                 "{format}"
             );
             assert_eq!(picture(&reopened).img_dim, (1200, 1215), "{format}");
+            if format == "HWP" && tail_len == 18 {
+                assert_eq!(picture(&reopened).raw_picture_extra[17], 128);
+            }
         }
     }
 }

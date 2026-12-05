@@ -1750,8 +1750,16 @@ fn write_picture_extra<W: std::io::Write>(
     w: &mut ByteWriter<W>,
 ) -> std::io::Result<()> {
     let extra = &pic.raw_picture_extra;
-    let transparency = pic.image_attr.transparency_alpha_byte();
     let layout = crate::model::image::picture_extra_layout(extra);
+    // 여러 원본 바이트가 같은 백분율로 반올림된다. 투명도가 그대로면 원본을 보존한다.
+    let transparency = layout
+        .alpha_offset
+        .map(|i| extra[i])
+        .filter(|&alpha| {
+            crate::model::image::alpha_byte_to_transparency_percent(alpha)
+                == pic.image_attr.clamped_transparency()
+        })
+        .unwrap_or_else(|| pic.image_attr.transparency_alpha_byte());
     let old_radius = crate::model::image::picture_soft_edge_radius(extra);
     let plain_tail = matches!(extra.len(), 9 | 17 | 18) && extra.get(5..9) == Some(&[0, 0, 0, 0]);
     if old_radius.is_some() || (plain_tail && pic.effects.soft_edge_radius.is_some()) {

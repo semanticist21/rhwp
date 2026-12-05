@@ -127,7 +127,12 @@ fn assignment_sets_full_replacement_crop_without_resizing_the_frame() {
     }
 }
 
-fn verify_replaced_hwp_tail(original_tail: &[u8], expected_tail: &[u8], has_known_size: bool) {
+fn verify_replaced_hwp_tail(
+    original_tail: &[u8],
+    expected_tail: &[u8],
+    has_known_size: bool,
+    transparency: u8,
+) {
     let mut document = DocumentCore::new_empty();
     document.create_blank_document_native().unwrap();
     let result = document
@@ -156,6 +161,7 @@ fn verify_replaced_hwp_tail(original_tail: &[u8], expected_tail: &[u8], has_know
         panic!("그림 개체");
     };
     picture.raw_picture_extra = original_tail.to_vec();
+    picture.image_attr.transparency = transparency;
 
     let source = document.export_hwp_with_adapter_snapshot().unwrap();
     let mut reopened = DocumentCore::from_bytes(&source).unwrap();
@@ -207,7 +213,7 @@ fn replacement_preserves_shadow_color_and_updates_only_its_size_fields() {
         effect.extend_from_slice(&3i32.to_le_bytes());
         effect.extend_from_slice(&0.5f32.to_le_bytes());
 
-        for alpha in [&[][..], &[0][..]] {
+        for (alpha, transparency) in [(&[][..], 0), (&[0][..], 0), (&[128][..], 50)] {
             let before = [
                 effect.as_slice(),
                 &600u32.to_le_bytes(),
@@ -222,7 +228,7 @@ fn replacement_preserves_shadow_color_and_updates_only_its_size_fields() {
                 alpha,
             ]
             .concat();
-            verify_replaced_hwp_tail(&before, &after, true);
+            verify_replaced_hwp_tail(&before, &after, true, transparency);
         }
     }
 }
@@ -232,7 +238,9 @@ fn replacement_keeps_unrecognized_effect_bytes_and_fills_omitted_known_sizes() {
     let mut unknown = vec![0; 25];
     unknown[5..9].copy_from_slice(&0x80u32.to_le_bytes());
     unknown[9..17].copy_from_slice(b"preserve");
-    verify_replaced_hwp_tail(&unknown, &unknown, false);
+    verify_replaced_hwp_tail(&unknown, &unknown, false, 0);
+    unknown[24] = 128;
+    verify_replaced_hwp_tail(&unknown, &unknown, false, 50);
 
     for legacy in [
         &[7][..],
@@ -243,6 +251,6 @@ fn replacement_keeps_unrecognized_effect_bytes_and_fills_omitted_known_sizes() {
         expanded.resize(9, 0);
         expanded.extend_from_slice(&150u32.to_le_bytes());
         expanded.extend_from_slice(&225u32.to_le_bytes());
-        verify_replaced_hwp_tail(legacy, &expanded, true);
+        verify_replaced_hwp_tail(legacy, &expanded, true, 0);
     }
 }
