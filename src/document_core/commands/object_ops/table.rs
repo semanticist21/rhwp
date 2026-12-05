@@ -321,7 +321,15 @@ impl DocumentCore {
         let &[(control_idx, cell_idx, cell_para_idx)] = path else {
             return;
         };
-        let para = &mut self.document.sections[section_idx].paragraphs[parent_para_idx];
+        // 바탕쪽 칸 경로는 본문 문단이 아닌 표지 번호로 온다. 본문 문단에 놓인 표만 맞춘다.
+        let Some(para) = self
+            .document
+            .sections
+            .get_mut(section_idx)
+            .and_then(|section| section.paragraphs.get_mut(parent_para_idx))
+        else {
+            return;
+        };
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
             return;
         };
