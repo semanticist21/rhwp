@@ -310,156 +310,162 @@ impl DocumentCore {
         }
         Ok(current_para)
     }
-    /// 여백은 측정·배치와 같은 유효 안 여백이다(안 여백을 따로 정하지 않은 칸은 표의 안 여백).
-    fn required_cell_height_for_picture(
-        cell: &crate::model::table::Cell,
-        table_padding: &crate::model::Padding,
-        pic: &crate::model::image::Picture,
-    ) -> u32 {
-        let vert_offset = (pic.common.vertical_offset as i32).max(0) as u32;
-        let visual_height = if pic.shape_attr.rotation_angle.rem_euclid(360) != 0
-            && pic.shape_attr.current_width > 0
-            && pic.shape_attr.current_height > 0
-        {
-            pic.common.height
-        } else {
-            let (_, height) = Self::picture_rotated_bounds(
-                pic.common.width,
-                pic.common.height,
-                pic.shape_attr.rotation_angle,
-            );
-            height
-        };
-        vert_offset
-            .saturating_add(visual_height)
-            .saturating_add(cell.effective_vertical_padding_hu(table_padding).max(0) as u32)
-    }
-    /// 표 바로 안 칸 그림이 지금 (칸 흐름에 있는가, 요구하는 칸 높이). 칸·그림이 아니면 None.
-    fn direct_owner_picture_required_height(
-        section: &crate::model::document::Section,
+    /// 본문 표 칸(경로 한 마디)의 내용이 정하는 표 높이. 칸 선언 높이(cellSz)는 세고, 행을 늘리는 표
+    /// 선언 높이(sz)는 세지 않는다. 본문 표 칸이 아니면 None.
+    pub(super) fn cell_table_content_height(
+        &mut self,
+        section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
-        inner_control_idx: usize,
-    ) -> Option<(bool, u32)> {
-        let [(table_ctrl_idx, cell_idx, cell_para_idx)] = *path else {
+    ) -> Option<u32> {
+        // 표 캡션(셀 65534) 개체는 행 높이와 무관하다.
+        let &[(control_idx, cell_idx, _)] = path else {
             return None;
         };
-        let Some(Control::Table(table)) = section
+        if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
+            return None;
+        }
+        let profile = self.effective_layout_profile();
+        let Control::Table(table) = self
+            .document
+            .sections
+            .get_mut(section_idx)?
             .paragraphs
-            .get(parent_para_idx)?
+            .get_mut(parent_para_idx)?
             .controls
-            .get(table_ctrl_idx)
+            .get_mut(control_idx)?
         else {
             return None;
         };
-        let cell = table.cells.get(cell_idx)?;
-        match cell
-            .paragraphs
-            .get(cell_para_idx)?
-            .controls
-            .get(inner_control_idx)?
+        // 선언 높이 0은 크기를 정하지 않은 표다. 높이를 새로 적지 않는다.
+        if table.common.height == 0 {
+            return None;
+        }
+        let declared = std::mem::take(&mut table.common.height);
+        // 쪽 나누기와 같은 측정이다. HWP는 첫 편집부터 편집 조판이므로 편집 전 높이도 그렇게 잰다.
+        let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
+            .with_hwp3_variant(profile.hwp3_layout())
+            .with_stored_geometry_policy(profile.stored_geometry_policy())
+            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
+            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
+            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
+            .with_session_edited(!profile.hwpx_stored_layout())
+            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
+            .measure_table(table, parent_para_idx, control_idx, &self.styles);
+        table.common.height = declared;
+        let rows = measured.cumulative_heights.last().copied()?;
+        Some(
+            ((rows * 7200.0 / self.dpi).round() as u32)
+                .saturating_add(table.outer_cell_spacing_hu().max(0) as u32),
+        )
+    }
+    /// 칸 개체를 넣거나 바꾸거나 지운 뒤 표 높이를 내용이 바뀐 만큼 옮긴다. 한컴은 칸 높이(cellSz)는 그대로
+    /// 두고 표 높이(sz)만 행 내용으로 다시 정한다. 옛 높이로 남으면 행이 그 높이까지 늘어난다.
+    pub(super) fn shift_cell_table_height(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        before: Option<u32>,
+        after: Option<u32>,
+    ) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        if let Control::Table(table) =
+            &mut self.document.sections[section_idx].paragraphs[parent_para_idx].controls[path[0].0]
         {
-            Control::Picture(pic) => Some((
-                pic.common.flow_with_text,
-                Self::required_cell_height_for_picture(cell, &table.padding, pic),
-            )),
-            _ => None,
+            let height = table
+                .common
+                .height
+                .saturating_add(after)
+                .saturating_sub(before)
+                .max(after);
+            // px 왕복 반올림은 높이 변화가 아니다.
+            if height.abs_diff(table.common.height) > 10 {
+                table.sync_ctrl_height(height);
+            }
+            // 편집한 문서의 측정은 행을 불러온 높이(하한) 아래로 줄이지 않고, 선언 높이가 준 만큼만 하한을
+            // 낮춘다. 칸 내용의 증감도 그 선언에 더해, 불러온 그림을 지운 행은 낮아지고 편집 중에 넣은
+            // 그림을 지운 행은 불러온 높이로 돌아온다.
+            let cell = table.cells.get(path[0].1);
+            let measured = self
+                .measured_sections
+                .get_mut(section_idx)
+                .and_then(|section| {
+                    section.tables.iter_mut().find(|measured| {
+                        (measured.para_index, measured.control_index)
+                            == (parent_para_idx, path[0].0)
+                    })
+                });
+            if let (Some(cell), Some(measured)) = (cell, measured) {
+                let change = crate::renderer::hwpunit_to_px(before as i32 - after as i32, self.dpi);
+                for declared in measured
+                    .baseline_declared_row_heights
+                    .iter_mut()
+                    .skip(usize::from(cell.row))
+                    .take(usize::from(cell.row_span))
+                {
+                    *declared += change;
+                }
+            }
         }
     }
-    fn sync_direct_owner_cell_for_picture(
-        section: &mut crate::model::document::Section,
+    /// 칸 그림 속성을 바꾼 뒤 표 높이와, 글자처럼 취급한 표가 놓인 줄을 맞춘다.
+    fn sync_direct_owner_table_for_picture(
+        &mut self,
+        section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
         inner_control_idx: usize,
-        previous_required: Option<(bool, u32)>,
-        drawn_rows: &[u32],
-    ) -> Result<(), HwpError> {
-        if path.len() != 1 {
-            return Ok(());
+        before: Option<u32>,
+    ) {
+        if before.is_none() {
+            return;
         }
-
         let (table_ctrl_idx, cell_idx, cell_para_idx) = path[0];
-        // 표 캡션(셀 65534) 그림은 셀 크기·여백과 무관하다.
-        if cell_idx == crate::document_core::TABLE_CAPTION_CELL_SENTINEL {
-            return Ok(());
-        }
-        let para = section.paragraphs.get_mut(parent_para_idx).ok_or_else(|| {
-            HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", parent_para_idx))
-        })?;
-        let existing_line_height = para
+        let para = &self.document.sections[section_idx].paragraphs[parent_para_idx];
+        let Control::Table(table) = &para.controls[table_ctrl_idx] else {
+            return;
+        };
+        let line_height_extra = para
             .line_segs
             .first()
-            .map(|seg| seg.line_height)
-            .unwrap_or(0);
-        let table = match para.controls.get_mut(table_ctrl_idx) {
-            Some(Control::Table(table)) => table,
-            _ => return Ok(()),
-        };
-        let line_height_extra = (existing_line_height - table.common.height as i32).max(0);
-        let mut line_seg_update: Option<(i32, i32)> = None;
-
-        let required_height = {
-            let cell = table.cells.get(cell_idx).ok_or_else(|| {
-                HwpError::RenderError(format!("경로[0]: cells[{}] 범위 초과", cell_idx))
-            })?;
-            let cell_para = cell.paragraphs.get(cell_para_idx).ok_or_else(|| {
-                HwpError::RenderError(format!("경로[0]: paragraphs[{}] 범위 초과", cell_para_idx))
-            })?;
-            let pic = match cell_para.controls.get(inner_control_idx) {
-                Some(Control::Picture(pic)) => pic,
-                _ => return Ok(()),
-            };
-            let take_place_flow_offset = Self::take_place_picture_flow_offset(pic);
-            if table.common.treat_as_char {
-                if let Some(flow_offset) = take_place_flow_offset {
-                    let vertical_pos = if pic.common.flow_with_text {
+            .map_or(0, |seg| seg.line_height)
+            .saturating_sub(table.common.height as i32)
+            .max(0);
+        let vertical_pos = match table.cells[cell_idx].paragraphs[cell_para_idx]
+            .controls
+            .get(inner_control_idx)
+        {
+            Some(Control::Picture(pic)) if table.common.treat_as_char => {
+                Self::take_place_picture_flow_offset(pic).map(|offset| {
+                    if pic.common.flow_with_text {
                         0
                     } else {
-                        flow_offset
-                    };
-                    line_seg_update = Some((vertical_pos, line_height_extra));
-                }
+                        offset
+                    }
+                })
             }
-            if pic.common.flow_with_text {
-                Some(Self::required_cell_height_for_picture(
-                    cell,
-                    &table.padding,
-                    pic,
-                ))
-            } else {
-                None
-            }
+            _ => None,
         };
-
-        if let (Some(required_height), Some(cell)) = (required_height, table.cells.get(cell_idx)) {
-            // 바꾸기 전 그림이 요구한 높이보다 칸이 높았으면(사용자가 표 크기 조절로 키운 칸, 그림보다
-            // 높은 글) 칸을 줄이지 않는다. 줄이면 그림을 넣거나 옮길 때 표가 줄어 뒤 본문이 올라간다
-            // (한컴 12.30은 칸 그림을 넣어도 칸 높이를 줄이지 않는다). 그림이 키운 칸은 그림을 따라 준다.
-            let mut synced_height = required_height.max(MIN_SHAPE_SIZE);
-            if previous_required
-                .is_some_and(|(_, previous)| cell.height > previous.max(MIN_SHAPE_SIZE))
-            {
-                synced_height = synced_height.max(cell.height);
-            }
-            table.sync_cell_height(cell_idx, synced_height, drawn_rows);
-        } else if previous_required.is_some_and(|(in_flow, _)| in_flow) {
-            // 칸 흐름에서 풀려난 그림이 키운 만큼 표를 되돌린다.
-            table.update_ctrl_dimensions();
-        }
+        let after = self.cell_table_content_height(section_idx, parent_para_idx, path);
+        self.shift_cell_table_height(section_idx, parent_para_idx, path, before, after);
+        let para = &mut self.document.sections[section_idx].paragraphs[parent_para_idx];
+        let Control::Table(table) = &para.controls[table_ctrl_idx] else {
+            return;
+        };
         let new_table_height = table.common.height as i32;
-        if let Some((vertical_pos, line_height_extra)) = line_seg_update {
-            if let Some(seg) = para.line_segs.first_mut() {
-                let line_height = new_table_height
-                    .saturating_add(line_height_extra)
-                    .max(MIN_SHAPE_SIZE as i32);
-                seg.vertical_pos = vertical_pos;
-                seg.line_height = line_height;
-                seg.text_height = line_height;
-                seg.baseline_distance =
-                    ((line_height as i64 * 17 + 10) / 20).min(i32::MAX as i64) as i32;
-            }
+        if let (Some(vertical_pos), Some(seg)) = (vertical_pos, para.line_segs.first_mut()) {
+            let line_height = new_table_height
+                .saturating_add(line_height_extra)
+                .max(MIN_SHAPE_SIZE as i32);
+            seg.vertical_pos = vertical_pos;
+            seg.line_height = line_height;
+            seg.text_height = line_height;
+            seg.baseline_distance =
+                ((line_height as i64 * 17 + 10) / 20).min(i32::MAX as i64) as i32;
         }
-        Ok(())
     }
     fn clamp_direct_owner_cell_picture_offsets(
         section: &mut crate::model::document::Section,
@@ -1971,17 +1977,7 @@ impl DocumentCore {
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
         let mut room_changed = false;
-        let previous_required = self.document.sections.get(section_idx).and_then(|section| {
-            Self::direct_owner_picture_required_height(
-                section,
-                parent_para_idx,
-                &path,
-                inner_control_idx,
-            )
-        });
-        let drawn_rows = path.first().map_or_else(Vec::new, |&(control, _, _)| {
-            self.measured_top_level_row_heights(section_idx, parent_para_idx, control)
-        });
+        let content_before = self.cell_table_content_height(section_idx, parent_para_idx, &path);
         let caption_changed = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -2047,14 +2043,6 @@ impl DocumentCore {
                 clamp_horz,
                 clamp_vert,
             )?;
-            Self::sync_direct_owner_cell_for_picture(
-                section,
-                parent_para_idx,
-                &path,
-                inner_control_idx,
-                previous_required,
-                &drawn_rows,
-            )?;
         }
         // 각주·미주 바로 안 그림은 그 주석 문단을 다시 나눠 캡션을 줄 높이에 넣는다.
         let note_para = match path.as_slice() {
@@ -2085,6 +2073,13 @@ impl DocumentCore {
         } else {
             self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
         }
+        self.sync_direct_owner_table_for_picture(
+            section_idx,
+            parent_para_idx,
+            &path,
+            inner_control_idx,
+            content_before,
+        );
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
@@ -2174,6 +2169,7 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path_json(cell_path_json)?;
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
+        let content_before = self.cell_table_content_height(section_idx, parent_para_idx, &path);
         let deleted_table;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -2206,6 +2202,14 @@ impl DocumentCore {
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);
+        let content_after = self.cell_table_content_height(section_idx, parent_para_idx, &path);
+        self.shift_cell_table_height(
+            section_idx,
+            parent_para_idx,
+            &path,
+            content_before,
+            content_after,
+        );
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);

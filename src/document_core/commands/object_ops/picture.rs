@@ -2691,6 +2691,8 @@ impl DocumentCore {
                     natural_height_px,
                 );
 
+                let content_before =
+                    self.cell_table_content_height(section_idx, para_idx, cell_path);
                 let (new_ctrl_idx, logical_after) = {
                     self.touch_master_root(section_idx, para_idx, cell_path)?;
                     let section = &mut self.document.sections[section_idx];
@@ -2738,6 +2740,16 @@ impl DocumentCore {
                     )?;
                 }
                 self.wrap_cell_text_around_objects(section_idx, para_idx, cell_path);
+                // 그림을 넣어 칸 글을 다시 짜도 표는 줄지 않는다.
+                let content_after =
+                    self.cell_table_content_height(section_idx, para_idx, cell_path);
+                self.shift_cell_table_height(
+                    section_idx,
+                    para_idx,
+                    cell_path,
+                    content_before.min(content_after),
+                    content_after,
+                );
                 self.mark_section_dirty(section_idx);
                 self.recompose_cell_host(section_idx, para_idx);
                 self.paginate_if_needed();

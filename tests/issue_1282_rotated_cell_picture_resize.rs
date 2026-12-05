@@ -76,6 +76,22 @@ fn required_cell_height_for_picture(cell: &Cell, pic: &Picture) -> u32 {
         .saturating_add(cell.padding.bottom as u32)
 }
 
+/// 그림 칸의 행이 그림을 담는 높이인지 확인하고 그 행 높이를 돌려준다. 한컴은 칸 선언 높이(cellSz)를 두고
+/// 표 높이(sz)만 행 내용으로 다시 정한다(`ta-pic-001-r*.hwp` 세 파일: 칸은 모두 17476, 표는 19924·45025·18958).
+fn assert_row_fits_picture(doc: &Document, step: &str) -> u32 {
+    let (table, cell) = (target_table(doc), target_cell(doc));
+    assert_eq!(cell.height, 17476, "{step}: 칸 선언 높이는 그대로다");
+    let required = cell
+        .height
+        .max(required_cell_height_for_picture(cell, target_picture(doc)));
+    let row = table.common.height - table.cells[0].height;
+    assert!(
+        row.abs_diff(required) <= 10,
+        "{step}: 행 높이 {row}, 그림이 요구하는 높이 {required}"
+    );
+    row
+}
+
 fn max_horz_offset_inside_cell(cell: &Cell, pic: &Picture) -> u32 {
     let inner_width = cell
         .width
@@ -323,7 +339,7 @@ fn picture_center(pic: &Picture) -> (i64, i64) {
 }
 
 #[test]
-fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
+fn issue_1282_resizing_rotated_cell_picture_grows_owner_row_height() {
     let bytes = read_fixture("samples/ta-pic-001-r.hwp");
     let mut core = DocumentCore::from_bytes(&bytes).expect("load HWP fixture");
     let original_width = target_picture(core.document()).common.width;
@@ -339,28 +355,8 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
     .expect("resize rotated cell picture");
 
     let doc = core.document();
-    let table = target_table(doc);
-    let cell = target_cell(doc);
     let pic = target_picture(doc);
-    let required_height = required_cell_height_for_picture(cell, pic);
-
-    assert!(
-        cell.height >= required_height,
-        "owner cell must grow to contain resized rotated picture: cell.height={}, required={}, pic.vertOffset={}, pic.height={}, pad=({}, {})",
-        cell.height,
-        required_height,
-        pic.common.vertical_offset,
-        pic.common.height,
-        cell.padding.top,
-        cell.padding.bottom
-    );
-    assert!(
-        table.common.height >= cell.height,
-        "table common height must follow grown cell height: table.common.height={}, cell.height={}",
-        table.common.height,
-        cell.height
-    );
-    let grown_cell_height = cell.height;
+    let grown_row = assert_row_fits_picture(doc, "돌린 그림 키우기");
     let grown_current_width = pic.shape_attr.current_width;
     let grown_current_height = pic.shape_attr.current_height;
     let grown_center = picture_center(pic);
@@ -375,10 +371,7 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
     .expect("unrotate cell picture");
 
     let doc = core.document();
-    let table = target_table(doc);
-    let cell = target_cell(doc);
     let pic = target_picture(doc);
-    let required_height = required_cell_height_for_picture(cell, pic);
     let unrotated_center = picture_center(pic);
 
     assert_eq!(
@@ -396,23 +389,7 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
         grown_center,
         unrotated_center
     );
-    assert!(
-        cell.height < grown_cell_height,
-        "owner cell height must shrink when rotation angle alone removes visual hull: grown={}, current={}",
-        grown_cell_height,
-        cell.height
-    );
-    assert_eq!(
-        cell.height, required_height,
-        "owner cell height must sync after rotation-only edit: cell.height={}, required={}",
-        cell.height, required_height
-    );
-    assert!(
-        table.common.height >= cell.height,
-        "table common height must follow rotation-only cell height: table.common.height={}, cell.height={}",
-        table.common.height,
-        cell.height
-    );
+    assert!(assert_row_fits_picture(doc, "돌리기 풀기") < grown_row);
 
     core.set_cell_picture_properties_by_path_native(
         0,
@@ -429,26 +406,7 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
     let doc = core.document();
     let table = target_table(doc);
     let cell = target_cell(doc);
-    let pic = target_picture(doc);
-    let required_height = required_cell_height_for_picture(cell, pic);
-
-    assert!(
-        cell.height < grown_cell_height,
-        "owner cell height must shrink after picture shrinks/unrotates: grown={}, current={}",
-        grown_cell_height,
-        cell.height
-    );
-    assert_eq!(
-        cell.height, required_height,
-        "owner cell height must sync to shrunken unrotated picture: cell.height={}, required={}",
-        cell.height, required_height
-    );
-    assert!(
-        table.common.height >= cell.height,
-        "table common height must follow shrunken cell height: table.common.height={}, cell.height={}",
-        table.common.height,
-        cell.height
-    );
+    assert!(assert_row_fits_picture(doc, "그림 줄이기") < grown_row);
 
     let original_table_width = table.common.width;
     let oversized_width = cell.width.saturating_mul(3);
@@ -468,7 +426,6 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
     let table = target_table(doc);
     let cell = target_cell(doc);
     let pic = target_picture(doc);
-    let required_height = required_cell_height_for_picture(cell, pic);
 
     assert!(
         pic.common.width > original_cell_width,
@@ -484,27 +441,9 @@ fn issue_1282_resizing_rotated_cell_picture_grows_owner_cell_height() {
         table.common.width, original_table_width,
         "horizontal resize must not change table width"
     );
-    assert_eq!(
-        cell.height, required_height,
-        "owner cell height must sync after oversized resize: cell.height={}, required={}",
-        cell.height, required_height
-    );
+    assert_row_fits_picture(doc, "칸보다 큰 그림");
 
     let exported = core.export_hwp_native().expect("export edited HWP");
     let reparsed = parse_document(&exported).expect("reparse edited HWP");
-    let reparsed_table = target_table(&reparsed);
-    let reparsed_cell = target_cell(&reparsed);
-    let reparsed_pic = target_picture(&reparsed);
-    let reparsed_required = required_cell_height_for_picture(reparsed_cell, reparsed_pic);
-
-    assert!(
-        reparsed_cell.height >= reparsed_required,
-        "exported HWP must preserve grown owner cell height: cell.height={}, required={}",
-        reparsed_cell.height,
-        reparsed_required
-    );
-    assert!(
-        reparsed_table.common.height >= reparsed_cell.height,
-        "exported HWP table height must preserve grown cell height"
-    );
+    assert_row_fits_picture(&reparsed, "다시 연 파일");
 }

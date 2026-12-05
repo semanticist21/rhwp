@@ -1825,34 +1825,6 @@ impl Table {
         );
     }
 
-    /// 셀 높이를 정하고 표 높이를 행이 실제로 바뀐 만큼만 옮긴다. 한컴은 셀 높이(cellSz)가 그대로면
-    /// 표 높이(sz)도 그대로 둔다. 표 높이는 셀 높이 합보다 클 수 있다(내용으로 자란 행).
-    pub(crate) fn sync_cell_height(
-        &mut self,
-        cell_idx: usize,
-        height: HwpUnit,
-        drawn_rows: &[HwpUnit],
-    ) {
-        let Some(old) = self.cells.get(cell_idx).map(|cell| cell.height) else {
-            return;
-        };
-        if old == height {
-            return;
-        }
-        // 키울 때는 이미 내용으로 자란 높이 안이면 행이 그대로다.
-        let occupied = height > old;
-        let before = self.row_height_sum(drawn_rows, occupied);
-        self.cells[cell_idx].height = height;
-        let after = self.row_height_sum(drawn_rows, occupied);
-        self.sync_ctrl_height(
-            self.common
-                .height
-                .saturating_add(after)
-                .saturating_sub(before)
-                .max(self.row_height_sum(&[], false)),
-        );
-    }
-
     pub(crate) fn sync_ctrl_height(&mut self, height: HwpUnit) {
         self.common.height = height;
         if self.raw_ctrl_data.len() >= common_obj_offsets::HEIGHT.end {

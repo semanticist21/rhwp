@@ -2910,7 +2910,7 @@ impl DocumentCore {
     }
 
     /// 좌표가 가리키는 최상위 표의 내용 맞춤 행에만 현재 측정 높이를 공급한다.
-    pub(super) fn measured_top_level_row_heights(
+    fn measured_top_level_row_heights(
         &self,
         section_idx: usize,
         parent_para_idx: usize,

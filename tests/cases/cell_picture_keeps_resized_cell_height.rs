@@ -3,7 +3,9 @@
 //! 그림을 넣는 순간 줄고 뒤 본문이 올라갔다(사용자 보고: 붙여넣은 표 크기 조절 → 저장 → 칸에 그림 넣기).
 //! 한/글 12.30은 칸에 그림을 넣어도 칸 높이(cellSz)를 줄이지 않는다
 //! (`issue_6874/seizure-list-hancom-2020.hwpx` 큰 표 첫 칸에 넣고 한컴이 저장한 파일: 칸 2968 그대로).
-//! 주석 갱신: 2026-12-03 KST(+09:00). 쪽·픽셀 좌표는 고정하지 않는다.
+//! 그림이 행을 키워도 칸 높이는 그대로고 표 높이(sz)만 따라가므로, 그림을 지우거나 줄이거나 칸 흐름에서 빼면
+//! 행이 제 높이로 돌아온다(`samples/ta-pic-001-r*.hwp` 한컴 저장본: 칸은 모두 17476, 표는 19924·45025·18958).
+//! 주석 갱신: 2026-12-05 KST(+09:00). 쪽·픽셀 좌표는 고정하지 않는다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -88,4 +90,111 @@ fn picture_in_a_grown_cell_keeps_the_cell_height() {
         after_bottom >= bottom - 0.5,
         "작은 그림을 넣어도 키운 표가 줄지 않는다: {after_bottom:.2} < {bottom:.2}"
     );
+}
+
+/// 첫 본문 표의 (문단, 컨트롤, 선언 높이, 칸 높이들).
+fn declared(doc: &DocumentCore) -> (usize, usize, u32, Vec<u32>) {
+    doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(para, paragraph)| {
+            paragraph
+                .controls
+                .iter()
+                .enumerate()
+                .find_map(|(control, item)| match item {
+                    Control::Table(table) => Some((
+                        para,
+                        control,
+                        table.common.height,
+                        table.cells.iter().map(|cell| cell.height).collect(),
+                    )),
+                    _ => None,
+                })
+        })
+        .expect("본문 표")
+}
+
+fn drawn_height(doc: &DocumentCore) -> f64 {
+    let (_, _, top, bottom) = first_table(doc);
+    bottom - top
+}
+
+#[test]
+fn the_row_returns_to_its_height_when_its_picture_goes_away() {
+    for (inline_table, inline_picture) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        doc.create_table_ex_native(0, 0, 0, 2, 2, inline_table, None, None)
+            .expect("표");
+        let (para, control, height, cells) = declared(&doc);
+        let drawn = drawn_height(&doc);
+        let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+        doc.insert_picture_in_cell_native(
+            0,
+            para,
+            0,
+            &[(control, 0, 0)],
+            &PNG,
+            9600,
+            9600,
+            1,
+            1,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .expect("칸 안 그림 넣기");
+        let set = |doc: &mut DocumentCore, props: &str| {
+            doc.set_cell_picture_properties_by_path_native(0, para, &path, 0, props)
+                .expect("칸 그림 속성");
+        };
+        set(
+            &mut doc,
+            &format!("{{\"treatAsChar\":{inline_picture},\"vertOffset\":0}}"),
+        );
+        let what = format!("글자처럼 취급: 표 {inline_table}, 그림 {inline_picture}");
+        let near = |doc: &DocumentCore, extra: f64, step: &str| {
+            let now = drawn_height(doc);
+            assert!(
+                (now - drawn - extra).abs() <= 1.5,
+                "{what}, {step}: 표 {now:.1}px, 처음 {drawn:.1}px + {extra:.1}px"
+            );
+            assert_eq!(declared(doc).3, cells, "{what}, {step}: 칸 높이는 그대로다");
+        };
+        let grown = drawn_height(&doc);
+        assert!(grown > drawn + 100.0, "{what}: 그림이 행을 키운다");
+
+        for saved in [
+            doc.export_hwp_native().expect("HWP 저장"),
+            doc.export_hwpx_native().expect("HWPX 저장"),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&saved).expect("다시 열기");
+            near(&reopened, grown - drawn, "다시 열기");
+            reopened
+                .delete_cell_picture_control_by_path_native(0, para, &path, 0)
+                .expect("그림 지우기");
+            near(&reopened, 0.0, "다시 열어 지우기");
+        }
+
+        set(&mut doc, "{\"height\":3600}");
+        near(&doc, grown - drawn - 80.0, "그림 줄이기");
+        if !inline_picture {
+            set(&mut doc, "{\"restrictInPage\":false}");
+            near(&doc, 0.0, "칸 흐름에서 빼기");
+            set(&mut doc, "{\"restrictInPage\":true}");
+        }
+        doc.delete_cell_picture_control_by_path_native(0, para, &path, 0)
+            .expect("그림 지우기");
+        near(&doc, 0.0, "지우기");
+        assert!(
+            declared(&doc).2.abs_diff(height) <= 10,
+            "{what}: 저장할 표 높이도 돌아온다: {} != {height}",
+            declared(&doc).2
+        );
+    }
 }
