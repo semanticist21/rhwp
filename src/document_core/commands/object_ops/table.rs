@@ -440,6 +440,15 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         stored: &[bool],
     ) {
+        // 쪽에 걸친 표의 칸은 다시 짠 줄을 저장 줄로 두지 않는다. 한컴은 쪽이 바뀐 칸 줄의 세로 자리를
+        // 0부터 다시 세고 그림 앞 줄을 앞쪽에 남기는데, 세션·저장·읽기가 아직 그렇게 하지 않아 저장 줄을
+        // 남기면 다시 연 쪽 나눔이 세션과 달라진다.
+        if self
+            .find_pages_for_paragraph(section_idx, parent_para_idx)
+            .is_ok_and(|pages| pages.iter().any(|&page| page != pages[0]))
+        {
+            return;
+        }
         let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         else {
             return;
