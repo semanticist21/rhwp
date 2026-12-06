@@ -188,7 +188,10 @@ pub(super) fn frame(
         }
         let last = para.line_segs.last()?;
         // 폭 없는 줄은 옆에 자리가 없는 그림 문단이다. 다음 문단은 그 그림 아래에서 시작한다.
-        flow_end = if hosts && last.segment_width == 0 {
+        // 그림이 다음 문단을 민 것이라 저장 줄 자리로 쌓는다(한컴 12.30 저장본: 칸 폭 어울림 그림).
+        let blocked = hosts && last.segment_width == 0;
+        pushed |= blocked && para_index + 1 < paragraphs.len();
+        flow_end = if blocked {
             *bottoms.last()?
         } else {
             last.vertical_pos

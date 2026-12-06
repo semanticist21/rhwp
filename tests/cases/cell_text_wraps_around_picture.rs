@@ -242,6 +242,16 @@ fn text_keeps_clear_of_the_picture_in_a_cell_split_across_pages() {
     }
 }
 
+/// 한/글 12.30이 저장한 칸 폭 어울림 그림. 빈 그림 문단의 줄은 폭이 0이고 다음 문단은 그림 아래에 있다.
+#[test]
+fn text_saved_by_hancom_below_a_picture_as_wide_as_the_cell_stays_below_it() {
+    let doc = DocumentCore::from_bytes(include_bytes!(
+        "../fixtures/cell_split_picture/hancom-cell-full-width-square.hwpx"
+    ))
+    .expect("견본");
+    assert_close(&cell_flow(&doc), 7937, &[(1, 0, 6655)]);
+}
+
 /// 한/글 12.30이 저장한 쪽에 걸친 칸. 그림은 글이 비켜난 자리에 놓인다.
 #[test]
 fn a_picture_saved_by_hancom_sits_above_the_text_it_pushed_in_a_split_cell() {
