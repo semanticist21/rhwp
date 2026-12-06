@@ -4341,7 +4341,7 @@ impl DocumentCore {
     }
 
     /// 경로가 끝나는 개체와 그 안의 칸 번호.
-    pub(crate) fn innermost_path_control(
+    fn innermost_path_control(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -4390,9 +4390,33 @@ impl DocumentCore {
         self.grow_nested_tac_table_by_path(section_idx, parent_para_idx, path);
     }
 
-    /// 경로가 끝나는 표 칸의 글을 그 안 어울림 개체 둘레로 접는다. 주석·머리말·꼬리말은 그 영역의 소유자가
-    /// 맡는다.
+    /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자)
+    /// 그 영역 치수를 돌려준다.
     /// ponytail: 세로쓰기 칸·글상자와 연결된 글상자는 접지 않는다.
+    pub(crate) fn wrapping_area_metrics(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Option<CellReflowMetrics> {
+        let horizontal = match self.innermost_path_control(section_idx, parent_para_idx, path) {
+            Some((Control::Table(table), cell_idx)) => table
+                .cells
+                .get(cell_idx)
+                .is_some_and(|cell| cell.text_direction == 0),
+            Some((Control::Shape(shape), index)) => {
+                super::super::helpers::get_textbox_at(shape, index)
+                    .is_some_and(crate::model::shape::TextBox::wraps_around_objects)
+            }
+            _ => false,
+        };
+        horizontal
+            .then(|| self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path))
+            .flatten()
+    }
+
+    /// 경로가 끝나는 표 칸·글상자의 글을 그 안 어울림 개체 둘레로 접는다. 주석·머리말·꼬리말은 그 영역의
+    /// 소유자가 맡는다.
     pub(crate) fn wrap_cell_text_around_objects(
         &mut self,
         section_idx: usize,
@@ -4410,22 +4434,7 @@ impl DocumentCore {
         if !wrapped {
             return;
         }
-        let horizontal = match self.innermost_path_control(section_idx, parent_para_idx, path) {
-            Some((Control::Table(table), cell_idx)) => table
-                .cells
-                .get(cell_idx)
-                .is_some_and(|cell| cell.text_direction == 0),
-            Some((Control::Shape(shape), index)) => {
-                super::super::helpers::get_textbox_at(shape, index)
-                    .is_some_and(crate::model::shape::TextBox::wraps_around_objects)
-            }
-            _ => false,
-        };
-        if !horizontal {
-            return;
-        }
-        let Some(metrics) = self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
-        else {
+        let Some(metrics) = self.wrapping_area_metrics(section_idx, parent_para_idx, path) else {
             return;
         };
         let styles = self.resolve_render_styles();

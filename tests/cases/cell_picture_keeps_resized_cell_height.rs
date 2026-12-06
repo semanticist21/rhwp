@@ -696,6 +696,17 @@ fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
         before[last],
         after[last]
     );
+    // 그림을 지우면 그림이 내린 줄이 제자리로 돌아온다.
+    doc.delete_cell_picture_control_by_path_native(0, para, &path, picture)
+        .expect("그림 지우기");
+    let deleted = lines(&doc);
+    assert_eq!(deleted[..last], before[..last], "표 앞 글 줄이 움직인다");
+    assert!(
+        (deleted[last] - before[last]).abs() <= 10,
+        "그림을 지워도 표가 놓인 줄이 내려가 있다: {} → {}",
+        before[last],
+        deleted[last]
+    );
 }
 
 #[test]
@@ -746,6 +757,134 @@ fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
         "그린 표 {:.1}",
         drawn_height(&doc)
     );
+}
+
+#[test]
+fn deleting_a_wrapped_picture_in_a_text_box_restacks_the_text_below() {
+    // 한/글 12.30이 저장한 글상자: 어울림 그림 옆으로 접힌 첫 문단 다음 문단이 그림 아래(8000)에 있다.
+    // 그림을 지우면 첫 문단이 글상자 폭으로 다시 접히고 다음 문단이 그 바로 아래로 올라온다.
+    const BOX: &str = "tests/fixtures/float_anchor_line/hancom-cell-and-box.hwpx";
+    const PARA: usize = 28;
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(BOX).expect("견본")).expect("열기");
+    let lines = |doc: &DocumentCore| -> Vec<Vec<(i32, i32)>> {
+        let Control::Shape(shape) = &doc.document().sections[0].paragraphs[PARA].controls[0] else {
+            panic!("글상자");
+        };
+        let text_box = shape
+            .drawing()
+            .and_then(|drawing| drawing.text_box.as_ref())
+            .expect("글상자 글");
+        text_box
+            .paragraphs
+            .iter()
+            .map(|para| {
+                para.line_segs
+                    .iter()
+                    .map(|line| (line.vertical_pos, line.column_start))
+                    .collect()
+            })
+            .collect()
+    };
+    let loaded = lines(&doc);
+    assert_eq!(loaded[1], [(8000, 0)], "그림 아래 다음 문단");
+    doc.delete_cell_picture_control_by_path_native(
+        0,
+        PARA,
+        "[{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}]",
+        0,
+    )
+    .expect("그림 지우기");
+    let deleted = lines(&doc);
+    assert!(
+        deleted[0].iter().all(|&(_, start)| start == 0),
+        "첫 문단이 그림 옆 폭에 남는다: {:?}",
+        deleted[0]
+    );
+    let last = deleted[0].last().expect("첫 문단 줄").0;
+    assert_eq!(
+        deleted[1],
+        [(last + 1600, 0)],
+        "다음 문단이 그림 자리에 남는다: {deleted:?}"
+    );
+}
+
+#[test]
+fn deleting_an_in_front_cell_picture_keeps_the_cell_lines() {
+    fn cell_paragraph(
+        doc: &mut DocumentCore,
+        para: usize,
+        control: usize,
+    ) -> &mut rhwp::model::paragraph::Paragraph {
+        let Control::Table(table) =
+            &mut doc.document_mut().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표");
+        };
+        &mut table.cells[0].paragraphs[0]
+    }
+    // 글 앞으로 놓은 그림은 줄을 차지하지 않는다. 지워도 칸 문단의 저장 줄(한/글이 잰 줄)이 그대로다.
+    // 칸 문단을 다시 짜면 글자처럼 취급한 표가 함께 놓인 줄처럼 다시 잴 수 없는 줄 높이가 사라진다.
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    doc.create_table_ex_native(0, 0, 0, 1, 1, false, None, None)
+        .expect("표");
+    let (para, control, ..) = declared(&doc);
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가나다")
+        .expect("글");
+    let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+    for wrap in ["InFrontOfText", "BehindText"] {
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_picture_in_cell_native(
+                0,
+                para,
+                0,
+                &[(control, 0, 0)],
+                &PNG,
+                3000,
+                3000,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기"),
+        )
+        .expect("JSON");
+        let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+        doc.set_cell_picture_properties_by_path_native(
+            0,
+            para,
+            &path,
+            picture,
+            &format!("{{\"textWrap\":\"{wrap}\"}}"),
+        )
+        .expect("글 앞·뒤");
+        // 한/글이 저장한 줄처럼 조판이 다시 내지 않는 줄 높이를 둔다.
+        let paragraph = cell_paragraph(&mut doc, para, control);
+        paragraph.layout_float_band = false;
+        for line in paragraph.line_segs.iter_mut() {
+            line.line_height = 3000;
+            line.text_height = 3000;
+            line.baseline_distance = 2550;
+            line.tag &= !rhwp::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        }
+        let stored = cell_paragraph(&mut doc, para, control).line_segs.clone();
+        doc.delete_cell_picture_control_by_path_native(0, para, &path, picture)
+            .expect("그림 지우기");
+        let kept = cell_paragraph(&mut doc, para, control).line_segs.clone();
+        assert_eq!(
+            kept.iter()
+                .map(|line| (line.vertical_pos, line.line_height))
+                .collect::<Vec<_>>(),
+            stored
+                .iter()
+                .map(|line| (line.vertical_pos, line.line_height))
+                .collect::<Vec<_>>(),
+            "{wrap}: 지운 그림이 칸 줄을 바꾼다"
+        );
+    }
 }
 
 #[test]

@@ -387,17 +387,18 @@ impl DocumentCore {
             .unwrap_or_default()
     }
 
-    /// 표 칸 문단마다 어울림 띠 줄인가. 표 칸이 아니면 비어 있다.
+    /// 칸·글상자 문단마다 어울림 띠 줄인가. 둘레 감싸기가 접지 않는 영역(세로쓰기 칸, 연결된 글상자,
+    /// 머리말·주석 등)이면 비어 있다.
     pub(crate) fn cell_float_bands(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Vec<bool> {
-        if !matches!(
-            self.innermost_path_control(section_idx, parent_para_idx, path),
-            Some((Control::Table(_), _))
-        ) {
+        if self
+            .wrapping_area_metrics(section_idx, parent_para_idx, path)
+            .is_none()
+        {
             return Vec::new();
         }
         self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
@@ -441,6 +442,30 @@ impl DocumentCore {
             for seg in &mut para.line_segs {
                 seg.tag &= !crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
             }
+        }
+    }
+
+    /// 글자처럼 취급한 표가 놓인 줄과 그 뒤 줄을 자리차지 칸 그림이 바꾼 만큼(`shift`) 옮긴다.
+    /// 표가 문단 가운데 줄에 있으면 그 줄부터 옮긴다.
+    fn shift_take_place_host_line(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        shift: i32,
+    ) {
+        let Some(para) = self
+            .document
+            .sections
+            .get_mut(section_idx)
+            .and_then(|section| section.paragraphs.get_mut(parent_para_idx))
+            .filter(|_| shift != 0)
+        else {
+            return;
+        };
+        let row = crate::renderer::layout::control_line_seg_index(para, path[0].0).unwrap_or(0);
+        for seg in para.line_segs.iter_mut().skip(row) {
+            seg.vertical_pos = seg.vertical_pos.saturating_add(shift).max(0);
         }
     }
 
@@ -2070,19 +2095,12 @@ impl DocumentCore {
             &path,
             inner_control_idx,
         );
-        if host_offset != host_offset_before {
-            let shift = host_offset.unwrap_or(0) - host_offset_before.unwrap_or(0);
-            if let Some(para) = self.document.sections[section_idx]
-                .paragraphs
-                .get_mut(parent_para_idx)
-            {
-                let row =
-                    crate::renderer::layout::control_line_seg_index(para, path[0].0).unwrap_or(0);
-                for seg in para.line_segs.iter_mut().skip(row) {
-                    seg.vertical_pos = seg.vertical_pos.saturating_add(shift).max(0);
-                }
-            }
-        }
+        self.shift_take_place_host_line(
+            section_idx,
+            parent_para_idx,
+            &path,
+            host_offset.unwrap_or(0) - host_offset_before.unwrap_or(0),
+        );
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
@@ -2174,7 +2192,16 @@ impl DocumentCore {
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let stored = self.cell_stored_lines(section_idx, parent_para_idx, &path);
         let bands = self.cell_float_bands(section_idx, parent_para_idx, &path);
+        // 지우는 그림이 표가 놓인 줄을 내렸으면 지운 뒤 그만큼 되돌린다.
+        let host_offset = self.take_place_host_line_offset(
+            section_idx,
+            parent_para_idx,
+            &path,
+            inner_control_idx,
+        );
         let deleted_table;
+        let beside_text;
+        let took_line;
         {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
@@ -2195,6 +2222,8 @@ impl DocumentCore {
 
             let removed = para.remove_control(inner_control_idx);
             deleted_table = matches!(removed, Control::Table(_));
+            beside_text = super::super::footnote_ops::wraps_text(&removed);
+            took_line = beside_text || removed.is_treat_as_char_object();
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,
@@ -2202,16 +2231,19 @@ impl DocumentCore {
                 self.dpi,
             );
         }
-        // 개체가 차지하던 자리(어울림 개체 옆 폭, 글자처럼 놓인 칸)가 비었으니 타자처럼 칸 폭으로
-        // 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다.
+        // 글을 밀던 어울림·자리 차지 개체가 떠나 비켜 놓은 줄은 그 개체 옆 폭이다. 타자처럼 칸 폭으로
+        // 다시 짠다. 남은 개체는 아래 둘레 감싸기가 다시 비켜 놓는다. 글자처럼 놓인 개체는 위 삭제가
+        // 줄을 다시 나눴고, 글 앞·뒤 개체와 표는 줄을 차지하지 않아 한컴이 저장한 줄을 그대로 둔다.
         let cell_para_idx = path.last().map_or(0, |entry| entry.2);
-        self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
+        if beside_text {
+            self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para_idx);
+        }
         self.release_cell_float_bands(section_idx, parent_para_idx, &path, &bands);
 
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
-        // 표 칸은 개체 높이만큼 내려가 있던 뒤 문단을 다시 쌓는다.
-        if !bands.is_empty() {
+        // 접는 영역에서 줄을 차지하던 개체를 지웠으면 그 높이만큼 내려가 있던 뒤 문단을 다시 쌓는다.
+        if took_line && !bands.is_empty() {
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
                 parent_para_idx,
@@ -2221,6 +2253,12 @@ impl DocumentCore {
             );
         }
         self.keep_cell_lines_stored(section_idx, parent_para_idx, &path, &stored);
+        self.shift_take_place_host_line(
+            section_idx,
+            parent_para_idx,
+            &path,
+            -host_offset.unwrap_or(0),
+        );
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
         self.recompose_cell_host(section_idx, parent_para_idx);
