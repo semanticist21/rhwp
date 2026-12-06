@@ -371,7 +371,7 @@ impl DocumentCore {
             if parent_para_idx >= section.paragraphs.len() {
                 return Err(HwpError::RenderError("문단 인덱스 범위 초과".to_string()));
             }
-            next_table_to_attach(&section.paragraphs, parent_para_idx)?
+            next_table_to_attach(&section.paragraphs, parent_para_idx, control_idx)?
         };
         // 재배치 출처 키는 뒤 표 Box의 자리라 떼어 내기 전에 잰다.
         let (back_had_caption, back_reflow_key) = match &self.document.sections[section_idx]
@@ -5027,29 +5027,28 @@ fn attach_hidden_control(control: &Control) -> bool {
 
 const ATTACH_BETWEEN_CONTENT: &str = "표 사이의 글자나 개체를 지우거나 옮긴 뒤 다시 붙여 주세요";
 
-/// `host` 문단의 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 사이 문단에는 빈칸과
-/// 숨은 컨트롤만, 뒤 표 문단의 표 앞에는 빈칸·숨은 컨트롤·글자처럼 취급하지 않은 개체·단 정의만
-/// 허용한다. 뒤 표 뒤의 내용은 그 문단에 남는다 (본문·셀 경로 표 붙이기 공통).
+/// `host` 문단 `control_idx` 표 뒤에 붙일 다음 표 (문단, 컨트롤, 줄 수, 쓰인 마지막 줄). 표 앞에 표를
+/// 붙여 넣으면 두 표가 한 문단에 놓이므로, 한컴 12.30처럼 같은 문단에서 그 표 뒤에 오는 표를 먼저 찾는다.
+/// 사이 문단에는 빈칸과 숨은 컨트롤만, 뒤 표 앞(같은 문단이면 두 표 사이)에는 빈칸·숨은 컨트롤·글자처럼
+/// 취급하지 않은 개체·단 정의만 허용한다. 뒤 표 뒤의 내용은 그 문단에 남는다 (본문·셀 경로 표 붙이기 공통).
 pub(super) fn next_table_to_attach(
     paragraphs: &[crate::model::paragraph::Paragraph],
     parent_para_idx: usize,
+    control_idx: usize,
 ) -> Result<(usize, usize, u16, u16), HwpError> {
+    use crate::model::paragraph::Paragraph;
     let between = || HwpError::refusal(ATTACH_BETWEEN_CONTENT);
-    for (idx, para) in paragraphs.iter().enumerate().skip(parent_para_idx + 1) {
-        let Some(ci) = para
-            .controls
-            .iter()
-            .position(|c| matches!(c, Control::Table(_)))
-        else {
-            if !para.text.trim().is_empty() || !para.controls.iter().all(attach_hidden_control) {
-                return Err(between());
-            }
-            continue;
-        };
+    // `para`의 `ci` 표가 `first` 컨트롤·`from` 글자부터 그 표까지 빈칸·허용 컨트롤만 두었을 때 그 표.
+    let back_table = |para: &Paragraph, ci: usize, first: usize, from: usize| {
         let positions = para.control_text_positions();
         let at = positions.get(ci).copied().unwrap_or(0);
-        let before_text: String = para.text.chars().take(at).collect();
-        let before_ok = para.controls[..ci].iter().all(|c| {
+        let before_text: String = para
+            .text
+            .chars()
+            .skip(from)
+            .take(at.saturating_sub(from))
+            .collect();
+        let before_ok = para.controls[first..ci].iter().all(|c| {
             attach_hidden_control(c)
                 || matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
                 || (matches!(
@@ -5078,7 +5077,38 @@ pub(super) fn next_table_to_attach(
             .max()
             .unwrap_or(0)
             .max(back.row_count.saturating_sub(1));
-        return Ok((idx, ci, back.row_count, max_row));
+        Ok((ci, back.row_count, max_row))
+    };
+    if let Some(host) = paragraphs.get(parent_para_idx) {
+        if let Some(ci) = host
+            .controls
+            .iter()
+            .enumerate()
+            .skip(control_idx + 1)
+            .find_map(|(ci, c)| matches!(c, Control::Table(_)).then_some(ci))
+        {
+            let from = host
+                .control_text_positions()
+                .get(control_idx)
+                .copied()
+                .unwrap_or(0);
+            let (ci, rows, max_row) = back_table(host, ci, control_idx + 1, from)?;
+            return Ok((parent_para_idx, ci, rows, max_row));
+        }
+    }
+    for (idx, para) in paragraphs.iter().enumerate().skip(parent_para_idx + 1) {
+        let Some(ci) = para
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Table(_)))
+        else {
+            if !para.text.trim().is_empty() || !para.controls.iter().all(attach_hidden_control) {
+                return Err(between());
+            }
+            continue;
+        };
+        let (ci, rows, max_row) = back_table(para, ci, 0, 0)?;
+        return Ok((idx, ci, rows, max_row));
     }
     Err(HwpError::refusal("붙일 다음 표가 없습니다"))
 }
@@ -5095,6 +5125,10 @@ pub(super) fn take_attached_table(
     let Control::Table(back) = paras[back_para].remove_control(back_ctrl) else {
         unreachable!("표 컨트롤 위치 확인됨")
     };
+    // 앞 표와 한 문단에 놓인 뒤 표는 떼어 내기만 한다. 걷을 문단이 없다.
+    if back_para == host {
+        return (*back, false);
+    }
     let rest = &paras[back_para];
     let keep_back =
         !rest.text.trim().is_empty() || !rest.controls.iter().all(attach_hidden_control);

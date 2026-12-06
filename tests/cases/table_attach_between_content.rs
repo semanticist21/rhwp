@@ -206,3 +206,27 @@ fn floating_picture_in_back_table_paragraph_stays() {
         assert_eq!(count(&r, |c| matches!(c, Control::Picture(_))), 1, "{name}");
     }
 }
+
+/// 표 앞에 그 표를 붙여 넣으면 두 표가 한 문단에 놓인다. 한컴 12.30은 앞 표에서 표 붙이기로 뒤 표를
+/// 붙인다(앞 2줄 + 뒤 2줄 = 4줄 한 표).
+#[test]
+fn table_pasted_before_a_table_in_its_paragraph_attaches() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "앞").unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.create_table_native(0, 1, 0, 2, 2).unwrap();
+    let (para, ctrl, _) = tables(&core)[0];
+    core.copy_control_native(0, para, &[], ctrl).unwrap();
+    core.paste_internal_native(0, para, 0).unwrap();
+    let pasted = tables(&core);
+    assert_eq!(pasted.len(), 2);
+    assert_eq!(pasted[0].0, pasted[1].0, "{pasted:?}");
+    let before = paragraphs(&core);
+    attach(&mut core).unwrap();
+    assert_eq!(rows(&core), [4]);
+    assert_eq!(paragraphs(&core), before);
+    for (name, r) in reopened(&core) {
+        assert_eq!(rows(&r), [4], "{name}");
+    }
+}

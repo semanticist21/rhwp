@@ -1242,7 +1242,7 @@ impl DocumentCore {
         let paras =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
         let (back_para, back_ctrl, back_rows, back_max_row) =
-            super::table_ops::next_table_to_attach(paras, host)?;
+            super::table_ops::next_table_to_attach(paras, host, control_idx)?;
         if u32::from(front_rows) + u32::from(back_rows.max(back_max_row)) > u32::from(u16::MAX) {
             return Err(HwpError::refusal(
                 "붙인 표의 행 수가 최대치(65535)를 넘습니다",
