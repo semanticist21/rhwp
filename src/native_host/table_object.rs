@@ -294,11 +294,11 @@ impl NativeEditor {
         height: Option<u32>,
     ) -> Result<NativeEditOutcome, NativeHostError> {
         let (section, paragraph, control) = address.indices();
-        // 크기 조절 명령과 같은 그린 행 높이로 여유분을 잰다.
-        let drawn_rows = self
+        // 크기 조절 명령과 같은 내용 행 높이로 여유분을 잰다.
+        let row_floors = self
             .session()
             .document()
-            .measured_top_level_row_heights(section, paragraph, control);
+            .content_row_floors(section, paragraph, control);
         let table = self.editable_table_object(address)?;
         let (columns, rows) = fixed_grid(table).ok_or_else(|| {
             unsupported("table resizing requires a consistent rectangular, absolute-size grid")
@@ -322,7 +322,7 @@ impl NativeEditor {
             // These rows have stored fixed sizes. The shared resize command
             // preserves the table's existing outer height beyond their sum.
             let content_height = height
-                .checked_sub(table.occupied_row_height_surplus(&drawn_rows))
+                .checked_sub(table.occupied_row_height_surplus(&row_floors))
                 .ok_or_else(|| {
                     invalid("requested height is smaller than the table's outer height allowance")
                 })?;

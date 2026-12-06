@@ -697,3 +697,53 @@ fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
         after[last]
     );
 }
+
+#[test]
+fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
+    // 표 높이(20000)가 행 높이 합보다 큰 표(한/글에서 표 크기를 키운 표)는 행을 표 높이까지 늘려 그린다.
+    // 행이 그린 높이로 행 점유를 세면 늘어난 몫이 여유분에서 빠져 표가 행 내용 높이 합(3846)으로 줄었다.
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    doc.create_table_ex_native(0, 0, 0, 3, 2, false, None, None)
+        .expect("표");
+    let (para, control, ..) = declared(&doc);
+    let Control::Table(table) =
+        &mut doc.document_mut().sections[0].paragraphs[para].controls[control]
+    else {
+        panic!("표");
+    };
+    // 다시 연 표는 저장 줄이 있는 칸의 행만 표 높이로 늘리므로 칸 줄을 저장 줄로 둔다.
+    for line in table
+        .cells
+        .iter_mut()
+        .flat_map(|cell| cell.paragraphs.iter_mut())
+        .flat_map(|para| para.line_segs.iter_mut())
+    {
+        line.tag &= !rhwp::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+    }
+    table.common.height = 20000;
+    let mut doc =
+        DocumentCore::from_bytes(&doc.export_hwpx_native().expect("저장")).expect("다시 열기");
+    assert_eq!(declared(&doc).2, 20000, "늘린 표");
+    let px = |hu: u32| f64::from(hu) * 96.0 / 7200.0;
+    assert!(
+        (drawn_height(&doc) - px(20000)).abs() <= 1.0,
+        "행을 표 높이로 늘려 그린다: {:.1}",
+        drawn_height(&doc)
+    );
+
+    // 칸 높이를 내용(한 줄 1282)보다 낮게 키우면 행은 그대로고 표도 줄지 않는다.
+    doc.resize_table_cells_by_cell_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        "[{\"cellIdx\":0,\"heightDelta\":100},{\"cellIdx\":1,\"heightDelta\":100}]",
+    )
+    .expect("첫 행 키우기");
+    assert_eq!(declared(&doc).2, 20000, "행 크기 조절");
+    assert!(
+        (drawn_height(&doc) - px(20000)).abs() <= 1.0,
+        "그린 표 {:.1}",
+        drawn_height(&doc)
+    );
+}
