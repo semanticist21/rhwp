@@ -853,28 +853,29 @@ fn push_tac_post_f081c_line(
         .push(RenderNode::new(id, RenderNodeType::Line(line), bbox));
 }
 
-fn table_has_detached_para_flow_object(table: &crate::model::table::Table) -> bool {
+/// 쪽 영역 제한을 끈 자리차지 칸 개체가 표가 놓인 줄을 내리는 만큼(HU, 세로 위치 + 높이). 없으면 None.
+fn table_detached_para_flow_push(table: &crate::model::table::Table) -> Option<i32> {
     table
         .cells
         .iter()
         .flat_map(|cell| cell.paragraphs.iter())
         .flat_map(|p| p.controls.iter())
-        .any(|ctrl| match ctrl {
-            Control::Picture(pic) => {
-                !pic.common.treat_as_char
-                    && !pic.common.flow_with_text
-                    && matches!(pic.common.text_wrap, TextWrap::TopAndBottom)
-                    && matches!(pic.common.vert_rel_to, VertRelTo::Para)
-            }
-            Control::Shape(shape) => {
-                let common = shape.common();
-                !common.treat_as_char
-                    && !common.flow_with_text
-                    && matches!(common.text_wrap, TextWrap::TopAndBottom)
-                    && matches!(common.vert_rel_to, VertRelTo::Para)
-            }
-            _ => false,
+        .filter_map(|ctrl| match ctrl {
+            Control::Picture(pic) => Some(&pic.common),
+            Control::Shape(shape) => Some(shape.common()),
+            _ => None,
         })
+        .filter(|common| {
+            !common.treat_as_char
+                && !common.flow_with_text
+                && matches!(common.text_wrap, TextWrap::TopAndBottom)
+                && matches!(common.vert_rel_to, VertRelTo::Para)
+        })
+        .map(|common| {
+            (common.vertical_offset as i32)
+                .saturating_add(common.height.min(i32::MAX as u32) as i32)
+        })
+        .max()
 }
 
 type ParaFloatLanes = std::collections::HashMap<usize, FloatLaneSet>;
@@ -14475,16 +14476,22 @@ impl LayoutEngine {
                         + hwpunit_to_px(t.outer_margin_left as i32, self.dpi)
                 })
                 .or(tbl_inline_x);
-            let tac_detached_line_shift =
-                if is_tac && inline_pos.is_none() && table_has_detached_para_flow_object(t) {
-                    para.line_segs
-                        .first()
-                        .filter(|seg| seg.vertical_pos > 0)
-                        .map(|seg| hwpunit_to_px(seg.vertical_pos, self.dpi))
-                        .unwrap_or(0.0)
-                } else {
-                    0.0
-                };
+            // 쪽 영역 제한을 끈 자리차지 칸 개체는 표가 놓인 줄을 그 개체 아래로 내린다. 저장 줄의 세로
+            // 위치는 단 맨 위에서 잰 그 줄의 자리(내린 몫 포함)다. 흐름이 그 자리를 따랐으면 이미 내려가
+            // 있고, 단 맨 위 줄처럼 흐름이 아직 그 자리에 이르지 않았을 때만 내린 몫을 더한다.
+            let tac_detached_line_shift = if is_tac && inline_pos.is_none() {
+                table_detached_para_flow_push(t)
+                    .filter(|&push| push > 0)
+                    .and_then(|push| {
+                        let line = control_line_seg_index(para, control_index)
+                            .and_then(|row| para.line_segs.get(row))?;
+                        let line_top = col_area.y + hwpunit_to_px(line.vertical_pos, self.dpi);
+                        (y_offset + 0.5 < line_top).then(|| hwpunit_to_px(push, self.dpi))
+                    })
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
             let table_visual_height = mt
                 .map(|m| m.total_height)
                 .filter(|h| *h > 0.0)

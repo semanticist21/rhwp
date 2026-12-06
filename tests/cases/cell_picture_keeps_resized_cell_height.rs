@@ -747,3 +747,94 @@ fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
         drawn_height(&doc)
     );
 }
+
+#[test]
+fn a_take_place_picture_moves_the_drawn_inline_table_by_its_height() {
+    // 쪽 영역 제한을 끈 자리차지 칸 그림은 표가 놓인 줄을 그림 높이만큼 내린다. 그 줄의 저장 세로 위치는
+    // 단 맨 위에서 잰 자리라, 앞 문단·앞 글 줄의 높이를 더 내리면 표가 그만큼 더 아래에 그려졌다.
+    // 한/글 12.30은 세로쓰기 칸에서도 같은 만큼 표가 놓인 줄을 내린다.
+    for (paras_before, text_before, vertical) in [
+        (0, false, false),
+        (3, false, false),
+        (0, true, false),
+        (1, true, false),
+        (3, false, true),
+        (1, true, true),
+    ] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().expect("빈 문서");
+        for para in 0..paras_before {
+            doc.insert_text_native(0, para, 0, "줄").expect("글");
+            doc.split_paragraph_native(0, para, 1, None)
+                .expect("문단 나누기");
+        }
+        let text = if text_before {
+            "가나다라마바사아자차카타파하".repeat(10)
+        } else {
+            String::new()
+        };
+        if text_before {
+            doc.insert_text_native(0, paras_before, 0, &text)
+                .expect("글");
+        }
+        doc.create_table_ex_native(
+            0,
+            paras_before,
+            text.chars().count(),
+            1,
+            1,
+            true,
+            None,
+            None,
+        )
+        .expect("표");
+        let (para, control, ..) = declared(&doc);
+        if vertical {
+            doc.set_cell_properties_native(0, para, control, 0, "{\"textDirection\":1}")
+                .expect("세로쓰기");
+        }
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_picture_in_cell_native(
+                0,
+                para,
+                0,
+                &[(control, 0, 0)],
+                &PNG,
+                4500,
+                4500,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기"),
+        )
+        .expect("JSON");
+        let picture = inserted["controlIdx"].as_u64().expect("그림 번호") as usize;
+        let path = format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+        doc.set_cell_picture_properties_by_path_native(
+            0,
+            para,
+            &path,
+            picture,
+            "{\"treatAsChar\":false,\"textWrap\":\"TopAndBottom\"}",
+        )
+        .expect("자리 차지");
+        let restricted = first_table(&doc).2;
+        doc.set_cell_picture_properties_by_path_native(
+            0,
+            para,
+            &path,
+            picture,
+            "{\"restrictInPage\":false}",
+        )
+        .expect("쪽 영역 제한 끄기");
+        let moved = first_table(&doc).2 - restricted;
+        assert!(
+            (moved - 60.0).abs() <= 1.0,
+            "앞 문단 {paras_before}, 앞 글 {text_before}, 세로쓰기 {vertical}: 표가 {moved:.1}px 내려간다(그림 60px)"
+        );
+    }
+}
