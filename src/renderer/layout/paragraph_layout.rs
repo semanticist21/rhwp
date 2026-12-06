@@ -12030,7 +12030,17 @@ impl LayoutEngine {
                 // 빈 필드 안내문 (활성 필드가 아닐 때만)
                 if is_empty && !is_active && start_in_line {
                     if let Some(guide) = field.guide_text() {
-                        let mut guide_style = base_style.clone();
+                        // 한컴은 안내문을 줄 끝 run 이 아니라 누름틀 자리의 글자 모양으로 그린다.
+                        // 적재 정규화가 지운 안내문은 그 run 의 모양을 잔재로 남겼다.
+                        let guide_shape = field
+                            .guide_residue
+                            .as_ref()
+                            .map(|residue| residue.char_shape_id)
+                            .or_else(|| p.char_shape_id_at(fr.start_char_idx));
+                        let mut guide_style = guide_shape.map_or_else(
+                            || base_style.clone(),
+                            |id| resolved_to_text_style(styles, id, 0),
+                        );
                         guide_style.color = 0x0000FF; // BGR: 빨간색
                         guide_style.italic = true;
                         // 안내문은 [누름틀 시작] 마커 뒤에 위치
