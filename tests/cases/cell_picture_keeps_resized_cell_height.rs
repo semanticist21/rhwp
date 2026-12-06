@@ -710,9 +710,9 @@ fn a_take_place_picture_moves_the_line_holding_an_inline_table_after_text() {
 }
 
 #[test]
-fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
+fn resizing_a_row_of_a_table_stretched_by_its_size_adds_the_dragged_amount() {
     // 표 높이(20000)가 행 높이 합보다 큰 표(한/글에서 표 크기를 키운 표)는 행을 표 높이까지 늘려 그린다.
-    // 행이 그린 높이로 행 점유를 세면 늘어난 몫이 여유분에서 빠져 표가 행 내용 높이 합(3846)으로 줄었다.
+    // 경계선 끌기는 그린 표에 끈 만큼만 더한다. 늘어난 몫이 여유분에서 빠지면 표가 행 내용 높이 합(3846)으로 줄었다.
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().expect("빈 문서");
     doc.create_table_ex_native(0, 0, 0, 3, 2, false, None, None)
@@ -743,7 +743,6 @@ fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
         drawn_height(&doc)
     );
 
-    // 칸 높이를 내용(한 줄 1282)보다 낮게 키우면 행은 그대로고 표도 줄지 않는다.
     doc.resize_table_cells_by_cell_path_native(
         0,
         para,
@@ -751,11 +750,35 @@ fn resizing_a_row_of_a_table_stretched_by_its_size_keeps_the_stretch() {
         "[{\"cellIdx\":0,\"heightDelta\":100},{\"cellIdx\":1,\"heightDelta\":100}]",
     )
     .expect("첫 행 키우기");
-    assert_eq!(declared(&doc).2, 20000, "행 크기 조절");
+    assert_eq!(declared(&doc).2, 20100, "행 크기 조절");
     assert!(
-        (drawn_height(&doc) - px(20000)).abs() <= 1.0,
+        (drawn_height(&doc) - px(20100)).abs() <= 1.0,
         "그린 표 {:.1}",
         drawn_height(&doc)
+    );
+}
+
+#[test]
+fn resizing_the_row_of_a_one_row_table_stretched_by_its_size_keeps_the_stretch() {
+    // 한 행 표도 표 높이(10386)가 칸 높이(282)보다 커서 행을 표 높이로 늘려 그린다. 한 행 표의 여유분을
+    // 세지 않으면 행을 100 키울 때 표 높이가 칸 높이(382)로 무너졌다.
+    const TALL: &str = "tests/fixtures/group_textbox_cell/cell-group-textbox.hwp";
+    let mut doc = DocumentCore::from_bytes(&std::fs::read(TALL).expect("견본")).expect("열기");
+    let (para, control, height, _) = declared(&doc);
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
+        .expect("칸 글");
+    doc.resize_table_cells_by_cell_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        "[{\"cellIdx\":0,\"heightDelta\":100}]",
+    )
+    .expect("행 키우기");
+    let resized = declared(&doc).2;
+    let row = first_cell(&doc, para).1;
+    assert!(
+        resized >= height && (row - f64::from(resized) * 96.0 / 7200.0).abs() <= 1.0,
+        "표 높이 {height} → {resized}, 그린 행 {row:.1}"
     );
 }
 

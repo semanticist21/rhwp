@@ -330,6 +330,9 @@ pub struct DocumentCore {
     pub(crate) dirty_sections: Vec<bool>,
     /// 구역별 측정 캐시 (증분 측정용)
     pub(crate) measured_sections: Vec<MeasuredSection>,
+    /// 크기 조절·셀 높이 명령이 표 높이를 정한 표 (구역, 문단, 컨트롤). 다음 쪽 나누기가 그 높이를 행
+    /// 내용으로 다시 맞추지 않고 비운다.
+    pub(crate) held_table_heights: std::collections::HashSet<(usize, usize, usize)>,
     /// 구역별 문단 dirty 비트맵.
     /// None = 전체 dirty (초기 로드 또는 전체 재구성 시).
     /// Some(vec) = vec[para_idx] = true이면 해당 문단만 재측정.
@@ -733,6 +736,7 @@ impl DocumentCore {
             measured_tables: Vec::new(),
             dirty_sections: Vec::new(),
             measured_sections: Vec::new(),
+            held_table_heights: Default::default(),
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

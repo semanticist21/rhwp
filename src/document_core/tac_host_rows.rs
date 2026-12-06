@@ -79,6 +79,7 @@ impl DocumentCore {
     /// 쪽 나누기와 같은 측정값을 쓰므로, 다시 쪽을 나누면 저장 줄 경로가 표를 받아들인다.
     pub(crate) fn sync_tac_host_rows(&mut self, candidates: &[TacHostRowCandidate]) -> bool {
         let rounding = hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
+        let held = std::mem::take(&mut self.held_table_heights);
         let mut changed = false;
         for &(section_idx, para_idx, control_idx, previous, object_growth, ref previous_rows) in
             candidates
@@ -100,13 +101,18 @@ impl DocumentCore {
             else {
                 continue;
             };
-            let fitted = self.fit_table_height(
-                section_idx,
-                para_idx,
-                control_idx,
-                object_growth,
-                current + rounding < previous || row_shrank,
-            );
+            // 크기 조절·셀 높이 명령이 정한 표 높이는 그대로 둔다(경계선 끌기는 표시 높이에 끈 만큼 더한다).
+            let fitted = if held.contains(&(section_idx, para_idx, control_idx)) {
+                0.0
+            } else {
+                self.fit_table_height(
+                    section_idx,
+                    para_idx,
+                    control_idx,
+                    object_growth,
+                    current + rounding < previous || row_shrank,
+                )
+            };
             changed |= fitted != 0.0;
             current += fitted;
             if (current - previous).abs() <= rounding {
