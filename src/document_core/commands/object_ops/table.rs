@@ -331,12 +331,10 @@ impl DocumentCore {
         let Some(Control::Table(table)) = para.controls.get(control_idx) else {
             return None;
         };
-        // 세로쓰기 칸 그림의 세로 위치는 왼쪽으로 가므로 표 줄을 내리지 않는다.
-        let Some(Control::Picture(pic)) = table
-            .cells
-            .get(cell_idx)
-            .filter(|cell| cell.text_direction == 0)
-            .and_then(|cell| cell.paragraphs.get(cell_para_idx))
+        let cell = table.cells.get(cell_idx)?;
+        let Some(Control::Picture(pic)) = cell
+            .paragraphs
+            .get(cell_para_idx)
             .and_then(|cell_para| cell_para.controls.get(inner_control_idx))
         else {
             return None;
@@ -362,8 +360,14 @@ impl DocumentCore {
             Self::picture_rotated_bounds(common.width, common.height, pic.shape_attr.rotation_angle)
                 .1
         };
+        // 세로쓰기 칸 그림의 세로 위치는 왼쪽으로 가므로 줄은 그림 높이만큼만 내려간다(한컴 12.30).
+        let offset = if cell.text_direction == 0 {
+            common.vertical_offset as i32
+        } else {
+            0
+        };
         Some(
-            (common.vertical_offset as i32)
+            offset
                 .saturating_add(height.min(i32::MAX as u32) as i32)
                 .max(0),
         )

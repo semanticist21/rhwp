@@ -854,26 +854,36 @@ fn push_tac_post_f081c_line(
 }
 
 /// 쪽 영역 제한을 끈 자리차지 칸 개체가 표가 놓인 줄을 내리는 만큼(HU, 세로 위치 + 높이). 없으면 None.
+/// 세로쓰기 칸 개체의 세로 위치는 왼쪽으로 가므로 높이만큼만 내린다(한컴 12.30).
 fn table_detached_para_flow_push(table: &crate::model::table::Table) -> Option<i32> {
     table
         .cells
         .iter()
-        .flat_map(|cell| cell.paragraphs.iter())
-        .flat_map(|p| p.controls.iter())
-        .filter_map(|ctrl| match ctrl {
-            Control::Picture(pic) => Some(&pic.common),
-            Control::Shape(shape) => Some(shape.common()),
+        .flat_map(|cell| {
+            let vertical = cell.text_direction != 0;
+            cell.paragraphs
+                .iter()
+                .flat_map(|p| p.controls.iter())
+                .map(move |ctrl| (vertical, ctrl))
+        })
+        .filter_map(|(vertical, ctrl)| match ctrl {
+            Control::Picture(pic) => Some((vertical, &pic.common)),
+            Control::Shape(shape) => Some((vertical, shape.common())),
             _ => None,
         })
-        .filter(|common| {
+        .filter(|(_, common)| {
             !common.treat_as_char
                 && !common.flow_with_text
                 && matches!(common.text_wrap, TextWrap::TopAndBottom)
                 && matches!(common.vert_rel_to, VertRelTo::Para)
         })
-        .map(|common| {
-            (common.vertical_offset as i32)
-                .saturating_add(common.height.min(i32::MAX as u32) as i32)
+        .map(|(vertical, common)| {
+            let offset = if vertical {
+                0
+            } else {
+                common.vertical_offset as i32
+            };
+            offset.saturating_add(common.height.min(i32::MAX as u32) as i32)
         })
         .max()
 }

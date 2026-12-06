@@ -415,6 +415,37 @@ fn moving_a_stored_picture_left_keeps_the_table_on_its_page() {
     }
 }
 
+/// 한컴이 저장한 세로쓰기 칸 자리차지 그림의 쪽 영역 제한을 끄면 한컴 12.30처럼 표가 놓인 줄이 그림
+/// 높이(4800 HU = 64px)만큼 내려간다. 세로 위치는 왼쪽으로 가므로 더하지 않는다.
+#[test]
+fn turning_off_the_page_restriction_moves_a_vertical_cell_table_by_its_picture() {
+    fn table_top(doc: &DocumentCore, para: usize) -> f64 {
+        fn walk(node: &RenderNode, para: usize) -> Option<f64> {
+            if let RenderNodeType::Table(table) = &node.node_type {
+                if table.para_index == Some(para) {
+                    return Some(node.bbox.y);
+                }
+            }
+            node.children.iter().find_map(|child| walk(child, para))
+        }
+        let pages = doc.page_count();
+        (0..pages)
+            .find_map(|page| walk(&doc.build_page_render_tree(page).unwrap().root, para))
+            .unwrap()
+    }
+    let bytes = include_bytes!("../fixtures/vertical_container_pictures_hancom.hwpx");
+    for para in [6, 12] {
+        let mut doc = HwpDocument::from_bytes(bytes).unwrap();
+        let before = table_top(&doc, para);
+        wrap_picture(&mut doc, para, 0, &json!({ "restrictInPage": false }));
+        let after = table_top(&doc, para);
+        assert!(
+            (after - before - 4800.0 / 75.0).abs() <= 1.0,
+            "{para}: {before} → {after}"
+        );
+    }
+}
+
 /// 그림을 왼쪽으로 옮기면(세로 위치가 커지면) 행은 그대로다.
 #[test]
 fn moving_a_floating_picture_left_keeps_the_row_height() {
