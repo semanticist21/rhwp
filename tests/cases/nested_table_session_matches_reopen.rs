@@ -2,10 +2,13 @@
 //! 한컴 12.30은 이 문서의 칸 안 표(20줄)를 첫 쪽에 12줄, 다음 쪽에 8줄 둔다. 새 표 문단 줄을 사다리보다
 //! 먼저 저장 줄로 바꾸면 세로 자리 0이 저장 쪽 되감김으로 읽혀 그 자리에 남고, 다시 연 문서는 그 문단에서
 //! 칸을 다음 쪽으로 넘겨 표를 통째로 옮겼다.
+//! 표 속성 높이도 세션과 다시 연 문서가 같다. 세션은 표 높이(sz)를 만든 값으로 두고, 저장할 때만
+//! 행 높이 합으로 키운다.
 //! 주석 갱신: 2026-12-07 KST(+09:00).
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
 use serde_json::Value;
 
 /// 쪽마다 표 조각 (쪽, 위끝, 높이, 칸 안 표인가). 소수점 아래는 버린다.
@@ -83,6 +86,39 @@ fn a_table_made_in_a_long_cell_splits_across_pages_after_reopening() {
         vec![0, 1],
         "{session:?}"
     );
+    // 바깥 표와 칸 안 표의 속성 높이.
+    let heights = |doc: &DocumentCore| {
+        let Control::Table(outer) = &doc.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("바깥 표");
+        };
+        let at = outer.cells[0]
+            .paragraphs
+            .iter()
+            .position(|p| matches!(p.controls.first(), Some(Control::Table(_))))
+            .expect("칸 안 표 문단");
+        let height = |path: &[(usize, usize, usize)]| {
+            let props: Value = serde_json::from_str(
+                &doc.get_table_properties_by_path_native(0, para, path)
+                    .expect("속성"),
+            )
+            .expect("JSON");
+            props["tableHeight"].as_u64().expect("높이")
+        };
+        (
+            outer.common.height,
+            height(&[(control, 0, 0)]),
+            height(&[(control, 0, at), (0, 0, 0)]),
+        )
+    };
+    let (stored, outer, nested) = heights(&doc);
+    let (_, outer_reopened, nested_reopened) = heights(&reopened);
+    assert!(
+        u64::from(stored) < outer,
+        "세션 sz {stored}는 내용보다 작다"
+    );
+    assert_eq!((outer, nested), (outer_reopened, nested_reopened));
+
     // 반올림한 px라 1px 차이는 같은 자리다.
     let reopened = tables(&reopened);
     assert!(

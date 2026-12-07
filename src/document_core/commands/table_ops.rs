@@ -3656,7 +3656,14 @@ impl DocumentCore {
             })?;
 
         match para.controls.get(control_idx) {
-            Some(Control::Table(t)) => Ok(self.table_properties_json(t)),
+            Some(Control::Table(t)) => {
+                let grown = self.table_grown_height_by_path(
+                    section_idx,
+                    parent_para_idx,
+                    &[(control_idx, 0, 0)],
+                );
+                Ok(self.table_properties_json(t, grown))
+            }
             _ => Err(HwpError::RenderError(
                 "지정된 컨트롤이 표가 아닙니다".to_string(),
             )),
@@ -3672,10 +3679,15 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
     ) -> Result<String, HwpError> {
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
-        Ok(self.table_properties_json(table))
+        let grown = self.table_grown_height_by_path(section_idx, parent_para_idx, path);
+        Ok(self.table_properties_json(table, grown))
     }
 
-    fn table_properties_json(&self, table: &crate::model::table::Table) -> String {
+    fn table_properties_json(
+        &self,
+        table: &crate::model::table::Table,
+        grown_height: Option<u32>,
+    ) -> String {
         let pb = match table.page_break {
             crate::model::table::TablePageBreak::None => 0,
             crate::model::table::TablePageBreak::CellBreak => 1,
@@ -3688,7 +3700,7 @@ impl DocumentCore {
         // raw_ctrl_data는 저장용 원본이며 HWPX와 일부 HWP 표에서는 비어 있다.
         let common = &table.common;
         let table_width = common.width;
-        let table_height = common.height;
+        let table_height = grown_height.unwrap_or(common.height);
         // 바깥 여백은 조판과 HWPX 저장이 읽는 표 필드에서 조회한다. 새로 만든 표는
         // `common.margin` 이 0이라, 그 값을 돌려주면 다시 쓸 때 여백이 사라진다.
         let outer_left = table.outer_margin_left;
