@@ -220,8 +220,30 @@ fn cell_para_line_anchor_y(
     }
 }
 
-/// [#6114] 쪽 나눔이 허용되고 선언 높이가 쪽 규모인 칸.
-/// 이 칸의 그림-only TAC 줄만 페인트 높이로 조각 회계·흐름을 민다.
+thread_local! {
+    // 쪽 나눔이 어울림 그림과 함께 다음 조각으로 넘긴 칸 앵커: (칸 주소, 문단, 앞 조각에 남은 높이 px).
+    static DEFERRED_CELL_BANDS: std::cell::RefCell<Vec<(usize, usize, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn record_deferred_cell_band(cell: &crate::model::table::Cell, para_idx: usize, room: f64) {
+    DEFERRED_CELL_BANDS.with(|records| {
+        records
+            .borrow_mut()
+            .push((cell as *const _ as usize, para_idx, room))
+    });
+}
+
+/// 쪽 나눔이 적은 칸 앵커를 꺼낸다. 같은 앵커를 여러 번 쟀으면 가장 작은 남은 높이를 쓴다.
+/// ponytail: 쪽 나눔은 한 스레드에서 돈다. 여러 스레드가 나누면 결과에 실어 넘긴다.
+pub(crate) fn take_deferred_cell_bands() -> Vec<(usize, usize, f64)> {
+    let mut records =
+        DEFERRED_CELL_BANDS.with(|records| std::mem::take(&mut *records.borrow_mut()));
+    records.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+    records.dedup_by(|later, earlier| (later.0, later.1) == (earlier.0, earlier.1));
+    records
+}
+
 /// 칸에 어울림(Square 계열) 떠 있는 그림·도형·표가 있는가. 있으면 칸 줄은 저장 `column_start`/폭을 따른다(#5818).
 pub(super) fn cell_has_square_float_object(cell: &crate::model::table::Cell) -> bool {
     cell.paragraphs.iter().any(|p| {
@@ -247,6 +269,8 @@ pub(super) fn cell_has_square_float_object(cell: &crate::model::table::Cell) -> 
     })
 }
 
+/// [#6114] 쪽 나눔이 허용되고 선언 높이가 쪽 규모인 칸.
+/// 이 칸의 그림-only TAC 줄만 페인트 높이로 조각 회계·흐름을 민다.
 fn cell_is_page_split_candidate(
     cell: &crate::model::table::Cell,
     table: &crate::model::table::Table,
@@ -26623,6 +26647,9 @@ impl LayoutEngine {
                     )
                     .is_some_and(|extent| h + hwpunit_to_px(extent, self.dpi) > avail_height + 0.5)
                 {
+                    // 한컴은 앵커 줄을 이 조각에 두고 그림만 다음 조각 위끝으로 넘긴다. 쪽 나눔 뒤 보정이 그
+                    // 저장 꼴을 쓰도록 남은 높이를 적어 둔다(`DocumentCore::defer_split_cell_bands`).
+                    record_deferred_cell_band(cell, u.para_idx, avail_height - h);
                     break;
                 }
                 if h > 0.0

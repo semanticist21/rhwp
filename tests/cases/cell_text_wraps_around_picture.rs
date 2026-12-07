@@ -212,12 +212,13 @@ fn text_keeps_clear_of_the_picture_in_a_cell_split_across_pages() {
             &[(5, 9600, 8000), (10, 9600, 16000), (11, 0, 17600)],
         ),
         (5, 19956, 0, &[(5, 0, 17600), (6, 0, 19200)]),
-        // 한컴은 그림 앞 두 줄을 앞쪽에 남긴다. 우리는 그림과 함께 넘긴다.
+        // 그림이 앞 쪽 끝에 들어가지 않으면 한컴은 앵커 줄과 그 뒤 줄을 앞 쪽에 전체 폭으로 남기고 그림만
+        // 다음 쪽 위끝에 둔다. 다음 쪽 줄은 0부터 다시 세고 그림 옆 줄은 비켜난다(`hancom-split-38.hwpx`).
         (
             38,
             9600,
             1,
-            &[(38, 9600, 0), (43, 9600, 8000), (44, 0, 9600)],
+            &[(40, 9600, 0), (45, 9600, 8000), (46, 0, 9600)],
         ),
     ];
     for (para, width, page, rows) in cases {
@@ -229,6 +230,13 @@ fn text_keeps_clear_of_the_picture_in_a_cell_split_across_pages() {
         ]
         .map(|bytes| DocumentCore::from_bytes(&bytes).expect("열기"));
         for doc in [&doc, &reopened[0], &reopened[1]] {
+            if para == 38 {
+                let first = page_flow(doc, 0).1;
+                assert!(
+                    first.iter().any(|line| line.0 == 39 && line.1.abs() <= 20),
+                    "앵커 뒤 줄도 앞 쪽에 전체 폭으로 남는다 {first:?}"
+                );
+            }
             let flow = page_flow(doc, page).1;
             for row in rows {
                 assert!(

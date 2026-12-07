@@ -6747,6 +6747,7 @@ pub(crate) fn layout_picture_band(
         false,
         crate::renderer::float_placement::picture_splits_text,
         false,
+        None,
     )
 }
 
@@ -6777,7 +6778,38 @@ pub(crate) fn layout_container_picture_band(
         admit_stored,
         splits,
         true,
+        None,
     )
+}
+
+/// 쪽에 걸친 칸에서 앞 조각 끝에 들어가지 않아 다음 조각 위끝으로 넘긴 `host` 문단의 그림 띠.
+///
+/// 한컴 12.30은 앵커 줄과 그 뒤 줄을 앞 조각에 전체 폭으로 두고, 다음 조각을 여는 `start` 문단부터 세로
+/// 자리를 0으로 다시 세어 그림 옆 줄을 좁힌다(`hc-split38.hwpx`). 줄은 0에서 시작한다.
+pub(crate) fn layout_deferred_container_picture_band(
+    paragraphs: &[Paragraph],
+    host_index: usize,
+    start_index: usize,
+    column_width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<PictureBandLayout> {
+    (start_index > host_index)
+        .then(|| {
+            layout_picture_band_impl(
+                paragraphs,
+                host_index,
+                column_width_px,
+                styles,
+                dpi,
+                (0.0, 0.0),
+                false,
+                |_, _| false,
+                true,
+                Some(start_index),
+            )
+        })
+        .flatten()
 }
 
 fn layout_picture_band_impl(
@@ -6791,7 +6823,10 @@ fn layout_picture_band_impl(
     // 폭 전체를 막아 글을 위아래로 나누는 자리차지 그림인가.
     splits: fn(&Paragraph, &Picture) -> bool,
     in_area: bool,
+    // 그림을 다음 조각 위끝으로 넘겼으면 그 조각을 여는 문단. 띠는 그 문단의 세로 자리 0에서 시작한다.
+    deferred_start: Option<usize>,
 ) -> Option<PictureBandLayout> {
+    let start_index = deferred_start.unwrap_or(host_index);
     let host = paragraphs.get(host_index)?;
     let column_horizontal = 0..px_to_hwpunit(column_width_px, dpi);
     let margins_for = |paragraph: &Paragraph| {
@@ -6869,10 +6904,13 @@ fn layout_picture_band_impl(
     let mut splits_text = false;
     for (control_index, control) in band_objects {
         let raw_start = raw_positions.get(control_index).copied()?;
-        let anchor_top = anchor_rows
-            .iter()
-            .rfind(|row| row.text_start <= raw_start)
-            .map(|row| row.vertical_pos)?;
+        let anchor_top = match deferred_start {
+            Some(_) => 0,
+            None => anchor_rows
+                .iter()
+                .rfind(|row| row.text_start <= raw_start)
+                .map(|row| row.vertical_pos)?,
+        };
         let exclusion = match control {
             Control::Picture(picture) if splits(host, picture) => {
                 splits_text = true;
@@ -6914,7 +6952,7 @@ fn layout_picture_band_impl(
     let mut space_metrics = Vec::new();
     let mut preserved_stored = Vec::new();
 
-    for (paragraph_index, paragraph) in paragraphs.iter().enumerate().skip(host_index) {
+    for (paragraph_index, paragraph) in paragraphs.iter().enumerate().skip(start_index) {
         if frame.top >= exclusion_end {
             break;
         }
@@ -6983,9 +7021,9 @@ fn layout_picture_band_impl(
     // 흐름을 바꾸지 않는다 — 그 문단들의 줄은 평범한 소유자(빈 그림 문단은 #1151)가 낸다.
     // 자리차지 그림은 옆에 줄을 두지 않으므로 그 위에 다 들어간 글도 밴드가 낸 줄이다.
     let band_closed = frame.top >= exclusion_end
-        || (splits_text && (!in_area || host_index + line_segs.len() == paragraphs.len()))
-        || (host_index + line_segs.len() == paragraphs.len()
-            && paragraphs[host_index..]
+        || (splits_text && (!in_area || start_index + line_segs.len() == paragraphs.len()))
+        || (start_index + line_segs.len() == paragraphs.len()
+            && paragraphs[start_index..]
                 .iter()
                 .zip(&line_segs)
                 .any(|(paragraph, rows)| {
@@ -6999,7 +7037,7 @@ fn layout_picture_band_impl(
                         })
                 }));
     (!line_segs.is_empty() && band_closed).then_some(PictureBandLayout {
-        paragraph_range: host_index..host_index + line_segs.len(),
+        paragraph_range: start_index..start_index + line_segs.len(),
         line_segs,
         space_metrics,
         preserved_stored,

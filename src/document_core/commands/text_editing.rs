@@ -438,6 +438,114 @@ pub(super) fn wrap_area_text_around_objects(
     wrapped
 }
 
+/// 쪽에 걸친 칸에서 그림 띠가 앞 조각 끝에 들어가지 않은 앵커 문단 `host`를 한컴 12.30 저장 꼴로 바꾼다.
+///
+/// 앵커부터 전체 폭으로 다시 짠 줄을 앞 조각에 남은 높이 `room_px`까지 두고, 다음 조각을 여는 문단부터 세로
+/// 자리를 0으로 다시 세어 그림 옆 줄을 좁힌다(`hc-split38.hwpx`). 줄은 저장 줄로 둔다. 저장하면 이 꼴 그대로
+/// 적히고, 배치는 저장 되감김과 그림 옆 줄을 읽어 그림을 다음 조각 위끝에 그린다. 바꿨으면 true다.
+/// ponytail: 문단 경계에서만 나눈다. 앞 조각 끝 줄이 문단 가운데면 그 문단째 다음 조각으로 보낸다.
+fn defer_cell_band(
+    paragraphs: &mut [Paragraph],
+    host: usize,
+    room_px: f64,
+    width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) -> bool {
+    // 편집이 낸 그림 띠만 바꾼다. 바꾼 뒤에는 띠 표지가 없어 다시 오지 않는다.
+    if !paragraphs[host].layout_float_band {
+        return false;
+    }
+    let full_box = |para: &Paragraph| {
+        ParagraphBox::content_for_style(
+            width_px,
+            styles.para_styles.get(para.para_shape_id as usize),
+            dpi,
+        )
+    };
+    let full_rows = |para: &Paragraph| {
+        let mut para = para.clone();
+        para.line_segs.clear();
+        let area = full_box(&para);
+        reflow_line_segs(&mut para, area, styles, dpi);
+        para.line_segs
+    };
+    // 전체 폭 줄이 남은 높이에 드는 데까지가 앞 조각이다(쪽 나눔의 칸 유닛처럼 줄 간격까지 센다).
+    let mut used = 0.0;
+    let mut opening = None;
+    for index in host..paragraphs.len() {
+        if index > host {
+            used += crate::renderer::hwpunit_to_px(
+                cell_paragraph_gap(&paragraphs[index - 1..=index], styles, dpi, is_hwp3_variant),
+                dpi,
+            );
+        }
+        let rows = full_rows(&paragraphs[index]);
+        used += rows
+            .iter()
+            .map(|row| crate::renderer::hwpunit_to_px(row.line_height + row.line_spacing, dpi))
+            .sum::<f64>();
+        if used > room_px + 0.5 {
+            opening = Some(index);
+            break;
+        }
+    }
+    let Some(opening) = opening.filter(|&opening| opening > host) else {
+        return false;
+    };
+    let Some(band) = crate::renderer::composer::layout_deferred_container_picture_band(
+        paragraphs, host, opening, width_px, styles, dpi,
+    ) else {
+        return false;
+    };
+    let Some(mut top) = paragraphs[host]
+        .line_segs
+        .first()
+        .map(|row| row.vertical_pos)
+    else {
+        return false;
+    };
+    let band_end = band.paragraph_range.end;
+    for (para, (rows, spaces)) in paragraphs[band.paragraph_range.clone()]
+        .iter_mut()
+        .zip(band.line_segs.into_iter().zip(band.space_metrics))
+    {
+        para.replace_line_segs_with_space_metrics(rows, spaces);
+    }
+    for index in (host..opening).chain(band_end..paragraphs.len()) {
+        if index == band_end {
+            top = 0;
+            if let Some(end) = cell_paragraph_flow_end(&paragraphs[index - 1], dpi) {
+                top = end.saturating_add(cell_paragraph_gap(
+                    &paragraphs[index - 1..=index],
+                    styles,
+                    dpi,
+                    is_hwp3_variant,
+                ));
+            }
+        }
+        let para = &mut paragraphs[index];
+        para.line_segs.clear();
+        let area = full_box(para);
+        reflow_line_segs(para, area, styles, dpi);
+        shift_paragraph_vpos_origin(para, top);
+        if let Some(end) = cell_paragraph_flow_end(para, dpi) {
+            top = end;
+        }
+        if let Some(next) = paragraphs.get(index..=index + 1) {
+            top = top.saturating_add(cell_paragraph_gap(next, styles, dpi, is_hwp3_variant));
+        }
+    }
+    for para in paragraphs.iter_mut() {
+        para.layout_float_band = false;
+        for row in &mut para.line_segs {
+            row.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        }
+    }
+    true
+}
+
 /// 어울림 개체 문단에 저장 줄이 없는 칸을 열 때 편집과 같은 줄을 낸다. 접을 개체가 없으면 그대로 두고
 /// false다.
 pub(super) fn wrap_unstored_area_text(
@@ -4495,6 +4603,60 @@ impl DocumentCore {
         {
             wrap_area_text_around_objects(paragraphs, width, &styles, dpi, is_hwp3_variant);
         }
+    }
+
+    /// 쪽 나눔이 그림 띠와 함께 다음 조각으로 넘긴 본문 표 칸 앵커를 한컴 저장 꼴로 바꾼다([`defer_cell_band`]).
+    /// 바꾼 칸이 있으면 true다. 그때 쪽을 다시 나눠야 한다.
+    pub(crate) fn defer_split_cell_bands(&mut self) -> bool {
+        let records = crate::renderer::layout::table_layout::take_deferred_cell_bands();
+        if records.is_empty() {
+            return false;
+        }
+        let mut targets = Vec::new();
+        for (section_idx, section) in self.document.sections.iter().enumerate() {
+            for (para_idx, para) in section.paragraphs.iter().enumerate() {
+                for (control_idx, control) in para.controls.iter().enumerate() {
+                    let Control::Table(table) = control else {
+                        continue;
+                    };
+                    for (cell_idx, cell) in table.cells.iter().enumerate() {
+                        let address = cell as *const _ as usize;
+                        targets.extend(records.iter().filter(|record| record.0 == address).map(
+                            |&(_, host, room)| {
+                                (section_idx, para_idx, control_idx, cell_idx, host, room)
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        let styles = self.resolve_render_styles();
+        let dpi = self.dpi;
+        let is_hwp3_variant = self.document.layout_profile().hwp3_layout();
+        let mut changed = false;
+        for (section_idx, para_idx, control_idx, cell_idx, host, room) in targets {
+            let path = [(control_idx, cell_idx, 0)];
+            let Some(metrics) = self.wrapping_area_metrics(section_idx, para_idx, &path) else {
+                continue;
+            };
+            let width = crate::renderer::hwpunit_to_px(
+                metrics.width.saturating_sub(metrics.horizontal_padding),
+                dpi,
+            )
+            .max(0.0);
+            let Ok(paragraphs) = self.get_cell_paragraphs_mut_by_path(section_idx, para_idx, &path)
+            else {
+                continue;
+            };
+            if host < paragraphs.len()
+                && defer_cell_band(paragraphs, host, room, width, &styles, dpi, is_hwp3_variant)
+            {
+                changed = true;
+                self.mark_cell_control_dirty(section_idx, para_idx, control_idx);
+                self.mark_section_dirty(section_idx);
+            }
+        }
+        changed
     }
 
     /// 칸 안 글자처럼 취급 표가 칸 내용으로 자라면 표 높이와 그 표가 놓인 바깥 칸 줄을 함께 키운다.

@@ -5548,6 +5548,8 @@ impl DocumentCore {
         fragment_budget: usize,
     ) -> DeferredPaginationStepResult {
         self.pending_pagination_job = None;
+        // 앞 쪽 나눔이 남긴 칸 앵커 기록은 버린다(`paginate_pass_with_storage`와 같다).
+        crate::renderer::layout::table_layout::take_deferred_cell_bands();
         let Some(descriptor) = self.deferred_pagination_descriptor.clone() else {
             return DeferredPaginationStepResult {
                 state: DeferredPaginationJobState::None,
@@ -5850,7 +5852,7 @@ impl DocumentCore {
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
         // 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        if self.sync_tac_host_rows(&tac_host_rows) {
+        if self.sync_tac_host_rows(&tac_host_rows) || self.defer_split_cell_bands() {
             self.paginate();
         }
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
@@ -5968,6 +5970,8 @@ impl DocumentCore {
         force_breaks: &[std::collections::HashSet<usize>],
         storage: &S,
     ) -> Result<(), S::Error> {
+        // 앞 쪽 나눔이 남긴 칸 앵커 기록은 그 쪽 나눔의 칸 주소다. 이번 쪽 나눔 것만 읽는다.
+        crate::renderer::layout::table_layout::take_deferred_cell_bands();
         // [#4968 R4C-3] 이번 pass의 모든 fresh-layout 경로가 동일한 exact-source
         // generation을 읽는다. 등록 source가 없으면 None으로 K0 fast path를 고정한다.
         self.ensure_exact_font_measurement_contexts();
@@ -6809,6 +6813,10 @@ impl DocumentCore {
         // 편집으로 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
         // 다시 나눌 때는 측정 높이가 그대로라 한 번만 반복한다.
         if self.sync_tac_host_rows(&tac_host_rows) {
+            return self.paginate_pass_with_storage(force_breaks, storage);
+        }
+        // 그림 띠와 함께 다음 쪽으로 넘어간 칸 앵커를 한컴 저장 꼴로 바꿨으면 그 줄로 다시 나눈다.
+        if self.defer_split_cell_bands() {
             return self.paginate_pass_with_storage(force_breaks, storage);
         }
         Ok(())
