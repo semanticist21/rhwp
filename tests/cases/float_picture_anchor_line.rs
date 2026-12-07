@@ -492,3 +492,65 @@ fn a_body_paragraph_with_topbottom_and_another_object_opens_as_it_edits() {
         assert_eq!(layout(&opened), before, "{how}");
     }
 }
+
+/// 한/글 12.30은 칸·글상자 안 떠 있는 개체를 고른 채 붙인 글을 그 앵커 앞에 둔다(실측: 칸 그림 `그림칸붙인글<pic>`,
+/// 칸 사각형 `도형칸붙인글<rect>`, 글상자 사각형 `상자붙인글<rect>`). 캐럿 자리에 친 글은 앵커 뒤로 간다.
+#[test]
+fn pasting_with_a_floating_picture_selected_in_a_cell_puts_the_text_before_its_anchor() {
+    use rhwp::model::control::Control;
+    let anchor = |doc: &DocumentCore| {
+        let paragraphs = &doc.document().sections[0].paragraphs;
+        paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(index, para)| {
+                let Some((control, Control::Table(table))) = para
+                    .controls
+                    .iter()
+                    .enumerate()
+                    .find(|(_, c)| matches!(c, Control::Table(_)))
+                else {
+                    return None;
+                };
+                let cell = &table.cells[0].paragraphs[0];
+                let at = cell
+                    .controls
+                    .iter()
+                    .position(|c| matches!(c, Control::Picture(_)))?;
+                Some((
+                    index,
+                    control,
+                    cell.text.clone(),
+                    cell.control_text_positions()[at],
+                ))
+            })
+            .expect("칸 그림")
+    };
+    // 머리말·꼬리말 표 칸은 글 붙이기를 글 넣기로 한다. 두 길 모두 고른 동안만 앵커 앞이다.
+    for (selected, html) in [(true, true), (false, true), (true, false), (false, false)] {
+        let mut doc = DocumentCore::from_bytes(FIXTURES[1]).expect("견본");
+        let (para, control, text, at) = anchor(&doc);
+        doc.set_paste_before_object(selected);
+        if html {
+            doc.paste_html_in_cell_by_path_native(0, para, &[(control, 0, 0)], at, "<p>붙인글</p>")
+                .expect("붙이기");
+        } else {
+            doc.insert_text_in_cell_by_path(0, para, &[(control, 0, 0)], at, "붙인글")
+                .expect("글 넣기");
+        }
+        doc.set_paste_before_object(false);
+        let (_, _, pasted, moved) = anchor(&doc);
+        let want: String = text
+            .chars()
+            .take(at)
+            .chain("붙인글".chars())
+            .chain(text.chars().skip(at))
+            .collect();
+        assert_eq!(pasted, want, "고름 {selected} HTML {html}");
+        assert_eq!(
+            moved,
+            if selected { at + 3 } else { at },
+            "고름 {selected} HTML {html}"
+        );
+    }
+}

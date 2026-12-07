@@ -707,6 +707,7 @@ impl DocumentCore {
             return Ok("{\"ok\":false,\"error\":\"empty html\"}".to_string());
         }
 
+        let before_object = self.paste_before_object;
         let (last_para_idx, merge_point) = {
             let section =
                 self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -733,6 +734,7 @@ impl DocumentCore {
                 cell_para_idx,
                 CellCaret::Text(char_offset),
                 &parsed_paras,
+                before_object,
             )?
         };
 
@@ -828,6 +830,7 @@ impl DocumentCore {
         }
 
         let cell_para_idx = path[path.len() - 1].2;
+        let before_object = self.paste_before_object;
         let (last_para_idx, merge_point) = {
             let cell_paras =
                 self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
@@ -836,6 +839,7 @@ impl DocumentCore {
                 cell_para_idx,
                 caret,
                 &parsed_paras,
+                before_object,
             )?
         };
 

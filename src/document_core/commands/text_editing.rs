@@ -1311,7 +1311,25 @@ fn replace_paragraph_text(
     text: &str,
     active: Option<usize>,
     after_inline_control: bool,
+    before_floats: bool,
 ) -> usize {
+    // 고른 개체 앞에 붙이는 동안은 그 자리 떠 있는 개체를 오른쪽 조각으로 넘기고 넣어 붙인 글이 앵커
+    // 앞에 온다(한컴 12.30). 친 글은 앵커 뒤다.
+    if before_floats
+        && delete_count == 0
+        && !text.is_empty()
+        && para
+            .controls
+            .iter()
+            .zip(para.control_text_positions())
+            .any(|(ctrl, at)| ctrl.is_floating_object() && at == char_offset)
+    {
+        let tail = para.split_at(char_offset);
+        para.insert_text_at(char_offset, text);
+        para.merge_from(&tail);
+        para.invalidate_layout_inputs();
+        return 0;
+    }
     if !text.is_empty()
         && (para.has_clickhere_field_range()
             || para.anchors_floating_object(char_offset, char_offset + delete_count))
@@ -1586,7 +1604,7 @@ pub(super) fn insert_body_text_with_field_affinity(
         );
         para.invalidate_layout_inputs();
     } else {
-        replace_paragraph_text(para, char_offset, 0, &source.text, active, after);
+        replace_paragraph_text(para, char_offset, 0, &source.text, active, after, false);
     }
     para.inherit_inserted_text_controls(source, inserted_at);
 }
@@ -1654,6 +1672,7 @@ impl DocumentCore {
             text,
             active,
             after_table,
+            false,
         );
 
         self.reflow_paragraph(section_idx, para_idx);
@@ -1937,7 +1956,15 @@ impl DocumentCore {
             if objects_before > 0 {
                 para.insert_text_between_objects(char_offset, text, objects_before);
             } else {
-                replace_paragraph_text(para, char_offset, 0, text, active, after_inline_control);
+                replace_paragraph_text(
+                    para,
+                    char_offset,
+                    0,
+                    text,
+                    active,
+                    after_inline_control,
+                    false,
+                );
             }
         };
         let new_offset = char_offset + new_chars_count;
@@ -2655,6 +2682,7 @@ impl DocumentCore {
             parent_para_idx,
             Some(&cell_path),
         );
+        let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
             parent_para_idx,
@@ -2688,6 +2716,7 @@ impl DocumentCore {
                 text,
                 active,
                 after_inline_control,
+                before_floats,
             ),
         };
         debug_assert_eq!(deleted_count, delete_count);
@@ -7722,6 +7751,7 @@ impl DocumentCore {
             parent_para_idx,
             Some(path),
         );
+        let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         replace_paragraph_text(
             cell_para,
@@ -7730,6 +7760,7 @@ impl DocumentCore {
             text,
             active,
             after_inline_control,
+            before_floats,
         );
 
         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
@@ -7882,8 +7913,17 @@ impl DocumentCore {
             parent_para_idx,
             Some(path),
         );
+        let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        replace_paragraph_text(cell_para, start, count, text, active, after_control);
+        replace_paragraph_text(
+            cell_para,
+            start,
+            count,
+            text,
+            active,
+            after_control,
+            before_floats,
+        );
 
         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner_cell_para_idx);

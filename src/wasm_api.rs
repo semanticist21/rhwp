@@ -13748,6 +13748,13 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 칸·글상자 안 떠 있는 개체를 고른 채 붙이는 동안 켠다. 켜 두면 칸 붙이기(내부·HTML)가 그 자리 앵커 앞에
+    /// 붙인다(한컴 12.30). 붙인 뒤 끈다.
+    #[wasm_bindgen(js_name = setPasteBeforeObject)]
+    pub fn paste_before_object(&mut self, on: bool) {
+        self.set_paste_before_object(on);
+    }
+
     /// 내부 클립보드의 내용을 cellPath가 가리키는 중첩 표 셀에 붙여넣는다.
     ///
     /// 반환값: JSON `{"ok":true,"cellParaIdx":<idx>,"charOffset":<offset>}`

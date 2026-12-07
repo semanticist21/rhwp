@@ -500,6 +500,7 @@ impl DocumentCore {
                 .map_err(storage_error)?,
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
+            paste_before_object: false,
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

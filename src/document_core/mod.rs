@@ -333,6 +333,9 @@ pub struct DocumentCore {
     /// 크기 조절·셀 높이 명령이 표 높이를 정한 표 (구역, 문단, 컨트롤). 다음 쪽 나누기가 그 높이를 행
     /// 내용으로 다시 맞추지 않고 비운다.
     pub(crate) held_table_heights: std::collections::HashSet<(usize, usize, usize)>,
+    /// 칸·글상자 안 떠 있는 개체를 고른 채 붙이는 중이다. 한컴 12.30처럼 붙인 글을 그 앵커 앞에 둔다.
+    /// 캐럿 자리에 친 글은 앵커 뒤로 가므로(`insert_text_at_slot`) 붙이는 쪽이 켜고 끈다.
+    pub(crate) paste_before_object: bool,
     /// 구역별 문단 dirty 비트맵.
     /// None = 전체 dirty (초기 로드 또는 전체 재구성 시).
     /// Some(vec) = vec[para_idx] = true이면 해당 문단만 재측정.
@@ -737,6 +740,7 @@ impl DocumentCore {
             dirty_sections: Vec::new(),
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
+            paste_before_object: false,
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

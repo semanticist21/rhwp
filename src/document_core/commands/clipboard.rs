@@ -1281,11 +1281,18 @@ impl DocumentCore {
         )))
     }
 
+    /// 칸·글상자 안 떠 있는 개체를 고른 채 붙일 때 켠다. 켜 두는 동안 칸 붙이기는 그 자리 앵커 앞에 붙인다
+    /// (한컴 12.30). 붙이기가 끝나면 끈다.
+    pub fn set_paste_before_object(&mut self, on: bool) {
+        self.paste_before_object = on;
+    }
+
     pub(super) fn paste_paragraphs_into_cell_paragraphs(
         cell_paras: &mut Vec<Paragraph>,
         cell_para_idx: usize,
         caret: CellCaret,
         clip_paras: &[Paragraph],
+        before_object: bool,
     ) -> Result<(usize, usize), HwpError> {
         if cell_para_idx >= cell_paras.len() {
             return Err(HwpError::RenderError(format!(
@@ -1295,7 +1302,9 @@ impl DocumentCore {
         }
 
         let clip_count = clip_paras.len();
-        if clip_count == 1 && clip_paras[0].controls.is_empty() {
+        // 고른 떠 있는 개체 앞에 붙일 때는 아래 나누어 잇기로 간다. 나누기는 그 자리 앵커를 뒤 조각에 두므로
+        // 붙인 글이 앵커 앞에 온다. 글만 넣는 길은 그 자리에 친 글처럼 앵커 뒤에 넣는다.
+        if clip_count == 1 && clip_paras[0].controls.is_empty() && !before_object {
             let clip_text = clip_paras[0].text.clone();
             let new_chars = clip_text.chars().count();
             let char_offset = match caret {
@@ -1364,6 +1373,7 @@ impl DocumentCore {
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
+        let before_object = self.paste_before_object;
         let (last_para_idx, merge_point) = {
             let section =
                 self.document.sections.get_mut(section_idx).ok_or_else(|| {
@@ -1407,6 +1417,7 @@ impl DocumentCore {
                 cell_para_idx,
                 CellCaret::Text(char_offset),
                 &clip_paras,
+                before_object,
             )?
         };
 
@@ -1520,6 +1531,7 @@ impl DocumentCore {
         }
 
         let cell_para_idx = path[path.len() - 1].2;
+        let before_object = self.paste_before_object;
         let (last_para_idx, merge_point) = {
             let cell_paras =
                 self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
@@ -1528,6 +1540,7 @@ impl DocumentCore {
                 cell_para_idx,
                 caret,
                 &clip_paras,
+                before_object,
             )?
         };
 

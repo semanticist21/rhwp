@@ -139,6 +139,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/clipboard.rs",
+        "set_paste_before_object",
+        Exempt::SessionState,
+        "다음 붙이기가 고른 개체 앞에 오는지 세션 표시만 바꾼다. 문서 IR은 붙이기 함수가 바꾼다.",
+    ),
+    (
+        "commands/clipboard.rs",
         "paste_internal_native",
         Exempt::DelegatesTo("paste_internal_at_caret_native"),
         "기존 붙이기 진입점은 구역 무효화를 수행하는 공통 구현에 위임한다.",
