@@ -130,3 +130,60 @@ fn a_table_made_in_a_long_cell_splits_across_pages_after_reopening() {
         "{session:?} != {reopened:?}"
     );
 }
+
+/// 칸 안 자리 차지 표에 글을 넣어 칸이 자라면 바깥 표도 세션에서 그만큼 자란다. 바깥 칸 사다리가 칸 안
+/// 표의 옛 높이로 남으면 바깥 칸이 그대로라 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나갔다.
+#[test]
+fn typing_in_a_nested_table_grows_the_outer_table_before_reopening() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("새 문서");
+    let made: Value =
+        serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).expect("표")).expect("JSON");
+    let para = made["paraIdx"].as_u64().expect("문단") as usize;
+    let control = made["controlIdx"].as_u64().expect("컨트롤") as usize;
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "바깥")
+        .expect("글");
+    doc.create_table_in_cell_by_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        2,
+        2,
+        1,
+        None,
+        None,
+        false,
+    )
+    .expect("칸 안 표");
+    let empty = tables(&doc);
+    doc.insert_text_in_cell_by_path(
+        0,
+        para,
+        &[(control, 0, 1), (0, 0, 0)],
+        0,
+        &"가나다라마바사아자차카타파하 ".repeat(6),
+    )
+    .expect("칸 안 표에 글");
+
+    let session = tables(&doc);
+    // 바깥 표와 칸 안 표가 모두 자랐다.
+    assert!(
+        session
+            .iter()
+            .zip(&empty)
+            .all(|(now, before)| now.2 > before.2),
+        "{empty:?} -> {session:?}"
+    );
+    let reopened = tables(
+        &DocumentCore::from_bytes(&doc.export_hwp_native().expect("저장")).expect("다시 열기"),
+    );
+    // 반올림한 px라 1px 차이는 같은 자리다.
+    assert!(
+        session.len() == reopened.len()
+            && session.iter().zip(&reopened).all(|(a, b)| a.0 == b.0
+                && a.3 == b.3
+                && (a.1 - b.1).abs() <= 1
+                && (a.2 - b.2).abs() <= 1),
+        "{session:?} != {reopened:?}"
+    );
+}

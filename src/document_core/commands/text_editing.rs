@@ -4540,7 +4540,7 @@ impl DocumentCore {
         }
         self.wrap_cell_text_around_objects(section_idx, parent_para_idx, path);
         self.flow_linked_text_boxes_by_text_path(section_idx, parent_para_idx, path);
-        self.grow_nested_tac_table_by_path(section_idx, parent_para_idx, path);
+        self.grow_nested_table_by_path(section_idx, parent_para_idx, path);
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자)
@@ -4659,14 +4659,16 @@ impl DocumentCore {
         changed
     }
 
-    /// 칸 안 글자처럼 취급 표가 칸 내용으로 자라면 표 높이와 그 표가 놓인 바깥 칸 줄을 함께 키운다.
+    /// 칸 안 표가 칸 내용으로 자라면 표 높이와 그 표가 놓인 바깥 칸 줄을 함께 키운다.
     ///
     /// 한컴은 표 높이(sz)를 행 내용으로 다시 정하고 표가 놓인 줄도 그만큼 키운다(본문 표는
     /// `sync_tac_host_rows`). 줄이 옛 높이로 남으면 바깥 칸이 옛 줄과 자란 표를 겹쳐 재어 칸이
     /// 커지고, 가운데 정렬 칸에서는 표 위에 빈 자리가 생긴다(칸 안 표의 칸에 표 만들기·Enter).
+    /// 자리 차지 표도 바깥 칸이 그 표 높이(sz)로 재므로 같이 키운다. 옛 높이로 두면 바깥 칸이 자라지
+    /// 않아 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나간다.
     /// 바깥 칸 줄을 다시 짜면 그 칸의 사다리도 다시 쌓으므로 더 바깥 표도 같은 길로 맞춘다.
     /// ponytail: 키우기만 한다. 칸 내용을 지워 줄어든 표는 저장 높이를 그대로 둔다.
-    fn grow_nested_tac_table_by_path(
+    fn grow_nested_table_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -4682,10 +4684,6 @@ impl DocumentCore {
             let Ok(table) = self.resolve_table_by_path(section_idx, parent_para_idx, path) else {
                 return;
             };
-            if !table.common.treat_as_char {
-                // 자리 차지 표는 바깥 칸 측정이 그대로 잰다. 더 바깥의 글자처럼 취급 표만 맞춘다.
-                return self.grow_nested_tac_table_by_path(section_idx, parent_para_idx, container);
-            }
             let profile = self.effective_layout_profile();
             let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
                 .with_hwp3_variant(profile.hwp3_layout())
@@ -4711,9 +4709,17 @@ impl DocumentCore {
         let Some(content) = grown else {
             return;
         };
-        if let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path) {
-            // 한컴처럼 칸 높이(cellSz)는 그대로 두고 표 높이만 행 내용으로 다시 정한다.
-            table.sync_ctrl_height(content);
+        let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
+        else {
+            return;
+        };
+        // 한컴처럼 칸 높이(cellSz)는 그대로 두고 표 높이만 행 내용으로 다시 정한다.
+        table.sync_ctrl_height(content);
+        if !table.common.treat_as_char {
+            // 자리 차지 표는 바깥 칸이 그 표 높이로 재므로 높이만 맞추고 더 바깥 표로 간다. 저장도
+            // 표 높이만 키우고(`grown_table_heights`) 바깥 칸 줄은 두므로, 줄을 다시 쌓으면 세션과
+            // 다시 연 문서의 쪽 조각이 갈린다.
+            return self.grow_nested_table_by_path(section_idx, parent_para_idx, container);
         }
         let host = container[depth - 1].2;
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, host);
