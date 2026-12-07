@@ -727,27 +727,23 @@ fn owned_inline_v2_accepts_an_unmarked_external_data_image() {
 }
 
 #[test]
-fn inline_table_v2_preserves_placement_but_keeps_existing_60003_to_41954_budget() {
+fn inline_table_v2_preserves_placement_and_declared_width_past_the_body() {
+    // 한컴 12.30처럼 본문보다 넓은 표(60003HU)도 줄이지 않고 원문 폭 그대로 붙인다.
     let original = source(false, true, true, true);
     for origin in saved(&original) {
         assert_source(&origin, false, true, true, true, 283);
         let (s, c) = first(&origin, 0, false);
-        let mut expected = control_model(&origin, 0, &[], s, c);
+        let expected = control_model(&origin, 0, &[], s, c);
         assert_eq!(expected["outer"], json!([283, 283, 283, 283]));
         let html = exported(&origin, false);
-        expected["width"] = json!(41954);
-        expected["cells"][0]["width"] = json!(17480);
-        expected["cells"][1]["width"] = json!(24474);
+        assert_eq!(expected["width"], 60003);
         let mut target = blank();
         ok(&target.paste_html_native(0, 0, 0, &html).unwrap());
         let (t, d) = first(&target, 0, false);
         assert_eq!(control_model(&target, 0, &[], t, d), expected);
         for (source, target) in saved(&origin).into_iter().zip(saved(&target)) {
             let (s, c) = first(&source, 0, false);
-            let mut expected = control_model(&source, 0, &[], s, c);
-            expected["width"] = json!(41954);
-            expected["cells"][0]["width"] = json!(17480);
-            expected["cells"][1]["width"] = json!(24474);
+            let expected = control_model(&source, 0, &[], s, c);
             let (t, d) = first(&target, 0, false);
             assert_saved_eq!(control_model(&target, 0, &[], t, d), expected);
         }
@@ -755,7 +751,7 @@ fn inline_table_v2_preserves_placement_but_keeps_existing_60003_to_41954_budget(
 }
 
 #[test]
-fn inline_table_v2_reserves_larger_source_outer_margins_without_overflow() {
+fn inline_table_v2_keeps_larger_source_outer_margins_and_declared_width() {
     let mut original = source(false, true, true, true);
     let mut document = original.document().clone();
     for control in &mut document.sections[0].paragraphs[0].controls {
@@ -777,19 +773,13 @@ fn inline_table_v2_reserves_larger_source_outer_margins_without_overflow() {
         assert!(html.contains("data-rhwp-outer-margin=\"750,750,283,283\""));
         let mut target = blank();
         ok(&target.paste_html_native(0, 0, 0, &html).unwrap());
-        // 기본 본문 42520HU에서 원문 바깥 여백 750×2를 예약한다.
-        let mut expected = expected_source;
-        expected["width"] = json!(41020);
-        expected["cells"][0]["width"] = json!(17091);
-        expected["cells"][1]["width"] = json!(23929);
+        // 한컴 12.30처럼 원문 바깥 여백과 선언 폭을 그대로 두고 본문 밖으로 넘긴다.
+        let expected = expected_source;
         let (t, d) = first(&target, 0, false);
         assert_eq!(control_model(&target, 0, &[], t, d), expected);
         for (source, target) in saved(&origin).into_iter().zip(saved(&target)) {
             let (s, c) = first(&source, 0, false);
-            let mut expected = control_model(&source, 0, &[], s, c);
-            expected["width"] = json!(41020);
-            expected["cells"][0]["width"] = json!(17091);
-            expected["cells"][1]["width"] = json!(23929);
+            let expected = control_model(&source, 0, &[], s, c);
             let (t, d) = first(&target, 0, false);
             assert_saved_eq!(control_model(&target, 0, &[], t, d), expected);
         }

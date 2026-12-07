@@ -236,7 +236,7 @@ fn exact_css_restores_overlapping_rowspans_without_guessing_original_tracks() {
 }
 
 #[test]
-fn exact_css_preserves_cell_width_set_by_public_api_and_scales_only_for_available_width() {
+fn exact_css_preserves_cell_width_set_by_public_api_even_past_the_body() {
     let mut source = fixture(&[3003, 4004], &[6001, 9002], false);
     let (paragraph, control, _) = table(&source);
     source
@@ -247,14 +247,9 @@ fn exact_css_preserves_cell_width_set_by_public_api_and_scales_only_for_availabl
         .unwrap();
     assert_saved_geometry(import(&exact_html(&source)), &geometry(&source));
 
+    // 한컴 12.30처럼 본문(41954HU)보다 넓은 표도 원문 폭 그대로 붙인다.
     let wide = fixture(&[3003, 4004], &[25001, 35002], false);
-    let mut expected = geometry(&wide);
-    // 기본 문단 여백 0과 표 바깥 여백 566HU를 반영한 본문 폭이다.
-    expected.width = 41954;
-    for cell in &mut expected.cells {
-        cell.4 = if cell.1 == 0 { 17480 } else { 24474 };
-    }
-    assert_saved_geometry(import(&exact_html(&wide)), &expected);
+    assert_saved_geometry(import(&exact_html(&wide)), &geometry(&wide));
 
     let mut wide = fixture(&[3003, 4004], &[25001, 35002], false);
     let (paragraph, control, _) = table(&wide);
@@ -262,13 +257,9 @@ fn exact_css_preserves_cell_width_set_by_public_api_and_scales_only_for_availabl
         .unwrap();
     wide.set_cell_properties_native(0, paragraph, control, 3, r#"{"width":34002}"#)
         .unwrap();
-    let mut expected = geometry(&wide);
+    let expected = geometry(&wide);
     assert_eq!(expected.width, 61003);
-    expected.width = 41954;
-    // 선언 폭이 넓은 행별 다른 칸은 비례 축소하고, 공유 열과 같은 칸은 기존 반올림을 쓴다.
-    for (cell, width) in expected.cells.iter_mut().zip([17194, 24073, 17881, 23384]) {
-        cell.4 = width;
-    }
+    // 행마다 다른 칸 폭도 줄이지 않는다.
     assert_saved_geometry(import(&exact_html(&wide)), &expected);
 }
 

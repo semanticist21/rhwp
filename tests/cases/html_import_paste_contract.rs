@@ -33,7 +33,7 @@ fn pasted_tables_fit_the_column_and_paragraph_margins() {
             .fold(own, |a, b| Some(a.map_or(b, |a| a.max(b))))
     }
     for columns in [1, 2] {
-        for table_style in ["", "width:150px", "width:5000px"] {
+        for table_style in ["", "width:150px", "width:900pt"] {
             let mut core = DocumentCore::new_empty();
             core.create_blank_document_native().expect("blank");
             core.set_page_def_native(0, r#"{"width":30000,"marginLeft":4000,"marginRight":4000}"#)
@@ -55,8 +55,17 @@ fn pasted_tables_fit_the_column_and_paragraph_margins() {
                     _ => None,
                 })
                 .expect("table");
-            if table_style == "width:150px" && columns == 1 {
+            if table_style == "width:150px" {
                 assert_eq!(table.common.width, 11250, "작게 지정한 표 폭을 유지한다");
+            }
+            // 한컴 12.30처럼 단보다 넓게 선언한 폭은 줄이지 않고 단 밖으로 넘긴다(150px도 좁은 2단보다 넓다).
+            let declared_wide =
+                table_style == "width:900pt" || (table_style == "width:150px" && columns == 2);
+            if table_style == "width:900pt" {
+                assert_eq!(
+                    table.common.width, 90000,
+                    "{columns}단: 선언한 폭을 유지한다"
+                );
             }
             let column_right = (30000 - 4000) as f64 * 96.0 / 7200.0;
             let column_right = if columns == 2 {
@@ -74,9 +83,10 @@ fn pasted_tables_fit_the_column_and_paragraph_margins() {
                     let tree = reopened.build_page_render_tree(page).expect("page");
                     if let Some(right) = table_right(&tree.root) {
                         found = true;
-                        assert!(
-                            right <= column_right + 0.5,
-                            "{columns}단 {table_style}: 표 우단 {right} > 단 우단 {column_right}"
+                        assert_eq!(
+                            right > column_right + 0.5,
+                            declared_wide,
+                            "{columns}단 {table_style}: 표 우단 {right}, 단 우단 {column_right}"
                         );
                     }
                 }
@@ -84,6 +94,77 @@ fn pasted_tables_fit_the_column_and_paragraph_margins() {
             }
         }
     }
+}
+
+#[test]
+fn declared_html_table_widths_stay_as_declared_past_the_body() {
+    // 한컴 12.30(Mac)은 선언한 폭을 본문(42520HU)에 맞춰 줄이지 않는다. 셀마다 150pt를 준 6열 표와
+    // 엑셀식 900pt 표 모두 셀 15000HU, 표 90000HU로 붙인다.
+    let cells = |style: &str| {
+        (0..6)
+            .map(|i| format!(r#"<td style="{style}">C{i}</td>"#))
+            .collect::<String>()
+    };
+    for html in [
+        format!(
+            r#"<table border="1"><tr>{}</tr><tr>{}</tr></table>"#,
+            cells("width:150pt"),
+            cells("")
+        ),
+        format!(
+            r#"<table style="border-collapse:collapse;width:900pt"><col width="200" span="6" style="width:150pt"><tr>{}</tr></table>"#,
+            cells("width:150pt")
+        ),
+    ] {
+        let core = paste_html(&html);
+        for bytes in [
+            core.export_hwp_native().expect("HWP"),
+            core.export_hwpx_native().expect("HWPX"),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).expect("reopen");
+            let table = paragraphs(&reopened)
+                .iter()
+                .flat_map(|p| &p.controls)
+                .find_map(|c| match c {
+                    Control::Table(t) => Some(t),
+                    _ => None,
+                })
+                .expect("table");
+            assert_eq!(table.common.width, 90000, "{html}");
+            assert!(
+                table.cells.iter().all(|cell| cell.width == 15000),
+                "{html}: {:?}",
+                table
+                    .cells
+                    .iter()
+                    .map(|cell| cell.width)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn undeclared_html_columns_share_only_the_room_left_by_declared_ones() {
+    // 한컴 12.30(Mac)은 400pt 열과 폭 없는 열을 40000HU와 내용 폭(675HU)으로 붙인다.
+    // 선언한 열은 그대로 두고, 폭 없는 열은 본문에 남은 폭 안에서 내용 폭 이상만 받는다.
+    let core = paste_html(
+        r#"<table border="1"><tr><td style="width:400pt">A</td><td>B</td></tr></table>"#,
+    );
+    let table = paragraphs(&core)
+        .iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|c| match c {
+            Control::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("table");
+    assert_eq!(table.cells[0].width, 40000);
+    assert!(
+        table.cells[1].width < 42520 - 40000,
+        "폭 없는 열 {}",
+        table.cells[1].width
+    );
 }
 
 #[test]

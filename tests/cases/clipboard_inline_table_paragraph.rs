@@ -410,8 +410,7 @@ fn marked_table_at_start_keeps_alignment_without_changing_a_nonempty_host() {
 
 #[test]
 fn marked_paragraph_table_width_respects_its_own_margins_and_overflows_without_space() {
-    // 새 표는 한컴처럼 바깥 여백 283×2를 둔다. 남은 폭이 "표" 한 글자 칸(1992)보다 넓도록
-    // 문단 여백 390pt를 쓴다. 남은 폭이 없으면 한컴 12.30처럼 거절하지 않고 본문 밖으로 넘긴다.
+    // 한컴 12.30은 문단 여백으로 남은 폭이 좁거나 없어도 선언한 표 폭(100pt)을 줄이지 않고 본문 밖으로 넘긴다.
     for margin in ["390pt", "400pt", "500pt"] {
         let mut core = blank();
         let html = format!(
@@ -420,14 +419,7 @@ fn marked_paragraph_table_width_respects_its_own_margins_and_overflows_without_s
         core.paste_html_native(0, 0, 0, &html).unwrap();
         for saved in std::iter::once(&core).chain(saved(&core).iter()) {
             let (_, _, table) = first_table(saved);
-            let occupied = table.common.width
-                + table.outer_margin_left as u32
-                + table.outer_margin_right as u32;
-            if margin == "390pt" {
-                assert!(occupied <= 42520 - 39000, "표 폭 {occupied}");
-            } else {
-                assert!(table.common.width > 0, "{margin}: 표 폭 {occupied}");
-            }
+            assert_eq!(table.common.width, 10000, "{margin}");
             assert_eq!(table.cells[0].paragraphs[0].text, "표");
             assert_eq!(saved.document().sections[0].paragraphs[0].text, "앞뒤");
             saved.build_page_render_tree(0).expect("넘친 표도 그린다");

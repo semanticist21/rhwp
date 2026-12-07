@@ -508,7 +508,6 @@ impl DocumentCore {
             };
         // 한컴 12.30은 남은 폭이 없어도 표를 거절하지 않는다. 열마다 최소 폭에서 시작해 내용 폭만큼 넓혀 본문 밖으로 넘긴다.
         let available_width = available_width.max(i64::from(col_count)) as u32;
-        let default_col_width = available_width / col_count as u32;
         let default_row_height: u32 = 1000;
 
         let dimension = |pt: f64| {
@@ -528,6 +527,19 @@ impl DocumentCore {
                 )
             })
             .collect();
+        // 한컴 12.30은 폭을 준 열을 그대로 두고 폭이 없는 열을 내용 폭까지 줄인다(400pt+빈 열 → 40000+675).
+        // 폭이 없는 열은 남은 폭만 나눠 갖고, 남은 폭이 없으면 아래 내용 폭 예약이 넓힌다.
+        let declared_tracks = html_table_tracks(usize::from(col_count), &widths, 0)?;
+        let open_tracks = declared_tracks.iter().filter(|&&width| width == 0).count() as u64;
+        let rest = u64::from(available_width)
+            .saturating_sub(declared_tracks.iter().map(|&width| u64::from(width)).sum());
+        let default_col_width = (available_width / u32::from(col_count))
+            .min(
+                rest.checked_div(open_tracks)
+                    .unwrap_or(u64::MAX)
+                    .min(u64::from(u32::MAX)) as u32,
+            )
+            .max(1);
         let base_col_widths =
             html_table_tracks(usize::from(col_count), &widths, default_col_width)?;
         let mut col_widths = base_col_widths.clone();
@@ -550,11 +562,6 @@ impl DocumentCore {
             ));
         }
         let declared_width = dimension(parse_css_dimension_pt(&css, "width"));
-        let source_width = if floating {
-            total
-        } else {
-            declared_width.map_or(total, u64::from)
-        };
         // 클립보드의 원문 표시만으로 치수를 신뢰하지 않는다. rowspan 칸을 포함한 각 행이 선언 폭 안에 있어야 한다.
         let exact_width = if floating {
             true
@@ -582,20 +589,17 @@ impl DocumentCore {
         } else {
             false
         };
-        let target = if floating {
-            // 병합 셀이 차지한 공통 열의 합도 글줄 예산으로 줄이지 않는다.
-            u32::try_from(total)
-                .ok()
-                .filter(|&width| width <= i32::MAX as u32)
-                .ok_or_else(|| {
-                    crate::error::HwpError::RenderError("표의 너비가 너무 큽니다".into())
-                })?
-        } else if requested_width.is_finite() && requested_width > 0.0 {
-            (requested_width.round() as u32).min(available_width)
+        // 한컴 12.30은 선언한 표·셀 폭을 본문 폭으로 줄이지 않고 그대로 넘겨 붙인다(900pt → 90000).
+        let target = if !floating && requested_width.is_finite() && requested_width > 0.0 {
+            requested_width.round().min(f64::from(u32::MAX)) as u64
         } else {
-            total.min(u64::from(available_width)) as u32
-        }
-        .max(u32::from(col_count));
+            total
+        };
+        let target = u32::try_from(target)
+            .ok()
+            .filter(|&width| width <= i32::MAX as u32)
+            .ok_or_else(|| crate::error::HwpError::RenderError("표의 너비가 너무 큽니다".into()))?
+            .max(u32::from(col_count));
         // 최종 폭으로 셀·저장 바이트·줄 폭을 함께 만들어 저장 후에도 같은 너비를 쓴다.
         if total != u64::from(target) {
             let mut consumed = 0;
@@ -685,22 +689,9 @@ impl DocumentCore {
                         .unwrap_or(default_col_width)
                 })
                 .sum();
-            let base_width: u64 = base_col_widths
-                [usize::from(cp.col)..usize::from(cp.col + cp.col_span)]
-                .iter()
-                .map(|&width| u64::from(width))
-                .sum();
             if exact_width {
                 if let Some(own_width) = dimension(pc.width_pt) {
-                    if floating || source_width <= u64::from(available_width) {
-                        cell_width = own_width;
-                    } else if u64::from(own_width) != base_width {
-                        // 공통 열에 맞는 칸은 기존 폭 제한을 쓰고, 행별 다른 칸만 원문 비율로 줄인다.
-                        cell_width = ((u128::from(own_width) * u128::from(target)
-                            + u128::from(source_width) / 2)
-                            / u128::from(source_width))
-                        .clamp(1, u128::from(target)) as u32;
-                    }
+                    cell_width = own_width;
                 }
             }
             let row_height: u64 = (cp.row..cp.row + cp.row_span)

@@ -564,7 +564,7 @@ fn objects_marker_interleaves_one_floating_and_one_inline_control() {
 }
 
 #[test]
-fn float_table_width_and_cells_survive_while_unmarked_and_inline_tables_stay_bounded() {
+fn float_table_width_and_cells_survive_and_unmarked_and_inline_tables_keep_declared_width() {
     for dimensions in [(65009, 9901), (30000, 9901), (0, 0)] {
         let mut source = source(false);
         let (owner_para, table_index) = first_control(&source, false);
@@ -647,7 +647,8 @@ fn float_table_width_and_cells_survive_while_unmarked_and_inline_tables_stay_bou
             unreachable!()
         };
         assert!(table.common.treat_as_char);
-        assert!(table.common.width < 61003);
+        // 한컴 12.30처럼 본문보다 넓게 선언한 표도 줄이지 않는다.
+        assert_eq!(table.common.width, 61003);
         assert_eq!(
             table.cells.iter().map(|cell| cell.width).sum::<u32>(),
             table.common.width
