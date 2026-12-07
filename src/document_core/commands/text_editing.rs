@@ -227,7 +227,10 @@ pub(super) fn recalculate_cell_paragraph_vpos(
     let fragment_start = (1..=start_para)
         .rev()
         // 서식 편집 전에는 경계 표시가 없으므로 저장 줄의 원점 재시작도 읽는다.
-        .find(|&idx| cell_vpos_resets(&paragraphs[idx - 1], &paragraphs[idx]))
+        // 끼운 문단의 자리는 되감김이 아니다(끝 찾기와 같다).
+        .find(|&idx| {
+            ignore_reset_at != Some(idx) && cell_vpos_resets(&paragraphs[idx - 1], &paragraphs[idx])
+        })
         .unwrap_or(0);
     let stop_para = paragraphs
         .windows(2)

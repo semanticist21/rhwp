@@ -1647,12 +1647,14 @@ impl DocumentCore {
                 seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
             }
         }
+        // 새 표 문단 줄의 세로 자리 0은 저장 쪽 되감김이 아니라 아직 놓지 않은 자리다. 되감김으로 읽으면
+        // 사다리가 그 문단부터 다시 세어 줄이 0에 남고, 다시 연 문서가 그 자리에서 칸을 다음 쪽으로 넘긴다.
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
             parent_para_idx,
             path,
             cell_para_idx,
-            None,
+            Some(table_para_idx),
         );
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         if added_border_fill {
