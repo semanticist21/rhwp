@@ -222,6 +222,31 @@ fn cell_para_line_anchor_y(
 
 /// [#6114] 쪽 나눔이 허용되고 선언 높이가 쪽 규모인 칸.
 /// 이 칸의 그림-only TAC 줄만 페인트 높이로 조각 회계·흐름을 민다.
+/// 칸에 어울림(Square 계열) 떠 있는 그림·도형·표가 있는가. 있으면 칸 줄은 저장 `column_start`/폭을 따른다(#5818).
+pub(super) fn cell_has_square_float_object(cell: &crate::model::table::Cell) -> bool {
+    cell.paragraphs.iter().any(|p| {
+        p.controls.iter().any(|c| {
+            // 어울림 중첩 표도 같은 배제를 만든다(여권 발급 신청서 '배우자의
+            // 로마자 성' 칸: 상자 표 옆 안내문의 저장 cs=23596HU).
+            let common = match c {
+                Control::Picture(pic) => Some(&pic.common),
+                Control::Shape(shape) => Some(shape.common()),
+                Control::Table(table) => Some(&table.common),
+                _ => None,
+            };
+            common.is_some_and(|cm| {
+                !cm.treat_as_char
+                    && matches!(
+                        cm.text_wrap,
+                        crate::model::shape::TextWrap::Square
+                            | crate::model::shape::TextWrap::Tight
+                            | crate::model::shape::TextWrap::Through
+                    )
+            })
+        })
+    })
+}
+
 fn cell_is_page_split_candidate(
     cell: &crate::model::table::Cell,
     table: &crate::model::table::Table,
@@ -8215,28 +8240,8 @@ impl LayoutEngine {
         // 무시돼 글자가 로고 안쪽 32.8px 지점에서 시작). 중첩 복원을 위해
         // 이전 값을 보관했다가 루프 뒤 되돌린다.
         let prev_cell_square_float = self.cell_has_square_float.get();
-        let cell_square_float = cell.paragraphs.iter().any(|p| {
-            p.controls.iter().any(|c| {
-                // 어울림 중첩 표도 같은 배제를 만든다(여권 발급 신청서 '배우자의
-                // 로마자 성' 칸: 상자 표 옆 안내문의 저장 cs=23596HU).
-                let common = match c {
-                    Control::Picture(pic) => Some(&pic.common),
-                    Control::Shape(shape) => Some(shape.common()),
-                    Control::Table(table) => Some(&table.common),
-                    _ => None,
-                };
-                common.is_some_and(|cm| {
-                    !cm.treat_as_char
-                        && matches!(
-                            cm.text_wrap,
-                            crate::model::shape::TextWrap::Square
-                                | crate::model::shape::TextWrap::Tight
-                                | crate::model::shape::TextWrap::Through
-                        )
-                })
-            })
-        });
-        self.cell_has_square_float.set(cell_square_float);
+        self.cell_has_square_float
+            .set(cell_has_square_float_object(cell));
         let collapse_stored_wrap_spacers = self.profile.get().hwp5_stored_pagination_layout()
             && !table.common.treat_as_char
             && matches!(

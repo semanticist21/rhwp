@@ -274,3 +274,41 @@ fn a_picture_saved_by_hancom_sits_above_the_text_it_pushed_in_a_split_cell() {
         "그림 {picture}, 글 {text}"
     );
 }
+
+/// 한/글 12.30이 저장한 쪽에 걸친 칸(60줄, 38번 문단에 9600 너비 어울림 그림). 한컴은 그림이 앞 쪽 끝에
+/// 들어가지 않으면 앵커 줄과 그 뒤 줄을 앞 쪽에 전체 폭으로 두고 그림만 다음 쪽 칸 위끝에 놓는다. 다음 쪽
+/// 줄은 세로 자리를 0부터 다시 세고 그림 옆 줄은 그림 너비만큼 비켜난다. 그림은 한 번만 그린다.
+#[test]
+fn a_picture_hancom_moved_to_the_next_page_of_a_split_cell_opens_that_page() {
+    let doc = DocumentCore::from_bytes(include_bytes!(
+        "../fixtures/cell_split_picture/hancom-split-38.hwpx"
+    ))
+    .expect("견본");
+    let images = |page: u32| {
+        let layout: serde_json::Value =
+            serde_json::from_str(&doc.get_page_control_layout_native(page).expect("배치"))
+                .expect("JSON");
+        layout["controls"]
+            .as_array()
+            .expect("개체")
+            .iter()
+            .filter(|control| control["type"] == "image")
+            .count()
+    };
+    assert_eq!((images(0), images(1)), (0, 1), "그림은 다음 쪽에만 있다");
+    let first = page_flow(&doc, 0).1;
+    assert!(
+        first.iter().any(|line| line.0 == 39 && line.1.abs() <= 20)
+            && first.iter().all(|line| line.0 <= 39 && line.1.abs() <= 20),
+        "앞 쪽은 39번 문단까지 전체 폭이다 {first:?}"
+    );
+    let next = page_flow(&doc, 1).1;
+    for row in [(40, 9600, 0), (45, 9600, 8000), (46, 0, 9600)] {
+        assert!(
+            next.iter().any(|line| line.0 == row.0
+                && (line.1 - row.1).abs() <= 20
+                && (line.2 - row.2).abs() <= 20),
+            "{row:?}가 없다 {next:?}"
+        );
+    }
+}

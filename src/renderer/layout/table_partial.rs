@@ -2020,6 +2020,10 @@ impl LayoutEngine {
                     meta.clip = true;
                 }
             }
+            // 쪽에 걸친 칸 줄도 어울림 개체 옆 저장 자리를 따른다(일반 표 경로와 같은 신호, #5818).
+            let prev_cell_square_float = self.cell_has_square_float.get();
+            self.cell_has_square_float
+                .set(super::table_layout::cell_has_square_float_object(cell));
             let line_ranges: Option<Vec<(usize, usize)>> = cut_units
                 .map(|(su, eu)| self.cell_line_ranges_from_cut(cell, table, styles, su, eu));
             let authenticated_hwpx_frame =
@@ -3999,6 +4003,14 @@ impl LayoutEngine {
                     for (ctrl_idx, ctrl) in source_controls.iter().enumerate() {
                         match ctrl {
                             Control::Picture(pic) => {
+                                // 다음 조각으로 넘어간 그림은 그 조각을 여는 문단과 함께 아래에서 그린다.
+                                if crate::renderer::height_measurer::stored_square_picture_deferred_to(
+                                    cell, cp_idx, ctrl_idx,
+                                )
+                                .is_some()
+                                {
+                                    continue;
+                                }
                                 // 보완 paint도 원본 줄 창의 그림 소유를 소비한다.
                                 // 앞 공백 줄만 선택된 조각은 뒤 줄의 TAC 그림을 그리지 않는다.
                                 if pic.common.treat_as_char
@@ -6794,6 +6806,92 @@ impl LayoutEngine {
                 }
             }
 
+            // 한컴이 다음 조각 위끝으로 넘긴 칸 그림은 그 조각을 여는 문단과 함께 그린다. 앵커 문단은 앞 조각에
+            // 남고, 앞 조각은 이 그림을 그리지 않는다(그 조각에는 그림의 흐름 유닛이 없다).
+            if let Some(ranges) = line_ranges.as_ref().filter(|_| !is_repeated_header_cell) {
+                for (pi, para) in cell.paragraphs.iter().enumerate() {
+                    for (ci, control) in para.controls.iter().enumerate() {
+                        let Control::Picture(pic) = control else {
+                            continue;
+                        };
+                        let Some(opening) =
+                            crate::renderer::height_measurer::stored_square_picture_deferred_to(
+                                cell, pi, ci,
+                            )
+                        else {
+                            continue;
+                        };
+                        if !ranges
+                            .get(opening)
+                            .is_some_and(|&(start, end)| start == 0 && end > 0)
+                        {
+                            continue;
+                        }
+                        let pic_w = hwpunit_to_px(pic.common.width as i32, self.dpi);
+                        let pic_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
+                        let alignment = styles
+                            .para_styles
+                            .get(para.para_shape_id as usize)
+                            .map_or(Alignment::Left, |style| style.alignment);
+                        let (pic_x, pic_y) = self.compute_object_position(
+                            &pic.common,
+                            pic_w,
+                            pic_h,
+                            &inner_area,
+                            &inner_area,
+                            &inner_area,
+                            &inner_area,
+                            cell_y + pad_top,
+                            alignment,
+                        );
+                        let mut placed = pic.clone();
+                        placed.common.horizontal_offset = 0;
+                        placed.common.vertical_offset = 0;
+                        placed.common.horz_align = crate::model::shape::HorzAlign::Left;
+                        placed.common.vert_align = crate::model::shape::VertAlign::Top;
+                        let context = if let Some(context) = enclosing_cell_ctx {
+                            let mut context = context.clone();
+                            if let Some(last) = context.path.last_mut() {
+                                last.cell_index = cell_idx;
+                                last.cell_para_index = pi;
+                                last.text_direction = cell.text_direction;
+                            }
+                            context
+                        } else {
+                            CellContext {
+                                in_textbox: false,
+                                parent_para_index: para_index,
+                                path: vec![CellPathEntry {
+                                    control_index,
+                                    cell_index: cell_idx,
+                                    cell_para_index: pi,
+                                    text_direction: cell.text_direction,
+                                }],
+                            }
+                        };
+                        self.layout_picture(
+                            tree,
+                            &mut cell_node,
+                            &placed,
+                            &LayoutRect {
+                                x: pic_x,
+                                y: pic_y,
+                                width: pic_w,
+                                height: pic_h,
+                            },
+                            bin_data_content,
+                            Alignment::Left,
+                            Some(section_index),
+                            Some(para_index),
+                            Some(ci),
+                            Some(&context),
+                            styles,
+                        );
+                    }
+                }
+            }
+
+            self.cell_has_square_float.set(prev_cell_square_float);
             table_node.children.push(cell_node);
             table_node.children.extend(cell_diagonals);
         }

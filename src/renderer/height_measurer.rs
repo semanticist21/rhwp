@@ -184,6 +184,29 @@ fn stored_square_picture_wrap_anchor_for_control(
     control_idx: usize,
     target_para_idx: Option<usize>,
 ) -> Option<crate::renderer::pagination::WrapAnchorRef> {
+    stored_square_picture_wrap(cell, para_idx, control_idx, target_para_idx)
+        .map(|(anchor, _)| anchor)
+}
+
+/// 한컴이 다음 조각 위끝으로 넘긴 저장 `Square` 그림이면 그 조각을 여는 문단.
+///
+/// 한컴 12.30은 쪽에 걸친 칸에서 앵커 줄 아래로 그림이 다 들어가지 않으면 앵커 줄과 그 뒤 줄은 앞 조각에
+/// 그대로 두고 그림만 다음 조각 위끝(+세로 오프셋)에 놓는다. 저장 줄은 새 조각에서 세로 자리를 0부터 다시
+/// 세고 그림 옆 줄을 좁힌다(`hc-split38.hwpx`).
+pub(crate) fn stored_square_picture_deferred_to(
+    cell: &crate::model::table::Cell,
+    para_idx: usize,
+    control_idx: usize,
+) -> Option<usize> {
+    stored_square_picture_wrap(cell, para_idx, control_idx, None).and_then(|(_, deferred)| deferred)
+}
+
+fn stored_square_picture_wrap(
+    cell: &crate::model::table::Cell,
+    para_idx: usize,
+    control_idx: usize,
+    target_para_idx: Option<usize>,
+) -> Option<(crate::renderer::pagination::WrapAnchorRef, Option<usize>)> {
     let para = cell.paragraphs.get(para_idx)?;
     let Control::Picture(picture) = para.controls.get(control_idx)? else {
         return None;
@@ -211,10 +234,10 @@ fn stored_square_picture_wrap_anchor_for_control(
             && !seg.is_empty_segment()
             && seg.line_height > 0
     })?;
-    let object_top = i64::from(anchor.vertical_pos)
+    let mut object_top = i64::from(anchor.vertical_pos)
         + i64::from(signed_hwpunit(common.vertical_offset))
         - i64::from(common.margin.top);
-    let object_bottom = object_top
+    let mut object_bottom = object_top
         + i64::from(common.height)
         + i64::from(common.margin.top)
         + i64::from(common.margin.bottom);
@@ -229,6 +252,7 @@ fn stored_square_picture_wrap_anchor_for_control(
     }
 
     let mut target = None;
+    let mut deferred = None;
     let mut previous_top = anchor.vertical_pos;
     for (candidate_idx, candidate) in cell.paragraphs.iter().enumerate().skip(para_idx) {
         let Some(first) = candidate
@@ -238,9 +262,18 @@ fn stored_square_picture_wrap_anchor_for_control(
         else {
             break;
         };
-        // A stored vpos reset starts another fragment, not a continuation of
-        // this picture's wrap band even when its coordinates happen to match.
+        // 그림 띠 안에서 저장 줄이 새 조각으로 되감기면 한컴이 그림을 그 조각 위끝으로 넘긴 것이다. 띠를
+        // 새 조각 원점으로 옮겨 그 옆 줄을 찾는다. 그 밖의 되감김은 다른 조각이라 이 그림의 띠가 아니다.
         if candidate_idx > para_idx
+            && deferred.is_none()
+            && first.vertical_pos < previous_top
+            && i64::from(previous_top) < object_bottom
+        {
+            let shift = i64::from(first.vertical_pos) - i64::from(anchor.vertical_pos);
+            object_top += shift;
+            object_bottom += shift;
+            deferred = Some(candidate_idx);
+        } else if candidate_idx > para_idx
             && (first.vertical_pos < previous_top || i64::from(first.vertical_pos) >= object_bottom)
         {
             break;
@@ -272,7 +305,7 @@ fn stored_square_picture_wrap_anchor_for_control(
     if target_para_idx.is_some_and(|target_idx| target_idx != target) {
         return None;
     }
-    Some(result)
+    Some((result, deferred))
 }
 
 /// 셀 문단에 적용할 저장 `Square` 그림 어울림 anchor를 찾는다.
