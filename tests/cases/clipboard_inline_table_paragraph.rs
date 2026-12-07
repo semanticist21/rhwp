@@ -409,51 +409,39 @@ fn marked_table_at_start_keeps_alignment_without_changing_a_nonempty_host() {
 }
 
 #[test]
-fn marked_paragraph_table_width_respects_its_own_margins_and_rolls_back_no_space() {
+fn marked_paragraph_table_width_respects_its_own_margins_and_overflows_without_space() {
     // 새 표는 한컴처럼 바깥 여백 283×2를 둔다. 남은 폭이 "표" 한 글자 칸(1992)보다 넓도록
-    // 문단 여백 390pt를 쓴다.
-    for margin in ["390pt", "500pt"] {
+    // 문단 여백 390pt를 쓴다. 남은 폭이 없으면 한컴 12.30처럼 거절하지 않고 본문 밖으로 넘긴다.
+    for margin in ["390pt", "400pt", "500pt"] {
         let mut core = blank();
-        let before = core.export_hwp_native().unwrap();
         let html = format!(
             r#"<div data-rhwp-paragraph="inline" style="margin-left:{margin}"><span>앞</span><table style="width:100pt;padding:0"><tr><td>표</td></tr></table><span>뒤</span></div>"#
         );
-        let result = core.paste_html_native(0, 0, 0, &html);
-        if margin == "500pt" {
-            assert!(result.is_err());
-            assert_eq!(core.export_hwp_native().unwrap(), before);
-        } else {
-            result.unwrap();
-            for saved in std::iter::once(&core).chain(saved(&core).iter()) {
-                let (_, _, table) = first_table(saved);
-                assert!(
-                    table.common.width
-                        + table.outer_margin_left as u32
-                        + table.outer_margin_right as u32
-                        <= 42520 - 39000,
-                    "표 폭 {} + 바깥 여백 {} {}",
-                    table.common.width,
-                    table.outer_margin_left,
-                    table.outer_margin_right
-                );
-                assert_eq!(saved.document().sections[0].paragraphs[0].text, "앞뒤");
+        core.paste_html_native(0, 0, 0, &html).unwrap();
+        for saved in std::iter::once(&core).chain(saved(&core).iter()) {
+            let (_, _, table) = first_table(saved);
+            let occupied = table.common.width
+                + table.outer_margin_left as u32
+                + table.outer_margin_right as u32;
+            if margin == "390pt" {
+                assert!(occupied <= 42520 - 39000, "표 폭 {occupied}");
+            } else {
+                assert!(table.common.width > 0, "{margin}: 표 폭 {occupied}");
             }
+            assert_eq!(table.cells[0].paragraphs[0].text, "표");
+            assert_eq!(saved.document().sections[0].paragraphs[0].text, "앞뒤");
+            saved.build_page_render_tree(0).expect("넘친 표도 그린다");
         }
     }
 
-    // 기본 셀 여백과 한 글자의 최소 폭은 1992HU로, 남은 1954HU를 넘는다.
-    // 앞서 등록한 서식·그림까지 포함해 실패한 붙이기는 문서와 이벤트를 바꾸지 않는다.
+    // 기본 셀 여백과 한 글자의 최소 폭은 1992HU로, 남은 1954HU를 넘는다. 한컴처럼 표를 넘겨 붙인다.
     let mut core = blank();
-    let before = core.export_hwp_native().unwrap();
-    let model = format!("{:?}", core.document());
-    let events = core.serialize_event_log();
     let html = format!(
         r#"<p style="color:#123456"><img src="{PNG}" width="1" height="1">등록</p><div data-rhwp-paragraph="inline" style="margin-left:400pt"><span>앞</span><table style="width:100pt"><tr><td>표</td></tr></table><span>뒤</span></div>"#
     );
-    assert!(core.paste_html_native(0, 0, 0, &html).is_err());
-    assert_eq!(format!("{:?}", core.document()), model);
-    assert_eq!(core.serialize_event_log(), events);
-    assert_eq!(core.export_hwp_native().unwrap(), before);
+    core.paste_html_native(0, 0, 0, &html).unwrap();
+    let (_, _, table) = first_table(&core);
+    assert!(table.common.width >= 1992, "표 폭 {}", table.common.width);
 }
 
 #[test]

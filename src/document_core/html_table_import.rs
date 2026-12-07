@@ -506,12 +506,8 @@ impl DocumentCore {
             } else {
                 width as i64 - paragraph_margin - outer_width
             };
-        if available_width < i64::from(col_count) {
-            return Err(crate::error::HwpError::refusal(
-                "표를 넣을 가로 공간이 부족합니다. 문단이나 셀의 여백을 줄여 주세요",
-            ));
-        }
-        let available_width = available_width as u32;
+        // 한컴 12.30은 남은 폭이 없어도 표를 거절하지 않는다. 열마다 최소 폭에서 시작해 내용 폭만큼 넓혀 본문 밖으로 넘긴다.
+        let available_width = available_width.max(i64::from(col_count)) as u32;
         let default_col_width = available_width / col_count as u32;
         let default_row_height: u32 = 1000;
 

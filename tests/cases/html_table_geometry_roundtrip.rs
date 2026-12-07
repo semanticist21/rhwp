@@ -535,8 +535,7 @@ fn css_padding_and_spacing_keep_zero_clamp_large_values_and_ignore_invalid_value
         assert!(!table.cells[0].apply_inner_margin, "{invalid}");
     }
     for large in ["327.68pt", "500px"] {
-        // 양쪽 모두 i16::MAX면 칸 최소 폭이 단 폭을 넘어 최상위 글줄 예산에서 거절된다.
-        // 왼쪽만 큰 값으로 두어 상한 처리를 들어갈 자리가 있는 표에서 확인한다.
+        // 양쪽 모두 i16::MAX면 칸 최소 폭이 단 폭을 넘는다. 왼쪽만 큰 값으로 두어 상한을 확인한다.
         let flat = import(&format!(
             r#"<table style="width:1000pt;padding:0pt 0pt 0pt {large}"><tr><td>칸</td></tr></table>"#
         ));
@@ -556,12 +555,20 @@ fn css_padding_and_spacing_keep_zero_clamp_large_values_and_ignore_invalid_value
                     String::new()
                 },
             );
-            let error = blank()
-                .paste_html_native(0, 0, 0, &html)
-                .expect_err("nested table has no room");
+            // 안쪽 표를 넣을 폭이 없어도 한컴 12.30처럼 거절하지 않고 바깥 열을 넓혀 본문 밖으로 넘긴다.
+            let core = import(&html);
+            let (_, _, outer) = table(&core);
             assert!(
-                error.to_string().contains("가로 공간이 부족합니다"),
-                "{target}: {large}: {error}"
+                outer.common.width > 42520,
+                "{target}: {large}: {}",
+                outer.common.width
+            );
+            assert!(
+                outer.cells[0]
+                    .paragraphs
+                    .iter()
+                    .any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_)))),
+                "{target}: {large}: 안쪽 표를 남긴다"
             );
         }
     }

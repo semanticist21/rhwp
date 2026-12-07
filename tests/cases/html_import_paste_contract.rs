@@ -87,21 +87,52 @@ fn pasted_tables_fit_the_column_and_paragraph_margins() {
 }
 
 #[test]
-fn nested_html_tables_use_the_rendered_padding_and_reject_missing_space() {
+fn wide_html_tables_overflow_the_body_instead_of_refusing() {
+    // 한컴 12.30(Mac)은 끊을 수 없는 긴 낱말이 든 열 10개 HTML 표를 낱말 폭(열 17896HU, 표 178960HU)으로
+    // 넓혀 본문(42520HU) 밖으로 넘겨 붙인다. 거절하지 않고 같은 열 수와 글을 저장 후에도 남긴다.
+    let row = (0..10)
+        .map(|i| format!("<td>ABCDEFGHIJKLMNOPQRSTUVWXYZ{i}</td>"))
+        .collect::<String>();
+    let core = paste_html(&format!(
+        r#"<table border="1"><tr>{row}</tr><tr>{row}</tr></table>"#
+    ));
+    for bytes in [
+        core.export_hwp_native().expect("HWP"),
+        core.export_hwpx_native().expect("HWPX"),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).expect("reopen");
+        let table = paragraphs(&reopened)
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|c| match c {
+                Control::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("table");
+        assert_eq!((table.row_count, table.col_count), (2, 10));
+        assert!(table.common.width > 42520, "표 폭 {}", table.common.width);
+        assert!(table.cells[9].paragraphs[0]
+            .text
+            .starts_with("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+        reopened
+            .build_page_render_tree(0)
+            .expect("넘친 표도 그린다");
+    }
+}
+
+#[test]
+fn nested_html_tables_use_the_rendered_padding_and_overflow_missing_space() {
     for padding in ["", "padding:20px", "padding:500px"] {
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().expect("blank");
-        let before = core.export_hwp_native().expect("before");
         let html = format!(
             r#"<p style="font-weight:bold">앞</p><table style="width:200px;{padding}"><tr><td>바깥<table><tr><td>안쪽</td></tr></table></td></tr></table>"#
         );
-        let result = core.paste_html_native(0, 0, 0, &html);
+        core.paste_html_native(0, 0, 0, &html)
+            .expect("안쪽 폭이 없어도 한컴 12.30처럼 표를 넘겨 붙인다");
         if padding == "padding:500px" {
-            assert!(result.is_err(), "안쪽 폭이 없으면 원문을 보존하고 거절한다");
-            assert_eq!(core.export_hwp_native().expect("after"), before);
             continue;
         }
-        result.expect("nested paste");
         for bytes in [
             core.export_hwp_native().expect("HWP"),
             core.export_hwpx_native().expect("HWPX"),
