@@ -75,6 +75,60 @@ impl DocumentCore {
         }
     }
 
+    /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`has_reflowed_cell_text`]).
+    fn body_table_reflowed(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        table: &Table,
+    ) -> bool {
+        has_reflowed_cell_text(table)
+            || self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx)
+    }
+
+    /// 저장할 때 적을 본문 표 하나의 넘친 높이. 넘치지 않았거나 다시 짠 칸이 없으면 None이다.
+    pub(crate) fn body_table_grown_height_with_storage<S: crate::storage::Storage>(
+        &self,
+        section_idx: usize,
+        paragraph: &Paragraph,
+        para_idx: usize,
+        control_idx: usize,
+        table: &Table,
+        storage: &S,
+    ) -> Result<Option<u32>, S::Error> {
+        let profile = self.effective_layout_profile();
+        let reflowed = self.body_table_reflowed(section_idx, para_idx, control_idx, table);
+        let content = self
+            .measured_tables
+            .get(section_idx)
+            .and_then(|tables| {
+                tables.iter().find(|m| {
+                    m.para_index == para_idx && m.control_index == control_idx
+                })
+            })
+            .filter(|_| reflowed)
+            .map(|measured| {
+                // 같은 저장 host의 수직 프레임이 유지된 편집은 화면이
+                // 수용한 닫힌 끝 행을 저장한다. 원시 셀 최소높이의 합으로
+                // 그 여유를 다시 늘리지 않는다. 실제 줄 재배치는 기존 성장
+                // 경로가 소유하며, 내용 하한·span·되감김은 공통 helper가 검증한다.
+                let closed = if profile.hwp5_stored_pagination_layout()
+                    && !self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx)
+                    && crate::renderer::float_placement::stored_inline_host_has_separate_float_frame(paragraph, table)
+                {
+                    crate::renderer::height_measurer::fit_measured_table_declared_tail_to_declared_height_with_storage(
+                        measured, table, self.dpi, storage,
+                    )?
+                } else {
+                    None
+                };
+                Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
+            })
+            .transpose()?;
+        Ok(content.and_then(|value| grown(table.common.height, value)))
+    }
+
     /// 본문은 현재 측정 결과를 재사용한다. 자식 표도 같은 정책으로 재며, 편집한
     /// 내용이 없는 표의 원본 높이를 다시 쓰지 않는다. 셀의 선언 높이는 보존한다.
     pub(super) fn grown_table_heights_with_storage<S: crate::storage::Storage>(
@@ -82,7 +136,6 @@ impl DocumentCore {
         storage: &S,
     ) -> Result<Vec<Option<u32>>, S::Error> {
         let mut out = storage.vec(0)?;
-        let profile = self.effective_layout_profile();
         let measurer = self.table_content_measurer();
         for (section_idx, section) in self.document.sections.iter().enumerate() {
             for (para_idx, paragraph) in section.paragraphs.iter().enumerate() {
@@ -90,39 +143,17 @@ impl DocumentCore {
                     let Control::Table(table) = control else {
                         continue;
                     };
-                    let reflowed = has_reflowed_cell_text(table)
-                        || self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx);
-                    let content = self
-                        .measured_tables
-                        .get(section_idx)
-                        .and_then(|tables| {
-                            tables.iter().find(|m| {
-                                m.para_index == para_idx && m.control_index == control_idx
-                            })
-                        })
-                        .filter(|_| reflowed)
-                        .map(|measured| {
-                            // 같은 저장 host의 수직 프레임이 유지된 편집은 화면이
-                            // 수용한 닫힌 끝 행을 저장한다. 원시 셀 최소높이의 합으로
-                            // 그 여유를 다시 늘리지 않는다. 실제 줄 재배치는 기존 성장
-                            // 경로가 소유하며, 내용 하한·span·되감김은 공통 helper가 검증한다.
-                            let closed = if profile.hwp5_stored_pagination_layout()
-                                && !self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx)
-                                && crate::renderer::float_placement::stored_inline_host_has_separate_float_frame(paragraph, table)
-                            {
-                                crate::renderer::height_measurer::fit_measured_table_declared_tail_to_declared_height_with_storage(
-                                    measured, table, self.dpi, storage,
-                                )?
-                            } else {
-                                None
-                            };
-                            Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
-                        })
-                        .transpose()?;
-                    storage.push(
-                        &mut out,
-                        content.and_then(|value| grown(table.common.height, value)),
+                    let reflowed =
+                        self.body_table_reflowed(section_idx, para_idx, control_idx, table);
+                    let grown = self.body_table_grown_height_with_storage(
+                        section_idx,
+                        paragraph,
+                        para_idx,
+                        control_idx,
+                        table,
+                        storage,
                     )?;
+                    storage.push(&mut out, grown)?;
                     self.push_nested_grown_heights_with_storage(
                         &table.cells,
                         reflowed,

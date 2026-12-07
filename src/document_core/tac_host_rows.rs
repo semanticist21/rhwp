@@ -141,6 +141,40 @@ impl DocumentCore {
         object_growth: f64,
         shrank: bool,
     ) -> f64 {
+        // 다시 짠 칸 내용이 표 높이를 넘으면 저장할 때 적을 높이(`grown_table_heights`)를 지금 적는다. 낡은
+        // 높이로 쪽을 나누면 세션 쪽 나눔이 저장해 다시 연 문서와 달라진다(칸 안 표가 쪽에 걸리는 자리).
+        let grown = self.document.sections[section_idx]
+            .paragraphs
+            .get(para_idx)
+            .and_then(|paragraph| match paragraph.controls.get(control_idx) {
+                // ponytail: 글자처럼 취급한 표는 그 줄 높이를 `sync_tac_host_row`가 맞추므로 여기서 키우지 않는다.
+                Some(Control::Table(table))
+                    if !is_page_square(&table.common) && !table.common.treat_as_char =>
+                {
+                    match self.body_table_grown_height_with_storage(
+                        section_idx,
+                        paragraph,
+                        para_idx,
+                        control_idx,
+                        table,
+                        &crate::storage::Unbounded,
+                    ) {
+                        Ok(value) => value.map(|height| (table.common.height, height)),
+                        Err(never) => match never {},
+                    }
+                }
+                _ => None,
+            });
+        if let Some((declared, height)) = grown {
+            if let Control::Table(table) =
+                &mut self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx]
+            {
+                table.sync_ctrl_height(height);
+            }
+            self.mark_paragraph_dirty(section_idx, para_idx);
+            self.mark_section_dirty(section_idx);
+            return hwpunit_to_px(height as i32 - declared as i32, self.dpi);
+        }
         let profile = self.effective_layout_profile();
         let Some(current) = self
             .measured_sections
