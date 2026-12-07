@@ -2270,6 +2270,13 @@ pub(crate) fn whitespace_follows_block_table(para: &Paragraph) -> bool {
 
 /// 제한 없는 문단 기준 자리차지 개체는 셀 내용 clip 밖에서도 그린다.
 /// 실제 개체 주소는 CellContext로 보존하며 부모 글줄의 clip은 유지한다.
+/// 칸 안 개체의 세로 기준이 `쪽`·`종이`이면 칸이 아니라 현재 쪽에서 위치를 잰다.
+/// 한/글 2020 Print(#9833 0254 12쪽)는 중첩 표 제목 칸에 둔 종이 기준 차트 그림을
+/// 저장 오프셋 그대로 용지 좌표에 그린다. 글자처럼 취급 개체는 줄 흐름을 따른다.
+pub(crate) fn page_anchored_cell_object(common: &CommonObjAttr) -> bool {
+    !common.treat_as_char && matches!(common.vert_rel_to, VertRelTo::Paper | VertRelTo::Page)
+}
+
 pub(crate) fn unrestricted_cell_float(common: &CommonObjAttr) -> bool {
     !common.treat_as_char
         && !common.flow_with_text
@@ -2339,6 +2346,20 @@ pub(crate) fn table_body_height_with_declared_floor(table: &Table, measured: f64
 /// 자리차지 개체가 흐름에 추가하는 문단 기준 앞 공간.
 /// 음수 오프셋은 앞 공간을 만들지 않는다. 셀의 가운데 정렬도 이 점유 프레임을
 /// 소비하므로 음수 저장값을 별도의 정렬 이동으로 다시 적용하지 않는다.
+/// [#8688] 빈 문단의 저장 글줄이 문단 기준 자리차지 그림 아래로 밀려 따로 한 줄을 차지하는가.
+/// 한/글 2024 Print 합성(오프셋 0, 저장 줄 1100HU·폭 40932HU, 그림 39249HU): 1행 표의 행 =
+/// 안 여백 + 그림 + 글줄. 오프셋이 줄 높이 이상이면(#4138, 2202HU) 글줄은 그림 위 공간에
+/// 놓인다. 저장 줄 폭이 0이거나(exam_science 4쪽, #6660) 줄이 그림 높이를 덮으면 줄은 그림
+/// 자리에 흡수된다.
+pub(crate) fn topbottom_host_line_below(
+    line: &crate::model::paragraph::LineSeg,
+    common: &CommonObjAttr,
+) -> bool {
+    line.segment_width > 0
+        && topbottom_flow_vertical_offset_hu(common) < line.line_height
+        && line.line_height < signed_hwpunit(common.height)
+}
+
 pub(crate) fn topbottom_flow_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
     signed_hwpunit(common.vertical_offset).max(0)
 }
@@ -3071,6 +3092,13 @@ pub(crate) fn stored_picture_cell_flow(
             }
             has_picture = true;
             end = end.max(origin.checked_add(picture_end)?);
+            if topbottom_host_line_below(line, common) {
+                end = end.max(
+                    origin
+                        .checked_add(picture_end)?
+                        .checked_add(line.line_height)?,
+                );
+            }
         }
         offsets.push(control_offsets);
     }
@@ -11138,7 +11166,7 @@ fn native_folded_empty_rowbreak_host_advance_hu(
     table: &Table,
     next: &Paragraph,
 ) -> Option<i32> {
-    rowbreak_empty_host_line_advance_hu(native_hwp5_layout, para, table, next, true)
+    rowbreak_empty_host_line_advance_hu(native_hwp5_layout, para, table, next, true, 0)
 }
 
 /// 여러 쪽으로 나뉜 빈 host RowBreak 표가 **끝난 뒤** 흐름에 남는 host 줄 전진량.
@@ -11155,8 +11183,16 @@ pub(crate) fn split_rowbreak_empty_host_terminal_line_advance_hu(
     para: &Paragraph,
     table: &Table,
     next_para: Option<&Paragraph>,
+    host_spacing_after_hu: i32,
 ) -> Option<i32> {
-    rowbreak_empty_host_line_advance_hu(native_hwp5_layout, para, table, next_para?, false)
+    rowbreak_empty_host_line_advance_hu(
+        native_hwp5_layout,
+        para,
+        table,
+        next_para?,
+        false,
+        host_spacing_after_hu,
+    )
 }
 
 fn rowbreak_empty_host_line_advance_hu(
@@ -11165,7 +11201,11 @@ fn rowbreak_empty_host_line_advance_hu(
     table: &Table,
     next: &Paragraph,
     leading_offset_contract: bool,
+    host_spacing_after_hu: i32,
 ) -> Option<i32> {
+    let cell_break_tail = !leading_offset_contract
+        && host_spacing_after_hu > 0
+        && table.layout_page_break() == TablePageBreak::CellBreak;
     let has_non_whitespace_text = |paragraph: &Paragraph| {
         paragraph
             .text
@@ -11177,7 +11217,7 @@ fn rowbreak_empty_host_line_advance_hu(
         || !is_para_topbottom_float(&table.common)
         || has_non_whitespace_text(para)
         || !matches!(table.common.vert_rel_to, VertRelTo::Para)
-        || !matches!(table.layout_page_break(), TablePageBreak::RowBreak)
+        || (!cell_break_tail && table.layout_page_break() != TablePageBreak::RowBreak)
         || (leading_offset_contract && signed_hwpunit(table.common.vertical_offset) <= 0)
         || para
             .controls
@@ -11225,7 +11265,13 @@ fn rowbreak_empty_host_line_advance_hu(
         .iter()
         .find(|seg| seg.tag & 0x80000000 == 0 && seg.line_height > 0)?
         .vertical_pos;
-    if (next_vpos - host_seg.vertical_pos - advance).abs() > 1 {
+    let residual = i64::from(next_vpos) - i64::from(host_seg.vertical_pos) - i64::from(advance);
+    // 이어받은 표 뒤의 공백 host 줄은 원래 문단 뒤 간격까지 저장할 수 있다
+    // (농업직업교육 보고서 153쪽: 620 = 줄 300 + 줄간격 120 + 문단 뒤 200HU).
+    // 문단 뒤 간격은 호출부가 이미 소비하므로 여기서는 줄의 전진만 반환한다.
+    let has_saved_after =
+        cell_break_tail && (residual - i64::from(host_spacing_after_hu)).abs() <= 1;
+    if !has_saved_after && (cell_break_tail || residual.abs() > 1) {
         return None;
     }
     Some(advance)

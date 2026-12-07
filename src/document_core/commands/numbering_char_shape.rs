@@ -26,7 +26,10 @@ impl DocumentCore {
                 "번호 수준 {level} 범위 초과"
             )));
         }
-        let id = json.map_or(u32::MAX, |json| self.head_char_shape_id(json));
+        let id = match json {
+            None => u32::MAX,
+            Some(json) => self.head_char_shape_id(json)?,
+        };
         let numbering = &mut self.document.doc_info.numberings[index];
         numbering.heads[level].char_shape_id = id;
         // HWPX 원본 수준 구간은 그대로 다시 쓰므로 그 수준의 글자 모양 참조도 고친다.

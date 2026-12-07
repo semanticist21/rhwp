@@ -1247,6 +1247,15 @@ pub struct ParaShapeMods {
     pub border_ignore_margin: Option<bool>,
 }
 
+/// HWPX `breakLatinWord`의 라틴 줄나눔 단위를 HWP5 속성 비트 값으로 바꾼다.
+pub(crate) fn latin_break_unit_from_hwpx(value: &str) -> u32 {
+    match value {
+        "HYPHENATION" => 1,
+        "BREAK_WORD" => 2,
+        _ => 0,
+    }
+}
+
 impl ParaShapeMods {
     /// 기존 ParaShape에 수정사항을 적용한 새 ParaShape를 반환한다.
     pub fn apply_to(&self, base: &ParaShape) -> ParaShape {
@@ -1323,8 +1332,15 @@ impl ParaShapeMods {
         }
         if let Some(v) = self.english_break_unit {
             ps.attr1 = (ps.attr1 & !(0x03 << 5)) | ((v as u32 & 0x03) << 5);
-            // 명시 편집은 새 비트가 기준이다. 이전 HWPX 원문이 저장 값을 덮어쓰지 않게 해제한다.
-            ps.break_latin_word = None;
+            // HWPX 원문 `breakLatinWord`는 두 저장기가 attr1보다 앞세운다. 편집한 값으로 맞춘다.
+            if let Some(text) = ps.break_latin_word.as_mut() {
+                *text = match v & 0x03 {
+                    1 => "HYPHENATION",
+                    2 => "BREAK_WORD",
+                    _ => "KEEP_WORD",
+                }
+                .to_string();
+            }
         }
         if let Some(v) = self.korean_break_unit {
             ps.attr1 = (ps.attr1 & !(0x01 << 7)) | ((v as u32 & 0x01) << 7);

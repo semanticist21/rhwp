@@ -4532,6 +4532,40 @@ impl TypesetEngine {
         if let Some(prefix) = marker_prefix {
             st.advance_flow_by(prefix.advance);
         }
+        // HWPX에 보존된 본문이나 공백 줄은 표의 합성 앵커와 다르다. 같은 저장
+        // 사다리에서 앞 줄과 표 줄의 점유가 정확히 이어지면 2024 인쇄에서도
+        // 앞 줄을 소비해야 한다 (tac-img-02.hwpx 45·53쪽).
+        let preserves_stored_prefix = st.profile.hangul2024_layout()
+            && st.profile.hwpx_stored_layout()
+            && !st.profile.session_edited()
+            && !para.text.is_empty()
+            && !para.stored_text_partition_is_dirty()
+            && !para.cell_format_vpos_dirty
+            && !self.render_normalization.table_text_reflowed(table)
+            && table.common.treat_as_char
+            && table.caption.is_none()
+            && matches!(para.controls.as_slice(), [Control::Table(_)])
+            && tac_seg_idx > 0
+            && tac_seg_idx + 1 == para.line_segs.len()
+            && crate::renderer::layout::control_line_seg_index(para, ctrl_idx) == Some(tac_seg_idx)
+            && para.line_segs.last().is_some_and(|line| {
+                !is_synthetic_line_seg(line)
+                    && i64::from(line.line_height)
+                        == i64::from(table.common.height)
+                            + i64::from(table.outer_margin_top)
+                            + i64::from(table.outer_margin_bottom)
+            })
+            && para.line_segs.windows(2).all(|pair| {
+                let before = &pair[0];
+                let after = &pair[1];
+                !is_synthetic_line_seg(before)
+                    && before.line_height > 0
+                    && before.line_height == before.text_height
+                    && i64::from(before.vertical_pos)
+                        + i64::from(before.line_height)
+                        + i64::from(before.line_spacing)
+                        == i64::from(after.vertical_pos)
+            });
         // 다중 TAC 표: LINE_SEG 기반 개별 높이 계산
         let table_height = if tac_count > 1 {
             // [#2322] 마지막 TAC 판정은 개수 기반(prior_tac) — tac_seg_idx 는
@@ -4617,7 +4651,17 @@ impl TypesetEngine {
             // 쓰면 이전 쪽에 남은 선행 줄(전면 tac 그림 등)의 높이가 새 쪽에
             // 유령 계상되어 후속 문단을 한 쪽 더 밀어낸다 (156744475 4쪽→3쪽).
             let rows = tac_seg_idx..fmt.line_count();
-            if crate::renderer::composer::stored_split_float_before_tac_reset(para) {
+            // 표가 마지막 저장 줄을 혼자 소유하면 뒤 본문 줄이 없으므로 그 줄의 끝 간격은
+            // 아래 TAC 끝 간격 복원이 한 번 더한다. 여기서도 세면 뒤 문단이 줄간격 하나만큼
+            // 내려간다(07066 49쪽 위 캡션 표: 표 줄 lh 21834 + ls 1100, 다음 문단 22934).
+            let owns_last_stored_line = !st.profile.session_edited()
+                && fmt.line_heights.len() == para.line_segs.len()
+                && crate::renderer::composer::stored_owned_tac_line(para, ctrl_idx).is_some_and(
+                    |(owner, _)| owner == tac_seg_idx && owner + 1 == para.line_segs.len(),
+                );
+            if crate::renderer::composer::stored_split_float_before_tac_reset(para)
+                || owns_last_stored_line
+            {
                 // 이 저장 줄의 끝 간격은 표 배치가 후행 간격으로 한 번 소비한다.
                 fmt.line_content_height(rows, 0.0)
             } else {
@@ -4630,6 +4674,7 @@ impl TypesetEngine {
             // field_over19·field_over1414 의 2020·2024 Print 래스터 동일). 줄 재조판이 정한
             // 개체 줄은 저장 재저장본의 앞 앵커 줄 회수 대상이 아니다.
             && !crate::renderer::para_has_composed_object_rows(para)
+            && !preserves_stored_prefix
             // [#8543] 앞 저장 줄이 TAC 도형·그림의 실제 줄이면 빈 앵커로 회수할 수 없다.
             // 한컴 2024 Print도 이 줄을 남긴다. #5524의 빈 앵커 회수는 유지한다.
             && !(st.profile.hwp5_stored_pagination_layout()
@@ -5439,6 +5484,9 @@ impl TypesetEngine {
         // [#9274] host 줄이 닿지 않는 쪽·종이 기준 자리차지 표 밴드의 host 줄 전진(px).
         // 그 줄을 표 뒤 본문 항목으로 내지 않았을 때만 마지막에 흐름에 싣는다.
         let mut band_host_line_advance: Option<f64> = None;
+        // 띠 아래끝에 저장된 host 줄의 끝은 배치가 단 위끝에서 따로 재지 않도록 뒤 문단의
+        // 시작으로 넘긴다(배치는 첫 항목의 저장 vpos 스냅을 하지 않는다).
+        let mut band_host_line_starts_successor = false;
         let pre_height: f64 = if pre_table_end_line > 0
             && is_first_table
             && !st.pre_emitted_host_paras.contains(&para_idx)
@@ -6018,7 +6066,7 @@ impl TypesetEngine {
             st.advance_flow_by(
                 table_total_height + if per_line_tac_height { pre_height } else { 0.0 },
             );
-        } else if let Some(host_spacing_px) = if st.profile.hwpx_stored_layout()
+        } else if st.profile.hwpx_stored_layout()
             && is_last_placed
             && total_lines <= pre_table_end_line + 1
             && fmt.spacing_before + fmt.spacing_after > 0.5
@@ -6037,14 +6085,33 @@ impl TypesetEngine {
             // 규칙이다. 단 맨 위 저장 첫 줄이 위 간격을 증언하면 사다리가 이미 한/글의
             // 것이므로 표 줄 앞에는 그 위 간격만 둔다. 뒤 간격(줄간격+sa)은 아래
             // 끝 복원(`total_height - height_for_fit`)이 한 번 소유한다.
-            Some(if stored_column_top_spacing > 0.0 {
+            // 음수 줄간격이 있는 저장 원본 표는 줄을 한 번 점유하고 뒤 간격으로
+            // 겹침을 표현한다. 공통 TAC 끝 복원이 이미 문단 아래 간격을 포함하면
+            // 이곳에 그 간격을 더하지 않는다 (tac-img-02.hwpx 19쪽).
+            let tail_owns_spacing_after = !para.stored_text_partition_is_dirty()
+                && !para.cell_format_vpos_dirty
+                && matches!(para.controls.as_slice(), [Control::Table(_)])
+                && para.text.trim().is_empty()
+                && para.line_segs.len() == 1
+                && crate::renderer::composer::stored_owned_tac_line(para, ctrl_idx).is_some_and(
+                    |(_, line)| {
+                        !is_synthetic_line_seg(line)
+                            && line.line_spacing < 0
+                            && (fmt.total_height
+                                - fmt.height_for_fit
+                                - hwpunit_to_px(line.line_spacing, self.dpi)
+                                - fmt.spacing_after)
+                                .abs()
+                                <= self.dpi / 7200.0
+                    },
+                );
+            let host_spacing_px = if stored_column_top_spacing > 0.0 {
                 stored_column_top_spacing
+            } else if tail_owns_spacing_after {
+                fmt.spacing_before
             } else {
                 fmt.spacing_before + fmt.spacing_after
-            })
-        } else {
-            None
-        } {
+            };
             // [#2279 sb+α 종결] 기계생성 문서의 TAC-모순(treat_as_char=true +
             // wrap=자리차지) host 표: 한글 fresh 는 host CS 크기의 "빈 줄박스"가
             // 아니라 host paraPr 의 **sb+sa 를 순수 가산**한다(α=0) — 재저장
@@ -6054,7 +6121,9 @@ impl TypesetEngine {
             // (sb 1000)에서 우연히 ±2px 로 맞았던 것. 가산 후에는 생성기 압축
             // anchor 로의 후방 스냅이 성장분을 되돌리지 못하게 dirty 처리.
             st.advance_flow_by(host_spacing_px + pre_height + table_total_height);
-            st.mark_vpos_ladder_dirty();
+            if !tail_owns_spacing_after {
+                st.mark_vpos_ladder_dirty();
+            }
             // [#2279 sb+α 진단] host spacing 가산 내역. 동작 불변.
             if std::env::var("RHWP_DIAG_TAC").is_ok() {
                 eprintln!(
@@ -6178,17 +6247,34 @@ impl TypesetEngine {
                     line.line_height.max(0) + line.line_spacing.max(0),
                     self.dpi,
                 );
-                (st.current_height + pre_height + line_advance <= top + 0.5).then_some((
+                // 흐름이 이미 띠 아래끝에 이른 host 줄(저장 vpos 스냅)도 띠에 닿지 않고 자기 줄을
+                // 점유한다. 07362 1쪽: 용지 기준 표 띠 아래끝 = 빈 host 줄 저장 vpos 620, 다음
+                // 문단 4780 = 620 + 2600 + 1560.
+                // 이때 전진은 저장 줄 걸음(줄 높이 + 부호 있는 줄간격)이다. exam_science 1쪽:
+                // host 8929(lh 1350, ls -1348) → 다음 문단 8931.
+                let host_top = st.current_height + pre_height;
+                let below_band = host_top + 0.5 >= bottom;
+                let line_advance = if below_band {
+                    crate::renderer::hwpunit_to_px(
+                        (line.line_height + line.line_spacing).max(0),
+                        self.dpi,
+                    )
+                } else {
+                    line_advance
+                };
+                (host_top + line_advance <= top + 0.5 || below_band).then_some((
                     top,
                     bottom,
                     line_advance,
+                    below_band,
                 ))
             })
             .flatten();
-            if let Some((top, bottom, line_advance)) = page_band_below_host {
+            if let Some((top, bottom, line_advance, below_band)) = page_band_below_host {
                 st.advance_flow_by(pre_height);
                 st.push_page_anchored_band(para_idx, top, bottom);
                 band_host_line_advance = Some(line_advance);
+                band_host_line_starts_successor = below_band;
             } else if hwp3_topbottom_no_reserve {
                 st.advance_flow_by(pre_height + stored_host_line_px.unwrap_or(0.0));
             } else if hangul_flowed_beside_table {
@@ -6601,6 +6687,9 @@ impl TypesetEngine {
             });
             if !host_line_emitted {
                 st.advance_flow_by(line_advance);
+                if band_host_line_starts_successor {
+                    st.record_page_band_flow_start(para_idx + 1);
+                }
             }
         }
 

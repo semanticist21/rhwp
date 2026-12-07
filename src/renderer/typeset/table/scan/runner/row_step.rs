@@ -597,8 +597,17 @@ impl TypesetEngine {
             }
             if r > cursor_row
                 && terminal_response_before_empty_spacer
+                // 선언 행 높이는 최소 높이다. 저장 줄이 그보다 길면 행의 저장 프레임이
+                // 그 줄 끝까지이므로, 글꼴 메트릭 차이만 허용하는 이 예외도 같은 프레임으로
+                // 판정한다(issue-docs #350 14쪽: 선언 2416HU 행의 저장 줄이 10080HU 를 넘음).
                 && mt.row_heights.get(r).is_some_and(|stored_height| {
-                    consumed + cs_before + *stored_height <= avail_for_rows + 0.5
+                    table::scan::source_frame::row_stored_frame_height(
+                        table,
+                        r,
+                        *stored_height,
+                        self.dpi,
+                    )
+                    .is_some_and(|frame| consumed + cs_before + frame <= avail_for_rows + 0.5)
                 })
             {
                 consumed += cs_before + row_total;
@@ -1830,6 +1839,34 @@ impl TypesetEngine {
                 .unwrap_or(split_total);
             let row_split_min_keep_uses_painted_height =
                 row_split_min_keep_uses_painted_height || plain_cut_frame.is_some();
+            // [#8688] 남은 공간에 들지 않는 자리차지 그림 앞에서 멈춘 컷은 고아 줄 문턱과
+            // 무관하게 글줄을 현재 조각에 남긴다(한/글 Print: 18.4px 띠 + 다음 쪽 그림 조각).
+            let deferred_picture_band_keep = mt.allows_row_break_split()
+                && !table.common.treat_as_char
+                && res.consumed_height > 0.5
+                && layout_engine.row_cut_ends_before_deferred_picture(
+                    table,
+                    r,
+                    row_start_cut,
+                    &res.end_cut,
+                    styles,
+                );
+            // 한/글은 그 쪽 끝 조각을 내용과 칸 선언 중 큰 높이로 닫되 쪽 바닥을 넘기지 않는다
+            // (#8472 선언 2648HU → 198.6px, 합성 선언 5000HU → 66.7px; 선언이 작으면 내용 18.4px).
+            let (split_total, source_blank_band) =
+                if deferred_picture_band_keep && row_start_cut.is_empty() {
+                    let declared = table
+                        .cells
+                        .iter()
+                        .filter(|cell| cell.row as usize == r && cell.row_span == 1)
+                        .map(|cell| crate::renderer::hwpunit_to_px(cell.height as i32, self.dpi))
+                        .fold(0.0f64, f64::max);
+                    let band_rest = (avail_for_rows - consumed - cs_before).max(0.0);
+                    let band = split_total.max(declared.min(band_rest));
+                    (band, Some(band).filter(|band| *band > split_total))
+                } else {
+                    (split_total, source_blank_band)
+                };
             let stored_page_reset_keep = mt.allows_row_break_split()
                 && !table.common.treat_as_char
                 && res.consumed_height > 0.5
@@ -1901,6 +1938,7 @@ impl TypesetEngine {
                         && picture_opening_box.is_none()
                         && !complete_list_item_keep
                         && !stored_page_reset_keep
+                        && !deferred_picture_band_keep
                         && !stored_plain_reset_boundary_keep
                         && !landscape_boundary_band_keep
                         && !stored_zero_origin_rewind_keep

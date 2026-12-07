@@ -1427,17 +1427,10 @@ fn parse_para_shape_child(
             for attr in ce.attributes().flatten() {
                 match attr.key.as_ref().as_bytes() {
                     b"breakLatinWord" => {
-                        // [#1986] 값 3종(BREAK_WORD/KEEP_WORD/HYPHENATION) — 원문 보존.
-                        // 미보존 시 직렬화가 KEEP_WORD 로 고정해 꼬리말·표셀 재계산
-                        // 줄나눔이 바뀌고 레이아웃(페이지 수)이 갈린다.
+                        // 저장용 원문과 재개방 뒤 편집·조판이 읽는 속성 비트를 함께 복원한다.
                         let value = attr_str(&attr);
-                        // 표시 API와 스타일 해석은 attr1을 읽으므로 알려진 값은 같은 비트에도 싣는다.
-                        let bits = match value.as_str() {
-                            "HYPHENATION" => 1,
-                            "BREAK_WORD" => 2,
-                            _ => 0,
-                        };
-                        ps.attr1 = (ps.attr1 & !(0x03 << 5)) | (bits << 5);
+                        let unit = crate::model::style::latin_break_unit_from_hwpx(&value);
+                        ps.attr1 = (ps.attr1 & !(0x03 << 5)) | (unit << 5);
                         ps.break_latin_word = Some(value);
                     }
                     b"breakNonLatinWord" => {

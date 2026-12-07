@@ -219,13 +219,12 @@ pub struct Paragraph {
     /// 행의 저장 프레임일 수 있지만, 편집이 지은 줄은 그런 프레임이 아니다. 직렬화하지 않는다.
     #[serde(skip_serializing)]
     pub cell_lines_edited: bool,
-    /// [#7436] 번호·개요 문단의 번호 문자열(본문과의 거리 공백 포함).
+    /// [#7436] 번호·개요·글머리표 문단의 해소된 머리 문자열과 속성.
     ///
-    /// 번호는 문서 순서의 계수기에서 정해지는데, 줄 나눔은 문단 하나만 보고 줄을 채운다.
-    /// 그래서 쪽 나누기 전에 문서 순서로 **한 번** 계산해 문단에 둔다
-    /// (`renderer::layout::assign_numbering_markers`). 줄 나눔은 이 문자열의 폭만큼 모든
-    /// 줄의 상자를 줄이고(행잉), 배치는 같은 문자열을 그린다 — 두 경로가 같은 값을 쓴다.
-    /// 파일에 실리는 값이 아니라 IR 안에서만 의미가 있다.
+    /// 쪽 나누기 전에 문서 순서로 계산한다
+    /// (`renderer::layout::assign_numbering_markers`). 번호·개요는 계수기를 진행하고,
+    /// 글머리표는 문서가 저장한 정의를 해소한다. 조판과 배치는 마커 속성으로
+    /// 들여쓰기 소유를 판정한다. 이 파생값은 파일에 저장하지 않는다.
     #[serde(skip_serializing)]
     pub numbering_marker: NumberingMarker,
     /// 변경 추적 이력 — 보이는 글 축(UTF-16)에 고정한 영역 표지·숨은 내용·숨은 문단 경계
@@ -1515,6 +1514,58 @@ impl Paragraph {
             seg.text_start = seg.text_start.saturating_sub(released);
         }
         self.char_count = self.char_count.saturating_sub(released);
+    }
+
+    /// 구역 첫 자리에 들어서는 문단(`self`)이 밀려난 옛 첫 문단에서 구역 시작을 넘겨받는다.
+    ///
+    /// 구역 시작은 나누기 표식(`column_type`·`raw_break_type`)과 글 앞의 구역·단 정의
+    /// 컨트롤이다. 둘 다 문단 내용이 아니라 구역 첫 자리에 딸린다. 정의가 밀려난 문단에
+    /// 남으면 HWP 저장기가 정의 없는 첫 문단에 구역 정의를 새로 만들어 넣어 저장 파일에
+    /// 구역 정의가 둘이 된다. 컨트롤 자료(`ctrl_data_records`)도 정의와 함께 옮긴다.
+    pub(crate) fn take_section_start_from(&mut self, displaced: &mut Paragraph) {
+        self.column_type = std::mem::take(&mut displaced.column_type);
+        self.raw_break_type = std::mem::take(&mut displaced.raw_break_type);
+
+        let count = displaced
+            .controls
+            .iter()
+            .take_while(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+            .count();
+        if count == 0 {
+            return;
+        }
+        displaced.align_ctrl_data_records();
+        let definitions: Vec<Control> = displaced.controls.drain(..count).collect();
+        let records: Vec<Option<Vec<u8>>> = displaced.ctrl_data_records.drain(..count).collect();
+        for range in &mut displaced.field_ranges {
+            range.control_idx -= count;
+        }
+        // 파일에서 읽은 HWPX 첫 문단의 줄 시작은 정의 자리 일부를 세지 않는 축이다(#5961).
+        // 정의를 떼면 그 차이가 없어지므로 HWP5 축으로 올린 뒤 정의 자리를 거둔다.
+        let axis_shift = std::mem::take(&mut displaced.hwpx_axis_shift);
+        for seg in &mut displaced.line_segs {
+            seg.text_start += axis_shift;
+        }
+        displaced.release_leading_extended_control_slots(count);
+        displaced.control_mask = Self::compute_control_mask_for(
+            &displaced.text,
+            &displaced.controls,
+            &displaced.field_ranges,
+        );
+        displaced.forget_para_text_if_emptied();
+
+        for (index, (definition, record)) in definitions.into_iter().zip(records).enumerate() {
+            match self.insert_leading_definition(index, definition, &crate::storage::Unbounded) {
+                Ok(()) => {}
+                Err(never) => match never {},
+            }
+            self.ctrl_data_records[index] = record;
+        }
+        // 정의 컨트롤은 글자를 남기지 않고 `char_count` 로만 8칸씩 센다.
+        self.char_count += 8 * count as u32;
+        self.has_para_text = true;
+        self.control_mask =
+            Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
     }
 
     /// 문단을 나눠 만든 새 문단(`self`)의 첫 글자 앞에 나눈 자리 갭에서 넘어온 자리를 비운다.
@@ -4441,8 +4492,20 @@ impl Paragraph {
             } else {
                 1
             };
-            // 번호 placeholder는 공백 자체가 8유닛이다. 뒤 필드 끝·개체 갭이 더 있어도
-            // 일반 공백(1 + 8k)과 구별하고 번호와 뒤 컨트롤을 각각 제자리에 놓는다.
+            // [#3466] 자동번호(제어문자 0x12)는 8 코드 유닛을 점유하면서 가시 placeholder 를
+            // **한 글자 남긴다**(파서 두 경로 공통). 그래서 그 글자 뒤에는 8 갭이 남지 않고
+            // (8 − 1 = 7 → 7/8 = 0) 갭 분배에서 누락돼, 뒤따르는 컨트롤이 한 칸씩 앞당겨졌다
+            // — 수식 k 가 수식 k+1 자리로 가고 마지막 수식은 폴백으로 문단 끝에 붙었다.
+            //
+            // 판별자는 셋을 **모두** 요구한다. stride 8 하나로는 부족하다 — 탭도 가시 글자를
+            // 남기며 8 코드 유닛을 점유하지만(HWP5 `0x09`, HWPX `'\t'` 폭 8) `controls[]` 에는
+            // 들어가지 않으므로, stride 만 보면 탭이 컨트롤 자리를 가로채 반대 방향으로 어순이
+            // 깨진다.
+            //   (1) 이 글자의 stride 가 8 의 배수 — 일반 글자는 자기 폭 + 8k 라 8 의 배수가 될 수
+            //       없다. 8 을 넘는 몫은 번호 바로 뒤에 붙은 컨트롤의 자리다
+            //   (2) 그 글자가 자동번호 placeholder 인 공백
+            //   (3) 지금 자리를 기다리는 컨트롤이 번호 컨트롤
+            // (3) 덕분에 HWPX `newNum`(placeholder 없이 순수 8 갭)은 종전 경로를 그대로 탄다.
             let pending_is_number_control = matches!(
                 self.controls.get(positions.len()),
                 Some(Control::AutoNumber(_) | Control::NewNumber(_))

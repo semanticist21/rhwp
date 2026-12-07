@@ -2036,11 +2036,17 @@ impl DocumentCore {
                 .and_then(|s| s.paragraphs.get(para_idx))
                 .ok_or_else(|| HwpError::InvalidField(format!("문단 {sec}/{para_idx} 없음")))?,
         );
-        {
+        let control_index = {
             let section = &mut self.document.sections[sec];
-            insert_auto_number_in_para(&mut section.paragraphs[para_idx], char_idx, number_type);
+            let control_index = insert_auto_number_in_para(
+                &mut section.paragraphs[para_idx],
+                char_idx,
+                number_type,
+            );
             section.raw_stream = None;
-        }
+            control_index
+        };
+        self.shift_active_field_for_control_insert(sec, para_idx, control_index);
 
         self.reflow_paragraph(sec, para_idx);
         let hwp3_layout = self.document.layout_profile().hwp3_layout();
@@ -2592,7 +2598,7 @@ pub(crate) fn insert_auto_number_in_para(
     para: &mut Paragraph,
     char_idx: usize,
     number_type: AutoNumberType,
-) {
+) -> usize {
     let text_len = para.text.chars().count();
     let char_idx = text_len.min(char_idx);
     // 컨트롤은 문단 안에서 **글자 차례대로** 놓인다 — 앞선 컨트롤 수가 끼울 자리다. 문단 끝 자동
@@ -2646,6 +2652,7 @@ pub(crate) fn insert_auto_number_in_para(
     para.ctrl_data_records.insert(control_index, None);
     // 글자 한 칸은 `insert_text_at` 이 이미 셌다 — 컨트롤 몫 일곱만 더한다(합 8칸).
     para.char_count += (EXTENDED_CTRL_UNITS - 1) as u32;
+    control_index
 }
 
 #[cfg(test)]
