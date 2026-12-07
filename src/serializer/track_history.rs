@@ -9,7 +9,7 @@ use crate::model::paragraph::Paragraph;
 use crate::model::track_change::{ParagraphTracking, TrackedItem, DELETE};
 use crate::parser::record::Record;
 use crate::parser::tags;
-use crate::parser::tracked_viewtext::{extended_slot, owned_slot};
+use crate::parser::tracked_viewtext::{extended_slot, owned_slot, JoinedRows};
 
 /// 레코드로 쓴 문단 하나를 나눠 담은 것.
 struct Parts {
@@ -320,12 +320,6 @@ pub(crate) fn unproject<E>(
         .items
         .iter()
         .any(|t| matches!(t.item, TrackedItem::Hidden(_) | TrackedItem::Break(_)));
-    let line_segs = if restructured {
-        None
-    } else {
-        v.line_segs.clone()
-    };
-
     let mut done: Vec<Stored> = Vec::new();
     let mut cur = Stored::new(v.header.clone());
     cur.text_record = v.has_text;
@@ -409,6 +403,28 @@ pub(crate) fn unproject<E>(
         let e = if ei == si { e } else { done[si].len() };
         done[si].ranges.push((s, e, tag));
     }
+
+    // 숨은 문단 끝으로 이은 문단의 공유 줄은 한컴처럼 첫 저장 문단에 저장 축 위치로 되돌린다
+    // (devel `JoinedRows`의 역). 그 모양이 아니면 나눈 문단의 줄은 쓰지 않는다.
+    let line_segs = match &v.line_segs {
+        Some(segs) if restructured => {
+            let mut starts = vec![0u32];
+            for stored in &done {
+                starts.push(starts[starts.len() - 1] + stored.len() + 1);
+            }
+            let mut segs = segs.clone();
+            for row in segs.data.chunks_exact_mut(36) {
+                let (index, at) = map(word(row, 0));
+                row[..4].copy_from_slice(&(starts[index] + at).to_le_bytes());
+            }
+            (done.len() > 1
+                && done.iter().all(|stored| stored.controls.is_empty())
+                && JoinedRows::shared_shape(&segs.data, starts[1] as usize))
+            .then_some(segs)
+        }
+        segs if !restructured => segs.clone(),
+        _ => None,
+    };
 
     let count = done.len();
     let merged_after: Vec<bool> = done

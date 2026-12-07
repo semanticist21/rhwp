@@ -9530,10 +9530,9 @@ impl LayoutEngine {
                         &col_content.stored_column_top_spacings,
                         &col_content.float_pushed_line_spacings,
                     );
-                    self.shrink_small_endnote_marker(
-                        item,
-                        &mut col_node.children[first_new_child..],
-                    );
+                    if let Some(nodes) = col_node.children.get_mut(first_new_child..) {
+                        self.shrink_small_endnote_marker(item, nodes);
+                    }
                     y_offset = new_y;
                     endnote_sep_body_floor = Some(new_y);
                     continue;
@@ -11542,7 +11541,10 @@ impl LayoutEngine {
                 &col_content.stored_column_top_spacings,
                 &col_content.float_pushed_line_spacings,
             );
-            self.shrink_small_endnote_marker(item, &mut col_node.children[first_new_child..]);
+            // 포크 배치는 같은 항목을 놓으며 앞 자식을 걷을 수 있어 새 자식 시작이 길이를 넘을 수 있다.
+            if let Some(nodes) = col_node.children.get_mut(first_new_child..) {
+                self.shrink_small_endnote_marker(item, nodes);
+            }
             // 같은 TAC 호스트가 소비한 빈 줄 상자는 뒤의 제어 방출에도 남는다.
             let is_inline_control = match item {
                 PageItem::Shape { control_index, .. } => paragraphs

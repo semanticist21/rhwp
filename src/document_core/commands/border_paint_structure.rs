@@ -1236,11 +1236,28 @@ impl DocumentCore {
             let Control::Table(table) = &mut prepared.parent.controls[ti] else {
                 unreachable!()
             };
+            let unused = |t: &Table| {
+                used_lines(t, true)
+                    .into_iter()
+                    .chain(used_lines(t, false))
+                    .filter(|&u| !u)
+                    .count()
+            };
+            let unused_before = unused(table);
             if let Some(bands) = &mut prepared.bands {
                 bands.edit(table, edit)?;
             } else {
                 edit.apply(table, |_, _| {})
                     .map_err(HwpError::RenderError)?;
+            }
+            // 줄·칸을 지워 어느 셀 변도 지나지 않는 격자선이 새로 생기면 지운 셀이 그 선 자리의 유일한
+            // 증거였다. 합치기와 달리 원본 잉크로 남은 선 자리를 증명할 수 없으니 거절한다.
+            if matches!(
+                edit,
+                StructureEdit::DeleteRow(_) | StructureEdit::DeleteColumn(_)
+            ) && unused(table) > unused_before
+            {
+                return Err(error());
             }
             let counts = (table.row_count, table.col_count);
             self.commit_prepared(si, pi, ti, prepared, reflow)?;

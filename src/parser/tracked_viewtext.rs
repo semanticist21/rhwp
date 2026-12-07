@@ -154,7 +154,7 @@ pub(crate) fn owned_slot(unit: u16) -> bool {
 /// Hancom can store the rows of a hidden-terminator group on its first
 /// paragraph, with offsets into the concatenated source (including hidden CRs).
 /// Remap those offsets without changing the saved geometry.
-struct JoinedRows {
+pub(crate) struct JoinedRows {
     record: Record,
     source_units: usize,
     visible_units: u32,
@@ -165,21 +165,16 @@ struct JoinedRows {
 impl JoinedRows {
     const ROW_SIZE: usize = 36;
 
-    fn capture(node: &Node, first_units: usize) -> Option<Self> {
-        let mut children = node
-            .children
-            .iter()
-            .filter(|child| child.record.tag_id == tags::HWPTAG_PARA_LINE_SEG);
-        let child = children.next()?;
-        let data = &child.record.data;
-        if children.next().is_some()
-            || !child.children.is_empty()
-            || data.len() < Self::ROW_SIZE * 2
+    /// 첫 문단이 묶음 전체의 줄을 지니는 한컴 모양인가: 한 줄짜리 행이 2개 이상, 첫 행은 0에서
+    /// 시작하고, 행마다 같은 x·폭에 위치·y가 늘며, 마지막 행이 뒤 문단(`first_units` 이후)에 닿는다.
+    /// 이력 저장기가 이은 문단의 줄을 저장 축으로 되돌릴 때도 같은 모양일 때만 쓴다.
+    pub(crate) fn shared_shape(data: &[u8], first_units: usize) -> bool {
+        if data.len() < Self::ROW_SIZE * 2
             || !data.len().is_multiple_of(Self::ROW_SIZE)
             || data.len() / Self::ROW_SIZE > usize::from(u16::MAX)
             || word(data, 0) != Some(0)
         {
-            return None;
+            return false;
         }
         let first_x = word(data, 24).unwrap();
         let first_width = word(data, 28).unwrap() as i32;
@@ -198,13 +193,25 @@ impl JoinedRows {
                 || (previous.is_some() && flags & frame_start != 0)
                 || previous.is_some_and(|(prev_start, prev_y)| start <= prev_start || y <= prev_y)
             {
-                return None;
+                return false;
             }
             previous = Some((start, y));
         }
         // A row owned by the first paragraph must actually reach a later
         // paragraph. Its ordinary local rows cannot establish a shared axis.
-        if (previous?.0 as usize) < first_units {
+        previous.is_some_and(|(start, _)| start as usize >= first_units)
+    }
+
+    fn capture(node: &Node, first_units: usize) -> Option<Self> {
+        let mut children = node
+            .children
+            .iter()
+            .filter(|child| child.record.tag_id == tags::HWPTAG_PARA_LINE_SEG);
+        let child = children.next()?;
+        if children.next().is_some()
+            || !child.children.is_empty()
+            || !Self::shared_shape(&child.record.data, first_units)
+        {
             return None;
         }
         Some(Self {

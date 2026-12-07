@@ -142,7 +142,11 @@ fn explicit_edits_of_hwpx_origin_replace_stale_lexical_in_both_formats() {
             core.apply_para_format_native(0, 0, &format!(r#"{{"englishBreakUnit":{value}}}"#))
                 .unwrap();
             assert_value(&core, value);
-            assert!(shape(&core, 0).break_latin_word.is_none());
+            // 편집한 값의 lexical로 바꿔 적는다(devel: 낡은 원문 값을 남기지 않는다).
+            assert_eq!(
+                shape(&core, 0).break_latin_word.as_deref(),
+                Some(token(value))
+            );
             assert_eq!(serde_json::to_value(shape(&core, 1)).unwrap(), sibling);
             // 공통 변경 함수가 줄나눔·원본 바이트 이외의 ParaShape 필드를 바꾸지 않아야 한다.
             let mut restored = shape(&core, 0).clone();

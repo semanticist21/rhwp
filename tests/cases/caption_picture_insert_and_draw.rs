@@ -86,8 +86,8 @@ fn picture_in_picture_caption_is_inserted_drawn_moved_and_saved() {
         "캡션 그림은 그림 아래 캡션에: {y} {main:?}"
     );
 
-    // 캡션 간격을 넓히면 캡션 그림도 그만큼 내려간다(1000 HWPUNIT = 13.33px).
-    doc.set_picture_properties(0, 0, pc, r#"{"hasCaption":true,"captionSpacing":1000}"#)
+    // 캡션 간격을 기본 3mm(850)에서 1000 넓히면 캡션 그림도 그만큼 내려간다(1000 HWPUNIT = 13.33px).
+    doc.set_picture_properties(0, 0, pc, r#"{"hasCaption":true,"captionSpacing":1850}"#)
         .unwrap();
     let (moved_x, moved_y) = caption_image(&doc);
     assert!((moved_x - x).abs() < 0.5);

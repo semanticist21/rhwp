@@ -5200,7 +5200,10 @@ pub(super) fn next_table_to_attach(
             .iter()
             .enumerate()
             .skip(control_idx + 1)
-            .find_map(|(ci, c)| matches!(c, Control::Table(_)).then_some(ci))
+            // 글자처럼 취급한 표는 줄 안 개체라 사이 내용이다(#9933). 붙여 넣은 블록 표만 뒤 표로 본다.
+            .find_map(|(ci, c)| {
+                (matches!(c, Control::Table(_)) && !c.is_treat_as_char_object()).then_some(ci)
+            })
         {
             let from = host
                 .control_text_positions()
@@ -5209,6 +5212,14 @@ pub(super) fn next_table_to_attach(
                 .unwrap_or(0);
             let (ci, rows, max_row) = back_table(host, ci, control_idx + 1, from)?;
             return Ok((parent_para_idx, ci, rows, max_row));
+        }
+        // 앞 표 문단에서 표 뒤에 놓인 글자와 개체도 두 표 사이 내용이다(#9933).
+        if let Some(&at) = host.control_text_positions().get(control_idx) {
+            let after: String = host.text.chars().skip(at).collect();
+            let rest = host.controls.get(control_idx + 1..).unwrap_or_default();
+            if !after.trim().is_empty() || !rest.iter().all(attach_hidden_control) {
+                return Err(between());
+            }
         }
     }
     for (idx, para) in paragraphs.iter().enumerate().skip(parent_para_idx + 1) {
