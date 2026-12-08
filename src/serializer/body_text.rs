@@ -513,6 +513,8 @@ fn try_serialize_plain_paragraph_with_msb<S: crate::storage::Storage>(
     records: &mut Vec<Record>,
     storage: &S,
 ) -> Result<(), S::Error> {
+    let converted = hwp3_hyperlinks_as_fields(para);
+    let para = converted.as_ref().unwrap_or(para);
     // HWP는 모든 문단에 최소 1개의 PARA_CHAR_SHAPE 엔트리 필요
     // char_shapes가 비어있으면 기본 엔트리(위치 0, char_shape_id 0)를 사용
     let default_char_shape = [CharShapeRef {
@@ -1061,6 +1063,58 @@ fn misplaced_leading_column_def(para: &Paragraph) -> Option<(usize, usize)> {
         .flatten()
         .is_some_and(|(raw, _)| raw < text_start);
     before_text.then_some((secd, cold))
+}
+
+thread_local! {
+    static GENERATED_HYPERLINK_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+}
+
+/// 문서 하나를 쓰기 전에 만든 하이퍼링크 필드 번호를 처음으로 돌린다.
+pub(super) fn reset_generated_hyperlink_id() {
+    GENERATED_HYPERLINK_ID.with(|id| id.set(u32::MAX));
+}
+
+/// HWP3 하이퍼링크(`Control::Hyperlink`)는 HWP5에 제 자리가 없다. 자리표(`U+FFFC`)로 슬롯을
+/// 가진 것은 HWPX 저장(`write_hyperlink_begin`)과 같은 하이퍼링크 필드 시작으로 바꿔 쓴다.
+/// 종전에는 그 슬롯에 짝 레코드 없는 개체 문자(0x000B, id 0)만 남겨 하이퍼링크를 잃었다
+/// (hwp3-sample16 목차 네 곳). 필드 번호는 HWPX처럼 문서마다 `u32::MAX`부터 내려 매긴다.
+/// 슬롯이 없는 것은 종전대로 쓰지 않는다 — 없던 8유닛을 만들면 뒤 글자 자리가 밀린다.
+fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
+    if !para
+        .controls
+        .iter()
+        .any(|c| matches!(c, Control::Hyperlink(_)))
+    {
+        return None;
+    }
+    let slots = control_stream_slots(para);
+    let mut out = para.clone();
+    for (ctrl, slot) in out.controls.iter_mut().zip(slots) {
+        let Control::Hyperlink(link) = ctrl else {
+            continue;
+        };
+        if slot.is_none() {
+            continue;
+        }
+        let command = if link.url.is_empty() {
+            std::mem::take(&mut link.text)
+        } else {
+            std::mem::take(&mut link.url)
+        };
+        let field_id = GENERATED_HYPERLINK_ID.with(|id| {
+            let next = id.get();
+            id.set(next.saturating_sub(1));
+            next
+        });
+        *ctrl = Control::Field(crate::model::control::Field {
+            field_type: crate::model::control::FieldType::Hyperlink,
+            ctrl_id: tags::FIELD_HYPERLINK,
+            command,
+            field_id,
+            ..Default::default()
+        });
+    }
+    Some(out)
 }
 
 /// 저장기와 같은 순서로 각 컨트롤의 원본 슬롯 위치를 구한다.
