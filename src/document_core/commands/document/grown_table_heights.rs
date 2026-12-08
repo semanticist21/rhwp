@@ -75,7 +75,14 @@ impl DocumentCore {
         }
     }
 
-    /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`has_reflowed_cell_text`]).
+    /// 이번 세션에 다시 짠 칸 문단이 있는 표인가. 문서를 열 때 다시 짠 줄(변경 추적 칸의 보이는
+    /// 글 등)은 편집이 아니다 — 편집하지 않은 문서는 원본 표 높이를 쓴다(위 #8996 규칙). 그 줄을
+    /// 근거로 키우면 여러 쪽에 걸친 변경 추적 표가 행 높이 합으로 커져 다시 열 때 쪽이 늘었다.
+    fn cell_text_reflowed(&self, table: &Table) -> bool {
+        self.effective_layout_profile().session_edited() && has_reflowed_cell_text(table)
+    }
+
+    /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`Self::cell_text_reflowed`]).
     fn body_table_reflowed(
         &self,
         section_idx: usize,
@@ -83,7 +90,7 @@ impl DocumentCore {
         control_idx: usize,
         table: &Table,
     ) -> bool {
-        has_reflowed_cell_text(table)
+        self.cell_text_reflowed(table)
             || self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx)
     }
 
@@ -176,7 +183,7 @@ impl DocumentCore {
                 return None;
             };
             table = child;
-            reflowed |= has_reflowed_cell_text(table);
+            reflowed |= self.cell_text_reflowed(table);
         }
         if !reflowed {
             return None;
@@ -243,7 +250,7 @@ impl DocumentCore {
                     storage.bytes(0)?;
                     // 한컴이 저장한 줄을 그대로 가진 중첩 표도 그 높이가 한컴 조판값이다.
                     // 바깥 표를 이번에 다시 짰거나 rhwp가 줄을 만든 표만 키운다.
-                    let reflowed = parent_reflowed || has_reflowed_cell_text(table);
+                    let reflowed = parent_reflowed || self.cell_text_reflowed(table);
                     let height = if reflowed {
                         let measured = measurer.measure_table_with_storage(
                             table,
