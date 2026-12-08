@@ -985,14 +985,10 @@ impl DocumentCore {
             .map(|r| (r.margin_left, r.margin_right, r.indent))
             .unwrap_or((0, 0, 0));
         let dialog_indent_px = margin_px(raw_indent);
-        // HWP3 원본의 왼쪽 여백은 이어지는 줄 기준이므로 첫 줄 위치로 표시한다.
-        let is_hwp3_native = self.document.layout_profile().hwp3_native_layout();
-        let dialog_margin_left_px = margin_px(raw_left)
-            + if is_hwp3_native {
-                dialog_indent_px.min(0.0)
-            } else {
-                0.0
-            };
+        // HWP3 파서도 왼쪽 여백을 HWP5처럼 첫 줄 기준으로 옮겨 두므로(#7172) 모든 출처가 원본 값을
+        // 그대로 보인다. 종전 HWP3 보정은 내어쓰기를 한 번 더 빼서 음수 여백까지 보였고,
+        // 그 값으로 문단 모양을 다시 적용하면 여백이 줄었다(hwp3-sample16).
+        let dialog_margin_left_px = margin_px(raw_left);
         let dialog_margin_right_px = margin_px(raw_right);
 
         match ps {
@@ -1041,11 +1037,7 @@ impl DocumentCore {
                         raw.spacing_after
                     )
                 });
-                let resolved_left = if is_hwp3_native {
-                    ps.margin_left + ps.indent.min(0.0)
-                } else {
-                    ps.margin_left
-                };
+                let resolved_left = ps.margin_left;
                 format!(
                     concat!(
                         "{{\"alignment\":\"{}\",\"lineSpacing\":{:.1},\"lineSpacingType\":\"{:?}\",",
