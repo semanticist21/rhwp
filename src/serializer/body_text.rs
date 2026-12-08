@@ -199,6 +199,7 @@ fn try_serialize_section_inner<S: crate::storage::Storage>(
         })
         .transpose()?
         .flatten();
+    let mut carried = Vec::new();
     for (i, para) in section.paragraphs.iter().enumerate() {
         let is_last = i == para_count - 1;
         let para_ref = if i == 0 {
@@ -207,7 +208,15 @@ fn try_serialize_section_inner<S: crate::storage::Storage>(
             para
         };
         let next_merged = section.paragraphs.get(i + 1).is_some_and(merged_paragraph);
-        try_serialize_paragraph_with_msb(para_ref, 0, is_last, next_merged, &mut records, storage)?;
+        try_serialize_paragraph_with_msb(
+            para_ref,
+            0,
+            is_last,
+            next_merged,
+            &mut carried,
+            &mut records,
+            storage,
+        )?;
     }
     let raw_start = records.len();
     if let Some(tail) = &section.trailing_lists {
@@ -361,6 +370,7 @@ fn try_serialize_memo_tail<S: crate::storage::Storage>(
             },
         )?;
 
+        let mut carried = Vec::new();
         for (i, original) in paragraphs.iter().enumerate() {
             let mut para = storage.clone_paragraph(original)?;
             // A body read from an HWP5 memo list keeps its own header tail
@@ -380,6 +390,7 @@ fn try_serialize_memo_tail<S: crate::storage::Storage>(
                 1,
                 i + 1 == paragraphs.len(),
                 false,
+                &mut carried,
                 records,
                 storage,
             )?;
@@ -408,6 +419,7 @@ pub(crate) fn try_serialize_paragraph_list<S: crate::storage::Storage>(
     storage: &S,
 ) -> Result<(), S::Error> {
     let para_count = paragraphs.len();
+    let mut carried = Vec::new();
     for (i, para) in paragraphs.iter().enumerate() {
         let next_merged = paragraphs.get(i + 1).is_some_and(merged_paragraph);
         try_serialize_paragraph_with_msb(
@@ -415,6 +427,7 @@ pub(crate) fn try_serialize_paragraph_list<S: crate::storage::Storage>(
             base_level,
             i == para_count - 1,
             next_merged,
+            &mut carried,
             records,
             storage,
         )?;
@@ -436,6 +449,7 @@ fn serialize_paragraph_with_msb(
         base_level,
         is_last,
         false,
+        &mut Vec::new(),
         records,
         &crate::storage::Unbounded,
     ) {
@@ -452,11 +466,13 @@ fn merged_paragraph(para: &Paragraph) -> bool {
 
 /// `next_merged`: 같은 목록의 다음 문단이 병합 문단이다 — 이 문단 글 끝에서 끝나는 삭제 영역은
 /// 문단 끝 표지까지 덮는다(한컴 2020 HWPX↔HWP 대조군에서 삭제 영역 30개 모두 이 규칙).
+/// `carried`: 같은 목록의 앞 문단에서 열린 채 넘어온 변경 추적 영역(`track_history::unproject`).
 fn try_serialize_paragraph_with_msb<S: crate::storage::Storage>(
     para: &Paragraph,
     base_level: u16,
     is_last: bool,
     next_merged: bool,
+    carried: &mut Vec<(u8, u32)>,
     records: &mut Vec<Record>,
     storage: &S,
 ) -> Result<(), S::Error> {
@@ -468,11 +484,20 @@ fn try_serialize_paragraph_with_msb<S: crate::storage::Storage>(
         plain.tracking = None;
         let mut visible = Vec::new();
         try_serialize_plain_paragraph_with_msb(&plain, base_level, is_last, &mut visible, storage)?;
-        let stored = super::track_history::unproject(visible, tracking, next_merged, |part| {
-            let mut out = Vec::new();
-            try_serialize_paragraph_with_msb(part, base_level, false, false, &mut out, storage)?;
-            Ok(out)
-        })?;
+        let stored =
+            super::track_history::unproject(visible, tracking, next_merged, carried, |part| {
+                let mut out = Vec::new();
+                try_serialize_paragraph_with_msb(
+                    part,
+                    base_level,
+                    false,
+                    false,
+                    &mut Vec::new(),
+                    &mut out,
+                    storage,
+                )?;
+                Ok(out)
+            })?;
         for record in stored {
             storage.push(records, record)?;
         }

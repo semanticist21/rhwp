@@ -186,12 +186,15 @@ impl Stored {
     }
 
     /// `next_merged`: 명시적인 끝 표지 삭제가 없으면 뒤 문단의 병합 표시로 끝 표지 삭제를 추정한다.
+    /// `carried`: 같은 목록의 앞 문단에서 열린 채 넘어온 영역(종류, 기록). 이 문단이 닫은 것은 빼고
+    /// 이 문단 끝까지 열린 것은 더한다.
     fn finish(
         mut self,
         level: u16,
         last: bool,
         next_merged: bool,
         line_segs: Option<&Record>,
+        carried: &mut Vec<(u8, u32)>,
     ) -> Vec<Record> {
         let text_len = self.len();
         self.units.push(13);
@@ -205,14 +208,23 @@ impl Stored {
                 open.push((kind, change, pos));
                 continue;
             }
-            let start = open
-                .iter()
-                .rposition(|&(k, c, _)| k == kind && c == change)
-                .map(|i| open.remove(i).2);
+            let start = match open.iter().rposition(|&(k, c, _)| k == kind && c == change) {
+                Some(i) => open.remove(i).2,
+                None => match carried.iter().rposition(|&(k, c)| k == kind && c == change) {
+                    // 앞 문단에서 열린 채 넘어온 영역은 문단 처음부터 덮는다.
+                    Some(i) => {
+                        carried.remove(i);
+                        0
+                    }
+                    // 이미 닫은 영역의 겹친 끝이나 열린 적 없는 끝은 아무것도 감싸지 않는다(한컴 Print).
+                    // 문단 처음부터 덮으면 다시 열 때 문단 글 대부분이 지운 글이 된다(실문서 보도자료).
+                    None => continue,
+                },
+            };
             explicit_end_deletion |=
-                kind == DELETE && paraend && pos == text_len && start == Some(text_len);
+                kind == DELETE && paraend && pos == text_len && start == text_len;
             self.ranges.push((
-                start.unwrap_or(0),
+                start,
                 if paraend { cr_end } else { pos },
                 (u32::from(kind) << 24) | (change & 0x00ff_ffff),
             ));
@@ -224,12 +236,14 @@ impl Stored {
                 }
             }
         }
+        // 닫히지 않은 영역은 이 문단 끝까지 덮고 뒤 문단으로 넘어간다.
         for (kind, change, start) in open {
             self.ranges.push((
                 start,
                 text_len,
                 (u32::from(kind) << 24) | (change & 0x00ff_ffff),
             ));
+            carried.push((kind, change));
         }
         self.ranges
             .sort_by_key(|&(start, end, tag)| (tag >> 24, start, end));
@@ -310,6 +324,7 @@ pub(crate) fn unproject<E>(
     visible: Vec<Record>,
     tracking: &ParagraphTracking,
     next_merged: bool,
+    carried: &mut Vec<(u8, u32)>,
     mut render: impl FnMut(&Paragraph) -> Result<Vec<Record>, E>,
 ) -> Result<Vec<Record>, E> {
     let level = visible[0].level;
@@ -438,7 +453,13 @@ pub(crate) fn unproject<E>(
     for (i, stored) in done.into_iter().enumerate() {
         let segs = if i == 0 { line_segs.as_ref() } else { None };
         let first = out.len();
-        out.extend(stored.finish(level, last && i + 1 == count, merged_after[i], segs));
+        out.extend(stored.finish(
+            level,
+            last && i + 1 == count,
+            merged_after[i],
+            segs,
+            carried,
+        ));
         if i == 0 {
             // 보이는 문단의 알 수 없는 직속 레코드는 첫 저장 문단에 둔다.
             out.splice(first + 1..first + 1, v.others.iter().cloned());
@@ -466,7 +487,7 @@ mod tests {
                     .marks
                     .extend([(true, DELETE, 2, 2, false), (false, DELETE, 2, 2, true)]);
             }
-            let records = stored.finish(0, false, next_merged, None);
+            let records = stored.finish(0, false, next_merged, None, &mut Vec::new());
             let ranges = &records
                 .iter()
                 .find(|r| r.tag_id == tags::HWPTAG_PARA_RANGE_TAG)
