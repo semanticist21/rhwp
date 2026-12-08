@@ -158,6 +158,13 @@ pub(crate) fn record(
             rhwp::parser::FileFormat::Hwpx => {
                 rhwp::serializer::hwpx::roundtrip::strip_hwpx_to_hwp_noise(diff)
             }
+            rhwp::parser::FileFormat::Hwp3 => {
+                rhwp::serializer::hwpx::roundtrip::strip_hwp3_to_hwp_noise(
+                    expected,
+                    reloaded.document(),
+                    diff,
+                )
+            }
             _ => rhwp::serializer::hwpx::roundtrip::strip_cross_format_noise(diff),
         };
         verify_report = serde_json::json!({

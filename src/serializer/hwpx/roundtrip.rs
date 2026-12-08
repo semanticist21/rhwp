@@ -582,6 +582,35 @@ pub fn strip_hwp3_to_hwpx_noise(
     diff
 }
 
+/// HWP3를 HWP5로 저장할 때의 비교 불능 항목을 걷어낸다.
+///
+/// HWP5에도 HWP3 하이퍼텍스트(`Control::Hyperlink`) 자리가 없어 HWPX 저장과 같은
+/// 하이퍼링크 필드로 쓴다. 그 정확한 형태(원본 문단의 하이퍼텍스트 → 재파싱 문단의
+/// 하이퍼링크 필드 하나)만 제외한다. 그림 imgRect 물질화는 HWPX 전용이라 여기 없다.
+pub fn strip_hwp3_to_hwp_noise(
+    expected_document: &Document,
+    actual_document: &Document,
+    diff: IrDiff,
+) -> IrDiff {
+    let mut diff = strip_cross_format_noise(diff);
+    diff.differences.retain(|difference| {
+        !matches!(
+            difference,
+            IrDifference::ParagraphControls { section, paragraph, path, expected, actual }
+                if expected == "[]"
+                    && actual == "[field]"
+                    && is_hwp3_top_level_hyperlink_field_materialization(
+                        expected_document,
+                        actual_document,
+                        *section,
+                        *paragraph,
+                        path,
+                    )
+        )
+    });
+    diff
+}
+
 /// HWPX를 HWP5로 저장한 뒤에만 적용하는 추가 비교 불능 항목을 걷어낸다.
 ///
 /// 한컴 2020은 HWPX 그림을 HWP5 `SC_PICTURE`로 저장할 때 extra의 original width/height
