@@ -413,7 +413,8 @@ pub(crate) fn unproject<E>(
                 starts.push(starts[starts.len() - 1] + stored.len() + 1);
             }
             let mut segs = segs.clone();
-            for row in segs.data.chunks_exact_mut(36) {
+            // 첫 줄은 숨은 글로 시작해도 저장 축 0이다(devel은 첫 줄만 숨은 자리를 허용한다).
+            for row in segs.data.chunks_exact_mut(36).skip(1) {
                 let (index, at) = map(word(row, 0));
                 row[..4].copy_from_slice(&(starts[index] + at).to_le_bytes());
             }

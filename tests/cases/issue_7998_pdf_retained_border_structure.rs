@@ -2240,8 +2240,7 @@ fn merged_retained_rows_grow_to_fit_content_instead_of_rejecting() {
 #[test]
 fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes() {
     for (name, modes) in [
-        ("colspan-retained", &[4][..]),
-        ("rowspan-retained", &[1, 4, 8][..]),
+        ("rowspan-retained", &[1][..]),
         ("colspan-varying-side", &[0, 1, 2, 3, 4, 5][..]),
     ] {
         for &mode in modes {
@@ -2309,6 +2308,147 @@ fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
         let t = root(&n).1;
         assert_eq!((t.row_count, t.col_count), (2, 1), "reopened");
         assert_eq!(spans(t), vec![(0, 0, 2, 1)], "reopened");
+        assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
+        assert_eq!(tagged(&n), tagged(&c), "reopened");
+        assert_merged_owned_sides(&n);
+        assert_merged_text_in_cells(&n);
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), source, "undo");
+    assert_eq!(tagged(&c), tagged_before, "undo");
+    assert_eq!(text(&c.document().sections[0].paragraphs), original, "undo");
+}
+
+/// 합친 머리 줄 아래 줄을 지우면 합친 칸 하나만 남는다. 열 지우기(rowspan)와 대칭으로 테두리 소유를 지킨다.
+#[test]
+fn colspan_retained_row_delete_keeps_the_merged_cell_owned() {
+    let mut c = load_merged_retained("colspan-retained");
+    let original = text(&c.document().sections[0].paragraphs);
+    let removed: Vec<String> = root(&c)
+        .1
+        .cells
+        .iter()
+        .filter(|x| x.row == 1)
+        .map(|x| text(&x.paragraphs))
+        .collect();
+    assert_eq!(removed.len(), 2);
+    let want_text = removed
+        .iter()
+        .fold(original.clone(), |t, r| t.replacen(r.as_str(), "", 1));
+    let tagged_before = tagged(&c);
+    let source = c.export_hwpx_native().unwrap();
+    let snapshot = c.save_snapshot_native();
+    merged_structure_edit(&mut c, 4).unwrap();
+    let spans = |t: &Table| {
+        t.cells
+            .iter()
+            .map(|x| (x.row, x.col, x.row_span, x.col_span))
+            .collect::<Vec<_>>()
+    };
+    let t = root(&c).1;
+    assert_eq!((t.row_count, t.col_count), (1, 2));
+    assert_eq!(spans(t), vec![(0, 0, 1, 2)]);
+    assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
+    assert_merged_owned_sides(&c);
+    assert_merged_text_in_cells(&c);
+    for n in reopened(&c) {
+        let t = root(&n).1;
+        assert_eq!((t.row_count, t.col_count), (1, 2), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 1, 2)], "reopened");
+        assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
+        assert_eq!(tagged(&n), tagged(&c), "reopened");
+        assert_merged_owned_sides(&n);
+        assert_merged_text_in_cells(&n);
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), source, "undo");
+    assert_eq!(tagged(&c), tagged_before, "undo");
+    assert_eq!(text(&c.document().sections[0].paragraphs), original, "undo");
+}
+
+/// 세로로 합친 칸이 걸친 아래 줄을 지우면 합친 칸은 한 줄이 된다(devel #9095처럼 높이도 준다). 테두리 소유를 지킨다.
+#[test]
+fn rowspan_retained_row_delete_keeps_the_merged_cell_owned() {
+    let mut c = load_merged_retained("rowspan-retained");
+    let original = text(&c.document().sections[0].paragraphs);
+    let removed: Vec<String> = root(&c)
+        .1
+        .cells
+        .iter()
+        .filter(|x| x.row == 1)
+        .map(|x| text(&x.paragraphs))
+        .collect();
+    assert_eq!(removed.len(), 1);
+    let want_text = removed
+        .iter()
+        .fold(original.clone(), |t, r| t.replacen(r.as_str(), "", 1));
+    let tagged_before = tagged(&c);
+    let source = c.export_hwpx_native().unwrap();
+    let snapshot = c.save_snapshot_native();
+    merged_structure_edit(&mut c, 4).unwrap();
+    let spans = |t: &Table| {
+        t.cells
+            .iter()
+            .map(|x| (x.row, x.col, x.row_span, x.col_span))
+            .collect::<Vec<_>>()
+    };
+    let t = root(&c).1;
+    assert_eq!((t.row_count, t.col_count), (1, 2));
+    assert_eq!(spans(t), vec![(0, 0, 1, 1), (0, 1, 1, 1)]);
+    assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
+    assert_merged_owned_sides(&c);
+    assert_merged_text_in_cells(&c);
+    for n in reopened(&c) {
+        let t = root(&n).1;
+        assert_eq!((t.row_count, t.col_count), (1, 2), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 1, 1), (0, 1, 1, 1)], "reopened");
+        assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
+        assert_eq!(tagged(&n), tagged(&c), "reopened");
+        assert_merged_owned_sides(&n);
+        assert_merged_text_in_cells(&n);
+    }
+    c.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(c.export_hwpx_native().unwrap(), source, "undo");
+    assert_eq!(tagged(&c), tagged_before, "undo");
+    assert_eq!(text(&c.document().sections[0].paragraphs), original, "undo");
+}
+
+/// 세로로 합친 칸이 시작하는 위 줄을 지워도 합친 칸은 한 줄로 남고 테두리 소유를 지킨다.
+#[test]
+fn rowspan_retained_top_row_delete_keeps_the_merged_cell_owned() {
+    let mut c = load_merged_retained("rowspan-retained");
+    let original = text(&c.document().sections[0].paragraphs);
+    let removed: Vec<String> = root(&c)
+        .1
+        .cells
+        .iter()
+        .filter(|x| x.row == 0 && x.row_span == 1)
+        .map(|x| text(&x.paragraphs))
+        .collect();
+    assert_eq!(removed.len(), 1);
+    let want_text = removed
+        .iter()
+        .fold(original.clone(), |t, r| t.replacen(r.as_str(), "", 1));
+    let tagged_before = tagged(&c);
+    let source = c.export_hwpx_native().unwrap();
+    let snapshot = c.save_snapshot_native();
+    merged_structure_edit(&mut c, 8).unwrap();
+    let spans = |t: &Table| {
+        t.cells
+            .iter()
+            .map(|x| (x.row, x.col, x.row_span, x.col_span))
+            .collect::<Vec<_>>()
+    };
+    let t = root(&c).1;
+    assert_eq!((t.row_count, t.col_count), (1, 2));
+    assert_eq!(spans(t), vec![(0, 0, 1, 1), (0, 1, 1, 1)]);
+    assert_eq!(text(&c.document().sections[0].paragraphs), want_text);
+    assert_merged_owned_sides(&c);
+    assert_merged_text_in_cells(&c);
+    for n in reopened(&c) {
+        let t = root(&n).1;
+        assert_eq!((t.row_count, t.col_count), (1, 2), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 1, 1), (0, 1, 1, 1)], "reopened");
         assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
         assert_eq!(tagged(&n), tagged(&c), "reopened");
         assert_merged_owned_sides(&n);
