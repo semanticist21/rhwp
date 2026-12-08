@@ -349,19 +349,10 @@ pub(crate) fn calculate_column_areas_with_storage<S: crate::storage::Storage>(
         let mut x = body_area.x;
 
         if column_def.proportional_widths {
-            // 한컴 HWP5·HWPX: widths/gaps는 비례값(합계=32768)
-            // body_area.width에 대한 비례로 변환
-            let total: f64 = column_def
-                .widths
-                .iter()
-                .chain(column_def.gaps.iter())
-                .map(|&v| (v as u16) as f64)
-                .sum();
-            let scale = if total > 0.0 {
-                body_area.width / total
-            } else {
-                1.0
-            };
+            // 한컴 HWP5·HWPX: widths/gaps는 32768에 대한 부호 없는 비례값이다. 한컴 12.30은 합이 32768이
+            // 아니어도 합이 아닌 32768로 나누므로(35000·2268·13000이면 첫 단이 본문의 107%), 본문을 넘는 단도
+            // 그대로 두고 용지 밖은 잘린다.
+            let scale = body_area.width / 32768.0;
 
             for i in 0..col_count {
                 let w = (column_def.widths[i] as u16) as f64 * scale;
@@ -470,6 +461,29 @@ mod tests {
         assert!((col1.width - col2.width).abs() < 0.01);
         // 두 번째 단은 첫 번째 단 오른쪽에 위치
         assert!(col2.x > col1.x + col1.width);
+    }
+
+    /// 한컴 12.30은 단별 비례값을 합이 아닌 32768로 나눈다. 35000·2268·13000이면 첫 단이 본문보다
+    /// 넓고(한컴 PDF에서 가로 A4 본문 237mm에 첫 단 254mm), 둘째 단은 용지 밖에서 시작한다.
+    #[test]
+    fn proportional_column_sizes_divide_by_32768_like_hancom() {
+        let page_def = a4_page_def();
+        let col_def = ColumnDef {
+            column_count: 2,
+            widths: vec![35000u16 as i16, 13000],
+            gaps: vec![2268, 0],
+            proportional_widths: true,
+            ..Default::default()
+        };
+        let layout = PageLayoutInfo::from_page_def_default(&page_def, &col_def);
+        let body = &layout.body_area;
+        let [col1, col2] = layout.column_areas.as_slice() else {
+            panic!("두 단");
+        };
+        let unit = body.width / 32768.0;
+        assert!((col1.width - 35000.0 * unit).abs() < 0.01);
+        assert!((col2.x - (body.x + 37268.0 * unit)).abs() < 0.01);
+        assert!((col2.width - 13000.0 * unit).abs() < 0.01);
     }
 
     #[test]
