@@ -3032,10 +3032,8 @@ impl DocumentCore {
             } else {
                 self.get_cell_paragraph_mut_by_path(section_idx, para_idx, &cell_path)?
             };
-            let insert_idx = crate::document_core::helpers::find_control_text_positions(paragraph)
-                .iter()
-                .position(|&pos| pos > char_offset)
-                .unwrap_or(paragraph.controls.len());
+            let insert_idx =
+                crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
             paragraph.align_ctrl_data_records();
             paragraph.controls.insert(insert_idx, Control::PageHide(ph));
             paragraph.ctrl_data_records.insert(insert_idx, None);

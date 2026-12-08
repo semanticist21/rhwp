@@ -939,13 +939,8 @@ impl DocumentCore {
         char_offset: usize,
         control: Control,
     ) -> usize {
-        let insert_idx = {
-            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-            positions
-                .iter()
-                .position(|&pos| pos > char_offset)
-                .unwrap_or(paragraph.controls.len())
-        };
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
         // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.
         paragraph.align_ctrl_data_records();
         paragraph.controls.insert(insert_idx, control);

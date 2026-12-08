@@ -83,11 +83,7 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let inner = self.hidden_comment_paragraph();
         let host = self.code_paragraph_mut(section, para, path)?;
-        let positions = crate::document_core::helpers::find_control_text_positions(host);
-        let index = positions
-            .iter()
-            .position(|&pos| pos > char_offset)
-            .unwrap_or(host.controls.len());
+        let index = crate::document_core::helpers::inline_control_insert_index(host, char_offset);
         host.align_ctrl_data_records();
         host.controls.insert(
             index,

@@ -154,6 +154,21 @@ pub(crate) fn find_control_text_positions(para: &Paragraph) -> Vec<usize> {
     para.control_text_positions()
 }
 
+/// 글자 자리 `char_offset`에 넣을 인라인 컨트롤의 `controls` 번호. 컨트롤은 글자 차례를 따른다.
+/// 자동 번호는 자기 자리표 글자 앞에 놓이므로, 그 글자 자리에 넣는 컨트롤은 번호 앞에 둔다.
+/// 뒤에 두면 넣은 8칸이 번호 앞에 생겨 번호와 자리표가 갈라지고, 저장본에 공백이 하나 더
+/// 생긴다(자동 번호 앞 각주, #9982 표본). 구역·단 정의처럼 글자를 갖지 않는 컨트롤은 그 자리에
+/// 있어도 앞에 남긴다.
+pub(crate) fn inline_control_insert_index(para: &Paragraph, char_offset: usize) -> usize {
+    find_control_text_positions(para)
+        .iter()
+        .zip(&para.controls)
+        .position(|(&pos, control)| {
+            pos > char_offset || (pos == char_offset && matches!(control, Control::AutoNumber(_)))
+        })
+        .unwrap_or(para.controls.len())
+}
+
 /// 편집/커서 이동용 control position 을 반환한다.
 ///
 /// `find_control_text_positions()` 는 HWP/HWPX record stream 의 raw text position 을 보존한다.

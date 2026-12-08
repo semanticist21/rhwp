@@ -1470,14 +1470,7 @@ fn find_control_insert_index(
     para: &crate::model::paragraph::Paragraph,
     char_offset: usize,
 ) -> usize {
-    let positions = find_control_text_positions(para);
-    // char_offset보다 큰 위치를 가진 첫 번째 컨트롤의 인덱스
-    for (i, &pos) in positions.iter().enumerate() {
-        if pos > char_offset {
-            return i;
-        }
-    }
-    para.controls.len()
+    crate::document_core::helpers::inline_control_insert_index(para, char_offset)
 }
 
 /// 책갈피 CTRL_DATA 바이너리 생성 (ParameterSet 형식)

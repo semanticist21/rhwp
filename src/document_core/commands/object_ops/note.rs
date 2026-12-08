@@ -515,17 +515,8 @@ impl DocumentCore {
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
         // 삽입 위치 결정 (char_offset 기준)
-        let insert_idx = {
-            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-            let mut idx = paragraph.controls.len();
-            for (i, &pos) in positions.iter().enumerate() {
-                if pos > char_offset {
-                    idx = i;
-                    break;
-                }
-            }
-            idx
-        };
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
         // [#3214] insert_idx 는 controls 기준이다. HWPX 문서는 ctrl_data_records 가 controls
         // 보다 짧은 상태가 정상이므로(파서가 채우지 않음), 정렬 없이 같은 인덱스로 insert 하면
@@ -660,10 +651,8 @@ impl DocumentCore {
         // 번호는 넣은 뒤 구역의 각주 모양대로 다시 매긴다.
         let footnote = self.new_footnote(section_idx, 1, fallback);
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        let insert_idx = crate::document_core::helpers::find_control_text_positions(para)
-            .iter()
-            .position(|&pos| pos > char_offset)
-            .unwrap_or(para.controls.len());
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(para, char_offset);
         para.align_ctrl_data_records();
         para.controls
             .insert(insert_idx, Control::Footnote(Box::new(footnote)));
@@ -794,10 +783,8 @@ impl DocumentCore {
         let (endnote, number_format_code, prefix_char, suffix_char) =
             self.new_endnote(section_idx, fallback);
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        let insert_idx = crate::document_core::helpers::find_control_text_positions(para)
-            .iter()
-            .position(|&pos| pos > char_offset)
-            .unwrap_or(para.controls.len());
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(para, char_offset);
         para.align_ctrl_data_records();
         para.controls
             .insert(insert_idx, Control::Endnote(Box::new(endnote)));
@@ -899,17 +886,8 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
-        let insert_idx = {
-            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-            let mut idx = paragraph.controls.len();
-            for (i, &pos) in positions.iter().enumerate() {
-                if pos > char_offset {
-                    idx = i;
-                    break;
-                }
-            }
-            idx
-        };
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
         // [#3214] 각주 경로와 동일 — controls 기준 인덱스를 쓰기 전에 정렬한다.
         paragraph.align_ctrl_data_records();

@@ -2411,11 +2411,7 @@ impl DocumentCore {
         paragraph: &crate::model::paragraph::Paragraph,
         char_offset: usize,
     ) -> usize {
-        let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-        positions
-            .iter()
-            .position(|&pos| pos > char_offset)
-            .unwrap_or(paragraph.controls.len())
+        crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset)
     }
 
     /// [#4347] 넣은 컨트롤이 **스트림에서 차지한 8칸**을 문단 좌표에 남긴다.

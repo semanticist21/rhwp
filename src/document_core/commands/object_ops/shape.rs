@@ -1374,18 +1374,8 @@ impl DocumentCore {
             let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
             // 컨트롤 삽입 위치 결정 (char_offset 기준)
-            let insert_idx = {
-                let positions =
-                    crate::document_core::helpers::find_control_text_positions(paragraph);
-                let mut idx = paragraph.controls.len();
-                for (i, &pos) in positions.iter().enumerate() {
-                    if pos > char_offset {
-                        idx = i;
-                        break;
-                    }
-                }
-                idx
-            };
+            let insert_idx =
+                crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
 
             // 컨트롤 추가
             // [#3214] controls 기준 인덱스를 ctrl_data_records 에 그대로 쓰기 전에 정렬한다.

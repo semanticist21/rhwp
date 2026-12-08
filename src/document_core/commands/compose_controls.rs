@@ -206,17 +206,8 @@ impl DocumentCore {
         control: Control,
     ) -> Result<String, HwpError> {
         let paragraph = self.compose_paragraph_mut(host)?;
-        let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
-        // 자동 번호는 자기 자리표 글자 앞에 놓인다. 그 글자 자리에 넣는 컨트롤은 번호 앞에 둔다.
-        // 구역·단 정의처럼 글자를 갖지 않는 컨트롤은 그 자리에 있어도 앞에 남긴다.
-        let insert_idx = positions
-            .iter()
-            .zip(&paragraph.controls)
-            .position(|(&pos, control)| {
-                pos > char_offset
-                    || (pos == char_offset && matches!(control, Control::AutoNumber(_)))
-            })
-            .unwrap_or(paragraph.controls.len());
+        let insert_idx =
+            crate::document_core::helpers::inline_control_insert_index(paragraph, char_offset);
         paragraph.align_ctrl_data_records();
         paragraph.controls.insert(insert_idx, control);
         paragraph.ctrl_data_records.insert(insert_idx, None);
