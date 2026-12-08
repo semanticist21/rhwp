@@ -291,6 +291,10 @@ pub const OWPML_FIELD_TYPE_BY_COMMAND: &[(&str, &str)] = &[
     // [#5171] 같은 계열의 단순 변경. hwp 원본에서 ctrl_id 는 `%unk`, command 는
     // `$RevisionSimpleChange?<본문>;` 이고 한글은 컨트롤을 `%%*c` 로 센다(03787: 3개).
     ("$RevisionSimpleChange", "PROOFREADING_MARKS_SIMPLECHANGE"),
+    // 붙임표·띄움표 묶음. 변경 추적 보도자료 HWPX 원본(issue9026)이 이 type 과
+    // `$RevisionAttach;`·`$RevisionSign;1;` command 를 함께 싣는다.
+    ("$RevisionAttach", "PROOFREADING_MARKS_ATTACH"),
+    ("$RevisionSign", "PROOFREADING_MARKS_SIGN"),
     // [#5866] 메모(숨은 주석). hwp 는 종류를 command 로 들고 있다 —
     // `MEMO/<memoShapeIDRef>/<번호>/<id?>/<id?>/<작성자>/\;;`. CROSSREF 로 굳히면
     // 한글이 필드 범위를 숨기지 않아 메모 대상 텍스트가 본문 문장에 붙는다

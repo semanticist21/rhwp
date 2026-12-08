@@ -6308,11 +6308,13 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
         FieldType::TableOfContents => tags::FIELD_TOC,
         // [#4896] 종류를 못 알아봐도 실측표에 있는 값이면 HWP5 ctrl_id 를 준다 —
         // 0 을 쓰면 HWPX→HWP 저장에서 한글이 무효 컨트롤로 보고 필드를 잃는다.
+        // 표에 없는 종류는 한글 HWP 원본이 교정 부호에 쓰는 `%unk` 로 둔다(종류는 command 가 든다).
+        // 0 이면 다시 연 HWP에서 필드가 아닌 낯선 컨트롤이 되어 HWPX 저장이 버렸다(붙임표·띄움표).
         FieldType::Unknown => f
             .raw_type
             .as_deref()
             .and_then(tags::owpml_extra_field_ctrl_id)
-            .unwrap_or(0),
+            .unwrap_or(tags::FIELD_UNKNOWN),
     };
     // ClickHere 의 extra_properties 정답지 관찰값: 0x09
     if matches!(f.field_type, FieldType::ClickHere) {
