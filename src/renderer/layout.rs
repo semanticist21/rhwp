@@ -3874,15 +3874,28 @@ pub(crate) fn para_is_floating_overlay_anchor(para: &Paragraph) -> bool {
     if !para.text.trim().is_empty() || para.controls.is_empty() {
         return false;
     }
-    let shape_floating = |tac: bool, wrap: TextWrap| -> bool {
-        !tac && matches!(
-            wrap,
-            TextWrap::InFrontOfText | TextWrap::BehindText | TextWrap::Through
-        )
+    // HWP5 에는 통과(Through) 값이 없어 한컴도 rhwp 도 HWP 로 저장하면 어울림이 된다(#8282).
+    // 통과 개체의 host 줄은 개체 상자 위에 놓인다(줄 높이 = 개체 높이, 줄 시작 = 용지 기준
+    // 가로 오프셋). 한컴이 짠 어울림 host 줄에는 이 모양이 없어(samples HWP 0건) 이 저장 줄로
+    // 통과에서 내려온 어울림을 알아본다. 못 알아보면 개체 높이만큼 흐름을 예약해 쪽이 는다.
+    let stored_line_on_box = |common: &CommonObjAttr| -> bool {
+        matches!(common.vert_rel_to, VertRelTo::Paper)
+            && matches!(common.horz_rel_to, HorzRelTo::Paper)
+            && matches!(para.line_segs.as_slice(), [line]
+                if line.line_height > 0
+                    && i64::from(line.line_height) == i64::from(common.height)
+                    && i64::from(line.column_start) == i64::from(common.horizontal_offset))
+    };
+    let shape_floating = |common: &CommonObjAttr| -> bool {
+        !common.treat_as_char
+            && (matches!(
+                common.text_wrap,
+                TextWrap::InFrontOfText | TextWrap::BehindText | TextWrap::Through
+            ) || (common.text_wrap == TextWrap::Square && stored_line_on_box(common)))
     };
     para.controls.iter().all(|c| match c {
-        Control::Shape(s) => shape_floating(s.common().treat_as_char, s.common().text_wrap),
-        Control::Picture(pic) => shape_floating(pic.common.treat_as_char, pic.common.text_wrap),
+        Control::Shape(s) => shape_floating(s.common()),
+        Control::Picture(pic) => shape_floating(&pic.common),
         Control::Table(t) => {
             !t.common.treat_as_char
                 && matches!(
@@ -17736,7 +17749,7 @@ impl LayoutEngine {
                     [..control_index.min(para.controls.len())]
                     .iter()
                     .all(|c| {
-                        let overlay = |common: &crate::model::shape::CommonObjAttr| {
+                        let overlay = |common: &CommonObjAttr| {
                             !common.treat_as_char
                                 && matches!(
                                     common.text_wrap,
