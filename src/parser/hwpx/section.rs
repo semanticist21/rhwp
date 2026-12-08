@@ -50,6 +50,7 @@ use super::HwpxError;
 /// section*.xml을 파싱하여 Section 모델로 변환한다.
 pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
     let mut section = Section::default();
+    let mut has_section_def = false;
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
 
@@ -68,8 +69,13 @@ pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
                     b"p" => {
                         // 최상위 문단
                         let (para, sec_def_opt) = parse_paragraph(e, &mut reader)?;
-                        if let Some(sec_def) = sec_def_opt {
+                        // 구역 정의는 첫 secPr 이다. 한 파일에 secPr 이 여럿이면 한컴은 그 자리마다
+                        // 구역을 나누고 첫 구역에 첫 secPr 을 쓴다. 뒤 것은 각 문단의 구역 정의
+                        // 컨트롤로 남는다. 마지막 것으로 덮으면 HWP 저장본의 첫 구역 여백이
+                        // 바뀌었다(issue2019 서식: 왼쪽 23.8mm → 26.8mm).
+                        if let Some(sec_def) = sec_def_opt.filter(|_| !has_section_def) {
                             section.section_def = sec_def;
+                            has_section_def = true;
                         }
                         section.paragraphs.push(para);
                     }
