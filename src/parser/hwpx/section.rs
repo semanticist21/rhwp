@@ -2127,6 +2127,7 @@ fn parse_col_pr_with_children(
     reader: &mut Reader<&[u8]>,
 ) -> Result<ColumnDef, HwpxError> {
     let mut cd = parse_col_pr(e);
+    let mut sizes = Vec::new();
     let mut buf = Vec::new();
     loop {
         match reader.read_event_into(&mut buf) {
@@ -2134,7 +2135,7 @@ fn parse_col_pr_with_children(
                 let cname = ce.name();
                 match local_name(cname.as_ref()) {
                     b"colLine" => parse_col_line(ce, &mut cd),
-                    b"colSz" => parse_col_sz(ce, &mut cd),
+                    b"colSz" => sizes.push(parse_col_sz(ce)),
                     _ => {}
                 }
             }
@@ -2147,7 +2148,7 @@ fn parse_col_pr_with_children(
                         skip_element(reader, b"colLine")?;
                     }
                     b"colSz" => {
-                        parse_col_sz(ce, &mut cd);
+                        sizes.push(parse_col_sz(ce));
                         skip_element(reader, b"colSz")?;
                     }
                     _ => {
@@ -2167,6 +2168,7 @@ fn parse_col_pr_with_children(
         }
         buf.clear();
     }
+    set_col_sizes(&mut cd, &sizes);
     Ok(cd)
 }
 
@@ -2181,64 +2183,57 @@ fn parse_col_line(e: &quick_xml::events::BytesStart, cd: &mut ColumnDef) {
     }
 }
 
-/// <hp:colSz width="..." gap="..."/> 파싱 → ColumnDef.widths/gaps (#4387).
+/// <hp:colSz width="..." gap="..."/> 파싱 → (너비, 뒤 간격) (#4387).
 ///
 /// `sameSz="false"`일 때 단 개수만큼(최대 255) 반복되는 단별 비례 너비·뒤 간격이다.
 /// 한컴 2020이 직접 재저장한 HWP/HWPX는 모두 8000·768·24000(합계 32768)을
 /// 보존하며 본문 폭을 채운다. 스키마의 정수 타입만으로 절대 HWPUNIT이라 추정하면
 /// HWPX의 단과 뒤 본문이 왼쪽으로 당겨진다. HWP5와 같은 비례 배치 경로로 전달한다.
-///
-/// [#4387 후속] 스키마상 `width` 는 `xs:positiveInteger`(상한 없음)인데
-/// `ColumnDef.widths/gaps: Vec<HwpUnit16>` 은 i16(최대 32767 HWPUNIT ≈
-/// 115.6mm)이다. A3 등 큰 용지나 비대칭 다단(예: 35000+13000)처럼 실측치가
-/// i16 범위를 넘으면 공용 `parse_i16`(무경고 0-폴백)이 조용히 0으로 떨어뜨려
-/// 단이 통째로 사라진다 — IR 폭 확장은 HWP5 바이너리 경로까지 파급이 커
-/// 이번 범위를 넘으므로, 대신 saturating 클램프로 "조용한 소실/부호反전"을
-/// "포화값으로 잘림 + 경고"로 좁힌다. 근본 해결(IR 타입 확장)은 별도 이슈로
-/// 추적한다.
-fn parse_col_sz(e: &quick_xml::events::BytesStart, cd: &mut ColumnDef) {
-    let mut width: HwpUnit16 = 0;
-    let mut gap: HwpUnit16 = 0;
+/// 스키마상 `width`는 상한 없는 `xs:positiveInteger`라 i64로 읽는다.
+fn parse_col_sz(e: &quick_xml::events::BytesStart) -> (i64, i64) {
+    let (mut width, mut gap) = (0, 0);
     for attr in e.attributes().flatten() {
+        let value = || attr_str(&attr).parse::<i64>().unwrap_or(0).max(0);
         match attr.key.as_ref().as_bytes() {
-            b"width" => width = parse_hwpunit16_saturating(&attr, "colSz@width"),
-            // gap 은 스키마상 xs:nonNegativeInteger — 음수 폴백 없이 0 이상만 허용.
-            b"gap" => gap = parse_hwpunit16_saturating(&attr, "colSz@gap").max(0),
+            b"width" => width = value(),
+            // gap 은 스키마상 xs:nonNegativeInteger — 음수는 0으로 둔다.
+            b"gap" => gap = value(),
             _ => {}
         }
     }
-    cd.widths.push(width);
-    cd.gaps.push(gap);
-    cd.proportional_widths = true;
+    (width, gap)
 }
 
-/// XML 정수 속성을 `HwpUnit16`(i16)로 saturating 변환한다.
-///
-/// 공용 `parse_i16`(utils.rs)은 `str::parse::<i16>()` 오버플로 시 무경고
-/// `unwrap_or(0)`이라 `positiveInteger` 등 무제한 스키마 값이 i16 범위를 넘으면
-/// 조용히 0이 된다(#4387 후속 — colSz 처럼 HWPX 가 절대 HWPUNIT 을 그대로
-/// 담는 자리에서 실측 재현됨). i64 로 먼저 파싱해 i16 범위로 clamp 하고,
-/// 실제로 잘렸을 때만 stderr 경고를 남긴다(section.rs 의 다른 속성 파서들과
-/// 달리 이 값은 손실 시 단이 통째로 사라지는 시각적 결함으로 이어져 무음
-/// 폴백이 특히 위험하다).
-fn parse_hwpunit16_saturating(
-    attr: &quick_xml::events::attributes::Attribute,
-    field: &str,
-) -> HwpUnit16 {
-    let raw = attr_str(attr);
-    match raw.parse::<i64>() {
-        Ok(v) => {
-            let clamped = v.clamp(HwpUnit16::MIN as i64, HwpUnit16::MAX as i64) as HwpUnit16;
-            if clamped as i64 != v {
-                eprintln!(
-                    "경고: {} 값 {} 이(가) HwpUnit16 범위를 초과해 {} 로 잘렸습니다",
-                    field, v, clamped
-                );
-            }
-            clamped
-        }
-        Err(_) => 0,
+/// colSz 목록을 `ColumnDef.widths/gaps`에 넣는다. 이 값은 HWP5처럼 부호 없는 16비트로 담고(조판·저장도
+/// `as u16`으로 읽는다), 조판은 합에 대한 비율로 나눈다. 한컴도 35000·2268·13000 같은 HWPX 값을 HWP에
+/// 그대로 옮긴다. 65535를 넘는 값만 담을 칸이 없어 비율을 지킨 채 합 32768로 줄인다.
+fn set_col_sizes(cd: &mut ColumnDef, sizes: &[(i64, i64)]) {
+    if sizes.is_empty() {
+        return;
     }
+    let values: Vec<i64> = sizes.iter().flat_map(|&(w, g)| [w, g]).collect();
+    let total: i64 = values.iter().sum();
+    let scaled: Vec<i16> = if values.iter().all(|&v| v <= i64::from(u16::MAX)) {
+        values.iter().map(|&v| v as u16 as i16).collect()
+    } else {
+        // 누적값을 반올림해 합이 꼭 32768이 되게 나눈다.
+        let (mut accumulated, mut previous) = (0, 0);
+        values
+            .iter()
+            .map(|&v| {
+                accumulated += v;
+                let boundary = (accumulated * 32768 + total / 2) / total;
+                let part = (boundary - previous) as u16 as i16;
+                previous = boundary;
+                part
+            })
+            .collect()
+    };
+    for pair in scaled.chunks(2) {
+        cd.widths.push(pair[0]);
+        cd.gaps.push(pair[1]);
+    }
+    cd.proportional_widths = true;
 }
 
 fn parse_hwpx_line_type(value: &str) -> u8 {
@@ -11467,15 +11462,11 @@ mod tests {
         assert!(cd.proportional_widths, "한컴 HWPX colSz는 비례 너비다");
     }
 
-    /// [#4387 후속] `colSz@width` 는 스키마상 `xs:positiveInteger`(상한 없음)인데
-    /// `ColumnDef.widths` 는 `Vec<i16>`(최대 32767). A3 등 큰 용지·비대칭 다단에서
-    /// 나올 수 있는 40000(≈141mm) 처럼 i16 범위를 넘는 값을 공용 `parse_i16` 로
-    /// 파싱하면 `str::parse::<i16>()` 오버플로 에러를 `unwrap_or(0)` 이 삼켜
-    /// widths=[0, 13000] 처럼 무경고 0-폴백됐다(단이 통째로 사라짐 — 수정 전
-    /// 코드로 직접 재현·확인). saturating 클램프로 i16::MAX 로 잘리는지
-    /// 확인한다 — 0 이 되면 안 된다.
+    /// [#4387 후속] `colSz@width` 는 스키마상 상한 없는 `xs:positiveInteger`다. A3 등 큰 용지·비대칭
+    /// 다단의 40000(≈141mm)처럼 i16을 넘는 값은 한컴처럼 부호 없는 16비트 그대로 담고, 65535를 넘는
+    /// 값이 있으면 한 값만 잘라 비율을 깨지 않고 모든 값을 같은 비율로 합 32768에 맞춘다.
     #[test]
-    fn issue4387_col_sz_width_overflow_saturates_not_zeroes() {
+    fn issue4387_col_sz_width_overflow_keeps_ratio() {
         let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
 <hs:sec xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"
         xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section">
@@ -11495,16 +11486,18 @@ mod tests {
         let Control::ColumnDef(cd) = &section.paragraphs[0].controls[0] else {
             panic!("expected ColumnDef control");
         };
-        assert_eq!(
-            cd.widths[0],
-            i16::MAX,
-            "i16 범위를 넘는 width 는 0 이 아니라 i16::MAX 로 saturate 해야 함"
-        );
-        assert_eq!(cd.widths[1], 13000, "범위 내 값은 그대로 보존돼야 함");
-        assert_eq!(
-            cd.gaps[1], 0,
-            "음수 gap(스키마상 nonNegativeInteger 위반)은 0 으로 클램프돼야 함"
-        );
+        let unsigned = |v: &[i16]| v.iter().map(|&x| x as u16).collect::<Vec<_>>();
+        assert_eq!(unsigned(&cd.widths), vec![40000, 13000]);
+        assert_eq!(unsigned(&cd.gaps), vec![500, 0], "음수 gap 은 0 으로 둔다");
+        assert!(cd.proportional_widths);
+
+        // 65535를 넘으면 80000·500·13000·0(합 93500)을 합 32768로: 누적 경계 28037·28212·32768
+        let section = parse_hwpx_section(&xml.replace("40000", "80000")).unwrap();
+        let Control::ColumnDef(cd) = &section.paragraphs[0].controls[0] else {
+            panic!("expected ColumnDef control");
+        };
+        assert_eq!(unsigned(&cd.widths), vec![28037, 4556]);
+        assert_eq!(unsigned(&cd.gaps), vec![175, 0]);
     }
 
     #[test]

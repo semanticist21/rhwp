@@ -4050,8 +4050,9 @@ where
     // calculate_column_areas)가 균등 분할로 저하한다.
     let mut col_sz_xml = String::new();
     if !cd.same_width {
-        for (i, w) in cd.widths.iter().enumerate() {
-            let gap = cd.gaps.get(i).copied().unwrap_or(0);
+        // 단별 너비·간격은 HWP5처럼 부호 없는 16비트다(한컴 35000·13000 등).
+        for (i, &w) in cd.widths.iter().enumerate() {
+            let (w, gap) = (w as u16, cd.gaps.get(i).copied().unwrap_or(0) as u16);
             storage
                 .push_str(
                     &mut col_sz_xml,
