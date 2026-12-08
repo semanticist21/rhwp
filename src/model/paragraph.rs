@@ -3287,12 +3287,20 @@ impl Paragraph {
         //    양쪽 문단에 남은 controls와 누름틀 끝 표지는 각각 8 code unit을 차지하므로 반영 필요
         let kept_text_code_units: u32 = self.text.chars().map(Self::char_stream_len).sum();
         let new_text_code_units: u32 = new_text.chars().map(Self::char_stream_len).sum();
-        let ctrl_code_units: u32 =
-            (self.controls.len() + self.field_ranges.len() + self.orphan_field_ends.len()) as u32
-                * 8;
+        // 제목 차례 표시도 CTRL_HEADER 없는 8유닛 슬롯이다. 빼면 HWPX 저장이 슬롯 수를 잘못 어림해
+        // 컨트롤을 문단 끝에 몰아 쓴다(필드 시작이 글 뒤로 간다).
+        let ctrl_code_units: u32 = (self.controls.len()
+            + self.field_ranges.len()
+            + self.orphan_field_ends.len()
+            + self.title_marks.len()) as u32
+            * 8;
         self.char_count = kept_text_code_units + ctrl_code_units + 1; // +1 for paragraph end marker
         let new_char_count = new_text_code_units
-            + (new_controls.len() + new_field_ranges.len() + new_orphan_ends.len()) as u32 * 8
+            + (new_controls.len()
+                + new_field_ranges.len()
+                + new_orphan_ends.len()
+                + new_title_marks.len()) as u32
+                * 8
             + 1
             - u32::from(moved_number_placeholder);
 
@@ -3664,11 +3672,14 @@ impl Paragraph {
             Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
         self.refresh_nb_space_control_mask();
 
-        // 6. char_count 갱신: 텍스트 + 컨트롤·누름틀 끝 표지(각 8 code unit) + 문단끝(1)
+        // 6. char_count 갱신: 텍스트 + 컨트롤·누름틀 끝 표지·제목 차례 표시(각 8 code unit) + 문단끝(1)
         //    split_at의 ctrl_code_units 계산과 정합. HWPX 직렬화가 char_count에서
         //    컨트롤 수를 역산하므로 컨트롤 유닛 포함 필수.
         self.char_count = self.text.chars().map(Self::char_stream_len).sum::<u32>()
-            + (self.controls.len() + self.field_ranges.len() + self.orphan_field_ends.len()) as u32
+            + (self.controls.len()
+                + self.field_ranges.len()
+                + self.orphan_field_ends.len()
+                + self.title_marks.len()) as u32
                 * 8
             + 1;
 
