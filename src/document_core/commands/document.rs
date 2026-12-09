@@ -3491,7 +3491,11 @@ impl DocumentCore {
                         .owns_body_shift(&super::super::TableTextReflowKey::from_table(table)),
                     _ => false,
                 });
-            if (!write_parent_frames && !body_shift) || resets.is_empty() {
+            // 편집한 HWP5 문서는 조판이 낡은 저장 나눔 자리를 따르지 않으므로(`session_edited`)
+            // HWPX 저장도 다시 흐른 표의 실제 나눔을 쓴다. 쓰지 않으면 다시 연 HWPX 가 옛 자리에서
+            // 쪽을 나눠 한 줄짜리 쪽이 생긴다(byeolpyo1 첫 표의 긴 마지막 행).
+            let session_edited = self.effective_layout_profile().session_edited();
+            if (!write_parent_frames && !body_shift && !session_edited) || resets.is_empty() {
                 continue;
             }
             let resets: BTreeSet<(usize, usize)> = storage.set_from(resets)?;

@@ -903,9 +903,15 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     _ => {}
                 }
             }
-            // 자동번호(0x12) / 새번호(0x12): 텍스트에 공백 placeholder 추가
+            // 자동번호(0x12): 텍스트에 공백 placeholder 추가
             // → 렌더러가 이 자리표 글자의 표시 문자열로 번호를 투영한다
-            if ch == 0x0012 {
+            // 새 번호(`nwno`)를 0x12로 실은 파일도 있다. 새 번호는 보이는 글자가 없어
+            // HWPX 파서·두 저장기 모두 자리표 없이 다룬다. 여기서만 공백을 만들면
+            // HWPX 저장이 그 공백을 앞 개체 앞에 써서 저장 자기 검증이 막혔다.
+            let new_number = pos + 5 < data.len()
+                && u32::from_le_bytes([data[pos + 2], data[pos + 3], data[pos + 4], data[pos + 5]])
+                    == tags::CTRL_NEW_NUMBER;
+            if ch == 0x0012 && !new_number {
                 char_offsets.push(code_unit_pos);
                 text.push(' ');
                 char_count += 1;

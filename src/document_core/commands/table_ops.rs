@@ -133,6 +133,9 @@ impl DocumentCore {
             control_idx,
             super::border_paint_structure::StructureEdit::InsertRow(row_idx, below),
         )?;
+        // 줄을 넣으면 뒤 행이 밀려 한컴이 저장한 쪽 나눔 자리가 낡는다. 글 편집처럼
+        // 표가 다시 흘렀다고 적어 저장이 살아 있는 나눔 자리로 다시 쓰게 한다.
+        self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx)?;
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -580,6 +583,8 @@ impl DocumentCore {
                 cell_idx,
             );
         }
+        // 합친 셀의 높이가 바뀌면 뒤 행의 저장 쪽 나눔 자리가 낡는다(줄 넣기와 같다).
+        self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx)?;
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);

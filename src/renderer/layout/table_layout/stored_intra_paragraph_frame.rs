@@ -281,7 +281,14 @@ impl LayoutEngine {
         }
         // A completed opening row or a later frame cannot authenticate this
         // partial source row. Unknown zero-height rows are not a physical origin.
-        if !origin.is_finite() || !current.is_finite() || end <= origin || end >= origin + current {
+        // 표 높이(HU)와 행 계획(px)의 반올림 차이로 마지막 행 끝이 1HU 안쪽에 오면
+        // 그 행은 이미 끝난 행이다. 저장한 편집 표를 다시 열면 이 차이만으로
+        // 마지막 행 전체가 첫 조각 상자로 인증돼 한 줄짜리 쪽이 생겼다.
+        if !origin.is_finite()
+            || !current.is_finite()
+            || end <= origin
+            || end + super::ROW_CUT_CAPACITY_FP_EPSILON_PX >= origin + current
+        {
             return None;
         }
         Some(end - origin)
