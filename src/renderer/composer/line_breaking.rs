@@ -6748,6 +6748,33 @@ pub(crate) fn layout_picture_band(
         crate::renderer::float_placement::picture_splits_text,
         false,
         None,
+        false,
+    )
+}
+
+/// 본문 편집이 다시 내는 그림 띠. 글을 지워 그림 옆으로 올라온 뒤 문단은 위·아래 간격과
+/// 자기 여백을 지닌 채 띠에 든다. 걸러 내면 띠 전체가 실패해 Delete·Backspace가 거절되었다
+/// (앱 1.3.2 오류 보고). 연 문서의 띠([`layout_picture_band`])는 그대로 둔다.
+pub(crate) fn layout_edited_picture_band(
+    paragraphs: &[Paragraph],
+    host_index: usize,
+    column_width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    paper_origin_px: (f64, f64),
+) -> Option<PictureBandLayout> {
+    layout_picture_band_impl(
+        paragraphs,
+        host_index,
+        column_width_px,
+        styles,
+        dpi,
+        paper_origin_px,
+        false,
+        crate::renderer::float_placement::picture_splits_text,
+        false,
+        None,
+        true,
     )
 }
 
@@ -6779,6 +6806,7 @@ pub(crate) fn layout_container_picture_band(
         splits,
         true,
         None,
+        false,
     )
 }
 
@@ -6807,6 +6835,7 @@ pub(crate) fn layout_deferred_container_picture_band(
                 |_, _| false,
                 true,
                 Some(start_index),
+                false,
             )
         })
         .flatten()
@@ -6825,6 +6854,9 @@ fn layout_picture_band_impl(
     in_area: bool,
     // 그림을 다음 조각 위끝으로 넘겼으면 그 조각을 여는 문단. 띠는 그 문단의 세로 자리 0에서 시작한다.
     deferred_start: Option<usize>,
+    // 편집이 그림 옆으로 올린 뒤 문단도 위·아래 간격과 자기 여백으로 받는가. 연 문서의 띠는
+    // 받지 않는다(#6970 한컴 대조).
+    spaced_successors: bool,
 ) -> Option<PictureBandLayout> {
     let start_index = deferred_start.unwrap_or(host_index);
     let host = paragraphs.get(host_index)?;
@@ -6965,15 +6997,45 @@ fn layout_picture_band_impl(
         if successor && splits_text && !in_area {
             break;
         }
+        // 띠의 첫 문단은 위 간격 없이 띠 원점에서 시작한다. 편집 띠는 뒤 문단의 위·아래 간격과
+        // 다른 여백을 아래에서 프레임에 반영한다.
+        let opens_band = paragraph_index == start_index;
         if (successor && paragraph.column_type != ColumnBreakType::None)
             || paragraph_style.is_some_and(|style| {
-                style.spacing_before.abs() > f64::EPSILON
-                    || style.spacing_after.abs() > f64::EPSILON
+                ((opens_band || !spaced_successors) && style.spacing_before.abs() > f64::EPSILON)
+                    || (!spaced_successors && style.spacing_after.abs() > f64::EPSILON)
                     || (successor && style.page_break_before)
             })
-            || box_for(paragraph)?.effective() != host_horizontal
             || (successor && paragraph.controls.iter().any(control_owns_body_band))
         {
+            return None;
+        }
+        // 뒤 문단은 그 문단의 상자로, 문단 사이 간격만큼 내려가서 깎는다. 세로 자리 사다리
+        // (`recalculate_section_vpos`)가 같은 간격(앞 문단 아래 + 이 문단 위)으로 문단을 놓으므로
+        // 깎은 줄과 놓인 줄이 맞는다.
+        if !spaced_successors {
+            if box_for(paragraph)?.effective() != host_horizontal {
+                return None;
+            }
+        } else if !opens_band {
+            let previous_style = styles
+                .para_styles
+                .get(paragraphs[paragraph_index - 1].para_shape_id as usize);
+            let gap = px_to_hwpunit(
+                previous_style.map_or(0.0, |style| style.spacing_after)
+                    + paragraph_style.map_or(0.0, |style| style.spacing_before),
+                dpi,
+            );
+            // 간격을 내려간 자리가 그림 아래면 이 문단은 띠 밖이다.
+            if frame.top + gap >= exclusion_end {
+                frame.top += gap;
+                break;
+            }
+            let paragraph_box = box_for(paragraph)?;
+            if gap != 0 || paragraph_box.effective() != frame.horizontal {
+                frame = paragraph_box.frame_with(frame.top + gap, frame.exclusions.clone());
+            }
+        } else if box_for(paragraph)?.effective() != host_horizontal {
             return None;
         }
 

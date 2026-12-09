@@ -18,8 +18,8 @@ use crate::model::paragraph::{normalize_text_newlines, LineSeg, ParaMeta, Paragr
 use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
-    compose_paragraph, control_owns_body_band, layout_paragraph_in_frame, layout_picture_band,
-    reflow_line_segs, reflow_line_segs_after, ParagraphBox,
+    compose_paragraph, control_owns_body_band, layout_edited_picture_band,
+    layout_paragraph_in_frame, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::PageItem;
@@ -1057,7 +1057,7 @@ impl DocumentCore {
             .or_else(|| layout.column_areas.first())
             .map(|area| area.width)
             .unwrap_or(layout.body_area.width);
-        let band = layout_picture_band(
+        let band = layout_edited_picture_band(
             &section.paragraphs,
             host_index,
             column_width,
@@ -1253,7 +1253,7 @@ impl DocumentCore {
         let mut staged_paragraphs = section.paragraphs.clone();
         edit(&mut staged_paragraphs[para_idx]);
 
-        let Some(new_band) = layout_picture_band(
+        let Some(new_band) = layout_edited_picture_band(
             &staged_paragraphs,
             host_index,
             column_width_px,
