@@ -930,7 +930,23 @@ impl DocumentCore {
                                 && crate::renderer::composer::shape_caption_for_layout(shape)
                                     .is_none()
                         }
-                        Control::SectionDef(_) | Control::ColumnDef(_) => true,
+                        // 각주·책갈피처럼 글 흐름에 상자를 두지 않는 개체가 함께 있어도 같은
+                        // 문단이다. 걸러 내면 각주를 넣은 문단의 줄이 다시 지어지지 않아
+                        // 2,100자가 한 쪽에 몰려 종이 밖으로 넘쳤다(issue9807, 6쪽 → 2쪽).
+                        Control::SectionDef(_)
+                        | Control::ColumnDef(_)
+                        | Control::Footnote(_)
+                        | Control::Endnote(_)
+                        | Control::AutoNumber(_)
+                        | Control::NewNumber(_)
+                        | Control::PageNumberPos(_)
+                        | Control::Bookmark(_)
+                        | Control::IndexMark(_)
+                        | Control::PageNumCtrl(_)
+                        | Control::PageHide(_)
+                        | Control::HiddenComment(_)
+                        | Control::Field(_)
+                        | Control::Hyperlink(_) => true,
                         _ => false,
                     });
                 if unlined_grid_paragraph
