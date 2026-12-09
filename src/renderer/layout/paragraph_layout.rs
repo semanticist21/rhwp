@@ -7901,15 +7901,15 @@ impl LayoutEngine {
                 // HWP5/HWPX의 저장 줄 폭은 글상자 내용 폭과 별도인 원본 기록이다.
                 && (!self.profile.get().hwp3_native_layout()
                     || comp_line.segment_width <= col_area_w_hu)
-                // 시작(cs)을 상자 안으로 옮긴 저장 줄이 그 시작 때문에 상자 오른끝을 넘으면 cs는 이 상자의
-                // 좌표가 아니다. 한컴은 이런 줄의 시작을 버리고 상자 왼끝에서 쓴다(issue2019: 폭 23523HU
-                // 상자의 줄 cs 9335·sw 20713은 용지 기준 좌표라, 상자 x에 cs를 더하면 글이 32.9mm가 아닌
-                // 65.9mm에 놓인다). cs가 0인 줄은 폭이 상자보다 넓어도 한컴이 그 프레임을 쓴다(#8153).
-                && !(comp_line.column_start > 0
-                    && comp_line
-                        .column_start
-                        .saturating_add(comp_line.segment_width)
-                        > col_area_w_hu.saturating_add(200))
+                // 상자 안에 어울림 개체가 없으면 문단 여백으로 설명되지 않는 저장 시작(cs)은 이 상자의 줄
+                // 좌표가 아니다. 한컴은 이런 줄의 시작을 버리고 문단 여백에서 쓴다(issue2019: 상자 줄 cs
+                // 9335는 상자의 용지 x와 같은 용지 기준 좌표다. 한컴 12.30은 cs를 0·4000으로 바꾸거나
+                // 상자 안에 들게 줄여도 32.9mm 상자 왼끝에 쓴다). 어울림 개체가 있으면 cs가 개체 옆
+                // 자리다(float_picture_anchor_line). cs가 0인 줄은 폭이 상자보다 넓어도 한컴이 그
+                // 프레임을 쓴다(#8153).
+                && (comp_line.column_start <= 0
+                    || cs_is_own_margin
+                    || self.textbox_has_square_float.get())
                 && stored_textbox_frame::owns_frame(para, composed, line_idx);
             // 문단 여백에서 단 오른끝까지인 저장 줄은 어울림으로 깎인 상자가 아니다.
             // 같은 문단에 Square 그림이 있어도 이 줄의 cs/sw가 문단 여백·전폭을

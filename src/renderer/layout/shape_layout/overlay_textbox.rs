@@ -170,12 +170,13 @@ pub(in crate::renderer::layout) fn prepare(
     // 온전한 저장 글줄이 현재 글자 높이·안 여백과 함께 들어가면 높이
     // 확장의 이유가 없다. 가로 재조판의 추정 폭으로 새 줄을 만든 뒤 그
     // 높이를 원본 넘침이라고 판정하면 PDF의 위치 지정 낱말까지 분해된다.
+    let first_vpos = text_box
+        .paragraphs
+        .iter()
+        .find_map(|para| para.line_segs.first())
+        .map(|line| line.vertical_pos);
     let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        text_box
-            .paragraphs
-            .iter()
-            .find_map(|para| para.line_segs.first())
-            .is_some_and(|line| line.vertical_pos >= *origin)
+        super::textbox_vpos_stream_is_paper(*origin, common.height as i32, first_vpos)
     });
     let stored_content_fits = text_box.paragraphs.iter().all(|para| {
         if para.line_segs.is_empty()
@@ -227,12 +228,12 @@ pub(in crate::renderer::layout) fn prepare(
     // 공통 재조판의 vpos에 이미 포함되어 있다. 빈 글줄도 발행된 상자로 센다.
     // 저장 줄이 쪽 좌표를 소유하면 paint와 같은 원점을 뺀다. 쪽에서 잰
     // 오프셋을 상자 내용 높이로 더하거나 뒤쪽 줄만 재기저화하지 않는다.
+    let first_vpos = paragraphs
+        .iter()
+        .find_map(|paragraph| paragraph.line_segs.first())
+        .map(|line| line.vertical_pos);
     let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        paragraphs
-            .iter()
-            .find_map(|paragraph| paragraph.line_segs.first())
-            .map(|line| line.vertical_pos >= *origin)
-            .unwrap_or(false)
+        super::textbox_vpos_stream_is_paper(*origin, common.height as i32, first_vpos)
     });
     let content_end = paragraphs
         .iter()

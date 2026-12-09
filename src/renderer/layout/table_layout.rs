@@ -246,7 +246,12 @@ pub(crate) fn take_deferred_cell_bands() -> Vec<(usize, usize, f64)> {
 
 /// 칸에 어울림(Square 계열) 떠 있는 그림·도형·표가 있는가. 있으면 칸 줄은 저장 `column_start`/폭을 따른다(#5818).
 pub(super) fn cell_has_square_float_object(cell: &crate::model::table::Cell) -> bool {
-    cell.paragraphs.iter().any(|p| {
+    paragraphs_have_square_float_object(&cell.paragraphs)
+}
+
+/// 문단들에 어울림(Square 계열) 떠 있는 그림·도형·표가 있는가. 표 칸과 글상자가 같이 쓴다.
+pub(super) fn paragraphs_have_square_float_object(paragraphs: &[Paragraph]) -> bool {
+    paragraphs.iter().any(|p| {
         p.controls.iter().any(|c| {
             // 어울림 중첩 표도 같은 배제를 만든다(여권 발급 신청서 '배우자의
             // 로마자 성' 칸: 상자 표 옆 안내문의 저장 cs=23596HU).

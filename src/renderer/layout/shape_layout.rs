@@ -260,9 +260,18 @@ fn textbox_vpos_origin_hu(common: &CommonObjAttr, matrix_positioned: bool) -> Op
     }
 
     let origin = crate::renderer::float_placement::signed_hwpunit(common.vertical_offset);
-    // 쪽 오프셋이 상자 자체 높이 안에 있으면 저장 줄 vpos를 쪽 좌표로 단정할 수 없다.
-    // 이 경우 첫 줄의 상자 내부 여백을 보존한다. 쪽 좌표가 분명한 오프셋만 재기저화한다.
-    (origin > 0 && origin >= common.height as i32).then_some(origin)
+    // 쪽 좌표 판정은 저장 첫 줄을 보는 `textbox_vpos_stream_is_paper`가 한다.
+    (origin > 0).then_some(origin)
+}
+
+/// 글상자 저장 줄 vpos 스트림이 쪽 좌표인지 첫 줄로 판정한다.
+///
+/// 첫 줄이 쪽 오프셋 위에 있어야 하고(#5721: 뒤쪽 문단만 재기저화하면 순서가 꺾인다), 오프셋이
+/// 상자 높이 안이면 상자 좌표의 첫 줄 여백과 구별되지 않으므로 첫 줄이 오프셋과 정확히 같을 때만
+/// 쪽 좌표로 본다(issue2019 13쪽: 높이 14285HU 상자가 쪽 8770HU에 있고 첫 줄 vpos도 8770 —
+/// 빼지 않으면 글이 31mm 내려간다).
+fn textbox_vpos_stream_is_paper(origin: i32, box_height_hu: i32, first_vpos: Option<i32>) -> bool {
+    first_vpos.is_some_and(|vpos| vpos >= origin && (origin >= box_height_hu || vpos == origin))
 }
 
 fn normalize_textbox_vpos_hu(vertical_pos: i32, origin_hu: Option<i32>) -> i32 {
@@ -4390,6 +4399,20 @@ impl LayoutEngine {
             None => return,
         };
 
+        // 중첩 글상자를 위해 이전 값을 함수의 모든 반환에서 되돌린다.
+        struct RestoreTextboxFloat<'a>(&'a std::cell::Cell<bool>, bool);
+        impl Drop for RestoreTextboxFloat<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.1);
+            }
+        }
+        let _restore_textbox_float = RestoreTextboxFloat(
+            &self.textbox_has_square_float,
+            self.textbox_has_square_float.replace(
+                super::table_layout::paragraphs_have_square_float_object(&text_box.paragraphs),
+            ),
+        );
+
         let mut textbox_path = parent_cell_path.to_vec();
         textbox_path.push(CellPathEntry {
             control_index,
@@ -4637,13 +4660,13 @@ impl LayoutEngine {
         // 순서가 꺾인다 — 2568129 글상자 실측: 제목 표 문단 vpos 228.6px(17145HU) 가
         // origin(~199px) 을 넘어 29.4px 로 내려앉아 앞의 발신처 표(110.3px) **위**에
         // 그려졌다. 첫 유효 vpos 가 origin 이상인 스트림에만 origin 을 유지한다.
-        let textbox_vpos_origin_hu = textbox_vpos_origin_hu.filter(|origin| {
-            textbox_paragraphs
-                .iter()
-                .find_map(|p| p.line_segs.first())
-                .map(|seg| seg.vertical_pos >= *origin)
-                .unwrap_or(false)
-        });
+        let box_height_hu = px_to_hwpunit(h, self.dpi);
+        let first_vpos = textbox_paragraphs
+            .iter()
+            .find_map(|p| p.line_segs.first())
+            .map(|seg| seg.vertical_pos);
+        let textbox_vpos_origin_hu = textbox_vpos_origin_hu
+            .filter(|origin| textbox_vpos_stream_is_paper(*origin, box_height_hu, first_vpos));
 
         // 글상자 연결: 첫 글상자 문단의 줄 조각을 이 글상자에 그린다. 경로는 첫 글상자를
         // 가리켜 캐럿·누르기·편집이 연결된 글 전체에서 이어진다.

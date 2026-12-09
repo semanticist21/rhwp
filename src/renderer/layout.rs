@@ -3943,6 +3943,10 @@ pub struct LayoutEngine {
     /// 셀 문단 줄이 저장 LINE_SEG cs/sw(wrap 배제 인코딩)를 존중할지 판정하는
     /// 셀-범위 신호 — layout_horizontal_cell_paragraphs 가 설정/복원한다.
     cell_has_square_float: std::cell::Cell<bool>,
+    /// 현재 레이아웃 중인 글상자에 어울림(Square 계열) float 개체가 있는지. 없으면 글상자 줄의
+    /// 저장 시작(cs)은 개체 배제가 아니므로 문단 여백으로 설명될 때만 쓴다(issue2019).
+    /// layout_textbox_content 가 설정/복원한다.
+    textbox_has_square_float: std::cell::Cell<bool>,
     /// [#6175] 현재 구역의 용지/쪽 기준 어울림 개체 흐름 증거 — 본문 저장 행 admission의
     /// 외부 증거. 조판(TypesetEngine)과 같은 값을 써야 측정·페인트가 갈리지 않는다.
     body_float_carve_evidence: std::cell::RefCell<Vec<super::float_placement::FloatCarveEvidence>>,
@@ -4321,6 +4325,7 @@ impl LayoutEngine {
             clip_enabled: std::cell::Cell::new(true),
             hidden_header_footer: std::cell::RefCell::new(std::collections::HashSet::new()),
             cell_has_square_float: std::cell::Cell::new(false),
+            textbox_has_square_float: std::cell::Cell::new(false),
             body_float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             section_column_spacing_hu: std::cell::Cell::new(None),
             total_pages: std::cell::Cell::new(0),
