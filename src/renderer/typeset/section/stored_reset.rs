@@ -608,6 +608,8 @@ fn stored_inline_shape_restarts_column(
 /// - 구간에 다시 만든 줄(구현 속성 표지, 저장 줄을 대신해 재조판한 줄)이 있고, 그 결과
 ///   보이는 글줄이 본문 높이(`body_hu`) 바깥에서 시작한다. 저장 줄만으로 이어진 사다리가
 ///   쪽을 넘어 누적되는 것(HWP3 변환본 등)은 한/글도 그 vpos 0 을 쪽 경계로 쓴다.
+///   저장 줄이 없는 문단도 다시 만든 줄과 같다 — HWPX 저장은 합성 줄만 가진 문단의
+///   `linesegarray` 를 빼므로(#5847) 편집 화면의 합성 줄은 다시 연 문서에서 줄 없는 문단이 된다.
 fn stored_segment_ladder_misses_content(
     paragraphs: &[Paragraph],
     para_idx: usize,
@@ -621,6 +623,7 @@ fn stored_segment_ladder_misses_content(
     for para in paragraphs[..para_idx].iter().rev() {
         if para.line_segs.is_empty() {
             unstored_visible_before_later |= para_has_visible_text(para);
+            rebuilt_line = true;
             continue;
         }
         let visible = para_has_visible_text(para);
