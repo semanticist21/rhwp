@@ -606,14 +606,91 @@ pub fn strip_hwp3_hyperlink_fields(expected_document: &Document, mut diff: IrDif
     if !document_has_hwp3_hyperlink(expected_document) {
         return diff;
     }
-    diff.differences.retain(|difference| {
-        !matches!(
-            difference,
-            IrDifference::ParagraphControls { expected, actual, .. }
-                if only_hyperlink_fields_added(expected, actual)
-        )
+    diff.differences.retain(|difference| match difference {
+        IrDifference::ParagraphControls {
+            expected, actual, ..
+        } => !only_hyperlink_fields_added(expected, actual),
+        // HWP 저장은 하이퍼링크 필드 끝 표지(8유닛)를 시작 바로 뒤에 써서 그 뒤 서식 경계를
+        // 8씩 민다. 같은 글자 모양 순서에서 자리만 하이퍼링크 수 이내의 8 배수로 밀린 차이다.
+        IrDifference::ParagraphCharShapes {
+            section,
+            paragraph,
+            expected,
+            actual,
+            ..
+        } => !char_shapes_shifted_by_hyperlink_ends(
+            expected_document
+                .sections
+                .get(*section)
+                .and_then(|s| s.paragraphs.get(*paragraph)),
+            expected,
+            actual,
+        ),
+        _ => true,
     });
     diff
+}
+
+/// `actual` 이 `expected` 와 같은 글자 모양 순서이고, 각 자리가 문단(셀 안 포함)의 HWP3
+/// 하이퍼텍스트 수 이내의 끝 표지(8유닛)만큼 앞에서부터 쌓여 밀렸는가.
+fn char_shapes_shifted_by_hyperlink_ends(
+    paragraph: Option<&crate::model::paragraph::Paragraph>,
+    expected: &str,
+    actual: &str,
+) -> bool {
+    fn hyperlinks(paragraphs: &[&crate::model::paragraph::Paragraph]) -> u32 {
+        paragraphs
+            .iter()
+            .flat_map(|para| para.controls.iter())
+            .map(|control| match control {
+                crate::model::control::Control::Hyperlink(_) => 1,
+                crate::model::control::Control::Table(table) => hyperlinks(
+                    &table
+                        .cells
+                        .iter()
+                        .flat_map(|cell| cell.paragraphs.iter())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => 0,
+            })
+            .sum()
+    }
+    let Some(paragraph) = paragraph else {
+        return false;
+    };
+    let limit = hyperlinks(&[paragraph]) * 8;
+    let runs = |list: &str| -> Option<Vec<(u32, u32)>> {
+        let inner = list.trim().strip_prefix('[')?.strip_suffix(']')?;
+        if inner.is_empty() {
+            return Some(Vec::new());
+        }
+        inner
+            .split("),(")
+            .map(|run| {
+                let (pos, id) = run.trim_matches(|c| c == '(' || c == ')').split_once(',')?;
+                Some((pos.parse().ok()?, id.parse().ok()?))
+            })
+            .collect()
+    };
+    let (Some(expected), Some(actual)) = (runs(expected), runs(actual)) else {
+        return false;
+    };
+    let mut previous = 0;
+    limit > 0
+        && expected.len() == actual.len()
+        && expected
+            .iter()
+            .zip(&actual)
+            .all(|(&(from, id), &(to, other))| {
+                let shift = to.wrapping_sub(from);
+                let ok = id == other
+                    && to >= from
+                    && shift % 8 == 0
+                    && shift <= limit
+                    && shift >= previous;
+                previous = shift;
+                ok
+            })
 }
 
 /// `[a,b]` 목록 `actual`이 `expected`에 `field`만 하나 이상 끼워 넣은 것인가.

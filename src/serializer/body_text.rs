@@ -1081,6 +1081,9 @@ pub(super) fn reset_generated_hyperlink_id(doc: &crate::model::document::Documen
 /// 가진 것은 HWPX 저장(`write_hyperlink_begin`)과 같은 하이퍼링크 필드 시작으로 바꿔 쓴다.
 /// 종전에는 그 슬롯에 짝 레코드 없는 개체 문자(0x000B, id 0)만 남겨 하이퍼링크를 잃었다
 /// (hwp3-sample16 목차 네 곳). 필드 번호는 문서의 가장 큰 필드 번호 다음부터 올려 매긴다.
+/// HWPX 저장처럼 시작 바로 뒤에 끝 표지(8유닛)도 써서 길이 0인 범위를 만든다. 끝이 없으면 다시
+/// 연 필드에 범위가 없어 하이퍼링크 목록에서 빠진다. 끝 표지가 차지한 8유닛만큼 뒤 글자·서식·
+/// 줄 자리를 함께 민다(`insert_field_in_para`와 같은 규약).
 /// 슬롯이 없는 것은 종전대로 쓰지 않는다 — 없던 8유닛을 만들면 뒤 글자 자리가 밀린다.
 fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     if !para
@@ -1092,13 +1095,15 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     }
     let slots = control_stream_slots(para);
     let mut out = para.clone();
-    for (ctrl, slot) in out.controls.iter_mut().zip(slots) {
+    let mut ends: Vec<(u32, usize, usize)> = Vec::new();
+    for (control_idx, (ctrl, slot)) in out.controls.iter_mut().zip(slots).enumerate() {
         let Control::Hyperlink(link) = ctrl else {
             continue;
         };
-        if slot.is_none() {
+        let Some((slot_pos, char_idx)) = slot else {
             continue;
-        }
+        };
+        ends.push((slot_pos, char_idx, control_idx));
         let command = if link.url.is_empty() {
             std::mem::take(&mut link.text)
         } else {
@@ -1116,6 +1121,41 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
             field_id,
             ..Default::default()
         });
+    }
+    // 뒤 슬롯부터 끝 표지를 넣어 앞 슬롯의 자리가 밀리지 않게 한다.
+    for &(slot_pos, slot_char, control_idx) in ends.iter().rev() {
+        let end_pos = slot_pos + 8;
+        // 자리표(U+FFFC) 슬롯은 그 글자 대신 시작을 쓰므로 범위는 다음 글자 앞에 둔다.
+        // 저장기는 그 글자 앞에서 닫지 못한 빈 필드를 글자 직전에 닫는다(④).
+        let char_idx = if out.char_offsets.get(slot_char) == Some(&slot_pos)
+            && out.text.chars().nth(slot_char) == Some('\u{FFFC}')
+        {
+            slot_char + 1
+        } else {
+            slot_char
+        };
+        let range_idx = out
+            .field_ranges
+            .iter()
+            .position(|range| {
+                range.start_char_idx > char_idx
+                    || (range.start_char_idx == char_idx && range.control_idx > control_idx)
+            })
+            .unwrap_or(out.field_ranges.len());
+        out.field_ranges.insert(
+            range_idx,
+            crate::model::paragraph::FieldRange {
+                start_char_idx: char_idx,
+                end_char_idx: char_idx,
+                control_idx,
+                ..Default::default()
+            },
+        );
+        for offset in out.char_offsets.iter_mut().filter(|o| **o >= end_pos) {
+            *offset += 8;
+        }
+        out.shift_position_metadata_for_stream_insertion(end_pos, 8);
+        out.char_count += 8;
     }
     Some(out)
 }
@@ -1473,6 +1513,7 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         }
 
         // ④ 닫는 슬롯을 이 자리에서 만나지 못한 빈 필드의 FIELD_END.
+        let before_close = prev_end;
         try_close_empty_fields(
             &mut empty_here,
             usize::MAX,
@@ -1482,6 +1523,19 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
             &mut ends,
             storage,
         )?;
+        // ④-b 끝 표지가 이 글자 앞 자리를 채웠으면 자리표시자를 한 번 더 묻는다. 자리표(U+FFFC)
+        //     바로 앞에서 빈 필드가 닫히면(HWP3 하이퍼링크 뒤 책갈피) 그 뒤에야 글자가 제
+        //     자리에 오므로, 묻지 않으면 자리표를 글자로 써 다시 연 문서에 없던 글자가 생긴다.
+        if prev_end != before_close && is_placeholder(prev_end, ctrl_idx, true) {
+            if let Some(slots) = slots.as_deref_mut() {
+                slots[ctrl_idx] = Some((prev_end, i));
+            }
+            let (ctrl_code, ctrl_id) = control_char_code_and_id(&para.controls[ctrl_idx]);
+            try_push_extended_ctrl(&mut code_units, ctrl_code, ctrl_id, storage)?;
+            ctrl_idx += 1;
+            prev_end = offset + 8;
+            continue;
+        }
 
         // 텍스트 문자 쓰기
         match *ch {

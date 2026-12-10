@@ -1,5 +1,5 @@
 //! 관계형 — HWP3 하이퍼링크가 HWP·HWPX 저장과 다시 열기를 거쳐 같은 자리에 하이퍼링크 필드로 남는다.
-//! 주석 갱신: 2026-12-10 13:09 KST (직전 파일 변경 2026-12-09 00:38:01 +0900 060362181a)
+//! 주석 갱신: 2026-12-10 18:20 KST (직전 파일 변경 2026-12-10 14:10:42 +0900 4f958ede5b)
 //! 시각 측정: 해당 없음 — 저장 모델의 필드 보존만 견준다.
 //!
 //! HWP3 하이퍼링크를 HWP로 저장해 다시 열어도 같은 자리에 하이퍼링크가 남는지 본다.
@@ -71,6 +71,30 @@ fn hwp3_hyperlinks_survive_hwp_save() {
         "글은 자리표만 빠진다"
     );
 
+    // 끝 표지가 차지한 자리만큼 서식 경계도 함께 밀려, 링크 문단의 글자마다 글자 모양이 같다.
+    for &(p, _) in &at(&before) {
+        let source = &core.document().sections[0].paragraphs[p];
+        let reopened = &hwp.document().sections[0].paragraphs[p];
+        let shapes = |para: &rhwp::model::paragraph::Paragraph| -> Vec<Option<u32>> {
+            (0..para.text.chars().count())
+                .map(|i| para.char_shape_id_at(i))
+                .collect()
+        };
+        let mut expected = shapes(source);
+        // 원본의 자리표(U+FFFC)는 저장본에서 빠진다.
+        let placeholders: Vec<usize> = source
+            .text
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| *c == '\u{FFFC}')
+            .map(|(i, _)| i)
+            .collect();
+        for i in placeholders.into_iter().rev() {
+            expected.remove(i);
+        }
+        assert_eq!(shapes(reopened), expected, "문단 {p}의 글자 모양");
+    }
+
     // 다시 HWP로 저장해도 그대로다.
     let again = DocumentCore::from_bytes(&hwp.export_hwp_native().expect("HWP 다시 저장"))
         .expect("다시 저장본 로드");
@@ -97,10 +121,7 @@ fn saved_hwp3_hyperlinks_have_ranges_and_leave_room_for_new_links() {
                 matches!(para.controls.get(range.control_idx),
                     Some(Control::Field(f)) if Some(f.field_id) == id)
             });
-            // HWP 저장은 아직 끝 표지를 쓰지 않아 범위가 없다(남은 일). HWPX만 범위를 견준다.
-            if format == "hwpx" {
-                assert!(ranged, "{format} 문단 {p}: 하이퍼링크 필드에 범위가 있다");
-            }
+            assert!(ranged, "{format} 문단 {p}: 하이퍼링크 필드에 범위가 있다");
             assert!(
                 id.expect("필드 번호") < u32::MAX,
                 "{format}: 번호를 올려 매긴다"
@@ -161,6 +182,26 @@ fn verify_ignores_only_hyperlink_fields_added_for_hwp3_sources() {
         5
     );
 
+    // 끝 표지만큼 8 배수로 밀린 서식 경계만 걷고, 다른 크기·모양 차이는 남긴다.
+    let shapes = |expected: &str, actual: &str| IrDifference::ParagraphCharShapes {
+        section: 0,
+        paragraph: 27,
+        path: String::new(),
+        expected: expected.into(),
+        actual: actual.into(),
+    };
+    let shifted = strip_hwp3_hyperlink_fields(
+        hwp3.document(),
+        IrDiff {
+            differences: vec![
+                shapes("[(0,3),(25,151)]", "[(0,3),(33,151)]"),
+                shapes("[(0,3),(25,151)]", "[(0,3),(26,151)]"),
+                shapes("[(0,3),(25,151)]", "[(0,3),(33,152)]"),
+            ],
+        },
+    );
+    assert_eq!(shifted.differences.len(), 2, "{shifted:?}");
+
     // 실제 HWP 저장본 대조도 비어 있다.
     let snapshot = hwp3.prepare_hwp_export_snapshot();
     let saved = hwp3.export_hwp_native().expect("HWP 저장");
@@ -171,10 +212,10 @@ fn verify_ignores_only_hyperlink_fields_added_for_hwp3_sources() {
     );
     let real = strip_hwp3_hyperlink_fields(snapshot.document(), real);
     assert!(
-        !real
-            .differences
-            .iter()
-            .any(|d| matches!(d, IrDifference::ParagraphControls { .. })),
+        !real.differences.iter().any(|d| matches!(
+            d,
+            IrDifference::ParagraphControls { .. } | IrDifference::ParagraphCharShapes { .. }
+        )),
         "{real:?}"
     );
 }
