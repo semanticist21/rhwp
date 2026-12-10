@@ -175,9 +175,11 @@ pub(in crate::renderer::layout) fn prepare(
         .iter()
         .find_map(|para| para.line_segs.first())
         .map(|line| line.vertical_pos);
-    let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        super::textbox_vpos_stream_is_paper(*origin, common.height as i32, first_vpos)
-    });
+    let origin = super::textbox_vpos_origin_hu(common, false)
+        .filter(|&(origin, box_height_hu)| {
+            super::textbox_vpos_stream_is_paper(origin, box_height_hu, first_vpos)
+        })
+        .map(|(origin, _)| origin);
     let stored_content_fits = text_box.paragraphs.iter().all(|para| {
         if para.line_segs.is_empty()
             || para.stored_text_partition_is_dirty()
@@ -232,9 +234,11 @@ pub(in crate::renderer::layout) fn prepare(
         .iter()
         .find_map(|paragraph| paragraph.line_segs.first())
         .map(|line| line.vertical_pos);
-    let origin = super::textbox_vpos_origin_hu(common, false).filter(|origin| {
-        super::textbox_vpos_stream_is_paper(*origin, common.height as i32, first_vpos)
-    });
+    let origin = super::textbox_vpos_origin_hu(common, false)
+        .filter(|&(origin, box_height_hu)| {
+            super::textbox_vpos_stream_is_paper(origin, box_height_hu, first_vpos)
+        })
+        .map(|(origin, _)| origin);
     let content_end = paragraphs
         .iter()
         .flat_map(|para| &para.line_segs)

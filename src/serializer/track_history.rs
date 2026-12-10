@@ -425,13 +425,18 @@ pub(crate) fn unproject<E>(
         Some(segs) if restructured => {
             let mut starts = vec![0u32];
             for stored in &done {
-                starts.push(starts[starts.len() - 1] + stored.len() + 1);
+                // 손상된 입력에서도 넘치지 않게 포화 덧셈을 쓴다(디버그 빌드 패닉 방지).
+                starts.push(
+                    starts[starts.len() - 1]
+                        .saturating_add(stored.len())
+                        .saturating_add(1),
+                );
             }
             let mut segs = segs.clone();
             // 첫 줄은 숨은 글로 시작해도 저장 축 0이다(devel은 첫 줄만 숨은 자리를 허용한다).
             for row in segs.data.chunks_exact_mut(36).skip(1) {
                 let (index, at) = map(word(row, 0));
-                row[..4].copy_from_slice(&(starts[index] + at).to_le_bytes());
+                row[..4].copy_from_slice(&starts[index].saturating_add(at).to_le_bytes());
             }
             (done.len() > 1
                 && done.iter().all(|stored| stored.controls.is_empty())

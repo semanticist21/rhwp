@@ -3884,7 +3884,10 @@ pub(crate) fn para_is_floating_overlay_anchor(para: &Paragraph) -> bool {
             && matches!(para.line_segs.as_slice(), [line]
                 if line.line_height > 0
                     && i64::from(line.line_height) == i64::from(common.height)
-                    && i64::from(line.column_start) == i64::from(common.horizontal_offset))
+                    // 가로 오프셋은 부호 있는 값이다(용지 왼쪽 밖 개체). 부호 없이 넓히면 음수
+                    // 오프셋 개체는 저장 줄 시작과 영영 같지 않다.
+                    && line.column_start
+                        == crate::renderer::float_placement::signed_hwpunit(common.horizontal_offset))
     };
     let shape_floating = |common: &CommonObjAttr| -> bool {
         !common.treat_as_char

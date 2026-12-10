@@ -249,7 +249,13 @@ fn textbox_child_shape_vertical_offset_hu(shape: &ShapeObject, para: &Paragraph)
     }
 }
 
-fn textbox_vpos_origin_hu(common: &CommonObjAttr, matrix_positioned: bool) -> Option<i32> {
+/// 글상자 저장 줄이 쪽 좌표일 때 뺄 원점과, 그 판정에 쓸 선언 상자 높이(HWPUNIT).
+///
+/// 높이를 함께 넘기는 까닭: 크기를 정하는 쪽(`overlay_textbox::prepare`)과 그리는 쪽
+/// (`layout_textbox_content`)이 같은 높이로 판정해야 한다. 그리는 쪽이 키운 상자 높이로 다시 재면
+/// 두 높이가 오프셋 양쪽에 걸칠 때 준비는 원점을 빼고 그리기는 빼지 않아 첫 줄이 키운 상자 밖으로
+/// 내려가 잘렸다.
+fn textbox_vpos_origin_hu(common: &CommonObjAttr, matrix_positioned: bool) -> Option<(i32, i32)> {
     if matrix_positioned || common.treat_as_char {
         return None;
     }
@@ -261,7 +267,7 @@ fn textbox_vpos_origin_hu(common: &CommonObjAttr, matrix_positioned: bool) -> Op
 
     let origin = crate::renderer::float_placement::signed_hwpunit(common.vertical_offset);
     // 쪽 좌표 판정은 저장 첫 줄을 보는 `textbox_vpos_stream_is_paper`가 한다.
-    (origin > 0).then_some(origin)
+    (origin > 0).then_some((origin, common.height as i32))
 }
 
 /// 글상자 저장 줄 vpos 스트림이 쪽 좌표인지 첫 줄로 판정한다.
@@ -4392,7 +4398,7 @@ impl LayoutEngine {
         parent_cell_path: &[CellPathEntry],
         parent_treat_as_char: bool,
         matrix_positioned: bool,
-        textbox_vpos_origin_hu: Option<i32>,
+        textbox_vpos_origin_hu: Option<(i32, i32)>,
     ) {
         let text_box = match &drawing.text_box {
             Some(tb) => tb,
@@ -4660,13 +4666,15 @@ impl LayoutEngine {
         // 순서가 꺾인다 — 2568129 글상자 실측: 제목 표 문단 vpos 228.6px(17145HU) 가
         // origin(~199px) 을 넘어 29.4px 로 내려앉아 앞의 발신처 표(110.3px) **위**에
         // 그려졌다. 첫 유효 vpos 가 origin 이상인 스트림에만 origin 을 유지한다.
-        let box_height_hu = px_to_hwpunit(h, self.dpi);
         let first_vpos = textbox_paragraphs
             .iter()
             .find_map(|p| p.line_segs.first())
             .map(|seg| seg.vertical_pos);
         let textbox_vpos_origin_hu = textbox_vpos_origin_hu
-            .filter(|origin| textbox_vpos_stream_is_paper(*origin, box_height_hu, first_vpos));
+            .filter(|&(origin, box_height_hu)| {
+                textbox_vpos_stream_is_paper(origin, box_height_hu, first_vpos)
+            })
+            .map(|(origin, _)| origin);
 
         // 글상자 연결: 첫 글상자 문단의 줄 조각을 이 글상자에 그린다. 경로는 첫 글상자를
         // 가리켜 캐럿·누르기·편집이 연결된 글 전체에서 이어진다.
