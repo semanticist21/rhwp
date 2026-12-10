@@ -206,8 +206,10 @@ fn stored_frame_prefix(
     styles: &crate::renderer::style_resolver::ResolvedStyleSet,
 ) -> Option<StoredFramePrefix> {
     use crate::renderer::pagination::PageItem;
+    // 편집 세션도 같은 판정을 쓴다. 편집이 밀어낸 사다리는 저장 줄 그대로 저장되므로, 화면만
+    // 이 판정을 끄면 다시 연 문서와 쪽 수가 갈린다(para-unit-01 첫 빈 문단에 240자: 화면 3쪽,
+    // 다시 열면 2쪽). 낡은 줄은 문단별 dirty·합성 표지로 위에서 걸러진다.
     if st.col_count != 1
-        || st.profile.session_edited()
         || st.profile.hwp3_layout()
         || !(st.profile.hwpx_stored_layout() || st.profile.hwp5_stored_pagination_layout())
         || paragraphs.get(para_idx).is_none_or(|para| {
@@ -363,12 +365,20 @@ fn stored_frame_prefix(
         return None;
     }
     if start > 0 {
+        // 저장 사다리가 이 문단의 줄을 본문 아래에서 시작시켰으면 그 저장 쪽은 앞 쪽에서 이미
+        // 넘쳤다 — 편집이 내용을 밀어 사다리를 다시 이은 문서다(para-unit-01 맨 위 문단을
+        // 두 번 나누면 둘째 쪽 맨 위였던 문단의 vpos 0 이 낡는다). 한/글이 저장한 사다리는
+        // 줄을 본문 아래에서 시작시키지 않는다(HWP3 사다리는 위에서 제외했다).
+        let body_hu = crate::renderer::px_to_hwpunit(st.layout.body_area.height, st.layout.dpi);
+        let stored_frame_overflowed =
+            (start..para.line_segs.len()).any(|line| position(para, line) > body_hu);
         // 현재 조각 바로 앞 줄을 이전 실제 페이지가 소유했고, 저장 축은 이어진다.
         return (matches!(previous,
             PageItem::PartialParagraph { para_index, end_line, .. }
             if *para_index == owner && *end_line == start)
             && position(para, start) > position(para, start - 1)
             && ((0..start).any(|line| position(para, line) == 0)
+                || stored_frame_overflowed
                 || consumed_float_body_prefix(previous_items, para, owner, start)))
         .then_some(StoredFramePrefix::ConsumedOnEarlierPage);
     }
