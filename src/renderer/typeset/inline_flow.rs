@@ -49,8 +49,11 @@ impl TypesetEngine {
         )?;
         let picture_rows = inline_flow::supports_picture_rows(para);
         // [#8282] 저장 줄이 있는 본문은 증언 없는 어울림 개체가 있을 때만 후보다.
-        let reflow_stored_text =
-            !st.unwitnessed_side_wraps.is_empty() && inline_flow::supports_stored_plain_text(para);
+        // 빈 저장 문단은 끊긴 저장 사다리로 증언을 잃은 저장 host 뒤에서만 같은 대상이다.
+        let reflow_stored_text = !st.unwitnessed_side_wraps.is_empty()
+            && (inline_flow::supports_stored_plain_text(para)
+                || (st.ladder_unwitnessed_side_wrap
+                    && inline_flow::supports_stored_empty_line(para)));
         if !inline_flow::supports(para, super::super::px_to_hwpunit(column.width, self.dpi))
             && !inline_flow::supports_plain_text(para)
             && !inline_flow::supports_square_float_host(para)

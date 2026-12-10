@@ -5549,6 +5549,23 @@ pub(crate) fn stored_table_column_origin(
             .and_then(|placement| placement.stored_host_origin)
             .map(|origin| source.saturating_sub(super::px_to_hwpunit(origin, dpi)))
     } else {
+        // 다음 문단 첫 줄이 rhwp가 계산한 줄이면 원점 등식의 증인이 없다. 이때 첫 줄 vpos 를
+        // 원점으로 가정하면 자리차지 표 상자 아래에 저장된 host 줄이 단 위끝으로 읽혀, 뒤 저장
+        // 줄이 모두 상자 높이만큼 앞당겨진다(36388005 첫 문단 끝에 표를 넣은 편집본: 원점 0 대신
+        // 17645 → 뒤 어울림 그림의 높이가 흐름에서 빠져 다음 문단이 그림 위에 겹쳤다). 원점을
+        // 정하지 않고 뒤의 저장 문단이 흐름 위치에서 다시 잡게 둔다.
+        let has_float_table = para
+            .controls
+            .iter()
+            .any(|control| matches!(control, Control::Table(table) if !table.common.treat_as_char));
+        let next_line_is_computed =
+            next.and_then(|next| next.line_segs.first())
+                .is_some_and(|line| {
+                    line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                });
+        if has_float_table && next_line_is_computed {
+            return None;
+        }
         // 저장 host 줄이 원점 + 문단 앞 간격에 있으면 그 줄은 표 위가 아니라 앞 간격 뒤의 자리다
         // ([#8735] 2차 중간보고서 73쪽 pi887: 줄 1000 = 앞 간격 1000, 다음 줄 40580 =
         // 0 + 141 + 40298 + 141).

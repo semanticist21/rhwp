@@ -433,6 +433,16 @@ impl TypesetEngine {
                 storage,
             )?;
 
+            // [#2243] 표를 품은 문단도 줄이 모두 rhwp가 계산한 줄이면 저장 사다리를 끊는다
+            // (편집으로 넣은 표 문단). 글 문단은 기준을 세울 때 같은 판정을 기록한다.
+            if has_table
+                && !para.line_segs.is_empty()
+                && para.line_segs.iter().all(|seg| {
+                    seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                })
+            {
+                st.mark_vpos_ladder_dirty();
+            }
             self.finish_paragraph_anchor_state(
                 &mut st,
                 composed,

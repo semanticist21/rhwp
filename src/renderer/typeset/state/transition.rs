@@ -69,6 +69,7 @@ impl TypesetState {
                 unstored_square_boxes: Vec::new(),
                 side_wrap_exclusions: std::collections::BTreeMap::new(),
                 unwitnessed_side_wraps: std::collections::BTreeSet::new(),
+                ladder_unwitnessed_side_wrap: false,
                 inline_placements: std::collections::HashMap::new(),
                 inline_flow_plans: std::collections::HashMap::new(),
                 paragraph_origins: Default::default(),
@@ -393,6 +394,49 @@ impl TypesetState {
         }
     }
 
+    /// 앞에 rhwp가 계산한 줄이 끼어 저장 사다리가 끊긴 쪽(`vpos_ladder_dirty`)에서, 다음 문단의
+    /// 첫 저장 줄이 개체 옆 띠가 아니라 개체와 가로로 겹치면(개체 아래에 놓인 줄) 그 줄은 현재
+    /// 흐름 위의 개체 프레임을 증언하지 못한다(36388005 편집본: 위에 표를 넣은 뒤 거의 단 폭인
+    /// 어울림 그림 아래 문단이 그림에 겹쳤다). 개체 옆 띠 줄(issue8842 그림 무리 뒤 빈 줄,
+    /// cs 42520 = 그림 폭)은 사다리와 무관하게 개체 옆 자리를 직접 증언하므로 제외한다.
+    pub(in crate::renderer::typeset) fn ladder_successor_unwitnessed(
+        &self,
+        para: &Paragraph,
+        control_index: usize,
+        next: Option<&Paragraph>,
+    ) -> bool {
+        if !self.data.vpos_ladder_dirty {
+            return false;
+        }
+        let common = match para.controls.get(control_index) {
+            Some(Control::Picture(picture)) => &picture.common,
+            Some(Control::Shape(shape)) => shape.common(),
+            _ => return false,
+        };
+        // 쪽·종이 기준 개체는 흐름 원점과 무관한 고정 상자다. 다음 줄이 저장 vpos 를 다시
+        // 시작하면(다음 쪽·단) 이 개체의 증인이 아니다.
+        if common.vert_rel_to != crate::model::shape::VertRelTo::Para {
+            return false;
+        }
+        let width = common.width as i32;
+        let host_last = para
+            .line_segs
+            .last()
+            .map_or(i32::MIN, |line| line.vertical_pos);
+        let column_hu =
+            crate::renderer::px_to_hwpunit(self.inline_flow_column().width, self.data.layout.dpi);
+        next.and_then(|next| next.line_segs.first())
+            .is_some_and(|line| {
+                let beside_left_object = line.column_start >= width;
+                let beside_right_object =
+                    line.column_start + line.segment_width <= column_hu - width;
+                line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    && line.vertical_pos > host_last
+                    && !beside_left_object
+                    && !beside_right_object
+            })
+    }
+
     /// 실제로 현재 단에 방출한 그림만 등록한다. 미래/다른 쪽의 그림은 예약하지 않는다.
     ///
     /// [#8282] 어울림 도형은 저장 줄이 없는 host 의 것만 등록한다. 저장 host 의 뒤 문단
@@ -405,6 +449,7 @@ impl TypesetState {
         para: &Paragraph,
         paragraph_top: Option<f64>,
         styles: &ResolvedStyleSet,
+        unwitnessed: bool,
     ) {
         let common = match para.controls.get(control_index) {
             Some(Control::Picture(picture)) => &picture.common,
@@ -455,10 +500,12 @@ impl TypesetState {
             _ => None,
         };
         if let Some(exclusion) = exclusion {
-            if crate::renderer::para_has_no_stored_line_segs(para) {
+            if unwitnessed {
                 self.data
                     .unwitnessed_side_wraps
                     .insert((para_index, control_index));
+                self.data.ladder_unwitnessed_side_wrap |=
+                    !crate::renderer::para_has_no_stored_line_segs(para);
             }
             self.data
                 .side_wrap_exclusions
@@ -1485,6 +1532,7 @@ impl TypesetState {
         self.data.zone_balance_pending = None;
         self.data.side_wrap_exclusions.clear();
         self.data.unwitnessed_side_wraps.clear();
+        self.data.ladder_unwitnessed_side_wrap = false;
         self.data.current_column = 0;
         self.data.current_height = 0.0;
         self.data.current_start_height = 0.0;

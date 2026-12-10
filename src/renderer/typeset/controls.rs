@@ -694,7 +694,14 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
             bottom: top + height,
         });
     }
-    st.register_side_wrap_picture(para_idx, ctrl_idx, para, Some(para_start_height), styles);
+    st.register_side_wrap_picture(
+        para_idx,
+        ctrl_idx,
+        para,
+        Some(para_start_height),
+        styles,
+        crate::renderer::para_has_no_stored_line_segs(para),
+    );
     // 쪽·종이 기준 자리차지 개체의 밴드는 표를 품은 문단에서도 뒤 문단의 시작을 민다. 글 문단의
     // 개체 배치(`section/controls.rs`)와 같은 등록을 쓴다([#9698] 2016 본예산 교육자료 10쪽 문단 110: 종이 기준 그림
     // 밴드 아래끝 28344 = 다음 문단 저장 줄).

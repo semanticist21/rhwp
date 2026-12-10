@@ -1170,7 +1170,10 @@ pub(crate) fn plan_plain_text_with_storage<S: crate::storage::Storage>(
     preceding: &[FrameExclusion],
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
-    if !supports_plain_text(para) && !supports_stored_plain_text(para) {
+    if !supports_plain_text(para)
+        && !supports_stored_plain_text(para)
+        && !supports_stored_empty_line(para)
+    {
         return Ok(None);
     }
     plan_text_rows_with_storage(para, styles, placement, preceding, storage)
@@ -1182,6 +1185,15 @@ pub(crate) fn plan_plain_text_with_storage<S: crate::storage::Storage>(
 pub(crate) fn supports_stored_plain_text(para: &Paragraph) -> bool {
     !super::para_has_no_stored_line_segs(para)
         && !para.text.trim().is_empty()
+        && para.controls.is_empty()
+}
+
+/// 저장 줄이 있는 개체 없는 빈 문단. 빈 줄도 줄 상자를 차지하지만, 저장 사다리를 따르는 쪽에서는
+/// 그 줄이 개체를 비킨 자리를 증언하므로 호출자가 사다리가 끊긴 쪽에서만 다시 짠다
+/// (36388005 편집본: 위에 표를 넣은 뒤 어울림 그림 host 다음 빈 문단이 그림 위에 남았다).
+pub(crate) fn supports_stored_empty_line(para: &Paragraph) -> bool {
+    !super::para_has_no_stored_line_segs(para)
+        && para.text.trim().is_empty()
         && para.controls.is_empty()
 }
 

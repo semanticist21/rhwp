@@ -169,6 +169,9 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 없으므로 뒤 문단의 저장 줄은 이 개체를 증언하지 않는다.
     pub(in crate::renderer::typeset) unwitnessed_side_wraps:
         std::collections::BTreeSet<(usize, usize)>,
+    /// 끊긴 저장 사다리 때문에 증언 없는 개체로 바뀐 저장 host 가 이 쪽에 있다. 그 뒤의 빈
+    /// 저장 문단도 줄 상자를 차지하므로 개체를 비켜 다시 짠다.
+    pub(in crate::renderer::typeset) ladder_unwitnessed_side_wrap: bool,
     pub(in crate::renderer::typeset) inline_placements: std::collections::HashMap<
         (usize, usize),
         crate::renderer::float_placement::InlineBoxPlacement,

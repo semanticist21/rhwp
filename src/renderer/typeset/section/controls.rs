@@ -493,7 +493,13 @@ impl TypesetEngine {
                         // 호스트도 뒤 글이 개체를 비켜 나뉜 저장 줄을 갖지 않으면 줄이 없는
                         // 호스트다(HWPX 저장은 그 줄을 싣지 않는다). 나뉜 저장 줄이 있으면
                         // 그 사다리가 어울림을 이미 증명하므로 따른다.
+                        let ladder_unwitnessed = st.ladder_successor_unwitnessed(
+                            para,
+                            ctrl_idx,
+                            paragraphs.get(para_idx + 1),
+                        );
                         let unwitnessed_host = para.line_segs.is_empty()
+                            || ladder_unwitnessed
                             || (crate::renderer::para_has_no_stored_line_segs(para)
                                 && !paragraphs.get(para_idx + 1..).is_some_and(|after| {
                                     after.iter().any(|next| {
@@ -509,7 +515,15 @@ impl TypesetEngine {
                             && (st.pages.len(), st.current_column)
                                 == (picture_host_origin.0, picture_host_origin.1))
                             .then_some(picture_host_origin.2);
-                        st.register_side_wrap_picture(para_idx, ctrl_idx, para, host_top, styles);
+                        st.register_side_wrap_picture(
+                            para_idx,
+                            ctrl_idx,
+                            para,
+                            host_top,
+                            styles,
+                            crate::renderer::para_has_no_stored_line_segs(para)
+                                || ladder_unwitnessed,
+                        );
                         st.register_page_anchored_topbottom_band(para_idx, ctrl_idx, para);
                         // 뒤 저장 어울림 줄이 소유 줄의 그림 프레임을 증명한 경우,
                         // 예약과 실제 출력이 같은 앵커 계획을 소비한다.
@@ -528,7 +542,7 @@ impl TypesetEngine {
                                 )
                             }) {
                                 st.record_paragraph_float_placement_with_storage((para_idx, ctrl_idx), placement, storage)?;
-                                st.register_side_wrap_picture(para_idx, ctrl_idx, para, Some(placement.anchor_y), styles);
+                                st.register_side_wrap_picture(para_idx, ctrl_idx, para, Some(placement.anchor_y), styles, crate::renderer::para_has_no_stored_line_segs(para));
                             }
                         }
                         // 빈 저장 호스트 앞을 같은 앵커의 겹침 금지 그림들이 닫으면,

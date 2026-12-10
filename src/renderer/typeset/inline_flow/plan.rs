@@ -108,7 +108,9 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
         }
     }
     let plan = if inline_flow::supports_plain_text(para)
-        || (input.reflow_stored_text && inline_flow::supports_stored_plain_text(para))
+        || (input.reflow_stored_text
+            && (inline_flow::supports_stored_plain_text(para)
+                || inline_flow::supports_stored_empty_line(para)))
     {
         inline_flow::plan_plain_text_with_storage(para, styles, &frame, &exclusions, storage)?
     } else if inline_flow::supports_square_float_host(para) {
