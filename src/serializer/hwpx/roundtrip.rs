@@ -592,23 +592,66 @@ pub fn strip_hwp3_to_hwp_noise(
     actual_document: &Document,
     diff: IrDiff,
 ) -> IrDiff {
-    let mut diff = strip_cross_format_noise(diff);
+    let _ = actual_document;
+    strip_hwp3_hyperlink_fields(expected_document, strip_cross_format_noise(diff))
+}
+
+/// HWP3 하이퍼텍스트(`Control::Hyperlink`)가 저장본에서 하이퍼링크 필드로 바뀐 차이만 걷어낸다.
+///
+/// 비교 축은 Hyperlink를 컨트롤 목록에서 빼므로, 원본 목록에 `field`만 끼워 넣은 재파싱 목록이
+/// 그 형태다(표 칸 안, 한 문단에 여럿, 그림 옆도 같다). HWP3에는 다른 필드가 없으므로 원본
+/// 문서에 하이퍼텍스트가 있고 원본 목록에 `field`가 없을 때만 적용한다. 원본에 하이퍼텍스트가
+/// 없으면 아무것도 걷지 않으므로 HWP3가 아닌 원본의 편집 저장 검증에도 그대로 쓸 수 있다.
+pub fn strip_hwp3_hyperlink_fields(expected_document: &Document, mut diff: IrDiff) -> IrDiff {
+    if !document_has_hwp3_hyperlink(expected_document) {
+        return diff;
+    }
     diff.differences.retain(|difference| {
         !matches!(
             difference,
-            IrDifference::ParagraphControls { section, paragraph, path, expected, actual }
-                if expected == "[]"
-                    && actual == "[field]"
-                    && is_hwp3_top_level_hyperlink_field_materialization(
-                        expected_document,
-                        actual_document,
-                        *section,
-                        *paragraph,
-                        path,
-                    )
+            IrDifference::ParagraphControls { expected, actual, .. }
+                if only_hyperlink_fields_added(expected, actual)
         )
     });
     diff
+}
+
+/// `[a,b]` 목록 `actual`이 `expected`에 `field`만 하나 이상 끼워 넣은 것인가.
+fn only_hyperlink_fields_added(expected: &str, actual: &str) -> bool {
+    let tokens = |list: &str| -> Vec<String> {
+        list.trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (expected, actual) = (tokens(expected), tokens(actual));
+    let without_fields: Vec<&String> = actual.iter().filter(|t| *t != "field").collect();
+    !expected.iter().any(|t| t == "field")
+        && without_fields.len() < actual.len()
+        && without_fields.into_iter().eq(expected.iter())
+}
+
+fn document_has_hwp3_hyperlink(document: &Document) -> bool {
+    fn in_paragraphs(paragraphs: &[crate::model::paragraph::Paragraph]) -> bool {
+        paragraphs.iter().any(|para| {
+            para.controls.iter().any(|control| match control {
+                crate::model::control::Control::Hyperlink(_) => true,
+                crate::model::control::Control::Table(table) => table
+                    .cells
+                    .iter()
+                    .any(|cell| in_paragraphs(&cell.paragraphs)),
+                _ => false,
+            })
+        })
+    }
+    document
+        .sections
+        .iter()
+        .any(|section| in_paragraphs(&section.paragraphs))
 }
 
 /// HWPX를 HWP5로 저장한 뒤에만 적용하는 추가 비교 불능 항목을 걷어낸다.
@@ -675,21 +718,11 @@ fn is_hwp3_to_hwpx_incomparable(
         // 비슬롯으로 두므로, HWP3 원본의 빈 슬롯과 재파싱된 HWPX field 하나만 정확히
         // 이 형태가 된다. 일반 HWP5 Field의 추가·소실에는 적용하지 않는다.
         IrDifference::ParagraphControls {
-            section,
-            paragraph,
-            path,
-            expected,
-            actual,
+            expected, actual, ..
         } => {
-            expected == "[]"
-                && actual == "[field]"
-                && is_hwp3_top_level_hyperlink_field_materialization(
-                    expected_document,
-                    actual_document,
-                    *section,
-                    *paragraph,
-                    path,
-                )
+            let _ = actual_document;
+            document_has_hwp3_hyperlink(expected_document)
+                && only_hyperlink_fields_added(expected, actual)
         }
         // HWP3 SC_PICTURE의 영 imgRect는 crop 정보가 없다는 센티널이다. HWPX는
         // `(0,0,width,0)/(width,height,0,height)` 실제 사각형을 반드시 기록한다.
@@ -697,46 +730,6 @@ fn is_hwp3_to_hwpx_incomparable(
         IrDifference::PictureSize { detail, .. } => is_hwp3_zero_img_rect_materialization(detail),
         _ => false,
     }
-}
-
-fn is_hwp3_top_level_hyperlink_field_materialization(
-    expected_document: &Document,
-    actual_document: &Document,
-    section: usize,
-    paragraph: usize,
-    path: &str,
-) -> bool {
-    // 중첩 문단은 path를 해석해 원본 control까지 확인하는 경로가 아직 없으므로,
-    // 추정으로 정규화하지 않고 보수적으로 diff를 남긴다.
-    if !path.is_empty() {
-        return false;
-    }
-    let Some(expected) = expected_document
-        .sections
-        .get(section)
-        .and_then(|section| section.paragraphs.get(paragraph))
-    else {
-        return false;
-    };
-    let Some(actual) = actual_document
-        .sections
-        .get(section)
-        .and_then(|section| section.paragraphs.get(paragraph))
-    else {
-        return false;
-    };
-
-    expected
-        .controls
-        .iter()
-        .any(|control| matches!(control, crate::model::control::Control::Hyperlink(_)))
-        && actual.controls.iter().any(|control| {
-            matches!(
-                control,
-                crate::model::control::Control::Field(field)
-                    if field.field_type == crate::model::control::FieldType::Hyperlink
-            )
-        })
 }
 
 fn is_hwp3_zero_img_rect_materialization(detail: &str) -> bool {

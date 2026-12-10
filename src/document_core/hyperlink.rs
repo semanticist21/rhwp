@@ -410,7 +410,13 @@ impl DocumentCore {
                         r.start_char_idx > start
                             || (r.start_char_idx == start && r.end_char_idx < end)
                     }
-                    None => positions[idx] > start,
+                    // 자동 번호는 자기 자리표 글자 앞에 놓인다. 그 글자에서 시작하는 링크를 번호
+                    // 뒤에 열면 번호와 자리표가 갈라진다(#9982).
+                    None => {
+                        positions[idx] > start
+                            || (positions[idx] == start
+                                && matches!(candidate.controls[idx], Control::AutoNumber(_)))
+                    }
                 }
             })
             .unwrap_or(candidate.controls.len());

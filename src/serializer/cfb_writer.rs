@@ -276,7 +276,7 @@ where
                 }
             }
         };
-    super::body_text::reset_generated_hyperlink_id();
+    super::body_text::reset_generated_hyperlink_id(doc);
     let mut form_id_allocator = None;
     let memos =
         crate::model::section_tail::collect(&doc.sections, storage).map_err(storage_error)?;

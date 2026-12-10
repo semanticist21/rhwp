@@ -2821,6 +2821,15 @@ impl DocumentCore {
     }
 }
 
+/// 문서 전체에서 쓰는 가장 큰 필드 번호. 저장기가 새로 만드는 필드(HWP3 하이퍼링크)는 그 뒤부터 매긴다.
+pub(crate) fn document_max_field_id(doc: &crate::model::document::Document) -> u32 {
+    let mut max_id = 0u32;
+    for para in doc.sections.iter().flat_map(|section| &section.paragraphs) {
+        collect_max_field_id(para, &mut max_id);
+    }
+    max_id
+}
+
 pub(crate) fn collect_max_field_id(para: &Paragraph, max_id: &mut u32) {
     for end in &para.orphan_field_ends {
         *max_id = (*max_id).max(end.begin_id_ref).max(end.field_id);

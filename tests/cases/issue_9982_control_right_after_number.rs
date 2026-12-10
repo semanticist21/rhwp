@@ -155,3 +155,47 @@ fn a_number_followed_by_text_still_reads_as_before() {
     };
     check(&core, note, ("  ", vec![("번호", 0)]));
 }
+
+/// 번호 앞 캐럿에서 '새 번호로 시작'·쪽 번호 감추기를 넣어도 번호와 자리표가 갈라지지 않는다.
+/// 넣은 컨트롤을 번호 뒤에 두면 그 8칸이 번호 앞에 생겨 저장본에 공백이 하나 더 생겼다.
+#[test]
+fn controls_inserted_before_a_number_keep_the_number_with_its_placeholder() {
+    let bytes = std::fs::read("samples/issue9982/page-number-equation-input.hwpx").expect("샘플");
+    let original = DocumentCore::from_bytes(&bytes).expect("열기");
+    let expected = content(&original.document().sections[0].paragraphs[0]);
+    let at = expected
+        .1
+        .iter()
+        .find(|(kind, _)| *kind == "번호")
+        .expect("쪽 번호")
+        .1;
+    let edits: [(&str, fn(&mut DocumentCore, usize)); 2] = [
+        ("새 번호", |core, at| {
+            core.insert_new_number_native(0, 0, at, 1).expect("새 번호");
+        }),
+        ("쪽 번호 감추기", |core, _| {
+            core.set_page_hide_native(0, 0, false, false, false, false, false, true)
+                .expect("감추기");
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut core = DocumentCore::from_bytes(&bytes).expect("열기");
+        edit(&mut core, at);
+        assert_eq!(
+            content(&core.document().sections[0].paragraphs[0]),
+            expected,
+            "{name} 편집 화면"
+        );
+        for (format, saved) in [
+            ("hwpx", core.export_hwpx_native().expect("HWPX 저장")),
+            ("hwp", core.export_hwp_native().expect("HWP 저장")),
+        ] {
+            let reopened = DocumentCore::from_bytes(&saved).expect("다시 열기");
+            assert_eq!(
+                content(&reopened.document().sections[0].paragraphs[0]),
+                expected,
+                "{name} {format}"
+            );
+        }
+    }
+}

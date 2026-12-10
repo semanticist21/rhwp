@@ -105,15 +105,24 @@ pub(crate) fn edit_verify_report(
             );
         }
     };
+    // HWP3 하이퍼텍스트는 HWP·HWPX 모두 하이퍼링크 필드로 저장하므로 그 형태만 걷어낸다.
     let diff = if rhwp::parser::detect_format(out_bytes) == rhwp::parser::FileFormat::Hwpx {
-        rhwp::serializer::hwpx::roundtrip::diff_exported_hwpx_documents(
-            &doc.hwpx_export_expected_document(),
-            reloaded.document(),
+        let expected = doc.hwpx_export_expected_document();
+        rhwp::serializer::hwpx::roundtrip::strip_hwp3_hyperlink_fields(
+            &expected,
+            rhwp::serializer::hwpx::roundtrip::diff_exported_hwpx_documents(
+                &expected,
+                reloaded.document(),
+            ),
         )
     } else {
-        rhwp::serializer::hwpx::roundtrip::diff_exported_hwp_documents(
-            doc.prepare_hwp_export_snapshot().document(),
-            reloaded.document(),
+        let snapshot = doc.prepare_hwp_export_snapshot();
+        rhwp::serializer::hwpx::roundtrip::strip_hwp3_hyperlink_fields(
+            snapshot.document(),
+            rhwp::serializer::hwpx::roundtrip::diff_exported_hwp_documents(
+                snapshot.document(),
+                reloaded.document(),
+            ),
         )
     };
     let diff = if source_is_hwpx {

@@ -1069,15 +1069,18 @@ thread_local! {
     static GENERATED_HYPERLINK_ID: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
 }
 
-/// 문서 하나를 쓰기 전에 만든 하이퍼링크 필드 번호를 처음으로 돌린다.
-pub(super) fn reset_generated_hyperlink_id() {
-    GENERATED_HYPERLINK_ID.with(|id| id.set(u32::MAX));
+/// 문서 하나를 쓰기 전에 만들 하이퍼링크 필드 번호를 문서의 가장 큰 필드 번호 다음으로 둔다.
+/// `u32::MAX`부터 내려 매기면 다시 연 문서의 최대 번호가 꽉 차 새 링크를 넣지 못했다.
+pub(super) fn reset_generated_hyperlink_id(doc: &crate::model::document::Document) {
+    let next =
+        crate::document_core::queries::field_query::document_max_field_id(doc).saturating_add(1);
+    GENERATED_HYPERLINK_ID.with(|id| id.set(next));
 }
 
 /// HWP3 하이퍼링크(`Control::Hyperlink`)는 HWP5에 제 자리가 없다. 자리표(`U+FFFC`)로 슬롯을
 /// 가진 것은 HWPX 저장(`write_hyperlink_begin`)과 같은 하이퍼링크 필드 시작으로 바꿔 쓴다.
 /// 종전에는 그 슬롯에 짝 레코드 없는 개체 문자(0x000B, id 0)만 남겨 하이퍼링크를 잃었다
-/// (hwp3-sample16 목차 네 곳). 필드 번호는 HWPX처럼 문서마다 `u32::MAX`부터 내려 매긴다.
+/// (hwp3-sample16 목차 네 곳). 필드 번호는 문서의 가장 큰 필드 번호 다음부터 올려 매긴다.
 /// 슬롯이 없는 것은 종전대로 쓰지 않는다 — 없던 8유닛을 만들면 뒤 글자 자리가 밀린다.
 fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
     if !para
@@ -1103,7 +1106,7 @@ fn hwp3_hyperlinks_as_fields(para: &Paragraph) -> Option<Paragraph> {
         };
         let field_id = GENERATED_HYPERLINK_ID.with(|id| {
             let next = id.get();
-            id.set(next.saturating_sub(1));
+            id.set(next.saturating_add(1));
             next
         });
         *ctrl = Control::Field(crate::model::control::Field {

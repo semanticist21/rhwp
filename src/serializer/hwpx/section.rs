@@ -3609,6 +3609,11 @@ where
                     storage.push_str(out, "<hp:ctrl>").map_err(xml_error)?;
                     storage.push_str(out, &xml).map_err(xml_error)?;
                     storage.push_str(out, "</hp:ctrl>").map_err(xml_error)?;
+                    // 길이 0인 필드로 끝도 함께 쓴다 — 끝이 없으면 다시 연 필드에 범위가 없어
+                    // 하이퍼링크 목록에서 빠진다.
+                    let end =
+                        format!("<hp:ctrl><hp:fieldEnd beginIDRef=\"{field_id}\"/></hp:ctrl>");
+                    storage.push_str(out, &end).map_err(xml_error)?;
                 }
                 Err(e) => eprintln!("[hwpx] Hyperlink 직렬화 실패: {e}"),
             }

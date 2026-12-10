@@ -864,7 +864,13 @@ impl crate::document_core::DocumentCore {
             let mut idx = paragraph.controls.len();
             let mut passed = 0usize;
             for (i, &pos) in positions.iter().enumerate() {
-                if pos > char_offset {
+                // 자동 번호는 자기 자리표 글자 앞에 놓인다. 그 글자 자리에 넣는 새 번호를 뒤에 두면
+                // 번호와 자리표가 갈라져 저장본에 공백이 하나 더 생긴다(#9982,
+                // `helpers::inline_control_insert_index` 와 같은 규칙).
+                if pos > char_offset
+                    || (pos == char_offset
+                        && matches!(paragraph.controls[i], Control::AutoNumber(_)))
+                {
                     idx = i;
                     break;
                 }

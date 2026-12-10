@@ -226,10 +226,11 @@ impl Default for SerializeContext {
 }
 
 impl SerializeContext {
-    /// HWP3 `Control::Hyperlink`용 HWPX field ID를 하나 발급한다.
+    /// HWP3 `Control::Hyperlink`용 HWPX field ID를 하나 발급한다. `u32::MAX`부터 내려 매기면
+    /// 다시 연 문서의 최대 필드 번호가 꽉 차 새 링크를 넣지 못했으므로 올려 매긴다.
     pub fn next_generated_hyperlink_id(&mut self) -> u32 {
         let id = self.generated_hyperlink_id;
-        self.generated_hyperlink_id = self.generated_hyperlink_id.saturating_sub(1);
+        self.generated_hyperlink_id = self.generated_hyperlink_id.saturating_add(1);
         id
     }
 
@@ -254,6 +255,10 @@ impl SerializeContext {
             ..Self::default()
         };
         ctx.linked_para_ids = crate::document_core::hyperlink::linked_outline_ids(doc);
+        // HWP3 하이퍼링크 필드 번호는 문서의 가장 큰 필드 번호 다음부터 매긴다.
+        ctx.generated_hyperlink_id =
+            crate::document_core::queries::field_query::document_max_field_id(doc)
+                .saturating_add(1);
         ctx.char_shape_ids.reservation = reservation.clone();
         ctx.para_shape_ids.reservation = reservation.clone();
         ctx.border_fill_ids.reservation = reservation.clone();

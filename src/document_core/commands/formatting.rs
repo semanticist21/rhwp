@@ -2857,10 +2857,9 @@ impl DocumentCore {
                 // 새 표식은 문단 맨 앞(글자 위치 0)에 둔다. 컨트롤 번호는 글자 위치 0의 컨트롤
                 // (구역·단 정의 따위) 뒤이고, 8유닛 자리를 첫 글 앞에 잡는다. 쪽 단위 감추기
                 // 경로(`set_page_hide_on_page_native`)와 같은 방식이다(#9944).
-                let insert_idx = crate::document_core::helpers::find_control_text_positions(para)
-                    .iter()
-                    .position(|&pos| pos > 0)
-                    .unwrap_or(para.controls.len());
+                // 글자 위치 0의 자동 번호 앞에 둔다 — 뒤에 두면 번호와 자리표가 갈라진다(#9982).
+                let insert_idx =
+                    crate::document_core::helpers::inline_control_insert_index(para, 0);
                 para.align_ctrl_data_records();
                 para.controls.insert(insert_idx, Control::PageHide(ph));
                 para.ctrl_data_records.insert(insert_idx, None);
