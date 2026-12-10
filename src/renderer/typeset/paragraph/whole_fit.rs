@@ -6,8 +6,7 @@ use super::super::{
     paragraph_text_looks_like_list_continuation_tail, preceding_stored_line_span,
     saved_bounds_fit_at_flow_tail, saved_flow_marks_page_last, single_line_visible_bounds_px,
     stored_rewind_boundary_matches_current_flow, stored_vpos_restarts_near_body_top,
-    stored_vpos_rewinds, stored_vpos_rewinds_after, VisibleFloatExclusion,
-    STORED_VPOS_REWIND_MIN_FILL,
+    stored_vpos_rewinds_after, VisibleFloatExclusion, STORED_VPOS_REWIND_MIN_FILL,
 };
 use super::metrics::FormattedParagraph;
 use crate::model::{paragraph::Paragraph, provenance::LayoutCompatibilityProfile};
@@ -236,8 +235,8 @@ pub(super) fn inspect(
         } else {
             preceding_stored_line_span(paragraphs, para_idx)
         };
-    let stored_vpos_rewind_base =
-        stored_rewind_owner && stored_vpos_rewinds(preceding_line.map(|(start, _)| start), para);
+    let stored_vpos_rewind_base = stored_rewind_owner
+        && stored_vpos_rewinds_after(preceding_line.map(|(start, _)| (start, start)), para);
     // [#6761] 채움률 관문만으로는 "덜 찼는데 한글이 끊은 쪽"을 놓친다. 되감김이
     // **쪽 위쪽 띠에서 다시 시작**하고 되감김 직전 자리가 지금 흐름 위치와 같으면,
     // 사다리가 적은 그 쪽 경계가 지금 이 자리다 — 채움률과 무관하게 인정한다.

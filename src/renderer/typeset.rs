@@ -2701,24 +2701,33 @@ pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
 /// 판별력 실측(r29 `PI_MISMATCH` n=1 코호트 66건): 어긋난 항목의 36% 가 되돌아감인데,
 /// 같은 문서 **다른 쪽**의 마지막 항목은 1,134개 중 2개(0.2%)뿐이다 — 180배 농축.
 fn stored_vpos_rewinds(prev_vpos: Option<i32>, para: &Paragraph) -> bool {
-    stored_vpos_rewinds_after(prev_vpos.map(|vpos| (vpos, vpos)), para)
+    let nv = para
+        .line_segs
+        .iter()
+        .find(|s| !is_synthetic_line_seg(s))
+        .map(|s| s.vertical_pos);
+    stored_vpos_rewinds_from(prev_vpos.map(|vpos| (vpos, vpos)), nv)
+}
+
+/// 되감김 판정 본체 — 앞 줄 `(시작, 아래끝)`과 다음 문단 첫 저장 줄 vpos 가 같은 좌표계여야 한다.
+fn stored_vpos_rewinds_from(prev_line: Option<(i32, i32)>, nv: Option<i32>) -> bool {
+    // `cl > 5000` 은 기존 vpos-reset 가드와 같은 하한 — 쪽 상단 근처에서 시작한 항목을
+    // 기준으로 삼으면 되돌아감이 아니라 정상 흐름을 끊는다.
+    nv.zip(prev_line)
+        .is_some_and(|(nv, (start, bottom))| nv < start && start.max(bottom) > 5000)
 }
 
 /// [`stored_vpos_rewinds`] 의 앞 줄 `(시작, 아래끝)` 판 — 하한 `5000` 을 앞 줄이 차지한
 /// 아래끝까지로 잰다. 되돌아감 자체는 새 줄이 앞 줄의 **시작**보다 위인 것 그대로다.
 /// 쓰는 곳은 통째로 안 들어가는 문단의 쪽 경계뿐이다(#8805, `whole_fit`).
+/// 앞 줄은 [`preceding_stored_line_span`] 이 낸 파일 좌표이므로 다음 문단도 파일 좌표로 잰다.
 fn stored_vpos_rewinds_after(prev_line: Option<(i32, i32)>, para: &Paragraph) -> bool {
-    let Some(nv) = para
+    let nv = para
         .line_segs
         .iter()
-        .find(|s| !is_synthetic_line_seg(s))
-        .map(|s| s.vertical_pos)
-    else {
-        return false;
-    };
-    // `cl > 5000` 은 기존 vpos-reset 가드와 같은 하한 — 쪽 상단 근처에서 시작한 항목을
-    // 기준으로 삼으면 되돌아감이 아니라 정상 흐름을 끊는다.
-    prev_line.is_some_and(|(start, bottom)| nv < start && start.max(bottom) > 5000)
+        .position(|s| !is_synthetic_line_seg(s))
+        .map(|index| stored_source_vpos(para, index));
+    stored_vpos_rewinds_from(prev_line, nv)
 }
 
 /// 저장 사다리가 **쪽 위쪽 띠에서 다시 시작**하는가 — 쪽 경계 되감김의 표지.
@@ -2798,22 +2807,32 @@ fn stored_rewind_boundary_matches_current_flow(
 }
 
 /// 값이 있는 가장 가까운 앞 문단의 마지막 저장 줄 `(vpos, vpos + line_height)`.
+///
+/// 되감김은 같은 저장 좌표계 안의 비교다. 열 때 앞의 줄 없는 문단 때문에 이 줄을 옮겼으면
+/// (`source_line_seg_vertical_pos`) 파일이 적은 원래 좌표로 잰다 — 옮긴 좌표와 옮기지 않은
+/// 다음 문단의 저장 좌표를 견주면 없던 되감김이 생긴다(문서 첫머리에 표를 넣은 HWPX 저장본).
 fn preceding_stored_line_span(paragraphs: &[Paragraph], para_idx: usize) -> Option<(i32, i32)> {
     paragraphs[..para_idx.min(paragraphs.len())]
         .iter()
         .rev()
         .find_map(|p| {
-            p.line_segs
+            let index = p
+                .line_segs
                 .iter()
-                .rev()
-                .find(|s| !is_synthetic_line_seg(s))
-                .map(|s| {
-                    (
-                        s.vertical_pos,
-                        s.vertical_pos.saturating_add(s.line_height.max(0)),
-                    )
-                })
+                .rposition(|s| !is_synthetic_line_seg(s))?;
+            let line = &p.line_segs[index];
+            let vpos = stored_source_vpos(p, index);
+            Some((vpos, vpos.saturating_add(line.line_height.max(0))))
         })
+}
+
+/// 저장 줄의 파일 좌표 — 열 때 옮긴 줄은 옮기기 전 값을 쓴다.
+fn stored_source_vpos(para: &Paragraph, index: usize) -> i32 {
+    para.source_line_seg_vertical_pos
+        .as_deref()
+        .filter(|source| source.len() == para.line_segs.len())
+        .and_then(|source| source.get(index).copied())
+        .unwrap_or(para.line_segs[index].vertical_pos)
 }
 
 /// 값이 있는 가장 가까운 앞 문단의 마지막 저장 `vpos` — 직전 문단이 비어 line_segs 가
