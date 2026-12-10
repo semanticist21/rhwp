@@ -133,9 +133,6 @@ impl DocumentCore {
             control_idx,
             super::border_paint_structure::StructureEdit::InsertRow(row_idx, below),
         )?;
-        // 줄을 넣으면 뒤 행이 밀려 한컴이 저장한 쪽 나눔 자리가 낡는다. 글 편집처럼
-        // 표가 다시 흘렀다고 적어 저장이 살아 있는 나눔 자리로 다시 쓰게 한다.
-        self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx)?;
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -583,8 +580,6 @@ impl DocumentCore {
                 cell_idx,
             );
         }
-        // 합친 셀의 높이가 바뀌면 뒤 행의 저장 쪽 나눔 자리가 낡는다(줄 넣기와 같다).
-        self.mark_table_text_reflowed_after_edit(section_idx, parent_para_idx, control_idx)?;
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -5220,7 +5215,17 @@ pub(super) fn next_table_to_attach(
         }
         // 앞 표 문단에서 표 뒤에 놓인 글자와 개체도 두 표 사이 내용이다(#9933).
         if let Some(&at) = host.control_text_positions().get(control_idx) {
-            let after: String = host.text.chars().skip(at).collect();
+            // 컨트롤이 차지한 글자(HWP3 개체 표식 U+FFFC·자동 번호 자리표시자)는 사이 내용이 아니다.
+            // 앞 표 자신의 표식이 `at` 에 남아 있어 HWP3 글자처럼 취급한 표는 늘 거절됐다.
+            let owned = host.control_owned_chars();
+            let after: String = host
+                .text
+                .chars()
+                .enumerate()
+                .skip(at)
+                .filter(|(index, _)| !owned.contains(index))
+                .map(|(_, ch)| ch)
+                .collect();
             let rest = host.controls.get(control_idx + 1..).unwrap_or_default();
             if !after.trim().is_empty() || !rest.iter().all(attach_hidden_control) {
                 return Err(between());

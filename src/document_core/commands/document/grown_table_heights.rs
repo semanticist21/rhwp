@@ -78,8 +78,12 @@ impl DocumentCore {
     /// 이번 세션에 다시 짠 칸 문단이 있는 표인가. 문서를 열 때 다시 짠 줄(변경 추적 칸의 보이는
     /// 글 등)은 편집이 아니다 — 편집하지 않은 문서는 원본 표 높이를 쓴다(위 #8996 규칙). 그 줄을
     /// 근거로 키우면 여러 쪽에 걸친 변경 추적 표가 행 높이 합으로 커져 다시 열 때 쪽이 늘었다.
+    /// 편집 여부는 그 표의 칸 편집 표시로도 판정한다 — 세션 편집 표시는 봉인한 원본 스트림을
+    /// 지운 HWP5에만 서므로, 그것만 보면 HWPX·HWP3·새 문서의 칸 서식·Enter·붙여넣기·누름틀
+    /// 채우기로 커진 행이 저장 표 높이에 실리지 않았다.
     fn cell_text_reflowed(&self, table: &Table) -> bool {
-        self.effective_layout_profile().session_edited() && has_reflowed_cell_text(table)
+        (self.effective_layout_profile().session_edited() || table.has_edited_cell_lines())
+            && has_reflowed_cell_text(table)
     }
 
     /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`Self::cell_text_reflowed`]).

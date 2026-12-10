@@ -381,6 +381,25 @@ impl DocumentCore {
         } else {
             edit(table).map_err(HwpError::RenderError)?;
         }
+        // 안쪽 표가 바뀌면 바깥 표의 행 높이도 바뀌어 한컴이 저장한 바깥 표의 쪽 나눔 자리가
+        // 낡는다(본문 표 구조 편집과 같다). 바깥이 본문 표일 때만 적는다 — 글상자·머리말·바탕쪽
+        // 안 표는 본문 쪽 나눔 자리를 갖지 않는다.
+        if let Some(&(outer_control, _, _)) = path.first() {
+            let body_table = self
+                .document
+                .sections
+                .get(section_idx)
+                .and_then(|section| section.paragraphs.get(parent_para_idx))
+                .and_then(|para| para.controls.get(outer_control))
+                .is_some_and(|control| matches!(control, Control::Table(_)));
+            if body_table {
+                self.mark_table_text_reflowed_after_edit(
+                    section_idx,
+                    parent_para_idx,
+                    outer_control,
+                )?;
+            }
+        }
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let counts = (table.row_count, table.col_count, table.cells.len());
         let cells = Self::reflow_targets(table, reflow);

@@ -365,13 +365,14 @@ fn stored_frame_prefix(
         return None;
     }
     if start > 0 {
-        // 저장 사다리가 이 문단의 줄을 본문 아래에서 시작시켰으면 그 저장 쪽은 앞 쪽에서 이미
+        // 저장 사다리가 이 문단의 줄을 본문 아래까지 놓았으면 그 저장 쪽은 앞 쪽에서 이미
         // 넘쳤다 — 편집이 내용을 밀어 사다리를 다시 이은 문서다(para-unit-01 맨 위 문단을
         // 두 번 나누면 둘째 쪽 맨 위였던 문단의 vpos 0 이 낡는다). 한/글이 저장한 사다리는
-        // 줄을 본문 아래에서 시작시키지 않는다(HWP3 사다리는 위에서 제외했다).
+        // 줄을 본문 아래로 내보내지 않는다(HWP3 사다리는 위에서 제외했다).
         let body_hu = crate::renderer::px_to_hwpunit(st.layout.body_area.height, st.layout.dpi);
-        let stored_frame_overflowed =
-            (start..para.line_segs.len()).any(|line| position(para, line) > body_hu);
+        let stored_frame_overflowed = (start..para.line_segs.len()).any(|line| {
+            position(para, line).saturating_add(para.line_segs[line].line_height) > body_hu
+        });
         // 현재 조각 바로 앞 줄을 이전 실제 페이지가 소유했고, 저장 축은 이어진다.
         return (matches!(previous,
             PageItem::PartialParagraph { para_index, end_line, .. }

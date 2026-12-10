@@ -1112,9 +1112,6 @@ impl TypesetState {
             body_height: self.base_available_height(),
             body_area_height: self.data.layout.body_area.height,
             hwp3_layout: self.data.profile.hwp3_layout(),
-            // 변환 계보의 호환 profile로 실제 저장 줄 상자를 제외하지 않는다.
-            // 문단의 dirty 여부와 구현 생성 태그는 소비 지점에서 함께 확인한다.
-            stored_layout_valid: !self.data.profile.session_edited(),
             current_page_vpos_base,
         }
     }

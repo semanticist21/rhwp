@@ -946,7 +946,10 @@ impl DocumentCore {
                         | Control::PageHide(_)
                         | Control::HiddenComment(_)
                         | Control::Field(_)
-                        | Control::Hyperlink(_) => true,
+                        | Control::Hyperlink(_)
+                        // 머리말·꼬리말 정의는 구역 첫 문단에 구역·단 정의와 함께 들어간다.
+                        | Control::Header(_)
+                        | Control::Footer(_) => true,
                         _ => false,
                     });
                 if unlined_grid_paragraph
@@ -3497,21 +3500,26 @@ impl DocumentCore {
                 continue;
             };
             write_reflowed_nested_source_frames(cell, &nested_frames);
-            let body_shift = self.document.sections[section_idx].paragraphs[para_idx]
+            let owners = &self.render_normalization.text_reflowed_tables;
+            let (body_shift, edited_table) = self.document.sections[section_idx].paragraphs
+                [para_idx]
                 .controls
                 .get(control_idx)
-                .is_some_and(|control| match control {
-                    Control::Table(table) => self
-                        .render_normalization
-                        .text_reflowed_tables
-                        .owns_body_shift(&super::super::TableTextReflowKey::from_table(table)),
-                    _ => false,
+                .map_or((false, false), |control| match control {
+                    Control::Table(table) => {
+                        let key = super::super::TableTextReflowKey::from_table(table);
+                        (owners.owns_body_shift(&key), owners.contains(&key))
+                    }
+                    _ => (false, false),
                 });
-            // 편집한 HWP5 문서는 조판이 낡은 저장 나눔 자리를 따르지 않으므로(`session_edited`)
-            // HWPX 저장도 다시 흐른 표의 실제 나눔을 쓴다. 쓰지 않으면 다시 연 HWPX 가 옛 자리에서
-            // 쪽을 나눠 한 줄짜리 쪽이 생긴다(byeolpyo1 첫 표의 긴 마지막 행).
+            // 편집한 HWP5 문서(`session_edited`)나 이번 세션에 다시 흐른 표는 조판이 낡은 저장 나눔
+            // 자리를 따르지 않으므로 HWPX 저장도 그 표의 실제 나눔을 쓴다. 쓰지 않으면 다시 연 HWPX 가
+            // 옛 자리에서 쪽을 나눠 한 줄짜리 쪽이 생긴다(byeolpyo1 첫 표의 긴 마지막 행). 세션 편집
+            // 표시는 HWP5 원본에만 서므로 HWPX 원본의 줄 넣기·셀 합치기는 표의 재흐름 표시로 본다.
             let session_edited = self.effective_layout_profile().session_edited();
-            if (!write_parent_frames && !body_shift && !session_edited) || resets.is_empty() {
+            if (!write_parent_frames && !body_shift && !session_edited && !edited_table)
+                || resets.is_empty()
+            {
                 continue;
             }
             let resets: BTreeSet<(usize, usize)> = storage.set_from(resets)?;

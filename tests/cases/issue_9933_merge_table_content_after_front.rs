@@ -94,3 +94,60 @@ fn a_control_after_the_front_table_rejects_the_merge() {
     assert!(result.is_err(), "앞 표 뒤에 표가 있다: {result:?}");
     assert_eq!(snapshot(&core), before, "거부하면 문서는 그대로다");
 }
+
+/// HWP3 문서의 글자처럼 취급한 표는 제 개체 표식(U+FFFC)을 글에 남긴다. 그 표식은 표 뒤 내용이
+/// 아니므로, 표 뒤에 다른 글이 없으면 다음 표에 붙일 수 있어야 한다(종전에는 늘 거절했다).
+#[test]
+fn hwp3_front_table_marker_is_not_content_after_the_table() {
+    let mut checked = 0;
+    for sample in [
+        "samples/hwp3-sample.hwp",
+        "samples/hwp3-sample10.hwp",
+        "samples/hwp3-sample11.hwp",
+        "samples/hwp3-sample13.hwp",
+        "samples/hwp3-sample14.hwp",
+        "samples/hwp3-sample16.hwp",
+        "samples/hwp3-sample19.hwp",
+        "samples/hwp3-empty-cell.hwp",
+    ] {
+        let bytes = std::fs::read(sample).expect("HWP3 샘플");
+        let core = DocumentCore::from_bytes(&bytes).expect("열기");
+        let paragraphs = &core.document().sections[0].paragraphs;
+        for (pi, host) in paragraphs.iter().enumerate() {
+            let positions = host.control_text_positions();
+            let chars: Vec<char> = host.text.chars().collect();
+            let Some(ci) = host
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)) && c.is_treat_as_char_object())
+            else {
+                continue;
+            };
+            let at = positions[ci];
+            let only_marker_after = chars.get(at) == Some(&'\u{FFFC}')
+                && chars[at + 1..].iter().all(|c| c.is_whitespace())
+                && ci + 1 == host.controls.len();
+            let next_is_table = paragraphs.get(pi + 1).is_some_and(|next| {
+                next.text
+                    .chars()
+                    .all(|c| c.is_whitespace() || c == '\u{FFFC}')
+                    && next.controls.iter().any(|c| matches!(c, Control::Table(_)))
+            });
+            if !only_marker_after || !next_is_table {
+                continue;
+            }
+            checked += 1;
+            let mut edited = DocumentCore::from_bytes(&bytes).expect("열기");
+            if let Err(error) = edited.merge_table_with_next_native(0, pi, ci) {
+                assert!(
+                    !error.to_string().contains("표 사이의 글자나 개체"),
+                    "{sample} 문단 {pi}: 표식만 남은 앞 표를 사이 내용으로 거절했다: {error}"
+                );
+            }
+        }
+    }
+    assert!(
+        checked > 0,
+        "HWP3 샘플에 표식만 남은 글자처럼 취급한 앞 표가 있어야 한다"
+    );
+}

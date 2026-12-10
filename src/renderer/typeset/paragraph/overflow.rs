@@ -19,7 +19,6 @@ pub(in crate::renderer::typeset) struct OverflowPage {
     pub body_height: f64,
     pub body_area_height: f64,
     pub hwp3_layout: bool,
-    pub stored_layout_valid: bool,
     pub current_page_vpos_base: Option<i32>,
 }
 
@@ -201,9 +200,12 @@ pub(in crate::renderer::typeset) fn tail_overflow_candidate(
     // 여러 줄 문단.
     // 저장 상자 자체가 본문을 넘으면 대체 글꼴 때문에 커진 꼬리가 아니다.
     // 통째 수용으로 원래 다음 쪽에 속한 줄을 여백에 남기지 않고 줄 분할로 넘긴다.
-    // 편집 후 캐시와 합성 줄은 독립적인 저장 소속 근거로 사용하지 않는다.
-    let stored_tail_outside_body = page.stored_layout_valid
-        && !para.stored_text_partition_dirty
+    // 편집 후 캐시와 합성 줄은 독립적인 저장 소속 근거로 사용하지 않는다. 편집하지 않은
+    // 문단은 편집 세션에서도 같은 판정을 쓴다 — 저장본은 다시 이은 사다리를 그대로 적으므로,
+    // 화면만 이 판정을 끄면 꼬리 줄을 본문 아래 여백에 둔 채 다시 연 문서와 배치가 갈린다
+    // (para-unit-01 첫 문단 끝에서 Enter: 화면은 14번 문단 끝 줄이 19px 넘치고, 다시 열면
+    // 그 줄이 둘째 쪽으로 간다).
+    let stored_tail_outside_body = !para.stored_text_partition_dirty
         && !para.cell_format_vpos_dirty
         && para
             .line_segs
@@ -219,8 +221,7 @@ pub(in crate::renderer::typeset) fn tail_overflow_candidate(
         !para.text.trim().is_empty() && fmt.line_heights.len() >= 2 && !stored_tail_outside_body;
     if std::env::var("RHWP_DIAG_6031").is_ok() {
         eprintln!(
-            "DIAG_TAIL pi={para_idx} stored_valid={} base={:?} text_dirty={} cell_dirty={} stored_outside={stored_tail_outside_body} font_drift={font_drift_tail}",
-            page.stored_layout_valid,
+            "DIAG_TAIL pi={para_idx} base={:?} text_dirty={} cell_dirty={} stored_outside={stored_tail_outside_body} font_drift={font_drift_tail}",
             page.current_page_vpos_base,
             para.stored_text_partition_dirty,
             para.cell_format_vpos_dirty,

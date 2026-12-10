@@ -1201,7 +1201,29 @@ impl DocumentCore {
         Ok(result)
     }
 
+    /// 표 구조를 바꾼다. 줄을 넣거나 지우고 셀을 합치면 뒤 행이 밀려 한컴이 저장한 쪽 나눔
+    /// 자리(되감김)가 낡는다. 글 편집처럼 표가 다시 흘렀다고 적어, 화면과 저장이 모두 살아 있는
+    /// 나눔 자리를 쓰게 한다(줄 넣기·합치기만 적다가 줄 지우기가 빠졌다). 셀 나누기·풀기는 저장
+    /// 나눔 자리를 그대로 따르는 것이 한글 2024 실측과 같아 적지 않는다(#4138, 197쪽).
     pub(super) fn mutate_table_structure(
+        &mut self,
+        si: usize,
+        pi: usize,
+        ti: usize,
+        edit: StructureEdit,
+    ) -> Result<(u16, u16), HwpError> {
+        let shifts_rows = matches!(
+            edit,
+            StructureEdit::InsertRow(..) | StructureEdit::DeleteRow(_) | StructureEdit::Merge(..)
+        );
+        let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
+        if shifts_rows {
+            self.mark_table_text_reflowed_after_edit(si, pi, ti)?;
+        }
+        Ok(counts)
+    }
+
+    fn mutate_table_structure_unmarked(
         &mut self,
         si: usize,
         pi: usize,

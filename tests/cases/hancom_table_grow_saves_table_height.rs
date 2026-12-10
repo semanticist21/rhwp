@@ -324,3 +324,25 @@ fn grown_snapshot_budget_and_cancellation_preserve_live_content_and_fresh_reques
         expected
     );
 }
+
+#[test]
+fn cell_char_format_that_grows_a_row_saves_the_grown_table_height() {
+    // 칸 서식 적용은 표를 다시 짠 표 목록에 올리지 않는다. HWPX 원본은 세션 편집 표시도 서지
+    // 않으므로 칸 편집 표시로 커진 행을 저장 표 높이에 실어야 한다. 다시 연 HWPX의 행 간격은
+    // 아직 편집 화면보다 9.6px 넓다(남은 일) — 여기서는 저장 높이만 견준다.
+    let mut core = DocumentCore::from_bytes(BEFORE).unwrap();
+    let (control, before_height, _) = table(&core);
+    core.apply_char_format_in_cell_native(0, 0, control, 0, 0, 0, 1, r#"{"fontSize":4000}"#)
+        .unwrap();
+    for (format, saved) in [
+        ("hwpx", core.export_hwpx_native().unwrap()),
+        ("hwp", core.export_hwp_native().unwrap()),
+    ] {
+        let reopened = DocumentCore::from_bytes(&saved).unwrap();
+        let (_, height, _) = table(&reopened);
+        assert!(
+            height > before_height,
+            "{format}: 커진 행이 저장 표 높이에 실린다: {height}"
+        );
+    }
+}
