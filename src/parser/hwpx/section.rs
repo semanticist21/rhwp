@@ -2189,15 +2189,25 @@ fn parse_col_line(e: &quick_xml::events::BytesStart, cd: &mut ColumnDef) {
 /// 한컴 2020이 직접 재저장한 HWP/HWPX는 모두 8000·768·24000(합계 32768)을
 /// 보존하며 본문 폭을 채운다. 스키마의 정수 타입만으로 절대 HWPUNIT이라 추정하면
 /// HWPX의 단과 뒤 본문이 왼쪽으로 당겨진다. HWP5와 같은 비례 배치 경로로 전달한다.
-/// 스키마상 `width`는 상한 없는 `xs:positiveInteger`라 i64로 읽는다.
+/// 스키마상 `width`는 상한 없는 `xs:positiveInteger`라 i64로 읽되, 합과 비례 환산이 넘치지
+/// 않게 u32 범위로 묶는다(255단 × 2값 × u32::MAX × 32768 < i64::MAX).
+/// 종전 rhwp(v0.8.3~v0.9.2)는 HWP5의 부호 없는 16비트 너비를 i16으로 읽어 `-32768`처럼 음수로
+/// 적었다. 그 저장본을 다시 열어도 단 비율을 지키도록 -32768..=-1 너비는 원래 u16 값으로 되돌린다.
 fn parse_col_sz(e: &quick_xml::events::BytesStart) -> (i64, i64) {
     let (mut width, mut gap) = (0, 0);
     for attr in e.attributes().flatten() {
-        let value = || attr_str(&attr).parse::<i64>().unwrap_or(0).max(0);
+        let value = || attr_str(&attr).parse::<i64>().unwrap_or(0);
         match attr.key.as_ref().as_bytes() {
-            b"width" => width = value(),
+            b"width" => {
+                let v = value();
+                width = if (-32768..0).contains(&v) {
+                    v + 65536
+                } else {
+                    v.clamp(0, i64::from(u32::MAX))
+                };
+            }
             // gap 은 스키마상 xs:nonNegativeInteger — 음수는 0으로 둔다.
-            b"gap" => gap = value(),
+            b"gap" => gap = value().clamp(0, i64::from(u32::MAX)),
             _ => {}
         }
     }

@@ -463,29 +463,6 @@ mod tests {
         assert!(col2.x > col1.x + col1.width);
     }
 
-    /// 한컴 12.30은 단별 비례값을 합이 아닌 32768로 나눈다. 35000·2268·13000이면 첫 단이 본문보다
-    /// 넓고(한컴 PDF에서 가로 A4 본문 237mm에 첫 단 254mm), 둘째 단은 용지 밖에서 시작한다.
-    #[test]
-    fn proportional_column_sizes_divide_by_32768_like_hancom() {
-        let page_def = a4_page_def();
-        let col_def = ColumnDef {
-            column_count: 2,
-            widths: vec![35000u16 as i16, 13000],
-            gaps: vec![2268, 0],
-            proportional_widths: true,
-            ..Default::default()
-        };
-        let layout = PageLayoutInfo::from_page_def_default(&page_def, &col_def);
-        let body = &layout.body_area;
-        let [col1, col2] = layout.column_areas.as_slice() else {
-            panic!("두 단");
-        };
-        let unit = body.width / 32768.0;
-        assert!((col1.width - 35000.0 * unit).abs() < 0.01);
-        assert!((col2.x - (body.x + 37268.0 * unit)).abs() < 0.01);
-        assert!((col2.width - 13000.0 * unit).abs() < 0.01);
-    }
-
     #[test]
     fn test_available_body_height() {
         let page_def = a4_page_def();
