@@ -3045,6 +3045,18 @@ pub(crate) fn try_convert_if_hwpx_source<S: crate::storage::Storage>(
     // [#4367] HWP3 개체 마커 축 재작성 — convert_to_hwp_ir(secd 삽입 등 다른
     // 좌표 보정)보다 먼저, HWP3 출처에만 적용한다. HWPX 의 U+FFFC(#4778 계약)는
     // 별개 시멘틱이므로 건드리지 않는다.
+    // 영문 글꼴 표가 없는 HWPX는 0번 영문 참조를 한컴바탕으로 그린다(`missing_latin_default`).
+    // HWP5에는 그 규칙이 없어 빈 표 그대로 쓰면 다시 열 때 영문이 한글 글꼴로 바뀐다.
+    // 한컴 저장이 하듯 그 기본 선언을 영문 표에 써서 같은 글꼴로 열리게 한다.
+    if let Some(name) = crate::renderer::style_resolver::missing_latin_default(doc) {
+        let font = crate::model::style::Font {
+            name: storage.string(name)?,
+            alt_type: 1,
+            default_name: Some(storage.string("Haansoft Batang")?),
+            ..Default::default()
+        };
+        storage.push(&mut doc.doc_info.font_faces[1], font)?;
+    }
     let mut report = convert_to_hwp_ir(doc, matches!(source_format, FileFormat::Hwpx), storage)?;
     report.master_page_apply_slots_materialized = master_page_apply_slots_materialized;
     Ok(report)
