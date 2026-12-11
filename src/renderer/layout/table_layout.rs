@@ -28064,9 +28064,11 @@ impl LayoutEngine {
             .borrow()
             .cell_text_reflow_start(parent, cell)
             .is_some_and(|start| para_index + 1 < start);
+        // 칸 안 호스트 줄이 인증하는 지역 프레임은 다른 문단·표의 편집으로 낡지 않는다.
+        // 이 칸과 부모·자식 표의 편집은 아래 줄 표지와 재조판 표식이 가른다. 문서 전체의
+        // 편집 여부로 막으면 넣은 글을 지운 편집만으로 중첩 표 행이 자라 쪽이 늘었다(#8715 8→9쪽).
         if !(self.profile.get().hwp5_stored_pagination_layout()
             || self.profile.get().hwpx_stored_layout())
-            || (self.profile.get().session_edited() && !source_prefix)
             || para.cell_format_vpos_dirty
             || para
                 .controls
