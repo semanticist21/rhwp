@@ -118,6 +118,79 @@ impl DocumentCore {
         navigate_path_to_table(&mut section.paragraphs, path)
     }
 
+    /// 행을 넣거나 지우고, 표가 홀로 소유한 본문 저장 줄을 새 외곽 높이로 맞춘다.
+    /// 한컴은 행을 넣거나 지우면 그 표 줄 높이와 뒤 문단 vpos를 함께 다시 적는다. 행 삽입이 옛
+    /// 높이를 남기면 저장 줄을 따르는 조판(HWP3 원본·그 HWPX 저장본)은 커진 표를 옛 높이로
+    /// 앞 쪽에 끼우고, 표 높이와 어긋난 줄은 이후 행 삭제도 표의 줄로 보지 않는다.
+    fn edit_rows_keeping_owned_tac_line(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        edit: super::border_paint_structure::StructureEdit,
+    ) -> Result<(u16, u16), HwpError> {
+        use crate::renderer::composer::{
+            paragraph_flow_end, recalculate_section_vpos_with_start, stored_owned_tac_line,
+            SectionReflowStart,
+        };
+
+        // 표가 홀로 소유하던 저장 줄에는 편집 전 외곽 높이가 남는다. 편집 전에
+        // 소유권과 저장 끝을 확보해 두어 표 높이가 바뀐 뒤 같은 쪽의 뒤 문단만 잇는다.
+        let stored_start = self.document.sections.get(section_idx).and_then(|section| {
+            let parent = section.paragraphs.get(parent_para_idx)?;
+            let (index, line) = stored_owned_tac_line(parent, control_idx)?;
+            (index == 0
+                && parent.line_segs.len() == 1
+                // 수식·양식 등과 공유하는 줄은 표 높이만으로 갱신할 수 없다.
+                && !parent.controls.iter().enumerate().any(|(index, control)| {
+                    index != control_idx && control.is_logical_inline()
+                })
+                && !parent.cell_format_vpos_dirty
+                && line.line_height > 0
+                && line.text_height == line.line_height
+                && (0..=line.line_height).contains(&line.baseline_distance))
+            .then(|| SectionReflowStart {
+                previous: paragraph_flow_end(parent).into(),
+                retained_origin: Some(line.vertical_pos),
+                reflow_overflowed_pages: true,
+            })
+        });
+        let counts =
+            self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
+
+        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+        if let Some(start) = stored_start {
+            let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+            let parent = &mut paragraphs[parent_para_idx];
+            if let Control::Table(table) = &parent.controls[control_idx] {
+                let outer_height = i64::from(table.common.height)
+                    + i64::from(table.outer_margin_top)
+                    + i64::from(table.outer_margin_bottom);
+                let line = &mut parent.line_segs[0];
+                if let Ok(height) = i32::try_from(outer_height) {
+                    if height > 0 && height != line.line_height {
+                        let previous = i64::from(line.line_height);
+                        line.baseline_distance =
+                            ((i64::from(line.baseline_distance) * i64::from(height) + previous / 2)
+                                / previous) as i32;
+                        line.line_height = height;
+                        line.text_height = height;
+                        recalculate_section_vpos_with_start(
+                            paragraphs,
+                            parent_para_idx,
+                            None,
+                            start,
+                            &self.styles,
+                            self.dpi,
+                            doc_hwp3_layout,
+                        );
+                    }
+                }
+            }
+        }
+        Ok(counts)
+    }
+
     /// 표에 행을 삽입한다 (네이티브).
     pub fn insert_table_row_native(
         &mut self,
@@ -127,7 +200,7 @@ impl DocumentCore {
         row_idx: u16,
         below: bool,
     ) -> Result<String, HwpError> {
-        let (row_count, col_count) = self.mutate_table_structure(
+        let (row_count, col_count) = self.edit_rows_keeping_owned_tac_line(
             section_idx,
             parent_para_idx,
             control_idx,
@@ -188,69 +261,12 @@ impl DocumentCore {
         control_idx: usize,
         row_idx: u16,
     ) -> Result<String, HwpError> {
-        use crate::renderer::composer::{
-            paragraph_flow_end, recalculate_section_vpos_with_start, stored_owned_tac_line,
-            SectionReflowStart,
-        };
-
-        // 표가 홀로 소유하던 저장 줄에는 삭제 전 외곽 높이가 남는다. 편집 전에
-        // 소유권과 저장 끝을 확보해 두어 표를 줄인 뒤 같은 쪽의 뒤 문단만 이어 붙인다.
-        let stored_start = self.document.sections.get(section_idx).and_then(|section| {
-            let parent = section.paragraphs.get(parent_para_idx)?;
-            let (index, line) = stored_owned_tac_line(parent, control_idx)?;
-            (index == 0
-                && parent.line_segs.len() == 1
-                // 수식·양식 등과 공유하는 줄은 표 높이만으로 갱신할 수 없다.
-                && !parent.controls.iter().enumerate().any(|(index, control)| {
-                    index != control_idx && control.is_logical_inline()
-                })
-                && !parent.cell_format_vpos_dirty
-                && line.line_height > 0
-                && line.text_height == line.line_height
-                && (0..=line.line_height).contains(&line.baseline_distance))
-            .then(|| SectionReflowStart {
-                previous: paragraph_flow_end(parent).into(),
-                retained_origin: Some(line.vertical_pos),
-                reflow_overflowed_pages: true,
-            })
-        });
-        let (row_count, col_count) = self.mutate_table_structure(
+        let (row_count, col_count) = self.edit_rows_keeping_owned_tac_line(
             section_idx,
             parent_para_idx,
             control_idx,
             super::border_paint_structure::StructureEdit::DeleteRow(row_idx),
         )?;
-
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        if let Some(start) = stored_start {
-            let paragraphs = &mut self.document.sections[section_idx].paragraphs;
-            let parent = &mut paragraphs[parent_para_idx];
-            if let Control::Table(table) = &parent.controls[control_idx] {
-                let outer_height = i64::from(table.common.height)
-                    + i64::from(table.outer_margin_top)
-                    + i64::from(table.outer_margin_bottom);
-                let line = &mut parent.line_segs[0];
-                if let Ok(height) = i32::try_from(outer_height) {
-                    if height > 0 && height != line.line_height {
-                        let previous = i64::from(line.line_height);
-                        line.baseline_distance =
-                            ((i64::from(line.baseline_distance) * i64::from(height) + previous / 2)
-                                / previous) as i32;
-                        line.line_height = height;
-                        line.text_height = height;
-                        recalculate_section_vpos_with_start(
-                            paragraphs,
-                            parent_para_idx,
-                            None,
-                            start,
-                            &self.styles,
-                            self.dpi,
-                            doc_hwp3_layout,
-                        );
-                    }
-                }
-            }
-        }
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
         self.paginate_if_needed();

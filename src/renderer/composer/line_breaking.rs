@@ -8687,9 +8687,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
         let retained_start =
             pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
         // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
-        // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다.
+        // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
+        // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면
+        // 넘친 앞 문단만 든 쪽이 생기고, 합성 나눔을 쓰지 않는 HWP 저장본과 쪽 수가 갈린다.
         let stale_reset = is_reset
-            && paragraphs[pi].column_type == ColumnBreakType::None
+            && (paragraphs[pi].column_type == ColumnBreakType::None
+                || (paragraphs[pi].column_type == ColumnBreakType::Page
+                    && paragraphs[pi].page_break_synthesized))
             && overflow_bottom.is_some_and(|bottom| {
                 let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
                     start_stored_end.or(orig_prev_end)
@@ -8698,6 +8702,10 @@ pub(crate) fn recalculate_section_vpos_with_start(
                 };
                 next_vpos > bottom && stored_prev_end.is_some_and(|end| next_vpos > end)
             });
+        if stale_reset && paragraphs[pi].page_break_synthesized {
+            paragraphs[pi].column_type = ColumnBreakType::None;
+            paragraphs[pi].page_break_synthesized = false;
+        }
         let delta = if stale_reset {
             let gap = prev_idx
                 .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
