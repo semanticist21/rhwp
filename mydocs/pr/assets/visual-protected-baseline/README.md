@@ -12,7 +12,7 @@
 
 - [final.tsv](final.tsv): 입력·기준 PDF·backend·페이지별 공식 두 자리 raw 보호값.
 - [manifest.json](manifest.json): 입력/PDF SHA-256·크기·측정 조건·전쪽 수·출처 commit/TSV/열/해시와 중복 제거 내역.
-- TSV SHA-256: `1d73dd452beb398f38f1625c4327a3d2a3be499210c1e80de8da221b0c00d556`.
+- TSV SHA-256: `db73d2a0ef0535ee68cb169d99314687166c2edd04c715edd75646d30c377eca`.
 - 입력 24개, Native/fresh WASM 각 24개 데이터셋·2,632쪽, 총 48개 데이터셋·5,264행.
 - 최초 통합 당시 수용 자료 56개 데이터셋 중 중복 20개를 정리했다. 이전 자료보다 공식 표시값이 낮아진 페이지는 0쪽이다.
 
@@ -290,3 +290,25 @@ PDF에서 이름 없는 Type 3으로 기록된 글자 중 2,492자는 새 PDF에
 등록했다. 기존 4,046행은 그대로 보존했다. 등록된 페이지별 두 자리 표시값을 하한으로 적용한다.
 [등록 영수증](updates/agri-vocational-20261208.json) ·
 [입력·실제 글꼴 공급 조건](../planet_arc_10013_20261207/agri-protected-conditions.json)
+
+## 2026-12-08 농업직업교육 보고서 WASM 211쪽 조정
+
+보호문서 24종의 Native·fresh WASM 5,264행을 검증했다. 같은 Mac에서 동일한 원본,
+독립 한컴 2020 Print, 글꼴 프로그램 52개, 96 DPI와 호환 세대 2022를 사용한
+고정 devel과 후보의 WASM 211쪽은 모두 99.84%였으며 PNG SHA-256도 일치했다.
+유지보수자 지시에 따라 이 한 행을 99.85%에서 99.84%로 조정했다. 다른 5,263행과
+비교 방식은 그대로다. [갱신 영수증](updates/agri-vocational-wasm-p211-20261208.json) ·
+[조건과 전쪽 대조](../integration_20261208_seo_planet_mars_arc/protected/comparison.json)
+
+## 2026-12-09 sample10 제목의 하이픈 위치 보정
+
+같은 HWP3 원본과 한컴 2020 Hancom PDF Print를 Native와 fresh WASM으로
+763쪽씩 비교했다. 729쪽은 두 경로 모두 97.56%에서 100.00%로, 전쪽 최저는
+99.57%로 올라갔다. 총 46행의 하한을 상향했다.
+[새 전쪽 표와 공급 조건](../integration_20261209_edit_sample10/protected/sample10-conditions.json) ·
+[변경 쪽과 값](updates/sample10-20261209.json)
+
+농업직업교육 보고서의 fresh WASM 609쪽도 같은 보호 조건으로 확인했다.
+211쪽 하한을 99.84%에서 99.85%로 상향했다.
+[전쪽 표와 공급 조건](../integration_20261209_edit_sample10/protected/agri-wasm-conditions.json) ·
+[갱신 영수증](updates/agri-wasm-20261209.json)

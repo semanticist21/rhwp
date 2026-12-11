@@ -44,6 +44,14 @@ push trigger 제거와 새 duration workflow는 해당 변경의 devel 병합부
 CI Impact Policy Controller의 `pull_request_target`/`workflow_run` 배선 변경은 기본 branch
 main에 정상 release된 뒤 활성화된다. policy 모듈은 live base에서 로드하므로 이를 구분해 보고한다.
 
+## 프런트엔드 WASM Cargo 캐시
+
+`devel` 또는 `main`에서 일반 회귀 CI를 수동 실행하면 최적화 WASM 빌드와 프런트엔드
+검사가 성공한 뒤 해당 브랜치의 Cargo 캐시를 채운다. 예를 들어 `gh workflow run ci.yml
+--ref devel`을 사용한다. 저장 키는 빌드 전에 복원 단계가 계산한 기본 키를 사용한다.
+같은 키가 이미 있으면 저장을 생략한다. PR은 대상 브랜치의 캐시를 읽으며, 캐시 적중 시에도
+WASM 패키지를 다시 만들고 기존 검사를 실행한다.
+
 ## Archive 분산과 로컬 실행 (#8267)
 
 기본 Rust CI의 A(lib)는 빌드 checkout에서 라이브러리 테스트를 직접 실행한다.
@@ -357,6 +365,12 @@ Draft PR의 자동 검증은 job 조건에서 생략한다. Draft에서 Ready fo
 필수 검사 `Build & Test`와 구분한다. CI Impact Policy는 live PR의 Draft 상태를 확인한 뒤 판정하며,
 기본 브랜치에 변경이 반영되면 이 조건이 활성화된다.
 
+`Skill router gate`는 같은 PR의 문서 전용 trailing commit에서 실제 스킬 검사가 성공한
+코드 head의 실행을 재사용할 수 있다. 새 head의 check에 후보 SHA·run ID·attempt를 기록하고
+checkout과 Python 검사를 생략한다. 스킬·라우터 등 코드가 바뀌거나 재사용 근거가 부족하면
+전체 검사를 실행한다. Draft에서는 job을 생략해 `Draft Skill router gate`로 표시하며,
+수동 실행은 전체 검사를 수행한다.
+
 ### 7.2 `paths-ignore` 의미
 
 `paths-ignore`는 변경 파일이 **모두** ignore pattern에 맞을 때만 workflow를 억제한다. 한 commit에
@@ -533,7 +547,7 @@ mutation이므로 메인테이너 승인 뒤에만 실행한다. inventory에 �
 | Native host package | `gh workflow run ci.yml --ref devel -f release_grade=false -f native_host_package=true` | direct, 같은 commit의 reusable 호출, 3개 플랫폼 package job·artifact success 필수 |
 | Oracle advisory | `gh workflow run oracle-public-advisory.yml --ref devel` | verdict artifact 필수 |
 | Proptest roundtrip | `gh workflow run proptest-roundtrip.yml --ref devel` | direct |
-| Release Binary | `gh workflow run release-binary.yml --ref devel -f tag=test` | verify-only, Release·외부 publish skipped, 5-platform·package artifact 필수 |
+| Release Binary | `gh workflow run release-binary.yml --ref devel -f tag=test` | verify-only, Release·외부 publish skipped, 6개 플랫폼·package artifact 필수 |
 | Publish All Packages | `gh workflow run npm-publish.yml --ref devel -f publish=false -f publish_extensions=true` | verify-only, 네 외부 채널 skipped, `completed` verdict artifact 필수 |
 | Render Diff | `gh workflow run render-diff.yml --ref devel` | direct, artifact 필수 |
 | Full Renderer Sweep | `gh workflow run full-renderer-sweep.yml --ref devel -f corpus=representative` | direct, 실제 sweep와 artifact 필수 |
@@ -759,6 +773,13 @@ PR merge ref의 SARIF 결과 수와 merge 뒤 protected branch full scan으로 �
 ## 10. cache, artifact, runner와 LFS
 
 ### 10.1 Actions cache
+
+PR의 Rust 의존성 캐시는 Lint·Native Skia·nextest archive가 읽는다. 의존성 또는 Rust 도구 버전이
+바뀌어 새 캐시가 필요하면 신뢰한 `devel` 또는 `main`에서 일반 수동 CI를 실행할 때
+`gh workflow run ci.yml -R edwardkim/rhwp --ref devel -f seed_rust_cache=true`를 사용한다.
+`release_grade=false`가 기본값이다. 동일한 archive 키에는 B만 저장한다. 저장 후 세 종류의
+캐시 저장 로그와 다음 PR의 복원 로그를 확인한다. 기존 수동 CI 전체의 러너 사용량도
+생성 비용으로 기록한다. 병합 때마다 자동 실행하지 않는다.
 
 - PR은 restore-only, 신뢰 branch push는 필요할 때 save하는 원칙을 우선 검토한다.
 - cache key에는 OS·도구 버전·lockfile·영향 feature가 충분히 반영되는지 확인한다.

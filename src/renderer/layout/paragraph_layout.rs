@@ -466,6 +466,63 @@ pub(crate) fn ensure_min_baseline(raw_baseline: f64, max_font_size: f64) -> f64 
     raw_baseline.max(min_baseline)
 }
 
+/// 저장 TOP 정렬점에서 글자 기준선까지의 원본 어센트.
+/// 줄 안의 가시 런이 모두 확인된 원본을 쓸 때만 해석한다.
+fn stored_top_aligned_text_ascent(line: &ComposedLine, styles: &ResolvedStyleSet) -> Option<f64> {
+    let ascent = line
+        .runs
+        .iter()
+        .filter(|run| !run.text.trim().is_empty())
+        .try_fold(0.0f64, |ascent, run| {
+            let style = styles.char_styles.get(run.char_style_id as usize)?;
+            let slot = run.lang_index;
+            if !style.source_ttf_for_lang(slot) || style.superscript || style.subscript {
+                return None;
+            }
+            let face = style
+                .original_glyph_metric_face_for_lang(slot)
+                .unwrap_or_else(|| style.font_family_for_lang(slot));
+            let face = crate::renderer::style_resolver::primary_font_name(face);
+            let em = crate::renderer::font_metrics_data::top_aligned_ascent_em(
+                face,
+                style.bold,
+                style.italic,
+            )?;
+            Some(ascent.max(run.line_box_font_size(styles) * em))
+        })?;
+    (ascent > 0.0).then_some(ascent)
+}
+
+/// 저장 아래쪽 정렬점(글자 높이)에서 글자 기준선까지 올라가는 원본 디센트.
+/// 줄 안의 가시 런이 모두 Print 로 확인된 글꼴일 때만 해석한다.
+fn stored_bottom_aligned_text_descent(
+    line: &ComposedLine,
+    styles: &ResolvedStyleSet,
+) -> Option<f64> {
+    let descent = line
+        .runs
+        .iter()
+        .filter(|run| !run.text.trim().is_empty())
+        .try_fold(0.0f64, |descent, run| {
+            let style = styles.char_styles.get(run.char_style_id as usize)?;
+            let slot = run.lang_index;
+            if style.superscript || style.subscript {
+                return None;
+            }
+            let face = style
+                .original_glyph_metric_face_for_lang(slot)
+                .unwrap_or_else(|| style.font_family_for_lang(slot));
+            let face = crate::renderer::style_resolver::primary_font_name(face);
+            let em = crate::renderer::font_metrics_data::bottom_aligned_descent_em(
+                face,
+                style.bold,
+                style.italic,
+            )?;
+            Some(descent.max(run.line_box_font_size(styles) * em))
+        })?;
+    (descent > 0.0).then_some(descent)
+}
+
 /// 인라인으로 이미 분류된 TAC 표의 줄바꿈 여부만 판단한다.
 ///
 /// 인라인 분류 자체는 상류 게이트 `height_measurer::is_tac_table_inline_in_para`
@@ -811,15 +868,37 @@ pub(crate) fn assign_numbering_markers(
             }
             _ => NumberingMarker::Absent,
         };
+        // [#10045] 개체 캡션 문단도 본문과 한 계수기로 센다. 한/글 2020 Print: 표 캡션의 번호 문단
+        // 〈표 2-1〉·〈표 2-2〉 뒤의 본문 번호 문단이 〈표 2-3〉 이다. 캡션 목록은 저장 순서상 개체
+        // 내용(표 칸)보다 앞이다.
+        fn visit_caption(
+            caption: Option<&mut crate::model::shape::Caption>,
+            styles: &ResolvedStyleSet,
+            outline_numbering_id: u16,
+            state: &mut super::NumberingState,
+        ) {
+            if let Some(caption) = caption {
+                for caption_para in &mut caption.paragraphs {
+                    visit(caption_para, styles, outline_numbering_id, state);
+                }
+            }
+        }
         for control in &mut para.controls {
             match control {
                 Control::Table(table) => {
+                    visit_caption(table.caption.as_mut(), styles, outline_numbering_id, state);
                     for cell in &mut table.cells {
                         for cell_para in &mut cell.paragraphs {
                             visit(cell_para, styles, outline_numbering_id, state);
                         }
                     }
                 }
+                Control::Picture(picture) => visit_caption(
+                    picture.caption.as_mut(),
+                    styles,
+                    outline_numbering_id,
+                    state,
+                ),
                 // 머리말·꼬리말 문단도 조판부호 자리에서 본문과 한 계수기로 센다. 한/글 12.30
                 // PDF: 첫 문단에 든 머리말의 번호·개요 문단이 1·2, 이어지는 본문이 3·4 다.
                 Control::Header(header) => {
@@ -848,6 +927,13 @@ pub(crate) fn assign_numbering_markers(
                 // 글상자(묶음 안 글상자 포함) 문단도 문서 순서로 같은 계수기로 센다. 한/글 12.30:
                 // `1. 본문` · 글상자 `2.` · 이어지는 본문 `3.`(개요 보기·화면 모두).
                 Control::Shape(shape) => {
+                    let caption = match shape.as_mut() {
+                        ShapeObject::Picture(picture) => picture.caption.as_mut(),
+                        other => other
+                            .drawing_mut()
+                            .and_then(|drawing| drawing.caption.as_mut()),
+                    };
+                    visit_caption(caption, styles, outline_numbering_id, state);
                     for index in 0..shape.textbox_shape_count() {
                         let text_box = shape
                             .textbox_shape_at_mut(index)
@@ -2786,6 +2872,9 @@ fn compute_line_extra_spacing_with_dash_plan(
     justify_spaces_only: bool,
     needs_distribute: bool,
     has_tabs: bool,
+    // [#9756] 줄의 탭이 모두 왼쪽 탭이다. 오른쪽·가운데·소수점 탭은 정지 위치까지의
+    // 폭을 줄 폭에 넣어 재므로 넘침 판정을 믿을 수 없다(목차의 채움 탭 줄).
+    left_tabs_only: bool,
     renders_synthetic_wrap_trailing_space: bool,
     suppress_cell_overflow_spacing: bool,
     converge_auto_shrink_cell: bool,
@@ -3042,7 +3131,9 @@ fn compute_line_extra_spacing_with_dash_plan(
                 // 줄바꿈은 LINE_SEG/리플로우가 결정하고, 그린 글자는 셀 경계에서만 클리핑한다.
                 (0.0, 0.0, 0.0)
             } else {
-                if alignment == Alignment::Justify && slack < 0.0 && !has_tabs {
+                // 탭 줄도 넘치면 같은 압축(공백 20% → 글자)을 쓴다. 탭 정지는 줄 원점
+                // 기준 절대 위치라 앞 글자의 압축이 탭 뒤 원점을 옮기지 않는다(#9756).
+                if alignment == Alignment::Justify && slack < 0.0 && (!has_tabs || left_tabs_only) {
                     let (word, character) = justification_spacing::compress(
                         leading_space_plan,
                         styles,
@@ -3235,6 +3326,24 @@ fn compute_line_extra_spacing_with_dash_plan(
                 (0.0, raw.max(min_sp), 0.0)
             }
         }
+    } else if fit_width > available_width
+        && fit_char_count > 1
+        && has_tabs
+        && left_tabs_only
+        && alignment == Alignment::Justify
+    {
+        // [#9756] 양쪽 정렬 문단의 마지막 줄이 탭을 품고 넘치면 한/글은 줄 끝을
+        // 오른쪽 여백에 맞춰 낱말 공백(20%까지)과 글자 사이를 줄인다. 배분 줄의
+        // 음수 여유와 같은 압축을 쓴다.
+        let (word, character) = justification_spacing::compress(
+            leading_space_plan,
+            styles,
+            trailing_fit_count,
+            tab_width,
+            available_width - fit_width,
+            (-terminal_tracking).max(0.0),
+        );
+        (word, character, 0.0)
     } else if fit_width > available_width && fit_char_count > 1 && !has_tabs {
         // 평문 말미 공백은 전진으로 남지만 앞의 가시 글자를 압축하지 않는다.
         // 본문·셀의 같은 점유 계약이며 가운데 정렬은 별도의 공통 측정을 쓴다.
@@ -4861,7 +4970,11 @@ impl LayoutEngine {
                                 para.controls.get(fn_ctrl_idx),
                                 fn_num,
                                 styles,
-                                current_cs_id,
+                                super::note_reference::control_style_id(
+                                    Some(para),
+                                    fn_ctrl_idx,
+                                    current_cs_id,
+                                ),
                                 fn_ctrl_idx,
                             );
                             let sup_w = reference.width;
@@ -7453,6 +7566,18 @@ impl LayoutEngine {
                             0.0, 0.0, max_fs, ls_type, ls_val,
                         );
                     }
+                    // [#10019] 조판(format)과 같은 규칙: 다음 저장 줄이 전진을 입증한
+                    // 한/글 저장 줄은 글자보다 작아도 저장 상자를 그대로 쓴다.
+                    if !text_before_picture_line
+                        && max_fs > 0.0
+                        && raw_lh < max_fs
+                        && !self.profile.get().session_edited()
+                        && para.is_some_and(|p| {
+                            crate::renderer::stored_line_advance_attested(p, line_idx)
+                        })
+                    {
+                        return (raw_lh, hwpunit_to_px(comp_line.line_spacing, self.dpi));
+                    }
                     crate::renderer::corrected_line_metrics_for_source(
                         raw_lh,
                         raw_text_height,
@@ -7674,6 +7799,61 @@ impl LayoutEngine {
                 center + max_fs * (0.85 - 0.5)
             } else if centered_inline_table_baseline {
                 baseline + max_fs * (0.85 - 0.5)
+            } else {
+                baseline
+            };
+            // [docs#1256] 문단 세로 정렬(HWP 5.0 표 44)이 글꼴 기준이 아닌 글자 줄의 저장
+            // 기준선은 글자 기준선이 아니라 정렬점이다. 한/글 2020 Print 는 저장값이 발행
+            // 규칙(위 0, 가운데 글자 높이/2, 아래 글자 높이)과 달라도 그 점을 그대로 쓰고,
+            // 위쪽은 글꼴 어센트 아래, 가운데는 0.35em 아래(글꼴과 무관), 아래쪽은 글꼴
+            // 디센트 위에 글자 기준선을 둔다. 개체가 섞인 줄은 위 기존 계약을 쓴다.
+            let baseline = if !source_metrics_reflowed
+                && text_center.is_none()
+                && !runs_all_whitespace
+                && max_fs > 0.0
+                && line_tac_offsets_for_width.is_empty()
+                && para.is_some_and(|p| {
+                    !crate::renderer::composer::line_metrics_regenerated(p, line_idx)
+                        && p.line_segs.get(line_idx).is_some_and(|source| {
+                            source.line_height == comp_line.line_height
+                                && source.baseline_distance == comp_line.baseline_distance
+                        })
+                }) {
+                let point = hwpunit_to_px(comp_line.baseline_distance, self.dpi);
+                match para_style.map_or(0, |style| style.vertical_alignment) {
+                    1 => stored_top_aligned_text_ascent(comp_line, styles)
+                        .map_or(baseline, |ascent| point + ascent),
+                    2 => point + max_fs * (0.85 - 0.5),
+                    3 => stored_bottom_aligned_text_descent(comp_line, styles)
+                        .map_or(baseline, |descent| point - descent),
+                    _ => baseline,
+                }
+            } else {
+                baseline
+            };
+            // 한 줄짜리 HWPX 표 셀의 TOP 기준점 0은 글자 기준선이 아니다.
+            // 장평과 저장 줄 상자는 보존하고 글자 기준선만 원본 어센트로 옮긴다.
+            let baseline = if self.profile.get().hwpx_stored_layout()
+                && !self.profile.get().session_edited()
+                && !composed.is_caption
+                && cell_ctx.as_ref().is_some_and(|cell| {
+                    !cell.in_textbox
+                        && cell
+                            .path
+                            .last()
+                            .is_some_and(|entry| entry.text_direction == 0)
+                })
+                && para_style.is_some_and(|style| style.vertical_alignment == 1)
+                && composed.lines.len() == 1
+                && comp_line.baseline_distance == 0
+                && para.is_some_and(|paragraph| {
+                    paragraph.controls.is_empty()
+                        && !crate::renderer::composer::line_metrics_regenerated(paragraph, line_idx)
+                        && matches!(paragraph.line_segs.as_slice(), [line]
+                            if line.baseline_distance == 0 && line.line_height > 0
+                                && line.line_height == line.text_height)
+                }) {
+                stored_top_aligned_text_ascent(comp_line, styles).unwrap_or(baseline)
             } else {
                 baseline
             };
@@ -8551,6 +8731,27 @@ impl LayoutEngine {
             let needs_distribute = !lone_footnote_number && alignment == Alignment::Distribute;
 
             let has_tabs = comp_line.runs.iter().any(|r| r.text.contains('\t'));
+            // [#9756] 이 줄의 탭이 모두 왼쪽 탭인지. 저장 탭 확장 정보가 없으면 기본 탭(왼쪽)이다.
+            // 탭 확장 `ext[2]` 의 고바이트가 종류다(`inline_tab_type`).
+            let left_tabs_only = has_tabs && {
+                let start = stored_tab_index_before_line(composed, comp_line);
+                let count = comp_line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.text.chars())
+                    .filter(|&ch| ch == '\t')
+                    .count();
+                composed.tab_extended.is_empty()
+                    || composed
+                        .tab_extended
+                        .get(start..start + count)
+                        .is_some_and(|tabs| {
+                            // 고바이트는 «탭 종류 + 1»(1 = 왼쪽)이고 0 은 종류 없음(기본 왼쪽 탭)이다.
+                            tabs.iter().all(|ext| {
+                                matches!(super::text_measurement::inline_tab_type(ext), 0 | 1)
+                            })
+                        })
+            };
             let renders_synthetic_wrap_trailing_space = !physical_frame_rows
                 && !computed_body_rows
                 && !is_last_line_of_para
@@ -8937,6 +9138,7 @@ impl LayoutEngine {
                         false,
                         needs_distribute,
                         has_tabs,
+                        left_tabs_only,
                         renders_synthetic_wrap_trailing_space,
                         suppress_cell_overflow_spacing,
                         converge_auto_shrink_cell,
@@ -11022,7 +11224,11 @@ impl LayoutEngine {
                                 para.and_then(|p| p.controls.get(ctrl_idx)),
                                 fnum,
                                 styles,
-                                run.char_style_id,
+                                super::note_reference::control_style_id(
+                                    para,
+                                    ctrl_idx,
+                                    run.char_style_id,
+                                ),
                                 ctrl_idx,
                             );
                             let sup_w = reference.width;
@@ -11327,7 +11533,11 @@ impl LayoutEngine {
                             para.and_then(|p| p.controls.get(tac_ci)),
                             number,
                             styles,
-                            run.char_style_id,
+                            super::note_reference::control_style_id(
+                                para,
+                                tac_ci,
+                                run.char_style_id,
+                            ),
                             tac_ci,
                         );
                         let width = reference.width;
@@ -12639,7 +12849,7 @@ impl LayoutEngine {
                         para.and_then(|p| p.controls.get(ctrl_idx)),
                         fnum,
                         styles,
-                        run.char_style_id,
+                        super::note_reference::control_style_id(para, ctrl_idx, run.char_style_id),
                         ctrl_idx,
                     )
                     .width;
@@ -13546,6 +13756,7 @@ mod issue_2809_split_alignment_tests {
             justify_spaces_only,
             needs_distribute,
             has_tabs,
+            false,
             renders_synthetic_wrap_trailing_space,
             suppress_cell_overflow_spacing,
             converge_auto_shrink_cell,

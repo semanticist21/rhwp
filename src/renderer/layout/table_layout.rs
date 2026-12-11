@@ -3421,7 +3421,12 @@ impl LayoutEngine {
         let host_text_bottom = i64::from(host_last.vertical_pos) + i64::from(host_last.line_height)
             - i64::from(host_first.vertical_pos);
         // 빈 호스트의 글줄은 글자를 담지 않으므로 표 위에 남을 내용이 없다.
+        // 뒤 문단의 저장 줄이 호스트 마지막 줄보다 위로 되감겼으면 그 문단은 호스트 글줄이 모두
+        // 끝난 뒤의 쪽에 있다. 표가 글줄 아래로 밀려 이어졌으므로 오프셋과 무관하다(성북구
+        // 자원순환집행계획 139쪽 문단 1305: 호스트 끝 줄 vpos 56056, 뒤 문단 54160 = 끝 조각 하단).
+        let next_page_after_host_text = next_line.vertical_pos < host_last.vertical_pos;
         if para_has_visible_text(host)
+            && !next_page_after_host_text
             && i64::from(signed_hwpunit(table.common.vertical_offset)) < host_text_bottom
         {
             return None;
@@ -6207,7 +6212,7 @@ impl LayoutEngine {
                 .table_text_reflowed(table)
         {
             if let Some(rows) = crate::renderer::float_placement::stored_complete_row_frame_heights(
-                table,
+                table, styles, true,
             )
             .or_else(|| {
                 crate::renderer::float_placement::stored_plain_object_row_frame_heights(table)
@@ -7263,18 +7268,20 @@ impl LayoutEngine {
         crate::renderer::float_placement::stored_empty_picture_cell_frame(cell, table)
     }
 
-    /// 폭 없는 첫 줄에 기록된 문단 앞 간격은 빈 줄의 좌표다. 한컴 Print
-    /// 에서는 그림만 있는 칸의 자리차지 그림 띠가 칸 안 여백에서 시작한다.
-    pub(super) fn stored_picture_only_cell_starts_at_padding(
+    /// 폭 없는 첫 줄에 기록된 문단 앞 간격은 빈 줄의 좌표다. 그림만 있는
+    /// 칸은 그 간격을 빼고 그림 높이로 칸의 세로 정렬을 적용한다.
+    pub(super) fn stored_picture_only_cell_alignment_offset(
         &self,
         table: &crate::model::table::Table,
         cell: &crate::model::table::Cell,
         styles: &ResolvedStyleSet,
-    ) -> bool {
+        inner_height: f64,
+        alignment: VerticalAlign,
+    ) -> Option<f64> {
         let profile = self.profile.get();
         let normalization = self.render_normalization.borrow();
         if profile.session_edited() || normalization.cell_frame_reflowed(table, cell) {
-            return false;
+            return None;
         }
         if cell.row == 1
             && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
@@ -7282,24 +7289,28 @@ impl LayoutEngine {
             && crate::renderer::float_placement::stored_captioned_picture_row_heights(table)
                 .is_some()
         {
-            return true;
+            return Some(0.0);
         }
         let [para] = cell.paragraphs.as_slice() else {
-            return false;
+            return None;
         };
         let [line] = para.line_segs.as_slice() else {
-            return false;
+            return None;
         };
-        profile.hwpx_stored_layout()
-            && line.vertical_pos > 0
-            && crate::renderer::float_placement::stored_picture_only_cell_height_hu(cell).is_some()
-            && styles
-                .para_styles
-                .get(para.para_shape_id as usize)
-                .is_some_and(|style| {
-                    crate::renderer::px_to_hwpunit(style.spacing_before, self.dpi)
-                        == line.vertical_pos
-                })
+        let style = styles.para_styles.get(para.para_shape_id as usize)?;
+        if !profile.hwpx_stored_layout()
+            || line.vertical_pos <= 0
+            || crate::renderer::px_to_hwpunit(style.spacing_before, self.dpi) != line.vertical_pos
+        {
+            return None;
+        }
+        let height = crate::renderer::float_placement::stored_picture_only_cell_height_hu(cell)?;
+        let slack = (inner_height - hwpunit_to_px(height, self.dpi)).max(0.0);
+        Some(match alignment {
+            VerticalAlign::Top => 0.0,
+            VerticalAlign::Center => slack / 2.0,
+            VerticalAlign::Bottom => slack,
+        })
     }
 
     /// 실제 셀 재조판 뒤 온전한 행의 예약도 배치와 같은 측정 결과를 소비한다.
@@ -9916,11 +9927,13 @@ impl LayoutEngine {
                             {
                                 // 정렬이 쓴 같은 겹침 없는 자리에서 그림 위끝을 정한다.
                                 text_y_start + hwpunit_to_px(top, self.dpi)
-                            } else if row_filter.is_none()
-                                && !single_row_fragment
-                                && self.stored_picture_only_cell_starts_at_padding(table, cell, styles)
+                            } else if let Some(offset) = (row_filter.is_none() && !single_row_fragment)
+                                .then(|| self.stored_picture_only_cell_alignment_offset(
+                                    table, cell, styles, inner_height, effective_valign,
+                                ))
+                                .flatten()
                             {
-                                content_cell_y + pad_top
+                                content_cell_y + pad_top + offset
                             } else if let Some(frame) = trust_stored_cell_flow.then(|| {
                                 crate::renderer::float_placement::stored_cell_flow_picture_frame(
                                     &cell.paragraphs, cp_idx, pic,
@@ -10619,6 +10632,9 @@ impl LayoutEngine {
                                 clamp_header_negative_para_offset,
                                 table_cell_ctx,
                                 shape_path,
+                                cell_context
+                                    .as_ref()
+                                    .map(|ctx| (section_index, ctrl_idx, ctx)),
                             );
                             inline_x += occupied_width;
                         } else {
@@ -10691,6 +10707,9 @@ impl LayoutEngine {
                                 clamp_header_negative_para_offset,
                                 table_cell_ctx,
                                 shape_path,
+                                cell_context
+                                    .as_ref()
+                                    .map(|ctx| (section_index, ctrl_idx, ctx)),
                             );
                             if detached {
                                 for child in &shape_parent.children[first_new_child..] {
@@ -12362,7 +12381,7 @@ impl LayoutEngine {
             // 같은 셀 안에 서로 다른 문단으로 둔다 — Page만 치환하면 총쪽수 자리에도
             // 현재 쪽번호가 그려진다 (Task: 꼬리말 총쪽수 필드 미치환 버그).
             let total_pages = self.total_pages.get();
-            if total_pages > 0 {
+            if total_pages != Some(0) {
                 for (cpi, para) in cell.paragraphs.iter().enumerate() {
                     if para.controls.iter().any(|c| {
                         matches!(c, Control::AutoNumber(an)
@@ -24712,11 +24731,86 @@ impl LayoutEngine {
                 table, end_row - 1, start_cut, end_cut, styles,
             ) || self.row_cut_starts_intra_paragraph_stored_frame(
                 table, end_row - 1, end_cut, styles,
+            ) || self.declared_first_frame_closes_at_row_rewind(
+                table, end_row - 1, start_cut, end_cut, styles,
             )))
         {
             return None;
         }
         Some(hwpunit_to_px(table.common.height as i32, self.dpi))
+    }
+
+    /// 표 선언 높이가 행 합보다 작아 첫 물리 조각을 저장한 표(#7147)에서, 그 선언 끝이
+    /// 컷 행 안에 있고 그 행의 글 셀이 컷 자리에서 저장 원점을 되감으면 그 되감김이
+    /// 첫 조각의 쪽 경계다. 되감긴 원점이 셀 첫 줄 원점(0이 아닌 위 여백 포함)과 같아도
+    /// 같은 경계다(성북구 자원순환집행계획 [표 6-23] 행 3 「3. 제도정비」 셀: 2612 → 300,
+    /// 선언 28338HU = 앞 행 합 22842 + 행 3 첫 몫 5496, 한/글 2020 Print 163쪽 표 아래끝).
+    /// 행 합보다 크거나 다른 행에서 끝나는 선언은 첫 조각 증언이 아니다.
+    fn declared_first_frame_closes_at_row_rewind(
+        &self,
+        table: &crate::model::table::Table,
+        row: usize,
+        start_cut: &[usize],
+        end_cut: &[usize],
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let rows = self.indexed_raw_row_heights(table);
+        if row >= rows.len() || table.common.height == 0 || table.common.height > i32::MAX as u32 {
+            return false;
+        }
+        let spacing = i64::from(table.cell_spacing);
+        let before: i64 = rows
+            .iter()
+            .take(row)
+            .map(|height| i64::from(*height))
+            .sum::<i64>()
+            + spacing * row as i64;
+        let declared = i64::from(table.common.height);
+        let total: i64 = rows.iter().map(|height| i64::from(*height)).sum::<i64>()
+            + spacing * rows.len().saturating_sub(1) as i64;
+        if declared >= total || declared <= before || declared >= before + i64::from(rows[row]) {
+            return false;
+        }
+        let mut row_cells: Vec<&crate::model::table::Cell> = table
+            .cells
+            .iter()
+            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
+            .collect();
+        row_cells.sort_by_key(|cell| cell.col);
+        row_cells.iter().enumerate().any(|(index, cell)| {
+            let units = self.cell_units(cell, table, styles);
+            let start = start_cut.get(index).copied().unwrap_or(0).min(units.len());
+            let Some(end) = end_cut.get(index).copied() else {
+                return false;
+            };
+            if end <= start || end >= units.len() {
+                return false;
+            }
+            let (previous, next) = (&units[end - 1], &units[end]);
+            if previous.vis_start >= previous.vis_end || next.vis_start >= next.vis_end {
+                return false;
+            }
+            let line = |para: usize, index: usize| {
+                cell.paragraphs
+                    .get(para)
+                    .filter(|para| {
+                        para.controls.is_empty()
+                            && !para.stored_text_partition_is_dirty()
+                            && !para.cell_format_vpos_dirty
+                    })?
+                    .line_segs
+                    .get(index)
+                    .filter(|seg| {
+                        seg.vertical_pos >= 0
+                            && seg.tag
+                                & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY
+                                == 0
+                    })
+            };
+            line(previous.para_idx, previous.vis_end - 1)
+                .zip(line(next.para_idx, next.vis_start))
+                .is_some_and(|(before, after)| after.vertical_pos < before.vertical_pos)
+        })
     }
 
     /// 병합 블록의 저장 쪽 경계에서 첫 물리 상자와 내용 컷을 연결한다.
@@ -29435,7 +29529,12 @@ impl LayoutEngine {
                 }) || matches!(
                     (stored_line(&units[k - 1], false), stored_line(&units[k], true)),
                     (Some(before), Some(after)) if after < before
-                ))
+                // 원점 0 으로 다시 시작한 저장 줄도 되감김이다. 앞 줄이 원점 0 의 빈 문단이면
+                // 값이 같아 엄격 비교로는 서지 않는다(성북구 자원순환집행계획 168쪽 [표 7-2]
+                // 13행 병합 칸: 빈 문단 vpos 0 → 「음식물류」 vpos 0, 한/글 2020 Print 는 그 줄을
+                // 다음 쪽 조각에 둔다).
+                ) || (units[k].page_frame_reset_before
+                    && stored_line(&units[k], true) == Some(0)))
         };
         if is_reset(fit) {
             fit

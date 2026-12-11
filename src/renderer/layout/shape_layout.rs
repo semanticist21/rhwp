@@ -103,6 +103,24 @@ use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use crate::model::style::{Alignment, FillType};
 use crate::renderer::render_normalization::vertical_objects;
 
+/// 회전과 역회전이 저장 행렬에서 상쇄되어 최종 축 정렬 프레임을 이미 채운 사각형.
+fn rectangle_fills_saved_axes(rect: &crate::model::shape::RectangleShape) -> bool {
+    let sa = &rect.drawing.shape_attr;
+    sa.rotation_angle.rem_euclid(360) != 0
+        && sa.has_saved_affine_geometry()
+        && sa.render_b == 0.0
+        && sa.render_c == 0.0
+        && sa.render_sx > 0.0
+        && sa.render_sy > 0.0
+        && !sa.horz_flip
+        && !sa.vert_flip
+        && sa.current_width > 0
+        && sa.current_height > 0
+        && (sa.current_width != rect.common.width || sa.current_height != rect.common.height)
+        && (f64::from(sa.original_width) * sa.render_sx).round() == f64::from(rect.common.width)
+        && (f64::from(sa.original_height) * sa.render_sy).round() == f64::from(rect.common.height)
+}
+
 /// 묶음 자식의 AABB에서 부호 있는 점 좌표 원점과 배율을 복원한다.
 /// 음수 축의 원점은 오른쪽/아래쪽 변이다. 상자·텍스트 소속은 이동하지 않고
 /// 실제 경로 점에만 대칭을 적용하며 비대각 회전은 기존 affine 경로가 담당한다.
@@ -1795,6 +1813,7 @@ impl LayoutEngine {
             &[],
             None, // [Task #1138] 본문 도형 — 셀 정보 없음
             false,
+            None,
         );
 
         if matches!(shape, ShapeObject::Ole(_)) && !common.treat_as_char && para.text.is_empty() {
@@ -2293,6 +2312,7 @@ impl LayoutEngine {
                     None, // [Task #1138] TODO: layout_group_child_affine 에 cell ctx propagate (별도 후속)
                     true,
                     Some((group_origin_x, group_origin_y)),
+                    None,
                 );
             }
         }
@@ -2330,6 +2350,7 @@ impl LayoutEngine {
                 false,
                 true,
                 textbox_vpos_origin_hu(child.common(), true),
+                None,
             );
             parent.children.push(text_frame);
         }
@@ -2378,6 +2399,7 @@ impl LayoutEngine {
         // 그룹 자식은 renderingInfo 행렬로 이미 위치/대칭이 반영되어 있으므로
         // ShapeComponentAttr의 flip/rotation을 다시 SVG transform으로 적용하지 않는다.
         matrix_positioned: bool,
+        edit_source: Option<(usize, usize, &CellContext)>,
     ) {
         let container_path = Self::shape_container_path(parent_cell_path, table_cell_ref);
         let first_child = parent.children.len();
@@ -2399,6 +2421,7 @@ impl LayoutEngine {
             table_cell_ref,
             matrix_positioned,
             None,
+            edit_source,
         );
         if !container_path.is_empty() {
             for node in &mut parent.children[first_child..] {
@@ -2527,6 +2550,7 @@ impl LayoutEngine {
         // ShapeComponentAttr의 flip/rotation을 다시 SVG transform으로 적용하지 않는다.
         matrix_positioned: bool,
         inherited_group_origin: Option<(f64, f64)>,
+        edit_source: Option<(usize, usize, &CellContext)>,
     ) {
         use crate::model::shape::ShapeObject;
 
@@ -2558,10 +2582,12 @@ impl LayoutEngine {
             ShapeTransform::default()
         } else {
             let mut transform = extract_shape_transform(shape.shape_attr());
-            if matches!(shape, ShapeObject::Line(line) if source_line_frame::owns_axis_rotation(line))
-            {
-                // 점 좌표와 같은 원본 프레임을 소비한다. 이미 세로/가로인
-                // 선을 별도 회전으로 다른 축에 다시 놓지 않는다.
+            let rotation_in_frame = match shape {
+                ShapeObject::Line(line) => source_line_frame::owns_axis_rotation(line),
+                ShapeObject::Rectangle(rect) => rectangle_fills_saved_axes(rect),
+                _ => false,
+            };
+            if rotation_in_frame {
                 transform.rotation = 0.0;
             } else if matches!(shape, ShapeObject::Line(line) if source_line_frame::matrix_owns_transform(line))
             {
@@ -2637,6 +2663,7 @@ impl LayoutEngine {
                 shape.common().treat_as_char,
                 matrix_positioned,
                 textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                edit_source,
             );
             if let ShapeObject::Rectangle(rect) = shape {
                 frame.set_rectangle_control_kind(rect.control_kind());
@@ -2752,6 +2779,7 @@ impl LayoutEngine {
                         shape.common().treat_as_char,
                         matrix_positioned,
                         textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                        edit_source,
                     );
                     node.set_rectangle_control_kind(rect.control_kind());
                 }
@@ -3143,6 +3171,7 @@ impl LayoutEngine {
                         shape.common().treat_as_char,
                         matrix_positioned,
                         textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                        edit_source,
                     );
                 }
                 parent.children.push(node);
@@ -3405,6 +3434,7 @@ impl LayoutEngine {
                         shape.common().treat_as_char,
                         matrix_positioned,
                         textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                        edit_source,
                     );
                 }
                 parent.children.push(node);
@@ -3475,6 +3505,7 @@ impl LayoutEngine {
                         shape.common().treat_as_char,
                         matrix_positioned,
                         textbox_vpos_origin_hu(shape.common(), matrix_positioned),
+                        edit_source,
                     );
                 }
                 parent.children.push(node);
@@ -3557,6 +3588,7 @@ impl LayoutEngine {
                             table_cell_ref, // [Task #1138] 그룹 자식 — 부모와 같은 셀 컨텍스트
                             true,
                             Some(group_origin),
+                            None,
                         );
                     }
                     if textbox_offset > 0 {
@@ -4399,6 +4431,7 @@ impl LayoutEngine {
         parent_treat_as_char: bool,
         matrix_positioned: bool,
         textbox_vpos_origin_hu: Option<(i32, i32)>,
+        edit_source: Option<(usize, usize, &CellContext)>,
     ) {
         let text_box = match &drawing.text_box {
             Some(tb) => tb,
@@ -4599,6 +4632,92 @@ impl LayoutEngine {
                 )
             })
             .flatten();
+        let compose_in_textbox = |para: &Paragraph| {
+            let mut composed =
+                crate::renderer::composer::compose_paragraph_in_context(para, styles);
+            if !para.line_segs.is_empty() {
+                return composed;
+            }
+            // 빈 개요 머리의 본문 거리는 줄 채움과 paint가 함께 점유한다.
+            // 사전 계산한 빈 머리만 소비하므로 글상자가 본문 번호를 진행하지 않는다.
+            if let crate::model::paragraph::NumberingMarker::Text(text, head) =
+                &para.numbering_marker
+            {
+                if text.is_empty() {
+                    composed.numbering_text = Some((text.clone(), *head));
+                }
+            }
+
+            // [#4968 R4C-4] 저장 LINE_SEG가 없는 가로 글상자는 본문·표 셀과
+            // 같은 fresh paragraph measurement를 사용한다. 종전에는 여기서
+            // compose_paragraph의 45자 fallback을 그대로 렌더해 exact kerning
+            // registry가 있어도 K0/K1 줄 경계가 항상 같았다. 저장 조판은 위에서
+            // 그대로 반환해 기존 feature-detection 계약을 건드리지 않는다.
+            let para_style = styles.para_styles.get(composed.para_style_id as usize);
+            let margin_left = para_style.map(|style| style.margin_left).unwrap_or(0.0);
+            let margin_right = para_style.map(|style| style.margin_right).unwrap_or(0.0);
+            let inner_width = (inner_area.width - margin_left - margin_right).max(0.0);
+            if inner_width <= 0.0 {
+                return composed;
+            }
+            let paragraph_box = crate::renderer::composer::ParagraphBox::body_for_style(
+                inner_area.width,
+                para_style,
+                self.dpi,
+            );
+            crate::renderer::composer::recompose_stored_lines_in_frame(
+                &composed,
+                para,
+                paragraph_box,
+                inner_width,
+                styles,
+                self.dpi,
+                self.profile.get().stored_geometry_policy(),
+                crate::renderer::composer::StoredRowMissPolicy::Reflow,
+                &[],
+            )
+            .unwrap_or(composed)
+        };
+
+        // 가로로 확대된 묶음에 저장된 여러 문단이 옛 폭에서 나뉜 경우가 있다.
+        // 실제 글꼴과 현재 프레임에서 한 줄 이상 합쳐지는 경우에만 새 배치를 사용한다.
+        let remeasure_expanded_group = text_direction == 0
+            && self.profile.get().hwpx_stored_layout()
+            && !self.profile.get().session_edited()
+            && matrix_positioned
+            && sa.group_level > 0
+            && sa.render_sx > 1.0
+            && !sa.horz_flip
+            && !sa.vert_flip
+            && sa.rotation_angle.rem_euclid(360) == 0
+            && sa.render_b == 0.0
+            && sa.render_c == 0.0
+            && text_box.paint_clip.is_none()
+            && text_box.vertical_align == crate::model::table::VerticalAlign::Center
+            && text_box.paragraphs.len() > 1
+            && text_box.paragraphs.iter().all(|para| {
+                para.line_segs.len() > 1
+                    && !para.stored_text_partition_is_dirty()
+                    && !para.cell_format_vpos_dirty
+                    && !para.text.contains(['\n', '\r', '\t'])
+                    && para
+                        .controls
+                        .iter()
+                        .all(|ctrl| matches!(ctrl, Control::PageHide(_)))
+            })
+            && text_box
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.line_segs)
+                .try_fold(None, |previous, row| {
+                    if previous.is_some_and(|(width, y)| {
+                        width != row.segment_width || y > row.vertical_pos
+                    }) {
+                        return None;
+                    }
+                    Some(Some((row.segment_width, row.vertical_pos)))
+                })
+                .is_some();
         let reflowed_textbox_paragraphs = if let Some(title) = refolded_legacy_title {
             Some(vec![title])
         } else if reflows_matrix_lines || reflows_hidden_guide_rows {
@@ -4653,6 +4772,17 @@ impl LayoutEngine {
                 self.dpi,
             );
             Some(paragraphs)
+        } else if remeasure_expanded_group {
+            let mut fresh = text_box.paragraphs.clone();
+            let mut shrank = false;
+            let fits = fresh.iter_mut().all(|para| {
+                let previous = para.line_segs.len();
+                para.line_segs.clear();
+                let rows = compose_in_textbox(para).lines.len();
+                shrank |= rows < previous;
+                rows <= previous
+            });
+            (fits && shrank).then_some(fresh)
         } else {
             None
         };
@@ -4957,52 +5087,7 @@ impl LayoutEngine {
 
         let mut composed_paras: Vec<_> = textbox_paragraphs[..para_count]
             .iter()
-            .map(|para| {
-                let mut composed =
-                    crate::renderer::composer::compose_paragraph_in_context(para, styles);
-                if !para.line_segs.is_empty() {
-                    return composed;
-                }
-                // 빈 개요 머리의 본문 거리는 줄 채움과 paint가 함께 점유한다.
-                // 사전 계산한 빈 머리만 소비하므로 글상자가 본문 번호를 진행하지 않는다.
-                if let crate::model::paragraph::NumberingMarker::Text(text, head) =
-                    &para.numbering_marker
-                {
-                    if text.is_empty() {
-                        composed.numbering_text = Some((text.clone(), *head));
-                    }
-                }
-
-                // [#4968 R4C-4] 저장 LINE_SEG가 없는 가로 글상자는 본문·표 셀과
-                // 같은 fresh paragraph measurement를 사용한다. 종전에는 여기서
-                // compose_paragraph의 45자 fallback을 그대로 렌더해 exact kerning
-                // registry가 있어도 K0/K1 줄 경계가 항상 같았다. 저장 조판은 위에서
-                // 그대로 반환해 기존 feature-detection 계약을 건드리지 않는다.
-                let para_style = styles.para_styles.get(composed.para_style_id as usize);
-                let margin_left = para_style.map(|style| style.margin_left).unwrap_or(0.0);
-                let margin_right = para_style.map(|style| style.margin_right).unwrap_or(0.0);
-                let inner_width = (inner_area.width - margin_left - margin_right).max(0.0);
-                if inner_width <= 0.0 {
-                    return composed;
-                }
-                let paragraph_box = crate::renderer::composer::ParagraphBox::body_for_style(
-                    inner_area.width,
-                    para_style,
-                    self.dpi,
-                );
-                crate::renderer::composer::recompose_stored_lines_in_frame(
-                    &composed,
-                    para,
-                    paragraph_box,
-                    inner_width,
-                    styles,
-                    self.dpi,
-                    self.profile.get().stored_geometry_policy(),
-                    crate::renderer::composer::StoredRowMissPolicy::Reflow,
-                    &[],
-                )
-                .unwrap_or(composed)
-            })
+            .map(compose_in_textbox)
             .collect();
 
         // AutoNumber(Page) 치환: 글상자 안의 쪽번호 필드를 현재 페이지 번호로 변환
@@ -5022,7 +5107,7 @@ impl LayoutEngine {
 
         // AutoNumber(TotalPage) 치환: 글상자 안의 총쪽수 필드를 문서 전체 쪽수로 변환
         let total_pages = self.total_pages.get();
-        if total_pages > 0 {
+        if total_pages != Some(0) {
             for (pi, para) in textbox_paragraphs[..para_count].iter().enumerate() {
                 if para.controls.iter().any(|c| {
                     matches!(c, crate::model::control::Control::AutoNumber(an)
@@ -5367,6 +5452,25 @@ impl LayoutEngine {
 
         let mut inline_y = inner_area.y + vert_offset; // 텍스트 영역 시작 위치
         for (pi, para) in textbox_paragraphs[..para_count].iter().enumerate() {
+            // 중첩 도형·표의 선택 주소는 글상자를 소유한 실제 셀 경로에서 이어 간다.
+            // 기존 그리기용 경로와 좌표는 그대로 보존한다.
+            let edit_context = edit_source
+                .filter(|_| {
+                    para.controls
+                        .iter()
+                        .any(|control| matches!(control, Control::Shape(_) | Control::Table(_)))
+                })
+                .map(|(section, control, ctx)| {
+                    let mut ctx = ctx.clone();
+                    ctx.in_textbox = true;
+                    ctx.path.push(CellPathEntry {
+                        control_index: control,
+                        cell_index: 0,
+                        cell_para_index: pi,
+                        text_direction: 0,
+                    });
+                    (section, ctx)
+                });
             // 글과 개체가 같은 실제 문단 배치 결과를 소비한다. 떠 있는 개체의
             // paint 끝을 다음 문단 원점으로 사용하면 글 흐름과 소유가 갈라진다.
             let para_start_y = paragraph_origins[pi];
@@ -5843,6 +5947,9 @@ impl LayoutEngine {
                             &nested_parent_path,
                             None, // [Task #1138] TODO: layout_textbox_content 에 cell ctx propagate (별도 후속)
                             false,
+                            edit_context
+                                .as_ref()
+                                .map(|(sec, ctx)| (*sec, ctrl_idx_in_para, ctx)),
                         );
                         if paper_anchored {
                             paper_children.extend(textbox_node.children.drain(first_new_child..));
@@ -6249,6 +6356,7 @@ impl LayoutEngine {
                             bin_data_content,
                             host_align,
                             table_inline_x,
+                            edit_context.as_ref().map(|(sec, ctx)| (*sec, ctx)),
                         );
                         if table.common.treat_as_char
                             || !matches!(

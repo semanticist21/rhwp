@@ -1072,6 +1072,7 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             source_verified_hft_bold_tracking: cs.verified_hft_bold_tracking_for_lang(lang_index),
             source_hwp3_hft_bold: (styles.hwp3_variant || styles.source_hwp3_native)
                 && cs.source_hft_for_lang(lang_index),
+            hangul2024_layout: styles.hangul2024_layout,
             hft_print_frame: cs.hft_print_frame_for_lang(lang_index),
             print_text_device_frame: cs.print_text_device_frame_for_lang(lang_index),
             source_dc_frame: cs
@@ -1106,6 +1107,11 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             font_metric_trusted: cs.font_metric_trusted_for_lang(lang_index),
             glyph_fallback_advance_explicit: cs
                 .glyph_fallback_advance_explicit_for_lang(lang_index),
+            latin_slot_gulim_supply: lang_index != 1
+                && matches!(
+                    css_primary_face(cs.font_family_for_lang(1)),
+                    "Gulim" | "굴림"
+                ),
             // [#7391] 폭만 선언 face 의 표로 되돌린다. 표시 글꼴(`font_family`)은 그대로다.
             metric_font_family: cs
                 .metric_face_for_lang(lang_index)
@@ -2217,6 +2223,29 @@ fn measure_scalar_advance<'a>(
         .flatten();
     let ratio = latin.map_or(ratio, |l| if l.ratio > 0.0 { l.ratio } else { 1.0 });
     let letter_spacing = latin.map_or(style.letter_spacing, |l| l.letter_spacing);
+    // 한컴 Print에서 휴먼명조와 HCI Poppy 첨자의 자간은 축소된 글자
+    // 전진폭을 기준으로 한다. 예를 들어 15pt 본문 위의 9.6pt 휴먼명조
+    // 음절은 자간 -14%에서 11px 전진한다. 본문 공백 계약은 유지한다.
+    let letter_spacing = if style.script_metrics
+        == super::super::script_metrics::ScriptMetricsContract::Hangul2024
+        && style.superscript
+        && !c.is_whitespace()
+        && latin.map_or(style.source_font_is_hft, |slot| slot.source_font_is_hft)
+        && matches!(
+            latin
+                .map_or(style.original_glyph_metric_family.as_deref(), |slot| {
+                    slot.original_glyph_metric_family.as_deref()
+                })
+                .map(String::as_str)
+                .unwrap_or_else(|| css_primary_face(
+                    latin.map_or(&style.font_family, |slot| { &slot.font_family })
+                )),
+            "휴먼명조" | "HumanMyeongJo" | "HCI Poppy"
+        ) {
+        style.script_font_size(letter_spacing)
+    } else {
+        letter_spacing
+    };
     // 결합 원의 획은 원점 주위에 그대로 그리고 전진은 소비하지 않는다.
     // 한/글 2020 Print의 단독 표 표시도 셀 가운데에 폭 0으로 배치한다.
     if cluster_len[i] == 0 || c == '\u{20DD}' {
@@ -2474,7 +2503,58 @@ fn measure_scalar_advance<'a>(
             font_metrics_data::verified_non_hft_glyph_width(found.metric, metric_character)
                 .map(|width| f64::from(width) / f64::from(found.metric.em_size))
         });
+        // 기호 슬롯 한양신명조(HFT)에는 U+2022 가 없다. 한컴 2024 Print 는 영문 슬롯
+        // 프로그램에도 없으면 한컴바탕으로 그리고 그 전진(474/1024em)을 쓴다(#10094,
+        // 2024work 25쪽). 영문 슬롯을 굴림이 공급하는 인쇄 환경은 그 굴림으로 그리며
+        // 원본 칸 1em 을 유지한다(#10127, mode4 최종보고서 329쪽: `HCI Poppy` 글꼴 객체,
+        // 12pt 에서 `•` 원점 95.88 → 공백 106.68 → 첫 한글 112.08).
+        // 원본 프로그램의 결측은 표시 대체 글꼴의 cmap 으로 판정하지 않는다. 그 cmap 은
+        // 호스트마다 다르고 fresh WASM 에는 없어 Native 와 조판이 갈린다.
+        // HWP3의 원본 전각 글머리표는 그 폭을 보존한다.
+        let hft_bullet_fallback = (chars[i] == '\u{2022}'
+            && style.hangul2024_layout
+            && source_hft
+            && !style.source_hwp3_hft_bold
+            && !style.natural_program_metrics
+            && !style.glyph_fallback_advance_explicit
+            && !style.bold
+            && !style.italic
+            && latin.is_none()
+            && original_glyph_face.map(String::as_str) == Some("한양신명조")
+            && !style.latin_slot_gulim_supply)
+            .then(|| font_metrics_data::find_metric_decision("Haansoft Batang", false, false))
+            .flatten();
         let original_glyph_em = implicit_symbol_em
+            .or_else(|| {
+                hft_bullet_fallback.and_then(|supplier| {
+                    supplier
+                        .metric
+                        .get_width(c)
+                        .map(|width| f64::from(width) / f64::from(supplier.metric.em_size))
+                })
+            })
+            .or_else(|| {
+                // 한컴 2024 Print의 굵은 HCI Poppy는 /Widths와 실제 TJ 전진이 다르다.
+                // 원본 프로그램을 선언한 ASCII 글리프에 6·10쪽의 원점 간격을 쓴다.
+                if style.hangul2024_layout
+                    && source_hft
+                    && !style.source_hwp3_hft_bold
+                    && style.bold
+                    && !style.italic
+                    && original_glyph_face.map(String::as_str) == Some("HCI Poppy")
+                {
+                    match c {
+                        '(' | 'I' => Some(0.336),
+                        ')' => Some(0.328),
+                        'K' => Some(0.720),
+                        'O' => Some(0.784),
+                        'S' => Some(0.528),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            })
             .or_else(|| {
                 original_glyph_face.and_then(|face| {
                     // 표시용 Unicode로 바꾸기 전의 원본 프로그램 hit를 먼저 소비한다.
@@ -2502,10 +2582,12 @@ fn measure_scalar_advance<'a>(
                 em_fraction: Some(em),
                 width_source: if implicit_symbol_em.is_some() {
                     "implicitSymbolProgram"
+                } else if hft_bullet_fallback.is_some() {
+                    "metricGlyphFallback"
                 } else {
                     "measuredOriginalGlyph"
                 },
-                metric: None,
+                metric: hft_bullet_fallback,
                 character_match: "hit",
             }
         } else {
@@ -2762,14 +2844,11 @@ fn measure_scalar_advance<'a>(
                 "notApplicable"
             };
         }
-        // 독립 Print로 확인한 한양신명조/휴먼명조 HFT 굵은 한글은
-        // 일반체 폭에 5%를 더해 전진한다. 한양신명조의 전각 bullet과
-        // 독립 수동 Print p2로 확인한 굵은 【】에도 같은 추적을 쓴다.
-        // 자산관리규정 Print의 Type3 글리프는 1000폭에 TJ -52.6을 쓰며,
-        // sample16의 수동2024 Print p2 휴먼명조도 Widths1000에 TJ−48/−56이다.
-        // 출력 격자를 포함하면 원본 em의 약1.05배다. 공백·나머지 기호와
-        // 실제 TrueType 선택, 별도 Bold 메트릭에는 적용하지 않는다. native_program의
-        // 기존 bold_advance가 이 추적을 소유할 때도 두 번 더하지 않는다.
+        // 한양신명조의 굵은 한글·전각 bullet·【】와 기존 세대의 휴먼명조
+        // 굵은 한글은 독립 Print에서 약 1.05em으로 전진한다.
+        // 중첩 표 17쪽의 같은 휴먼명조 제목은 한컴 2020 Print에서 약 1.048em,
+        // 한컴 2024 PDF에서 1em이다. 2024 호환 조판은 휴먼명조 1em을 사용한다.
+        // native_program의 bold_advance와 별도 Bold 메트릭은 자체 전진을 소유한다.
         if style.hft_fullwidth_dot
             && style.bold
             && latin.is_none()
@@ -2785,7 +2864,9 @@ fn measure_scalar_advance<'a>(
                 metric.bold_fallback
                     && match metric.metric.name {
                         "HanyangSinMyeongJo" => true,
-                        "HumanMyeongJo" => ('\u{AC00}'..='\u{D7A3}').contains(&c),
+                        "HumanMyeongJo" => {
+                            !style.hangul2024_layout && ('\u{AC00}'..='\u{D7A3}').contains(&c)
+                        }
                         _ => false,
                     }
             })
@@ -2913,12 +2994,13 @@ fn measure_scalar_advance<'a>(
     let verified_source_advance = matches!(
         width_source,
         "measuredOriginalGlyph" | "implicitSymbolProgram" | "verifiedSourcePua"
-    ) || (style.source_font_is_hft
-        && character_match == "hit"
-        && width_source == "embeddedMetric"
-        && metric.is_some_and(|found| {
-            font_metrics_data::is_verified_original_hft_advance(found.metric)
-        }));
+    ) || (width_source == "metricGlyphFallback" && c == '\u{2022}')
+        || (style.source_font_is_hft
+            && character_match == "hit"
+            && width_source == "embeddedMetric"
+            && metric.is_some_and(|found| {
+                font_metrics_data::is_verified_original_hft_advance(found.metric)
+            }));
     let otf_metrics = latin.map_or(style.native_otf_metrics.as_ref(), |slot| {
         slot.native_otf_metrics.as_ref()
     });

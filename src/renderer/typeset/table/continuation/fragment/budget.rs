@@ -16,6 +16,13 @@ use crate::renderer::float_placement::{
     signed_hwpunit, ParagraphFloatFlow, ParagraphFloatPlacement,
 };
 
+/// 이어지는 표 조각 끝에 한/글이 남기는 고정 여유(#2063).
+///
+/// rhwp 기하로 잰 실측 한계 (99, 102] HU 안의 값이다. 합성 표 578개를 한/글 2020 으로
+/// 인쇄해 대조했을 때 남은 높이가 99 HU 이하면 한/글이 그 행을 다음 쪽으로 넘겼고,
+/// 102 HU 이상이면 받았다.
+const CONTINUATION_FRAGMENT_BOTTOM_RESERVE_HU: i32 = 100;
+
 impl TypesetEngine {
     pub(super) fn prepare_table_fragment_budget(
         &self,
@@ -395,6 +402,25 @@ impl TypesetEngine {
         };
         let fragment_outer_bottom_overhead =
             fragment_outer_bottom_overhead + single_cell_page_fragment_inset_px;
+        // [#2063] 한/글은 이어지는 쪽의 표 조각 끝에 바깥 아래 여백과 별개로
+        // 약 1pt 를 더 남긴다. 합성 표 578개(셀 간격 0~3pt, 바깥 아래 여백 0~1.41pt,
+        // 행 높이 16~17.5pt, 머리행 높이 가감)를 한/글 2020 으로 인쇄해, 이 쪽에서 받은
+        // 마지막 행 뒤 남는 높이를 rhwp 기하로 재면 한계가 (99, 102] HU 였다.
+        // 이 몫이 없으면 남은 높이가 1pt 미만인 행을 한 줄 더 받아 쪽 경계가 한/글과 어긋난다.
+        // 측정은 행 단위로 넘기는 표(CellBreak)만 했다. 셀 안 글줄로 잇는
+        // 표(RowBreak)에 넣으면 교육과정 지도 표 137쪽 행 177 이 글줄에서 갈려
+        // 415→416쪽이 된다(한/글 415쪽). 셀 간격이 있는 표는 합성 표에서는 같은 한계를
+        // 보였지만 편람 159쪽 40×2 표(셀 간격 198 HU)는 남은 높이가 8 HU 여도 한/글이
+        // 행을 받는다 — 행 높이는 한/글과 0.25% 안에서 같아 기하 차이가 아니고, 무엇이
+        // 다른지 아직 가리지 못했다. 그래서 셀 간격이 있는 표에는 넣지 않는다(넣으면 383→384쪽).
+        let continuation_fragment_bottom_reserve = if is_continuation
+            && table.layout_page_break() == crate::model::table::TablePageBreak::CellBreak
+            && table.cell_spacing == 0
+        {
+            hwpunit_to_px(CONTINUATION_FRAGMENT_BOTTOM_RESERVE_HU, self.dpi)
+        } else {
+            0.0
+        };
         // [#6143] 오프셋이 쪽 경계에서 이미 소진된 첫 조각은 예산에서도 빼지
         // 않는다. 앵커 문단이 이 쪽에 아무것도 내지 않았고(항목 0 · host 선방출 0)
         // 표가 쪽 최상단에서 시작하면 오프셋의 기준점(문단 자리)이 이 쪽에 없다 —
@@ -413,6 +439,15 @@ impl TypesetEngine {
                 .unwrap_or(0.0)
                 <= 0.0
             && crate::renderer::float_placement::para_offset_consumed_by_page_break(
+                para,
+                table,
+                base_available,
+                self.dpi,
+            )
+            && !crate::renderer::float_placement::para_offset_anchor_starts_beyond_page(
+                para_idx
+                    .checked_sub(1)
+                    .and_then(|previous| input.source.paragraphs_all.get(previous)),
                 para,
                 table,
                 base_available,
@@ -471,13 +506,28 @@ impl TypesetEngine {
                 // (`stored_float_anchor_offset_px`) 예산도 같이 내려야 컷과 배치가
                 // 어긋나지 않는다 — 안 빼면 3067979 87쪽 첫 조각이 본문을 10.3px 넘는다.
                 // 호스트가 한 줄이거나 제어 문자가 첫 줄이면 0 이라 종전과 같다.
+                // 앵커 줄이 첫 줄이 아니면 그 줄 위끝은 문단 앞 간격 아래다. 이 예산의 원점은
+                // 문단 위끝이라 앞 간격을 함께 더한다(성북구 자원순환집행계획 138쪽 문단 1304:
+                // 넷째 줄 앵커, 앞 간격 5.33px 를 빠뜨려 [표 6-8] 이 한/글 2020 Print 보다 5px 위).
+                let anchor_line_offset = crate::renderer::layout::stored_float_anchor_offset_px(
+                    para, table, ctrl_idx, self.dpi,
+                );
+                let anchor_line_spacing_before = if anchor_line_offset > 0.0 {
+                    input
+                        .source
+                        .styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |style| style.spacing_before.max(0.0))
+                } else {
+                    0.0
+                };
                 let raw = hwpunit_to_px(v_off_i32, self.dpi)
                     + crate::renderer::float_placement::para_square_first_fragment_outer_top_px(
                         para, table, self.dpi,
                     )
-                    + crate::renderer::layout::stored_float_anchor_offset_px(
-                        para, table, ctrl_idx, self.dpi,
-                    );
+                    + anchor_line_offset
+                    + anchor_line_spacing_before;
                 // [#2015] host 텍스트가 pre-emit(pre_emit_visible_rowbreak_host_text)
                 // 되어 current_height 를 para_start → para_start+host_h 로 전진시킨 경우,
                 // vert_off(para_start 기준 표 오프셋)를 그대로 빼면 host_h 만큼 이중계상되어
@@ -551,6 +601,7 @@ impl TypesetEngine {
                 - st.layout.pagination_tolerance_px
                 - host_before_overhead
                 - fragment_outer_bottom_overhead
+                - continuation_fragment_bottom_reserve
         } else if let Some(footnote_boundary) = first_fragment_actual_footnote_boundary {
             // 일반 RowBreak 표의 safety budget은 첫 fragment에서 보수적으로
             // 40px를 남긴다. 사전에 확인한 저장 표의 전체 수용 또는 빈 첫 물리
@@ -1255,8 +1306,9 @@ impl TypesetEngine {
                     first_fragment_painted_row_footer_guard
                 } else {
                     0.0
-                })
-            .max(0.0)
+                }
+                - continuation_fragment_bottom_reserve)
+                .max(0.0)
         });
 
         // 실제 배치 원점이 위의 기본 예산을 대체한 뒤에도 원본 물리 프레임의

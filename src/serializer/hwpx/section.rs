@@ -1364,7 +1364,15 @@ pub(crate) fn line_segs_are_all_synthetic(line_segs: &[LineSeg]) -> bool {
 /// [#6869] HWPX 저장이 접는(내지 않는) 쪽 번호 위치 컨트롤의 인덱스 — 한 문단에서 첫 번째를
 /// 뺀 나머지다. 방출은 `SerializeContext::para_page_num_pos_emitted` 로 같은 규칙을 따르고,
 /// `export-hwpx --verify` 의 기대 IR 은 이 목록의 자리를 걷어낸다(#8306).
-pub(crate) fn hwpx_collapsed_page_number_pos_indices(para: &Paragraph) -> Vec<usize> {
+pub(crate) fn hwpx_collapsed_page_number_pos_indices(
+    para: &Paragraph,
+    native_hwpx_source: bool,
+) -> Vec<usize> {
+    if preserves_inert_page_number_slots(para, native_hwpx_source, &crate::storage::Unbounded)
+        .expect("unbounded control positions")
+    {
+        return Vec::new();
+    }
     para.controls
         .iter()
         .enumerate()
@@ -1372,6 +1380,34 @@ pub(crate) fn hwpx_collapsed_page_number_pos_indices(para: &Paragraph) -> Vec<us
         .map(|(index, _)| index)
         .skip(1)
         .collect()
+}
+
+/// `NONE` does not place a page number. Preserve authored HWPX slots between
+/// characters so the following formatting boundaries keep their source positions.
+/// Leading or trailing position declarations still follow the #6869 rule.
+fn preserves_inert_page_number_slots<S: crate::storage::Storage>(
+    para: &Paragraph,
+    native_hwpx_source: bool,
+    storage: &S,
+) -> Result<bool, S::Error> {
+    let mut positions = para.controls.iter().filter_map(|control| match control {
+        Control::PageNumberPos(position) => Some(position.position),
+        _ => None,
+    });
+    if !native_hwpx_source
+        || para.char_offsets.is_empty()
+        || positions.next() != Some(0)
+        || positions.next() != Some(0)
+        || positions.any(|position| position != 0)
+        || inferred_control_slot_count(para) != para.controls.len()
+    {
+        return Ok(false);
+    }
+    let slots = para.control_source_positions_with_storage(storage)?;
+    Ok(para.controls.iter().zip(slots).all(|(control, slot)| {
+        !matches!(control, Control::PageNumberPos(_))
+            || (!slot.owns_char && slot.char_index > 0 && slot.char_index < para.char_offsets.len())
+    }))
 }
 
 /// Existing #5140 composeText lookup. Paragraph text additionally requires the
@@ -2278,7 +2314,7 @@ where
                 && ctx.body_coldef_template_pending));
     // [#6871] 이 슬롯이 **우리가 접은 것**인지 미리 안다 — 두 번째 이후 쪽번호 위치.
     let collapses_here =
-        matches!(control, Control::PageNumberPos(_)) && ctx.para_page_num_pos_emitted;
+        matches!(control, Control::PageNumberPos(_)) && ctx.para_page_num_pos_emitted == Some(true);
     render_control_slot_with_storage(out, control, ctx, storage)?;
     if out.len() == before && !relocated_definition {
         if collapses_here {
@@ -2407,7 +2443,10 @@ fn render_runs_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    let parent = std::mem::replace(&mut ctx.para_page_num_pos_emitted, false);
+    let preserve = preserves_inert_page_number_slots(para, ctx.native_hwpx_source, storage)
+        .map_err(xml_error)?;
+    let page_num_pos_emitted = (!preserve).then_some(false);
+    let parent = std::mem::replace(&mut ctx.para_page_num_pos_emitted, page_num_pos_emitted);
     let result = render_runs_in_paragraph_scope_with_storage(para, ctx, storage);
     ctx.para_page_num_pos_emitted = parent;
     result.map_err(|error| SerializeError::XmlError(format!("HWPX run: {error}")))
@@ -3641,22 +3680,8 @@ where
                 .map_err(xml_error)?;
         }
         Control::Equation(eq) => {
-            // 캡션 문단은 문단 직렬화 문맥이 필요해 따로 써서 outMargin 뒤에 끼운다.
-            let caption_xml = match &eq.caption {
-                Some(caption) => checked_xml_result(
-                    writer_to_string_with_storage(
-                        |w| table::write_caption_with_storage(w, caption, ctx, storage),
-                        storage,
-                    ),
-                    storage,
-                )??,
-                None => String::new(),
-            };
             storage
-                .push_str(
-                    out,
-                    &render_equation_with_storage(eq, &caption_xml, storage)?,
-                )
+                .push_str(out, &render_equation_with_storage(eq, ctx, storage)?)
                 .map_err(xml_error)?;
         }
         Control::Table(tbl) => match checked_xml_result(
@@ -3786,8 +3811,10 @@ where
             // [#6869] 같은 문단의 두 번째 이후 쪽번호 위치 컨트롤은 내지 않는다.
             // XML 을 한 글자도 내지 않으므로 `render_control_slot_tracked` 가 이 슬롯을
             // "HWP5 축에만 있는 슬롯" 으로 세고, `#5943` 의 `textpos` 보정이 그대로 걸린다.
-            if !ctx.para_page_num_pos_emitted {
-                ctx.para_page_num_pos_emitted = true;
+            if ctx.para_page_num_pos_emitted != Some(true) {
+                if let Some(emitted) = &mut ctx.para_page_num_pos_emitted {
+                    *emitted = true;
+                }
                 storage
                     .push_str(out, &render_page_num_with_storage(pn, storage)?)
                     .map_err(xml_error)?;
@@ -5369,12 +5396,17 @@ where
 }
 
 fn render_equation(eq: &Equation) -> String {
-    render_equation_with_storage(eq, "", &crate::storage::Unbounded).expect("unbounded object XML")
+    render_equation_with_storage(
+        eq,
+        &mut SerializeContext::default(),
+        &crate::storage::Unbounded,
+    )
+    .expect("unbounded object XML")
 }
 
 fn render_equation_with_storage<S: crate::storage::Storage>(
     eq: &Equation,
-    caption_xml: &str,
+    ctx: &mut SerializeContext,
     storage: &S,
 ) -> Result<String, SerializeError>
 where
@@ -5407,7 +5439,15 @@ where
     let margin_top = xml_value(storage, c.margin.top)?;
     let margin_bottom = xml_value(storage, c.margin.bottom)?;
 
-    // 설명 (#1392) — outMargin 직후, 빈 description 은 미방출
+    let caption = if let Some(caption) = &eq.caption {
+        writer_to_string_with_storage(
+            |w| table::write_caption_with_storage(w, caption, ctx, storage),
+            storage,
+        )?
+    } else {
+        String::new()
+    };
+    // 설명 (#1392) — 캡션 다음, 빈 description 은 미방출
     let shape_comment = if c.description.is_empty() {
         String::new()
     } else {
@@ -5453,7 +5493,7 @@ where
     xml_value(
         storage,
         format_args!(
-            r#"<hp:equation id="{id}" zOrder="{z_order}" numberingType="EQUATION" textWrap="{}" textFlow="{}" lock="{lock}" dropcapstyle="{drop_cap}" version="{version}" baseLine="{baseline}" textColor="{text_color}" baseUnit="{base_unit}" lineMode="{line_mode}" font="{font}"><hp:script>{script}</hp:script><hp:sz width="{width}" widthRelTo="{width_rel_to}" height="{height}" heightRelTo="{height_rel_to}"{size_protect}/><hp:pos treatAsChar="{treat}" affectLSpacing="{affect_line_spacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="{hold}" vertRelTo="{}" horzRelTo="{}" vertAlign="{}" horzAlign="{}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{margin_left}" right="{margin_right}" top="{margin_top}" bottom="{margin_bottom}"/>{caption_xml}{shape_comment}</hp:equation>"#,
+            r#"<hp:equation id="{id}" zOrder="{z_order}" numberingType="EQUATION" textWrap="{}" textFlow="{}" lock="{lock}" dropcapstyle="{drop_cap}" version="{version}" baseLine="{baseline}" textColor="{text_color}" baseUnit="{base_unit}" lineMode="{line_mode}" font="{font}"><hp:script>{script}</hp:script><hp:sz width="{width}" widthRelTo="{width_rel_to}" height="{height}" heightRelTo="{height_rel_to}"{size_protect}/><hp:pos treatAsChar="{treat}" affectLSpacing="{affect_line_spacing}" flowWithText="{flow_with_text}" allowOverlap="{allow_overlap}" holdAnchorAndSO="{hold}" vertRelTo="{}" horzRelTo="{}" vertAlign="{}" horzAlign="{}" vertOffset="{vert_offset}" horzOffset="{horz_offset}"/><hp:outMargin left="{margin_left}" right="{margin_right}" top="{margin_top}" bottom="{margin_bottom}"/>{caption}{shape_comment}</hp:equation>"#,
             text_wrap_to_hwpx(c.text_wrap),
             text_flow_to_hwpx(c.text_flow),
             vert_rel_to_hwpx(c.vert_rel_to),

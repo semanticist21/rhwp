@@ -2212,6 +2212,7 @@ pub(crate) fn native_hwp5_internal_reset_rowbreak_first_fragment_saved_top(
     next_para: Option<&Paragraph>,
     table: &crate::model::table::Table,
     col_area: &LayoutRect,
+    styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Option<f64> {
     if !native_hwp5_layout
@@ -2289,7 +2290,20 @@ pub(crate) fn native_hwp5_internal_reset_rowbreak_first_fragment_saved_top(
                         .saturating_add(seg.line_spacing.max(0))
                 })
         })
-        .map(|prev_bottom| host_seg.vertical_pos.saturating_sub(prev_bottom).max(0))
+        .map(|prev_bottom| {
+            // 문단 상단은 앞 문단의 아래 간격 뒤다. 앞 문단 아래 간격을 버리면 표가 그
+            // 간격만큼 위로 간다(성북구 자원순환집행계획 87쪽 [표 3-21]: 앞 문단
+            // 아래 간격 800HU, 한/글 2020 Print 표 위끝이 앞 줄 바닥 + 800HU + 오프셋).
+            let prev_after = prev_para
+                .and_then(|prev| styles.para_styles.get(prev.para_shape_id as usize))
+                .map(|style| crate::renderer::px_to_hwpunit(style.spacing_after, dpi))
+                .unwrap_or(0)
+                .max(0);
+            host_seg
+                .vertical_pos
+                .saturating_sub(prev_bottom.saturating_add(prev_after))
+                .max(0)
+        })
         .unwrap_or(0);
     let top = col_area.y + hwpunit_to_px(host_seg.vertical_pos - leading_gap_hu, dpi);
     let bottom = top + hwpunit_to_px(table.common.height as i32, dpi);
@@ -3954,7 +3968,7 @@ pub struct LayoutEngine {
     /// 외부 증거. 조판(TypesetEngine)과 같은 값을 써야 측정·페인트가 갈리지 않는다.
     body_float_carve_evidence: std::cell::RefCell<Vec<super::float_placement::FloatCarveEvidence>>,
     /// 총 쪽수 (머리말/꼬리말 필드 치환용)
-    total_pages: std::cell::Cell<u32>,
+    total_pages: std::cell::Cell<Option<u32>>,
     /// 현재 페이지 번호 (바탕쪽 글상자 쪽번호 치환용)
     current_page_number: std::cell::Cell<u32>,
     /// [Task #2102] 현재 렌더 중인 페이지가 소속 구역의 첫 쪽인지 여부.
@@ -4331,7 +4345,7 @@ impl LayoutEngine {
             textbox_has_square_float: std::cell::Cell::new(false),
             body_float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             section_column_spacing_hu: std::cell::Cell::new(None),
-            total_pages: std::cell::Cell::new(0),
+            total_pages: std::cell::Cell::new(Some(0)),
             current_page_number: std::cell::Cell::new(0),
             current_page_is_section_first: std::cell::Cell::new(true),
             page_border_fill_first_page_only: std::cell::Cell::new((false, false)),
@@ -5215,6 +5229,11 @@ impl LayoutEngine {
 
     /// 총 쪽수를 설정한다 (머리말/꼬리말 필드 치환용).
     pub fn set_total_pages(&self, total: u32) {
+        self.total_pages.set(Some(total));
+    }
+
+    /// A live viewport can publish a page before the document total is known.
+    pub(crate) fn set_known_total_pages(&self, total: Option<u32>) {
         self.total_pages.set(total);
     }
 
@@ -5666,6 +5685,7 @@ impl LayoutEngine {
             });
         }
 
+        super::out_of_range_char_size::hide_lines(&mut tree.root, styles);
         super::text_direction::resolve_page(&mut tree.root);
         super::text_decoration::resolve_page_phases(&mut tree);
         super::text_decoration::resolve_vertical_underlines(&mut tree);
@@ -5858,7 +5878,7 @@ impl LayoutEngine {
         let field_value = |ch: char| -> Option<String> {
             match ch {
                 '\u{0015}' => Some(page_number.to_string()),
-                '\u{0016}' => Some(total.to_string()),
+                '\u{0016}' => Some(total.map_or_else(|| "…".to_owned(), |n| n.to_string())),
                 '\u{0017}' => Some(file_name.clone()),
                 _ => None,
             }
@@ -5942,7 +5962,7 @@ impl LayoutEngine {
         &self,
         para: &Paragraph,
         comp: &mut ComposedParagraph,
-        total_pages: u32,
+        total_pages: Option<u32>,
     ) {
         // [#6986] 현재 쪽번호도 함께 넘겨 한 번에 치환한다.
         self.substitute_auto_numbers_in_composed(
@@ -5962,29 +5982,35 @@ impl LayoutEngine {
         para: &Paragraph,
         comp: &mut ComposedParagraph,
         page_number: u32,
-        total_pages: u32,
+        total_pages: Option<u32>,
     ) {
         let mut replacements: Vec<(usize, String)> = Vec::new();
         for (an_type, value) in [
-            (crate::model::control::AutoNumberType::Page, page_number),
+            (
+                crate::model::control::AutoNumberType::Page,
+                Some(page_number),
+            ),
             (
                 crate::model::control::AutoNumberType::TotalPage,
                 total_pages,
             ),
         ] {
-            if value == 0 {
+            if value == Some(0) {
                 continue;
             }
             // [#8697] 컨트롤의 번호 모양(표 134)과 장식 문자를 본문 쪽번호 필드와 같은
             // 규칙으로 쓴다. 종전에는 늘 아라비아 숫자여서 로마 숫자 쪽번호가 「5」로 나왔다.
             for position in Self::resolve_auto_number_placeholder_addresses(para, an_type) {
-                let text = match para.controls.get(position.control_index) {
-                    Some(Control::AutoNumber(number)) => {
-                        crate::renderer::note_marker::page_number_display(number, value)
-                    }
-                    _ => None,
-                }
-                .unwrap_or_else(|| value.to_string());
+                let text = value.map_or_else(
+                    || "…".to_owned(),
+                    |value| match para.controls.get(position.control_index) {
+                        Some(Control::AutoNumber(number)) => {
+                            crate::renderer::note_marker::page_number_display(number, value)
+                                .unwrap_or_else(|| value.to_string())
+                        }
+                        _ => value.to_string(),
+                    },
+                );
                 replacements.push((position.source, text));
             }
         }
@@ -9888,7 +9914,24 @@ impl LayoutEngine {
                 .flatten();
             let stored_table_successor_origin = item_ordinal
                 .checked_sub(1)
-                .and_then(|previous| col_content.items.get(previous))
+                .and_then(|previous| {
+                    // 글 있는 호스트는 표 항목 뒤에 자기 글줄 항목을 둔다. 그 글줄이 표 위에서
+                    // 끝났다는 증언은 조판이 같은 배치의 후속 줄 원점으로 이미 확정했다
+                    // (성북구 148쪽 문단 1388 → 1389).
+                    match col_content.items.get(previous)? {
+                        PageItem::FullParagraph { para_index }
+                        | PageItem::PartialParagraph { para_index, .. } => previous
+                            .checked_sub(1)
+                            .and_then(|table| col_content.items.get(table))
+                            .filter(|item| {
+                                matches!(item,
+                                PageItem::Table { para_index: owner, .. }
+                                | PageItem::PartialTable { para_index: owner, .. }
+                                    if owner == para_index)
+                            }),
+                        item => Some(item),
+                    }
+                })
                 .and_then(|previous| {
                     let (owner, control_index) = match previous {
                         PageItem::Table {
@@ -11856,6 +11899,16 @@ impl LayoutEngine {
                     .get(item_para)
                     .and_then(|para| styles.para_styles.get(para.para_shape_id as usize))
                     .map_or(0.0, |style| style.spacing_after);
+                let spacing_after = paragraphs.get(item_para).map_or(spacing_after, |para| {
+                    super::float_placement::paragraph_float_closing_spacing_after(
+                        (self.profile.get().hwp5_stored_pagination_layout()
+                            || self.profile.get().hwpx_stored_layout())
+                            && !self.profile.get().session_edited(),
+                        para,
+                        paragraphs.get(item_para + 1),
+                        spacing_after,
+                    )
+                });
                 let mut owns_flow_floor = false;
                 for (&(owner, _), placement) in &col_content.paragraph_float_placements {
                     if owner == item_para
@@ -14900,10 +14953,32 @@ impl LayoutEngine {
                                     outer_top_px - v_offset_px.max(0.0)
                                 };
                         }
+                        // 문단 위로 올라가는 음수 세로 오프셋은 문단 윗변에서 멈춘다. 그
+                        // 자리는 오프셋 0 과 같은 바깥 여백 상자의 윗변이라 테두리는
+                        // `outMargin.top` 아래에 선다. 조판은 이 여백을 표 점유에 이미
+                        // 예약하므로(`host_sp`) 출력도 같은 원점을 쓴다. 오프셋 0·양수
+                        // 표는 조판 배치(`paragraph_float_placements`)가 이 여백을 소비하고,
+                        // 음수 오프셋만 그 배치에서 빠져 이 폴백에 온다.
+                        // mode4 최종보고서 2024 Print 425쪽 `pi=588`(vOff −4092HU): 정본 테두리
+                        // 220px = 문단 218.99 + 141HU. 112쪽 `pi=705`(−3267HU)도 640 = 639.47 + 141HU
+                        // 의 같은 차이다. 저장 줄이 바깥 상자를 증명해 출력 inset
+                        // (`physical_outer_box_paint_inset`)이 이미 위 여백을 더하는 표는
+                        // 한 번만 더한다(심결제도 연구보고서 77쪽 `pi=704`: 한/글 2024 Print
+                        // 괘선 254.75px = 앵커 + 141HU 한 번).
+                        let clamped_offset_outer_top_px = if v_offset_px < 0.0
+                            && fragment_outer_top_px == 0.0
+                            && column_top_outer_box_inset_y == 0.0
+                            && !physical_outer_box_paint_inset
+                            && is_para_topbottom_float(&t.common)
+                        {
+                            hwpunit_to_px(t.outer_margin_top as i32, self.dpi)
+                        } else {
+                            0.0
+                        };
                         empty_host_float_raw_top(
                             para_y_for_table,
                             v_offset_px,
-                            fragment_outer_top_px,
+                            fragment_outer_top_px + clamped_offset_outer_top_px,
                         )
                     };
                     let lane_top = para_float_lanes
@@ -17301,11 +17376,23 @@ impl LayoutEngine {
                         (Some(Control::Table(table)), Some(next))
                             if crate::renderer::stored_float_anchor::stored_empty_anchor_stack_closes_at_outer_box(
                                 para, next, table,
+                                styles.para_styles.get(para.para_shape_id as usize).map_or(0, |style| {
+                                    i64::from(crate::renderer::px_to_hwpunit(style.spacing_before, self.dpi))
+                                }),
+                            )
+                    );
+                let blank_successor_starts_at_table_end = self.profile.get().hwpx_stored_layout()
+                    && matches!(
+                        para.controls.get(control_index),
+                        Some(Control::Table(table))
+                            if crate::renderer::float_placement::computed_table_host_skips_after_before_blank(
+                                para, table, paragraphs.get(para_index + 1),
                             )
                     );
                 if let Some(para_style) = styles.para_styles.get(para_style_id) {
                     if para_style.spacing_after > 0.0
                         && !stack_closes_at_outer_box
+                        && !blank_successor_starts_at_table_end
                         && (is_tac || !host_after_consumed)
                         && ctx.tac_text_tail_spacing_after(para_index).is_none()
                         && ctx
@@ -18261,10 +18348,19 @@ impl LayoutEngine {
         // A complete stored object frame owns the successor's line origin.
         // Consume that same accepted result after painting; generic empty-host
         // line advances above must not replace it with a separate cursor.
+        // 글줄이 표 앞에 놓인 글 있는 호스트는 표 뒤에 자기 글줄 항목을 그린다. 그 글줄은 앵커
+        // 자리에 놓이므로, 후속 줄 원점은 글줄 항목 뒤에 다음 문단이 소비한다(성북구 148쪽
+        // 문단 1388: 제목 줄은 표 위, 다음 문단은 표 아래끝).
+        let host_text_drawn_after = paragraphs.get(para_index).is_some_and(|host| {
+            para_has_visible_text(host)
+                && matches!(host.controls.get(control_index), Some(Control::Table(table))
+                    if stored_host_lines_precede_float(host, table, control_index))
+        });
         if let Some(origin) = ctx
             .paragraph_float_placements
             .get(&(para_index, control_index))
             .and_then(|placement| placement.stored_successor_line_origin)
+            .filter(|_| !host_text_drawn_after)
         {
             y_offset = col_area.y + origin;
         }
@@ -18408,6 +18504,18 @@ impl LayoutEngine {
                                     ),
                                     _ => 0.0,
                                 };
+                                // 첫 줄이 아닌 앵커 줄의 위끝은 문단 앞 간격 아래다. 이 원점은 문단
+                                // 위끝이라 앞 간격을 함께 더한다 — 조판 예산(`vert_offset_overhead`)과
+                                // 같은 규칙이다(성북구 자원순환집행계획 138쪽 문단 1304 [표 6-8]).
+                                let anchor_offset = if anchor_offset > 0.0 {
+                                    anchor_offset
+                                        + styles
+                                            .para_styles
+                                            .get(para.para_shape_id as usize)
+                                            .map_or(0.0, |style| style.spacing_before.max(0.0))
+                                } else {
+                                    anchor_offset
+                                };
                                 // [#8715] 표를 품은 문단의 글 줄도 문단 머리(번호·글머리표)를 단다. 한/글 2020 Print:
                                 // 상주시 별표 1쪽 「1. 요양시설·공생 …」. 마커는 첫 줄 조각에서만 그린다.
                                 let numbered = self.apply_paragraph_numbering(
@@ -18517,6 +18625,7 @@ impl LayoutEngine {
                             paragraphs.get(para_index + 1),
                             t,
                             col_area,
+                            styles,
                             self.dpi,
                         )
                         .or_else(|| {

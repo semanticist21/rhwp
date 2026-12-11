@@ -455,8 +455,8 @@ pub(super) fn child_lists(
                 lists.push((0, "caption", None, &caption.paragraphs));
             }
         }
-        Control::Equation(picture) => {
-            if let Some(caption) = &picture.caption {
+        Control::Equation(eq) => {
+            if let Some(caption) = &eq.caption {
                 lists.push((0, "caption", None, &caption.paragraphs));
             }
         }

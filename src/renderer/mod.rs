@@ -126,6 +126,7 @@ pub(crate) mod anisotropic_sampling;
 pub(crate) mod contextual_text;
 pub(crate) mod cubic_sampling;
 pub mod native_pua_fonts;
+pub(crate) mod out_of_range_char_size;
 pub(crate) mod pdf_stroke;
 pub(crate) mod print_image_sampling;
 pub(crate) mod print_raster;
@@ -432,6 +433,9 @@ pub struct TextStyle {
     /// HWP3 원본의 HFT 굵기 전진 계약을 적용한다.
     #[serde(skip_serializing)]
     pub source_hwp3_hft_bold: bool,
+    /// 휴먼명조의 전진에 적용할 세션의 한컴 2024 조판 여부다.
+    #[serde(skip)]
+    pub hangul2024_layout: bool,
     /// 실제 공급 글꼴에서 확인한 합성 굵기 전진. 출력 세션 안에서만 사용한다.
     #[serde(skip_serializing)]
     pub h2gtrm_faux_bold_tracking: bool,
@@ -574,6 +578,10 @@ pub struct TextStyle {
     /// 명시된 glyphFallbacks의 자연 전진폭 선택. 기본 paint 공급은 해당하지 않는다.
     #[serde(skip_serializing)]
     pub glyph_fallback_advance_explicit: bool,
+    /// 같은 글자 모양의 영문 슬롯을 굴림 프로그램이 공급한다(문서 선언 또는 인쇄 환경).
+    /// 기호 슬롯 HFT 에 없는 글머리표를 한컴이 그 굴림으로 그리는 환경을 구분한다.
+    #[serde(skip_serializing)]
+    pub latin_slot_gulim_supply: bool,
     /// [#7391] 폭을 잴 때만 `font_family` 대신 쓸 face 이름.
     ///
     /// legacy-latin 폴백은 표시할 글꼴이 없는 환경을 위해 라틴 face 를 한글 face 로
@@ -656,7 +664,7 @@ pub struct TextStyle {
     #[serde(skip_serializing)]
     pub ascii_punct_latin: Option<Box<LatinSlotMetrics>>,
 }
-crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, top_underline_raise, supplemental_metrics, isolated_jamo_font, font_family, font_size, char_offset, position_in_box, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin});
+crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, supplemental_metrics, isolated_jamo_font, font_family, font_size, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, hangul2024_layout, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, latin_slot_gulim_supply, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin, top_underline_raise, char_offset, position_in_box});
 
 /// [#7418] 영문 슬롯의 기본 메트릭 — [`TextStyle::ascii_punct_latin`] 참조.
 #[derive(Debug, Clone, PartialEq)]
@@ -884,6 +892,7 @@ impl Default for TextStyle {
             selected_primary_font_program: None,
             source_verified_hft_bold_tracking: false,
             source_hwp3_hft_bold: false,
+            hangul2024_layout: false,
             h2gtrm_faux_bold_tracking: false,
             resolved_font_size: false,
             print_ink_font_size: None,
@@ -939,6 +948,7 @@ impl Default for TextStyle {
             native_pua_metrics: None,
             native_otf_metrics: None,
             glyph_fallback_advance_explicit: false,
+            latin_slot_gulim_supply: false,
             metric_font_family: None,
             original_glyph_metric_family: None,
             font_space_em: None,
@@ -1651,6 +1661,23 @@ pub trait Renderer {
 pub const DEFAULT_DPI: f64 = 96.0;
 pub const HWPUNIT_PER_INCH: f64 = 7200.0;
 
+/// [#8481] 한/글이 저장한 「짧은 줄 상자」인가.
+///
+/// 여러 줄 문단의 마지막 줄이 아닌 줄을 한/글이 `line_height = 글자 크기 × 0.6`,
+/// `baseline_distance = 글자 크기 × 0.8`, `line_spacing = line_height × (줄간격% − 100)` 으로
+/// 저장한 문서가 있다(마지막 줄만 `line_height = 글자 크기`). 저장 사다리(`vertical_pos`)도 그
+/// 값으로 전진하고, 한/글은 그 줄 상자대로 인쇄한다. 이 줄을 글자 크기로 다시 키우면 줄
+/// 전진이 한/글의 1.67배가 되어 칸 밖으로 넘친다.
+///
+/// 정본: `samples/issue8481/1051000-201000050_mode4_final_report.hwp` 258쪽(구역 1 문단 2250
+/// 칸 57: 10pt 글자, 저장 줄 600/480 → 1000/800, vpos 0 → 1080, 한/글 2024 Print 줄 전진
+/// 14.4px), `samples/issue8842/1351000-201800239_hpv_cohort_final_report.hwp` 111·112쪽(9pt 글자,
+/// 저장 줄 540/324). 값이 0.6배가 아닌 작은 줄높이(합성 줄, 400HU 자리표시 등)는 대상이 아니다.
+#[inline]
+pub(crate) fn stored_short_line_box(raw_lh: f64, max_fs: f64) -> bool {
+    raw_lh > 0.0 && max_fs > 0.0 && (raw_lh - max_fs * 0.6).abs() <= 0.02
+}
+
 /// LINE_SEG line_height가 줄의 최대 글자 크기보다 작으면
 /// ParaShape의 줄간격 설정으로 재계산한다.
 /// height_measurer와 layout 양쪽에서 동일 로직을 사용해야 한다.
@@ -1661,7 +1688,7 @@ pub fn corrected_line_height(
     ls_type: LineSpacingType,
     ls_val: f64,
 ) -> f64 {
-    if max_fs > 0.0 && raw_lh < max_fs {
+    if max_fs > 0.0 && raw_lh < max_fs && !stored_short_line_box(raw_lh, max_fs) {
         match ls_type {
             LineSpacingType::Percent => max_fs * ls_val / 100.0,
             LineSpacingType::Fixed => ls_val.max(max_fs),
@@ -1685,7 +1712,7 @@ pub fn corrected_line_metrics(
     ls_type: LineSpacingType,
     ls_val: f64,
 ) -> (f64, f64) {
-    if max_fs > 0.0 && raw_lh < max_fs {
+    if max_fs > 0.0 && raw_lh < max_fs && !stored_short_line_box(raw_lh, max_fs) {
         match ls_type {
             LineSpacingType::Percent => {
                 // [#2279] sub-100% 퍼센트 음수 gap 존중 (line_breaking 정합)
@@ -2004,6 +2031,38 @@ pub(crate) fn paragraph_source_line_metrics_need_reflow(
 /// 판정이 참이면 호출자는 (1) 줄 metrics 를 저장값이 아니라 글꼴·문단 스타일에서
 /// 다시 뽑고, (2) `vertical_pos` 앵커 스냅을 끈다. 원본 IR 은 건드리지 않는다.
 pub(crate) use stored_line_ladder::stored_line_ladder_is_uniform_filler;
+
+/// [#10019] 저장 줄의 전진이 같은 문단 다음 저장 줄의 vpos 로 입증되는가.
+///
+/// 글자 크기보다 작은 `line_height` 는 LINE_SEG 가 없는 합성 줄의 서명이라 스타일로
+/// 다시 뽑는다. 그러나 한/글이 저장한 줄이고 다음 줄이 정확히 `vpos + lh + ls` 에
+/// 놓였다면 그 줄 상자는 한/글 자신의 배치 기록이다(issue-docs #243 pi=250: 첫 줄
+/// lh 780·ls 548, 다음 줄 vpos 차 1328 — 한컴 2024 Print 의 줄 간격도 같다).
+pub(crate) fn stored_line_advance_attested(
+    para: &crate::model::paragraph::Paragraph,
+    line_idx: usize,
+) -> bool {
+    use crate::model::paragraph::LineSeg;
+    if para.stored_text_partition_is_dirty() || para.cell_format_vpos_dirty {
+        return false;
+    }
+    let (Some(line), Some(next)) = (
+        para.line_segs.get(line_idx),
+        para.line_segs.get(line_idx + 1),
+    ) else {
+        return false;
+    };
+    let stored = |seg: &LineSeg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0;
+    stored(line)
+        && stored(next)
+        && line.line_height > 0
+        && line.line_spacing >= 0
+        && next.text_start > line.text_start
+        && i64::from(next.vertical_pos)
+            == i64::from(line.vertical_pos)
+                + i64::from(line.line_height)
+                + i64::from(line.line_spacing)
+}
 
 /// 저장된 순수 텍스트 줄은 `vertsize`에 내부 여백이 포함되어도 한컴의 줄 진행이
 /// `textheight + spacing`에 맞춰지는 사례가 있다. IR 값은 보존하고 렌더/조판용
@@ -5029,6 +5088,49 @@ pub(crate) fn stored_previous_flow_end_hu(
         })
         .max();
     Some(band_end.map_or(line_end, |end| end.max(line_end)))
+}
+
+/// [#1079] 이 문단 첫 저장 줄 앞 gap 이 이 문단의 문단 기준 자리차지 개체 상자를 이미
+/// 담고 있는가 — 조판(가산 생략)과 배치(상자를 gap 안에 그림)가 같은 답을 쓴다.
+///
+/// gap 이 개체 높이 이상이라는 것만으로는 부족하다. 개체 상자는 문단 원점에서 세로
+/// 오프셋만큼 내려간 자리에서 시작하므로(HWP 5.0 표 69 개체 공통 속성의 세로 오프셋),
+/// gap 이 그 상자를 담으려면 **오프셋 + 높이** 가 gap 안에 들어가야 한다. 오프셋이 gap 보다
+/// 큰 개체는 줄 아래에 놓이며, 그 gap 은 앞 문단의 개체·간격이 만든 것이다
+/// (성북구 자원순환집행계획 2쪽 pi22: gap 11677HU, 그림 오프셋 48829 + 높이 3008 — 한/글
+/// 2020 Print 는 그림을 쪽 아래쪽에 그린다).
+pub(crate) fn stored_gap_holds_own_topbottom_object(
+    paragraphs: &[crate::model::paragraph::Paragraph],
+    para_index: usize,
+    common: &crate::model::shape::CommonObjAttr,
+    object_height_px: f64,
+    dpi: f64,
+) -> bool {
+    const PUSHDOWN_GAP_TOL_PX: f64 = 8.0;
+    if para_index == 0 {
+        return false;
+    }
+    let Some(line) = paragraphs
+        .get(para_index)
+        .and_then(|para| para.line_segs.first())
+        .map(|seg| seg.vertical_pos)
+    else {
+        return false;
+    };
+    let Some(prev_end) = stored_previous_flow_end_hu(paragraphs, para_index) else {
+        return false;
+    };
+    if line <= prev_end {
+        return false;
+    }
+    let gap = hwpunit_to_px(line - prev_end, dpi);
+    let band = hwpunit_to_px(
+        crate::renderer::float_placement::signed_hwpunit(common.vertical_offset)
+            .max(0)
+            .saturating_add(common.height as i32),
+        dpi,
+    );
+    gap >= object_height_px - PUSHDOWN_GAP_TOL_PX && band <= gap + PUSHDOWN_GAP_TOL_PX
 }
 
 /// [#6888] **자기 앵커보다 아래로 떨어진 자리차지(TopAndBottom) 개체**인가.

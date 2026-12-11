@@ -8,7 +8,7 @@ use super::composer::{
     expand_pua_render_text_in_style, pua_overlap_number_border, CharOverlapInfo,
 };
 pub(crate) use super::image_resolver::{
-    bmp_bytes_to_png_bytes, detect_image_mime_type, pcx_bytes_to_png_bytes,
+    bmp_bytes_to_png_bytes, convert_wmf_to_svg, detect_image_mime_type, pcx_bytes_to_png_bytes,
     real_picture_watermark_bytes_to_hancom_tone_png_bytes,
     real_picture_watermark_fill_bytes_to_hancom_tone_png_bytes, tiff_bytes_to_png_bytes,
     watermark_jpeg_bytes_to_hancom_baked_png_bytes,
@@ -1272,12 +1272,24 @@ impl SvgRenderer {
                         node.bbox.x, node.bbox.y,
                     ));
                 }
-                self.output.push_str(&eq.svg_content);
+                let equation_svg = if self.profile == crate::paint::RenderProfile::Print {
+                    std::borrow::Cow::Owned(
+                        super::equation::svg_render::render_equation_svg_with_fallback(
+                            &eq.layout_box,
+                            &eq.color_str,
+                            eq.font_size,
+                            &|family, glyph| self.source_font_coverage.covers(family, glyph),
+                        ),
+                    )
+                } else {
+                    std::borrow::Cow::Borrowed(eq.svg_content.as_str())
+                };
+                self.output.push_str(&equation_svg);
                 self.output.push_str("</g>\n");
                 // 폰트 임베딩: 수식에서 사용된 글자 수집
                 if self.font_embed_mode != FontEmbedMode::None {
                     // SVG <text> 요소마다 실제 사용하는 글꼴의 글자를 수집한다.
-                    for segment in eq.svg_content.split("</text>") {
+                    for segment in equation_svg.split("</text>") {
                         if let Some(start) = segment.rfind('>') {
                             let text = &segment[start + 1..];
                             let header = &segment[..start];
@@ -1725,14 +1737,18 @@ impl SvgRenderer {
                     .skip(1)
                 {
                     let (sin, cos) = (std::f64::consts::PI * stops[0]).sin_cos();
-                    let px = cx + radius * cos;
-                    let y1 = cy + radius * sin;
-                    let y2 = cy - radius * sin;
+                    let (dx, dy) = (radius * cos, radius * sin);
+                    let (x1, y1, x2, y2) = if grad.angle == 90 {
+                        // Rotate the two sector rays about the physical center.
+                        (cx + dy, cy - dx, cx - dy, cy - dx)
+                    } else {
+                        (cx + dx, cy + dy, cx + dx, cy - dy)
+                    };
                     let large = u8::from(stops[0] < 0.5);
                     let color = color_to_svg(colors[0]);
                     let _ = write!(
                         pattern,
-                        r#"<path d="M{cx} {cy}L{px} {y1}A{radius} {radius} 0 {large} 1 {px} {y2}Z" fill="{color}"/>"#
+                        r#"<path d="M{cx} {cy}L{x1} {y1}A{radius} {radius} 0 {large} 1 {x2} {y2}Z" fill="{color}"/>"#
                     );
                 }
                 pattern.push_str("</pattern>");
@@ -4707,23 +4723,6 @@ fn escape_xml(s: &str) -> String {
         }
     }
     result
-}
-
-/// WMF 바이트를 SVG로 변환한다. 실패 시 None 반환.
-pub(crate) fn convert_wmf_to_svg(data: &[u8]) -> Option<Vec<u8>> {
-    use crate::wmf::converter::{SVGPlayer, WMFConverter};
-    let player = SVGPlayer::new();
-    let converter = WMFConverter::new(data, player);
-    let fallback = converter.run().ok()?;
-    // 표준 WMFC만 복원한다. 알 수 없는 escape나 불완전한 EMF+를 부분 표시하지 않는다.
-    if let Some(emf) = crate::parser::ole_container::emf_from_wmf_comment_chunks(data) {
-        if let Some(viewport) = super::metafile_geometry::svg_viewport(&fallback) {
-            if let Some(svg) = crate::emf::emfplus::convert_supported(&emf, viewport) {
-                return Some(svg);
-            }
-        }
-    }
-    Some(fallback)
 }
 
 /// A source-pixel difference is real content, even when it is only one pixel.

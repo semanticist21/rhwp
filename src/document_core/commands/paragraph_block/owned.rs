@@ -145,7 +145,7 @@ impl Walk {
                     }
                     Control::Shape(s) => child!(Node::Shape(s)),
                     Control::Picture(p) => caption!(p.caption.as_ref()),
-                    Control::Equation(p) => caption!(p.caption.as_ref()),
+                    Control::Equation(eq) => caption!(eq.caption.as_ref()),
                     Control::Header(h) => child!(Node::Paras(&h.paragraphs)),
                     Control::Footer(f) => child!(Node::Paras(&f.paragraphs)),
                     Control::Footnote(n) => child!(Node::Paras(&n.paragraphs)),

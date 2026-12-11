@@ -2371,10 +2371,8 @@ fn parse_bullet_hwpx(
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"char" => {
-                if let Ok(s) = std::str::from_utf8(attr.value.as_ref().as_bytes()) {
-                    if let Some(c) = s.chars().next() {
-                        bullet.bullet_char = c;
-                    }
+                if let Some(c) = attr_str(&attr).chars().next() {
+                    bullet.bullet_char = c;
                 }
             }
             b"useImage" => {
@@ -2385,10 +2383,8 @@ fn parse_bullet_hwpx(
                 }
             }
             b"checkedChar" => {
-                if let Ok(s) = std::str::from_utf8(attr.value.as_ref().as_bytes()) {
-                    if let Some(c) = s.chars().next() {
-                        bullet.check_bullet_char = c;
-                    }
+                if let Some(c) = attr_str(&attr).chars().next() {
+                    bullet.check_bullet_char = c;
                 }
             }
             _ => {}

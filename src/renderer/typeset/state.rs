@@ -31,7 +31,7 @@ use crate::model::{control::Control, paragraph::Paragraph};
 use crate::renderer::float_placement::FloatLaneSet;
 use crate::renderer::inline_flow::InlineFlowPlan;
 use crate::renderer::page_layout::LayoutRect;
-use crate::renderer::pagination::PageItem;
+use crate::renderer::pagination::{PageContent, PageItem};
 
 impl TypesetState {
     /// 같은 호스트의 다른 표가 이미 이전 쪽에 통째로 배치됐는지 확인한다.
@@ -497,6 +497,31 @@ impl TypesetState {
 
     pub(super) fn coanchored_table_page(&self) -> (usize, &[PageItem]) {
         (self.data.pages.len(), &self.data.current_items)
+    }
+
+    /// 현재 단에 남은 흐름 높이(px).
+    pub(super) fn remaining_flow_height(&self) -> f64 {
+        self.available_height() - self.data.current_height
+    }
+
+    /// 앞 형제 아래로 밀린 같은 문단 표의 윗변 기준(px). 현재 단에 놓인 같은 문단
+    /// 다른 표의 점유 끝과 흐름 커서 중 큰 값이다 — 앞 형제가 흐름을 전진시키지 않는
+    /// 배제 띠여도 밀린 표는 그 아래에서 시작한다.
+    pub(super) fn pushed_stack_top(&self, para_idx: usize, ctrl_idx: usize) -> f64 {
+        self.data
+            .paragraph_float_placements
+            .iter()
+            .filter(|((owner, control), _)| {
+                *owner == para_idx
+                    && *control != ctrl_idx
+                    && self.data.current_items.iter().any(|item| {
+                        matches!(item, PageItem::Table { para_index, control_index }
+                            | PageItem::PartialTable { para_index, control_index, .. }
+                            if *para_index == para_idx && control_index == control)
+                    })
+            })
+            .map(|(_, placement)| placement.occupied_bottom)
+            .fold(self.data.current_height, f64::max)
     }
 
     pub(super) fn decoration_table_flow_height(&self) -> f64 {
@@ -1765,6 +1790,34 @@ impl std::ops::Deref for TypesetState {
 }
 
 impl TypesetState {
+    /// Store the live page separately from the immutable section prefix. Repeated
+    /// checkpoints on the same revision copy each completed page to the prefix once.
+    pub(super) fn checkpoint(&mut self, closed: usize, raw_prefix: &mut Vec<PageContent>) -> Self {
+        raw_prefix.extend_from_slice(&self.data.pages[raw_prefix.len()..closed]);
+        self.snapshot_tail(closed)
+    }
+
+    pub(super) fn snapshot_tail(&mut self, closed: usize) -> Self {
+        let all = std::mem::take(&mut self.data.pages);
+        let mut snapshot = self.data.value.clone();
+        snapshot.pages.extend_from_slice(&all[closed..]);
+        self.data.pages = all;
+        Self {
+            data: Revised::new(snapshot),
+        }
+    }
+
+    pub(super) fn restore_checkpoint(&self, prefix: &[PageContent]) -> Self {
+        let mut snapshot = self.data.value.clone();
+        let mut pages = Vec::with_capacity(prefix.len() + snapshot.pages.len());
+        pages.extend_from_slice(prefix);
+        pages.append(&mut snapshot.pages);
+        snapshot.pages = pages;
+        Self {
+            data: Revised::new(snapshot),
+        }
+    }
+
     /// 상태 내용의 세대. 같은 값이면 마지막 조회 이후 어떤 필드도 쓰지 않았다.
     pub(in crate::renderer::typeset) fn revision(&self) -> u64 {
         self.data.revision

@@ -1178,6 +1178,43 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    /// Studio worker entry point. The constructor above retains synchronous layout.
+    #[wasm_bindgen(js_name = openForViewport)]
+    pub fn open_for_viewport(
+        data: &[u8],
+        password: Option<Vec<u8>>,
+    ) -> Result<HwpDocument, JsValue> {
+        DocumentCore::from_bytes_for_viewport(data, password.as_deref())
+            .map(|core| HwpDocument { core })
+            .map_err(Into::into)
+    }
+
+    /// Advance at paragraph boundaries and expose only pages whose flow is closed.
+    #[wasm_bindgen(js_name = advanceViewportLayout)]
+    pub fn advance_viewport_layout(
+        &mut self,
+        through_page_index: u32,
+        paragraph_budget: u32,
+    ) -> String {
+        serde_json::to_string(
+            &self
+                .core
+                .advance_viewport_layout(through_page_index, paragraph_budget),
+        )
+        .expect("viewport progress contains only integers and a boolean")
+    }
+
+    #[wasm_bindgen(js_name = setViewportEditingPage)]
+    pub fn set_viewport_editing_page(&mut self, page: u32) {
+        self.core.set_viewport_editing_page(page);
+    }
+
+    /// Print and PDF require a final count and the settled page fields.
+    #[wasm_bindgen(js_name = finishViewportLayout)]
+    pub fn finish_viewport_layout(&mut self) {
+        self.core.finish_viewport_layout();
+    }
+
     /// 현재 WASM 빌드에서 PDF 입력을 사용할 수 있는지 문서 생성 전에 조회한다.
     #[wasm_bindgen(js_name = supportsPdfImport)]
     pub fn supports_pdf_import() -> bool {
@@ -1892,7 +1929,7 @@ impl HwpDocument {
 
         crate::renderer::image_resolver::with_decoded_handoff(|| {
             let tree = self
-                .build_canvas_page_layer_tree_with_profile(
+                .build_canvas_page_layer_tree_shared_with_profile(
                     page_num,
                     crate::paint::RenderProfile::Screen,
                 )
@@ -1912,9 +1949,40 @@ impl HwpDocument {
             renderer.control_label_color = self.user_label_color();
             renderer.dim_master_pages = self.dim_master_pages;
             renderer.set_scale(scale);
-            renderer.render_page(&tree).map_err(JsValue::from)?;
+            if let Err(error) = renderer.render_page(&tree) {
+                return Err(renderer
+                    .take_browser_images()
+                    .unwrap_or_else(|| error.into()));
+            }
             Ok(())
         })
+    }
+
+    /// Replay the same screen layer tree and Canvas2D operations in a dedicated worker.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = renderViewportPageToCanvas)]
+    pub fn render_viewport_page_to_canvas(
+        &self,
+        page_num: u32,
+        canvas: &web_sys::OffscreenCanvas,
+        scale: f64,
+    ) -> Result<(), JsValue> {
+        self.render_page_to_canvas(
+            page_num,
+            crate::renderer::web_canvas::shared_canvas_surface(canvas),
+            scale,
+        )
+    }
+
+    /// Supply a browser-decoded image for worker Canvas2D, or release its decoded storage.
+    #[cfg(target_arch = "wasm32")]
+    #[wasm_bindgen(js_name = supplyViewportImage)]
+    pub fn supply_viewport_image(
+        &self,
+        key: &str,
+        canvas: Option<web_sys::OffscreenCanvas>,
+    ) -> Result<(), JsValue> {
+        crate::renderer::web_canvas::supply_viewport_image(key, canvas)
     }
 
     /// 같은 preview의 paint 자원 준비에 필요한 트리. 일반 쪽 캐시는 변경하지 않는다.
@@ -2260,6 +2328,13 @@ impl HwpDocument {
             .map_err(Into::into)
     }
 
+    /// 화면으로 보낼 한 쪽의 실제 paint가 소비하는 글꼴 목록.
+    #[wasm_bindgen(js_name = getViewportPageFontFamilies)]
+    pub fn get_viewport_page_font_families(&self, page_num: u32) -> Result<String, JsValue> {
+        self.get_viewport_page_font_families_native(page_num)
+            .map_err(Into::into)
+    }
+
     #[wasm_bindgen(js_name = getCanvasKitReplayPlanWithProfile)]
     pub fn get_canvaskit_replay_plan_with_profile(
         &self,
@@ -2350,6 +2425,12 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = getPageInfo)]
     pub fn get_page_info(&self, page_num: u32) -> Result<String, JsValue> {
         self.get_page_info_native(page_num).map_err(|e| e.into())
+    }
+
+    /// 모든 쪽의 정보를 문서 순서의 JSON 배열로 반환한다.
+    #[wasm_bindgen(js_name = getAllPageInfo)]
+    pub fn get_all_page_info(&self) -> String {
+        self.get_all_page_info_native()
     }
 
     /// 구역의 용지 설정(PageDef)을 HWPUNIT 원본값으로 반환한다.
@@ -5607,8 +5688,8 @@ impl HwpDocument {
     }
 
     /// 셀 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 나눈다. 경로의 마지막 마디가 그
-    /// 표의 칸이다. 깊이 1이면 `splitTable`과 같다. 경로판의 `backParaIdx`는 표를 담은 칸의 문단 번호다.
-    /// 반환: `{"ok":true,"frontRows":..,"backParaIdx":..}`
+    /// 표의 칸이다. 깊이 1이면 `splitTable`과 같다. 경로판의 `backParaIdx`·`backCellParaIdx`는 표를 담은
+    /// 칸의 문단 번호다. 반환: `{"ok":true,"frontRows":..,"backCellParaIdx":..,"backParaIdx":..}`
     #[wasm_bindgen(js_name = splitTableByPath)]
     pub fn split_table_by_path_api(
         &mut self,
@@ -5619,7 +5700,7 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         let path = parse_cell_path_arg(cell_path_json)?;
         let at_row = row_index_from_u32(at_row)?;
-        self.split_table_by_path(
+        self.split_table_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -5659,8 +5740,12 @@ impl HwpDocument {
         cell_path_json: &str,
     ) -> Result<String, JsValue> {
         let path = parse_cell_path_arg(cell_path_json)?;
-        self.merge_table_with_next_by_path(section_idx as usize, parent_para_idx as usize, &path)
-            .map_err(|e| e.into())
+        self.merge_table_with_next_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+        )
+        .map_err(|e| e.into())
     }
 
     /// 셀 경로의 표 위치 오프셋을 옮긴다(HWPUNIT). 깊이 1이면 `moveTableOffset`과 같다.
@@ -8562,6 +8647,12 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = getFieldList)]
     pub fn get_field_list(&self) -> String {
         self.get_field_list_json()
+    }
+
+    /// HwpCtrl 커서와 같은 스트림 위치로 필드 목록을 조회한다.
+    #[wasm_bindgen(js_name = getFieldListForCursor)]
+    pub fn get_field_list_for_cursor(&self) -> String {
+        self.get_field_list_for_cursor_json()
     }
 
     /// field_id로 필드 값을 조회한다.
@@ -12228,7 +12319,7 @@ impl HwpDocument {
             items.push(format!(
                 "{{\"id\":{},\"char\":\"{}\",\"rawCode\":{}}}",
                 i + 1,
-                mapped,
+                json_escape(&mapped.to_string()),
                 raw_code
             ));
         }

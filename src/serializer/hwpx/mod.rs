@@ -1141,6 +1141,7 @@ mod tests {
                 horz_align: HorzAlign::Center,
                 ..Default::default()
             },
+            caption: None,
             attr: 0,
             script: "x < y & z".to_string(),
             font_size: 1000,
@@ -1156,7 +1157,6 @@ mod tests {
             raw_ctrl_seal: None,
             unpositioned_host_frame_seal: None,
             legacy_source_frame_seal: None,
-            caption: None,
         })));
         section.paragraphs.push(para);
         doc.sections.push(section);

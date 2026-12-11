@@ -574,8 +574,8 @@ impl SkiaLayerRenderer {
         self
     }
 
-    /// Cull proven simple-shape bounds outside a raster canvas clip. Screen
-    /// tiles can also skip an empty device clip, regardless of the contents.
+    /// Cull proven bounds outside a raster canvas clip. Screen fixed tiles
+    /// can also skip bounded bitmaps and any content under an empty clip.
     /// Disable for direct pixel/counter comparison.
     pub fn with_viewport_culling(mut self, enabled: bool) -> Self {
         self.viewport_culling = enabled;
@@ -983,7 +983,7 @@ impl SkiaLayerRenderer {
             }
             let outer_setup_time = total_start.elapsed();
             let replay = self.render_page_to_canvas_with_options(
-                canvas,
+                || canvas,
                 tree,
                 options.scale as f32,
                 false,
@@ -1084,13 +1084,21 @@ impl SkiaLayerRenderer {
     /// replay-plane, clip, text-variant, and fallback policy. Surface setup
     /// such as clearing, CSS-pixel scaling, and page finalization remains the
     /// caller's responsibility.
-    pub(crate) fn render_page_to_canvas_strict(
+    pub(super) fn render_page_to_canvas_strict<'a>(
         &self,
-        canvas: &Canvas,
         tree: &PageLayerTree,
         fallback_raster_scale: f32,
+        prepare_canvas: impl FnOnce() -> &'a Canvas,
     ) -> LayerRenderResult<()> {
-        self.render_pdf_page_to_canvas(canvas, tree, fallback_raster_scale, None)
+        self.render_page_to_canvas_with_options(
+            prepare_canvas,
+            tree,
+            fallback_raster_scale,
+            true,
+            None,
+            None,
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn render_pdf_page_to_canvas(
@@ -1101,7 +1109,7 @@ impl SkiaLayerRenderer {
         pdf_headings: Option<&crate::renderer::pdf::PdfHeadingTags>,
     ) -> LayerRenderResult<()> {
         self.render_page_to_canvas_with_options(
-            canvas,
+            || canvas,
             tree,
             fallback_raster_scale,
             true,
@@ -1119,13 +1127,13 @@ impl SkiaLayerRenderer {
         scale: f32,
         preparation: Option<&OnceCell<CheckedReplayPreparation>>,
     ) -> LayerRenderResult<()> {
-        self.render_page_to_canvas_with_options(canvas, tree, scale, false, preparation, None)
+        self.render_page_to_canvas_with_options(|| canvas, tree, scale, false, preparation, None)
             .map(|_| ())
     }
 
-    fn render_page_to_canvas_with_options(
+    fn render_page_to_canvas_with_options<'a>(
         &self,
-        canvas: &Canvas,
+        prepare_canvas: impl FnOnce() -> &'a Canvas,
         tree: &PageLayerTree,
         fallback_raster_scale: f32,
         strict_resource_failures: bool,
@@ -1138,8 +1146,9 @@ impl SkiaLayerRenderer {
                 "invalid Skia fallback raster scale: {fallback_raster_scale}"
             )));
         }
-        let skip_empty_clip = preparation.is_some()
-            && self.viewport_culling
+        let viewport_culling = self.viewport_culling && !strict_resource_failures;
+        let screen_tile_culling = preparation.is_some()
+            && viewport_culling
             && tree.profile == crate::paint::RenderProfile::Screen;
         let mut next_text_source_id = 0_u32;
         let diagnostics = RefCell::new(ReplayDiagnostics::new(tree));
@@ -1148,13 +1157,13 @@ impl SkiaLayerRenderer {
         let local_preparation = OnceCell::new();
         let preparation = preparation
             .unwrap_or(&local_preparation)
-            .get_or_init(|| {
-                ReplayPreparation::new(tree, self.viewport_culling && !strict_resource_failures)
-            })
+            .get_or_init(|| ReplayPreparation::new(tree, viewport_culling, screen_tile_culling))
             .as_ref()
             .map_err(|error| {
                 HwpError::RenderError(format!("invalid PageLayerTree text contract: {error}"))
             })?;
+        // Host transforms, clipping and background fills follow successful preparation.
+        let canvas = prepare_canvas();
         let mut cache_context = ReplayCacheContext::new(
             tree,
             fallback_raster_scale,
@@ -1163,7 +1172,7 @@ impl SkiaLayerRenderer {
             &diagnostics,
             preparation,
         );
-        cache_context.skip_empty_clip = skip_empty_clip;
+        cache_context.screen_tile_culling = screen_tile_culling;
         cache_context.pdf_headings = pdf_headings;
         let matrix = canvas.local_to_device_as_3x3();
         if tree.profile == crate::paint::RenderProfile::Print
@@ -1276,10 +1285,14 @@ impl SkiaLayerRenderer {
         // Skia has already applied the active clips and device transform.
         // Keep reusable picture recording and its diagnostics independent of
         // this optimization on the actual tile surface.
-        let empty_tile_clip = cache_context.skip_empty_clip
+        let empty_tile_clip = cache_context.screen_tile_culling
             && canvas.is_clip_empty()
             && canvas.image_info().color_type() != skia_safe::ColorType::Unknown;
-        if empty_tile_clip || cache_context.culling.is_outside(node, canvas) {
+        if empty_tile_clip
+            || cache_context
+                .culling
+                .is_outside(node, canvas, cache_context.screen_tile_culling)
+        {
             let mut diagnostics = cache_context.diagnostics.borrow_mut();
             diagnostics.output.layer_nodes_culled =
                 diagnostics.output.layer_nodes_culled.saturating_add(1);
@@ -1488,24 +1501,25 @@ impl SkiaLayerRenderer {
                     None
                 };
                 let child_context = cache_context.with_hint(*cache_hint);
-                let render_children = |target: &Canvas, next_id: &mut u32| {
-                    for child in children {
-                        self.render_node(
-                            target,
-                            child,
-                            output_options,
-                            profile,
-                            resources,
-                            replay_plane,
-                            active_layer,
-                            next_id,
-                            fallback_raster_scale,
-                            strict_resource_failures,
-                            &child_context,
-                        )?;
-                    }
-                    Ok::<(), HwpError>(())
-                };
+                let render_children =
+                    |target: &Canvas, next_id: &mut u32, context: &ReplayCacheContext<'_>| {
+                        for child in children {
+                            self.render_node(
+                                target,
+                                child,
+                                output_options,
+                                profile,
+                                resources,
+                                replay_plane,
+                                active_layer,
+                                next_id,
+                                fallback_raster_scale,
+                                strict_resource_failures,
+                                context,
+                            )?;
+                        }
+                        Ok::<(), HwpError>(())
+                    };
                 let cache_entry = (*cache_hint == CacheHint::StaticSubtree
                     && cache_context.pdf_headings.is_none()
                     && self.picture_cache.borrow().enabled())
@@ -1575,7 +1589,9 @@ impl SkiaLayerRenderer {
                     // Preserve device-scale-dependent SVG rasterization while
                     // recording; the inverse cancels this matrix at playback.
                     recording_canvas.concat(&current_matrix);
-                    render_children(recording_canvas, next_text_source_id)?;
+                    let mut recording_context = child_context;
+                    recording_context.screen_tile_culling = false;
+                    render_children(recording_canvas, next_text_source_id, &recording_context)?;
                     let picture = recorder.finish_recording_as_picture(None).ok_or_else(|| {
                         HwpError::RenderError("Skia static picture recording failed".into())
                     })?;
@@ -1627,7 +1643,7 @@ impl SkiaLayerRenderer {
                         );
                     }
                 } else {
-                    render_children(canvas, next_text_source_id)?;
+                    render_children(canvas, next_text_source_id, &child_context)?;
                 }
             }
             LayerNodeKind::ClipPath { paths, child } => {
@@ -2265,13 +2281,30 @@ impl SkiaLayerRenderer {
                                 bbox.width as f32,
                                 bbox.height as f32,
                             );
-                            if let Some(mut fill) = shape_fill(
-                                bbox,
-                                &rect.style,
-                                rect.gradient.as_deref(),
-                                antialias,
-                                self.pdf_fonts.is_some(),
-                            ) {
+                            let filled_square = strict_resource_failures
+                                && super::fill::draw_pdf_square_gradient(
+                                    canvas,
+                                    *bbox,
+                                    rect.gradient.as_deref(),
+                                    rect.style.opacity,
+                                    &RRect::new_rect_xy(
+                                        sk_rect,
+                                        rect.corner_radius as f32,
+                                        rect.corner_radius as f32,
+                                    ),
+                                );
+                            let fill = if filled_square {
+                                None
+                            } else {
+                                shape_fill(
+                                    bbox,
+                                    &rect.style,
+                                    rect.gradient.as_deref(),
+                                    antialias,
+                                    self.pdf_fonts.is_some(),
+                                )
+                            };
+                            if let Some(mut fill) = fill {
                                 if let Some(fill_rect) = super::rectangle_fill::bounds(
                                     canvas,
                                     *bbox,
@@ -2343,13 +2376,26 @@ impl SkiaLayerRenderer {
                                 bbox.width as f32,
                                 bbox.height as f32,
                             );
-                            if let Some(fill) = shape_fill(
-                                bbox,
-                                &ellipse.style,
-                                ellipse.gradient.as_deref(),
-                                antialias,
-                                self.pdf_fonts.is_some(),
-                            ) {
+                            let filled_square = strict_resource_failures
+                                && super::fill::draw_pdf_square_gradient(
+                                    canvas,
+                                    *bbox,
+                                    ellipse.gradient.as_deref(),
+                                    ellipse.style.opacity,
+                                    &RRect::new_oval(oval),
+                                );
+                            let fill = if filled_square {
+                                None
+                            } else {
+                                shape_fill(
+                                    bbox,
+                                    &ellipse.style,
+                                    ellipse.gradient.as_deref(),
+                                    antialias,
+                                    self.pdf_fonts.is_some(),
+                                )
+                            };
+                            if let Some(fill) = fill {
                                 canvas.draw_oval(oval, &fill);
                             }
                             if let Some(stroke) = make_stroke_paint(&ellipse.style) {

@@ -2114,29 +2114,37 @@ impl Paragraph {
         // 갭 슬롯 앞)에 넣는다. 그래야 필드 끝에 친 글자가 필드 서식을 잇는다.
         let before_trailing_number = trailing_number
             .is_some_and(|ci| control_positions.get(ci) == Some(&effective_char_offset));
-        let controls_before_object = if objects_before > 0 {
+        // (같은 자리에서 앞선 컨트롤 수, 글을 앞에 넣을 컨트롤 번호) — devel의 개체 번호 짝.
+        let inline_object = if objects_before > 0 {
             // 맞붙은 논리 개체 사이: 앞 개체들 다음, 그다음 논리 개체 바로 앞.
             same_position
                 .clone()
                 .enumerate()
                 .filter(|(_, (_, (ctrl, _)))| ctrl.is_logical_inline())
                 .nth(objects_before)
-                .map(|(index, _)| index)
+                .map(|(preceding, (index, _))| (preceding, index))
         } else {
             same_position
                 .clone()
-                .position(|(_, (ctrl, _))| is_inline_object(ctrl))
-                .or_else(|| before_trailing_number.then(|| same_position.clone().count()))
+                .enumerate()
+                .find(|(_, (_, (ctrl, _)))| is_inline_object(ctrl))
+                .map(|(preceding, (index, _))| (preceding, index))
+                .or_else(|| {
+                    trailing_number
+                        .filter(|_| before_trailing_number)
+                        .map(|number| (same_position.clone().count(), number))
+                })
         };
         // 한/글은 떠 있는 개체가 걸린 자리에 친 글을 앵커 뒤에 둔다. 앞에 두면 글이 늘수록
         // 앵커가 아랫줄로 밀려 개체도 따라 내려간다.
         let after_inline_control = after_inline_control
-            || (controls_before_object.is_none()
+            || (inline_object.is_none()
                 && same_position
                     .clone()
                     .any(|(_, (ctrl, _))| ctrl.is_floating_object()));
-        let inserts_before_inline_control =
-            !after_inline_control && char_offset <= text_len && controls_before_object.is_some();
+        let before_object =
+            inline_object.filter(|_| !after_inline_control && char_offset <= text_len);
+        let inserts_before_inline_control = before_object.is_some();
 
         // 바이트 삽입 위치 계산
         let byte_offset: usize = text_chars[..effective_char_offset]
@@ -2151,7 +2159,7 @@ impl Paragraph {
             // 후행 컨트롤 수 = char_offset - text_len
             let trailing_ctrl_count = (char_offset - text_len) as u32;
             last_char_end + trailing_ctrl_count * 8
-        } else if inserts_before_inline_control {
+        } else if let Some((controls_before_object, object_index)) = before_object {
             let gap_start = if effective_char_offset == 0 || self.char_offsets.is_empty() {
                 0
             } else {
@@ -2163,17 +2171,6 @@ impl Paragraph {
             // 이 자리에서 끝나는, 경계 글을 품지 않는 필드의 끝 표지와 개체보다 앞선 빈 웹 링크의
             // 끝 표지(컨트롤이 아님)도 개체 앞, 글 앞에 남는다 — 친 글은 범위로는 그 필드 밖(뒤)이다
             // (#9630). 빈 누름틀·책갈피·코드는 친 글을 품으므로 세지 않는다.
-            let object_index = self
-                .controls
-                .iter()
-                .zip(control_positions.iter())
-                .enumerate()
-                .find(|&(ci, (ctrl, &pos))| {
-                    pos == effective_char_offset
-                        && Some(ci) != trailing_number
-                        && is_inline_object(ctrl)
-                })
-                .map(|(ci, _)| ci);
             let kept_field_ends = self
                 .field_ranges
                 .iter()
@@ -2184,13 +2181,13 @@ impl Paragraph {
                         && keeps_boundary_text_outside(control);
                     let empty_link_before_object = range.start_char_idx == effective_char_offset
                         && range.end_char_idx == effective_char_offset
-                        && object_index.is_some_and(|oi| range.control_idx < oi)
+                        && range.control_idx < object_index
                         && matches!(control,
                             Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink);
                     ends_here_outside || empty_link_before_object
                 })
                 .count();
-            let kept_slots = controls_before_object.unwrap_or(0)
+            let kept_slots = controls_before_object
                 + kept_field_ends
                 + self
                     .orphan_field_ends
@@ -2502,7 +2499,13 @@ impl Paragraph {
             // after its markers, so the memo must not swallow it.
             let is_caret_memo = fr.start_char_idx == fr.end_char_idx
                 && is_memo_control(self.controls.get(fr.control_idx));
+            // The text is before the object and therefore before a memo that opens
+            // after that object in the same gap. Both memo boundaries must move.
+            let before_memo = fr.start_char_idx == char_offset
+                && before_object.is_some_and(|(_, index)| index < fr.control_idx)
+                && is_memo_control(self.controls.get(fr.control_idx));
             if fr.start_char_idx > char_offset
+                || before_memo
                 || (outside
                     && fr.start_char_idx == char_offset
                     && fr.start_char_idx < fr.end_char_idx)
@@ -2510,7 +2513,7 @@ impl Paragraph {
                 fr.start_char_idx += inserted_len;
             }
             if fr.end_char_idx > char_offset
-                || (fr.end_char_idx == char_offset && !outside && !is_caret_memo)
+                || (fr.end_char_idx == char_offset && (before_memo || (!outside && !is_caret_memo)))
             {
                 fr.end_char_idx += inserted_len;
             }

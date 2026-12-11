@@ -185,6 +185,13 @@ impl RenderLayerInfo {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct CellShapeEditSource {
+    pub section_index: usize,
+    pub control_index: usize,
+    pub context: CellContext,
+}
+
 /// 렌더 노드 (페이지 내 렌더링 가능한 요소)
 #[derive(Debug, Clone, Serialize)]
 pub struct RenderNode {
@@ -252,6 +259,9 @@ pub struct RenderNode {
     /// 호환을 위해 그대로(칸 안 수식은 바깥 컨테이너 번호) 둔다.
     #[serde(skip)]
     pub(crate) equation_owner: Option<(usize, Vec<super::layout::CellPathEntry>, usize)>,
+    /// 중첩 셀 도형의 선택·편집 주소. 배치와 그리기 순서에는 쓰지 않는다.
+    #[serde(skip)]
+    pub(crate) cell_shape_edit_source: Option<Box<CellShapeEditSource>>,
 }
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
@@ -323,6 +333,7 @@ impl RenderNode {
             textbox_source: None,
             container_path: Vec::new(),
             equation_owner: None,
+            cell_shape_edit_source: None,
             paint_clip: None,
         }
     }

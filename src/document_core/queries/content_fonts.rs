@@ -22,11 +22,11 @@ pub(crate) fn collect(
         for control in &paragraph.controls {
             match control {
                 Control::Equation(equation) => {
-                    if !equation.font_name.trim().is_empty() {
-                        fonts.insert(equation.font_name.clone());
-                    }
                     if let Some(caption) = &equation.caption {
                         collect(&caption.paragraphs, fonts, legacy_symbols);
+                    }
+                    if !equation.font_name.trim().is_empty() {
+                        fonts.insert(equation.font_name.clone());
                     }
                 }
                 Control::Table(table) => {

@@ -18,6 +18,9 @@ use crate::model::table::Table;
 
 type CellPath = [(usize, usize, usize)];
 
+/// 개체로 그린 칸 테두리가 있는 안쪽 표를 나누거나 붙일 때의 거절 문구(devel #9146).
+const DRAWN_BORDERS: &str = "칸 테두리를 개체로 그린 안쪽 표는 아직 고칠 수 없습니다";
+
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
 pub(super) enum Reflow {
@@ -364,17 +367,8 @@ impl DocumentCore {
         } else {
             path.len()
         };
-        let before: Vec<Option<(i64, i64)>> = (0..levels)
-            .map(|depth| {
-                let declared = self
-                    .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
-                    .ok()
-                    .map(|table| i64::from(table.common.height))?;
-                let content =
-                    self.path_table_content(section_idx, parent_para_idx, path, depth, &measurer)?;
-                Some((declared, content))
-            })
-            .collect();
+        let before =
+            self.path_heights_before(section_idx, parent_para_idx, &path[..levels], &measurer);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         if painted && topology {
             self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
@@ -408,17 +402,53 @@ impl DocumentCore {
             return Ok(counts);
         }
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
+        self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
+        self.finish_path_layout(section_idx, parent_para_idx, path);
+        Ok(counts)
+    }
+
+    /// `path`의 각 단계 표의 (편집 전 높이, 행 내용 높이). `settle_path_heights`가 편집 뒤에 쓴다.
+    fn path_heights_before(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        measurer: &crate::renderer::height_measurer::HeightMeasurer,
+    ) -> Vec<Option<(i64, i64)>> {
+        (0..path.len())
+            .map(|depth| {
+                let declared = self
+                    .resolve_table_by_path(section_idx, parent_para_idx, &path[..=depth])
+                    .ok()
+                    .map(|table| i64::from(table.common.height))?;
+                let content =
+                    self.path_table_content(section_idx, parent_para_idx, path, depth, measurer)?;
+                Some((declared, content))
+            })
+            .collect()
+    }
+
+    /// `before`(`path_heights_before`) 뒤 행 내용이 바뀐 만큼 `path`의 표 높이와 저장 줄·뒤 문단
+    /// vpos를 안쪽에서 바깥쪽으로 옮긴다(devel `with_path_heights`와 같은 규칙).
+    fn settle_path_heights(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        measurer: &crate::renderer::height_measurer::HeightMeasurer,
+        before: &[Option<(i64, i64)>],
+    ) {
         // 안쪽에서 바깥쪽으로: 바깥 표의 행은 그 안에서 바뀐 칸 하나가 바뀐 만큼보다 더
         // 바뀔 수 없다. 측정기가 여러 겹 중첩 칸의 내용을 겹쳐 세는 경우에도 바깥 표가
         // 안쪽 표보다 더 자라거나 줄지 않게, 바로 안쪽 표가 바뀐 양으로 범위를 둔다.
         let mut inner_change: Option<i64> = None;
-        for depth in (0..path.len()).rev() {
+        for depth in (0..before.len()).rev() {
             let Some((declared, content_before)) = before[depth] else {
                 inner_change = None;
                 continue;
             };
             let Some(content_after) =
-                self.path_table_content(section_idx, parent_para_idx, path, depth, &measurer)
+                self.path_table_content(section_idx, parent_para_idx, path, depth, measurer)
             else {
                 inner_change = None;
                 continue;
@@ -440,8 +470,6 @@ impl DocumentCore {
             );
             inner_change = Some(change);
         }
-        self.finish_path_layout(section_idx, parent_para_idx, path);
-        Ok(counts)
     }
 
     /// 경로 `depth`번째 표의 행 내용 높이 합(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
@@ -1193,8 +1221,12 @@ impl DocumentCore {
 
     /// 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 둘로 나눈다(`splitTable`의 경로판).
     /// 뒤 표는 표를 담은 칸 문단 목록에서 빈 문단 하나 건너 새 문단에 놓인다. 깊이 1이면 평면 API다.
-    /// 반환: `{"ok":true,"frontRows":..,"backParaIdx":..}` — 경로판의 `backParaIdx`는 칸 문단 번호다.
-    pub fn split_table_by_path(
+    /// devel #9146처럼 앞·뒤 표 높이(sz)는 편집 전 높이에 각 표의 행 내용 높이가 달라진 만큼을
+    /// 더하고, 그 칸을 품은 표들의 높이를 안쪽에서 바깥쪽으로 맞춘다. 개체로 그린 칸 테두리가 있는
+    /// 표는 거절한다.
+    /// 반환: `{"ok":true,"frontRows":..,"backCellParaIdx":..,"backParaIdx":..}` — 경로판의 두 번호는
+    /// 같은 값으로, 뒤 표가 든 칸 문단 번호다(`backParaIdx`는 앱이 읽는 이름이다).
+    pub fn split_table_by_path_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -1207,6 +1239,9 @@ impl DocumentCore {
         if path.len() == 1 {
             return self.split_table_native(section_idx, parent_para_idx, control_idx, at_row);
         }
+        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
+            return Err(HwpError::refusal(DRAWN_BORDERS));
+        }
         let depth = path.len() - 1;
         let container = &path[..depth];
         let host = container[depth - 1].2;
@@ -1217,69 +1252,144 @@ impl DocumentCore {
                 para.char_shapes.first().map_or(0, |cs| cs.char_shape_id),
             )
         };
+        let original = self
+            .resolve_table_by_path(section_idx, parent_para_idx, path)?
+            .clone();
         let back_id = crate::model::identity::next_instance_id(&self.document)?;
-        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        let back = super::table_ops::split_table_rows(table, at_row, back_id)?;
-        let [between, back_para] =
+        // 사본을 나눠 거절할 때 문서를 바꾸지 않는다.
+        let mut front = original.clone();
+        let mut back = super::table_ops::split_table_rows(&mut front, at_row, back_id)?;
+        let measurer = self.table_content_measurer();
+        let declared = i64::from(original.common.height);
+        let whole = self.detached_table_content(&measurer, &original);
+        for table in [&mut front, &mut back] {
+            let change = self.detached_table_content(&measurer, table) - whole;
+            if let Ok(height) = u32::try_from(declared + change) {
+                table.sync_ctrl_height(height);
+            }
+        }
+        let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
+        let [mut between, mut back_para] =
             super::table_ops::split_table_paragraphs(para_shape, char_shape, back);
         let paras =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+        paras[host].controls[control_idx] = Control::Table(Box::new(front));
+        // 끼운 문단의 vpos가 0이면 칸 vpos 재계산이 칸 조각 시작으로 보고 멈추므로 앞 표 문단의
+        // vpos에서 잇는다(devel #9146).
+        let vpos = paras[host]
+            .line_segs
+            .first()
+            .map_or(0, |line| line.vertical_pos);
+        for para in [&mut between, &mut back_para] {
+            for line in &mut para.line_segs {
+                line.vertical_pos = vpos;
+            }
+        }
         paras.insert(host + 1, between);
         paras.insert(host + 2, back_para);
         mark_last_paragraph(paras);
-        self.document.sections[section_idx].raw_stream = None;
-        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..host + 3);
+        self.reflow_container_by_path(section_idx, parent_para_idx, container, host..host + 3);
+        self.settle_path_heights(section_idx, parent_para_idx, container, &measurer, &before);
+        self.finish_path_layout(section_idx, parent_para_idx, container);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!(
-            "\"frontRows\":{},\"backParaIdx\":{}",
+            "\"frontRows\":{},\"backCellParaIdx\":{},\"backParaIdx\":{}",
             at_row,
+            host + 2,
             host + 2
         )))
     }
 
     /// 경로의 표에 같은 칸 문단 목록의 다음 표를 이어 붙인다(`mergeTableWithNext`의 경로판).
-    /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. 반환: `{"ok":true,"rowCount":..}`.
-    pub fn merge_table_with_next_by_path(
+    /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. devel #9146처럼 붙인 표 높이(sz)는 앞
+    /// 표 높이에 행 내용이 늘어난 만큼을 더하고 그 칸을 품은 표들을 맞추며, 앞·뒤 표 어느 쪽이든
+    /// 개체로 그린 칸 테두리가 있으면 거절한다. 반환: `{"ok":true,"rowCount":..}`.
+    pub fn merge_table_with_next_by_path_native(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<String, HwpError> {
-        use crate::model::control::Control;
         let Some(&(control_idx, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".into()));
         };
         if path.len() == 1 {
             return self.merge_table_with_next_native(section_idx, parent_para_idx, control_idx);
         }
+        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
+            return Err(HwpError::refusal(DRAWN_BORDERS));
+        }
         let depth = path.len() - 1;
         let container = &path[..depth];
         let host = container[depth - 1].2;
-        let front_rows = self
+        let front = self
             .resolve_table_by_path(section_idx, parent_para_idx, path)?
-            .row_count;
-        let paras =
-            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
-        let (back_para, back_ctrl, back_rows, back_max_row) =
-            super::table_ops::next_table_to_attach(paras, host, control_idx)?;
+            .clone();
+        let front_rows = front.row_count;
+        let (back_para, back_ctrl, back_rows, back_max_row) = {
+            let paras =
+                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+            super::table_ops::next_table_to_attach(paras, host, control_idx)?
+        };
+        let mut back_path = path.to_vec();
+        back_path[depth - 1].2 = back_para;
+        back_path[depth] = (back_ctrl, 0, 0);
+        if self.check_nested_border_paint(section_idx, parent_para_idx, &back_path, None)? {
+            return Err(HwpError::refusal(DRAWN_BORDERS));
+        }
         if u32::from(front_rows) + u32::from(back_rows.max(back_max_row)) > u32::from(u16::MAX) {
             return Err(HwpError::refusal(
                 "붙인 표의 행 수가 최대치(65535)를 넘습니다",
             ));
         }
-        let back_had_caption = matches!(&paras[back_para].controls[back_ctrl], Control::Table(t) if t.caption.is_some());
+        let measurer = self.table_content_measurer();
+        let declared = i64::from(front.common.height);
+        let front_content = self.detached_table_content(&measurer, &front);
+        let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
+        let paras =
+            self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+        // 재배치 출처 키는 뒤 표 Box의 자리라 떼어 내기 전에 잰다.
+        let (back_had_caption, back_reflow_key) = match &paras[back_para].controls[back_ctrl] {
+            Control::Table(t) => (
+                t.caption.is_some(),
+                crate::document_core::TableTextReflowKey::from_table(t.as_ref()),
+            ),
+            _ => unreachable!("표 컨트롤 위치 확인됨"),
+        };
         let (back, keep_back) =
             super::table_ops::take_attached_table(paras, host, back_para, back_ctrl);
         mark_last_paragraph(paras);
-        self.document.sections[section_idx].raw_stream = None;
+        self.render_normalization
+            .text_reflowed_tables
+            .remove(&back_reflow_key);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         super::table_ops::append_table_rows(table, back, front_rows);
-        let rows = table.row_count;
+        let merged = table.clone();
+        let rows = merged.row_count;
+        let change = self.detached_table_content(&measurer, &merged) - front_content;
+        if let Ok(height) = u32::try_from(declared + change) {
+            self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
+                .sync_ctrl_height(height);
+        }
         self.reflow_attached_caption(section_idx, parent_para_idx, path, back_had_caption)?;
         let relaid = if keep_back { host + 2 } else { host + 1 };
-        self.relayout_container_by_path(section_idx, parent_para_idx, container, host..relaid);
+        self.reflow_container_by_path(section_idx, parent_para_idx, container, host..relaid);
+        self.settle_path_heights(section_idx, parent_para_idx, container, &measurer, &before);
+        self.finish_path_layout(section_idx, parent_para_idx, container);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"rowCount\":{}", rows)))
+    }
+
+    /// 경로가 가리키는 표의 행 내용 높이(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
+    /// 재므로 표 높이를 0으로 둔 사본을 잰다(`path_table_content`와 같은 방식).
+    fn detached_table_content(
+        &self,
+        measurer: &crate::renderer::height_measurer::HeightMeasurer,
+        table: &Table,
+    ) -> i64 {
+        let mut table = table.clone();
+        table.common.height = 0;
+        self.table_content_height(measurer, &table)
     }
 
     /// 경로의 표 위치 오프셋을 옮긴다(`moveTableOffset`의 경로판). 칸 안 표는 칸 문단을 바꿔 가며
@@ -1475,6 +1585,19 @@ impl DocumentCore {
         container: &[(usize, usize, usize)],
         paras: std::ops::Range<usize>,
     ) {
+        self.reflow_container_by_path(section_idx, parent_para_idx, container, paras);
+        self.finish_path_layout(section_idx, parent_para_idx, container);
+    }
+
+    /// 칸(머리말·꼬리말) 문단 목록 `container`에서 `paras` 문단을 다시 짜고 그 첫 문단부터 줄 위치를
+    /// 다시 쌓는다(조판은 하지 않는다).
+    fn reflow_container_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        container: &[(usize, usize, usize)],
+        paras: std::ops::Range<usize>,
+    ) {
         let first = paras.start;
         for para in paras {
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, container, para);
@@ -1486,11 +1609,6 @@ impl DocumentCore {
             first,
             None,
         );
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, container[0].0);
-        self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
-        self.paginate_if_needed();
-        self.invalidate_page_tree_cache();
     }
 }
 

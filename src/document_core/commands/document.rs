@@ -15,7 +15,9 @@ mod word_compatibility_cache;
 use crate::document_core::validation::{
     CellPath, ValidationReport, ValidationWarning, WarningKind,
 };
-use crate::document_core::{DocumentCore, DocumentSnapshot, DEFAULT_FALLBACK_FONT};
+use crate::document_core::{
+    DocumentCore, DocumentSnapshot, PrintSolidFillPrefix, DEFAULT_FALLBACK_FONT,
+};
 use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -30,7 +32,7 @@ use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::style_resolver::{resolve_styles_for_document, ResolvedStyleSet};
 use crate::renderer::{px_to_hwpunit, DEFAULT_DPI};
 use serde::Deserialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 type ManagedLineCachePlan = Vec<(usize, Vec<Paragraph>)>;
@@ -252,6 +254,43 @@ impl DocumentCore {
         Self::from_parsed_document(parsed, source_format)
     }
 
+    /// Open an editable HWP/HWPX without eagerly composing and paginating every
+    /// section. The full parsed document remains the owner of all source data.
+    pub fn from_bytes_for_viewport(
+        data: &[u8],
+        password: Option<&[u8]>,
+    ) -> Result<DocumentCore, HwpError> {
+        use crate::parser::{FileFormat, ParseError};
+        const STANDARD: &str = "VIEWPORT_STANDARD_EDITOR_REQUIRED: ";
+        let format = crate::parser::detect_format(data);
+        if !matches!(
+            format,
+            FileFormat::Hwp | FileFormat::Hwpx | FileFormat::Hwp3
+        ) {
+            return Err(HwpError::InvalidFile(format!("{STANDARD}format")));
+        }
+        let parsed =
+            crate::parser::parse_document_for_core(data, password, false).map_err(|error| {
+                match error {
+                    ParseError::EncryptedDocument | ParseError::CryptoError(_) => {
+                        HwpError::InvalidFile(format!("{STANDARD}password"))
+                    }
+                    ParseError::UnsupportedFormat {
+                        code: crate::parser::HWPX_DISTRIBUTION_CODE,
+                        ..
+                    } => HwpError::InvalidFile(format!("{STANDARD}distribution")),
+                    other => HwpError::InvalidFile(other.to_string()),
+                }
+            })?;
+        if parsed.document.header.distribution {
+            return Err(HwpError::InvalidFile(format!("{STANDARD}distribution")));
+        }
+        if parsed.document.header.encrypted {
+            return Err(HwpError::InvalidFile(format!("{STANDARD}password")));
+        }
+        Self::initialize_parsed_document(parsed, format, true, &crate::storage::Unbounded)
+    }
+
     fn from_parsed_document(
         parsed: crate::parser::ParsedDocument,
         source_format: crate::parser::FileFormat,
@@ -268,6 +307,18 @@ impl DocumentCore {
     >(
         parsed: crate::parser::ParsedDocument,
         source_format: crate::parser::FileFormat,
+        storage: &S,
+    ) -> Result<DocumentCore, HwpError>
+    where
+        S::Error: std::fmt::Display,
+    {
+        Self::initialize_parsed_document(parsed, source_format, false, storage)
+    }
+
+    fn initialize_parsed_document<S: crate::storage::Storage>(
+        parsed: crate::parser::ParsedDocument,
+        source_format: crate::parser::FileFormat,
+        viewport: bool,
         storage: &S,
     ) -> Result<DocumentCore, HwpError>
     where
@@ -506,11 +557,13 @@ impl DocumentCore {
             deferred_pagination_revision: 0,
             deferred_pagination_descriptor: None,
             pending_pagination_job: None,
+            viewport_layout: None,
             page_tree_cache: RefCell::new(Vec::new()),
             header_footer_preview_tree_cache: RefCell::new(None),
             layer_tree_json_cache: RefCell::new(Vec::new()),
             page_layer_tree_cache: RefCell::new(Vec::new()),
             print_alpha_prefix: RefCell::new(Vec::new()),
+            print_solid_fill_prefix: Cell::new(PrintSolidFillPrefix::NoFillBefore(0)),
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: Default::default(),
             batch_mode: false,
@@ -543,12 +596,18 @@ impl DocumentCore {
         tac_cache_repair::repair(&mut doc.document, &doc.styles, DEFAULT_DPI);
         doc.rebuild_embedded_exact_font_sources();
         doc.repair_reparsed_split_cell_cache();
-        doc.try_recompose_all_with_horizontal_shaping(storage)
-            .map_err(|error| {
-                HwpError::InvalidFile(format!("PDF 오류: PDF composition: {error}"))
+        if viewport {
+            doc.viewport_layout = Some(crate::document_core::ViewportLayout::default());
+            doc.composed.resize_with(sec_count, Vec::new);
+        } else {
+            doc.try_recompose_all_with_horizontal_shaping(storage)
+                .map_err(|error| {
+                    HwpError::InvalidFile(format!("PDF 오류: PDF composition: {error}"))
+                })?;
+            doc.paginate_with_storage(storage).map_err(|error| {
+                HwpError::InvalidFile(format!("PDF 오류: PDF pagination: {error}"))
             })?;
-        doc.paginate_with_storage(storage)
-            .map_err(|error| HwpError::InvalidFile(format!("PDF 오류: PDF pagination: {error}")))?;
+        }
 
         // [#4488/#4495] 로드 픽스업(손상 lineseg 제거·빈 문단 reflow·안내문 제거)과
         // 첫 paginate 의 materialization(그림 img_dim 등)까지 끝난 뒤 본문을 다시
@@ -886,6 +945,32 @@ impl DocumentCore {
             // 을 기록한다.
             let mut reflowed_paras: std::collections::HashSet<usize> =
                 std::collections::HashSet::new();
+            let section_has_beside_text_object =
+                Self::section_has_beside_text_object(&section.paragraphs);
+            // 문단마다 적용되는 단 정의가 한 단일 때만 그 본문 폭을 문단 상자의 기준으로 쓴다.
+            // 여러 단이면 문단이 놓일 단(과 그 폭)은 쪽 나눔 뒤에야 정해진다.
+            let single_column_widths: Vec<Option<f64>> = {
+                let mut column_def = crate::model::page::ColumnDef::default();
+                section
+                    .paragraphs
+                    .iter()
+                    .map(|para| {
+                        for control in &para.controls {
+                            if let Control::ColumnDef(definition) = control {
+                                column_def = definition.clone();
+                            }
+                        }
+                        (column_def.column_count <= 1).then(|| {
+                            let layout = PageLayoutInfo::from_page_def(page_def, &column_def, dpi);
+                            layout
+                                .column_areas
+                                .first()
+                                .map(|area| area.width)
+                                .unwrap_or(layout.body_area.width)
+                        })
+                    })
+                    .collect()
+            };
             for (pi, para) in section.paragraphs.iter_mut().enumerate() {
                 if retain_declared_equation_frames {
                     super::source_line_ladder::retain_declared_equation_frames(para);
@@ -952,10 +1037,51 @@ impl DocumentCore {
                         | Control::Footer(_) => true,
                         _ => false,
                     });
+                let stored_for_other_width = !section_has_beside_text_object
+                        && !profile.session_edited()
+                        // 다시 나누는 상자(`col_width`)가 이 문단의 실제 한 단 폭일 때만 판정한다.
+                        && single_column_widths[pi]
+                            .is_some_and(|width| (width - col_width).abs() < 0.5)
+                        && Self::stored_lines_use_other_body_width(
+                            para,
+                            styles.para_styles.get(para.para_shape_id as usize),
+                            col_width,
+                            dpi,
+                        )
+                        && {
+                            // 다른 본문 폭에서 짠 저장 줄을 현재 상자로 다시 나눠 본다. 나눔이 같으면
+                            // 저장 줄(세로 치수·쪽 경계 포함)이 현재 배치에도 그대로 유효하다.
+                            let mut trial = para.clone();
+                            trial.replace_line_segs(Vec::new());
+                            let paragraph_box = ParagraphBox::body_for_style(
+                                col_width,
+                                styles.para_styles.get(para.para_shape_id as usize),
+                                dpi,
+                            );
+                            if section_sized {
+                                reflow_line_segs_in_stored_section(
+                                    &mut trial,
+                                    paragraph_box,
+                                    styles,
+                                    dpi,
+                                );
+                            } else {
+                                reflow_line_segs(&mut trial, paragraph_box, styles, dpi);
+                            }
+                            trial.line_segs.len() != para.line_segs.len()
+                                || trial.line_segs.iter().zip(&para.line_segs).any(
+                                    |(rebuilt, stored)| rebuilt.text_start != stored.text_start,
+                                )
+                        };
                 if unlined_grid_paragraph
                     || unlined_paper_shape_host
+                    || stored_for_other_width
                     || Self::needs_line_seg_reflow_in_scope(para, include_empty, section_sized)
                 {
+                    if stored_for_other_width {
+                        // 줄 나눔·쪽 경계가 모두 옛 폭의 것이므로 저장 줄을 버린다.
+                        para.replace_line_segs(Vec::new());
+                    }
                     let para_style = styles.para_styles.get(para.para_shape_id as usize);
                     // 본문: 열 상자를 그대로 넘긴다 — 렌더가 깎는 상자와 같아야 한다.
                     // 개체 여백은 공통으로 계상하고, 저장 구역의 간격 호환은 전용 진입점에 둔다.
@@ -1873,6 +1999,61 @@ impl DocumentCore {
                 .all(|control| matches!(control, Control::ColumnDef(_)))
     }
 
+    /// 글 옆에 배치되는(어울림·자리 차지 없이 글을 깎는) 개체가 구역 본문에 있는가.
+    /// 그런 개체가 없으면 본문 줄의 저장 폭은 문단 상자 폭 하나뿐이다.
+    fn section_has_beside_text_object(paragraphs: &[Paragraph]) -> bool {
+        use crate::model::shape::TextWrap;
+        paragraphs.iter().any(|para| {
+            para.controls.iter().any(|control| {
+                let common = match control {
+                    Control::Picture(picture) => &picture.common,
+                    Control::Shape(shape) => shape.common(),
+                    Control::Table(table) => &table.common,
+                    Control::Equation(equation) => &equation.common,
+                    _ => return false,
+                };
+                !common.treat_as_char
+                    && matches!(
+                        common.text_wrap,
+                        TextWrap::Square | TextWrap::Tight | TextWrap::Through
+                    )
+            })
+        })
+    }
+
+    /// 개체 없는 본문 문단의 모든 저장 줄이 현재 문단 상자와 다른 한 폭으로 짜였는가.
+    ///
+    /// 한컴은 쪽 여백을 바꾼 뒤 화면에 나오지 않은 문단의 줄 캐시를 옛 폭 그대로 저장한다.
+    /// 글 옆 개체가 없는 구역에서 줄 폭을 바꾸는 것은 문단 상자뿐이므로, 모든 줄이 같은
+    /// 다른 폭이면 그 줄 나눔과 쪽 경계는 현재 배치의 것이 아니다.
+    fn stored_lines_use_other_body_width(
+        para: &Paragraph,
+        para_style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
+        col_width: f64,
+        dpi: f64,
+    ) -> bool {
+        const BOX_TOLERANCE_HU: u32 = 200;
+        let Some(style) = para_style else {
+            return false;
+        };
+        let Some(first) = para.line_segs.first() else {
+            return false;
+        };
+        if !para.controls.is_empty() || first.segment_width <= 0 {
+            return false;
+        }
+        if para
+            .line_segs
+            .iter()
+            .any(|line| line.column_start != 0 || line.segment_width != first.segment_width)
+        {
+            return false;
+        }
+        let box_width =
+            crate::renderer::px_to_hwpunit(col_width - style.margin_left - style.margin_right, dpi);
+        first.segment_width.abs_diff(box_width) > BOX_TOLERANCE_HU
+    }
+
     fn needs_line_seg_reflow(
         para: &crate::model::paragraph::Paragraph,
         include_empty: bool,
@@ -1910,7 +2091,7 @@ impl DocumentCore {
         };
         let relative = shape.relative_sizes[0];
         if paragraph_shape.attr1 & (1 << 22) != 0
-            || shape.base_size <= 0
+            || shape.layout_base_size() <= 0
             || relative == 0
             || shape.relative_sizes.iter().any(|size| *size != relative)
             || shape.char_offsets.iter().any(|offset| *offset != 0)
@@ -1919,7 +2100,7 @@ impl DocumentCore {
         {
             return false;
         }
-        let height = i64::from(shape.base_size) * i64::from(relative) / 100;
+        let height = i64::from(shape.layout_base_size()) * i64::from(relative) / 100;
         // 정수 HWPUNIT 변환의 반올림 한 단위만 허용한다.
         line.text_height == line.line_height && i64::from(line.line_height) > height + 1
     }
@@ -2397,8 +2578,8 @@ impl DocumentCore {
                     Self::clear_missing_lineseg_placeholders_in_caption(caption);
                 }
             }
-            Control::Equation(picture) => {
-                if let Some(caption) = &mut picture.caption {
+            Control::Equation(eq) => {
+                if let Some(caption) = &mut eq.caption {
                     Self::clear_missing_lineseg_placeholders_in_caption(caption);
                 }
             }
@@ -4082,8 +4263,8 @@ impl DocumentCore {
                     Self::materialize_missing_lineseg_paragraphs_in_caption(caption);
                 }
             }
-            Control::Equation(picture) => {
-                if let Some(caption) = &mut picture.caption {
+            Control::Equation(eq) => {
+                if let Some(caption) = &mut eq.caption {
                     Self::materialize_missing_lineseg_paragraphs_in_caption(caption);
                 }
             }

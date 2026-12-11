@@ -173,6 +173,8 @@ samples/hwpx/blank_hwpx.hwpx	1	1
 samples/hwpx/footnote-01.hwpx	6	6
 samples/hwpx/form-002.hwpx	10	10
 samples/hwpx/form-01.hwpx	1	1
+samples/hwpx/government-plans/mogef-2025-work-plan.hwpx	18	18
+samples/hwpx/government-plans/rda-2025-work-plan-brief.hwpx	6	6
 samples/hwpx/hancom-hwp/2024년 1분기 해외직접투자 보도자료 ff.hwp	9	9
 samples/hwpx/hancom-hwp/2024년 2분기 해외직접투자 보도자료ff.hwp	9	9
 samples/hwpx/hancom-hwp/2024년 연간 해외직접투자 보도자료 _ ff.hwp	9	9
@@ -198,12 +200,20 @@ samples/hwpx/issue2019_floating_form_74312.hwpx	18	18
 samples/hwpx/issue_157.hwpx	2	2
 samples/hwpx/issue_241.hwpx	1	1
 samples/hwpx/k-water-rfp.hwpx	27	27
+samples/hwpx/korean-government/gumi-youth-support-2026.hwpx	13	13
+samples/hwpx/korean-government/mois-child-safety-2022.hwpx	8	8
+samples/hwpx/korean-government/mois-local-government-transition-2022.hwpx	4	4
+samples/hwpx/korean-government/mois-work-plan-2026-brief.hwpx	7	7
+samples/hwpx/korean-government/msit-digital-policy-2024.hwpx	17	17
+samples/hwpx/korean-government/msit-strategic-tech-2024.hwpx	13	13
+samples/hwpx/korean-government/rda-care-farming-plan-2023.hwpx	37	37
 samples/hwpx/mel-001.hwpx	20	20
 samples/hwpx/opengov/36384689_결재문서본문_화재발생종합보고서(제2026-298호).hwpx	1	1
 samples/hwpx/opengov/36385445_결재문서본문_화재발생종합보고서(제2026-189호, 2026. 5. 14.).hwpx	2	2
 samples/hwpx/opengov/36388711_사회보장제도 신설 협의요청서(청년오피스)_260624.hwpx	9	9
 samples/hwpx/opengov/36389312_결재문서본문_특정소방대상물 화재발생 알림(화재번호 2026-177).hwpx	1	1
 samples/hwpx/opengov/36398366_결재문서본문_PC 셧다운 제외 및 초과근무 인정 요청(데이터전략과).hwpx	1	1
+samples/hwpx/pet-industry/mafra-pet-feed-center-2026.hwpx	36	36
 samples/hwpx/pr-1674.hwpx	35	35
 samples/hwpx/ref/ref_empty.hwpx	1	1
 samples/hwpx/ref/ref_mixed.hwpx	1	1
@@ -211,6 +221,7 @@ samples/hwpx/ref/ref_table.hwpx	1	1
 samples/hwpx/ref/ref_text.hwpx	1	1
 samples/hwpx/table-text.hwpx	1	1
 samples/hwpx/tbox-v-flow-01.hwpx	1	1
+samples/hwpx/yongin-city/yongin-local-service-2026.hwpx	8	8
 samples/hwpx_sample2.hwp	29	29
 samples/hwpx_sample2.hwpx	29	29
 samples/img-start-001.hwp	3	3

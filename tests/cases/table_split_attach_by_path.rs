@@ -122,7 +122,7 @@ fn split_then_attach(mut core: DocumentCore, para: usize, path: Path) {
     let body_before = body_tables(&core);
     assert_eq!(table_rows(container(&core, para, outer)), [4]);
 
-    let r = core.split_table_by_path(0, para, &path, 1).unwrap();
+    let r = core.split_table_by_path_native(0, para, &path, 1).unwrap();
     let v: serde_json::Value = serde_json::from_str(&r).unwrap();
     let host = outer[outer.len() - 1].2;
     assert_eq!(v["backParaIdx"].as_u64().unwrap() as usize, host + 2, "{r}");
@@ -144,7 +144,9 @@ fn split_then_attach(mut core: DocumentCore, para: usize, path: Path) {
         );
     }
 
-    let r = core.merge_table_with_next_by_path(0, para, &path).unwrap();
+    let r = core
+        .merge_table_with_next_by_path_native(0, para, &path)
+        .unwrap();
     assert!(r.contains("\"rowCount\":4"), "{r}");
     let list = container(&core, para, outer);
     assert_eq!(table_rows(list), [4], "다시 한 표");
@@ -175,9 +177,10 @@ fn header_table_split_and_attach_by_path() {
 fn nested_table_split_refuses_first_row_and_keeps_document() {
     let (mut core, para, path) = nested(true);
     let before = core.export_hwp_native().unwrap();
-    assert!(core.split_table_by_path(0, para, &path, 0).is_err());
+    assert!(core.split_table_by_path_native(0, para, &path, 0).is_err());
     assert!(
-        core.merge_table_with_next_by_path(0, para, &path).is_err(),
+        core.merge_table_with_next_by_path_native(0, para, &path)
+            .is_err(),
         "붙일 표 없음"
     );
     assert_eq!(core.export_hwp_native().unwrap(), before);

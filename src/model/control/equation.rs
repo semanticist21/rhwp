@@ -18,6 +18,9 @@ pub struct Equation {
     pub align_equation_rows_independently: bool,
     /// 개체 공통 속성 (위치, 크기, 배치)
     pub common: CommonObjAttr,
+    /// 수식 개체에 속하는 캡션과 문단.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<crate::model::shape::Caption>,
     /// [#2727] HWPTAG_EQEDIT 속성 (HWP5 spec 표 105 attribute, UINT32).
     ///
     /// bit 0 = 수식이 차지하는 범위 (0 = 글자 단위, 1 = 줄 단위) — HWPX
@@ -45,8 +48,6 @@ pub struct Equation {
     pub version_info: String,
     /// 수식 글꼴명
     pub font_name: String,
-    /// 캡션 (HWP: CTRL_HEADER 바로 뒤 LIST_HEADER, HWPX: `hp:caption`)
-    pub caption: Option<crate::model::shape::Caption>,
     /// HWP5 EQEDIT에서 버전·글꼴 선택 문자열이 아예 생략된 입력 출처.
     /// 명시한 빈 HWPX 속성과 구분하며, HWP 저장 시 같은 생략을 보존한다.
     #[serde(skip)]

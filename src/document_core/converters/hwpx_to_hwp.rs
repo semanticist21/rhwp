@@ -374,6 +374,11 @@ fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
                         walk_caption(caption, f);
                     }
                 }
+                Control::Equation(eq) => {
+                    if let Some(caption) = &mut eq.caption {
+                        walk_caption(caption, f);
+                    }
+                }
                 Control::Shape(shape) => walk_shape(shape, f),
                 Control::Table(table) => {
                     for cell in &mut table.cells {
@@ -740,6 +745,17 @@ fn collect_bin_order_from_control<S: crate::storage::Storage>(
                 )?;
             }
         }
+        Control::Equation(eq) => {
+            if let Some(caption) = &eq.caption {
+                collect_bin_order_from_paragraphs(
+                    &caption.paragraphs,
+                    bin_count,
+                    order,
+                    seen,
+                    storage,
+                )?;
+            }
+        }
         Control::Shape(shape) => {
             collect_bin_order_from_shape(shape, bin_count, order, seen, storage)?
         }
@@ -883,6 +899,11 @@ fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
             // 표 캡션에 대한 동형 결함이 이미 table_caption_picture_bin_ref_is_remapped
             // 로 회귀 고정돼 있고, 그림 캡션이 그 미수정 형제였다.
             if let Some(caption) = &mut pic.caption {
+                remap_bin_refs_in_paragraphs(&mut caption.paragraphs, remap);
+            }
+        }
+        Control::Equation(eq) => {
+            if let Some(caption) = &mut eq.caption {
                 remap_bin_refs_in_paragraphs(&mut caption.paragraphs, remap);
             }
         }
@@ -1662,6 +1683,13 @@ fn collect_object_border_fill_refs_from_paragraph<S: crate::storage::Storage>(
             // 채우기가 no-fill 로 정규화된다(#2467 과 동일 메커니즘).
             Control::Picture(pic) => {
                 if let Some(caption) = &pic.caption {
+                    for p in &caption.paragraphs {
+                        collect_object_border_fill_refs_from_paragraph(p, refs, storage)?;
+                    }
+                }
+            }
+            Control::Equation(eq) => {
+                if let Some(caption) = &eq.caption {
                     for p in &caption.paragraphs {
                         collect_object_border_fill_refs_from_paragraph(p, refs, storage)?;
                     }
