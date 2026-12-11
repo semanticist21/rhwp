@@ -213,6 +213,8 @@ semanticist21-20261124-rework/two-sections-2020.hwpx	2
 issue9379/kaf_appendix.hwp	10
 # #9419 같은 문서를 한/글 2020 으로 HWPX 로 다시 저장한 표본(54쪽): 위 issue9379/kaf_appendix.hwp 와 같은 33쪽 큰 표 칸의 10건.
 issue9419/kaf_appendix_2020.hwpx	10
+# 위 표본에 Hannote AI 편집(각주·표 넣기 등)을 한 rhwp HWPX 저장본(55쪽): 같은 큰 표 칸의 10건.
+issue9419/kaf_appendix_2020_edited.hwpx	10
 # #9833 새 표본(32쪽): 18쪽 표 칸의 줄 사이 10.67px 가 글자 상자 높이 13.33px 보다 좁아 생긴 2.67px 겹침 5건. base 66fe7df61f 와 후보가 같고 18쪽 Native 99.47%로 한/글 2020 Print 와 일치한다.
 issue9833/employment_status_0254.hwp	5
 # #9833 07362 공개 표본(609쪽, 한/글 2020 Print 기준): 167쪽 큰 표 칸 하나의 두 줄(높이 2.51px 교차) 3건.

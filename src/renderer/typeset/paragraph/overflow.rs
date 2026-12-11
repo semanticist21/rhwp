@@ -186,6 +186,7 @@ pub(in crate::renderer::typeset) fn tail_overflow_candidate(
         stored_vpos_overflow_defers_paragraph(
             next,
             paragraphs.get(para_idx + 2),
+            page.current_page_vpos_base.unwrap_or(0),
             page.body_height,
             dpi,
         )

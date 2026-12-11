@@ -307,6 +307,8 @@ issue9379/kaf_appendix.hwp	5
 # #9419 같은 문서를 한/글 2020 으로 HWPX 로 다시 저장한 표본(54쪽, 한/글 2020 Print 54쪽): layout-anomaly 의 쪽·경로·넘침 값이
 # 위 issue9379/kaf_appendix.hwp 와 같은 5건이다(수정 후 기준; 수정 전에는 21·23쪽 표가 위 간격만큼 올라가 있었다).
 issue9419/kaf_appendix_2020.hwpx	5
+# 위 표본에 Hannote AI 편집(각주·표 넣기 등)을 한 rhwp HWPX 저장본(55쪽): 같은 5건.
+issue9419/kaf_appendix_2020_edited.hwpx	5
 
 # #9384 용지 끝 사진 대조. 한컴 2020 인쇄에서 같은 위치에서 잘리는 의도적 입력이다.
 pr9349-cell-floats/photo-a5-height.hwp	1

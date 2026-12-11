@@ -636,6 +636,7 @@ impl TypesetEngine {
                     let defers = super::stored_vpos_overflow_defers_paragraph(
                         para,
                         paragraphs.get(para_idx + 1),
+                        st.vpos_page_base.or(st.vpos_lazy_base).unwrap_or(0),
                         st.base_available_height(),
                         self.dpi,
                     );

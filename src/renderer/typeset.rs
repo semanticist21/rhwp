@@ -2800,9 +2800,13 @@ const STORED_VPOS_REWIND_MIN_FILL: f64 = 0.90;
 /// ② 저장 자리가 본문 바닥을 **근소하게** 초과 ③ 다음 문단이 되감김 셋을 함께 요구한다.
 ///
 /// 쪽 잔여 조건은 상태라 호출자가 소유한다 — 이 Query 는 문단과 좌표만 읽는다.
+/// `page_base` 는 이 쪽이 연 저장 원점(vpos)이다. 앞이 자라 쪽이 원본 쪽 중간에서 열렸으면
+/// 저장 자리는 그 원점에서 잰다 — 원본 쪽 맨 위에서 재면 이 쪽 안에 드는 문단도 본문을
+/// 넘는다고 보고 쪽을 하나 더 만든다.
 pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
     para: &Paragraph,
     next_para: Option<&Paragraph>,
+    page_base: i32,
     body_bottom_px: f64,
     dpi: f64,
 ) -> bool {
@@ -2819,9 +2823,10 @@ pub(in crate::renderer::typeset) fn stored_vpos_overflow_defers_paragraph(
         .controls
         .iter()
         .any(|c| matches!(c, crate::model::control::Control::Table(_)));
-    let own_px = hwpunit_to_px(own, dpi);
+    let own_on_page = own.saturating_sub(page_base);
+    let own_px = hwpunit_to_px(own_on_page, dpi);
     let overflows_body_narrowly =
-        own > 0 && own_px > body_bottom_px && own_px - body_bottom_px <= MIN_TOP_KEEP_PX;
+        own_on_page > 0 && own_px > body_bottom_px && own_px - body_bottom_px <= MIN_TOP_KEEP_PX;
     hosts_table && overflows_body_narrowly && next < own
 }
 

@@ -25,6 +25,23 @@
       "referencePdfSha256": "75530096fef8dfc9bf0e569e1189d3dd746367663aeb0d2605eb29b98e453c3d",
       "referencePdfPageCount": 54,
       "contract": "전체 54쪽으로 한/글 2020 Print 와 같다. 21·23쪽은 쪽 나누기 뒤 빈 문단(위 간격 600 HU)의 글자처럼 취급 표가 단의 첫 항목이다. 저장 첫 줄 vpos 600 이 그 위 간격을 증언하며, 표는 같은 문서의 HWP 와 같은 자리(단 위끝 + 위 간격 + 바깥 위 여백)에 그린다."
+    },
+    {
+      "path": "samples/issue9419/kaf_appendix_2020_edited.hwpx",
+      "format": "hwpx",
+      "role": "regression_fixture",
+      "derivedFrom": {
+        "path": "samples/issue9419/kaf_appendix_2020.hwpx",
+        "sha256": "57f6d3a62073e6b026e7e81119551ef2737080c8ea21fbb5a0a38d1c4e562676",
+        "pageCount": 54,
+        "procedure": "Hannote 앱 AI 편집(글 모양·문단 모양·각주·표 행/칸 넣기·지우기·셀 글·첫 문단 2x2 표 넣기) 뒤 rhwp가 HWPX로 저장. 바이트 수정 없음."
+      },
+      "bytes": 2314956,
+      "sha256": "9b045af682ec9e4711a1d4d6c35bed49dad33ff60ac0bf79e6d4607c31672736",
+      "lastSavedWith": {
+        "product": "rhwp"
+      },
+      "contract": "macOS 한컴 HWP에서 열면 전체 55쪽이다(2026-12-12 상태줄 확인). 표를 넣어 1쪽이 넘치면서 2쪽은 원본 저장 쪽 중간(pi=7)에서 열린다."
     }
   ]
 }
