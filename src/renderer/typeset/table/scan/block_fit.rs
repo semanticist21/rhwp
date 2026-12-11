@@ -169,8 +169,11 @@ impl BlockCutQuery<'_> {
         } = *self;
         let mt = rows.mt;
         let rowbreak_use_row_offsets = block.rowbreak_use_row_offsets;
-        let painted_cut_exceeds_budget = !res.hit_hard_break
-            && rows.fragment_height(block, block.b_end, blk_start_cut, &res.end_cut) > budget + 0.5;
+        // 저장 되감김(hard break)도 한/글이 그은 쪽 경계라면 그 조각은 쪽 안에 든다. 그려 보니
+        // 남은 쪽을 넘는 되감김은 편집이 흐름을 옮긴 뒤의 옛 경계라(상주시 별표 문단 나눔 저장본:
+        // 592.3px 조각 > 471.3px), 다른 컷처럼 밴드 컷을 다시 찾는다.
+        let painted_cut_exceeds_budget =
+            rows.fragment_height(block, block.b_end, blk_start_cut, &res.end_cut) > budget + 0.5;
         (res.fully_consumed || !allow_block_split || painted_cut_exceeds_budget)
             && mt.allows_row_break_split()
             && can_intra_split
