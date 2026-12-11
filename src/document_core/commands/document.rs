@@ -3710,6 +3710,14 @@ impl DocumentCore {
             let resets: BTreeSet<(usize, usize)> = storage.set_from(resets)?;
             let mut previous: Option<(i32, i32, i32)> = None; // (원래 vpos, 새 vpos, 줄 점유 높이)
             for (cell_para_idx, cell_para) in cell.paragraphs.iter_mut().enumerate() {
+                // 글 감싸기 개체 양옆으로 나뉜 한 줄의 뒤 조각은 앞 조각과 같은 vpos를 쓴다. 되감김이
+                // 아니므로 점유 높이를 더하면 그 조각이 다음 줄로 내려가 다시 연 칸이 그만큼 길어진다.
+                // 앞 조각의 vpos를 고치기 전에 원본 사다리로 판정한다.
+                let row_fragments: Vec<bool> = (0..cell_para.line_segs.len())
+                    .map(|line_idx| {
+                        crate::renderer::has_declared_fragment_boundary(cell_para, line_idx)
+                    })
+                    .collect();
                 for (line_idx, seg) in cell_para.line_segs.iter_mut().enumerate() {
                     let stored = seg.vertical_pos;
                     // 되감김이 사라진 자리를 채울 이 줄의 점유 높이. 중첩 표 host 의 줄간격은
@@ -3747,7 +3755,7 @@ impl DocumentCore {
                                 // 줄의 점유 높이를 쓴다.
                                 let advance = stored - previous_stored;
                                 previous_new
-                                    + if advance > 0 {
+                                    + if advance > 0 || row_fragments[line_idx] {
                                         advance
                                     } else {
                                         previous_occupied

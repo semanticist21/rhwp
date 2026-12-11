@@ -19,8 +19,15 @@ fn content_height(measured: &MeasuredTable, dpi: f64) -> u32 {
 }
 
 /// 선언 높이 0은 크기를 정하지 않은 원문 sentinel이다. 내용 높이로 덮지 않는다.
-fn grown(declared: u32, content: u32) -> Option<u32> {
-    (declared > 0 && content > declared.saturating_add(ROUNDING_HU)).then_some(content)
+/// 칸 높이(cellSz) 합을 넘지 않은 내용은 넘친 행이 없다는 뜻이다. 한컴은 이때 표 높이를 저장값 그대로
+/// 두므로(여러 쪽에 걸친 표는 행 합보다 작은 sz를 적는다) 행 합으로 덮지 않는다.
+fn grown(table: &Table, content: u32) -> Option<u32> {
+    let declared = table.common.height;
+    let rows = table.edited_row_height_sum(&[]);
+    (declared > 0
+        && content > declared.saturating_add(ROUNDING_HU)
+        && content > rows.saturating_add(ROUNDING_HU))
+    .then_some(content)
 }
 
 /// rhwp가 이번 세션에 다시 짠 칸 문단이 있는 표인가. 한컴이 저장한 줄을 그대로 가진 표는 그
@@ -137,7 +144,7 @@ impl DocumentCore {
                 Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
             })
             .transpose()?;
-        Ok(content.and_then(|value| grown(table.common.height, value)))
+        Ok(content.and_then(|value| grown(table, value)))
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를
@@ -195,7 +202,7 @@ impl DocumentCore {
         let measured = self
             .table_content_measurer()
             .measure_table(table, 0, 0, &self.styles);
-        grown(table.common.height, content_height(&measured, self.dpi))
+        grown(table, content_height(&measured, self.dpi))
     }
 
     /// 본문은 현재 측정 결과를 재사용한다. 자식 표도 같은 정책으로 재며, 편집한
@@ -263,7 +270,7 @@ impl DocumentCore {
                             &self.styles,
                             storage,
                         )?;
-                        grown(table.common.height, content_height(&measured, self.dpi))
+                        grown(table, content_height(&measured, self.dpi))
                     } else {
                         None
                     };

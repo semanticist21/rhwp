@@ -61,53 +61,80 @@ fn unaccounted_topbottom_band_hu(para: &Paragraph) -> Option<i64> {
     )
 }
 
+/// 사다리를 읽는 규칙은 구역 전체에 한 번 정한다. 편집으로 다시 짠 문단(줄이 여럿이거나 다른 튜플)은
+/// 합성 사다리의 증거에서 빼되 사다리의 이음은 그대로 본다. 빼지 않으면 글자 모양을 같은 값으로 다시
+/// 적용하기만 해도 나머지 합성 문단 전부가 저장 줄을 믿는 쪽으로 넘어가 쪽 수가 바뀐다(hwpx-02 5 → 6쪽).
+/// ponytail: 다시 짠 문단이 구역의 1/4을 넘으면 합성 사다리로 보지 않는다.
 pub(crate) fn stored_line_ladder_is_uniform_filler(
     paragraphs: &[crate::model::paragraph::Paragraph],
     styles: &ResolvedStyleSet,
 ) -> bool {
+    use crate::model::paragraph::LineSeg;
     /// 사다리 하나로 단정하기 위한 최소 문단 수.
     const MIN_PARAGRAPHS: usize = 8;
     /// 저장 advance 와 글꼴 advance 가 어긋나야 하는 최소 비율의 역수 (1/4).
+    /// 다시 짠 문단이 차지할 수 있는 최대 비율의 역수로도 쓴다.
     const CONTRADICTION_RATIO_DIVISOR: usize = 4;
 
     if paragraphs.len() < MIN_PARAGRAPHS {
         return false;
     }
 
-    let mut tuple: Option<(i32, i32, i32, i32)> = None;
-    let mut prev_vpos: Option<i32> = None;
-    let mut contradicting = 0usize;
-
-    for (index, para) in paragraphs.iter().enumerate() {
-        let [seg] = para.line_segs.as_slice() else {
-            return false;
-        };
-        if seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-            || seg.line_height <= 0
-            || seg.text_height <= 0
-        {
-            return false;
-        }
-        let current = (
+    let tuple_of = |seg: &LineSeg| {
+        (
             seg.line_height,
             seg.text_height,
             seg.baseline_distance,
             seg.line_spacing,
-        );
-        match tuple {
-            None => tuple = Some(current),
-            Some(first) if first != current => return false,
-            _ => {}
+        )
+    };
+    // 사다리 걸음은 앞 문단 끝 줄의 advance 와 같아야 한다 — 실측 조판이면 문단마다 다른 값이 나온다.
+    let mut previous_end: Option<i32> = None;
+    let mut tuples: Vec<((i32, i32, i32, i32), usize)> = Vec::new();
+    for para in paragraphs {
+        let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) else {
+            return false;
+        };
+        if para.line_segs.iter().any(|seg| {
+            seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                || seg.line_height <= 0
+                || seg.text_height <= 0
+        }) {
+            return false;
         }
-        // 사다리 걸음은 그 튜플의 advance 와 같아야 한다 — 실측 조판이면 문단마다
-        // 다른 값이 나온다.
-        let step = seg.line_height.saturating_add(seg.line_spacing);
-        if let Some(previous) = prev_vpos {
-            if seg.vertical_pos.saturating_sub(previous) != step {
-                return false;
+        if previous_end.is_some_and(|end| first.vertical_pos != end) {
+            return false;
+        }
+        previous_end = Some(
+            last.vertical_pos
+                .saturating_add(last.line_height)
+                .saturating_add(last.line_spacing),
+        );
+        if let [seg] = para.line_segs.as_slice() {
+            let current = tuple_of(seg);
+            match tuples.iter_mut().find(|(tuple, _)| *tuple == current) {
+                Some((_, count)) => *count += 1,
+                None => tuples.push((current, 1)),
             }
         }
-        prev_vpos = Some(seg.vertical_pos);
+    }
+    let Some(&(tuple, uniform)) = tuples.iter().max_by_key(|(_, count)| *count) else {
+        return false;
+    };
+    let reflowed = paragraphs.len() - uniform;
+    if uniform < MIN_PARAGRAPHS || reflowed * CONTRADICTION_RATIO_DIVISOR > paragraphs.len() {
+        return false;
+    }
+
+    let mut contradicting = 0usize;
+    for (index, para) in paragraphs.iter().enumerate() {
+        let [seg] = para.line_segs.as_slice() else {
+            continue;
+        };
+        if tuple_of(seg) != tuple {
+            continue;
+        }
+        let step = seg.line_height.saturating_add(seg.line_spacing);
 
         let max_fs = para
             .char_shapes
@@ -132,7 +159,7 @@ pub(crate) fn stored_line_ladder_is_uniform_filler(
         }
     }
 
-    contradicting * CONTRADICTION_RATIO_DIVISOR >= paragraphs.len()
+    contradicting * CONTRADICTION_RATIO_DIVISOR >= uniform
 }
 
 /// [#8474] 단 맨 위 문단의 저장 첫 줄이 증언하는 쪽 위 간격(px).

@@ -2030,7 +2030,9 @@ pub(crate) fn paragraph_source_line_metrics_need_reflow(
 ///
 /// 판정이 참이면 호출자는 (1) 줄 metrics 를 저장값이 아니라 글꼴·문단 스타일에서
 /// 다시 뽑고, (2) `vertical_pos` 앵커 스냅을 끈다. 원본 IR 은 건드리지 않는다.
-pub(crate) use stored_line_ladder::stored_line_ladder_is_uniform_filler;
+pub(crate) use stored_line_ladder::{
+    has_declared_fragment_boundary, stored_line_ladder_is_uniform_filler,
+};
 
 /// [#10019] 저장 줄의 전진이 같은 문단 다음 저장 줄의 vpos 로 입증되는가.
 ///
