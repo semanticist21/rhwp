@@ -35,6 +35,19 @@ pub struct CellGrid {
     pub cell: i32,
 }
 
+/// 편집 이동으로 흐름에 이은 저장 쪽 좌표의 원본. `recalculate_section_vpos` 만 만들고 쓴다.
+#[derive(Debug, Clone)]
+pub struct FlowedStoredOrigin {
+    /// 흐름에 잇기 전 줄마다의 `(text_start, vertical_pos)`.
+    pub lines: Vec<(u32, i32)>,
+    /// 흐름에 이으며 걷어 낸 HWP3 합성 쪽 나눔. 복원할 때 되살린다.
+    pub synthesized_page_break: bool,
+    /// 원래 흐름 자리까지 남은 이동량. 앞 편집이 민 만큼이며 되돌리는 이동을 더해 0이 되면 복원한다.
+    pub pending_shift: i32,
+    /// 이 기록이 마지막으로 본 첫 줄 vpos. 다른 경로가 줄을 옮겼으면 기록을 버린다.
+    pub flowed_first: i32,
+}
+
 /// 문단 (HWPTAG_PARA_HEADER + 하위 레코드)
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct Paragraph {
@@ -215,6 +228,10 @@ pub struct Paragraph {
     /// 맨 앞이면 저장 사본에만 쪽 원점 vpos를 적는다. 직렬화하지 않는다.
     #[serde(skip_serializing)]
     pub stored_flow_shifted: bool,
+    /// 편집이 본문 바닥을 넘겨 흐름에 이은 이 문단의 저장 쪽 좌표. 같은 이동을 되돌리는
+    /// 편집(되돌리기)이 오면 vpos 재계산이 이 좌표로 되돌린다. 직렬화하지 않는다.
+    #[serde(skip)]
+    pub flowed_stored_origin: Option<FlowedStoredOrigin>,
     /// 이 세션의 편집이 다시 지은 셀 글줄. 파일에서 읽은 줄은 한/글이 쪽 경계에서 나눈
     /// 행의 저장 프레임일 수 있지만, 편집이 지은 줄은 그런 프레임이 아니다. 직렬화하지 않는다.
     #[serde(skip_serializing)]
@@ -1114,6 +1131,7 @@ impl Paragraph {
         // source-position snapshot owned by the replaced rows.
         self.layout_only_fill_lines = 0;
         self.rebuilt_source_line_frame |= self.source_line_seg_vertical_pos.take().is_some();
+        self.flowed_stored_origin = None;
         self.layout_stored_first_origin = None;
         self.layout_rebased_body_axis = false;
         // [#5961] 새로 계산한 줄은 `char_offsets` 와 같은 HWP5 축에서 나온다. 파일에서
@@ -3348,6 +3366,7 @@ impl Paragraph {
             layout_rebased_body_axis: false,
             // 갈라진 문단은 앞 문단의 새 저장 줄에 이어 계산된다.
             stored_flow_shifted: false,
+            flowed_stored_origin: None,
             cell_lines_edited: false,
             layout_cell_grid: None,
             // 새로 계산된 줄은 `char_offsets` 와 같은 HWP5 축에서 나오므로 보정이 없다 (#5961).

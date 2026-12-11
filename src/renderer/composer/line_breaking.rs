@@ -8,7 +8,9 @@ use super::supplemental_clusters::ParagraphMetricScope;
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
 use crate::model::control::{Control, CTRL_CHAR_CODE_UNITS};
 use crate::model::image::Picture;
-use crate::model::paragraph::{CharShapeRef, ColumnBreakType, LineSeg, Paragraph, SpaceMetric};
+use crate::model::paragraph::{
+    CharShapeRef, ColumnBreakType, FlowedStoredOrigin, LineSeg, Paragraph, SpaceMetric,
+};
 use crate::model::style::{Alignment, HeadType, LineSpacingType};
 use crate::renderer::equation_tac_flow::indent_leaves_line_room_hwp;
 use crate::renderer::layout::{
@@ -8589,6 +8591,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
     let mut skipped_unlined = false;
     // start_para 에서 이어지는 변조 구간 안인가 — 구간 뒤 첫 원본 문단에서 false 가 된다.
     let mut in_start_run = true;
+    // 이번 재계산에서 바닥을 넘겨 흐름에 이은 첫 저장 쪽 원점의 편집 이동량.
+    // 그 뒤로 옮긴 문단은 저장 좌표를 기록해 두고, 같은 이동을 되돌리면 복원한다.
+    let mut event_shift: Option<i32> = None;
+    // 저장 좌표로 복원하는 중인 이동량. 기록이 이어지는 동안 같은 이동으로 복원한다.
+    let mut restoring: Option<i32> = None;
+    // 직전 문단을 저장 좌표로 복원했다. 리셋 판별은 그 저장 끝으로 한다.
+    let mut prev_restored = false;
     // 저장 first 가 앞 문단 end + 스타일 gap 을 넘는 정당한 출처: 그 문단이 소유한
     // 문단 기준 자리차지 개체(비-TAC, 위아래)가 첫 글줄을 개체 아래로 민 경우다.
     // 다른 문단의 초과분(TAC 호스트 th 관례, 편집 합성 줄 따위)은 점유가 아니다.
@@ -8632,7 +8641,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         let prev_stored_bound =
             if (prev_idx == Some(start_para) && !is_ignored(start_para)) || prev_is_split_tail {
                 start_stored_end.or(orig_prev_first)
-            } else if prev_modified {
+            } else if prev_modified && !prev_restored {
                 orig_prev_first
             } else {
                 orig_prev_end
@@ -8690,19 +8699,30 @@ pub(crate) fn recalculate_section_vpos_with_start(
         // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다. 파서가 HWP3 자연 쪽
         // 경계에서 승격한 합성 쪽 나눔은 저장 당시 쪽 끝일 뿐이라 같은 옛 경계로 본다. 두면
         // 넘친 앞 문단만 든 쪽이 생기고, 합성 나눔을 쓰지 않는 HWP 저장본과 쪽 수가 갈린다.
-        let stale_reset = is_reset
+        let stale_shift = if is_reset
             && (paragraphs[pi].column_type == ColumnBreakType::None
                 || (paragraphs[pi].column_type == ColumnBreakType::Page
                     && paragraphs[pi].page_break_synthesized))
-            && overflow_bottom.is_some_and(|bottom| {
+        {
+            overflow_bottom.and_then(|bottom| {
                 let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
                     start_stored_end.or(orig_prev_end)
                 } else {
                     orig_prev_end
                 };
-                next_vpos > bottom && stored_prev_end.is_some_and(|end| next_vpos > end)
-            });
-        if stale_reset && paragraphs[pi].page_break_synthesized {
+                stored_prev_end
+                    .filter(|&end| next_vpos > bottom && next_vpos > end)
+                    .map(|end| next_vpos - end)
+            })
+        } else {
+            None
+        };
+        let stale_reset = stale_shift.is_some();
+        if event_shift.is_none() {
+            event_shift = stale_shift;
+        }
+        let dropped_synthesized_break = stale_reset && paragraphs[pi].page_break_synthesized;
+        if dropped_synthesized_break {
             paragraphs[pi].column_type = ColumnBreakType::None;
             paragraphs[pi].page_break_synthesized = false;
         }
@@ -8755,9 +8775,65 @@ pub(crate) fn recalculate_section_vpos_with_start(
             prev_delta
         };
 
+        // 앞 편집이 흐름에 이은 저장 쪽 좌표는 그 이동을 되돌리는 재계산(되돌리기)에서
+        // 원래 저장 좌표로 돌아간다. 흐름에 이은 쪽 원점은 이동만으로 다시 계산할 수 없다.
+        let restore_shift = restoring.unwrap_or(delta);
+        let restore = !para_modified
+            && paragraphs[pi]
+                .flowed_stored_origin
+                .as_ref()
+                .is_some_and(|origin| {
+                    origin.pending_shift.saturating_add(restore_shift) == 0
+                        && origin.flowed_first == current_start
+                        && origin.lines.len() == paragraphs[pi].line_segs.len()
+                        && origin
+                            .lines
+                            .iter()
+                            .zip(&paragraphs[pi].line_segs)
+                            .all(|(&(text_start, _), seg)| text_start == seg.text_start)
+                });
+        if let Some(origin) = restore
+            .then(|| paragraphs[pi].flowed_stored_origin.take())
+            .flatten()
+        {
+            for (seg, &(_, vertical_pos)) in paragraphs[pi].line_segs.iter_mut().zip(&origin.lines)
+            {
+                seg.vertical_pos = vertical_pos;
+            }
+            if origin.synthesized_page_break {
+                paragraphs[pi].column_type = ColumnBreakType::Page;
+                paragraphs[pi].page_break_synthesized = true;
+            }
+            orig_prev_first = paragraphs[pi].line_segs.first().map(|ls| ls.vertical_pos);
+            orig_prev_end = seg_end(&paragraphs[pi]);
+            next_vpos = orig_prev_end.unwrap_or(next_vpos);
+            // 기록 없이 이어지는 뒤 문단은 복원한 끝에서 흐름으로 다시 잇는다.
+            prev_modified = true;
+            prev_restored = true;
+            prev_delta = restore_shift;
+            prev_idx = Some(pi);
+            skipped_unlined = false;
+            in_start_run = false;
+            restoring = Some(restore_shift);
+            continue;
+        }
+        restoring = None;
+
         // 다음 문단의 리셋 감지 기준은 "이동 전(저장)" first/end 로 기록한다.
         let orig_first = current_start;
         let orig_end = seg_end(&paragraphs[pi]);
+        // 흐름에 잇기 전 저장 좌표. 이번 재계산이 저장 쪽 원점을 흐름에 이으면 기록한다.
+        let stored_lines: Option<Vec<(u32, i32)>> = (delta != 0
+            && !para_modified
+            && overflow_bottom.is_some()
+            && paragraphs[pi].flowed_stored_origin.is_none())
+        .then(|| {
+            paragraphs[pi]
+                .line_segs
+                .iter()
+                .map(|ls| (ls.text_start, ls.vertical_pos))
+                .collect()
+        });
 
         let mut tail_delta = delta;
         if delta != 0 {
@@ -8773,6 +8849,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
                     let moved_end = saved_line_end.map_or(0, |end| end.saturating_add(tail_delta));
                     if overflow_bottom.is_some_and(|bottom| tail_delta > 0 && moved_end > bottom) {
                         // 앞 줄이 바닥을 넘었으면 문단 안 쪽 원점도 흐름에 잇는다.
+                        event_shift.get_or_insert(tail_delta);
                         tail_delta = moved_end - seg.vertical_pos;
                     } else {
                         tail_delta = 0;
@@ -8784,6 +8861,32 @@ pub(crate) fn recalculate_section_vpos_with_start(
             }
         }
 
+        // 저장 좌표 기록: 고친 문단은 버리고, 기록이 있는 문단은 남은 이동량을 갱신하고,
+        // 이번에 흐름에 이은 문단은 새로 기록한다.
+        let moved_first = paragraphs[pi].line_segs[0].vertical_pos;
+        let paragraph = &mut paragraphs[pi];
+        paragraph.flowed_stored_origin = match paragraph.flowed_stored_origin.take() {
+            _ if para_modified => None,
+            Some(mut origin) if origin.flowed_first == current_start => {
+                origin.pending_shift = origin
+                    .pending_shift
+                    .saturating_add(moved_first.saturating_sub(current_start));
+                origin.flowed_first = moved_first;
+                Some(origin)
+            }
+            // 다른 경로가 줄을 옮긴 기록은 더 이상 이 줄의 원본이 아니다.
+            Some(_) => None,
+            None => event_shift
+                .zip(stored_lines)
+                .filter(|_| moved_first != current_start)
+                .map(|(pending_shift, lines)| FlowedStoredOrigin {
+                    lines,
+                    synthesized_page_break: dropped_synthesized_break,
+                    pending_shift,
+                    flowed_first: moved_first,
+                }),
+        };
+
         // 다음 문단의 시작 vpos 계산 (이동 후 end = 저장 end + delta)
         if let Some(end) = orig_end {
             next_vpos = end.saturating_add(tail_delta);
@@ -8791,6 +8894,7 @@ pub(crate) fn recalculate_section_vpos_with_start(
         orig_prev_first = Some(orig_first);
         orig_prev_end = orig_end;
         prev_modified = para_modified;
+        prev_restored = false;
         prev_delta = tail_delta;
         prev_idx = Some(pi);
         skipped_unlined = false;

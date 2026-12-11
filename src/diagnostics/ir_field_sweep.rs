@@ -669,6 +669,8 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         cell_format_vpos_dirty: _,
         cell_vpos_reset: _,
         stored_flow_shifted: _,
+        // 편집 이동 되돌리기용 저장 좌표 기록 — 조판 전용, 비교 대상 아님.
+        flowed_stored_origin: _,
         cell_lines_edited: _,
         // 행 메트릭의 출처와 계산한 번호는 직렬화 원문에 없는 파생값이다.
         layout_space_metrics: _,
