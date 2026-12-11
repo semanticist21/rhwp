@@ -422,6 +422,12 @@ impl TypesetState {
             .remove(&index)
             .unwrap_or(0)
     }
+    pub(in crate::renderer::typeset) fn record_routed_band_ladder(
+        &mut self,
+        ladder: (usize, i32, f64, f64),
+    ) {
+        self.data.routed_band_ladder = Some(ladder);
+    }
     pub(in crate::renderer::typeset) fn add_routed_block_band(
         &mut self,
         band: VisibleFloatExclusion,

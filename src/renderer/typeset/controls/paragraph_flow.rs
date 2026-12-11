@@ -600,18 +600,27 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                             block_table_flow_bottom
                                 .map_or(st.current_height, |b| b.max(st.current_height)),
                         );
-                    } else if let Some(band) = routed_band_past_body(
-                        st,
+                    } else if let Some((band, host_vpos)) = routed_band(
                         paragraphs_all,
                         para_idx,
                         table,
                         table_para_start_height,
                         engine.dpi,
                     ) {
-                        // 흐름은 사다리를 따라 표 앞 줄 끝으로 돌아가지만, 띠가 본문 바닥을 넘으면
-                        // 띠 아래로 돈 줄의 저장 자리도 본문 밖이라 뒤 문단 스냅이 거절된다. 띠를
-                        // 남겨 그 줄들이 띠 안 순차 자리 대신 다음 쪽으로 가게 한다.
-                        st.add_routed_block_band(band);
+                        // 흐름은 사다리를 따라 표 앞 줄 끝으로 돌아가 띠 안에 남는다. 띠 아래 저장
+                        // 줄의 자리를 잴 축을 남겨, 뒤 문단 스냅이 본문 밖이라 거절돼도 띠 안 순차
+                        // 자리로 떨어지지 않게 한다.
+                        st.record_routed_band_ladder((
+                            para_idx,
+                            host_vpos,
+                            table_para_start_height + fmt.spacing_before,
+                            band.bottom,
+                        ));
+                        // 띠가 본문 바닥을 넘으면 띠 아래로 돈 줄은 모두 다음 쪽이다. 띠를 남겨
+                        // 띠에 닿는 뒤 줄을 다음 쪽으로 보낸다.
+                        if band.bottom > st.available_height() {
+                            st.add_routed_block_band(band);
+                        }
                     }
                 }
 
@@ -729,27 +738,25 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     Ok(())
 }
 
-/// 사다리가 돌아 흐르는 블록 표의 띠(앵커 문단 시작 + 세로 오프셋부터 바깥 여백까지)가
-/// 현재 단의 본문 바닥을 넘으면 그 띠를 돌려준다. 띠 안에 끝나면 뒤 문단 저장 스냅이
-/// 띠 아래 자리를 그대로 이으므로 아무것도 남기지 않는다.
-fn routed_band_past_body(
-    st: &TypesetState,
+/// 사다리가 돌아 흐르는 블록 표의 띠(앵커 문단 시작 + 세로 오프셋부터 바깥 여백까지)와
+/// host 첫 저장 줄의 vpos 를 돌려준다.
+fn routed_band(
     paragraphs: &[Paragraph],
     para_idx: usize,
     table: &crate::model::table::Table,
     host_top: f64,
     dpi: f64,
-) -> Option<super::super::VisibleFloatExclusion> {
+) -> Option<(super::super::VisibleFloatExclusion, i32)> {
     use crate::model::shape::{TextWrap, VertRelTo};
     use crate::renderer::{float_placement::signed_hwpunit, hwpunit_to_px};
     // 사다리 판정이 저장 줄로 띠를 돈다고 본 표(문단 기준 위아래 배치, 저장 host 줄)만 다룬다.
     // 쪽·종이 기준이나 다른 배치, 합성 줄은 판정 없이 사다리를 따르는 경로라 띠를 남기지 않는다.
+    let host_line = paragraphs
+        .get(para_idx)
+        .and_then(|host| host.line_segs.first())
+        .filter(|line| !crate::renderer::typeset::is_synthetic_line_seg(line))?;
     if table.common.vert_rel_to != VertRelTo::Para
         || table.common.text_wrap != TextWrap::TopAndBottom
-        || paragraphs
-            .get(para_idx)
-            .and_then(|host| host.line_segs.first())
-            .is_none_or(crate::renderer::typeset::is_synthetic_line_seg)
     {
         return None;
     }
@@ -764,11 +771,14 @@ fn routed_band_past_body(
             .ok()?,
             dpi,
         );
-    (bottom > st.available_height()).then_some(super::super::VisibleFloatExclusion {
-        para_index: para_idx,
-        top,
-        bottom,
-    })
+    Some((
+        super::super::VisibleFloatExclusion {
+            para_index: para_idx,
+            top,
+            bottom,
+        },
+        host_line.vertical_pos,
+    ))
 }
 
 /// 저장 사다리가 이 블록 표(글 위아래, 문단 기준)를 돌아 흐르는가 — 뒤 문단의 저장 줄이

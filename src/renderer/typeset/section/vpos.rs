@@ -348,6 +348,28 @@ impl TypesetEngine {
                 y = st.current_height;
             }
         }
+        // 저장 사다리가 돌아 흐르는 블록 표 뒤에서는 흐름이 host 줄 끝으로 되감겨 띠 안에 있다.
+        // 이 문단의 저장 줄이 띠 아래에 있으면 그 자리가 이 문단의 자리다 — 스냅이 본문 밖이라
+        // 거절돼도 띠 안 순차 자리에 두면 띠 아래로 돈 앞 줄과 겹치고 그리기는 본문 밖으로 간다.
+        // 본문 밖 자리는 그대로 넘쳐 다음 쪽으로 간다.
+        if let Some((host, host_vpos, host_top, band_bottom)) = st.routed_band_ladder {
+            let stored_top = paragraphs
+                .get(para_idx)
+                .and_then(|para| para.line_segs.first())
+                .filter(|line| {
+                    host < para_idx
+                        && line.vertical_pos >= host_vpos
+                        && !crate::renderer::typeset::is_synthetic_line_seg(line)
+                })
+                .map(|line| {
+                    host_top
+                        + crate::renderer::hwpunit_to_px(line.vertical_pos - host_vpos, self.dpi)
+                        - spacing_before_px
+                });
+            if y < band_bottom && stored_top.is_some_and(|top| top >= band_bottom) {
+                y = stored_top.unwrap_or(y);
+            }
+        }
         // 페이지 배분이 확정한 단 상대 흐름 경계는 배치도 그대로 소비한다.
         // 앞 문단을 완전히 수용한 같은 단에서 다음 시작으로 이동했으면 그
         // 위치가 앞 문단의 흐름 끝이다. 글자 유무·TAC·개체 조합으로 저장 줄을
