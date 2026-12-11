@@ -122,6 +122,7 @@ impl DocumentCore {
     /// 한컴은 행을 넣거나 지우면 그 표 줄 높이와 뒤 문단 vpos를 함께 다시 적는다. 행 삽입이 옛
     /// 높이를 남기면 저장 줄을 따르는 조판(HWP3 원본·그 HWPX 저장본)은 커진 표를 옛 높이로
     /// 앞 쪽에 끼우고, 표 높이와 어긋난 줄은 이후 행 삭제도 표의 줄로 보지 않는다.
+    /// 문단 기준 위아래 배치 표는 표 아래에 저장된 줄과 뒤 문단 vpos를 높이 차이만큼 옮긴다.
     fn edit_rows_keeping_owned_tac_line(
         &mut self,
         section_idx: usize,
@@ -155,8 +156,36 @@ impl DocumentCore {
                 reflow_overflowed_pages: true,
             })
         });
+        // 문단 기준 위아래 배치 표는 줄을 소유하지 않고, 표 아래 저장 줄과 뒤 문단 vpos가 옛
+        // 표 아래 끝을 담는다. 높이가 바뀐 만큼 그 줄들을 옮겨야 재열기 조판이 표와 겹치지 않는다.
+        let block_height = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|section| section.paragraphs.get(parent_para_idx))
+            .and_then(|parent| match parent.controls.get(control_idx) {
+                Some(Control::Table(table)) if !table.common.treat_as_char => {
+                    Some(i64::from(table.common.height))
+                }
+                _ => None,
+            });
         let counts =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
+        if let Some(declared) = block_height {
+            let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+            if let Some(Control::Table(table)) =
+                paragraphs[parent_para_idx].controls.get(control_idx)
+            {
+                let height = i64::from(table.common.height);
+                crate::document_core::tac_host_rows::move_block_below(
+                    paragraphs,
+                    parent_para_idx,
+                    control_idx,
+                    declared,
+                    height,
+                );
+            }
+        }
 
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         if let Some(start) = stored_start {
