@@ -17,8 +17,11 @@ pub(super) fn include_dependent_page_frames(
             && !paragraph.stored_text_partition_is_dirty()
             && !paragraph.cell_format_vpos_dirty
             && paragraph.line_segs.first().is_some_and(|line| {
+                // 한컴은 구역 정의만 든 쪽 나눔 문단을 0높이 줄로 쪽 맨 위(0)에 저장한다.
+                // 그 원점도 새 쪽의 저장 좌표다. 놓치면 한 문단의 줄 합성이 구역 끝까지
+                // 모든 쪽의 저장 좌표를 다시 누적한다(issue2019 서식: 18쪽 → 30쪽).
                 line.text_start == 0
-                    && line.line_height > 0
+                    && (line.line_height > 0 || line.vertical_pos == 0)
                     && (0..body_height).contains(&line.vertical_pos)
                     && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
             });
