@@ -1,4 +1,5 @@
-//! 구판 자체 변환 HWPX의 현재 줄 문맥과 물리 조각 소유를 검증한다.
+//! 관계형 회귀: 구판 자체 변환 HWPX의 현재 줄 문맥과 물리 조각 소유를 검증한다.
+//! 주석 갱신: 2026-12-12 02:10 KST(직전 파일 변경 3e02fe2749, 2026-10-25 22:58:32 +0900). 다시 저장 쪽 수 검사 추가, 새 시각 측정 없음.
 //!
 //! 원본: samples/issue1891/80168_regulatory_analysis.hwpx.
 //! 독립 기준: pdf/issue1891/80168_regulatory_analysis-hwpx-2020.pdf 전156쪽.
@@ -341,5 +342,39 @@ fn completed_table_edges_follow_independent_print_within_two_css_pixels() {
                 "p{page} 문단{paragraph} 테두리{edge}: 독립 Print {expected}px, 실제 {observed}px"
             );
         }
+    }
+}
+
+/// 구판 자체 변환본을 편집 없이 다시 저장해도 저장 줄과 여백은 그대로다. rhwp 는 저장할 때
+/// HWP5-origin 마커를 문단 축 값으로 올리므로, 다시 연 사본도 구판 여백 줄 출처를 이어 받아
+/// 원본처럼 이전 여백으로 줄을 인증해야 한다 — 종전에는 HWPX·HWP 사본 모두 157쪽이 됐다.
+#[test]
+fn resaved_legacy_copy_keeps_the_previous_margin_frame() {
+    let bytes = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(INPUT)).unwrap();
+    let original = rhwp::document_core::DocumentCore::from_bytes(&bytes).unwrap();
+    let pages = original.page_count();
+    for (format, saved) in [
+        ("hwpx", original.export_hwpx_native().unwrap()),
+        ("hwp", original.export_hwp_native().unwrap()),
+    ] {
+        let reopened = rhwp::document_core::DocumentCore::from_bytes(&saved).unwrap();
+        assert!(
+            reopened.document().legacy_margin_lines(),
+            "{format}: 출처 보존"
+        );
+        assert_eq!(reopened.page_count(), pages, "{format}: 쪽 수");
+        // 다시 연 사본을 다른 형식으로 저장해도 같다. HWP 에서 쓴 HWPX 의 `default` 여백은
+        // 현재 저장값이라 구판 writer 값으로 읽으면 이전 여백이 절반이 된다.
+        let resaved = if format == "hwp" {
+            reopened.export_hwpx_native().unwrap()
+        } else {
+            reopened.export_hwp_native().unwrap()
+        };
+        let again = rhwp::document_core::DocumentCore::from_bytes(&resaved).unwrap();
+        assert!(
+            again.document().legacy_margin_lines(),
+            "{format} 다시 저장: 출처 보존"
+        );
+        assert_eq!(again.page_count(), pages, "{format} 다시 저장: 쪽 수");
     }
 }

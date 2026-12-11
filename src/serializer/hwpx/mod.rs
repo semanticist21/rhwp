@@ -604,6 +604,9 @@ where
             b"1",
         )?;
     }
+    if doc.legacy_margin_lines() {
+        z.write_deflated(crate::model::document::LEGACY_MARGIN_LINES_HWPX_PATH, b"1")?;
+    }
 
     // 참조 정합성 단언 (Stage 1+)
     ctx.try_assert_all_refs_resolved(storage)?;

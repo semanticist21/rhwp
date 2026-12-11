@@ -7427,17 +7427,15 @@ impl DocumentCore {
                 && !profile.legacy_hwp3_stored_geometry();
             let stored_word_tails = if !profile.session_edited() {
                 // 구판 자체 변환본은 원 HWP의 줄을 보존했지만 XML 1.2의
-                // 여백 단위는 달라졌다. marker 2 이후와 한컴 원본은 제외한다.
-                let previous_margins = if self
-                    .document
-                    .hwpx_aux_entry(crate::model::document::HWP5_ORIGIN_HWPX_MARKER_PATH)
-                    == Some(b"1")
-                    && self.document.doc_info.hwpml_version.as_deref() == Some("1.2")
-                {
+                // 여백 단위는 달라졌다. 그 문서를 rhwp 가 다시 저장한 사본도 같은 줄이다.
+                // marker 2 이후의 새 변환본과 한컴 원본은 제외한다.
+                let previous_margins = if self.document.legacy_margin_lines() {
                     crate::renderer::composer::stored_margin_context::previous_margin_styles_with_storage(
                         &self.document.doc_info,
                         &self.styles,
-                        self.dpi, storage,
+                        self.dpi,
+                        self.document.legacy_margin_writer(),
+                        storage,
                     )?
                 } else {
                     None

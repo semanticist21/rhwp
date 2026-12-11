@@ -15,12 +15,21 @@ fn trace_margin_context(source: &Paragraph) -> bool {
 /// 구판 writer의 fallback 원본을 공통 여백 해석기로 복원한다.
 /// 출처가 없는 이전 판본은 기존 2배 저장 단위 계약을 유지한다.
 /// px 값을 배로 늘리면 하위 단위 비트가 CHAR인 음수 값의 의미가 달라진다.
+/// `old_writer_fallback` 이 거짓이면(구판 사본을 지금 rhwp 가 다시 쓴 HWPX) `default` 는
+/// 현재 저장값이라 구판 값이 아니다. 그때는 2배 저장 단위 계약으로 되돌린다.
 pub(crate) fn previous_margin_styles(
     doc_info: &crate::model::document::DocInfo,
     current: &ResolvedStyleSet,
     dpi: f64,
+    old_writer_fallback: bool,
 ) -> Option<ResolvedStyleSet> {
-    match previous_margin_styles_with_storage(doc_info, current, dpi, &crate::storage::Unbounded) {
+    match previous_margin_styles_with_storage(
+        doc_info,
+        current,
+        dpi,
+        old_writer_fallback,
+        &crate::storage::Unbounded,
+    ) {
         Ok(value) => value,
         Err(never) => match never {},
     }
@@ -29,6 +38,7 @@ pub(crate) fn previous_margin_styles_with_storage<S: crate::storage::Storage>(
     doc_info: &crate::model::document::DocInfo,
     current: &ResolvedStyleSet,
     dpi: f64,
+    old_writer_fallback: bool,
     storage: &S,
 ) -> Result<Option<ResolvedStyleSet>, S::Error> {
     crate::storage::with_optional(|failure| {
@@ -38,7 +48,10 @@ pub(crate) fn previous_margin_styles_with_storage<S: crate::storage::Storage>(
         let mut previous =
             crate::storage::optional(crate::storage::try_clone(current, storage), failure)?;
         for (raw, style) in doc_info.para_shapes.iter().zip(&mut previous.para_styles) {
-            let [left, right, indent] = match raw.hwpx_default_horizontal_margins {
+            let [left, right, indent] = match raw
+                .hwpx_default_horizontal_margins
+                .filter(|_| old_writer_fallback)
+            {
                 Some(margins) => margins,
                 None => [
                     raw.margin_left.checked_mul(2)?,

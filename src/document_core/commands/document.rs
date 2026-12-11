@@ -4103,6 +4103,18 @@ impl DocumentCore {
                 false,
                 &crate::storage::Unbounded,
             );
+            // 구판 표지(`1`)를 문단 축 값으로 올리기 전에 그 표지가 증언하던 구판 여백 줄 출처를 남긴다.
+            if doc.legacy_margin_lines()
+                && !doc
+                    .hwpx_aux_entries
+                    .iter()
+                    .any(|(path, _)| path == crate::model::document::LEGACY_MARGIN_LINES_HWPX_PATH)
+            {
+                doc.hwpx_aux_entries.push((
+                    crate::model::document::LEGACY_MARGIN_LINES_HWPX_PATH.to_string(),
+                    b"1".to_vec(),
+                ));
+            }
             if let Some((_, value)) = doc
                 .hwpx_aux_entries
                 .iter_mut()

@@ -22,6 +22,14 @@ pub const HWP5_ORIGIN_HWPX_MARKER_PATH: &str = "META-INF/rhwp-hwp5-origin";
 /// 한컴에서 다시 저장하면 두 마커가 모두 사라져 한컴 정수 규칙을 따른다.
 pub const RHWP_BYTE_ALPHA_HWPX_MARKER_PATH: &str = "META-INF/rhwp-byte-alpha";
 
+/// 구판 rhwp(HWP5-origin 마커 `1`, xmlVersion 1.2)가 원 HWP의 저장 줄을 옮기며 여백만 다른 단위로
+/// 쓴 문서라는 출처. 그 저장 줄은 이전 여백으로 지은 줄이라 이전 여백으로 인증해 현재 여백으로
+/// 다시 짠다(`stored_margin_context`). rhwp 가 다시 저장하면 마커는 문단 축 값으로 올라가지만
+/// 저장 줄과 여백은 그대로이므로, 이 출처를 HWPX 보조 엔트리·HWP 스트림으로 이어 적는다
+/// (80168: 연 그대로 저장해 다시 열면 156쪽 → 157쪽).
+pub const LEGACY_MARGIN_LINES_HWPX_PATH: &str = "META-INF/rhwp-legacy-margin-lines";
+pub const LEGACY_MARGIN_LINES_STREAM_PATH: &str = "/RhwpLegacyMarginLines";
+
 /// 제어 슬롯을 포함하는 문단 UTF-16 축으로 LineSeg를 저장하는 생산자 계약.
 /// 이전 `1` 산출물의 축 해석은 읽기 호환 경로에서 유지한다.
 pub const HWP5_ORIGIN_HWPX_PARAGRAPH_AXIS: &[u8] = b"2:paragraph-utf16";
@@ -650,6 +658,23 @@ impl Document {
         });
         self.hwpx_aux_entries
             .retain(|(path, _)| !path.starts_with("Preview/"));
+    }
+
+    /// 구판 rhwp 가 직접 쓴 HWPX(마커 "1"·HWPML 1.2)인가. 이 파일의 `default` 여백만
+    /// 구판 writer 의 값이고, 그 사본을 지금 rhwp 가 다시 쓴 `default` 는 현재 저장값이다.
+    pub fn legacy_margin_writer(&self) -> bool {
+        self.hwpx_aux_entry(HWP5_ORIGIN_HWPX_MARKER_PATH) == Some(b"1")
+            && self.doc_info.hwpml_version.as_deref() == Some("1.2")
+    }
+
+    /// 저장 줄이 구판 rhwp 의 이전 여백으로 지은 줄인가([`LEGACY_MARGIN_LINES_HWPX_PATH`]).
+    pub fn legacy_margin_lines(&self) -> bool {
+        self.legacy_margin_writer()
+            || self.hwpx_aux_entry(LEGACY_MARGIN_LINES_HWPX_PATH) == Some(b"1")
+            || self
+                .extra_streams
+                .iter()
+                .any(|(path, value)| path == LEGACY_MARGIN_LINES_STREAM_PATH && value == b"1")
     }
 
     /// HWPX 원본 보조 엔트리를 경로로 조회한다.

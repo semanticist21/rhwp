@@ -585,6 +585,10 @@ where
             b"1".to_vec(),
         ));
     }
+    let path = crate::model::document::LEGACY_MARGIN_LINES_STREAM_PATH;
+    if doc.legacy_margin_lines() && !extra_streams.iter().any(|(stream, _)| stream == path) {
+        extra_streams.push((path.to_string(), b"1".to_vec()));
+    }
     extra_streams.retain(|(path, _)| path != crate::model::native_font_program::HWP_STREAM);
     if let Some(bytes) = crate::model::native_font_program::encode_with_storage(
         &doc.doc_info,
