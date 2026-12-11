@@ -4653,6 +4653,9 @@ pub(super) fn remeasured_equation_start_row(para: &Paragraph) -> Option<usize> {
 /// 글앞/글뒤 비-TAC 표는 종이층에 놓여 줄 폭도 세로 밴드도 소비하지 않는다.
 /// 저장 줄 없는 문단에서 이 표만 가진 host 의 줄바꿈은 글자 폭이 정한다.
 /// 같은 종이층의 글앞/글뒤 그림·도형도 줄 폭에 중립이라 함께 둘 수 있다.
+/// 각주는 본문이 단 아래에 따로 놓이고 참조 번호만 줄 폭을 쓰므로 함께 둘 수 있다
+/// (`supports_cached_body_frame_controls` 와 같은 축). 사양하면 각주를 넣은 host 를 HWPX 로
+/// 다시 열 때 45자 합성 줄바꿈이 남아 한 줄 글이 두 줄이 된다.
 pub(super) fn supports_overlay_table_frame_controls(para: &Paragraph) -> bool {
     let is_overlay = |common: &crate::model::shape::CommonObjAttr| {
         !common.treat_as_char
@@ -4670,6 +4673,7 @@ pub(super) fn supports_overlay_table_frame_controls(para: &Paragraph) -> bool {
             }
             Control::Picture(pic) if is_overlay(&pic.common) => {}
             Control::Shape(shape) if is_overlay(shape.common()) => {}
+            Control::Footnote(_) => {}
             other if control_is_width_neutral_marker(other) => {}
             _ => return false,
         }
@@ -4680,7 +4684,7 @@ pub(super) fn supports_overlay_table_frame_controls(para: &Paragraph) -> bool {
 /// 표 없이 글앞/글뒤 그림·도형만 가진 저장 줄 없는 host.
 ///
 /// 같은 종이층 개체라 줄 폭에 중립이다. 개체 없는 저장 줄 없는 문단과 같이 글자만
-/// 실제 폭 프레임으로 조판한다.
+/// 실제 폭 프레임으로 조판한다. 각주는 표 host 와 같은 이유로 함께 둘 수 있다.
 pub(super) fn supports_overlay_shape_frame_controls(para: &Paragraph) -> bool {
     let is_overlay = |common: &crate::model::shape::CommonObjAttr| {
         !common.treat_as_char
@@ -4698,6 +4702,7 @@ pub(super) fn supports_overlay_shape_frame_controls(para: &Paragraph) -> bool {
         match control {
             Control::Picture(pic) if is_overlay(&pic.common) => overlay_objects += 1,
             Control::Shape(shape) if is_overlay(shape.common()) => overlay_objects += 1,
+            Control::Footnote(_) => {}
             other if control_is_width_neutral_marker(other) => {}
             _ => return false,
         }
