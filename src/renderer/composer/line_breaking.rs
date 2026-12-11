@@ -8431,6 +8431,31 @@ pub(crate) fn recalculate_section_vpos(
         SectionReflowStart {
             previous: start_stored_end.into(),
             retained_origin: None,
+            reflow_overflowed_pages: true,
+        },
+        styles,
+        dpi,
+        is_hwp3_variant,
+    );
+}
+
+/// 로드·명시적 줄 재구성용 재계산. 편집이 아니므로 저장 쪽 원점을 그대로 둔다.
+pub(crate) fn recalculate_loaded_section_vpos(
+    paragraphs: &mut [Paragraph],
+    start_para: usize,
+    start_stored_end: Option<i32>,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    recalculate_section_vpos_with_start(
+        paragraphs,
+        start_para,
+        None,
+        SectionReflowStart {
+            previous: start_stored_end.into(),
+            retained_origin: None,
+            reflow_overflowed_pages: false,
         },
         styles,
         dpi,
@@ -8441,6 +8466,32 @@ pub(crate) fn recalculate_section_vpos(
 pub(crate) struct SectionReflowStart {
     pub(crate) previous: ParagraphFlowState,
     pub(crate) retained_origin: Option<i32>,
+    /// 편집이 흐름을 본문 바닥 너머로 민 쪽의 저장 원점을 흐름에 잇는다.
+    pub(crate) reflow_overflowed_pages: bool,
+}
+
+/// 한 단 가로쓰기 본문 구역의 본문 높이(HWPUNIT). 구역 정의가 없는 문단 목록(셀·글상자)이나
+/// 다단·세로쓰기 구역은 저장 원점이 단 경계일 수 있어 None이다.
+fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32> {
+    if paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.controls)
+        .any(|control| matches!(control, Control::ColumnDef(def) if def.column_count > 1))
+    {
+        return None;
+    }
+    paragraphs
+        .first()?
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::SectionDef(def) if def.page_def.body_text_direction == 0 => Some(
+                crate::model::page::PageAreas::from_page_def(&def.page_def)
+                    .body_area
+                    .height(),
+            ),
+            _ => None,
+        })
 }
 
 pub(crate) fn recalculate_section_vpos_with_start(
@@ -8457,6 +8508,13 @@ pub(crate) fn recalculate_section_vpos_with_start(
     if paragraphs.is_empty() || start_para >= paragraphs.len() {
         return;
     }
+    // 한컴은 위에서 넣은 내용만큼 뒤 쪽을 다시 흘린다. 편집으로 옮긴 줄이 본문 바닥을 넘으면
+    // 그 뒤 저장 쪽 원점(되감김)은 옛 쪽 경계일 뿐이므로 보존하지 않고 흐름에 잇는다.
+    // 바닥 안에 머문 이동은 옛 경계가 그대로 맞으므로 종전처럼 보존한다.
+    let overflow_bottom = start
+        .reflow_overflowed_pages
+        .then(|| single_column_body_height(paragraphs))
+        .flatten();
 
     // 문단 경계 gap (HWPUNIT) = 앞 문단 spacing_after + 뒤 문단 spacing_before.
     // recalculate_cell_paragraph_vpos 의 boundary_gaps 와 동일 산식.
@@ -8616,7 +8674,24 @@ pub(crate) fn recalculate_section_vpos_with_start(
             });
         let retained_start =
             pi == start_para && !is_ignored(pi) && start.retained_origin == Some(current_start);
-        let delta = if is_reset || follows_stored_float || retained_start {
+        // 편집이 앞 문단을 아래로 밀어 바닥을 넘겼으면 이 저장 쪽 원점은 옛 경계다.
+        // 명시적 쪽·단·구역 나눔은 내용 이동과 무관하므로 그대로 둔다.
+        let stale_reset = is_reset
+            && paragraphs[pi].column_type == ColumnBreakType::None
+            && overflow_bottom.is_some_and(|bottom| {
+                let stored_prev_end = if prev_idx == Some(start_para) && !is_ignored(start_para) {
+                    start_stored_end.or(orig_prev_end)
+                } else {
+                    orig_prev_end
+                };
+                next_vpos > bottom && stored_prev_end.is_some_and(|end| next_vpos > end)
+            });
+        let delta = if stale_reset {
+            let gap = prev_idx
+                .map(|pp| boundary_gap(&paragraphs[pp], &paragraphs[pi]))
+                .unwrap_or(0);
+            next_vpos.saturating_add(gap) - current_start
+        } else if is_reset || follows_stored_float || retained_start {
             // 단/쪽 리셋 또는 편집한 글줄의 표 끝 원점은 저장 좌표를 유지한다.
             0
         } else if let Some(delta) = bridge_delta {
@@ -8675,11 +8750,17 @@ pub(crate) fn recalculate_section_vpos_with_start(
                     && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                     && saved_line_end.is_some_and(|end| seg.vertical_pos < end)
                 {
-                    tail_delta = 0;
-                    break;
+                    let moved_end = saved_line_end.map_or(0, |end| end.saturating_add(tail_delta));
+                    if overflow_bottom.is_some_and(|bottom| tail_delta > 0 && moved_end > bottom) {
+                        // 앞 줄이 바닥을 넘었으면 문단 안 쪽 원점도 흐름에 잇는다.
+                        tail_delta = moved_end - seg.vertical_pos;
+                    } else {
+                        tail_delta = 0;
+                        break;
+                    }
                 }
                 saved_line_end = Some(seg.vertical_pos.saturating_add(seg_advance(seg)));
-                seg.vertical_pos = seg.vertical_pos.saturating_add(delta);
+                seg.vertical_pos = seg.vertical_pos.saturating_add(tail_delta);
             }
         }
 

@@ -211,6 +211,7 @@ impl DocumentCore {
             .then(|| SectionReflowStart {
                 previous: paragraph_flow_end(parent).into(),
                 retained_origin: Some(line.vertical_pos),
+                reflow_overflowed_pages: true,
             })
         });
         let (row_count, col_count) = self.mutate_table_structure(

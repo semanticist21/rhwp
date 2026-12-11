@@ -2457,6 +2457,7 @@ impl DocumentCore {
             SectionReflowStart {
                 previous: stored_end.into(),
                 retained_origin,
+                reflow_overflowed_pages: true,
             },
             &self.styles,
             self.dpi,

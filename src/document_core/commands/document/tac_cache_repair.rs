@@ -124,7 +124,7 @@ pub(super) fn repair(
     dpi: f64,
 ) {
     use crate::renderer::composer::{
-        paragraph_flow_end, recalculate_section_vpos, reflow_line_segs, ParagraphBox,
+        paragraph_flow_end, recalculate_loaded_section_vpos, reflow_line_segs, ParagraphBox,
     };
     let hwp3 = document.layout_profile().hwp3_layout();
     for section in &mut document.sections {
@@ -189,10 +189,9 @@ pub(super) fn repair(
                 continue;
             }
             section.paragraphs[index] = projected;
-            recalculate_section_vpos(
+            recalculate_loaded_section_vpos(
                 &mut section.paragraphs,
                 index,
-                None,
                 original_end,
                 styles,
                 dpi,
