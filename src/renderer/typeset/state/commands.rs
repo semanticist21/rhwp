@@ -422,6 +422,13 @@ impl TypesetState {
             .remove(&index)
             .unwrap_or(0)
     }
+    pub(in crate::renderer::typeset) fn add_routed_block_band(
+        &mut self,
+        band: VisibleFloatExclusion,
+    ) {
+        self.data.visible_float_exclusions.push(band);
+        self.data.routed_block_band = Some(band);
+    }
     pub(in crate::renderer::typeset) fn add_visible_float_exclusion(
         &mut self,
         exclusion: VisibleFloatExclusion,

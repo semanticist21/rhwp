@@ -128,6 +128,7 @@ pub(in crate::renderer::typeset) fn prepare_forced_page_boundary(
                 st, para, fmt, paragraphs, para_idx, dpi,
             )
         })
+        .or_else(|| routed_block_band_break_line(st, para_idx, fmt))
         // full-fit early return보다 앞의 같은 chain에 넣어야 reset tail을 통째로
         // 배치해 separator와 겹치는 우회가 없다.
         .or(native_hwp5_existing_footnote_boundary.map(|boundary| boundary.break_line))
@@ -146,4 +147,25 @@ pub(in crate::renderer::typeset) fn prepare_forced_page_boundary(
         forced_page_break_line,
         anchored_stored_body_reset_line,
     }
+}
+
+/// 앞 문단의 블록 표 띠가 본문 바닥을 넘는데(`routed_block_band`) 이 문단의 뒤 줄이 그 띠에
+/// 닿으면, 그 줄은 띠 아래로 가야 하므로 이 쪽에 둘 수 없다. 띠 위에 든 앞 줄만 이 쪽에 남긴다.
+/// 첫 줄이 띠에 닿는 경우는 문단 시작의 배제 판정이 이미 띠 아래로 보낸다.
+fn routed_block_band_break_line(
+    st: &TypesetState,
+    para_idx: usize,
+    fmt: &FormattedParagraph,
+) -> Option<usize> {
+    let band = st
+        .routed_block_band
+        .filter(|band| band.para_index < para_idx)?;
+    let mut top = st.current_height + fmt.spacing_before;
+    for line in 0..fmt.line_count() {
+        if line > 0 && top < band.bottom && top + fmt.line_heights[line] > band.top + 0.5 {
+            return Some(line);
+        }
+        top += fmt.line_advance(line);
+    }
+    None
 }

@@ -65,6 +65,7 @@ impl TypesetState {
                 on_first_multicolumn_page: false,
                 pending_body_wide_top_reserve: 0.0,
                 visible_float_exclusions: Vec::new(),
+                routed_block_band: None,
                 page_anchored_bands: Vec::new(),
                 page_band_flow_starts: std::collections::HashMap::new(),
                 unstored_square_boxes: Vec::new(),
@@ -1341,6 +1342,7 @@ impl TypesetState {
         }
         self.flush_column_with_storage(storage)?;
         self.data.visible_float_exclusions.clear();
+        self.data.routed_block_band = None;
         self.data.page_anchored_bands.clear();
         if self.data.current_column + 1 < self.data.col_count {
             self.data.current_column += 1;
@@ -1564,6 +1566,7 @@ impl TypesetState {
         self.data.current_zone_layout = None;
         self.data.on_first_multicolumn_page = false;
         self.data.visible_float_exclusions.clear();
+        self.data.routed_block_band = None;
         self.data.page_anchored_bands.clear();
         self.reset_vpos_cursor();
     }

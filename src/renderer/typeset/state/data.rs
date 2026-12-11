@@ -159,6 +159,9 @@ pub(in crate::renderer::typeset) struct StateView {
     pub(in crate::renderer::typeset) pending_body_wide_top_reserve: f64,
     /// visible text host 의 양수 offset 자리차지 표가 후속 문단을 밀어내는 구간.
     pub(in crate::renderer::typeset) visible_float_exclusions: Vec<VisibleFloatExclusion>,
+    /// 저장 사다리가 돌아 흐르는 블록 표 띠가 본문 바닥을 넘을 때 그 띠(단 상대). 띠에 닿는
+    /// 뒤 줄은 띠 아래, 곧 다음 쪽에 놓인다. 단·쪽을 넘기면 지운다.
+    pub(in crate::renderer::typeset) routed_block_band: Option<VisibleFloatExclusion>,
     /// [#7696] 현재 단에 방출된 쪽·종이 기준 자리차지 그림·도형의 세로 밴드(단 상대).
     /// 문단 시작 판정만 이 밴드를 읽는다 — 표·빈 float·쪽 점유 계상은 그대로 둔다.
     pub(in crate::renderer::typeset) page_anchored_bands: Vec<VisibleFloatExclusion>,

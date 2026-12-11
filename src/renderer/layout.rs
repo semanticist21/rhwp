@@ -13872,6 +13872,22 @@ impl LayoutEngine {
                             _ => None,
                         })
                         .map_or(pp_y_in, |floor| pp_y_in.max(floor));
+                    // [#4610 · #4599 ④] 공백-전용 TAC 캐리어의 첫 조각도 통째 문단과 같이 렌더 y만
+                    // 저장 vpos로 되돌린다. 띠 아래로 돈 뒤 줄을 다음 쪽으로 보내 첫 줄만 남은
+                    // 조각이 되어도 그 줄은 표 위 틈에 있다(흐름 전진은 아래에서 보존한다).
+                    let pp_y_in = if *start_line == 0 {
+                        whitespace_tac_carrier_stored_paint_y(
+                            self.profile.get().hwpx_stored_layout(),
+                            para,
+                            comp.as_ref(),
+                            col_area.y,
+                            pp_y_in,
+                            self.dpi,
+                        )
+                        .unwrap_or(pp_y_in)
+                    } else {
+                        pp_y_in
+                    };
                     let fragment_start = col_node.children.len();
                     let pp_y_out = self.layout_partial_paragraph_with_spacing_before(
                         tree,
