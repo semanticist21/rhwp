@@ -4575,6 +4575,7 @@ impl TypesetEngine {
         next_para: Option<&Paragraph>,
         // [#3837] 값이 있는 가장 가까운 앞 문단의 마지막 저장 vpos.
         prev_stored_vpos: Option<i32>,
+        paragraphs: &[Paragraph],
     ) {
         // [Task #1152] 호스트 문단의 intra-paragraph vpos-reset 가드.
         // empty-text host paragraph 가 N controls + N line_segs 1:1 매핑이고,
@@ -5170,8 +5171,19 @@ impl TypesetEngine {
         let saved_tac_table_frame_height =
             stored_tac_table_frame_height(table, self.dpi, table_height);
         let current_page_vpos_base = st.vpos_page_base.unwrap_or(0);
+        // 이 쪽에 저장 줄 없이 새로 짠 문단이 있으면 그 높이는 저장 사다리에 없다. 그 뒤 표 줄의
+        // 저장 vpos는 한컴이 기록한 물리 자리가 아니므로(HWP3에서 온 저장본) 쪽 소유 근거로 쓰지 않는다.
+        let unstored_flow_on_page = st.current_items.iter().any(|item| {
+            matches!(
+                item,
+                PageItem::FullParagraph { .. } | PageItem::PartialParagraph { .. }
+            ) && paragraphs
+                .get(item.para_index())
+                .is_some_and(|paragraph| paragraph.line_segs.is_empty())
+        });
         let saved_tac_table_bottom_fits = !hwpx_rowbreak_tac_missing_owned_line
             && !table_outgrew_saved_row
+            && !unstored_flow_on_page
             && Some(current_page_vpos_base)
                 .and_then(|base| {
                     para.line_segs
