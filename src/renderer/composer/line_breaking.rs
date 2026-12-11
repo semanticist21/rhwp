@@ -8477,7 +8477,7 @@ pub(crate) struct SectionReflowStart {
 
 /// 한 단 가로쓰기 본문 구역의 본문 높이(HWPUNIT). 구역 정의가 없는 문단 목록(셀·글상자)이나
 /// 다단·세로쓰기 구역은 저장 원점이 단 경계일 수 있어 None이다.
-fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32> {
+pub(crate) fn single_column_body_height(paragraphs: &[Paragraph]) -> Option<i32> {
     if paragraphs
         .iter()
         .flat_map(|paragraph| &paragraph.controls)
