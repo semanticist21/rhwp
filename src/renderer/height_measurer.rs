@@ -5030,6 +5030,8 @@ let body_height=match nested_body_heights
                 // 줄높이 누적합 81090 HU, 선언 141785 HU → 조각이 짧아져 잔여 중첩
                 // 행이 렌더에서 탈락)
                 let ladder_intact = crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs);
+                let reflowed_ladder =
+                    crate::renderer::cell_reflowed_vpos_ladder_is_anchored(&cell.paragraphs);
                 // [#5884] 압축-단조 사다리(제3형): 기계 저장 HWPX 는 셀 사다리를
                 // 단조로 두되 중첩 표 높이를 흡수하지 않는다(3090867 외곽 셀:
                 // last_seg_end 185px vs 텍스트+중첩 실측 ~1,060px). intact(단조)
@@ -5151,7 +5153,9 @@ let body_height=match nested_body_heights
                     // additive fallback must not prepend the anchor line again.
                     flow.bottom
                 } else if has_nested_table_in_cell
-                    && (cell_all_no_ls || !ladder_intact || compressed_monotonic_ladder)
+                    && (cell_all_no_ls
+                        || !(ladder_intact || reflowed_ladder)
+                        || compressed_monotonic_ladder)
                 {
                     // [#2148 실험] NO_LS 셀은 vpos 사다리가 없어 nested_bottom 의
                     // para_top(첫 lineseg vpos)=0 → 위 텍스트 문단이 소거된다
@@ -6992,8 +6996,9 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                     .paragraphs
                     .iter()
                     .all(crate::renderer::para_has_no_stored_line_segs);
-                let ladder_collapsed =
-                    !all_no_ls && !crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs);
+                let ladder_collapsed = !all_no_ls
+                    && !crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs)
+                    && !crate::renderer::cell_reflowed_vpos_ladder_is_anchored(&cell.paragraphs);
                 let reflow_block_hosts = all_no_ls && cell.text_direction == 0
                     && cell.paragraphs.iter().any(|p| {
                         crate::renderer::float_placement::reflow_block_table_host_occupied_height(p, 0.0, 0.0).is_some()

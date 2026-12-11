@@ -2814,6 +2814,26 @@ pub(crate) fn cell_vpos_ladder_is_intact(
     })
 }
 
+/// 저장 줄 없는 문단(편집이 다시 지은 줄)이 섞여 [`cell_vpos_ladder_is_intact`]를 통과하지
+/// 못해도, 둘째 이후 문단의 첫 줄 vpos 가 모두 양수이고 칸 전체 vpos 가 되감기지 않으면 칸
+/// 기준 사다리다. 표 경로 편집은 칸 문단의 vpos 를 다시 적으므로 그런 칸이 생긴다.
+///
+/// 배치는 이 칸의 중첩 표 하단을 그 vpos 를 문단 원점으로 잰다
+/// (`calc_nested_controls_bottom_height`, 저장 줄 없는 문단이 있으면 순차 적층을 쓰지 않는다).
+/// 측정이 붕괴 사다리처럼 줄 높이와 표를 따로 더하면 행이 세로 정렬 높이보다 커지고, 표의
+/// 세로 오프셋이 그 여유에 묻혀 가운데 정렬 칸에서 표가 옮긴 만큼의 절반만 내려간다.
+pub(crate) fn cell_reflowed_vpos_ladder_is_anchored(
+    paragraphs: &[crate::model::paragraph::Paragraph],
+) -> bool {
+    paragraphs.iter().any(para_has_no_stored_line_segs)
+        && paragraphs.iter().enumerate().all(|(idx, para)| {
+            para.line_segs
+                .first()
+                .is_some_and(|seg| idx == 0 || seg.vertical_pos > 0)
+        })
+        && stored_cell_monotonic_flow_end_hu(paragraphs).is_some()
+}
+
 /// [#9960] 칸의 저장 vpos 가 단조 증가할 때 흐름의 끝(마지막 줄 끝, HU).
 ///
 /// 같은 vpos 에 놓인 가로 조각들은 한 줄로 보고 그 중 가장 큰 끝을 쓴다. vpos 가
