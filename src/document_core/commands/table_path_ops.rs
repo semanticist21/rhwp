@@ -1269,6 +1269,7 @@ impl DocumentCore {
             }
         }
         let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
+        self.document.sections[section_idx].raw_stream = None;
         let [mut between, mut back_para] =
             super::table_ops::split_table_paragraphs(para_shape, char_shape, back);
         let paras =
@@ -1346,6 +1347,7 @@ impl DocumentCore {
         let declared = i64::from(front.common.height);
         let front_content = self.detached_table_content(&measurer, &front);
         let before = self.path_heights_before(section_idx, parent_para_idx, container, &measurer);
+        self.document.sections[section_idx].raw_stream = None;
         let paras =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
         // 재배치 출처 키는 뒤 표 Box의 자리라 떼어 내기 전에 잰다.

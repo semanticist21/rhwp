@@ -11,7 +11,26 @@ pub fn has_upright_text(shape: &ShapeObject) -> bool {
     let attr = &drawing.shape_attr;
     (attr.rotation_angle != 0 || attr.horz_flip || attr.vert_flip || attr.is_sheared())
         && drawing.text_box.is_some()
-        && !matches!(shape, ShapeObject::Rectangle(rect) if is_positioned_line(rect))
+        && !matches!(shape, ShapeObject::Rectangle(rect)
+            if is_positioned_line(rect) || rectangle_fills_saved_axes(rect))
+}
+
+/// 회전과 역회전이 저장 행렬에서 상쇄되어 최종 축 정렬 프레임을 이미 채운 사각형.
+pub(crate) fn rectangle_fills_saved_axes(rect: &RectangleShape) -> bool {
+    let sa = &rect.drawing.shape_attr;
+    sa.rotation_angle.rem_euclid(360) != 0
+        && sa.has_saved_affine_geometry()
+        && sa.render_b == 0.0
+        && sa.render_c == 0.0
+        && sa.render_sx > 0.0
+        && sa.render_sy > 0.0
+        && !sa.horz_flip
+        && !sa.vert_flip
+        && sa.current_width > 0
+        && sa.current_height > 0
+        && (sa.current_width != rect.common.width || sa.current_height != rect.common.height)
+        && (f64::from(sa.original_width) * sa.render_sx).round() == f64::from(rect.common.width)
+        && (f64::from(sa.original_height) * sa.render_sy).round() == f64::from(rect.common.height)
 }
 
 /// PDF에서 가져온 돌린 글줄. 글줄이 여백 없는 상자의 원본 크기와 같고 상자를 따라 돈다.

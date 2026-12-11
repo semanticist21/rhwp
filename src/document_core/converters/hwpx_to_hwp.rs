@@ -296,6 +296,17 @@ const OOXML_CHART_EXTENSION: &str = "ooxml_chart";
 ///
 /// `chart_switch_fallback` 안쪽은 방문하지 않는다. HWPX 파서는 fallback 안에 또 다른
 /// 차트를 만들지 않고, `fold_hwpx_chart_ole_for_hwp` 가 그 상자를 곧 없앤다.
+/// `export_hwp_native`는 편집한 차트 자신의 첫 글자 장식을 HWP에 남긴다(devel #10052). 접기 전에
+/// 대체 OLE에 그 값을 옮겨 둔다. 어댑터 저장(`export_hwp`)은 대체 OLE의 값을 그대로 쓴다.
+pub(crate) fn keep_chart_drop_caps(doc: &mut Document) {
+    for_each_ole_mut(doc, &mut |ole: &mut OleShape| {
+        let style = ole.common.drop_cap_style;
+        if let Some(fallback) = ole.chart_switch_fallback.as_deref_mut() {
+            fallback.common.drop_cap_style = style;
+        }
+    });
+}
+
 fn for_each_ole_mut(doc: &mut Document, f: &mut dyn FnMut(&mut OleShape)) {
     fn walk_paragraphs(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut OleShape)) {
         for para in paragraphs {
@@ -458,13 +469,16 @@ fn fold_hwpx_chart_ole_for_hwp(doc: &mut Document, report: &mut AdapterReport) {
         match ole.chart_switch_fallback.take() {
             Some(fallback) => {
                 // 편집은 바깥 차트(`<hp:chart>`)에만 닿는다. 대체 OLE 에서는 HWP5 저장소
-                // 참조(bin_data_id·instance_id·rotate_image·drawing_aspect)만 가져오고,
+                // 참조(bin_data_id·instance_id·rotate_image·drawing_aspect)와 첫 글자 장식만 가져오고,
                 // 배치·크기·설명·선·캡션은 바깥 차트 값을 쓴다. 대체 OLE 를 통째로 쓰면
                 // 앱에서 바꾼 설명·선·위치가 HWP 저장에서 사라진다.
                 let chart = std::mem::replace(ole, *fallback);
                 let instance_id = ole.common.instance_id;
+                // 첫 글자 장식은 HWP에 쓰는 대체 OLE 자신의 값을 둔다(devel #10052).
+                let drop_cap_style = ole.common.drop_cap_style;
                 ole.common = chart.common;
                 ole.common.instance_id = instance_id;
+                ole.common.drop_cap_style = drop_cap_style;
                 ole.drawing.border_line = chart.drawing.border_line;
                 // [#4319] 파서가 양쪽 `<hp:caption>` 을 읽는다. 원본 대체 OLE 캡션은 그대로 두고
                 // (화면에서 고친 캡션은 저장 전에 앱이 대체 OLE 에도 적는다), 대체 OLE 에 캡션이

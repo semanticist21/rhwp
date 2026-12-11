@@ -179,7 +179,9 @@ impl DocumentCore {
         if let Some((w, h)) = pic.crop_reference_size() {
             return (i64::from(w), i64::from(h));
         }
-        if let Some((w_px, h_px)) = pixel_size {
+        // HWP 저장이 imgDim 두 축을 모두 0으로 쓴 그림만 렌더러처럼 픽셀에서 잰다. 한 축만 빠진
+        // imgDim은 devel #10047처럼 개체 크기 기준을 둔다.
+        if let Some((w_px, h_px)) = pixel_size.filter(|_| pic.img_dim == (0, 0)) {
             let c = &pic.crop;
             let (sx, sy) = crate::renderer::svg::image_crop_hu_per_px(
                 (c.left, c.top, c.right, c.bottom),

@@ -3283,7 +3283,11 @@ impl DocumentCore {
             self.source_format,
             crate::parser::FileFormat::Pdf | crate::parser::FileFormat::Hwpx
         ) {
-            return self.export_hwp_with_adapter();
+            return match self.try_prepare_hwp_export_snapshot_with(&crate::storage::Unbounded, true)
+            {
+                Ok(snapshot) => snapshot.serialize(),
+                Err(never) => match never {},
+            };
         }
         // [#7114] 어댑터 없는 경로도 같은 저장 프레임을 낸다 — 두 진입점이 다른 조판을
         // 저장하면 «저장본을 다시 열면 배치가 달라진다» 가 경로마다 갈린다.
@@ -3791,6 +3795,15 @@ impl DocumentCore {
         &self,
         storage: &S,
     ) -> Result<HwpExportSnapshot, S::Error> {
+        self.try_prepare_hwp_export_snapshot_with(storage, false)
+    }
+
+    /// `keep_chart_drop_caps`: 차트를 대체 OLE로 접을 때 차트 자신의 첫 글자 장식을 남긴다.
+    fn try_prepare_hwp_export_snapshot_with<S: crate::storage::Storage>(
+        &self,
+        storage: &S,
+        keep_chart_drop_caps: bool,
+    ) -> Result<HwpExportSnapshot, S::Error> {
         use crate::document_core::converters::hwpx_to_hwp::try_convert_if_hwpx_source;
 
         let grown_tables = self.grown_table_heights_with_storage(storage)?;
@@ -3802,6 +3815,9 @@ impl DocumentCore {
         Self::write_nested_row_page_starts(&mut snapshot, &self.nested_row_page_starts());
         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, true, storage)?;
         self.write_laid_out_tab_widths(&mut snapshot);
+        if keep_chart_drop_caps {
+            crate::document_core::converters::hwpx_to_hwp::keep_chart_drop_caps(&mut snapshot);
+        }
         let _report = try_convert_if_hwpx_source(&mut snapshot, self.source_format, storage)?;
         super::header_footer_ops::refresh_header_footer_file_name_fields(
             &mut snapshot,

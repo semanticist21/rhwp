@@ -103,24 +103,6 @@ use crate::model::shape::{HorzAlign, HorzRelTo, TextWrap, VertAlign, VertRelTo};
 use crate::model::style::{Alignment, FillType};
 use crate::renderer::render_normalization::vertical_objects;
 
-/// 회전과 역회전이 저장 행렬에서 상쇄되어 최종 축 정렬 프레임을 이미 채운 사각형.
-fn rectangle_fills_saved_axes(rect: &crate::model::shape::RectangleShape) -> bool {
-    let sa = &rect.drawing.shape_attr;
-    sa.rotation_angle.rem_euclid(360) != 0
-        && sa.has_saved_affine_geometry()
-        && sa.render_b == 0.0
-        && sa.render_c == 0.0
-        && sa.render_sx > 0.0
-        && sa.render_sy > 0.0
-        && !sa.horz_flip
-        && !sa.vert_flip
-        && sa.current_width > 0
-        && sa.current_height > 0
-        && (sa.current_width != rect.common.width || sa.current_height != rect.common.height)
-        && (f64::from(sa.original_width) * sa.render_sx).round() == f64::from(rect.common.width)
-        && (f64::from(sa.original_height) * sa.render_sy).round() == f64::from(rect.common.height)
-}
-
 /// 묶음 자식의 AABB에서 부호 있는 점 좌표 원점과 배율을 복원한다.
 /// 음수 축의 원점은 오른쪽/아래쪽 변이다. 상자·텍스트 소속은 이동하지 않고
 /// 실제 경로 점에만 대칭을 적용하며 비대각 회전은 기존 affine 경로가 담당한다.
@@ -2584,7 +2566,7 @@ impl LayoutEngine {
             let mut transform = extract_shape_transform(shape.shape_attr());
             let rotation_in_frame = match shape {
                 ShapeObject::Line(line) => source_line_frame::owns_axis_rotation(line),
-                ShapeObject::Rectangle(rect) => rectangle_fills_saved_axes(rect),
+                ShapeObject::Rectangle(rect) => turned_text_box::rectangle_fills_saved_axes(rect),
                 _ => false,
             };
             if rotation_in_frame {

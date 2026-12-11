@@ -29,6 +29,9 @@ fn primitive(column: usize) -> Control {
         width: 2_000 + 200 * column as u32,
         height: 1_500,
         treat_as_char: column.is_multiple_of(2),
+        // 한/글은 글과 함께 이동하지 않는 문단 기준 칸 개체를 바깥 표를 둔 본문 문단에서 놓는다
+        // (tests/cases/cell_object_host_frame.rs). 칸마다 따로 놓이는 도형이어야 x 순서가 칸 순서다.
+        flow_with_text: true,
         text_wrap: TextWrap::InFrontOfText,
         horz_rel_to: HorzRelTo::Para,
         vert_rel_to: VertRelTo::Para,
