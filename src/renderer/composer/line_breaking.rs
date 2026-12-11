@@ -8618,13 +8618,20 @@ pub(crate) fn recalculate_section_vpos_with_start(
         // 없으면 reflow 가 보존하는 first 로 보수적으로 비교한다. 신규 문단이
         // 직전이면 placeholder 라 first(=0) 기준. 미변조 경계는 end 기준을
         // 유지한다(연속 0-first 밴드 감지에 필요).
-        let prev_stored_bound = if prev_idx == Some(start_para) && !is_ignored(start_para) {
-            start_stored_end.or(orig_prev_first)
-        } else if prev_modified {
-            orig_prev_first
-        } else {
-            orig_prev_end
-        };
+        // 문단 나누기로 생긴 새 문단(start_para 바로 뒤)은 저장 좌표가 없는 placeholder 다.
+        // 그 내용은 나누기 전 start_para 의 저장 꼬리였으므로, 뒤 문단의 되감김은
+        // 나누기 전 저장 end 와 견준다. placeholder first(=0)로 견주면 다음 쪽 원점이
+        // 리셋으로 보이지 않아 흐름에 이어지고, 뒤 내용이 저장 쪽 경계를 넘어 밀린다.
+        let prev_is_split_tail = !is_ignored(start_para)
+            && prev_idx.is_some_and(|pp| pp == start_para + 1 && is_ignored(pp));
+        let prev_stored_bound =
+            if (prev_idx == Some(start_para) && !is_ignored(start_para)) || prev_is_split_tail {
+                start_stored_end.or(orig_prev_first)
+            } else if prev_modified {
+                orig_prev_first
+            } else {
+                orig_prev_end
+            };
         let is_reset = is_original_lineseg
             && !is_ignored(pi)
             && prev_stored_bound.is_some_and(|bound| current_start < bound);
