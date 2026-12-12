@@ -162,6 +162,9 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         cell_idx: usize,
     ) -> Result<u16, HwpError> {
+        if path.len() > 1 && self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
+            return Err(HwpError::refusal(super::table_path_ops::DRAWN_BORDERS));
+        }
         self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
             .cells
             .get(cell_idx)

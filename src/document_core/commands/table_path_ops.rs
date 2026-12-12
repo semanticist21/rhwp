@@ -19,7 +19,7 @@ use crate::model::table::Table;
 type CellPath = [(usize, usize, usize)];
 
 /// 개체로 그린 칸 테두리가 있는 안쪽 표를 나누거나 붙일 때의 거절 문구(devel #9146).
-const DRAWN_BORDERS: &str = "칸 테두리를 개체로 그린 안쪽 표는 아직 고칠 수 없습니다";
+pub(super) const DRAWN_BORDERS: &str = "칸 테두리를 개체로 그린 안쪽 표는 아직 고칠 수 없습니다";
 
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
