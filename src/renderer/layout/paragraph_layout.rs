@@ -6680,11 +6680,6 @@ impl LayoutEngine {
         });
         let frame_paragraph = para.map(|source| composed.paragraph_with_frame_geometry(source));
         let para = frame_paragraph.as_deref();
-        // 영어 하이픈 줄 나눔이 낱말 가운데서 나눈 줄 끝에 하이픈을 그린다.
-        let hyphenated = para.and_then(|source| {
-            crate::renderer::composer::with_english_syllable_hyphens(composed, source, styles)
-        });
-        let composed = hyphenated.as_ref().unwrap_or(composed);
         let mut y = y_start;
         let end = end_line.min(composed.lines.len());
         // [#4968 R4D-1] 한 문단의 모든 최종 emitted run이 같은 registry
@@ -6693,6 +6688,15 @@ impl LayoutEngine {
 
         // 문단 스타일에서 여백 및 정렬 정보
         let para_style = styles.para_styles.get(composed.para_style_id as usize);
+        let hyphen_chars = para
+            .filter(|p| {
+                composed.lines.len() > 1
+                    && (para_style.is_some_and(|style| style.english_break_unit == 1)
+                        || p.line_segs
+                            .iter()
+                            .any(|seg| seg.tag & LineSeg::TAG_AUTO_HYPHENATION != 0))
+            })
+            .map(|p| p.text.chars().collect::<Vec<_>>());
         let box_margin_left = para_style.map(|s| s.margin_left).unwrap_or(0.0);
         let box_margin_right = para_style.map(|s| s.margin_right).unwrap_or(0.0);
         let indent = para_style.map(|s| s.indent).unwrap_or(0.0);
@@ -8524,6 +8528,18 @@ impl LayoutEngine {
                         - inline_offset
                         - num_offset,
                 );
+            // 들여쓰기와 번호를 제외한 실제 줄 폭으로 표시 하이픈을 결정한다.
+            let hyphenated = hyphen_chars.as_deref().and_then(|chars| {
+                crate::renderer::composer::with_english_syllable_hyphen(
+                    composed,
+                    line_idx,
+                    para?,
+                    chars,
+                    styles,
+                    available_width,
+                )
+            });
+            let comp_line = hyphenated.as_ref().unwrap_or(comp_line);
             // 번호·인라인 선행 요소는 줄 앞을 소비하지만 탭 정지는 단 기준이다.
             // 남은 폭과 같은 실제 줄 원점을 측정·방출에 함께 전달해야 오른쪽
             // 정지에서 마커 폭을 다시 빼거나 이미 지난 정지로 오인하지 않는다.

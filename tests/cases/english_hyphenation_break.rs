@@ -309,3 +309,17 @@ fn compound_prefixes_keep_the_rest_of_the_word_together() {
         }
     }
 }
+
+#[test]
+fn narrow_line_draws_only_a_hyphen_that_fits() {
+    // 네 칸이면 글자 단위로 끊고, 다섯 칸이면 접두사 뒤 하이픈도 들어간다.
+    for (width, first) in [(4, "over"), (5, "over-")] {
+        let doc = fixture("overdo", width, 1);
+        let expected = vec![(0, first.to_owned()), (4, "do".to_owned())];
+        assert_eq!(rows(&doc), expected, "width={width}");
+        for hwpx in [false, true] {
+            let saved = reopen(&doc, hwpx);
+            assert_eq!(rows(&saved), expected, "width={width}, hwpx={hwpx}");
+        }
+    }
+}
