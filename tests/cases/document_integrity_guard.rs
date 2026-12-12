@@ -469,3 +469,22 @@ fn nias_tracked_insert_ends_keep_their_positions_and_character_runs() {
         bytes = serialize_hwpx(&doc).unwrap();
     }
 }
+
+#[test]
+fn editing_first_bookmark_keeps_later_overlay_page_breaks() {
+    let bytes = std::fs::read("samples/hwpx/issue2019_floating_form_74312.hwpx").unwrap();
+    for insert_table in [false, true] {
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        if insert_table {
+            // 앱의 표 넣기는 첫 책갈피 문단을 나누고 그 뒤에 새 표를 넣는다.
+            core.insert_footnote_native(0, 1, 1).unwrap();
+            core.split_paragraph_native(0, 0, 0, None).unwrap();
+            core.create_table_native(0, 1, 0, 2, 2).unwrap();
+        } else {
+            core.insert_text_native(0, 0, 0, "가").unwrap();
+        }
+        let mut failures = Vec::new();
+        compare_saved(&core, "첫 책갈피 편집", &mut failures);
+        assert!(failures.is_empty(), "{insert_table}: {failures:?}");
+    }
+}

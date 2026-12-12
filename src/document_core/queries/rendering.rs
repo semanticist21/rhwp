@@ -1019,7 +1019,9 @@ fn split_overlay_body_bottom(doc: &Document, index: usize, dpi: f64) -> Option<f
             && matches!(first.line_segs.as_slice(), [line] if line.vertical_pos == 0 && line.line_height == 0))
             .then_some(&section.section_def.page_def)
     };
-    let original = page(0)?;
+    // 첫 문단에 글이나 표를 넣으면 책갈피 줄의 높이가 바뀐다. 나뉜 두 구역의
+    // 경계는 그 자리에서 확인하고, 첫 구역에서는 원본 용지와 여백만 읽는다.
+    let original = &doc.sections.first()?.section_def.page_def;
     if page(index)?.layout_paper_size() != original.layout_paper_size()
         || page(index + 1)?.layout_paper_size() != original.layout_paper_size()
     {
