@@ -1001,6 +1001,36 @@ fn reclassify_cell_floating_stacks(para: &mut Paragraph, min_height_hu: i32) -> 
     changed
 }
 
+/// #5142 저장 시 별지 양식의 각 쪽에 붙은 구역 정의를 별도 스트림에 쓴다.
+/// 책갈피와 0높이 쪽 나눔이 이어지는 양식의 마지막 부동 개체 띠는 원본 HWPX에서
+/// 한 구역이었을 때의 본문 아래끝과 뒤 쪽 나눔을 함께 보아야 한다(#2019).
+fn split_overlay_body_bottom(doc: &Document, index: usize, dpi: f64) -> Option<f64> {
+    use crate::model::control::Control;
+    use crate::model::page::PageAreas;
+    use crate::model::paragraph::ColumnBreakType;
+    if !doc.hwpx_origin_keeps_source_lines() {
+        return None;
+    }
+    let page = |i: usize| {
+        let section = doc.sections.get(i)?;
+        let first = section.paragraphs.first()?;
+        (first.column_type == ColumnBreakType::Page
+            && first.controls.iter().any(|c| matches!(c, Control::Bookmark(_)))
+            && matches!(first.line_segs.as_slice(), [line] if line.vertical_pos == 0 && line.line_height == 0))
+            .then_some(&section.section_def.page_def)
+    };
+    let original = page(0)?;
+    if page(index)?.layout_paper_size() != original.layout_paper_size()
+        || page(index + 1)?.layout_paper_size() != original.layout_paper_size()
+    {
+        return None;
+    }
+    Some(crate::renderer::hwpunit_to_px(
+        PageAreas::from_page_def(original).body_area.bottom,
+        dpi,
+    ))
+}
+
 fn uses_hwp3_origin_page_tolerance(document: &Document) -> bool {
     let total_paragraphs: usize = document.sections.iter().map(|s| s.paragraphs.len()).sum();
     if total_paragraphs <= 50 {
@@ -6647,6 +6677,11 @@ impl DocumentCore {
                         std::sync::Arc::clone(&self.render_normalization.overlay),
                     )
                     .with_section_column_spacing_hu(i32::from(section.section_def.column_spacing))
+                    .with_split_overlay_body_bottom(split_overlay_body_bottom(
+                        &self.document,
+                        idx,
+                        self.dpi,
+                    ))
                 };
                 let input = crate::renderer::typeset::SectionLayoutInput {
                     paragraphs: para_src,

@@ -397,6 +397,8 @@ pub struct TypesetEngine {
     table_call: std::cell::RefCell<Option<section::table_slice::TableCall>>,
     dpi: f64,
     section_column_spacing_hu: std::cell::Cell<Option<i32>>,
+    /// HWP 저장 때 분리된 HWPX 구역 끝의 별지 양식은 원본 본문 아래끝을 기준으로 한다.
+    split_overlay_body_bottom: Option<f64>,
     /// [#2403] 현재 조판 입력의 레이아웃 호환 프로파일 — typeset 진입 시 set.
     /// (HWPX 저장 시멘틱·HWP3 변환본 판단 등 소스분기의 단일 질의 표면.)
     profile: std::cell::Cell<crate::model::provenance::LayoutCompatibilityProfile>,
@@ -1131,6 +1133,17 @@ fn para_is_pre_paper_page_square_table_scaffold(para_idx: usize, paragraphs: &[P
                 Control::SectionDef(_) | Control::ColumnDef(_) | Control::Bookmark(_)
             )
         })
+    {
+        return false;
+    }
+
+    // 책갈피가 있는 쪽 첫 문단은 높이가 없어도 본문에서 찾아갈 자리다.
+    // HWPX의 통과 표가 HWP에서 어울림 표로 바뀌어도 이 자리를 감추지 않는다.
+    if para
+        .controls
+        .iter()
+        .any(|ctrl| matches!(ctrl, Control::Bookmark(_)))
+        && matches!(para.line_segs.as_slice(), [ls] if ls.line_height == 0 && ls.vertical_pos == 0)
     {
         return false;
     }
@@ -3723,6 +3736,7 @@ impl TypesetEngine {
             dpi,
             profile: std::cell::Cell::new(Default::default()),
             section_column_spacing_hu: std::cell::Cell::new(None),
+            split_overlay_body_bottom: None,
             uniform_filler_ladder: std::cell::Cell::new(false),
             float_carve_evidence: std::cell::RefCell::new(Vec::new()),
             format_next_stored_vpos: std::cell::Cell::new(None),
@@ -3733,6 +3747,11 @@ impl TypesetEngine {
             endnote_replay_slots: Default::default(),
             endnote_replay_resume: Default::default(),
         }
+    }
+
+    pub(crate) fn with_split_overlay_body_bottom(mut self, bottom: Option<f64>) -> Self {
+        self.split_overlay_body_bottom = bottom;
+        self
     }
 
     pub(crate) fn with_section_column_spacing_hu(self, spacing: i32) -> Self {

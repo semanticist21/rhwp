@@ -916,6 +916,7 @@ enum ShadowMarginProducer {
 fn parse_visible_section(
     data: &[u8],
     previous: &mut [crate::model::document::Section],
+    keep_hwpx_lines: bool,
     doc_info: &crate::model::document::DocInfo,
     producer: ShadowMarginProducer,
     shadow_sections: &mut shadow_margins::Sections,
@@ -939,8 +940,11 @@ fn parse_visible_section(
     }
     let shadow_scope =
         shadow_margin_scope::Scope::enter(witness, producer == ShadowMarginProducer::Rhwp);
-    let section =
-        body_text::parse_section_with_previous(projected.as_deref().unwrap_or(data), previous)?;
+    let section = body_text::parse_section_with_previous(
+        projected.as_deref().unwrap_or(data),
+        previous,
+        keep_hwpx_lines,
+    )?;
     if let Some(key) = section_key.filter(|_| shadow_scope.converted_hancom()) {
         shadow_sections.insert(key, shadow_margins::SectionMargins::Hancom);
     }
@@ -963,6 +967,13 @@ fn parse_sections_strict(
     doc_info: &crate::model::document::DocInfo,
 ) -> Result<Vec<crate::model::document::Section>, ParseError> {
     let mut sections = Vec::new();
+    let keep_hwpx_lines = !rhwp_line_seg_sections.is_empty()
+        && cfb
+            .read_stream_raw_limited(
+                crate::model::document::HWPX_ORIGIN_STREAM_PATH,
+                crate::model::document::HWPX_ORIGIN_SOURCE_LINES.len(),
+            )
+            .is_ok_and(|marker| marker == crate::model::document::HWPX_ORIGIN_SOURCE_LINES);
 
     for i in 0..section_count {
         let section_output_limit = decompression_budget.stream_limit();
@@ -1029,6 +1040,7 @@ fn parse_sections_strict(
         match parse_visible_section(
             &section_data,
             &mut sections,
+            keep_hwpx_lines && rhwp_section,
             doc_info,
             section_producer,
             shadow_sections,
@@ -1178,6 +1190,7 @@ fn parse_hwp_with_lenient(
         match parse_visible_section(
             &section_data,
             &mut sections,
+            false,
             &doc_info,
             ShadowMarginProducer::Unknown,
             &mut shadow_sections,

@@ -85,12 +85,13 @@ impl std::error::Error for BodyTextError {}
 ///
 /// data: 압축 해제된(배포용은 복호화+해제된) 레코드 바이트 스트림
 pub fn parse_body_text_section(data: &[u8]) -> Result<Section, BodyTextError> {
-    parse_section_with_previous(data, &mut [])
+    parse_section_with_previous(data, &mut [], false)
 }
 
 pub(super) fn parse_section_with_previous(
     data: &[u8],
     previous: &mut [Section],
+    keep_hwpx_lines: bool,
 ) -> Result<Section, BodyTextError> {
     let records = Record::read_all(data).map_err(|e| BodyTextError::RecordError(e.to_string()))?;
     super::shadow_margin_scope::bind_records(&records);
@@ -110,6 +111,14 @@ pub(super) fn parse_section_with_previous(
                 .map(|offset| last + 1 + offset)
         });
     let body_end = tail_start.unwrap_or(records.len());
+    // HWPX 원본 줄을 보존한 구역은 HWPX 파서처럼 구역 단위로 판정한다(#4898).
+    // 접어 둔 본문 줄을 합성하면 단 경계를 넘어 다음 개체의 좌표까지 밀린다.
+    let keep_zero_height = keep_hwpx_lines
+        && records[..body_end].iter().any(|record| {
+            record.level == 1
+                && record.tag_id == tags::HWPTAG_PARA_LINE_SEG
+                && record.data.chunks_exact(36).any(|row| row[8..16] != [0; 8])
+        });
     let mut section = Section::default();
     let mut idx = 0;
 
@@ -125,7 +134,7 @@ pub(super) fn parse_section_with_previous(
             }
 
             let para_records = &records[start..idx];
-            let paragraph = parse_paragraph(para_records)?;
+            let paragraph = parse_paragraph_with_lines(para_records, keep_zero_height)?;
 
             // 구역 정의 추출
             for ctrl in &paragraph.controls {
@@ -474,6 +483,13 @@ impl Drop for SectionDepthGuard {
 ///
 /// records[0] = PARA_HEADER, records[1..] = 자식 레코드
 pub fn parse_paragraph(records: &[Record]) -> Result<Paragraph, BodyTextError> {
+    parse_paragraph_with_lines(records, false)
+}
+
+fn parse_paragraph_with_lines(
+    records: &[Record],
+    keep_zero_height: bool,
+) -> Result<Paragraph, BodyTextError> {
     // [#4827] 문단↔표↔셀 상호재귀 깊이 상한 — 위 `SectionDepthGuard` 참고. 진입 즉시 +1,
     // 반환(오류·조기 반환 포함) 시 -1. 상한 초과 시 `parse_paragraph_list` 의 `if let Ok(..)`
     // 가 해당 하위 트리만 절단하고 나머지는 정상 파싱한다.
@@ -525,6 +541,15 @@ pub fn parse_paragraph(records: &[Record]) -> Result<Paragraph, BodyTextError> {
             }
             tags::HWPTAG_PARA_LINE_SEG => {
                 para.line_segs = parse_para_line_seg(&record.data);
+                // [#2070] 생성계 문서가 0으로만 채운 줄은 미계산 상태다.
+                if !keep_zero_height
+                    && para
+                        .line_segs
+                        .iter()
+                        .all(|s| s.line_height == 0 && s.text_height == 0)
+                {
+                    para.line_segs.clear();
+                }
                 if !RHWP_LINE_SEG_TAGS.with(std::cell::Cell::get) {
                     // 한/글 저장 줄의 bit 31 은 rhwp 합성 표지가 아니다(#8939).
                     for seg in &mut para.line_segs {
@@ -1097,19 +1122,6 @@ fn parse_para_line_seg(data: &[u8]) -> Vec<LineSeg> {
             segment_width: r.read_i32().unwrap_or(0),
             tag: r.read_u32().unwrap_or(0),
         });
-    }
-
-    // [#2070] 전부 0 높이(lh=0, th=0)인 PARA_LINE_SEG 는 부재로 정규화한다.
-    // 생성계 문서(80168 등 규제영향분석서)는 lineseg 를 0 으로 채워 저장하는데,
-    // 0 높이 lineseg 는 배치 권위가 없고(한글은 열 때 재계산) 실저장 취급 시
-    // NO_LS 성장 경로가 죽어 셀/문단 높이가 선언값으로 붕괴한다
-    // (hwpx section.rs parse_paragraph 와 동일 규칙).
-    if !segs.is_empty()
-        && segs
-            .iter()
-            .all(|s| s.line_height == 0 && s.text_height == 0)
-    {
-        return Vec::new();
     }
 
     segs

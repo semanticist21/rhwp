@@ -410,7 +410,7 @@ impl TypesetEngine {
             );
         let paper_overlay_tail_overflows_page = paragraphs[para_idx].column_type
             == ColumnBreakType::Column
-            && Self::upcoming_paper_overlay_tail_overflows_page(
+            && self.upcoming_paper_overlay_tail_overflows_page(
                 para_idx, paragraphs, &st.layout, self.dpi,
             );
 
@@ -492,7 +492,8 @@ impl TypesetEngine {
     /// 흐름 높이를 거의 소비하지 않지만, 한컴 PDF 는 body 하단 아래쪽 항목
     /// 일부를 다음 쪽 footer 로 넘긴다. 일반 텍스트/표 band 로 확장하지 않도록
     /// "전부 빈 부동 overlay 앵커 + 직후 Page/Section break" 에만 한정한다.
-    pub(in crate::renderer::typeset) fn upcoming_paper_overlay_tail_overflows_page(
+    fn upcoming_paper_overlay_tail_overflows_page(
+        &self,
         para_idx: usize,
         paragraphs: &[Paragraph],
         layout: &PageLayoutInfo,
@@ -500,7 +501,7 @@ impl TypesetEngine {
     ) -> bool {
         let body_bottom_abs = layout.body_area.y + layout.body_area.height;
         let mut saw_overlay = false;
-        let mut overflows = false;
+        let mut bottom = 0.0_f64;
         let mut idx = para_idx + 1;
 
         while let Some(para) = paragraphs.get(idx) {
@@ -515,7 +516,9 @@ impl TypesetEngine {
                     para.column_type,
                     ColumnBreakType::Page | ColumnBreakType::Section
                 );
-                return saw_overlay && overflows && follows_explicit_page_break;
+                return saw_overlay
+                    && bottom > body_bottom_abs + 1.0
+                    && follows_explicit_page_break;
             }
 
             if para.text.trim().is_empty() && para.controls.is_empty() {
@@ -527,15 +530,17 @@ impl TypesetEngine {
             }
 
             saw_overlay = true;
-            if paper_overlay_object_bottom_abs_px(para, dpi)
-                .is_some_and(|bottom| bottom > body_bottom_abs + 1.0)
-            {
-                overflows = true;
+            if let Some(end) = paper_overlay_object_bottom_abs_px(para, dpi) {
+                bottom = bottom.max(end);
             }
             idx += 1;
         }
 
-        false
+        // #5142 분할 뒤에는 명시 쪽 나눔이 다음 구역의 첫 문단으로 넘어간다.
+        saw_overlay
+            && self
+                .split_overlay_body_bottom
+                .is_some_and(|limit| bottom > limit + 1.0)
     }
     /// [Task #846] 마지막 단에서 명시적 단나누기(`ColumnBreakType::Column`, 새 ColumnDef 없음)
     /// 를 만났을 때: 새 페이지가 아니라 같은 col_count 로 같은 페이지에 새 단-밴드를 시작한다
