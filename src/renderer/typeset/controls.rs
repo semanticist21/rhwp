@@ -189,21 +189,36 @@ pub(super) fn place_decoration_table_with_storage<S: crate::storage::Storage>(
     // 포맷은 Shape 발행 뒤, 앵커/가용 영역 조회 전에 수행한다.
     let origin = anchor_origin.unwrap_or_else(|| st.decoration_table_flow_height());
     let ft = format(origin < 1.0)?;
-    let continuation = decoration_table::continuation(
-        para,
-        table,
-        next_para,
-        &ft,
-        origin,
-        dpi,
-        || st.base_available_height(),
-        |row, available| {
-            decoration_table::whole_row_fits_query(engine, st, table, &ft, styles, row, available)
-        },
-        |row, available| {
-            decoration_table::partial_row_query(engine, st, table, &ft, styles, row, available)
-        },
-    );
+    let split = |bottom| {
+        decoration_table::continuation(
+            para,
+            table,
+            next_para,
+            &ft,
+            origin,
+            dpi,
+            || bottom,
+            |row, available| {
+                decoration_table::whole_row_fits_query(
+                    engine, st, table, &ft, styles, row, available,
+                )
+            },
+            |row, available| {
+                decoration_table::partial_row_query(engine, st, table, &ft, styles, row, available)
+            },
+        )
+    };
+    // 문단을 따라 나뉘는 글앞·글뒤 표는 앞서 놓은 각주 위에서 끊는다.
+    // 첫 행도 놓지 못해 컷을 만들 수 없으면 원래 이월할 행까지 잃지 않도록 한다.
+    let base = st.base_available_height();
+    let continuation = if st.current_footnote_height > 0.0
+        && table.common.flow_with_text
+        && table.layout_page_break() != crate::model::table::TablePageBreak::None
+    {
+        split(base - st.current_footnote_height).or_else(|| split(base))
+    } else {
+        split(base)
+    };
     if let Some(ref continuation) = continuation {
         if std::env::var("RHWP_TABLE_DRIFT").is_ok() {
             eprintln!(
