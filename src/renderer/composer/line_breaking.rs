@@ -580,9 +580,21 @@ fn english_prefixed_ending(base: &str) -> &'static [usize] {
         &[3]
     } else if base.starts_with("unim") || base.starts_with("unin") || base.starts_with("inex") {
         &[2, 4]
-    } else if base.starts_with("uncon") || base.starts_with("undis") || base.starts_with("incon") {
+    } else if [
+        "uncon", "undis", "incon", "inter", "super", "hyper", "under",
+    ]
+    .iter()
+    .any(|prefix| base.starts_with(prefix))
+    {
         &[2, 5]
-    } else if base.starts_with("un") && !base.starts_with("under") && !base.starts_with("uni") {
+    } else if base.starts_with("out") {
+        &[3]
+    } else if base.starts_with("post") {
+        &[4]
+    } else if base.starts_with("in")
+        || base.starts_with("im")
+        || (base.starts_with("un") && !base.starts_with("uni"))
+    {
         &[2]
     } else {
         &[]
@@ -603,12 +615,42 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "discredence" | "discrepance" | "discriminative" | "distinctive" => &[3, 7],
         "conference" | "considerance" | "considerative" | "concentrative" | "consecutive"
         | "conveyance" | "disseminative" | "disseverance" | "miscreative" => &[3, 6],
-        "undemonstrative" => &[2, 5],
+        "undemonstrative" | "influence" | "indifference" | "indisturbance" | "indistinctive"
+        | "indefinitive" | "investitive" | "investigative" | "insinuative" | "insubmissive"
+        | "invigorative" | "imperence" | "imperance" | "imperative" | "immaculance" => &[2, 5],
+        "initiative" | "initive" => &[2, 3],
+        "insistence" | "insistive" | "indictive" | "inquisitive" | "impuissance" => &[2, 6],
+        "intolerance" | "influencive" => &[2, 5, 7],
+        "insignificance" | "interference" | "interderivative" => &[2, 5, 8],
+        "interinsurance" => &[2, 5, 10],
+        "imputrescence" | "impetrative" => &[2, 4],
+        "imaginative" => &[4, 5],
+        "imitative" => &[3],
+        "posteruptive" => &[4, 6],
+        "postponence" => &[4, 8],
         "antithesis" | "antitheses" | "hypothesis" | "hypotheses" => &[2, 6],
         "parenthesis" | "parentheses" => &[2, 5],
         "synthesis" | "syntheses" => &[3],
         "metathesis" | "metatheses" => &[4],
-        "photosynthesis" => &[3, 5, 8],
+        // 합성어의 -thesis와 -theses는 접두사 뒤에서 나눌 수 있는 자리가 다르다.
+        "resynthesis" | "resyntheses" => &[2, 5],
+        "biosynthesis" | "diasynthesis" => &[2, 3, 6],
+        "biosyntheses" => &[2, 3],
+        "photosynthesis" | "phytosynthesis" | "chemosynthesis" | "narcosynthesis"
+        | "amylosynthesis" => &[3, 5, 8],
+        "osteosynthesis" | "supersynthesis" => &[2, 5, 8],
+        "polysynthesis" | "parasynthesis" => &[3, 4, 7],
+        "psychosynthesis" => &[3, 6, 9],
+        "thermosynthesis" => &[4, 6, 9],
+        "electrosynthesis" => &[4, 7, 10],
+        "counterhypothesis" => &[4, 7, 11],
+        "counterhypotheses" => &[4, 7],
+        "posthypothesis" => &[4, 8],
+        "posthypotheses" => &[4],
+        "subhypothesis" => &[3, 7],
+        "subhypotheses" => &[3],
+        "antihypothesis" => &[2, 4, 8],
+        "antihypotheses" => &[2, 4],
         "photosyntheses" => &[3, 5],
         "antithesist" => &[2, 7],
         "antitheist" | "antitheism" | "antitheistical" | "antisymmetrical" => &[2, 4, 7],
