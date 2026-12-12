@@ -129,7 +129,14 @@ fn hyphen_mode_breaks_lowercase_words_at_syllables_and_draws_the_hyphen() {
     doc.restore_snapshot_native(applied).unwrap();
     assert_eq!(rows(&doc), hyphenated);
 
-    // 더 좁은 줄은 더 앞 음절(TeX: in-ter-na-tion-al-iza-tion)에서 나눈다.
+    // 한컴에서 nation은 한 덩어리로 넘기고 국제화의 i 뒤도 나눈다.
+    for (width, first) in [(15, "aaaa inter-"), (20, "aaaa internationali-")] {
+        let doc = fixture(text, width, 1);
+        assert_eq!(rows(&doc)[0].1, first);
+        for hwpx in [false, true] {
+            assert_eq!(rows(&reopen(&doc, hwpx)), rows(&doc));
+        }
+    }
     let doc = fixture(text, 18, 1);
     assert_eq!(
         line_text(&rows(&doc)),
@@ -286,6 +293,15 @@ fn compound_prefixes_keep_the_rest_of_the_word_together() {
         ("multimedia", 9, "multi"),
         ("multinationals", 13, "multina"),
         ("multidimensional", 12, "multidimen"),
+        ("counter", 6, "coun"),
+        ("countermeasure", 11, "counter"),
+        ("counterargument", 12, "counterargu"),
+        ("counterrevolutionary", 17, "counterrevolu"),
+        ("selfishness", 9, "self"),
+        ("overdevelopment", 13, "over"),
+        ("multinationally", 10, "multina"),
+        ("multinationally", 12, "multination"),
+        ("microbenchmark", 11, "microbe"),
         ("Multimedia", 9, ""),
         ("overestimate.", 10, ""),
     ] {

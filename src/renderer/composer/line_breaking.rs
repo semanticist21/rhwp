@@ -523,25 +523,64 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     Some((prefix, limit))
 }
 
-// 한컴 12.30에서 over-estimate, mi-cro-computer, mul-ti-media는 접두사
-// 뒤에 붙은 낱말을 한 줄에 둔다. 일부 접미사 앞에서는 한 번 더 나눈다.
-fn english_compound_breaks(word: &str) -> Option<(&'static [usize], Option<usize>)> {
-    let prefix: &[usize] = if word.starts_with("over") && word != "overtly" {
+// 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
+// in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
+fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
+    let base = word.strip_suffix('s').unwrap_or(word);
+    let noun = base
+        .strip_suffix("ization")
+        .or_else(|| base.strip_suffix("isation"));
+    let dictionary: &'static [usize] = match noun {
+        Some("national") => &[2, 6, 8, 9, 11],
+        Some("international") => &[2, 5, 11, 13, 14, 16],
+        Some("denational") => &[2, 4, 8, 10, 11, 13],
+        Some("renational") => &[2, 8, 10, 11, 13],
+        _ => &[],
+    };
+    // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
+    // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
+    let prefix: &'static [usize] = if !dictionary.is_empty() {
+        dictionary
+    } else if word.starts_with("over") && word != "overtly" {
         &[4]
-    } else if word.starts_with("micro") && !word.starts_with("microbe") {
+    } else if word.starts_with("microbea") || word.starts_with("microben") {
+        &[2, 7]
+    } else if word.starts_with("microbe") {
+        &[2]
+    } else if word.starts_with("micro") {
         &[2, 5]
     } else if word.starts_with("multi") {
         &[3, 5]
+    } else if word.starts_with("counter") && word != "countered" {
+        &[4, 7]
+    } else if word.starts_with("self") && word != "selfconscious" {
+        &[4]
     } else {
         return None;
     };
-    let base = word.strip_suffix('s').unwrap_or(word);
-    let suffix = ["tional", "sional", "ment", "cally"]
-        .into_iter()
-        .find_map(|ending| base.strip_suffix(ending))
-        .map(str::len)
-        .filter(|&at| at > *prefix.last().unwrap());
-    Some((prefix, suffix))
+    let (&last, rest) = prefix.split_last()?;
+    let tail = base.get(last..).unwrap_or("");
+    // u-sual·e-qually의 첫 모음은 접두사와 같은 줄에 놓는다.
+    let boundary = last + usize::from(matches!(tail, "usual" | "usually" | "equally"));
+    let adverb = base.ends_with("tionally") || base.ends_with("sionally");
+    let suffix = if adverb {
+        Some(base.len() - "tionally".len())
+    } else if matches!(tail, "development" | "establishment" | "settlement") {
+        None
+    } else {
+        ["tional", "sional", "tionary", "sionary", "ment", "cally"]
+            .into_iter()
+            .find_map(|ending| base.strip_suffix(ending))
+            .map(str::len)
+    };
+    let last_suffix = adverb.then(|| base.len() - "ally".len());
+    Some(
+        rest.iter()
+            .copied()
+            .chain([boundary])
+            .chain(suffix.filter(move |&at| at > boundary))
+            .chain(last_suffix),
+    )
 }
 
 /// 영어 하이픈 줄 나눔(문단 영어 줄 나눔 값 1)에서 소문자 낱말 안의 음절 자리 `p`
@@ -552,7 +591,7 @@ fn english_compound_breaks(word: &str) -> Option<(&'static [usize], Option<usize
 /// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
 /// 붙은 낱말은 나눈다. TeX 미국 영어 패턴(`hypher`)은 앞 2글자·뒤 3글자를 남긴다.
 /// 접두사 자리에서는 한컴처럼 뒤에 두 글자만 남아도 나눈다.
-// ponytail: 한컴 고유 음절 사전과는 다르다(예: 한컴 `internationali-zation`, TeX에 없는 자리).
+// 한컴 고유 음절 사전과 다른 자리가 남아 있다(예: 한컴 `or-gan-ization`).
 // 한컴이 저장한 줄은 bit 19로 그대로 그리므로, 차이는 우리가 새로 나눈 줄에만 남는다.
 pub(crate) fn for_each_english_syllable_break(
     chars: &[char],
@@ -587,8 +626,8 @@ pub(crate) fn for_each_english_syllable_break(
                 *slot = *c as u8;
             }
             let word = std::str::from_utf8(&buf[..b - a]).expect("ASCII 소문자");
-            if let Some((prefix, suffix)) = english_compound_breaks(word) {
-                for offset in prefix.iter().copied().chain(suffix) {
+            if let Some(breaks) = english_compound_breaks(word) {
+                for offset in breaks {
                     if offset + 2 <= word.len() && a + offset < end {
                         emit(a + offset);
                     }
