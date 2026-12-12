@@ -2095,26 +2095,23 @@ impl LayoutEngine {
                 // 묶음 안 글맵시: 원래 좌표에서 글자를 놓고 글자 가운데·크기를 묶음 변환으로 옮긴다.
                 let art = rect.text_art.as_deref().expect("text_art");
                 let (ow, oh) = (sa.original_width as f64, sa.original_height as f64);
-                let (x0, y0) = transform_pt(0.0, 0.0);
-                let (x1, y1) = transform_pt(1000.0, 0.0);
-                let unit = ((x1 - x0).hypot(y1 - y0) / 1000.0).max(1e-6);
-                let turn = (y1 - y0).atan2(x1 - x0).to_degrees();
-                let px = self.dpi / 7200.0;
+                let px = self.dpi / 7200.;
+                let axes = [a * px, c * px, b * px, d * px];
                 for mut glyph in text_art::layout_text_art(
                     art,
                     &rect.drawing,
                     self.dpi,
                     BoundingBox::new(0.0, 0.0, ow, oh),
-                    [a * px, c * px, b * px, d * px],
+                    axes,
+                    Default::default(),
                 ) {
                     let (cx, cy) = transform_pt(
                         glyph.bbox.x + glyph.bbox.width / 2.0,
                         glyph.bbox.y + glyph.bbox.height / 2.0,
                     );
-                    let (w, h) = (glyph.bbox.width * unit, glyph.bbox.height * unit);
-                    glyph.run.style.font_size *= unit;
-                    glyph.run.baseline *= unit;
-                    glyph.run.rotation += turn;
+                    let Some((w, h)) = glyph.apply_group(axes) else {
+                        continue;
+                    };
                     let id = tree.next_id();
                     parent.children.push(RenderNode::new(
                         id,
@@ -2692,6 +2689,7 @@ impl LayoutEngine {
                         self.dpi,
                         node.bbox,
                         [1., 0., 0., 1.],
+                        transform,
                     ) {
                         let id = tree.next_id();
                         node.children.push(RenderNode::new(
@@ -3520,11 +3518,12 @@ impl LayoutEngine {
                     let first_child = group_node.children.len();
                     let sa = child.shape_attr();
                     let has_rotation = sa.render_b.abs() > 1e-6 || sa.render_c.abs() > 1e-6;
-                    // 축 정렬 상자는 호의 대칭을 담지 못한다. 뒤집은 호도 행렬로 그린다.
-                    let flipped_arc = matches!(child, ShapeObject::Arc(_))
+                    // 축에 맞춘 상자만으로는 호나 글맵시의 반전 방향이 사라진다.
+                    let flipped_outline = (matches!(child, ShapeObject::Arc(_))
+                        || matches!(child, ShapeObject::Rectangle(rect) if rect.text_art.is_some()))
                         && (sa.render_sx < 0.0 || sa.render_sy < 0.0);
 
-                    if has_rotation || flipped_arc {
+                    if has_rotation || flipped_outline {
                         self.layout_group_child_affine(
                             tree,
                             &mut group_node,

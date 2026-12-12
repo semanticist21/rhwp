@@ -1030,7 +1030,7 @@ impl SvgRenderer {
                     let cy = node.bbox.y + node.bbox.height / 2.0;
                     let color = if run.style.text_paint.is_some_and(|p| !p.paint.fill) {
                         "none".into()
-                    } else if let Some(fill) = &run.style.text_art_fill {
+                    } else if let Some(fill) = &run.style.text_art_paint {
                         self.text_art_color(fill, run, cx, cy)
                     } else {
                         color_to_svg(run.style.color)
@@ -1048,9 +1048,15 @@ impl SvgRenderer {
                     };
                     let mut attrs = format!("font-family=\"{}\" font-size=\"{}\" fill=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\"",
                         escape_xml(&font_family), font_size, color);
+                    let faux = faux_bold_stroke_width(&run.style, font_size)
+                        .filter(|_| run.style.text_paint.is_none());
                     if let Some(p) = run.style.text_paint {
                         attrs.push_str(&text_paint_attr(p));
-                    } else if let Some(w) = faux_bold_stroke_width(&run.style, font_size) {
+                        if let Some(art) = &run.style.text_art_paint {
+                            stroke_pattern::append_attrs(&mut attrs, art.stroke_dash, p.width);
+                        }
+                    }
+                    if let Some(w) = faux {
                         attrs.push_str(&faux_bold_stroke_attr(w, &color));
                     } else if run.style.is_visually_bold() {
                         attrs.push_str(" font-weight=\"bold\"");
@@ -1076,7 +1082,9 @@ impl SvgRenderer {
                             cx,
                             cy,
                             // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
-                            if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
+                            if let Some((skew,sign)) = run.style.text_art_paint.as_ref().and_then(|art| art.cross_axis) {
+                                format!(" translate({cx},{cy}) matrix({} 0 {skew} {sign} 0 0) translate({},{})",run.style.ratio,-cx,-cy)
+                            } else if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
                                 format!(
                                     " translate({cx},{cy}) scale({},1) translate({},{})",
                                     run.style.ratio,
@@ -1716,6 +1724,15 @@ impl SvgRenderer {
         grad: &GradientFillInfo,
         bbox: (f64, f64, f64, f64),
     ) -> String {
+        self.gradient_def_for_coverage(grad, bbox, bbox)
+    }
+
+    fn gradient_def_for_coverage(
+        &mut self,
+        grad: &GradientFillInfo,
+        bbox: (f64, f64, f64, f64),
+        coverage: (f64, f64, f64, f64),
+    ) -> String {
         self.gradient_counter += 1;
         let id = format!("grad{}", self.gradient_counter);
 
@@ -1732,7 +1749,7 @@ impl SvgRenderer {
             super::gradient_geometry::conical_center(grad, bbox),
         ) {
             (3, Some((cx, cy))) => {
-                let (x, y, w, h) = bbox;
+                let (x, y, w, h) = coverage;
                 // Nested circular sectors cover the whole box without white
                 // seams between adjacent antialiased edges.
                 let radius = (cx - x).max(x + w - cx).hypot((cy - y).max(y + h - cy)) + 1.0;
@@ -1777,6 +1794,7 @@ impl SvgRenderer {
                 let corners = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
                 let normals = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
                 let outside = color_to_svg(*grad.colors.last().unwrap_or(&0));
+                let (bx, by, bw, bh) = coverage;
                 let mut pattern = format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" viewBox=\"{bx} {by} {bw} {bh}\"><rect x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" fill=\"{outside}\"/>\n");
                 // max(|회전 x|, |회전 y|)는 네 삼각형 안에서 각각 선형이다.
                 // 각 면의 중심→변 색상 축을 공통 물리 좌표에서 만든다.
@@ -1794,10 +1812,11 @@ impl SvgRenderer {
                 // 두 반쪽이 대칭이다. SVG에는 원뿔 그러데이션이 없어 1° 부채꼴로 칠한다.
                 let (bx, by, bw, bh) = bbox;
                 let (cx, cy, radius, _, _) = super::square_gradient_geometry(grad, bx, by, bw, bh);
-                let reach = radius * 1.5;
+                let reach = radius * 1.5 + (coverage.2 - bw).hypot(coverage.3 - bh);
                 let base = f64::from(grad.angle).to_radians();
                 let step = std::f64::consts::TAU / 360.0;
                 let ramp = super::linear_gradient_color_stops(grad, bx, by, bw, bh);
+                let (bx, by, bw, bh) = coverage;
                 let mut pattern = format!("<pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" viewBox=\"{bx} {by} {bw} {bh}\">\n");
                 for index in 0..360 {
                     let start = index as f64 * step;
@@ -1893,13 +1912,15 @@ impl SvgRenderer {
     /// 무늬 타일이나 그러데이션의 색 구간은 한 번만 내고 글자마다 역변환만 다르게 둔다.
     fn text_art_color(
         &mut self,
-        placement: &super::TextArtFill,
+        placement: &super::TextArtPaint,
         run: &TextRunNode,
         cx: f64,
         cy: f64,
     ) -> String {
         use super::TextArtBrush;
-        let fill = &placement.brush;
+        let Some(fill) = &placement.brush else {
+            return color_to_svg(run.style.color);
+        };
         let base = if let Some((_, id)) = self
             .text_art_def
             .as_ref()
@@ -1909,9 +1930,12 @@ impl SvgRenderer {
         } else {
             let id = match fill.as_ref() {
                 TextArtBrush::Gradient {
-                    info, size: (w, h), ..
-                } => self.create_gradient_def(info, (0., 0., *w, *h)),
-                TextArtBrush::Pattern(info) => self.create_pattern_def(info),
+                    info,
+                    size: (w, h),
+                    coverage,
+                    ..
+                } => self.gradient_def_for_coverage(info, (0., 0., *w, *h), *coverage),
+                TextArtBrush::Pattern { info, .. } => self.create_pattern_def(info),
             };
             self.text_art_def = Some((fill.clone(), id.clone()));
             id

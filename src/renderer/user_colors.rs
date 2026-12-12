@@ -123,6 +123,10 @@ fn recolor_text(style: &mut TextStyle, colors: UserColors) {
     }
     // 글자 채우기(그러데이션 등)도 글자 색 하나로 그린다.
     style.text_paint = None;
+    if let Some(art) = &mut style.text_art_paint {
+        // 묶음의 기울기·반전만 유지한다.
+        std::sync::Arc::make_mut(art).brush = None;
+    }
 }
 
 fn recolor_shape(
