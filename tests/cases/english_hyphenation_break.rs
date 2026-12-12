@@ -318,6 +318,8 @@ fn narrow_line_draws_only_a_hyphen_that_fits() {
         ("overdo", 5, "over-"),
         ("x-overdo", 6, "x-over"),
         ("x-overdo", 7, "x-over-"),
+        ("X-overdo", 6, "X-over"),
+        ("X-overdo", 7, "X-over-"),
     ] {
         let doc = fixture(word, width, 1);
         let expected = vec![
