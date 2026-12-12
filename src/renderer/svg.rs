@@ -2379,14 +2379,12 @@ impl SvgRenderer {
                     bbox.x, bbox.y, bbox.width, bbox.height, data_uri,
                 ));
             }
-            ImageFillMode::TileAll => {
-                self.render_tiled_image(&render_bytes, &data_uri, bbox, true, true, None);
-            }
-            ImageFillMode::TileHorzTop | ImageFillMode::TileHorzBottom => {
-                self.render_tiled_image(&render_bytes, &data_uri, bbox, true, false, None);
-            }
-            ImageFillMode::TileVertLeft | ImageFillMode::TileVertRight => {
-                self.render_tiled_image(&render_bytes, &data_uri, bbox, false, true, None);
+            ImageFillMode::TileAll
+            | ImageFillMode::TileHorzTop
+            | ImageFillMode::TileHorzBottom
+            | ImageFillMode::TileVertLeft
+            | ImageFillMode::TileVertRight => {
+                self.render_tiled_image(&render_bytes, &data_uri, bbox, img.fill_mode, None);
             }
             _ => {
                 self.render_positioned_image(&render_bytes, &data_uri, bbox, img.fill_mode, None);
@@ -2733,36 +2731,16 @@ impl SvgRenderer {
                     ));
                 }
             }
-            ImageFillMode::TileAll => {
-                // 바둑판식으로-모두: 원래 크기로 전체 타일링
+            ImageFillMode::TileAll
+            | ImageFillMode::TileHorzTop
+            | ImageFillMode::TileHorzBottom
+            | ImageFillMode::TileVertLeft
+            | ImageFillMode::TileVertRight => {
                 self.render_tiled_image(
                     &render_data,
                     &data_uri,
                     bbox,
-                    true,
-                    true,
-                    img.original_size,
-                );
-            }
-            ImageFillMode::TileHorzTop | ImageFillMode::TileHorzBottom => {
-                // 바둑판식으로-가로: 가로 방향만 타일링 (위 또는 아래 기준)
-                self.render_tiled_image(
-                    &render_data,
-                    &data_uri,
-                    bbox,
-                    true,
-                    false,
-                    img.original_size,
-                );
-            }
-            ImageFillMode::TileVertLeft | ImageFillMode::TileVertRight => {
-                // 바둑판식으로-세로: 세로 방향만 타일링 (왼쪽 또는 오른쪽 기준)
-                self.render_tiled_image(
-                    &render_data,
-                    &data_uri,
-                    bbox,
-                    false,
-                    true,
+                    fill_mode,
                     img.original_size,
                 );
             }
@@ -2941,8 +2919,7 @@ impl SvgRenderer {
         data: &[u8],
         data_uri: &str,
         bbox: &super::render_tree::BoundingBox,
-        tile_h: bool,
-        tile_v: bool,
+        mode: ImageFillMode,
         original_size: Option<(f64, f64)>,
     ) {
         // 원본 크기: HWP shape_attr 기반(우선) 또는 이미지 픽셀 크기(폴백)
@@ -2963,12 +2940,32 @@ impl SvgRenderer {
         };
 
         let pat_id = format!("tile-pat-{}", self.next_clip_id());
-        let pat_w = if tile_h { img_width } else { bbox.width };
-        let pat_h = if tile_v { img_height } else { bbox.height };
+        let Some(tile) = super::image_geometry::image_tile(
+            mode,
+            (bbox.width, bbox.height),
+            (img_width, img_height),
+        ) else {
+            return;
+        };
+        let pat_w = if tile.repeat_x {
+            tile.size.0
+        } else {
+            bbox.width
+        };
+        let pat_h = if tile.repeat_y {
+            tile.size.1
+        } else {
+            bbox.height
+        };
 
+        let offset = if tile.x == 0. && tile.y == 0. {
+            String::new()
+        } else {
+            format!(r#" x="{}" y="{}""#, tile.x, tile.y)
+        };
         self.defs.push(format!(
             "<pattern id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" patternUnits=\"userSpaceOnUse\">\
-             <image width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>\
+             <image{offset} width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>\
              </pattern>\n",
             pat_id, bbox.x, bbox.y, pat_w, pat_h,
             img_width, img_height, data_uri,

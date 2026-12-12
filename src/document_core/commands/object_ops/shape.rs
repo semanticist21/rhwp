@@ -714,9 +714,7 @@ impl DocumentCore {
             }
             apply_gradient_stops(&mut d.fill, props_json);
             // 채우기 (그림) — 같은 문서의 그림 번호만 받는다.
-            if let Some(image) = crate::document_core::helpers::image_fill_from_json(props_json) {
-                d.fill.image = Some(image);
-            }
+            crate::document_core::helpers::patch_image_fill(&mut d.fill.image, props_json);
 
             // 그림자
             if let Some(v) = crate::document_core::helpers::json_u32(props_json, "shadowType") {
@@ -1173,9 +1171,7 @@ impl DocumentCore {
             }
             apply_gradient_stops(&mut d.fill, props_json);
             // 채우기 (그림) — 같은 문서의 그림 번호만 받는다.
-            if let Some(image) = crate::document_core::helpers::image_fill_from_json(props_json) {
-                d.fill.image = Some(image);
-            }
+            crate::document_core::helpers::patch_image_fill(&mut d.fill.image, props_json);
             if let Some(v) = crate::document_core::helpers::json_u32(props_json, "shadowType") {
                 d.shadow_type = v;
             }

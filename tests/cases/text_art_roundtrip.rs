@@ -760,3 +760,103 @@ fn rhwp_test_unzip(bytes: &[u8], name: &str) -> String {
     std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut out).unwrap();
     out
 }
+
+#[test]
+fn text_art_image_positions_survive_save_and_share_one_pattern() {
+    use rhwp::model::style::ImageFillMode as M;
+    let png = color_columns(image::ImageFormat::Png);
+    for (mode, expected, x, y) in [
+        ("leftTop", M::LeftTop, 0., 0.),
+        ("leftCenter", M::LeftCenter, 0., 0.5),
+        ("leftBottom", M::LeftBottom, 0., 1.),
+        ("center", M::Center, 0.5, 0.5),
+        ("centerTop", M::CenterTop, 0.5, 0.),
+        ("centerBottom", M::CenterBottom, 0.5, 1.),
+        ("rightTop", M::RightTop, 1., 0.),
+        ("rightCenter", M::RightCenter, 1., 0.5),
+        ("rightBottom", M::RightBottom, 1., 1.),
+        ("tileAll", M::TileAll, 0., 0.),
+        ("tileVertLeft", M::TileVertLeft, 0., 0.),
+        ("tileVertRight", M::TileVertRight, 1., 0.),
+        ("tileHorzTop", M::TileHorzTop, 0., 0.),
+        ("tileHorzBottom", M::TileHorzBottom, 0., 1.),
+    ] {
+        let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+        let id = core.register_image_data_native(&png, "png");
+        edit_art_shape(
+            &mut core,
+            &format!(r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"{mode}"}}"#),
+        );
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let doc = DocumentCore::from_bytes(&bytes).unwrap();
+            let art = text_art(&doc);
+            assert_eq!(
+                art.drawing.fill.image.unwrap().fill_mode,
+                expected,
+                "{mode}"
+            );
+            let w = f64::from(art.common.width) / 75.;
+            let h = f64::from(art.common.height) / 75.;
+            let svg = doc.render_page_svg_native(0).unwrap();
+            let xml = roxmltree::Document::parse(&svg).unwrap();
+            let mut pictures = xml.descendants().filter(|n| n.has_tag_name("image"));
+            let picture = pictures
+                .next()
+                .unwrap_or_else(|| panic!("그림 없음: {mode}"));
+            assert!(pictures.next().is_none());
+            let check = |n: roxmltree::Node, key: &str, value: f64| {
+                let actual: f64 = n.attribute(key).unwrap_or("0").parse().unwrap();
+                assert!(
+                    (actual - value).abs() < 0.01,
+                    "{mode} {key}: {actual} != {value}"
+                );
+            };
+            check(picture, "width", 128.);
+            check(picture, "height", 40.);
+            check(picture, "x", x * (w - 128.));
+            check(picture, "y", y * (h - 40.));
+            if mode.starts_with("tile") {
+                let pat = picture.parent_element().unwrap();
+                assert!(pat.has_tag_name("pattern"));
+                check(
+                    pat,
+                    "width",
+                    if mode.starts_with("tileVert") {
+                        w
+                    } else {
+                        128.
+                    },
+                );
+                check(
+                    pat,
+                    "height",
+                    if mode.starts_with("tileHorz") { h } else { 40. },
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn text_art_partial_picture_edit_preserves_the_other_fields() {
+    use rhwp::model::style::ImageFillMode;
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let id = core.register_image_data_native(&color_columns(image::ImageFormat::Png), "png");
+    edit_art_shape(
+        &mut core,
+        &format!(
+            r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize","imageEffect":1,"imageBrightness":24,"imageContrast":-9}}"#
+        ),
+    );
+    edit_art_shape(&mut core, r#"{"imageFillMode":"rightBottom"}"#);
+    let mut expected = text_art(&core).drawing.fill.image.unwrap();
+    assert_eq!(expected.fill_mode, ImageFillMode::RightBottom);
+    assert_eq!(expected.display_brightness_contrast(), (24, -9));
+    assert_eq!(expected.effect, 1);
+    edit_art_shape(&mut core, r#"{"imageEffect":0}"#);
+    expected.effect = 0;
+    assert_eq!(text_art(&core).drawing.fill.image.unwrap(), expected);
+}

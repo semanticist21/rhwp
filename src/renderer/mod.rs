@@ -1110,6 +1110,7 @@ impl PartialEq for TextArtImage {
         std::ptr::eq(self, other)
             || (a.bin_data_id == b.bin_data_id
                 && a.fill_mode == b.fill_mode
+                && a.original_size == b.original_size
                 && a.effect == b.effect
                 && a.brightness == b.brightness
                 && a.contrast == b.contrast

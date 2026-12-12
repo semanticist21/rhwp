@@ -154,12 +154,12 @@ impl TextArtGlyph {
     }
 }
 
-/// 도형 전체에 놓는 그림만 처리한다. 미지원 배치나 사라진 자원은 기존 글자색을 유지한다.
+/// 그림을 읽지 못하면 기존 글자색을 유지한다.
 fn image_brush(
     drawing: &DrawingObjAttr,
     resources: &[super::BinDataContent],
+    dpi: f64,
 ) -> Option<Box<crate::renderer::TextArtImage>> {
-    use crate::model::style::ImageFillMode;
     use crate::renderer::image_header::{
         canvaskit_encoded_image_header, CanvasKitEncodedImageFormat as Format,
     };
@@ -167,12 +167,6 @@ fn image_brush(
         return None;
     }
     let fill = drawing.fill.image.as_ref()?;
-    if !matches!(
-        fill.fill_mode,
-        ImageFillMode::FitToSize | ImageFillMode::Total | ImageFillMode::Zoom | ImageFillMode::None
-    ) {
-        return None;
-    }
     let bytes = super::find_bin_data_bytes(resources, fill.bin_data_id)?;
     let header = canvaskit_encoded_image_header(&bytes)?;
     let format = match header.format {
@@ -189,7 +183,10 @@ fn image_brush(
     use crate::renderer::image_resolver::{
         image_node_with_resolved_payload, resolve_image_payload, validate_brush_image,
     };
-    let node = super::image_fill_node(fill, Some(bytes), None);
+    // 한컴은 글맵시 틀의 원래 크기와 무관하게 그림 픽셀을 96 dpi로 배치한다.
+    let scale = dpi / 96.;
+    let size = (header.width as f64 * scale, header.height as f64 * scale);
+    let node = super::image_fill_node(fill, Some(bytes), Some(size));
     let image = if let Some(payload) = resolve_image_payload(&node) {
         image_node_with_resolved_payload(&node, Some(&payload))
     } else {
@@ -214,7 +211,7 @@ pub(crate) fn layout_text_art(
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
-    let image = image_brush(drawing, bin_data_content);
+    let image = image_brush(drawing, bin_data_content, dpi);
     let (shape, gradient) = super::drawing_to_shape_style(drawing, dpi);
     let color = gradient
         .as_ref()

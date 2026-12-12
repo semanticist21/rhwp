@@ -1221,24 +1221,40 @@ pub(crate) fn image_fill_json(image: &crate::model::style::ImageFill) -> String 
 
 /// [`image_fill_json`]의 값으로 그림 채우기를 만든다. `imageBinDataId`가 1 이상일 때만 만든다.
 pub(crate) fn image_fill_from_json(json: &str) -> Option<crate::model::style::ImageFill> {
-    let id = json_u32(json, "imageBinDataId").filter(|id| (1..=u16::MAX as u32).contains(id))?;
-    let fill_mode = json_str(json, "imageFillMode")
-        .and_then(|name| {
-            IMAGE_FILL_MODES
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, mode)| *mode)
-        })
-        .unwrap_or_default();
-    let byte = |key: &str| json_i32(json, key).unwrap_or(0).clamp(-100, 100) as i8;
+    let mut image = None;
+    patch_image_fill(&mut image, json);
+    image
+}
+
+/// 도형 속성은 바뀐 칸만 온다. 그림을 바꿀 때에도 나머지 값은 기존 그림에 적힌 그대로 둔다.
+pub(crate) fn patch_image_fill(slot: &mut Option<crate::model::style::ImageFill>, json: &str) {
+    if let Some(id) = json_u32(json, "imageBinDataId") {
+        if !(1..=u16::MAX as u32).contains(&id) {
+            return;
+        }
+        slot.get_or_insert_with(Default::default).bin_data_id = id as u16;
+    }
+    let Some(image) = slot else {
+        return;
+    };
+    if let Some(mode) = json_str(json, "imageFillMode").and_then(|name| {
+        IMAGE_FILL_MODES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, mode)| *mode)
+    }) {
+        image.fill_mode = mode;
+    }
     // 이진 FILL_INFO 순서: 첫 바이트가 화면 대비, 둘째가 화면 밝기다.
-    Some(crate::model::style::ImageFill {
-        fill_mode,
-        brightness: byte("imageContrast"),
-        contrast: byte("imageBrightness"),
-        effect: json_i32(json, "imageEffect").unwrap_or(0).clamp(0, 3) as u8,
-        bin_data_id: id as u16,
-    })
+    if let Some(value) = json_i32(json, "imageContrast") {
+        image.brightness = value.clamp(-100, 100) as i8;
+    }
+    if let Some(value) = json_i32(json, "imageBrightness") {
+        image.contrast = value.clamp(-100, 100) as i8;
+    }
+    if let Some(value) = json_i32(json, "imageEffect") {
+        image.effect = value.clamp(0, 3) as u8;
+    }
 }
 
 /// 그림 채우기 유형 이름(채우기 JSON)과 모델 값.

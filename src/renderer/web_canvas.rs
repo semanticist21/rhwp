@@ -1591,7 +1591,7 @@ impl WebCanvasRenderer {
             crate::model::image::ImageEffect::BlackWhite
                 | crate::model::image::ImageEffect::Pattern8x8
         );
-        self.render_image_with_sampling(bbox, img, restore_transform);
+        self.render_image_with_sampling(bbox, img, restore_transform, None);
         self.high_quality_images = previous;
     }
 
@@ -1600,7 +1600,9 @@ impl WebCanvasRenderer {
         bbox: &BoundingBox,
         img: &ImageNode,
         restore_transform: bool,
-    ) {
+        text_art_tile: Option<super::image_geometry::ImageTile>,
+    ) -> bool {
+        let mut painted = true;
         // [#7193] 그림은 틀(bbox)에서 안쪽 여백을 뺀 자리에 그린다.
         let eff_bbox = img.transformed_paint_bbox(bbox);
         let source_clip = img.source_clip_path(bbox);
@@ -1715,14 +1717,20 @@ impl WebCanvasRenderer {
             if combined_opacity < 1.0 {
                 self.ctx.set_global_alpha(combined_opacity);
             }
-            self.draw_image_with_fill_mode(
-                render_data.as_ref(),
-                &eff_bbox,
-                img.fill_mode,
-                img.original_size,
-                img.crop,
-                crate::renderer::image_resolver::resolved_image_crop_reference_size(img),
-            );
+            if let Some(tile) = text_art_tile {
+                painted = self
+                    .draw_bitmap_tiles(render_data.as_ref(), &eff_bbox, tile)
+                    .is_some();
+            } else {
+                self.draw_image_with_fill_mode(
+                    render_data.as_ref(),
+                    &eff_bbox,
+                    img.fill_mode,
+                    img.original_size,
+                    img.crop,
+                    crate::renderer::image_resolver::resolved_image_crop_reference_size(img),
+                );
+            }
             if combined_opacity < 1.0 {
                 self.ctx.set_global_alpha(1.0);
             }
@@ -1736,6 +1744,7 @@ impl WebCanvasRenderer {
                 self.ctx.restore();
             }
         }
+        painted
     }
 
     fn render_path(&mut self, bbox: &BoundingBox, path: &PathNode, restore_transform: bool) {
@@ -2299,7 +2308,19 @@ impl WebCanvasRenderer {
             TextArtBrush::Image { image, .. } => {
                 painter.render_profile = self.render_profile;
                 painter.high_quality_images = self.high_quality_images;
-                painter.render_image(&BoundingBox::new(0., 0., w, h), &image.0, true);
+                let bbox = BoundingBox::new(0., 0., w, h);
+                // 글맵시만 임시 캔버스에 무늬 한 장을 만든다. 일반 그림의 인쇄 표본은 그대로 둔다.
+                if let Some(tile) = super::image_geometry::image_tile(
+                    image.0.fill_mode?,
+                    (w, h),
+                    image.0.original_size?,
+                ) {
+                    if !painter.render_image_with_sampling(&bbox, &image.0, true, Some(tile)) {
+                        return None;
+                    }
+                } else {
+                    painter.render_image(&bbox, &image.0, true);
+                }
                 self.browser_images.append(&mut painter.browser_images);
             }
             TextArtBrush::Pattern { .. } => return None,
@@ -4953,6 +4974,41 @@ impl WebCanvasRenderer {
 
 #[cfg(target_arch = "wasm32")]
 impl WebCanvasRenderer {
+    /// 색조·효과·워터마크가 적용된 문맥에서 비트맵 한 장을 반복한다.
+    fn draw_bitmap_tiles(
+        &self,
+        data: &[u8],
+        bbox: &BoundingBox,
+        tile: super::image_geometry::ImageTile,
+    ) -> Option<()> {
+        let size = tile.size;
+        let _sampling = self.image_sampling_scope(data, None, size.0, size.1);
+        let repeat = match (tile.repeat_x, tile.repeat_y) {
+            (true, true) => "repeat",
+            (true, false) => "repeat-x",
+            (false, true) => "repeat-y",
+            (false, false) => return None,
+        };
+        let source = cached_image_canvas(data)?;
+        let pattern = self
+            .ctx
+            .create_pattern_with_html_canvas_element(&source, repeat)
+            .ok()??;
+        let transform = [
+            size.0 / source.width() as f64,
+            0.,
+            0.,
+            size.1 / source.height() as f64,
+            bbox.x + tile.x,
+            bbox.y + tile.y,
+        ];
+        if !self.set_pattern(&pattern, transform) {
+            return None;
+        }
+        self.ctx.fill_rect(bbox.x, bbox.y, bbox.width, bbox.height);
+        Some(())
+    }
+
     /// 이미지를 fill_mode에 따라 렌더링한다.
     fn draw_image_with_fill_mode(
         &mut self,

@@ -3,6 +3,40 @@ use super::render_tree::{BoundingBox, ImageNode, ShapeTransform};
 use crate::model::image::Picture;
 use crate::model::style::ImageFillMode;
 
+/// 바둑판식 그림의 반복 축과 채움 영역 안에서 첫 그림을 놓을 위치.
+pub(crate) struct ImageTile {
+    pub size: (f64, f64),
+    pub repeat_x: bool,
+    pub repeat_y: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+pub(crate) fn image_tile(
+    mode: ImageFillMode,
+    (w, h): (f64, f64),
+    (iw, ih): (f64, f64),
+) -> Option<ImageTile> {
+    use ImageFillMode as M;
+    let (repeat_x, repeat_y) = match mode {
+        M::TileAll => (true, true),
+        M::TileHorzTop | M::TileHorzBottom => (true, false),
+        M::TileVertLeft | M::TileVertRight => (false, true),
+        _ => return None,
+    };
+    Some(ImageTile {
+        size: (iw, ih),
+        repeat_x,
+        repeat_y,
+        x: if mode == M::TileVertRight { w - iw } else { 0. },
+        y: if mode == M::TileHorzBottom {
+            h - ih
+        } else {
+            0.
+        },
+    })
+}
+
 /// 정렬 배치 채우기(가운데·모서리·변 가운데)의 그림 사각형 `(x, y, width, height)`.
 ///
 /// 한/글은 채울 영역보다 큰 그림을 잘라 내지 않는다. 넘치는 축만 영역 크기로 줄여 그림 전체를
