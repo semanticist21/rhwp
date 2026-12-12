@@ -691,7 +691,7 @@ pub(crate) fn with_english_syllable_hyphen(
     if !stored
         && chars[line.char_start..end]
             .iter()
-            .all(char::is_ascii_lowercase)
+            .all(|c| c.is_ascii_lowercase() || *c == '-')
     {
         use crate::renderer::layout::line_break_text_width;
         let width: f64 = line.runs[..=last]
