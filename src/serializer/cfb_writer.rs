@@ -916,6 +916,15 @@ where
     // 4. /BinData/BIN{XXXX}.{ext}
     // BinData는 개별 압축 속성에 따라 재압축
     const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    let mut batch_start = streams.len();
+    let encrypt_batch = |items: &mut [(String, Vec<u8>)]| {
+        if let Some(key) = password.filter(|_| !items.is_empty()) {
+            crate::password_crypto::encrypt_hwp5_streams(
+                items.iter_mut().map(|(_, data)| data),
+                key,
+            );
+        }
+    };
     for (index, content) in bin_data_content.iter().enumerate() {
         // 연결 레코드 자리 항목은 저장 스트림이 없다.
         if crate::model::bin_data::is_link_content(content, index, bin_data_list) {
@@ -943,7 +952,10 @@ where
             .and_then(|value| content.data.load_password_ciphertext(value))
             .filter(|stored| stored.compressed == should_compress)
         {
+            // 재사용할 암호문은 앞뒤의 새 그림과 함께 다시 암호화하지 않는다.
+            encrypt_batch(&mut streams[batch_start..]);
             streams.push((path, ciphertext.bytes));
+            batch_start = streams.len();
             continue;
         }
         if let Some(stored) = content
@@ -951,7 +963,7 @@ where
             .load_raw()
             .filter(|stored| stored.compressed == should_compress)
         {
-            streams.push((path, encrypt_if_password(stored.bytes, password)));
+            streams.push((path, stored.bytes));
             continue;
         }
 
@@ -971,10 +983,7 @@ where
                 // 압축 바이트를 원본으로 오해해 조용히 깨지므로 통과시키지 않는다.
                 Some(stored) if stored.compressed == should_compress => {
                     storage
-                        .push(
-                            &mut streams,
-                            (path, encrypt_if_password(stored.bytes, password)),
-                        )
+                        .push(&mut streams, (path, stored.bytes))
                         .map_err(storage_error)?;
                     continue;
                 }
@@ -992,10 +1001,7 @@ where
                         )
                         .map_err(storage_error)?;
                     storage
-                        .push(
-                            &mut streams,
-                            (path, encrypt_if_password(Vec::new(), password)),
-                        )
+                        .push(&mut streams, (path, Vec::new()))
                         .map_err(storage_error)?;
                     continue;
                 }
@@ -1016,10 +1022,7 @@ where
                         )
                         .map_err(storage_error)?;
                     storage
-                        .push(
-                            &mut streams,
-                            (path, encrypt_if_password(Vec::new(), password)),
-                        )
+                        .push(&mut streams, (path, Vec::new()))
                         .map_err(storage_error)?;
                     continue;
                 }
@@ -1059,9 +1062,10 @@ where
             payload
         };
         storage
-            .push(&mut streams, (path, encrypt_if_password(data, password)))
+            .push(&mut streams, (path, data))
             .map_err(storage_error)?;
     }
+    encrypt_batch(&mut streams[batch_start..]);
 
     // 5. 미리보기 데이터 (PrvImage, PrvText)
     if let Some(ref prv) = preview {

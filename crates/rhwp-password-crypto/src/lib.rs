@@ -145,6 +145,114 @@ pub fn encrypt_hwp5_stream(plaintext: &[u8], password: &[u8]) -> Vec<u8> {
     hwp5_transform(plaintext, password, true)
 }
 
+/// 서로 독립인 HWP5 스트림을 원래 순서와 크기 그대로 암호화한다.
+pub fn encrypt_hwp5_streams<'a>(streams: impl Iterator<Item = &'a mut Vec<u8>>, password: &[u8]) {
+    #[cfg(target_arch = "wasm32")]
+    hwp5_encrypt_batch(streams, password);
+    #[cfg(not(target_arch = "wasm32"))]
+    for data in streams {
+        *data = encrypt_hwp5_stream(data, password);
+    }
+}
+
+// 그림마다 피드백 레지스터가 독립이다. 한 그림의 다음 비트를 추측하는 대신
+// 네 그림의 다음 한 비트씩을 같은 AES 호출에서 실제로 쓴다.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn hwp5_encrypt_batch<'a>(
+    streams: impl Iterator<Item = &'a mut Vec<u8>>,
+    password: &[u8],
+) -> usize {
+    struct Stream<'a, 'b> {
+        data: &'a mut [u8],
+        copies: &'a mut [&'b mut Vec<u8>],
+        id: [u8; 32],
+        pos: usize,
+        register: u128,
+    }
+    impl Stream<'_, '_> {
+        fn finish(self) {
+            for copy in self.copies {
+                copy.copy_from_slice(self.data);
+            }
+            hwp5_memo_remember(self.id, self.data);
+        }
+    }
+    let key = derive_hwp5_key(password);
+    let mut large = Vec::new();
+    for data in streams {
+        if data.len() < HWP5_MEMO_MIN_BYTES {
+            *data = hwp5_transform_bits(data, &key, true);
+        } else {
+            large.push(data);
+        }
+    }
+    // 같은 그림이 여러 번 있으면 최초 저장에서도 한 번만 계산한다.
+    large.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    let mut pending = Vec::new();
+    for group in large.chunk_by_mut(|a, b| a == b) {
+        let (data, copies) = group.split_first_mut().unwrap();
+        let id = hwp5_memo_id(&key, data);
+        let stream = Stream {
+            data,
+            copies,
+            id,
+            pos: 0,
+            register: 0,
+        };
+        let hit = HWP5_MEMO.with(|memo| {
+            let memo = memo.borrow();
+            if let Some(cached) = memo.ciphertexts.get(&id) {
+                stream.data.copy_from_slice(cached);
+                true
+            } else {
+                false
+            }
+        });
+        if hit {
+            stream.finish();
+        } else {
+            pending.push(stream);
+        }
+    }
+    let count = pending.len();
+    if count == 0 {
+        return 0;
+    }
+    let cipher = Aes128::new(&key.into());
+    while pending.len() >= 4 {
+        // 큰 그림부터 시작하고 가장 먼저 끝나는 자리에 다음 그림을 넣는다.
+        let start = pending.len() - 4;
+        let lanes: &mut [Stream; 4] = (&mut pending[start..]).try_into().unwrap();
+        let remaining = lanes.each_ref().map(|s| s.data.len() - s.pos);
+        let first = (0..4).min_by_key(|&i| remaining[i]).unwrap();
+        for _ in 0..remaining[first] {
+            let mut bytes = lanes.each_ref().map(|s| s.data[s.pos]);
+            for _ in 0..8 {
+                let mut blocks: [Block<Aes128>; 4] =
+                    lanes.each_ref().map(|s| s.register.to_be_bytes().into());
+                cipher.encrypt_blocks(&mut blocks);
+                for i in 0..4 {
+                    let bit = (bytes[i] ^ blocks[i][0]) >> 7;
+                    lanes[i].register = (lanes[i].register << 1) | u128::from(bit);
+                    bytes[i] = (bytes[i] << 1) | bit;
+                }
+            }
+            for (s, byte) in lanes.iter_mut().zip(bytes) {
+                s.data[s.pos] = byte;
+                s.pos += 1;
+            }
+        }
+        pending.swap_remove(start + first).finish();
+    }
+    // 남은 그림은 이미 만든 암호문 직후의 레지스터부터 두 비트씩 처리한다.
+    for s in pending {
+        let rest = &mut s.data[s.pos..];
+        hwp5_four_blocks_from(rest, &cipher, true, s.register);
+        s.finish();
+    }
+    count
+}
+
 /// 이 크기보다 작은 stream은 다시 암호화해도 빠르므로 기억하지 않는다.
 const HWP5_MEMO_MIN_BYTES: usize = 4 * 1024;
 /// 기억해 두는 암호문의 합계 상한. 넘치면 오래된 것부터 버린다.
@@ -249,9 +357,15 @@ fn hwp5_single_block(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
 // 복호화는 암호문이 이미 있으므로 네 비트의 레지스터를 바로 만들 수 있다.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn hwp5_four_blocks(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
-    let mut register = 0_u128;
-    let mut output = Vec::with_capacity(input.len());
-    for &byte in input {
+    let mut bytes = input.to_vec();
+    hwp5_four_blocks_from(&mut bytes, cipher, encrypt, 0);
+    bytes
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn hwp5_four_blocks_from(input: &mut [u8], cipher: &Aes128, encrypt: bool, mut register: u128) {
+    for slot in input {
+        let byte = *slot;
         let mut result = 0;
         if encrypt {
             for shift in [6, 4, 2, 0] {
@@ -284,9 +398,8 @@ fn hwp5_four_blocks(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
                 result = (result << 4) | (nibble ^ mask);
             }
         }
-        output.push(result);
+        *slot = result;
     }
-    output
 }
 
 #[derive(Clone, Copy)]
@@ -1163,6 +1276,35 @@ mod tests {
                 assert_eq!(hwp5_four_blocks(&plain, &cipher, true), encrypted);
                 assert_eq!(hwp5_four_blocks(&encrypted, &cipher, false), plain);
             }
+        }
+    }
+
+    #[test]
+    fn hwp5_batch_matches_independent_streams_with_unequal_lengths_and_cache_hits() {
+        let lengths = [
+            4097, 0, 4103, 31, 4096, 4097, 5999, 4095, 8197, 4221, 4097, 4321,
+        ];
+        let mut plain: Vec<Vec<u8>> = lengths
+            .iter()
+            .enumerate()
+            .map(|(i, &size)| (0..size).map(|n| (i * 47 + n * 31) as u8).collect())
+            .collect();
+        plain.extend_from_within(0..12);
+        plain.extend_from_within(6..7);
+        for password in [b"batch-1", b"batch-2"] {
+            let cipher = Aes128::new(&derive_hwp5_key(password).into());
+            let expected: Vec<_> = plain
+                .iter()
+                .map(|s| hwp5_single_block(s, &cipher, true))
+                .collect();
+            assert_eq!(encrypt_hwp5_stream(&plain[4], password), expected[4]);
+            let mut batch = plain.clone();
+            // 아홉 종류의 큰 그림 중 한 종류는 앞서 저장했다.
+            assert_eq!(hwp5_encrypt_batch(batch.iter_mut(), password), 8);
+            assert_eq!(batch, expected);
+            let mut repeat = plain.clone();
+            assert_eq!(hwp5_encrypt_batch(repeat.iter_mut(), password), 0);
+            assert_eq!(repeat, expected);
         }
     }
 
