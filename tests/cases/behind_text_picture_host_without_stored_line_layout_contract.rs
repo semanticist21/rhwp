@@ -359,8 +359,11 @@ fn editing_above_a_stored_picture_line_keeps_the_tail_on_the_same_page_as_reopen
         + 40 * STORED_LINE_PITCH as u32
         + STORED_LINE_HEIGHT as u32
         - 8;
+    // 빈 문서의 원본 HWP 스트림을 재사용하지 않도록 지정한 문단을 HWPX로 먼저 쓴다.
+    let seed = DocumentCore::from_bytes(&seed.export_hwpx_native().unwrap()).unwrap();
     let mut core = DocumentCore::from_bytes(&seed.export_hwp_native().unwrap()).unwrap();
     assert_eq!(core.page_count(), 1);
+    assert_eq!(core.document().sections[0].paragraphs.len(), specs.len());
     core.split_paragraph_native(0, 0, 2, None).unwrap();
     core.insert_text_native(0, 1, 0, "새 문단").unwrap();
     assert!(core.document().layout_profile().session_edited());
