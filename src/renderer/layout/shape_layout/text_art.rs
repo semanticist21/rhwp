@@ -175,14 +175,28 @@ fn image_brush(
     }
     let bytes = super::find_bin_data_bytes(resources, fill.bin_data_id)?;
     let header = canvaskit_encoded_image_header(&bytes)?;
-    if !matches!(header.format, Format::Png | Format::Jpeg | Format::Bmp)
-        || !header.is_within_decode_limits()
-    {
+    let format = match header.format {
+        Format::Png => image::ImageFormat::Png,
+        Format::Jpeg => image::ImageFormat::Jpeg,
+        Format::Bmp => image::ImageFormat::Bmp,
+        _ => return None,
+    };
+    if !header.is_within_decode_limits() {
         return None;
     }
-    Some(Box::new(crate::renderer::TextArtImage(
-        super::image_fill_node(fill, Some(bytes), None),
-    )))
+    // 일반 도형처럼 효과를 한 번만 굽는다. 변환하지 않은 그림도 헤더만 남은
+    // 경우가 있어 채우기로 채택하기 전에 실제로 읽을 수 있는지 확인한다.
+    use crate::renderer::image_resolver::{
+        decode_image_with_format_limited, image_node_with_resolved_payload, resolve_image_payload,
+    };
+    let node = super::image_fill_node(fill, Some(bytes), None);
+    let image = if let Some(payload) = resolve_image_payload(&node) {
+        image_node_with_resolved_payload(&node, Some(&payload))
+    } else {
+        decode_image_with_format_limited(node.data.as_deref()?, format)?;
+        node
+    };
+    Some(Box::new(crate::renderer::TextArtImage(image)))
 }
 
 /// 개체 상자(x, y, w, h, px)에 글맵시 글자들을 놓는다. 그림자가 있으면 그림자 글자를 먼저 낸다.

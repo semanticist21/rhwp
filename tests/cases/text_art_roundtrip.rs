@@ -310,16 +310,49 @@ fn text_art_picture_keeps_shadow_and_stroke_separate_and_clears_on_edit() {
 
 #[test]
 fn text_art_unavailable_picture_keeps_foreground_visible() {
+    let png = color_columns(image::ImageFormat::Png);
+    for data in [b"invalid".as_slice(), &png[..33]] {
+        let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+        let id = core.register_image_data_native(data, "png");
+        edit_art_shape(
+            &mut core,
+            &format!(r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize"}}"#),
+        );
+        let svg = core.render_page_svg_native(0).unwrap();
+        assert!(!svg.contains("<image"));
+        let glyph = svg.lines().find(|s| s.contains(">내</text>")).unwrap();
+        assert!(glyph.contains(r##"fill="#"##), "{glyph}");
+    }
+}
+
+#[test]
+fn text_art_black_white_threshold_matches_shape_images() {
+    use base64::Engine;
     let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
-    let id = core.register_image_data_native(b"invalid", "png");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(2, 1, |x, _| image::Rgb([128 + x as u8; 3]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let id = core.register_image_data_native(png.get_ref(), "png");
     edit_art_shape(
         &mut core,
-        &format!(r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize"}}"#),
+        &format!(
+            r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize","imageEffect":2}}"#
+        ),
     );
     let svg = core.render_page_svg_native(0).unwrap();
-    assert!(!svg.contains("<image"));
-    let glyph = svg.lines().find(|s| s.contains(">내</text>")).unwrap();
-    assert!(glyph.contains(r##"fill="#"##), "{glyph}");
+    let data = svg
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    let pixels = image::load_from_memory(&bytes).unwrap().to_rgb8();
+    assert_eq!(pixels.as_raw(), &[0, 0, 0, 255, 255, 255]);
 }
 
 #[test]

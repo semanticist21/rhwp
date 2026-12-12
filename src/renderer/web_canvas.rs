@@ -2260,10 +2260,16 @@ impl WebCanvasRenderer {
         };
         let m = self.ctx.get_transform().ok()?;
         let pixels = |x: f64, y: f64| (m.a() * x + m.c() * y).hypot(m.b() * x + m.d() * y);
-        let pw = (tw * pixels(a, b)).ceil();
-        let ph = (th * pixels(c, d)).ceil();
-        // 사각형 그러데이션과 같은 메모리 상한을 적용한다.
-        if !(pw >= 1. && ph >= 1. && pw * ph <= 16. * 1024. * 1024.) {
+        let mut pw = (tw * pixels(a, b)).ceil();
+        let mut ph = (th * pixels(c, d)).ceil();
+        // 확대해도 그림이 단색으로 바뀌지 않도록 타일 해상도만 줄인다.
+        const MAX_PIXELS: f64 = 16. * 1024. * 1024.;
+        if matches!(fill, TextArtBrush::Image { .. }) && pw * ph > MAX_PIXELS {
+            let scale = (MAX_PIXELS / (pw * ph)).sqrt();
+            pw = (pw * scale).floor().max(1.);
+            ph = (ph * scale).floor().max(1.);
+        }
+        if !(pw >= 1. && ph >= 1. && pw * ph <= MAX_PIXELS) {
             return None;
         }
         if let TextArtBrush::Gradient { info, .. } = fill {
