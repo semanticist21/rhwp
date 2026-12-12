@@ -491,7 +491,7 @@ fn is_nonbreaking_glue(ch: char) -> bool {
 }
 
 /// 한컴 12.30에서 접두사가 분리된 영어 명사는 끝의 한 음절과 -tion·-sion을
-/// 붙여 넘기는 경우가 있다(in-formation, inter-action, con-sid-eration).
+/// 붙여 넘기는 경우가 있다(in-formation, inter-action).
 /// 접두사 끝과 마지막으로 나눌 수 있는 위치를 돌려준다.
 fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     let noun = word.strip_suffix('s').unwrap_or(word);
@@ -508,12 +508,10 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     let prefix = if word.starts_with("imp") || word.starts_with("imb") {
         2
     } else {
-        [
-            "inter", "super", "under", "trans", "post", "non", "mis", "sub", "con", "dis", "in",
-        ]
-        .into_iter()
-        .find(|part| word.starts_with(part))?
-        .len()
+        ["inter", "under", "post", "in"]
+            .into_iter()
+            .find(|part| word.starts_with(part))?
+            .len()
     };
     // 어미를 뗀 어간의 끝 모음 앞에 남는 모음까지는 기존 음절 경계를 쓴다.
     let limit = stem
@@ -521,6 +519,57 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
         .nth(1)
         .map_or(prefix, |(at, _)| at.max(prefix));
     Some((prefix, limit))
+}
+
+// 한컴 12.30에서 확인한 명사형은 사전에 접두사 경계가 빠져도 그 자리에서 나눈다.
+// non-participation·su-per-vision은 나머지를 붙이고, dis-integra-tion은 끝도 나눈다.
+// 접두사 안팎의 고정 경계와 낱말 길이에 따라 달라지는 마지막 경계를 돌려준다.
+fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)> {
+    if !(base.ends_with("tion") || base.ends_with("sion")) {
+        return None;
+    }
+    let prefix: &'static [usize] =
+        match base {
+            "contraction" | "contractation" | "contrastimulation" => &[3],
+            "nonexoneration" => &[3, 10],
+            "nonexaggeration" => &[3, 11],
+            "transition" | "transcription" | "transion" | "transinformation" | "transcension"
+            | "transumption" | "transimpression" | "transudation" => &[4],
+            "transexpression" | "transubstantiation" => &[4, 7],
+            "transpiration" => &[4, 7, 9],
+            "transincorporation" => &[4, 12, 14],
+            "suberization" => &[4, 6, 8],
+            "subaeration" => &[4, 6, 7],
+            "subconsideration" => &[3, 6, 12],
+            "concentralization" => &[3, 6, 13],
+            "subarrhation" | "subinflammation" | "disinflation" => &[3, 5],
+            "subconstellation" | "subingression" | "subconcession" | "miscreation"
+            | "dissemination" | "dissimilation" | "dissatisfaction" | "dissimulation"
+            | "configuration" | "consideration" | "concentration" | "consecution"
+            | "contraception" => &[3, 6],
+            "contraption" | "conglomeration" | "contestation" | "discrimination"
+            | "discrepation" => &[3, 7],
+            "misinterpretation" | "consignation" => &[3, 8],
+            "misorganization" => &[2, 7, 9, 11],
+            "misordination" => &[2, 7, 9],
+            "subsidization" | "discoloration" | "disparation" | "continuation" | "consecration"
+            | "confederation" | "conspiration" => &[3],
+            _ if base.starts_with("non") => &[3],
+            _ if base.starts_with("super") || base.starts_with("hyper") => &[2, 5],
+            _ if base.starts_with("trans") => &[5],
+            _ if base.starts_with("contra") => &[3, 6],
+            _ if ["sub", "mis", "dis", "con"]
+                .iter()
+                .any(|p| base.starts_with(p)) =>
+            {
+                let split = ["ization", "isation", "ration", "uation", "appropriation"]
+                    .iter()
+                    .any(|s| base.ends_with(s));
+                return Some((&[3], split.then_some(base.len() - 4)));
+            }
+            _ => return None,
+        };
+    Some((prefix, None))
 }
 
 // 한컴에서 남은 칸 수를 바꿔 대조한 범위만 접두사 규칙을 쓴다.
@@ -703,7 +752,10 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     };
     // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
     // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
-    let prefix: &'static [usize] = if !dictionary.is_empty() {
+    let noun = english_prefixed_noun(base);
+    let prefix: &'static [usize] = if let Some((cuts, _)) = noun {
+        cuts
+    } else if !dictionary.is_empty() {
         dictionary
     } else if base
         .strip_prefix("under")
@@ -745,7 +797,9 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     } else {
         None
     };
-    let suffix = if adverb {
+    let suffix = if let Some((_, ending)) = noun {
+        ending
+    } else if adverb {
         Some(base.len() - "tionally".len())
     } else if let Some(len) = anti {
         Some(base.len() - len)
