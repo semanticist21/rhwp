@@ -359,11 +359,13 @@ fn editing_above_a_stored_picture_line_keeps_the_tail_on_the_same_page_as_reopen
         + 40 * STORED_LINE_PITCH as u32
         + STORED_LINE_HEIGHT as u32
         - 8;
-    let mut core = DocumentCore::from_bytes(&seed.export_hwpx_native().unwrap()).unwrap();
+    let mut core = DocumentCore::from_bytes(&seed.export_hwp_native().unwrap()).unwrap();
     assert_eq!(core.page_count(), 1);
     core.split_paragraph_native(0, 0, 2, None).unwrap();
     core.insert_text_native(0, 1, 0, "새 문단").unwrap();
+    assert!(core.document().layout_profile().session_edited());
     assert_eq!(core.page_count(), 2);
+    assert!(core.extract_page_text_native(1).unwrap().contains("마지막"));
     for bytes in [
         core.export_hwp_native().unwrap(),
         core.export_hwpx_native().unwrap(),
