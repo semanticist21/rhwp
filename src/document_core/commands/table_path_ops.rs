@@ -234,7 +234,7 @@ impl DocumentCore {
                 delta,
             );
         }
-        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
+        if self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
             return Err(HwpError::refusal(DRAWN_BORDERS));
         }
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
@@ -310,6 +310,20 @@ impl DocumentCore {
         pi: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<(), HwpError> {
+        if self.has_drawn_table_borders(si, pi, path)? {
+            return Err(HwpError::RenderError(
+                "테두리를 그림으로 그린 표는 뒤집거나 돌릴 수 없습니다.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_drawn_table_borders(
+        &self,
+        si: usize,
+        pi: usize,
+        path: &CellPath,
+    ) -> Result<bool, HwpError> {
         let table = self.resolve_table_by_path(si, pi, path)?;
         let parent = if path.len() == 1 {
             self.path_root(si, pi, path)?.0
@@ -329,12 +343,7 @@ impl DocumentCore {
             .filter_map(PaintRef::from_control)
             .filter_map(outside_binding)
             .any(|v| v.0 == table.common.instance_id);
-        if inside || outside {
-            return Err(HwpError::RenderError(
-                "테두리를 그림으로 그린 표는 뒤집거나 돌릴 수 없습니다.".into(),
-            ));
-        }
-        Ok(())
+        Ok(inside || outside)
     }
 
     // 중첩 표에서 소유 관계를 증명할 수 없는 테두리 조각은 편집 전에 거절한다.

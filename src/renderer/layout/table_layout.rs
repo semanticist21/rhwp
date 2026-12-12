@@ -22129,8 +22129,7 @@ impl LayoutEngine {
             .get(..rows)
             .filter(|rows| rows.iter().all(|h| *h > 0))?;
         // 다시 열 때 stored_object_frame_row_count가 대조하는 행 사이 간격만 센다.
-        let total =
-            opening.iter().sum::<i64>() + table.inner_cell_spacing_hu(u16::try_from(rows).ok()?);
+        let total = opening.iter().sum::<i64>() + table.inner_cell_spacing_hu(rows);
         Some((u32::try_from(total).ok()?, closed))
     }
 

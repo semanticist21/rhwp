@@ -3577,8 +3577,12 @@ impl DocumentCore {
         delta: i32,
     ) -> Result<String, HwpError> {
         use crate::model::table::CellSizeAxis;
-        self.ensure_table_cell_topology_supported(section_idx, parent_para_idx, control_idx)?;
         let path = [(control_idx, 0, 0)];
+        if self.has_drawn_table_borders(section_idx, parent_para_idx, &path)? {
+            return Err(HwpError::refusal(
+                "테두리를 그림으로 그린 표는 칸 경계를 옮길 수 없습니다.",
+            ));
+        }
         let rows = match axis {
             CellSizeAxis::Width => Vec::new(),
             CellSizeAxis::Height => {

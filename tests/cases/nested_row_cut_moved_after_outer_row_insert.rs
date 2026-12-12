@@ -16,8 +16,8 @@ const NEEDLE: &str = "11.2.8.2 동력장치 조작 손잡이";
 fn page_of(doc: &HwpDocument) -> u32 {
     (99..110.min(doc.page_count()))
         .find(|&page| {
-            doc.get_page_text_layout_native(page)
-                .is_ok_and(|layout| layout.contains(NEEDLE))
+            doc.extract_page_text_native(page)
+                .is_ok_and(|text| text.contains(NEEDLE))
         })
         .unwrap_or_else(|| panic!("'{NEEDLE}' 글이 없다"))
 }
