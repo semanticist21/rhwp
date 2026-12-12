@@ -23,6 +23,7 @@ use crate::model::header_footer::HeaderFooterApply;
 use crate::model::page::{ColumnDef, ColumnType, PageDef};
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::CaptionDirection;
+use crate::model::HwpUnit;
 use crate::renderer::composer::{compose_paragraph, first_text_line, ComposedParagraph};
 use crate::renderer::float_placement::{
     is_last_para_topbottom_float, is_page_bottom_fixed_float, is_para_topbottom_float,
@@ -417,6 +418,10 @@ pub struct TypesetEngine {
     /// 재사용할 때마다 다시 측정해 키가 scratch 입력을 빠뜨리지 않았는지 확인한다.
     /// 디버그 빌드와 `RHWP_ENDNOTE_REPLAY_VERIFY` 가 켠다.
     endnote_replay_verify: bool,
+    /// 미주 단 재생이 이어 쓰는 문단·구성 자리. 구역의 미주 조판을 시작할 때 비운다.
+    endnote_replay_slots: std::cell::RefCell<notes::endnotes::replay_slots::ReplaySlots>,
+    /// [#10177] 앞 단 바닥 재생이 남긴 조판 상태. 다음 재생이 조건이 맞으면 거기서 이어 간다.
+    endnote_replay_resume: std::cell::RefCell<notes::endnotes::replay_resume::ReplayResume>,
 }
 
 /// 조판 중 현재 페이지/단 상태
@@ -1444,6 +1449,25 @@ pub(super) fn page_item_vpos_base(item: &PageItem, paragraphs: &[Paragraph]) -> 
     }
 }
 
+fn square_picture_right_lane_matches(
+    common: &crate::model::shape::CommonObjAttr,
+    body_left: HwpUnit,
+    body_width: i32,
+    column_start: i32,
+    segment_width: i32,
+) -> bool {
+    let expected_start = i64::from(signed_hwpunit(common.horizontal_offset))
+        + i64::from(common.width)
+        + 2 * i64::from(common.margin.right)
+        - i64::from(body_left);
+    let column_start = i64::from(column_start);
+    let segment_width = i64::from(segment_width);
+    expected_start > 0
+        && (column_start - expected_start).abs() < 200
+        && segment_width > 0
+        && column_start + segment_width <= i64::from(body_width) + 200
+}
+
 fn square_picture_wrap_anchor_for_para(
     st: &TypesetState,
     body_paragraphs: &[Paragraph],
@@ -1468,8 +1492,7 @@ fn square_picture_wrap_anchor_for_para(
     let any_seg_matches = para.line_segs.iter().any(|s| {
         s.column_start == st.wrap_around_cs && s.segment_width as i32 == st.wrap_around_sw
     });
-    let body_w =
-        (page_def.width as i32) - (page_def.margin_left as i32) - (page_def.margin_right as i32);
+    let body_w = page_def.layout_stored_body_width();
     let sw0_match = st.wrap_around_sw == 0 && is_empty_para && para_sw > 0 && para_sw < body_w / 2;
 
     let anchor_para = paragraph_by_global_index(
@@ -1477,27 +1500,20 @@ fn square_picture_wrap_anchor_for_para(
         &st.endnote_paragraphs,
         st.wrap_around_table_para,
     )?;
-    let anchor_image_match = if st.wrap_around_cs == 0 {
-        let body_left = page_def.margin_left as i32;
-        let expected_cs_hu = anchor_para
+    let anchor_image_match = st.wrap_around_cs == 0
+        && anchor_para
             .controls
             .iter()
-            .find_map(|ctrl| {
-                non_tac_square_picture_common(ctrl).map(|common| {
-                    common.horizontal_offset as i32
-                        + common.width as i32
-                        + 2 * common.margin.right as i32
-                        - body_left
-                })
-            })
-            .unwrap_or(0);
-        expected_cs_hu > 0
-            && (para_cs - expected_cs_hu).abs() < 200
-            && para_sw > 0
-            && para_cs + para_sw <= body_w + 200
-    } else {
-        false
-    };
+            .find_map(non_tac_square_picture_common)
+            .is_some_and(|common| {
+                square_picture_right_lane_matches(
+                    common,
+                    page_def.margin_left,
+                    body_w,
+                    para_cs,
+                    para_sw,
+                )
+            });
     let cs_only_match = st.wrap_around_any_seg && para_cs == st.wrap_around_cs && para_sw > 0;
     let matched = (para_cs == st.wrap_around_cs && para_sw == st.wrap_around_sw)
         || (any_seg_matches && (is_empty_para || st.wrap_around_any_seg))
@@ -3714,6 +3730,8 @@ impl TypesetEngine {
             endnote_measure_memo: Default::default(),
             endnote_replay_verify: cfg!(debug_assertions)
                 || std::env::var_os("RHWP_ENDNOTE_REPLAY_VERIFY").is_some(),
+            endnote_replay_slots: Default::default(),
+            endnote_replay_resume: Default::default(),
         }
     }
 
@@ -6642,6 +6660,7 @@ impl TypesetEngine {
                     para,
                     table,
                     st.next_para_first_stored_vpos,
+                    crate::renderer::px_to_hwpunit(fmt.spacing_after, self.dpi),
                 )
             {
                 if let Some(bottom) = st
@@ -7385,7 +7404,33 @@ impl TypesetEngine {
         if !para_has_visible_text(para) && !empty_stored_host {
             return;
         }
+        // 글 있는 host 의 저장 첫 줄이 앞 문단의 저장 줄보다 위로 되감겼고 지금 흐름 위치보다
+        // 위에서 끝나면, 그 줄은 이 쪽의 줄이 아니다 — 원본은 host 를 표와 함께 다음 쪽에서
+        // 시작했다. 남은 자리에 줄 상자만 들어간다고 이 쪽에 먼저 내지 않는다(문단 앞 간격을
+        // 더한 실제 줄은 본문 아래로 나간다). 1613000-202200037 2구역 문단 9: 앞 문단 8 의
+        // 저장 줄 69740(184쪽 끝 조각 아래), host 줄 3000(185쪽 위, 앞 간격 3000).
+        let visible_host_restarts_page = !empty_stored_host
+            && (st.profile.hwp5_stored_pagination_layout() || st.profile.hwpx_stored_layout())
+            && !st.profile.session_edited()
+            && !para.stored_text_partition_is_dirty()
+            && para_idx
+                .checked_sub(1)
+                .and_then(|previous| paragraphs_all.get(previous))
+                .filter(|previous| !previous.stored_text_partition_is_dirty())
+                .and_then(|previous| {
+                    previous
+                        .line_segs
+                        .iter()
+                        .rev()
+                        .find(|line| !is_synthetic_line_seg(line))
+                })
+                .is_some_and(|previous| host_seg.vertical_pos < previous.vertical_pos)
+            && hwpunit_to_px(host_seg.vertical_pos + host_seg.line_height, self.dpi)
+                <= st.current_height;
         let pre_emit_host = |engine: &Self, st: &mut TypesetState| {
+            if visible_host_restarts_page {
+                return false;
+            }
             if empty_stored_host {
                 engine.pre_emit_deferred_host_lines(st, para_idx, para, composed_all, styles, false)
             } else {
@@ -9408,6 +9453,60 @@ mod tests {
             result.pages[1].column_contents[0].items.as_slice(),
             [PageItem::FullParagraph { para_index: 2 }]
         ));
+
+        assert_page_display_controls_preserve_saved_multiline_fit(&engine, &styles, body_height_hu);
+    }
+
+    fn assert_page_display_controls_preserve_saved_multiline_fit(
+        engine: &TypesetEngine,
+        styles: &ResolvedStyleSet,
+        body_height_hu: i32,
+    ) {
+        let line_step = 1172;
+        let last_line_height = 1500;
+        let stored_span = 4 * line_step + last_line_height;
+        let first_vpos = body_height_hu - stored_span - 360;
+        let tail = Paragraph {
+            text: "one\ntwo\nsix\nten\nend".to_string(),
+            controls: vec![
+                Control::PageHide(Default::default()),
+                Control::Header(Box::default()),
+                Control::PageHide(Default::default()),
+            ],
+            line_segs: (0..5)
+                .map(|index| LineSeg {
+                    text_start: index * 4,
+                    vertical_pos: first_vpos + index as i32 * line_step,
+                    line_height: if index == 0 { 900 } else { last_line_height },
+                    text_height: if index == 4 { last_line_height } else { 900 },
+                    baseline_distance: if index == 4 { 1275 } else { 765 },
+                    line_spacing: if index == 4 { 452 } else { 272 },
+                    tag: LineSeg::TAG_SINGLE_SEGMENT_LINE,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let fit = engine.format_paragraph(&tail, None, styles, None);
+        assert_eq!(fit.height_for_fit, hwpunit_to_px(stored_span, DEFAULT_DPI));
+        assert!(fit.total_height > fit.height_for_fit);
+
+        let mut edited_tail = tail.clone();
+        edited_tail.invalidate_layout_inputs();
+        let mut reformatted_tail = tail.clone();
+        reformatted_tail.cell_format_vpos_dirty = true;
+        let mut footnoted_tail = tail.clone();
+        footnoted_tail
+            .controls
+            .push(Control::Footnote(Box::default()));
+        for (label, changed_tail) in [
+            ("edited text partition", edited_tail),
+            ("reformatted cell", reformatted_tail),
+            ("body footnote", footnoted_tail),
+        ] {
+            let changed_fit = engine.format_paragraph(&changed_tail, None, styles, None);
+            assert!(changed_fit.height_for_fit > fit.height_for_fit, "{label}");
+        }
     }
 
     #[test]

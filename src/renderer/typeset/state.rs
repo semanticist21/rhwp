@@ -1769,6 +1769,7 @@ mod commands;
 mod computed_float_line;
 mod data;
 mod empty_run;
+mod endnote_paragraphs;
 pub(super) mod finalize;
 mod footnote_frames;
 mod mixed_host_line;

@@ -1064,6 +1064,7 @@ fn parse_hwpx_package(
             hwpx_lineage: has_hwpx_origin,
             hft_ascii_halfwidth_witnessed: false,
             stored_rows_before_hancom_2020: false,
+            hancom_save_major: None,
         },
     };
     for part in crate::model::xml_template::Part::ALL {

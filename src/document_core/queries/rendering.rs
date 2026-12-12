@@ -1058,19 +1058,18 @@ fn should_insert_hwp3_title_filler_page(
             Control::PageHide(hide) if hide.hide_header && hide.hide_page_num
         )
     });
-    let has_full_page_figure = first_para.controls.iter().any(|control| match control {
-        Control::Picture(picture) => {
-            !picture.common.treat_as_char
-                && picture.common.width >= section.section_def.page_def.width * 9 / 10
-                && picture.common.height >= section.section_def.page_def.height * 9 / 10
-        }
-        Control::Shape(shape) => {
-            let common = shape.common();
-            !common.treat_as_char
-                && common.width >= section.section_def.page_def.width * 9 / 10
-                && common.height >= section.section_def.page_def.height * 9 / 10
-        }
-        _ => false,
+    let (width, height) = section.section_def.page_def.layout_stored_size();
+    let min_width = u64::from(width) * 9 / 10;
+    let min_height = u64::from(height) * 9 / 10;
+    let has_full_page_figure = first_para.controls.iter().any(|control| {
+        let common = match control {
+            Control::Picture(picture) => &picture.common,
+            Control::Shape(shape) => shape.common(),
+            _ => return false,
+        };
+        !common.treat_as_char
+            && u64::from(common.width) >= min_width
+            && u64::from(common.height) >= min_height
     });
     let has_early_explicit_page_break = section.paragraphs.iter().take(40).any(|para| {
         matches!(
@@ -7475,6 +7474,19 @@ impl DocumentCore {
                 && source_paragraphs
                     .iter()
                     .any(crate::renderer::render_normalization::vertical_objects::has_objects);
+            // 저장 사다리가 host 줄을 표 바깥 상자 아래로 민 어울림 표는 자리차지 배치다.
+            let pushed_square_hosts: Vec<usize> =
+                if profile.hwp5_stored_pagination_layout() && !profile.session_edited() {
+                    storage.collect(
+                        crate::renderer::render_normalization::pushed_square_host::hosts(
+                            source_paragraphs,
+                            &self.styles,
+                            self.dpi,
+                        ),
+                    )?
+                } else {
+                    Vec::new()
+                };
             let mut inline_frames = storage.vec(0)?;
             if (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
                 && !profile.session_edited()
@@ -7512,6 +7524,7 @@ impl DocumentCore {
                     .is_some()
                 });
             if matches.is_empty()
+                && pushed_square_hosts.is_empty()
                 && !band_crossing
                 && !has_cell_stack
                 && widthless.is_empty()
@@ -7626,6 +7639,11 @@ impl DocumentCore {
             }
             for &index in &widthless {
                 discard_widthless_rows_for_render(&mut np[index]);
+            }
+            for &index in &pushed_square_hosts {
+                crate::renderer::render_normalization::pushed_square_host::reclassify(
+                    &mut np[index],
+                );
             }
             let grid_rows = cell_grid.map_or_else(Vec::new, |grid| {
                 crate::renderer::cell_grid::project_section_rows(

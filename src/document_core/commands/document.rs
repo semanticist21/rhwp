@@ -380,8 +380,11 @@ impl DocumentCore {
             }
             _ => None,
         };
-        document.provenance.stored_rows_before_hancom_2020 = last_saved
-            .and_then(|saved| saved.version.split('.').next()?.parse::<u32>().ok())
+        document.provenance.hancom_save_major =
+            last_saved.and_then(|saved| saved.version.split('.').next()?.parse().ok());
+        document.provenance.stored_rows_before_hancom_2020 = document
+            .provenance
+            .hancom_save_major
             .is_some_and(|major| (1..11).contains(&major));
 
         // [Task #1001] HWP3 변환본의 ParaShape 단위 1/2 추가 보정
@@ -1037,11 +1040,12 @@ impl DocumentCore {
                         | Control::Footer(_) => true,
                         _ => false,
                     });
+                let current_single_column =
+                    single_column_widths[pi].is_some_and(|width| (width - col_width).abs() < 0.5);
                 let stored_for_other_width = !section_has_beside_text_object
                         && !profile.session_edited()
                         // 다시 나누는 상자(`col_width`)가 이 문단의 실제 한 단 폭일 때만 판정한다.
-                        && single_column_widths[pi]
-                            .is_some_and(|width| (width - col_width).abs() < 0.5)
+                        && current_single_column
                         && Self::stored_lines_use_other_body_width(
                             para,
                             styles.para_styles.get(para.para_shape_id as usize),
@@ -1073,7 +1077,22 @@ impl DocumentCore {
                                     |(rebuilt, stored)| rebuilt.text_start != stored.text_start,
                                 )
                         };
-                if unlined_grid_paragraph
+                let para_style = styles.para_styles.get(para.para_shape_id as usize);
+                let paragraph_box = ParagraphBox::body_for_style(col_width, para_style, dpi);
+                if source_table_frames
+                    && current_single_column
+                    && !stored_for_other_width
+                    && cell_grid.is_none()
+                    && crate::renderer::composer::reflow_overfull_terminal_inline_shape(
+                        para,
+                        &paragraph_box,
+                        styles,
+                        dpi,
+                    )
+                {
+                    changed_body_lines[pi] = true;
+                    reflowed_paras.insert(pi);
+                } else if unlined_grid_paragraph
                     || unlined_paper_shape_host
                     || stored_for_other_width
                     || Self::needs_line_seg_reflow_in_scope(para, include_empty, section_sized)
@@ -1082,23 +1101,12 @@ impl DocumentCore {
                         // 줄 나눔·쪽 경계가 모두 옛 폭의 것이므로 저장 줄을 버린다.
                         para.replace_line_segs(Vec::new());
                     }
-                    let para_style = styles.para_styles.get(para.para_shape_id as usize);
                     // 본문: 열 상자를 그대로 넘긴다 — 렌더가 깎는 상자와 같아야 한다.
                     // 개체 여백은 공통으로 계상하고, 저장 구역의 간격 호환은 전용 진입점에 둔다.
                     if section_sized {
-                        reflow_line_segs_in_stored_section(
-                            para,
-                            ParagraphBox::body_for_style(col_width, para_style, dpi),
-                            styles,
-                            dpi,
-                        );
+                        reflow_line_segs_in_stored_section(para, paragraph_box, styles, dpi);
                     } else {
-                        reflow_line_segs(
-                            para,
-                            ParagraphBox::body_for_style(col_width, para_style, dpi),
-                            styles,
-                            dpi,
-                        );
+                        reflow_line_segs(para, paragraph_box, styles, dpi);
                     }
                     if let (Some(grid), Some(style)) = (cell_grid, para_style) {
                         if crate::renderer::cell_grid::paragraph_takes_grid(
@@ -4828,6 +4836,74 @@ impl DocumentCore {
         // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다.
         self.rebuild_derived_state();
         Ok(super::super::helpers::json_ok())
+    }
+
+    /// 스냅샷을 복원하되 `sections` 밖의 파생 상태(조판·측정)는 재사용한다.
+    ///
+    /// 호출자는 스냅샷과 현재 문서가 `sections` 본문에서만 다르고 DocInfo·그림 데이터·
+    /// 구역 구성은 같음을 보장해야 한다(본문 텍스트 입력의 되돌리기). 그 밖의 경우에는
+    /// [`Self::restore_snapshot_native`]가 모든 파생 상태를 다시 만든다.
+    pub(crate) fn restore_snapshot_sections_native(
+        &mut self,
+        id: u32,
+        sections: &[usize],
+    ) -> Result<(), HwpError> {
+        let idx = self
+            .snapshot_store
+            .iter()
+            .position(|snapshot| snapshot.id == id)
+            .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
+        let snapshot = &self.snapshot_store[idx];
+        let section_count = self.document.sections.len();
+        // Embedded exact-font slots depend on the document text, so their
+        // registry needs the complete rebuild as well.
+        let embedded_fonts = self
+            .document
+            .doc_info
+            .font_faces
+            .iter()
+            .flatten()
+            .any(|font| {
+                font.is_embedded
+                    || font
+                        .subst_font
+                        .as_ref()
+                        .is_some_and(|font| font.is_embedded)
+            });
+        if self.batch_mode
+            || embedded_fonts
+            || snapshot.document.sections.len() != section_count
+            || sections.iter().any(|&section| section >= section_count)
+            || self.composed.len() != section_count
+            || self.dirty_sections.len() != section_count
+        {
+            self.restore_snapshot_native(id)?;
+            return Ok(());
+        }
+        let snapshot = snapshot.clone();
+        self.document = snapshot.document;
+        self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
+        self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
+        self.pending_cell_format_vpos = false;
+        crate::renderer::equation::document_alignment::prepare(&mut self.document);
+        for &section in sections {
+            self.recompose_section(section);
+            if let Some(tables) = self.measured_tables.get_mut(section) {
+                tables.clear();
+            }
+            if let Some(columns) = self.para_column_map.get_mut(section) {
+                columns.clear();
+            }
+        }
+        // Page numbers and inherited headers/footers carry into later sections.
+        if let Some(&first) = sections.iter().min() {
+            self.dirty_sections[first..].fill(true);
+        }
+        self.invalidate_page_tree_cache();
+        self.overflow_links_cache.borrow_mut().clear();
+        self.paginate();
+        self.sync_loaded_frame_text_balance();
+        Ok(())
     }
 
     pub(crate) fn snapshot_count(&self) -> usize {

@@ -205,5 +205,6 @@ pub(super) fn frame(
         content_height: hwpunit_to_px(content_end, dpi),
         text_paragraph_offsets: Some(origins),
         rows_are_placed: true,
+        host_text: false,
     })
 }

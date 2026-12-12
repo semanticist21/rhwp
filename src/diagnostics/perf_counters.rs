@@ -13,6 +13,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 thread_local! {
     static THREAD_PAGE_TREE_BUILDS: Cell<u64> = const { Cell::new(0) };
     static THREAD_EQUATION_FRAME_LAYOUTS: Cell<u64> = const { Cell::new(0) };
+    static THREAD_EQUATION_KEY_COPIES: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_REPLAY_SLOTS_PREPARED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_REPLAY_PARAGRAPHS_PLACED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PREPARED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PLACED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_REPLAY_PARAGRAPHS_REFRESHED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_COLUMN_ITEMS_LAID_OUT: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_REPLAYS_RESUMED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// `DocumentCore::build_page_tree` (비캐시 빌드) 호출 누적.
@@ -61,4 +70,83 @@ pub fn thread_equation_frame_layouts() -> u64 {
 
 pub(crate) fn record_equation_frame_layout() {
     THREAD_EQUATION_FRAME_LAYOUTS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// 현재 스레드에서 수식 캐시가 새 결과를 보관하려고 수식 키의 문자열을 복제한 누적 횟수.
+/// 이미 보관한 수식을 다시 묻는 조회는 이 값을 늘리지 않는다.
+pub fn thread_equation_key_copies() -> u64 {
+    THREAD_EQUATION_KEY_COPIES.with(Cell::get)
+}
+
+pub(crate) fn record_equation_key_copy() {
+    THREAD_EQUATION_KEY_COPIES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// 현재 스레드에서 미주 단 재생이 새로 만들거나 구성한 문단 자리의 누적 수.
+pub fn thread_endnote_replay_slots_prepared() -> u64 {
+    THREAD_ENDNOTE_REPLAY_SLOTS_PREPARED.with(Cell::get)
+}
+
+/// 현재 스레드에서 미주 단 재생이 단에 놓은 문단의 누적 수.
+pub fn thread_endnote_replay_paragraphs_placed() -> u64 {
+    THREAD_ENDNOTE_REPLAY_PARAGRAPHS_PLACED.with(Cell::get)
+}
+
+pub(crate) fn record_endnote_replay(prepared: usize, placed: usize) {
+    THREAD_ENDNOTE_REPLAY_SLOTS_PREPARED
+        .with(|count| count.set(count.get().saturating_add(prepared as u64)));
+    THREAD_ENDNOTE_REPLAY_PARAGRAPHS_PLACED
+        .with(|count| count.set(count.get().saturating_add(placed as u64)));
+}
+
+/// 현재 스레드에서 미주 단의 잉크 범위 재생이 새로 구성한 문단의 누적 수.
+pub fn thread_endnote_extent_replay_paragraphs_prepared() -> u64 {
+    THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PREPARED.with(Cell::get)
+}
+
+/// 현재 스레드에서 미주 단의 잉크 범위 재생이 단에 놓은 문단의 누적 수.
+pub fn thread_endnote_extent_replay_paragraphs_placed() -> u64 {
+    THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PLACED.with(Cell::get)
+}
+
+pub(crate) fn record_endnote_extent_replay(prepared: usize, placed: usize) {
+    THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PREPARED
+        .with(|count| count.set(count.get().saturating_add(prepared as u64)));
+    THREAD_ENDNOTE_EXTENT_REPLAY_PARAGRAPHS_PLACED
+        .with(|count| count.set(count.get().saturating_add(placed as u64)));
+}
+
+/// 현재 스레드에서 미주 단 재생이 보관해 둔 문단을, 판이 바뀌어 버리고 다시 준비한 누적 수.
+pub fn thread_endnote_replay_paragraphs_refreshed() -> u64 {
+    THREAD_ENDNOTE_REPLAY_PARAGRAPHS_REFRESHED.with(Cell::get)
+}
+
+pub(crate) fn record_endnote_replay_refresh() {
+    THREAD_ENDNOTE_REPLAY_PARAGRAPHS_REFRESHED
+        .with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// 현재 스레드에서 단 조판(`build_single_column`)이 놓은 항목의 누적 수. 그리기와 측정을 모두 센다.
+pub fn thread_column_items_laid_out() -> u64 {
+    THREAD_COLUMN_ITEMS_LAID_OUT.with(Cell::get)
+}
+
+pub(crate) fn record_column_item_layout() {
+    THREAD_COLUMN_ITEMS_LAID_OUT.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+/// 현재 스레드에서 미주 단 바닥 재생이 앞 재생의 상태에서 이어 간 누적 횟수.
+pub fn thread_endnote_replays_resumed() -> u64 {
+    THREAD_ENDNOTE_REPLAYS_RESUMED.with(Cell::get)
+}
+
+/// 현재 스레드에서 이어 간 재생이 다시 놓지 않은 항목의 누적 수.
+pub fn thread_endnote_replay_items_skipped() -> u64 {
+    THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED.with(Cell::get)
+}
+
+pub(crate) fn record_endnote_replay_resume(skipped: usize) {
+    THREAD_ENDNOTE_REPLAYS_RESUMED.with(|count| count.set(count.get().saturating_add(1)));
+    THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED
+        .with(|count| count.set(count.get().saturating_add(skipped as u64)));
 }

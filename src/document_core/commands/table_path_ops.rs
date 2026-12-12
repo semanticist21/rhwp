@@ -206,6 +206,55 @@ impl DocumentCore {
         )
     }
 
+    /// 경로가 가리키는 표에서 칸 경계를 블록의 행(열)에서만 옮긴다
+    /// (`move_table_cell_edge_native`의 경로판).
+    ///
+    /// 높이는 안쪽 표를 지금 조판 정책의 측정기로 재어 그린 행 경계를 얻는다. 옮길 수 없으면
+    /// 문서를 바꾸지 않고 평면과 같은 무변화 응답을 돌려준다. 바뀐 표와 그 표를 품은 표들의
+    /// 높이는 다른 구조 편집과 같이 `with_nested_structure`가 맞춘다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_table_cell_edge_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &CellPath,
+        cell_idx: usize,
+        block: (u16, u16),
+        axis: crate::model::table::CellSizeAxis,
+        delta: i32,
+    ) -> Result<String, HwpError> {
+        if let [(control_idx, _, _)] = *path {
+            return self.move_table_cell_edge_native(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                block,
+                axis,
+                delta,
+            );
+        }
+        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
+            return Err(HwpError::refusal(DRAWN_BORDERS));
+        }
+        let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+        let rows = match axis {
+            crate::model::table::CellSizeAxis::Width => Vec::new(),
+            crate::model::table::CellSizeAxis::Height => self.drawn_row_bounds(table, None),
+        };
+        let Some(plan) = self.plan_cell_edge_move(table, cell_idx, block, axis, delta, rows)?
+        else {
+            return Ok(super::table_ops::EDGE_UNCHANGED.to_string());
+        };
+        let measurer = self.table_content_measurer();
+        let before = self.path_heights_before(section_idx, parent_para_idx, path, &measurer);
+        let answer = self.apply_cell_edge_move(section_idx, parent_para_idx, path, &plan)?;
+        self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
+        self.finish_path_layout(section_idx, parent_para_idx, path);
+        self.table_path_event(section_idx, parent_para_idx, path);
+        Ok(answer)
+    }
+
     pub fn set_cell_properties_by_path_native(
         &mut self,
         section_idx: usize,

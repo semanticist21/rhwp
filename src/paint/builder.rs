@@ -15,6 +15,7 @@ use crate::renderer::render_tree::{
 };
 use std::collections::HashMap;
 
+mod body_clip;
 mod page_square_order;
 
 #[derive(Clone, Copy)]
@@ -754,8 +755,20 @@ impl LayerBuilder {
                         )
                     })
                     .flatten();
+                    let print_frame = (self.profile == RenderProfile::Print
+                        && self.shape_group_depth == 0
+                        && !soft_edge_prepared
+                        && image_fill_clip.is_none())
+                    .then(|| {
+                        crate::renderer::print_raster::PrintRasterFrame::new(
+                            self.image_page_size,
+                            self.image_reference_origin,
+                            node.bbox,
+                            self.layout_dpi,
+                        )
+                    })
+                    .flatten();
                     if let Some((full, projected, payload)) = group_projection {
-                        // 묶음 안 그림은 틀로 자른다. 효과는 그 clip 밖의 형제로 둔다.
                         picture_effects =
                             Some(crate::renderer::image_resolver::prepare_picture_effects(
                                 &image,
@@ -767,17 +780,29 @@ impl LayerBuilder {
                         let image = projected;
                         image_fill_clip = Some(frame);
                         vec![PaintOp::image(full, image, Some(payload))]
-                    } else if let Some(bands) = (self.profile == RenderProfile::Print
-                        && self.shape_group_depth == 0
-                        && !soft_edge_prepared
-                        && image_fill_clip.is_none())
-                    .then(|| {
-                        let device_frame = crate::renderer::print_raster::PrintRasterFrame::new(
-                            self.image_page_size,
-                            self.image_reference_origin,
-                            node.bbox,
+                    } else if let Some((draw, payload)) = print_frame.and_then(|device_frame| {
+                        crate::renderer::image_resolver::print_bottom_cropped_bmp(
+                            &image,
+                            frame,
                             self.layout_dpi,
-                        )?;
+                            device_frame,
+                        )
+                    }) {
+                        picture_effects =
+                            Some(crate::renderer::image_resolver::prepare_picture_effects(
+                                &image,
+                                frame,
+                                self.layout_dpi,
+                                true,
+                                picture_shadow.is_some(),
+                            ));
+                        image_fill_clip = Some(frame);
+                        image.data = None;
+                        crate::renderer::image_resolver::normalize_resolved_image_window(
+                            &mut image, &payload,
+                        );
+                        vec![PaintOp::image(draw, image, Some(payload))]
+                    } else if let Some(bands) = print_frame.and_then(|device_frame| {
                         crate::renderer::image_resolver::print_jpeg_bands(
                             &image,
                             frame,
@@ -785,9 +810,7 @@ impl LayerBuilder {
                             self.print_png_rgb555,
                             device_frame,
                         )
-                    })
-                    .flatten()
-                    {
+                    }) {
                         picture_effects =
                             Some(crate::renderer::image_resolver::prepare_picture_effects(
                                 &image,
@@ -1173,20 +1196,7 @@ impl LayerBuilder {
                     self.cache_hint_for(&node.node_type),
                     GroupKind::Body,
                 );
-                let effective_clip =
-                    super::text_shadow::flow_bounds(&child).map_or(effective_clip, |shadow| {
-                        let x = effective_clip.x.min(shadow.x);
-                        let y = effective_clip.y.min(shadow.y);
-                        BoundingBox::new(
-                            x,
-                            y,
-                            (effective_clip.x + effective_clip.width).max(shadow.x + shadow.width)
-                                - x,
-                            (effective_clip.y + effective_clip.height)
-                                .max(shadow.y + shadow.height)
-                                - y,
-                        )
-                    });
+                let effective_clip = self.body_flow_clip(&child, effective_clip);
                 Some(
                     LayerNode::clip_rect(
                         node.bbox,

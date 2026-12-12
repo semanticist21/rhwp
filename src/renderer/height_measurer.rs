@@ -724,6 +724,48 @@ pub(crate) fn decoration_table_beside_inline_row(
         })
 }
 
+/// 이 표를 담은 한/글 저장 줄의 글자 범위에 가시 글자(공백·제어·개체 표지·한컴 PUA 필러 제외)가
+/// 있는지. 합성 줄(bit 31)이나 편집으로 낡은 줄은 줄 구성의 증거가 아니다.
+fn stored_line_shares_visible_text(table: &Table, para: &Paragraph) -> bool {
+    if crate::renderer::para_has_no_stored_line_segs(para)
+        || para.stored_text_partition_is_dirty()
+        || para.cell_format_vpos_dirty
+        || para.char_offsets.len() != para.text.chars().count()
+    {
+        return false;
+    }
+    let Some(control_index) = para.controls.iter().position(
+        |control| matches!(control, Control::Table(candidate) if std::ptr::eq(candidate.as_ref(), table)),
+    ) else {
+        return false;
+    };
+    let Some(line) = crate::renderer::layout::control_line_seg_index(para, control_index) else {
+        return false;
+    };
+    let Some(seg) = para.line_segs.get(line) else {
+        return false;
+    };
+    if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 {
+        return false;
+    }
+    let start = seg.text_start;
+    let end = para
+        .line_segs
+        .get(line + 1)
+        .map_or(u32::MAX, |next| next.text_start);
+    para.text
+        .chars()
+        .zip(para.char_offsets.iter())
+        .any(|(ch, &offset)| {
+            (start..end).contains(&offset)
+                && !ch.is_whitespace()
+                && ch > '\u{001F}'
+                && ch != '\u{FFFC}'
+                && !('\u{E000}'..='\u{F8FF}').contains(&ch)
+                && (ch as u32) < 0xF0000
+        })
+}
+
 /// treat_as_char 표가 문단 문맥에서 인라인인지 판별
 ///
 /// 앵커 양쪽에 실제 텍스트(Letter/Number 가시 글자)가 있으면 텍스트 순서를
@@ -751,6 +793,13 @@ pub fn is_tac_table_inline_in_para(table: &Table, seg_width: i32, para: &Paragra
                     })
         });
     if has_middle_anchor {
+        return true;
+    }
+
+    // [#1248] 한/글이 계산한 저장 줄이 이 표와 가시 글자를 **한 줄**에 담았으면 표는 그
+    // 글자와 줄을 나눠 쓴 인라인 개체다. 줄 폭 90% 문턱은 저장 줄이 없는(합성) 문단에서
+    // 줄 구성을 추정하는 대체 규칙이다 — #6101 의 두 반례는 합성 줄(bit 31)뿐인 문단이다.
+    if stored_line_shares_visible_text(table, para) {
         return true;
     }
 
@@ -5623,9 +5672,14 @@ let body_height=match nested_body_heights
                     && !self.session_edited
                     && !self.render_normalization.cell_frame_reflowed(table, cell)
                 {
-                    crate::renderer::float_placement::stored_empty_picture_cell_frame(cell, table)
-                        .map(|frame| hwpunit_to_px(frame.content_height_hu, self.dpi))
-                        .unwrap_or(text_height)
+                    crate::renderer::float_placement::stored_empty_picture_cell_frame(
+                        cell,
+                        table,
+                        self.hwpx_stored_layout.then_some(styles),
+                        self.dpi,
+                    )
+                    .map(|frame| hwpunit_to_px(frame.content_height_hu, self.dpi))
+                    .unwrap_or(text_height)
                 } else {
                     text_height
                 };
@@ -6349,8 +6403,13 @@ let body_height=match nested_body_heights
             && !self.is_hwp3_variant
             && !self.render_normalization.table_text_reflowed(table))
         .then(|| {
-            super::float_placement::stored_complete_row_frame_heights(table, styles, stored)
-                .or_else(|| super::float_placement::stored_plain_object_row_frame_heights(table))
+            super::float_placement::stored_complete_row_frame_heights(
+                table,
+                styles,
+                stored,
+                self.hwpx_stored_layout,
+            )
+            .or_else(|| super::float_placement::stored_plain_object_row_frame_heights(table))
         })
         .flatten();
         if let Some(rows) = &stored_rows {
@@ -6565,6 +6624,9 @@ let body_height=match nested_body_heights
             // 경미 모순(≤5%)만 축소한다 — 쪽보다 큰 RowBreak 표(59043: raw/선언
             // 1.24)는 여러 쪽에 걸쳐야 하므로 단일쪽 선언 sz 가 권위일 수 없다.
             && raw_table_height <= common_h * 1.05
+            // 마지막 행을 쪽 경계에서 나눈 원본의 개체 높이는 첫 조각의 높이다. 행 선언과의
+            // 차이는 모순이 아니라 다음 쪽으로 넘어간 줄이다.
+            && !crate::renderer::stored_float_anchor::stored_last_row_split_inside_cell(table)
             && {
                 // [#5757] 비-TAC 표의 **선언끼리 모순** 축소: Σ셀선언(cellSz)이 표
                 // 선언높이(hp:sz)를 넘는 문서에서 한글은 표 선언을 지킨다
@@ -6667,10 +6729,16 @@ let body_height=match nested_body_heights
             // max(선언, 콘텐츠)로 배치한다 (80168 pi=354/357/362 조문 표 오라클:
             // 콘텐츠 154.2px 인 세 표를 각각 선언 211.8/192.6, 콘텐츠 212.4 로 렌더).
             // 셀 선언높이(cellSz=284HU)가 stale-min 인 생성계 문서에서 표 선언높이가
-            // 권위. 부족분은 행 높이에 비례 배분한다 (1행 표는 정확).
-            let scale = common_h / raw_table_height;
-            for h in &mut row_heights {
-                *h *= scale;
+            // 권위. 엇갈린 병합 칸 사이로 높이를 닫을 수 있으면 그 경계를 사용한다.
+            if !crate::renderer::table_row_frame::fit_staggered_rowspan_height(
+                table,
+                &mut row_heights,
+                common_h - raw_table_height,
+            ) {
+                let scale = common_h / raw_table_height;
+                for h in &mut row_heights {
+                    *h *= scale;
+                }
             }
             common_h
         } else {
