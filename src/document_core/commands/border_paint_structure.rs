@@ -1212,10 +1212,21 @@ impl DocumentCore {
         ti: usize,
         edit: StructureEdit,
     ) -> Result<(u16, u16), HwpError> {
-        let shifts_rows = matches!(
-            edit,
-            StructureEdit::InsertRow(..) | StructureEdit::DeleteRow(_) | StructureEdit::Merge(..)
-        );
+        // 맨 끝에 줄을 더하거나 그 줄만 지우면 앞 행의 저장 나눔 자리가 그대로다.
+        // 단, 앞 행부터 걸친 병합 칸이 줄거나 이미 다시 짠 표라면 구조 편집 표시를 남긴다.
+        let shifts_rows = match edit {
+            StructureEdit::InsertRow(row, true) | StructureEdit::DeleteRow(row) => {
+                let table = self.get_table_mut(si, pi, ti)?;
+                row.checked_add(1) != Some(table.row_count)
+                    || (matches!(edit, StructureEdit::DeleteRow(_))
+                        && table.cells.iter().any(|cell| {
+                            cell.row < row && cell.row.saturating_add(cell.row_span) > row
+                        }))
+                    || self.table_text_reflowed_path_exists(si, pi, ti)
+            }
+            StructureEdit::InsertRow(_, false) | StructureEdit::Merge(..) => true,
+            _ => false,
+        };
         let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
         if shifts_rows {
             self.mark_table_text_reflowed_after_edit(si, pi, ti)?;

@@ -1843,7 +1843,9 @@ impl Table {
         }
     }
 
-    pub(crate) fn stretched_row_heights(&self) -> Option<Vec<HwpUnit>> {
+    /// 한 줄을 넣거나 지울 때는 그 줄의 비례 높이만 더하거나 뺀다. 마지막 줄에 표 전체의
+    /// 반올림 오차까지 몰아 주면 끝에 줄을 넣고 곧바로 지워도 표 높이가 달라진다.
+    fn proportional_row_heights(&self) -> Option<Vec<HwpUnit>> {
         let mut heights = self.get_row_heights();
         let raw_sum: u64 = heights.iter().map(|h| *h as u64).sum();
         let target = self.common.height as u64;
@@ -1851,13 +1853,17 @@ impl Table {
             return None;
         }
 
-        let mut scaled_sum = 0u64;
         for height in &mut heights {
             let scaled = ((*height as u64 * target) + raw_sum / 2) / raw_sum;
             *height = scaled.max(1).min(u32::MAX as u64) as HwpUnit;
-            scaled_sum += *height as u64;
         }
+        Some(heights)
+    }
 
+    pub(crate) fn stretched_row_heights(&self) -> Option<Vec<HwpUnit>> {
+        let mut heights = self.proportional_row_heights()?;
+        let target = self.common.height as u64;
+        let scaled_sum = heights.iter().map(|h| u64::from(*h)).sum::<u64>();
         if let Some(last) = heights.last_mut() {
             match target.cmp(&scaled_sum) {
                 std::cmp::Ordering::Greater => {
@@ -2169,7 +2175,7 @@ impl Table {
         }
 
         let stretched_new_row_height = self
-            .stretched_row_heights()
+            .proportional_row_heights()
             .and_then(|heights| heights.get(row_idx as usize).copied());
         let original_height = self.common.height;
         let col_widths = self.get_column_widths();
@@ -2459,7 +2465,7 @@ impl Table {
         }
 
         let stretched_deleted_row_height = self
-            .stretched_row_heights()
+            .proportional_row_heights()
             .and_then(|heights| heights.get(row_idx as usize).copied());
         let original_height = self.common.height;
 

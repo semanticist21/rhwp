@@ -1,5 +1,5 @@
 //! 관계형 — 표를 편집해 뒤 행이 다음 쪽으로 밀리면, 저장본도 편집 화면과 같은 쪽에서 나뉜다.
-//! 주석 갱신: 2026-12-10 12:58 KST (tests/ 에서 tests/cases/ 로 옮김)
+//! 주석 갱신: 2026-12-12 21:45 KST (직전 변경 74520c927e, 2026-12-10 14:09 KST).
 //! 시각 측정: 해당 없음 — 같은 엔진의 편집 화면·저장본·원본 사이 관계만 견준다.
 //!
 //! byeolpyo1 첫 표의 마지막 행은 여러 쪽에 걸친 긴 글 칸이고, 한컴이 저장한 줄 사다리에
@@ -79,4 +79,70 @@ fn structure_edits_reopen_like_live_in_hwpx_and_after_row_delete() {
     assert_reopens_like_live("줄 지우기", |core| {
         core.delete_table_row_native(0, 0, 2, 4).expect("줄 지우기");
     });
+}
+
+fn first_table(core: &DocumentCore) -> &rhwp::model::table::Table {
+    let rhwp::model::control::Control::Table(table) =
+        &core.document().sections[0].paragraphs[0].controls[2]
+    else {
+        panic!("첫 문단에 표가 없다");
+    };
+    table
+}
+
+#[test]
+fn appending_rows_preserves_the_split_in_an_earlier_merged_cell() {
+    let bytes = std::fs::read("samples/byeolpyo4.hwp").unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    core.insert_text_in_cell_native(0, 0, 2, 0, 0, 0, "무결성")
+        .unwrap();
+    let first_cut = |doc: &DocumentCore| {
+        doc.dump_page_items_json(Some(0))[0]["columns"][0]["items"][0]["endCut"].clone()
+    };
+    let cut = first_cut(&core);
+    assert!(cut.as_array().unwrap().len() > 1);
+    let rows = first_table(&core).row_count;
+    for _ in 0..2 {
+        let last = first_table(&core).row_count - 1;
+        core.insert_table_row_native(0, 0, 2, last, true).unwrap();
+    }
+    assert_eq!(first_cut(&core), cut);
+    for saved in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&saved).unwrap();
+        assert_eq!(first_table(&reopened).row_count, rows + 2);
+        assert_eq!(first_cut(&reopened), cut);
+        assert_eq!(reopened.page_count(), core.page_count());
+    }
+}
+
+#[test]
+fn deleting_appended_rows_restores_the_original_table_height() {
+    for path in ["samples/byeolpyo1.hwp", "samples/byeolpyo4.hwp"] {
+        let mut core = DocumentCore::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+        let geometry = |doc: &DocumentCore| {
+            let table = first_table(doc);
+            (table.row_count, table.common.height)
+        };
+        let original = geometry(&core);
+        for _ in 0..2 {
+            let last = first_table(&core).row_count - 1;
+            core.insert_table_row_native(0, 0, 2, last, true).unwrap();
+        }
+        for _ in 0..2 {
+            let last = first_table(&core).row_count - 1;
+            core.delete_table_row_native(0, 0, 2, last).unwrap();
+        }
+        assert_eq!(geometry(&core), original, "{path}");
+        for saved in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&saved).unwrap();
+            assert_eq!(geometry(&reopened), original, "{path}");
+            assert_eq!(reopened.page_count(), core.page_count());
+        }
+    }
 }
