@@ -30,7 +30,7 @@ pub(in crate::renderer::typeset) fn prepare_forced_page_boundary(
             .and_then(|item| page_item_vpos_base(item, paragraphs))
     });
     // 쪽 소유가 저장 앵커와 현재 흐름으로 입증된 일반 본문은 시작 높이의
-    // 비율로 다시 거절하지 않는다. 기존 세션 편집 플래그와 구성 줄 수,
+    // 비율로 다시 거절하지 않는다. 구성 줄 수와
     // 유효 저장 앵커를 확인하고 실제 재조판으로 사라진 reset은 재사용하지 않는다.
     // 같은 원본 줄 사다리와 실제 흐름은 컨테이너 형식과 무관하게 같은 쪽을 소유한다.
     let reflowed_text_fits = st.hidden_line_reflow_active
@@ -39,7 +39,6 @@ pub(in crate::renderer::typeset) fn prepare_forced_page_boundary(
         && para.controls.is_empty()
         && st.current_height + fmt.height_for_fit <= available;
     let anchored_stored_body_reset_line = (!reflowed_text_fits
-        && !st.profile.session_edited()
         && stored_frame_valid
         && para_has_visible_text(para)
         && fmt.line_heights.len() == para.line_segs.len())
