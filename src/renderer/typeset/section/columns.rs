@@ -178,6 +178,15 @@ impl TypesetEngine {
             let mut prev_is_floating_anchor = false;
             for prev_idx in (0..para_idx).rev() {
                 if let Some(last_seg) = paragraphs[prev_idx].line_segs.last() {
+                    // 한컴 저장 줄의 vpos는 영역마다 0에서 다시 시작하지만, rhwp가 만든 합성 줄(bit 31)은
+                    // 구역 처음부터 이어 센다. 쪽 첫 영역에서는 두 원점이 같아 그대로 쓰되, 그 뒤 영역에서
+                    // 영역 원점에 더하면 앞 영역 높이를 두 번 센다. 저장 줄이 없는 문단처럼 흐름 높이를
+                    // 쓴다(HWPX 저장은 이 줄을 내지 않으므로 재열기본도 흐름 높이를 쓴다).
+                    if st.current_zone_y_offset > 0.0
+                        && crate::renderer::typeset::is_synthetic_line_seg(last_seg)
+                    {
+                        break;
+                    }
                     let vpos_end = last_seg.vertical_pos.saturating_add(last_seg.line_height);
                     if vpos_end > max_vpos_end {
                         max_vpos_end = vpos_end;
