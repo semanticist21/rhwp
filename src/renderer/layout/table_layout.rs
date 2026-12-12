@@ -21975,12 +21975,18 @@ impl LayoutEngine {
             return Ok(frames);
         }
         for (paragraph, host) in cell.paragraphs.iter().enumerate() {
-            if !(cut_hosts.contains(&paragraph) || edited && paragraph >= first_edit) {
-                continue;
-            }
+            let edited_host = edited && paragraph >= first_edit;
             let [Control::Table(child)] = host.controls.as_slice() else {
                 continue;
             };
+            // 원래 첫 조각 높이가 저장된 표만 새 쪽 경계로 옮긴다. 전체 높이를 가진
+            // 새 표는 쪽에서 나뉘어도 전체 높이를 그대로 저장한다.
+            if !(edited_host
+                || cut_hosts.contains(&paragraph)
+                    && self.indexed_stored_row_boxes_exceed_object_frame(child))
+            {
+                continue;
+            }
             if child.common.treat_as_char
                 || child.caption.is_some()
                 || child.layout_page_break() != TablePageBreak::RowBreak
@@ -22017,7 +22023,7 @@ impl LayoutEngine {
             // 다시 연 문서도 같은 높이로 그리고 개체 높이가 행 경계에서 정확히 닫히게 한다.
             let row_frame = units
                 .get(next)
-                .filter(|_| next < end && !(edited && paragraph >= first_edit))
+                .filter(|_| next < end && !edited_host)
                 .filter(|unit| {
                     unit.nested_table_fragment
                         .as_ref()
