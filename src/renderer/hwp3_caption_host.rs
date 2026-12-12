@@ -89,7 +89,11 @@ pub(crate) fn stored_flow_end_px(
     paragraph_origin: f64,
     dpi: f64,
 ) -> Option<f64> {
-    if !profile.hwp5_stored_pagination_layout() {
+    // HWP5로 저장한 HWP3는 자연 쪽 경계를 되살려도 그림의 기준점과
+    // 바깥 여백은 HWP5에 기록된 값이다. 빈 글줄은 그 상자 뒤에 한 번만 더한다.
+    if !(profile.hwp5_stored_pagination_layout()
+        || (profile.hwp3_native_layout() && profile.hwp5_container()))
+    {
         return None;
     }
     let host_line = line_advance_hwp(paragraph, picture, profile, next_paragraph);
