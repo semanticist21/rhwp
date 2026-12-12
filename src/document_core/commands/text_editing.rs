@@ -6354,10 +6354,9 @@ impl DocumentCore {
             .and_then(|m| m.get(prev_idx))
             .copied()
             .unwrap_or(0);
-        // [Task #2299] 리셋 판별용 — reflow 이전 저장 흐름 end 캡처.
-        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
-            &self.document.sections[section_idx].paragraphs[prev_idx],
-        );
+        // 병합 전 뒤 문단까지가 사라지는 구간이다. 앞 문단 끝을 쓰면 뒷문단 한 줄을
+        // 다음 표가 차지한 여백으로 오인해 문단 나누기를 되돌려도 그 줄이 남는다.
+        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(&current_para);
         self.reflow_paragraph(section_idx, prev_idx);
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
         crate::renderer::composer::recalculate_section_vpos(

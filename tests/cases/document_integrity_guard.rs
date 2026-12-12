@@ -116,29 +116,9 @@ const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
         "문단 1 줄 좌표가 되돌리기 전과 다르다",
     ),
     (
-        "samples/issue1891/80168_regulatory_analysis.hwpx",
-        "본문 편집 되돌린 뒤",
-        "문단 8 줄 좌표가 되돌리기 전과 다르다",
-    ),
-    (
-        "samples/issue2808_single_table_form_physical_ladder.hwpx",
-        "본문 편집 되돌린 뒤",
-        "쪽 수 되돌릴 상태 1 → 되돌린 화면 2",
-    ),
-    (
         "samples/issue4599/36374873_night_guard_log.hwpx",
         "본문 편집 되돌린 뒤",
         "같은 모양 글 조각이 합쳐져 HWPX 구역 XML이 바이트 59288부터 다르다",
-    ),
-    (
-        "samples/issue5162_field_wraps_table.hwpx",
-        "본문 편집 되돌린 뒤",
-        "쪽 수 되돌릴 상태 1 → 되돌린 화면 2",
-    ),
-    (
-        "samples/issue5880/rowbreak_fragment_overfill.hwpx",
-        "본문 편집 되돌린 뒤",
-        "문단 1 줄 좌표가 되돌리기 전과 다르다",
     ),
     (
         "samples/issue6111/56345_regulatory_impact_analysis.hwp",
@@ -149,16 +129,6 @@ const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
         "samples/issue6111/56345_regulatory_impact_analysis.hwp",
         "줄 넣기 뒤",
         "HWP·HWPX 저장본 9쪽 시작 문단이 화면과 다르다(122 → 123)",
-    ),
-    (
-        "samples/issue6111/56345_regulatory_impact_analysis.hwp",
-        "본문 편집 되돌린 뒤",
-        "쪽 수 되돌릴 상태 21 → 되돌린 화면 22",
-    ),
-    (
-        "samples/issue6124/2737927_housing_evaluation_guideline.hwpx",
-        "본문 편집 되돌린 뒤",
-        "문단 1 줄 좌표가 되돌리기 전과 다르다",
     ),
     (
         "samples/issue6266/seizure_list_form_button.hwp",
@@ -194,11 +164,6 @@ const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
         "samples/issue9032/tax_relief_form_date_code.hwp",
         "본문 편집 되돌린 뒤",
         "HWPX 구역 XML이 바이트 3290부터 다르다",
-    ),
-    (
-        "samples/issue9216/regulatory-impact-nested-row-restart.hwp",
-        "본문 편집 되돌린 뒤",
-        "쪽 수 되돌릴 상태 10 → 되돌린 화면 11",
     ),
     (
         "samples/issue9807/narrow-portrait.hwp",
