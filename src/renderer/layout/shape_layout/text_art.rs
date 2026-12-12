@@ -187,13 +187,13 @@ fn image_brush(
     // 일반 도형처럼 효과를 한 번만 굽는다. 변환하지 않은 그림도 헤더만 남은
     // 경우가 있어 채우기로 채택하기 전에 실제로 읽을 수 있는지 확인한다.
     use crate::renderer::image_resolver::{
-        decode_image_with_format_limited, image_node_with_resolved_payload, resolve_image_payload,
+        image_node_with_resolved_payload, resolve_image_payload, validate_brush_image,
     };
     let node = super::image_fill_node(fill, Some(bytes), None);
     let image = if let Some(payload) = resolve_image_payload(&node) {
         image_node_with_resolved_payload(&node, Some(&payload))
     } else {
-        decode_image_with_format_limited(node.data.as_deref()?, format)?;
+        validate_brush_image(node.data.as_deref()?, format)?;
         node
     };
     Some(Box::new(crate::renderer::TextArtImage(image)))

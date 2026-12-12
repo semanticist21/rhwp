@@ -425,6 +425,27 @@ pub(crate) fn take_decoded(bytes: &[u8]) -> Option<image::RgbaImage> {
     taken
 }
 
+/// 글맵시 원본이 손상됐는지 확인하면서 같은 그림을 캔버스에서 다시 풀지 않게 한다.
+pub(crate) fn validate_brush_image(data: &[u8], format: image::ImageFormat) -> Option<()> {
+    #[cfg(any(target_arch = "wasm32", test))]
+    if DECODED_HANDOFF.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|(key, _)| *key == handoff_key(data))
+    }) {
+        return Some(());
+    }
+    let decoded = decode_image_with_format_limited(data, format)?;
+    #[cfg(any(target_arch = "wasm32", test))]
+    if DECODED_HANDOFF.with(|slot| matches!(*slot.borrow(), Some(None))) {
+        hand_off_decoded(data, format, decoded.into_rgba8());
+        return Some(());
+    }
+    drop(decoded);
+    Some(())
+}
+
 /// 원본 해상도에서 흑백을 확정할 수 있는 무보정 raster 그림이다.
 pub(crate) fn is_baked_blackwhite_image(image: &ImageNode) -> bool {
     image.effect == ImageEffect::BlackWhite
@@ -1849,6 +1870,12 @@ mod tests {
             let taken = take_decoded(&photo).expect("색 사진은 원본 JPEG 의 픽셀을 맡긴다");
             assert!(taken == canvas_decode(&photo).unwrap(), "픽셀이 다르다");
             assert_eq!(take_decoded(&photo), None, "꺼낸 픽셀은 남지 않는다");
+            super::validate_brush_image(&photo, ImageFormat::Jpeg).unwrap();
+            let pixels = take_decoded(&photo).unwrap();
+            let buffer = pixels.as_ptr();
+            super::hand_off_decoded(&photo, ImageFormat::Jpeg, pixels);
+            super::validate_brush_image(&photo, ImageFormat::Jpeg).unwrap();
+            assert_eq!(take_decoded(&photo).unwrap().as_ptr(), buffer);
         });
 
         let gray = jpeg_from_pixels(8, 8, |x, y| {
@@ -1862,6 +1889,8 @@ mod tests {
                 canvas_decode(&png),
                 "회색은 PNG 의 픽셀을 맡긴다"
             );
+            super::validate_brush_image(&png, ImageFormat::Png).unwrap();
+            assert_eq!(take_decoded(&png), canvas_decode(&png));
         });
     }
 
