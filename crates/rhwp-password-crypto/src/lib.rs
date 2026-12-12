@@ -135,29 +135,6 @@ fn derive_hwp5_key(password: &[u8]) -> [u8; 16] {
     key
 }
 
-fn hwp5_padded(data: &[u8]) -> Vec<u8> {
-    let remainder = data.len() % 16;
-    if remainder == 0 {
-        return data.to_vec();
-    }
-    let mut output = data.to_vec();
-    output.resize(data.len() + 16 - remainder, (16 - remainder) as u8);
-    output
-}
-
-fn hwp5_shift_register(register: &mut [u8; 16], feedback_bit: u8) {
-    for index in 0..15 {
-        register[index] = (register[index] << 1) | (register[index + 1] >> 7);
-    }
-    register[15] = (register[15] << 1) | (feedback_bit & 1);
-}
-
-fn aes_msb(cipher: &Aes128, register: &[u8; 16]) -> u8 {
-    let mut block = Block::<Aes128>::from(*register);
-    cipher.encrypt_block(&mut block);
-    block[0] >> 7
-}
-
 /// HWP5 EncryptVersion 4 stream을 복호화한다.
 pub fn decrypt_hwp5_stream(ciphertext: &[u8], password: &[u8]) -> Vec<u8> {
     hwp5_transform(ciphertext, password, false)
@@ -219,7 +196,7 @@ fn hwp5_memo_remember(id: [u8; 32], ciphertext: &[u8]) {
 }
 
 fn hwp5_transform(input: &[u8], password: &[u8], encrypt: bool) -> Vec<u8> {
-    // 영 IV의 1비트 CFB는 앞 암호문 비트마다 AES 한 블록을 돌려 병렬로 풀 수 없다. 대신 같은 키·평문의
+    // 영 IV의 1비트 CFB는 매 비트에 앞 암호문이 필요하다. 같은 키·평문의
     // 암호문은 늘 같으므로, 연 문서에서 풀었거나 앞서 저장한 큰 stream(그림 등)은 그 암호문을 다시 쓴다.
     let key = derive_hwp5_key(password);
     let memo_id =
@@ -241,24 +218,74 @@ fn hwp5_transform(input: &[u8], password: &[u8], encrypt: bool) -> Vec<u8> {
 
 fn hwp5_transform_bits(input: &[u8], key: &[u8; 16], encrypt: bool) -> Vec<u8> {
     let cipher = Aes128::new_from_slice(key).expect("AES-128 key size");
-    let padded = hwp5_padded(input);
-    let mut register = [0_u8; 16];
-    let mut output = Vec::with_capacity(input.len());
+    #[cfg(target_arch = "wasm32")]
+    return hwp5_four_blocks(input, &cipher, encrypt);
+    #[cfg(not(target_arch = "wasm32"))]
+    hwp5_single_block(input, &cipher, encrypt)
+}
 
-    for block in padded.chunks_exact(16) {
-        let mut transformed = [0_u8; 16];
-        for bit_index in 0..128 {
-            let byte_index = bit_index / 8;
-            let bit_offset = bit_index % 8;
-            let input_bit = (block[byte_index] >> (7 - bit_offset)) & 1;
-            let result_bit = input_bit ^ aes_msb(&cipher, &register);
-            let feedback_bit = if encrypt { result_bit } else { input_bit };
-            hwp5_shift_register(&mut register, feedback_bit);
-            transformed[byte_index] |= result_bit << (7 - bit_offset);
+// CFB1은 뒤의 채움 비트가 앞의 결과에 영향을 주지 않아 입력 길이까지만 처리한다.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+fn hwp5_single_block(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
+    let mut register = 0_u128;
+    let mut output = Vec::with_capacity(input.len());
+    for &byte in input {
+        let mut result = 0;
+        for shift in (0..8).rev() {
+            let mut block = Block::<Aes128>::from(register.to_be_bytes());
+            cipher.encrypt_block(&mut block);
+            let bit = (byte >> shift) & 1;
+            let encoded = bit ^ (block[0] >> 7);
+            register = (register << 1) | u128::from(if encrypt { encoded } else { bit });
+            result = (result << 1) | encoded;
         }
-        output.extend_from_slice(&transformed);
+        output.push(result);
     }
-    output.truncate(input.len());
+    output
+}
+
+// WASM의 RustCrypto AES는 네 블록을 함께 처리한다. 암호화는 첫 비트의
+// 두 결과를 미리 계산하고 키에 따른 분기나 배열 색인 없이 다음 비트를 고른다.
+// 복호화는 암호문이 이미 있으므로 네 비트의 레지스터를 바로 만들 수 있다.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn hwp5_four_blocks(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
+    let mut register = 0_u128;
+    let mut output = Vec::with_capacity(input.len());
+    for &byte in input {
+        let mut result = 0;
+        if encrypt {
+            for shift in [6, 4, 2, 0] {
+                let mut blocks: [Block<Aes128>; 4] = [
+                    register.to_be_bytes().into(),
+                    (register << 1).to_be_bytes().into(),
+                    ((register << 1) | 1).to_be_bytes().into(),
+                    Block::<Aes128>::default(),
+                ];
+                cipher.encrypt_blocks(&mut blocks);
+                let pair = (byte >> shift) & 3;
+                let first = (pair >> 1) ^ (blocks[0][0] >> 7);
+                let mask = 0_u8.wrapping_sub(first);
+                let selected = (blocks[1][0] & !mask) | (blocks[2][0] & mask);
+                let second = (pair & 1) ^ (selected >> 7);
+                let encoded = (first << 1) | second;
+                register = (register << 2) | u128::from(encoded);
+                result = (result << 2) | encoded;
+            }
+        } else {
+            for shift in [4, 0] {
+                let nibble = (byte >> shift) & 15;
+                let mut blocks: [Block<Aes128>; 4] = std::array::from_fn(|i| {
+                    let prefix = u128::from(nibble >> (4 - i));
+                    ((register << i) | prefix).to_be_bytes().into()
+                });
+                cipher.encrypt_blocks(&mut blocks);
+                register = (register << 4) | u128::from(nibble);
+                let mask = blocks.iter().fold(0_u8, |acc, b| (acc << 1) | (b[0] >> 7));
+                result = (result << 4) | (nibble ^ mask);
+            }
+        }
+        output.push(result);
+    }
     output
 }
 
@@ -1125,6 +1152,17 @@ mod tests {
             let ciphertext = encrypt_hwp5_stream(plaintext, b"password");
             assert_ne!(ciphertext, plaintext);
             assert_eq!(decrypt_hwp5_stream(&ciphertext, b"password"), plaintext);
+        }
+
+        // 같은 입력을 두 경로로 처리해 블록 경계 전후의 암호문까지 비교한다.
+        for password in [b"helloworld".as_slice(), "문서 암호".as_bytes()] {
+            let cipher = Aes128::new_from_slice(&derive_hwp5_key(password)).unwrap();
+            for size in [0, 1, 15, 16, 17, 257, HWP5_MEMO_MIN_BYTES + 1] {
+                let plain: Vec<_> = (0..size).map(|i| (i * 73) as u8).collect();
+                let encrypted = hwp5_single_block(&plain, &cipher, true);
+                assert_eq!(hwp5_four_blocks(&plain, &cipher, true), encrypted);
+                assert_eq!(hwp5_four_blocks(&encrypted, &cipher, false), plain);
+            }
         }
     }
 
