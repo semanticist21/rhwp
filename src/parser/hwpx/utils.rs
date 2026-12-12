@@ -7,6 +7,30 @@ use quick_xml::Reader;
 
 use super::HwpxError;
 
+/// 한컴 HWPX의 도형과 테두리/배경은 같은 그림 배치 이름을 쓴다.
+pub(super) fn image_fill_mode(mode: &str) -> crate::model::style::ImageFillMode {
+    use crate::model::style::ImageFillMode as M;
+    match mode {
+        "TILE_HORZ_TOP" => M::TileHorzTop,
+        "TILE_HORZ_BOTTOM" => M::TileHorzBottom,
+        "TILE_VERT_LEFT" => M::TileVertLeft,
+        "TILE_VERT_RIGHT" => M::TileVertRight,
+        "CENTER" => M::Center,
+        "CENTER_TOP" => M::CenterTop,
+        "CENTER_BOTTOM" => M::CenterBottom,
+        "LEFT_TOP" | "TOP_LEFT_ALIGN" => M::LeftTop,
+        "LEFT_CENTER" => M::LeftCenter,
+        "LEFT_BOTTOM" => M::LeftBottom,
+        "RIGHT_TOP" => M::RightTop,
+        "RIGHT_CENTER" => M::RightCenter,
+        "RIGHT_BOTTOM" => M::RightBottom,
+        "FIT" | "FIT_TO_SIZE" | "STRETCH" => M::FitToSize,
+        "ZOOM" => M::Zoom,
+        "TOTAL" => M::Total,
+        _ => M::TileAll,
+    }
+}
+
 /// XML 이름을 바이트 태그 비교에 쓰기 위한 공통 입력 경계.
 ///
 /// quick-xml 0.42부터 이벤트 이름이 UTF-8 문자열이므로, 기존 HWPX 파서의 바이트

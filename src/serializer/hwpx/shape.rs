@@ -1504,10 +1504,6 @@ where
         FillType::Image => {
             let fallback = Default::default();
             let img = fill.image.as_ref().unwrap_or(&fallback);
-            // [#2943] parse_shape_fill_brush(section.rs)는 12종 mode 를 모두 개별
-            // ImageFillMode 로 적재하는데, 종전엔 여기서 3종만 구분하고 나머지 7종
-            // (TileHorzTop/Bottom, TileVertLeft/Right, CenterTop/Bottom, LeftTop)이
-            // 전부 "TILE"로 붕괴해 저장 시 실제 배치가 유실됐다.
             let mode = match img.fill_mode {
                 ImageFillMode::TileHorzTop => "TILE_HORZ_TOP",
                 ImageFillMode::TileHorzBottom => "TILE_HORZ_BOTTOM",
@@ -1522,8 +1518,13 @@ where
                 ImageFillMode::Center => "CENTER",
                 ImageFillMode::CenterTop => "CENTER_TOP",
                 ImageFillMode::CenterBottom => "CENTER_BOTTOM",
-                ImageFillMode::LeftTop => "TOP_LEFT_ALIGN",
-                _ => "TILE",
+                ImageFillMode::LeftTop => "LEFT_TOP",
+                ImageFillMode::LeftCenter => "LEFT_CENTER",
+                ImageFillMode::LeftBottom => "LEFT_BOTTOM",
+                ImageFillMode::RightTop => "RIGHT_TOP",
+                ImageFillMode::RightCenter => "RIGHT_CENTER",
+                ImageFillMode::RightBottom => "RIGHT_BOTTOM",
+                ImageFillMode::TileAll => "TILE",
             };
             start_tag(w, "hc:fillBrush", storage)?;
             // bin_data_id 가 ctx 에 등록돼 있으면 <hc:img> 참조를 방출(셀/쪽 배경 이미지

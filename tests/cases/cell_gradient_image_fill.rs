@@ -91,3 +91,50 @@ fn cell_gradient_and_image_fills_are_created_and_round_trip() {
         .unwrap();
     check(&core, "종류만 다시 쓰기");
 }
+
+#[test]
+fn cell_picture_uses_hancom_alignment_names_in_hwpx_header() {
+    use std::io::{Cursor, Read};
+    use ImageFillMode as M;
+    let modes = [
+        ("leftTop", "LEFT_TOP", M::LeftTop),
+        ("leftCenter", "LEFT_CENTER", M::LeftCenter),
+        ("leftBottom", "LEFT_BOTTOM", M::LeftBottom),
+        ("rightTop", "RIGHT_TOP", M::RightTop),
+        ("rightCenter", "RIGHT_CENTER", M::RightCenter),
+        ("rightBottom", "RIGHT_BOTTOM", M::RightBottom),
+    ];
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.create_table_native(0, 0, 0, 2, 3).unwrap();
+    let bin = core.register_image_data_native(PNG, "png");
+    for (index, (mode, _, _)) in modes.iter().enumerate() {
+        core.set_cell_properties_native(
+            0,
+            0,
+            2,
+            index,
+            &format!(r#"{{"fillType":"image","imageBinDataId":{bin},"imageFillMode":"{mode}"}}"#),
+        )
+        .unwrap();
+    }
+    let bytes = core.export_hwpx_native().unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut header = String::new();
+    zip.by_name("Contents/header.xml")
+        .unwrap()
+        .read_to_string(&mut header)
+        .unwrap();
+    let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+    for (index, (name, key, expected)) in modes.into_iter().enumerate() {
+        assert!(
+            header.contains(&format!(r#"<hc:imgBrush mode="{key}""#)),
+            "{name}"
+        );
+        assert_eq!(
+            cell_fill(&reopened, index).image.unwrap().fill_mode,
+            expected,
+            "{name}"
+        );
+    }
+}

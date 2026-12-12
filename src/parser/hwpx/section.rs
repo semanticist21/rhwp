@@ -4973,7 +4973,7 @@ fn parse_ellipse_arc_attr(e: &quick_xml::events::BytesStart) -> u32 {
 
 /// shape 내부의 `<hp:fillBrush>` 자식 요소를 파싱하여 Fill을 반환한다.
 fn parse_shape_fill_brush(reader: &mut Reader<&[u8]>) -> Result<Fill, HwpxError> {
-    use crate::model::style::{FillType, GradientFill, ImageFill, ImageFillMode, SolidFill};
+    use crate::model::style::{FillType, GradientFill, ImageFill, SolidFill};
     let mut fill = Fill::default();
     let mut buf = Vec::new();
     loop {
@@ -5051,23 +5051,7 @@ fn parse_shape_fill_brush(reader: &mut Reader<&[u8]>) -> Result<Fill, HwpxError>
                                 // [#2563] 헤더(borderFill) 파서와 동일한 12종 매핑.
                                 // 종전엔 4종만 받아 TOTAL 등 8종이 TILE 로 붕괴했다.
                                 b"mode" => {
-                                    img.fill_mode = match attr_str(&attr).as_str() {
-                                        "TILE" | "TILE_ALL" => ImageFillMode::TileAll,
-                                        "TILE_HORZ_TOP" => ImageFillMode::TileHorzTop,
-                                        "TILE_HORZ_BOTTOM" => ImageFillMode::TileHorzBottom,
-                                        "TILE_VERT_LEFT" => ImageFillMode::TileVertLeft,
-                                        "TILE_VERT_RIGHT" => ImageFillMode::TileVertRight,
-                                        "CENTER" => ImageFillMode::Center,
-                                        "CENTER_TOP" => ImageFillMode::CenterTop,
-                                        "CENTER_BOTTOM" => ImageFillMode::CenterBottom,
-                                        "FIT" | "FIT_TO_SIZE" | "STRETCH" => {
-                                            ImageFillMode::FitToSize
-                                        }
-                                        "ZOOM" => ImageFillMode::Zoom,
-                                        "TOTAL" => ImageFillMode::Total,
-                                        "TOP_LEFT_ALIGN" => ImageFillMode::LeftTop,
-                                        _ => ImageFillMode::TileAll,
-                                    };
+                                    img.fill_mode = super::utils::image_fill_mode(&attr_str(&attr));
                                 }
                                 _ => {}
                             }

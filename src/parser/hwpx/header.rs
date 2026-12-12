@@ -2082,23 +2082,8 @@ fn parse_border_fill(
                             for attr in ce.attributes().flatten() {
                                 match attr.key.as_ref().as_bytes() {
                                     b"mode" => {
-                                        img_fill.fill_mode = match attr_str(&attr).as_str() {
-                                            "TILE" | "TILE_ALL" => ImageFillMode::TileAll,
-                                            "TILE_HORZ_TOP" => ImageFillMode::TileHorzTop,
-                                            "TILE_HORZ_BOTTOM" => ImageFillMode::TileHorzBottom,
-                                            "TILE_VERT_LEFT" => ImageFillMode::TileVertLeft,
-                                            "TILE_VERT_RIGHT" => ImageFillMode::TileVertRight,
-                                            "CENTER" => ImageFillMode::Center,
-                                            "CENTER_TOP" => ImageFillMode::CenterTop,
-                                            "CENTER_BOTTOM" => ImageFillMode::CenterBottom,
-                                            "FIT" | "FIT_TO_SIZE" | "STRETCH" => {
-                                                ImageFillMode::FitToSize
-                                            }
-                                            "ZOOM" => ImageFillMode::Zoom,
-                                            "TOTAL" => ImageFillMode::Total,
-                                            "TOP_LEFT_ALIGN" => ImageFillMode::LeftTop,
-                                            _ => ImageFillMode::TileAll,
-                                        };
+                                        img_fill.fill_mode =
+                                            super::utils::image_fill_mode(&attr_str(&attr));
                                     }
                                     // HWPX의 속성명은 HWP5 이진 FILL_INFO와 반대 순서로
                                     // 기록된다. 공통 ImageFill은 이진 HWP5의 저장 계약
