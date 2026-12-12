@@ -156,7 +156,7 @@ impl DocumentCore {
     }
 
     fn cell_border_fill_id(
-        &mut self,
+        &self,
         section_idx: usize,
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
@@ -165,7 +165,7 @@ impl DocumentCore {
         if path.len() > 1 && self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
             return Err(HwpError::refusal(super::table_path_ops::DRAWN_BORDERS));
         }
-        self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
+        self.resolve_table_by_path(section_idx, parent_para_idx, path)?
             .cells
             .get(cell_idx)
             .map(|cell| cell.border_fill_id)
