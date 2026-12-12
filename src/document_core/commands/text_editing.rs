@@ -1894,10 +1894,8 @@ impl DocumentCore {
             .section_def
             .cell_grid()
             .is_some();
-        let flow_changed = restored
-            || flow_before != flow_after
-            || paginated_host_composition
-            || cell_grid_section;
+        let flow_changed =
+            flow_before != flow_after || paginated_host_composition || cell_grid_section;
         let affected_page_index = local_page
             .filter(|(_, old_rows)| {
                 let paragraphs = &self.document.sections[section_idx].paragraphs;
@@ -1908,6 +1906,9 @@ impl DocumentCore {
                         .is_none_or(|(next, y)| paragraphs[next].line_segs[0].vertical_pos == y)
             })
             .map(|(page, _)| page);
+        // 원래 줄을 복원해도 같은 쪽의 한 줄과 다음 줄 위치가 그대로라면 그 쪽만 갱신한다.
+        // 그 밖의 복원은 이미 구역을 다시 조판했으므로 쪽 나눔을 보류하지 않는다.
+        let flow_changed = flow_changed || (restored && affected_page_index.is_none());
         if let Some(page) = affected_page_index {
             self.recompose_body_paragraph_on_page(section_idx, para_idx, page);
         } else if !restored {
