@@ -3073,7 +3073,7 @@ pub(crate) fn try_convert_if_hwpx_source<S: crate::storage::Storage>(
     }
     // [#3707] HWP3 출처 마커 — 재파싱이 쪽나눔 허용치를 되돌릴 수 있게 한다.
     // HWP3 파서가 세우는 `pagination_bottom_tolerance`(1600 HU)는 렌더러 내부 값이라
-    // 저장 파일에 남지 않는다. 마커로 출처만 기록해 재파싱이 결정론적으로 복원한다.
+    // 저장 파일에 남지 않는다. 이 마커에 직렬화 단계에서 자연 쪽 경계를 덧붙인다.
     if matches!(source_format, FileFormat::Hwp3)
         && !doc
             .extra_streams

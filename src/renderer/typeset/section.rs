@@ -337,6 +337,17 @@ impl TypesetEngine {
         let layout =
             PageLayoutInfo::from_page_def_with_storage(page_def, column_def, self.dpi, storage)?;
         // [#2403] 소스분기 프로파일 — 엔진(Cell)과 state 에 한 번에 배선.
+        // 저장 구역과 맞는 HWP3 자연 쪽 경계를 되살렸다면 그 줄 위치도 파서가
+        // 누적한 값이다. 한컴이 다시 저장한 HWP5의 원본 좌표와 구별한다.
+        let profile = if profile.hwp5_stored_pagination_layout()
+            && paragraphs.iter().any(|p| {
+                p.page_break_synthesized
+                    && p.column_type == crate::model::paragraph::ColumnBreakType::Page
+            }) {
+            profile.with_hwp3_page_ownership()
+        } else {
+            profile
+        };
         self.profile.set(profile);
         // 미주 단 측정 재사용은 같은 구역의 문단·스타일 안에서만 유효하다.
         // [#5854] 통짜 합성 LINE_SEG 사다리 판정 — 구역당 한 번.

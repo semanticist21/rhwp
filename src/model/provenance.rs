@@ -195,6 +195,14 @@ impl LayoutCompatibilityProfile {
         self.hwp3_native_layout
     }
 
+    /// HWP3에서 옮긴 자연 쪽 경계와 같은 구역의 조판에만 적용한다.
+    /// 파일 버전과 문단 속성 단위는 HWP5로 유지한다.
+    pub(crate) fn with_hwp3_page_ownership(mut self) -> Self {
+        self.hwp3_native_layout = true;
+        self.native_hwp5_layout = false;
+        self
+    }
+
     /// [#9291] 저장 줄의 세로 사다리(vpos)가 한/글이 저장한 값인지 여부.
     ///
     /// HWP3 원본(과 rhwp 가 HWP3 에서 만든 HWPX)에는 HWP5 LINE_SEG 가 없어 파서가 한글97

@@ -774,10 +774,10 @@ fn apply_hwp3_origin_fixup(doc: &mut Document, summary_hwp3_era: bool) {
     // 파일에 실리는 여백(`margin_bottom`)은 건드리지 않는다 — 줄이면 한컴이 보는 쪽
     // 기하가 원본과 달라지고 `convert --verify` 의 IR 비교에도 잡힌다. 이 값은 그
     // 비교에서 제외되는 렌더러 내부 값이라 왕복 정합을 깨지 않는다.
-    if doc
+    if let Some((_, marker)) = doc
         .extra_streams
         .iter()
-        .any(|(p, _)| p == crate::model::document::HWP3_ORIGIN_STREAM_PATH)
+        .find(|(p, _)| p == crate::model::document::HWP3_ORIGIN_STREAM_PATH)
     {
         // 마커의 존재 이유가 출처 복원이다 — lineage 를 함께 세워야
         // `native_hwp5_layout` 이 변환본을 원본 HWP5 로 오판하지 않는다.
@@ -785,7 +785,17 @@ fn apply_hwp3_origin_fixup(doc: &mut Document, summary_hwp3_era: bool) {
         // 있는 소형 서식 변환본이 native 로 새어 저장-lineseg 전용 분기가
         // 발화했다 — issue_1892 자기일관 실측.)
         doc.provenance.hwp3_lineage = true;
-        for section in doc.sections.iter_mut() {
+        let ownership = doc.doc_info.raw_stream.as_deref().and_then(|header| {
+            crate::model::hwp3_page_ownership::PageOwnership::decode(
+                marker,
+                header,
+                doc.sections.len(),
+            )
+        });
+        for (i, section) in doc.sections.iter_mut().enumerate() {
+            if let (Some(owner), Some(body)) = (&ownership, &section.raw_stream) {
+                owner.restore_breaks(i, &crate::model::hwp3_page_ownership::digest(body), section);
+            }
             let pd = &mut section.section_def.page_def;
             if !external_realign && pd.pagination_bottom_tolerance == 0 {
                 pd.pagination_bottom_tolerance = 1600.min(pd.margin_bottom);

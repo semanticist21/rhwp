@@ -482,6 +482,17 @@ where
             }
         }
     }
+    if let Some((_, marker)) = extra_streams
+        .iter_mut()
+        .find(|(path, _)| path == crate::model::document::HWP3_ORIGIN_STREAM_PATH)
+    {
+        *marker = crate::model::hwp3_page_ownership::PageOwnership::for_hwp(
+            doc,
+            &doc_info_bytes,
+            &section_bytes_list,
+        )
+        .unwrap_or_else(|| b"1".to_vec());
+    }
     extra_streams.retain(|(path, _)| path != crate::model::line_seg_tags::HWP_STREAM);
     if !rhwp_line_seg_sections.is_empty() {
         extra_streams.push((

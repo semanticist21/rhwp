@@ -1,7 +1,7 @@
-//! HWP3 자연 쪽 경계와 제어 문자 축을 같은 HWPX 저장 정보에 결부한다.
+//! HWP3 자연 쪽 경계를 HWP와 HWPX 저장 정보에 결부하고, HWPX에서는 제어 문자 축도 보존한다.
 //!
 //! 표준 pageBreak로 방출하면 한컴 재조판에 강제 개행이 추가된다. 기존 출처
-//! 마커 안에 보조 정보를 두고, 글자/문단 속성 또는 구역 XML이 바뀌면 버린다.
+//! 마커 안에 보조 정보를 두고, 글자/문단 속성 또는 구역 내용이 바뀌면 버린다.
 use super::{
     document::{Document, Section},
     paragraph::{ColumnBreakType, Paragraph},
@@ -9,6 +9,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+const MAX_MARKER_BYTES: usize = 1024 * 1024;
 const PREFIX: &[u8] = b"2:natural-page-ownership\n";
 
 pub(crate) fn digest(bytes: &[u8]) -> String {
@@ -118,8 +119,18 @@ impl PageOwnership {
     }
 
     pub(crate) fn push_section(&mut self, section: &Section, xml: &[u8]) {
+        let control_axes = section
+            .paragraphs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, para)| ControlAxis::from_paragraph(index, para))
+            .collect();
+        self.push_ownership(section, xml, control_axes);
+    }
+
+    fn push_ownership(&mut self, section: &Section, bytes: &[u8], control_axes: Vec<ControlAxis>) {
         self.sections.push(SectionOwnership {
-            xml_sha256: digest(xml),
+            xml_sha256: digest(bytes),
             paragraph_count: section.paragraphs.len(),
             natural_breaks: section
                 .paragraphs
@@ -130,13 +141,30 @@ impl PageOwnership {
                         .then_some(index)
                 })
                 .collect(),
-            control_axes: section
-                .paragraphs
-                .iter()
-                .enumerate()
-                .filter_map(|(index, para)| ControlAxis::from_paragraph(index, para))
-                .collect(),
+            control_axes,
         });
+    }
+
+    /// 한/글이 읽는 문단 헤더에 강제 나눔을 넣지 않고, 같은 저장 구역에서만
+    /// HWP3이 원래 가지고 있던 자연 쪽 경계를 되살린다. 글자 축은 HWP5의 것을 쓴다.
+    pub(crate) fn for_hwp(doc: &Document, header: &[u8], sections: &[Vec<u8>]) -> Option<Vec<u8>> {
+        if doc.sections.len() != sections.len()
+            || !doc
+                .sections
+                .iter()
+                .flat_map(|s| &s.paragraphs)
+                .any(|p| p.page_break_synthesized)
+        {
+            return None;
+        }
+        let mut saved = Self {
+            header_sha256: digest(header),
+            sections: Vec::with_capacity(sections.len()),
+        };
+        for (section, bytes) in doc.sections.iter().zip(sections) {
+            saved.push_ownership(section, bytes, Vec::new());
+        }
+        saved.encode().ok().filter(|b| b.len() <= MAX_MARKER_BYTES)
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
@@ -148,7 +176,7 @@ impl PageOwnership {
     pub(crate) fn decode(marker: &[u8], header: &[u8], section_count: usize) -> Option<Self> {
         // 옛 b"1" 마커의 계보 의미는 호출자가 유지한다. 알 수 없는 버전이나
         // 지나치게 큰 보조 데이터 때문에 본문 파싱을 실패시키지 않는다.
-        if marker.len() > 1024 * 1024 {
+        if marker.len() > MAX_MARKER_BYTES {
             return None;
         }
         let value: Self = serde_json::from_slice(marker.strip_prefix(PREFIX)?).ok()?;
@@ -157,10 +185,22 @@ impl PageOwnership {
     }
 
     pub(crate) fn restore_section(&self, index: usize, xml_digest: &str, section: &mut Section) {
-        let Some(saved) = self.sections.get(index) else {
+        if !self.restore_breaks(index, xml_digest, section) {
             return;
+        }
+        for axis in &self.sections[index].control_axes {
+            if let Some(para) = section.paragraphs.get_mut(axis.paragraph) {
+                axis.restore(para);
+            }
+        }
+    }
+
+    /// HWP5는 제어 문자 위치를 자체 저장하므로 문단의 자연 쪽 경계만 읽는다.
+    pub(crate) fn restore_breaks(&self, index: usize, digest: &str, section: &mut Section) -> bool {
+        let Some(saved) = self.sections.get(index) else {
+            return false;
         };
-        if saved.xml_sha256 != xml_digest
+        if saved.xml_sha256 != digest
             || saved.paragraph_count != section.paragraphs.len()
             || !saved
                 .natural_breaks
@@ -172,17 +212,13 @@ impl PageOwnership {
                 })
             })
         {
-            return;
+            return false;
         }
         for &index in &saved.natural_breaks {
             let para = &mut section.paragraphs[index];
             para.column_type = ColumnBreakType::Page;
             para.page_break_synthesized = true;
         }
-        for axis in &saved.control_axes {
-            if let Some(para) = section.paragraphs.get_mut(axis.paragraph) {
-                axis.restore(para);
-            }
-        }
+        true
     }
 }

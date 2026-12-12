@@ -114,3 +114,23 @@ fn other_break_kinds_are_untouched() {
         saved_break_bytes(&doc)
     );
 }
+
+/// 출처 마커로 복원한 자연 쪽 경계는 다시 저장해도 강제 쪽 나눔이 되지 않는다.
+#[test]
+fn hwp3_natural_boundary_survives_reopen_without_a_hard_break() {
+    let mut doc = doc_with(ColumnBreakType::Page, true, 0);
+    doc.extra_streams.push((
+        rhwp::model::document::HWP3_ORIGIN_STREAM_PATH.to_string(),
+        b"1".to_vec(),
+    ));
+    doc.sections[0].paragraphs.insert(0, Paragraph::default());
+    for _ in 0..2 {
+        assert!(saved_break_bytes(&doc).iter().all(|b| *b == 0));
+        let bytes = rhwp::serializer::cfb_writer::serialize_hwp(&doc).unwrap();
+        doc = rhwp::parser::parse_hwp(&bytes).unwrap();
+        let para = &doc.sections[0].paragraphs[1];
+        assert!(para.page_break_synthesized);
+        assert_eq!(para.column_type, ColumnBreakType::Page);
+        assert_eq!(para.raw_break_type, 0);
+    }
+}
