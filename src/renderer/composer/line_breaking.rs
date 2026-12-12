@@ -538,23 +538,32 @@ fn keeps_english_compound_tail(tail: &str) -> bool {
             .any(|suffix| tail.ends_with(suffix)))
 }
 
-// anti-biotic과 달리 어근이 모음으로 시작하는 anti-ag-ing 등은 기존 경계를 유지한다.
+// 한컴에서 anti-social·anti-viral처럼 접두사 뒤를 한 덩어리로 넘기는 어미.
 fn keeps_anti_tail(tail: &str) -> bool {
-    // anti-abolitionist처럼 이 어미들은 모음 앞에서도 접두사를 나눈다.
-    if tail.len() >= 5
-        && ["ist", "ical", "ive", "ance", "ence", "ant"]
-            .iter()
-            .any(|ending| tail.ends_with(ending))
-    {
-        return true;
-    }
     tail.len() >= 5
-        && !tail.starts_with(['a', 'e', 'i', 'o', 'u'])
-        && !tail.starts_with("th")
-        && !tail.starts_with("ph")
-        && ((tail.len() <= 9 && tail.ends_with("ic"))
-            || tail.ends_with("tional")
-            || ((tail.ends_with("tion") || tail.ends_with("sion")) && !tail.ends_with("ation")))
+        && [
+            "ist", "ive", "ance", "ence", "ant", "ic", "al", "in", "on", "or", "er", "alism",
+            "ing", "ity", "ate", "um", "ous",
+        ]
+        .iter()
+        .any(|ending| tail.ends_with(ending))
+}
+
+// anti-dump-ing과 anti-jam-ming은 끝 자음을 넘기는 위치가 다르다.
+fn anti_suffix(tail: &str) -> Option<usize> {
+    let endings = ["dding", "gging", "lling", "mming", "pping", "tting"];
+    if endings.iter().any(|ending| tail.ends_with(ending)) {
+        Some(4)
+    } else if tail.ends_with("ing") && tail != "coagulating" {
+        Some(3)
+    } else if tail.ends_with("ization") || tail.ends_with("isation") || tail.ends_with("ration") {
+        Some(4)
+    } else {
+        ["gist", "graphic", "rhagic", "flation"]
+            .into_iter()
+            .find(|ending| tail.ends_with(ending))
+            .map(str::len)
+    }
 }
 
 // 한컴은 non-compliance처럼 접두사 뒤의 명사·형용사를 붙여 넘긴다.
@@ -604,7 +613,11 @@ fn english_prefixed_ending(base: &str) -> &'static [usize] {
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
-    let base = word.strip_suffix('s').unwrap_or(word);
+    let base = if word.starts_with("anti") && word.ends_with("ous") {
+        word
+    } else {
+        word.strip_suffix('s').unwrap_or(word)
+    };
     // -sis와 복수형 -ses의 s도 어근에 속한다.
     let entry = if word.ends_with("thesis") || word.ends_with("theses") {
         word
@@ -652,11 +665,25 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "antihypothesis" => &[2, 4, 8],
         "antihypotheses" => &[2, 4],
         "photosyntheses" => &[3, 5],
+        "antiemetic" | "antiedemic" | "antiquity" => &[2, 5],
+        "antithrombotic" | "antithrombin" | "antithrombic" | "antithermin" | "anticipator" => {
+            &[2, 6]
+        }
+        "antithermic" => &[2, 6, 8],
+        "antiphonal" => &[2, 6, 7],
+        "antimonate" | "antilogous" => &[2, 5, 6],
+        "antioxidizing" => &[2, 4, 8, 10],
+        "antigambling" | "antiepicenter" | "antimissioner" | "antieyestrain" | "antitheistic" => {
+            &[2, 4, 7]
+        }
+        "antireligious" => &[2, 4, 8],
+        "anticontagious" | "antigonorrheic" | "antihemorrheidal" => &[2, 4, 9],
+        "antispectroscopic" => &[2, 4, 11],
         "antithesist" => &[2, 7],
         "antitheist" | "antitheism" | "antitheistical" | "antisymmetrical" => &[2, 4, 7],
         "antithetical" => &[2, 4, 8],
         "antitheological" | "antithesism" => &[2, 6, 8],
-        "antireflective" => &[2, 4, 6],
+        "antireflective" | "antireformer" | "antiinflationist" => &[2, 4, 6],
         "underscored" | "understated" | "underboated" | "undermoated" | "anticivic" => &[2],
         "underselling" => &[2, 5, 9],
         "anticipate" | "anticipated" | "anticipation" | "anticipative" | "anticipant" => &[2, 6],
@@ -713,10 +740,15 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     // u-sual·e-qually의 첫 모음은 접두사와 같은 줄에 놓는다.
     let boundary = last + usize::from(matches!(tail, "usual" | "usually" | "equally"));
     let adverb = base.ends_with("tionally") || base.ends_with("sionally");
+    let anti = if last == 4 && base.starts_with("anti") {
+        anti_suffix(tail)
+    } else {
+        None
+    };
     let suffix = if adverb {
         Some(base.len() - "tionally".len())
-    } else if base.starts_with("anti") && tail.ends_with("gist") {
-        Some(base.len() - "gist".len())
+    } else if let Some(len) = anti {
+        Some(base.len() - len)
     } else if matches!(tail, "development" | "establishment" | "settlement") {
         None
     } else {
