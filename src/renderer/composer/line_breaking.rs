@@ -540,6 +540,14 @@ fn keeps_english_compound_tail(tail: &str) -> bool {
 
 // anti-biotic과 달리 어근이 모음으로 시작하는 anti-ag-ing 등은 기존 경계를 유지한다.
 fn keeps_anti_tail(tail: &str) -> bool {
+    // anti-abolitionist처럼 이 어미들은 모음 앞에서도 접두사를 나눈다.
+    if tail.len() >= 5
+        && ["ist", "ical", "ive", "ance", "ence", "ant"]
+            .iter()
+            .any(|ending| tail.ends_with(ending))
+    {
+        return true;
+    }
     tail.len() >= 5
         && !tail.starts_with(['a', 'e', 'i', 'o', 'u'])
         && !tail.starts_with("th")
@@ -549,14 +557,67 @@ fn keeps_anti_tail(tail: &str) -> bool {
             || ((tail.ends_with("tion") || tail.ends_with("sion")) && !tail.ends_with("ation")))
 }
 
+// 한컴은 non-compliance처럼 접두사 뒤의 명사·형용사를 붙여 넘긴다.
+// un-im-pressive처럼 접두사가 둘이면 두 번째 경계도 남긴다.
+fn english_prefixed_ending(base: &str) -> &'static [usize] {
+    if base.len() < 7
+        || !["ance", "ence", "ive"]
+            .iter()
+            .any(|ending| base.ends_with(ending))
+    {
+        return &[];
+    }
+    if base.starts_with("nonentit") || base.starts_with("disen") {
+        &[3, 5]
+    } else if base.starts_with("subcon") || (base.starts_with("contra") && base != "contrastive") {
+        &[3, 6]
+    } else if base.starts_with("non")
+        || base.starts_with("sub")
+        || base.starts_with("con")
+        || (base.starts_with("mis") && !base.starts_with("miso"))
+        || base.starts_with("dis")
+    {
+        &[3]
+    } else if base.starts_with("unim") || base.starts_with("unin") || base.starts_with("inex") {
+        &[2, 4]
+    } else if base.starts_with("uncon") || base.starts_with("undis") || base.starts_with("incon") {
+        &[2, 5]
+    } else if base.starts_with("un") && !base.starts_with("under") && !base.starts_with("uni") {
+        &[2]
+    } else {
+        &[]
+    }
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let base = word.strip_suffix('s').unwrap_or(word);
-    let dictionary: &'static [usize] = match base {
+    // -sis와 복수형 -ses의 s도 어근에 속한다.
+    let entry = if word.ends_with("thesis") || word.ends_with("theses") {
+        word
+    } else {
+        base
+    };
+    let dictionary: &'static [usize] = match entry {
+        "discredence" | "discrepance" | "discriminative" | "distinctive" => &[3, 7],
+        "conference" | "considerance" | "considerative" | "concentrative" | "consecutive"
+        | "conveyance" | "disseminative" | "disseverance" | "miscreative" => &[3, 6],
+        "undemonstrative" => &[2, 5],
+        "antithesis" | "antitheses" | "hypothesis" | "hypotheses" => &[2, 6],
+        "parenthesis" | "parentheses" => &[2, 5],
+        "synthesis" | "syntheses" => &[3],
+        "metathesis" | "metatheses" => &[4],
+        "photosynthesis" => &[3, 5, 8],
+        "photosyntheses" => &[3, 5],
+        "antithesist" => &[2, 7],
+        "antitheist" | "antitheism" | "antitheistical" | "antisymmetrical" => &[2, 4, 7],
+        "antithetical" => &[2, 4, 8],
+        "antitheological" | "antithesism" => &[2, 6, 8],
+        "antireflective" => &[2, 4, 6],
         "underscored" | "understated" | "underboated" | "undermoated" | "anticivic" => &[2],
         "underselling" => &[2, 5, 9],
-        "anticipate" | "anticipated" | "anticipation" => &[2, 6],
+        "anticipate" | "anticipated" | "anticipation" | "anticipative" | "anticipant" => &[2, 6],
         "anticipating" => &[2, 6, 9],
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
@@ -569,7 +630,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "internationalization" | "internationalisation" => &[2, 5, 11, 13, 14, 16],
         "denationalization" | "denationalisation" => &[2, 4, 8, 10, 11, 13],
         "renationalization" | "renationalisation" => &[2, 8, 10, 11, 13],
-        _ => &[],
+        _ => english_prefixed_ending(base),
     };
     // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
     // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
@@ -612,6 +673,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let adverb = base.ends_with("tionally") || base.ends_with("sionally");
     let suffix = if adverb {
         Some(base.len() - "tionally".len())
+    } else if base.starts_with("anti") && tail.ends_with("gist") {
+        Some(base.len() - "gist".len())
     } else if matches!(tail, "development" | "establishment" | "settlement") {
         None
     } else {
@@ -638,7 +701,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
 /// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
 /// 붙은 낱말은 나눈다. TeX 미국 영어 패턴(`hypher`)은 앞 2글자·뒤 3글자를 남긴다.
 /// 접두사 자리에서는 한컴처럼 뒤에 두 글자만 남아도 나눈다.
-// 한컴 고유 음절 사전과 다른 자리가 남아 있다(예: 한컴 `an-tith-esis`).
+// 한컴 고유 음절 사전과 다른 자리가 남아 있다.
 // 한컴이 저장한 bit 19가 있으면 그 자리를 우선하고, 없으면 저장 줄도 이 경계를 참조한다.
 pub(crate) fn for_each_english_syllable_break(
     chars: &[char],
