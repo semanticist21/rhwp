@@ -488,3 +488,17 @@ fn editing_first_bookmark_keeps_later_overlay_page_breaks() {
         assert!(failures.is_empty(), "{insert_table}: {failures:?}");
     }
 }
+
+#[test]
+fn split_form_keeps_overlay_page_after_hwp_to_hwpx() {
+    let bytes = std::fs::read("samples/hwpx/issue2019_floating_form_74312.hwpx").unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    // 첫 책갈피는 그대로 두고 제목에 각주를 넣는다. HWP 저장 때 쪽마다 구역이 나뉜다.
+    core.insert_footnote_native(0, 1, 1).unwrap();
+    let hwp = DocumentCore::from_bytes(&export(&core, false).unwrap()).unwrap();
+    assert!(hwp.document().sections.len() > 1);
+    let hwpx = DocumentCore::from_bytes(&export(&hwp, true).unwrap()).unwrap();
+    assert_eq!(hwp.page_count(), core.page_count());
+    assert_eq!(hwpx.page_count(), core.page_count());
+    assert_eq!(page_starts(&hwpx), page_starts(&hwp));
+}
