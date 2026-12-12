@@ -523,24 +523,71 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     Some((prefix, limit))
 }
 
+// 한컴에서 남은 칸 수를 바꿔 대조한 범위만 접두사 규칙을 쓴다.
+// under-standing과 달리 under-achiev-ing은 뒤 낱말 안에서도 나뉜다.
+fn keeps_english_compound_tail(tail: &str) -> bool {
+    if tail.ends_with("ing") {
+        return (5..=8).contains(&tail.len());
+    }
+    tail.len() >= 6
+        && ((tail.len() <= 10 && tail.ends_with("ed"))
+            || [
+                "ion", "ionary", "ment", "ate", "able", "ly", "ity", "al", "ive",
+            ]
+            .iter()
+            .any(|suffix| tail.ends_with(suffix)))
+}
+
+// anti-biotic과 달리 어근이 모음으로 시작하는 anti-ag-ing 등은 기존 경계를 유지한다.
+fn keeps_anti_tail(tail: &str) -> bool {
+    tail.len() >= 5
+        && !tail.starts_with(['a', 'e', 'i', 'o', 'u'])
+        && !tail.starts_with("th")
+        && !tail.starts_with("ph")
+        && ((tail.len() <= 9 && tail.ends_with("ic"))
+            || tail.ends_with("tional")
+            || ((tail.ends_with("tion") || tail.ends_with("sion")) && !tail.ends_with("ation")))
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let base = word.strip_suffix('s').unwrap_or(word);
-    let noun = base
-        .strip_suffix("ization")
-        .or_else(|| base.strip_suffix("isation"));
-    let dictionary: &'static [usize] = match noun {
-        Some("national") => &[2, 6, 8, 9, 11],
-        Some("international") => &[2, 5, 11, 13, 14, 16],
-        Some("denational") => &[2, 4, 8, 10, 11, 13],
-        Some("renational") => &[2, 8, 10, 11, 13],
+    let dictionary: &'static [usize] = match base {
+        "underscored" | "understated" | "underboated" | "undermoated" | "anticivic" => &[2],
+        "underselling" => &[2, 5, 9],
+        "anticipate" | "anticipated" | "anticipation" => &[2, 6],
+        "anticipating" => &[2, 6, 9],
+        "misunderstand" | "misunderstood" => &[3, 8],
+        "misunderstanding" => &[3, 13],
+        "organized" | "organised" => &[2],
+        "organizing" | "organising" => &[2, 5, 7],
+        "organic" | "organize" | "organise" | "organizer" | "organiser" | "organization"
+        | "organisation" | "organizational" | "organisational" | "organizationally"
+        | "organisationally" => &[2, 5],
+        "nationalization" | "nationalisation" => &[2, 6, 8, 9, 11],
+        "internationalization" | "internationalisation" => &[2, 5, 11, 13, 14, 16],
+        "denationalization" | "denationalisation" => &[2, 4, 8, 10, 11, 13],
+        "renationalization" | "renationalisation" => &[2, 8, 10, 11, 13],
         _ => &[],
     };
     // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
     // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
     let prefix: &'static [usize] = if !dictionary.is_empty() {
         dictionary
+    } else if base
+        .strip_prefix("under")
+        .is_some_and(keeps_english_compound_tail)
+    {
+        &[2, 5]
+    } else if base
+        .strip_prefix("out")
+        .is_some_and(keeps_english_compound_tail)
+        && !base.starts_with("outrag")
+    {
+        &[3]
+    } else if base.strip_prefix("anti").is_some_and(keeps_anti_tail) {
+        &[2, 4]
     } else if word.starts_with("over") && word != "overtly" {
         &[4]
     } else if word.starts_with("microbea") || word.starts_with("microben") {
@@ -591,8 +638,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
 /// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
 /// 붙은 낱말은 나눈다. TeX 미국 영어 패턴(`hypher`)은 앞 2글자·뒤 3글자를 남긴다.
 /// 접두사 자리에서는 한컴처럼 뒤에 두 글자만 남아도 나눈다.
-// 한컴 고유 음절 사전과 다른 자리가 남아 있다(예: 한컴 `or-gan-ization`).
-// 한컴이 저장한 줄은 bit 19로 그대로 그리므로, 차이는 우리가 새로 나눈 줄에만 남는다.
+// 한컴 고유 음절 사전과 다른 자리가 남아 있다(예: 한컴 `an-tith-esis`).
+// 한컴이 저장한 bit 19가 있으면 그 자리를 우선하고, 없으면 저장 줄도 이 경계를 참조한다.
 pub(crate) fn for_each_english_syllable_break(
     chars: &[char],
     start: usize,
