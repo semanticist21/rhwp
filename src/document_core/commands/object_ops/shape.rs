@@ -315,8 +315,8 @@ impl DocumentCore {
             )),
         }
     }
-    /// 경로가 가리키는 글상자나 표 칸의 모든 문단을 지금 줄 길이로 다시 나눈다.
-    pub(crate) fn reflow_cell_contents_by_path(
+    /// 글상자의 문단을 지금 줄 길이로 다시 나눈다. `path` 마지막 항목은 (도형, 글상자, _)이다.
+    pub(crate) fn reflow_text_box(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -808,7 +808,7 @@ impl DocumentCore {
         }
 
         for k in rewrap {
-            self.reflow_cell_contents_by_path(section_idx, parent_para_idx, &[(control_idx, k, 0)]);
+            self.reflow_text_box(section_idx, parent_para_idx, &[(control_idx, k, 0)]);
         }
 
         // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다(묶음은 안의 글상자마다).

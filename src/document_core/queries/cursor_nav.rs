@@ -90,7 +90,7 @@ pub(crate) fn header_footer_step(
 }
 
 /// 셀 경로의 표 마디. 셀 65534는 그 표의 캡션이다(본문 셀 번호 API·가변 경로 해석기와 같은 꼴).
-fn table_step_paragraphs(
+pub(crate) fn table_step_paragraphs(
     table: &crate::model::table::Table,
     step: usize,
     cell_idx: usize,

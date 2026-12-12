@@ -152,10 +152,11 @@ fn forbidden_line_end_reflows_text_box_and_nested_cell_before_saving() {
                     0,
                     &path.to_string(),
                     0,
-                    r#"{"rowCount":1,"colCount":1,"treatAsChar":true}"#,
+                    r#"{"rowCount":2,"colCount":1,"treatAsChar":true}"#,
                 )
                 .unwrap();
             path = serde_json::from_str::<Value>(&table).unwrap()["cellPath"].take();
+            path[1]["cellIndex"] = json!(1);
         }
         let text = "가1".repeat(120);
         doc.insert_text_in_cell_by_path_api(0, 0, &path.to_string(), 0, &text)
@@ -166,7 +167,7 @@ fn forbidden_line_end_reflows_text_box_and_nested_cell_before_saving() {
                     let Control::Table(inner) = &outer.cells[0].paragraphs[0].controls[0] else {
                         panic!("중첩 표")
                     };
-                    &inner.cells[0].paragraphs[0]
+                    &inner.cells[1].paragraphs[0]
                 }
                 Control::Shape(shape) => {
                     &shape
@@ -186,7 +187,23 @@ fn forbidden_line_end_reflows_text_box_and_nested_cell_before_saving() {
                 .map(|s| s.text_start)
                 .collect::<Vec<_>>()
         };
-        for mut doc in [reopen(&doc, false), reopen(&doc, true), doc] {
+        let mut inputs = vec![reopen(&doc, false), reopen(&doc, true)];
+        if nested {
+            // HWP에서 첫 칸에 문단 레코드가 없어도 다음 칸의 글을 다시 나눈다.
+            let mut model = doc.document().clone();
+            let Control::Table(outer) = &mut model.sections[0].paragraphs[0].controls[ci] else {
+                unreachable!()
+            };
+            let Control::Table(inner) = &mut outer.cells[0].paragraphs[0].controls[0] else {
+                unreachable!()
+            };
+            inner.cells[0].paragraphs.clear();
+            let mut missing = HwpDocument::create_empty();
+            missing.set_document(model);
+            inputs.push(missing);
+        }
+        inputs.push(doc);
+        for mut doc in inputs {
             let original = starts(&doc);
             assert!(original.iter().any(|i| i % 2 == 0), "{original:?}");
             assert!(doc.set_forbidden_chars("", LINE_END_1));
@@ -203,4 +220,54 @@ fn forbidden_line_end_reflows_text_box_and_nested_cell_before_saving() {
             assert_eq!(starts(&doc), original);
         }
     }
+}
+
+#[test]
+fn table_caption_text_box_resolves_its_own_line_width() {
+    use rhwp::model::control::Control;
+    use serde_json::json;
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let table: Value = serde_json::from_str(&doc.create_table(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let ci = table["controlIdx"].as_u64().unwrap() as usize;
+    doc.set_table_properties_native(0, 0, ci, r#"{"hasCaption":true}"#)
+        .unwrap();
+    let mut path = vec![json!({"controlIndex":ci,"cellIndex":65534,"cellParaIndex":0})];
+    let shape: Value = serde_json::from_str(
+        &doc.create_shape_control(
+            &json!({
+                "sectionIdx":0, "paraIdx":0, "charOffset":0, "cellPath":path,
+                "shapeType":"textbox", "width":19000, "height":30000, "treatAsChar":true
+            })
+            .to_string(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let index = shape["controlIdx"].as_u64().unwrap() as usize;
+    path.push(json!({"controlIndex":index,"cellIndex":0,"cellParaIndex":0}));
+    doc.insert_text_in_cell_by_path_api(0, 0, &json!(path).to_string(), 0, &"가1".repeat(120))
+        .unwrap();
+    let second = |doc: &HwpDocument| {
+        let Control::Table(table) = &doc.document().sections[0].paragraphs[0].controls[ci] else {
+            panic!("표")
+        };
+        let Control::Shape(shape) = &table.caption.as_ref().unwrap().paragraphs[0].controls[index]
+        else {
+            panic!("캡션의 글상자")
+        };
+        shape
+            .drawing()
+            .unwrap()
+            .text_box
+            .as_ref()
+            .unwrap()
+            .paragraphs[0]
+            .line_segs[1]
+            .text_start
+    };
+    let before = second(&doc);
+    assert_eq!(before % 2, 0);
+    assert!(doc.set_forbidden_chars("", LINE_END_1));
+    assert_eq!(second(&doc), before - 1);
 }

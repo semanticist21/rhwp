@@ -942,7 +942,7 @@ impl DocumentCore {
         fc::set_lists(&mut self.document.doc_info, &lists);
         self.document.doc_info.raw_stream_dirty = true;
         self.rebuild_resolved_styles();
-        // 안쪽부터 각 글상자와 중첩 표 칸의 첫 문단에서 한 번씩 영역 전체를 다시 짠다.
+        // 안쪽부터 글상자마다, 중첩 표마다 첫 문단에서 한 번씩 영역 전체를 다시 짠다.
         // 본문 표는 아래에서 칸마다 폭을 다시 구하지 않고 표 단위로 처리한다.
         let areas = self.nested_paragraph_paths(&|control, path, _| {
             let Some(&(_, cell, 0)) = path.last() else {
@@ -950,12 +950,16 @@ impl DocumentCore {
             };
             match control {
                 Control::Shape(_) => true,
-                Control::Table(table) => path.len() > 1 && cell < table.cells.len(),
+                // 문단 레코드가 하나도 없는 첫 칸은 순회에서 빠질 수 있다.
+                Control::Table(table) => {
+                    path.len() > 1
+                        && table.cells.iter().position(|c| !c.paragraphs.is_empty()) == Some(cell)
+                }
                 _ => false,
             }
         });
         for (sec, pi, path) in areas.into_iter().rev() {
-            self.reflow_cell_contents_by_path(sec, pi, &path);
+            self.reflow_nested_area(sec, pi, &path);
             self.mark_cell_control_dirty(sec, pi, path[0].0);
         }
         for sec in 0..self.document.sections.len() {
