@@ -3075,10 +3075,17 @@ impl Paragraph {
             }
         }
 
+        // 문단 끝에서 나눌 때 앞에 남는 필드 끝과 개체도 글자 모양을 소유한다.
+        // 빈 뒷문단으로 넘기면 그 문단을 다시 합쳐도 이 모양은 돌아오지 않는다.
+        let keep_tail = stream.is_none()
+            && split_pos > 0
+            && split_pos == text_chars.len()
+            && !moves.iter().any(|&moved| moved)
+            && empty_blocks.is_empty();
         // 분할 지점 이후의 char_shapes를 새 문단으로 이동 (위치 조정)
         let mut has_zero_pos = false;
         for cs in &self.char_shapes {
-            if cs.start_pos >= utf16_split {
+            if !keep_tail && cs.start_pos >= utf16_split {
                 let new_pos = cs.start_pos - utf16_split;
                 if new_pos == 0 {
                     has_zero_pos = true;
@@ -3101,7 +3108,9 @@ impl Paragraph {
         }
 
         // 원래 문단의 char_shapes: 분할 지점 이후 제거
-        self.char_shapes.retain(|cs| cs.start_pos < utf16_split);
+        if !keep_tail {
+            self.char_shapes.retain(|cs| cs.start_pos < utf16_split);
+        }
         if self.char_shapes.is_empty() {
             self.char_shapes.push(CharShapeRef {
                 start_pos: 0,
@@ -4989,12 +4998,15 @@ impl Paragraph {
             }
         }
 
-        // 연속 동일 ID 병합
+        // 서식을 바꾼 구간과 그 경계에서만 합친다. 밖에 있던 같은 모양의 조각은
+        // 원본에서 글과 개체를 나누던 자리일 수 있어 그대로 둔다.
         let mut merged: Vec<CharShapeRef> = Vec::new();
         for r in new_refs {
             if let Some(last) = merged.last() {
-                if last.char_shape_id == r.char_shape_id {
-                    continue; // 동일 ID 연속 → 뒤의 것 제거
+                if last.char_shape_id == r.char_shape_id
+                    && (utf16_start..=utf16_end).contains(&r.start_pos)
+                {
+                    continue;
                 }
             }
             merged.push(r);

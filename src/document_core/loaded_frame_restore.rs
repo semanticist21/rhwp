@@ -1,15 +1,18 @@
 //! 로드 조판 상태가 실제로 복원됐을 때 역사적인 재조판 표식만 해제한다.
 
+use std::sync::Arc;
+
 use super::{DocumentCore, TableTextReflowKey};
 use crate::model::control::Control;
-use crate::model::document::{Document, Section};
-use crate::model::paragraph::Paragraph;
+use crate::model::document::{DocInfo, Document, Section};
+use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph, SpaceMetric};
 use crate::model::raw_provenance::{
     bytes_digest, doc_info_model_digest, record_digest, section_model_digest,
 };
 use crate::model::shape::{Caption, ShapeObject};
 
 struct LoadedSection {
+    body: Vec<BodyOrigin>,
     model: [u8; 32],
     persistence: [u8; 32],
     characters: usize,
@@ -178,6 +181,7 @@ impl LoadedFrames {
             sections: storage.try_collect(document.sections.iter().map(|section| {
                 let inputs = PersistenceInputs::section_with_storage(section, storage)?;
                 Ok(LoadedSection {
+                    body: Vec::new(),
                     model: section_model_digest(section),
                     persistence: record_digest(&inputs.paragraphs),
                     characters: inputs.characters,
@@ -386,5 +390,283 @@ impl DocumentCore {
             self.recompose_section(section);
         }
         source_cache_restored
+    }
+}
+
+/// 새 글을 지우면 같은 본문으로 돌아와도 재조판만으로는 파일에 있던 임의의
+/// 줄 나눔·쪽 원점·빈 줄을 되찾을 수 없다. 바뀐 문단의 줄과 뒤 줄의 좌표만 기억한다.
+struct BodyOrigin {
+    index: usize,
+    bytes: usize,
+    model: [u8; 32],
+    lines: Vec<LineSeg>,
+    shapes: Vec<CharShapeRef>,
+    styles: [u8; 32],
+    following: Arc<FollowingLines>,
+    band_sources: Vec<(usize, Vec<i32>, bool)>,
+    axis_shift: u32,
+    spaces: Vec<(u32, i16)>,
+    metrics: Vec<(u32, SpaceMetric)>,
+    fill: usize,
+    source: Option<Vec<i32>>,
+    rebuilt: bool,
+    mask: u32,
+    count: u32,
+    records: usize,
+}
+
+// 그림 둘레는 편집하며 폭과 기준선도 바뀐다.
+#[derive(Clone)]
+enum FollowingLines {
+    Positions(Vec<i32>),
+    Frames(Vec<LineSeg>),
+}
+
+impl BodyOrigin {
+    fn retained_bytes(&self) -> usize {
+        use std::mem::size_of_val;
+        let following = match self.following.as_ref() {
+            FollowingLines::Positions(v) => size_of_val(v.as_slice()),
+            FollowingLines::Frames(v) => size_of_val(v.as_slice()),
+        };
+        following.div_ceil(Arc::strong_count(&self.following))
+            + size_of_val(self.band_sources.as_slice())
+            + self
+                .band_sources
+                .iter()
+                .map(|(_, source, _)| size_of_val(source.as_slice()))
+                .sum::<usize>()
+            + size_of_val(self.lines.as_slice())
+            + size_of_val(self.shapes.as_slice())
+            + size_of_val(self.spaces.as_slice())
+            + size_of_val(self.metrics.as_slice())
+            + self.source.as_deref().map_or(0, size_of_val)
+    }
+}
+
+fn body_styles(info: &DocInfo, para: &Paragraph, shapes: &[CharShapeRef]) -> [u8; 32] {
+    record_digest(&(
+        info.para_shapes.get(para.para_shape_id as usize),
+        shapes
+            .iter()
+            .map(|r| info.char_shapes.get(r.char_shape_id as usize))
+            .collect::<Vec<_>>(),
+    ))
+}
+
+impl DocumentCore {
+    pub(crate) fn remember_body_origin(&mut self, section: usize, index: usize) {
+        let Some(loaded) = self
+            .render_normalization
+            .loaded_frames
+            .as_mut()
+            .and_then(|frames| frames.sections.get_mut(section))
+        else {
+            return;
+        };
+        let section = &self.document.sections[section];
+        let para = &section.paragraphs[index];
+        if para.text.is_empty()
+            || para.stored_text_partition_is_dirty()
+            || loaded.body.last().is_some_and(|o| o.index == index)
+        {
+            return;
+        }
+        let band = para.layout_float_band
+            || para
+                .controls
+                .iter()
+                .any(crate::renderer::composer::control_owns_body_band);
+        let following = section.paragraphs[index + 1..]
+            .iter()
+            .flat_map(|p| &p.line_segs);
+        // 두 문단을 오가며 타자해도 뒤쪽 줄이 그대로라면 좌표를 한 번만 보관한다.
+        let following = loaded
+            .body
+            .iter()
+            .rev()
+            .find(|o| o.index == index)
+            .filter(|o| match o.following.as_ref() {
+                FollowingLines::Frames(v) => band && following.clone().eq(v),
+                FollowingLines::Positions(v) => {
+                    !band && following.clone().map(|l| &l.vertical_pos).eq(v)
+                }
+            })
+            .map(|o| Arc::clone(&o.following))
+            .unwrap_or_else(|| {
+                Arc::new(if band {
+                    FollowingLines::Frames(following.cloned().collect())
+                } else {
+                    FollowingLines::Positions(following.map(|l| l.vertical_pos).collect())
+                })
+            });
+        loaded.body.push(BodyOrigin {
+            index,
+            bytes: para.text.len(),
+            // 봉인과 스트림이 남은 원본은 읽을 때 계산한 값으로 빠르게 거른다.
+            // 복원할 때는 항상 실제 구역을 다시 검사한다.
+            model: if section.raw_stream.is_some()
+                && section
+                    .raw_provenance
+                    .as_ref()
+                    .is_some_and(|seal| seal.model_digest == loaded.model)
+            {
+                loaded.model
+            } else {
+                section_model_digest(section)
+            },
+            lines: para.line_segs.clone(),
+            shapes: para.char_shapes.clone(),
+            styles: body_styles(&self.document.doc_info, para, &para.char_shapes),
+            following,
+            // 그림 옆 줄을 다시 짜면 저장 좌표의 출처도 사라진다. 출처가 필요한
+            // 혼합 구역에서는 이를 돌려야 HWPX로 저장할 때 해당 줄이 빠지지 않는다.
+            band_sources: if band {
+                section
+                    .paragraphs
+                    .iter()
+                    .enumerate()
+                    .skip(index + 1)
+                    .filter_map(|(i, p)| {
+                        Some((
+                            i,
+                            p.source_line_seg_vertical_pos.clone()?,
+                            p.rebuilt_source_line_frame,
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            axis_shift: para.hwpx_axis_shift,
+            spaces: para.hwp3_saved_space_corrections.clone(),
+            metrics: para.layout_space_metrics.clone(),
+            fill: para.layout_only_fill_lines,
+            source: para.source_line_seg_vertical_pos.clone(),
+            rebuilt: para.rebuilt_source_line_frame,
+            mask: para.control_mask,
+            count: para.char_count,
+            records: para.ctrl_data_records.len(),
+        });
+        // 큰 구역은 바로 전 입력 하나를 남기고, 그 이전 줄 기록부터 비운다.
+        const MAX_BODY_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+        while loaded.body.len() > 1
+            && (loaded.body.len() > Self::MAX_SNAPSHOTS
+                || loaded
+                    .body
+                    .iter()
+                    .map(BodyOrigin::retained_bytes)
+                    .sum::<usize>()
+                    > MAX_BODY_HISTORY_BYTES)
+        {
+            loaded.body.remove(0);
+        }
+    }
+
+    pub(crate) fn restore_body_origin(&mut self, section: usize, index: usize) -> bool {
+        let Some(loaded) = self
+            .render_normalization
+            .loaded_frames
+            .as_mut()
+            .and_then(|frames| frames.sections.get_mut(section))
+        else {
+            return false;
+        };
+        let current = &mut self.document.sections[section];
+        let para = &current.paragraphs[index];
+        let Some(slot) = loaded
+            .body
+            .iter()
+            .rposition(|o| o.index == index && o.bytes == para.text.len())
+        else {
+            return false;
+        };
+        let origin = &mut loaded.body[slot];
+        // 나누고 다시 합치면 내용이 같은 구역도 머리 레코드가 재계산되고 빈 CTRL_DATA
+        // 자리가 추가된다. 실제 레코드와 본문·개체·서식의 변경은 절대 덮어쓰지 않는다.
+        // 나눌 때 새 문단에 상속한 모양이 합친 뒤 불필요한 경계로 남을 수 있다.
+        // UTF-16 위치별로 실제로 적용되는 모양이 같은 경우에만 원래 경계를 돌린다.
+        fn changes(shapes: &[CharShapeRef]) -> impl Iterator<Item = (u32, u32)> + '_ {
+            shapes
+                .iter()
+                .enumerate()
+                .filter(|(i, r)| *i == 0 || r.char_shape_id != shapes[*i - 1].char_shape_id)
+                .map(|(_, r)| (r.start_pos, r.char_shape_id))
+        }
+        if !changes(&para.char_shapes).eq(changes(&origin.shapes))
+            || body_styles(&self.document.doc_info, para, &origin.shapes) != origin.styles
+        {
+            return false;
+        }
+        let n = para.ctrl_data_records.len();
+        if n < origin.records
+            || para.ctrl_data_records[origin.records..]
+                .iter()
+                .any(Option::is_some)
+            || current.paragraphs[index + 1..]
+                .iter()
+                .map(|p| p.line_segs.len())
+                .sum::<usize>()
+                != match origin.following.as_ref() {
+                    FollowingLines::Positions(v) => v.len(),
+                    FollowingLines::Frames(v) => v.len(),
+                }
+        {
+            return false;
+        }
+        let swap = |current: &mut Section, origin: &mut BodyOrigin| {
+            let para = &mut current.paragraphs[index];
+            std::mem::swap(&mut para.line_segs, &mut origin.lines);
+            std::mem::swap(&mut para.char_shapes, &mut origin.shapes);
+            std::mem::swap(&mut para.char_count, &mut origin.count);
+            std::mem::swap(&mut para.control_mask, &mut origin.mask);
+            std::mem::swap(&mut para.hwpx_axis_shift, &mut origin.axis_shift);
+            let following = current.paragraphs[index + 1..]
+                .iter_mut()
+                .flat_map(|p| &mut p.line_segs);
+            match Arc::make_mut(&mut origin.following) {
+                FollowingLines::Positions(v) => {
+                    for (line, pos) in following.zip(v) {
+                        std::mem::swap(&mut line.vertical_pos, pos);
+                    }
+                }
+                FollowingLines::Frames(v) => {
+                    for (line, frame) in following.zip(v) {
+                        std::mem::swap(line, frame);
+                    }
+                }
+            }
+        };
+        current.paragraphs[index]
+            .ctrl_data_records
+            .truncate(origin.records);
+        // 대조 중 임시로 분리한 줄은 실패하면 원래 공유본으로 되돌린다.
+        let shared =
+            (Arc::strong_count(&origin.following) > 1).then(|| Arc::clone(&origin.following));
+        swap(current, origin);
+        if section_model_digest(current) != origin.model {
+            swap(current, origin);
+            if let Some(shared) = shared {
+                origin.following = shared;
+            }
+            current.paragraphs[index].ctrl_data_records.resize(n, None);
+            return false;
+        }
+        let para = &mut current.paragraphs[index];
+        para.source_line_seg_vertical_pos = origin.source.take();
+        para.rebuilt_source_line_frame = origin.rebuilt;
+        para.hwp3_saved_space_corrections = std::mem::take(&mut origin.spaces);
+        para.layout_space_metrics = std::mem::take(&mut origin.metrics);
+        para.layout_only_fill_lines = origin.fill;
+        para.stored_text_partition_dirty = false;
+        for (i, positions, rebuilt) in std::mem::take(&mut origin.band_sources) {
+            let following = &mut current.paragraphs[i];
+            following.source_line_seg_vertical_pos = Some(positions);
+            following.rebuilt_source_line_frame = rebuilt;
+        }
+        loaded.body.truncate(slot);
+        self.recompose_section(section);
+        self.paginate_if_needed();
+        true
     }
 }

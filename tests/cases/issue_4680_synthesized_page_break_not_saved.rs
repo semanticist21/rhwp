@@ -134,3 +134,29 @@ fn hwp3_natural_boundary_survives_reopen_without_a_hard_break() {
         assert_eq!(para.raw_break_type, 0);
     }
 }
+
+#[test]
+fn explicit_column_break_does_not_discard_other_natural_boundaries() {
+    let mut doc = doc_with(ColumnBreakType::Page, true, 0);
+    doc.extra_streams.push((
+        rhwp::model::document::HWP3_ORIGIN_STREAM_PATH.to_string(),
+        b"1".to_vec(),
+    ));
+    let boundary = doc.sections[0].paragraphs[0].clone();
+    doc.sections[0].paragraphs.insert(0, Paragraph::default());
+    doc.sections[0].paragraphs.push(boundary);
+    let bytes = rhwp::serializer::cfb_writer::serialize_hwp(&doc).unwrap();
+    let mut core = rhwp::DocumentCore::from_bytes(&bytes).unwrap();
+    assert!(core
+        .mark_column_break_at_paragraph_start_native(0, 1)
+        .unwrap());
+    let bytes = core.export_hwp_native().unwrap();
+    let saved = rhwp::parser::parse_hwp(&bytes).unwrap();
+    for state in [core.document(), &saved] {
+        let paragraphs = &state.sections[0].paragraphs;
+        assert_eq!(paragraphs[1].column_type, ColumnBreakType::Column);
+        assert!(!paragraphs[1].page_break_synthesized);
+        assert!(paragraphs[2].page_break_synthesized);
+        assert_eq!(paragraphs[2].raw_break_type, 0);
+    }
+}

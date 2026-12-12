@@ -1213,6 +1213,8 @@ impl DocumentCore {
         self.viewport_layout = staged.viewport_layout.take();
         self.pagination = std::mem::take(&mut staged.pagination);
         self.composed = std::mem::take(&mut staged.composed);
+        // 그림 둘레를 임시로 조판한 문서에는 불러온 원본의 복원 기록이 없다.
+        staged.render_normalization.loaded_frames = self.render_normalization.loaded_frames.take();
         self.render_normalization = std::mem::take(&mut staged.render_normalization);
         self.measured_tables = std::mem::take(&mut staged.measured_tables);
         self.dirty_sections = std::mem::take(&mut staged.dirty_sections);
@@ -1836,6 +1838,9 @@ impl DocumentCore {
         let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
             &self.document.sections[section_idx].paragraphs[para_idx],
         );
+        if new_chars_count > 0 && delete_count == 0 {
+            self.remember_body_origin(section_idx, para_idx);
+        }
         self.document.sections[section_idx].raw_stream = None;
 
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
@@ -1856,18 +1861,21 @@ impl DocumentCore {
             false,
         );
 
-        self.reflow_paragraph(section_idx, para_idx);
+        let restored =
+            deleted_count > 0 && text.is_empty() && self.restore_body_origin(section_idx, para_idx);
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            None,
-            stored_end_for_reset,
-            &self.styles,
-            self.dpi,
-            doc_hwp3_layout,
-        );
-
+        if !restored {
+            self.reflow_paragraph(section_idx, para_idx);
+            crate::renderer::composer::recalculate_section_vpos(
+                &mut self.document.sections[section_idx].paragraphs,
+                para_idx,
+                None,
+                stored_end_for_reset,
+                &self.styles,
+                self.dpi,
+                doc_hwp3_layout,
+            );
+        }
         let flow_after = body_paragraph_flow_signature(
             &self.document.sections[section_idx].paragraphs[para_idx],
         );
@@ -1886,8 +1894,10 @@ impl DocumentCore {
             .section_def
             .cell_grid()
             .is_some();
-        let flow_changed =
-            flow_before != flow_after || paginated_host_composition || cell_grid_section;
+        let flow_changed = restored
+            || flow_before != flow_after
+            || paginated_host_composition
+            || cell_grid_section;
         let affected_page_index = local_page
             .filter(|(_, old_rows)| {
                 let paragraphs = &self.document.sections[section_idx].paragraphs;
@@ -1900,7 +1910,7 @@ impl DocumentCore {
             .map(|(page, _)| page);
         if let Some(page) = affected_page_index {
             self.recompose_body_paragraph_on_page(section_idx, para_idx, page);
-        } else {
+        } else if !restored {
             self.recompose_paragraph(section_idx, para_idx);
             if !self.batch_mode {
                 if flow_changed {
@@ -2262,6 +2272,9 @@ impl DocumentCore {
             }
         };
         let new_offset = char_offset + new_chars_count;
+        if new_chars_count > 0 {
+            self.remember_body_origin(section_idx, para_idx);
+        }
         self.apply_body_text_edit(section_idx, para_idx, new_offset, &apply_insert)?;
 
         self.event_log.push(DocumentEvent::TextInserted {
@@ -2338,6 +2351,9 @@ impl DocumentCore {
             }
         };
         self.apply_body_text_edit(section_idx, para_idx, char_offset, &apply_delete)?;
+        if count > 0 {
+            self.restore_body_origin(section_idx, para_idx);
+        }
 
         self.event_log.push(DocumentEvent::TextDeleted {
             section: section_idx,
@@ -6027,13 +6043,15 @@ impl DocumentCore {
         if para.column_type == ColumnBreakType::Page && !para.page_break_synthesized {
             para.raw_break_type |= 0x04;
         }
+        // 자연스러운 쪽 넘김은 명시적인 단 나눔으로 바뀐다. 합성 표시를 남기면
+        // 다시 열 때 이 단 나눔과 충돌해 구역 전체의 자연 쪽 경계를 잃는다.
+        para.page_break_synthesized = false;
         para.raw_break_type |= 0x08;
-        para.column_type =
-            if para.column_type == ColumnBreakType::Page || para.raw_break_type & 0x04 != 0 {
-                ColumnBreakType::Page
-            } else {
-                ColumnBreakType::Column
-            };
+        para.column_type = if para.raw_break_type & 0x04 != 0 {
+            ColumnBreakType::Page
+        } else {
+            ColumnBreakType::Column
+        };
         let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(para);
         self.reflow_paragraph(section_idx, para_idx);
         let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
