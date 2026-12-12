@@ -10,6 +10,13 @@ use crate::model::paragraph::Paragraph;
 use crate::model::provenance::LayoutCompatibilityProfile;
 use crate::model::shape::{CaptionDirection, TextWrap, VertRelTo};
 
+// HWP5로 저장한 HWP3는 자연 쪽 경계를 되살려도 그림의 기준점과 여백은
+// HWP5에 기록된 값이다. 조판과 그리기 모두 다음 문단이 증명한 줄만 더한다.
+fn uses_saved_host(profile: LayoutCompatibilityProfile) -> bool {
+    profile.hwp5_stored_pagination_layout()
+        || (profile.hwp3_native_layout() && profile.hwp5_container())
+}
+
 pub(crate) fn line_advance_hwp(
     paragraph: &Paragraph,
     picture: &Picture,
@@ -32,8 +39,12 @@ pub(crate) fn line_advance_hwp(
     }
     let line = &paragraph.line_segs[0];
     let advance = line.line_height.saturating_add(line.line_spacing);
-    if profile.hwp3_native_layout() {
-        return advance;
+    if !uses_saved_host(profile) {
+        return if profile.hwp3_native_layout() {
+            advance
+        } else {
+            0
+        };
     }
     // 저장 HWP5의 그림 뒤 문단은 자체 줄과 별도로 host의 한 줄도 소유할 수 있다.
     // 컨테이너/변환 계보만으로 원본 HWP3 규칙을 켜지 않는다. 아래 캡션·문단 고정
@@ -41,8 +52,7 @@ pub(crate) fn line_advance_hwp(
     let Some(next) = next_paragraph else {
         return 0;
     };
-    if !profile.hwp5_stored_pagination_layout()
-        || !picture.common.flow_with_text
+    if !picture.common.flow_with_text
         || !picture.common.allow_overlap
         || !picture
             .caption
@@ -89,11 +99,7 @@ pub(crate) fn stored_flow_end_px(
     paragraph_origin: f64,
     dpi: f64,
 ) -> Option<f64> {
-    // HWP5로 저장한 HWP3는 자연 쪽 경계를 되살려도 그림의 기준점과
-    // 바깥 여백은 HWP5에 기록된 값이다. 빈 글줄은 그 상자 뒤에 한 번만 더한다.
-    if !(profile.hwp5_stored_pagination_layout()
-        || (profile.hwp3_native_layout() && profile.hwp5_container()))
-    {
+    if !uses_saved_host(profile) {
         return None;
     }
     let host_line = line_advance_hwp(paragraph, picture, profile, next_paragraph);
@@ -109,4 +115,63 @@ pub(crate) fn stored_flow_end_px(
             + crate::renderer::hwpunit_to_px(i32::from(picture.common.margin.bottom), dpi)
             + crate::renderer::hwpunit_to_px(host_line, dpi),
     )
+}
+
+#[test]
+fn restored_breaks_use_the_same_caption_evidence_as_paint() {
+    use crate::model::control::Control;
+    use crate::model::paragraph::LineSeg;
+    use crate::model::shape::{Caption, CommonObjAttr};
+
+    let picture = Picture {
+        common: CommonObjAttr {
+            text_wrap: TextWrap::TopAndBottom,
+            vert_rel_to: VertRelTo::Para,
+            flow_with_text: true,
+            allow_overlap: true,
+            ..Default::default()
+        },
+        caption: Some(Caption {
+            direction: CaptionDirection::Bottom,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let line = LineSeg {
+        line_height: 1000,
+        line_spacing: 600,
+        segment_width: 10000,
+        ..Default::default()
+    };
+    let host = Paragraph {
+        line_segs: vec![line.clone()],
+        controls: vec![Control::Picture(Box::new(picture.clone()))],
+        ..Default::default()
+    };
+    let mut next = Paragraph {
+        line_segs: vec![LineSeg {
+            vertical_pos: 1600,
+            ..line.clone()
+        }],
+        ..Default::default()
+    };
+    let paint = LayoutCompatibilityProfile::default().with_hwp5_container(true);
+    let typeset = paint.with_hwp3_page_ownership();
+    for profile in [paint, typeset] {
+        assert_eq!(
+            line_advance_hwp(&host, &picture, profile, Some(&next)),
+            1600
+        );
+    }
+    next.line_segs.push(LineSeg {
+        vertical_pos: 3200,
+        ..line
+    });
+    for profile in [paint, typeset] {
+        assert_eq!(line_advance_hwp(&host, &picture, profile, Some(&next)), 0);
+        assert_eq!(
+            stored_flow_end_px(&host, &picture, profile, Some(&next), 0.0, 96.0),
+            None
+        );
+    }
 }
