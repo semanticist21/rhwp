@@ -422,7 +422,9 @@ impl LayoutEngine {
     fn stored_cell_content_frame(&self, table: &Table, cell: &Cell, inline_objects: bool) -> bool {
         let profile = self.profile.get();
         (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-            && !profile.session_edited()
+            // 첫 상자보다 원래 행 높이의 합이 크면 편집 중에도 그대로인 칸의
+            // 저장 줄을 읽어 첫 상자가 끝나는 행과 그 뒤의 걸침을 함께 맞춘다.
+            && (!profile.session_edited() || self.indexed_stored_row_boxes_exceed_object_frame(table))
             && !self
                 .render_normalization
                 .borrow()

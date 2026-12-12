@@ -17,8 +17,7 @@
 //! 그림만 든 어울림 문단, 쪽을 넘어 나뉘는 표와 그 칸의 중첩 표, 쪽 나누기, 2단 구역과 그 안의 표.
 //! 2026-12-12 한컴 상태 표시줄 쪽 수는 두 파일 모두 8쪽이다(`HANCOM_PAGES`). 저장자 이름은 지웠다.
 //!
-//! 아직 고치지 못한 결함은 `EXPECTED_FAILURES`에 (문서, 단계)와 까닭으로 둔다. 적은 단계만 실패해도
-//! 되고 다른 단계는 통과해야 하며, 적은 단계가 통과하면 목록에서 지우라고 실패한다. 목록은 줄기만 한다.
+//! 모든 검사 문서에 같은 기준을 적용한다. 한 단계라도 다르면 해당 문서의 검사가 실패한다.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -32,174 +31,6 @@ const NEW_PARAGRAPH: &str = "새 문단";
 const HANCOM_PAGES: &[(&str, u32)] = &[
     ("samples/integrity/composite.hwp", 8),
     ("samples/integrity/composite.hwpx", 8),
-];
-
-/// 앞 단계부터 견주는 단계 이름. 실패 문구는 `단계: ...`로 시작한다.
-const STEPS: &[&str] = &[
-    "연 그대로",
-    "편집 뒤",
-    "줄 넣기 뒤",
-    "본문 편집 되돌린 뒤",
-    "모두 되돌린 뒤",
-];
-
-/// 아직 고치지 못한 (문서, 단계)와 까닭. 그 단계만 실패해도 되고, 고쳐지면 테스트가 지우라고 알린다.
-const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
-    (
-        "samples/byeolpyo4.hwp",
-        "줄 넣기 뒤",
-        "쪽 수 화면 25 · HWP 저장본 26 · HWPX 저장본 26",
-    ),
-    (
-        "samples/hwp3-empty-cell.hwp",
-        "본문 편집 되돌린 뒤",
-        "문단 0 줄 좌표가 되돌리기 전과 다르다",
-    ),
-    (
-        "samples/hwp3-sample.hwp",
-        "줄 넣기 뒤",
-        "HWP 저장본 11쪽 시작 문단이 화면과 다르다(93 → 98)",
-    ),
-    (
-        "samples/hwp3-sample.hwp",
-        "본문 편집 되돌린 뒤",
-        "HWPX 구역 XML이 바이트 2888부터 다르다",
-    ),
-    (
-        "samples/hwp3-sample10.hwp",
-        "연 그대로",
-        "HWP 저장본 40쪽 시작 문단이 화면과 다르다(1735 → 1734)",
-    ),
-    (
-        "samples/hwp3-sample10.hwp",
-        "편집 뒤",
-        "HWP 저장본 2쪽 시작 문단이 화면과 다르다(24 → 23)",
-    ),
-    (
-        "samples/hwp3-sample10.hwp",
-        "줄 넣기 뒤",
-        "HWP 저장본 2쪽 시작 문단이 화면과 다르다(24 → 23)",
-    ),
-    (
-        "samples/hwp3-sample11.hwp",
-        "본문 편집 되돌린 뒤",
-        "같은 모양 글 조각이 합쳐져 HWPX 구역 XML이 바이트 5059부터 다르다",
-    ),
-    (
-        "samples/hwp3-sample19.hwp",
-        "본문 편집 되돌린 뒤",
-        "HWPX 구역 XML이 바이트 9869부터 다르다",
-    ),
-    (
-        "samples/hwpx/hwpx-02.hwpx",
-        "모두 되돌린 뒤",
-        "문단 5 줄 좌표가 원본과 다르다",
-    ),
-    (
-        "samples/hwpx/issue2019_floating_form_74312.hwpx",
-        "연 그대로",
-        "HWP 저장본 5쪽 시작 문단이 화면과 다르다(72 → 73)",
-    ),
-    (
-        "samples/hwpx/issue2019_floating_form_74312.hwpx",
-        "편집 뒤",
-        "HWP 저장본 6쪽 시작 문단이 화면과 다르다(73 → 74)",
-    ),
-    (
-        "samples/hwpx/issue2019_floating_form_74312.hwpx",
-        "줄 넣기 뒤",
-        "HWP 저장본 6쪽 시작 문단이 화면과 다르다(73 → 74)",
-    ),
-    (
-        "samples/hwpx/issue2019_floating_form_74312.hwpx",
-        "본문 편집 되돌린 뒤",
-        "문단 1 줄 좌표가 되돌리기 전과 다르다",
-    ),
-    (
-        "samples/issue4599/36374873_night_guard_log.hwpx",
-        "본문 편집 되돌린 뒤",
-        "같은 모양 글 조각이 합쳐져 HWPX 구역 XML이 바이트 59288부터 다르다",
-    ),
-    (
-        "samples/issue6111/56345_regulatory_impact_analysis.hwp",
-        "편집 뒤",
-        "HWP·HWPX 저장본 9쪽 시작 문단이 화면과 다르다(122 → 123)",
-    ),
-    (
-        "samples/issue6111/56345_regulatory_impact_analysis.hwp",
-        "줄 넣기 뒤",
-        "HWP·HWPX 저장본 9쪽 시작 문단이 화면과 다르다(122 → 123)",
-    ),
-    (
-        "samples/issue6266/seizure_list_form_button.hwp",
-        "본문 편집 되돌린 뒤",
-        "같은 모양 글 조각이 합쳐져 HWPX 구역 XML이 바이트 2818부터 다르다",
-    ),
-    (
-        "samples/issue8080/cell_nested_table_rows.hwp",
-        "본문 편집 되돌린 뒤",
-        "문단 1 줄 좌표가 되돌리기 전과 다르다",
-    ),
-    (
-        "samples/issue8596/idol_goods_trimmed.hwpx",
-        "본문 편집 되돌린 뒤",
-        "HWPX 구역 XML이 바이트 4182부터 다르다",
-    ),
-    (
-        "samples/issue8715/20579561_sangju_ltc_designation_criteria.hwp",
-        "편집 뒤",
-        "HWP·HWPX 저장본 9쪽 시작 문단이 화면과 다르다(13 → 11)",
-    ),
-    (
-        "samples/issue8926/6540000-202500049-post-table-line-stored-page-reset.hwp",
-        "본문 편집 되돌린 뒤",
-        "문단 0 줄 좌표가 되돌리기 전과 다르다",
-    ),
-    (
-        "samples/issue9032/tax_relief_form_date_code.hwp",
-        "줄 넣기 뒤",
-        "HWP 저장본 3쪽 시작 문단이 화면과 다르다(4 → 5)",
-    ),
-    (
-        "samples/issue9032/tax_relief_form_date_code.hwp",
-        "본문 편집 되돌린 뒤",
-        "HWPX 구역 XML이 바이트 3290부터 다르다",
-    ),
-    (
-        "samples/issue9807/narrow-portrait.hwp",
-        "모두 되돌린 뒤",
-        "문단 0 줄 좌표가 원본과 다르다",
-    ),
-    (
-        "samples/issue_265.hwp",
-        "줄 넣기 뒤",
-        "HWP 저장본 11쪽 시작 문단이 화면과 다르다(93 → 98)",
-    ),
-    (
-        "samples/issue_265.hwp",
-        "본문 편집 되돌린 뒤",
-        "HWPX 구역 XML이 바이트 2888부터 다르다",
-    ),
-    (
-        "samples/section_column_spacing/multicol-first-5669.hwp",
-        "모두 되돌린 뒤",
-        "문단 1 줄 좌표가 원본과 다르다",
-    ),
-    (
-        "samples/task2093/saved_single_line_spacing_after.hwpx",
-        "모두 되돌린 뒤",
-        "문단 1 줄 좌표가 원본과 다르다",
-    ),
-    (
-        "samples/integrity/composite.hwp",
-        "편집 뒤",
-        "HWP·HWPX 저장본 3쪽 시작 문단이 화면과 다르다(24 → 23)",
-    ),
-    (
-        "samples/integrity/composite.hwp",
-        "줄 넣기 뒤",
-        "HWP·HWPX 저장본 3쪽 시작 문단이 화면과 다르다(24 → 23)",
-    ),
 ];
 
 macro_rules! documents {
@@ -283,39 +114,22 @@ fn composite_opens_with_hancom_page_count() {
 }
 
 #[test]
-fn expected_failures_name_listed_documents() {
-    for (path, step, _) in EXPECTED_FAILURES {
-        assert!(
-            DOCUMENTS.contains(path),
-            "{path}: 검사 문서 목록에 없는 기대 실패입니다"
-        );
-        assert!(STEPS.contains(step), "{path}: 없는 단계 {step}");
+fn listed_documents_cover_all_samples_without_exceptions() {
+    let documents: std::collections::HashSet<_> = DOCUMENTS.iter().copied().collect();
+    assert_eq!(documents.len(), DOCUMENTS.len(), "중복 검사 문서");
+    assert!(documents.len() >= 55, "무결성 검사 문서 누락");
+    for (path, _) in HANCOM_PAGES {
+        assert!(documents.contains(path), "{path}: 한컴 비교 문서 누락");
     }
 }
 
 fn check(path: &str) {
     let failures = integrity_failures(path);
-    let expected: Vec<_> = EXPECTED_FAILURES
-        .iter()
-        .filter(|(p, _, _)| *p == path)
-        .collect();
-    let at = |step: &str, failure: &String| failure.starts_with(&format!("{step}: "));
-    let unexpected: Vec<_> = failures
-        .iter()
-        .filter(|f| !expected.iter().any(|(_, step, _)| at(step, f)))
-        .map(String::as_str)
-        .collect();
     assert!(
-        unexpected.is_empty(),
+        failures.is_empty(),
         "{path}: 편집 화면과 저장본이 갈립니다\n  {}",
-        unexpected.join("\n  ")
+        failures.join("\n  ")
     );
-    for (_, step, reason) in expected {
-        assert!(
-            failures.iter().any(|f| at(step, f)),
-            "{path} {step}: 이제 통과합니다. EXPECTED_FAILURES 목록에서 지워 주세요 (적어 둔 까닭: {reason})"
-        );
-    }
 }
 
 /// 모든 구역 문단의 저장 줄 세로 좌표. 문단 번호는 구역을 가로질러 이어 센다.
@@ -588,4 +402,42 @@ fn integrity_failures(path: &str) -> Vec<String> {
         _ => compare_state(&core, &original, "모두 되돌린 뒤", &mut failures),
     }
     failures
+}
+
+#[test]
+fn local_typing_reverses_multiple_paragraphs_without_losing_other_edits() {
+    let bytes = std::fs::read("samples/task2093/saved_single_line_spacing_after.hwpx").unwrap();
+    let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+    let paragraphs = &core.document().sections[0].paragraphs;
+    let mut indices = paragraphs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.text.trim().is_empty())
+        .map(|(i, _)| i);
+    let first = indices.next().unwrap();
+    let second = indices.next().unwrap();
+    let original = state(&core);
+    core.replace_body_text_local_native(0, first, 0, 0, "하나")
+        .unwrap();
+    let one = state(&core);
+    core.replace_body_text_local_native(0, second, 0, 0, "둘")
+        .unwrap();
+    core.replace_body_text_local_native(0, second, 0, 1, "")
+        .unwrap();
+    let mut failures = Vec::new();
+    compare_state(&core, &one, "둘째 문단", &mut failures);
+    core.replace_body_text_local_native(0, first, 0, 2, "")
+        .unwrap();
+    compare_state(&core, &original, "첫 문단", &mut failures);
+    assert!(failures.is_empty(), "{failures:?}");
+
+    core.replace_body_text_local_native(0, first, 0, 0, "가")
+        .unwrap();
+    core.replace_body_text_local_native(0, second, 0, 0, "나")
+        .unwrap();
+    core.replace_body_text_local_native(0, first, 0, 1, "")
+        .unwrap();
+    assert!(core.document().sections[0].paragraphs[second]
+        .text
+        .starts_with('나'));
 }

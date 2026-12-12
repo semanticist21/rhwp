@@ -11,9 +11,10 @@ impl LayoutEngine {
     /// 행 경계를 보존한다. 셀 유닛을 다시 만들지 않고 이미 확정한 물리 행을 읽는다.
     pub(super) fn stored_measured_object_frame_row_count(&self, table: &Table) -> Option<usize> {
         let profile = self.profile.get();
+        // 다른 문단의 편집은 첫 행 묶음의 실측 높이를 바꾸지 않는다.
+        // 아래에서 표·중첩 호스트의 재조판과 첫 상자의 정확한 닫힘을 확인한다.
         let normalization = self.render_normalization.borrow();
         if !(profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
-            || profile.session_edited()
             || table.common.treat_as_char
             || table.common.height == 0
             || table.common.height > i32::MAX as u32
