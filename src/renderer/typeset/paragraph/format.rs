@@ -817,9 +817,10 @@ fn resolve_line_metrics_with_storage<S: crate::storage::Storage>(
     // 두었으면 한/글은 그 줄 상자를 흐름에 실었다(1150200 1쪽: 글앞 직선 앵커 빈 문단
     // vpos 1800 → 다음 문단 4700 = 1800 + 1000 + 1900). 그 줄은 축소하지 않는다.
     // 같은 vpos 에 겹쳐 앉은 앵커들(#2019 74312 다단 구역)은 전진이 없으므로 종전대로다.
+    // 다른 문단을 편집해도 이 줄과 다음 줄의 저장 간격이 맞으면 같은 높이를 쓴다.
+    // 여기서만 축소하면 마지막 줄이 편집 화면에 남고 저장본에서는 다음 쪽으로 넘어간다.
     let stored_ladder_advances_anchor_line = (ctx.profile().hwp5_stored_pagination_layout()
         || ctx.profile().hwpx_stored_layout())
-        && !ctx.profile().session_edited()
         && !para.stored_text_partition_is_dirty()
         && !para.cell_format_vpos_dirty
         && matches!(para.line_segs.as_slice(), [line]

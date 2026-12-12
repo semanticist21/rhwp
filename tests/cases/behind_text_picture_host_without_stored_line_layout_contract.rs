@@ -1,4 +1,4 @@
-//! [#7905] 글 뒤로(BehindText) 그림만 얹은 빈 문단의 줄 계약 — 저장 줄 배치(LINE_SEG)가 없는 문서.
+//! [#7905] 글 뒤로(BehindText) 그림만 얹은 빈 문단의 줄 계약.
 //!
 //! 한/글이 저장한 `samples/복학원서.hwpx` 의 첫 문단은 글자 없이 로고(BehindText, 문단 기준)만 얹은
 //! 빈 문단이다. 그 저장 줄 배치는 이 문단이 흐름에서 **정확히 한 줄**(vertpos 0, 줄 높이 1000 +
@@ -17,7 +17,7 @@
 //!   ③ 저장 줄 배치 없음  — 그림 높이가 줄 높이의 30배여도 본문은 ①과 같은 y 에 놓인다
 //! ```
 //!
-//! 범위: 글자 없음 + 글자처럼 취급 아님 + BehindText + 문단 기준 그림 + 저장 줄 배치 없음. 이 밖의
+//! 범위: 글자 없음 + 글자처럼 취급 아님 + BehindText + 문단 기준 그림. 이 밖의
 //! 입력(쪽·종이 기준 그림, 표 host 등)은 이 검사가 근거를 확보하지 않았으므로 기대값을 두지 않는다.
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -340,5 +340,39 @@ fn host_paragraph_without_stored_line_layout_occupies_exactly_one_line() {
                 f64::from(STORED_LINE_PITCH) * PX_PER_HWPUNIT
             );
         }
+    }
+}
+
+/// 한컴 12.30 사령장처럼 문단을 나누면 글 뒤 그림의 빈 줄 아래 마지막 줄이
+/// 본문 하한을 8HU 넘는다. 그림이 있는 줄은 건드리지 않았으므로 저장한 한 줄을 차지한다.
+#[test]
+fn editing_above_a_stored_picture_line_keeps_the_tail_on_the_same_page_as_reopening() {
+    let mut specs = [ParagraphSpec::TextLine("본문"); 40];
+    specs[36] = host(ORDINARY_PICTURE_SIZE);
+    specs[39] = ParagraphSpec::TextLine("마지막");
+    let mut seed = build_document_core(&specs, true);
+    let page = &mut seed.document_mut().sections[0].section_def.page_def;
+    page.height = page.margin_top
+        + page.margin_header
+        + page.margin_bottom
+        + page.margin_footer
+        + 40 * STORED_LINE_PITCH as u32
+        + STORED_LINE_HEIGHT as u32
+        - 8;
+    let mut core = DocumentCore::from_bytes(&seed.export_hwpx_native().unwrap()).unwrap();
+    assert_eq!(core.page_count(), 1);
+    core.split_paragraph_native(0, 0, 2, None).unwrap();
+    core.insert_text_native(0, 1, 0, "새 문단").unwrap();
+    assert_eq!(core.page_count(), 2);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(core.page_count(), reopened.page_count());
+        assert!(reopened
+            .extract_page_text_native(1)
+            .unwrap()
+            .contains("마지막"));
     }
 }
