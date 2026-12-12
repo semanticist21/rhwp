@@ -127,11 +127,7 @@ fn text_art_strokes_only_foreground_glyphs_and_keeps_hollow_letters() {
     edit_art_shape(&mut core, r#"{"fillType":"none"}"#);
     let check = |doc: &DocumentCore| {
         let svg = doc.render_page_svg_native(0).unwrap();
-        let letter = svg
-            .lines()
-            .filter(|s| s.contains(">내</text>"))
-            .next_back()
-            .unwrap();
+        let letter = svg.lines().rfind(|s| s.contains(">내</text>")).unwrap();
         assert!(letter.contains(r#"fill="none""#), "{letter}");
         assert!(
             letter.contains(r##"stroke="#ff0000" stroke-width="1.6""##),
