@@ -555,6 +555,10 @@ pub struct WebCanvasRenderer {
     strict_glyph_outline_replay: bool,
     outline_replay: outline_selection::OutlineReplay,
     outline_replay_failed: bool,
+    text_art_pattern: Option<(
+        std::sync::Arc<super::TextArtBrush>,
+        Option<(web_sys::CanvasPattern, [f64; 4])>,
+    )>,
     /// Encoded image resources needed to complete this worker paint.
     browser_images: std::collections::BTreeMap<u64, (&'static str, Vec<u8>, String)>,
 }
@@ -614,6 +618,7 @@ impl WebCanvasRenderer {
             outline_replay: outline_selection::OutlineReplay::default(),
             outline_replay_failed: false,
             browser_images: Default::default(),
+            text_art_pattern: None,
         })
     }
 
@@ -1217,10 +1222,11 @@ impl WebCanvasRenderer {
         } else if run.rotation != 0.0 {
             let cx = bbox.x + bbox.width / 2.0;
             let cy = bbox.y + bbox.height / 2.0;
-            let font_weight = if run.style.is_visually_bold() {
-                "bold "
-            } else {
-                ""
+            let font_weight = match run.style.css_font_weight() {
+                Some("bold") => "bold ",
+                Some("500") => "500 ",
+                Some("300") => "300 ",
+                _ => "",
             };
             let font_style_str = super::text_italic::css_prefix(run.style.italic);
             let font_size = run.style.effective_font_size();
@@ -1232,15 +1238,39 @@ impl WebCanvasRenderer {
             self.ctx.set_font(&font);
             self.ctx.set_fill_style_str(&color_to_css(run.style.color));
             self.ctx.save();
+            if let Some(fill) = &run.style.text_art_paint {
+                self.apply_text_art_paint(fill, run, cx, cy);
+            }
             let _ = self.ctx.translate(cx, cy);
             let _ = self.ctx.rotate(run.rotation * std::f64::consts::PI / 180.0);
+            if let Some(art) = &run.style.text_art_paint {
+                if let Some((skew, sign)) = art.cross_axis {
+                    let _ = self.ctx.transform(1., 0., skew, sign, 0., 0.);
+                }
+                if let Some(p) = run.style.text_paint {
+                    self.ctx.set_line_width(p.width);
+                    self.set_line_dash(&art.stroke_dash);
+                }
+            }
             // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
             if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
                 let _ = self.ctx.scale(run.style.ratio, 1.0);
             }
             self.ctx.set_text_align("center");
             self.ctx.set_text_baseline("middle");
-            let _ = self.ctx.fill_text(run.display_or_text(), 0.0, 0.0);
+            if run.style.text_paint.is_some() {
+                Self::fill_positioned_text(
+                    &self.ctx,
+                    run.display_or_text(),
+                    0.0,
+                    0.0,
+                    &run.style,
+                    font_size,
+                    false,
+                );
+            } else {
+                let _ = self.ctx.fill_text(run.display_or_text(), 0.0, 0.0);
+            }
             self.ctx.restore();
         } else {
             self.draw_text_positioned(
@@ -2108,17 +2138,20 @@ impl WebCanvasRenderer {
     /// 오프스크린 캔버스에 8×8 점 타일을 그린 뒤 반복 패턴으로 설정
     /// 반환값: true이면 패턴이 적용됨
     fn apply_pattern_fill(&self, info: &PatternFillInfo) -> bool {
-        use crate::model::style::HatchStyle;
-        use crate::paint::RenderProfile;
-        let Some(tile_canvas) = scratch_canvas() else {
+        let Some((pattern, [a, d, e, f])) = self.hatch_pattern(info) else {
             return false;
         };
+        self.set_pattern(&pattern, [a, 0., 0., d, e, f])
+    }
+
+    fn hatch_pattern(&self, info: &PatternFillInfo) -> Option<(web_sys::CanvasPattern, [f64; 4])> {
+        use crate::model::style::HatchStyle;
+        use crate::paint::RenderProfile;
+        let tile_canvas = scratch_canvas()?;
         let dots = HatchStyle::TILE_DOTS;
         tile_canvas.set_width(dots as u32);
         tile_canvas.set_height(dots as u32);
-        let Ok(tile_ctx) = drawing_context(&tile_canvas) else {
-            return false;
-        };
+        let tile_ctx = drawing_context(&tile_canvas).ok()?;
 
         // 배경을 칠하고, 무늬 점을 하나씩 찍어 번지지 않는 타일을 만든다.
         let s = dots as f64;
@@ -2135,12 +2168,10 @@ impl WebCanvasRenderer {
             }
         }
 
-        let Ok(Some(pattern)) = self
+        let pattern = self
             .ctx
             .create_pattern_with_html_canvas_element(&tile_canvas, "repeat")
-        else {
-            return false;
-        };
+            .ok()??;
         // 화면은 한컴처럼 무늬 한 점을 기기 픽셀 하나로 그린다. 인쇄 등가 출력은
         // 한 주기를 tile_size(800HU)로 늘리고, 점을 선 위치(타일 가장자리)에 가운데 맞춘다.
         let matrix = match self.render_profile {
@@ -2159,25 +2190,123 @@ impl WebCanvasRenderer {
                 ])
             }
         };
-        let Some([a, d, e, f]) = matrix else {
-            return false;
+        Some((pattern, matrix?))
+    }
+
+    fn apply_text_art_paint(
+        &mut self,
+        placement: &super::TextArtPaint,
+        run: &TextRunNode,
+        cx: f64,
+        cy: f64,
+    ) {
+        let Some(fill) = &placement.brush else {
+            return;
         };
+        // 한 개체의 모든 글자가 같은 타일을 쓴다. 채우기에 실패하면 기본 단색을 유지한다.
+        if self
+            .text_art_pattern
+            .as_ref()
+            .is_none_or(|(prev, _)| !std::sync::Arc::ptr_eq(prev, fill))
+        {
+            let tile = match fill.as_ref() {
+                super::TextArtBrush::Pattern { info, .. } => {
+                    // 무늬 점의 화면 배율·위치도 부모 변환 전의 쪽 좌표에서 잰다.
+                    let [a, b, c, d, e, f] = placement.pattern_to_local(cx, cy);
+                    self.ctx.save();
+                    let _ = self.ctx.transform(a, b, c, d, e, f);
+                    let tile = self.hatch_pattern(info);
+                    self.ctx.restore();
+                    tile
+                }
+                _ => self.make_text_art_pattern(fill),
+            };
+            self.text_art_pattern = Some((fill.clone(), tile));
+        }
+        let Some((_, Some((pattern, [sx, sy, tx, ty])))) = &self.text_art_pattern else {
+            return;
+        };
+        let [a, b, c, d, e, f] = placement.glyph_matrix(run, cx, cy);
+        self.set_pattern(
+            pattern,
+            [
+                a * sx,
+                b * sx,
+                c * sy,
+                d * sy,
+                a * tx + c * ty + e,
+                b * tx + d * ty + f,
+            ],
+        );
+    }
+
+    fn make_text_art_pattern(
+        &self,
+        fill: &super::TextArtBrush,
+    ) -> Option<(web_sys::CanvasPattern, [f64; 4])> {
+        let super::TextArtBrush::Gradient {
+            info,
+            size,
+            to_page,
+            coverage,
+        } = fill
+        else {
+            return None;
+        };
+        let (w, h) = *size;
+        let [a, b, c, d] = *to_page;
+        let (x, y, tw, th) = *coverage;
+        let m = self.ctx.get_transform().ok()?;
+        let pixels = |x: f64, y: f64| (m.a() * x + m.c() * y).hypot(m.b() * x + m.d() * y);
+        let pw = (tw * pixels(a, b)).ceil();
+        let ph = (th * pixels(c, d)).ceil();
+        // 사각형 그러데이션과 같은 메모리 상한을 적용한다.
+        if !(pw >= 1. && ph >= 1. && pw * ph <= 16. * 1024. * 1024.) {
+            return None;
+        }
+        if info.gradient_type == 4 {
+            let pattern = self.square_gradient_pattern(
+                info,
+                (0., 0., w, h),
+                (x, y, tw, th),
+                (pw as u32, ph as u32),
+            )?;
+            return Some((pattern, [tw / pw, th / ph, x, y]));
+        }
+        let tile = scratch_canvas()?;
+        tile.set_width(pw as u32);
+        tile.set_height(ph as u32);
+        let painter = Self::new(&tile).ok()?;
+        painter.ctx.scale(pw / tw, ph / th).ok()?;
+        painter.ctx.translate(-x, -y).ok()?;
+        if !painter.apply_gradient_fill(info, 0., 0., w, h) {
+            return None;
+        }
+        painter.ctx.fill_rect(x, y, tw, th);
+        let pattern = self
+            .ctx
+            .create_pattern_with_html_canvas_element(&tile, "no-repeat")
+            .ok()??;
+        Some((pattern, [tw / pw, th / ph, x, y]))
+    }
+
+    fn set_pattern(&self, pattern: &web_sys::CanvasPattern, [a, b, c, d, e, f]: [f64; 6]) -> bool {
         // 현재 web-sys의 SVGMatrix 시그니처 대신 표준 DOMMatrix2DInit을 전달한다.
         let init = js_sys::Object::new();
-        for (key, value) in [("a", a), ("d", d), ("e", e), ("f", f)] {
+        for (key, value) in [("a", a), ("b", b), ("c", c), ("d", d), ("e", e), ("f", f)] {
             if js_sys::Reflect::set(&init, &JsValue::from_str(key), &JsValue::from_f64(value))
                 .is_err()
             {
                 return false;
             }
         }
-        let transform = js_sys::Reflect::get(&pattern, &JsValue::from_str("setTransform"))
+        let transform = js_sys::Reflect::get(pattern, &JsValue::from_str("setTransform"))
             .ok()
             .and_then(|method| method.dyn_into::<js_sys::Function>().ok());
-        if transform.is_none_or(|method| method.call1(&pattern, &init).is_err()) {
+        if transform.is_none_or(|method| method.call1(pattern, &init).is_err()) {
             return false;
         }
-        self.ctx.set_fill_style_canvas_pattern(&pattern);
+        self.ctx.set_fill_style_canvas_pattern(pattern);
         true
     }
 
@@ -2331,12 +2460,28 @@ impl WebCanvasRenderer {
         if pw < 1.0 || ph < 1.0 || pw * ph > 16.0 * 1024.0 * 1024.0 {
             return false;
         }
-        let (pw, ph) = (pw as u32, ph as u32);
+        let bbox = (x, y, w, h);
+        let Some(pattern) = self.square_gradient_pattern(grad, bbox, bbox, (pw as u32, ph as u32))
+        else {
+            return false;
+        };
+        self.set_pattern(&pattern, [w / pw, 0., 0., h / ph, x, y])
+    }
+
+    /// 글자가 상자 밖까지 넓어져도 사각 그러데이션은 원래 중심과 반변 길이를 따른다.
+    fn square_gradient_pattern(
+        &self,
+        grad: &GradientFillInfo,
+        (x, y, w, h): (f64, f64, f64, f64),
+        coverage: (f64, f64, f64, f64),
+        (pw, ph): (u32, u32),
+    ) -> Option<web_sys::CanvasPattern> {
         let (cx, cy, radius, cos, sin) = super::square_gradient_geometry(grad, x, y, w, h);
         if !radius.is_finite() || radius <= 0.0 {
-            return false;
+            return None;
         }
         let (colors, stops) = super::linear_gradient_color_stops(grad, x, y, w, h);
+        let (x, y, w, h) = coverage;
         let mut bytes = Vec::with_capacity(pw as usize * ph as usize * 4);
         for row in 0..ph {
             for col in 0..pw {
@@ -2355,57 +2500,20 @@ impl WebCanvasRenderer {
                 ]);
             }
         }
-        let Ok(image) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+        let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
             wasm_bindgen::Clamped(&bytes),
             pw,
             ph,
-        ) else {
-            return false;
-        };
-        let Some(tile) = scratch_canvas() else {
-            return false;
-        };
+        )
+        .ok()?;
+        let tile = scratch_canvas()?;
         tile.set_width(pw);
         tile.set_height(ph);
-        let Ok(ctx) = drawing_context(&tile) else {
-            return false;
-        };
-        if ctx.put_image_data(&image, 0.0, 0.0).is_err() {
-            return false;
-        }
-        let Some(pattern) = self
-            .ctx
+        let ctx = drawing_context(&tile).ok()?;
+        ctx.put_image_data(&image, 0., 0.).ok()?;
+        self.ctx
             .create_pattern_with_html_canvas_element(&tile, "no-repeat")
-            .ok()
-            .flatten()
-        else {
-            return false;
-        };
-        let matrix = js_sys::Object::new();
-        for (key, value) in [
-            ("a", w / f64::from(pw)),
-            ("d", h / f64::from(ph)),
-            ("e", x),
-            ("f", y),
-        ] {
-            if js_sys::Reflect::set(&matrix, &JsValue::from_str(key), &JsValue::from_f64(value))
-                .is_err()
-            {
-                return false;
-            }
-        }
-        let Some(set_transform) =
-            js_sys::Reflect::get(&pattern, &JsValue::from_str("setTransform"))
-                .ok()
-                .and_then(|method| method.dyn_into::<js_sys::Function>().ok())
-        else {
-            return false;
-        };
-        if set_transform.call1(&pattern, &matrix).is_err() {
-            return false;
-        }
-        self.ctx.set_fill_style_canvas_pattern(&pattern);
-        true
+            .ok()?
     }
 
     /// 면과 획이 달라도 상위 레이어의 불투명도는 양쪽에 곱한다.
@@ -2860,6 +2968,7 @@ impl LayerRenderer for WebCanvasRenderer {
 #[cfg(target_arch = "wasm32")]
 impl Renderer for WebCanvasRenderer {
     fn begin_page(&mut self, width: f64, height: f64) {
+        self.text_art_pattern = None;
         self.width = width;
         self.height = height;
         if self.partial_clip.is_some() {

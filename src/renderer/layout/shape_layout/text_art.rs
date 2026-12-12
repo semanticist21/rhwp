@@ -5,11 +5,13 @@
 //! 틀은 개체 상자를 0~1로 둔 윗선 T(u)·아랫선 B(u)이고, 글자 칸은 T와 B 사이를
 //! 줄 수만큼 나눈 띠다.
 
-use crate::model::shape::TextArt;
+use crate::model::shape::{DrawingObjAttr, TextArt};
+use crate::model::style::FillType;
+use crate::model::text_paint::TextPaint;
 use crate::model::ColorRef;
 use crate::renderer::layout::text_measurement::estimate_text_width;
 use crate::renderer::render_tree::{BoundingBox, FieldMarkerType, TextRunNode};
-use crate::renderer::TextStyle;
+use crate::renderer::{StrokeDash, TextArtBrush, TextArtPaint, TextStyle};
 use std::f64::consts::PI;
 
 type Pt = (f64, f64);
@@ -118,19 +120,80 @@ pub(crate) struct TextArtGlyph {
     pub run: TextRunNode,
 }
 
+impl TextArtGlyph {
+    /// 글자 축을 묶음 행렬로 옮기고, 회전 뒤의 두 축으로 분해한다.
+    pub(super) fn apply_group(&mut self, [a, b, c, d]: [f64; 4]) -> Option<(f64, f64)> {
+        let (sin, cos) = if self.run.rotation == 1e-6 {
+            (0., 1.)
+        } else {
+            self.run.rotation.to_radians().sin_cos()
+        };
+        let (ux, uy) = (a * cos + c * sin, b * cos + d * sin);
+        let (vx, vy) = (c * cos - a * sin, d * cos - b * sin);
+        let sx = ux.hypot(uy);
+        let sy = (a * d - b * c) / sx;
+        if !(sx.is_finite() && sx > 0. && sy.is_finite() && sy != 0.) {
+            return None;
+        }
+        let skew = (ux * vx + uy * vy) / (sx * sy.abs());
+        let angle = uy.atan2(ux).to_degrees();
+        // 묶음과 글자 회전이 상쇄되어도 글자 칸 중앙 정렬 경로를 유지한다.
+        self.run.rotation = if angle.abs() < 1e-6 { 1e-6 } else { angle };
+        self.run.style.font_size *= sy.abs();
+        self.run.style.ratio *= sx / sy.abs();
+        self.run.baseline *= sy.abs();
+        if skew.abs() > 1e-9 || sy < 0. {
+            let art = self
+                .run
+                .style
+                .text_art_paint
+                .get_or_insert_with(Default::default);
+            std::sync::Arc::make_mut(art).cross_axis = Some((skew, sy.signum()));
+        }
+        Some((self.bbox.width * sx, self.bbox.height * sy.abs()))
+    }
+}
+
 /// 개체 상자(x, y, w, h, px)에 글맵시 글자들을 놓는다. 그림자가 있으면 그림자 글자를 먼저 낸다.
 pub(crate) fn layout_text_art(
     art: &TextArt,
-    color: ColorRef,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+    drawing: &DrawingObjAttr,
+    dpi: f64,
+    bbox: BoundingBox,
+    to_page: [f64; 4],
+    parent: crate::renderer::render_tree::ShapeTransform,
 ) -> Vec<TextArtGlyph> {
+    let (x, y, w, h) = (bbox.x, bbox.y, bbox.width, bbox.height);
     let lines: Vec<&str> = art.text.split('\n').collect();
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
+    let (shape, gradient) = super::drawing_to_shape_style(drawing, dpi);
+    let color = gradient
+        .as_ref()
+        .and_then(|g| g.colors.first().copied())
+        .or(shape.fill_color)
+        .or_else(|| shape.pattern.as_ref().map(|p| p.background_color))
+        .unwrap_or(0);
+    // 채우기 없음으로 바꿔도 이전 단색 정보가 남아 있을 수 있다.
+    let fill = match drawing.fill.fill_type {
+        FillType::None => false,
+        FillType::Solid => shape.fill_color.is_some() || shape.pattern.is_some(),
+        _ => true,
+    };
+    let paint = (shape.stroke_color.is_some() || !fill || drawing.fill.alpha != 0).then(|| {
+        TextPaint {
+            fill,
+            width_mpt: (shape.stroke_width * 72_000.0 / dpi).round() as u32,
+            stroke_color: shape.stroke_color.unwrap_or(0) & 0x00ff_ffff,
+            fill_alpha: 255 - drawing.fill.alpha,
+            stroke_alpha: shape.stroke_color.map_or(0, |_| 255 - shape.stroke_alpha),
+            line_join: 1,
+            miter_limit_milli: 4000,
+        }
+        .at_dpi(dpi)
+    });
+    let (mut left, mut top, mut right, mut bottom) = (0.0_f64, 0.0_f64, w, h);
     // 기준 글꼴 크기에서 글자 폭을 재고 틀에 맞춰 늘인다.
     let base = 100.0;
     let style = TextStyle {
@@ -189,9 +252,9 @@ pub(crate) fn layout_text_art(
             4 => (0.0, (block_w - lw) / (chars - 1.0).max(1.0)),
             _ => (0.0, 0.0),
         };
-        let top = base * line_scale * li as f64;
-        let v0 = top / block_h;
-        let v1 = (top + base) / block_h;
+        let line_top = base * line_scale * li as f64;
+        let v0 = line_top / block_h;
+        let v1 = (line_top + base) / block_h;
         for &(c, adv) in line {
             let u0 = cursor / block_w;
             let u1 = (cursor + adv) / block_w;
@@ -229,7 +292,7 @@ pub(crate) fn layout_text_art(
             } else {
                 1.0
             };
-            let mut glyph = |cx: f64, cy: f64, color: ColorRef| {
+            let glyph = |cx: f64, cy: f64, color: ColorRef| {
                 let run_style = TextStyle {
                     font_family: art.font_name.clone(),
                     font_size,
@@ -274,7 +337,62 @@ pub(crate) fn layout_text_art(
             if let Some((sx, sy, scolor)) = shadow {
                 shadows.push(glyph(cx + sx, cy + sy, scolor));
             }
+            if gradient.is_some() {
+                // 글자 간격은 칸 너비만 줄인다. 실제 잉크는 원래 전진 폭과 글꼴 여유까지
+                // 회전해 도형을 넘을 수 있다. 채우기 축은 두고 타일만 넓힌다.
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let half_w = (glyph_w / char_scale + 0.5 * font_size * ratio) / 2.;
+                let half_h = font_size * 0.75;
+                let dx = half_w * cos.abs() + half_h * sin.abs();
+                let dy = half_w * sin.abs() + half_h * cos.abs();
+                let (x, y) = (cx - bbox.x, cy - bbox.y);
+                left = left.min(x - dx);
+                top = top.min(y - dy);
+                right = right.max(x + dx);
+                bottom = bottom.max(y + dy);
+            }
             main.push(glyph(cx, cy, color));
+        }
+    }
+    let brush = match drawing.fill.fill_type {
+        FillType::Gradient => {
+            gradient
+                .filter(|g| g.colors.len() >= 2)
+                .map(|g| TextArtBrush::Gradient {
+                    info: *g,
+                    size: (bbox.width, bbox.height),
+                    to_page,
+                    coverage: (left, top, right - left, bottom - top),
+                })
+        }
+        FillType::Solid => shape.pattern.and_then(|info| {
+            let [a, b, c, d, e, f] = parent
+                .paint_skew(bbox)
+                .unwrap_or_else(|| parent.matrix_about(bbox));
+            let det = a * d - b * c;
+            if !det.is_finite() || det.abs() < 1e-12 {
+                return None;
+            }
+            let (x, y) = (bbox.x, bbox.y);
+            Some(TextArtBrush::Pattern {
+                info,
+                inverse_axes: [d / det, -b / det, -c / det, a / det],
+                origin_shift: (a * x + c * y + e - x, b * x + d * y + f - y),
+            })
+        }),
+        _ => None,
+    }
+    .map(std::sync::Arc::new);
+    for glyph in &mut main {
+        glyph.run.style.text_paint = paint;
+        if brush.is_some() || shape.stroke_dash != StrokeDash::Solid {
+            let b = glyph.bbox;
+            glyph.run.style.text_art_paint = Some(std::sync::Arc::new(TextArtPaint {
+                brush: brush.clone(),
+                center: (b.x + b.width / 2. - bbox.x, b.y + b.height / 2. - bbox.y),
+                stroke_dash: shape.stroke_dash,
+                cross_axis: None,
+            }));
         }
     }
     shadows.extend(main);

@@ -1195,6 +1195,7 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             cell_advance_scale: None,
             extra_dash_advance: 0.0,
             text_paint: cs.text_paint,
+            text_art_paint: None,
             outline_type: cs.outline_type,
             shadow_type: cs.shadow_type,
             shadow_offset_percent: Some([cs.shadow_offset_x, cs.shadow_offset_y]),
