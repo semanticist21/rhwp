@@ -245,3 +245,27 @@ fn stored_auto_hyphenation_rows_draw_the_hyphen_hancom_saved() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn prefixed_nouns_keep_the_ending_together_at_a_line_break() {
+    // 한컴 12.30에서 Courier New 15pt로 저장한 첫 줄 끝(자동 하이픈 비트가 선 줄).
+    for (word, left) in [
+        ("information", "in"),
+        ("interactions", "inter"),
+        ("discussion", "dis"),
+        ("transportation", "trans"),
+        ("consideration", "consid"),
+        ("inspiration", "inspira"),
+        ("education", "educa"),
+    ] {
+        let text = format!("aaaa {word} end");
+        let doc = fixture(&text, 4 + word.len() as u32, 1);
+        let lines = rows(&doc);
+        assert_eq!(lines[0].1, format!("aaaa {left}-"), "{word}");
+        assert_eq!(lines[1].0, (5 + left.len()) as u64);
+        assert_eq!(doc.document().sections[0].paragraphs[0].text, text);
+        for hwpx in [false, true] {
+            assert_eq!(rows(&reopen(&doc, hwpx)), lines, "{word} hwpx={hwpx}");
+        }
+    }
+}

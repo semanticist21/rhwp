@@ -490,6 +490,40 @@ fn is_nonbreaking_glue(ch: char) -> bool {
     matches!(ch, '\u{00a0}' | '\u{202f}' | '\u{2011}')
 }
 
+/// 한컴 12.30에서 접두사가 분리된 영어 명사는 끝의 한 음절과 -tion·-sion을
+/// 붙여 넘기는 경우가 있다(in-formation, inter-action, con-sid-eration).
+/// 접두사 끝과 마지막으로 나눌 수 있는 위치를 돌려준다.
+fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
+    let noun = word.strip_suffix('s').unwrap_or(word);
+    let stem = noun
+        .strip_suffix("tion")
+        .or_else(|| noun.strip_suffix("sion"))?;
+    // -ization·-isation과 inspiration·infiltration 같은 낱말은 -tion 앞에서도 나뉜다.
+    if stem.ends_with("iza")
+        || stem.ends_with("isa")
+        || (stem.ends_with("ra") && !stem.ends_with("era") && !stem.ends_with("ura"))
+    {
+        return None;
+    }
+    let prefix = if word.starts_with("imp") || word.starts_with("imb") {
+        2
+    } else {
+        [
+            "inter", "super", "under", "trans", "post", "over", "non", "mis", "sub", "con", "dis",
+            "in",
+        ]
+        .into_iter()
+        .find(|part| word.starts_with(part))?
+        .len()
+    };
+    // 어미를 뗀 어간의 끝 모음 앞에 남는 모음까지는 기존 음절 경계를 쓴다.
+    let limit = stem
+        .rmatch_indices(['a', 'e', 'i', 'o', 'u'])
+        .nth(1)
+        .map_or(prefix, |(at, _)| at.max(prefix));
+    Some((prefix, limit))
+}
+
 /// 영어 하이픈 줄 나눔(문단 영어 줄 나눔 값 1)에서 소문자 낱말 안의 음절 자리 `p`
 /// (`chars[p]` 앞에서 끊는다)를 차례로 넘긴다. `start..end` 안의 자리만 넘긴다.
 ///
@@ -533,14 +567,23 @@ pub(crate) fn for_each_english_syllable_break(
                 *slot = *c as u8;
             }
             let word = std::str::from_utf8(&buf[..b - a]).expect("ASCII 소문자");
+            let ending = english_noun_ending(word);
+            let mut last_break = end - 1;
             let mut p = a;
             let mut syllables = hypher::hyphenate_bounded(word, hypher::Lang::English, 2, 3);
             let last = syllables.len().saturating_sub(1);
             for syllable in syllables.by_ref().take(last) {
                 p += syllable.len();
-                if p < end {
-                    emit(p);
+                // 사전이 접두사 자리에서 나누지 않은 낱말은 그대로 둔다.
+                if p > last_break {
+                    break;
                 }
+                if let Some((prefix, limit)) = ending {
+                    if p == a + prefix {
+                        last_break = last_break.min(a + limit);
+                    }
+                }
+                emit(p);
             }
         }
         a = b;
