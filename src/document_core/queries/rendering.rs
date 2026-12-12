@@ -7459,7 +7459,15 @@ impl DocumentCore {
             let refresh_markers = (profile.hwp5_stored_pagination_layout()
                 || profile.hwpx_stored_layout())
                 && !profile.legacy_hwp3_stored_geometry();
-            let stored_word_tails = if !profile.session_edited() {
+            // 다른 곳을 편집해도 빈 누름틀의 안내문은 인쇄에 참여하지 않는다.
+            // 저장본을 열 때와 같은 폭 검사를 거쳐 남은 줄과 뒤쪽 표의 원점을 함께 맞춘다.
+            let stored_word_tails = if !profile.session_edited()
+                || (profile.hwp5_stored_pagination_layout()
+                    && source_paragraphs.iter().any(|p| {
+                        p.line_segs.len() > 1
+                            && !p.stored_text_partition_is_dirty()
+                            && p.stored_rows_include_hidden_guide()
+                    })) {
                 // 구판 자체 변환본은 원 HWP의 줄을 보존했지만 XML 1.2의
                 // 여백 단위는 달라졌다. 그 문서를 rhwp 가 다시 저장한 사본도 같은 줄이다.
                 // marker 2 이후의 새 변환본과 한컴 원본은 제외한다.

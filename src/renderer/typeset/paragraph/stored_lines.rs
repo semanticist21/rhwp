@@ -48,7 +48,6 @@ pub(in crate::renderer::typeset) fn stored_blank_prefix_fits_reduced_frame(
     let advance = line.line_height.saturating_add(line.line_spacing);
     if st.col_count != 1
         || !st.profile.hwp5_stored_pagination_layout()
-        || st.profile.session_edited()
         || st.profile.hwp3_layout()
         || st.hide_empty_line
         || st.current_items.is_empty()
@@ -132,6 +131,8 @@ pub(in crate::renderer::typeset) fn stored_blank_prefix_fits_reduced_frame(
         return false;
     }
     let preceding = &paragraphs[preceding_index];
+    // 앞 쪽의 줄어든 띠에 첫 빈 줄이 들어갔다면 그 뒤 쪽도 같은 양만큼 비게 된다.
+    // 편집 여부와 무관하게 이전 쪽의 마지막 줄과 현재 쪽의 시작 위치를 함께 대조한다.
     let preceding_opening_blank = preceding.text.is_empty()
         && preceding.controls.is_empty()
         && matches!(preceding.line_segs.as_slice(), [previous]
