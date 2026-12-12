@@ -2241,48 +2241,69 @@ impl WebCanvasRenderer {
     }
 
     fn make_text_art_pattern(
-        &self,
+        &mut self,
         fill: &super::TextArtBrush,
     ) -> Option<(web_sys::CanvasPattern, [f64; 4])> {
-        let super::TextArtBrush::Gradient {
-            info,
-            size,
-            to_page,
-            coverage,
-        } = fill
-        else {
-            return None;
+        use super::TextArtBrush;
+        let ((w, h), [a, b, c, d], (x, y, tw, th)) = match fill {
+            TextArtBrush::Gradient {
+                size,
+                to_page,
+                coverage,
+                ..
+            } => (*size, *to_page, *coverage),
+            // 그림은 틀 밖에서 반복하지 않으므로 도형 크기만큼만 그린다.
+            TextArtBrush::Image { size, to_page, .. } => {
+                (*size, *to_page, (0., 0., size.0, size.1))
+            }
+            TextArtBrush::Pattern { .. } => return None,
         };
-        let (w, h) = *size;
-        let [a, b, c, d] = *to_page;
-        let (x, y, tw, th) = *coverage;
         let m = self.ctx.get_transform().ok()?;
         let pixels = |x: f64, y: f64| (m.a() * x + m.c() * y).hypot(m.b() * x + m.d() * y);
-        let pw = (tw * pixels(a, b)).ceil();
-        let ph = (th * pixels(c, d)).ceil();
-        // 사각형 그러데이션과 같은 메모리 상한을 적용한다.
-        if !(pw >= 1. && ph >= 1. && pw * ph <= 16. * 1024. * 1024.) {
+        let mut pw = (tw * pixels(a, b)).ceil();
+        let mut ph = (th * pixels(c, d)).ceil();
+        // 확대해도 그림이 단색으로 바뀌지 않도록 타일 해상도만 줄인다.
+        const MAX_PIXELS: f64 = 16. * 1024. * 1024.;
+        if matches!(fill, TextArtBrush::Image { .. }) && pw * ph > MAX_PIXELS {
+            let scale = (MAX_PIXELS / (pw * ph)).sqrt();
+            pw = (pw * scale).floor().max(1.);
+            ph = (ph * scale).floor().max(1.);
+        }
+        if !(pw >= 1. && ph >= 1. && pw * ph <= MAX_PIXELS) {
             return None;
         }
-        if info.gradient_type == 4 {
-            let pattern = self.square_gradient_pattern(
-                info,
-                (0., 0., w, h),
-                (x, y, tw, th),
-                (pw as u32, ph as u32),
-            )?;
-            return Some((pattern, [tw / pw, th / ph, x, y]));
+        if let TextArtBrush::Gradient { info, .. } = fill {
+            if info.gradient_type == 4 {
+                let pattern = self.square_gradient_pattern(
+                    info,
+                    (0., 0., w, h),
+                    (x, y, tw, th),
+                    (pw as u32, ph as u32),
+                )?;
+                return Some((pattern, [tw / pw, th / ph, x, y]));
+            }
         }
         let tile = scratch_canvas()?;
         tile.set_width(pw as u32);
         tile.set_height(ph as u32);
-        let painter = Self::new(&tile).ok()?;
+        let mut painter = Self::new(&tile).ok()?;
         painter.ctx.scale(pw / tw, ph / th).ok()?;
         painter.ctx.translate(-x, -y).ok()?;
-        if !painter.apply_gradient_fill(info, 0., 0., w, h) {
-            return None;
+        match fill {
+            TextArtBrush::Gradient { info, .. } => {
+                if !painter.apply_gradient_fill(info, 0., 0., w, h) {
+                    return None;
+                }
+                painter.ctx.fill_rect(x, y, tw, th);
+            }
+            TextArtBrush::Image { image, .. } => {
+                painter.render_profile = self.render_profile;
+                painter.high_quality_images = self.high_quality_images;
+                painter.render_image(&BoundingBox::new(0., 0., w, h), &image.0, true);
+                self.browser_images.append(&mut painter.browser_images);
+            }
+            TextArtBrush::Pattern { .. } => return None,
         }
-        painter.ctx.fill_rect(x, y, tw, th);
         let pattern = self
             .ctx
             .create_pattern_with_html_canvas_element(&tile, "no-repeat")

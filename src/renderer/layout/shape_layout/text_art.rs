@@ -154,6 +154,51 @@ impl TextArtGlyph {
     }
 }
 
+/// 도형 전체에 놓는 그림만 처리한다. 미지원 배치나 사라진 자원은 기존 글자색을 유지한다.
+fn image_brush(
+    drawing: &DrawingObjAttr,
+    resources: &[super::BinDataContent],
+) -> Option<Box<crate::renderer::TextArtImage>> {
+    use crate::model::style::ImageFillMode;
+    use crate::renderer::image_header::{
+        canvaskit_encoded_image_header, CanvasKitEncodedImageFormat as Format,
+    };
+    if drawing.fill.fill_type != FillType::Image {
+        return None;
+    }
+    let fill = drawing.fill.image.as_ref()?;
+    if !matches!(
+        fill.fill_mode,
+        ImageFillMode::FitToSize | ImageFillMode::Total | ImageFillMode::Zoom | ImageFillMode::None
+    ) {
+        return None;
+    }
+    let bytes = super::find_bin_data_bytes(resources, fill.bin_data_id)?;
+    let header = canvaskit_encoded_image_header(&bytes)?;
+    let format = match header.format {
+        Format::Png => image::ImageFormat::Png,
+        Format::Jpeg => image::ImageFormat::Jpeg,
+        Format::Bmp => image::ImageFormat::Bmp,
+        _ => return None,
+    };
+    if !header.is_within_decode_limits() {
+        return None;
+    }
+    // 일반 도형처럼 효과를 한 번만 굽는다. 변환하지 않은 그림도 헤더만 남은
+    // 경우가 있어 채우기로 채택하기 전에 실제로 읽을 수 있는지 확인한다.
+    use crate::renderer::image_resolver::{
+        decode_image_with_format_limited, image_node_with_resolved_payload, resolve_image_payload,
+    };
+    let node = super::image_fill_node(fill, Some(bytes), None);
+    let image = if let Some(payload) = resolve_image_payload(&node) {
+        image_node_with_resolved_payload(&node, Some(&payload))
+    } else {
+        decode_image_with_format_limited(node.data.as_deref()?, format)?;
+        node
+    };
+    Some(Box::new(crate::renderer::TextArtImage(image)))
+}
+
 /// 개체 상자(x, y, w, h, px)에 글맵시 글자들을 놓는다. 그림자가 있으면 그림자 글자를 먼저 낸다.
 pub(crate) fn layout_text_art(
     art: &TextArt,
@@ -162,12 +207,14 @@ pub(crate) fn layout_text_art(
     bbox: BoundingBox,
     to_page: [f64; 4],
     parent: crate::renderer::render_tree::ShapeTransform,
+    bin_data_content: &[super::BinDataContent],
 ) -> Vec<TextArtGlyph> {
     let (x, y, w, h) = (bbox.x, bbox.y, bbox.width, bbox.height);
     let lines: Vec<&str> = art.text.split('\n').collect();
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
+    let image = image_brush(drawing, bin_data_content);
     let (shape, gradient) = super::drawing_to_shape_style(drawing, dpi);
     let color = gradient
         .as_ref()
@@ -337,7 +384,7 @@ pub(crate) fn layout_text_art(
             if let Some((sx, sy, scolor)) = shadow {
                 shadows.push(glyph(cx + sx, cy + sy, scolor));
             }
-            if gradient.is_some() {
+            if gradient.is_some() || image.is_some() {
                 // 글자 간격은 칸 너비만 줄인다. 실제 잉크는 원래 전진 폭과 글꼴 여유까지
                 // 회전해 도형을 넘을 수 있다. 채우기 축은 두고 타일만 넓힌다.
                 let (sin, cos) = rotation.to_radians().sin_cos();
@@ -354,15 +401,23 @@ pub(crate) fn layout_text_art(
             main.push(glyph(cx, cy, color));
         }
     }
+    let size = (bbox.width, bbox.height);
+    let coverage = (left, top, right - left, bottom - top);
     let brush = match drawing.fill.fill_type {
+        FillType::Image => image.map(|image| TextArtBrush::Image {
+            image,
+            size,
+            coverage,
+            to_page,
+        }),
         FillType::Gradient => {
             gradient
                 .filter(|g| g.colors.len() >= 2)
                 .map(|g| TextArtBrush::Gradient {
                     info: *g,
-                    size: (bbox.width, bbox.height),
+                    size,
                     to_page,
-                    coverage: (left, top, right - left, bottom - top),
+                    coverage,
                 })
         }
         FillType::Solid => shape.pattern.and_then(|info| {
