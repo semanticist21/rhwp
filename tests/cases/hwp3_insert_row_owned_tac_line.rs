@@ -1,5 +1,5 @@
 //! 관계형: 행을 넣은 HWP3 문서의 편집 화면과 HWP·HWPX 저장본을 표 쪽 소속·표 줄 높이·쪽 수로 견준다.
-//! 주석 갱신: 2026-12-12 (Asia/Seoul). 새 파일이라 직전 파일 커밋이 없다.
+//! 주석 갱신: 2026-12-12 21:57 KST. 직전 변경은 2026-12-12 02:19 KST, afe85055d1.
 //! 래스터 시각 일치율은 측정하지 않았다. 쪽 소속과 쪽 수의 일치만 검사하며 절대 좌표를 고정하지 않는다.
 //! 근거: 행 2개 넣기를 포함한 앱 AI 편집의 저장본을 macOS 한컴 HWP에서 열면 HWP·HWPX 모두
 //! `hwp3-pagedef-1915`는 2쪽(커진 표는 앞 문단 다음 쪽에서 시작), `hwp3-sample19`는 2쪽이다
@@ -110,5 +110,21 @@ fn overflow_from_inserted_rows_drops_stale_hwp3_natural_break() {
         for (saved, label) in reopened(&core).iter().zip(["HWP", "HWPX"]) {
             assert_eq!(saved.page_count(), live, "{sample}: {label} 저장본 쪽 수");
         }
+    }
+}
+
+#[test]
+fn a_moved_table_keeps_its_following_line_when_the_line_fits() {
+    let mut core = load("samples/issue9032/tax_relief_form_date_code.hwp");
+    let table = first_table(&core);
+    insert_two_rows(&mut core, table);
+    for doc in std::iter::once(&core).chain(reopened(&core).iter()) {
+        let host = table.0;
+        let page = page_of(doc, host);
+        assert!(page > page_of(doc, host - 1));
+        // 표만 다음 쪽으로 넘어갔을 때 이미 쓴 줄간격을 한 번 더 더하면
+        // 바로 뒤 담당자 줄도 밀린다. 그다음 줄은 같은 쪽에 들어갈 자리가 없다.
+        assert_eq!(page_of(doc, host + 1), page);
+        assert!(page_of(doc, host + 2) > page);
     }
 }

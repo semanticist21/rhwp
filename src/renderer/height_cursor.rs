@@ -1558,7 +1558,24 @@ impl HeightCursor {
                     let stored_gap = hwpunit_to_px(seg.line_spacing.max(0), self.dpi);
                     stored_gap > 0.0 && (gap - stored_gap).abs() < 0.1
                 });
+            // 표가 한 줄을 홀로 차지하고 새 단 맨 위로 넘어간 경우다. 뒤 문단의 저장
+            // 위치와 새 단에서 실제 소비한 높이가 모두 표 줄 끝(줄간격 포함)에 맞으면
+            // 원점을 역산할 때 줄간격을 다시 더하지 않는다.
+            let opening_tac_spent_trailing = !self.prev_item_was_partial_table
+                && self.stored_column_origin.is_none()
+                && !self.suppress_large_forward_jump
+                && seg.line_spacing > 0
+                && seg.vertical_pos.saturating_add(seg.line_height) > col_height_hu
+                && curr_first_vpos == Some(prev_vpos_end)
+                && ((y_offset - self.col_area_y)
+                    - hwpunit_to_px(seg.line_height.saturating_add(seg.line_spacing), self.dpi))
+                .abs()
+                    <= self.dpi / 7200.0
+                && prev_para.line_segs.len() == 1
+                && matches!(prev_para.controls.as_slice(), [Control::Table(_)])
+                && crate::renderer::composer::stored_first_tac_line(prev_para).is_some();
             let trailing_ls_hu = if (vpos_continuous && prev_has_text)
+                || opening_tac_spent_trailing
                 || picture_spent_trailing
                 || rendered_spent_trailing
             {
