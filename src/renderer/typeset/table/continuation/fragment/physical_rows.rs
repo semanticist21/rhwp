@@ -519,12 +519,27 @@ impl TypesetEngine {
         st: &TypesetState,
         table: &crate::model::table::Table,
     ) -> Option<f64> {
-        (st.profile.hwp5_stored_pagination_layout()
-            && !st.profile.session_edited()
-            && !self.render_normalization.table_text_reflowed(table))
-        .then(|| crate::renderer::stored_float_anchor::stored_truncated_head_row_hu(table))
-        .flatten()
-        .map(|height| hwpunit_to_px(height, self.dpi))
+        if !st.profile.hwp5_stored_pagination_layout()
+            || st.profile.session_edited()
+            || self.render_normalization.table_text_reflowed(table)
+        {
+            return None;
+        }
+        let height = crate::renderer::stored_float_anchor::stored_truncated_head_row_hu(table)?;
+        // 새 쪽에도 들어가지 않는 첫 행은 글이 끝나도 남은 높이를 다음 쪽에 그린다.
+        // 이때 개체 높이는 첫 조각의 높이일 뿐이므로 행 전체를 줄이지 않는다.
+        if table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak
+            && crate::renderer::typeset::table::scan::row::declared_row_exceeds_page(
+                table,
+                0,
+                st.base_available_height(),
+                f64::MAX,
+                self.dpi,
+            )
+        {
+            return None;
+        }
+        Some(hwpunit_to_px(height, self.dpi))
     }
 
     pub(super) fn stored_fragment_row_plan(

@@ -1212,6 +1212,24 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "본문 표는 깊이 1 경로로 경로판에 맡긴다. 경로판이 구역의 raw_stream을 비운다.",
     ),
     (
+        "commands/cell_background_image.rs",
+        "set_cell_background_image_native",
+        Exempt::DelegatesTo("set_cell_background_image_by_path_native"),
+        "배경 그림을 넣는 경로판이 대상 구역의 원본 스트림을 비운다.",
+    ),
+    (
+        "commands/cell_background_image.rs",
+        "clear_cell_background_image_native",
+        Exempt::DelegatesTo("clear_cell_background_image_by_path_native"),
+        "배경 그림을 지우는 경로판이 대상 구역의 원본 스트림을 비운다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
+        "move_table_cell_edge_by_path_native",
+        Exempt::DelegatesTo("finish_path_layout"),
+        "중첩 표는 finish_path_layout에서, 본문 표는 move_table_cell_edge_native에서 대상 구역의 원본 스트림을 비운다.",
+    ),
+    (
         "commands/table_path_ops.rs",
         "insert_table_row_by_path_native",
         Exempt::DelegatesTo("edit_table_lines_by_path"),
