@@ -22,6 +22,7 @@ thread_local! {
     static THREAD_ENDNOTE_REPLAY_PARAGRAPHS_REFRESHED: Cell<u64> = const { Cell::new(0) };
     static THREAD_COLUMN_ITEMS_LAID_OUT: Cell<u64> = const { Cell::new(0) };
     static THREAD_ENDNOTE_REPLAYS_RESUMED: Cell<u64> = const { Cell::new(0) };
+    static THREAD_ENDNOTE_EXTENT_ITEMS_SKIPPED: Cell<u64> = const { Cell::new(0) };
     static THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -136,7 +137,7 @@ pub(crate) fn record_column_item_layout() {
     THREAD_COLUMN_ITEMS_LAID_OUT.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-/// 현재 스레드에서 미주 단 바닥 재생이 앞 재생의 상태에서 이어 간 누적 횟수.
+/// 현재 스레드에서 미주 단 바닥·잉크 재생이 앞 재생의 상태에서 이어 간 누적 횟수.
 pub fn thread_endnote_replays_resumed() -> u64 {
     THREAD_ENDNOTE_REPLAYS_RESUMED.with(Cell::get)
 }
@@ -144,6 +145,17 @@ pub fn thread_endnote_replays_resumed() -> u64 {
 /// 현재 스레드에서 이어 간 재생이 다시 놓지 않은 항목의 누적 수.
 pub fn thread_endnote_replay_items_skipped() -> u64 {
     THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED.with(Cell::get)
+}
+
+/// 현재 스레드에서 잉크 하단을 잴 때 다시 놓지 않은 미주 항목 수.
+pub fn thread_endnote_extent_items_skipped() -> u64 {
+    THREAD_ENDNOTE_EXTENT_ITEMS_SKIPPED.with(Cell::get)
+}
+
+pub(crate) fn record_endnote_extent_resume(skipped: usize) {
+    record_endnote_replay_resume(skipped);
+    THREAD_ENDNOTE_EXTENT_ITEMS_SKIPPED
+        .with(|count| count.set(count.get().saturating_add(skipped as u64)));
 }
 
 pub(crate) fn record_endnote_replay_resume(skipped: usize) {

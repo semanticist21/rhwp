@@ -12,10 +12,7 @@
 //! - 이어 가도 조판 결과(쪽 수와 모든 쪽의 SVG)가 같다.
 //! - 검증 모드에서 이어 간 재생마다 처음부터 놓은 재생과 결과가 비트 단위로 같다.
 //!
-//! 2026-12-11 계수(`samples/3-10월_교육_통합_2022.hwpx` 를 한 번 조판):
-//! 끄면 단 조판이 항목 22,440개를 놓는다. 켜면 단 바닥 재생 629회가 이어 가서 10,086개를
-//! 건너뛰고 12,354개를 놓는다. 남는 것의 대부분은 잉크 범위 재생이 놓는 항목이고, 이 변경은
-//! 그 경로를 건드리지 않는다.
+//! 단 바닥과 글줄의 잉크 하단은 다른 경로로 잰다. 둘 다 앞 항목을 재사용해야 한다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::diagnostics::perf_counters;
@@ -32,6 +29,7 @@ struct Typeset {
     items_laid_out: u64,
     replays_resumed: u64,
     items_skipped: u64,
+    ink_skipped: u64,
 }
 
 fn typeset(path: &str, mode: Mode) -> Typeset {
@@ -40,12 +38,14 @@ fn typeset(path: &str, mode: Mode) -> Typeset {
     let items_before = perf_counters::thread_column_items_laid_out();
     let resumed_before = perf_counters::thread_endnote_replays_resumed();
     let skipped_before = perf_counters::thread_endnote_replay_items_skipped();
+    let ink_before = perf_counters::thread_endnote_extent_items_skipped();
     let core = DocumentCore::from_bytes(&bytes).expect("parse fixture");
     assert!(core.page_count() > 0);
     let result = Typeset {
         items_laid_out: perf_counters::thread_column_items_laid_out() - items_before,
         replays_resumed: perf_counters::thread_endnote_replays_resumed() - resumed_before,
         items_skipped: perf_counters::thread_endnote_replay_items_skipped() - skipped_before,
+        ink_skipped: perf_counters::thread_endnote_extent_items_skipped() - ink_before,
         core,
     };
     set_thread_mode(None);
@@ -83,7 +83,9 @@ fn resumed_endnote_replays_lay_out_only_the_tail() {
         on.items_skipped,
         off.items_laid_out
     );
-    // 2026-12-11: 22,440개 가운데 10,086개를 건너뛴다.
+    assert_eq!(off.ink_skipped, 0);
+    assert!(on.ink_skipped > 0, "글줄의 잉크 하단도 이어서 잰다");
+    assert!(on.items_skipped > on.ink_skipped, "단 바닥도 이어서 잰다");
     assert!(
         on.items_skipped * 3 > off.items_laid_out,
         "건너뛴 항목이 전체의 3분의 1을 넘어야 한다: {} / {}",

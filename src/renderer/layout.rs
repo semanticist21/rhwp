@@ -8094,50 +8094,15 @@ impl LayoutEngine {
         }
     }
 
-    /// 단일 단의 콘텐츠를 레이아웃한다.
-    #[allow(clippy::too_many_arguments)]
-    /// [Task #1363 v3 옵션 3] 미주 단의 전 items 를 scratch 로 **1회 순차 레이아웃**해 정확한
-    /// 렌더 단 bottom(px, col_area 상대)을 반환한다. per-para 고립 측정 + HeightCursor 시뮬의
-    /// 컨텍스트 의존·순차 상호작용(vpos forward-jump ↔ trailing) 발산을 회피한다 — 렌더
-    /// 코드(`build_single_column`) 자체로 측정하므로 sim==render 가 구조적으로 보장된다.
-    ///
-    /// `items`/`paragraphs`/`composed` 는 호출부에서 단 items 만 추출해 **로컬 0-기반 재색인**해
-    /// 전달한다. `col_area` 는 상대 프레임(`y=0`)으로 둔다. 표/그림 개체는 measured_tables/
-    /// bin_data 없이 측정(미주 단은 텍스트/수식 지배 — 표 미주는 근사). numbering/overflow 등
-    /// 상태는 매 호출 새 scratch 엔진이라 격리된다([[tech_endnote_overflow_nonmonotonic_gate]]).
-    ///
-    /// [#6574] 커서 하단과 함께 그린 글줄(`TextLine`)의 **잉크 하단**도 돌려준다. 커서 하단은
-    /// 마지막 줄의 줄간격과 문단 뒤 간격까지 포함하므로, 글줄이 단 하단을 넘는지는 잉크
-    /// 하단으로 판정한다. 글줄이 하나도 없으면 잉크 하단은 `None` 이다. `sources` 는 로컬
-    /// 문단 순서의 미주 출처다 — 렌더는 다줄 미주 문단의 마지막 줄 줄간격을 **같은 미주의
-    /// 다음 문단**이 있을 때만 싣는데(`endnote_para_has_same_endnote_successor`), 출처가
-    /// 없으면 그 판정이 늘 거짓이 되어 측정이 줄간격만큼 짧아진다. `placements` 도 같은
-    /// 이유로 로컬 인덱스로 옮긴 단 배치 메타데이터다(어울림 anchor·인라인·문단 float 배치).
-    /// 렌더는 단을 닫을 때 받는 이 값으로 줄 폭과 개체 host 줄의 진행을 정하므로, 빠지면
-    /// 측정이 렌더와 갈린다.
-    pub(crate) fn measure_endnote_column_extent(
+    /// 렌더와 같은 단 배치 자료를 담되 재사용할 앞부분을 대조한 뒤 단을 쪽에 싣는다.
+    pub(crate) fn endnote_extent_frame(
         &self,
         items: Vec<PageItem>,
-        paragraphs: &[Paragraph],
-        composed: &[ComposedParagraph],
-        styles: &ResolvedStyleSet,
         col_area: &LayoutRect,
         start_height: f64,
         section_index: usize,
-        (separator_above_hu, between_notes_hu, separator_below_hu): (i32, i32, i32),
-        (source_base, sources): (usize, &[EndnoteParaSource]),
         placements: EndnoteColumnPlacements,
-        measured_tables: &[MeasuredTable],
-    ) -> (f64, Option<f64>) {
-        // 실제 렌더 셋업(`set_endnote_shape_margins_hu`)과 같은 미주 모양 여백을 싣는다.
-        // 사이 간격만 실으면 위·아래 여백이 0 으로 남아 영 여백 프로필로 오인된다.
-        self.set_endnote_shape_margins_hu(separator_above_hu, between_notes_hu, separator_below_hu);
-        // 로컬 paras 는 `source_base` 부터 미주 para 다(그 앞은 같은 단의 본문 para).
-        // base 를 설정해 미주 vpos 정규화 경로(`endnote_line_vpos_base`: para_index >= base)를
-        // 활성화한다 — 미설정 시 usize::MAX 라 정규화가 꺼져 para 의 절대 파일-vpos 가 그대로
-        // 새어 단독 측정이 폭발한다(수식 para 35px→13721px). 본문 para 는 base 앞에 두어
-        // 실렌더처럼 미주 출처가 없게 한다(HWP3 본문 흐름 규칙이 미주 판정에 걸린다).
-        self.set_endnote_para_sources(source_base, sources);
+    ) -> (ColumnContent, PageContent) {
         let layout_info = PageLayoutInfo {
             page_width: col_area.width,
             page_height: col_area.y + col_area.height,
@@ -8185,10 +8150,8 @@ impl LayoutEngine {
             page_number: 0,
             page_number_restarted: false,
             section_index,
-            layout: layout_info.clone(),
-            // 렌더는 쪽의 단 내용으로 빈 float host 문단의 줄 예약을 판정한다
-            // (`para_has_visible_textless_float_shape_item`). 측정 단도 같은 쪽 내용에 싣는다.
-            column_contents: vec![col_content.clone()],
+            layout: layout_info,
+            column_contents: Vec::new(),
             active_header: None,
             active_footer: None,
             page_number_pos: None,
@@ -8198,26 +8161,40 @@ impl LayoutEngine {
             extra_master_pages: Vec::new(),
             ladder_band_tables: Vec::new(),
         };
+        (col_content, page_content)
+    }
+
+    /// [#6574] 단을 렌더와 같은 경로로 놓는다. 줄 간격까지 포함한 커서 하단과
+    /// 마지막 글줄의 잉크 하단은 다르므로 둘 다 반환한다.
+    pub(crate) fn measure_endnote_column_extent(
+        &self,
+        page_content: &PageContent,
+        paragraphs: &[Paragraph],
+        composed: &[ComposedParagraph],
+        styles: &ResolvedStyleSet,
+        col_area: &LayoutRect,
+        resume: Option<&mut ColumnResume<'_>>,
+    ) -> (f64, Option<f64>) {
         // [#4277] 높이 측정 전용 — paint 트리가 아니라 흐름 상태만 만든다.
         let mut frame = PageLayoutContext::new(0, col_area.width, col_area.y + col_area.height);
         let mut paper_images: Vec<RenderNode> = Vec::new();
         let (node, y_offset, _) = self.build_single_column(
             &mut frame,
             &mut paper_images,
-            &col_content,
-            &page_content,
+            &page_content.column_contents[0],
+            page_content,
             paragraphs,
             composed,
             styles,
             &[],
-            measured_tables,
-            &layout_info,
-            &layout_info,
+            &[],
+            &page_content.layout,
+            &page_content.layout,
             col_area,
             0,
             &[],
             &[],
-            None,
+            resume,
         );
         // y_offset 은 col_area 절대 프레임의 단 콘텐츠 bottom. 호출부가 `current_height`
         // (=col_area.y 가 단 시작) 프레임과 정합하도록 그대로 반환한다.

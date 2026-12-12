@@ -424,6 +424,8 @@ pub struct TypesetEngine {
     endnote_replay_slots: std::cell::RefCell<notes::endnotes::replay_slots::ReplaySlots>,
     /// [#10177] 앞 단 바닥 재생이 남긴 조판 상태. 다음 재생이 조건이 맞으면 거기서 이어 간다.
     endnote_replay_resume: std::cell::RefCell<notes::endnotes::replay_resume::ReplayResume>,
+    /// 잉크 하단은 단 안에서 다시 매긴 문단 번호를 쓰므로 전역 번호를 쓰는 바닥 측정과 분리한다.
+    endnote_extent_resume: std::cell::RefCell<notes::endnotes::replay_resume::ReplayResume>,
 }
 
 /// 조판 중 현재 페이지/단 상태
@@ -3811,6 +3813,7 @@ impl TypesetEngine {
                 || std::env::var_os("RHWP_ENDNOTE_REPLAY_VERIFY").is_some(),
             endnote_replay_slots: Default::default(),
             endnote_replay_resume: Default::default(),
+            endnote_extent_resume: Default::default(),
         }
     }
 
