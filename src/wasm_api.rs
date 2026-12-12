@@ -12190,7 +12190,9 @@ impl HwpDocument {
         }
 
         // 머리말·꼬리말·각주·미주·글상자·캡션 문단과 표 안의 표 셀 문단. 본문 표의 셀은 위에서 다뤘다.
-        let nested = self.core.nested_paragraph_paths(&|p| p.style_id == sid);
+        let nested = self
+            .core
+            .nested_paragraph_paths(&|_, _, p| p.style_id == sid);
         for (sec_idx, para_idx, path) in nested {
             let body_table_cell = path.len() == 1
                 && path[0].1 != 65534

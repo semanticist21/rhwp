@@ -158,7 +158,7 @@ impl DocumentCore {
             .iter()
             .any(|section| section.paragraphs.iter().any(paragraph_has_meta_tag))
             || !self
-                .nested_paragraph_paths(&paragraph_has_meta_tag)
+                .nested_paragraph_paths(&|_, _, p| paragraph_has_meta_tag(p))
                 .is_empty()
     }
 

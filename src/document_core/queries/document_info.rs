@@ -942,8 +942,22 @@ impl DocumentCore {
         fc::set_lists(&mut self.document.doc_info, &lists);
         self.document.doc_info.raw_stream_dirty = true;
         self.rebuild_resolved_styles();
-        // ponytail: 본문·본문 표 셀·각주만 다시 나눈다. 머리말·꼬리말은 합성 경로가 영역 폭으로
-        // 다시 접는다. 글상자·중첩 표 속 문단은 저장 줄을 둔다 — 필요하면 여기에 더한다.
+        // 안쪽부터 각 글상자와 중첩 표 칸의 첫 문단에서 한 번씩 영역 전체를 다시 짠다.
+        // 본문 표는 아래에서 칸마다 폭을 다시 구하지 않고 표 단위로 처리한다.
+        let areas = self.nested_paragraph_paths(&|control, path, _| {
+            let Some(&(_, cell, 0)) = path.last() else {
+                return false;
+            };
+            match control {
+                Control::Shape(_) => true,
+                Control::Table(table) => path.len() > 1 && cell < table.cells.len(),
+                _ => false,
+            }
+        });
+        for (sec, pi, path) in areas.into_iter().rev() {
+            self.reflow_cell_contents_by_path(sec, pi, &path);
+            self.mark_cell_control_dirty(sec, pi, path[0].0);
+        }
         for sec in 0..self.document.sections.len() {
             self.reflow_body_paragraphs_in_section(sec);
             let tables: Vec<(usize, usize, Vec<(usize, usize)>)> = self.document.sections[sec]

@@ -128,3 +128,79 @@ fn word_list(header: &str) -> &str {
     let end = header.find("</hh:forbiddenWordList>").unwrap();
     &header[start..end]
 }
+
+/// 글상자·중첩 표도 본문처럼 설정을 바꾸자마자 다시 나눈다. 글을 더 치지 않고 저장한다.
+#[test]
+fn forbidden_line_end_reflows_text_box_and_nested_cell_before_saving() {
+    use rhwp::model::control::Control;
+    use serde_json::json;
+    for nested in [false, true] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let host = if nested {
+            doc.create_table(0, 0, 0, 1, 1).unwrap()
+        } else {
+            doc.create_shape_control(r#"{"sectionIdx":0,"paraIdx":0,"charOffset":0,"shapeType":"textbox","width":19000,"height":30000,"textWrap":"InFrontOfText"}"#).unwrap()
+        };
+        let host: Value = serde_json::from_str(&host).unwrap();
+        let ci = host["controlIdx"].as_u64().unwrap() as usize;
+        let mut path = json!([{"controlIndex":ci,"cellIndex":0,"cellParaIndex":0}]);
+        if nested {
+            let table = doc
+                .create_table_in_cell_by_path(
+                    0,
+                    0,
+                    &path.to_string(),
+                    0,
+                    r#"{"rowCount":1,"colCount":1,"treatAsChar":true}"#,
+                )
+                .unwrap();
+            path = serde_json::from_str::<Value>(&table).unwrap()["cellPath"].take();
+        }
+        let text = "가1".repeat(120);
+        doc.insert_text_in_cell_by_path_api(0, 0, &path.to_string(), 0, &text)
+            .unwrap();
+        let starts = |doc: &HwpDocument| {
+            let para = match &doc.document().sections[0].paragraphs[0].controls[ci] {
+                Control::Table(outer) => {
+                    let Control::Table(inner) = &outer.cells[0].paragraphs[0].controls[0] else {
+                        panic!("중첩 표")
+                    };
+                    &inner.cells[0].paragraphs[0]
+                }
+                Control::Shape(shape) => {
+                    &shape
+                        .drawing()
+                        .unwrap()
+                        .text_box
+                        .as_ref()
+                        .unwrap()
+                        .paragraphs[0]
+                }
+                _ => panic!("글상자 또는 표"),
+            };
+            assert_eq!(para.text, text);
+            para.line_segs
+                .iter()
+                .skip(1)
+                .map(|s| s.text_start)
+                .collect::<Vec<_>>()
+        };
+        for mut doc in [reopen(&doc, false), reopen(&doc, true), doc] {
+            let original = starts(&doc);
+            assert!(original.iter().any(|i| i % 2 == 0), "{original:?}");
+            assert!(doc.set_forbidden_chars("", LINE_END_1));
+            let changed = starts(&doc);
+            assert!(
+                !changed.is_empty() && changed.iter().all(|i| i % 2 == 1),
+                "nested={nested} {changed:?}"
+            );
+            for hwpx in [false, true] {
+                let saved = reopen(&doc, hwpx);
+                assert_eq!(starts(&saved), changed, "nested={nested} hwpx={hwpx}");
+            }
+            assert!(doc.set_forbidden_chars("", ""));
+            assert_eq!(starts(&doc), original);
+        }
+    }
+}

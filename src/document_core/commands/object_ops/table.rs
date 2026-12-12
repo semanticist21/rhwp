@@ -2375,7 +2375,7 @@ impl DocumentCore {
         for k in rewrap {
             let mut textbox_path = path.clone();
             textbox_path.push((inner_control_idx, k, 0));
-            self.reflow_text_box(section_idx, parent_para_idx, &textbox_path);
+            self.reflow_cell_contents_by_path(section_idx, parent_para_idx, &textbox_path);
         }
         if caption_changed {
             crate::parser::assign_auto_numbers(&mut self.document);

@@ -4,6 +4,7 @@
 
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
+use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 
 impl DocumentCore {
@@ -191,7 +192,6 @@ fn visit_nested_paragraphs(
     controls: &mut [crate::model::control::Control],
     f: &mut dyn FnMut(&mut Paragraph),
 ) {
-    use crate::model::control::Control;
     use crate::model::shape::ShapeObject;
     fn list(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut Paragraph)) {
         for p in paragraphs {
@@ -247,7 +247,7 @@ impl DocumentCore {
     /// 만족하는 문단을 (구역, 본문 문단, 셀 경로)로 모은다. 경로는 `get_cell_paragraph_mut_by_path` 가 받는 꼴이다.
     pub(crate) fn nested_paragraph_paths(
         &self,
-        matches: &dyn Fn(&Paragraph) -> bool,
+        matches: &dyn Fn(&Control, &[PathEntry], &Paragraph) -> bool,
     ) -> Vec<(usize, usize, Vec<PathEntry>)> {
         let mut found = Vec::new();
         for (sec, section) in self.document.sections.iter().enumerate() {
@@ -264,11 +264,10 @@ impl DocumentCore {
 fn collect_paragraph_paths(
     controls: &[crate::model::control::Control],
     path: &mut Vec<PathEntry>,
-    matches: &dyn Fn(&Paragraph) -> bool,
+    matches: &dyn Fn(&Control, &[PathEntry], &Paragraph) -> bool,
     found: &mut dyn FnMut(Vec<PathEntry>),
 ) {
     use crate::document_core::helpers::get_textbox_at;
-    use crate::model::control::Control;
     for (ci, control) in controls.iter().enumerate() {
         // (셀 번호, 문단 목록). 셀 65534는 표 캡션, 그 밖의 컨테이너는 셀 0(글상자는 묶음 안 순번)이다.
         let mut lists: Vec<(usize, &[Paragraph])> = Vec::new();
@@ -310,7 +309,7 @@ fn collect_paragraph_paths(
         for (cell, paragraphs) in lists {
             for (p_i, p) in paragraphs.iter().enumerate() {
                 path.push((ci, cell, p_i));
-                if matches(p) {
+                if matches(control, path, p) {
                     found(path.clone());
                 }
                 collect_paragraph_paths(&p.controls, path, matches, found);
