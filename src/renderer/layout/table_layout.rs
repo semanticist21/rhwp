@@ -2324,6 +2324,8 @@ pub(crate) struct ReflowedNestedSourceFrame {
     pub(crate) height: u32,
     pub(crate) starts: Vec<(usize, (usize, usize))>,
     pub(crate) former_starts: Vec<(usize, (usize, usize))>,
+    /// 지금 배치가 저장 첫 상자 높이로 닫아 그리는 행과 그 높이(HU).
+    pub(crate) closed_row: Option<(usize, i32)>,
 }
 
 /// [#4698] 셀 안 문단을 한컴이 저장한 **조각(fragment)** 단위로 묶는다.
@@ -21768,6 +21770,20 @@ impl LayoutEngine {
         }
     }
 
+    /// [#7114] 셀 유닛 높이(px). 중첩 표 행 안에서 끊긴 조각이 다음 쪽에 남긴 높이를
+    /// writeback이 같은 유닛으로 잰다.
+    pub(crate) fn cell_unit_heights(
+        &self,
+        cell: &crate::model::table::Cell,
+        table: &crate::model::table::Table,
+        styles: &ResolvedStyleSet,
+    ) -> Vec<f64> {
+        self.cell_units(cell, table, styles)
+            .iter()
+            .map(|unit| unit.height)
+            .collect()
+    }
+
     pub(crate) fn cell_unit_line_anchors_with_storage<S: crate::storage::Storage>(
         &self,
         cell: &crate::model::table::Cell,
@@ -21804,11 +21820,29 @@ impl LayoutEngine {
         storage: &S,
     ) -> Result<Vec<ReflowedNestedSourceFrame>, S::Error> {
         let mut frames = storage.vec(0)?;
-        if first_edit == 0 || !Self::edited_host_orders_nested_lines(cell, first_edit) {
+        let units = self.cell_units(cell, table, styles);
+        // 실제 컷이 중첩 표 행 안에 떨어진 host. 편집이 없어도(바깥 행 삽입 등) 그 컷은
+        // host 사다리로 적을 수 없으니 자식 표의 쪽 시작을 실제 컷으로 옮겨 적어야, 다시 연
+        // 문서가 한컴이 옛 컷에 남긴 자식 쪽 시작에서 끊지 않는다.
+        let cut_hosts: std::collections::BTreeSet<usize> = cuts
+            .iter()
+            .filter_map(|&cut| {
+                let unit = units.get(cut)?;
+                (unit.nested_row.is_some()
+                    && cut
+                        .checked_sub(1)
+                        .is_some_and(|previous| units[previous].para_idx == unit.para_idx))
+                .then_some(unit.para_idx)
+            })
+            .collect();
+        let edited = first_edit > 0 && Self::edited_host_orders_nested_lines(cell, first_edit);
+        if !edited && cut_hosts.is_empty() {
             return Ok(frames);
         }
-        let units = self.cell_units(cell, table, styles);
-        for (paragraph, host) in cell.paragraphs.iter().enumerate().skip(first_edit) {
+        for (paragraph, host) in cell.paragraphs.iter().enumerate() {
+            if !(edited && paragraph >= first_edit) && !cut_hosts.contains(&paragraph) {
+                continue;
+            }
             let [Control::Table(child)] = host.controls.as_slice() else {
                 continue;
             };
@@ -21842,17 +21876,40 @@ impl LayoutEngine {
                 .expect("projected child exists")
                 + 1;
             let next = cuts.range(first + 1..end).next().copied().unwrap_or(end);
-            let Some(split) =
-                self.nested_table_split_from_cut_units(cell, table, styles, first, next, paragraph)
-            else {
-                continue;
+            // 편집 없이 실제 컷이 자식 행 경계에 떨어졌으면, 한컴처럼 그 경계에서 닫히는 첫 조각
+            // 높이를 개체 높이로 적는다. 옛 개체 높이는 한컴의 옛 컷을 말하므로 다시 연 문서가
+            // 그 행에서 쪽을 넘긴다. 옛 첫 상자로 닫아 그리던 행은 그 높이를 행 상자로 적어,
+            // 다시 연 문서도 같은 높이로 그리고 개체 높이가 행 경계에서 정확히 닫히게 한다.
+            let row_frame = (!(edited && paragraph >= first_edit))
+                .then(|| units.get(next))
+                .flatten()
+                .filter(|unit| {
+                    unit.nested_table_fragment
+                        .as_ref()
+                        .is_none_or(|fragment| fragment.start_cut.iter().all(|&c| c == 0))
+                })
+                .and_then(|unit| unit.nested_row)
+                .and_then(|row| self.live_opening_fragment_height(child, row));
+            let closed_row = row_frame.and_then(|(_, closed)| closed);
+            let height = if let Some((height, _)) = row_frame {
+                height
+            } else {
+                let Some(split) = self
+                    .nested_table_split_from_cut_units(cell, table, styles, first, next, paragraph)
+                else {
+                    continue;
+                };
+                let Some(cut) = split.recursive_cut else {
+                    continue;
+                };
+                let physical = self.nested_cut_height(
+                    child,
+                    &cut,
+                    styles,
+                    row_physical_band::CutHeight::Occupied,
+                );
+                crate::renderer::px_to_hwpunit(physical, self.dpi).max(0) as u32
             };
-            let Some(cut) = split.recursive_cut else {
-                continue;
-            };
-            let physical =
-                self.nested_cut_height(child, &cut, styles, row_physical_band::CutHeight::Occupied);
-            let height = crate::renderer::px_to_hwpunit(physical, self.dpi).max(0) as u32;
             if height == 0 {
                 continue;
             }
@@ -21897,10 +21954,43 @@ impl LayoutEngine {
                     height,
                     starts,
                     former_starts,
+                    closed_row,
                 },
             )?;
         }
         Ok(frames)
+    }
+
+    /// 앞 `rows`개 행이 지금 배치에서 차지하는 첫 조각 높이(HU)와, 저장 첫 상자 높이로 닫아
+    /// 그리는 행. 닫힌 행은 지금 그리는 높이로 센다.
+    fn live_opening_fragment_height(
+        &self,
+        table: &crate::model::table::Table,
+        rows: usize,
+    ) -> Option<(u32, Option<(usize, i32)>)> {
+        let mut heights: Vec<i64> = table
+            .get_raw_row_heights()
+            .into_iter()
+            .map(i64::from)
+            .collect();
+        let closed = self
+            .render_normalization
+            .borrow()
+            .stored_opening_row_frame(table)
+            .and_then(|frame| {
+                let row = frame.end_row.checked_sub(1)?;
+                Some((row, *frame.row_heights.get(row)?))
+            });
+        if let Some((row, height)) = closed {
+            *heights.get_mut(row)? = i64::from(height);
+        }
+        let opening = heights
+            .get(..rows)
+            .filter(|rows| rows.iter().all(|h| *h > 0))?;
+        let total = i64::from(table.outer_cell_spacing_hu())
+            + opening.iter().sum::<i64>()
+            + i64::from(table.cell_spacing) * i64::try_from(rows.checked_sub(1)?).ok()?;
+        Some((u32::try_from(total).ok()?, closed))
     }
 
     fn is_original_nested_source_line(line: &crate::model::paragraph::LineSeg) -> bool {

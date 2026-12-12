@@ -16,6 +16,8 @@ pub(super) struct CellFrameWriteback {
     pub(super) uncharged_hosts: BTreeSet<usize>,
     pub(super) generated_host_lines: Vec<(usize, usize)>,
     pub(super) preserved_frames: Vec<((usize, usize), (usize, usize))>,
+    /// 중첩 표 행 안 컷의 host 줄, 그 뒤 문단 줄, 실제 컷부터 뒤 문단까지 남은 높이(HU).
+    pub(super) successor_origins: Vec<((usize, usize), (usize, usize), i32)>,
 }
 
 pub(super) fn write_reflowed_nested_source_frames(
@@ -28,6 +30,13 @@ pub(super) fn write_reflowed_nested_source_frames(
             continue;
         };
         child.sync_ctrl_height(frame.height);
+        if let Some((row, height)) = frame.closed_row {
+            for cell in child.cells.iter_mut() {
+                if usize::from(cell.row) == row && cell.row_span == 1 {
+                    cell.height = height as u32;
+                }
+            }
+        }
         for (ci, cell) in child.cells.iter_mut().enumerate() {
             if !frame
                 .starts

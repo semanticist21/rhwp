@@ -3550,6 +3550,8 @@ impl DocumentCore {
                             storage,
                         )?;
                         let mut preserved_frames = Vec::new();
+                        let mut successor_origins = Vec::new();
+                        let mut unit_heights: Option<Vec<f64>> = None;
                         let generated_host_lines =
                             generated_block_host_lines_with_storage(cell, &anchors, storage)?;
                         let mut resets: Vec<(usize, usize)> = storage.vec(units.len())?;
@@ -3585,16 +3587,46 @@ impl DocumentCore {
                                             CellUnitLineAnchor::Opens(p, l) => Some((*p, *l)),
                                             _ => None,
                                         });
-                                    let following = anchors[*unit..].iter().find_map(|a| match a {
-                                        CellUnitLineAnchor::Opens(p, l) => Some((*p, *l)),
-                                        _ => None,
-                                    });
-                                    if let (Some(start), Some(end)) = (preceding, following) {
+                                    let following =
+                                        anchors[*unit..].iter().enumerate().find_map(|(i, a)| {
+                                            match a {
+                                                CellUnitLineAnchor::Opens(p, l) => {
+                                                    Some((*unit + i, (*p, *l)))
+                                                }
+                                                _ => None,
+                                            }
+                                        });
+                                    if let (Some(start), Some((following_unit, end))) =
+                                        (preceding, following)
+                                    {
                                         // A recursive cut has no host line at its physical
                                         // start. Preserve the successor's source rewind;
                                         // erasing it also changes the nested frame's extent.
                                         if start < end {
                                             storage.push(&mut preserved_frames, (start, end))?;
+                                            // 그 되감김 값은 한컴이 옛 컷에서 다음 쪽에 남긴 중첩
+                                            // 표 높이다. 컷이 옮겨 갔으면 실제 컷부터 뒤 문단까지의
+                                            // 유닛 높이로 다시 써야 다시 연 문서가 같은 행에서 끊는다.
+                                            let remainder: f64 = unit_heights
+                                                .get_or_insert_with(|| {
+                                                    cut_engine.cell_unit_heights(
+                                                        cell,
+                                                        table,
+                                                        &self.styles,
+                                                    )
+                                                })
+                                                .get(*unit..following_unit)
+                                                .map_or(0.0, |tail| tail.iter().sum());
+                                            storage.push(
+                                                &mut successor_origins,
+                                                (
+                                                    start,
+                                                    end,
+                                                    crate::renderer::px_to_hwpunit(
+                                                        remainder, self.dpi,
+                                                    ),
+                                                ),
+                                            )?;
                                         }
                                     }
                                 }
@@ -3645,6 +3677,7 @@ impl DocumentCore {
                                 uncharged_hosts,
                                 generated_host_lines,
                                 preserved_frames,
+                                successor_origins,
                             },
                         )?;
                     }
@@ -3669,6 +3702,7 @@ impl DocumentCore {
             uncharged_hosts,
             generated_host_lines,
             preserved_frames,
+            successor_origins,
         } in plans
         {
             let Some(Control::Table(table)) = snapshot
@@ -3742,8 +3776,14 @@ impl DocumentCore {
                             {
                                 // 조각 시작 — 원래도 여기서 되감겼으면 그 원점을 그대로 쓰고,
                                 // 아니면 셀-로컬 원점 0 을 쓴다(이 문서의 조각 원점 관행).
+                                // 중첩 표 행 안 컷 뒤의 문단은 실제 컷이 남긴 높이를 원점으로 쓴다
+                                // (같은 표 안 컷이 여럿이면 마지막 컷).
                                 if stored < previous_stored {
-                                    stored
+                                    successor_origins
+                                        .iter()
+                                        .rev()
+                                        .find(|(_, end, _)| *end == (cell_para_idx, line_idx))
+                                        .map_or(stored, |(_, _, origin)| *origin)
                                 } else {
                                     0
                                 }
@@ -3784,6 +3824,12 @@ impl DocumentCore {
             let Some(original_cell) = original_table.cells.get(cell_idx) else {
                 continue;
             };
+            // 뒤 문단 원점을 실제 컷으로 다시 쓴 중첩 표 host 줄은 그 프레임이 다시 맞으므로
+            // 저장 줄로 남긴다(생성 줄로 표시하면 HWPX가 줄을 빼고, 다시 연 문서가 host에서 쪽을 연다).
+            let generated_host_lines: Vec<(usize, usize)> = generated_host_lines
+                .into_iter()
+                .filter(|line| !successor_origins.iter().any(|(start, _, _)| start == line))
+                .collect();
             mark_generated_host_lines(cell, original_cell, &generated_host_lines);
         }
 
