@@ -550,7 +550,7 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
             "contraption" | "conglomeration" | "contestation" | "discrimination"
             | "discrepation" => &[3, 7],
             "misinterpretation" | "consignation" => &[3, 8],
-            "misorganization" => &[2, 7, 9, 11],
+            "misorganization" | "misorganisation" => &[2, 7, 9, 11],
             "misordination" => &[2, 7, 9],
             "subsidization" | "discoloration" | "disparation" | "continuation" | "consecration"
             | "confederation" | "conspiration" => &[3],
@@ -659,6 +659,76 @@ fn english_prefixed_ending(base: &str) -> &'static [usize] {
     }
 }
 
+// 한컴에서 organize와 organise는 과거형과 진행형의 경계가 다를 수 있다.
+// 복수형과 3인칭 단수의 s를 떼기 전에 접두사와 어미를 함께 본다.
+fn english_organize_breaks(word: &str) -> &'static [usize] {
+    let Some((prefix, spelling)) = word.split_once("organi") else {
+        return &[];
+    };
+    let Some(ending) = spelling.strip_prefix(['s', 'z']) else {
+        return &[];
+    };
+    if !matches!(
+        ending,
+        "ation" | "ations" | "ational" | "ationally" | "e" | "es" | "er" | "ers" | "ed" | "ing"
+    ) {
+        return &[];
+    }
+    match (prefix, ending) {
+        ("", "ed") if spelling == "zed" => &[2],
+        ("", "ing") => &[2, 5, 7],
+        ("", _) => &[2, 5],
+        ("re", "ed") if spelling == "sed" => &[2, 4, 7],
+        ("re", "ed") => &[2, 4],
+        ("re", "ing") if spelling == "zing" => &[2, 7, 9],
+        ("re" | "in" | "un", "ing") => &[2, 9],
+        ("re" | "in" | "un", "ation" | "ations") => &[2, 10],
+        ("re" | "in" | "un", _) => &[2],
+        ("pre", "ed") if spelling == "sed" => &[3, 5, 8],
+        ("pre", "ed") => &[3, 5],
+        ("dis" | "pre" | "sub", "ing") => &[3, 10],
+        ("pre", "ation" | "ations") => &[3, 11],
+        ("dis" | "pre" | "sub" | "non" | "out", _) => &[3],
+        ("post", "ing") => &[4, 11],
+        ("post", "ation" | "ations") => &[4, 12],
+        ("post", _) => &[4],
+        ("inter", "ation" | "ations") => &[2, 5, 9, 11, 13],
+        ("inter", "ed") if spelling == "sed" => &[2, 5, 7, 10],
+        ("inter", "ed") => &[2, 5, 7],
+        ("inter", "es") if spelling == "ses" => &[2, 5, 9],
+        ("inter", "er" | "ers") => &[2, 5, 10],
+        ("inter", "ing") if spelling == "sing" => &[2, 5, 9, 12],
+        ("inter", "ing") => &[2, 5, 10, 12],
+        ("extra", "ing") => &[2, 5, 12],
+        ("extra", "ation" | "ations") => &[2, 5, 13],
+        ("inter" | "extra" | "super" | "under" | "intra", _) => &[2, 5],
+        ("mis", "ed") if spelling == "sed" => &[2, 5, 8],
+        ("mis", "ed") => &[2, 5],
+        ("mis", "ing") if spelling == "sing" => &[2, 7, 10],
+        ("mis", "ing") => &[2, 8, 10],
+        ("mis", "es") => &[2, 7],
+        ("mis", "e" | "er" | "ers") => &[2, 8],
+        ("mis", _) => &[2, 7, 9, 11],
+        ("auto", "ed") if spelling == "sed" => &[2, 6, 9],
+        ("auto", "ed") => &[2, 6],
+        ("auto", "ing") if spelling == "sing" => &[2, 8, 11],
+        ("auto", "ing") => &[2, 9, 11],
+        ("auto", "es") => &[2, 8],
+        ("auto", "e" | "er" | "ers") => &[2, 9],
+        ("auto", _) => &[2, 8, 10, 12],
+        ("de", "ed") if spelling == "zed" => &[4],
+        ("de", "ed" | "er" | "ers") => &[4, 7],
+        ("de", "e") => &[7],
+        ("de", "es") => &[4, 6],
+        ("de", "ing") if spelling == "sing" => &[4, 6, 9],
+        ("de", "ing") => &[7, 9],
+        ("de", _) => &[4, 6, 8, 10],
+        ("trans", _) => &[5],
+        ("anti", _) => &[2, 4],
+        _ => &[],
+    }
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
@@ -739,16 +809,15 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "anticipating" => &[2, 6, 9],
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
-        "organized" | "organised" => &[2],
-        "organizing" | "organising" => &[2, 5, 7],
-        "organic" | "organize" | "organise" | "organizer" | "organiser" | "organization"
-        | "organisation" | "organizational" | "organisational" | "organizationally"
-        | "organisationally" => &[2, 5],
+        "organic" => &[2, 5],
         "nationalization" | "nationalisation" => &[2, 6, 8, 9, 11],
         "internationalization" | "internationalisation" => &[2, 5, 11, 13, 14, 16],
         "denationalization" | "denationalisation" => &[2, 4, 8, 10, 11, 13],
         "renationalization" | "renationalisation" => &[2, 8, 10, 11, 13],
-        _ => english_prefixed_ending(base),
+        _ => match english_prefixed_ending(base) {
+            [] if (8..=21).contains(&word.len()) => english_organize_breaks(word),
+            other => other,
+        },
     };
     // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
     // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
