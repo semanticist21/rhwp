@@ -193,6 +193,135 @@ fn text_art_shares_the_shape_brush_across_glyphs_after_reopen() {
     }
 }
 
+fn color_columns(format: image::ImageFormat) -> Vec<u8> {
+    let colors = [[255_u8, 0, 0], [255, 255, 0], [0, 0, 255], [0, 255, 0]];
+    let picture = image::RgbImage::from_fn(128, 40, |x, _| image::Rgb(colors[(x / 32) as usize]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn text_art_picture_spans_all_letters_before_and_after_reopen() {
+    let png = color_columns(image::ImageFormat::Png);
+    for (mode, aspect) in [("fitToSize", "none"), ("zoom", "xMidYMid meet")] {
+        let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+        let id = core.register_image_data_native(&png, "png");
+        let (p, c) = edit_art_shape(
+            &mut core,
+            &format!(r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"{mode}"}}"#),
+        );
+        core.set_text_art_native(0, p, c, r#"{"text":"HHHHHHHH","shape":42}"#)
+            .unwrap();
+        let check = |doc: &DocumentCore| {
+            let fill = text_art(doc).drawing.fill.image.unwrap();
+            assert_eq!(
+                doc.get_bin_data_image_data_native(fill.bin_data_id)
+                    .unwrap(),
+                png
+            );
+            let svg = doc.render_page_svg_native(0).unwrap();
+            let xml = roxmltree::Document::parse(&svg).unwrap();
+            let mut pictures = xml.descendants().filter(|n| n.has_tag_name("image"));
+            let picture = pictures.next().unwrap();
+            assert!(pictures.next().is_none(), "글자마다 그림을 복제하지 않는다");
+            assert_eq!(picture.attribute("preserveAspectRatio"), Some(aspect));
+            let base = picture
+                .ancestors()
+                .find(|n| n.has_tag_name("pattern"))
+                .unwrap();
+            assert!(base.ancestors().any(|n| n.has_tag_name("defs")));
+            let target = format!("#{}", base.attribute("id").unwrap());
+            let width: f64 = picture.attribute("width").unwrap().parse().unwrap();
+            let mut columns = Vec::new();
+            for glyph in xml
+                .descendants()
+                .filter(|n| n.has_tag_name("text") && n.text() == Some("H"))
+            {
+                let key = glyph
+                    .attribute("fill")
+                    .unwrap()
+                    .strip_prefix("url(#")
+                    .unwrap()
+                    .strip_suffix(')')
+                    .unwrap();
+                let pat = xml
+                    .descendants()
+                    .find(|n| n.attribute("id") == Some(key))
+                    .unwrap();
+                assert_eq!(pat.attribute("href"), Some(target.as_str()));
+                let t = pat
+                    .attribute("patternTransform")
+                    .unwrap()
+                    .parse::<svgtypes::Transform>()
+                    .unwrap();
+                // 한컴 12.30에서 네 칸 그림 한 장의 각 칸이 H 두 글자씩 채운다.
+                let x = glyph.attribute("x").unwrap().parse::<f64>().unwrap() - t.e;
+                let y = glyph.attribute("y").unwrap().parse::<f64>().unwrap() - t.f;
+                let image_x = (t.d * x - t.c * y) / (t.a * t.d - t.b * t.c);
+                columns.push((4. * image_x / width).floor() as i32);
+            }
+            assert_eq!(columns, [0, 0, 1, 1, 2, 2, 3, 3]);
+        };
+        check(&core);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
+#[test]
+fn text_art_picture_keeps_shadow_and_stroke_separate_and_clears_on_edit() {
+    let mut core = DocumentCore::from_bytes(&fixture("inflate_shadow.hwpx")).unwrap();
+    for (format, ext) in [
+        (image::ImageFormat::Jpeg, "jpg"),
+        (image::ImageFormat::Bmp, "bmp"),
+    ] {
+        let id = core.register_image_data_native(&color_columns(format), ext);
+        edit_art_shape(
+            &mut core,
+            &format!(
+                r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize","imageBrightness":23,"imageEffect":1,"fillAlpha":102,"lineType":1,"borderWidth":120,"borderColor":255}}"#,
+            ),
+        );
+        let svg = core.render_page_svg_native(0).unwrap();
+        // 그림 효과가 도형과 같은 경로를 거쳐 색이 보정된 PNG로 나온다.
+        assert!(svg.contains("data:image/png;base64,"));
+        let glyphs: Vec<_> = svg.lines().filter(|s| s.contains(">내</text>")).collect();
+        assert_eq!(glyphs.len(), 2);
+        assert!(glyphs[0].contains(r##"fill="#000000""##));
+        assert!(
+            glyphs[1].contains(r#"fill="url(#art"#) && glyphs[1].contains(r#"fill-opacity="0.6""#)
+        );
+        assert!(glyphs[1].contains(r##"stroke="#ff0000""##));
+        edit_art_shape(&mut core, r#"{"fillType":"solid","fillBgColor":65280}"#);
+        let svg = core.render_page_svg_native(0).unwrap();
+        assert!(!svg.contains("<image"));
+        assert!(svg
+            .lines()
+            .rfind(|s| s.contains(">내</text>"))
+            .unwrap()
+            .contains(r##"fill="#00ff00""##));
+    }
+}
+
+#[test]
+fn text_art_unavailable_picture_keeps_foreground_visible() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let id = core.register_image_data_native(b"invalid", "png");
+    edit_art_shape(
+        &mut core,
+        &format!(r#"{{"fillType":"image","imageBinDataId":{id},"imageFillMode":"fitToSize"}}"#),
+    );
+    let svg = core.render_page_svg_native(0).unwrap();
+    assert!(!svg.contains("<image"));
+    let glyph = svg.lines().find(|s| s.contains(">내</text>")).unwrap();
+    assert!(glyph.contains(r##"fill="#"##), "{glyph}");
+}
+
 #[test]
 fn text_art_gradient_follows_post_layout_translation() {
     use rhwp::renderer::render_tree::{PageRenderTree, RenderNode};

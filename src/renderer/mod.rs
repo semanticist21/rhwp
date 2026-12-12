@@ -1089,7 +1089,7 @@ pub struct GradientFillInfo {
     pub positions: Vec<f64>,
 }
 
-/// 글맵시의 그러데이션은 도형 좌표에, 무늬는 쪽 좌표에 맞춘다.
+/// 글맵시의 그림과 그러데이션은 도형 좌표에, 무늬는 쪽 좌표에 맞춘다.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextArtPaint {
     brush: Option<std::sync::Arc<TextArtBrush>>,
@@ -1100,8 +1100,31 @@ pub struct TextArtPaint {
     center: (f64, f64),
 }
 
+/// 도형 채우기가 사용하는 그림 속성만 비교한다. 글자마다 이미지 바이트를 복제하지 않는다.
+#[derive(Debug)]
+struct TextArtImage(render_tree::ImageNode);
+
+impl PartialEq for TextArtImage {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (&self.0, &other.0);
+        std::ptr::eq(self, other)
+            || (a.bin_data_id == b.bin_data_id
+                && a.fill_mode == b.fill_mode
+                && a.effect == b.effect
+                && a.brightness == b.brightness
+                && a.contrast == b.contrast
+                && a.data == b.data)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum TextArtBrush {
+    Image {
+        image: Box<TextArtImage>,
+        size: (f64, f64),
+        coverage: (f64, f64, f64, f64),
+        to_page: [f64; 4],
+    },
     Gradient {
         info: GradientFillInfo,
         size: (f64, f64),
@@ -1145,10 +1168,16 @@ impl TextArtPaint {
         cy: f64,
     ) -> [f64; 6] {
         let [a, b, c, d, e, f] = match self.brush.as_deref() {
-            Some(TextArtBrush::Gradient {
-                to_page: [a, b, c, d],
-                ..
-            }) => {
+            Some(
+                TextArtBrush::Image {
+                    to_page: [a, b, c, d],
+                    ..
+                }
+                | TextArtBrush::Gradient {
+                    to_page: [a, b, c, d],
+                    ..
+                },
+            ) => {
                 let (x, y) = self.center;
                 [*a, *b, *c, *d, -a * x - c * y, -b * x - d * y]
             }

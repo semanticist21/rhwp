@@ -207,6 +207,32 @@ fn connector_quarter_ellipse(from: (f64, f64), corner: (f64, f64), to: (f64, f64
     PathCommand::CurveTo(c1x, c1y, c2x, c2y, to.0, to.1)
 }
 
+/// 글맵시와 일반 도형의 그림 채우기는 같은 색조·효과를 적용한다.
+fn image_fill_node(
+    img_fill: &crate::model::style::ImageFill,
+    image_data: Option<Vec<u8>>,
+    original_size: Option<(f64, f64)>,
+) -> ImageNode {
+    // [#6895] `ImageNode` 는 화면 순서를, `ImageFill` 은 이진 순서를 담는다.
+    // HWPX 파서가 `hc:img` 를 정규화하게 되었으므로(그 전에는 이 축만 안 했다)
+    // 여기서 되돌린다. HWP5·HWP3 도형 채움은 종전부터 이진 순서였고 이 자리가
+    // 맞바꾸지 않아 색조가 반대로 그려지고 있었다.
+    let (img_bright, img_contrast) = img_fill.display_brightness_contrast();
+    ImageNode {
+        fill_mode: Some(img_fill.fill_mode),
+        original_size,
+        brightness: img_bright,
+        contrast: img_contrast,
+        effect: match img_fill.effect {
+            1 => crate::model::image::ImageEffect::GrayScale,
+            2 => crate::model::image::ImageEffect::BlackWhite,
+            3 => crate::model::image::ImageEffect::Pattern8x8,
+            _ => crate::model::image::ImageEffect::RealPic,
+        },
+        ..ImageNode::new(img_fill.bin_data_id, image_data)
+    }
+}
+
 /// 글상자에 공백이 아닌 실제 텍스트가 한 글자라도 있는지.
 /// 그림을 원래 크기로 상자 안 한 자리에 놓는 채우기 모드.
 fn is_placement_fill_mode(mode: crate::model::style::ImageFillMode) -> bool {
@@ -2104,6 +2130,7 @@ impl LayoutEngine {
                     BoundingBox::new(0.0, 0.0, ow, oh),
                     axes,
                     Default::default(),
+                    bin_data_content,
                 ) {
                     let (cx, cy) = transform_pt(
                         glyph.bbox.x + glyph.bbox.width / 2.0,
@@ -2690,6 +2717,7 @@ impl LayoutEngine {
                         node.bbox,
                         [1., 0., 0., 1.],
                         transform,
+                        bin_data_content,
                     ) {
                         let id = tree.next_id();
                         node.children.push(RenderNode::new(
@@ -4265,26 +4293,9 @@ impl LayoutEngine {
                 });
 
                 let img_id = tree.next_id();
-                // [#6895] `ImageNode` 는 화면 순서를, `ImageFill` 은 이진 순서를 담는다.
-                // HWPX 파서가 `hc:img` 를 정규화하게 되었으므로(그 전에는 이 축만 안 했다)
-                // 여기서 되돌린다. HWP5·HWP3 도형 채움은 종전부터 이진 순서였고 이 자리가
-                // 맞바꾸지 않아 색조가 반대로 그려지고 있었다.
-                let (img_bright, img_contrast) = img_fill.display_brightness_contrast();
                 let img_node = RenderNode::new(
                     img_id,
-                    RenderNodeType::Image(ImageNode {
-                        fill_mode: Some(img_fill.fill_mode),
-                        original_size,
-                        brightness: img_bright,
-                        contrast: img_contrast,
-                        effect: match img_fill.effect {
-                            1 => crate::model::image::ImageEffect::GrayScale,
-                            2 => crate::model::image::ImageEffect::BlackWhite,
-                            3 => crate::model::image::ImageEffect::Pattern8x8,
-                            _ => crate::model::image::ImageEffect::RealPic,
-                        },
-                        ..ImageNode::new(bin_data_id, image_data)
-                    }),
+                    RenderNodeType::Image(image_fill_node(img_fill, image_data, original_size)),
                     BoundingBox::new(base_x, base_y, w, h),
                 );
                 parent.children.push(img_node);

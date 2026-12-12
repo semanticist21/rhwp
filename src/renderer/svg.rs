@@ -1909,7 +1909,7 @@ impl SvgRenderer {
         id
     }
 
-    /// 무늬 타일이나 그러데이션의 색 구간은 한 번만 내고 글자마다 역변환만 다르게 둔다.
+    /// 채우기 원본은 한 번만 내고 글자마다 역변환만 다르게 둔다.
     fn text_art_color(
         &mut self,
         placement: &super::TextArtPaint,
@@ -1929,6 +1929,23 @@ impl SvgRenderer {
             id.clone()
         } else {
             let id = match fill.as_ref() {
+                TextArtBrush::Image {
+                    image,
+                    size: (w, h),
+                    coverage: (x, y, tw, th),
+                    ..
+                } => {
+                    // SVG 무늬는 되풀이된다. 틀을 넘는 글자에는 그림이 다시 나오지 않도록
+                    // 타일에 투명 여백을 두고, 원본은 도형의 같은 자리에 한 번만 그린다.
+                    let id = format!("artimg{}", self.next_clip_id());
+                    let _ = write!(
+                        self.output,
+                        r#"<defs><pattern id="{id}" patternUnits="userSpaceOnUse" x="{x}" y="{y}" width="{tw}" height="{th}" viewBox="{x} {y} {tw} {th}">"#
+                    );
+                    self.render_image_node(&image.0, &BoundingBox::new(0., 0., *w, *h));
+                    self.output.push_str("</pattern></defs>\n");
+                    id
+                }
                 TextArtBrush::Gradient {
                     info,
                     size: (w, h),
