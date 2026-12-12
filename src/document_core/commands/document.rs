@@ -3675,7 +3675,7 @@ impl DocumentCore {
             nested_frames,
             resets,
             uncharged_hosts,
-            generated_host_lines,
+            mut generated_host_lines,
             preserved_frames,
         } in plans
         {
@@ -3709,7 +3709,10 @@ impl DocumentCore {
             // 표시는 HWP5 원본에만 서므로 HWPX 원본의 줄 넣기·셀 합치기는 표의 재흐름 표시로 본다.
             let session_edited = self.effective_layout_profile().session_edited();
             if (!write_parent_frames && !body_shift && !session_edited && !edited_table)
-                || resets.is_empty()
+                || (resets.is_empty()
+                    && !nested_frames
+                        .iter()
+                        .any(|frame| frame.continuation_height.is_some()))
             {
                 continue;
             }
@@ -3750,8 +3753,26 @@ impl DocumentCore {
                             {
                                 // 조각 시작 — 원래도 여기서 되감겼으면 그 원점을 그대로 쓰고,
                                 // 아니면 셀-로컬 원점 0 을 쓴다(이 문서의 조각 원점 관행).
+                                // 중첩 표 행 안 컷 뒤의 문단은 실제 컷이 남긴 높이를 원점으로 쓴다
+                                // (같은 표 안 컷이 여럿이면 마지막 컷).
                                 if stored < previous_stored {
-                                    stored
+                                    let continuation =
+                                        preserved_frames.iter().find_map(|&(start, end)| {
+                                            if end != (cell_para_idx, line_idx) {
+                                                return None;
+                                            }
+                                            let frame = nested_frames
+                                                .iter()
+                                                .find(|frame| frame.paragraph == start.0)?;
+                                            Some((start, frame.continuation_height?))
+                                        });
+                                    if let Some((start, height)) = continuation {
+                                        // 자식 표와 뒤 문단을 함께 고친 줄만 저장 원본으로 남긴다.
+                                        generated_host_lines.retain(|line| *line != start);
+                                        height
+                                    } else {
+                                        stored
+                                    }
                                 } else {
                                     0
                                 }

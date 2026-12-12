@@ -121,11 +121,6 @@ const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
         "문단 8 줄 좌표가 되돌리기 전과 다르다",
     ),
     (
-        "samples/issue1949_giant_cell_nested_tables_perf.hwpx",
-        "줄 넣기 뒤",
-        "거대 셀 중첩 표: 쪽 수 화면 115 · HWP 저장본 116 · HWPX 저장본 116(고치는 중)",
-    ),
-    (
         "samples/issue2808_single_table_form_physical_ladder.hwpx",
         "본문 편집 되돌린 뒤",
         "쪽 수 되돌릴 상태 1 → 되돌린 화면 2",

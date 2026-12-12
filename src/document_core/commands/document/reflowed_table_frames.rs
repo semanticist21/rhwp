@@ -28,6 +28,13 @@ pub(super) fn write_reflowed_nested_source_frames(
             continue;
         };
         child.sync_ctrl_height(frame.height);
+        if let Some((row, height)) = frame.closed_row {
+            for cell in child.cells.iter_mut() {
+                if usize::from(cell.row) == row && cell.row_span == 1 {
+                    cell.height = height;
+                }
+            }
+        }
         for (ci, cell) in child.cells.iter_mut().enumerate() {
             if !frame
                 .starts
