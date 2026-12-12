@@ -269,3 +269,43 @@ fn prefixed_nouns_keep_the_ending_together_at_a_line_break() {
         }
     }
 }
+
+#[test]
+fn compound_prefixes_keep_the_rest_of_the_word_together() {
+    // 한컴 12.30에서 줄의 남은 너비를 한 글자씩 늘려 확인한 접두사와 접미사 경계.
+    for (word, available, left) in [
+        ("overdo", 5, "over"),
+        ("overt", 4, ""),
+        ("overestimate", 10, "over"),
+        ("overinvestment", 12, "overinvest"),
+        ("microprocessor", 4, "mi"),
+        ("microprocessor", 11, "micro"),
+        ("microbes", 7, "mi"),
+        ("microscopically", 14, "microscopi"),
+        ("multimedia", 4, "mul"),
+        ("multimedia", 9, "multi"),
+        ("multinationals", 13, "multina"),
+        ("multidimensional", 12, "multidimen"),
+        ("Multimedia", 9, ""),
+        ("overestimate.", 10, ""),
+    ] {
+        let text = format!("aaaa {word} end");
+        let doc = fixture(&text, 5 + available, 1);
+        let lines = rows(&doc);
+        let first = if left.is_empty() {
+            "aaaa".to_string()
+        } else {
+            format!("aaaa {left}-")
+        };
+        assert_eq!(lines[0].1, first, "{word}, {available}");
+        assert_eq!(lines[1].0, (5 + left.len()) as u64);
+        assert_eq!(doc.document().sections[0].paragraphs[0].text, text);
+        for hwpx in [false, true] {
+            assert_eq!(
+                rows(&reopen(&doc, hwpx)),
+                lines,
+                "{word}, {available}, hwpx={hwpx}"
+            );
+        }
+    }
+}

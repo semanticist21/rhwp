@@ -509,8 +509,7 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
         2
     } else {
         [
-            "inter", "super", "under", "trans", "post", "over", "non", "mis", "sub", "con", "dis",
-            "in",
+            "inter", "super", "under", "trans", "post", "non", "mis", "sub", "con", "dis", "in",
         ]
         .into_iter()
         .find(|part| word.starts_with(part))?
@@ -524,14 +523,35 @@ fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     Some((prefix, limit))
 }
 
+// 한컴 12.30에서 over-estimate, mi-cro-computer, mul-ti-media는 접두사
+// 뒤에 붙은 낱말을 한 줄에 둔다. 일부 접미사 앞에서는 한 번 더 나눈다.
+fn english_compound_breaks(word: &str) -> Option<(&'static [usize], Option<usize>)> {
+    let prefix: &[usize] = if word.starts_with("over") && word != "overtly" {
+        &[4]
+    } else if word.starts_with("micro") && !word.starts_with("microbe") {
+        &[2, 5]
+    } else if word.starts_with("multi") {
+        &[3, 5]
+    } else {
+        return None;
+    };
+    let base = word.strip_suffix('s').unwrap_or(word);
+    let suffix = ["tional", "sional", "ment", "cally"]
+        .into_iter()
+        .find_map(|ending| base.strip_suffix(ending))
+        .map(str::len)
+        .filter(|&at| at > *prefix.last().unwrap());
+    Some((prefix, suffix))
+}
+
 /// 영어 하이픈 줄 나눔(문단 영어 줄 나눔 값 1)에서 소문자 낱말 안의 음절 자리 `p`
 /// (`chars[p]` 앞에서 끊는다)를 차례로 넘긴다. `start..end` 안의 자리만 넘긴다.
 ///
 /// 한컴 12.30 Mac 실측(47낱말을 너비마다 늘어놓은 견본, LINE_SEG bit 19가 선 줄)을 따른다.
 /// 대문자로 시작하거나 대문자가 섞인 낱말, 여는 괄호·따옴표 뒤 낱말, 마침표·작은따옴표·
 /// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
-/// 붙은 낱말은 나눈다. 앞 2글자·뒤 3글자 안에서는 끊지 않는다. 음절 자리는 TeX 미국 영어
-/// 패턴(`hypher`)이 정한다.
+/// 붙은 낱말은 나눈다. TeX 미국 영어 패턴(`hypher`)은 앞 2글자·뒤 3글자를 남긴다.
+/// 접두사 자리에서는 한컴처럼 뒤에 두 글자만 남아도 나눈다.
 // ponytail: 한컴 고유 음절 사전과는 다르다(예: 한컴 `internationali-zation`, TeX에 없는 자리).
 // 한컴이 저장한 줄은 bit 19로 그대로 그리므로, 차이는 우리가 새로 나눈 줄에만 남는다.
 pub(crate) fn for_each_english_syllable_break(
@@ -567,6 +587,15 @@ pub(crate) fn for_each_english_syllable_break(
                 *slot = *c as u8;
             }
             let word = std::str::from_utf8(&buf[..b - a]).expect("ASCII 소문자");
+            if let Some((prefix, suffix)) = english_compound_breaks(word) {
+                for offset in prefix.iter().copied().chain(suffix) {
+                    if offset + 2 <= word.len() && a + offset < end {
+                        emit(a + offset);
+                    }
+                }
+                a = b;
+                continue;
+            }
             let ending = english_noun_ending(word);
             let mut last_break = end - 1;
             let mut p = a;
