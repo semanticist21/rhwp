@@ -1008,9 +1008,6 @@ fn split_overlay_body_bottom(doc: &Document, index: usize, dpi: f64) -> Option<f
     use crate::model::control::Control;
     use crate::model::page::PageAreas;
     use crate::model::paragraph::ColumnBreakType;
-    if !doc.hwpx_origin_keeps_source_lines() {
-        return None;
-    }
     let page = |i: usize| {
         let section = doc.sections.get(i)?;
         let first = section.paragraphs.first()?;
@@ -1025,6 +1022,11 @@ fn split_overlay_body_bottom(doc: &Document, index: usize, dpi: f64) -> Option<f
     if page(index)?.layout_paper_size() != original.layout_paper_size()
         || page(index + 1)?.layout_paper_size() != original.layout_paper_size()
     {
+        return None;
+    }
+    // HWP를 다시 HWPX로 쓰면 /RhwpHwpxOrigin=2 스트림은 사라져도 구역은
+    // 나뉜 채다. 두 형식 모두 HWPX 저장 줄을 따를 때만 같은 아래끝을 쓴다.
+    if !doc.layout_profile().hwpx_stored_layout() || doc.hwpx_origin_hwp_line_rules().is_some() {
         return None;
     }
     Some(crate::renderer::hwpunit_to_px(
