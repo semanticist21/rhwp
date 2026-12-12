@@ -16,7 +16,7 @@ pub(crate) use super::image_resolver::{
 use super::pua_oldhangul::map_pua_old_hangul;
 use super::render_tree::{
     BoundingBox, FormObjectNode, ImageNode, PageBackgroundImage, PageRenderTree, PathNode,
-    RenderNode, RenderNodeType, ShapeTransform, LEGACY_IMAGE_WATERMARK_OPACITY,
+    RenderNode, RenderNodeType, ShapeTransform, TextRunNode, LEGACY_IMAGE_WATERMARK_OPACITY,
     REAL_PICTURE_WATERMARK_FILL_OPACITY, REAL_PICTURE_WATERMARK_PAGE_OPACITY,
 };
 use super::{
@@ -162,6 +162,7 @@ pub struct SvgRenderer {
     defs: Vec<String>,
     /// 그라데이션 ID 카운터
     gradient_counter: u32,
+    text_art_def: Option<(std::sync::Arc<super::TextArtBrush>, String)>,
     /// 클립/패턴 ID 카운터
     clip_counter: u32,
     /// <defs> 삽입 위치 (begin_page 후 기록)
@@ -407,6 +408,7 @@ impl SvgRenderer {
             output: Default::default(),
             defs: Vec::new(),
             gradient_counter: 0,
+            text_art_def: None,
             clip_counter: 0,
             defs_insert_pos: 0,
             width: 0.0,
@@ -1026,7 +1028,13 @@ impl SvgRenderer {
                     // 회전 텍스트: bbox 중앙에 중앙 정렬 후 회전
                     let cx = node.bbox.x + node.bbox.width / 2.0;
                     let cy = node.bbox.y + node.bbox.height / 2.0;
-                    let color = color_to_svg(run.style.color);
+                    let color = if run.style.text_paint.is_some_and(|p| !p.paint.fill) {
+                        "none".into()
+                    } else if let Some(fill) = &run.style.text_art_fill {
+                        self.text_art_color(fill, run, cx, cy)
+                    } else {
+                        color_to_svg(run.style.color)
+                    };
                     let font_size = run.style.effective_font_size();
                     let font_family = if run.style.font_family.is_empty() {
                         "sans-serif".to_string()
@@ -1040,7 +1048,9 @@ impl SvgRenderer {
                     };
                     let mut attrs = format!("font-family=\"{}\" font-size=\"{}\" fill=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\"",
                         escape_xml(&font_family), font_size, color);
-                    if let Some(w) = faux_bold_stroke_width(&run.style, font_size) {
+                    if let Some(p) = run.style.text_paint {
+                        attrs.push_str(&text_paint_attr(p));
+                    } else if let Some(w) = faux_bold_stroke_width(&run.style, font_size) {
                         attrs.push_str(&faux_bold_stroke_attr(w, &color));
                     } else if run.style.is_visually_bold() {
                         attrs.push_str(" font-weight=\"bold\"");
@@ -1878,6 +1888,51 @@ impl SvgRenderer {
         );
         self.defs.push(def);
         id
+    }
+
+    /// 무늬 타일이나 그러데이션의 색 구간은 한 번만 내고 글자마다 역변환만 다르게 둔다.
+    fn text_art_color(
+        &mut self,
+        placement: &super::TextArtFill,
+        run: &TextRunNode,
+        cx: f64,
+        cy: f64,
+    ) -> String {
+        use super::TextArtBrush;
+        let fill = &placement.brush;
+        let base = if let Some((_, id)) = self
+            .text_art_def
+            .as_ref()
+            .filter(|(prev, _)| std::sync::Arc::ptr_eq(prev, fill))
+        {
+            id.clone()
+        } else {
+            let id = match fill.as_ref() {
+                TextArtBrush::Gradient {
+                    info, size: (w, h), ..
+                } => self.create_gradient_def(info, (0., 0., *w, *h)),
+                TextArtBrush::Pattern(info) => self.create_pattern_def(info),
+            };
+            self.text_art_def = Some((fill.clone(), id.clone()));
+            id
+        };
+        let (tag, attr) = match fill.as_ref() {
+            TextArtBrush::Gradient { info, .. } if info.gradient_type == 2 => {
+                ("radialGradient", "gradientTransform")
+            }
+            TextArtBrush::Gradient { info, .. } if !matches!(info.gradient_type, 3 | 4) => {
+                ("linearGradient", "gradientTransform")
+            }
+            _ => ("pattern", "patternTransform"),
+        };
+        let [a, b, c, d, e, f] = placement.glyph_matrix(run, cx, cy);
+        let (e, f) = (e + cx, f + cy);
+        self.gradient_counter += 1;
+        let id = format!("art{}", self.gradient_counter);
+        self.defs.push(format!(
+            r##"<{tag} id="{id}" href="#{base}" {attr}="matrix({a} {b} {c} {d} {e} {f})"/>"##
+        ));
+        format!("url(#{id})")
     }
 
     /// ShapeStyle에서 SVG fill 속성 문자열 생성
@@ -3657,6 +3712,7 @@ impl Renderer for SvgRenderer {
         self.defs.clear();
         self.defs_ids.clear();
         self.gradient_counter = 0;
+        self.text_art_def = None;
         self.overlay_para_bounds.clear();
         self.overlay_table_bounds.clear();
         self.overlay_image_bounds.clear();
@@ -3862,15 +3918,16 @@ impl Renderer for SvgRenderer {
                 "font-family=\"{}\" {} fill=\"{}\"{}",
                 escape_xml(selected_family.as_deref().unwrap_or(cluster_font_family)),
                 attrs,
-                if style.text_paint.is_some_and(|p| !p.paint.fill) { "none" } else { fill },
+                if style.text_paint.is_some_and(|p| !p.paint.fill) {
+                    "none"
+                } else {
+                    fill
+                },
                 style.text_paint.map_or_else(
-                    || faux_bold_stroke.map_or_else(String::new, |w| faux_bold_stroke_attr(w, fill)),
-                    |p| format!(" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"{}\" stroke-miterlimit=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" paint-order=\"fill stroke\"{}",
-                        color_to_svg(p.paint.stroke_color), if p.width == 0.0 { 1.0 } else { p.width },
-                        match p.paint.line_join { 1 => "round", 2 => "bevel", _ => "miter" },
-                        f64::from(p.paint.miter_limit_milli) / 1000.0,
-                        f64::from(p.paint.fill_alpha) / 255.0, f64::from(p.paint.stroke_alpha) / 255.0,
-                        if p.width == 0.0 { " vector-effect=\"non-scaling-stroke\"" } else { "" })),
+                    || faux_bold_stroke
+                        .map_or_else(String::new, |w| faux_bold_stroke_attr(w, fill)),
+                    text_paint_attr
+                ),
             )
         };
 
@@ -4608,6 +4665,15 @@ fn path_bbox(commands: &[PathCommand]) -> (f64, f64, f64, f64) {
         // 점 하나뿐이거나 한 축이 0 인 패스 — 정규화 공간 폴백으로 넘긴다.
         (0.0, 0.0, 0.0, 0.0)
     }
+}
+
+fn text_paint_attr(p: crate::model::text_paint::TextPaintStyle) -> String {
+    format!(" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"{}\" stroke-miterlimit=\"{}\" fill-opacity=\"{}\" stroke-opacity=\"{}\" paint-order=\"fill stroke\"{}",
+                        color_to_svg(p.paint.stroke_color), if p.width == 0.0 { 1.0 } else { p.width },
+                        match p.paint.line_join { 1 => "round", 2 => "bevel", _ => "miter" },
+                        f64::from(p.paint.miter_limit_milli) / 1000.0,
+                        f64::from(p.paint.fill_alpha) / 255.0, f64::from(p.paint.stroke_alpha) / 255.0,
+                        if p.width == 0.0 { " vector-effect=\"non-scaling-stroke\"" } else { "" })
 }
 
 /// `fill` 과 같은 색으로 합성 볼드 획을 준다 — PDF `2 Tr` 과 같은 채움 후 획.

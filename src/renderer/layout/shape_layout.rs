@@ -2095,16 +2095,18 @@ impl LayoutEngine {
                 // 묶음 안 글맵시: 원래 좌표에서 글자를 놓고 글자 가운데·크기를 묶음 변환으로 옮긴다.
                 let art = rect.text_art.as_deref().expect("text_art");
                 let (ow, oh) = (sa.original_width as f64, sa.original_height as f64);
-                let (style, gradient) = drawing_to_shape_style(&rect.drawing, self.dpi);
-                let color = style
-                    .fill_color
-                    .or_else(|| gradient.as_ref().and_then(|g| g.colors.first().copied()))
-                    .unwrap_or(0);
                 let (x0, y0) = transform_pt(0.0, 0.0);
                 let (x1, y1) = transform_pt(1000.0, 0.0);
                 let unit = ((x1 - x0).hypot(y1 - y0) / 1000.0).max(1e-6);
                 let turn = (y1 - y0).atan2(x1 - x0).to_degrees();
-                for mut glyph in text_art::layout_text_art(art, color, 0.0, 0.0, ow, oh) {
+                let px = self.dpi / 7200.0;
+                for mut glyph in text_art::layout_text_art(
+                    art,
+                    &rect.drawing,
+                    self.dpi,
+                    BoundingBox::new(0.0, 0.0, ow, oh),
+                    [a * px, c * px, b * px, d * px],
+                ) {
                     let (cx, cy) = transform_pt(
                         glyph.bbox.x + glyph.bbox.width / 2.0,
                         glyph.bbox.y + glyph.bbox.height / 2.0,
@@ -2667,15 +2669,8 @@ impl LayoutEngine {
                 } else {
                     render_h
                 };
-                // 글상자의 텍스트·채우기와 선의 가시성은 별개다.
-                // 그룹 자식도 원본의 명시된 SOLID/NONE을 그대로 소비한다.
-                let (style, gradient) = drawing_to_shape_style(&rect.drawing, self.dpi);
                 // 글맵시: 상자는 그리지 않고(선택·변환만 맡는다) 채우기 색으로 글자를 놓는다.
                 if let Some(art) = rect.text_art.as_deref() {
-                    let color = style
-                        .fill_color
-                        .or_else(|| gradient.as_ref().and_then(|g| g.colors.first().copied()))
-                        .unwrap_or(0);
                     let node_id = tree.next_id();
                     let mut node = RenderNode::new(
                         node_id,
@@ -2692,7 +2687,11 @@ impl LayoutEngine {
                         BoundingBox::new(render_x, render_y, render_w, render_h),
                     );
                     for glyph in text_art::layout_text_art(
-                        art, color, render_x, render_y, render_w, render_h,
+                        art,
+                        &rect.drawing,
+                        self.dpi,
+                        node.bbox,
+                        [1., 0., 0., 1.],
                     ) {
                         let id = tree.next_id();
                         node.children.push(RenderNode::new(
@@ -2704,6 +2703,9 @@ impl LayoutEngine {
                     parent.children.push(node);
                     return;
                 }
+                // 글상자의 텍스트·채우기와 선의 가시성은 별개다.
+                // 그룹 자식도 원본의 명시된 SOLID/NONE을 그대로 소비한다.
+                let (style, gradient) = drawing_to_shape_style(&rect.drawing, self.dpi);
                 let round_px = if rect.round_rate > 0 {
                     // 한컴 곡률 50%는 반원이다. 짧은 변의 절반이 반지름이며,
                     // 백분율을 적용한 뒤 다시 2로 나누면 50%도 둥근 모서리에 그친다.

@@ -5,11 +5,13 @@
 //! 틀은 개체 상자를 0~1로 둔 윗선 T(u)·아랫선 B(u)이고, 글자 칸은 T와 B 사이를
 //! 줄 수만큼 나눈 띠다.
 
-use crate::model::shape::TextArt;
+use crate::model::shape::{DrawingObjAttr, TextArt};
+use crate::model::style::FillType;
+use crate::model::text_paint::TextPaint;
 use crate::model::ColorRef;
 use crate::renderer::layout::text_measurement::estimate_text_width;
 use crate::renderer::render_tree::{BoundingBox, FieldMarkerType, TextRunNode};
-use crate::renderer::TextStyle;
+use crate::renderer::{TextArtBrush, TextArtFill, TextStyle};
 use std::f64::consts::PI;
 
 type Pt = (f64, f64);
@@ -121,16 +123,55 @@ pub(crate) struct TextArtGlyph {
 /// 개체 상자(x, y, w, h, px)에 글맵시 글자들을 놓는다. 그림자가 있으면 그림자 글자를 먼저 낸다.
 pub(crate) fn layout_text_art(
     art: &TextArt,
-    color: ColorRef,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+    drawing: &DrawingObjAttr,
+    dpi: f64,
+    bbox: BoundingBox,
+    to_page: [f64; 4],
 ) -> Vec<TextArtGlyph> {
+    let (x, y, w, h) = (bbox.x, bbox.y, bbox.width, bbox.height);
     let lines: Vec<&str> = art.text.split('\n').collect();
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
+    let (shape, gradient) = super::drawing_to_shape_style(drawing, dpi);
+    let color = gradient
+        .as_ref()
+        .and_then(|g| g.colors.first().copied())
+        .or(shape.fill_color)
+        .or_else(|| shape.pattern.as_ref().map(|p| p.background_color))
+        .unwrap_or(0);
+    // 채우기 없음으로 바꿔도 이전 단색 정보가 남아 있을 수 있다.
+    let fill = match drawing.fill.fill_type {
+        FillType::None => false,
+        FillType::Solid => shape.fill_color.is_some() || shape.pattern.is_some(),
+        _ => true,
+    };
+    let paint = (shape.stroke_color.is_some() || !fill || drawing.fill.alpha != 0).then(|| {
+        TextPaint {
+            fill,
+            width_mpt: (shape.stroke_width * 72_000.0 / dpi).round() as u32,
+            stroke_color: shape.stroke_color.unwrap_or(0) & 0x00ff_ffff,
+            fill_alpha: 255 - drawing.fill.alpha,
+            stroke_alpha: shape.stroke_color.map_or(0, |_| 255 - shape.stroke_alpha),
+            line_join: 1,
+            miter_limit_milli: 4000,
+        }
+        .at_dpi(dpi)
+    });
+    let brush = match drawing.fill.fill_type {
+        FillType::Gradient => {
+            gradient
+                .filter(|g| g.colors.len() >= 2)
+                .map(|g| TextArtBrush::Gradient {
+                    info: *g,
+                    size: (w, h),
+                    to_page,
+                })
+        }
+        FillType::Solid => shape.pattern.map(TextArtBrush::Pattern),
+        _ => None,
+    }
+    .map(std::sync::Arc::new);
     // 기준 글꼴 크기에서 글자 폭을 재고 틀에 맞춰 늘인다.
     let base = 100.0;
     let style = TextStyle {
@@ -229,7 +270,7 @@ pub(crate) fn layout_text_art(
             } else {
                 1.0
             };
-            let mut glyph = |cx: f64, cy: f64, color: ColorRef| {
+            let glyph = |cx: f64, cy: f64, color: ColorRef| {
                 let run_style = TextStyle {
                     font_family: art.font_name.clone(),
                     font_size,
@@ -274,7 +315,15 @@ pub(crate) fn layout_text_art(
             if let Some((sx, sy, scolor)) = shadow {
                 shadows.push(glyph(cx + sx, cy + sy, scolor));
             }
-            main.push(glyph(cx, cy, color));
+            let mut front = glyph(cx, cy, color);
+            front.run.style.text_paint = paint;
+            front.run.style.text_art_fill = brush.as_ref().map(|brush| {
+                std::sync::Arc::new(TextArtFill {
+                    brush: brush.clone(),
+                    center: (cx - bbox.x, cy - bbox.y),
+                })
+            });
+            main.push(front);
         }
     }
     shadows.extend(main);

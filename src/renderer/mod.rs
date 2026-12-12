@@ -363,6 +363,9 @@ pub struct TextStyle {
     pub literal_soft_hyphen: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_paint: Option<crate::model::text_paint::TextPaintStyle>,
+    /// 글자별 장평·기울기와 무관하게 한 개체의 모든 글자가 채우기를 공유한다.
+    #[serde(skip)]
+    pub text_art_fill: Option<std::sync::Arc<TextArtFill>>,
     /// 리터럴 숫자 폭 공백. HWP 고정폭 빈칸 제어 문자와 구분한다.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub literal_figure_space: bool,
@@ -667,7 +670,7 @@ pub struct TextStyle {
     #[serde(skip_serializing)]
     pub ascii_punct_latin: Option<Box<LatinSlotMetrics>>,
 }
-crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, supplemental_metrics, isolated_jamo_font, font_family, font_size, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, hangul2024_layout, modern_hft_triangle_advance, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, latin_slot_gulim_supply, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin, top_underline_raise, char_offset, position_in_box});
+crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, text_art_fill, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, supplemental_metrics, isolated_jamo_font, font_family, font_size, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, hangul2024_layout, modern_hft_triangle_advance, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, latin_slot_gulim_supply, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin, top_underline_raise, char_offset, position_in_box});
 
 /// [#7418] 영문 슬롯의 기본 메트릭 — [`TextStyle::ascii_punct_latin`] 참조.
 #[derive(Debug, Clone, PartialEq)]
@@ -933,6 +936,7 @@ impl Default for TextStyle {
             cell_advance_scale: None,
             extra_dash_advance: 0.0,
             text_paint: None,
+            text_art_fill: None,
             outline_type: 0,
             shadow_type: 0,
             shadow_color: 0x00B2B2B2,
@@ -992,7 +996,7 @@ pub fn screen_pattern_matrix(ctx: [f64; 6]) -> Option<[f64; 4]> {
 }
 
 /// 패턴 채우기 정보
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub struct PatternFillInfo {
     /// HWP 무늬 종류 0~5 (`crate::model::style::HatchStyle`). 0=─, 1=│, 2=＼, 3=／, 4=＋, 5=×
     pub pattern_type: i32,
@@ -1066,7 +1070,7 @@ impl Default for ShapeStyle {
 }
 
 /// 그라데이션 채우기 렌더링 정보
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GradientFillInfo {
     /// 유형 (1: 줄무늬/선형, 2: 원형, 3: 원뿔형, 4: 사각형)
     pub gradient_type: i16,
@@ -1083,6 +1087,51 @@ pub struct GradientFillInfo {
     pub colors: Vec<ColorRef>,
     /// 색상 위치 (0.0~1.0 정규화)
     pub positions: Vec<f64>,
+}
+
+/// 글맵시의 그러데이션은 도형 좌표에, 무늬는 쪽 좌표에 맞춘다.
+#[derive(Debug, PartialEq)]
+pub struct TextArtFill {
+    brush: std::sync::Arc<TextArtBrush>,
+    // 표나 꼬리말이 조판 뒤 옮겨져도 글자와 그러데이션이 함께 움직이도록 도형 안의 위치를 둔다.
+    center: (f64, f64),
+}
+
+#[derive(Debug, PartialEq)]
+enum TextArtBrush {
+    Gradient {
+        info: GradientFillInfo,
+        size: (f64, f64),
+        to_page: [f64; 4],
+    },
+    Pattern(PatternFillInfo),
+}
+
+impl TextArtFill {
+    /// 글자 중심을 원점으로 한 글꼴 좌표로 채우기 좌표를 옮긴다.
+    pub(crate) fn glyph_matrix(
+        &self,
+        run: &render_tree::TextRunNode,
+        cx: f64,
+        cy: f64,
+    ) -> [f64; 6] {
+        let [a, b, c, d, e, f] = match self.brush.as_ref() {
+            TextArtBrush::Gradient {
+                to_page: [a, b, c, d],
+                ..
+            } => {
+                let (x, y) = self.center;
+                [*a, *b, *c, *d, -a * x - c * y, -b * x - d * y]
+            }
+            TextArtBrush::Pattern(_) => [1., 0., 0., 1., -cx, -cy],
+        };
+        let (sin, cos) = run.rotation.to_radians().sin_cos();
+        let undo = |x, y| ((cos * x + sin * y) / run.style.ratio, cos * y - sin * x);
+        let (a, b) = undo(a, b);
+        let (c, d) = undo(c, d);
+        let (e, f) = undo(e, f);
+        [a, b, c, d, e, f]
+    }
 }
 
 /// 두 색 사이를 채널별로 선형 보간한다.

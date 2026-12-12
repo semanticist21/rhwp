@@ -90,6 +90,209 @@ fn text_art_renders_each_glyph_not_a_filled_box() {
     assert!(svg.contains("fill=\"#0000ff\"") || svg.contains("fill=\"#0000FF\""));
 }
 
+fn edit_art_shape(core: &mut DocumentCore, props: &str) {
+    let (para, ctrl) = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(para, p)| {
+            let ctrl = p.controls.iter().position(|c| {
+                let Control::Shape(shape) = c else {
+                    return false;
+                };
+                matches!(shape.as_ref(), ShapeObject::Rectangle(r) if r.text_art.is_some())
+            })?;
+            Some((para, ctrl))
+        })
+        .unwrap();
+    core.set_shape_properties_native(0, para, ctrl, props)
+        .unwrap();
+}
+
+#[test]
+fn text_art_strokes_only_foreground_glyphs_and_keeps_hollow_letters() {
+    let mut core = DocumentCore::from_bytes(&fixture("inflate_shadow.hwp")).unwrap();
+    edit_art_shape(
+        &mut core,
+        r#"{"lineType":1,"borderWidth":120,"borderColor":255,"lineAlpha":51,"fillAlpha":102}"#,
+    );
+    let svg = core.render_page_svg_native(0).unwrap();
+    let glyphs: Vec<_> = svg.lines().filter(|s| s.contains(">내</text>")).collect();
+    assert_eq!(glyphs.len(), 2);
+    assert!(glyphs[0].contains(r##"fill="#000000""##) && !glyphs[0].contains("stroke="));
+    assert!(glyphs[1].contains(r##"fill="#0000ff""##));
+    assert!(glyphs[1].contains(r#"fill-opacity="0.6""#));
+    assert!(glyphs[1].contains(r#"stroke-opacity="0.8""#));
+    edit_art_shape(&mut core, r#"{"fillType":"none"}"#);
+    let check = |doc: &DocumentCore| {
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let letter = svg
+            .lines()
+            .filter(|s| s.contains(">내</text>"))
+            .next_back()
+            .unwrap();
+        assert!(letter.contains(r#"fill="none""#), "{letter}");
+        assert!(
+            letter.contains(r##"stroke="#ff0000" stroke-width="1.6""##),
+            "{letter}"
+        );
+    };
+    check(&core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+#[test]
+fn text_art_shares_the_shape_brush_across_glyphs_after_reopen() {
+    for (props, source, transform) in [
+        (
+            r#"{"fillType":"gradient","gradientType":1,"gradientAngle":45,"gradientColors":[255,65280],"gradientPositions":[0,100],"gradientStepCenter":50}"#,
+            "<linearGradient id=",
+            "gradientTransform",
+        ),
+        (
+            r#"{"fillType":"solid","fillPatType":4,"fillBgColor":255,"fillPatColor":65280}"#,
+            "<pattern id=",
+            "patternTransform",
+        ),
+    ] {
+        let mut core = DocumentCore::from_bytes(&fixture("inflate_shadow.hwpx")).unwrap();
+        edit_art_shape(&mut core, props);
+        let check = |doc: &DocumentCore| {
+            let svg = doc.render_page_svg_native(0).unwrap();
+            let id = svg
+                .split_once(source)
+                .expect("개체 채우기 정의")
+                .1
+                .split('"')
+                .nth(1)
+                .unwrap();
+            assert!(svg.contains("#ff0000") && svg.contains("#00ff00"));
+            let reference = format!("href=\"#{id}\" {transform}=\"matrix(");
+            let maps = svg.matches(&reference).count();
+            assert_eq!(maps, "내용을입력하세요.".chars().count());
+            assert_eq!(svg.matches(r#"fill="url(#art"#).count(), maps);
+            let mut offsets = svg
+                .split(&reference)
+                .skip(1)
+                .map(|part| part.split_once(')').unwrap().0);
+            assert_ne!(
+                offsets.next(),
+                offsets.next(),
+                "두 글자의 장평과 위치를 따로 상쇄한다"
+            );
+        };
+        check(&core);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
+#[test]
+fn text_art_gradient_follows_post_layout_translation() {
+    use rhwp::renderer::render_tree::{PageRenderTree, RenderNode};
+    use rhwp::renderer::svg::SvgRenderer;
+
+    fn shift(node: &mut RenderNode) {
+        node.bbox.y += 40.;
+        for child in &mut node.children {
+            shift(child);
+        }
+    }
+    let offsets = |tree: &PageRenderTree| {
+        let mut renderer = SvgRenderer::new();
+        renderer.render_tree(tree);
+        renderer
+            .output()
+            .split(r#"gradientTransform="matrix("#)
+            .skip(1)
+            .map(|s| {
+                s.split_once(')')
+                    .unwrap()
+                    .0
+                    .split_whitespace()
+                    .nth(5)
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    edit_art_shape(
+        &mut core,
+        r#"{"fillType":"gradient","gradientType":2,"gradientColors":[255,65280]}"#,
+    );
+    let mut tree = core.build_page_render_tree(0).unwrap();
+    let before = offsets(&tree);
+    shift(&mut tree.root);
+    let after = offsets(&tree);
+    assert!(!before.is_empty());
+    assert_eq!(before.len(), after.len());
+    for (y0, y1) in before.into_iter().zip(after) {
+        assert!((y1 - y0 - 40.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn grouped_text_art_keeps_its_glyph_stroke_and_hatch() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "앞쪽 뒤쪽").unwrap();
+    for x in [1000, 10000] {
+        core.create_shape_control_native(
+            0,
+            0,
+            2,
+            7000,
+            4000,
+            x,
+            1000,
+            false,
+            "InFrontOfText",
+            "rectangle",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+    }
+    let shapes: Vec<_> = core.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, Control::Shape(_)))
+        .map(|(ci, _)| (0, ci))
+        .collect();
+    let (para, ctrl) = shapes[0];
+    core.set_text_art_native(0, para, ctrl, r#"{"text":"가나","shape":46}"#)
+        .unwrap();
+    edit_art_shape(
+        &mut core,
+        r#"{"lineType":1,"borderWidth":120,"borderColor":255,"fillType":"solid","fillPatType":3,"fillBgColor":16777215,"fillPatColor":65280}"#,
+    );
+    core.group_shapes_native(0, &shapes).unwrap();
+    let svg = core.render_page_svg_native(0).unwrap();
+    for c in ["가", "나"] {
+        let glyph = svg
+            .lines()
+            .find(|s| s.contains(&format!(">{c}</text>")))
+            .unwrap();
+        assert!(
+            glyph.contains(r##"stroke="#ff0000""##) && glyph.contains(r#"fill="url(#art"#),
+            "{glyph}"
+        );
+    }
+}
+
 #[test]
 fn created_text_art_saves_like_hancom_and_edits_survive() {
     let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
