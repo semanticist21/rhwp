@@ -441,3 +441,31 @@ fn local_typing_reverses_multiple_paragraphs_without_losing_other_edits() {
         .text
         .starts_with('나'));
 }
+
+#[test]
+fn nias_tracked_insert_ends_keep_their_positions_and_character_runs() {
+    use rhwp::model::track_change::TrackedItem;
+    use rhwp::parser::hwpx::parse_hwpx;
+    use rhwp::serializer::hwpx::serialize_hwpx;
+
+    let mut bytes =
+        std::fs::read("samples/hwpx/korean-public-institutions/nias-barn-safety-2025.hwpx")
+            .unwrap();
+    for _ in 0..=2 {
+        let doc = parse_hwpx(&bytes).unwrap();
+        let paragraphs = &doc.sections[0].paragraphs;
+        // 423·428은 문단 끝 서식 안에, 446은 앞 문단부터 걸친 필드의 닫는 표지 앞에 있다.
+        for (index, mark, pos) in [(9, 423, 140), (11, 428, 58), (17, 446, 129)] {
+            let items = &paragraphs[index].tracking.as_ref().unwrap().items;
+            assert!(
+                items.iter().any(|t| t.pos == pos
+                    && matches!(t.item,
+                TrackedItem::End { mark: id, paraend: false, .. } if id == mark)),
+                "문단 {index}의 끝 표지 {mark} 위치가 달라졌습니다"
+            );
+        }
+        assert_eq!(paragraphs[9].char_shapes.len(), 2);
+        assert_eq!(paragraphs[11].char_shapes.len(), 1);
+        bytes = serialize_hwpx(&doc).unwrap();
+    }
+}

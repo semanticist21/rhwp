@@ -182,8 +182,15 @@ pub(super) fn with_tokens<'a>(
                 Token::Break(head, next)
             }
         };
-        if matches!(token, Token::Char { .. }) {
-            // 글자 모양 변경 영역의 경계에서 run 을 나눈다.
+        // 문단 끝까지 이어지는 서식은 뒤에 나눌 글이 없다. 경계를 만들면
+        // 같은 위치의 삽입 끝 표지만 별도 run으로 밀려 글자 모양이 중복된다.
+        if matches!(
+            token,
+            Token::Char {
+                paragraph_end: false,
+                ..
+            }
+        ) {
             let id = clone
                 .char_shapes
                 .iter()

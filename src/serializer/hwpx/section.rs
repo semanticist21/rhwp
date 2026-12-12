@@ -2348,6 +2348,25 @@ struct PositionedMarkpens<'a> {
 }
 
 impl PositionedMarkpens<'_> {
+    // 문단을 걸친 필드의 닫는 표지도 8유닛 슬롯이다. 슬롯 앞의 변경 추적·
+    // 형광펜 표지를 먼저 쓰지 않으면 다시 열 때 그 위치가 8유닛 밀린다.
+    fn before_slot<S: crate::storage::Storage>(
+        &mut self,
+        position: u32,
+        splitter: &mut RunSplitter,
+        text: &mut String,
+        para: &Paragraph,
+        cursor: &mut InlineCursor<'_>,
+        storage: &S,
+    ) -> Result<(), SerializeError>
+    where
+        S::Error: std::fmt::Display,
+    {
+        let pos = splitter.ir_pos(position);
+        splitter.cut_before_with_storage(pos, storage)?;
+        self.flush_with_storage(pos, splitter, text, para, cursor, storage)
+    }
+
     fn flush(
         &mut self,
         position: u32,
@@ -2744,9 +2763,8 @@ where
     // 연속 또는 중첩 필드의 닫는 순서가 뒤바뀐다.
     if para.text.is_empty() {
         while slot_idx < slots.len() {
-            splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
-            markpens.flush_with_storage(
-                splitter.ir_pos(expected_utf16_pos),
+            markpens.before_slot(
+                expected_utf16_pos,
                 &mut splitter,
                 &mut text_buf,
                 para,
@@ -2787,7 +2805,14 @@ where
         // [Task #1556] 빈 문단의 고아 fieldEnd (char_idx == 0).
         for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
             if ofe.char_idx == 0 && !orphan_emitted[i] {
-                splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
+                    storage,
+                )?;
                 emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
                 expected_utf16_pos = expected_utf16_pos.saturating_add(8);
                 orphan_emitted[i] = true;
@@ -2861,7 +2886,14 @@ where
                     &mut cursor,
                     storage,
                 )?;
-                splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
+                    storage,
+                )?;
                 emit_orphan_field_end_with_storage(
                     &mut splitter.content,
                     &para.orphan_field_ends[oi],
@@ -2879,9 +2911,8 @@ where
                 storage,
             )?;
             // 슬롯 시작 위치의 경계 — 슬롯은 새 run 소속 (규칙 1)
-            splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
-            markpens.flush_with_storage(
-                splitter.ir_pos(expected_utf16_pos),
+            markpens.before_slot(
+                expected_utf16_pos,
                 &mut splitter,
                 &mut text_buf,
                 para,
@@ -2938,7 +2969,14 @@ where
                     &mut cursor,
                     storage,
                 )?;
-                splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
+                    storage,
+                )?;
                 emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
                 expected_utf16_pos = expected_utf16_pos.saturating_add(8);
                 orphan_emitted[i] = true;
@@ -3181,7 +3219,14 @@ where
                 ofe.char_idx >= text_char_count,
                 "미방출 고아 fieldEnd 는 텍스트 끝이어야 함"
             );
-            splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
+            markpens.before_slot(
+                expected_utf16_pos,
+                &mut splitter,
+                &mut text_buf,
+                para,
+                &mut cursor,
+                storage,
+            )?;
             emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
             expected_utf16_pos = expected_utf16_pos.saturating_add(8);
             orphan_emitted[i] = true;
@@ -3189,9 +3234,8 @@ where
     }
 
     while slot_idx < slots.len() {
-        splitter.cut_before_with_storage(splitter.ir_pos(expected_utf16_pos), storage)?;
-        markpens.flush_with_storage(
-            splitter.ir_pos(expected_utf16_pos),
+        markpens.before_slot(
+            expected_utf16_pos,
             &mut splitter,
             &mut text_buf,
             para,
