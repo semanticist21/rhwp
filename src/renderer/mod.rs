@@ -1933,6 +1933,17 @@ pub(crate) fn composed_line_reference_font_size(
     para: &crate::model::paragraph::Paragraph,
     styles: &style_resolver::ResolvedStyleSet,
 ) -> f64 {
+    // 각주·미주가 없는 문단은 줄마다 문단 길이와 모든 제어문자 위치를 다시 세지 않는다.
+    use crate::model::control::Control;
+    let mut notes = para
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(_, control)| matches!(control, Control::Footnote(_) | Control::Endnote(_)))
+        .peekable();
+    if notes.peek().is_none() {
+        return 0.0;
+    }
     let end = line.char_start
         + line
             .runs
@@ -1942,17 +1953,8 @@ pub(crate) fn composed_line_reference_font_size(
     let paragraph_end = para.text.chars().count();
     let positions = para.control_text_positions();
     let raw_positions = para.control_utf16_positions();
-    para.controls
-        .iter()
-        .enumerate()
-        .filter_map(|(index, control)| {
-            if !matches!(
-                control,
-                crate::model::control::Control::Footnote(_)
-                    | crate::model::control::Control::Endnote(_)
-            ) {
-                return None;
-            }
+    notes
+        .filter_map(|(index, _)| {
             let position = *positions.get(index)?;
             if position < line.char_start
                 || (position >= end && !(position == end && end == paragraph_end))

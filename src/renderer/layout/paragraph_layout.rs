@@ -3438,24 +3438,6 @@ fn is_floating_object_anchor(control: &Control) -> bool {
     }
 }
 
-/// 줄 `[start, end)` 에 놓인 자리차지 개체 앵커의 글자 축 위치.
-fn floating_object_anchor_positions(
-    para: Option<&Paragraph>,
-    range: std::ops::Range<usize>,
-) -> Vec<usize> {
-    para.map(|para| {
-        para.controls
-            .iter()
-            .zip(para.control_text_positions())
-            .filter(|(control, position)| {
-                is_floating_object_anchor(control) && range.contains(position)
-            })
-            .map(|(_, position)| position)
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 /// 양쪽 정렬 줄에서 `control_index` 개체 앞에 놓인 분배 공백의 몫(0..=1).
 ///
 /// 분배 공백은 앞뒤에 줄 요소가 있는 공백이다. 요소는 보이는 글자, 글자처럼 취급
@@ -7438,26 +7420,31 @@ impl LayoutEngine {
         let mut last_line_border_bottom: Option<f64> = None;
         let mut paragraph_fill_bands = Vec::new();
         let mut last_line_consumed = false;
-        let click_here_positions: Vec<_> = para
-            .filter(|paragraph| {
-                paragraph.controls.iter().any(|control| {
-                    matches!(control, Control::Field(field)
-                        if field.field_type == crate::model::control::FieldType::ClickHere)
-                })
-            })
-            .map(|paragraph| {
-                paragraph
-                    .controls
-                    .iter()
-                    .zip(paragraph.control_text_positions())
-                    .filter_map(|(control, position)| {
-                        matches!(control, Control::Field(field)
-                            if field.field_type == crate::model::control::FieldType::ClickHere)
-                        .then_some(position)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // 누름틀과 자리차지 개체는 같은 글자 축을 쓴다. 줄마다 문단 전체를 다시 읽지 않는다.
+        let is_click_here = |control: &Control| {
+            matches!(control, Control::Field(field)
+                if field.field_type == crate::model::control::FieldType::ClickHere)
+        };
+        let mut click_here_positions = Vec::new();
+        let mut anchor_positions = Vec::new();
+        if let Some(paragraph) = para.filter(|p| {
+            p.controls
+                .iter()
+                .any(|c| is_click_here(c) || is_floating_object_anchor(c))
+        }) {
+            for (control, position) in paragraph
+                .controls
+                .iter()
+                .zip(paragraph.control_text_positions())
+            {
+                if is_click_here(control) {
+                    click_here_positions.push(position);
+                } else if is_floating_object_anchor(control) {
+                    anchor_positions.push(position);
+                }
+            }
+            anchor_positions.sort_unstable();
+        }
         let source_emphasis_graphemes =
             std::cell::OnceCell::<crate::renderer::emphasis::SourceGraphemes>::new();
         for line_idx in start_line..end {
@@ -9039,14 +9026,14 @@ impl LayoutEngine {
             // 글줄 소유 개체/각주는 가시 문자열 바깥에도 있으므로 선행 공백의 끝을 제한한다.
             // [#10183] 자리차지 개체 앵커도 줄 요소다. 앵커 뒤 공백은 들여쓰기가 아니라
             // 본문 배분 공백이다(한/글 2020 Print, `justified_space_share_before_control`).
-            let floating_anchors = floating_object_anchor_positions(
-                para,
-                comp_line.char_start..composed_line_char_end(composed, line_idx),
-            );
+            let line_end = composed_line_char_end(composed, line_idx);
+            let anchors = &anchor_positions
+                [anchor_positions.partition_point(|&p| p < comp_line.char_start)..];
+            let floating_anchors = &anchors[..anchors.partition_point(|&p| p < line_end)];
             let first_owned_inline = line_tac_offsets_for_width
                 .iter()
                 .map(|(pos, _, _)| *pos)
-                .chain(floating_anchors.iter().copied())
+                .chain(floating_anchors.first().copied())
                 .chain(composed.footnote_positions.iter().map(|(pos, _, _)| *pos))
                 .chain(note_line.positions.iter().map(|(pos, _, _)| *pos))
                 .chain(click_here_positions.iter().copied())

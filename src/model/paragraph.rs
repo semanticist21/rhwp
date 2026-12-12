@@ -4432,6 +4432,7 @@ impl Paragraph {
     /// `positions[i]` = `controls[i]` 가 삽입되어야 할 텍스트 character 인덱스.
     /// 컨트롤이 없으면 빈 벡터.
     pub fn control_text_positions(&self) -> Vec<usize> {
+        crate::diagnostics::perf_counters::record_control_position_scan();
         self.control_text_positions_with_field_end_count(|char_idx| {
             self.field_ranges
                 .iter()

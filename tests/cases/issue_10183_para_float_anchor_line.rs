@@ -671,3 +671,40 @@ fn closing_row_and_following_lines_fit_independently() {
         );
     }
 }
+
+#[test]
+fn drawing_a_long_host_does_not_scan_all_controls_per_line() {
+    use rhwp::diagnostics::perf_counters::thread_control_position_scans;
+    for inline in [false, true] {
+        let mut core = fixture_core("saved/blank2010.hwp");
+        core.create_blank_document_native().unwrap();
+        let text = "하늘 바다 동해물과 아침 ".repeat(360);
+        core.insert_text_native(0, 0, 0, &text).unwrap();
+        core.create_shape_control_native(
+            0,
+            0,
+            text.chars().count(),
+            2600,
+            2400,
+            0,
+            0,
+            inline,
+            "Square",
+            "rectangle",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+        let before = thread_control_position_scans();
+        let pages = core_pages(&core);
+        let scans = thread_control_position_scans() - before;
+        let lines = pages.iter().map(|p| para_lines(p, 0).len()).sum::<usize>();
+        assert!(lines > 60);
+        // 쪽을 넘길 때 같은 문단의 다른 조각을 다시 배치할 수 있다.
+        assert!(
+            scans <= pages.len() as u64 * 6,
+            "inline={inline}, lines={lines}, scans={scans}"
+        );
+    }
+}

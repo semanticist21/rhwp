@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 thread_local! {
+    static THREAD_CONTROL_POSITION_SCANS: Cell<u64> = const { Cell::new(0) };
     static THREAD_PAGE_TREE_BUILDS: Cell<u64> = const { Cell::new(0) };
     static THREAD_EQUATION_FRAME_LAYOUTS: Cell<u64> = const { Cell::new(0) };
     static THREAD_EQUATION_KEY_COPIES: Cell<u64> = const { Cell::new(0) };
@@ -149,4 +150,13 @@ pub(crate) fn record_endnote_replay_resume(skipped: usize) {
     THREAD_ENDNOTE_REPLAYS_RESUMED.with(|count| count.set(count.get().saturating_add(1)));
     THREAD_ENDNOTE_REPLAY_ITEMS_SKIPPED
         .with(|count| count.set(count.get().saturating_add(skipped as u64)));
+}
+
+/// 현재 스레드에서 제어문자의 글자 위치를 문단 단위로 구한 누적 횟수.
+pub fn thread_control_position_scans() -> u64 {
+    THREAD_CONTROL_POSITION_SCANS.with(Cell::get)
+}
+
+pub(crate) fn record_control_position_scan() {
+    THREAD_CONTROL_POSITION_SCANS.with(|count| count.set(count.get().saturating_add(1)));
 }
