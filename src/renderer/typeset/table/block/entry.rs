@@ -1955,6 +1955,9 @@ impl TypesetEngine {
             });
         if complete_source_frame_restarts_page || precedes_reserved_table_flow {
             st.advance_column_or_new_page();
+            // 표는 새 단 맨 위에서 다시 시작한다. 지난 단의 문단 시작 높이로 배치 원점을 잡으면
+            // 새 쪽에서도 옛 자리 아래에 표를 두고 남은 공간을 잘못 잰다.
+            placement_para_start_height = st.current_height;
             original_control_frame = self.query_original_control_table_frame(
                 st,
                 paragraphs_all,

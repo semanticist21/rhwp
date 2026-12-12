@@ -277,9 +277,10 @@ impl TypesetEngine {
         }
         let para = paragraphs.get(para_idx)?;
         let next = paragraphs.get(para_idx + 1)?;
-        let opening = (st.current_items.is_empty()
+        let fresh_column = st.current_items.is_empty()
             && st.current_height == 0.0
-            && st.current_zone_y_offset == 0.0)
+            && st.current_zone_y_offset == 0.0;
+        let opening = fresh_column
             .then(|| {
                 crate::renderer::float_placement::stored_opening_table_before_host_frame(
                     para,
@@ -291,6 +292,7 @@ impl TypesetEngine {
                 )
             })
             .flatten();
+        let opens_column = opening.is_some();
         let mut placement = opening
             .or_else(|| {
                 crate::renderer::float_placement::stored_float_frame_before_tac_line(
@@ -355,8 +357,30 @@ impl TypesetEngine {
         let consumed =
             crate::renderer::typeset::stored_reset_ownership::consumed_prefix_before_float(
                 st, paragraphs, para_idx,
-            )
-            .map_or(0.0, |origin| hwpunit_to_px(origin, self.dpi));
+            );
+        // 빈 단을 여는 host의 저장 줄도, 그 뒤 문단도 원본 쪽을 열지 않고(앞보다 낮은 원점으로
+        // 되감지 않고 host vpos도 0이 아님) 앞 쪽이 소비한 원본 prefix도 없으면, 저장 프레임은 이
+        // 단이 아니라 원본 쪽 가운데의 좌표다(앞 내용이 자라 표가 새 쪽으로 넘어간 경우). 그 좌표로
+        // 새 쪽 아래에 표를 두지 않는다. host나 뒤 문단이 원본 쪽을 열면(한컴도 표를 다음 쪽 맨
+        // 위로 넘긴 경우) 저장 프레임이 이 단의 좌표다.
+        if fresh_column
+            && !opens_column
+            && consumed.is_none()
+            && para
+                .line_segs
+                .first()
+                .is_some_and(|line| line.vertical_pos > 0)
+            && para_idx.checked_sub(1).is_some_and(|previous| {
+                !crate::renderer::height_cursor::paragraph_origin_rewinds(
+                    &paragraphs[previous],
+                    para,
+                )
+            })
+            && !crate::renderer::height_cursor::paragraph_origin_rewinds(para, next)
+        {
+            return None;
+        }
+        let consumed = consumed.map_or(0.0, |origin| hwpunit_to_px(origin, self.dpi));
         let origin = st.current_zone_y_offset + consumed;
         placement.anchor_y -= origin;
         placement.table_top -= origin;
