@@ -1090,6 +1090,9 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "computabilities"
                 | "vocabularies"
                 | "opportunities"
+                | "communities"
+                | "economies"
+                | "ecoeconomics"
                 | "industries"
                 | "industrious"
                 | "industrializes"
@@ -1397,6 +1400,21 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
         "organic" => &[2, 5],
+        // 한컴 12.30은 aca-dem-ic, com-mun-ity처럼 나눈다. econ-o-my의 첫
+        // 경계는 복수형 econo-mies에 없고, eco-nom-ic은 두 자리 모두 달라진다.
+        "academic" | "academically" | "community" | "communities" | "commonality" | "economic"
+        | "economical" | "economically" => &[3, 6],
+        "academician" => &[4, 7],
+        "educated" | "noneconomic" => &[3],
+        "communicative" => &[3, 5, 7, 9],
+        "communicable" => &[3, 5, 7],
+        "economy" | "economise" | "economised" => &[4, 5],
+        "economies" | "econometric" => &[5],
+        "economising" => &[4, 5, 8],
+        "economicism" => &[3, 6, 8],
+        "ecoeconomics" => &[4, 6],
+        "uneconomic" | "uneconomical" => &[2],
+        "socioeconomic" => &[2, 4, 5],
         // 한컴은 in-dustry와 in-dividual에서 어근을 붙여 둔다. -ize와 -izes는
         // 끝의 s 하나로 경계가 달라지므로 3인칭 단수는 원래 철자로 찾는다.
         "industry" | "industries" | "industrially" | "industrialism" | "industrialist"
@@ -1535,7 +1553,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         Some(base.len() - "ness".len())
     } else if extra && base.ends_with("ing") {
         Some(base.len() - "ing".len())
-    } else if base == "transatlantically"
+    } else if matches!(base, "transatlantically" | "economically" | "academically")
         || matches!(tail, "development" | "establishment" | "settlement")
         || (anti && matches!(tail, "phrastically" | "septically" | "strophically"))
     {
