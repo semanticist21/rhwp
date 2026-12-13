@@ -1082,6 +1082,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "anaerobious"
                 | "photographies"
                 | "documentaries"
+                | "deformities"
+                | "reformatories"
                 | "computabilities"
                 | "vocabularies"
                 | "opportunities"
@@ -1117,6 +1119,39 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "aerial" | "unaerated" | "signature" | "proposal" | "production" | "confidentiality" => {
             &[3]
         }
+        // 한컴 12.30은 for-mation과 ref-or-ma-tion을 다르게 나눈다.
+        // for-mat-ting과 달리 for-matted에는 두 번째 경계가 없다.
+        "formation" | "formative" | "formatted" | "formatter" | "misformatted" | "preformatted"
+        | "formationist" | "formatively" | "nonformat" | "nonformatting" | "conformate"
+        | "conformator" | "formature" | "preformation" | "preformationist" | "preformative"
+        | "preinformation" | "prereformation" | "prereformatory" | "uniformation" | "preformat" => {
+            &[3]
+        }
+        "unformatted" | "reformat" | "reformatted" | "reformatter" | "unformat" | "informatic"
+        | "cyanformate" | "informatively" | "informatory" | "reformative" | "reformatively"
+        | "reformatory" | "deformity" | "reformatories" => &[2],
+        "reformatting" | "unformatting" | "reformatness" | "unformattable" | "reformattable" => {
+            &[2, 8]
+        }
+        "semiformatted" | "vasoformative" => &[3, 4],
+        "informational" | "deformation" | "deformational" | "deformative" | "retransformation" => {
+            &[2, 7]
+        }
+        "reformation" => &[3, 5, 7],
+        "conformational" | "preformationary" => &[3, 8],
+        "reformationist" | "reformational" | "reformationary" => &[3, 5, 7, 11],
+        "bioinformatic" | "neoformation" | "neoformative" => &[2, 3],
+        "antereformation" => &[2, 4],
+        "antereformational" => &[2, 4, 11],
+        "autoformation" => &[2, 4, 9],
+        "chloroformate" => &[5],
+        "formativeness" | "preformatting" => &[3, 9],
+        "intraformational" => &[2, 5, 10],
+        "formational" => &[3, 5],
+        "informativeness" => &[2, 11],
+        "deformities" => &[2, 6],
+        "performative" => &[3, 7],
+        "preformationism" => &[3, 12],
         "processing" => &[4, 7],
         "creation" => &[3, 4],
         "spelling" => &[5],
