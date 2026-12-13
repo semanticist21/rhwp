@@ -936,3 +936,61 @@ fn text_art_frames_follow_hancom_printed_stems() {
         }
     }
 }
+
+#[cfg(feature = "wasm-api")]
+#[test]
+fn text_art_curved_frames_tilt_stems_and_reflect_both_axes() {
+    let points = |shape| -> Vec<[f64; 2]> {
+        serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap()
+    };
+    // 한컴 인쇄본의 가운데 기둥과 좌우 1/4 지점. 기울기는 위아래 x 차이로 확인한다.
+    for (shape, quarter, expected) in [
+        (20, 2, [39, 3, 62, 61]),
+        (22, 1, [34, 13, 27, 93]),
+        (24, 3, [76, 31, 84, 44]),
+        (28, 1, [24, 27, 27, 86]),
+        (30, 2, [40, 3, 72, 71]),
+        (34, 2, [54, 2, 50, 83]),
+        (47, 2, [46, 45, 56, 81]),
+    ] {
+        let outline = points(shape);
+        let i = quarter * (outline.len() / 2 - 1) / 4;
+        let [tx, ty] = outline[i];
+        let [bx, by] = outline[outline.len() - 1 - i];
+        for (actual, target) in [tx, ty, bx, by].into_iter().zip(expected) {
+            assert!(
+                (actual * 100. - f64::from(target)).abs() < 2.1,
+                "모양 {shape}"
+            );
+        }
+    }
+    // 원통의 1/2과 3/4 사이에서 아랫선은 두 표본을 곧게 이은 선보다 위로 휜다.
+    let cylinder = points(20);
+    let i = (cylinder.len() / 2 - 1) * 5 / 8;
+    assert!((cylinder[cylinder.len() - 1 - i][1] - 0.625).abs() < 0.015);
+
+    for (shape, reflected, horizontal) in [
+        (20, 21, true),
+        (22, 23, false),
+        (24, 25, false),
+        (25, 26, true),
+        (24, 27, true),
+        (28, 29, false),
+        (30, 31, true),
+        (34, 35, false),
+    ] {
+        let a = points(shape);
+        let b = points(reflected);
+        let n = a.len() / 2;
+        for (i, [x, y]) in a.iter().copied().enumerate() {
+            let (j, expected) = if horizontal {
+                (i / n * n + (n - 1 - i % n), [1.0 - x, y])
+            } else {
+                (a.len() - 1 - i, [x, 1.0 - y])
+            };
+            for (actual, target) in b[j].into_iter().zip(expected) {
+                assert!((actual - target).abs() < 0.0011, "모양 {shape}, 점 {i}");
+            }
+        }
+    }
+}
