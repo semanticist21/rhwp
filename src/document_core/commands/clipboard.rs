@@ -2311,6 +2311,24 @@ impl DocumentCore {
             _ => {}
         }
 
+        if let Some(border) = ps
+            .border_fill_id
+            .checked_sub(1)
+            .and_then(|id| self.styles.border_styles.get(id as usize))
+        {
+            let before = css.len();
+            self.apply_border_fill_css(&mut css, border);
+            // 선과 배경이 모두 없으면 저장된 간격이 문단 배치를 바꾸지 않게 한다.
+            if css.len() > before && ps.border_spacing.iter().any(|&v| v > 0.0) {
+                // 한글과 Word는 선을 바깥으로 넓힌다. 일반 padding은 셀 안의 본문 폭을 줄인다.
+                let [left, right, top, bottom] =
+                    ps.border_spacing.map(|v| v.max(0.0) * 72.0 / self.dpi);
+                css.push_str(&format!(
+                    "mso-padding-alt:{top:.2}pt {right:.2}pt {bottom:.2}pt {left:.2}pt;"
+                ));
+            }
+        }
+
         css
     }
 
@@ -2582,7 +2600,7 @@ impl DocumentCore {
         let sides = ["left", "right", "top", "bottom"];
         for (i, side) in sides.iter().enumerate() {
             let bl = &bs.borders[i];
-            if bl.line_type != crate::model::style::BorderLineType::None {
+            if crate::renderer::layout::border_line_is_drawn(bl) {
                 let color = clipboard_color_to_css(bl.color);
                 let style = match bl.line_type {
                     crate::model::style::BorderLineType::Dash => "dashed",

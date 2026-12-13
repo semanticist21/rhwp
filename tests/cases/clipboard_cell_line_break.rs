@@ -416,3 +416,82 @@ fn copied_table_preserves_empty_cell_paragraphs_and_inline_picture_text_order() 
         }
     }
 }
+
+#[test]
+fn paragraph_border_and_fill_reach_body_and_cell_html() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "문단").unwrap();
+    let style = r##"{
+        "borderLeft":{"type":1,"width":2,"color":"#d02030"},
+        "borderRight":{"type":2,"width":2,"color":"#d02030"},
+        "borderTop":{"type":3,"width":2,"color":"#d02030"},
+        "borderBottom":{"type":0},
+        "fillType":"solid","fillColor":"#ffe290","borderSpacing":[75,150,225,300]
+    }"##;
+    core.apply_para_format_native(0, 0, style).unwrap();
+    core.set_dpi(72.0);
+    let mut src = table();
+    src.core
+        .apply_para_format_in_cell_native(0, src.parent, src.control, 1, 0, style)
+        .unwrap();
+    for html in [
+        core.export_selection_html_native(0, 0, 0, 0, 2).unwrap(),
+        src.core
+            .export_control_html_native(0, src.parent, &[], src.control)
+            .unwrap(),
+    ] {
+        let frame = html
+            .split("<p style=\"")
+            .filter_map(|s| s.split_once('"'))
+            .map(|(css, _)| css)
+            .find(|css| css.contains("background-color:#ffe290;"))
+            .unwrap_or_else(|| panic!("{html}"));
+        assert!(
+            frame.contains("border-left:0.15mm solid #d02030;"),
+            "{html}"
+        );
+        assert!(
+            frame.contains("border-right:0.15mm dashed #d02030;"),
+            "{html}"
+        );
+        assert!(
+            frame.contains("border-top:0.15mm dotted #d02030;"),
+            "{html}"
+        );
+        assert!(!frame.contains("border-bottom:"), "{html}");
+        assert!(
+            frame.contains("mso-padding-alt:2.25pt 1.50pt 3.00pt 0.75pt;"),
+            "{html}"
+        );
+        assert!(!frame.contains("padding:"), "{html}");
+        assert_eq!(html.matches("#ffe290").count(), 1);
+    }
+}
+
+#[test]
+fn invisible_or_missing_paragraph_frame_never_adds_padding() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "문단").unwrap();
+    core.apply_para_format_native(
+        0,
+        0,
+        r#"{
+        "borderLeft":{"type":14},"borderRight":{"type":15},
+        "borderTop":{"type":16},"borderBottom":{"type":17},
+        "fillType":"none","borderSpacing":[150,150,150,150]
+    }"#,
+    )
+    .unwrap();
+    let mut doc = core.document().clone();
+    let index = doc.sections[0].paragraphs[0].para_shape_id as usize;
+    for id in [doc.doc_info.para_shapes[index].border_fill_id, 0, u16::MAX] {
+        doc.doc_info.para_shapes[index].border_fill_id = id;
+        core.set_document(doc.clone());
+        let html = core.export_selection_html_native(0, 0, 0, 0, 2).unwrap();
+        assert!(!html.contains("border-"), "{html}");
+        assert!(!html.contains("background-"), "{html}");
+        assert!(!html.contains("padding"), "{html}");
+    }
+}

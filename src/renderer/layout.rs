@@ -4297,6 +4297,7 @@ mod anchor_box_flow;
 mod anchored_cell_paint;
 mod border_geometry;
 mod border_rendering;
+pub(crate) use border_rendering::border_line_is_drawn;
 mod column_resume;
 mod column_separators;
 mod endnote_marker;
