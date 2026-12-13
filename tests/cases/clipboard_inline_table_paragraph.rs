@@ -724,3 +724,127 @@ fn internal_paste_in_cell_restacks_pasted_paragraph_positions() {
         );
     }
 }
+
+#[test]
+fn file_table_marks_links_and_equations_at_text_offsets_without_exporting_targets_to_clipboard() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+
+    let mut core = blank();
+    core.create_table_native(0, 0, 0, 1, 2).unwrap();
+    let (p, t, _) = first_table(&core);
+    for cell in 0..2 {
+        core.insert_text_in_cell_native(0, p, t, cell, 0, 0, "앞🌸 링크 뒤")
+            .unwrap();
+        let target = HyperlinkTarget {
+            section: 0,
+            para: p,
+            cell_path: vec![(t, cell, 0)],
+        };
+        core.insert_hyperlink_native(&target, 3, 5, &format!("https://cell{cell}.example/"))
+            .unwrap();
+    }
+    core.insert_equation_by_path_native(0, p, &[(t, 0, 0)], 1, "a over b", 1000, 0)
+        .unwrap();
+    let check = |doc: &DocumentCore| {
+        let (p, t, table) = first_table(doc);
+        let c = table.cells[0].paragraphs[0]
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Equation(_)))
+            .unwrap();
+        let file = doc.export_file_control_html_native(0, p, t).unwrap();
+        let copy = doc.export_control_html_native(0, p, &[], t).unwrap();
+        assert!(
+            file.contains(&format!("앞</span><!--rhwp-equation:{t},0,0:{c}--><span ")),
+            "{file}"
+        );
+        for cell in 0..2 {
+            let token = format!(r#"<a data-rhwp-link="{t},{cell},0:3:5"><span "#);
+            assert_eq!(file.matches(&token).count(), 1, "{file}");
+        }
+        assert_eq!(file.matches("링크</span></a>").count(), 2);
+        assert!(!copy.contains("rhwp-equation:") && !copy.contains("data-rhwp-link"));
+        for html in [file, copy] {
+            assert!(!html.contains(".example/") && !html.contains("a over b"));
+        }
+    };
+    check(&core);
+    for reopened in saved(&core) {
+        check(&reopened);
+    }
+}
+
+#[test]
+fn file_table_marks_nested_links_by_original_cell_and_paragraph() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let mut core = blank();
+    core.paste_html_native(0,0,0, "<table><tr><td>옆</td><td><table><tr><td><p>앞</p><p>링크</p></td></tr></table></td></tr></table>").unwrap();
+    let (p, t, _) = first_table(&core);
+    let target = HyperlinkTarget {
+        section: 0,
+        para: p,
+        cell_path: vec![(t, 1, 0), (0, 0, 1)],
+    };
+    core.insert_hyperlink_native(&target, 0, 2, "mailto:private@example.org")
+        .unwrap();
+    let html = core.export_file_control_html_native(0, p, t).unwrap();
+    assert!(
+        html.contains(&format!(r#"<a data-rhwp-link="{t},1,0,0,0,1:0:2"><span "#)),
+        "{html}"
+    );
+    assert!(!html.contains("private"));
+}
+
+#[test]
+fn file_table_marks_both_edges_of_a_link_inside_a_local_file_link() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let mut core = blank();
+    core.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (p, t, _) = first_table(&core);
+    core.insert_text_in_cell_native(0, p, t, 0, 0, 0, "앞링크뒤")
+        .unwrap();
+    let target = HyperlinkTarget {
+        section: 0,
+        para: p,
+        cell_path: vec![(t, 0, 0)],
+    };
+    core.insert_file_hyperlink_native(&target, 0, 4, "/tmp/local.hwp")
+        .unwrap();
+    core.insert_hyperlink_native(&target, 1, 3, "https://cell.example/")
+        .unwrap();
+    for doc in saved(&core) {
+        let (p, t, _) = first_table(&doc);
+        let html = doc.export_file_control_html_native(0, p, t).unwrap();
+        assert!(
+            html.contains(&format!(r#"<a data-rhwp-link="{t},0,0:1:3"><span "#)),
+            "{html}"
+        );
+        assert!(html.contains("링크</span></a>"));
+        assert!(!html.contains("local.hwp") && !html.contains("cell.example"));
+    }
+}
+
+#[test]
+fn file_table_keeps_text_before_the_first_style_after_an_inline_object() {
+    use rhwp::model::paragraph::CharShapeRef;
+    let mut core = blank();
+    core.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (p, t, _) = first_table(&core);
+    core.insert_text_in_cell_native(0, p, t, 0, 0, 0, "앞🌸뒤")
+        .unwrap();
+    core.insert_equation_by_path_native(0, p, &[(t, 0, 0)], 2, "a over b", 1000, 0)
+        .unwrap();
+    let Control::Table(table) = &mut core.document_mut().sections[0].paragraphs[p].controls[t]
+    else {
+        unreachable!();
+    };
+    let para = &mut table.cells[0].paragraphs[0];
+    // 첫 글자 모양의 시작점이 인라인 개체 뒤에만 남은 원문이다.
+    para.char_shapes = vec![CharShapeRef {
+        start_pos: para.char_offsets[2],
+        char_shape_id: 0,
+    }];
+    let file = core.export_file_control_html_native(0, p, t).unwrap();
+    assert!(file.contains("앞🌸</span><!--rhwp-equation:"), "{file}");
+    assert!(file.contains("뒤</span>"), "{file}");
+}

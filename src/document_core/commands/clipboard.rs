@@ -7,7 +7,7 @@ use super::super::helpers::{
 };
 use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
-use crate::model::control::Control;
+use crate::model::control::{Control, FieldType};
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph};
 
@@ -2082,6 +2082,34 @@ impl DocumentCore {
         cell_path: &[(usize, usize, usize)],
         control_idx: usize,
     ) -> Result<String, HwpError> {
+        self.export_control_html(section_idx, para_idx, cell_path, control_idx, None)
+    }
+
+    /// 본문 개체를 파일로 내보낼 때만 셀 안 링크 범위와 수식 자리를 표시한다.
+    /// 주소와 수식 원문은 담지 않는다. 호출자가 문서에서 읽고 검사한 뒤 채운다.
+    pub fn export_file_control_html_native(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) -> Result<String, HwpError> {
+        self.export_control_html(
+            section_idx,
+            para_idx,
+            &[],
+            control_idx,
+            Some(&control_idx.to_string()),
+        )
+    }
+
+    fn export_control_html(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        cell_path: &[(usize, usize, usize)],
+        control_idx: usize,
+        file_path: Option<&str>,
+    ) -> Result<String, HwpError> {
         // [Task #1161] cell_path 가 비면 본문, 아니면 셀/글상자 안 문단.
         let para = self.resolve_control_para(section_idx, para_idx, cell_path)?;
         let control = para
@@ -2092,7 +2120,7 @@ impl DocumentCore {
         let mut html = String::from("<html><body>\n<!--StartFragment-->\n");
         // 직접 선택해 내보내는 컨트롤은 문서 안 실제 중첩 위치와 무관하게 새
         // export 루트로 취급한다 — depth 0부터 MAX_NEST_DEPTH 예산을 새로 받는다.
-        html.push_str(&self.control_to_html(control, 0));
+        html.push_str(&self.control_html_at(control, 0, file_path));
         html.push_str("<!--EndFragment-->\n</body></html>");
         // 실제 HTML에 포함한 개체만 검사한다. 누락·상한 초과 그림은 기존대로 생략한다.
         crate::document_core::html_table_import::validate_html_common(&html)?;
@@ -2134,20 +2162,20 @@ impl DocumentCore {
     ) {
         let style_ranges = self.get_char_style_ranges(para, start_idx, end_idx);
 
-        for (range_start, range_end, char_shape_id) in &style_ranges {
-            let segment: String = chars[*range_start..*range_end]
-                .iter()
-                .filter(|c| !c.is_control() || **c == '\t' || **c == '\n')
-                .collect();
+        for (from, to, style) in style_ranges {
+            self.append_html_run(html, &chars[from..to], style);
+        }
+    }
 
-            if segment.is_empty() {
-                continue;
-            }
-
-            let css = self.char_style_to_css(*char_shape_id);
+    fn append_html_run(&self, html: &mut String, chars: &[char], style: u32) {
+        let segment: String = chars
+            .iter()
+            .filter(|c| !c.is_control() || **c == '\t' || **c == '\n')
+            .collect();
+        if !segment.is_empty() {
             html.push_str(&format!(
                 "<span style=\"{}\">{}</span>",
-                css,
+                self.char_style_to_css(style),
                 // 먼저 사용자 태그를 이스케이프한 뒤, 강제 줄바꿈만 HTML로 내보낸다.
                 clipboard_escape_html(&segment).replace('\n', "<br>")
             ));
@@ -2341,6 +2369,10 @@ impl DocumentCore {
     /// 지원하지 않는다 [#4413]. 지원 범위 확장은 #4414 소관이라 여기서는 조용히
     /// 버리지 않고 어떤 컨트롤이 생략됐는지 HTML 주석 경고로 남긴다.
     pub(crate) fn control_to_html(&self, control: &Control, depth: usize) -> String {
+        self.control_html_at(control, depth, None)
+    }
+
+    fn control_html_at(&self, control: &Control, depth: usize, file_path: Option<&str>) -> String {
         match control {
             Control::Table(table) => {
                 if depth >= MAX_NEST_DEPTH {
@@ -2349,7 +2381,7 @@ impl DocumentCore {
                         MAX_NEST_DEPTH
                     );
                 }
-                self.table_to_html_at_depth(table, depth)
+                self.table_to_html_at_depth(table, depth, file_path)
             }
             Control::Picture(pic) => self.picture_to_html(pic),
             other => format!(
@@ -2364,14 +2396,19 @@ impl DocumentCore {
     /// 재귀 깊이는 내부 구현에서만 관리해, 기존 최상위 변환 진입점의 계약을
     /// 유지한다.
     pub(crate) fn table_to_html(&self, table: &crate::model::table::Table) -> String {
-        self.table_to_html_at_depth(table, 0)
+        self.table_to_html_at_depth(table, 0, None)
     }
 
     /// Table 컨트롤을 현재 중첩 깊이의 HTML <table>로 변환한다.
     /// `depth`는 이 표 자체의 중첩 깊이(0 = 최상위) — 셀 안 문단의 컨트롤을
     /// 처리할 때는 `depth + 1`을 넘겨, 그 컨트롤이 표이면 `control_to_html`이
     /// 상한을 검사한 뒤 그 값으로 재귀한다.
-    fn table_to_html_at_depth(&self, table: &crate::model::table::Table, depth: usize) -> String {
+    fn table_to_html_at_depth(
+        &self,
+        table: &crate::model::table::Table,
+        depth: usize,
+        file_path: Option<&str>,
+    ) -> String {
         let geometry = format!(
             "width:{}.{:02}pt;height:{}.{:02}pt;",
             table.common.width / 100,
@@ -2403,11 +2440,15 @@ impl DocumentCore {
         let max_row = table.cells.iter().map(|c| c.row).max().unwrap_or(0);
         for row in 0..=max_row {
             html.push_str("<tr>\n");
-            let mut row_cells: Vec<&crate::model::table::Cell> =
-                table.cells.iter().filter(|c| c.row == row).collect();
-            row_cells.sort_by_key(|c| c.col);
+            let mut row_cells: Vec<_> = table
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.row == row)
+                .collect();
+            row_cells.sort_by_key(|(_, c)| c.col);
 
-            for cell in &row_cells {
+            for (cell_idx, cell) in row_cells {
                 // 병합된 셀은 첫 번째 셀만 출력 (rowspan/colspan 은 merge 된 셀 정보)
                 let mut td_style = String::new();
                 let mut border_data = String::new();
@@ -2491,8 +2532,14 @@ impl DocumentCore {
                 // 셀 내부 문단들 — 텍스트뿐 아니라 문단에 붙은 컨트롤(중첩
                 // 표·그림 등)도 함께 내보낸다 [#4413]. 이 표 자체는 depth이므로
                 // 그 셀 문단의 컨트롤은 depth+1에서 검사한다.
-                for cpara in &cell.paragraphs {
-                    html.push_str(&self.table_cell_paragraph_to_html(cpara, depth + 1));
+                for (para_idx, cpara) in cell.paragraphs.iter().enumerate() {
+                    // 표시 순서로 정렬하기 전의 셀 번호로 원문을 찾는다.
+                    let path = file_path.map(|table| format!("{table},{cell_idx},{para_idx}"));
+                    html.push_str(&self.table_cell_paragraph_to_html(
+                        cpara,
+                        depth + 1,
+                        path.as_deref(),
+                    ));
                 }
 
                 html.push_str("</td>\n");
@@ -2504,12 +2551,141 @@ impl DocumentCore {
         html
     }
 
+    /// 머리말·꼬리말·주석·글상자는 본문처럼 문단 다음에 개체를 둔다.
+    /// 그 안의 표도 셀의 원문 경로를 이어 가며, 주석 첫 문단은 번호만 건너뛴다.
+    pub fn export_file_inner_html_native(
+        &self,
+        section: usize,
+        host: usize,
+        control: usize,
+        count: usize,
+        first_offset: usize,
+    ) -> Result<String, HwpError> {
+        let mut html = String::new();
+        for index in 0..count {
+            let para = self.resolve_paragraph_by_path(section, host, &[(control, 0, index)])?;
+            let path = format!("{control},0,{index}");
+            let chars: Vec<_> = para.text.chars().collect();
+            let from = if index == 0 {
+                first_offset.min(chars.len())
+            } else {
+                0
+            };
+            html.push_str(&format!(
+                r#"<p style="margin:0;{}">"#,
+                self.para_style_to_css(para.para_shape_id)
+            ));
+            self.cell_html_text(para, &chars, Some(&path))(&mut html, from, chars.len());
+            html.push_str("</p>");
+            for (num, object) in para.controls.iter().enumerate() {
+                html.push_str(
+                    self.file_cell_control_html(object, 1, &path, num)
+                        .trim_end(),
+                );
+            }
+        }
+        Ok(html)
+    }
+
+    fn file_cell_control_html(
+        &self,
+        control: &Control,
+        depth: usize,
+        path: &str,
+        index: usize,
+    ) -> String {
+        match control {
+            Control::Equation(_) => format!("<!--rhwp-equation:{path}:{index}-->"),
+            Control::Table(_) => {
+                self.control_html_at(control, depth, Some(&format!("{path},{index}")))
+            }
+            Control::Picture(picture) => self.picture_to_html(picture),
+            _ => String::new(),
+        }
+    }
+
+    /// 글자 서식 경계는 문단마다 한 번 읽는다. 링크가 겹치면 어느 주소를 쓸지는
+    /// 호출자가 결정하므로 양쪽 끝에서 모두 나누고 원문 범위만 표시한다.
+    fn cell_html_text<'a>(
+        &'a self,
+        para: &'a Paragraph,
+        chars: &'a [char],
+        path: Option<&'a str>,
+    ) -> impl FnMut(&mut String, usize, usize) + 'a {
+        let mut edges = Vec::new();
+        if path.is_some() {
+            for field in &para.field_ranges {
+                if field.start_char_idx < field.end_char_idx
+                    && matches!(para.controls.get(field.control_idx), Some(Control::Field(f)) if f.field_type == FieldType::Hyperlink)
+                {
+                    edges.push((field.start_char_idx, 1_i32));
+                    edges.push((field.end_char_idx, -1));
+                }
+            }
+            edges.sort_unstable();
+        }
+        let file = path.is_some();
+        let mut edges = edges.into_iter().peekable();
+        let mut active = 0;
+        let styles = if file {
+            let mut ranges = self.get_char_style_ranges(para, 0, chars.len());
+            // 원문 첫 서식이 개체 뒤에서 시작해도 앞글자는 같은 서식으로 남긴다.
+            if let Some((start, _, _)) = ranges.first_mut() {
+                *start = 0;
+            }
+            ranges
+        } else {
+            Vec::new()
+        };
+        let mut styles = styles.into_iter().peekable();
+        move |html: &mut String, mut from: usize, to: usize| {
+            if !file {
+                self.append_paragraph_text_html(html, para, chars, from, to);
+                return;
+            }
+            while from < to {
+                while let Some((_, delta)) = edges.next_if(|(at, _)| *at <= from) {
+                    active += delta;
+                }
+                let end = edges.peek().map_or(to, |&(at, _)| at.min(to));
+                if active > 0 {
+                    html.push_str(&format!(
+                        r#"<a data-rhwp-link="{}:{from}:{end}">"#,
+                        path.unwrap_or_default()
+                    ));
+                }
+                while let Some(&(start, stop, style)) = styles.peek() {
+                    if start >= end {
+                        break;
+                    }
+                    if stop > from {
+                        self.append_html_run(html, &chars[start.max(from)..stop.min(end)], style);
+                    }
+                    if stop > end {
+                        break;
+                    }
+                    styles.next();
+                }
+                if active > 0 {
+                    html.push_str("</a>");
+                }
+                from = end;
+            }
+        }
+    }
+
     // 전체 표에서는 빈 문단과 인라인 개체 앞뒤의 글을 한 문단에 담는다.
-    fn table_cell_paragraph_to_html(&self, para: &Paragraph, depth: usize) -> String {
-        if para
-            .controls
-            .iter()
-            .any(|control| !matches!(control, Control::Picture(_) | Control::Table(_)))
+    fn table_cell_paragraph_to_html(
+        &self,
+        para: &Paragraph,
+        depth: usize,
+        file_path: Option<&str>,
+    ) -> String {
+        if file_path.is_none()
+            && para
+                .controls
+                .iter()
+                .any(|control| !matches!(control, Control::Picture(_) | Control::Table(_)))
         {
             return self.cell_paragraph_to_html(para, None, None, depth);
         }
@@ -2523,6 +2699,7 @@ impl DocumentCore {
         let floating = para.controls.iter().any(|control| match control {
             Control::Picture(picture) => !picture.common.treat_as_char,
             Control::Table(table) => !table.common.treat_as_char,
+            Control::Equation(equation) => !equation.common.treat_as_char,
             _ => false,
         });
         let (tag, marker) = if floating {
@@ -2536,12 +2713,19 @@ impl DocumentCore {
             "<{tag}{marker} style=\"margin:0;{}\">",
             self.para_style_to_css(para.para_shape_id)
         );
+        let mut text = self.cell_html_text(para, &chars, file_path);
         let positions = para.control_text_positions();
         let mut cursor = 0;
-        for (control, position) in para.controls.iter().zip(positions) {
+        for (index, (control, position)) in para.controls.iter().zip(positions).enumerate() {
+            if matches!(control, Control::Field(_)) {
+                continue;
+            }
             let position = position.clamp(cursor, chars.len());
-            self.append_paragraph_text_html(&mut html, para, &chars, cursor, position);
-            let fragment = self.control_to_html(control, depth);
+            text(&mut html, cursor, position);
+            let fragment = match file_path {
+                Some(path) => self.file_cell_control_html(control, depth, path, index),
+                None => self.control_to_html(control, depth),
+            };
             if matches!(control, Control::Table(table) if table.common.treat_as_char) {
                 html.push_str(
                     fragment
@@ -2553,7 +2737,7 @@ impl DocumentCore {
             }
             cursor = position;
         }
-        self.append_paragraph_text_html(&mut html, para, &chars, cursor, chars.len());
+        text(&mut html, cursor, chars.len());
         html.push_str(&format!("</{tag}>\n"));
         html
     }
