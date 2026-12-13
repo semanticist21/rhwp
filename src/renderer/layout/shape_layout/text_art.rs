@@ -149,8 +149,16 @@ pub(crate) fn envelope(shape: i32, u: f64) -> (Pt, Pt) {
             let y = if shape == 16 { wave } else { -wave };
             flat(0.25 + y, 0.75 + y)
         }
-        18 => flat(0.25 * s * s, 1.0 - 0.25 * shoulder),
-        19 => flat(0.25 * shoulder, 1.0 - 0.25 * s * s),
+        18 | 19 => {
+            // 한컴 12.30에서 물결 3·4의 각 반쪽은 가로·세로 모두 3차 곡선이다.
+            // 같은 폭의 글자도 양끝과 한가운데에서 넓어지고 1/4·3/4 지점에서 좁아진다.
+            let t = 2. * u.min(1. - u);
+            let bend = t * t * (3. - 2. * t);
+            let x = t - 0.5 * bend;
+            let x = if u <= 0.5 { x } else { 1. - x };
+            let y = 0.25 * if shape == 18 { bend } else { 1. - bend };
+            ((x, y), (x, y + 0.75))
+        }
         20..=31 | 34 | 35 | 47 => printed_frame(shape, u),
         32 | 33 => {
             let x = if shape == 32 { u } else { 1.0 - u };

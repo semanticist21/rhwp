@@ -1096,6 +1096,33 @@ fn text_art_frames_follow_hancom_printed_stems() {
 
 #[cfg(feature = "wasm-api")]
 #[test]
+fn text_art_double_waves_vary_the_width_of_each_stem() {
+    // 한컴 12.30 인쇄본의 물결 3·4에서 같은 간격의 기둥이 놓인 가로 위치.
+    for shape in [18, 19] {
+        let points: Vec<[f64; 2]> =
+            serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap();
+        let last = points.len() / 2 - 1;
+        for (i, expected) in [0., 0.172, 0.25, 0.328, 0.5, 0.672, 0.75, 0.828, 1.]
+            .into_iter()
+            .enumerate()
+        {
+            let index = i * last / 8;
+            let [x, top] = points[index];
+            let [bottom_x, bottom] = points[points.len() - 1 - index];
+            assert!(
+                (x - expected).abs() < 0.002,
+                "모양 {shape}, {i}번째 기둥: {x}"
+            );
+            assert_eq!(x, bottom_x);
+            assert!((bottom - top - 0.75).abs() < 0.002);
+        }
+        let y = if shape == 18 { 0.039 } else { 0.211 };
+        assert!((points[last / 8][1] - y).abs() < 0.002);
+    }
+}
+
+#[cfg(feature = "wasm-api")]
+#[test]
 fn text_art_curved_frames_tilt_stems_and_reflect_both_axes() {
     let points = |shape| -> Vec<[f64; 2]> {
         serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap()
