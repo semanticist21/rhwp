@@ -68,6 +68,7 @@ impl LayoutEngine {
             self.layout_footnote_area(
                 tree.frame_mut(),
                 &mut node,
+                page.section_index,
                 &notes,
                 paragraphs,
                 styles,

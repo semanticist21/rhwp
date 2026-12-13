@@ -202,6 +202,7 @@ fn footnote_separator_caller_uses_absolute_hwpunit_width() {
     engine.layout_footnote_area(
         &mut tree,
         &mut footnote_area,
+        0,
         &footnotes,
         &paragraphs,
         &ResolvedStyleSet::default(),

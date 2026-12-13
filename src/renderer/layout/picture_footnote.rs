@@ -760,20 +760,19 @@ impl LayoutEngine {
                     })
                 });
             let caption_first = parent_node.children.len();
-            self.layout_caption_in_section(
+            self.layout_caption(
                 tree,
                 parent_node,
                 caption,
                 styles,
-                section_index.unwrap_or(0),
+                container,
                 cap_x,
                 cap_w,
                 cap_y,
                 bin_data_content,
                 caption_cell_ctx,
-                // 셀 경로를 뺀 안쪽 그림 번호는 바깥 그림 번호와 겹칠 수 있다.
                 CaptionOwner::new(
-                    section_index.filter(|_| cell_ctx.is_none()),
+                    section_index,
                     para_index,
                     control_index,
                     CaptionControlKind::Image,
@@ -1837,6 +1836,7 @@ impl LayoutEngine {
             pic_for_layout.common.horz_align = HorzAlign::Left;
             pic_for_layout.common.vert_align = VertAlign::Top;
 
+            let start = parent_node.children.len();
             self.layout_picture(
                 tree,
                 parent_node,
@@ -1850,6 +1850,13 @@ impl LayoutEngine {
                 cell_ctx,
                 styles,
             );
+
+            // 캡션 속 그림의 캡션에는 본문 그림 번호를 붙이지 않는다. 글줄의 편집 경로는 남긴다.
+            for child in &mut parent_node.children[start..] {
+                if let RenderNodeType::TextLine(line) = &mut child.node_type {
+                    line.caption_owner = None;
+                }
+            }
 
             if pic.common.treat_as_char {
                 tree.set_inline_shape_position(
@@ -2429,6 +2436,7 @@ impl LayoutEngine {
         &self,
         tree: &mut PageLayoutContext,
         fn_node: &mut RenderNode,
+        section_index: usize,
         footnotes: &[FootnoteRef],
         paragraphs: &[Paragraph],
         styles: &ResolvedStyleSet,
@@ -2836,7 +2844,7 @@ impl LayoutEngine {
                         (marker_section, marker_para, p_idx),
                         &fn_ref.source,
                         styles,
-                        fn_area,
+                        section_index,
                         bin_data_content,
                     );
                     if is_last_selected_line {
@@ -2922,7 +2930,7 @@ impl LayoutEngine {
         (marker_section, marker_para, note_para): (usize, usize, usize),
         source: &FootnoteSource,
         styles: &ResolvedStyleSet,
-        fn_area: &LayoutRect,
+        section_index: usize,
         bin_data_content: &[BinDataContent],
     ) {
         fn image(node: &RenderNode, at: (usize, usize, usize)) -> Option<(NodeId, BoundingBox)> {
@@ -3014,12 +3022,12 @@ impl LayoutEngine {
                     bbox.y + bbox.height,
                 ));
             let caption_first = fn_node.children.len();
-            self.layout_caption(
+            self.layout_caption_in_section(
                 tree,
                 fn_node,
                 caption,
                 styles,
-                fn_area,
+                section_index,
                 cap_x,
                 cap_w,
                 cap_y,

@@ -134,7 +134,7 @@ impl LayoutEngine {
         para: &Paragraph,
         para_index: usize,
         styles: &ResolvedStyleSet,
-        area: &LayoutRect,
+        section_index: usize,
         bin_data_content: &[BinDataContent],
     ) -> f64 {
         fn image_box(node: &RenderNode, para: usize, control: usize) -> Option<BoundingBox> {
@@ -199,12 +199,12 @@ impl LayoutEngine {
                     image.y + image.height,
                 ));
             let caption_first = area_node.children.len();
-            self.layout_caption(
+            self.layout_caption_in_section(
                 tree,
                 area_node,
                 caption,
                 styles,
-                area,
+                section_index,
                 cap_x,
                 cap_w,
                 cap_y,
@@ -685,7 +685,7 @@ impl LayoutEngine {
                         para,
                         i,
                         styles,
-                        area,
+                        outer_section_index.unwrap_or(0),
                         bin_data_content,
                     ));
                 }
