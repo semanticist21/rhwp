@@ -7806,6 +7806,7 @@ impl HwpDocument {
     }
 
     /// 글맵시 속성을 바꾼다. 사각형에 쓰면 한컴 처음 값의 글맵시로 만든다.
+    /// `stylePreset: true`면 선 위치와 화살표 속성도 한컴 스타일 견본의 공통값으로 맞춘다.
     #[wasm_bindgen(js_name = setTextArt)]
     pub fn set_text_art(
         &mut self,

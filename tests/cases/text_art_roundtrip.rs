@@ -719,6 +719,33 @@ fn created_text_art_saves_like_hancom_and_edits_survive() {
             Some(0xFF0000)
         );
         assert!(rect.drawing.text_box.is_none());
+        assert_eq!(rect.drawing.border_line.outline_style, 2);
+        assert_eq!(rect.drawing.border_line.attr, 0);
+    }
+}
+
+#[test]
+fn text_art_style_uses_hancom_inner_line_and_preserves_the_chosen_cap() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(
+        &mut core,
+        r#"{"lineType":1,"lineEndShape":1,"borderWidth":85,"lineAlpha":204,"arrowStartSize":4}"#,
+    );
+    core.set_text_art_native(0, p, c, r#"{"text":"ABC"}"#)
+        .unwrap();
+    assert_eq!((text_art(&core).drawing.border_line.attr >> 22) & 15, 4);
+    core.set_text_art_native(0, p, c, r#"{"shape":15,"stylePreset":true}"#)
+        .unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let again = text_art(&DocumentCore::from_bytes(&bytes).unwrap());
+        let line = again.drawing.border_line;
+        assert_eq!(line.outline_style, 2);
+        assert_eq!(line.attr, 0xc000_0041);
+        assert_eq!((line.width, line.alpha), (85, 204));
+        assert_eq!(again.text_art.unwrap().text, "ABC");
     }
 }
 

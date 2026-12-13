@@ -92,27 +92,37 @@ fn write_text_art(shape: &mut ShapeObject, v: &Value) -> Result<(), HwpError> {
     let ShapeObject::Rectangle(rect) = shape else {
         return Err(HwpError::RenderError("글맵시가 아닌 개체입니다".into()));
     };
-    let mut art = match rect.text_art.as_deref() {
-        Some(art) => art.clone(),
-        None => {
-            // 한컴 12.30 새 글맵시: 채우기 #0000FF, 선 없음, 글상자 없음.
-            rect.drawing.text_box = None;
-            rect.drawing.sync_text_box_storage_bit();
-            rect.drawing.border_line.attr &= !0x3F;
-            rect.drawing.border_line.width = 0;
-            rect.drawing.fill = crate::model::style::Fill {
-                fill_type: crate::model::style::FillType::Solid,
-                solid: Some(crate::model::style::SolidFill {
-                    background_color: 0xFF0000,
-                    pattern_color: 0,
-                    pattern_type: -1,
-                }),
-                ..Default::default()
-            };
-            default_text_art("")
-        }
-    };
+    let mut art = rect
+        .text_art
+        .as_deref()
+        .cloned()
+        .unwrap_or_else(|| default_text_art(""));
     apply(&mut art, v)?;
+    if rect.text_art.is_none() {
+        // 한컴 12.30 새 글맵시는 안쪽 선을 쓰되 처음에는 선을 그리지 않는다.
+        rect.drawing.text_box = None;
+        rect.drawing.sync_text_box_storage_bit();
+        rect.drawing.border_line = crate::model::style::ShapeBorderLine {
+            outline_style: 2,
+            ..Default::default()
+        };
+        rect.drawing.fill = crate::model::style::Fill {
+            fill_type: crate::model::style::FillType::Solid,
+            solid: Some(crate::model::style::SolidFill {
+                background_color: 0xFF0000,
+                pattern_color: 0,
+                pattern_type: -1,
+            }),
+            ..Default::default()
+        };
+    }
+    if v.get("stylePreset").and_then(Value::as_bool) == Some(true) {
+        // 한컴 견본 25개 모두 선 종류·끝 모양은 견본마다 다르고, 화살표는 양끝 모두
+        // 없음·작게·채우기다. 단순히 글이나 모양만 고칠 때는 원래 선을 그대로 둔다.
+        let line = &mut rect.drawing.border_line;
+        line.outline_style = 2;
+        line.attr = (line.attr & 0x3ff) | 0xc000_0000;
+    }
     rect.text_art = Some(Box::new(art));
     rect.drawing.shape_attr.ctrl_id = crate::parser::tags::SHAPE_TEXTART_ID;
     Ok(())
