@@ -688,28 +688,27 @@ fn keeps_english_compound_tail(tail: &str) -> bool {
             .any(|suffix| tail.ends_with(suffix)))
 }
 
-// 한컴에서 anti-social·anti-viral처럼 접두사 뒤를 한 덩어리로 넘기는 어미.
-fn keeps_anti_tail(tail: &str) -> bool {
-    tail.len() >= 5
-        && [
-            "ist", "ive", "ance", "ence", "ant", "ic", "al", "in", "on", "or", "er", "alism",
-            "ing", "ity", "ate", "um", "ous",
-        ]
-        .iter()
-        .any(|ending| tail.ends_with(ending))
-}
-
 // anti-dump-ing과 anti-jam-ming은 끝 자음을 넘기는 위치가 다르다.
 fn anti_suffix(tail: &str) -> Option<usize> {
     let endings = ["dding", "gging", "lling", "mming", "pping", "tting"];
     if endings.iter().any(|ending| tail.ends_with(ending)) {
         Some(4)
-    } else if tail.ends_with("ing") && tail != "coagulating" {
+    } else if (tail.ends_with("ing") && tail != "coagulating")
+        || (tail.ends_with("ism")
+            && !["alism", "tism", "ticism", "arianism", "prism", "alcoholism"]
+                .iter()
+                .any(|ending| tail.ends_with(ending)))
+    {
         Some(3)
-    } else if tail.ends_with("ization") || tail.ends_with("isation") || tail.ends_with("ration") {
+    } else if [
+        "ization", "isation", "ration", "ship", "gram", "crat", "ness",
+    ]
+    .iter()
+    .any(|s| tail.ends_with(s))
+    {
         Some(4)
     } else {
-        ["gist", "graphic", "rhagic", "flation"]
+        ["gist", "graphic", "rhagic", "flation", "ingly"]
             .into_iter()
             .find(|ending| tail.ends_with(ending))
             .map(str::len)
@@ -833,7 +832,6 @@ fn english_organize_breaks(word: &str) -> &'static [usize] {
         ("de", "ing") => &[7, 9],
         ("de", _) => &[4, 6, 8, 10],
         ("trans", _) => &[5],
-        ("anti", _) => &[2, 4],
         _ => &[],
     }
 }
@@ -841,13 +839,23 @@ fn english_organize_breaks(word: &str) -> &'static [usize] {
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
-    let base = if word.starts_with("anti") && word.ends_with("ous") {
+    let anti = word.starts_with("anti");
+    let base = if anti && (word.ends_with("ous") || word.ends_with("ness")) {
         word
     } else {
         word.strip_suffix('s').unwrap_or(word)
     };
-    // -ness, -thesis와 복수형 -theses의 마지막 s는 떼지 않는다.
-    let entry = if word.ends_with("ness") || word.ends_with("thesis") || word.ends_with("theses") {
+    // 단수와 경계가 달라지는 복수형은 원래 철자로 찾는다.
+    let entry = if word.ends_with("ness")
+        || word.ends_with("thesis")
+        || word.ends_with("theses")
+        || (anti
+            && (word.ends_with("ies")
+                || word.ends_with("sis")
+                || matches!(
+                    word,
+                    "antiabuses" | "antinodes" | "anticizes" | "antiquarianizes" | "antirickets"
+                ))) {
         word
     } else {
         base
@@ -916,9 +924,38 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "subhypothesis" => &[3, 7],
         "subhypotheses" => &[3],
         "antihypothesis" => &[2, 4, 8],
-        "antihypotheses" => &[2, 4],
         "photosyntheses" => &[3, 5],
-        "antiemetic" | "antiedemic" | "antiquity" => &[2, 5],
+        // anti- 뒤는 대개 한 덩어리다. anticipate처럼 어근이 다르거나
+        // antiquity·antiquities처럼 복수형에서만 경계가 더 생기는 말은 따로 센다.
+        "antic" | "anticize" | "anticker" | "antired" => &[2],
+        "antiemetic" | "antiedemic" | "antiquity" | "antiabuses" | "anticness" | "antiking"
+        | "antilogy" | "antilysis" | "antinodes" | "antinomy" | "antiscian" | "antitable" => {
+            &[2, 5]
+        }
+        "antipathy" | "antipathies" | "antilogies" | "antinomies" => &[2, 5, 6],
+        "antiquities" => &[2, 5, 7],
+        "anticipatively" | "anticipatory" | "anticipatories" | "anticizes" | "antitheft" => &[2, 6],
+        "antiphonally" | "antiphonary" | "antiphonaries" | "antithenar" => &[2, 6, 7],
+        "anticipatorily" => &[2, 6, 8],
+        "anticipatable" => &[2, 6, 9],
+        "antithesislike" => &[2, 6, 7, 10],
+        "antitheologian" => &[2, 6, 8, 10],
+        "anticivism" | "antithalian" | "antithesize" => &[2, 7],
+        "antidesign" | "antihuman" | "antiinflammatory" | "antiinflammatories"
+        | "antiinflationaries" | "antilogism" | "antiracism" | "antireform" => &[2, 4, 6],
+        "antiinflationary" => &[2, 4, 6, 9],
+        "antiaircraft" | "antifascism" | "antimalware" | "antinetwork" | "antiquely"
+        | "antisupport" | "antitwilight" | "antiwarlike" => &[2, 4, 7],
+        "antitheistically" => &[2, 4, 7, 11],
+        "antiantibodies" | "antiantibody" | "antihemisphere" | "antihistamine" | "antiholiday"
+        | "antiketogenesis" | "antimetathesis" | "antiperistasis" | "antiquarian"
+        | "antiquarianly" | "antiquartan" | "antirickets" | "antiwindmill" => &[2, 4, 8],
+        "antiquatedness" | "antiquarianizes" => &[2, 4, 8, 10],
+        "antiquarianism" | "antiquarianize" => &[2, 4, 8, 11],
+        "antiapartheid" | "anticlassmen" | "anticlassroom" | "anticlockwise" => &[2, 4, 9],
+        "antiestablishment" => &[2, 4, 9, 13],
+        "antianopheline" | "antipriestcraft" => &[2, 4, 10],
+        "antianthropomorphism" => &[2, 4, 12],
         "antithrombotic" | "antithrombin" | "antithrombic" | "antithermin" | "anticipator" => {
             &[2, 6]
         }
@@ -971,7 +1008,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         && !base.starts_with("outrag")
     {
         &[3]
-    } else if base.strip_prefix("anti").is_some_and(keeps_anti_tail) {
+    } else if anti && !word.ends_with("lies") {
+        // -lies는 어근 끝과 복수형 경계를 구분할 수 없어 사전 결과를 따른다.
         &[2, 4]
     } else if word.starts_with("over") && word != "overtly" {
         &[4]
@@ -995,7 +1033,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     // u-sual·e-qually의 첫 모음은 접두사와 같은 줄에 놓는다.
     let boundary = last + usize::from(matches!(tail, "usual" | "usually" | "equally"));
     let adverb = base.ends_with("tionally") || base.ends_with("sionally");
-    let anti = if last == 4 && base.starts_with("anti") {
+    let anti_ending = if last == 4 && anti {
         anti_suffix(tail)
     } else {
         None
@@ -1004,9 +1042,11 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         ending
     } else if adverb {
         Some(base.len() - "tionally".len())
-    } else if let Some(len) = anti {
+    } else if let Some(len) = anti_ending {
         Some(base.len() - len)
-    } else if matches!(tail, "development" | "establishment" | "settlement") {
+    } else if matches!(tail, "development" | "establishment" | "settlement")
+        || (anti && matches!(tail, "phrastically" | "septically" | "strophically"))
+    {
         None
     } else {
         ["tional", "sional", "tionary", "sionary", "ment", "cally"]
@@ -1062,7 +1102,11 @@ pub(crate) fn for_each_english_syllable_break(
         });
         // 64글자보다 긴 낱말은 나누지 않는다(줄보다 긴 낱말은 글자 단위로 넘친다).
         let mut buf = [0u8; 64];
-        if open && close && (5..=buf.len()).contains(&(b - a)) {
+        // anti는 한컴에서 네 글자만 있어도 an-ti로 나뉜다.
+        if open
+            && close
+            && ((5..=buf.len()).contains(&(b - a)) || chars[a..b] == ['a', 'n', 't', 'i'])
+        {
             for (slot, c) in buf.iter_mut().zip(&chars[a..b]) {
                 *slot = *c as u8;
             }
