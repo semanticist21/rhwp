@@ -188,11 +188,19 @@ fn rounded_point(shape: i32, u: f64, v: f64) -> Pt {
     (if shape == 45 { 1. - x } else { x }, v)
 }
 
+fn arc_sweep(shape: i32) -> f64 {
+    if matches!(shape, 50 | 51) {
+        2.0 * PI
+    } else {
+        PI
+    }
+}
+
 /// 아치와 한 줄 원의 윗선·아랫선. 아래쪽에서 시작하면 글자 윗면이 안을 향한다.
 fn arc_frame(shape: i32, u: f64, inner: f64) -> (Pt, Pt) {
     let lower = matches!(shape, 49 | 51);
     let full = matches!(shape, 50 | 51);
-    let sweep = if full { 2.0 * PI } else { PI };
+    let sweep = arc_sweep(shape);
     let angle = PI + if lower { -u } else { u } * sweep;
     let (sin, cos) = angle.sin_cos();
     let at = |r: f64| {
@@ -210,6 +218,16 @@ fn arc_frame(shape: i32, u: f64, inner: f64) -> (Pt, Pt) {
         (at(inner), at(1.0))
     } else {
         (at(1.0), at(inner))
+    }
+}
+
+// 안쪽 호 길이가 글줄 폭이 되도록 띠 높이를 정하되 세 줄이면 가운데 줄의 자리를 남긴다.
+fn arc_inner(shape: i32, rows: usize, width_em: f64) -> f64 {
+    let inner = width_em / (width_em + arc_sweep(shape));
+    if rows == 3 {
+        inner.max(1.0 / 3.0)
+    } else {
+        inner
     }
 }
 
@@ -238,18 +256,7 @@ fn arc_point(
             _ => (u, 1.0 - (1.0 - v) / n),
         };
     }
-    // 안쪽 호의 길이가 글줄 폭이 되도록 띠 높이를 정한다.
-    let sweep = if matches!(shape, 50 | 51) {
-        2.0 * PI
-    } else {
-        PI
-    };
-    let inner = width_em / (width_em + sweep);
-    let inner = if rows == 3 {
-        inner.max(1.0 / 3.0)
-    } else {
-        inner
-    };
+    let inner = arc_inner(shape, rows, width_em);
     let (u, v) = if lower && shape == 53 {
         (1.0 - u, 1.0 - v)
     } else {
@@ -504,6 +511,18 @@ pub(crate) fn layout_text_art(
             4 => (0.0, (block_w - lw) / (chars - 1.0).max(1.0)),
             _ => (0.0, 0.0),
         };
+        // 한컴 12.30 인쇄본에서 글자 간격을 바꿔도 각 칸의 시작점은 같다.
+        // 칸의 중심에서, 간격을 곱하기 전 글자 폭의 절반이 되는 자리까지 옮긴다.
+        let shift = (0.5 / char_scale).min(1.0) - 0.5;
+        let shift = if !circular || (lines.len() == 3 && li == 1) {
+            shift
+        } else if single {
+            0.
+        } else {
+            // 원과 아치는 안쪽 호의 이동 거리를 글자 띠 가운데 호의 각도로 바꾼다.
+            let inner = arc_inner(art.shape, lines.len(), lw / base);
+            shift * 2. * inner / (1. + inner)
+        };
         let line_top = base * line_scale * li as f64;
         let (v0, v1) = if circular {
             (0.0, 1.0)
@@ -517,7 +536,7 @@ pub(crate) fn layout_text_art(
             if c.is_whitespace() {
                 continue;
             }
-            let uc = (u0 + u1) / 2.0;
+            let uc = (u0 + u1) / 2.0 + (u1 - u0) * shift;
             let vc = (v0 + v1) / 2.0;
             // 획을 직접 휘지 못하는 글꼴에서는 기둥의 평균 위치에 글자를 놓는다.
             // 한 줄은 양쪽 절반의 3차 곡선을, 여러 줄은 위쪽 띠만 적분한다.
@@ -539,7 +558,7 @@ pub(crate) fn layout_text_art(
             let (mut cx, cy) = point(uc, vc);
             if rounded {
                 // 한 글자가 원통 가운데의 굽이를 걸쳐도 칸의 양 끝에 맞춘다.
-                cx = (lx + rx) / 2.;
+                cx = (lx + rx) / 2. + (rx - lx) * shift;
             }
             let (tx, ty) = point(uc, v0);
             let (bx, by) = point(uc, v1);

@@ -542,8 +542,9 @@ fn text_art_gradient_tile_covers_ink_past_the_object_edges() {
         .map(|n| n.parse().unwrap())
         .collect();
     let width = f64::from(text_art(&core).common.width) * 96. / 7200.;
+    // 50%에서는 글자 중심이 칸 오른쪽 끝에 온다. 왼쪽 여유와 두 배 폭의 오른쪽 끝을 다 덮는다.
     assert!(
-        bounds[0] <= -width / 2. && bounds[0] + bounds[2] >= 1.5 * width,
+        bounds[0] <= -width / 2. + 1e-6 && bounds[0] + bounds[2] >= 2. * width - 1e-6,
         "{bounds:?}"
     );
 }
@@ -600,6 +601,99 @@ fn grouped_text_art_keeps_its_glyph_stroke_and_hatch() {
         assert!(
             glyph.contains(r##"stroke="#ff0000""##) && glyph.contains(r#"fill="url(#art"#),
             "{glyph}"
+        );
+    }
+}
+
+#[test]
+fn text_art_spacing_keeps_each_letters_leading_edge_after_reopen() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut core, r#"{"fillType":"solid","fillBgColor":255}"#);
+    let columns = |doc: &DocumentCore| {
+        let svg = doc.render_page_svg_native(0).unwrap();
+        svg.lines()
+            .filter(|line| line.contains(">가</text>"))
+            .map(|line| {
+                let coord = |key: &str| {
+                    line.split_once(key)
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap()
+                };
+                (coord(" x=\""), coord(" y=\""))
+            })
+            .collect::<Vec<_>>()
+    };
+    for shape in [42, 17] {
+        let mut reference = Vec::new();
+        for spacing in [100, 50, 75, 150, 300] {
+            let props = serde_json::json!({"text":"가가가가가가가가", "shape":shape, "charSpacing":spacing,"shadowType":0});
+            core.set_text_art_native(0, p, c, &props.to_string())
+                .unwrap();
+            if spacing == 100 {
+                reference = columns(&core);
+                assert_eq!(reference.len(), 8);
+            }
+            let advance = reference[1].0 - reference[0].0;
+            assert!(advance > 0.);
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let opened = DocumentCore::from_bytes(&bytes).unwrap();
+                let after = columns(&opened);
+                assert_eq!(after.len(), 8);
+                for (i, ((x, y), (before, level))) in after.iter().zip(&reference).enumerate() {
+                    // 50%에서 칸 끝, 100%에서 가운데, 300%에서 칸의 1/6에 선다.
+                    let shift = 50. / f64::from(spacing) - 0.5;
+                    assert!(
+                        (x - before - advance * shift).abs() < 0.01,
+                        "{shape} {spacing} {i} {x} {before}"
+                    );
+                    if shape == 42 {
+                        assert!((y - level).abs() < 0.01);
+                    } else if i == 0 && spacing != 100 {
+                        assert!((y - level) * shift < 0.);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn text_art_spacing_moves_the_first_stem_along_the_arc() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut core, r#"{"fillType":"solid","fillBgColor":255}"#);
+    for shape in [48, 49, 50, 51] {
+        let angle = |spacing| {
+            let props = serde_json::json!({"text":"가나다라마바사아", "shape":shape, "charSpacing":spacing,"shadowType":0});
+            core.set_text_art_native(0, p, c, &props.to_string())
+                .unwrap();
+            let svg = core.render_page_svg_native(0).unwrap();
+            let first = svg
+                .lines()
+                .find(|line| line.contains(">가</text>"))
+                .unwrap();
+            first
+                .split_once("rotate(")
+                .unwrap()
+                .1
+                .split(',')
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                .abs()
+        };
+        let [wide, normal, narrow] = [50, 100, 300].map(angle);
+        assert!(
+            wide < normal && normal < narrow,
+            "모양 {shape} {wide} {normal} {narrow}"
         );
     }
 }
