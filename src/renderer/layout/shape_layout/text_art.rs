@@ -155,20 +155,37 @@ pub(crate) fn envelope(shape: i32, u: f64) -> (Pt, Pt) {
         39 => flat(0.195 * shoulder, 1.0 - 0.195 * shoulder),
         40 => flat(0.27 * shoulder, 1.0),
         41 => flat(0.0, 1.0 - 0.27 * shoulder),
-        43 => flat(0.15 * (1.0 - u), 1.0 - 0.15 * (1.0 - u) + 0.0),
-        44 => flat(0.15 * s, 0.85 + 0.15 * s),
-        45 => flat(0.15 * u, 1.0 - 0.15 * u),
-        46 => {
-            // '원'은 글자를 둘레에 놓지 않고 타원 안에 세운다.
-            let inset = 0.5 * (1.0 - ((u - 0.5) * PI / 2.0).cos());
-            flat(inset, 1.0 - inset)
-        }
+        43..=46 => (rounded_point(shape, u, 0.), rounded_point(shape, u, 1.)),
         // 모양 견본의 띠 너비. 본문에서는 글줄의 실제 폭에 따라 안쪽 반지름을 정한다.
         48..=51 => arc_frame(shape, u, 0.45),
         // 두 줄·세 줄 견본은 위아래 호를 함께 나타낸다.
         52..=54 => arc_frame(50, u, 0.45),
         _ => flat(0.0, 1.0),
     }
+}
+
+// 한컴 12.30 인쇄본에서 원통은 양 끝에서 가운데로 갈수록 옆면의 기울기가
+// 줄어든다. 왼쪽·오른쪽 원통은 글줄의 절반만 좁아진다.
+fn rounded_point(shape: i32, u: f64, v: f64) -> Pt {
+    let t = (1. - 2. * v).abs();
+    if shape == 46 {
+        // 원은 글자를 둘레에 놓지 않고 위아래 90도 호 사이에 세운다.
+        let (sin, cos) = ((u - 0.5) * PI / 2.).sin_cos();
+        let rim = 0.5 + 0.5 * sin;
+        let mid = u - 0.013 * (2. * PI * u).sin();
+        return (mid + (rim - mid) * t * t, 0.5 + (v - 0.5) * cos);
+    }
+    let u = if shape == 45 { 1. - u } else { u };
+    let (rim, mid) = if shape == 44 {
+        (0.2 + 0.6 * u, u)
+    } else {
+        (
+            (0.2 + 0.6 * u).max(u),
+            0.635 * u + 0.395 * (u - 0.5).max(0.),
+        )
+    };
+    let x = mid + (rim - mid) * t.powi(3);
+    (if shape == 45 { 1. - x } else { x }, v)
 }
 
 /// 아치와 한 줄 원의 윗선·아랫선. 아래쪽에서 시작하면 글자 윗면이 안을 향한다.
@@ -265,7 +282,15 @@ impl TextArtGlyph {
             self.run.rotation.to_radians().sin_cos()
         };
         let (ux, uy) = (a * cos + c * sin, b * cos + d * sin);
-        let (vx, vy) = (c * cos - a * sin, d * cos - b * sin);
+        // 원통의 기울어진 세로축을 먼저 적용한 뒤 묶음 좌표로 옮긴다.
+        let lean = self
+            .run
+            .style
+            .text_art_paint
+            .as_ref()
+            .and_then(|paint| paint.cross_axis)
+            .map_or(0., |(skew, _)| skew);
+        let (vx, vy) = (c * cos - a * sin + lean * ux, d * cos - b * sin + lean * uy);
         let sx = ux.hypot(uy);
         let sy = (a * d - b * c) / sx;
         if !(sx.is_finite() && sx > 0. && sy.is_finite() && sy != 0.) {
@@ -278,7 +303,7 @@ impl TextArtGlyph {
         self.run.style.font_size *= sy.abs();
         self.run.style.ratio *= sx / sy.abs();
         self.run.baseline *= sy.abs();
-        if skew.abs() > 1e-9 || sy < 0. {
+        if lean != 0. || skew.abs() > 1e-9 || sy < 0. {
             let art = self
                 .run
                 .style
@@ -447,6 +472,7 @@ pub(crate) fn layout_text_art(
         if lw <= 0.0 {
             continue;
         }
+        let rounded = matches!(art.shape, 43..=46);
         let circular = matches!(art.shape, 48..=54);
         // 폭 없는 공백이 앞뒤에 붙어도 눈에 보이는 한 글자가 한 바퀴를 차지한다.
         let single = circular
@@ -460,6 +486,8 @@ pub(crate) fn layout_text_art(
             let u = u.clamp(0.0, 1.0);
             let (px, py) = if circular {
                 arc_point(art.shape, li, lines.len(), single, lw / base, u, v)
+            } else if rounded {
+                rounded_point(art.shape, u, v)
             } else {
                 let ((tx, ty), (bx, by)) = envelope(art.shape, u);
                 (tx + (bx - tx) * v, ty + (by - ty) * v)
@@ -491,14 +519,33 @@ pub(crate) fn layout_text_art(
             }
             let uc = (u0 + u1) / 2.0;
             let vc = (v0 + v1) / 2.0;
-            let (cx, cy) = point(uc, vc);
-            let (lx, ly) = point(u0, vc);
-            let (rx, ry) = point(u1, vc);
+            // 획을 직접 휘지 못하는 글꼴에서는 기둥의 평균 위치에 글자를 놓는다.
+            // 한 줄은 양쪽 절반의 3차 곡선을, 여러 줄은 위쪽 띠만 적분한다.
+            let column = |u: f64| {
+                let (mx, my) = point(u, vc);
+                if !rounded {
+                    return (mx, my);
+                }
+                let edge = (point(u, v0).0 + point(u, v1).0) / 2.;
+                let weight = if count == 1 && art.shape != 46 {
+                    0.25
+                } else {
+                    1. / 3.
+                };
+                (mx + (edge - mx) * weight, my)
+            };
+            let (lx, ly) = column(u0);
+            let (rx, ry) = column(u1);
+            let (mut cx, cy) = point(uc, vc);
+            if rounded {
+                // 한 글자가 원통 가운데의 굽이를 걸쳐도 칸의 양 끝에 맞춘다.
+                cx = (lx + rx) / 2.;
+            }
             let (tx, ty) = point(uc, v0);
             let (bx, by) = point(uc, v1);
             // 한컴은 세로 기둥이 곧은 틀(물결·팽창 따위)에서 글자를 세운 채 위아래로만 늘이므로 돌리지 않는다.
             // 아치·원처럼 기둥이 기운 틀에서만 글자를 기둥 방향으로 돌린다.
-            let rotation = if by >= ty && (bx - tx).abs() < 1e-6 * w.max(1.0) {
+            let rotation = if rounded || (by >= ty && (bx - tx).abs() < 1e-6 * w.max(1.0)) {
                 0.0
             } else {
                 (-(bx - tx)).atan2(by - ty).to_degrees()
@@ -508,10 +555,17 @@ pub(crate) fn layout_text_art(
             } else {
                 ((rx - lx).powi(2) + (ry - ly).powi(2)).sqrt()
             };
-            let glyph_h = ((bx - tx).powi(2) + (by - ty).powi(2)).sqrt();
-            if glyph_w < 0.1 || glyph_h < 0.1 {
+            let glyph_h = if rounded {
+                by - ty
+            } else {
+                ((bx - tx).powi(2) + (by - ty).powi(2)).sqrt()
+            };
+            // 여러 줄을 한 띠에 이으면 한 글자 폭이 0.1px 아래로 내려가도 인쇄·확대할 수 있다.
+            if glyph_w <= 0. || !glyph_w.is_finite() || glyph_h < 0.1 {
                 continue;
             }
+            // 원통·원의 가로획은 수평으로 두고 세로획만 기울인다.
+            let lean = if rounded { (bx - tx) / glyph_h } else { 0. };
             let font_size = glyph_h;
             let natural = adv / base * font_size;
             let ratio = if natural > 0.0 {
@@ -524,6 +578,12 @@ pub(crate) fn layout_text_art(
                     font_family: art.font_name.clone(),
                     font_size,
                     ratio,
+                    text_art_paint: (lean.abs() > 1e-9).then(|| {
+                        std::sync::Arc::new(TextArtPaint {
+                            cross_axis: Some((lean, 1.)),
+                            ..Default::default()
+                        })
+                    }),
                     color,
                     ..Default::default()
                 };
@@ -570,7 +630,7 @@ pub(crate) fn layout_text_art(
                 let (sin, cos) = rotation.to_radians().sin_cos();
                 let half_w = (glyph_w / char_scale + 0.5 * font_size * ratio) / 2.;
                 let half_h = font_size * 0.75;
-                let dx = half_w * cos.abs() + half_h * sin.abs();
+                let dx = half_w * cos.abs() + half_h * (sin.abs() + lean.abs());
                 let dy = half_w * sin.abs() + half_h * cos.abs();
                 let (x, y) = (cx - bbox.x, cy - bbox.y);
                 left = left.min(x - dx);
@@ -622,12 +682,15 @@ pub(crate) fn layout_text_art(
         glyph.run.style.text_paint = paint;
         if brush.is_some() || shape.stroke_dash != StrokeDash::Solid {
             let b = glyph.bbox;
-            glyph.run.style.text_art_paint = Some(std::sync::Arc::new(TextArtPaint {
-                brush: brush.clone(),
-                center: (b.x + b.width / 2. - bbox.x, b.y + b.height / 2. - bbox.y),
-                stroke_dash: shape.stroke_dash,
-                cross_axis: None,
-            }));
+            let paint = glyph
+                .run
+                .style
+                .text_art_paint
+                .get_or_insert_with(Default::default);
+            let paint = std::sync::Arc::make_mut(paint);
+            paint.brush = brush.clone();
+            paint.center = (b.x + b.width / 2. - bbox.x, b.y + b.height / 2. - bbox.y);
+            paint.stroke_dash = shape.stroke_dash;
         }
     }
     shadows.extend(main);
@@ -637,6 +700,25 @@ pub(crate) fn layout_text_art(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_stems_follow_printed_sides() {
+        // 한컴 12.30에서 Arial I 17개를 102.5×30pt에 놓고 잰 첫째·가운데·마지막 기둥.
+        for (shape, top, middle) in [
+            (43, [0.215, 0.502, 0.971], [0.019, 0.320, 0.803]),
+            (44, [0.215, 0.497, 0.780], [0.030, 0.500, 0.971]),
+            (45, [0.030, 0.498, 0.785], [0.197, 0.680, 0.982]),
+            (46, [0.167, 0.500, 0.836], [0.028, 0.500, 0.973]),
+        ] {
+            for (i, u) in [0.5 / 17., 0.5, 16.5 / 17.].into_iter().enumerate() {
+                let (up, down) = envelope(shape, u);
+                assert!((up.0 - top[i]).abs() < 0.012, "모양 {shape}, 윗선 {i}");
+                assert!((down.0 - top[i]).abs() < 0.012, "모양 {shape}, 아랫선 {i}");
+                let x = rounded_point(shape, u, 0.5).0;
+                assert!((x - middle[i]).abs() < 0.012, "모양 {shape}, 가운데 {i}");
+            }
+        }
+    }
 
     #[test]
     fn every_shape_keeps_top_above_bottom_inside_box() {

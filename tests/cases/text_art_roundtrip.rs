@@ -605,6 +605,67 @@ fn grouped_text_art_keeps_its_glyph_stroke_and_hatch() {
 }
 
 #[test]
+fn narrow_text_art_keeps_positive_advances_when_joining_lines() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut core, r#"{"width":1000}"#);
+    let row = "가".repeat(70);
+    for text in [format!("{row}{row}"), format!("{row}\n{row}")] {
+        let props = serde_json::json!({"text":text, "shape":42});
+        core.set_text_art_native(0, p, c, &props.to_string())
+            .unwrap();
+        assert_eq!(text_art(&core).common.width, 1000);
+        assert_eq!(text_art(&core).text_art.unwrap().text, text);
+        let svg = core.render_page_svg_native(0).unwrap();
+        assert_eq!(svg.matches(">가</text>").count(), 140);
+    }
+}
+
+#[test]
+fn cylinder_shear_keeps_the_brush_and_shadow_aligned_after_reopen() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(
+        &mut core,
+        r#"{"fillType":"solid","fillPatType":3,"fillBgColor":16777215,"fillPatColor":65280}"#,
+    );
+    for shape in [43, 44, 45, 46] {
+        let props = serde_json::json!({"text":"가\n나", "shape":shape, "lineSpacing":100, "shadowType":1, "shadowOffsetY":10});
+        core.set_text_art_native(0, p, c, &props.to_string())
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let again = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(text_art(&again).text_art.unwrap().text, "가\n나");
+            let svg = again.render_page_svg_native(0).unwrap();
+            for ch in ['가', '나'] {
+                let tag = format!(">{ch}</text>");
+                let glyphs: Vec<_> = svg.lines().filter(|line| line.contains(&tag)).collect();
+                assert_eq!(glyphs.len(), 2, "모양 {shape}, {ch}");
+                assert!(glyphs[1].contains(r#"fill="url(#art"#));
+                let shear = |line: &str| {
+                    line.split_once("matrix(")
+                        .unwrap()
+                        .1
+                        .split_whitespace()
+                        .nth(2)
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap()
+                };
+                assert_eq!(shear(glyphs[0]), shear(glyphs[1]));
+                let right = shape == 45 || (shape != 43 && ch == '나');
+                assert!(if right {
+                    shear(glyphs[1]) > 0.
+                } else {
+                    shear(glyphs[1]) < 0.
+                });
+            }
+        }
+    }
+}
+
+#[test]
 fn rotated_group_preserves_centered_letters_and_both_scale_axes() {
     let mut core = grouped_art();
     let k = std::f64::consts::FRAC_1_SQRT_2;
