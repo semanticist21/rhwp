@@ -1026,6 +1026,40 @@ fn photo_breaks(tail: &str) -> &'static [usize] {
     }
 }
 
+// 한컴 12.30은 aer-o-photo-graph와 aer-o-phot-ography처럼 뒤 어근에 따라
+// 경계를 달리한다. aer-o-engine과 aer-o-en-gines도 달라 복수형을 줄이기 전에 찾는다.
+fn aero_breaks(tail: &str) -> &'static [usize] {
+    match tail {
+        "be" | "se" => &[3],
+        "bic" | "bics" | "bian" | "bious" | "biotic" | "boat" | "craft" | "dromics" | "gen"
+        | "genesis" | "genic" | "genous" | "gram" | "grams" | "graph" | "graphic" | "graphical"
+        | "graphics" | "gun" | "logic" | "logical" | "meter" | "metric" | "metry" | "pathy"
+        | "plane" | "planes" | "scope" | "scopic" | "scopy" | "space" | "sphere" | "stat"
+        | "static" | "statics" => &[4],
+        "elastic" | "graphy" | "logy" => &[3, 5],
+        "bically" | "logist" => &[3, 5, 6],
+        "grapher" => &[3, 5, 7],
+        "bicized" | "dynamic" | "dynamics" | "engines" | "hydrotherapy" | "hydrous" => &[3, 4, 6],
+        "biology" => &[3, 4, 6, 8],
+        "biologist" => &[3, 4, 6, 8, 9],
+        "hydroplane" => &[3, 4, 6, 9],
+        "hydrodynamic" => &[3, 4, 6, 11],
+        "biologic" | "biological" | "bioscope" | "neurosis" | "peritoneum" | "peritonia"
+        | "phagist" | "porotomy" | "tonometer" | "towing" => &[3, 4, 7],
+        "biologically" => &[3, 4, 7, 10, 11],
+        "branchiate" | "genically" | "geology" | "nautism" | "sporin" | "therapeutics"
+        | "tonometric" | "tropolis" | "tropism" => &[3, 4, 8],
+        "geologist" => &[3, 4, 8, 9],
+        "hydropathy" => &[3, 4, 8, 10],
+        "biotically" | "cartograph" | "enterectasia" | "nautically" | "photograph"
+        | "photographs" | "photographic" | "scopically" | "siderite" | "siderolite" => &[3, 4, 9],
+        "dynamically" | "lithology" | "photography" => &[3, 4, 10],
+        "meteorograph" => &[3, 4, 11],
+        "philatelist" => &[3, 4, 12],
+        _ => &[3, 4],
+    }
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
@@ -1043,6 +1077,9 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
             word,
             "pages"
                 | "photolysis"
+                | "anaerobiosis"
+                | "anaerobies"
+                | "anaerobious"
                 | "photographies"
                 | "documentaries"
                 | "computabilities"
@@ -1069,7 +1106,17 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         // 어근이 같아도 줄을 나누는 자리가 달라진다.
         "table" | "pages" | "article" | "important" | "industrial" | "responsive" => &[2],
         "header" | "footer" | "beautiful" | "probably" => &[4],
-        "signature" | "proposal" | "production" | "confidentiality" => &[3],
+        "anaerobe" | "anaerobium" => &[4],
+        "anaerobism" => &[4, 7],
+        "anaerobically" => &[4, 8],
+        "anaerobation" => &[4, 6, 8],
+        "anaerobiotically" => &[4, 6, 11],
+        "anaerobic" | "anaerobiosis" | "anaerobia" | "anaerobian" | "anaerobies" | "anaerobion"
+        | "anaerobiont" | "anaerobiotic" | "anaerobious" | "anaerophyte" | "anaeroplastic"
+        | "anaeroplasty" => &[4, 6],
+        "aerial" | "unaerated" | "signature" | "proposal" | "production" | "confidentiality" => {
+            &[3]
+        }
         "processing" => &[4, 7],
         "creation" => &[3, 4],
         "spelling" => &[5],
@@ -1312,6 +1359,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         && !base.starts_with("outrag")
     {
         &[3]
+    } else if let Some(tail) = word.strip_prefix("aero") {
+        aero_breaks(tail)
     } else if let Some(tail) = entry.strip_prefix("photo") {
         photo_breaks(tail)
     } else if let Some(tail) = base.strip_prefix("extra") {
@@ -1364,7 +1413,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     };
     let suffix = if let Some((_, ending)) = noun {
         ending
-    } else if base.starts_with("photo") {
+    } else if base.starts_with("photo") || base.starts_with("aero") || base.starts_with("anaero") {
         None
     } else if adverb {
         Some(base.len() - "tionally".len())
