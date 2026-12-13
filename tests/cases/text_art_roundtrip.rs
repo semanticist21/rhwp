@@ -998,11 +998,12 @@ fn text_art_curved_frames_tilt_stems_and_reflect_both_axes() {
 }
 
 #[test]
-fn circular_text_art_keeps_single_glyphs_and_groups_lines_on_the_printed_arcs() {
+fn text_art_keeps_single_glyphs_and_groups_lines_in_the_printed_bands() {
     let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
     let (p, c) = edit_art_shape(&mut core, r#"{"fillType":"solid","fillBgColor":255}"#);
     let mut render = |shape: i32, text: &str| {
-        let props = serde_json::json!({"text":text, "shape":shape, "shadowType":0});
+        let props =
+            serde_json::json!({"text":text, "shape":shape, "shadowType":0, "lineSpacing":120});
         core.set_text_art_native(0, p, c, &props.to_string())
             .unwrap();
         let svg = core.render_page_svg_native(0).unwrap();
@@ -1036,10 +1037,24 @@ fn circular_text_art_keeps_single_glyphs_and_groups_lines_on_the_printed_arcs() 
                     .unwrap()
                     .parse::<f64>()
                     .unwrap();
-                (attr(" x=\""), attr(" y=\""), rotation)
+                (attr(" x=\""), attr(" y=\""), rotation, attr("font-size=\""))
             })
             .collect::<Vec<_>>()
     };
+    // 한컴 HWP와 HWPX에서 50pt 직사각형에 120% 간격으로 두 줄을 넣으면
+    // 모든 글자가 위에서부터 50/2.2pt인 띠 하나에 나란히 놓인다.
+    let full = render(42, "가나다라");
+    for (text, scale) in [("가나\n다라", 2.2), ("가\n나다\n라", 3.4)] {
+        for (plain, band) in full.iter().zip(render(42, text)) {
+            assert!((plain.0 - band.0).abs() < 0.001);
+            assert!((plain.3 - scale * band.3).abs() < 0.001);
+            assert!((plain.1 - plain.3 / 2. - band.1 + band.3 / 2.).abs() < 0.001);
+        }
+    }
+    for shape in [0, 17, 39, 42, 43, 44, 45, 46] {
+        let glyphs = render(shape, "첫\n둘\n셋");
+        assert!(glyphs.windows(2).all(|w| w[0].0 < w[1].0), "모양 {shape}");
+    }
     for shape in [46, 48, 49, 50, 51, 52, 53, 54] {
         render(shape, "한");
         render(shape, "첫\n둘\n셋");

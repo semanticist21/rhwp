@@ -2,8 +2,7 @@
 //!
 //! 한컴은 글자 윤곽선 자체를 틀에 맞춰 휘지만, 엔진은 글꼴 윤곽을 갖지 않으므로
 //! 글자마다 그 자리 틀의 높이·기울기에 맞춘 크기·장평·회전으로 근사한다.
-//! 틀은 개체 상자를 0~1로 둔 윗선 T(u)·아랫선 B(u)이고, 글자 칸은 T와 B 사이를
-//! 줄 수만큼 나눈 띠다.
+//! 개체 상자를 0~1로 두고 윗선 T(u)와 아랫선 B(u) 사이에 글자 띠를 맞춘다.
 
 use crate::model::shape::{DrawingObjAttr, TextArt};
 use crate::model::style::FillType;
@@ -347,9 +346,10 @@ pub(crate) fn layout_text_art(
     let source: Vec<_> = art.text.split('\n').collect();
     let joined;
     let count = source.len();
-    // 한컴 12.30은 틀의 줄 수를 넘으면 원문은 두고 연속한 줄을 한 호에 이어 그린다.
+    // 한컴 12.30은 아치 앞의 48개 틀에서 입력한 줄을 이어 맨 위 띠에 그린다.
+    // 원문은 그대로 두고 줄 수와 줄 간격만 띠 높이에 반영한다.
     let lines = match art.shape {
-        48..=51 if count > 1 => {
+        0..=51 if count > 1 => {
             joined = vec![source.concat()];
             joined.iter().map(String::as_str).collect()
         }
@@ -424,7 +424,7 @@ pub(crate) fn layout_text_art(
         .map(|l| l.iter().map(|(_, a)| a).sum::<f64>())
         .collect();
     let block_w = widths.iter().cloned().fold(0.0, f64::max).max(1.0);
-    let n = lines.len() as f64;
+    let n = count as f64;
     // 줄 높이는 글자 크기 × 줄 간격이고, 마지막 줄은 글자 크기만 차지한다.
     let block_h = base * (1.0 + (n - 1.0) * line_scale);
 
