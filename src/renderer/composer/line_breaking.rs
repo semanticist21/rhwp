@@ -565,6 +565,7 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
             "interdifferentiation" => &[2, 5, 11],
             "interfederation" => &[2, 5, 8, 10, 11],
             "interfenestration" => &[2, 5, 10, 13],
+            "interiorization" => &[2, 8],
             "interlunation" => &[2, 5, 7, 9],
             "intercontradiction" | "intersubstitution" => &[2, 5, 8],
             "interarboration"
@@ -616,7 +617,7 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
             // extra- 합성어는 ex-의 일반 규칙보다 기존 어근 경계를 우선한다.
             _ if base.starts_with("extra") => return None,
             "exauguration" | "exenteration" | "exfiguration" | "exfiltration" | "exprobration"
-            | "exulceration" | "externalization" => &[2, 8],
+            | "exulceration" | "externalization" | "externalisation" => &[2, 8],
             "excerebration" | "expropriation" | "exterioration" | "externization" => &[2, 9],
             "exteriorization" => &[2, 11],
             _ if base.starts_with("ex") => &[2],
@@ -1089,6 +1090,10 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "computabilities"
                 | "vocabularies"
                 | "opportunities"
+                | "externalities"
+                | "nationalities"
+                | "internationalities"
+                | "intermediaries"
                 | "typographies"
                 | "appendices"
         )
@@ -1385,6 +1390,29 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
         "organic" => &[2, 5],
+        // 한컴 12.30은 inter- 뒤의 명사와 in-ternal·in-terior를 구분한다.
+        // 미국식 international-ized와 영국식 international-ised의 경계도 다르다.
+        "internal" | "internally" | "internalized" | "internalised" | "external" | "externally"
+        | "externalized" | "externalised" | "interior" | "interiorly" | "exterior"
+        | "exteriority" | "exteriorly" | "exteriorize" | "exteriorized" | "national" => &[2],
+        "internalism" | "internalist" | "internalize" | "internalise" | "internalising"
+        | "externalism" | "externalist" | "externality" | "externalities" | "externalize"
+        | "externalise" | "externalising" | "interiority" | "interiorize" => &[2, 8],
+        "internalizing" | "externalizing" | "interiorizing" => &[2, 8, 10],
+        "exteriorizing" => &[2, 10],
+        "interiorized" | "internationalism" | "intermediate" | "intermediaries"
+        | "interstellar" | "interpersonal" | "interracial" | "interviewer" | "interviewee" => {
+            &[2, 5]
+        }
+        "international" | "intermediary" => &[2, 5, 7],
+        "intermediately" | "interplanetary" => &[2, 5, 9],
+        "internationalist" | "internationality" | "internationalities" | "internationalize"
+        | "internationalise" => &[2, 5, 11],
+        "internationalistic" | "internationalized" => &[2, 5, 11, 13],
+        "internationalised" | "interdisciplinary" => &[2, 5, 13],
+        "internationalizing" | "internationalising" => &[2, 5, 11, 13, 15],
+        "nationality" | "nationalities" | "nationalist" | "nationalize" | "nationalise" => &[2, 6],
+        "nationalism" | "nationalistic" | "nationalized" | "nationalised" => &[2, 6, 8],
         "nationalization" | "nationalisation" => &[2, 6, 8, 9, 11],
         "internationalization" | "internationalisation" => &[2, 5, 11, 13, 14, 16],
         "denationalization" | "denationalisation" => &[2, 4, 8, 10, 11, 13],
