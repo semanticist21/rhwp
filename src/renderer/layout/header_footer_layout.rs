@@ -13,22 +13,26 @@ impl LayoutEngine {
         tree: &mut PageLayoutContext,
         area_node: &mut RenderNode,
         para: &Paragraph,
-        emitted_para: usize,
+        cell_caption: bool,
         first_node: usize,
         parent_context: &CellContext,
         styles: &ResolvedStyleSet,
         section_index: usize,
         bin_data_content: &[BinDataContent],
     ) -> f64 {
-        fn image_box(node: &RenderNode, para: usize, control: usize) -> Option<BoundingBox> {
+        fn image_box(
+            node: &RenderNode,
+            parent: &CellContext,
+            control: usize,
+        ) -> Option<BoundingBox> {
             if let RenderNodeType::Image(ref img) = node.node_type {
-                if img.para_index == Some(para) && img.control_index == Some(control) {
+                if img.cell_context.as_ref() == Some(parent) && img.control_index == Some(control) {
                     return Some(node.bbox);
                 }
             }
             node.children
                 .iter()
-                .find_map(|child| image_box(child, para, control))
+                .find_map(|child| image_box(child, parent, control))
         }
         use crate::model::shape::CaptionDirection;
         let mut bottom = f64::MIN;
@@ -48,7 +52,7 @@ impl LayoutEngine {
                 .enumerate()
                 .skip(first_node)
                 .filter(|(_, node)| matches!(node.node_type, RenderNodeType::TextLine(_)))
-                .find_map(|(i, node)| image_box(node, emitted_para, ci).map(|bbox| (i, bbox)))
+                .find_map(|(i, node)| image_box(node, parent_context, ci).map(|bbox| (i, bbox)))
             else {
                 continue;
             };
@@ -59,7 +63,23 @@ impl LayoutEngine {
                     // 바깥 개체가 같은 문단·컨트롤 번호를 달 수 있어 그림을 담은 글줄 안에서만 옮긴다.
                     let line = &mut area_node.children[line];
                     let lift = Self::lift_top_caption_line(line, image);
-                    Self::offset_inline_image_y(line, emitted_para, ci, lift + caption_h + spacing);
+                    Self::offset_inline_image_y(
+                        line,
+                        parent_context.parent_para_index,
+                        ci,
+                        lift + caption_h + spacing,
+                    );
+                    // 위 캡션을 비워 옮긴 그림에 맞춰 셀 안 클릭 영역도 같은 만큼 내린다.
+                    if cell_caption {
+                        tree.set_inline_shape_position(
+                            section_index,
+                            parent_context.parent_para_index,
+                            ci,
+                            Some(parent_context),
+                            image.x,
+                            image.y + lift + caption_h + spacing,
+                        );
+                    }
                     image.y + lift
                 }
                 _ => image.y + image.height + spacing,
@@ -102,7 +122,12 @@ impl LayoutEngine {
                 cap_y,
                 bin_data_content,
                 Some(context),
-                None,
+                CaptionOwner::new(
+                    Some(section_index),
+                    cell_caption.then_some(parent_context.parent_para_index),
+                    Some(ci),
+                    CaptionControlKind::Image,
+                ),
             );
             Self::clip_side_caption(
                 area_node,

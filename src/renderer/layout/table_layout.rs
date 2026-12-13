@@ -9235,6 +9235,25 @@ impl LayoutEngine {
                 .get(para.para_shape_id as usize)
                 .map(|s| s.alignment)
                 .unwrap_or(Alignment::Left);
+            // 글줄이 직접 그린 그림은 아래 layout_picture 단계를 건너뛴다.
+            // 줄이 예약해 둔 자리에만 캡션을 그려 셀 높이와 다음 문단의 원점을 유지한다.
+            if let Some(context) = cell_context.as_ref().filter(|_| {
+                para.controls.iter().any(|control| matches!(
+                    control, Control::Picture(pic) if pic.common.treat_as_char && pic.caption.is_some()
+                ))
+            }) {
+                self.layout_inline_picture_captions(
+                    tree,
+                    cell_node,
+                    para,
+                    true,
+                    paragraph_children_start,
+                    context,
+                    styles,
+                    section_index,
+                    bin_data_content,
+                );
+            }
             // [Task #548] paragraph margin_left + first-line indent 를 inline shape
             // 위치에 반영. paragraph_layout 텍스트 경로와 동일한 effective_margin_left
             // 산식을 적용해 텍스트와 shape 위치 일관성 보장.

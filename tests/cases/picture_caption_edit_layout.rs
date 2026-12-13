@@ -273,16 +273,31 @@ fn inline_picture_caption_starts_under_the_picture() {
 
 #[test]
 fn cell_picture_caption_lines_address_the_caption() {
+    check_cell_picture_caption("", "Bottom", false);
+}
+
+#[test]
+fn cell_picture_between_words_keeps_its_caption_and_hit_address() {
+    for direction in ["Bottom", "Top", "Left", "Right"] {
+        check_cell_picture_caption("앞뒤", direction, true);
+    }
+}
+
+fn check_cell_picture_caption(text: &str, direction: &str, inline: bool) {
     let mut core = blank();
     let table = core.create_table_native(0, 0, 0, 1, 2).expect("표");
     let table_ctrl = json_usize(&table, "controlIdx");
     let table_para = json_usize(&table, "paraIdx");
     let cell = [(table_ctrl, 0usize, 0usize)];
+    if !text.is_empty() {
+        core.insert_text_in_cell_native(0, table_para, table_ctrl, 0, 0, 0, text)
+            .expect("셀 글자");
+    }
     let picture = core
         .insert_picture_in_cell_native(
             0,
             table_para,
-            0,
+            usize::from(!text.is_empty()),
             &cell,
             &png(),
             6000,
@@ -302,11 +317,24 @@ fn cell_picture_caption_lines_address_the_caption() {
         table_para,
         &path,
         inner,
-        r#"{"hasCaption":true,"captionDirection":"Bottom","captionVertAlign":"Top","captionWidth":8504,"captionSpacing":850}"#,
+        &format!(r#"{{"treatAsChar":{inline},"hasCaption":true,"captionDirection":"{direction}","captionVertAlign":"Top","captionWidth":8504,"captionSpacing":850}}"#),
     )
     .expect("셀 그림 캡션");
     let lines = caption_lines(&core);
-    assert!(!lines.is_empty());
+    assert_eq!(lines.len(), 1, "{direction}: {text}");
+    let images = image_boxes(&core);
+    assert_eq!(images.len(), 1);
+    let image = images[0];
+    let line = lines[0].0;
+    assert!(
+        match direction {
+            "Top" => line.y + line.height < image.y,
+            "Bottom" => line.y > image.y + image.height,
+            "Left" => line.x + line.width < image.x,
+            _ => line.x > image.x + image.width,
+        },
+        "{direction}: {line:?} {image:?}"
+    );
     let ctx = lines[0].1.as_ref().expect("셀 문맥");
     let steps: Vec<_> = ctx
         .path
@@ -328,7 +356,7 @@ fn cell_picture_caption_lines_address_the_caption() {
         .expect("누르기");
     let hit: serde_json::Value = serde_json::from_str(&hit).expect("JSON");
     let path = hit["cellPath"].as_array().expect("셀 경로");
-    assert_eq!(path.len(), 2, "{hit}");
+    assert_eq!(path.len(), 2, "{direction}: {line:?} {image:?} {hit}");
     assert_eq!(path[1]["controlIndex"], inner);
 }
 
