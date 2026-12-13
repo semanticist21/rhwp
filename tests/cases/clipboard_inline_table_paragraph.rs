@@ -848,3 +848,62 @@ fn file_table_keeps_text_before_the_first_style_after_an_inline_object() {
     assert!(file.contains("앞🌸</span><!--rhwp-equation:"), "{file}");
     assert!(file.contains("뒤</span>"), "{file}");
 }
+
+#[test]
+fn file_pictures_use_the_original_object_in_headers_and_cells_without_page_positions() {
+    const BMP: &str =
+        "Qk0+AAAAAAAAADYAAAAoAAAAAgAAAAEAAAABABgAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AP8AAAA=";
+    const WMF: &str = "AQAJAAADGAAAAAAABwAAAAAABQAAAAwCFAAoAAcAAAAbBA8AHgAFAAoAAwAAAAAA";
+    let mut core = blank();
+    let html = format!(
+        r#"<table><tr><td><p><img src="data:image/bmp;base64,{BMP}" width="32" height="16"></p></td><td><p><img src="data:image/x-wmf;base64,{WMF}" width="32" height="16"></p></td></tr></table>"#
+    );
+    core.paste_html_native(0, 0, 0, &html).unwrap();
+    for header in [true, false] {
+        core.create_header_footer_native(0, header, 0).unwrap();
+        let (_, _, table) = first_table(&core);
+        let paragraphs = table.cells[usize::from(!header)].paragraphs.clone();
+        let slot = core.document_mut().sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| &mut p.controls)
+            .find(|c| {
+                matches!(
+                    (header, c),
+                    (true, Control::Header(_)) | (false, Control::Footer(_))
+                )
+            })
+            .unwrap();
+        *slot.header_footer_paragraphs_mut().unwrap() = paragraphs;
+    }
+    for doc in saved(&core) {
+        let (host, index, _) = first_table(&doc);
+        let copy = doc.export_control_html_native(0, host, &[], index).unwrap();
+        assert!(copy.contains(BMP) && copy.contains(WMF), "{copy}");
+        let file = doc.export_file_control_html_native(0, host, index).unwrap();
+        assert!(file.contains("data:image/png;base64,iVBOR"), "{file}");
+        assert!(file.contains("data:image/svg+xml;base64,"), "{file}");
+        let mut checked = 0;
+        for (pi, para) in doc.document().sections[0].paragraphs.iter().enumerate() {
+            for (ci, c) in para.controls.iter().enumerate() {
+                if let Some(paras) = c.header_footer_paragraphs() {
+                    let inner = doc
+                        .export_file_inner_html_native(0, pi, ci, paras.len(), 0)
+                        .unwrap();
+                    let prefix = if matches!(c, Control::Header(_)) {
+                        "data:image/png;base64,iVBOR"
+                    } else {
+                        "data:image/svg+xml;base64,"
+                    };
+                    assert!(inner.contains(prefix), "{inner}");
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 2);
+        assert_eq!(
+            doc.export_control_html_native(0, host, &[], index).unwrap(),
+            copy
+        );
+    }
+}

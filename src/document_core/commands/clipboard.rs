@@ -2383,7 +2383,7 @@ impl DocumentCore {
                 }
                 self.table_to_html_at_depth(table, depth, file_path)
             }
-            Control::Picture(pic) => self.picture_to_html(pic),
+            Control::Picture(pic) => self.picture_to_html(pic, file_path.is_some()),
             other => format!(
                 "<!-- rhwp: 셀 안 {} 컨트롤은 클립보드 HTML 내보내기 미지원 - 경고: 내용 생략됨 -->\n",
                 control_kind_label(other)
@@ -2599,7 +2599,7 @@ impl DocumentCore {
             Control::Table(_) => {
                 self.control_html_at(control, depth, Some(&format!("{path},{index}")))
             }
-            Control::Picture(picture) => self.picture_to_html(picture),
+            Control::Picture(picture) => self.picture_to_html(picture, true),
             _ => String::new(),
         }
     }
@@ -2804,7 +2804,7 @@ impl DocumentCore {
     }
 
     /// Picture 컨트롤을 HTML <img>로 변환한다.
-    pub(crate) fn picture_to_html(&self, pic: &crate::model::image::Picture) -> String {
+    fn picture_to_html(&self, pic: &crate::model::image::Picture, file: bool) -> String {
         use base64::Engine;
 
         let bin_data_id = pic.image_attr.bin_data_id;
@@ -2826,8 +2826,13 @@ impl DocumentCore {
             bdc.data
                 .load_limited(crate::model::bin_data::MAX_BIN_DATA_BYTES)
         }) {
-            let base64_data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let mime_type = detect_clipboard_image_mime(&bytes);
+            let mime = detect_clipboard_image_mime(&bytes);
+            let (mime_type, bytes) = if file && mime == "application/octet-stream" {
+                Self::file_picture_bytes(pic, bytes)
+            } else {
+                (mime, bytes)
+            };
+            let base64_data = base64::engine::general_purpose::STANDARD.encode(bytes);
 
             // 크기 계산 (HWPUNIT → px)
             let w = crate::renderer::hwpunit_to_px(pic.common.width as i32, self.dpi);
@@ -2843,6 +2848,33 @@ impl DocumentCore {
             )
         } else {
             String::new()
+        }
+    }
+
+    /// 머리말·꼬리말과 겹친 그림은 쪽의 위치로 구별할 수 없다. 해당 개체의 바이트와
+    /// 효과로 화면과 같은 변환을 하고, 읽을 수 없거나 상한을 넘기면 원본을 남긴다.
+    fn file_picture_bytes(
+        pic: &crate::model::image::Picture,
+        bytes: Vec<u8>,
+    ) -> (&'static str, Vec<u8>) {
+        use crate::renderer::image_resolver::{emitted_source_image_bytes, source_image_variant};
+        use crate::renderer::render_tree::ImageNode;
+
+        let mut image = ImageNode::new(pic.image_attr.bin_data_id, Some(bytes));
+        image.brightness = pic.image_attr.brightness;
+        image.contrast = pic.image_attr.contrast;
+        image.effect = pic.image_attr.effect;
+        image.crop = pic.render_crop_rect();
+        image.original_size_hu = pic.crop_reference_size();
+        let variant = source_image_variant(&image);
+        let bytes = image.data.take().unwrap_or_default();
+        let (mime, converted) = emitted_source_image_bytes(&bytes, variant);
+        if matches!(mime, "image/png" | "image/svg+xml")
+            && converted.len() <= crate::model::bin_data::MAX_BIN_DATA_BYTES
+        {
+            (mime, converted.into_owned())
+        } else {
+            ("application/octet-stream", bytes)
         }
     }
 
