@@ -1090,6 +1090,13 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "computabilities"
                 | "vocabularies"
                 | "opportunities"
+                | "industries"
+                | "industrious"
+                | "industrializes"
+                | "individualizes"
+                | "individualities"
+                | "universities"
+                | "universalities"
                 | "externalities"
                 | "nationalities"
                 | "internationalities"
@@ -1390,6 +1397,28 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
         "organic" => &[2, 5],
+        // 한컴은 in-dustry와 in-dividual에서 어근을 붙여 둔다. -ize와 -izes는
+        // 끝의 s 하나로 경계가 달라지므로 3인칭 단수는 원래 철자로 찾는다.
+        "industry" | "industries" | "industrially" | "industrialism" | "industrialist"
+        | "industrializes" | "industrialized" | "industrialise" | "industrialised"
+        | "industrious" | "industriously" | "individual" | "individualism" | "individualist"
+        | "individualistic" | "individuality" | "individualities" | "individually"
+        | "individualizes" | "individualized" | "individualise" | "individualised"
+        | "individuate" | "individuated" | "indivisible" | "indivisibly" => &[2],
+        "industrialize" | "individualize" => &[2, 8],
+        "industrializing" | "industrialising" | "individualizing" | "individualising" => &[2, 12],
+        "industriousness" | "indivisibleness" => &[2, 11],
+        "individuating" => &[2, 10],
+        "individualistically" => &[2, 14],
+        "preindustrial" => &[3],
+        "postindustrial" => &[4],
+        "deindustrialization" => &[2, 4, 15],
+        "reindustrialization" => &[2, 15],
+        // uni-versity는 한 곳에서만 나누지만 universal의 파생어는 뒤 경계도 쓴다.
+        "university" | "universities" | "universalized" | "universalised" | "univalent"
+        | "univalence" | "univariate" => &[3],
+        "universalities" | "universalism" | "universalistic" | "universalise"
+        | "universalising" | "universalization" | "universalisation" => &[3, 6, 9],
         // 한컴 12.30은 inter- 뒤의 명사와 in-ternal·in-terior를 구분한다.
         // 미국식 international-ized와 영국식 international-ised의 경계도 다르다.
         "internal" | "internally" | "internalized" | "internalised" | "external" | "externally"
