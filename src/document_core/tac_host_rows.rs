@@ -670,30 +670,38 @@ fn write_page_edge(
 
 /// 저장 줄이 앞줄 흐름에 이어 있으면 (그 줄 vpos, 앞줄 끝).
 fn continues_previous(paragraphs: &[Paragraph], at: (usize, usize)) -> Option<(i32, i32)> {
-    let (first, previous) = stored_line_pair(paragraphs, at)?;
-    let previous_end = line_flow_end(previous);
+    let (first, _, previous_end) = stored_line_pair(paragraphs, at)?;
     (first >= previous_end).then_some((first, previous_end))
 }
 
 /// 저장 줄이 쪽·단 맨 앞으로 되감겨 있으면 (그 줄 vpos, 앞줄 끝).
 fn restarts_flow(paragraphs: &[Paragraph], at: (usize, usize)) -> Option<(i32, i32)> {
-    let (first, previous) = stored_line_pair(paragraphs, at)?;
-    (first < previous.vertical_pos).then(|| (first, line_flow_end(previous)))
+    let (first, previous, previous_end) = stored_line_pair(paragraphs, at)?;
+    (first < previous).then_some((first, previous_end))
 }
 
-/// 한컴이 저장한 그 줄의 vpos와 바로 앞줄.
+/// 한컴이 저장한 그 줄의 시작 위치와 바로 앞줄의 시작·끝 위치.
 fn stored_line_pair(
     paragraphs: &[Paragraph],
     (para_idx, line): (usize, usize),
-) -> Option<(i32, &LineSeg)> {
-    let segs = &paragraphs.get(para_idx)?.line_segs;
-    let first = segs.get(line)?;
-    let previous = match line.checked_sub(1) {
-        Some(previous) => &segs[previous],
-        None => paragraphs.get(para_idx.checked_sub(1)?)?.line_segs.last()?,
+) -> Option<(i32, i32, i32)> {
+    let para = paragraphs.get(para_idx)?;
+    let first = para.line_segs.get(line)?;
+    if first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 {
+        return None;
+    }
+    let (owner, previous) = match line.checked_sub(1) {
+        Some(index) => (para, &para.line_segs[index]),
+        None => {
+            let parent = paragraphs.get(para_idx.checked_sub(1)?)?;
+            (parent, parent.line_segs.last()?)
+        }
     };
-    (first.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
-        .then_some((first.vertical_pos, previous))
+    Some((
+        first.vertical_pos,
+        previous.vertical_pos,
+        line_flow_end(previous, owner.controls.is_empty()),
+    ))
 }
 
 /// 한 문단 목록(본문·셀·글상자) 안에서 `paragraphs[para_idx]`의 글자처럼 취급 표가
