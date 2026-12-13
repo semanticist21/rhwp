@@ -490,29 +490,24 @@ fn is_nonbreaking_glue(ch: char) -> bool {
     matches!(ch, '\u{00a0}' | '\u{202f}' | '\u{2011}')
 }
 
-/// 한컴 12.30에서 접두사가 분리된 영어 명사는 끝의 한 음절과 -tion·-sion을
-/// 붙여 넘기는 경우가 있다(in-formation, inter-action).
+/// under-, post- 뒤의 명사는 어간의 끝 음절을 -tion·-sion과 붙여 넘긴다.
 /// 접두사 끝과 마지막으로 나눌 수 있는 위치를 돌려준다.
 fn english_noun_ending(word: &str) -> Option<(usize, usize)> {
     let noun = word.strip_suffix('s').unwrap_or(word);
     let stem = noun
         .strip_suffix("tion")
         .or_else(|| noun.strip_suffix("sion"))?;
-    // -ization·-isation과 inspiration·infiltration 같은 낱말은 -tion 앞에서도 나뉜다.
+    // -ization·-isation과 일부 -ration은 -tion 앞에서도 나뉜다.
     if stem.ends_with("iza")
         || stem.ends_with("isa")
         || (stem.ends_with("ra") && !stem.ends_with("era") && !stem.ends_with("ura"))
     {
         return None;
     }
-    let prefix = if word.starts_with("imp") || word.starts_with("imb") {
-        2
-    } else {
-        ["inter", "under", "post", "in"]
-            .into_iter()
-            .find(|part| word.starts_with(part))?
-            .len()
-    };
+    let prefix = ["under", "post"]
+        .into_iter()
+        .find(|part| word.starts_with(part))?
+        .len();
     // 어미를 뗀 어간의 끝 모음 앞에 남는 모음까지는 기존 음절 경계를 쓴다.
     let limit = stem
         .rmatch_indices(['a', 'e', 'i', 'o', 'u'])
@@ -530,6 +525,70 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
     }
     let prefix: &'static [usize] =
         match base {
+            // im-plementation, in-tegration의 어근은 붙여 쓰되, 접두사가 겹치거나
+            // in-spira-tion처럼 마지막 -tion을 따로 넘기는 낱말은 그 경계도 남긴다.
+            "imagination" => &[4, 5],
+            "imitation" => &[3],
+            "immatriculation" => &[2, 4],
+            "immobilization" | "immobilisation" => &[2, 6, 8, 10],
+            "immortalization" | "immortalisation" => &[2, 5, 8],
+            "immunization" | "immunisation" => &[2, 4, 6, 8],
+            "immunoreaction" | "indianization" | "indianisation" | "indiction" => &[2, 6],
+            "imperation" => &[3, 5, 6],
+            "imperforation" | "impignoration" | "impreparation" => &[2, 7, 9],
+            "impersonization" | "impersonisation" => &[2, 7, 9, 11],
+            "imploration" | "intoleration" => &[2, 5, 7],
+            "improperation" => &[2, 6, 8],
+            "impropriation" => &[2, 5, 8, 9],
+            "improvisation" => &[2, 6, 9],
+            "immanation" | "immigration" | "immoderation" | "immuration" | "impetration" => {
+                return None
+            }
+            "inadequation" | "incarceration" | "incineration" | "incorporation"
+            | "indemnization" | "indemnisation" | "individuation" | "induration" | "inequation"
+            | "integration" => &[2],
+            "inconsideration" => &[2, 5, 11],
+            "indeliberation" => &[2, 5, 10],
+            "indiscretion" | "indisposition" | "indistinction" | "insinuation" | "insufflation"
+            | "investigation" | "invigoration" => &[2, 5],
+            "infatuation" => &[2, 5, 6],
+            "initialization" | "initialisation" => &[2, 3, 5, 7, 8, 10],
+            "initiation" => &[2, 3],
+            "intagliation" | "internalization" | "internalisation" => &[2, 8],
+            "introinflection" | "invalidation" => &[2, 7],
+            "interaffiliation" | "interassociation" | "interpunctuation" => &[2, 5, 9, 11, 12],
+            "interagglutination" => &[2, 5, 7, 12, 14],
+            "interattrition" | "internation" | "interreflection" => &[2, 5, 7],
+            "intercivilization" | "intercolonization" => &[2, 5, 9, 11, 13],
+            "intercombination" => &[2, 5, 10, 12],
+            "interdetermination" | "interincorporation" => &[2, 5, 12, 14],
+            "interdifferentiation" => &[2, 5, 11],
+            "interfederation" => &[2, 5, 8, 10, 11],
+            "interfenestration" => &[2, 5, 10, 13],
+            "interlunation" => &[2, 5, 7, 9],
+            "intercontradiction" | "intersubstitution" => &[2, 5, 8],
+            "interarboration"
+            | "intermigration"
+            | "interspiration"
+            | "internationalization"
+            | "internationalisation" => return None,
+            "intercrystallization" => &[2, 5, 12, 14, 16],
+            "interdisciplinarization" => &[2, 5, 15, 17, 19],
+            "interorganization" | "interorganisation" => return None,
+            _ if base.starts_with("inter")
+                || base.starts_with("incon")
+                || base.starts_with("insub")
+                || base.starts_with("intra") =>
+            {
+                &[2, 5]
+            }
+            _ if base.starts_with("inex") => &[2, 4],
+            _ if base.starts_with("im") || base.starts_with("in") => {
+                let split = ["ization", "isation", "ration", "uation"]
+                    .iter()
+                    .any(|s| base.ends_with(s));
+                return Some((&[2], split.then_some(base.len() - 4)));
+            }
             // pre-sentation, ex-pression은 접두사 뒤를 붙이되, pre-dis-position처럼
             // 두 번째 접두사가 있거나 어간이 바뀌는 경우에는 그 안에서도 나눈다.
             "preaffliction" | "preaggression" | "preinflection" | "preinscription"

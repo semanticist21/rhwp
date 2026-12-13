@@ -257,6 +257,22 @@ fn stored_auto_hyphenation_rows_draw_the_hyphen_hancom_saved() {
 fn prefixed_nouns_keep_the_ending_together_at_a_line_break() {
     // 한컴 12.30에서 Courier New 15pt로 저장한 첫 줄 끝(자동 하이픈 비트가 선 줄).
     for (word, left) in [
+        ("implementation", "im"),
+        ("implementations", "im"),
+        ("imagination", "imagi"),
+        ("immigration", "immigra"),
+        ("instrumentation", "in"),
+        ("integration", "in"),
+        ("intercommunication", "inter"),
+        ("intercontradiction", "intercon"),
+        ("intersubstitutions", "intersub"),
+        ("interdetermination", "interdetermina"),
+        ("internation", "interna"),
+        ("infiltration", "infiltra"),
+        ("investigation", "inves"),
+        ("initialization", "initializa"),
+        ("internalization", "internal"),
+        ("industrialization", "industrializa"),
         ("presentation", "pre"),
         ("presentations", "pre"),
         ("prediction", "pre"),
