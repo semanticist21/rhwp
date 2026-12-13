@@ -1251,6 +1251,7 @@ impl LayoutEngine {
             return;
         }
 
+        let section_index = caption_owner.map_or(0, |owner| owner.sec_idx);
         let caption_area = LayoutRect {
             x: content_x,
             y: y_start,
@@ -1312,7 +1313,7 @@ impl LayoutEngine {
                 0,
                 composed.lines.len(),
                 // 캡션 글의 누르기·캐럿이 캡션 주인의 구역을 받는다. 주인을 모르면 0이다.
-                caption_owner.map_or(0, |owner| owner.sec_idx),
+                section_index,
                 0,
                 ctx.clone(),
                 false,
@@ -1356,6 +1357,7 @@ impl LayoutEngine {
                 &caption_area,
                 para_y_before_layout,
                 bin_data_content,
+                section_index,
                 ctx.as_ref(),
                 styles,
             );
@@ -1374,7 +1376,7 @@ impl LayoutEngine {
                 para,
                 &caption_area,
                 para_y_before_layout,
-                caption_owner.map_or(0, |owner| owner.sec_idx),
+                section_index,
                 ctx.as_ref(),
                 styles,
                 bin_data_content,
@@ -1391,7 +1393,7 @@ impl LayoutEngine {
                     tree,
                     parent_node,
                     eq,
-                    caption_owner.map_or(0, |owner| owner.sec_idx),
+                    section_index,
                     ctx.as_ref().map_or(0, |c| c.parent_para_index),
                     ci,
                     &caption_area,
@@ -1743,10 +1745,13 @@ impl LayoutEngine {
         caption_area: &LayoutRect,
         para_y: f64,
         bin_data_content: &[BinDataContent],
+        section_index: usize,
         cell_ctx: Option<&super::CellContext>,
         // [#6284] 캡션 문단 조판에 필요하다.
         styles: &ResolvedStyleSet,
     ) {
+        // 글줄에서 등록한 캡션 그림과 같은 구역·바깥 문단으로 찾아야 한 번만 그리고 다시 고를 수 있다.
+        let para_index = cell_ctx.map_or(0, |ctx| ctx.parent_para_index);
         let anchor_y = para
             .line_segs
             .first()
@@ -1761,7 +1766,7 @@ impl LayoutEngine {
             // 캡션 조판은 글줄을 개체 둘레로 흘리지 않는다. 자리차지가 아닌 떠 있는 그림(어울림·글 앞·뒤)도
             // 자리에 그린다. 빼면 붙여 넣은 캡션 그림이 아예 보이지 않는다.
             if tree
-                .get_inline_shape_position(0, 0, ctrl_idx, cell_ctx)
+                .get_inline_shape_position(section_index, para_index, ctrl_idx, cell_ctx)
                 .is_some()
             {
                 continue;
@@ -1809,15 +1814,22 @@ impl LayoutEngine {
                 &pic_area,
                 bin_data_content,
                 Alignment::Left,
-                Some(0),
-                Some(0),
+                Some(section_index),
+                Some(para_index),
                 Some(ctrl_idx),
                 cell_ctx,
                 styles,
             );
 
             if pic.common.treat_as_char {
-                tree.set_inline_shape_position(0, 0, ctrl_idx, cell_ctx, pic_x, pic_y);
+                tree.set_inline_shape_position(
+                    section_index,
+                    para_index,
+                    ctrl_idx,
+                    cell_ctx,
+                    pic_x,
+                    pic_y,
+                );
             }
         }
     }

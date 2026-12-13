@@ -149,3 +149,78 @@ fn picture_in_table_caption_is_inserted_and_drawn() {
         caption_image(&HwpDocument::from_bytes(&bytes).unwrap());
     }
 }
+
+#[test]
+fn caption_picture_keeps_its_outer_address_when_floated() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "가").unwrap();
+    doc.split_paragraph_native(0, 0, 1, None).unwrap();
+    doc.split_section_native(0, 1, 0).unwrap();
+    doc.insert_text_native(1, 0, 0, "나").unwrap();
+    doc.split_paragraph_native(1, 0, 1, None).unwrap();
+    doc.insert_text_native(1, 1, 0, "본문").unwrap();
+    let pic: serde_json::Value = serde_json::from_str(
+        &doc.insert_picture(1, 1, 0, "", &png(), 9600, 9600, 1, 1, "png", "", None, None)
+            .unwrap(),
+    )
+    .unwrap();
+    let pc = pic["controlIdx"].as_u64().unwrap() as u32;
+    doc.set_picture_properties(
+        1, 1, pc,
+        r#"{"treatAsChar":false,"horzOffset":3000,"vertOffset":5000,"textWrap":"TopAndBottom","hasCaption":true,"captionDirection":"Bottom"}"#,
+    ).unwrap();
+    let address = path(pc as usize, 0);
+    doc.insert_picture_in_cell_native(
+        1,
+        1,
+        0,
+        &[(pc as usize, 0, 0)],
+        &png(),
+        3000,
+        3000,
+        1,
+        1,
+        "png",
+        "",
+        None,
+        None,
+    )
+    .unwrap();
+
+    let check = |doc: &HwpDocument| {
+        let page: serde_json::Value =
+            serde_json::from_str(&doc.get_page_control_layout(1).unwrap()).unwrap();
+        let nested: Vec<_> = page["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "image" && c["cellPath"].is_array())
+            .collect();
+        assert_eq!(nested.len(), 1, "{nested:?}");
+        let image = nested[0];
+        assert_eq!(image["secIdx"], 1);
+        assert_eq!(image["paraIdx"], 1);
+        assert_eq!(image["controlIdx"], 0);
+        assert_eq!(
+            image["cellPath"],
+            serde_json::from_str::<serde_json::Value>(&address).unwrap()
+        );
+    };
+    check(&doc);
+    doc.set_cell_picture_properties_by_path_native(
+        1,
+        1,
+        &address,
+        0,
+        r#"{"treatAsChar":false,"textWrap":"Square"}"#,
+    )
+    .unwrap();
+    check(&doc);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap());
+    }
+}
