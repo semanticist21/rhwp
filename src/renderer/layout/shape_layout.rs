@@ -1893,7 +1893,7 @@ impl LayoutEngine {
                 (shape_w, shape_h),
                 caption_height,
                 styles,
-                col_area,
+                section_index,
                 bin_data_content,
                 body_caption.then(|| super::CellContext {
                     in_textbox: false,
@@ -1926,7 +1926,7 @@ impl LayoutEngine {
         (shape_w, shape_h): (f64, f64),
         caption_height: f64,
         styles: &ResolvedStyleSet,
-        col_area: &LayoutRect,
+        section_index: usize,
         bin_data_content: &[BinDataContent],
         context: Option<super::CellContext>,
         control_index: usize,
@@ -1972,12 +1972,12 @@ impl LayoutEngine {
             }
         };
         let caption_first = parent.children.len();
-        self.layout_caption(
+        self.layout_caption_in_section(
             tree,
             parent,
             caption,
             styles,
-            col_area,
+            section_index,
             cap_x,
             cap_w,
             cap_y,

@@ -188,7 +188,39 @@ fn caption_picture_keeps_its_outer_address_when_floated() {
     )
     .unwrap();
 
-    let check = |doc: &HwpDocument| {
+    // 안쪽 그림도 캡션을 갖고 그 안에 작은 그림이 하나 더 있다.
+    doc.set_cell_picture_properties_by_path_native(
+        1,
+        1,
+        &address,
+        0,
+        r#"{"hasCaption":true,"captionDirection":"Bottom"}"#,
+    )
+    .unwrap();
+    doc.insert_picture_in_cell_native(
+        1,
+        1,
+        0,
+        &[(pc as usize, 0, 0), (0, 0, 0)],
+        &png(),
+        1200,
+        1200,
+        1,
+        1,
+        "png",
+        "",
+        None,
+        None,
+    )
+    .unwrap();
+
+    let check = |doc: &HwpDocument, inline: bool| {
+        let props: serde_json::Value = serde_json::from_str(
+            &doc.get_cell_picture_properties_by_path_native(1, 1, &address, 0)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(props["treatAsChar"], inline);
         let page: serde_json::Value =
             serde_json::from_str(&doc.get_page_control_layout(1).unwrap()).unwrap();
         let nested: Vec<_> = page["controls"]
@@ -197,17 +229,23 @@ fn caption_picture_keeps_its_outer_address_when_floated() {
             .iter()
             .filter(|c| c["type"] == "image" && c["cellPath"].is_array())
             .collect();
-        assert_eq!(nested.len(), 1, "{nested:?}");
-        let image = nested[0];
-        assert_eq!(image["secIdx"], 1);
-        assert_eq!(image["paraIdx"], 1);
-        assert_eq!(image["controlIdx"], 0);
-        assert_eq!(
-            image["cellPath"],
-            serde_json::from_str::<serde_json::Value>(&address).unwrap()
-        );
+        assert_eq!(nested.len(), 2, "{nested:?}");
+        let mut expected: serde_json::Value = serde_json::from_str(&address).unwrap();
+        for _ in 0..2 {
+            assert!(
+                nested.iter().any(|image| image["secIdx"] == 1
+                    && image["paraIdx"] == 1
+                    && image["controlIdx"] == 0
+                    && image["cellPath"] == expected),
+                "{nested:?}"
+            );
+            expected
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"controlIndex":0,"cellIndex":0,"cellParaIndex":0}));
+        }
     };
-    check(&doc);
+    check(&doc, true);
     doc.set_cell_picture_properties_by_path_native(
         1,
         1,
@@ -216,11 +254,11 @@ fn caption_picture_keeps_its_outer_address_when_floated() {
         r#"{"treatAsChar":false,"textWrap":"Square"}"#,
     )
     .unwrap();
-    check(&doc);
+    check(&doc, false);
     for bytes in [
         doc.export_hwp_native().unwrap(),
         doc.export_hwpx_native().unwrap(),
     ] {
-        check(&HwpDocument::from_bytes(&bytes).unwrap());
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), false);
     }
 }

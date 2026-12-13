@@ -760,19 +760,20 @@ impl LayoutEngine {
                     })
                 });
             let caption_first = parent_node.children.len();
-            self.layout_caption(
+            self.layout_caption_in_section(
                 tree,
                 parent_node,
                 caption,
                 styles,
-                container,
+                section_index.unwrap_or(0),
                 cap_x,
                 cap_w,
                 cap_y,
                 bin_data_content,
                 caption_cell_ctx,
+                // 셀 경로를 뺀 안쪽 그림 번호는 바깥 그림 번호와 겹칠 수 있다.
                 CaptionOwner::new(
-                    section_index,
+                    section_index.filter(|_| cell_ctx.is_none()),
                     para_index,
                     control_index,
                     CaptionControlKind::Image,
@@ -1247,11 +1248,40 @@ impl LayoutEngine {
         cell_ctx: Option<super::CellContext>,
         caption_owner: Option<CaptionOwner>,
     ) {
+        self.layout_caption_in_section(
+            tree,
+            parent_node,
+            caption,
+            styles,
+            caption_owner.map_or(0, |owner| owner.sec_idx),
+            content_x,
+            content_width,
+            y_start,
+            bin_data_content,
+            cell_ctx,
+            caption_owner,
+        );
+    }
+
+    /// 중첩 캡션은 본문 개체 주소가 없어도 바깥 구역에 그린다.
+    pub(crate) fn layout_caption_in_section(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent_node: &mut RenderNode,
+        caption: &Caption,
+        styles: &ResolvedStyleSet,
+        section_index: usize,
+        content_x: f64,
+        content_width: f64,
+        y_start: f64,
+        bin_data_content: &[BinDataContent],
+        cell_ctx: Option<super::CellContext>,
+        caption_owner: Option<CaptionOwner>,
+    ) {
         if caption.paragraphs.is_empty() {
             return;
         }
 
-        let section_index = caption_owner.map_or(0, |owner| owner.sec_idx);
         let caption_area = LayoutRect {
             x: content_x,
             y: y_start,
@@ -1346,7 +1376,7 @@ impl LayoutEngine {
                     first_caption_node,
                     context,
                     styles,
-                    &caption_area,
+                    section_index,
                     bin_data_content,
                 );
             }
@@ -1727,7 +1757,7 @@ impl LayoutEngine {
                     (width, height),
                     caption_height,
                     styles,
-                    caption_area,
+                    section_index,
                     bin_data_content,
                     cell_ctx.cloned(),
                     ci,
