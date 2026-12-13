@@ -1274,7 +1274,7 @@ fn text_art_keeps_single_glyphs_and_groups_lines_in_the_printed_bands() {
         for shape in [52, 53, 54] {
             let q = render(shape, &text);
             let (top, bottom) = if shape == 54 {
-                (n / 2, n / 2)
+                (n.div_ceil(2), n.div_ceil(2))
             } else {
                 (first, first + middle)
             };
@@ -1441,5 +1441,67 @@ fn supplied_text_art_font_turns_straight_stems_as_a_unit_on_an_arc() {
                 .all(|p| !p.contains('C') && p.matches('L').count() >= 11),
             "{shape}"
         );
+    }
+}
+
+#[test]
+fn supplied_text_art_font_fits_all_arc_strips_to_the_same_box() {
+    let font = std::fs::read("tests/fixtures/fonts/RHWPEquationLatinOnly.ttf").unwrap();
+    let mut doc = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut doc, r#"{"width":15000,"height":6000}"#);
+    assert!(doc.register_text_art_font_native("Latin", &font));
+    // 시험 글꼴의 I는 직사각형이다. 회전은 넓이를 바꾸지 않으므로 장평만 곱해
+    // 두 줄을 이은 띠와 위아래로 나눈 띠의 인쇄 면적을 비교할 수 있다.
+    let mut ink = |shape: i32, text: &str, spacing: i32| {
+        let props = serde_json::json!({"fontName":"Latin","text":text,"shape":shape,"charSpacing":spacing,"lineSpacing":120});
+        doc.set_text_art_native(0, p, c, &props.to_string())
+            .unwrap();
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let mut count = 0;
+        let mut total = 0.;
+        for glyph in svg
+            .lines()
+            .filter(|line| line.contains(r#"aria-label="I""#))
+        {
+            count += 1;
+            let scale = glyph
+                .split_once("scale(")
+                .map(|(_, s)| s.split(',').next().unwrap().parse::<f64>().unwrap())
+                .unwrap_or(1.);
+            let path = glyph
+                .split_once(" d=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap();
+            let points = path
+                .split(['M', 'L', 'Z', ' '])
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<f64>().unwrap())
+                .collect::<Vec<_>>();
+            let (dx, dy) = (points[2] - points[0], points[3] - points[1]);
+            total += scale * (dx * (points[5] - points[1]) - dy * (points[4] - points[0])).abs();
+        }
+        assert_eq!(count, 16);
+        total
+    };
+    for (shape, two, wide) in [
+        (48, 0.453, 0.220),
+        (49, 0.453, 0.220),
+        (50, 0.441, 0.257),
+        (51, 0.441, 0.257),
+        (52, 0.942, 0.550),
+        (53, 0.940, 0.544),
+        (54, 0.469, 0.231),
+    ] {
+        let full = ink(shape, "IIIIIIIIIIIIIIII", 100);
+        for (scale, fraction) in [(100, two), (170, wide)] {
+            let ratio = ink(shape, "IIIIIIII\nIIIIIIII", scale) / full;
+            assert!(
+                (ratio - fraction).abs() < 0.012,
+                "모양 {shape} 간격 {scale}: {ratio}"
+            );
+        }
     }
 }

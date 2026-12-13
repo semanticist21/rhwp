@@ -453,31 +453,32 @@ pub(crate) fn layout_text_art(
 ) -> Vec<TextArtGlyph> {
     let (x, y, w, h) = (bbox.x, bbox.y, bbox.width, bbox.height);
     let source: Vec<_> = art.text.split('\n').collect();
-    let joined;
     let count = source.len();
-    // 한컴 12.30은 아치 앞의 48개 틀에서 입력한 줄을 이어 맨 위 띠에 그린다.
-    // 원문은 그대로 두고 줄 수와 줄 간격만 띠 높이에 반영한다.
-    let lines = match art.shape {
-        0..=51 if count > 1 => {
-            joined = vec![source.concat()];
-            joined.iter().map(String::as_str).collect()
-        }
-        52 | 53 if count > 3 => {
+    // 원문 줄을 한컴이 그리는 띠에 나눈다. 두 줄 원에서 홀수로 남는 한 줄은
+    // 위쪽에 붙이고, 세 줄 원에서 두 줄이 남으면 위와 아래에 하나씩 붙인다.
+    let counts = match art.shape {
+        52 | 53 if count >= 3 => {
             let top = count.div_ceil(3);
-            let bottom = top + count / 3;
-            joined = vec![
-                source[..top].concat(),
-                source[top..bottom].concat(),
-                source[bottom..].concat(),
-            ];
-            joined.iter().map(String::as_str).collect()
+            [top, count / 3, count - top - count / 3]
         }
-        54 if count > 2 => {
-            let mid = count / 2;
-            joined = vec![source[..mid].concat(), source[mid..].concat()];
-            joined.iter().map(String::as_str).collect()
-        }
-        _ => source,
+        52..=54 if count > 1 => [count.div_ceil(2), count / 2, 0],
+        _ => [count, 0, 0],
+    };
+    let joined;
+    let lines = if counts.iter().any(|&n| n > 1) {
+        let mut start = 0;
+        joined = counts
+            .iter()
+            .take_while(|&&n| n > 0)
+            .map(|&n| {
+                let line = source[start..start + n].concat();
+                start += n;
+                line
+            })
+            .collect::<Vec<_>>();
+        joined.iter().map(String::as_str).collect()
+    } else {
+        source
     };
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
@@ -562,6 +563,11 @@ pub(crate) fn layout_text_art(
     let (w, h) = ((w - sx.abs()).max(1.0), (h - sy.abs()).max(1.0));
     let mut main = Vec::new();
     let mut shadows = Vec::new();
+    let circular = matches!(art.shape, 48..=54);
+    let mut arc = face
+        .as_ref()
+        .filter(|_| circular)
+        .and_then(|f| outline::arc_glyphs(f, art, &measured, &counts, base, &mut budget));
     for (li, line) in measured.iter().enumerate() {
         let lw = widths[li];
         if lw <= 0.0 {
@@ -569,9 +575,9 @@ pub(crate) fn layout_text_art(
         }
         let ink = face
             .as_ref()
+            .filter(|_| arc.is_none())
             .and_then(|f| outline::ink_band(f, line).map(|band| (f, band)));
         let rounded = matches!(art.shape, 43..=46);
-        let circular = matches!(art.shape, 48..=54);
         // 폭 없는 공백이 앞뒤에 붙어도 눈에 보이는 한 글자가 한 바퀴를 차지한다.
         let single = circular
             && line
@@ -621,13 +627,6 @@ pub(crate) fn layout_text_art(
             let inner = arc_inner(art.shape, lines.len(), lw / base);
             shift * 2. * inner / (1. + inner)
         };
-        let mut arc = if circular && lines.len() == 1 {
-            ink.and_then(|(face, band)| {
-                outline::ArcLine::new(face, band, line, art.shape, shift, base, &mut budget)
-            })
-        } else {
-            None
-        };
         let line_top = base * line_scale * li as f64;
         let (v0, v1) = if circular {
             (0.0, 1.0)
@@ -641,6 +640,7 @@ pub(crate) fn layout_text_art(
             if c.is_whitespace() {
                 continue;
             }
+            let arc_glyph = arc.as_mut().and_then(Iterator::next);
             let uc = (u0 + u1) / 2.0 + (u1 - u0) * shift;
             let vc = (v0 + v1) / 2.0;
             // 획을 직접 휘지 못하는 글꼴에서는 기둥의 평균 위치에 글자를 놓는다.
@@ -697,7 +697,9 @@ pub(crate) fn layout_text_art(
             } else {
                 1.0
             };
-            let outline = ink.and_then(|(face, band)| {
+            let outline = if arc_glyph.is_none() && ink.is_none() {
+                None
+            } else {
                 let (sin, cos) = rotation.to_radians().sin_cos();
                 let to_glyph = |(px, py): Pt| {
                     let (dx, dy) = (px - cx, py - cy);
@@ -707,25 +709,28 @@ pub(crate) fn layout_text_art(
                         ly / font_size,
                     )
                 };
-                if let Some(arc) = &mut arc {
-                    return arc.next(|u, v| to_glyph((x + u * w, y + v * h)));
+                if let Some(mut path) = arc_glyph {
+                    outline::map_contour(&mut path, |(u, v)| to_glyph((x + u * w, y + v * h)));
+                    Some(path.into())
+                } else {
+                    ink.and_then(|(face, band)| {
+                        outline::bend(
+                            face,
+                            c,
+                            band,
+                            |x, y| {
+                                // 대체 글자가 섞이면 윤곽을 읽은 글자도 각 칸의 회전축을 쓴다.
+                                if circular {
+                                    return ((x - 0.5) * adv / (base * char_scale), y - 0.5);
+                                }
+                                let u = uc + (x - 0.5) * (u1 - u0) / char_scale;
+                                to_glyph(point(u, v0 + y * (v1 - v0)))
+                            },
+                            &mut budget,
+                        )
+                    })
                 }
-                outline::bend(
-                    face,
-                    c,
-                    band,
-                    |x, y| {
-                        // 대체 글자가 섞이거나 여러 줄이면 각 칸의 회전축을 쓴다.
-                        // 윤곽을 읽은 글자도 옆의 대체 글자처럼 곧은 획을 유지한다.
-                        if circular {
-                            return ((x - 0.5) * adv / (base * char_scale), y - 0.5);
-                        }
-                        let u = uc + (x - 0.5) * (u1 - u0) / char_scale;
-                        to_glyph(point(u, v0 + y * (v1 - v0)))
-                    },
-                    &mut budget,
-                )
-            });
+            };
             let glyph = |cx: f64, cy: f64, color: ColorRef| {
                 let run_style = TextStyle {
                     font_family: art.font_name.clone(),

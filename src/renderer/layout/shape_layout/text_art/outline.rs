@@ -2,7 +2,6 @@
 use super::{arc_sweep, Pt};
 use crate::renderer::filled_path_bounds::path_bounds;
 use crate::renderer::legacy_font_outline::{face_contour, MAX_SOURCE_BYTES};
-use crate::renderer::render_tree::BoundingBox;
 use crate::renderer::PathCommand;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -86,7 +85,7 @@ fn source(face: &Face<'_>, c: char) -> Option<Vec<PathCommand>> {
     face_contour(face, id)
 }
 
-fn map_contour(commands: &mut [PathCommand], map: impl Fn(Pt) -> Pt) {
+pub(super) fn map_contour(commands: &mut [PathCommand], map: impl Fn(Pt) -> Pt) {
     for cmd in commands {
         match cmd {
             PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => (*x, *y) = map((*x, *y)),
@@ -101,36 +100,71 @@ fn map_contour(commands: &mut [PathCommand], map: impl Fn(Pt) -> Pt) {
     }
 }
 
-/// 한컴의 아치와 한 줄 원은 획을 부채꼴로 펴지 않는다. 각 글자를 호의 접선에 맞춰
-/// 돌리고, 회전한 글줄 전체의 잉크 경계가 글맵시 틀을 채우도록 늘인다.
-pub(super) struct ArcLine {
-    bounds: BoundingBox,
-    glyphs: std::vec::IntoIter<Vec<PathCommand>>,
-}
+/// 한컴 12.30은 아치와 원의 글자마다 곧은 획을 접선 방향으로 돌린 뒤
+/// 모든 띠를 합친 잉크 범위가 글맵시 틀을 채우도록 늘인다.
+pub(super) fn arc_glyphs(
+    face: &Face<'_>,
+    art: &super::TextArt,
+    lines: &[Vec<(char, f64)>],
+    counts: &[usize; 3],
+    base: f64,
+    budget: &mut usize,
+) -> Option<impl Iterator<Item = Vec<PathCommand>>> {
+    let sweep = arc_sweep(art.shape);
+    let mut widths = [0.; 3];
+    let last = lines.len() - 1;
+    let spacing = f64::from(art.char_spacing.max(1)) / 100.;
+    for (i, line) in lines.iter().enumerate() {
+        // 다음 띠로 넘어가는 개행도 앞 띠가 차지하는 호 길이에 포함한다.
+        let breaks = counts[i] - usize::from(i == last);
+        widths[i] = line.iter().map(|(_, w)| w).sum::<f64>() / base + breaks as f64 * 0.1 * spacing;
+    }
+    let mut inner = if art.shape == 54 && last > 0 {
+        (widths[0] + widths[last]) / sweep
+    } else {
+        widths[0].max(widths[last]) / sweep
+    };
+    // 한컴 인쇄본에서 가운데 글줄이 지름의 95%보다 길면 두 반원을 벌려
+    // 독립된 가로줄을 끼운다. 짧으면 안쪽 원을 넓혀 그 안에 넣는다.
+    let separate = last == 2 && widths[1] > (2. * inner + 1.) * 0.95;
+    if last == 2 {
+        let room = if separate {
+            widths[1] / 2. - 1.
+        } else {
+            (widths[1] + 0.1) * 19. / 36.
+        };
+        inner = inner.max(room);
+    }
 
-impl ArcLine {
-    pub(super) fn new(
-        face: &Face<'_>,
-        band: Pt,
-        line: &[(char, f64)],
-        shape: i32,
-        shift: f64,
-        scale: f64,
-        budget: &mut usize,
-    ) -> Option<Self> {
-        let width = line.iter().map(|(_, w)| w).sum::<f64>();
-        let sweep = arc_sweep(shape);
-        let sign = if matches!(shape, 49 | 51) { -1. } else { 1. };
-        let radius = width / scale / sweep + 0.5;
+    let mut glyphs = Vec::new();
+    let (mut left, mut top) = (f64::INFINITY, f64::INFINITY);
+    let (mut right, mut bottom) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut remaining = *budget;
+    let height =
+        |i: usize| 1. / (1. + (counts[i] - 1) as f64 * f64::from(art.line_spacing.max(1)) / 100.);
+    for (i, line) in lines.iter().enumerate() {
+        let band = ink_band(face, line)?;
+        let middle = last == 2 && i == 1;
+        let lower = i > 0 && i == last;
+        let inverted = lower && art.shape == 53;
+        let sign = if matches!(art.shape, 49 | 51) || (lower && !inverted) {
+            -1.
+        } else {
+            1.
+        };
+        let start = if inverted { 0. } else { std::f64::consts::PI };
+        let h = height(i);
+        let offset = if !separate || middle {
+            0.
+        } else if lower {
+            height(1) / 2.
+        } else {
+            -height(1) / 2.
+        };
         let mut cursor = 0.;
-        let mut glyphs = Vec::new();
-        let mut left = f64::INFINITY;
-        let mut top = f64::INFINITY;
-        let mut right = f64::NEG_INFINITY;
-        let mut bottom = f64::NEG_INFINITY;
-        let mut remaining = *budget;
-        for &(c, w) in line {
-            let u = (cursor + (0.5 + shift) * w) / width;
+        for &(c, advance) in line {
+            let w = advance / base;
+            let center = cursor + w / 2.;
             cursor += w;
             if c.is_whitespace() {
                 continue;
@@ -138,40 +172,62 @@ impl ArcLine {
             if w <= 0. {
                 return None;
             }
-            let advance = advance(face, c)?;
             let mut path = source(face, c)?;
             remaining = remaining.checked_sub(path.len())?;
-            let (sin, cos) = (std::f64::consts::PI + sign * sweep * u).sin_cos();
+            // 한컴은 회전각의 소수점 아래를 버린다. 글자 간격은 각도가 아니라
+            // 회전 전 칸의 왼쪽에서 획까지의 거리에 반영한다.
+            let degrees = if matches!(art.shape, 50 | 51) {
+                360.
+            } else {
+                180.
+            };
+            let angle = (degrees * center / widths[i] + 1e-9_f64)
+                .floor()
+                .to_radians();
+            let (sin, cos) = (start + sign * angle).sin_cos();
             map_contour(&mut path, |(x, y)| {
-                let along = sign * (x - advance / 2.);
-                let r = radius - sign * ((y - band.0) / band.1 - 0.5);
-                (r * cos - along * sin, r * sin + along * cos)
+                let along = x - w / 2.;
+                let v = (y - band.0) / band.1;
+                if middle {
+                    return (center + along - widths[i] / 2., (v - 0.5) * h);
+                }
+                let r = inner + 1. - if sign > 0. { v * h } else { (1. - v) * h };
+                (
+                    r * cos - sign * along * sin,
+                    r * sin + sign * along * cos + offset,
+                )
             });
             let bb = path_bounds(&path, |p| p)?;
             left = left.min(bb.x);
             top = top.min(bb.y);
             right = right.max(bb.x + bb.width);
             bottom = bottom.max(bb.y + bb.height);
-            glyphs.push(path);
+            let slot = if separate { i } else { usize::from(lower) };
+            glyphs.push((path, slot));
         }
-        if right <= left || bottom <= top {
-            return None;
-        }
-        *budget = remaining;
-        Some(Self {
-            bounds: BoundingBox::new(left, top, right - left, bottom - top),
-            glyphs: glyphs.into_iter(),
-        })
     }
-
-    pub(super) fn next(&mut self, project: impl Fn(f64, f64) -> Pt) -> Option<Arc<[PathCommand]>> {
-        let mut path = self.glyphs.next()?;
-        let bb = self.bounds;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    *budget = remaining;
+    // 30pt와 50pt 인쇄본 모두 위아래 띠가 만나는 자리마다 전체 높이의 1/40을 비운다.
+    let gaps = if separate {
+        2.
+    } else if last > 0 {
+        1.
+    } else {
+        0.
+    };
+    let sy = (1. - gaps / 40.) / (bottom - top);
+    Some(glyphs.into_iter().map(move |(mut path, slot)| {
         map_contour(&mut path, |(x, y)| {
-            project((x - bb.x) / bb.width, (y - bb.y) / bb.height)
+            (
+                (x - left) / (right - left),
+                (y - top) * sy + slot as f64 / 40.,
+            )
         });
-        Some(path.into())
-    }
+        path
+    }))
 }
 
 /// 글자 중심을 원점으로 하는 em 단위에 보관해 쪽 이동·묶음 변환·그림자에도 같은 윤곽을 쓴다.
