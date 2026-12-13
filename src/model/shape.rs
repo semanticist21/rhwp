@@ -106,6 +106,9 @@ pub struct CommonObjAttr {
     pub horz_align: HorzAlign,
     /// 텍스트 흐름 방식 (개체 배치 방식 — attr bit 21-23)
     pub text_wrap: TextWrap,
+    /// 같은 문서를 편집하는 동안 글자처럼 취급을 켜기 전의 배치. 저장 파일에는 쓰지 않는다.
+    #[serde(skip)]
+    pub wrap_before_inline: Option<TextWrap>,
     /// 텍스트가 흐르는 방향 (attr bit 24-25)
     pub text_flow: TextFlow,
     /// 너비 기준 (bit 15-17): 0=Paper, 1=Page, 2=Column, 3=Para, 4=Absolute

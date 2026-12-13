@@ -972,3 +972,113 @@ fn floating_form_on_a_master_paragraph_is_drawn_with_the_text() {
         check(&HwpDocument::from_bytes(&bytes).unwrap());
     }
 }
+
+/// 개체 번호가 겹쳐도 앞 배치는 개체를 따라가며, 스냅샷은 복원하지만 파일에는 남지 않는다.
+#[test]
+fn master_cell_inline_wrap_follows_each_shape_and_snapshot() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    let first = path_json(&path);
+    let mut next = path.clone();
+    next.last_mut().unwrap().1 = 1;
+    let second = path_json(&next);
+    let read = |core: &DocumentCore, target: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &core
+                .get_cell_shape_properties_by_path_native(0, ROOT, target, 0)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    for (cell, wrap) in [(&path, "BehindText"), (&next, "InFrontOfText")] {
+        core.create_shape_control_by_path_native(
+            0,
+            ROOT,
+            cell,
+            0,
+            (3600, 1800),
+            (0, 0),
+            false,
+            wrap,
+            "rectangle",
+            (false, false),
+            &[],
+            None,
+        )
+        .unwrap();
+        core.set_cell_shape_properties_by_path_native(
+            0,
+            ROOT,
+            &path_json(cell),
+            0,
+            r#"{"treatAsChar":true,"textWrap":"TopAndBottom"}"#,
+        )
+        .unwrap();
+    }
+    assert_eq!(read(core, &first)["wrapBeforeInline"], "BehindText");
+    assert_eq!(read(core, &second)["wrapBeforeInline"], "InFrontOfText");
+    let snapshot = core.save_snapshot_native();
+    core.set_cell_shape_properties_by_path_native(
+        0,
+        ROOT,
+        &first,
+        0,
+        r#"{"treatAsChar":false,"textWrap":"BehindText"}"#,
+    )
+    .unwrap();
+    assert!(read(core, &first).get("wrapBeforeInline").is_none());
+    core.restore_snapshot_native(snapshot).unwrap();
+    assert_eq!(read(core, &first)["wrapBeforeInline"], "BehindText");
+    assert_eq!(read(core, &second)["wrapBeforeInline"], "InFrontOfText");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        for cell in [&first, &second] {
+            let value = read(&reopened, cell);
+            assert!(value.get("wrapBeforeInline").is_none(), "{value}");
+            assert_eq!(value["treatAsChar"], true);
+        }
+    }
+}
+
+#[test]
+fn picture_reflow_keeps_wrap_before_inline() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    core.insert_picture_in_cell_native(
+        0,
+        ROOT,
+        0,
+        &path,
+        PNG_1X1,
+        1000,
+        1000,
+        1,
+        1,
+        "png",
+        "",
+        Some(0),
+        Some(0),
+    )
+    .unwrap();
+    let cell = path_json(&path);
+    for patch in [
+        r#"{"treatAsChar":false,"textWrap":"Square"}"#,
+        r#"{"treatAsChar":true,"textWrap":"TopAndBottom"}"#,
+        r#"{"treatAsChar":false,"width":2000}"#,
+        r#"{"treatAsChar":true}"#,
+    ] {
+        core.set_cell_picture_properties_by_path_native(0, ROOT, &cell, 0, patch)
+            .unwrap();
+    }
+    let props: serde_json::Value = serde_json::from_str(
+        &core
+            .get_cell_picture_properties_by_path_native(0, ROOT, &cell, 0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(props["textWrap"], "TopAndBottom");
+    assert_eq!(props["wrapBeforeInline"], "Square");
+}

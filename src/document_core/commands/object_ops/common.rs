@@ -381,14 +381,7 @@ impl DocumentCore {
             crate::model::shape::HorzAlign::Inside => "Inside",
             crate::model::shape::HorzAlign::Outside => "Outside",
         };
-        let text_wrap = match c.text_wrap {
-            crate::model::shape::TextWrap::Square => "Square",
-            crate::model::shape::TextWrap::Tight => "Tight",
-            crate::model::shape::TextWrap::Through => "Through",
-            crate::model::shape::TextWrap::TopAndBottom => "TopAndBottom",
-            crate::model::shape::TextWrap::BehindText => "BehindText",
-            crate::model::shape::TextWrap::InFrontOfText => "InFrontOfText",
-        };
+
         let desc_escaped = crate::document_core::helpers::json_escape(&c.description);
         // 개체 속성 창의 바깥 여백은 HWP가 더해 둔 그림자 몫을 뺀 값이다(한/글 12.30).
         let margin = c.margin;
@@ -397,7 +390,7 @@ impl DocumentCore {
              \"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\
              \"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\
              \"vertOffset\":{},\"horzOffset\":{},\
-             \"textWrap\":\"{}\",\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},\
+             \"textWrap\":\"{}\"{},\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},\
              \"zOrder\":{},\"instanceId\":{},\
              \"outerMarginLeft\":{},\"outerMarginTop\":{},\
              \"outerMarginRight\":{},\"outerMarginBottom\":{},\
@@ -411,7 +404,8 @@ impl DocumentCore {
             horz_align,
             c.vertical_offset,
             c.horizontal_offset,
-            text_wrap,
+            Self::wrap_name(c.text_wrap),
+            Self::previous_wrap_field(c),
             c.flow_with_text,
             c.allow_overlap,
             c.size_protect,
@@ -425,6 +419,49 @@ impl DocumentCore {
             crate::serializer::hwpx::shape::drop_cap_style_str(c.drop_cap_style),
         )
     }
+    pub(super) fn wrap_name(wrap: TextWrap) -> &'static str {
+        match wrap {
+            TextWrap::Square => "Square",
+            TextWrap::Tight => "Tight",
+            TextWrap::Through => "Through",
+            TextWrap::TopAndBottom => "TopAndBottom",
+            TextWrap::BehindText => "BehindText",
+            TextWrap::InFrontOfText => "InFrontOfText",
+        }
+    }
+
+    pub(super) fn previous_wrap_field(c: &crate::model::shape::CommonObjAttr) -> String {
+        match c.wrap_before_inline {
+            Some(previous) if c.treat_as_char => {
+                format!(r#","wrapBeforeInline":"{}""#, Self::wrap_name(previous))
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub(super) fn apply_wrap_fields(c: &mut crate::model::shape::CommonObjAttr, props_json: &str) {
+        use crate::document_core::helpers::{json_bool, json_str};
+        let wrap = json_str(props_json, "textWrap");
+        if let Some(inline) = json_bool(props_json, "treatAsChar") {
+            // 속성 창은 배치와 글자처럼 취급을 함께 보낸다. 독립 그림 크기 변경 중
+            // 줄을 다시 재려고 글자처럼 취급만 잠시 끄고 켤 때는 기억한 배치를 지킨다.
+            if inline != c.treat_as_char && wrap.is_some() {
+                c.wrap_before_inline = inline.then_some(c.text_wrap);
+            }
+            c.treat_as_char = inline;
+            c.attr = (c.attr & !1) | u32::from(inline);
+        }
+        c.text_wrap = match wrap.as_deref() {
+            Some("Square") => TextWrap::Square,
+            Some("Tight") => TextWrap::Tight,
+            Some("Through") => TextWrap::Through,
+            Some("TopAndBottom") => TextWrap::TopAndBottom,
+            Some("BehindText") => TextWrap::BehindText,
+            Some("InFrontOfText") => TextWrap::InFrontOfText,
+            _ => c.text_wrap,
+        };
+    }
+
     /// JSON → CommonObjAttr 필드 업데이트 (Shape/Picture 공용)
     pub(crate) fn apply_common_obj_attr_from_json(
         c: &mut crate::model::shape::CommonObjAttr,
@@ -440,14 +477,7 @@ impl DocumentCore {
         if let Some(h) = json_u32(props_json, "height") {
             c.height = super::clamp_degenerate_size(h, c.height, restore_stored_zero);
         }
-        if let Some(tac) = json_bool(props_json, "treatAsChar") {
-            c.treat_as_char = tac;
-            if tac {
-                c.attr |= 0x01;
-            } else {
-                c.attr &= !0x01;
-            }
-        }
+        Self::apply_wrap_fields(c, props_json);
         if let Some(v) = json_str(props_json, "vertRelTo") {
             c.vert_rel_to = match v.as_str() {
                 "Paper" => crate::model::shape::VertRelTo::Paper,
@@ -494,17 +524,7 @@ impl DocumentCore {
                 _ => c.drop_cap_style,
             };
         }
-        if let Some(v) = json_str(props_json, "textWrap") {
-            c.text_wrap = match v.as_str() {
-                "Square" => crate::model::shape::TextWrap::Square,
-                "Tight" => crate::model::shape::TextWrap::Tight,
-                "Through" => crate::model::shape::TextWrap::Through,
-                "TopAndBottom" => crate::model::shape::TextWrap::TopAndBottom,
-                "BehindText" => crate::model::shape::TextWrap::BehindText,
-                "InFrontOfText" => crate::model::shape::TextWrap::InFrontOfText,
-                _ => c.text_wrap,
-            };
-        }
+
         // [#6806] 「쪽 영역 안으로 제한」과 「서로 겹침 허용」은 독립이다 — 한컴은 둘을 동시에 켜서
         // 저장한다(corpus 그림 70·도형 12·표 39건). 종전의 "제한이면 겹침 해제" 결합은 파싱 경로에는
         // 없고 setter 에만 있어, 같은 봉지를 되먹이는 것만으로 겹침 허용이 꺼졌다.

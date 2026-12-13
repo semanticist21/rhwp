@@ -109,6 +109,7 @@ mod tests {
                 bottom: 400,
             },
             hwp_shadow_margin: None,
+            wrap_before_inline: None,
             instance_id: 0xCAFEBABE,
             prevent_page_break: 0,
             treat_as_char: false,

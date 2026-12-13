@@ -575,14 +575,7 @@ impl DocumentCore {
             crate::model::shape::HorzAlign::Inside => "Inside",
             crate::model::shape::HorzAlign::Outside => "Outside",
         };
-        let text_wrap = match c.text_wrap {
-            crate::model::shape::TextWrap::Square => "Square",
-            crate::model::shape::TextWrap::Tight => "Tight",
-            crate::model::shape::TextWrap::Through => "Through",
-            crate::model::shape::TextWrap::TopAndBottom => "TopAndBottom",
-            crate::model::shape::TextWrap::BehindText => "BehindText",
-            crate::model::shape::TextWrap::InFrontOfText => "InFrontOfText",
-        };
+
         let effect = match pic.image_attr.effect {
             crate::model::image::ImageEffect::RealPic => "RealPic",
             crate::model::image::ImageEffect::GrayScale => "GrayScale",
@@ -613,7 +606,7 @@ impl DocumentCore {
                 "\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",",
                 "\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",",
                 "\"vertOffset\":{},\"horzOffset\":{},",
-                "\"textWrap\":\"{}\",\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},",
+                "\"textWrap\":\"{}\"{},\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},",
                 "\"brightness\":{},\"contrast\":{},\"effect\":\"{}\",\"transparency\":{},",
                 "\"description\":\"{}\",\"href\":\"{}\",\"locked\":{},",
                 // 회전/대칭
@@ -638,7 +631,7 @@ impl DocumentCore {
             vert_rel, vert_align,
             horz_rel, horz_align,
             c.vertical_offset as i32, c.horizontal_offset as i32,
-            text_wrap, c.flow_with_text, c.allow_overlap, c.size_protect,
+            Self::wrap_name(c.text_wrap), Self::previous_wrap_field(c), c.flow_with_text, c.allow_overlap, c.size_protect,
             pic.image_attr.brightness,
             pic.image_attr.contrast,
             effect,
@@ -1271,15 +1264,7 @@ impl DocumentCore {
         }
 
         // 위치 속성
-        if let Some(tac) = json_bool(props_json, "treatAsChar") {
-            pic.common.treat_as_char = tac;
-            // attr 비트 갱신
-            if tac {
-                pic.common.attr |= 0x01;
-            } else {
-                pic.common.attr &= !0x01;
-            }
-        }
+        Self::apply_wrap_fields(&mut pic.common, props_json);
         if let Some(v) = json_str(props_json, "vertRelTo") {
             pic.common.vert_rel_to = match v.as_str() {
                 "Paper" => crate::model::shape::VertRelTo::Paper,
@@ -1316,17 +1301,7 @@ impl DocumentCore {
                 _ => pic.common.horz_align,
             };
         }
-        if let Some(v) = json_str(props_json, "textWrap") {
-            pic.common.text_wrap = match v.as_str() {
-                "Square" => crate::model::shape::TextWrap::Square,
-                "Tight" => crate::model::shape::TextWrap::Tight,
-                "Through" => crate::model::shape::TextWrap::Through,
-                "TopAndBottom" => crate::model::shape::TextWrap::TopAndBottom,
-                "BehindText" => crate::model::shape::TextWrap::BehindText,
-                "InFrontOfText" => crate::model::shape::TextWrap::InFrontOfText,
-                _ => pic.common.text_wrap,
-            };
-        }
+
         if let Some(v) = json_bool(props_json, "restrictInPage") {
             pic.common.flow_with_text = v;
             if v {
