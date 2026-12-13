@@ -442,8 +442,9 @@ impl TypesetEngine {
                 .unwrap_or_else(|| st.new_page_content(Vec::new()));
             // [#10177] 앞 재생에서 이어 갈 수 있는지 볼 입력. 쪽은 이 단을 게시하기 전의 것을 적는다.
             let resume_mode = crate::diagnostics::replay_resume::mode();
-            let resume_inputs =
-                (resume_mode != crate::diagnostics::replay_resume::Mode::Off).then(|| {
+            let paragraphs_in_column = local_sources.iter().copied();
+            let resume_inputs = super::replay_resume::can_resume(resume_mode, paragraphs_in_column)
+                .then(|| {
                     super::replay_resume::ReplayInputs::of(
                         &column,
                         &page,

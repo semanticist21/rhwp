@@ -8,7 +8,7 @@ use super::{
     TextWrap, VertAlign, VertRelTo, VisibleFloatExclusion,
 };
 
-pub(super) fn is_fixed_flow_textbox(control: &Control) -> bool {
+pub(in crate::renderer) fn is_fixed_flow_textbox(control: &Control) -> bool {
     let Control::Shape(shape) = control else {
         return false;
     };

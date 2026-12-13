@@ -4303,6 +4303,7 @@ mod column_separators;
 mod endnote_marker;
 mod fill_background;
 mod fixed_textbox_flow;
+pub(super) use fixed_textbox_flow::is_fixed_flow_textbox;
 mod floating_equation;
 mod footnote_frames;
 pub(crate) use footnote_frames::address_endnote_controls;
@@ -19700,7 +19701,7 @@ impl LayoutEngine {
             let ctrl = paragraphs
                 .get(para_index)
                 .and_then(|p| p.controls.get(control_index));
-            let fixed_textbox = ctrl.is_some_and(fixed_textbox_flow::is_fixed_flow_textbox);
+            let fixed_textbox = ctrl.is_some_and(is_fixed_flow_textbox);
             if fixed_textbox != fixed_exclusions.is_some() {
                 continue;
             }

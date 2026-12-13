@@ -30,6 +30,18 @@ use crate::renderer::typeset::page_item_para_index;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 
+// 단을 놓기 전에 고정 글상자의 자리를 먼저 비운다. 뒤에 붙은 글상자도 첫 줄을
+// 밀 수 있으므로 이런 단은 앞 재생에서 이어 가지도, 다음 재생에 남기지도 않는다.
+pub(super) fn can_resume<'a>(
+    mode: crate::diagnostics::replay_resume::Mode,
+    paragraphs: impl Iterator<Item = &'a crate::model::paragraph::Paragraph>,
+) -> bool {
+    mode != crate::diagnostics::replay_resume::Mode::Off
+        && !paragraphs
+            .flat_map(|para| &para.controls)
+            .any(crate::renderer::layout::is_fixed_flow_textbox)
+}
+
 /// 앞 항목의 배치가 읽는 뒤 항목의 수. 남겨 두는 자리는 놓인 항목의 끝에서 이만큼 앞이다.
 pub(super) const LOOKAHEAD_ITEMS: usize = 2;
 

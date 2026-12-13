@@ -207,3 +207,103 @@ fn resumed_endnote_replays_match_whole_replays() {
         );
     }
 }
+
+#[test]
+fn fixed_endnote_textbox_reflows_earlier_paragraphs() {
+    use rhwp::wasm_api::HwpDocument;
+    use serde_json::{json, Value};
+
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    let note: Value = serde_json::from_str(&doc.insert_endnote_native(0, 0, 2).unwrap()).unwrap();
+    let control = note["controlIdx"].as_u64().unwrap() as usize;
+    for i in 0..9 {
+        if i > 0 {
+            doc.split_paragraph_in_footnote_native(
+                0,
+                0,
+                control,
+                i - 1,
+                if i == 1 { 4 } else { 2 },
+                None,
+            )
+            .unwrap();
+        }
+        doc.insert_text_in_footnote_native(
+            0,
+            0,
+            control,
+            i,
+            if i == 0 { 2 } else { 0 },
+            &format!("가{i}"),
+        )
+        .unwrap();
+    }
+    // 여섯째 문단의 글상자가 첫 줄과 겹친다. 뒤에 붙는 개체도 앞 문단을 밀어낸다.
+    let path = [(control, 0, 5)];
+    let core: &mut DocumentCore = &mut doc;
+    core.create_shape_control_by_path_native(
+        0,
+        0,
+        &path,
+        0,
+        (9000, 5000),
+        (10000, 12500),
+        false,
+        "TopAndBottom",
+        "textbox",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    let address = json!([{"controlIndex":control,"cellIndex":0,"cellParaIndex":5}]);
+    let placement = json!({
+        "treatAsChar": false, "vertRelTo": "Paper", "horzRelTo": "Paper",
+        "vertOffset": 12500, "horzOffset": 10000, "textWrap": "TopAndBottom"
+    });
+    core.set_cell_shape_properties_by_path_native(
+        0,
+        0,
+        &address.to_string(),
+        0,
+        &placement.to_string(),
+    )
+    .unwrap();
+    let bytes = doc.export_hwpx_native().unwrap();
+    let read = |mode| {
+        set_thread_mode(Some(mode));
+        let core = DocumentCore::from_bytes(&bytes).unwrap();
+        let pages = all_pages(&core);
+        set_thread_mode(None);
+        let controls: Value =
+            serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
+        let shape = controls["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "shape")
+            .unwrap();
+        let bottom = shape["y"].as_f64().unwrap() + shape["h"].as_f64().unwrap();
+        let layout: Value =
+            serde_json::from_str(&core.get_page_text_layout_native(0).unwrap()).unwrap();
+        let line = layout["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["text"].as_str().is_some_and(|s| s.starts_with('가')))
+            .unwrap();
+        assert!(
+            line["y"].as_f64().unwrap() >= bottom,
+            "미주 첫 줄이 글상자와 겹친다"
+        );
+        pages
+    };
+    let whole = read(Mode::Off);
+    assert_eq!(whole.len(), 1);
+    assert!(
+        whole == read(Mode::Check),
+        "고정 글상자 앞의 미주 줄이 달라졌다"
+    );
+}
