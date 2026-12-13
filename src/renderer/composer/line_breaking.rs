@@ -1082,6 +1082,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "anaerobious"
                 | "photographies"
                 | "documentaries"
+                | "necessities"
+                | "testabilities"
                 | "deformities"
                 | "reformatories"
                 | "computabilities"
@@ -1152,6 +1154,24 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "deformities" => &[2, 6],
         "performative" => &[3, 7],
         "preformationism" => &[3, 12],
+        // 한컴 12.30은 tele-communication 뒤쪽과 stand-ardization의 어미를
+        // 따로 나누지 않는다. 미국식 standardizing에만 두 경계가 더 있다.
+        "telecom" | "telecommunication" | "telecommunicate" | "telecommunicating"
+        | "telecommunicated" | "telecommunicator" => &[3, 4],
+        "standard" | "standardization" | "standardisation" | "standardized" | "standardised"
+        | "standardising" | "standardize" | "standardise" | "standardiser" | "standardizer" => &[5],
+        "standardizing" => &[5, 8, 10],
+        "nonstandard" | "substandard" | "nonstandardized" | "nonstandardised" => &[3],
+        "infrastructure" | "infrastructural" | "infrastructurally" | "necessitate"
+        | "necessitated" | "necessities" => &[2, 5],
+        "necessitating" => &[2, 5, 10],
+        "necessarily" => &[3, 5, 7],
+        "untestable" | "unnecessary" | "incomprehensible" => &[2],
+        "testable" | "tested" | "tester" => &[4],
+        "testability" | "testabilities" => &[3, 5, 8],
+        "comprehension" | "comprehensive" | "comprehensively" => &[3, 6],
+        "comprehensiveness" => &[3, 6, 13],
+        "comprehensible" => &[3, 6, 9],
         "processing" => &[4, 7],
         "creation" => &[3, 4],
         "spelling" => &[5],
