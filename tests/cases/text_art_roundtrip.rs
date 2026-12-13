@@ -1127,27 +1127,33 @@ fn text_art_curved_frames_tilt_stems_and_reflect_both_axes() {
     let points = |shape| -> Vec<[f64; 2]> {
         serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap()
     };
-    // 한컴 인쇄본의 가운데 기둥과 좌우 1/4 지점. 기울기는 위아래 x 차이로 확인한다.
-    for (shape, quarter, expected) in [
-        (20, 2, [39, 3, 62, 61]),
-        (22, 1, [34, 13, 27, 93]),
-        (24, 3, [76, 31, 84, 44]),
-        (28, 1, [24, 27, 27, 86]),
-        (30, 2, [40, 3, 72, 71]),
-        (34, 2, [54, 2, 50, 83]),
-        (47, 2, [46, 45, 56, 81]),
+    // 한컴 12.30 인쇄본에서 위아래 기둥 끝을 잰 값. 폭이 바뀌는 곳은 1/8 단위로 확인한다.
+    for (shape, eighth, expected) in [
+        (20, 4, [39, 3, 62, 61]),
+        (22, 2, [34, 13, 27, 93]),
+        (24, 6, [76, 31, 84, 44]),
+        (28, 2, [24, 27, 27, 86]),
+        (30, 4, [40, 3, 72, 71]),
+        (34, 4, [54, 2, 50, 83]),
+        (47, 4, [46, 45, 56, 81]),
+        (22, 1, [28, 7, 15, 89]),
+        (28, 1, [12, 15, 19, 77]),
+        (30, 5, [53, 6, 79, 68]),
+        (34, 1, [40, 7, 17, 92]),
     ] {
+        let tolerance = if eighth % 2 == 0 { 2.1 } else { 1.1 };
         let outline = points(shape);
-        let i = quarter * (outline.len() / 2 - 1) / 4;
+        let i = eighth * (outline.len() / 2 - 1) / 8;
         let [tx, ty] = outline[i];
         let [bx, by] = outline[outline.len() - 1 - i];
         for (actual, target) in [tx, ty, bx, by].into_iter().zip(expected) {
             assert!(
-                (actual * 100. - f64::from(target)).abs() < 2.1,
-                "모양 {shape}"
+                (actual * 100. - f64::from(target)).abs() < tolerance,
+                "모양 {shape}, {eighth}/8"
             );
         }
     }
+
     // 원통의 1/2과 3/4 사이에서 아랫선은 두 표본을 곧게 이은 선보다 위로 휜다.
     let cylinder = points(20);
     let i = (cylinder.len() / 2 - 1) * 5 / 8;
