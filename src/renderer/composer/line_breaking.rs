@@ -1092,6 +1092,10 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
                 | "opportunities"
                 | "communities"
                 | "economies"
+                | "securities"
+                | "productivities"
+                | "departmentalizes"
+                | "professionalizes"
                 | "ecoeconomics"
                 | "industries"
                 | "industrious"
@@ -1400,6 +1404,44 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         "misunderstand" | "misunderstood" => &[3, 8],
         "misunderstanding" => &[3, 13],
         "organic" => &[2, 5],
+        // 한컴 12.30에서는 de-part-ment와 de-partmental, pro-fessional과
+        // un-profes-sional의 경계가 다르다. -ize 뒤에 s가 붙어도 다시 달라진다.
+        "departmental" | "departmentally" | "departmentalized" | "inaccessible" | "security"
+        | "insecure" | "insecurity" => &[2],
+        "interdepartmental"
+        | "interdepartmentally"
+        | "intradepartmental"
+        | "securities"
+        | "accessible"
+        | "accessibly"
+        | "operational"
+        | "operationally" => &[2, 5],
+        "departmentalize" | "departmentalise" => &[2, 9],
+        "departmentalizes" | "departmentalised" => &[2, 9, 12],
+        "departmentalizing" => &[2, 9, 12, 14],
+        "departmentalization" | "departmentalisation" => &[2, 9, 12, 13, 15],
+        "environmental" | "environmentally" | "environmentalist" | "environmentalism" => &[2, 4, 7],
+        "operation" | "operative" | "operator" => &[2, 4],
+        "material" => &[2, 4, 6],
+        "acquisition" | "regional" => &[2, 6],
+        "unprofessional" | "unprofessionally" => &[2, 8],
+        "profession" | "professional" | "professionally" | "professionalism"
+        | "professionalized" | "professionalizes" | "nondepartmental" | "publication"
+        | "solution" | "compliance" | "compliant" | "productive" | "productively"
+        | "productivity" | "producer" => &[3],
+        "professionalize" => &[3, 10],
+        "professionalizing" => &[3, 14],
+        "professionalization" | "professionalisation" => &[3, 15],
+        "regulation" | "regulatory" | "regulator" => &[3, 4],
+        "legislation" | "legislative" | "legislator" | "corporation" => &[3, 5],
+        "customer" | "consumer" | "customize" | "customized" | "supportive" => &[3, 6],
+        "customizing" => &[3, 6, 8],
+        "sustainability" => &[3, 7],
+        "nonoperational" => &[3, 8],
+        "productivities" => &[3, 9],
+        "service" | "serviced" | "servicer" | "regulated" => &[4],
+        "servicing" => &[4, 6],
+        "serviceable" | "serviceability" => &[4, 7],
         // 한컴 12.30은 aca-dem-ic, com-mun-ity처럼 나눈다. econ-o-my의 첫
         // 경계는 복수형 econo-mies에 없고, eco-nom-ic은 두 자리 모두 달라진다.
         "academic" | "academically" | "community" | "communities" | "commonality" | "economic"
@@ -1535,7 +1577,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let tail = base.get(last..).unwrap_or("");
     // u-sual·e-qually의 첫 모음은 접두사와 같은 줄에 놓는다.
     let boundary = last + usize::from(matches!(tail, "usual" | "usually" | "equally"));
-    let adverb = base.ends_with("tionally") || base.ends_with("sionally");
+    let adverb =
+        base.ends_with("tionally") || (base.ends_with("sionally") && base != "professionally");
     let anti_ending = if last == 4 && anti {
         anti_suffix(tail)
     } else {
@@ -1553,8 +1596,10 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         Some(base.len() - "ness".len())
     } else if extra && base.ends_with("ing") {
         Some(base.len() - "ing".len())
-    } else if matches!(base, "transatlantically" | "economically" | "academically")
-        || matches!(tail, "development" | "establishment" | "settlement")
+    } else if matches!(
+        base,
+        "transatlantically" | "economically" | "academically" | "professional"
+    ) || matches!(tail, "development" | "establishment" | "settlement")
         || (anti && matches!(tail, "phrastically" | "septically" | "strophically"))
     {
         None
