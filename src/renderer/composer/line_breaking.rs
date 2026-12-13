@@ -888,6 +888,109 @@ fn trans_breaks(base: &str) -> &'static [usize] {
     }
 }
 
+// 한컴 12.30에서 확인한 -ibility와 -ibilities. 복수형은 -ities 앞뿐 아니라
+// 어근의 경계도 달라진다(예: re-spon-si-bility, re-sponsibilities).
+fn english_ibility_breaks(word: &str) -> Option<&'static [usize]> {
+    let (stem, plural) = if let Some(stem) = word.strip_suffix("ibility") {
+        (stem, false)
+    } else {
+        (word.strip_suffix("ibilities")?, true)
+    };
+    let (one, many): (&[usize], &[usize]) = match stem {
+        "accend" | "decept" | "defect" | "divert" => (&[2, 6, 7], &[2, 7, 10]),
+        "access" | "defens" | "demuls" | "ostens" => (&[2, 5, 7], &[2, 7, 10]),
+        "add" => (&[3, 4], &[2, 4, 7]),
+        "admiss" | "defeas" => (&[2, 5, 7], &[2, 5, 7, 10]),
+        "affect" | "digest" => (&[2, 6, 7], &[2, 5, 7, 10]),
+        "al" => (&[2, 3], &[3, 6]),
+        "amiss" | "emuls" | "frang" | "irasc" | "plaus" | "spons" => (&[4, 6], &[4, 6, 9]),
+        "appet" | "divis" | "ignit" => (&[2, 5, 6], &[2, 4, 6, 9]),
+        "apprehens" => (&[2, 5, 8, 10], &[2, 5, 10, 13]),
+        "aud" | "fus" => (&[2, 4], &[2, 4, 7]),
+        "autosuggest" => (&[2, 4, 11, 12], &[2, 4, 10, 12, 15]),
+        "coerc" | "deflex" | "enforc" | "imped" | "impress" | "reduc" => return Some(&[2]),
+        "cognosc" => (&[2, 5, 8], &[2, 5]),
+        "cohes" | "deduc" => (&[2, 4, 6], &[2, 4, 6, 9]),
+        "collaps" | "composs" | "permiss" | "persuas" | "suspens" => (&[3, 6, 8], &[3, 6, 8, 11]),
+        "collect" | "combust" | "corrupt" | "percept" | "pervert" | "suggest" | "suscept"
+        | "suspend" => (&[3, 7, 8], &[3, 6, 8, 11]),
+        "compat" | "corrod" => (&[3, 6, 7], &[3, 5, 7, 10]),
+        "comprehens" => (&[3, 6, 9, 11], &[3, 6, 11, 14]),
+        "compress" => (&[3, 7, 9], &[3, 9, 12]),
+        "corrig" | "corros" | "neglig" => (&[3, 5, 7], &[3, 5, 7, 10]),
+        "cred" => return Some(&[4, 5]),
+        "depress" => (&[2, 6, 8], &[2, 6, 8, 11]),
+        "descend" => (&[2, 7, 8], &[2, 6, 8, 11]),
+        "destruct" => (&[2, 8, 9], &[2, 7, 9, 12]),
+        "diffrang" => (&[3, 7, 9], &[3]),
+        "diffus" | "previs" => (&[3, 5, 7], &[3]),
+        "dirig" => return Some(&[3, 4]),
+        "doc" | "forc" | "misc" | "ris" => return Some(&[3]),
+        "duct" | "horr" | "null" => (&[4, 5], &[3, 5, 8]),
+        "ed" => (&[2, 3], &[2, 3, 6]),
+        "elig" => return Some(&[2, 3, 5]),
+        "fall" | "tang" | "terr" | "vert" => return Some(&[3, 5]),
+        "feas" | "fung" | "gull" | "pass" | "poss" | "rend" | "sens" | "tens" | "ting" | "tors"
+        | "vinc" => (&[3, 5], &[3, 5, 8]),
+        "flex" | "flux" => (&[4, 5], &[4]),
+        "illeg" => return Some(&[2, 5, 6]),
+        "immisc" | "impass" | "imposs" | "remiss" | "revers" => (&[2, 5, 7], &[2]),
+        "impart" | "recept" | "resist" | "revert" => (&[2, 6, 7], &[2]),
+        "impercept" | "imperfect" => (&[2, 9, 10], &[2]),
+        "impersuas" => (&[2, 8, 10], &[2]),
+        "implaus" | "putresc" | "refrang" | "respons" | "vitresc" => (&[2, 6, 8], &[2]),
+        "imprescript" => (&[2, 5, 11, 12], &[2, 5]),
+        "imprevis" | "reproduc" => (&[2, 7, 9], &[2]),
+        "imputresc" | "irredress" | "irrefrang" | "irrepress" | "irrespons" => {
+            (&[2, 4, 8, 10], &[2, 4])
+        }
+        "incred" => return Some(&[2, 6]),
+        "indel" | "radiosens" | "superfus" => return Some(&[2, 5]),
+        "interconvert" => (&[2, 5, 12, 13], &[2, 5]),
+        "interrespons" => (&[2, 5, 8, 11, 13], &[2, 5, 8]),
+        "intervis" => (&[2, 5, 7, 9], &[2, 5]),
+        "irreduc" => (&[2, 4, 6, 8], &[2, 4]),
+        "irreduct" | "irresist" => (&[2, 4, 8, 9], &[2, 4]),
+        "irremiss" => (&[2, 4, 7, 9], &[2, 4]),
+        "irrevers" => return Some(&[2, 4, 7]),
+        "leg" => (&[4], &[4, 7]),
+        "perfect" => return Some(&[3, 7]),
+        "prerespons" => (&[3, 6, 9, 11], &[3, 6]),
+        "prescript" => (&[3, 9, 10], &[3]),
+        "presuscept" => (&[3, 10, 11], &[3]),
+        "produc" => return Some(&[3, 6]),
+        "product" => (&[3, 7, 8], &[3, 8, 11]),
+        "reduct" => (&[2, 6, 7], &[2, 5]),
+        "reflect" | "retract" => (&[2, 7, 8], &[2]),
+        "reflex" => (&[2, 6, 7], &[2, 6]),
+        "reprehens" => (&[3, 5, 8, 10], &[3, 5, 10, 13]),
+        "vend" => (&[4, 5], &[3]),
+        "vis" => (&[3, 4], &[3, 4, 7]),
+        _ if stem.starts_with("incon")
+            || stem.starts_with("uncon")
+            || stem.starts_with("indis") =>
+        {
+            return Some(&[2, 5])
+        }
+        _ if stem.starts_with("inex") || stem.starts_with("unim") || stem.starts_with("unin") => {
+            return Some(&[2, 4])
+        }
+        _ if stem.starts_with("in") || stem.starts_with("un") || stem.starts_with("ex") => {
+            return Some(&[2])
+        }
+        _ if stem.starts_with("con")
+            || stem.starts_with("dis")
+            || stem.starts_with("non")
+            || stem.starts_with("sub") =>
+        {
+            return Some(&[3])
+        }
+        _ if stem.starts_with("hyper") => return Some(&[2, 5]),
+        _ => return None,
+    };
+    Some(if plural { many } else { one })
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
@@ -1046,7 +1149,9 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     };
     // over-estimate, mi-cro-computer처럼 접두사 뒤 낱말은 통째로 넘기되
     // -ment·-tional 등 일부 접미사 앞에서는 한 번 더 나눈다.
-    let noun = english_prefixed_noun(base);
+    let noun = english_ibility_breaks(word)
+        .map(|cuts| (cuts, None))
+        .or_else(|| english_prefixed_noun(base));
     let prefix: &'static [usize] = if let Some((cuts, _)) = noun {
         cuts
     } else if !dictionary.is_empty() {
