@@ -605,8 +605,7 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
             "examination" => &[2, 5, 7],
             "expectation" | "expiration" => &[2, 6],
             "exploration" | "exfoliation" | "extenuation" => &[2, 7],
-            "exemption" | "exsufflation" | "extradition" | "extraduction" | "extraexpression"
-            | "extrainformation" | "extratension" | "extraversion" => &[2, 5],
+            "exemption" | "exsufflation" => &[2, 5],
             "exoneration" | "exornation" => &[2, 4, 6],
             "exaration" | "exudation" => &[3, 5],
             "exuberation" => &[3, 6],
@@ -614,7 +613,6 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
             "exuviation" => &[3, 5, 6],
             "exoculation" => &[3, 5, 7],
             "exorbitation" | "exorcisation" | "exemplification" => return None,
-            "extraction" | "extracommunication" | "extrapolation" | "extravasation" => &[2],
             // extra- 합성어는 ex-의 일반 규칙보다 기존 어근 경계를 우선한다.
             _ if base.starts_with("extra") => return None,
             "exauguration" | "exenteration" | "exfiguration" | "exfiltration" | "exprobration"
@@ -807,9 +805,8 @@ fn english_organize_breaks(word: &str) -> &'static [usize] {
         ("inter", "er" | "ers") => &[2, 5, 10],
         ("inter", "ing") if spelling == "sing" => &[2, 5, 9, 12],
         ("inter", "ing") => &[2, 5, 10, 12],
-        ("extra", "ing") => &[2, 5, 12],
         ("extra", "ation" | "ations") => &[2, 5, 13],
-        ("inter" | "extra" | "super" | "under" | "intra", _) => &[2, 5],
+        ("inter" | "super" | "under" | "intra", _) => &[2, 5],
         ("mis", "ed") if spelling == "sed" => &[2, 5, 8],
         ("mis", "ed") => &[2, 5],
         ("mis", "ing") if spelling == "sing" => &[2, 7, 10],
@@ -896,7 +893,8 @@ fn trans_breaks(base: &str) -> &'static [usize] {
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let anti = word.starts_with("anti");
     let trans = word.starts_with("trans");
-    let base = if (anti || trans) && (word.ends_with("ous") || word.ends_with("ness")) {
+    let extra = word.starts_with("extra");
+    let base = if (anti || trans || extra) && (word.ends_with("ous") || word.ends_with("ness")) {
         word
     } else {
         word.strip_suffix('s').unwrap_or(word)
@@ -1064,6 +1062,22 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         && !base.starts_with("outrag")
     {
         &[3]
+    } else if let Some(tail) = base.strip_prefix("extra") {
+        // 한컴은 ex-tra-ordinary처럼 뒤 낱말을 붙인다. ex-tract·ex-trapolate처럼
+        // extra가 접두사로 나뉘지 않는 철자는 ex 뒤에서만 나눈다.
+        match tail {
+            "ctability" => &[2, 7],
+            "conscious" | "ctiform" => &[2, 8],
+            "ctorship" | "cutaneous" => &[2, 9],
+            "classroom" => &[2, 10],
+            "concentration" => &[2, 14],
+            "foraneous" | "meridional" => &[2, 5, 9],
+            "foliaceous" => &[2, 5, 10],
+            "dited" | "lity" | "oral" | "red" => &[2],
+            _ if tail.starts_with("curi") || tail.starts_with("curr") => &[2, 5],
+            _ if tail.starts_with(['c', 'p']) || tail.starts_with("va") => &[2],
+            _ => &[2, 5],
+        }
     } else if trans {
         trans_breaks(base)
     } else if anti && !word.ends_with("lies") {
@@ -1102,6 +1116,10 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         Some(base.len() - "tionally".len())
     } else if let Some(len) = anti_ending {
         Some(base.len() - len)
+    } else if extra && base.ends_with("ness") {
+        Some(base.len() - "ness".len())
+    } else if extra && base.ends_with("ing") {
+        Some(base.len() - "ing".len())
     } else if base == "transatlantically"
         || matches!(tail, "development" | "establishment" | "settlement")
         || (anti && matches!(tail, "phrastically" | "septically" | "strophically"))
