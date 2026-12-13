@@ -24,10 +24,14 @@ const PNG_1X1: &[u8] = &[
 
 /// 본문 "본문"과, 첫 문단에 2×2 표를 둔 바탕쪽 하나. 표 첫 칸의 셀 경로를 함께 준다.
 fn master_with_table() -> (HwpDocument, Vec<(usize, usize, usize)>) {
+    master_with_table_at(false)
+}
+
+fn master_with_table_at(front: bool) -> (HwpDocument, Vec<(usize, usize, usize)>) {
     let mut core = HwpDocument::create_empty();
     core.create_blank_document_native().unwrap();
     core.insert_text_native(0, 0, 0, "본문").unwrap();
-    core.create_master_page_native(0, "{\"applyTo\":0}")
+    core.create_master_page_native(0, &format!(r#"{{"applyTo":0,"front":{front}}}"#))
         .unwrap();
     let created = core
         .create_table_in_cell_by_path_native(0, ROOT, &[(0, 0, 0)], 0, 2, 2, None, None, true)
@@ -592,53 +596,86 @@ fn master_page_objects_are_laid_out_only_in_the_master_view() {
 /// 종이 기준으로 띄운 바탕쪽 표 도형은 칸 밖으로 나와도 본문 개체가 되지 않는다.
 #[test]
 fn paper_anchored_master_cell_shape_stays_in_the_master_view() {
-    let (mut doc, path) = master_with_table();
-    let core = c(&mut doc);
-    core.create_shape_control_by_path_native(
-        0,
-        ROOT,
-        &path,
-        0,
-        (7200, 1800),
-        (9000, 30000),
-        false,
-        "BehindText",
-        "rectangle",
-        (false, false),
-        &[],
-        None,
-    )
-    .unwrap();
-    for (wrap, plane) in [("BehindText", 1), ("InFrontOfText", 3)] {
-        core.set_cell_shape_properties_by_path_native(
+    use rhwp::paint::{render_layer_replay_plane, PaintReplayPlane};
+    use rhwp::renderer::render_tree::RenderNodeType;
+
+    for (front, expected) in [
+        (false, PaintReplayPlane::BehindText),
+        (true, PaintReplayPlane::InFrontOfText),
+    ] {
+        let (mut doc, path) = master_with_table_at(front);
+        let core = c(&mut doc);
+        core.insert_text_in_cell_by_path(0, ROOT, &[(0, 0, 1)], 0, "바탕글")
+            .unwrap();
+        core.create_shape_control_by_path_native(
             0,
             ROOT,
-            &path_json(&path),
+            &path,
             0,
-            &format!(r#"{{"vertRelTo":"Paper","textWrap":"{wrap}"}}"#),
+            (7200, 1800),
+            (9000, 30000),
+            false,
+            "BehindText",
+            "rectangle",
+            (false, false),
+            &[],
+            None,
         )
         .unwrap();
-        let body: serde_json::Value =
-            serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
-        assert_eq!(body["controls"], serde_json::json!([]), "{body}");
-        let master: serde_json::Value = serde_json::from_str(
-            &core
-                .get_master_page_control_layout_native(0, 0, MASTER)
-                .unwrap(),
-        )
-        .unwrap();
-        let shapes: Vec<_> = master["controls"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|item| item["type"] == "shape")
-            .collect();
-        assert_eq!(shapes.len(), 1, "{master}");
-        let shape = shapes[0];
-        assert_eq!(shape["plane"], plane, "{shape}");
-        assert_eq!(shape["headerFooter"]["kind"], "master");
-        assert_eq!(shape["headerFooter"]["outerParaIdx"], ROOT);
-        assert_eq!(shape["cellPath"][0]["controlIndex"], path[1].0);
+        for (wrap, plane) in [("BehindText", 1), ("InFrontOfText", 3)] {
+            core.set_cell_shape_properties_by_path_native(
+                0,
+                ROOT,
+                &path_json(&path),
+                0,
+                &format!(r#"{{"vertRelTo":"Paper","textWrap":"{wrap}"}}"#),
+            )
+            .unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
+            assert_eq!(body["controls"], serde_json::json!([]), "{body}");
+            let master: serde_json::Value = serde_json::from_str(
+                &core
+                    .get_master_page_control_layout_native(0, 0, MASTER)
+                    .unwrap(),
+            )
+            .unwrap();
+            let shapes: Vec<_> = master["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "shape")
+                .collect();
+            assert_eq!(shapes.len(), 1, "{master}");
+            let shape = shapes[0];
+            assert_eq!(shape["plane"], plane, "{shape}");
+            assert_eq!(shape["headerFooter"]["kind"], "master");
+            assert_eq!(shape["headerFooter"]["outerParaIdx"], ROOT);
+            assert_eq!(shape["cellPath"][0]["controlIndex"], path[1].0);
+
+            let tree = core.build_page_render_tree(0).unwrap();
+            let children = &tree
+                .root
+                .children
+                .iter()
+                .find(|child| matches!(child.node_type, RenderNodeType::MasterPage))
+                .unwrap()
+                .children;
+            let rect = children
+                .iter()
+                .position(|child| matches!(child.node_type, RenderNodeType::Rectangle(_)))
+                .expect("바탕쪽의 종이 기준 사각형");
+            let line = children
+                .iter()
+                .position(|child| matches!(child.node_type, RenderNodeType::TextLine(_)))
+                .expect("표 아래 바탕쪽 글줄");
+            assert_eq!(rect < line, plane == 1, "{wrap}");
+            assert_eq!(
+                render_layer_replay_plane(children[rect].layer),
+                expected,
+                "{wrap}"
+            );
+        }
     }
 }
 

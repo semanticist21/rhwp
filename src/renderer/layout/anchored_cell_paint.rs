@@ -96,7 +96,8 @@ impl LayoutEngine {
             let key = Self::page_picture_sort_key(&parts);
             let mut insert_at = root.children.len();
             for (index, child) in root.children.iter().enumerate() {
-                if child.layer.is_none_or(|layer| layer.master_page != master) {
+                // 바탕쪽 안에서는 별도 층이 없는 글줄도 글 앞뒤 순서에 넣는다.
+                if !master && child.layer.is_none_or(|layer| layer.master_page) {
                     continue;
                 }
                 insert_at = index + 1;
@@ -129,11 +130,8 @@ impl LayoutEngine {
         }
         let active_layer = node.layer.or(inherited_layer);
         for child in &mut node.children {
-            // 바탕쪽 표의 쪽 기준 개체도 바탕쪽 안에서만 정렬한다. 본문으로 올리면
-            // 바탕쪽 편집 경로를 잃고 같은 번호의 본문 개체와 구별할 수 없다.
-            if matches!(child.node_type, RenderNodeType::MasterPage) {
-                Self::settle_cell_anchored_objects(child);
-            } else {
+            // 바탕쪽 표의 개체는 바탕쪽을 만들 때 그 안에서만 정렬한다.
+            if !matches!(child.node_type, RenderNodeType::MasterPage) {
                 Self::order_cell_anchored_objects(child, active_layer, page_paint);
             }
         }

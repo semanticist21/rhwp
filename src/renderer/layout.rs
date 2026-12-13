@@ -7015,6 +7015,8 @@ impl LayoutEngine {
                 // Hancom prepares master-page furniture through object order, not raw XML
                 // order: text-wrap plane, zOrder, then stable source index.
                 Self::sort_paper_render_nodes(&mut mp_node.children);
+                // 쪽 기준 셀 개체가 본문으로 빠지지 않게 바탕쪽 안에 둔 뒤 맨 위로 보내기를 적용한다.
+                Self::settle_cell_anchored_objects(&mut mp_node);
                 if mp.page_front {
                     // 맨 위로 보내기 바탕쪽의 모든 노드를 본문 위 plane으로 보낸다.
                     fn mark_front(node: &mut RenderNode) {
