@@ -2535,10 +2535,11 @@ impl DocumentCore {
                 for (para_idx, cpara) in cell.paragraphs.iter().enumerate() {
                     // 표시 순서로 정렬하기 전의 셀 번호로 원문을 찾는다.
                     let path = file_path.map(|table| format!("{table},{cell_idx},{para_idx}"));
-                    html.push_str(&self.table_cell_paragraph_to_html(
+                    html.push_str(&self.inner_paragraph_to_html(
                         cpara,
                         depth + 1,
                         path.as_deref(),
+                        0,
                     ));
                 }
 
@@ -2551,7 +2552,7 @@ impl DocumentCore {
         html
     }
 
-    /// 머리말·꼬리말·주석·글상자는 본문처럼 문단 다음에 개체를 둔다.
+    /// 머리말·꼬리말·주석·글상자에서도 글자 사이의 그림과 수식을 제자리에 둔다.
     /// 그 안의 표도 셀의 원문 경로를 이어 가며, 주석 첫 문단은 번호만 건너뛴다.
     pub fn export_file_inner_html_native(
         &self,
@@ -2565,24 +2566,11 @@ impl DocumentCore {
         for index in 0..count {
             let para = self.resolve_paragraph_by_path(section, host, &[(control, 0, index)])?;
             let path = format!("{control},0,{index}");
-            let chars: Vec<_> = para.text.chars().collect();
-            let from = if index == 0 {
-                first_offset.min(chars.len())
-            } else {
-                0
-            };
-            html.push_str(&format!(
-                r#"<p style="margin:0;{}">"#,
-                self.para_style_to_css(para.para_shape_id)
-            ));
-            self.cell_html_text(para, &chars, Some(&path))(&mut html, from, chars.len());
-            html.push_str("</p>");
-            for (num, object) in para.controls.iter().enumerate() {
-                html.push_str(
-                    self.file_cell_control_html(object, 1, &path, num)
-                        .trim_end(),
-                );
-            }
+            let from = if index == 0 { first_offset } else { 0 };
+            html.push_str(
+                self.inner_paragraph_to_html(para, 1, Some(&path), from)
+                    .trim_end(),
+            );
         }
         Ok(html)
     }
@@ -2674,12 +2662,13 @@ impl DocumentCore {
         }
     }
 
-    // 전체 표에서는 빈 문단과 인라인 개체 앞뒤의 글을 한 문단에 담는다.
-    fn table_cell_paragraph_to_html(
+    // 표 칸과 개체 안에서는 빈 문단과 인라인 개체 앞뒤의 글을 한 문단에 담는다.
+    fn inner_paragraph_to_html(
         &self,
         para: &Paragraph,
         depth: usize,
         file_path: Option<&str>,
+        first_offset: usize,
     ) -> String {
         if file_path.is_none()
             && para
@@ -2715,7 +2704,7 @@ impl DocumentCore {
         );
         let mut text = self.cell_html_text(para, &chars, file_path);
         let positions = para.control_text_positions();
-        let mut cursor = 0;
+        let mut cursor = first_offset.min(chars.len());
         for (index, (control, position)) in para.controls.iter().zip(positions).enumerate() {
             if matches!(control, Control::Field(_)) {
                 continue;

@@ -856,7 +856,7 @@ fn file_pictures_use_the_original_object_in_headers_and_cells_without_page_posit
     const WMF: &str = "AQAJAAADGAAAAAAABwAAAAAABQAAAAwCFAAoAAcAAAAbBA8AHgAFAAoAAwAAAAAA";
     let mut core = blank();
     let html = format!(
-        r#"<table><tr><td><p><img src="data:image/bmp;base64,{BMP}" width="32" height="16"></p></td><td><p><img src="data:image/x-wmf;base64,{WMF}" width="32" height="16"></p></td></tr></table>"#
+        r#"<table><tr><td><p>머🌸<img src="data:image/bmp;base64,{BMP}" width="32" height="16">리</p></td><td><p>꼬🌸<img src="data:image/x-wmf;base64,{WMF}" width="32" height="16">리</p></td></tr></table>"#
     );
     core.paste_html_native(0, 0, 0, &html).unwrap();
     for header in [true, false] {
@@ -896,6 +896,15 @@ fn file_pictures_use_the_original_object_in_headers_and_cells_without_page_posit
                         "data:image/svg+xml;base64,"
                     };
                     assert!(inner.contains(prefix), "{inner}");
+                    let (before, after) = inner.split_once("<img ").unwrap();
+                    assert!(before.ends_with("🌸</span>"), "{inner}");
+                    assert!(!before.contains("</p>"), "{inner}");
+                    assert!(after.contains(">리</span></p>"), "{inner}");
+                    let skipped = doc
+                        .export_file_inner_html_native(0, pi, ci, paras.len(), 2)
+                        .unwrap();
+                    assert!(!skipped.contains('🌸') && skipped.contains(prefix));
+                    assert!(skipped.contains(">리</span></p>"), "{skipped}");
                     checked += 1;
                 }
             }
