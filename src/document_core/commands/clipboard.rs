@@ -2085,7 +2085,7 @@ impl DocumentCore {
         self.export_control_html(section_idx, para_idx, cell_path, control_idx, None)
     }
 
-    /// 본문 개체를 파일로 내보낼 때만 셀 안 링크 범위와 수식 자리를 표시한다.
+    /// 본문 개체를 파일로 내보낼 때만 셀 안 링크 범위와 수식·캡션 자리를 표시한다.
     /// 주소와 수식 원문은 담지 않는다. 호출자가 문서에서 읽고 검사한 뒤 채운다.
     pub fn export_file_control_html_native(
         &self,
@@ -2582,14 +2582,28 @@ impl DocumentCore {
         path: &str,
         index: usize,
     ) -> String {
-        match control {
-            Control::Equation(_) => format!("<!--rhwp-equation:{path}:{index}-->"),
-            Control::Table(_) => {
-                self.control_html_at(control, depth, Some(&format!("{path},{index}")))
+        let (fragment, caption) = match control {
+            Control::Equation(_) => return format!("<!--rhwp-equation:{path}:{index}-->"),
+            Control::Table(table) => (
+                self.control_html_at(control, depth, Some(&format!("{path},{index}"))),
+                table.caption.as_ref(),
+            ),
+            Control::Picture(picture) => (
+                self.picture_to_html(picture, true),
+                picture.caption.as_ref(),
+            ),
+            _ => return String::new(),
+        };
+        // 셀마다 개체 번호가 다시 시작된다. 원래의 전체 주소로 그린 자동 번호와 캡션 서식을 찾게 한다.
+        if let Some(caption) = caption {
+            if fragment.starts_with("<img ") || fragment.starts_with("<table ") {
+                return format!(
+                    "<!--rhwp-caption:{path},{index}:{}-->{fragment}",
+                    caption.direction as u8
+                );
             }
-            Control::Picture(picture) => self.picture_to_html(picture, true),
-            _ => String::new(),
         }
+        fragment
     }
 
     /// 글자 서식 경계는 문단마다 한 번 읽는다. 링크가 겹치면 어느 주소를 쓸지는

@@ -916,3 +916,43 @@ fn file_pictures_use_the_original_object_in_headers_and_cells_without_page_posit
         );
     }
 }
+
+#[test]
+fn file_table_marks_captioned_children_by_cell_without_changing_clipboard_html() {
+    use rhwp::model::shape::{Caption, CaptionDirection};
+    let mut core = blank();
+    core.paste_html_native(0,0,0,&format!("<table><tr><td><img src=\"{PNG}\"/></td><td><table><tr><td>안쪽</td></tr></table></td></tr></table>")).unwrap();
+    let (p, t, _) = first_table(&core);
+    let Control::Table(table) = &mut core.document_mut().sections[0].paragraphs[p].controls[t]
+    else {
+        panic!("표가 없습니다");
+    };
+    for (i, cell) in table.cells.iter_mut().enumerate() {
+        let caption = Caption {
+            direction: if i == 0 {
+                CaptionDirection::Bottom
+            } else {
+                CaptionDirection::Top
+            },
+            paragraphs: vec![Paragraph::new_empty()],
+            ..Default::default()
+        };
+        match &mut cell.paragraphs[0].controls[0] {
+            Control::Picture(picture) => picture.caption = Some(caption),
+            Control::Table(inner) => inner.caption = Some(caption),
+            _ => panic!("그림 또는 표가 없습니다"),
+        }
+    }
+    let html = core.export_file_control_html_native(0, p, t).unwrap();
+    assert!(
+        html.contains(&format!("<!--rhwp-caption:{t},0,0,0:3--><img ")),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!("<!--rhwp-caption:{t},1,0,0:2--><table ")),
+        "{html}"
+    );
+    let copy = core.export_control_html_native(0, p, &[], t).unwrap();
+    assert!(!copy.contains("rhwp-caption:"));
+    assert!(copy.contains("<img ") && copy.matches("<table ").count() == 2);
+}
