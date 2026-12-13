@@ -530,6 +530,48 @@ fn english_prefixed_noun(base: &str) -> Option<(&'static [usize], Option<usize>)
     }
     let prefix: &'static [usize] =
         match base {
+            // pre-sentation, ex-pression은 접두사 뒤를 붙이되, pre-dis-position처럼
+            // 두 번째 접두사가 있거나 어간이 바뀌는 경우에는 그 안에서도 나눈다.
+            "preaffliction" | "preaggression" | "preinflection" | "preinscription"
+            | "preobtrusion" => &[3, 5],
+            "prebenediction" | "prescission" => &[4, 6],
+            "predecession" | "predilection" => &[4, 5],
+            "preparation" | "preposition" | "premonition" => &[4, 5, 7],
+            "preservation" => &[4, 6, 8],
+            "premisrepresentation" => &[4, 7],
+            "pression" => &[5],
+            "pretranscription" => &[3, 7],
+            "precontribution" | "predirection" | "prejurisdiction" | "presubscription"
+            | "presubstitution" | "pretergression" | "preterition" => &[3, 6],
+            "examination" => &[2, 5, 7],
+            "expectation" | "expiration" => &[2, 6],
+            "exploration" | "exfoliation" | "extenuation" => &[2, 7],
+            "exemption" | "exsufflation" | "extradition" | "extraduction" | "extraexpression"
+            | "extrainformation" | "extratension" | "extraversion" => &[2, 5],
+            "exoneration" | "exornation" => &[2, 4, 6],
+            "exaration" | "exudation" => &[3, 5],
+            "exuberation" => &[3, 6],
+            "exundation" => &[4, 6],
+            "exuviation" => &[3, 5, 6],
+            "exoculation" => &[3, 5, 7],
+            "exorbitation" | "exorcisation" | "exemplification" => return None,
+            "extraction" | "extracommunication" | "extrapolation" | "extravasation" => &[2],
+            // extra- 합성어는 ex-의 일반 규칙보다 기존 어근 경계를 우선한다.
+            _ if base.starts_with("extra") => return None,
+            "exauguration" | "exenteration" | "exfiguration" | "exfiltration" | "exprobration"
+            | "exulceration" | "externalization" => &[2, 8],
+            "excerebration" | "expropriation" | "exterioration" | "externization" => &[2, 9],
+            "exteriorization" => &[2, 11],
+            _ if base.starts_with("ex") => &[2],
+            _ if base.starts_with("pre")
+                && (!base.ends_with("ation") || base.ends_with("entation")) =>
+            {
+                if base.starts_with("predis") || base.starts_with("predes") {
+                    &[3, 6]
+                } else {
+                    &[3]
+                }
+            }
             "contraction" | "contractation" | "contrastimulation" => &[3],
             "nonexoneration" => &[3, 10],
             "nonexaggeration" => &[3, 11],

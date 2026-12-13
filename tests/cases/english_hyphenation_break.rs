@@ -257,6 +257,18 @@ fn stored_auto_hyphenation_rows_draw_the_hyphen_hancom_saved() {
 fn prefixed_nouns_keep_the_ending_together_at_a_line_break() {
     // 한컴 12.30에서 Courier New 15pt로 저장한 첫 줄 끝(자동 하이픈 비트가 선 줄).
     for (word, left) in [
+        ("presentation", "pre"),
+        ("presentations", "pre"),
+        ("prediction", "pre"),
+        ("precisions", "pre"),
+        ("preparation", "prepara"),
+        ("preservation", "preserva"),
+        ("predisposition", "predis"),
+        ("expression", "ex"),
+        ("explanations", "ex"),
+        ("expectation", "expect"),
+        ("examination", "examina"),
+        ("exploration", "explora"),
         ("information", "in"),
         ("interactions", "inter"),
         ("discussion", "dis"),
