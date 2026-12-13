@@ -660,10 +660,18 @@ fn anti_suffix(tail: &str) -> Option<usize> {
 // 한컴은 non-compliance처럼 접두사 뒤의 명사·형용사를 붙여 넘긴다.
 // un-im-pressive처럼 접두사가 둘이면 두 번째 경계도 남긴다.
 fn english_prefixed_ending(base: &str) -> &'static [usize] {
-    if base.len() < 7
-        || !["ance", "ence", "ive"]
+    // in-dependent, in-con-sistent의 끝은 -ence와 같이 앞 접두사 뒤에 붙인다.
+    // -ment는 아래 공통 접미사 처리에서 따로 나눈다.
+    let in_ending = base.starts_with("in")
+        && base != "inclement"
+        && ["ent", "ently", "ency", "encie"]
             .iter()
-            .any(|ending| base.ends_with(ending))
+            .any(|ending| base.ends_with(ending));
+    if !in_ending
+        && (base.len() < 7
+            || !["ance", "ence", "ive"]
+                .iter()
+                .any(|ending| base.ends_with(ending)))
     {
         return &[];
     }
@@ -779,13 +787,38 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     } else {
         word.strip_suffix('s').unwrap_or(word)
     };
-    // -sis와 복수형 -ses의 s도 어근에 속한다.
-    let entry = if word.ends_with("thesis") || word.ends_with("theses") {
+    // -ness, -thesis와 복수형 -theses의 마지막 s는 떼지 않는다.
+    let entry = if word.ends_with("ness") || word.ends_with("thesis") || word.ends_with("theses") {
         word
     } else {
         base
     };
     let dictionary: &'static [usize] = match entry {
+        "internment" => &[2],
+        "indifferent" | "indifferently" | "indifferency" | "influent" => &[2, 5],
+        "insistent" | "insistently" | "insistency" => &[2, 6],
+        "intranscalency" | "intranscalent" | "intransparency" | "intransparent" => &[2, 7],
+        "inquisiturient" => &[2, 6, 10],
+        "interbelligerent" => &[2, 5, 13],
+        "interferent" | "intergradient" | "intermeddlement" | "interminglement"
+        | "intertanglement" => &[2, 5, 8],
+        "interagreement" => &[2, 5, 6],
+        "interentanglement" => &[2, 5, 10],
+        // de-pend-ent와 달리 in-dependent는 어근 안에서 나누지 않는다.
+        "codependence" | "codependent" => &[2, 4, 8],
+        "interdependable" => &[2, 5, 11],
+        "interdependence" if word.ends_with('s') => &[2, 5, 11],
+        "interdepend" => &[2, 5],
+        "independable" | "independentism" | "redepend" | "reindependence" | "undependable"
+        | "undependably" | "undependent" => &[2],
+        "undependableness" | "undepending" => &[2, 8],
+        "nondependent" | "nonindependent" | "predependence" | "predependent"
+        | "preindependence" | "preindependent" | "preindependently" => &[3],
+        "predependable" => &[3, 9],
+        "pseudoindependent" => &[4, 10, 14],
+        "semidependence" | "semidependent" => &[3, 4],
+        "superindependent" => &[2, 5],
+        _ if base.starts_with("depend") && base.len() >= 8 => &[2, 6],
         "discredence" | "discrepance" | "discriminative" | "distinctive" => &[3, 7],
         "conference" | "considerance" | "considerative" | "concentrative" | "consecutive"
         | "conveyance" | "disseminative" | "disseverance" | "miscreative" => &[3, 6],
