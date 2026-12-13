@@ -102,11 +102,29 @@ fn header_footer_picture_and_shape_keep_their_addresses_across_inline_changes() 
 }
 
 #[test]
-fn header_inline_picture_does_not_hide_floating_footer_picture_at_same_caption_path() {
+fn header_and_footer_caption_pictures_at_the_same_path_are_independent() {
     let png = include_bytes!("../fixtures/float_anchor_line/dot.png");
     let mut doc = DocumentCore::new_empty();
     doc.create_blank_document_native().unwrap();
     doc.insert_text_native(0, 0, 0, "가").unwrap();
+    let check = |doc: &DocumentCore| {
+        let page: Value =
+            serde_json::from_str(&doc.get_page_control_layout_native(0).unwrap()).unwrap();
+        for kind in ["header", "footer"] {
+            let count = page["controls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| {
+                    c["type"] == "image"
+                        && c["headerFooter"]["kind"] == kind
+                        && c["cellPath"].is_array()
+                        && c["controlIdx"] == 0
+                })
+                .count();
+            assert_eq!(count, 1, "{kind}: {page}");
+        }
+    };
     for header in [true, false] {
         let owner: Value =
             serde_json::from_str(&doc.create_header_footer_native(0, header, 0).unwrap()).unwrap();
@@ -137,23 +155,16 @@ fn header_inline_picture_does_not_hide_floating_footer_picture_at_same_caption_p
             r#"{"hasCaption":true,"captionDirection":"Bottom"}"#,
         )
         .unwrap();
+        // '그림 '과 자동 번호를 지워 그림만 든 글줄을 만든다.
+        let caption = [(hf, 0, 0), (0, 0, 0)];
+        doc.delete_range_in_cell_by_path(0, host, &caption, 0, 0, 0, 4)
+            .unwrap();
         doc.insert_picture_in_cell_native(
-            0,
-            host,
-            0,
-            &[(hf, 0, 0), (0, 0, 0)],
-            png,
-            1200,
-            1200,
-            32,
-            32,
-            "png",
-            "",
-            None,
-            None,
+            0, host, 0, &caption, png, 1200, 1200, 32, 32, "png", "", None, None,
         )
         .unwrap();
         if !header {
+            check(&doc);
             let path = json!([
                 {"controlIndex":hf,"cellIndex":0,"cellParaIndex":0},
                 {"controlIndex":0,"cellIndex":0,"cellParaIndex":0}
@@ -168,24 +179,6 @@ fn header_inline_picture_does_not_hide_floating_footer_picture_at_same_caption_p
             .unwrap();
         }
     }
-    let check = |doc: &DocumentCore| {
-        let page: Value =
-            serde_json::from_str(&doc.get_page_control_layout_native(0).unwrap()).unwrap();
-        for kind in ["header", "footer"] {
-            let count = page["controls"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|c| {
-                    c["type"] == "image"
-                        && c["headerFooter"]["kind"] == kind
-                        && c["cellPath"].is_array()
-                        && c["controlIdx"] == 0
-                })
-                .count();
-            assert_eq!(count, 1, "{kind}: {page}");
-        }
-    };
     check(&doc);
     for bytes in [
         doc.export_hwp_native().unwrap(),

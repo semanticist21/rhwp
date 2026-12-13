@@ -297,6 +297,9 @@ impl LayoutEngine {
         // 머리말·꼬리말의 문단 장식은 본문/부모 셀의 수집 큐와 다른 소유다.
         let parent_border_ranges = std::mem::take(&mut *self.para_border_ranges.borrow_mut());
         let parent_border_override = self.border_box_override.replace(None);
+        // 머리말·꼬리말은 각각 문단과 개체 번호를 0부터 쓴다. 그 안에서만 글줄 좌표를
+        // 공유하고, 본문 누르기에 쓰는 좌표와 섞이지 않게 한다.
+        let body_positions = std::mem::take(&mut tree.inline_shape_positions);
         let paragraph_background_index = area_node.children.len();
         // [#6186] 머리말/꼬리말 subList 의 `vertAlign`(HWPX) = LIST_HEADER list_attr
         // 비트 21~22 (0=TOP, 1=CENTER, 2=BOTTOM). 파서는 이미 값을 싣는데
@@ -884,6 +887,7 @@ impl LayoutEngine {
         );
         *self.para_border_ranges.borrow_mut() = parent_border_ranges;
         self.border_box_override.set(parent_border_override);
+        tree.inline_shape_positions = body_positions;
     }
 
     /// 머리말·꼬리말 문단 바로 안 떠 있는 도형·그림을 본문·셀 개체처럼 (z, 문단, 컨트롤) 차례로 그린다.

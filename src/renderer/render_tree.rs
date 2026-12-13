@@ -2365,7 +2365,7 @@ pub struct PageLayoutContext {
     /// 다음 노드 ID 카운터
     next_id: NodeId,
     /// 인라인 Shape 좌표 맵: (section, para, control, cell_path) → (x, y)
-    inline_shape_positions: std::collections::HashMap<InlineShapeKey, (f64, f64)>,
+    pub(super) inline_shape_positions: std::collections::HashMap<InlineShapeKey, (f64, f64)>,
     /// 셀에서 나중에 그릴 인라인 그림의 왼쪽 잉크 경계. (출력한 글줄 ID, 원본 개체 번호).
     deferred_picture_offsets: std::collections::HashMap<(NodeId, usize), f64>,
     /// 페이지 인덱스. 재귀가 페인트 root 의 `PageNode` 에서 읽던 값 (#4277).
