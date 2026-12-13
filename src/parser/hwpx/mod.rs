@@ -179,9 +179,9 @@ pub enum HwpxError {
     /// [Issue #1946] 비밀번호 암호화 HWPX(ODF encryption-data, AES-256-CBC).
     /// 비밀번호 없이 열었으므로 암호문을 UTF-8 로 오독하지 않고 명확히 분류한다.
     Encrypted(String),
-    /// [Issue #8561] 배포용 HWPX(`content.hpf` 루트 `hpf:distribution="1"` + ODF encryption-data).
-    /// 한컴은 사용자 입력 없이 여는 키를 쓰지만 그 유도 규칙의 공개 사양이 없어 지원하지 않는다.
-    /// 비밀번호 문서(`Encrypted`)와 구분해 사용자가 존재하지 않는 비밀번호를 찾지 않게 한다.
+    /// [Issue #8561] 배포용 HWPX(`content.hpf` 루트 `hpf:distribution="1"` + ODF encryption-data)인데
+    /// 한컴 고정 암호로 풀리지 않는다. 비밀번호 문서(`Encrypted`)와 구분해 사용자가 존재하지 않는
+    /// 비밀번호를 찾지 않게 한다.
     DistributionProtected(String),
     /// ODF 암호화 방식이 현재 지원 계약과 다르거나 manifest가 손상됐다.
     UnsupportedEncryption(String),
@@ -287,37 +287,106 @@ fn content_hpf_declares_distribution(content_hpf: &[u8]) -> bool {
         })
 }
 
-/// [Issue #8561] ODF 암호 패키지가 배포용이면 그 사실을 설명하는 오류를 돌려준다.
-fn distribution_protection(reader: &mut reader::HwpxReader) -> Option<HwpxError> {
-    let content_hpf = reader
+/// [Issue #8561] ODF 암호 패키지의 평문 content.hpf 가 배포용 표식을 갖는가.
+fn declares_distribution(reader: &mut reader::HwpxReader) -> bool {
+    reader
         .read_xml_bytes_limited("Contents/content.hpf", reader::MAX_XML_SIZE)
-        .ok()?;
-    content_hpf_declares_distribution(&content_hpf).then(|| {
-        HwpxError::DistributionProtected(
-            concat!(
-                "content.hpf 루트 hpf:distribution=\"1\" + ODF encryption-data — ",
-                "배포용 문서의 복호화 키 규칙은 공개 사양이 없어 지원하지 않습니다"
-            )
-            .to_string(),
-        )
-    })
+        .is_ok_and(|content_hpf| content_hpf_declares_distribution(&content_hpf))
 }
 
-/// 비밀번호 경로도 복호화를 시도하기 전에 배포용 패키지를 구분한다. 배포용 문서에는
-/// 사용자 비밀번호가 없으므로 어떤 입력도 「비밀번호 불일치」가 아니다.
-fn reject_distribution_package(data: &[u8]) -> Result<(), HwpxError> {
+/// 비밀번호 경로도 복호화 전에 배포용 패키지를 구분한다. 배포용 문서에는 사용자 비밀번호가
+/// 없으므로 받은 비밀번호로 풀지 않고 고정 암호 경로로 연다.
+fn is_distribution_package(data: &[u8]) -> Result<bool, HwpxError> {
     let mut reader = reader::HwpxReader::open_with_reservation(data, None)?;
     let encrypted = reader
         .read_xml_bytes_limited("META-INF/manifest.xml", reader::MAX_XML_SIZE)
         .ok()
         .is_some_and(|manifest| detect_odf_encryption(&manifest).is_some());
-    match encrypted
-        .then(|| distribution_protection(&mut reader))
-        .flatten()
-    {
-        Some(error) => Err(error),
-        None => Ok(()),
+    Ok(encrypted && declares_distribution(&mut reader))
+}
+
+/// [Issue #8561] 한컴이 배포용 HWPX의 ODF 암호에 쓰는 고정 암호. 한컴이 공개한
+/// hwpx-owpml-model(Apache-2.0) `OWPMLApi/OWPMLSerialize.cpp`의 `s_distibutepassword`이고,
+/// 뒤 값은 같은 코드가 이어서 시도하는 `s_olddistibutepassword`다(C 리터럴이 `\0`에서 끝나
+/// `"` 한 글자가 된다). 사용자가 넣는 배포용 암호는 쓰기 암호이며 settings.xml에 해시로만 있다.
+const DISTRIBUTION_PASSWORDS: [&[u8]; 2] = [b"\"Yang WangSunv!!\"", b"\""];
+
+/// [Issue #8561] 배포용 HWPX를 고정 암호로 풀어 한컴처럼 잠근 문서(`header.distribution`)로 연다.
+/// settings.xml 의 배포용 설정은 HWP5 배포용 레코드와 같은 `doc_info.distribution` 으로 옮기고
+/// 보존 사본에서 지운다. 배포용 HWPX 저장은 없으므로 잠금을 푼 뒤 HWPX로 저장하면 일반 문서다.
+fn parse_distribution_package(
+    data: &[u8],
+    reservation: Option<std::sync::Arc<dyn crate::storage::Reservation>>,
+    recover_legacy_alpha: bool,
+) -> Result<Document, HwpxError> {
+    let mut decrypted = None;
+    for password in DISTRIBUTION_PASSWORDS {
+        match crypto::decrypt_hwpx_package(data, password) {
+            Ok(package) => {
+                decrypted = package;
+                break;
+            }
+            Err(HwpxError::WrongPasswordOrCorruptPayload) => {}
+            Err(error) => return Err(error),
+        }
     }
+    let decrypted = decrypted.ok_or_else(|| {
+        HwpxError::DistributionProtected("한컴 배포용 암호로 풀리지 않습니다".to_string())
+    })?;
+    let mut document = parse_hwpx_package(&decrypted, reservation, recover_legacy_alpha)?;
+    document.doc_info.distribution = document
+        .hwpx_aux_entries
+        .iter_mut()
+        .find(|(path, _)| path == "settings.xml")
+        .and_then(|(_, settings)| take_settings_distribution(settings));
+    document.header.distribution = true;
+    Ok(document)
+}
+
+/// [Issue #8561] settings.xml 의 배포용 설정을 읽고 원문에서 지운다.
+///
+/// ```xml
+/// <config:config-item-set name="DistributeInfo">
+///   <config:config-item name="hash-algorithm" type="string">SHA1</config:config-item>
+///   <config:config-item name="hash" type="base64Binary">…</config:config-item>
+///   <config:config-item name="noCopy" type="boolean">true</config:config-item>
+///   <config:config-item name="noPrint" type="boolean">true</config:config-item>
+/// </config:config-item-set>
+/// ```
+///
+/// 해시는 HWP5 배포용 레코드와 같은 쓰기 암호의 SHA-1이다. 해시를 읽지 못하면 쓰기 암호가 맞지
+/// 않는 빈 해시로 두고 제한은 그대로 읽는다. 설정이 없으면 `None`(엔진이 복사·인쇄를 모두 막는다).
+fn take_settings_distribution(
+    settings: &mut Vec<u8>,
+) -> Option<crate::model::document::DistributionDoc> {
+    use base64::Engine;
+
+    let text = std::str::from_utf8(settings).ok()?;
+    let name = text.find(r#"name="DistributeInfo""#)?;
+    let start = text[..name].rfind('<')?;
+    let close = "config-item-set>";
+    let end = text[name..].find(close)? + name + close.len();
+    let block = &text[start..end];
+    let item = |key: &str| -> Option<&str> {
+        let at = block.find(&format!(r#"name="{key}""#))?;
+        let open = block[at..].find('>')? + at + 1;
+        let stop = block[open..].find('<')? + open;
+        Some(block[open..stop].trim())
+    };
+    let password_hash = item("hash")
+        .filter(|_| item("hash-algorithm").is_none_or(|value| value.eq_ignore_ascii_case("SHA1")))
+        .and_then(|value| base64::engine::general_purpose::STANDARD.decode(value).ok())
+        .filter(|hash| hash.len() == 20)
+        .map(|hash| hash.iter().map(|byte| format!("{byte:02X}")).collect())
+        .unwrap_or_default();
+    let info = crate::model::document::DistributionDoc {
+        password_hash,
+        copy_restricted: item("noCopy") == Some("true"),
+        print_restricted: item("noPrint") == Some("true"),
+    };
+    let stripped = [&text[..start], &text[end..]].concat().into_bytes();
+    *settings = stripped;
+    Some(info)
 }
 
 impl From<zip::result::ZipError> for HwpxError {
@@ -586,8 +655,9 @@ fn parse_hwpx_package(
     match reader.read_xml_bytes_limited("META-INF/manifest.xml", reader::MAX_XML_SIZE) {
         Ok(manifest) => {
             if let Some(detail) = detect_odf_encryption(&manifest) {
-                if let Some(error) = distribution_protection(&mut reader) {
-                    return Err(error);
+                if declares_distribution(&mut reader) {
+                    drop(reader);
+                    return parse_distribution_package(data, reservation, recover_legacy_alpha);
                 }
                 return Err(HwpxError::Encrypted(detail));
             }
@@ -1151,10 +1221,8 @@ pub(super) fn parse_hwpx_for_open(
     recover_legacy_alpha: bool,
 ) -> Result<Document, HwpxError> {
     let decrypted = match password {
-        Some(password) => {
-            reject_distribution_package(data)?;
-            crypto::decrypt_hwpx_package(data, password)?
-        }
+        Some(_) if is_distribution_package(data)? => None,
+        Some(password) => crypto::decrypt_hwpx_package(data, password)?,
         None => None,
     };
     let mut document = parse_hwpx_package(

@@ -1,7 +1,8 @@
 //! 고정형(오류 분류 계약) — 파서 오류 분류만 검사하며 조판·렌더링 출력을 검증하지 않는다.
-//! 주석 갱신: 2026-12-05 KST. 새 파일이라 직전 파일 변경 커밋은 없다.
-//! 시각 측정 비해당: 배포용 HWPX 는 열지 못하는 문서라 렌더링 출력이 없고, 이 검사는
-//! 오류 종류(비밀번호 문서 / 배포용 미지원)만 본다. 입력은 저장소의 비밀번호 HWPX
+//! 주석 갱신: 2026-12-13 21:55 KST. 직전 파일 변경 커밋 2026-12-13 21:06:39 +0900 `93dcb4d28e`.
+//! 시각 측정 비해당: 한컴 배포용 고정 암호로 풀리지 않는 배포용 파생본은 열지 못해 렌더링 출력이 없고,
+//! 이 검사는 오류 종류(비밀번호 문서 / 배포용 미지원)만 본다. 실제 배포용 저장본을 여는 계약은
+//! `issue_8561_hwpx_distribution_open.rs` 가 본다. 입력은 저장소의 비밀번호 HWPX
 //! `samples/HWP5-password-123456.hwpx`(manifest 의 ODF encryption-data, AES-256-CBC + PBKDF2)
 //! 와, 같은 패키지의 평문 `Contents/content.hpf` 루트에 `hpf:distribution` 만 더한 파생본이다.
 //! 근거: 한컴 2022 배포용 저장본 3건(10k 코퍼스 156644057·156672807·156711328, 한컴 Print 26·71·26쪽)의
@@ -58,7 +59,8 @@ fn unsupported_code(error: &ParseError) -> Option<&'static str> {
 #[test]
 fn distribution_hwpx_is_not_reported_as_password_document() {
     let package = with_root_attribute(r#"hpf:distribution="1""#);
-    let error = parse_document(&package).expect_err("배포용 HWPX 는 열지 못한다");
+    let error =
+        parse_document(&package).expect_err("고정 암호로 풀리지 않는 배포용 HWPX 는 열지 못한다");
     assert_eq!(
         unsupported_code(&error),
         Some(rhwp::parser::HWPX_DISTRIBUTION_CODE),

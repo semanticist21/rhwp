@@ -693,6 +693,8 @@ struct HwpxEntryCrypto {
     salt: Vec<u8>,
     iterations: u32,
     key_size: usize,
+    /// manifest `size`(압축을 푼 평문 바이트 수).
+    size: Option<usize>,
 }
 
 fn hwpx_attribute(node: Node<'_, '_>, local: &str) -> Option<String> {
@@ -798,6 +800,7 @@ fn parse_hwpx_manifest(data: &[u8]) -> Result<Vec<HwpxEntryCrypto>, PasswordCryp
                 "AES-256-CBC / SHA-256 / PBKDF2 ODF 계약과 다릅니다".to_string(),
             ));
         }
+        let size = hwpx_attribute(file_entry, "size").and_then(|size| size.parse().ok());
         entries.push(HwpxEntryCrypto {
             path,
             checksum,
@@ -805,6 +808,7 @@ fn parse_hwpx_manifest(data: &[u8]) -> Result<Vec<HwpxEntryCrypto>, PasswordCryp
             salt,
             iterations,
             key_size,
+            size,
         });
     }
     Ok(entries)
@@ -897,11 +901,15 @@ fn inflate_hwpx_raw_deflate(
     Ok(plaintext)
 }
 
+/// 한컴이 암호 확인에 쓰는 엔트리. 한컴은 이 엔트리의 체크섬만 맞춰 본다.
+const HWPX_PASSWORD_CHECK_PATH: &str = "Contents/header.xml";
+
 fn decrypt_hwpx_entry(
     password: &[u8],
     entry: &HwpxEntryCrypto,
     ciphertext: &[u8],
     xml_remaining: &mut usize,
+    password_checked: bool,
 ) -> Result<Vec<u8>, PasswordCryptoError> {
     if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
         return Err(PasswordCryptoError::WrongPasswordOrCorruptPayload);
@@ -925,6 +933,16 @@ fn decrypt_hwpx_entry(
         };
         let checksum = Sha256::digest(&plaintext[..plaintext.len().min(1024)]);
         if checksum.as_slice() == entry.checksum.as_slice() {
+            return Ok(plaintext);
+        }
+        // 한컴은 첫 읽기 조각으로 체크섬을 만들어 그림·미리보기 글 엔트리에서는 첫 1KB와 어긋나고
+        // (hwpx-owpml-model Document.cpp `_CreateChecksum`), 열 때는 header.xml 체크섬만 본다
+        // (OWPMLSerialize.cpp `__DetectPassword`). 그 엔트리가 같은 암호로 맞았으면 나머지는
+        // 끝까지 풀린 평문 길이가 manifest size와 같은 것으로 받는다.
+        if password_checked
+            && entry.path != HWPX_PASSWORD_CHECK_PATH
+            && entry.size == Some(plaintext.len())
+        {
             return Ok(plaintext);
         }
     }
@@ -1016,6 +1034,29 @@ pub fn decrypt_hwpx_package(
         .map(|entry| (entry.path.as_str(), entry))
         .collect();
     let plain_manifest = strip_hwpx_encryption_data(&manifest)?;
+    // 한컴처럼 header.xml 체크섬으로 암호를 먼저 확인한다. ZIP 안에서는 그림이 header.xml보다 앞설 수 있다.
+    let mut checked_header = match protected_by_path.get(HWPX_PASSWORD_CHECK_PATH) {
+        Some(entry) => {
+            let mut input = match source.by_name(HWPX_PASSWORD_CHECK_PATH) {
+                Ok(input) => input,
+                Err(zip::result::ZipError::FileNotFound) => {
+                    return Err(PasswordCryptoError::HwpxMissingEntry(entry.path.clone()))
+                }
+                Err(error) => return Err(PasswordCryptoError::HwpxZip(error.to_string())),
+            };
+            let bytes =
+                read_hwpx_xml_limited(&mut input, HWPX_PASSWORD_CHECK_PATH, &mut xml_remaining)?;
+            Some(decrypt_hwpx_entry(
+                password,
+                entry,
+                &bytes,
+                &mut xml_remaining,
+                false,
+            )?)
+        }
+        None => None,
+    };
+    let password_checked = checked_header.is_some();
     let mut selected = HashSet::new();
     let mut destination = ZipWriter::new(Cursor::new(Vec::new()));
 
@@ -1034,8 +1075,16 @@ pub fn decrypt_hwpx_package(
             continue;
         }
         let source_method = input.compression();
+        let header = if name == HWPX_PASSWORD_CHECK_PATH {
+            checked_header.take()
+        } else {
+            None
+        };
         let (payload, method) = if name == HWPX_MANIFEST_PATH {
             (plain_manifest.clone(), CompressionMethod::Deflated)
+        } else if let Some(header) = header {
+            selected.insert(HWPX_PASSWORD_CHECK_PATH);
+            (header, CompressionMethod::Deflated)
         } else {
             let bytes = if is_hwpx_xml_budget_path(&name) {
                 read_hwpx_xml_limited(&mut input, &name, &mut xml_remaining)?
@@ -1045,7 +1094,13 @@ pub fn decrypt_hwpx_package(
             if let Some(entry) = protected_by_path.get(name.as_str()) {
                 selected.insert(entry.path.as_str());
                 (
-                    decrypt_hwpx_entry(password, entry, &bytes, &mut xml_remaining)?,
+                    decrypt_hwpx_entry(
+                        password,
+                        entry,
+                        &bytes,
+                        &mut xml_remaining,
+                        password_checked,
+                    )?,
                     CompressionMethod::Deflated,
                 )
             } else {
@@ -1127,6 +1182,7 @@ fn encrypt_hwpx_entry(
         salt: salt.to_vec(),
         iterations: 1024,
         key_size: 32,
+        size: Some(plaintext.len()),
     };
     let key = derive_hwpx_key(HwpxPbkdf2Prf::HmacSha1, password, &entry)?;
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
