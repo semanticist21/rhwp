@@ -403,6 +403,7 @@ impl LayoutEngine {
         let frame = self.header_footer_frame(area, is_header);
         for (i, para) in hf_paragraphs.iter().enumerate() {
             let paragraph_origin_y = y_offset;
+            let hf_shape_section = usize::MAX;
             // 테이블 컨트롤이 있으면 테이블 렌더링
             let has_table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
             let has_shape = para.controls.iter().any(|c| matches!(c, Control::Shape(_)));
@@ -563,75 +564,78 @@ impl LayoutEngine {
             } else if has_picture {
                 // Picture 컨트롤이 있는 문단
                 let comp = self.compose_header_footer_paragraph(para, page_number, styles);
-                if comp.tac_controls.is_empty() {
-                    // 부동 그림과 일반 글자·쪽번호가 같은 머리말/꼬리말 문단에
-                    // 공존할 수 있다. 그림 출력이 해당 줄의 글자 출력을 대신하지 않는다.
-                    // 그림의 y 누적은 다음 그림 배치용이므로, 인라인 필드는 원래
-                    // 문단 기준선(text_y)에서 따로 레이아웃한다.
-                    let text_y = y_offset;
-                    // 머리말/꼬리말 내 Picture: header/footer area 기준 배치
-                    for (ci, ctrl) in para.controls.iter().enumerate() {
-                        if let Control::Picture(pic) = ctrl {
-                            if pic.common.treat_as_char {
-                                let pic_container = LayoutRect {
-                                    x: area.x,
-                                    y: y_offset,
-                                    width: area.width,
-                                    height: area.height - (y_offset - area.y),
-                                };
-                                // [Task #825] inner para_index = i (hf_paragraphs 안 인덱스),
-                                // inner control_index = ci. outer 위치는 outer_hf_ref 보존.
-                                self.layout_picture_full(
-                                    tree,
-                                    area_node,
-                                    pic,
-                                    &pic_container,
-                                    bin_data_content,
-                                    Alignment::Left,
-                                    outer_section_index,
-                                    Some(i),
-                                    Some(ci),
-                                    outer_hf_ref.clone(),
-                                    None, // [Task #1151 v4] cell_ctx: 머리말/꼬리말 path
-                                    styles,
-                                );
-                            } else {
-                                // `Paper`/`Page` 기준은 header/footer 틀을 원점으로
-                                // 다시 해석하므로 para_y의 저장 grid 선행을 읽지 않는다.
-                                // 완전한 BOTTOM HWP5 grid로 확인한 경우에만 그 틀 원점도
-                                // 첫 줄 leading만큼 이동한다. `Para`/`Column` 그림은 이미
-                                // y_offset을 쓰므로 여기서 area를 움직이면 두 번 더해진다.
-                                let picture_area = if !is_header
-                                    && stored_mixed_footer_leading > 0.0
-                                    && matches!(
-                                        pic.common.vert_rel_to,
-                                        VertRelTo::Paper | VertRelTo::Page
-                                    ) {
-                                    LayoutRect {
-                                        y: area.y + stored_mixed_footer_leading,
-                                        ..*area
-                                    }
-                                } else {
-                                    *area
-                                };
-                                self.layout_header_footer_picture(
-                                    tree,
-                                    area_node,
-                                    pic,
-                                    &picture_area,
-                                    y_offset,
-                                    bin_data_content,
-                                    outer_section_index,
-                                    i,
-                                    ci,
-                                    outer_hf_ref.clone(),
-                                    styles,
-                                );
-                            }
-                            let pic_h = hwpunit_to_px(pic.common.height as i32, self.dpi);
-                            y_offset += pic_h;
+                // 글줄은 글자처럼 취급한 그림만 그린다. 같은 문단에 인라인 수식이나
+                // 도형이 있어도 떠 있는 그림은 머리말·꼬리말 틀에 별도로 놓는다.
+                let has_inline_controls = !comp.tac_controls.is_empty();
+                for (ci, ctrl) in para.controls.iter().enumerate() {
+                    let Control::Picture(pic) = ctrl else {
+                        continue;
+                    };
+                    if pic.common.treat_as_char {
+                        if has_inline_controls {
+                            continue;
                         }
+                        let pic_container = LayoutRect {
+                            x: area.x,
+                            y: y_offset,
+                            width: area.width,
+                            height: area.height - (y_offset - area.y),
+                        };
+                        // [Task #825] inner para_index = i (hf_paragraphs 안 인덱스),
+                        // inner control_index = ci. outer 위치는 outer_hf_ref 보존.
+                        self.layout_picture_full(
+                            tree,
+                            area_node,
+                            pic,
+                            &pic_container,
+                            bin_data_content,
+                            Alignment::Left,
+                            outer_section_index,
+                            Some(i),
+                            Some(ci),
+                            outer_hf_ref.clone(),
+                            None, // [Task #1151 v4] cell_ctx: 머리말/꼬리말 path
+                            styles,
+                        );
+                    } else {
+                        // `Paper`/`Page` 기준은 header/footer 틀을 원점으로
+                        // 다시 해석하므로 para_y의 저장 grid 선행을 읽지 않는다.
+                        // 완전한 BOTTOM HWP5 grid로 확인한 경우에만 그 틀 원점도
+                        // 첫 줄 leading만큼 이동한다. `Para`/`Column` 그림은 이미
+                        // y_offset을 쓰므로 여기서 area를 움직이면 두 번 더해진다.
+                        let picture_area = if !is_header
+                            && stored_mixed_footer_leading > 0.0
+                            && matches!(
+                                pic.common.vert_rel_to,
+                                VertRelTo::Paper | VertRelTo::Page
+                            ) {
+                            LayoutRect {
+                                y: area.y + stored_mixed_footer_leading,
+                                ..*area
+                            }
+                        } else {
+                            *area
+                        };
+                        self.layout_header_footer_picture(
+                            tree,
+                            area_node,
+                            pic,
+                            &picture_area,
+                            y_offset,
+                            bin_data_content,
+                            outer_section_index,
+                            i,
+                            ci,
+                            outer_hf_ref.clone(),
+                            styles,
+                        );
                     }
+                    // 인라인 문단은 글줄 자체가 다음 문단의 원점을 정한다.
+                    if !has_inline_controls {
+                        y_offset += hwpunit_to_px(pic.common.height as i32, self.dpi);
+                    }
+                }
+                if !has_inline_controls {
                     let has_page_auto_number = para.controls.iter().any(|ctrl| {
                         matches!(
                             ctrl,
@@ -651,7 +655,7 @@ impl LayoutEngine {
                             Some(&comp),
                             styles,
                             area,
-                            text_y,
+                            paragraph_origin_y,
                             0,
                             usize::MAX - i,
                             None,
@@ -661,7 +665,6 @@ impl LayoutEngine {
                         y_offset = y_offset.max(text_end);
                     }
                 } else {
-                    // TAC Picture: layout_paragraph에서 인라인 배치
                     y_offset = self.layout_paragraph(
                         tree,
                         area_node,
@@ -697,7 +700,6 @@ impl LayoutEngine {
                     .controls
                     .iter()
                     .any(|c| matches!(c, Control::Shape(s) if s.common().treat_as_char));
-                let hf_shape_section = usize::MAX;
                 if has_tac_shape {
                     let comp = self.compose_header_footer_paragraph(para, page_number, styles);
                     self.layout_paragraph(
@@ -783,7 +785,7 @@ impl LayoutEngine {
                     None, // 머리말/꼬리말 컨텍스트 — wrap zone 무관
                 );
             }
-            // 표/그림과 함께 있는 부동 도형도 같은 머리말·꼬리말 문단의 컨트롤이다.
+            // 표나 그림이 있는 머리말·꼬리말 문단의 도형도 한 번씩 그린다.
             // 표 전진 뒤의 커서를 새 앵커로 쓰지 않고 원래 문단 원점을 소비한다.
             if has_shape && (has_table || has_picture) {
                 if let Some(shapes) = placed_shapes {
@@ -791,14 +793,30 @@ impl LayoutEngine {
                     continue;
                 }
                 for (ci, control) in para.controls.iter().enumerate() {
-                    if matches!(control, Control::Shape(shape) if !shape.common().treat_as_char) {
+                    if let Control::Shape(shape) = control {
+                        let section = if shape.common().treat_as_char {
+                            if has_table {
+                                continue;
+                            }
+                            // 그림을 담은 글줄은 캐럿과 캡션을 위해 문단 번호를 뒤집어 쓴다.
+                            // 도형은 머리말·꼬리말 전용 구역과 실제 문단 번호로 같은 좌표를 읽는다.
+                            let Some((x, y)) =
+                                tree.get_inline_shape_position(0, usize::MAX - i, ci, None)
+                            else {
+                                continue;
+                            };
+                            tree.set_inline_shape_position(hf_shape_section, i, ci, None, x, y);
+                            hf_shape_section
+                        } else {
+                            0
+                        };
                         self.layout_shape(
                             tree,
                             area_node,
                             hf_paragraphs,
                             i,
                             ci,
-                            0,
+                            section,
                             styles,
                             area,
                             &frame,
