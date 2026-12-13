@@ -605,7 +605,7 @@ fn paper_anchored_master_cell_shape_stays_in_the_master_view() {
     ] {
         let (mut doc, path) = master_with_table_at(front);
         let core = c(&mut doc);
-        core.insert_text_in_cell_by_path(0, ROOT, &[(0, 0, 1)], 0, "바탕글")
+        core.insert_text_in_header_footer_native(0, false, MASTER, 1, 0, "바탕글")
             .unwrap();
         core.create_shape_control_by_path_native(
             0,
