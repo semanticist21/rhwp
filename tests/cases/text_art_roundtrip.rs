@@ -1255,3 +1255,152 @@ fn text_art_keeps_single_glyphs_and_groups_lines_in_the_printed_bands() {
         }
     }
 }
+
+#[test]
+fn supplied_text_art_font_bends_a_single_letter_without_mutating_the_document() {
+    let font = std::fs::read("tests/fixtures/fonts/RHWPEquationLatinOnly.ttf").unwrap();
+    let mut doc = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut doc, r#"{"width":15000,"height":6000}"#);
+    doc.set_text_art_native(0, p, c, r#"{"fontName":"Latin","text":"H","shape":17}"#)
+        .unwrap();
+    let model = text_art(&doc);
+    let original = doc.render_page_svg_native(0).unwrap();
+    assert!(original.contains(">H</text>"));
+    assert!(!doc.register_text_art_font_native("Latin", b"bad"));
+    assert!(doc.register_text_art_font_native("Latin", &font));
+    assert!(!doc.register_text_art_font_native("Latin", &font));
+    let svg = doc.render_page_svg_native(0).unwrap();
+    let outline = svg
+        .lines()
+        .find(|line| line.contains(r#"aria-label="H""#))
+        .unwrap();
+    // H의 곧은 가로획이 양쪽으로 굽고 원래 글자와 겹쳐 나오지 않는다.
+    let path = outline.split_once(" d=\"").unwrap().1;
+    assert!(path.contains('C') && path.contains('Z'), "{outline}");
+    assert!(!svg.contains(">H</text>"));
+    assert_eq!(text_art(&doc).text_art, model.text_art);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert!(reopened.register_text_art_font_native("Latin", &font));
+        let rendered = reopened.render_page_svg_native(0).unwrap();
+        assert!(rendered.contains(r#"aria-label="H""#));
+        let art = text_art(&reopened).text_art.unwrap();
+        assert_eq!(
+            (art.text.as_str(), art.font_name.as_str(), art.shape),
+            ("H", "Latin", 17)
+        );
+    }
+    assert!(doc.register_text_art_font_native("Latin", &[]));
+    assert_eq!(original, doc.render_page_svg_native(0).unwrap());
+}
+
+#[test]
+fn supplied_text_art_font_keeps_brush_shadow_and_fallback_glyphs() {
+    let font = std::fs::read("tests/fixtures/fonts/RHWPEquationLatinOnly.ttf").unwrap();
+    let mut doc = DocumentCore::from_bytes(&fixture("inflate_shadow.hwpx")).unwrap();
+    let (p, c) = edit_art_shape(
+        &mut doc,
+        r#"{"fillType":"gradient","gradientType":1,"gradientAngle":45,"gradientColors":[255,65280],"gradientPositions":[0,100],"gradientStepCenter":50}"#,
+    );
+    doc.set_text_art_native(0, p, c, r#"{"fontName":"Latin","text":"H한"}"#)
+        .unwrap();
+    assert!(doc.register_text_art_font_native("Latin", &font));
+    for shape in 0..=54 {
+        doc.set_text_art_native(0, p, c, &format!(r#"{{"shape":{shape}}}"#))
+            .unwrap();
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let glyphs: Vec<_> = svg
+            .lines()
+            .filter(|s| s.contains(r#"aria-label="H""#))
+            .collect();
+        assert_eq!(glyphs.len(), 2, "{shape}");
+        assert!(glyphs[0].contains(r##"fill="#000000""##));
+        assert!(glyphs[1].contains(r#"fill="url(#"#));
+        assert_eq!(svg.matches(">한</text>").count(), 2);
+        if shape >= 48 {
+            for glyph in glyphs {
+                assert!(
+                    !glyph.split_once(" d=\"").unwrap().1.contains('C'),
+                    "{shape}"
+                );
+            }
+        }
+        assert!(!svg.contains("NaN") && !svg.contains("inf,"));
+    }
+}
+
+#[test]
+fn supplied_text_art_font_keeps_both_stems_past_the_right_edge() {
+    let font = std::fs::read("tests/fixtures/fonts/RHWPEquationLatinOnly.ttf").unwrap();
+    let mut doc = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut doc, r#"{"width":15000,"height":6000}"#);
+    assert!(doc.register_text_art_font_native("Latin", &font));
+    let mut width = |spacing| {
+        doc.set_text_art_native(
+            0,
+            p,
+            c,
+            &format!(r#"{{"fontName":"Latin","text":"H","shape":42,"charSpacing":{spacing}}}"#),
+        )
+        .unwrap();
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let glyph = svg
+            .lines()
+            .find(|line| line.contains(r#"aria-label="H""#))
+            .unwrap();
+        let xs = glyph
+            .split_once(" d=\"")
+            .unwrap()
+            .1
+            .split(|c: char| c.is_ascii_alphabetic() || c.is_ascii_whitespace())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .step_by(2);
+        let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+        let scale = glyph
+            .split_once("scale(")
+            .map(|(_, s)| s.split(',').next().unwrap().parse::<f64>().unwrap())
+            .unwrap_or(1.);
+        (hi - lo) * scale
+    };
+    // 글자 간격을 절반으로 줄이면 한 글자의 실제 폭은 두 배다. 오른쪽 세로획도 틀 밖에 그린다.
+    let original = width(100);
+    assert!(original > 0.);
+    let wide = width(50);
+    assert!((wide - 2. * original).abs() < 0.01, "{original} {wide}");
+}
+
+#[test]
+fn supplied_text_art_font_turns_straight_stems_as_a_unit_on_an_arc() {
+    let font = std::fs::read("tests/fixtures/fonts/RHWPEquationLatinOnly.ttf").unwrap();
+    let mut doc = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut doc, r#"{"width":15000,"height":6000}"#);
+    assert!(doc.register_text_art_font_native("Latin", &font));
+    for shape in 48..=51 {
+        doc.set_text_art_native(
+            0,
+            p,
+            c,
+            &format!(r#"{{"fontName":"Latin","text":"HHHH","shape":{shape}}}"#),
+        )
+        .unwrap();
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let paths: Vec<_> = svg
+            .lines()
+            .filter(|line| line.contains(r#"aria-label="H""#))
+            .map(|line| line.split_once(" d=\"").unwrap().1)
+            .collect();
+        assert_eq!(paths.len(), 4);
+        // 물결과 달리 아치·원은 직선으로만 된 H를 회전한다. 안쪽 획을 부채꼴로 줄이지 않는다.
+        assert!(
+            paths
+                .iter()
+                .all(|p| !p.contains('C') && p.matches('L').count() >= 11),
+            "{shape}"
+        );
+    }
+}

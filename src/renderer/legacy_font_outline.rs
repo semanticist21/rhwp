@@ -115,7 +115,6 @@ pub(crate) fn contour(
 
 /// 공급된 SFNT 프로그램(glyf·CFF·CFF2)의 기본 인스턴스 윤곽을 em 단위로 돌려준다.
 /// y축은 Canvas 기준선 좌표(아래가 +)로 뒤집는다. 빈 글리프와 비정상 윤곽은 None이다.
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn face_contour(face: &Face<'_>, glyph: GlyphId) -> Option<Vec<PathCommand>> {
     let units_per_em = face.units_per_em();
     if glyph.0 == 0 || units_per_em == 0 {

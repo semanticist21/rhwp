@@ -1069,33 +1069,44 @@ impl SvgRenderer {
                             super::text_italic::CSS_STYLE
                         ));
                     }
-                    for c in run.display_or_text().chars() {
-                        if c == ' ' {
-                            continue;
-                        }
+                    // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
+                    let axes = if let Some((skew, sign)) = run
+                        .style
+                        .text_art_paint
+                        .as_ref()
+                        .and_then(|art| art.cross_axis)
+                    {
+                        format!(
+                            " translate({cx},{cy}) matrix({} 0 {skew} {sign} 0 0) translate({},{})",
+                            run.style.ratio, -cx, -cy
+                        )
+                    } else if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
+                        format!(
+                            " translate({cx},{cy}) scale({},1) translate({},{})",
+                            run.style.ratio, -cx, -cy
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let transform = format!("rotate({},{cx},{cy}){axes}", run.rotation);
+                    if let Some(outline) = run
+                        .style
+                        .text_art_paint
+                        .as_deref()
+                        .and_then(|art| art.outline.as_deref())
+                    {
+                        let d = text_art_path(outline, font_size, cx, cy);
+                        let label = escape_xml(run.display_or_text());
                         self.output.push_str(&format!(
-                            "<text x=\"{}\" y=\"{}\" {} transform=\"rotate({},{},{}){}\">{}</text>\n",
-                            cx,
-                            cy,
-                            attrs,
-                            run.rotation,
-                            cx,
-                            cy,
-                            // 장평은 회전한 글자 축으로 건다(글맵시 글자 칸 맞춤).
-                            if let Some((skew,sign)) = run.style.text_art_paint.as_ref().and_then(|art| art.cross_axis) {
-                                format!(" translate({cx},{cy}) matrix({} 0 {skew} {sign} 0 0) translate({},{})",run.style.ratio,-cx,-cy)
-                            } else if run.style.ratio > 0.0 && (run.style.ratio - 1.0).abs() > 1e-9 {
-                                format!(
-                                    " translate({cx},{cy}) scale({},1) translate({},{})",
-                                    run.style.ratio,
-                                    -cx,
-                                    -cy
-                                )
-                            } else {
-                                String::new()
-                            },
-                            escape_xml(&c.to_string()),
+                            "<path role=\"img\" aria-label=\"{label}\" {attrs} transform=\"{transform}\" d=\"{d}\"/>\n"
                         ));
+                    } else {
+                        for c in run.display_or_text().chars().filter(|&c| c != ' ') {
+                            self.output.push_str(&format!(
+                                "<text x=\"{cx}\" y=\"{cy}\" {attrs} transform=\"{transform}\">{}</text>\n",
+                                escape_xml(&c.to_string()),
+                            ));
+                        }
                     }
                 } else {
                     self.active_decoration_trim = self.forced_decoration_trim.unwrap_or({
@@ -5912,6 +5923,39 @@ pub fn generate_font_style(
 
 #[cfg(test)]
 mod tests;
+
+// 글자와 같은 기준점에 경로를 두어 회전·장평과 글맵시 전체 채우기를 그대로 쓴다.
+fn text_art_path(commands: &[PathCommand], em: f64, cx: f64, cy: f64) -> String {
+    use std::fmt::Write;
+    let mut d = String::new();
+    let x = |v: f64| cx + v * em;
+    let y = |v: f64| cy + v * em;
+    for command in commands {
+        match *command {
+            PathCommand::MoveTo(a, b) => {
+                let _ = write!(d, "M{:.4} {:.4}", x(a), y(b));
+            }
+            PathCommand::LineTo(a, b) => {
+                let _ = write!(d, "L{:.4} {:.4}", x(a), y(b));
+            }
+            PathCommand::CurveTo(a, b, c, e, f, g) => {
+                let _ = write!(
+                    d,
+                    "C{:.4} {:.4} {:.4} {:.4} {:.4} {:.4}",
+                    x(a),
+                    y(b),
+                    x(c),
+                    y(e),
+                    x(f),
+                    y(g)
+                );
+            }
+            PathCommand::ClosePath => d.push('Z'),
+            PathCommand::ArcTo(..) => unreachable!("글꼴 윤곽에는 호가 없다"),
+        }
+    }
+    d
+}
 
 fn svg_path_data(commands: &[PathCommand]) -> String {
     let mut d = String::new();

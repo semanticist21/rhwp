@@ -134,6 +134,16 @@ fn parse_props(props_json: &str) -> Result<Value, HwpError> {
 }
 
 impl DocumentCore {
+    /// 화면에 공급한 글꼴을 글맵시에도 쓴다. 원문·편집 이력·쪽 나눔은 바꾸지 않는다.
+    /// 빈 바이트를 보내면 해당 글꼴의 윤곽을 거두고 기존 글자 그리기로 돌아간다.
+    pub fn register_text_art_font_native(&mut self, family: &str, bytes: &[u8]) -> bool {
+        let changed = self.layout_engine.text_art_fonts.register(family, bytes);
+        if changed {
+            self.invalidate_page_tree_cache();
+        }
+        changed
+    }
+
     /// 글맵시 속성 JSON. 글맵시가 아니면 `null`.
     pub fn get_text_art_native(
         &self,

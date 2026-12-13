@@ -1258,7 +1258,13 @@ impl WebCanvasRenderer {
             }
             self.ctx.set_text_align("center");
             self.ctx.set_text_baseline("middle");
-            if run.style.text_paint.is_some() {
+            if run.style.text_paint.is_some()
+                || run
+                    .style
+                    .text_art_paint
+                    .as_ref()
+                    .is_some_and(|art| art.outline.is_some())
+            {
                 Self::fill_positioned_text(
                     &self.ctx,
                     run.display_or_text(),
@@ -4211,12 +4217,21 @@ impl WebCanvasRenderer {
         font_size: f64,
         print_stroke_adjustment: bool,
     ) {
+        let outlined = style
+            .text_art_paint
+            .as_deref()
+            .and_then(|art| art.outline.as_deref())
+            .is_some_and(|commands| Self::trace_outline(ctx, commands, font_size));
         if let Some(explicit) = style.text_paint {
             ctx.save();
             let opacity = ctx.global_alpha();
             if explicit.paint.fill {
                 ctx.set_global_alpha(opacity * f64::from(explicit.paint.fill_alpha) / 255.0);
-                let _ = ctx.fill_text(text, x, y);
+                if outlined {
+                    ctx.fill();
+                } else {
+                    let _ = ctx.fill_text(text, x, y);
+                }
             }
             ctx.set_global_alpha(opacity * f64::from(explicit.paint.stroke_alpha) / 255.0);
             ctx.set_stroke_style_str(&color_to_css(explicit.paint.stroke_color));
@@ -4235,8 +4250,16 @@ impl WebCanvasRenderer {
                 _ => "miter",
             });
             ctx.set_miter_limit(f64::from(explicit.paint.miter_limit_milli) / 1000.0);
-            let _ = ctx.stroke_text(text, x, y);
+            if outlined {
+                ctx.stroke();
+            } else {
+                let _ = ctx.stroke_text(text, x, y);
+            }
             ctx.restore();
+            return;
+        }
+        if outlined {
+            ctx.fill();
             return;
         }
         let _ = ctx.fill_text(text, x, y);

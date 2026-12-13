@@ -1096,6 +1096,8 @@ pub struct GradientFillInfo {
 /// 글맵시의 그림과 그러데이션은 도형 좌표에, 무늬는 쪽 좌표에 맞춘다.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextArtPaint {
+    // 회전·기울임·장평을 적용하기 전 글자 중심 기준 em 윤곽. 그림자도 같은 윤곽을 공유한다.
+    outline: Option<std::sync::Arc<[PathCommand]>>,
     brush: Option<std::sync::Arc<TextArtBrush>>,
     stroke_dash: StrokeDash,
     // 묶음의 비균등 배율과 반전을 회전·장평으로 분리한 뒤 남는 두 번째 축이다.
@@ -1566,7 +1568,7 @@ pub enum ArrowStyle {
 }
 
 /// 패스 커맨드 (벡터 도형용)
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 pub enum PathCommand {
     MoveTo(f64, f64),
     LineTo(f64, f64),

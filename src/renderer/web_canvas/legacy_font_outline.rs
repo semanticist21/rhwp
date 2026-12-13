@@ -42,25 +42,37 @@ impl WebCanvasRenderer {
         }) else {
             return false;
         };
-        self.ctx.save();
-        let _ = self.ctx.scale(font_size, font_size);
-        self.ctx.begin_path();
+        if !Self::trace_outline(&self.ctx, &commands, font_size) {
+            return false;
+        }
+        self.ctx.fill();
+        true
+    }
+
+    /// 윤곽을 현재 경로에 얹은 뒤 배율을 복원해 외곽선과 채우기는 원래 단위로 그린다.
+    pub(super) fn trace_outline(
+        ctx: &web_sys::CanvasRenderingContext2d,
+        commands: &[PathCommand],
+        font_size: f64,
+    ) -> bool {
+        ctx.save();
+        let _ = ctx.scale(font_size, font_size);
+        ctx.begin_path();
         for command in commands.iter() {
             match *command {
-                PathCommand::MoveTo(x, y) => self.ctx.move_to(x, y),
-                PathCommand::LineTo(x, y) => self.ctx.line_to(x, y),
+                PathCommand::MoveTo(x, y) => ctx.move_to(x, y),
+                PathCommand::LineTo(x, y) => ctx.line_to(x, y),
                 PathCommand::CurveTo(x1, y1, x2, y2, x, y) => {
-                    self.ctx.bezier_curve_to(x1, y1, x2, y2, x, y)
+                    ctx.bezier_curve_to(x1, y1, x2, y2, x, y)
                 }
-                PathCommand::ClosePath => self.ctx.close_path(),
+                PathCommand::ClosePath => ctx.close_path(),
                 _ => {
-                    self.ctx.restore();
+                    ctx.restore();
                     return false;
                 }
             }
         }
-        self.ctx.fill();
-        self.ctx.restore();
+        ctx.restore();
         true
     }
 }

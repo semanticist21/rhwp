@@ -2126,7 +2126,7 @@ impl LayoutEngine {
                 for mut glyph in text_art::layout_text_art(
                     art,
                     &rect.drawing,
-                    self.dpi,
+                    self,
                     BoundingBox::new(0.0, 0.0, ow, oh),
                     axes,
                     Default::default(),
@@ -2713,7 +2713,7 @@ impl LayoutEngine {
                     for glyph in text_art::layout_text_art(
                         art,
                         &rect.drawing,
-                        self.dpi,
+                        self,
                         node.bbox,
                         [1., 0., 0., 1.],
                         transform,

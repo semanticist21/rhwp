@@ -151,9 +151,17 @@ fn filled_path(node: &RenderNode) -> Option<BoundingBox> {
         return None;
     }
     let map = |point| transformed(point, node.bbox, path.transform);
+    path_bounds(&path.commands, map)
+}
+
+/// 좌표축이 바뀌어도 3차 곡선의 실제 극값으로 획 범위를 잰다.
+pub(super) fn path_bounds(
+    commands: &[PathCommand],
+    map: impl Fn(Point) -> Point + Copy,
+) -> Option<BoundingBox> {
     let mut bounds = Bounds::default();
     let (mut current, mut start) = (None, None);
-    for command in &path.commands {
+    for command in commands {
         match *command {
             PathCommand::MoveTo(x, y) => {
                 current = Some((x, y));

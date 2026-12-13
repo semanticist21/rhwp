@@ -1,7 +1,6 @@
 //! 글맵시 배치: 글자를 글맵시 모양(틀)의 윗선·아랫선 사이에 한 글자씩 놓는다.
 //!
-//! 한컴은 글자 윤곽선 자체를 틀에 맞춰 휘지만, 엔진은 글꼴 윤곽을 갖지 않으므로
-//! 글자마다 그 자리 틀의 높이·기울기에 맞춘 크기·장평·회전으로 근사한다.
+//! 실제 글꼴을 받으면 획을 틀에 맞춰 휘고, 윤곽이 없으면 글자별 크기·장평·회전으로 그린다.
 //! 개체 상자를 0~1로 두고 윗선 T(u)와 아랫선 B(u) 사이에 글자 띠를 맞춘다.
 
 use crate::model::shape::{DrawingObjAttr, TextArt};
@@ -12,6 +11,8 @@ use crate::renderer::layout::text_measurement::estimate_text_width;
 use crate::renderer::render_tree::{BoundingBox, FieldMarkerType, TextRunNode};
 use crate::renderer::{StrokeDash, TextArtBrush, TextArtPaint, TextStyle};
 use std::f64::consts::PI;
+
+pub(crate) mod outline;
 
 type Pt = (f64, f64);
 
@@ -97,6 +98,10 @@ fn printed_frame(shape: i32, u: f64) -> (Pt, Pt) {
         } else {
             2.0 * c - b
         };
+        // 글자 간격이 좁아 틀 밖으로 나간 획은 끝 기울기를 잇는다.
+        if !(0.0..=1.0).contains(&t) {
+            return (b + t * (c - b)) / 100.;
+        }
         let p = b + 0.5
             * t
             * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
@@ -136,7 +141,11 @@ pub(crate) fn envelope(shape: i32, u: f64) -> (Pt, Pt) {
         15 => flat(0.25 * (1.0 - v), 1.0 - 0.25 * (1.0 - v)),
         16 | 17 => {
             // 물결 1·2는 양끝과 가운데가 같은 높이고 양쪽 1/4 지점의 굽이가 반대다.
-            let wave = 0.19 * (2.0 * PI * u).sin();
+            let wave = if u <= 0.5 {
+                3. * u * (0.5 - u)
+            } else {
+                3. * (u - 0.5) * (u - 1.)
+            };
             let y = if shape == 16 { wave } else { -wave };
             flat(0.25 + y, 0.75 + y)
         }
@@ -368,7 +377,7 @@ fn image_brush(
 pub(crate) fn layout_text_art(
     art: &TextArt,
     drawing: &DrawingObjAttr,
-    dpi: f64,
+    layout: &crate::renderer::layout::LayoutEngine,
     bbox: BoundingBox,
     to_page: [f64; 4],
     parent: crate::renderer::render_tree::ShapeTransform,
@@ -405,6 +414,10 @@ pub(crate) fn layout_text_art(
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
+    let dpi = layout.dpi;
+    let face = layout.text_art_fonts.face(&art.font_name);
+    // 매우 긴 글맵시나 복잡한 글꼴도 윤곽을 담는 메모리는 한 개체당 약 4MiB로 제한한다.
+    let mut budget = 4 * 1024 * 1024 / std::mem::size_of::<crate::renderer::PathCommand>();
     let image = image_brush(drawing, bin_data_content, dpi);
     let (shape, gradient) = super::drawing_to_shape_style(drawing, dpi);
     let color = gradient
@@ -447,7 +460,14 @@ pub(crate) fn layout_text_art(
         .iter()
         .map(|line| {
             line.chars()
-                .map(|c| (c, estimate_text_width(&c.to_string(), &style) * char_scale))
+                .map(|c| {
+                    let width = face
+                        .as_ref()
+                        .and_then(|f| outline::advance(f, c))
+                        .map(|em| em * base)
+                        .unwrap_or_else(|| estimate_text_width(&c.to_string(), &style));
+                    (c, width * char_scale)
+                })
                 .collect()
         })
         .collect();
@@ -479,6 +499,9 @@ pub(crate) fn layout_text_art(
         if lw <= 0.0 {
             continue;
         }
+        let ink = face
+            .as_ref()
+            .and_then(|f| outline::ink_band(f, line).map(|band| (f, band)));
         let rounded = matches!(art.shape, 43..=46);
         let circular = matches!(art.shape, 48..=54);
         // 폭 없는 공백이 앞뒤에 붙어도 눈에 보이는 한 글자가 한 바퀴를 차지한다.
@@ -490,7 +513,8 @@ pub(crate) fn layout_text_art(
                 .count()
                 == 1;
         let point = |u: f64, v: f64| {
-            let u = u.clamp(0.0, 1.0);
+            // 50% 간격의 마지막 글자는 칸 너비의 두 배까지 뻗는다.
+            let u = u.clamp(-1., 3.);
             let (px, py) = if circular {
                 arc_point(art.shape, li, lines.len(), single, lw / base, u, v)
             } else if rounded {
@@ -522,6 +546,13 @@ pub(crate) fn layout_text_art(
             // 원과 아치는 안쪽 호의 이동 거리를 글자 띠 가운데 호의 각도로 바꾼다.
             let inner = arc_inner(art.shape, lines.len(), lw / base);
             shift * 2. * inner / (1. + inner)
+        };
+        let mut arc = if circular && lines.len() == 1 {
+            ink.and_then(|(face, band)| {
+                outline::ArcLine::new(face, band, line, art.shape, shift, base, &mut budget)
+            })
+        } else {
+            None
         };
         let line_top = base * line_scale * li as f64;
         let (v0, v1) = if circular {
@@ -592,14 +623,44 @@ pub(crate) fn layout_text_art(
             } else {
                 1.0
             };
+            let outline = ink.and_then(|(face, band)| {
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                let to_glyph = |(px, py): Pt| {
+                    let (dx, dy) = (px - cx, py - cy);
+                    let ly = dy * cos - dx * sin;
+                    (
+                        (dx * cos + dy * sin - lean * ly) / (font_size * ratio),
+                        ly / font_size,
+                    )
+                };
+                if let Some(arc) = &mut arc {
+                    return arc.next(|u, v| to_glyph((x + u * w, y + v * h)));
+                }
+                outline::bend(
+                    face,
+                    c,
+                    band,
+                    |x, y| {
+                        // 대체 글자가 섞이거나 여러 줄이면 각 칸의 회전축을 쓴다.
+                        // 윤곽을 읽은 글자도 옆의 대체 글자처럼 곧은 획을 유지한다.
+                        if circular {
+                            return ((x - 0.5) * adv / (base * char_scale), y - 0.5);
+                        }
+                        let u = uc + (x - 0.5) * (u1 - u0) / char_scale;
+                        to_glyph(point(u, v0 + y * (v1 - v0)))
+                    },
+                    &mut budget,
+                )
+            });
             let glyph = |cx: f64, cy: f64, color: ColorRef| {
                 let run_style = TextStyle {
                     font_family: art.font_name.clone(),
                     font_size,
                     ratio,
-                    text_art_paint: (lean.abs() > 1e-9).then(|| {
+                    text_art_paint: (outline.is_some() || lean.abs() > 1e-9).then(|| {
                         std::sync::Arc::new(TextArtPaint {
-                            cross_axis: Some((lean, 1.)),
+                            outline: outline.clone(),
+                            cross_axis: (lean.abs() > 1e-9).then_some((lean, 1.)),
                             ..Default::default()
                         })
                     }),
@@ -656,6 +717,19 @@ pub(crate) fn layout_text_art(
                 top = top.min(y - dy);
                 right = right.max(x + dx);
                 bottom = bottom.max(y + dy);
+                // 좁은 물결처럼 글자가 틀 위아래로 휠 때에는 실제 윤곽까지 타일을 늘린다.
+                if let Some(bounds) = outline.as_ref().and_then(|path| {
+                    crate::renderer::filled_path_bounds::path_bounds(path, |(u, v)| {
+                        let dx = font_size * (u * ratio + lean * v);
+                        let dy = font_size * v;
+                        (x + dx * cos - dy * sin, y + dx * sin + dy * cos)
+                    })
+                }) {
+                    left = left.min(bounds.x);
+                    top = top.min(bounds.y);
+                    right = right.max(bounds.x + bounds.width);
+                    bottom = bottom.max(bounds.y + bounds.height);
+                }
             }
             main.push(glyph(cx, cy, color));
         }

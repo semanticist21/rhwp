@@ -4046,6 +4046,7 @@ pub(crate) struct ParagraphVerticalSpacing {
 pub(crate) use column_resume::{ColumnRestore, ColumnResume, ColumnResumePoint};
 
 pub struct LayoutEngine {
+    pub(crate) text_art_fonts: shape_layout::text_art::outline::Fonts,
     section_column_spacing_hu: std::cell::Cell<Option<i32>>,
     /// DPI
     dpi: f64,
@@ -4446,6 +4447,7 @@ impl LayoutEngine {
     pub fn new(dpi: f64) -> Self {
         Self {
             dpi,
+            text_art_fonts: Default::default(),
             exact_font_sources: crate::renderer::kerning::ExactFontSourceRegistry::default(),
             horizontal_shaping_instance_requests:
                 crate::renderer::shaping_context::HorizontalShapingInstanceRequestRegistry::default(
