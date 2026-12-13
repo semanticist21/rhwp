@@ -589,6 +589,59 @@ fn master_page_objects_are_laid_out_only_in_the_master_view() {
     assert_eq!(shape["headerFooter"]["outerControlIdx"], 0);
 }
 
+/// 종이 기준으로 띄운 바탕쪽 표 도형은 칸 밖으로 나와도 본문 개체가 되지 않는다.
+#[test]
+fn paper_anchored_master_cell_shape_stays_in_the_master_view() {
+    let (mut doc, path) = master_with_table();
+    let core = c(&mut doc);
+    core.create_shape_control_by_path_native(
+        0,
+        ROOT,
+        &path,
+        0,
+        (7200, 1800),
+        (9000, 30000),
+        false,
+        "BehindText",
+        "rectangle",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    for (wrap, plane) in [("BehindText", 1), ("InFrontOfText", 3)] {
+        core.set_cell_shape_properties_by_path_native(
+            0,
+            ROOT,
+            &path_json(&path),
+            0,
+            &format!(r#"{{"vertRelTo":"Paper","textWrap":"{wrap}"}}"#),
+        )
+        .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(&core.get_page_control_layout_native(0).unwrap()).unwrap();
+        assert_eq!(body["controls"], serde_json::json!([]), "{body}");
+        let master: serde_json::Value = serde_json::from_str(
+            &core
+                .get_master_page_control_layout_native(0, 0, MASTER)
+                .unwrap(),
+        )
+        .unwrap();
+        let shapes: Vec<_> = master["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "shape")
+            .collect();
+        assert_eq!(shapes.len(), 1, "{master}");
+        let shape = shapes[0];
+        assert_eq!(shape["plane"], plane, "{shape}");
+        assert_eq!(shape["headerFooter"]["kind"], "master");
+        assert_eq!(shape["headerFooter"]["outerParaIdx"], ROOT);
+        assert_eq!(shape["cellPath"][0]["controlIndex"], path[1].0);
+    }
+}
+
 /// 바탕쪽 문단과 바탕쪽 표 칸에도 차트를 넣는다. 차트 목록은 바탕쪽 차트를 본문 차트 뒤에
 /// (바탕쪽 뿌리, 바탕쪽 컨테이너)로 두고, 두 형식으로 저장해도 남는다.
 #[test]

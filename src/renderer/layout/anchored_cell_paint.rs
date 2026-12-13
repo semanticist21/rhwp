@@ -84,11 +84,19 @@ impl LayoutEngine {
         let mut page_paint = Vec::new();
         Self::order_cell_anchored_objects(root, None, &mut page_paint);
         page_paint.sort_by_key(|parts| Self::page_picture_sort_key(parts));
-        for parts in page_paint {
+        let master = matches!(root.node_type, RenderNodeType::MasterPage);
+        for mut parts in page_paint {
+            if master {
+                for part in &mut parts {
+                    if let Some(layer) = &mut part.layer {
+                        layer.master_page = true;
+                    }
+                }
+            }
             let key = Self::page_picture_sort_key(&parts);
             let mut insert_at = root.children.len();
             for (index, child) in root.children.iter().enumerate() {
-                if child.layer.is_none_or(|layer| layer.master_page) {
+                if child.layer.is_none_or(|layer| layer.master_page != master) {
                     continue;
                 }
                 insert_at = index + 1;
@@ -121,7 +129,13 @@ impl LayoutEngine {
         }
         let active_layer = node.layer.or(inherited_layer);
         for child in &mut node.children {
-            Self::order_cell_anchored_objects(child, active_layer, page_paint);
+            // 바탕쪽 표의 쪽 기준 개체도 바탕쪽 안에서만 정렬한다. 본문으로 올리면
+            // 바탕쪽 편집 경로를 잃고 같은 번호의 본문 개체와 구별할 수 없다.
+            if matches!(child.node_type, RenderNodeType::MasterPage) {
+                Self::settle_cell_anchored_objects(child);
+            } else {
+                Self::order_cell_anchored_objects(child, active_layer, page_paint);
+            }
         }
         let is_cell = matches!(node.node_type, RenderNodeType::TableCell(_));
         if !is_cell && !matches!(node.node_type, RenderNodeType::Table(_)) {
