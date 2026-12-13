@@ -831,8 +831,63 @@ fn english_organize_breaks(word: &str) -> &'static [usize] {
         ("de", "ing") if spelling == "sing" => &[4, 6, 9],
         ("de", "ing") => &[7, 9],
         ("de", _) => &[4, 6, 8, 10],
-        ("trans", _) => &[5],
         _ => &[],
+    }
+}
+
+// trans-continental은 뒤 낱말을 붙이지만 tran-scribe·tran-sient는 s 앞에서 넘긴다.
+// 명사형 -tion·-sion은 english_prefixed_noun에서, -tional 등은 공통 어미에서 처리한다.
+fn trans_breaks(base: &str) -> &'static [usize] {
+    match base {
+        "transborder" | "transvest" => &[6],
+        "transmutive" => &[6, 7],
+        "transhuman" => &[5, 7],
+        "transconscious" | "transferrable" | "transmittable" => &[5, 8],
+        "transmeridional" => &[5, 9],
+        "translatorship" => &[5, 10],
+        "transcrystalline" => &[5, 12],
+        "transubstantiate" | "transubstantially" => &[4, 7, 11],
+        "transubstantiationalist" => &[4, 7, 18],
+        "transunderstanding" => &[4, 10, 15],
+        "transitivism" => &[4, 6, 8],
+        "transitoriness" => &[4, 8, 10],
+        "transitiveness" => &[4, 10],
+        "transitival" | "transitorily" => &[4, 6],
+        "transientness" => &[4, 9],
+        "transcendentness" | "transitionalness" => &[4, 12],
+        "transitable" | "transitman" | "transpicuity" | "transexperiential" => &[4, 7],
+        "transindividual" | "transinsular" | "transomed" | "transonic" | "transuterine"
+        | "transpire" | "transigence" | "transigent" | "transire" => &[4],
+        _ if base.starts_with("transubstan") => &[4, 7],
+        _ if base.starts_with("transili") => &[4, 7, 8],
+        _ if base.starts_with("transeptal") || base.starts_with("transpir") => &[4, 8],
+        _ if base != "transit"
+            && [
+                "transcend",
+                "transcrib",
+                "transcrip",
+                "transept",
+                "transien",
+                "transis",
+                "transit",
+                "transpic",
+                "transud",
+                "transump",
+            ]
+            .iter()
+            .any(|stem| base.starts_with(stem)) =>
+        {
+            &[4]
+        }
+        _ if base.ends_with("ableness") => {
+            if base == "transportableness" {
+                &[5, 9]
+            } else {
+                &[5, 8]
+            }
+        }
+        "transparentness" | "transportedness" => &[5, 11],
+        _ => &[5],
     }
 }
 
@@ -840,7 +895,8 @@ fn english_organize_breaks(word: &str) -> &'static [usize] {
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     let anti = word.starts_with("anti");
-    let base = if anti && (word.ends_with("ous") || word.ends_with("ness")) {
+    let trans = word.starts_with("trans");
+    let base = if (anti || trans) && (word.ends_with("ous") || word.ends_with("ness")) {
         word
     } else {
         word.strip_suffix('s').unwrap_or(word)
@@ -1008,6 +1064,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         && !base.starts_with("outrag")
     {
         &[3]
+    } else if trans {
+        trans_breaks(base)
     } else if anti && !word.ends_with("lies") {
         // -lies는 어근 끝과 복수형 경계를 구분할 수 없어 사전 결과를 따른다.
         &[2, 4]
@@ -1044,7 +1102,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         Some(base.len() - "tionally".len())
     } else if let Some(len) = anti_ending {
         Some(base.len() - len)
-    } else if matches!(tail, "development" | "establishment" | "settlement")
+    } else if base == "transatlantically"
+        || matches!(tail, "development" | "establishment" | "settlement")
         || (anti && matches!(tail, "phrastically" | "septically" | "strophically"))
     {
         None
