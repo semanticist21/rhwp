@@ -1794,9 +1794,11 @@ impl LayoutEngine {
             };
             // 캡션 조판은 글줄을 개체 둘레로 흘리지 않는다. 자리차지가 아닌 떠 있는 그림(어울림·글 앞·뒤)도
             // 자리에 그린다. 빼면 붙여 넣은 캡션 그림이 아예 보이지 않는다.
-            if tree
-                .get_inline_shape_position(section_index, para_index, ctrl_idx, cell_ctx)
-                .is_some()
+            // 머리말과 꼬리말의 캡션 주소가 같아도 다른 글줄의 인라인 자리가 떠 있는 그림을 가리지 않는다.
+            if pic.common.treat_as_char
+                && tree
+                    .get_inline_shape_position(section_index, para_index, ctrl_idx, cell_ctx)
+                    .is_some()
             {
                 continue;
             }
