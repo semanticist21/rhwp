@@ -145,6 +145,32 @@ pub fn encrypt_hwp5_stream(plaintext: &[u8], password: &[u8]) -> Vec<u8> {
     hwp5_transform(plaintext, password, true)
 }
 
+// AES 백엔드가 병렬 처리용 라운드 키를 매번 준비하지 않도록 스트림 전체에서 한 번만 연다.
+// 한 번에 처리할 수 있는 블록 수는 플랫폼에 따라 다르다.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn with_hwp5_blocks(cipher: &Aes128, run: impl FnOnce(&dyn Fn(&mut [Block<Aes128>; 4]))) {
+    use aes::cipher::{
+        consts::U16, BlockCipherEncBackend, BlockCipherEncClosure, BlockSizeUser, InOutBuf,
+    };
+
+    struct Run<F>(F);
+    impl<F> BlockSizeUser for Run<F> {
+        type BlockSize = U16;
+    }
+    impl<F: FnOnce(&dyn Fn(&mut [Block<Aes128>; 4]))> BlockCipherEncClosure for Run<F> {
+        fn call<B: BlockCipherEncBackend<BlockSize = U16>>(self, backend: &B) {
+            (self.0)(&|blocks| {
+                let (chunks, tail) = InOutBuf::from(&mut blocks[..]).into_chunks();
+                for chunk in chunks {
+                    backend.encrypt_par_blocks(chunk);
+                }
+                backend.encrypt_tail_blocks(tail);
+            });
+        }
+    }
+    cipher.encrypt_with_backend(Run(run));
+}
+
 /// 서로 독립인 HWP5 스트림을 원래 순서와 크기 그대로 암호화한다.
 pub fn encrypt_hwp5_streams<'a>(streams: impl Iterator<Item = &'a mut Vec<u8>>, password: &[u8]) {
     #[cfg(target_arch = "wasm32")]
@@ -219,37 +245,39 @@ fn hwp5_encrypt_batch<'a>(
         return 0;
     }
     let cipher = Aes128::new(&key.into());
-    while pending.len() >= 4 {
-        // 큰 그림부터 시작하고 가장 먼저 끝나는 자리에 다음 그림을 넣는다.
-        let start = pending.len() - 4;
-        let lanes: &mut [Stream; 4] = (&mut pending[start..]).try_into().unwrap();
-        let remaining = lanes.each_ref().map(|s| s.data.len() - s.pos);
-        let first = (0..4).min_by_key(|&i| remaining[i]).unwrap();
-        for _ in 0..remaining[first] {
-            let mut bytes = lanes.each_ref().map(|s| s.data[s.pos]);
-            for _ in 0..8 {
-                let mut blocks: [Block<Aes128>; 4] =
-                    lanes.each_ref().map(|s| s.register.to_be_bytes().into());
-                cipher.encrypt_blocks(&mut blocks);
-                for i in 0..4 {
-                    let bit = (bytes[i] ^ blocks[i][0]) >> 7;
-                    lanes[i].register = (lanes[i].register << 1) | u128::from(bit);
-                    bytes[i] = (bytes[i] << 1) | bit;
+    with_hwp5_blocks(&cipher, |transform| {
+        while pending.len() >= 4 {
+            // 큰 그림부터 시작하고 가장 먼저 끝나는 자리에 다음 그림을 넣는다.
+            let start = pending.len() - 4;
+            let lanes: &mut [Stream; 4] = (&mut pending[start..]).try_into().unwrap();
+            let remaining = lanes.each_ref().map(|s| s.data.len() - s.pos);
+            let first = (0..4).min_by_key(|&i| remaining[i]).unwrap();
+            for _ in 0..remaining[first] {
+                let mut bytes = lanes.each_ref().map(|s| s.data[s.pos]);
+                for _ in 0..8 {
+                    let mut blocks: [Block<Aes128>; 4] =
+                        lanes.each_ref().map(|s| s.register.to_be_bytes().into());
+                    transform(&mut blocks);
+                    for i in 0..4 {
+                        let bit = (bytes[i] ^ blocks[i][0]) >> 7;
+                        lanes[i].register = (lanes[i].register << 1) | u128::from(bit);
+                        bytes[i] = (bytes[i] << 1) | bit;
+                    }
+                }
+                for (s, byte) in lanes.iter_mut().zip(bytes) {
+                    s.data[s.pos] = byte;
+                    s.pos += 1;
                 }
             }
-            for (s, byte) in lanes.iter_mut().zip(bytes) {
-                s.data[s.pos] = byte;
-                s.pos += 1;
-            }
+            pending.swap_remove(start + first).finish();
         }
-        pending.swap_remove(start + first).finish();
-    }
-    // 남은 그림은 이미 만든 암호문 직후의 레지스터부터 두 비트씩 처리한다.
-    for s in pending {
-        let rest = &mut s.data[s.pos..];
-        hwp5_four_blocks_from(rest, &cipher, true, s.register);
-        s.finish();
-    }
+        // 남은 그림은 이미 만든 암호문 직후의 레지스터부터 두 비트씩 처리한다.
+        for s in pending {
+            let rest = &mut s.data[s.pos..];
+            hwp5_four_blocks_from(rest, transform, true, s.register);
+            s.finish();
+        }
+    });
     count
 }
 
@@ -358,12 +386,19 @@ fn hwp5_single_block(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
 #[cfg(any(test, target_arch = "wasm32"))]
 fn hwp5_four_blocks(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
     let mut bytes = input.to_vec();
-    hwp5_four_blocks_from(&mut bytes, cipher, encrypt, 0);
+    with_hwp5_blocks(cipher, |transform| {
+        hwp5_four_blocks_from(&mut bytes, transform, encrypt, 0)
+    });
     bytes
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
-fn hwp5_four_blocks_from(input: &mut [u8], cipher: &Aes128, encrypt: bool, mut register: u128) {
+fn hwp5_four_blocks_from(
+    input: &mut [u8],
+    transform: &dyn Fn(&mut [Block<Aes128>; 4]),
+    encrypt: bool,
+    mut register: u128,
+) {
     for slot in input {
         let byte = *slot;
         let mut result = 0;
@@ -375,7 +410,7 @@ fn hwp5_four_blocks_from(input: &mut [u8], cipher: &Aes128, encrypt: bool, mut r
                     ((register << 1) | 1).to_be_bytes().into(),
                     Block::<Aes128>::default(),
                 ];
-                cipher.encrypt_blocks(&mut blocks);
+                transform(&mut blocks);
                 let pair = (byte >> shift) & 3;
                 let first = (pair >> 1) ^ (blocks[0][0] >> 7);
                 let mask = 0_u8.wrapping_sub(first);
@@ -392,7 +427,7 @@ fn hwp5_four_blocks_from(input: &mut [u8], cipher: &Aes128, encrypt: bool, mut r
                     let prefix = u128::from(nibble >> (4 - i));
                     ((register << i) | prefix).to_be_bytes().into()
                 });
-                cipher.encrypt_blocks(&mut blocks);
+                transform(&mut blocks);
                 register = (register << 4) | u128::from(nibble);
                 let mask = blocks.iter().fold(0_u8, |acc, b| (acc << 1) | (b[0] >> 7));
                 result = (result << 4) | (nibble ^ mask);
@@ -1277,6 +1312,24 @@ mod tests {
                 assert_eq!(hwp5_four_blocks(&encrypted, &cipher, false), plain);
             }
         }
+    }
+
+    #[test]
+    fn hwp5_shared_backend_keeps_feedback_separate_across_streams_and_tails() {
+        let cipher = Aes128::new(&derive_hwp5_key(b"feedback").into());
+        let plain: Vec<_> = (0..97).map(|i| (i * 19) as u8).collect();
+        let encrypted = hwp5_single_block(&plain, &cipher, true);
+        with_hwp5_blocks(&cipher, |transform| {
+            for start in [16, 17, 48, 96, 97] {
+                let register =
+                    u128::from_be_bytes(encrypted[start - 16..start].try_into().unwrap());
+                let mut tail = plain[start..].to_vec();
+                hwp5_four_blocks_from(&mut tail, transform, true, register);
+                assert_eq!(tail, encrypted[start..]);
+                hwp5_four_blocks_from(&mut tail, transform, false, register);
+                assert_eq!(tail, plain[start..]);
+            }
+        });
     }
 
     #[test]
