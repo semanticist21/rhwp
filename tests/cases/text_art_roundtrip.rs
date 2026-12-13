@@ -1226,9 +1226,15 @@ fn text_art_keeps_single_glyphs_and_groups_lines_in_the_printed_bands() {
     // 한컴 HWP와 HWPX에서 50pt 직사각형에 120% 간격으로 두 줄을 넣으면
     // 모든 글자가 위에서부터 50/2.2pt인 띠 하나에 나란히 놓인다.
     let full = render(42, "가나다라");
-    for (text, scale) in [("가나\n다라", 2.2), ("가\n나다\n라", 3.4)] {
-        for (plain, band) in full.iter().zip(render(42, text)) {
-            assert!((plain.0 - band.0).abs() < 0.001);
+    for (text, scale, breaks) in [("가나\n다라", 2.2, 1.), ("가\n나다\n라", 3.4, 2.)] {
+        let band = render(42, text);
+        // 네 글자의 간격은 모두 같고 개행 하나마다 전체 폭에 0.1em을 더한다.
+        let ratio = 4. / (4. + 0.1 * breaks);
+        let stride = full[1].0 - full[0].0;
+        let left = full[0].0 - stride / 2.;
+        for (plain, band) in full.iter().zip(band) {
+            let x = (band.0 - left) / (plain.0 - left);
+            assert!((x - ratio).abs() < 0.003, "{text} 가로 위치 {x}");
             assert!((plain.3 - scale * band.3).abs() < 0.001);
             assert!((plain.1 - plain.3 / 2. - band.1 + band.3 / 2.).abs() < 0.001);
         }

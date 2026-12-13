@@ -543,6 +543,13 @@ pub(crate) fn layout_text_art(
             4 => (0.0, (block_w - lw) / (chars - 1.0).max(1.0)),
             _ => (0.0, 0.0),
         };
+        // 한컴 12.30에서 아치 앞의 틀은 개행마다 0.1em을 전체 폭에만 더한다.
+        // 개행 자리에서 글자를 띄우지 않고, 정렬에 관계없이 오른쪽 끝을 그만큼 비운다.
+        let block_w = if circular {
+            block_w
+        } else {
+            block_w + (n - 1.) * 0.1 * base * char_scale
+        };
         // 한컴 12.30 인쇄본에서 글자 간격을 바꿔도 각 칸의 시작점은 같다.
         // 칸의 중심에서, 간격을 곱하기 전 글자 폭의 절반이 되는 자리까지 옮긴다.
         let shift = (0.5 / char_scale).min(1.0) - 0.5;
