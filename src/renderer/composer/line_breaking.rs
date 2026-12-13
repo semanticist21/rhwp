@@ -991,6 +991,41 @@ fn english_ibility_breaks(word: &str) -> Option<&'static [usize]> {
     Some(if plural { many } else { one })
 }
 
+// 한컴 12.30은 pho-to-graph와 pho-tog-raphy의 경계를 다르게 둔다.
+// photo- 뒤는 보통 나누지 않지만 tele-graph·micro-gram 등은 어근도 나눈다.
+fn photo_breaks(tail: &str) -> &'static [usize] {
+    match tail {
+        "" | "n" | "pic" => &[3],
+        "elastic" | "graphy" | "graphies" | "logy" | "lysis" | "ptometer" => &[3, 6],
+        "grapher" | "graphist" => &[3, 6, 8],
+        "logist" => &[3, 6, 7],
+        "dysphoria" | "esthesis" => &[3, 5, 7],
+        "stationary" => &[3, 5, 8],
+        "genically" | "grammetrical" | "playwright" | "typically" => &[3, 5, 9],
+        "chemically" | "graphing" | "metrically" | "microgram" | "radiogram" | "tachometrical"
+        | "tactically" | "tropically" => &[3, 5, 10],
+        "dynamically" => &[3, 5, 11],
+        "electrically" | "mechanically" => &[3, 5, 12],
+        "synthetically" => &[3, 5, 13],
+        _ => {
+            let root = tail.split_once("graph").and_then(|(root, ending)| {
+                matches!(ending, "" | "ic" | "ical" | "ically").then_some(root)
+            });
+            match root {
+                Some("tele" | "topo" | "typo") => &[3, 5, 9],
+                Some(
+                    "collo" | "helio" | "litho" | "macro" | "metro" | "micro" | "nepho" | "zinco",
+                ) => &[3, 5, 10],
+                Some("chrono" | "polari" | "stereo") => &[3, 5, 11],
+                Some("galvano") => &[3, 5, 12],
+                Some("chromolitho") => &[3, 5, 16],
+                Some("spectrohelio") => &[3, 5, 17],
+                _ => &[3, 5],
+            }
+        }
+    }
+}
+
 // 한컴 12.30에서 줄에 남는 너비를 한 칸씩 바꿔 확인한 사전 예외와 복합어 경계.
 // in-ter-nation-al-i-za-tion처럼 접두사에 따라 어근 안쪽의 경계도 달라진다.
 fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
@@ -1004,6 +1039,18 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     };
     // 단수와 경계가 달라지는 복수형은 원래 철자로 찾는다.
     let entry = if word.ends_with("ness")
+        || matches!(
+            word,
+            "pages"
+                | "photolysis"
+                | "photographies"
+                | "documentaries"
+                | "computabilities"
+                | "vocabularies"
+                | "opportunities"
+                | "typographies"
+                | "appendices"
+        )
         || word.ends_with("thesis")
         || word.ends_with("theses")
         || (anti
@@ -1018,6 +1065,104 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         base
     };
     let dictionary: &'static [usize] = match entry {
+        // 문서 작성에 자주 쓰는 낱말. docu-ment, doc-umentation, doc-ument-ing 등은
+        // 어근이 같아도 줄을 나누는 자리가 달라진다.
+        "table" | "pages" | "article" | "important" | "industrial" | "responsive" => &[2],
+        "header" | "footer" | "beautiful" | "probably" => &[4],
+        "signature" | "proposal" | "production" | "confidentiality" => &[3],
+        "processing" => &[4, 7],
+        "creation" => &[3, 4],
+        "spelling" => &[5],
+        "engineering" => &[2, 8],
+        "changelog" => &[6],
+        "editing" => &[2, 4],
+        "appendices" => &[2, 5, 7],
+        "recommendation" => &[3, 5],
+        "performance" | "generalization" => &[3, 7],
+        "together" | "vocabulary" => &[2, 6],
+        "vocabularies" | "impossible" | "opportunity" | "opportunities" | "localization"
+        | "typography" | "typographies" | "another" => &[2, 5],
+        "considerable" | "considerate" | "considerably" | "comparison" | "personalization" => {
+            &[3, 6]
+        }
+        "document" | "documented" | "documenter" | "documentary" | "archrepresentative" => &[4],
+        "documental"
+        | "documentation"
+        | "documentarian"
+        | "documentize"
+        | "nondocumentary"
+        | "computer"
+        | "precompute"
+        | "precomputed"
+        | "miscompute"
+        | "misrepresent"
+        | "misrepresented"
+        | "misrepresenter"
+        | "prerepresent"
+        | "nonrepresentationalism"
+        | "nonhyphenated" => &[3],
+        "documentaries" | "documentalist" | "documentarily" | "predocumentary" => &[3, 7],
+        "documenting" | "documentable" | "computerize" | "computerise" | "computerization"
+        | "computerisation" | "computerising" => &[3, 8],
+        "documentational" | "precomputing" => &[3, 9],
+        "redocument" | "hyphenating" | "hyphenism" | "hyphenization" | "hyphenize"
+        | "hyphenator" | "responsible" | "responsibly" => &[2, 6],
+        "undocumented"
+        | "undocumentary"
+        | "indocumentable"
+        | "redocumentation"
+        | "redocumented"
+        | "unhyphenated"
+        | "unhyphened"
+        | "unhyphenate"
+        | "recompute"
+        | "recomputed"
+        | "recomputation"
+        | "incomputable"
+        | "uncomputable"
+        | "uncomputably"
+        | "uncomputed"
+        | "remisrepresent"
+        | "remisrepresentation"
+        | "unrepresentable"
+        | "unrepresentation"
+        | "unrepresented"
+        | "unresponsible" => &[2],
+        "recomputing" | "uncomputableness" => &[2, 8],
+        "redocumenting" | "responsiveness" => &[2, 10],
+        "undocumentedness" | "unresponsiveness" => &[2, 12],
+        "unrepresentedness" | "unresponsibleness" => &[2, 13],
+        "unrepresentativeness" => &[2, 16],
+        "semidocumentary" => &[3, 4],
+        "computable" | "computability" | "computabilities" => &[3, 6],
+        "computerized" | "computerised" | "computist" | "representer" => &[3, 5],
+        "computerizing" => &[3, 8, 10],
+        "computably" => &[5],
+        "hyphenizing" => &[2, 6, 8],
+        "irresponsible" | "irresponsibly" => &[2, 4, 8],
+        "responsibleness" => &[2, 6, 11],
+        "irresponsibleness" => &[2, 4, 8, 13],
+        "interresponsible" => &[2, 5, 8, 11],
+        "preresponsible" => &[3, 6, 9],
+        "premisrepresent" => &[4, 7],
+        "representability" | "representable" | "representant" => &[3, 5, 9],
+        "representative" | "representation" | "representational" | "representamen"
+        | "representationary" | "representationally" | "representatively" | "representativity" => {
+            &[3, 5, 10]
+        }
+        "representativeness"
+        | "representationalist"
+        | "representationism"
+        | "representationist" => &[3, 5, 10, 14],
+
+        "representationalism" => &[3, 5, 10, 14, 16],
+        "representativeship" => &[3, 5, 10, 12, 14],
+        "irrepresentable" | "irrepresentableness" => &[2, 4, 11],
+        "misrepresenting" => &[3, 12],
+        "nonrepresentational" => &[3, 13],
+        "omnirepresentative" | "superresponsible" | "underrepresent" | "underrepresented"
+        | "supercomputer" | "supercomputing" => &[2, 5],
+        "omnirepresentativeness" => &[2, 5, 18],
         "internment" => &[2],
         "indifferent" | "indifferently" | "indifferency" | "influent" => &[2, 5],
         "insistent" | "insistently" | "insistency" => &[2, 6],
@@ -1167,6 +1312,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
         && !base.starts_with("outrag")
     {
         &[3]
+    } else if let Some(tail) = entry.strip_prefix("photo") {
+        photo_breaks(tail)
     } else if let Some(tail) = base.strip_prefix("extra") {
         // 한컴은 ex-tra-ordinary처럼 뒤 낱말을 붙인다. ex-tract·ex-trapolate처럼
         // extra가 접두사로 나뉘지 않는 철자는 ex 뒤에서만 나눈다.
@@ -1217,6 +1364,8 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
     };
     let suffix = if let Some((_, ending)) = noun {
         ending
+    } else if base.starts_with("photo") {
+        None
     } else if adverb {
         Some(base.len() - "tionally".len())
     } else if let Some(len) = anti_ending {
