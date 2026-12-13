@@ -13,6 +13,75 @@ use super::tags;
 /// 현재 지원하는 HWP5 비밀번호 암호화 방식(FileHeader EncryptVersion).
 pub use crate::password_crypto::HWP5_ENCRYPT_VERSION as SUPPORTED_PASSWORD_ENCRYPT_VERSION;
 
+// 한컴은 암호 HWP의 첫 문서 속성 레코드에서 실제 속성 앞 256바이트를 건너뛴다.
+// 암호를 풀고 난 뒤의 모델과 원본 보존 스트림은 일반 HWP와 같은 26바이트를 쓴다.
+pub(crate) const PASSWORD_PREFIX: usize = 256;
+pub(crate) const PROPERTIES: [u8; 4] =
+    (tags::HWPTAG_DOCUMENT_PROPERTIES as u32 | (26 << 20)).to_le_bytes();
+pub(crate) const PASSWORD_PROPERTIES: [u8; 4] =
+    (tags::HWPTAG_DOCUMENT_PROPERTIES as u32 | ((26 + PASSWORD_PREFIX as u32) << 20)).to_le_bytes();
+
+pub(crate) fn normalize_password_properties(data: &mut Vec<u8>) -> bool {
+    if !data.starts_with(&PASSWORD_PROPERTIES) || data.len() < 4 + PASSWORD_PREFIX + 26 {
+        return false;
+    }
+    data[..4].copy_from_slice(&PROPERTIES);
+    data.drain(4..4 + PASSWORD_PREFIX);
+    true
+}
+
+pub(crate) const PASSWORD_TRAILER: usize = 40;
+
+// 한컴 형식의 암호 문서에서 직접 푼 스트림만 끝 영역을 걷는다.
+// 암호를 바꾸거나 풀 때 이전 암호용 끝 영역을 다시 붙이지 않는다.
+fn has_password_trailer(data: &[u8]) -> bool {
+    if data.len() % 16 != 8 || data.len() < PASSWORD_TRAILER + 16 {
+        return false;
+    }
+    let end = &data[data.len() - PASSWORD_TRAILER..];
+    end[4..16] == [0; 12] && end[20..32] == [0; 12]
+}
+
+pub(super) fn unframe_password_stream(data: &mut Vec<u8>) {
+    if has_password_trailer(data) {
+        data.truncate(data.len() - PASSWORD_TRAILER);
+    }
+}
+
+// 예전 엔진으로 한컴 암호 문서를 편집하면 새 그림에만 끝 영역이 없을 수 있다.
+// CFB1의 직전 16바이트와 끝 영역만 풀어 큰 그림을 통째로 다시 풀지 않는다.
+pub(super) fn reusable_password_stream(data: &[u8], password: &[u8]) -> bool {
+    let size = PASSWORD_TRAILER + 16;
+    data.len() >= size
+        && data.len() % 16 == 8
+        && has_password_trailer(&decrypt_password_stream(
+            &data[data.len() - size..],
+            password,
+        ))
+}
+
+// CFB가 경로를 조립할 때와 같은 구분자를 쓰고 암호 대상 저장소의 표기를 통일한다.
+pub(crate) fn password_extra_path(path: &str) -> Option<String> {
+    let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+    let root = parts.next()?;
+    let child = parts.next()?;
+    let mut path = if root.eq_ignore_ascii_case("Scripts") {
+        String::from("/Scripts")
+    } else if root.eq_ignore_ascii_case("BinData") {
+        String::from("/BinData")
+    } else {
+        return None;
+    };
+    for part in std::iter::once(child).chain(parts) {
+        path.push('/');
+        path.push_str(part);
+    }
+    if path.eq_ignore_ascii_case("/Scripts/DefaultJScript") {
+        path = "/Scripts/DefaultJScript".into();
+    }
+    Some(path)
+}
+
 /// 기존 crypto 호출자가 명시적으로 선택할 수 있도록 남긴 호환 상한값.
 ///
 /// 새 호출은 consumer 경계에서 자기 자원 정책을 정한 뒤
@@ -343,6 +412,26 @@ fn read_first_record(data: &[u8]) -> Result<Record, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_children_of_script_and_binary_storages_are_password_streams() {
+        assert_eq!(password_extra_path("/Scripts"), None);
+        assert_eq!(password_extra_path("BinData/"), None);
+        assert_eq!(
+            password_extra_path("scripts//file").as_deref(),
+            Some("/Scripts/file")
+        );
+    }
+
+    #[test]
+    fn password_picture_reuse_requires_its_own_trailer() {
+        let mut data = vec![42; 104];
+        let old = encrypt_password_stream_for_test(&data, b"123456");
+        assert!(!reusable_password_stream(&old, b"123456"));
+        data.resize(112 + PASSWORD_TRAILER, 0);
+        let current = encrypt_password_stream_for_test(&data, b"123456");
+        assert!(reusable_password_stream(&current, b"123456"));
+    }
 
     #[test]
     fn distribute_lcg_is_deterministic() {

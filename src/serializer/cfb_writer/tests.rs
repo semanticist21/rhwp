@@ -1831,3 +1831,169 @@ fn test_compressed_ole_storage_payload_is_deflated() {
     );
     assert_eq!(&payload[4..], &ole_cfb[..]);
 }
+
+#[test]
+fn password_framing_keeps_a_zero_ending_deflate_block() {
+    // 마지막 40바이트가 모두 0이어도 암호 원본이 아니면 압축 본문이다.
+    let mut data = vec![1, 51, 0, 204, 255];
+    data.resize(56, 0);
+    frame_password_stream(&mut data, None, &crate::storage::Unbounded).unwrap();
+    assert_eq!(data.len(), 104);
+    assert_eq!(decompress_stream(&data[..64]).unwrap(), vec![0; 51]);
+}
+
+#[test]
+fn password_save_compresses_uncompressed_storage_without_loading_it_again() {
+    use crate::model::bin_data::{BinDataBytes, BinDataResolver, StoredBinData};
+    #[derive(Debug)]
+    struct Original;
+    impl BinDataResolver for Original {
+        fn resolve(&self, _: &str) -> Vec<u8> {
+            panic!("비압축 원본을 다시 풀면 안 된다");
+        }
+        fn resolve_raw(&self, _: &str) -> Option<StoredBinData> {
+            Some(StoredBinData {
+                compressed: false,
+                bytes: b"\x04\0\0\0data".to_vec(),
+            })
+        }
+    }
+    let mut doc = Document::default();
+    doc.header.compressed = false;
+    doc.doc_info.bin_data_list.push(BinData {
+        data_type: BinDataType::Storage,
+        storage_id: 1,
+        extension: Some("OLE".into()),
+        ..Default::default()
+    });
+    doc.bin_data_content.push(BinDataContent {
+        id: 1,
+        extension: "OLE".into(),
+        data: BinDataBytes::Lazy {
+            resolver: std::sync::Arc::new(Original),
+            key: "BIN0001.OLE".into(),
+        },
+    });
+    let out = serialize_hwp_with_password(&doc, b"123456").unwrap();
+    let mut cfb = crate::parser::cfb_reader::CfbReader::open(&out).unwrap();
+    assert_eq!(cfb.read_file_header().unwrap()[36] & 3, 3);
+    let data = cfb.read_stream_raw("/BinData/BIN0001.OLE").unwrap();
+    let raw = crate::parser::crypto::decrypt_password_stream(&data, b"123456");
+    assert_eq!(
+        decompress_stream(&raw[..raw.len() - 40]).unwrap(),
+        b"\x04\0\0\0data"
+    );
+}
+
+#[test]
+fn password_save_uses_actual_default_script_encoding() {
+    use crate::model::form_script::script_sources_from_streams;
+    let mut raw = Vec::new();
+    for ch in [65u16, 66] {
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&ch.to_le_bytes());
+    }
+    raw.extend_from_slice(&[0; 8]);
+    raw.extend_from_slice(&[255; 4]);
+    for (compressed, bytes, path) in [
+        (
+            false,
+            compress_stream(&raw).unwrap(),
+            "Scripts/DefaultJScript",
+        ),
+        (true, raw, "\\scripts//defaultjscript"),
+    ] {
+        let mut doc = Document::default();
+        doc.header.version = HwpVersion {
+            major: 5,
+            minor: 1,
+            build: 0,
+            revision: 1,
+        };
+        doc.header.compressed = compressed;
+        doc.provenance.format = crate::model::provenance::SourceFormat::Hwp5;
+        doc.sections.push(Section::default());
+        doc.extra_streams.push((path.into(), bytes));
+        let out = serialize_hwp_with_password(&doc, b"123456").unwrap();
+        let edited = crate::parser::parse_hwp_with_password(&out, b"123456").unwrap();
+        assert_eq!(
+            script_sources_from_streams(&edited).unwrap(),
+            ("A".into(), "B".into())
+        );
+    }
+}
+
+#[test]
+fn password_save_normalizes_short_and_previously_decrypted_properties() {
+    for size in [14, 18, 22, 282] {
+        let mut doc = Document::default();
+        doc.header.version = HwpVersion {
+            major: 5,
+            minor: 1,
+            build: 0,
+            revision: 1,
+        };
+        doc.sections.push(Section::default());
+        doc.doc_properties.section_count = 1;
+        doc.doc_properties.page_start_num = 7;
+        let mut props =
+            crate::serializer::doc_info::serialize_document_properties(&doc.doc_properties);
+        if size == 282 {
+            props.splice(..0, [0x5a; 256]);
+        } else {
+            props.truncate(size);
+        }
+        doc.doc_properties.raw_data = Some(props);
+        let saved = serialize_hwp_with_password(&doc, b"123456").unwrap();
+        let again = crate::parser::parse_hwp_with_password(&saved, b"123456").unwrap();
+        assert_eq!(again.doc_properties.section_count, 1);
+        assert_eq!(again.doc_properties.page_start_num, 7);
+        assert_eq!(again.doc_properties.raw_data.unwrap().len(), 26);
+    }
+}
+
+#[test]
+fn password_save_skips_empty_script_and_encrypts_relative_orphan() {
+    let mut doc = Document::default();
+    doc.header.compressed = false;
+    doc.extra_streams
+        .push(("Scripts/DefaultJScript".into(), Vec::new()));
+    let secret = b"private binary data";
+    doc.extra_streams
+        .push(("\\binDATA//orphan".into(), secret.to_vec()));
+    let saved = serialize_hwp_with_password(&doc, b"123456").unwrap();
+    let mut cfb = crate::parser::cfb_reader::CfbReader::open(&saved).unwrap();
+    assert!(!cfb.has_stream("/Scripts/DefaultJScript"));
+    let bytes = cfb.read_stream_raw("/BinData/orphan").unwrap();
+    assert_ne!(
+        decompress_stream(&bytes).ok().as_deref(),
+        Some(secret.as_slice())
+    );
+    let raw = crate::parser::crypto::decrypt_password_stream(&bytes, b"123456");
+    assert_eq!(decompress_stream(&raw[..raw.len() - 40]).unwrap(), secret);
+}
+
+#[test]
+fn password_save_blocks_a_conflicting_orphan_before_it_overwrites_a_picture() {
+    let mut doc = Document::default();
+    doc.bin_data_content.push(BinDataContent {
+        id: 1,
+        extension: "png".into(),
+        data: vec![1, 2, 3].into(),
+    });
+    doc.extra_streams
+        .push(("/bindata/BIN0001.png".into(), vec![4, 5, 6]));
+    assert!(
+        matches!(serialize_hwp_with_password(&doc, b"123456"),Err(SerializeError::CfbError(message)) if message.contains("BIN0001.png"))
+    );
+}
+
+#[test]
+fn password_save_preserves_a_top_level_stream_named_scripts() {
+    let mut doc = Document::default();
+    doc.extra_streams
+        .push(("/Scripts//".into(), b"opaque".to_vec()));
+    let out = serialize_hwp_with_password(&doc, b"123456").unwrap();
+    let mut cfb = crate::parser::cfb_reader::CfbReader::open(&out).unwrap();
+    assert_eq!(cfb.read_stream_raw("/Scripts").unwrap(), b"opaque");
+}

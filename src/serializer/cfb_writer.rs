@@ -44,7 +44,7 @@ pub fn serialize_hwp_with_report(doc: &Document) -> Result<SerializedDocument, S
 /// Document IR을 HWP5 EncryptVersion 4 비밀번호 문서로 직렬화한다.
 ///
 /// 암호 적용 범위는 한글의 HWP5 contract에 맞춰 DocInfo, BodyText, BinData,
-/// Scripts 및 고아 BinData stream이다. FileHeader와 PrvImage/PrvText는 평문이다.
+/// Scripts 및 고아 BinData stream이다. 평문으로 남는 텍스트·그림 미리보기는 넣지 않는다.
 pub fn serialize_hwp_with_password(
     doc: &Document,
     password: &[u8],
@@ -160,7 +160,9 @@ where
         let mut header = doc.header.clone();
         header.distribution = false;
         header.encrypted = true;
-        header.flags = (header.flags | 0x02) & !0x04;
+        // 한컴은 암호 스트림을 압축 형식으로 읽는다.
+        header.compressed = true;
+        header.flags = (header.flags | 0x03) & !0x04;
         if let Some(raw) = header.raw_data.as_mut() {
             if raw.len() >= 48 {
                 raw[36..40].copy_from_slice(&header.flags.to_le_bytes());
@@ -430,8 +432,31 @@ where
         }
     }
 
+    if password.is_some() {
+        // 구버전에서 암호를 풀고 저장한 문서에는 256바이트 영역이 남아 있을 수 있다.
+        // 시작 번호와 캐럿은 뒤에서 읽고 실제로 내보내는 구역 수를 쓴다.
+        if crate::parser::crypto::normalize_password_properties(&mut doc_info_bytes) {
+            doc_info_bytes[4..6].copy_from_slice(&emitted_sections.to_le_bytes());
+        }
+        // 캐럿 필드가 일부 또는 전부 없는 짧은 속성도 26바이트로 맞춘다.
+        if let Some(header) = doc_info_bytes.first_chunk::<4>() {
+            let size = (u32::from_le_bytes(*header) >> 20) as usize;
+            if matches!(size, 14 | 18 | 22)
+                && doc_info_bytes.len() >= 4 + size
+                && u32::from_le_bytes(*header) & 0xfffff
+                    == u32::from(crate::parser::tags::HWPTAG_DOCUMENT_PROPERTIES)
+            {
+                storage
+                    .reserve(&mut doc_info_bytes, 26 - size)
+                    .map_err(storage_error)?;
+                doc_info_bytes.splice(4 + size..4 + size, std::iter::repeat_n(0, 26 - size));
+                doc_info_bytes[..4].copy_from_slice(&crate::parser::crypto::PROPERTIES);
+            }
+        }
+    }
+
     // 4. 압축 여부 결정
-    let compressed = doc.header.compressed;
+    let compressed = doc.header.compressed || password.is_some();
 
     // 5. 미리보기 텍스트 보정
     //
@@ -439,7 +464,11 @@ where
     // 템플릿에서 만든 새 문서는 템플릿의 placeholder 미리보기("\r\n")를 물고
     // 나가 탐색기·한컴 미리보기에 빈 문서로 보인다. 원본 미리보기가 없거나
     // placeholder 일 때만 본문에서 새로 만든다 — 실문서의 원본 미리보기는 건드리지 않는다.
-    let preview = supplement_preview(doc);
+    let preview = if password.is_some() {
+        None
+    } else {
+        supplement_preview(doc)
+    };
 
     // 6. CFB 컨테이너 조립
     let mut content_loss = ContentLossReport::new(SerializedFormat::Hwp);
@@ -459,6 +488,34 @@ where
             .push(&mut extra_streams, link)
             .map_err(storage_error)?;
     }
+    if password.is_some() {
+        extra_streams.retain_mut(|(path, data)| {
+            path.truncate(path.trim_end_matches(['/', '\\']).len());
+            if let Some(canonical) = crate::parser::crypto::password_extra_path(path) {
+                *path = canonical;
+                return !(data.is_empty() && path == "/Scripts/DefaultJScript");
+            }
+            // 루트 SectionN도 본문으로 읽는다. 원본을 부가 스트림으로 또 쓰면 평문이 남는다.
+            let mut parts = path.split(['/', '\\']).filter(|part| !part.is_empty());
+            let Some(root) = parts.next() else {
+                return true;
+            };
+            match parts.next() {
+                None => {
+                    !["PrvText", "PrvImage", "FileHeader", "DocInfo"]
+                        .iter()
+                        .any(|name| root.eq_ignore_ascii_case(name))
+                        && !section_stream_name(root)
+                }
+                Some(name) => {
+                    !((root.eq_ignore_ascii_case("BodyText")
+                        || root.eq_ignore_ascii_case("ViewText"))
+                        && section_stream_name(name)
+                        && parts.next().is_none())
+                }
+            }
+        });
+    }
     // [#8374] Scripts 는 이 파일의 압축 비트를 따른다 — 원본과 형태가 다르면 맞춘다.
     for (path, bytes) in &mut extra_streams {
         crate::model::document_link::clear_path_padding(path, bytes);
@@ -473,7 +530,19 @@ where
                 *bytes = converted;
             }
         }
-        if path.trim_start_matches('/') == "Scripts/DefaultJScript" {
+        let default_script = path.trim_start_matches('/') == "Scripts/DefaultJScript";
+        if password.is_some() {
+            let compress = if default_script {
+                crate::model::form_script::needs_password_compression(doc, bytes)
+            } else {
+                (path.starts_with("/BinData/") && !doc.header.compressed)
+                    || (path.starts_with("/Scripts/")
+                        && !crate::model::form_script::script_stream_compressed(doc))
+            };
+            if compress && !bytes.is_empty() {
+                *bytes = compress_stream_with_storage(bytes, storage)?;
+            }
+        } else if default_script {
             if let Some(converted) =
                 crate::model::form_script::script_stream_for_hwp(doc, bytes, compressed)
                     .map_err(|error| SerializeError::UnsupportedInput(error.to_string()))?
@@ -684,6 +753,20 @@ where
             )
             .map_err(storage_error)?;
     }
+    if password.is_some() {
+        // 부가 스트림이 원본 속성의 해시를 사용하므로 압축 직전에만 영역을 추가한다.
+        use crate::parser::crypto::{PASSWORD_PREFIX, PASSWORD_PROPERTIES, PROPERTIES};
+        if !doc_info_bytes.starts_with(&PROPERTIES) || doc_info_bytes.len() < 30 {
+            return Err(SerializeError::CryptoError(
+                "문서 속성을 암호화할 수 없습니다.".into(),
+            ));
+        }
+        storage
+            .reserve(&mut doc_info_bytes, PASSWORD_PREFIX)
+            .map_err(storage_error)?;
+        doc_info_bytes[..4].copy_from_slice(&PASSWORD_PROPERTIES);
+        doc_info_bytes.splice(4..4, [0; PASSWORD_PREFIX]);
+    }
     let bytes = write_hwp_cfb_with_storage(
         &header_bytes,
         &doc_info_bytes,
@@ -862,7 +945,7 @@ where
             &mut streams,
             (
                 storage.string("/DocInfo").map_err(storage_error)?,
-                encrypt_if_password(doc_info_data, password),
+                encrypt_if_password(doc_info_data, Some(doc_info_bytes), password, storage)?,
             ),
         )
         .map_err(storage_error)?;
@@ -887,7 +970,7 @@ where
         };
         let data = match distribution {
             Some(value) => wrap_distribution(&data, value)?,
-            None => encrypt_if_password(data, password),
+            None => encrypt_if_password(data, Some(section_bytes), password, storage)?,
         };
         storage
             .push(&mut streams, (path, data))
@@ -907,7 +990,7 @@ where
                     storage
                         .display(&format_args!("/ViewText/Section{index}"))
                         .map_err(storage_error)?,
-                    encrypt_if_password(data, password),
+                    encrypt_if_password(data, Some(bytes), password, storage)?,
                 ),
             )
             .map_err(storage_error)?;
@@ -917,13 +1000,17 @@ where
     // BinData는 개별 압축 속성에 따라 재압축
     const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
     let mut batch_start = streams.len();
-    let encrypt_batch = |items: &mut [(String, Vec<u8>)]| {
+    let encrypt_batch = |items: &mut [(String, Vec<u8>)]| -> Result<(), SerializeError> {
         if let Some(key) = password.filter(|_| !items.is_empty()) {
+            for (_, data) in items.iter_mut() {
+                frame_password_stream(data, None, storage)?;
+            }
             crate::password_crypto::encrypt_hwp5_streams(
                 items.iter_mut().map(|(_, data)| data),
                 key,
             );
         }
+        Ok(())
     };
     for (index, content) in bin_data_content.iter().enumerate() {
         // 연결 레코드 자리 항목은 저장 스트림이 없다.
@@ -953,18 +1040,24 @@ where
             .filter(|stored| stored.compressed == should_compress)
         {
             // 재사용할 암호문은 앞뒤의 새 그림과 함께 다시 암호화하지 않는다.
-            encrypt_batch(&mut streams[batch_start..]);
+            encrypt_batch(&mut streams[batch_start..])?;
             streams.push((path, ciphertext.bytes));
             batch_start = streams.len();
             continue;
         }
-        if let Some(stored) = content
-            .data
-            .load_raw()
-            .filter(|stored| stored.compressed == should_compress)
-        {
-            streams.push((path, stored.bytes));
-            continue;
+        if let Some(stored) = content.data.load_raw() {
+            if stored.compressed == should_compress {
+                streams.push((path, stored.bytes));
+                continue;
+            }
+            if password.is_some() && !stored.compressed && should_compress {
+                // 비압축 원본은 OLE 크기까지 갖췄다. 해제 상한으로 잘라내거나 크기를 다시 붙이지 않는다.
+                let data = compress_stream_with_storage(&stored.bytes, storage)?;
+                storage
+                    .push(&mut streams, (path, data))
+                    .map_err(storage_error)?;
+                continue;
+            }
         }
 
         // [#2550] 압축 해제 상한. 초과 항목(deflate bomb 포함)은 해제 없이 원본
@@ -1065,7 +1158,7 @@ where
             .push(&mut streams, (path, data))
             .map_err(storage_error)?;
     }
-    encrypt_batch(&mut streams[batch_start..]);
+    encrypt_batch(&mut streams[batch_start..])?;
 
     // 5. 미리보기 데이터 (PrvImage, PrvText)
     if let Some(ref prv) = preview {
@@ -1115,7 +1208,21 @@ where
         } else if password.is_some()
             && (path.starts_with("/Scripts/") || path.starts_with("/BinData/"))
         {
-            encrypt_if_password(storage.copy_slice(data).map_err(storage_error)?, password)
+            // CFB에 같은 이름으로 쓰면 나중에 넣는 고아 스트림이 본문 그림을 덮어쓴다.
+            if streams
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(path))
+            {
+                return Err(SerializeError::CfbError(format!(
+                    "암호 문서의 스트림 이름이 겹칩니다: {path}"
+                )));
+            }
+            encrypt_if_password(
+                storage.copy_slice(data).map_err(storage_error)?,
+                None,
+                password,
+                storage,
+            )?
         } else {
             storage.copy_slice(data).map_err(storage_error)?
         };
@@ -1153,10 +1260,55 @@ fn wrap_distribution(
     ))
 }
 
-fn encrypt_if_password(data: Vec<u8>, password: Option<&[u8]>) -> Vec<u8> {
-    match password {
-        Some(value) => encrypt_hwp5_stream(&data, value),
-        None => data,
+fn section_stream_name(name: &str) -> bool {
+    name.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Section"))
+        && name.len() > 7
+        && name[7..].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+// 한컴은 압축 데이터 끝을 16바이트에 맞추고 검사값·길이 두 블록과 끝 8바이트를
+// 제외하고 읽는다. 이 영역이 없으면 올바른 암호로도 빈 문서나 깨진 그림이 나온다.
+fn frame_password_stream<S: crate::storage::Storage>(
+    data: &mut Vec<u8>,
+    raw: Option<&[u8]>,
+    storage: &S,
+) -> Result<(), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    use crate::parser::crypto::PASSWORD_TRAILER;
+    if data.is_empty() {
+        return Ok(());
+    }
+    let padding = (16 - data.len() % 16) % 16;
+    storage
+        .reserve(data, padding + PASSWORD_TRAILER)
+        .map_err(|error| SerializeError::CfbError(error.to_string()))?;
+    let start = data.len() + padding;
+    data.resize(start + PASSWORD_TRAILER, 0);
+    // 이미 압축된 그림과 스크립트는 이 값만 얻으려고 무제한으로 풀지 않는다.
+    if let Some(bytes) = raw {
+        data[start..start + 4].copy_from_slice(&crc32fast::hash(bytes).to_le_bytes());
+        data[start + 16..start + 20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    }
+    Ok(())
+}
+
+fn encrypt_if_password<S: crate::storage::Storage>(
+    mut data: Vec<u8>,
+    raw: Option<&[u8]>,
+    password: Option<&[u8]>,
+    storage: &S,
+) -> Result<Vec<u8>, SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    if let Some(value) = password {
+        frame_password_stream(&mut data, raw, storage)?;
+        Ok(encrypt_hwp5_stream(&data, value))
+    } else {
+        Ok(data)
     }
 }
 

@@ -80,6 +80,30 @@ pub(crate) fn script_stream_for_hwp(
     }
 }
 
+fn counted_payload(data: &[u8]) -> Option<()> {
+    let first = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
+        .ok()?
+        .checked_mul(2)?;
+    let second_at = 4usize.checked_add(first)?;
+    let second = usize::try_from(u32::from_le_bytes(
+        data.get(second_at..second_at.checked_add(4)?)?
+            .try_into()
+            .ok()?,
+    ))
+    .ok()?
+    .checked_mul(2)?;
+    let end = second_at.checked_add(4)?.checked_add(second)?;
+    (data.get(end..)? == [0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]).then_some(())
+}
+
+// 암호로 저장할 때는 한컴이 압축을 한 번 푼 뒤 원문을 읽을 수 있어야 한다.
+// 여는 경로에서 허용하는 압축 비트와 실제 형태가 다른 문서도 같은 규칙을 따른다.
+pub(crate) fn needs_password_compression(doc: &Document, bytes: &[u8]) -> bool {
+    !is_distribution_envelope(bytes)
+        && (counted_payload(bytes).is_some()
+            || (!script_stream_compressed(doc) && inflate_script_stream(bytes).is_err()))
+}
+
 pub(crate) fn script_parts_from_streams(
     document: &Document,
 ) -> Result<(Vec<u8>, Vec<u8>), HwpError> {
@@ -98,21 +122,6 @@ pub(crate) fn script_parts_from_streams(
     // self-describing record remains after convert_to_editable clears the
     // document flag, so inspect the stream contract, not that mutable flag.
     // Bound the stored input above and the decrypted/decompressed result here.
-    let counted_payload = |data: &[u8]| -> Option<()> {
-        let first = usize::try_from(u32::from_le_bytes(data.get(..4)?.try_into().ok()?))
-            .ok()?
-            .checked_mul(2)?;
-        let second_at = 4usize.checked_add(first)?;
-        let second = usize::try_from(u32::from_le_bytes(
-            data.get(second_at..second_at.checked_add(4)?)?
-                .try_into()
-                .ok()?,
-        ))
-        .ok()?
-        .checked_mul(2)?;
-        let end = second_at.checked_add(4)?.checked_add(second)?;
-        (data.get(end..)? == [0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]).then_some(())
-    };
     // 형태는 문서의 FileHeader 압축 비트가 정한다(#8374). 꼬리까지 닫힌 원문은 비트와
     // 무관하게 그대로 받고, 비압축 문서의 deflate 스트림도 풀어 읽는다.
     let raw = if is_distribution_envelope(bytes) {

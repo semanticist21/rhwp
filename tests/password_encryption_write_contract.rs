@@ -52,3 +52,79 @@ fn hwp5_password_save_requires_the_new_password_and_roundtrips() {
             .sum::<usize>()
     );
 }
+
+#[test]
+fn password_streams_match_hancom_layout_without_plaintext_previews() {
+    use rhwp::model::document::{Preview, PreviewImage, PreviewImageFormat};
+    let mut source = sample_document();
+    source.preview = Some(Preview {
+        text: Some("본문 미리보기".into()),
+        image: Some(PreviewImage {
+            format: PreviewImageFormat::Png,
+            data: vec![1, 2, 3],
+        }),
+    });
+    let plain = rhwp::serializer::serialize_hwp(&source).unwrap();
+    let cfb = cfb_reader::CfbReader::open(&plain).unwrap();
+    assert!(cfb.has_stream("/PrvText") && cfb.has_stream("/PrvImage"));
+    source
+        .extra_streams
+        .push(("PrvText".into(), b"private".to_vec()));
+    source
+        .extra_streams
+        .push(("\\PrvImage/".into(), b"private".to_vec()));
+    source
+        .extra_streams
+        .push(("/Section0".into(), b"body".to_vec()));
+    source
+        .extra_streams
+        .push(("bodytext//section0".into(), b"body".to_vec()));
+    source
+        .extra_streams
+        .push(("/SectionName".into(), b"not a section".to_vec()));
+    source
+        .extra_streams
+        .push(("/BinData/orphan".into(), Vec::new()));
+    let encrypted = serialize_hwp_with_password(&source, PASSWORD).unwrap();
+    let mut cfb = cfb_reader::CfbReader::open(&encrypted).unwrap();
+    assert!(!cfb.has_stream("/PrvText") && !cfb.has_stream("/PrvImage"));
+    assert!(!cfb.has_stream("/Section0"));
+    assert!(cfb.has_stream("/SectionName"));
+    assert!(cfb.read_stream_raw("/BinData/orphan").unwrap().is_empty());
+    for path in ["/DocInfo", "/BodyText/Section0"] {
+        let bytes = cfb.read_stream_raw(path).unwrap();
+        assert_eq!(bytes.len() % 16, 8);
+        let decoded = parser::crypto::decrypt_password_stream(&bytes, PASSWORD);
+        let (data, tail) = decoded.split_at(decoded.len() - 40);
+        let raw = cfb_reader::decompress_stream(data).unwrap();
+        assert_eq!(tail[..4], crc32fast::hash(&raw).to_le_bytes());
+        assert_eq!(tail[16..20], (raw.len() as u32).to_le_bytes());
+        if path == "/DocInfo" {
+            assert_eq!(raw[..4], [16, 0, 0xa0, 0x11]);
+            assert_eq!(raw[260..262], (source.sections.len() as u16).to_le_bytes());
+        }
+    }
+    let reopened = parser::parse_document_with_password(&encrypted, PASSWORD).unwrap();
+    assert_eq!(
+        reopened.doc_properties.section_count,
+        source.sections.len() as u16
+    );
+    assert_eq!(
+        reopened.doc_properties.page_start_num,
+        source.doc_properties.page_start_num
+    );
+    let removed = rhwp::serializer::serialize_hwp(&reopened).unwrap();
+    let plain = parser::parse_document(&removed).unwrap();
+    assert_eq!(plain.doc_properties.raw_data.unwrap().len(), 26);
+}
+
+#[test]
+fn hancom_password_document_properties_start_after_the_reserved_area() {
+    let data = std::fs::read("samples/hwp3-sample16-hwp5-2024-password-123456.hwp").unwrap();
+    let doc = parser::parse_document_with_password(&data, b"123456").unwrap();
+    assert_eq!(doc.doc_properties.section_count, 1);
+    assert_eq!(doc.doc_properties.page_start_num, 1);
+    assert_eq!(doc.doc_properties.caret_para_id, 444);
+    assert_eq!(doc.doc_properties.caret_char_pos, 11);
+    assert_eq!(doc.doc_properties.raw_data.unwrap().len(), 26);
+}
