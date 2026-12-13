@@ -159,28 +159,96 @@ pub(crate) fn envelope(shape: i32, u: f64) -> (Pt, Pt) {
         43 => flat(0.15 * (1.0 - u), 1.0 - 0.15 * (1.0 - u) + 0.0),
         44 => flat(0.15 * s, 0.85 + 0.15 * s),
         45 => flat(0.15 * u, 1.0 - 0.15 * u),
-        46 | 50..=54 => {
-            // 원: 왼쪽에서 시작해 위로 시계 방향 한 바퀴. 여러 줄은 안쪽 반지름으로 좁힌다.
-            let start = if shape == 51 { 0.5 * PI } else { PI };
-            let a = start + 2.0 * PI * u;
-            let inner = if matches!(shape, 50 | 51) { 0.3 } else { 0.15 };
-            let p = |r: f64| (0.5 + r * a.cos(), 0.5 + r * a.sin());
-            (p(0.5), p(inner))
+        46 => {
+            // '원'은 글자를 둘레에 놓지 않고 타원 안에 세운다.
+            let inset = 0.5 * (1.0 - ((u - 0.5) * PI / 2.0).cos());
+            flat(inset, 1.0 - inset)
         }
-        48 => {
-            // 위 반원: 바깥(글자 위)이 반지름 1, 안쪽이 0.45.
-            let a = PI + PI * u;
-            let p = |r: f64| (0.5 + 0.5 * r * a.cos(), 1.0 + r * a.sin());
-            (p(1.0), p(0.45))
-        }
-        49 => {
-            // 아래 반원: 글자 위가 안쪽을 본다.
-            let a = PI - PI * u;
-            let p = |r: f64| (0.5 + 0.5 * r * a.cos(), r * a.sin());
-            (p(0.45), p(1.0))
-        }
+        // 모양 견본의 띠 너비. 본문에서는 글줄의 실제 폭에 따라 안쪽 반지름을 정한다.
+        48..=51 => arc_frame(shape, u, 0.45),
+        // 두 줄·세 줄 견본은 위아래 호를 함께 나타낸다.
+        52..=54 => arc_frame(50, u, 0.45),
         _ => flat(0.0, 1.0),
     }
+}
+
+/// 아치와 한 줄 원의 윗선·아랫선. 아래쪽에서 시작하면 글자 윗면이 안을 향한다.
+fn arc_frame(shape: i32, u: f64, inner: f64) -> (Pt, Pt) {
+    let lower = matches!(shape, 49 | 51);
+    let full = matches!(shape, 50 | 51);
+    let sweep = if full { 2.0 * PI } else { PI };
+    let angle = PI + if lower { -u } else { u } * sweep;
+    let (sin, cos) = angle.sin_cos();
+    let at = |r: f64| {
+        let x = 0.5 + 0.5 * r * cos;
+        let y = if full {
+            0.5 + 0.5 * r * sin
+        } else if lower {
+            r * sin
+        } else {
+            1.0 + r * sin
+        };
+        (x, y)
+    };
+    if lower {
+        (at(inner), at(1.0))
+    } else {
+        (at(1.0), at(inner))
+    }
+}
+
+// 한컴 12.30 인쇄본에서 세 줄 원의 둘째 줄은 수평이고 마지막 줄은 원 2만 거꾸로 돈다.
+fn arc_point(
+    shape: i32,
+    line: usize,
+    rows: usize,
+    single: bool,
+    width_em: f64,
+    u: f64,
+    v: f64,
+) -> Pt {
+    if rows == 3 && line == 1 {
+        return (0.2 + 0.6 * u, (1.0 + v) / 3.0);
+    }
+    let lower = line > 0;
+    if single {
+        // 한 글자로 한 바퀴를 돌면 양 끝이 겹쳐 폭이 사라진다. 한컴처럼 상자에 맞춰 세운다.
+        let n = rows as f64;
+        return match shape {
+            50 => (1.0 - v, u),
+            51 => (v, 1.0 - u),
+            _ if !lower => (u, v / n),
+            53 => (1.0 - u, 1.0 - v / n),
+            _ => (u, 1.0 - (1.0 - v) / n),
+        };
+    }
+    // 안쪽 호의 길이가 글줄 폭이 되도록 띠 높이를 정한다.
+    let sweep = if matches!(shape, 50 | 51) {
+        2.0 * PI
+    } else {
+        PI
+    };
+    let inner = width_em / (width_em + sweep);
+    let inner = if rows == 3 {
+        inner.max(1.0 / 3.0)
+    } else {
+        inner
+    };
+    let (u, v) = if lower && shape == 53 {
+        (1.0 - u, 1.0 - v)
+    } else {
+        (u, v)
+    };
+    let ((tx, ty), (bx, by)) = arc_frame(if lower { 49 } else { shape }, u, inner);
+    let y = ty + (by - ty) * v;
+    let y = if rows == 1 {
+        y
+    } else if lower {
+        0.5 + y / 2.0
+    } else {
+        y / 2.0
+    };
+    (tx + (bx - tx) * v, y)
 }
 
 /// 글맵시 한 글자의 그리기 자리와 글자.
@@ -276,7 +344,32 @@ pub(crate) fn layout_text_art(
     bin_data_content: &[super::BinDataContent],
 ) -> Vec<TextArtGlyph> {
     let (x, y, w, h) = (bbox.x, bbox.y, bbox.width, bbox.height);
-    let lines: Vec<&str> = art.text.split('\n').collect();
+    let source: Vec<_> = art.text.split('\n').collect();
+    let joined;
+    let count = source.len();
+    // 한컴 12.30은 틀의 줄 수를 넘으면 원문은 두고 연속한 줄을 한 호에 이어 그린다.
+    let lines = match art.shape {
+        48..=51 if count > 1 => {
+            joined = vec![source.concat()];
+            joined.iter().map(String::as_str).collect()
+        }
+        52 | 53 if count > 3 => {
+            let top = count.div_ceil(3);
+            let bottom = top + count / 3;
+            joined = vec![
+                source[..top].concat(),
+                source[top..bottom].concat(),
+                source[bottom..].concat(),
+            ];
+            joined.iter().map(String::as_str).collect()
+        }
+        54 if count > 2 => {
+            let mid = count / 2;
+            joined = vec![source[..mid].concat(), source[mid..].concat()];
+            joined.iter().map(String::as_str).collect()
+        }
+        _ => source,
+    };
     if w <= 0.0 || h <= 0.0 || art.text.trim().is_empty() {
         return Vec::new();
     }
@@ -347,15 +440,33 @@ pub(crate) fn layout_text_art(
     let (sx, sy) = shadow.map_or((0.0, 0.0), |(sx, sy, _)| (sx, sy));
     let (x, y) = (x + (-sx).max(0.0), y + (-sy).max(0.0));
     let (w, h) = ((w - sx.abs()).max(1.0), (h - sy.abs()).max(1.0));
-    let point = |u: f64, v: f64| {
-        let ((tx, ty), (bx, by)) = envelope(art.shape, u.clamp(0.0, 1.0));
-        (x + (tx + (bx - tx) * v) * w, y + (ty + (by - ty) * v) * h)
-    };
-
     let mut main = Vec::new();
     let mut shadows = Vec::new();
     for (li, line) in measured.iter().enumerate() {
         let lw = widths[li];
+        if lw <= 0.0 {
+            continue;
+        }
+        let circular = matches!(art.shape, 48..=54);
+        // 폭 없는 공백이 앞뒤에 붙어도 눈에 보이는 한 글자가 한 바퀴를 차지한다.
+        let single = circular
+            && line
+                .iter()
+                .filter(|(_, advance)| *advance > 0.0)
+                .take(2)
+                .count()
+                == 1;
+        let point = |u: f64, v: f64| {
+            let u = u.clamp(0.0, 1.0);
+            let (px, py) = if circular {
+                arc_point(art.shape, li, lines.len(), single, lw / base, u, v)
+            } else {
+                let ((tx, ty), (bx, by)) = envelope(art.shape, u);
+                (tx + (bx - tx) * v, ty + (by - ty) * v)
+            };
+            (x + px * w, y + py * h)
+        };
+        let block_w = if circular { lw } else { block_w };
         let chars = line.len().max(1) as f64;
         // 정렬: 0 왼쪽, 1 오른쪽, 2 가운데, 3·4 양 끝(글자 사이를 고르게 벌린다).
         let (mut cursor, gap) = match art.align {
@@ -366,8 +477,11 @@ pub(crate) fn layout_text_art(
             _ => (0.0, 0.0),
         };
         let line_top = base * line_scale * li as f64;
-        let v0 = line_top / block_h;
-        let v1 = (line_top + base) / block_h;
+        let (v0, v1) = if circular {
+            (0.0, 1.0)
+        } else {
+            (line_top / block_h, (line_top + base) / block_h)
+        };
         for &(c, adv) in line {
             let u0 = cursor / block_w;
             let u1 = (cursor + adv) / block_w;
@@ -384,7 +498,7 @@ pub(crate) fn layout_text_art(
             let (bx, by) = point(uc, v1);
             // 한컴은 세로 기둥이 곧은 틀(물결·팽창 따위)에서 글자를 세운 채 위아래로만 늘이므로 돌리지 않는다.
             // 아치·원처럼 기둥이 기운 틀에서만 글자를 기둥 방향으로 돌린다.
-            let rotation = if (bx - tx).abs() < 1e-6 * w.max(1.0) {
+            let rotation = if by >= ty && (bx - tx).abs() < 1e-6 * w.max(1.0) {
                 0.0
             } else {
                 (-(bx - tx)).atan2(by - ty).to_degrees()

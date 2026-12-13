@@ -608,9 +608,11 @@ fn grouped_text_art_keeps_its_glyph_stroke_and_hatch() {
 fn rotated_group_preserves_centered_letters_and_both_scale_axes() {
     let mut core = grouped_art();
     let k = std::f64::consts::FRAC_1_SQRT_2;
-    for (shape, [a, b, c, d], height) in [
-        (1, [k, -k, k, k], 4000. * 2_f64.sqrt()),
-        (42, [0., -1., 2., 0.], 4000.),
+    // 역평행사변형은 너비의 30%만큼 기둥이 기운다. 높이도 4800이면 묶음의 45도 회전과 상쇄된다.
+    for (shape, original_height, [a, b, c, d], height) in [
+        (1, 4000, [k, -k, k, k], 4000_f64.hypot(4800.)),
+        (1, 4800, [k, -k, k, k], 4800. * 2_f64.sqrt()),
+        (42, 4000, [0., -1., 2., 0.], 4000.),
     ] {
         let mut doc = core.document().clone();
         let rect = doc.sections[0].paragraphs[0]
@@ -634,7 +636,7 @@ fn rotated_group_preserves_centered_letters_and_both_scale_axes() {
         art.text = "가".into();
         let sa = &mut rect.drawing.shape_attr;
         sa.original_width = 16000;
-        sa.original_height = 4000;
+        sa.original_height = original_height;
         sa.render_sx = a;
         sa.render_b = b;
         sa.render_c = c;
@@ -990,6 +992,95 @@ fn text_art_curved_frames_tilt_stems_and_reflect_both_axes() {
             };
             for (actual, target) in b[j].into_iter().zip(expected) {
                 assert!((actual - target).abs() < 0.0011, "모양 {shape}, 점 {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn circular_text_art_keeps_single_glyphs_and_groups_lines_on_the_printed_arcs() {
+    let mut core = DocumentCore::from_bytes(&fixture("wave2.hwp")).unwrap();
+    let (p, c) = edit_art_shape(&mut core, r#"{"fillType":"solid","fillBgColor":255}"#);
+    let mut render = |shape: i32, text: &str| {
+        let props = serde_json::json!({"text":text, "shape":shape, "shadowType":0});
+        core.set_text_art_native(0, p, c, &props.to_string())
+            .unwrap();
+        let svg = core.render_page_svg_native(0).unwrap();
+        assert_eq!(text_art(&core).text_art.unwrap().text, text);
+        text.chars()
+            .filter(|ch| !matches!(ch, '\n' | '\u{200b}'))
+            .map(|ch| {
+                let tag = format!(">{ch}</text>");
+                let glyph = svg
+                    .lines()
+                    .find(|line| line.contains(&tag))
+                    .unwrap_or_else(|| panic!("모양 {shape}, 사라진 글자 {ch}"));
+                let attr = |key: &str| {
+                    glyph
+                        .split_once(key)
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap()
+                };
+                assert!(attr("font-size=\"") > 0.0);
+                let rotation = glyph
+                    .split_once("rotate(")
+                    .unwrap()
+                    .1
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap();
+                (attr(" x=\""), attr(" y=\""), rotation)
+            })
+            .collect::<Vec<_>>()
+    };
+    for shape in [46, 48, 49, 50, 51, 52, 53, 54] {
+        render(shape, "한");
+        render(shape, "첫\n둘\n셋");
+    }
+    assert!((render(53, "가\n나")[1].2.abs() - 180.0).abs() < 0.001);
+    assert!(render(52, "가\n나")[1].2.abs() < 0.001);
+    let disk = render(46, "한글문서");
+    assert!(disk
+        .windows(2)
+        .all(|w| w[0].0 < w[1].0 && (w[0].1 - w[1].1).abs() < 0.001));
+    // 한 줄 원 1은 왼쪽 위부터, 2는 왼쪽 아래부터 읽는다.
+    for shape in [50, 51] {
+        let single = render(shape, "한");
+        assert_eq!(render(shape, "한\u{200b}"), single);
+        assert_eq!(render(shape, "\u{200b}한"), single);
+        let q = render(shape, "가나\n다라");
+        assert!(q[0].0 < q[1].0 && q[2].0 > q[3].0);
+        assert_eq!(q[0].1 < q[2].1, shape == 50);
+    }
+    // 4~8줄도 한컴 인쇄본의 세 띠와 두 띠에 원래 글 순서대로 놓인다.
+    for (n, first, middle) in [(4, 2, 1), (5, 2, 1), (6, 2, 2), (7, 3, 2), (8, 3, 2)] {
+        let text = ["가", "나", "다", "라", "마", "바", "사", "아"][..n].join("\n");
+        for shape in [52, 53, 54] {
+            let q = render(shape, &text);
+            let (top, bottom) = if shape == 54 {
+                (n / 2, n / 2)
+            } else {
+                (first, first + middle)
+            };
+            let upper = q[..top]
+                .iter()
+                .map(|p| p.1)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let lower = q[bottom..]
+                .iter()
+                .map(|p| p.1)
+                .fold(f64::INFINITY, f64::min);
+            assert!(upper < lower);
+            assert!(q[top..bottom].iter().all(|p| p.1 > upper && p.1 < lower));
+            if bottom + 1 < n {
+                assert_eq!(q[bottom].0 > q[n - 1].0, shape == 53);
             }
         }
     }
