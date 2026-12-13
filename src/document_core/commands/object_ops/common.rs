@@ -439,10 +439,12 @@ impl DocumentCore {
         }
     }
 
-    pub(super) fn apply_wrap_fields(c: &mut crate::model::shape::CommonObjAttr, props_json: &str) {
-        use crate::document_core::helpers::{json_bool, json_str};
-        let wrap = json_str(props_json, "textWrap");
-        if let Some(inline) = json_bool(props_json, "treatAsChar") {
+    pub(super) fn apply_wrap_fields(
+        c: &mut crate::model::shape::CommonObjAttr,
+        inline: Option<bool>,
+        wrap: Option<&str>,
+    ) {
+        if let Some(inline) = inline {
             // 속성 창은 배치와 글자처럼 취급을 함께 보낸다. 독립 그림 크기 변경 중
             // 줄을 다시 재려고 글자처럼 취급만 잠시 끄고 켤 때는 기억한 배치를 지킨다.
             if inline != c.treat_as_char && wrap.is_some() {
@@ -451,7 +453,7 @@ impl DocumentCore {
             c.treat_as_char = inline;
             c.attr = (c.attr & !1) | u32::from(inline);
         }
-        c.text_wrap = match wrap.as_deref() {
+        c.text_wrap = match wrap {
             Some("Square") => TextWrap::Square,
             Some("Tight") => TextWrap::Tight,
             Some("Through") => TextWrap::Through,
@@ -477,7 +479,11 @@ impl DocumentCore {
         if let Some(h) = json_u32(props_json, "height") {
             c.height = super::clamp_degenerate_size(h, c.height, restore_stored_zero);
         }
-        Self::apply_wrap_fields(c, props_json);
+        Self::apply_wrap_fields(
+            c,
+            json_bool(props_json, "treatAsChar"),
+            json_str(props_json, "textWrap").as_deref(),
+        );
         if let Some(v) = json_str(props_json, "vertRelTo") {
             c.vert_rel_to = match v.as_str() {
                 "Paper" => crate::model::shape::VertRelTo::Paper,

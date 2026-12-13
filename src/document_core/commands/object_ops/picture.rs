@@ -1264,7 +1264,11 @@ impl DocumentCore {
         }
 
         // 위치 속성
-        Self::apply_wrap_fields(&mut pic.common, props_json);
+        Self::apply_wrap_fields(
+            &mut pic.common,
+            json_bool(props_json, "treatAsChar"),
+            json_str(props_json, "textWrap").as_deref(),
+        );
         if let Some(v) = json_str(props_json, "vertRelTo") {
             pic.common.vert_rel_to = match v.as_str() {
                 "Paper" => crate::model::shape::VertRelTo::Paper,
