@@ -887,3 +887,52 @@ fn text_art_partial_picture_edit_preserves_the_other_fields() {
     expected.effect = 0;
     assert_eq!(text_art(&core).drawing.fill.image.unwrap(), expected);
 }
+
+#[cfg(feature = "wasm-api")]
+#[test]
+fn text_art_frames_follow_hancom_printed_stems() {
+    for (shape, top, bottom) in [
+        (0, [0.3, 1.0], [0.0, 0.7]),
+        (1, [0.0, 0.7], [0.3, 1.0]),
+        (8, [0.3, 0.7], [0.0, 1.0]),
+        (9, [0.0, 1.0], [0.3, 0.7]),
+    ] {
+        let outline: Vec<[f64; 2]> =
+            serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap();
+        let half = outline.len() / 2;
+        assert_eq!([outline[0][0], outline[half - 1][0]], top);
+        assert_eq!([outline[half * 2 - 1][0], outline[half][0]], bottom);
+    }
+
+    // 한컴 12.30 인쇄 PDF의 글맵시 왼쪽·1/4·가운데·3/4·오른쪽에서 위아래 여백을 잰다.
+    for (shape, top, bottom) in [
+        (2, [0, 18, 36, 53, 71], [0; 5]),
+        (7, [34, 26, 17, 9, 0], [34, 26, 17, 9, 0]),
+        (10, [0, 19, 38, 19, 0], [0; 5]),
+        (14, [0, 19, 38, 19, 0], [0, 19, 38, 19, 0]),
+        (16, [25, 44, 25, 6, 25], [25, 6, 25, 44, 25]),
+        (17, [25, 6, 25, 44, 25], [25, 44, 25, 6, 25]),
+        (18, [0, 13, 25, 13, 0], [25, 13, 0, 13, 25]),
+        (19, [25, 13, 0, 13, 25], [0, 13, 25, 13, 0]),
+        (32, [35, 30, 25, 13, 0], [35, 30, 25, 13, 0]),
+        (36, [0, 41, 58, 41, 0], [0; 5]),
+        (38, [0, 21, 30, 21, 0], [0, 21, 30, 21, 0]),
+        (39, [20, 10, 0, 10, 20], [20, 10, 0, 10, 20]),
+        (41, [0; 5], [27, 14, 0, 14, 27]),
+    ] {
+        let outline: Vec<[f64; 2]> =
+            serde_json::from_str(&rhwp::wasm_api::text_art_shape_outline(shape)).unwrap();
+        let last = outline.len() - 1;
+        for i in 0..5 {
+            let j = i * (outline.len() / 2 - 1) / 4;
+            assert!(
+                (outline[j][1] * 100. - f64::from(top[i])).abs() < 1.1,
+                "모양 {shape}, 윗선 {i}"
+            );
+            assert!(
+                ((1. - outline[last - j][1]) * 100. - f64::from(bottom[i])).abs() < 1.1,
+                "모양 {shape}, 아랫선 {i}"
+            );
+        }
+    }
+}
