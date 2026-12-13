@@ -310,7 +310,33 @@ fn hwp5_encrypt_batch<'a>(
             }
             pending.swap_remove(start + first).finish();
         }
-        // 남은 그림은 이미 만든 암호문 직후의 레지스터부터 두 비트씩 처리한다.
+        // 그림이 두세 장 남아도 네 번째 블록을 비우지 않는다. 긴 그림의 두 비트와
+        // 다른 그림의 한 비트를 함께 계산하고, 두 바이트와 한 바이트씩 전진한다.
+        loop {
+            pending.sort_unstable_by_key(|s| std::cmp::Reverse(s.data.len() - s.pos));
+            let [a, b, ..] = pending.as_mut_slice() else {
+                break;
+            };
+            let count = ((a.data.len() - a.pos) / 2).min(b.data.len() - b.pos);
+            if count == 0 {
+                break;
+            }
+            for y in &mut b.data[b.pos..b.pos + count] {
+                for x in &mut a.data[a.pos..a.pos + 2] {
+                    for _ in 0..4 {
+                        let (pair, mask) =
+                            hwp5_encode_pair(transform, a.register, *x >> 6, b.register);
+                        let bit = (*y >> 7) ^ mask;
+                        a.register = (a.register << 2) | u128::from(pair);
+                        b.register = (b.register << 1) | u128::from(bit);
+                        *x = (*x << 2) | pair;
+                        *y = (*y << 1) | bit;
+                    }
+                }
+                a.pos += 2;
+            }
+            b.pos += count;
+        }
         for s in pending {
             let rest = &mut s.data[s.pos..];
             hwp5_four_blocks_from(rest, transform, true, s.register);
@@ -430,6 +456,28 @@ fn hwp5_four_blocks(input: &[u8], cipher: &Aes128, encrypt: bool) -> Vec<u8> {
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
+#[inline]
+fn hwp5_encode_pair(
+    transform: &dyn Fn(&mut [Block<Aes128>; 4]),
+    register: u128,
+    pair: u8,
+    other: u128,
+) -> (u8, u8) {
+    let mut blocks: [Block<Aes128>; 4] = [
+        register.to_be_bytes().into(),
+        (register << 1).to_be_bytes().into(),
+        ((register << 1) | 1).to_be_bytes().into(),
+        other.to_be_bytes().into(),
+    ];
+    transform(&mut blocks);
+    let first = (pair >> 1) ^ (blocks[0][0] >> 7);
+    let mask = 0_u8.wrapping_sub(first);
+    let selected = (blocks[1][0] & !mask) | (blocks[2][0] & mask);
+    let second = (pair & 1) ^ (selected >> 7);
+    ((first << 1) | second, blocks[3][0] >> 7)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
 fn hwp5_four_blocks_from(
     input: &mut [u8],
     transform: &dyn Fn(&mut [Block<Aes128>; 4]),
@@ -441,19 +489,8 @@ fn hwp5_four_blocks_from(
         let mut result = 0;
         if encrypt {
             for shift in [6, 4, 2, 0] {
-                let mut blocks: [Block<Aes128>; 4] = [
-                    register.to_be_bytes().into(),
-                    (register << 1).to_be_bytes().into(),
-                    ((register << 1) | 1).to_be_bytes().into(),
-                    Block::<Aes128>::default(),
-                ];
-                transform(&mut blocks);
                 let pair = (byte >> shift) & 3;
-                let first = (pair >> 1) ^ (blocks[0][0] >> 7);
-                let mask = 0_u8.wrapping_sub(first);
-                let selected = (blocks[1][0] & !mask) | (blocks[2][0] & mask);
-                let second = (pair & 1) ^ (selected >> 7);
-                let encoded = (first << 1) | second;
+                let (encoded, _) = hwp5_encode_pair(transform, register, pair, 0);
                 register = (register << 2) | u128::from(encoded);
                 result = (result << 2) | encoded;
             }
@@ -1451,6 +1488,36 @@ mod tests {
             let mut repeat = plain.clone();
             assert_eq!(hwp5_encrypt_batch(repeat.iter_mut(), password), 0);
             assert_eq!(repeat, expected);
+        }
+    }
+
+    #[test]
+    fn hwp5_last_two_or_three_pictures_keep_independent_feedback() {
+        for (i, lengths) in [
+            &[4097, 4097][..],
+            &[4096, 8192],
+            &[4097, 11511, 5219],
+            &[4096, 4096, 4103, 4111, 5372],
+        ]
+        .iter()
+        .enumerate()
+        {
+            let password = format!("그림{i}");
+            let cipher = Aes128::new(&Hwp5Key::new(password.as_bytes()).0.into());
+            let mut batch: Vec<Vec<u8>> = lengths
+                .iter()
+                .enumerate()
+                .map(|(j, &len)| (0..len).map(|n| (j * 17 + n * 73) as u8).collect())
+                .collect();
+            let expected: Vec<_> = batch
+                .iter()
+                .map(|s| hwp5_single_block(s, &cipher, true))
+                .collect();
+            assert_eq!(
+                hwp5_encrypt_batch(batch.iter_mut(), password.as_bytes()),
+                lengths.len()
+            );
+            assert_eq!(batch, expected);
         }
     }
 
