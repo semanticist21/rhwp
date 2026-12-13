@@ -1010,7 +1010,7 @@ pub(crate) fn dump_raw_records(args: &[String]) -> i32 {
                     return EXIT_RUNTIME;
                 }
             };
-        match rhwp::parser::crypto::decrypt_password_protected_limited(
+        match rhwp::parser::decrypt_body_text_section_limited(
             &raw,
             pwd.as_bytes(),
             compressed,

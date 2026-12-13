@@ -3,6 +3,7 @@
 //! HWP3/HWP5/HWPX 비밀번호 암호 알고리즘은 `crate::password_crypto`가 단일
 //! 소유한다. 이 파일은 배포용 ViewText의 별도 계약과 parser 오류형만 유지한다.
 
+use crate::password_crypto::Hwp5Key;
 use aes::cipher::{Block, BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::Aes128;
 
@@ -50,14 +51,11 @@ pub(super) fn unframe_password_stream(data: &mut Vec<u8>) {
 
 // 예전 엔진으로 한컴 암호 문서를 편집하면 새 그림에만 끝 영역이 없을 수 있다.
 // CFB1의 직전 16바이트와 끝 영역만 풀어 큰 그림을 통째로 다시 풀지 않는다.
-pub(super) fn reusable_password_stream(data: &[u8], password: &[u8]) -> bool {
+pub(super) fn reusable_password_stream(data: &[u8], key: Hwp5Key) -> bool {
     let size = PASSWORD_TRAILER + 16;
     data.len() >= size
         && data.len() % 16 == 8
-        && has_password_trailer(&decrypt_password_stream(
-            &data[data.len() - size..],
-            password,
-        ))
+        && has_password_trailer(&key.decrypt(&data[data.len() - size..]))
 }
 
 // CFB가 경로를 조립할 때와 같은 구분자를 쓰고 암호 대상 저장소의 표기를 통일한다.
@@ -199,17 +197,36 @@ pub fn decrypt_password_stream(raw: &[u8], password: &[u8]) -> Vec<u8> {
     crate::password_crypto::decrypt_hwp5_stream(raw, password)
 }
 
+// 예전 쓱싹은 한글 암호를 UTF-8 바이트로 처리했다. 암호 불일치일 때만
+// 같은 입력의 예전 표기를 확인한다. 압축 해제 상한 등 다른 오류는 그대로 전한다.
+pub(super) fn with_hwp5_password<T>(
+    password: &[u8],
+    decode: impl Fn(Hwp5Key) -> Result<T, CryptoError>,
+) -> Result<T, CryptoError> {
+    match decode(Hwp5Key::new(password)) {
+        Err(CryptoError::WrongPassword)
+            if (!password.is_ascii() || password.contains(&0))
+                && std::str::from_utf8(password).is_ok() =>
+        {
+            decode(Hwp5Key::legacy(password))
+        }
+        result => result,
+    }
+}
+
 pub fn decrypt_password_protected(
     raw: &[u8],
     password: &[u8],
     compressed: bool,
 ) -> Result<Vec<u8>, CryptoError> {
-    let decrypted = decrypt_password_stream(raw, password);
-    if compressed {
-        decompress_stream(&decrypted).map_err(|_| CryptoError::WrongPassword)
-    } else {
-        Ok(decrypted)
-    }
+    with_hwp5_password(password, |key| {
+        let decrypted = key.decrypt(raw);
+        if compressed {
+            decompress_stream(&decrypted).map_err(|_| CryptoError::WrongPassword)
+        } else {
+            Ok(decrypted)
+        }
+    })
 }
 
 pub fn decrypt_password_protected_limited(
@@ -218,7 +235,18 @@ pub fn decrypt_password_protected_limited(
     compressed: bool,
     max_bytes: usize,
 ) -> Result<Vec<u8>, CryptoError> {
-    let decrypted = decrypt_password_stream(raw, password);
+    with_hwp5_password(password, |key| {
+        decrypt_with_key_limited(raw, key, compressed, max_bytes)
+    })
+}
+
+pub(super) fn decrypt_with_key_limited(
+    raw: &[u8],
+    key: Hwp5Key,
+    compressed: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CryptoError> {
+    let decrypted = key.decrypt(raw);
     if compressed {
         decompress_stream_limited(&decrypted, max_bytes).map_err(|error| match error {
             CfbError::LimitExceeded(_) => {
@@ -427,10 +455,10 @@ mod tests {
     fn password_picture_reuse_requires_its_own_trailer() {
         let mut data = vec![42; 104];
         let old = encrypt_password_stream_for_test(&data, b"123456");
-        assert!(!reusable_password_stream(&old, b"123456"));
+        assert!(!reusable_password_stream(&old, Hwp5Key::new(b"123456")));
         data.resize(112 + PASSWORD_TRAILER, 0);
         let current = encrypt_password_stream_for_test(&data, b"123456");
-        assert!(reusable_password_stream(&current, b"123456"));
+        assert!(reusable_password_stream(&current, Hwp5Key::new(b"123456")));
     }
 
     #[test]

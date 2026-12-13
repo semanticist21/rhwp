@@ -46,6 +46,7 @@ use crate::model::document::{
     PreviewImageFormat,
 };
 use crate::model::shape::shadow_margin_provenance as shadow_margins;
+use crate::password_crypto::Hwp5Key;
 
 /// 파일 포맷 종류
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -370,22 +371,47 @@ fn validate_password_encryption(file_header: &header::FileHeader) -> Result<(), 
     Ok(())
 }
 
-fn parse_doc_info_stream(
-    data: &[u8],
-    encrypted: bool,
-) -> Result<
-    (
-        crate::model::document::DocInfo,
-        crate::model::document::DocProperties,
-    ),
-    ParseError,
-> {
-    if encrypted {
-        // 압축 문서는 deflate 오류로 오답 비밀번호를 검출할 수 있지만 비압축 문서는
-        // 레코드 구조를 직접 확인해야 한다. DocInfo의 필수 선두 레코드 두 종류를
-        // 인증 표식으로 사용해 무작위 복호화 결과가 빈/부분 문서로 통과하지 않게 한다.
-        let records = record::Record::read_all(data)
-            .map_err(|_| ParseError::CryptoError(crypto::CryptoError::WrongPassword))?;
+struct OpenedDocInfo {
+    info: crate::model::document::DocInfo,
+    properties: crate::model::document::DocProperties,
+    data: Vec<u8>,
+    key: Option<Hwp5Key>,
+    framed: bool,
+}
+
+// 표준·복구 파서 모두 DocInfo에서 암호 표기를 한 번만 결정한다. 본문이나
+// 그림에 오류가 있어도 다른 표기의 키로 그 스트림만 다시 풀지 않는다.
+fn open_doc_info(
+    raw: Vec<u8>,
+    password: Option<&[u8]>,
+    compressed: bool,
+    budget: &mut Hwp5DocumentOpenDecompressionBudget,
+) -> Result<OpenedDocInfo, ParseError> {
+    let limit = budget.stream_limit();
+    let Some(password) = password else {
+        let data = cfb_reader::decode_stream_limited(raw, compressed, limit)
+            .map_err(ParseError::CfbError)?;
+        budget.consume(data.len()).map_err(ParseError::CfbError)?;
+        let (info, properties) =
+            doc_info::parse_doc_info(&data).map_err(ParseError::DocInfoError)?;
+        return Ok(OpenedDocInfo {
+            info,
+            properties,
+            data,
+            key: None,
+            framed: false,
+        });
+    };
+    let (opened, size) = crypto::with_hwp5_password(password, |key| {
+        use crypto::CryptoError::WrongPassword;
+        let mut data = crypto::decrypt_with_key_limited(&raw, key, compressed, limit)?;
+        let size = data.len();
+        let framed = crypto::normalize_password_properties(&mut data)
+            && compressed
+            && crypto::reusable_password_stream(&raw, key);
+        // 비압축 문서도 임의의 복호화 결과가 빈 문서로 통과하지 않게
+        // 문서 속성과 ID 매핑 레코드를 모두 확인한다.
+        let records = record::Record::read_all(&data).map_err(|_| WrongPassword)?;
         let has_required_prefix = records
             .first()
             .is_some_and(|record| record.tag_id == tags::HWPTAG_DOCUMENT_PROPERTIES)
@@ -393,17 +419,23 @@ fn parse_doc_info_stream(
                 .iter()
                 .any(|record| record.tag_id == tags::HWPTAG_ID_MAPPINGS);
         if !has_required_prefix {
-            return Err(ParseError::CryptoError(crypto::CryptoError::WrongPassword));
+            return Err(WrongPassword);
         }
-    }
-
-    doc_info::parse_doc_info(data).map_err(|error| {
-        if encrypted {
-            ParseError::CryptoError(crypto::CryptoError::WrongPassword)
-        } else {
-            ParseError::DocInfoError(error)
-        }
+        let (info, properties) = doc_info::parse_doc_info(&data).map_err(|_| WrongPassword)?;
+        Ok((
+            OpenedDocInfo {
+                info,
+                properties,
+                data,
+                key: Some(key),
+                framed,
+            },
+            size,
+        ))
     })
+    .map_err(ParseError::CryptoError)?;
+    budget.consume(size).map_err(ParseError::CfbError)?;
+    Ok(opened)
 }
 
 fn parse_hwp_inner(data: &[u8], password: Option<&[u8]>) -> Result<Document, ParseError> {
@@ -461,36 +493,21 @@ fn parse_hwp_with_cfb(
     //
     // EncryptVersion 4(한글 7.0 이후)만 지원한다. 구버전 1~3을 같은 알고리즘으로
     // 해석하면 WrongPassword로 오진하므로 FileHeader 단계에서 명시적으로 거부한다.
-    let doc_info_output_limit = decompression_budget.stream_limit();
-    let doc_info_raw_limit = decompression_budget.raw_stream_limit();
-    let mut framed = false;
-    let mut doc_info_data = if encrypted {
-        let raw = cfb
-            .read_stream_raw_limited("/DocInfo", doc_info_raw_limit)
-            .map_err(ParseError::CfbError)?;
-        // 구버전에서 한컴 문서 속성만 보존하고 끝 영역 없이 다시 저장한 파일을 구분한다.
-        framed = compressed && crypto::reusable_password_stream(&raw, password.unwrap());
-        crypto::decrypt_password_protected_limited(
-            &raw,
-            password.unwrap(),
-            compressed,
-            doc_info_output_limit,
-        )
-        .map_err(ParseError::CryptoError)?
-    } else {
-        let raw = cfb
-            .read_stream_raw_limited("/DocInfo", doc_info_raw_limit)
-            .map_err(ParseError::CfbError)?;
-        cfb_reader::decode_stream_limited(raw, compressed, doc_info_output_limit)
-            .map_err(ParseError::CfbError)?
-    };
-    decompression_budget
-        .consume(doc_info_data.len())
+    let raw = cfb
+        .read_stream_raw_limited("/DocInfo", decompression_budget.raw_stream_limit())
         .map_err(ParseError::CfbError)?;
-    if encrypted {
-        framed &= crypto::normalize_password_properties(&mut doc_info_data);
-    }
-    let (mut doc_info, doc_properties) = parse_doc_info_stream(&doc_info_data, encrypted)?;
+    let OpenedDocInfo {
+        info: mut doc_info,
+        properties: doc_properties,
+        data: doc_info_data,
+        key: password,
+        framed,
+    } = open_doc_info(
+        raw,
+        password.filter(|_| encrypted),
+        compressed,
+        &mut decompression_budget,
+    )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
     if let Ok(bytes) = cfb.read_stream_raw_limited(
         crate::model::native_font_program::HWP_STREAM,
@@ -883,12 +900,29 @@ fn starts_with_paragraph_header(data: &[u8]) -> bool {
     })
 }
 
+/// dump-records처럼 DocInfo를 읽지 않고 본문만 여는 경우에도 비압축 본문의
+/// 첫 문단을 확인해야 예전 쓱싹의 한글 암호 표기를 구별할 수 있다.
+pub fn decrypt_body_text_section_limited(
+    raw: &[u8],
+    password: &[u8],
+    compressed: bool,
+    output_limit: usize,
+) -> Result<Vec<u8>, crypto::CryptoError> {
+    crypto::with_hwp5_password(password, |key| {
+        let decoded = crypto::decrypt_with_key_limited(raw, key, compressed, output_limit)?;
+        if !starts_with_paragraph_header(&decoded) {
+            return Err(crypto::CryptoError::WrongPassword);
+        }
+        Ok(decoded)
+    })
+}
+
 /// 암호 문서도 #5169의 ViewText 우선 정책을 따른다. 스텁은 BodyText로 내려가되,
 /// 읽기 오류와 자원 제한 초과는 숨기지 않는다. DocInfo에서 비밀번호는 이미 검증됐다.
 /// 반환값은 복호화된 문단 레코드 스트림이며, 비밀번호나 파생 키가 아니다.
 fn decode_viewtext_paragraph_stream(
     raw: Result<Vec<u8>, cfb_reader::CfbError>,
-    password: &[u8],
+    password: Hwp5Key,
     compressed: bool,
     output_limit: usize,
 ) -> Result<Option<Vec<u8>>, ParseError> {
@@ -897,7 +931,7 @@ fn decode_viewtext_paragraph_stream(
         Err(cfb_reader::CfbError::StreamNotFound(_)) => return Ok(None),
         Err(error) => return Err(ParseError::CfbError(error)),
     };
-    match crypto::decrypt_password_protected_limited(&raw, password, compressed, output_limit) {
+    match crypto::decrypt_with_key_limited(&raw, password, compressed, output_limit) {
         Ok(decoded) => Ok(starts_with_paragraph_header(&decoded).then_some(decoded)),
         Err(crypto::CryptoError::WrongPassword) => Ok(None),
         Err(error) => Err(ParseError::CryptoError(error)),
@@ -970,7 +1004,7 @@ fn parse_sections_strict(
     compressed: bool,
     distribution: bool,
     encrypted: bool,
-    password: Option<&[u8]>,
+    password: Option<Hwp5Key>,
     decompression_budget: &mut Hwp5DocumentOpenDecompressionBudget,
     doc_info: &crate::model::document::DocInfo,
 ) -> Result<Vec<crate::model::document::Section>, ParseError> {
@@ -1006,7 +1040,7 @@ fn parse_sections_strict(
                     let raw = cfb
                         .read_body_text_section_raw_limited(i, section_raw_limit)
                         .map_err(ParseError::CfbError)?;
-                    crypto::decrypt_password_protected_limited(
+                    crypto::decrypt_with_key_limited(
                         &raw,
                         password.unwrap(),
                         compressed,
@@ -1101,33 +1135,21 @@ fn parse_hwp_with_lenient(
     let mut decompression_budget = Hwp5DocumentOpenDecompressionBudget::new(limits);
 
     // DocInfo 파싱 (비밀번호 암호 문서: 제한된 raw 읽기 → 복호화)
-    let doc_info_output_limit = decompression_budget.stream_limit();
-    let doc_info_raw_limit = decompression_budget.raw_stream_limit();
-    let mut doc_info_data = if encrypted {
-        let raw = lenient
-            .read_stream_raw_limited("DocInfo", doc_info_raw_limit)
-            .map_err(ParseError::CfbError)?;
-        crypto::decrypt_password_protected_limited(
-            &raw,
-            password.unwrap(),
-            compressed,
-            doc_info_output_limit,
-        )
-        .map_err(ParseError::CryptoError)?
-    } else {
-        let raw = lenient
-            .read_stream_raw_limited("DocInfo", doc_info_raw_limit)
-            .map_err(ParseError::CfbError)?;
-        cfb_reader::decode_stream_limited(raw, compressed, doc_info_output_limit)
-            .map_err(ParseError::CfbError)?
-    };
-    decompression_budget
-        .consume(doc_info_data.len())
+    let raw = lenient
+        .read_stream_raw_limited("DocInfo", decompression_budget.raw_stream_limit())
         .map_err(ParseError::CfbError)?;
-    if encrypted {
-        crypto::normalize_password_properties(&mut doc_info_data);
-    }
-    let (mut doc_info, doc_properties) = parse_doc_info_stream(&doc_info_data, encrypted)?;
+    let OpenedDocInfo {
+        info: mut doc_info,
+        properties: doc_properties,
+        data: doc_info_data,
+        key: password,
+        ..
+    } = open_doc_info(
+        raw,
+        password.filter(|_| encrypted),
+        compressed,
+        &mut decompression_budget,
+    )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
     if let Ok(bytes) = lenient.read_stream_raw_limited(
         crate::model::native_font_program::HWP_STREAM,
@@ -1167,7 +1189,7 @@ fn parse_hwp_with_lenient(
                     let raw = lenient
                         .read_body_text_section_raw_limited(i, section_raw_limit)
                         .map_err(ParseError::CfbError)?;
-                    crypto::decrypt_password_protected_limited(
+                    crypto::decrypt_with_key_limited(
                         &raw,
                         password.unwrap(),
                         compressed,
@@ -1339,11 +1361,11 @@ fn bin_data_stream_is_compressed(
 
 fn decode_encrypted_stream_limited(
     raw: &[u8],
-    password: &[u8],
+    password: Hwp5Key,
     compressed: bool,
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
-    crypto::decrypt_password_protected_limited(raw, password, compressed, max_bytes).ok()
+    crypto::decrypt_with_key_limited(raw, password, compressed, max_bytes).ok()
 }
 
 /// LenientCfbReader로 BinData 로드
@@ -1352,7 +1374,7 @@ fn load_bin_data_content_lenient(
     bin_data_list: &[crate::model::bin_data::BinData],
     encrypted: bool,
     compressed: bool,
-    password: Option<&[u8]>,
+    password: Option<Hwp5Key>,
 ) -> Vec<BinDataContent> {
     use crate::model::bin_data::BinDataType;
 
@@ -1382,7 +1404,7 @@ fn load_bin_data_content_lenient(
             Ok(data) => {
                 let mut decompressed = if encrypted {
                     let pwd = password.unwrap();
-                    match crypto::decrypt_password_protected_limited(
+                    match crypto::decrypt_with_key_limited(
                         &data,
                         pwd,
                         stream_compressed,
@@ -1931,7 +1953,7 @@ fn collect_extra_streams(
     bin_data_content: &[BinDataContent],
     encrypted: bool,
     framed: bool,
-    password: Option<&[u8]>,
+    password: Option<Hwp5Key>,
 ) -> Vec<(String, Vec<u8>)> {
     let all_streams = cfb.list_streams();
     let mut extra = Vec::new();
@@ -1980,7 +2002,7 @@ fn collect_extra_streams(
                 if let (Some(password), Some(canonical)) =
                     (password, crypto::password_extra_path(path))
                 {
-                    data = crypto::decrypt_password_stream(&data, password);
+                    data = password.decrypt(&data);
                     if framed {
                         crypto::unframe_password_stream(&mut data);
                     }
@@ -2029,13 +2051,10 @@ struct Hwp5BinResolver {
     ole_streams: std::collections::HashSet<String>,
     /// 스트림별 압축 여부. HWPTAG_BIN_DATA 속성이 문서 전역 플래그보다 우선한다.
     compressed_streams: std::collections::HashMap<String, bool>,
-    /// 비밀번호 암호 문서 여부 (FileHeader encrypted 플래그)
-    encrypted: bool,
     /// 예전 저장본에는 한컴이 건너뛰는 끝 영역이 없다. 이때는 저장할 때 한 번 다시 감싼다.
     framed: bool,
-    /// 비밀번호 바이트. 지연 로딩이 파싱 이후 렌더 시점에 스트림을 읽으므로
-    /// 리졸버가 바이트를 소유해야 한다.
-    password: Option<Vec<u8>>,
+    /// 그림 지연 로딩에는 암호 원문 대신 DocInfo에서 확인한 키만 쓴다.
+    password: Option<Hwp5Key>,
 }
 
 impl std::fmt::Debug for Hwp5BinResolver {
@@ -2043,7 +2062,7 @@ impl std::fmt::Debug for Hwp5BinResolver {
         f.debug_struct("Hwp5BinResolver")
             .field("ole_streams", &self.ole_streams.len())
             .field("compressed_streams", &self.compressed_streams.len())
-            .field("encrypted", &self.encrypted)
+            .field("encrypted", &self.password.is_some())
             .finish()
     }
 }
@@ -2052,10 +2071,9 @@ impl Hwp5BinResolver {
     /// raw BinData 바이트를 복호화(암호 문서)+압축 해제한다.
     /// 비암호 문서에서 압축 해제 실패 시 원본을 그대로 반환한다(기존 동작).
     fn try_decode(&self, key: &str, raw: &[u8]) -> Option<Vec<u8>> {
-        if self.encrypted {
-            let pwd = self.password.as_deref().unwrap_or(&[]);
+        if let Some(pwd) = self.password {
             let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
-            crypto::decrypt_password_protected_limited(
+            crypto::decrypt_with_key_limited(
                 raw,
                 pwd,
                 compressed,
@@ -2113,7 +2131,7 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
             Ok(cfb) => cfb,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let mut bytes = if self.encrypted {
+        let mut bytes = if let Some(password) = self.password {
             // 암호 문서는 블록 단위 복호화가 전체 스트림을 요구한다.
             let raw = match cfb.read_bin_data(key) {
                 Ok(data) => data,
@@ -2122,7 +2140,6 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
                     return None;
                 }
             };
-            let password = self.password.as_deref().unwrap_or(&[]);
             let compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
             decode_encrypted_stream_limited(&raw, password, compressed, max_bytes)?
         } else {
@@ -2153,7 +2170,8 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         key: &str,
         password: &[u8],
     ) -> Option<crate::model::bin_data::StoredBinData> {
-        if !self.framed || self.password.as_deref() != Some(password) {
+        let saved_key = self.password?;
+        if !self.framed || !saved_key.matches(Hwp5Key::new(password)) {
             return None;
         }
         let mut cfb = match self.cfb.lock() {
@@ -2161,7 +2179,7 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
             Err(poisoned) => poisoned.into_inner(),
         };
         let bytes = cfb.read_bin_data(key).ok()?;
-        if !crypto::reusable_password_stream(&bytes, password) {
+        if !crypto::reusable_password_stream(&bytes, saved_key) {
             return None;
         }
         Some(crate::model::bin_data::StoredBinData {
@@ -2184,9 +2202,8 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
                 }
             }
         };
-        let bytes = if self.encrypted {
-            let password = self.password.as_deref().unwrap_or(&[]);
-            let mut bytes = crypto::decrypt_password_stream(&raw, password);
+        let bytes = if let Some(password) = self.password {
+            let mut bytes = password.decrypt(&raw);
             if self.framed {
                 crypto::unframe_password_stream(&mut bytes);
             }
@@ -2218,11 +2235,10 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
         };
 
         let stream_compressed = self.compressed_streams.get(key).copied().unwrap_or(false);
-        let (plain, len) = if self.encrypted {
+        let (plain, len) = if let Some(password) = self.password {
             // 복호화(1:1) 후 압축 여부에 따라 길이만 센다. resolve() 는 오류·상한
             // 초과 시 빈 값을 반환하므로 길이도 0 이다.
-            let password = self.password.as_deref().unwrap_or(&[]);
-            let plain = crypto::decrypt_password_stream(&raw, password);
+            let plain = password.decrypt(&raw);
             let len = if stream_compressed {
                 match cfb_reader::decompressed_len_capped(
                     &plain,
@@ -2252,7 +2268,7 @@ impl crate::model::bin_data::BinDataResolver for Hwp5BinResolver {
 
         // resolve() 의 OLE size prefix strip 을 선두 12바이트만 해제해 미러링한다.
         if len >= 12 && self.ole_streams.contains(key) {
-            let head = if self.encrypted && !stream_compressed {
+            let head = if self.password.is_some() && !stream_compressed {
                 plain.get(..12).map(<[u8]>::to_vec).unwrap_or_default()
             } else {
                 cfb_reader::decompress_stream_prefix(&plain, 12)
@@ -2279,7 +2295,7 @@ fn load_bin_data_content(
     compressed: bool,
     encrypted: bool,
     framed: bool,
-    password: Option<&[u8]>,
+    password: Option<Hwp5Key>,
 ) -> Vec<BinDataContent> {
     use crate::model::bin_data::BinDataType;
 
@@ -2310,9 +2326,8 @@ fn load_bin_data_content(
                 cfb: std::sync::Mutex::new(reader),
                 ole_streams,
                 compressed_streams,
-                encrypted,
                 framed,
-                password: password.map(|p| p.to_vec()),
+                password,
             })),
             Err(e) => {
                 // 리졸버를 못 열면 지연 로딩 불가 — 기존처럼 즉시 로드로 폴백한다.
@@ -2375,7 +2390,7 @@ fn load_bin_data_content(
                 // 암호 문서: 복호화+압축해제. 그 외: 압축 해제 시도 (실패 시 원본).
                 let mut decompressed = if encrypted {
                     let pwd = password.unwrap();
-                    match crypto::decrypt_password_protected_limited(
+                    match crypto::decrypt_with_key_limited(
                         &data,
                         pwd,
                         stream_compressed,
@@ -3738,11 +3753,18 @@ mod tests {
         let encrypted = crypto::encrypt_password_stream_for_test(&compressed, PASSWORD);
 
         assert!(
-            decode_encrypted_stream_limited(&encrypted, PASSWORD, true, 1024).is_none(),
+            decode_encrypted_stream_limited(&encrypted, Hwp5Key::new(PASSWORD), true, 1024)
+                .is_none(),
             "압축 해제 결과가 상한을 넘으면 materialize하지 않아야 함"
         );
         assert_eq!(
-            decode_encrypted_stream_limited(&encrypted, PASSWORD, true, plaintext.len()).unwrap(),
+            decode_encrypted_stream_limited(
+                &encrypted,
+                Hwp5Key::new(PASSWORD),
+                true,
+                plaintext.len()
+            )
+            .unwrap(),
             plaintext
         );
     }

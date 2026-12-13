@@ -117,32 +117,71 @@ impl std::fmt::Display for PasswordCryptoError {
 
 impl std::error::Error for PasswordCryptoError {}
 
-/// HWP5 비밀번호에서 AES-128 키를 유도한다.
-fn derive_hwp5_key(password: &[u8]) -> [u8; 16] {
-    let mut input = vec![0_u8; password.len() * 2];
-    for (index, &byte) in password.iter().enumerate() {
-        let previous = if index == 0 {
-            0xec
-        } else {
-            password[index - 1]
+/// DocInfo에서 확인한 키를 본문과 나중에 읽을 그림에도 그대로 쓴다.
+/// 암호를 기록하거나 디버그 출력에 키를 노출하지 않는다.
+#[derive(Clone, Copy)]
+pub struct Hwp5Key([u8; 16]);
+
+impl Hwp5Key {
+    /// Mac 한글 12.30은 UTF-16 코드 단위의 상위·하위 바이트 중 0인 자리를
+    /// 직전 단위의 마지막 바이트를 한 비트 돌린 값으로 채운다. '가'는 아래가 0이다.
+    pub fn new(password: &[u8]) -> Self {
+        let Ok(text) = std::str::from_utf8(password) else {
+            return Self::legacy(password);
         };
-        input[index * 2] = previous.rotate_left(1);
-        input[index * 2 + 1] = byte;
+        let mut input = Vec::with_capacity(password.len() * 2);
+        let mut previous = 0xec_u8;
+        for unit in text.encode_utf16() {
+            let padding = previous.rotate_left(1);
+            let pair = unit.to_be_bytes().map(|b| {
+                let mask = (u16::from(b).wrapping_sub(1) >> 8) as u8;
+                b | (padding & mask)
+            });
+            input.extend_from_slice(&pair);
+            previous = pair[1];
+        }
+        Self::from_input(&input)
     }
-    let digest = Sha1::digest(input);
-    let mut key = [0_u8; 16];
-    key.copy_from_slice(&digest[..16]);
-    key
+
+    /// 이전 쓱싹의 문서와 개인 정보 보호 필드는 UTF-8 바이트마다 한 쌍을 쓴다.
+    pub fn legacy(password: &[u8]) -> Self {
+        let mut input = Vec::with_capacity(password.len() * 2);
+        let mut previous = 0xec_u8;
+        for &byte in password {
+            input.extend_from_slice(&[previous.rotate_left(1), byte]);
+            previous = byte;
+        }
+        Self::from_input(&input)
+    }
+
+    fn from_input(input: &[u8]) -> Self {
+        let mut key = [0_u8; 16];
+        key.copy_from_slice(&Sha1::digest(input)[..16]);
+        Self(key)
+    }
+
+    /// 그림 암호문을 다시 쓰기 전에 새 저장 키와 전체를 대조한다.
+    pub fn matches(self, other: Self) -> bool {
+        u128::from_ne_bytes(self.0) == u128::from_ne_bytes(other.0)
+    }
+
+    pub fn encrypt(self, plaintext: &[u8]) -> Vec<u8> {
+        hwp5_transform(plaintext, &self.0, true)
+    }
+
+    pub fn decrypt(self, ciphertext: &[u8]) -> Vec<u8> {
+        hwp5_transform(ciphertext, &self.0, false)
+    }
 }
 
 /// HWP5 EncryptVersion 4 stream을 복호화한다.
 pub fn decrypt_hwp5_stream(ciphertext: &[u8], password: &[u8]) -> Vec<u8> {
-    hwp5_transform(ciphertext, password, false)
+    Hwp5Key::new(password).decrypt(ciphertext)
 }
 
 /// HWP5 EncryptVersion 4 stream을 암호화한다.
 pub fn encrypt_hwp5_stream(plaintext: &[u8], password: &[u8]) -> Vec<u8> {
-    hwp5_transform(plaintext, password, true)
+    Hwp5Key::new(password).encrypt(plaintext)
 }
 
 // AES 백엔드가 병렬 처리용 라운드 키를 매번 준비하지 않도록 스트림 전체에서 한 번만 연다.
@@ -203,7 +242,7 @@ fn hwp5_encrypt_batch<'a>(
             hwp5_memo_remember(self.id, self.data);
         }
     }
-    let key = derive_hwp5_key(password);
+    let key = Hwp5Key::new(password).0;
     let mut large = Vec::new();
     for data in streams {
         if data.len() < HWP5_MEMO_MIN_BYTES {
@@ -331,22 +370,20 @@ fn hwp5_memo_remember(id: [u8; 32], ciphertext: &[u8]) {
     });
 }
 
-fn hwp5_transform(input: &[u8], password: &[u8], encrypt: bool) -> Vec<u8> {
+fn hwp5_transform(input: &[u8], key: &[u8; 16], encrypt: bool) -> Vec<u8> {
     // 영 IV의 1비트 CFB는 매 비트에 앞 암호문이 필요하다. 같은 키·평문의
     // 암호문은 늘 같으므로, 연 문서에서 풀었거나 앞서 저장한 큰 stream(그림 등)은 그 암호문을 다시 쓴다.
-    let key = derive_hwp5_key(password);
-    let memo_id =
-        (encrypt && input.len() >= HWP5_MEMO_MIN_BYTES).then(|| hwp5_memo_id(&key, input));
+    let memo_id = (encrypt && input.len() >= HWP5_MEMO_MIN_BYTES).then(|| hwp5_memo_id(key, input));
     if let Some(id) = &memo_id {
         if let Some(hit) = HWP5_MEMO.with(|memo| memo.borrow().ciphertexts.get(id).cloned()) {
             return hit;
         }
     }
-    let output = hwp5_transform_bits(input, &key, encrypt);
+    let output = hwp5_transform_bits(input, key, encrypt);
     if input.len() >= HWP5_MEMO_MIN_BYTES {
         match memo_id {
             Some(id) => hwp5_memo_remember(id, &output),
-            None => hwp5_memo_remember(hwp5_memo_id(&key, &output), input),
+            None => hwp5_memo_remember(hwp5_memo_id(key, &output), input),
         }
     }
     output
@@ -1360,7 +1397,7 @@ mod tests {
 
         // 같은 입력을 두 경로로 처리해 블록 경계 전후의 암호문까지 비교한다.
         for password in [b"helloworld".as_slice(), "문서 암호".as_bytes()] {
-            let cipher = Aes128::new_from_slice(&derive_hwp5_key(password)).unwrap();
+            let cipher = Aes128::new_from_slice(&Hwp5Key::new(password).0).unwrap();
             for size in [0, 1, 15, 16, 17, 257, HWP5_MEMO_MIN_BYTES + 1] {
                 let plain: Vec<_> = (0..size).map(|i| (i * 73) as u8).collect();
                 let encrypted = hwp5_single_block(&plain, &cipher, true);
@@ -1372,7 +1409,7 @@ mod tests {
 
     #[test]
     fn hwp5_shared_backend_keeps_feedback_separate_across_streams_and_tails() {
-        let cipher = Aes128::new(&derive_hwp5_key(b"feedback").into());
+        let cipher = Aes128::new(&Hwp5Key::new(b"feedback").0.into());
         let plain: Vec<_> = (0..97).map(|i| (i * 19) as u8).collect();
         let encrypted = hwp5_single_block(&plain, &cipher, true);
         with_hwp5_blocks(&cipher, |transform| {
@@ -1401,7 +1438,7 @@ mod tests {
         plain.extend_from_within(0..12);
         plain.extend_from_within(6..7);
         for password in [b"batch-1", b"batch-2"] {
-            let cipher = Aes128::new(&derive_hwp5_key(password).into());
+            let cipher = Aes128::new(&Hwp5Key::new(password).0.into());
             let expected: Vec<_> = plain
                 .iter()
                 .map(|s| hwp5_single_block(s, &cipher, true))
@@ -1419,7 +1456,7 @@ mod tests {
 
     #[test]
     fn hwp5_remembered_ciphertext_matches_fresh_encryption() {
-        let key = derive_hwp5_key(b"password");
+        let key = Hwp5Key::new(b"password").0;
         // 큰 그림 stream: 처음 암호화한 결과와 기억에서 꺼낸 결과가 새로 계산한 값과 같다.
         let picture: Vec<u8> = (0..HWP5_MEMO_MIN_BYTES * 2)
             .map(|index| (index * 31 % 251) as u8)

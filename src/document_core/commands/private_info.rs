@@ -81,7 +81,7 @@ fn build_command(original: &[u16], password: &str, mark: char) -> String {
     let mut bytes: Vec<u8> = plain.iter().flat_map(|u| u.to_le_bytes()).collect();
     // 한컴 CHncEncryption::EncryptBuffer처럼 0으로 8바이트, 다시 16바이트 배수까지 채운다.
     bytes.resize(bytes.len().div_ceil(16) * 16, 0);
-    let cipher = crate::password_crypto::encrypt_hwp5_stream(&bytes, password.as_bytes());
+    let cipher = crate::password_crypto::Hwp5Key::legacy(password.as_bytes()).encrypt(&bytes);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&cipher);
     // 한컴 HncAsciiToBase64는 72글자마다 줄을 바꾼다.
     let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 72);
@@ -204,7 +204,7 @@ fn decrypt_command(command: &str, password: &str) -> Option<Vec<u16>> {
     let cipher = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .ok()?;
-    let plain = crate::password_crypto::decrypt_hwp5_stream(&cipher, password.as_bytes());
+    let plain = crate::password_crypto::Hwp5Key::legacy(password.as_bytes()).decrypt(&cipher);
     let mut text: Vec<u16> = plain
         .chunks_exact(2)
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
@@ -624,6 +624,21 @@ mod tests {
         assert_eq!(
             command_item(&command, "EncryptLength").as_deref(),
             Some("96")
+        );
+        // 문서 암호 표기가 바뀌어도 기존 개인 정보 보호 필드의 암호문은 유지한다.
+        let korean = build_command(&original, "테스트1234", '*');
+        assert_eq!(
+            command_item(&korean, "EncryptString")
+                .unwrap()
+                .replace('\n', ""),
+            concat!(
+                "TJ4jNslx/CNPvBKotA816m4uejX1k/HxGYh/7Wx40F5zXoY4FUkwEoLe4vaUJSj1",
+                "YAwaWvw7fi5XwxkPxts/UMOjVUJr4TgGuRRRw8oXP4kU9k0v1AiJeTkjiykxaooC"
+            )
+        );
+        assert_eq!(
+            decrypt_command(&korean, "테스트1234").as_ref(),
+            Some(&original)
         );
         assert_eq!(decrypt_command(&command, "secret1"), Some(original));
         assert_eq!(decrypt_command(&command, "wrong!"), None);
