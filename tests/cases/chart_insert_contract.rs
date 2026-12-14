@@ -572,6 +572,16 @@ fn insert_chart_variants_keep_their_kind_and_data() {
         ("scatter-line", "scatter", r#"scatterStyle val="line""#),
         ("stock-hlc", "stock", "<c:hiLowLines"),
         ("stock-ohlc", "stock", "<c:upDownBars"),
+        ("area-stacked", "area", r#"grouping val="stacked""#),
+        ("area-percent", "area", r#"grouping val="percentStacked""#),
+        ("doughnut", "doughnut", "<c:holeSize"),
+        ("doughnut-exploded", "doughnut", "<c:explosion"),
+        ("bubble", "bubble", "<c:bubbleSize"),
+        // 첫 계열(거래량)이 막대라 종류는 막대로 읽힌다.
+        ("stock-vhlc", "bar", "<c:hiLowLines"),
+        ("stock-vohlc", "bar", "<c:upDownBars"),
+        ("radar-marker", "radar", r#"radarStyle val="marker""#),
+        ("radar-filled", "radar", r#"radarStyle val="filled""#),
     ] {
         let mut core = blank();
         let empty = core.render_page_svg_native(0).unwrap();
@@ -620,5 +630,65 @@ fn insert_chart_variants_keep_their_kind_and_data() {
             assert_eq!(again["plot"], plot, "{kind}");
             assert_eq!(again["series"], edits["series"], "{kind}");
         }
+    }
+}
+
+/// 삽입한 차트의 SVG 조각(`hwp-ooxml-chart` 묶음 안).
+fn inserted_chart_svg(kind: &str, edits: &str) -> String {
+    let mut core = blank();
+    let result = json(&core.insert_chart_native(0, 0, 0, kind, edits, "").unwrap());
+    assert_eq!(result["ok"], true, "{kind}: {result}");
+    let svg = core.render_page_svg_native(0).unwrap();
+    let start = svg.find("hwp-ooxml-chart").expect("차트 묶음");
+    svg[start..].to_string()
+}
+
+/// 새 종류는 한컴 12.30 Mac 인쇄본과 같은 도형으로 그린다 — 예전에는 막대·원형으로 대신 그렸다.
+#[test]
+fn inserted_gallery_kinds_draw_their_own_shapes() {
+    let default = |kind: &str| inserted_chart_svg(kind, "");
+    let count = |svg: &str, needle: &str| svg.matches(needle).count();
+
+    // 100% 기준 누적 영역은 축이 100%에서 끝난다.
+    assert!(default("area-percent").contains(">100%<"));
+    // 거품은 계열 둘 × 점 셋이고 범례 원 둘이 더 있다.
+    assert_eq!(count(&default("bubble"), "<circle "), 8);
+    // 방사형은 원이나 막대가 아니라 꼭짓점을 잇는 다각형이다.
+    let (marker, filled) = (default("radar-marker"), default("radar-filled"));
+    assert_ne!(marker, filled);
+    assert_eq!(count(&marker, "<circle "), 0);
+    // 도넛은 조각마다 바깥 호와 안쪽 호를 갖는다.
+    let doughnut = default("doughnut");
+    assert!(
+        doughnut
+            .split("<path ")
+            .filter(|path| count(path, " A") >= 2)
+            .count()
+            >= 4
+    );
+    // 거래량 주식형은 거래량 막대와 고저선을 함께 그린다.
+    for kind in ["stock-vhlc", "stock-vohlc"] {
+        assert_eq!(count(&default(kind), "hwp-stock-hilow"), 4, "{kind}");
+    }
+}
+
+/// 세로 값축 끝 눈금은 최댓값에 0.2칸 안으로 붙을 때만 한 칸 더 간다(한컴 12.30 Mac 인쇄본).
+#[test]
+fn vertical_axis_adds_a_step_only_near_its_end() {
+    let top = |kind: &str, max: &str| {
+        let edits = serde_json::json!({
+            "structure": true,
+            "labels": ["항목 1", "항목 2", "항목 3"],
+            "series": [{"name": "A", "values": ["3", max, "4.5"]}],
+        });
+        let svg = inserted_chart_svg(kind, &edits.to_string());
+        svg.split('>')
+            .filter_map(|part| part.split('<').next()?.trim().parse::<f64>().ok())
+            .fold(f64::MIN, f64::max)
+    };
+    for kind in ["column", "line", "area"] {
+        assert_eq!(top(kind, "7.5"), 8.0, "{kind}");
+        assert_eq!(top(kind, "7.7"), 10.0, "{kind}");
+        assert_eq!(top(kind, "9.5"), 10.0, "{kind}");
     }
 }

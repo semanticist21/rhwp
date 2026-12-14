@@ -529,20 +529,20 @@ fn test_parse_combo_grouping_no_cross_contamination() {
 
 #[test]
 fn test_parse_line_marker_flag() {
-    // plot 레벨 <c:marker val="1"/> → true / "0"·부재 → false
+    // plot 레벨 <c:marker val="1"/>·부재 → true(한컴 Print 는 표식을 그린다) / "0" → false
     let c1 = parse_chart_xml(line_xml("standard", Some("1")).as_bytes()).expect("parse OK");
     assert!(c1.line_markers);
     let c0 = parse_chart_xml(line_xml("standard", Some("0")).as_bytes()).expect("parse OK");
     assert!(!c0.line_markers);
     let cn = parse_chart_xml(line_xml("standard", None).as_bytes()).expect("parse OK");
-    assert!(!cn.line_markers);
+    assert!(cn.line_markers);
 }
 
 #[test]
 fn test_parse_series_marker_ignored() {
     // 계열 내부 <c:marker>(val 없음, symbol/size 래퍼)는 line_markers에 무영향.
-    // line_xml은 계열 내부 marker를 항상 포함 — plot 레벨 부재 시 false 유지.
-    let c = parse_chart_xml(line_xml("stacked", None).as_bytes()).expect("parse OK");
+    // line_xml은 계열 내부 marker를 항상 포함한다.
+    let c = parse_chart_xml(line_xml("stacked", Some("0")).as_bytes()).expect("parse OK");
     assert!(!c.line_markers);
     // scatterChart 내부의 <c:marker val="1"/>도 무영향 (Line plot 게이트)
     let xml = r#"<?xml version="1.0"?><c:chartSpace xmlns:c="x" xmlns:a="y"><c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:xVal><c:numCache><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache></c:xVal><c:yVal><c:numCache><c:pt idx="0"><c:v>2</c:v></c:pt></c:numCache></c:yVal></c:ser><c:marker val="1"/></c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#;

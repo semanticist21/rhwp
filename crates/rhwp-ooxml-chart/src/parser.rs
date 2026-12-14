@@ -11,7 +11,7 @@
 
 use super::{
     BarGrouping, LegendPos, OfPieInfo, OfPieSplitType, OfPieType, OoxmlChart, OoxmlChartType,
-    OoxmlSeries, ScatterStyle, SeriesMarker, View3D,
+    OoxmlSeries, RadarStyle, ScatterStyle, SeriesMarker, View3D,
 };
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -77,8 +77,9 @@ struct ParseState {
     cat_lvl: Option<usize>,
     cat_pt_idx: usize,
     in_val: bool,
-    in_x_val: bool, // c:xVal (분산형 X 값)
-    in_y_val: bool, // c:yVal (분산형 Y 값)
+    in_x_val: bool,       // c:xVal (분산형 X 값)
+    in_y_val: bool,       // c:yVal (분산형 Y 값)
+    in_bubble_size: bool, // c:bubbleSize (거품형 크기)
     in_chart_title: bool,
     in_v: bool,
     in_a_t: bool,
@@ -254,6 +255,7 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
             st.cur_plot_series_start = chart.series.len();
         }
         b"lineChart" => {
+            chart.line_markers = true;
             if chart.chart_type == OoxmlChartType::Unknown {
                 chart.chart_type = OoxmlChartType::Line;
             }
@@ -301,6 +303,36 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
         b"scatterChart" => {
             // 분산형 — (x,y) 쌍, 2개 수치축(C1b #1660).
             chart.chart_type = OoxmlChartType::Scatter;
+            st.cur_plot_type = Some(OoxmlChartType::Scatter);
+            st.cur_plot_ax_ids.clear();
+            st.cur_plot_series_start = chart.series.len();
+        }
+        b"areaChart" | b"area3DChart" => {
+            // 입체 영역형은 평면으로 근사한다. lineChart처럼 콤보의 주 타입은 덮지 않는다.
+            if chart.chart_type == OoxmlChartType::Unknown {
+                chart.chart_type = OoxmlChartType::Area;
+            }
+            st.cur_plot_type = Some(OoxmlChartType::Area);
+            st.cur_plot_ax_ids.clear();
+            st.cur_plot_series_start = chart.series.len();
+        }
+        b"radarChart" => {
+            chart.chart_type = OoxmlChartType::Radar;
+            st.cur_plot_type = Some(OoxmlChartType::Radar);
+            st.cur_plot_ax_ids.clear();
+            st.cur_plot_series_start = chart.series.len();
+        }
+        b"doughnutChart" => {
+            // holeSize 요소가 없으면 OOXML 기본 10%. 있으면 아래 arm이 덮는다.
+            chart.chart_type = OoxmlChartType::Pie;
+            chart.doughnut_hole = Some(10.0);
+            st.cur_plot_type = Some(OoxmlChartType::Pie);
+            st.cur_plot_ax_ids.clear();
+            st.cur_plot_series_start = chart.series.len();
+        }
+        b"bubbleChart" => {
+            chart.chart_type = OoxmlChartType::Scatter;
+            chart.bubble_scale = Some(100.0);
             st.cur_plot_type = Some(OoxmlChartType::Scatter);
             st.cur_plot_ax_ids.clear();
             st.cur_plot_series_start = chart.series.len();
@@ -412,6 +444,45 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
                 };
             }
         }
+        b"radarStyle" => {
+            chart.radar_style = match attr_val(e, "val").as_deref() {
+                Some("marker") => RadarStyle::Marker,
+                Some("filled") => RadarStyle::Filled,
+                _ => RadarStyle::Standard,
+            };
+        }
+        b"smooth" => {
+            if let Some(ser) = st.cur_series.as_mut() {
+                // CT_Boolean — val 을 생략하면 참이다.
+                ser.smooth = Some(!matches!(
+                    attr_val(e, "val").as_deref(),
+                    Some("0" | "false")
+                ));
+            }
+        }
+        b"holeSize" => {
+            if let (Some(hole), Some(v)) = (chart.doughnut_hole.as_mut(), attr_f64(e)) {
+                *hole = v;
+            }
+        }
+        b"firstSliceAng" => {
+            if let Some(v) = attr_f64(e).filter(|v| v.is_finite()) {
+                chart.first_slice_angle = v;
+            }
+        }
+        b"bubbleScale" => {
+            if let (Some(scale), Some(v)) = (chart.bubble_scale.as_mut(), attr_f64(e)) {
+                *scale = v;
+            }
+        }
+        b"sizeRepresents" => {
+            chart.bubble_size_is_width = attr_val(e, "val").as_deref() == Some("w");
+        }
+        b"crossBetween" => {
+            if let Some(val) = attr_val(e, "val") {
+                chart.cross_mid_cat.get_or_insert(val == "midCat");
+            }
+        }
         b"ofPieType" => {
             if let (Some(of), Some(val)) = (chart.of_pie.as_mut(), attr_val(e, "val")) {
                 if val == "bar" {
@@ -472,6 +543,7 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
                 match st.cur_plot_type {
                     Some(OoxmlChartType::Column | OoxmlChartType::Bar) => chart.grouping = g,
                     Some(OoxmlChartType::Line) => chart.line_grouping = g,
+                    Some(OoxmlChartType::Area) => chart.area_grouping = g,
                     _ => {}
                 }
             }
@@ -546,6 +618,7 @@ fn handle_start(e: &quick_xml::events::BytesStart, chart: &mut OoxmlChart, st: &
         b"val" => st.in_val = true,
         b"xVal" => st.in_x_val = true,
         b"yVal" => st.in_y_val = true,
+        b"bubbleSize" => st.in_bubble_size = true,
         b"title" => {
             st.in_chart_title = true;
             // C1c #1882 갭①: 요소 존재만 기록 (텍스트 유무는 chart.title이 담당 —
@@ -811,6 +884,8 @@ fn handle_end(name: &[u8], chart: &mut OoxmlChart, st: &mut ParseState) {
                     }
                 } else if st.in_x_val {
                     ser.x_values.push(text.parse::<f64>().unwrap_or(0.0));
+                } else if st.in_bubble_size {
+                    ser.bubble_sizes.push(text.parse::<f64>().unwrap_or(0.0));
                 }
             }
         }
@@ -850,6 +925,7 @@ fn handle_end(name: &[u8], chart: &mut OoxmlChart, st: &mut ParseState) {
         b"marker" => st.in_marker = false,
         b"xVal" => st.in_x_val = false,
         b"yVal" => st.in_y_val = false,
+        b"bubbleSize" => st.in_bubble_size = false,
         b"title" => st.in_chart_title = false,
         b"ser" => {
             if let Some(ser) = st.cur_series.take() {
@@ -902,7 +978,8 @@ fn handle_end(name: &[u8], chart: &mut OoxmlChart, st: &mut ParseState) {
             }
         }
         b"barChart" | b"lineChart" | b"pieChart" | b"bar3DChart" | b"pie3DChart"
-        | b"ofPieChart" | b"scatterChart" | b"stockChart" | b"line3DChart" => {
+        | b"ofPieChart" | b"scatterChart" | b"stockChart" | b"line3DChart" | b"areaChart"
+        | b"area3DChart" | b"radarChart" | b"doughnutChart" | b"bubbleChart" => {
             // plot 종료 — 이 plot에 속한 시리즈에 axIds 복사
             let start = st.cur_plot_series_start;
             for ser in chart.series.iter_mut().skip(start) {

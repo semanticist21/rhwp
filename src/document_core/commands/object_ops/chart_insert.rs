@@ -133,6 +133,48 @@ const TEMPLATES: &[(&str, &[u8])] = &[
         "stock-ohlc",
         include_bytes!("chart_templates/stock-ohlc.ole.deflate"),
     ),
+    // 아래는 한컴 12.30 Mac 갤러리에서 넣어 저장한 저장소다.
+    // 누적·100% 기준 누적 영역형
+    (
+        "area-stacked",
+        include_bytes!("chart_templates/area-stacked.ole.deflate"),
+    ),
+    (
+        "area-percent",
+        include_bytes!("chart_templates/area-percent.ole.deflate"),
+    ),
+    // 도넛형·쪼개진 도넛형
+    (
+        "doughnut",
+        include_bytes!("chart_templates/doughnut.ole.deflate"),
+    ),
+    (
+        "doughnut-exploded",
+        include_bytes!("chart_templates/doughnut-exploded.ole.deflate"),
+    ),
+    // 거품형
+    (
+        "bubble",
+        include_bytes!("chart_templates/bubble.ole.deflate"),
+    ),
+    // 거래량-고가-저가-종가·거래량-시가-고가-저가-종가 주식형
+    (
+        "stock-vhlc",
+        include_bytes!("chart_templates/stock-vhlc.ole.deflate"),
+    ),
+    (
+        "stock-vohlc",
+        include_bytes!("chart_templates/stock-vohlc.ole.deflate"),
+    ),
+    // 표식이 있는·채워진 방사형
+    (
+        "radar-marker",
+        include_bytes!("chart_templates/radar-marker.ole.deflate"),
+    ),
+    (
+        "radar-filled",
+        include_bytes!("chart_templates/radar-filled.ole.deflate"),
+    ),
 ];
 
 fn template_cfb(kind: &str) -> Result<Vec<u8>, HwpError> {

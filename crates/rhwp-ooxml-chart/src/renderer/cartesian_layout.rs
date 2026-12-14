@@ -111,9 +111,7 @@ impl ValueScale {
         } else {
             0
         };
-        let percent = chart.grouping == BarGrouping::PercentStacked
-            || (chart.chart_type == OoxmlChartType::Line
-                && chart.line_grouping == BarGrouping::PercentStacked);
+        let percent = plot_grouping(chart) == BarGrouping::PercentStacked;
         (0..=steps)
             .map(|i| {
                 let value = self.min + i as f64 * self.step;
@@ -150,36 +148,45 @@ fn positive_axis_floor(data_min: f64, max: f64) -> Option<f64> {
     }
 }
 
-/// 바닥값을 정한 양수 축은 최댓값 아래로 이 칸 수보다 적게 남으면 한 칸 더 내린다.
-/// 데스크톱 한컴 2020 Print 에서 남는 칸이 3.2 이면 내리고(9.6,10.1→8~10.5)
-/// 3.4 이면 그대로 둔다(9.7,10.2→8.5~10.5).
+/// 5 단위(0.5·5·50…) 축은 시작 눈금이 바닥값에 0.2칸 이내로 붙고 최댓값 아래로 이 칸 수보다
+/// 적게 남으면 한 칸 더 내린다. 한컴 2020·12.30 Mac Print 마흔 벌에서 9.5,9.8·9.6,10.1→8,
+/// 95,98→80 은 내리고 9.7,10.2·9.6,9.95→8.5, 85,98→75 와 1·2 단위(19,20→17)는 그대로다.
 const FLOOR_MIN_STEPS_BELOW_MAX: f64 = 3.3;
 
-/// 주어진 단위로 만든 자동 축. `floor` 가 있으면 그 값에서, 없으면 0(또는 음수 최솟값)에서 시작한다.
-fn scale_with_step(floor: Option<f64>, min: f64, max: f64, span: f64, step: f64) -> ValueScale {
-    if let Some(floor) = floor {
-        let top = (max / step - 1e-9).ceil() * step;
-        let bottom = (floor / step + 1e-9).floor() * step;
-        let lowest = ((max - step * FLOOR_MIN_STEPS_BELOW_MAX) / step + 1e-9).floor() * step;
-        return ValueScale {
-            min: bottom.min(lowest),
-            max: if top - max <= step * (0.2 + 1e-9) {
-                top + step
-            } else {
-                top
-            },
-            step,
-        };
+/// `value` 를 바깥쪽 눈금까지 올린다. 눈금이 값에 단위의 0.2 이내로 붙으면 한 칸 더 둔다.
+///
+/// 한컴 12.30 Mac Print(막대·꺾은선·영역·방사·분산·주식형 같은 값) 실측:
+/// 7.5→8, 7.7→10, 5.6→8(2 단위), 9.5→10, 95→100, 99→150, 55→60, 59→80, -9.5→-15(5 단위).
+fn outer_tick(value: f64, step: f64) -> f64 {
+    let top = (value / step - 1e-9).ceil() * step;
+    if top - value <= step * (0.2 + 1e-9) {
+        top + step
+    } else {
+        top
     }
-    let padding = span * 0.1;
-    ValueScale {
-        min: if min < 0.0 {
-            ((min - padding) / step).floor() * step
+}
+
+/// 주어진 단위로 만든 자동 축. `floor` 가 있으면 그 값에서, 없으면 0(또는 음수 최솟값)에서 시작한다.
+fn scale_with_step(floor: Option<f64>, min: f64, max: f64, step: f64) -> ValueScale {
+    let min = if let Some(floor) = floor {
+        let bottom = (floor / step + 1e-9).floor() * step;
+        let fives = (step.log10().rem_euclid(1.0) - 5.0_f64.log10()).abs() < 1e-6;
+        let tight = floor - bottom <= step * (0.2 + 1e-9)
+            && max - bottom < step * FLOOR_MIN_STEPS_BELOW_MAX;
+        if fives && tight {
+            bottom - step
         } else {
-            0.0
-        },
+            bottom
+        }
+    } else if min < 0.0 {
+        -outer_tick(-min, step)
+    } else {
+        0.0
+    };
+    ValueScale {
+        min,
         max: if max > 0.0 {
-            ((max + padding) / step).ceil() * step
+            outer_tick(max, step)
         } else {
             0.0
         },
@@ -209,8 +216,7 @@ fn nice_steps(span: f64) -> impl Iterator<Item = f64> {
 /// 데스크톱 한컴 2020 Print 에서 2.9,3 은 그림 너비 262px 에서 0.1(0.05 이면 간격/숫자 1.12배),
 /// 315px 에서 0.05(1.35배), 4.65~4.95 는 281px 에서 0.1(1.73배)이다.
 /// `data_min` 은 0으로 내리기 전의 원 최솟값이다. 값이 몰린 양수 축은
-/// [`positive_axis_floor`] 에서 시작하고, 끝은 올린 눈금이 최댓값에 단위의 0.2 이내로
-/// 붙을 때만 한 칸 더 둔다(4.65,4.95→4~5, 98,99→85~105).
+/// [`positive_axis_floor`] 에서 시작하고, 끝은 [`outer_tick`] 이 정한다(4.65,4.95→4~5, 98,99→85~105).
 fn automatic_scale(
     data_min: f64,
     min: f64,
@@ -233,13 +239,13 @@ fn automatic_scale(
             .floor()
             .clamp(3.0, 10.0);
         return nice_steps(span)
-            .map(|step| scale_with_step(floor, min, max, span, step))
+            .map(|step| scale_with_step(floor, min, max, step))
             .find(|scale| (scale.max - scale.min) / scale.step <= limit + 1e-9)
             .unwrap_or_else(|| ValueScale::from_tuple((min, max, span)));
     }
     if floor.is_some() {
         return nice_steps(span)
-            .map(|step| scale_with_step(floor, min, max, span, step))
+            .map(|step| scale_with_step(floor, min, max, step))
             .find(|scale| {
                 let count = ((scale.max - scale.min) / scale.step).round();
                 count <= 10.0
@@ -255,11 +261,63 @@ fn automatic_scale(
         .map(|n| n * magnitude)
         .find(|n| *n > raw_step * (1.0 + 1e-9))
         .unwrap_or(magnitude * 20.0);
-    scale_with_step(None, min, max, span, step)
+    scale_with_step(None, min, max, step)
 }
 
 /// 0이 아닌 값에서 시작하는 가로 값축의 눈금 간격 / 가장 넓은 눈금 숫자 너비의 하한.
 const HORIZONTAL_LABEL_PITCH: f64 = 1.25;
+
+/// 거품형 한 축. 늘 0 에서 시작하고 가장 큰 거품이 플롯 안에 들어올 만큼 끝을 늘린다.
+///
+/// 늘리는 비율은 10% + 반지름/(축 길이-반지름) 이다(한컴 12.30 Mac Print 아홉 벌 실측, 플롯 334×150px:
+/// 가로 2.4→3, 2.6→3.5, 3→3.5, 10→12, 55→70, 세로 3.7→5, 4.4→6, 5→8, 20→25, 95→150). 늘린 값은
+/// 눈금까지 올리기만 하고 [`outer_tick`] 의 여유 칸을 더하지 않는다.
+fn bubble_scale(
+    values: impl Iterator<Item = f64>,
+    length: f64,
+    other: f64,
+    font: f64,
+    vertical: bool,
+) -> ValueScale {
+    let (_, min, max) = value_bounds(values);
+    let radius = length.min(other).max(0.0) * BUBBLE_MAX_DIAMETER / 2.0;
+    let grow = 1.1 + radius / (length - radius).max(f64::EPSILON);
+    let (min, max) = (min * grow, max * grow);
+    let span = (max - min).max(f64::EPSILON);
+    let build = |step: f64| ValueScale {
+        min: (min / step + 1e-9).floor() * step,
+        max: (max / step - 1e-9).ceil() * step,
+        step,
+    };
+    let line = axis_line_height(font);
+    if vertical {
+        let limit = (length.abs() / (line * 1.5)).floor().clamp(3.0, 10.0);
+        return nice_steps(span)
+            .map(build)
+            .find(|scale| (scale.max - scale.min) / scale.step <= limit + 1e-9)
+            .unwrap_or_else(|| ValueScale::from_tuple((min, max, span)));
+    }
+    let budget = (1.0 + (length.abs() / (line * 2.0)).round()).clamp(3.0, 10.0);
+    nice_steps(span)
+        .find(|step| *step > span / budget * (1.0 + 1e-9))
+        .map(build)
+        .unwrap_or_else(|| ValueScale::from_tuple((min, max, span)))
+}
+
+/// 방사형 값축 — 중심에서 꼭짓점까지를 세로 값축과 같은 규칙으로 나눈다
+/// (반지름 65px 에서 세 칸까지: 4.5→6, 5.8→10, 95→150, 19~20→16~22).
+pub(super) fn radial_scale(chart: &OoxmlChart, radius: f64) -> ValueScale {
+    let (min, max) = raw_value_bounds(chart.series.iter());
+    automatic_scale(
+        raw_data_min(chart.series.iter()),
+        min,
+        max,
+        radius,
+        label_font_px(chart),
+        true,
+        &|_| 0.0,
+    )
+}
 
 /// 3D 세로 축은 최대 다섯 칸을 두고 큰 글줄에는 더 성긴 단위를 고른다.
 /// 묶은 막대의 원래 최댓값이 눈금에 닿으면 그 범위를 유지하되 두 칸은 확보한다.
@@ -338,13 +396,27 @@ impl ChartScales {
         let label_width = |scale: ValueScale| scale.label_width(chart, 0, measure);
         let (min, max) = raw_value_bounds(chart.series.iter());
         if chart.chart_type == OoxmlChartType::Scatter {
+            let xs = || chart.series.iter().flat_map(|s| s.x_values.iter().copied());
+            let ys = || chart.series.iter().flat_map(|s| s.values.iter().copied());
+            if chart.bubble_scale.is_some() {
+                return Self {
+                    primary: bubble_scale(ys(), height, width, font, true),
+                    secondary: bubble_scale(xs(), width, height, font, false),
+                };
+            }
+            let family = chart.text_font_family.as_deref().unwrap_or("sans-serif");
+            let x_label_width = |scale: ValueScale| {
+                measure(&format_axis_num(scale.min), font, family).max(measure(
+                    &format_axis_num(scale.max),
+                    font,
+                    family,
+                ))
+            };
+            let (x_low, x_min, x_max) = value_bounds(xs());
+            let (y_low, y_min, y_max) = value_bounds(ys());
             return Self {
-                primary: ValueScale::from_tuple(scatter_range(
-                    chart.series.iter().flat_map(|s| s.values.iter().copied()),
-                )),
-                secondary: ValueScale::from_tuple(scatter_range(
-                    chart.series.iter().flat_map(|s| s.x_values.iter().copied()),
-                )),
+                primary: automatic_scale(y_low, y_min, y_max, height, font, true, &label_width),
+                secondary: automatic_scale(x_low, x_min, x_max, width, font, false, &x_label_width),
             };
         }
         let data_min = raw_data_min(chart.series.iter());
@@ -369,11 +441,7 @@ impl ChartScales {
                 chart.chart_type,
                 OoxmlChartType::Column | OoxmlChartType::Bar
             );
-            let grouping = if chart.chart_type == OoxmlChartType::Line {
-                chart.line_grouping
-            } else {
-                chart.grouping
-            };
+            let grouping = plot_grouping(chart);
             let horizontal = chart.chart_type == OoxmlChartType::Bar;
             let ticks = if horizontal {
                 HORIZONTAL_AXIS_TICKS
@@ -422,9 +490,6 @@ impl ChartScales {
                 } else {
                     automatic_3d_vertical(min, max, height, font)
                 };
-            } else if chart.chart_type == OoxmlChartType::Stock {
-                let (min, max, step) = nice_axis_no_headroom(min, max, VERTICAL_AXIS_TICKS);
-                primary = ValueScale::from_tuple((min, max + step, step));
             } else if horizontal {
                 primary = automatic_scale(data_min, min, max, length, font, false, &label_width);
             }
@@ -491,7 +556,10 @@ impl CategoryLabelLayout {
         );
         let needs_rotation = matches!(
             chart.chart_type,
-            OoxmlChartType::Column | OoxmlChartType::Line | OoxmlChartType::Stock
+            OoxmlChartType::Column
+                | OoxmlChartType::Line
+                | OoxmlChartType::Stock
+                | OoxmlChartType::Area
         ) && count > 0
             && maximum_advance + TICK_GAP * 2.0 > width / count as f64;
         let rotation_degrees = if !needs_rotation {
@@ -581,6 +649,22 @@ impl CartesianLayout {
             && !chart.is_combo()
             && !chart.has_secondary_axis;
         let pie = chart.chart_type == OoxmlChartType::Pie;
+        if chart.chart_type == OoxmlChartType::Radar {
+            // 방사형은 범주 라벨이 다각형을 둘러싼다. 축 여백 대신 테두리 안쪽 전체를 넘긴다.
+            return Self {
+                left: 0.0,
+                width: (width - legend_width).max(0.0),
+                height: (height - title_height - legend_height - FRAME_PAD).max(0.0),
+                scales: ChartScales {
+                    primary: ValueScale::from_tuple((0.0, 1.0, 1.0)),
+                    secondary: ValueScale::from_tuple((0.0, 1.0, 1.0)),
+                },
+                category: CategoryLabelLayout::new(chart, width, measure),
+                scene: None,
+            };
+        }
+        // 눈금 위에 놓은 첫·끝 범주 라벨은 플롯 밖으로 반 글줄 나간다.
+        let on_ticks = chart.categories_on_ticks();
         let raw_min = raw_value_bounds(chart.series.iter()).0;
         let crosses_inside = !horizontal
             && !chart.is_3d
@@ -623,6 +707,16 @@ impl CartesianLayout {
             } else {
                 scales.primary.label_width(chart, 0, measure) + FRAME_PAD * 1.8
             };
+            let label_overhang = if category.rotation_degrees > 0.0 {
+                font * 0.5
+            } else {
+                category.maximum_advance * 0.5
+            };
+            let needed_left = if on_ticks {
+                needed_left.max(label_overhang + FRAME_PAD * 0.6)
+            } else {
+                needed_left
+            };
             let needed_right = if chart.has_secondary_axis {
                 scales.secondary.label_width(chart, 1, measure) + FRAME_PAD * 1.8
             } else if horizontal {
@@ -633,6 +727,8 @@ impl CartesianLayout {
                 let family = chart.text_font_family.as_deref().unwrap_or("sans-serif");
                 measure(&format_num(scales.secondary.max, None), font, family) * 0.5
                     + FRAME_PAD * 1.3
+            } else if on_ticks {
+                label_overhang + FRAME_PAD * 1.3
             } else if pie {
                 font * hancom_default::PIE_RIGHT_PAD_EM
             } else if has_side_legend {

@@ -17,13 +17,17 @@
 //!   포함) + 보조 원(pie)/누적 막대(bar) + `c:serLines` 연결선.
 //! - `c:scatterChart` (분산형) — `c:xVal`/`c:yVal` (x,y) 쌍, 2개 수치축,
 //!   `c:scatterStyle`로 표식/직선/곡선 구분 (C1b #1660).
+//! - `c:bubbleChart` (거품형) — 분산형 축에 `c:bubbleSize` 원.
+//! - `c:areaChart` (영역형) — 표준/누적/백프로 누적, `c:crossBetween` 의 눈금 위 배치.
+//! - `c:radarChart` (방사형) — 선/표식/채움(`c:radarStyle`).
+//! - `c:doughnutChart` (도넛형) — 계열마다 고리 하나, 구멍(`c:holeSize`)·쪼개짐.
 //! - `c:stockChart` (주식형) — `c:hiLowLines` 고저선 + `c:upDownBars` 캔들,
 //!   계열 역할은 XML 순서 규약(3계열=고/저/종, 4계열=시/고/저/종) (C2a #2277).
 //! - **콤보 차트** (barChart + lineChart 혼합) — 시리즈별 타입 보존
 //! - **이중 Y축** (primary + secondary) — 시리즈별 축 그룹 매핑
 //!
 //! ## 범위 외
-//! - 영역형, 추세선, 애니메이션, 세밀 스타일
+//! - 표면형, 추세선, 애니메이션, 세밀 스타일
 
 /// [#4100] 값의 바이트 구간 스캐너 — 편집용. `parser` 는 손실 파서라 재방출에 쓸 수 없다.
 pub mod data;
@@ -91,8 +95,23 @@ pub struct OoxmlChart {
     /// 막대 grouping과 별도 필드인 이유: 콤보(bar+line 공존)에서 단일 필드 공유 시
     /// XML 문서 순서에 따라 상호 오염. (C1d #2129)
     pub line_grouping: BarGrouping,
-    /// 라인 plot 레벨 `<c:marker val="1"/>` — 표식(마커) 표시 여부. 계열 내부
-    /// `<c:marker>`(val 없음, symbol/size 래퍼)와 구분됨. (C1d #2129)
+    /// 영역형(areaChart) plot의 `c:grouping`. 콤보에서 다른 plot의 값과 섞이지 않게 따로 둔다.
+    pub area_grouping: BarGrouping,
+    /// 값축 `c:crossBetween` 이 `midCat` 이면 true — 범주를 칸 가운데가 아니라 눈금 위에 놓는다.
+    pub cross_mid_cat: Option<bool>,
+    /// `c:radarStyle` (선/표식/채움). 방사형 렌더러만 사용.
+    pub radar_style: RadarStyle,
+    /// 도넛형 `c:holeSize` (%). Some 이면 도넛형이며 chart_type은 Pie를 유지한다(범례·제목 규칙이 같다).
+    pub doughnut_hole: Option<f64>,
+    /// 원형·도넛형 `c:firstSliceAng` — 첫 조각이 12시에서 시계 방향으로 벌어진 각도(도).
+    pub first_slice_angle: f64,
+    /// 거품형 `c:bubbleScale` (%). Some 이면 거품형이며 chart_type은 Scatter를 유지한다(두 축이 같다).
+    pub bubble_scale: Option<f64>,
+    /// 거품형 `c:sizeRepresents val="w"` — 크기 값이 넓이가 아니라 지름에 비례한다.
+    pub bubble_size_is_width: bool,
+    /// 라인 plot 레벨 `<c:marker val>` — 표식(마커) 허용 여부. 요소가 없으면 true 다(한컴은
+    /// 표식을 그린다). 계열이 `c:symbol val="none"` 이면 이 값과 관계없이 그 계열 표식은 없다.
+    /// 계열 내부 `<c:marker>`(val 없음, symbol/size 래퍼)와 구분됨. (C1d #2129)
     pub line_markers: bool,
     /// 분산형 `c:scatterStyle` (표식/직선/곡선). scatter 렌더러만 사용. (C1b #1660)
     pub scatter_style: ScatterStyle,
@@ -350,6 +369,18 @@ impl ScatterStyle {
     }
 }
 
+/// 방사형 표현 방식 (`c:radarStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RadarStyle {
+    /// 선만.
+    #[default]
+    Standard,
+    /// 선 + 표식.
+    Marker,
+    /// 채운 다각형.
+    Filled,
+}
+
 /// 차트 종류
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum OoxmlChartType {
@@ -365,6 +396,10 @@ pub enum OoxmlChartType {
     Scatter,
     /// 주식형 (hiLowLines 고저선 / upDownBars 캔들) (C2a #2277)
     Stock,
+    /// 영역형
+    Area,
+    /// 방사형
+    Radar,
     #[default]
     Unknown,
 }
@@ -378,6 +413,8 @@ impl OoxmlChartType {
             Self::Pie => "원형",
             Self::Scatter => "분산형",
             Self::Stock => "주식형",
+            Self::Area => "영역형",
+            Self::Radar => "방사형",
             Self::Unknown => "미지원",
         }
     }
@@ -395,6 +432,8 @@ pub struct OoxmlSeries {
     pub values: Vec<f64>,
     /// 분산형 X 값 (`c:xVal`). 분산형 전용이며 그 외 차트에서는 빈 Vec. (C1b #1660)
     pub x_values: Vec<f64>,
+    /// 거품형 크기 값 (`c:bubbleSize`). 그 외 차트에서는 빈 Vec.
+    pub bubble_sizes: Vec<f64>,
     /// RGB 색상 (`0xRRGGBB`), 파서가 확정 못하면 None (렌더러가 기본 팔레트 적용)
     pub color: Option<u32>,
     /// 시리즈 본인의 차트 타입 (콤보 차트에서 바/라인 구분용)
@@ -411,6 +450,8 @@ pub struct OoxmlSeries {
     pub data_label_size_pt: Option<f64>,
     /// 계열 데이터 라벨의 `c:dLbls/c:dLblPos@val`.
     pub data_label_position: Option<String>,
+    /// 분산형 계열의 `c:smooth`. 없으면 `c:scatterStyle` 을 따른다.
+    pub smooth: Option<bool>,
     /// 계열 내부 `<c:marker>` 상태 — stock 종가 마커 판별용. (C2a #2277)
     pub marker_symbol: SeriesMarker,
     /// 계열 레벨 `<c:explosion val>` (%) — 쪼개진원형: 전 슬라이스를 중심각
@@ -419,12 +460,12 @@ pub struct OoxmlSeries {
     pub explosion: Option<f64>,
     /// [#6053] 계열 `<c:spPr><a:ln><a:noFill/>` — 선을 그리지 않는다는 명시.
     ///
-    /// **주식형에서만 소비한다.** 코퍼스 주식형은 계열 전건이 이 표기를 달고 있어 선이 없고,
+    /// 주식형·분산형·방사형이 소비한다(한컴은 분산형의 선 여부를 `c:scatterStyle` 이 아니라
+    /// 이 표기로 정한다). 코퍼스 주식형은 계열 전건이 이 표기를 달고 있어 선이 없고,
     /// 고저선·캔들만으로 그림이 선다. 표기가 없는 계열(한컴 편집기가 새로 더한 계열)은 기본
     /// 선 스타일이라 한컴이 선으로 그린다 — 그 차이를 담는 필드다.
     ///
-    /// 막대·꺾은선·분산형은 자기 규칙(`line_markers`·`scatter_style`)으로 선을 정하므로
-    /// 이 값을 보지 않는다.
+    /// 막대·꺾은선은 이 값을 보지 않는다.
     pub line_none: bool,
     /// [#6624] 계열 `c:spPr > a:ln w` — 선 굵기(EMU, 12700 = 1pt). 점별(`c:dPt`)·표식
     /// (`c:marker`) 의 spPr 은 제외. 없으면 렌더러가 Office 기본 2.25pt 를 쓴다
@@ -452,6 +493,20 @@ impl OoxmlChart {
     ) -> String {
         let [x, y, w, h] = bounds;
         renderer::render_chart_svg_with_text_measure(self, x, y, w, h, measure)
+    }
+
+    /// 범주를 칸 가운데가 아니라 눈금 위(플롯 양 끝)에 놓는지. 칸이 필요한 막대·주식형 계열이
+    /// 있으면 항상 칸 가운데다.
+    pub fn categories_on_ticks(&self) -> bool {
+        self.cross_mid_cat
+            .unwrap_or(self.chart_type == OoxmlChartType::Area)
+            && !self.series.iter().any(|s| {
+                matches!(
+                    s.series_type,
+                    OoxmlChartType::Column | OoxmlChartType::Bar | OoxmlChartType::Stock
+                )
+            })
+            && matches!(self.chart_type, OoxmlChartType::Area | OoxmlChartType::Line)
     }
 
     /// 시리즈가 여러 타입을 섞어 쓰는지 (콤보 차트) 여부

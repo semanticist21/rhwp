@@ -6,7 +6,7 @@
 
 use super::{
     AxisPos, BarGrouping, LegendPos, OfPieInfo, OfPieType, OoxmlAxis, OoxmlChart, OoxmlChartType,
-    OoxmlSeries, SeriesMarker, TickMark, View3D,
+    OoxmlSeries, RadarStyle, SeriesMarker, TickMark, View3D,
 };
 
 use super::LineSpec;
@@ -14,6 +14,7 @@ use super::LineSpec;
 mod cartesian_layout;
 mod chart_3d;
 mod legend_style;
+mod radar;
 mod text_style;
 use cartesian_layout::{CartesianLayout, CategoryLabelLayout, FRAME_PAD, TICK_GAP};
 use chart_3d::render_bars_3d;
@@ -387,7 +388,7 @@ pub fn render_chart_svg_with_text_measure(
     };
     let wrapped_row_height = if bottom_legend_items
         .iter()
-        .all(|(_, _, kind)| matches!(kind, SwatchKind::Square | SwatchKind::OutlinedSquare { .. }))
+        .all(|(_, _, kind)| kind.is_square())
     {
         legend_style::square_row_height(legend_font)
     } else {
@@ -455,6 +456,8 @@ pub fn render_chart_svg_with_text_measure(
     if chart.chart_type == OoxmlChartType::Pie {
         if let Some(of) = &chart.of_pie {
             render_of_pie(&mut svg, chart, of, plot_x, plot_y, plot_w, plot_h);
+        } else if let Some(hole) = chart.doughnut_hole {
+            render_doughnut(&mut svg, chart, hole, plot_x, plot_y, plot_w, plot_h);
         } else if chart.is_3d {
             render_pie_3d(&mut svg, chart, plot_x, plot_y, plot_w, plot_h);
         } else {
@@ -503,6 +506,12 @@ pub fn render_chart_svg_with_text_measure(
             OoxmlChartType::Stock => {
                 render_stock(&mut svg, chart, plot_x, plot_y, plot_w, plot_h, &layout)
             }
+            OoxmlChartType::Area => {
+                render_area(&mut svg, chart, plot_x, plot_y, plot_w, plot_h, &layout)
+            }
+            OoxmlChartType::Radar => {
+                radar::render_radar(&mut svg, chart, plot_x, plot_y, plot_w, plot_h, measure)
+            }
             _ => {}
         }
     }
@@ -540,8 +549,51 @@ fn render_fallback(chart: &OoxmlChart, x: f64, y: f64, w: f64, h: f64) -> String
     )
 }
 
-fn series_color(s: &OoxmlSeries, idx: usize) -> String {
-    color_hex(s.color.unwrap_or_else(|| palette(idx)))
+/// 기본 색·표식을 고르는 번호. 한컴은 화면 순서가 아니라 저장된 `c:idx` 를 쓴다.
+fn style_index(s: &OoxmlSeries, position: usize) -> usize {
+    s.source_index.map_or(position, |index| index as usize)
+}
+
+fn series_color(s: &OoxmlSeries, position: usize) -> String {
+    color_hex(s.color.unwrap_or_else(|| palette(style_index(s, position))))
+}
+
+/// 계열 표식 모양의 번호([`marker_path`]). 표식이 없으면 None.
+fn series_marker(s: &OoxmlSeries, position: usize) -> Option<usize> {
+    let named = |name: &str| {
+        [
+            "diamond", "square", "triangle", "x", "star", "circle", "plus", "dot", "dash",
+        ]
+        .iter()
+        .position(|known| *known == name)
+    };
+    match &s.marker_symbol {
+        SeriesMarker::None => None,
+        SeriesMarker::Named(name) => named(name).or(Some(style_index(s, position))),
+        _ => Some(style_index(s, position)),
+    }
+}
+
+/// 꺾은선 계열 하나의 선과 표식.
+fn push_line_series(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    ser: &OoxmlSeries,
+    position: usize,
+    points: &[(f64, f64)],
+) {
+    let color = series_color(ser, position);
+    svg.push_str(&format!(
+        "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
+        polyline_path(points),
+        color,
+        series_line_px(ser)
+    ));
+    if let Some(marker) = series_marker(ser, position).filter(|_| chart.line_markers) {
+        for &(x, y) in points {
+            push_line_marker(svg, marker, x, y, &color);
+        }
+    }
 }
 
 /// 시리즈 부분집합의 원시 값 범위 (0-baseline clamp + 퇴화 방어, nice 반올림 전)
@@ -635,34 +687,38 @@ fn nice_axis_no_headroom(min: f64, max: f64, target_ticks: f64) -> (f64, f64, f6
     (new_min, new_max, step)
 }
 
-/// 분산형 수치축 범위 `(min, max, step)`. 양수 데이터는 **0 기준선으로 clamp**한다 —
-/// 한컴 분산형 PDF 정합(정답지 X·Y 모두 0부터: 표식만있는분산형 X 0~3·Y 0~5).
-/// 막대·선의 공통 축 계획과 동일한 0-baseline 동작이라 차트 종류 간 일관성도
-/// 확보. nice_axis로 눈금 정리(경계 headroom 포함, C1c #1882 갭④). — C1b #1660.
-fn scatter_range(vals: impl Iterator<Item = f64>) -> (f64, f64, f64) {
-    let mut min = f64::INFINITY;
-    let mut max = f64::NEG_INFINITY;
-    for v in vals {
-        if v < min {
-            min = v;
-        }
-        if v > max {
-            max = v;
-        }
+/// 값 목록의 `(원 최솟값, 0 포함 최솟값, 최댓값)`. 값이 없거나 하나로 모이면 폭 1 을 준다.
+fn value_bounds(values: impl Iterator<Item = f64>) -> (f64, f64, f64) {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for v in values.filter(|v| v.is_finite()) {
+        low = low.min(v);
+        high = high.max(v);
     }
-    if !min.is_finite() {
-        min = 0.0;
+    if low > high {
+        (low, high) = (0.0, 1.0);
     }
-    if !max.is_finite() {
-        max = 1.0;
+    let min = low.min(0.0);
+    (low, min, if high > min { high } else { min + 1.0 })
+}
+
+/// 값축을 정하는 plot 의 누적 방식 — 꺾은선·영역은 각자의 `c:grouping` 을 따로 저장한다.
+fn plot_grouping(chart: &OoxmlChart) -> BarGrouping {
+    match chart.chart_type {
+        OoxmlChartType::Line => chart.line_grouping,
+        OoxmlChartType::Area => chart.area_grouping,
+        _ => chart.grouping,
     }
-    if min > 0.0 {
-        min = 0.0; // 양수 데이터는 0 기준선 (한컴 분산형 정합)
+}
+
+/// 범주 `i` 의 가로 자리(플롯 너비 비율). 눈금 위 배치면 양 끝부터, 아니면 칸 가운데다.
+fn category_fraction(chart: &OoxmlChart, i: usize, count: usize) -> f64 {
+    if !chart.categories_on_ticks() {
+        (i as f64 + 0.5) / count as f64
+    } else if count > 1 {
+        i as f64 / (count - 1) as f64
+    } else {
+        0.0
     }
-    if (max - min).abs() < 1e-9 {
-        max = min + 1.0;
-    }
-    nice_axis(min, max, HORIZONTAL_AXIS_TICKS)
 }
 
 // ---------------- Bar / Column (단일 축) ----------------
@@ -1006,10 +1062,8 @@ fn render_line(
     // x 배치: 카테고리 슬롯 중앙 (한컴 정합, XML crossBetween=between —
     // 첫/끝 점이 플롯 가장자리가 아닌 반 슬롯 안쪽. 카테고리 라벨과 동일 공식.
     // 작업지시자 시각판정 반영, C1d #2129)
-    let cat_span = pw / max_len as f64;
     let mut cum = vec![0.0_f64; max_len]; // 카테고리별 누적값 (값공간)
     for (si, ser) in chart.series.iter().enumerate() {
-        let color = series_color(ser, si);
         let mut points: Vec<(f64, f64)> = Vec::with_capacity(ser.values.len());
         for (i, &v) in ser.values.iter().enumerate() {
             let val = if stacked {
@@ -1032,22 +1086,137 @@ fn render_line(
             } else {
                 0.0
             };
-            points.push((px + cat_span * (i as f64 + 0.5), py + ph - ph * t));
+            points.push((
+                px + pw * category_fraction(chart, i, max_len),
+                py + ph - ph * t,
+            ));
         }
-        svg.push_str(&format!(
-            "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
-            polyline_path(&points),
-            color,
-            series_line_px(ser)
-        ));
-        if chart.line_markers {
-            for &(mx, my) in &points {
-                push_line_marker(svg, si, mx, my, &color);
-            }
-        }
+        push_line_series(svg, chart, ser, si, &points);
     }
 
     render_category_labels(svg, chart, px, py, pw, ph, max_len, false, layout.category);
+}
+
+// ---------------- Area (영역형) ----------------
+
+fn render_area(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    px: f64,
+    py: f64,
+    pw: f64,
+    ph: f64,
+    layout: &CartesianLayout,
+) {
+    let count = category_count(chart);
+    if count == 0 {
+        return;
+    }
+    let (vmin, vmax, vstep) = layout.scales.primary.tuple();
+    svg.push_str(&plot_rect(chart, px, py, pw, ph));
+    render_value_grid(
+        svg,
+        chart,
+        px,
+        py,
+        pw,
+        ph,
+        vmin,
+        vmax,
+        vstep,
+        chart.series.first().and_then(|s| s.format_code.as_deref()),
+        false,
+        false,
+        chart.area_grouping == BarGrouping::PercentStacked,
+        false,
+    );
+    let series: Vec<_> = chart.series.iter().enumerate().collect();
+    push_areas(svg, chart, &series, count, px, pw, &|_, v| {
+        value_y(layout.scales.primary, py, ph, v)
+    });
+    render_category_labels(svg, chart, px, py, pw, ph, count, false, layout.category);
+}
+
+/// 범주 라벨과 계열 값 가운데 긴 쪽의 범주 수.
+fn category_count(chart: &OoxmlChart) -> usize {
+    chart
+        .series
+        .iter()
+        .map(|s| s.values.len())
+        .fold(chart.categories.len(), usize::max)
+}
+
+/// 값의 세로 자리. 축 범위 밖 값(0 에서 시작하지 않는 축의 0 등)은 축 끝에 붙인다.
+fn value_y(scale: cartesian_layout::ValueScale, py: f64, ph: f64, v: f64) -> f64 {
+    let t = if scale.max > scale.min {
+        ((v - scale.min) / (scale.max - scale.min)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    py + ph - ph * t
+}
+
+/// 영역 계열을 문서 순서로 채운다(뒤 계열이 위). 누적은 앞 계열의 윗변이 다음 계열의 밑변이다.
+fn push_areas(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    series: &[(usize, &OoxmlSeries)],
+    count: usize,
+    px: f64,
+    pw: f64,
+    y_of: &dyn Fn(&OoxmlSeries, f64) -> f64,
+) {
+    // 범주가 하나면 넓이가 없다(한컴도 아무것도 그리지 않는다).
+    if count < 2 {
+        return;
+    }
+    let percent = chart.area_grouping == BarGrouping::PercentStacked;
+    let stacked = percent || chart.area_grouping == BarGrouping::Stacked;
+    let x_of = |i: usize| px + pw * category_fraction(chart, i, count);
+    let total = |i: usize| -> f64 {
+        series
+            .iter()
+            .map(|(_, s)| s.values.get(i).copied().unwrap_or(0.0).abs())
+            .sum()
+    };
+    let mut base = vec![0.0_f64; count];
+    for (si, ser) in series {
+        let top: Vec<f64> = (0..count)
+            .map(|i| {
+                let v = ser.values.get(i).copied().unwrap_or(0.0);
+                let v = if percent {
+                    let sum = total(i);
+                    if sum > 0.0 {
+                        v / sum * 100.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    v
+                };
+                if stacked {
+                    base[i] + v
+                } else {
+                    v
+                }
+            })
+            .collect();
+        let mut points: Vec<(f64, f64)> = top
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| (x_of(i), y_of(ser, v)))
+            .collect();
+        points.extend((0..count).rev().map(|i| (x_of(i), y_of(ser, base[i]))));
+        svg.push_str(&format!(
+            "<path class=\"hwp-chart-area\" d=\"{} Z\" fill=\"{}\" {}/>\n",
+            polyline_path(&points),
+            series_color(ser, *si),
+            line_attr(ser.shape_line, "stroke=\"none\"")
+        ));
+        if stacked {
+            base = top;
+        }
+    }
 }
 
 // ---------------- Stock (주식형, hiLowLines/upDownBars) ----------------
@@ -1108,114 +1277,10 @@ fn render_stock(
         false,
     );
 
-    let y_of = |v: f64| -> f64 {
-        let t = if vmax > vmin {
-            (v - vmin) / (vmax - vmin)
-        } else {
-            0.0
-        };
-        py + ph - ph * t
-    };
-    // 고저선의 양끝 — 그 카테고리에 값을 가진 **전 계열**의 최소·최대.
-    let hi_lo = |ci: usize| -> Option<(f64, f64)> {
-        let mut vals = chart
-            .series
-            .iter()
-            .filter_map(|s| s.values.get(ci).copied());
-        let first = vals.next()?;
-        Some(vals.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v))))
-    };
-    // 캔들 몸통 — 첫 계열↔끝 계열. 계열이 하나면 짝이 없어 몸통을 세울 수 없다.
-    let open_close = |ci: usize| -> Option<(f64, f64)> {
-        if chart.series.len() < 2 {
-            return None;
-        }
-        let open = chart.series.first()?.values.get(ci).copied()?;
-        let close = chart.series.last()?.values.get(ci).copied()?;
-        Some((open, close))
-    };
-    let cat_span = pw / cat_count as f64;
-    // 캔들 폭 = cat_span / (1 + gapWidth/100) — 정답지 gapWidth=150 → 슬롯의 40%
-    let gap = chart
-        .up_down_gap_width
-        .unwrap_or(OOXML_DEFAULT_GAP_PERCENT)
-        .max(0.0);
-    let candle_w = cat_span / (1.0 + gap / 100.0);
-
-    for ci in 0..cat_count {
-        let x = px + cat_span * (ci as f64 + 0.5);
-        if chart.has_hi_low_lines {
-            if let Some((lo, hi)) = hi_lo(ci) {
-                svg.push_str(&format!(
-                    "<line class=\"hwp-stock-hilow\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#000000\" stroke-width=\"1\"/>\n",
-                    x,
-                    y_of(hi),
-                    x,
-                    y_of(lo)
-                ));
-            }
-        }
-        if chart.has_up_down_bars {
-            if let Some((open, close)) = open_close(ci) {
-                let top = y_of(open.max(close));
-                let bot = y_of(open.min(close));
-                // 하락(종<시)=진회색 채움(#404040 근사 — 시각판정에서 픽셀 실측 확정),
-                // 상승·동률=흰 채움+검정 테두리 (동률은 미실측 — 상승 처리 고정).
-                let (fill, stroke) = if close < open {
-                    ("#404040", "none")
-                } else {
-                    ("#ffffff", "#000000")
-                };
-                svg.push_str(&format!(
-                    "<rect class=\"hwp-stock-candle\" x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\n",
-                    x - candle_w / 2.0,
-                    top,
-                    candle_w,
-                    (bot - top).max(0.5),
-                    fill,
-                    stroke
-                ));
-            }
-        }
-    }
-
-    // [#6053] 계열 선: `a:ln > a:noFill` 이 없는 계열만. 코퍼스 주식형은 계열 전건이
-    // noFill 이라 아무것도 안 그려지고(기존 그림 불변), 한컴 편집기가 새로 더한 계열처럼
-    // 표기가 없는 계열만 선을 얻는다 — 한컴이 그 계열을 선으로 그리는 것과 같다.
-    // 고저선·캔들 위, 마커 아래에 둔다.
-    for (si, ser) in chart.series.iter().enumerate() {
-        if ser.line_none || ser.values.is_empty() {
-            continue;
-        }
-        let points: Vec<(f64, f64)> = ser
-            .values
-            .iter()
-            .enumerate()
-            .map(|(ci, &v)| (px + cat_span * (ci as f64 + 0.5), y_of(v)))
-            .collect();
-        svg.push_str(&format!(
-            "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
-            polyline_path(&points),
-            series_color(ser, si),
-            series_line_px(ser)
-        ));
-    }
-
-    // 마커: Auto/Named 계열만 (코퍼스 = 종가만 Auto). 고저선/캔들 위에 그린다.
-    for (si, ser) in chart.series.iter().enumerate() {
-        if !matches!(
-            ser.marker_symbol,
-            SeriesMarker::Auto | SeriesMarker::Named(_)
-        ) {
-            continue;
-        }
-        let color = series_color(ser, si);
-        for (ci, &v) in ser.values.iter().enumerate() {
-            let x = px + cat_span * (ci as f64 + 0.5);
-            push_marker(svg, "hwp-chart-marker", si, x, y_of(v), 3.5, &color);
-        }
-    }
-
+    let series: Vec<_> = chart.series.iter().enumerate().collect();
+    push_stock_marks(svg, chart, &series, cat_count, px, pw, &|_, v| {
+        value_y(layout.scales.primary, py, ph, v)
+    });
     render_category_labels(
         svg,
         chart,
@@ -1227,6 +1292,103 @@ fn render_stock(
         false,
         layout.category,
     );
+}
+
+/// 주식형 계열의 선·표식·고저선·봉. 거래량이 든 주식형은 막대 위에 이 표시만 더한다.
+///
+/// 표식은 고저선과 봉 아래에 깔린다(한컴 Print: 시가-고가-저가-종가의 종가 표식은 봉에 반쯤 가린다).
+fn push_stock_marks(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    series: &[(usize, &OoxmlSeries)],
+    cat_count: usize,
+    px: f64,
+    pw: f64,
+    y_of: &dyn Fn(&OoxmlSeries, f64) -> f64,
+) {
+    let (Some(&(_, first)), Some(&(_, last))) = (series.first(), series.last()) else {
+        return;
+    };
+    let cat_span = pw / cat_count as f64;
+    let x_of = |ci: usize| px + cat_span * (ci as f64 + 0.5);
+
+    // [#6053] 계열 선: `a:ln > a:noFill` 이 없는 계열만. 코퍼스 주식형은 계열 전건이
+    // noFill 이라 아무것도 안 그려지고, 한컴 편집기가 새로 더한 계열처럼 표기가 없는
+    // 계열만 선을 얻는다 — 한컴이 그 계열을 선으로 그리는 것과 같다.
+    for &(si, ser) in series {
+        if ser.line_none || ser.values.is_empty() {
+            continue;
+        }
+        let points: Vec<(f64, f64)> = ser
+            .values
+            .iter()
+            .enumerate()
+            .map(|(ci, &v)| (x_of(ci), y_of(ser, v)))
+            .collect();
+        svg.push_str(&format!(
+            "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
+            polyline_path(&points),
+            series_color(ser, si),
+            series_line_px(ser)
+        ));
+    }
+
+    // 표식: Auto/Named 계열만 (코퍼스 = 종가만 Auto).
+    for &(si, ser) in series {
+        if ser.marker_symbol == SeriesMarker::NotSpecified {
+            continue;
+        }
+        let Some(marker) = series_marker(ser, si) else {
+            continue;
+        };
+        let color = series_color(ser, si);
+        for (ci, &v) in ser.values.iter().enumerate() {
+            push_line_marker(svg, marker, x_of(ci), y_of(ser, v), &color);
+        }
+    }
+
+    // 캔들 폭 = cat_span / (1 + gapWidth/100) — 정답지 gapWidth=150 → 슬롯의 40%
+    let gap = chart
+        .up_down_gap_width
+        .unwrap_or(OOXML_DEFAULT_GAP_PERCENT)
+        .max(0.0);
+    let candle_w = cat_span / (1.0 + gap / 100.0);
+    for ci in 0..cat_count {
+        let x = x_of(ci);
+        if chart.has_hi_low_lines {
+            // 고저선의 양끝 — 그 카테고리에 값을 가진 **전 계열**의 위·아래 끝.
+            let ys = series
+                .iter()
+                .filter_map(|(_, s)| Some(y_of(s, s.values.get(ci).copied()?)));
+            let (top, bottom) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(t, b), y| {
+                (t.min(y), b.max(y))
+            });
+            if top <= bottom {
+                svg.push_str(&format!(
+                    "<line class=\"hwp-stock-hilow\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#000000\" stroke-width=\"1\"/>\n",
+                    x, top, x, bottom
+                ));
+            }
+        }
+        // 캔들 몸통 — 첫 계열↔끝 계열. 계열이 하나면 짝이 없어 몸통을 세울 수 없다.
+        if !chart.has_up_down_bars || series.len() < 2 {
+            continue;
+        }
+        let (Some(&open), Some(&close)) = (first.values.get(ci), last.values.get(ci)) else {
+            continue;
+        };
+        let (open_y, close_y) = (y_of(first, open), y_of(last, close));
+        // 하락(종<시)=진회색 채움, 상승·동률=흰 채움. 테두리는 둘 다 검정이다(한컴 Print).
+        let fill = if close < open { "#404040" } else { "#ffffff" };
+        svg.push_str(&format!(
+            "<rect class=\"hwp-stock-candle\" x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" stroke=\"#000000\" stroke-width=\"1\"/>\n",
+            x - candle_w / 2.0,
+            open_y.min(close_y),
+            candle_w,
+            (open_y - close_y).abs().max(0.5),
+            fill
+        ));
+    }
 }
 
 // ---------------- Scatter (분산형, 2 수치축) ----------------
@@ -1265,7 +1427,15 @@ fn render_scatter(
         svg, chart, px, py, pw, ph, ymin, ymax, ystep, None, false, false, false, true,
     );
 
-    let (show_line, smooth, show_markers) = chart.scatter_style.flags();
+    if let Some(scale) = chart.bubble_scale {
+        push_bubbles(svg, chart, scale, pw.min(ph), &|x, y| {
+            (
+                px + pw * (x - xmin) / xspan,
+                py + ph - ph * (y - ymin) / yspan,
+            )
+        });
+        return;
+    }
 
     for (si, ser) in chart.series.iter().enumerate() {
         let color = series_color(ser, si);
@@ -1285,8 +1455,8 @@ fn render_scatter(
             continue;
         }
 
-        if show_line && points.len() >= 2 {
-            let d = if smooth {
+        if !ser.line_none && points.len() >= 2 {
+            let d = if ser.smooth.unwrap_or(chart.scatter_style.flags().1) {
                 smooth_path(&points)
             } else {
                 polyline_path(&points)
@@ -1298,106 +1468,137 @@ fn render_scatter(
                 series_line_px(ser)
             ));
         }
-        if show_markers {
-            // 계열 사이클 글리프 ◆■▲× — 정답지 실측(표식만있는분산형: 계열1 ◆/계열2 ■).
-            // 반경 4.5 = 라인(3.5)보다 큰 실측 근사, 시각판정 조정 여지. (C2a #2277)
+        if let Some(marker) = series_marker(ser, si) {
             for &(xp, yp) in &points {
-                push_marker(svg, "hwp-chart-marker", si, xp, yp, 4.5, &color);
+                push_line_marker(svg, marker, xp, yp, &color);
             }
         }
     }
 }
 
-/// 마커 경로. 계열 인덱스 사이클 ◆■▲× — 한컴 기본 (정답지 실측: 라인 ◆■▲
-/// C1d #2129, OHLC 종가 ×·scatter ◆■ C2a #2277). 반환 `(d, stroke 기반 여부)` —
-/// ×는 채움 없는 열린 경로라 stroke=계열색으로 그린다. `r`=명목 반경, ■/×는
-/// 하프폭 `r-0.5` (종전 ◆3.5/■3.0 비율 유지 — 출력 바이트 보존).
-fn marker_path(si: usize, cx: f64, cy: f64, r: f64) -> (String, bool) {
-    let h = r - 0.5;
-    match si % 4 {
-        0 => (
-            // ◆ 다이아몬드
-            format!(
-                "M{:.2},{:.2} L{:.2},{:.2} L{:.2},{:.2} L{:.2},{:.2} Z",
+/// 가장 큰 거품의 지름 / 플롯의 짧은 변 (`c:bubbleScale` 100%, 한컴 12.30 Mac Print 실측).
+const BUBBLE_MAX_DIAMETER: f64 = 0.24;
+
+/// 거품형 원. 크기는 모든 계열에서 가장 큰 값을 기준으로 넓이(또는 지름)에 비례한다.
+fn push_bubbles(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    scale: f64,
+    side: f64,
+    at: &dyn Fn(f64, f64) -> (f64, f64),
+) {
+    let largest = chart
+        .series
+        .iter()
+        .flat_map(|s| s.bubble_sizes.iter().copied())
+        .fold(0.0_f64, f64::max);
+    let full = side.max(0.0) * BUBBLE_MAX_DIAMETER / 2.0 * scale.max(0.0) / 100.0;
+    for (si, ser) in chart.series.iter().enumerate() {
+        for (i, (&x, &y)) in ser.x_values.iter().zip(ser.values.iter()).enumerate() {
+            // 크기 값이 없는 점은 가장 큰 거품으로, 0 이하인 점은 그리지 않는다.
+            let ratio = match ser.bubble_sizes.get(i) {
+                Some(&size) if largest > 0.0 => (size / largest).max(0.0),
+                Some(_) => 0.0,
+                None => 1.0,
+            };
+            let radius = full
+                * if chart.bubble_size_is_width {
+                    ratio
+                } else {
+                    ratio.sqrt()
+                };
+            if radius <= 0.0 {
+                continue;
+            }
+            let (cx, cy) = at(x, y);
+            svg.push_str(&format!(
+                "<circle class=\"hwp-chart-bubble\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"{}\" {}/>\n",
                 cx,
-                cy - r,
+                cy,
+                radius,
+                series_color(ser, si),
+                line_attr(ser.shape_line, "stroke=\"none\"")
+            ));
+        }
+    }
+}
+
+/// 표식 경로. 계열 순서 사이클 ◆■▲×✳●+ 와 짧은·긴 가로줄 — 한컴 기본(아홉 계열 꺾은선 Print).
+/// 반환 `(d, 선 기반 여부)` — ×·✳·+·가로줄은 채움 없는 열린 경로라 계열색 선으로 그린다.
+/// `r` 은 표식 크기의 절반이다.
+fn marker_path(si: usize, cx: f64, cy: f64, r: f64) -> (String, bool) {
+    let polygon = |points: &[(f64, f64)]| {
+        let points: Vec<_> = points
+            .iter()
+            .map(|(x, y)| (cx + x * r, cy + y * r))
+            .collect();
+        format!("{} Z", polyline_path(&points))
+    };
+    let strokes = |lines: &[[f64; 4]]| {
+        lines
+            .iter()
+            .map(|[x1, y1, x2, y2]| {
+                format!(
+                    "M{:.2},{:.2} L{:.2},{:.2}",
+                    cx + x1 * r,
+                    cy + y1 * r,
+                    cx + x2 * r,
+                    cy + y2 * r
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    const CROSS: [[f64; 4]; 2] = [[-1.0, -1.0, 1.0, 1.0], [1.0, -1.0, -1.0, 1.0]];
+    const VERTICAL: [f64; 4] = [0.0, -1.0, 0.0, 1.0];
+    const HORIZONTAL: [f64; 4] = [-1.0, 0.0, 1.0, 0.0];
+    match si % 9 {
+        0 => (
+            polygon(&[(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)]),
+            false,
+        ),
+        1 => (
+            polygon(&[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]),
+            false,
+        ),
+        2 => (polygon(&[(0.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]), false),
+        3 => (strokes(&CROSS), true),
+        4 => (strokes(&[CROSS[0], CROSS[1], VERTICAL]), true),
+        5 => (
+            format!(
+                "M{:.2},{:.2} A{r:.2},{r:.2} 0 1 1 {:.2},{:.2} A{r:.2},{r:.2} 0 1 1 {:.2},{:.2} Z",
+                cx - r,
+                cy,
                 cx + r,
                 cy,
-                cx,
-                cy + r,
                 cx - r,
                 cy
             ),
             false,
         ),
-        1 => (
-            // ■ 정사각형
-            format!(
-                "M{:.2},{:.2} L{:.2},{:.2} L{:.2},{:.2} L{:.2},{:.2} Z",
-                cx - h,
-                cy - h,
-                cx + h,
-                cy - h,
-                cx + h,
-                cy + h,
-                cx - h,
-                cy + h
-            ),
-            false,
-        ),
-        2 => (
-            // ▲ 삼각형
-            format!(
-                "M{:.2},{:.2} L{:.2},{:.2} L{:.2},{:.2} Z",
-                cx,
-                cy - r,
-                cx + r,
-                cy + r * 0.8,
-                cx - r,
-                cy + r * 0.8
-            ),
-            false,
-        ),
-        _ => (
-            // × 두 대각선 열린 경로 — OHLC 종가 정답지 실측 (C2a #2277, 종전 원 폴백 교체)
-            format!(
-                "M{:.2},{:.2} L{:.2},{:.2} M{:.2},{:.2} L{:.2},{:.2}",
-                cx - h,
-                cy - h,
-                cx + h,
-                cy + h,
-                cx + h,
-                cy - h,
-                cx - h,
-                cy + h
-            ),
-            true,
-        ),
+        6 => (strokes(&[HORIZONTAL, VERTICAL]), true),
+        7 => (strokes(&[[0.0, 0.0, 1.0, 0.0]]), true),
+        _ => (strokes(&[HORIZONTAL]), true),
     }
 }
 
-/// 마커 1개 방출. 채움형(◆■▲)=fill 계열색+흰 테두리, stroke 기반(×)=fill 없이
-/// stroke 계열색. `class`로 데이터 마커("hwp-chart-marker")와 범례 글리프
+/// 표식 1개 방출. `class`로 데이터 표식("hwp-chart-marker")과 범례 글리프
 /// ("hwp-legend-glyph", 4단계)를 구분 — issue_2129 마커 카운트 오염 방지. (C2a #2277)
 fn push_marker(svg: &mut String, class: &str, si: usize, cx: f64, cy: f64, r: f64, color: &str) {
     let (d, stroke_based) = marker_path(si, cx, cy, r);
-    if stroke_based {
-        svg.push_str(&format!(
-            "<path class=\"{}\" d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.5\"/>\n",
-            class, d, color
-        ));
+    let paint = if stroke_based {
+        format!("fill=\"none\" stroke=\"{color}\" stroke-width=\"1\"")
     } else {
-        svg.push_str(&format!(
-            "<path class=\"{}\" d=\"{}\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"1\"/>\n",
-            class, d, color
-        ));
-    }
+        format!("fill=\"{color}\" stroke=\"none\"")
+    };
+    svg.push_str(&format!("<path class=\"{class}\" d=\"{d}\" {paint}/>\n"));
 }
 
-/// 라인 차트 표식(마커) — `marker_path` 사이클, 반경 3.5(정답지 근사, 시각판정
-/// 조정 여지). (C1d #2129)
+/// 데이터 표식의 절반 크기 — OOXML 자동 표식 7pt(한컴 Print 의 ◆■×✳ 지름 9.3px).
+const MARKER_RADIUS: f64 = 3.5 * PX_PER_PT;
+
 fn push_line_marker(svg: &mut String, si: usize, cx: f64, cy: f64, color: &str) {
-    push_marker(svg, "hwp-chart-marker", si, cx, cy, 3.5, color);
+    push_marker(svg, "hwp-chart-marker", si, cx, cy, MARKER_RADIUS, color);
 }
 
 /// 직선 폴리라인 path (`M…L…`).
@@ -1461,9 +1662,9 @@ fn render_pie(svg: &mut String, chart: &OoxmlChart, px: f64, py: f64, pw: f64, p
     // (#6624, 실측 2차원원형 지름 183 = 플롯 높이).
     let r = (pw.min(ph) / 2.0) / (1.0 + explode);
 
-    let mut start_angle = -std::f64::consts::FRAC_PI_2;
+    let mut start_angle = first_slice_radians(chart);
     for (i, &v) in first.values.iter().enumerate() {
-        let sweep = v / total * std::f64::consts::TAU;
+        let sweep = v / total * FULL_TURN;
         let end_angle = start_angle + sweep;
         let mid = start_angle + sweep / 2.0;
         let (ox, oy) = (cx + r * explode * mid.cos(), cy + r * explode * mid.sin());
@@ -1476,6 +1677,61 @@ fn render_pie(svg: &mut String, chart: &OoxmlChart, px: f64, py: f64, pw: f64, p
             ox, oy, x1, y1, r, r, large, x2, y2, color
         ));
         start_angle = end_angle;
+    }
+}
+
+/// 한 바퀴. 조각이 하나뿐이면 호의 양 끝이 겹쳐 아무것도 그려지지 않으므로 아주 조금 줄인다.
+const FULL_TURN: f64 = std::f64::consts::TAU - 1e-3;
+
+fn first_slice_radians(chart: &OoxmlChart) -> f64 {
+    chart.first_slice_angle.to_radians() - std::f64::consts::FRAC_PI_2
+}
+
+/// 도넛형. 계열마다 고리 하나이며 첫 계열이 가장 안쪽이다. 바깥지름과 쪼개짐은 원형과 같다.
+fn render_doughnut(
+    svg: &mut String,
+    chart: &OoxmlChart,
+    hole: f64,
+    px: f64,
+    py: f64,
+    pw: f64,
+    ph: f64,
+) {
+    let (cx, cy) = (px + pw / 2.0, py + ph / 2.0);
+    let explosion = |ser: &OoxmlSeries| ser.explosion.unwrap_or(0.0).max(0.0) / 100.0;
+    let widest = chart.series.iter().map(explosion).fold(0.0, f64::max);
+    let outer = pw.min(ph) / 2.0 / (1.0 + widest);
+    let inner = outer * (hole / 100.0).clamp(0.0, 0.95);
+    let ring = (outer - inner) / chart.series.len().max(1) as f64;
+    for (si, ser) in chart.series.iter().enumerate().rev() {
+        let total: f64 = ser.values.iter().map(|v| v.max(0.0)).sum();
+        if total <= 0.0 {
+            continue;
+        }
+        // 바깥 고리부터 그리고 안쪽으로 조금 넓혀, 맞닿은 고리 사이로 바탕이 비치지 않게 한다.
+        let far = inner + ring * (si + 1) as f64;
+        let near = (far - ring - 0.5).max(inner);
+        let shift = outer * explosion(ser);
+        let mut start = first_slice_radians(chart);
+        for (i, &v) in ser.values.iter().enumerate() {
+            let sweep = v.max(0.0) / total * FULL_TURN;
+            let end = start + sweep;
+            let mid = start + sweep / 2.0;
+            let at = |radius: f64, angle: f64| {
+                (
+                    cx + shift * mid.cos() + radius * angle.cos(),
+                    cy + shift * mid.sin() + radius * angle.sin(),
+                )
+            };
+            let [a, b, c, d] = [at(far, start), at(far, end), at(near, end), at(near, start)];
+            let large = u8::from(sweep > std::f64::consts::PI);
+            svg.push_str(&format!(
+                "<path class=\"hwp-chart-ring\" d=\"M{:.2},{:.2} A{far:.2},{far:.2} 0 {large} 1 {:.2},{:.2} L{:.2},{:.2} A{near:.2},{near:.2} 0 {large} 0 {:.2},{:.2} Z\" fill=\"{}\"/>\n",
+                a.0, a.1, b.0, b.1, c.0, c.1, d.0, d.1,
+                color_hex(ser.color.unwrap_or_else(|| palette(i)))
+            ));
+            start = end;
+        }
     }
 }
 
@@ -1810,9 +2066,41 @@ fn render_combo(
         .filter(|(_, s)| s.series_type == OoxmlChartType::Line)
         .collect();
 
+    let pick = |kind: OoxmlChartType| -> Vec<(usize, &OoxmlSeries)> {
+        chart
+            .series
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.series_type == kind)
+            .collect()
+    };
+    let y_of = |ser: &OoxmlSeries, v: f64| {
+        let scale = if ser.axis_group == 1 {
+            layout.scales.secondary
+        } else {
+            layout.scales.primary
+        };
+        value_y(scale, py, ph, v)
+    };
+    push_areas(
+        svg,
+        chart,
+        &pick(OoxmlChartType::Area),
+        cat_count,
+        px,
+        pw,
+        &y_of,
+    );
+
     let cat_span = pw / cat_count as f64;
-    // 막대 그룹 너비를 더 좁혀 라인이 바 양옆으로 가려지지 않게 함
-    let bar_group_w = cat_span * 0.55;
+    // 밴드 안 막대 묶음 폭은 단독 막대와 같은 규칙(`c:gapWidth`)이다.
+    let gap = chart
+        .bar_gap_width
+        .unwrap_or(OOXML_DEFAULT_GAP_PERCENT)
+        .max(0.0)
+        / 100.0;
+    let bar_count = bar_series.len() as f64;
+    let bar_group_w = cat_span * bar_count / (bar_count + gap).max(f64::EPSILON);
     let bar_w = if bar_series.is_empty() {
         0.0
     } else {
@@ -1841,65 +2129,39 @@ fn render_combo(
                 "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>\n",
                 cx,
                 by,
-                (bar_w * 0.95).max(0.0),
+                bar_w.max(0.0),
                 bh.max(0.0),
                 color
             ));
         }
     }
 
-    // 라인 렌더 (각자 축 기준) — 바보다 항상 위에 그려지고, 데이터 포인트 마커까지 표시
-    let step = if cat_count > 1 {
-        pw / (cat_count - 1) as f64
-    } else {
-        pw
-    };
-    let line_x_offset = cat_span / 2.0;
+    // 라인 렌더 (각자 축 기준) — 막대보다 항상 위에 그린다
     for (si, ser) in &line_series {
-        let (vmin, vmax) = if ser.axis_group == 1 {
-            (sec_min, sec_max)
-        } else {
-            (pri_min, pri_max)
-        };
-        let color = series_color(ser, *si);
-        let mut d = String::new();
-        let mut points: Vec<(f64, f64)> = Vec::new();
-        for (i, &v) in ser.values.iter().enumerate() {
-            let t = if vmax > vmin {
-                (v - vmin) / (vmax - vmin)
-            } else {
-                0.0
-            };
-            let xp = if !bar_series.is_empty() {
-                px + cat_span * i as f64 + line_x_offset
-            } else {
-                px + step * i as f64
-            };
-            let yp = py + ph - ph * t;
-            d.push_str(&format!(
-                "{}{:.2},{:.2} ",
-                if i == 0 { "M" } else { "L" },
-                xp,
-                yp
-            ));
-            points.push((xp, yp));
-        }
-        // 라인: 3px + 흰색 외곽 1px (바와 겹쳐도 선명하게)
+        let points: Vec<_> = ser
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let x = px + pw * category_fraction(chart, i, cat_count);
+                (x, y_of(ser, v))
+            })
+            .collect();
+        push_line_series(svg, chart, ser, *si, &points);
+    }
+
+    let stock = pick(OoxmlChartType::Stock);
+    push_stock_marks(svg, chart, &stock, cat_count, px, pw, &y_of);
+    if !stock.is_empty() && !bar_series.is_empty() {
+        // 한컴은 숨긴 둘째 범주 축의 선을 범주 라벨 아래에 남긴다.
+        let y = py
+            + ph
+            + cartesian_layout::category_text_bottom(label_font_px(chart))
+            + FRAME_PAD * 0.3;
         svg.push_str(&format!(
-            "<path d=\"{}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"4\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n",
-            d.trim()
+            "<line class=\"hwp-chart-cat-axis-hidden\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" {}/>\n",
+            px, y, px + pw, y, hancom_default::GRID_STYLE
         ));
-        svg.push_str(&format!(
-            "<path d=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n",
-            d.trim(), color
-        ));
-        // 데이터 포인트 마커
-        for (xp, yp) in &points {
-            svg.push_str(&format!(
-                "<circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"2.5\" fill=\"{}\" stroke=\"#ffffff\" stroke-width=\"1\"/>\n",
-                xp, yp, color
-            ));
-        }
     }
 
     render_category_labels(
@@ -1974,6 +2236,16 @@ fn render_value_grid(
         },
     );
     let tick_len = font * hancom_default::TICK_EM;
+    if secondary && !horizontal && !axis.deleted {
+        svg.push_str(&format!(
+            "<line class=\"hwp-chart-axis\" x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" {}/>\n",
+            px + pw,
+            py,
+            px + pw,
+            py + ph,
+            line_attr(axis.line, hancom_default::GRID_STYLE)
+        ));
+    }
     if !secondary && !axis.deleted {
         if horizontal {
             svg.push_str(&format!(
@@ -2040,9 +2312,20 @@ fn render_value_grid(
             if axis.deleted {
                 continue;
             }
-            if !secondary {
-                push_tick(svg, axis.major_tick_mark, px, gy, -1.0, 0.0, tick_len);
-            }
+            let (tick_x, outward) = if secondary {
+                (px + pw, 1.0)
+            } else {
+                (px, -1.0)
+            };
+            push_tick(
+                svg,
+                axis.major_tick_mark,
+                tick_x,
+                gy,
+                outward,
+                0.0,
+                tick_len,
+            );
             if i % label_stride != 0 {
                 continue;
             }
@@ -2161,8 +2444,13 @@ fn render_category_labels_at(
             axis_y,
             line_attr(cat_axis.line, hancom_default::GRID_STYLE)
         ));
-            for i in 0..=cat_count {
-                let x = px + cat_span * i as f64;
+            let intervals = if chart.categories_on_ticks() {
+                (cat_count - 1).max(1)
+            } else {
+                cat_count
+            };
+            for i in 0..=intervals {
+                let x = px + pw * i as f64 / intervals as f64;
                 push_tick(svg, cat_axis.major_tick_mark, x, axis_y, 0.0, 1.0, tick_len);
             }
         }
@@ -2187,7 +2475,7 @@ fn render_category_labels_at(
                 xml_escape(cat)
             ));
         } else {
-            let cx = px + cat_span * ci as f64 + cat_span / 2.0;
+            let cx = px + pw * category_fraction(chart, ci, cat_count);
             if layout.rotation_degrees > 0.0 {
                 let label_y = axis_y + font;
                 svg.push_str(&format!(
@@ -2243,8 +2531,8 @@ fn legend_order_reversed(chart: &OoxmlChart) -> bool {
             BarGrouping::Stacked | BarGrouping::PercentStacked
         ),
         OoxmlChartType::Bar => chart.grouping == BarGrouping::Clustered,
-        OoxmlChartType::Line => matches!(
-            chart.line_grouping,
+        OoxmlChartType::Line | OoxmlChartType::Area => matches!(
+            plot_grouping(chart),
             BarGrouping::Stacked | BarGrouping::PercentStacked
         ),
         _ => false,
@@ -2259,6 +2547,10 @@ enum SwatchKind {
     Square,
     /// 계열 자체에 선언된 사각형 테두리를 범례 키도 함께 표시한다.
     OutlinedSquare { rgb: u32, width_emu: Option<u32> },
+    /// 거품형 계열의 둥근 키.
+    Round,
+    /// 선·표식 키와 섞인 범례의 면색 키 — 선 키의 폭을 채우는 납작한 사각형.
+    Bar,
     /// 무표식 라인·콤보 라인: 14px 색 선분 (현행 유지)
     LineOnly,
     /// 표식 라인·선+표식 분산형: 선분 + 중앙 마커 글리프 (—◆—)
@@ -2266,12 +2558,32 @@ enum SwatchKind {
     /// 표식만 표시한다. 분산형은 선을 숨겨도 선형 계열의 슬롯을 유지한다.
     GlyphOnly { index: usize, line_slot: bool },
     /// stock 시/고/저 (`c:symbol val="none"`): 스와치 없음 — 텍스트 정렬은 유지
-    Blank,
+    Blank { line_slot: bool },
 }
 
 impl SwatchKind {
+    fn is_square(self) -> bool {
+        matches!(
+            self,
+            Self::Square | Self::OutlinedSquare { .. } | Self::Round
+        )
+    }
+
+    /// 여러 종류가 섞인 범례는 모든 키가 선 키의 슬롯을 쓴다(거래량 막대 + 주식형, 영역 + 꺾은선).
+    fn beside_lines(self) -> Self {
+        match self {
+            Self::Square | Self::OutlinedSquare { .. } => Self::Bar,
+            Self::Blank { .. } => Self::Blank { line_slot: true },
+            Self::GlyphOnly { index, .. } => Self::GlyphOnly {
+                index,
+                line_slot: true,
+            },
+            kind => kind,
+        }
+    }
+
     fn right_row_height(self, font: f64) -> f64 {
-        if matches!(self, Self::Square | Self::OutlinedSquare { .. }) {
+        if self.is_square() {
             legend_style::square_row_height(font)
         } else {
             // 빈 키도 같은 계열의 마커 슬롯을 보존한다. 사각 키의 잉크
@@ -2282,7 +2594,7 @@ impl SwatchKind {
 
     /// 키의 잉크가 슬롯 안에서 이동해도 다음 항목의 전진 폭은 보존한다.
     fn paint_text_offset(self, font: f64, flow: LegendFlow) -> f64 {
-        if matches!(self, Self::Square | Self::OutlinedSquare { .. }) {
+        if self.is_square() {
             legend_style::SquareLegendInk::new(font, flow).text
         } else {
             self.text_offset(font, flow)
@@ -2293,6 +2605,8 @@ impl SwatchKind {
         match self {
             Self::LineOnly
             | Self::LineGlyph(_)
+            | Self::Bar
+            | Self::Blank { line_slot: true }
             | Self::GlyphOnly {
                 line_slot: true, ..
             } => font * 1.05,
@@ -2301,9 +2615,7 @@ impl SwatchKind {
     }
 
     fn text_offset(self, font: f64, flow: LegendFlow) -> f64 {
-        if matches!(flow, LegendFlow::Horizontal)
-            && matches!(self, Self::Square | Self::OutlinedSquare { .. })
-        {
+        if matches!(flow, LegendFlow::Horizontal) && self.is_square() {
             return legend_style::SquareLegendInk::new(font, flow).advance;
         }
         // 선과 중앙 마커는 면색 키보다 긴 가로 공간이 필요하다.
@@ -2313,6 +2625,8 @@ impl SwatchKind {
                     self,
                     Self::LineOnly
                         | Self::LineGlyph(_)
+                        | Self::Bar
+                        | Self::Blank { line_slot: true }
                         | Self::GlyphOnly {
                             line_slot: true,
                             ..
@@ -2329,33 +2643,34 @@ impl SwatchKind {
 /// flags 따라 선·글리프 조합 / stock = 종가만 글리프·나머지 빈 스와치. (C2a #2277)
 fn swatch_kind(chart: &OoxmlChart, s: &OoxmlSeries, i: usize) -> SwatchKind {
     match s.series_type {
-        // 순수 라인 차트 + plot 레벨 표식 → 선+글리프. 콤보의 라인 계열은
-        // render_combo가 마커를 그리지 않으므로 선만 (현행 유지).
-        OoxmlChartType::Line if chart.chart_type == OoxmlChartType::Line && chart.line_markers => {
-            SwatchKind::LineGlyph(i)
-        }
-        OoxmlChartType::Line => SwatchKind::LineOnly,
-        OoxmlChartType::Scatter => {
-            let (line, _, marker) = chart.scatter_style.flags();
-            match (line, marker) {
-                (true, true) => SwatchKind::LineGlyph(i),
-                (false, true) => SwatchKind::GlyphOnly {
-                    index: i,
-                    line_slot: true,
-                },
-                _ => SwatchKind::LineOnly,
-            }
-        }
+        OoxmlChartType::Line => series_marker(s, i)
+            .filter(|_| chart.line_markers)
+            .map_or(SwatchKind::LineOnly, SwatchKind::LineGlyph),
+        OoxmlChartType::Scatter if chart.bubble_scale.is_some() => SwatchKind::Round,
+        OoxmlChartType::Scatter => match series_marker(s, i) {
+            Some(index) if s.line_none => SwatchKind::GlyphOnly {
+                index,
+                line_slot: true,
+            },
+            Some(index) => SwatchKind::LineGlyph(index),
+            None => SwatchKind::LineOnly,
+        },
         OoxmlChartType::Stock => {
-            if matches!(s.marker_symbol, SeriesMarker::Auto | SeriesMarker::Named(_)) {
-                SwatchKind::GlyphOnly {
-                    index: i,
+            match series_marker(s, i).filter(|_| s.marker_symbol != SeriesMarker::NotSpecified) {
+                Some(index) => SwatchKind::GlyphOnly {
+                    index,
                     line_slot: false,
-                }
-            } else {
-                SwatchKind::Blank
+                },
+                None => SwatchKind::Blank { line_slot: false },
             }
         }
+        OoxmlChartType::Radar => match chart.radar_style {
+            RadarStyle::Standard => SwatchKind::LineOnly,
+            RadarStyle::Marker => {
+                series_marker(s, i).map_or(SwatchKind::LineOnly, SwatchKind::LineGlyph)
+            }
+            RadarStyle::Filled => SwatchKind::Square,
+        },
         _ => match s.shape_line {
             LineSpec::Solid { rgb, width_emu } => SwatchKind::OutlinedSquare { rgb, width_emu },
             _ => SwatchKind::Square,
@@ -2404,11 +2719,16 @@ fn legend_items(chart: &OoxmlChart) -> Vec<(String, u32, SwatchKind)> {
                     {
                         palette(index as usize)
                     } else {
-                        s.color.unwrap_or_else(|| palette(i))
+                        s.color.unwrap_or_else(|| palette(style_index(s, i)))
                     };
                     (label, color, swatch_kind(chart, s, i))
                 })
                 .collect();
+            if chart.is_combo() && items.iter().any(|(_, _, kind)| !kind.is_square()) {
+                for (_, _, kind) in &mut items {
+                    *kind = kind.beside_lines();
+                }
+            }
             if legend_order_reversed(chart) {
                 items.reverse();
             }
@@ -2416,6 +2736,9 @@ fn legend_items(chart: &OoxmlChart) -> Vec<(String, u32, SwatchKind)> {
         }
     }
 }
+
+/// 범례 표식의 절반 크기(글꼴 배수).
+const LEGEND_MARKER_EM: f64 = 0.28;
 
 /// 범례 키의 크기와 중심은 선언 글꼴에서 정한다. 플롯 마커와 범례 키의 소속도 구분한다.
 fn push_legend_swatch(
@@ -2450,6 +2773,25 @@ fn push_legend_swatch(
                 color_hex(color)
             ));
         }
+        SwatchKind::Round => {
+            svg.push_str(&format!(
+                "<circle class=\"hwp-chart-legend-key\" cx=\"{:.2}\" cy=\"{:.2}\" r=\"{:.2}\" fill=\"{}\"/>\n",
+                ix + square.left + square.side / 2.0,
+                cy + square.top + square.side / 2.0,
+                square.side / 2.0,
+                color_hex(color)
+            ));
+        }
+        SwatchKind::Bar => {
+            svg.push_str(&format!(
+                "<rect x=\"{:.2}\" y=\"{:.2}\" class=\"hwp-chart-legend-key\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\"/>\n",
+                ix,
+                cy - font * 0.25,
+                kind.key_width(font),
+                font * 0.5,
+                color_hex(color)
+            ));
+        }
         SwatchKind::OutlinedSquare { rgb, width_emu } => {
             svg.push_str(&format!(
                 "<rect x=\"{:.2}\" y=\"{:.2}\" class=\"hwp-chart-legend-key\" width=\"{:.2}\" height=\"{:.2}\" fill=\"{}\" {}/>\n",
@@ -2470,7 +2812,7 @@ fn push_legend_swatch(
                 si,
                 ix + kind.key_width(font) * 0.5,
                 cy,
-                font * 0.225,
+                font * LEGEND_MARKER_EM,
                 &color_hex(color),
             );
         }
@@ -2481,11 +2823,11 @@ fn push_legend_swatch(
                 si,
                 ix + kind.key_width(font) * 0.5,
                 cy,
-                font * 0.2625,
+                font * LEGEND_MARKER_EM,
                 &color_hex(color),
             );
         }
-        SwatchKind::Blank => {}
+        SwatchKind::Blank { .. } => {}
     }
 }
 
@@ -3095,6 +3437,8 @@ mod tests {
     // --- C1b (#1660): 분산형(scatter) 렌더 ---
 
     fn scatter_chart(style: ScatterStyle) -> OoxmlChart {
+        // 한컴 저장본처럼 선·표식 여부는 계열이 선언한다.
+        let (line, _, marker) = style.flags();
         OoxmlChart {
             chart_type: OoxmlChartType::Scatter,
             scatter_style: style,
@@ -3103,6 +3447,12 @@ mod tests {
                 x_values: vec![0.7, 1.8, 2.6],
                 values: vec![2.7, 3.2, 0.8],
                 series_type: OoxmlChartType::Scatter,
+                line_none: !line,
+                marker_symbol: if marker {
+                    SeriesMarker::Auto
+                } else {
+                    SeriesMarker::None
+                },
                 ..Default::default()
             }],
             ..Default::default()
@@ -3242,12 +3592,13 @@ mod tests {
 
     #[test]
     fn test_stock_axis_unconditional_headroom() {
-        // 정답지 실측: max 59 → 0~80 step 20. 경계 조건부 headroom(nice_axis)이면 0~60.
-        let svg = render_chart_svg(&stock_chart(3), 0.0, 0.0, 400.0, 300.0);
-        assert!(
-            svg.contains(">80<"),
-            "stock 전용 +1 step 헤드룸 → 축 max 80"
-        );
+        // 정답지 실측(430×250px, 제목 있음): max 59 → 0~80 step 20. 60 은 59 에 너무 붙는다.
+        let chart = OoxmlChart {
+            title: Some("제목".into()),
+            ..stock_chart(3)
+        };
+        let svg = render_chart_svg(&chart, 0.0, 0.0, 430.0, 250.0);
+        assert!(svg.contains(">80<"), "축 max 80");
         assert!(svg.contains(">20<"), "step 20");
         assert!(!svg.contains(">100<"), "과확장 금지");
     }
