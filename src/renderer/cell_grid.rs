@@ -6,6 +6,7 @@
 //!
 //! - 한 칸에 한 글자. 한글·한자·전각 기호·공백·라틴 대문자·`-`·`(`·`"`·`!`·`?` 같은 기호는 한 칸이다.
 //! - 라틴 소문자·숫자·`.`·`,`는 이어지면 두 자가 한 칸에 든다(`20|24`, `ap|py`, `t.`, `3,|00|0`).
+//!   두 자의 폭이 칸보다 넓으면 따로 든다(`m|n`, `m|o`. `w|w`는 한 칸).
 //! - 글리프는 칸 가운데에 놓는다(둘이면 두 전진폭의 합을 가운데에). 홀로 칸을 차지한 `.`·`,`는
 //!   숫자 둘이 들 자리의 왼쪽에 놓인다.
 //! - 줄은 칸 수로 나눈다. 한글은 글자마다 끊고, 라틴·숫자 낱말은 본래 폭으로 남은 칸에 드는지 본 뒤
@@ -17,6 +18,9 @@
 //! - 문단 왼쪽 여백·첫 줄 들여쓰기·내어쓰기는 저마다 칸으로 올리고 오른쪽 여백을 뺀 칸 수는 내린다.
 //! - 가운데·오른쪽 정렬은 들여쓰기 칸을 뺀 빈칸의 절반(내림)·전부만큼 줄을 민다. 나머지 정렬은 왼쪽에 둔다.
 //! - 줄은 줄 격자 높이의 배수를 차지하고 글자는 그 가운데에 선다.
+//! - 어울림·자리차지 개체는 걸친 칸을 모두 비운다. 줄이 개체와 만나는지는 격자 높이가 아니라 줄 위끝부터
+//!   글자 높이까지로 본다. 자리차지 개체에 막힌 줄은 개체 뒤 첫 격자 줄로 내려간다(빈 줄도 그렇다).
+//! - 개체 옆 좁은 줄에서는 남은 칸에 본래 폭으로 다 들지 않는 라틴 낱말을 칸이 차는 자리에서 끊는다.
 
 use crate::model::control::Control;
 use crate::model::paragraph::CellGrid;
@@ -84,7 +88,10 @@ pub(crate) fn place_line(
             i += 1;
             continue;
         }
-        if pairs_in_cell(chars[i]) && chars.get(i + 1).copied().is_some_and(pairs_in_cell) {
+        if pairs_in_cell(chars[i])
+            && chars.get(i + 1).copied().is_some_and(pairs_in_cell)
+            && advance(i) + advance(i + 1) <= cell + 0.01
+        {
             let start = (cell - advance(i) - advance(i + 1)) / 2.0;
             placement.cell[i] = k;
             placement.cell[i + 1] = k;
@@ -113,19 +120,19 @@ pub(crate) fn cells_for(length: f64, cell: f64) -> usize {
     (length / cell - 1e-3).ceil().max(0.0) as usize
 }
 
-/// 글자 차례 `chars`(라틴 낱말 하나)가 칸에 놓이면 차지하는 칸 수.
-fn word_cells(chars: &[char]) -> usize {
+/// 글자 차례 `chars`(라틴 낱말 하나)를 `room`칸까지 놓았을 때 든 글자 수와 칸 수.
+fn fill_word(chars: &[char], natural: &[i32], cell: i32, room: usize) -> (usize, usize) {
+    let width = |i: usize| natural.get(i).copied().unwrap_or(cell);
     let mut cells = 0;
     let mut i = 0;
-    while i < chars.len() {
-        i += if pairs_in_cell(chars[i]) && chars.get(i + 1).copied().is_some_and(pairs_in_cell) {
-            2
-        } else {
-            1
-        };
+    while i < chars.len() && cells < room {
+        let pair = pairs_in_cell(chars[i])
+            && chars.get(i + 1).copied().is_some_and(pairs_in_cell)
+            && width(i) + width(i + 1) <= cell;
+        i += if pair { 2 } else { 1 };
         cells += 1;
     }
-    cells
+    (i, cells)
 }
 
 /// 문단을 줄로 나눈다. 돌려주는 값은 줄마다 첫 글자 차례다(첫 줄은 0).
@@ -140,24 +147,39 @@ pub(crate) fn line_starts(
     first_cells: usize,
     rest_cells: usize,
 ) -> Vec<usize> {
+    let mut starts = vec![0];
+    let mut first = first_cells;
+    loop {
+        let from = starts.last().copied().unwrap_or(0);
+        let end = line_end(chars, natural, from, width, cell, first, false);
+        if end >= chars.len() && (end == from || chars.last() != Some(&'\n')) {
+            return starts;
+        }
+        starts.push(end);
+        first = rest_cells;
+    }
+}
+
+/// `from`에서 시작하는 줄의 끝 글자 차례. 폭 `width`에서 `first`칸을 비우고 채운다. `narrowed`면 개체 옆
+/// 좁은 줄이라 들지 않는 라틴 낱말을 칸이 차는 자리에서 끊는다.
+fn line_end(
+    chars: &[char],
+    natural: &[i32],
+    from: usize,
+    width: i32,
+    cell: i32,
+    first: usize,
+    narrowed: bool,
+) -> usize {
     let cols = (width / cell.max(1)).max(1) as usize;
     let line_width = i64::from(width);
-    let mut starts = vec![0];
-    let mut line_start = 0;
-    let mut k = first_cells;
-    let mut i = 0;
-    let mut break_before = |i: usize, line_start: &mut usize, k: &mut usize| {
-        starts.push(i);
-        *line_start = i;
-        *k = rest_cells;
-    };
+    let mut k = first;
+    let mut i = from;
     while i < chars.len() {
         let ch = chars[i];
         if ch == '\n' {
             // 문단 끝의 강제 줄 바꿈도 빈 줄 하나를 연다(캐럿이 설 줄).
-            i += 1;
-            break_before(i, &mut line_start, &mut k);
-            continue;
+            return i + 1;
         }
         if ch == ' ' || ch == '\t' || ch == NOTE_MARK {
             // 줄 끝을 넘는 공백과 주석 번호는 그 줄에 매달고 다음 줄을 공백으로 시작하지 않는다.
@@ -173,10 +195,21 @@ pub(crate) fn line_starts(
                 .map(|j| i64::from(natural.get(j).copied().unwrap_or(cell)))
                 .sum();
             let fits = i64::from(cell) * k as i64 + width <= line_width;
-            if !fits && i > line_start && !crate::renderer::composer::is_line_start_forbidden(ch) {
-                break_before(i, &mut line_start, &mut k);
+            let hangs = crate::renderer::composer::is_line_start_forbidden(ch);
+            let word = (&chars[i..end], natural.get(i..end).unwrap_or(&[]));
+            if !fits && narrowed && !hangs {
+                let (placed, cells) = fill_word(word.0, word.1, cell, cols.saturating_sub(k));
+                if i + placed < end {
+                    return if i + placed == from { end } else { i + placed };
+                }
+                k += cells;
+                i = end;
+                continue;
             }
-            k += word_cells(&chars[i..end]);
+            if !fits && i > from && !hangs {
+                return i;
+            }
+            k += fill_word(word.0, word.1, cell, usize::MAX).1;
             i = end;
             continue;
         }
@@ -185,20 +218,20 @@ pub(crate) fn line_starts(
                 f64::from(natural.get(i).copied().unwrap_or(cell)),
                 f64::from(cell),
             );
-            if k + cells > cols && i > line_start {
-                break_before(i, &mut line_start, &mut k);
+            if k + cells > cols && i > from {
+                return i;
             }
             k += cells;
             i += 1;
             continue;
         }
-        if k >= cols && i > line_start && !crate::renderer::composer::is_line_start_forbidden(ch) {
-            break_before(i, &mut line_start, &mut k);
+        if k >= cols && i > from && !crate::renderer::composer::is_line_start_forbidden(ch) {
+            return i;
         }
         k += 1;
         i += 1;
     }
-    starts
+    i
 }
 
 /// 들여쓰기·내어쓰기가 첫 줄과 나머지 줄에서 비우는 칸 수.
@@ -451,24 +484,58 @@ pub(crate) fn place_line_runs(
 }
 
 /// 칸에 맞춰 짜는 본문 문단인가: 문단 모양이 줄 격자를 쓰고(문단 모양 bit 8) 칸에 놓을 수 있는
-/// 개체만 든 글 문단이다. 표가 들었거나 글을 미는 개체(어울림·자리 차지)가 걸린 문단은 지금처럼 짠다.
+/// 개체나 글을 비키게 하는 그림·도형만 든 글 문단이다. 표가 든 문단은 지금처럼 짠다.
 pub(crate) fn paragraph_takes_grid(
     para: &crate::model::paragraph::Paragraph,
     para_shapes: &[crate::model::style::ParaShape],
 ) -> bool {
-    !para.line_segs.is_empty() && !para.layout_float_band && shape_takes_grid(para, para_shapes)
+    !para.line_segs.is_empty() && !para.layout_float_band && body_takes_grid(para, para_shapes)
 }
 
-/// 줄과 상관없이 문단 모양·개체로 본 칸 조판 대상인가. 저장 줄 없이 연 문단에 줄을 지을지 정한다.
+/// 줄과 상관없이 문단 모양·개체로 본 본문의 칸 조판 대상인가. 저장 줄 없이 연 문단에 줄을 지을지 정한다.
+pub(crate) fn body_takes_grid(
+    para: &crate::model::paragraph::Paragraph,
+    para_shapes: &[crate::model::style::ParaShape],
+) -> bool {
+    takes_grid(para, para_shapes, true)
+}
+
+/// 표 칸·글상자처럼 본문 밖 문단이 칸 조판 대상인가. 글을 비키게 하는 개체가 든 문단은 지금처럼 짠다.
 pub(crate) fn shape_takes_grid(
     para: &crate::model::paragraph::Paragraph,
     para_shapes: &[crate::model::style::ParaShape],
+) -> bool {
+    takes_grid(para, para_shapes, false)
+}
+
+/// 글을 비키게 하는 그림·도형인가.
+fn pushes_text(control: &Control) -> bool {
+    use crate::model::shape::TextWrap;
+    let common = match control {
+        Control::Picture(picture) => &picture.common,
+        Control::Shape(shape) => shape.common(),
+        _ => return false,
+    };
+    !common.treat_as_char
+        && !matches!(
+            common.text_wrap,
+            TextWrap::BehindText | TextWrap::InFrontOfText
+        )
+}
+
+fn takes_grid(
+    para: &crate::model::paragraph::Paragraph,
+    para_shapes: &[crate::model::style::ParaShape],
+    beside_objects: bool,
 ) -> bool {
     para_shapes
         .get(para.para_shape_id as usize)
         .is_some_and(|shape| shape.attr1 & (1 << 8) != 0)
         && para.controls.iter().all(|control| {
             use crate::model::shape::TextWrap;
+            if beside_objects && pushes_text(control) {
+                return true;
+            }
             let common = match control {
                 // 머리말·꼬리말은 첫 문단에 붙지만 글 사이에 자리를 차지하지 않고, 주석 번호는 한 칸이다.
                 Control::Header(_)
@@ -501,10 +568,14 @@ pub(crate) fn project_section_rows(
     let mut changed = Vec::new();
     let mut next_y: Option<i32> = None;
     let mut previous_first: Option<i32> = None;
+    // 글을 비키게 하는 개체 뒤로는 문단 사이 틈도 한/글이 저장한 자리다.
+    let mut beside_objects = false;
     for (index, para) in paragraphs.iter_mut().enumerate() {
         let Some(first) = para.line_segs.first().map(|line| line.vertical_pos) else {
             continue;
         };
+        let host = para.controls.iter().any(pushes_text);
+        beside_objects |= host;
         if !paragraph_takes_grid(para, para_shapes) {
             next_y = para.line_segs.last().map(|line| {
                 line.vertical_pos
@@ -516,11 +587,22 @@ pub(crate) fn project_section_rows(
         }
         para.line_segs[0].vertical_pos = match (next_y, previous_first) {
             (_, Some(previous)) if first < previous => first,
+            (Some(end), _)
+                if beside_objects && !crate::renderer::para_has_no_stored_line_segs(para) =>
+            {
+                end.max(first)
+            }
             (Some(end), _) => end,
             _ => first,
         };
         raise_rows(para, grid);
         para.layout_cell_grid = Some(grid);
+        if host {
+            // 개체를 비키는 자리는 저장한 줄이 아니라 쪽을 짤 때 같은 칸 규칙으로 정한다.
+            for line in &mut para.line_segs {
+                line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+            }
+        }
         next_y = para
             .line_segs
             .last()
@@ -529,6 +611,267 @@ pub(crate) fn project_section_rows(
         changed.push(index);
     }
     changed
+}
+
+/// 글자와 그 사이 주석 번호·글자처럼 둔 개체를 문서 차례로 늘어놓은 문단 글.
+struct GridText {
+    chars: Vec<char>,
+    natural: Vec<i32>,
+    /// 자리마다 (원문 글자 차례, UTF-16 자리). 주석 번호와 개체는 글자 차례가 없다.
+    slots: Vec<(Option<usize>, u32)>,
+    /// 글자처럼 둔 개체의 (UTF-16 자리, 폭, 높이).
+    objects: Vec<(u32, i32, i32)>,
+    end: u32,
+}
+
+impl GridText {
+    fn new(
+        para: &crate::model::paragraph::Paragraph,
+        grid: CellGrid,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+        dpi: f64,
+    ) -> Self {
+        let mut objects: Vec<(u32, i32, i32)> = Vec::new();
+        // 글자와 그 사이 주석 번호·개체를 문서 차례로 늘어놓는다: (글자, 글자 차례, UTF-16 자리).
+        let mut slots: Vec<(char, Option<usize>, u32)> = para
+            .text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                let offset = para.char_offsets.get(i).copied().unwrap_or(i as u32);
+                (ch, Some(i), offset)
+            })
+            .collect();
+        let end = slots.last().map_or(0, |&(ch, _, offset)| {
+            offset + crate::model::paragraph::Paragraph::char_stream_len(ch)
+        });
+        let offsets = para.control_utf16_positions();
+        for (index, control) in para.controls.iter().enumerate() {
+            let Some(&offset) = offsets.get(index) else {
+                continue;
+            };
+            match control {
+                Control::Footnote(_) | Control::Endnote(_) => {
+                    let at = slots.partition_point(|slot| slot.2 < offset);
+                    slots.insert(at, (NOTE_MARK, None, offset));
+                }
+                Control::AutoNumber(_) => {
+                    if let Some(slot) = slots.iter_mut().find(|slot| slot.2 == offset) {
+                        slot.0 = NUMBER_MARK;
+                    }
+                }
+                Control::Picture(_) | Control::Shape(_) | Control::Equation(_) => {
+                    if let Some((width, height)) =
+                        crate::renderer::composer::inline_control_occupied_size_hwp(
+                            control, styles, dpi,
+                        )
+                    {
+                        let at = slots.partition_point(|slot| slot.2 < offset);
+                        slots.insert(at, (OBJECT_MARK, None, offset));
+                        objects.push((offset, width, height));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let chars: Vec<char> = slots.iter().map(|slot| slot.0).collect();
+        let natural: Vec<i32> = slots
+            .iter()
+            .map(|&(ch, at, offset)| {
+                if ch == OBJECT_MARK && at.is_none() {
+                    return objects
+                        .iter()
+                        .find(|object| object.0 == offset)
+                        .map_or(grid.cell, |object| object.1);
+                }
+                if !ch.is_ascii_graphic() {
+                    return grid.cell;
+                }
+                let style = crate::renderer::layout::resolved_to_text_style(
+                    styles,
+                    at.and_then(|i| para.char_shape_id_at(i)).unwrap_or(0),
+                    1,
+                );
+                let mut buf = [0u8; 4];
+                let px =
+                    crate::renderer::layout::estimate_text_width(ch.encode_utf8(&mut buf), &style);
+                crate::renderer::px_to_hwpunit(px, dpi)
+            })
+            .collect();
+        Self {
+            chars,
+            natural,
+            slots: slots.iter().map(|slot| (slot.1, slot.2)).collect(),
+            objects,
+            end,
+        }
+    }
+
+    fn offset(&self, index: usize) -> u32 {
+        self.slots.get(index).map_or(self.end, |slot| slot.1)
+    }
+
+    /// 그 자리들에서 가장 큰 글자 크기·개체 높이. 글자도 개체도 없으면 `None`이다.
+    fn height(
+        &self,
+        range: std::ops::Range<usize>,
+        para: &crate::model::paragraph::Paragraph,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+        dpi: f64,
+    ) -> Option<i32> {
+        let slots = &self.slots[range];
+        slots
+            .iter()
+            .filter_map(|slot| {
+                let id = para.char_shape_id_at(slot.0?)?;
+                styles.char_styles.get(id as usize)
+            })
+            .map(|style| crate::renderer::px_to_hwpunit(style.font_size, dpi))
+            .chain(slots.iter().filter_map(|slot| {
+                let object = self.objects.iter().find(|object| object.0 == slot.1)?;
+                slot.0.is_none().then_some(object.2)
+            }))
+            .max()
+            .filter(|height| *height > 0)
+    }
+}
+
+/// 떠 있는 개체가 막은 자리를 비켜 원고지 문단의 줄을 짠다. 줄은 격자 높이로 올린 렌더용이고 세로 위치는
+/// 문단 첫 줄에서 센다. `column_width`는 단 폭, 막은 자리의 가로는 단 왼쪽에서, 세로는 첫 줄 위끝에서 센다.
+/// 줄과 마지막 줄 아래끝을 돌려준다.
+pub(crate) fn rows_beside(
+    para: &crate::model::paragraph::Paragraph,
+    grid: CellGrid,
+    column_width: i32,
+    styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+    dpi: f64,
+    exclusions: &[crate::renderer::layout_frame::FrameExclusion],
+    // 앞쪽에서 이어지는 문단은 이 UTF-16 자리부터 짠다.
+    from: u32,
+) -> (Vec<crate::model::paragraph::LineSeg>, i32) {
+    use crate::model::paragraph::LineSeg;
+    let _forbidden = crate::renderer::composer::ForbiddenScope::enter(styles);
+    let style = styles.para_styles.get(para.para_shape_id as usize);
+    let cell_px = crate::renderer::hwpunit_to_px(grid.cell, dpi);
+    let (first_cells, rest_cells) = indent_cells(style.map_or(0.0, |style| style.indent), cell_px);
+    let margins = style.map_or((0.0, 0.0), |style| (style.margin_left, style.margin_right));
+    let left = cells_for(margins.0.max(0.0), cell_px) as i32 * grid.cell;
+    let full =
+        (column_width - crate::renderer::px_to_hwpunit(margins.1, dpi) - left).max(grid.cell);
+    let lane = left..left + full / grid.cell * grid.cell;
+    let text = GridText::new(para, grid, styles, dpi);
+    let mark_height = para
+        .char_shapes
+        .last()
+        .and_then(|shape| styles.char_styles.get(shape.char_shape_id as usize))
+        .map(|style| crate::renderer::px_to_hwpunit(style.font_size, dpi))
+        .filter(|height| *height > 0)
+        .unwrap_or(1000);
+    let len = text.chars.len();
+    let mut rows: Vec<LineSeg> = Vec::new();
+    let mut at = text.slots.partition_point(|slot| slot.1 < from);
+    let mut y = 0;
+    loop {
+        let probe = text
+            .height(at..len.min(at + 1), para, styles, dpi)
+            .unwrap_or(mark_height);
+        let mut frame =
+            crate::renderer::layout_frame::LayoutFrame::new(lane.clone(), y, exclusions.to_vec());
+        frame.minimum_width = grid.cell;
+        let intervals = frame.carve(probe).to_vec();
+        if frame.top > y {
+            // 막힌 줄은 개체 뒤 첫 격자 줄로 내려간다.
+            y = frame
+                .top
+                .div_euclid(grid.line)
+                .saturating_add(i32::from(frame.top.rem_euclid(grid.line) > 0))
+                * grid.line;
+            continue;
+        }
+        let indent = if rows.is_empty() && from == 0 {
+            first_cells
+        } else {
+            rest_cells
+        };
+        let mut pitch = grid.line;
+        let mut finished = false;
+        for (nth, interval) in intervals.iter().enumerate() {
+            let narrowed = *interval != lane;
+            let start = cells_for(f64::from(interval.start - left), f64::from(grid.cell)) as i32;
+            let stop = (interval.end - left) / grid.cell;
+            let width = if narrowed {
+                (stop - start) * grid.cell
+            } else {
+                full
+            };
+            if width <= 0 {
+                continue;
+            }
+            let empty = if nth == 0 { indent } else { 0 };
+            // 들여쓰기만으로 차는 좁은 자리에는 글이 들지 않는다.
+            let full_of_indent = narrowed && empty as i32 * grid.cell >= width;
+            let end = if full_of_indent {
+                at
+            } else {
+                line_end(
+                    &text.chars,
+                    &text.natural,
+                    at,
+                    width,
+                    grid.cell,
+                    empty,
+                    narrowed,
+                )
+            };
+            let height = text
+                .height(at..end, para, styles, dpi)
+                .unwrap_or(mark_height);
+            pitch = pitch.max(line_pitch(height, grid));
+            rows.push(LineSeg {
+                text_start: if rows.is_empty() {
+                    from
+                } else {
+                    text.offset(at)
+                },
+                vertical_pos: y,
+                line_height: height,
+                text_height: height,
+                baseline_distance: (f64::from(height) * 0.85).round() as i32,
+                line_spacing: line_pitch(height, grid) - height,
+                column_start: left + start * grid.cell,
+                segment_width: width,
+                tag: LineSeg::TAG_IMPLEMENTATION_PROPERTY
+                    | if nth == 0 {
+                        LineSeg::TAG_FIRST_SEGMENT
+                    } else {
+                        0
+                    }
+                    | if nth + 1 == intervals.len() {
+                        LineSeg::TAG_LAST_SEGMENT
+                    } else {
+                        0
+                    }
+                    | if nth == 0 && indent > 0 {
+                        LineSeg::TAG_INDENTATION
+                    } else {
+                        0
+                    },
+            });
+            let broke = end > at && text.chars[end - 1] == '\n';
+            // 강제 줄 나눔 뒤의 글은 같은 줄에서 개체 건너편 구간으로 이어진다.
+            at = end;
+            finished = !full_of_indent && at >= len && !broke;
+            if finished {
+                break;
+            }
+        }
+        y += pitch;
+        if finished {
+            break;
+        }
+    }
+    raise_lines(&mut rows, grid);
+    (rows, y)
 }
 
 /// 편집으로 다시 짠 원고지 문단의 줄을 칸 수로 다시 나눈다. 줄 높이·기준선은 방금 짠 첫 줄을
@@ -552,75 +895,10 @@ pub(crate) fn rebreak_paragraph(
     let margin = style.map_or(0.0, |style| style.margin_left.max(0.0));
     let inset =
         crate::renderer::px_to_hwpunit(cells_for(margin, cell_px) as f64 * cell_px - margin, dpi);
-    let mut objects: Vec<(u32, i32, i32)> = Vec::new();
-    // 글자와 그 사이 주석 번호·개체를 문서 차례로 늘어놓는다: (글자, 글자 차례, UTF-16 자리).
-    let mut slots: Vec<(char, Option<usize>, u32)> = para
-        .text
-        .chars()
-        .enumerate()
-        .map(|(i, ch)| {
-            let offset = para.char_offsets.get(i).copied().unwrap_or(i as u32);
-            (ch, Some(i), offset)
-        })
-        .collect();
-    let text_end = slots.last().map_or(0, |&(ch, _, offset)| {
-        offset + crate::model::paragraph::Paragraph::char_stream_len(ch)
-    });
-    let offsets = para.control_utf16_positions();
-    for (index, control) in para.controls.iter().enumerate() {
-        let Some(&offset) = offsets.get(index) else {
-            continue;
-        };
-        match control {
-            Control::Footnote(_) | Control::Endnote(_) => {
-                let at = slots.partition_point(|slot| slot.2 < offset);
-                slots.insert(at, (NOTE_MARK, None, offset));
-            }
-            Control::AutoNumber(_) => {
-                if let Some(slot) = slots.iter_mut().find(|slot| slot.2 == offset) {
-                    slot.0 = NUMBER_MARK;
-                }
-            }
-            Control::Picture(_) | Control::Shape(_) | Control::Equation(_) => {
-                if let Some((width, height)) =
-                    crate::renderer::composer::inline_control_occupied_size_hwp(
-                        control, styles, dpi,
-                    )
-                {
-                    let at = slots.partition_point(|slot| slot.2 < offset);
-                    slots.insert(at, (OBJECT_MARK, None, offset));
-                    objects.push((offset, width, height));
-                }
-            }
-            _ => {}
-        }
-    }
-    let chars: Vec<char> = slots.iter().map(|slot| slot.0).collect();
-    let natural: Vec<i32> = slots
-        .iter()
-        .map(|&(ch, at, offset)| {
-            if ch == OBJECT_MARK && at.is_none() {
-                return objects
-                    .iter()
-                    .find(|object| object.0 == offset)
-                    .map_or(grid.cell, |object| object.1);
-            }
-            if !ch.is_ascii_graphic() {
-                return grid.cell;
-            }
-            let style = crate::renderer::layout::resolved_to_text_style(
-                styles,
-                at.and_then(|i| para.char_shape_id_at(i)).unwrap_or(0),
-                1,
-            );
-            let mut buf = [0u8; 4];
-            let px = crate::renderer::layout::estimate_text_width(ch.encode_utf8(&mut buf), &style);
-            crate::renderer::px_to_hwpunit(px, dpi)
-        })
-        .collect();
+    let text = GridText::new(para, grid, styles, dpi);
     let starts = line_starts(
-        &chars,
-        &natural,
+        &text.chars,
+        &text.natural,
         width_hu - inset,
         grid.cell,
         first_cells,
@@ -634,27 +912,16 @@ pub(crate) fn rebreak_paragraph(
     let mut y = template.vertical_pos;
     let mut lines = Vec::with_capacity(starts.len());
     for (n, &start) in starts.iter().enumerate() {
-        let end = starts.get(n + 1).copied().unwrap_or(chars.len());
-        let height = slots[start..end]
-            .iter()
-            .filter_map(|slot| {
-                let id = para.char_shape_id_at(slot.1?)?;
-                styles.char_styles.get(id as usize)
-            })
-            .map(|style| crate::renderer::px_to_hwpunit(style.font_size, dpi))
-            .chain(slots[start..end].iter().filter_map(|slot| {
-                let object = objects.iter().find(|object| object.0 == slot.2)?;
-                slot.1.is_none().then_some(object.2)
-            }))
-            .max()
-            .filter(|height| *height > 0)
+        let end = starts.get(n + 1).copied().unwrap_or(text.chars.len());
+        let height = text
+            .height(start..end, para, styles, dpi)
             .unwrap_or(template.line_height);
         let pitch = line_pitch(height, grid);
         lines.push(LineSeg {
             text_start: if n == 0 {
                 template.text_start
             } else {
-                slots.get(start).map_or(text_end, |slot| slot.2)
+                text.offset(start)
             },
             vertical_pos: y,
             line_height: height,
@@ -686,11 +953,27 @@ pub(crate) fn rebreak_area_paragraph(
 
 /// 줄 상자를 줄 격자 높이로 키우고 기준선을 그 가운데로 내린다. 이미 올린 줄은 그대로다.
 pub(crate) fn raise_rows(para: &mut crate::model::paragraph::Paragraph, grid: CellGrid) {
-    let Some(mut y) = para.line_segs.first().map(|line| line.vertical_pos) else {
+    raise_lines(&mut para.line_segs, grid);
+}
+
+/// 개체 옆에서 나뉜 같은 줄의 조각은 함께 두고, 개체가 줄 사이에 벌린 틈은 지킨다.
+fn raise_lines(lines: &mut [crate::model::paragraph::LineSeg], grid: CellGrid) {
+    let Some(mut y) = lines.first().map(|line| line.vertical_pos) else {
         return;
     };
-    for line in &mut para.line_segs {
+    let mut previous: Option<(i32, i32)> = None;
+    for line in lines {
         let pitch = line_pitch(line.line_height, grid);
+        let top = line.vertical_pos;
+        let row = match previous {
+            Some((last, height)) if top == last => height.max(pitch),
+            Some((last, height)) => {
+                y = y.saturating_add(height.max(top.saturating_sub(last)));
+                pitch
+            }
+            None => pitch,
+        };
+        previous = Some((top, row));
         line.baseline_distance = line
             .baseline_distance
             .saturating_add((pitch - line.line_height) / 2);
@@ -698,7 +981,6 @@ pub(crate) fn raise_rows(para: &mut crate::model::paragraph::Paragraph, grid: Ce
         line.text_height = pitch;
         line.line_spacing = 0;
         line.vertical_pos = y;
-        y = y.saturating_add(pitch);
     }
 }
 

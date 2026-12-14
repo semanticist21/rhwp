@@ -113,6 +113,17 @@ fn full_width_anchor(
     dpi: f64,
     debug: bool,
 ) -> Option<f64> {
+    if let Some(grid) = paragraph.layout_cell_grid {
+        // 원고지는 칸으로 나눈 줄에 걸린다.
+        let at = *paragraph.control_utf16_positions().get(control_index)?;
+        let width = crate::renderer::px_to_hwpunit(column_width, dpi);
+        let (rows, _) =
+            crate::renderer::cell_grid::rows_beside(paragraph, grid, width, styles, dpi, &[], 0);
+        return rows
+            .iter()
+            .rfind(|row| row.text_start <= at)
+            .map(|row| crate::renderer::hwpunit_to_px(row.vertical_pos, dpi));
+    }
     let raw_start = *paragraph.control_utf16_positions().get(control_index)?;
     let paragraph_box = ParagraphBox::body_for_style(
         column_width,

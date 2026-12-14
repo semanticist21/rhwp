@@ -342,6 +342,16 @@ impl TypesetEngine {
                 measured_tables,
                 storage,
             )? {
+                let starts_page = para_idx.checked_sub(1).is_some_and(|previous| {
+                    crate::renderer::height_cursor::paragraph_origin_rewinds(
+                        &paragraphs[previous],
+                        para,
+                    )
+                });
+                // 저장 줄이 새 쪽에서 시작하는 문단은 쪽을 넘긴 뒤 개체와 함께 놓인다.
+                if !starts_page {
+                    self.defer_stored_split_objects(st, para_idx, para);
+                }
                 self.typeset_paragraph_with_storage(
                     st,
                     para_idx,

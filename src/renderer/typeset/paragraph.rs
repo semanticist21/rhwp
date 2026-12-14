@@ -271,7 +271,17 @@ pub(super) fn place_split_paragraph_with_storage<S: crate::storage::Storage>(
         } else {
             // 앞 쪽에서 넘어온 각주(쪽 전환 때 이 쪽 각주 영역에 먼저 놓인다)는
             // 이어받은 본문 줄보다 먼저 쪽 아래를 차지한다.
-            (base_available - reserve - st.current_footnote_height).max(0.0)
+            // 쪽 맨 위로 넘어온 자기 개체도 남은 줄보다 먼저 자리를 차지한다.
+            let own_top = if st
+                .paragraph_float_placements
+                .keys()
+                .any(|(owner, _)| *owner == para_idx)
+            {
+                st.current_height
+            } else {
+                0.0
+            };
+            (base_available - reserve - st.current_footnote_height - own_top).max(0.0)
         };
         // 고르게 나눈 다단 영역의 앞 단은 나눈 높이에서 줄을 넘긴다.
         let page_avail = st.zone_balance_limit().map_or(page_avail, |limit| {

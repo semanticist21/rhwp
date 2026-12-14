@@ -1769,6 +1769,19 @@ pub(crate) fn is_routable_anchored_picture_or_shape(control: &Control) -> bool {
     common.treat_as_char || matches!(common.vert_rel_to, crate::model::shape::VertRelTo::Paper)
 }
 
+/// 쪽을 넘긴 글 문단의 문단 기준 그림·도형은 앵커 줄이 있는 쪽에 놓인다(한/글 12.30 인쇄).
+/// 글 없이 개체만 든 문단은 흐름이 쪽마다 개체를 나눠 놓는다.
+pub(crate) fn rides_anchor_page(para: &Paragraph, control: &Control) -> bool {
+    let common = match control {
+        Control::Picture(picture) => &picture.common,
+        Control::Shape(shape) => shape.common(),
+        _ => return false,
+    };
+    !common.treat_as_char
+        && common.vert_rel_to == crate::model::shape::VertRelTo::Para
+        && para.text.chars().any(|ch| !ch.is_whitespace())
+}
+
 pub(crate) fn is_routable_treat_as_char_picture_or_shape(control: &Control) -> bool {
     match control {
         Control::Picture(picture) => picture.common.treat_as_char,

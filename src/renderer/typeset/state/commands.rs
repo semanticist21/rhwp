@@ -824,6 +824,11 @@ impl TypesetState {
         Ok(())
     }
 
+    /// 줄을 쪽마다 나누며 이미 놓은 개체를 문단의 개체 흐름이 다시 놓지 않게 한다.
+    pub(in crate::renderer::typeset) fn mark_object_placed(&mut self, key: (usize, usize)) {
+        self.data.page_tail_spilled_floats.insert(key);
+    }
+
     /// 놓은 겹침 불허 개체의 상자를 남기고, 글의 흐름과 떨어진 개체의 앵커를 paint에 전달한다.
     pub(in crate::renderer::typeset) fn commit_no_overlap_box<S: crate::storage::Storage>(
         &mut self,
@@ -1389,6 +1394,23 @@ impl TypesetState {
             col.items.push(item);
         } else {
             self.data.current_items.push(item);
+        }
+    }
+    /// 앞 쪽에 따로 놓은 개체의 확정 자리를 그 쪽의 배치 정보에 남긴다.
+    pub(in crate::renderer::typeset) fn record_routed_placement(
+        &mut self,
+        page: usize,
+        column: usize,
+        key: (usize, usize),
+        placement: crate::renderer::float_placement::ParagraphFloatPlacement,
+    ) {
+        if let Some(content) = self
+            .data
+            .pages
+            .get_mut(page)
+            .and_then(|page| page.column_contents.get_mut(column))
+        {
+            content.paragraph_float_placements.insert(key, placement);
         }
     }
     pub(in crate::renderer::typeset) fn finish_paragraph_float_flow(

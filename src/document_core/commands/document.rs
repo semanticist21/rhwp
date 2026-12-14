@@ -1017,7 +1017,7 @@ impl DocumentCore {
                     && (para.line_segs.is_empty()
                         || (para.line_segs.len() == 1
                             && para.line_segs[0].is_missing_lineseg_placeholder()))
-                    && crate::renderer::cell_grid::shape_takes_grid(
+                    && crate::renderer::cell_grid::body_takes_grid(
                         para,
                         &source_doc_info.para_shapes,
                     );
@@ -2501,6 +2501,10 @@ impl DocumentCore {
                 styles,
                 dpi,
             );
+            if section.section_def.cell_grid().is_some() {
+                // 원고지 줄은 쪽을 짤 때 칸으로 개체를 비킨다.
+                continue;
+            }
             let mut min_projected = None;
             let mut host_index = 0usize;
             while host_index < section.paragraphs.len() {

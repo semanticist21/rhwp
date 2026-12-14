@@ -445,6 +445,45 @@ impl TypesetState {
             })
     }
 
+    /// 쪽마다 나눈 문단의 조각 `span`에 걸린 개체가 쓸 문단 원점(단 상대 px).
+    /// `start`는 이 쪽에서 조각이 시작하는 자리다. 다른 쪽에 걸린 개체는 `None`이다.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::renderer::typeset) fn split_object_origin<S: crate::storage::Storage>(
+        &self,
+        para: &Paragraph,
+        styles: &ResolvedStyleSet,
+        control_index: usize,
+        start: f64,
+        span: &std::ops::Range<u32>,
+        storage: &S,
+    ) -> Result<Option<f64>, S::Error> {
+        let column = self.inline_flow_column();
+        let paper = crate::renderer::page_layout::LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: self.data.layout.page_width,
+            height: self.data.layout.page_height,
+        };
+        let frame = crate::renderer::float_placement::ObjectPlacementFrame {
+            container: &column,
+            column: &column,
+            body: &self.data.layout.body_area,
+            paper: &paper,
+            paragraph_y: column.y + start,
+            alignment: crate::model::style::Alignment::Left,
+            dpi: self.data.layout.dpi,
+        };
+        Ok(crate::renderer::inline_flow::fragment_object_origin(
+            para,
+            styles,
+            &frame,
+            control_index,
+            span,
+            storage,
+        )?
+        .map(|origin| origin - column.y))
+    }
+
     /// 겹침 불허 개체가 앞 개체 아래로 비킨 거리와 그 자리의 상자. 비키지 않는 개체는 `None`.
     pub(in crate::renderer::typeset) fn no_overlap_drop(
         &self,

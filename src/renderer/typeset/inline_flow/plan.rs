@@ -23,6 +23,8 @@ pub(in crate::renderer::typeset) struct InlineFlowInput<'a> {
     pub visible_float_exclusions: Option<&'a [super::super::VisibleFloatExclusion]>,
     /// [#8282] 증언 없는 앞 어울림 개체를 피하도록 저장 줄 있는 본문도 재조판한다.
     pub reflow_stored_text: bool,
+    /// 이 쪽에 놓을 글의 UTF-16 범위.
+    pub span: std::ops::Range<u32>,
 }
 
 pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::Storage>(
@@ -115,7 +117,14 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
             && (inline_flow::supports_stored_plain_text(para)
                 || inline_flow::supports_stored_empty_line(para)))
     {
-        inline_flow::plan_plain_text_with_storage(para, styles, &frame, &exclusions, storage)?
+        inline_flow::plan_plain_text_with_storage(
+            para,
+            styles,
+            &frame,
+            &exclusions,
+            input.span.start,
+            storage,
+        )?
     } else if inline_flow::supports_square_float_host(para) {
         inline_flow::plan_square_float_host_with_storage(
             para,
@@ -123,6 +132,7 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
             &frame,
             &exclusions,
             input.no_overlap_boxes,
+            &input.span,
             storage,
         )?
     } else {

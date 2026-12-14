@@ -7256,7 +7256,86 @@ impl DocumentCore {
         if self.defer_split_cell_bands() {
             return self.paginate_pass_with_storage(force_breaks, storage);
         }
+        self.publish_planned_rows();
         Ok(())
+    }
+
+    /// 쪽을 짜면서 정한 줄을 문단에 남긴다. 캐럿의 줄 이동과 저장이 화면의 줄을 따른다.
+    ///
+    /// 쪽을 넘는 문단은 쪽마다 비킬 개체가 다르고 원고지는 칸으로 비켜, 문단만 보고 낸 줄과 다르다.
+    /// 쪽 나눔은 이 줄을 읽지 않고 다시 정하므로 쪽을 다시 짜지 않는다.
+    fn publish_planned_rows(&mut self) {
+        let hwp3_layout = self.document.layout_profile().hwp3_layout();
+        for section_idx in 0..self.pagination.len() {
+            let Some(section) = self.document.sections.get(section_idx) else {
+                return;
+            };
+            let grid = section.section_def.cell_grid().is_some();
+            let mut published: Vec<(usize, Vec<crate::model::paragraph::LineSeg>)> = self
+                .pagination[section_idx]
+                .pages
+                .iter()
+                .flat_map(|page| &page.column_contents)
+                .flat_map(|column| &column.inline_flow_plans)
+                .filter_map(|(&para_idx, plan)| {
+                    let rows = plan.text_rows.as_ref()?;
+                    let whole = match &plan.fragment {
+                        Some(fragment) => fragment.end == rows.len(),
+                        None => grid,
+                    };
+                    let para = section.paragraphs.get(para_idx).filter(|para| {
+                        whole && crate::renderer::para_has_no_stored_line_segs(para)
+                    })?;
+                    let same = para.line_segs.len() == rows.len()
+                        && para.line_segs.iter().zip(rows).all(|(line, row)| {
+                            line.text_start == row.text_start
+                                && line.column_start == row.column_start
+                                && line.segment_width == row.segment_width
+                        });
+                    if same {
+                        return None;
+                    }
+                    let mut y = para.line_segs.first().map_or(0, |line| line.vertical_pos);
+                    let mut lines = rows.clone();
+                    for (index, line) in lines.iter_mut().enumerate() {
+                        if index > 0 {
+                            let (above, row) = (&rows[index - 1], &rows[index]);
+                            // 새 쪽 첫 줄은 자리가 위로 돌아가므로 앞줄의 높이만큼 잇는다.
+                            y += if row.vertical_pos >= above.vertical_pos {
+                                row.vertical_pos - above.vertical_pos
+                            } else {
+                                above.line_height + above.line_spacing
+                            };
+                        }
+                        line.vertical_pos = y;
+                        line.tag |= crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                    }
+                    Some((para_idx, lines))
+                })
+                .collect();
+            published.sort_by_key(|(para_idx, _)| *para_idx);
+            let Some(first) = published.first().map(|(para_idx, _)| *para_idx) else {
+                continue;
+            };
+            let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+            let indexes: Vec<usize> = published.iter().map(|(para_idx, _)| *para_idx).collect();
+            for (para_idx, lines) in published {
+                let band = paragraphs[para_idx].layout_float_band;
+                paragraphs[para_idx].replace_line_segs(lines);
+                paragraphs[para_idx].layout_float_band = band;
+            }
+            crate::renderer::composer::recalculate_loaded_section_vpos(
+                paragraphs,
+                first,
+                None,
+                &self.styles,
+                self.dpi,
+                hwp3_layout,
+            );
+            for para_idx in indexes {
+                self.compose_edited_paragraph(section_idx, para_idx);
+            }
+        }
     }
 
     /// 글로벌 페이지 번호로 해당 페이지와 문단/구성 목록을 찾는다.
@@ -7555,7 +7634,7 @@ impl DocumentCore {
             // 자리차지 도형이 글을 민 저장 문단은 같은 자리에 우리가 낸 줄로 읽는다.
             let shape_hosts: Vec<(usize, Paragraph)> = storage.collect(
                 (0..source_paragraphs.len())
-                    .filter(|_| !vertical)
+                    .filter(|_| !vertical && cell_grid.is_none())
                     .filter_map(|index| {
                         source_paragraphs[index]
                             .controls

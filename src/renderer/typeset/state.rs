@@ -1585,6 +1585,7 @@ impl TypesetState {
             },
             visible_float_exclusions: preceding.then_some(&self.data.visible_float_exclusions),
             reflow_stored_text: false,
+            span: 0..u32::MAX,
         }
     }
 

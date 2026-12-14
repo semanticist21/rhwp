@@ -13907,12 +13907,13 @@ impl LayoutEngine {
                 end_line,
             } => {
                 if let Some(plan) = inline_flow_plans.get(para_index).filter(|plan| {
-                    plan.stored_float_host
-                        && *start_line == 0
-                        && plan
-                            .text_rows
-                            .as_ref()
-                            .is_some_and(|rows| rows.len() == *end_line)
+                    plan.fragment == Some(*start_line..*end_line)
+                        || (plan.stored_float_host
+                            && *start_line == 0
+                            && plan
+                                .text_rows
+                                .as_ref()
+                                .is_some_and(|rows| rows.len() == *end_line))
                 }) {
                     let para = &paragraphs[*para_index];
                     self.apply_paragraph_numbering(

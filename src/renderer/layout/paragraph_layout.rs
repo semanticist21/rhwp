@@ -3752,6 +3752,7 @@ impl LayoutEngine {
             }
             let composed =
                 crate::renderer::composer::compose_paragraph_in_context(&projected, styles);
+            let lines = plan.fragment.clone().unwrap_or(0..composed.lines.len());
             self.layout_composed_paragraph_in_frame(
                 None,
                 tree,
@@ -3760,8 +3761,8 @@ impl LayoutEngine {
                 styles,
                 col_area,
                 col_area.y + plan.start,
-                0,
-                composed.lines.len(),
+                lines.start,
+                lines.end.min(composed.lines.len()),
                 section_index,
                 para_index,
                 None,
@@ -3774,14 +3775,19 @@ impl LayoutEngine {
                 None,
                 true,
                 false,
-                plan.text_spacing_before
-                    .map(|before| ParagraphVerticalSpacing {
-                        before,
-                        after: styles
-                            .para_styles
-                            .get(para.para_shape_id as usize)
-                            .map_or(0.0, |s| s.spacing_after),
-                    }),
+                if lines.start > 0 {
+                    // 앞쪽에서 이어진 줄은 문단 위 간격을 다시 두지 않는다.
+                    Some(0.0)
+                } else {
+                    plan.text_spacing_before
+                }
+                .map(|before| ParagraphVerticalSpacing {
+                    before,
+                    after: styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |s| s.spacing_after),
+                }),
                 None,
                 false,
             );
@@ -9957,7 +9963,14 @@ impl LayoutEngine {
                 use crate::renderer::cell_grid::{self, LineFrame, LineObject};
                 let cell_px = hwpunit_to_px(grid.cell, self.dpi);
                 let (first_cells, rest_cells) = cell_grid::indent_cells(indent, cell_px);
-                let inset = cell_grid::cells_for(margin_left, cell_px) as f64 * cell_px;
+                let mut inset = cell_grid::cells_for(margin_left, cell_px) as f64 * cell_px;
+                let mut lane = col_area.width - inset - margin_right;
+                // 떠 있는 개체 옆으로 좁힌 줄은 그 줄이 정한 칸에서 시작한다.
+                let width = hwpunit_to_px(comp_line.segment_width, self.dpi);
+                if cell_ctx.is_none() && width > 0.0 && width < lane - cell_px / 2.0 {
+                    inset = hwpunit_to_px(comp_line.column_start, self.dpi);
+                    lane = width;
+                }
                 let mut controls = Vec::new();
                 let mut objects = Vec::new();
                 for &(_, width, ci) in &line_tac_offsets_for_width {
@@ -9986,7 +9999,7 @@ impl LayoutEngine {
                     &LineFrame {
                         grid,
                         origin: col_area.x + inset,
-                        width: col_area.width - inset - margin_right,
+                        width: lane,
                         first_cells: if line_idx == 0 {
                             first_cells
                         } else {

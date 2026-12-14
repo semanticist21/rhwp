@@ -435,6 +435,18 @@ impl TypesetEngine {
                         // 아래 끝으로 끌어올리는 그리기 단계 제한(#2032·#2075)보다 먼저 쪽을 정한다.
                         let own_page = (st.pages.len(), st.current_column)
                             == (picture_host_origin.0, picture_host_origin.1);
+                        if !own_page
+                            && self.place_stored_split_object(
+                                st,
+                                (para_idx, ctrl_idx),
+                                para,
+                                styles,
+                                picture_host_origin.2,
+                                storage,
+                            )?
+                        {
+                            continue;
+                        }
                         let own_box = own_page
                             .then(|| {
                                 st.no_overlap_drop(
@@ -480,7 +492,8 @@ impl TypesetEngine {
                         let routed =
                             if crate::renderer::pagination::is_routable_anchored_picture_or_shape(
                                 ctrl,
-                            ) {
+                            ) || crate::renderer::pagination::rides_anchor_page(para, ctrl)
+                            {
                                 crate::renderer::pagination::find_inline_control_target_page(
                                     &st.pages,
                                     &st.current_items,

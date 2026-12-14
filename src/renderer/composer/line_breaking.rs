@@ -6752,6 +6752,27 @@ pub(crate) fn layout_paragraph_in_frame_with_storage<S: Storage>(
     )
 }
 
+/// 앞쪽에서 이어지는 문단의 남은 글을 UTF-16 자리 `from`부터 짠다.
+pub(crate) fn layout_paragraph_tail_in_frame_with_storage<S: Storage>(
+    para: &Paragraph,
+    frame: &mut LayoutFrame,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    from: u32,
+    storage: &S,
+) -> Result<Option<Vec<LineSeg>>, S::Error> {
+    try_layout_paragraph_in_frame_impl(
+        para,
+        frame,
+        styles,
+        dpi,
+        true,
+        FrameStart::SourceUtf16(from),
+        FramePurpose::Body,
+        storage,
+    )
+}
+
 /// 일반 본문 수용 조건을 유지하고 원본 선두 번호와 그림 앵커만 조회한다.
 pub(crate) fn layout_picture_anchor_in_frame(
     para: &Paragraph,

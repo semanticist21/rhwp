@@ -7703,6 +7703,19 @@ pub(crate) fn stored_picture_next_page_placement(
     None
 }
 
+/// 쪽마다 줄을 나눈 문단의 개체. 이 쪽 앵커 줄 자리(단 상대 px)에 놓고 흐름은 줄이 정한다.
+pub(crate) fn split_object_placement(anchor_y: f64, next_flow_y: f64) -> ParagraphFloatPlacement {
+    ParagraphFloatPlacement {
+        flow: ParagraphFloatFlow::StoredPicture { next_flow_y },
+        anchor_y,
+        stored_host_origin: None,
+        stored_successor_line_origin: None,
+        table_left: None,
+        table_top: 0.0,
+        occupied_bottom: 0.0,
+    }
+}
+
 /// 쪽 영역 안으로 제한한 본문 문단 기준 개체가 본문 아래 끝을 넘으면 다음 쪽 본문 맨 위에 놓는다.
 ///
 /// 웹한글기안기 인쇄 실측(#8660): 문단 기준(`vert=Para`, 위 정렬)·`쪽 영역 안으로 제한`

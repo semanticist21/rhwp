@@ -1120,6 +1120,10 @@ impl DocumentCore {
         para_idx: usize,
     ) -> Option<(usize, std::ops::Range<usize>, f64, (f64, f64))> {
         let section = self.document.sections.get(section_idx)?;
+        if section.section_def.cell_grid().is_some() {
+            // 원고지 줄은 쪽을 짤 때 칸으로 개체를 비킨다.
+            return None;
+        }
         let host_index = (0..=para_idx).rev().find(|&index| {
             section.paragraphs[index]
                 .controls

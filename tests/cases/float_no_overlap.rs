@@ -1,6 +1,7 @@
 //! 관계형 회귀: `서로 겹침 허용`을 끈 본문 개체는 앞 개체 바로 아래로 비키고, 글은 비킨 자리를 따라 흐른다.
 //! `hancom.txt`는 한/글 12.30이 같은 문서를 인쇄한 PDF에서 잰 쪽마다의 개체 왼쪽 위와 줄 시작 자리(pt)다.
 //! 같은 쪽을 도형으로 만든 문서와 그림으로 만든 문서를 모두 본다.
+//! 여러 쪽에 걸친 문단의 개체도 같은 방법으로 본다.
 //! 주석 갱신: 2026-12-15 KST(+09:00).
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -8,6 +9,7 @@ use rhwp::document_core::DocumentCore;
 use serde_json::Value;
 
 const HANCOM: &str = include_str!("../fixtures/float_no_overlap/hancom.txt");
+const SPLIT: &str = include_str!("../fixtures/float_split_paragraph/hancom.txt");
 
 type Point = (f64, f64);
 
@@ -53,9 +55,9 @@ fn drawn(doc: &DocumentCore, page: u32) -> (Vec<Point>, Vec<Point>) {
     (objects, rows)
 }
 
-fn check(bytes: &[u8], how: &str) {
+fn check(bytes: &[u8], hancom: &str, how: &str) {
     let doc = DocumentCore::from_bytes(bytes).expect("열기");
-    let pages: Vec<_> = HANCOM.lines().collect();
+    let pages: Vec<_> = hancom.lines().collect();
     assert_eq!(doc.page_count() as usize, pages.len(), "{how} 쪽 수");
     let same = |got: &[Point], want: &[Point], x: f64, y: f64| {
         got.len() == want.len()
@@ -94,6 +96,7 @@ fn check(bytes: &[u8], how: &str) {
 fn shapes_that_refuse_overlap_settle_where_hancom_puts_them() {
     check(
         include_bytes!("../fixtures/float_no_overlap/shapes.hwpx"),
+        HANCOM,
         "도형",
     );
 }
@@ -102,6 +105,7 @@ fn shapes_that_refuse_overlap_settle_where_hancom_puts_them() {
 fn pictures_that_refuse_overlap_settle_where_hancom_puts_them() {
     check(
         include_bytes!("../fixtures/float_no_overlap/pictures.hwpx"),
+        HANCOM,
         "그림",
     );
 }
@@ -128,4 +132,89 @@ fn a_shape_settles_below_the_table_anchored_before_it() {
     let number = |control: &Value, key: &str| control[key].as_f64().expect(key) * 75.0;
     let gap = number(shape, "y") - (number(table, "y") - 283.0 + number(table, "h") + 566.0);
     assert!(gap.abs() <= 25.0, "표와 도형 사이 {gap}: {table} {shape}");
+}
+
+/// 개체는 앵커 줄이 있는 쪽에 놓이고, 본문 아래 끝을 넘으면 다음 쪽 맨 위에서 같은 문단의 줄을 비키게 한다.
+#[test]
+fn objects_of_a_paragraph_that_crosses_pages_stay_with_their_anchor_line() {
+    check(
+        include_bytes!("../fixtures/float_split_paragraph/shapes.hwpx"),
+        SPLIT,
+        "저장 줄 없음",
+    );
+    check(
+        include_bytes!("../fixtures/float_split_paragraph/saved-by-hancom.hwpx"),
+        SPLIT,
+        "한/글 저장본",
+    );
+}
+
+/// 개체만 든 빈 문단의 줄은 개체 위끝에 남고 다음 문단이 개체 아래에서 시작한다(한/글 12.30 저장 줄 1600·7600).
+#[test]
+fn the_caret_of_an_empty_anchor_paragraph_stays_above_the_next_paragraph() {
+    let doc = DocumentCore::from_bytes(include_bytes!("../fixtures/float_no_overlap/shapes.hwpx"))
+        .expect("열기");
+    let caret = |para: usize| {
+        let rect = doc.get_cursor_rect_native(0, para, 0).expect("캐럿");
+        let rect: Value = serde_json::from_str(&rect).expect("JSON");
+        (
+            rect["pageIndex"].as_u64().expect("쪽"),
+            rect["y"].as_f64().expect("y"),
+        )
+    };
+    for host in [203, 213, 510] {
+        let (above, empty, below) = (caret(host - 1), caret(host), caret(host + 1));
+        assert_eq!((above.0, empty.0), (empty.0, below.0), "{host}");
+        assert!(
+            empty.1 - above.1 < 25.0 && below.1 - empty.1 > 75.0,
+            "{host}: {above:?} {empty:?} {below:?}"
+        );
+    }
+}
+
+/// 줄 이동(Home·End·위아래)이 쓰는 줄은 화면에 그린 줄이다. 글을 고친 뒤에도 같다.
+#[test]
+fn line_lookup_follows_the_drawn_rows_of_a_paragraph_that_crosses_pages() {
+    let mut doc = rhwp::wasm_api::HwpDocument::from_bytes(include_bytes!(
+        "../fixtures/float_split_paragraph/shapes.hwpx"
+    ))
+    .expect("열기");
+    let parse = |json: String| serde_json::from_str::<Value>(&json).expect("JSON");
+    for edited in [false, true] {
+        for para in 0..doc.document().sections[0].paragraphs.len() {
+            let count = doc.document().sections[0].paragraphs[para]
+                .text
+                .chars()
+                .count();
+            if count < 400 {
+                continue;
+            }
+            if edited {
+                doc.insert_text_native(0, para, count / 2, "새 글자")
+                    .expect("입력");
+            }
+            let row = |offset: usize| {
+                let rect = parse(doc.get_cursor_rect_native(0, para, offset).expect("캐럿"));
+                (
+                    rect["pageIndex"].as_u64().expect("쪽"),
+                    rect["y"].as_f64().expect("y").round() as i64,
+                )
+            };
+            for offset in (3..count).step_by(37) {
+                let line = parse(
+                    doc.get_line_info(0, para as u32, offset as u32)
+                        .expect("줄"),
+                );
+                let start = line["charStart"].as_u64().expect("줄 시작") as usize;
+                // 줄 첫 글자 앞은 앞줄 끝에도 캐럿이 설 수 있다.
+                if offset > start {
+                    assert_eq!(
+                        row(offset),
+                        row(start + 1),
+                        "편집 {edited} 문단 {para} 자리 {offset}: {line}"
+                    );
+                }
+            }
+        }
+    }
 }

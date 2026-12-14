@@ -346,3 +346,77 @@ fn turning_the_grid_on_formatting_and_header_keep_cell_lines() {
     core.create_header_footer_native(0, true, 0).unwrap();
     check(&core, "머리말");
 }
+
+/// 쪽마다 본문 줄의 (격자 줄 번호, 칸 소속 문자열).
+fn page_rows(core: &DocumentCore, page: u32) -> Vec<(i64, String)> {
+    let sd = &core.document().sections[0].section_def;
+    let px = |hu: i32| f64::from(hu) / 75.0;
+    let (left, top) = (
+        px(sd.page_def.margin_left as i32),
+        px(sd.page_def.margin_top as i32),
+    );
+    let (cell, pitch) = (px(i32::from(sd.char_grid)), px(i32::from(sd.line_grid)));
+    let svg = core.render_page_svg_native(page).expect("쪽 SVG");
+    let mut rows = std::collections::BTreeMap::<i64, Vec<(f64, char)>>::new();
+    for (ch, x, y, size) in glyph_runs(&svg) {
+        if !ch.is_whitespace() && y - size * 0.85 >= top {
+            let row = ((y - top) / pitch).floor() as i64;
+            rows.entry(row).or_default().push((x, ch));
+        }
+    }
+    rows.into_iter()
+        .map(|(row, mut glyphs)| {
+            glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut cells = Vec::<String>::new();
+            for (x, ch) in glyphs {
+                let k = ((x - left) / cell + 0.02).floor() as usize;
+                cells.resize(cells.len().max(k + 1), String::new());
+                cells[k].push(ch);
+            }
+            (row, cells.join("|"))
+        })
+        .collect()
+}
+
+/// 그림·도형이 있는 원고지의 줄은 막힌 칸을 비우고 격자 줄에 남는다. 쪽보다 긴 문단도 같다.
+/// 기대값은 한/글 12.30이 같은 문서를 인쇄한 PDF에서 읽은 `쪽 줄 칸 소속`이다.
+#[test]
+fn manuscript_rows_beside_objects_use_the_cells_hancom_uses() {
+    let mut failures = Vec::new();
+    for (name, hancom) in [
+        (
+            "beside-shapes",
+            include_str!("../fixtures/wonggoji/beside-shapes.txt"),
+        ),
+        (
+            "beside-pictures",
+            include_str!("../fixtures/wonggoji/beside-pictures.txt"),
+        ),
+        (
+            "beside-breaks",
+            include_str!("../fixtures/wonggoji/beside-breaks.txt"),
+        ),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/wonggoji/{name}.hwpx"));
+        let core = DocumentCore::from_bytes(&std::fs::read(path).expect(name)).expect("열기");
+        let got: Vec<String> = (0..core.page_count())
+            .flat_map(|page| {
+                page_rows(&core, page)
+                    .into_iter()
+                    .map(move |(row, cells)| format!("{} {row} {cells}", page + 1))
+            })
+            .collect();
+        let want: Vec<&str> = hancom.lines().collect();
+        if got != want {
+            let first = got.iter().zip(&want).position(|(a, b)| a != b);
+            let at = first.unwrap_or(got.len().min(want.len()));
+            failures.push(format!(
+                "{name} {at}줄째\n  한컴 {:?}\n  결과 {:?}",
+                want.get(at),
+                got.get(at)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
