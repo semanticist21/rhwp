@@ -214,6 +214,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "#7998: history 소유 undo journal만 폐기하며 문서 IR·저장 raw stream을 변경하지 않는다. 복원 시 실제 편집은 별도 commit 경로에서 무효화한다.",
     ),
     (
+        "commands/object_ops/shape/text_art.rs",
+        "register_text_art_font_native",
+        Exempt::SessionState,
+        "글맵시를 그릴 글꼴 바이트와 쪽 트리 캐시만 바꾼다. 문서 IR과 저장 raw는 건드리지 않는다.",
+    ),
+    (
         "native_pua_fonts.rs",
         "prepare_native_pua_fonts_with",
         Exempt::SessionState,

@@ -153,6 +153,7 @@ impl LayoutEngine {
             // 조판 중에 바뀌지 않는 값. 엔진을 만들 때 정한다.
             dpi: _,
             exact_font_sources: _,
+            text_art_fonts: _,
             horizontal_shaping_instance_requests: _,
             // `clear_layout_caches` 가 언제든 비울 수 있는 캐시. 옮기지 않아도 결과가 같고,
             // 옮기면 다른 재생의 주소를 키로 가진 항목이 따라온다.
