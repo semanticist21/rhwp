@@ -1046,7 +1046,7 @@ impl Paginator {
                 });
                 // sw=0인 어울림 표: 표가 전체 폭을 차지하므로
                 // 후속 빈 문단의 sw가 문서 본문 폭보다 현저히 작으면 어울림 문단
-                let body_w = page_def.layout_stored_body_width();
+                let body_w = page_def.layout_body_width();
                 let sw0_match =
                     wrap_around_sw == 0 && is_empty_para && para_sw > 0 && para_sw < body_w / 2;
                 if para_cs == wrap_around_cs && para_sw == wrap_around_sw

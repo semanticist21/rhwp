@@ -1507,7 +1507,7 @@ fn square_picture_wrap_anchor_for_para(
     let any_seg_matches = para.line_segs.iter().any(|s| {
         s.column_start == st.wrap_around_cs && s.segment_width as i32 == st.wrap_around_sw
     });
-    let body_w = page_def.layout_stored_body_width();
+    let body_w = page_def.layout_body_width();
     let sw0_match = st.wrap_around_sw == 0 && is_empty_para && para_sw > 0 && para_sw < body_w / 2;
 
     let anchor_para = paragraph_by_global_index(

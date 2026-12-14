@@ -89,12 +89,19 @@ impl PageDef {
         }
     }
 
-    /// 저장 줄 좌표계에서 좌우 여백을 뺀 글 영역 폭.
-    pub(crate) fn layout_stored_body_width(&self) -> i32 {
-        self.layout_stored_size()
-            .0
-            .saturating_sub(self.margin_left)
-            .saturating_sub(self.margin_right) as i32
+    /// 본문·각주·미주 줄을 나누는 글 영역 폭. 가로 용지, 제본 여백, 세로쓰기를 따른다.
+    pub(crate) fn layout_body_width(&self) -> i32 {
+        let body = PageAreas::from_page_def_for_page(self, 1).body_area;
+        body.right - body.left
+    }
+
+    /// 머리말·꼬리말 줄을 나누는 폭. 세로쓰기 구역에서도 가로로 쓰는 머리말은 실제 쪽 폭을 따른다.
+    pub(crate) fn layout_header_width(&self) -> i32 {
+        if self.body_text_direction != 0 && self.body_vertical_header {
+            return self.layout_body_width();
+        }
+        let header = PageAreas::from_page_def_for_page(self, 1).header_area;
+        header.right - header.left
     }
 }
 
