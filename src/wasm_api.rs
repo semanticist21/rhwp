@@ -13788,6 +13788,20 @@ impl HwpDocument {
         self.clear_clipboard_native()
     }
 
+    /// 내부 클립보드의 조각을 다른 문서가 `importClipboard`로 들일 작은 HWP로 내보낸다.
+    /// 옮길 수 없는 컨트롤이 있으면 던진다.
+    #[wasm_bindgen(js_name = exportClipboard)]
+    pub fn export_clipboard(&self) -> Result<Vec<u8>, JsValue> {
+        self.export_clipboard_native().map_err(JsValue::from)
+    }
+
+    /// `exportClipboard`로 만든 조각 문서를 이 문서의 내부 클립보드로 들인다. 본문은 바꾸지 않는다.
+    #[wasm_bindgen(js_name = importClipboard)]
+    pub fn import_clipboard(&mut self, source: &HwpDocument) -> Result<(), JsValue> {
+        self.import_clipboard_native(source.document())
+            .map_err(JsValue::from)
+    }
+
     /// 내부 클립보드를 비켜 두고 비운다. 복사·붙이기를 작업 자리로 쓰는 편집 앞에서 부른다.
     #[wasm_bindgen(js_name = saveInternalClipboard)]
     pub fn save_internal_clipboard(&mut self) {

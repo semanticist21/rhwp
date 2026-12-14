@@ -1,4 +1,5 @@
 //! Cross-document preflight and staged boundary insertion.
+mod clipboard;
 mod remap;
 mod resources;
 mod section_layout;
@@ -214,32 +215,10 @@ impl DocumentCore {
             .iter()
             .flat_map(|master| master.paragraphs.iter().cloned())
             .collect();
-        // 문단 블록 가져오기가 받지 않지만 문서 자원을 가리키지 않는 조판 부호(쪽 번호·단 정의·코드 필드 같은
-        // 것)는 바탕쪽에 흔하다. 준비하는 동안 자원 없는 자리 개체로 바꿔 두었다가 같은 차례로 되돌린다.
-        let mut inert = Vec::new();
-        swap_inert_controls(
-            &mut synthetic.sections[source_section].paragraphs,
-            &mut inert,
-            false,
-        );
-        let total = synthetic.sections[source_section].paragraphs.len();
-        if total == 0 {
-            return Err(invalid("가져올 바탕쪽 문단이 없습니다"));
-        }
-        let request = ImportParagraphBlockRequest {
-            source_section,
-            source_start: 0,
-            source_end: total,
-            target_section: section_idx,
-            insert_before: self.document.sections[section_idx].paragraphs.len(),
-            count: 1,
-            limits: ImportParagraphBlockLimits::default(),
-        };
-        let mut prepared = self.prepare_paragraph_block_import(&synthetic, &request, None)?;
-        inert.reverse();
-        swap_inert_controls(&mut prepared.paragraphs, &mut inert, true);
-        let mut paragraphs = prepared.paragraphs.into_iter();
-        let mut imported: Vec<_> = masters
+        let mut paragraphs = self
+            .import_detached_paragraphs(synthetic, source_section, section_idx)?
+            .into_iter();
+        let imported: Vec<_> = masters
             .iter()
             .map(|master| {
                 let mut page = master.clone();
@@ -247,6 +226,49 @@ impl DocumentCore {
                 page
             })
             .collect();
+        self.release_raw_master_pages(section_idx)?;
+        let count = imported.len();
+        self.document.sections[section_idx].section_def.master_pages = imported;
+        self.sync_section_def_controls_from_section(section_idx);
+        self.document.sections[section_idx].raw_stream = None;
+        self.mark_section_dirty(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
+    /// `source`의 `source_section` 본문으로 둔 문단(바탕쪽·클립보드 조각)을 이 문서의 글자·문단 모양·테두리·
+    /// 그림·차트 저장소 번호로 옮겨 돌려준다. 문단은 문서에 넣지 않고, 자원만 이 문서에 더한다.
+    fn import_detached_paragraphs(
+        &mut self,
+        mut source: Document,
+        source_section: usize,
+        target_section: usize,
+    ) -> Result<Vec<Paragraph>, HwpError> {
+        // 문단 블록 가져오기가 받지 않지만 문서 자원을 가리키지 않는 조판 부호(쪽 번호·단 정의·코드 필드 같은
+        // 것)와 주석 같은 글 목록은 준비하는 동안 자리 개체로 바꿔 두었다가 같은 차례로 되돌린다.
+        let mut inert = Vec::new();
+        swap_inert_controls(
+            &mut source.sections[source_section].paragraphs,
+            &mut inert,
+            false,
+        );
+        let total = source.sections[source_section].paragraphs.len();
+        if total == 0 {
+            return Err(invalid("가져올 문단이 없습니다"));
+        }
+        let request = ImportParagraphBlockRequest {
+            source_section,
+            source_start: 0,
+            source_end: total,
+            target_section,
+            insert_before: self.document.sections[target_section].paragraphs.len(),
+            count: 1,
+            limits: ImportParagraphBlockLimits::default(),
+        };
+        let mut prepared = self.prepare_paragraph_block_import(&source, &request, None)?;
+        inert.reverse();
+        swap_inert_controls(&mut prepared.paragraphs, &mut inert, true);
         if let Some(resources) = prepared.resources {
             resources.reserve(&mut self.document)?;
             let binary_changed = !resources.binaries.is_empty();
@@ -257,27 +279,17 @@ impl DocumentCore {
         }
         // 차트·OLE 저장소는 글자·문단 모양 자원을 실은 뒤 싣는다(그림 순번이 먼저 정해진다).
         let mut copied = std::collections::HashMap::new();
-        for page in &mut imported {
-            crate::model::identity::walk::walk(&mut page.paragraphs, |node| {
-                if let crate::model::identity::walk::Node::Shape(
-                    crate::model::shape::ShapeObject::Ole(ole),
-                ) = node
-                {
-                    self.import_ole_storage(source, ole, &mut copied)?;
-                }
-                Ok(())
-            })?;
-        }
+        crate::model::identity::walk::walk(&mut prepared.paragraphs, |node| {
+            if let crate::model::identity::walk::Node::Shape(
+                crate::model::shape::ShapeObject::Ole(ole),
+            ) = node
+            {
+                self.import_ole_storage(&source, ole, &mut copied)?;
+            }
+            Ok(())
+        })?;
         self.rebuild_resolved_styles();
-        self.release_raw_master_pages(section_idx)?;
-        let count = imported.len();
-        self.document.sections[section_idx].section_def.master_pages = imported;
-        self.sync_section_def_controls_from_section(section_idx);
-        self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
-        self.invalidate_page_tree_cache();
-        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+        Ok(prepared.paragraphs)
     }
 
     fn prepare_paragraph_block_import(
@@ -468,7 +480,7 @@ fn preview(
     }
 }
 
-/// 바탕쪽 가져오기에서 문단 블록 준비가 받지 않는, 문서 자원을 가리키지 않는 조판 부호·양식 개체인가.
+/// 바탕쪽·클립보드 가져오기에서 문단 블록 준비가 받지 않는, 문서 자원을 가리키지 않는 조판 부호·양식 개체인가.
 fn inert_control(control: &crate::model::control::Control) -> bool {
     use crate::model::control::{Control, FieldType};
     match control {
@@ -476,6 +488,7 @@ fn inert_control(control: &crate::model::control::Control) -> bool {
         | Control::NewNumber(_)
         | Control::PageNumberPos(_)
         | Control::PageNumCtrl(_)
+        | Control::PageHide(_)
         | Control::ColumnDef(_)
         | Control::Bookmark(_)
         | Control::IndexMark(_)
@@ -485,75 +498,169 @@ fn inert_control(control: &crate::model::control::Control) -> bool {
     }
 }
 
-/// `restore`가 거짓이면 자원 없는 조판 부호를 자리 수식으로 바꿔 `saved`에 차례로 담고, 참이면 같은 차례의
-/// 자리 수식을 `saved`(뒤집어 둔 차례)에서 되돌린다. 표 칸·캡션·글상자 안까지 같은 차례로 내려간다.
-fn swap_inert_controls(
-    paragraphs: &mut [Paragraph],
-    saved: &mut Vec<crate::model::control::Control>,
-    restore: bool,
-) {
-    use crate::model::control::Control;
+/// 자리 개체로 바꿔 둔 컨트롤과 그 CTRL_DATA(책갈피 이름처럼 문서 자원을 가리키지 않는 원본 바이트).
+type SavedControl = (crate::model::control::Control, Option<Vec<u8>>);
+
+/// `restore`가 거짓이면 문단 블록 준비가 받지 않는 컨트롤을 자리 개체로 바꿔 `saved`에 차례로 담고, 참이면 같은
+/// 차례의 자리 개체를 `saved`(뒤집어 둔 차례)에서 되돌린다. 표 칸·캡션·글상자·주석 안까지 같은 차례로 내려간다.
+fn swap_inert_controls(paragraphs: &mut [Paragraph], saved: &mut Vec<SavedControl>, restore: bool) {
     for paragraph in paragraphs {
-        for control in &mut paragraph.controls {
+        for index in 0..paragraph.controls.len() {
+            let control = &mut paragraph.controls[index];
+            let mut original = None;
             if restore {
-                if matches!(control, Control::Equation(eq) if eq.script == INERT_SCRIPT) {
-                    if let Some(original) = saved.pop() {
-                        *control = original;
-                    }
-                    continue;
+                if is_placeholder(control) {
+                    original = saved.pop();
                 }
-                if matches!(control, Control::Shape(shape) if shape.common().description == INERT_SCRIPT)
-                {
-                    if let Some(Control::Shape(mut original)) = saved.pop() {
-                        if let Control::Shape(placeholder) = std::mem::replace(
-                            control,
-                            Control::Shape(Box::new(crate::model::shape::ShapeObject::Rectangle(
-                                Default::default(),
-                            ))),
-                        ) {
-                            restore_object_shape(&mut original, *placeholder);
-                        }
-                        *control = Control::Shape(original);
-                    }
-                    continue;
-                }
-            } else if let Some(placeholder) = object_placeholder(control) {
-                // 차트·OLE 개체는 저장소를 따로 옮긴다. 위치·채우기·캡션은 자리 사각형으로 문단 블록 준비를 거친다.
-                saved.push(std::mem::replace(control, placeholder));
-                continue;
-            } else if inert_control(control) {
-                let placeholder = Control::Equation(Box::new(crate::model::control::Equation {
-                    script: INERT_SCRIPT.to_string(),
-                    ..Default::default()
-                }));
-                saved.push(std::mem::replace(control, placeholder));
-                continue;
+            } else if let Some(placeholder) = placeholder(control) {
+                let record = paragraph
+                    .ctrl_data_records
+                    .get_mut(index)
+                    .and_then(Option::take);
+                saved.push((std::mem::replace(control, placeholder), record));
             }
-            match control {
-                Control::Table(table) => {
-                    for cell in &mut table.cells {
-                        swap_inert_controls(&mut cell.paragraphs, saved, restore);
-                    }
-                    if let Some(caption) = table.caption.as_mut() {
-                        swap_inert_controls(&mut caption.paragraphs, saved, restore);
-                    }
+            for_each_list(control, &mut |list| {
+                swap_inert_controls(list, saved, restore)
+            });
+            if let Some((original, record)) = original {
+                let placeholder = std::mem::replace(control, original);
+                restore_lists(control, placeholder);
+                if record.is_some() {
+                    let records = &mut paragraph.ctrl_data_records;
+                    records.resize(records.len().max(index + 1), None);
+                    records[index] = record;
                 }
-                Control::Picture(picture) => {
-                    if let Some(caption) = picture.caption.as_mut() {
-                        swap_inert_controls(&mut caption.paragraphs, saved, restore);
-                    }
-                }
-                Control::Shape(shape) => {
-                    if let Some(text_box) = shape
-                        .drawing_mut()
-                        .and_then(|drawing| drawing.text_box.as_mut())
-                    {
-                        swap_inert_controls(&mut text_box.paragraphs, saved, restore);
-                    }
-                }
-                _ => {}
             }
         }
+    }
+}
+
+fn is_placeholder(control: &crate::model::control::Control) -> bool {
+    use crate::model::control::Control;
+    match control {
+        Control::Equation(equation) => equation.script == INERT_SCRIPT,
+        Control::Shape(shape) => shape.common().description == INERT_SCRIPT,
+        _ => false,
+    }
+}
+
+/// 문단 블록 준비가 받지 않는 컨트롤의 자리 개체. 글 목록을 지닌 컨트롤은 그 문단을 자리 사각형의 글상자로 옮겨
+/// 안쪽 글자·문단 모양·그림도 함께 준비를 거치게 한다. 그대로 준비할 수 있는 컨트롤은 `None`.
+fn placeholder(
+    control: &mut crate::model::control::Control,
+) -> Option<crate::model::control::Control> {
+    use crate::model::control::{Control, Equation};
+    use crate::model::shape::{RectangleShape, ShapeObject, TextBox};
+    if let Some(placeholder) = object_placeholder(control) {
+        // 차트·OLE 개체는 저장소를 따로 옮긴다. 위치·채우기·캡션은 자리 사각형으로 문단 블록 준비를 거친다.
+        return Some(placeholder);
+    }
+    if let Some(paragraphs) = list_paragraphs(control) {
+        let mut rectangle = RectangleShape::default();
+        rectangle.common.description = INERT_SCRIPT.to_string();
+        rectangle.drawing.text_box = Some(TextBox {
+            paragraphs: std::mem::take(paragraphs),
+            ..Default::default()
+        });
+        return Some(Control::Shape(Box::new(ShapeObject::Rectangle(rectangle))));
+    }
+    inert_control(control).then(|| {
+        Control::Equation(Box::new(Equation {
+            script: INERT_SCRIPT.to_string(),
+            ..Default::default()
+        }))
+    })
+}
+
+/// 제 글 목록을 지닌 조판 부호(머리말·꼬리말·각주·미주·숨은 설명·메모)의 문단.
+fn list_paragraphs(control: &mut crate::model::control::Control) -> Option<&mut Vec<Paragraph>> {
+    use crate::model::control::Control;
+    match control {
+        Control::Header(list) => Some(&mut list.paragraphs),
+        Control::Footer(list) => Some(&mut list.paragraphs),
+        Control::Footnote(note) => Some(&mut note.paragraphs),
+        Control::Endnote(note) => Some(&mut note.paragraphs),
+        Control::HiddenComment(comment) => Some(&mut comment.paragraphs),
+        Control::Field(field) if !field.memo_paragraphs.is_empty() => {
+            Some(&mut field.memo_paragraphs)
+        }
+        _ => None,
+    }
+}
+
+/// 자리 개체가 준비를 거치며 지닌 문단과 공통 속성을 원래 컨트롤에 되돌린다.
+fn restore_lists(
+    control: &mut crate::model::control::Control,
+    placeholder: crate::model::control::Control,
+) {
+    use crate::model::control::Control;
+    let Control::Shape(mut placeholder) = placeholder else {
+        return;
+    };
+    if let Control::Shape(original) = control {
+        restore_object_shape(original, *placeholder);
+    } else if let (Some(paragraphs), Some(text_box)) = (
+        // 문단을 옮겨 비어 있는 메모 필드도 되돌린다.
+        match control {
+            Control::Field(field) => Some(&mut field.memo_paragraphs),
+            other => list_paragraphs(other),
+        },
+        placeholder
+            .drawing_mut()
+            .and_then(|drawing| drawing.text_box.as_mut()),
+    ) {
+        *paragraphs = std::mem::take(&mut text_box.paragraphs);
+    }
+}
+
+/// 표 칸·글상자·캡션·묶음 안 개체의 글 목록을 늘 같은 차례로 돈다.
+fn for_each_list(
+    control: &mut crate::model::control::Control,
+    visit: &mut dyn FnMut(&mut [Paragraph]),
+) {
+    use crate::model::control::Control;
+    let caption = match control {
+        Control::Table(table) => {
+            for cell in &mut table.cells {
+                visit(&mut cell.paragraphs);
+            }
+            table.caption.as_mut()
+        }
+        Control::Picture(picture) => picture.caption.as_mut(),
+        Control::Equation(equation) => equation.caption.as_mut(),
+        Control::Shape(shape) => return for_each_shape_list(shape, visit),
+        _ => None,
+    };
+    if let Some(caption) = caption {
+        visit(&mut caption.paragraphs);
+    }
+}
+
+fn for_each_shape_list(
+    shape: &mut crate::model::shape::ShapeObject,
+    visit: &mut dyn FnMut(&mut [Paragraph]),
+) {
+    use crate::model::shape::ShapeObject;
+    let caption = match shape {
+        ShapeObject::Group(group) => {
+            for child in &mut group.children {
+                for_each_shape_list(child, visit);
+            }
+            group.caption.as_mut()
+        }
+        ShapeObject::Picture(picture) => picture.caption.as_mut(),
+        _ => {
+            let Some(drawing) = shape.drawing_mut() else {
+                return;
+            };
+            if let Some(text_box) = drawing.text_box.as_mut() {
+                visit(&mut text_box.paragraphs);
+            }
+            drawing.caption.as_mut()
+        }
+    };
+    if let Some(caption) = caption {
+        visit(&mut caption.paragraphs);
     }
 }
 
