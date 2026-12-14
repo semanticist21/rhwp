@@ -2327,6 +2327,36 @@ impl DocumentCore {
         }
         for paragraph in paragraphs {
             for control in &mut paragraph.controls {
+                let caption = match control {
+                    Control::Table(table) => table
+                        .caption
+                        .as_mut()
+                        .map(|caption| (caption, table.common.clone())),
+                    Control::Picture(picture) => picture
+                        .caption
+                        .as_mut()
+                        .map(|caption| (caption, picture.common.clone())),
+                    Control::Equation(equation) => equation
+                        .caption
+                        .as_mut()
+                        .map(|caption| (caption, equation.common.clone())),
+                    Control::Shape(shape) => {
+                        let common = shape.common().clone();
+                        Self::shape_caption_mut(shape)
+                            .as_mut()
+                            .map(|caption| (caption, common))
+                    }
+                    _ => None,
+                };
+                if let Some((caption, common)) = caption {
+                    super::text_editing::project_unstored_caption(
+                        caption,
+                        &common,
+                        styles,
+                        dpi,
+                        !admit_stored,
+                    );
+                }
                 match control {
                     Control::Table(table) => {
                         for cell in &mut table.cells {
@@ -2463,7 +2493,10 @@ impl DocumentCore {
             while host_index < section.paragraphs.len() {
                 let host = &section.paragraphs[host_index];
                 if !crate::renderer::para_has_no_stored_line_segs(host)
-                    || !host.controls.iter().any(control_owns_body_band)
+                    || !host
+                        .controls
+                        .iter()
+                        .any(crate::renderer::composer::control_owns_edited_band)
                 {
                     host_index += 1;
                     continue;

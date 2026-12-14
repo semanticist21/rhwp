@@ -1452,7 +1452,8 @@ impl DocumentCore {
             para.para_shape_id,
         );
         let in_note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
-        let (offsets, treat_as_char, text_wrap_str) = if in_note {
+        // 문단 띠만은 한/글 12.30도 주석에 자리차지 개체로 띄우고 글을 그 아래로 민다.
+        let (offsets, treat_as_char, text_wrap_str) = if in_note && shape_type != "para-band" {
             ((0, 0), true, "Square")
         } else {
             (offsets, treat_as_char, text_wrap_str)

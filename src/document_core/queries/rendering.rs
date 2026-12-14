@@ -7534,6 +7534,39 @@ impl DocumentCore {
                 } else {
                     Vec::new()
                 };
+            // 자리차지 도형이 글을 민 저장 문단은 같은 자리에 우리가 낸 줄로 읽는다.
+            let shape_hosts: Vec<(usize, Paragraph)> = storage.collect(
+                (0..source_paragraphs.len())
+                    .filter(|_| !vertical)
+                    .filter_map(|index| {
+                        source_paragraphs[index]
+                            .controls
+                            .iter()
+                            .any(crate::renderer::composer::control_owns_edited_band)
+                            .then(|| {
+                                let column_def =
+                                    Self::find_column_def_for_paragraph(source_paragraphs, index);
+                                let layout = PageLayoutInfo::from_page_def(
+                                    &section.section_def.page_def,
+                                    &column_def,
+                                    self.dpi,
+                                );
+                                let width = layout
+                                    .column_areas
+                                    .first()
+                                    .map_or(layout.body_area.width, |area| area.width);
+                                crate::renderer::render_normalization::take_place_shape_host::project(
+                                    source_paragraphs,
+                                    index,
+                                    width,
+                                    &self.styles,
+                                    self.dpi,
+                                )
+                            })
+                            .flatten()
+                            .map(|host| (index, host))
+                    }),
+            )?;
             let mut inline_frames = storage.vec(0)?;
             if (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
                 && !profile.session_edited()
@@ -7572,6 +7605,7 @@ impl DocumentCore {
                 });
             if matches.is_empty()
                 && pushed_square_hosts.is_empty()
+                && shape_hosts.is_empty()
                 && !band_crossing
                 && !has_cell_stack
                 && widthless.is_empty()
@@ -7679,6 +7713,14 @@ impl DocumentCore {
                     }
                     shift_hu = shift_hu.saturating_add(frame_shift);
                     paragraph.source_line_seg_vertical_pos = None;
+                    storage.push(&mut frame_changes, index)?;
+                }
+                frame_changes.sort_unstable();
+                frame_changes.dedup();
+            }
+            if !shape_hosts.is_empty() {
+                for (index, host) in shape_hosts {
+                    np[index] = host;
                     storage.push(&mut frame_changes, index)?;
                 }
                 frame_changes.sort_unstable();

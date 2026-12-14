@@ -6935,11 +6935,18 @@ impl LayoutEngine {
             {
                 y += spacing_before;
             } else if para_index == 0 && !suppress_column_top_vpos_fallback {
-                let vpos0_px = para
-                    .and_then(|p| p.line_segs.first())
-                    .map(|ls| hwpunit_to_px(ls.vertical_pos, self.dpi))
-                    .unwrap_or(0.0);
-                y += spacing_before.min(vpos0_px.max(0.0));
+                let first_line = para.and_then(|p| p.line_segs.first());
+                let vpos0_px =
+                    first_line.map_or(0.0, |ls| hwpunit_to_px(ls.vertical_pos, self.dpi));
+                // 우리가 낸 줄의 vpos 는 간격을 버렸다는 증거가 아니다. 한컴 12.30은 구역 첫 문단의 위 간격을
+                // 그대로 둔다(간격 1000 → `vertpos=1000`). 조판도 이 간격을 문단 높이에 넣는다.
+                y += if first_line
+                    .is_some_and(|ls| ls.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
+                {
+                    spacing_before
+                } else {
+                    spacing_before.min(vpos0_px.max(0.0))
+                };
             } else if !suppress_column_top_vpos_fallback {
                 // [Task #1811] 쪽 상단(para_index>0) 문단도 저장 첫 줄 vpos 가 증거다 —
                 // 한컴이 앞 간격을 유지한 문서는 쪽-상대 vpos ≈ spacing_before 로 저장되고

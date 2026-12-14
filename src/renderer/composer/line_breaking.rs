@@ -8304,6 +8304,10 @@ fn layout_picture_band_impl(
             .map(|seg| seg.vertical_pos)
             .unwrap_or(0),
     };
+    let host_before = styles
+        .para_styles
+        .get(host.para_shape_id as usize)
+        .map_or(0, |style| px_to_hwpunit(style.spacing_before, dpi));
     let mut exclusions = Vec::with_capacity(band_objects.len());
     let mut splits_text = false;
     for (control_index, control) in band_objects {
@@ -8318,10 +8322,20 @@ fn layout_picture_band_impl(
         let exclusion = match control {
             control if splits(host, control) => {
                 splits_text = true;
+                // 첫 줄에 걸린 자리차지 개체는 문단 위 간격 앞, 문단 위끝에 놓인다. 한컴 12.30은 글을
+                // 위 간격과 개체 높이 가운데 큰 쪽만큼 내린다(간격 1000, 높이 300·3000 → 1000·3000).
+                let lead = if anchor_rows
+                    .first()
+                    .is_some_and(|row| row.vertical_pos == anchor_top)
+                {
+                    host_before
+                } else {
+                    0
+                };
                 crate::renderer::float_placement::topbottom_text_exclusion(
                     control,
                     column_horizontal.clone(),
-                    anchor_top,
+                    anchor_top - lead,
                 )
             }
             Control::Picture(picture) => {
@@ -8351,13 +8365,16 @@ fn layout_picture_band_impl(
         .iter()
         .map(|exclusion| exclusion.vertical.end)
         .max()?;
+    // 자리차지 개체가 민 문단도 편집 띠처럼 위·아래 간격을 지닌다.
+    let spaced_successors = spaced_successors || splits_text;
     let mut frame = host_box.frame_with(0, exclusions);
     let mut line_segs = Vec::new();
     let mut space_metrics = Vec::new();
     let mut preserved_stored = Vec::new();
 
     for (paragraph_index, paragraph) in paragraphs.iter().enumerate().skip(start_index) {
-        if frame.top >= exclusion_end {
+        // 위 간격 안에 다 들어간 자리차지 개체도 자기 문단의 줄은 낸다.
+        if frame.top >= exclusion_end && !(splits_text && paragraph_index == start_index) {
             break;
         }
 
@@ -8374,7 +8391,8 @@ fn layout_picture_band_impl(
         let opens_band = paragraph_index == start_index;
         if (successor && paragraph.column_type != ColumnBreakType::None)
             || paragraph_style.is_some_and(|style| {
-                ((opens_band || !spaced_successors) && style.spacing_before.abs() > f64::EPSILON)
+                (((opens_band && !splits_text) || !spaced_successors)
+                    && style.spacing_before.abs() > f64::EPSILON)
                     || (!spaced_successors && style.spacing_after.abs() > f64::EPSILON)
                     || (successor && style.page_break_before)
             })
@@ -9906,12 +9924,29 @@ pub(crate) fn recalculate_section_vpos_with_start(
         .rposition(|p| !p.line_segs.is_empty());
     let mut next_vpos = match prev_idx {
         Some(pp) => seg_end(&paragraphs[pp]).unwrap_or(0),
-        // 첫 문단: 기존 vpos 유지
-        None => paragraphs[start_para]
-            .line_segs
-            .first()
-            .map(|ls| ls.vertical_pos)
-            .unwrap_or(0),
+        // 첫 문단은 기존 vpos 를 유지하되, 이번에 바꾼 위 간격만큼은 옮긴다. 한컴 12.30은 구역 첫 문단의 위
+        // 간격도 저장 자리에 담는다(간격 1000 → `vertpos=1000`).
+        None => {
+            let stored = paragraphs[start_para]
+                .line_segs
+                .first()
+                .map_or(0, |ls| ls.vertical_pos);
+            let before = |shape: u16| {
+                let spacing = styles
+                    .para_styles
+                    .get(shape as usize)
+                    .map_or(0.0, |style| style.spacing_before);
+                px_to_hwpunit(
+                    crate::renderer::hwp3_variant_flow_spacing_before(spacing, is_hwp3_variant),
+                    dpi,
+                )
+            };
+            let new = before(paragraphs[start_para].para_shape_id);
+            match previous.para_shape_id.map(before) {
+                Some(old) if old != new => stored.max(old) - old + new,
+                _ => stored,
+            }
+        }
     };
     // 리셋 감지 기준 — 직전 문단의 "이동 전(저장)" first/end.
     let mut orig_prev_first: Option<i32> = prev_idx

@@ -336,3 +336,377 @@ fn take_place_shape_on_a_later_line_leaves_the_lines_above() {
         check(&HwpDocument::from_bytes(&bytes).unwrap(), "다시 연 뒤");
     }
 }
+
+fn text_top(doc: &HwpDocument, needle: char) -> f64 {
+    let layout = json(&doc.get_page_text_layout_native(0).unwrap());
+    layout["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|run| run["text"].as_str().unwrap().contains(needle))
+        .unwrap_or_else(|| panic!("글 {needle}: {layout}"))["y"]
+        .as_f64()
+        .unwrap()
+}
+
+/// 쪽에 그린 띠(두께 4px 사각형)의 (왼쪽, 위, 너비).
+fn drawn_band(doc: &HwpDocument) -> Option<(f64, f64, f64)> {
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    fn find(node: &RenderNode) -> Option<(f64, f64, f64)> {
+        if matches!(node.node_type, RenderNodeType::Rectangle(_))
+            && (node.bbox.height - 4.0).abs() < 0.2
+        {
+            return Some((node.bbox.x, node.bbox.y, node.bbox.width));
+        }
+        node.children.iter().find_map(find)
+    }
+    find(&doc.build_page_render_tree(0).unwrap().root)
+}
+
+fn insert_band(doc: &mut HwpDocument, para: usize, path: &[(usize, usize, usize)]) -> usize {
+    let made = json(
+        &doc.create_shape_control_by_path_native(
+            0,
+            para,
+            path,
+            0,
+            (1, 300),
+            (0, 0),
+            false,
+            "TopAndBottom",
+            "para-band",
+            (false, false),
+            &[],
+            None,
+        )
+        .unwrap(),
+    );
+    made["controlIdx"].as_u64().unwrap() as usize
+}
+
+/// 한/글 12.30은 표 캡션의 띠를 캡션 문단 너비로 그 위끝에 놓고, 첫 줄을 띠 두께만큼 아래
+/// (`vertpos=300`)에 저장한다. 표도 그만큼 내려간다.
+#[test]
+fn caption_band_spans_the_caption_and_pushes_its_text_and_the_table() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let table = json(&doc.create_table_native(0, 0, 0, 1, 1).unwrap());
+    let para = table["paraIdx"].as_u64().unwrap() as usize;
+    let control = table["controlIdx"].as_u64().unwrap() as usize;
+    doc.set_table_properties_native(
+        0,
+        para,
+        control,
+        r#"{"hasCaption":true,"captionDirection":2}"#,
+    )
+    .unwrap();
+    doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "칸")
+        .unwrap();
+    let path = [(control, 65534, 0)];
+    doc.insert_text_in_cell_by_path(0, para, &path, 0, "캡션")
+        .unwrap();
+    let before = (text_top(&doc, '캡'), text_top(&doc, '칸'));
+    assert!(before.0 < before.1, "위 캡션 {before:?}");
+    let band = insert_band(&mut doc, para, &path);
+    let check = |doc: &HwpDocument, how: &str| {
+        let (x, y, width) = drawn_band(doc).unwrap_or_else(|| panic!("{how} 띠가 없다"));
+        let bbox = json(&doc.get_table_bbox(0, para as u32, control as u32).unwrap());
+        assert!(
+            (width - bbox["width"].as_f64().unwrap()).abs() < 4.0,
+            "{how} 너비 {width} {bbox}"
+        );
+        assert!((x - bbox["x"].as_f64().unwrap()).abs() < 4.0, "{how} {x}");
+        assert!((y - before.0).abs() < 0.2, "{how} 띠 {y} {before:?}");
+        assert!(
+            (text_top(doc, '캡') - before.0 - 4.0).abs() < 0.2,
+            "{how} 캡션 글 {} {before:?}",
+            text_top(doc, '캡')
+        );
+        assert!(
+            (text_top(doc, '칸') - before.1 - 4.0).abs() < 0.2,
+            "{how} 표 {} {before:?}",
+            text_top(doc, '칸')
+        );
+    };
+    check(&doc, "넣은 뒤");
+    doc.insert_text_in_cell_by_path(0, para, &path, 2, "글")
+        .unwrap();
+    check(&doc, "타자 뒤");
+    for (how, bytes) in [
+        ("HWP", doc.export_hwp_native().unwrap()),
+        ("HWPX", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), how);
+    }
+    doc.delete_cell_shape_control_by_path_native(
+        0,
+        para,
+        &format!(r#"[{{"controlIndex":{control},"cellIndex":65534,"cellParaIndex":0}}]"#),
+        band,
+    )
+    .unwrap();
+    assert!(drawn_band(&doc).is_none());
+    assert!((text_top(&doc, '캡') - before.0).abs() < 0.2, "지운 뒤");
+    assert!((text_top(&doc, '칸') - before.1).abs() < 0.2, "지운 뒤 표");
+}
+
+/// 각주의 띠도 글자처럼 취급하지 않는 자리차지 개체라 각주 글이 그 아래에 선다.
+#[test]
+fn footnote_band_floats_and_pushes_the_note_text() {
+    use rhwp::model::control::Control;
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    doc.insert_footnote_native(0, 0, 2).unwrap();
+    let note = doc.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Footnote(_)))
+        .unwrap();
+    doc.insert_text_in_footnote_native(0, 0, note, 0, 2, "주석")
+        .unwrap();
+    insert_band(&mut doc, 0, &[(note, 0, 0)]);
+    let check = |doc: &HwpDocument, how: &str| {
+        let (_, y, width) = drawn_band(doc).unwrap_or_else(|| panic!("{how} 띠가 없다"));
+        assert!(width > 500.0, "{how} 너비 {width}");
+        assert!(
+            (text_top(doc, '주') - y - 4.0).abs() < 0.2,
+            "{how} 글 {} 띠 {y}",
+            text_top(doc, '주')
+        );
+        let Control::Footnote(footnote) = &doc.document().sections[0].paragraphs[0].controls[note]
+        else {
+            panic!("각주");
+        };
+        assert_eq!(
+            footnote.paragraphs[0].line_segs[0].vertical_pos, 300,
+            "{how}"
+        );
+    };
+    check(&doc, "넣은 뒤");
+    doc.insert_text_in_footnote_native(0, 0, note, 0, 4, "글")
+        .unwrap();
+    check(&doc, "타자 뒤");
+    for (how, bytes) in [
+        ("HWP", doc.export_hwp_native().unwrap()),
+        ("HWPX", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), how);
+    }
+}
+
+/// 둘째 문단에 위 1000·아래 500HU 간격과 두께 `height`의 띠를 둔 네 문단 문서.
+fn spaced_band_doc(height: u32) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    for (para, text) in ["가", "나", "다", "라"].iter().enumerate() {
+        doc.insert_text_native(0, para, 0, text).unwrap();
+        if para < 3 {
+            doc.split_paragraph_native(0, para, 1, None).unwrap();
+        }
+    }
+    doc.apply_para_format_native(0, 1, r#"{"spacingBefore":2000,"spacingAfter":1000}"#)
+        .unwrap();
+    doc.create_shape_control_native(
+        0,
+        1,
+        0,
+        1,
+        height,
+        0,
+        0,
+        false,
+        "TopAndBottom",
+        "para-band",
+        false,
+        false,
+        &[],
+    )
+    .unwrap();
+    doc
+}
+
+/// 첫 문단에서 잰 글줄 위끝이 한/글이 저장한 `vertpos`와 같은지 본다.
+fn assert_hancom_rows(doc: &HwpDocument, rows: [i32; 4], label: &str) {
+    let first = text_top(doc, '가');
+    for (needle, vertpos) in ['나', '다', '라'].into_iter().zip(&rows[1..]) {
+        let drawn = (text_top(doc, needle) - first) * 75.0;
+        assert!(
+            (drawn - f64::from(vertpos - rows[0])).abs() < 15.0,
+            "{label} {needle}: {drawn} / 한/글 {vertpos}"
+        );
+    }
+}
+
+/// 한/글 12.30은 위 간격이 있는 문단의 글을 간격과 개체 높이 가운데 큰 쪽만큼만 내린다.
+/// 간격 안에 든 얇은 띠는 글도 다음 문단도 밀지 않는다.
+#[test]
+fn spaced_paragraph_moves_by_the_larger_of_its_gap_and_the_shape() {
+    for (height, rows) in [(300, [0, 2600, 4700, 6300]), (3000, [0, 4600, 6700, 8300])] {
+        let mut doc = spaced_band_doc(height);
+        assert_hancom_rows(&doc, rows, &format!("{height} 편집"));
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = HwpDocument::from_bytes(&bytes).unwrap();
+            assert_hancom_rows(&reopened, rows, &format!("{height} 다시 열기"));
+        }
+        // 저장 줄이 한/글 것이어도 도형 높이를 다음 문단에 또 더하지 않는다.
+        let mut stored = doc.document().clone();
+        for (para, vertpos) in stored.sections[0].paragraphs.iter_mut().zip(rows) {
+            for line in &mut para.line_segs {
+                line.vertical_pos = vertpos;
+                line.tag = 393_216;
+            }
+            para.layout_float_band = false;
+        }
+        doc.set_document(stored);
+        assert_hancom_rows(&doc, rows, &format!("{height} 한/글 저장 줄"));
+    }
+}
+
+/// 한/글 12.30은 구역 첫 문단의 위 간격도 둔다(간격 1000 → `vertpos=1000`).
+#[test]
+fn first_paragraph_keeps_its_gap_while_editing_and_after_reopening() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "가").unwrap();
+    doc.split_paragraph_native(0, 0, 1, None).unwrap();
+    doc.insert_text_native(0, 1, 0, "나").unwrap();
+    let before = (text_top(&doc, '가'), text_top(&doc, '나'));
+    let moved = |doc: &HwpDocument| {
+        (
+            (text_top(doc, '가') - before.0) * 75.0,
+            (text_top(doc, '나') - before.1) * 75.0,
+        )
+    };
+    let check = |doc: &HwpDocument, gap: f64, how: &str| {
+        let (first, second) = moved(doc);
+        assert!(
+            (first - gap).abs() < 15.0 && (second - gap).abs() < 15.0,
+            "{how}: 첫 문단 {first}, 둘째 {second} / {gap}"
+        );
+    };
+    doc.apply_para_format_native(0, 0, r#"{"spacingBefore":2000}"#)
+        .unwrap();
+    check(&doc, 1000.0, "간격을 준 뒤");
+    doc.insert_text_native(0, 0, 1, "다").unwrap();
+    check(&doc, 1000.0, "타자 뒤");
+    for (how, bytes) in [
+        ("HWP", doc.export_hwp_native().unwrap()),
+        ("HWPX", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), 1000.0, how);
+    }
+    doc.apply_para_format_native(0, 0, r#"{"spacingBefore":0}"#)
+        .unwrap();
+    check(&doc, 0.0, "간격을 지운 뒤");
+}
+
+/// 칸 첫 문단도 위 간격 1000과 띠 300·3000 가운데 큰 쪽만큼 내려간다(한/글 12.30 `vertpos` 1000·3000).
+#[test]
+fn first_cell_paragraph_moves_by_the_larger_of_its_gap_and_the_shape() {
+    for (height, first) in [(300, 1000.0), (3000, 3000.0)] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let table = json(&doc.create_table_native(0, 0, 0, 1, 1).unwrap());
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let control = table["controlIdx"].as_u64().unwrap() as usize;
+        doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
+            .unwrap();
+        doc.split_paragraph_in_cell_native(0, para, control, 0, 0, 1, None)
+            .unwrap();
+        doc.insert_text_in_cell_native(0, para, control, 0, 1, 0, "나")
+            .unwrap();
+        let origin = text_top(&doc, '가');
+        doc.apply_para_format_in_cell_native(
+            0,
+            para,
+            control,
+            0,
+            0,
+            r#"{"spacingBefore":2000,"spacingAfter":1000}"#,
+        )
+        .unwrap();
+        doc.create_shape_control_by_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            0,
+            (1, height),
+            (0, 0),
+            false,
+            "TopAndBottom",
+            "para-band",
+            (false, false),
+            &[],
+            None,
+        )
+        .unwrap();
+        let check = |doc: &HwpDocument, how: &str| {
+            let tops = ['가', '나'].map(|needle| (text_top(doc, needle) - origin) * 75.0);
+            assert!(
+                (tops[0] - first).abs() < 15.0 && (tops[1] - first - 2100.0).abs() < 15.0,
+                "{height} {how}: {tops:?} / 한/글 {first}"
+            );
+        };
+        check(&doc, "편집");
+        for (how, bytes) in [
+            ("HWP", doc.export_hwp_native().unwrap()),
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+        ] {
+            check(&HwpDocument::from_bytes(&bytes).unwrap(), how);
+        }
+    }
+}
+
+/// 그림 캡션의 띠는 HWPX로 저장해 다시 열어도 캡션 글을 띠 두께만큼 민다.
+#[test]
+fn picture_caption_band_still_pushes_its_text_after_reopening() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    let picture = json(
+        &doc.insert_picture_native(
+            0,
+            0,
+            0,
+            &[],
+            include_bytes!("../../assets/logo/logo-16.png"),
+            9600,
+            9600,
+            16,
+            16,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .unwrap(),
+    );
+    let control = picture["controlIdx"].as_u64().unwrap() as usize;
+    doc.set_picture_properties_native(
+        0,
+        0,
+        control,
+        r#"{"hasCaption":true,"captionDirection":"Bottom"}"#,
+    )
+    .unwrap();
+    let path = [(control, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, 0, &path, 0, "캡")
+        .unwrap();
+    let before = text_top(&doc, '캡');
+    insert_band(&mut doc, 0, &path);
+    let check = |doc: &HwpDocument, how: &str| {
+        let top = text_top(doc, '캡');
+        assert!((top - before - 4.0).abs() < 0.2, "{how}: {before} → {top}");
+    };
+    check(&doc, "넣은 뒤");
+    for (how, bytes) in [
+        ("HWP", doc.export_hwp_native().unwrap()),
+        ("HWPX", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), how);
+    }
+}

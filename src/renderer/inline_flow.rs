@@ -1294,11 +1294,21 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
         // 글을 밀지 않은 그림이 단을 넘으면 그림만 다음 쪽으로 옮기는 기존 개체 흐름에 맡긴다.
         // 글줄 아래에 놓인 도형은 다음 문단도 밀지 않는다
         // (`multiline_tac_picture_para_topandbottom_offset_below.hwp`).
-        if !planned.carved && (shape || end > placement.column.y + placement.column.height) {
+        // 문단 위 간격 안에 다 들어간 개체는 글도 다음 문단도 밀지 않는다.
+        let before = styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .map_or(0.0, |style| style.spacing_before);
+        if !planned.carved
+            && end > placement.paragraph_y + before + 0.01
+            && (shape || end > placement.column.y + placement.column.height)
+        {
             return Ok(None);
         }
         // 글이 모두 그림 위에 들어가도 다음 문단은 그림 아래에서 시작한다.
         planned.carved = true;
+        // 줄은 위 간격 아래에서 센 자리다. 쪽 맨 위에서도 그 간격을 두고 그린다.
+        planned.text_spacing_before = Some(before);
         planned.end = planned.end.max(end);
         planned.next_row_top = planned.end;
     }

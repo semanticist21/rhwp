@@ -205,6 +205,53 @@ pub(crate) fn reflow_caption_to_width(
         dpi,
         is_hwp3_variant,
     );
+    if caption_wraps_shapes(&caption.paragraphs) {
+        wrap_area_text_around_objects(
+            &mut caption.paragraphs,
+            width_px,
+            styles,
+            dpi,
+            is_hwp3_variant,
+        );
+    }
+}
+
+/// 우리가 낸 줄뿐인 캡션을 열 때 문단 띠가 민 줄을 다시 낸다(HWPX에는 그 줄이 실리지 않는다).
+/// 저장된 캡션 크기는 두고 줄만 바꾼다.
+pub(super) fn project_unstored_caption(
+    caption: &mut crate::model::shape::Caption,
+    common: &crate::model::shape::CommonObjAttr,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    is_hwp3_variant: bool,
+) {
+    if !caption_wraps_shapes(&caption.paragraphs)
+        || !caption
+            .paragraphs
+            .iter()
+            .all(crate::renderer::para_has_no_stored_line_segs)
+    {
+        return;
+    }
+    let stored_max_width = caption.max_width;
+    let width = caption.text_width(common.width, &common.margin);
+    reflow_caption_to_width(caption, width, styles, dpi, is_hwp3_variant);
+    caption.max_width = stored_max_width;
+}
+
+/// 캡션 글을 미는 개체가 문단 기준 자리차지 도형(문단 띠 등)뿐이거나, 그 도형이 떠난 줄이 남았는가.
+/// ponytail: 그림·어울림 개체가 함께 든 캡션은 기존 캡션 그림 배치가 자리를 정하므로 접지 않는다.
+fn caption_wraps_shapes(paragraphs: &[Paragraph]) -> bool {
+    let mut wrapping = paragraphs
+        .iter()
+        .flat_map(|para| &para.controls)
+        .filter(|control| wraps_cell_text(control))
+        .peekable();
+    let has_shape = wrapping.peek().is_some();
+    wrapping.all(|control| {
+        matches!(control, Control::Shape(shape)
+            if crate::renderer::float_placement::shape_takes_place(shape))
+    }) && (has_shape || paragraphs.iter().any(|para| para.layout_float_band))
 }
 
 pub(super) fn recalculate_cell_paragraph_vpos(
@@ -367,7 +414,15 @@ pub(super) fn wrap_area_text_around_objects(
     while index < paragraphs.len() {
         let top = below.take().unwrap_or_else(|| {
             let Some(previous) = index.checked_sub(1) else {
-                return 0;
+                // 한컴 12.30은 칸 첫 문단의 위 간격도 둔다(간격 1000 → `vertpos=1000`).
+                let style = styles.para_styles.get(paragraphs[0].para_shape_id as usize);
+                return crate::renderer::px_to_hwpunit(
+                    crate::renderer::hwp3_variant_flow_spacing_before(
+                        style.map_or(0.0, |style| style.spacing_before),
+                        is_hwp3_variant,
+                    ),
+                    dpi,
+                );
             };
             cell_paragraph_flow_end(&paragraphs[previous], dpi)
                 .unwrap_or(0)
@@ -4284,12 +4339,12 @@ impl DocumentCore {
             is_hwp3_variant,
         );
         // 연결된 글상자면 넘친 줄을 다음 글상자로 다시 나눈다(묶음 안 글상자는 셀 번호가 순번이다).
+        self.wrap_cell_text_around_objects(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, start_para)],
+        );
         if cell_idx != super::super::TABLE_CAPTION_CELL_SENTINEL {
-            self.wrap_cell_text_around_objects(
-                section_idx,
-                parent_para_idx,
-                &[(control_idx, cell_idx, start_para)],
-            );
             self.flow_linked_text_boxes_at(
                 section_idx,
                 parent_para_idx,
@@ -4832,8 +4887,8 @@ impl DocumentCore {
         self.grow_nested_table_by_path(section_idx, parent_para_idx, path, true);
     }
 
-    /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자)
-    /// 그 영역 치수를 돌려준다.
+    /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,
+    /// 문단 띠가 든 캡션) 그 영역 치수를 돌려준다.
     /// ponytail: 세로쓰기 칸·글상자와 연결된 글상자는 접지 않는다.
     pub(crate) fn wrapping_area_metrics(
         &self,
@@ -4841,7 +4896,19 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Option<CellReflowMetrics> {
-        let horizontal = match self.innermost_path_control(section_idx, parent_para_idx, path) {
+        let wraps_caption = |caption: Option<&crate::model::shape::Caption>| {
+            caption.is_some_and(|caption| caption_wraps_shapes(&caption.paragraphs))
+        };
+        let sentinel = super::super::TABLE_CAPTION_CELL_SENTINEL;
+        let wraps = match self.innermost_path_control(section_idx, parent_para_idx, path) {
+            Some((Control::Table(table), index)) if index == sentinel => {
+                wraps_caption(table.caption.as_ref())
+            }
+            Some((Control::Shape(shape), index)) if index == sentinel => {
+                wraps_caption(Self::shape_caption_ref(shape))
+            }
+            Some((Control::Picture(picture), _)) => wraps_caption(picture.caption.as_ref()),
+            Some((Control::Equation(equation), _)) => wraps_caption(equation.caption.as_ref()),
             Some((Control::Table(table), cell_idx)) => table
                 .cells
                 .get(cell_idx)
@@ -4852,7 +4919,7 @@ impl DocumentCore {
             }
             _ => false,
         };
-        horizontal
+        wraps
             .then(|| self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path))
             .flatten()
     }

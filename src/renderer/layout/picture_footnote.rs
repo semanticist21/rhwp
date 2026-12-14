@@ -385,6 +385,29 @@ fn rotated_frame_node_box(
     )
 }
 
+/// 캡션 문단의 첫 줄 자리에 든, 그 문단 자리차지 도형이 글을 민 높이(HWPUNIT).
+/// 한컴 12.30은 문단 띠가 든 캡션의 첫 줄을 띠 두께만큼 아래(`vertpos=300`)에 저장한다.
+fn caption_shape_lead_hu(para: &Paragraph) -> i32 {
+    let Some(line) = para.line_segs.first() else {
+        return 0;
+    };
+    para.controls
+        .iter()
+        .filter(|control| {
+            matches!(control, Control::Shape(_))
+                && crate::renderer::float_placement::control_splits_text(para, control)
+        })
+        .filter_map(|control| {
+            crate::renderer::float_placement::topbottom_text_exclusion(control, 0..0, 0)
+        })
+        .filter(|exclusion| exclusion.vertical.start < line.line_height.max(1))
+        .map(|exclusion| exclusion.vertical.end)
+        .max()
+        // 밀기 전의 줄에는 그 높이가 없다.
+        .filter(|&lead| lead <= line.vertical_pos)
+        .unwrap_or(0)
+}
+
 impl LayoutEngine {
     /// [Task #825] 머리말/꼬리말 picture 전용 — outer Header/Footer 위치 marker 전달.
     /// `header_footer_ref` 가 `Some` 일 때 ImageNode 에 마커 설정 → rhwp-studio
@@ -1297,7 +1320,8 @@ impl LayoutEngine {
             .paragraphs
             .iter()
             .all(|para| !para.line_segs.is_empty())
-            && caption.paragraphs[0].line_segs[0].vertical_pos == 0
+            && caption.paragraphs[0].line_segs[0].vertical_pos
+                == caption_shape_lead_hu(&caption.paragraphs[0])
             && caption
                 .paragraphs
                 .windows(2)
@@ -1305,7 +1329,8 @@ impl LayoutEngine {
         let mut para_y = y_start;
         for (pi, para) in caption.paragraphs.iter().enumerate() {
             let first_caption_node = parent_node.children.len();
-            if stored_ladder && pi > 0 {
+            // 첫 문단의 저장 줄은 그 문단 자리차지 도형이 민 만큼만 0보다 아래다.
+            if stored_ladder {
                 para_y =
                     para_y.max(y_start + hwpunit_to_px(para.line_segs[0].vertical_pos, self.dpi));
             }
@@ -1654,8 +1679,8 @@ impl LayoutEngine {
     }
 
     /// 캡션 문단의 도형(글상자·글맵시 포함)을 그린다. 글자처럼 취급 도형은 글줄 조판이 등록한
-    /// 자리에, 떠 있는 도형은 캡션 칸을 기준으로 개체 위치에 놓는다. 캡션 조판은 글줄을 개체
-    /// 둘레로 흘리지 않으므로 떠 있는 도형은 배치와 무관하게 자리에만 그린다(캡션 그림과 같다).
+    /// 자리에, 떠 있는 도형은 캡션 칸을 기준으로 개체 위치에 놓는다. 자리차지 도형은 줄에 든 밀린
+    /// 높이만큼 위, 문단 원점에 놓는다.
     #[allow(clippy::too_many_arguments)]
     fn layout_caption_shapes(
         &self,
@@ -1673,14 +1698,27 @@ impl LayoutEngine {
             .line_segs
             .first()
             .filter(|seg| seg.vertical_pos >= 0)
-            .map(|seg| caption_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi))
+            .map(|seg| {
+                let origin = seg.vertical_pos - caption_shape_lead_hu(para);
+                caption_area.y + hwpunit_to_px(origin, self.dpi)
+            })
             .unwrap_or(para_y);
+        let style = styles.para_styles.get(para.para_shape_id as usize);
+        let margin_left = style.map_or(0.0, |style| style.margin_left);
+        let margin_right = style.map_or(0.0, |style| style.margin_right);
         for (ci, ctrl) in para.controls.iter().enumerate() {
             let Control::Shape(shape) = ctrl else {
                 continue;
             };
             let common = shape.common();
-            let width = hwpunit_to_px(common.width as i32, self.dpi);
+            // 문단에 따른 너비는 문단 왼쪽 여백부터 오른쪽 여백까지다(본문 도형과 같다).
+            let by_para = common.width_criterion == crate::model::shape::SizeCriterion::Para;
+            let width = if by_para {
+                (caption_area.width - margin_left - margin_right).max(0.0) * f64::from(common.width)
+                    / 10000.0
+            } else {
+                hwpunit_to_px(common.width as i32, self.dpi)
+            };
             let height = hwpunit_to_px(common.height as i32, self.dpi);
             let (x, y) = if common.treat_as_char {
                 // 문맥이 없는 캡션 글줄은 본문 문단 열쇠로 자리를 등록하므로 읽지 않는다.
@@ -1697,11 +1735,15 @@ impl LayoutEngine {
                     width: caption_area.width,
                     height: height.max(caption_area.height),
                 };
+                let paragraph = LayoutRect {
+                    x: area.x + if by_para { margin_left } else { 0.0 },
+                    ..area
+                };
                 self.compute_object_position(
                     common,
                     width,
                     height,
-                    &area,
+                    &paragraph,
                     &area,
                     &area,
                     &area,

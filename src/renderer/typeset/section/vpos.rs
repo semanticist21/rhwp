@@ -196,6 +196,17 @@ impl TypesetEngine {
         if let Some(top) = first_item_stored_top {
             y = y.max(top);
         }
+        // 자기 자리차지 도형이 민 줄을 우리가 낸 문단은 흐름에서 이어진다. 그 줄의 사다리로 되감으면 위
+        // 간격만큼 앞 문단 위로 올라간다.
+        if paragraphs.get(para_idx).is_some_and(|para| {
+            para.layout_float_band
+                && para.controls.iter().any(|control| {
+                    matches!(control, crate::model::control::Control::Shape(_))
+                        && crate::renderer::float_placement::control_splits_text(para, control)
+                })
+        }) {
+            y = y.max(st.current_height);
+        }
         // 재조판된 저장 문단이 행을 줄였으면 후속 저장 사다리의 절대 vpos는
         // 옛 행 수를 담고 있다. 동일 쪽에서 회수한 높이를 뺀 뒤 흐름 뒤로만 스냅한다.
         if st.profile.hwpx_stored_layout()

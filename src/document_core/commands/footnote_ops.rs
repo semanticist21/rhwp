@@ -70,7 +70,7 @@ pub(crate) fn project_note_float_bands(
 ) {
     let mut host = 0;
     while host < paragraphs.len() {
-        host = publish_float_band(paragraphs, host, width_px, styles, dpi, false)
+        host = publish_float_band(paragraphs, host, width_px, styles, dpi, true)
             .map_or(host + 1, |range| range.end.max(host + 1));
     }
 }
