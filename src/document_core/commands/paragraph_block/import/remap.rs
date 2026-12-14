@@ -95,8 +95,7 @@ pub(super) fn paragraphs(paras: &mut [Paragraph], resources: &Resources) -> Resu
                 }
             }
             Node::Control(Control::Picture(p)) | Node::Shape(ShapeObject::Picture(p)) => {
-                p.image_attr.bin_data_id =
-                    resources.id16(Resource::Image(p.image_attr.bin_data_id))?;
+                p.image_attr.bin_data_id = resources.image(p.image_attr.bin_data_id)?;
             }
             Node::Control(Control::Field(f)) => {
                 if let Some(residue) = &mut f.guide_residue {

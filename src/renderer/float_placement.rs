@@ -10243,7 +10243,8 @@ pub(crate) fn tac_table_outer_margin_shortfall_px(
                 );
                 let occupied =
                     crate::renderer::hwpunit_to_px(t.common.height as i32, dpi) + margins;
-                Some((occupied - tallest_line_px).clamp(0.0, margins))
+                // 바깥 여백이 음수인 표는 더할 몫이 없다.
+                Some((occupied - tallest_line_px).clamp(0.0, margins.max(0.0)))
             }
             _ => None,
         })

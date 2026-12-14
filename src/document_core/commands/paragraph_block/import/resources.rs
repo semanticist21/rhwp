@@ -83,6 +83,13 @@ fn canonical_font_reference(object: &mut serde_json::Map<String, serde_json::Val
     }
 }
 
+/// 앞서 본 항목의 비교 키. 항목마다 한 번만 직렬화해 자원이 많은 문서도 견줄 수 있게 한다.
+#[derive(Default)]
+struct Seen {
+    keys: std::collections::HashMap<String, usize>,
+    count: usize,
+}
+
 /// Compare after references have been mapped. Checked ceilings precede append.
 fn intern<T: Serialize>(
     existing: &[T],
@@ -91,16 +98,19 @@ fn intern<T: Serialize>(
     max_index: usize,
     meter: &mut Meter,
     counts: &mut ImportResourceCounts,
+    seen: &mut Seen,
 ) -> Result<u32, HwpError> {
-    let key = meter.key(&value)?;
-    for (index, item) in existing.iter().chain(added.iter()).enumerate() {
-        if meter.key(item)? == key {
-            if index > max_index {
-                return Err(invalid("reused resource ID exceeds encoding range"));
-            }
-            counts.reused += 1;
-            return Ok(index as u32);
+    for item in existing.iter().chain(added.iter()).skip(seen.count) {
+        let key = meter.key(item)?.to_string();
+        seen.keys.entry(key).or_insert(seen.count);
+        seen.count += 1;
+    }
+    if let Some(&index) = seen.keys.get(&meter.key(&value)?.to_string()) {
+        if index > max_index {
+            return Err(invalid("reused resource ID exceeds encoding range"));
         }
+        counts.reused += 1;
+        return Ok(index as u32);
     }
     let index = existing
         .len()
@@ -124,16 +134,27 @@ impl Resources {
     pub fn id16(&self, resource: Resource) -> Result<u16, HwpError> {
         u16::try_from(self.id(resource)?).map_err(|_| invalid(format!("{resource:?} exceeds u16")))
     }
+    /// 문단 블록 검사는 원본에 없는 번호를 먼저 거절한다. 바탕쪽·클립보드 조각은 없는 테두리를 테두리 없음으로 둔다.
     pub fn border(&self, old: u16) -> Result<u16, HwpError> {
-        if old == 0 {
+        let border = Resource::Border(old);
+        if old == 0 || !self.map.contains_key(&border) {
             Ok(0)
         } else {
-            self.id16(Resource::Border(old))
+            self.id16(border)
+        }
+    }
+    /// 원본에 없는 그림은 [`Self::border`]처럼 빈 그림으로 둔다.
+    pub fn image(&self, old: u16) -> Result<u16, HwpError> {
+        let image = Resource::Image(old);
+        if self.map.contains_key(&image) {
+            self.id16(image)
+        } else {
+            Ok(0)
         }
     }
     pub fn fill(&self, fill: &mut Fill) -> Result<(), HwpError> {
         if let Some(image) = &mut fill.image {
-            image.bin_data_id = self.id16(Resource::Image(image.bin_data_id))?;
+            image.bin_data_id = self.image(image.bin_data_id)?;
         }
         Ok(())
     }
@@ -167,6 +188,7 @@ impl Resources {
         )?;
         // The non-style graph is acyclic: binary -> font/border/tab -> char ->
         // numbering/bullet -> paragraph. Styles are resolved separately as a graph.
+        let mut seen: BTreeMap<(u8, usize), Seen> = BTreeMap::new();
         for phase in 0..5 {
             for &resource in reachable {
                 meter.tick()?;
@@ -207,6 +229,7 @@ impl Resources {
                             u16::MAX as usize,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((0, language)).or_default(),
                         )?
                     }
                     (1, Resource::Border(id)) => {
@@ -221,6 +244,7 @@ impl Resources {
                             u16::MAX as usize - 1,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((1, 0)).or_default(),
                         )? + 1
                     }
                     (1, Resource::Tab(id)) => {
@@ -234,6 +258,7 @@ impl Resources {
                             u16::MAX as usize,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((2, 0)).or_default(),
                         )?
                     }
                     (2, Resource::Char(id)) => {
@@ -251,6 +276,7 @@ impl Resources {
                             u16::MAX as usize,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((3, 0)).or_default(),
                         )?
                     }
                     (3, Resource::Number(id)) => {
@@ -286,6 +312,7 @@ impl Resources {
                             u16::MAX as usize - 1,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((4, 0)).or_default(),
                         )? + 1
                     }
                     (3, Resource::Bullet(id)) => {
@@ -316,6 +343,7 @@ impl Resources {
                             u16::MAX as usize - 1,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((5, 0)).or_default(),
                         )? + 1
                     }
                     (4, Resource::Para(id)) => {
@@ -345,6 +373,7 @@ impl Resources {
                             u16::MAX as usize,
                             &mut meter,
                             &mut result.counts,
+                            seen.entry((6, 0)).or_default(),
                         )?
                     }
                     _ => continue,

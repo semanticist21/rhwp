@@ -122,3 +122,35 @@ fn a_picture_from_hwpx_stays_embedded_in_an_hwp_document() {
     );
     assert!(!doc.bin_data_content[index].data.load().is_empty());
 }
+
+/// 한/글이 쓴 문서의 본문 전체가 빠짐없이 새 문서로 넘어간다. 차례로 음수 바깥 여백 표, 변경 추적, 개체 번호 칸이
+/// 없는 그림, 하이퍼링크 필드, 원본에 없는 그림을 담은 문서다.
+#[test]
+fn whole_bodies_written_by_hancom_move_to_a_new_document() {
+    for name in [
+        "issue7198/156403546_negative_spacing_host_after_table.hwp",
+        "issue5169_viewtext_changetracking.hwp",
+        "issue5524_hangul2024_compat_letterhead.hwp",
+        "basic/Hyper(hwp2010).hwp",
+        "hwpx/issue1948_cross_para_fieldend.hwpx",
+    ] {
+        let bytes = std::fs::read(format!("samples/{name}")).unwrap();
+        let mut from = HwpDocument::from_bytes(&bytes).unwrap();
+        let paragraphs = &from.document().sections[0].paragraphs;
+        let last = paragraphs.len() - 1;
+        let end = paragraphs[last].text.chars().count();
+        from.copy_selection_native(0, 0, 0, last, end).unwrap();
+        let fragment = from.export_clipboard_native().unwrap();
+        let source = HwpDocument::from_bytes(&fragment).unwrap();
+        let mut to = HwpDocument::create_empty();
+        to.create_blank_document_native().unwrap();
+        to.import_clipboard_native(source.document())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        to.paste_internal_native(0, 0, 0).unwrap();
+        assert_eq!(
+            to.get_clipboard_text_native(),
+            from.get_clipboard_text_native(),
+            "{name}"
+        );
+    }
+}

@@ -10,7 +10,11 @@ use super::{
 use super::{ParagraphBlockCopy, ParagraphBlockMapping, ParagraphBlockPathStep as Step};
 use crate::model::{
     document::{DocInfo, Document},
-    identity::{used_instance_ids, Allocator},
+    identity::{
+        used_instance_ids,
+        walk::{walk, Node},
+        Allocator,
+    },
     paragraph::Paragraph,
     style::Font,
 };
@@ -258,6 +262,13 @@ impl DocumentCore {
             return Err(invalid("가져올 문단이 없습니다"));
         }
         mend_references(&mut source.doc_info);
+        // 변경 추적 이력은 원본 문서의 작성자 목록을 가리키므로 보이는 글만 옮긴다.
+        walk(&mut paragraphs, |node| {
+            if let Node::Paragraph(paragraph) = node {
+                paragraph.tracking = None;
+            }
+            Ok(())
+        })?;
         let limits = ImportParagraphBlockLimits::default();
         let reachable = validation::detached_resources(
             &source,
@@ -290,11 +301,8 @@ impl DocumentCore {
         }
         // 차트·OLE 저장소는 글자·문단 모양 자원을 실은 뒤 싣는다(그림 순번이 먼저 정해진다).
         let mut copied = std::collections::HashMap::new();
-        crate::model::identity::walk::walk(&mut paragraphs, |node| {
-            if let crate::model::identity::walk::Node::Shape(
-                crate::model::shape::ShapeObject::Ole(ole),
-            ) = node
-            {
+        walk(&mut paragraphs, |node| {
+            if let Node::Shape(crate::model::shape::ShapeObject::Ole(ole)) = node {
                 self.import_ole_storage(&source, ole, &mut copied)?;
             }
             Ok(())

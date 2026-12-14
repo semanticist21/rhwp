@@ -179,12 +179,8 @@ fn remap_picture(
     pic.common.instance_id = allocator.common()?;
     subject_common(subjects, old, pic.common.instance_id);
     pic.instance_id = allocator.id()?;
-    if !pic.raw_picture_extra.is_empty() {
-        let raw = pic.raw_picture_extra.get_mut(1..5).ok_or_else(|| {
-            HwpError::RenderError(
-                "truncated picture identity payload in copied control tree".into(),
-            )
-        })?;
+    // 옛 한글이 쓴 짧은 레코드에는 개체 번호 칸이 없다.
+    if let Some(raw) = pic.raw_picture_extra.get_mut(1..5) {
         raw.copy_from_slice(&pic.instance_id.to_le_bytes());
     }
     Ok(())

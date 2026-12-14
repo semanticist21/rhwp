@@ -49,6 +49,7 @@ pub(super) fn collect(
         remaining: request.limits.max_document_nodes,
         seen: BTreeSet::new(),
         pending: Vec::new(),
+        keep_missing: false,
     };
     for located in nodes {
         scan.node(located.node, &located.path)?;
@@ -69,6 +70,7 @@ pub(crate) fn detached_resources(
         remaining: limit,
         seen: BTreeSet::new(),
         pending: Vec::new(),
+        keep_missing: true,
     };
     let mut failed = None;
     // 걷는 쪽의 오류 형식이 달라 첫 오류를 따로 담는다.
@@ -103,6 +105,7 @@ pub(crate) fn layout_resources(
         remaining: limit,
         seen: BTreeSet::new(),
         pending: Vec::new(),
+        keep_missing: false,
     };
     if def.outline_numbering_id != 0 {
         scan.add(Resource::Number(def.outline_numbering_id), &[])?;
@@ -120,6 +123,8 @@ struct Scan<'a> {
     remaining: usize,
     seen: BTreeSet<Resource>,
     pending: Vec<Resource>,
+    /// 원본에도 없는 그림·테두리를 거절하지 않고 없는 채로 둔다.
+    keep_missing: bool,
 }
 impl Scan<'_> {
     fn node(&mut self, node: SourceNode<'_>, path: &[Step]) -> Result<(), Error> {
@@ -232,6 +237,17 @@ impl Scan<'_> {
         while let Some(resource) = self.pending.pop() {
             let missing = || reject(path, "missingResource", format!("unresolved {resource:?}"));
             let info = &self.doc.doc_info;
+            let absent = match resource {
+                Resource::Border(id) => info.border_fills.len() < usize::from(id),
+                Resource::Image(id) => {
+                    crate::model::bin_data::content_index(&self.doc.bin_data_content, id).is_none()
+                }
+                _ => false,
+            };
+            if self.keep_missing && absent {
+                self.seen.remove(&resource);
+                continue;
+            }
             match resource {
                 Resource::Style(id) => {
                     let s = info.styles.get(usize::from(id)).ok_or_else(missing)?;
