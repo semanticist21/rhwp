@@ -340,9 +340,11 @@ impl TypesetEngine {
             && !st.current_items.is_empty()
         {
             st.force_new_page_with_storage(storage)?;
-            // [#8471] 앞 문단의 넘긴 표가 이 쪽을 차지했으면 쪽 나누기는 그다음 쪽에서 시작한다.
+            // [#8471] 앞 문단의 넘긴 표나 개체가 이 쪽을 차지했으면 쪽 나누기는 그다음 쪽에서 시작한다.
+            // 한글 3 문서의 저장 쪽 경계에서 만든 나누기는 사용자의 쪽 나누기가 아니다.
             if (force_page_break || para_style_break)
-                && st.page_start_owns_deferred_table_before(para_idx)
+                && !para.page_break_synthesized
+                && st.page_start_owns_deferred_frame_before(para_idx)
             {
                 st.force_new_page_with_storage(storage)?;
             }

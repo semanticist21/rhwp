@@ -823,6 +823,67 @@ impl TypesetState {
 
         Ok(())
     }
+
+    /// 놓은 겹침 불허 개체의 상자를 남기고, 글의 흐름과 떨어진 개체의 앵커를 paint에 전달한다.
+    pub(in crate::renderer::typeset) fn commit_no_overlap_box<S: crate::storage::Storage>(
+        &mut self,
+        key: (usize, usize),
+        para: &Paragraph,
+        host_top: f64,
+        own: Option<crate::renderer::float_placement::no_overlap::Settled>,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        let Some(own) = own else {
+            return Ok(());
+        };
+        if own.apart {
+            storage.push(&mut self.data.no_overlap_boxes, own.area)?;
+        }
+        if own.detached {
+            let control = &para.controls[key.1];
+            // 글을 미는 도형은 paint가 걸린 줄까지의 거리를 따로 더한다.
+            let anchor_y = host_top
+                + own.drop
+                + if matches!(control, crate::model::control::Control::Picture(_)) {
+                    own.anchor
+                } else {
+                    0.0
+                };
+            if !crate::renderer::composer::control_is_square_float_object(control) {
+                // 글줄 아래에 놓인 자리차지 개체의 띠는 뒤 문단의 줄도 막는다.
+                let dpi = self.data.layout.dpi;
+                let hu = |px| crate::renderer::px_to_hwpunit(px, dpi);
+                let column = self.inline_flow_column();
+                storage.insert_tree_map(
+                    &mut self.data.side_wrap_exclusions,
+                    key,
+                    crate::renderer::layout_frame::FrameExclusion {
+                        horizontal: hu(column.x)..hu(column.x + column.width),
+                        vertical: hu(own.area.top)..hu(own.area.bottom),
+                        policy: crate::renderer::layout_frame::FrameExclusionPolicy::BothSides,
+                    },
+                )?;
+            }
+            self.record_paragraph_float_placement_with_storage(
+                key,
+                crate::renderer::float_placement::ParagraphFloatPlacement {
+                    // 흐름과 떨어진 개체는 글을 밀지 않는다. 다음 문단은 조판이 정한 자리에서 잇는다.
+                    flow: crate::renderer::float_placement::ParagraphFloatFlow::StoredPicture {
+                        next_flow_y: self.data.current_height,
+                    },
+                    anchor_y,
+                    stored_host_origin: None,
+                    stored_successor_line_origin: None,
+                    table_left: None,
+                    table_top: anchor_y,
+                    occupied_bottom: 0.0,
+                },
+                storage,
+            )?;
+        }
+        Ok(())
+    }
+
     /// fit이 수용한 저장 문단 끝을 paint에 그대로 전달한다.
     pub(in crate::renderer::typeset) fn record_stored_paragraph_flow_end(
         &mut self,

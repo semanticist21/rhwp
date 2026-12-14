@@ -5870,6 +5870,36 @@ pub(super) fn supports_overlay_shape_frame_controls(para: &Paragraph) -> bool {
     overlay_objects > 0
 }
 
+/// 저장 줄 없이 떠 있는 그림·도형만 든 문단. 글 앞·글 뒤 개체는 줄 폭에 중립이고, 어울림 개체는
+/// 몇 개든 호출자가 낸 배제 영역으로 줄을 좁힌다.
+pub(crate) fn supports_floating_object_frame_controls(para: &Paragraph) -> bool {
+    use crate::model::shape::TextWrap;
+    let floats = |common: &crate::model::shape::CommonObjAttr| {
+        !common.treat_as_char
+            && matches!(
+                common.text_wrap,
+                TextWrap::Square
+                    | TextWrap::TopAndBottom
+                    | TextWrap::InFrontOfText
+                    | TextWrap::BehindText
+            )
+    };
+    let mut objects = 0usize;
+    crate::renderer::para_has_no_stored_line_segs(para)
+        && para.controls.iter().all(|control| match control {
+            Control::Picture(picture) => {
+                objects += 1;
+                floats(&picture.common)
+            }
+            Control::Shape(shape) => {
+                objects += 1;
+                floats(shape.common())
+            }
+            other => control_is_width_neutral_marker(other),
+        })
+        && objects > 0
+}
+
 pub(super) fn supports_cached_body_frame_controls(para: &Paragraph) -> bool {
     let remeasured = remeasured_equation_start_row(para).is_some();
     para.controls.iter().all(|control| {
@@ -6832,6 +6862,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                 || (para.line_segs.is_empty() && supports_tac_table_band_frame_controls(para))
                 || (para.line_segs.is_empty() && supports_overlay_table_frame_controls(para))
                 || supports_overlay_shape_frame_controls(para)
+                || supports_floating_object_frame_controls(para)
                 || no_ls_inline_object_host_fill(para)
         }
         FramePurpose::PictureAnchor => picture_anchor_projection::admits(para),
@@ -7396,7 +7427,8 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                     segment.space_metric = selected_space_metric;
                     segments.push(segment);
 
-                    if filled.termination != FillTermination::IntervalFull {
+                    // 강제 줄 나눔 뒤의 글은 같은 줄에서 개체 건너편 구간으로 이어진다(한/글 12.30 인쇄).
+                    if filled.termination == FillTermination::ParagraphEnd || cursor.finished {
                         row_terminated = true;
                         break;
                     }

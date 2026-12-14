@@ -24,7 +24,10 @@ pub(super) fn admits(paragraph: &Paragraph) -> bool {
                 floating_pictures += 1;
             }
             control
-                if crate::renderer::float_placement::control_splits_text(paragraph, control) =>
+                if crate::renderer::float_placement::control_splits_text(paragraph, control)
+                    || matches!(control, Control::Shape(shape)
+                        if crate::renderer::para_has_no_stored_line_segs(paragraph)
+                            && crate::renderer::float_placement::shape_rides_anchor_line(shape)) =>
             {
                 floating_pictures += 1;
             }
@@ -35,5 +38,8 @@ pub(super) fn admits(paragraph: &Paragraph) -> bool {
             _ => return false,
         }
     }
+    // 저장 줄이 없으면 개체가 여럿이어도 앵커 줄을 전폭 채움으로 정한다. 저장 줄이 있는 문단의 여러
+    // 개체는 그 줄이 증언하므로 기존 경로에 남긴다.
     floating_pictures == 1
+        || (floating_pictures > 1 && crate::renderer::para_has_no_stored_line_segs(paragraph))
 }

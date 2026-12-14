@@ -6,6 +6,7 @@ mod column_ole;
 mod computed_host_origin;
 mod first_line;
 mod nested_wrap_flow;
+pub(crate) mod no_overlap;
 mod split_host;
 mod visible_host_successor;
 pub use column_frame::StoredColumnFrame;
@@ -1212,7 +1213,32 @@ pub(crate) fn picture_splits_area_text(para: &Paragraph, picture: &Picture) -> b
 
 /// 글 있는 문단의 앵커 줄 자리에 놓여 그 줄부터 아래로 미는 문단 기준 자리차지 그림.
 pub(crate) fn picture_splits_text(para: &Paragraph, picture: &Picture) -> bool {
-    takes_place_in_paragraph(&picture.common) && para.text.chars().any(|ch| !ch.is_whitespace())
+    takes_place_in_paragraph(&picture.common) && holds_its_own_line(para)
+}
+
+/// 자리차지 개체가 밀 줄이 있는 문단인가. 글 없는 문단의 줄은 하나뿐인 자리차지 개체의 띠에
+/// 흡수되지만, 한컴 12.30은 개체를 문단 아래로 내렸거나 겹침 불허 개체가 둘 이상이면 빈 줄도
+/// 글줄처럼 두고 자리를 정한다.
+fn holds_its_own_line(para: &Paragraph) -> bool {
+    if para.text.chars().any(|ch| !ch.is_whitespace()) {
+        return true;
+    }
+    if !crate::renderer::para_has_no_stored_line_segs(para) {
+        return false;
+    }
+    let objects = || {
+        para.controls.iter().filter_map(|control| match control {
+            Control::Picture(picture) => Some(&picture.common),
+            Control::Shape(shape) => Some(shape.common()),
+            _ => None,
+        })
+    };
+    objects()
+        .filter(|common| no_overlap::keeps_apart(common))
+        .count()
+        > 1
+        || (objects().count() == 1
+            && objects().all(|common| signed_hwpunit(common.vertical_offset) >= 0))
 }
 
 fn takes_place_in_paragraph(common: &CommonObjAttr) -> bool {
@@ -1229,6 +1255,16 @@ pub(crate) fn shape_takes_place(shape: &crate::model::shape::ShapeObject) -> boo
         && crate::renderer::composer::shape_caption_for_layout(shape).is_none()
 }
 
+/// 제어 문자가 든 줄을 따라가는 캡션 없는 문단 기준 도형. 한컴 12.30은 어울림·글 앞 도형도
+/// 자리차지 도형처럼 그 줄에 놓는다(다섯째 줄에 걸린 도형의 위끝 = 다섯째 줄 위끝).
+pub(crate) fn shape_rides_anchor_line(shape: &crate::model::shape::ShapeObject) -> bool {
+    let common = shape.common();
+    shape_takes_place(shape)
+        || (!common.treat_as_char
+            && common.vert_rel_to == VertRelTo::Para
+            && crate::renderer::composer::shape_caption_for_layout(shape).is_none())
+}
+
 /// 글 있는 문단에서 자기 문단의 글줄을 아래로 미는 문단 기준 자리차지 그림·도형.
 /// 글자처럼 취급한 개체가 함께 든 문단의 도형은 기존 개체 흐름이 줄과 함께 놓는다
 /// (`multiline_tac_picture_para_topandbottom_offset_above.hwp`).
@@ -1237,7 +1273,7 @@ pub(crate) fn control_splits_text(para: &Paragraph, control: &Control) -> bool {
         Control::Picture(picture) => picture_splits_text(para, picture),
         Control::Shape(shape) => {
             shape_takes_place(shape)
-                && para.text.chars().any(|ch| !ch.is_whitespace())
+                && holds_its_own_line(para)
                 && !para.controls.iter().any(Control::is_treat_as_char_object)
         }
         _ => false,
@@ -8435,6 +8471,25 @@ impl ParagraphFloatPlacement {
         })
     }
 
+    /// 넘긴 개체가 다음 쪽의 흐름을 밀지 않게 한다.
+    pub(crate) fn clear_next_flow(&mut self) {
+        if let ParagraphFloatFlow::StoredPicture { next_flow_y } = &mut self.flow {
+            *next_flow_y = 0.0;
+        }
+    }
+
+    /// 다음 쪽 맨 위로 넘긴 개체를 먼저 넘긴 개체 아래로 내린다. 뒤 글을 미는 자리차지 개체는 그
+    /// 아래끝도 함께 내려간다.
+    pub(crate) fn lower_next_page_frame(&mut self, by: f64) {
+        self.anchor_y += by;
+        if let ParagraphFloatFlow::StoredPicture { next_flow_y } = &mut self.flow {
+            if *next_flow_y > 0.0 {
+                *next_flow_y += by;
+                self.occupied_bottom += by;
+            }
+        }
+    }
+
     /// 뒤 본문이 단 원점에서 이어지는 저장 그림은 새 글줄 원점을 소유하지 않는다.
     /// 이전 쪽 호스트의 저장 좌표·끝 줄간격을 현재 단에 다시 연결하지 않는다.
     pub fn resumes_column_text_at_origin(self) -> bool {
@@ -9534,6 +9589,9 @@ impl ObjectPlacementFrame<'_> {
     pub(crate) fn shape_exclusion(
         &self,
         shape: &crate::model::shape::ShapeObject,
+        paragraph: &Paragraph,
+        control_index: usize,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     ) -> Option<FrameExclusion> {
         let common = shape.common();
         if common.treat_as_char
@@ -9547,7 +9605,15 @@ impl ObjectPlacementFrame<'_> {
         let height = i64::from(common.height) + i64::from(margin.top) + i64::from(margin.bottom);
         let width = hwpunit_to_px(i32::try_from(width).ok()?, self.dpi);
         let height = hwpunit_to_px(i32::try_from(height).ok()?, self.dpi);
-        let (x, y) = self.position(common, width, height);
+        let (x, mut y) = self.position(common, width, height);
+        y += stored_picture_anchor_delta(
+            paragraph,
+            control_index,
+            self.column.width,
+            styles,
+            self.dpi,
+        )
+        .unwrap_or(0.0);
         if width <= 0.0
             || height <= 0.0
             || ![x, y, width, height].iter().all(|value| value.is_finite())
@@ -9603,7 +9669,7 @@ impl ObjectPlacementFrame<'_> {
     }
 }
 
-fn frame_exclusion_policy(flow: TextFlow) -> FrameExclusionPolicy {
+pub(crate) fn frame_exclusion_policy(flow: TextFlow) -> FrameExclusionPolicy {
     match flow {
         TextFlow::BothSides => FrameExclusionPolicy::BothSides,
         TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,

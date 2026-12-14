@@ -127,6 +127,8 @@ pub struct InlineFlowPlan {
     /// Host-relative object geometry; survives after the host text has ended.
     pub(crate) square_host_exclusion: Option<FrameExclusion>,
     pub(crate) floating_shapes: Vec<floating_shapes::FloatingShapePlacement>,
+    /// 글의 흐름과 떨어져 놓인 자기 개체와 원래 자리에서 내려간 거리(control 번호, px).
+    pub(crate) object_drops: Vec<(usize, f64)>,
     pub start: f64,
     pub end: f64,
     pub boxes: Vec<InlineFlowBox>,
@@ -136,7 +138,7 @@ pub struct InlineFlowPlan {
     next_row_top: f64,
     fallback_font_size: f64,
 }
-crate::storage::clone_fields!(InlineFlowPlan, {stored_empty_host, stored_float_host, text_rows, square_host_control, text_spacing_before, square_host_placement, square_host_exclusion, floating_shapes, start, end, boxes, rows, carved, next_row_top, fallback_font_size});
+crate::storage::clone_fields!(InlineFlowPlan, {stored_empty_host, stored_float_host, text_rows, square_host_control, text_spacing_before, square_host_placement, square_host_exclusion, floating_shapes, object_drops, start, end, boxes, rows, carved, next_row_top, fallback_font_size});
 
 impl InlineFlowPlan {
     /// 확정한 행의 물리 하단. 다음 줄 전진과 문단 뒤 여백을 구분한다.
@@ -576,6 +578,7 @@ pub(crate) fn plan_with_storage<S: crate::storage::Storage>(
         square_host_placement: None,
         square_host_exclusion: None,
         floating_shapes: Vec::new(),
+        object_drops: Vec::new(),
         start: frame.paragraph_y,
         end: top,
         boxes: Vec::new(),
@@ -1145,6 +1148,13 @@ pub(crate) fn supports_plain_text(para: &Paragraph) -> bool {
         && para.controls.is_empty()
 }
 
+/// 저장 줄도 개체도 없는 빈 문단. 빈 줄도 앞 문단의 자리차지 개체 띠와 만나면 그 아래로 내려간다.
+pub(crate) fn supports_empty_line(para: &Paragraph) -> bool {
+    super::para_has_no_stored_line_segs(para)
+        && para.text.trim().is_empty()
+        && para.controls.is_empty()
+}
+
 pub(crate) fn plan_plain_text(
     para: &Paragraph,
     styles: &ResolvedStyleSet,
@@ -1171,6 +1181,7 @@ pub(crate) fn plan_plain_text_with_storage<S: crate::storage::Storage>(
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
     if !supports_plain_text(para)
+        && !supports_empty_line(para)
         && !supports_stored_plain_text(para)
         && !supports_stored_empty_line(para)
     {
@@ -1201,7 +1212,47 @@ pub(crate) fn supports_stored_empty_line(para: &Paragraph) -> bool {
 /// 한/글은 개체 앵커가 문단 끝에 있어도 앞 줄부터 개체 옆으로 흘린다(같은 입력의
 /// 2020 Print PDF). 개체 상자는 기존 개체 소유자가 배치하고, 이 frame 은 글자와 글자처럼
 /// 그림의 줄만 짠다. 어울림 개체가 없거나 frame 이 받지 않는 문단은 사양한다.
+///
+/// 떠 있는 개체가 여럿이거나 글 앞·글 뒤 개체만 든 문단도 앞 개체와 자기 개체를 비켜 같은 줄을 짠다.
+/// 자리차지 개체가 섞인 여러 개체는 서로 비키는 자리를 아는 겹침 불허 개체끼리만 받는다.
 pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
+    supports_single_float_host(para) || supports_floating_objects_host(para)
+}
+
+fn supports_floating_objects_host(para: &Paragraph) -> bool {
+    use crate::model::shape::TextWrap;
+    if !super::composer::supports_floating_object_frame_controls(para) {
+        return false;
+    }
+    let flowing = || {
+        para.controls.iter().filter_map(|control| {
+            let (common, captioned) = match control {
+                Control::Picture(picture) => (&picture.common, picture.caption.is_some()),
+                Control::Shape(shape) => (
+                    shape.common(),
+                    super::composer::shape_caption_for_layout(shape).is_some(),
+                ),
+                _ => return None,
+            };
+            matches!(common.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
+                .then_some((control, common, captioned))
+        })
+    };
+    let splits = flowing().any(|(_, common, _)| common.text_wrap == TextWrap::TopAndBottom);
+    // 빈 줄은 자리차지 개체가 섞인 여러 개체일 때만 글줄처럼 짠다.
+    if para.text.trim().is_empty() && !splits {
+        return false;
+    }
+    let lone = flowing().count() == 1;
+    flowing().all(|(control, common, captioned)| {
+        !captioned
+            && (!splits
+                || ((lone || super::float_placement::no_overlap::keeps_apart(common))
+                    && control_places_own_rows(para, control)))
+    })
+}
+
+fn supports_single_float_host(para: &Paragraph) -> bool {
     super::para_has_no_stored_line_segs(para)
         && !para.text.trim().is_empty()
         && para
@@ -1238,14 +1289,21 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
     styles: &ResolvedStyleSet,
     placement: &ObjectPlacementFrame<'_>,
     preceding: &[FrameExclusion],
+    // 이 쪽에 먼저 놓은 겹침 불허 개체. 자기 개체도 이 상자들 아래로 비킨 자리를 막는다.
+    placed: &[super::float_placement::no_overlap::ObjectBox],
     storage: &S,
 ) -> Result<Option<InlineFlowPlan>, S::Error> {
+    use super::float_placement::no_overlap;
     if !supports_square_float_host(para) {
         return Ok(None);
     }
+    let mut placed = storage.collect(placed.iter().copied())?;
     let mut exclusions = storage.collect(preceding.iter().cloned())?;
-    let mut split_end = None;
+    let mut bands = Vec::new();
     let mut own_count = 0;
+    let mut apart_count = 0;
+    let mut left_page = false;
+    let mut object_drops = Vec::new();
     for (index, control) in para.controls.iter().enumerate() {
         let own = match control {
             control if super::float_placement::control_splits_text(para, control) => {
@@ -1257,62 +1315,180 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
                     placement.dpi,
                 );
                 // 앵커 줄을 모르는 도형을 문단 위끝에 두면 앞 글줄까지 민다. 기존 개체 흐름에 맡긴다.
-                if anchor.is_none() && matches!(control, Control::Shape(_)) {
+                if anchor.is_none()
+                    && matches!(control, Control::Shape(_))
+                    && !para.text.trim().is_empty()
+                {
                     return Ok(None);
                 }
                 let anchor = anchor.unwrap_or(0.0);
                 let hu = |px| px_to_hwpunit(px, placement.dpi);
-                let band = super::float_placement::topbottom_text_exclusion(
+                super::float_placement::topbottom_text_exclusion(
                     control,
                     hu(placement.column.x)..hu(placement.column.x + placement.column.width),
                     hu(placement.paragraph_y + anchor),
-                );
-                split_end = band.as_ref().map(|band| {
-                    (
-                        hwpunit_to_px(band.vertical.end, placement.dpi),
-                        matches!(control, Control::Shape(_)),
-                    )
-                });
-                band
+                )
             }
             Control::Picture(picture) => placement.picture_exclusion(picture, para, index, styles),
-            Control::Shape(shape) => placement.shape_exclusion(shape),
+            Control::Shape(shape) => placement.shape_exclusion(shape, para, index, styles),
             _ => None,
         };
-        if let Some(own) = own {
+        let pushed = if own.is_some() && !exclusions.is_empty() {
+            pushed_anchor(para, styles, placement, &exclusions, index, storage)?
+        } else {
+            0.0
+        };
+        let settled = no_overlap::settle(placement, para, index, styles, pushed, &placed);
+        if let Some(mut own) = own {
             own_count += 1;
+            if let Some(settled) = settled {
+                apart_count += usize::from(settled.apart);
+                // 단을 넘는 개체는 개체만 다음 쪽으로 가고 글은 남는다.
+                if settled.drop == 0.0 && leaves_page(placement, control, settled.anchor) {
+                    left_page = true;
+                    continue;
+                }
+                if settled.drop > 0.0 {
+                    storage.push(&mut object_drops, (index, settled.drop))?;
+                    // 앞 개체 아래로 비켜 단을 넘으면 개체만 다음 쪽으로 가고 글은 남는다.
+                    if settled.area.bottom > placement.column.y + placement.column.height + 0.5 {
+                        continue;
+                    }
+                    let drop = px_to_hwpunit(settled.drop, placement.dpi);
+                    own.vertical = own.vertical.start + drop..own.vertical.end + drop;
+                }
+                if settled.apart {
+                    storage.push(&mut placed, settled.area)?;
+                }
+            }
+            // 비켜 내려간 개체의 띠는 글줄 아래에 있을 수 있으므로 문단 끝을 끌어내리지 않는다.
+            if super::float_placement::control_splits_text(para, control)
+                && settled.is_none_or(|settled| settled.drop == 0.0)
+            {
+                storage.push(&mut bands, (index, own.vertical.clone()))?;
+            }
             storage.push(&mut exclusions, own)?;
         }
     }
     // 자리차지 그림이 다른 개체와 함께 있으면 편집 밴드(`layout_picture_band_impl`)처럼 기존 흐름에 맡긴다.
     // 열 때와 편집할 때가 같은 배치를 내야 한다.
-    if split_end.is_some() && own_count > 1 {
+    // 서로 비키는 자리를 아는 겹침 불허 개체끼리는 여기서 함께 짠다.
+    if !bands.is_empty() && own_count > 1 && apart_count < own_count {
         return Ok(None);
     }
-    let mut plan = plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)?;
-    if let Some((planned, (end, shape))) = plan.as_mut().zip(split_end) {
-        // 글을 밀지 않은 그림이 단을 넘으면 그림만 다음 쪽으로 옮기는 기존 개체 흐름에 맡긴다.
-        // 글줄 아래에 놓인 도형은 다음 문단도 밀지 않는다
-        // (`multiline_tac_picture_para_topandbottom_offset_below.hwp`).
-        // 문단 위 간격 안에 다 들어간 개체는 글도 다음 문단도 밀지 않는다.
-        let before = styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .map_or(0.0, |style| style.spacing_before);
-        if !planned.carved
-            && end > placement.paragraph_y + before + 0.01
-            && (shape || end > placement.column.y + placement.column.height)
-        {
-            return Ok(None);
+    let Some(mut plan) =
+        plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)?
+    else {
+        return Ok(None);
+    };
+    let before = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before);
+    let first_row_top = plan
+        .text_rows
+        .iter()
+        .flatten()
+        .next()
+        .map_or(0, |row| row.vertical_pos);
+    let text_bottom = plan
+        .text_rows
+        .iter()
+        .flatten()
+        .map(|row| row.vertical_pos + row.line_height)
+        .max()
+        .map_or(0.0, |bottom| {
+            placement.paragraph_y + before + hwpunit_to_px(bottom, placement.dpi)
+        });
+    // 워드 호환 문서의 빈 줄은 글줄처럼 띠 아래로 내려간다(`word_band.hwpx`).
+    let absorbed = own_count == 1
+        && para.text.trim().is_empty()
+        && !styles.word_compat_target
+        && first_row_top > 0;
+    let unpushed_end = plan.end - hwpunit_to_px(first_row_top, placement.dpi);
+    for (index, band) in bands {
+        let end = hwpunit_to_px(band.end, placement.dpi);
+        // 자리차지 개체가 자기 글줄보다 아래에 있으면 남은 자리를 뒤 글이 채우고, 뒤 글은 개체를 만나면
+        // 그 아래로 내려간다(한컴 12.30: 문단 아래 50pt에 둔 개체 위에 뒤 문단 두 줄이 들어간다).
+        // 빈 줄이 개체 띠와 만나면 그 줄은 제자리에서 띠를 흡수하고, 다음 문단은 줄과 띠 중 아래에서 시작한다.
+        if !absorbed && hwpunit_to_px(band.start, placement.dpi) >= text_bottom - 0.5 {
+            if end > placement.column.y + placement.column.height {
+                // 그림만 다음 쪽으로 옮기는 기존 개체 흐름에 맡긴다.
+                return Ok(None);
+            }
+            storage.push(&mut object_drops, (index, 0.0))?;
+            continue;
         }
-        // 글이 모두 그림 위에 들어가도 다음 문단은 그림 아래에서 시작한다.
-        planned.carved = true;
+        plan.carved = true;
+        plan.end = if absorbed {
+            unpushed_end.max(end)
+        } else {
+            plan.end.max(end)
+        };
+        plan.next_row_top = plan.end;
         // 줄은 위 간격 아래에서 센 자리다. 쪽 맨 위에서도 그 간격을 두고 그린다.
-        planned.text_spacing_before = Some(before);
-        planned.end = planned.end.max(end);
-        planned.next_row_top = planned.end;
+        plan.text_spacing_before = Some(before);
     }
-    Ok(plan)
+    // 넘어간 개체는 이 쪽의 글을 좁히지 않는다. 개체 옆에 글을 짜는 기존 경로로 돌아가지 않는다.
+    plan.carved |= left_page;
+    if !object_drops.is_empty() {
+        plan.carved = true;
+        plan.object_drops = object_drops;
+    }
+    Ok(Some(plan))
+}
+
+/// 한 단짜리 본문에서 아래 끝을 넘어 다음 쪽 맨 위로 옮길 개체인가. 쪽 나누기와 같은 판정을 쓴다.
+fn leaves_page(placement: &ObjectPlacementFrame<'_>, control: &Control, anchor: f64) -> bool {
+    placement.column.width >= placement.body.width - 0.5
+        && super::float_placement::overflow_para_object_next_page_placement(
+            control,
+            placement.paragraph_y + anchor - placement.column.y,
+            placement.column.height,
+            placement.dpi,
+        )
+        .is_some()
+}
+
+/// 같은 문단의 앞 개체가 글줄을 밀어 `index` 개체가 걸린 줄이 전폭 자리보다 내려간 거리(px).
+/// 첫 줄에 걸린 개체는 줄이 밀려도 문단 위끝에서 잰다.
+fn pushed_anchor<S: crate::storage::Storage>(
+    para: &Paragraph,
+    styles: &ResolvedStyleSet,
+    placement: &ObjectPlacementFrame<'_>,
+    exclusions: &[FrameExclusion],
+    index: usize,
+    storage: &S,
+) -> Result<f64, S::Error> {
+    let Some(&raw_start) = para.control_utf16_positions().get(index) else {
+        return Ok(0.0);
+    };
+    let Some(plan) = plan_text_rows_with_storage(para, styles, placement, exclusions, storage)?
+    else {
+        return Ok(0.0);
+    };
+    let rows = plan.text_rows.unwrap_or_default();
+    let Some(anchor) = rows
+        .iter()
+        .rfind(|row| row.text_start <= raw_start)
+        .filter(|anchor| anchor.vertical_pos > rows[0].vertical_pos)
+    else {
+        return Ok(0.0);
+    };
+    let before = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before);
+    let actual = before + hwpunit_to_px(anchor.vertical_pos, placement.dpi);
+    let full_width = super::float_placement::stored_picture_anchor_delta(
+        para,
+        index,
+        placement.column.width,
+        styles,
+        placement.dpi,
+    )
+    .unwrap_or(0.0);
+    Ok((actual - full_width).max(0.0))
 }
 
 /// 앞 개체와 자기 개체의 배제 영역을 받은 현재 물리 frame 에서 본문 줄을 한 번 짠다.
@@ -1385,6 +1561,7 @@ fn plan_text_rows_with_storage<S: crate::storage::Storage>(
         square_host_placement: None,
         square_host_exclusion: None,
         floating_shapes: Vec::new(),
+        object_drops: Vec::new(),
     }))
 }
 
@@ -1650,6 +1827,7 @@ pub(crate) fn plan_square_table_host(
         square_host_placement: Some(placement),
         square_host_exclusion: Some(exclusion),
         floating_shapes: Vec::new(),
+        object_drops: Vec::new(),
         start: 0.0,
         end,
         boxes: Vec::new(),

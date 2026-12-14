@@ -48,21 +48,33 @@ impl TypesetEngine {
             storage,
         )?;
         let picture_rows = inline_flow::supports_picture_rows(para);
+        // 앞 개체가 다음 쪽으로 넘어가면 문서를 열 때 그 옆으로 깎아 둔 줄은 이 쪽의 줄이 아니다.
+        let neighbor_left = !st.next_page_side_wraps.is_empty()
+            && crate::renderer::para_has_no_stored_line_segs(para);
         // [#8282] 저장 줄이 있는 본문은 증언 없는 어울림 개체가 있을 때만 후보다.
         // 빈 저장 문단은 끊긴 저장 사다리로 증언을 잃은 저장 host 뒤에서만 같은 대상이다.
         let reflow_stored_text = !st.unwitnessed_side_wraps.is_empty()
             && (inline_flow::supports_stored_plain_text(para)
                 || (st.ladder_unwitnessed_side_wrap
                     && inline_flow::supports_stored_empty_line(para)));
+        // 빈 문단은 단 전체를 막은 자리차지 개체 띠에 걸릴 때만 글 문단처럼 줄을 내린다.
+        let empty_line = inline_flow::supports_empty_line(para)
+            && st.side_wrap_exclusions.values().any(|exclusion| {
+                let hu = |px| crate::renderer::px_to_hwpunit(px, self.dpi);
+                exclusion.horizontal.start <= hu(column.x)
+                    && exclusion.horizontal.end >= hu(column.x + column.width)
+            });
         if !inline_flow::supports(para, super::super::px_to_hwpunit(column.width, self.dpi))
             && !inline_flow::supports_plain_text(para)
             && !inline_flow::supports_square_float_host(para)
             && !reflow_stored_text
+            && !empty_line
         {
             return Ok(false);
         }
         if !table_text_rows
             && !picture_rows
+            && !neighbor_left
             && st.side_wrap_exclusions.is_empty()
             && !para
                 .controls
@@ -93,8 +105,9 @@ impl TypesetEngine {
             .is_some_and(|previous| (previous.end - st.current_height).abs() < 0.01);
         if !table_text_rows
             && !picture_rows
+            && !neighbor_left
             && !plan.carved
-            && (plan.text_rows.is_none() || !follows_shared_rows)
+            && (empty_line || plan.text_rows.is_none() || !follows_shared_rows)
         {
             return Ok(false);
         }

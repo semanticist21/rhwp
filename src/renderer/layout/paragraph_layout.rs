@@ -3744,6 +3744,8 @@ impl LayoutEngine {
             let mut projected = para.clone();
             projected.line_segs = rows.clone();
             projected.hwpx_axis_shift = 0;
+            // 개체 옆으로 좁힌 줄은 줄 상자가 정한 자리에 그린다.
+            projected.layout_float_band = plan.carved;
             if plan.stored_empty_host {
                 // 실제 줄 예약만 그린다. 부동 그림·도형은 Shape 항목이 소유한다.
                 projected.controls.clear();

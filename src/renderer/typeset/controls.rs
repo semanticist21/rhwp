@@ -588,18 +588,25 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
     }
     // [#8660] 쪽 영역 안으로 제한한 문단 기준 개체가 본문 아래 끝을 넘으면 개체만 다음 쪽
     // 본문 맨 위에 놓는다. 표를 품은 기준 문단도 본문 문단과 같다(표 칸 안 개체는 무관).
+    let own_box = st.no_overlap_drop(para_idx, ctrl_idx, para, para_start_height, styles);
+    let drop = own_box.map_or(0.0, |own| own.drop);
     if st.col_count == 1 {
-        if let Some(placement) = st
+        if let Some(mut placement) = st
             .restricted_object_host_top(para_idx, para, para_start_height, dpi)
+            // 앞 개체 아래로 비킨 자리는 그 개체들의 실제 상자가 정했다.
+            .or((drop > 0.0).then_some(para_start_height))
             .and_then(|host_top| {
                 crate::renderer::float_placement::overflow_para_object_next_page_placement(
                     ctrl,
-                    host_top,
+                    host_top + drop,
                     st.available_height(),
                     dpi,
                 )
             })
         {
+            if let Some(own) = own_box {
+                st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement);
+            }
             st.defer_stored_frame(super::DeferredStoredFrameControl {
                 following_body_para_index: None,
                 kind: super::DeferredStoredFrameKind::Picture,
@@ -721,6 +728,13 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
         }
     };
     st.commit_table_host_shape_with_storage(para_idx, ctrl_idx, flow, accepted_frame, storage)?;
+    st.commit_no_overlap_box(
+        (para_idx, ctrl_idx),
+        para,
+        para_start_height,
+        own_box,
+        storage,
+    )?;
     if let Some((top, height)) = below_own_lines {
         st.add_visible_float_exclusion(super::VisibleFloatExclusion {
             para_index: para_idx,
@@ -732,7 +746,7 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
         para_idx,
         ctrl_idx,
         para,
-        Some(para_start_height),
+        Some(para_start_height + drop),
         styles,
         crate::renderer::para_has_no_stored_line_segs(para),
     );

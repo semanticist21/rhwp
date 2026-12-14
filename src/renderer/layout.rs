@@ -19796,10 +19796,15 @@ impl LayoutEngine {
                     + paragraphs
                         .get(*para_index)
                         .filter(|para| {
-                            col_content.inline_flow_plans.contains_key(para_index)
-                                && para.controls.get(*control_index).is_some_and(|control| {
-                                    super::float_placement::control_splits_text(para, control)
-                                })
+                            para.controls.get(*control_index).is_some_and(|control| {
+                                matches!(control, Control::Shape(shape)
+                                    if shape.common().text_wrap
+                                        != crate::model::shape::TextWrap::TopAndBottom)
+                                    || (col_content.inline_flow_plans.contains_key(para_index)
+                                        && super::float_placement::control_splits_text(
+                                            para, control,
+                                        ))
+                            })
                         })
                         .and_then(|para| {
                             super::float_placement::stored_picture_anchor_delta(

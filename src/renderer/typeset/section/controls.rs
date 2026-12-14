@@ -433,21 +433,37 @@ impl TypesetEngine {
                         // [#8660] 쪽 영역 안으로 제한한 문단 기준 개체가 본문 아래 끝을 넘으면
                         // 한컴은 개체만 다음 쪽 본문 맨 위에 그린다(기준 문단은 남는다). 같은 쪽
                         // 아래 끝으로 끌어올리는 그리기 단계 제한(#2032·#2075)보다 먼저 쪽을 정한다.
-                        if st.col_count == 1
-                            && (st.pages.len(), st.current_column)
-                                == (picture_host_origin.0, picture_host_origin.1)
-                        {
-                            if let Some(placement) = st
+                        let own_page = (st.pages.len(), st.current_column)
+                            == (picture_host_origin.0, picture_host_origin.1);
+                        let own_box = own_page
+                            .then(|| {
+                                st.no_overlap_drop(
+                                    para_idx,
+                                    ctrl_idx,
+                                    para,
+                                    picture_host_origin.2,
+                                    styles,
+                                )
+                            })
+                            .flatten();
+                        let drop = own_box.map_or(0.0, |own| own.drop);
+                        if st.col_count == 1 && own_page {
+                            if let Some(mut placement) = st
                                 .restricted_object_host_top(para_idx, para, picture_host_origin.2, self.dpi)
+                                // 앞 개체 아래로 비킨 자리는 그 개체들의 실제 상자가 정했다.
+                                .or((drop > 0.0).then_some(picture_host_origin.2))
                                 .and_then(|host_top| {
                                     crate::renderer::float_placement::overflow_para_object_next_page_placement(
                                         ctrl,
-                                        host_top,
+                                        host_top + drop,
                                         st.available_height(),
                                         self.dpi,
                                     )
                                 })
                             {
+                                if let Some(own) = own_box {
+                                    st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement);
+                                }
                                 st.defer_stored_frame(
                                     crate::renderer::typeset::DeferredStoredFrameControl {
                                         following_body_para_index: None,
@@ -487,6 +503,36 @@ impl TypesetEngine {
                                 st.append_item_with_storage(item, storage)?;
                             }
                         }
+                        if routed.is_none() {
+                            // 자리차지 개체가 앞 개체 아래로 비켜 나가면 그 띠에 흡수되던 빈 줄이 제자리에 남는다.
+                            if own_box.is_some_and(|own| own.detached)
+                                && (st.current_height - picture_host_origin.2).abs() < 0.01
+                                && !st.inline_flow_plans.contains_key(&para_idx)
+                                && crate::renderer::float_placement::no_overlap::takes_place_alone(
+                                    para, ctrl,
+                                )
+                            {
+                                let mut line = para.clone();
+                                line.controls.clear();
+                                if let Some((height, spacing)) =
+                                    crate::renderer::typeset::empty_paragraph_fallback_line_metrics(
+                                        &line,
+                                        styles,
+                                        styles.para_styles.get(para.para_shape_id as usize),
+                                        st.profile.hwp3_layout(),
+                                    )
+                                {
+                                    st.advance_flow_by(height + spacing);
+                                }
+                            }
+                            st.commit_no_overlap_box(
+                                (para_idx, ctrl_idx),
+                                para,
+                                picture_host_origin.2,
+                                own_box,
+                                storage,
+                            )?;
+                        }
                         // [Task #1052] 글상자 내 각주 수집 (engine.rs:1376-1398 동등)
                         // NO_LS 호스트의 측정 원점만 전달한다. 저장 vpos 소유자는
                         // 기존 저장 배치 경로에 남긴다. rhwp가 합성한 줄(bit 31)만 가진
@@ -502,10 +548,12 @@ impl TypesetEngine {
                             || ladder_unwitnessed
                             || (crate::renderer::para_has_no_stored_line_segs(para)
                                 && !paragraphs.get(para_idx + 1..).is_some_and(|after| {
+                                    // 문서를 열 때 합성한 나뉜 줄은 증언이 아니다.
                                     after.iter().any(|next| {
-                                        next.line_segs.windows(2).any(|rows| {
-                                            rows[0].vertical_pos == rows[1].vertical_pos
-                                        })
+                                        !crate::renderer::para_has_no_stored_line_segs(next)
+                                            && next.line_segs.windows(2).any(|rows| {
+                                                rows[0].vertical_pos == rows[1].vertical_pos
+                                            })
                                     })
                                 }));
                         // 저장 첫 줄과 배치 전 펜이 같은 원점을 증명하고 같은 쪽/단에
@@ -514,7 +562,7 @@ impl TypesetEngine {
                         let host_top = ((unwitnessed_host || picture_host_origin.3)
                             && (st.pages.len(), st.current_column)
                                 == (picture_host_origin.0, picture_host_origin.1))
-                            .then_some(picture_host_origin.2);
+                            .then_some(picture_host_origin.2 + drop);
                         st.register_side_wrap_picture(
                             para_idx,
                             ctrl_idx,
@@ -817,6 +865,8 @@ impl TypesetEngine {
                             .map_or(0.0, |style| style.spacing_after);
                         // (obj_h, extra=obj_h+margin_bottom, h_left, h_right px)
                         let pushdown_h: Option<(f64, f64, f64, f64)> = match ctrl {
+                            // 글줄 아래로 떨어진 개체는 남긴 띠가 뒤 글을 비키게 한다.
+                            _ if own_box.is_some_and(|own| own.detached) => None,
                             // 확정한 줄이 이미 개체 자리를 비켰다.
                             control
                                 if st.inline_flow_plans.contains_key(&para_idx)

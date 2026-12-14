@@ -324,6 +324,16 @@ impl TypesetEngine {
                 styles,
                 formatted.spacing_before,
             );
+            // 다음 쪽 개체 옆을 흐를 문단은 쪽을 먼저 열고 그 쪽의 배제 영역으로 줄을 짠다.
+            if !st.next_page_side_wraps.is_empty()
+                && !st.current_items.is_empty()
+                && formatted.line_heights.first().is_some_and(|line| {
+                    st.current_height + formatted.spacing_before + line
+                        > st.available_height() + 0.5
+                })
+            {
+                st.advance_column_or_new_page_with_storage(storage)?;
+            }
             if !self.typeset_inline_flow_with_storage(
                 st,
                 para_idx,

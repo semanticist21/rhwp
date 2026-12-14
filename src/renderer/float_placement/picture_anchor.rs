@@ -15,8 +15,8 @@ pub(crate) fn stored_picture_anchor_delta(
     dpi: f64,
 ) -> Option<f64> {
     let control = paragraph.controls.get(control_index)?;
-    // 글을 미는 자리차지 도형도 rhwp가 나눈 줄에서는 그림처럼 제어 문자가 든 줄에 놓인다.
-    if matches!(control, Control::Shape(shape) if super::shape_takes_place(shape))
+    // 글줄을 비키게 하는 도형도 rhwp가 나눈 줄에서는 그림처럼 제어 문자가 든 줄에 놓인다.
+    if matches!(control, Control::Shape(shape) if super::shape_rides_anchor_line(shape))
         && crate::renderer::para_has_no_stored_line_segs(paragraph)
     {
         return unstored_anchor(paragraph, control_index, column_width, styles, dpi, false);
@@ -39,10 +39,7 @@ pub(crate) fn stored_picture_anchor_delta(
         );
     }
     let common = &picture.common;
-    if common.treat_as_char
-        || !matches!(common.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
-        || common.vert_rel_to != VertRelTo::Para
-    {
+    if common.treat_as_char || common.vert_rel_to != VertRelTo::Para {
         return None;
     }
     // rhwp가 나눈 줄에는 한/글이 정한 앵커 줄의 증거가 없다. 전폭으로 나눈 줄에서 바로 정한다.

@@ -1578,6 +1578,11 @@ impl TypesetState {
             page_height: self.data.layout.page_height,
             start,
             exclusions: preceding.then_some(&self.data.side_wrap_exclusions),
+            no_overlap_boxes: if preceding {
+                &self.data.no_overlap_boxes
+            } else {
+                &[]
+            },
             visible_float_exclusions: preceding.then_some(&self.data.visible_float_exclusions),
             reflow_stored_text: false,
         }

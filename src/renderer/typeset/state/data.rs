@@ -177,6 +177,17 @@ pub(in crate::renderer::typeset) struct StateView {
     /// 단 흐름 px). 뒤 문단의 문단 기준 자리차지 표가 이 상자와 겹치면 표만 아래로 내린다.
     pub(in crate::renderer::typeset) unstored_square_boxes:
         Vec<(usize, u16, usize, f64, f64, f64, f64)>,
+    /// 현재 쪽에 놓은 겹침 불허 개체의 바깥 상자(용지 좌표). 뒤 개체가 이 상자 아래로 비킨다.
+    pub(in crate::renderer::typeset) no_overlap_boxes:
+        Vec<crate::renderer::float_placement::no_overlap::ObjectBox>,
+    /// 다음 쪽 맨 위로 넘긴 겹침 불허 개체의 상자. 새 쪽을 열 때 그 쪽의 상자가 된다.
+    pub(in crate::renderer::typeset) next_page_no_overlap_boxes:
+        Vec<crate::renderer::float_placement::no_overlap::ObjectBox>,
+    /// 다음 쪽 맨 위로 넘긴 어울림 개체의 배제 영역. 그 쪽의 글이 개체 옆으로 흐른다.
+    pub(in crate::renderer::typeset) next_page_side_wraps: Vec<(
+        (usize, usize),
+        crate::renderer::layout_frame::FrameExclusion,
+    )>,
     /// 현재 쪽에 실제 배치된 그림의 점유 영역(용지 좌표). 다음 단에도 간섭할 수 있다.
     pub(in crate::renderer::typeset) side_wrap_exclusions:
         std::collections::BTreeMap<(usize, usize), crate::renderer::layout_frame::FrameExclusion>,

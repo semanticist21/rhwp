@@ -71,6 +71,9 @@ impl TypesetState {
                 page_anchored_bands: Vec::new(),
                 page_band_flow_starts: std::collections::HashMap::new(),
                 unstored_square_boxes: Vec::new(),
+                no_overlap_boxes: Vec::new(),
+                next_page_no_overlap_boxes: Vec::new(),
+                next_page_side_wraps: Vec::new(),
                 side_wrap_exclusions: std::collections::BTreeMap::new(),
                 unwitnessed_side_wraps: std::collections::BTreeSet::new(),
                 ladder_unwitnessed_side_wrap: false,
@@ -442,6 +445,177 @@ impl TypesetState {
             })
     }
 
+    /// 겹침 불허 개체가 앞 개체 아래로 비킨 거리와 그 자리의 상자. 비키지 않는 개체는 `None`.
+    pub(in crate::renderer::typeset) fn no_overlap_drop(
+        &self,
+        para_index: usize,
+        control_index: usize,
+        para: &Paragraph,
+        host_top: f64,
+        styles: &ResolvedStyleSet,
+    ) -> Option<crate::renderer::float_placement::no_overlap::Settled> {
+        use crate::renderer::float_placement::no_overlap;
+        // 줄을 짠 문단은 그 계획이 이미 자기 개체의 자리를 정했다. 글 있는 문단의 자리차지 개체는
+        // 계획이 없으면 본문 흐름이 자리를 정하므로 내리지 않는다.
+        let plan = self.data.inline_flow_plans.get(&para_index);
+        let planned = plan.map(|plan| {
+            plan.object_drops
+                .iter()
+                .find(|(control, _)| *control == control_index)
+                .map(|(_, drop)| *drop)
+        });
+        let control = para.controls.get(control_index)?;
+        let moves = planned.is_none()
+            && (crate::renderer::composer::control_is_square_float_object(control)
+                || no_overlap::takes_place_alone(para, control));
+        let dpi = self.data.layout.dpi;
+        let column = self.inline_flow_column();
+        let style = styles.para_styles.get(para.para_shape_id as usize);
+        let left = style.map_or(0.0, |s| s.margin_left);
+        let right = style.map_or(0.0, |s| s.margin_right);
+        let container = crate::renderer::page_layout::LayoutRect {
+            x: column.x + left,
+            width: (column.width - left - right).max(0.0),
+            ..column
+        };
+        let paper = crate::renderer::page_layout::LayoutRect {
+            x: 0.0,
+            y: 0.0,
+            width: self.data.layout.page_width,
+            height: self.data.layout.page_height,
+        };
+        let frame = crate::renderer::float_placement::ObjectPlacementFrame {
+            container: &container,
+            column: &column,
+            body: &self.data.layout.body_area,
+            paper: &paper,
+            paragraph_y: column.y + host_top,
+            alignment: style.map_or(crate::model::style::Alignment::Left, |s| s.alignment),
+            dpi,
+        };
+        // 같은 문단의 앞 표는 표 조판이 확정한 바깥 상자로 막는다.
+        let tables = para.controls[..control_index]
+            .iter()
+            .enumerate()
+            .filter_map(|(index, control)| {
+                let Control::Table(table) = control else {
+                    return None;
+                };
+                if !no_overlap::keeps_apart(&table.common) {
+                    return None;
+                }
+                let px = |hu: i32| crate::renderer::hwpunit_to_px(hu, dpi);
+                let (above, below) = (
+                    px(i32::from(table.outer_margin_top)),
+                    px(i32::from(table.outer_margin_bottom)),
+                );
+                let (top, bottom) = match self
+                    .data
+                    .paragraph_float_placements
+                    .get(&(para_index, index))
+                {
+                    Some(placement) => (placement.table_top - above, placement.occupied_bottom),
+                    // 나뉘지 않고 문단 자리에 그대로 놓인 표는 배치를 따로 남기지 않는다.
+                    None if self.data.current_items.iter().any(|item| {
+                        matches!(item, PageItem::Table { para_index: para, control_index }
+                            if *para == para_index && *control_index == index)
+                    }) =>
+                    {
+                        let top = host_top
+                            + px(crate::renderer::float_placement::signed_hwpunit(
+                                table.common.vertical_offset,
+                            ));
+                        (top, top + above + px(table.common.height as i32) + below)
+                    }
+                    None => return None,
+                };
+                let width = px(table.common.width as i32)
+                    + px(i32::from(table.outer_margin_left) + i32::from(table.outer_margin_right));
+                let (left, _) = frame.position(&table.common, width, 0.0);
+                Some(no_overlap::ObjectBox {
+                    left,
+                    right: left + width,
+                    top: column.y + top,
+                    bottom: column.y + bottom,
+                })
+            });
+        let placed: Vec<_> = self
+            .data
+            .no_overlap_boxes
+            .iter()
+            .copied()
+            .chain(tables)
+            .filter(|_| moves)
+            .collect();
+        let settled = planned.flatten();
+        let mut own = no_overlap::settle(
+            &frame,
+            para,
+            control_index,
+            styles,
+            settled.unwrap_or(0.0),
+            &placed,
+        )?;
+        own.detached |= settled.is_some();
+        Some(own)
+    }
+    /// 다음 쪽 맨 위로 넘긴 개체를 먼저 넘긴 개체 아래에 두고, 그 쪽에서 비킬 영역을 남긴다.
+    pub(in crate::renderer::typeset) fn defer_no_overlap_box(
+        &mut self,
+        key: (usize, usize),
+        para: &Paragraph,
+        own: crate::renderer::float_placement::no_overlap::Settled,
+        placement: &mut crate::renderer::float_placement::ParagraphFloatPlacement,
+    ) {
+        let placed = if own.apart {
+            self.data.next_page_no_overlap_boxes.as_slice()
+        } else {
+            &[]
+        };
+        let (drop, mut area) = crate::renderer::float_placement::no_overlap::settle_at_top(
+            own.area,
+            self.data.layout.body_area.y,
+            placed,
+        );
+        if own.apart {
+            self.data.next_page_no_overlap_boxes.push(area);
+        }
+        placement.lower_next_page_frame(drop);
+        let control = &para.controls[key.1];
+        let common = match control {
+            Control::Picture(picture) => &picture.common,
+            Control::Shape(shape) => shape.common(),
+            _ => return,
+        };
+        // 저장 줄은 한/글이 다음 쪽 글을 이미 개체 옆에 짠 자리다.
+        let square = crate::renderer::composer::control_is_square_float_object(control);
+        // 쪽 맨 위의 자리차지 개체는 흐름을 그 아래로 민다. 먼저 넘긴 개체 아래에 놓인 개체는 위쪽에
+        // 글이 들어갈 자리를 남기므로 전폭 띠로만 막는다.
+        let below = !square
+            && drop > 0.0
+            && common.text_wrap == crate::model::shape::TextWrap::TopAndBottom;
+        if (square || below) && crate::renderer::para_has_no_stored_line_segs(para) {
+            let dpi = self.data.layout.dpi;
+            let hu = |px| crate::renderer::px_to_hwpunit(px, dpi);
+            if below {
+                let column = self.inline_flow_column();
+                area.left = column.x;
+                area.right = column.x + column.width;
+                placement.clear_next_flow();
+            }
+            self.data.next_page_side_wraps.push((
+                key,
+                crate::renderer::layout_frame::FrameExclusion {
+                    horizontal: hu(area.left)..hu(area.right),
+                    vertical: hu(area.top)..hu(area.bottom),
+                    policy: crate::renderer::float_placement::frame_exclusion_policy(
+                        common.text_flow,
+                    ),
+                },
+            ));
+        }
+    }
+
     /// 실제로 현재 단에 방출한 그림만 등록한다. 미래/다른 쪽의 그림은 예약하지 않는다.
     ///
     /// [#8282] 어울림 도형은 저장 줄이 없는 host 의 것만 등록한다. 저장 host 의 뒤 문단
@@ -501,7 +675,7 @@ impl TypesetState {
             Control::Picture(picture) => {
                 frame.picture_exclusion(picture, para, control_index, styles)
             }
-            Control::Shape(shape) => frame.shape_exclusion(shape),
+            Control::Shape(shape) => frame.shape_exclusion(shape, para, control_index, styles),
             _ => None,
         };
         if let Some(exclusion) = exclusion {
@@ -1537,7 +1711,10 @@ impl TypesetState {
     pub(in crate::renderer::typeset) fn reset_for_new_page(&mut self) {
         self.data.zone_balance_height = None;
         self.data.zone_balance_pending = None;
+        self.data.no_overlap_boxes = std::mem::take(&mut self.data.next_page_no_overlap_boxes);
         self.data.side_wrap_exclusions.clear();
+        let next_page_side_wraps = std::mem::take(&mut self.data.next_page_side_wraps);
+        self.data.side_wrap_exclusions.extend(next_page_side_wraps);
         self.data.unwitnessed_side_wraps.clear();
         self.data.ladder_unwitnessed_side_wrap = false;
         self.data.current_column = 0;

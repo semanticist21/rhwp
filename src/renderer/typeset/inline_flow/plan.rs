@@ -18,6 +18,8 @@ pub(in crate::renderer::typeset) struct InlineFlowInput<'a> {
     pub page_height: f64,
     pub start: f64,
     pub exclusions: Option<&'a BTreeMap<(usize, usize), FrameExclusion>>,
+    /// 이 쪽에 먼저 놓은 겹침 불허 개체의 바깥 상자.
+    pub no_overlap_boxes: &'a [crate::renderer::float_placement::no_overlap::ObjectBox],
     pub visible_float_exclusions: Option<&'a [super::super::VisibleFloatExclusion]>,
     /// [#8282] 증언 없는 앞 어울림 개체를 피하도록 저장 줄 있는 본문도 재조판한다.
     pub reflow_stored_text: bool,
@@ -108,6 +110,7 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
         }
     }
     let plan = if inline_flow::supports_plain_text(para)
+        || inline_flow::supports_empty_line(para)
         || (input.reflow_stored_text
             && (inline_flow::supports_stored_plain_text(para)
                 || inline_flow::supports_stored_empty_line(para)))
@@ -119,6 +122,7 @@ pub(in crate::renderer::typeset) fn build_plan_with_storage<S: crate::storage::S
             styles,
             &frame,
             &exclusions,
+            input.no_overlap_boxes,
             storage,
         )?
     } else {
