@@ -2,7 +2,7 @@ use super::{invalid, Meter, Resource, Resources};
 use crate::{
     error::HwpError,
     model::{
-        bin_data::{BinData, BinDataContent, BinDataType},
+        bin_data::{BinData, BinDataContent, BinDataStatus, BinDataType},
         document::Document,
     },
 };
@@ -90,6 +90,13 @@ impl Pool<'_> {
         let mut value = record.clone();
         value.raw_data = None;
         value.storage_id = 0; // only for semantic comparison, assigned before commit
+                              // HWPX 그림 기록은 HWP 속성이 비어 있다. 그대로 HWP로 저장하면 외부 파일 연결로 읽힌다.
+        if value.attr & 0xf == 0 {
+            (value.attr, value.status) = match value.data_type {
+                BinDataType::Storage => (0x0002, BinDataStatus::NotAccessed),
+                _ => (0x0101, BinDataStatus::Success),
+            };
+        }
         Ok(value)
     }
 

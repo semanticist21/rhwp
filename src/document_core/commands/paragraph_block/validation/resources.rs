@@ -7,6 +7,8 @@ use crate::document_core::commands::paragraph_block::RepeatParagraphBlockRequest
 use crate::model::{
     control::Control,
     document::Document,
+    identity::walk::{walk_ref, RefNode},
+    paragraph::Paragraph,
     shape::ShapeObject,
     style::{Fill, HeadType},
 };
@@ -49,69 +51,43 @@ pub(super) fn collect(
         pending: Vec::new(),
     };
     for located in nodes {
-        let path = &located.path;
-        match located.node {
-            SourceNode::Paragraph(p) => {
-                scan.add(Resource::Style(p.style_id), path)?;
-                for tag in p.range_tags.iter().filter(|r| r.tag >> 24 == 1) {
-                    let id = u8::try_from(tag.tag & 0x00ff_ffff).map_err(|_| {
-                        reject(path, "unsupportedInput", "character style exceeds u8")
-                    })?;
-                    scan.add(Resource::Style(id), path)?;
-                }
-                scan.add(Resource::Para(p.para_shape_id), path)?;
-                // Empty runs use the existing character-shape zero fallback.
-                if p.char_shapes.is_empty() {
-                    scan.add(Resource::Char(0), path)?;
-                }
-                for run in &p.char_shapes {
-                    scan.add(Resource::Char(run.char_shape_id), path)?;
-                }
-            }
-            SourceNode::Control(Control::Table(t)) => {
-                scan.border(t.border_fill_id, path)?;
-                for zone in &t.zones {
-                    scan.border(zone.border_fill_id, path)?;
-                }
-                scan.drain(path)?;
-                for (i, cell) in t.cells.iter().enumerate() {
-                    let mut cell_path = path.clone();
-                    cell_path.push(Step::Cell(i));
-                    scan.border(cell.border_fill_id, &cell_path)?;
-                    scan.drain(&cell_path)?;
-                }
-            }
-            SourceNode::Control(Control::Picture(p))
-            | SourceNode::Shape(ShapeObject::Picture(p)) => {
-                scan.add(Resource::Image(p.image_attr.bin_data_id), path)?;
-            }
-            SourceNode::Shape(s) => {
-                if let Some(d) = s.drawing() {
-                    scan.fill(&d.fill, path)?;
-                }
-            }
-            SourceNode::Control(Control::Field(f)) => {
-                if let Some(residue) = &f.guide_residue {
-                    scan.add(Resource::Char(residue.char_shape_id), path)?;
-                }
-            }
-            SourceNode::Control(Control::CharOverlap(overlap)) => {
-                // u32::MAX 는 '글자 모양 없음' 표지다.
-                for &id in overlap.char_shape_ids.iter().filter(|&&id| id != u32::MAX) {
-                    scan.add(Resource::Char(id), path)?;
-                }
-            }
-            // 덧말 스타일은 option 셋째 비트(4)를 켰을 때만 쓴다(renderer::char_overlap).
-            SourceNode::Control(Control::Ruby(ruby)) if ruby.option & 4 != 0 => {
-                let style = u8::try_from(ruby.style_id_ref)
-                    .map_err(|_| reject(path, "missingResource", "ruby style exceeds u8"))?;
-                scan.add(Resource::Style(style), path)?;
-            }
-            SourceNode::Control(_) => {} // Support profile was checked before this pass.
-        }
-        scan.drain(path)?;
+        scan.node(located.node, &located.path)?;
     }
     Ok(scan.seen)
+}
+
+/// 문단 블록 검사를 거치지 않은 문단 묶음(바탕쪽·클립보드 조각)이 주석·머리말·메모 안까지 가리키는 공유 자원.
+pub(crate) fn detached_resources(
+    doc: &Document,
+    outline: u16,
+    paragraphs: &[Paragraph],
+    limit: usize,
+) -> Result<BTreeSet<Resource>, Error> {
+    let mut scan = Scan {
+        doc,
+        outline,
+        remaining: limit,
+        seen: BTreeSet::new(),
+        pending: Vec::new(),
+    };
+    let mut failed = None;
+    // 걷는 쪽의 오류 형식이 달라 첫 오류를 따로 담는다.
+    let _ = walk_ref(paragraphs, &crate::storage::Unbounded, |node| {
+        if failed.is_none() {
+            let node = match node {
+                RefNode::Paragraphs(_) => return Ok(()),
+                RefNode::Paragraph(p) => SourceNode::Paragraph(p),
+                RefNode::Control(c) => SourceNode::Control(c),
+                RefNode::Shape(s) => SourceNode::Shape(s),
+            };
+            failed = scan.node(node, &[]).err();
+        }
+        Ok(())
+    });
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(scan.seen),
+    }
 }
 
 /// 구역 정의가 가리키는 개요 번호와 쪽 테두리·배경의 글꼴·그림까지 검사한다.
@@ -146,6 +122,68 @@ struct Scan<'a> {
     pending: Vec<Resource>,
 }
 impl Scan<'_> {
+    fn node(&mut self, node: SourceNode<'_>, path: &[Step]) -> Result<(), Error> {
+        match node {
+            SourceNode::Paragraph(p) => {
+                self.add(Resource::Style(p.style_id), path)?;
+                for tag in p.range_tags.iter().filter(|r| r.tag >> 24 == 1) {
+                    let id = u8::try_from(tag.tag & 0x00ff_ffff).map_err(|_| {
+                        reject(path, "unsupportedInput", "character style exceeds u8")
+                    })?;
+                    self.add(Resource::Style(id), path)?;
+                }
+                self.add(Resource::Para(p.para_shape_id), path)?;
+                // Empty runs use the existing character-shape zero fallback.
+                if p.char_shapes.is_empty() {
+                    self.add(Resource::Char(0), path)?;
+                }
+                for run in &p.char_shapes {
+                    self.add(Resource::Char(run.char_shape_id), path)?;
+                }
+            }
+            SourceNode::Control(Control::Table(t)) => {
+                self.border(t.border_fill_id, path)?;
+                for zone in &t.zones {
+                    self.border(zone.border_fill_id, path)?;
+                }
+                self.drain(path)?;
+                for (i, cell) in t.cells.iter().enumerate() {
+                    let mut cell_path = path.to_vec();
+                    cell_path.push(Step::Cell(i));
+                    self.border(cell.border_fill_id, &cell_path)?;
+                    self.drain(&cell_path)?;
+                }
+            }
+            SourceNode::Control(Control::Picture(p))
+            | SourceNode::Shape(ShapeObject::Picture(p)) => {
+                self.add(Resource::Image(p.image_attr.bin_data_id), path)?;
+            }
+            SourceNode::Shape(s) => {
+                if let Some(d) = s.drawing() {
+                    self.fill(&d.fill, path)?;
+                }
+            }
+            SourceNode::Control(Control::Field(f)) => {
+                if let Some(residue) = &f.guide_residue {
+                    self.add(Resource::Char(residue.char_shape_id), path)?;
+                }
+            }
+            SourceNode::Control(Control::CharOverlap(overlap)) => {
+                // u32::MAX 는 '글자 모양 없음' 표지다.
+                for &id in overlap.char_shape_ids.iter().filter(|&&id| id != u32::MAX) {
+                    self.add(Resource::Char(id), path)?;
+                }
+            }
+            // 덧말 스타일은 option 셋째 비트(4)를 켰을 때만 쓴다(renderer::char_overlap).
+            SourceNode::Control(Control::Ruby(ruby)) if ruby.option & 4 != 0 => {
+                let style = u8::try_from(ruby.style_id_ref)
+                    .map_err(|_| reject(path, "missingResource", "ruby style exceeds u8"))?;
+                self.add(Resource::Style(style), path)?;
+            }
+            SourceNode::Control(_) => {} // Support profile was checked before this pass.
+        }
+        self.drain(path)
+    }
     fn tick(&mut self, path: &[Step]) -> Result<(), Error> {
         self.remaining = self.remaining.checked_sub(1).ok_or_else(|| {
             reject(

@@ -1,0 +1,124 @@
+//! 문서 사이 붙이기 — 내부 클립보드 조각을 작은 문서로 건네 다른 문서의 번호로 들인다.
+//! 각주 안 글자 모양과 책갈피 이름처럼 문서 번호·원본 레코드에 기대는 값이 남는지 본다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::model::control::Control;
+use rhwp::wasm_api::HwpDocument;
+
+fn blank(text: &str) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, text).unwrap();
+    doc
+}
+
+/// `from`의 첫 문단을 모두 복사해 `to`의 `at` 글자 자리에 붙인다.
+fn carry(from: &mut HwpDocument, to: &mut HwpDocument, at: usize) {
+    let end = from.document().sections[0].paragraphs[0]
+        .text
+        .chars()
+        .count();
+    from.copy_selection_native(0, 0, 0, 0, end).unwrap();
+    let fragment = from.export_clipboard_native().unwrap();
+    let source = HwpDocument::from_bytes(&fragment).unwrap();
+    to.import_clipboard_native(source.document()).unwrap();
+    to.paste_internal_native(0, 0, at).unwrap();
+}
+
+#[test]
+fn a_fragment_keeps_notes_bookmarks_and_their_shapes_in_another_document() {
+    let mut from = blank("가나다라");
+    from.apply_char_format_native(0, 0, 0, 2, r#"{"bold":true}"#)
+        .unwrap();
+    from.insert_footnote_native(0, 0, 1).unwrap();
+    from.add_bookmark_native(0, 0, 3, "표시").unwrap();
+    let shapes = from.document().doc_info.char_shapes.len();
+    assert!(shapes > 0);
+
+    for hwpx in [false, true] {
+        let mut to = blank("앞뒤");
+        // 대상 문서의 번호를 어긋나게 해 두어야 번호를 그대로 쓴 조각이 드러난다.
+        to.apply_char_format_native(0, 0, 0, 2, r#"{"italic":true}"#)
+            .unwrap();
+        carry(&mut from, &mut to, 1);
+        let bytes = if hwpx {
+            to.export_hwpx_native().unwrap()
+        } else {
+            to.export_hwp_native().unwrap()
+        };
+        let saved = HwpDocument::from_bytes(&bytes).unwrap();
+        let doc = saved.document();
+        let paragraph = &doc.sections[0].paragraphs[0];
+        assert_eq!(paragraph.text, "앞가나다라뒤");
+        assert!(paragraph
+            .controls
+            .iter()
+            .any(|control| matches!(control, Control::Bookmark(b) if b.name == "표시")));
+        let note = paragraph
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                Control::Footnote(note) => Some(note),
+                _ => None,
+            })
+            .expect("각주");
+        assert!(!note.paragraphs.is_empty());
+        for paragraph in note.paragraphs.iter() {
+            assert!(usize::from(paragraph.para_shape_id) < doc.doc_info.para_shapes.len());
+            assert!(usize::from(paragraph.style_id) < doc.doc_info.styles.len());
+            for run in &paragraph.char_shapes {
+                assert!((run.char_shape_id as usize) < doc.doc_info.char_shapes.len());
+            }
+        }
+        let shape = |offset: usize| {
+            let id = paragraph.char_shape_id_at(offset).unwrap();
+            &doc.doc_info.char_shapes[id as usize]
+        };
+        assert!(shape(0).italic && !shape(0).bold);
+        assert!(shape(1).bold && !shape(1).italic);
+        assert!(!shape(4).bold);
+    }
+}
+
+#[test]
+fn an_empty_clipboard_has_no_fragment() {
+    let mut doc = blank("가");
+    assert!(doc.export_clipboard_native().is_err());
+    let source = blank("나");
+    // 구역 정의 문단만 있는 문서는 조각이 아니다.
+    assert!(doc.import_clipboard_native(source.document()).is_err());
+    assert!(!doc.has_internal_clipboard_native());
+}
+
+/// HWPX에서 온 그림 기록은 HWP 속성이 비어 있어, 그대로 HWP로 저장하면 외부 파일 연결로 읽혔다.
+#[test]
+fn a_picture_from_hwpx_stays_embedded_in_an_hwp_document() {
+    const PNG: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0,
+        0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, b'I', b'D',
+        b'A', b'T', 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 1, 0xff, 0x89, 0x99,
+        0x3d, 0x1d, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+    ];
+    let mut made = blank("그림");
+    made.insert_picture_native(0, 0, 1, &[], PNG, 3000, 3000, 1, 1, "png", "점", None, None)
+        .unwrap();
+    let mut from = HwpDocument::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
+    let mut to = blank("앞뒤");
+    carry(&mut from, &mut to, 1);
+    let saved = HwpDocument::from_bytes(&to.export_hwp_native().unwrap()).unwrap();
+    let doc = saved.document();
+    let picture = doc.sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .find_map(|control| match control {
+            Control::Picture(picture) => Some(picture),
+            _ => None,
+        })
+        .expect("그림");
+    let index = usize::from(picture.image_attr.bin_data_id) - 1;
+    assert_eq!(
+        doc.doc_info.bin_data_list[index].data_type,
+        rhwp::model::bin_data::BinDataType::Embedding
+    );
+    assert!(!doc.bin_data_content[index].data.load().is_empty());
+}
