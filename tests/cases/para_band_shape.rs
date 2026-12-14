@@ -233,7 +233,8 @@ fn master_page_band_sits_on_its_paragraph_and_pushes_the_text() {
         .unwrap();
     let root = rhwp::document_core::MASTER_PAGE_ROOT_PARA;
     let path = [(0, 0, 0)];
-    doc.insert_text_in_cell_by_path(0, root, &path, 0, "바탕")
+    let master = rhwp::document_core::MASTER_PAGE_APPLY_BASE;
+    doc.insert_text_in_header_footer_native(0, true, master, 0, 0, "바탕")
         .unwrap();
     let text_y = |doc: &HwpDocument| {
         let svg = doc.render_page_svg_native(0).unwrap();
