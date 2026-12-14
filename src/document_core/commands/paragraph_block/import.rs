@@ -269,7 +269,11 @@ impl DocumentCore {
             }
             Ok(())
         })?;
-        let limits = ImportParagraphBlockLimits::default();
+        // 문서 전체를 복사하면 그림이 요청 한도(64MB)를 넘길 수 있다.
+        let limits = ImportParagraphBlockLimits {
+            max_binary_bytes: 1024 * 1024 * 1024,
+            ..Default::default()
+        };
         let reachable = validation::detached_resources(
             &source,
             outline,
