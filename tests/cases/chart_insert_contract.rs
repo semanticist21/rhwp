@@ -281,7 +281,9 @@ fn insert_chart_refuses_bad_input_without_changing_the_document() {
     let result = json(&core.insert_chart_native(0, 0, 0, "", bad, "").unwrap());
     assert_eq!(result["ok"], false, "{result}");
     assert!(charts(&core).is_empty());
-    assert!(core.insert_chart_native(0, 0, 0, "bubble", "", "").is_err());
+    assert!(core
+        .insert_chart_native(0, 0, 0, "surface", "", "")
+        .is_err());
     assert!(core
         .insert_chart_native(0, 0, 0, "", "", r#"{"width":1}"#)
         .is_err());
@@ -696,6 +698,9 @@ fn vertical_axis_adds_a_step_only_near_its_end() {
         assert_eq!(top(kind, "7.7"), 10.0, "{kind}");
         assert_eq!(top(kind, "9.5"), 10.0, "{kind}");
     }
+    // 가로 값축은 눈금 단위가 아니라 값 폭의 5%를 남긴다.
+    assert_eq!(top("bar", "28"), 30.0);
+    assert_eq!(top("bar", "9.5"), 10.0);
 }
 
 /// 거품형 데이터는 한컴 데이터 창처럼 계열마다 값과 크기를 갖는다. 크기만 고치기, 행·계열 늘리기가

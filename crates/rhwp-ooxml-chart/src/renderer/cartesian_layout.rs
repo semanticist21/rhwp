@@ -153,13 +153,23 @@ fn positive_axis_floor(data_min: f64, max: f64) -> Option<f64> {
 /// 95,98→80 은 내리고 9.7,10.2·9.6,9.95→8.5, 85,98→75 와 1·2 단위(19,20→17)는 그대로다.
 const FLOOR_MIN_STEPS_BELOW_MAX: f64 = 3.3;
 
-/// `value` 를 바깥쪽 눈금까지 올린다. 눈금이 값에 단위의 0.2 이내로 붙으면 한 칸 더 둔다.
+/// 세로 값축과 0이 아닌 값에서 시작하는 축이 끝 눈금 안쪽에 두는 여유(눈금 단위의 비율).
 ///
 /// 한컴 12.30 Mac Print(막대·꺾은선·영역·방사·분산·주식형 같은 값) 실측:
-/// 7.5→8, 7.7→10, 5.6→8(2 단위), 9.5→10, 95→100, 99→150, 55→60, 59→80, -9.5→-15(5 단위).
-fn outer_tick(value: f64, step: f64) -> f64 {
+/// 7.5→8, 7.7→10, 5.6→8, 28→40, 56→80(2 단위), 9.5→10, 95→100, 99→150, -9.5→-15(5 단위).
+const STEP_HEADROOM: f64 = 0.2;
+
+/// 0에서 시작하는 가로 값축이 끝 눈금 안쪽에 두는 여유(값 폭의 비율).
+///
+/// 한컴 12.30 Mac Print 실측: 막대 4.3→5, 4.6→5(0.5 단위), 7.5→8, 9.5→10(1 단위), 28→30(5 단위),
+/// 130→140, 분산형 2.9→3.5, 55→60. 4.3 과 28 은 눈금까지 똑같이 0.4칸 남아 단위 비율로는 갈리지
+/// 않는다.
+const HORIZONTAL_HEADROOM: f64 = 0.05;
+
+/// `value` 를 바깥쪽 눈금까지 올린다. 눈금이 값에 `room` 이내로 붙으면 한 칸 더 둔다.
+fn outer_tick(value: f64, step: f64, room: f64) -> f64 {
     let top = (value / step - 1e-9).ceil() * step;
-    if top - value <= step * (0.2 + 1e-9) {
+    if top - value <= room + step * 1e-9 {
         top + step
     } else {
         top
@@ -167,7 +177,7 @@ fn outer_tick(value: f64, step: f64) -> f64 {
 }
 
 /// 주어진 단위로 만든 자동 축. `floor` 가 있으면 그 값에서, 없으면 0(또는 음수 최솟값)에서 시작한다.
-fn scale_with_step(floor: Option<f64>, min: f64, max: f64, step: f64) -> ValueScale {
+fn scale_with_step(floor: Option<f64>, min: f64, max: f64, step: f64, room: f64) -> ValueScale {
     let min = if let Some(floor) = floor {
         let bottom = (floor / step + 1e-9).floor() * step;
         let fives = (step.log10().rem_euclid(1.0) - 5.0_f64.log10()).abs() < 1e-6;
@@ -179,14 +189,14 @@ fn scale_with_step(floor: Option<f64>, min: f64, max: f64, step: f64) -> ValueSc
             bottom
         }
     } else if min < 0.0 {
-        -outer_tick(-min, step)
+        -outer_tick(-min, step, room)
     } else {
         0.0
     };
     ValueScale {
         min,
         max: if max > 0.0 {
-            outer_tick(max, step)
+            outer_tick(max, step, room)
         } else {
             0.0
         },
@@ -239,13 +249,13 @@ fn automatic_scale(
             .floor()
             .clamp(3.0, 10.0);
         return nice_steps(span)
-            .map(|step| scale_with_step(floor, min, max, step))
+            .map(|step| scale_with_step(floor, min, max, step, step * STEP_HEADROOM))
             .find(|scale| (scale.max - scale.min) / scale.step <= limit + 1e-9)
             .unwrap_or_else(|| ValueScale::from_tuple((min, max, span)));
     }
     if floor.is_some() {
         return nice_steps(span)
-            .map(|step| scale_with_step(floor, min, max, step))
+            .map(|step| scale_with_step(floor, min, max, step, step * STEP_HEADROOM))
             .find(|scale| {
                 let count = ((scale.max - scale.min) / scale.step).round();
                 count <= 10.0
@@ -261,7 +271,7 @@ fn automatic_scale(
         .map(|n| n * magnitude)
         .find(|n| *n > raw_step * (1.0 + 1e-9))
         .unwrap_or(magnitude * 20.0);
-    scale_with_step(None, min, max, step)
+    scale_with_step(None, min, max, step, span * HORIZONTAL_HEADROOM)
 }
 
 /// 0이 아닌 값에서 시작하는 가로 값축의 눈금 간격 / 가장 넓은 눈금 숫자 너비의 하한.
