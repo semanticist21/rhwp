@@ -2033,12 +2033,15 @@ impl DocumentCore {
             // 글자처럼 취급 그림의 줄 안 자리(옆 캡션 폭·간격 포함)나 줄 상자(위·아래 캡션 포함)가
             // 바뀌면 셀 문단을 다시 나눈다. 한컴 12.30은 아래 캡션만큼 셀 줄과 행을 늘린다.
             let room = |pic: &crate::model::image::Picture| {
-                pic.common.treat_as_char.then(|| {
-                    (
-                        crate::renderer::composer::inline_picture_margins_hu(pic),
-                        crate::renderer::composer::inline_picture_line_box_hu(pic),
-                    )
-                })
+                (
+                    pic.common.treat_as_char.then(|| {
+                        (
+                            crate::renderer::composer::inline_picture_margins_hu(pic),
+                            crate::renderer::composer::inline_picture_line_box_hu(pic),
+                        )
+                    }),
+                    crate::renderer::float_placement::picture_side_exclusion_hu(pic),
+                )
             };
             let room_before = room(pic);
             let caption_created = Self::apply_picture_props_inner(pic, props_json, px);

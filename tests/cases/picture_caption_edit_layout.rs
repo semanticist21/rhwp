@@ -283,6 +283,72 @@ fn cell_picture_between_words_keeps_its_caption_and_hit_address() {
     }
 }
 
+#[test]
+fn square_picture_side_caption_keeps_body_and_cell_text_clear() {
+    for direction in ["Left", "Right"] {
+        check_cell_picture_caption("앞뒤", direction, false);
+        let mut core = blank();
+        core.insert_text_native(0, 0, 0, "앞뒤").unwrap();
+        let pic = core
+            .insert_picture_native(
+                0,
+                0,
+                1,
+                &[],
+                &png(),
+                6000,
+                6000,
+                1,
+                1,
+                "png",
+                "",
+                None,
+                None,
+            )
+            .unwrap();
+        let (p, c) = (json_usize(&pic, "paraIdx"), json_usize(&pic, "controlIdx"));
+        for gap in [850, -850] {
+            let props = serde_json::json!({
+                "treatAsChar":false, "textWrap":"Square",
+                "horzRelTo":"Para", "vertRelTo":"Para", "horzOffset":0, "vertOffset":0,
+                "hasCaption":true,"captionDirection":direction,"captionVertAlign":"Top",
+                "captionWidth":8504,"captionSpacing":gap
+            });
+            core.set_picture_properties_native(0, p, c, &props.to_string())
+                .unwrap();
+            check_side_roundtrip(&mut core);
+        }
+    }
+}
+
+fn check_side_roundtrip(core: &mut DocumentCore) {
+    check_side_text(core);
+    for data in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check_side_text(&DocumentCore::from_bytes(&data).unwrap());
+    }
+}
+
+fn check_side_text(core: &DocumentCore) {
+    fn walk(node: &RenderNode) -> Option<BoundingBox> {
+        if matches!(&node.node_type,RenderNodeType::TextRun(r) if r.text.starts_with('앞')) {
+            return Some(node.bbox);
+        }
+        node.children.iter().find_map(walk)
+    }
+    let image = image_boxes(core)[0];
+    let caption = caption_lines(core)[0].0;
+    let text = walk(&core.build_page_render_tree(0).unwrap().root).unwrap();
+    let end = (image.x + image.width).max(caption.x + caption.width);
+    // 글줄은 캡션을 가리지 않고, 그림 아래로 쓸데없이 내려가지도 않는다.
+    assert!(
+        (text.x - end).abs() < 0.5 && text.y < image.y + image.height,
+        "{text:?} {image:?} {caption:?}"
+    );
+}
+
 fn check_cell_picture_caption(text: &str, direction: &str, inline: bool) {
     let mut core = blank();
     let table = core.create_table_native(0, 0, 0, 1, 2).expect("표");
@@ -335,6 +401,9 @@ fn check_cell_picture_caption(text: &str, direction: &str, inline: bool) {
         },
         "{direction}: {line:?} {image:?}"
     );
+    if !inline && !text.is_empty() {
+        check_side_roundtrip(&mut core);
+    }
     let ctx = lines[0].1.as_ref().expect("셀 문맥");
     let steps: Vec<_> = ctx
         .path
@@ -355,9 +424,15 @@ fn check_cell_picture_caption(text: &str, direction: &str, inline: bool) {
         .hit_test_native(0, last.x + 2.0, last.y + last.height / 2.0)
         .expect("누르기");
     let hit: serde_json::Value = serde_json::from_str(&hit).expect("JSON");
-    let path = hit["cellPath"].as_array().expect("셀 경로");
-    assert_eq!(path.len(), 2, "{direction}: {line:?} {image:?} {hit}");
-    assert_eq!(path[1]["controlIndex"], inner);
+    let hit_path = hit["cellPath"].as_array().expect("셀 경로");
+    assert_eq!(hit_path.len(), 2, "{direction}: {line:?} {image:?} {hit}");
+    assert_eq!(hit_path[1]["controlIndex"], inner);
+    if !inline && !text.is_empty() {
+        core.set_cell_picture_properties_by_path_native(0,table_para,&path,inner,
+             &format!(r#"{{"hasCaption":true,"captionDirection":"{direction}","captionVertAlign":"Top","captionWidth":8504,"captionSpacing":-850}}"#))
+             .expect("셀 그림 캡션 간격");
+        check_side_roundtrip(&mut core);
+    }
 }
 
 fn first_cell_box(core: &DocumentCore) -> BoundingBox {

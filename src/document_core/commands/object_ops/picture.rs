@@ -697,6 +697,7 @@ impl DocumentCore {
             .map(|pic| {
                 (
                     picture_band_geometry(&pic.common),
+                    crate::renderer::float_placement::picture_side_exclusion_hu(pic),
                     pic.common
                         .treat_as_char
                         .then(|| crate::renderer::composer::inline_picture_occupied_size_hu(pic)),
@@ -864,6 +865,7 @@ impl DocumentCore {
             .map(|pic| {
                 (
                     picture_band_geometry(&pic.common),
+                    crate::renderer::float_placement::picture_side_exclusion_hu(pic),
                     pic.common
                         .treat_as_char
                         .then(|| crate::renderer::composer::inline_picture_occupied_size_hu(pic)),

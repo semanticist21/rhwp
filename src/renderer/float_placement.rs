@@ -10882,6 +10882,27 @@ pub(crate) struct PaperOrigin {
     pub(crate) band_abs_top: i32,
 }
 
+// 한컴 12.30은 본문과 칸의 어울림 그림 옆에 캡션 폭과 간격까지 비운다.
+// 글자처럼 취급한 그림과 달리 음수 간격은 그림과 겹친 만큼 뺀다.
+pub(crate) fn picture_side_exclusion_hu(picture: &Picture) -> Option<i32> {
+    use crate::model::shape::CaptionDirection;
+    if picture.common.treat_as_char || picture.common.text_wrap != TextWrap::Square {
+        return Some(0);
+    }
+    let Some(caption) = picture.caption.as_ref().filter(|c| {
+        matches!(
+            c.direction,
+            CaptionDirection::Left | CaptionDirection::Right
+        )
+    }) else {
+        return Some(0);
+    };
+    let width = i32::try_from(caption.width)
+        .ok()?
+        .checked_add(i32::from(caption.spacing))?;
+    Some(width.max(0))
+}
+
 pub(crate) fn resolve_picture_exclusion(
     picture: &Picture,
     column_horizontal: Range<i32>,
@@ -10889,9 +10910,13 @@ pub(crate) fn resolve_picture_exclusion(
     paragraph_top: i32,
     paper: PaperOrigin,
 ) -> Option<FrameExclusion> {
+    let (mut width, height) = picture_flow_frame_size_hu(picture);
+    if width > 0 {
+        width = width.checked_add(picture_side_exclusion_hu(picture)?)?;
+    }
     resolve_float_exclusion(
         &picture.common,
-        picture_flow_frame_size_hu(picture),
+        (width, height),
         false,
         column_horizontal,
         paragraph_horizontal,
