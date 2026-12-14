@@ -1,6 +1,6 @@
 //! 관계형. 한컴 차례 만들기가 캡션 없는 개체에 쓰는 틀 번호(`body_object_numbers`).
 //! 한컴 도움말(차례 만들기 참고): 캡션을 만들지 않은 그림·표·수식은 그 개체의 틀 번호를 차례 내용으로 쓴다.
-//! 번호는 캡션 자동 번호와 같은 카운터로 매기고, 셀 안 개체도 번호를 차지하지만 본문 개체만 돌려준다.
+//! 번호는 캡션 자동 번호와 같은 카운터로 매긴다. 한컴 12.30은 칸·글상자 안 개체도 차례에 넣는다.
 #![cfg(not(target_arch = "wasm32"))]
 use rhwp::model::control::Control;
 use rhwp::wasm_api::HwpDocument;
@@ -41,23 +41,69 @@ fn caption_less_body_objects_keep_their_frame_numbers() {
         [("table", 1), ("equation", 1), ("table", 2)]
     );
 
-    // 첫 표 셀 안에 표를 넣으면 그 표가 둘째 번호를 차지해 본문 둘째 표는 3이 된다.
+    // 첫 표 셀 안에 표를 넣으면 그 표가 둘째 번호를 차지해 본문 둘째 표는 3이 되고, 셀 안 표도 모은다.
     let (para, control) = tables(&doc)[0];
     doc.create_table_in_cell_by_path_native(0, para, &[(control, 0, 0)], 0, 1, 1, None, None, true)
         .unwrap();
     let found = rhwp::parser::body_object_numbers(doc.document_mut());
     assert_eq!(
         found.iter().map(|o| (o.kind, o.number)).collect::<Vec<_>>(),
-        [("table", 1), ("equation", 1), ("table", 3)]
+        [("table", 1), ("table", 2), ("equation", 1), ("table", 3)]
+    );
+    assert_eq!(
+        (found[1].para, &found[1].path[..], found[1].control),
+        (para, &[(control, 0, 0)][..], 0)
     );
     let body = tables(&doc);
     assert_eq!(
         [
             found[0].para,
             found[0].control,
-            found[2].para,
-            found[2].control
+            found[3].para,
+            found[3].control
         ],
         [body[0].0, body[0].1, body[1].0, body[1].1]
+    );
+}
+
+/// 한컴 12.30 차례 만들기는 칸·글상자 안 표·그림·수식도 모으고 캡션 글을 번호와 함께 적는다.
+#[test]
+fn objects_in_cells_come_with_their_caption_text() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let (para, control) = tables(&doc)[0];
+    doc.create_table_in_cell_by_path_native(0, para, &[(control, 0, 0)], 0, 1, 1, None, None, true)
+        .unwrap();
+    doc.insert_equation_by_path_native(0, para, &[(control, 0, 0)], 1, "a+b", 1000, 0)
+        .unwrap();
+    doc.set_table_properties_native(
+        0,
+        para,
+        control,
+        r#"{"hasCaption":true,"captionDirection":"Bottom"}"#,
+    )
+    .unwrap();
+    let found = doc.table_of_contents_objects_native();
+    let found: Vec<_> = found
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|object| {
+            (
+                object["kind"].as_str().unwrap(),
+                object["number"].as_u64().unwrap(),
+                object["path"].as_array().unwrap().len(),
+                object["caption"].as_str().map(str::trim),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("table", 1, 0, Some("표 1")),
+            ("table", 2, 1, None),
+            ("equation", 1, 1, None)
+        ]
     );
 }

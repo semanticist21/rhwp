@@ -5,6 +5,12 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "queries/bookmark_query.rs",
+        "table_of_contents_objects_native",
+        Exempt::SessionState,
+        "번호 순회가 가변 참조를 받을 뿐 개체 번호와 캡션을 읽기만 한다.",
+    ),
+    (
         "commands/paragraph_block/import/clipboard.rs",
         "import_clipboard_native",
         Exempt::DelegatesTo("import_detached_paragraphs"),

@@ -62,16 +62,22 @@ struct AutoNumberCounters {
     assign_other_fields: bool,
     /// 틀 번호만 모으는 읽기 전용 순회. 켜면 표시 번호를 쓰지 않는다.
     record: bool,
-    /// 지금 순회하는 본문 문단(구역, 문단). 안쪽 문단 목록으로 내려가면 비운다.
-    body: Option<(usize, usize)>,
+    /// 지금 순회하는 문단: 본문 (구역, 문단)과 그 안 칸·글상자 문단까지의 경로. 캡션·머리말·주석으로
+    /// 내려가면 비운다.
+    at: Option<(usize, usize, CellSteps)>,
     found: Vec<BodyObjectNumber>,
 }
 
-/// 본문 문단에 바로 놓인 개체의 틀 번호. 한컴 차례 만들기는 캡션 없는 개체를 이 번호로 적는다.
+/// 본문 문단에서 칸·글상자 문단까지의 (컨트롤, 칸, 문단) 걸음.
+type CellSteps = Vec<(usize, usize, usize)>;
+
+/// 본문과 그 안 칸·글상자에 놓인 개체의 틀 번호. 한컴 차례 만들기는 캡션 없는 개체를 이 번호로 적는다.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BodyObjectNumber {
     pub section: usize,
     pub para: usize,
+    /// 개체가 든 칸·글상자 문단까지의 경로. 본문 문단이면 비어 있다.
+    pub path: CellSteps,
     pub control: usize,
     /// `table`·`picture`·`equation`·`shape`
     pub kind: &'static str,
@@ -79,7 +85,7 @@ pub struct BodyObjectNumber {
     pub number: u16,
 }
 
-/// 본문 표·그림·도형·수식의 틀 번호를 문서 차례로 모은다. 번호 종류가 없는 개체는 뺀다.
+/// 본문과 그 안 칸·글상자의 표·그림·도형·수식 틀 번호를 문서 차례로 모은다. 번호 종류가 없는 개체는 뺀다.
 /// 표시 번호를 매기는 순회와 같은 카운터를 쓰되 문서는 바꾸지 않는다.
 pub fn body_object_numbers(doc: &mut Document) -> Vec<BodyObjectNumber> {
     let mut counters = new_counters(doc, true, false);
@@ -107,7 +113,7 @@ fn new_counters(
         use_object_categories,
         assign_other_fields,
         record: false,
-        body: None,
+        at: None,
         found: Vec::new(),
     }
 }
@@ -176,7 +182,7 @@ fn walk_sections(doc: &mut Document, counters: &mut AutoNumberCounters) {
         // 본문 문단
         for (para_index, para) in section.paragraphs.iter_mut().enumerate() {
             if counters.record {
-                counters.body = Some((section_index, para_index));
+                counters.at = Some((section_index, para_index, Vec::new()));
             }
             assign_auto_numbers_in_controls(
                 &mut para.controls,
@@ -195,6 +201,18 @@ fn assign_auto_numbers_in_controls(
     caption_number: Option<u16>,
 ) {
     use crate::model::control::Control;
+
+    fn inner(
+        at: &Option<(usize, usize, CellSteps)>,
+        control: usize,
+        cell: usize,
+        para: usize,
+    ) -> Option<(usize, usize, CellSteps)> {
+        let (section, body, path) = at.as_ref()?;
+        let mut path = path.clone();
+        path.push((control, cell, para));
+        Some((*section, *body, path))
+    }
 
     fn assign_caption_auto_numbers(
         caption: &mut Option<crate::model::shape::Caption>,
@@ -218,23 +236,27 @@ fn assign_auto_numbers_in_controls(
         text_box: &mut Option<crate::model::shape::TextBox>,
         counters: &mut AutoNumberCounters,
         counter_index: fn(crate::model::control::AutoNumberType) -> Option<usize>,
+        at: &Option<(usize, usize, CellSteps)>,
+        control_index: usize,
     ) {
         if let Some(text_box) = text_box {
-            for para in &mut text_box.paragraphs {
+            for (index, para) in text_box.paragraphs.iter_mut().enumerate() {
+                counters.at = inner(at, control_index, 0, index);
                 assign_auto_numbers_in_controls(&mut para.controls, counters, counter_index, None);
             }
         }
     }
 
-    // 안쪽 문단 목록(셀·캡션·글상자)은 본문 문단이 아니므로 넘기지 않는다.
-    let body = counters.body.take();
+    // 칸·글상자로 내려갈 때만 자리를 이어 준다. 캡션·머리말·주석 안 개체는 모으지 않는다.
+    let at = counters.at.take();
     for (control_index, ctrl) in controls.iter_mut().enumerate() {
         let before = counters.values;
         let object_number = counters.enter_object(ctrl).unwrap_or(1);
-        if let Some((section, para)) = body.filter(|_| before != counters.values) {
+        if let Some((section, para, path)) = at.as_ref().filter(|_| before != counters.values) {
             counters.found.push(BodyObjectNumber {
-                section,
-                para,
+                section: *section,
+                para: *para,
+                path: path.clone(),
                 control: control_index,
                 kind: match ctrl {
                     Control::Table(_) => "table",
@@ -296,8 +318,9 @@ fn assign_auto_numbers_in_controls(
             }
             Control::Table(table) => {
                 // 표 내부 셀의 문단도 처리
-                for cell in &mut table.cells {
-                    for para in &mut cell.paragraphs {
+                for (cell_index, cell) in table.cells.iter_mut().enumerate() {
+                    for (index, para) in cell.paragraphs.iter_mut().enumerate() {
+                        counters.at = inner(&at, control_index, cell_index, index);
                         assign_auto_numbers_in_controls(
                             &mut para.controls,
                             counters,
@@ -347,6 +370,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Rectangle(s) => {
@@ -360,6 +385,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Ellipse(s) => {
@@ -373,6 +400,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Arc(s) => {
@@ -386,6 +415,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Polygon(s) => {
@@ -399,6 +430,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Curve(s) => {
@@ -412,6 +445,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Group(s) => {
@@ -450,6 +485,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                     ShapeObject::Ole(s) => {
@@ -472,6 +509,8 @@ fn assign_auto_numbers_in_controls(
                             &mut s.drawing.text_box,
                             counters,
                             counter_index,
+                            &at,
+                            control_index,
                         );
                     }
                 }

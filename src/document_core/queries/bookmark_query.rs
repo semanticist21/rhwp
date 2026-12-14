@@ -224,7 +224,7 @@ impl DocumentCore {
                     Parameter::String {
                         name: Some("Command".into()),
                         value: command.to_string(),
-                        preserve_space: false,
+                        preserve_space: true,
                     },
                 ],
             },
@@ -245,6 +245,51 @@ impl DocumentCore {
             ));
         }
         Ok(field_id)
+    }
+
+    /// 한컴 차례 만들기가 모으는 본문·칸·글상자의 표·그림·도형·수식을 문서 차례로 준다: 자리, 틀 번호와
+    /// 그려지는 캡션 글(자동 번호 포함, 문단은 빈칸으로 잇는다). 캡션이 없으면 `caption`을 두지 않는다.
+    pub fn table_of_contents_objects_native(&mut self) -> serde_json::Value {
+        let objects = crate::parser::body_object_numbers(self.document_mut());
+        let caption_text = |caption: &crate::model::shape::Caption| {
+            let texts = caption.paragraphs.iter().map(|para| {
+                let mut composed = crate::renderer::composer::compose_paragraph(para);
+                crate::renderer::composer::project_caption_auto_numbers(&mut composed, para);
+                composed
+                    .lines
+                    .iter()
+                    .flat_map(|line| &line.runs)
+                    .map(|run| run.display_text.as_deref().unwrap_or(&run.text))
+                    .collect::<String>()
+            });
+            texts.collect::<Vec<_>>().join(" ")
+        };
+        let found = objects.iter().map(|object| {
+            let para = if object.path.is_empty() {
+                self.document
+                    .sections
+                    .get(object.section)
+                    .and_then(|section| section.paragraphs.get(object.para))
+            } else {
+                self.resolve_paragraph_by_path(object.section, object.para, &object.path)
+                    .ok()
+            };
+            let caption = para
+                .and_then(|para| para.controls.get(object.control))
+                .and_then(|control| match control {
+                    Control::Table(table) => table.caption.as_ref(),
+                    Control::Picture(picture) => picture.caption.as_ref(),
+                    Control::Equation(equation) => equation.caption.as_ref(),
+                    Control::Shape(shape) => Self::shape_caption_ref(shape),
+                    _ => None,
+                });
+            let mut value = serde_json::json!(object);
+            if let Some(caption) = caption {
+                value["caption"] = caption_text(caption).into();
+            }
+            value
+        });
+        found.collect::<Vec<_>>().into()
     }
 
     /// 본문의 차례 필드를 문서 차례로 준다: 시작 문단·컨트롤, 끝 문단(같은 문단에서 닫히면 시작 문단)과 만들기 선택.
