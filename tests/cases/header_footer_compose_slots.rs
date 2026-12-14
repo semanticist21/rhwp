@@ -77,3 +77,69 @@ fn header_click_after_trailing_ruby_lands_on_paragraph_end() {
     assert_eq!(hit["paraIndex"], 0, "{hit}");
     assert_eq!(hit["charOffset"], 5, "{hit}");
 }
+
+#[test]
+fn header_range_replace_counts_objects_like_the_caret() {
+    // 머리글●○: 선택 자리는 캐럿·선택 상자처럼 개체도 한 칸으로 센다.
+    let cases = [
+        ((1, 5), "Z", "머Z", 2),
+        ((3, 4), "", "머리글", 3),
+        ((4, 4), "가", "머리글가", 5),
+        ((4, 5), "가\n나", "머리글가\n나", 1),
+    ];
+    for ((start, end), text, expected, caret) in cases {
+        let mut doc = header_ending_with_compose_controls();
+        let result = json(
+            &doc.replace_range_in_header_footer_native(0, true, 0, 0, start, 0, end, text)
+                .unwrap(),
+        );
+        assert_eq!(result["charOffset"], caret, "{start}-{end} {text:?}");
+        let lines: Vec<String> = (0..expected.split('\n').count())
+            .map(|para| {
+                json(
+                    &doc.get_header_footer_para_info_native(0, true, 0, para)
+                        .unwrap(),
+                )["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(lines.join("\n"), expected, "{start}-{end} {text:?}");
+    }
+    // 개체 두 개 뒤를 넘은 자리는 거절한다.
+    let mut doc = header_ending_with_compose_controls();
+    assert!(doc
+        .replace_range_in_header_footer_native(0, true, 0, 0, 0, 0, 6, "")
+        .is_err());
+}
+
+#[test]
+fn header_click_on_inline_equation_lands_beside_it() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_header_footer_native(0, true, 0).unwrap();
+    doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리글")
+        .unwrap();
+    let info = json(&doc.get_header_footer_native(0, true, 0).unwrap());
+    let host = info["paraIndex"].as_u64().unwrap() as usize;
+    let control = info["controlIndex"].as_u64().unwrap() as usize;
+    doc.insert_equation_by_path_native(0, host, &[(control, 0, 0)], 1, "x over y", 1000, 0)
+        .unwrap();
+    let caret = |offset: usize| {
+        json(
+            &doc.get_cursor_rect_in_header_footer_native(0, true, 0, 0, offset, 0)
+                .unwrap(),
+        )
+    };
+    let (before, after) = (
+        caret(1)["x"].as_f64().unwrap(),
+        caret(2)["x"].as_f64().unwrap(),
+    );
+    assert!(after > before + 4.0, "수식 칸 {before} {after}");
+    let y = caret(0)["y"].as_f64().unwrap() + 5.0;
+    for (x, offset) in [(before + 1.5, 1), (after - 1.5, 2)] {
+        let hit = json(&doc.hit_test_in_header_footer_native(0, true, x, y).unwrap());
+        assert_eq!(hit["charOffset"], offset, "{hit}");
+    }
+}

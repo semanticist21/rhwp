@@ -6667,6 +6667,25 @@ impl DocumentCore {
                     resolved_apply_to,
                 ));
             }
+            // 글자 사이 빈 칸은 글자처럼 둔 개체 자리다. 왼쪽 절반은 개체 앞, 오른쪽 절반은 개체 뒤다.
+            let gap = same_line
+                .windows(2)
+                .find(|pair| x > pair[0].bbox_x + pair[0].bbox_w && x < pair[1].bbox_x);
+            if let Some([before, after]) = gap {
+                let middle = (before.bbox_x + before.bbox_w + after.bbox_x) / 2.0;
+                let (run, offset) = if x < middle {
+                    (before, before.char_start + before.char_count)
+                } else {
+                    (after, after.char_start)
+                };
+                return Ok(format_hf_hit(
+                    run,
+                    offset,
+                    page_num,
+                    resolved_section_idx,
+                    resolved_apply_to,
+                ));
+            }
             let last = same_line.last().unwrap();
             return Ok(format_hf_hit(
                 last,

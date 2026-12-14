@@ -7,8 +7,8 @@ use super::formatting::{
     char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta,
 };
 use crate::document_core::helpers::{
-    build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, parse_char_shape_mods,
-    parse_json_i16_array, parse_para_shape_mods,
+    build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, logical_to_text_offset,
+    navigable_text_len, parse_char_shape_mods, parse_json_i16_array, parse_para_shape_mods,
 };
 use crate::document_core::{
     header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, ClipboardData,
@@ -650,8 +650,9 @@ impl DocumentCore {
                     paragraphs.len()
                 )));
             }
-            let start_len = paragraphs[start_para].text.chars().count();
-            let end_len = paragraphs[end_para].text.chars().count();
+            // 캐럿·선택 좌표와 문단 나누기는 글자처럼 둔 개체도 한 칸으로 센다.
+            let start_len = navigable_text_len(&paragraphs[start_para]);
+            let end_len = navigable_text_len(&paragraphs[end_para]);
             if start_offset > start_len || end_offset > end_len {
                 return Err(HwpError::RenderError(format!(
                     "머리말/꼬리말 문자 범위 초과 (start={}/{}, end={}/{})",
@@ -679,7 +680,10 @@ impl DocumentCore {
                 paragraphs.drain((start_para + 1)..=end_para);
             }
 
-            paragraphs[start_para].insert_text_at(start_offset, lines[0]);
+            // 새 글은 남은 글과 개체 뒤에 넣는다.
+            let (text_offset, after_object) =
+                logical_to_text_offset(&paragraphs[start_para], start_offset);
+            paragraphs[start_para].insert_text_at_caret(text_offset, lines[0], after_object);
             let mut result_para = start_para;
             if lines.len() == 1 {
                 cursor_offset = start_offset + lines[0].chars().count();
