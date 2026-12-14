@@ -92,6 +92,7 @@ use crate::renderer::float_placement::{
     original_hwpx_column_rowbreak_equal_outer_margin_hu, signed_hwpunit,
     topbottom_float_outer_margin_left_hu, topbottom_flow_vertical_offset_hu,
 };
+use crate::renderer::render_normalization::vertical_objects;
 
 const ROWBREAK_OBJECT_BOTTOM_BLEED_TOLERANCE_PX: f64 = 64.0;
 
@@ -6378,8 +6379,8 @@ impl LayoutEngine {
                 {
                     hwpunit_to_px(frame.body_height_hu, self.dpi)
                 } else if cell.text_direction != 0 {
-                    // 세로쓰기: line_seg.segment_width가 열의 세로 길이
-                    self.calc_vertical_cell_content_height(&cell.paragraphs) + pad_top + pad_bottom
+                    let padding = pad_top + pad_bottom;
+                    vertical_objects::cell_text_height(cell, padding, self.dpi) + padding
                 } else {
                     let cell_w_px = hwpunit_to_px(cell.width as i32, self.dpi)
                         * self.render_table_width_scale(table);
@@ -7230,27 +7231,6 @@ impl LayoutEngine {
                 })
                 .sum();
             spacing_before + lines_total + spacing_after
-        }
-    }
-
-    /// 세로쓰기 셀의 콘텐츠 높이 계산
-    /// 세로쓰기에서 line_seg.segment_width = 열의 세로 길이 (HWPUNIT)
-    /// 셀 높이 = 최대 segment_width
-    fn calc_vertical_cell_content_height(&self, paragraphs: &[Paragraph]) -> f64 {
-        let mut max_seg_height: f64 = 0.0;
-        for para in paragraphs {
-            for ls in &para.line_segs {
-                let h = hwpunit_to_px(ls.segment_width, self.dpi);
-                if h > max_seg_height {
-                    max_seg_height = h;
-                }
-            }
-        }
-        if max_seg_height <= 0.0 {
-            // fallback: 기본 높이
-            hwpunit_to_px(400, self.dpi)
-        } else {
-            max_seg_height
         }
     }
 

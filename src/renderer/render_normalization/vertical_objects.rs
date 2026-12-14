@@ -9,12 +9,16 @@ use crate::model::control::Control;
 use crate::model::image::Picture;
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{CommonObjAttr, SizeCriterion, TextWrap, VertAlign, VertRelTo};
+use crate::model::table::Cell;
 use crate::renderer::composer::{
     control_slot_line_index, inline_control_occupied_size_hwp, rebreak_vertical_line_segs,
     reflow_line_segs, ComposedParagraph, ParagraphBox,
 };
 use crate::renderer::hwpunit_to_px;
 use crate::renderer::style_resolver::ResolvedStyleSet;
+
+/// 한컴 12.30이 낮은 세로쓰기 칸에서 열을 나누는 최소 길이(HWPUNIT).
+pub(crate) const MIN_COLUMN_LENGTH: i32 = 1440;
 
 /// 세운 뒤 다시 그릴 원래 개체: (문단 번호, 컨트롤 번호, 개체).
 pub(crate) type VerticalObject = (usize, usize, Control);
@@ -102,8 +106,40 @@ pub(crate) fn restore(para: &mut Paragraph, originals: Vec<(usize, Control)>) {
     }
 }
 
-/// 세로쓰기 칸·글상자에서 글자처럼 둔 그림이 든 문단을 `extent_px` 열 길이의 대역 문단으로 짠다.
-/// 그런 그림이 없으면 `None`.
+/// 세로쓰기 칸의 글이 차지하는 높이(px). 저장 줄의 `segment_width`가 열 길이다.
+///
+/// 한컴 12.30은 세로쓰기 글로 행을 늘리지 않는다. 우리가 낸 열과 최소 열 길이(1440)로 나눈 저장 열은
+/// 칸보다 길어도 행 높이의 근거가 아니다.
+pub(crate) fn cell_text_height(cell: &Cell, padding_px: f64, dpi: f64) -> f64 {
+    let declared = i32::try_from(cell.height)
+        .ok()
+        .filter(|&height| height > 0)
+        .map(|height| (hwpunit_to_px(height, dpi) - padding_px).max(0.0));
+    let tallest = cell
+        .paragraphs
+        .iter()
+        .flat_map(|para| {
+            let ours =
+                para.cell_lines_edited || crate::renderer::para_has_no_stored_line_segs(para);
+            para.line_segs.iter().map(move |line| (ours, line))
+        })
+        .map(|(ours, line)| {
+            let length = hwpunit_to_px(line.segment_width, dpi);
+            match declared {
+                Some(room) if ours || line.segment_width <= MIN_COLUMN_LENGTH => length.min(room),
+                _ => length,
+            }
+        })
+        .fold(0.0, f64::max);
+    if tallest > 0.0 {
+        tallest
+    } else {
+        hwpunit_to_px(400, dpi)
+    }
+}
+
+/// 세로쓰기 칸·글상자에서 글자처럼 둔 그림이 들었거나 한컴이 저장한 줄이 없는 문단을 `extent_px` 열
+/// 길이의 대역 문단으로 짠다. 둘 다 아니면 `None`.
 /// ponytail: 저장 줄을 쓰지 않고 늘 다시 나눈다. 표 칸 편집은 칸 너비로 줄을 나눠 두고 예전 파일의 줄은
 /// 그림 자리를 빼놓았기 때문이다. 한컴이 저장한 열 경계까지 지키려면 줄 폭으로 그 줄을 가려 쓴다.
 pub(crate) fn project(
@@ -113,10 +149,12 @@ pub(crate) fn project(
     direction: u8,
     dpi: f64,
 ) -> Option<Paragraph> {
-    para.controls
-        .iter()
-        .any(is_inline_picture)
-        .then(|| rebreak(para, styles, extent_px, direction, dpi))
+    (para.controls.iter().any(is_inline_picture)
+        || (!para.text.is_empty()
+            && !para.layout_float_band
+            && !para.layout_object_projection
+            && crate::renderer::para_has_no_stored_line_segs(para)))
+    .then(|| rebreak(para, styles, extent_px, direction, dpi))
 }
 
 fn rebreak(
@@ -129,12 +167,9 @@ fn rebreak(
     let mut para = para.clone();
     stand_in(&mut para, styles, dpi);
     let style = styles.para_styles.get(para.para_shape_id as usize);
-    reflow_line_segs(
-        &mut para,
-        ParagraphBox::content_for_style(extent_px, style, dpi),
-        styles,
-        dpi,
-    );
+    let column = ParagraphBox::content_for_style(extent_px, style, dpi);
+    let extent_px = column.width_px(dpi);
+    reflow_line_segs(&mut para, column, styles, dpi);
     rebreak_vertical_line_segs(&mut para, styles, extent_px, direction, dpi);
     para
 }

@@ -17,6 +17,7 @@ use crate::renderer::layout::{
     kopub_space_advance_em, line_break_text_width, resolved_letter_spacing,
 };
 use crate::renderer::layout_frame::{FrameRowMetrics, LayoutFrame, ParagraphBox, RowSegment};
+use crate::renderer::render_normalization::vertical_objects;
 use crate::renderer::style_resolver::storage::{Storage, Unbounded};
 use crate::renderer::style_resolver::{
     detect_lang_category, is_latin_slot_symbol, ResolvedParaStyle, ResolvedStyleSet,
@@ -8596,7 +8597,9 @@ pub(crate) fn reflow_line_segs_from(
 /// 한글을 1em씩 내려 8번째 글자가 열을 넘어 사라졌다. 여기서는 그리기와 같은 전진
 /// (`vertical_char_advance`)과 같은 허용치(0.5px)로 열을 나누고, 강제 줄 나눔 뒤에서도 연다.
 /// 줄 높이·간격은 앞서 짠 줄을 본뜨고 `vertical_pos`만 다시 쌓는다.
-/// ponytail: 줄머리 금칙은 보지 않는다. 세로 금칙이 필요하면 `is_line_start_forbidden`을 더한다.
+///
+/// 한컴 12.30은 세로쓰기 열도 문단의 줄 나눔 기준(한글 어절·글자, 영문 단어·글자)으로 나누고, 한 열보다
+/// 긴 어절만 글자에서 끊는다.
 pub(crate) fn rebreak_vertical_line_segs(
     para: &mut Paragraph,
     styles: &ResolvedStyleSet,
@@ -8644,7 +8647,7 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     let has_objects = objects.peek().is_some();
     let mut index = 0usize;
     for run in composed.lines.iter().flat_map(|line| &line.runs) {
-        let font_size = run.text_style(styles).font_size;
+        let text_style = run.text_style(styles);
         for ch in run.text.chars() {
             while let Some((_, start, length, thickness)) = objects.next_if(|o| o.0 <= index) {
                 slots.push((start, None, length, thickness));
@@ -8655,8 +8658,8 @@ pub(crate) fn rebreak_vertical_line_segs_after(
                     .copied()
                     .unwrap_or(index as u32),
                 Some(ch),
-                crate::renderer::layout::vertical_char_advance(ch, font_size, text_direction),
-                font_size_to_line_height(font_size, dpi),
+                crate::renderer::layout::vertical_char_advance(ch, &text_style, text_direction),
+                font_size_to_line_height(text_style.font_size, dpi),
             ));
             index += 1;
         }
@@ -8666,8 +8669,35 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     // 열마다 (첫 자리, 가장 높은 글자, 가장 두꺼운 개체).
     let mut columns = vec![(from, 0i32, 0i32)];
     let (mut filled, mut forced) = (0.0f64, false);
-    for (start, ch, advance, thickness) in slots {
+    let style = styles.para_styles.get(para.para_shape_id as usize);
+    let (latin, hangul) = style.map_or((0, 0), |style| {
+        (style.english_break_unit, style.korean_break_unit)
+    });
+    // `i`번째 글자와 그 앞 글자 사이에서 열을 나눌 수 있는가. `words`면 어절·단어를 지킨다.
+    let breaks_before = |i: usize, words: bool| {
+        let (Some(a), Some(b)) = (slots[i - 1].1, slots[i].1) else {
+            return true;
+        };
+        if a.is_whitespace() || b.is_whitespace() {
+            return true;
+        }
+        if is_line_start_forbidden(b) || is_line_end_forbidden(a) {
+            return false;
+        }
+        // 낫표 같은 전각 부호도 앞뒤 한글과 한 어절이다. 한자·가나는 글자마다 나눈다.
+        let joins = |ch: char| {
+            if ch.is_ascii_graphic() {
+                latin != 2
+            } else {
+                hangul != 1 && !is_cjk_ideograph(ch)
+            }
+        };
+        !(words && joins(a) && joins(b))
+    };
+    let mut opened = 0;
+    for (i, &(start, ch, advance, thickness)) in slots.iter().enumerate() {
         if kept > 0 && start < from {
+            opened = i + 1;
             continue;
         }
         if matches!(ch, Some('\n' | '\r')) {
@@ -8680,8 +8710,36 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             continue;
         }
         if forced || overflows {
-            columns.push((start, 0, 0));
-            filled = 0.0;
+            let cut = |words: bool| (opened + 1..=i).rev().find(|&at| breaks_before(at, words));
+            opened = if forced {
+                i
+            } else {
+                cut(true).or_else(|| cut(false)).unwrap_or(i)
+            };
+            // 다음 열로 넘긴 어절의 앞 글자는 앞 열의 두께에서도 뺀다.
+            let moved = &slots[opened..i];
+            if !moved.is_empty() {
+                let stays = &slots[..opened];
+                if let Some((from, text, object)) = columns.last_mut() {
+                    let height = |kind: fn(&Option<char>) -> bool| {
+                        stays
+                            .iter()
+                            .rev()
+                            .take_while(|slot| slot.0 >= *from)
+                            .filter(|slot| kind(&slot.1))
+                            .map(|slot| slot.3)
+                            .max()
+                            .unwrap_or(0)
+                    };
+                    (*text, *object) = (height(Option::is_some), height(Option::is_none));
+                }
+            }
+            columns.push((
+                slots[opened].0,
+                moved.iter().map(|slot| slot.3).max().unwrap_or(0),
+                0,
+            ));
+            filled = moved.iter().map(|slot| slot.2).sum();
             forced = false;
         }
         filled += advance;
@@ -8699,8 +8757,9 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             // 다시 나누면 개체가 든 열이 앞서 짠 줄과 달라지므로 두께를 열마다 정한다.
             seg.line_height = text.max(object);
             seg.text_height = seg.line_height;
-            seg.baseline_distance = baseline_distance_hwp(seg.line_height);
         }
+        // 세로쓰기 글자는 열 가운데에 선다. 한컴 12.30은 기준선을 줄 높이의 절반으로 저장한다.
+        seg.baseline_distance = seg.line_height / 2;
         if let Some(prev) = segs.last() {
             seg.vertical_pos = prev.vertical_pos + prev.line_height + prev.line_spacing;
         }
@@ -8776,6 +8835,28 @@ fn reflow_line_segs_impl(
     split_stale_cell_reflow: bool,
     object_line_font_basis: bool,
 ) -> bool {
+    let direction = paragraph_box.text_direction();
+    if direction != 0 {
+        if !paragraph_box.is_usable() {
+            return false;
+        }
+        // 세로쓰기: 글자처럼 둔 그림은 세워 두므로 가로·세로를 바꾼 크기로 열을 나눈다. 열은 앞 열이 채운
+        // 만큼에 달려 있어 늘 처음부터 나눈다.
+        let extent = paragraph_box.width_px(dpi);
+        let originals = vertical_objects::stand_in(para, styles, dpi);
+        reflow_line_segs_impl(
+            para,
+            paragraph_box.with_text_direction(0),
+            styles,
+            dpi,
+            None,
+            split_stale_cell_reflow,
+            object_line_font_basis,
+        );
+        rebreak_vertical_line_segs(para, styles, extent, direction, dpi);
+        vertical_objects::restore(para, originals);
+        return false;
+    }
     // 한 줄 셀을 편집하면 기존 줄의 소유권도 끝난다. 재생성된 줄은
     // 저장 후에도 원본 한컴 줄에만 적용하는 자간 판정으로 돌아가지 않는다.
     let edited_squeeze = paragraph_box.is_usable()

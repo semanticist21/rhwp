@@ -6608,8 +6608,7 @@ impl LayoutEngine {
                             char_offset += 1;
                             continue;
                         }
-                        let advance =
-                            vertical_char_advance(ch, text_style.font_size, text_direction);
+                        let advance = vertical_char_advance(ch, &text_style, text_direction);
                         chars.push(CharInfo {
                             ch,
                             style: text_style.clone(),
@@ -6813,7 +6812,7 @@ impl LayoutEngine {
                 let advance = if ci.anchor {
                     ci.style.font_size
                 } else {
-                    vertical_char_advance(ci.ch, ci.style.font_size, text_direction)
+                    vertical_char_advance(ci.ch, &ci.style, text_direction)
                 };
 
                 // 열 높이 초과 시 렌더링 중단. 그림이 열을 채운 문단의 캐럿 자리는 남긴다.

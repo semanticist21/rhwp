@@ -1288,7 +1288,8 @@ impl DocumentCore {
                                         .with_line_wrap_squeeze(
                                             cell.line_wrap
                                                 == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                                        ),
+                                        )
+                                        .with_text_direction(cell.text_direction),
                                         styles,
                                         dpi,
                                     );
@@ -2790,7 +2791,8 @@ impl DocumentCore {
                             )
                             .with_line_wrap_squeeze(
                                 cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                            ),
+                            )
+                            .with_text_direction(cell.text_direction),
                             styles,
                             dpi,
                         );
@@ -3137,7 +3139,8 @@ impl DocumentCore {
                                         .with_line_wrap_squeeze(
                                             cell.line_wrap
                                                 == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                                        ),
+                                        )
+                                        .with_text_direction(cell.text_direction),
                                         &styles,
                                         dpi,
                                     );

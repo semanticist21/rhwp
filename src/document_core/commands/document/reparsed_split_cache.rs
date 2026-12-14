@@ -83,7 +83,8 @@ impl DocumentCore {
             };
             let inner = metrics.width.saturating_sub(metrics.horizontal_padding);
             let content = ParagraphBox::content_width_px(hwpunit_to_px(inner, self.dpi), self.dpi)
-                .with_line_wrap_squeeze(metrics.squeeze);
+                .with_line_wrap_squeeze(metrics.squeeze)
+                .with_text_direction(metrics.text_direction);
             let mut repaired = false;
             if let Control::Table(table) =
                 &mut self.document.sections[section].paragraphs[paragraph].controls[control]

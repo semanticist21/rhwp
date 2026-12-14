@@ -35,6 +35,8 @@ pub(crate) struct CellReflowMetrics {
     pub(crate) width: i32,
     pub(crate) horizontal_padding: i32,
     pub(crate) squeeze: bool,
+    /// 세로쓰기 칸·글상자의 글 방향. 0이 아니면 `width`는 열 길이(높이)고 여백은 위·아래다.
+    pub(crate) text_direction: u8,
 }
 
 impl CellReflowMetrics {
@@ -43,7 +45,26 @@ impl CellReflowMetrics {
             width,
             horizontal_padding: i32::from(left) + i32::from(right),
             squeeze,
+            text_direction: 0,
         }
+    }
+
+    /// 표 칸이 줄을 나누는 길이. 한컴 12.30은 세로쓰기 칸의 열을 칸 높이에서 위·아래 여백을 뺀 길이로
+    /// 나누고, 그 길이가 1440보다 짧으면 1440으로 나눈다.
+    /// ponytail: 칸 높이는 저장 높이다. 옆 칸 글이 늘린 행 높이는 그릴 때만 쓴다.
+    fn for_cell(table: &crate::model::table::Table, cell_idx: usize, width: i32) -> Option<Self> {
+        let cell = table.cells.get(cell_idx)?;
+        let padding = cell.paragraph_frame_padding(&table.padding);
+        if cell.text_direction == 0 {
+            let squeeze = cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE;
+            return Some(Self::new(width, padding.left, padding.right, squeeze));
+        }
+        let height = i32::try_from(cell.height).unwrap_or(0);
+        let mut metrics = Self::new(height, padding.top, padding.bottom, false);
+        metrics.width =
+            height.max(metrics.horizontal_padding + vertical_objects::MIN_COLUMN_LENGTH);
+        metrics.text_direction = cell.text_direction;
+        Some(metrics)
     }
 }
 
@@ -4124,7 +4145,8 @@ impl DocumentCore {
         // already consumes this box; passing only its width here published
         // column_start=0 after an edit despite a nonzero paragraph margin.
         let paragraph_box = ParagraphBox::content_for_style(available_width, para_style, self.dpi)
-            .with_line_wrap_squeeze(metrics.squeeze);
+            .with_line_wrap_squeeze(metrics.squeeze)
+            .with_text_direction(metrics.text_direction);
 
         // 가변 참조로 리플로우 실행
         match self.document.sections[section_idx].paragraphs[parent_para_idx]
@@ -4232,25 +4254,8 @@ impl DocumentCore {
             }
             Some(Control::Shape(shape)) => {
                 if let Some(tb) = super::super::helpers::get_textbox_at_mut(shape, cell_idx) {
-                    let direction = (tb.list_attr & 0x07) as u8;
                     if let Some(cell_para) = tb.paragraphs.get_mut(cell_para_idx) {
-                        // 세로쓰기: 글자처럼 둔 그림은 세워 두므로 가로·세로를 바꾼 크기로 열을 나눈다.
-                        let originals = if direction != 0 {
-                            vertical_objects::stand_in(cell_para, &styles, self.dpi)
-                        } else {
-                            Vec::new()
-                        };
                         reflow_line_segs(cell_para, paragraph_box.clone(), &styles, self.dpi);
-                        if direction != 0 {
-                            crate::renderer::composer::rebreak_vertical_line_segs(
-                                cell_para,
-                                &styles,
-                                available_width,
-                                direction,
-                                self.dpi,
-                            );
-                            vertical_objects::restore(cell_para, originals);
-                        }
                     }
                 }
             }
@@ -4479,18 +4484,10 @@ impl DocumentCore {
         table: &crate::model::table::Table,
     ) -> Vec<CellReflowMetrics> {
         table
-            .cells
-            .iter()
-            .zip(table.paragraph_frame_owner_widths())
-            .map(|(cell, width)| {
-                let padding = cell.paragraph_frame_padding(&table.padding);
-                CellReflowMetrics::new(
-                    width,
-                    padding.left,
-                    padding.right,
-                    cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                )
-            })
+            .paragraph_frame_owner_widths()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(cell_idx, width)| CellReflowMetrics::for_cell(table, cell_idx, width))
             .collect()
     }
 
@@ -4523,7 +4520,9 @@ impl DocumentCore {
         } else {
             (tb.margin_left, tb.margin_right)
         };
-        Some(CellReflowMetrics::new(extent, before, after, false))
+        let mut metrics = CellReflowMetrics::new(extent, before, after, false);
+        metrics.text_direction = (tb.list_attr & 0x07) as u8;
+        Some(metrics)
     }
 
     pub(crate) fn cell_metrics_for_control(
@@ -4542,16 +4541,8 @@ impl DocumentCore {
                     };
                     Some(CellReflowMetrics::new(w as i32, 0, 0, false))
                 } else {
-                    let cell = table.cells.get(cell_idx)?;
-                    let owner_widths = table.paragraph_frame_owner_widths();
-                    let width = *owner_widths.get(cell_idx)?;
-                    let padding = cell.paragraph_frame_padding(&table.padding);
-                    Some(CellReflowMetrics::new(
-                        width,
-                        padding.left,
-                        padding.right,
-                        cell.line_wrap == crate::model::table::CELL_LINE_WRAP_SQUEEZE,
-                    ))
+                    let width = *table.paragraph_frame_owner_widths().get(cell_idx)?;
+                    CellReflowMetrics::for_cell(table, cell_idx, width)
                 }
             }
             // 도형 캡션(셀 65534)과 그림 캡션은 캡션 글 폭으로 줄을 나눈다.
@@ -4690,7 +4681,8 @@ impl DocumentCore {
             for para in &mut cell.paragraphs {
                 let style = styles.para_styles.get(para.para_shape_id as usize);
                 let area = ParagraphBox::content_for_style(width, style, dpi)
-                    .with_line_wrap_squeeze(metrics.squeeze);
+                    .with_line_wrap_squeeze(metrics.squeeze)
+                    .with_text_direction(metrics.text_direction);
                 reflow_line_segs(para, area, &styles, dpi);
                 para.cell_lines_edited = true;
             }
@@ -4751,7 +4743,6 @@ impl DocumentCore {
         else {
             return;
         };
-        let vertical = self.innermost_textbox_direction(section_idx, parent_para_idx, path);
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let available_width = hwpunit_to_px(
@@ -4785,11 +4776,7 @@ impl DocumentCore {
         } else {
             ParagraphBox::content_for_style(available_width, para_style, dpi)
                 .with_line_wrap_squeeze(metrics.squeeze)
-        };
-        let originals = if vertical != 0 {
-            vertical_objects::stand_in(cell_para, &styles, dpi)
-        } else {
-            Vec::new()
+                .with_text_direction(metrics.text_direction)
         };
         // 셀 내용 상자 — 열이 없으므로 미스냅.
         match edit_char_offset {
@@ -4805,35 +4792,9 @@ impl DocumentCore {
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
         cell_para.cell_lines_edited = true;
-        if vertical != 0 {
-            crate::renderer::composer::rebreak_vertical_line_segs(
-                cell_para,
-                &styles,
-                available_width,
-                vertical,
-                dpi,
-            );
-            vertical_objects::restore(cell_para, originals);
-        }
         // 각주·미주 글은 그 안 문단 기준 어울림·자리차지 개체 둘레로 접는다(한컴 12.30).
         if note {
             super::footnote_ops::project_note_float_bands(paras, available_width, &styles, dpi);
-        }
-    }
-
-    /// path의 가장 안쪽 컨트롤이 세로쓰기 글상자면 그 글 방향(1·2), 아니면 0.
-    fn innermost_textbox_direction(
-        &self,
-        section_idx: usize,
-        parent_para_idx: usize,
-        path: &[(usize, usize, usize)],
-    ) -> u8 {
-        match self.innermost_path_control(section_idx, parent_para_idx, path) {
-            Some((Control::Shape(shape), cell_idx)) => {
-                super::super::helpers::get_textbox_at(shape, cell_idx)
-                    .map_or(0, |tb| (tb.list_attr & 0x07) as u8)
-            }
-            _ => 0,
         }
     }
 

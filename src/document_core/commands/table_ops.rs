@@ -1959,10 +1959,13 @@ impl DocumentCore {
                 needs_reflow |= cell.padding.right != v;
                 cell.padding.right = v;
             }
+            let mut column_changed = height_changed;
             if let Some(v) = top_i16("paddingTop") {
+                column_changed |= cell.padding.top != v;
                 cell.padding.top = v;
             }
             if let Some(v) = top_i16("paddingBottom") {
+                column_changed |= cell.padding.bottom != v;
                 cell.padding.bottom = v;
             }
             if let Some(v) = top_bool("applyInnerMargin") {
@@ -1981,6 +1984,8 @@ impl DocumentCore {
                 cell.text_direction = v;
                 changed
             });
+            // 세로쓰기 칸은 칸 높이로 열을 나눈다.
+            needs_reflow |= text_direction_changed || (cell.text_direction != 0 && column_changed);
             if let Some(v) = top_bool("isHeader") {
                 cell.set_header(v);
             }
@@ -3218,8 +3223,12 @@ impl DocumentCore {
 
         let reflow_cells = updates
             .iter()
-            .filter(|u| u.width_delta != 0)
-            .filter_map(|u| Some((u.cell_idx, table.cells.get(u.cell_idx)?.paragraphs.len())))
+            .filter_map(|u| {
+                // 세로쓰기 칸은 칸 높이로 열을 나눈다.
+                let cell = table.cells.get(u.cell_idx)?;
+                (u.width_delta != 0 || (cell.text_direction != 0 && u.height_delta != 0))
+                    .then_some((u.cell_idx, cell.paragraphs.len()))
+            })
             .collect();
         let inline_height_changed =
             table.common.treat_as_char && table.common.height != original_height;

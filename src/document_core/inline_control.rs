@@ -682,7 +682,8 @@ impl DocumentCore {
         crate::renderer::composer::reflow_line_segs(
             para,
             crate::renderer::composer::ParagraphBox::content_width_px(available.max(0.0), self.dpi)
-                .with_line_wrap_squeeze(metrics.squeeze),
+                .with_line_wrap_squeeze(metrics.squeeze)
+                .with_text_direction(metrics.text_direction),
             &self.styles,
             self.dpi,
         );

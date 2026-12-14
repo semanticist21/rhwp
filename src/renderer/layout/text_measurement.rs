@@ -3795,12 +3795,18 @@ pub(crate) fn borrowed_clusters(text: &str) -> impl Iterator<Item = (usize, &str
     })
 }
 
-/// 세로쓰기 글상자에서 한 글자가 열 아래로 나아가는 길이(px). 회전하는 글자와 한글·영숫자가
-/// 아닌 구두점·기호는 반 칸, 나머지는 글자 크기다. 그리기와 열 나누기가 함께 쓴다.
+/// 세로쓰기에서 한 글자가 열 아래로 나아가는 길이(px). 눕히는 영문·숫자·괄호는 가로로 쓸 때의 글자
+/// 폭(한컴 12.30 저장 열), 한글·영숫자가 아닌 나머지 구두점·기호는 반 칸, 그 밖은 글자 크기다.
+/// 그리기와 열 나누기가 함께 쓴다.
 /// `text_direction`: 1=영문 눕힘, 2=영문 세움.
-pub(crate) fn vertical_char_advance(c: char, font_size: f64, text_direction: u8) -> f64 {
+pub(crate) fn vertical_char_advance(c: char, style: &TextStyle, text_direction: u8) -> f64 {
+    let font_size = style.font_size;
     let rotated = is_vertical_rotate_char(c) || (text_direction == 1 && !is_cjk_char(c));
-    if rotated || (!is_cjk_char(c) && !c.is_ascii_alphanumeric()) {
+    if rotated && c.is_ascii_graphic() {
+        let mut glyph = style.clone();
+        glyph.letter_spacing = 0.0;
+        estimate_text_width_exact(c.encode_utf8(&mut [0; 4]), &glyph)
+    } else if rotated || (!is_cjk_char(c) && !c.is_ascii_alphanumeric()) {
         font_size * 0.5
     } else {
         font_size

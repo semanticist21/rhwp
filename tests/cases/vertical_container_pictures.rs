@@ -356,9 +356,10 @@ fn cell_and_order(doc: &DocumentCore) -> (BoundingBox, Vec<(bool, BoundingBox)>)
     (cell.unwrap_or_default(), order)
 }
 
-/// 글자처럼 둔 그림이 든 낮은 칸에 글을 더 쳐도 글이 칸 밖으로 나가지 않는다.
+/// 글자처럼 둔 그림이 든 낮은 칸에 글을 더 쳐도 칸은 그대로 두고 열만 는다. 한컴 12.30은 높이 2700 칸에
+/// 열마다 두 자씩 놓고 넘친 열은 칸 왼쪽 밖으로 낸다.
 #[test]
-fn typing_beside_an_inline_picture_stays_in_the_cell() {
+fn typing_beside_an_inline_picture_keeps_the_low_cell() {
     let (mut doc, para, control) = with_picture(true, 1, None);
     doc.set_cell_properties_native(0, para, control, 0, r#"{"height":2700}"#)
         .unwrap();
@@ -366,14 +367,16 @@ fn typing_beside_an_inline_picture_stays_in_the_cell() {
         .unwrap();
     let (cell, order) = cell_and_order(&doc);
     assert_eq!(order.len(), 77);
-    for (_, b) in &order {
+    assert!((cell.height - 36.0).abs() < 0.6, "{cell:?}");
+    let glyphs: Vec<_> = order.iter().filter(|(image, _)| !image).collect();
+    for (_, b) in &glyphs {
         assert!(
-            b.x > cell.x - 0.6
-                && b.x + b.width < cell.x + cell.width + 0.6
-                && b.y > cell.y - 0.6
-                && b.y + b.height < cell.y + cell.height + 0.6,
+            b.y > cell.y - 0.6 && b.y + b.height < cell.y + cell.height + 0.6,
             "{b:?} {cell:?}"
         );
+    }
+    for pair in glyphs[..72].chunks(2) {
+        assert!((pair[0].1.x - pair[1].1.x).abs() < 0.6, "{pair:?}");
     }
 }
 
