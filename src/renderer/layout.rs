@@ -6728,6 +6728,38 @@ impl LayoutEngine {
                             mp_y_offset = next.y;
                         }
                     }
+                    // 문단 기준 자리차지 도형은 문단 위끝에 놓이고 자기 문단의 글을 그 아래로 민다. 한/글이 저장한
+                    // 첫 줄 vpos 는 이미 민 자리이므로 도형 몫을 빼야 문단 위끝이다.
+                    let reserved_hu = para
+                        .controls
+                        .iter()
+                        .filter(|control| {
+                            matches!(control, Control::Shape(_))
+                                && crate::renderer::float_placement::control_splits_text(
+                                    para, control,
+                                )
+                        })
+                        .filter_map(|control| {
+                            crate::renderer::float_placement::topbottom_text_exclusion(
+                                control,
+                                0..0,
+                                0,
+                                0,
+                            )
+                        })
+                        .map(|band| band.vertical.end)
+                        .max()
+                        .unwrap_or(0);
+                    let para_top = if reserved_hu > 0 {
+                        para.line_segs.first().map_or(mp_y_offset, |line| {
+                            mp_y_offset.max(
+                                text_area.y
+                                    + hwpunit_to_px(line.vertical_pos - reserved_hu, self.dpi),
+                            )
+                        })
+                    } else {
+                        mp_y_offset
+                    };
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             let layer = self.render_layer_from_master_control(
@@ -6758,6 +6790,16 @@ impl LayoutEngine {
                                     // 만 본문 영역으로 교정한다. `Paper`/`Page` 기준은
                                     // compute_object_position 에서 paper_area/body_area 를
                                     // 직접 쓰므로 이 값에 영향받지 않는다.
+                                    let para_y = match ctrl {
+                                        Control::Shape(shape)
+                                            if crate::renderer::float_placement::shape_takes_place(
+                                                shape,
+                                            ) =>
+                                        {
+                                            para_top
+                                        }
+                                        _ => paper_area.y,
+                                    };
                                     let master_col_area = LayoutRect {
                                         x: body_area.x,
                                         y: paper_area.y,
@@ -6775,7 +6817,7 @@ impl LayoutEngine {
                                         &master_col_area,
                                         body_area,
                                         &paper_area,
-                                        paper_area.y,
+                                        para_y,
                                         Alignment::Left,
                                         bin_data_content,
                                         &std::collections::HashMap::new(),
@@ -6908,6 +6950,7 @@ impl LayoutEngine {
                         true
                     };
                     if lays_text {
+                        mp_y_offset = para_top + hwpunit_to_px(reserved_hu, self.dpi);
                         let compose = |para: &crate::model::paragraph::Paragraph| {
                             let mut comp = crate::renderer::composer::compose_paragraph_in_context(
                                 para, styles,

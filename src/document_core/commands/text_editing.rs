@@ -635,13 +635,20 @@ fn shift_paragraph_vpos_origin(para: &mut Paragraph, target_vpos: i32) {
 
 /// [Issue #2214] 문단 첫 줄을 원점으로 한 상대 flow advance.
 /// line count가 아니라 후속 문단의 배치 위치를 실제로 바꾸는 높이 신호다.
-fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<i64> {
+///
+/// 자리차지 개체는 글이 생기거나 없어질 때 첫 줄째 밀거나 되돌린다. 첫 줄을 뺀 길이에는 그 변화가
+/// 없으므로 글을 미는 중인지도 함께 돌려준다.
+fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<(i64, bool)> {
     let first = paragraph.line_segs.first()?;
     let last = paragraph.line_segs.last()?;
-    Some(
+    let pushed = paragraph.controls.iter().any(|control| {
+        crate::renderer::float_placement::control_splits_area_text(paragraph, control)
+    });
+    Some((
         i64::from(last.vertical_pos) + i64::from(last.line_height) + i64::from(last.line_spacing)
             - i64::from(first.vertical_pos),
-    )
+        pushed,
+    ))
 }
 
 /// focused page-tree patch가 사용하는 LineSeg identity가 동일한지 확인한다.
@@ -1388,7 +1395,7 @@ impl DocumentCore {
     }
 }
 
-fn body_paragraph_flow_signature(paragraph: &Paragraph) -> (usize, Option<i64>) {
+fn body_paragraph_flow_signature(paragraph: &Paragraph) -> (usize, Option<(i64, bool)>) {
     (
         paragraph.line_segs.len(),
         relative_paragraph_flow_advance(paragraph),

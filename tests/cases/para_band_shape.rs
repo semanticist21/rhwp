@@ -181,3 +181,86 @@ fn take_place_shape_moves_its_own_line_and_the_next_paragraph_once() {
         }
     }
 }
+
+/// 빈 칸의 첫 글자는 띠 아래로 내려가고, 미룬 조판도 칸이 자란 것을 알린다.
+#[test]
+fn first_character_under_a_cell_band_reports_the_grown_cell() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let table = json(&doc.create_table_native(0, 0, 0, 1, 1).unwrap());
+    let para = table["paraIdx"].as_u64().unwrap() as usize;
+    let control = table["controlIdx"].as_u64().unwrap() as usize;
+    doc.create_shape_control_by_path_native(
+        0,
+        para,
+        &[(control, 0, 0)],
+        0,
+        (1, 300),
+        (0, 0),
+        false,
+        "TopAndBottom",
+        "para-band",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    let caret = |doc: &HwpDocument| {
+        json(
+            &doc.get_cursor_rect_in_cell_native(0, para, control, 0, 0, 0)
+                .unwrap(),
+        )["y"]
+            .as_f64()
+            .unwrap()
+    };
+    let empty = caret(&doc);
+    let typed = json(
+        &doc.insert_text_in_cell_native_deferred_pagination(0, para, control, 0, 0, 0, "가")
+            .unwrap(),
+    );
+    assert_eq!(typed["cellFlowChanged"], true);
+    assert!((caret(&doc) - empty - 4.0).abs() < 0.2);
+}
+
+/// 바탕쪽 문단 띠는 종이 위끝이 아니라 그 문단 위에 놓이고, 그 문단의 글은 띠 아래에 선다.
+#[test]
+fn master_page_band_sits_on_its_paragraph_and_pushes_the_text() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_master_page_native(0, "{}").unwrap();
+    let root = rhwp::document_core::MASTER_PAGE_ROOT_PARA;
+    let path = [(0, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, root, &path, 0, "바탕")
+        .unwrap();
+    let text_y = |doc: &HwpDocument| {
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let at = svg.find(">바<").unwrap();
+        let tag = &svg[svg[..at].rfind("<text").unwrap()..at];
+        let y = tag.split(" y=\"").nth(1).unwrap();
+        y.split('"').next().unwrap().parse::<f64>().unwrap()
+    };
+    let before = text_y(&doc);
+    doc.create_shape_control_by_path_native(
+        0,
+        root,
+        &path,
+        0,
+        (1, 300),
+        (0, 0),
+        false,
+        "TopAndBottom",
+        "para-band",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!((text_y(&doc) - before - 4.0).abs() < 0.2);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = HwpDocument::from_bytes(&bytes).unwrap();
+        assert!((text_y(&reopened) - before - 4.0).abs() < 0.2);
+    }
+}
