@@ -29,6 +29,7 @@ fn source(note_para_index: usize) -> EndnoteParaSource {
         cell_path: Vec::new(),
         note_para_index,
         tail_leading_consumed_hu: 0,
+        small_marker_chars: 0,
     }
 }
 
