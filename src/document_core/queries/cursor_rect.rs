@@ -137,6 +137,14 @@ fn effective_char_count(text_run: &TextRunNode) -> usize {
     text_run.text.chars().count()
 }
 
+/// 주석 글 run의 캐럿 경계 x. 덧말·겹침 run은 본말 글자 수와 상관없이 앞뒤 두 경계(한 칸)다.
+fn note_run_boundaries(text_run: &TextRunNode, width: f64) -> Vec<f64> {
+    if text_run.char_overlap.is_some() {
+        return vec![0.0, width];
+    }
+    text_run.replay_positions_for(&text_run.text).into_owned()
+}
+
 /// 표 셀 안 편집 캐럿과 IME 조합창이 공유하는 가시 경계다.
 ///
 /// TextRun의 실제 좌표가 고정 높이 셀 밖으로 이어져도 문서 모델의 offset은 보존한다.
@@ -7049,13 +7057,12 @@ impl DocumentCore {
                         let fn_para_idx = usize::MAX - 2000 - marker_para;
                         if let Some(cs) = text_run.char_start {
                             // 본문 텍스트 TextRun
-                            let positions =
-                                text_run.replay_positions_for(&text_run.text).into_owned();
+                            let positions = note_run_boundaries(text_run, node.bbox.width);
                             runs.push(FnRunInfo {
                                 footnote_index: marker_section,
                                 fn_para_idx,
                                 char_start: cs,
-                                char_count: text_run.text.chars().count(),
+                                char_count: text_run.logical_char_count(),
                                 char_positions: positions,
                                 bbox_x: node.bbox.x,
                                 bbox_y: node.bbox.y,
@@ -7124,12 +7131,13 @@ impl DocumentCore {
                     }
                 } else {
                     let mid = (positions[i - 1] + px) / 2.0;
+                    // positions[0]은 run 시작(0)이라 i번째 경계 앞은 i - 1번째 글자 뒤다.
                     if local_x < mid {
-                        return i;
+                        return i - 1;
                     }
                 }
             }
-            positions.len()
+            positions.len().saturating_sub(1)
         }
 
         fn format_fn_hit(run: &FnRunInfo, char_offset: usize, page_num: u32) -> String {
@@ -7255,8 +7263,8 @@ impl DocumentCore {
                             runs.push(FnRunInfo {
                                 fn_para_idx,
                                 char_start: cs,
-                                char_count: tr.text.chars().count(),
-                                char_positions: tr.replay_positions_for(&tr.text).into_owned(),
+                                char_count: tr.logical_char_count(),
+                                char_positions: note_run_boundaries(tr, node.bbox.width),
                                 bbox_x: node.bbox.x,
                                 bbox_y: node.bbox.y,
                                 bbox_w: node.bbox.width,
@@ -7382,10 +7390,10 @@ impl DocumentCore {
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
                 if tr.section_index == Some(section_idx) && tr.para_index == Some(para_idx) {
                     if let Some(cs) = tr.char_start {
-                        let positions = tr.replay_positions_for(&tr.text).into_owned();
+                        let positions = note_run_boundaries(tr, node.bbox.width);
                         runs.push(CursorRun {
                             char_start: cs,
-                            char_count: effective_char_count(tr),
+                            char_count: tr.logical_char_count(),
                             char_positions: positions,
                             bbox_x: node.bbox.x,
                             bbox_y: node.bbox.y,
@@ -7876,10 +7884,10 @@ impl DocumentCore {
             if let RenderNodeType::TextRun(ref tr) = node.node_type {
                 if tr.section_index == Some(target_section) && tr.para_index == Some(target_para) {
                     if let Some(cs) = tr.char_start {
-                        let positions = tr.replay_positions_for(&tr.text).into_owned();
+                        let positions = note_run_boundaries(tr, node.bbox.width);
                         runs.push(FnCursorRun {
                             char_start: cs,
-                            char_count: tr.text.chars().count(),
+                            char_count: tr.logical_char_count(),
                             char_positions: positions,
                             bbox_x: node.bbox.x,
                             bbox_y: node.bbox.y,
