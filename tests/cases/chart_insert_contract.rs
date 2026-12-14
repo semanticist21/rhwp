@@ -626,8 +626,13 @@ fn insert_chart_variants_keep_their_kind_and_data() {
         );
         assert_eq!(result["ok"], true, "{kind}: {result}");
         for reopened in [reopen_hwp(&core), reopen_hwpx(&core)] {
-            let again = data(&reopened, 0);
+            let mut again = data(&reopened, 0);
             assert_eq!(again["plot"], plot, "{kind}");
+            // 거품형은 크기도 싣는다 — 준 적 없는 크기는 원본 값을 행 수에 맞춘 것이다.
+            for series in again["series"].as_array_mut().unwrap() {
+                let sizes = series.as_object_mut().unwrap().remove("sizes");
+                assert_eq!(sizes.is_some(), kind == "bubble", "{kind}");
+            }
             assert_eq!(again["series"], edits["series"], "{kind}");
         }
     }
@@ -691,4 +696,93 @@ fn vertical_axis_adds_a_step_only_near_its_end() {
         assert_eq!(top(kind, "7.7"), 10.0, "{kind}");
         assert_eq!(top(kind, "9.5"), 10.0, "{kind}");
     }
+}
+
+/// 거품형 데이터는 한컴 데이터 창처럼 계열마다 값과 크기를 갖는다. 크기만 고치기, 행·계열 늘리기가
+/// 모두 HWP·HWPX 재열기에 남는다.
+#[test]
+fn bubble_sizes_are_read_and_written_with_the_values() {
+    let mut core = blank();
+    core.insert_chart_native(0, 0, 0, "bubble", "", "").unwrap();
+    let before = data(&core, 0);
+    assert_eq!(
+        before["series"][0]["sizes"],
+        serde_json::json!(["10", "4", "8"])
+    );
+    let edit = |core: &mut DocumentCore, edits: serde_json::Value| {
+        json(
+            &core
+                .set_chart_data_by_index_native(0, &edits.to_string())
+                .unwrap(),
+        )
+    };
+
+    // 크기만 바꾼다.
+    let mut series = before["series"].clone();
+    series[1]["sizes"] = serde_json::json!(["1", "2", "3"]);
+    let result = edit(&mut core, serde_json::json!({ "series": series }));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(data(&core, 0)["series"], series);
+
+    // 행과 계열을 늘린다. 크기를 주지 않은 계열의 새 행은 한컴처럼 1이다.
+    let result = edit(
+        &mut core,
+        serde_json::json!({
+            "structure": true,
+            "labels": ["1", "2", "3", "4"],
+            "series": [
+                {"name": "가", "values": ["1", "2", "3", "4"]},
+                {"name": "나", "values": ["4", "3", "2", "1"], "sizes": ["5", "6", "7", "8"]},
+                {"name": "다", "values": ["2", "2", "2", "2"], "sizes": ["1", "1", "1", "1"]},
+            ],
+        }),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    for reopened in [reopen_hwp(&core), reopen_hwpx(&core)] {
+        let after = data(&reopened, 0);
+        assert_eq!(
+            after["series"][0]["sizes"],
+            serde_json::json!(["10", "4", "8", "1"])
+        );
+        assert_eq!(
+            after["series"][1]["sizes"],
+            serde_json::json!(["5", "6", "7", "8"])
+        );
+        assert_eq!(after["series"][2]["name"], "다");
+    }
+
+    // 개수가 다르거나 수치가 아니면 아무것도 쓰지 않는다.
+    for sizes in [
+        serde_json::json!(["1"]),
+        serde_json::json!(["a", "1", "1", "1"]),
+    ] {
+        let mut series = data(&core, 0)["series"].clone();
+        series[0]["sizes"] = sizes;
+        let result = edit(&mut core, serde_json::json!({ "series": series }));
+        assert_eq!(result["ok"], false, "{result}");
+    }
+}
+
+/// 거래량이 든 캔들은 거래량이 아니라 시가와 종가가 몸통이다. 시가 앞에 계열을 끼우면 거절한다.
+#[test]
+fn volume_candles_keep_their_open_and_close() {
+    let mut core = blank();
+    core.insert_chart_native(0, 0, 0, "stock-vohlc", "", "")
+        .unwrap();
+    let before = data(&core, 0);
+    let mut series = before["series"].as_array().unwrap().clone();
+    series.insert(
+        1,
+        serde_json::json!({"name": "새 계열", "values": ["1", "2", "3", "4"]}),
+    );
+    let edits =
+        serde_json::json!({"structure": true, "labels": before["labels"], "series": series});
+    let result = json(
+        &core
+            .set_chart_data_by_index_native(0, &edits.to_string())
+            .unwrap(),
+    );
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(result["invalid"][0]["reason"], "candleAnchorBroken");
+    assert_eq!(data(&core, 0)["series"], before["series"]);
 }

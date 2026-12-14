@@ -16,7 +16,8 @@ use crate::ooxml_chart::data::{
     scan_chart_values, ChartData, ChartScanError, ChartSeries, PlotKind, SeriesAxis,
 };
 use crate::ooxml_chart::patch::{
-    apply_chart_edits, is_safe_text, set_category_levels, ChartEdit, EditTarget, ValueEdit,
+    apply_chart_edits, is_safe_text, set_bubble_sizes, set_category_levels, ChartEdit, EditTarget,
+    ValueEdit,
 };
 use crate::ooxml_chart::title::{chart_title, set_chart_title};
 use crate::serializer::ole_container::replace_ole_stream;
@@ -75,6 +76,7 @@ fn same_chart_data(left: &ChartData, right: &ChartData) -> bool {
                     })
                 && left.labels.len() == right.labels.len()
                 && left.values.len() == right.values.len()
+                && left.size_texts() == right.size_texts()
                 && left
                     .labels
                     .iter()
@@ -270,6 +272,8 @@ fn chart_data_json(chart: &ChartRef, data: &ChartData, source: ChartSource) -> s
         // 예: 원형은 첫 계열만 그리므로 계열을 더해도 보이지 않는다(거부는 하지 않는다).
         // `axis` 와 같이 **첫 계열 기준**이다 — 코퍼스 전건이 단일 plot 이다.
         "plot": data.series.first().map(|s| plot_name(s.plot)).unwrap_or("other"),
+        // 계열마다의 plot 종류. 거래량 주식형처럼 여러 종류가 섞인 차트를 표면이 알아본다.
+        "plots": data.series.iter().map(|s| plot_name(s.plot)).collect::<Vec<_>>(),
         // [#6037] 캔들 장치 — 있으면 끝 계열을 바꾸는 구조 편집이 거부된다(candleAnchorBroken).
         "hasUpDownBars": data.has_up_down_bars,
         "source": match source {
@@ -288,10 +292,16 @@ fn chart_data_json(chart: &ChartRef, data: &ChartData, source: ChartSource) -> s
         "series": data
             .series
             .iter()
-            .map(|s| serde_json::json!({
-                "name": s.name,
-                "values": s.values.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
-            }))
+            .map(|s| {
+                let mut value = serde_json::json!({
+                    "name": s.name,
+                    "values": s.values.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+                });
+                if s.plot == PlotKind::Bubble {
+                    value["sizes"] = serde_json::json!(s.size_texts());
+                }
+                value
+            })
             .collect::<Vec<_>>(),
     })
 }
@@ -341,6 +351,9 @@ struct SeriesEdits {
     #[serde(default)]
     name: Option<String>,
     values: Vec<String>,
+    /// 거품형의 크기(행마다 하나). 생략하면 지금 크기를 두고, 늘어난 행은 1이다.
+    #[serde(default)]
+    sizes: Option<Vec<String>>,
 }
 
 /// `<c:v>` 에 넣어도 되는 수치 표기인가.
@@ -361,6 +374,7 @@ fn validate(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
     } else {
         validate_values(data, edits)
     };
+    out.extend(validate_sizes(data, edits));
     if edits
         .title
         .as_deref()
@@ -372,6 +386,89 @@ fn validate(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
         ));
     }
     out
+}
+
+/// 거품 크기 검증 — 거품형에서만, 행마다 수치 하나.
+fn validate_sizes(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    let bubble = data.series.iter().all(|s| s.plot == PlotKind::Bubble);
+    for (i, want) in edits.series.iter().enumerate() {
+        let Some(sizes) = &want.sizes else {
+            continue;
+        };
+        if !bubble {
+            out.push(serde_json::json!({
+                "reason": "sizesNotSupported", "series": i,
+                "message": "거품형 차트에서만 크기(sizes)를 쓸 수 있습니다.",
+            }));
+            return out;
+        }
+        if sizes.len() != want.values.len() {
+            out.push(serde_json::json!({
+                "reason": "sizeCountMismatch", "series": i,
+                "expected": want.values.len(), "actual": sizes.len(),
+                "message": format!("계열 {} 의 크기 개수 {} 가 값 개수 {} 와 다릅니다.", i, sizes.len(), want.values.len()),
+            }));
+            continue;
+        }
+        let same = data.series.get(i).is_some_and(|s| s.size_texts() == *sizes);
+        if same {
+            continue;
+        }
+        for (p, text) in sizes
+            .iter()
+            .enumerate()
+            .filter(|(_, text)| !is_number(text))
+        {
+            out.push(serde_json::json!({
+                "reason": "notANumber", "series": i, "point": p, "value": text,
+                "message": format!("계열 {} 점 {} 의 크기 `{}` 이 수치가 아닙니다.", i, p, text),
+            }));
+        }
+    }
+    out
+}
+
+/// 크기만 바꾸는 편집인지 볼 때 쓴다 — 계열·행 수가 바뀌면 다른 편집이 이미 있다.
+fn sizes_changed(data: &ChartData, edits: &ChartEdits) -> bool {
+    data.series.iter().zip(&edits.series).any(|(have, want)| {
+        want.sizes
+            .as_ref()
+            .is_some_and(|sizes| have.size_texts() != *sizes)
+    })
+}
+
+/// 값·행·계열 편집을 마친 거품형 XML 의 크기를 목표에 맞춘다.
+fn with_sizes(xml: Vec<u8>, edits: &ChartEdits) -> Result<Vec<u8>, String> {
+    let data = scan_chart_values(&xml).map_err(|e| scan_refusal(&e))?;
+    let sizes: Vec<Option<Vec<String>>> = data
+        .series
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            if s.plot != PlotKind::Bubble {
+                return None;
+            }
+            match edits.series.get(i).and_then(|want| want.sizes.clone()) {
+                Some(sizes) => Some(sizes),
+                // 크기 블록이 없는 차트에 크기를 지어 넣지 않는다.
+                None if s.sizes.is_empty() => None,
+                // 한컴은 새로 생긴 거품의 크기를 1로 둔다.
+                None if s.sizes.len() != s.values.len() => {
+                    let mut sizes = s.size_texts();
+                    for text in sizes.iter_mut().skip(s.sizes.len()) {
+                        *text = "1".to_string();
+                    }
+                    Some(sizes)
+                }
+                None => None,
+            }
+        })
+        .collect();
+    if sizes.iter().all(Option::is_none) {
+        return Ok(xml);
+    }
+    set_bubble_sizes(&xml, &data, &sizes).map_err(|e| refused("chartPatch", e.to_string()))
 }
 
 /// 다층 라벨을 다시 쓰는 구조 편집의 목표 바깥 층. `None` 이면 한 층 편집 경로 그대로다.
@@ -480,12 +577,16 @@ fn edited_xml(
     plan: &[ChartEdit],
     title: Option<&str>,
     levels: Option<&[Vec<String>]>,
+    edits: &ChartEdits,
 ) -> Result<Vec<u8>, String> {
-    let patched = if plan.is_empty() {
+    let mut patched = if plan.is_empty() {
         xml.to_vec()
     } else {
         apply_chart_edits(xml, data, plan).map_err(|e| refused("chartPatch", e.to_string()))?
     };
+    if data.series.iter().any(|s| s.plot == PlotKind::Bubble) {
+        patched = with_sizes(patched, edits)?;
+    }
     with_levels(with_title(patched, title)?, levels)
 }
 
@@ -756,8 +857,14 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
             };
             name_kept || values_kept
         };
-        let broken_end = if !ends_kept(data.series.first(), edits.series.first()) {
-            Some(("first", data.series.first(), edits.series.first()))
+        // 거래량 주식형은 막대(거래량) 계열이 앞에 온다 — 캔들의 첫 짝은 첫 주식 계열이다.
+        let first = data
+            .series
+            .iter()
+            .position(|s| s.plot == PlotKind::Stock)
+            .unwrap_or(0);
+        let broken_end = if !ends_kept(data.series.get(first), edits.series.get(first)) {
+            Some(("first", data.series.get(first), edits.series.get(first)))
         } else if !ends_kept(data.series.last(), edits.series.last()) {
             Some(("last", data.series.last(), edits.series.last()))
         } else {
@@ -1377,6 +1484,12 @@ fn rescan_matches(
         if values != want_values {
             return Err(format!("계열 {i} 값 {values:?} ≠ 목표 {want_values:?}"));
         }
+        if let Some(sizes) = &want.sizes {
+            let have_sizes = have.size_texts();
+            if have_sizes != *sizes {
+                return Err(format!("계열 {i} 크기 {have_sizes:?} ≠ 목표 {sizes:?}"));
+            }
+        }
         if let Some(name) = &want.name {
             let have_name = have.name.as_deref().unwrap_or_default();
             if have_name != name {
@@ -1424,10 +1537,10 @@ pub(crate) fn patched_chart_xml(xml: &[u8], edits_json: &str) -> Result<Vec<u8>,
     let scatter = data.series.first().map(|s| s.axis) == Some(SeriesAxis::Scatter);
     let (plan, _) = plan_edits(&data, &edits, scatter);
     let title = title_change(&xml, &edits);
-    if plan.is_empty() && levels.is_none() {
+    if plan.is_empty() && levels.is_none() && !sizes_changed(&data, &edits) {
         return with_title(xml, title);
     }
-    let patched = edited_xml(&xml, &data, &plan, None, levels.as_deref())?;
+    let patched = edited_xml(&xml, &data, &plan, None, levels.as_deref(), &edits)?;
     let rescan = scan_chart_values(&patched).map_err(|e| {
         refused(
             "selfCheckFailed",
@@ -1600,13 +1713,17 @@ impl DocumentCore {
         if let Some(title) = title {
             changed.push(serde_json::json!({ "target": "title", "after": title }));
         }
+        let sizes_changed = sizes_changed(data, &edits);
+        if sizes_changed {
+            changed.push(serde_json::json!({ "target": "sizes" }));
+        }
         if levels_changed {
             changed.push(serde_json::json!({ "target": "labelLevels", "after": levels }));
         }
 
         // 바뀐 칸이 없으면 **한 바이트도 건드리지 않는다.** 슬롯을 되쓰기만 해도
         // 중첩 CFB 재포장이 섹터 배치를 바꿔 무편집 왕복의 바이트 동일이 깨진다.
-        if plan.is_empty() && title.is_none() && !levels_changed {
+        if plan.is_empty() && title.is_none() && !levels_changed && !sizes_changed {
             return serde_json::json!({
                 "ok": true, "chart": chart.index + 1,
                 "changedCount": 0, "changed": [], "wrote": [], "dryRun": edits.dry_run,
@@ -1615,17 +1732,25 @@ impl DocumentCore {
         }
 
         let zip_patched = match &zip {
-            Some((xml, data)) => match edited_xml(xml, data, &plan, title, levels.as_deref()) {
-                Ok(v) => Some(v),
-                Err(response) => return response,
-            },
+            Some((xml, data)) => {
+                match edited_xml(xml, data, &plan, title, levels.as_deref(), &edits) {
+                    Ok(v) => Some(v),
+                    Err(response) => return response,
+                }
+            }
             None => None,
         };
-        let nested_patched =
-            match edited_xml(&nested_xml, &nested_data, &plan, title, levels.as_deref()) {
-                Ok(v) => v,
-                Err(response) => return response,
-            };
+        let nested_patched = match edited_xml(
+            &nested_xml,
+            &nested_data,
+            &plan,
+            title,
+            levels.as_deref(),
+            &edits,
+        ) {
+            Ok(v) => v,
+            Err(response) => return response,
+        };
 
         // [#5652] self-check — 산출을 다시 읽어 목표 행렬과 같을 때만 쓴다. 스캐너가 못 읽거나
         // (비순차 idx·계열 0건) 목표와 다르면 한 바이트도 쓰지 않는다. ①② 둘 다 있으면 두

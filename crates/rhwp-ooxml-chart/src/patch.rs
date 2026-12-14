@@ -1146,6 +1146,52 @@ pub fn set_category_levels(
     splice(xml, planned)
 }
 
+/// 거품형 계열의 크기 블록(`c:bubbleSize`)을 다시 쓴다.
+///
+/// `sizes[i]` 가 `None` 이거나 지금 값과 같은 계열은 건드리지 않는다. 값은 계열의 점 개수와 같은
+/// 개수의 수치이고 검사는 호출자 몫이다.
+pub fn set_bubble_sizes(
+    xml: &[u8],
+    data: &ChartData,
+    sizes: &[Option<Vec<String>>],
+) -> Result<Vec<u8>, PatchError> {
+    let mut planned = Vec::new();
+    for (series, (s, want)) in data.series.iter().zip(sizes).enumerate() {
+        let (Some(want), Some(values)) = (want, s.values_shape.as_ref()) else {
+            continue;
+        };
+        if want.len() != s.values.len() {
+            return Err(PatchError::LengthMismatch {
+                series,
+                expected: s.values.len(),
+                actual: want.len(),
+            });
+        }
+        if s.sizes.len() == want.len() && s.size_texts() == *want {
+            continue;
+        }
+        let p = &s.prefix;
+        let points: String = want
+            .iter()
+            .enumerate()
+            .map(|(idx, text)| format!("<{p}pt idx=\"{idx}\"><{p}v>{text}</{p}v></{p}pt>"))
+            .collect();
+        // 블록이 없던 계열은 `c:yVal` 바로 뒤에 넣는다(스키마 순서).
+        let end = values.element_span.end;
+        planned.push(Splice {
+            span: s.sizes_span.clone().unwrap_or(end..end),
+            bytes: format!(
+                "<{p}bubbleSize><{p}numLit><{p}formatCode>General</{p}formatCode><{p}ptCount val=\"{}\"/>{points}</{p}numLit></{p}bubbleSize>",
+                want.len()
+            )
+            .into_bytes(),
+            seq: planned.len(),
+            addr: Addr::Structure { series },
+        });
+    }
+    splice(xml, planned)
+}
+
 /// 값 구간을 새 텍스트로 갈아끼운 XML 을 만든다.
 ///
 /// `data` 는 **같은 `xml`** 에서 나온 스캔이어야 한다 — 구간이 그 바이트 기준이다.

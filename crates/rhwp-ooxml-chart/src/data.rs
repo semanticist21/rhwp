@@ -113,6 +113,8 @@ pub struct ChartSeries {
     pub labels: Vec<ChartPoint>,
     /// [`SeriesAxis::Category`] 면 `c:val`, [`SeriesAxis::Scatter`] 면 `c:yVal`.
     pub values: Vec<ChartPoint>,
+    /// 거품형의 `c:bubbleSize`. 거품형이 아니거나 블록이 없으면 비어 있다.
+    pub sizes: Vec<ChartPoint>,
     /// 라벨이 `c:multiLvlStrRef`(다층 카테고리)에서 왔는가.
     ///
     /// 다층이면 `labels` 는 첫 `c:lvl`(축에 붙은 안쪽 층)이고, 바깥 층은 [`Self::label_levels`] 다.
@@ -139,11 +141,26 @@ pub struct ChartSeries {
     pub labels_shape: Option<BlockShape>,
     /// [#5652] 값 블록(`c:val`/`c:yVal`) 좌표.
     pub values_shape: Option<BlockShape>,
+    /// 거품 크기 블록(`c:bubbleSize`) 전체 구간.
+    pub sizes_span: Option<Range<usize>>,
     /// [#6053] 계열 최상위 `<c:spPr>…</c:spPr>` 구간. 계열을 새로 끼울 때 복제본에서 들어내
     /// **기본 스타일**로 되돌리는 데 쓴다 — 한컴 편집기가 더한 계열에는 `c:spPr` 이 없다.
     pub sp_pr_span: Option<Range<usize>>,
     /// [#6053] 계열 최상위 `<c:marker>` 안의 `<c:symbol …/>` 구간. 들어내면 Auto 마커가 된다.
     pub symbol_span: Option<Range<usize>>,
+}
+
+impl ChartSeries {
+    /// 값과 같은 줄에 맞춘 거품 크기. 빠진 점은 빈 문자열이다.
+    pub fn size_texts(&self) -> Vec<String> {
+        let mut out = vec![String::new(); self.values.len()];
+        for point in &self.sizes {
+            if let Some(slot) = out.get_mut(point.idx as usize) {
+                slot.clone_from(&point.text);
+            }
+        }
+        out
+    }
 }
 
 /// 차트 하나의 편집 가능한 데이터 지도.
@@ -250,6 +267,8 @@ enum Section {
     XVal,
     /// `c:yVal` — 분산형 Y
     YVal,
+    /// `c:bubbleSize` — 거품 크기
+    BubbleSize,
 }
 
 /// [#5652] 열려 있는 라벨/값 블록의 좌표를 모으는 중간 상태.
@@ -326,7 +345,7 @@ impl ScanState {
     fn in_block(&self) -> bool {
         matches!(
             self.section,
-            Section::Cat | Section::Val | Section::XVal | Section::YVal
+            Section::Cat | Section::Val | Section::XVal | Section::YVal | Section::BubbleSize
         )
     }
 
@@ -338,6 +357,7 @@ impl ScanState {
         match self.section {
             Section::Cat | Section::XVal => cur.labels.len(),
             Section::Val | Section::YVal => cur.values.len(),
+            Section::BubbleSize => cur.sizes.len(),
             _ => 0,
         }
     }
@@ -349,6 +369,7 @@ impl ScanState {
         match section {
             Section::Cat | Section::XVal => cur.labels.last_mut(),
             Section::Val | Section::YVal => cur.values.last_mut(),
+            Section::BubbleSize => cur.sizes.last_mut(),
             _ => None,
         }
     }
@@ -477,6 +498,7 @@ fn open_section(state: &mut ScanState, local: &[u8], pos_before: usize) {
         b"val" => Section::Val,
         b"xVal" => Section::XVal,
         b"yVal" => Section::YVal,
+        b"bubbleSize" => Section::BubbleSize,
         _ => return,
     };
     if state.cur.is_some() {
@@ -513,6 +535,7 @@ fn close_block(state: &mut ScanState, end: usize) {
         match section {
             Section::Cat | Section::XVal => cur.labels_shape = Some(shape),
             Section::Val | Section::YVal => cur.values_shape = Some(shape),
+            Section::BubbleSize => cur.sizes_span = Some(shape.element_span),
             _ => {}
         }
     }
@@ -543,6 +566,7 @@ fn push_point(state: &mut ScanState, point: ChartPoint) {
         }
         Section::Cat | Section::XVal => cur.labels.push(point),
         Section::Val | Section::YVal => cur.values.push(point),
+        Section::BubbleSize => cur.sizes.push(point),
         Section::None => {}
     }
 }
@@ -626,6 +650,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             axis: SeriesAxis::Category,
                             labels: Vec::new(),
                             values: Vec::new(),
+                            sizes: Vec::new(),
                             labels_multi_level: false,
                             label_levels: Vec::new(),
                             plot: state.plot,
@@ -636,6 +661,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             order_span: None,
                             labels_shape: None,
                             values_shape: None,
+                            sizes_span: None,
                             sp_pr_span: None,
                             symbol_span: None,
                         });
@@ -812,7 +838,7 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                         }
                         state.in_cache = false;
                     }
-                    b"tx" | b"cat" | b"val" | b"xVal" | b"yVal" => {
+                    b"tx" | b"cat" | b"val" | b"xVal" | b"yVal" | b"bubbleSize" => {
                         close_block(&mut state, end);
                         state.section = Section::None;
                     }
