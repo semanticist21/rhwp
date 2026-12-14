@@ -117,17 +117,35 @@ pub(in crate::renderer::typeset) fn prepend_endnote_marker_text(
     } else {
         marker_char_shape_id
     };
-    if leading_spaces > 0 {
-        para.delete_text_at(0, leading_spaces);
-    }
     let prefix = endnote_marker_prefix(endnote);
     let prefix_len = prefix.chars().count();
-    let has_separator = crate::renderer::note_marker::leading(
+    let number_index = crate::renderer::note_marker::leading(
         &endnote.paragraphs,
         crate::model::control::AutoNumberType::Endnote,
     )
-    .is_none();
+    .map(|(index, _)| index);
+    let has_separator = number_index.is_none();
+    let positions = para.control_text_positions();
+    if leading_spaces > 0 {
+        para.delete_text_at(0, leading_spaces);
+    }
     para.insert_text_at(0, &prefix);
+    // 자리표를 지우면 자동 번호의 원시 자리가 깨져 번호가 뒤 개체의 자리를 차지한다.
+    // 번호는 붙인 글자 앞에, 뒤 개체는 제 글자 앞에 다시 둔다.
+    if let Some(number) = number_index.filter(|_| leading_spaces > 0) {
+        let positions: Vec<usize> = positions
+            .iter()
+            .enumerate()
+            .map(|(index, &at)| {
+                if index <= number {
+                    0
+                } else {
+                    at.saturating_sub(leading_spaces) + prefix_len
+                }
+            })
+            .collect();
+        para.rebuild_char_offsets(&positions);
+    }
     if let Some(char_shape_id) = marker_char_shape_id {
         para.apply_char_shape_range(0, prefix_len - usize::from(has_separator), char_shape_id);
     }
