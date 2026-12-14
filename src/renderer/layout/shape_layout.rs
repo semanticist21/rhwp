@@ -1625,8 +1625,27 @@ impl LayoutEngine {
             common
         };
 
+        // 문단 여백 반영: Para 기준 위치·너비는 문단의 왼쪽/오른쪽 여백 고려
+        let composed_para = paragraphs.get(para_index).and_then(|_| {
+            // composed 데이터가 없으므로 paragraphs에서 직접 para_shape_id 사용
+            let pid = para.para_shape_id as usize;
+            styles.para_styles.get(pid)
+        });
+        let para_margin_left = composed_para.map(|ps| ps.margin_left).unwrap_or(0.0);
+        let para_margin_right = composed_para.map(|ps| ps.margin_right).unwrap_or(0.0);
+
+        // 문단에 따른 너비는 단 폭이 아니라 문단의 왼쪽 여백부터 오른쪽 여백까지다(한/글 문단 띠).
+        let para_area = LayoutRect {
+            width: col_area.width - para_margin_left - para_margin_right,
+            ..*col_area
+        };
+        let width_area = if common.width_criterion == crate::model::shape::SizeCriterion::Para {
+            &para_area
+        } else {
+            col_area
+        };
         let (mut shape_w, mut shape_h) =
-            self.resolve_object_size(common, col_area, body_area, paper_area);
+            self.resolve_object_size(common, width_area, body_area, paper_area);
         if let Some(required) = shape.restricted_textbox_table_height_hu() {
             shape_h = shape_h.max(hwpunit_to_px(required, self.dpi));
         }
@@ -1659,15 +1678,6 @@ impl LayoutEngine {
         let shape = prepared_textbox
             .as_ref()
             .map_or(shape, |prepared| &prepared.shape);
-
-        // 문단 여백 반영: Para 기준 위치 지정 시 문단의 왼쪽/오른쪽 여백 고려
-        let composed_para = paragraphs.get(para_index).and_then(|_| {
-            // composed 데이터가 없으므로 paragraphs에서 직접 para_shape_id 사용
-            let pid = para.para_shape_id as usize;
-            styles.para_styles.get(pid)
-        });
-        let para_margin_left = composed_para.map(|ps| ps.margin_left).unwrap_or(0.0);
-        let para_margin_right = composed_para.map(|ps| ps.margin_right).unwrap_or(0.0);
 
         // 인라인 Shape: paragraph_layout에서 계산된 좌표가 있으면 사용
         let inline_pos = if common.treat_as_char {

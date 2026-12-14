@@ -1619,7 +1619,7 @@ impl DocumentCore {
             h
         };
 
-        let common = CommonObjAttr {
+        let mut common = CommonObjAttr {
             ctrl_id,
             attr,
             vertical_offset: vert_offset,
@@ -1741,6 +1741,27 @@ impl DocumentCore {
             ..Default::default()
         };
         drawing.sync_text_box_storage_bit();
+
+        // 한/글 문단 띠: 문단 너비 100%, 문단 기준 자리 차지, 검은 면에 선 없는 사각형이다.
+        // 주석 안처럼 글자처럼 넣으면 줄 폭을 재야 하므로 받은 길이를 쓴다.
+        if shape_type == "para-band" {
+            if !treat_as_char {
+                common.width = 10_000;
+                common.width_criterion = SizeCriterion::Para;
+                common.vert_rel_to = VertRelTo::Para;
+                common.horz_rel_to = HorzRelTo::Para;
+                common.text_wrap = TextWrap::TopAndBottom;
+            }
+            common.flow_with_text = true;
+            common.allow_overlap = false;
+            common.description = "문단띠로 사각형입니다.".to_string();
+            common.attr = crate::serializer::control::pack_common_attr_bits(&common);
+            drawing.border_line.width = 0;
+            drawing.border_line.attr &= !0x3f;
+            if let Some(solid) = &mut drawing.fill.solid {
+                solid.background_color = 0;
+            }
+        }
 
         match shape_type {
             "line"

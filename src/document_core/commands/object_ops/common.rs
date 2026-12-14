@@ -386,7 +386,7 @@ impl DocumentCore {
         // 개체 속성 창의 바깥 여백은 HWP가 더해 둔 그림자 몫을 뺀 값이다(한/글 12.30).
         let margin = c.margin;
         format!(
-            "\"width\":{},\"height\":{},\"treatAsChar\":{},\
+            "\"width\":{}{},\"height\":{},\"treatAsChar\":{},\
              \"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\
              \"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\
              \"vertOffset\":{},\"horzOffset\":{},\
@@ -396,6 +396,7 @@ impl DocumentCore {
              \"outerMarginRight\":{},\"outerMarginBottom\":{},\
              \"description\":\"{}\",\"dropCapStyle\":\"{}\"",
             c.width,
+            Self::relative_width_field(c),
             c.height,
             c.treat_as_char,
             vert_rel,
@@ -427,6 +428,18 @@ impl DocumentCore {
             TextWrap::TopAndBottom => "TopAndBottom",
             TextWrap::BehindText => "BehindText",
             TextWrap::InFrontOfText => "InFrontOfText",
+        }
+    }
+
+    /// 종이·쪽·단·문단에 따른 너비면 `width`가 1만분율임을 알린다. 고정 너비에는 없다.
+    fn relative_width_field(c: &crate::model::shape::CommonObjAttr) -> &'static str {
+        use crate::model::shape::SizeCriterion;
+        match c.width_criterion {
+            SizeCriterion::Paper => r#","widthRelTo":"Paper""#,
+            SizeCriterion::Page => r#","widthRelTo":"Page""#,
+            SizeCriterion::Column => r#","widthRelTo":"Column""#,
+            SizeCriterion::Para => r#","widthRelTo":"Para""#,
+            SizeCriterion::Absolute => "",
         }
     }
 
@@ -474,7 +487,22 @@ impl DocumentCore {
         // [#6806] 퇴화값 0 만 최소 크기로 올린다. Undo 는 저장된 0 복원을 명시할 수 있다.
         let restore_stored_zero = json_bool(props_json, "restoreStoredZero") == Some(true);
         if let Some(w) = json_u32(props_json, "width") {
-            c.width = super::clamp_degenerate_size(w, c.width, restore_stored_zero);
+            let width = super::clamp_degenerate_size(w, c.width, restore_stored_zero);
+            // 종이·쪽·단·문단에 따른 너비(1만분율)에 새 길이를 주면 고정 값이 된다.
+            if width != c.width {
+                c.width_criterion = crate::model::shape::SizeCriterion::Absolute;
+            }
+            c.width = width;
+        }
+        if let Some(v) = json_str(props_json, "widthRelTo") {
+            c.width_criterion = match v.as_str() {
+                "Paper" => crate::model::shape::SizeCriterion::Paper,
+                "Page" => crate::model::shape::SizeCriterion::Page,
+                "Column" => crate::model::shape::SizeCriterion::Column,
+                "Para" => crate::model::shape::SizeCriterion::Para,
+                "Absolute" => crate::model::shape::SizeCriterion::Absolute,
+                _ => c.width_criterion,
+            };
         }
         if let Some(h) = json_u32(props_json, "height") {
             c.height = super::clamp_degenerate_size(h, c.height, restore_stored_zero);
