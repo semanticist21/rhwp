@@ -4383,7 +4383,7 @@ mod table_rows;
 mod terminal_tracking;
 mod text_measurement;
 mod utils;
-mod vertical_body;
+pub(crate) mod vertical_body;
 
 pub(crate) use super::composer::shape_caption_for_layout;
 pub(crate) use paragraph_layout::ensure_min_baseline;
@@ -5151,7 +5151,7 @@ impl LayoutEngine {
 
     /// 미주 모양의 내용 번호 속성이 작게면 미주 첫 문단 앞 번호 글자를 각주 번호처럼 작은 위첨자로 그린다.
     /// 번호는 첫 문단에 글자로 붙어 있어(`prepend_endnote_marker_text`) 본문과 한 글 조각일 수 있다.
-    /// 첫 줄의 앞 `small_marker_chars` 글자를 따로 조각 내 줄이고 뒤 조각들을 그만큼 당긴다.
+    /// 첫 줄의 앞 `marker_chars` 글자를 따로 조각 내 줄이고 뒤 조각들을 그만큼 당긴다.
     fn shrink_small_endnote_marker(&self, item: &PageItem, nodes: &mut [RenderNode]) {
         let (PageItem::FullParagraph { para_index }
         | PageItem::PartialParagraph {
@@ -5164,8 +5164,8 @@ impl LayoutEngine {
         };
         let Some(chars) = self
             .endnote_para_source_for(*para_index)
-            .filter(|source| source.note_para_index == 0)
-            .map(|source| source.small_marker_chars)
+            .filter(|source| source.note_para_index == 0 && source.small_marker)
+            .map(|source| source.marker_chars)
             .filter(|&chars| chars > 0)
         else {
             return;

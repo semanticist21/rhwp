@@ -5,6 +5,7 @@ mod border_paint_rehome;
 // 글자 스타일 참조(영역 태그 종류 1) 적용·해제.
 pub(crate) mod border_paint_edit;
 mod border_paint_structure;
+pub(crate) mod cell_grid_areas;
 mod char_style;
 // 한/글 글머리표·그림 글머리표 사용자 정의 모양.
 mod bullet_create;

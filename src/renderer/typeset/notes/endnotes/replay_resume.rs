@@ -390,12 +390,14 @@ fn same_source(a: &EndnoteParaSource, b: &EndnoteParaSource) -> bool {
         cell_path: _,
         note_para_index,
         tail_leading_consumed_hu,
-        small_marker_chars,
+        marker_chars,
+        small_marker,
     } = a;
     a.same_note(b)
         && *note_para_index == b.note_para_index
         && *tail_leading_consumed_hu == b.tail_leading_consumed_hu
-        && *small_marker_chars == b.small_marker_chars
+        && *marker_chars == b.marker_chars
+        && *small_marker == b.small_marker
 }
 
 /// 남겨 둔 상태와 그 상태를 만든 입력.

@@ -155,7 +155,7 @@ fn move_upright(node: &mut RenderNode, page_width: f64) {
     translate(node, dx, dy);
 }
 
-fn translate(node: &mut RenderNode, dx: f64, dy: f64) {
+pub(crate) fn translate(node: &mut RenderNode, dx: f64, dy: f64) {
     node.bbox.x += dx;
     node.bbox.y += dy;
     if let Some(paths) = &mut node.paint_clip {

@@ -3954,6 +3954,13 @@ impl DocumentCore {
         for para_idx in 0..count {
             self.reflow_paragraph(section_idx, para_idx);
         }
+        crate::document_core::commands::cell_grid_areas::mark(
+            &mut self.document.sections[section_idx],
+            &self.document.doc_info.para_shapes,
+            &self.styles,
+            self.dpi,
+            false,
+        );
         let hwp3_layout = self.document.layout_profile().hwp3_layout();
         // 모든 문단을 새로 짰으므로 옛 세로 위치의 쪽 첫 줄 신호는 없다.
         crate::renderer::composer::recalculate_section_vpos(
@@ -6156,6 +6163,17 @@ impl DocumentCore {
             out
         };
         self.body_page_field_error = None;
+        for section in &mut self.document.sections {
+            if section.section_def.cell_grid().is_some() {
+                crate::document_core::commands::cell_grid_areas::mark(
+                    section,
+                    &self.document.doc_info.para_shapes,
+                    &self.styles,
+                    self.dpi,
+                    false,
+                );
+            }
+        }
         // 편집으로 일부 문단만 바뀐 구역: 너비가 다른 단에 걸친 문단이 새 쪽 나눔에서 다른
         // 줄로 단을 넘기면 그 단 너비로 다시 접고 한 번 더 나눈다. 불러온 문서는 저장 줄대로 둔다.
         let edited_sections: Vec<usize> = (0..self.document.sections.len())
@@ -7573,6 +7591,14 @@ impl DocumentCore {
                 && !vertical
             {
                 for (index, paragraph) in source_paragraphs.iter().enumerate() {
+                    if cell_grid.is_some()
+                        && crate::renderer::cell_grid::paragraph_takes_grid(
+                            paragraph,
+                            &self.document.doc_info.para_shapes,
+                        )
+                    {
+                        continue;
+                    }
                     let mut projected = crate::renderer::layout::normalized_single_line_inline_textbox_host_with_storage(paragraph, &self.styles, self.dpi, storage)?;
                     if projected.is_none() {
                         projected = crate::renderer::composer::inline_box_rows::normalized_host_with_table_height_with_storage(paragraph, &self.styles, |table, ci| {

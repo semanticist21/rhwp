@@ -8857,6 +8857,10 @@ fn reflow_line_segs_impl(
         vertical_objects::restore(para, originals);
         return false;
     }
+    let grid_rows = para
+        .layout_cell_grid
+        .filter(|_| paragraph_box.is_usable())
+        .map(|grid| (grid, paragraph_box.width_hwp()));
     // 한 줄 셀을 편집하면 기존 줄의 소유권도 끝난다. 재생성된 줄은
     // 저장 후에도 원본 한컴 줄에만 적용하는 자간 판정으로 돌아가지 않는다.
     let edited_squeeze = paragraph_box.is_usable()
@@ -8883,6 +8887,11 @@ fn reflow_line_segs_impl(
         for line in &mut para.line_segs {
             line.tag |= LineSeg::TAG_IMPLEMENTATION_PROPERTY;
         }
+    }
+    // 원고지 구역의 본문 밖 문단은 칸 수로 줄을 다시 나눈다.
+    if let Some((grid, width)) = grid_rows {
+        crate::renderer::cell_grid::rebreak_area_paragraph(para, grid, width, styles, dpi);
+        return false;
     }
     preserved
 }

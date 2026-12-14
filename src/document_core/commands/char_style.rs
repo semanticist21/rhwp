@@ -127,7 +127,7 @@ impl DocumentCore {
                 if para.replace_char_style_shape(style_id, old, new) {
                     body.push(pi);
                 }
-                visit_nested_paragraphs(&mut para.controls, &mut |p| {
+                visit_nested_paragraphs(&mut para.controls, &mut |p, _| {
                     if p.replace_char_style_shape(style_id, old, new) {
                         // ponytail: 안쪽 문단은 줄을 다시 짜게 표시만 한다. 셀 높이가 어긋나면
                         // 셀 경로 리플로우(reflow_cell_paragraph_by_path)로 바꾼다.
@@ -188,52 +188,57 @@ fn char_style_shape(
 }
 
 /// 컨트롤 안의 문단 목록(표 셀·캡션·글상자·묶음·머리말·꼬리말·각주·미주)을 깊이 우선으로 훑는다.
-fn visit_nested_paragraphs(
+/// `f`의 둘째 인자는 그 문단이 세로로 흐르는 칸에 들었는가다.
+pub(crate) fn visit_nested_paragraphs(
     controls: &mut [crate::model::control::Control],
-    f: &mut dyn FnMut(&mut Paragraph),
+    f: &mut dyn FnMut(&mut Paragraph, bool),
 ) {
     use crate::model::shape::ShapeObject;
-    fn list(paragraphs: &mut [Paragraph], f: &mut dyn FnMut(&mut Paragraph)) {
+    fn list(paragraphs: &mut [Paragraph], vertical: bool, f: &mut dyn FnMut(&mut Paragraph, bool)) {
         for p in paragraphs {
-            f(p);
+            f(p, vertical);
             visit_nested_paragraphs(&mut p.controls, f);
         }
     }
-    fn shape(s: &mut ShapeObject, f: &mut dyn FnMut(&mut Paragraph)) {
+    fn shape(s: &mut ShapeObject, f: &mut dyn FnMut(&mut Paragraph, bool)) {
         if let ShapeObject::Group(group) = s {
             for child in &mut group.children {
                 shape(child, f);
             }
         }
+        if let Some(c) = DocumentCore::shape_caption_mut(s) {
+            list(&mut c.paragraphs, false, f);
+        }
         if let Some(text_box) = s.drawing_mut().and_then(|d| d.text_box.as_mut()) {
-            list(&mut text_box.paragraphs, f);
+            let vertical = text_box.list_attr & 0x07 != 0;
+            list(&mut text_box.paragraphs, vertical, f);
         }
     }
     for control in controls {
         match control {
             Control::Table(t) => {
                 for cell in &mut t.cells {
-                    list(&mut cell.paragraphs, f);
+                    list(&mut cell.paragraphs, cell.text_direction != 0, f);
                 }
                 if let Some(c) = &mut t.caption {
-                    list(&mut c.paragraphs, f);
+                    list(&mut c.paragraphs, false, f);
                 }
             }
             Control::Picture(pic) => {
                 if let Some(c) = &mut pic.caption {
-                    list(&mut c.paragraphs, f);
+                    list(&mut c.paragraphs, false, f);
                 }
             }
             Control::Equation(pic) => {
                 if let Some(c) = &mut pic.caption {
-                    list(&mut c.paragraphs, f);
+                    list(&mut c.paragraphs, false, f);
                 }
             }
             Control::Shape(s) => shape(s, f),
-            Control::Header(h) => list(&mut h.paragraphs, f),
-            Control::Footer(h) => list(&mut h.paragraphs, f),
-            Control::Footnote(n) => list(&mut n.paragraphs, f),
-            Control::Endnote(n) => list(&mut n.paragraphs, f),
+            Control::Header(h) => list(&mut h.paragraphs, false, f),
+            Control::Footer(h) => list(&mut h.paragraphs, false, f),
+            Control::Footnote(n) => list(&mut n.paragraphs, false, f),
+            Control::Endnote(n) => list(&mut n.paragraphs, false, f),
             _ => {}
         }
     }

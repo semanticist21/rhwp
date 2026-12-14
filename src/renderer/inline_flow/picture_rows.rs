@@ -47,7 +47,9 @@ pub(super) fn empty_host_text_box(
 }
 
 pub(crate) fn supports_picture_rows(para: &Paragraph) -> bool {
-    crate::renderer::para_has_no_stored_line_segs(para)
+    // 원고지 칸에 놓는 문단은 칸으로 나눈 줄이 확정된 줄이다.
+    para.layout_cell_grid.is_none()
+        && crate::renderer::para_has_no_stored_line_segs(para)
         && !para.text.contains('\t')
         && para.controls.iter().any(|c| {
             matches!(c,

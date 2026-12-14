@@ -928,7 +928,7 @@ impl DocumentCore {
                         .paragraphs
                         .iter()
                         .all(|para| para.line_segs.is_empty()));
-            let page_def = &section.section_def.page_def;
+            let page_def = &section.section_def.page_def.clone();
             let column_def = Self::find_initial_column_def(&section.paragraphs);
             let layout = PageLayoutInfo::from_page_def(page_def, &column_def, dpi);
             let col_width = layout
@@ -956,6 +956,15 @@ impl DocumentCore {
 
             // 원고지 구역: 저장 줄이 없어 새로 짠 글 문단은 칸 수로 다시 나눈다.
             let cell_grid = section.section_def.cell_grid();
+            if cell_grid.is_some() {
+                super::cell_grid_areas::mark(
+                    section,
+                    &source_doc_info.para_shapes,
+                    styles,
+                    dpi,
+                    true,
+                );
+            }
             let mut changed_body_lines = vec![false; section.paragraphs.len()];
             // [Issue #1920] vpos 재계산(아래) 시 저장 vpos 의 새 쪽 시작 신호를 보존하기
             // 위해, 이번 패스에서 LINE_SEG 가 합성(reflow)된 문단 — 저장 vpos 신뢰 불가 —
@@ -1134,7 +1143,6 @@ impl DocumentCore {
                                     col_width - style.margin_left - style.margin_right,
                                     dpi,
                                 ),
-                                crate::renderer::px_to_hwpunit(style.indent, dpi),
                                 styles,
                                 dpi,
                             );
@@ -1265,11 +1273,15 @@ impl DocumentCore {
                                 {
                                     cell_para.replace_line_segs(Vec::new());
                                 }
-                                if Self::needs_line_seg_reflow_in_scope(
-                                    cell_para,
-                                    inc,
-                                    section_sized,
-                                ) {
+                                let unlined_grid_paragraph = cell_para.layout_cell_grid.is_some()
+                                    && cell_para.line_segs.is_empty();
+                                if unlined_grid_paragraph
+                                    || Self::needs_line_seg_reflow_in_scope(
+                                        cell_para,
+                                        inc,
+                                        section_sized,
+                                    )
+                                {
                                     // 셀 내용 상자 — 열이 없으므로 원점은 셀 왼쪽
                                     // 끝이고 기하 피치를 적용하지 않는다. 스냅하면
                                     // 표 소유자가 이미 확정한 셀 폭을 흔든다.

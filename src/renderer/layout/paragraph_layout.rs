@@ -9950,25 +9950,65 @@ impl LayoutEngine {
                 fit_cell_text_advances(&mut line_node, x_start, available_width);
             }
 
-            // 원고지 구역: 글자를 칸에 놓는다. 첫 줄은 들여쓰기만큼 칸을 비운다.
-            if let Some(grid) = para.and_then(|p| p.layout_cell_grid) {
-                let cell_px = crate::renderer::hwpunit_to_px(grid.cell, self.dpi);
-                let first_cells = if line_idx == 0 && indent > 0.0 && cell_px > 0.0 {
-                    (indent / cell_px - 1e-6).ceil().max(0.0) as usize
-                } else {
-                    0
-                };
-                // 줄 상자 x는 첫 줄 들여쓰기를 담고 있어 단 왼쪽과 문단 왼쪽 여백에서 센다.
-                let origin = col_area.x + margin_left;
-                crate::renderer::cell_grid::place_line_runs(
+            // 원고지 구역: 글자와 글자처럼 둔 개체를 칸에 놓는다.
+            if let (Some(p), Some(grid)) = (para, para.and_then(|p| p.layout_cell_grid)) {
+                use crate::renderer::cell_grid::{self, LineFrame, LineObject};
+                let cell_px = hwpunit_to_px(grid.cell, self.dpi);
+                let (first_cells, rest_cells) = cell_grid::indent_cells(indent, cell_px);
+                let inset = cell_grid::cells_for(margin_left, cell_px) as f64 * cell_px;
+                let mut controls = Vec::new();
+                let mut objects = Vec::new();
+                for &(_, width, ci) in &line_tac_offsets_for_width {
+                    let Some((x, y)) = tree.get_inline_shape_position(
+                        section_index,
+                        para_index,
+                        ci,
+                        cell_ctx.as_ref(),
+                    ) else {
+                        continue;
+                    };
+                    let margin = p.controls.get(ci).and_then(Self::control_common_attr);
+                    let margin = margin.map_or(0.0, |common| {
+                        hwpunit_to_px(i32::from(common.margin.left), self.dpi)
+                    });
+                    controls.push((ci, margin, y));
+                    objects.push(LineObject {
+                        x: x - margin,
+                        width,
+                    });
+                }
+                cell_grid::place_line_runs(
                     &mut line_node,
-                    grid,
-                    origin,
-                    col_area.width - margin_left - margin_right,
-                    first_cells,
-                    self.dpi,
+                    &mut objects,
+                    // 줄 상자 x는 첫 줄 들여쓰기를 담고 있어 단 왼쪽과 문단 왼쪽 여백에서 센다.
+                    &LineFrame {
+                        grid,
+                        origin: col_area.x + inset,
+                        width: col_area.width - inset - margin_right,
+                        first_cells: if line_idx == 0 {
+                            first_cells
+                        } else {
+                            rest_cells
+                        },
+                        number_chars: self
+                            .endnote_para_source_for(para_index)
+                            .filter(|_| line_idx == 0 && cell_ctx.is_none())
+                            .map_or(0, |source| source.marker_chars),
+                        alignment,
+                        dpi: self.dpi,
+                    },
                     &mut || tree.next_id(),
                 );
+                for ((ci, margin, y), object) in controls.into_iter().zip(objects) {
+                    tree.set_inline_shape_position(
+                        section_index,
+                        para_index,
+                        ci,
+                        cell_ctx.as_ref(),
+                        object.x + margin,
+                        y,
+                    );
+                }
             }
             let fill_anchor = (line_node.id, line_node.bbox.y);
             if !unused_frame_lane {

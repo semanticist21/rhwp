@@ -163,8 +163,8 @@ pub struct Paragraph {
     /// 문자 분할의 유효성과 별개이며 원본 파일이나 IR로 직렬화하지 않는다.
     #[serde(skip_serializing)]
     pub layout_rebased_body_axis: bool,
-    /// 원고지 구역의 칸 격자. 렌더 정규화본에만 두고 파일·IR로 직렬화하지 않는다.
-    /// 있으면 문단 배치가 글자를 칸에 놓는다.
+    /// 원고지 구역의 칸 격자. 본문 문단은 렌더 정규화본에만, 본문 밖 문단은 모델에도 두며
+    /// 파일·IR로 직렬화하지 않는다. 있으면 문단 배치가 글자를 칸에 놓는다.
     #[serde(skip_serializing)]
     pub layout_cell_grid: Option<CellGrid>,
     /// 영역 태그 정보
