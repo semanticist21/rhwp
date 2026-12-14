@@ -1098,27 +1098,39 @@ where
                         .map_err(storage_error)?;
                     continue;
                 }
-                // HWPX ZIP·인메모리 항목처럼 원본 HWP5 저장 형태가 없는 경우에는
-                // 안전한 raw passthrough가 불가능하다. 여기서 `load()`로 되돌아가면
-                // HWPX deflate bomb가 다시 무제한 materialize되므로 placeholder로
-                // 접는다. 이미 메모리에 있는 `Loaded` 값도 `load_limited()`에서
-                // 길이를 확인했으므로 같은 경로를 탄다.
-                None => {
-                    content_loss
-                        .record_with_storage(
-                            ContentLoss::binary_content_emptied(
-                                storage_id,
-                                storage.string(&path).map_err(storage_error)?,
-                                ContentLossReason::RawPassthroughUnavailable,
-                            ),
-                            storage,
-                        )
-                        .map_err(storage_error)?;
-                    storage
-                        .push(&mut streams, (path, Vec::new()))
-                        .map_err(storage_error)?;
-                    continue;
-                }
+                // 원본 HWP5 저장 형태가 없는 경우. HWPX 원본의 deflate ZIP 엔트리는 HWP5 압축
+                // 스트림과 같은 raw deflate 이므로, 이 문서가 압축 스트림을 기대하면 풀지 않고 그
+                // 압축 바이트를 옮긴다. 그 밖(인메모리 항목, 비압축 기대)은 `load()`로 되돌아가면
+                // 폭탄이 무제한 materialize되므로 placeholder로 접는다. 이미 메모리에 있는
+                // `Loaded` 값도 `load_limited()`에서 길이를 확인했으므로 같은 경로를 탄다.
+                None => match content
+                    .data
+                    .load_deflated_zip_entry()
+                    .filter(|_| should_compress)
+                {
+                    Some(entry) => {
+                        storage
+                            .push(&mut streams, (path, entry.compressed_bytes))
+                            .map_err(storage_error)?;
+                        continue;
+                    }
+                    None => {
+                        content_loss
+                            .record_with_storage(
+                                ContentLoss::binary_content_emptied(
+                                    storage_id,
+                                    storage.string(&path).map_err(storage_error)?,
+                                    ContentLossReason::RawPassthroughUnavailable,
+                                ),
+                                storage,
+                            )
+                            .map_err(storage_error)?;
+                        storage
+                            .push(&mut streams, (path, Vec::new()))
+                            .map_err(storage_error)?;
+                        continue;
+                    }
+                },
             },
         };
 
