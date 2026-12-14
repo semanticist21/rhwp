@@ -6728,6 +6728,32 @@ impl LayoutEngine {
                             mp_y_offset = next.y;
                         }
                     }
+                    // 줄 정보 없이 저장된 HWPX 문단은 편집 중과 같은 줄을 내야 글 기준선이 같다.
+                    let filled = (para.line_segs.is_empty()
+                        && para.controls.iter().any(|control| {
+                            matches!(control, Control::Shape(_))
+                                && crate::renderer::float_placement::control_splits_text(
+                                    para, control,
+                                )
+                        }))
+                    .then(|| {
+                        let mut copy = para.clone();
+                        let width = columns
+                            .get(column)
+                            .map_or(text_area.width, |area| area.width);
+                        crate::renderer::composer::reflow_line_segs(
+                            &mut copy,
+                            crate::renderer::composer::ParagraphBox::content_for_style(
+                                width,
+                                styles.para_styles.get(para.para_shape_id as usize),
+                                self.dpi,
+                            ),
+                            styles,
+                            self.dpi,
+                        );
+                        copy
+                    });
+                    let para = filled.as_ref().unwrap_or(para);
                     // 문단 기준 자리차지 도형은 문단 위끝에 놓이고 자기 문단의 글을 그 아래로 민다. 한/글이 저장한
                     // 첫 줄 vpos 는 이미 민 자리이므로 도형 몫을 빼야 문단 위끝이다.
                     let reserved_hu = para
