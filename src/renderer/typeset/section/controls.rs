@@ -817,11 +817,11 @@ impl TypesetEngine {
                             .map_or(0.0, |style| style.spacing_after);
                         // (obj_h, extra=obj_h+margin_bottom, h_left, h_right px)
                         let pushdown_h: Option<(f64, f64, f64, f64)> = match ctrl {
-                            // 확정한 줄이 이미 그림 자리를 비켰다.
-                            Control::Picture(pic)
+                            // 확정한 줄이 이미 개체 자리를 비켰다.
+                            control
                                 if st.inline_flow_plans.contains_key(&para_idx)
-                                    && crate::renderer::float_placement::picture_splits_text(
-                                        para, pic,
+                                    && crate::renderer::float_placement::control_splits_text(
+                                        para, control,
                                     ) =>
                             {
                                 None

@@ -1211,7 +1211,7 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
         && para.controls.iter().all(|control| match control {
             Control::Picture(picture) => picture.caption.is_none(),
             Control::Shape(shape) => {
-                super::composer::control_is_square_float_object(control)
+                control_places_own_rows(para, control)
                     && super::composer::shape_caption_for_layout(shape).is_none()
             }
             Control::Equation(equation) => {
@@ -1230,8 +1230,7 @@ pub(crate) fn supports_square_float_host(para: &Paragraph) -> bool {
 /// 자기 문단의 줄을 옆이나 위아래로 비키게 하는 부동 개체인가.
 pub(crate) fn control_places_own_rows(para: &Paragraph, control: &Control) -> bool {
     super::composer::control_is_square_float_object(control)
-        || matches!(control, Control::Picture(picture)
-            if super::float_placement::picture_splits_text(para, picture))
+        || super::float_placement::control_splits_text(para, control)
 }
 
 pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
@@ -1249,9 +1248,7 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
     let mut own_count = 0;
     for (index, control) in para.controls.iter().enumerate() {
         let own = match control {
-            Control::Picture(picture)
-                if super::float_placement::picture_splits_text(para, picture) =>
-            {
+            control if super::float_placement::control_splits_text(para, control) => {
                 let anchor = super::float_placement::stored_picture_anchor_delta(
                     para,
                     index,
@@ -1262,12 +1259,15 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
                 .unwrap_or(0.0);
                 let hu = |px| px_to_hwpunit(px, placement.dpi);
                 let band = super::float_placement::topbottom_text_exclusion(
-                    picture,
+                    control,
                     hu(placement.column.x)..hu(placement.column.x + placement.column.width),
+                    hu(placement.paragraph_y),
                     hu(placement.paragraph_y + anchor),
                 );
-                split_end = Some(hwpunit_to_px(band.vertical.end, placement.dpi));
-                Some(band)
+                split_end = band
+                    .as_ref()
+                    .map(|band| hwpunit_to_px(band.vertical.end, placement.dpi));
+                band
             }
             Control::Picture(picture) => placement.picture_exclusion(picture, para, index, styles),
             Control::Shape(shape) => placement.shape_exclusion(shape),

@@ -892,6 +892,9 @@ impl LayoutEngine {
                             crate::model::shape::TextWrap::TopAndBottom
                         )
                         && matches!(common.vert_rel_to, crate::model::shape::VertRelTo::Para)
+                        // 확정한 줄이 이미 도형 자리를 비켰으면 문단의 흐름 끝은 줄이 정한다.
+                        && !(ctx.inline_flow_plans.contains_key(&para_index)
+                            && crate::renderer::float_placement::control_splits_text(para, ctrl))
                         && !ctx
                             .paragraph_float_placements
                             .get(&(para_index, control_index))

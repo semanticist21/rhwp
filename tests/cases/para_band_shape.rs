@@ -99,3 +99,85 @@ fn new_width_makes_a_relative_width_fixed_and_can_be_restored() {
         .unwrap();
     assert_eq!(frame(&doc, control), before);
 }
+
+/// 문단별 첫 글줄의 위끝(px).
+fn line_tops(doc: &HwpDocument) -> Vec<f64> {
+    let layout = json(&doc.get_page_text_layout_native(0).unwrap());
+    let runs = layout["runs"].as_array().unwrap();
+    (0..2)
+        .map(|para| {
+            let run = runs.iter().find(|run| run["paraIdx"] == para).unwrap();
+            run["y"].as_f64().unwrap()
+        })
+        .collect()
+}
+
+/// 한/글이 저장한 문단 띠 문단의 첫 줄은 띠 높이 300만큼 내려 있다(`vertpos="300"`).
+#[test]
+fn take_place_shape_moves_its_own_line_and_the_next_paragraph_once() {
+    for (shape, height, host) in [
+        ("para-band", 300, 0),
+        ("para-band", 300, 1),
+        ("rectangle", 3000, 0),
+        ("rectangle", 3000, 1),
+    ] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "첫 문단").unwrap();
+        doc.split_paragraph_native(0, 0, 4, None).unwrap();
+        doc.insert_text_native(0, 1, 0, "둘째 문단").unwrap();
+        let before = line_tops(&doc);
+        let made = json(
+            &doc.create_shape_control_native(
+                0,
+                host,
+                0,
+                30000,
+                height,
+                0,
+                0,
+                false,
+                "TopAndBottom",
+                shape,
+                false,
+                false,
+                &[],
+            )
+            .unwrap(),
+        );
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        doc.set_shape_properties_native(
+            0,
+            host,
+            control,
+            r#"{"vertRelTo":"Para","horzRelTo":"Para","vertOffset":0,"horzOffset":0}"#,
+        )
+        .unwrap();
+        let pushed = f64::from(height) / 75.0;
+        let check = |doc: &HwpDocument, how: &str| {
+            for (para, (top, now)) in before.iter().zip(line_tops(doc)).enumerate() {
+                let want = if para >= host { top + pushed } else { *top };
+                assert!(
+                    (now - want).abs() < 0.2,
+                    "{shape} {host} {how} 문단 {para}: {now} != {want}"
+                );
+            }
+        };
+        check(&doc, "넣은 뒤");
+        doc.insert_text_native(0, host, 1, "글").unwrap();
+        check(&doc, "친 뒤");
+        for (how, bytes) in [
+            ("hwp", doc.export_hwp_native().unwrap()),
+            ("hwpx", doc.export_hwpx_native().unwrap()),
+        ] {
+            check(&HwpDocument::from_bytes(&bytes).unwrap(), how);
+        }
+        doc.delete_shape_control_native(0, host, control).unwrap();
+        for (top, now) in before.iter().zip(line_tops(&doc)) {
+            assert!(
+                (now - top).abs() < 0.2,
+                "{shape} {host} 지운 뒤 {now} != {top}"
+            );
+        }
+    }
+}

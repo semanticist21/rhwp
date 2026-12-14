@@ -78,8 +78,7 @@ pub(super) fn frame(
             {
                 continue;
             }
-            let splits = matches!(control, Control::Picture(picture)
-                if super::picture_splits_area_text(para, picture));
+            let splits = super::control_splits_area_text(para, control);
             // 겹치지 않게 서로 미는 자리차지 그림 여럿은 개체 쌓기가 자리를 정한다.
             if (common.text_wrap == TextWrap::TopAndBottom && (!splits || split))
                 || common.vert_rel_to != VertRelTo::Para

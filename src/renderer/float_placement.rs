@@ -1212,30 +1212,78 @@ pub(crate) fn picture_splits_area_text(para: &Paragraph, picture: &Picture) -> b
 
 /// 글 있는 문단의 앵커 줄 자리에 놓여 그 줄부터 아래로 미는 문단 기준 자리차지 그림.
 pub(crate) fn picture_splits_text(para: &Paragraph, picture: &Picture) -> bool {
-    let common = &picture.common;
+    takes_place_in_paragraph(&picture.common) && para.text.chars().any(|ch| !ch.is_whitespace())
+}
+
+fn takes_place_in_paragraph(common: &CommonObjAttr) -> bool {
     !common.treat_as_char
         && common.text_wrap == TextWrap::TopAndBottom
         && common.vert_rel_to == VertRelTo::Para
         && common.vert_align == VertAlign::Top
-        && para.text.chars().any(|ch| !ch.is_whitespace())
 }
 
-/// [`picture_splits_area_text`] 그림이 폭 전체에서 막는 세로 띠.
+/// 캡션 없는 문단 기준 자리차지 도형. 한/글은 이런 도형이 든 문단의 첫 줄을 도형 높이만큼 내린다
+/// (문단 띠 높이 300 → 그 문단 첫 줄 `vertpos=300`, `hancom-original.hwpx`).
+pub(crate) fn shape_takes_place(shape: &crate::model::shape::ShapeObject) -> bool {
+    takes_place_in_paragraph(shape.common())
+        && crate::renderer::composer::shape_caption_for_layout(shape).is_none()
+}
+
+/// 글 있는 문단에서 자기 문단의 글줄을 아래로 미는 문단 기준 자리차지 그림·도형.
+pub(crate) fn control_splits_text(para: &Paragraph, control: &Control) -> bool {
+    match control {
+        Control::Picture(picture) => picture_splits_text(para, picture),
+        Control::Shape(shape) => {
+            shape_takes_place(shape) && para.text.chars().any(|ch| !ch.is_whitespace())
+        }
+        _ => false,
+    }
+}
+
+/// [`control_splits_text`] 가운데 칸·글상자 안에 머무는 개체.
+pub(crate) fn control_splits_area_text(para: &Paragraph, control: &Control) -> bool {
+    match control {
+        Control::Picture(picture) => picture_splits_area_text(para, picture),
+        Control::Shape(shape) => {
+            control_splits_text(para, control) && !leaves_cell_frame(shape.common())
+        }
+        _ => false,
+    }
+}
+
+/// [`control_splits_text`] 개체가 폭 전체에서 막는 세로 띠. 도형은 문단 첫 줄에 그리므로 앵커 줄이
+/// 아닌 문단 위끝에서 잰다.
 pub(crate) fn topbottom_text_exclusion(
-    picture: &Picture,
+    control: &Control,
     horizontal: Range<i32>,
+    paragraph_top: i32,
     anchor_top: i32,
-) -> FrameExclusion {
-    let common = &picture.common;
-    let top = anchor_top.saturating_add(topbottom_flow_vertical_offset_hu(common));
+) -> Option<FrameExclusion> {
+    let (common, height, origin) = match control {
+        Control::Picture(picture) => (
+            &picture.common,
+            picture_flow_frame_size_hu(picture).1,
+            anchor_top,
+        ),
+        Control::Shape(shape) => {
+            let common = shape.common();
+            let height = signed_hwpunit(common.height);
+            let height = shape
+                .restricted_textbox_table_height_hu()
+                .map_or(height, |table| table.max(height));
+            (common, height, paragraph_top)
+        }
+        _ => return None,
+    };
+    let top = origin.saturating_add(topbottom_flow_vertical_offset_hu(common));
     let bottom = top
-        .saturating_add(picture_flow_frame_size_hu(picture).1)
+        .saturating_add(height)
         .saturating_add(i32::from(common.margin.top) + i32::from(common.margin.bottom));
-    FrameExclusion {
+    Some(FrameExclusion {
         horizontal,
         vertical: top..bottom,
         policy: FrameExclusionPolicy::BothSides,
-    }
+    })
 }
 
 /// 저장 줄이 없는 그림 전용 셀의 자리차지 띠와 인라인 줄을 함께 배치한다.

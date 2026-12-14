@@ -7,7 +7,6 @@ use super::picture_anchor_projection::{self, FramePurpose};
 use super::supplemental_clusters::ParagraphMetricScope;
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
 use crate::model::control::{Control, CTRL_CHAR_CODE_UNITS};
-use crate::model::image::Picture;
 use crate::model::paragraph::{
     CharShapeRef, ColumnBreakType, FlowedStoredOrigin, LineSeg, Paragraph, SpaceMetric,
 };
@@ -5736,6 +5735,13 @@ pub(crate) fn control_owns_body_band(control: &Control) -> bool {
     }
 }
 
+/// 편집이 본문 줄을 다시 낼 때 밴드로 다루는 개체. 문단 기준 자리차지 도형도 자기 문단의 글을 민다.
+pub(crate) fn control_owns_edited_band(control: &Control) -> bool {
+    control_owns_body_band(control)
+        || matches!(control, Control::Shape(shape)
+            if crate::renderer::float_placement::shape_takes_place(shape))
+}
+
 /// [#8399] 줄 조각 `(column_start, segment_width)` 가 문단 상자보다 깎였는가(HWPUNIT).
 ///
 /// 밴드 소유자가 낸 줄([`Paragraph::layout_float_band`])도 개체와 겹치지 않는 줄은 문단 상자
@@ -5969,7 +5975,10 @@ pub(crate) fn supports_picture_band_frame_controls(para: &Paragraph) -> bool {
             // 어울림 도형도 어울림 그림과 같은 부동 개체 하나다 — 자기 상자는 도형 소유자가
             // 배치하고, 이 프레임은 같은 문단의 글자·글자처럼 개체 줄을 짠다. 사양하면 저장 줄
             // 없는 문단이 합성 줄로 남아 글자처럼 그림의 줄 높이를 잃는다(#8282).
-            square if control_is_square_float_object(square) => {
+            square
+                if control_is_square_float_object(square)
+                    || crate::renderer::float_placement::control_splits_text(para, square) =>
+            {
                 non_tac_pictures += 1;
             }
             // 글자처럼 취급 그림은 fill 이 인라인 토큰으로 폭을 계상한다
@@ -8108,7 +8117,7 @@ pub(crate) fn layout_picture_band(
         dpi,
         paper_origin_px,
         false,
-        crate::renderer::float_placement::picture_splits_text,
+        crate::renderer::float_placement::control_splits_text,
         false,
         None,
         false,
@@ -8134,7 +8143,7 @@ pub(crate) fn layout_edited_picture_band(
         dpi,
         paper_origin_px,
         false,
-        crate::renderer::float_placement::picture_splits_text,
+        crate::renderer::float_placement::control_splits_text,
         false,
         None,
         true,
@@ -8153,8 +8162,8 @@ pub(crate) fn layout_container_picture_band(
     admit_stored: bool,
     split_by_topbottom: bool,
 ) -> Option<PictureBandLayout> {
-    let splits: fn(&Paragraph, &Picture) -> bool = if split_by_topbottom {
-        crate::renderer::float_placement::picture_splits_area_text
+    let splits: fn(&Paragraph, &Control) -> bool = if split_by_topbottom {
+        crate::renderer::float_placement::control_splits_area_text
     } else {
         |_, _| false
     };
@@ -8212,8 +8221,8 @@ fn layout_picture_band_impl(
     dpi: f64,
     paper_origin_px: (f64, f64),
     admit_stored: bool,
-    // 폭 전체를 막아 글을 위아래로 나누는 자리차지 그림인가.
-    splits: fn(&Paragraph, &Picture) -> bool,
+    // 폭 전체를 막아 글을 위아래로 나누는 자리차지 개체인가.
+    splits: fn(&Paragraph, &Control) -> bool,
     in_area: bool,
     // 그림을 다음 조각 위끝으로 넘겼으면 그 조각을 여는 문단. 띠는 그 문단의 세로 자리 0에서 시작한다.
     deferred_start: Option<usize>,
@@ -8258,7 +8267,7 @@ fn layout_picture_band_impl(
         .controls
         .iter()
         .enumerate()
-        .filter(|(_, control)| control_owns_body_band(control))
+        .filter(|(_, control)| control_owns_body_band(control) || splits(host, control))
         .collect();
     if band_objects.is_empty()
         || band_objects
@@ -8307,13 +8316,14 @@ fn layout_picture_band_impl(
                 .map(|row| row.vertical_pos)?,
         };
         let exclusion = match control {
-            Control::Picture(picture) if splits(host, picture) => {
+            control if splits(host, control) => {
                 splits_text = true;
-                Some(crate::renderer::float_placement::topbottom_text_exclusion(
-                    picture,
+                crate::renderer::float_placement::topbottom_text_exclusion(
+                    control,
                     column_horizontal.clone(),
+                    0,
                     anchor_top,
-                ))
+                )
             }
             Control::Picture(picture) => {
                 crate::renderer::float_placement::resolve_picture_exclusion(

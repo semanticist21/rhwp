@@ -1835,7 +1835,7 @@ impl DocumentCore {
         if self.document.sections[section_idx].paragraphs[insert_para_idx]
             .controls
             .iter()
-            .any(crate::renderer::composer::control_owns_body_band)
+            .any(crate::renderer::composer::control_owns_edited_band)
         {
             let _ = self.apply_body_edit_through_picture_band(section_idx, insert_para_idx, |_| {});
         }
@@ -1924,7 +1924,7 @@ impl DocumentCore {
         if self.document.sections[section_idx].paragraphs[para_idx]
             .controls
             .iter()
-            .any(crate::renderer::composer::control_owns_body_band)
+            .any(crate::renderer::composer::control_owns_edited_band)
         {
             let _ = self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {});
         }

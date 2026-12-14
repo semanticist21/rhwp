@@ -376,8 +376,8 @@ pub(crate) use line_breaking::{
 pub mod lineseg_compare;
 
 pub(crate) use line_breaking::{
-    control_owns_body_band, is_line_end_forbidden, is_line_start_forbidden,
-    layout_container_picture_band, layout_deferred_container_picture_band,
+    control_owns_body_band, control_owns_edited_band, is_line_end_forbidden,
+    is_line_start_forbidden, layout_container_picture_band, layout_deferred_container_picture_band,
     layout_edited_picture_band, layout_paragraph_in_frame, layout_paragraph_in_frame_with_storage,
     layout_picture_anchor_in_frame, layout_picture_band, line_flow_end, paragraph_flow_end,
     paragraph_flow_state, rebreak_vertical_line_segs, rebreak_vertical_line_segs_after,

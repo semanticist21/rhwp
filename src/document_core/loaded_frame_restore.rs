@@ -476,7 +476,7 @@ impl DocumentCore {
             || para
                 .controls
                 .iter()
-                .any(crate::renderer::composer::control_owns_body_band);
+                .any(crate::renderer::composer::control_owns_edited_band);
         let following = section.paragraphs[index + 1..]
             .iter()
             .flat_map(|p| &p.line_segs);

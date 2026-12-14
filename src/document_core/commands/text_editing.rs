@@ -19,7 +19,7 @@ use crate::model::paragraph::{normalize_text_newlines, LineSeg, ParaMeta, Paragr
 use crate::model::shape::{ShapeObject, TextWrap, VertRelTo};
 use crate::model::style::Alignment;
 use crate::renderer::composer::{
-    compose_paragraph, control_owns_body_band, layout_edited_picture_band,
+    compose_paragraph, control_owns_edited_band, layout_edited_picture_band,
     layout_paragraph_in_frame, reflow_line_segs, reflow_line_segs_after, ParagraphBox,
 };
 use crate::renderer::page_layout::PageLayoutInfo;
@@ -1041,7 +1041,7 @@ impl DocumentCore {
             section.paragraphs[index]
                 .controls
                 .iter()
-                .any(control_owns_body_band)
+                .any(control_owns_edited_band)
         })?;
         let column_def = Self::find_column_def_for_paragraph(&section.paragraphs, host_index);
         let layout =
@@ -2575,7 +2575,7 @@ impl DocumentCore {
             if section.paragraphs[para_idx]
                 .controls
                 .iter()
-                .any(control_owns_body_band)
+                .any(control_owns_edited_band)
             {
                 self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {})?;
             }
