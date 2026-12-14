@@ -94,7 +94,10 @@ fn recolor(node: &mut RenderNode, colors: UserColors) {
         ),
         RenderNodeType::Equation(equation) => {
             let css = css(colors.text);
-            equation.svg_content = equation.svg_content.replace(&equation.color_str, &css);
+            equation.svg_content = equation
+                .svg_content
+                .replace(&equation.color_str, &css)
+                .into();
             equation.color = colors.text;
             equation.color_str = css;
         }
