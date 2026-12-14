@@ -1,7 +1,8 @@
 //! 텍스트 삽입/삭제/문단 분리·병합/범위 삭제/문단 쿼리 관련 native 메서드
 
 use super::super::helpers::{
-    get_textbox_from_shape, logical_paragraph_length, logical_to_text_offset, logical_to_text_slot,
+    get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
+    logical_to_text_slot,
 };
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{passed_objects, split_slot_rank, text_to_split_logical_slot, ALL_OBJECTS};
@@ -8417,15 +8418,27 @@ impl DocumentCore {
         );
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        replace_paragraph_text(
-            cell_para,
-            start,
-            count,
-            text,
-            active,
-            after_control,
-            before_floats,
-        );
+        // 맞붙은 개체 사이 캐럿이면 본문 논리 입력(`insert_text_logical`)처럼 그 사이에 넣는다.
+        // 누름틀 문단은 필드 소속을 지키는 교체 경로가 맡는다.
+        let objects_before = if at_caret && count == 0 && !cell_para.has_clickhere_field_range() {
+            logical_to_text_slot(cell_para, offset).1
+        } else {
+            0
+        };
+        if objects_before > 0 && objects_before < logical_objects_at(cell_para, start) {
+            cell_para.insert_text_between_objects(start, text, objects_before);
+            cell_para.invalidate_layout_inputs();
+        } else {
+            replace_paragraph_text(
+                cell_para,
+                start,
+                count,
+                text,
+                active,
+                after_control,
+                before_floats,
+            );
+        }
 
         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner_cell_para_idx);
