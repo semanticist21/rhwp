@@ -47,38 +47,33 @@ use writer::HwpxZipWriter;
 /// Stage 0 이후: 빈 문서 특수 분기를 제거하고 **항상 동적 경로**를 탄다.
 /// `SerializeContext`가 1-pass 스캔으로 ID 풀을 구성하고, 각 writer가 동일 컨텍스트를
 /// 참조한다. 직렬화 종료 시 `assert_all_refs_resolved()`가 미등록 참조를 단언한다.
-/// 저장할 내용(`payload`)과 같은 내용의 원본 deflate 바이트가 있으면 다시 압축하지 않고 쓴다.
+/// 원본에 deflate 로 저장된 항목의 압축 바이트와 그 해제 내용의 CRC-32·크기.
 ///
-/// - HWPX 원본: 원본 ZIP 엔트리가 deflate 이고 CRC-32·크기가 `payload` 와 같을 때.
-/// - HWP5 원본: 저장 스트림을 raw deflate 로 풀어 낸 CRC-32·크기가 `payload` 와 같을 때.
-///   HWP5 읽기는 raw deflate 가 실패하면 zlib 으로도 푸는데, zlib 스트림은 ZIP 엔트리가
-///   될 수 없으므로 raw deflate 로 풀리는지까지 확인한다. HWP5 저장 스트림에 gzip 꼬리가
-///   붙은 경우에도 ZIP 엔트리에는 deflate 스트림까지만 쓴다.
-fn reusable_deflate(
+/// - HWPX 원본: 원본 ZIP 엔트리가 deflate 이면 그 압축 바이트와 중앙 디렉터리 값.
+/// - HWP5 원본: 저장 스트림을 raw deflate 로 풀며 바이트는 버리고 CRC-32·크기만 센다.
+///   해제 결과를 메모리에 올리지 않으므로 상한을 넘는 항목(폭탄 포함)도 메모리 부담이 없다.
+///   `max_size` 를 넘게 풀리면 `None` 이다. HWP5 읽기는 raw deflate 가 실패하면 zlib 으로도
+///   푸는데, zlib 스트림은 ZIP 엔트리가 될 수 없으므로 raw deflate 로 풀리는지까지 확인한다.
+///   HWP5 저장 스트림에 gzip 꼬리가 붙은 경우에도 ZIP 엔트리에는 deflate 스트림까지만 쓴다.
+fn stored_deflate(
     data: &crate::model::bin_data::BinDataBytes,
-    payload: &[u8],
+    max_size: u64,
 ) -> Option<crate::model::bin_data::DeflatedZipEntry> {
-    let crc32 = || {
-        let mut crc = flate2::Crc::new();
-        crc.update(payload);
-        crc.sum()
-    };
     if let Some(entry) = data.load_deflated_zip_entry() {
-        return (entry.uncompressed_size == payload.len() as u64 && entry.crc32 == crc32())
-            .then_some(entry);
+        return (entry.uncompressed_size <= max_size).then_some(entry);
     }
     let stored = data.load_raw().filter(|stored| stored.compressed)?;
     let mut inflated =
         flate2::CrcReader::new(flate2::read::DeflateDecoder::new(stored.bytes.as_slice()));
     let inflated_size = std::io::copy(
-        &mut std::io::Read::take(&mut inflated, payload.len() as u64 + 1),
+        &mut std::io::Read::take(&mut inflated, max_size + 1),
         &mut std::io::sink(),
     )
     .ok()?;
-    let crc = crc32();
-    if inflated_size != payload.len() as u64 || inflated.crc().sum() != crc {
+    if inflated_size > max_size {
         return None;
     }
+    let crc32 = inflated.crc().sum();
     let consumed = usize::try_from(inflated.get_ref().total_in()).ok()?;
     let mut compressed_bytes = stored.bytes;
     if consumed == 0 || consumed > compressed_bytes.len() {
@@ -86,10 +81,39 @@ fn reusable_deflate(
     }
     compressed_bytes.truncate(consumed);
     Some(crate::model::bin_data::DeflatedZipEntry {
-        crc32: crc,
-        uncompressed_size: payload.len() as u64,
+        crc32,
+        uncompressed_size: inflated_size,
         compressed_bytes,
     })
+}
+
+/// 저장할 내용(`payload`)과 같은 내용의 원본 deflate 바이트가 있으면 다시 압축하지 않고 쓴다.
+fn reusable_deflate(
+    data: &crate::model::bin_data::BinDataBytes,
+    payload: &[u8],
+) -> Option<crate::model::bin_data::DeflatedZipEntry> {
+    let entry = stored_deflate(data, payload.len() as u64)?;
+    let mut crc = flate2::Crc::new();
+    crc.update(payload);
+    (entry.uncompressed_size == payload.len() as u64 && entry.crc32 == crc.sum()).then_some(entry)
+}
+
+/// 상한을 넘거나 풀리지 않아 내용을 읽지 못한 항목을 원본 저장 형태 그대로 옮길 바이트.
+///
+/// 압축을 풀지 않고 원본 바이트를 옮기므로 폭탄도 메모리에 올라오지 않고, 저장한 파일에는
+/// 원본과 같은 내용이 남는다. ZIP64 를 쓰지 않으므로 풀린 크기가 4GiB 미만인 것만 옮긴다.
+enum Untouched {
+    Deflated(crate::model::bin_data::DeflatedZipEntry),
+    Plain(Vec<u8>),
+}
+
+fn untouched(data: &crate::model::bin_data::BinDataBytes) -> Option<Untouched> {
+    if let Some(entry) = stored_deflate(data, u64::from(u32::MAX - 1)) {
+        return Some(Untouched::Deflated(entry));
+    }
+    data.load_raw()
+        .filter(|stored| !stored.compressed)
+        .map(|stored| Untouched::Plain(stored.bytes))
 }
 
 pub fn serialize_hwpx(doc: &Document) -> Result<Vec<u8>, SerializeError> {
@@ -411,49 +435,65 @@ where
         // 재압축이 필수라 원본 통과 fallback 이 없다. 상한 초과는 [#1917] 이 정한
         // 로드 실패 의미(빈 엔트리 placeholder + pic 컨트롤 보존)를 그대로 따른다 —
         // 여기서 오류로 중단하면 폭탄 문서 하나가 저장 자체를 막는다.
+        // 읽지 못한 항목도 원본 저장 바이트가 있으면 그대로 옮긴다. 빈 placeholder 는 옮길
+        // 원본조차 없을 때만 쓴다.
         let bytes = match storage
             .bin_data(&data.data, MAX_BIN_DATA_BYTES)
             .map_err(|error| SerializeError::ZipError(error.to_string()))?
         {
-            Some(bytes) => bytes,
-            None => {
-                ctx.content_loss
-                    .record_with_storage(
-                        ContentLoss::binary_content_emptied(
-                            entry.bin_data_id,
-                            storage
-                                .string(&entry.href)
-                                .map_err(context::context_error)?,
-                            ContentLossReason::ResourceReadFailedOrLimitExceeded,
-                        ),
-                        storage,
-                    )
+            Some(bytes) => Some(bytes),
+            None => match untouched(&data.data) {
+                Some(Untouched::Deflated(raw)) => {
+                    z.write_precompressed_deflated(
+                        &entry.href,
+                        raw.crc32,
+                        raw.uncompressed_size,
+                        &raw.compressed_bytes,
+                    )?;
+                    None
+                }
+                Some(Untouched::Plain(bytes)) => Some(bytes),
+                None => {
+                    ctx.content_loss
+                        .record_with_storage(
+                            ContentLoss::binary_content_emptied(
+                                entry.bin_data_id,
+                                storage
+                                    .string(&entry.href)
+                                    .map_err(context::context_error)?,
+                                ContentLossReason::ResourceReadFailedOrLimitExceeded,
+                            ),
+                            storage,
+                        )
+                        .map_err(context::context_error)?;
+                    Some(Vec::new())
+                }
+            },
+        };
+        if let Some(bytes) = bytes {
+            const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+            let payload: Vec<u8> = if data.extension.eq_ignore_ascii_case("ole")
+                && bytes.len() >= 8
+                && bytes[..8] == CFB_MAGIC
+            {
+                let mut v = storage
+                    .vec(bytes.len() + 4)
                     .map_err(context::context_error)?;
-                Vec::new()
+                v.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                v.extend_from_slice(&bytes);
+                v
+            } else {
+                bytes
+            };
+            match reusable_deflate(&data.data, &payload) {
+                Some(raw) => z.write_precompressed_deflated(
+                    &entry.href,
+                    raw.crc32,
+                    raw.uncompressed_size,
+                    &raw.compressed_bytes,
+                )?,
+                None => z.write_deflated(&entry.href, &payload)?,
             }
-        };
-        const CFB_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
-        let payload: Vec<u8> = if data.extension.eq_ignore_ascii_case("ole")
-            && bytes.len() >= 8
-            && bytes[..8] == CFB_MAGIC
-        {
-            let mut v = storage
-                .vec(bytes.len() + 4)
-                .map_err(context::context_error)?;
-            v.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            v.extend_from_slice(&bytes);
-            v
-        } else {
-            bytes
-        };
-        match reusable_deflate(&data.data, &payload) {
-            Some(raw) => z.write_precompressed_deflated(
-                &entry.href,
-                raw.crc32,
-                raw.uncompressed_size,
-                &raw.compressed_bytes,
-            )?,
-            None => z.write_deflated(&entry.href, &payload)?,
         }
         let href = storage
             .string(&entry.href)
@@ -482,27 +522,39 @@ where
                 ))
             })?;
         // [#2550] 차트 파트도 같은 상한 — bin_data_content 를 공유하므로 폭탄 표면이다.
-        // 상한 초과·로드 실패는 위 BinData 엔트리와 같은 빈 파트 placeholder 다.
+        // 상한 초과·로드 실패는 위 BinData 엔트리처럼 원본 바이트를 옮기고, 그마저 없으면 빈 파트다.
         let chart_bytes = match storage
             .bin_data(&data.data, MAX_BIN_DATA_BYTES)
             .map_err(|error| SerializeError::ZipError(error.to_string()))?
         {
             Some(bytes) => bytes,
-            None => {
-                storage
-                    .push(
-                        &mut chart_losses,
-                        ContentLoss::binary_content_emptied(
-                            entry.bin_data_id,
-                            storage
-                                .string(&entry.href)
-                                .map_err(context::context_error)?,
-                            ContentLossReason::ResourceReadFailedOrLimitExceeded,
-                        ),
-                    )
-                    .map_err(context::context_error)?;
-                Vec::new()
-            }
+            None => match untouched(&data.data) {
+                Some(Untouched::Deflated(raw)) => {
+                    z.write_precompressed_deflated(
+                        &entry.href,
+                        raw.crc32,
+                        raw.uncompressed_size,
+                        &raw.compressed_bytes,
+                    )?;
+                    continue;
+                }
+                Some(Untouched::Plain(bytes)) => bytes,
+                None => {
+                    storage
+                        .push(
+                            &mut chart_losses,
+                            ContentLoss::binary_content_emptied(
+                                entry.bin_data_id,
+                                storage
+                                    .string(&entry.href)
+                                    .map_err(context::context_error)?,
+                                ContentLossReason::ResourceReadFailedOrLimitExceeded,
+                            ),
+                        )
+                        .map_err(context::context_error)?;
+                    Vec::new()
+                }
+            },
         };
         z.write_deflated(&entry.href, &chart_bytes)?;
     }

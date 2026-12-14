@@ -9,6 +9,9 @@
 //!
 //! - **저장(HWP5)**: 상한 초과 시 압축 해제를 포기하고 **원본 저장 바이트를 그대로**
 //!   기록한다. 정상 대용량 개체는 무손실이고, 폭탄은 애초에 해제하지 않는다.
+//!   HWPX 저장과 압축 HWP 저장도 원본 압축 바이트를 풀지 않고 옮겨 빈 내용이 되지 않는다
+//!   (빈 값으로 저장하면 사용자에게는 그림·첨부 손실이다). 풀린 바이트가 있어야 하는 비압축
+//!   HWP 저장만 placeholder가 되고, 그 손실을 보고서로 알린다.
 //! - **렌더·클립보드·질의**: 상한 초과는 placeholder(빈 값/None) — 이미지 누락과 같은 경로.
 //!
 //! 공격 문서는 저장소에 커밋하지 않고 **시험 시점에 합성한다**
@@ -20,7 +23,9 @@ use std::path::{Path, PathBuf};
 
 use rhwp::model::bin_data::MAX_BIN_DATA_BYTES;
 use rhwp::parser::cfb_reader::CfbReader;
-use rhwp::serializer::{mini_cfb, serialize_hwpx};
+use rhwp::serializer::{
+    mini_cfb, serialize_document_with_report, serialize_hwpx, serialize_hwpx_with_report,
+};
 use rhwp::{parse_document, serialize_document, DocumentCore};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -302,30 +307,98 @@ fn hwpx_bomb_is_bounded_for_query_and_both_save_targets() {
         "HWPX ZIP 상한 초과 항목의 공개 질의는 None이어야 한다"
     );
 
-    let hwp = serialize_document(&document).expect("HWPX→HWP 저장");
-    let mut hwp_reader = CfbReader::open(&hwp).expect("HWP 저장 결과 CFB 열기");
+    let mut source = ZipArchive::new(Cursor::new(attack.as_slice())).expect("공격 HWPX ZIP 열기");
+    let mut original = source
+        .by_name_raw(bomb_path.as_bytes())
+        .expect("폭탄 원본 엔트리");
+    let (original_crc, original_size) = (original.crc32(), original.size());
+    let mut original_raw = Vec::new();
+    original
+        .read_to_end(&mut original_raw)
+        .expect("원본 압축 바이트");
+
+    // HWPX에서 연 문서는 비압축 HWP로 저장된다. 비압축 스트림은 풀린 바이트가 있어야 하므로
+    // 상한 초과 항목은 빈 placeholder가 되고, 그 손실을 보고서로 알린다.
+    let hwp = serialize_document_with_report(&document).expect("HWPX→HWP 저장");
+    assert_eq!(
+        hwp.content_loss().losses().len(),
+        1,
+        "비압축 HWP 저장은 옮길 수 없는 항목을 손실로 알려야 한다: {:?}",
+        hwp.content_loss()
+    );
+    // 압축 HWP(암호 저장 등)는 HWPX의 raw deflate를 풀지 않고 그대로 옮긴다.
+    let mut compressed = document.clone();
+    compressed.header.compressed = true;
+    let hwp = serialize_document_with_report(&compressed).expect("HWPX→압축 HWP 저장");
+    assert!(
+        hwp.content_loss().is_empty(),
+        "압축 HWP 저장은 손실이 없어야 한다: {:?}",
+        hwp.content_loss()
+    );
+    let mut hwp_reader = CfbReader::open(hwp.bytes()).expect("HWP 저장 결과 CFB 열기");
     assert!(
         hwp_reader
             .list_bin_data()
             .into_iter()
             .map(|name| format!("/BinData/{name}"))
-            .any(|path| hwp_reader
-                .read_stream_raw(&path)
-                .expect("HWP BinData 읽기")
-                .is_empty()),
-        "HWPX 폭탄은 HWP 저장에서 raw passthrough 없이 빈 placeholder가 되어야 한다"
+            .any(
+                |path| hwp_reader.read_stream_raw(&path).expect("HWP BinData 읽기") == original_raw
+            ),
+        "HWPX 폭탄은 압축 HWP 저장에서 풀지 않은 원본 압축 바이트로 남아야 한다"
     );
 
-    let saved_hwpx = serialize_hwpx(&document).expect("HWPX→HWPX 저장");
-    let mut saved_archive = ZipArchive::new(Cursor::new(saved_hwpx)).expect("저장 HWPX ZIP 열기");
-    let mut written = Vec::new();
-    saved_archive
-        .by_name(&bomb_path)
-        .expect("폭탄 BinData 엔트리 보존")
-        .read_to_end(&mut written)
-        .expect("저장 HWPX BinData 읽기");
+    let saved_hwpx = serialize_hwpx_with_report(&document).expect("HWPX→HWPX 저장");
     assert!(
-        written.is_empty(),
-        "HWPX 폭탄은 HWPX 저장에서 빈 placeholder가 되어야 한다"
+        saved_hwpx.content_loss().is_empty(),
+        "HWPX→HWPX 저장은 손실이 없어야 한다: {:?}",
+        saved_hwpx.content_loss()
+    );
+    let mut saved_archive =
+        ZipArchive::new(Cursor::new(saved_hwpx.into_bytes())).expect("저장 HWPX ZIP 열기");
+    let mut written = saved_archive
+        .by_name_raw(bomb_path.as_bytes())
+        .expect("폭탄 BinData 엔트리 보존");
+    assert_eq!(
+        (written.crc32(), written.size()),
+        (original_crc, original_size),
+        "HWPX 폭탄은 HWPX 저장에서 원본 엔트리 그대로 남아야 한다"
+    );
+    let mut written_raw = Vec::new();
+    written
+        .read_to_end(&mut written_raw)
+        .expect("저장 압축 바이트");
+    assert_eq!(
+        written_raw, original_raw,
+        "압축 바이트도 원본과 같아야 한다"
+    );
+}
+
+#[test]
+fn hwp_bomb_saved_as_hwpx_keeps_the_original_stream_without_decompressing() {
+    let (attack, _, bomb) = synthesize_bomb_document();
+    let document = parse_document(&attack).expect("공격 문서 파싱");
+
+    let saved = serialize_hwpx_with_report(&document).expect("HWP→HWPX 저장");
+    assert!(
+        saved.content_loss().is_empty(),
+        "HWP→HWPX 저장은 손실이 없어야 한다: {:?}",
+        saved.content_loss()
+    );
+    let mut archive = ZipArchive::new(Cursor::new(saved.into_bytes())).expect("저장 HWPX ZIP 열기");
+    let index = (0..archive.len())
+        .find(|&index| {
+            archive
+                .by_index_raw(index)
+                .is_ok_and(|entry| entry.size() == BOMB_PLAIN_BYTES as u64)
+        })
+        .expect("폭탄 BinData가 풀린 크기 그대로 HWPX 엔트리로 남아야 한다");
+    let mut entry = archive.by_index_raw(index).expect("폭탄 BinData 엔트리");
+    let name = entry.name().expect("ZIP 엔트리 이름").to_string();
+    assert!(name.starts_with("BinData/"), "{name}");
+    let mut written = Vec::new();
+    entry.read_to_end(&mut written).expect("저장 압축 바이트");
+    assert_eq!(
+        written, bomb,
+        "HWPX 엔트리는 원본 HWP 압축 스트림을 그대로 담아야 한다"
     );
 }
