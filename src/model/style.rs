@@ -467,6 +467,90 @@ impl PartialEq for ParaShape {
 
 impl Eq for ParaShape {}
 
+impl ParaShape {
+    /// 새 스타일의 문단 모양 `self`에, 문단이 이전 스타일(`old`)과 다르게 가진 값(`current`)만 얹는다.
+    /// 한컴 12.30은 스타일을 바꿔도 직접 준 정렬·들여쓰기·간격을 그대로 두고 나머지만 새 스타일로 바꾼다.
+    pub fn keeping_overrides(&self, old: &Self, current: &Self) -> Self {
+        // 여러 비트로 된 값은 통째로 고른다: 정렬, 영문 줄 나눔, 공백 최소값, 세로 정렬, 수준.
+        const ATTR1_FIELDS: [u32; 5] = [0x7 << 2, 0x3 << 5, 0x7f << 9, 0x3 << 20, 0x7 << 25];
+        const ATTR1_SPACING_TYPE: u32 = 0x3;
+        const ATTR1_HEAD: u32 = 0x3 << 23;
+        let pick = |new: u32, old: u32, current: u32, fields: &[u32]| {
+            let mut kept = old ^ current;
+            for field in fields {
+                if kept & field != 0 {
+                    kept |= field;
+                }
+            }
+            (new & !kept) | (current & kept)
+        };
+        let mut out = self.clone();
+        out.raw_data = None;
+        out.hwpx_default_horizontal_margins = None;
+        out.attr1 = pick(self.attr1, old.attr1, current.attr1, &ATTR1_FIELDS);
+        out.attr2 = pick(
+            self.attr2,
+            old.attr2,
+            current.attr2,
+            &[PARA_ATTR2_LINE_WRAP_MASK],
+        );
+        macro_rules! keep {
+            ($($field:ident),*) => {$(
+                if current.$field != old.$field {
+                    out.$field = current.$field.clone();
+                }
+            )*};
+        }
+        keep!(
+            margin_left,
+            margin_right,
+            indent,
+            spacing_before,
+            spacing_after,
+            alignment,
+            tab_def_id,
+            border_fill_id,
+            border_spacing,
+            para_level,
+            break_latin_word
+        );
+        // 줄 간격은 종류와 값이, 문단 머리는 종류와 번호 정의가 한 속성이다.
+        let spacing = |shape: &Self| {
+            (
+                shape.line_spacing_type,
+                shape.line_spacing,
+                shape.line_spacing_v2,
+            )
+        };
+        let source = if spacing(current) == spacing(old) {
+            self
+        } else {
+            current
+        };
+        (
+            out.line_spacing_type,
+            out.line_spacing,
+            out.line_spacing_v2,
+            out.attr3,
+        ) = (
+            source.line_spacing_type,
+            source.line_spacing,
+            source.line_spacing_v2,
+            source.attr3,
+        );
+        out.attr1 = (out.attr1 & !ATTR1_SPACING_TYPE) | (source.attr1 & ATTR1_SPACING_TYPE);
+        let source =
+            if (current.head_type, current.numbering_id) == (old.head_type, old.numbering_id) {
+                self
+            } else {
+                current
+            };
+        (out.head_type, out.numbering_id) = (source.head_type, source.numbering_id);
+        out.attr1 = (out.attr1 & !ATTR1_HEAD) | (source.attr1 & ATTR1_HEAD);
+        out
+    }
+}
+
 /// 문단 번호·개요 수준 수. 한/글은 1~10수준을 쓴다(HWP 5.1 번호 레코드의 8~10수준 확장,
 /// HWPX `hh:paraHead` level 1~10).
 pub const NUMBERING_LEVELS: usize = 10;

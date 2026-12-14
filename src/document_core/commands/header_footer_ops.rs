@@ -1356,7 +1356,8 @@ impl DocumentCore {
             para.invalidate_layout_inputs();
         } else {
             let para_shape = match old_style.as_ref() {
-                Some(old) if current_shape != old.para_shape_id => current_shape,
+                Some(old) if current_shape != old.para_shape_id => self
+                    .style_para_shape_keeping_overrides(style_id, old.para_shape_id, current_shape),
                 _ => self.resolve_style_para_shape_id(style_id, current_shape),
             };
             let (old_indent, new_indent) = self.para_shape_indents(current_shape, para_shape);

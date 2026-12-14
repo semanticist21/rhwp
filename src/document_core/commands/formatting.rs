@@ -2320,6 +2320,33 @@ impl DocumentCore {
         }
 
         // ── 현재 문단에 번호가 없는 경우 (바탕글 등) ──
+        self.style_own_para_shape_id(style_id)
+    }
+
+    /// 이전 스타일과 다르게 준 값만 남기고 새 스타일의 문단 모양으로 바꾼 ParaShape ID.
+    pub(crate) fn style_para_shape_keeping_overrides(
+        &mut self,
+        style_id: usize,
+        old_psid: u16,
+        current_psid: u16,
+    ) -> u16 {
+        let own = self.style_own_para_shape_id(style_id);
+        let shapes = &self.document.doc_info.para_shapes;
+        let (Some(new), Some(old), Some(current)) = (
+            shapes.get(own as usize),
+            shapes.get(old_psid as usize),
+            shapes.get(current_psid as usize),
+        ) else {
+            return own;
+        };
+        let merged = new.keeping_overrides(old, current);
+        self.document.find_or_add_para_shape(merged)
+    }
+
+    /// 스타일 정의의 ParaShape ID. "개요 N" 스타일은 그 수준의 개요 문단으로 맞춘다.
+    fn style_own_para_shape_id(&mut self, style_id: usize) -> u16 {
+        use crate::model::style::HeadType;
+
         // 일반 스타일은 기존 문단의 실효 ParaShape가 아니라 스타일 정의값을 따른다.
         // 참조 문단을 우선하면 직접 서식이 섞인 문단 값이 스타일 적용값으로 번질 수 있다.
         let style = match self.document.doc_info.styles.get(style_id) {
@@ -2498,7 +2525,9 @@ impl DocumentCore {
         }
 
         let new_para_shape_id = match old_style.as_ref() {
-            Some(old) if current_psid != old.para_shape_id => current_psid,
+            Some(old) if current_psid != old.para_shape_id => {
+                self.style_para_shape_keeping_overrides(style_id, old.para_shape_id, current_psid)
+            }
             _ => self.resolve_style_para_shape_id(style_id, current_psid),
         };
 
@@ -2624,7 +2653,9 @@ impl DocumentCore {
         }
 
         let new_para_shape_id = match old_style.as_ref() {
-            Some(old) if current_psid != old.para_shape_id => current_psid,
+            Some(old) if current_psid != old.para_shape_id => {
+                self.style_para_shape_keeping_overrides(style_id, old.para_shape_id, current_psid)
+            }
             _ => self.resolve_style_para_shape_id(style_id, current_psid),
         };
         let (old_indent, new_indent) = self.para_shape_indents(current_psid, new_para_shape_id);

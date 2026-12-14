@@ -986,8 +986,11 @@ impl Document {
             .get(base_id as usize)
             .cloned()
             .unwrap_or_default();
-        let modified = mods.apply_to(&base);
+        self.find_or_add_para_shape(mods.apply_to(&base))
+    }
 
+    /// 같은 ParaShape가 이미 있으면 그 ID를, 없으면 새로 추가하고 ID를 반환한다.
+    pub fn find_or_add_para_shape(&mut self, modified: super::style::ParaShape) -> u16 {
         // 동일한 ParaShape가 이미 있는지 검색
         for (i, ps) in self.doc_info.para_shapes.iter().enumerate() {
             if *ps == modified {

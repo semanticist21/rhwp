@@ -990,7 +990,8 @@ impl DocumentCore {
             para.invalidate_layout_inputs();
         } else {
             let para_shape = match old_style.as_ref() {
-                Some(old) if current_shape != old.para_shape_id => current_shape,
+                Some(old) if current_shape != old.para_shape_id => self
+                    .style_para_shape_keeping_overrides(style_id, old.para_shape_id, current_shape),
                 _ => self.resolve_style_para_shape_id(style_id, current_shape),
             };
             // 문단 모양 번호는 경로판 setter가 바꾸며 다시 짠다(줄 원점·번호 표지 포함).
