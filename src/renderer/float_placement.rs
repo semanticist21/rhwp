@@ -1230,11 +1230,15 @@ pub(crate) fn shape_takes_place(shape: &crate::model::shape::ShapeObject) -> boo
 }
 
 /// 글 있는 문단에서 자기 문단의 글줄을 아래로 미는 문단 기준 자리차지 그림·도형.
+/// 글자처럼 취급한 개체가 함께 든 문단의 도형은 기존 개체 흐름이 줄과 함께 놓는다
+/// (`multiline_tac_picture_para_topandbottom_offset_above.hwp`).
 pub(crate) fn control_splits_text(para: &Paragraph, control: &Control) -> bool {
     match control {
         Control::Picture(picture) => picture_splits_text(para, picture),
         Control::Shape(shape) => {
-            shape_takes_place(shape) && para.text.chars().any(|ch| !ch.is_whitespace())
+            shape_takes_place(shape)
+                && para.text.chars().any(|ch| !ch.is_whitespace())
+                && !para.controls.iter().any(Control::is_treat_as_char_object)
         }
         _ => false,
     }
@@ -1251,31 +1255,25 @@ pub(crate) fn control_splits_area_text(para: &Paragraph, control: &Control) -> b
     }
 }
 
-/// [`control_splits_text`] 개체가 폭 전체에서 막는 세로 띠. 도형은 문단 첫 줄에 그리므로 앵커 줄이
-/// 아닌 문단 위끝에서 잰다.
+/// [`control_splits_text`] 개체가 폭 전체에서 막는 세로 띠.
 pub(crate) fn topbottom_text_exclusion(
     control: &Control,
     horizontal: Range<i32>,
-    paragraph_top: i32,
     anchor_top: i32,
 ) -> Option<FrameExclusion> {
-    let (common, height, origin) = match control {
-        Control::Picture(picture) => (
-            &picture.common,
-            picture_flow_frame_size_hu(picture).1,
-            anchor_top,
-        ),
+    let (common, height) = match control {
+        Control::Picture(picture) => (&picture.common, picture_flow_frame_size_hu(picture).1),
         Control::Shape(shape) => {
             let common = shape.common();
             let height = signed_hwpunit(common.height);
             let height = shape
                 .restricted_textbox_table_height_hu()
                 .map_or(height, |table| table.max(height));
-            (common, height, paragraph_top)
+            (common, height)
         }
         _ => return None,
     };
-    let top = origin.saturating_add(topbottom_flow_vertical_offset_hu(common));
+    let top = anchor_top.saturating_add(topbottom_flow_vertical_offset_hu(common));
     let bottom = top
         .saturating_add(height)
         .saturating_add(i32::from(common.margin.top) + i32::from(common.margin.bottom));

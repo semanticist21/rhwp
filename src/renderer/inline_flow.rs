@@ -1255,18 +1255,24 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
                     placement.column.width,
                     styles,
                     placement.dpi,
-                )
-                .unwrap_or(0.0);
+                );
+                // 앵커 줄을 모르는 도형을 문단 위끝에 두면 앞 글줄까지 민다. 기존 개체 흐름에 맡긴다.
+                if anchor.is_none() && matches!(control, Control::Shape(_)) {
+                    return Ok(None);
+                }
+                let anchor = anchor.unwrap_or(0.0);
                 let hu = |px| px_to_hwpunit(px, placement.dpi);
                 let band = super::float_placement::topbottom_text_exclusion(
                     control,
                     hu(placement.column.x)..hu(placement.column.x + placement.column.width),
-                    hu(placement.paragraph_y),
                     hu(placement.paragraph_y + anchor),
                 );
-                split_end = band
-                    .as_ref()
-                    .map(|band| hwpunit_to_px(band.vertical.end, placement.dpi));
+                split_end = band.as_ref().map(|band| {
+                    (
+                        hwpunit_to_px(band.vertical.end, placement.dpi),
+                        matches!(control, Control::Shape(_)),
+                    )
+                });
                 band
             }
             Control::Picture(picture) => placement.picture_exclusion(picture, para, index, styles),
@@ -1284,9 +1290,11 @@ pub(crate) fn plan_square_float_host_with_storage<S: crate::storage::Storage>(
         return Ok(None);
     }
     let mut plan = plan_text_rows_with_storage(para, styles, placement, &exclusions, storage)?;
-    if let Some((planned, end)) = plan.as_mut().zip(split_end) {
+    if let Some((planned, (end, shape))) = plan.as_mut().zip(split_end) {
         // 글을 밀지 않은 그림이 단을 넘으면 그림만 다음 쪽으로 옮기는 기존 개체 흐름에 맡긴다.
-        if !planned.carved && end > placement.column.y + placement.column.height {
+        // 글줄 아래에 놓인 도형은 다음 문단도 밀지 않는다
+        // (`multiline_tac_picture_para_topandbottom_offset_below.hwp`).
+        if !planned.carved && (shape || end > placement.column.y + placement.column.height) {
             return Ok(None);
         }
         // 글이 모두 그림 위에 들어가도 다음 문단은 그림 아래에서 시작한다.

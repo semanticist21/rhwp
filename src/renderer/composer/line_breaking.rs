@@ -8321,7 +8321,6 @@ fn layout_picture_band_impl(
                 crate::renderer::float_placement::topbottom_text_exclusion(
                     control,
                     column_horizontal.clone(),
-                    0,
                     anchor_top,
                 )
             }

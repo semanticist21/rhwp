@@ -14,7 +14,14 @@ pub(crate) fn stored_picture_anchor_delta(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Option<f64> {
-    let Control::Picture(picture) = paragraph.controls.get(control_index)? else {
+    let control = paragraph.controls.get(control_index)?;
+    // 글을 미는 자리차지 도형도 rhwp가 나눈 줄에서는 그림처럼 제어 문자가 든 줄에 놓인다.
+    if matches!(control, Control::Shape(shape) if super::shape_takes_place(shape))
+        && crate::renderer::para_has_no_stored_line_segs(paragraph)
+    {
+        return unstored_anchor(paragraph, control_index, column_width, styles, dpi, false);
+    }
+    let Control::Picture(picture) = control else {
         return None;
     };
     let debug = std::env::var_os("RHWP_PICTURE_ANCHOR_DEBUG").is_some();
@@ -40,20 +47,7 @@ pub(crate) fn stored_picture_anchor_delta(
     }
     // rhwp가 나눈 줄에는 한/글이 정한 앵커 줄의 증거가 없다. 전폭으로 나눈 줄에서 바로 정한다.
     if crate::renderer::para_has_no_stored_line_segs(paragraph) {
-        // 둘째 줄부터는 문단 위 간격 아래의 줄 윗변이다.
-        let before = styles
-            .para_styles
-            .get(paragraph.para_shape_id as usize)
-            .map_or(0.0, |style| style.spacing_before);
-        return full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug).map(
-            |top| {
-                if top > 0.0 {
-                    top + before
-                } else {
-                    top
-                }
-            },
-        );
+        return unstored_anchor(paragraph, control_index, column_width, styles, dpi, debug);
     }
     if common.text_wrap != TextWrap::Square
         || paragraph.stored_text_partition_is_dirty()
@@ -89,6 +83,28 @@ pub(crate) fn stored_picture_anchor_delta(
         return Some(anchor);
     }
     full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug)
+}
+
+/// 저장 줄이 없는 문단의 앵커 줄. 둘째 줄부터는 문단 위 간격 아래의 줄 윗변이다.
+fn unstored_anchor(
+    paragraph: &Paragraph,
+    control_index: usize,
+    column_width: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+    debug: bool,
+) -> Option<f64> {
+    let before = styles
+        .para_styles
+        .get(paragraph.para_shape_id as usize)
+        .map_or(0.0, |style| style.spacing_before);
+    full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug).map(|top| {
+        if top > 0.0 {
+            top + before
+        } else {
+            top
+        }
+    })
 }
 
 /// 개체를 빼고 단 전체 폭으로 나눈 줄에서 원본 control 슬롯이 있는 줄의 문단 상대 위치.

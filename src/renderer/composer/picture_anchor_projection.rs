@@ -23,6 +23,11 @@ pub(super) fn admits(paragraph: &Paragraph) -> bool {
             Control::Picture(picture) if !picture.common.treat_as_char => {
                 floating_pictures += 1;
             }
+            control
+                if crate::renderer::float_placement::control_splits_text(paragraph, control) =>
+            {
+                floating_pictures += 1;
+            }
             Control::Picture(picture) if picture.common.treat_as_char => {}
             Control::Equation(equation) if equation.common.treat_as_char => {}
             Control::Endnote(_) if positions.get(index) == Some(&0) => {}

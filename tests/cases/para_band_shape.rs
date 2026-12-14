@@ -264,3 +264,71 @@ fn master_page_band_sits_on_its_paragraph_and_pushes_the_text() {
         assert!((text_y(&reopened) - before - 4.0).abs() < 0.2);
     }
 }
+
+/// 둘째 줄에 걸린 자리차지 도형은 첫 줄을 두고 그 줄부터 민다. 열 때도 같은 자리다.
+#[test]
+fn take_place_shape_on_a_later_line_leaves_the_lines_above() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, &"가나다 라마바 ".repeat(20))
+        .unwrap();
+    let tops = |doc: &HwpDocument| -> Vec<f64> {
+        let layout = json(&doc.get_page_text_layout_native(0).unwrap());
+        let mut tops: Vec<f64> = layout["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["y"].as_f64().unwrap())
+            .collect();
+        tops.dedup();
+        tops
+    };
+    let before = tops(&doc);
+    assert!(before.len() > 2);
+    let made = json(
+        &doc.create_shape_control_native(
+            0,
+            0,
+            70,
+            30000,
+            3000,
+            0,
+            0,
+            false,
+            "TopAndBottom",
+            "rectangle",
+            false,
+            false,
+            &[],
+        )
+        .unwrap(),
+    );
+    let control = made["controlIdx"].as_u64().unwrap() as usize;
+    doc.set_shape_properties_native(
+        0,
+        0,
+        control,
+        r#"{"vertRelTo":"Para","horzRelTo":"Para","vertOffset":0,"horzOffset":0}"#,
+    )
+    .unwrap();
+    let check = |doc: &HwpDocument, how: &str| {
+        let now = tops(doc);
+        assert_eq!(now.len(), before.len(), "{how}");
+        assert!((now[0] - before[0]).abs() < 0.2, "{how} 첫 줄 {now:?}");
+        for (now, top) in now.iter().zip(&before).skip(1) {
+            assert!((now - top - 40.0).abs() < 0.2, "{how} {now} {top}");
+        }
+        let b = json(&doc.get_shape_bbox(0, 0, control as u32).unwrap());
+        assert!(
+            (b["y"].as_f64().unwrap() - before[1]).abs() < 0.8,
+            "{how} 도형 {b}"
+        );
+    };
+    check(&doc, "넣은 뒤");
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap(), "다시 연 뒤");
+    }
+}

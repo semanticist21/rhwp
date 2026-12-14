@@ -6744,7 +6744,6 @@ impl LayoutEngine {
                                 control,
                                 0..0,
                                 0,
-                                0,
                             )
                         })
                         .map(|band| band.vertical.end)
@@ -19764,6 +19763,26 @@ impl LayoutEngine {
                         .get(*para_index)
                         .map(|para| {
                             preceding_topbottom_band_height_px(para, *control_index, self.dpi)
+                        })
+                        .unwrap_or(0.0);
+                // 자기 문단의 글줄을 나눈 도형은 그 줄 계획과 같은 앵커 줄에 놓인다.
+                let para_y = para_y
+                    + paragraphs
+                        .get(*para_index)
+                        .filter(|para| {
+                            col_content.inline_flow_plans.contains_key(para_index)
+                                && para.controls.get(*control_index).is_some_and(|control| {
+                                    super::float_placement::control_splits_text(para, control)
+                                })
+                        })
+                        .and_then(|para| {
+                            super::float_placement::stored_picture_anchor_delta(
+                                para,
+                                *control_index,
+                                col_area.width,
+                                styles,
+                                self.dpi,
+                            )
                         })
                         .unwrap_or(0.0);
                 let comp = composed.get(*para_index);
