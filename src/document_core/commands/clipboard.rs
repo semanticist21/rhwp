@@ -711,6 +711,7 @@ impl DocumentCore {
             paragraphs: clip_paragraphs,
             plain_text: plain_text.clone(),
             copied_table_text_reflowed: false,
+            from_other_document: false,
         });
 
         super::super::helpers::json_ok_with(&format!("\"text\":\"{}\"", escaped))
@@ -799,6 +800,7 @@ impl DocumentCore {
             paragraphs: clip_paragraphs,
             plain_text: plain_text.clone(),
             copied_table_text_reflowed: false,
+            from_other_document: false,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -858,6 +860,7 @@ impl DocumentCore {
             paragraphs: clip_paragraphs,
             plain_text,
             copied_table_text_reflowed: false,
+            from_other_document: false,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -1018,6 +1021,7 @@ impl DocumentCore {
             paragraphs: vec![clip_para],
             plain_text: plain_text.clone(),
             copied_table_text_reflowed,
+            from_other_document: false,
         });
         // [Task #1161] 새 컨트롤 복사 → cascade 리셋(다음 첫 붙여넣기부터 누적 시작).
         self.paste_cascade_count = 0;
@@ -1205,6 +1209,27 @@ impl DocumentCore {
         // 1. 현재 문단을 캐럿 위치에서 분할
         let right_half =
             self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+
+        // 다른 문서의 조각이 글줄에 놓인 개체로 시작하면 빈 본문 문단은 그 문단 모양을 따른다(HTML 붙이기와 같다).
+        let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        if self
+            .clipboard
+            .as_ref()
+            .is_some_and(|clip| clip.from_other_document)
+            && clip_paras[0]
+                .controls
+                .iter()
+                .any(Control::is_treat_as_char_object)
+            && host.text.is_empty()
+            && right_half.text.is_empty()
+            && right_half.controls.is_empty()
+            && host
+                .controls
+                .iter()
+                .all(|control| matches!(control, Control::SectionDef(_) | Control::ColumnDef(_)))
+        {
+            host.para_shape_id = clip_paras[0].para_shape_id;
+        }
 
         // 2. 왼쪽 절반에 첫 번째 클립보드 문단 병합
         self.document.sections[section_idx].paragraphs[para_idx].merge_from(&clip_paras[0]);
@@ -3244,6 +3269,7 @@ mod nested_cell_paste_reflow_tests {
             }],
             plain_text: text,
             copied_table_text_reflowed: false,
+            from_other_document: false,
         });
 
         core.paste_internal_in_cell_by_path_native(0, 0, &path, 0)

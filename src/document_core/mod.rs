@@ -146,6 +146,8 @@ pub(crate) struct ClipboardData {
     /// The copied control owns renderer text-reflow provenance that must be
     /// inherited by a pasted table clone.
     pub(crate) copied_table_text_reflowed: bool,
+    /// 다른 문서에서 들여온 조각인가.
+    pub(crate) from_other_document: bool,
 }
 
 /// 표 셀 행/열 바꿈 전용 내부 버퍼

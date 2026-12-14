@@ -154,3 +154,35 @@ fn whole_bodies_written_by_hancom_move_to_a_new_document() {
         );
     }
 }
+
+/// 글줄에 놓인 표로 시작하는 조각은 빈 본문에서 제 문단 모양을 지키고, 글이 있는 문단은 그대로 둔다.
+#[test]
+fn a_fragment_starting_with_an_inline_table_brings_its_paragraph_shape_to_an_empty_body() {
+    let mut from = HwpDocument::create_empty();
+    from.create_blank_document_native().unwrap();
+    from.create_table_ex_native(0, 0, 0, 1, 1, true, None, None)
+        .unwrap();
+    from.apply_para_format_native(0, 0, r#"{"alignment":"center"}"#)
+        .unwrap();
+    from.copy_selection_native(0, 0, 0, 0, 1).unwrap();
+    let fragment = from.export_clipboard_native().unwrap();
+    let source = HwpDocument::from_bytes(&fragment).unwrap();
+    for (text, centered) in [("", true), ("앞", false)] {
+        let mut to = blank(text);
+        to.import_clipboard_native(source.document()).unwrap();
+        to.paste_internal_native(0, 0, text.chars().count())
+            .unwrap();
+        let doc = to.document();
+        let paragraph = &doc.sections[0].paragraphs[0];
+        assert!(paragraph
+            .controls
+            .iter()
+            .any(|control| matches!(control, Control::Table(_))));
+        let shape = &doc.doc_info.para_shapes[usize::from(paragraph.para_shape_id)];
+        assert_eq!(
+            shape.alignment == rhwp::model::style::Alignment::Center,
+            centered,
+            "{text:?}"
+        );
+    }
+}

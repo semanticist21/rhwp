@@ -68,6 +68,7 @@ impl DocumentCore {
             paragraphs,
             plain_text,
             copied_table_text_reflowed: false,
+            from_other_document: true,
         });
         Ok(())
     }
