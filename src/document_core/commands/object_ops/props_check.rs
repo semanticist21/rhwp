@@ -48,6 +48,7 @@ const MAX_SKEW: i64 = super::shape::MAX_SKEW_DEGREES as i64;
 
 const VERT_REL_TO: &[&str] = &["Paper", "Page", "Para"];
 const HORZ_REL_TO: &[&str] = &["Paper", "Page", "Column", "Para"];
+const WIDTH_REL_TO: &[&str] = &["Paper", "Page", "Column", "Para", "Absolute"];
 const VERT_ALIGN: &[&str] = &["Top", "Center", "Bottom"];
 const HORZ_ALIGN: &[&str] = &["Left", "Center", "Right", "Inside", "Outside"];
 const TEXT_WRAP: &[&str] = &[
@@ -124,6 +125,7 @@ const BITS6: PropKind = PropKind::Int(0, 0x3F);
 /// `apply_common_obj_attr_from_json`, 캡션은 `apply_shape_caption_props` 가 읽는다.
 pub(crate) const SHAPE_PROPS: &[PropSpec] = &[
     prop("width", U32),
+    prop("widthRelTo", PropKind::Enum(WIDTH_REL_TO)),
     prop("height", U32),
     prop("restoreStoredZero", PropKind::Bool),
     prop("treatAsChar", PropKind::Bool),

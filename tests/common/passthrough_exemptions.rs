@@ -5,6 +5,12 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "commands/paragraph_block/import/clipboard.rs",
+        "import_clipboard_native",
+        Exempt::DelegatesTo("import_detached_paragraphs"),
+        "본문은 두고 내부 클립보드만 바꾼다. 조각이 쓰는 자원은 공통 경로가 문서 정보에 더하며 DocInfo 원문을 비운다.",
+    ),
+    (
         "commands/tracked_review.rs",
         "decide_text_change",
         Exempt::DelegatesTo("decide_change"),

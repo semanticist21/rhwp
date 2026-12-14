@@ -36,6 +36,7 @@ pub(super) fn frame(
 ) -> Option<ReflowPictureCellFrame> {
     let published = paragraphs.iter().any(|para| para.layout_float_band);
     let mut pushed = false;
+    let mut shape_splits = false;
     let mut pictures = Vec::new();
     let mut origins = Vec::with_capacity(paragraphs.len());
     // 앞 문단 아래 간격까지의 끝, 마지막 줄 위치, 내용 끝(HWPUNIT).
@@ -88,6 +89,7 @@ pub(super) fn frame(
             }
             hosts = true;
             split |= splits;
+            shape_splits |= splits && matches!(control, Control::Shape(_));
             let anchor_row = anchor_row(
                 para,
                 *para.control_utf16_positions().get(control_index)?,
@@ -198,6 +200,10 @@ pub(super) fn frame(
                 .checked_add(last.line_spacing)?
         }
         .checked_add(after)?;
+    }
+    // 저장한 줄이 자리차지 도형 아래로 내려가 있지 않으면 줄 높이를 따로 더하는 기존 개체 쌓기가 자리를 정한다.
+    if shape_splits && !published && !pushed {
+        return None;
     }
     (published || pushed || !pictures.is_empty()).then(|| ReflowPictureCellFrame {
         pictures,

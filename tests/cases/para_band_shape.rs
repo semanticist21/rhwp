@@ -219,6 +219,8 @@ fn first_character_under_a_cell_band_reports_the_grown_cell() {
             .unwrap(),
     );
     assert_eq!(typed["cellFlowChanged"], true);
+    // 칸이 자랐다고 알리면 앱은 미룬 쪽 나눔을 바로 마친다.
+    doc.flush_deferred_pagination().unwrap();
     assert!((caret(&doc) - empty - 4.0).abs() < 0.2);
 }
 
@@ -227,7 +229,8 @@ fn first_character_under_a_cell_band_reports_the_grown_cell() {
 fn master_page_band_sits_on_its_paragraph_and_pushes_the_text() {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
-    doc.create_master_page_native(0, "{}").unwrap();
+    doc.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
     let root = rhwp::document_core::MASTER_PAGE_ROOT_PARA;
     let path = [(0, 0, 0)];
     doc.insert_text_in_cell_by_path(0, root, &path, 0, "바탕")
