@@ -541,3 +541,84 @@ fn hancom_pie_slices_render_in_distinct_colors() {
     core.insert_chart_native(0, 0, 0, "pie", "", "").unwrap();
     assert!(colors(&core).len() >= 4, "{:?}", colors(&core));
 }
+
+/// 한컴 갤러리의 나머지 2차원 종류. 넣은 차트는 한컴 원본과 같은 묶는 방식·모양을 갖고,
+/// HWP·HWPX 로 저장해 다시 열어도 종류와 값이 남으며 쪽에 그려진다.
+#[test]
+fn insert_chart_variants_keep_their_kind_and_data() {
+    for (kind, plot, mark) in [
+        ("bar-stacked", "bar", r#"grouping val="stacked""#),
+        ("bar-percent", "bar", r#"grouping val="percentStacked""#),
+        ("column-stacked", "bar", r#"grouping val="stacked""#),
+        ("column-percent", "bar", r#"grouping val="percentStacked""#),
+        ("line-stacked", "line", r#"grouping val="stacked""#),
+        ("line-percent", "line", r#"grouping val="percentStacked""#),
+        ("line-marker", "line", r#"<c:marker val="1"/>"#),
+        ("line-marker-stacked", "line", r#"grouping val="stacked""#),
+        ("pie-exploded", "pie", "<c:explosion"),
+        ("pie-of-pie", "ofPie", r#"ofPieType val="pie""#),
+        ("pie-of-bar", "ofPie", r#"ofPieType val="bar""#),
+        (
+            "scatter-smooth-marker",
+            "scatter",
+            r#"scatterStyle val="smoothMarker""#,
+        ),
+        ("scatter-smooth", "scatter", r#"scatterStyle val="smooth""#),
+        (
+            "scatter-line-marker",
+            "scatter",
+            r#"scatterStyle val="lineMarker""#,
+        ),
+        ("scatter-line", "scatter", r#"scatterStyle val="line""#),
+        ("stock-hlc", "stock", "<c:hiLowLines"),
+        ("stock-ohlc", "stock", "<c:upDownBars"),
+    ] {
+        let mut core = blank();
+        let empty = core.render_page_svg_native(0).unwrap();
+        let result = json(&core.insert_chart_native(0, 0, 0, kind, "", "").unwrap());
+        assert_eq!(result["ok"], true, "{kind}: {result}");
+        assert_hancom_frame(oles(&core.document().sections[0].paragraphs)[0]);
+        assert_ne!(core.render_page_svg_native(0).unwrap(), empty, "{kind}");
+        let xml = core
+            .document()
+            .bin_data_content
+            .iter()
+            .find_map(|content| {
+                rhwp::parser::ole_container::parse_ole_container(&content.data.load())
+                    .and_then(|ole| ole.ooxml_chart)
+            })
+            .map(|xml| String::from_utf8(xml).unwrap())
+            .unwrap();
+        assert!(xml.contains(mark), "{kind}: {mark}");
+        let value = data(&core, 0);
+        assert_eq!(value["plot"], plot, "{kind}");
+        for reopened in [reopen_hwp(&core), reopen_hwpx(&core)] {
+            let again = data(&reopened, 0);
+            assert_eq!(again["plot"], plot, "{kind}");
+            assert_eq!(again["series"], value["series"], "{kind}");
+        }
+        // 표에서 읽은 데이터도 받아 저장소에 쓴다.
+        let edits = serde_json::json!({
+            "structure": true,
+            "labels": ["1", "2"],
+            "series": (1..=value["series"].as_array().unwrap().len())
+                .map(|n| serde_json::json!({
+                    "name": format!("열 {n}"),
+                    "values": [format!("{n}"), format!("{}", n * 10)],
+                }))
+                .collect::<Vec<_>>(),
+        });
+        let mut core = blank();
+        let result = json(
+            &core
+                .insert_chart_native(0, 0, 0, kind, &edits.to_string(), "")
+                .unwrap(),
+        );
+        assert_eq!(result["ok"], true, "{kind}: {result}");
+        for reopened in [reopen_hwp(&core), reopen_hwpx(&core)] {
+            let again = data(&reopened, 0);
+            assert_eq!(again["plot"], plot, "{kind}");
+            assert_eq!(again["series"], edits["series"], "{kind}");
+        }
+    }
+}

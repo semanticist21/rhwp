@@ -8312,6 +8312,9 @@ impl HwpDocument {
     /// 본문 문단의 글자 자리에 한컴 12.30 차트 만들기와 같은 차트를 넣는다.
     ///
     /// `chart_type`: `bar`(기본, 빈 문자열)·`column`·`line`·`area`·`pie`·`scatter`·`radar`.
+    /// 변형: `bar`·`column`에 `-stacked`·`-percent`, `line`에 `-stacked`·`-percent`·`-marker`·`-marker-stacked`,
+    /// `pie-exploded`·`pie-of-pie`·`pie-of-bar`, `scatter`에 `-smooth-marker`·`-smooth`·`-line-marker`·`-line`,
+    /// `stock-hlc`·`stock-ohlc`.
     /// `data_json`: 비우면 한컴 기본 데이터, 주면 `setChartData` 와 같은 편집 JSON.
     /// `options_json`: `{"width":HWPUNIT,"height":HWPUNIT}` 또는 빈 문자열.
     /// 반환: `{"ok":true,"paraIdx":N,"controlIdx":N,"chartIndex":N}` — 데이터를 받을 수 없으면

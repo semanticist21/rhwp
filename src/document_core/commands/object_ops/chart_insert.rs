@@ -39,7 +39,7 @@ const DEFAULT_HEIGHT: u32 = 18750;
 const CHART_ID_BASE: u16 = 60000;
 const OOXML_STREAM: &str = "OOXMLChartContents";
 
-/// 종류별 한컴 원본 OLE 저장소(CFB, raw deflate). 한컴 12.30 갤러리의 각 묶음 첫 차트다.
+/// 종류별 한컴 원본 OLE 저장소(CFB, raw deflate). 앞 일곱은 한컴 12.30 갤러리의 각 묶음 첫 차트다.
 const TEMPLATES: &[(&str, &[u8])] = &[
     // 가로 막대형(묶은 가로 막대) — 차트 만들기의 기본
     ("bar", include_bytes!("chart_templates/bar.ole.deflate")),
@@ -58,6 +58,81 @@ const TEMPLATES: &[(&str, &[u8])] = &[
     ),
     // 방사형
     ("radar", include_bytes!("chart_templates/radar.ole.deflate")),
+    // 아래는 한컴 2022 저장본(`samples/chart`)의 저장소에서 미리 보기 그림(OlePres)만 비운 원본이다.
+    // 누적·100% 기준 누적 가로 막대형
+    (
+        "bar-stacked",
+        include_bytes!("chart_templates/bar-stacked.ole.deflate"),
+    ),
+    (
+        "bar-percent",
+        include_bytes!("chart_templates/bar-percent.ole.deflate"),
+    ),
+    // 누적·100% 기준 누적 세로 막대형
+    (
+        "column-stacked",
+        include_bytes!("chart_templates/column-stacked.ole.deflate"),
+    ),
+    (
+        "column-percent",
+        include_bytes!("chart_templates/column-percent.ole.deflate"),
+    ),
+    // 누적·100% 기준 누적·표식이 있는·표식이 있는 누적 꺾은선형
+    (
+        "line-stacked",
+        include_bytes!("chart_templates/line-stacked.ole.deflate"),
+    ),
+    (
+        "line-percent",
+        include_bytes!("chart_templates/line-percent.ole.deflate"),
+    ),
+    (
+        "line-marker",
+        include_bytes!("chart_templates/line-marker.ole.deflate"),
+    ),
+    (
+        "line-marker-stacked",
+        include_bytes!("chart_templates/line-marker-stacked.ole.deflate"),
+    ),
+    // 쪼개진 원형·원형 대 원형·원형 대 가로 막대형
+    (
+        "pie-exploded",
+        include_bytes!("chart_templates/pie-exploded.ole.deflate"),
+    ),
+    (
+        "pie-of-pie",
+        include_bytes!("chart_templates/pie-of-pie.ole.deflate"),
+    ),
+    (
+        "pie-of-bar",
+        include_bytes!("chart_templates/pie-of-bar.ole.deflate"),
+    ),
+    // 곡선 및 표식·곡선·직선 및 표식·직선이 있는 분산형
+    (
+        "scatter-smooth-marker",
+        include_bytes!("chart_templates/scatter-smooth-marker.ole.deflate"),
+    ),
+    (
+        "scatter-smooth",
+        include_bytes!("chart_templates/scatter-smooth.ole.deflate"),
+    ),
+    (
+        "scatter-line-marker",
+        include_bytes!("chart_templates/scatter-line-marker.ole.deflate"),
+    ),
+    (
+        "scatter-line",
+        include_bytes!("chart_templates/scatter-line.ole.deflate"),
+    ),
+    // 고가-저가-종가·시가-고가-저가-종가
+    (
+        "stock-hlc",
+        include_bytes!("chart_templates/stock-hlc.ole.deflate"),
+    ),
+    (
+        "stock-ohlc",
+        include_bytes!("chart_templates/stock-ohlc.ole.deflate"),
+    ),
 ];
 
 fn template_cfb(kind: &str) -> Result<Vec<u8>, HwpError> {
@@ -122,7 +197,7 @@ fn chart_payload(
 impl DocumentCore {
     /// 본문 문단의 글자 자리에 한컴 차트 만들기와 같은 차트를 넣는다.
     ///
-    /// `chart_type`: `bar`(기본)·`column`·`line`·`area`·`pie`·`scatter`·`radar`.
+    /// `chart_type`: `bar`(기본)·`column`·`line`·`area`·`pie`·`scatter`·`radar`와 그 변형(`bar-stacked` 등 [`TEMPLATES`]).
     /// `data_json`: 비우면 한컴 기본 데이터, 주면 `setChartData` 와 같은 편집 JSON
     /// (`{"structure":true,"labels":[…],"series":[{"name":…,"values":[…]}]}`).
     /// `options_json`: `{"width":HWPUNIT,"height":HWPUNIT}` (생략 가능).
