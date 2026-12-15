@@ -1332,26 +1332,25 @@ impl DocumentCore {
         if clip_count == 1 && clip_paras[0].controls.is_empty() && !before_object {
             let clip_text = clip_paras[0].text.clone();
             let new_chars = clip_text.chars().count();
-            let char_offset = match caret {
-                CellCaret::Text(offset) => {
-                    cell_paras[cell_para_idx].insert_text_from_paragraph(offset, &clip_paras[0]);
-                    offset
-                }
+            // 글자 자리도 논리 자리처럼 친 글과 같은 누름틀 규칙으로 넣는다. 빈 누름틀 끝 슬롯
+            // 뒤에 날 글을 넣으면 범위만 그 글을 덮어 뒤 개체가 누름틀 시작 자리로 읽힌다.
+            let (char_offset, logical) = match caret {
+                CellCaret::Text(offset) => (offset, None),
                 CellCaret::Logical(logical) => {
                     // 개체 바로 뒤 논리 자리면 그 개체 뒤에 넣는다.
                     let (offset, _) = caret_text_offset(&cell_paras[cell_para_idx], logical)?;
-                    super::text_editing::insert_body_text_with_field_affinity(
-                        &mut cell_paras[cell_para_idx],
-                        None,
-                        0,
-                        0,
-                        offset,
-                        Some(logical),
-                        &clip_paras[0],
-                    );
-                    offset
+                    (offset, Some(logical))
                 }
             };
+            super::text_editing::insert_body_text_with_field_affinity(
+                &mut cell_paras[cell_para_idx],
+                None,
+                0,
+                0,
+                char_offset,
+                logical,
+                &clip_paras[0],
+            );
 
             let clip_char_shapes = clip_paras[0].char_shapes.clone();
             let clip_char_offsets = clip_paras[0].char_offsets.clone();
