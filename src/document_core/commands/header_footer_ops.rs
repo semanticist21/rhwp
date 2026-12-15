@@ -6,6 +6,7 @@ use super::clipboard::{
 use super::formatting::{
     char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta,
 };
+use super::text_editing::{delete_logical_cell_range, logical_boundary};
 use crate::document_core::helpers::{
     build_tab_def_from_json, json_has_border_keys, json_has_tab_keys, logical_to_text_offset,
     navigable_text_len, parse_char_shape_mods, parse_json_i16_array, parse_para_shape_mods,
@@ -672,17 +673,19 @@ impl DocumentCore {
         {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
 
-            // 끝 문단의 선택 뒤 suffix를 서식·인라인 컨트롤과 함께 보존한다.
-            let suffix = {
-                let mut end_snapshot = paragraphs[end_para].clone();
-                end_snapshot.split_at(end_offset)
-            };
-
-            // 시작 문단은 선택 앞 prefix만 남긴다. 다문단이면 선택에 포함된 나머지
-            // 문단을 제거하고 이 prefix가 결과의 첫 문단을 소유한다.
-            let _discarded_tail = paragraphs[start_para].split_at(start_offset);
-            if end_para > start_para {
-                paragraphs.drain((start_para + 1)..=end_para);
+            // 본문·칸 논리 지우기와 같은 경계로 지운다. 글이 있는 문단의 논리 끝에서 시작한 범위는
+            // 그 끝 개체를 남기고 거기서 끝난 범위는 담으며, 개체만 든 빈 문단의 0은 개체 앞이다.
+            if (start_para, start_offset) != (end_para, end_offset) {
+                let start = logical_boundary(&paragraphs[start_para], start_offset);
+                let end = logical_boundary(&paragraphs[end_para], end_offset);
+                delete_logical_cell_range(
+                    paragraphs,
+                    start_para,
+                    start,
+                    end_para,
+                    end,
+                    (start_offset, end_offset),
+                );
             }
 
             // 새 글은 남은 글과 개체 뒤에 넣는다.
@@ -690,9 +693,12 @@ impl DocumentCore {
                 logical_to_text_offset(&paragraphs[start_para], start_offset);
             paragraphs[start_para].insert_text_at_caret(text_offset, lines[0], after_object);
             let mut result_para = start_para;
+            let first_end = start_offset + lines[0].chars().count();
             if lines.len() == 1 {
-                cursor_offset = start_offset + lines[0].chars().count();
+                cursor_offset = first_end;
             } else {
+                // 선택 뒤 글과 개체는 마지막 줄 문단으로 옮긴다.
+                let suffix = paragraphs[start_para].split_at(first_end);
                 for line in lines.iter().skip(1) {
                     let mut next = Paragraph::new_empty_like(&paragraphs[result_para]);
                     next.insert_text_at(0, line);
@@ -700,8 +706,8 @@ impl DocumentCore {
                     paragraphs.insert(result_para, next);
                 }
                 cursor_offset = lines.last().map(|line| line.chars().count()).unwrap_or(0);
+                paragraphs[result_para].merge_from(&suffix);
             }
-            paragraphs[result_para].merge_from(&suffix);
             cursor_para = result_para;
         }
 

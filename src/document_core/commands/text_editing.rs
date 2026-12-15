@@ -288,9 +288,9 @@ fn delete_paragraph_slots(
     }
 }
 
-/// 셀 문단 목록에서 경계 [start, end)를 본문 지우기와 같은 차례로 지운다. 끝 문단 앞부분, 가운데
+/// 셀·머리말 문단 목록에서 경계 [start, end)를 본문 지우기와 같은 차례로 지운다. 끝 문단 앞부분, 가운데
 /// 문단, 첫 문단 뒷부분을 지우고 두 끝 문단을 합친다. 각주·미주를 지웠으면 참이다.
-fn delete_logical_cell_range(
+pub(super) fn delete_logical_cell_range(
     paragraphs: &mut Vec<Paragraph>,
     start_para: usize,
     start: (usize, usize),
