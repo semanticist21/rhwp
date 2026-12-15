@@ -2004,17 +2004,6 @@ impl Paragraph {
         self.insert_text_at_caret(char_offset, new_text, false)
     }
 
-    /// 문단에서 복사한 텍스트는 개별 묶음 빈칸의 표기도 함께 옮긴다.
-    pub(crate) fn insert_text_from_paragraph(
-        &mut self,
-        char_offset: usize,
-        source: &Paragraph,
-    ) -> usize {
-        let inserted_at = self.insert_text_at(char_offset, &source.text);
-        self.inherit_inserted_text_controls(source, inserted_at);
-        inserted_at
-    }
-
     /// 삽입 방식과 무관하게 복사한 묶음 빈칸의 원본 제어 슬롯을 함께 옮긴다.
     pub(crate) fn inherit_inserted_text_controls(
         &mut self,

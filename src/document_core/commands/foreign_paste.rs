@@ -170,8 +170,17 @@ impl crate::document_core::DocumentCore {
             let char_offsets = foreign_paras[0].char_offsets.clone();
             let new_chars = text.chars().count();
 
-            self.document.sections[section_idx].paragraphs[para_idx]
-                .insert_text_from_paragraph(char_offset, &foreign_paras[0]);
+            // 친 글과 같은 누름틀 규칙으로 넣는다. 빈 누름틀 끝 슬롯 뒤에 날 글을 넣으면 범위만
+            // 그 글을 덮어 뒤 개체가 누름틀 시작 자리로 읽힌다.
+            super::text_editing::insert_body_text_with_field_affinity(
+                &mut self.document.sections[section_idx].paragraphs[para_idx],
+                self.active_field.as_ref(),
+                section_idx,
+                para_idx,
+                char_offset,
+                None,
+                &foreign_paras[0],
+            );
             self.apply_clipboard_char_shapes(
                 section_idx,
                 para_idx,
