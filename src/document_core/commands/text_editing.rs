@@ -123,12 +123,15 @@ fn remove_controls_and_text(
     );
 }
 
-/// 논리 캐럿 자리를 지우기 경계(글자 자리, 그 자리에서 지나온 개체 수)로 바꾼다. 문단의 논리 끝은
-/// 그 자리 개체를 모두 지난 경계다. 그래서 논리 끝에서 끝나는 범위는 문단 끝 개체를 담고, 거기서
-/// 시작하는 범위는 담지 않는다.
-fn logical_boundary(para: &Paragraph, logical: usize) -> (usize, usize) {
+/// 범위 경계의 논리 캐럿을 (글자 자리, 그 자리에서 지나온 개체 수)로 바꾼다. 본문·셀의 지우기와 복사가
+/// 시작과 끝 모두 이 규칙을 쓴다. 글이 있는 문단의 논리 끝은 그 자리 개체를 모두 지난 경계라, 거기서
+/// 끝나는 범위는 문단 끝 개체를 담고 거기서 시작하는 범위는 담지 않는다. 논리 끝이 0인 문단(떠 있는
+/// 표·그림·글상자만 든 빈 문단)의 0은 문단 처음이기도 해서 개체 앞 경계다. 그래서 그 앞 문단 끝의 문단
+/// 나누기만 지우면 개체가 남고(문단 합치기와 같다), 문단을 통째로 고르면 함께 지운다.
+pub(super) fn logical_boundary(para: &Paragraph, logical: usize) -> (usize, usize) {
     let (text, passed) = logical_to_text_slot(para, logical);
-    if logical >= logical_paragraph_length(para) {
+    let end = logical_paragraph_length(para);
+    if end > 0 && logical >= end {
         (text, ALL_OBJECTS)
     } else {
         (text, passed)
@@ -5323,14 +5326,9 @@ impl DocumentCore {
         }
         // 맞붙은 개체 사이 경계는 그 사이에서 자른다(한/글 12.30: 두 각주 사이에서 시작한
         // 선택을 오려 두면 뒤 각주만 빠진다).
-        let start = para(start_para).map_or((start_logical, 0), |p| {
-            logical_to_text_slot(p, start_logical)
-        });
-        let mut end =
-            para(end_para).map_or((end_logical, 0), |p| logical_to_text_slot(p, end_logical));
-        if para(end_para).is_some_and(|p| end_logical >= logical_paragraph_length(p)) {
-            end.1 = ALL_OBJECTS;
-        }
+        let start =
+            para(start_para).map_or((start_logical, 0), |p| logical_boundary(p, start_logical));
+        let end = para(end_para).map_or((end_logical, 0), |p| logical_boundary(p, end_logical));
         self.delete_range_with_boundaries(
             section_idx,
             start_para,

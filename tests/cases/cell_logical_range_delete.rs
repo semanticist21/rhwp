@@ -487,6 +487,201 @@ fn hidden_comment_in_cell_range() {
 }
 
 /// 가운데 문단과 함께 지운 각주 뒤 번호를 한/글처럼 다시 매긴다. 누름틀이 든 가운데 문단도 통째로 지운다.
+/// 칸 문단 [떠 있는 `kind`만 든 빈 문단, "다라"].
+fn objects_only_first_paragraph(nested: bool, kind: Kind) -> (DocumentCore, usize, Vec<Step>) {
+    let (mut core, parent, path) = cell_document(nested);
+    ok(&core
+        .insert_text_in_cell_by_path(0, parent, &at(&path, 0), 0, "다라")
+        .unwrap());
+    if matches!(kind, Kind::Table) {
+        // 빈 앞 조각 자리를 표 문단으로 바꾸고 글은 다음 문단으로 보낸다.
+        ok(&core
+            .create_table_in_cell_by_path_native(
+                0,
+                parent,
+                &at(&path, 0),
+                0,
+                1,
+                1,
+                None,
+                None,
+                false,
+            )
+            .unwrap());
+    } else {
+        ok(&core
+            .split_paragraph_in_cell_by_path(0, parent, &at(&path, 0), 0, None)
+            .unwrap());
+        insert(&mut core, parent, &path, 0, 0, kind);
+    }
+    assert_eq!(
+        snapshot(cell_paragraphs(&core, parent, &path)),
+        [kind.token(), "다라"],
+        "{kind:?} 중첩={nested} 준비"
+    );
+    (core, parent, path)
+}
+
+/// 논리 끝이 0인 칸 문단(떠 있는 표·그림만 든 빈 문단)은 0이 문단 처음이기도 해서, 거기서 시작한
+/// 범위는 처음을 따라 그 개체를 지운다(앱: 칸 안 표 문단 0 → 다음 문단 1 지우기·오리기).
+#[test]
+fn range_from_an_objects_only_cell_paragraph_takes_its_object() {
+    for nested in [false, true] {
+        for kind in [Kind::Table, Kind::Picture] {
+            let (mut core, parent, path) = objects_only_first_paragraph(nested, kind);
+            ok(&core
+                .delete_range_in_cell_logical_by_path(0, parent, &path, 0, 0, 1, 1)
+                .unwrap());
+            let label = format!("{kind:?} 중첩={nested}");
+            assert_saved(&core, parent, &path, &["라".to_owned()], &label);
+        }
+    }
+}
+
+/// 본문 문단에 바로 놓인 (표, 도형, 그림) 수. 칸 안 원본 개체는 세지 않는다.
+fn body_objects(core: &DocumentCore) -> (usize, usize, usize) {
+    let controls = || {
+        core.document().sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+    };
+    (
+        controls()
+            .filter(|c| matches!(c, Control::Table(_)))
+            .count(),
+        controls()
+            .filter(|c| matches!(c, Control::Shape(_)))
+            .count(),
+        controls()
+            .filter(|c| matches!(c, Control::Picture(_)))
+            .count(),
+    )
+}
+
+/// 복사한 칸 범위를 본문 첫 문단 끝에 붙인 뒤 본문 개체 수가 `want`인가(저장 후 다시 열어도).
+fn assert_pasted(core: &mut DocumentCore, want: (usize, usize, usize), label: &str) {
+    ok(&core.paste_internal_native(0, 0, 1).unwrap());
+    assert_eq!(body_objects(core), want, "{label}");
+    for (format, bytes) in [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(body_objects(&reopened), want, "{label} {format} 다시 열기");
+    }
+}
+
+/// 셀 논리 복사도 지우기와 같은 시작 경계다. 글이 있는 문단의 논리 끝에서 시작하면 그 문단 끝 개체를
+/// 담지 않고(오리기가 지우지 않은 개체를 겹쳐 붙이지 않는다), 논리 끝이 0인 표만 든 빈 문단에서는
+/// 처음을 따라 표를 담는다. 본문 첫 문단 끝에 붙여 본문에 놓인 개체를 센다.
+#[test]
+fn cell_copy_takes_objects_by_the_delete_start_boundary() {
+    for nested in [false, true] {
+        let cases = [
+            // "가나다" 끝의 떠 있는 글상자는 [가나다 끝, 라마 의 마 앞] 에 들지 않는다. 표는 칸을 품은 표 하나.
+            (
+                "글상자 앞 논리 끝에서",
+                build(nested, &["가나다", "라마"], &[(0, 3, Kind::TextBox)]),
+                (0, 3, 1, 1),
+                (1, 0, 0),
+            ),
+            (
+                "표만 든 빈 문단 처음에서",
+                objects_only_first_paragraph(nested, Kind::Table),
+                (0, 0, 1, 1),
+                (2, 0, 0),
+            ),
+        ];
+        for (case, (mut core, parent, path), (sp, so, ep, eo), want) in cases {
+            ok(&core
+                .copy_selection_in_cell_by_path_logical_native(0, parent, &path, sp, so, ep, eo)
+                .unwrap());
+            assert_pasted(&mut core, want, &format!("{case} 중첩={nested}"));
+        }
+    }
+}
+
+/// 칸 문단 ["가", 떠 있는 `kind`만 든 빈 문단, "나"].
+fn float_between(nested: bool, kind: Kind) -> (DocumentCore, usize, Vec<Step>) {
+    let (core, parent, path) = if matches!(kind, Kind::Table) {
+        let (mut core, parent, path) = build(nested, &["가", "나"], &[]);
+        // 칸 표 만들기는 "나" 앞 빈 조각 자리를 표 문단으로 바꾸고 "나"를 다음 문단으로 보낸다.
+        ok(&core
+            .create_table_in_cell_by_path_native(
+                0,
+                parent,
+                &at(&path, 1),
+                0,
+                1,
+                1,
+                None,
+                None,
+                false,
+            )
+            .unwrap());
+        (core, parent, path)
+    } else {
+        build(nested, &["가", "", "나"], &[(1, 0, kind)])
+    };
+    assert_eq!(
+        snapshot(cell_paragraphs(&core, parent, &path)),
+        ["가", kind.token(), "나"],
+        "{kind:?} 중첩={nested} 준비"
+    );
+    (core, parent, path)
+}
+
+/// 개체만 든 빈 칸 문단 앞의 문단 나누기만 고른 범위는 문단 합치기처럼 개체를 남기고 복사하지 않는다.
+/// 그 문단을 통째로 고르면 개체도 지우고 복사한다. 논리 끝이 0인 문단의 0은 개체 앞 경계다.
+#[test]
+fn a_range_ending_at_an_objects_only_cell_paragraph_leaves_its_object() {
+    for nested in [false, true] {
+        for kind in [Kind::Table, Kind::Picture, Kind::TextBox] {
+            let t = kind.token();
+            // 붙인 뒤 본문 개체 수. 칸을 품은 표 하나에 복사한 개체가 더해진다.
+            let copied = match kind {
+                Kind::Table => (2, 0, 0),
+                Kind::TextBox => (1, 1, 0),
+                _ => (1, 0, 1),
+            };
+            let cases = [
+                (
+                    "가 끝에서 다음 문단 처음까지",
+                    (0, 1, 1, 0),
+                    vec![format!("가{t}"), "나".to_owned()],
+                    (1, 0, 0),
+                ),
+                (
+                    "가 처음에서 다음 문단 처음까지",
+                    (0, 0, 1, 0),
+                    vec![t.to_owned(), "나".to_owned()],
+                    (1, 0, 0),
+                ),
+                (
+                    "가 끝에서 나 처음까지",
+                    (0, 1, 2, 0),
+                    vec!["가나".to_owned()],
+                    copied,
+                ),
+            ];
+            for (case, (sp, so, ep, eo), rows, pasted) in cases {
+                let label = format!("{kind:?} 중첩={nested} {case}");
+                let (mut core, parent, path) = float_between(nested, kind);
+                ok(&core
+                    .delete_range_in_cell_logical_by_path(0, parent, &path, sp, so, ep, eo)
+                    .unwrap());
+                assert_saved(&core, parent, &path, &rows, &label);
+                let (mut core, parent, path) = float_between(nested, kind);
+                ok(&core
+                    .copy_selection_in_cell_by_path_logical_native(0, parent, &path, sp, so, ep, eo)
+                    .unwrap());
+                assert_pasted(&mut core, pasted, &format!("{label} 복사"));
+            }
+        }
+    }
+}
+
 #[test]
 fn drained_middle_paragraphs_renumber_notes_and_drop_fields() {
     for nested in [false, true] {

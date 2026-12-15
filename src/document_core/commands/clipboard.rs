@@ -3,8 +3,9 @@
 use super::super::helpers::{
     border_line_type_to_u8_val, clipboard_color_to_css, clipboard_escape_html,
     detect_clipboard_image_mime, get_textbox_from_shape, logical_paragraph_length,
-    logical_to_text_offset, logical_to_text_slot, utf16_pos_to_char_idx,
+    logical_to_text_offset, utf16_pos_to_char_idx,
 };
+use super::text_editing::logical_boundary;
 use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{Control, FieldType};
@@ -345,8 +346,10 @@ fn clip_paragraph_caret_range_for_clipboard(
     let mut clipped = source.clone();
     drop_fixed_controls_after(&mut clipped, end);
     let end_logical = text_to_split_logical_slot(&clipped, end, end_passed);
-    // 문단 끝 개체까지 담는 끝이면 자를 것이 없다.
-    if end_logical < text_to_split_logical_offset(&clipped, text_len, true) {
+    // 글 끝에서 그 자리 개체를 모두 지난 끝이면 문단 끝 개체까지 담아 자를 것이 없다. 그 밖의 끝은
+    // 그 자리에 남은 떠 있는 개체도 잘라 낸다(글이 없는 문단의 0처럼 개체 앞 끝). `split_at`은 나누는
+    // 자리의 개체를 뒤 조각으로 보낸다.
+    if !(end >= text_len && end_passed == ALL_OBJECTS) {
         let _ = clipped.split_at(end_logical);
     }
     if start == 0 && !start_after_control {
@@ -602,28 +605,26 @@ impl DocumentCore {
                     }
                     selected.push(fragment);
                 } else {
-                    let start = logical_to_text_slot(paragraph, from);
-                    let mut end = logical_to_text_slot(paragraph, to);
-                    if to == logical_paragraph_length(paragraph) {
-                        end.1 = ALL_OBJECTS;
-                    }
+                    // 범위가 다음 문단으로 이어지면 이 문단 끝 개체까지 담는다.
+                    let end = if index == end_para_idx {
+                        logical_boundary(paragraph, to)
+                    } else {
+                        (paragraph.text.chars().count(), ALL_OBJECTS)
+                    };
                     selected.push(clip_paragraph_caret_range_for_clipboard(
-                        paragraph, start, end,
+                        paragraph,
+                        logical_boundary(paragraph, from),
+                        end,
                     ));
                 }
             }
             return Ok(self.store_clipboard(selected));
         }
-        let start = para(start_para_idx).map_or((start_logical, 0), |p| {
-            logical_to_text_slot(p, start_logical)
-        });
-        let mut end =
-            para(end_para_idx).map_or((end_logical, 0), |p| logical_to_text_slot(p, end_logical));
-        // 문단 논리 끝에서 끝나면 copySelection 처럼 문단 끝에 붙은 개체(글자처럼 취급하지
-        // 않는 도형·그림·표 등)도 담는다. 이 개체들은 논리 오프셋에 칸이 없다.
-        if para(end_para_idx).is_some_and(|p| end_logical >= logical_paragraph_length(p)) {
-            end.1 = ALL_OBJECTS;
-        }
+        // 지우기와 같은 경계다. 문단 끝에 붙은 개체(글자처럼 취급하지 않는 도형·그림·표 등)는 논리
+        // 오프셋에 칸이 없어 경계 규칙이 담을지 정한다.
+        let start =
+            para(start_para_idx).map_or((start_logical, 0), |p| logical_boundary(p, start_logical));
+        let end = para(end_para_idx).map_or((end_logical, 0), |p| logical_boundary(p, end_logical));
         self.copy_selection_range(section_idx, start_para_idx, start, end_para_idx, end)
     }
 
@@ -913,14 +914,16 @@ impl DocumentCore {
                     "복사할 논리 범위가 올바르지 않습니다".into(),
                 ));
             }
-            let mut end = logical_to_text_slot(para, to);
-            // 문단 끝에서 끝나면 글자 자리 복사처럼 끝에 붙은 개체도 담는다.
-            if to == length {
-                end.1 = ALL_OBJECTS;
-            }
+            // 본문·셀 지우기와 같은 경계라 오리기가 지우기와 다른 개체를 담지 않는다. 범위가 다음
+            // 문단으로 이어지면 이 문단 끝 개체까지 담는다.
+            let end = if cell_para_idx == end_cell_para_idx {
+                logical_boundary(para, to)
+            } else {
+                (para.text.chars().count(), ALL_OBJECTS)
+            };
             clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
                 para,
-                logical_to_text_slot(para, from),
+                logical_boundary(para, from),
                 end,
             ));
         }

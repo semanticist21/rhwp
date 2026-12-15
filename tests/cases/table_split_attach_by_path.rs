@@ -263,7 +263,8 @@ fn pasted_nested_table_moves_by_its_offset_after_split_and_attach() {
     let shrink = serde_json::to_string(&shrink).unwrap();
     d.resize_table_cells_by_cell_path_native(0, 1, &[(0, 0, 0)], &shrink)
         .unwrap();
-    d.copy_selection_logical_native(0, 1, 0, 2, 0).unwrap();
+    // 논리 축에서 표만 든 문단의 0은 개체 앞 경계라 끝 문단 표가 빠진다. 글자 자리 복사로 두 표를 담는다.
+    d.copy_selection_native(0, 1, 0, 2, 0).unwrap();
     d.paste_internal_in_cell_native(0, 2, 0, 0, 0, 0).unwrap();
     let para = 2;
     let path = [(0, 0, 0), (0, 0, 0)];
