@@ -4080,9 +4080,33 @@ impl Paragraph {
             }
 
             let order = |slot: Slot| gap.iter().position(|&s| s == slot);
+            let object = |slot: &Slot| {
+                matches!(slot, Slot::Control(ci) if !super::border_paint::is_cell_frame_paint(&self.controls[*ci]) && !self.controls[*ci].is_floating_object() && matches!(
+                    self.controls[*ci],
+                    Control::Shape(_)
+                        | Control::Table(_)
+                        | Control::Picture(_)
+                        | Control::Equation(_)
+                        | Control::Form(_)
+                        | Control::Footnote(_)
+                        | Control::Endnote(_)
+                        | Control::AutoNumber(_)
+                ))
+            };
+            // 개체 뒤 캐럿의 새 글자는 그 갭의 마지막 개체 뒤에 둔다. 개체 앞의 빈 누름틀이
+            // 글자를 품어 개체 앞으로 끌어오지 않는다(`active` 누름틀은 그대로 이긴다).
+            let lowest = if after_inline_control && next_control.is_none() && char_offset <= len {
+                gap.iter().rposition(object).map_or(0, |p| p + 1)
+            } else {
+                0
+            };
             let first_empty = (ranges.iter().enumerate())
                 .filter(|(_, r)| absorb_empty && empty_here(r) && Some(r.control_idx) != active)
-                .filter_map(|(ri, r)| order(Slot::Control(r.control_idx)).map(|p| (p, ri)))
+                .filter_map(|(ri, r)| {
+                    order(Slot::Control(r.control_idx))
+                        .filter(|&p| p >= lowest)
+                        .map(|p| (p, ri))
+                })
                 .min()
                 .map(|(_, ri)| ri);
             // (우선순위, BEGIN 차례, END 차례, 새 글자를 품을지). 다른 빈 누름틀은 고른 자리를 따른다.
@@ -4117,19 +4141,6 @@ impl Paragraph {
                     }
                 })
                 .collect();
-            let object = |slot: &Slot| {
-                matches!(slot, Slot::Control(ci) if !super::border_paint::is_cell_frame_paint(&self.controls[*ci]) && !self.controls[*ci].is_floating_object() && matches!(
-                    self.controls[*ci],
-                    Control::Shape(_)
-                        | Control::Table(_)
-                        | Control::Picture(_)
-                        | Control::Equation(_)
-                        | Control::Form(_)
-                        | Control::Footnote(_)
-                        | Control::Endnote(_)
-                        | Control::AutoNumber(_)
-                ))
-            };
             // 글자 수를 넘는 자리는 문단 끝 개체 뒤를 가리킨다(`insert_text_at` 과 같은 뜻).
             let preferred =
                 if let Some(index) = next_control.and_then(|ci| order(Slot::Control(ci))) {
@@ -4154,6 +4165,7 @@ impl Paragraph {
                 .min_by_key(|&m| {
                     (
                         misses(m, 0),
+                        m < lowest,
                         misses(m, 1),
                         misses(m, 2),
                         m.abs_diff(preferred),
