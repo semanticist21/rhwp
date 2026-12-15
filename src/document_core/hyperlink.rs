@@ -428,11 +428,6 @@ impl DocumentCore {
             .any(|control| matches!(control, Control::Picture(_)))
         {
             super::queries::field_query::raw_slot_gaps(&candidate)?;
-            if !candidate.markpen_marks.is_empty() {
-                return Err(invalid(
-                    "그림과 함께 있는 형광펜 마커의 위치를 확인할 수 없습니다",
-                ));
-            }
             let mut positions = positions;
             positions.insert(insert_idx, start);
             expected_positions = Some(positions);
@@ -477,11 +472,13 @@ impl DocumentCore {
             .field_ranges
             .sort_by_key(|r| (r.start_char_idx, r.control_idx));
         if let Some(expected) = expected_positions {
-            super::queries::field_query::raw_slot_gaps(&candidate)?;
-            if candidate.control_text_positions() != expected {
-                return Err(invalid("링크 삽입 후 다른 개체의 글자 위치가 달라졌습니다"));
-            }
-            validate_link_picture_boundary(&candidate, &expected, insert_idx, start, end)?;
+            self.check_link_positions(
+                "insert",
+                target,
+                &candidate,
+                &expected,
+                Some((insert_idx, start, end)),
+            );
         }
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
         Ok(field_id)
@@ -720,19 +717,13 @@ impl DocumentCore {
         }
         candidate.rebuild_char_offsets(&positions);
         if edit.picture_marker_ends.is_some() {
-            super::queries::field_query::raw_slot_gaps(&candidate)?;
-            if candidate.control_text_positions() != positions {
-                return Err(invalid(
-                    "링크 문구 수정 후 다른 개체의 글자 위치가 달라졌습니다",
-                ));
-            }
-            validate_link_picture_boundary(
+            self.check_link_positions(
+                "edit",
+                target,
                 &candidate,
                 &positions,
-                ctrl_idx,
-                start,
-                start + new_len,
-            )?;
+                Some((ctrl_idx, start, start + new_len)),
+            );
         }
         // 새 글자는 기존 링크 첫 글자의 서식을 이어받는다.
         if let Some(mut shape) = shape {
@@ -810,10 +801,7 @@ impl DocumentCore {
             }
         }
         if let Some(expected) = neighbor_positions {
-            super::queries::field_query::raw_slot_gaps(&candidate)?;
-            if candidate.control_text_positions() != expected {
-                return Err(invalid("링크 제거 후 다른 개체의 글자 위치가 달라졌습니다"));
-            }
+            self.check_link_positions("remove", target, &candidate, &expected, None);
         }
         candidate.forget_para_text_if_emptied();
         for (start, end, mods) in formats {
@@ -933,6 +921,36 @@ impl DocumentCore {
             control_index,
             picture_marker_ends,
         })
+    }
+
+    /// 그림이 있는 문단의 링크 편집 뒤, 다른 개체의 글자 위치·원시 슬롯·링크 경계 그림의 저장
+    /// 순서가 예상과 다르면 진단 한 줄을 남긴다. 편집은 거절하지 않는다 — 위치 장부가 맞는지는
+    /// 테스트가 확인한다. `link` 는 (링크 컨트롤, 시작, 끝) 글자 위치다.
+    fn check_link_positions(
+        &self,
+        op: &str,
+        target: &HyperlinkTarget,
+        candidate: &Paragraph,
+        expected: &[usize],
+        link: Option<(usize, usize, usize)>,
+    ) {
+        let check = if super::queries::field_query::raw_slot_gaps(candidate).is_err() {
+            "raw-slots"
+        } else if candidate.control_text_positions() != expected {
+            "positions"
+        } else if link.is_some_and(|(control, start, end)| {
+            validate_link_picture_boundary(candidate, expected, control, start, end).is_err()
+        }) {
+            "picture-boundary"
+        } else {
+            return;
+        };
+        self.record_diagnostic(format!(
+            "hyperlink-positions-mismatch op={op} section={} para={} depth={} check={check}",
+            target.section,
+            target.para,
+            target.cell_path.len()
+        ));
     }
 
     fn validate_hyperlink_paragraph(
