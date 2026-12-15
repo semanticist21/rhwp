@@ -1061,9 +1061,15 @@ impl LayoutEngine {
         crate::renderer::inline_flow::InlineFlowPlan,
         Vec<MeasuredTable>,
     )> {
+        // 표 전용 painter는 글자처럼 둔 그림을 그리지 않는다. 그런 문단은 저장 줄이 있어도
+        // 줄 배치 결과로 그림까지 그린다.
+        let inline_picture = para.controls.iter().any(
+            |control| matches!(control, Control::Picture(picture) if picture.common.treat_as_char),
+        );
         let reflow = crate::renderer::para_has_no_stored_line_segs(para)
             || para.stored_text_partition_is_dirty()
-            || para.stored_rows_include_hidden_guide();
+            || para.stored_rows_include_hidden_guide()
+            || inline_picture;
         if !reflow
             || para
                 .text
@@ -1071,6 +1077,7 @@ impl LayoutEngine {
                 .any(|ch| matches!(ch, '\u{0015}' | '\u{0016}' | '\u{0017}'))
             || !para.controls.iter().all(|control| {
                 matches!(control, Control::Table(table) if table.common.treat_as_char)
+                    || matches!(control, Control::Picture(picture) if picture.common.treat_as_char)
                     || matches!(control, Control::Field(field) if field.field_type == crate::model::control::FieldType::ClickHere)
                     || matches!(
                         control,
