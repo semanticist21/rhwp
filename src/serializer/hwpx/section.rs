@@ -3763,7 +3763,7 @@ where
             storage,
         )? {
             Ok(xml) => storage.push_str(out, &xml).map_err(xml_error)?,
-            Err(e) => eprintln!("[hwpx] Table 직렬화 실패: {e}"),
+            Err(e) => record_omitted_control("hp:tbl", &e, ctx, storage)?,
         },
         Control::Picture(pic) => match checked_xml_result(
             writer_to_string_with_storage(
@@ -3773,7 +3773,7 @@ where
             storage,
         )? {
             Ok(xml) => storage.push_str(out, &xml).map_err(xml_error)?,
-            Err(e) => eprintln!("[hwpx] Picture 직렬화 실패: {e}"),
+            Err(e) => record_omitted_control("hp:pic", &e, ctx, storage)?,
         },
         Control::Shape(shape) => {
             storage
@@ -4648,6 +4648,41 @@ where
             auto_number_type_to_str(nn.number_type),
         ),
     )
+}
+
+/// 쓰지 못한 표·그림은 빼고 저장하되 저장 보고에 개체 종류와 자리만 남긴다(문서 글은 담지 않는다).
+/// 자리는 그 개체를 담은 문단이 받을 `hp:p id` 와 중첩 깊이다.
+fn record_omitted_control<S: crate::storage::Storage>(
+    element: &str,
+    error: &SerializeError,
+    ctx: &mut SerializeContext,
+    storage: &S,
+) -> Result<(), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    use crate::serializer::content_loss::*;
+    eprintln!("[hwpx] {element} 직렬화 실패: {error}");
+    let path = xml_value(
+        storage,
+        format_args!(
+            "{element} paragraph={} depth={}",
+            ctx.upcoming_para_id(),
+            ctx.sub_list_depth
+        ),
+    )?;
+    ctx.content_loss
+        .record_with_storage(
+            ContentLoss {
+                code: ContentLossCode::ControlOmitted,
+                subject: ContentLossSubject::Control,
+                path,
+                reason: ContentLossReason::UnsupportedByOutputFormat,
+                resource_id: None,
+            },
+            storage,
+        )
+        .map_err(xml_error)
 }
 
 fn checked_xml_result<S: crate::storage::Storage, T>(

@@ -819,6 +819,11 @@ impl SerializeContext {
         }
     }
 
+    /// 다음에 발급할 문단 ID. 문단 여는 태그보다 먼저 쓰는 run 안 개체의 자리 표시에 쓴다.
+    pub(crate) fn upcoming_para_id(&self) -> u32 {
+        self.para_id_counter
+    }
+
     pub fn next_para_id(&mut self) -> u32 {
         let id = self.para_id_counter;
         self.para_id_counter += 1;
