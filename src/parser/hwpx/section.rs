@@ -1272,6 +1272,8 @@ fn parse_paragraph_body(
             // 텍스트에는 들어가지 않는다. fieldRange는 visual_text 좌표를 쓰므로 여기서
             // 센티널 길이를 더하면 그 뒤 fieldBegin/fieldEnd가 두 글자 밀린다.
             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => {}
+            // 형광펜 표지도 글자 축을 쓰지 않는다. 센티널 길이를 세면 뒤 필드 범위가 밀린다.
+            p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => {}
             p if p.starts_with(TRACK_PART_PREFIX) => {}
             _ => {
                 visible_char_idx += part.chars().count();
