@@ -1188,6 +1188,18 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "블록 책갈피를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
     ),
     (
+        "commands/control_codes.rs",
+        "erase_control_codes_native",
+        Exempt::DelegatesTo("erase_control_codes_walk"),
+        "조판 부호 지우기 본체(erase_control_codes_walk)가 지운 구역마다 raw_stream을 비우고 다시 조판한다.",
+    ),
+    (
+        "commands/control_codes.rs",
+        "erase_control_codes_deep_native",
+        Exempt::DelegatesTo("erase_control_codes_walk"),
+        "바탕쪽까지 훑는 목록의 고른 자리를 같은 본체(erase_control_codes_walk)로 지워 구역 raw_stream을 비운다.",
+    ),
+    (
         "queries/bookmark_query.rs",
         "insert_proof_mark_native",
         Exempt::DelegatesTo("bookmark_edited"),

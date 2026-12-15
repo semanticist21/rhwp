@@ -104,8 +104,8 @@ pub struct ControlCode {
     #[serde(skip)]
     erase: Erase,
     /// 바탕쪽 안 자리면 그 바탕쪽 번호. `para`는 그 바탕쪽의 문단이다.
-    #[serde(skip)]
-    master: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master: Option<usize>,
 }
 
 /// 교정 부호 필드의 종류·명령과, 시작 문단과 같은 문단 목록에서 끝나는 자리.
@@ -623,6 +623,12 @@ impl DocumentCore {
         self.control_codes_walk(kinds, false)
     }
 
+    /// [`Self::control_codes_native`]에 바탕쪽(`master`)과 숨은 설명 안 자리를 더한 목록.
+    /// [`Self::erase_control_codes_deep_native`]의 차례 번호가 이 목록을 가리킨다.
+    pub fn control_codes_deep_native(&self, kinds: &[String]) -> Vec<ControlCode> {
+        self.control_codes_walk(kinds, true)
+    }
+
     /// 본문 캐럿에 제목 차례를 표시하거나, 문단 처음에 차례 숨김 표시를 넣는다.
     pub fn insert_title_mark_native(
         &mut self,
@@ -713,7 +719,25 @@ impl DocumentCore {
         kinds: &[String],
         indices: Option<&[usize]>,
     ) -> Result<usize, HwpError> {
-        let all = self.control_codes_walk(kinds, indices.is_none());
+        self.erase_control_codes_walk(kinds, indices, indices.is_none())
+    }
+
+    /// [`Self::control_codes_deep_native`]가 준 차례 번호의 자리만 지운다(바탕쪽 안 코드 하나 따위).
+    pub fn erase_control_codes_deep_native(
+        &mut self,
+        kinds: &[String],
+        indices: &[usize],
+    ) -> Result<usize, HwpError> {
+        self.erase_control_codes_walk(kinds, Some(indices), true)
+    }
+
+    fn erase_control_codes_walk(
+        &mut self,
+        kinds: &[String],
+        indices: Option<&[usize]>,
+        deep: bool,
+    ) -> Result<usize, HwpError> {
+        let all = self.control_codes_walk(kinds, deep);
         let chosen: Vec<&ControlCode> = all
             .iter()
             .enumerate()

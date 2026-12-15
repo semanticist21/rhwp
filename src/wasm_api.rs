@@ -10149,6 +10149,33 @@ impl HwpDocument {
         Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
     }
 
+    /// `getControlCodes`에 바탕쪽(`master`: 바탕쪽 번호, `para`는 그 바탕쪽 문단)과 숨은 설명 안 자리를 더한다.
+    #[wasm_bindgen(js_name = getControlCodesDeep)]
+    pub fn get_control_codes_deep(&self, kinds_json: &str) -> Result<String, JsValue> {
+        let kinds: Vec<String> =
+            serde_json::from_str(kinds_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&self.core.control_codes_deep_native(&kinds))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// `getControlCodesDeep`이 준 차례 번호(`indices_json` 배열)의 자리만 지운다. `{"ok":true,"count":n}`.
+    #[wasm_bindgen(js_name = eraseControlCodesDeep)]
+    pub fn erase_control_codes_deep(
+        &mut self,
+        kinds_json: &str,
+        indices_json: &str,
+    ) -> Result<String, JsValue> {
+        let kinds: Vec<String> =
+            serde_json::from_str(kinds_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let indices: Vec<usize> =
+            serde_json::from_str(indices_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let count = self
+            .core
+            .erase_control_codes_deep_native(&kinds, &indices)
+            .map_err(JsValue::from)?;
+        Ok(format!("{{\"ok\":true,\"count\":{count}}}"))
+    }
+
     /// 캐럿 자리에 빈 숨은 설명을 넣는다. `path_json`이 빈 배열이면 본문 문단이다.
     /// 반환: `{"ok":true,"controlIdx":N}`.
     #[wasm_bindgen(js_name = insertHiddenComment)]
