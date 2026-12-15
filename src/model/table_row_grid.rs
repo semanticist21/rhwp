@@ -464,16 +464,3 @@ pub(crate) fn decode(doc: &mut Document, bytes: &[u8]) {
         t.rebuild_grid();
     });
 }
-
-pub(crate) fn native_grid_loss_with_storage<S: crate::storage::Storage>(
-    storage: &S,
-) -> Result<crate::serializer::content_loss::ContentLoss, S::Error> {
-    use crate::serializer::content_loss::*;
-    Ok(ContentLoss {
-        code: ContentLossCode::MetadataReduced,
-        subject: ContentLossSubject::Control,
-        path: storage.string("표의 잠재 행 격자: rhwp 왕복 보존, 한컴에는 실제 셀 경계만 투영")?,
-        reason: ContentLossReason::UnsupportedByOutputFormat,
-        resource_id: None,
-    })
-}

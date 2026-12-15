@@ -1825,6 +1825,20 @@ fn stale_or_malformed_row_grid_records_do_not_override_standard_cells() {
     }
 }
 #[test]
+fn row_grid_sidecar_is_not_reported_as_content_loss() {
+    let saved = merged_native().export_hwpx_native_with_report().unwrap();
+    assert!(!zip_part(saved.bytes(), ROW_GRID).is_empty());
+    // 잠재 행 격자는 한컴이 실제 칸 경계로 같게 그리는 내부 왕복 기록이다.
+    assert!(
+        saved.content_loss().losses().iter().all(|l| l
+            .path
+            .starts_with("정밀 문자 획")
+            || l.path.starts_with("글상자 텍스트 클립")),
+        "{:?}",
+        saved.content_loss().losses()
+    );
+}
+#[test]
 fn normal_rows_do_not_add_a_row_grid_sidecar() {
     let c = load_native_topology("rowspan");
     let b = c.export_hwpx_native().unwrap();

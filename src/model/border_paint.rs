@@ -1184,21 +1184,3 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
         }
     }
 }
-pub fn native_editing_loss() -> crate::serializer::content_loss::ContentLoss {
-    match native_editing_loss_with_storage(&crate::storage::Unbounded) {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
-}
-pub(crate) fn native_editing_loss_with_storage<S: crate::storage::Storage>(
-    storage: &S,
-) -> Result<crate::serializer::content_loss::ContentLoss, S::Error> {
-    use crate::serializer::content_loss::*;
-    Ok(ContentLoss {
-        code: ContentLossCode::MetadataReduced,
-        subject: ContentLossSubject::Control,
-        path: storage.string("셀 테두리 그림 소유: rhwp 왕복 보존, 한컴 편집 소유 미지원")?,
-        reason: ContentLossReason::UnsupportedByOutputFormat,
-        resource_id: None,
-    })
-}

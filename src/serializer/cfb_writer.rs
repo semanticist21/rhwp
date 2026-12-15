@@ -600,13 +600,6 @@ where
                 ),
             )
             .map_err(storage_error)?;
-        content_loss
-            .record_with_storage(
-                crate::model::border_paint::native_editing_loss_with_storage(storage)
-                    .map_err(storage_error)?,
-                storage,
-            )
-            .map_err(storage_error)?;
     }
     extra_streams.retain(|(path, _)| path != crate::model::text_clip::HWP_STREAM);
     if let Some(bytes) = crate::model::text_clip::encode_with_storage(doc, storage)

@@ -187,11 +187,17 @@ fn retained_separator_pieces_keep_their_owner_in_both_real_writers() {
                 "IDs, side and common source survive {key}"
             );
             assert_eq!(border_paint::encode(n.document()).unwrap().unwrap(), bytes);
-            assert!(saved
-                .content_loss()
-                .losses()
-                .iter()
-                .any(|l| l.path.contains("셀 테두리 그림 소유")));
+            // 칸 테두리 소유는 한컴이 같게 그리는 내부 왕복 기록이라 손실 알림이 아니다.
+            assert!(
+                saved
+                    .content_loss()
+                    .losses()
+                    .iter()
+                    .all(|l| l.path.starts_with("정밀 문자 획")
+                        || l.path.starts_with("글상자 텍스트 클립")),
+                "{:?}",
+                saved.content_loss().losses()
+            );
         }
     }
 }

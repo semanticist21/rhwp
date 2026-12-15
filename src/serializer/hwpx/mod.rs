@@ -324,26 +324,14 @@ where
         .encode_with_storage(storage)
         .map_err(SerializeError::UnsupportedInput)?
     {
+        // 한컴은 실제 칸 경계로 같은 표를 그린다 — 내부 왕복 기록이라 손실로 남기지 않는다.
         z.write_deflated(crate::model::table_row_grid::HWPX_ENTRY, &bytes)?;
-        ctx.content_loss
-            .record_with_storage(
-                crate::model::table_row_grid::native_grid_loss_with_storage(storage)
-                    .map_err(context::context_error)?,
-                storage,
-            )
-            .map_err(context::context_error)?;
     }
     if let Some(bytes) = crate::model::border_paint::encode_with_storage(doc, storage)
         .map_err(SerializeError::UnsupportedInput)?
     {
+        // 한컴은 칸 테두리를 같게 그린다 — 편집 소유 기록이라 손실로 남기지 않는다.
         z.write_deflated(crate::model::border_paint::HWPX_ENTRY, &bytes)?;
-        ctx.content_loss
-            .record_with_storage(
-                crate::model::border_paint::native_editing_loss_with_storage(storage)
-                    .map_err(context::context_error)?,
-                storage,
-            )
-            .map_err(context::context_error)?;
     }
     if let Some(bytes) = crate::model::text_clip::encode_with_storage(doc, storage)
         .map_err(SerializeError::UnsupportedInput)?
