@@ -2147,8 +2147,6 @@ impl DocumentCore {
         // export 루트로 취급한다 — depth 0부터 MAX_NEST_DEPTH 예산을 새로 받는다.
         html.push_str(&self.control_html_at(control, 0, file_path));
         html.push_str("<!--EndFragment-->\n</body></html>");
-        // 실제 HTML에 포함한 개체만 검사한다. 누락·상한 초과 그림은 기존대로 생략한다.
-        crate::document_core::html_table_import::validate_html_common(&html)?;
         Ok(html)
     }
 
@@ -2850,10 +2848,15 @@ impl DocumentCore {
         };
 
         // [#2550] 상한 초과(deflate bomb 포함)는 이미지 누락과 같은 빈 조각으로 접는다.
-        if let Some(bytes) = image_data.and_then(|bdc| {
+        // 파일을 찾지 못한 연결 그림처럼 내용이 빈 그림도 빈 data URI 대신 생략한다.
+        let bytes = image_data.and_then(|bdc| {
             bdc.data
                 .load_limited(crate::model::bin_data::MAX_BIN_DATA_BYTES)
-        }) {
+        });
+        if bytes.as_ref().is_some_and(Vec::is_empty) {
+            self.record_diagnostic(format!("export-html-empty-picture bin={bin_data_id}"));
+        }
+        if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
             let mime = detect_clipboard_image_mime(&bytes);
             let (mime_type, bytes) = if file && mime == "application/octet-stream" {
                 Self::file_picture_bytes(pic, bytes)

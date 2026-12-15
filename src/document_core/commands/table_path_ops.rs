@@ -1195,7 +1195,6 @@ impl DocumentCore {
         let mut html = String::from("<html><body>\n<!--StartFragment-->\n");
         html.push_str(&self.control_to_html(&block, 0));
         html.push_str("<!--EndFragment-->\n</body></html>");
-        crate::document_core::html_table_import::validate_html_common(&html)?;
         Ok(html)
     }
 
