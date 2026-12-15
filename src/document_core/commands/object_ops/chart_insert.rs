@@ -218,6 +218,7 @@ fn chart_size(options_json: &str) -> Result<(u32, u32), HwpError> {
 fn chart_payload(
     kind: &str,
     data_json: &str,
+    diagnose: &dyn Fn(String),
 ) -> Result<(Vec<u8>, Vec<u8>), Result<String, HwpError>> {
     let cfb = template_cfb(kind).map_err(Err)?;
     let xml = parse_ole_container(&cfb)
@@ -230,7 +231,7 @@ fn chart_payload(
     if data_json.trim().is_empty() {
         return Ok((cfb, xml));
     }
-    let patched = patched_chart_xml(&xml, data_json).map_err(Ok)?;
+    let patched = patched_chart_xml(&xml, data_json, diagnose).map_err(Ok)?;
     let cfb = replace_ole_stream(&cfb, OOXML_STREAM, &patched)
         .map_err(|e| Err(HwpError::RenderError(e.to_string())))?;
     Ok((cfb, patched))
@@ -264,10 +265,11 @@ impl DocumentCore {
             )));
         }
         let size = chart_size(options_json)?;
-        let (cfb, xml) = match chart_payload(chart_type, data_json) {
-            Ok(v) => v,
-            Err(refusal) => return refusal,
-        };
+        let (cfb, xml) =
+            match chart_payload(chart_type, data_json, &|line| self.record_diagnostic(line)) {
+                Ok(v) => v,
+                Err(refusal) => return refusal,
+            };
         let control = self.register_chart(section_idx, size, cfb, xml);
 
         self.document.sections[section_idx].raw_stream = None;
@@ -318,10 +320,11 @@ impl DocumentCore {
         // 확인 — 여기까지는 문서를 바꾸지 않는다.
         self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
         let size = chart_size(options_json)?;
-        let (cfb, xml) = match chart_payload(chart_type, data_json) {
-            Ok(v) => v,
-            Err(refusal) => return refusal,
-        };
+        let (cfb, xml) =
+            match chart_payload(chart_type, data_json, &|line| self.record_diagnostic(line)) {
+                Ok(v) => v,
+                Err(refusal) => return refusal,
+            };
         let control = self.register_chart(section_idx, size, cfb, xml);
 
         self.document.sections[section_idx].raw_stream = None;

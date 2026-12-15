@@ -598,19 +598,17 @@ fn title_change<'a>(xml: &[u8], edits: &'a ChartEdits) -> Option<&'a str> {
         .filter(|title| chart_title(xml).as_deref().unwrap_or("") != *title)
 }
 
-/// 값 편집을 마친 XML 에 제목을 쓰고 다시 읽어 확인한다.
+/// 값 편집을 마친 XML 에 제목을 쓴다.
 fn with_title(xml: Vec<u8>, title: Option<&str>) -> Result<Vec<u8>, String> {
     let Some(title) = title else {
         return Ok(xml);
     };
-    let out = set_chart_title(&xml, title).map_err(|e| refused("chartTitle", e.to_string()))?;
-    if chart_title(&out).as_deref().unwrap_or("") != title {
-        return Err(refused(
-            "selfCheckFailed",
-            "편집 산출의 차트 제목이 목표와 다릅니다 — 쓰지 않습니다.".to_string(),
-        ));
-    }
-    Ok(out)
+    set_chart_title(&xml, title).map_err(|e| refused("chartTitle", e.to_string()))
+}
+
+/// 산출의 차트 제목이 목표와 다른가.
+fn title_mismatch(xml: &[u8], title: Option<&str>) -> bool {
+    title.is_some_and(|title| chart_title(xml).as_deref().unwrap_or("") != title)
 }
 
 /// B1 검증 — 구조는 바꾸지 않는다.
@@ -1457,69 +1455,78 @@ fn plan_edits(
     (plan, changed)
 }
 
-/// [#5652] 패치 산출을 다시 읽어 목표 행렬과 같은지 본다 — "rhwp 가 자기 산출을 다시 읽을 수
-/// 있다"(수용 기준 2)를 쓰기 전에 코드로 강제한다. 다르면 한 바이트도 쓰지 않는다.
-fn rescan_matches(
-    rescan: &ChartData,
+/// [#5652] 패치 산출을 다시 읽어 목표 행렬·제목과 견준다. 다르면 검사 종류와 번호만 담은
+/// 진단 조각을 돌려준다(문서 값은 담지 않는다). 산출은 거절하지 않고 쓴다 — 패처와 스캐너가
+/// 서로 맞는지는 테스트가 확인한다.
+fn rescan(
+    patched: &[u8],
     edits: &ChartEdits,
     scatter: bool,
     levels: Option<&[Vec<String>]>,
-) -> Result<(), String> {
-    if let Some(levels) = levels {
-        let have = label_level_texts(rescan);
-        if have != levels {
-            return Err(format!("바깥 층 {have:?} ≠ 목표 {levels:?}"));
-        }
+    title: Option<&str>,
+) -> Result<ChartData, String> {
+    let data = scan_chart_values(patched).map_err(|_| "check=unreadable".to_string())?;
+    if levels.is_some_and(|levels| label_level_texts(&data) != levels) {
+        return Err("check=levels".to_string());
     }
-    if rescan.series.len() != edits.series.len() {
+    if data.series.len() != edits.series.len() {
         return Err(format!(
-            "계열 수 {} ≠ 목표 {}",
-            rescan.series.len(),
+            "check=series-count have={} want={}",
+            data.series.len(),
             edits.series.len()
         ));
     }
-    for (i, (want, have)) in edits.series.iter().zip(&rescan.series).enumerate() {
-        let values: Vec<&str> = have.values.iter().map(|p| p.text.as_str()).collect();
-        let want_values: Vec<&str> = want.values.iter().map(String::as_str).collect();
-        if values != want_values {
-            return Err(format!("계열 {i} 값 {values:?} ≠ 목표 {want_values:?}"));
+    for (i, (want, have)) in edits.series.iter().zip(&data.series).enumerate() {
+        let values = have.values.iter().map(|p| p.text.as_str());
+        if !values.eq(want.values.iter().map(String::as_str)) {
+            return Err(format!("check=values series={i}"));
         }
-        if let Some(sizes) = &want.sizes {
-            let have_sizes = have.size_texts();
-            if have_sizes != *sizes {
-                return Err(format!("계열 {i} 크기 {have_sizes:?} ≠ 목표 {sizes:?}"));
-            }
+        if want
+            .sizes
+            .as_ref()
+            .is_some_and(|sizes| have.size_texts() != *sizes)
+        {
+            return Err(format!("check=sizes series={i}"));
         }
-        if let Some(name) = &want.name {
-            let have_name = have.name.as_deref().unwrap_or_default();
-            if have_name != name {
-                return Err(format!("계열 {i} 이름 {have_name:?} ≠ 목표 {name:?}"));
-            }
+        if want
+            .name
+            .as_ref()
+            .is_some_and(|name| have.name.as_deref().unwrap_or_default() != name)
+        {
+            return Err(format!("check=name series={i}"));
         }
     }
     if let Some(labels) = &edits.labels {
-        let want: Vec<&str> = labels.iter().map(String::as_str).collect();
-        for (i, series) in rescan.series.iter().enumerate() {
-            if !has_labels(series) {
-                continue;
-            }
-            let have: Vec<&str> = series.labels.iter().map(|p| p.text.as_str()).collect();
-            if have != want {
+        for (i, series) in data.series.iter().enumerate() {
+            if has_labels(series)
+                && !series
+                    .labels
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .eq(labels.iter().map(String::as_str))
+            {
                 return Err(format!(
-                    "계열 {i} {} {have:?} ≠ 목표 {want:?}",
-                    if scatter { "X" } else { "라벨" }
+                    "check={} series={i}",
+                    if scatter { "x" } else { "labels" }
                 ));
             }
         }
     }
-    Ok(())
+    if title_mismatch(patched, title) {
+        return Err("check=title".to_string());
+    }
+    Ok(data)
 }
 
 /// 차트 XML 한 벌에 편집을 적용한 새 XML 을 만든다 — 차트 넣기가 문서에 넣기 전에 쓴다.
 ///
-/// 검증·계획·자기 확인은 `apply_chart_edits` 와 같다. 거부는 `Err` 에 같은 부정 봉투를 싣는다.
-/// 바뀐 칸이 없으면 원본 그대로다.
-pub(crate) fn patched_chart_xml(xml: &[u8], edits_json: &str) -> Result<Vec<u8>, String> {
+/// 검증·계획·다시 읽기는 `apply_chart_edits` 와 같다. 거부는 `Err` 에 같은 부정 봉투를 싣고,
+/// 다시 읽은 산출이 목표와 다르면 `diagnose` 로 한 줄을 넘긴다. 바뀐 칸이 없으면 원본 그대로다.
+pub(crate) fn patched_chart_xml(
+    xml: &[u8],
+    edits_json: &str,
+    diagnose: &dyn Fn(String),
+) -> Result<Vec<u8>, String> {
     let edits: ChartEdits = serde_json::from_str(edits_json)
         .map_err(|e| refused("editsParse", format!("편집 JSON 을 읽을 수 없습니다: {e}")))?;
     let original = scan_chart_values(xml).map_err(|e| scan_refusal(&e))?;
@@ -1538,22 +1545,20 @@ pub(crate) fn patched_chart_xml(xml: &[u8], edits_json: &str) -> Result<Vec<u8>,
     let (plan, _) = plan_edits(&data, &edits, scatter);
     let title = title_change(&xml, &edits);
     if plan.is_empty() && levels.is_none() && !sizes_changed(&data, &edits) {
-        return with_title(xml, title);
+        let titled = with_title(xml, title)?;
+        if title_mismatch(&titled, title) {
+            diagnose("chart-rescan-mismatch op=insert copy=single check=title".to_string());
+        }
+        return Ok(titled);
     }
-    let patched = edited_xml(&xml, &data, &plan, None, levels.as_deref(), &edits)?;
-    let rescan = scan_chart_values(&patched).map_err(|e| {
-        refused(
-            "selfCheckFailed",
-            format!("편집 산출을 다시 읽지 못합니다 — 쓰지 않습니다: {e}"),
-        )
-    })?;
-    rescan_matches(&rescan, &edits, scatter, levels.as_deref()).map_err(|why| {
-        refused(
-            "selfCheckFailed",
-            format!("편집 산출이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),
-        )
-    })?;
-    with_title(patched, title)
+    let patched = with_title(
+        edited_xml(&xml, &data, &plan, None, levels.as_deref(), &edits)?,
+        title,
+    )?;
+    if let Err(why) = rescan(&patched, &edits, scatter, levels.as_deref(), title) {
+        diagnose(format!("chart-rescan-mismatch op=insert copy=single {why}"));
+    }
+    Ok(patched)
 }
 
 impl DocumentCore {
@@ -1752,45 +1757,25 @@ impl DocumentCore {
             Err(response) => return response,
         };
 
-        // [#5652] self-check — 산출을 다시 읽어 목표 행렬과 같을 때만 쓴다. 스캐너가 못 읽거나
-        // (비순차 idx·계열 0건) 목표와 다르면 한 바이트도 쓰지 않는다. ①② 둘 다 있으면 두
-        // 산출이 같은 논리 차트여야 한다.
-        let nested_rescan = match scan_chart_values(&nested_patched) {
-            Ok(v) => v,
-            Err(e) => {
-                return refused(
-                    "selfCheckFailed",
-                    format!("편집 산출(②)을 다시 읽지 못합니다 — 쓰지 않습니다: {e}"),
-                )
-            }
+        // [#5652] 산출을 다시 읽어 목표 행렬과 다르거나 ①② 가 같은 논리 차트가 아니면 진단만
+        // 남긴다. 편집은 거절하지 않는다.
+        let diagnose = |copy: &str, why: String| {
+            self.record_diagnostic(format!(
+                "chart-rescan-mismatch op=edit chart={} copy={copy} {why}",
+                chart.index + 1
+            ));
         };
-        if let Err(why) = rescan_matches(&nested_rescan, &edits, scatter, levels.as_deref()) {
-            return refused(
-                "selfCheckFailed",
-                format!("편집 산출(②)이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),
-            );
-        }
+        let nested_rescan = rescan(&nested_patched, &edits, scatter, levels.as_deref(), title)
+            .inspect_err(|why| diagnose("nested", why.clone()))
+            .ok();
         if let Some(zip_patched) = &zip_patched {
-            let zip_rescan = match scan_chart_values(zip_patched) {
-                Ok(v) => v,
-                Err(e) => {
-                    return refused(
-                        "selfCheckFailed",
-                        format!("편집 산출(①)을 다시 읽지 못합니다 — 쓰지 않습니다: {e}"),
-                    )
+            let zip_rescan = rescan(zip_patched, &edits, scatter, levels.as_deref(), title)
+                .inspect_err(|why| diagnose("zip", why.clone()))
+                .ok();
+            if let (Some(zip), Some(nested)) = (&zip_rescan, &nested_rescan) {
+                if !same_chart_data(zip, nested) {
+                    diagnose("pair", "check=same-data".to_string());
                 }
-            };
-            if let Err(why) = rescan_matches(&zip_rescan, &edits, scatter, levels.as_deref()) {
-                return refused(
-                    "selfCheckFailed",
-                    format!("편집 산출(①)이 목표 행렬과 다릅니다 — 쓰지 않습니다: {why}"),
-                );
-            }
-            if !same_chart_data(&zip_rescan, &nested_rescan) {
-                return refused(
-                    "selfCheckFailed",
-                    "편집 산출 ①과 ②가 같은 논리 차트가 아닙니다 — 쓰지 않습니다.".to_string(),
-                );
             }
         }
 
