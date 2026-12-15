@@ -3406,6 +3406,39 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 셀(중첩 표 칸·글상자 포함) 선택을 본문 `deleteRangeLogical`과 같은 **논리 축**으로 지운다.
+    ///
+    /// 문단 번호는 `path_json` 끝 셀의 문단 번호이고, 오프셋은 글자와 글자처럼 취급한 개체·각주·미주·
+    /// 글자 겹침·덧말을 한 칸씩 센 캐럿 자리다(`getLogicalLength`와 같은 축). 범위 안의 개체는
+    /// 종류와 상관없이 지우고 범위 밖 개체는 남긴다. 문단 논리 끝의 개체는 거기서 끝나는 범위에
+    /// 들고 거기서 시작하는 범위에는 들지 않는다.
+    ///
+    /// 반환: JSON `{"ok":true,"paraIdx":N,"charOffset":N}` — 지운 뒤 캐럿(같은 셀, 논리 축).
+    #[wasm_bindgen(js_name = deleteRangeInCellLogicalByPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn delete_range_in_cell_logical_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        start_cell_para_idx: u32,
+        start_logical: u32,
+        end_cell_para_idx: u32,
+        end_logical: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.delete_range_in_cell_logical_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            start_cell_para_idx as usize,
+            start_logical as usize,
+            end_cell_para_idx as usize,
+            end_logical as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 쪽을 지울 때 셀 경계 안에 전부 들어온 문단을 이웃 문단과 합치지 않고 지운다.
     #[wasm_bindgen(js_name = removeCellParagraphsByPath)]
     pub fn remove_cell_paragraphs_by_path_api(
