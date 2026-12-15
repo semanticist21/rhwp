@@ -14336,6 +14336,9 @@ impl HwpDocument {
     /// 한글은 Ctrl+C 시 클립보드 HTML 끝 주석에 문서 모델 전체를 싣는다. HTML 에는 없는
     /// 글꼴 등록·문단모양·쪽 설정·셀 속성·그림 원본이 여기 있어, 이 경로라야 원본과 같은
     /// 조판이 나온다. 실패하면 호출한 쪽이 종전 `pasteHtml` 로 되돌아가면 된다.
+    ///
+    /// `char_offset` 은 논리 위치(`insertTextLogical` 과 같은 축)다. 반환 `charOffset` 은 붙인 끝의
+    /// `paraIdx` 문단 글자 위치다.
     #[wasm_bindgen(js_name = pasteHwpJson)]
     pub fn paste_hwp_json(
         &mut self,

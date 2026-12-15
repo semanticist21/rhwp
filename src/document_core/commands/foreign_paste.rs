@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 impl crate::document_core::DocumentCore {
     /// 외부 문서의 본문 문단을 현재 문서 `section_idx`/`para_idx`/`char_offset` 에 삽입한다.
+    /// `char_offset` 은 논리 캐럿(글자와 각주·글자처럼 취급한 개체를 한 칸씩 센다)이다.
     ///
     /// 세 단계다.
     /// 1. **서식표 이식** — 외부 DocInfo 의 표(바이너리·글꼴·테두리/배경·탭·글자모양·
@@ -31,7 +32,8 @@ impl crate::document_core::DocumentCore {
     /// 3. **삽입** — `paste_internal_native` 와 같은 방식으로 커서에서 문단을 나눠 끼우고
     ///    reflow · vpos 재계산 · 재구성을 돌린다.
     ///
-    /// 반환: `{"ok":true,"paraIdx":N,"charOffset":M}` 형태의 JSON 문자열.
+    /// 반환: `{"ok":true,"paraIdx":N,"charOffset":M}` 형태의 JSON 문자열. `charOffset` 은
+    /// 붙인 끝의 `paraIdx` 문단 글자 위치다.
     pub fn paste_foreign_document_native(
         &mut self,
         section_idx: usize,
@@ -170,21 +172,27 @@ impl crate::document_core::DocumentCore {
             let char_offsets = foreign_paras[0].char_offsets.clone();
             let new_chars = text.chars().count();
 
-            // 친 글과 같은 누름틀 규칙으로 넣는다. 빈 누름틀 끝 슬롯 뒤에 날 글을 넣으면 범위만
-            // 그 글을 덮어 뒤 개체가 누름틀 시작 자리로 읽힌다.
+            // 논리 캐럿을 글자 자리와 그 자리 개체의 앞뒤로 바꿔, 친 글과 같은 누름틀·개체 규칙으로
+            // 넣는다. 빈 누름틀 끝 슬롯 뒤에 날 글을 넣으면 범위만 그 글을 덮어 뒤 개체가 누름틀 시작
+            // 자리로 읽힌다. 아래 다중 문단 경로의 split_at 도 논리 캐럿을 받는다.
+            let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+            let text_offset =
+                crate::document_core::helpers::logical_to_text_offset(para, char_offset)
+                    .0
+                    .min(para.text.chars().count());
             super::text_editing::insert_body_text_with_field_affinity(
-                &mut self.document.sections[section_idx].paragraphs[para_idx],
+                para,
                 self.active_field.as_ref(),
                 section_idx,
                 para_idx,
-                char_offset,
-                None,
+                text_offset,
+                Some(char_offset),
                 &foreign_paras[0],
             );
             self.apply_clipboard_char_shapes(
                 section_idx,
                 para_idx,
-                char_offset,
+                text_offset,
                 &char_shapes,
                 &char_offsets,
                 new_chars,
@@ -208,7 +216,7 @@ impl crate::document_core::DocumentCore {
             self.recompose_paragraph(section_idx, para_idx);
             self.paginate_if_needed();
 
-            let new_offset = char_offset + new_chars;
+            let new_offset = text_offset + new_chars;
             self.event_log.push(DocumentEvent::ContentPasted {
                 section: section_idx,
                 para: para_idx,
