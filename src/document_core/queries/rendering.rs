@@ -6057,7 +6057,6 @@ impl DocumentCore {
         }
         self.deferred_pagination_descriptor = None;
         self.invalidate_page_tree_cache();
-        self.body_page_field_error = None;
         let field_breaks =
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
@@ -6162,7 +6161,6 @@ impl DocumentCore {
             out.resize_with(sec_count, std::collections::HashSet::new);
             out
         };
-        self.body_page_field_error = None;
         for section in &mut self.document.sections {
             if section.section_def.cell_grid().is_some() {
                 crate::document_core::commands::cell_grid_areas::mark(
@@ -6213,7 +6211,6 @@ impl DocumentCore {
         &mut self,
         force_breaks: &[std::collections::HashSet<usize>],
     ) {
-        self.body_page_field_error = None;
         self.settle_body_page_fields(force_breaks);
     }
 
@@ -9666,9 +9663,6 @@ impl DocumentCore {
         header_footer_override: Option<(usize, bool, u8)>,
         show_editor_visuals: bool,
     ) -> Result<PageRenderTree, HwpError> {
-        if let Some(error) = &self.body_page_field_error {
-            return Err(HwpError::RenderError(error.clone()));
-        }
         use crate::model::style::HeadType;
         use crate::renderer::layout::resolve_numbering_id;
         use crate::renderer::pagination::PageItem;

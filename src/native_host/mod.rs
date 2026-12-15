@@ -307,9 +307,6 @@ impl NativeDocumentSession {
     pub fn page_size(&self, page: u32) -> Result<NativePageSize, NativeHostError> {
         self.check_page(page)?;
         self.core.require_portable_metrics()?;
-        if let Some(error) = &self.core.body_page_field_error {
-            return Err(crate::HwpError::RenderError(error.clone()).into());
-        }
         let (page, _, _) = self.core.find_page(page)?;
         Ok(NativePageSize {
             width: page.layout.page_width,

@@ -71,6 +71,8 @@ fn check(name: &str, expected: &[&[&str]]) {
             "컨트롤 소속 보존"
         );
     }
+    // 쪽번호 값이 한 번에 맞으면 소속·수렴 진단을 남기지 않는다.
+    assert_eq!(core.take_diagnostics(), Vec::<String>::new());
     let model_json = serde_json::to_string(&core.document().sections[0].paragraphs).unwrap();
     assert!(
         !model_json.contains("layout_field_values"),

@@ -1,12 +1,12 @@
 //! 본문 쪽번호 필드의 실제 줄 소속에서 표시값을 확정하고 측정·배치에 함께 전달한다.
 //!
 //! 원문 text/UTF-16 축과 파일의 num 속성은 보존한다. 값이 줄 나눔을 바꾸면 같은
-//! composer/frame 입력으로 다시 계산한다. 순환/과도한 반복은 좌표를 맞추지 않고 출력 오류다.
+//! composer/frame 입력으로 다시 계산한다. 순환·과도한 반복·소속 불일치는 마지막 값으로
+//! 그리고 진단만 남긴다(한컴은 늘 값을 찍는다).
 use std::collections::{BTreeMap, HashSet};
 
 use crate::{
     document_core::DocumentCore,
-    error::HwpError,
     model::control::{AutoNumber, AutoNumberType, Control},
     renderer::{
         layout::LayoutEngine,
@@ -53,18 +53,25 @@ fn fields(core: &DocumentCore) -> BTreeMap<FieldKey, BodyField> {
     out
 }
 
-fn display(number: &AutoNumber, value: u32) -> Result<String, HwpError> {
-    crate::renderer::note_marker::page_number_display(number, value)
-        .ok_or_else(|| HwpError::RenderError("본문 쪽번호 형식의 16비트 범위를 넘었습니다".into()))
+/// 필드의 쪽 소속을 남긴다. 다른 쪽에 이미 소속이 있으면 처음 쪽을 지키고 진단을 남긴다.
+fn own(core: &DocumentCore, owners: &mut BTreeMap<FieldKey, u32>, key: FieldKey, page: u32) {
+    let first = *owners.entry(key).or_insert(page);
+    if first != page {
+        core.record_diagnostic(format!(
+            "body-page-field-owner-duplicate section={} para={} pos={} pages={},{}",
+            key.0, key.1, key.2, first, page
+        ));
+    }
 }
 
 fn collect_owners(
+    core: &DocumentCore,
     node: &RenderNode,
     section: usize,
     page_number: u32,
     candidates: &BTreeMap<FieldKey, BodyField>,
     owners: &mut BTreeMap<FieldKey, u32>,
-) -> Result<(), HwpError> {
+) {
     // 같은 문단 번호를 쓰더라도 본문과 중첩 흐름은 서로 다른 소유자다.
     if matches!(
         node.node_type,
@@ -75,7 +82,7 @@ fn collect_owners(
             | RenderNodeType::FootnoteArea
             | RenderNodeType::Table(_)
     ) {
-        return Ok(());
+        return;
     }
     if let RenderNodeType::TextRun(run) = &node.node_type {
         if let (Some(para), Some(start)) = (run.para_index, run.char_start) {
@@ -87,21 +94,13 @@ fn collect_owners(
                 if field.logical_position < start || field.logical_position >= end {
                     continue;
                 }
-                if owners
-                    .insert(key, page_number)
-                    .is_some_and(|old| old != page_number)
-                {
-                    return Err(HwpError::RenderError(
-                        "본문 쪽번호 필드의 줄 소속이 여러 쪽에 중복됩니다".into(),
-                    ));
-                }
+                own(core, owners, key, page_number);
             }
         }
     }
     for child in &node.children {
-        collect_owners(child, section, page_number, candidates, owners)?;
+        collect_owners(core, child, section, page_number, candidates, owners);
     }
-    Ok(())
 }
 
 impl DocumentCore {
@@ -149,19 +148,16 @@ impl DocumentCore {
         {
             return;
         }
-        if let Err(error) = self.resolve_body_page_fields(&candidates, force_breaks) {
-            self.body_page_field_error = Some(error.to_string());
-            self.invalidate_page_tree_cache();
-        }
+        self.resolve_body_page_fields(&candidates, force_breaks);
     }
 
     fn resolve_body_page_fields(
         &mut self,
         candidates: &BTreeMap<FieldKey, BodyField>,
         force_breaks: &[HashSet<usize>],
-    ) -> Result<(), HwpError> {
+    ) {
         let mut seen = HashSet::new();
-        for _ in 0..MAX_FIELD_RESOLUTION_PASSES {
+        for pass in 0..MAX_FIELD_RESOLUTION_PASSES {
             let total_pages = self.page_count();
             let mut owners = BTreeMap::new();
             let mut global_page = 0;
@@ -177,14 +173,7 @@ impl DocumentCore {
                                 // FullParagraph는 모델 문단 전체의 명시적 소유다. 개체 뒤 run이
                                 // char_start를 생략해도 좌표/글꼴로 소속을 추측하지 않는다.
                                 for (&key, _) in range {
-                                    if owners
-                                        .insert(key, page.page_number)
-                                        .is_some_and(|old| old != page.page_number)
-                                    {
-                                        return Err(HwpError::RenderError(
-                                            "본문 쪽번호 필드의 문단 소속이 중복됩니다".into(),
-                                        ));
-                                    }
+                                    own(self, &mut owners, key, page.page_number);
                                 }
                             }
                             crate::renderer::pagination::PageItem::PartialParagraph { .. } => {
@@ -194,14 +183,19 @@ impl DocumentCore {
                         }
                     }
                     if !partial.is_empty() {
-                        let tree = self.build_page_tree(global_page)?;
-                        collect_owners(
-                            &tree.root,
-                            section,
-                            page.page_number,
-                            &partial,
-                            &mut owners,
-                        )?;
+                        match self.build_page_tree(global_page) {
+                            Ok(tree) => collect_owners(
+                                self,
+                                &tree.root,
+                                section,
+                                page.page_number,
+                                &partial,
+                                &mut owners,
+                            ),
+                            Err(_) => self.record_diagnostic(format!(
+                                "body-page-field-tree-failed page={global_page}"
+                            )),
+                        }
                     }
                     global_page += 1;
                 }
@@ -209,55 +203,77 @@ impl DocumentCore {
             let mut next = BTreeMap::new();
             for (&key, field) in candidates {
                 let number = &field.number;
-                let owner = owners.get(&key).ok_or_else(|| {
-                    HwpError::RenderError(format!(
-                        "본문 쪽번호 필드의 실제 줄 소속이 없습니다: 구역{} 문단{} 문자{}",
-                        key.0, key.1, key.2
-                    ))
-                })?;
-                let value = if number.number_type == AutoNumberType::TotalPage {
-                    total_pages
-                } else {
-                    *owner
+                // 전체 쪽수는 소속 쪽과 상관없다. 소속을 찾지 못한 쪽번호는 지금 값을 그대로 둔다.
+                let value = match owners.get(&key) {
+                    _ if number.number_type == AutoNumberType::TotalPage => total_pages,
+                    Some(&owner) => owner,
+                    None => {
+                        self.record_diagnostic(format!(
+                            "body-page-field-owner-missing section={} para={} pos={}",
+                            key.0, key.1, key.2
+                        ));
+                        continue;
+                    }
                 };
-                next.insert(key, display(number, value)?);
+                let Some(text) = crate::renderer::note_marker::page_number_display(number, value)
+                else {
+                    self.record_diagnostic(format!(
+                        "body-page-field-display-range section={} para={} pos={} value={value}",
+                        key.0, key.1, key.2
+                    ));
+                    continue;
+                };
+                next.insert(key, text);
             }
-            let mut changed_sections = Vec::new();
-            for (section_index, section) in self.document.sections.iter_mut().enumerate() {
-                let mut changed = false;
-                for (para_index, para) in section.paragraphs.iter_mut().enumerate() {
-                    let values: Vec<_> = next
+            let mut updates = Vec::new();
+            for (section_index, section) in self.document.sections.iter().enumerate() {
+                for (para_index, para) in section.paragraphs.iter().enumerate() {
+                    let current = &para.layout_field_values;
+                    let values: Vec<_> = candidates
                         .range(
                             (section_index, para_index, 0)
                                 ..=(section_index, para_index, usize::MAX),
                         )
-                        .map(|(key, value)| (key.2, value.clone()))
+                        .filter_map(|(key, _)| {
+                            next.get(key)
+                                .cloned()
+                                .or_else(|| {
+                                    current
+                                        .iter()
+                                        .find(|(position, _)| *position == key.2)
+                                        .map(|(_, value)| value.clone())
+                                })
+                                .map(|value| (key.2, value))
+                        })
                         .collect();
-                    if para.layout_field_values != values {
-                        para.layout_field_values = values;
-                        changed = true;
+                    if *current != values {
+                        updates.push((section_index, para_index, values));
                     }
                 }
-                if changed {
+            }
+            if updates.is_empty() {
+                return;
+            }
+            // 이미 낸 값으로 돌아오면 마지막으로 짠 값과 줄을 그대로 둔다.
+            if !seen.insert(next) {
+                self.record_diagnostic(format!("body-page-field-cycle passes={}", pass + 1));
+                return;
+            }
+            let mut changed_sections = Vec::new();
+            for (section_index, para_index, values) in updates {
+                self.document.sections[section_index].paragraphs[para_index].layout_field_values =
+                    values;
+                if changed_sections.last() != Some(&section_index) {
                     changed_sections.push(section_index);
                 }
-            }
-            if changed_sections.is_empty() {
-                return Ok(());
-            }
-            let state: Vec<_> = next.into_iter().collect();
-            if !seen.insert(state) {
-                return Err(HwpError::RenderError(
-                    "본문 쪽번호 표시값과 줄 소속의 재조판이 순환합니다".into(),
-                ));
             }
             for section in changed_sections {
                 self.recompose_section(section);
             }
             self.paginate_pass(force_breaks);
         }
-        Err(HwpError::RenderError(format!(
-            "본문 쪽번호 표시값이 {MAX_FIELD_RESOLUTION_PASSES}회 안에 수렴하지 않았습니다"
-        )))
+        self.record_diagnostic(format!(
+            "body-page-field-unsettled passes={MAX_FIELD_RESOLUTION_PASSES}"
+        ));
     }
 }

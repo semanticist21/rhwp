@@ -93,6 +93,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// 비우기 전까지 남기는 내부 불일치 줄 수.
+const MAX_DIAGNOSTICS: usize = 50;
+
 /// 기본 폰트 fallback 경로
 pub const DEFAULT_FALLBACK_FONT: &str = "/usr/share/fonts/truetype/nanum/NanumGothic.ttf";
 pub(crate) const TABLE_CAPTION_CELL_SENTINEL: usize = 65_534;
@@ -293,8 +296,9 @@ pub struct DocumentCore {
     pub(crate) host_font_environment: Option<host_font_environment::HostFontEnvironment>,
     /// 구역별 구성된 문단 목록
     pub(crate) composed: Vec<Vec<ComposedParagraph>>,
-    /// 본문 동적 필드의 쪽 소속/표시값이 수렴하지 않으면 출력을 명시적으로 거부한다.
-    pub(crate) body_page_field_error: Option<String>,
+    /// 거절하지 않고 넘어간 내부 불일치. 한 줄에 검사 종류와 숫자만 담는다(문서 글은 담지 않는다).
+    /// 호스트가 [`Self::take_diagnostics`] 로 비워 배경 오류 보고로 보낸다.
+    diagnostics: RefCell<Vec<String>>,
     /// [#2308] source IR로부터 재생성되는 revision 기반 render normalization state.
     /// #2004 immutable compatibility projection과 #2195 sparse width overlay를 소유하며,
     /// **원본 `document`는 무손상**이고 deferred edit은 projection을 직접 mirror하지 않는다.
@@ -607,6 +611,19 @@ impl DocumentCore {
         )
     }
 
+    /// 내부 불일치 한 줄을 남긴다. 같은 줄은 한 번만, 비울 때까지 [`MAX_DIAGNOSTICS`]줄까지 둔다.
+    pub(crate) fn record_diagnostic(&self, line: String) {
+        let mut lines = self.diagnostics.borrow_mut();
+        if lines.len() < MAX_DIAGNOSTICS && !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+
+    /// 남은 내부 불일치 줄을 돌려주고 비운다.
+    pub fn take_diagnostics(&self) -> Vec<String> {
+        self.diagnostics.take()
+    }
+
     /// 이벤트 로그를 JSON 배열로 직렬화한다.
     pub fn serialize_event_log(&self) -> String {
         crate::model::event::serialize_event_log(&self.event_log)
@@ -734,7 +751,7 @@ impl DocumentCore {
             font_environment: None,
             host_font_environment: None,
             composed: Vec::new(),
-            body_page_field_error: None,
+            diagnostics: RefCell::default(),
             render_normalization: RenderNormalizationState::default(),
             dpi: DEFAULT_DPI,
             fallback_font: DEFAULT_FALLBACK_FONT.to_string(),
