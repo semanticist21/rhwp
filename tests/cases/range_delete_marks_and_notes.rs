@@ -1,10 +1,11 @@
-//! 관계형: 개체가 든 범위를 지워도 범위 뒤 책갈피·숨은 설명은 제자리에 남는다. 본문·칸 모두,
-//! HWP·HWPX 저장 뒤에도 같다.
+//! 관계형: 개체가 든 범위를 지워도 범위 뒤 책갈피·숨은 설명은 제자리에 남고, 지운 표·글상자 안의
+//! 각주까지 세어 남은 각주 번호를 다시 매긴다. 본문·칸 모두, HWP·HWPX 저장 뒤에도 같다.
 //! 주석 갱신 2026-12-16T12:00:00+09:00. 새 파일.
 //! 입력은 메모리에서 공개 편집 API로 만든 문단이며 독립 Print의 실물 px 좌표나 golden을 고정하지 않는다.
 //! 시각 raw 측정은 이 합성 편집 API 검사에 비해당이다.
 //!
-//! 기준(한/글 규칙): 선택 밖의 표지는 선택을 지운 뒤에도 같은 글자 앞에 있다.
+//! 기준(한/글 규칙): 선택 밖의 표지는 선택을 지운 뒤에도 같은 글자 앞에 있다. 각주 번호는 문서에 남은
+//! 각주 차례대로 1부터 매긴다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::queries::BookmarkPlace;
@@ -259,4 +260,133 @@ fn body_range_with_object_keeps_marks_after_range() {
             &format!("{mark:?} 본문 끝 문단"),
         );
     }
+}
+
+/// 문단들 안(표 칸·글상자 안까지) 각주 번호를 차례대로 모은다.
+fn footnote_numbers(paragraphs: &[Paragraph], out: &mut Vec<u16>) {
+    for control in paragraphs.iter().flat_map(|para| &para.controls) {
+        match control {
+            Control::Footnote(note) => out.push(note.number),
+            Control::Table(table) => {
+                for cell in &table.cells {
+                    footnote_numbers(&cell.paragraphs, out);
+                }
+            }
+            Control::Shape(shape) => {
+                if let Some(text_box) = shape.drawing().and_then(|d| d.text_box.as_ref()) {
+                    footnote_numbers(&text_box.paragraphs, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn numbers(core: &DocumentCore) -> Vec<u16> {
+    let mut out = Vec::new();
+    footnote_numbers(&core.document().sections[0].paragraphs, &mut out);
+    out
+}
+
+/// 칸 `가`/[글자처럼 표(안에 각주)]/``/`나다[각주]`와 본문 뒤 각주: 표를 지우면 남은 각주가 1, 2다.
+#[test]
+fn deleting_a_cell_table_holding_a_footnote_renumbers_notes() {
+    for (sp, so, ep, eo) in [(1, 0, 1, 1), (0, 1, 2, 0), (0, 1, 3, 0)] {
+        let (mut core, parent, path) = cell_document(false);
+        let p = |para: usize| at(&path, para);
+        ok(&core
+            .insert_text_in_cell_by_path(0, parent, &p(0), 0, "가")
+            .unwrap());
+        ok(&core
+            .split_paragraph_in_cell_by_path(0, parent, &p(0), 1, None)
+            .unwrap());
+        ok(&core
+            .split_paragraph_in_cell_by_path(0, parent, &p(1), 0, None)
+            .unwrap());
+        ok(&core
+            .insert_text_in_cell_by_path(0, parent, &p(2), 0, "나다")
+            .unwrap());
+        ok(&core
+            .insert_footnote_by_path_native(0, parent, &p(2), 2)
+            .unwrap());
+        let inner = ok(&core
+            .create_table_in_cell_by_path_native(0, parent, &p(1), 0, 1, 1, None, None, true)
+            .unwrap());
+        let inner_path = vec![
+            (
+                path[0].0,
+                0,
+                inner["cellParaIdx"].as_u64().unwrap() as usize,
+            ),
+            (inner["controlIdx"].as_u64().unwrap() as usize, 0, 0),
+        ];
+        ok(&core
+            .insert_text_in_cell_by_path(0, parent, &inner_path, 0, "안")
+            .unwrap());
+        ok(&core
+            .insert_footnote_by_path_native(0, parent, &inner_path, 1)
+            .unwrap());
+        core.insert_text_native(0, parent + 1, 0, "뒤").unwrap();
+        ok(&core.insert_footnote_native(0, parent + 1, 1).unwrap());
+        assert_eq!(numbers(&core), [1, 2, 3]);
+        assert_eq!(cell_paragraphs(&core, parent, &path).len(), 4);
+
+        ok(&core
+            .delete_range_in_cell_logical_by_path(0, parent, &p(sp), sp, so, ep, eo)
+            .unwrap());
+        let label = format!("[{sp},{so}]-[{ep},{eo}]");
+        assert!(
+            !cell_paragraphs(&core, parent, &path)
+                .iter()
+                .flat_map(|para| &para.controls)
+                .any(|control| matches!(control, Control::Table(_))),
+            "{label} 표를 지운다"
+        );
+        assert_saved(&core, numbers, vec![1, 2], &label);
+    }
+}
+
+/// 본문 `가[글자처럼 글상자(안에 각주)]나`/`뒤[각주]`: 글상자를 지우면 남은 각주가 1이다.
+#[test]
+fn deleting_a_body_text_box_holding_a_footnote_renumbers_notes() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가나").unwrap();
+    let made = ok(&core
+        .create_shape_control_native(
+            0,
+            0,
+            1,
+            8000,
+            3000,
+            0,
+            0,
+            true,
+            "Square",
+            "textbox",
+            false,
+            false,
+            &[],
+        )
+        .unwrap());
+    let box_path = [(made["controlIdx"].as_u64().unwrap() as usize, 0, 0)];
+    ok(&core
+        .insert_text_in_cell_by_path(0, 0, &box_path, 0, "속")
+        .unwrap());
+    ok(&core
+        .insert_footnote_by_path_native(0, 0, &box_path, 1)
+        .unwrap());
+    core.split_paragraph_native(0, 0, 3, None).unwrap();
+    core.insert_text_native(0, 1, 0, "뒤").unwrap();
+    ok(&core.insert_footnote_native(0, 1, 1).unwrap());
+    assert_eq!(numbers(&core), [1, 2]);
+
+    ok(&core.delete_range_logical_native(0, 0, 1, 0, 2).unwrap());
+    let first = &core.document().sections[0].paragraphs[0];
+    assert_eq!(first.text, "가나");
+    assert!(!first
+        .controls
+        .iter()
+        .any(|control| matches!(control, Control::Shape(_))));
+    assert_saved(&core, numbers, vec![1], "본문 글상자");
 }

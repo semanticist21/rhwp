@@ -187,21 +187,55 @@ impl BoundaryPlan {
         plan
     }
 
-    /// 지울 범위에 각주·미주가 있는가. 있으면 지운 뒤 한/글처럼 번호를 다시 매긴다.
+    /// 지울 범위에 각주·미주가 있는가. 지우는 표·글상자·묶음·캡션 안의 주석도 센다. 있으면 지운 뒤
+    /// 한/글처럼 번호를 다시 매긴다.
     fn removes_notes(&self, paragraphs: &[Paragraph], start_para: usize, end_para: usize) -> bool {
-        let is_note = |ctrl: Option<&Control>| {
-            matches!(ctrl, Some(Control::Footnote(_) | Control::Endnote(_)))
-        };
+        let holds =
+            |para: &Paragraph, idx: &usize| para.controls.get(*idx).is_some_and(holds_notes);
         self.first_controls
             .iter()
-            .any(|&idx| is_note(paragraphs[start_para].controls.get(idx)))
+            .any(|idx| holds(&paragraphs[start_para], idx))
             || self
                 .last_controls
                 .iter()
-                .any(|&idx| is_note(paragraphs[end_para].controls.get(idx)))
+                .any(|idx| holds(&paragraphs[end_para], idx))
             || paragraphs[(start_para + 1).min(end_para)..end_para]
                 .iter()
-                .any(|para| para.controls.iter().any(|ctrl| is_note(Some(ctrl))))
+                .any(|para| para.controls.iter().any(holds_notes))
+    }
+}
+
+/// 개체가 각주·미주이거나 그 안(표 칸·캡션·글상자·묶음)에 각주·미주를 품는가.
+fn holds_notes(control: &Control) -> bool {
+    fn in_paragraphs(paragraphs: &[Paragraph]) -> bool {
+        paragraphs
+            .iter()
+            .any(|para| para.controls.iter().any(holds_notes))
+    }
+    fn in_caption(caption: Option<&crate::model::shape::Caption>) -> bool {
+        caption.is_some_and(|caption| in_paragraphs(&caption.paragraphs))
+    }
+    fn in_shape(shape: &ShapeObject) -> bool {
+        matches!(shape, ShapeObject::Group(group) if group.children.iter().any(in_shape))
+            || shape
+                .drawing()
+                .and_then(|drawing| drawing.text_box.as_ref())
+                .is_some_and(|text_box| in_paragraphs(&text_box.paragraphs))
+            || in_caption(DocumentCore::shape_caption_ref(shape))
+    }
+    match control {
+        Control::Footnote(_) | Control::Endnote(_) => true,
+        Control::Table(table) => {
+            table
+                .cells
+                .iter()
+                .any(|cell| in_paragraphs(&cell.paragraphs))
+                || in_caption(table.caption.as_ref())
+        }
+        Control::Picture(picture) => in_caption(picture.caption.as_ref()),
+        Control::Equation(equation) => in_caption(equation.caption.as_ref()),
+        Control::Shape(shape) => in_shape(shape),
+        _ => false,
     }
 }
 
