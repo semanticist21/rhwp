@@ -51,16 +51,23 @@ pub(crate) fn logical_to_text_slot(para: &Paragraph, logical_offset: usize) -> (
     // 텍스트 "abc[ctrl]XYZ" → 논리적: a(0) b(1) c(2) [ctrl](3) X(4) Y(5) Z(6)
     // ctrl_positions = [3] (텍스트 인덱스 3에 컨트롤 삽입)
     // 정렬된 (텍스트위치, 컨트롤인덱스) 목록
+    // 글이 없는 문단의 컨트롤 자리는 개체를 0, 1, … 로 늘어놓지만 글자 자리는 모두 0 이다.
+    // 글 길이로 묶어야 맞붙은 개체 사이 자리를 가린다.
+    let text_len = para.text.chars().count();
     let mut sorted_ctrls: Vec<(usize, usize)> = para
         .controls
         .iter()
         .enumerate()
         .filter(|(_, ctrl)| is_logical_inline_control(ctrl))
-        .filter_map(|(ci, _)| ctrl_positions.get(ci).copied().map(|pos| (pos, ci)))
+        .filter_map(|(ci, _)| {
+            ctrl_positions
+                .get(ci)
+                .copied()
+                .map(|pos| (pos.min(text_len), ci))
+        })
         .collect();
     sorted_ctrls.sort_by_key(|(pos, _)| *pos);
 
-    let text_len = para.text.chars().count();
     let mut text_idx = 0usize;
     let mut logical_idx = 0usize;
     let mut ctrl_cursor = 0usize; // sorted_ctrls 내 현재 위치
@@ -91,13 +98,14 @@ pub(crate) fn logical_to_text_slot(para: &Paragraph, logical_offset: usize) -> (
     (text_idx, 0)
 }
 
-/// 문단의 그 글자 자리에 놓인 논리 개체 수.
+/// 문단의 그 글자 자리에 놓인 논리 개체 수. 글이 없는 문단의 개체는 모두 0 자리다.
 pub(crate) fn logical_objects_at(para: &Paragraph, text_offset: usize) -> usize {
     let ctrl_positions = find_control_text_positions(para);
+    let text_len = para.text.chars().count();
     para.controls
         .iter()
         .zip(ctrl_positions.iter())
-        .filter(|(ctrl, &pos)| pos == text_offset && is_logical_inline_control(ctrl))
+        .filter(|(ctrl, &pos)| pos.min(text_len) == text_offset && is_logical_inline_control(ctrl))
         .count()
 }
 
