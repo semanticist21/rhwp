@@ -5928,6 +5928,9 @@ fn parse_ctrl(
                     b"hiddenComment" => {
                         let ctrl = parse_ctrl_hidden_comment(reader)?;
                         controls.push(ctrl);
+                        // HWP5처럼 8 유닛 자리를 차지한다. 자리가 없으면 숨은 설명이 문단 끝으로
+                        // 밀리고, 뒤 필드 범위의 컨트롤 번호도 하나씩 어긋난다.
+                        text_parts.push("\u{0002}".to_string());
                     }
                     // 찾아보기 표식 — 책갈피와 같이 8 유닛 자리를 차지한다. 한컴 산출물
                     // 실측(06926 section3 문단 347): 텍스트 342자에 표식 3개인데 lineseg
