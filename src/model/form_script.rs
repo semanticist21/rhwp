@@ -183,3 +183,341 @@ pub(crate) fn scripts(document: &Document) -> Result<(String, String), HwpError>
         _ => script_sources_from_streams(document),
     }
 }
+
+/// 한컴 스크립트 머리말의 기본 줄. 양식 개체 변수는 이 `Document`에서 이름으로 찾는다.
+const SCRIPT_HEADER_BASE: [&str; 2] = [
+    "var Documents = XHwpDocuments;",
+    "var Document = Documents.Active_XHwpDocument;",
+];
+
+/// 스크립트에 그대로 쓸 수 있는 JScript 식별자인지 본다. 양식 이름이 스크립트 변수 이름이 된다.
+fn script_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_alphabetic() || c.is_ascii_digit() || c == '_' || c == '$')
+}
+
+/// 변수 이름으로 쓰면 스크립트 전체가 깨지거나 머리말의 전역을 가리는 이름.
+const SCRIPT_RESERVED: [&str; 39] = [
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "new",
+    "null",
+    "return",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "Document",
+    "Documents",
+    "XHwpDocuments",
+];
+
+/// `이름.InsertString("글", 번호);` 한 줄을 읽는다. 줄에 그 호출 하나만 있을 때만 읽고,
+/// 글의 JScript 이스케이프를 푼다. 목록을 읽는 쪽과 다시 쓰는 쪽이 같은 줄을 본다.
+pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usize)> {
+    let rest = line
+        .trim()
+        .strip_prefix(name)?
+        .strip_prefix(".InsertString(")?
+        .trim_start()
+        .strip_prefix('"')?;
+    let mut text = String::new();
+    let mut chars = rest.char_indices();
+    let hex = |chars: &mut std::str::CharIndices, count: usize| -> Option<char> {
+        let digits: String = (0..count)
+            .map(|_| chars.next().map(|(_, c)| c))
+            .collect::<Option<_>>()?;
+        char::from_u32(u32::from_str_radix(&digits, 16).ok()?)
+    };
+    let end = loop {
+        match chars.next()? {
+            (_, '\\') => text.push(match chars.next()?.1 {
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'v' => '\u{b}',
+                '0' => '\0',
+                'x' => hex(&mut chars, 2)?,
+                'u' => hex(&mut chars, 4)?,
+                c => c,
+            }),
+            (at, '"') => break at,
+            (_, c) => text.push(c),
+        }
+    };
+    let rest = rest[end + 1..].trim_start().strip_prefix(',')?.trim_start();
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let index = rest[..digits].parse().ok()?;
+    let rest = rest[digits..].trim_start().strip_prefix(')')?.trim_start();
+    rest.strip_prefix(';')
+        .unwrap_or(rest)
+        .trim()
+        .is_empty()
+        .then_some((text, index))
+}
+
+/// 콤보 상자 목록을 문서 스크립트의 `InsertString` 줄로 다시 쓴다(한컴 도움말 양식 개체 도구 상자).
+///
+/// 같은 이름의 `InsertString` 줄이 있으면 첫 줄 자리에서 새 목록으로 바꾸고, 없으면 한컴 견본처럼
+/// 스크립트 끝의 블록에 `ResetContent()`와 함께 넣는다. 머리말에 그 이름의 변수 선언이 없으면 더한다.
+/// 빈 목록은 그 이름의 줄과 이 함수가 더한 블록·변수 선언을 지운다(이름을 바꿀 때 옛 이름을 치운다).
+/// 글은 JScript 문자열로 이스케이프하고 줄 바꿈·제어 문자는 받지 않는다.
+/// 직접 짠 스크립트(반복문, 작은따옴표, 한 줄에 여러 문장)의 목록 줄은 지우지 않고 고치기를 거절한다.
+pub(crate) fn set_combo_box_items(
+    document: &mut Document,
+    name: &str,
+    items: &[String],
+) -> Result<(), HwpError> {
+    // 사용자가 고칠 수 있는 값이라 접두사 없는 안내로 돌려준다.
+    let refuse = |message: &str| HwpError::Refusal(message.into());
+    if !script_identifier(name) {
+        // 식별자가 아닌 이름의 목록 줄은 스크립트에 있을 수 없으니 지울 것도 없다.
+        if items.is_empty() {
+            return Ok(());
+        }
+        return Err(refuse(
+            "목록을 쓰려면 이름을 글자로 시작하고 글자·숫자·밑줄로만 지어 주세요",
+        ));
+    }
+    if SCRIPT_RESERVED.contains(&name) {
+        return Err(refuse(
+            "스크립트가 쓰는 낱말이나 Document 같은 이름에는 목록을 쓸 수 없습니다. 이름을 바꿔 주세요",
+        ));
+    }
+    if items.len() > 4096 || items.iter().any(|item| item.chars().count() > 255) {
+        return Err(refuse(
+            "목록 항목은 한 줄에 255자까지, 4096개까지 넣을 수 있습니다",
+        ));
+    }
+    if items.iter().any(|item| {
+        item.chars()
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    }) {
+        return Err(refuse(
+            "목록 항목에는 탭이나 줄 바꿈 같은 제어 문자를 넣을 수 없습니다",
+        ));
+    }
+    // 한컴 HWPX는 머리말·본문 두 파트로 스크립트를 둔다. 다른 이름의 파트만 있으면 저장할 곳이 맞지 않는다.
+    let parts: Vec<&str> = document
+        .hwpx_aux_entries
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .filter(|path| path.starts_with("Scripts/"))
+        .collect();
+    if !parts.is_empty()
+        && !["Scripts/headerScripts", "Scripts/sourceScripts"]
+            .iter()
+            .all(|part| parts.contains(part))
+    {
+        // 고칠 수 있는 입력이 아니라 아직 못 하는 경우라 안내가 아닌 오류다(docs/policy.md EDIT-007).
+        return Err(HwpError::InvalidField(
+            "한컴 형식이 아닌 스크립트 파트의 콤보 상자 목록은 아직 고치지 못합니다".into(),
+        ));
+    }
+    let (mut header, source) = scripts(document)?;
+    let nl = if source.is_empty() || source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    // 줄은 \n으로만 나누고 줄 끝의 \r은 줄에 둔다. 새로 넣는 줄은 문서의 줄 끝을 따른다.
+    let cr = &nl[..nl.len() - 1];
+    let call = format!("{name}.InsertString(");
+    let mut lines: Vec<String> = source.split('\n').map(str::to_owned).collect();
+    if lines.iter().any(|line| {
+        // `ComboBox`의 `Box`처럼 다른 이름의 끝과 겹친 자리는 이 이름의 호출이 아니다.
+        line.match_indices(&call).any(|(at, _)| {
+            !line[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        }) && insert_string_call(line, name).is_none()
+    }) {
+        // 지우면 사용자가 짠 스크립트를 잃으므로 쓰지 않는다. 아직 못 하는 경우라 오류다.
+        return Err(HwpError::InvalidField(
+            "직접 짠 스크립트의 콤보 상자 목록은 아직 고치지 못합니다".into(),
+        ));
+    }
+    let item_lines = |indent: &str| -> Vec<String> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let text = item.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{indent}{call}\"{text}\",{index});{cr}")
+            })
+            .collect()
+    };
+    let first = lines
+        .iter()
+        .position(|line| insert_string_call(line, name).is_some());
+    let reset = format!("{name}.ResetContent();");
+    let var = format!("var {name} = Document.XHwpFormComboBoxs.ItemFromName(\"{name}\");");
+    match first {
+        Some(at) if items.is_empty() => {
+            lines.retain(|line| insert_string_call(line, name).is_none());
+            // 이 함수가 목록 앞에 넣은 `ResetContent()`와 그 블록 `{`·`}`가 비었으면 함께 치운다.
+            let mut gone = at;
+            if gone > 0 && lines[gone - 1].trim() == reset {
+                gone -= 1;
+                lines.remove(gone);
+            }
+            // 함수·조건문의 몸통이 아닌 맨 블록일 때만 치운다(앞줄이 없거나 빈 줄·문장 끝).
+            if gone > 0
+                && (gone < 2 || {
+                    let before = lines[gone - 2].trim();
+                    before.is_empty() || before.ends_with(';') || before.ends_with('}')
+                })
+                && lines.get(gone - 1).is_some_and(|line| line.trim() == "{")
+                && lines.get(gone).is_some_and(|line| line.trim() == "}")
+            {
+                lines.drain(gone - 1..=gone);
+            }
+            header = header
+                .split_inclusive('\n')
+                .filter(|line| line.trim() != var)
+                .collect();
+        }
+        Some(at) => {
+            let indent = lines[at][..lines[at].len() - lines[at].trim_start().len()].to_owned();
+            lines.retain(|line| insert_string_call(line, name).is_none());
+            lines.splice(at..at, item_lines(&indent));
+        }
+        None if items.is_empty() => return Ok(()),
+        None => {
+            if lines.last().is_some_and(|line| line.is_empty()) {
+                lines.pop();
+            } else if let Some(line) = lines.last_mut().filter(|line| !line.ends_with('\r')) {
+                // 줄 끝 없이 끝난 스크립트도 마지막 줄을 닫고 블록을 붙인다.
+                line.push_str(cr);
+            }
+            lines.push(format!("{{{cr}"));
+            lines.push(format!("{reset}{cr}"));
+            lines.extend(item_lines(""));
+            lines.push(format!("}}{cr}"));
+            lines.push(String::new());
+        }
+    }
+    let source = lines.join("\n");
+    let declared = format!("var {name} ");
+    if !items.is_empty()
+        && !header
+            .lines()
+            .any(|line| line.trim_start().starts_with(&declared))
+    {
+        let mut out: Vec<String> = SCRIPT_HEADER_BASE
+            .iter()
+            .filter(|base| !header.contains(**base))
+            .map(|base| (*base).to_owned())
+            .collect();
+        if !header.is_empty() {
+            out.push(header.trim_end_matches(['\r', '\n']).to_owned());
+        }
+        out.push(var);
+        header = out.join(nl) + nl;
+    }
+    store_scripts(document, &header, &source)
+}
+
+/// 고친 스크립트를 HWP `Scripts/DefaultJScript`(문서의 압축 형태)와 HWPX 스크립트 파트 모두에 쓴다.
+fn store_scripts(document: &mut Document, header: &str, source: &str) -> Result<(), HwpError> {
+    let encode =
+        |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    let (header_bytes, source_bytes) = (encode(header), encode(source));
+    let mut raw = Vec::with_capacity(header_bytes.len() + source_bytes.len() + 20);
+    raw.extend_from_slice(&((header_bytes.len() / 2) as u32).to_le_bytes());
+    raw.extend_from_slice(&header_bytes);
+    raw.extend_from_slice(&((source_bytes.len() / 2) as u32).to_le_bytes());
+    raw.extend_from_slice(&source_bytes);
+    raw.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    if raw.len() > MAX_SCRIPT_BYTES {
+        return Err(HwpError::Refusal(
+            "스크립트가 1MB를 넘어 목록을 더 넣을 수 없습니다".into(),
+        ));
+    }
+    let stored = if script_stream_compressed(document) {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).map_err(|_| invalid())?;
+        encoder.finish().map_err(|_| invalid())?
+    } else {
+        raw
+    };
+    match document
+        .extra_streams
+        .iter_mut()
+        .find(|(path, _)| path.trim_start_matches('/') == "Scripts/DefaultJScript")
+    {
+        // 배포용 스크립트는 봉투째 다시 만들 수 없으므로 고치지 않는다.
+        Some((_, bytes)) if is_distribution_envelope(bytes) => {
+            return Err(HwpError::Refusal(
+                "배포용 문서의 스크립트는 고칠 수 없습니다".into(),
+            ))
+        }
+        Some((_, bytes)) => *bytes = stored,
+        None => document
+            .extra_streams
+            .push(("/Scripts/DefaultJScript".into(), stored)),
+    }
+    if !document
+        .extra_streams
+        .iter()
+        .any(|(path, _)| path.trim_start_matches('/') == "Scripts/JScriptVersion")
+    {
+        document.extra_streams.push((
+            "/Scripts/JScriptVersion".into(),
+            crate::parser::hwpx::contract_streams::FALLBACK_SCRIPTS_JSCRIPT_VERSION.to_vec(),
+        ));
+    }
+    // 한컴은 스크립트를 실제로 담은 HWP에 파일 머리 속성 bit 3(스크립트 저장)을 켠다.
+    document.header.flags |= 0x08;
+    if let Some(raw) = document
+        .header
+        .raw_data
+        .as_mut()
+        .filter(|raw| raw.len() >= 40)
+    {
+        raw[36] |= 0x08;
+    }
+    for (path, bytes) in &mut document.hwpx_aux_entries {
+        match path.as_str() {
+            "Scripts/headerScripts" => *bytes = header_bytes.clone(),
+            "Scripts/sourceScripts" => *bytes = source_bytes.clone(),
+            _ => {}
+        }
+    }
+    Ok(())
+}

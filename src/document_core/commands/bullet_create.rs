@@ -133,16 +133,7 @@ impl DocumentCore {
     /// 글꼴 ID로 풀고 테두리/배경 키가 있으면 테두리/배경을 만든다. 이 API의 기존 양수 ID 반환을
     /// 보존하므로 0번과 같은 모양도 양수 ID로 둔다. 저장 문서의 0번 참조는 유효하다.
     pub(super) fn head_char_shape_id(&mut self, json: &str) -> Result<u32, HwpError> {
-        let base = json_i32(json, "baseCharShapeId")
-            .and_then(|id| u32::try_from(id).ok())
-            .filter(|id| (*id as usize) < self.document.doc_info.char_shapes.len())
-            .unwrap_or(0);
-        let mut mods = parse_char_shape_mods(json);
-        self.resolve_font_name_mods(&mut mods)?;
-        if json_has_border_keys(json) {
-            mods.border_fill_id = Some(self.create_border_fill_from_json(json));
-        }
-        let id = self.document.find_or_create_char_shape(base, &mods);
+        let id = self.char_shape_from_json(json)?;
         if id != 0 {
             return Ok(id);
         }
@@ -158,5 +149,19 @@ impl DocumentCore {
                 }
             },
         )
+    }
+
+    /// `json`(applyCharFormat 글자 속성과 `baseCharShapeId`)과 같은 글자 모양을 찾거나 만든다. 0번도 그대로 돌려준다.
+    pub(crate) fn char_shape_from_json(&mut self, json: &str) -> Result<u32, HwpError> {
+        let base = json_i32(json, "baseCharShapeId")
+            .and_then(|id| u32::try_from(id).ok())
+            .filter(|id| (*id as usize) < self.document.doc_info.char_shapes.len())
+            .unwrap_or(0);
+        let mut mods = parse_char_shape_mods(json);
+        self.resolve_font_name_mods(&mut mods)?;
+        if json_has_border_keys(json) {
+            mods.border_fill_id = Some(self.create_border_fill_from_json(json));
+        }
+        Ok(self.document.find_or_create_char_shape(base, &mods))
     }
 }

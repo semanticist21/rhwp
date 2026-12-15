@@ -9650,6 +9650,37 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 콤보 상자 목록을 문서 스크립트의 InsertString 줄로 쓴다.
+    ///
+    /// items_json: `["봄","여름"]`
+    #[wasm_bindgen(js_name = setComboBoxItems)]
+    pub fn set_combo_box_items(&mut self, name: &str, items_json: &str) -> Result<(), JsValue> {
+        self.core
+            .set_combo_box_items_native(name, items_json)
+            .map_err(|e| e.into())
+    }
+
+    /// 이름이 name인 콤보 상자 목록(JSON 문자열 배열). 문서 스크립트의 InsertString 줄에서 읽는다.
+    #[wasm_bindgen(js_name = getComboBoxItems)]
+    pub fn get_combo_box_items(&self, name: &str) -> String {
+        self.core.combo_box_items_native(name)
+    }
+
+    /// 양식 개체의 글자 모양을 찾거나 만든다. json은 applyCharFormat 글자 속성과 `baseCharShapeId`다.
+    /// 반환값: 글자 모양 ID(양식 개체의 CharShapeID로 쓴다)
+    #[wasm_bindgen(js_name = formCharShape)]
+    pub fn form_char_shape(&mut self, json: &str) -> Result<u32, JsValue> {
+        self.core.form_char_shape_native(json).map_err(|e| e.into())
+    }
+
+    /// 글자 모양 ID의 글자 속성 JSON.
+    #[wasm_bindgen(js_name = getCharShapeProperties)]
+    pub fn get_char_shape_properties(&self, id: u32) -> Result<String, JsValue> {
+        self.core
+            .char_shape_properties_native(id)
+            .map_err(|e| e.into())
+    }
+
     /// 양식 개체 상세 정보를 반환한다 (properties 포함).
     ///
     /// 반환: `{ok, formType, name, value, text, caption, enabled, width, height, foreColor, backColor, properties}`

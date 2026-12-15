@@ -3759,6 +3759,38 @@ pub(super) fn default_border_type(ft: FormType) -> i32 {
     }
 }
 
+/// 한컴이 HWP에는 번호로, HWPX에는 이름으로 쓰는 양식 속성의 이름(번호 순서).
+/// 한컴 12.30 Mac에서 이름을 바꾼 HWPX를 HWP로 다시 저장해 번호를 확인했다.
+/// 파서는 각 형식의 값을 그대로 담으므로 저장기가 대상 형식으로 바꿔 쓴다.
+pub(super) fn form_enum_names(key: &str) -> Option<&'static [&'static str]> {
+    match key {
+        "BackStyle" => Some(&["TRANSPARENT", "OPAQUE"]),
+        "TabKeyBehavior" => Some(&["NEXT_OBJECT", "INSERT_TAB"]),
+        "ScrollBars" => Some(&["NONE", "VERTICAL", "HORIZONTAL", "BOTH"]),
+        "AlignText" => Some(&["LEFT", "CENTER", "RIGHT"]),
+        _ => None,
+    }
+}
+
+/// HWP 번호로 쓸 열거 속성. HWPX에서 온 이름은 번호로 바꾸고, 모르는 값은 fallback이다.
+fn prop_enum(form: &FormObject, key: &str, fallback: i32) -> i32 {
+    let Some(value) = form.properties.get(key) else {
+        return fallback;
+    };
+    let names = form_enum_names(key).unwrap_or(&[]);
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|n| usize::try_from(*n).is_ok_and(|n| n < names.len()))
+        .or_else(|| {
+            names
+                .iter()
+                .position(|name| value.eq_ignore_ascii_case(name))
+                .map(|n| n as i32)
+        })
+        .unwrap_or(fallback)
+}
+
 /// `FormObject.properties` 에서 키를 정수로 읽거나 fallback 반환.
 fn prop_int(form: &FormObject, key: &str, fallback: i32) -> i32 {
     form.properties
@@ -3868,7 +3900,7 @@ fn build_type_set(form: &FormObject) -> (&'static str, String) {
                 form.caption,
                 form.value,
                 prop_int(form, "TriState", 0),
-                prop_int(form, "BackStyle", 1),
+                prop_enum(form, "BackStyle", 1),
             ),
         ),
         FormType::RadioButton => {
@@ -3888,7 +3920,7 @@ fn build_type_set(form: &FormObject) -> (&'static str, String) {
                     group,
                     form.value,
                     prop_int(form, "TriState", 0),
-                    prop_int(form, "BackStyle", 1),
+                    prop_enum(form, "BackStyle", 1),
                 ),
             )
         }
@@ -3934,11 +3966,11 @@ fn build_type_set(form: &FormObject) -> (&'static str, String) {
                     password.chars().count(),
                     password,
                     prop_int(form, "MaxLength", 2147483647),
-                    prop_int(form, "ScrollBars", 0),
-                    prop_int(form, "TabKeyBehavior", 0),
+                    prop_enum(form, "ScrollBars", 0),
+                    prop_enum(form, "TabKeyBehavior", 0),
                     prop_int(form, "Number", 0),
                     prop_int(form, "ReadOnly", 0),
-                    prop_int(form, "AlignText", 0),
+                    prop_enum(form, "AlignText", 0),
                 ),
             )
         }

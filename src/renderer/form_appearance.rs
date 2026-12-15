@@ -18,6 +18,8 @@ pub struct FormAppearance {
     pub italic: bool,
     pub label_width: f64,
     pub draw_frame: bool,
+    /// 명령 단추·입력 상자·콤보 상자의 한컴 BorderType(0 없음, 1 평면, 2 볼록, 3 새김, 4 솟음, 5 들어감).
+    pub border_type: u8,
     /// 체크·라디오의 배경 채움. 아이콘 내부 흰색과는 별개의 원본 속성이다.
     pub opaque_background: bool,
     /// 96dpi classic UI pixel을 문서 출력 해상도로 변환한다.
@@ -33,6 +35,7 @@ impl Default for FormAppearance {
             italic: false,
             label_width: 0.0,
             draw_frame: true,
+            border_type: 4,
             opaque_background: true,
             pixel_scale: 1.0,
         }
@@ -77,6 +80,16 @@ impl FormAppearance {
                 .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
                 && (matches!(form.form_type, FormType::CheckBox | FormType::RadioButton)
                     || form.properties.get("BorderType").is_none_or(|v| v != "0")),
+            // 키가 없으면 rhwp 저장기가 쓰는 종류별 기본값(명령 단추 4, 입력·콤보 5)이다.
+            border_type: form
+                .properties
+                .get("BorderType")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(match form.form_type {
+                    FormType::PushButton => 4,
+                    FormType::ComboBox | FormType::Edit => 5,
+                    FormType::CheckBox | FormType::RadioButton => 0,
+                }),
             opaque_background: form
                 .properties
                 .get("BackStyle")
@@ -136,23 +149,33 @@ fn rect(out: &mut Vec<FormPrimitive>, b: BoundingBox, color: &str) {
     }
 }
 
-/// 두 겹 명암: 솟은 프레임의 좌상 밝음/우하 어두움, 들어간 프레임은 그 반대.
-fn bevel(out: &mut Vec<FormPrimitive>, b: BoundingBox, s: f64, raised: bool) {
-    let colors = if raised {
-        ["#fafafa", "#404040", "#f6f6f6", "#a0a0a0"]
-    } else {
-        ["#a0a0a0", "#fafafa", "#404040", "#f6f6f6"]
+/// 한컴 BorderType의 테두리. 번호 순서는 한컴 12.30 HwpApp의 이름표(None·Flat·Bump·Etched·Raised·Sunken)이고,
+/// 각 겹의 좌상/우하 색은 한컴 12.30 Mac PDF와 같다. 6 이상은 한컴처럼 그리지 않는다.
+/// ponytail: 명암은 F0F0F0 배경의 한컴 색으로 고정했다. 한컴은 배경색의 명도에서 명암을 구하므로
+/// 다른 배경에서는 밝은 겹이 1~3단계 다르다.
+fn border(out: &mut Vec<FormPrimitive>, b: BoundingBox, s: f64, kind: u8) {
+    const L1: &str = "#fafafa";
+    const L2: &str = "#f6f6f6";
+    const D1: &str = "#404040";
+    const D2: &str = "#a0a0a0";
+    let rings: &[[&str; 2]] = match kind {
+        1 => &[[D1, D1]],
+        2 => &[[L2, D1], [D1, L2]],
+        3 => &[[D2, L1], [L1, D2]],
+        4 => &[[L1, D1], [L2, D2]],
+        5 => &[[D2, L1], [D1, L2]],
+        _ => &[],
     };
-    for i in 0..2 {
+    for (i, [light, dark]) in rings.iter().enumerate() {
         let d = i as f64 * s;
         let x = b.x + d;
         let y = b.y + d;
         let w = b.width - 2.0 * d;
         let h = b.height - 2.0 * d;
-        rect(out, BoundingBox::new(x, y, w - s, s), colors[i * 2]);
-        rect(out, BoundingBox::new(x, y, s, h - s), colors[i * 2]);
-        rect(out, BoundingBox::new(x + w - s, y, s, h), colors[i * 2 + 1]);
-        rect(out, BoundingBox::new(x, y + h - s, w, s), colors[i * 2 + 1]);
+        rect(out, BoundingBox::new(x, y, w - s, s), light);
+        rect(out, BoundingBox::new(x, y, s, h - s), light);
+        rect(out, BoundingBox::new(x + w - s, y, s, h), dark);
+        rect(out, BoundingBox::new(x, y + h - s, w, s), dark);
     }
 }
 
@@ -193,14 +216,15 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
         FormType::PushButton => {
             rect(&mut out, b, &form.back_color);
             if a.draw_frame {
-                bevel(&mut out, b, s, true);
+                border(&mut out, b, s, a.border_type);
             }
-            tx = b.x + (b.width - a.label_width) / 2.0;
+            // 한컴 12.30은 캡션이 단추보다 길면 가운데가 아니라 앞부분부터 보인다.
+            tx = (b.x + (b.width - a.label_width) / 2.0).max(b.x + 3.0 * s);
         }
         FormType::Edit | FormType::ComboBox => {
             rect(&mut out, b, &form.back_color);
             if a.draw_frame {
-                bevel(&mut out, b, s, false);
+                border(&mut out, b, s, a.border_type);
             }
             if form.form_type == FormType::ComboBox {
                 // classic dropdown 버튼은 프레임 안쪽에 놓이며 17 UI pixels 폭이다.
@@ -213,7 +237,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
                 );
                 rect(&mut out, button, &form.back_color);
                 if a.draw_frame {
-                    bevel(&mut out, button, s, true);
+                    border(&mut out, button, s, 4);
                 }
                 let cx = button.x + button.width / 2.0;
                 out.push(FormPrimitive::Polyline {
@@ -232,7 +256,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
             let icon = BoundingBox::new(b.x, cy - size / 2.0, size, size);
             rect(&mut out, icon, "#ffffff");
             if a.draw_frame {
-                bevel(&mut out, icon, s, false);
+                border(&mut out, icon, s, 5);
             }
             if form.value != 0 {
                 out.push(FormPrimitive::Polyline {

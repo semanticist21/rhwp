@@ -66,6 +66,25 @@ fn prop<'a>(form: &'a FormObject, key: &str, default: &'a str) -> &'a str {
         .unwrap_or(default)
 }
 
+/// HWPX 이름으로 쓸 열거 속성. HWP에서 온 번호는 이름으로 바꾸고, 모르는 값은 default다.
+fn prop_enum<'a>(form: &'a FormObject, key: &str, default: &'a str) -> &'a str {
+    let names = super::super::control::form_enum_names(key).unwrap_or(&[]);
+    let Some(value) = form.properties.get(key) else {
+        return default;
+    };
+    value
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| names.get(n).copied())
+        .or_else(|| {
+            names
+                .iter()
+                .find(|name| value.eq_ignore_ascii_case(name))
+                .copied()
+        })
+        .unwrap_or(default)
+}
+
 /// 콤보박스 항목(`properties["listItem0"]`, `"listItem1"`, …)을 순서대로 수집한다.
 fn combo_items(form: &FormObject) -> Vec<&str> {
     let mut items = Vec::new();
@@ -102,7 +121,7 @@ pub fn write_form<W: Write>(w: &mut Writer<W>, form: &FormObject) -> Result<(), 
             attrs.push(("value", checked));
             attrs.push(("radioGroupName", prop(form, "RadioGroupName", "")));
             attrs.push(("triState", prop(form, "TriState", "0")));
-            attrs.push(("backStyle", prop(form, "BackStyle", "OPAQUE")));
+            attrs.push(("backStyle", prop_enum(form, "BackStyle", "OPAQUE")));
         }
         FormType::ComboBox => {
             attrs.push(("listBoxRows", prop(form, "ListBoxRows", "4")));
@@ -117,14 +136,14 @@ pub fn write_form<W: Write>(w: &mut Writer<W>, form: &FormObject) -> Result<(), 
             // 에 못 채운) 신규/누락 케이스에서 ""로 떨어지면 마스킹 문자가 사라진다.
             attrs.push(("passwordChar", prop(form, "PasswordChar", "*")));
             attrs.push(("maxLength", prop(form, "MaxLength", "2147483647")));
-            attrs.push(("scrollBars", prop(form, "ScrollBars", "NONE")));
+            attrs.push(("scrollBars", prop_enum(form, "ScrollBars", "NONE")));
             attrs.push((
                 "tabKeyBehavior",
-                prop(form, "TabKeyBehavior", "NEXT_OBJECT"),
+                prop_enum(form, "TabKeyBehavior", "NEXT_OBJECT"),
             ));
             attrs.push(("numOnly", prop(form, "Number", "0")));
             attrs.push(("readOnly", prop(form, "ReadOnly", "0")));
-            attrs.push(("alignText", prop(form, "AlignText", "LEFT")));
+            attrs.push(("alignText", prop_enum(form, "AlignText", "LEFT")));
         }
     }
 
@@ -151,7 +170,19 @@ pub fn write_form<W: Write>(w: &mut Writer<W>, form: &FormObject) -> Result<(), 
         &[
             ("charPrIDRef", prop(form, "CharShapeID", "0")),
             ("followContext", prop(form, "FollowContext", "0")),
-            ("autoSz", prop(form, "AutoSize", "0")),
+            // HWP 저장(control.rs)처럼 콤보 상자는 크기 자동 맞춤이 기본이다.
+            (
+                "autoSz",
+                prop(
+                    form,
+                    "AutoSize",
+                    if form.form_type == FormType::ComboBox {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                ),
+            ),
             ("wordWrap", prop(form, "WordWrap", "0")),
         ],
     )?;

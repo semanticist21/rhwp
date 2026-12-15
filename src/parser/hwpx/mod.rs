@@ -11,7 +11,7 @@
 //! 5. BinData → 이미지 로딩
 
 pub mod content;
-mod contract_streams;
+pub(crate) mod contract_streams;
 mod crypto;
 pub mod header;
 pub mod reader;

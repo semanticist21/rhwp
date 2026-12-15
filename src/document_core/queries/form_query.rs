@@ -235,6 +235,43 @@ impl DocumentCore {
         }
     }
 
+    /// 콤보 상자 목록을 문서 스크립트의 `InsertString` 줄로 쓴다(한컴은 스크립트로 목록을 채운다).
+    ///
+    /// items_json: `["봄","여름"]`. 같은 이름의 콤보 상자는 모두 이 목록을 읽는다.
+    pub fn set_combo_box_items_native(
+        &mut self,
+        name: &str,
+        items_json: &str,
+    ) -> Result<(), crate::error::HwpError> {
+        let items: Vec<String> = serde_json::from_str(items_json).map_err(|_| {
+            crate::error::HwpError::InvalidField("콤보 상자 목록 항목을 확인해 주세요".into())
+        })?;
+        crate::model::form_script::set_combo_box_items(&mut self.document, name, &items)
+    }
+
+    /// 이름이 `name`인 콤보 상자 목록. 문서 스크립트의 `InsertString` 줄에서 읽는다.
+    pub fn combo_box_items_native(&self, name: &str) -> String {
+        serde_json::to_string(&extract_combobox_items_from_script(&self.document, name))
+            .unwrap_or_else(|_| "[]".into())
+    }
+
+    /// 양식 개체의 글자 모양(한컴 '글자 모양' 창). json은 `applyCharFormat`의 글자 속성에 바탕
+    /// 글자 모양 `baseCharShapeId`를 더한 것이다. 같은 모양이 있으면 그 ID를, 없으면 새로 만든 ID를 돌려준다.
+    pub fn form_char_shape_native(&mut self, json: &str) -> Result<u32, crate::error::HwpError> {
+        let id = self.char_shape_from_json(json)?;
+        self.rebuild_resolved_styles();
+        Ok(id)
+    }
+
+    /// 글자 모양 ID의 글자 속성 JSON(글자 모양 창의 처음 값).
+    pub fn char_shape_properties_native(&self, id: u32) -> Result<String, crate::error::HwpError> {
+        u16::try_from(id)
+            .ok()
+            .filter(|id| usize::from(*id) < self.styles.char_styles.len())
+            .map(|id| self.build_char_properties_json_by_id(id))
+            .ok_or_else(|| crate::error::HwpError::InvalidField(format!("글자 모양 {id}이 없음")))
+    }
+
     /// 양식 개체 상세 정보를 반환한다 (properties HashMap 포함).
     /// ComboBox인 경우 스크립트에서 추출한 항목 목록도 포함.
     pub fn get_form_object_info_native(
@@ -389,40 +426,16 @@ fn extract_combobox_items_from_script(
 
     // 패턴: ControlName.InsertString("text", index)
     // 또는: ControlName.InsertString("text",index)
-    let prefix = format!("{}.InsertString(", control_name);
     for line in script.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix(&prefix) {
-            // rest: `"봄",0);` 또는 `"봄", 0);`
-            if let Some((text, idx)) = parse_insert_string_args(rest) {
-                items.push((idx, text));
-            }
+        if let Some((text, idx)) = crate::model::form_script::insert_string_call(line, control_name)
+        {
+            items.push((idx, text));
         }
     }
 
     // 인덱스 순으로 정렬
     items.sort_by_key(|(idx, _)| *idx);
     items.into_iter().map(|(_, text)| text).collect()
-}
-
-/// InsertString 인자 파싱: `"텍스트", 인덱스);` → (텍스트, 인덱스)
-fn parse_insert_string_args(args: &str) -> Option<(String, usize)> {
-    // "텍스트" 추출
-    let rest = args.strip_prefix('"')?;
-    let end_quote = rest.find('"')?;
-    let text = rest[..end_quote].to_string();
-    let after_quote = &rest[end_quote + 1..];
-
-    // , 인덱스 추출
-    let after_comma = after_quote.trim_start().strip_prefix(',')?;
-    let idx_str: String = after_comma
-        .trim()
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    let idx = idx_str.parse().unwrap_or(0);
-
-    Some((text, idx))
 }
 
 #[cfg(test)]

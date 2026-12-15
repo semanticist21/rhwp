@@ -3,7 +3,7 @@
 
 use super::reader::HwpxReader;
 
-const FALLBACK_SCRIPTS_JSCRIPT_VERSION: &[u8] =
+pub(crate) const FALLBACK_SCRIPTS_JSCRIPT_VERSION: &[u8] =
     include_bytes!("blank2010_assets/scripts_jscript_version.bin");
 /// [Task #852 Stage 2.2] HWPX 컨테이너에 `Scripts/sourceScripts` 가 없는 경우
 /// (form-002.hwpx 등 다수 케이스) 의 빈 스크립트 fallback. `saved/blank2010.hwp`
