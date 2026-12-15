@@ -1093,22 +1093,17 @@ fn target_table_first_global_page(
 /// bounded re-projection. A changed column after that budget is exhausted
 /// cannot be published: its LineSegs were made for a different width.
 fn next_picture_band_column(
-    host_index: usize,
     projected_column: u16,
     observed_column: u16,
     reprojections_remaining: usize,
-) -> Result<Option<u16>, HwpError> {
+) -> Result<Option<u16>, &'static str> {
     if observed_column == projected_column {
         return Ok(None);
     }
     if reprojections_remaining > 0 {
         return Ok(Some(observed_column));
     }
-
-    Err(HwpError::RenderError(format!(
-        "그림 배치 영역({}..)의 단 배치가 수렴하지 않습니다",
-        host_index
-    )))
+    Err("column")
 }
 
 impl DocumentCore {
@@ -1168,13 +1163,14 @@ impl DocumentCore {
     /// A Picture-band edit can change page flow enough to move its host into
     /// another physical column. Stage that bounded re-projection sequence on
     /// a complete derived-state copy, then commit it only after every width
-    /// accepts the band.
+    /// accepts the band. Returns `false` when the caller applies the edit as
+    /// an ordinary paragraph edit.
     pub(crate) fn apply_body_edit_through_picture_band<F>(
         &mut self,
         section_idx: usize,
         para_idx: usize,
         edit: F,
-    ) -> Result<bool, HwpError>
+    ) -> bool
     where
         F: FnOnce(&mut Paragraph),
     {
@@ -1204,15 +1200,23 @@ impl DocumentCore {
                     hwp3_layout,
                 );
             }
-            return Ok(false);
+            return false;
         }
 
-        let mut staged = self.picture_band_edit_shadow();
-        let Some((host_index, mut previous_column)) =
-            staged.stage_body_edit_through_picture_band(section_idx, para_idx, edit)?
-        else {
-            return Ok(false);
+        // 띠를 다시 내지 못하거나 단이 수렴하지 않으면 거절하지 않고 평범한 편집처럼 줄을 낸다.
+        let fallback = |reason: &str| {
+            self.record_diagnostic(format!(
+                "picture-band-fallback section={section_idx} para={para_idx} reason={reason}"
+            ));
+            false
         };
+        let mut staged = self.picture_band_edit_shadow();
+        let (host_index, mut previous_column) =
+            match staged.stage_body_edit_through_picture_band(section_idx, para_idx, edit) {
+                Ok(Some(staged_host)) => staged_host,
+                Ok(None) => return false,
+                Err(reason) => return fallback(reason),
+            };
 
         let mut reprojections_remaining = 2;
         loop {
@@ -1222,30 +1226,26 @@ impl DocumentCore {
                 .and_then(|columns| columns.get(host_index))
                 .copied()
                 .unwrap_or(0);
-            let Some(next_column) = next_picture_band_column(
-                host_index,
+            let next_column = match next_picture_band_column(
                 previous_column,
                 current_column,
                 reprojections_remaining,
-            )?
-            else {
-                break;
+            ) {
+                Ok(Some(column)) => column,
+                Ok(None) => break,
+                Err(reason) => return fallback(reason),
             };
-
-            staged
-                .stage_body_edit_through_picture_band(section_idx, host_index, |_| {})?
-                .ok_or_else(|| {
-                    HwpError::RenderError(format!(
-                        "그림 배치 영역({}..)을 새 단 너비로 다시 배치할 수 없습니다",
-                        host_index
-                    ))
-                })?;
+            match staged.stage_body_edit_through_picture_band(section_idx, host_index, |_| {}) {
+                Ok(Some(_)) => {}
+                Ok(None) => return fallback("reprojection"),
+                Err(reason) => return fallback(reason),
+            }
             previous_column = next_column;
             reprojections_remaining -= 1;
         }
 
         self.commit_picture_band_edit(section_idx, staged);
-        Ok(true)
+        true
     }
 
     /// Build only the state needed to stage a Picture-band body edit.
@@ -1328,7 +1328,7 @@ impl DocumentCore {
         section_idx: usize,
         para_idx: usize,
         edit: F,
-    ) -> Result<Option<(usize, u16)>, HwpError>
+    ) -> Result<Option<(usize, u16)>, &'static str>
     where
         F: FnOnce(&mut Paragraph),
     {
@@ -1362,17 +1362,11 @@ impl DocumentCore {
             if staged_paragraphs[para_idx].text.is_empty() {
                 return Ok(None);
             }
-            return Err(HwpError::RenderError(format!(
-                "그림 배치 영역({}..)의 편집 결과를 완전한 줄 배치로 만들 수 없습니다",
-                host_index
-            )));
+            return Err("layout");
         };
         let new_range = new_band.paragraph_range.clone();
         if new_range.start != host_index || !new_range.contains(&para_idx) {
-            return Err(HwpError::RenderError(format!(
-                "그림 배치 영역({}..)이 편집 문단 {}을 포함하지 않습니다",
-                host_index, para_idx
-            )));
+            return Err("range");
         }
 
         for (paragraph, (line_segs, space_metrics)) in staged_paragraphs[new_range.clone()]
@@ -2582,7 +2576,7 @@ impl DocumentCore {
     ) -> Result<(), HwpError> {
         let retained_origin = self.terminal_float_edit_origin(section_idx, para_idx);
         let picture_band_applied =
-            self.apply_body_edit_through_picture_band(section_idx, para_idx, apply)?;
+            self.apply_body_edit_through_picture_band(section_idx, para_idx, apply);
 
         if !picture_band_applied {
             let checkpoint_profile = self.viewport_layout.as_ref().and_then(|_| {
@@ -2664,7 +2658,7 @@ impl DocumentCore {
                 .iter()
                 .any(control_owns_edited_band)
             {
-                self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {})?;
+                self.apply_body_edit_through_picture_band(section_idx, para_idx, |_| {});
             }
         }
 
@@ -10456,15 +10450,12 @@ mod tests {
 
     #[test]
     fn picture_frame_column_convergence_accepts_stable_and_rejects_exhaustion() {
-        const HOST: usize = 325;
-
-        let projected = next_picture_band_column(HOST, 0, 1, 2)
+        let projected = next_picture_band_column(0, 1, 2)
             .expect("a changed column has reprojection budget")
             .expect("a changed column needs another projection");
         assert_eq!(projected, 1);
         assert_eq!(
-            next_picture_band_column(HOST, projected, 1, 1)
-                .expect("a stable projection must converge"),
+            next_picture_band_column(projected, 1, 1).expect("a stable projection must converge"),
             None,
             "the host keeps the column that supplied its final projection"
         );
@@ -10472,21 +10463,17 @@ mod tests {
         let mut projected = 0;
         let mut reprojections_remaining = 2;
         for observed in [1, 0] {
-            projected =
-                next_picture_band_column(HOST, projected, observed, reprojections_remaining)
-                    .expect("the bounded reprojection is still available")
-                    .expect("an alternating column needs another projection");
+            projected = next_picture_band_column(projected, observed, reprojections_remaining)
+                .expect("the bounded reprojection is still available")
+                .expect("an alternating column needs another projection");
             reprojections_remaining -= 1;
         }
         assert_eq!(projected, 0);
         assert_eq!(reprojections_remaining, 0);
-        assert!(
-            matches!(
-                next_picture_band_column(HOST, projected, 1, reprojections_remaining),
-                Err(HwpError::RenderError(ref message))
-                    if message == "그림 배치 영역(325..)의 단 배치가 수렴하지 않습니다"
-            ),
-            "an exhausted alternating column sequence must be rejected before commit"
+        assert_eq!(
+            next_picture_band_column(projected, 1, reprojections_remaining),
+            Err("column"),
+            "an exhausted alternating column sequence must not be committed as a band"
         );
     }
 }
