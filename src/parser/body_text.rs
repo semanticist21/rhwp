@@ -51,6 +51,8 @@ struct ParaTextParts {
     /// 비트가 없는 문단이 있다(한글 2022 오라클 실측 9경로).
     nb_space_control: bool,
     nb_space_control_indices: Vec<usize>,
+    /// 본문 시작 표시가 `%%mr`인 필드의 컨트롤 순번. 한글은 메모 고침표의 CTRL_HEADER를 메모처럼 `%unk`로 적는다.
+    proof_memo_controls: Vec<usize>,
 }
 
 /// BodyText 파싱 에러
@@ -273,6 +275,26 @@ fn assign_memo_paragraphs(
     false
 }
 
+/// 다른 문단에서 닫히는 필드의 종료 마커가 가질 종류와 번호. 메모는 메모 번호, 교정 부호는 순번이다.
+pub(crate) fn field_end_identity(field: &crate::model::control::Field) -> (u32, u32) {
+    match field {
+        _ if field.is_memo() && memo_field_number(field) != 0 => {
+            (memo_marker_id(field), memo_field_number(field))
+        }
+        _ if field.is_numbered_proof_mark() => (field.ctrl_id, field.memo_index),
+        _ => (field.ctrl_id, 0),
+    }
+}
+
+/// 메모를 담은 필드의 본문 표시 종류. 메모 고침표는 `%%mr`, 그 밖의 메모는 `%%me`다.
+pub(crate) fn memo_marker_id(field: &crate::model::control::Field) -> u32 {
+    if field.ctrl_id == tags::FIELD_PROOFREADING_CHANGE {
+        tags::FIELD_PROOFREADING_CHANGE
+    } else {
+        tags::FIELD_MEMO
+    }
+}
+
 pub(crate) fn memo_field_number(field: &crate::model::control::Field) -> u32 {
     if field.memo_index != 0 {
         return field.memo_index;
@@ -370,16 +392,7 @@ fn link_orphan_field_ends_with(
             if !closed_here && field.field_id != 0 {
                 // 메모의 진짜 여는 글자는 `%%me`이고, 저장할 때는 한컴의
                 // 메모 전용 종료 표식(번호 포함)을 써야 한다.
-                let memo_index = if field.is_memo() {
-                    memo_field_number(field)
-                } else {
-                    0
-                };
-                let ctrl_id = if memo_index != 0 {
-                    tags::FIELD_MEMO
-                } else {
-                    field.ctrl_id
-                };
+                let (ctrl_id, memo_index) = field_end_identity(field);
                 open_fields.push((field.field_id, ctrl_id, memo_index));
             }
         }
@@ -501,6 +514,7 @@ fn parse_paragraph_with_lines(
 
     let mut para = parse_para_header(&records[0].data);
     let base_level = records[0].level;
+    let mut proof_memo_controls = Vec::new();
 
     let mut i = 1;
     while i < records.len() {
@@ -528,6 +542,7 @@ fn parse_paragraph_with_lines(
                 para.tab_extended = parts.tab_extended;
                 para.title_marks = parts.title_marks;
                 para.orphan_field_ends = parts.orphan_field_ends;
+                proof_memo_controls = parts.proof_memo_controls;
                 para.has_para_text = true;
                 // [#5174] 묶음 빈칸 표기 출처는 **텍스트 축이 권위**다. PARA_HEADER 가 비트
                 // 30 을 빠뜨린 문단이 한컴 원본에도 있어(오라클 실측 9경로), 헤더만 믿으면
@@ -619,6 +634,14 @@ fn parse_paragraph_with_lines(
                 if let Control::Picture(ref mut picture) = control {
                     if let Some(ref cd) = ctrl_data {
                         picture.href = crate::model::image::parse_href_ctrl_data(cd);
+                    }
+                }
+
+                if let Control::Field(ref mut field) = control {
+                    if field.is_memo() && proof_memo_controls.contains(&para.controls.len()) {
+                        field.field_type = crate::model::control::FieldType::Unknown;
+                        field.ctrl_id = tags::FIELD_PROOFREADING_CHANGE;
+                        field.raw_type = Some("PROOFREADING_MARKS_CHANGE".into());
                     }
                 }
 
@@ -780,6 +803,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
     let mut orphan_field_ends: Vec<OrphanFieldEnd> = Vec::new();
     let mut nb_space_control = false;
     let mut nb_space_control_indices = Vec::new();
+    let mut proof_memo_controls = Vec::new();
     let mut pos = 0;
     // 확장 컨트롤(extended) 카운터 → controls[] 인덱스와 1:1 대응
     let mut ctrl_idx: usize = 0;
@@ -866,7 +890,11 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
             // 확장/인라인 컨트롤 문자: 8 code unit = 16바이트
             if ch == 0x0003 {
                 // FIELD_BEGIN: 확장 컨트롤 → controls[]에 대응
-                field_stack.push((char_count, ctrl_idx, field_marker_kind(data, pos)));
+                let kind = field_marker_kind(data, pos);
+                if kind == tags::FIELD_PROOFREADING_CHANGE & 0x00ff_ffff {
+                    proof_memo_controls.push(ctrl_idx);
+                }
+                field_stack.push((char_count, ctrl_idx, kind));
                 ctrl_idx += 1;
             } else if ch == 0x0004 {
                 // FIELD_END: 인라인 컨트롤 → controls[]에 대응하지 않음
@@ -1036,6 +1064,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
         orphan_field_ends,
         nb_space_control,
         nb_space_control_indices,
+        proof_memo_controls,
     }
 }
 

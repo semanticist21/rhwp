@@ -129,12 +129,13 @@ pub fn serialize_control(
             // field_id is the explicit field-begin identity, not Form order.
             // Replacing it at save time breaks cloned field references (#3587).
             let field_id = f.field_id;
-            let ctrl_id = if matches!(f.field_type, FieldType::Memo) {
+            // 한글은 메모 고침표도 메모처럼 CTRL_HEADER를 `%unk`로 적고 본문 표시로만 가른다.
+            let ctrl_id = if f.is_memo() {
                 tags::FIELD_UNKNOWN
             } else {
                 f.ctrl_id
             };
-            let properties = if matches!(f.field_type, FieldType::Memo) {
+            let properties = if f.is_memo() {
                 f.properties | 0x8000
             } else {
                 f.properties

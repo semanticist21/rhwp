@@ -145,6 +145,84 @@ impl DocumentCore {
         Ok(insert_idx)
     }
 
+    /// 새 범위 교정 부호의 순번. 한컴처럼 문서에서 가장 큰 순번 다음이다.
+    pub(crate) fn next_proof_order(&self) -> u32 {
+        self.control_codes_native(&["교정 부호".to_string()])
+            .iter()
+            .filter_map(|code| code.proof.as_ref())
+            .map(|proof| proof.order)
+            .max()
+            .unwrap_or(0)
+            + 1
+    }
+
+    /// 한컴 교정 부호 넣기: 주소 문단의 `start`부터 같은 문단 목록의 `end_para` 문단 `end`까지를 교정 부호
+    /// 필드로 감싼다. `mark`는 OWPML `type`에서 `PROOFREADING_MARKS_`를 뗀 이름이다. 글 자리 하나에 두는
+    /// 부호(띄움표 묶음·나눔표)는 빈 범위를 준다. 다른 필드와 엇갈리면 넣지 않고 `None`, 넣으면 범위 부호의
+    /// 순번(글 자리 부호는 0)이다. 나눔표 명령은 짝 부호의 순번으로 끝난다.
+    pub fn insert_proof_mark_native(
+        &mut self,
+        place: &BookmarkPlace,
+        start: usize,
+        end_para: usize,
+        end: usize,
+        mark: &str,
+        command: &str,
+    ) -> Result<Option<u32>, HwpError> {
+        let raw_type = format!("{}{mark}", tags::PROOFREADING_TYPE_PREFIX);
+        let ctrl_id = tags::owpml_extra_field_ctrl_id(&raw_type)
+            .ok_or_else(|| invalid("모르는 교정 부호입니다"))?;
+        let field_id = self.next_click_here_field_id();
+        let point = matches!(mark, "SIGN" | "SPLIT");
+        let order = if point { 0 } else { self.next_proof_order() };
+        let field = Field {
+            memo_index: order,
+            field_type: FieldType::Unknown,
+            raw_type: Some(raw_type),
+            ctrl_id,
+            field_id,
+            instance_id: Some(ctrl_id),
+            command: command.to_string(),
+            // 한컴 12.30 저장본처럼 나눔표만 고침 표시(dirty) 없이 둔다.
+            properties: if mark == "SPLIT" { 0 } else { 1 << 15 },
+            parameters: ParameterList {
+                name: Some(String::new()),
+                items: vec![
+                    Parameter::Integer {
+                        name: Some("Prop".into()),
+                        value: 0,
+                    },
+                    Parameter::String {
+                        name: Some("Command".into()),
+                        value: command.to_string(),
+                        preserve_space: false,
+                    },
+                ],
+            },
+            ..Default::default()
+        };
+        if point {
+            let (list, idx) = self.bookmark_list_mut(place)?;
+            let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+            if idx != end_para || start != end || start > paragraph.text.chars().count() {
+                return Err(invalid("글 자리 하나에 두는 교정 부호입니다"));
+            }
+            let (_, control) = super::field_query::insert_field_in_para(paragraph, start, field)?;
+            self.shift_active_field(place, control, true);
+            self.bookmark_edited(place);
+            return Ok(Some(order));
+        }
+        let wrapped = self.wrap_field(
+            place,
+            start,
+            end_para,
+            end,
+            field,
+            ("교정 부호는", "교정 부호를"),
+        )?;
+        Ok(wrapped.then_some(order))
+    }
+
     /// `addBlockBookmark`: 주소 문단의 `start`부터 같은 문단 목록의 `end_para` 문단 `end`까지를
     /// 한컴 블록 책갈피(`%bmk` 필드)로 감싼다. 글은 그대로 두고, 다른 필드와 엇갈리는 범위는 거절한다.
     pub fn add_block_bookmark_native(
@@ -385,7 +463,7 @@ impl DocumentCore {
         (topic, object): (&str, &str),
     ) -> Result<bool, HwpError> {
         let field_id = field.field_id;
-        let ctrl_id = field.ctrl_id;
+        let (ctrl_id, memo_index) = crate::parser::body_text::field_end_identity(&field);
         let (list, idx) = self.bookmark_list_mut(place)?;
         let lengths = |p: &Paragraph| p.text.chars().count();
         if idx >= list.len() || end_para >= list.len() {
@@ -447,9 +525,10 @@ impl DocumentCore {
                 inner_slot_count,
                 ..Default::default()
             });
+            // 저장기는 이 차례로 END를 쓴다. 파서처럼 닫는 차례(같은 자리면 안쪽부터)로 둔다.
             paragraph
                 .field_ranges
-                .sort_by_key(|range| (range.start_char_idx, range.control_idx));
+                .sort_by_key(|range| (range.end_char_idx, std::cmp::Reverse(range.control_idx)));
         }
         paragraph.invalidate_layout_inputs();
         if end_para != idx {
@@ -467,6 +546,7 @@ impl DocumentCore {
                     char_idx: end,
                     begin_id_ref: field_id,
                     begin_ctrl_id: ctrl_id,
+                    memo_index,
                     ..Default::default()
                 },
             );
@@ -1130,14 +1210,15 @@ fn field_spans(paragraphs: &[Paragraph]) -> Vec<((usize, usize), (usize, usize))
 
 /// 필드 하나와 새 범위가 엇갈리는가. 같은 자리에서 다른 필드가 끝나면 그 END가 새 BEGIN보다,
 /// 새 END가 같은 자리에서 시작하는 필드의 BEGIN보다 먼저 저장되므로 맞닿음은 엇갈림이 아니다.
-/// 새 범위는 다른 필드를 품거나 그 안에 들 수 있지만, 끝이 같은 자리면 END 차례가 모호해 거절한다.
+/// 새 범위는 다른 필드를 품거나 그 안에 들 수 있다. 새 BEGIN은 같은 자리의 BEGIN 뒤에 놓이므로
+/// 같은 범위는 안에 드는 것이고, 시작이 같고 더 멀리 끝나는 범위는 엇갈린다.
 fn crosses(
     (start, end): ((usize, usize), (usize, usize)),
     (new_start, new_end): ((usize, usize), (usize, usize)),
 ) -> bool {
     let apart = end <= new_start || start >= new_end;
-    let outer = start <= new_start && end > new_end;
-    let inner = start > new_start && end < new_end;
+    let outer = start <= new_start && end >= new_end;
+    let inner = start > new_start && end <= new_end;
     !(apart || outer || inner)
 }
 

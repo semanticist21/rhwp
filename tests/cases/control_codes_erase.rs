@@ -529,6 +529,33 @@ fn revision_marks_map_to_hancom_names() {
         ("THINKING", "$RevisionThinking;", "교정 부호:생각표"),
         ("LINE", "$RevisionLine;", "교정 부호:줄표"),
         ("TRANSFER", "$RevisionTransfer", "교정 부호:자리 바꿈표"),
+        ("LINELINK", "$RevisionLineLink;", "교정 부호:줄 이음표"),
+        (
+            "LINETRANSFER",
+            "$RevisionLineTransfer",
+            "교정 부호:줄 서로 바꿈표",
+        ),
+        (
+            "RIGHTMOVE",
+            "$RevisionRightMove;4000;2000;",
+            "교정 부호:오른 자리 옮김표",
+        ),
+        (
+            "LEFTMOVE",
+            "$RevisionLeftMove;0;2000;",
+            "교정 부호:왼 자리 옮김표",
+        ),
+        (
+            "SPLIT",
+            "$RevisionSplit;65536;1;",
+            "교정 부호:자리바꿈 나눔표",
+        ),
+        (
+            "SPLIT",
+            "$RevisionSplit;65537;1;",
+            "교정 부호:줄 서로 바꿈 나눔표",
+        ),
+        ("HYPERLINK", "|설명;0;0;0;", "교정 부호:자료 연결"),
     ];
     let markers: Vec<String> = (0..marks.len()).map(|i| format!("M{i}")).collect();
     let doc = lines(&markers.iter().map(String::as_str).collect::<Vec<_>>());

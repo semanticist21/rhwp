@@ -140,10 +140,19 @@ fn parse_field_control(ctrl_id: u32, ctrl_data: &[u8]) -> Control {
     };
     // 한컴은 메모를 %unk와 MEMO 명령으로 기록하기도 한다.
     if field.is_memo() {
-        if field.field_type == FieldType::Unknown {
+        if ctrl_id == tags::FIELD_PROOFREADING_CHANGE {
+            // 교정 부호 메모 고침표는 메모를 담지만 종류는 메모가 아니다.
+            field.raw_type = Some("PROOFREADING_MARKS_CHANGE".into());
+        } else if field.field_type == FieldType::Unknown {
             field.field_type = FieldType::Memo;
         }
         field.memo_index = field.memo_index_from_command();
+    }
+    // 한글은 HWP에 교정 부호를 모두 `%unk`로 적고 명령으로만 가른다. 다시 저장할 때 종류가 남게 되돌린다.
+    if ctrl_id == tags::FIELD_UNKNOWN && field.is_numbered_proof_mark() {
+        field.ctrl_id = tags::owpml_field_type_by_command(&field.command)
+            .and_then(tags::owpml_extra_field_ctrl_id)
+            .unwrap_or(ctrl_id);
     }
     Control::Field(field)
 }

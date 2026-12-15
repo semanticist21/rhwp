@@ -240,6 +240,49 @@ pub fn file_link_command(path: &str) -> Result<String, HwpError> {
     checked_length(command)
 }
 
+/// 하이퍼링크 Command의 주소 칸 끝에 교정 부호 자료 연결의 설명을 붙인다(`주소|설명;종류;대상 종류;여는 방법;`, 한컴 12.30 Mac 저장 꼴).
+pub fn proof_link_command(command: &str, label: &str) -> Result<String, HwpError> {
+    let (address, rest) = split_unescaped(command, ';');
+    let mut out = String::new();
+    let mut address = address.chars();
+    while let Some(c) = address.next() {
+        if c == '|' {
+            out.push('\\');
+        }
+        out.push(c);
+        if c == '\\' {
+            out.extend(address.next());
+        }
+    }
+    out.push('|');
+    escaped(label, &[';', ':', '|'], &mut out)?;
+    out.push(';');
+    out.push_str(rest);
+    checked_length(out)
+}
+
+/// 자료 연결 Command에서 설명을 뺀 하이퍼링크 Command. 주소가 비면 연결하지 않은 설명이라 없다.
+pub fn proof_link_target(command: &str) -> Option<String> {
+    let (address, rest) = split_unescaped(command, ';');
+    let (address, _) = split_unescaped(address, '|');
+    (!address.is_empty()).then(|| format!("{address};{rest}"))
+}
+
+/// 빗금으로 막지 않은 첫 `mark` 앞뒤로 나눈다.
+fn split_unescaped(text: &str, mark: char) -> (&str, &str) {
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            _ if c == mark => return (&text[..i], &text[i + c.len_utf8()..]),
+            _ => {}
+        }
+    }
+    (text, "")
+}
+
 fn checked_length(command: String) -> Result<String, HwpError> {
     // HWP5 CTRL_HEADER의 command 길이는 u16 UTF-16 code unit 수다.
     if command.encode_utf16().count() > u16::MAX as usize {

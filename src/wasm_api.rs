@@ -9179,6 +9179,14 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&e.to_json()))
     }
 
+    /// 메모를 한컴 교정 부호 `메모 고침표`로 바꾼다.
+    #[wasm_bindgen(js_name = markMemoAsProof)]
+    pub fn mark_memo_as_proof(&mut self, id: u32) -> Result<(), JsValue> {
+        self.core
+            .mark_memo_as_proof(id)
+            .map_err(|e| JsValue::from_str(&e.to_json()))
+    }
+
     /// 메모를 지운다. 기준 글자는 남긴다.
     #[wasm_bindgen(js_name = removeMemo)]
     pub fn remove_memo(&mut self, id: u32) -> Result<String, JsValue> {
@@ -15007,6 +15015,36 @@ impl HwpDocument {
                 name,
             )
             .map_err(|e| e.into())
+    }
+
+    /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 교정 부호로 감싼다.
+    /// 다른 필드와 엇갈리면 넣지 않고 `{"ok":false}`, 넣으면 `{"ok":true,"order":n}`이다.
+    /// 나눔표(`SPLIT`)의 명령은 짝 부호의 `order`로 끝난다.
+    #[wasm_bindgen(js_name = insertProofMark)]
+    pub fn insert_proof_mark(
+        &mut self,
+        place_json: &str,
+        start: u32,
+        end_para: u32,
+        end: u32,
+        mark: &str,
+        command: &str,
+    ) -> Result<String, JsValue> {
+        let order = self
+            .core
+            .insert_proof_mark_native(
+                &crate::document_core::queries::parse_bookmark_place(place_json)?,
+                start as usize,
+                end_para as usize,
+                end as usize,
+                mark,
+                command,
+            )
+            .map_err(JsValue::from)?;
+        Ok(match order {
+            Some(order) => format!("{{\"ok\":true,\"order\":{order}}}"),
+            None => r#"{"ok":false}"#.to_string(),
+        })
     }
 
     /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 블록 책갈피로 감싼다.

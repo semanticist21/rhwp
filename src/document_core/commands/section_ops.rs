@@ -308,7 +308,9 @@ impl DocumentCore {
                     for end in &mut para.orphan_field_ends {
                         end.begin_id_ref = field(end.begin_id_ref);
                         end.field_id = field(end.field_id);
-                        end.memo_index = memo(end.memo_index);
+                        if end.begin_ctrl_id == crate::parser::tags::FIELD_MEMO {
+                            end.memo_index = memo(end.memo_index);
+                        }
                     }
                     for range in &mut para.field_ranges {
                         range.end_field_id = field(range.end_field_id);

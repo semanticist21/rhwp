@@ -41,9 +41,15 @@ pub fn field_begin_open_tag(field: &Field) -> String {
     let name = xml_escape_attr(field.ctrl_data_name.as_deref().unwrap_or(""));
     // [#task-m100] 원본 `fieldid` 속성 보존 — id 와 별개 값일 수 있어(#1512) 생략하면
     // 왕복 시 영구 손실된다. 없으면(None) 속성 자체를 생략(#1391 자기닫힘 태그 호환).
+    // 교정 부호의 순번. 빠지면 한컴이 자리 바꿈표와 나눔표를 잇지 못해 가로선을 그리지 않는다.
+    let zorder = match field.memo_index {
+        _ if !field.is_numbered_proof_mark() => String::new(),
+        0 => r#" zorder="-1""#.to_string(),
+        order => format!(r#" zorder="{order}""#),
+    };
     match field.instance_id {
         Some(fieldid) => format!(
-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}" fieldid="{}""#,
+            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}"{zorder} fieldid="{}""#,
             id_str,
             ft,
             name,
@@ -52,7 +58,7 @@ pub fn field_begin_open_tag(field: &Field) -> String {
             fieldid,
         ),
         None => format!(
-            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}""#,
+            r#"<hp:fieldBegin id="{}" type="{}" name="{}" editable="{}" dirty="{}"{zorder}"#,
             id_str,
             ft,
             name,
@@ -147,7 +153,11 @@ pub fn write_field_end_full<W: Write>(
 /// command 가 MEMO 형식이 아니면 `None` — 호출부는 기존 경로를 탄다.
 pub fn memo_field_children_xml(field: &Field) -> Option<String> {
     if field.field_type != FieldType::Unknown
-        || field.raw_type.is_some()
+        || !field.memo_paragraphs.is_empty()
+        || field
+            .raw_type
+            .as_deref()
+            .is_some_and(|raw| raw != "PROOFREADING_MARKS_CHANGE")
         || field.raw_parameters_xml.is_some()
         || !field.parameters.is_empty()
         || !field.command.starts_with("MEMO/")
@@ -286,7 +296,7 @@ fn bool01(b: bool) -> &'static str {
 ///    `$RevisionDelete;` — hwp 는 종류를 ctrl_id 가 아니라 command 로 들고 있다)
 /// 3. ctrl_id 실측 대응(`tags::OWPML_EXTRA_FIELD_TYPES`, 예: `%%*d`)
 /// 4. 아무 근거도 없을 때만 본문 보존용 `CROSSREF` 대체
-fn field_type_attr(field: &Field) -> &str {
+pub(crate) fn field_type_attr(field: &Field) -> &str {
     if field.field_type != FieldType::Unknown {
         return field_type_str(field.field_type);
     }

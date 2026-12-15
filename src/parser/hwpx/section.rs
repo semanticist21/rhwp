@@ -227,12 +227,8 @@ fn link_orphan_field_ends(paragraphs: &mut [Paragraph], open_fields: &mut Vec<(u
                 .iter()
                 .any(|range| range.control_idx == control_idx);
             if !closes_in_this_paragraph && field.field_id != 0 {
-                let memo_index = if field.is_memo() {
-                    crate::parser::body_text::memo_field_number(field)
-                } else {
-                    0
-                };
-                open_fields.push((field.field_id, field.ctrl_id, memo_index));
+                let (ctrl_id, number) = crate::parser::body_text::field_end_identity(field);
+                open_fields.push((field.field_id, ctrl_id, number));
             }
         }
     }
@@ -6266,6 +6262,7 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
     let mut field_name: Option<String> = None;
     let mut id_attr: Option<u32> = None;
     let mut fieldid_attr: Option<u32> = None;
+    let mut zorder: Option<u32> = None;
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"type" => {
@@ -6296,6 +6293,10 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
                     f.properties |= 1;
                 }
             }
+            b"zorder" => {
+                // 교정 부호의 순번. HWP5는 CTRL_HEADER의 메모 번호 자리에 같은 값을 둔다(한글 12.30).
+                zorder = attr_str(&attr).parse().ok();
+            }
             b"dirty" => {
                 // properties bit 15 = 수정됨 표식 — 버리면 clear_initial_field_texts 의
                 // 보존 게이트(#3380)가 HWPX 축에서 항상 열려 텍스트가 유실된다 (#3545)
@@ -6305,6 +6306,9 @@ fn parse_field_begin_attrs(e: &quick_xml::events::BytesStart) -> Field {
             }
             _ => {}
         }
+    }
+    if f.is_numbered_proof_mark() {
+        f.memo_index = zorder.unwrap_or(0);
     }
     // field_id 는 필드별 고유 식별자여야 한다(모델 계약 "문서 내 고유 ID").
     // OWPML `id` 가 필드마다 고유하고, `<hp:fieldEnd beginIDRef>` 가 이 `id` 를
@@ -6825,7 +6829,7 @@ fn parse_ctrl_field_begin(
                 let local = local_name(cname.as_ref());
                 if local == b"parameters" {
                     parse_field_parameters(ce, reader, &mut f)?;
-                } else if local == b"subList" && f.field_type == FieldType::Memo {
+                } else if local == b"subList" && f.is_memo() {
                     for attr in ce.attributes().flatten() {
                         if attr.key.as_ref().as_bytes() == b"textDirection" {
                             let dir = attr_str(&attr);

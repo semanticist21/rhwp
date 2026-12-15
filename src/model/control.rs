@@ -852,6 +852,14 @@ impl Field {
             || (self.field_type != FieldType::MailMerge && self.command.starts_with("MEMO/"))
     }
 
+    /// 한컴이 `zorder`(HWP5는 `memo_index` 자리)에 순번을 적는 교정 부호인가. 메모 고침표는 메모 번호를 쓴다.
+    pub(crate) fn is_numbered_proof_mark(&self) -> bool {
+        self.field_type == FieldType::Unknown
+            && !self.is_memo()
+            && crate::serializer::hwpx::field::field_type_attr(self)
+                .starts_with(crate::parser::tags::PROOFREADING_TYPE_PREFIX)
+    }
+
     /// 현재 파일 이름만 표시하는 경로 필드다. 다른 경로 형식은 저장된 값을 유지한다.
     pub(crate) fn is_file_name(&self) -> bool {
         self.field_type == FieldType::Path && self.command == "$F"

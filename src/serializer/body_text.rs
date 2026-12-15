@@ -1887,13 +1887,17 @@ fn trace_field_end(marker: FieldEndMarker, pos: u32, ends: &mut Option<&mut [Opt
 fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
     match ctrl {
         Control::Field(field) if field.is_memo() => FieldEndMarker {
-            ctrl_id: tags::FIELD_MEMO,
+            ctrl_id: crate::parser::body_text::memo_marker_id(field),
             memo_index: field.memo_index_from_command(),
             trace_index: None,
         },
         Control::Field(field) => FieldEndMarker {
             ctrl_id: field.ctrl_id,
-            memo_index: 0,
+            memo_index: if field.is_numbered_proof_mark() {
+                field.memo_index
+            } else {
+                0
+            },
             trace_index: None,
         },
         _ => FieldEndMarker::default(),
@@ -1901,7 +1905,9 @@ fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
 }
 
 fn push_field_end_ctrl(code_units: &mut Vec<u16>, marker: FieldEndMarker) {
-    if marker.ctrl_id == tags::FIELD_MEMO {
+    if marker.ctrl_id == tags::FIELD_MEMO || marker.ctrl_id == tags::FIELD_PROOFREADING_CHANGE {
+        // 한글 12.30 메모 고침표는 `04 00 72 6d 25 00 05 ff ff 00 <번호> 00 00 04 00`이다.
+        let proof = marker.ctrl_id == tags::FIELD_PROOFREADING_CHANGE;
         // Hancom writes MEMO field end with a distinct 8-code-unit marker:
         //   04 00 65 6d 25 00 01 ff ff 00 01 00 00 00 04 00
         // The sixth code unit is the memo index. Hard-coding `1` only
@@ -1911,9 +1917,9 @@ fn push_field_end_ctrl(code_units: &mut Vec<u16>, marker: FieldEndMarker) {
         // unapplied.
         code_units.extend_from_slice(&[
             0x0004,
-            0x6d65,
+            if proof { 0x6d72 } else { 0x6d65 },
             0x0025,
-            0xff01,
+            if proof { 0xff05 } else { 0xff01 },
             0x00ff,
             marker.memo_index as u16,
             0x0000,
@@ -1921,6 +1927,13 @@ fn push_field_end_ctrl(code_units: &mut Vec<u16>, marker: FieldEndMarker) {
         ]);
     } else {
         push_extended_ctrl(code_units, 0x0004, marker.ctrl_id);
+        if marker.memo_index != 0 {
+            // 한글 12.30 교정 부호: `04 00 63 2a 25 00 …` 종류 끝 바이트를 비우고 순번을 여섯째 칸에 둔다.
+            // 순번이 CTRL_HEADER와 다르면 한글이 부호의 선을 그리지 않는다.
+            let at = code_units.len() - 8;
+            code_units[at + 2] &= 0x00ff;
+            code_units[at + 5] = marker.memo_index as u16;
+        }
     }
 }
 

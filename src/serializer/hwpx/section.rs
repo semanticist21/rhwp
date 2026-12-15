@@ -3783,8 +3783,8 @@ where
             }
             let generated_params = generated_field_parameters(f);
             let has_params = f.raw_parameters_xml.is_some() || generated_params.is_some();
-            let has_memo = f.field_type == crate::model::control::FieldType::Memo
-                && !f.memo_paragraphs.is_empty();
+            // 메모 고침표는 종류가 교정 부호여도 메모 글을 담는다.
+            let has_memo = f.is_memo() && !f.memo_paragraphs.is_empty();
             if has_params || has_memo {
                 // [#1391] 자식(parameters / memo subList)이 있으면 start/end 태그.
                 storage
@@ -4049,9 +4049,7 @@ fn generated_field_parameters(field: &Field) -> Option<String> {
     // HWP5-origin memo fields have their whole identity in the command. Hancom's
     // HWPX shape carries the same values as named parameters; emitting only
     // `Command` loses the author and number for readers that do not split it.
-    if field.field_type == crate::model::control::FieldType::Memo
-        && field.command.starts_with("MEMO/")
-    {
+    if field.is_memo() && field.command.starts_with("MEMO/") {
         let tokens: Vec<&str> = field.command.split('/').collect();
         let shape = tokens.get(1).copied().unwrap_or("65535");
         let number = tokens.get(2).copied().unwrap_or("0");

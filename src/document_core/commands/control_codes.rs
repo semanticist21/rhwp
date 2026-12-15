@@ -19,9 +19,13 @@ use crate::error::HwpError;
 use crate::model::bin_data::BinDataType;
 use crate::model::control::{AutoNumberType, Control, Field, FieldType};
 use crate::model::document::Document;
+use crate::model::hyperlink::{
+    command_bookmark, command_uri, file_link, hwp_link, proof_link_target, HwpLink,
+};
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
 use crate::model::shape::ShapeObject;
 use crate::model::style::HeadType;
+use crate::parser::tags;
 
 /// 경로 한 단계 `(컨트롤, 셀, 그 안 문단)`. 셀 경로 API와 같은 꼴이다.
 type Step = (usize, usize, usize);
@@ -94,11 +98,44 @@ pub struct ControlCode {
     /// 찾아보기(색인 표시)의 첫 번째·두 번째 낱말.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index_keys: Option<(String, String)>,
+    /// 교정 부호의 종류·명령과 끝 자리.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<ProofMarkRange>,
     #[serde(skip)]
     erase: Erase,
     /// 바탕쪽 안 자리면 그 바탕쪽 번호. `para`는 그 바탕쪽의 문단이다.
     #[serde(skip)]
     master: Option<usize>,
+}
+
+/// 교정 부호 필드의 종류·명령과, 시작 문단과 같은 문단 목록에서 끝나는 자리.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProofMarkRange {
+    /// OWPML `type`에서 `PROOFREADING_MARKS_`를 뗀 이름.
+    #[serde(rename = "type")]
+    pub mark: String,
+    pub command: String,
+    /// 범위 부호의 순번. 나눔표 명령의 마지막 번호가 짝 부호의 이 순번이다. 글 자리 부호는 0이다.
+    pub order: u32,
+    pub end_para: usize,
+    pub end: usize,
+    pub field_id: u32,
+    /// 자료 연결이 여는 곳. 연결하지 않은 설명이면 없다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<ProofLink>,
+}
+
+/// 자료 연결의 대상. 하이퍼링크 조회와 같은 값이다.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ProofLink {
+    pub uri: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hwp: Option<HwpLink>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl ControlCode {
@@ -221,6 +258,12 @@ fn field_kinds(field: &Field) -> Vec<&'static str> {
         FieldType::Memo => "메모",
         FieldType::PrivateInfoSecurity => "개인 정보",
         FieldType::TableOfContents => "차례",
+        FieldType::Unknown
+            if crate::serializer::hwpx::field::field_type_attr(field)
+                == "PROOFREADING_MARKS_HYPERLINK" =>
+        {
+            return vec!["교정 부호", "교정 부호:자료 연결"]
+        }
         FieldType::Unknown => {
             return revision_kind(&field.command)
                 .map(|name| vec!["교정 부호", name])
@@ -249,6 +292,13 @@ fn revision_kind(command: &str) -> Option<&'static str> {
         "Delete" => "교정 부호:지움표",
         "Attach" => "교정 부호:붙임표",
         "LineAttach" => "교정 부호:줄 붙임표",
+        "LineLink" => "교정 부호:줄 이음표",
+        "LineTransfer" => "교정 부호:줄 서로 바꿈표",
+        "RightMove" => "교정 부호:오른 자리 옮김표",
+        "LeftMove" => "교정 부호:왼 자리 옮김표",
+        // 나눔표는 첫 번호로 가른다: 자리 바꿈표 안 `;65536;1;`, 줄 서로 바꿈표 안 `;65537;1;`.
+        "Split" if rest[name_end..].starts_with(";65537;") => "교정 부호:줄 서로 바꿈 나눔표",
+        "Split" => "교정 부호:자리바꿈 나눔표",
         "Sawtooth" => "교정 부호:톱니표",
         "Thinking" => "교정 부호:생각표",
         "Praise" => "교정 부호:칭찬표",
@@ -313,12 +363,14 @@ impl Walk<'_> {
             char,
             width,
             index_keys: None,
+            proof: None,
             erase,
             master: at.master,
         });
     }
 
-    fn paragraph(&mut self, p: &Paragraph, at: &mut Place) {
+    fn paragraph(&mut self, list: &[Paragraph], para: usize, at: &mut Place) {
+        let p = &list[para];
         let shape = self
             .doc
             .doc_info
@@ -367,7 +419,7 @@ impl Walk<'_> {
                     };
                     self.push(&[kind], at, pos, Erase::TitleMark(index));
                 }
-                1 => self.control(p, index, pos, at),
+                1 => self.control(list, para, index, pos, at),
                 _ => {
                     let (kind, erase) = match p.text.chars().nth(index) {
                         Some('\t') => ("탭", Erase::Char(index)),
@@ -384,7 +436,8 @@ impl Walk<'_> {
         self.push(&["문단 끝"], at, p.text.chars().count(), Erase::None);
     }
 
-    fn control(&mut self, p: &Paragraph, ci: usize, pos: usize, at: &mut Place) {
+    fn control(&mut self, list: &[Paragraph], index: usize, ci: usize, pos: usize, at: &mut Place) {
+        let p = &list[index];
         let control = &p.controls[ci];
         let kinds = control_kinds(self.doc, control, at);
         if !kinds.is_empty() {
@@ -408,9 +461,15 @@ impl Walk<'_> {
             if let (Control::IndexMark(mark), Some(code)) = (control, self.out.get_mut(before)) {
                 code.index_keys = Some((mark.first_key.clone(), mark.second_key.clone()));
             }
+            if let (Control::Field(field), Some("교정 부호")) = (control, kinds.first().copied())
+            {
+                if let Some(code) = self.out.get_mut(before) {
+                    code.proof = proof_range(list, index, ci, field);
+                }
+            }
         }
         for (cell, area, apply_to, paragraphs) in child_lists(control, self.deep) {
-            for (i, child) in paragraphs.iter().enumerate() {
+            for i in 0..paragraphs.len() {
                 at.path.push(ControlCodeStep {
                     control_index: ci,
                     cell_index: cell,
@@ -418,11 +477,52 @@ impl Walk<'_> {
                     area,
                     apply_to,
                 });
-                self.paragraph(child, at);
+                self.paragraph(paragraphs, i, at);
                 at.path.pop();
             }
         }
     }
+}
+
+/// 문단 목록 `list`의 `index` 문단에서 시작한 교정 부호 필드가 끝나는 자리.
+fn proof_range(
+    list: &[Paragraph],
+    index: usize,
+    control: usize,
+    field: &Field,
+) -> Option<ProofMarkRange> {
+    let mark = crate::serializer::hwpx::field::field_type_attr(field)
+        .strip_prefix(tags::PROOFREADING_TYPE_PREFIX)?;
+    let closed = list[index]
+        .field_ranges
+        .iter()
+        .find(|range| range.control_idx == control)
+        .map(|range| (index, range.end_char_idx));
+    let (end_para, end) = closed.or_else(|| {
+        list.iter().enumerate().skip(index + 1).find_map(|(i, p)| {
+            p.orphan_field_ends
+                .iter()
+                .find(|end| field.field_id != 0 && end.begin_id_ref == field.field_id)
+                .map(|end| (i, end.char_idx))
+        })
+    })?;
+    Some(ProofMarkRange {
+        mark: mark.to_string(),
+        command: field.command.clone(),
+        order: field.memo_index,
+        end_para,
+        end,
+        field_id: field.field_id,
+        link: (mark == "HYPERLINK")
+            .then(|| proof_link_target(&field.command))
+            .flatten()
+            .map(|command| ProofLink {
+                uri: command_uri(&command),
+                bookmark: command_bookmark(&command),
+                hwp: hwp_link(&command),
+                file: file_link(&command),
+            }),
+    })
 }
 
 /// 컨트롤이 품은 문단 목록과 그 셀 번호. 셀 경로 API가 짚는 것만 준다. 숨은 설명은 `deep`일 때만 준다.
@@ -591,16 +691,16 @@ impl DocumentCore {
             if deep {
                 for (slot, master) in s.section_def.master_pages.iter().enumerate() {
                     at.master = Some(slot);
-                    for (para, p) in master.paragraphs.iter().enumerate() {
+                    for para in 0..master.paragraphs.len() {
                         at.para = para;
-                        walk.paragraph(p, &mut at);
+                        walk.paragraph(&master.paragraphs, para, &mut at);
                     }
                 }
                 at.master = None;
             }
-            for (para, p) in s.paragraphs.iter().enumerate() {
+            for para in 0..s.paragraphs.len() {
                 at.para = para;
-                walk.paragraph(p, &mut at);
+                walk.paragraph(&s.paragraphs, para, &mut at);
             }
         }
         walk.out

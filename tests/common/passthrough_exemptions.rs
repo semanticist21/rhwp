@@ -391,6 +391,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "hyperlink.rs",
+        "mark_hyperlink_as_proof_native",
+        Exempt::DelegatesTo("commit_hyperlink_paragraph"),
+        "방금 건 하이퍼링크를 교정 부호 자료 연결로 바꾼 후보를 공통 commit helper로 적용한다. helper가 구역 raw_stream과 페이지 캐시를 무효화한다.",
+    ),
+    (
+        "hyperlink.rs",
         "remove_hyperlink_native",
         Exempt::DelegatesTo("remove_hyperlink_with_format_native"),
         "서식 복원 없이 필드만 제거하는 호환 래퍼. 복원 옵션을 받는 제거 경로와 공통 commit helper를 거쳐 무효화한다 (#6963).",
@@ -1180,6 +1186,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "add_block_bookmark_native",
         Exempt::DelegatesTo("wrap_field"),
         "블록 책갈피를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "insert_proof_mark_native",
+        Exempt::DelegatesTo("bookmark_edited"),
+        "글 자리 교정 부호는 넣은 뒤 bookmark_edited로, 범위 교정 부호는 wrap_field를 거쳐 같은 helper로 구역 raw_stream을 비우고 다시 조판한다.",
     ),
     (
         "queries/bookmark_query.rs",

@@ -18,7 +18,7 @@ use crate::document_core::queries::field_query::{shape_lists, FieldLocation, Nes
 use crate::document_core::DocumentCore;
 use crate::model::control::{Control, Field, FieldType, Parameter};
 use crate::model::document::Document;
-use crate::model::paragraph::{FieldRange, Paragraph};
+use crate::model::paragraph::{FieldRange, OrphanFieldEnd, Paragraph};
 use crate::parser::tags;
 
 /// Maximum memo text size in UTF-16 code units.
@@ -578,7 +578,7 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
                 }
             }
             for end in &para.orphan_field_ends {
-                if end.begin_ctrl_id == tags::FIELD_MEMO || end.memo_index != 0 {
+                if closes_memo(end) {
                     closed.insert(end.begin_id_ref);
                 }
             }
@@ -683,8 +683,7 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
                 .iter()
                 .enumerate()
                 .filter_map(|(index, end)| {
-                    let memo_end = end.begin_ctrl_id == tags::FIELD_MEMO || end.memo_index != 0;
-                    (memo_end && !memo_ids.contains(&end.begin_id_ref)).then_some(index)
+                    (closes_memo(end) && !memo_ids.contains(&end.begin_id_ref)).then_some(index)
                 })
                 .collect();
             for index in drop.into_iter().rev() {
@@ -807,6 +806,11 @@ pub(crate) fn delete_text_at_keeping_memos(
         }
     }
     deleted
+}
+
+/// 메모를 닫는 종료 마커인가. 교정 부호의 종료 마커도 번호를 갖는다.
+fn closes_memo(end: &OrphanFieldEnd) -> bool {
+    end.begin_ctrl_id == tags::FIELD_MEMO || (end.begin_ctrl_id == 0 && end.memo_index != 0)
 }
 
 fn drop_memo_control_fallback(para: &mut Paragraph, control_idx: usize) {
@@ -1639,6 +1643,31 @@ impl DocumentCore {
             "{{\"ok\":true,\"id\":{},\"index\":{}}}",
             field_id, number
         ))
+    }
+
+    /// 본문 메모를 한컴 교정 부호 `메모 고침표`(`PROOFREADING_MARKS_CHANGE`)로 바꾼다. 내용과 자리는 메모 그대로다.
+    pub fn mark_memo_as_proof(&mut self, id: u32) -> Result<(), MemoError> {
+        let hit = self.memo_hit(id)?;
+        if self.document_protected() {
+            return Err(MemoError::read_only("protected"));
+        }
+        let location = hit
+            .location
+            .ok_or_else(|| MemoError::unsupported_place(hit.place))?;
+        let para = self.memo_paragraph_mut(&location)?;
+        let field = match para.controls.get_mut(hit.control_idx) {
+            Some(Control::Field(field)) if field.is_memo() => field,
+            _ => return Err(MemoError::not_found(id)),
+        };
+        field.field_type = FieldType::Unknown;
+        field.raw_type = Some("PROOFREADING_MARKS_CHANGE".into());
+        field.ctrl_id = tags::FIELD_PROOFREADING_CHANGE;
+        field.instance_id = Some(tags::FIELD_PROOFREADING_CHANGE);
+        if let Some(&(control, _, _)) = Self::flat_path(&location).first() {
+            self.mark_cell_control_dirty(location.section_index, location.para_index, control);
+        }
+        self.document.sections[location.section_index].raw_stream = None;
+        Ok(())
     }
 
     /// Replace a memo's body paragraphs. Paragraph/character shapes are kept

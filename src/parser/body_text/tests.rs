@@ -1301,6 +1301,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
         orphan_field_ends,
         nb_space_control,
         nb_space_control_indices,
+        proof_memo_controls: Vec::new(),
     }
 }
 

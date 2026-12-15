@@ -173,6 +173,15 @@ impl HwpDocument {
         .map_err(Into::into)
     }
 
+    /// 하이퍼링크를 교정 부호 자료 연결로 바꾸고 순번을 돌려준다. `text`는 글 아래에 보일 설명이다.
+    #[wasm_bindgen(js_name = markHyperlinkAsProof)]
+    pub fn mark_hyperlink_as_proof(&mut self, options_json: &str) -> Result<u32, JsValue> {
+        let o: TextOptions = parse(options_json)?;
+        self.core
+            .mark_hyperlink_as_proof_native(&o.target, o.field_id, &o.text)
+            .map_err(Into::into)
+    }
+
     #[wasm_bindgen(js_name = replaceHyperlinkTextEx)]
     pub fn replace_hyperlink_text_ex(&mut self, options_json: &str) -> Result<bool, JsValue> {
         let o: TextOptions = parse(options_json)?;

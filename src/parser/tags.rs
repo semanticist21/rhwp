@@ -252,6 +252,12 @@ pub const FIELD_TOC: u32 = ctrl_id(b"%toc");
 pub const FIELD_UNKNOWN: u32 = ctrl_id(b"%unk");
 /// 필드: 교정부호(삭제)
 pub const FIELD_PROOFREADING_DELETE: u32 = ctrl_id(b"%%*d");
+/// 필드: 교정부호(메모 고침표). 본문은 메모와 같다.
+pub const FIELD_PROOFREADING_CHANGE: u32 = ctrl_id(b"%%mr");
+/// 필드: 교정부호(자료 연결)
+pub const FIELD_PROOFREADING_HYPERLINK: u32 = ctrl_id(b"%%*h");
+/// 교정 부호 필드의 OWPML `type` 앞머리.
+pub const PROOFREADING_TYPE_PREFIX: &str = "PROOFREADING_MARKS_";
 /// 필드: 교정부호(단순 변경)
 pub const FIELD_PROOFREADING_SIMPLECHANGE: u32 = ctrl_id(b"%%*c");
 
@@ -278,6 +284,23 @@ pub const OWPML_EXTRA_FIELD_TYPES: &[(&str, u32)] = &[
         "PROOFREADING_MARKS_SIMPLECHANGE",
         FIELD_PROOFREADING_SIMPLECHANGE,
     ),
+    // 한글 12.30 교정 부호 넣기·자료 연결이 저장한 HWPX의 type과 fieldid(= ctrl_id)를 그대로 옮겼다.
+    ("PROOFREADING_MARKS_SIGN", ctrl_id(b"%sig")),
+    ("PROOFREADING_MARKS_CHANGE", FIELD_PROOFREADING_CHANGE),
+    ("PROOFREADING_MARKS_CLIPPING", ctrl_id(b"%%*C")),
+    ("PROOFREADING_MARKS_ATTACH", ctrl_id(b"%%*a")),
+    ("PROOFREADING_MARKS_LINEATTACH", ctrl_id(b"%%*A")),
+    ("PROOFREADING_MARKS_LINELINK", ctrl_id(b"%%*i")),
+    ("PROOFREADING_MARKS_SAWTOOTH", ctrl_id(b"%%*S")),
+    ("PROOFREADING_MARKS_THINKING", ctrl_id(b"%%*T")),
+    ("PROOFREADING_MARKS_PRAISE", ctrl_id(b"%%*P")),
+    ("PROOFREADING_MARKS_LINE", ctrl_id(b"%%*L")),
+    ("PROOFREADING_MARKS_TRANSFER", ctrl_id(b"%%*n")),
+    ("PROOFREADING_MARKS_LINETRANSFER", ctrl_id(b"%%*t")),
+    ("PROOFREADING_MARKS_RIGHTMOVE", ctrl_id(b"%%*r")),
+    ("PROOFREADING_MARKS_LEFTMOVE", ctrl_id(b"%%*l")),
+    ("PROOFREADING_MARKS_HYPERLINK", FIELD_PROOFREADING_HYPERLINK),
+    ("PROOFREADING_MARKS_SPLIT", ctrl_id(b"%spl")),
 ];
 
 /// [#4896] HWP5 는 이 종류의 정체성을 **ctrl_id 가 아니라 command 문자열**로 들고 있다.
@@ -285,16 +308,9 @@ pub const OWPML_EXTRA_FIELD_TYPES: &[(&str, u32)] = &[
 /// 실측(10k 코퍼스): 교정부호(삭제) 필드는 hwp 원본에서 ctrl_id 가 `%unk` 이고 command 가
 /// `$RevisionDelete;` 다. 같은 command 를 hwpx 원본도 그대로 싣고(type 은
 /// `PROOFREADING_MARKS_DELETE`), 두 포맷 모두에서 한글은 컨트롤을 `%%*d` 로 센다
-/// — 03430(6개)·01838(4개) 등에서 개수까지 일치한다.
+/// — 03430(6개)·01838(4개) 등에서 개수까지 일치한다. 나머지 교정 부호도 한글 12.30 이 HWP 로 저장하면
+/// `%unk` + `$Revision<이름>` 이라 [`proofreading_type_by_command`] 가 이름으로 짚는다.
 pub const OWPML_FIELD_TYPE_BY_COMMAND: &[(&str, &str)] = &[
-    ("$RevisionDelete", "PROOFREADING_MARKS_DELETE"),
-    // [#5171] 같은 계열의 단순 변경. hwp 원본에서 ctrl_id 는 `%unk`, command 는
-    // `$RevisionSimpleChange?<본문>;` 이고 한글은 컨트롤을 `%%*c` 로 센다(03787: 3개).
-    ("$RevisionSimpleChange", "PROOFREADING_MARKS_SIMPLECHANGE"),
-    // 붙임표·띄움표 묶음. 변경 추적 보도자료 HWPX 원본(issue9026)이 이 type 과
-    // `$RevisionAttach;`·`$RevisionSign;1;` command 를 함께 싣는다.
-    ("$RevisionAttach", "PROOFREADING_MARKS_ATTACH"),
-    ("$RevisionSign", "PROOFREADING_MARKS_SIGN"),
     // [#5866] 메모(숨은 주석). hwp 는 종류를 command 로 들고 있다 —
     // `MEMO/<memoShapeIDRef>/<번호>/<id?>/<id?>/<작성자>/\;;`. CROSSREF 로 굳히면
     // 한글이 필드 범위를 숨기지 않아 메모 대상 텍스트가 본문 문장에 붙는다
@@ -364,6 +380,23 @@ pub fn owpml_field_type_by_command(command: &str) -> Option<&'static str> {
         .iter()
         .find(|(prefix, _)| command.starts_with(prefix))
         .map(|(_, name)| *name)
+        .or_else(|| proofreading_type_by_command(command))
+}
+
+/// 교정 부호 command → OWPML `type`. `$RevisionLineAttach;` → `PROOFREADING_MARKS_LINEATTACH`.
+/// 자료 연결만 이름 없이 `주소|설명;종류;0;0;`으로 쓴다.
+fn proofreading_type_by_command(command: &str) -> Option<&'static str> {
+    if let Some(rest) = command.strip_prefix("$Revision") {
+        let name = &rest[..rest.find([';', '?']).unwrap_or(rest.len())];
+        return OWPML_EXTRA_FIELD_TYPES
+            .iter()
+            .filter_map(|(kind, _)| Some((*kind, kind.strip_prefix(PROOFREADING_TYPE_PREFIX)?)))
+            .find(|(_, short)| short.eq_ignore_ascii_case(name))
+            .map(|(kind, _)| kind);
+    }
+    let mut tail = command.strip_suffix(";0;0;")?.rsplitn(2, ';');
+    let (kind, target) = (tail.next()?, tail.next()?);
+    (target.contains('|') && kind.parse::<u8>().is_ok()).then_some("PROOFREADING_MARKS_HYPERLINK")
 }
 
 /// OWPML `type` 문자열 → HWP5 필드 ctrl_id (표에 없으면 `None`).

@@ -4,12 +4,13 @@
 
 use super::DocumentCore;
 use crate::error::HwpError;
-use crate::model::control::{Control, Field, FieldType, Parameter};
+use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
 use crate::model::event::DocumentEvent;
 use crate::model::hyperlink::{
     bookmark_command, classify_destination, command_bookmark, command_uri, destination_command,
-    file_link, file_link_command, hwp_link, hwp_link_command, HwpLink, LinkDestinationKind,
-    LINK_TARGET_EQUATION, LINK_TARGET_FIGURE, LINK_TARGET_OUTLINE, LINK_TARGET_TABLE,
+    file_link, file_link_command, hwp_link, hwp_link_command, proof_link_command, HwpLink,
+    LinkDestinationKind, LINK_TARGET_EQUATION, LINK_TARGET_FIGURE, LINK_TARGET_OUTLINE,
+    LINK_TARGET_TABLE,
 };
 use crate::model::paragraph::{FieldRange, Paragraph};
 use crate::parser::tags;
@@ -594,6 +595,50 @@ impl DocumentCore {
         // HWP5 command는 CTRL_HEADER에 따로 저장된다. 해석하지 않는 CTRL_DATA는 보존한다.
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
         Ok(true)
+    }
+
+    /// 방금 건 하이퍼링크를 한컴 교정 부호 `자료 연결`로 바꾼다. `label`은 글 아래에 보일 설명이다.
+    /// 종류만 바꾸므로 글과 자리는 그대로다. 돌려주는 값은 부호의 순번이다.
+    pub fn mark_hyperlink_as_proof_native(
+        &mut self,
+        target: &HyperlinkTarget,
+        field_id: u32,
+        label: &str,
+    ) -> Result<u32, HwpError> {
+        let order = self.next_proof_order();
+        let idx = self.validate_existing_link(target, field_id)?.control_index;
+        let mut candidate = self.hyperlink_paragraph(target)?.clone();
+        let Control::Field(field) = &mut candidate.controls[idx] else {
+            unreachable!()
+        };
+        let command = proof_link_command(&field.command, label)?;
+        *field = Field {
+            field_type: FieldType::Unknown,
+            raw_type: Some("PROOFREADING_MARKS_HYPERLINK".into()),
+            ctrl_id: tags::FIELD_PROOFREADING_HYPERLINK,
+            instance_id: Some(tags::FIELD_PROOFREADING_HYPERLINK),
+            field_id,
+            memo_index: order,
+            properties: 1 << 15,
+            parameters: ParameterList {
+                name: Some(String::new()),
+                items: vec![
+                    Parameter::Integer {
+                        name: Some("Prop".into()),
+                        value: 0,
+                    },
+                    Parameter::String {
+                        name: Some("Command".into()),
+                        value: command.clone(),
+                        preserve_space: false,
+                    },
+                ],
+            },
+            command,
+            ..Default::default()
+        };
+        self.commit_hyperlink_paragraph(target, candidate, field_id)?;
+        Ok(order)
     }
 
     /// 표시 문자열만 교체한다. 필드 ID·주소·부가 정보와 인접 필드 범위를 보존한다.
