@@ -144,7 +144,12 @@ impl DocumentCore {
         // 새 머리말/꼬리말도 본문과 같은 문서 기본 문단 모양(0번)을 사용한다.
         // blank2010의 0번 모양은 양쪽 정렬이다. 합성 HF에는 저장 LINE_SEG를 미리
         // 만들지 않아 파일명·쪽번호 같은 동적 필드가 현재 문서 문맥으로 해석되게 한다.
-        let empty_para = Paragraph::default();
+        // 글자 수는 문단 끝 1칸을 센다. HWPX 저장기는 이 수로 글 뒤 컨트롤 슬롯을 세므로, 빠지면
+        // 문단 끝의 숨은 설명·책갈피 하나를 잃고 모든 표지를 글 뒤로 몰아 쓴다.
+        let empty_para = Paragraph {
+            char_count: 1,
+            ..Default::default()
+        };
 
         // 컨트롤 생성
         let ctrl = if is_header {
@@ -1492,7 +1497,7 @@ impl DocumentCore {
             )));
         }
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
-        // 새로 만든 머리말 문단(`Paragraph::default()`)은 문단 끝 1칸 없이 센다. 저장기는 char_count
+        // `Paragraph::default()`로 만든 문단은 문단 끝 1칸 없이 센다. 저장기는 char_count
         // 에서 컨트롤 슬롯 수를 추정하므로 저장 사본의 표식 낮추기처럼 그 칸을 채운다.
         let text_end = hf_para
             .char_offsets
@@ -2065,7 +2070,7 @@ pub(crate) fn lower_header_footer_field_markers(
         if markers.is_empty() {
             continue;
         }
-        // 새로 만든 머리말 문단(`Paragraph::default()`)은 문단 끝 1칸 없이 센다. HWPX 저장기는
+        // `Paragraph::default()`로 만든 문단은 문단 끝 1칸 없이 센다. HWPX 저장기는
         // char_count 에서 컨트롤 슬롯 수를 추정하므로(문단 끝 포함 전제) 그 칸을 채운다.
         // 텍스트 뒤에 남는 것은 8칸 슬롯뿐이라 나머지가 0 이면 문단 끝이 빠진 것이다.
         let text_end = para

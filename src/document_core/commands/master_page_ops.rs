@@ -481,7 +481,11 @@ impl DocumentCore {
                 },
                 page_front: json_bool(options_json, "front").unwrap_or(false),
                 optional_page_number: extension.flatten(),
-                paragraphs: vec![Paragraph::default()],
+                // 머리말처럼 글자 수에 문단 끝 1칸을 센다(HWPX 저장기가 글 뒤 슬롯을 이 수로 센다).
+                paragraphs: vec![Paragraph {
+                    char_count: 1,
+                    ..Default::default()
+                }],
                 text_width,
                 text_height,
                 hwpx_page_number: Some(extension.flatten().unwrap_or(0)),
