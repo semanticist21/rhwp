@@ -2955,6 +2955,11 @@ impl Paragraph {
                                 && fr.start_char_idx >= split_pos
                                 && !empty_blocks.contains(&ci)
                         })
+                    // 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글과 함께 새 문단으로 가고, 나누는 자리의
+                    // 책갈피는 앞 문단 끝에 남는다(2026-12-16 맥미니에서 Enter로 확인).
+                    || (enter
+                        && matches!(ctrl, Control::Bookmark(_))
+                        && text_positions.get(ci).is_some_and(|&at| at > split_pos))
                     // 다른 문단에서 끝나는 블록 책갈피의 시작은 놓인 글자 자리를 따라간다.
                     || (self.spanning_field_id(ci).is_some()
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
