@@ -3274,24 +3274,18 @@ impl DocumentCore {
             insert_idx += 1;
         }
 
-        // char_offsets: 그룹 1개 → 자식 N개, net 변화 = (N-1) * 8
-        //
-        // [Issue #2912] group_shapes_native 의 반대 방향 연산이다. #2905/#2910 에서 확립한
-        // 규약(create_shape_control_native/insert_equation_native 와 동일)대로, 언그룹
-        // 지점(find_control_text_positions 기준) *이전* char_offsets 는 그대로 두고, 그
-        // 지점 이후 항목에만 net_delta 를 적용해야 한다. 기존 코드는 이 계산 없이
-        // para.char_offsets 전체에 무조건 += 했기 때문에, 언그룹 대상보다 앞서 문단에
-        // 남아있는 텍스트/컨트롤의 char_offsets 까지 밀려 텍스트-컨트롤 오프셋 매핑이
-        // 깨졌다.
+        // 그룹 1개 → 자식 N개: 첫 자식이 묶음의 8유닛을 물려받고, 나머지 N-1 개는 도형·각주
+        // 넣기와 같은 공용 시프트로 묶음 뒤에 갭을 낸다. char_offsets 만 밀면 글자 모양 경계·
+        // 범위 태그·줄 시작이 옛 좌표에 남아 뒤 글의 서식이 앞으로 당겨진다.
         let children_count = insert_idx - control_idx;
-        if children_count > 1 && !para.char_offsets.is_empty() {
-            let net_delta = ((children_count - 1) * 8) as u32;
+        if children_count > 1 {
             let text_positions = crate::document_core::helpers::find_control_text_positions(para);
-            let text_len = para.text.chars().count();
-            let safe_offset = text_positions.get(control_idx).copied().unwrap_or(text_len);
-            let shift_from = safe_offset.min(para.char_offsets.len());
-            for co in para.char_offsets[shift_from..].iter_mut() {
-                *co += net_delta;
+            let char_offset = text_positions
+                .get(control_idx)
+                .copied()
+                .unwrap_or_else(|| para.text.chars().count());
+            for _ in 1..children_count {
+                para.shift_for_control_slot_insert(char_offset);
             }
         }
 
