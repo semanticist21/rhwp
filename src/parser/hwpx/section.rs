@@ -1484,6 +1484,31 @@ fn parse_paragraph_body(
         para.line_segs.clear();
     }
 
+    // 옛 rhwp 저장기(effabe38 이전)는 숨은 설명을 0유닛으로 세었다. 구역 첫 문단의 구역·단 정의
+    // 슬롯 수만큼 숨은 설명이 있으면 설명을 문단 맨 앞(정의 뒤)에 쓰고 줄 시작(textpos)은 설명 슬롯
+    // 없이 적었다. 지금은 설명마다 8유닛을 세므로 그 줄은 첫 줄이 설명 수×8 만큼 일찍 끊긴다.
+    // 지금 저장기가 쓴 같은 모양의 파일과 가를 표지가 없어, 그 모양이면 줄을 버리고 다시 짠다.
+    // 지금 저장기가 쓴 줄은 다시 짜도 같다.
+    // ponytail: 모양만 본다. 옛 파일을 가르는 저장기 표지가 생기면 그것으로 좁힌다.
+    if has_section && HWPX_PARAGRAPH_AXIS.with(|c| c.get()) && para.line_segs.len() > 1 {
+        let is_comment = |c: &Control| matches!(c, Control::HiddenComment(_));
+        let template = para
+            .controls
+            .iter()
+            .take_while(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+            .count();
+        let leading = para.controls[template..]
+            .iter()
+            .take_while(|c| is_comment(c))
+            .count();
+        if leading == template
+            && para.controls.iter().filter(|c| is_comment(c)).count() == leading
+            && para.char_offsets.first() == Some(&(16 * template as u32))
+        {
+            para.line_segs.clear();
+        }
+    }
+
     // [Task #1058 후속] HWPX `<hp:p id>` → HWP PARA_HEADER instance_id 매핑.
     // raw_header_extra 구조 (serializer 정합 — body_text.rs:241):
     //   raw_header_extra[0..6] = numCharShapes(2) + numRangeTags(2) + numLineSegs(2)
