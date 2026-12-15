@@ -46,7 +46,7 @@ use writer::HwpxZipWriter;
 ///
 /// Stage 0 이후: 빈 문서 특수 분기를 제거하고 **항상 동적 경로**를 탄다.
 /// `SerializeContext`가 1-pass 스캔으로 ID 풀을 구성하고, 각 writer가 동일 컨텍스트를
-/// 참조한다. 직렬화 종료 시 `assert_all_refs_resolved()`가 미등록 참조를 단언한다.
+/// 참조한다. 직렬화 종료 시 풀리지 않은 참조는 저장을 막지 않고 진단 줄로만 남긴다.
 /// 원본에 deflate 로 저장된 항목의 압축 바이트와 그 해제 내용의 CRC-32·크기.
 ///
 /// - HWPX 원본: 원본 ZIP 엔트리가 deflate 이면 그 압축 바이트와 중앙 디렉터리 값.
@@ -660,8 +660,9 @@ where
         z.write_deflated(crate::model::document::LEGACY_MARGIN_LINES_HWPX_PATH, b"1")?;
     }
 
-    // 참조 정합성 단언 (Stage 1+)
-    ctx.try_assert_all_refs_resolved(storage)?;
+    // 참조 정합성: 미등록 참조로 저장을 거절하지 않고 진단만 남긴다.
+    ctx.check_storage()?;
+    ctx.record_unresolved_refs();
 
     // 3-way BinData 단언 (Stage 4):
     //   - ctx.bin_data_map 의 manifest_id/href 집합

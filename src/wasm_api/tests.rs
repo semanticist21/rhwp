@@ -26351,13 +26351,19 @@ fn merge_rejects_when_nontable_control_between() {
 }
 
 #[test]
-fn create_empty_table_hwpx_export_known_limitation() {
-    // 기존 한계 고정: create_empty 문서는 HWPX ID 맵(charPr/paraPr/style 0)
-    // 미등록으로 표 유무와 무관하게 export 가 거부된다. split 탓이 아님을
-    // 대조 실험으로 봉인해 둔다 (해소되면 이 테스트를 뒤집을 것).
+fn create_empty_table_hwpx_export_records_unresolved_refs() {
+    // create_empty 문서는 HWPX ID 맵(charPr/paraPr 0)이 비어 있다. 저장은 거부하지 않고
+    // 풀리지 않은 참조를 내부 진단 줄로만 남긴다.
     let mut doc = HwpDocument::create_empty();
     doc.create_table_native(0, 0, 0, 4, 2).expect("표");
-    assert!(doc.export_hwpx_native().is_err());
+    assert!(doc.export_hwpx_native().is_ok());
+    let lines = doc.take_diagnostics();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("hwpx-unresolved-ref kind=")),
+        "{lines:?}"
+    );
 }
 
 /// 코퍼스 전수 스윕: samples 의 모든 HWP 문서 × 모든 최상위 표 × 분할점

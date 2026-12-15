@@ -877,7 +877,13 @@ where
                 render_paragraph_parts_with_storage(para, vert_cursor, ctx, storage)?;
             vert_cursor = advance;
             let pid = ctx.para_id(para);
-            let mut p_xml = render_hp_p_open_with_storage(para, pid, sid, storage)?;
+            let mut p_xml = render_hp_p_open_with_storage(
+                para,
+                pid,
+                ctx.effective_para_shape_id(para.para_shape_id),
+                sid,
+                storage,
+            )?;
             storage.push_str(&mut p_xml, &runs).map_err(xml_error)?;
             storage.push_str(&mut p_xml, &linesegs).map_err(xml_error)?;
             storage.push_str(&mut p_xml, "</hp:p>").map_err(xml_error)?;

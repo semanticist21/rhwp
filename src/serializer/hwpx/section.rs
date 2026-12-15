@@ -864,13 +864,19 @@ where
         // 강등해 미등록 ID 방출을 막고, 참조 집합/assert 동작은 종전 유지한다.
         let pid = ctx.para_id(p);
         let sid = ctx.effective_style_id(p.style_id);
-        let new_p_tag = render_hp_p_open_with_storage(p, pid, sid, storage)?;
+        let new_p_tag = render_hp_p_open_with_storage(
+            p,
+            pid,
+            ctx.effective_para_shape_id(p.para_shape_id),
+            sid,
+            storage,
+        )?;
         out = xml_replacen(out, TEMPLATE_FIRST_P_TAG, &new_p_tag, 1, storage)?;
 
         // 섹션 첫 run(secPr/colPr 전용)의 charPrIDRef 를 첫 텍스트 run id 와 일치시킨다.
         // 파서는 이 run 시작에서도 (0, id) 를 기록하므로, id 가 다르면 재파싱 시
         // 가짜 (0, 0) entry 가 생긴다 (#1378 stage1 양상 ②).
-        let first_cs = first_run_char_shape_id(p);
+        let first_cs = ctx.effective_char_shape_id(first_run_char_shape_id(p));
         if first_cs != 0 {
             let new_secpr_run = xml_value(
                 storage,
@@ -936,7 +942,13 @@ where
             storage
                 .push_str(
                     &mut extra,
-                    &render_hp_p_open_with_storage(p, pid, sid, storage)?,
+                    &render_hp_p_open_with_storage(
+                        p,
+                        pid,
+                        ctx.effective_para_shape_id(p.para_shape_id),
+                        sid,
+                        storage,
+                    )?,
                 )
                 .map_err(xml_error)?;
             // [#4056] 후속 문단이 구역나누기(SectionDef)면 그 구역을 secPr 로 방출한다.
@@ -950,7 +962,11 @@ where
                 storage
                     .push_str(
                         &mut extra,
-                        &build_secpr_run_with_storage(sd, first_run_char_shape_id(p), storage)?,
+                        &build_secpr_run_with_storage(
+                            sd,
+                            ctx.effective_char_shape_id(first_run_char_shape_id(p)),
+                            storage,
+                        )?,
                     )
                     .map_err(xml_error)?;
             }
@@ -979,13 +995,20 @@ where
 /// (미등록 스타일 → 0, #1933). 전 문단 경로가 이 함수를 거치므로 여기가 단일
 /// 방출 지점이다.
 pub(crate) fn render_hp_p_open(p: &Paragraph, id: u32, style_id_ref: u8) -> String {
-    render_hp_p_open_with_storage(p, id, style_id_ref, &crate::storage::Unbounded)
-        .expect("unbounded section XML")
+    render_hp_p_open_with_storage(
+        p,
+        id,
+        p.para_shape_id,
+        style_id_ref,
+        &crate::storage::Unbounded,
+    )
+    .expect("unbounded section XML")
 }
 
 pub(super) fn render_hp_p_open_with_storage<S: crate::storage::Storage>(
     p: &Paragraph,
     id: u32,
+    para_pr: u16,
     style_id_ref: u8,
     storage: &S,
 ) -> Result<String, SerializeError>
@@ -1019,7 +1042,7 @@ where
         storage,
         format_args!(
             r#"<hp:p id="{}" paraPrIDRef="{}" styleIDRef="{}" pageBreak="{}" columnBreak="{}" merged="{}"{}>"#,
-            id, p.para_shape_id, style_id_ref, page_break, column_break, merged, para_change,
+            id, para_pr, style_id_ref, page_break, column_break, merged, para_change,
         ),
     )
 }
@@ -2513,6 +2536,10 @@ where
 
     ctx.check_storage()?;
     let mut splitter = RunSplitter::new_with_storage(para, storage)?;
+    // 글자 모양 목록 밖 id 는 기본 글자 모양으로 내려 쓴다(참조 집합에는 원래 id 가 남아 진단된다).
+    for seg in &mut splitter.segs {
+        seg.1 = ctx.effective_char_shape_id(seg.1);
+    }
 
     let slot_count = inferred_control_slot_count(para);
     // [#4778] U+FFFC 마커는 컨트롤이 없어도 위치 축의 정규 시민이다(HWP3 암호 변환본:
@@ -3825,7 +3852,13 @@ where
                         storage
                             .push_str(
                                 out,
-                                &render_hp_p_open_with_storage(para, pid, sid, storage)?,
+                                &render_hp_p_open_with_storage(
+                                    para,
+                                    pid,
+                                    ctx.effective_para_shape_id(para.para_shape_id),
+                                    sid,
+                                    storage,
+                                )?,
                             )
                             .map_err(xml_error)?;
                         storage.push_str(out, &runs).map_err(xml_error)?;
@@ -4390,7 +4423,13 @@ where
         storage
             .push_str(
                 &mut out,
-                &render_hp_p_open_with_storage(p, pid, sid, storage)?,
+                &render_hp_p_open_with_storage(
+                    p,
+                    pid,
+                    ctx.effective_para_shape_id(p.para_shape_id),
+                    sid,
+                    storage,
+                )?,
             )
             .map_err(xml_error)?;
         storage.push_str(&mut out, &runs).map_err(xml_error)?;
@@ -5310,7 +5349,13 @@ where
         storage
             .push_str(
                 &mut out,
-                &render_hp_p_open_with_storage(p, pid, sid, storage)?,
+                &render_hp_p_open_with_storage(
+                    p,
+                    pid,
+                    ctx.effective_para_shape_id(p.para_shape_id),
+                    sid,
+                    storage,
+                )?,
             )
             .map_err(xml_error)?;
         storage.push_str(&mut out, &runs).map_err(xml_error)?;
@@ -5363,7 +5408,13 @@ where
         storage
             .push_str(
                 &mut out,
-                &render_hp_p_open_with_storage(p, pid, sid, storage)?,
+                &render_hp_p_open_with_storage(
+                    p,
+                    pid,
+                    ctx.effective_para_shape_id(p.para_shape_id),
+                    sid,
+                    storage,
+                )?,
             )
             .map_err(xml_error)?;
         storage.push_str(&mut out, &runs).map_err(xml_error)?;

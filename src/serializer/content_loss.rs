@@ -138,6 +138,8 @@ impl fmt::Display for ContentLoss {
 pub struct ContentLossReport {
     output_format: SerializedFormat,
     losses: Vec<ContentLoss>,
+    /// 저장을 막지 않고 넘어간 직렬화기 내부 불일치. 사용자 손실이 아니라 `to_json` 에 싣지 않는다.
+    diagnostics: Vec<String>,
 }
 
 impl ContentLossReport {
@@ -145,7 +147,17 @@ impl ContentLossReport {
         Self {
             output_format,
             losses: Vec::new(),
+            diagnostics: Vec::new(),
         }
+    }
+
+    /// 저장을 막지 않고 넘어간 직렬화기 내부 불일치 줄.
+    pub fn diagnostics(&self) -> &[String] {
+        &self.diagnostics
+    }
+
+    pub(crate) fn record_diagnostic(&mut self, line: String) {
+        self.diagnostics.push(line);
     }
 
     pub fn output_format(&self) -> SerializedFormat {

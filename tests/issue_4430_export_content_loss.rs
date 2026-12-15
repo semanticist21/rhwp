@@ -13,7 +13,6 @@ use std::sync::Arc;
 use rhwp::document_core::DocumentCore;
 use rhwp::model::bin_data::{BinDataBytes, BinDataResolver};
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::CharShapeRef;
 use rhwp::serializer::{
     ContentLossCode, ContentLossReason, ContentLossReport, ContentLossSubject, SerializedFormat,
 };
@@ -423,15 +422,14 @@ fn document_export_report_survives_byte_take_and_failure_has_no_artifact() {
     assert!(!exported.has_bytes());
     assert_eq!(exported.content_loss(), report_before_take);
 
+    // 읽을 수 없는 참고 문헌 스트림은 HWPX 로 옮길 수 없어 저장이 실패한다.
     let mut invalid = HwpDocument::create_empty();
-    invalid.document_mut().sections[0].paragraphs[0]
-        .char_shapes
-        .push(CharShapeRef {
-            start_pos: 0,
-            char_shape_id: 42,
-        });
+    invalid
+        .document_mut()
+        .extra_streams
+        .push(("/Bibliography".to_string(), b"not a bibliography".to_vec()));
     let failed = invalid.export_hwpx_native_with_report();
-    assert!(failed.is_err(), "미등록 charShape 참조 저장은 실패해야 함");
+    assert!(failed.is_err(), "변환할 수 없는 문서의 저장은 실패해야 함");
     assert_eq!(
         exported.content_loss(),
         report_before_take,

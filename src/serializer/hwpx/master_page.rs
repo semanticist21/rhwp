@@ -91,7 +91,13 @@ where
         storage
             .push_str(
                 &mut body,
-                &render_hp_p_open_with_storage(p, pid, sid, storage)?,
+                &render_hp_p_open_with_storage(
+                    p,
+                    pid,
+                    ctx.effective_para_shape_id(p.para_shape_id),
+                    sid,
+                    storage,
+                )?,
             )
             .map_err(xml_error)?;
         storage.push_str(&mut body, &runs).map_err(xml_error)?;

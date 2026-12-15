@@ -552,7 +552,11 @@ where
                             })
                         });
                         out.push_str(&super::section::render_hp_p_open_with_storage(
-                            &head, pid, sid, storage,
+                            &head,
+                            pid,
+                            ctx.effective_para_shape_id(head.para_shape_id),
+                            sid,
+                            storage,
                         )?);
                         storage_start = out.len();
                         reopen(&mut out, &mut run_at, active_char);

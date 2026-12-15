@@ -752,6 +752,56 @@ impl SerializeContext {
         }
     }
 
+    /// 참조했으나 등록되지 않은 ID 를 종류마다 진단 한 줄로 남긴다. 저장은 거절하지 않는다 —
+    /// 글자·문단 모양은 쓰는 자리에서 이미 0 으로 내렸다([`Self::effective_char_shape_id`]).
+    pub(crate) fn record_unresolved_refs(&mut self) {
+        fn ids<T: Copy + Eq + std::hash::Hash + Ord + std::fmt::Display>(
+            kind: &str,
+            pool: &IdPool<T>,
+        ) -> Option<String> {
+            let mut ids = pool.unresolved();
+            ids.sort_unstable();
+            let shown: Vec<String> = ids.iter().take(8).map(T::to_string).collect();
+            (!ids.is_empty()).then(|| {
+                format!(
+                    "hwpx-unresolved-ref kind={kind} count={} ids={}",
+                    ids.len(),
+                    shown.join(",")
+                )
+            })
+        }
+        let lines = [
+            ids("charPr", &self.char_shape_ids),
+            ids("paraPr", &self.para_shape_ids),
+            ids("borderFill", &self.border_fill_ids),
+            ids("tabPr", &self.tab_pr_ids),
+            ids("numbering", &self.numbering_ids),
+            ids("style", &self.style_ids),
+        ];
+        for line in lines.into_iter().flatten() {
+            self.content_loss.record_diagnostic(line);
+        }
+    }
+
+    /// 글자 모양 목록 밖 charPrIDRef 를 기본 글자 모양(0)으로 내린다(styleIDRef 와 같은 폴백).
+    /// 글자 모양이 하나도 없으면 내릴 곳이 없어 그대로 둔다.
+    pub fn effective_char_shape_id(&self, raw: u32) -> u32 {
+        if self.char_shape_ids.is_registered(&raw) || !self.char_shape_ids.is_registered(&0) {
+            raw
+        } else {
+            0
+        }
+    }
+
+    /// 문단 모양 목록 밖 paraPrIDRef 를 기본 문단 모양(0)으로 내린다.
+    pub fn effective_para_shape_id(&self, raw: u16) -> u16 {
+        if self.para_shape_ids.is_registered(&raw) || !self.para_shape_ids.is_registered(&0) {
+            raw
+        } else {
+            0
+        }
+    }
+
     /// 문서 전역 문단 ID를 하나 발급하고 카운터를 증가시킨다.
     /// 문단 `p`의 `hp:p id`. 개요 링크가 가리키는 문단은 원래 ID를 한 번 쓰고, 나머지는
     /// 발급기 번호를 쓰되 그 ID들과 겹치지 않게 건너뛴다.

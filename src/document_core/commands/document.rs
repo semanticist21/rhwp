@@ -4054,7 +4054,9 @@ impl DocumentCore {
 
     /// Document IR을 HWPX(ZIP+XML)로 직렬화 (네이티브 에러 타입)
     pub fn export_hwpx_native(&self) -> Result<Vec<u8>, HwpError> {
-        self.hwpx_document_for_export(|document| crate::serializer::serialize_hwpx(document))
+        let serialized = self.export_hwpx_native_with_report()?;
+        serialized.content_loss().write_warnings_to_stderr();
+        Ok(serialized.into_bytes())
     }
 
     /// HWPX 저장 바이트와 바로 그 산출물의 내용 손실을 함께 반환한다 (#4430).
@@ -4062,13 +4064,14 @@ impl DocumentCore {
         &self,
     ) -> Result<crate::serializer::SerializedDocument, HwpError> {
         self.hwpx_document_for_export(crate::serializer::serialize_hwpx_with_report)
+            .inspect(|serialized| self.record_serializer_diagnostics(serialized))
     }
 
     /// Document IR을 ODF AES-256-CBC 비밀번호 보호 HWPX로 직렬화한다.
     pub fn export_hwpx_native_with_password(&self, password: &[u8]) -> Result<Vec<u8>, HwpError> {
-        self.hwpx_document_for_export(|document| {
-            crate::serializer::serialize_hwpx_with_password(document, password)
-        })
+        let serialized = self.export_hwpx_native_with_password_and_report(password)?;
+        serialized.content_loss().write_warnings_to_stderr();
+        Ok(serialized.into_bytes())
     }
 
     /// 비밀번호 HWPX 저장 바이트 + 내용 손실 보고 (#4430).
@@ -4079,6 +4082,14 @@ impl DocumentCore {
         self.hwpx_document_for_export(|document| {
             crate::serializer::serialize_hwpx_with_password_and_report(document, password)
         })
+        .inspect(|serialized| self.record_serializer_diagnostics(serialized))
+    }
+
+    /// 저장을 막지 않고 넘어간 직렬화기 내부 불일치를 문서 진단으로 옮긴다.
+    fn record_serializer_diagnostics(&self, serialized: &crate::serializer::SerializedDocument) {
+        for line in serialized.content_loss().diagnostics() {
+            self.record_diagnostic(line.clone());
+        }
     }
 
     pub(crate) fn hwpx_document_for_export<T>(
