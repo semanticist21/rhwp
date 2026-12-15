@@ -41,6 +41,20 @@ pub(crate) fn palette(i: usize) -> u32 {
     DEFAULT_PALETTE[i % DEFAULT_PALETTE.len()]
 }
 
+/// 계열이 `count`개인 차트의 `i`번째 계열 기본 색. 한컴 12.30은 계열이 일곱 이상이면 여섯 색의
+/// 색상·채도를 차례로 돌려 쓰고, 명도는 0.4부터 계열 차례대로 고르게 올린다. 그 폭은 열일곱 개까지
+/// 0.2, 열여덟 개부터 0.5다(2026-12-15 맥미니 PDF 실측, 계열 7·8·13·16·17·18·20·36개).
+pub(crate) fn series_palette(i: usize, count: usize) -> u32 {
+    // 한컴 12.30 Mac이 계열 여섯 개 막대에 칠한 색. 위 기본 팔레트는 한컴 2022·2024 인쇄 실측이다.
+    const BASE: [u32; 6] = [0x6182D6, 0xFF843A, 0xB2B2B2, 0xFFD700, 0x289B6E, 0x9D5CBB];
+    if count <= 6 {
+        return palette(i);
+    }
+    let span = if count < 18 { 0.2 } else { 0.5 };
+    let lightness = 0.4 + span * i as f64 / count as f64;
+    crate::parser::apply_luminance(BASE[i % 6], 0.0, lightness)
+}
+
 /// 한/글 기본 차트 서식 — 차트 XML 에 글꼴 크기(`sz`)와 수동 레이아웃(`manualLayout`)이
 /// 없을 때 한/글이 자동 배치에 쓰는 값. `pdf/chart/**` 한/글 PDF 28종(프레임 430×250px)의
 /// 래스터 실측 (#6624): 제목 잉크 y 18.0~35.5(≈14pt, 검정), 첫 격자선 y 61, 축선 y 209,

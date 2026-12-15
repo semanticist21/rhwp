@@ -238,6 +238,15 @@ pub fn parse_chart_xml(xml: &[u8]) -> Option<OoxmlChart> {
         }
     }
 
+    // 색을 적지 않은 계열은 계열 수에 따른 한컴 기본 색을 쓴다. 문서 쪽 색상표(-1)는 범례가 따로 읽는다.
+    let count = chart.series.len();
+    if count > 6 && chart.color_index != Some(-1) {
+        for (i, s) in chart.series.iter_mut().enumerate() {
+            s.color
+                .get_or_insert(super::renderer::series_palette(i, count));
+        }
+    }
+
     Some(chart)
 }
 
