@@ -231,9 +231,14 @@ fn delete_paragraph_slots(
         || !para.orphan_field_ends.is_empty()
         || !para.range_tags.is_empty()
         || !para.markpen_marks.is_empty()
-        || para.controls.iter().any(|c| matches!(c, Control::Field(_)))
+        || para.controls.iter().any(|c| {
+            !Paragraph::is_split_movable_control(c)
+                && !matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
+        })
     {
-        // 나누고 합치면 걸친 필드·범위 태그·형광펜이 잘린다. 고른 개체만 자리째 걷고 글을 지운다.
+        // 나누고 합치면 걸친 필드·범위 태그·형광펜이 잘린다. 나누기(`split_at`)가 옮기지 않는 책갈피·
+        // 숨은 설명·찾아보기 표시 같은 자리 표지도 앞 조각 끝으로 끌려가 범위 뒤 제자리를 잃는다.
+        // 그런 문단은 고른 개체만 자리째 걷고 글을 지운다. 구역·단 정의는 늘 문단 맨 앞이라 그대로다.
         remove_controls_and_text(para, selected, start.0, end.0);
         para.invalidate_layout_inputs();
         return;
