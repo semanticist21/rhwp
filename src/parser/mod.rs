@@ -351,22 +351,36 @@ pub fn parse_hwp(data: &[u8]) -> Result<Document, ParseError> {
 
 /// 비밀번호로 보호된 HWP 파일을 비밀번호와 함께 파싱한다.
 ///
-/// `encrypted` 플래그와 EncryptVersion 4가 설정된 문서를 연다. 비밀번호가 틀리면
-/// `ParseError::CryptoError(CryptoError::WrongPassword)` 가 반환된다. 비밀번호가
-/// 필요 없는 일반/배포용 문서에 비밀번호를 전달해도 결과는 동일하다(무시됨).
+/// 암호 문서의 방식 번호가 없으면 지원하는 방식으로 문서 정보와 본문을 확인한 경우에만 연다.
+/// 비밀번호가 필요 없는 일반/배포용 문서에 전달한 비밀번호는 무시한다.
 pub fn parse_hwp_with_password(data: &[u8], password: &[u8]) -> Result<Document, ParseError> {
     parse_hwp_inner(data, Some(password))
 }
 
-fn validate_password_encryption(file_header: &header::FileHeader) -> Result<(), ParseError> {
-    if file_header.flags.encrypted
-        && file_header.encrypt_version != crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
-    {
+fn validate_password_encryption(
+    file_header: &header::FileHeader,
+    password: Option<&[u8]>,
+) -> Result<(), ParseError> {
+    let flags = &file_header.flags;
+    if !flags.encrypted {
+        return Ok(());
+    }
+    // HWP 5.0 명세에서 0은 방식 미지정이다. 다른 보호 방식과 섞이지 않은 암호 문서만
+    // 사용자가 입력한 암호로 열어 본다. 명시된 다른 방식(1~3 등)을 4로 해석하지 않는다.
+    let unspecified = file_header.encrypt_version == 0
+        && file_header.version.is_supported()
+        && !flags.distribution
+        && !flags.drm
+        && !flags.public_key_encrypted;
+    if !unspecified && file_header.encrypt_version != crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION {
         return Err(ParseError::CryptoError(
             crypto::CryptoError::UnsupportedScheme {
                 encrypt_version: file_header.encrypt_version,
             },
         ));
+    }
+    if password.is_none_or(|value| unspecified && value.is_empty()) {
+        return Err(ParseError::EncryptedDocument);
     }
     Ok(())
 }
@@ -384,9 +398,10 @@ struct OpenedDocInfo {
 fn open_doc_info(
     raw: Vec<u8>,
     password: Option<&[u8]>,
-    compressed: bool,
+    file_header: &header::FileHeader,
     budget: &mut Hwp5DocumentOpenDecompressionBudget,
 ) -> Result<OpenedDocInfo, ParseError> {
+    let compressed = file_header.flags.compressed;
     let limit = budget.stream_limit();
     let Some(password) = password else {
         let data = cfb_reader::decode_stream_limited(raw, compressed, limit)
@@ -411,6 +426,9 @@ fn open_doc_info(
             && crypto::reusable_password_stream(&raw, key);
         // 비압축 문서도 임의의 복호화 결과가 빈 문서로 통과하지 않게
         // 문서 속성과 ID 매핑 레코드를 모두 확인한다.
+        if file_header.encrypt_version == 0 && !data.starts_with(&crypto::PROPERTIES) {
+            return Err(WrongPassword);
+        }
         let records = record::Record::read_all(&data).map_err(|_| WrongPassword)?;
         let has_required_prefix = records
             .first()
@@ -433,7 +451,12 @@ fn open_doc_info(
             size,
         ))
     })
-    .map_err(ParseError::CryptoError)?;
+    .map_err(|error| match error {
+        crypto::CryptoError::WrongPassword if file_header.encrypt_version == 0 => {
+            ParseError::CryptoError(crypto::CryptoError::UnverifiedPassword)
+        }
+        other => ParseError::CryptoError(other),
+    })?;
     budget.consume(size).map_err(ParseError::CfbError)?;
     Ok(opened)
 }
@@ -475,24 +498,14 @@ fn parse_hwp_with_cfb(
     // 2. FileHeader 파싱
     let header_data = cfb.read_file_header().map_err(ParseError::CfbError)?;
     let file_header = header::parse_file_header(&header_data).map_err(ParseError::HeaderError)?;
-    validate_password_encryption(&file_header)?;
+    validate_password_encryption(&file_header, password)?;
 
     let encrypted = file_header.flags.encrypted;
-    // 비밀번호 암호 문서인데 비밀번호가 없으면 열 수 없다.
-    // 비밀번호가 제공되지 않은 경우 기존과 동일하게 EncryptedDocument 에러로
-    // 호출자가 비밀번호 입력을 유도할 수 있게 한다.
-    if encrypted && password.is_none() {
-        return Err(ParseError::EncryptedDocument);
-    }
-
     let compressed = file_header.flags.compressed;
     let distribution = file_header.flags.distribution;
     let mut decompression_budget = Hwp5DocumentOpenDecompressionBudget::new(limits);
 
     // 3. DocInfo 파싱 (비밀번호 암호 문서: raw 읽기 → 복호화)
-    //
-    // EncryptVersion 4(한글 7.0 이후)만 지원한다. 구버전 1~3을 같은 알고리즘으로
-    // 해석하면 WrongPassword로 오진하므로 FileHeader 단계에서 명시적으로 거부한다.
     let raw = cfb
         .read_stream_raw_limited("/DocInfo", decompression_budget.raw_stream_limit())
         .map_err(ParseError::CfbError)?;
@@ -505,7 +518,7 @@ fn parse_hwp_with_cfb(
     } = open_doc_info(
         raw,
         password.filter(|_| encrypted),
-        compressed,
+        &file_header,
         &mut decompression_budget,
     )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
@@ -549,13 +562,13 @@ fn parse_hwp_with_cfb(
         shadow_margin_producer,
         &mut shadow_sections,
         section_count,
-        compressed,
-        distribution,
-        encrypted,
+        &file_header,
         password,
         &mut decompression_budget,
         &doc_info,
     )?;
+
+    validate_password_body(&file_header, &doc_properties, &sections)?;
 
     // 5-7. 미리보기, BinData, 추가 스트림
     // Preview is optional document metadata.  A malformed or disproportionately
@@ -938,6 +951,50 @@ fn decode_viewtext_paragraph_stream(
     }
 }
 
+fn decrypt_password_body(
+    raw: &[u8],
+    key: Hwp5Key,
+    header: &header::FileHeader,
+    limit: usize,
+) -> Result<Vec<u8>, ParseError> {
+    // 문서 정보 검증을 통과했다. 이 단계의 압축 해제 실패로 암호를 다시 묻지 않는다.
+    let data = crypto::decrypt_with_key_limited(raw, key, header.flags.compressed, limit).map_err(
+        |error| match error {
+            crypto::CryptoError::WrongPassword if header.encrypt_version == 0 => {
+                ParseError::CryptoError(crypto::CryptoError::UnreadablePasswordBody)
+            }
+            other => ParseError::CryptoError(other),
+        },
+    )?;
+    if header.encrypt_version == 0 && !starts_with_paragraph_header(&data) {
+        return Err(ParseError::CryptoError(
+            crypto::CryptoError::UnreadablePasswordBody,
+        ));
+    }
+    Ok(data)
+}
+
+// 방식이 기록되지 않은 암호 문서는 깨진 구역을 빈 구역으로 대신한 복구 결과로 열지 않는다.
+fn validate_password_body(
+    header: &header::FileHeader,
+    properties: &crate::model::document::DocProperties,
+    sections: &[crate::model::document::Section],
+) -> Result<(), ParseError> {
+    if header.flags.encrypted
+        && header.encrypt_version == 0
+        && (sections.is_empty()
+            || sections.len() != usize::from(properties.section_count)
+            || sections
+                .iter()
+                .any(|section| section.paragraphs.is_empty() || section.raw_stream.is_none()))
+    {
+        return Err(ParseError::CryptoError(
+            crypto::CryptoError::UnreadablePasswordBody,
+        ));
+    }
+    Ok(())
+}
+
 fn store_shadow_section_metadata(
     streams: &mut Vec<(String, Vec<u8>)>,
     sections: shadow_margins::Sections,
@@ -1001,13 +1058,14 @@ fn parse_sections_strict(
     producer: ShadowMarginProducer,
     shadow_sections: &mut shadow_margins::Sections,
     section_count: u32,
-    compressed: bool,
-    distribution: bool,
-    encrypted: bool,
+    file_header: &header::FileHeader,
     password: Option<Hwp5Key>,
     decompression_budget: &mut Hwp5DocumentOpenDecompressionBudget,
     doc_info: &crate::model::document::DocInfo,
 ) -> Result<Vec<crate::model::document::Section>, ParseError> {
+    let compressed = file_header.flags.compressed;
+    let distribution = file_header.flags.distribution;
+    let encrypted = file_header.flags.encrypted;
     let mut sections = Vec::new();
     let keep_hwpx_lines = !rhwp_line_seg_sections.is_empty()
         && cfb
@@ -1040,13 +1098,12 @@ fn parse_sections_strict(
                     let raw = cfb
                         .read_body_text_section_raw_limited(i, section_raw_limit)
                         .map_err(ParseError::CfbError)?;
-                    crypto::decrypt_with_key_limited(
+                    decrypt_password_body(
                         &raw,
                         password.unwrap(),
-                        compressed,
+                        file_header,
                         section_output_limit,
-                    )
-                    .map_err(ParseError::CryptoError)?
+                    )?
                 }
             }
         } else {
@@ -1123,13 +1180,9 @@ fn parse_hwp_with_lenient(
     // FileHeader 파싱
     let header_data = lenient.read_file_header().map_err(ParseError::CfbError)?;
     let file_header = header::parse_file_header(&header_data).map_err(ParseError::HeaderError)?;
-    validate_password_encryption(&file_header)?;
+    validate_password_encryption(&file_header, password)?;
 
     let encrypted = file_header.flags.encrypted;
-    if encrypted && password.is_none() {
-        return Err(ParseError::EncryptedDocument);
-    }
-
     let compressed = file_header.flags.compressed;
     let distribution = file_header.flags.distribution;
     let mut decompression_budget = Hwp5DocumentOpenDecompressionBudget::new(limits);
@@ -1147,7 +1200,7 @@ fn parse_hwp_with_lenient(
     } = open_doc_info(
         raw,
         password.filter(|_| encrypted),
-        compressed,
+        &file_header,
         &mut decompression_budget,
     )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
@@ -1189,13 +1242,12 @@ fn parse_hwp_with_lenient(
                     let raw = lenient
                         .read_body_text_section_raw_limited(i, section_raw_limit)
                         .map_err(ParseError::CfbError)?;
-                    crypto::decrypt_with_key_limited(
+                    decrypt_password_body(
                         &raw,
                         password.unwrap(),
-                        compressed,
+                        &file_header,
                         section_output_limit,
-                    )
-                    .map_err(ParseError::CryptoError)?
+                    )?
                 }
             }
         } else {
@@ -1247,6 +1299,8 @@ fn parse_hwp_with_lenient(
 
     // [#6868 잔여] 구역 경계를 넘는 누름틀의 종료 마커 — strict 경로와 같다.
     body_text::link_orphan_field_ends_across_sections(&mut sections);
+
+    validate_password_body(&file_header, &doc_properties, &sections)?;
 
     // BinData 로드 시도
     let bin_data_content = load_bin_data_content_lenient(
@@ -1769,7 +1823,7 @@ pub fn parse_document(data: &[u8]) -> Result<Document, ParseError> {
 /// 포맷 자동 감지 후 비밀번호와 함께 공통 IR만 반환한다.
 ///
 /// 비암호 문서와 다른 지원 포맷에서는 비밀번호를 무시한다. 암호화된 HWP5의
-/// EncryptVersion이 4가 아니면 `UnsupportedScheme`을 반환하며, HWP3는 압축
+/// 방식 번호가 없으면 문서 정보와 본문을 확인한 뒤에만 연다. HWP3는 압축
 /// 암호 본문, HWPX는 ODF AES-256-CBC/PBKDF2 패키지를 지원한다.
 pub fn parse_document_with_password(data: &[u8], password: &[u8]) -> Result<Document, ParseError> {
     parse_document_with_metadata_password(data, password).map(|parsed| parsed.document)
@@ -3683,19 +3737,6 @@ mod tests {
     }
 
     #[test]
-    fn test_encrypted_document_rejects_unsupported_encrypt_version() {
-        let original = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
-        let modified = set_password_header(&original, 3);
-
-        assert!(matches!(
-            parse_document_with_password(&modified, b"password"),
-            Err(ParseError::CryptoError(
-                crypto::CryptoError::UnsupportedScheme { encrypt_version: 3 }
-            ))
-        ));
-    }
-
-    #[test]
     fn test_encrypted_stream_limited_decode_enforces_decompression_bound() {
         const PASSWORD: &[u8] = b"bounded-password";
         let plaintext = vec![b'A'; 4096];
@@ -3717,6 +3758,89 @@ mod tests {
             .unwrap(),
             plaintext
         );
+    }
+
+    #[test]
+    fn test_encrypted_document_checks_encrypt_version() {
+        // 지원하지 않는 번호가 있으면 평문이든 실제 암호문이든 암호를 확인하기 전에 거절한다.
+        let original = std::fs::read("samples/2010-01-06.hwp").expect("sample 존재");
+        let modified = set_password_header(&original, 3);
+        assert!(matches!(
+            parse_document_with_password(&modified, b"password"),
+            Err(ParseError::CryptoError(
+                crypto::CryptoError::UnsupportedScheme { encrypt_version: 3 }
+            ))
+        ));
+
+        // 신고된 5.0.0.6의 실제 평문 샘플에 검증용 암호를 걸고 방식 번호만 비운다.
+        let source =
+            std::fs::read("tests/fixtures/issue6802/1400000-200600006_toc_leader_fill.hwp")
+                .unwrap();
+        let password = "테스트1234".as_bytes();
+        let plain = parse_document(&source).unwrap();
+        let protected = crate::serializer::serialize_hwp_with_password(&plain, password).unwrap();
+        let unversioned = set_password_header(&protected, 0);
+        let mut reader = cfb_reader::CfbReader::open(&unversioned).unwrap();
+        let header = header::parse_file_header(&reader.read_file_header().unwrap()).unwrap();
+        assert_eq!(header.version.to_string(), "5.0.0.6");
+        assert!(header.flags.encrypted && header.flags.compressed);
+        assert!(matches!(
+            parse_document(&unversioned),
+            Err(ParseError::EncryptedDocument)
+        ));
+        assert!(matches!(
+            parse_document_with_password(&unversioned, b""),
+            Err(ParseError::EncryptedDocument)
+        ));
+        for (bytes, attempt) in [
+            (&unversioned, b"wrong" as &[u8]),
+            (&set_password_header(&source, 0), password),
+            (
+                &replace_raw_stream(&unversioned, "/DocInfo", &[0; 8]),
+                password,
+            ),
+        ] {
+            let error = parse_document_with_password(bytes, attempt).unwrap_err();
+            assert!(error.to_string().contains("HWP_PASSWORD_UNVERIFIED"));
+        }
+        let opened = parse_document_with_password(&unversioned, password).unwrap();
+        assert!(opened.header.encrypted);
+        assert_eq!(opened.sections[0].raw_stream, plain.sections[0].raw_stream);
+        let lenient = force_lenient_cfb_fallback(&unversioned);
+        let recovered = parse_document_with_password(&lenient, password).unwrap();
+        assert_eq!(
+            recovered.sections[0].raw_stream,
+            opened.sections[0].raw_stream
+        );
+        let broken = replace_raw_stream(&unversioned, "/BodyText/Section0", &[0; 32]);
+        for bytes in [&broken, &force_lenient_cfb_fallback(&broken)] {
+            let error = parse_document_with_password(bytes, password).unwrap_err();
+            assert!(error.to_string().contains("HWP_PASSWORD_BODY_UNREADABLE"));
+        }
+        let saved = crate::serializer::serialize_hwp_with_password(&opened, password).unwrap();
+        let mut reader = cfb_reader::CfbReader::open(&saved).unwrap();
+        let header = header::parse_file_header(&reader.read_file_header().unwrap()).unwrap();
+        assert_eq!(
+            header.encrypt_version,
+            crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION
+        );
+        assert!(matches!(
+            parse_document(&saved),
+            Err(ParseError::EncryptedDocument)
+        ));
+        let reopened = parse_document_with_password(&saved, password).unwrap();
+        assert_eq!(
+            reopened.sections[0].raw_stream,
+            opened.sections[0].raw_stream
+        );
+        for version in [1, 2, 3, 5, u32::MAX] {
+            let unsupported = set_password_header(&protected, version);
+            assert!(matches!(
+                parse_document_with_password(&unsupported, password),
+                Err(ParseError::CryptoError(crypto::CryptoError::UnsupportedScheme { encrypt_version }))
+                    if encrypt_version == version
+            ));
+        }
     }
 
     #[test]
@@ -3758,6 +3882,18 @@ mod tests {
         );
         assert_eq!(decrypted.sections.len(), baseline.sections.len());
         assert_eq!(total_paragraphs(&decrypted), total_paragraphs(&baseline));
+
+        let unversioned = set_password_header(&encrypted, 0);
+        let opened = parse_document_with_password(&unversioned, PASSWORD).unwrap();
+        assert_eq!(opened.sections[0].paragraphs[0].text, "비압축");
+        assert!(parse_document_with_password(&unversioned, b"wrong").is_err());
+        assert_eq!(
+            extra_stream_payload(&opened, "/bindata/orphan"),
+            b"original"
+        );
+        let broken = replace_raw_stream(&unversioned, "/BodyText/Section0", &[0; 32]);
+        let error = parse_document_with_password(&broken, PASSWORD).unwrap_err();
+        assert!(error.to_string().contains("HWP_PASSWORD_BODY_UNREADABLE"));
     }
 
     #[test]

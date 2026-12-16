@@ -100,6 +100,8 @@ pub enum CryptoError {
     DecompressError(String),
     DecompressedStreamLimitExceeded { max_bytes: usize },
     WrongPassword,
+    UnverifiedPassword,
+    UnreadablePasswordBody,
     UnsupportedScheme { encrypt_version: u32 },
 }
 
@@ -121,6 +123,14 @@ impl std::fmt::Display for CryptoError {
             Self::WrongPassword => {
                 write!(f, "비밀번호가 일치하지 않거나 암호화 데이터가 손상되었습니다")
             }
+            Self::UnverifiedPassword => write!(
+                f,
+                "암호 방식이 기록되지 않은 문서입니다 (EncryptVersion 0). 입력한 비밀번호로 문서 정보를 확인하지 못했습니다. 오류코드: HWP_PASSWORD_UNVERIFIED"
+            ),
+            Self::UnreadablePasswordBody => write!(
+                f,
+                "문서 정보는 읽었지만 암호화된 본문을 읽지 못했습니다. 오류코드: HWP_PASSWORD_BODY_UNREADABLE"
+            ),
             Self::UnsupportedScheme { encrypt_version } => write!(
                 f,
                 "지원하지 않는 암호화 방식: EncryptVersion {encrypt_version} (지원: {SUPPORTED_PASSWORD_ENCRYPT_VERSION})"

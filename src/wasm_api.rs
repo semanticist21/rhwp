@@ -1538,8 +1538,8 @@ impl HwpDocument {
     ///
     /// HWP5 EncryptVersion 4, 압축 HWP3와 ODF AES-256-CBC HWPX를 지원한다.
     /// 구버전/비압축 HWP3 암호화와 DRM은 지원하지 않는다.
-    /// 비밀번호가 틀린 경우 JS 측에서 잡을 수 있도록 에러 메시지에
-    /// "비밀번호가 일치하지 않"이 포함된 `JsValue` 를 반환한다.
+    /// HWP5의 암호 방식 번호가 0이면 지원 방식으로 문서 정보와 본문이 확인될 때만 연다.
+    /// 이때 암호를 확인할 수 없으면 `HWP_PASSWORD_UNVERIFIED`로 알린다.
     /// 암호화되지 않은 일반 문서에 비밀번호를 전달해도 정상 로드된다.
     #[wasm_bindgen(js_name = openWithPassword)]
     pub fn open_with_password(data: &[u8], password: &str) -> Result<HwpDocument, JsValue> {
