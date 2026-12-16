@@ -2,7 +2,8 @@
 
 use super::super::helpers::{
     find_logical_control_positions, get_textbox_from_shape, has_table_control,
-    is_treat_as_char_object_control, navigable_text_len, utf16_pos_to_char_idx, LineInfoResult,
+    is_treat_as_char_object_control, logical_to_text_slot, navigable_text_len,
+    utf16_pos_to_char_idx, LineInfoResult,
 };
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -388,16 +389,22 @@ impl DocumentCore {
         };
         // 강제 줄바꿈(\n, 0x000A)이 줄 끝에 있으면 그 앞 위치를 char_end로 사용
         // (End 키가 다음 줄로 넘어가는 것을 방지)
-        let char_end = if line_index + 1 < line_count && raw_char_end > char_start {
-            let chars: Vec<char> = para.text.chars().collect();
-            if raw_char_end > 0 && chars.get(raw_char_end - 1) == Some(&'\n') {
-                raw_char_end - 1
+        let char_end =
+            if line_index + 1 < line_count && raw_char_end > char_start && para.text.contains('\n')
+            {
+                // 줄의 끝은 인라인 개체까지 센다. 문자 배열은 그 자리에 있는 개체를 빼고 조회한다.
+                let (text_end, after_objects) = logical_to_text_slot(para, raw_char_end);
+                if after_objects == 0
+                    && text_end > 0
+                    && para.text.chars().nth(text_end - 1) == Some('\n')
+                {
+                    raw_char_end - 1
+                } else {
+                    raw_char_end
+                }
             } else {
                 raw_char_end
-            }
-        } else {
-            raw_char_end
-        };
+            };
 
         Ok(LineInfoResult {
             line_index,
@@ -410,16 +417,32 @@ impl DocumentCore {
     /// 문단의 line_segs에서 각 줄의 시작 char index 배열을 구한다.
     pub(crate) fn build_line_char_starts(para: &crate::model::paragraph::Paragraph) -> Vec<usize> {
         let char_offsets = &para.char_offsets;
+        // 같은 글자 자리에 개체가 둘이면 그 사이에서 줄이 바뀔 수 있다. 글자 수로
+        // 줄이기 전의 위치에서 그 줄보다 앞선 인라인 개체만 한 칸씩 더한다.
+        let mut inline = Vec::new();
+        if !char_offsets.is_empty()
+            && para.line_segs.len() > 1
+            && para.controls.iter().any(is_caret_logical_inline_control)
+        {
+            for (ctrl, at) in para.controls.iter().zip(para.control_utf16_positions()) {
+                if is_caret_logical_inline_control(ctrl) {
+                    inline.push(at);
+                }
+            }
+            inline.sort_unstable();
+        }
         let mut starts: Vec<usize> = para
             .line_segs
             .iter()
             .map(|ls| {
-                if ls.text_start == 0 {
+                let start = para.line_seg_text_start_of(ls.text_start);
+                if start == 0 {
                     0
                 } else if char_offsets.is_empty() {
-                    control_only_caret_utf16_to_char_idx(para, ls.text_start)
+                    control_only_caret_utf16_to_char_idx(para, start)
                 } else {
-                    utf16_pos_to_char_idx(char_offsets, ls.text_start)
+                    utf16_pos_to_char_idx(char_offsets, start)
+                        + inline.partition_point(|&at| at < start)
                 }
             })
             .collect();
