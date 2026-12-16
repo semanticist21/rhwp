@@ -990,7 +990,12 @@ fn password_section_text_is_complete(data: &[u8]) -> bool {
     // 일반 파서는 마지막 값으로 앞의 글을 덮으므로, 이미 읽은 문단도 구별한다.
     let mut paragraphs: Vec<(u16, Option<u32>)> = Vec::new();
     let mut missing = 0;
-    for record in records {
+    let tail_start = body_text::section_tail_start(&records);
+    for (index, record) in records.into_iter().enumerate() {
+        if Some(index) == tail_start {
+            // 메모와 바탕쪽에 든 글로 본문에서 누락된 글을 대신하지 않는다.
+            paragraphs.clear();
+        }
         while paragraphs
             .last()
             .is_some_and(|(level, _)| *level >= record.level)
@@ -3856,8 +3861,24 @@ mod tests {
             ]
             .concat()
         ));
-        // 문단 머리만 남거나, 다른 깊이에 있는 글이 빈 본문을 정상처럼 보이게 해서는 안 된다.
+        let tail = |tag| {
+            [
+                write_record(tag, 1, &[0; 16]),
+                write_record(header.tag_id, 2, &empty),
+                text(3, b"\r\0"),
+            ]
+            .concat()
+        };
+        for tag in [tags::HWPTAG_LIST_HEADER, tags::HWPTAG_MEMO_LIST] {
+            assert!(password_section_text_is_complete(
+                &[start.clone(), text(1, b"a\0b\0c\0\r\0"), tail(tag)].concat()
+            ));
+        }
+        let late_text = |tag| [start.clone(), tail(tag), text(1, b"a\0b\0c\0\r\0")].concat();
+        // 문단 머리만 남거나, 다른 깊이나 본문 뒤의 글이 빈 본문을 정상처럼 보이게 해서는 안 된다.
         for body in [
+            late_text(tags::HWPTAG_LIST_HEADER),
+            late_text(tags::HWPTAG_MEMO_LIST),
             start.clone(),
             write_record(header.tag_id, 0, &[]),
             write_record(header.tag_id, 0, &empty[..21]),

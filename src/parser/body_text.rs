@@ -90,17 +90,9 @@ pub fn parse_body_text_section(data: &[u8]) -> Result<Section, BodyTextError> {
     parse_section_with_previous(data, &mut [], false)
 }
 
-pub(super) fn parse_section_with_previous(
-    data: &[u8],
-    previous: &mut [Section],
-    keep_hwpx_lines: bool,
-) -> Result<Section, BodyTextError> {
-    let records = Record::read_all(data).map_err(|e| BodyTextError::RecordError(e.to_string()))?;
-    super::shadow_margin_scope::bind_records(&records);
-    drawing_text_structure::validate(&records)?;
-
-    // 본문 뒤 level 1 LIST_HEADER/MEMO_LIST는 독립된 저장 범위다.
-    let tail_start = records
+// 본문 뒤 level 1 LIST_HEADER/MEMO_LIST는 독립된 저장 범위다.
+pub(super) fn section_tail_start(records: &[Record]) -> Option<usize> {
+    records
         .iter()
         .rposition(|r| r.tag_id == tags::HWPTAG_PARA_HEADER && r.level == 0)
         .and_then(|last| {
@@ -111,7 +103,19 @@ pub(super) fn parse_section_with_previous(
                         && matches!(r.tag_id, tags::HWPTAG_LIST_HEADER | tags::HWPTAG_MEMO_LIST)
                 })
                 .map(|offset| last + 1 + offset)
-        });
+        })
+}
+
+pub(super) fn parse_section_with_previous(
+    data: &[u8],
+    previous: &mut [Section],
+    keep_hwpx_lines: bool,
+) -> Result<Section, BodyTextError> {
+    let records = Record::read_all(data).map_err(|e| BodyTextError::RecordError(e.to_string()))?;
+    super::shadow_margin_scope::bind_records(&records);
+    drawing_text_structure::validate(&records)?;
+
+    let tail_start = section_tail_start(&records);
     let body_end = tail_start.unwrap_or(records.len());
     // HWPX 원본 줄을 보존한 구역은 HWPX 파서처럼 구역 단위로 판정한다(#4898).
     // 접어 둔 본문 줄을 합성하면 단 경계를 넘어 다음 개체의 좌표까지 밀린다.
