@@ -16768,7 +16768,7 @@ content_cell_y + pad_top + match cell.vertical_align {
     }
 
     /// 셀 컷·각주 소유·온전한 배치와 지연 조각 배치가 같은 줄 구성을 사용한다.
-    pub(super) fn compose_cell_unit_paragraph(
+    pub(crate) fn compose_cell_unit_paragraph(
         &self,
         p: &Paragraph,
         text_direction: u8,

@@ -2,7 +2,7 @@
 
 use super::super::helpers::{
     find_char_at_x, find_logical_control_positions, is_treat_as_char_object_control,
-    navigable_text_len, LineInfoResult,
+    navigable_text_len,
 };
 use crate::document_core::{header_footer_apply_to_u8, DocumentCore};
 use crate::error::HwpError;
@@ -3687,6 +3687,14 @@ impl DocumentCore {
         cell_para_idx: usize,
         char_offset: usize,
     ) -> Result<String, HwpError> {
+        if let Some(rect) = self.reflowed_cell_boundary_rect(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+            char_offset,
+        ) {
+            return Ok(rect);
+        }
         if let Some(json) = self.cursor_rect_in_cell_fast(
             section_idx,
             parent_para_idx,
@@ -4671,6 +4679,13 @@ impl DocumentCore {
         hint_page: Option<u32>,
     ) -> Result<String, HwpError> {
         let path = Self::parse_cell_path(path_json)?;
+        if hint_page.is_none() && !path.is_empty() {
+            if let Some(rect) =
+                self.reflowed_cell_boundary_rect(section_idx, parent_para_idx, &path, char_offset)
+            {
+                return Ok(rect);
+            }
+        }
         self.locate_cell_cursor(
             section_idx,
             parent_para_idx,
@@ -5484,43 +5499,45 @@ impl DocumentCore {
             preferred_x
         };
 
-        // 줄 정보 계산
-        let line_info =
-            Self::compute_line_info_struct(para, char_offset).unwrap_or(LineInfoResult {
-                line_index: 0,
-                line_count: 1,
-                char_start: 0,
-                char_end: navigable_text_len(para),
-            });
+        let starts = self.cell_line_starts(section_idx, parent_para_idx, &path, para);
+        let line_info = Self::line_info_for_starts(para, char_offset, &starts);
         let target_line = line_info.line_index as i32 + delta;
 
+        let mut line_rect = None;
         // 결과: (new_path, new_char_offset)
         let (new_path, new_offset) = if target_line >= 0
             && (target_line as usize) < line_info.line_count
         {
             // CASE A: 같은 문단 내 다른 줄 — preferredX 기반 오프셋 찾기
-            let target_range = Self::get_line_char_range(para, target_line as usize);
-            let best = self.find_best_offset_by_x_in_path(
+            let target_range = Self::range_from_starts(para, &starts, target_line as usize);
+            let hit = self.cell_path_line_hit(
                 section_idx,
                 parent_para_idx,
                 &path,
-                current_para_idx,
-                target_range.0,
-                target_range.1,
+                target_range,
                 actual_px,
-            );
-            let mut p = path.clone();
-            p.last_mut().unwrap().2 = current_para_idx;
-            (p, best)
+            )?;
+            line_rect = hit.rect;
+            let best = if line_rect.is_some() {
+                hit.offset
+            } else {
+                self.find_best_offset_by_x_in_path(
+                    section_idx,
+                    parent_para_idx,
+                    &path,
+                    current_para_idx,
+                    target_range.0,
+                    target_range.1,
+                    actual_px,
+                )
+            };
+            (path.clone(), best)
         } else if delta < 0 && current_para_idx > 0 {
             // CASE B-1: 이전 문단 마지막 줄
             let prev_para = current_para_idx - 1;
             let prev = &cell.paragraphs[prev_para];
-            let prev_line_count = Self::compute_line_info_struct(prev, 0)
-                .map(|li| li.line_count)
-                .unwrap_or(1);
-            let last_line = prev_line_count.saturating_sub(1);
-            let target_range = Self::get_line_char_range(prev, last_line);
+            let starts = self.cell_line_starts(section_idx, parent_para_idx, &path, prev);
+            let target_range = Self::range_from_starts(prev, &starts, starts.len() - 1);
             let best = self.find_best_offset_by_x_in_path(
                 section_idx,
                 parent_para_idx,
@@ -5537,7 +5554,8 @@ impl DocumentCore {
             // CASE B-2: 다음 문단 첫 줄
             let next_para = current_para_idx + 1;
             let next = &cell.paragraphs[next_para];
-            let target_range = Self::get_line_char_range(next, 0);
+            let starts = self.cell_line_starts(section_idx, parent_para_idx, &path, next);
+            let target_range = Self::range_from_starts(next, &starts, 0);
             let best = self.find_best_offset_by_x_in_path(
                 section_idx,
                 parent_para_idx,
@@ -5645,20 +5663,24 @@ impl DocumentCore {
         let path_json_out = Self::format_path_json(&new_path);
 
         // 커서 좌표 획득
-        let (rect_valid, page_idx, fx, fy, fh) = match self.get_cursor_rect_by_path_native(
-            section_idx,
-            parent_para_idx,
-            &path_json_out,
-            new_offset,
-        ) {
-            Ok(json) => (
-                true,
-                super::super::helpers::json_f64(&json, "pageIndex").unwrap_or(0.0) as usize,
-                super::super::helpers::json_f64(&json, "x").unwrap_or(0.0),
-                super::super::helpers::json_f64(&json, "y").unwrap_or(0.0),
-                super::super::helpers::json_f64(&json, "height").unwrap_or(18.0),
-            ),
-            Err(_) => (false, 0, 0.0, 0.0, 18.0),
+        let (rect_valid, page_idx, fx, fy, fh) = if let Some((page, x, y, h)) = line_rect {
+            (true, page as usize, x, y, h)
+        } else {
+            match self.get_cursor_rect_by_path_native(
+                section_idx,
+                parent_para_idx,
+                &path_json_out,
+                new_offset,
+            ) {
+                Ok(json) => (
+                    true,
+                    super::super::helpers::json_f64(&json, "pageIndex").unwrap_or(0.0) as usize,
+                    super::super::helpers::json_f64(&json, "x").unwrap_or(0.0),
+                    super::super::helpers::json_f64(&json, "y").unwrap_or(0.0),
+                    super::super::helpers::json_f64(&json, "height").unwrap_or(18.0),
+                ),
+                Err(_) => (false, 0, 0.0, 0.0, 18.0),
+            }
         };
 
         // MoveVerticalResult 형식 (톱레벨 pageIndex/x/y/height)
