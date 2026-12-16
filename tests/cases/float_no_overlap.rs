@@ -11,6 +11,52 @@ use serde_json::Value;
 const HANCOM: &str = include_str!("../fixtures/float_no_overlap/hancom.txt");
 const SPLIT: &str = include_str!("../fixtures/float_split_paragraph/hancom.txt");
 
+/// 짝수 쪽의 안쪽은 오른쪽이므로 왼쪽 도형과는 떨어져 있고 오른쪽 도형만 피한다.
+#[test]
+fn even_page_inside_object_avoids_the_right_hand_object() {
+    for (first, collides) in [("Left", false), ("Right", true)] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "첫 쪽").unwrap();
+        doc.insert_page_break_native(0, 0, 3).unwrap();
+        for align in [first, "Inside"] {
+            let made = doc
+                .create_shape_control_native(
+                    0,
+                    1,
+                    0,
+                    4200,
+                    5000,
+                    0,
+                    0,
+                    false,
+                    "Square",
+                    "rectangle",
+                    false,
+                    false,
+                    &[],
+                )
+                .unwrap();
+            let index = serde_json::from_str::<Value>(&made).unwrap()["controlIdx"]
+                .as_u64()
+                .unwrap();
+            let props = serde_json::json!({
+                "horzAlign":align, "horzRelTo":"Para", "vertRelTo":"Para", "vertAlign":"Top",
+                "flowWithText":true, "allowOverlap":false, "restrictInPage":true
+            });
+            doc.set_shape_properties_native(0, 1, index as usize, &props.to_string())
+                .unwrap();
+        }
+        let (objects, _) = drawn(&doc, 1);
+        assert_eq!(objects.len(), 2);
+        let [(x1, y1), (x2, y2)] = objects[..] else {
+            unreachable!()
+        };
+        assert_eq!((x1 - x2).abs() < 1.0, collides, "{first}: {objects:?}");
+        assert_eq!((y1 - y2).abs() > 1.0, collides, "{first}: {objects:?}");
+    }
+}
+
 type Point = (f64, f64);
 
 fn points(field: &str) -> Vec<Point> {

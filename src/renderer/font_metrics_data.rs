@@ -107,10 +107,11 @@ pub(crate) use legacy_faces::{
 
 /// 독립 Print와 원본 HFT에서 확인한 전진 표인지 구분한다.
 /// 표시용 글꼴 프로그램의 hmtx는 이 표의 원본 정밀도를 대신하지 않는다.
-pub(crate) fn is_verified_original_hft_advance(metric: &FontMetric) -> bool {
-    hci_poppy::METRICS
-        .iter()
-        .any(|source| std::ptr::eq(source, metric))
+pub(crate) fn is_verified_original_hft_advance(metric: &FontMetric, character: char) -> bool {
+    (metric.name == super::legacy_font_advances::HANYANG_HFT_METRIC_FACE && character == '×')
+        || hci_poppy::METRICS
+            .iter()
+            .any(|source| std::ptr::eq(source, metric))
 }
 
 #[derive(Debug)]
@@ -325,6 +326,10 @@ pub(crate) fn verified_missing_glyph_supplier(
         // CID 글꼴로 출력한다. U+2027도 화학 원본의 독립2020 Print에서 같은
         // 공급자와 178/1024em 전진을 확인했다. 다른 weight/style은 추정하지 않는다.
         ("Batang", 1024, false, false, '\u{2024}' | '\u{2027}') => Some("Haansoft Batang"),
+        // 같은 Batang 프로그램에는 U+220E(증명 끝 네모)도 없다. HACCP 시설 컨설팅 보고서
+        // 14쪽 한컴 2020 Print 는 바탕 사이의 `∎`만 Haansoft Batang CID 글꼴로 그리고
+        // 11pt 에서 11.03pt(1024/1024em) 전진한다(뒤 공백 0.5em, 다음 낱말 원점 일치).
+        ("Batang", 1024, false, false, '\u{220E}') => Some("Haansoft Batang"),
         // H2GTRE.TTF(ca822120…5c234)에는 U+2027이 없다. 화학 원본의
         // 독립 한컴2020 Print는 견고딕 제목 사이의 이 문자만 HBATANG
         // glyph7(178/1024em)로 출력한다. HFT·다른 스타일은 별개다.

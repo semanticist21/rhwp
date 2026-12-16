@@ -3092,6 +3092,7 @@ impl Paginator {
                             straddle_page_bands: Vec::new(),
                             fragment_row_heights: None,
                             fragment_block_frames: Vec::new(),
+                            nested_row_trims: None,
                             end_row_owns_stored_frame: false,
                         },
                     )?;
@@ -3124,6 +3125,7 @@ impl Paginator {
                     straddle_page_bands: Vec::new(),
                     fragment_row_heights: None,
                     fragment_block_frames: Vec::new(),
+                    nested_row_trims: None,
                     end_row_owns_stored_frame: false,
                 },
             )?;
@@ -3185,6 +3187,9 @@ impl Paginator {
                 })
                 .unwrap_or(usize::MAX)
         }))?;
+        let carried_hosts = crate::renderer::pagination::header_footer_carried_hosts_with_storage(
+            pages, paragraphs, storage,
+        )?;
         for (i, page) in pages.iter_mut().enumerate() {
             page.page_index = i as u32;
 
@@ -3201,6 +3206,7 @@ impl Paginator {
                     PageItem::EndnoteSeparator { .. } => None,
                 })
                 .max()
+                .max(carried_hosts[i])
                 .unwrap_or(0);
 
             // 현재 페이지까지의 머리말/꼬리말 업데이트

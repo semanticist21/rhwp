@@ -1048,6 +1048,7 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             top_underline_font_size: None,
             top_underline_phase: None,
             top_underline_raise: None,
+            underline_line_descent: None,
             fixed_glyph_advances: false,
             source_font_is_hft: cs.source_hft_for_lang(lang_index),
             source_font_is_ttf: cs.source_ttf_for_lang(lang_index),
@@ -2553,10 +2554,27 @@ fn measure_scalar_advance<'a>(
             && chars[i] == '\u{2027}'
             && original_glyph_face.map(String::as_str) == Some("한양신명조"))
         .then_some(0.5);
+        // 한컴 2024 Print 는 한컴바탕(HFT 가 아닌 선언)의 낫표 「」 와 겹낫표형 괄호 【】 를
+        // 함초롬바탕 프로그램으로 그리고 그 전진(500/1000em)을 쓴다. 한컴 2020·2022 Print 는
+        // 같은 글자를 Haansoft Batang 의 1em 으로 그린다.
+        //  · `pdf/issue10187/pps_design_eval_guideline_comparison-2024.pdf`(Hwp 2024 13.0.0.564):
+        //    「」 48개가 `HCRBatang`, 13pt 에서 「 원점 286.2 → 다음 한글 294.9(8.7px = 0.5em).
+        //    굵은 9pt·자간 -10% 의 【 는 `HCRBatang-Bold` 로 90.5 → 95.9(0.5em × 0.9).
+        //    같은 문서의 한글·숫자는 `Haansoft Batang` 으로 남는다.
+        //  · 행정업무운영 편람: 2020·2022 Print 는 `Haansoft Batang` 1.0em,
+        //    `…편람(최종)-2024.pdf`(Hwp 2024 13.0.0.3622)는 `HCRBatang-Bold` 0.5em.
+        //  · 같은 PDF 6쪽 `자문․연구․용역` 의 한점 리더 ․ 도 `HCRBatang` 이고 13pt·자간 -5%
+        //    에서 233.0 → 237.8(289/1000em × 0.95)이다. Haansoft Batang 의 좁은 폭이 아니다.
+        // 저장 줄은 저장 당시 프로그램의 1em 으로 나눈 것이라 이 전진과 맞지 않는다
+        // (`stored_rows_hold_resupplied_glyph`).
+        let hancom2024_glyph_supplier = (latin.is_none() && hancom2024_resupplies_glyph(style, c))
+            .then(|| font_metrics_data::find_metric_decision("HCR Batang", measured_bold, false))
+            .flatten();
+        let glyph_supplier = hft_bullet_fallback.or(hancom2024_glyph_supplier);
         let original_glyph_em = implicit_symbol_em
             .or(saved_symbol_point_em)
             .or_else(|| {
-                hft_bullet_fallback.and_then(|supplier| {
+                glyph_supplier.and_then(|supplier| {
                     supplier
                         .metric
                         .get_width(c)
@@ -2625,12 +2643,12 @@ fn measure_scalar_advance<'a>(
                 em_fraction: Some(em),
                 width_source: if implicit_symbol_em.is_some() {
                     "implicitSymbolProgram"
-                } else if hft_bullet_fallback.is_some() {
+                } else if glyph_supplier.is_some() {
                     "metricGlyphFallback"
                 } else {
                     "measuredOriginalGlyph"
                 },
-                metric: hft_bullet_fallback,
+                metric: glyph_supplier,
                 character_match: "hit",
             }
         } else {
@@ -2983,6 +3001,14 @@ fn measure_scalar_advance<'a>(
                 && unicode_width::UnicodeWidthChar::width(c) == Some(2))
             || is_cjk_char(c)
             || is_fullwidth_symbol(c)
+            // 기저 한자 없이 홀로 놓인 이체자 선택자(U+E0100–E01EF)는 수정할 글자가 없어
+            // 한컴 Print가 대체 글꼴의 glyph 0(빈 네모)을 1em 전진으로 찍는다
+            // (`samples/rda-orphan-ivs-advance/156793376-orphan-ivs-bullet.hwpx` 3쪽
+            // s0:pi=35 머리: 바탕체 14pt run의 U+E0100을 Haansoft Batang `<0000>`으로
+            // 찍고 다음 공백까지 117/117 단위 = 18.72px). 반각 폴백이면 줄 전체가 8px
+            // 왼쪽으로 쏠린다. 전각 갈래는 캔버스 보충 측정(heuristicHalfwidth 전용)
+            // 대상에서도 빠진다.
+            || is_orphan_ideographic_variation_selector(chars, i)
             // 한컴 Print의 HFT 기호 슬롯에서 원본 폭을 찾지 못한 ∼와 ※는
             // 전각으로 전진한다. 실제 글리프 메트릭이 있으면 위의 hit 또는
             // 아래의 준비된 OTF 전진이 우선한다.
@@ -3052,7 +3078,7 @@ fn measure_scalar_advance<'a>(
             && character_match == "hit"
             && width_source == "embeddedMetric"
             && metric.is_some_and(|found| {
-                font_metrics_data::is_verified_original_hft_advance(found.metric)
+                font_metrics_data::is_verified_original_hft_advance(found.metric, c)
             }));
     let otf_metrics = latin.map_or(style.native_otf_metrics.as_ref(), |slot| {
         slot.native_otf_metrics.as_ref()
@@ -3650,6 +3676,35 @@ fn is_unicode_halfwidth_form(c: char) -> bool {
 /// 다만 휴먼명조·HY헤드라인M 에서는 한글이 전폭을 쓴다 (#6060). 메트릭 DB 의
 /// 「 폭은 두 계열 모두 `em_size` 이므로 일괄 반각 오버레이가 아니라 글꼴별로
 /// 갈라야 한다.
+/// 한컴 2024 Print 가 한컴바탕 선언에서 함초롬바탕으로 공급하는 것을 확인한 글리프
+/// (낫표 「」, 괄호 【】, 한점 리더 ․).
+pub(crate) fn is_hancom2024_hcr_supplied_glyph(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2024}' | '\u{300C}' | '\u{300D}' | '\u{3010}' | '\u{3011}'
+    )
+}
+
+/// 이 글자 모양의 `c` 를 한컴 2024 Print 가 함초롬바탕으로 공급하는가 — 측정과 저장 줄
+/// 판정(`stored_rows_hold_resupplied_glyph`)이 같은 판정을 쓴다.
+pub(crate) fn hancom2024_resupplies_glyph(style: &TextStyle, c: char) -> bool {
+    if !is_hancom2024_hcr_supplied_glyph(c)
+        || !style.hangul2024_layout
+        || style.source_font_is_hft
+        || style.natural_program_metrics
+        || style.italic
+    {
+        return false;
+    }
+    let metric_family = style
+        .metric_font_family
+        .as_deref()
+        .unwrap_or(&style.font_family);
+    css_primary_face(crate::renderer::legacy_font_advances::measurement_face(
+        metric_family,
+    )) == "한컴바탕"
+}
+
 pub(crate) fn is_halfwidth_cjk_quote(c: char) -> bool {
     matches!(c, '\u{300C}' | '\u{300D}')
 }
@@ -3742,6 +3797,33 @@ fn is_dash_leader_run(chars: &[char], i: usize) -> bool {
         }
     }
     false
+}
+
+/// 이체자 선택자(IVS, U+E0100–E01EF).
+pub(crate) fn is_ideographic_variation_selector(c: char) -> bool {
+    ('\u{E0100}'..='\u{E01EF}').contains(&c)
+}
+
+/// 이체자 선택자가 수정할 수 있는 기저 한자(CJK 통합 한자·확장·호환 한자).
+fn is_ideographic_variation_base(c: char) -> bool {
+    matches!(c,
+        '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{3FFFF}')
+}
+
+/// 기저 한자와 이체자 선택자 사이에서는 글자 모양과 줄을 나누지 않는다.
+pub(crate) fn is_ideographic_variation_pair(chars: &[char], start: usize) -> bool {
+    matches!(chars.get(start..), Some([base, selector, ..])
+        if is_ideographic_variation_base(*base) && is_ideographic_variation_selector(*selector))
+}
+
+/// 앞 글자가 한자가 아닌(run 머리 포함) 이체자 선택자.
+/// 정상 열은 글자 모양·언어 슬롯·줄 나눔에서 기저 한자를 따라 종전 측정을 유지한다.
+pub(crate) fn is_orphan_ideographic_variation_selector(chars: &[char], i: usize) -> bool {
+    is_ideographic_variation_selector(chars[i])
+        && (i == 0 || !is_ideographic_variation_pair(chars, i - 1))
 }
 
 /// 한컴이 전각으로 처리하는 기호 (메트릭 폴백 시 font_size 사용)

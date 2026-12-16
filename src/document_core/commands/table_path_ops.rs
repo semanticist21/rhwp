@@ -926,6 +926,13 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<usize, HwpError> {
+        if let [(control, cell, index)] = *path {
+            if let Some(para) =
+                self.get_cell_paragraph_ref(section_idx, parent_para_idx, control, cell, index)
+            {
+                return Ok(para.style_id as usize);
+            }
+        }
         Ok(self
             .resolve_paragraph_by_path(section_idx, parent_para_idx, path)?
             .style_id as usize)
@@ -940,90 +947,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         style_id: usize,
     ) -> Result<String, HwpError> {
-        let Some(&(control_idx, cell_idx, cell_para_idx)) = path.first() else {
-            return Err(HwpError::RenderError("경로가 비어있습니다".into()));
-        };
-        // 머리말·꼬리말·각주·미주는 셀 번호 API가 받지 않으므로 아래 경로 갈래로 간다.
-        if path.len() == 1
-            && self
-                .get_cell_paragraph_ref(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                )
-                .is_some()
-        {
-            return self.apply_cell_style_native(
-                section_idx,
-                parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
-                style_id,
-            );
-        }
-        let style = self
-            .document
-            .doc_info
-            .styles
-            .get(style_id)
-            .cloned()
-            .ok_or_else(|| HwpError::RenderError(format!("스타일 {} 범위 초과", style_id)))?;
-        let char_shape = style.char_shape_id as u32;
-        let (current_style, current_shape) = {
-            let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
-            (para.style_id, para.para_shape_id)
-        };
-        let old_style = self
-            .document
-            .doc_info
-            .styles
-            .get(current_style as usize)
-            .cloned();
-        if style.style_type == 1 {
-            let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-            para.apply_char_shape_to_entire_text(char_shape);
-            let len = para.text.chars().count();
-            para.set_char_style_range(0, len, Some(style_id as u32));
-            para.invalidate_layout_inputs();
-        } else {
-            let para_shape = match old_style.as_ref() {
-                Some(old) if current_shape != old.para_shape_id => self
-                    .style_para_shape_keeping_overrides(style_id, old.para_shape_id, current_shape),
-                _ => self.resolve_style_para_shape_id(style_id, current_shape),
-            };
-            // 문단 모양 번호는 경로판 setter가 바꾸며 다시 짠다(줄 원점·번호 표지 포함).
-            self.set_cell_para_shape_id_by_path(section_idx, parent_para_idx, path, para_shape)?;
-            let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-            para.style_id = style_id as u8;
-            match old_style {
-                Some(old) => para.replace_style_char_shape_preserving_overrides(
-                    old.char_shape_id as u32,
-                    char_shape,
-                ),
-                None => para.set_single_char_shape(char_shape),
-            }
-            para.invalidate_layout_inputs();
-        }
-        let inner = path[path.len() - 1].2;
-        self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner);
-        self.recalculate_cell_paragraph_vpos_by_path(
-            section_idx,
-            parent_para_idx,
-            path,
-            inner,
-            None,
-        );
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
-        self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(section_idx);
-        self.event_log.push(DocumentEvent::ParaFormatChanged {
-            section: section_idx,
-            para: parent_para_idx,
-        });
-        Ok("{\"ok\":true}".into())
+        self.apply_cell_style_by_path_native(section_idx, parent_para_idx, path, style_id)
     }
 
     /// 경로의 칸 블록 너비·높이를 같게 맞춘다(`equalizeTableCellSizes`의 경로판). 깊이 1이면 평면

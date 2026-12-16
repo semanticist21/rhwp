@@ -66,25 +66,28 @@ pub(super) fn matrix_px(shadow: &ShadowStyle, body: BoundingBox) -> Option<[f64;
     )
 }
 
-pub(super) fn split(node: &RenderNode) -> Option<ShadowParts> {
-    split_on(node, node.bbox)
+pub(super) fn split(node: &RenderNode, source: &RenderNode) -> Option<ShadowParts> {
+    split_on(node, source, node.bbox)
 }
 
 /// `frame`(쪽 px)을 본체 상자로 보고 그림자 행렬을 잰다. 기울인 도형은 기울인 외접 상자를 준다.
-pub(super) fn split_on(node: &RenderNode, frame: BoundingBox) -> Option<ShadowParts> {
+pub(super) fn split_on(
+    node: &RenderNode,
+    source: &RenderNode,
+    frame: BoundingBox,
+) -> Option<ShadowParts> {
     let shadow = shadow_style(node)?;
     let matrix = matrix_px(shadow, frame)?;
 
     // 그림으로 채운 도형도 한컴은 그림자를 면으로 칠한다. 그림 채우기는 자식 그림 노드다.
-    let image_fill = node
+    let image_fill = source
         .children
         .iter()
         .any(|c| matches!(&c.node_type, RenderNodeType::Image(i) if i.fill_mode.is_some()));
-    let mut body = node.clone();
+    let mut body = node.paint_header();
     clear_shadow(&mut body);
     let mut silhouette = body.clone();
     // 내부 텍스트·이미지·편집 부호를 그림자 도형으로 복제하지 않는다.
-    silhouette.children.clear();
     silhouette.control_code = crate::renderer::render_tree::ControlCode::Hidden;
     match &mut silhouette.node_type {
         RenderNodeType::Rectangle(rect) => {

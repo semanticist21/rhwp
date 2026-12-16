@@ -1,5 +1,6 @@
 //! 페이지 분할 표 레이아웃 (layout_partial_table)
 
+mod nested_row_trims;
 mod row_band;
 mod tail_alignment;
 
@@ -1284,7 +1285,20 @@ impl LayoutEngine {
                 || (cell_row < render_range_end
                     && cell_row + usize::from(cell.row_span) == render_range_end
                     && end_row_height_override.is_some()
-                    && self.cell_uses_plain_reflow_units(cell, table));
+                    && self.cell_uses_plain_reflow_units(cell, table))
+                || self
+                    .stored_ending_span_closes_at_line(
+                        table,
+                        cell,
+                        start_row,
+                        start_cut,
+                        start_row_height_override,
+                        render_range_end,
+                        end_row_height_override,
+                        cell_h,
+                        styles,
+                    )
+                    .is_some();
             // [#6024] block-split 조각이라도 **컷이 비어 있는 쪽 경계**(행 경계
             // 컷)의 straddle rowspan 셀은 split-block 범위(is_in_split_row)에
             // 잡히지 않는다 — 그대로 두면 연속 조각이 병합 셀 내용을 처음부터
@@ -3895,7 +3909,6 @@ impl LayoutEngine {
                         !matches!(effective_align, VerticalAlign::Top) && !allow_first_stored_lead,
                         is_last_para,
                         0.0,
-                        None,
                         Some(para),
                         Some(bin_data_content),
                         wrap_anchor.as_ref(),
@@ -4101,6 +4114,7 @@ impl LayoutEngine {
                             .zip(nested_row_count)
                             .is_some_and(|((_, end), rows)| end < rows);
 
+                    let picture_slots = std::cell::OnceCell::new();
                     for (ctrl_idx, ctrl) in source_controls.iter().enumerate() {
                         match ctrl {
                             Control::Picture(pic) => {
@@ -4249,18 +4263,18 @@ impl LayoutEngine {
                                                 width: clamped_w,
                                                 height: clamped_h,
                                             };
-                                            self.layout_picture(
+                                            self.layout_cell_inline_picture(
                                                 tree,
                                                 &mut cell_node,
                                                 pic,
                                                 &pic_area,
                                                 bin_data_content,
-                                                Alignment::Left,
-                                                Some(section_index),
-                                                Some(cell_context.parent_para_index),
-                                                Some(ctrl_idx),
+                                                section_index,
+                                                ctrl_idx,
                                                 Some(&cell_context),
                                                 styles,
+                                                &cell.paragraphs[cp_idx],
+                                                &picture_slots,
                                             );
                                             if split_cell_tac_flow {
                                                 wrapped_tac_flow_bottom = Some(
@@ -4350,18 +4364,18 @@ impl LayoutEngine {
                                             height: clamped_h,
                                         };
                                         // [Task #1151 v4] 셀 안 inline picture (partial 표 path).
-                                        self.layout_picture(
+                                        self.layout_cell_inline_picture(
                                             tree,
                                             &mut cell_node,
                                             pic,
                                             &pic_area,
                                             bin_data_content,
-                                            Alignment::Left,
-                                            Some(section_index),
-                                            Some(cell_context.parent_para_index),
-                                            Some(ctrl_idx),
+                                            section_index,
+                                            ctrl_idx,
                                             Some(&cell_context),
                                             styles,
+                                            &cell.paragraphs[cp_idx],
+                                            &picture_slots,
                                         );
                                         if split_cell_tac_flow || wrapped_to_next_line {
                                             wrapped_tac_flow_bottom = Some(
@@ -4633,7 +4647,15 @@ impl LayoutEngine {
                                     } else if let Some(band) = reflow_lead.filter(|band| band.control == ctrl_idx) {
                                         band.picture_top(&cell_node, section_index, cp_idx, para_y)
                                     } else if continued_square_picture == Some(cp_idx) {
-                                        cell_y + pad_top
+                                        // 이어진 조각이 그림 띠보다 크면 남는 높이를 칸 세로 정렬로 나눈다
+// (HACCP 연구보고서 40쪽 pi=633: 조각 162px, 범례 그림 126px, 가운데 정렬 18px).
+{ let slack = (inner_height - pic_h - hwpunit_to_px(i32::from(pic.common.margin.bottom), self.dpi)).max(0.0);
+cell_y + pad_top + match cell.vertical_align {
+    crate::model::table::VerticalAlign::Top => 0.0,
+    crate::model::table::VerticalAlign::Center => slack / 2.0,
+    crate::model::table::VerticalAlign::Bottom => slack,
+} }
+
                                     } else if fragment_owned_square_flow {
                                         // 조각의 원점에도 측정이 사용한 양수 흐름 앞 공간을
                                         // 보존한다. 이전 쪽의 음수 offset만 공통 판정으로
@@ -5659,6 +5681,7 @@ impl LayoutEngine {
                                             preserve_source_cut_origin: split
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
+                                            row_growth: split.row_growth.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some(split) = nested_cursor_split.as_ref() {
@@ -5673,6 +5696,7 @@ impl LayoutEngine {
                                             preserve_source_cut_origin: split
                                                 .preserve_source_cut_origin,
                                             terminal: split.terminal,
+                                            row_growth: split.row_growth.clone(),
                                             recursive_cut: split.recursive_cut.clone(),
                                         })
                                     } else if let Some((row_lo, row_hi)) = nested_cut_rows {
@@ -5689,32 +5713,56 @@ impl LayoutEngine {
                                             styles,
                                             true,
                                         );
-                                        let ncs = hwpunit_to_px(
-                                            nested_table.cell_spacing as i32,
-                                            self.dpi,
-                                        );
                                         let start_row = row_lo.min(nrow);
                                         let end_row = row_hi.min(nrow).max(start_row);
-                                        let mut vis_h = 0.0;
-                                        for r in start_row..end_row {
-                                            vis_h += nrow_heights[r];
-                                            if r + 1 < end_row {
-                                                vis_h += ncs;
-                                            }
-                                        }
+                                        // 행 컷이 자식 행을 정한다. 비끝 조각의 상자는 부모 칸
+                                        // 조각 안의 쪽 프레임에서 닫히고, 앞 조각이 줄인 병합
+                                        // 칸의 몫은 이번 조각의 마지막 병합 행이 이어받는다.
+                                        let overlay = self.nested_table_takes_no_flow(cell, cp_idx, nested_table)
+                                            && crate::renderer::float_placement::nested_table_is_overlay(nested_table);
+                                        let page_band = self.nested_row_page_band(
+                                            nested_table,
+                                            &nrow_heights,
+                                            start_row,
+                                            end_row,
+                                            self.resolved_nested_header_height(
+                                                nested_table,
+                                                start_row,
+                                                styles,
+                                            ),
+                                            (!overlay).then(|| {
+                                                available_h
+                                                    - hwpunit_to_px(
+                                                        i32::from(nested_table.outer_margin_top),
+                                                        self.dpi,
+                                                    )
+                                            }),
+                                            measured_table.and_then(|measured| {
+                                                Self::incoming_nested_row_trim(
+                                                    &measured.nested_row_trims,
+                                                    cell_idx,
+                                                    cp_idx,
+                                                    start_row,
+                                                )
+                                            }),
+                                            styles,
+                                        );
+                                        let mut vis_h = page_band.visible_height;
                                         // The row cut assigns the child rows. Their visible
                                         // frame also reserves the child's outer margins inside
                                         // the physical fragment of the parent cell.
-                                        if self.nested_table_takes_no_flow(cell, cp_idx, nested_table)
-                                            && crate::renderer::float_placement::nested_table_is_overlay(nested_table)
-                                        {
+                                        if overlay {
                                             let margins = i32::from(nested_table.outer_margin_top)
                                                 + i32::from(nested_table.outer_margin_bottom);
-                                            vis_h = vis_h.min((available_h - hwpunit_to_px(margins, self.dpi)).max(0.0));
+                                            vis_h = vis_h.min(
+                                                (available_h - hwpunit_to_px(margins, self.dpi))
+                                                    .max(0.0),
+                                            );
                                         }
                                         Some(NestedTableSplit {
                                             start_row,
                                             end_row,
+                                            row_growth: page_band.row_growth,
                                             visible_height: vis_h,
                                             flow_height: vis_h,
                                             content_offset: 0.0,
@@ -6514,7 +6562,6 @@ impl LayoutEngine {
                             true,
                             cp_idx == last_rendered_para_idx,
                             0.0,
-                            None,
                             Some(para),
                             Some(bin_data_content),
                             None,

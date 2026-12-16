@@ -306,7 +306,7 @@ fn render_page_to_canvas_filtered_with_profile_impl(
     // 레이어 트리의 회색 판정이 디코드한 픽셀을 이 쪽의 캔버스 그리기에 넘긴다.
     crate::renderer::image_resolver::with_decoded_handoff(|| {
         let tree = document
-            .build_canvas_page_layer_tree_with_profile(page_num, profile)
+            .build_canvas_page_layer_tree_shared_with_profile(page_num, profile)
             .map_err(JsValue::from)?;
 
         let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale)
@@ -360,7 +360,7 @@ fn render_page_patch_to_canvas_filtered_with_profile_impl(
     let profile = RenderProfile::parse(profile)
         .ok_or_else(|| JsValue::from_str(&format!("unsupported render profile: {profile}")))?;
     let tree = document
-        .build_canvas_page_layer_tree_with_profile(page_num, profile)
+        .build_canvas_page_layer_tree_shared_with_profile(page_num, profile)
         .map_err(JsValue::from)?;
     let scale = normalize_canvas_scale(tree.page_width, tree.page_height, scale)
         .map_err(JsValue::from_str)?;
@@ -2208,7 +2208,7 @@ impl HwpDocument {
         apply_to: u8,
     ) -> Result<String, JsValue> {
         let tree = self
-            .build_header_footer_edit_preview_tree(
+            .shared_header_footer_edit_preview_tree(
                 page_num,
                 section_idx as usize,
                 is_header,
@@ -2237,7 +2237,7 @@ impl HwpDocument {
         use crate::renderer::web_canvas::WebCanvasRenderer;
 
         let tree = self
-            .build_header_footer_edit_preview_tree(
+            .shared_header_footer_edit_preview_tree(
                 page_num,
                 section_idx as usize,
                 is_header,
@@ -2360,8 +2360,8 @@ impl HwpDocument {
         use crate::renderer::web_canvas::WebCanvasRenderer;
 
         let tree = self
-            .build_page_tree_cached(page_num)
-            .map_err(|e| JsValue::from(e))?;
+            .shared_page_tree_cached(page_num)
+            .map_err(JsValue::from)?;
 
         let scale = normalize_canvas_scale(tree.root.bbox.width, tree.root.bbox.height, scale)
             .map_err(JsValue::from_str)?;
@@ -2383,17 +2383,15 @@ impl HwpDocument {
     /// 페이지 렌더 트리를 JSON 문자열로 반환한다.
     #[wasm_bindgen(js_name = getPageRenderTree)]
     pub fn get_page_render_tree(&self, page_num: u32) -> Result<String, JsValue> {
-        let tree = self
-            .build_page_tree_cached(page_num)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-        Ok(tree.root.to_json())
+        self.with_page_tree_cached(page_num, |tree| Ok(tree.root.to_json()))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
     /// 앱 호환 이름. `getPageRenderTree`의 `char_start`가 이미 캐럿·편집 API의 논리 오프셋이다.
     #[wasm_bindgen(js_name = getPageRenderTreeLogical)]
     pub fn get_page_render_tree_logical(&self, page_num: u32) -> Result<String, JsValue> {
         let tree = self
-            .build_page_tree_cached(page_num)
+            .shared_page_tree_cached(page_num)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         Ok(tree.root.to_json())
     }
@@ -4830,6 +4828,33 @@ impl HwpDocument {
         DocumentCore::nav_result_to_json(&result)
     }
 
+    /// ←/→ 가 글자처럼 취급한 표를 지나는 자리면 옮겨 갈 캐럿 자리를 돌려준다 (#9748).
+    ///
+    /// `path_json` 이 `"[]"` 이면 본문 문단 `parent_para_idx`, 아니면 그 셀 경로 끝 칸 문단이 지금
+    /// 자리다. `char_offset` 은 논리 자리, `delta` 는 `1`(→) 또는 `-1`(←). 조회만 하며 문서를
+    /// 바꾸지 않는다. 해당 없으면 `{"ok":true,"moved":false}`, 옮기면
+    /// `{"ok":true,"moved":true,"kind":"enter|exit|after","parentParaIndex":N,"cellPath":[…],"charOffset":N}`.
+    #[wasm_bindgen(js_name = getHorizontalTableStep)]
+    pub fn get_horizontal_table_step(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        char_offset: u32,
+        delta: i32,
+    ) -> Result<String, JsValue> {
+        let path = parse_cell_path_arg(path_json)?;
+        self.core
+            .get_horizontal_table_step_native(
+                section_idx as usize,
+                parent_para_idx as usize,
+                &path,
+                char_offset as usize,
+                delta,
+            )
+            .map_err(|e| e.into())
+    }
+
     /// 문단에서 텍스트 부분 문자열을 반환한다 (Undo용 텍스트 보존).
     #[wasm_bindgen(js_name = getTextRange)]
     pub fn get_text_range(
@@ -5064,6 +5089,30 @@ impl HwpDocument {
             line_index as usize,
             at_end,
             cell_ctx,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// `getCursorRectOnLine` 의 셀 경로판 (표 안의 표 칸).
+    ///
+    /// `at_end=false` 이면 lineIndex 줄의 시작, `at_end=true` 이면 그 줄의 끝을 반환한다.
+    /// path_json 은 `getCursorRectByPath` 와 같다. 한 단계 경로는 `getCursorRectOnLine` 의 셀
+    /// 호출과 같다.
+    #[wasm_bindgen(js_name = getCursorRectOnLineByPath)]
+    pub fn get_cursor_rect_on_line_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        line_index: u32,
+        at_end: bool,
+    ) -> Result<String, JsValue> {
+        self.get_cursor_rect_on_line_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            path_json,
+            line_index as usize,
+            at_end,
         )
         .map_err(|e| e.into())
     }
@@ -5428,6 +5477,28 @@ impl HwpDocument {
             control_idx as usize,
             cell_idx as usize,
             cell_para_idx as usize,
+            char_offset as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 셀 경로가 가리키는 문단의 줄 정보를 반환한다 (표 안의 표 칸).
+    ///
+    /// path_json: `[{"controlIndex":N,"cellIndex":N,"cellParaIndex":N}, ...]`
+    /// 반환: JSON `{"lineIndex":N,"lineCount":N,"charStart":N,"charEnd":N}` — `getLineInfoInCell` 과
+    /// 같은 모양. 한 단계 경로는 `getLineInfoInCell` 과 같다.
+    #[wasm_bindgen(js_name = getLineInfoInCellByPath)]
+    pub fn get_line_info_in_cell_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        char_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.get_line_info_in_cell_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            path_json,
             char_offset as usize,
         )
         .map_err(|e| e.into())
@@ -12887,54 +12958,6 @@ impl HwpDocument {
         format!("{{\"id\":{},\"name\":\"{}\"}}", style_id, json_escape(name))
     }
 
-    /// 셀 경로(칸 안의 표·머리말/꼬리말 표의 칸, 머리말·꼬리말 문단)의 문단 스타일을 조회한다.
-    #[wasm_bindgen(js_name = getCellStyleAtByPath)]
-    pub fn get_cell_style_at_by_path(
-        &self,
-        section_idx: u32,
-        parent_para_idx: u32,
-        path_json: &str,
-    ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(path_json)?;
-        let style_id = self
-            .core
-            .get_cell_style_at_by_path(section_idx as usize, parent_para_idx as usize, &path)
-            .map_err(JsValue::from)?;
-        let name = self
-            .core
-            .document
-            .doc_info
-            .styles
-            .get(style_id)
-            .map(|s| s.local_name.as_str())
-            .unwrap_or("");
-        Ok(format!(
-            "{{\"id\":{},\"name\":\"{}\"}}",
-            style_id,
-            json_escape(name)
-        ))
-    }
-
-    /// 스타일을 적용한다 (셀 경로의 문단). 깊이 1 표 칸이면 `applyCellStyle`과 같다.
-    #[wasm_bindgen(js_name = applyCellStyleByPath)]
-    pub fn apply_cell_style_by_path(
-        &mut self,
-        section_idx: u32,
-        parent_para_idx: u32,
-        path_json: &str,
-        style_id: u32,
-    ) -> Result<String, JsValue> {
-        let path = parse_cell_path_arg(path_json)?;
-        self.core
-            .apply_cell_style_by_path(
-                section_idx as usize,
-                parent_para_idx as usize,
-                &path,
-                style_id as usize,
-            )
-            .map_err(|e| e.into())
-    }
-
     /// 머리말·꼬리말·바탕쪽 문단의 문단 스타일을 조회한다. 바탕쪽은 `applyTo = MASTER_PAGE_APPLY_BASE + n`이다.
     ///
     /// 반환값: JSON { id, name }
@@ -13072,6 +13095,45 @@ impl HwpDocument {
                 control_idx as usize,
                 cell_idx as usize,
                 cell_para_idx as usize,
+                style_id as usize,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 셀 경로가 가리키는 문단의 스타일을 조회한다. 중첩 표와 머리말·꼬리말·바탕쪽 경로도 받는다.
+    ///
+    /// path_json: `[{"controlIndex":N,"cellIndex":N,"cellParaIndex":N}, ...]`
+    /// 반환: JSON `{"id":N,"name":"..."}` — `getCellStyleAt` 과 같은 모양.
+    #[wasm_bindgen(js_name = getCellStyleAtByPath)]
+    pub fn get_cell_style_at_by_path(
+        &self,
+        sec_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.core
+            .get_cell_style_at_by_path_native(sec_idx as usize, parent_para_idx as usize, &path)
+            .map_err(|e| e.into())
+    }
+
+    /// 스타일을 적용한다 (셀 경로의 문단, 표 안의 표 칸).
+    ///
+    /// 한 단계 경로는 `applyCellStyle` 과 같다.
+    #[wasm_bindgen(js_name = applyCellStyleByPath)]
+    pub fn apply_cell_style_by_path(
+        &mut self,
+        sec_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        style_id: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.core
+            .apply_cell_style_by_path_native(
+                sec_idx as usize,
+                parent_para_idx as usize,
+                &path,
                 style_id as usize,
             )
             .map_err(|e| e.into())

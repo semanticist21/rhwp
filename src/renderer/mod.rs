@@ -402,6 +402,10 @@ pub struct TextStyle {
     /// 한컴 12.30은 이런 줄의 위 밑줄을 글자 바로 위가 아니라 줄 맨 위에 긋는다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_underline_raise: Option<f64>,
+    /// [#10202] 같은 글줄의 글자처럼 취급 개체가 실제로 놓인 아래 끝의 기준선 아래 거리(px).
+    /// 아래 밑줄은 글자의 하강 높이와 이 거리 중 더 아래에 놓인다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underline_line_descent: Option<f64>,
     /// Session-only glyph metrics; never part of document/style serialization.
     #[serde(skip)]
     pub supplemental_metrics:
@@ -673,7 +677,7 @@ pub struct TextStyle {
     #[serde(skip_serializing)]
     pub ascii_punct_latin: Option<Box<LatinSlotMetrics>>,
 }
-crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, text_art_paint, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, supplemental_metrics, isolated_jamo_font, font_family, font_size, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, hangul2024_layout, modern_hft_triangle_advance, legacy_hft_symbol_point, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, latin_slot_gulim_supply, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin, top_underline_raise, char_offset, position_in_box});
+crate::storage::clone_fields!(TextStyle, {literal_soft_hyphen, text_paint, text_art_paint, continuous_shadow, inherited_half_space_em, script_metrics, shadow_offset_percent, space_compression, literal_figure_space, literal_figure_space_em, native_pua_metrics, native_otf_metrics, bidi_layout, emphasis_skip_first_cluster, top_underline_font_size, top_underline_phase, underline_line_descent, supplemental_metrics, isolated_jamo_font, font_family, font_size, fixed_glyph_advances, source_font_is_hft, source_font_is_ttf, selected_primary_font_program, source_verified_hft_bold_tracking, source_hwp3_hft_bold, hangul2024_layout, modern_hft_triangle_advance, legacy_hft_symbol_point, h2gtrm_faux_bold_tracking, resolved_font_size, print_ink_font_size, font_position, hft_print_frame, print_text_device_frame, source_dc_frame, preserve_glyph_ink, natural_program_metrics, latin_decimal_halfwidth, color, bold, italic, underline, strikethrough, kerning, letter_spacing, ratio, default_tab_width, tab_stops, auto_tab_right, auto_left_tab_position, available_width, line_x_offset, text_start_offset, right_tab_block_width_override, tab_leaders, inline_tabs, extra_word_spacing, unjustified_leading_spaces, extra_char_spacing, cell_advance_scale, extra_dash_advance, outline_type, shadow_type, shadow_color, shadow_offset_x, shadow_offset_y, emboss, engrave, superscript, subscript, emphasis_dot, underline_shape, strike_shape, underline_color, strike_color, shade_color, font_metric_trusted, glyph_fallback_advance_explicit, latin_slot_gulim_supply, metric_font_family, original_glyph_metric_family, font_space_em, layout_half_space, layout_half_space_em, regenerated_font_metrics, hft_hangul_face, hft_font_face, hft_fullwidth_dot, ascii_punct_latin, top_underline_raise, char_offset, position_in_box});
 
 /// [#7418] 영문 슬롯의 기본 메트릭 — [`TextStyle::ascii_punct_latin`] 참조.
 #[derive(Debug, Clone, PartialEq)]
@@ -887,6 +891,7 @@ impl Default for TextStyle {
             top_underline_font_size: None,
             top_underline_phase: None,
             top_underline_raise: None,
+            underline_line_descent: None,
             script_metrics: Default::default(),
             supplemental_metrics: None,
             isolated_jamo_font: None,
@@ -2347,6 +2352,42 @@ pub(crate) fn cell_paragraph_has_only_text_metadata(
     para.controls.iter().all(cell_control_is_text_metadata)
 }
 
+/// 저장 줄 상자가 높이를 이미 품는 칸 안 컨트롤인가.
+///
+/// 텍스트 메타데이터, 글자 겹침(`tcps`, HWP 표 152), 글자처럼 취급하는 개체·수식이다.
+/// 글자 겹침은 본문 글자 한 칸을 차지하는 인라인 글자이고, 글자처럼 취급하는 개체는
+/// 저장 LINE_SEG 의 줄 높이가 개체 높이를 싣는다. 둘 다 별도 개체 프레임이나 흐름
+/// 밀어내기를 만들지 않는다. 자리차지·어울림 개체는 줄 사다리 밖의 상자를 가진다.
+pub(crate) fn cell_control_is_line_box_owned(control: &crate::model::control::Control) -> bool {
+    use crate::model::control::Control;
+    match control {
+        Control::Table(table) => table.common.treat_as_char,
+        Control::Picture(picture) => picture.common.treat_as_char,
+        Control::Shape(shape) => shape.common().treat_as_char,
+        Control::Equation(equation) => equation.common.treat_as_char,
+        Control::CharOverlap(_) => true,
+        other => cell_control_is_text_metadata(other),
+    }
+}
+
+/// 저장 줄 프레임을 그대로 소유하는 셀 문단인가.
+///
+/// 폭이 0 인 표식만 가리는 [`cell_paragraph_has_only_text_metadata`] 와 달리 폭 계산에는
+/// 쓰지 않는다.
+pub(crate) fn cell_paragraph_keeps_stored_line_frame(
+    para: &crate::model::paragraph::Paragraph,
+) -> bool {
+    para.controls.iter().all(|control| {
+        cell_control_is_text_metadata(control)
+            || matches!(control, crate::model::control::Control::CharOverlap(_))
+    })
+}
+
+/// 저장 줄 상자가 모든 컨트롤의 높이를 품는 셀 문단인가.
+pub(crate) fn cell_paragraph_is_line_box_owned(para: &crate::model::paragraph::Paragraph) -> bool {
+    para.controls.iter().all(cell_control_is_line_box_owned)
+}
+
 /// Stored cell starts already express their lead in the saved frame. Reflow
 /// starts have no such frame and own the paragraph's declared before-space.
 /// Later paragraphs own that space in both paths.
@@ -3404,6 +3445,10 @@ pub(crate) fn declared_column_type_at(
 pub(crate) enum InlineHeadingBoundary {
     Heading,
     Notice,
+    /// 일반 다단 구역이 다단 나누기로 다음 일반 다단 구역에 이어진다. 구역 정의의
+    /// 단 사이 간격은 같은 쪽의 서로 다른 다단 사이 간격이므로, 앞 구역 각 단의
+    /// 마지막 저장 줄 끝 중 가장 낮은 곳에서 그 간격만큼 띄운다.
+    StackedColumns,
 }
 
 /// 닫힌 다단 머리표와 단일 단 안내 문단의 경계를 원본 단 정의에서 찾는다.
@@ -3476,8 +3521,60 @@ pub(crate) fn inline_heading_boundary(
         && notice(&paragraphs[previous..next])
     {
         return Some(InlineHeadingBoundary::Notice);
+    } else if next_count > 1
+        && column_count(&paragraphs[previous]).is_some_and(|count| count > 1)
+        && paragraphs[next].column_type == crate::model::paragraph::ColumnBreakType::MultiColumn
+        && paragraphs[previous..next].iter().all(|para| {
+            !para.stored_text_partition_is_dirty()
+                && !para.cell_format_vpos_dirty
+                && !para.line_segs.is_empty()
+                && para.line_segs.iter().all(|line| {
+                    line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && line.vertical_pos >= 0
+                        && line.line_height > 0
+                })
+        })
+    {
+        return Some(InlineHeadingBoundary::StackedColumns);
     }
     None
+}
+
+/// 같은 쪽에 놓인 구역 항목의 저장 줄 끝(vpos + 줄 높이) 중 가장 낮은 값.
+/// 이어진 문단 조각은 이 쪽에 놓인 줄만 본다. 나뉜 표처럼 줄로 범위를
+/// 나타낼 수 없는 항목이 있으면 판단하지 않는다.
+pub(crate) fn stored_zone_line_bottom_hu<'a>(
+    items: impl IntoIterator<Item = &'a pagination::PageItem>,
+    paragraphs: &[crate::model::paragraph::Paragraph],
+) -> Option<i32> {
+    use pagination::PageItem;
+    let mut bottom: Option<i32> = None;
+    for item in items {
+        let (para_index, lines) = match item {
+            PageItem::FullParagraph { para_index } | PageItem::Table { para_index, .. } => {
+                (*para_index, 0..usize::MAX)
+            }
+            PageItem::PartialParagraph {
+                para_index,
+                start_line,
+                end_line,
+                ..
+            } => (*para_index, *start_line..*end_line),
+            PageItem::Shape { .. } => continue,
+            _ => return None,
+        };
+        let para = paragraphs.get(para_index)?;
+        for line in para
+            .line_segs
+            .iter()
+            .skip(lines.start)
+            .take(lines.end.saturating_sub(lines.start))
+        {
+            let end = line.vertical_pos.checked_add(line.line_height)?;
+            bottom = Some(bottom.map_or(end, |value| value.max(end)));
+        }
+    }
+    bottom
 }
 
 /// 개체와 문단 묶음 제약이 없는 일반 단 사이에서만 실제 첫 줄 높이로 수용한다.
@@ -5563,6 +5660,35 @@ mod tests {
             ..declared
         };
         assert_eq!(measured_glyph_supplier::family(&other, "․"), None);
+
+        let mut hancom = TextStyle {
+            font_family: "한컴바탕,Haansoft Batang".into(),
+            source_font_is_ttf: true,
+            hangul2024_layout: true,
+            ..Default::default()
+        };
+        for bold in [false, true] {
+            hancom.bold = bold;
+            for glyph in ["「", "」", "【", "】", "․"] {
+                assert_eq!(
+                    measured_glyph_supplier::family(&hancom, glyph),
+                    Some("HCR Batang"),
+                    "{glyph} bold={bold}"
+                );
+                let (paint, css) = measured_glyph_supplier::canvas_paint(&hancom, glyph).unwrap();
+                assert_eq!(paint.font_family, "HCR Batang");
+                assert!(css.contains("HCR Batang"));
+                assert_eq!(paint.bold, bold);
+                assert_eq!(faux_bold_stroke_width(&paint, 12.0), None);
+                assert_eq!(hancom.font_family, "한컴바탕,Haansoft Batang");
+            }
+        }
+        assert_eq!(measured_glyph_supplier::family(&hancom, "【별"), None);
+        hancom.italic = true;
+        assert_eq!(measured_glyph_supplier::family(&hancom, "【"), None);
+        hancom.italic = false;
+        hancom.hangul2024_layout = false;
+        assert_eq!(measured_glyph_supplier::family(&hancom, "【"), None);
     }
 
     #[test]

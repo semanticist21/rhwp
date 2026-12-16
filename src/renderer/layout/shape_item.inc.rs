@@ -1,4 +1,35 @@
 // 같은 layout 모듈에서 개체 소유와 최종 표시 원점을 처리한다.
+
+/// 같은 쪽에 그린 첫 저장 줄의 위끝. 문단 원점에는 표를 배치할 때 소비한
+/// 문단 앞 간격(#7203)이 없을 수 있다. 첫 줄을 혼자 차지한 표의 확정 좌표에서
+/// 바깥 위 여백만 되짚어 후속 그림의 저장 줄 차이(#8441)를 적용한다.
+fn placed_first_tac_table_line_y(
+    tree: &PageLayoutContext,
+    para: &Paragraph,
+    section_index: usize,
+    para_index: usize,
+    picture_index: usize,
+    dpi: f64,
+) -> Option<f64> {
+    let (ci, control) = para
+        .controls
+        .iter()
+        .take(picture_index)
+        .enumerate()
+        .find(|(_, control)| control.is_treat_as_char_object())?;
+    let Control::Table(table) = control else {
+        return None;
+    };
+    if table.caption.is_some() {
+        return None;
+    }
+    let (0, _) = crate::renderer::composer::stored_owned_tac_line(para, ci)? else {
+        return None;
+    };
+    let (_, top) = tree.get_inline_shape_position(section_index, para_index, ci, None)?;
+    Some(top - hwpunit_to_px(i32::from(table.outer_margin_top), dpi))
+}
+
 impl LayoutEngine {
     /// Shape PageItem 레이아웃 (layout_column_item에서 분리)
     #[allow(clippy::too_many_arguments)]
@@ -81,9 +112,20 @@ impl LayoutEngine {
                     && matches!(para.controls.get(control_index),
                         Some(Control::Picture(picture)) if picture.common.treat_as_char)
             })
-            .and_then(|para| stored_tac_picture_line_offset_hu(para, control_index))
-            .zip(para_start_y.get(&para_index).copied())
-            .map(|(offset, origin)| origin + hwpunit_to_px(offset, self.dpi));
+            .and_then(|para| {
+                let offset = stored_tac_picture_line_offset_hu(para, control_index)?;
+                let origin = *para_start_y.get(&para_index)?;
+                let first_line_y = placed_first_tac_table_line_y(
+                    tree,
+                    para,
+                    page_content.section_index,
+                    para_index,
+                    control_index,
+                    self.dpi,
+                )
+                .unwrap_or(origin);
+                Some(first_line_y + hwpunit_to_px(offset, self.dpi))
+            });
         if has_prior_non_picture_tac && current_is_tac {
             // 현재 개체와 선행 Table/Shape가 모두 TAC인 경우에만 진행된 흐름을 쓴다.
             // 떠 있는 후속 개체는 이 흐름을 소비하지 않는다. 문단 원점을 뒤 줄 끝으로
@@ -326,7 +368,9 @@ impl LayoutEngine {
                             // 올리면 커진 표 하단에 겹친다(셀 Enter 재현: 그림이
                             // 표 하단 위에 그려짐).
                             // 확정한 줄이 앵커 줄에 놓인 그림을 이미 비켰으면 문단의 흐름 끝은 줄이 정한다.
-                            let rows_clear_picture = ctx.inline_flow_plans.contains_key(&para_index)
+                            let rows_clear_picture = ctx
+                                .inline_flow_plans
+                                .contains_key(&para_index)
                                 && crate::renderer::float_placement::picture_splits_text(para, pic);
                             let vpos_accounts_for_height = !rows_clear_picture
                                 && !self.profile.get().session_edited()
@@ -440,10 +484,10 @@ impl LayoutEngine {
                                     para_index,
                                     0,
                                 )
-                                    .or(sibling_table_gap_line_y)
-                                    .unwrap_or_else(|| {
-                                        pic_y + para_style.map_or(0.0, |s| s.spacing_before)
-                                    })
+                                .or(sibling_table_gap_line_y)
+                                .unwrap_or_else(|| {
+                                    pic_y + para_style.map_or(0.0, |s| s.spacing_before)
+                                })
                             });
                             // 조판이 확정한 저장 그림 프레임은 실제 배치에서도 같은 앵커를 쓴다.
                             // 뒤 호스트 줄의 원점이나 그림 높이로 이 앵커를 다시 추정하지 않는다.
@@ -530,37 +574,17 @@ impl LayoutEngine {
                                     + placement.paragraph_end(saved_y_offset - col_area.y, 0.0);
                             }
                             // layout_body_picture needs the host paragraph y for Para-relative
-                            // positioning, but InFront pictures must not rewind the
-                            // already-advanced text flow cursor back to that paragraph y.
-                            //
-                            // Keep BehindText on the legacy non-advancing path. HWP5 files such
-                            // as samples/복학원서.hwp use an empty first paragraph with a
-                            // BehindText logo; preserving the advanced cursor there inserts an
-                            // extra line-height before the following table.
-                            //
-                            // Exception: a document with no stored line layout at all (machine
-                            // generated HWPX) has no ladder to testify, so the host line that
-                            // typeset and the FullParagraph path both account for must stay.
+                            // positioning, but neither InFront nor Behind pictures take part in
+                            // the text flow: they must not rewind the already-advanced cursor
+                            // back to that paragraph y. Rewinding a BehindText logo host put the
+                            // next paragraph on the host's own line and shifted every following
+                            // line above its stored vpos (#10170).
                             if matches!(
                                 pic.common.text_wrap,
                                 crate::model::shape::TextWrap::InFrontOfText
-                            ) || textless_synthesized_host_keeps_line_for_behind_text_picture(
-                                para, pic,
+                                    | crate::model::shape::TextWrap::BehindText
                             ) {
                                 result_y = saved_y_offset;
-                            }
-                            // A co-anchored fixed title needs the otherwise
-                            // empty host's content line. Keep ordinary BehindText
-                            // logo hosts on the legacy path described above.
-                            if self.profile.get().hwp5_stored_pagination_layout() {
-                                if let Some(floor) = anchor_box_flow::backdrop_title_host_floor(
-                                    para,
-                                    &pic.common,
-                                    pic_y,
-                                    self.dpi,
-                                ) {
-                                    result_y = result_y.max(floor.min(saved_y_offset));
-                                }
                             }
                             // [Task #959] horz_rel_to=Column 의 picture 가 col_area 우측을
                             // 초과하는 위치에 emit 되면 한컴 viewer 는 column flow 에
@@ -577,9 +601,11 @@ impl LayoutEngine {
                                 let pic_width_px = hwpunit_to_px(pic_width_hu, self.dpi);
                                 let h_offset_px =
                                     hwpunit_to_px(pic.common.horizontal_offset as i32, self.dpi);
-                                let pic_emit_x = match crate::renderer::object_alignment::page_horz_align(
-                                    pic.common.horz_align,
-                                ) {
+                                let pic_emit_x = match pic
+                                    .common
+                                    .horz_align
+                                    .on_page(self.current_page_number.get())
+                                {
                                     crate::model::shape::HorzAlign::Left
                                     | crate::model::shape::HorzAlign::Inside => {
                                         col_area.x + h_offset_px
@@ -720,11 +746,13 @@ impl LayoutEngine {
                             // layout_body_picture의 y_offset은 pic_y(=단락 시작 y)이므로
                             // 반환값이 para_start_y로 거슬러 올라감 — 이를 shape item y로 복원.
                             if rows_clear_picture
-                                || matches!(pic.common.text_wrap, crate::model::shape::TextWrap::Square)
-                                    && matches!(
-                                        pic.common.vert_rel_to,
-                                        crate::model::shape::VertRelTo::Para
-                                    )
+                                || matches!(
+                                    pic.common.text_wrap,
+                                    crate::model::shape::TextWrap::Square
+                                ) && matches!(
+                                    pic.common.vert_rel_to,
+                                    crate::model::shape::VertRelTo::Para
+                                )
                             {
                                 result_y = y_offset;
                             }

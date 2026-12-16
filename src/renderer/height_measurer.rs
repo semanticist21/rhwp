@@ -1103,6 +1103,8 @@ pub struct MeasuredTable {
     pub baseline_declared_row_heights: Vec<f64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
+    /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
+    pub nested_row_trims: Vec<crate::renderer::pagination::NestedRowTrim>,
     /// 캡션 높이 (px)
     pub caption_height: f64,
     /// 셀 간격 (px)
@@ -1127,7 +1129,7 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fragment_block_frames, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -4586,6 +4588,7 @@ let body_height=match nested_body_heights
                 baseline_declared_row_heights: Vec::new(),
                 row_frame_heights: None,
                 fragment_block_frames: Vec::new(),
+                nested_row_trims: Vec::new(),
                 unwrapped_table_depth: 0,
                 caption_height: 0.0,
                 cell_spacing: 0.0,
@@ -5225,7 +5228,28 @@ let body_height=match nested_body_heights
                     {
                         text_height.max(nested_sum + outgrown)
                     } else {
-                        text_height + nested_sum + outgrown
+                        // 합산 경로는 저장 사다리를 증인으로 쓰지 않으므로 줄에 실리지 않는 비인라인
+                        // 개체도 중첩 표가 없는 칸의 합산(아래 `additive`)처럼 더한다 — 1191000 307쪽:
+                        // 되감긴 칸의 첫 조각 자리차지 그림(375px)이 빠져 행이 선언 601.7px 로 눌리고
+                        // 둘째 조각(환산기준표·평가)이 그려지지 않았다.
+                        let non_inline_h = self.measure_non_inline_controls_height_with_storage(
+                            cell,
+                            &table.padding,
+                            storage,
+                        )?;
+                        let shared_host_lines: f64 = cell
+                            .paragraphs
+                            .iter()
+                            .map(|pp| {
+                                crate::renderer::float_placement::text_host_topbottom_picture_overlap_px(
+                                    pp, self.dpi,
+                                )
+                            })
+                            .sum();
+                        text_height
+                            + nested_sum
+                            + outgrown
+                            + (non_inline_h - shared_host_lines).max(0.0)
                     };
                     let overlay_end = self.detached_nested_table_reach_with_storage(
                         cell,
@@ -5491,8 +5515,18 @@ let body_height=match nested_body_heights
                     } else {
                         text_height
                     };
-                    let additive =
-                        (anchor_text_height - empty_para_line_height).max(0.0) + non_inline_h;
+                    // 글줄 아래에서 시작하는 자리차지 그림은 그 줄 전진과 문단 원점을 공유한다.
+                    let shared_host_lines: f64 = cell
+                        .paragraphs
+                        .iter()
+                        .map(|pp| {
+                            crate::renderer::float_placement::text_host_topbottom_picture_overlap_px(
+                                pp, self.dpi,
+                            )
+                        })
+                        .sum();
+                    let additive = (anchor_text_height - empty_para_line_height).max(0.0)
+                        + (non_inline_h - shared_host_lines).max(0.0);
                     // trust 는 "저장 ladder 가 개체 밀림을 이미 반영한" 셀에만 —
                     // 증거: 텍스트-빈 문단의 첫 seg vpos > 0 (줄이 개체 아래로 밀림).
                     // 반례 캘리브: KTX TOC(개체 없음 — additive 가 한컴 쪽),
@@ -7207,6 +7241,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             baseline_declared_row_heights,
             row_frame_heights,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height,
             cell_spacing,
@@ -8164,11 +8199,11 @@ pub(crate) fn stored_continuation_declared_rows(
             && seg.line_height > 0
             && seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
     };
-    let next = next.filter(|next| {
-        next.controls.is_empty()
-            && !next.stored_text_partition_is_dirty()
-            && !next.cell_format_vpos_dirty
-    })?;
+    // 다음 문단이 개체를 품어도 그 저장 첫 줄은 문단의 앵커 줄이다(HACCP 연구보고서 32~33쪽
+    // pi=534 4×1: 칸 선언 합 58898, 표 선언 56767 = 앞 세 행, 표를 품은 pi=535 저장 2697 =
+    // 끝 행 2131 + 283 + 283. 한/글 2020 Print 는 「Alt-2」 행을 33쪽 맨 위에 둔다).
+    let next =
+        next.filter(|next| !next.stored_text_partition_is_dirty() && !next.cell_format_vpos_dirty)?;
     let host = &para.line_segs[0];
     let tail = next.line_segs.first()?;
     if !source_line(host)
@@ -8189,14 +8224,23 @@ pub(crate) fn stored_continuation_declared_rows(
         return None;
     }
     // 넘치는 마지막 행은 글줄 단위로 쪽에서 나뉘는 칸이어야 한다. 개체를 품은 칸은 행
-    // 중간에서 나눌 수 없어 같은 등식이라도 행 전체가 다음 쪽으로 가 쪽 흐름이 달라진다
-    // (06550 문단 550: 그림 칸 — 복원하면 한/글 72쪽보다 한 쪽 늘어난다).
+    // 중간에서 나눌 수 없다. 다만 그 칸의 저장 내용(글줄·문단 기준 자리차지 그림)이 첫
+    // 조각의 몫(표 선언 − 앞 행 합) 안에서 끝나면 넘는 것은 빈 띠뿐이다. 한/글은 그림을
+    // 첫 조각에 두고 빈 띠만 다음 쪽에 그린다(HACCP 연구보고서 35~36쪽 pi=550 2×1: 칸 선언
+    // 30997 × 2, 표 선언 59058, 끝 행 몫 28061 ≥ 안 여백 282 + 그림 26520, 한/글 2020 Print 는
+    // 36쪽 위에 39px 빈 상자를 그리고 pi=551 을 저장 3502HU 에 둔다).
+    let tail_share = i64::from(table.common.height)
+        - declared[..row_count - 1].iter().sum::<i64>()
+        - i64::from(table.cell_spacing) * (row_count as i64 - 1);
     if table.cells.iter().any(|cell| {
         usize::from(cell.row) + usize::from(cell.row_span) == row_count
             && cell
                 .paragraphs
                 .iter()
                 .any(|paragraph| !paragraph.controls.is_empty())
+            && !crate::renderer::table_row_frame::stored_object_cell_closes_within(
+                table, cell, tail_share,
+            )
     }) {
         return None;
     }
@@ -8232,12 +8276,14 @@ fn restore_declared_rows_for_stored_continuation(
         return;
     };
     let unit = dpi / 7200.0;
-    // 앞 행은 측정이 칸 선언과 같고 마지막 행만 줄어든 경우로 한정한다.
-    if !measured.row_heights[..row_count - 1]
+    // 측정이 칸 선언을 표 선언에 맞춰 줄이기만 한 경우로 한정한다. 마지막 행만 줄였든
+    // 모든 행을 비례로 줄였든 같은 저장 등식이 되돌린다. 내용이 선언보다 키운 행이 있으면
+    // 저장 등식이 그 행을 설명하지 못한다.
+    if measured
+        .row_heights
         .iter()
         .zip(&declared_px)
-        .all(|(measured_row, declared_row)| (measured_row - declared_row).abs() <= unit)
-        || measured.row_heights[row_count - 1] > declared_px[row_count - 1] + unit
+        .any(|(measured_row, declared_row)| *measured_row > declared_row + unit)
     {
         return;
     }
@@ -8485,6 +8531,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8512,6 +8559,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8546,6 +8594,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8572,6 +8621,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8609,6 +8659,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8641,6 +8692,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 0.0,
@@ -8667,6 +8719,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 0.0,
@@ -8795,6 +8848,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8832,6 +8886,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 5.0,
@@ -8863,6 +8918,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 0.0,
@@ -8900,6 +8956,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 0.0,
@@ -8929,6 +8986,7 @@ mod tests {
             baseline_declared_row_heights: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
+            nested_row_trims: Vec::new(),
             unwrapped_table_depth: 0,
             caption_height: 0.0,
             cell_spacing: 0.0,

@@ -7,6 +7,7 @@ mod deferred_flow_units;
 mod empty_line_flow;
 mod nested_empty_line_flow;
 mod nested_header_frame;
+mod nested_row_page_band;
 mod plain_cell_flow;
 mod reflow_block_frames;
 mod reflow_external_cut;
@@ -1967,7 +1968,7 @@ pub(super) struct CellUnit {
     vis_end: usize,
     /// [Task #1073] 이 유닛이 중첩 표의 한 행을 표현하면 그 행 인덱스. 텍스트/일반 유닛은 None.
     /// 분할 행에서 컷 → `NestedTableSplit`(중첩행 범위) 매핑에 사용.
-    nested_row: Option<usize>,
+    pub(super) nested_row: Option<usize>,
     /// 같은 행 생산자가 계상한 호스트 공간. 자식 내용 컷의 물리 높이와 분리한다.
     nested_row_flow_edges: Option<reflowed_nested_row::NestedRowFlowEdges>,
     /// 이 유닛에서 실제로 잘릴 때만 다시 닫히는 자식 표의 아래 바깥여백.
@@ -2294,6 +2295,8 @@ pub(crate) struct NestedTableCut {
 pub(crate) struct NestedTableSplit {
     pub start_row: usize,
     pub end_row: usize,
+    /// 앞 조각이 쪽 프레임에서 줄인 몫을 이어받는 병합 칸의 마지막 행 `(행, 더할 높이)`.
+    pub row_growth: Vec<(usize, f64)>,
     /// 실제 표시할 높이 (마지막 행이 부분적으로 보일 때 전체 행 높이 대신 사용)
     pub visible_height: f64,
     /// 다음 셀 내용의 흐름 위치를 전진시킬 높이. 일반 split 에서는 visible_height 와 같고,
@@ -2393,6 +2396,7 @@ pub(crate) fn calc_nested_split_rows(
             force_source_start_cut: false,
             preserve_source_cut_origin: false,
             terminal: false,
+            row_growth: Vec::new(),
             recursive_cut: None,
         };
     }
@@ -2464,6 +2468,7 @@ pub(crate) fn calc_nested_split_rows(
         force_source_start_cut: false,
         preserve_source_cut_origin: false,
         terminal: false,
+        row_growth: Vec::new(),
         recursive_cut: None,
     }
 }
@@ -4715,6 +4720,13 @@ impl LayoutEngine {
             .flatten()
         {
             row_heights[..2].copy_from_slice(&prefix);
+        }
+        if let Some(split) = nested_split {
+            for (row, height) in &split.row_growth {
+                if let Some(slot) = row_heights.get_mut(*row) {
+                    *slot += *height;
+                }
+            }
         }
         self.clamp_size_protected_rows(table, &mut row_heights);
         if std::env::var("RHWP_DIAG_TAC").is_ok() {
@@ -7635,7 +7647,10 @@ impl LayoutEngine {
         } else if depth == 0 {
             // 표 자체 위치 속성
             let horz_rel_to = table.common.horz_rel_to;
-            let horz_align = table.common.horz_align;
+            let horz_align = table
+                .common
+                .horz_align
+                .on_page(self.current_page_number.get());
             let h_offset = hwpunit_to_px(table.common.horizontal_offset as i32, self.dpi);
             let (ref_x, ref_w) = match horz_rel_to {
                 HorzRelTo::Paper => {
@@ -7763,9 +7778,11 @@ impl LayoutEngine {
             {
                 let offset =
                     hwpunit_to_px(signed_hwpunit(table.common.horizontal_offset), self.dpi);
-                return match crate::renderer::object_alignment::page_horz_align(
-                    table.common.horz_align,
-                ) {
+                return match table
+                    .common
+                    .horz_align
+                    .on_page(self.current_page_number.get())
+                {
                     HorzAlign::Left | HorzAlign::Inside => area_x + offset,
                     HorzAlign::Center => area_x + (area_w - table_width) / 2.0 + offset,
                     HorzAlign::Right | HorzAlign::Outside => area_x + area_w - table_width - offset,
@@ -7793,9 +7810,11 @@ impl LayoutEngine {
                 };
                 let offset =
                     hwpunit_to_px(signed_hwpunit(table.common.horizontal_offset), self.dpi);
-                return match crate::renderer::object_alignment::page_horz_align(
-                    table.common.horz_align,
-                ) {
+                return match table
+                    .common
+                    .horz_align
+                    .on_page(self.current_page_number.get())
+                {
                     HorzAlign::Left | HorzAlign::Inside => area_x + offset,
                     HorzAlign::Center => area_x + (area_w - table_width) / 2.0 + offset,
                     HorzAlign::Right | HorzAlign::Outside => area_x + area_w - table_width - offset,
@@ -7811,7 +7830,10 @@ impl LayoutEngine {
                 && matches!(table.common.text_wrap, TextWrap::Square)
                 && h_offset >= 0.0
                 && matches!(
-                    crate::renderer::object_alignment::page_horz_align(table.common.horz_align),
+                    table
+                        .common
+                        .horz_align
+                        .on_page(self.current_page_number.get()),
                     HorzAlign::Left | HorzAlign::Inside
                 )
                 && h_offset + table_width <= area_w + 0.5
@@ -8007,6 +8029,17 @@ impl LayoutEngine {
                     && matches!(table_text_wrap, TextWrap::TopAndBottom)
                     && depth == 0
                     && self.para_float_host_is_whitespace.get())
+                // [#10170] 글자 없는 빈 host 도 공백 host(#8735)와 같다 — 문단 상단이 바깥
+                // 상자의 원점이고 양수 세로 오프셋은 그 윗변까지다(2744465 1쪽: 한/글 2020
+                // 표 상단 = 흐름 상단 138.4 + vOff 31.41 + om_top 1.88). 글 host 는 표가 민
+                // 글줄 쪽이 기준이라 제외한다(제주 관광교육 계획 29쪽: 종전 위치가 정본).
+                // 단 맨 위 앵커는 paint inset 경로가 맡는다.
+                || (matches!(vert_rel_to, crate::model::shape::VertRelTo::Para)
+                    && matches!(table_text_wrap, TextWrap::TopAndBottom)
+                    && depth == 0
+                    && !para_anchor_is_column_top
+                    && !self.para_float_host_has_text.get()
+                    && signed_hwpunit(table.common.vertical_offset) > 0)
                 || (matches!(vert_rel_to, crate::model::shape::VertRelTo::Para)
                     && matches!(
                         table_text_wrap,
@@ -9027,7 +9060,6 @@ impl LayoutEngine {
                     !use_top_vpos_anchor && !allow_first_para_lead,
                     is_last_para,
                     0.0,
-                    None,
                     Some(para),
                     Some(bin_data_content),
                     stored_square_picture_wrap_anchor.as_ref(),
@@ -9089,7 +9121,11 @@ impl LayoutEngine {
                 })
                 .flatten();
                 if let Some(advance) = stored_empty_advance {
-                    para_y = para_y_before_compose + advance;
+                    // 저장 전진은 현재 줄 위끝부터 잰 값이다. 첫 문단의 저장 앞 띠는 이
+                    // 배치가 줄을 그 띠 아래에 놓으므로(`first_para_lead_px`) 전진의 시작점도
+                    // 같은 줄 위끝이다(용역설계서 1쪽 가운데 칸: 빈 첫 문단 vpos 568 = 앞 간격,
+                    // 다음 문단 4016, 한컴 Print 둘째 문단 이후가 rhwp 보다 568HU 아래).
+                    para_y = para_y_before_compose + first_para_lead_px + advance;
                 } else if self.profile.get().hwp5_stored_pagination_layout()
                     && crate::renderer::cell_uses_overlapping_line_boxes(&cell.paragraphs)
                 {
@@ -9193,7 +9229,6 @@ impl LayoutEngine {
                         !use_top_vpos_anchor,
                         is_last_para,
                         0.0,
-                        None,
                         Some(para),
                         Some(bin_data_content),
                         stored_square_picture_wrap_anchor.as_ref(),
@@ -9328,6 +9363,7 @@ impl LayoutEngine {
             let mut no_overlap_topbottom_placer =
                 crate::renderer::float_placement::NoOverlapSquarePlacer::default();
 
+            let picture_slots = std::cell::OnceCell::new();
             for (ctrl_idx, ctrl) in source_controls.iter().enumerate() {
                 match ctrl {
                     Control::Picture(pic) => {
@@ -9671,18 +9707,18 @@ impl LayoutEngine {
                                 // outer paragraph idx + inner picture ctrl idx +
                                 // cell_ctx 전달 → ImageNode cell_index + cursor_rect
                                 // hit-test 정합.
-                                self.layout_picture(
+                                self.layout_cell_inline_picture(
                                     tree,
                                     cell_node,
                                     pic,
                                     &pic_area,
                                     bin_data_content,
-                                    Alignment::Left,
-                                    Some(section_index),
-                                    cell_context.as_ref().map(|c| c.parent_para_index),
-                                    Some(ctrl_idx),
+                                    section_index,
+                                    ctrl_idx,
                                     cell_context.as_ref(),
                                     styles,
+                                    &cell.paragraphs[cp_idx],
+                                    &picture_slots,
                                 );
                                 if split_cell_tac_flow {
                                     tac_flow_bottom = Some(
@@ -9994,7 +10030,15 @@ impl LayoutEngine {
                                         self.dpi,
                                     )
                             } else if continued_square_picture == Some(cp_idx) {
-                                content_cell_y + pad_top
+                                // 이어진 조각이 그림 띠보다 크면 남는 높이를 칸 세로 정렬로 나눈다
+// (HACCP 연구보고서 40쪽 pi=633: 조각 162px, 범례 그림 126px, 가운데 정렬 18px).
+{ let slack = (inner_height - pic_h - hwpunit_to_px(i32::from(pic.common.margin.bottom), self.dpi)).max(0.0);
+content_cell_y + pad_top + match cell.vertical_align {
+    crate::model::table::VerticalAlign::Top => 0.0,
+    crate::model::table::VerticalAlign::Center => slack / 2.0,
+    crate::model::table::VerticalAlign::Bottom => slack,
+} }
+
                             } else if fragment_owned_square_flow {
                                 // 현재 조각이 소유한 원점에 측정과 같은 흐름 앞 공간을 더한다.
                                 // 이전 쪽의 음수 offset은 공통 판정이 제거하지만 원본의
@@ -19145,7 +19189,13 @@ impl LayoutEngine {
                 // Square·Tight·Through 개체는 호스트 줄 옆에 놓여 같은 세로 띠를 쓴다.
                 // 표 높이 측정(calc_cell_wrap_objects_bottom_height)처럼 줄과 개체 중
                 // 큰 쪽만 점유하고, 줄 아래로 띠를 차지하는 TopAndBottom만 더한다.
-                para_top_and_bottom_h
+                // 글줄 아래에서 시작하는 자리차지 그림은 줄 전진과 같은 문단 원점을 공유한다
+                // (`text_host_topbottom_picture_overlap_px`, 측정의 합산과 같은 규칙).
+                (para_top_and_bottom_h
+                    - crate::renderer::float_placement::text_host_topbottom_picture_overlap_px(
+                        p, self.dpi,
+                    ))
+                .max(0.0)
                     + (para_other_non_inline_h
                         - overlapping_host_height
                         - no_ls_side_object_host_slot_h)
@@ -23123,9 +23173,20 @@ impl LayoutEngine {
                     && self.direct_hwpx_cell_has_declared_stored_frame(cell, table)
                     && self.direct_hwpx_cell_has_progressing_source_frames(cell)
                     && stored_text_paragraphs_share_vpos_frame(cell, styles, self.dpi)));
+        // 글자 겹침처럼 줄 상자 안의 한 글자 칸만 차지하는 컨트롤은 저장 줄 상자를 바꾸지 않는다.
+        // 글자처럼 취급하는 개체의 줄도 저장 줄 상자가 개체 높이를 품지만, 그 줄 뒤 간격은 소비처에
+        // 따라 다르게 증언된다. 위쪽 정렬 칸에서는 간격이 조각의 수용 여부만 정하고 다음 프레임
+        // 앞으로 넘어간다(조달청 설계 평가지침 대비표 22~27쪽: 표 한 줄 문단 뒤 1172HU 를 싣으면
+        // 조각이 쪽 프레임을 넘는다). 가운데·아래 정렬 칸은 같은 간격까지 조각 내용 높이로 세어
+        // 정렬한다(`samples/issue7062/tac_object_host_line_height.hwp` 7쪽 첫 줄 기준선 74.80px,
+        // 한/글 2020 Print). 그래서 개체 줄의 회수는 위쪽 정렬 칸에만 쓴다.
+        let closing_keeps_line_frame =
+            crate::renderer::cell_paragraph_keeps_stored_line_frame(closing_para)
+                || (cell.vertical_align == crate::model::table::VerticalAlign::Top
+                    && crate::renderer::cell_paragraph_is_line_box_owned(closing_para));
         if !stored(last)
             || !stored(first)
-            || !closing_para.controls.is_empty()
+            || !closing_keeps_line_frame
             || last.vertical_pos < 0
             || (!progressing_source_boundary
                 && first.vertical_pos != 0
@@ -24347,6 +24408,9 @@ impl LayoutEngine {
         Self::is_non_inline_control_flow_unit(&units[j])
             && next.empty_spacer
             && !next.hard_break_before
+            // 저장 쪽 되감김으로 다음 조각을 여는 빈 줄은 이 개체와 묶이는 뒤 줄이 아니다
+            // (1191000 307쪽: 그림 문단 뒤 빈 문단 vpos 0 이 둘째 조각의 첫 줄).
+            && !next.page_frame_reset_before
             && consumed_height + units[j].height <= avail_height
             && consumed_height + units[j].height + next.height > avail_height
     }
@@ -30863,6 +30927,7 @@ impl LayoutEngine {
                             force_source_start_cut: false,
                             preserve_source_cut_origin: false,
                             terminal: true,
+                            row_growth: Vec::new(),
                             recursive_cut: Some(NestedTableCut {
                                 start_row: rows.start_row,
                                 end_row: rows.end_row,
@@ -30949,6 +31014,7 @@ impl LayoutEngine {
             force_source_start_cut,
             preserve_source_cut_origin: native_short_terminal_child,
             terminal,
+            row_growth: Vec::new(),
             recursive_cut,
         })
     }
@@ -31153,6 +31219,7 @@ impl LayoutEngine {
             force_source_start_cut: false,
             preserve_source_cut_origin: false,
             terminal,
+            row_growth: Vec::new(),
             recursive_cut: Some(cut),
         })
     }

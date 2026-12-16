@@ -1267,6 +1267,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_path_ops.rs",
+        "apply_cell_style_by_path",
+        Exempt::DelegatesTo("apply_cell_style_by_path_native"),
+        "경로의 칸 스타일 적용이 대상 구역의 원본 스트림을 비운다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
         "move_table_cell_edge_by_path_native",
         Exempt::DelegatesTo("finish_path_layout"),
         "중첩 표는 finish_path_layout에서, 본문 표는 move_table_cell_edge_native에서 대상 구역의 원본 스트림을 비운다.",

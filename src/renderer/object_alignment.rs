@@ -37,14 +37,7 @@ impl Drop for PageParityScope {
 /// 안쪽·바깥쪽을 지금 쪽의 왼쪽·오른쪽으로 바꾼다. 한컴은 한쪽·맞쪽 제본 모두
 /// 홀수 쪽에서 안쪽을 왼쪽, 짝수 쪽에서 오른쪽에 둔다.
 pub(crate) fn page_horz_align(alignment: HorzAlign) -> HorzAlign {
-    let even = page_parity();
-    match alignment {
-        HorzAlign::Inside if even => HorzAlign::Right,
-        HorzAlign::Inside => HorzAlign::Left,
-        HorzAlign::Outside if even => HorzAlign::Left,
-        HorzAlign::Outside => HorzAlign::Right,
-        other => other,
-    }
+    alignment.on_page(if page_parity() { 2 } else { 1 })
 }
 
 /// 개체가 기준 영역보다 넓어도 중점·우단 정렬과 원본 오프셋을 보존한다.

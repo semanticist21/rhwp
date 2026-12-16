@@ -151,6 +151,64 @@ fn outer_shadow_follows_the_source_pixels_of_a_transparent_picture() {
 }
 
 #[test]
+fn grouped_picture_print_reflection_keeps_the_crop() {
+    use rhwp::model::control::Control;
+    use rhwp::model::image::CropInfo;
+    use rhwp::model::shape::{GroupShape, ShapeObject};
+
+    // 32색 이상인 불투명 그림으로 인쇄용 투영을 거친다. 왼쪽의 빨간 부분만 남긴다.
+    let pixels = image::RgbImage::from_fn(32, 32, |x, y| {
+        let green = (y * 7) as u8;
+        image::Rgb(if x < 16 {
+            [255, green, 0]
+        } else {
+            [0, green, 255]
+        })
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    let mut doc = doc_with_image(
+        r#"{"reflection":{"alignStyle":"BOTTOM_LEFT","radius":0,"direction":90,"distance":400,"fadeDirection":90,"skewX":0,"skewY":0,"scaleX":1,"scaleY":-1,"startAlpha":0.5,"endAlpha":0.997,"startPos":0,"endPos":0.5}}"#,
+        bytes.get_ref(),
+    );
+    let slot = doc.document_mut().sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+        .find(|c| matches!(c, Control::Picture(_)))
+        .unwrap();
+    let Control::Picture(mut picture) = slot.clone() else {
+        unreachable!()
+    };
+    picture.img_dim = (2400, 2400);
+    picture.crop = CropInfo {
+        left: 0,
+        top: 0,
+        right: 1200,
+        bottom: 2400,
+    };
+    *slot = Control::Shape(Box::new(ShapeObject::Group(GroupShape {
+        common: picture.common.clone(),
+        shape_attr: picture.shape_attr.clone(),
+        children: vec![ShapeObject::Picture(picture)],
+        ..GroupShape::default()
+    })));
+    doc.set_hangul2024_compat(true);
+    let list = images(&doc, RenderProfile::Print);
+    assert_eq!(list.len(), 2);
+    let (reflection, original) = (&list[0], &list[1]);
+    assert!(
+        original.0.width > reflection.0.width * 1.5,
+        "원본 전체를 투영해야 한다"
+    );
+    let reflected = image::load_from_memory(&reflection.1).unwrap().to_rgba8();
+    let sample = reflected.get_pixel(reflected.width() * 3 / 4, reflected.height() / 8);
+    assert!(sample[3] > 0 && sample[0] > sample[2], "{sample:?}");
+}
+
+#[test]
 fn glow_reflection_and_inner_shadow_keep_hancom_order() {
     let doc = doc_with(
         r##"{"shadow":{"style":"INSIDE","alpha":0.5,"radius":600,"direction":180,"distance":600,"alignStyle":"TOP_LEFT","skewX":0,"skewY":0,"scaleX":0,"scaleY":0,"color":"#000000"},

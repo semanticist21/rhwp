@@ -131,6 +131,61 @@ fn a_table_made_in_a_long_cell_splits_across_pages_after_reopening() {
     );
 }
 
+/// 안쪽 표의 문단·글자 스타일을 키우면 실제로 저장할 표 높이도 같이 커진다.
+#[test]
+fn applying_a_style_in_a_nested_table_updates_its_declared_height() {
+    for kind in [0, 1] {
+        let mut doc = rhwp::wasm_api::HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let made: Value =
+            serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+        let para = made["paraIdx"].as_u64().unwrap() as usize;
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "바깥")
+            .unwrap();
+        doc.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            2,
+            2,
+            1,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let path = [(control, 0, 1), (0, 0, 0)];
+        doc.insert_text_in_cell_by_path(
+            0,
+            para,
+            &path,
+            0,
+            &"가나다라마바사아자차카타파하 ".repeat(4),
+        )
+        .unwrap();
+        let height = |doc: &DocumentCore| {
+            let Control::Table(outer) =
+                &doc.document().sections[0].paragraphs[para].controls[control]
+            else {
+                panic!("바깥 표")
+            };
+            let Control::Table(inner) = &outer.cells[0].paragraphs[1].controls[0] else {
+                panic!("안쪽 표")
+            };
+            inner.common.height
+        };
+        let style = doc.create_style(&serde_json::json!({"name":"큰 글", "type":kind}).to_string());
+        assert!(style > 0 && doc.update_style_shapes(style as u32, r#"{"fontSize":3200}"#, "{}"));
+        let before = height(&doc);
+        doc.apply_cell_style_by_path_native(0, para, &path, style as usize)
+            .unwrap();
+        assert!(height(&doc) > before, "스타일 종류 {kind}");
+        let reopened = DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+        assert_eq!(tables(&doc), tables(&reopened));
+    }
+}
+
 /// 칸 안 자리 차지 표에 글을 넣어 칸이 자라면 바깥 표도 세션에서 그만큼 자란다. 바깥 칸 사다리가 칸 안
 /// 표의 옛 높이로 남으면 바깥 칸이 그대로라 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나갔다.
 #[test]

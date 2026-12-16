@@ -368,6 +368,38 @@ pub(crate) fn stored_first_margin_is_page_relative(
             && !next.cell_format_vpos_dirty
             && next.controls.is_empty()
     });
+    // 그림이 host 줄 아래(세로 오프셋 ≥ 줄 끝)에 놓여도 문단 시작(원점 0)에서 잰 바깥 상자가
+    // 다음 저장 줄을 닫으면 같은 증거다. 표의 `float_closes_next` 와 같은 등식이다
+    // (한국역량체계 연구 36쪽 pi=109: 줄 vpos 700 = 앞 간격, 줄 끝 1800 ≤ 오프셋 2017,
+    // 2017 + 그림 29580 = 다음 저장 vpos 31597).
+    let picture_below_line_closes_next = match first.controls.as_slice() {
+        [Control::Picture(picture)] => {
+            let common = &picture.common;
+            let offset = i64::from(crate::renderer::float_placement::signed_hwpunit(
+                common.vertical_offset,
+            ));
+            !common.treat_as_char
+                && common.text_wrap == crate::model::shape::TextWrap::TopAndBottom
+                && common.vert_rel_to == crate::model::shape::VertRelTo::Para
+                && common.vert_align == crate::model::shape::VertAlign::Top
+                && picture.caption.is_none()
+                && offset >= 0
+                && i64::from(last_seg.vertical_pos) + i64::from(last_seg.line_height)
+                    <= offset + i64::from(common.margin.top)
+                && offset
+                    + i64::from(common.margin.top)
+                    + i64::from(common.height)
+                    + i64::from(common.margin.bottom)
+                    == i64::from(next_seg.vertical_pos)
+                && !first.stored_text_partition_is_dirty()
+                && !next.stored_text_partition_is_dirty()
+                && !first.cell_format_vpos_dirty
+                && !next.cell_format_vpos_dirty
+                && next.controls.is_empty()
+        }
+        _ => false,
+    };
+    let picture_closes_next = picture_closes_next || picture_below_line_closes_next;
     // 손상 입력의 저장 줄 값은 i32 뺄셈을 넘칠 수 있어 위 등식처럼 i64 로 잰다.
     let stored_gap_hu = i64::from(next_seg.vertical_pos)
         - i64::from(last_seg.vertical_pos)
@@ -388,10 +420,15 @@ pub(crate) fn stored_first_margin_is_page_relative(
     // 저장 위끝을 가지면, 두 쪽이 같은 「쪽 위끝 + 앞 간격」 인코딩임을 서로 입증한다
     // (한/글 2020 Print·저장 vpos: ODA 보고서 79쪽 <표 3-23> 줄 vpos 420 = 앞 간격, 쪽을
     // 채운 뒤 다음 문단 vpos 300 = 그 문단의 앞 간격, 한컴 표 위 괘선이 본문 위끝 + 5.6px).
+    // 새 쪽 첫머리에서 저장 위끝 0 으로 다시 시작해도(한/글이 그 문단의 앞 간격을 쪽 위에서
+    // 버린 경우) 같은 쪽마다 원점 0 인 인코딩의 증거다(용역설계서 14쪽: 쪽을 채운 표 문단
+    // vpos 568 = 앞 간격, 다음 표 문단은 새 쪽 vpos 0, 한컴 Print 표 위 괘선은 본문 위끝 + 앞 간격
+    // + 바깥 위 여백).
     let next_restarts_at_own_margin = i64::from(next_seg.vertical_pos)
         < i64::from(last_seg.vertical_pos) + i64::from(last_seg.line_height)
-        && next_before > 0.5
-        && (hwpunit_to_px(next_seg.vertical_pos, dpi) - next_before).abs() <= 0.5
+        && (next_seg.vertical_pos == 0
+            || (next_before > 0.5
+                && (hwpunit_to_px(next_seg.vertical_pos, dpi) - next_before).abs() <= 0.5))
         && !first.stored_text_partition_is_dirty()
         && !next.stored_text_partition_is_dirty()
         && !first.cell_format_vpos_dirty

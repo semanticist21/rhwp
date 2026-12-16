@@ -11,8 +11,8 @@ use super::super::page_layout::LayoutRect;
 use super::super::render_tree::*;
 use super::super::style_resolver::ResolvedStyleSet;
 use super::super::{
-    format_number, hwpunit_to_px, px_to_hwpunit, AutoNumberCounter, NumberFormat as NumFmt,
-    ShapeStyle, TabStop, TextStyle,
+    format_number, hwpunit_to_px, px_to_hwpunit, AutoNumberCounter, LineStyle,
+    NumberFormat as NumFmt, ShapeStyle, StrokeDash, TabStop, TextStyle,
 };
 use super::terminal_tracking::terminal_tracking_for_alignment;
 use super::text_measurement::{
@@ -3769,7 +3769,6 @@ impl LayoutEngine {
                 true,
                 false,
                 0.0,
-                None,
                 Some(&projected),
                 Some(bin_data_content),
                 None,
@@ -3800,6 +3799,7 @@ impl LayoutEngine {
         // Physical rows and per-character positions are the measurement
         // result. Preserve them in the render tree and coalesce compatible
         // adjacent characters without measuring their advances again.
+        let picture_slots = std::cell::OnceCell::new();
         for (line_index, row) in plan.rows.iter().enumerate() {
             let mut line = RenderNode::new(
                 tree.next_id(),
@@ -3952,6 +3952,18 @@ impl LayoutEngine {
                     BoundingBox::new(x, col_area.y + row.y, 0.0, row.height),
                 ));
             }
+            // 저장 줄이 없는 HWPX는 이 경로에서 줄을 완성한다. 그림과 앞뒤 글자의
+            // 장식은 재조판으로 정한 기준선·상자를 사용하고 줄 점유량은 그대로 둔다.
+            if !para.controls.is_empty() {
+                self.apply_line_object_underlines(
+                    tree,
+                    &mut line,
+                    col_area.y + row.y + row.baseline,
+                    para,
+                    styles,
+                    &picture_slots,
+                );
+            }
             let anchor = (!line.children.is_empty()).then_some((line.id, line.bbox.y));
             let top = col_area.y + row.y;
             let bottom = col_area.y
@@ -4012,16 +4024,14 @@ impl LayoutEngine {
                         super::super::float_placement::signed_hwpunit(common.horizontal_offset),
                         self.dpi,
                     );
-                    let left =
-                        match crate::renderer::object_alignment::page_horz_align(common.horz_align)
-                        {
-                            crate::model::shape::HorzAlign::Left
-                            | crate::model::shape::HorzAlign::Inside => ref_x + offset,
-                            crate::model::shape::HorzAlign::Center => {
-                                ref_x + (ref_w - width) / 2.0 + offset
-                            }
-                            _ => ref_x + ref_w - width - offset,
-                        } + ml;
+                    let left = match common.horz_align.on_page(self.current_page_number.get()) {
+                        crate::model::shape::HorzAlign::Left
+                        | crate::model::shape::HorzAlign::Inside => ref_x + offset,
+                        crate::model::shape::HorzAlign::Center => {
+                            ref_x + (ref_w - width) / 2.0 + offset
+                        }
+                        _ => ref_x + ref_w - width - offset,
+                    } + ml;
                     let top =
                         y + hwpunit_to_px(
                             super::super::float_placement::signed_hwpunit(common.vertical_offset),
@@ -5585,7 +5595,6 @@ impl LayoutEngine {
         y_start: f64,
         section_index: usize,
         para_index: usize,
-        multi_col_width_hu: Option<i32>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
     ) -> f64 {
@@ -5599,7 +5608,6 @@ impl LayoutEngine {
             y_start,
             section_index,
             para_index,
-            multi_col_width_hu,
             bin_data_content,
             wrap_anchor,
             None,
@@ -5617,7 +5625,6 @@ impl LayoutEngine {
         y_start: f64,
         section_index: usize,
         para_index: usize,
-        multi_col_width_hu: Option<i32>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
         measured: Option<&ComposedParagraph>,
@@ -5634,7 +5641,6 @@ impl LayoutEngine {
             ParagraphLineRange::Whole,
             section_index,
             para_index,
-            multi_col_width_hu,
             bin_data_content,
             wrap_anchor,
             None,
@@ -5722,7 +5728,6 @@ impl LayoutEngine {
         end_line: usize,
         section_index: usize,
         para_index: usize,
-        multi_col_width_hu: Option<i32>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
         measured: Option<&ComposedParagraph>,
@@ -5742,7 +5747,6 @@ impl LayoutEngine {
             },
             section_index,
             para_index,
-            multi_col_width_hu,
             bin_data_content,
             wrap_anchor,
             None,
@@ -5768,7 +5772,6 @@ impl LayoutEngine {
         line_range: ParagraphLineRange,
         section_index: usize,
         para_index: usize,
-        multi_col_width_hu: Option<i32>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
         confirmed_spacing_before: Option<f64>,
@@ -5911,7 +5914,6 @@ impl LayoutEngine {
                 accepted_composition || (recomposed.is_some() && !preserve_saved_page_top_spacing),
                 false,
                 0.0,
-                multi_col_width_hu,
                 Some(para),
                 bin_data_content,
                 wrap_anchor,
@@ -5935,7 +5937,6 @@ impl LayoutEngine {
     /// `suppress_column_top_vpos_fallback`: caller가 첫 줄 vpos를 이미 y에 반영한
     /// 경우 true. 글상자 내부 문단처럼 LINE_SEG.vertical_pos 기반으로 선배치한 뒤
     /// 다시 column-top fallback을 적용하면 y가 이중 보정된다.
-    /// `multi_col_width_hu`: 다단 문서에서 현재 단 너비(HWPUNIT). Some이면 segment_width 불일치 줄 건너뜀.
     /// `para`: 원본 문단 (treat_as_char 이미지 인라인 렌더링에 사용)
     /// `bin_data_content`: 이미지 데이터 (treat_as_char 이미지 인라인 렌더링에 사용)
     /// [Task #2067] run 루프 종료 후, run 범위 밖(pos >= run_char_pos)의 미매칭
@@ -6485,7 +6486,6 @@ impl LayoutEngine {
         suppress_column_top_vpos_fallback: bool,
         is_last_cell_para: bool,
         first_line_x_offset: f64,
-        multi_col_width_hu: Option<i32>,
         para: Option<&Paragraph>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
@@ -6506,7 +6506,6 @@ impl LayoutEngine {
             suppress_column_top_vpos_fallback,
             is_last_cell_para,
             first_line_x_offset,
-            multi_col_width_hu,
             para,
             bin_data_content,
             wrap_anchor,
@@ -6537,7 +6536,6 @@ impl LayoutEngine {
         suppress_column_top_vpos_fallback: bool,
         is_last_cell_para: bool,
         first_line_x_offset: f64,
-        multi_col_width_hu: Option<i32>,
         para: Option<&Paragraph>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
@@ -6565,7 +6563,6 @@ impl LayoutEngine {
             suppress_column_top_vpos_fallback,
             is_last_cell_para,
             first_line_x_offset,
-            multi_col_width_hu,
             para,
             bin_data_content,
             wrap_anchor,
@@ -6686,7 +6683,6 @@ impl LayoutEngine {
         suppress_column_top_vpos_fallback: bool,
         is_last_cell_para: bool,
         first_line_x_offset: f64,
-        multi_col_width_hu: Option<i32>,
         para: Option<&Paragraph>,
         bin_data_content: Option<&[BinDataContent]>,
         wrap_anchor: Option<&crate::renderer::pagination::WrapAnchorRef>,
@@ -7402,6 +7398,8 @@ impl LayoutEngine {
         }
         let source_emphasis_graphemes =
             std::cell::OnceCell::<crate::renderer::emphasis::SourceGraphemes>::new();
+        // 그림 제어의 원본 위치는 같은 문단의 모든 줄이 공유한다.
+        let picture_slots = std::cell::OnceCell::new();
         for line_idx in start_line..end {
             if let Some(band) = reflow_picture_lead.filter(|band| band.line == line_idx) {
                 y += band.height;
@@ -7465,24 +7463,6 @@ impl LayoutEngine {
                         + hwpunit_to_px(row.vertical_pos, self.dpi);
                 }
             }
-            // 다단 필터링: segment_width가 현재 단 너비와 불일치하면 건너뜀
-            if let Some(col_w) = multi_col_width_hu {
-                if comp_line.segment_width > 0 && (comp_line.segment_width - col_w).abs() > 200 {
-                    // char_offset만 진행하고 렌더링 건너뜀
-                    for run in &comp_line.runs {
-                        char_offset += run.source_scalar_count();
-                    }
-                    if comp_line.has_line_break {
-                        char_offset += 1;
-                    }
-                    let slots =
-                        tac_slots_for_line(line_idx) + note_slots.lines[line_idx].positions.len();
-                    char_offset += slots;
-                    emitted_inline_slots += slots;
-                    continue;
-                }
-            }
-
             // 저장 LINE_SEG 없는 실제 빈 문단은 compose의 400HU 안내 줄이 아니라
             // 원래 글자 모양과 줄간격을 사용한다. HeightMeasurer의 동일 보정과
             // 맞춰 pagination과 render의 y advance가 갈라지지 않게 한다.
@@ -8787,14 +8767,26 @@ impl LayoutEngine {
             }
             // 빈 후속 lane은 같은 물리 행의 배제 영역을 표현할 뿐, 다음 글줄이 아니다.
             // 마지막 가시 segment를 일반 문단 마지막 줄처럼 정렬한다.
+            // [#10325] 표 셀처럼 물리 행 경로가 아니어도 저장 줄과 조판 줄이 일대일이고
+            // 뒤 줄이 모두 같은 vpos 의 빈 조각이면 같은 행이다(마포구 위촉장 서명 줄:
+            // 줄 1 = 셀 안 「인」 상자 오른쪽 빈 조각, 한컴은 줄 0 을 늘리지 않는다).
             let is_last_line_of_para = end == composed.lines.len()
                 && (line_idx == end - 1
-                    || (physical_frame_rows
-                        && para.is_some_and(|p| {
-                            p.line_segs[line_idx + 1..end]
-                                .iter()
-                                .all(|s| s.tag & LineSeg::TAG_EMPTY_SEGMENT != 0)
-                        })));
+                    || para.is_some_and(|p| {
+                        // 저장 줄이 없거나 조판 줄보다 짧은 문단(편집 재조판 등)은 판정하지 않는다.
+                        let (Some(line), Some(lanes)) = (
+                            p.line_segs.get(line_idx),
+                            p.line_segs.get(line_idx + 1..end),
+                        ) else {
+                            return false;
+                        };
+                        lanes
+                            .iter()
+                            .all(|s| s.tag & LineSeg::TAG_EMPTY_SEGMENT != 0)
+                            && (physical_frame_rows
+                                || (p.line_segs.len() == composed.lines.len()
+                                    && lanes.iter().all(|s| s.vertical_pos == line.vertical_pos)))
+                    }));
 
             // 정렬별 간격 분배 계산
             let has_forced_break = comp_line.has_line_break && !note_line.follows_break;
@@ -9820,6 +9812,23 @@ impl LayoutEngine {
                 );
                 char_offset += empty_line_slots;
                 emitted_inline_slots += empty_line_slots;
+            }
+
+            if let Some(p) = para.filter(|_| !tac_offsets_px.is_empty()) {
+                // 그림만 있는 줄은 글자 기준선이 0이 될 수 있으므로 배치에 쓴 개체 기준선을 쓴다.
+                let baseline_y = if comp_line.runs.is_empty() {
+                    y + object_baseline
+                } else {
+                    text_y + baseline
+                };
+                self.apply_line_object_underlines(
+                    tree,
+                    &mut line_node,
+                    baseline_y,
+                    p,
+                    styles,
+                    &picture_slots,
+                );
             }
 
             // [Task #287] 빈 runs 줄의 TAC 수식 인라인 처리 — #2067 추출
@@ -12358,6 +12367,208 @@ impl LayoutEngine {
             pending_right_tab_render,
             pending_right_leader_digit_render,
             current_line_reserved_tac_picture_height,
+        }
+    }
+
+    /// [#10202] 그림이 놓인 줄의 하강은 공유하지만, 밑줄 모양은 그림 제어가 소유한다.
+    /// 앞뒤 글자와 서식이 다를 수 있으므로 가시 글자 위치로 서식을 조회하지 않는다.
+    fn apply_line_object_underlines(
+        &self,
+        tree: &mut PageLayoutContext,
+        line_node: &mut RenderNode,
+        baseline_y: f64,
+        para: &Paragraph,
+        styles: &ResolvedStyleSet,
+        picture_slots: &std::cell::OnceCell<Vec<u32>>,
+    ) {
+        // 글자 사이·줄 끝·그림 전용 줄 모두 배치를 마친 같은 줄의 그림을 사용한다.
+        // 저장 LineSeg가 없는 재조판에서도 실제 그림 끝이 줄 아래 공간을 결정한다.
+        let pictures: Vec<_> = line_node
+            .children
+            .iter()
+            .filter_map(|child| {
+                let RenderNodeType::Image(image) = &child.node_type else {
+                    return None;
+                };
+                let ci = image.control_index?;
+                match para.controls.get(ci)? {
+                    Control::Picture(pic) if pic.common.treat_as_char => Some((ci, child.bbox)),
+                    _ => None,
+                }
+            })
+            .collect();
+        if pictures.is_empty() {
+            return;
+        }
+        let descent = pictures
+            .iter()
+            .map(|(_, bbox)| bbox.y + bbox.height - baseline_y)
+            .fold(0.0, f64::max);
+        let slots = picture_slots.get_or_init(|| para.control_utf16_positions());
+        for child in &mut line_node.children {
+            if let RenderNodeType::TextRun(run) = &mut child.node_type {
+                if run.style.underline == UnderlineType::Bottom {
+                    self.bind_picture_underline(&mut run.style, descent);
+                }
+            }
+        }
+        for (ci, bbox) in pictures {
+            let Some(&raw) = slots.get(ci) else { continue };
+            let id = crate::renderer::composer::find_active_char_shape(&para.char_shapes, raw);
+            self.emit_picture_underline(
+                tree,
+                line_node,
+                bbox,
+                baseline_y,
+                descent,
+                resolved_to_text_style(styles, id, 0),
+            );
+        }
+    }
+
+    /// 표의 전부·일부 출력에서 셀이 나중에 그리는 인라인 그림도 최종 잉크 영역을 쓴다.
+    /// 글줄에서 이미 그린 그림은 호출자가 배치 기록으로 제외한다.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn layout_cell_inline_picture(
+        &self,
+        tree: &mut PageLayoutContext,
+        cell_node: &mut RenderNode,
+        pic: &crate::model::image::Picture,
+        area: &LayoutRect,
+        bin_data_content: &[BinDataContent],
+        section_index: usize,
+        ctrl_idx: usize,
+        cell_ctx: Option<&CellContext>,
+        styles: &ResolvedStyleSet,
+        para: &Paragraph,
+        picture_slots: &std::cell::OnceCell<Vec<u32>>,
+    ) {
+        let start = cell_node.children.len();
+        self.layout_picture(
+            tree,
+            cell_node,
+            pic,
+            area,
+            bin_data_content,
+            Alignment::Left,
+            Some(section_index),
+            cell_ctx.map(|c| c.parent_para_index),
+            Some(ctrl_idx),
+            cell_ctx,
+            styles,
+        );
+        let Some(bbox) =
+            cell_node.children[start..]
+                .iter()
+                .find_map(|node| match &node.node_type {
+                    RenderNodeType::Image(img) if img.control_index == Some(ctrl_idx) => {
+                        Some(node.bbox)
+                    }
+                    _ => None,
+                })
+        else {
+            return;
+        };
+        let slots = picture_slots.get_or_init(|| para.control_utf16_positions());
+        let Some(&raw) = slots.get(ctrl_idx) else {
+            return;
+        };
+        let id = crate::renderer::composer::find_active_char_shape(&para.char_shapes, raw);
+        let alignment = styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .map_or(0, |s| s.vertical_alignment);
+        let ascent =
+            bbox.height * crate::renderer::composer::inline_picture_ascent_ratio(alignment);
+        self.emit_picture_underline(
+            tree,
+            cell_node,
+            bbox,
+            bbox.y + ascent,
+            bbox.height - ascent,
+            resolved_to_text_style(styles, id, 0),
+        );
+    }
+
+    /// 한컴 2020의 HWPX DASH·DOT는 HWP 저장 시 차례로 2·1이다.
+    /// 그림이 놓인 줄의 출력 스타일만 공통 펜 순서(짧은 선·긴 선)로 맞춘다.
+    /// 저장용 글자 모양과 위 밑줄은 변경하지 않는다.
+    fn bind_picture_underline(&self, style: &mut TextStyle, descent: f64) {
+        style.underline_line_descent = Some(descent);
+        if !self.profile.get().hwpx_container() {
+            style.underline_shape = match style.underline_shape {
+                1 => 2,
+                2 => 1,
+                other => other,
+            };
+        }
+    }
+
+    fn emit_picture_underline(
+        &self,
+        tree: &mut PageLayoutContext,
+        parent: &mut RenderNode,
+        bbox: BoundingBox,
+        baseline_y: f64,
+        descent: f64,
+        mut style: TextStyle,
+    ) {
+        use crate::renderer::text_decoration::{
+            bottom_underline_offset, bottom_underline_shift, underline_geometry,
+            underline_multi_lines,
+        };
+        let (left, width) = (bbox.x, bbox.width);
+        let size = style.font_size;
+        if style.underline != UnderlineType::Bottom
+            || !size.is_finite()
+            || size <= 0.0
+            || !width.is_finite()
+            || width <= 0.0
+        {
+            return;
+        }
+        self.bind_picture_underline(&mut style, descent);
+        let mut stroke = |offset: f64, thickness: f64, dash, dash_pattern| {
+            let y = baseline_y + offset;
+            let line_style = LineStyle {
+                color: style.underline_color,
+                width: thickness,
+                dash,
+                dash_pattern,
+                preserve_fractional_position: true,
+                ..Default::default()
+            };
+            parent.children.push(RenderNode::new(
+                tree.next_id(),
+                RenderNodeType::Line(LineNode::new(left, y, left + width, y, line_style)),
+                BoundingBox::new(left, y - thickness / 2.0, width, thickness),
+            ));
+        };
+        if let Some(multi) = underline_multi_lines(style.underline_shape) {
+            let shift = bottom_underline_shift(&style, size);
+            for &(offset, thickness) in multi {
+                stroke(
+                    size * offset + shift,
+                    size * thickness,
+                    StrokeDash::Solid,
+                    None,
+                );
+            }
+        } else if let Some(geometry) = underline_geometry(&style, size) {
+            for band in geometry.strokes {
+                stroke(band.offset, band.width, StrokeDash::Solid, Some(band.dash));
+            }
+        } else {
+            let dash = match style.underline_shape {
+                6 => StrokeDash::Dot,
+                _ => StrokeDash::Solid,
+            };
+            stroke(
+                bottom_underline_offset(&style, size),
+                size * 0.04,
+                dash,
+                None,
+            );
         }
     }
 

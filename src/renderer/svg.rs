@@ -75,7 +75,7 @@ fn implicit_symbol_svg(
                 ellipse(rx * inner, ry * inner),
             )
         }
-        super::implicit_symbol::InkShape::Frame { inner } => {
+        super::implicit_symbol::InkShape::Frame { inner, .. } => {
             let rect = |rx: f64, ry: f64| {
                 format!(
                     "M{:.4} {:.4}h{:.4}v{:.4}h{:.4}Z",
@@ -4234,7 +4234,17 @@ impl Renderer for SvgRenderer {
                     } else {
                         &color
                     };
-                    let attrs = attrs_for_cluster(cluster_str, fill);
+                    let attrs = if matches!(
+                        shape,
+                        super::implicit_symbol::InkShape::Frame {
+                            emboldened: true,
+                            ..
+                        }
+                    ) {
+                        format!("fill=\"{fill}\"")
+                    } else {
+                        attrs_for_cluster(cluster_str, fill)
+                    };
                     let outline = outline_attrs.as_deref().unwrap_or("");
                     self.output.push_str(&implicit_symbol_svg(
                         shape,
@@ -4404,7 +4414,11 @@ impl Renderer for SvgRenderer {
                     self.draw_top_underline(x, y, x + text_width, &ul_color, &top, left);
                 } else if let Some(lines) = multi {
                     for (dy_em, width_em) in lines {
-                        let ly = y + font_size * dy_em;
+                        let ly = y
+                            + font_size * dy_em
+                            + crate::renderer::text_decoration::bottom_underline_shift(
+                                style, font_size,
+                            );
                         self.output.push_str(&format!(
                         "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
                         x,
@@ -4419,8 +4433,9 @@ impl Renderer for SvgRenderer {
                     let ul_y = match style.underline {
                         UnderlineType::Top => y - font_size + 1.0,
                         _ => {
-                            y + font_size
-                                * crate::renderer::text_decoration::UNDERLINE_BASELINE_RATIO
+                            y + crate::renderer::text_decoration::bottom_underline_offset(
+                                style, font_size,
+                            )
                         }
                     };
                     self.draw_line_shape(
@@ -5592,10 +5607,10 @@ pub(crate) fn svg_font_style_element(css: &str) -> String {
 /// 임베디드 폰트는 서브셋하지 않고 원본 전체를 data-URI 로 임베딩한다.
 fn embedded_font_face_css(
     font_name: &str,
-    embedded_fonts: &std::collections::HashMap<String, Vec<u8>>,
+    embedded_fonts: &std::collections::HashMap<String, impl AsRef<[u8]>>,
     chars: &std::collections::HashSet<char>,
 ) -> Option<String> {
-    let bytes = embedded_fonts.get(font_name)?;
+    let bytes = embedded_fonts.get(font_name)?.as_ref();
     if bytes.is_empty() {
         return None;
     }
@@ -5676,6 +5691,13 @@ pub fn generate_embedded_font_style(
     renderer: &SvgRenderer,
     embedded_fonts: &std::collections::HashMap<String, Vec<u8>>,
 ) -> String {
+    embedded_font_style_from_sources(renderer, embedded_fonts)
+}
+
+pub(crate) fn embedded_font_style_from_sources(
+    renderer: &SvgRenderer,
+    embedded_fonts: &std::collections::HashMap<String, impl AsRef<[u8]>>,
+) -> String {
     let mut css = String::new();
     for (font_name, request) in font_style_requests(renderer) {
         if let Some(line) = embedded_font_face_css(&font_name, embedded_fonts, &request.chars) {
@@ -5731,6 +5753,15 @@ pub fn generate_font_style(
     renderer: &SvgRenderer,
     font_paths: &[std::path::PathBuf],
     embedded_fonts: &std::collections::HashMap<String, Vec<u8>>,
+) -> String {
+    font_style_from_sources(renderer, font_paths, embedded_fonts)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn font_style_from_sources(
+    renderer: &SvgRenderer,
+    font_paths: &[std::path::PathBuf],
+    embedded_fonts: &std::collections::HashMap<String, impl AsRef<[u8]>>,
 ) -> String {
     let codepoints = font_style_requests(renderer);
     if codepoints.is_empty() {

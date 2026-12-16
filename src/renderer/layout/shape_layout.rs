@@ -1652,6 +1652,9 @@ impl LayoutEngine {
         if let Some(saved_height) = overlay_textbox::saved_line_box_height(shape, self.dpi) {
             shape_h = shape_h.max(saved_height);
         }
+        if let Some(saved_height) = overlay_textbox::saved_paragraphs_box_height(shape, self.dpi) {
+            shape_h = shape_h.max(saved_height);
+        }
 
         if shape
             .drawing()
@@ -1748,7 +1751,7 @@ impl LayoutEngine {
             // 위 여백(#8399)과 Tight·Through 도 같은 바깥 상자 규칙이다.
             if crate::renderer::float_placement::shape_wraps_beside_text(common)
                 && matches!(
-                    crate::renderer::object_alignment::page_horz_align(common.horz_align),
+                    common.horz_align.on_page(self.current_page_number.get()),
                     crate::model::shape::HorzAlign::Left | crate::model::shape::HorzAlign::Inside
                 )
             {
@@ -4886,7 +4889,6 @@ impl LayoutEngine {
                     true,
                     end == composed.lines.len(),
                     0.0,
-                    None,
                     Some(para),
                     None,
                     None,
@@ -4990,7 +4992,6 @@ impl LayoutEngine {
                         true,
                         is_last_para,
                         0.0,
-                        None,
                         Some(para),
                         None,
                         None, // 도형 컨텍스트 — wrap zone 무관
@@ -5361,7 +5362,6 @@ impl LayoutEngine {
                 true,
                 is_last_para,
                 0.0,
-                None,
                 Some(para),
                 None,
                 None, // 도형 컨텍스트 — wrap zone 무관
@@ -7088,7 +7088,7 @@ impl LayoutEngine {
             HorzRelTo::Page => (body_area.x, body_area.width),
             _ => (col_area.x, col_area.width),
         };
-        let x = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+        let x = match common.horz_align.on_page(self.current_page_number.get()) {
             HorzAlign::Left | HorzAlign::Inside => ref_x + m_left + h_offset,
             HorzAlign::Center => ref_x + (ref_w - w) / 2.0 + h_offset,
             HorzAlign::Right | HorzAlign::Outside => ref_x + ref_w - m_right - w - h_offset,
@@ -7226,6 +7226,7 @@ impl LayoutEngine {
                             paragraph_y: col_area.y,
                             alignment: Alignment::Left,
                             dpi: self.dpi,
+                            page_number: self.current_page_number.get(),
                         };
                         if let Some(exclusion) = placement.picture_exclusion(
                             picture,
@@ -7389,7 +7390,7 @@ impl LayoutEngine {
             HorzRelTo::Column => (col_area.x, col_area.width),
             _ => (col_area.x, col_area.width),
         };
-        let shape_x = match crate::renderer::object_alignment::page_horz_align(common.horz_align) {
+        let shape_x = match common.horz_align.on_page(self.current_page_number.get()) {
             HorzAlign::Left | HorzAlign::Inside => ref_x + h_offset,
             HorzAlign::Center => ref_x + (ref_w - shape_w) / 2.0 + h_offset,
             HorzAlign::Right | HorzAlign::Outside => ref_x + ref_w - shape_w - h_offset,

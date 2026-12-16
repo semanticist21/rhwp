@@ -9,7 +9,8 @@ use crate::error::HwpError;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
 use crate::renderer::layout::{CellContext, CellPathEntry};
-use crate::renderer::render_tree::TextRunNode;
+use crate::renderer::render_tree::{PageRenderTree, TextRunNode};
+use std::sync::Arc;
 
 /// 쪽 렌더 트리의 머리말(또는 꼬리말) 노드.
 fn header_footer_node(
@@ -1312,7 +1313,7 @@ impl DocumentCore {
         {
             // 쪽을 넘긴 표는 마지막 조각 아래에 선다.
             for &page_num in pages.iter().rev() {
-                let tree = self.build_page_tree_cached(page_num)?;
+                let tree = self.shared_page_tree_cached(page_num)?;
                 let (mut table, mut line_x) = (None, None);
                 body_table_and_line_x(
                     &tree.root,
@@ -1337,51 +1338,36 @@ impl DocumentCore {
         // 후보 페이지를 순회하며 커서 위치 탐색
         // 1차: 정확한 앵커(zero-width 노드) 우선 검색, 2차: 일반 검색
         if para_page_scan_can_hit {
+            let render_para = self.get_render_paragraph_ref(section_idx, para_idx).ok();
             for &page_num in &pages {
-                let tree = self.build_page_tree_cached(page_num)?;
-                if !self.show_control_codes {
-                    if let Ok(para) = self.get_render_paragraph_ref(section_idx, para_idx) {
+                let hit_result = self.with_page_tree_cached(page_num, |tree| {
+                    if let Some(para) = render_para.filter(|_| !self.show_control_codes) {
                         if let Some(hit) = find_inline_flow_cursor_hit(
-                            &tree,
+                            tree,
                             section_idx,
                             para_idx,
                             para,
                             char_offset,
                             page_num,
                         ) {
-                            return Ok(format!(
-                                "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
-                                hit.page_index, hit.x, hit.y, hit.height
-                            ));
+                            return Ok(Some(hit));
                         }
                     }
-                }
-                let render_para_for_cursor =
-                    self.get_render_paragraph_ref(section_idx, para_idx).ok();
-                let exact_hit = find_cursor_in_node(
-                    &tree.root,
-                    section_idx,
-                    para_idx,
-                    render_para_for_cursor,
-                    char_offset,
-                    page_num,
-                    true,
-                    is_list_para,
-                    &footnote_marker_positions,
-                );
-                let hit_result = exact_hit.or_else(|| {
-                    find_cursor_in_node(
-                        &tree.root,
-                        section_idx,
-                        para_idx,
-                        render_para_for_cursor,
-                        char_offset,
-                        page_num,
-                        false,
-                        is_list_para,
-                        &footnote_marker_positions,
-                    )
-                });
+                    let find = |exact_only| {
+                        find_cursor_in_node(
+                            &tree.root,
+                            section_idx,
+                            para_idx,
+                            render_para,
+                            char_offset,
+                            page_num,
+                            exact_only,
+                            is_list_para,
+                            &footnote_marker_positions,
+                        )
+                    };
+                    Ok(find(true).or_else(|| find(false)))
+                })?;
                 if let Some(hit) = hit_result {
                     return Ok(format!(
                         "{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
@@ -4225,6 +4211,7 @@ impl DocumentCore {
             straddle_page_bands,
             fragment_row_heights,
             fragment_block_frames,
+            nested_row_trims,
             end_row_owns_stored_frame,
         }) = col.items.first()
         else {
@@ -4454,6 +4441,9 @@ impl DocumentCore {
                     let mut measured = measured.clone();
                     measured.row_heights = rows.to_vec();
                     measured.fragment_block_frames = fragment_block_frames.clone();
+                    measured.nested_row_trims =
+                        crate::renderer::pagination::NestedRowTrims::slice(nested_row_trims)
+                            .to_vec();
                     measured
                 });
         let pt_mt = fragment_measurement.as_ref().or(pt_mt);
@@ -5019,6 +5009,12 @@ impl DocumentCore {
                     end_fallback.get_or_insert(hit);
                 }
             }
+            // 같은 줄에서는 다음 런의 시작을 우선하되 줄을 넘는 경계는 앞 줄 끝이다.
+            if matches!(node.node_type, RenderNodeType::TextLine(_)) {
+                if let Some((hit, _)) = &mut end_fallback {
+                    hit.at_run_end = false;
+                }
+            }
             end_fallback
         }
 
@@ -5298,8 +5294,10 @@ impl DocumentCore {
                         });
                     }
                     for child in &node.children {
-                        // 중첩 Table 노드는 건너뛴다 — find_nested_table_cells가 별도로 처리
-                        if matches!(child.node_type, RenderNodeType::Table(_)) {
+                        // 중첩 표는 별도로 검사하고 머리말·꼬리말·바탕쪽의 칸은 제외한다.
+                        if child.node_type.is_page_area()
+                            || matches!(child.node_type, RenderNodeType::Table(_))
+                        {
                             continue;
                         }
                         if check_table_match(child, parent_para, path) {
@@ -5310,8 +5308,13 @@ impl DocumentCore {
                 }
 
                 if check_table_match(node, parent_para, path) {
-                    // 이 테이블의 직속 셀 bbox 수집
-                    for (cell_idx, child) in node.children.iter().enumerate() {
+                    // 편집 영역을 제외한 원래 본문 셀 번호를 유지한다.
+                    for (cell_idx, child) in node
+                        .children
+                        .iter()
+                        .filter(|child| !child.node_type.is_page_area())
+                        .enumerate()
+                    {
                         if let RenderNodeType::TableCell(ref cn) = child.node_type {
                             // 하나의 셀처럼 적용한 범위는 칸보다 앞선 자식 노드를 더하므로 자식 차례가
                             // 아니라 칸의 모델 번호를 준다.
@@ -5329,7 +5332,10 @@ impl DocumentCore {
             }
 
             for child in &node.children {
-                if find_nested_table_cells(child, parent_para, path, page_idx, result) {
+                // 직접 지정한 머리말·꼬리말·바탕쪽 안은 찾되, 다른 영역으로 넘어가지는 않는다.
+                if !child.node_type.is_page_area()
+                    && find_nested_table_cells(child, parent_para, path, page_idx, result)
+                {
                     return true;
                 }
             }
@@ -5366,7 +5372,7 @@ impl DocumentCore {
                 }) {
                     continue;
                 }
-                let tree = self.build_page_tree_cached(page_num as u32)?;
+                let tree = self.shared_page_tree_cached(page_num as u32)?;
                 if let Some(area) = header_footer_node(&tree.root, is_header) {
                     find_nested_table_cells(area, path[0].2, &path[1..], page_num, &mut cells);
                 }
@@ -5414,9 +5420,15 @@ impl DocumentCore {
             // 때마다 같은 페이지를 다시 조판하면 keydown을 수백 ms 막으므로, 문서
             // mutation 시 함께 무효화되는 표준 page-tree cache를 재사용한다 (#4252).
             // 본문 표다. 같은 문단·컨트롤 번호의 머리말·꼬리말 표 칸을 잡지 않는다.
-            let mut tree = self.build_page_tree_cached(page_num as u32)?;
-            tree.root.remove_page_areas();
-            if find_nested_table_cells(&tree.root, parent_para_idx, &path, page_num, &mut cells) {
+            if self.with_page_tree_cached(page_num as u32, |tree| {
+                Ok(find_nested_table_cells(
+                    &tree.root,
+                    parent_para_idx,
+                    &path,
+                    page_num,
+                    &mut cells,
+                ))
+            })? {
                 found = true;
             } else if found {
                 // 이전 페이지에서 표를 찾았으나 이 페이지에는 없음 → 표가 끝남
@@ -5599,58 +5611,32 @@ impl DocumentCore {
                     (path.clone(), char_offset)
                 }
             } else {
-                // CASE D: 중첩 표 경계 탈출 — 부모 셀의 다음/이전 문단으로
-                if path.len() >= 2 {
-                    // 부모 레벨 경로로 올라감
-                    let mut parent_path = path[..path.len() - 1].to_vec();
-                    let parent_last = parent_path.last().unwrap();
-                    let parent_cell =
-                        self.resolve_cell_by_path(section_idx, parent_para_idx, &parent_path)?;
-                    let parent_cpi = parent_last.2;
-
-                    if delta > 0 && parent_cpi + 1 < parent_cell.paragraphs.len() {
-                        // 부모 셀의 다음 문단 첫 줄
-                        let next_cpi = parent_cpi + 1;
-                        let next_para = &parent_cell.paragraphs[next_cpi];
-                        let target_range = Self::get_line_char_range(next_para, 0);
-                        parent_path.last_mut().unwrap().2 = next_cpi;
-                        let best = self.find_best_offset_by_x_in_path(
+                // CASE D: 표의 첫/마지막 줄 — 바깥 칸 기준으로 위/아래 줄을 찾는다
+                match self.vertical_line_in_outer_cell_by_path(
+                    section_idx,
+                    parent_para_idx,
+                    &path,
+                    (&path, char_offset),
+                    delta,
+                    actual_px,
+                )? {
+                    Some(found) => found,
+                    None => {
+                        // 깊이 1 표 경계 — 본문 탈출은 평면 경로(handle_cell_boundary →
+                        // exit_table_vertical)와 같은 길로 간다.
+                        match self.exit_table_vertical(
                             section_idx,
                             parent_para_idx,
-                            &parent_path,
-                            next_cpi,
-                            target_range.0,
-                            target_range.1,
+                            delta,
                             actual_px,
-                        );
-                        (parent_path, best)
-                    } else if delta < 0 && parent_cpi > 0 {
-                        // 부모 셀의 이전 문단 마지막 줄
-                        let prev_cpi = parent_cpi - 1;
-                        let prev_para = &parent_cell.paragraphs[prev_cpi];
-                        let prev_line_count = Self::compute_line_info_struct(prev_para, 0)
-                            .map(|li| li.line_count)
-                            .unwrap_or(1);
-                        let last_line = prev_line_count.saturating_sub(1);
-                        let target_range = Self::get_line_char_range(prev_para, last_line);
-                        parent_path.last_mut().unwrap().2 = prev_cpi;
-                        let best = self.find_best_offset_by_x_in_path(
-                            section_idx,
-                            parent_para_idx,
-                            &parent_path,
-                            prev_cpi,
-                            target_range.0,
-                            target_range.1,
-                            actual_px,
-                        );
-                        (parent_path, best)
-                    } else {
-                        // 부모 셀 경계에서도 더 이상 이동 불가 — 현재 위치 유지
-                        (path.clone(), char_offset)
+                        )? {
+                            Some(flat) => {
+                                return Ok(self.format_vertical_move(flat, None, actual_px));
+                            }
+                            // 문서 끝 — 현재 위치 유지
+                            None => (path.clone(), char_offset),
+                        }
                     }
-                } else {
-                    // depth=1 표 경계 — 현재 위치 유지 (본문 탈출은 flat API에서 처리)
-                    (path.clone(), char_offset)
                 }
             }
         };
@@ -5688,6 +5674,110 @@ impl DocumentCore {
             path_json_out,
             page_idx, fx, fy, fh, actual_px, rect_valid_str
         ))
+    }
+
+    /// 경로 끝 칸(`path`)이 든 표의 첫(`delta < 0`)/마지막(`delta > 0`) 줄에서 위/아래로 갈 줄을
+    /// 한 겹 바깥 칸 기준으로 찾는다: 바깥 칸의 이전/다음 문단 → 바깥 표의 위/아래 칸 → 더 바깥 칸 ….
+    /// 깊이 1 표까지 갈 곳이 없으면 `None`(본문 탈출은 평면 경로 몫). `origin` 은 이동을 시작한
+    /// 자리(경로, 글자 자리)로, 바깥 표의 그 행/열에 칸이 없을 때 그대로 돌려준다(CASE C 와 같음).
+    fn vertical_line_in_outer_cell_by_path(
+        &self,
+        sec: usize,
+        ppi: usize,
+        path: &[(usize, usize, usize)],
+        origin: (&[(usize, usize, usize)], usize),
+        delta: i32,
+        preferred_x: f64,
+    ) -> Result<Option<(Vec<(usize, usize, usize)>, usize)>, HwpError> {
+        if path.len() < 2 {
+            return Ok(None);
+        }
+        let mut parent_path = path[..path.len() - 1].to_vec();
+        let parent_cell = self.resolve_cell_by_path(sec, ppi, &parent_path)?;
+        let parent_cpi = parent_path.last().unwrap().2;
+
+        // 바깥 칸의 이전/다음 문단
+        let sibling = if delta > 0 {
+            Some(parent_cpi + 1).filter(|&cpi| cpi < parent_cell.paragraphs.len())
+        } else {
+            parent_cpi.checked_sub(1)
+        };
+        if let Some(cpi) = sibling {
+            let para = &parent_cell.paragraphs[cpi];
+            let line = if delta > 0 {
+                0
+            } else {
+                Self::compute_line_info_struct(para, 0)
+                    .map(|li| li.line_count)
+                    .unwrap_or(1)
+                    .saturating_sub(1)
+            };
+            let range = Self::get_line_char_range(para, line);
+            parent_path.last_mut().unwrap().2 = cpi;
+            let best = self.find_best_offset_by_x_in_path(
+                sec,
+                ppi,
+                &parent_path,
+                cpi,
+                range.0,
+                range.1,
+                preferred_x,
+            );
+            return Ok(Some((parent_path, best)));
+        }
+
+        // 바깥 표의 위/아래 칸 — CASE C 와 같은 규칙(같은 열의 칸, 아래는 첫 문단 첫 줄,
+        // 위는 마지막 문단 마지막 줄)
+        let table = self.resolve_table_by_path(sec, ppi, &parent_path)?;
+        let (_, cell_idx, _) = *parent_path.last().unwrap();
+        let cell = &table.cells[cell_idx];
+        let target_row = if delta > 0 {
+            (cell.row + cell.row_span) as i32
+        } else {
+            cell.row as i32 - 1
+        };
+        if target_row >= 0 && (target_row as u16) < table.row_count {
+            let Some(target_idx) = table.cell_index_at(target_row as u16, cell.col) else {
+                // 해당 행/열에 칸 없음 — 현재 위치 유지
+                return Ok(Some((origin.0.to_vec(), origin.1)));
+            };
+            let target = &table.cells[target_idx];
+            let (cpi, line) = if delta > 0 {
+                (0, 0)
+            } else {
+                let cpi = target.paragraphs.len().saturating_sub(1);
+                let line = target
+                    .paragraphs
+                    .get(cpi)
+                    .map(|p| p.line_segs.len().saturating_sub(1))
+                    .unwrap_or(0);
+                (cpi, line)
+            };
+            {
+                let last = parent_path.last_mut().unwrap();
+                last.1 = target_idx;
+                last.2 = cpi;
+            }
+            let best = match target.paragraphs.get(cpi) {
+                Some(para) => {
+                    let range = Self::get_line_char_range(para, line);
+                    self.find_best_offset_by_x_in_path(
+                        sec,
+                        ppi,
+                        &parent_path,
+                        cpi,
+                        range.0,
+                        range.1,
+                        preferred_x,
+                    )
+                }
+                None => 0,
+            };
+            return Ok(Some((parent_path, best)));
+        }
+
+        // 바깥 표도 첫/마지막 줄 — 한 겹 더 바깥으로
+        self.vertical_line_in_outer_cell_by_path(sec, ppi, &parent_path, origin, delta, preferred_x)
     }
 
     /// 경로 기반 문단 내 지정 범위에서 preferredX에 가장 가까운 char offset을 찾는다.
@@ -5901,7 +5991,7 @@ impl DocumentCore {
                 if preview_page_hint < 0 || page_num != preview_page_hint as u32 {
                     continue;
                 }
-                self.build_header_footer_edit_preview_tree(
+                self.shared_header_footer_edit_preview_tree(
                     page_num,
                     section_idx,
                     is_header,
@@ -5918,9 +6008,9 @@ impl DocumentCore {
                     continue;
                 }
                 if actual_target == (section_idx, apply_to) {
-                    self.build_page_tree_cached(page_num)?
+                    self.shared_page_tree_cached(page_num)?
                 } else {
-                    self.build_header_footer_edit_preview_tree(
+                    self.shared_header_footer_edit_preview_tree(
                         page_num,
                         section_idx,
                         is_header,
@@ -6041,16 +6131,16 @@ impl DocumentCore {
                     || content_at(child, inside)
             })
         }
-        let tree = self.build_page_tree_cached(page_num)?;
-        for is_header in [true, false] {
-            if header_footer_node(&tree.root, is_header)
-                .is_some_and(|node| inside(&node.bbox) && content_at(node, &inside))
-            {
-                return hit(is_header);
+        self.with_page_tree_cached(page_num, |tree| {
+            for is_header in [true, false] {
+                if header_footer_node(&tree.root, is_header)
+                    .is_some_and(|node| inside(&node.bbox) && content_at(node, &inside))
+                {
+                    return hit(is_header);
+                }
             }
-        }
-
-        Ok("{\"hit\":false}".to_string())
+            Ok(r#"{"hit":false}"#.to_string())
+        })
     }
 
     /// 이 쪽에서 머리말/꼬리말을 편집할 때 대상이 되는 (구역, applyTo) 를 반환한다.
@@ -6082,10 +6172,10 @@ impl DocumentCore {
         section_idx: usize,
         is_header: bool,
         apply_to: u8,
-    ) -> Result<Option<crate::renderer::render_tree::PageRenderTree>, HwpError> {
+    ) -> Result<Option<Arc<PageRenderTree>>, HwpError> {
         if crate::document_core::master_page_slot(apply_to).is_some() {
             return self
-                .build_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)
+                .shared_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)
                 .map(Some);
         }
         let actual_target = self.resolve_header_footer_target(page_num, is_header);
@@ -6096,9 +6186,9 @@ impl DocumentCore {
             return Ok(None);
         }
         Ok(Some(if actual_target == (section_idx, apply_to) {
-            self.build_page_tree_cached(page_num)?
+            self.shared_page_tree_cached(page_num)?
         } else {
-            self.build_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)?
+            self.shared_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)?
         }))
     }
 
@@ -6343,11 +6433,11 @@ impl DocumentCore {
         section_idx: usize,
         is_header: bool,
         apply_to: u8,
-    ) -> Option<crate::renderer::render_tree::PageRenderTree> {
+    ) -> Option<Arc<PageRenderTree>> {
         if self.resolve_header_footer_target(page_num, is_header) == (section_idx, apply_to) {
-            return self.build_page_tree_cached(page_num).ok();
+            return self.shared_page_tree_cached(page_num).ok();
         }
-        self.build_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)
+        self.shared_header_footer_edit_preview_tree(page_num, section_idx, is_header, apply_to)
             .ok()
     }
 
@@ -8082,10 +8172,10 @@ impl DocumentCore {
             None
         }
 
-        let tree = self.build_page_tree_cached(page_num)?;
-        let hit = match find_marker(&tree.root, x, y) {
-            Some(hit) => hit,
-            None => return Ok("{\"hit\":false}".to_string()),
+        let Some(hit) =
+            self.with_page_tree_cached(page_num, |tree| Ok(find_marker(&tree.root, x, y)))?
+        else {
+            return Ok(r#"{"hit":false}"#.to_string());
         };
 
         let footnote_index = match self.find_page_body_footnote_index(
@@ -8653,7 +8743,7 @@ mod tests {
                 .unwrap_or(0);
             core.invalidate_page_tree_cache();
             let t = Instant::now();
-            let _ = core.build_page_tree_cached(page);
+            let _ = core.shared_page_tree_cached(page);
             eprintln!(
                 "#2021 probe: 캐럿 페이지({}) 1장 빌드 = {:.1}ms",
                 page,
@@ -8926,7 +9016,7 @@ mod tests {
         // 탐색이 페이지의 바로 아래뿐 아니라 하위 트리도 건너뛰는지 확인한다.
         {
             let mut cache = core.page_tree_cache.borrow_mut();
-            let tree = cache[0].as_mut().unwrap();
+            let tree = std::sync::Arc::make_mut(cache[0].as_mut().unwrap());
             fn move_text(node: &mut RenderNode) {
                 if matches!(node.node_type, RenderNodeType::TextRun(_)) {
                     node.bbox.y += 20.0;

@@ -2599,7 +2599,7 @@ impl DocumentCore {
         let pages = self.find_pages_for_paragraph(section_idx, para_idx).ok()?;
         let mut placement = None;
         for page in pages {
-            let tree = self.build_page_tree_cached(page).ok()?;
+            let tree = self.shared_page_tree_cached(page).ok()?;
             // 돌린 글상자는 글을 담은 외접 상자가 그려진 틀이다.
             let frame = [section_idx, para_idx, control_idx, 0, 0];
             let Some(node) = find(&tree.root, &frame).or_else(|| find(&tree.root, &frame[..3]))

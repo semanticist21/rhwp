@@ -33,6 +33,7 @@ impl TypesetEngine {
             .as_deref()
             .or(input.fragment_row_heights)
             .unwrap_or(&input.prepared.cut_row_heights);
+        let nested_row_trims = continuation.nested_row_trims.clone();
         let straddle_row_relief = &input.start.straddle_row_relief;
         let straddle_page_bands = &input.start.straddle_page_bands;
         let caption_is_top = input.prepared.caption_is_top;
@@ -1587,6 +1588,9 @@ impl TypesetEngine {
                     straddle_page_bands: straddle_page_bands.clone(),
                     fragment_row_heights: fragment_rows.clone(),
                     fragment_block_frames: fragment_block_frames.clone(),
+                    nested_row_trims: crate::renderer::pagination::NestedRowTrims::boxed(
+                        &nested_row_trims,
+                    ),
                     end_row_owns_stored_frame: completed_empty_row_frame
                         || closed_carried_row
                         || stored_terminal_blank.is_some(),
@@ -2097,8 +2101,20 @@ impl TypesetEngine {
         let mut own_row_end_band = false;
         // 선언 최소 공간은 저장 글줄 캐시가 아니다. 현재 내용 컷과 앞에서
         // 실제 수용한 상자를 차감하므로 다른 셀의 줄 변경으로 폐기하지 않는다.
+        // 끝 행에서 닫히는 병합 칸의 줄 경계에서 닫은 상자는 쪽 끝 띠로 다시 늘리지 않는다.
+        let end_box_is_span_line_cut = layout_engine.end_row_box_is_stored_span_line_cut(
+            row_geometry_table,
+            cursor_row,
+            start_cut,
+            start_row_height_override,
+            end_row,
+            end_row_height_override,
+            &mt.row_heights,
+            styles,
+        );
         if (split_end_limit == 0.0 || plain_paragraph_cut || other_content_cut)
             && split_block_start.is_none()
+            && !end_box_is_span_line_cut
             && end_row > cursor_row
             && table_footnotes.is_empty()
             && mt.allows_row_break_split()
@@ -2727,6 +2743,34 @@ impl TypesetEngine {
                 )
             })
             .map(|band| band.remaining_child_row);
+        // 이번 조각이 쪽 프레임에서 줄인 중첩 표 끝 행은 다음 조각의 병합 칸이 이어받는다.
+        let next_nested_row_trims = {
+            let drawn_end_row = end_row_height_override.map(|height| height - ledger_end_row_trim);
+            let row_box = |row: usize| {
+                drawn_end_row
+                    .filter(|_| row + 1 == end_row)
+                    .or_else(|| {
+                        fragment_rows
+                            .as_ref()
+                            .and_then(|rows| rows.get(row).copied())
+                    })
+                    .or_else(|| cut_row_h.get(row).copied())
+                    .unwrap_or(0.0)
+            };
+            let cell_box = |first: usize, end: usize| (first..end).map(row_box).sum::<f64>();
+            layout_engine.nested_row_trims_after_fragment(
+                row_geometry_table,
+                cursor_row,
+                end_row,
+                &continuation.start_cut,
+                start_cut_is_block,
+                &split_end_cut,
+                split_block_start.is_some(),
+                &cell_box,
+                &nested_row_trims,
+                styles,
+            )
+        };
         st.append_item(PageItem::PartialTable {
             para_index: para_idx,
             control_index: ctrl_idx,
@@ -2749,6 +2793,7 @@ impl TypesetEngine {
             straddle_page_bands: accepted_straddle_cells.clone(),
             fragment_row_heights: fragment_rows.clone(),
             fragment_block_frames: fragment_block_frames.clone(),
+            nested_row_trims: crate::renderer::pagination::NestedRowTrims::boxed(&nested_row_trims),
             // 걸침 칸·나뉜 행의 몫으로 쪽 끝 띠까지 수용한 끝 행 상자도 원본 프레임이다.
             // 배치는 이 상자를 끝 줄간격 접기로 다시 줄이지 않는다.
             end_row_owns_stored_frame: source_frame_band > 0.0
@@ -3406,7 +3451,7 @@ impl TypesetEngine {
             .filter(|_| nested_opening_extent.is_none() && !layout_engine.stored_heading_before_inline_frame_cut(
                 table, end_row.saturating_sub(1),
                 if end_row - 1 == cursor_row { start_cut } else { &[] }, &next_cut, styles,
-            ) && !closes_original_body_frame && !complete_source_row_frame && !first_fragment_blank_band && !block_cut_owns_source_frame && !source_frame_trailing_trim_applied && stored_row_frame.is_none()
+            ) && !closes_original_body_frame && !complete_source_row_frame && !first_fragment_blank_band && !source_frame_trailing_trim_applied && stored_row_frame.is_none()
                 && layout_engine.reflow_row_physical_minimum(table, end_row.saturating_sub(1), mt.row_heights[end_row.saturating_sub(1)], Some(&next_cut), styles).is_none()
                 && (!layout_engine.row_uses_reflow_physical_frame(table, end_row.saturating_sub(1))
                     || crossing_span_owns_tail))
@@ -3484,7 +3529,13 @@ impl TypesetEngine {
             {
                 return None;
             }
-            let full = carried.or(row_cell_declared).or(resolved).or_else(|| {
+            // 블록 컷의 끝 행에서 끝나는 병합 칸의 선언이 행 선언 합보다 크면 그 남는 몫은
+            // 공통 계획(측정) 행 높이에 실려 있다. 원시 행 선언으로 돌아가면 그 몫을 잃는다
+            // (민원처리기준표 2020 Print 22·23쪽 행 1–2: 병합 칸 55875HU, 행 선언 합 55355HU).
+            let block_span_planned = (split_block_start.is_some() && span_ends_on_row)
+                .then(|| mt.row_heights.get(row).copied())
+                .flatten();
+            let full = carried.or(row_cell_declared).or(resolved).or(block_span_planned).or_else(|| {
                 let declared = *table.get_raw_row_heights().get(row)?;
                 (declared <= i32::MAX as u32)
                     .then(|| hwpunit_to_px(declared as i32, self.dpi))
@@ -3500,6 +3551,21 @@ impl TypesetEngine {
                     if remaining + 0.5 >= tail {
                         return None;
                     }
+                }
+            }
+            // 원본 쪽 프레임을 닫은 블록 컷의 끝 행 잔여도 다음 조각에 남은 그 행의 내용보다 클 때만
+            // 넘긴다. 남은 내용이 잔여 이상이면 상자는 내용이 정하고, 넘긴 잔여는 걸친 칸의 정렬만
+            // 바꾼다(71352 LPG 2024 Print 2·3쪽 행 8–10: 잔여 43.5px, 제목 칸 기준선 8px 이동).
+            // 잔여가 더 크면 그 빈 띠는 끝 행의 물리 공간이다(민원처리기준표 2020 Print 22·23쪽
+            // 행 1–2: 잔여 248.0px, 남은 내용 5줄).
+            if block_cut_owns_source_frame {
+                let first = split_block_start?;
+                let (_, last, _) = mt.row_block_for(first);
+                let remaining = layout_engine.row_block_cut_row_content_height(
+                    table, first, last, row, &next_cut, &[], styles,
+                );
+                if remaining + 0.5 >= tail {
+                    return None;
                 }
             }
             if complete_physical_end_cut
@@ -3537,6 +3603,35 @@ impl TypesetEngine {
             // 늘리지 않는다. 다음 스캔이 이 컷에서 실제 수용할 유닛을 선택한다.
             (tail > 0.5 && tail_band_continues).then_some(tail)
         }));
+        // 원본 쪽 프레임으로 닫은 조각들의 상자 합은 같은 행의 선언 높이에서 한 번씩만 뺀다.
+        // 앞 조각 하나라도 원본 프레임을 닫지 않았으면 그 합은 선언의 몫을 증언하지 않는다.
+        let stored_body_frame_row_box = (split_block_start.is_none()
+            && split_end_limit > 0.0
+            && (closes_original_body_frame || first_fragment_blank_band))
+            .then(|| end_row.checked_sub(1).zip(end_row_height_override))
+            .flatten()
+            .and_then(|(row, accepted)| {
+                let before = if row == cursor_row && !start_cut.is_empty() {
+                    continuation
+                        .stored_body_frame_row_box
+                        .filter(|(owner, _)| *owner == row)?
+                        .1
+                } else {
+                    0.0
+                };
+                Some((row, before + accepted))
+            });
+        let next_start_row_height_override = next_start_row_height_override.or_else(|| {
+            let (row, accepted) = stored_body_frame_row_box?;
+            if !table_footnotes.is_empty()
+                || !layout_engine
+                    .row_cut_remaining_is_single_stored_frame(table, row, &next_cut, None, styles)
+            {
+                return None;
+            }
+            let content = layout_engine.row_cut_content_height(table, row, &next_cut, &[], styles);
+            self.stored_body_frame_row_remainder(st, input, row, accepted, content, header_overhead)
+        });
         // 완료 일반 칸의 잔여와 같은 끝 행에 걸친 병합 칸의 잔여는 별도 소유다.
         let next_start_row_height_override = match (
             next_start_row_height_override,
@@ -3551,6 +3646,15 @@ impl TypesetEngine {
             (Some(ordinary), Some(spanning)) => Some(ordinary.max(spanning)),
             (ordinary, spanning) => ordinary.or(spanning),
         };
+        // 줄 경계에서 닫힌 끝 병합 칸은 남은 줄의 상자만 이어받는다.
+        let next_start_row_height_override = layout_engine
+            .stored_ending_span_line_carry(
+                row_geometry_table,
+                end_row,
+                &accepted_straddle_cells,
+                styles,
+            )
+            .or(next_start_row_height_override);
         if defer_terminal_advance && next_start_row_height_override.is_some() {
             st.advance_column_or_new_page();
         }
@@ -3583,6 +3687,7 @@ impl TypesetEngine {
                 page_end_band,
                 plain_cut_owns_blank_band,
             );
+        continuation.nested_row_trims = next_nested_row_trims;
         continuation.stored_block_frame = block_acceptance.and_then(|accepted| accepted.frame);
         continuation.advance(
             end_row,
@@ -3603,6 +3708,7 @@ impl TypesetEngine {
             (ordinary, child) => ordinary.or(child),
         };
         continuation.stored_reset_band_row_box = span_band_row_box;
+        continuation.stored_body_frame_row_box = stored_body_frame_row_box;
         if let Some(((_, row, cut, height), _)) = stored_rowspan_frame {
             continuation.row = row;
             continuation.start_cut = cut;

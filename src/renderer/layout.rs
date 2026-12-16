@@ -2016,7 +2016,11 @@ fn preceding_topbottom_band_height_px(para: &Paragraph, control_index: usize, dp
 
 /// [#6133] `control_index` 앞에 놓인 비-TAC 자리차지(TopAndBottom, vert=문단) 개체의
 /// 양수 세로 오프셋이 host 글줄 높이 이상인가.
-fn host_line_fits_above_offset_float(para: &Paragraph, control_index: usize, dpi: f64) -> bool {
+pub(super) fn host_line_fits_above_offset_float(
+    para: &Paragraph,
+    control_index: usize,
+    dpi: f64,
+) -> bool {
     let Some(line_height) = para
         .line_segs
         .iter()
@@ -2056,6 +2060,10 @@ fn para_is_empty_topbottom_table_anchor(para: &Paragraph) -> bool {
 /// 수 없어 하위 노드까지 건너뛴다.
 fn painted_flow_text_bottom(node: &RenderNode) -> Option<f64> {
     fn walk(node: &RenderNode, out: &mut f64) {
+        // 빈 줄의 캐럿 상자는 줄간격대로 전진하지만, 표를 피하게 할 잉크는 없다.
+        if node.is_empty_text_carrier() {
+            return;
+        }
         match &node.node_type {
             RenderNodeType::Image(_)
             | RenderNodeType::Rectangle(_)
@@ -3018,13 +3026,12 @@ fn textless_infront_para_host_requires_line_advance(para: &Paragraph) -> bool {
 /// Why: 법제처 국가법령정보센터 HWPX 는 `linesegarray` 가 없고 첫 문단이 QR 그림(BehindText,
 /// 문단 기준)만 얹은 빈 문단이다. 조판(typeset)은 이 host 의 한 줄(13.3px + 줄간격 4.0px =
 /// 17.3px)을 계상하지만 페인트는 그 줄을 잃는다 — FullParagraph 경로가 BehindText host 를
-/// 전진시키지 않고, 그림 항목도 BehindText 를 "비전진 레거시 경로"로 되돌리기 때문이다. 본문
-/// 전체가 한 줄 위로 올라오고, 독립 한컴 Print PDF 는 본문이 정확히 그 한 줄만큼 아래에서
-/// 시작한다.
+/// 전진시키지 않기 때문이다. 본문 전체가 한 줄 위로 올라오고, 독립 한컴 Print PDF 는 본문이
+/// 정확히 그 한 줄만큼 아래에서 시작한다.
 ///
-/// 비전진 경로의 근거(`samples/복학원서.hwp`)는 **저장 줄 배치가 있는** 문서의 것이라 건드리지
-/// 않는다. 저장 증거가 전혀 없을 때만(합성 줄 배치 또는 줄 배치 없음) 조판을 따른다.
-/// InFrontOfText 는 이미 전진한 커서를 유지한다.
+/// 저장 줄 배치가 있는 문서는 저장 사다리가 host 줄의 전진 여부를 증언하므로 건드리지 않는다.
+/// 저장 증거가 전혀 없을 때만(합성 줄 배치 또는 줄 배치 없음) 조판을 따른다. 그림 항목 자체는
+/// 글 뒤·글 앞 모두 이미 전진한 커서를 되감지 않는다(#10170).
 ///
 /// Pre-condition: `para` 는 `pic` 을 컨트롤로 가진 문단이다.
 /// Post-condition: true 이면 FullParagraph 경로가 host 줄만큼 전진하고, 그림 항목도 그 끝에
@@ -3793,6 +3800,7 @@ pub(crate) fn stored_page_square_origin(
         paragraph_y: layout.body_area.y,
         alignment: crate::model::style::Alignment::Left,
         dpi,
+        page_number: 0,
     };
     let body_top = px_to_hwpunit(layout.body_area.y, dpi);
     let mut previous = first_seg.vertical_pos;
@@ -4407,9 +4415,11 @@ pub(crate) use text_measurement::{
     char_width_decision, compute_char_positions, compute_glyph_fit_positions, estimate_text_width,
     estimate_text_width_exact, estimate_text_width_unrounded,
     estimate_text_width_unrounded_with_storage, extract_tab_leaders_with_extended,
-    find_next_tab_stop, hancom_regenerated_space_width, has_hft_bold_tracking, is_cjk_char,
-    is_halfwidth_cjk_quote, kopub_declared_space_em, kopub_space_advance_em, line_break_text_width,
-    resolved_letter_spacing, resolved_to_text_style, split_into_clusters,
+    find_next_tab_stop, hancom2024_resupplies_glyph, hancom_regenerated_space_width,
+    has_hft_bold_tracking, is_cjk_char, is_halfwidth_cjk_quote, is_hancom2024_hcr_supplied_glyph,
+    is_ideographic_variation_pair, is_ideographic_variation_selector,
+    is_orphan_ideographic_variation_selector, kopub_declared_space_em, kopub_space_advance_em,
+    line_break_text_width, resolved_letter_spacing, resolved_to_text_style, split_into_clusters,
     trace_char_width_decisions, try_resolved_to_text_style, verified_source_projection_face,
     verified_source_projection_text, verified_source_projection_text_with_fallback,
     vertical_char_advance, CharWidthDecision,
@@ -7083,7 +7093,6 @@ impl LayoutEngine {
                                         None,
                                         None,
                                         None,
-                                        None,
                                     );
                                     zone_bottom = zone_bottom.max(mp_y_offset);
                                     start = end;
@@ -7118,7 +7127,6 @@ impl LayoutEngine {
                             mp_y_offset,
                             0,
                             usize::MAX - pi,
-                            None,
                             None,
                             None, // 바탕쪽 컨텍스트 — wrap zone 무관
                         );
@@ -8942,6 +8950,7 @@ impl LayoutEngine {
             paragraph_y: col_area.y,
             alignment: crate::model::style::Alignment::Left,
             dpi: self.dpi,
+            page_number: self.current_page_number.get(),
         };
         let (top, _) = frame.page_anchored_topbottom_table_band(table)?;
         let line = control_line_seg_index(para, control_index)
@@ -9342,6 +9351,7 @@ impl LayoutEngine {
                                     paragraph_y: col_area.y,
                                     alignment: crate::model::style::Alignment::Left,
                                     dpi: self.dpi,
+                                    page_number: self.current_page_number.get(),
                                 };
                                 frame
                                     .stored_topbottom_host_line_origin(para)
@@ -12823,6 +12833,7 @@ impl LayoutEngine {
                     &[],
                     None,
                     &[],
+                    &[],
                     false,
                     &overlay_ctx,
                     col_area.y,
@@ -13289,7 +13300,6 @@ impl LayoutEngine {
                                 y_offset,
                                 page_content.section_index,
                                 *para_index,
-                                multi_col_width,
                                 Some(bin_data_content),
                                 ctx.wrap_anchors.get(para_index),
                             );
@@ -13313,7 +13323,6 @@ impl LayoutEngine {
                                 y_offset,
                                 page_content.section_index,
                                 *para_index,
-                                multi_col_width,
                                 Some(bin_data_content),
                                 ctx.wrap_anchors.get(para_index),
                             );
@@ -13580,7 +13589,6 @@ impl LayoutEngine {
                                         comp.lines.len(),
                                         page_content.section_index,
                                         *para_index,
-                                        multi_col_width,
                                         Some(bin_data_content),
                                         ctx.wrap_anchors.get(para_index),
                                         None,
@@ -13746,7 +13754,6 @@ impl LayoutEngine {
                             paragraph_layout::ParagraphLineRange::Whole,
                             page_content.section_index,
                             *para_index,
-                            multi_col_width,
                             Some(bin_data_content),
                             ctx.wrap_anchors.get(para_index),
                             // 분할 자리차지 표 조각 뒤 문단은 typeset 이 확정한 앞 간격을 쓴다.
@@ -14240,7 +14247,6 @@ impl LayoutEngine {
                         },
                         page_content.section_index,
                         *para_index,
-                        None,
                         Some(bin_data_content),
                         ctx.wrap_anchors.get(para_index),
                         float_pushed_spacing_before,
@@ -14333,6 +14339,7 @@ impl LayoutEngine {
                 straddle_page_bands,
                 fragment_row_heights,
                 fragment_block_frames,
+                nested_row_trims,
                 end_row_owns_stored_frame,
             } => {
                 y_offset = self.layout_partial_table_item(
@@ -14356,6 +14363,7 @@ impl LayoutEngine {
                     straddle_page_bands,
                     fragment_row_heights.as_deref(),
                     fragment_block_frames,
+                    crate::renderer::pagination::NestedRowTrims::slice(nested_row_trims),
                     *end_row_owns_stored_frame,
                     &ctx,
                     y_offset,
@@ -14765,17 +14773,14 @@ impl LayoutEngine {
                 let om_l = para_relative_left_aligned_outer_margin_left_hu(t)
                     .map(|hu| hwpunit_to_px(hu, self.dpi))
                     .unwrap_or(0.0);
-                let x =
-                    match crate::renderer::object_alignment::page_horz_align(t.common.horz_align) {
-                        crate::model::shape::HorzAlign::Right
-                        | crate::model::shape::HorzAlign::Outside => {
-                            area_x + (area_w - tbl_w).max(0.0)
-                        }
-                        crate::model::shape::HorzAlign::Center => {
-                            area_x + (area_w - tbl_w).max(0.0) / 2.0
-                        }
-                        _ => area_x + om_l,
-                    };
+                let x = match t.common.horz_align.on_page(self.current_page_number.get()) {
+                    crate::model::shape::HorzAlign::Right
+                    | crate::model::shape::HorzAlign::Outside => area_x + (area_w - tbl_w).max(0.0),
+                    crate::model::shape::HorzAlign::Center => {
+                        area_x + (area_w - tbl_w).max(0.0) / 2.0
+                    }
+                    _ => area_x + om_l,
+                };
                 Some(x)
             } else if let Some(pen) = is_tac
                 .then(|| {
@@ -15164,6 +15169,15 @@ impl LayoutEngine {
                         // outMargin.top 이 빈 host 상단에 안 실린다. 같은
                         // 문서 HWP 는 y 가 3.8px 아래(283HU)다. 모든 T&B
                         // 빈 host 에 더하면 #1133 연속 표 간격이 줄어든다.
+                        if crate::renderer::float_placement::offset_float_before_inline_line_hu(
+                            para,
+                            paragraphs.get(para_index + 1),
+                            self.dpi,
+                        )
+                        .is_some()
+                        {
+                            return hwpunit_to_px(t.outer_margin_top as i32, self.dpi);
+                        }
                         original_hwpx_column_rowbreak_equal_outer_margin_hu(
                             !self.profile.get().hwp5_stored_pagination_layout(),
                             t,
@@ -16966,6 +16980,19 @@ impl LayoutEngine {
                 .saturating_sub(table.outer_margin_top as i32);
             (delta_hu > 0).then(|| hwpunit_to_px(delta_hu as i32, self.dpi))
         });
+        if is_current_tac {
+            if let Some(start) = para_start_y.get(&para_index) {
+                if let Some(distance) = paragraphs.get(para_index).and_then(|para| {
+                    crate::renderer::float_placement::offset_float_before_inline_line_hu(
+                        para,
+                        paragraphs.get(para_index + 1),
+                        self.dpi,
+                    )
+                }) {
+                    y_offset = y_offset.max(start + hwpunit_to_px(distance, self.dpi));
+                }
+            }
+        }
         // 머리 표 아래에 저장된 host 줄의 글자처럼 취급한 표는 조판과 같은 저장 줄 위끝에서 시작한다.
         // 앞 표의 pen 은 표의 바깥 아래 여백을 지나지 않는다.
         if is_current_tac
@@ -17617,7 +17644,6 @@ impl LayoutEngine {
                                     text_end_line,
                                     page_content.section_index,
                                     para_index,
-                                    *multi_col_width,
                                     Some(bin_data_content),
                                     wrap_anchors.get(&para_index),
                                     None,
@@ -18469,9 +18495,15 @@ impl LayoutEngine {
                             .filter(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
                             .count()
                             == 1;
-                        if single_tac && std::ptr::eq(seg, &para.line_segs[0]) {
+                        let seg_line =
+                            control_line_seg_index(para, control_index).filter(|&line| {
+                                para.line_segs
+                                    .get(line)
+                                    .is_some_and(|table_line| std::ptr::eq(table_line, seg))
+                            });
+                        if let Some(table_line) = seg_line.filter(|_| single_tac) {
                             if let Some(tail) =
-                                crate::renderer::tac_host_control_only_tail_hu(para, 0)
+                                crate::renderer::tac_host_control_only_tail_hu(para, table_line)
                             {
                                 y_offset += hwpunit_to_px(tail, self.dpi);
                             }
@@ -18808,6 +18840,7 @@ impl LayoutEngine {
         straddle_page_bands: &[crate::renderer::pagination::StraddleCellCarry],
         fragment_row_heights: Option<&[f64]>,
         fragment_block_frames: &[(usize, usize)],
+        nested_row_trims: &[crate::renderer::pagination::NestedRowTrim],
         end_row_owns_stored_frame: bool,
         ctx: &ColumnItemCtx,
         mut y_offset: f64,
@@ -18949,7 +18982,6 @@ impl LayoutEngine {
                                     text_end_line,
                                     page_content.section_index,
                                     para_index,
-                                    *multi_col_width,
                                     Some(bin_data_content),
                                     wrap_anchors.get(&para_index),
                                     None,
@@ -18986,12 +19018,17 @@ impl LayoutEngine {
         let pt_mt = measured_tables
             .iter()
             .find(|mt| mt.para_index == para_index && mt.control_index == control_index);
-        let fragment_measurement = pt_mt.zip(fragment_row_heights).map(|(measured, rows)| {
-            let mut measured = measured.clone();
-            measured.row_heights = rows.to_vec();
-            measured.fragment_block_frames = fragment_block_frames.to_vec();
-            measured
-        });
+        let fragment_measurement = pt_mt
+            .filter(|_| fragment_row_heights.is_some() || !nested_row_trims.is_empty())
+            .map(|measured| {
+                let mut measured = measured.clone();
+                if let Some(rows) = fragment_row_heights {
+                    measured.row_heights = rows.to_vec();
+                    measured.fragment_block_frames = fragment_block_frames.to_vec();
+                }
+                measured.nested_row_trims = nested_row_trims.to_vec();
+                measured
+            });
         let pt_mt = fragment_measurement.as_ref().or(pt_mt);
         let repeat_fragment_outer_margin = computed_fragment_frame || paragraphs
             .get(para_index)
@@ -19170,7 +19207,6 @@ impl LayoutEngine {
                                 text_end_line,
                                 page_content.section_index,
                                 para_index,
-                                *multi_col_width,
                                 Some(bin_data_content),
                                 wrap_anchors.get(&para_index),
                                 None,
@@ -19994,6 +20030,7 @@ impl LayoutEngine {
                                 force_source_start_cut: false,
                                 preserve_source_cut_origin: false,
                                 terminal: false,
+                                row_growth: Vec::new(),
                                 recursive_cut: None,
                             });
                         self.layout_table(

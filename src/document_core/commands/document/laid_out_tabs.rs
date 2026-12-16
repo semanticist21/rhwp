@@ -139,7 +139,7 @@ impl DocumentCore {
             if !in_body && !in_header_footer {
                 continue;
             }
-            let Ok(tree) = self.build_page_tree_cached(page) else {
+            let Ok(tree) = self.shared_page_tree_cached(page) else {
                 continue;
             };
             collect_tab_widths(&tree.root, sec, &content.footnotes, self.dpi, &mut found);
