@@ -1370,6 +1370,19 @@ impl DocumentCore {
         Ok((master, host, path, lists))
     }
 
+    /// 주소의 마지막 문단 목록과 그 안에서의 문단 번호. 머리말·꼬리말과 셀도 같은 주소로 찾는다.
+    pub(crate) fn paragraphs_at_place(
+        &self,
+        place: &BookmarkPlace,
+    ) -> Result<(&[Paragraph], usize), HwpError> {
+        let (_, host, path, lists) = self.place_lists(place)?;
+        let index = path.last().map_or(host, |entry| entry.2);
+        let (paragraphs, _) = lists
+            .last()
+            .ok_or_else(|| invalid("주소의 문단 목록을 찾을 수 없음"))?;
+        Ok((paragraphs, index))
+    }
+
     /// `findNearestControlAt`: 주소 문단(`getBookmarks`의 `place` 꼴)의 글자 자리에서 앞(`forward`면 뒤)으로
     /// 가장 가까운 표·그림·도형·수식·필드·책갈피를 찾는다.
     ///

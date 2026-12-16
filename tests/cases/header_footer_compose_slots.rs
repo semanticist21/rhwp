@@ -79,6 +79,25 @@ fn header_click_after_trailing_ruby_lands_on_paragraph_end() {
 }
 
 #[test]
+fn replacing_text_keeps_it_between_adjacent_header_objects() {
+    let mut doc = header_ending_with_compose_controls();
+    for (end, text) in [(4, "A"), (5, "B")] {
+        doc.replace_range_in_header_footer_native(0, true, 0, 0, 4, 0, end, text)
+            .unwrap();
+        let p = doc.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .find_map(|control| match control {
+                rhwp::model::control::Control::Header(h) => h.paragraphs.first(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(p.text, format!("머리글{text}"));
+        assert_eq!(p.control_text_positions(), [3, 4]);
+    }
+}
+
+#[test]
 fn header_range_replace_counts_objects_like_the_caret() {
     // 머리글●○: 선택 자리는 캐럿·선택 상자처럼 개체도 한 칸으로 센다.
     let cases = [

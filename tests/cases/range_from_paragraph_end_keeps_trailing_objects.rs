@@ -148,6 +148,37 @@ fn float_between(kind: char) -> DocumentCore {
     core
 }
 
+#[test]
+fn copying_a_textless_table_at_the_end_keeps_the_section_header_only_once() {
+    for (is_header, end) in [(true, 0), (false, 0), (true, 1), (false, 1)] {
+        let mut core = paragraphs(if end == 0 { &[""] } else { &["앞", ""] });
+        core.create_header_footer_native(0, is_header, 0).unwrap();
+        core.create_table_native(0, end, 0, 1, 1).unwrap();
+        core.copy_selection_native(0, 0, 0, end, 0).unwrap();
+        core.paste_internal_native(0, end + 1, 0).unwrap();
+        let check = |doc: &DocumentCore| {
+            let list: serde_json::Value =
+                serde_json::from_str(&doc.get_header_footer_list_native(0, is_header, 0).unwrap())
+                    .unwrap();
+            assert_eq!(list["items"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                layout(doc.document())
+                    .iter()
+                    .map(|(_, kinds)| kinds.as_str())
+                    .collect::<String>(),
+                "TT"
+            );
+        };
+        check(&core);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
 /// 떠 있는 표만 든 첫 문단 | "xyz"
 fn table_first() -> DocumentCore {
     let mut core = paragraphs(&[""]);
@@ -428,6 +459,91 @@ fn adjacent_tables(inline: &[bool]) -> DocumentCore {
         expected(&[("앞", ""), ("", &"T".repeat(inline.len())), ("뒤", "")])
     );
     core
+}
+
+#[test]
+fn inserting_a_table_keeps_bookmarks_with_the_following_text() {
+    let mut core = paragraphs(&["앞끝"]);
+    core.add_bookmark_native(0, 0, 2, "뒤").unwrap();
+    core.create_table_native(0, 0, 1, 1, 1).unwrap();
+    let check = |doc: &DocumentCore| {
+        let tail = doc.document().sections[0].paragraphs.last().unwrap();
+        assert_eq!(tail.text, "끝");
+        assert!(matches!(tail.controls.as_slice(), [Control::Bookmark(mark)] if mark.name == "뒤"));
+        assert_eq!(tail.control_text_positions(), vec![1]);
+    };
+    check(&core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+#[test]
+fn ordinary_cut_keeps_only_the_original_bookmark_after_an_equation() {
+    let mut core = paragraphs(&["앞", "", "뒤"]);
+    core.insert_equation_native(0, 1, 0, "x", 1000, 0).unwrap();
+    core.add_bookmark_native(0, 1, 0, "표시").unwrap();
+    core.copy_selection_logical_native(0, 1, 0, 1, 1).unwrap();
+    core.delete_range_logical_native(0, 1, 0, 1, 1).unwrap();
+    core.paste_internal_native(0, 2, 0).unwrap();
+    let paras = &core.document().sections[0].paragraphs;
+    assert!(matches!(
+        paras[1].controls.as_slice(),
+        [Control::Bookmark(_)]
+    ));
+    assert!(matches!(
+        paras[2].controls.as_slice(),
+        [Control::Equation(_)]
+    ));
+}
+
+#[test]
+fn table_insertion_keeps_the_bookmark_behind_the_inline_equation() {
+    let mut core = paragraphs(&["앞끝"]);
+    core.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+    core.add_bookmark_native(0, 0, 1, "뒤").unwrap();
+    core.create_table_native(0, 0, 1, 1, 1).unwrap();
+    let check = |doc: &DocumentCore| {
+        let tail = doc.document().sections[0].paragraphs.last().unwrap();
+        assert_eq!(tail.text, "끝");
+        assert!(
+            matches!(tail.controls.as_slice(), [Control::Equation(_),Control::Bookmark(mark)] if mark.name == "뒤")
+        );
+    };
+    check(&core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check(&DocumentCore::from_bytes(&bytes).unwrap());
+    }
+}
+
+#[test]
+fn copying_an_equation_only_paragraph_keeps_its_trailing_bookmark() {
+    let mut core = paragraphs(&["앞", "", "뒤"]);
+    core.insert_equation_native(0, 1, 0, "x", 1000, 0).unwrap();
+    core.add_bookmark_native(0, 1, 0, "표시").unwrap();
+    let check = |doc: &DocumentCore, index: usize| {
+        let para = &doc.document().sections[0].paragraphs[index];
+        assert!(
+            matches!(para.controls.as_slice(), [Control::Equation(_), Control::Bookmark(mark)] if mark.name == "표시")
+        );
+    };
+    check(&core, 1);
+    let place = rhwp::document_core::queries::BookmarkPlace {
+        section: 0,
+        para: 1,
+        cell_path: vec![],
+        header_footer: None,
+    };
+    core.copy_selection_for_table_native(&place, 0, 1, 1)
+        .unwrap();
+    core.paste_internal_native(0, 2, 0).unwrap();
+    check(&core, 2);
 }
 
 #[test]

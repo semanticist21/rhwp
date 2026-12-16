@@ -1,8 +1,6 @@
 //! 머리말/꼬리말 생성·조회·텍스트 편집 관련 native 메서드
 
-use super::clipboard::{
-    clip_paragraph_text_range_for_clipboard, strip_structural_controls_for_text_clipboard,
-};
+use super::clipboard::{clip_paragraph_caret_range_for_clipboard, ALL_OBJECTS};
 use super::formatting::{
     char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta,
 };
@@ -12,8 +10,7 @@ use crate::document_core::helpers::{
     navigable_text_len, parse_char_shape_mods, parse_json_i16_array, parse_para_shape_mods,
 };
 use crate::document_core::{
-    header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, ClipboardData,
-    DocumentCore,
+    header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, DocumentCore,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -340,6 +337,34 @@ impl DocumentCore {
         }
     }
 
+    fn active_hf_field_control(
+        &self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: u8,
+        hf_para_idx: usize,
+    ) -> Option<usize> {
+        // 바탕쪽이 아닌 머리말·꼬리말의 활성 누름틀 주소는 그 정의를 가진 본문 문단에서 시작한다.
+        master_page_slot(apply_to)
+            .is_none()
+            .then(|| {
+                self.find_header_footer_control(
+                    section_idx,
+                    is_header,
+                    header_footer_apply_from_u8(apply_to),
+                )
+            })
+            .flatten()
+            .and_then(|(host, control)| {
+                super::text_editing::active_field_control(
+                    self.active_field.as_ref(),
+                    section_idx,
+                    host,
+                    Some(&[(control, 0, hf_para_idx)]),
+                )
+            })
+    }
+
     /// 머리말/꼬리말 내 텍스트 삽입
     pub fn insert_text_in_header_footer_native(
         &mut self,
@@ -358,25 +383,7 @@ impl DocumentCore {
             )));
         }
 
-        // 바탕쪽이 아닌 머리말·꼬리말의 활성 누름틀 주소는 그 정의를 가진 본문 문단에서 시작한다.
-        let active = master_page_slot(apply_to)
-            .is_none()
-            .then(|| {
-                self.find_header_footer_control(
-                    section_idx,
-                    is_header,
-                    header_footer_apply_from_u8(apply_to),
-                )
-            })
-            .flatten()
-            .and_then(|(host, control)| {
-                super::text_editing::active_field_control(
-                    self.active_field.as_ref(),
-                    section_idx,
-                    host,
-                    Some(&[(control, 0, hf_para_idx)]),
-                )
-            });
+        let active = self.active_hf_field_control(section_idx, is_header, apply_to, hf_para_idx);
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         let new_chars_count = text.chars().count();
         let inserted_at =
@@ -667,17 +674,47 @@ impl DocumentCore {
             }
         }
 
+        let active = self.active_hf_field_control(section_idx, is_header, apply_to, start_para);
         let normalized = replacement_text.replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let (cursor_para, cursor_offset);
         {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
 
+            // 지우거나 나눌 때 컨트롤 번호가 달라져도 같은 누름틀에만 이어 붙인다.
+            let active_id =
+                active.and_then(|index| match paragraphs[start_para].controls.get(index) {
+                    Some(Control::Field(field)) => Some(field.field_id),
+                    _ => None,
+                });
             // 본문·칸 논리 지우기와 같은 경계로 지운다. 글이 있는 문단의 논리 끝에서 시작한 범위는
             // 그 끝 개체를 남기고 거기서 끝난 범위는 담으며, 개체만 든 빈 문단의 0은 개체 앞이다.
-            if (start_para, start_offset) != (end_para, end_offset) {
-                let start = logical_boundary(&paragraphs[start_para], start_offset);
-                let end = logical_boundary(&paragraphs[end_para], end_offset);
+            let collapsed = (start_para, start_offset) == (end_para, end_offset);
+            let start = logical_boundary(&paragraphs[start_para], start_offset);
+            let end = logical_boundary(&paragraphs[end_para], end_offset);
+            // 지우면 앞뒤 개체가 한 자리에 모인다. 뒤쪽 첫 개체를 문단 끝에서부터 세어 둔다.
+            let last = &mut paragraphs[end_para];
+            let following = if normalized.is_empty() || (!collapsed && end.1 == ALL_OBJECTS) {
+                None
+            } else {
+                last.controls
+                    .iter()
+                    .zip(last.logical_control_positions())
+                    .position(|(control, at)| {
+                        at == end_offset && Paragraph::is_split_movable_control(control)
+                    })
+                    .map(|index| last.controls.len() - index)
+            };
+            let suffix = if lines.len() == 1 || (!collapsed && end.1 == ALL_OBJECTS) {
+                None
+            } else if let Some(count) = following {
+                // 첫 개체의 저장 위치에서 나눠 그 뒤의 숨은 설명 등 고정 부호도 순서대로 옮긴다.
+                let pos = last.control_utf16_positions()[last.controls.len() - count];
+                Some(last.split_at_stream(pos))
+            } else {
+                Some(last.split_at(end_offset))
+            };
+            if !collapsed {
                 delete_logical_cell_range(
                     paragraphs,
                     start_para,
@@ -688,24 +725,43 @@ impl DocumentCore {
                 );
             }
 
-            // 새 글은 남은 글과 개체 뒤에 넣는다.
-            let (text_offset, after_object) =
-                logical_to_text_offset(&paragraphs[start_para], start_offset);
-            paragraphs[start_para].insert_text_at_caret(text_offset, lines[0], after_object);
-            let mut result_para = start_para;
-            let first_end = start_offset + lines[0].chars().count();
-            if lines.len() == 1 {
-                cursor_offset = first_end;
+            let paragraph = &mut paragraphs[start_para];
+            let (text_offset, after_object) = logical_to_text_offset(paragraph, start_offset);
+            // 한 줄이면 문단을 나누지 않아 누름틀 안에 든 개체 앞에 붙여도 필드가 이어진다.
+            if let Some(index) = following
+                .filter(|_| lines.len() == 1)
+                .and_then(|count| paragraph.controls.len().checked_sub(count))
+            {
+                paragraph.insert_text_before_control(text_offset, lines[0], index);
             } else {
-                // 선택 뒤 글과 개체는 마지막 줄 문단으로 옮긴다.
-                let suffix = paragraphs[start_para].split_at(first_end);
-                for line in lines.iter().skip(1) {
-                    let mut next = Paragraph::new_empty_like(&paragraphs[result_para]);
-                    next.insert_text_at(0, line);
-                    result_para += 1;
-                    paragraphs.insert(result_para, next);
-                }
-                cursor_offset = lines.last().map(|line| line.chars().count()).unwrap_or(0);
+                let active = active_id.and_then(|id| {
+                    paragraph
+                        .controls
+                        .iter()
+                        .position(|c| matches!(c, Control::Field(field) if field.field_id == id))
+                });
+                // 활성 누름틀이 없으면 이 자리에 남은 첫 빈 누름틀에 넣는다.
+                super::text_editing::insert_area_text(
+                    paragraph,
+                    text_offset,
+                    lines[0],
+                    active,
+                    after_object,
+                );
+            }
+            let mut result_para = start_para;
+            for line in lines.iter().skip(1) {
+                let mut next = Paragraph::new_empty_like(&paragraphs[result_para]);
+                next.insert_text_at(0, line);
+                result_para += 1;
+                paragraphs.insert(result_para, next);
+            }
+            cursor_offset = if lines.len() == 1 {
+                start_offset + lines[0].chars().count()
+            } else {
+                lines.last().unwrap().chars().count()
+            };
+            if let Some(suffix) = suffix {
                 paragraphs[result_para].merge_from(&suffix);
             }
             cursor_para = result_para;
@@ -757,7 +813,7 @@ impl DocumentCore {
             ));
         }
 
-        let mut clip_paragraphs = {
+        let clip_paragraphs = {
             let paragraphs = self.get_hf_paragraphs_ref(section_idx, is_header, apply_to)?;
             if start_hf_para_idx >= paragraphs.len() || end_hf_para_idx >= paragraphs.len() {
                 return Err(HwpError::RenderError(format!(
@@ -767,60 +823,33 @@ impl DocumentCore {
                     paragraphs.len()
                 )));
             }
-            let start_len = paragraphs[start_hf_para_idx].text.chars().count();
-            let end_len = paragraphs[end_hf_para_idx].text.chars().count();
-            if start_char_offset > start_len || end_char_offset > end_len {
+            let first = &paragraphs[start_hf_para_idx];
+            let last = &paragraphs[end_hf_para_idx];
+            if start_char_offset > navigable_text_len(first)
+                || end_char_offset > navigable_text_len(last)
+            {
                 return Err(HwpError::RenderError(
                     "머리말/꼬리말 문자 범위 초과".to_string(),
                 ));
             }
 
-            let mut selected = Vec::new();
+            // 오려 둔 개체가 두 번 남지 않도록 지우기와 같은 논리 경계를 쓴다.
+            let start = logical_boundary(first, start_char_offset);
+            let end = logical_boundary(last, end_char_offset);
             if start_hf_para_idx == end_hf_para_idx {
-                selected.push(clip_paragraph_text_range_for_clipboard(
-                    &paragraphs[start_hf_para_idx],
-                    start_char_offset,
-                    end_char_offset,
-                ));
+                vec![clip_paragraph_caret_range_for_clipboard(first, start, end)]
             } else {
-                selected.push(clip_paragraph_text_range_for_clipboard(
-                    &paragraphs[start_hf_para_idx],
-                    start_char_offset,
-                    start_len,
-                ));
-                selected.extend(
-                    paragraphs[(start_hf_para_idx + 1)..end_hf_para_idx]
-                        .iter()
-                        .cloned(),
-                );
-                selected.push(clip_paragraph_text_range_for_clipboard(
-                    &paragraphs[end_hf_para_idx],
-                    0,
-                    end_char_offset,
-                ));
+                let mut selected = vec![clip_paragraph_caret_range_for_clipboard(
+                    first,
+                    start,
+                    (first.text.chars().count(), ALL_OBJECTS),
+                )];
+                selected.extend_from_slice(&paragraphs[(start_hf_para_idx + 1)..end_hf_para_idx]);
+                selected.push(clip_paragraph_caret_range_for_clipboard(last, (0, 0), end));
+                selected
             }
-            selected
         };
-
-        for paragraph in &mut clip_paragraphs {
-            strip_structural_controls_for_text_clipboard(paragraph);
-        }
-        let plain_text = clip_paragraphs
-            .iter()
-            .map(|paragraph| paragraph.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let escaped = super::super::helpers::json_escape(&plain_text);
-        self.clipboard = Some(ClipboardData {
-            paragraphs: clip_paragraphs,
-            plain_text,
-            copied_table_text_reflowed: false,
-            from_other_document: false,
-        });
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"text\":\"{}\"",
-            escaped
-        )))
+        Ok(self.store_clipboard(clip_paragraphs))
     }
 
     /// 머리말/꼬리말 캐럿 위치의 글자 속성을 조회한다.

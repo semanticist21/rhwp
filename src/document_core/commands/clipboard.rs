@@ -326,7 +326,7 @@ fn caret_text_offset(para: &Paragraph, logical: usize) -> Result<(usize, bool), 
     Ok(logical_to_text_offset(para, logical))
 }
 
-pub(super) fn clip_paragraph_text_range_for_clipboard(
+fn clip_paragraph_text_range_for_clipboard(
     source: &Paragraph,
     start_char_offset: usize,
     end_char_offset: usize,
@@ -340,10 +340,32 @@ pub(super) fn clip_paragraph_text_range_for_clipboard(
     )
 }
 
+/// 표로 옮길 때는 글 없는 문단의 개체 뒤에 달린 책갈피도 함께 옮긴다.
+/// 일반 오려 두기는 그 책갈피를 제자리에 두므로 복사본에 다시 담지 않는다.
+fn clip_selection(
+    source: &Paragraph,
+    start: (usize, usize),
+    end: (usize, usize),
+    for_table: bool,
+) -> Paragraph {
+    if for_table
+        && source.text.is_empty()
+        && start == (0, 0)
+        && end == (0, ALL_OBJECTS)
+        && source
+            .controls
+            .iter()
+            .any(|c| matches!(c, Control::Bookmark(_)))
+    {
+        return source.clone();
+    }
+    clip_paragraph_caret_range_for_clipboard(source, start, end)
+}
+
 /// [#7444] 캐럿 경계 `(글자 위치, 그 자리에서 지나온 개체 수)` 로 문단을 자른다.
 /// 시작 앞에 지나온 개체는 빼고, 끝 앞에 지나온 개체는 담는다. 맞붙은 개체 사이 경계도
 /// 그 사이에서 자른다(한/글 12.30: 두 각주 사이에서 시작한 선택은 뒤 각주만 담는다).
-fn clip_paragraph_caret_range_for_clipboard(
+pub(super) fn clip_paragraph_caret_range_for_clipboard(
     source: &Paragraph,
     (start_char_offset, start_passed): (usize, usize),
     (end_char_offset, end_passed): (usize, usize),
@@ -537,6 +559,7 @@ impl DocumentCore {
             (start_char_offset, 0),
             end_para_idx,
             (end_char_offset, passed_objects(end_after_control)),
+            false,
         )
     }
 
@@ -552,6 +575,76 @@ impl DocumentCore {
         start_logical: usize,
         end_para_idx: usize,
         end_logical: usize,
+    ) -> Result<String, HwpError> {
+        self.copy_logical_range(
+            section_idx,
+            start_para_idx,
+            start_logical,
+            end_para_idx,
+            end_logical,
+            false,
+        )
+    }
+
+    /// 표로 옮기는 범위. 셀은 글자 자리로 문단을 복사하고, 본문과 머리말·꼬리말은 논리 캐럿을 쓴다.
+    pub fn copy_selection_for_table_native(
+        &mut self,
+        place: &crate::document_core::queries::BookmarkPlace,
+        start: usize,
+        last: usize,
+        end: usize,
+    ) -> Result<String, HwpError> {
+        let cell = !place.cell_path.is_empty();
+        if !cell && place.header_footer.is_none() {
+            return self.copy_logical_range(place.section, place.para, start, last, end, true);
+        }
+        let (list, first) = self.paragraphs_at_place(place)?;
+        let range_error = || HwpError::RenderError("표로 옮길 범위가 올바르지 않습니다".into());
+        if first > last || last >= list.len() || (first == last && start > end) {
+            return Err(range_error());
+        }
+        let mut selected = Vec::new();
+        for (index, para) in list.iter().enumerate().take(last + 1).skip(first) {
+            if index != first && index != last {
+                selected.push(para.clone());
+                continue;
+            }
+            let text_len = para.text.chars().count();
+            let length = if cell {
+                text_len
+            } else {
+                logical_paragraph_length(para)
+            };
+            let from = if index == first { start } else { 0 };
+            let to = if index == last { end } else { length };
+            if from > length || to > length {
+                return Err(range_error());
+            }
+            let left = if cell {
+                (from, 0)
+            } else {
+                logical_boundary(para, from)
+            };
+            let right = if index != last {
+                (text_len, ALL_OBJECTS)
+            } else if cell {
+                (to, passed_objects(to == text_len))
+            } else {
+                logical_boundary(para, to)
+            };
+            selected.push(clip_selection(para, left, right, true));
+        }
+        Ok(self.store_clipboard(selected))
+    }
+
+    fn copy_logical_range(
+        &mut self,
+        section_idx: usize,
+        start_para_idx: usize,
+        start_logical: usize,
+        end_para_idx: usize,
+        end_logical: usize,
+        for_table: bool,
     ) -> Result<String, HwpError> {
         let para = |para_idx: usize| {
             self.document
@@ -623,10 +716,11 @@ impl DocumentCore {
                     } else {
                         (paragraph.text.chars().count(), ALL_OBJECTS)
                     };
-                    selected.push(clip_paragraph_caret_range_for_clipboard(
+                    selected.push(clip_selection(
                         paragraph,
                         logical_boundary(paragraph, from),
                         end,
+                        for_table,
                     ));
                 }
             }
@@ -637,7 +731,14 @@ impl DocumentCore {
         let start =
             para(start_para_idx).map_or((start_logical, 0), |p| logical_boundary(p, start_logical));
         let end = para(end_para_idx).map_or((end_logical, 0), |p| logical_boundary(p, end_logical));
-        self.copy_selection_range(section_idx, start_para_idx, start, end_para_idx, end)
+        self.copy_selection_range(
+            section_idx,
+            start_para_idx,
+            start,
+            end_para_idx,
+            end,
+            for_table,
+        )
     }
 
     fn copy_selection_range(
@@ -647,6 +748,7 @@ impl DocumentCore {
         start: (usize, usize),
         end_para_idx: usize,
         end: (usize, usize),
+        for_table: bool,
     ) -> Result<String, HwpError> {
         // 인덱스 범위 검증
         if section_idx >= self.document.sections.len() {
@@ -674,19 +776,21 @@ impl DocumentCore {
 
         if start_para_idx == end_para_idx {
             // 단일 문단 내 선택
-            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
+            clip_paragraphs.push(clip_selection(
                 &section.paragraphs[start_para_idx],
                 start,
                 end,
+                for_table,
             ));
         } else {
             // 다중 문단 선택
             // 첫 번째 문단: start_offset부터 끝까지
             let first_text_len = section.paragraphs[start_para_idx].text.chars().count();
-            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
+            clip_paragraphs.push(clip_selection(
                 &section.paragraphs[start_para_idx],
                 start,
                 (first_text_len, ALL_OBJECTS),
+                for_table,
             ));
 
             // 중간 문단: 전체 복사
@@ -695,17 +799,34 @@ impl DocumentCore {
             }
 
             // 마지막 문단: 처음부터 end_offset까지
-            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
+            clip_paragraphs.push(clip_selection(
                 &section.paragraphs[end_para_idx],
                 (0, 0),
                 end,
+                for_table,
             ));
         }
 
+        // 떠 있는 개체뿐인 끝 문단까지 오려도 양 끝 문단의 머리말·꼬리말은 원래 구역에 남는다.
+        // 두 벌이 되지 않게 양 끝의 정의만 뺀다. 중간 문단은 통째로 옮긴다.
+        if end == (0, ALL_OBJECTS)
+            && logical_paragraph_length(&section.paragraphs[end_para_idx]) == 0
+        {
+            for (index, para) in clip_paragraphs.iter_mut().enumerate() {
+                if index != 0 && index != end_para_idx - start_para_idx {
+                    continue;
+                }
+                for ci in (0..para.controls.len()).rev() {
+                    if matches!(para.controls[ci], Control::Header(_) | Control::Footer(_)) {
+                        para.remove_control(ci);
+                    }
+                }
+            }
+        }
         Ok(self.store_clipboard(clip_paragraphs))
     }
 
-    fn store_clipboard(&mut self, mut clip_paragraphs: Vec<Paragraph>) -> String {
+    pub(super) fn store_clipboard(&mut self, mut clip_paragraphs: Vec<Paragraph>) -> String {
         // 구조적 컨트롤(SectionDef, ColumnDef 등) 제거 — 텍스트 복사에 불필요
         for para in &mut clip_paragraphs {
             strip_structural_controls_for_text_clipboard(para);

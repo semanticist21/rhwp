@@ -13993,6 +13993,24 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 글을 표로 바꿀 때 문단째 옮기는 개체 뒤의 책갈피를 보존한다.
+    #[wasm_bindgen(js_name = copySelectionForTable)]
+    pub fn copy_selection_for_table(
+        &mut self,
+        place_json: &str,
+        start_offset: u32,
+        end_para_idx: u32,
+        end_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.copy_selection_for_table_native(
+            &crate::document_core::queries::parse_bookmark_place(place_json)?,
+            start_offset as usize,
+            end_para_idx as usize,
+            end_offset as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 표 셀 내부 선택 영역을 내부 클립보드에 복사한다.
     #[wasm_bindgen(js_name = copySelectionInCell)]
     pub fn copy_selection_in_cell(

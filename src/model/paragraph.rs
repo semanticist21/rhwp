@@ -615,6 +615,13 @@ fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
     ))
 }
 
+enum ParagraphSplit {
+    Ordinary,
+    Enter,
+    InsertTable,
+    Stream(u32),
+}
+
 impl Paragraph {
     /// 재구성된 본문 축에서 단일 표가 저장 줄의 물리 상자 전체를 소유한다.
     pub(crate) fn rebased_single_table_row(&self) -> bool {
@@ -2064,7 +2071,7 @@ impl Paragraph {
         new_text: &str,
         after_inline_control: bool,
     ) -> usize {
-        self.insert_text_at_slot(char_offset, new_text, after_inline_control, 0)
+        self.insert_text_at_slot(char_offset, new_text, after_inline_control, 0, None)
     }
 
     /// 한 글자 자리에 맞붙은 논리 개체(각주·미주·글자처럼 취급한 개체·글자 겹침·덧말) 가운데
@@ -2076,7 +2083,17 @@ impl Paragraph {
         new_text: &str,
         objects_before: usize,
     ) -> usize {
-        self.insert_text_at_slot(char_offset, new_text, false, objects_before)
+        self.insert_text_at_slot(char_offset, new_text, false, objects_before, None)
+    }
+
+    /// 한 자리에 겹친 떠 있는 개체도 구별해, 지정한 개체 바로 앞에 글을 넣는다.
+    pub(crate) fn insert_text_before_control(
+        &mut self,
+        char_offset: usize,
+        new_text: &str,
+        control: usize,
+    ) -> usize {
+        self.insert_text_at_slot(char_offset, new_text, false, 0, Some(control))
     }
 
     fn insert_text_at_slot(
@@ -2085,6 +2102,7 @@ impl Paragraph {
         new_text: &str,
         after_inline_control: bool,
         objects_before: usize,
+        before_control: Option<usize>,
     ) -> usize {
         if new_text.is_empty() {
             return char_offset.min(self.text.chars().count());
@@ -2134,7 +2152,13 @@ impl Paragraph {
         let before_trailing_number = trailing_number
             .is_some_and(|ci| control_positions.get(ci) == Some(&effective_char_offset));
         // (같은 자리에서 앞선 컨트롤 수, 글을 앞에 넣을 컨트롤 번호) — devel의 개체 번호 짝.
-        let inline_object = if objects_before > 0 {
+        let inline_object = if let Some(target) = before_control {
+            same_position
+                .clone()
+                .enumerate()
+                .find(|(_, (index, _))| *index == target)
+                .map(|(preceding, (index, _))| (preceding, index))
+        } else if objects_before > 0 {
             // 맞붙은 논리 개체 사이: 앞 개체들 다음, 그다음 논리 개체 바로 앞.
             same_position
                 .clone()
@@ -2518,13 +2542,13 @@ impl Paragraph {
             // after its markers, so the memo must not swallow it.
             let is_caret_memo = fr.start_char_idx == fr.end_char_idx
                 && is_memo_control(self.controls.get(fr.control_idx));
-            // The text is before the object and therefore before a memo that opens
-            // after that object in the same gap. Both memo boundaries must move.
-            let before_memo = fr.start_char_idx == char_offset
+            // 지정한 개체 뒤에서 여는 필드는 같은 글자 자리라도 새 글을 품지 않는다.
+            // 개체를 따로 지정하지 않은 입력에서도 메모는 양쪽 경계를 함께 옮긴다.
+            let before_field = fr.start_char_idx == char_offset
                 && before_object.is_some_and(|(_, index)| index < fr.control_idx)
-                && is_memo_control(self.controls.get(fr.control_idx));
+                && (before_control.is_some() || is_memo_control(self.controls.get(fr.control_idx)));
             if fr.start_char_idx > char_offset
-                || before_memo
+                || before_field
                 || (outside
                     && fr.start_char_idx == char_offset
                     && fr.start_char_idx < fr.end_char_idx)
@@ -2532,7 +2556,8 @@ impl Paragraph {
                 fr.start_char_idx += inserted_len;
             }
             if fr.end_char_idx > char_offset
-                || (fr.end_char_idx == char_offset && (before_memo || (!outside && !is_caret_memo)))
+                || (fr.end_char_idx == char_offset
+                    && (before_field || (!outside && !is_caret_memo)))
             {
                 fr.end_char_idx += inserted_len;
             }
@@ -2846,16 +2871,33 @@ impl Paragraph {
     /// 모두 지운 블록 책갈피가 나누는 자리에 있으면 시작은 앞 문단 끝에 남기고 끝 표지만 새 문단 맨
     /// 앞으로 보내 블록이 문단 나누기를 품게 한다.
     pub fn split_at_with(&mut self, char_offset: usize, enter: bool) -> Paragraph {
-        self.split_inner(char_offset, enter, None)
+        self.split_inner(
+            char_offset,
+            if enter {
+                ParagraphSplit::Enter
+            } else {
+                ParagraphSplit::Ordinary
+            },
+        )
+    }
+
+    /// 표를 끼울 때 뒤에 남을 글의 책갈피도 그 글과 함께 보낸다. 경계의 떠 있는 개체는 기존 표 삽입 규칙을 따른다.
+    pub(crate) fn split_for_table(&mut self, char_offset: usize) -> Paragraph {
+        self.split_inner(char_offset, ParagraphSplit::InsertTable)
     }
 
     /// 저장 스트림의 UTF-16 자리에서 나눈다. 캐럿이 구분하지 못하는 떠 있는 개체와 구조 컨트롤 사이도
     /// 나누며, 컨트롤은 종류와 관계없이 자기 자리를 따라간다.
     pub(crate) fn split_at_stream(&mut self, pos: u32) -> Paragraph {
-        self.split_inner(0, false, Some(pos))
+        self.split_inner(0, ParagraphSplit::Stream(pos))
     }
 
-    fn split_inner(&mut self, char_offset: usize, enter: bool, stream: Option<u32>) -> Paragraph {
+    fn split_inner(&mut self, char_offset: usize, mode: ParagraphSplit) -> Paragraph {
+        let enter = matches!(mode, ParagraphSplit::Enter);
+        let stream = match mode {
+            ParagraphSplit::Stream(pos) => Some(pos),
+            _ => None,
+        };
         self.layout_object_projection = false;
         self.source_terminal_inline_shape_line = None;
         self.layout_float_band = false;
@@ -2960,9 +3002,13 @@ impl Paragraph {
                         })
                     // 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글과 함께 새 문단으로 가고, 나누는 자리의
                     // 책갈피는 앞 문단 끝에 남는다(2026-12-16 맥미니에서 Enter로 확인).
-                    || (enter
-                        && matches!(ctrl, Control::Bookmark(_))
-                        && text_positions.get(ci).is_some_and(|&at| at > split_pos))
+                    || (matches!(ctrl, Control::Bookmark(_))
+                        && match mode {
+                           // 표는 인라인 개체 사이에도 놓인다. 같은 글자 자리의 책갈피도 개체 앞뒤로 가른다.
+                           ParagraphSplit::InsertTable => at > char_offset,
+                           ParagraphSplit::Enter => text_positions.get(ci).is_some_and(|&at| at > split_pos),
+                           _ => false,
+                        })
                     // 다른 문단에서 끝나는 블록 책갈피의 시작은 놓인 글자 자리를 따라간다.
                     || (self.spanning_field_id(ci).is_some()
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
@@ -3225,7 +3271,10 @@ impl Paragraph {
                         ..Default::default()
                     });
                 }
-            } else if fr.start_char_idx >= split_pos {
+            } else if fr.start_char_idx >= split_pos
+                && moves.get(fr.control_idx).copied().unwrap_or(true)
+            {
+                // 같은 글자 자리 안에서 나눈 경우 필드 시작 부호와 범위를 같은 쪽에 남긴다.
                 // 완전히 새 문단 쪽 → 인덱스 조정 후 이관 (control_idx는 5-2에서 리매핑)
                 new_field_ranges.push(FieldRange {
                     start_char_idx: fr.start_char_idx - split_pos,

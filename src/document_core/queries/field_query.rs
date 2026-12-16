@@ -2993,6 +2993,8 @@ pub struct FieldTarget {
     /// 바탕쪽 안 필드면 구역의 바탕쪽 번호(머리말·꼬리말 편집 API의 `applyTo - 16`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub master: Option<usize>,
+    /// 같은 글자 자리에 여러 필드가 있어도 각 필드를 가리는 문단 안 컨트롤 번호.
+    pub control_index: usize,
     pub field_id: u32,
     pub field_type: &'static str,
     pub command: String,
@@ -3018,6 +3020,7 @@ fn collect_field_targets(
                 para,
                 cell_path: path.clone(),
                 master: None,
+                control_index: range.control_idx,
                 field_id: field.field_id,
                 field_type: field.field_type_str(),
                 command: field.command.clone(),
