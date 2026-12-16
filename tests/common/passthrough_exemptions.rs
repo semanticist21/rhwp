@@ -652,6 +652,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/clipboard.rs",
+        "copy_selection_for_table_native",
+        Exempt::SessionState,
+        "표로 옮길 문단을 복제해 `store_clipboard`로 `self.clipboard`에만 기록한다.",
+    ),
+    (
+        "commands/clipboard.rs",
         "copy_selection_in_cell_native",
         Exempt::SessionState,
         "복사 — 읽기 후 `self.clipboard` 에만 기록.",

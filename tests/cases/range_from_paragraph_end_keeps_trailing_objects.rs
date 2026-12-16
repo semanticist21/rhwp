@@ -542,6 +542,7 @@ fn copying_an_equation_only_paragraph_keeps_its_trailing_bookmark() {
     };
     core.copy_selection_for_table_native(&place, 0, 1, 1)
         .unwrap();
+    check(&core, 1);
     core.paste_internal_native(0, 2, 0).unwrap();
     check(&core, 2);
 }
