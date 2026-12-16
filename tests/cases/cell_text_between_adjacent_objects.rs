@@ -89,3 +89,49 @@ fn typing_beside_adjacent_rubies_in_a_cell_keeps_sides() {
         assert_eq!(state(&doc), (text.into(), positions), "{offset}");
     }
 }
+
+#[test]
+fn composing_between_rubies_keeps_the_following_ruby_after_each_edit() {
+    for with_field in [false, true] {
+        let mut doc = two_rubies();
+        let (pi, at) = path(&doc);
+        if with_field {
+            doc.insert_click_here_field_by_path_api(0, pi, &at, 2, "입력", "", "끝", true)
+                .unwrap();
+        }
+        for (old_len, text) in [
+            (0, "ㄱ"),
+            (1, "글"),
+            (1, "글🦦"),
+            (2, "한"),
+            (1, ""),
+            (0, "다"),
+        ] {
+            let result = doc
+                .replace_text_at_cell_caret_by_path(0, pi, &at, 2, old_len, text)
+                .unwrap();
+            let len = text.chars().count();
+            assert!(
+                result.contains(&format!(r#""charOffset":{}"#, 2 + len)),
+                "{result}"
+            );
+            let check = |d: &HwpDocument| {
+                let expected = (format!("앞{text}뒤"), vec![1, 1 + len]);
+                assert_eq!(state(d), expected, "누름틀={with_field}");
+                if with_field {
+                    let fields = &table(d).2.field_ranges;
+                    assert_eq!(fields.len(), 1);
+                    assert_eq!(fields[0].start_char_idx, 2 + len);
+                    assert_eq!(fields[0].end_char_idx, 2 + len);
+                }
+            };
+            check(&doc);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                check(&HwpDocument::from_bytes(&bytes).unwrap());
+            }
+        }
+    }
+}

@@ -1784,6 +1784,13 @@ fn replace_paragraph_text(
         para.invalidate_layout_inputs();
         return deleted;
     }
+    // 조합 글을 지우면 뒤쪽 개체가 앞쪽 개체와 같은 자리에 모인다.
+    // 지우기 전에 지나온 개체까지만 건너뛰어야 다음 음절도 두 개체 사이에 남는다.
+    let objects_before = if after_inline_control && delete_count > 0 && !text.is_empty() {
+        logical_objects_at(para, char_offset)
+    } else {
+        0
+    };
     let deleted = if delete_count > 0 {
         if text.is_empty() {
             crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
@@ -1797,7 +1804,12 @@ fn replace_paragraph_text(
     } else {
         0
     };
-    let inserted_at = para.insert_text_at_caret(char_offset, text, after_inline_control);
+    let inserted_at =
+        if objects_before > 0 && objects_before < logical_objects_at(para, char_offset) {
+            para.insert_text_between_objects(char_offset, text, objects_before)
+        } else {
+            para.insert_text_at_caret(char_offset, text, after_inline_control)
+        };
     para.regrow_replaced_memos(&replaced_memos, inserted_at, text.chars().count());
     // 본문·셀·중첩 셀이 공유하는 실제 입력 편집 경계다. 줄 구성 자체나
     // Undo의 원본 메타 복원과 구분해, 옛 줄의 탭 전진을 다시 수용하지 않는다.
@@ -2008,6 +2020,14 @@ pub(super) fn insert_area_text(
     inserted_at
 }
 
+/// 논리 캐럿 바로 뒤에 있는 개체. 같은 글자 자리에 여러 개체가 있어도 개체 번호로 구별한다.
+fn inline_control_at_caret(para: &Paragraph, offset: usize) -> Option<usize> {
+    para.controls
+        .iter()
+        .zip(para.logical_control_positions())
+        .position(|(ctrl, slot)| slot == offset && ctrl.is_logical_inline())
+}
+
 /// 서식 글도 일반 입력과 같은 활성 누름틀·개체 앞뒤 소속으로 넣는다.
 pub(super) fn insert_body_text_with_field_affinity(
     para: &mut Paragraph,
@@ -2024,13 +2044,9 @@ pub(super) fn insert_body_text_with_field_affinity(
     let after = logical
         .is_some_and(|offset| super::super::helpers::logical_to_text_offset(para, offset).1)
         || is_trailing_topbottom_table_end(para, char_offset);
-    // A text offset and a before/after flag cannot address the gap between two objects.
-    let next_control = logical.filter(|_| after).and_then(|offset| {
-        para.controls
-            .iter()
-            .zip(para.logical_control_positions())
-            .position(|(ctrl, slot)| slot == offset && ctrl.is_logical_inline())
-    });
+    let next_control = logical
+        .filter(|_| after)
+        .and_then(|offset| inline_control_at_caret(para, offset));
     if next_control.is_some() {
         para.replace_text_at_control_boundary(
             char_offset,
@@ -8612,15 +8628,28 @@ impl DocumentCore {
         );
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        // 맞붙은 개체 사이 캐럿이면 본문 논리 입력(`insert_text_logical`)처럼 그 사이에 넣는다.
-        // 누름틀 문단은 필드 소속을 지키는 교체 경로가 맡는다.
-        let objects_before = if at_caret && count == 0 && !cell_para.has_clickhere_field_range() {
-            logical_to_text_slot(cell_para, offset).1
+        // 글을 지운 뒤 맞붙은 두 개체 사이에 다시 넣을 때도 원래의 개체 순서를 지킨다.
+        let next_control = if after_control && count == 0 && !text.is_empty() {
+            inline_control_at_caret(cell_para, offset)
         } else {
-            0
+            None
         };
-        if objects_before > 0 && objects_before < logical_objects_at(cell_para, start) {
-            cell_para.insert_text_between_objects(start, text, objects_before);
+        if let Some(next) = next_control {
+            if cell_para.has_clickhere_field_range() {
+                // 같은 문단에 누름틀이 있어도 그 자리가 아닌 다른 빈 필드로 이동하지 않는다.
+                cell_para.replace_text_at_control_boundary(
+                    start,
+                    0,
+                    text,
+                    active,
+                    true,
+                    Some(next),
+                    false,
+                );
+            } else {
+                let passed = logical_to_text_slot(cell_para, offset).1;
+                cell_para.insert_text_between_objects(start, text, passed);
+            }
             cell_para.invalidate_layout_inputs();
         } else {
             replace_paragraph_text(
