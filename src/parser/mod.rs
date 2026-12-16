@@ -980,26 +980,53 @@ fn password_section_text_is_complete(data: &[u8]) -> bool {
     let Ok(records) = record::Record::read_all(data) else {
         return false;
     };
-    if !records.first().is_some_and(|record| record.level == 0) {
+    if !records
+        .first()
+        .is_some_and(|record| record.tag_id == tags::HWPTAG_PARA_HEADER && record.level == 0)
+    {
         return false;
     }
-    records
-        .chunk_by(|_, next| next.tag_id != tags::HWPTAG_PARA_HEADER)
-        .all(|paragraph| {
-            let header = &paragraph[0];
-            if header.tag_id != tags::HWPTAG_PARA_HEADER || header.data.len() < 22 {
-                return false;
+    // 표 안의 문단이 끝나도 바깥 문단의 검사는 계속한다. 본문을 두 번 읽으면
+    // 일반 파서는 마지막 값으로 앞의 글을 덮으므로, 이미 읽은 문단도 구별한다.
+    let mut paragraphs: Vec<(u16, Option<u32>)> = Vec::new();
+    let mut missing = 0;
+    for record in records {
+        while paragraphs
+            .last()
+            .is_some_and(|(level, _)| *level >= record.level)
+        {
+            paragraphs.pop();
+        }
+        match record.tag_id {
+            tags::HWPTAG_PARA_HEADER => {
+                if record.data.len() < 22 {
+                    return false;
+                }
+                let count = u32::from_le_bytes(record.data[..4].try_into().unwrap()) & 0x7fff_ffff;
+                // 문단 끝 문자만 있는 빈 문단은 글 레코드를 생략할 수 있다.
+                if count > 1 {
+                    missing += 1;
+                }
+                paragraphs.push((record.level, Some(count)));
             }
-            let count = u32::from_le_bytes(header.data[..4].try_into().unwrap()) & 0x7fff_ffff;
-            let text = paragraph[1..]
-                .iter()
-                .take_while(|child| child.level > header.level)
-                .find(|child| {
-                    child.level == header.level + 1 && child.tag_id == tags::HWPTAG_PARA_TEXT
-                });
-            // 문단 끝 문자만 있는 빈 문단은 글 레코드를 생략할 수 있다.
-            text.map_or(count <= 1, |text| text.size == count * 2)
-        })
+            tags::HWPTAG_PARA_TEXT => {
+                let Some((level, expected)) = paragraphs.last_mut() else {
+                    return false;
+                };
+                let Some(count) = expected.take() else {
+                    return false;
+                };
+                if record.level != *level + 1 || record.size != count * 2 {
+                    return false;
+                }
+                if count > 1 {
+                    missing -= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    missing == 0
 }
 
 // 방식이 기록되지 않은 암호 문서는 깨진 구역을 빈 구역으로 대신한 복구 결과로 열지 않는다.
@@ -3817,6 +3844,18 @@ mod tests {
         assert!(password_section_text_is_complete(
             &[blank, text(1, b"\r\0")].concat()
         ));
+        assert!(password_section_text_is_complete(
+            &[
+                start.clone(),
+                text(1, b"a\0b\0c\0\r\0"),
+                write_record(tags::HWPTAG_CTRL_HEADER, 1, &[0; 4]),
+                write_record(header.tag_id, 2, &empty),
+                text(3, b"\r\0"),
+                start.clone(),
+                text(1, b"d\0e\0f\0\r\0"),
+            ]
+            .concat()
+        ));
         // 문단 머리만 남거나, 다른 깊이에 있는 글이 빈 본문을 정상처럼 보이게 해서는 안 된다.
         for body in [
             start.clone(),
@@ -3824,6 +3863,16 @@ mod tests {
             write_record(header.tag_id, 0, &empty[..21]),
             [start.clone(), text(2, b"a\0b\0c\0\r\0")].concat(),
             [start.clone(), text(1, b"a\0\r\0")].concat(),
+            [start.clone(), text(1, b"a\0b\0c\0\r\0"), text(1, b"\r\0")].concat(),
+            [
+                start.clone(),
+                text(1, b"a\0b\0c\0\r\0"),
+                write_record(tags::HWPTAG_CTRL_HEADER, 1, &[0; 4]),
+                write_record(header.tag_id, 2, &empty),
+                text(3, b"\r\0"),
+                text(1, b"\r\0"),
+            ]
+            .concat(),
             [section, &start].concat(),
         ] {
             let raw = if compressed { raw_deflate(&body) } else { body };
