@@ -974,6 +974,34 @@ fn decrypt_password_body(
     Ok(data)
 }
 
+// 일반 파서는 온전하지 않은 문단도 복구한다. 방식 번호가 없을 때는 복구된 글자 수 대신
+// 원본 문단 머리(한글 5.0 표 58)와 바로 아래의 글·제어 문자 길이를 대조한다.
+fn password_section_text_is_complete(data: &[u8]) -> bool {
+    let Ok(records) = record::Record::read_all(data) else {
+        return false;
+    };
+    if !records.first().is_some_and(|record| record.level == 0) {
+        return false;
+    }
+    records
+        .chunk_by(|_, next| next.tag_id != tags::HWPTAG_PARA_HEADER)
+        .all(|paragraph| {
+            let header = &paragraph[0];
+            if header.tag_id != tags::HWPTAG_PARA_HEADER || header.data.len() < 22 {
+                return false;
+            }
+            let count = u32::from_le_bytes(header.data[..4].try_into().unwrap()) & 0x7fff_ffff;
+            let text = paragraph[1..]
+                .iter()
+                .take_while(|child| child.level > header.level)
+                .find(|child| {
+                    child.level == header.level + 1 && child.tag_id == tags::HWPTAG_PARA_TEXT
+                });
+            // 문단 끝 문자만 있는 빈 문단은 글 레코드를 생략할 수 있다.
+            text.map_or(count <= 1, |text| text.size == count * 2)
+        })
+}
+
 // 방식이 기록되지 않은 암호 문서는 깨진 구역을 빈 구역으로 대신한 복구 결과로 열지 않는다.
 fn validate_password_body(
     header: &header::FileHeader,
@@ -984,9 +1012,13 @@ fn validate_password_body(
         && header.encrypt_version == 0
         && (sections.is_empty()
             || sections.len() != usize::from(properties.section_count)
-            || sections
-                .iter()
-                .any(|section| section.paragraphs.is_empty() || section.raw_stream.is_none()))
+            || sections.iter().any(|section| {
+                section.paragraphs.is_empty()
+                    || !section
+                        .raw_stream
+                        .as_deref()
+                        .is_some_and(password_section_text_is_complete)
+            }))
     {
         return Err(ParseError::CryptoError(
             crypto::CryptoError::UnreadablePasswordBody,
@@ -3760,6 +3792,54 @@ mod tests {
         );
     }
 
+    fn check_incomplete_password_body(
+        protected: &[u8],
+        section: &[u8],
+        password: &[u8],
+        compressed: bool,
+    ) {
+        use crate::serializer::record_writer::write_record;
+
+        let records = record::Record::read_all(section).unwrap();
+        let header = &records[0];
+        assert_eq!(header.tag_id, tags::HWPTAG_PARA_HEADER);
+        let mut fields = header.data.clone();
+        fields[..4].copy_from_slice(&0x8000_0004u32.to_le_bytes());
+        let start = write_record(header.tag_id, 0, &fields);
+        let text = |level, data: &[u8]| write_record(tags::HWPTAG_PARA_TEXT, level, data);
+        assert!(password_section_text_is_complete(
+            &[start.clone(), text(1, b"a\0b\0c\0\r\0")].concat()
+        ));
+        let mut empty = [0u8; 22];
+        empty[0] = 1;
+        let blank = write_record(header.tag_id, 0, &empty);
+        assert!(password_section_text_is_complete(&blank));
+        assert!(password_section_text_is_complete(
+            &[blank, text(1, b"\r\0")].concat()
+        ));
+        // 문단 머리만 남거나, 다른 깊이에 있는 글이 빈 본문을 정상처럼 보이게 해서는 안 된다.
+        for body in [
+            start.clone(),
+            write_record(header.tag_id, 0, &[]),
+            write_record(header.tag_id, 0, &empty[..21]),
+            [start.clone(), text(2, b"a\0b\0c\0\r\0")].concat(),
+            [start.clone(), text(1, b"a\0\r\0")].concat(),
+            [section, &start].concat(),
+        ] {
+            let raw = if compressed { raw_deflate(&body) } else { body };
+            let encrypted = crypto::encrypt_password_stream_for_test(&raw, password);
+            let broken = replace_raw_stream(protected, "/BodyText/Section0", &encrypted);
+            for bytes in [&broken, &force_lenient_cfb_fallback(&broken)] {
+                assert!(matches!(
+                    parse_document_with_password(bytes, password),
+                    Err(ParseError::CryptoError(
+                        crypto::CryptoError::UnreadablePasswordBody
+                    ))
+                ));
+            }
+        }
+    }
+
     #[test]
     fn test_encrypted_document_checks_encrypt_version() {
         // 지원하지 않는 번호가 있으면 평문이든 실제 암호문이든 암호를 확인하기 전에 거절한다.
@@ -3806,6 +3886,12 @@ mod tests {
         let opened = parse_document_with_password(&unversioned, password).unwrap();
         assert!(opened.header.encrypted);
         assert_eq!(opened.sections[0].raw_stream, plain.sections[0].raw_stream);
+        check_incomplete_password_body(
+            &unversioned,
+            opened.sections[0].raw_stream.as_deref().unwrap(),
+            password,
+            true,
+        );
         let lenient = force_lenient_cfb_fallback(&unversioned);
         let recovered = parse_document_with_password(&lenient, password).unwrap();
         assert_eq!(
@@ -3886,6 +3972,12 @@ mod tests {
         let unversioned = set_password_header(&encrypted, 0);
         let opened = parse_document_with_password(&unversioned, PASSWORD).unwrap();
         assert_eq!(opened.sections[0].paragraphs[0].text, "비압축");
+        check_incomplete_password_body(
+            &unversioned,
+            opened.sections[0].raw_stream.as_deref().unwrap(),
+            PASSWORD,
+            false,
+        );
         assert!(parse_document_with_password(&unversioned, b"wrong").is_err());
         assert_eq!(
             extra_stream_payload(&opened, "/bindata/orphan"),
