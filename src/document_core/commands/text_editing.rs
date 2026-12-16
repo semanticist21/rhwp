@@ -5,7 +5,10 @@ use super::super::helpers::{
     logical_to_text_slot,
 };
 use super::super::queries::rendering::FocusedPageTreePatch;
-use super::clipboard::{passed_objects, split_slot_rank, text_to_split_logical_slot, ALL_OBJECTS};
+use super::clipboard::{
+    clamped_control_positions, passed_objects, split_slot_rank, text_to_split_logical_slot,
+    ALL_OBJECTS,
+};
 use super::formatting::restore_para_meta;
 use crate::document_core::{
     ActiveFieldInfo, DeferredPaginationDescriptor, DeferredPaginationTargetStatus, DocumentCore,
@@ -85,7 +88,7 @@ fn boundary_controls_to_delete(
     start: (usize, usize),
     end: (usize, usize),
 ) -> Vec<usize> {
-    let positions = para.control_text_positions();
+    let positions = clamped_control_positions(para);
     para.controls
         .iter()
         .enumerate()

@@ -406,3 +406,106 @@ fn a_range_ending_at_an_objects_only_paragraph_leaves_its_object() {
         }
     }
 }
+
+/// 글자 없는 한 문단에 표를 나란히 놓고, 표 내용이 바뀌어 다시 조판한 뒤 범위를 지운다.
+fn adjacent_tables(inline: &[bool]) -> DocumentCore {
+    let mut core = paragraphs(&["앞", ""]);
+    for (i, &as_char) in inline.iter().enumerate() {
+        core.create_table_native(0, i + 1, 0, 1, 1).unwrap();
+        if as_char {
+            core.set_table_properties_native(0, i + 1, 0, r#"{"treatAsChar":true}"#)
+                .unwrap();
+        }
+        core.insert_text_in_cell_native(0, i + 1, 0, 0, 0, 0, ["가", "나", "다"][i])
+            .unwrap();
+    }
+    for _ in 1..inline.len() {
+        core.merge_paragraph_native(0, 2).unwrap();
+    }
+    core.insert_text_native(0, 2, 0, "뒤").unwrap();
+    assert_eq!(
+        layout(core.document()),
+        expected(&[("앞", ""), ("", &"T".repeat(inline.len())), ("뒤", "")])
+    );
+    core
+}
+
+#[test]
+fn copying_up_to_a_table_does_not_duplicate_the_hidden_comment_after_it() {
+    let mut core = adjacent_tables(&[true]);
+    core.insert_hidden_comment_native(0, 1, &[], 0).unwrap();
+    core.copy_selection_logical_native(0, 0, 0, 1, 0).unwrap();
+    core.paste_internal_native(0, 2, 0).unwrap();
+    let comments: Vec<_> = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .flat_map(|(i, para)| para.controls.iter().map(move |control| (i, control)))
+        .filter_map(|(i, control)| matches!(control, Control::HiddenComment(_)).then_some(i))
+        .collect();
+    assert_eq!(comments, [1]);
+}
+
+#[test]
+fn delete_adjacent_tables_without_text_uses_each_caret_slot_once() {
+    for inline in [[false, false], [true, false], [false, true], [true, true]] {
+        let mut core = adjacent_tables(&inline);
+        core.delete_range_logical_native(0, 1, 0, 2, 0).unwrap();
+        let want = expected(&[("앞", ""), ("뒤", "")]);
+        assert_eq!(layout(core.document()), want, "{inline:?}");
+        for (format, saved) in reopened(&core) {
+            assert_eq!(saved, want, "{inline:?} {format}");
+        }
+    }
+}
+
+#[test]
+fn delete_adjacent_tables_without_text_keeps_the_unselected_cell() {
+    for (start, remaining) in [(0, "나"), (1, "가")] {
+        let mut core = adjacent_tables(&[true, true]);
+        core.delete_range_logical_native(0, 1, start, 1, start + 1)
+            .unwrap();
+        let check = |doc: &Document| {
+            let [Control::Table(table)] = doc.sections[0].paragraphs[1].controls.as_slice() else {
+                panic!("고르지 않은 표 하나만 남아야 한다");
+            };
+            assert_eq!(table.cells[0].paragraphs[0].text, remaining);
+        };
+        check(core.document());
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(DocumentCore::from_bytes(&bytes).unwrap().document());
+        }
+    }
+}
+
+#[test]
+fn cut_adjacent_tables_without_text_includes_the_float_between_two_slots() {
+    let mut core = adjacent_tables(&[true, false, true]);
+    core.copy_selection_logical_native(0, 1, 1, 1, 2).unwrap();
+    core.delete_range_logical_native(0, 1, 1, 1, 2).unwrap();
+    let check = |doc: &Document, expected: &[&str]| {
+        let texts: Vec<_> = doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .filter_map(|ctrl| match ctrl {
+                Control::Table(table) => Some(table.cells[0].paragraphs[0].text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, expected);
+    };
+    check(core.document(), &["가"]);
+    core.paste_internal_native(0, 2, 0).unwrap();
+    let all = ["가", "나", "다"];
+    check(core.document(), &all);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        check(DocumentCore::from_bytes(&bytes).unwrap().document(), &all);
+    }
+}

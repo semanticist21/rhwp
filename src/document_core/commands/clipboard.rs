@@ -213,7 +213,7 @@ pub(super) fn text_to_split_logical_slot(
     text_offset: usize,
     passed: usize,
 ) -> usize {
-    let control_positions = para.control_text_positions();
+    let control_positions = clamped_control_positions(para);
     if control_positions.is_empty() {
         return text_offset;
     }
@@ -231,6 +231,16 @@ pub(super) fn text_to_split_logical_slot(
     let before_count = slot_positions().filter(|&pos| pos < text_offset).count();
     let here = slot_positions().filter(|&pos| pos == text_offset).count();
     text_offset + before_count + passed.min(here)
+}
+
+/// 컨트롤의 글자 자리. 글이 없는 문단의 원시 자리 0, 1, …은 개체 차례일 뿐이라 글 길이로 묶는다
+/// (`logical_to_text_slot`과 같다). 맞붙은 개체 사이는 [`split_slot_rank`]로 가린다.
+pub(super) fn clamped_control_positions(para: &Paragraph) -> Vec<usize> {
+    let text_len = para.text.chars().count();
+    para.control_text_positions()
+        .into_iter()
+        .map(|pos| pos.min(text_len))
+        .collect()
 }
 
 /// 컨트롤 `index`가 같은 글자 자리의 split 개체 가운데 몇 번째인가(0부터).
@@ -356,7 +366,7 @@ fn clip_paragraph_caret_range_for_clipboard(
         return clipped;
     }
 
-    let control_positions = clipped.control_text_positions();
+    let control_positions = clamped_control_positions(&clipped);
     let slot_ranks: Vec<usize> = (0..clipped.controls.len())
         .map(|idx| split_slot_rank(&clipped, &control_positions, idx))
         .collect();
@@ -385,8 +395,10 @@ fn clip_paragraph_caret_range_for_clipboard(
             continue;
         }
         let pos = control_positions.get(idx).copied().unwrap_or(text_len);
-        // 시작 자리의 개체는 지나온 수 뒤의 것만 담는다. 칸이 없는 컨트롤은 글자 자리 경계에서만.
-        let at_start = if Paragraph::occupies_split_slot(ctrl) {
+        // 시작 자리의 개체는 지나온 수 뒤의 것만 담는다. 떠 있는 개체도 지우기처럼 그 앞 칸 차지 개체 수로
+        // 견준다(`다[수식][떠 있는 그림]라`의 수식 뒤에서 시작하면 그림을 담는다). 그 밖의 컨트롤은 글자
+        // 자리 경계에서만.
+        let at_start = if Paragraph::is_split_movable_control(ctrl) {
             slot_ranks[idx] >= start_passed
         } else {
             !start_after_control
