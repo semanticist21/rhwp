@@ -22,6 +22,49 @@
 use rhwp::wasm_api::HwpDocument;
 use serde_json::Value;
 
+// 한컴 12.30은 안쪽 표 80줄을 40줄씩 나누고, 바깥 칸의 빈 끝 문단만 그 뒤에 둔다.
+#[test]
+fn closing_blank_paragraph_does_not_move_inner_table_lines() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document().unwrap();
+    doc.create_table(0, 0, 0, 1, 1).unwrap();
+    doc.create_table_in_cell_by_path(
+        0,
+        0,
+        r#"[{"controlIndex":2,"cellIndex":0,"cellParaIndex":0}]"#,
+        0,
+        r#"{"rowCount":1,"colCount":1,"treatAsChar":false}"#,
+    )
+    .unwrap();
+    let inner = |para: usize| {
+        format!(
+            r#"[{{"controlIndex":2,"cellIndex":0,"cellParaIndex":0}},{{"controlIndex":0,"cellIndex":0,"cellParaIndex":{para}}}]"#
+        )
+    };
+    for i in 0..80 {
+        if i != 0 {
+            let prev = inner(i - 1);
+            let end = doc.get_cell_paragraph_length_by_path(0, 0, &prev).unwrap();
+            doc.split_paragraph_in_cell_by_path_api(0, 0, &prev, end, None)
+                .unwrap();
+        }
+        doc.insert_text_in_cell_by_path_api(0, 0, &inner(i), 0, &format!("안 {i}"))
+            .unwrap();
+    }
+    let check = |doc: &HwpDocument| {
+        for i in 0..80 {
+            let rect: Value =
+                serde_json::from_str(&doc.get_cursor_rect_by_path(0, 0, &inner(i), 0).unwrap())
+                    .unwrap();
+            assert_eq!(rect["pageIndex"], i / 40, "{i}번 문단");
+        }
+    };
+    check(&doc);
+    for bytes in [doc.export_hwp().unwrap(), doc.export_hwpx().unwrap()] {
+        check(&HwpDocument::from_bytes(&bytes).unwrap());
+    }
+}
+
 fn path(para: usize) -> String {
     format!(
         r#"[{{"controlIndex":2,"cellIndex":13,"cellParaIndex":4}},{{"controlIndex":0,"cellIndex":2,"cellParaIndex":{para}}}]"#

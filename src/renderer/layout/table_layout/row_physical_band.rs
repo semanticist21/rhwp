@@ -705,6 +705,45 @@ impl LayoutEngine {
         trailing + self.continued_cut_nested_atom_tail(cell, &units, start, end, styles)
     }
 
+    /// 한 칸 안쪽 표는 다 들어가고 그 뒤의 빈 문단만 넘치는 경우다. 마지막 빈 문단까지
+    /// 담을 때의 닫는 높이로 다시 자르면 이미 들어간 안쪽 표의 글줄까지 다음 쪽으로 밀린다.
+    fn fit_nested_before_empty_paragraph(
+        &self,
+        table: &Table,
+        start: &[usize],
+        available: f64,
+        styles: &ResolvedStyleSet,
+    ) -> Option<RowCutResult> {
+        let [cell] = table.cells.as_slice() else {
+            return None;
+        };
+        let units = self.cell_units(cell, table, styles);
+        let [.., tail, closing] = units.as_slice() else {
+            return None;
+        };
+        let end = units.len() - 1;
+        if !tail.mixed_nested_trailing
+            || tail.mixed_nested_recursive
+            || !closing.empty_spacer
+            || closing.para_idx != tail.para_idx + 1
+            || start.first().copied().unwrap_or(0) >= end
+        {
+            return None;
+        }
+        let height = self.row_cut_height(table, 0, start, &[end], styles, CutHeight::Capacity);
+        if height > available + ROW_CUT_CAPACITY_FP_EPSILON_PX {
+            return None;
+        }
+        let padding = hwpunit_to_px(cell.effective_vertical_padding_hu(&table.padding), self.dpi);
+        Some(RowCutResult {
+            end_cut: vec![end],
+            fully_consumed: false,
+            hit_hard_break: false,
+            consumed_height: (height - padding).max(0.0),
+            physical_height: Some(height),
+        })
+    }
+
     /// 실제 칸별 안여백과 같은 컷의 내용 점유로 물리 밴드 안의 유닛을 고른다.
     /// 안여백이 같아도 논리 전진 예산으로 되돌아가지 않는다.
     pub(crate) fn advance_row_cut_for_physical_band(
@@ -800,6 +839,20 @@ impl LayoutEngine {
                 || previous_cut.as_ref() == Some(&cut.end_cut)
             {
                 return (cut, budget);
+            }
+            if cut.fully_consumed
+                && !cut.hit_hard_break
+                && table.row_count == 1
+                && table.col_count == 1
+            {
+                if let Some(fitted) = self.fit_nested_before_empty_paragraph(
+                    table,
+                    start_cut,
+                    physical_budget,
+                    styles,
+                ) {
+                    return (fitted, budget);
+                }
             }
             previous_cut = Some(cut.end_cut);
             // 논리 컷이 아직 예약하지 않은 자식 상자·전진 전체를 다음 예산에 반영한다.
