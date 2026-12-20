@@ -605,9 +605,24 @@ fn repeat_captioned_table_and_picture_renumbers_the_following_object() {
 }
 
 #[test]
-fn repeat_keeps_rejecting_a_caption_number_for_a_different_owner() {
+fn repeat_and_import_reject_a_caption_number_for_a_different_owner() {
+    use rhwp::document_core::{ImportParagraphBlockLimits, ImportParagraphBlockRequest};
     use rhwp::model::control::AutoNumberType;
+    let request = ImportParagraphBlockRequest {
+        source_section: 0,
+        source_start: 1,
+        source_end: 2,
+        target_section: 0,
+        insert_before: 1,
+        count: 1,
+        limits: ImportParagraphBlockLimits::default(),
+    };
     let mut doc = captioned_block(false);
+    let mut target = fresh();
+    target
+        .import_paragraph_block_native(doc.document(), &request)
+        .unwrap();
+    let imported = target.document().sections[0].paragraphs.len();
     let Control::Table(table) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0]
     else {
         panic!("표 없음")
@@ -624,6 +639,12 @@ fn repeat_keeps_rejecting_a_caption_number_for_a_different_owner() {
         .to_string()
         .contains("AutoNumber"));
     assert_eq!(doc.document().sections[0].paragraphs.len(), count);
+    assert!(target
+        .import_paragraph_block_native(doc.document(), &request)
+        .unwrap_err()
+        .to_string()
+        .contains("AutoNumber"));
+    assert_eq!(target.document().sections[0].paragraphs.len(), imported);
 }
 
 fn exercise(picture: bool) {

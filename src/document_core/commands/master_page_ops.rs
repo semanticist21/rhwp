@@ -318,6 +318,15 @@ impl DocumentCore {
             .raw_master_release_plan())
     }
 
+    /// 바탕쪽 개체의 보호처럼 배치를 바꾸지 않는 속성을 직접 편집한 뒤 저장 원본을 갱신한다.
+    /// HWP는 구역 정의 컨트롤과 원시 목록, HWPX는 구역의 바탕쪽을 읽으므로 함께 맞춘다.
+    pub fn sync_master_object_properties(&mut self, section_idx: usize) -> Result<(), HwpError> {
+        self.release_raw_master_pages(section_idx)?;
+        self.sync_section_def_controls_from_section(section_idx);
+        self.document.sections[section_idx].raw_stream = None;
+        Ok(())
+    }
+
     /// 구역의 바탕쪽 목록. 반환: `{"ok":true,"masterPages":[{index,applyTo,isExtension,...}]}`
     pub fn get_master_pages_native(&self, section_idx: usize) -> Result<String, HwpError> {
         let section = self

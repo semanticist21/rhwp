@@ -17,11 +17,23 @@ impl DocumentCore {
         let Some(history) = p.tracking.as_ref() else {
             return Ok(false);
         };
-        let pos = axis(p, offset);
+        // 표·각주 앞뒤는 글자 인덱스가 같아도 캐럿 한 칸만큼 떨어져 있다.
+        // 반대로 필드와 떠 있는 개체의 슬롯은 캐럿을 한 칸도 차지하지 않는다.
+        let inline: Vec<u32> = p
+            .controls
+            .iter()
+            .zip(p.control_utf16_positions())
+            .filter_map(|(control, pos)| control.is_logical_inline().then_some(pos))
+            .collect();
+        let at_caret = |pos: u32| {
+            p.char_offsets.partition_point(|&at| at < pos)
+                + inline.iter().filter(|&&at| at < pos).count()
+                == offset
+        };
         let kind = if inserted { tc::INSERT } else { tc::DELETE };
         if inserted
             && history.items.iter().any(|entry| {
-                entry.pos == pos
+                at_caret(entry.pos)
                     && matches!(
                         entry.item,
                         TrackedItem::End {
@@ -37,7 +49,7 @@ impl DocumentCore {
             ));
         }
         let mut ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
-            if entry.pos != pos {
+            if !at_caret(entry.pos) {
                 return None;
             }
             if !inserted {
@@ -99,7 +111,7 @@ impl DocumentCore {
             parent.checked_add(1).ok_or_else(unsupported)?
         };
         let next = self.code_paragraph_mut(section, next_parent, &next_path)?;
-        if !plain_span(next, 0, 0)
+        if !paragraph_edge(next, 0)
             || next
                 .controls
                 .iter()
@@ -140,23 +152,14 @@ impl DocumentCore {
             }
         }
         let mut p = self.code_paragraph_mut(section, parent, path)?.clone();
-        // Enter 로 나눈 앞 문단 끝에는 그 자리에 걸린 떠 있는 개체가 남는다(한/글 12.30). 문단 끝 표지는 그 뒤다.
         let len = p.text.chars().count();
-        let floats_at_end = removed.is_none()
-            && offset == len
-            && p.controls
-                .iter()
-                .zip(p.control_text_positions())
-                .any(|(control, at)| at == len && control.is_floating_object());
-        if !plain_span_with(&p, offset, offset, floats_at_end)
-            || (removed.is_none() && offset != len)
-        {
-            return Err(unsupported());
-        }
-        let pos = if floats_at_end {
+        let pos = if offset == len && paragraph_edge(&p, offset) {
+            // 메모 끝 표지나 개체 슬롯이 마지막 글자 뒤에 있어도 문단 끝은 그 뒤다.
             p.stream_len()
-        } else {
+        } else if removed.is_some() && offset < len && plain_span(&p, offset, offset) {
             axis(&p, offset)
+        } else {
+            return Err(unsupported());
         };
         let items = &mut p.tracking.get_or_insert_with(Default::default).items;
         let index = items.partition_point(|entry| entry.pos <= pos);
@@ -200,6 +203,110 @@ impl DocumentCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_boundaries_keep_the_note_on_its_side_and_only_reverse_at_the_seam() {
+        for note_on_left in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞🔎뒤글");
+            core.split_paragraph_native(0, 0, 2, None).unwrap();
+            let (para, at) = if note_on_left { (0, 2) } else { (1, 0) };
+            core.insert_footnote_native(0, para, at).unwrap();
+            core.record_boundary_before_merge(0, 0, &[], 2, "검토자", "2026-12-02T06:15:00Z")
+                .unwrap();
+            core.merge_paragraph_native(0, 1).unwrap();
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let mut reverse = DocumentCore::from_bytes(&bytes).unwrap();
+                let (seam, other) = if note_on_left { (3, 2) } else { (2, 3) };
+                assert!(!reverse
+                    .reverse_own_paragraph_boundary(0, 0, &[], other, false, "검토자")
+                    .unwrap());
+                assert!(reverse
+                    .reverse_own_paragraph_boundary(0, 0, &[], seam, false, "검토자")
+                    .unwrap());
+                for accept in [true, false] {
+                    let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
+                    copy.decide_text_change(1, accept).unwrap();
+                    let ps = &copy.document.sections[0].paragraphs;
+                    assert_eq!(ps.len(), if accept { 1 } else { 2 });
+                    assert_eq!(
+                        ps.iter().map(|p| p.text.as_str()).collect::<String>(),
+                        "앞🔎뒤글"
+                    );
+                    let host = &ps[if accept { 0 } else { para }];
+                    let index = host
+                        .controls
+                        .iter()
+                        .position(|c| matches!(c, Control::Footnote(_)))
+                        .unwrap();
+                    assert_eq!(
+                        host.control_text_positions()[index],
+                        if accept { 2 } else { at }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paragraph_boundaries_keep_closed_fields_on_each_side() {
+        for memo_first in [true, false] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.document.sections[0].paragraphs[0].insert_text_at(0, "앞🔎뒤글");
+            core.split_paragraph_native(0, 0, 2, None).unwrap();
+            let (memo_para, start, click_at) = if memo_first { (0, 1, 0) } else { (1, 0, 2) };
+            core.insert_memo_json_native(
+                0,
+                memo_para,
+                start,
+                start + 1,
+                r#"{"author":"저자","text":"메모"}"#,
+            )
+            .unwrap();
+            core.insert_click_here_field_at(0, 1 - memo_para, click_at, "안내", "", "이름", true)
+                .unwrap();
+            core.record_boundary_before_merge(0, 0, &[], 2, "검토자", "2026-12-02T06:15:00Z")
+                .unwrap();
+            core.merge_paragraph_native(0, 1).unwrap();
+            for (format, bytes) in [
+                ("HWPX", core.export_hwpx_native().unwrap()),
+                ("HWP", core.export_hwp_native().unwrap()),
+            ] {
+                for accept in [true, false] {
+                    let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
+                    copy.decide_text_change(1, accept).unwrap_or_else(|error| {
+                        panic!("{format} memo_first={memo_first} accept={accept}: {error}")
+                    });
+                    let ps = &copy.document.sections[0].paragraphs;
+                    assert_eq!(ps.len(), if accept { 1 } else { 2 });
+                    assert_eq!(
+                        ps.iter().map(|p| p.text.as_str()).collect::<String>(),
+                        "앞🔎뒤글"
+                    );
+                    assert_eq!(
+                        ps[0].field_ranges.len(),
+                        if accept { 2 } else { 1 },
+                        "{format} memo_first={memo_first} accept={accept}"
+                    );
+                    if !accept {
+                        assert_eq!(ps[1].field_ranges.len(), 1);
+                        assert_eq!(ps[memo_para].field_ranges[0].start_char_idx, start);
+                        assert_eq!(ps[1 - memo_para].field_ranges[0].start_char_idx, click_at);
+                    }
+                }
+                let mut reversed = DocumentCore::from_bytes(&bytes).unwrap();
+                assert!(reversed
+                    .reverse_own_paragraph_boundary(0, 0, &[], 2, false, "검토자")
+                    .unwrap());
+                assert_eq!(reversed.document.sections[0].paragraphs.len(), 2);
+            }
+        }
+    }
 
     #[test]
     fn paragraph_boundaries_preserve_hancom_empty_format_run_at_enter() {

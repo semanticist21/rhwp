@@ -18,6 +18,10 @@ const BOUNDARY_TOLERANCE_HU: i64 = 2;
 /// 고정 경계 뒤로 밀린 두 경계가 모두 8px(96HU) 떨어져 있었다.
 const CONTRADICTION_MIN_COLUMN_HU: i64 = 96;
 
+/// 한컴 12.30은 칸 간격이 있는 표의 엇갈린 두 병합 경계를 적어도 100HU 띄운다.
+/// 51·75HU인 경계는 각각 49·25HU 밀고, 101HU부터는 원래 위치를 쓴다.
+pub(super) const MIN_SPACED_BOUNDARY_HU: i64 = 100;
+
 impl Table {
     /// 저장 칸 폭 등식이 서로 모순되는 표에서 하한 해로 푼 열 경계(HU, `col_count + 1` 개).
     ///
@@ -61,10 +65,15 @@ impl Table {
                 ),
             )?;
         }
-        if spans.is_empty()
-            || !exact_boundaries_contradict(n, &spans, storage)?
-            || !self.has_short_declared_row(&invalid_rows, storage)?
-        {
+        if spans.is_empty() || !exact_boundaries_contradict(n, &spans, storage)? {
+            return Ok(None);
+        }
+        // 닫는 행들이 같은 폭으로 개체 폭을 넘는 표(stale_width)는 개체 폭이 낡은 값이다.
+        // 그 폭은 짧은 행의 기준도, 하한 경계의 상한도 되지 못한다. 한컴 한글 2024는
+        // 이런 표에서 밀린 경계만큼 표를 넓힌다.
+        let rows_define_width =
+            invalid_rows.is_empty() && self.rows_outvote_declared_width_with_storage(storage)?;
+        if !rows_define_width && !self.has_short_declared_row(&invalid_rows, storage)? {
             return Ok(None);
         }
 
@@ -94,8 +103,20 @@ impl Table {
                 _ => lower[index - 1] + min_step,
             };
         }
-        if lower[n] > target_end + BOUNDARY_TOLERANCE_HU {
+        if !rows_define_width && lower[n] > target_end + BOUNDARY_TOLERANCE_HU {
             return Ok(None);
+        }
+        if spacing > 0 && target_end > lower[n] {
+            // 저장한 바깥 폭에 여유가 있는 만큼만 좁은 보조 열에 배분한다.
+            let mut spare = target_end - lower[n];
+            let mut shift = 0;
+            for i in 1..n {
+                let width = lower[i] + shift - lower[i - 1];
+                let extra = (MIN_SPACED_BOUNDARY_HU - width).clamp(0, spare);
+                shift += extra;
+                spare -= extra;
+                lower[i] += shift;
+            }
         }
         lower[n] = lower[n].max(target_end);
 
@@ -114,9 +135,12 @@ impl Table {
             }
             prev_known = index;
         }
-        if resolved
-            .windows(2)
-            .any(|pair| pair[1] - pair[0] - spacing <= 0)
+        // 엇갈린 두 행의 경계가 칸 간격보다 가까워도 두 경계 사이를
+        // 단독으로 쓰는 칸이 없으면 정상이다. 실제 칸의 폭만 양수여야 한다.
+        if resolved.windows(2).any(|pair| pair[1] <= pair[0])
+            || spans
+                .iter()
+                .any(|&(s, e, _)| resolved[e] - resolved[s] <= spacing)
         {
             return Ok(None);
         }

@@ -20,7 +20,7 @@ use crate::model::footnote::{Endnote, Footnote};
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply, MasterPage};
 use crate::model::image::{
     ColorEffect, CropInfo, EffectColor, EffectPoint, EffectRange, EffectRgb, ImageAttr,
-    ImageEffect, PictureEffects, PictureGlow, PictureReflection, PictureShadow,
+    ImageEffect, PictureEffects, PictureGlow, PictureReflection, PictureShadow, VideoSource,
 };
 use crate::model::page::{
     BindingMethod, ColumnDef, ColumnDirection, ColumnType, PageBorderBasis, PageBorderFill,
@@ -49,7 +49,15 @@ use super::HwpxError;
 
 /// section*.xml을 파싱하여 Section 모델로 변환한다.
 pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
-    let mut section = Section::default();
+    // A section fragment without secPr opens at Hancom's default A4 page
+    // geometry. Explicit section attributes continue to replace the fallback.
+    let mut section = Section {
+        section_def: SectionDef {
+            page_def: PageDef::a4_default(),
+            ..SectionDef::default()
+        },
+        ..Section::default()
+    };
     let mut has_section_def = false;
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
@@ -914,7 +922,7 @@ fn parse_paragraph_body(
                         push_object_slot_placeholder(&mut text_parts);
                         para.controls.push(Control::Table(Box::new(table)));
                     }
-                    b"pic" => {
+                    b"pic" | b"video" => {
                         // 이미지 파싱
                         let pic = parse_picture(ce, reader)?;
                         push_object_slot_placeholder(&mut text_parts);
@@ -1252,6 +1260,7 @@ fn parse_paragraph_body(
                     // 현 문단에 컨트롤·FieldRange 가 없으므로 위치+attrs 를 기록해 직렬화기가 복원.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: visible_char_idx,
+                        control_count: control_idx,
                         begin_id_ref,
                         field_id,
                         // HWPX `<hp:fieldEnd>` 는 필드 종류를 싣지 않는다 — 짝
@@ -1272,7 +1281,8 @@ fn parse_paragraph_body(
             // 텍스트에는 들어가지 않는다. fieldRange는 visual_text 좌표를 쓰므로 여기서
             // 센티널 길이를 더하면 그 뒤 fieldBegin/fieldEnd가 두 글자 밀린다.
             TITLE_MARK_PART_IGNORE | TITLE_MARK_PART_KEEP => {}
-            // 형광펜 표지도 글자 축을 쓰지 않는다. 센티널 길이를 세면 뒤 필드 범위가 밀린다.
+            // [#9685] 형광펜 표지도 같은 센티널이다. 시작 표지는 색 값까지 9글자라, 세면 저장할
+            // 때마다 그 뒤 필드 범위가 밀리고 늘어난다.
             p if p.starts_with(MARKPEN_BEGIN_PART_PREFIX) || p == MARKPEN_END_PART => {}
             p if p.starts_with(TRACK_PART_PREFIX) => {}
             _ => {
@@ -1446,15 +1456,8 @@ fn parse_paragraph_body(
 
         if break_type != 0 {
             para.raw_break_type = break_type;
-            para.column_type = if break_type & 0x04 != 0 {
-                crate::model::paragraph::ColumnBreakType::Page
-            } else if break_type & 0x08 != 0 {
-                crate::model::paragraph::ColumnBreakType::Column
-            } else if break_type & 0x01 != 0 {
-                crate::model::paragraph::ColumnBreakType::Section
-            } else {
-                crate::model::paragraph::ColumnBreakType::MultiColumn
-            };
+            para.column_type =
+                crate::model::paragraph::ColumnBreakType::from_raw_break_type(break_type);
         }
     }
 
@@ -1528,6 +1531,38 @@ fn parse_paragraph_body(
     Ok((para, sec_def))
 }
 
+fn presentation_settings(
+    e: &quick_xml::events::BytesStart,
+    mut reader: Option<&mut Reader<&[u8]>>,
+) -> Result<Box<crate::model::presentation::Presentation>, HwpxError> {
+    let mut value = Box::new(crate::model::presentation::Presentation::default());
+    for attr in e.attributes().flatten() {
+        match attr.key.as_ref().as_bytes() {
+            b"effect" => value.effect = attr_str(&attr),
+            b"soundIDRef" => value.sound_id_ref = attr_str(&attr),
+            b"invertText" => value.invert_text = parse_bool(&attr),
+            b"autoshow" => value.auto_show = parse_bool(&attr),
+            b"showtime" => value.show_time = parse_u32(&attr),
+            b"applyto" => value.new_section = attr_str(&attr) == "NewSection",
+            _ => {}
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(reader) = reader.as_deref_mut() {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) if local_name(e.name().as_ref()) == b"fillBrush" => {
+                value.fill = parse_shape_fill_brush(reader)?;
+            }
+            Ok(Event::End(ref e)) if local_name(e.name().as_ref()) == b"presentation" => break,
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(HwpxError::XmlError(format!("presentation: {e}"))),
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(value)
+}
+
 /// secPr의 자식 요소들 (pagePr, margin, colPr 등) 파싱
 /// 반환: 파싱된 ColumnDef (없으면 None)
 fn parse_sec_pr_children(
@@ -1552,6 +1587,9 @@ fn parse_sec_pr_children(
                     b"startNum" => parse_start_num(e, sec_def),
                     b"visibility" => parse_visibility(e, sec_def),
                     b"lineNumberShape" => parse_line_number_shape(e, sec_def),
+                    b"presentation" => {
+                        sec_def.presentation = Some(presentation_settings(e, Some(reader))?)
+                    }
                     b"pageBorderFill" => {
                         let (pbf, apply_type) = parse_page_border_fill(e, reader)?;
                         push_page_border_fill(
@@ -1585,6 +1623,7 @@ fn parse_sec_pr_children(
                     b"startNum" => parse_start_num(e, sec_def),
                     b"visibility" => parse_visibility(e, sec_def),
                     b"lineNumberShape" => parse_line_number_shape(e, sec_def),
+                    b"presentation" => sec_def.presentation = Some(presentation_settings(e, None)?),
                     b"pageBorderFill" => {
                         let (pbf, apply_type) = parse_page_border_fill_empty(e);
                         push_page_border_fill(
@@ -3275,7 +3314,13 @@ fn parse_caption_sub_list_attrs(
     use crate::model::shape::CaptionVertAlign;
 
     for attr in e.attributes().flatten() {
-        if attr.key.as_ref().as_bytes() == b"vertAlign" {
+        if attr.key.as_ref().as_bytes() == b"lineWrap" {
+            caption.line_wrap = match attr_str(&attr).as_str() {
+                "SQUEEZE" => 1,
+                "KEEP" => 2,
+                _ => 0,
+            };
+        } else if attr.key.as_ref().as_bytes() == b"vertAlign" {
             caption.vert_align = match attr_str(&attr).as_str() {
                 "CENTER" => CaptionVertAlign::Center,
                 "BOTTOM" => CaptionVertAlign::Bottom,
@@ -3585,6 +3630,49 @@ fn parse_table_cell(
 
 // ─── Picture ───
 
+/// 하이퍼링크용 매개변수만 읽는다. 다른 이름의 목록과 문서가 직접 지정한 href는 그대로 둔다.
+fn read_drawing_href(
+    start: &quick_xml::events::BytesStart,
+    reader: &mut Reader<&[u8]>,
+    href: &mut Option<String>,
+) -> Result<(), HwpxError> {
+    let mut data = Field::default();
+    parse_field_parameters(start, reader, &mut data)?;
+    if href.is_none() && data.parameters.name.as_deref() == Some("539") {
+        for item in data.parameters.items {
+            let Parameter::List(list) = item else {
+                continue;
+            };
+            if list.name.as_deref() != Some("623") {
+                continue;
+            }
+            for item in list.items {
+                if let Parameter::String {
+                    name: Some(name),
+                    value,
+                    ..
+                } = item
+                {
+                    if name == "613" && !value.is_empty() {
+                        *href = Some(value);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn media_bin_id(value: &str) -> u16 {
+    value
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .unwrap_or(0)
+}
+
 fn parse_picture(
     e: &quick_xml::events::BytesStart,
     reader: &mut Reader<&[u8]>,
@@ -3604,9 +3692,16 @@ fn parse_picture(
     let mut reverse = false;
     let mut lock = false;
 
+    let mut file_id = 0;
+    let mut web = false;
+    let mut tag = String::new();
     // <hp:pic> 요소 자체의 속성 파싱
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
+            b"videotype" => web = attr_str(&attr).eq_ignore_ascii_case("Web"),
+            b"tag" => tag = attr_str(&attr),
+            b"fileIDRef" => file_id = media_bin_id(&attr_str(&attr)),
+            b"imageIDRef" => img_attr.bin_data_id = media_bin_id(&attr_str(&attr)),
             b"id" => common.instance_id = parse_u32(&attr),
             b"zOrder" => common.z_order = parse_i32(&attr),
             b"textWrap" => {
@@ -3636,7 +3731,7 @@ fn parse_picture(
                 }
             }
             b"groupLevel" => shape_attr.group_level = attr_str(&attr).parse().unwrap_or(0),
-            // [#2861] 좌우 반전(한컴 Automation InsertPicture 의 reverse 옵션과 동일 개념).
+            // 그림 반전은 좌우·상하 대칭과 별개인 색상 효과다.
             // 종전 미매칭으로 조용히 버려져 직렬화 시 항상 reverse="0" 하드코딩되던 유실.
             b"reverse" => reverse = attr_str(&attr) == "1",
             // [#2875] 개체 잠금(보호). 종전 미매칭으로 조용히 버려져 직렬화 시 항상
@@ -3680,6 +3775,9 @@ fn parse_picture(
         match event {
             Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"imgRect" => {
                 parse_picture_img_rect(reader, &mut border_x, &mut border_y)?;
+            }
+            Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"parameterset" => {
+                read_drawing_href(ce, reader, &mut href)?;
             }
             Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"shapeComment" => {
                 common.description = read_dutmal_text(reader, b"shapeComment")?;
@@ -3900,10 +3998,7 @@ fn parse_picture(
                             match attr.key.as_ref().as_bytes() {
                                 b"binaryItemIDRef" => {
                                     // "image1" → BinData ID 1
-                                    let val = attr_str(&attr);
-                                    let num: String =
-                                        val.chars().filter(|c| c.is_ascii_digit()).collect();
-                                    img_attr.bin_data_id = num.parse().unwrap_or(0);
+                                    img_attr.bin_data_id = media_bin_id(&attr_str(&attr));
                                 }
                                 b"bright" => img_attr.brightness = parse_i8(&attr),
                                 b"contrast" => img_attr.contrast = parse_i8(&attr),
@@ -3968,7 +4063,7 @@ fn parse_picture(
             }
             Ok(Event::End(ref ee)) => {
                 let eename = ee.name();
-                if local_name(eename.as_ref()) == b"pic" {
+                if local_name(eename.as_ref()) == local_name(e.name().as_ref()) {
                     break;
                 }
             }
@@ -4003,8 +4098,16 @@ fn parse_picture(
     pic.effects = effects;
     pic.caption = caption;
     pic.img_dim = img_dim;
-    pic.reverse = reverse;
+    pic.set_reverse(reverse);
     pic.set_locked(lock);
+    if local_name(e.name().as_ref()) == b"video" {
+        let source = if web {
+            VideoSource::Web(tag)
+        } else {
+            VideoSource::Local(file_id)
+        };
+        pic.set_video(source, pic.image_attr.bin_data_id);
+    }
 
     Ok(Control::Picture(Box::new(pic)))
 }
@@ -4384,6 +4487,10 @@ fn parse_object_element_attrs(
             }
             b"instid" => ids.instid = parse_u32(&attr),
             b"groupLevel" => shape_attr.group_level = attr_str(&attr).parse().unwrap_or(0),
+            b"href" => {
+                let href = attr_str(&attr);
+                common.drawing_href = (!href.is_empty()).then_some(href);
+            }
             b"ratio" => ids.round_rate = parse_u8(&attr).min(100),
             // [Task #1379] numberingType (캡션 번호 범주) 보존 — exam_kor 등 광범위 사용.
             b"numberingType" => {
@@ -5103,6 +5210,12 @@ fn parse_shape_fill_brush(reader: &mut Reader<&[u8]>) -> Result<Fill, HwpxError>
                                     // 출처에 따라 반대 뜻을 담았다.
                                     b"bright" => img_fill.contrast = parse_i8(&attr),
                                     b"contrast" => img_fill.brightness = parse_i8(&attr),
+                                    b"alpha" => {
+                                        if let Some(alpha) = parse_fill_alpha_byte(&attr_str(&attr))
+                                        {
+                                            fill.alpha = alpha;
+                                        }
+                                    }
                                     b"effect" => {
                                         img_fill.effect = match attr_str(&attr).as_str() {
                                             "GRAY_SCALE" => 1,
@@ -5408,6 +5521,9 @@ fn parse_shape_object(
         // 자식과 **뒤 형제 도형**까지 통째로 삼킨다.
         let self_closing = matches!(&event, Ok(Event::Empty(_)));
         match event {
+            Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"parameterset" => {
+                read_drawing_href(ce, reader, &mut common.drawing_href)?;
+            }
             Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"shapeComment" => {
                 common.description = read_dutmal_text(reader, b"shapeComment")?;
             }
@@ -5808,6 +5924,9 @@ fn parse_container_body(
                 caption = Some(parse_caption(ce, reader)?);
             }
             // 묶음 개체 설명 (#1392) — 미적재 시 roundtrip 에서 소실
+            Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"parameterset" => {
+                read_drawing_href(ce, reader, &mut common.drawing_href)?;
+            }
             Ok(Event::Start(ref ce)) if local_name(ce.name().as_ref()) == b"shapeComment" => {
                 common.description = read_dutmal_text(reader, b"shapeComment")?;
             }
@@ -5830,7 +5949,7 @@ fn parse_container_body(
                             &mut has_pos,
                         );
                     }
-                    b"pic" if !self_closing => {
+                    b"pic" | b"video" if !self_closing => {
                         // 자식 그림 객체
                         let child = parse_picture(ce, reader)?;
                         if let Control::Picture(pic) = child {
@@ -7201,7 +7320,7 @@ fn parse_field_parameters(
             Ok(Event::End(ref ee)) => {
                 let eename = ee.name();
                 let local = local_name(eename.as_ref());
-                if depth == 0 && local == b"parameters" {
+                if depth == 0 && local == local_name(start.name().as_ref()) {
                     raw.push_str("</hp:parameters>");
                     // 루트 프레임을 팝해 최종 트리로 확정한다.
                     if let Some(ParamFrame::List { name, items }) = stack.pop() {
@@ -7754,6 +7873,7 @@ fn parse_equation(
         raw_ctrl_seal: None,
         unpositioned_host_frame_seal: None,
         legacy_source_frame_seal: None,
+        implicit_source_frame: None,
     };
     equation.retain_legacy_source_frame();
     Ok(Control::Equation(Box::new(equation)))

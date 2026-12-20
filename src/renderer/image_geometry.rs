@@ -293,10 +293,8 @@ pub(crate) fn picture_frame_matrix(picture: &Picture) -> Option<[f64; 6]> {
         f64::from(shape.original_width),
         f64::from(shape.original_height),
     );
-    let (fw, fh) = (
-        f64::from(picture.common.width),
-        f64::from(picture.common.height),
-    );
+    let (w, h) = picture.common.stored_dimensions(shape);
+    let (fw, fh) = (f64::from(w), f64::from(h));
     if shape.raw_rendering.is_empty()
         || shape.group_level != 0
         || !shape.has_saved_affine_geometry()

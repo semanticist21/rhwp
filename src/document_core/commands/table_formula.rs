@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use super::super::DocumentCore;
 use super::table_ops::parse_cell_number;
 use crate::document_core::queries::field_query::{
-    insert_field_in_para, raw_slot_gaps, remove_field_control_in_para,
+    insert_field_in_para, raw_slot_gaps, remove_field_control_in_para, spanning_formulas,
+    SpanningFormula,
 };
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_command, formula_references,
@@ -27,8 +28,9 @@ use crate::parser::tags;
 struct TableFormula {
     cell: usize,
     para: usize,
-    /// 문단 `field_ranges` 번호
-    range: usize,
+    /// 셀 문단에서 결과가 시작하는 글자 자리와 문단 나누기를 포함한 결과의 범위.
+    start: usize,
+    span: Option<SpanningFormula>,
     /// 문단 `controls` 번호
     control: usize,
     row: usize,
@@ -90,9 +92,10 @@ impl<'a> TableCells<'a> {
             .iter()
             .zip(results)
             .filter(|(f, _)| f.cell == cell && f.para == 0)
-            .filter_map(|(f, text)| Some((para.field_ranges.get(f.range)?.start_char_idx, text)))
+            .map(|(f, text)| (f.start, text))
             .min_by_key(|(start, _)| *start);
         match first {
+            Some((_, text)) if text.contains('\n') => parse_cell_number(&text.replace('\n', "")),
             Some((_, text)) => parse_cell_number(text),
             None => parse_cell_number(&para.text),
         }
@@ -118,47 +121,71 @@ impl<'a> TableCells<'a> {
 fn table_formulas(table: &Table) -> Vec<TableFormula> {
     let mut formulas = Vec::new();
     for (cell_idx, cell) in table.cells.iter().enumerate() {
+        let mut add = |para_idx: usize,
+                       control: usize,
+                       start: usize,
+                       span: Option<SpanningFormula>,
+                       text: String| {
+            let Some(Control::Field(field)) = cell.paragraphs[para_idx].controls.get(control)
+            else {
+                return;
+            };
+            let Some((formula, result_format, last_result)) = split_formula_command(&field.command)
+            else {
+                return;
+            };
+            let ctx = TableContext {
+                row_count: table.row_count as usize,
+                col_count: table.col_count as usize,
+                current_row: cell.row as usize,
+                current_col: cell.col as usize,
+            };
+            formulas.push(TableFormula {
+                refs: formula_references(formula, &ctx).ok(),
+                cell: cell_idx,
+                para: para_idx,
+                start,
+                span,
+                control,
+                row: cell.row as usize,
+                col: cell.col as usize,
+                formula: formula.to_string(),
+                result_format: result_format.to_string(),
+                last_result: last_result.to_string(),
+                text,
+            });
+        };
         for (para_idx, para) in cell.paragraphs.iter().enumerate() {
-            for (range_idx, range) in para.field_ranges.iter().enumerate() {
-                let Some(Control::Field(field)) = para.controls.get(range.control_idx) else {
-                    continue;
-                };
-                if field.field_type != FieldType::Formula {
+            for range in &para.field_ranges {
+                if !matches!(para.controls.get(range.control_idx),
+                    Some(Control::Field(f)) if f.field_type == FieldType::Formula)
+                {
                     continue;
                 }
-                let Some((formula, result_format, last_result)) =
-                    split_formula_command(&field.command)
-                else {
-                    continue;
-                };
-                let ctx = TableContext {
-                    row_count: table.row_count as usize,
-                    col_count: table.col_count as usize,
-                    current_row: cell.row as usize,
-                    current_col: cell.col as usize,
-                };
-                formulas.push(TableFormula {
-                    refs: formula_references(formula, &ctx).ok(),
-                    cell: cell_idx,
-                    para: para_idx,
-                    range: range_idx,
-                    control: range.control_idx,
-                    row: cell.row as usize,
-                    col: cell.col as usize,
-                    formula: formula.to_string(),
-                    result_format: result_format.to_string(),
-                    last_result: last_result.to_string(),
-                    text: para
-                        .text
+                add(
+                    para_idx,
+                    range.control_idx,
+                    range.start_char_idx,
+                    None,
+                    para.text
                         .chars()
                         .skip(range.start_char_idx)
                         .take(range.end_char_idx.saturating_sub(range.start_char_idx))
                         .collect(),
-                });
+                );
             }
         }
+        for span in spanning_formulas(&cell.paragraphs) {
+            add(
+                span.first,
+                span.control,
+                span.start,
+                Some(span),
+                span.value(&cell.paragraphs),
+            );
+        }
     }
-    formulas.sort_by_key(|f| (f.row, f.col, f.cell, f.para, f.range));
+    formulas.sort_by_key(|f| (f.row, f.col, f.cell, f.para, f.start));
     formulas
 }
 
@@ -221,7 +248,12 @@ fn result_text(
 
 /// 한/글 저장본처럼 FORMULA 필드의 명령과 HWPX 매개변수(Prop·Command·Formula·ResultFormat·
 /// LastResult)를 함께 쓴다.
-fn set_formula_command(field: &mut Field, formula: &str, result_format: &str, last_result: &str) {
+pub(super) fn set_formula_command(
+    field: &mut Field,
+    formula: &str,
+    result_format: &str,
+    last_result: &str,
+) {
     field.command = formula_command(formula, result_format, last_result);
     let string = |name: &str, value: &str| Parameter::String {
         name: Some(name.to_string()),
@@ -316,6 +348,25 @@ impl DocumentCore {
             parent_para_idx,
             &formula_cell_path(path, cell, para),
         )
+    }
+
+    /// 첫 문단의 시작 부호와 마지막 문단의 끝 표지가 한 문단에 모이면 다시 한 필드 범위가 된다.
+    fn join_formula_result(
+        &mut self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        cell: usize,
+        span: SpanningFormula,
+    ) -> Result<(), HwpError> {
+        for para in (span.first + 1..=span.last).rev() {
+            self.merge_paragraph_in_cell_by_path(
+                section,
+                parent,
+                &formula_cell_path(path, cell, para),
+            )?;
+        }
+        Ok(())
     }
 
     /// 셀 글 교체. `field_control`을 주면 넣는 글을 그 필드가 품는다. 본문 표는 셀 글 교체
@@ -433,7 +484,7 @@ impl DocumentCore {
     /// 계산식처럼 셀의 글·개체·필드를 그대로 두고 캐럿 자리에 친 글처럼 식을 넣는다(한/글: 그림 앞
     /// 캐럿은 `24`+그림, 하이퍼링크 끝은 링크 밖 `링크24`, 그림+글 셀은 `24`+그림+`뒤 글`, 떠 있는
     /// 그림만 든 셀은 그림 뒤 `24`). 입력 중이 아닌 빈 누름틀은 결과 뒤에 남는다(한/글 블록 합계:
-    /// `9`+누름틀, 누름틀 안 캐럿이면 그 안). 캐럿 문단에 계산식이 있으면 그 식을 바꾼다.
+    /// `9`+누름틀, 누름틀 안 캐럿이면 그 안). 캐럿이 계산 결과에 있으면 그 식을 바꾼다.
     /// 캐럿이 없으면 계산식이 든 첫 문단(없으면 첫 문단)에서 그 식을 바꾸거나, 그 문단 글을 결과로
     /// 바꾼다.
     pub fn set_table_cell_formula_by_path(
@@ -444,6 +495,31 @@ impl DocumentCore {
         caret: Option<(usize, usize, bool)>,
         formula: &str,
         result_format: &str,
+    ) -> Result<String, HwpError> {
+        self.set_cell_formula_with_affinity(
+            section_idx,
+            parent_para_idx,
+            path,
+            caret,
+            formula,
+            result_format,
+            true,
+            None,
+        )
+    }
+
+    /// 화면 캐럿은 활성 필드로 경계 양쪽을 구분한다. 글자 자리만 받는 호출은 종전의 기준을 따른다.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_cell_formula_with_affinity(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        caret: Option<(usize, usize, bool)>,
+        formula: &str,
+        result_format: &str,
+        infer_bookmark: bool,
+        between: Option<usize>,
     ) -> Result<String, HwpError> {
         let formula = formula.trim();
         if !valid_result_format(result_format) {
@@ -469,20 +545,51 @@ impl DocumentCore {
                 )
             })
         };
-        let para_idx = caret.map_or_else(
-            || cell.paragraphs.iter().position(has_formula).unwrap_or(0),
-            |(para, _, _)| para,
+        // 한컴은 결과 위에서 다시 실행한 식만 고치고, 같은 문단의 다른 자리에는 새 식을 넣는다.
+        let selected = |first: usize, start: usize, last: usize, end: usize| {
+            caret.is_none_or(|(p, offset, after)| {
+                let pos = (p, offset);
+                if !((first, start)..=(last, end)).contains(&pos) {
+                    return false;
+                }
+                // 결과와 맞닿은 인라인 개체 너머나 두 개체 사이에서 실행하면 새 식을 넣는다.
+                if pos == (first, start)
+                    && (first, start) != (last, end)
+                    && !after
+                    && cell.paragraphs.get(p).is_some_and(|para| {
+                        para.controls
+                            .iter()
+                            .zip(para.control_text_positions())
+                            .any(|(c, at)| at == offset && c.is_logical_inline())
+                    })
+                {
+                    return false;
+                }
+                between.is_none() && (pos != (last, end) || !after)
+            })
+        };
+        let span = spanning_formulas(&cell.paragraphs)
+            .into_iter()
+            .find(|span| selected(span.first, span.start, span.last, span.end));
+        let para_idx = span.map_or_else(
+            || {
+                caret.map_or_else(
+                    || cell.paragraphs.iter().position(has_formula).unwrap_or(0),
+                    |(para, _, _)| para,
+                )
+            },
+            |span| span.first,
         );
         let para = cell
             .paragraphs
             .get(para_idx)
             .ok_or_else(|| HwpError::RenderError("결과 셀 문단을 찾을 수 없음".into()))?;
-        // 문단에 계산식 필드가 있으면 그 식을 바꾼다.
         let existing = para.field_ranges.iter().position(|range| {
-            matches!(
-                para.controls.get(range.control_idx),
-                Some(Control::Field(f)) if f.field_type == FieldType::Formula
-            )
+            selected(para_idx, range.start_char_idx, para_idx, range.end_char_idx)
+                && matches!(
+                    para.controls.get(range.control_idx),
+                    Some(Control::Field(f)) if f.field_type == FieldType::Formula
+                )
         });
         let text_len = para.text.chars().count();
         let has_fields = !para.field_ranges.is_empty();
@@ -514,7 +621,7 @@ impl DocumentCore {
             )
         });
         // 새 필드는 원시 슬롯 자리를 읽어 넣는다. 읽을 수 없는 문단은 고치기 전에 거절한다.
-        if existing.is_none() {
+        if existing.is_none() && span.is_none() {
             raw_slot_gaps(para).map_err(|_| {
                 HwpError::RenderError(
                     "계산식 오류: 결과 셀 문단의 글자 자리를 읽을 수 없습니다".into(),
@@ -543,7 +650,8 @@ impl DocumentCore {
         graph.push(TableFormula {
             cell: cell_idx,
             para: 0,
-            range: 0,
+            start: 0,
+            span: None,
             control: 0,
             row,
             col,
@@ -565,6 +673,22 @@ impl DocumentCore {
         )
         .map_err(|e| HwpError::RenderError(format!("계산식 오류: {e}")))?;
 
+        // 입력값과 순환 참조를 먼저 검사한다. 식이 올바를 때만 나뉜 결과를 합친다.
+        let existing = if let Some(span) = span {
+            self.join_formula_result(section_idx, parent_para_idx, path, cell_idx, span)?;
+            let para =
+                self.formula_cell_para_mut(section_idx, parent_para_idx, path, cell_idx, para_idx)?;
+            Some(
+                para.field_ranges
+                    .iter()
+                    .position(|r| r.control_idx == span.control)
+                    .ok_or_else(|| {
+                        HwpError::RenderError("계산식 범위를 찾을 수 없습니다".into())
+                    })?,
+            )
+        } else {
+            existing
+        };
         let (control, start, old_len) = match existing {
             Some(range_idx) => {
                 let para = self.formula_cell_para_mut(
@@ -605,9 +729,15 @@ impl DocumentCore {
                         // 캐럿에 친 글처럼 자리 글자를 넣어 개체 앞·입력 중인 누름틀 안·하이퍼링크 밖을
                         // 고르고, 그 글자 바로 앞에 필드를 넣는다. 자리 글자는 결과를 채운 뒤 지워
                         // 그동안 누름틀이 비지 않게 한다(빈 필드 둘은 안팎을 가릴 수 없다).
-                        // 친 글과 같은 갈래다. 누름틀이 없으면 책갈피·링크처럼 캐럿에서 끝나는 필드가 결과를
-                        // 품지 않고(insert_text_at_caret), 누름틀이 있으면 누름틀 경계를 따진다.
-                        if !para.has_clickhere_field_range() {
+                        if let Some(offset) = between {
+                            if !super::text_editing::insert_between_cell_objects(
+                                para, at, offset, "0", active,
+                            ) {
+                                return Err(HwpError::RenderError(
+                                    "계산식을 넣을 두 개체 사이의 자리를 찾을 수 없습니다".into(),
+                                ));
+                            }
+                        } else if !para.has_clickhere_field_range() && active.is_none() {
                             para.insert_text_at_caret(at, "0", after);
                         } else {
                             // 한컴은 입력 중이 아닌 빈 누름틀을 결과 뒤에 둔다(블록 계산, 누름틀 밖 캐럿).
@@ -624,6 +754,13 @@ impl DocumentCore {
                                         )
                                 })
                                 .map(|r| r.control_idx);
+                            let active = active.or_else(|| {
+                                if infer_bookmark && !after && empty.is_none() {
+                                    para.bookmark_edges(at).1
+                                } else {
+                                    None
+                                }
+                            });
                             para.replace_text_at_control_boundary(
                                 at, 0, "0", active, after, empty, false,
                             );
@@ -753,6 +890,8 @@ impl DocumentCore {
             "ok": true,
             "result": value,
             "text": text,
+            "paraIdx":para_idx,
+            "start":start,
             "formula": formula,
             "cells": cells,
         })
@@ -782,20 +921,52 @@ impl DocumentCore {
         parent_para_idx: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<String, HwpError> {
-        let cell_idx = path
+        self.remove_cell_formulas(section_idx, parent_para_idx, path, None)
+    }
+
+    /// 결과 글의 상황별 메뉴는 누른 계산식만, 셀 단위 명령은 그 셀의 모든 식을 푼다.
+    pub(crate) fn remove_cell_formulas(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control: Option<usize>,
+    ) -> Result<String, HwpError> {
+        let &(_, cell_idx, first_para) = path
             .last()
-            .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".into()))?
-            .1;
-        let para_count = self
+            .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".into()))?;
+        let paragraphs = &self
             .formula_table(section_idx, parent_para_idx, path)?
             .cells
             .get(cell_idx)
             .ok_or_else(|| HwpError::RenderError(format!("셀 인덱스 {cell_idx} 범위 초과")))?
-            .paragraphs
-            .len();
+            .paragraphs;
+        let para_count = paragraphs.len();
+        let target = control.map(|index| (first_para, index));
         let mut removed = 0;
+        // 계산식 지우기는 결과의 문단 나눔도 일반 글처럼 그대로 둔다.
+        for span in spanning_formulas(paragraphs).into_iter().rev() {
+            if target.is_some_and(|at| at != (span.first, span.control)) {
+                continue;
+            }
+            let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
+            if !paras[span.first].remove_unclosed_field_begin(span.control) {
+                return Err(HwpError::RenderError(
+                    "계산식의 시작을 찾을 수 없습니다".into(),
+                ));
+            }
+            paras[span.last].remove_orphan_field_end(span.marker);
+            paras[span.last].invalidate_layout_inputs();
+            self.document.sections[section_idx].raw_stream = None;
+            self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
+            self.mark_section_dirty(section_idx);
+            removed += 1;
+        }
         for para_idx in 0..para_count {
-            loop {
+            if target.is_some_and(|(p, _)| para_idx != p) {
+                continue;
+            }
+            while target.is_none() || removed == 0 {
                 let para = self.formula_cell_para_mut(
                     section_idx,
                     parent_para_idx,
@@ -803,46 +974,48 @@ impl DocumentCore {
                     cell_idx,
                     para_idx,
                 )?;
-                let Some(range) = para
+                let Some(control_idx) = para
                     .field_ranges
                     .iter()
                     .find(|range| {
-                        matches!(
-                            para.controls.get(range.control_idx),
-                            Some(Control::Field(f)) if f.field_type == FieldType::Formula
-                        )
+                        target.is_none_or(|(_, index)| index == range.control_idx)
+                            && matches!(
+                                para.controls.get(range.control_idx),
+                                Some(Control::Field(f)) if f.field_type == FieldType::Formula
+                            )
                     })
-                    .cloned()
+                    .map(|range| range.control_idx)
                 else {
                     break;
                 };
-                let text: String = para
-                    .text
-                    .chars()
-                    .skip(range.start_char_idx)
-                    .take(range.end_char_idx - range.start_char_idx)
-                    .collect();
-                remove_field_control_in_para(para, range.control_idx)?;
-                if let Some(section) = self.document.sections.get_mut(section_idx) {
-                    section.raw_stream = None;
+                // 결과를 지우고 같은 글자 위치에 다시 넣으면 앞뒤 수식·그림의 순서가 바뀐다.
+                // 필드 부호만 벗겨 결과의 글자 모양과 개체 사이 위치를 함께 남긴다.
+                if !para.unwrap_field_control(control_idx) {
+                    return Err(HwpError::RenderError(
+                        "계산식의 경계를 찾을 수 없습니다".into(),
+                    ));
                 }
-                // 지운 결과 글을 같은 자리에 일반 글로 다시 넣는다. 셀 글 교체 경로가 줄을 다시 짠다.
-                self.replace_formula_cell_text(
+                let full = formula_cell_path(path, cell_idx, para_idx);
+                self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &full, para_idx);
+                self.recalculate_cell_paragraph_vpos_by_path(
                     section_idx,
                     parent_para_idx,
-                    path,
-                    cell_idx,
+                    &full,
                     para_idx,
-                    range.start_char_idx,
-                    0,
-                    &text,
                     None,
-                )?;
+                );
+                self.document.sections[section_idx].raw_stream = None;
+                self.mark_cell_control_dirty(section_idx, parent_para_idx, full[0].0);
+                self.mark_section_dirty(section_idx);
                 removed += 1;
             }
         }
         if removed > 0 {
             self.flush_deferred_pagination();
+        } else if target.is_some() {
+            return Err(HwpError::RenderError(
+                "지울 계산식을 찾을 수 없습니다".into(),
+            ));
         }
         Ok(serde_json::json!({"ok": true, "removed": removed}).to_string())
     }
@@ -948,14 +1121,23 @@ impl DocumentCore {
 
         let mut changed_cells = Vec::new();
         let mut flow_changed = false;
+        // 같은 셀에 다른 계산식도 있으면 뒤 문단부터 합쳐 앞 문단의 주소를 지킨다.
         for ((formula, text), _) in formulas
             .iter()
             .zip(&results)
             .zip(&active)
             .filter(|(_, &active)| active)
+            .rev()
         {
             if *text == formula.text && *text == formula.last_result {
                 continue;
+            }
+            if let Some(span) = formula.span {
+                if *text == formula.text {
+                    continue;
+                }
+                self.join_formula_result(section_idx, parent_para_idx, path, formula.cell, span)?;
+                flow_changed = true;
             }
             let para = self.formula_cell_para_mut(
                 section_idx,
@@ -964,7 +1146,12 @@ impl DocumentCore {
                 formula.cell,
                 formula.para,
             )?;
-            let range = para.field_ranges[formula.range].clone();
+            let range = para
+                .field_ranges
+                .iter()
+                .find(|range| range.control_idx == formula.control)
+                .cloned()
+                .ok_or_else(|| HwpError::RenderError("계산식 범위를 찾을 수 없습니다".into()))?;
             if let Some(Control::Field(field)) = para.controls.get_mut(formula.control) {
                 set_formula_command(field, &formula.formula, &formula.result_format, text);
             }
@@ -993,6 +1180,7 @@ impl DocumentCore {
                 changed_cells.push(formula.cell);
             }
         }
+        changed_cells.reverse();
         if paginate && !changed_cells.is_empty() {
             self.flush_deferred_pagination();
         }

@@ -139,9 +139,9 @@ fn review_span(p: &Paragraph, a: usize, b: usize, format_only: bool) -> bool {
     span_is_reviewable(p, a, b, format_only, false)
 }
 
-/// `ignore_floating` 이면 범위에 걸린 떠 있는 개체는 보지 않는다(그 개체 뒤 문단 끝 표지).
-fn plain_span_with(p: &Paragraph, a: usize, b: usize, ignore_floating: bool) -> bool {
-    span_is_reviewable(p, a, b, false, ignore_floating)
+/// 문단 경계 표지는 이 문단 전체의 바깥에 둔다. 한 문단 안에서 닫힌 필드는 자르지 않는다.
+fn paragraph_edge(p: &Paragraph, at: usize) -> bool {
+    span_is_reviewable(p, at, at, false, true)
 }
 
 fn span_is_reviewable(
@@ -149,7 +149,7 @@ fn span_is_reviewable(
     a: usize,
     b: usize,
     format_only: bool,
-    ignore_floating: bool,
+    boundary: bool,
 ) -> bool {
     if b > p.text.chars().count() || a > b {
         return false;
@@ -158,8 +158,10 @@ fn span_is_reviewable(
     // 범위 밖의 필드와 개체는 문단의 글 편집이 옮겨 주므로 그 앞뒤의 일반 글은 검토할 수 있다.
     if p.field_ranges
         .iter()
-        .any(|f| a <= f.end_char_idx && f.start_char_idx <= b)
-        || p.orphan_field_ends.iter().any(|f| a <= f.char_idx)
+        .any(|f| !boundary && a <= f.end_char_idx && f.start_char_idx <= b)
+        || p.orphan_field_ends
+            .iter()
+            .any(|f| boundary || a <= f.char_idx)
         || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
     {
         return false;
@@ -181,10 +183,27 @@ fn span_is_reviewable(
     }
     let positions = p.control_text_positions();
     p.controls.iter().enumerate().all(|(i, c)| {
-        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
-            || (ignore_floating && c.is_floating_object())
-        {
+        if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
             return true;
+        }
+        if boundary {
+            // 문단 끝의 변경은 앞 문단 마지막 슬롯 뒤, 뒤 문단 첫 슬롯 앞이다.
+            // 개체의 글자 위치가 그 끝과 같아도 개체 자체를 잘라내지 않는다.
+            if c.is_floating_object()
+                || c.is_treat_as_char_object()
+                || matches!(
+                    c,
+                    Control::Table(_)
+                        | Control::Footnote(_)
+                        | Control::Endnote(_)
+                        | Control::Bookmark(_)
+                )
+            {
+                return true;
+            }
+            if matches!(c, Control::Field(_)) {
+                return p.field_ranges.iter().any(|r| r.control_idx == i);
+            }
         }
         positions.get(i).is_some_and(|pos| {
             !(a..=b).contains(pos)
@@ -422,7 +441,7 @@ impl DocumentCore {
             .take(end - start)
             .eq(new_text.chars())
         {
-            return Err(HwpError::RenderError("바뀐 글자가 없습니다.".into()));
+            return Err(HwpError::refusal("바뀐 글자가 없습니다."));
         }
         let mut removed = if end > start {
             let mut head = p.clone();

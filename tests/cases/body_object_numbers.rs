@@ -5,6 +5,40 @@
 use rhwp::model::control::Control;
 use rhwp::wasm_api::HwpDocument;
 
+/// 한컴 12.30은 머리말의 표를 본문의 첫 표보다 앞에 적고 그 표의 틀 번호에 연결한다.
+#[test]
+fn header_and_footer_objects_keep_their_original_counter_order() {
+    for header in [true, false] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.create_header_footer_native(0, header, 0).unwrap();
+        let control = doc.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .position(|c| matches!(c, Control::Header(_) | Control::Footer(_)))
+            .unwrap();
+        doc.create_table_in_cell_by_path_native(
+            0,
+            0,
+            &[(control, 0, 0)],
+            0,
+            1,
+            1,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        doc.insert_text_native(0, 0, 0, "가").unwrap();
+        doc.create_table_native(0, 0, 1, 1, 1).unwrap();
+        let objects = doc.table_of_contents_objects_native();
+        assert_eq!(objects[0]["path"], serde_json::json!([[control, 0, 0]]));
+        assert_eq!(objects[0]["number"], 1);
+        assert_eq!(objects[1]["path"], serde_json::json!([]));
+        assert_eq!(objects[1]["number"], 2);
+    }
+}
+
 /// 본문 표의 (문단, 컨트롤) 자리들.
 fn tables(doc: &HwpDocument) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
@@ -85,6 +119,7 @@ fn objects_in_cells_come_with_their_caption_text() {
     )
     .unwrap();
     let found = doc.table_of_contents_objects_native();
+    assert_eq!(found[0]["captionTexts"][0].as_str().unwrap().trim(), "표 1");
     let found: Vec<_> = found
         .as_array()
         .unwrap()

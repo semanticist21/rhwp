@@ -456,3 +456,37 @@ fn dragging_a_rotated_line_endpoint_stretches_it_along_its_unrotated_axes_like_h
         }
     }
 }
+
+#[test]
+fn rotated_endpoint_can_cross_the_start_and_leave_a_flat_axis() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    let index = add(&mut doc, "line", 5000, 35000, 12000, 8000);
+    let ([left, top, _, _], _) = listed_line(&doc);
+    let (ox, oy) = (left - 5000.0 * PX, top - 35000.0 * PX);
+    set(&mut doc, index, json!({"rotationAngle":90,"horzFlip":true}));
+    // 회전·대칭 때문에 처음 방향은 왼쪽 위다. 반대로 넘기고 수직으로 편 뒤 다시 대각선으로 옮긴다.
+    for (x, y) in [(22000, 39000), (15000, 39000), (9000, 29000)] {
+        doc.move_line_endpoint_native(0, 0, index, 15000, 35000, x, y)
+            .unwrap();
+        let expected = [
+            ox + 15000.0 * PX,
+            oy + 35000.0 * PX,
+            ox + f64::from(x) * PX,
+            oy + f64::from(y) * PX,
+        ];
+        let check = |stage: &str, opened: &DocumentCore| {
+            close(stage, &listed_line(opened).1, &expected);
+            close(stage, &drawn_line(opened).0, &expected);
+        };
+        check("직후", &doc);
+        check(
+            "HWP",
+            &DocumentCore::from_bytes(&doc.export_hwp_native().unwrap()).unwrap(),
+        );
+        check(
+            "HWPX",
+            &DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap(),
+        );
+    }
+}

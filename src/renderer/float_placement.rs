@@ -20,6 +20,7 @@ mod stored_nested_host;
 mod stored_opening_row_frame;
 mod stored_row_grid;
 mod stored_rowspan_frame;
+pub(crate) use stored_rowspan_frame::mark_stored_row_owners;
 mod stored_table_source;
 pub(crate) use column_ole::column_ole_placement;
 pub(crate) use stored_float_rows::{owns_embedded_float_bands, stored_float_row_span_hu};
@@ -1844,13 +1845,30 @@ fn reflow_picture_paragraph_frame(
 /// one band. Negative offsets do not remove the object's flow height: when
 /// its owner moves to another fragment the paragraph origin moves with it.
 pub(crate) fn parallel_cell_float_band_height(controls: &[Control], dpi: f64) -> Option<f64> {
-    if controls.len() < 2 {
-        return None;
-    }
+    parallel_float_band_height_of(controls.iter(), dpi)
+}
+
+/// Text can share a vertical band with several side-by-side paragraph floats.
+/// Section and column definitions do not contribute an object to that band.
+pub(crate) fn parallel_text_cell_float_band_height(controls: &[Control], dpi: f64) -> Option<f64> {
+    parallel_float_band_height_of(
+        controls
+            .iter()
+            .filter(|control| !matches!(control, Control::SectionDef(_) | Control::ColumnDef(_))),
+        dpi,
+    )
+}
+
+fn parallel_float_band_height_of<'a>(
+    controls: impl Iterator<Item = &'a Control>,
+    dpi: f64,
+) -> Option<f64> {
+    let mut count = 0;
     let mut latest_start = f64::NEG_INFINITY;
     let mut earliest_end = f64::INFINITY;
     let mut bottom = 0.0f64;
     for control in controls {
+        count += 1;
         let common = match control {
             Control::Picture(picture) => &picture.common,
             Control::Shape(shape) => shape.common(),
@@ -1876,7 +1894,7 @@ pub(crate) fn parallel_cell_float_band_height(controls: &[Control], dpi: f64) ->
         earliest_end = earliest_end.min(start + height);
         bottom = bottom.max(start.max(0.0) + height);
     }
-    (latest_start + 0.5 < earliest_end).then_some(bottom)
+    (count >= 2 && latest_start + 0.5 < earliest_end).then_some(bottom)
 }
 
 /// Physical TopAndBottom picture band shared by saved-fragment reservation
@@ -1966,7 +1984,9 @@ pub(crate) fn text_host_topbottom_picture_overlap_px(para: &Paragraph, dpi: f64)
 
 /// An empty reflowed anchor keeps the complete block's physical advance even
 /// though its text line is short. Parallel pictures share a band, not a sum.
-/// Absolute/upward anchors and visible host text retain their separate paths.
+/// An upward offset of a picture kept inside the page area (`flowWithText`)
+/// counts as zero, like a body paragraph's band (#8852, #10466). Absolute
+/// anchors and visible host text retain their separate paths.
 pub(crate) fn reflow_picture_host_advance(para: &Paragraph, dpi: f64) -> Option<f64> {
     if !para.text.trim().is_empty() || para.line_segs.len() != 1 || para.controls.is_empty() {
         return None;
@@ -1976,14 +1996,43 @@ pub(crate) fn reflow_picture_host_advance(para: &Paragraph, dpi: f64) -> Option<
         let Control::Picture(picture) = control else {
             return None;
         };
-        let offset = signed_hwpunit(picture.common.vertical_offset);
-        if offset < 0 {
-            return None;
-        }
+        // `topbottom_picture_band_height` below admits only paragraph-relative,
+        // top-aligned `flowWithText` pictures, whose upward offset is clamped.
+        let offset = topbottom_flow_vertical_offset_hu(&picture.common);
         advance =
             advance.max(hwpunit_to_px(offset, dpi) + topbottom_picture_band_height(picture, dpi)?);
     }
     Some(advance)
+}
+
+/// #8627: 저장된 첫 조각이 마지막 그림의 시작과 끝 사이에서 닫히면
+/// 빈 앵커 줄은 앞 조각에 남았던 줄이다. 그림을 포함한 행 전체를
+/// 이월할 때에는 그림 아래에 같은 줄을 다시 쌓지 않는다.
+pub(crate) fn cell_picture_band(
+    cell: &crate::model::table::Cell,
+    para: &Paragraph,
+    dpi: f64,
+) -> Option<picture_box::ParagraphPictureBand> {
+    let mut band = paragraph_picture_band(para, dpi)?;
+    if band.host_line_below
+        && cell
+            .paragraphs
+            .last()
+            .is_some_and(|last| std::ptr::eq(last, para))
+        && picture_host_follows_cell_content(&cell.paragraphs, cell.paragraphs.len() - 1)
+        && !cell.dirty_flag
+    {
+        let line = &para.line_segs[0];
+        let end = hwpunit_to_px(line.vertical_pos, dpi) + band.height;
+        let Ok(height) = i32::try_from(cell.height) else {
+            return Some(band);
+        };
+        let frame = hwpunit_to_px(height, dpi);
+        if line.vertical_pos > 0 && hwpunit_to_px(line.vertical_pos, dpi) < frame && frame < end {
+            band.host_line_below = false;
+        }
+    }
+    Some(band)
 }
 
 /// A saved empty anchor may remain on the preceding page while its indivisible
@@ -2079,10 +2128,17 @@ pub(crate) fn stored_tac_line_successor_advance(
         || line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
         || successor.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
         || line.line_height <= 0
-        || i64::from(line.line_height)
-            != i64::from(table.common.height)
-                + i64::from(table.outer_margin_top)
-                + i64::from(table.outer_margin_bottom)
+    {
+        return None;
+    }
+    // #8480 저장 줄이 위·아래 캡션과 그 간격까지 한 상자로 닫는 경우도
+    // 후속 줄과의 전진 등식으로 검증한다. 캡션은 줄 높이에 다시 더하지 않는다.
+    let outer = i64::from(table.common.height)
+        + i64::from(table.outer_margin_top)
+        + i64::from(table.outer_margin_bottom);
+    let line_height = i64::from(line.line_height);
+    if line_height != outer
+        && line_height != outer + stored_empty_host_frame::stored_vertical_caption_hu(table)?
     {
         return None;
     }
@@ -2886,6 +2942,57 @@ pub(crate) fn unrestricted_cell_float(common: &CommonObjAttr) -> bool {
         && common.vert_rel_to == VertRelTo::Para
 }
 
+/// 앞 자리차지 표와 같은 문단 원점에 놓인 전폭 어울림 표의 뒤 글줄.
+/// 제어 두 개가 가시 본문보다 먼저 저장되고 첫 표의 외곽을 지난 오프셋에서
+/// 뒤 표가 시작한다. 원본 한컴 인쇄에서는 두 표를 먼저 배치한 뒤 마지막
+/// 조각 아래에 호스트 글줄을 한 번 내보낸다.
+pub(crate) fn stored_coanchored_square_suffix(para: &Paragraph, table: &Table) -> bool {
+    let [Control::Table(first), Control::Table(last)] = para.controls.as_slice() else {
+        return false;
+    };
+    if !std::ptr::eq(last.as_ref(), table)
+        || !is_para_topbottom_float(&first.common)
+        || !first.common.flow_with_text
+        || first.common.vert_rel_to != VertRelTo::Para
+        || signed_hwpunit(first.common.vertical_offset) != 0
+        || table.common.treat_as_char
+        || table.common.text_wrap != TextWrap::Square
+        || !table.common.flow_with_text
+        || !table.common.allow_overlap
+        || table.common.vert_rel_to != VertRelTo::Para
+        || table.common.vert_align != VertAlign::Top
+        || table.common.horz_rel_to != HorzRelTo::Page
+        || table.common.horz_align != HorzAlign::Left
+        || table.layout_page_break() != TablePageBreak::RowBreak
+        || table.caption.is_some()
+        || para.stored_text_partition_is_dirty()
+        || para.cell_format_vpos_dirty
+        || !para_has_non_whitespace_text(para)
+        || para.line_segs.is_empty()
+        || para.line_segs.iter().any(|line| {
+            line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                || line.segment_width <= 0
+        })
+    {
+        return false;
+    }
+    let Some(&first_text) = para.char_offsets.first() else {
+        return false;
+    };
+    let positions = para.control_utf16_positions();
+    let width = i64::from(para.line_segs[0].segment_width);
+    let first_outer_height = i64::from(first.common.height)
+        + i64::from(first.outer_margin_top)
+        + i64::from(first.outer_margin_bottom);
+    // 확장 제어 둘은 모두 첫 가시 문자보다 앞선 원본 UTF-16 슬롯을 소유한다.
+    matches!(positions.as_slice(), [a, b] if a < b && b.checked_add(8).is_some_and(|end| end <= first_text))
+        && i64::from(first.common.width) >= width
+        && i64::from(table.common.width)
+            + i64::from(signed_hwpunit(table.common.horizontal_offset).max(0))
+            >= width
+        && i64::from(signed_hwpunit(table.common.vertical_offset)) >= first_outer_height
+}
+
 /// The renderer defers visible TopAndBottom host text unless the saved lines
 /// independently place that text above the object. A Square host remains an
 /// opening text fragment. Reuse this ownership when converting a line origin
@@ -2895,11 +3002,12 @@ pub(crate) fn partial_table_defers_visible_host(
     table: &Table,
     control_index: usize,
 ) -> bool {
-    !table.common.treat_as_char
-        && is_para_topbottom_float(&table.common)
-        && table.layout_page_break() == TablePageBreak::RowBreak
-        && para_has_non_whitespace_text(para)
-        && !super::layout::stored_host_lines_precede_float(para, table, control_index)
+    stored_coanchored_square_suffix(para, table)
+        || (!table.common.treat_as_char
+            && is_para_topbottom_float(&table.common)
+            && table.layout_page_break() == TablePageBreak::RowBreak
+            && para_has_non_whitespace_text(para)
+            && !super::layout::stored_host_lines_precede_float(para, table, control_index))
 }
 
 pub(crate) fn partial_table_opening_host_owns_lead(
@@ -3040,6 +3148,19 @@ pub(crate) fn paragraph_float_closing_spacing_after(
 
 pub(crate) fn topbottom_flow_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
     signed_hwpunit(common.vertical_offset).max(0)
+}
+
+/// 한컴은 영역 안에 제한한 자리차지 표의 음수 위치를 저장하되 표와 글은
+/// 문단 맨 위에서부터 배치한다. 제한을 풀거나 글 앞으로 놓은 표는 그대로 둔다.
+pub(crate) fn table_flow_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
+    if is_para_topbottom_float(common)
+        && common.flow_with_text
+        && common.vert_align == VertAlign::Top
+    {
+        topbottom_flow_vertical_offset_hu(common)
+    } else {
+        signed_hwpunit(common.vertical_offset)
+    }
 }
 
 /// A non-overlapping, paragraph-flow table's top caption belongs to the
@@ -4742,7 +4863,6 @@ pub(crate) fn stored_empty_control_table_frame(
     host_spacing_before: f64,
     frame_vpos: i32,
     dpi: f64,
-    hwpx_object_frame: bool,
 ) -> Option<ParagraphFloatPlacement> {
     use crate::model::paragraph::{ColumnBreakType, LineSeg};
     let [anchor] = host.line_segs.as_slice() else {
@@ -4862,6 +4982,7 @@ pub(crate) fn stored_empty_control_table_frame(
                 table,
                 anchor_vpos,
                 next_vpos,
+                0,
             )
         {
             return None;
@@ -4910,7 +5031,7 @@ pub(crate) fn stored_empty_control_table_frame(
             host,
             Some(successor),
             table,
-            hwpx_object_frame,
+            leading_band,
         )
         .0
     } else {
@@ -5815,6 +5936,11 @@ pub enum ParagraphFloatFlow {
     /// The host advances independently; leaving the strip closes the accepted
     /// outer box. An exclusion without that strip retains its prior flow owner.
     StoredSquareWrap,
+    /// 저장된 호스트 줄이 어울림 표의 바깥 상자 아래에서 시작한다.
+    /// occupied_bottom은 글줄의 시작이고 줄간격을 포함한 전진은 한 번만 소비한다.
+    StoredBelowSquare {
+        line_advance: f64,
+    },
     /// A control-only anchor consumes the formatted object box, including its
     /// after-space. It has no separate host text line to emit on a budget miss.
     EmptyHost,
@@ -7208,7 +7334,7 @@ fn stored_parallel_picture_row(para: &Paragraph, dpi: f64) -> Option<(f64, Vec<i
 }
 
 /// 그림과 아래 캡션의 실측 끝이 뒤 저장 줄을 닫으면 그 줄의 앞 간격은
-/// 이미 개체 프레임에 포함된다. 빈 호스트의 실제 원점도 같아야 한다.
+/// 이미 개체 프레임에 포함된다. 빈 호스트는 흐름 원점도 일치해야 한다.
 #[allow(clippy::too_many_arguments)]
 fn stored_captioned_picture_successor_placement(
     para: &Paragraph,
@@ -7226,12 +7352,16 @@ fn stored_captioned_picture_successor_placement(
         return None;
     };
     // 같은 저장 시각 줄의 좌우 조각도 하나의 그림 호스트 원점을 공유한다.
-    let host = super::layout::stored_single_visual_line(para)?;
+    let has_text = para_has_non_whitespace_text(para);
+    let host = if has_text {
+        para.line_segs.first()?
+    } else {
+        super::layout::stored_single_visual_line(para)?
+    };
     let next = successor.line_segs.first()?;
     let caption = picture.caption.as_ref()?;
     let common = &picture.common;
-    if para_has_non_whitespace_text(para)
-        || para.stored_text_partition_is_dirty()
+    if para.stored_text_partition_is_dirty()
         || successor.stored_text_partition_is_dirty()
         || !successor.controls.is_empty()
         || successor.column_type != ColumnBreakType::None
@@ -7249,7 +7379,7 @@ fn stored_captioned_picture_successor_placement(
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
         || common.vert_align != VertAlign::Top
-        || common.margin.top != 0
+        || (!has_text && common.margin.top != 0)
         || !matches!(
             caption.direction,
             CaptionDirection::Top | CaptionDirection::Bottom
@@ -7283,24 +7413,53 @@ fn stored_captioned_picture_successor_placement(
         return None;
     }
     let host_y = hwpunit_to_px(host.vertical_pos.checked_sub(frame_vpos)?, dpi);
-    let anchor_y = host_y - spacing_before;
+    let origin = host_y - spacing_before;
+    // #8483: 글이 있으면 그림은 제어 문자를 소유한 줄에서 시작한다.
+    // 마지막 줄을 밀어낸 그림과 쪽을 넘는 저장 줄은 이 프레임에 속하지 않는다.
+    let anchor_y = if has_text {
+        let owner = super::layout::control_line_seg_index(para, 0)?;
+        let line = para.line_segs.get(owner)?;
+        if para.line_segs.windows(2).any(|pair| {
+            pair[1].vertical_pos < pair[0].vertical_pos || pair[1].text_start < pair[0].text_start
+        }) {
+            return None;
+        }
+        let end = para.line_segs.last()?;
+        let anchor = line.vertical_pos.checked_sub(host.vertical_pos)?;
+        if line
+            .vertical_pos
+            .checked_add(signed_hwpunit(common.vertical_offset))?
+            < end.vertical_pos.checked_add(end.line_height)?
+        {
+            return None;
+        }
+        origin + hwpunit_to_px(anchor, dpi)
+    } else {
+        origin
+    };
     let top = anchor_y + hwpunit_to_px(signed_hwpunit(common.vertical_offset), dpi);
     let (_, height) = picture_flow_frame_size_hu(picture);
     let caption_height = super::composer::caption_height_px(&picture.caption, dpi);
     let bottom = top
         + hwpunit_to_px(height, dpi)
         + hwpunit_to_px(
-            i32::from(common.margin.bottom) + i32::from(caption.spacing),
+            i32::from(common.margin.top)
+                + i32::from(common.margin.bottom)
+                + i32::from(caption.spacing),
             dpi,
         )
         + caption_height;
     let next_y = hwpunit_to_px(next.vertical_pos.checked_sub(frame_vpos)?, dpi);
     let unit = dpi / 7200.0;
-    if anchor_y < 0.0
+    // 글이 있는 호스트는 저장 줄과 그림 끝이 다음 줄까지의 공간을 증명한다.
+    // 앞 흐름이 그 원점을 지나면 저장 좌표로 돌아가 앞 본문을 덮을 수 없다.
+    // 빈 호스트의 첫 줄은 그림 아래로 밀린 위치일 수 있어 원점 일치도 필요하다.
+    if origin < 0.0
         || height <= 0
         || caption_height <= 0.0
         || !caption_height.is_finite()
-        || (actual_host_flow_y - anchor_y).abs() > unit
+        || actual_host_flow_y > origin + unit
+        || (!has_text && (actual_host_flow_y - origin).abs() > unit)
         || (bottom - next_y).abs() > unit
     {
         return None;
@@ -7897,6 +8056,26 @@ pub(crate) fn overflow_para_object_next_page_placement(
     available_height: f64,
     dpi: f64,
 ) -> Option<ParagraphFloatPlacement> {
+    // 조판 부호까지 함께 넘길 개체는 문단을 배치하기 전에 쪽을 정한다.
+    overflow_para_object(control, host_flow_y, available_height, dpi, false)
+}
+
+pub(crate) fn anchor_needs_next_page(
+    control: &Control,
+    host_flow_y: f64,
+    available_height: f64,
+    dpi: f64,
+) -> bool {
+    overflow_para_object(control, host_flow_y, available_height, dpi, true).is_some()
+}
+
+fn overflow_para_object(
+    control: &Control,
+    host_flow_y: f64,
+    available_height: f64,
+    dpi: f64,
+    with_anchor: bool,
+) -> Option<ParagraphFloatPlacement> {
     let (common, frame_height_hu) = match control {
         Control::Picture(picture) if picture.caption.is_none() => {
             (&picture.common, picture_flow_frame_size_hu(picture).1)
@@ -7905,11 +8084,15 @@ pub(crate) fn overflow_para_object_next_page_placement(
             if crate::renderer::composer::shape_caption_for_layout(shape).is_none() =>
         {
             let common = shape.common();
-            (common, signed_hwpunit(common.height))
+            (
+                common,
+                signed_hwpunit(common.stored_dimensions(shape.shape_attr()).1),
+            )
         }
         _ => return None,
     };
-    if common.treat_as_char
+    if (common.prevent_page_break != 0) != with_anchor
+        || common.treat_as_char
         || !common.flow_with_text
         || common.vert_rel_to != VertRelTo::Para
         || common.vert_align != VertAlign::Top
@@ -8697,6 +8880,9 @@ impl ParagraphFloatPlacement {
     pub fn paragraph_end(self, text_flow_end: f64, spacing_after: f64) -> f64 {
         match self.flow {
             ParagraphFloatFlow::Exclusion | ParagraphFloatFlow::StoredSquareWrap => text_flow_end,
+            ParagraphFloatFlow::StoredBelowSquare { line_advance } => {
+                self.occupied_bottom + line_advance
+            }
             ParagraphFloatFlow::EmptyHost => self.occupied_bottom,
             ParagraphFloatFlow::ComputedEmptyHost { line_advance, .. } => {
                 self.anchor_y + line_advance
@@ -9597,24 +9783,43 @@ impl ObjectPlacementFrame<'_> {
     /// 조판(흐름 배제 구간)과 배치(문단 시작 점프)가 이 한 계산을 공유한다.
     /// 단과 가로로 겹치지 않거나 문단 기준·글자처럼 취급 개체면 `None`.
     pub(crate) fn page_anchored_topbottom_band(&self, control: &Control) -> Option<(f64, f64)> {
-        let common = match control {
-            Control::Picture(picture) => &picture.common,
-            Control::Shape(shape) => shape.common(),
+        self.topbottom_band(control, false)
+    }
+
+    /// 표 칸을 벗어난 개체는 표를 둔 문단에서 잰다. 칸 안의 줄과 높이는 이 개체를 피하지 않는다.
+    pub(crate) fn detached_cell_topbottom_band(&self, control: &Control) -> Option<(f64, f64)> {
+        self.topbottom_band(control, true)
+    }
+
+    fn topbottom_band(&self, control: &Control, cell: bool) -> Option<(f64, f64)> {
+        let (common, attr) = match control {
+            Control::Picture(picture) => (&picture.common, &picture.shape_attr),
+            Control::Shape(shape) => (shape.common(), shape.shape_attr()),
             _ => return None,
         };
-        if common.treat_as_char
+        if cell {
+            if !unrestricted_cell_float(common)
+                || !matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+            {
+                return None;
+            }
+        } else if common.treat_as_char
             || common.text_wrap != TextWrap::TopAndBottom
             || !matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
-            || common.width == 0
-            || common.height == 0
         {
             return None;
         }
+        let (width, height) = common.stored_dimensions(attr);
+        if width == 0 || height == 0 {
+            return None;
+        }
         let width = hwpunit_to_px(
-            common.width as i32 + i32::from(common.margin.left) + i32::from(common.margin.right),
+            i32::try_from(width)
+                .ok()?
+                .checked_add(i32::from(common.margin.left) + i32::from(common.margin.right))?,
             self.dpi,
         );
-        let content_height = hwpunit_to_px(common.height as i32, self.dpi);
+        let content_height = hwpunit_to_px(i32::try_from(height).ok()?, self.dpi);
         let caption = match control {
             Control::Picture(picture) => picture.caption.clone(),
             Control::Shape(shape) => super::composer::shape_caption_for_layout(shape),
@@ -9797,8 +10002,9 @@ impl ObjectPlacementFrame<'_> {
             return None;
         }
         let margin = &common.margin;
-        let width = i64::from(common.width) + i64::from(margin.left) + i64::from(margin.right);
-        let height = i64::from(common.height) + i64::from(margin.top) + i64::from(margin.bottom);
+        let (width, height) = common.stored_dimensions(shape.shape_attr());
+        let width = i64::from(width) + i64::from(margin.left) + i64::from(margin.right);
+        let height = i64::from(height) + i64::from(margin.top) + i64::from(margin.bottom);
         let width = hwpunit_to_px(i32::try_from(width).ok()?, self.dpi);
         let height = hwpunit_to_px(i32::try_from(height).ok()?, self.dpi);
         let (x, mut y) = self.position(common, width, height);
@@ -11219,6 +11425,26 @@ pub(crate) fn resolve_picture_exclusion(
     paragraph_top: i32,
     paper: PaperOrigin,
 ) -> Option<FrameExclusion> {
+    // A paragraph-relative, top-aligned block picture reserves the whole
+    // column. Its outer margins belong to the reserved height, not to text.
+    let common = &picture.common;
+    if is_para_topbottom_float(common)
+        && common.flow_with_text
+        && common.vert_align == VertAlign::Top
+        && picture.caption.is_none()
+    {
+        let (_, height) = picture_flow_frame_size_hu(picture);
+        let top = paragraph_top.saturating_add(topbottom_flow_vertical_offset_hu(common));
+        let bottom = top
+            .saturating_add(height)
+            .saturating_add(i32::from(common.margin.top))
+            .saturating_add(i32::from(common.margin.bottom));
+        return (top < bottom && !column_horizontal.is_empty()).then_some(FrameExclusion {
+            horizontal: column_horizontal,
+            vertical: top..bottom,
+            policy: FrameExclusionPolicy::BothSides,
+        });
+    }
     let (mut width, height) = picture_flow_frame_size_hu(picture);
     if width > 0 {
         width = width.checked_add(picture_side_exclusion_hu(picture)?)?;
@@ -11237,21 +11463,20 @@ pub(crate) fn resolve_picture_exclusion(
 /// [#8399] 어울림 비-TAC 도형의 배제 밴드. 오프셋이 바깥 여백 상자의 원점이다
 /// ([`shape_wraps_beside_text`]) — 밴드는 그 상자 전체, 잉크는 여백만큼 안쪽이다.
 pub(crate) fn resolve_shape_exclusion(
-    common: &CommonObjAttr,
+    shape: &crate::model::shape::ShapeObject,
     column_horizontal: Range<i32>,
     paragraph_horizontal: Range<i32>,
     paragraph_top: i32,
     paper: PaperOrigin,
 ) -> Option<FrameExclusion> {
+    let common = shape.common();
     if !shape_wraps_beside_text(common) {
         return None;
     }
+    let (width, height) = common.stored_dimensions(shape.shape_attr());
     resolve_float_exclusion(
         common,
-        (
-            i32::try_from(common.width).ok()?,
-            i32::try_from(common.height).ok()?,
-        ),
+        (i32::try_from(width).ok()?, i32::try_from(height).ok()?),
         true,
         column_horizontal,
         paragraph_horizontal,
@@ -11301,11 +11526,7 @@ fn resolve_float_exclusion(
     {
         return None;
     }
-    let policy = match common.text_flow {
-        TextFlow::BothSides => FrameExclusionPolicy::BothSides,
-        TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,
-        TextFlow::LeftOnly | TextFlow::RightOnly => return None,
-    };
+    let policy = frame_exclusion_policy(common.text_flow);
 
     if column_horizontal.is_empty() || paragraph_horizontal.is_empty() || width <= 0 || height <= 0
     {
@@ -11514,6 +11735,50 @@ pub(crate) fn is_para_topbottom_float(common: &CommonObjAttr) -> bool {
     !common.treat_as_char
         && matches!(common.text_wrap, TextWrap::TopAndBottom)
         && matches!(common.vert_rel_to, VertRelTo::Para)
+}
+
+/// 문자열 일부를 표로 바꾸면 표와 남은 글이 한 문단에 든다. 문단 기준 표의
+/// 바깥 상자가 첫 줄과 겹치면 그 아래에서 글이 시작한다. 글 한 줄이 온전히
+/// 들어갈 만큼 표를 내렸으면 글은 표 위에 남는다.
+pub(crate) fn leading_table_in_text(para: &Paragraph, anchor: VertRelTo) -> Option<&Table> {
+    let table = crate::renderer::height_measurer::sole_nested_table_in_paragraph(para)?;
+    let common = &table.common;
+    let offset = table_flow_vertical_offset_hu(common);
+    (!common.treat_as_char
+        && common.flow_with_text
+        && common.text_wrap == TextWrap::TopAndBottom
+        && common.vert_rel_to == anchor
+        && common.vert_align == VertAlign::Top
+        && (offset == 0
+            || (anchor == VertRelTo::Para
+                && para
+                    .line_segs
+                    .first()
+                    .is_none_or(|line| offset < line.line_height)))
+        && para_has_non_whitespace_text(para))
+    .then_some(table)
+}
+
+/// 새 표 앞에서 연속된 글줄과 한컴에서 표 높이만큼 이미 밀어 저장한 글줄은
+/// 모두 문단 맨 위에 표가 있다. 재조판할 때 이 높이를 한 번만 반영한다.
+pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) -> Option<&Table> {
+    let para = paragraphs.get(index)?;
+    let table = leading_table_in_text(para, VertRelTo::Para)?;
+    if crate::renderer::para_has_no_stored_line_segs(para) {
+        return Some(table);
+    }
+    let start = para.line_segs.first()?.vertical_pos;
+    if start == 0
+        || stored_cell_table_pushed_line_origin_hu(paragraphs, index, &table.common).is_some()
+    {
+        return Some(table);
+    }
+    let previous = paragraphs.get(index.checked_sub(1)?)?.line_segs.last()?;
+    let end = previous
+        .vertical_pos
+        .checked_add(previous.line_height)?
+        .checked_add(previous.line_spacing)?;
+    (start == end).then_some(table)
 }
 
 /// 보이는 글자 없이 문단 기준 자리차지 표를 가진 문단. 이 문단의 흐름 원점은 그려지는
@@ -11984,6 +12249,54 @@ pub(crate) fn absolute_topbottom_table_band_bottom_px(
     Some(absolute_table_vertical_geometry(table, ref_y, ref_h, height, dpi).1)
 }
 
+/// 이미 위에서 배제·배치한 쪽 기준 자리차지 표의 빈 앵커 줄은 원래
+/// 저장 사다리의 독립 줄이다. 셀 높이 또는 표 높이로 진행량을 대체하지 않는다.
+pub(crate) fn stored_absolute_table_host_after_band(
+    para: &Paragraph,
+    next: Option<&Paragraph>,
+    table: &Table,
+    col_top: f64,
+    host_top: f64,
+    band_bottom: f64,
+    dpi: f64,
+) -> bool {
+    if table.common.treat_as_char
+        || table.common.text_wrap != TextWrap::TopAndBottom
+        || !matches!(table.common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
+        || !para.text.is_empty()
+        || para.controls.len() != 1
+        || para.stored_text_partition_is_dirty()
+        || host_top + 0.5 < band_bottom
+    {
+        return false;
+    }
+    let Some(line) = stored_empty_flow_line(para) else {
+        return false;
+    };
+    let Some(next) = next.filter(|next| {
+        !next.text.trim().is_empty()
+            && next.controls.is_empty()
+            && next.column_type == crate::model::paragraph::ColumnBreakType::None
+            && !next.stored_text_partition_is_dirty()
+    }) else {
+        return false;
+    };
+    let Some(successor) = next.line_segs.first().filter(|line| {
+        line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+    }) else {
+        return false;
+    };
+    let source_top = col_top + hwpunit_to_px(line.vertical_pos, dpi);
+    let end =
+        i64::from(line.vertical_pos) + i64::from(line.line_height) + i64::from(line.line_spacing);
+    line.segment_width > 0
+        && line.line_height > 0
+        && line.line_height + line.line_spacing > 0
+        && source_top > band_bottom + 0.5
+        && (source_top - host_top).abs() <= 0.5
+        && end == i64::from(successor.vertical_pos)
+}
+
 /// 쪽·용지 기준 자리차지(비-TAC) 표의 띠에 저장 줄이 걸렸거나 띠 아래끝에 놓인 빈 host —
 /// 다음 문단의 저장 첫 줄이 「띠 아래끝 + host 줄 전진」에 있으면 한/글은 host 줄을 띠 아래의
 /// 독립 줄로 뒀다([#8554] 배치 규칙). 조판이 같은 줄을 흐름에 싣도록 띠 아래끝(본문 위끝
@@ -12040,6 +12353,44 @@ pub(crate) fn page_band_pushed_empty_host_line(
     (hwpunit_to_px(seg.vertical_pos, dpi) <= band_bottom + 0.5
         && (successor.vertical_pos - expected).abs() <= 2)
         .then_some((band_bottom, advance))
+}
+
+/// 쪽·용지 기준 자리차지(비-TAC) 표의 빈 host 줄이 띠 **위**에 남았는가 — 저장 줄 상자가 띠
+/// 위끝 앞에서 끝나고 다음 문단의 저장 첫 줄이 띠 아래끝에 있다. 표가 밀어낸 줄이 아니므로
+/// 띠 아래에서 그 줄을 다시 세지 않는다([`page_band_pushed_empty_host_line`] 의 반대 경우).
+///
+/// 36321423(#10247)을 한/글 2020 으로 다시 저장한 파일: host 줄 21318 + 1200 = 22518 < 띠 위끝 22837,
+/// 다음 문단 33546 = 22837 + 140 + 9717 + 852. Print 도 다음 글을 띠 아래끝에 그린다.
+pub(crate) fn page_band_leaves_empty_host_line_above(
+    para: &Paragraph,
+    next: Option<&Paragraph>,
+    table: &Table,
+    body_y: f64,
+    body_height: f64,
+    page_height: f64,
+    dpi: f64,
+) -> bool {
+    let stored = |seg: &&crate::model::paragraph::LineSeg| {
+        seg.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+    };
+    let [seg] = para.line_segs.as_slice() else {
+        return false;
+    };
+    let (Some(seg), Some(successor), Some(band_bottom)) = (
+        Some(seg).filter(stored),
+        next.and_then(|next| next.line_segs.first()).filter(stored),
+        absolute_topbottom_table_band_bottom_px(table, body_y, body_height, page_height, dpi),
+    ) else {
+        return false;
+    };
+    let band_bottom = crate::renderer::px_to_hwpunit(band_bottom - body_y, dpi);
+    let band_top = band_bottom
+        - table.common.height.min(i32::MAX as u32) as i32
+        - i32::from(table.outer_margin_top)
+        - i32::from(table.outer_margin_bottom);
+    !para_has_non_whitespace_text(para)
+        && seg.vertical_pos.saturating_add(seg.line_height.max(0)) <= band_top
+        && (successor.vertical_pos - band_bottom).abs() <= 2
 }
 
 /// [#8859] 뒤 문단의 저장 첫 줄이 빈 host 의 저장 줄 끝(`vpos + 줄 높이 + 줄간격`)에서
@@ -13708,8 +14059,7 @@ pub(crate) fn stored_cell_pushed_line_block_extent_hu(paragraphs: &[Paragraph]) 
     let pushed = paragraphs.iter().enumerate().any(|(index, para)| {
         para.controls.iter().any(|control| match control {
             Control::Table(table) => {
-                stored_cell_picture_pushed_line_origin_hu(paragraphs, index, &table.common)
-                    .is_some()
+                stored_cell_table_pushed_line_origin_hu(paragraphs, index, &table.common).is_some()
             }
             _ => false,
         })
@@ -13771,10 +14121,43 @@ pub(crate) fn stored_cell_picture_pushed_line_origin_hu(
     para_index: usize,
     common: &CommonObjAttr,
 ) -> Option<i32> {
+    stored_cell_pushed_line_origin_hu(
+        paragraphs,
+        para_index,
+        common,
+        signed_hwpunit(common.vertical_offset),
+    )
+}
+
+pub(crate) fn stored_cell_table_pushed_line_origin_hu(
+    paragraphs: &[Paragraph],
+    para_index: usize,
+    common: &CommonObjAttr,
+) -> Option<i32> {
+    // 음수 위치를 문단 위에 맞춘 뒤 저장 줄로 높이를 확정할 수 있는 건 표 하나뿐이다.
+    // 한 문단에 여러 표를 쌓으면 첫 표 높이와 일치하는 저장 줄은 다음 표의 끝이 아니다.
+    if signed_hwpunit(common.vertical_offset) < 0 {
+        crate::renderer::height_measurer::sole_nested_table_in_paragraph(
+            paragraphs.get(para_index)?,
+        )?;
+    }
+    stored_cell_pushed_line_origin_hu(
+        paragraphs,
+        para_index,
+        common,
+        table_flow_vertical_offset_hu(common),
+    )
+}
+
+fn stored_cell_pushed_line_origin_hu(
+    paragraphs: &[Paragraph],
+    para_index: usize,
+    common: &CommonObjAttr,
+    offset: i32,
+) -> Option<i32> {
     use crate::model::paragraph::LineSeg;
     let para = paragraphs.get(para_index)?;
     let first = para.line_segs.first()?;
-    let offset = signed_hwpunit(common.vertical_offset);
     if common.treat_as_char
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
@@ -13804,6 +14187,19 @@ pub(crate) fn stored_cell_picture_pushed_line_origin_hu(
         .checked_add(i32::from(common.margin.bottom))?
         .checked_add(offset)?;
     (frame > 0 && first.vertical_pos == para_start.checked_add(frame)?).then_some(para_start)
+}
+
+/// 쪽·용지 기준 자리차지 표 위에 글줄 본체가 들어가면 그 줄은 위에 남는다.
+/// 줄 뒤 간격은 다음 줄 원점에는 포함하되 표와 충돌하는 본체 높이에 더하지 않는다.
+pub(crate) fn line_advance_above_page_table(
+    line: &crate::model::paragraph::LineSeg,
+    host_top: f64,
+    band_top: f64,
+    dpi: f64,
+) -> Option<f64> {
+    let height = line.line_height.max(0);
+    (host_top + hwpunit_to_px(height, dpi) <= band_top + 0.5)
+        .then(|| hwpunit_to_px(height.saturating_add(line.line_spacing.max(0)), dpi))
 }
 
 #[cfg(test)]
@@ -13842,7 +14238,7 @@ mod tests {
     }
 
     #[test]
-    fn picture_exclusion_maps_only_recovered_side_wrap_flows() {
+    fn picture_exclusion_maps_all_four_side_wrap_flows() {
         let both_sides = resolve_picture_exclusion(
             &supported_picture(TextFlow::BothSides),
             0..1_000,
@@ -13863,22 +14259,30 @@ mod tests {
         .expect("LargestOnly has a recovered frame policy");
         assert_eq!(largest_only.policy, FrameExclusionPolicy::LargestSide);
 
-        assert!(resolve_picture_exclusion(
+        // #7484 independently printed LeftOnly/RightOnly picture rows.
+        // Preserve their physical lane ownership after ordinary and local edits.
+        let left_only = resolve_picture_exclusion(
             &supported_picture(TextFlow::LeftOnly),
             0..1_000,
             0..1_000,
             50,
             PaperOrigin::default(),
         )
-        .is_none());
-        assert!(resolve_picture_exclusion(
+        .expect("LeftOnly has a physical left-side lane");
+        assert_eq!(left_only.policy, FrameExclusionPolicy::LeftSide);
+        let right_only = resolve_picture_exclusion(
             &supported_picture(TextFlow::RightOnly),
             0..1_000,
             0..1_000,
             50,
             PaperOrigin::default(),
         )
-        .is_none());
+        .expect("RightOnly has a physical right-side lane");
+        assert_eq!(right_only.policy, FrameExclusionPolicy::RightSide);
+        for exclusion in [&left_only, &right_only] {
+            assert_eq!(exclusion.horizontal, both_sides.horizontal);
+            assert_eq!(exclusion.vertical, both_sides.vertical);
+        }
     }
 
     #[test]

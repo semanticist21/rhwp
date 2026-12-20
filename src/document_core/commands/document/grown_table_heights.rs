@@ -2,6 +2,9 @@
 //!
 //! 한컴은 칸 높이(cellSz)는 선언값 그대로 두고 표 높이만 키워 저장한다. 다시 열 때 행 높이는
 //! 내용으로 다시 재므로, 넘친 행만 커지고 다른 행은 선언 높이를 지킨다.
+//!
+//! 새로 만든 표의 높이는 만들 때 글자 크기로 어림한 값이다. 글자가 작아지면 실제 행보다 커지므로
+//! 이 표만 줄어든 높이도 적는다.
 use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
@@ -23,11 +26,38 @@ fn content_height(measured: &MeasuredTable, dpi: f64) -> u32 {
 /// 두므로(여러 쪽에 걸친 표는 행 합보다 작은 sz를 적는다) 행 합으로 덮지 않는다.
 fn grown(table: &Table, content: u32) -> Option<u32> {
     let declared = table.common.height;
-    let rows = table.edited_row_height_sum(&[]);
+    // 측정한 행 누계에는 행 사이의 간격도 들어간다. 간격만으로 높이를 키우지 않는다.
+    let spacing = table.inner_cell_spacing_hu(usize::from(table.row_count));
+    let rows = table
+        .edited_row_height_sum(&[])
+        .saturating_add(spacing.max(0) as u32);
     (declared > 0
         && content > declared.saturating_add(ROUNDING_HU)
         && content > rows.saturating_add(ROUNDING_HU))
     .then_some(content)
+}
+
+/// 저장할 표 높이. 고칠 것이 없으면 `None`.
+///
+/// 화면이 표 높이를 행의 최소값으로 쓰지 않는 새 표는 행 합을 그대로 적는다. 채운 칸의 줄이
+/// HWPX에 실려(#10348) 다시 열 때는 표 높이를 행에 나눠 주므로, 어림값이 남으면 행이 늘어나
+/// 쪽 밖으로 나간다. 파일에서 읽은 표의 높이는 한컴 조판값이므로 줄이지 않는다.
+fn saved_height(table: &Table, content: u32) -> Option<u32> {
+    let declared = table.common.height;
+    // 화소로 잰 행 합을 HWPUNIT으로 되돌리며 1이 모자랄 수 있다. 그 차이로는 고쳐 쓰지 않는다.
+    if content.saturating_add(1) < declared && is_new_table_laid_out_by_rows(table) {
+        return Some(content);
+    }
+    grown(table, content)
+}
+
+fn is_new_table_laid_out_by_rows(table: &Table) -> bool {
+    table
+        .cells
+        .iter()
+        .flat_map(|cell| &cell.paragraphs)
+        .any(|paragraph| paragraph.created_table_cell)
+        && crate::renderer::float_placement::reflow_table_uses_row_height_constraints(table)
 }
 
 /// rhwp가 이번 세션에 다시 짠 칸 문단이 있는 표인가. 한컴이 저장한 줄을 그대로 가진 표는 그
@@ -144,7 +174,7 @@ impl DocumentCore {
                 Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
             })
             .transpose()?;
-        Ok(content.and_then(|value| grown(table, value)))
+        Ok(content.and_then(|value| saved_height(table, value)))
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를
@@ -202,7 +232,7 @@ impl DocumentCore {
         let measured = self
             .table_content_measurer()
             .measure_table(table, 0, 0, &self.styles);
-        grown(table, content_height(&measured, self.dpi))
+        saved_height(table, content_height(&measured, self.dpi))
     }
 
     /// 본문은 현재 측정 결과를 재사용한다. 자식 표도 같은 정책으로 재며, 편집한
@@ -270,7 +300,7 @@ impl DocumentCore {
                             &self.styles,
                             storage,
                         )?;
-                        grown(table, content_height(&measured, self.dpi))
+                        saved_height(table, content_height(&measured, self.dpi))
                     } else {
                         None
                     };
@@ -289,7 +319,7 @@ impl DocumentCore {
     }
 }
 
-/// `grown_table_heights`와 같은 순서로 저장 사본의 표 높이를 키운다.
+/// `grown_table_heights`와 같은 순서로 저장 사본의 표 높이를 적는다.
 pub(super) fn apply_grown_table_heights(document: &mut Document, heights: &[Option<u32>]) {
     fn walk(paragraphs: &mut [Paragraph], heights: &mut std::slice::Iter<'_, Option<u32>>) {
         for paragraph in paragraphs {

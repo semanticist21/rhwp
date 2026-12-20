@@ -260,6 +260,10 @@ impl DocumentCore {
     /// 표 줄을 맞추며 흐름을 옮긴 뒤 저장 줄의 쪽 경계가 지금 쪽 나누기와 어긋난 자리. 한 단짜리
     /// 쪽에서 맨 앞에 놓였는데 앞 쪽에 이어 있거나, 앞 문단과 같은 쪽인데 쪽 맨 앞으로 적혀 있다.
     pub(crate) fn shifted_page_starts(&self) -> Vec<ShiftedPageEdge> {
+        self.moved_page_edges(true)
+    }
+
+    fn moved_page_edges(&self, saving: bool) -> Vec<ShiftedPageEdge> {
         let mut starts = Vec::new();
         for (section_idx, result) in self.pagination.iter().enumerate() {
             let Some(section) = self.document.sections.get(section_idx) else {
@@ -276,7 +280,17 @@ impl DocumentCore {
                     continue;
                 };
                 if let Some(at) = column.items.first().and_then(item_start) {
-                    if page_idx > 0 && shifted(at.0) && continues_previous(paragraphs, at).is_some()
+                    let edited = saving
+                        && at.1 == 0
+                        && paragraphs.get(at.0).is_some_and(|p| {
+                            p.flowed_stored_origin.is_none()
+                                && p.before_edit_top
+                                    .zip(p.line_segs.first())
+                                    .is_some_and(|(old, line)| old != line.vertical_pos)
+                        });
+                    if page_idx > 0
+                        && (shifted(at.0) || edited)
+                        && continues_previous(paragraphs, at).is_some()
                     {
                         starts.push((section_idx, at, true));
                     }
@@ -320,7 +334,7 @@ impl DocumentCore {
     /// 앞 문단을 쪽의 마지막 문단으로 보고 쪽 아래에 겹쳐 놓는다.
     fn join_moved_page_starts(&mut self) -> bool {
         let mut joined = false;
-        for edge in self.shifted_page_starts() {
+        for edge in self.moved_page_edges(false) {
             let (section_idx, _, page_start) = edge;
             if page_start {
                 continue;
@@ -454,8 +468,20 @@ impl DocumentCore {
         };
         // 저장 줄이 없는 문단(표 크기를 바꾼 뒤 등)은 줄을 맞출 것 없이 표 높이만 다시 정한다. 옛
         // 높이로 저장하면 다시 열 때 표를 그 높이로 눌러 앞 쪽에 끼워 넣는다.
+        let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
+        // 마지막 빈 칸을 채워 표를 새로 재면 행 사이와 양 끝의 간격까지 표 높이에 잡힌다.
+        // 행이 커지지 않았으면 간격을 셀 높이 합에 더해 저장하지 않는다.
+        if table.cell_spacing > 0 {
+            let rows = i64::from(table.edited_row_height_sum(&[]));
+            let gaps = i64::from(table.outer_cell_spacing_hu())
+                + table.inner_cell_spacing_hu(usize::from(table.row_count));
+            if (i64::from(table.common.height) - rows).abs() <= ROUNDING_HU
+                && (content - rows - gaps).abs() <= ROUNDING_HU
+            {
+                return false;
+            }
+        }
         if crate::renderer::para_has_no_stored_line_segs(para) {
-            let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
             let (Ok(content @ 1..), Some(Control::Table(table))) =
                 (u32::try_from(content), para.controls.get_mut(control_idx))
@@ -492,7 +518,6 @@ impl DocumentCore {
         {
             return false;
         }
-        let content = px_to_rounded_hu(measured_px, self.dpi) - caption_hu;
         let Some(shifted) = resize_owned_row(
             &mut self.document.sections[section_idx].paragraphs,
             para_idx,

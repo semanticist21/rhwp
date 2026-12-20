@@ -82,7 +82,7 @@ where
             ("textFlow", text_flow_str(c.text_flow)),
             ("lock", bool01(c.locked)),
             ("dropcapstyle", drop_cap_style_str(c.drop_cap_style)),
-            ("href", ""),
+            ("href", href_attribute(c.drawing_href.as_deref())),
             ("groupLevel", &group_level),
             ("instid", &instid),
             // 한컴 12.30 HWPX는 줄 바꿈을 U+240A(␊)로 적는다.
@@ -228,7 +228,7 @@ where
             // [#2840] lock(개체 잠금) — 파서가 읽기 시작했으므로 IR 값을 방출한다.
             ("lock", bool01(c.locked)),
             ("dropcapstyle", drop_cap_style_str(c.drop_cap_style)),
-            ("href", ""),
+            ("href", href_attribute(c.drawing_href.as_deref())),
             ("groupLevel", &group_level),
             ("instid", &instid),
             ("ratio", &ratio),
@@ -346,7 +346,7 @@ where
         // [#2840] lock(개체 잠금) — IR 보존 값 방출.
         ("lock", bool01(c.locked)),
         ("dropcapstyle", drop_cap_style_str(c.drop_cap_style)),
-        ("href", ""),
+        ("href", href_attribute(c.drawing_href.as_deref())),
         ("groupLevel", &group_level),
         ("instid", &instid),
     ];
@@ -511,7 +511,7 @@ where
             // [#2840] lock(개체 잠금) — IR 보존 값 방출.
             ("lock", bool01(common.locked)),
             ("dropcapstyle", drop_cap_style_str(common.drop_cap_style)),
-            ("href", ""),
+            ("href", href_attribute(common.drawing_href.as_deref())),
             ("groupLevel", &group_level),
             ("instid", &id_str),
         ],
@@ -630,7 +630,7 @@ where
             // [#2840] lock(개체 잠금) — IR 보존 값 방출.
             ("lock", bool01(c.locked)),
             ("dropcapstyle", drop_cap_style_str(c.drop_cap_style)),
-            ("href", ""),
+            ("href", href_attribute(c.drawing_href.as_deref())),
             ("groupLevel", &group_level),
             ("instid", &instid_str),
             ("objectType", "UNKNOWN"),
@@ -1483,6 +1483,7 @@ where
             let cx = xml_value(storage, grad.center_x)?;
             let cy = xml_value(storage, grad.center_y)?;
             let step = xml_value(storage, grad.blur)?;
+            let color_count = xml_value(storage, grad.colors.len())?;
             let step_center = xml_value(storage, grad.step_center)?;
             let alpha = fill_alpha_str_with_storage(fill.alpha, storage)?;
             start_tag(w, "hc:fillBrush", storage)?;
@@ -1495,6 +1496,7 @@ where
                     ("centerX", &cx),
                     ("centerY", &cy),
                     ("step", &step),
+                    ("colorNum", &color_count),
                     ("stepCenter", &step_center),
                     ("alpha", &alpha),
                 ],
@@ -1546,6 +1548,7 @@ where
                     let (display_bright, display_contrast) = img.display_brightness_contrast();
                     let bright = xml_value(storage, display_bright)?;
                     let contrast = xml_value(storage, display_contrast)?;
+                    let alpha = fill_alpha_str_with_storage(fill.alpha, storage)?;
                     let effect = match img.effect {
                         1 => "GRAY_SCALE",
                         2 => "BLACK_WHITE",
@@ -1559,7 +1562,7 @@ where
                             ("bright", &bright),
                             ("contrast", &contrast),
                             ("effect", effect),
-                            ("alpha", "0"),
+                            ("alpha", &alpha),
                         ],
                         storage,
                     )?;
@@ -1574,7 +1577,7 @@ where
     }
 }
 
-/// winBrush/gradation alpha — 파서가 `f.clamp(0,1)*255` 로 적재하므로 0~1 분수로 방출.
+/// 채우기 투명도는 한컴 12.30처럼 0~255 정수로 쓴다(투명도 30% → 77).
 fn fill_alpha_str_with_storage<S: crate::storage::Storage>(
     alpha: u8,
     storage: &S,
@@ -1582,7 +1585,6 @@ fn fill_alpha_str_with_storage<S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    // 한컴 12.30처럼 0~255 정수로 쓴다(투명도 30% → 77).
     super::utils::xml_value(storage, alpha)
 }
 
@@ -1670,6 +1672,35 @@ pub(super) fn write_shape_comment<W: Write>(
     write_shape_comment_with_storage(w, c, &crate::storage::Unbounded)
 }
 
+/// 한컴 12.30은 href 속성의 이스케이프와 설명을 주소로 읽어 웹 주소를 자른다.
+/// 구분 문자가 있는 연결은 한컴이 온전히 읽는 매개변수에만 둔다.
+pub(super) fn href_attribute(href: Option<&str>) -> &str {
+    href.filter(|s| !s.contains(['\\', '|'])).unwrap_or("")
+}
+
+/// 한컴 개체의 하이퍼링크 매개변수는 539 → 623 → 613 차례다.
+pub(super) fn write_href_with_storage<W: Write, S: crate::storage::Storage>(
+    w: &mut Writer<W>,
+    href: &str,
+    storage: &S,
+) -> Result<(), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    start_tag_attrs_with_storage(
+        w,
+        "hp:parameterset",
+        &[("cnt", "1"), ("name", "539")],
+        storage,
+    )?;
+    start_tag_attrs_with_storage(w, "hp:listParam", &[("cnt", "1"), ("name", "623")], storage)?;
+    start_tag_attrs_with_storage(w, "hp:stringParam", &[("name", "613")], storage)?;
+    text_with_storage(w, href, storage)?;
+    end_tag_with_storage(w, "hp:stringParam", storage)?;
+    end_tag_with_storage(w, "hp:listParam", storage)?;
+    end_tag_with_storage(w, "hp:parameterset", storage)
+}
+
 pub(super) fn write_shape_comment_with_storage<W: Write, S: crate::storage::Storage>(
     w: &mut Writer<W>,
     c: &CommonObjAttr,
@@ -1682,6 +1713,9 @@ where
         start_tag_with_storage(w, "hp:shapeComment", storage)?;
         text_with_storage(w, &c.description, storage)?;
         end_tag_with_storage(w, "hp:shapeComment", storage)?;
+    }
+    if let Some(href) = &c.drawing_href {
+        write_href_with_storage(w, href, storage)?;
     }
     // 한컴 12.30은 그림·도형의 태그를 설명 뒤 마지막 자식으로 쓴다.
     write_meta_tag_with_storage(w, c, storage)

@@ -18,6 +18,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 pub(super) fn char_shape_mods_affect_text_flow(mods: &crate::model::style::CharShapeMods) -> bool {
     mods.base_size.is_some()
         || mods.font_ids.is_some()
+        || mods.font_slot_ids.is_some()
         || mods.ratios.is_some()
         || mods.spacings.is_some()
         || mods.relative_sizes.is_some()
@@ -444,6 +445,7 @@ impl DocumentCore {
                     UnderlineType::None => "None",
                     UnderlineType::Bottom => "Bottom",
                     UnderlineType::Top => "Top",
+                    UnderlineType::Center => "Center",
                 };
 
                 // raw CharShape에서 추가 속성 읽기
@@ -629,6 +631,7 @@ impl DocumentCore {
                     UnderlineType::None => "None",
                     UnderlineType::Bottom => "Bottom",
                     UnderlineType::Top => "Top",
+                    UnderlineType::Center => "Center",
                 };
                 let raw_cs = self
                     .document
@@ -842,8 +845,52 @@ impl DocumentCore {
         }
     }
 
-    /// 문단 속성 JSON 생성 헬퍼
-    pub(crate) fn build_para_properties_json(&self, para_shape_id: u16, sec_idx: usize) -> String {
+    /// 편집 주소가 없는 문단에서도 셀 경로로 조회할 때와 같은 개체 속성을 모은다.
+    pub fn paragraph_objects_native(
+        &self,
+        paragraph: &crate::model::paragraph::Paragraph,
+    ) -> Result<Vec<serde_json::Value>, HwpError> {
+        use crate::model::bin_data::{content_index, MAX_BIN_DATA_BYTES};
+        use crate::model::control::Control;
+
+        let mut objects = Vec::new();
+        for (index, control) in paragraph.controls.iter().enumerate() {
+            let mut record = serde_json::json!({ "controlIndex": index });
+            let (kind, properties) = match control {
+                Control::Table(table) => {
+                    record["rowCount"] = table.row_count.into();
+                    record["colCount"] = table.col_count.into();
+                    ("table", self.table_properties_json(table, None))
+                }
+                Control::Picture(picture) => {
+                    let content = &self.document.bin_data_content;
+                    let size = Self::picture_pixel_size(picture, content);
+                    // 원본 바이트가 없는 연결 그림은 배치와 모양만 견준다.
+                    if let Some(data) = content_index(content, picture.image_attr.bin_data_id)
+                        .and_then(|i| content[i].data.load_limited_shared(MAX_BIN_DATA_BYTES))
+                    {
+                        record["digest"] =
+                            crate::paint::resources::resource_digest_hex(data).into();
+                    }
+                    (
+                        "picture",
+                        Self::format_picture_properties_json(picture, size)?,
+                    )
+                }
+                Control::Shape(shape) => ("shape", Self::format_shape_props_inner(shape)?),
+                Control::Equation(eq) => ("equation", Self::equation_properties_json(eq)),
+                _ => continue,
+            };
+            record["kind"] = kind.into();
+            record["properties"] = serde_json::from_str(&properties)
+                .map_err(|e| HwpError::RenderError(format!("개체 속성을 읽을 수 없습니다: {e}")))?;
+            objects.push(record);
+        }
+        Ok(objects)
+    }
+
+    /// 셀 경로로 지정할 수 없는 묶음 안 문단도 같은 모양 조회 결과를 쓴다.
+    pub fn build_para_properties_json(&self, para_shape_id: u16, sec_idx: usize) -> String {
         use crate::model::style::{Alignment, HeadType};
         let ps = self.styles.para_styles.get(para_shape_id as usize);
 
@@ -1180,9 +1227,9 @@ impl DocumentCore {
         let Some(name) = mods.font_name.take() else {
             return Ok(());
         };
-        if mods.font_id.is_some() || mods.font_ids.is_some() {
+        if mods.font_id.is_some() || mods.font_ids.is_some() || mods.font_slot_ids.is_some() {
             return Err(HwpError::RenderError(
-                "fontName 은 fontId·fontIds 와 함께 쓸 수 없음".to_string(),
+                "fontName 은 fontId·fontIds·fontSlotIds 와 함께 쓸 수 없음".to_string(),
             ));
         }
         let before: Vec<usize> = self
@@ -1400,6 +1447,18 @@ impl DocumentCore {
         }
     }
 
+    /// 줄 높이·문단 간격까지 바꾸는 본문 서식의 꼬리 — `rebuild_paragraph_deferred_in_batch` 와
+    /// 같되, 뒤 문단의 저장 세로 위치도 옮겨지므로 배치를 끝낼 때 구역의 기존 측정값을
+    /// 재사용하지 않게 한다.
+    fn rebuild_paragraph_flow_deferred_in_batch(&mut self, sec_idx: usize, para_idx: usize) {
+        self.rebuild_paragraph_deferred_in_batch(sec_idx, para_idx);
+        if self.batch_mode {
+            if let Some(dirty) = self.dirty_paragraphs.get_mut(sec_idx) {
+                *dirty = None;
+            }
+        }
+    }
+
     /// 글자 서식 적용 (네이티브) — 셀 내 문단
     pub fn apply_char_format_in_cell_native(
         &mut self,
@@ -1605,6 +1664,29 @@ impl DocumentCore {
             self.build_char_properties_json_by_id(char_shape_id as u16),
             char_style_id,
         ))
+    }
+
+    /// 셀 개체부터 선택해 바꿔 쓸 때의 앞 글자 모양. 한컴은 링크 바로 뒤라면
+    /// 링크 안의 글자가 아니라 끝 부호에 적힌 모양을 쓴다. 문단 맨 앞에서는
+    /// 지운 뒤 남은 문단 첫 자리에서 이어받으므로 따로 적용할 모양이 없다.
+    pub fn char_properties_before_cell_control(
+        &self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        control: usize,
+    ) -> Result<Option<String>, HwpError> {
+        use crate::document_core::inline_control::active_shape;
+        use crate::serializer::body_text::control_stream_slots;
+
+        let para = self.resolve_paragraph_by_path(section, parent, path)?;
+        let slot = control_stream_slots(para)
+            .get(control)
+            .copied()
+            .ok_or_else(|| HwpError::RenderError("셀 개체를 찾을 수 없습니다".into()))?;
+        Ok(slot
+            .and_then(|(at, _)| at.checked_sub(1))
+            .map(|at| self.build_char_properties_json_by_id(active_shape(para, at) as u16)))
     }
 
     /// `setCharShapeIdInCell` 의 cellPath 변형 (중첩 표 지원, undo용).
@@ -1874,8 +1956,9 @@ impl DocumentCore {
             );
         }
 
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -1959,8 +2042,9 @@ impl DocumentCore {
             hwp3,
         );
 
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2108,6 +2192,11 @@ impl DocumentCore {
         // 표 dirty 마킹 — measure_section_incremental이 셀 높이를 재계산하도록
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
 
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2197,6 +2286,11 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos |= affects_vpos;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2514,7 +2608,7 @@ impl DocumentCore {
 
             self.reflow_body_paragraph(sec_idx, para_idx);
             self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_section(sec_idx);
+            self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: sec_idx,
                 para: para_idx,
@@ -2570,8 +2664,9 @@ impl DocumentCore {
             self.dpi,
             hwp3,
         );
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2702,6 +2797,11 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos = true;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2858,6 +2958,7 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos |= !header_footer;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_control);
+        self.identify_outline(sec_idx, parent_para_idx, path)?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(event);
@@ -4086,6 +4187,32 @@ mod cell_reflow_width_tests {
         core.set_document(doc);
         let path = vec![(outer_ctrl_idx, 0, 0), (inner_ctrl_idx, 0, 0)];
         (core, path)
+    }
+
+    #[test]
+    fn cell_control_replacement_uses_the_preceding_run_even_in_a_nested_table() {
+        let (mut core, path) = core_with_nested_narrow_cell("가나");
+        core.insert_equation_by_path_native(0, 0, &path, 1, "x", 1000, 0)
+            .unwrap();
+        core.apply_char_format_in_cell_by_path(0, 0, &path, 0, 1, r#"{"bold":true}"#)
+            .unwrap();
+        let properties = core
+            .char_properties_before_cell_control(0, 0, &path, 0)
+            .unwrap()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&properties).unwrap();
+        assert_eq!(value["bold"], true);
+        assert!(core
+            .char_properties_before_cell_control(0, 0, &path, 1)
+            .is_err());
+
+        let (mut head, path) = core_with_nested_narrow_cell("나");
+        head.insert_equation_by_path_native(0, 0, &path, 0, "x", 1000, 0)
+            .unwrap();
+        assert!(head
+            .char_properties_before_cell_control(0, 0, &path, 0)
+            .unwrap()
+            .is_none());
     }
 
     fn inner_cell_line_count(core: &DocumentCore, path: &[(usize, usize, usize)]) -> usize {

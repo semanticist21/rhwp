@@ -105,6 +105,13 @@ impl DocumentCore {
         {
             fill.border_fill_id = resources.border(fill.border_fill_id)?;
         }
+        if let Some(show) = &mut def.presentation {
+            resources.fill(&mut show.fill)?;
+            if let Some(id) = show.sound_bin_id() {
+                let target = resources.id16(validation::Resource::Image(id))?;
+                show.sound_id_ref = format!("image{target}");
+            }
+        }
         let mut add_memo = None;
         if def.memo_shape_id > 0 {
             let shape = memo_shapes(&source.doc_info)

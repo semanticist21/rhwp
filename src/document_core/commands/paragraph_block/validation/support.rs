@@ -16,7 +16,7 @@ pub(super) fn inspect<'a>(
     purpose: Purpose,
 ) -> Result<Vec<Located<'a>>, Error> {
     let mut scan = Scan {
-        roots: paras,
+        caption_owner: None,
         path: vec![],
         nodes: vec![],
         paths: None,
@@ -35,7 +35,7 @@ pub(in super::super) fn paths(
     purpose: Purpose,
 ) -> Result<Vec<Vec<Step>>, Error> {
     let mut scan = Scan {
-        roots: paras,
+        caption_owner: None,
         path: vec![],
         nodes: vec![],
         paths: Some(Vec::new()),
@@ -49,7 +49,7 @@ pub(in super::super) fn paths(
 }
 
 struct Scan<'a, 'r> {
-    roots: &'a [Paragraph],
+    caption_owner: Option<AutoNumberType>,
     path: Vec<Step>,
     nodes: Vec<Located<'a>>,
     paths: Option<Vec<Vec<Step>>>,
@@ -174,6 +174,18 @@ impl<'a> Scan<'a, '_> {
             let Some(data) = data.as_ref().filter(|data| !data.is_empty()) else {
                 continue;
             };
+            // 그림과 그리기 개체의 주소만 담긴 제어 데이터는 문서 안의 자원을 참조하지 않는다.
+            if let Some(href) = p
+                .controls
+                .get(index)
+                .and_then(crate::document_core::hyperlink::drawing_href)
+            {
+                if crate::model::image::plain_href_ctrl_data(data).as_deref()
+                    == Some(href.replace("\\://", "://").as_str())
+                {
+                    continue;
+                }
+            }
             // Same exact name-only ParameterSet as serializer::control. It has
             // no object identity/reference; do not accept additional items/tails.
             let name = match p.controls.get(index) {
@@ -203,11 +215,45 @@ impl<'a> Scan<'a, '_> {
         }
         Ok(())
     }
-    fn caption(&mut self, caption: Option<&'a Caption>) -> Result<(), Error> {
+    fn caption(
+        &mut self,
+        caption: Option<&'a Caption>,
+        owner: AutoNumberType,
+    ) -> Result<(), Error> {
         if let Some(c) = caption {
+            let previous = self.caption_owner.replace(owner);
             self.at(Step::Caption, |s| s.paras(&c.paragraphs))?;
+            self.caption_owner = previous;
         }
         Ok(())
+    }
+    fn caption_number(&self, number: &crate::model::control::AutoNumber) -> bool {
+        if self.caption_owner != Some(number.number_type) {
+            return false;
+        }
+        // 끼워 넣기는 캡션 문단에 직접 속한 번호와 서식을 함께 옮긴다.
+        if self.purpose == Purpose::Import {
+            return matches!(
+                self.path.as_slice(),
+                [.., Step::Caption, Step::Paragraph(_), Step::Control(_)]
+            );
+        }
+        // 반복 채우기는 본문 표·그림의 기본 캡션만 다시 매길 수 있다.
+        matches!(
+            self.path.as_slice(),
+            [
+                Step::Paragraph(_),
+                Step::Control(_),
+                Step::Caption,
+                Step::Paragraph(0),
+                Step::Control(0)
+            ]
+        ) && matches!(
+            number.number_type,
+            AutoNumberType::Table | AutoNumberType::Picture
+        ) && number.format == 0
+            && !number.superscript
+            && [number.prefix_char, number.user_symbol, number.suffix_char] == ['\0'; 3]
     }
     fn picture(&mut self, p: &'a Picture) -> Result<(), Error> {
         self.common(&p.common, &[])?;
@@ -216,24 +262,8 @@ impl<'a> Scan<'a, '_> {
         if !matches!(p.raw_picture_extra.len(), 0 | 5 | 17 | 18) && !empty_effects {
             return Err(self.unsupported("picture raw extension"));
         }
-        self.caption(p.caption.as_ref())
+        self.caption(p.caption.as_ref(), AutoNumberType::Picture)
     }
-    // 본문 표·그림에 붙인 기본 캡션만 받는다. 셀·글상자 안의 번호나 다른 개체의 번호는 제외한다.
-    fn caption_number(&self, number: &crate::model::control::AutoNumber) -> bool {
-        let [Step::Paragraph(p), Step::Control(c), Step::Caption, Step::Paragraph(0), Step::Control(0)] =
-            self.path.as_slice()
-        else {
-            return false;
-        };
-        matches!(
-            (&self.roots[*p].controls[*c], number.number_type),
-            (Control::Table(_), AutoNumberType::Table)
-                | (Control::Picture(_), AutoNumberType::Picture)
-        ) && number.format == 0
-            && !number.superscript
-            && [number.prefix_char, number.user_symbol, number.suffix_char] == ['\0'; 3]
-    }
-
     fn importing_body_control(&self) -> bool {
         self.purpose == Purpose::Import
             && self.request.count == 1
@@ -280,29 +310,34 @@ impl<'a> Scan<'a, '_> {
                         s.paras(&cell.paragraphs)
                     })?;
                 }
-                self.caption(t.caption.as_ref())
+                self.caption(t.caption.as_ref(), AutoNumberType::Table)
             }
             Control::Shape(s) => self.at(Step::Shape, |scan| scan.shape(s)),
             Control::Picture(p) => self.picture(p),
             Control::Equation(e) => {
                 self.common(&e.common, &e.raw_ctrl_data)?;
-                self.caption(e.caption.as_ref())
+                self.caption(e.caption.as_ref(), AutoNumberType::Equation)
             }
             Control::Field(f) => {
                 // Hyperlink commands are inert document data here. Identity and
                 // range closure use the same Field path as ClickHere below.
-                if !matches!(f.field_type, FieldType::ClickHere | FieldType::Hyperlink)
-                    || f.raw_type.is_some()
+                if !matches!(
+                    f.field_type,
+                    FieldType::ClickHere
+                        | FieldType::Hyperlink
+                        | FieldType::Formula
+                        | FieldType::CrossRef
+                ) || f.raw_type.is_some()
                     || !f.memo_paragraphs.is_empty()
                     || f.memo_index != 0
                     || f.memo_text_direction.is_some()
                 {
-                    return Err(
-                        self.unsupported("only plain ClickHere/Hyperlink fields are supported")
-                    );
+                    return Err(self.unsupported(
+                        "only plain ClickHere/Hyperlink/Formula/CrossRef fields are supported",
+                    ));
                 }
                 if (f.raw_parameters_xml.is_some() || !f.parameters.is_empty())
-                    && !plain_hyperlink_parameters(f)
+                    && !plain_field_parameters(f)
                 {
                     return Err(self.unsupported("unvalidated field parameters"));
                 }
@@ -335,11 +370,10 @@ impl<'a> Scan<'a, '_> {
                 if matches!(
                     a.number_type,
                     AutoNumberType::Footnote | AutoNumberType::Endnote
-                ) =>
+                ) || self.caption_number(a) =>
             {
                 Ok(())
             }
-            Control::AutoNumber(a) if self.caption_number(a) => Ok(()),
             Control::AutoNumber(_) => Err(self.unsupported("AutoNumber")),
             Control::NewNumber(_) => Err(self.unsupported("NewNumber")),
             Control::PageNumberPos(_) => Err(self.unsupported("PageNumberPos")),
@@ -371,7 +405,7 @@ impl<'a> Scan<'a, '_> {
                 for (i, child) in g.children.iter().enumerate() {
                     self.at(Step::GroupChild(i), |s| s.shape(child))?;
                 }
-                return self.caption(g.caption.as_ref());
+                return self.caption(g.caption.as_ref(), AutoNumberType::Picture);
             }
             ShapeObject::Picture(p) => return self.picture(p),
             ShapeObject::Line(l) => {
@@ -401,37 +435,92 @@ impl<'a> Scan<'a, '_> {
                     s.paras(&t.paragraphs)
                 })?;
             }
-            self.caption(d.caption.as_ref())?;
+            self.caption(d.caption.as_ref(), AutoNumberType::Picture)?;
         }
         Ok(())
     }
 }
 
-/// HWPX represents a plain hyperlink command as one named string. This is not
-/// permission to copy opaque XML: both typed data and any verbatim cache must
-/// agree with the serializer's reference-free canonical representation.
-fn plain_hyperlink_parameters(field: &Field) -> bool {
-    if field.field_type != FieldType::Hyperlink
+/// HWPX의 매개변수는 명령과 같은 값만 허용한다. 원본 XML에 다른 참조가 남아 있으면 옮기지 않는다.
+fn plain_field_parameters(field: &Field) -> bool {
+    if field
+        .parameters
+        .name
+        .as_deref()
+        .is_some_and(|name| !name.is_empty())
         || field
-            .parameters
-            .name
-            .as_deref()
-            .is_some_and(|name| !name.is_empty())
+            .raw_parameters_xml
+            .as_ref()
+            .is_some_and(|raw| raw != &field.parameters.render_xml("parameters"))
     {
         return false;
     }
-    let [Parameter::String {
-        name,
-        value,
-        preserve_space: false,
-    }] = field.parameters.items.as_slice()
-    else {
+    if field.field_type == FieldType::CrossRef {
+        // 상호 참조의 대상은 Command와 RefPath에만 있다. 다른 매개변수나 중첩 자료를 조용히 옮기지 않는다.
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &field.parameters.items {
+            let key = match item {
+                Parameter::Integer {
+                    name: Some(n),
+                    value: 0,
+                } if n == "Prop" => n,
+                Parameter::Boolean { name: Some(n), .. }
+                    if matches!(n.as_str(), "Fiexde" | "RefHyperLink") =>
+                {
+                    n
+                }
+                Parameter::String {
+                    name: Some(n),
+                    value,
+                    preserve_space: false,
+                } => match n.as_str() {
+                    "Command" if value == &field.command => n,
+                    "RefPath" if value.ends_with(';') && field.command.starts_with(value) => n,
+                    "RefType" | "RefContentType" | "RefOpenType"
+                        if value.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') =>
+                    {
+                        n
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            if !seen.insert(key.as_str()) {
+                return false;
+            }
+        }
+        return seen.contains("Command") && seen.contains("RefPath");
+    }
+    if field.field_type == FieldType::Formula {
+        let Some((formula, format, result)) =
+            crate::document_core::table_calc::split_formula_command(&field.command)
+        else {
+            return false;
+        };
+        let mut canonical = Field::default();
+        crate::document_core::commands::table_formula::set_formula_command(
+            &mut canonical,
+            formula,
+            format,
+            result,
+        );
+        return canonical.parameters.items == field.parameters.items;
+    }
+    if field.field_type != FieldType::Hyperlink {
+        return false;
+    }
+    let [command, extra @ ..] = field.parameters.items.as_slice() else {
         return false;
     };
-    name.as_deref() == Some("Command")
-        && value == &field.command
-        && field
-            .raw_parameters_xml
-            .as_ref()
-            .is_none_or(|raw| raw == &field.parameters.render_xml("parameters"))
+    if !matches!(command, Parameter::String{name: Some(name), value, preserve_space:false} if name=="Command" && value==&field.command)
+    {
+        return false;
+    }
+    // 명령 안의 설명과 같은 ToolTip 하나 외의 자료는 이전과 같이 거절한다.
+    if !extra.is_empty()
+        && !matches!(extra,[Parameter::String{name: Some(name), value,preserve_space:false}] if name=="ToolTip" && crate::model::hyperlink::tooltip(&field.command).as_ref()==Some(value))
+    {
+        return false;
+    }
+    true
 }

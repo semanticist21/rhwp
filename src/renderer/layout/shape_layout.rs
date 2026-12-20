@@ -15,6 +15,7 @@ use super::super::composer::{
     captioned_shape_height_px, compose_paragraph, reflow_line_segs, shape_caption_for_layout,
     ComposedParagraph, ParagraphBox,
 };
+use super::super::float_placement::table_flow_vertical_offset_hu;
 use super::super::page_layout::LayoutRect;
 use super::super::pagination::PageItem;
 use super::super::render_tree::*;
@@ -386,7 +387,7 @@ fn textbox_topbottom_table_band_px(
         return None;
     }
     let px = |hu: f64| hu * dpi / HWPUNIT_PER_INCH;
-    let top = common.vertical_offset as i32 as f64 + f64::from(table.outer_margin_top);
+    let top = f64::from(table_flow_vertical_offset_hu(common)) + f64::from(table.outer_margin_top);
     let bottom = top + f64::from(common.height) + f64::from(table.outer_margin_bottom);
     Some((
         px(common.horizontal_offset as i32 as f64 + f64::from(table.outer_margin_left)),
@@ -430,7 +431,7 @@ fn textbox_stored_table_bottom_hu(table: &crate::model::table::Table) -> Option<
         && common.vert_rel_to == VertRelTo::Para
         && common.vert_align == VertAlign::Top)
         .then(|| {
-            (common.vertical_offset as i32)
+            table_flow_vertical_offset_hu(common)
                 .saturating_add(i32::from(table.outer_margin_top))
                 .saturating_add(common.height as i32)
                 .saturating_add(i32::from(table.outer_margin_bottom))
@@ -442,7 +443,7 @@ fn textbox_stored_table_bottom_hu(table: &crate::model::table::Table) -> Option<
 /// 한컴은 자리차지 표 띠가 앵커 문단의 줄을 밀면 그 줄을 띠 아래에 저장한다(실문서: 앞 문단 끝
 /// 44967 + 오프셋 164 + 바깥 위 283 + 높이 11650 + 바깥 아래 283 = 앵커 줄 57347). 표 자리와 내용
 /// 높이는 줄이 아니라 앞 문단 끝(앞 문단 마지막 줄 vpos + 줄 높이 + 줄 간격)을 문단 위끝으로 쓴다.
-/// 앞 문단이 없거나 줄이 밀리지 않았으면 0 이다.
+/// 첫 문단은 줄 위치가 표의 바깥 높이와 정확히 일치할 때만 표가 민 높이를 뺀다.
 fn textbox_stored_anchor_lift_hu(paragraphs: &[Paragraph], index: usize) -> i32 {
     let Some(own) = paragraphs
         .get(index)
@@ -451,6 +452,14 @@ fn textbox_stored_anchor_lift_hu(paragraphs: &[Paragraph], index: usize) -> i32 
     else {
         return 0;
     };
+    if index == 0
+        && own > 0
+        && !crate::renderer::para_has_no_stored_line_segs(&paragraphs[index])
+        && crate::renderer::float_placement::table_pushing_area_text(paragraphs, index)
+            .is_some_and(textbox_topbottom_table_shape)
+    {
+        return own;
+    }
     let Some(previous_end) = index
         .checked_sub(1)
         .and_then(|prev| paragraphs.get(prev))
@@ -481,7 +490,8 @@ fn textbox_stored_topbottom_table_offset_px(
             (
                 (common.horizontal_offset as i32 as f64 + f64::from(table.outer_margin_left)) * dpi
                     / HWPUNIT_PER_INCH,
-                (common.vertical_offset as i32 as f64 + f64::from(table.outer_margin_top)
+                (f64::from(table_flow_vertical_offset_hu(common))
+                    + f64::from(table.outer_margin_top)
                     - f64::from(anchor_lift_hu))
                     * dpi
                     / HWPUNIT_PER_INCH,
@@ -1887,14 +1897,14 @@ impl LayoutEngine {
 
         // 캡션 렌더링
         if let Some(caption) = caption {
-            // 머리말·꼬리말 도형 캡션은 머리말 표 캡션처럼 머리말 문단이 뿌리인 같은 주소를 갖는다.
-            // 바탕쪽 개체에는 주소를 만들지 않는다.
-            let body_caption = matches!(
+            // 머리말·꼬리말·바탕쪽 도형 캡션과 그 안의 표도 해당 영역 문단에서 경로를 시작한다.
+            let area_caption = matches!(
                 parent.node_type,
                 RenderNodeType::Column(_)
                     | RenderNodeType::Body { .. }
                     | RenderNodeType::Header
                     | RenderNodeType::Footer
+                    | RenderNodeType::MasterPage
             );
             self.layout_shape_caption(
                 tree,
@@ -1908,7 +1918,7 @@ impl LayoutEngine {
                 styles,
                 section_index,
                 bin_data_content,
-                body_caption.then(|| super::CellContext {
+                area_caption.then(|| super::CellContext {
                     in_textbox: false,
                     parent_para_index: para_index,
                     path: Vec::new(),
@@ -2616,6 +2626,21 @@ impl LayoutEngine {
                 transform.rotation = 0.0;
                 transform.horz_flip = false;
                 transform.vert_flip = false;
+            }
+            // Hancom keeps the text of an unrotated, transparent master-page
+            // text box legible even when its saved rectangle was reflected.
+            // A symmetric, invisible rectangle has no outline to reflect.
+            if matches!(parent.node_type, RenderNodeType::MasterPage)
+                && transform.rotation == 0.0
+                && transform.horz_flip
+                && !transform.vert_flip
+                && matches!(shape, ShapeObject::Rectangle(rect)
+                    if rect.drawing.text_box.is_some()
+                        && rect.drawing.border_line.attr & 0x3f == 0
+                        && rect.drawing.fill.fill_type == crate::model::style::FillType::None
+                        && rect.drawing.shadow_type == 0)
+            {
+                transform.horz_flip = false;
             }
             transform
         };
@@ -3662,6 +3687,7 @@ impl LayoutEngine {
                         picture_effects:
                             crate::renderer::image_resolver::PictureEffectPaint::from_picture(pic),
                         outer_shadow: pic.outer_shadow(),
+                        reverse: pic.reverse,
                         effect: pic.image_attr.effect,
                         brightness: pic.image_attr.brightness,
                         contrast: pic.image_attr.contrast,
@@ -5129,15 +5155,24 @@ impl LayoutEngine {
             }
         }
 
-        // 저장 줄이 없는 글상자는 세로 정렬에 쓸 줄 끝을 저장 좌표로 알 수 없다. 이때는
+        let text_table = |index| {
+            crate::renderer::float_placement::table_pushing_area_text(
+                &textbox_paragraphs[..para_count],
+                index,
+            )
+            .filter(|table| textbox_topbottom_table_shape(table))
+        };
+        // 저장 줄이 없는 글상자나 글줄을 미는 새 표는 세로 정렬에 쓸 줄 끝을 저장 좌표로 알 수 없다.
         // 문단을 위쪽 정렬로 실제 배치한 결과의 끝으로 정렬량을 정하고, 배치한 노드를
         // 그만큼 옮긴다. 측정이 앞 간격·줄 간격 규칙을 따로 흉내 내지 않는다.
+        let unstored = textbox_paragraphs[..para_count]
+            .iter()
+            .all(|p| p.line_segs.is_empty());
         let align_by_laid_out_flow = matches!(
             text_box.vertical_align,
             crate::model::table::VerticalAlign::Center | crate::model::table::VerticalAlign::Bottom
-        ) && textbox_paragraphs[..para_count]
-            .iter()
-            .all(|p| p.line_segs.is_empty());
+        ) && (unstored
+            || (0..para_count).any(|index| text_table(index).is_some()));
 
         // 세로 정렬: 전체 콘텐츠 높이를 계산하여 center/bottom 오프셋 적용
         let mut content_height_for_align = 0.0f64;
@@ -5195,7 +5230,7 @@ impl LayoutEngine {
                             // 저장 줄 경로는 저장 표 프레임을 쓴다. 저장 줄 없는 제한 표는
                             // 실제 행 하한과 두 바깥 여백을 포함하며 프레임 확장과 같은 값을 쓴다.
                             if let Control::Table(table) = ctrl {
-                                let bottom = if align_by_laid_out_flow {
+                                let bottom = if unstored {
                                     ShapeObject::restricted_textbox_table_bottom_hu(table)
                                 } else {
                                     textbox_stored_table_bottom_hu(table)
@@ -5373,7 +5408,24 @@ impl LayoutEngine {
             );
             // [PK-40987] 빈 앵커 문단의 자리차지 표는 흐름을 차지한다. 다음 문단은 표 띠 아래에서
             // 시작하고 앵커 문단의 빈 줄은 띠에 흡수된다(띠가 줄보다 짧으면 줄을 지킨다).
-            if let Some((band_top, band)) = textbox_topbottom_table_band_extent_px(para, self.dpi) {
+            // 한컴 저장본은 첫 줄이 이미 표 아래에 있다. 표의 원점만 되찾고 글은 다시 밀지 않는다.
+            let text_band = text_table(tb_para_idx)
+                .filter(|_| {
+                    textbox_stored_anchor_lift_hu(&textbox_paragraphs[..para_count], tb_para_idx)
+                        == 0
+                })
+                .map(|table| {
+                    // 한 줄이 표 위에 들어가는지는 바깥 여백을 포함한 상자로 판정한다.
+                    let offset =
+                        hwpunit_to_px(table_flow_vertical_offset_hu(&table.common), self.dpi);
+                    (
+                        offset,
+                        offset + self.calc_nested_table_height(table, styles),
+                    )
+                });
+            if let Some((band_top, band)) =
+                text_band.or_else(|| textbox_topbottom_table_band_extent_px(para, self.dpi))
+            {
                 let para_start = paragraph_origins[tb_para_idx];
                 let anchor_has_text = !para
                     .text
@@ -5924,6 +5976,20 @@ impl LayoutEngine {
                             )
                         };
 
+                        // #8323: a floating group wholly beyond a group-owned
+                        // textbox's source frame is not visible in Hancom Print.
+                        // Do not let its distant bounds expand the enclosing rectangle.
+                        if matrix_positioned
+                            && matches!(shape.as_ref(), ShapeObject::Group(_))
+                            && !child_common.treat_as_char
+                            && !paper_anchored
+                            && child_common.vert_rel_to == VertRelTo::Para
+                            && child_common.text_wrap == TextWrap::InFrontOfText
+                            && child_y >= inner_area.y + inner_area.height
+                        {
+                            continue;
+                        }
+
                         // 중첩 도형: 현재 글상자의 경로 엔트리를 추가하여 자식에 전달
                         let mut nested_parent_path = parent_cell_path.to_vec();
                         nested_parent_path.push(CellPathEntry {
@@ -6226,7 +6292,7 @@ impl LayoutEngine {
                             &table.common,
                             table.outer_margin_left,
                             table.outer_margin_top,
-                            align_by_laid_out_flow,
+                            unstored && align_by_laid_out_flow,
                             self.dpi,
                         )
                         .or_else(|| {
@@ -6334,7 +6400,8 @@ impl LayoutEngine {
                                 )
                         } else {
                             // 자유 배치 표는 글자의 가운데/아래 정렬 전 문단 원점을 유지한다.
-                            let free_table = align_by_laid_out_flow
+                            let free_table = unstored
+                                && align_by_laid_out_flow
                                 && !table.common.flow_with_text
                                 && floating_offset.is_some()
                                 && matches!(
@@ -6446,8 +6513,8 @@ impl LayoutEngine {
             alignment: Alignment,
             absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
             cell_para_index: usize,
-            // 글자처럼 둔 그림: (그 앞에 놓는 글자 번호, 문단, 컨트롤 번호)
-            pictures: Vec<(usize, &'p Paragraph, usize)>,
+            // 표·그림: (그 앞에 놓는 글자 번호, 문단, 컨트롤 번호)
+            objects: Vec<(usize, &'p Paragraph, usize)>,
         }
 
         // (경로 문단 번호, 문단, 그릴 첫 줄, 끝 줄). 연결된 글상자는 첫 글상자 문단의 제 조각만 그린다.
@@ -6541,6 +6608,30 @@ impl LayoutEngine {
             let alignment = get_alignment(composed.para_style_id);
             line_starts.push(Vec::new());
 
+            if first_line == 0 {
+                let first = columns.len();
+                for (ctrl, col_width, start) in self.vertical_table_columns(host) {
+                    columns.push(ColumnInfo {
+                        start_idx: chars.len(),
+                        end_idx: chars.len(),
+                        col_width,
+                        col_spacing: 0.0,
+                        total_height: 0.0,
+                        start,
+                        alignment: Alignment::Left,
+                        absorbed_spacing: 0.0,
+                        cell_para_index: cp_idx,
+                        objects: vec![(chars.len(), host, ctrl)],
+                    });
+                }
+                if first < columns.len()
+                    && host.text.is_empty()
+                    && !vertical_objects::has_objects(host)
+                {
+                    continue;
+                }
+            }
+
             if composed.lines.is_empty() {
                 if first_line > 0 {
                     continue;
@@ -6569,7 +6660,7 @@ impl LayoutEngine {
                     alignment,
                     absorbed_spacing: spacing,
                     cell_para_index: cp_idx,
-                    pictures: Vec::new(),
+                    objects: Vec::new(),
                 });
                 continue;
             }
@@ -6624,18 +6715,18 @@ impl LayoutEngine {
                     }
                 }
 
-                let mut pictures = Vec::new();
-                for (pos, ctrl, length) in vertical_objects::pictures_in_line(
+                let mut objects = Vec::new();
+                for (pos, ctrl, length) in vertical_objects::objects_in_line(
                     host, para, composed, line_idx, styles, self.dpi,
                 ) {
                     let before = chars[col_start..].partition_point(|c| c.char_offset < pos);
-                    pictures.push((col_start + before, host, ctrl));
+                    objects.push((col_start + before, host, ctrl));
                     col_height += length;
                 }
 
-                // 그림만 든 열은 문단 끝일 때만 캐럿 자리를 둔다.
+                // 표·그림만 든 열은 문단 끝일 때만 캐럿 자리를 둔다.
                 if chars.len() == col_start
-                    && (pictures.is_empty() || line_idx + 1 == composed.lines.len())
+                    && (objects.is_empty() || line_idx + 1 == composed.lines.len())
                 {
                     chars.push(empty_anchor(
                         para,
@@ -6680,7 +6771,7 @@ impl LayoutEngine {
                             alignment,
                             absorbed_spacing: 0.0,
                             cell_para_index: cp_idx,
-                            pictures: Vec::new(),
+                            objects: Vec::new(),
                         });
                     }
                 }
@@ -6695,7 +6786,7 @@ impl LayoutEngine {
                     alignment,
                     absorbed_spacing,
                     cell_para_index: cp_idx,
-                    pictures,
+                    objects,
                 });
             }
         }
@@ -6783,12 +6874,12 @@ impl LayoutEngine {
                 };
             let mut char_y = y_start;
             let col_bottom = inner_area.y + inner_area.height;
-            let mut pictures = col.pictures.iter().peekable();
+            let mut objects = col.objects.iter().peekable();
             let place = |tree: &mut PageLayoutContext,
                          shape_node: &mut RenderNode,
                          y: f64,
                          &(_, host, ctrl): &(usize, &Paragraph, usize)| {
-                self.place_column_picture(
+                self.place_column_object(
                     tree,
                     shape_node,
                     host,
@@ -6802,8 +6893,8 @@ impl LayoutEngine {
             };
 
             for i in col.start_idx..col.end_idx {
-                while let Some(picture) = pictures.next_if(|p| p.0 <= i) {
-                    char_y += place(tree, shape_node, char_y, picture);
+                while let Some(object) = objects.next_if(|p| p.0 <= i) {
+                    char_y += place(tree, shape_node, char_y, object);
                 }
                 let ci = &chars[i];
                 let is_rotate = is_vertical_rotate_char(ci.ch);
@@ -6886,8 +6977,8 @@ impl LayoutEngine {
 
                 char_y += advance;
             }
-            for picture in pictures {
-                char_y += place(tree, shape_node, char_y, picture);
+            for object in objects {
+                char_y += place(tree, shape_node, char_y, object);
             }
 
             col_x -= col.col_spacing;
@@ -7331,7 +7422,18 @@ impl LayoutEngine {
                     continue;
                 }
                 let (bottom_y, shape_y) = if let Control::Table(table) = ctrl {
-                    if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
+                    if let Some(advance) = paragraphs
+                        .get(*para_index + 1)
+                        .and_then(|next| super::stored_leading_topbottom_advance(para, next, table))
+                        .filter(|_| {
+                            col_content
+                                .items
+                                .first()
+                                .is_some_and(|item| item.para_index() == *para_index)
+                        })
+                    {
+                        (body_area.y + hwpunit_to_px(advance, self.dpi), body_area.y)
+                    } else if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
                         let (ref_y, ref_h) = if common.vert_rel_to == VertRelTo::Page {
                             (body_area.y, body_area.height)
                         } else {

@@ -863,7 +863,7 @@ fn is_hwpx_to_hwp_incomparable(d: &IrDifference) -> bool {
 ///   위치를 당긴다. 같은 판정([`super::section::hwpx_collapsed_page_number_pos_indices`])으로
 ///   컨트롤과 그 8유닛 자리를 걷어낸다([`Paragraph::remove_control_slot_like_hwpx_export`]).
 /// - 줄이 모두 reflow 합성(bit 31)인 문단(#5847): 저장기는 `linesegarray` 를 내지 않는다
-///   ([`super::section::line_segs_are_all_synthetic`]).
+///   ([`super::super::line_cache::line_segs_are_all_synthetic`]).
 ///
 /// 재파싱 IR 에도 같은 함수를 적용한다 — 합성 줄은 rhwp 가 불러올 때 다시 만들고, 접기는
 /// 이미 접힌 문단에서 아무것도 바꾸지 않는다. 비교 자체(`diff_documents`)는 바꾸지 않는다
@@ -967,8 +967,17 @@ fn normalize_paragraph_like_hwpx_export(
     for index in collapsed.into_iter().rev() {
         para.remove_control_slot_like_hwpx_export(index);
     }
-    if super::section::line_segs_are_all_synthetic(&para.line_segs) {
+    normalize_cell_line_tags(para);
+    if super::super::line_cache::line_segs_are_all_synthetic(&para.line_segs) {
         para.line_segs.clear();
+    }
+}
+
+fn normalize_cell_line_tags(para: &mut crate::model::paragraph::Paragraph) {
+    if super::super::line_cache::publish_edited_cell_lines(para) {
+        for line in &mut para.line_segs {
+            line.tag &= !crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        }
     }
 }
 

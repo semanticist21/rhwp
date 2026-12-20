@@ -17,12 +17,19 @@ fn bookmark_path(name: &str) -> String {
     )
 }
 
-/// 원문 매개변수에는 모델에 없는 속성도 있다. 최상위 Command와 RefPath의 글만 바꾼다.
 fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(), HwpError> {
+    set_reference_command(field, path, format!("{path}6;{suffix}"))
+}
+
+/// 원문 매개변수에는 모델에 없는 속성도 있다. 최상위 Command와 RefPath의 글만 바꾼다.
+pub(crate) fn set_reference_command(
+    field: &mut Field,
+    path: &str,
+    command: String,
+) -> Result<(), HwpError> {
     use crate::model::control::Parameter;
     use quick_xml::events::Event;
 
-    let command = format!("{path}6;{suffix}");
     let value_for = |name: &str| match name {
         "Command" => Some(command.as_str()),
         "RefPath" => Some(path),
@@ -102,6 +109,14 @@ fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(),
     }
     field.command = command;
     Ok(())
+}
+
+/// 누름틀 속성 조회와 변경이 함께 쓰는 실제 문단 주소. 빈 경로는 본문 문단이다.
+pub(crate) struct ClickHereTarget<'a> {
+    pub section: usize,
+    pub para: usize,
+    pub path: Vec<(usize, usize, usize)>,
+    pub field: &'a Field,
 }
 
 /// 필드 위치 정보
@@ -430,6 +445,65 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// 속성 편집은 필드 번호로 처음 만난 누름틀을 고른다. 전체 필드의 명령과 값을 복사하지 않고,
+    /// 누름틀을 넣는 경로와 같은 표 칸·글상자·캡션·머리말·꼬리말·각주·미주를 내려가며 찾는다.
+    pub(crate) fn click_here_target(&self, field_id: u32) -> Option<ClickHereTarget<'_>> {
+        fn find<'a>(
+            paragraph: &'a Paragraph,
+            field_id: u32,
+            path: &mut Vec<(usize, usize, usize)>,
+        ) -> Option<&'a Field> {
+            for control in &paragraph.controls {
+                if let Control::Field(field) = control {
+                    if field.field_id == field_id && field.field_type == FieldType::ClickHere {
+                        return Some(field);
+                    }
+                }
+            }
+            for (control_index, control) in paragraph.controls.iter().enumerate() {
+                for (cell, children) in crate::document_core::hyperlink::child_lists(control) {
+                    for (index, child) in children.iter().enumerate() {
+                        path.push((control_index, cell, index));
+                        if let Some(field) = find(child, field_id, path) {
+                            return Some(field);
+                        }
+                        path.pop();
+                    }
+                }
+            }
+            None
+        }
+
+        let mut path = Vec::new();
+        for (section, sec) in self.document.sections.iter().enumerate() {
+            for (para, paragraph) in sec.paragraphs.iter().enumerate() {
+                if let Some(field) = find(paragraph, field_id, &mut path) {
+                    return Some(ClickHereTarget {
+                        section,
+                        para,
+                        path,
+                        field,
+                    });
+                }
+            }
+            for (slot, page) in sec.section_def.master_pages.iter().enumerate() {
+                for (para, paragraph) in page.paragraphs.iter().enumerate() {
+                    path.push((slot, 0, para));
+                    if let Some(field) = find(paragraph, field_id, &mut path) {
+                        return Some(ClickHereTarget {
+                            section,
+                            para: crate::document_core::MASTER_PAGE_ROOT_PARA,
+                            path,
+                            field,
+                        });
+                    }
+                    path.pop();
+                }
+            }
+        }
+        None
+    }
+
     /// 문서의 모든 필드(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주·바탕쪽)를 구역마다 본문 차례 다음
     /// 바탕쪽 차례로 문단 주소와 함께 돌려준다. [`Self::collect_all_fields`]와 달리 머리말·꼬리말·주석 안 필드도 든다.
     pub fn field_targets_native(&self) -> Vec<FieldTarget> {
@@ -646,7 +720,7 @@ impl DocumentCore {
         Ok(())
     }
 
-    fn field_path_paragraph_mut(
+    pub(crate) fn field_path_paragraph_mut(
         &mut self,
         section_idx: usize,
         para_idx: usize,
@@ -795,10 +869,10 @@ impl DocumentCore {
                 let name = fi.field.field_name().unwrap_or("");
                 let guide = fi.field.guide_text().unwrap_or("");
                 let location_json = field_location_json(&fi.location);
-                let (start_char_idx, end_char_idx) = field_range_bounds(self, fi)
-                    .unwrap_or((0, fi.value.chars().count()));
+                let (start_char_idx, end_char_idx, logical) = field_range_bounds(self, fi)
+                    .unwrap_or_else(|| (0, fi.value.chars().count(), String::new()));
                 format!(
-                    "{{\"fieldId\":{},\"fieldType\":\"{}\",\"cellField\":{},\"name\":{},\"guide\":{},\"command\":{},\"value\":{},\"location\":{},\"startCharIdx\":{},\"endCharIdx\":{},\"editableInForm\":{},\"listId\":{},\"paraInList\":{},\"startPos\":{},\"endPos\":{}{}}}",
+                    "{{\"fieldId\":{},\"fieldType\":\"{}\",\"cellField\":{},\"name\":{},\"guide\":{},\"command\":{},\"value\":{},\"location\":{},\"startCharIdx\":{},\"endCharIdx\":{}{},\"editableInForm\":{},\"listId\":{},\"paraInList\":{},\"startPos\":{},\"endPos\":{}{}}}",
                     fi.field.field_id,
                     fi.field.field_type_str(),
                     // 셀 구역 이름(가상 필드)과 문단 안 누름틀은 다른 것이다. `fieldType` 은 둘 다
@@ -811,6 +885,7 @@ impl DocumentCore {
                     location_json,
                     start_char_idx,
                     end_char_idx,
+                    logical,
                     fi.field.is_editable_in_form(),
                     fi.list_id,
                     fi.para_in_list,
@@ -1811,23 +1886,27 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         char_offset: usize,
     ) -> Result<String, HwpError> {
-        let (Some(&(outer_ctrl, _, _)), Some(&(_, _, inner_para))) = (path.first(), path.last())
-        else {
-            return Err(HwpError::InvalidField("cellPath가 비어 있음".into()));
-        };
+        let (&(outer_ctrl, outer_cell, _), &(_, _, inner_para)) = path
+            .first()
+            .zip(path.last())
+            .ok_or_else(|| HwpError::InvalidField("cellPath가 비어 있음".into()))?;
+        let target = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        find_field_ctrl_idx_in_para(target, char_offset)
+            .ok_or_else(|| HwpError::InvalidField("커서 위치에 누름틀 필드 없음".into()))?;
+
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        remove_field_in_para(para, char_offset)?;
-        // 이 문단이나 그 안쪽의 활성 누름틀은 컨트롤 번호가 밀렸을 수 있다.
-        if self.active_field.as_ref().is_some_and(|active| {
-            active.section_idx == section_idx
-                && active.para_idx == parent_para_idx
-                && active
-                    .cell_path
-                    .as_deref()
-                    .is_some_and(|p| p.starts_with(path))
-        }) {
-            self.clear_active_field();
-        }
+        let removed = remove_field_in_para(para, char_offset)?;
+        Self::remap_active_field_control(
+            &mut self.active_field,
+            section_idx,
+            parent_para_idx,
+            path,
+            |index| match index.cmp(&removed) {
+                std::cmp::Ordering::Less => Some(index),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(index - 1),
+            },
+        );
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner_para);
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
@@ -1843,6 +1922,12 @@ impl DocumentCore {
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
+        self.event_log.push(DocumentEvent::CellTextChanged {
+            section: section_idx,
+            para: parent_para_idx,
+            ctrl: outer_ctrl,
+            cell: outer_cell,
+        });
         Ok(r#"{"ok":true}"#.to_string())
     }
 
@@ -1990,7 +2075,19 @@ impl DocumentCore {
         char_offset: usize,
     ) -> String {
         match self.resolve_paragraph_by_path(section_idx, parent_para_idx, path) {
-            Ok(para) => field_info_at_in_para(para, char_offset),
+            Ok(para) => {
+                if let Some(info) = click_here_info(para, None, char_offset) {
+                    return info;
+                }
+                // 누름틀과 달리 책갈피 경계에서는 방향키로 안쪽을 고른 뒤에만 글을 품는다.
+                match para.bookmark_edges(char_offset) {
+                    (None, None) => r#"{"inField":false}"#.to_string(),
+                    (start, end) => serde_json::json!({
+                        "inField": false, "bookmarkStart": start, "bookmarkEnd": end
+                    })
+                    .to_string(),
+                }
+            }
             Err(_) => r#"{"inField":false}"#.to_string(),
         }
     }
@@ -2788,10 +2885,21 @@ fn para_at_location<'a>(core: &'a DocumentCore, location: &FieldLocation) -> Opt
     Some(para)
 }
 
-fn field_range_bounds(core: &DocumentCore, fi: &FieldInfo) -> Option<(usize, usize)> {
+fn field_range_bounds(core: &DocumentCore, fi: &FieldInfo) -> Option<(usize, usize, String)> {
     let para = para_at_location(core, &fi.location)?;
     let range = para.field_ranges.get(fi.field_range_index)?;
-    Some((range.start_char_idx, range.end_char_idx))
+    // 개체만 품은 메모와 블록 책갈피는 지울 범위 안팎을 가르는 데 논리 자리가 필요하다.
+    let logical = if fi.field.is_memo() || fi.field.field_type == FieldType::Bookmark {
+        let (start, end) =
+            super::field_slots::field_range_points(para, fi.location.para_index, range);
+        format!(
+            r#","startLogical":{},"endLogical":{}"#,
+            start.logical, end.logical
+        )
+    } else {
+        String::new()
+    };
+    Some((range.start_char_idx, range.end_char_idx, logical))
 }
 
 impl DocumentCore {
@@ -3003,7 +3111,90 @@ pub struct FieldTarget {
     pub name: Option<String>,
     pub start: usize,
     pub end: usize,
+    /// 두 문단 이상에 걸친 계산식이면 끝 글자가 든 셀 문단이다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_cell_para: Option<usize>,
     pub value: String,
+}
+
+/// 한컴 12.30은 결과 글 사이에서 Enter를 누르면 계산식 시작과 끝을 서로 다른 셀 문단에 둔다.
+#[derive(Clone, Copy)]
+pub(crate) struct SpanningFormula {
+    pub first: usize,
+    pub control: usize,
+    pub last: usize,
+    pub marker: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl SpanningFormula {
+    pub(crate) fn value(&self, paragraphs: &[Paragraph]) -> String {
+        let mut value = paragraphs[self.first]
+            .text
+            .chars()
+            .skip(self.start)
+            .collect::<String>();
+        for inner in &paragraphs[self.first + 1..self.last] {
+            value.push('\n');
+            value.push_str(&inner.text);
+        }
+        value.push('\n');
+        value.extend(paragraphs[self.last].text.chars().take(self.end));
+        value
+    }
+}
+
+pub(crate) fn spanning_formulas(paragraphs: &[Paragraph]) -> Vec<SpanningFormula> {
+    let mut spans = Vec::new();
+    if !paragraphs
+        .iter()
+        .skip(1)
+        .any(|p| !p.orphan_field_ends.is_empty())
+    {
+        return spans;
+    }
+    for (first, p) in paragraphs.iter().enumerate() {
+        for (control, item) in p.controls.iter().enumerate() {
+            let Control::Field(field) = item else {
+                continue;
+            };
+            if field.field_type != FieldType::Formula
+                || field.field_id == 0
+                || p.field_ranges
+                    .iter()
+                    .any(|range| range.control_idx == control)
+            {
+                continue;
+            }
+            if let Some((last, marker)) =
+                paragraphs
+                    .iter()
+                    .enumerate()
+                    .skip(first + 1)
+                    .find_map(|(last, p)| {
+                        p.orphan_field_ends
+                            .iter()
+                            .position(|end| end.begin_id_ref == field.field_id)
+                            .map(|marker| (last, marker))
+                    })
+            {
+                let Some(&start) = p.control_text_positions().get(control) else {
+                    continue;
+                };
+                let end = paragraphs[last].orphan_field_ends[marker].char_idx;
+                spans.push(SpanningFormula {
+                    first,
+                    control,
+                    last,
+                    marker,
+                    start,
+                    end,
+                });
+            }
+        }
+    }
+    spans
 }
 
 fn collect_field_targets(
@@ -3027,6 +3218,7 @@ fn collect_field_targets(
                 name: field.ctrl_data_name.clone(),
                 start: range.start_char_idx,
                 end: range.end_char_idx,
+                end_cell_para: None,
                 value: p
                     .text
                     .chars()
@@ -3038,6 +3230,29 @@ fn collect_field_targets(
     }
     for (ctrl_idx, control) in p.controls.iter().enumerate() {
         for (cell_idx, paragraphs) in crate::document_core::hyperlink::child_lists(control) {
+            for span in spanning_formulas(paragraphs) {
+                let begin = &paragraphs[span.first];
+                let Control::Field(field) = &begin.controls[span.control] else {
+                    continue;
+                };
+                path.push((ctrl_idx, cell_idx, span.first));
+                out.push(FieldTarget {
+                    section,
+                    para,
+                    cell_path: path.clone(),
+                    master: None,
+                    control_index: span.control,
+                    field_id: field.field_id,
+                    field_type: field.field_type_str(),
+                    command: field.command.clone(),
+                    name: field.ctrl_data_name.clone(),
+                    start: span.start,
+                    end: span.end,
+                    end_cell_para: Some(span.last),
+                    value: span.value(paragraphs),
+                });
+                path.pop();
+            }
             for (child, inner) in paragraphs.iter().enumerate() {
                 path.push((ctrl_idx, cell_idx, child));
                 collect_field_targets(inner, section, para, path, out);

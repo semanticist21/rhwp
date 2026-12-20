@@ -82,16 +82,21 @@ impl Paragraph {
         for (at, old, new) in changes {
             let from = old.chars().count();
             let to = new.chars().count();
+            let before = old.encode_utf16().count();
+            let after = new.encode_utf16().count();
             let end = at.checked_add(from).ok_or_else(invalid)?;
             if *at < cursor
                 || end > chars.len()
                 || !(1..=2).contains(&from)
                 || !(1..=2).contains(&to)
+                || before > 2
+                || after > 2
+                || (from != to && (from != before || to != after))
                 || old.chars().ne(chars[*at..end].iter().copied())
                 || old
                     .chars()
                     .chain(new.chars())
-                    .any(|c| c.is_control() || c == '\u{fffc}' || Self::char_stream_len(c) != 1)
+                    .any(|c| c.is_control() || c == '\u{fffc}')
             {
                 return Err(invalid());
             }
@@ -113,15 +118,22 @@ impl Paragraph {
             }
             output.extend(&chars[cursor..*at]);
             output.push_str(new);
-            if from != to {
-                sizes.push((*at, from, to));
+            if before != after {
+                sizes.push((*at, before > after, from != to));
             }
             cursor = end;
         }
         output.extend(&chars[cursor..]);
-        for (at, from, to) in sizes.into_iter().rev() {
+        for (at, shorter, change_count) in sizes.into_iter().rev() {
             let after = at + 1;
-            if from > to {
+            let unit = self.char_offsets[at] + 1;
+            if shorter {
+                // 확장 한자는 한 글자에 UTF-16 두 자리다. 글자와 필드의 번호는 바꾸지 않는다.
+                if !change_count {
+                    self.remove_stream_units(unit, 1, false);
+                    self.char_count -= 1;
+                    continue;
+                }
                 // 탁점을 합칠 때 본체 글자와 그 서식은 그대로 두고 둘째 글자만 줄인다.
                 self.delete_text_at(after, 1);
                 for mark in &mut self.title_marks {
@@ -131,9 +143,8 @@ impl Paragraph {
                 }
                 continue;
             }
-            // 탁점을 펼칠 때 본체 바로 뒤, 뒤따르는 책갈피·필드 슬롯 앞에 한 칸 늘린다.
+            // 확장 한자나 탁점의 본체 바로 뒤, 뒤따르는 책갈피·필드 슬롯 앞에 한 칸 늘린다.
             // 캐럿 입력은 같은 자리의 표식을 안팎으로 고를 수 있어 여기서는 원문 스트림 축을 쓴다.
-            let unit = self.char_offsets[at] + 1;
             self.shift_format_positions(unit, 1);
             if let Some(tracking) = &mut self.tracking {
                 tracking.expand_character(self.char_offsets[at]);
@@ -141,8 +152,11 @@ impl Paragraph {
             for pos in &mut self.char_offsets[after..] {
                 *pos += 1;
             }
-            self.char_offsets.insert(after, unit);
             self.char_count += 1;
+            if !change_count {
+                continue;
+            }
+            self.char_offsets.insert(after, unit);
             let advance = |p: &mut usize| {
                 if *p >= after {
                     *p += 1;
@@ -188,6 +202,41 @@ impl Paragraph {
 mod tests {
     use super::*;
     use crate::model::paragraph::{CharShapeRef, RangeTag, TitleMark};
+
+    #[test]
+    fn supplementary_hanja_moves_stream_offsets_without_moving_characters() {
+        let mut p = Paragraph::new_empty();
+        p.insert_text_at(0, "길한글");
+        let origin = p.char_offsets[1];
+        let count = p.char_count;
+        p.char_shapes.push(CharShapeRef {
+            start_pos: origin,
+            char_shape_id: 2,
+        });
+        p.range_tags.push(RangeTag {
+            start: origin,
+            end: origin + 1,
+            tag: 10,
+        });
+        p.title_marks.push(TitleMark {
+            char_idx: 1,
+            ..Default::default()
+        });
+        p.convert_letters(&[(0, "길".into(), "𠮷".into())]).unwrap();
+        assert_eq!(p.text, "𠮷한글");
+        assert_eq!(p.char_count, count + 1);
+        assert_eq!(p.char_offsets[1], origin + 1);
+        assert_eq!(p.char_shape_id_at(1), Some(2));
+        assert_eq!(p.range_tags[0].start, origin + 1);
+        assert_eq!(p.title_marks[0].char_idx, 1);
+        p.convert_letters(&[(0, "𠮷".into(), "길".into())]).unwrap();
+        assert_eq!(p.text, "길한글");
+        assert_eq!(p.char_count, count);
+        assert_eq!(p.char_offsets[1], origin);
+        assert_eq!(p.char_shapes.last().unwrap().start_pos, origin);
+        assert_eq!(p.range_tags[0].start, origin);
+        assert_eq!(p.title_marks[0].char_idx, 1);
+    }
 
     #[test]
     fn letter_conversion_keeps_original_shape_and_marker_positions_when_kana_changes_length() {

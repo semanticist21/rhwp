@@ -480,15 +480,24 @@ impl DocumentCore {
                 let start_pts = conn_points.get(&conn.start_subject_id);
                 let end_pts = conn_points.get(&conn.end_subject_id);
 
-                // 연결된 도형을 찾지 못하면 건너뜀 (연결 끊어진 상태)
-                if start_pts.is_none() || end_pts.is_none() {
+                // 한쪽만 붙인 연결선은 개체를 따라 그 끝만 옮기고 반대쪽 끝의 쪽 좌표를 유지한다.
+                // 두 끝 모두 자유롭거나 알 수 없는 개체를 가리키는 선은 저장된 위치를 둔다.
+                if (start_pts.is_none() && end_pts.is_none())
+                    || (start_pts.is_none() && conn.start_subject_id != 0)
+                    || (end_pts.is_none() && conn.end_subject_id != 0)
+                {
                     continue;
                 }
-
+                let free = |point: &crate::model::Point| {
+                    (
+                        (line.common.horizontal_offset as i32).saturating_add(point.x),
+                        (line.common.vertical_offset as i32).saturating_add(point.y),
+                    )
+                };
                 let si = conn.start_subject_index as usize;
                 let ei = conn.end_subject_index as usize;
-                let (gsx, gsy) = start_pts.unwrap()[si.min(3)];
-                let (gex, gey) = end_pts.unwrap()[ei.min(3)];
+                let (gsx, gsy) = start_pts.map_or_else(|| free(&line.start), |p| p[si.min(3)]);
+                let (gex, gey) = end_pts.map_or_else(|| free(&line.end), |p| p[ei.min(3)]);
 
                 // 커넥터 bbox 재계산
                 let min_x = gsx.min(gex);

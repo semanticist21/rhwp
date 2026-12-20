@@ -530,3 +530,122 @@ fn unchanged_command_preserves_cache_and_memo_edit_preserves_guide_residue_and_o
     assert_eq!(props(&saved, id)["memo"], MEMO);
     assert_eq!(state(&saved, id)["value"], "");
 }
+
+#[test]
+fn header_table_click_here_properties_survive_both_saves() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_click_here_field_at(0, 0, 0, "본문", "", "본문", true)
+        .unwrap();
+    doc.create_header_footer_native(0, true, 0).unwrap();
+    let header: Value =
+        serde_json::from_str(&doc.get_header_footer_native(0, true, 0).unwrap()).unwrap();
+    let host = header["paraIndex"].as_u64().unwrap() as usize;
+    let control = header["controlIndex"].as_u64().unwrap() as usize;
+    let created: Value = serde_json::from_str(
+        &doc.create_table_in_cell_by_path_native(
+            0,
+            host,
+            &[(control, 0, 0)],
+            0,
+            1,
+            1,
+            None,
+            None,
+            false,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let path: Vec<_> = created["cellPath"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            let at = |key: &str| step[key].as_u64().unwrap() as usize;
+            (at("controlIndex"), at("cellIndex"), at("cellParaIndex"))
+        })
+        .collect();
+    assert_eq!(path.len(), 2);
+    doc.insert_click_here_field_at_by_path(0, host, &path, 0, "기존", "메모", "머리말", true)
+        .unwrap();
+    let fields = doc.field_targets_native();
+    assert_eq!(fields.len(), 2);
+    let body = fields
+        .iter()
+        .find(|f| f.cell_path.is_empty())
+        .unwrap()
+        .field_id;
+    let cell = fields
+        .iter()
+        .find(|f| f.cell_path == path)
+        .unwrap()
+        .field_id;
+    assert_ne!(body, cell);
+    let original = props(&doc, body);
+    assert_eq!(props(&doc, cell)["guide"], "기존");
+    assert_eq!(
+        serde_json::from_str::<Value>(&doc.update_click_here_props(
+            cell,
+            "새 안내",
+            "새 메모",
+            "고친 필드",
+            false,
+        ))
+        .unwrap()["ok"],
+        true
+    );
+    assert_eq!(props(&doc, u32::MAX), json!({"ok": false}));
+    assert_eq!(
+        serde_json::from_str::<Value>(&doc.update_click_here_props(
+            u32::MAX,
+            "오류",
+            "",
+            "",
+            false,
+        ))
+        .unwrap()["ok"],
+        false
+    );
+    for current in [&doc, &reopen(&doc, false), &reopen(&doc, true)] {
+        assert_eq!(props(current, body), original);
+        assert_eq!(
+            props(current, cell),
+            json!({"ok": true, "guide": "새 안내", "memo": "새 메모", "name": "고친 필드", "editable": false})
+        );
+        assert_eq!(current.field_targets_native().len(), 2);
+    }
+}
+
+#[test]
+fn master_click_here_props_write_back_to_section_definition() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    doc.insert_click_here_field_at_by_path(
+        0,
+        rhwp::document_core::MASTER_PAGE_ROOT_PARA,
+        &[(0, 0, 0)],
+        0,
+        "원문",
+        "",
+        "기존",
+        true,
+    )
+    .unwrap();
+    let id = doc.field_targets_native()[0].field_id;
+    let mut edited = reopen(&doc, false);
+    assert_eq!(props(&edited, id)["guide"], "원문");
+    assert_eq!(
+        edited.update_click_here_props(id, "안내", "설명", "바탕글", true),
+        r#"{"ok":true}"#
+    );
+    for current in [reopen(&edited, false), reopen(&edited, true)] {
+        assert_eq!(
+            props(&current, id),
+            json!({"ok":true,"guide":"안내","memo":"설명","name":"바탕글","editable":true})
+        );
+        assert_eq!(current.field_targets_native()[0].master, Some(0));
+    }
+}

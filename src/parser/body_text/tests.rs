@@ -1027,6 +1027,7 @@ fn orphan_field_end_links_to_the_open_field_id() {
         text: "나".to_string(),
         orphan_field_ends: vec![OrphanFieldEnd {
             char_idx: 1,
+            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -1067,6 +1068,7 @@ fn field_closed_in_its_own_paragraph_is_not_left_open() {
     let stray = Paragraph {
         orphan_field_ends: vec![OrphanFieldEnd {
             char_idx: 0,
+            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -1104,6 +1106,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
     let mut orphan_field_ends: Vec<OrphanFieldEnd> = Vec::new();
     let mut nb_space_control = false;
     let mut literal_figure_spaces = Vec::new();
+    let mut unpaired_surrogates = Vec::new();
     let mut nb_space_control_indices = Vec::new();
     let mut pos = 0;
     // 확장 컨트롤(extended) 카운터 → controls[] 인덱스와 1:1 대응
@@ -1181,6 +1184,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                     // (Task #1556). HWP5 쪽만 비어 있었다.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: char_count,
+                        control_count: ctrl_idx,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
                         // 섹션을 훑어 채운다.
@@ -1283,6 +1287,9 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
                 if c == '\u{2007}' {
                     literal_figure_spaces.push(char_count);
                 }
+                if (0xD800..0xE000).contains(&ch) {
+                    unpaired_surrogates.push((char_count, ch));
+                }
                 char_offsets.push(code_unit_pos);
                 text.push(c);
                 char_count += 1;
@@ -1294,6 +1301,7 @@ fn parse_para_text_reference(data: &[u8]) -> ParaTextParts {
     ParaTextParts {
         text,
         literal_figure_spaces,
+        unpaired_surrogates,
         char_offsets,
         field_ranges,
         tab_extended,
@@ -1336,6 +1344,11 @@ fn assert_decode_identical(data: &[u8]) {
     assert_eq!(
         new.literal_figure_spaces, reference.literal_figure_spaces,
         "리터럴 FIGURE SPACE 출처 불일치: {:02x?}",
+        data
+    );
+    assert_eq!(
+        new.unpaired_surrogates, reference.unpaired_surrogates,
+        "짝 없는 서로게이트 출처 불일치: {:02x?}",
         data
     );
     assert_eq!(

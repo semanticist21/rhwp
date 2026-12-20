@@ -419,6 +419,91 @@ fn self_and_circular_references_are_refused() {
 }
 
 #[test]
+fn split_formula_result_roundtrips_and_rejoins_when_a_source_changes() {
+    // 한컴 12.30: 100 + 23 = 123의 1 뒤에서 Enter를 누르면 1/23 두 문단이 되고
+    // 원본 100 뒤에 9를 치자 1032 한 문단으로 돌아왔다.
+    let (mut doc, pi, ci) = new_table(&[&["100", "23", "", "X"]]);
+    doc.set_table_cell_formula(0, pi, ci, 2, "=A1+B1", "%g")
+        .unwrap();
+    doc.split_paragraph_in_cell_native(0, pi, ci, 2, 0, 1, None)
+        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, Some(2), true)
+        .unwrap();
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        let (pi, ci) = first_table(&reopened);
+        let fields = reopened.field_targets_native();
+        let target = fields
+            .iter()
+            .find(|target| target.field_type == "formula")
+            .unwrap();
+        assert_eq!(target.value, "1\n23");
+        assert_eq!(target.end_cell_para, Some(1));
+        assert_eq!((target.start, target.end), (0, 2));
+        reopened
+            .insert_text_in_cell_native(0, pi, ci, 3, 0, 1, "Y")
+            .unwrap();
+        reopened
+            .recalculate_table_formulas(0, pi, ci, Some(3), true)
+            .unwrap();
+        assert_eq!(cell(&reopened, "C1").1, "1");
+        reopened
+            .insert_text_in_cell_native(0, pi, ci, 0, 0, 3, "9")
+            .unwrap();
+        reopened
+            .recalculate_table_formulas(0, pi, ci, Some(0), true)
+            .unwrap();
+        assert_eq!(cell(&reopened, "C1").1, "1032");
+        assert_eq!(formula_commands(&reopened), ["=A1+B1??%g;;1032"]);
+        let Control::Table(table) = &reopened.document().sections[0].paragraphs[pi].controls[ci]
+        else {
+            unreachable!()
+        };
+        assert_eq!(table.cells[2].paragraphs.len(), 1);
+    }
+}
+
+#[test]
+fn split_formula_edit_and_unwrap_preserve_surrounding_text() {
+    for remove in [false, true] {
+        let (mut doc, pi, ci) = new_table(&[&["100", "23", "앞뒤"]]);
+        let path = [(ci, 2, 0)];
+        doc.set_table_cell_formula_by_path(0, pi, &path, Some((0, 1, false)), "=A1+B1", "%g")
+            .unwrap();
+        doc.split_paragraph_in_cell_by_path(0, pi, &path, 2, None)
+            .unwrap();
+        doc.split_paragraph_in_cell_by_path(0, pi, &[(ci, 2, 1)], 1, None)
+            .unwrap();
+        if remove {
+            doc.remove_table_cell_formulas(0, pi, ci, 2).unwrap();
+            assert!(formula_commands(&doc).is_empty());
+            let Control::Table(table) = &doc.document().sections[0].paragraphs[pi].controls[ci]
+            else {
+                unreachable!()
+            };
+            let paras = &table.cells[2].paragraphs;
+            assert_eq!(
+                paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+                ["앞1", "2", "3뒤"]
+            );
+            assert!(paras.iter().all(|p| p.orphan_field_ends.is_empty()));
+        } else {
+            assert!(doc
+                .set_table_cell_formula(0, pi, ci, 2, "=C1", "%g")
+                .is_err());
+            assert_eq!(cell(&doc, "C1").1, "앞1");
+            doc.set_table_cell_formula(0, pi, ci, 2, "=A1-B1", "%g")
+                .unwrap();
+            assert_eq!(cell(&doc, "C1").1, "앞77뒤");
+            assert_eq!(formula_commands(&doc), ["=A1-B1??%g;;77"]);
+        }
+    }
+}
+
+#[test]
 fn a_hand_edited_result_waits_for_its_own_source_cells() {
     // 한/글 도움말: 손으로 고친 결과는 그 식이 쓰는 셀을 고칠 때까지 다시 계산하지 않는다.
     let (mut doc, pi, ci) = new_table(&[&["1", "2", "", "5"]]);
@@ -457,46 +542,165 @@ fn circular_formulas_keep_their_results_and_self_references_are_invalid() {
 }
 
 #[test]
+fn a_middle_equation_leaves_both_text_edges_of_a_cell_bookmark_available() {
+    for offset in 0..=2 {
+        let mut doc = open("easy-objects.hwp");
+        let (pi, ci) = first_table(&doc);
+        let path = [(ci, 13, 0)];
+        let place: rhwp::document_core::queries::BookmarkPlace =
+            serde_json::from_value(serde_json::json!({"section":0,"para":pi,"cellPath":path}))
+                .unwrap();
+        doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, "끝")
+            .unwrap();
+        doc.insert_equation_by_path_native(0, pi, &path, offset, "x", 1000, 0)
+            .unwrap();
+        doc.add_block_bookmark_logical_native(&place, 0, 0, 3, "블록")
+            .unwrap();
+        let check = |doc: &DocumentCore| {
+            for (at, edge) in [(0, "bookmarkStart"), (2, "bookmarkEnd")] {
+                let info: Value =
+                    serde_json::from_str(&doc.get_field_info_at_by_path(0, pi, &path, at)).unwrap();
+                assert_eq!(
+                    info[edge].is_number(),
+                    offset != at,
+                    "{offset} {edge} {info}"
+                );
+            }
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
+#[test]
+fn cell_bookmark_boundary_keeps_the_chosen_side_for_text_and_formula() {
+    for at in [0, 1] {
+        for formula in [false, true] {
+            let mut doc = open("easy-objects.hwp");
+            let (pi, ci) = first_table(&doc);
+            let path = [(ci, 13, 0)];
+            let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+                serde_json::json!({"section": 0, "para": pi, "cellPath": path}),
+            )
+            .unwrap();
+            doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+                .unwrap();
+            let info: Value =
+                serde_json::from_str(&doc.get_field_info_at_by_path(0, pi, &path, at)).unwrap();
+            let edge = if at == 0 {
+                "bookmarkStart"
+            } else {
+                "bookmarkEnd"
+            };
+            let control = info[edge].as_u64().unwrap() as usize;
+            assert!(doc.set_active_field_at(&place, control).unwrap());
+            if formula {
+                doc.set_table_cell_formula_by_path(
+                    0,
+                    pi,
+                    &path,
+                    Some((0, at, false)),
+                    "=PRODUCT(ABOVE)",
+                    "%g,",
+                )
+                .unwrap();
+            } else {
+                doc.insert_text_in_cell_native(0, pi, ci, 13, 0, at, "문")
+                    .unwrap();
+            }
+            let want = match (at, formula) {
+                (0, true) => runs(&[
+                    "begin:BOOKMARK",
+                    "begin:FORMULA",
+                    "text:6",
+                    "end",
+                    "text:4",
+                    "end",
+                ]),
+                (_, true) => runs(&[
+                    "begin:BOOKMARK",
+                    "text:4",
+                    "begin:FORMULA",
+                    "text:6",
+                    "end",
+                    "end",
+                ]),
+                (0, false) => runs(&["begin:BOOKMARK", "text:문4", "end"]),
+                (_, false) => runs(&["begin:BOOKMARK", "text:4문", "end"]),
+            };
+            assert_eq!(cell_runs(&doc, 13), want);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_eq!(cell_runs(&reopened, 13), want);
+            }
+        }
+    }
+}
+
+#[test]
 fn easy_formula_at_a_bookmark_end_beside_a_click_here_closes_inside_the_bookmark() {
-    // 같은 문단에 누름틀이 있으면 책갈피 "4" 끝 캐럿의 결과는 친 글처럼 책갈피 안에 든다. 자리 글자를
-    // 지운 뒤 책갈피 끝이 계산식 끝보다 먼저 쓰여 HWPX 필드가 엇갈렸다.
-    let mut doc = open("easy-objects.hwp");
-    let (pi, ci) = first_table(&doc);
-    doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, " ")
+    // 한컴 12.30에서 같은 숫자 뒤의 필드 안쪽과 오른쪽으로 한 번 더 간 바깥쪽.
+    for after in [false, true] {
+        let mut doc = open("easy-objects.hwp");
+        let (pi, ci) = first_table(&doc);
+        doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, " ")
+            .unwrap();
+        let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+            serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
+        )
         .unwrap();
-    let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
-        serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
-    )
-    .unwrap();
-    doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+        doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+            .unwrap();
+        doc.insert_click_here_field_at_by_path(0, pi, &[(ci, 13, 0)], 2, "여기", "", "칸", true)
+            .unwrap();
+        doc.set_table_cell_formula_by_path(
+            0,
+            pi,
+            &[(ci, 13, 0)],
+            Some((0, 1, after)),
+            "=PRODUCT(ABOVE)",
+            "%g,",
+        )
         .unwrap();
-    doc.insert_click_here_field_at_by_path(0, pi, &[(ci, 13, 0)], 2, "여기", "", "칸", true)
-        .unwrap();
-    doc.set_table_cell_formula_by_path(
-        0,
-        pi,
-        &[(ci, 13, 0)],
-        Some((0, 1, false)),
-        "=PRODUCT(ABOVE)",
-        "%g,",
-    )
-    .unwrap();
-    let want = runs(&[
-        "begin:BOOKMARK",
-        "text:4",
-        "begin:FORMULA",
-        "text:6",
-        "end",
-        "end",
-        "text: ",
-        "begin:CLICK_HERE",
-        "end",
-    ]);
-    assert_eq!(cell_runs(&doc, 13), want);
-    let hwpx = doc.export_hwpx_native().unwrap();
-    for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
-        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
-        assert_eq!(cell_runs(&reopened, 13), want);
+        let want = if after {
+            runs(&[
+                "begin:BOOKMARK",
+                "text:4",
+                "end",
+                "begin:FORMULA",
+                "text:6",
+                "end",
+                "text: ",
+                "begin:CLICK_HERE",
+                "end",
+            ])
+        } else {
+            runs(&[
+                "begin:BOOKMARK",
+                "text:4",
+                "begin:FORMULA",
+                "text:6",
+                "end",
+                "end",
+                "text: ",
+                "begin:CLICK_HERE",
+                "end",
+            ])
+        };
+        assert_eq!(cell_runs(&doc, 13), want);
+        let hwpx = doc.export_hwpx_native().unwrap();
+        for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(cell_runs(&reopened, 13), want);
+        }
     }
 }
 
@@ -787,5 +991,42 @@ fn easy_formula_at_the_end_of_a_block_bookmark_stays_outside_it_like_typing() {
     for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
         let reopened = DocumentCore::from_bytes(&bytes).unwrap();
         assert_eq!(cell_runs(&reopened, 13), want);
+    }
+}
+
+#[test]
+fn a_second_easy_formula_edits_only_the_result_under_the_caret() {
+    let (mut doc, pi, ci) = new_table(&[&["246"], &["가나"]]);
+    let put = |doc: &mut DocumentCore, offset, formula, format| {
+        let reply = doc
+            .set_table_cell_formula_by_path(
+                0,
+                pi,
+                &[(ci, 1, 0)],
+                Some((0, offset, false)),
+                formula,
+                format,
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(&reply).unwrap()["start"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(put(&mut doc, 1, "=SUM(ABOVE)", "%g,"), 1);
+    assert_eq!(put(&mut doc, 5, "=AVG(ABOVE)", "%.2f,"), 5);
+    assert_eq!(put(&mut doc, 11, "=PRODUCT(ABOVE)", "%g,"), 5);
+    assert_eq!(put(&mut doc, 0, "=AVG(ABOVE)", "%.2f,"), 0);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        let (pi, ci) = first_table(&saved);
+        let Control::Table(table) = &saved.document().sections[0].paragraphs[pi].controls[ci]
+        else {
+            panic!("표")
+        };
+        assert_eq!(table.cells[1].paragraphs[0].text, "246.00가246나246");
+        assert_eq!(formula_commands(&saved).len(), 3);
     }
 }

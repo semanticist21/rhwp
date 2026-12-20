@@ -83,10 +83,16 @@ fn a_fragment_keeps_notes_bookmarks_and_their_shapes_in_another_document() {
 #[test]
 fn an_empty_clipboard_has_no_fragment() {
     let mut doc = blank("가");
-    assert!(doc.export_clipboard_native().is_err());
+    assert!(matches!(
+        doc.export_clipboard_native(),
+        Err(rhwp::HwpError::Refusal(_))
+    ));
     let source = blank("나");
     // 구역 정의 문단만 있는 문서는 조각이 아니다.
-    assert!(doc.import_clipboard_native(source.document()).is_err());
+    assert!(matches!(
+        doc.import_clipboard_native(source.document()),
+        Err(rhwp::HwpError::InvalidFile(_))
+    ));
     assert!(!doc.has_internal_clipboard_native());
 }
 
@@ -183,6 +189,75 @@ fn a_fragment_starting_with_an_inline_table_brings_its_paragraph_shape_to_an_emp
             shape.alignment == rhwp::model::style::Alignment::Center,
             centered,
             "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn selected_drawings_paste_together_or_not_at_all() {
+    let mut from = blank("앞뒤");
+    let mut targets = Vec::new();
+    for offset in [9000, 19000] {
+        let made: serde_json::Value = serde_json::from_str(
+            &from
+                .create_shape_control_native(
+                    0,
+                    0,
+                    1,
+                    6000,
+                    3000,
+                    offset,
+                    15000,
+                    false,
+                    "InFrontOfText",
+                    "rectangle",
+                    false,
+                    false,
+                    &[],
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        targets.push((0, made["controlIdx"].as_u64().unwrap() as usize));
+    }
+    from.copy_controls_native(0, &targets).unwrap();
+    let original = from.export_hwp_native().unwrap();
+    assert!(from
+        .copy_controls_native(0, &[targets[0], (0, 99)])
+        .is_err());
+    assert!(from.paste_controls_in_place_native(0, 0, 99).is_err());
+    assert_eq!(from.export_hwp_native().unwrap(), original);
+    let source = HwpDocument::from_bytes(&from.export_clipboard_native().unwrap()).unwrap();
+    let mut to = blank("여기");
+    to.import_clipboard_native(source.document()).unwrap();
+    for step in 1..=2 {
+        let result: serde_json::Value =
+            serde_json::from_str(&to.paste_controls_in_place_native(0, 0, 1).unwrap()).unwrap();
+        assert_eq!(result["count"], 2);
+        let first = result["controlIdx"].as_u64().unwrap() as usize;
+        let para = &to.document().sections[0].paragraphs[0];
+        assert_eq!(para.text, "여기");
+        for (i, x) in [9000, 19000].into_iter().enumerate() {
+            let Control::Shape(shape) = &para.controls[first + i] else {
+                panic!("도형 없음")
+            };
+            assert_eq!(shape.common().horizontal_offset, x + 567 * step);
+            assert_eq!(shape.common().vertical_offset, 15000 + 567 * step);
+        }
+    }
+    for bytes in [
+        to.export_hwp_native().unwrap(),
+        to.export_hwpx_native().unwrap(),
+    ] {
+        let saved = HwpDocument::from_bytes(&bytes).unwrap();
+        let para = &saved.document().sections[0].paragraphs[0];
+        assert_eq!(para.text, "여기");
+        assert_eq!(
+            para.controls
+                .iter()
+                .filter(|c| matches!(c, Control::Shape(_)))
+                .count(),
+            4
         );
     }
 }

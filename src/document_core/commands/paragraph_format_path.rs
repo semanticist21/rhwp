@@ -172,6 +172,7 @@ impl DocumentCore {
             }
             self.pending_cell_format_vpos |= affects_vpos;
         }
+        self.identify_outline(section, parent, path)?;
         self.mark_cell_control_dirty(section, parent, outer_control);
         self.document.sections[section].raw_stream = None;
         self.rebuild_section_deferred_in_batch(section);

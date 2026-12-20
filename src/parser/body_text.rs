@@ -39,6 +39,8 @@ use crate::model::paragraph::{
 struct ParaTextParts {
     text: String,
     literal_figure_spaces: Vec<usize>,
+    /// 짝 없는 서로게이트의 문자 인덱스와 원래 코드 단위(#10343).
+    unpaired_surrogates: Vec<(usize, u16)>,
     char_offsets: Vec<u32>,
     field_ranges: Vec<FieldRange>,
     tab_extended: Vec<[u16; 7]>,
@@ -535,6 +537,7 @@ fn parse_paragraph_with_lines(
                 let parts = parse_para_text(&record.data);
                 para.text = parts.text;
                 para.literal_figure_spaces = parts.literal_figure_spaces;
+                para.unpaired_surrogates = parts.unpaired_surrogates;
                 if para.text.chars().filter(|&ch| ch == '\u{2007}').count()
                     > para.literal_figure_spaces.len()
                 {
@@ -634,11 +637,25 @@ fn parse_paragraph_with_lines(
                     }
                 }
 
+                if let Control::Shape(shape) = &mut control {
+                    let common = shape.common_mut();
+                    common.drawing_href = [
+                        common.hwp5_header_ctrl_data.as_deref(),
+                        ctrl_data.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(crate::model::image::parse_href_ctrl_data);
+                }
                 // CTRL_DATA의 그림 하이퍼링크 → Picture.href (HWPX `hp:pic@href`와 같은 값)
                 if let Control::Picture(ref mut picture) = control {
-                    if let Some(ref cd) = ctrl_data {
-                        picture.href = crate::model::image::parse_href_ctrl_data(cd);
-                    }
+                    picture.href = [
+                        ctrl_data.as_deref(),
+                        picture.common.hwp5_header_ctrl_data.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(crate::model::image::parse_href_ctrl_data);
                 }
 
                 if let Control::Field(ref mut field) = control {
@@ -708,6 +725,9 @@ fn parse_captured_history(
     use super::tracked_viewtext::Cap;
     use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem};
     let mut tracking = ParagraphTracking::default();
+    // 링크 양쪽 표지만 숨기면 두 조각 사이에 표시 글이 남는다. 숨긴 끝 표지도
+    // 시작과 이어 둬야 다시 저장할 때 여덟 칸이 빠져 뒤 글까지 삭제되지 않는다.
+    let mut hidden_fields = Vec::new();
     for c in super::tracked_viewtext::decode_capture(data)? {
         let item = match c.cap {
             Cap::Begin { kind, change } => TrackedItem::Begin {
@@ -729,6 +749,10 @@ fn parse_captured_history(
                 let records = Record::read_all(&bytes)
                     .map_err(|e| BodyTextError::RecordError(e.to_string()))?;
                 let mut fragment = parse_paragraph(&records)?;
+                link_orphan_field_ends_with(
+                    std::slice::from_mut(&mut fragment),
+                    &mut hidden_fields,
+                );
                 crate::model::track_change::lift_tracking_tags(&mut fragment);
                 TrackedItem::Hidden(Box::new(fragment))
             }
@@ -764,17 +788,7 @@ fn parse_para_header(data: &[u8]) -> Paragraph {
     // 0x01 = 구역 나누기, 0x02 = 다단 나누기, 0x04 = 쪽 나누기, 0x08 = 단 나누기
     let break_val = r.read_u8().unwrap_or(0);
     para.raw_break_type = break_val;
-    para.column_type = if break_val & 0x04 != 0 {
-        ColumnBreakType::Page
-    } else if break_val & 0x08 != 0 {
-        ColumnBreakType::Column
-    } else if break_val & 0x01 != 0 {
-        ColumnBreakType::Section
-    } else if break_val & 0x02 != 0 {
-        ColumnBreakType::MultiColumn
-    } else {
-        ColumnBreakType::None
-    };
+    para.column_type = ColumnBreakType::from_raw_break_type(break_val);
 
     // 12바이트 이후 추가 데이터 보존 (라운드트립용)
     if data.len() > 12 {
@@ -800,6 +814,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
     let n_units = data.len() / 2;
     let mut text = String::with_capacity(data.len());
     let mut literal_figure_spaces = Vec::new();
+    let mut unpaired_surrogates = Vec::new();
     let mut char_offsets: Vec<u32> = Vec::with_capacity(n_units);
     let mut field_ranges: Vec<FieldRange> = Vec::new();
     let mut tab_extended: Vec<[u16; 7]> = Vec::new();
@@ -926,6 +941,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     // (Task #1556). HWP5 쪽만 비어 있었다.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: char_count,
+                        control_count: ctrl_idx,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
                         // 섹션을 훑어 채운다.
@@ -1048,12 +1064,17 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
             //
             // 상위/하위 어느 쪽이 남았는지는 구분하지 않는다 — 정본이 둘을 같은 글자로
             // 적는다.
-            let scalar = char::from_u32(ch as u32).or(Some(UNPAIRED_SURROGATE_CHAR));
-            if let Some(c) = scalar {
-                char_offsets.push(code_unit_pos);
-                text.push(c);
-                char_count += 1;
-            }
+            //
+            // 글자는 같아도 전진은 다르다. 한/글 2020·2024 Print 는 하위 반쪽을 `□` 로
+            // 그리고 전진하지 않으며, 상위 반쪽은 전각만큼 전진한다(#10343). 원래 코드
+            // 단위를 글자 위치와 함께 남긴다.
+            let scalar = char::from_u32(ch as u32).unwrap_or_else(|| {
+                unpaired_surrogates.push((char_count, ch));
+                UNPAIRED_SURROGATE_CHAR
+            });
+            char_offsets.push(code_unit_pos);
+            text.push(scalar);
+            char_count += 1;
             pos += 2;
         }
     }
@@ -1061,6 +1082,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
     ParaTextParts {
         text,
         literal_figure_spaces,
+        unpaired_surrogates,
         char_offsets,
         field_ranges,
         tab_extended,
@@ -1318,6 +1340,8 @@ fn parse_section_def(ctrl_data: &[u8], child_records: &[Record], ctrl_level: u16
         if Some(index) == owned_ctrl_data_index {
             // 첫 중첩 CTRL_HEADER 전의 직접 자식 CTRL_DATA는
             // Paragraph.ctrl_data_records가 canonical owner다.
+            sd.presentation =
+                crate::model::presentation::Presentation::from_ctrl_data(&record.data);
             continue;
         }
 

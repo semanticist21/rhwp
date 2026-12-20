@@ -28,6 +28,7 @@ use crate::paint::{PaintOp, TextDecorationKind};
 use std::fmt::Write as _;
 
 mod char_overlap;
+mod image_uri;
 #[cfg(not(target_arch = "wasm32"))]
 mod italic_fonts;
 mod pua_glyph;
@@ -158,6 +159,7 @@ pub enum FontEmbedMode {
 pub struct SvgRenderer {
     /// SVG 출력 버퍼
     output: super::svg_buffer::SvgBuffer,
+    image_uris: image_uri::ImageUris,
     /// 그라데이션 정의 버퍼 (<defs> 내부)
     defs: Vec<String>,
     /// 그라데이션 ID 카운터
@@ -406,6 +408,7 @@ impl SvgRenderer {
     pub fn new() -> Self {
         Self {
             output: Default::default(),
+            image_uris: Default::default(),
             defs: Vec::new(),
             gradient_counter: 0,
             text_art_def: None,
@@ -455,6 +458,7 @@ impl SvgRenderer {
         maximum: usize,
         reservation: std::sync::Arc<dyn crate::storage::Reservation>,
     ) {
+        self.image_uris.disable();
         self.output.bounded(maximum, reservation);
     }
 
@@ -2334,9 +2338,9 @@ impl SvgRenderer {
         };
         // 브라우저가 JPEG EXIF 방향으로 돌려 그리지 않게 한/글처럼 바이트 그대로의 방향을 둔다.
         let upright = crate::renderer::image_resolver::upright_jpeg(render_bytes);
-        let base64_data = base64::engine::general_purpose::STANDARD
-            .encode(upright.as_deref().unwrap_or(render_bytes));
-        let data_uri = format!("data:{};base64,{}", render_mime, base64_data);
+        let data_uri = self
+            .image_uris
+            .encode(render_mime, upright.as_deref().unwrap_or(render_bytes));
 
         let effect_filter_id = if preserve_color_watermark || adjustments_baked {
             None
@@ -2663,9 +2667,9 @@ impl SvgRenderer {
 
         // 브라우저가 JPEG EXIF 방향으로 돌려 그리지 않게 한/글처럼 바이트 그대로의 방향을 둔다.
         let upright = crate::renderer::image_resolver::upright_jpeg(&render_data);
-        let base64_data = base64::engine::general_purpose::STANDARD
-            .encode(upright.as_deref().unwrap_or(&render_data));
-        let data_uri = format!("data:{};base64,{}", render_mime, base64_data);
+        let data_uri = self
+            .image_uris
+            .encode(render_mime, upright.as_deref().unwrap_or(&render_data));
 
         let fill_mode = img.fill_mode.unwrap_or(ImageFillMode::FitToSize);
         let image_size = parse_image_dimensions(&render_data)
@@ -3758,6 +3762,7 @@ impl Renderer for SvgRenderer {
         self.width = width;
         self.height = height;
         self.output.clear();
+        self.image_uris.clear();
         self.defs.clear();
         self.defs_ids.clear();
         self.gradient_counter = 0;
@@ -3781,6 +3786,7 @@ impl Renderer for SvgRenderer {
     }
 
     fn end_page(&mut self) {
+        self.image_uris.clear();
         // 디버그 오버레이 출력
         if self.debug_overlay {
             self.render_debug_overlay();
@@ -4683,9 +4689,9 @@ impl Renderer for SvgRenderer {
             };
         // 브라우저가 JPEG EXIF 방향으로 돌려 그리지 않게 한/글처럼 바이트 그대로의 방향을 둔다.
         let upright = crate::renderer::image_resolver::upright_jpeg(&render_data);
-        let base64_data = base64::engine::general_purpose::STANDARD
-            .encode(upright.as_deref().unwrap_or(&render_data));
-        let data_uri = format!("data:{};base64,{}", render_mime, base64_data);
+        let data_uri = self
+            .image_uris
+            .encode(render_mime, upright.as_deref().unwrap_or(&render_data));
         self.output.push_str(&format!(
             "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\" href=\"{}\"/>\n",
             x, y, w, h, data_uri,
@@ -4890,14 +4896,18 @@ pub(crate) fn image_crop_hu_per_px(
                     .then(|| crop_end as f64 / img_px)
                     .filter(|scale| scale.is_finite() && *scale > 0.0)
             };
-            match (axis_scale(cl, cr, img_w_px), axis_scale(ct, cb, img_h_px)) {
-                (Some(sx), Some(sy)) => {
-                    let scale = sx.max(sy);
-                    Some((scale, scale))
-                }
-                (Some(scale), None) | (None, Some(scale)) => Some((scale, scale)),
-                (None, None) => None,
-            }
+            let scale = match (axis_scale(cl, cr, img_w_px), axis_scale(ct, cb, img_h_px)) {
+                (Some(sx), Some(sy)) => sx.max(sy),
+                (Some(scale), None) | (None, Some(scale)) => scale,
+                (None, None) => return None,
+            };
+            // 한 축의 0 시작 끝점을 전체 범위로 본 가정은 다른 축의 자르기 끝점이
+            // 디코딩 그림 밖으로 나가면 성립하지 않는다(그 축도 잘린 경계였다).
+            // 자르기 창은 그림 안에 있어야 하므로 이 후보를 버리고 표준 단위로 간다.
+            // 운문산 5장 17쪽 그림: 아래 끝 116537/1632px = 71.4 이면 오른쪽 끝
+            // 115155 가 1612px 로 1550px 그림을 넘는다. 75 HU/px 면 1535·1554px.
+            let within = |end: i32, img_px: f64| f64::from(end) / scale <= img_px + 1.0;
+            (within(cr, img_w_px) && within(cb, img_h_px)).then_some((scale, scale))
         })
         .unwrap_or((HU_PER_PX, HU_PER_PX))
 }

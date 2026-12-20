@@ -65,6 +65,7 @@ impl TypesetState {
                 current_zone_layout: None,
                 on_first_multicolumn_page: false,
                 pending_body_wide_top_reserve: 0.0,
+                stored_square_section_flow: false,
                 visible_float_exclusions: Vec::new(),
                 routed_block_band: None,
                 routed_band_ladder: None,
@@ -246,11 +247,21 @@ impl TypesetState {
             .iter()
             .find(|line| !crate::renderer::typeset::is_synthetic_line_seg(line));
         if let (true, Some(seg)) = (stored_layout, stored_line) {
-            let stored_y = crate::renderer::hwpunit_to_px(
-                seg.vertical_pos
-                    .saturating_sub(self.data.vpos_page_base.unwrap_or(0)),
-                dpi,
-            );
+            // 저장 원점(`vpos_page_base`)은 단의 흐름 기준점(`vpos_col_anchor`)에 놓인다. 쪽
+            // 첫머리를 앞 쪽에서 이월한 개체가 차지하면 그 기준점은 0 이 아니다(2006 동해명칭
+            // 보고서 22쪽: 이월 그림 793.2px 아래 첫 문단 vpos 59491 이 원점, 다음 그림의 기준
+            // 문단 pi=266 vpos 64491 은 66.7px 이 아니라 859.9px).
+            let column_anchor = if self.data.vpos_page_base.is_some() {
+                self.data.vpos_col_anchor
+            } else {
+                0.0
+            };
+            let stored_y = column_anchor
+                + crate::renderer::hwpunit_to_px(
+                    seg.vertical_pos
+                        .saturating_sub(self.data.vpos_page_base.unwrap_or(0)),
+                    dpi,
+                );
             return (stored_y.is_finite() && stored_y >= 0.0).then(|| flow_y.min(stored_y));
         }
         if stored_line.is_some() {
@@ -877,6 +888,58 @@ impl TypesetState {
             });
     }
 
+    /// 한컴처럼 표를 놓은 문단에 속하는 칸 개체의 자리차지 구간은 표 뒤의 본문에도 적용한다.
+    pub(in crate::renderer::typeset) fn register_detached_cell_bands(
+        &mut self,
+        para_index: usize,
+        para: &Paragraph,
+        top: f64,
+        styles: &ResolvedStyleSet,
+    ) {
+        use crate::renderer::page_layout::LayoutRect;
+        let column = self.inline_flow_column();
+        let style = styles.para_styles.get(para.para_shape_id as usize);
+        let left = style.map_or(0.0, |s| s.margin_left);
+        let right = style.map_or(0.0, |s| s.margin_right);
+        let container = LayoutRect {
+            x: column.x + left,
+            width: (column.width - left - right).max(0.0),
+            ..column
+        };
+        let body = self.data.layout.body_area;
+        let paper = LayoutRect {
+            width: self.data.layout.page_width,
+            height: self.data.layout.page_height,
+            ..Default::default()
+        };
+        let frame = crate::renderer::float_placement::ObjectPlacementFrame {
+            container: &container,
+            column: &column,
+            body: &body,
+            paper: &paper,
+            paragraph_y: column.y + top,
+            alignment: style.map_or(crate::model::style::Alignment::Left, |s| s.alignment),
+            dpi: self.data.layout.dpi,
+            page_number: 0,
+        };
+        for control in &para.controls {
+            let Control::Table(table) = control else {
+                continue;
+            };
+            for (top, bottom) in table
+                .cells
+                .iter()
+                .flat_map(|cell| &cell.paragraphs)
+                .flat_map(|para| &para.controls)
+                .filter_map(|child| frame.detached_cell_topbottom_band(child))
+            {
+                if bottom - column.y > self.data.current_height + 0.5 {
+                    self.push_page_anchored_band(para_index, top - column.y, bottom - column.y);
+                }
+            }
+        }
+    }
+
     /// [#9274] 쪽·종이 기준 자리차지 표의 밴드 `(top, bottom)` — 현재 단 위끝 기준 px.
     /// 그림 밴드와 같은 틀(`ObjectPlacementFrame`)에서 계산한다.
     pub(in crate::renderer::typeset) fn page_anchored_table_band(
@@ -1470,14 +1533,18 @@ impl TypesetState {
             {
                 continue;
             }
+            // [#10447] 첫 줄에 앵커돼 그 첫 줄을 자기 아래로 민 개체도 같다. 첫 줄 vpos 가
+            // `문단 원점 + 개체 상자` 인 사다리에서 띠는 리셋된 첫 줄 위, 새 쪽에 있다
+            // (2006 동해명칭 보고서 문단 561·722, 한/글 2020 Print 는 그림을 다음 쪽 맨 위에 그린다).
+            if crate::renderer::layout::control_line_seg_index(para, ctrl_idx) == Some(0)
+                && crate::renderer::layout::stored_own_band_first_line_origin_hu(para).is_some()
+            {
+                continue;
+            }
             // [#9396] 마지막 줄 앵커 개체가 다음 문단을 밀어낸 띠는 새 쪽의 저장 사다리
             // 안에 있다. 한/글은 개체를 host 의 줄과 함께 새 쪽에 그린다.
             if crate::renderer::layout::stored_band_after_last_anchor_line_offset_hu(
-                para,
-                next,
-                common,
-                i64::from(common.margin.top) + i64::from(common.margin.bottom),
-                ctrl_idx,
+                para, next, common, dpi, ctrl_idx,
             )
             .is_some()
             {

@@ -235,15 +235,18 @@ impl Bands {
         axis: crate::model::table::CellSizeAxis,
         block: (u16, u16, u16, u16),
         bounds: &[i64],
-    ) -> Result<(Vec<usize>, Vec<usize>), HwpError> {
+    ) -> Result<Option<(Vec<usize>, Vec<usize>)>, HwpError> {
         let own: Vec<[u32; 4]> = table
             .cells
             .iter()
             .map(|c| self.cells.get(&(c.row, c.col)).copied().ok_or_else(error))
             .collect::<Result<_, _>>()?;
-        let (moved_to, widened) = table
-            .equalize_cell_block(axis, block, bounds)
-            .map_err(HwpError::RenderError)?;
+        let Some((moved_to, widened)) = table
+            .equalize_cell_block_with_change(axis, block, bounds)
+            .map_err(HwpError::RenderError)?
+        else {
+            return Ok(None);
+        };
         grid(table)?;
         let mut cells = CellPens::new();
         for (from, &to) in moved_to.iter().enumerate() {
@@ -252,7 +255,7 @@ impl Bands {
         }
         let pens = Self::resolve(table, &cells)?;
         self.settle(table, pens, cells)?;
-        Ok((moved_to, widened))
+        Ok(Some((moved_to, widened)))
     }
     /// 실제 선과 셀 제 굵기를 맞춘다. 셀의 한 변은 한 굵기라 여러 굵기에 걸친 변은 가장 굵은 것으로
     /// 맞추고, 제 굵기로 다시 푼 선이 실제 선과 다른 변(제 굵기 0 포함)은 실제 굵기를 제 굵기로 둔다.

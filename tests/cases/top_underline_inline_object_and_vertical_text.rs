@@ -144,7 +144,7 @@ fn inline_picture_without_top_underline_keeps_its_gap() {
 }
 
 /// 세로 글상자 하나를 만들고 글과 밑줄을 넣는다.
-fn vertical_box(doc: &mut HwpDocument, x: u32, text: &str, kind: &str, color: &str) {
+fn vertical_box(doc: &mut HwpDocument, x: u32, text: &str, kind: &str, color: &str, shape: u8) {
     let result: serde_json::Value = serde_json::from_str(
         &doc.create_shape_control_native(
             0,
@@ -178,7 +178,7 @@ fn vertical_box(doc: &mut HwpDocument, x: u32, text: &str, kind: &str, color: &s
         0,
         0,
         text.chars().count(),
-        &underline(kind, color),
+        &serde_json::json!({"fontSize":2000,"underline":true,"underlineType":kind,"underlineShape":shape,"underlineColor":color}).to_string(),
     )
     .unwrap();
 }
@@ -187,9 +187,9 @@ fn vertical_box(doc: &mut HwpDocument, x: u32, text: &str, kind: &str, color: &s
 fn vertical_text_underlines_run_beside_the_glyph_column() {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
-    vertical_box(&mut doc, 8504, "세로아래밑줄", "Bottom", BLUE);
+    vertical_box(&mut doc, 8504, "세로아래밑줄", "Bottom", BLUE, 0);
     // 영문은 세로 글에서 눕혀(회전) 놓아도 같은 글자 열의 한 줄에 든다.
-    vertical_box(&mut doc, 25512, "세로A위밑줄", "Top", RED);
+    vertical_box(&mut doc, 25512, "세로A위밑줄", "Top", RED, 0);
 
     let tree = doc.build_page_render_tree(0).unwrap();
     let mut cells = Vec::new();
@@ -333,4 +333,55 @@ fn wave_top_underlines_follow_hancom_print() {
     }
     let svg = doc.render_page_svg_native(0).unwrap();
     assert!(!svg.contains(" Q"), "예전 곡선 물결은 남지 않는다");
+}
+
+#[test]
+fn vertical_wave_underlines_continue_to_the_next_glyph() {
+    use rhwp::renderer::PathCommand;
+    for (kind, shape, expected) in [
+        ("Top", 11, 1),
+        ("Top", 12, 2),
+        ("Bottom", 11, 1),
+        ("Bottom", 12, 2),
+    ] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        vertical_box(&mut doc, 8504, "한글세로", kind, RED, shape);
+        let tree = doc.build_page_render_tree(0).unwrap();
+        let mut glyphs = Vec::new();
+        collect(
+            &tree.root,
+            &|n| matches!(&n.node_type, RenderNodeType::TextRun(r) if r.is_vertical && !r.text.is_empty()),
+            &mut glyphs,
+        );
+        assert_eq!(glyphs.len(), 4);
+        let origin = glyphs[0].bbox;
+        let mut paths = Vec::new();
+        collect(
+            &tree.root,
+            &|n| matches!(&n.node_type,RenderNodeType::Path(p) if p.style.stroke_color.is_some() && p.commands.len()>20),
+            &mut paths,
+        );
+        assert_eq!(paths.len(), expected, "{kind} {shape}");
+        for (index, path) in paths.iter().enumerate() {
+            let RenderNodeType::Path(p) = &path.node_type else {
+                unreachable!()
+            };
+            // 한컴 12.30 PDF에서 네 글자는 반 주기 34개를 그린다. 글자마다 따로 그리면 36개다.
+            assert_eq!(p.commands.len(), 35);
+            let PathCommand::MoveTo(x, y) = p.commands[0] else {
+                panic!("물결 시작점")
+            };
+            let em = 20.0 * 96.0 / 72.0;
+            let start = if kind == "Top" {
+                origin.x - 0.164 * em
+            } else {
+                origin.x + origin.width - 0.064 * em
+            };
+            assert!((x - start - index as f64 * 0.09 * em).abs() < 0.1);
+            assert!((y - origin.y).abs() < 0.1);
+            assert!((p.style.stroke_width - 0.8).abs() < 0.01);
+            assert!(path.bbox.height > 4.0 * em && path.bbox.width < em * 0.2);
+        }
+    }
 }

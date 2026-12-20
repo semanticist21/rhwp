@@ -237,10 +237,16 @@ fn wave_points(
     points
 }
 
-/// 위 물결선을 꺾은선 노드로 만든다.
+/// 가로 글은 기준선에서 위아래로, 세로 글은 기준선에서 좌우로 물결을 펼친다.
+#[derive(Clone, Copy)]
+enum WritingAxis {
+    Horizontal,
+    Vertical,
+}
 fn wave_nodes(
     geometry: &TopUnderlineGeometry,
     (start, end, baseline): (f64, f64, f64),
+    axis: WritingAxis,
     color: u32,
     round_end: bool,
     next_id: &mut dyn FnMut() -> super::render_tree::NodeId,
@@ -253,12 +259,16 @@ fn wave_nodes(
         let Some(&(first_x, first_y)) = points.first() else {
             continue;
         };
-        let commands = std::iter::once(PathCommand::MoveTo(first_x, baseline + first_y))
-            .chain(
-                points[1..]
-                    .iter()
-                    .map(|&(x, y)| PathCommand::LineTo(x, baseline + y)),
-            )
+        let point = |x: f64, y: f64| match axis {
+            WritingAxis::Horizontal => (x, baseline + y),
+            WritingAxis::Vertical => (baseline + y, x),
+        };
+        let (x, y) = point(first_x, first_y);
+        let commands = std::iter::once(PathCommand::MoveTo(x, y))
+            .chain(points[1..].iter().map(|&(x, y)| {
+                let (x, y) = point(x, y);
+                PathCommand::LineTo(x, y)
+            }))
             .collect();
         let last_x = points.last().map_or(first_x, |p| p.0);
         let style = ShapeStyle {
@@ -266,15 +276,12 @@ fn wave_nodes(
             stroke_width: wave.width,
             ..Default::default()
         };
+        let (x0, y0) = point(first_x, wave.crest - wave.width / 2.0);
+        let (x1, y1) = point(last_x, wave.crest + wave.depth + wave.width / 2.0);
         nodes.push(RenderNode::new(
             next_id(),
             RenderNodeType::Path(PathNode::new(commands, style, None)),
-            BoundingBox::new(
-                first_x,
-                baseline + wave.crest - wave.width / 2.0,
-                last_x - first_x,
-                wave.depth + wave.width,
-            ),
+            BoundingBox::new(x0, y0, x1 - x0, y1 - y0),
         ));
     }
     nodes
@@ -282,9 +289,11 @@ fn wave_nodes(
 
 /// 짧은 선·긴 선과 간격의 공통 비율. Print 장치의 600dpi 반올림은 넣지 않는다.
 fn dash_pattern(shape: u8, size: f64) -> Vec<f64> {
+    // #10416 두 형식 모두 HWP 글자 모양 번호를 쓴다. 한/글 2024에서
+    // HWPX DOT(1)는 긴 획, DASH(2)는 짧은 획이다. 위·아래 밑줄에 같은 번호를 쓴다.
     let pattern: &[f64] = match shape {
-        1 => &[2.0, 3.0],
-        2 => &[10.0, 6.0],
+        1 => &[10.0, 6.0],
+        2 => &[2.0, 3.0],
         3 => &[20.0, 6.0, 2.0, 6.0],
         4 => &[20.0, 6.0, 2.0, 6.0, 2.0, 6.0],
         5 => &[20.0, 6.0],
@@ -299,7 +308,7 @@ fn dash_pattern(shape: u8, size: f64) -> Vec<f64> {
 /// 위 밑줄은 왼쪽 0.02em 밖에 칸의 세로 길이만큼 긋고, 이어진 글자에서는 한 줄로 잇는다.
 /// 가로 글의 기준선 아래 오프셋(글자 칸 아래끝 0.15em 기준)과 위 밑줄 기하를 옆으로 옮겨 쓴다.
 /// 세로 run은 글자마다 하나라 run을 그리는 쪽은 가로선을 긋지 않도록 밑줄을 지운다.
-/// 물결선(11 이상)은 다루지 않는다.
+/// 물결선은 열마다 한 번만 꺾기 시작해 다음 글자로 이어 간다.
 pub(crate) fn resolve_vertical_underlines(tree: &mut super::render_tree::PageRenderTree) {
     let mut root = std::mem::replace(
         &mut tree.root,
@@ -322,6 +331,18 @@ fn vertical_underlines(
     for child in &mut root.children {
         vertical_underlines(child, next_id);
     }
+    // 한컴 12.30 PDF에서 20pt 네 글자의 물결은 34번, 이중 물결은 68번 꺾인다.
+    // 같은 열의 글자가 바뀔 때마다 마루를 다시 시작하지 않는다.
+    struct ColumnWave {
+        start: f64,
+        end: f64,
+        baseline: f64,
+        color: u32,
+        size: f64,
+        shape: u8,
+        geometry: TopUnderlineGeometry,
+    }
+    let mut waves: Vec<ColumnWave> = Vec::new();
     // (x, 굵기, 반복 구간, 색, 위끝, 아래끝)
     let mut lines: Vec<(f64, f64, Vec<f64>, u32, f64, f64)> = Vec::new();
     for line in &mut root.children {
@@ -336,7 +357,7 @@ fn vertical_underlines(
             let style = &run.style;
             if !run.is_vertical
                 || style.underline == UnderlineType::None
-                || style.underline_shape > 10
+                || style.underline_shape > 12
                 || run.display_or_text().is_empty()
                 || !(bbox.width > 0.0 && bbox.height > 0.0)
             {
@@ -344,6 +365,43 @@ fn vertical_underlines(
             }
             let size = style.effective_font_size();
             if !(size.is_finite() && size > 0.0) {
+                continue;
+            }
+            if style.underline_shape >= 11 {
+                // 20pt 인쇄본에서 위 물결의 마루는 왼쪽 0.164em 밖, 아래는 오른쪽 0.064em 안에서 시작한다.
+                let baseline = if style.underline == UnderlineType::Top {
+                    bbox.x + 0.85 * size
+                } else {
+                    bbox.x + bbox.width + 0.95 * size
+                };
+                let color = style.underline_color;
+                if let Some(last) = waves.last_mut().filter(|last| {
+                    (last.end - bbox.y).abs() < 0.5
+                        && (last.baseline - baseline).abs() < 1e-6
+                        && last.color == color
+                        && last.shape == style.underline_shape
+                        && last.size == size
+                }) {
+                    last.end = bbox.y + bbox.height;
+                } else {
+                    let mut wave = style.clone();
+                    wave.underline = UnderlineType::Top;
+                    wave.top_underline_font_size = None;
+                    wave.top_underline_raise = None;
+                    wave.top_underline_phase = None;
+                    if let Some(geometry) = top_underline_geometry(&wave, size) {
+                        waves.push(ColumnWave {
+                            start: bbox.y,
+                            end: bbox.y + bbox.height,
+                            baseline,
+                            color,
+                            size,
+                            shape: style.underline_shape,
+                            geometry,
+                        });
+                    }
+                }
+                run.style.underline = UnderlineType::None;
                 continue;
             }
             // 칸 바깥쪽으로 잰 (거리, 굵기, 반복 구간)
@@ -406,6 +464,16 @@ fn vertical_underlines(
             run.style.underline = UnderlineType::None;
         }
     }
+    for wave in waves {
+        root.children.extend(wave_nodes(
+            &wave.geometry,
+            (wave.start, wave.end, wave.baseline),
+            WritingAxis::Vertical,
+            wave.color,
+            true,
+            next_id,
+        ));
+    }
     for (x, width, dash, color, y0, y1) in lines {
         let style = super::LineStyle {
             color,
@@ -445,8 +513,8 @@ pub(crate) fn underline_geometry(
     // 한컴 Print 12/24pt에서 DASH의 선·공백은 각각 0.72·1.08pt,
     // 1.32·2.04pt이다. 짧은 선의 공백도 600dpi 한 칸 단위로 맞춘다.
     let dash = match shape {
-        1 => vec![dot, (scale * 3.0 / 0.16).round().max(1.0) * 0.16],
-        2 => vec![scale * 10.0, gap],
+        1 => vec![scale * 10.0, gap],
+        2 => vec![dot, (scale * 3.0 / 0.16).round().max(1.0) * 0.16],
         3 => vec![scale * 20.0, gap, dot, gap],
         4 => vec![scale * 20.0, gap, dot, gap, dot, gap],
         5 => vec![scale * 20.0, gap],
@@ -482,6 +550,41 @@ pub(crate) fn resolve_page_phases(tree: &mut super::render_tree::PageRenderTree)
     tree.root = root;
 }
 
+/// 겹친 글의 아래 밑줄도 글자 한 칸 전체에 그린다. 물결과 점선의 간격은 위 밑줄과 같다.
+fn object_underline_geometry(style: &super::TextStyle, size: f64) -> Option<TopUnderlineGeometry> {
+    use crate::model::style::UnderlineType;
+    if style.underline != UnderlineType::Bottom {
+        return top_underline_geometry(style, size);
+    }
+    let mut top = style.clone();
+    top.underline = UnderlineType::Top;
+    top.top_underline_raise = None;
+    top.top_underline_font_size = None;
+    let mut geometry = top_underline_geometry(&top, size)?;
+    let shift = bottom_underline_shift(style, size);
+    if let Some(bands) = underline_multi_lines(style.underline_shape) {
+        geometry.strokes = bands
+            .iter()
+            .map(|&(offset, width)| DecorationStroke {
+                offset: offset * size + shift,
+                width: width * size,
+                dash: vec![],
+            })
+            .collect();
+    } else {
+        for stroke in &mut geometry.strokes {
+            stroke.offset = bottom_underline_offset(style, size);
+        }
+        if let Some(dot) = &mut geometry.dots {
+            dot.offset = bottom_underline_offset(style, size);
+        }
+        for wave in &mut geometry.waves {
+            wave.crest += 1.1 * size + shift;
+        }
+    }
+    Some(geometry)
+}
+
 fn page_phases(
     root: &mut super::render_tree::RenderNode,
     next_id: &mut dyn FnMut() -> super::render_tree::NodeId,
@@ -496,6 +599,32 @@ fn page_phases(
         return;
     };
     let mut slots = std::mem::take(&mut line.top_underline_object_slots);
+    for node in &mut root.children {
+        let RenderNodeType::TextRun(run) = &mut node.node_type else {
+            continue;
+        };
+        if run.is_vertical || run.rotation != 0.0 || node.bbox.width <= 0.0 {
+            continue;
+        }
+        let Some(composition) = run
+            .char_overlap
+            .as_mut()
+            .and_then(|o| o.composition.as_mut())
+        else {
+            continue;
+        };
+        let Some(style) = composition.take_underline() else {
+            continue;
+        };
+        run.style.underline = UnderlineType::None;
+        slots.push(super::render_tree::TopUnderlineSlot {
+            x0: node.bbox.x,
+            x1: node.bbox.x + composition.advance_px(),
+            baseline: node.bbox.y + run.baseline,
+            char_shape_id: run.char_shape_id.unwrap_or(u32::MAX),
+            style,
+        });
+    }
     raise_top_underlines_over_objects(root, &mut slots);
     type Key = (u32, u8, u32, bool);
     #[derive(Clone, Copy)]
@@ -518,7 +647,7 @@ fn page_phases(
                 slot.char_shape_id,
                 slot.style.underline_shape,
                 slot.style.underline_color,
-                true,
+                slot.style.underline == UnderlineType::Top,
             ) == group.key
                 && (slot.x0 - group.end).abs() < 1e-6
                 && (slot.baseline - group.baseline).abs() < 1e-6
@@ -646,6 +775,7 @@ fn page_phases(
             extra.extend(wave_nodes(
                 &geometry,
                 (node.bbox.x, end, baseline),
+                WritingAxis::Horizontal,
                 run.style.underline_color,
                 order == last,
                 next_id,
@@ -660,13 +790,14 @@ fn page_phases(
         let (font_size, baseline) = slot
             .style
             .script_draw_metrics(slot.style.effective_font_size(), slot.baseline);
-        let Some(geometry) = top_underline_geometry(&slot.style, font_size) else {
+        let Some(geometry) = object_underline_geometry(&slot.style, font_size) else {
             continue;
         };
         let color = slot.style.underline_color;
         extra.extend(wave_nodes(
             &geometry,
             (slot.x0, slot.x1, baseline),
+            WritingAxis::Horizontal,
             color,
             round_end,
             next_id,

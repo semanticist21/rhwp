@@ -21,6 +21,7 @@ pub mod header;
 pub mod master_page;
 pub mod package_check;
 pub mod picture;
+mod print_info;
 pub mod roundtrip;
 pub mod section;
 pub mod shape;
@@ -255,23 +256,20 @@ where
 
     // 6. settings.xml — 원본 보존 우선.
     //    하드코딩 상수는 PrintInfo(확대/인쇄 설정) 등을 빠뜨린다.
-    const CROP_SETTINGS_XML: &str = concat!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>"#,
-        r#"<ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">"#,
-        r#"<ha:CaretPosition listIDRef="0" paraIDRef="0" pos="16"/>"#,
-        r#"<config:config-item-set name="PrintInfo"><config:config-item name="PrintCropMark" type="short">1</config:config-item></config:config-item-set>"#,
-        "</ha:HWPApplicationSetting>",
-    );
-    z.write_deflated(
-        "settings.xml",
-        doc.hwpx_aux_entry("settings.xml").unwrap_or_else(|| {
-            if doc.print_crop_marks() {
-                CROP_SETTINGS_XML.as_bytes()
-            } else {
-                SETTINGS_XML.as_bytes()
-            }
-        }),
-    )?;
+    //    [#10423] 원본 settings.xml 이 없으면(HWP 에서 연 문서) DocInfo `HWPTAG_DOC_DATA` 의
+    //    인쇄 설정을 한글 2022 와 같은 `PrintInfo` 항목으로 옮겨 적는다.
+    let print_info_settings;
+    let settings_xml = match doc.hwpx_aux_entry("settings.xml") {
+        Some(original) => original,
+        None => {
+            print_info_settings = print_info::settings_xml_with_print_info(doc);
+            print_info_settings
+                .as_deref()
+                .unwrap_or(SETTINGS_XML)
+                .as_bytes()
+        }
+    };
+    z.write_deflated("settings.xml", settings_xml)?;
 
     // HWPX 원본 스크립트는 그대로 보존한다. HWP만 가진 경우에는 길이 필드로
     // header/source 바이트를 분리하며, 스크립트 내용을 실행하거나 다시 만들지 않는다.
@@ -1201,6 +1199,7 @@ mod tests {
             raw_ctrl_seal: None,
             unpositioned_host_frame_seal: None,
             legacy_source_frame_seal: None,
+            implicit_source_frame: None,
         })));
         section.paragraphs.push(para);
         doc.sections.push(section);

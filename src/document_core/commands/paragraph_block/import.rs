@@ -386,6 +386,10 @@ impl DocumentCore {
             used: used_instance_ids(&self.document),
             next: 1,
         };
+        // 여러 구역을 순서대로 옮겨도 먼저 붙인 대상이 다음 구역의 원래 번호를 차지하지 않는다.
+        if source.sections.len() > 1 {
+            allocator.used.extend(used_instance_ids(source));
+        }
         let mut paragraphs = Vec::new();
         paragraphs
             .try_reserve_exact(budget.added_paragraphs)

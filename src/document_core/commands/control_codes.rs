@@ -166,7 +166,11 @@ impl ControlCode {
 
 /// 컨트롤이 속하는 한컴 갈래. 앞의 것이 대표 이름이다.
 fn control_kinds(doc: &Document, control: &Control, at: &Place) -> Vec<&'static str> {
-    let picture = |bin_data_id: u16| {
+    let picture = |pic: &crate::model::image::Picture| {
+        if pic.video.is_some() {
+            return vec!["동영상"];
+        }
+        let bin_data_id = pic.image_attr.bin_data_id;
         let linked = bin_data_id > 0
             && doc
                 .doc_info
@@ -189,12 +193,13 @@ fn control_kinds(doc: &Document, control: &Control, at: &Place) -> Vec<&'static 
         }
         Control::ColumnDef(_) if !(at.para == 0 && at.path.is_empty()) => "새 단 정의",
         Control::Table(_) => "표",
-        Control::Picture(p) => return picture(p.image_attr.bin_data_id),
+        Control::Picture(p) => return picture(p),
         Control::Shape(shape) => match &**shape {
-            ShapeObject::Picture(p) => return picture(p.image_attr.bin_data_id),
+            ShapeObject::Picture(p) => return picture(p),
             ShapeObject::Chart(_) => "차트",
             ShapeObject::Ole(_) => "OLE 개체",
             ShapeObject::Line(line) if line.connector.is_some() => "개체 연결선",
+            ShapeObject::Rectangle(rect) if rect.text_art.is_some() => "글맵시",
             ShapeObject::Group(_) => "그리기",
             other if other.textbox_shape_count() > 0 => "글상자",
             _ => "그리기",
@@ -258,6 +263,8 @@ fn field_kinds(field: &Field) -> Vec<&'static str> {
         FieldType::Memo => "메모",
         FieldType::PrivateInfoSecurity => "개인 정보",
         FieldType::TableOfContents => "차례",
+        FieldType::Unknown if field.field_type_str() == "citation" => "인용",
+        FieldType::Unknown if field.field_type_str() == "bibliography" => "참고문헌",
         FieldType::Unknown
             if crate::serializer::hwpx::field::field_type_attr(field)
                 == "PROOFREADING_MARKS_HYPERLINK" =>
@@ -439,6 +446,14 @@ impl Walk<'_> {
     fn control(&mut self, list: &[Paragraph], index: usize, ci: usize, pos: usize, at: &mut Place) {
         let p = &list[index];
         let control = &p.controls[ci];
+        // 구역 시작과 같은 자리지만 별도로 찾는다. 프레젠테이션은 조판 부호 지우기 대상이 아니다.
+        if at.para == 0
+            && at.master.is_none()
+            && at.path.is_empty()
+            && matches!(control, Control::SectionDef(sd) if sd.presentation.is_some())
+        {
+            self.push(&["프레젠테이션"], at, pos, Erase::None);
+        }
         let kinds = control_kinds(self.doc, control, at);
         if !kinds.is_empty() {
             let erase = match control {
@@ -637,7 +652,19 @@ impl DocumentCore {
         char_offset: usize,
         hidden: bool,
     ) -> Result<bool, HwpError> {
-        let host = self.code_paragraph_mut(section, para, &[])?;
+        self.insert_title_mark_at_native(section, para, &[], char_offset, hidden)
+    }
+
+    /// 본문·표 칸·글상자·캡션의 해당 문단에 제목 차례나 차례 숨김 표시를 넣는다.
+    pub fn insert_title_mark_at_native(
+        &mut self,
+        section: usize,
+        para: usize,
+        steps: &[Step],
+        char_offset: usize,
+        hidden: bool,
+    ) -> Result<bool, HwpError> {
+        let host = self.code_paragraph_mut(section, para, steps)?;
         let offset = if hidden { 0 } else { char_offset };
         if offset > host.text.chars().count() || offset > host.char_offsets.len() {
             return Err(HwpError::RenderError(
@@ -1100,6 +1127,304 @@ impl DocumentCore {
         for section in sections {
             self.document.sections[section].raw_stream = None;
             self.recompose_section(section);
+        }
+    }
+}
+
+#[cfg(test)]
+mod control_code_tests {
+    use super::*;
+    use crate::model::presentation::Presentation;
+    use crate::model::style::{Fill, FillType, SolidFill};
+
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 252, 255, 31, 0, 3, 3,
+        2, 0, 239, 191, 151, 217, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    #[test]
+    fn video_control_code_retains_source_and_preview_and_erases_only_video() {
+        use crate::model::bin_data::BinData;
+        use crate::model::image::VideoSource;
+        let web = "https://example.invalid/movie?x=1&b=2";
+        for local in [true, false] {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().unwrap();
+            doc.insert_text_native(0, 0, 0, "앞뒤").unwrap();
+            doc.insert_picture_native(
+                0,
+                0,
+                1,
+                &[],
+                PNG,
+                7500,
+                4500,
+                1,
+                1,
+                "png",
+                "표지",
+                None,
+                None,
+            )
+            .unwrap();
+            let items = &mut doc.document.doc_info.bin_data_list;
+            let source = if local {
+                items.push(BinData {
+                    data_type: BinDataType::Link,
+                    abs_path: Some("no-video.avi".into()),
+                    ..Default::default()
+                });
+                VideoSource::Local(items.len() as u16)
+            } else {
+                VideoSource::Web(web.into())
+            };
+            let pic = doc.document.sections[0].paragraphs[0]
+                .controls
+                .iter_mut()
+                .find_map(|c| {
+                    if let Control::Picture(p) = c {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            pic.set_video(source, pic.image_attr.bin_data_id);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
+                copy.document.sections[0].raw_stream = None;
+                for bytes in [
+                    copy.export_hwp_with_adapter_snapshot().unwrap(),
+                    copy.export_hwpx_native().unwrap(),
+                ] {
+                    let mut opened = DocumentCore::from_bytes(&bytes).unwrap();
+                    let kinds = ["동영상".to_owned()];
+                    assert_eq!(opened.control_codes_native(&kinds).len(), 1);
+                    assert!(opened.control_codes_native(&["그림".into()]).is_empty());
+                    let video = opened.document.sections[0].paragraphs[0]
+                        .controls
+                        .iter()
+                        .find_map(|c| {
+                            if let Control::Picture(p) = c {
+                                Some(p)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap();
+                    let bin =
+                        |id: u16| &opened.document.doc_info.bin_data_list[usize::from(id) - 1];
+                    assert_eq!(
+                        bin(video.image_attr.bin_data_id).extension.as_deref(),
+                        Some("png")
+                    );
+                    match video.video.as_deref().unwrap() {
+                        VideoSource::Local(id) => {
+                            assert!(local);
+                            assert_eq!(bin(*id).abs_path.as_deref(), Some("no-video.avi"));
+                        }
+                        VideoSource::Web(tag) => {
+                            assert!(!local);
+                            assert_eq!(tag, web);
+                        }
+                    }
+                    assert_eq!(opened.erase_control_codes_native(&kinds, None).unwrap(), 1);
+                    assert!(opened.control_codes_native(&kinds).is_empty());
+                    assert_eq!(opened.document.sections[0].paragraphs[0].text, "앞뒤");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn presentation_image_and_sound_keep_distinct_data_through_both_formats() {
+        use crate::model::bin_data::{BinData, BinDataBytes, BinDataContent};
+        use crate::model::style::{ImageFill, ImageFillMode};
+        const WAV: &[u8] = &[
+            82, 73, 70, 70, 38, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32, 16, 0, 0, 0, 1, 0, 1,
+            0, 64, 31, 0, 0, 128, 62, 0, 0, 2, 0, 16, 0, 100, 97, 116, 97, 2, 0, 0, 0, 0, 0,
+        ];
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        for (storage_id, ext, bytes) in [(1, "png", PNG), (2, "wav", WAV)] {
+            doc.document.doc_info.bin_data_list.push(BinData {
+                attr: 1,
+                data_type: BinDataType::Embedding,
+                storage_id,
+                extension: Some(ext.into()),
+                ..Default::default()
+            });
+            doc.document.bin_data_content.push(BinDataContent {
+                id: storage_id,
+                extension: ext.into(),
+                data: BinDataBytes::from_shared(bytes),
+            });
+        }
+        let settings = Box::new(Presentation {
+            sound_id_ref: "image2".into(),
+            fill: Fill {
+                fill_type: FillType::Image,
+                image: Some(ImageFill {
+                    fill_mode: ImageFillMode::Center,
+                    bin_data_id: 1,
+                    brightness: 25,
+                    contrast: -10,
+                    effect: 1,
+                }),
+                alpha: 55,
+                ..Fill::default()
+            },
+            ..Presentation::default()
+        });
+        let section = &mut doc.document.sections[0];
+        section.section_def.presentation = Some(settings.clone());
+        for ctrl in &mut section.paragraphs[0].controls {
+            if let Control::SectionDef(sd) = ctrl {
+                sd.presentation = Some(settings.clone());
+            }
+        }
+        let mut copy = doc;
+        for hwpx in [true, false, true] {
+            let bytes = if hwpx {
+                copy.export_hwpx_native().unwrap()
+            } else {
+                copy.export_hwp_native().unwrap()
+            };
+            copy = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(
+                copy.document.sections[0].section_def.presentation.as_ref(),
+                Some(&settings)
+            );
+            assert_eq!(copy.control_codes_native(&["프레젠테이션".into()]).len(), 1);
+            for (id, expected) in [(1, PNG), (2, WAV)] {
+                let entry = copy
+                    .document
+                    .bin_data_content
+                    .iter()
+                    .find(|b| b.id == id)
+                    .unwrap();
+                assert_eq!(entry.data.load(), expected);
+            }
+        }
+        // 쪽 모양을 유지해 끼워 넣을 때 대상의 첫 자료는 이미 같은 효과음이다.
+        // 배경 그림은 둘째로 옮기고 효과음은 첫째를 다시 써 두 참조가 뒤바뀌지 않아야 한다.
+        let mut target = DocumentCore::new_empty();
+        target.create_blank_document_native().unwrap();
+        // HWPX의 원본 레코드에는 HWP용 내장 자료 속성이 없다. 앱과 같은 경로로 등록한다.
+        assert_eq!(target.register_image_data_native(WAV, "wav"), 1);
+        target
+            .import_section_layout_native(copy.document(), 0, 1, false)
+            .unwrap();
+        assert_eq!(target.document.bin_data_content.len(), 2);
+        assert_eq!(target.document.bin_data_content[0].data.load(), WAV);
+        assert_eq!(target.document.bin_data_content[1].data.load(), PNG);
+        for (format, bytes) in [
+            ("HWP", target.export_hwp_native().unwrap()),
+            ("HWPX", target.export_hwpx_native().unwrap()),
+        ] {
+            let opened = DocumentCore::from_bytes(&bytes).unwrap();
+            let show = opened.document.sections[1]
+                .section_def
+                .presentation
+                .as_ref()
+                .unwrap();
+            assert_eq!(show.sound_bin_id(), Some(1));
+            assert_eq!(show.fill.image.as_ref().unwrap().bin_data_id, 2);
+            assert_eq!(
+                opened.document.bin_data_content[0].data.load(),
+                WAV,
+                "{format}"
+            );
+            assert_eq!(
+                opened.document.bin_data_content[1].data.load(),
+                PNG,
+                "{format}"
+            );
+        }
+        // 찾지 못한 참조를 대상 문서의 자료로 잘못 연결하거나 일부만 더하지 않는다.
+        for invalid in ["image99", "unknown"] {
+            copy.document.sections[0]
+                .section_def
+                .presentation
+                .as_mut()
+                .unwrap()
+                .sound_id_ref = invalid.into();
+            assert!(target
+                .import_section_layout_native(copy.document(), 0, 2, false)
+                .is_err());
+            assert_eq!(target.document.sections.len(), 2);
+            assert_eq!(target.document.bin_data_content.len(), 2);
+        }
+    }
+
+    #[test]
+    fn presentation_is_a_find_only_section_property_in_both_formats() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.document.sections[0].paragraphs[0].insert_text_at(0, "앞뒤");
+        doc.split_section_native(0, 0, 1).unwrap();
+        let kinds = ["프레젠테이션".to_owned()];
+        assert!(doc.control_codes_native(&kinds).is_empty());
+        let settings = Box::new(Presentation {
+            effect: "moveRight".into(),
+            new_section: true,
+            auto_show: true,
+            show_time: 17,
+            fill: Fill {
+                fill_type: FillType::Solid,
+                solid: Some(SolidFill {
+                    background_color: 0x563412,
+                    pattern_color: 0x547698,
+                    pattern_type: 1,
+                }),
+                alpha: 30,
+                ..Fill::default()
+            },
+            ..Presentation::default()
+        });
+        let section = &mut doc.document.sections[1];
+        section.section_def.presentation = Some(settings.clone());
+        for ctrl in &mut section.paragraphs[0].controls {
+            if let Control::SectionDef(sd) = ctrl {
+                sd.presentation = Some(settings.clone());
+            }
+        }
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let mut copy = DocumentCore::from_bytes(&bytes).unwrap();
+            let positions = copy.control_codes_native(&kinds);
+            assert_eq!(positions.len(), 1);
+            assert_eq!(
+                (positions[0].section, positions[0].para, positions[0].offset),
+                (1, 0, 0)
+            );
+            assert_eq!(copy.control_codes_native(&["구역 시작".into()]).len(), 1);
+            assert_eq!(copy.erase_control_codes_native(&kinds, None).unwrap(), 0);
+            assert_eq!(
+                copy.erase_control_codes_deep_native(&kinds, &[0]).unwrap(),
+                0
+            );
+            copy.document.sections[1].raw_stream = None;
+            for result in [
+                copy.export_hwp_native().unwrap(),
+                copy.export_hwpx_native().unwrap(),
+            ] {
+                let reopened = DocumentCore::from_bytes(&result).unwrap();
+                assert_eq!(
+                    reopened.document.sections[1]
+                        .section_def
+                        .presentation
+                        .as_ref(),
+                    Some(&settings)
+                );
+                assert_eq!(reopened.control_codes_native(&kinds).len(), 1);
+            }
         }
     }
 }

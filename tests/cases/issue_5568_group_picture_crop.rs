@@ -93,3 +93,44 @@ fn group_child_picture_without_crop_keeps_plain_image() {
         "자르기 없는 그림에 crop 경로가 발동했다:\n{svg}"
     );
 }
+
+/// 묶음 그림은 HWP에서 별도 원본 치수를 쓰면 한컴 인쇄 위치가 어긋난다.
+/// 모서리를 잘라도 독립 그림과 달리 치수 칸을 비우고 자르기 끝점만 보존한다.
+#[test]
+fn grouped_picture_keeps_zero_extra_dimensions_when_cropped() {
+    use rhwp::document_core::DocumentCore;
+    use rhwp::model::image::Picture;
+
+    fn child(doc: &DocumentCore) -> &Picture {
+        doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.controls)
+            .find_map(|control| {
+                let Control::Shape(shape) = control else {
+                    return None;
+                };
+                let ShapeObject::Group(group) = shape.as_ref() else {
+                    return None;
+                };
+                let ShapeObject::Picture(pic) = group.children.first()? else {
+                    return None;
+                };
+                Some(pic)
+            })
+            .expect("묶음 안 그림")
+    }
+
+    let doc = doc_with_grouped_picture(Some(CropInfo {
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 500,
+    }));
+    let hwpx = DocumentCore::from_bytes(&doc.export_hwpx().unwrap()).unwrap();
+    assert_eq!(child(&hwpx).img_dim, (600, 600));
+    let hwp = DocumentCore::from_bytes(&hwpx.export_hwp_with_adapter_snapshot().unwrap()).unwrap();
+    let pic = child(&hwp);
+    assert_eq!(pic.img_dim, (0, 0));
+    assert_eq!((pic.crop.right, pic.crop.bottom), (400, 500));
+}

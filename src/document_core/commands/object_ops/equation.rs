@@ -277,7 +277,7 @@ impl DocumentCore {
     fn equation_caption_json(caption: Option<&crate::model::shape::Caption>) -> String {
         use crate::model::shape::{CaptionDirection, CaptionVertAlign};
         format!(
-            ",\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{}",
+            ",\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{},\"captionSingleLine\":{}",
             caption.is_some(),
             caption.map_or("Bottom", |cap| match cap.direction {
                 CaptionDirection::Left => "Left",
@@ -294,6 +294,7 @@ impl DocumentCore {
             caption.map_or(0, |cap| cap.spacing),
             caption.map_or(0, |cap| cap.max_width),
             caption.is_some_and(|cap| cap.include_margin),
+            caption.is_some_and(|cap| cap.line_wrap == 1),
         )
     }
 
@@ -310,19 +311,13 @@ impl DocumentCore {
             eq.common.attr &= !(1 << 29);
             return;
         }
-        let caption = eq.caption.get_or_insert_with(|| {
-            let auto_number = crate::model::control::AutoNumber {
-                number_type: crate::model::control::AutoNumberType::Equation,
-                ..Default::default()
-            };
-            Caption {
-                max_width: eq.common.width,
-                paragraphs: vec![crate::model::paragraph::Paragraph::new_auto_number_caption(
-                    "수식 ",
-                    auto_number,
-                )],
-                ..Default::default()
-            }
+        let caption = eq.caption.get_or_insert_with(|| Caption {
+            max_width: eq.common.width,
+            paragraphs: vec![super::common::new_caption_paragraph(
+                eq.common.numbering_type,
+                '\0',
+            )],
+            ..Default::default()
         });
         if let Some(v) = json_str(props_json, "captionDirection") {
             caption.direction = match v.as_str() {
@@ -348,6 +343,9 @@ impl DocumentCore {
         if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
             caption.include_margin = v;
         }
+        if let Some(v) = json_bool(props_json, "captionSingleLine") {
+            caption.line_wrap = u8::from(v);
+        }
         // attr bit 29: 캡션 존재 플래그 (한컴 호환성)
         eq.common.attr |= 1 << 29;
     }
@@ -356,7 +354,7 @@ impl DocumentCore {
         _dpi: f64,
         props_json: &str,
     ) {
-        use crate::document_core::helpers::{json_i32, json_str, json_u32};
+        use crate::document_core::helpers::{json_i16, json_i32, json_str, json_u32};
 
         // [#6807] 자동 크기 재계산의 근거는 "크기 키가 없다" 가 아니라 "크기를 결정하는 값이
         // 바뀌었다" 다. 종전에는 색·기준선·글꼴 이름만 담은 봉지에도 `intrinsic_size_hwp` 가
@@ -374,13 +372,19 @@ impl DocumentCore {
         if let Some(c) = json_u32(props_json, "color") {
             eq.color = c;
         }
-        if let Some(bl) = json_i32(props_json, "baseline") {
-            eq.baseline = bl as i16;
+        if let Some(bl) = json_i16(props_json, "baseline") {
+            eq.baseline = bl;
         }
         if let Some(fn_) = json_str(props_json, "fontName") {
             eq.font_name = fn_;
         }
+        let previous_numbering = eq.common.numbering_type;
         Self::apply_common_obj_attr_from_json(&mut eq.common, props_json);
+        super::common::sync_caption_number(
+            eq.caption.as_mut(),
+            previous_numbering,
+            eq.common.numbering_type,
+        );
         Self::apply_equation_caption(eq, props_json);
 
         // [#5890] 파생(자동 크기)은 봉지가 크기를 지정하지 않은 축에만 적용한다.
@@ -620,14 +624,56 @@ impl DocumentCore {
         let color_str = eq_color_to_svg(color);
         let svg_fragment = render_equation_svg(&layout_box, &color_str, font_size_px);
 
-        let w = layout_box.width;
-        let h = layout_box.height;
-        let svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.2} {:.2}\" width=\"{:.2}\" height=\"{:.2}\">{}</svg>",
-            w, h, w, h, svg_fragment,
-        );
-        Ok(svg)
+        Ok(Self::equation_preview_svg(&layout_box, &svg_fragment))
     }
+
+    /// 새 수식을 저장할 때와 같은 글꼴의 전진폭과 기준선으로 미리 본다.
+    pub fn render_equation_preview_with_font_native(
+        &self,
+        script: &str,
+        font_size: u32,
+        color: u32,
+        font_name: &str,
+    ) -> String {
+        use crate::model::control::Equation;
+        use crate::renderer::equation::svg_render::{
+            eq_color_to_svg, render_equation_svg_with_fallback,
+        };
+        use crate::renderer::equation::{document_script, layout::EqLayout};
+
+        let equation = Equation {
+            script: script.to_owned(),
+            font_size,
+            color,
+            baseline: 85,
+            version_info: "Equation Version 60".to_owned(),
+            font_name: font_name.to_owned(),
+            ..Default::default()
+        };
+        let layout =
+            EqLayout::for_equation(&equation, self.dpi).layout(&document_script::parse(&equation));
+        // 원본 글꼴이 없는 환경에서도 쪽 인쇄와 같은 문자·화살표 대체를 사용한다.
+        let fragment = render_equation_svg_with_fallback(
+            &layout,
+            &eq_color_to_svg(color),
+            crate::renderer::hwpunit_to_px(font_size.max(1) as i32, self.dpi),
+            &|family, glyph| self.legacy_font_outlines.pua_coverage.covers(family, glyph),
+        );
+        Self::equation_preview_svg(&layout, &fragment)
+    }
+
+    fn equation_preview_svg(
+        layout: &crate::renderer::equation::layout::LayoutBox,
+        fragment: &str,
+    ) -> String {
+        let w = layout.width;
+        let h = layout.height;
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {:.2} {:.2}\" width=\"{:.2}\" height=\"{:.2}\">{}</svg>",
+            w, h, w, h, fragment,
+        )
+    }
+
     /// 수식(Equation) 컨트롤을 문단에서 삭제한다.
     pub fn delete_equation_control_native(
         &mut self,
@@ -883,24 +929,7 @@ impl DocumentCore {
             .flat_map(|paragraph| paragraph.controls.iter())
             .filter(|control| matches!(control, Control::Equation(_)))
             .count() as u32;
-        let equation_instance_order = self
-            .document
-            .sections
-            .iter()
-            .flat_map(|section| section.paragraphs.iter())
-            .flat_map(|paragraph| paragraph.controls.iter())
-            .filter(|control| matches!(control, Control::Equation(_)))
-            .count();
-        // 한컴 계열 0x44 접두는 유지하되, 접두와 겹치지 않는 하위 26비트에 문서 전체
-        // 수식 순서를 배정한다. 구역 번호를 OR하면 구역 0과 64가 같은 ID가 된다.
-        let equation_instance_sequence = u32::try_from(equation_instance_order)
-            .ok()
-            .and_then(|order| order.checked_add(1))
-            .filter(|&order| order <= 0x03ff_ffff)
-            .ok_or_else(|| {
-                HwpError::RenderError("수식 instance ID를 더 이상 배정할 수 없습니다.".to_string())
-            })?;
-        let instance_id = 0x4400_0000 | equation_instance_sequence;
+        let instance_id = self.target_ids.allocate(&self.document, true)?;
         Ok(Equation {
             common: CommonObjAttr {
                 ctrl_id: CTRL_EQUATION,
@@ -960,6 +989,18 @@ impl DocumentCore {
 mod tests {
     use crate::document_core::DocumentCore;
     use crate::model::control::Equation;
+
+    #[test]
+    fn equation_preview_uses_the_selected_font_metrics() {
+        let core = DocumentCore::new_empty();
+        let script = "alpha + beta LEQ gamma";
+        let render = |font| core.render_equation_preview_with_font_native(script, 1000, 0, font);
+        let hy = render("HYhwpEQ");
+        let hancom = render("HancomEQN");
+        assert_ne!(hy.split('>').next(), hancom.split('>').next());
+        assert_eq!(render("HYhwpEQ"), hy);
+        assert!(core.document.sections.is_empty());
+    }
 
     /// 봉인이 없는 raw(파서를 거치지 않은 합성 IR·어댑터 산출)는 저장기가 원본
     /// CTRL_HEADER 를 무조건 방출하므로, 판정 근거가 없어 종전대로 비워야 한다.

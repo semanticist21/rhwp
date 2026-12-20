@@ -1,4 +1,4 @@
-/// 저장된 서로 다른 물리 줄을 소유한 빈/공백 캐리어 TAC 표의 흐름.
+/// 저장 물리 줄을 소유한 빈/공백 캐리어 TAC 표의 흐름.
 /// top/end는 첫 저장 줄 원점 기준 HU이며, 테두리가 아닌 바깥여백 포함 pen이다.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoredTacLine {
@@ -114,7 +114,7 @@ pub(crate) fn stored_owned_tac_line(
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
                 + caption_extent)
-    .then_some((owner, line))
+        .then_some((owner, line))
 }
 
 /// Ordinary whitespace rows before an object in the same stored fragment.
@@ -261,7 +261,7 @@ pub(crate) fn stored_tac_lines(para: &Paragraph) -> Option<Vec<StoredTacLine>> {
             + caption_extent;
         // 여기서 높이가 같다는 것은 baseline 정렬된 객체의 전체 점유 줄을 뜻한다.
         // 텍스트와 같은 줄, 더 큰 이웃 객체, 쪽 리셋은 기존 분할/재조판이 처리한다.
-        if previous_owner.is_some_and(|previous| previous >= owner)
+        if previous_owner.is_some_and(|previous| previous > owner)
             || i64::from(seg.line_height) != outer_height
             || seg.vertical_pos < origin
         {
@@ -303,7 +303,9 @@ pub(crate) fn stored_tac_lines(para: &Paragraph) -> Option<Vec<StoredTacLine>> {
         let top = seg.vertical_pos.checked_sub(origin)?;
         if lines
             .last()
-            .is_some_and(|line: &StoredTacLine| line.top >= top)
+            .is_some_and(|line: &StoredTacLine| {
+                line.top > top || (line.top == top && previous_owner != Some(owner))
+            })
         {
             return None;
         }
@@ -325,17 +327,100 @@ pub(crate) fn stored_tac_lines(para: &Paragraph) -> Option<Vec<StoredTacLine>> {
     if lines.len() < 2 && !whitespace_carrier && !single_prefix_carrier {
         return None;
     }
-    // 글자가 있는 일반 문단이나 같은 줄의 여러 개체는 재조판 경로가 처리한다.
+    // 글자가 있는 일반 문단은 재조판 경로가 처리한다.
     // 공백 캐리어의 단축은 앞 공백 줄과 마지막 표 줄이 분리된 단일 표만 수용한다.
     if whitespace_carrier && (lines.len() != 1 || previous_owner != Some(para.line_segs.len() - 1))
     {
         return None;
     }
-    // 다음 표의 실제 소유 줄로 이동한다. 중간의 header/footer용 LineSeg는 표 줄이 아니다.
-    for i in 0..lines.len() - 1 {
-        lines[i].end = lines[i + 1].top;
+    // 같은 저장 줄의 여러 TAC 표는 한 줄의 점유를 함께 소유한다. 각 표의
+    // 외곽 높이가 저장 줄과 같은 것만 위에서 수용했으며, 그 줄의 물리 폭도 확인한다.
+    for group in lines.chunk_by(|left, right| left.top == right.top) {
+        if group.len() == 1 {
+            continue;
+        }
+        if whitespace_carrier || !para.text.is_empty() {
+            return None;
+        }
+        let owner = control_line_seg_index(para, group[0].control)?;
+        let seg = para.line_segs.get(owner)?;
+        let mut row_width = 0i64;
+        for line in group {
+            let Control::Table(table) = para.controls.get(line.control)? else {
+                return None;
+            };
+            if table.caption.is_some() || control_line_seg_index(para, line.control) != Some(owner) {
+                return None;
+            }
+            let outer_width = i64::from(table.common.width)
+                + i64::from(table.outer_margin_left)
+                + i64::from(table.outer_margin_right);
+            if outer_width <= 0 || table.common.width > i32::MAX as u32 {
+                return None;
+            }
+            row_width += outer_width;
+        }
+        if row_width <= 0 || row_width > i64::from(seg.segment_width) {
+            return None;
+        }
+    }
+    // 다음 소유 줄로 이동한다. 같은 줄의 앞 개체도 그 줄의 전진 끝을 공유한다.
+    for i in (0..lines.len() - 1).rev() {
+        lines[i].end = if lines[i].top == lines[i + 1].top {
+            lines[i + 1].end
+        } else {
+            lines[i + 1].top
+        };
     }
     Some(lines)
+}
+
+/// 한컴 12.30은 캡션에서 일부 글만 표로 바꾸면 자리 차지 표와 위아래 여백을 남은 글 앞에 둔다.
+/// 저장된 줄 위치에 이미 이 높이가 들어간 경우에도 표의 기준점은 밀기 전 문단의 위끝이다.
+pub(crate) fn caption_table_lead_hu(para: &Paragraph) -> i32 {
+    use crate::model::shape::{TextWrap, VertAlign, VertRelTo};
+    if !para
+        .text
+        .chars()
+        .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
+    {
+        return 0;
+    }
+    para.controls
+        .iter()
+        .filter_map(|ctrl| {
+            let Control::Table(table) = ctrl else {
+                return None;
+            };
+            if table.common.treat_as_char
+                || table.caption.is_some()
+                || table.common.text_wrap != TextWrap::TopAndBottom
+                || table.common.vert_rel_to != VertRelTo::Para
+                || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+            {
+                return None;
+            }
+            let offset =
+                crate::renderer::float_placement::signed_hwpunit(table.common.vertical_offset)
+                    .max(0);
+            if offset
+                >= para
+                    .line_segs
+                    .first()
+                    .map_or(1000, |line| line.line_height.max(1))
+            {
+                return None;
+            }
+            Some(
+                offset
+                    .saturating_add(i32::from(table.outer_margin_top))
+                    .saturating_add(i32::try_from(table.common.height).unwrap_or(i32::MAX))
+                    .saturating_add(i32::from(table.outer_margin_bottom))
+                    .max(0),
+            )
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// 캡션(문단 목록)의 총 높이를 px 로 계산한다.
@@ -389,7 +474,7 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
 
     // 여러 문단의 저장 줄이 한 사다리로 닫히면 그 끝이 캡션 높이다. 문단 사이 전진은 앞 문단
     // 마지막 줄의 줄 간격(음수 포함)이고, 줄 높이만 더하면 그 간격을 잃는다.
-    if let Some(extent) = stored_closed_caption_extent_hu(caption) {
+    if let Some(extent) = stored_closed_caption_extent_hu(caption, styles, dpi) {
         return Ok(hwpunit_to_px(extent, dpi));
     }
 
@@ -405,6 +490,7 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
             line_seg_height = line_seg_height.max(hwpunit_to_px(para_bottom - para_top, dpi));
         }
 
+        composed_height += hwpunit_to_px(caption_table_lead_hu(para), dpi);
         let composed = compose_caption_paragraph_with_storage(para, styles, storage)?;
         if composed.lines.is_empty() {
             let own_font_size = styles
@@ -435,10 +521,12 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
     Ok(line_seg_height.max(composed_height))
 }
 
-/// 캡션 문단이 둘 이상이고 모든 줄이 원본 저장 줄이며, 각 문단의 첫 줄이 앞 문단 마지막 줄의
-/// `vpos + 줄 높이 + 줄 간격` 에서 정확히 시작하면 마지막 줄 끝(HWPUNIT)을 돌려준다.
-/// 재조판 줄·문단 간격이 낀 사다리·되감긴 사다리는 종전 산식에 남긴다.
-fn stored_closed_caption_extent_hu(caption: &Caption) -> Option<i32> {
+/// 원본 저장 줄의 전진과 확인된 문단 앞 간격이 다음 줄 원점에 정확히 이어져야 한다.
+fn stored_closed_caption_extent_hu(
+    caption: &Caption,
+    styles: Option<&ResolvedStyleSet>,
+    dpi: f64,
+) -> Option<i32> {
     use crate::model::paragraph::LineSeg;
     if caption.paragraphs.len() < 2 {
         return None;
@@ -449,8 +537,15 @@ fn stored_closed_caption_extent_hu(caption: &Caption) -> Option<i32> {
         if para.line_segs.is_empty()
             || para.stored_text_partition_is_dirty()
             || para.cell_format_vpos_dirty
+            || para.line_segs[0].vertical_pos < caption_table_lead_hu(para)
         {
             return None;
+        }
+        if expected.is_some_and(|top| top != para.line_segs[0].vertical_pos) {
+            // [#8480, #10298] 저장 vpos는 문단 앞 간격을 포함한 줄 원점이다.
+            // 배치와 같은 문단 모양의 앞 간격으로만 줄 사이의 차이를 설명한다.
+            let before = styles?.para_styles.get(para.para_shape_id as usize)?.spacing_before;
+            expected = Some(expected?.checked_add(crate::renderer::px_to_hwpunit(before.max(0.0), dpi))?);
         }
         for line in &para.line_segs {
             if line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
@@ -769,6 +864,7 @@ fn inject_footnote_markers(lines: &mut [ComposedLine], positions: &[(usize, u16)
                     space_metric: crate::renderer::composer::SpaceMetric::Stored,
                     regenerated_font_metrics: line.runs[ri].regenerated_font_metrics,
                     literal_figure_space: line.runs[ri].literal_figure_space,
+                    unpaired_low_surrogate: line.runs[ri].unpaired_low_surrogate,
                     literal_soft_hyphen: line.runs[ri].literal_soft_hyphen,
                 };
 
@@ -790,6 +886,7 @@ fn inject_footnote_markers(lines: &mut [ComposedLine], positions: &[(usize, u16)
                                 space_metric: run.space_metric,
                                 regenerated_font_metrics: run.regenerated_font_metrics,
                                 literal_figure_space: run.literal_figure_space,
+                                unpaired_low_surrogate: run.unpaired_low_surrogate,
                                 literal_soft_hyphen: run.literal_soft_hyphen,
                             });
                         }
@@ -808,6 +905,7 @@ fn inject_footnote_markers(lines: &mut [ComposedLine], positions: &[(usize, u16)
                                 space_metric: run.space_metric,
                                 regenerated_font_metrics: run.regenerated_font_metrics,
                                 literal_figure_space: run.literal_figure_space,
+                                unpaired_low_surrogate: run.unpaired_low_surrogate,
                                 literal_soft_hyphen: run.literal_soft_hyphen,
                             });
                         }

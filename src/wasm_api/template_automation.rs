@@ -16,6 +16,33 @@ impl HwpDocument {
             .map_err(JsValue::from)
     }
 
+    #[wasm_bindgen(js_name = splitImportHead)]
+    pub fn split_import_head(&mut self, section: u32) -> Result<(), JsValue> {
+        self.split_import_head_native(section as usize)
+            .map_err(JsValue::from)
+    }
+
+    #[wasm_bindgen(js_name = mergeImportHead)]
+    pub fn merge_import_head(&mut self, section: u32, head: u32) -> Result<(), JsValue> {
+        self.merge_import_head_native(section as usize, head as usize)
+            .map_err(JsValue::from)
+    }
+
+    /// 구역 정의를 떼고 옮긴 문단을 합치기 전에 구역 사이의 링크를 잇는다.
+    #[wasm_bindgen(js_name = relinkImportedSections)]
+    pub fn relink_imported_sections(
+        &mut self,
+        source: &HwpDocument,
+        blocks: &str,
+        with_codes: bool,
+        join_at_start: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let ranges: Vec<(usize, usize, usize)> = serde_json::from_str(blocks)
+            .map_err(|_| JsValue::from_str("옮긴 구역 범위가 올바르지 않습니다"))?;
+        self.relink_imported_sections_native(source, &ranges, with_codes, join_at_start)
+            .map_err(JsValue::from)
+    }
+
     /// 문서 끼워 넣기의 쪽 모양 유지. 원본 문서는 바꾸지 않는다.
     #[wasm_bindgen(js_name = importSectionLayout)]
     pub fn import_section_layout(

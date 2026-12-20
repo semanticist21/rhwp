@@ -119,7 +119,9 @@ const INVALIDATION_LEDGER: &[(&str, usize)] = &[
     ("commands/text_editing.rs", 21),
     ("converters/hwpx_to_hwp.rs", 3),
     ("html_table_import.rs", 2),
-    ("queries/bookmark_query.rs", 3),
+    ("hyperlink.rs", 2),
+    // 본문·표·머리말·바탕쪽의 추가·삭제·이름 변경을 모두 bookmark_edited 한 곳에서 반영한다.
+    ("queries/bookmark_query.rs", 1),
     ("queries/field_query.rs", 14),
     ("queries/form_query.rs", 2),
     ("queries/rendering.rs", 3),

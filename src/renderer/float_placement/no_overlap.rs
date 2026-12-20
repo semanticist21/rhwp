@@ -123,11 +123,8 @@ fn object_box(
             if crate::renderer::composer::shape_caption_for_layout(shape).is_none() =>
         {
             let common = shape.common();
-            (
-                common,
-                signed_hwpunit(common.width),
-                signed_hwpunit(common.height),
-            )
+            let (w, h) = common.stored_dimensions(shape.shape_attr());
+            (common, signed_hwpunit(w), signed_hwpunit(h))
         }
         _ => return None,
     };

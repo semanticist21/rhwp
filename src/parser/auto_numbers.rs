@@ -72,13 +72,13 @@ struct AutoNumberCounters {
     assign_other_fields: bool,
     /// 틀 번호만 모으는 읽기 전용 순회. 켜면 표시 번호를 쓰지 않는다.
     record: bool,
-    /// 지금 순회하는 문단: 본문 (구역, 문단)과 그 안 칸·글상자 문단까지의 경로. 캡션·머리말·주석으로
-    /// 내려가면 비운다.
+    /// 지금 순회하는 문단: 본문 (구역, 문단)과 그 안 칸·글상자·머리말·꼬리말 문단까지의 경로.
+    /// 캡션·주석으로 내려가면 비운다.
     at: Option<(usize, usize, CellSteps)>,
     found: Vec<BodyObjectNumber>,
 }
 
-/// 본문 문단에서 칸·글상자 문단까지의 (컨트롤, 칸, 문단) 걸음.
+/// 본문 문단에서 안쪽 문단까지의 (컨트롤, 칸, 문단) 걸음. 머리말·꼬리말은 칸 번호가 0이다.
 type CellSteps = Vec<(usize, usize, usize)>;
 
 /// 본문과 그 안 칸·글상자에 놓인 개체의 틀 번호. 한컴 차례 만들기는 캡션 없는 개체를 이 번호로 적는다.
@@ -266,7 +266,7 @@ fn assign_auto_numbers_in_controls(
         }
     }
 
-    // 칸·글상자로 내려갈 때만 자리를 이어 준다. 캡션·머리말·주석 안 개체는 모으지 않는다.
+    // 캡션·주석 안 개체는 모으지 않는다.
     let at = counters.at.take();
     for (control_index, ctrl) in controls.iter_mut().enumerate() {
         let before = counters.values;
@@ -537,7 +537,8 @@ fn assign_auto_numbers_in_controls(
                 }
             }
             Control::Header(h) => {
-                for para in &mut h.paragraphs {
+                for (index, para) in h.paragraphs.iter_mut().enumerate() {
+                    counters.at = inner(&at, control_index, 0, index);
                     assign_auto_numbers_in_controls(
                         &mut para.controls,
                         counters,
@@ -547,7 +548,8 @@ fn assign_auto_numbers_in_controls(
                 }
             }
             Control::Footer(f) => {
-                for para in &mut f.paragraphs {
+                for (index, para) in f.paragraphs.iter_mut().enumerate() {
+                    counters.at = inner(&at, control_index, 0, index);
                     assign_auto_numbers_in_controls(
                         &mut para.controls,
                         counters,

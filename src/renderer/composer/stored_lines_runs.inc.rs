@@ -99,6 +99,7 @@ fn try_compose_lines<S: crate::storage::Storage>(
                             space_metric: crate::renderer::composer::SpaceMetric::Stored,
                             regenerated_font_metrics: false,
                             literal_figure_space: false,
+                            unpaired_low_surrogate: false,
                             literal_soft_hyphen: false,
                         },
                     )?;
@@ -199,7 +200,15 @@ fn try_compose_lines<S: crate::storage::Storage>(
             // off-canvas·overflow-cell 래칫을 키우지 않는다.
             let keep_stored_boundary = post_text_clean.is_empty()
                 && line_idx + 1 < line_seg_count
-                && try_tac_inline_object_starts_at(para, text_end, storage)?
+                && (try_tac_inline_object_starts_at(para, text_end, storage)?
+                    // [#8480] 반대로 표가 개행 앞의 저장 줄을 이미 소유할 때도
+                    // 다음 줄은 자체 LineSeg로 구성한다. 표 높이를 복제하면
+                    // 뒤쪽 빈 줄의 범위가 저장 줄 수를 넘어 전진이 사라진다.
+                    || (post_text.is_empty()
+                        && (0..para.controls.len()).any(|ci| {
+                            stored_owned_tac_line(para, ci)
+                                .is_some_and(|(owner, _)| owner == line_idx)
+                        })))
                 // The first stored row also owns its terminating break.
                 // Requiring a previous row creates an extra empty row before
                 // the already stored next table row (#7165).
@@ -397,6 +406,7 @@ fn try_split_by_char_shapes<S: crate::storage::Storage>(
             space_metric: crate::renderer::composer::SpaceMetric::Stored,
             regenerated_font_metrics: false,
             literal_figure_space: false,
+            unpaired_low_surrogate: false,
             literal_soft_hyphen: false,
         });
         return try_split_runs_by_lang(initial, storage);
@@ -470,6 +480,7 @@ fn try_split_by_char_shapes<S: crate::storage::Storage>(
             space_metric: crate::renderer::composer::SpaceMetric::Stored,
             regenerated_font_metrics: false,
             literal_figure_space: false,
+            unpaired_low_surrogate: false,
             literal_soft_hyphen: false,
         });
         return try_split_runs_by_lang(initial, storage);
@@ -514,6 +525,7 @@ fn try_split_by_char_shapes<S: crate::storage::Storage>(
                         space_metric: crate::renderer::composer::SpaceMetric::Stored,
                         regenerated_font_metrics: false,
                         literal_figure_space: false,
+                        unpaired_low_surrogate: false,
                         literal_soft_hyphen: false,
                     },
                 )?;
@@ -543,6 +555,7 @@ fn try_split_by_char_shapes<S: crate::storage::Storage>(
                     space_metric: crate::renderer::composer::SpaceMetric::Stored,
                     regenerated_font_metrics: false,
                     literal_figure_space: false,
+                    unpaired_low_surrogate: false,
                     literal_soft_hyphen: false,
                 },
             );
@@ -566,6 +579,7 @@ fn try_split_by_char_shapes<S: crate::storage::Storage>(
                 space_metric: crate::renderer::composer::SpaceMetric::Stored,
                 regenerated_font_metrics: false,
                 literal_figure_space: false,
+                unpaired_low_surrogate: false,
                 literal_soft_hyphen: false,
             },
         )?;
@@ -675,6 +689,7 @@ pub(crate) fn try_split_runs_by_lang<S: crate::storage::Storage>(
                             space_metric: run.space_metric,
                             regenerated_font_metrics: run.regenerated_font_metrics,
                             literal_figure_space: run.literal_figure_space,
+                            unpaired_low_surrogate: run.unpaired_low_surrogate,
                             literal_soft_hyphen: run.literal_soft_hyphen,
                         },
                     )?;
@@ -702,6 +717,7 @@ pub(crate) fn try_split_runs_by_lang<S: crate::storage::Storage>(
                     space_metric: run.space_metric,
                     regenerated_font_metrics: run.regenerated_font_metrics,
                     literal_figure_space: run.literal_figure_space,
+                    unpaired_low_surrogate: run.unpaired_low_surrogate,
                     literal_soft_hyphen: run.literal_soft_hyphen,
                 },
             )?;

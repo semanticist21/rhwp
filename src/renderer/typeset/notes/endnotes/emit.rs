@@ -22,8 +22,22 @@ pub(super) fn endnote_paragraph_items(
             .iter()
             .any(|control| matches!(control, Control::Equation(_)));
     let mut items = Vec::new();
-    if !table_only && !omit_paragraph_host {
-        items.push(PageItem::FullParagraph { para_index });
+    if !table_only {
+        // 선택한 글만 표로 바꾸면 문단에 남은 글은 자리 차지 표 아래로 흐른다.
+        // 글줄에서 직접 그리는 인라인 표는 따로 싣지 않는다.
+        for (control_index, control) in paragraph.controls.iter().enumerate() {
+            if matches!(control, Control::Table(table)
+                if crate::renderer::float_placement::is_para_topbottom_float(&table.common))
+            {
+                items.push(PageItem::Table {
+                    para_index,
+                    control_index,
+                });
+            }
+        }
+        if !omit_paragraph_host {
+            items.push(PageItem::FullParagraph { para_index });
+        }
     }
     for (control_index, control) in paragraph.controls.iter().enumerate() {
         match control {
@@ -77,6 +91,12 @@ impl TypesetEngine {
         let mut emitted = false;
         if let Some(split_line) = split_candidate {
             let first_h = fmt.line_advances_sum(0..split_line);
+            // 미주 문단이 두 단으로 나뉘어도 문단 위를 기준으로 놓은 표는 첫 조각에 한 번만 싣는다.
+            for item in endnote_paragraph_items(en_para, en_para_idx, true) {
+                if matches!(item, PageItem::Table { .. }) {
+                    st.append_item(item);
+                }
+            }
             st.append_item(PageItem::PartialParagraph {
                 para_index: en_para_idx,
                 start_line: 0,

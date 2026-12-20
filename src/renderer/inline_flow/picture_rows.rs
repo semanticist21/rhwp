@@ -73,9 +73,26 @@ pub(super) fn picture_box(
     style: &ResolvedParaStyle,
     dpi: f64,
 ) -> InlineFlowBox {
-    let (width, height) = inline_picture_size_hu(picture);
-    let [left, right, top, bottom] =
-        inline_picture_margins_hu(picture).map(|v| hwpunit_to_px(v, dpi));
+    drawing_box(
+        inline_picture_size_hu(picture),
+        inline_picture_margins_hu(picture),
+        picture.common.affect_line_spacing,
+        control,
+        style,
+        dpi,
+    )
+}
+
+/// 같은 줄에 놓인 그림과 도형은 바깥 여백을 포함한 상자와 기준선을 공유한다.
+pub(super) fn drawing_box(
+    (width, height): (i32, i32),
+    margins: [i32; 4],
+    affect_line_spacing: bool,
+    control: usize,
+    style: &ResolvedParaStyle,
+    dpi: f64,
+) -> InlineFlowBox {
+    let [left, right, top, bottom] = margins.map(|v| hwpunit_to_px(v, dpi));
     let height = hwpunit_to_px(height, dpi) + top + bottom;
     let ascent = inline_picture_ascent_ratio(style.vertical_alignment);
     InlineFlowBox {
@@ -83,7 +100,7 @@ pub(super) fn picture_box(
             control,
             margin_left: left,
             margin_top: top,
-            affect_line_spacing: picture.common.affect_line_spacing,
+            affect_line_spacing,
         },
         x: 0.0,
         y: 0.0,

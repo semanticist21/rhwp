@@ -58,6 +58,7 @@ Thumbs.db
 /webhwp/
 /webgian/
 /saved/*.hwp
+!/saved/111exam_social.hwp
 !/saved/blank2010.hwp
 !/saved/pr360-edward.hwp
 .claude/*

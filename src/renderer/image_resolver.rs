@@ -3,6 +3,7 @@ use std::io::Cursor;
 
 mod print_alpha;
 mod print_alpha_2024;
+pub(crate) use print_alpha_2024::single_pixel_transfer_frame;
 mod print_alpha_core;
 mod print_alpha_device;
 mod print_crop;
@@ -13,7 +14,9 @@ mod print_rgb555;
 mod print_tone;
 pub(crate) use print_alpha::print_alpha_payload;
 pub(crate) use print_alpha_device::{print_transparent_png, PrintAlphaDeviceGrid};
-pub(crate) use print_crop::{publish_print_jpeg_crop, resolve_print_jpeg_window};
+pub(crate) use print_crop::{
+    intersect_print_bitmap_crop, publish_print_jpeg_crop, resolve_print_jpeg_window,
+};
 pub(crate) use print_jpeg_encode::{
     encode_print_jpeg, print_bottom_cropped_bmp, print_jpeg_bands, print_jpeg_payload,
     PrintJpegTransfer,
@@ -174,6 +177,7 @@ enum Conversion {
     GrayscaleJpeg,
     WatermarkJpeg,
     RealPictureTone,
+    Reverse,
     RealPictureFillTone,
     BlackWhite,
     PictureAdjustment {
@@ -668,6 +672,22 @@ pub(crate) fn resolve_image_payload_for_print(
 ) -> Option<ResolvedImagePayload> {
     let base = resolve_unadjusted_image_payload(image, in_shape_group);
     let mut resolved = picture_adjustments::resolve_picture_tone(image, base);
+    if image.reverse {
+        let data = resolved
+            .as_ref()
+            .map(|p| p.data.as_slice())
+            .or(image.data.as_deref())?;
+        if let Some(data) = memoized(Conversion::Reverse, data, || {
+            map_picture_rgb_to_png(data, |r, g, b| [255 - r, 255 - g, 255 - b])
+        }) {
+            resolved = Some(ResolvedImagePayload {
+                data,
+                mime: "image/png",
+                kind: ResolvedImageKind::FormatConverted,
+                suppress_effects: resolved.is_some_and(|p| p.suppress_effects),
+            });
+        }
+    }
     if let (Some(source), Some(payload)) = (image.data.as_deref(), resolved.as_mut()) {
         png_sampling::preserve(source, &mut payload.data);
     }
@@ -902,6 +922,7 @@ pub(crate) fn image_node_with_resolved_payload(
     if let Some(payload) = resolved.cloned().or_else(|| resolve_image_payload(image)) {
         normalize_resolved_image_window(&mut output, &payload);
         output.data = Some(payload.data);
+        output.reverse = false;
         // payload는 이미 출력 색을 가진다. 내부 재생에서 다시 확장하지 않는다.
         output.hancom2024_print_bitmap = false;
         if payload.suppress_effects {
@@ -1544,7 +1565,7 @@ pub(crate) fn real_picture_watermark_bytes_to_hancom_tone_png_bytes(
     data: &[u8],
 ) -> Option<Vec<u8>> {
     memoized(Conversion::RealPictureTone, data, || {
-        real_picture_watermark_bytes_to_tone_png_bytes(data, apply_real_picture_watermark_tone_rgb)
+        map_picture_rgb_to_png(data, apply_real_picture_watermark_tone_rgb)
     })
 }
 
@@ -1552,17 +1573,11 @@ pub(crate) fn real_picture_watermark_fill_bytes_to_hancom_tone_png_bytes(
     data: &[u8],
 ) -> Option<Vec<u8>> {
     memoized(Conversion::RealPictureFillTone, data, || {
-        real_picture_watermark_bytes_to_tone_png_bytes(
-            data,
-            apply_real_picture_watermark_fill_tone_rgb,
-        )
+        map_picture_rgb_to_png(data, apply_real_picture_watermark_fill_tone_rgb)
     })
 }
 
-fn real_picture_watermark_bytes_to_tone_png_bytes(
-    data: &[u8],
-    tone: fn(u8, u8, u8) -> [u8; 3],
-) -> Option<Vec<u8>> {
+fn map_picture_rgb_to_png(data: &[u8], tone: fn(u8, u8, u8) -> [u8; 3]) -> Option<Vec<u8>> {
     use image::ImageFormat;
 
     let format = image::guess_format(data).ok()?;
@@ -1754,6 +1769,35 @@ pub fn is_displayable_image_data(data: &[u8]) -> bool {
     }
 }
 
+/// 클립보드의 잘린 그림도 앞부분은 온전할 수 있다. 선택을 바꾸기 전에
+/// 렌더러가 실제로 읽거나 변환할 수 있는지 확인하고 원본의 확장자를 돌려준다.
+pub(crate) fn import_image_extension(data: &[u8]) -> Option<&'static str> {
+    let mime = detect_image_mime_type(data);
+    match mime {
+        "image/png" | "image/jpeg" | "image/gif" | "image/bmp" | "image/tiff" | "image/webp" => {
+            decode_image_with_format_limited(data, image::guess_format(data).ok()?)?;
+            mime.strip_prefix("image/")
+        }
+        "image/svg+xml" => {
+            use resvg::usvg;
+            // 가져온 SVG를 검사할 때 외부 파일은 읽지 않는다.
+            let mut options = usvg::Options::default();
+            options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+            usvg::Tree::from_data(data, &options).ok()?;
+            Some("svg")
+        }
+        "image/x-wmf" | "image/x-emf" | "image/x-pcx" | "application/postscript" => {
+            converted_image_bytes(data, mime, false)?;
+            if mime == "application/postscript" {
+                Some("eps")
+            } else {
+                mime.strip_prefix("image/x-")
+            }
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn decode_image_with_format_limited(
     data: &[u8],
     format: image::ImageFormat,
@@ -1839,6 +1883,29 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), ImageFormat::Jpeg)
             .expect("encode jpeg");
         out
+    }
+
+    #[test]
+    fn reverse_inverts_rgb_once_without_mirroring_or_changing_alpha() {
+        let pixels =
+            image::RgbaImage::from_raw(2, 1, vec![30, 80, 210, 127, 0, 16, 255, 255]).unwrap();
+        let mut png = Vec::new();
+        pixels
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+        let mut image = ImageNode::new(1, Some(png.clone()));
+        image.reverse = true;
+        let rendered = super::image_node_with_resolved_payload(&image, None);
+        let colors = image::load_from_memory(rendered.data.as_ref().unwrap())
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(
+            colors.as_raw().as_slice(),
+            &[225, 175, 45, 127, 255, 239, 0, 255]
+        );
+        assert!(!rendered.reverse);
+        assert_eq!(image.data.as_ref().unwrap(), &png);
+        assert_eq!(crate::paint::resources::source_image_key(0, &image), None);
     }
 
     /// 지금까지 실제로 수행된 변환 횟수.

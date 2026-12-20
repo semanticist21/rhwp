@@ -4,7 +4,7 @@
 
 use super::parse_caption;
 use crate::model::control::Control;
-use crate::model::image::{ImageEffect, Picture};
+use crate::model::image::{ImageEffect, Picture, VideoSource};
 use crate::model::shape::{
     ArcShape, Caption, ChartShape, CommonObjAttr, CurveShape, DrawingObjAttr, EllipseShape,
     GroupShape, HorzAlign, HorzRelTo, LineShape, OleDrawingAspect, OleShape, PolygonShape,
@@ -113,6 +113,7 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             | tags::HWPTAG_SHAPE_COMPONENT_POLYGON
             | tags::HWPTAG_SHAPE_COMPONENT_CURVE
             | tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+            | tags::HWPTAG_VIDEO_DATA
             | tags::HWPTAG_SHAPE_COMPONENT_TEXTART
                 if record.level <= base_level + 1 =>
             {
@@ -247,8 +248,16 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
     }
 
     // 그림 개체
-    if shape_tag_id == Some(tags::HWPTAG_SHAPE_COMPONENT_PICTURE) {
-        let mut picture = parse_picture(common, drawing.shape_attr.clone(), shape_tag_data);
+    if matches!(
+        shape_tag_id,
+        Some(tags::HWPTAG_SHAPE_COMPONENT_PICTURE | tags::HWPTAG_VIDEO_DATA)
+    ) {
+        let mut picture = parse_picture(
+            common,
+            drawing.shape_attr.clone(),
+            shape_tag_data,
+            shape_tag_id == Some(tags::HWPTAG_VIDEO_DATA),
+        );
         // 캡션은 drawing에서 이미 파싱됨 → picture.caption에 복사
         picture.caption = drawing.caption;
         return Control::Picture(Box::new(picture));
@@ -349,12 +358,17 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
 /// 01 00 00 00   u32 property/type (1)
 /// 20 1C 00 00   u32 extent_x (HWPUNIT)
 /// 20 1C 00 00   u32 extent_y
-/// 01 00 00 00   u32 bin_data_id  ← DocInfo BinData 목록의 storage_id
-/// 00 00 00 00   u32 reserved/flags
-/// 00 00 00 00   u32 reserved
-/// 00 00 00 00   u32 reserved
-/// 00 00         u16 reserved/aspect
+/// 01 00         u16 bin_data_id  ← DocInfo BinData 목록의 storage_id
+/// 00 00 00 00   u32 테두리 색
+/// 00 00 00 00   i32 테두리 두께
+/// 00 00 00 00   u32 테두리 속성
+/// 00 00 00 00   u32 (뜻 미확인, 26바이트 레코드에는 없음)
 /// ```
+///
+/// [#10424] 30바이트 레코드도 앞 26바이트는 26바이트 레코드와 같은 배치다. 한글 2022 가 빨간
+/// 실선 테두리(283HU)를 넣어 저장한 레코드는
+/// `01000100 2f750000 d30f0000 0100 ff000000 1b010000 01000000 efc2a03f` 이다. BinData ID 를
+/// u32 로 읽으면 테두리 색의 아래 16비트가 섞여(`0x00FF_0001`) BinData 를 찾지 못한다.
 pub(crate) fn parse_ole_shape(
     common: CommonObjAttr,
     drawing: DrawingObjAttr,
@@ -369,9 +383,10 @@ pub(crate) fn parse_ole_shape(
     let _property = r.read_u32().unwrap_or(0);
     ole.extent_x = r.read_i32().unwrap_or(0);
     ole.extent_y = r.read_i32().unwrap_or(0);
-    if tag_data.len() == 26 {
+    if tag_data.len() >= 26 {
         // HWP5의 26바이트 OLE 레코드는 4바이트 속성 뒤에 extent와
         // 2바이트 BinData ID, 테두리 색·폭·선 속성을 저장한다.
+        // [#10424] 30바이트 레코드는 이 뒤에 4바이트가 더 붙는다(raw_tag_data 로 보존).
         ole.bin_data_id = u32::from(r.read_u16().unwrap_or(0));
         ole.drawing.border_line.color = r.read_u32().unwrap_or(0);
         ole.drawing.border_line.width = r.read_i32().unwrap_or(0);
@@ -801,7 +816,8 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                 | tags::HWPTAG_SHAPE_COMPONENT_ARC
                 | tags::HWPTAG_SHAPE_COMPONENT_POLYGON
                 | tags::HWPTAG_SHAPE_COMPONENT_CURVE
-                | tags::HWPTAG_SHAPE_COMPONENT_PICTURE => {
+                | tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+                | tags::HWPTAG_VIDEO_DATA => {
                     shape_tag_id = Some(record.tag_id);
                     shape_tag_data = &record.data;
                     break;
@@ -941,11 +957,12 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
                 parse_curve_shape_data(shape_tag_data, &mut curve);
                 ShapeObject::Curve(curve)
             }
-            Some(tags::HWPTAG_SHAPE_COMPONENT_PICTURE) => {
+            Some(tags::HWPTAG_SHAPE_COMPONENT_PICTURE | tags::HWPTAG_VIDEO_DATA) => {
                 let picture = parse_picture(
                     CommonObjAttr::default(),
                     child_drawing.shape_attr.clone(),
                     shape_tag_data,
+                    shape_tag_id == Some(tags::HWPTAG_VIDEO_DATA),
                 );
                 ShapeObject::Picture(Box::new(picture))
             }
@@ -963,12 +980,27 @@ fn parse_container_children(child_records: &[Record], depth: u32) -> Vec<ShapeOb
 }
 
 /// 그림 개체 파싱
-fn parse_picture(common: CommonObjAttr, shape_attr: ShapeComponentAttr, data: &[u8]) -> Picture {
+fn parse_picture(
+    common: CommonObjAttr,
+    shape_attr: ShapeComponentAttr,
+    data: &[u8],
+    video: bool,
+) -> Picture {
     let mut pic = Picture::default();
     pic.common = common;
+    pic.reverse = shape_attr.flip & Picture::REVERSE_BIT != 0;
     pic.shape_attr = shape_attr;
 
     let mut r = ByteReader::new(data);
+
+    if video {
+        let source = match r.read_u32().unwrap_or(0) {
+            1 => VideoSource::Web(r.read_hwp_string().unwrap_or_default()),
+            _ => VideoSource::Local(r.read_u16().unwrap_or(0)),
+        };
+        pic.set_video(source, r.read_u16().unwrap_or(0));
+        return pic;
+    }
 
     pic.border_color = r.read_color_ref().unwrap_or(0);
     pic.border_width = r.read_i32().unwrap_or(0);

@@ -224,6 +224,23 @@ impl Composition {
             .collect()
     }
 
+    /// 한컴은 겹친 글자의 테두리와 작은 글자에 각각 긋지 않고 바깥 한 칸에 한 번만 긋는다.
+    pub(crate) fn take_underline(&mut self) -> Option<TextStyle> {
+        use crate::model::style::UnderlineType;
+        if self.ruby.is_some()
+            || self.owner_style.underline == UnderlineType::None
+            || self.owner_style.underline_shape > 12
+        {
+            return None;
+        }
+        let style = self.owner_style.clone();
+        self.owner_style.underline = UnderlineType::None;
+        for (_, inner) in &mut self.characters {
+            inner.underline = UnderlineType::None;
+        }
+        Some(style)
+    }
+
     /// 줄 나눔이 재는 한 칸의 전진(px).
     pub(crate) fn advance_px(&self) -> f64 {
         self.advance()

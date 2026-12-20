@@ -733,6 +733,7 @@ fn test_layout_with_composed_styles() {
         hangul2024_layout: false,
         modern_hft_triangle_advance: false,
         legacy_hft_symbol_point: false,
+        preserve_hwp2007_hft_round_marker: false,
         stored_rows_before_hancom_2024: false,
         native_pua_fonts: Default::default(),
         display_only_otf_slots: Default::default(),
@@ -907,6 +908,7 @@ fn test_layout_multi_run_x_position() {
         hangul2024_layout: false,
         modern_hft_triangle_advance: false,
         legacy_hft_symbol_point: false,
+        preserve_hwp2007_hft_round_marker: false,
         stored_rows_before_hancom_2024: false,
         native_pua_fonts: Default::default(),
         display_only_otf_slots: Default::default(),
@@ -1031,6 +1033,7 @@ fn test_resolved_to_text_style() {
         hangul2024_layout: false,
         modern_hft_triangle_advance: false,
         legacy_hft_symbol_point: false,
+        preserve_hwp2007_hft_round_marker: false,
         stored_rows_before_hancom_2024: false,
         native_pua_fonts: Default::default(),
         display_only_otf_slots: Default::default(),
@@ -1092,6 +1095,7 @@ fn test_resolved_to_text_style_with_ratio() {
         hangul2024_layout: false,
         modern_hft_triangle_advance: false,
         legacy_hft_symbol_point: false,
+        preserve_hwp2007_hft_round_marker: false,
         stored_rows_before_hancom_2024: false,
         native_pua_fonts: Default::default(),
         display_only_otf_slots: Default::default(),
@@ -2815,14 +2819,18 @@ where
 }
 
 fn render_tree_with_master_page_control(control: Control) -> PageRenderTree {
+    render_tree_with_master_paragraph(Paragraph {
+        controls: vec![control],
+        ..Default::default()
+    })
+}
+
+fn render_tree_with_master_paragraph(para: Paragraph) -> PageRenderTree {
     let engine = LayoutEngine::with_default_dpi();
     let layout = PageLayoutInfo::from_page_def_default(&a4_page_def(), &ColumnDef::default());
     let mut tree = PageRenderTree::new(0, layout.page_width, layout.page_height);
     let master_page = MasterPage {
-        paragraphs: vec![Paragraph {
-            controls: vec![control],
-            ..Default::default()
-        }],
+        paragraphs: vec![para],
         text_width: 10_000,
         text_height: 10_000,
         ..Default::default()
@@ -2839,6 +2847,38 @@ fn render_tree_with_master_page_control(control: Control) -> PageRenderTree {
         1,
     );
     tree
+}
+
+#[test]
+fn master_page_inline_shape_flows_between_text_runs() {
+    let tree = render_tree_with_master_paragraph(Paragraph {
+        text: "가나".into(),
+        char_offsets: vec![0, 9],
+        char_count: 11,
+        controls: vec![Control::Shape(Box::new(ShapeObject::Rectangle(
+            RectangleShape {
+                common: CommonObjAttr {
+                    width: 2_000,
+                    height: 1_500,
+                    treat_as_char: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )))],
+        ..Default::default()
+    });
+    let left = first_master_child_bbox(
+        &tree,
+        |kind| matches!(kind, RenderNodeType::TextRun(run) if run.text == "가"),
+    );
+    let shape = first_master_child_bbox(&tree, |kind| matches!(kind, RenderNodeType::Rectangle(_)));
+    let right = first_master_child_bbox(
+        &tree,
+        |kind| matches!(kind, RenderNodeType::TextRun(run) if run.text == "나"),
+    );
+    assert!(left.x < shape.x);
+    assert!(shape.x + shape.width <= right.x + 0.5);
 }
 
 #[test]

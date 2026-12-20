@@ -29,6 +29,7 @@ fn caption_fixture(text: &str) -> Caption {
         spacing: 850,
         max_width: 30000,
         include_margin: true,
+        line_wrap: 0,
         paragraphs: vec![Paragraph {
             char_count: (text.chars().count() + 1) as u32,
             text: text.to_string(),

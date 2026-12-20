@@ -166,6 +166,7 @@ fn caption(owner: &'static str, vert_align: CaptionVertAlign) -> Caption {
         spacing,
         max_width,
         include_margin,
+        line_wrap: 0,
         paragraphs: vec![
             caption_paragraph(&format!("{owner} 첫 문단"), seed),
             caption_paragraph(&format!("{owner} 둘째 & <문단>"), seed + 50),

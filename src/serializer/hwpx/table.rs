@@ -44,9 +44,7 @@ use crate::model::shape::{
 use crate::model::table::{Cell, Table, TablePageBreak, VerticalAlign};
 
 use super::context::SerializeContext;
-use super::section::{
-    build_secpr_run, first_run_char_shape_id, render_hp_p_open, render_paragraph_parts,
-};
+use super::section::{first_run_char_shape_id, render_hp_p_open, render_paragraph_parts};
 use super::shape::numbering_type_str;
 use super::utils::{empty_tag, end_tag, start_tag, start_tag_attrs};
 use super::SerializeError;
@@ -548,6 +546,7 @@ where
                         &build_secpr_run_with_storage(
                             sd,
                             ctx.effective_char_shape_id(first_run_char_shape_id(para)),
+                            ctx,
                             storage,
                         )?,
                     )
@@ -626,7 +625,7 @@ where
         &[
             ("id", ""),
             ("textDirection", "HORIZONTAL"),
-            ("lineWrap", "BREAK"),
+            ("lineWrap", cell_line_wrap_str(caption.line_wrap)),
             ("vertAlign", vert_align),
             ("linkListIDRef", "0"),
             ("linkListNextIDRef", "0"),

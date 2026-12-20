@@ -161,7 +161,7 @@ fn memo_body_splits_lines_and_keeps_a_trailing_empty_paragraph() {
 }
 
 #[test]
-fn read_only_reason_tracks_formatting_and_objects() {
+fn mixed_styles_are_editable_but_objects_are_protected() {
     let mut core = core_with("anchor");
     let id = inserted_id(&core.insert_memo_at(0, 0, 0, 6, "t", "한 줄").unwrap());
     assert_eq!(memo_list(&core)[0]["editable"], true);
@@ -178,20 +178,24 @@ fn read_only_reason_tracks_formatting_and_objects() {
         },
     ];
     let list = memo_list(&core);
-    assert_eq!(list[0]["editable"], false);
-    assert_eq!(list[0]["readOnlyReason"], "formatted");
-    assert_eq!(
-        core.set_memo_text(id, "new").unwrap_err().code.as_str(),
-        "memo_read_only"
-    );
+    assert_eq!(list[0]["editable"], true);
+    assert_eq!(list[0]["readOnlyReason"], Value::Null);
+    core.set_memo_text(id, "new").unwrap();
+    let line = &first_memo_mut(&mut core).memo_paragraphs[0];
+    assert_eq!(line.text, "new");
+    assert_eq!(line.char_shape_id_at(0), Some(1));
+    assert_eq!(line.char_shape_id_at(1), Some(1));
+    assert_eq!(line.char_shape_id_at(2), Some(2));
 
-    first_memo_mut(&mut core).memo_paragraphs[0]
-        .char_shapes
-        .truncate(1);
     first_memo_mut(&mut core).memo_paragraphs[0]
         .controls
         .push(Control::Table(Default::default()));
     assert_eq!(memo_list(&core)[0]["readOnlyReason"], "object");
+    assert_eq!(
+        core.set_memo_text(id, "바꿈").unwrap_err().code.as_str(),
+        "memo_read_only"
+    );
+    assert_eq!(memo_list(&core)[0]["text"], "new");
 
     // A read-only memo can still be removed.
     core.remove_memo(id).unwrap();
@@ -685,4 +689,210 @@ fn an_unreadable_creation_time_is_refused() {
         );
     }
     assert!(memo_list(&core).is_empty());
+}
+
+#[test]
+fn multiline_memo_retains_character_and_paragraph_styles() {
+    let mut core = core_with("글");
+    let id = inserted_id(&core.insert_memo_at(0, 0, 0, 1, "t", "가나\n다라").unwrap());
+    let lines = &mut first_memo_mut(&mut core).memo_paragraphs;
+    lines[0].para_shape_id = 1;
+    lines[0].char_shapes = vec![
+        CharShapeRef {
+            start_pos: 0,
+            char_shape_id: 4,
+        },
+        CharShapeRef {
+            start_pos: 1,
+            char_shape_id: 0,
+        },
+    ];
+    lines[1].para_shape_id = 2;
+    lines[1].set_single_char_shape(3);
+    for text in [
+        "가\n나\n다라",
+        "가나\n다라",
+        "가나다\n라",
+        "가\n나다라",
+        "가나\n다라",
+        "🙂가나\n다라",
+    ] {
+        core.set_memo_text(id, text).unwrap();
+        assert_eq!(memo_list(&core)[0]["text"], text);
+        let lines = &first_memo_mut(&mut core).memo_paragraphs;
+        let last = lines.last().unwrap();
+        assert_eq!(lines[0].para_shape_id, 1);
+        assert_eq!(last.para_shape_id, 2);
+        assert_eq!(
+            last.char_shape_id_at(last.text.chars().count() - 1),
+            Some(3)
+        );
+        let shape = |target| {
+            lines.iter().find_map(|line| {
+                let at = line.text.chars().position(|c| c == target)?;
+                line.char_shape_id_at(at)
+            })
+        };
+        assert_eq!(shape('가'), Some(4));
+        assert_eq!(shape('나'), Some(0));
+        assert_eq!(shape('다'), Some(3));
+    }
+}
+
+#[test]
+fn joining_and_splitting_three_memo_lines_keeps_middle_style() {
+    let mut core = core_with("글");
+    let id = inserted_id(&core.insert_memo_at(0, 0, 0, 1, "t", "가\n나\n다").unwrap());
+    for (line, shape) in first_memo_mut(&mut core)
+        .memo_paragraphs
+        .iter_mut()
+        .zip([4, 1, 0])
+    {
+        line.set_single_char_shape(shape);
+    }
+    for text in [
+        "가!\n나!\n다!",
+        "가\n나\n다",
+        "가나\n다!",
+        "가\n나\n다",
+        "!가\n나다",
+        "가나다",
+        "가\n나\n다",
+        "가나다",
+        "!가나\n다!",
+    ] {
+        core.set_memo_text(id, text).unwrap();
+        let lines = &first_memo_mut(&mut core).memo_paragraphs;
+        let shapes = lines
+            .iter()
+            .flat_map(|line| {
+                line.text
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c != '!')
+                    .map(move |(at, _)| line.char_shape_id_at(at))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shapes, [Some(4), Some(1), Some(0)], "{text}");
+    }
+}
+
+#[test]
+fn logical_memo_range_wraps_the_inline_slot_and_follows_its_deletion() {
+    let mut core = core_with("가나");
+    core.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+    let id = inserted_id(
+        &core
+            .insert_memo_json_native(0, 0, 1, 2, r#"{"text":"메모","logical":true}"#)
+            .unwrap(),
+    );
+    core.insert_memo_reply_json_native(id, r#"{"text":"댓글"}"#)
+        .unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+        let list = memo_list(&doc);
+        assert_eq!(list.len(), 2);
+        let fields: Vec<Value> = serde_json::from_str(&doc.get_field_list_json()).unwrap();
+        assert_eq!(fields.len(), 2);
+        for memo in list.into_iter().chain(fields) {
+            assert_eq!(memo["startLogical"], 1);
+            assert_eq!(memo["endLogical"], 2);
+            assert_eq!(memo["startCharIdx"], memo["endCharIdx"]);
+        }
+        doc.delete_range_logical_native(0, 0, 1, 0, 2).unwrap();
+        assert!(memo_list(&doc).is_empty());
+        assert_eq!(first_para(&doc).text, "가나");
+        assert!(first_para(&doc).field_ranges.is_empty());
+    }
+}
+
+#[test]
+fn typing_before_or_after_the_only_anchored_object_keeps_the_memo_and_reply() {
+    use rhwp::wasm_api::HwpDocument;
+
+    for offset in [1, 2] {
+        let mut doc = HwpDocument::from(core_with("가나"));
+        doc.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+        let id = inserted_id(
+            &doc.insert_memo_json_native(0, 0, 1, 2, r#"{"text":"메모","logical":true}"#)
+                .unwrap(),
+        );
+        doc.insert_memo_reply_json_native(id, r#"{"text":"댓글"}"#)
+            .unwrap();
+        doc.insert_text_logical(0, 0, offset, "새").unwrap();
+        let at = if offset == 1 { 2 } else { 1 };
+        let check = |core: &DocumentCore| {
+            let list = memo_list(core);
+            assert_eq!(list.len(), 2);
+            for item in list {
+                assert_eq!(item["startLogical"], at);
+                assert_eq!(item["endLogical"], at + 1);
+                assert_eq!(item["startCharIdx"], item["endCharIdx"]);
+            }
+            let p = first_para(core);
+            assert_eq!(p.text, "가새나");
+            let positions = p.control_text_positions();
+            for range in &p.field_ranges {
+                let last = range.control_idx + range.inner_slot_count;
+                assert!(matches!(p.controls[last], Control::Equation(_)));
+                assert_eq!(positions[last], at);
+            }
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
+#[test]
+fn multi_paragraph_memo_and_reply_keep_both_ends() {
+    let mut core = core_with("가나다라마바");
+    core.split_paragraph_native(0, 0, 3, None).unwrap();
+    for input in [
+        r#"{"text":"메모","endParaIndex":2}"#,
+        r#"{"text":"메모","endParaIndex":-1}"#,
+        r#"{"text":"메모","logical":"true"}"#,
+    ] {
+        assert!(core.insert_memo_json_native(0, 0, 0, 1, input).is_err());
+    }
+    assert!(memo_list(&core).is_empty());
+    assert!(first_para(&core).field_ranges.is_empty());
+    let id = inserted_id(
+        &core
+            .insert_memo_json_native(
+                0,
+                0,
+                2,
+                1,
+                r#"{"text":"메모","logical":true,"endParaIndex":1}"#,
+            )
+            .unwrap(),
+    );
+    core.insert_memo_reply_json_native(id, r#"{"text":"댓글"}"#)
+        .unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+        let list = memo_list(&doc);
+        assert_eq!(list.len(), 2);
+        for memo in list {
+            assert_eq!(memo["startLogical"], 2);
+            assert_eq!(memo["endLogical"], 1);
+            assert_eq!(memo["endParaIndex"], 1);
+        }
+        doc.delete_range_logical_native(0, 0, 2, 1, 1).unwrap();
+        assert_eq!(first_para(&doc).text, "가나마바");
+        assert!(memo_list(&doc).is_empty());
+        assert!(first_para(&doc).field_ranges.is_empty());
+        assert!(first_para(&doc).orphan_field_ends.is_empty());
+    }
 }

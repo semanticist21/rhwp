@@ -193,6 +193,24 @@ fn readdress_footnote_context(
     Some(host)
 }
 
+/// 양식 개체의 표 칸 주소는 바깥 표 문단에, 나머지는 개체 문단에 주석 경로를 잇는다.
+fn address_note_form(
+    form: &mut crate::renderer::render_tree::FormObjectNode,
+    mut address: impl FnMut(&mut Option<usize>, &mut Option<usize>),
+) {
+    let parent = match &mut form.cell_location {
+        Some((parent, ..)) => parent,
+        None => &mut form.para_index,
+    };
+    let mut section = Some(form.section_index);
+    let mut paragraph = Some(*parent);
+    address(&mut section, &mut paragraph);
+    if let (Some(sec), Some(para)) = (section, paragraph) {
+        form.section_index = sec;
+        *parent = para;
+    }
+}
+
 /// 각주 글줄 배치는 개체에 (각주 순번, `usize::MAX - 2000 - 각주 문단`) 표지를 단다. 각주 바로 안
 /// 그림·수식·도형·표와 각주 안 표 칸·글상자 글은 쪽 개체 목록·셀 경로 API가 고를 수 있게
 /// 본문 문단을 뿌리로 한 [..각주까지의 경로, (각주, 0, 각주 문단)] 문서 주소로 바꾼다.
@@ -305,6 +323,7 @@ fn address_footnote_controls(node: &mut RenderNode, notes: &[FootnoteRef], secti
                 control_ref.para_index = host;
             }
         }
+        RenderNodeType::FormObject(form) => address_note_form(form, shape),
         RenderNodeType::Rectangle(n) => shape(&mut n.section_index, &mut n.para_index),
         RenderNodeType::Ellipse(n) => shape(&mut n.section_index, &mut n.para_index),
         RenderNodeType::Line(n) => shape(&mut n.section_index, &mut n.para_index),
@@ -457,6 +476,7 @@ pub(crate) fn address_endnote_controls(
                     control_ref.para_index = host;
                 }
             }
+            RenderNodeType::FormObject(form) => address_note_form(form, shape),
             RenderNodeType::Rectangle(n) => shape(&mut n.section_index, &mut n.para_index),
             RenderNodeType::Ellipse(n) => shape(&mut n.section_index, &mut n.para_index),
             RenderNodeType::Line(n) => shape(&mut n.section_index, &mut n.para_index),

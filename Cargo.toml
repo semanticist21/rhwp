@@ -346,7 +346,7 @@ unicode-bidi = "0.3.18"
 unicode-bidi-mirroring = "0.4.0"
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 unicode-width = "0.2.2"
-image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 zune-print = { package = "rhwp-zune-jpeg", path = "vendor/rhwp-zune-jpeg", version = "=0.5.15-rhwp.1", default-features = false, features = ["std"] }
 jpeg-encoder = { package = "rhwp-jpeg-encoder", path = "vendor/rhwp-jpeg-encoder", version = "=0.7.1-rhwp.1" }
 tiny-skia = { version = "0.12", optional = true, default-features = false, features = ["std", "simd"] }
@@ -377,9 +377,11 @@ pdf-jpeg2000 = ["pdf-import", "pdf_oxide/jpeg2000"]
 # 기본값을 끈 Rust 소비자가 `wasm_api`를 쓰려면 `wasm-api`를 명시적으로 켠다.
 # Cargo feature는 합쳐지므로 다른 의존성이 이 feature를 켜면 다시 포함된다.
 wasm-api = ["dep:wasm-bindgen"]
-native-skia = ["dep:skia-safe", "dep:icy_sixel"]
+native-skia = ["dep:skia-safe", "dep:icy_sixel", "image/webp"]
 # Host-owned Linux GL / Android GLES context/FBO adapter. CPU defaults stay unchanged.
 native-skia-gl = ["native-skia", "skia-safe/gl"]
+# Host-owned Ganesh Vulkan context and surface. The host submits and presents.
+native-skia-vulkan = ["native-skia", "skia-safe/ganesh", "skia-safe/vulkan"]
 # Host-owned Metal device/queue/texture adapter for macOS and iOS.
 native-skia-metal = ["native-skia", "skia-safe/ganesh", "skia-safe/metal"]
 # Explicit Windows D3D12/Ganesh producer; CPU/default builds do not enable it.
@@ -406,8 +408,8 @@ ureq = "3.3.0"
 wuff = "0.2.9"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Same COM types/version as skia-safe 0.156's D3D backend.
-windows = { version = "=0.62.2", optional = true, default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+# Same COM types/version as the pinned skia-safe D3D backend.
+windows = { version = "=0.62.2", optional = true, default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security", "Win32_System_Threading"] }
 
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

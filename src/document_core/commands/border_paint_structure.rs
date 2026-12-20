@@ -38,7 +38,7 @@ pub(super) enum StructureEdit {
     /// 합친 셀 풀기: (행, 열).
     Unmerge(u16, u16),
     /// 셀 하나 나누기: (행, 열, 줄 수, 칸 수, 줄 높이를 같게, 먼저 합치기 풀기).
-    SplitInto(u16, u16, u16, u16, bool, bool),
+    SplitInto(u16, u16, u16, u16, bool, crate::model::table::CellSplitMode),
     /// 셀 범위 나누기: (시작 행, 시작 열, 끝 행, 끝 열, 줄 수, 칸 수, 줄 높이를 같게).
     SplitRange(u16, u16, u16, u16, u16, u16, bool),
 }
@@ -90,8 +90,8 @@ impl StructureEdit {
             Self::DeleteColumn(i) => table.delete_column(i),
             Self::Merge(r0, c0, r1, c1) => table.merge_cells(r0, c0, r1, c1),
             Self::Unmerge(r, c) => table.split_cell(r, c),
-            Self::SplitInto(r, c, n, m, equal, merge_first) => {
-                table.split_cell_into(r, c, n, m, equal, merge_first)
+            Self::SplitInto(r, c, n, m, equal, mode) => {
+                table.split_cell_with_mode(r, c, n, m, equal, mode)
             }
             Self::SplitRange(r0, c0, r1, c1, n, m, equal) => {
                 table.split_cells_in_range(r0, c0, r1, c1, n, m, equal)
@@ -1162,7 +1162,7 @@ impl DocumentCore {
         (columns, rows)
     }
 
-    /// 칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
+    /// 본문·칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
     /// 그 테두리로 바꾼 뒤 고치고, 아니면 원본 그림을 같은 자리의 새 셀 변으로 옮기며 새 경계만 기본
     /// 테두리로 그린다(`border_paint_rehome`). 본문 표처럼 바뀐 칸을 다시 짠 뒤 줄을 글 높이까지 늘린다.
     pub(super) fn edit_painted_table_by_path<R>(
@@ -1176,8 +1176,10 @@ impl DocumentCore {
         let Some(&(ti, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".into()));
         };
-        let parent = self.painted_host(si, pi, Some(path))?.clone();
-        let (result, parent, fills, paint) = match prepare_in(&self.document, &parent, ti, None) {
+        let nested = (path.len() > 1).then_some(path);
+        let parent = self.painted_host(si, pi, nested)?.clone();
+        let layer = nested.is_none().then_some((si, pi));
+        let (result, parent, fills, paint) = match prepare_in(&self.document, &parent, ti, layer) {
             Ok(None) => {
                 let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
                 return edit(table).map_err(HwpError::RenderError);
@@ -1201,7 +1203,7 @@ impl DocumentCore {
                 (result, parent, fills, Paint::Unproven)
             }
         };
-        self.commit_painted(si, pi, Some(path), ti, parent, fills, paint, reflow)?;
+        self.commit_painted(si, pi, nested, ti, parent, fills, paint, reflow)?;
         Ok(result)
     }
 
@@ -1215,11 +1217,11 @@ impl DocumentCore {
         axis: crate::model::table::CellSizeAxis,
         block: (u16, u16, u16, u16),
         bounds: &[i64],
-    ) -> Result<(Vec<usize>, Vec<usize>), HwpError> {
+    ) -> Result<Option<(Vec<usize>, Vec<usize>)>, HwpError> {
         let Some(mut prepared) = prepare(&self.document, si, pi, ti)? else {
             return self
                 .get_table_mut(si, pi, ti)?
-                .equalize_cell_block(axis, block, bounds)
+                .equalize_cell_block_with_change(axis, block, bounds)
                 .map_err(HwpError::RenderError);
         };
         let Control::Table(table) = &mut prepared.parent.controls[ti] else {
@@ -1229,11 +1231,25 @@ impl DocumentCore {
             bands.edit_equalize(table, axis, block, bounds)?
         } else {
             table
-                .equalize_cell_block(axis, block, bounds)
+                .equalize_cell_block_with_change(axis, block, bounds)
                 .map_err(HwpError::RenderError)?
         };
+        let result = match result {
+            Some(changed) => changed,
+            None => {
+                // 칸 크기가 같아도 PDF 경계는 처음 한 번 편집 가능한 선이나 띠로 옮긴다.
+                let source = self.get_table_mut(si, pi, ti)?;
+                if prepared.bands.is_some()
+                    && !source.cells.iter().flat_map(|c| &c.paragraphs).flat_map(|p| &p.controls)
+                        .any(|c| matches!(c, Control::Picture(pic) if pic.common.cell_border_paint.is_some()))
+                {
+                    return Ok(None);
+                }
+                ((0..source.cells.len()).collect(), Vec::new())
+            }
+        };
         self.commit_prepared(si, pi, ti, prepared, Reflow::All)?;
-        Ok(result)
+        Ok(Some(result))
     }
 
     /// 표 구조를 바꾼다. 줄을 넣거나 지우고 셀을 합치면 뒤 행이 밀려 한컴이 저장한 쪽 나눔

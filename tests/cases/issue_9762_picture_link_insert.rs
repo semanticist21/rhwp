@@ -318,3 +318,61 @@ fn reopened_editing_refuses_a_link_that_contains_a_picture() {
         }
     }
 }
+
+#[test]
+fn partial_cell_deletion_keeps_the_second_picture_inside_a_link() {
+    let (mut source, target) = source(true, &[4, 4]);
+    // 칸에 넣은 그림의 기본값은 떠 있는 그림이다. 글자처럼 놓아야 한 칸씩 따로 선택할 수 있다.
+    let path =
+        serde_json::json!([{"controlIndex":target.cell_path[0].0,"cellIndex":0,"cellParaIndex":0}])
+            .to_string();
+    let pictures: Vec<_> = target_paragraph(&source, &target)
+        .controls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, c)| matches!(c, Control::Picture(_)).then_some(index))
+        .collect();
+    for index in pictures {
+        source
+            .set_cell_picture_properties_by_path_native(
+                0,
+                target.para,
+                &path,
+                index,
+                r#"{"treatAsChar":true}"#,
+            )
+            .unwrap();
+    }
+    let ids = |doc: &DocumentCore| {
+        target_paragraph(doc, &target)
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                Control::Picture(pic) => {
+                    assert!(c.is_logical_inline());
+                    Some(pic.common.instance_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for hwpx in [false, true] {
+        let mut doc = DocumentCore::from_bytes(&save(&source, hwpx)).unwrap();
+        let before = ids(&doc);
+        assert_eq!(picture_positions(&doc, &target), [4, 4]);
+        assert_ne!(before[0], before[1]);
+        // 첫 이모지 뒤의 공백부터 'Ol'과 첫 그림까지 선택해 지운다.
+        doc.delete_range_in_cell_logical_by_path(0, target.para, &target.cell_path, 0, 1, 0, 5)
+            .unwrap();
+        let reopened = DocumentCore::from_bytes(&save(&doc, hwpx)).unwrap();
+        for result in [&doc, &reopened] {
+            assert_eq!(
+                target_paragraph(result, &target).text,
+                "😀der Middle Newer End"
+            );
+            assert!(result.hyperlinks_native(&target).unwrap().is_empty());
+            assert_eq!(picture_positions(result, &target), [1]);
+            assert_eq!(ids(result), [before[1]]);
+        }
+    }
+}

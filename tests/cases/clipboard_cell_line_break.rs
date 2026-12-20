@@ -337,7 +337,7 @@ fn empty_or_block_formatting_only_external_cells_stay_blank() {
 
 #[test]
 fn copied_table_preserves_empty_cell_paragraphs_and_inline_picture_text_order() {
-    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=";
+    const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
     let content = |core: &DocumentCore| {
         let (_, _, table) = top_table(core);
         table.cells[0]

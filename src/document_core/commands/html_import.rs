@@ -101,18 +101,267 @@ fn inline_paragraph_runs(html: &str) -> Option<Vec<(bool, String)>> {
     Some(runs)
 }
 
-fn html_fragment(html: &str) -> &str {
-    if let Some(start) = html.find("<!--StartFragment-->") {
-        let after = &html[start + 20..];
-        return after.split("<!--EndFragment-->").next().unwrap_or(after);
+fn hides_clipboard_content(tag: &str, key: &str) -> bool {
+    if matches!(key, "head" | "template" | "noscript") || has_html_attribute(tag, "hidden") {
+        return true;
     }
-    if let Some(start) = html.find("<body") {
-        if let Some(gt) = html[start..].find('>') {
-            let inner = &html[start + gt + 1..];
-            return inner.split("</body>").next().unwrap_or(inner);
+    let Some(style) = html_attribute(tag, "style", false) else {
+        return false;
+    };
+    let mut hidden = false;
+    let mut important = false;
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("display") {
+            continue;
+        }
+        let (value, priority) = match value.split_once('!') {
+            Some((value, mark)) if mark.trim().eq_ignore_ascii_case("important") => (value, true),
+            Some(_) => continue,
+            None => (value, false),
+        };
+        if (priority || !important) && !value.trim().is_empty() {
+            important = priority;
+            hidden = value.trim().eq_ignore_ascii_case("none");
         }
     }
-    html
+    hidden
+}
+
+fn has_closing_tag(tag: &str, key: &str) -> bool {
+    !tag.ends_with("/>")
+        && !matches!(
+            key,
+            "area"
+                | "base"
+                | "br"
+                | "col"
+                | "embed"
+                | "hr"
+                | "img"
+                | "input"
+                | "link"
+                | "meta"
+                | "param"
+                | "source"
+                | "track"
+                | "wbr"
+        )
+}
+
+/// 속성이나 주석·스크립트에 들어 있는 예제 마크업은 클립보드 조각의 경계가 아니다.
+fn html_fragment(html: &str) -> &str {
+    let (mut fragment, mut body) = (None, None);
+    let mut pos = 0;
+    let mut hidden = Vec::<&str>::new();
+    while let Some(offset) = html[pos..].find('<') {
+        let start = pos + offset;
+        let rest = &html[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            let Some(end) = comment.find("-->") else {
+                break;
+            };
+            pos = start + 4 + end + 3;
+            if hidden.is_empty() {
+                match &comment[..end] {
+                    "StartFragment" if fragment.is_none() => fragment = Some(pos),
+                    "EndFragment" if fragment.is_some() => {
+                        return &html[fragment.unwrap_or(0)..start]
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        let Some(tag) = markup_tag(rest) else { break };
+        pos = start + tag.len();
+        let (name, closing) = tag_name_and_direction(tag);
+        let key = name.to_ascii_lowercase();
+        if closing {
+            if hidden
+                .last()
+                .is_some_and(|open| open.eq_ignore_ascii_case(name))
+            {
+                hidden.pop();
+            } else if key == "body" && hidden.is_empty() && body.is_some() {
+                return &html[fragment.or(body).unwrap_or(0)..start];
+            }
+        } else if has_closing_tag(tag, &key) {
+            match key.as_str() {
+                "script" | "style" | "title" | "textarea" => {
+                    pos += raw_text_end(&html[pos..], name)
+                }
+                "body"
+                    if body.is_none()
+                        && hidden.iter().all(|open| open.eq_ignore_ascii_case("head")) =>
+                {
+                    if hides_clipboard_content(tag, &key) {
+                        return "";
+                    }
+                    hidden.clear();
+                    body = Some(pos);
+                }
+                _ if hidden
+                    .last()
+                    .is_some_and(|open| open.eq_ignore_ascii_case(name))
+                    || hides_clipboard_content(tag, &key) =>
+                {
+                    hidden.push(name)
+                }
+                _ => {}
+            }
+        }
+    }
+    &html[fragment.or(body).unwrap_or(0)..]
+}
+
+fn tag_name_and_direction(tag: &str) -> (&str, bool) {
+    let inner = &tag[1..tag.len() - 1];
+    let name = inner
+        .strip_prefix('/')
+        .unwrap_or(inner)
+        .split(|c: char| c.is_ascii_whitespace() || c == '/')
+        .next()
+        .unwrap_or_default();
+    (name, inner.starts_with('/'))
+}
+
+/// 속성 따옴표 안에 든 부등호까지 태그의 일부다.
+fn markup_tag(text: &str) -> Option<&str> {
+    let mut quote = None;
+    for (index, byte) in text.bytes().enumerate() {
+        match quote {
+            Some(active) if active == byte => quote = None,
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(&text[..=index]),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// script·style 안에 여는 태그 모양의 문자열이 있어도 중첩으로 세지 않는다.
+/// 닫는 태그에는 이름 뒤에 공백이 올 수 있다.
+fn raw_text_end(text: &str, name: &str) -> usize {
+    for (at, _) in text.match_indices("</") {
+        let rest = &text[at + 2..];
+        if rest
+            .get(..name.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(name))
+        {
+            let suffix = rest[name.len()..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            if suffix.starts_with('>') {
+                return text.len() - suffix.len() + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+/// 붙이는 조각에 보이지 않는 머리말·스크립트와 주석은 평문으로 바꿀 때도 쓰지 않는다.
+/// 그림만 복사할 때 브라우저가 덧붙인 줄과 사용자가 넣은 줄바꿈을 구별한다.
+fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), HwpError> {
+    let html = html_fragment(html);
+    let mut kept = String::new();
+    let (mut pos, mut from) = (0, 0);
+    let (mut object_or_marker, mut explicit_break) = (false, false);
+    let mut hidden: Vec<&str> = Vec::new();
+    while let Some(offset) = html[pos..].find('<') {
+        let start = pos + offset;
+        if let Some(rest) = html[start..].strip_prefix("<!--") {
+            if hidden.is_empty() {
+                kept.push_str(&html[from..start]);
+            }
+            pos = rest
+                .find("-->")
+                .map_or(html.len(), |end| start + 4 + end + 3);
+            from = pos;
+            continue;
+        }
+        let Some(tag) = markup_tag(&html[start..]) else {
+            break;
+        };
+        pos = start + tag.len();
+        let inner = &tag[1..tag.len() - 1];
+        let (name, closing) = tag_name_and_direction(tag);
+        let key = name.to_ascii_lowercase();
+        let suppressing = !hidden.is_empty();
+        if closing {
+            if hidden.last().is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                hidden.pop();
+            }
+        } else if matches!(key.as_str(), "style" | "script" | "title") && has_closing_tag(tag, &key)
+        {
+            if !suppressing {
+                kept.push_str(&html[from..start]);
+            }
+            pos += raw_text_end(&html[pos..], name);
+            from = pos;
+            continue;
+        } else if hidden
+            .last()
+            .is_some_and(|open| open.eq_ignore_ascii_case(name))
+            || hides_clipboard_content(tag, &key)
+        {
+            if has_closing_tag(tag, &key) {
+                hidden.push(name);
+            } else {
+                if !suppressing {
+                    kept.push_str(&html[from..start]);
+                }
+                from = pos;
+                continue;
+            }
+        }
+        if suppressing || !hidden.is_empty() {
+            if !suppressing {
+                kept.push_str(&html[from..start]);
+            }
+            from = pos;
+            continue;
+        }
+        if !closing {
+            match key.as_str() {
+                "br" if !html_attribute(tag, "class", false).is_some_and(|value| {
+                    value
+                        .split_ascii_whitespace()
+                        .any(|v| v.eq_ignore_ascii_case("Apple-interchange-newline"))
+                }) =>
+                {
+                    explicit_break = true
+                }
+                "img" | "table" | "br" => object_or_marker = true,
+                _ => {}
+            }
+        }
+        // 문단·표·글자 파서가 따옴표 속 부등호를 태그 경계로 읽지 않도록 한 번만 바꾼다.
+        if inner.contains(['<', '>']) {
+            // 속성 안에 숨은 개체 정보를 이스케이프하면 사전 검사에서 빠져 일부만 붙는다.
+            for literal in inner.split('<').skip(1) {
+                if let Some((nested, _)) = literal.split_once('>') {
+                    let lower = nested.to_ascii_lowercase();
+                    if lower.contains("data-rhwp-common-") || lower.contains("data-rhwp-equation") {
+                        return Err(crate::document_core::html_table_import::invalid_html_common());
+                    }
+                }
+            }
+            kept.push_str(&html[from..=start]);
+            kept.push_str(&inner.replace('<', "&lt;").replace('>', "&gt;"));
+            kept.push('>');
+            from = pos;
+        }
+    }
+    let content = if from == 0 {
+        std::borrow::Cow::Borrowed(html)
+    } else {
+        if hidden.is_empty() {
+            kept.push_str(&html[from..]);
+        }
+        std::borrow::Cow::Owned(kept)
+    };
+    Ok((content, object_or_marker && !explicit_break))
 }
 
 fn begins_with_inline_paragraph(html: &str) -> bool {
@@ -224,6 +473,11 @@ fn is_text_only_html(html: &str) -> bool {
 }
 
 impl DocumentCore {
+    /// 그림과 글 중 어떤 형식으로 붙일지 정할 때 실제 붙이기와 같은 본문을 읽는다.
+    pub fn visible_clipboard_body(&self, html: &str) -> Result<String, HwpError> {
+        visible_fragment(html).map(|(body, _)| body.into_owned())
+    }
+
     /// HTML 을 파싱해 본문 캐럿 자리에 붙인다.
     ///
     /// `char_offset` 과 돌려주는 `charOffset` 은 캐럿의 논리 위치다 — 글자와 각주·미주·글자처럼
@@ -338,6 +592,7 @@ impl DocumentCore {
             let text_offset = text_offset.min(para.text.chars().count());
             // 필드 경계에서는 활성 필드만 붙인 글을 품는다.
             let text_offset = if text_only {
+                let inserted_at = text_offset.min(para.text.chars().count());
                 super::text_editing::insert_body_text_with_field_affinity(
                     para,
                     self.active_field.as_ref(),
@@ -347,7 +602,7 @@ impl DocumentCore {
                     Some(char_offset),
                     &parsed_paras[0],
                 );
-                text_offset
+                inserted_at
             } else {
                 para.insert_text_at_caret(text_offset, &clip_text, after_control)
             };
@@ -894,8 +1149,9 @@ impl DocumentCore {
         html: &str,
         width: u32,
     ) -> Result<Vec<Paragraph>, HwpError> {
-        let metadata_count =
-            crate::document_core::html_table_import::validate_html_common(html_fragment(html))?;
+        let (content, discard_empty_fallback) = visible_fragment(html)?;
+        let html = content.as_ref();
+        let metadata_count = crate::document_core::html_table_import::validate_html_common(html)?;
         let doc_info = self.document.doc_info.clone();
         let bin_count = self.document.bin_data_content.len();
         let result = self
@@ -908,6 +1164,9 @@ impl DocumentCore {
                         let (common, kind) = match control {
                             Control::Table(table) => (&mut table.common, 0x7462_6c20),
                             Control::Picture(picture) => (&mut picture.common, 0x6773_6f20),
+                            Control::Equation(eq) => {
+                                (&mut eq.common, crate::parser::tags::CTRL_EQUATION)
+                            }
                             _ => return Ok(()),
                         };
                         if common.ctrl_id
@@ -928,9 +1187,18 @@ impl DocumentCore {
                 if metadata_count > 0 {
                     super::clone_identity::reidentify_clipboard(&self.document, &mut paragraphs)?;
                 }
+                // 읽을 수 없는 개체나 브라우저가 덧붙인 줄만 남으면 선택을 지우지 않고 평문으로 이어지게 한다.
+                if matches!(paragraphs.as_slice(),[p] if p.text.is_empty() && p.controls.is_empty())
+                    || (discard_empty_fallback
+                        && paragraphs
+                            .iter()
+                            .all(|p| p.text.trim().is_empty() && p.controls.is_empty()))
+                {
+                    paragraphs.clear();
+                }
                 Ok(paragraphs)
             });
-        if result.is_err() {
+        if !matches!(&result, Ok(paragraphs) if !paragraphs.is_empty()) {
             self.document.doc_info = doc_info;
             self.document.bin_data_content.truncate(bin_count);
             self.rebuild_resolved_styles();
@@ -974,7 +1242,10 @@ impl DocumentCore {
                 ));
             }
             let mut fallback_paragraphs = Vec::new();
-            self.flush_text_to_paragraphs(&mut fallback_paragraphs, &html_strip_tags(html));
+            self.flush_text_to_paragraphs(
+                &mut fallback_paragraphs,
+                &html_strip_tags(html_fragment(html)),
+            );
             return Ok(fallback_paragraphs);
         }
 
@@ -989,6 +1260,7 @@ impl DocumentCore {
         let len = chars.len();
         // 블록 밖 인라인 구간: 글과 <span>·<b> 등 서식 태그 원문
         let mut pending_text = String::new();
+        let mut line_break = false;
 
         while pos < len {
             if chars[pos] == '<' {
@@ -1185,7 +1457,10 @@ impl DocumentCore {
                     }
                     pos = li_end;
                     continue;
-                } else if tag_lower.starts_with("<br") {
+                } else if tag_lower.strip_prefix("<br").is_some_and(|tail| {
+                    tail.starts_with(['>', '/']) || tail.starts_with(char::is_whitespace)
+                }) {
+                    line_break = true;
                     // <br> → 문단 구분. 서식 태그만 든 구간(<b><br></b>)도 빈 줄이다.
                     let blank = pending_text.is_empty() || pending_text.contains('<');
                     let reopen = open_format_tags(&pending_text);
@@ -1228,13 +1503,22 @@ impl DocumentCore {
 
         // 남은 텍스트 처리
         self.flush_inline_run(&mut paragraphs, &mut pending_text);
+        // 바깥 조각에 줄바꿈만 있을 때는 마지막 줄도 남긴다. div 안의 빈 줄은 이미 문단 하나다.
+        if depth == 0
+            && line_break
+            && paragraphs
+                .iter()
+                .all(|p| p.text.is_empty() && p.controls.is_empty())
+        {
+            paragraphs.push(Paragraph::default());
+        }
 
         // 빈 결과 시 최소 처리 — flush_text_to_paragraphs 재사용으로 줄바꿈 분리와
         // 긴 줄 강제 절단(FLUSH_LINE_CHAR_CAP)을 여기도 동일하게 적용한다.
         // flush_text_to_paragraphs 가 자체적으로 decode_html_entities 를 수행하므로,
         // 여기서는 태그만 벗긴 원문(html_strip_tags)을 넘겨 엔티티 이중 디코딩을 피한다.
         if paragraphs.is_empty() {
-            let stripped = html_strip_tags(html);
+            let stripped = html_strip_tags(content);
             if !stripped.trim().is_empty() {
                 self.flush_text_to_paragraphs(&mut paragraphs, &stripped);
             }
@@ -1349,6 +1633,130 @@ mod tests {
     // 이라 원본 raw_data 를 물고 온다. 직렬화기는 raw_data 가 있으면 필드 대신 그 바이트를
     // 그대로 쓰므로(serializer/doc_info.rs), 비우지 않으면 붙여넣은 서식이 저장 시 사라진다.
     // PartialEq 가 raw_data 를 제외하므로 중복 검색도 이를 걸러내지 못한다.
+
+    #[test]
+    fn clip_fragment_uses_only_actual_body_and_fragment_boundaries() {
+        for (html, expected) in [
+            (r#"<body title="갑 > 을"><img src="bad"></body>"#, r#"<img src="bad">"#),
+            (r#"<BODY><span title="갑 </body> 을">정상</span></BODY>"#,r#"<span title="갑 </body> 을">정상</span>"#),
+            (r#"<script>const s="<!--StartFragment-->예제<!--EndFragment-->";</script><body>표시</body>"#,"표시"),
+            (r#"<style>p:after{content:"<body>"}</style><body>표시</body>"#,"표시"),
+            ("<!-- <body>숨김</body> --><body>표시</body>", "표시"),
+            ("<body>앞<!--StartFragment-->선택<!--EndFragment-->뒤</body>", "선택"),
+            ("<body>앞<!--StartFragment--><b title='<!--EndFragment-->'>선택</b><!--EndFragment-->뒤</body>", "<b title='<!--EndFragment-->'>선택</b>"),
+            ("<bodyx>내용</bodyx>", "<bodyx>내용</bodyx>"),
+        ] {
+            assert_eq!(super::html_fragment(html),expected,"{html}");
+        }
+    }
+
+    #[test]
+    fn hidden_clipboard_text_and_markers_do_not_escape_their_element() {
+        for (html, expected) in [
+            ("<span hidden>앞<span>안</span>뒤</span>표시", "표시"),
+            (
+                "<span title='hidden'>본문</span>",
+                "<span title='hidden'>본문</span>",
+            ),
+            (
+                "<span HIDDEN='false'><!--StartFragment-->삭제<!--EndFragment--></span>표시",
+                "표시",
+            ),
+            (
+                "<p style='display: block; DISPLAY : none !important;display:inline'>숨김</p>표시",
+                "표시",
+            ),
+            ("<br hidden><img hidden src='z'><input hidden>글", "글"),
+            ("<body hidden>숨김</body>", ""),
+            (
+                "<p style='display:none;display:inline'>글</p>",
+                "<p style='display:none;display:inline'>글</p>",
+            ),
+            (
+                "<span hidden><script>let a='</span>';</script>숨김</span><img>",
+                "<img>",
+            ),
+        ] {
+            assert_eq!(super::visible_fragment(html).unwrap().0, expected, "{html}");
+        }
+    }
+
+    #[test]
+    fn empty_clipboard_html_does_not_replace_the_selection_or_add_styles() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "원문").unwrap();
+        let shapes = doc.document.doc_info.para_shapes.len();
+        for html in [
+            r#"<p style="text-align:center"></p>"#,
+            "<p><img></p>",
+            r#"<p><img src="https://example.org/a.png"></p>"#,
+            r#"<p><img src="data:image/png;base64,!"></p>"#,
+            r#"<img src="data:image/png;base64,YWJj">"#,
+            r#"<p><img src="data:image/png;base64,iVBORw0KGgo="></p><p>&nbsp;</p>"#,
+            r#"<br class="Apple-interchange-newline"><img style="color: red">"#,
+            r#"<br class="Apple-interchange-newline">"#,
+            "<br class=Apple-interchange-newline>",
+            "<table></table><p>&nbsp;</p>",
+            r#"<img src="https://example.org/a.png">"#,
+            "<head><style>p {color:red}</style></head><body><table></table></body>",
+            "<style>p {color:red}</style><script>1 + 2</script><table></table>",
+            r#"<img src="https://example.org/a.png"><br class=Apple-interchange-newline>"#,
+            r#"<p><img alt="갑 > 을" src="https://example.org/a.png"></p>"#,
+            "<!--[if gte mso 9]><xml><o:Author>작성자</o:Author></xml><![endif]--><table></table>",
+            r#"<img src="data:image/webp;base64,UklGRjAwMDBXRUJQ">"#,
+            r#"<img src="data:image/svg+xml;base64,PHN2ZyB3aWR0aD0nMTMwJz4=">"#,
+            r#"<img src="data:image/x-pcx;base64,CgIB">"#,
+            r#"<img src="data:image/x-wmf;base64,AQAJAAAAAAA=">"#,
+            r#"<img src="data:image/x-emf;base64,AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBFTUY=">"#,
+            r#"<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=">"#,
+        ] {
+            let result = doc.paste_html_native(0, 0, 0, html).unwrap();
+            assert!(result.contains(r#""ok":false"#), "{html}");
+            assert_eq!(doc.document.sections[0].paragraphs[0].text, "원문");
+            assert_eq!(doc.document.doc_info.para_shapes.len(), shapes);
+        }
+        assert_eq!(
+            doc.parse_html_to_paragraphs("<br>", 42000).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            doc.parse_html_to_paragraphs("<br><br>", 42000)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            doc.parse_html_to_paragraphs("<p></p><p></p>", 42000)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn markup_outside_text_keeps_the_surrounding_paragraphs() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        for middle in [
+            "<style>p{color:red}</style >",
+            r#"<script>let tag="<script>"</script>"#,
+            "<!--<table><tr><td>숨김</td></tr></table>-->",
+            "<template>머리<!--주석--><style>x</style>숨김</template >",
+            "<img alt='갑 > 을' src='https://example.org/a.png'>",
+        ] {
+            let html = format!("<p>앞</p>{middle}<p>뒤</p>");
+            let paragraphs = doc.parse_html_to_paragraphs(&html, 42000).unwrap();
+            assert_eq!(
+                paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["앞", "뒤"],
+                "{html}"
+            );
+        }
+    }
 
     #[test]
     fn html_paste_char_shape_drops_stale_raw_data() {

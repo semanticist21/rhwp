@@ -250,3 +250,71 @@ fn document_links_reach_outline_table_and_equation_after_save() {
         }
     }
 }
+
+#[test]
+fn an_inserted_link_assigns_the_new_id_to_the_chosen_equation_in_the_same_cell() {
+    use rhwp::model::control::Control;
+    for (old, chosen) in [(0u32, 0usize), (77, 1)] {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let control = table["controlIdx"].as_u64().unwrap() as usize;
+        let target = HyperlinkTarget {
+            section: 0,
+            para,
+            cell_path: vec![(control, 0, 0)],
+        };
+        doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "앞링크뒤")
+            .unwrap();
+        for (idx, script) in ["x", "y"].iter().enumerate() {
+            doc.insert_equation_by_path_native(
+                0,
+                para,
+                &target.cell_path,
+                4 + idx,
+                script,
+                1000,
+                0,
+            )
+            .unwrap();
+        }
+        let Control::Table(t) =
+            &mut doc.document_mut().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표")
+        };
+        for c in &mut t.cells[0].paragraphs[0].controls {
+            if let Control::Equation(e) = c {
+                e.common.instance_id = old;
+            }
+        }
+        let dest = LinkObjectAddress {
+            section: 0,
+            para,
+            cell_path: target.cell_path.clone(),
+            control: Some(chosen),
+        };
+        doc.insert_hwp_hyperlink_native(
+            &target,
+            1,
+            3,
+            &HwpLink {
+                target_type: 4,
+                ..Default::default()
+            },
+            Some(&dest),
+        )
+        .unwrap();
+        for copy in std::iter::once(&doc).chain(roundtrips(&doc).iter()) {
+            let targets = copy.link_destinations_native();
+            let id = targets["equations"][chosen]["id"].as_u64().unwrap();
+            assert_ne!(id, 0);
+            assert_ne!(id, u64::from(old));
+            assert_eq!(targets["equations"][1 - chosen]["id"], old);
+            let links = copy.hyperlinks_native(&target).unwrap();
+            assert_eq!(links[0].hwp.as_ref().unwrap().anchor, format!("#{id}"));
+        }
+    }
+}

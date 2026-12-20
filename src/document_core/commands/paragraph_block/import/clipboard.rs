@@ -53,7 +53,7 @@ impl DocumentCore {
             .sections
             .first()
             .filter(|section| section.paragraphs.len() > 1)
-            .ok_or_else(|| HwpError::refusal("붙일 조각이 없습니다"))?;
+            .ok_or_else(|| HwpError::InvalidFile("붙일 조각이 없습니다".into()))?;
         let paragraphs = self.import_detached_paragraphs(
             resources(source),
             section.section_def.outline_numbering_id,

@@ -185,7 +185,12 @@ pub(super) fn apply_edges(shape: &mut ShapeObject, props: &str) {
 
 /// 원본 → 쪽 선형 행렬 `[a, b, c, d]`를 저장하고 외곽을 틀 가운데에 놓는다. `refit`이면 표시 중심을 두고 틀을
 /// 외곽의 외접 상자로 바꾼다.
-fn set_outline(shape: &mut ShapeObject, (ow, oh): (f64, f64), [a, b, c, d]: [f64; 4], refit: bool) {
+pub(super) fn set_outline(
+    shape: &mut ShapeObject,
+    (ow, oh): (f64, f64),
+    [a, b, c, d]: [f64; 4],
+    refit: bool,
+) {
     if refit {
         let bounds = (
             ((a.abs() * ow + b.abs() * oh).round() as u32).max(1),
@@ -210,40 +215,42 @@ fn set_outline(shape: &mut ShapeObject, (ow, oh): (f64, f64), [a, b, c, d]: [f64
     }
 }
 
-/// 돌리거나 뒤집은 직선의 끝점 끌기. 한/글 12.30은 원본 끝점과 회전각을 두고, 끝점 사이를 돌리기 전
-/// 축으로 늘인 현재 크기(크기 행렬)와 그 외접 틀로 바꾸며 시작점은 그 자리에 둔다. 돌리기 전 축으로
-/// 늘일 수 없는 끝점(길이가 없는 축이나 반대 방향)이면 false다. 좌표는 개체 자리와 같은 HWPUNIT이다.
+/// 돌리거나 뒤집은 직선의 끝점 끌기. 한/글 12.30처럼 회전각을 두고 돌리기 전 축의
+/// 현재 크기와 그 외접 틀을 고친다. 좌표는 개체 자리와 같은 HWPUNIT이다.
 pub(in crate::document_core::commands::object_ops) fn move_turned_line_endpoints(
     line: &mut crate::model::shape::LineShape,
     start: (f64, f64),
     end: (f64, f64),
-) -> bool {
-    let (l0, l1) = if line.started_right_or_bottom {
+) {
+    let (mut l0, mut l1) = if line.started_right_or_bottom {
         (line.end, line.start)
     } else {
         (line.start, line.end)
     };
     let sa = &line.drawing.shape_attr;
-    let (lx, ly) = (f64::from(l1.x - l0.x), f64::from(l1.y - l0.y));
     let (sin, cos) = f64::from(sa.rotation_angle).to_radians().sin_cos();
     let (dx, dy) = (end.0 - start.0, end.1 - start.1);
     let fx = if sa.horz_flip { -1.0 } else { 1.0 };
     let fy = if sa.vert_flip { -1.0 } else { 1.0 };
     // 그린 끝점 차이를 돌리기 전·뒤집기 전 축으로 되돌린다.
     let (vx, vy) = (fx * (cos * dx + sin * dy), fy * (cos * dy - sin * dx));
-    let scale = |v: f64, l: f64, original: u32, current: u32| {
-        if l.abs() < 1.0 {
-            (v.abs() < 1.0).then_some(current)
-        } else {
-            let k = v / l;
-            (k > 0.0).then(|| (f64::from(original) * k).round().max(1.0) as u32)
+    // 늘이기만 할 때는 원본 점을 지킨다. 시작점을 넘으면 그 축의 두 점만 맞바꾸고,
+    // 수평·수직으로 펴거나 그 상태에서 벗어나면 길이 0을 배율로 바꿀 수 없어 원본 축도 고친다.
+    let scale = |v: f64, from: &mut i32, to: &mut i32, original: &mut u32, current: u32| {
+        let old = f64::from(*to) - f64::from(*from);
+        if old == 0.0 && v.abs() < 1.0 {
+            return current;
         }
-    };
-    let (Some(width), Some(height)) = (
-        scale(vx, lx, sa.original_width, sa.current_width),
-        scale(vy, ly, sa.original_height, sa.current_height),
-    ) else {
-        return false;
+        if old != 0.0 && *original > 0 && v.abs() >= 0.5 {
+            if old.signum() != v.signum() {
+                std::mem::swap(from, to);
+            }
+            return (f64::from(*original) * (v / old).abs()).round().max(1.0) as u32;
+        }
+        *from = (-v).round().max(0.0) as i32;
+        *to = v.round().max(0.0) as i32;
+        *original = (*from).max(*to).max(1) as u32;
+        *original
     };
     let before = (
         line.common.width,
@@ -258,8 +265,25 @@ pub(in crate::document_core::commands::object_ops) fn move_turned_line_endpoints
         sa.vert_flip,
     );
     let sa = &mut line.drawing.shape_attr;
-    sa.current_width = width;
-    sa.current_height = height;
+    sa.current_width = scale(
+        vx,
+        &mut l0.x,
+        &mut l1.x,
+        &mut sa.original_width,
+        sa.current_width,
+    );
+    sa.current_height = scale(
+        vy,
+        &mut l0.y,
+        &mut l1.y,
+        &mut sa.original_height,
+        sa.current_height,
+    );
+    (line.start, line.end) = if line.started_right_or_bottom {
+        (l1, l0)
+    } else {
+        (l0, l1)
+    };
     finish_line_edit(line, before);
     let sa = &line.drawing.shape_attr;
     let (x, y) = (f64::from(l0.x), f64::from(l0.y));
@@ -269,7 +293,6 @@ pub(in crate::document_core::commands::object_ops) fn move_turned_line_endpoints
     );
     line.common.horizontal_offset = (start.0 - drawn.0).round() as i32 as u32;
     line.common.vertical_offset = (start.1 - drawn.1).round() as i32 as u32;
-    true
 }
 
 /// 직선의 크기·회전·대칭 편집. 한컴 12.30은 직선을 돌리면 개체 자리(틀 왼쪽 위)를 두고 틀을
@@ -278,7 +301,16 @@ fn finish_line_edit(
     line: &mut crate::model::shape::LineShape,
     before: (u32, u32, u32, u32, u32, u32, i16, bool, bool),
 ) {
-    let sa = &line.drawing.shape_attr;
+    let sa = &mut line.drawing.shape_attr;
+    // 한컴 12.30의 배치 탭은 돌린 직선의 외접 크기를 받는다. 회전을 풀며 크기도 바꾸면
+    // 새 틀이 그대로 직선의 크기다. 끝점 끌기는 회전각을 유지하므로 여기에 해당하지 않는다.
+    if before.6.rem_euclid(360) != 0
+        && sa.rotation_angle.rem_euclid(360) == 0
+        && (line.common.width, line.common.height) != (before.0, before.1)
+    {
+        sa.current_width = line.common.width;
+        sa.current_height = line.common.height;
+    }
     let after = (
         line.common.width,
         line.common.height,
@@ -499,6 +531,24 @@ pub(super) fn finish_group_edit(
         return;
     }
     let sa = &mut group.shape_attr;
+    // 한컴 12.30의 돌린 묶음은 원래 축이 아니라 외접 상자의 쪽 가로·세로를 늘인다.
+    // current와 외접 크기가 다르므로 원래 크기를 분모로 쓰면 자식이 묶음 밖으로 밀린다.
+    if sa.rotation_angle.rem_euclid(360) != 0 && before.0 > 0 && before.1 > 0 {
+        let (w, h) = (group.common.width, group.common.height);
+        if (w, h) != (before.0, before.1) {
+            let (kx, ky) = (
+                f64::from(w) / f64::from(before.0),
+                f64::from(h) / f64::from(before.1),
+            );
+            scale_rendering(sa, kx, ky);
+            sa.current_width = (f64::from(sa.current_width) * kx).round() as u32;
+            sa.current_height = (f64::from(sa.current_height) * ky).round() as u32;
+            sa.rotation_center.x = (w / 2) as i32;
+            sa.rotation_center.y = (h / 2) as i32;
+            scale_descendants(&mut group.children, kx, ky);
+        }
+        return;
+    }
     let (old_w, old_h) = (sa.current_width, sa.current_height);
     // [#6806] 값이 바뀔 때만 — 파싱값이 `current ≠ common` 인 묶음은 같은 봉지를 되먹여도
     // 지문이 흔들리면 안 된다.

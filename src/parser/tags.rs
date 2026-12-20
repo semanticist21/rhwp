@@ -110,6 +110,8 @@ pub const HWPTAG_MEMO_LIST: u16 = HWPTAG_BEGIN + 77;
 pub const HWPTAG_FORBIDDEN_CHAR: u16 = HWPTAG_BEGIN + 78;
 /// 차트 데이터
 pub const HWPTAG_CHART_DATA: u16 = HWPTAG_BEGIN + 79;
+/// 동영상 원본과 미리 보기 그림
+pub const HWPTAG_VIDEO_DATA: u16 = HWPTAG_BEGIN + 82;
 
 // ============================================================
 // 인라인 컨트롤 코드 (텍스트 내 특수 문자)
@@ -154,6 +156,8 @@ pub const CTRL_EQUATION: u32 = ctrl_id(b"eqed");
 pub const CTRL_GEN_SHAPE: u32 = ctrl_id(b"gso ");
 /// 그림 도형 (SHAPE_COMPONENT 내부 ctrl_id)
 pub const SHAPE_PICTURE_ID: u32 = ctrl_id(b"$pic");
+/// 동영상
+pub const SHAPE_VIDEO_ID: u32 = ctrl_id(b"$vid");
 /// OLE 도형 (SHAPE_COMPONENT 내부 ctrl_id)
 pub const SHAPE_OLE_ID: u32 = ctrl_id(b"$ole");
 /// 사각형 (SHAPE_COMPONENT 내부 ctrl_id)
@@ -168,6 +172,8 @@ pub const SHAPE_POLYGON_ID: u32 = ctrl_id(b"$pol");
 pub const SHAPE_ARC_ID: u32 = ctrl_id(b"$arc");
 /// 곡선 (SHAPE_COMPONENT 내부 ctrl_id)
 pub const SHAPE_CURVE_ID: u32 = ctrl_id(b"$cur");
+/// 한/글이 지원하지 않는 도형의 보존용 컨트롤. 내부 원본 ID와 구별한다.
+pub const SHAPE_UNKNOWN_ID: u32 = ctrl_id(b"$unk");
 /// 연결선 (SHAPE_COMPONENT 내부 ctrl_id)
 pub const SHAPE_CONNECTOR_ID: u32 = ctrl_id(b"$col");
 /// 묶음 컨테이너 (SHAPE_COMPONENT 내부 ctrl_id)
@@ -470,6 +476,7 @@ pub fn tag_name(tag_id: u16) -> &'static str {
         HWPTAG_SHAPE_COMPONENT_CURVE => "SHAPE_CURVE",
         HWPTAG_SHAPE_COMPONENT_OLE => "SHAPE_OLE",
         HWPTAG_SHAPE_COMPONENT_PICTURE => "SHAPE_PICTURE",
+        HWPTAG_VIDEO_DATA => "VIDEO_DATA",
         HWPTAG_SHAPE_COMPONENT_CONTAINER => "SHAPE_CONTAINER",
         HWPTAG_CTRL_DATA => "CTRL_DATA",
         HWPTAG_EQEDIT => "EQEDIT",

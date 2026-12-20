@@ -65,8 +65,11 @@ impl TypesetEngine {
                 exclusion.horizontal.start <= hu(column.x)
                     && exclusion.horizontal.end >= hu(column.x + column.width)
             });
-        if !inline_flow::supports(para, super::super::px_to_hwpunit(column.width, self.dpi))
-            && !inline_flow::supports_plain_text(para)
+        if !inline_flow::supports(
+            para,
+            super::super::px_to_hwpunit(column.width, self.dpi),
+            styles,
+        ) && !inline_flow::supports_plain_text(para)
             && !inline_flow::supports_square_float_host(para)
             && !reflow_stored_text
             && !empty_line

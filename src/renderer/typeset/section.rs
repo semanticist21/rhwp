@@ -565,6 +565,34 @@ impl TypesetEngine {
             };
             st.apply_deferred_source_frame_body_page_with_storage(para_idx, storage)?;
             st.consume_pending_table_terminal_gap(para_idx, paragraphs, styles, self.dpi);
+            if st.opens_deferred_table_page(para_idx) {
+                self.flush_deferred_table_controls(
+                    st,
+                    paragraphs,
+                    composed,
+                    styles,
+                    measured_tables,
+                    DeferredTableFlushPoint::BeforeOverflowingParagraph(para_idx),
+                );
+            }
+            if let Some(boundary) = trailing_float_prefix::stored_float_after_inline_tail(
+                st,
+                paragraphs,
+                para_idx,
+                styles,
+                force_break_before,
+                self.dpi,
+            ) {
+                st.enqueue_deferred_table_controls(vec![super::DeferredTableControl {
+                    para_index: para_idx,
+                    control_index: 0,
+                    before_break: Some(boundary),
+                    is_first_placed: true,
+                    is_last_placed: true,
+                    para_start_height: 0.0,
+                }]);
+                continue;
+            }
             if let Some(last) = self.try_place_trailing_float_prefix(
                 st,
                 paragraphs,
@@ -582,7 +610,7 @@ impl TypesetEngine {
             // 이전 문단의 후행 표를 먼저 완료한다. 새 문단의 명시적 쪽/단 나눔과
             // 저장 vpos를 적용하기 전이어야 이전 표가 새 문단 뒤로 밀리지 않는다.
             // 제목/본문이 사이에 있는 float 흐름은 기존 후행 flush 계약을 유지한다.
-            if st.has_deferred_table_controls() && self.paragraph_has_table(para) {
+            if st.has_deferred_table_controls() && self.paragraph_has_table(para, styles) {
                 self.flush_deferred_table_controls(
                     st,
                     paragraphs,
@@ -677,14 +705,31 @@ impl TypesetEngine {
                     }
                 }
             }
+            // A saved page reset following a table with a stale outer-width declaration
+            // may precede the first actual text by two ordinary blank lines. Hancom
+            // recomposes that table and applies the section's hide-first-empty-line
+            // setting even when the obsolete stored ladder still describes those lines.
+            let stale_grid_blank = if st.hide_empty_line
+                && self.profile.get().hwp5_origin_hwpx()
+                && !self.profile.get().session_edited()
+                && para.text.is_empty()
+                && para.controls.is_empty()
+            {
+                super::stored_reset_ownership::blank_prefix_after_stale_grid(
+                    paragraphs, para_idx, storage,
+                )?
+            } else {
+                false
+            };
             st.observe_stored_empty_line_ladder(
-                crate::renderer::pagination::stored_ladder_keeps_empty_line(
-                    self.profile.get().saved_vertical_ladder(),
-                    para,
-                    paragraphs.get(para_idx + 1),
-                    &styles.para_styles,
-                    self.dpi,
-                ),
+                !stale_grid_blank
+                    && crate::renderer::pagination::stored_ladder_keeps_empty_line(
+                        self.profile.get().saved_vertical_ladder(),
+                        para,
+                        paragraphs.get(para_idx + 1),
+                        &styles.para_styles,
+                        self.dpi,
+                    ),
             );
             // [#4533 HWP3] 자리차지 밴드 비예약 판별용 — 표 경로 포함 전 문단 공통.
             st.observe_following_paragraph(
@@ -731,7 +776,7 @@ impl TypesetEngine {
                 );
             }
             // 표 컨트롤 감지
-            let has_table = self.paragraph_has_table(para);
+            let has_table = self.paragraph_has_table(para, styles);
             if std::env::var("RHWP_DIAG_FLOW").is_ok() {
                 eprintln!("DIAG_ROUTE pi={} has_table={}", para_idx, has_table);
             }
@@ -772,18 +817,69 @@ impl TypesetEngine {
                 )?;
             }
 
-            if self.absorb_section_tail_with_storage(
+            if let Some(bottom) = flow::trailing_blank_after_full_column_square_table(
                 st,
-                para_idx,
                 para,
                 paragraphs,
-                styles,
-                has_table,
-                last_content_para_idx,
-                boundary.para_style_break,
-                boundary.force_page_break,
-                storage,
-            )? {
+                measured_tables,
+                self.dpi,
+            ) {
+                st.align_flow_to(st.current_height.max(bottom));
+                if st.preserve_square_table_blank_run(para_idx, paragraphs, styles, self.dpi) {
+                    let line = &para.line_segs[0];
+                    let advance =
+                        hwpunit_to_px(line.line_height.saturating_add(line.line_spacing), self.dpi);
+                    if st.current_height + advance > st.available_height() {
+                        st.advance_column_or_new_page_with_storage(storage)?;
+                    }
+                }
+            }
+
+            // A blank before an obsolete inline-table reset still owns its
+            // normal line advance. Ask the same reset predicate using the
+            // physical cursor after that blank before considering absorption.
+            let blank_before_stale_table = !has_table
+                && para.text.is_empty()
+                && para.controls.is_empty()
+                && !para.stored_text_partition_is_dirty()
+                && para.line_segs.len() == 1
+                && !is_synthetic_line_seg(&para.line_segs[0])
+                && styles
+                    .para_styles
+                    .get(para.para_shape_id as usize)
+                    .is_some_and(|style| {
+                        !style.page_break_before
+                            && stored_reset::stale_inline_table_reset_at(
+                                st,
+                                paragraphs,
+                                para_idx + 1,
+                                measured_tables,
+                                st.current_height
+                                    + style.spacing_before
+                                    + style.spacing_after
+                                    + hwpunit_to_px(
+                                        para.line_segs[0]
+                                            .line_height
+                                            .saturating_add(para.line_segs[0].line_spacing),
+                                        self.dpi,
+                                    ),
+                                self.dpi,
+                            )
+                    });
+            if !blank_before_stale_table
+                && self.absorb_section_tail_with_storage(
+                    st,
+                    para_idx,
+                    para,
+                    paragraphs,
+                    styles,
+                    has_table,
+                    last_content_para_idx,
+                    boundary.para_style_break,
+                    boundary.force_page_break,
+                    storage,
+                )?
+            {
                 // 빈 줄의 높이를 흡수해도 다음 문단의 저장 리셋은 이 원본 줄을
                 // 기준으로 판정해야 한다. 표시 여부와 저장 경계의 소유는 다르다.
                 variant_prev_para_idx = Some(para_idx);
@@ -815,7 +911,17 @@ impl TypesetEngine {
             self.keep_heading_with_following_block_with_storage(
                 st, para_idx, para, paragraphs, storage,
             )?;
+            self.keep_with_next_unstored_with_storage(
+                st,
+                para_idx,
+                para,
+                paragraphs,
+                styles,
+                measured_tables,
+                storage,
+            )?;
             self.keep_with_next_with_storage(st, para_idx, paragraphs, composed, styles, storage)?;
+            self.keep_anchored_objects_with_storage(st, para_idx, para, styles, storage)?;
 
             let absorbed_opening_blank =
                 super::paragraph::stored_lines::stored_blank_prefix_fits_reduced_frame(
@@ -908,6 +1014,13 @@ impl TypesetEngine {
                 native_hwp5_footnote_break,
                 storage,
             )?;
+
+            if has_table
+                && st.pages.len() == picture_host_origin.0
+                && st.current_column == picture_host_origin.1
+            {
+                st.register_detached_cell_bands(para_idx, para, picture_host_origin.2, styles);
+            }
 
             if absorbed_opening_blank
                 && st.pages.len() == picture_host_origin.0

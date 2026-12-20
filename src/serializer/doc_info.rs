@@ -15,8 +15,8 @@ use crate::model::bin_data::{BinData, BinDataType};
 use crate::model::document::{DocInfo, DocProperties};
 use crate::model::raw_provenance;
 use crate::model::style::{
-    BorderFill, BorderLineType, Bullet, CenterLine, FillType, Font, ImageFillMode, Numbering,
-    ParaShape, Style, TabDef, NUMBERING_LEVELS,
+    BorderFill, BorderLineType, Bullet, CenterLine, FillType, Font, Numbering, ParaShape, Style,
+    TabDef, NUMBERING_LEVELS,
 };
 use crate::parser::tags;
 use std::borrow::Cow;
@@ -686,27 +686,6 @@ fn border_line_type_to_u8(lt: BorderLineType) -> u8 {
     }
 }
 
-pub(super) fn image_fill_mode_to_u8(mode: ImageFillMode) -> u8 {
-    match mode {
-        ImageFillMode::TileAll => 0,
-        ImageFillMode::TileHorzTop => 1,
-        ImageFillMode::TileHorzBottom => 2,
-        ImageFillMode::TileVertLeft => 3,
-        ImageFillMode::TileVertRight => 4,
-        ImageFillMode::FitToSize | ImageFillMode::Total => 5,
-        ImageFillMode::Center => 6,
-        ImageFillMode::CenterTop => 7,
-        ImageFillMode::CenterBottom => 8,
-        ImageFillMode::LeftCenter => 9,
-        ImageFillMode::LeftTop => 10,
-        ImageFillMode::LeftBottom => 11,
-        ImageFillMode::RightCenter => 12,
-        ImageFillMode::RightTop => 13,
-        ImageFillMode::RightBottom => 14,
-        ImageFillMode::None | ImageFillMode::Zoom => 15,
-    }
-}
-
 pub fn serialize_border_fill(bf: &BorderFill) -> Vec<u8> {
     let mut w = ByteWriter::new();
     write_serialize_border_fill(bf, &mut w).expect("Vec binary writer");
@@ -810,7 +789,7 @@ fn serialize_fill<W: std::io::Write>(
         }
         FillType::Image => {
             if let Some(ref img) = fill.image {
-                w.write_u8(image_fill_mode_to_u8(img.fill_mode))?;
+                w.write_u8(img.fill_mode.hwp_value())?;
                 w.write_i8(img.brightness)?;
                 w.write_i8(img.contrast)?;
                 w.write_u8(img.effect)?;
@@ -1387,21 +1366,9 @@ pub fn surgical_update_section_count(
     Ok(())
 }
 
-/// DocInfo raw_stream 내 DOCUMENT_PROPERTIES 레코드의 캐럿 위치만 갱신한다.
-///
-/// raw_stream 전체를 재직렬화하지 않고, 캐럿 위치 3필드(12바이트)만 in-place 수정.
-/// DocProperties 레코드 구조:
-///   offset 0-1:  section_count (u16)
-///   offset 2-13: page/footnote/endnote/picture/table/equation_start_num (u16 × 6)
-///   offset 14-17: caret_list_id (u32)
-///   offset 18-21: caret_para_id (u32)
-///   offset 22-25: caret_char_pos (u32)
-pub fn surgical_update_caret(
-    raw_stream: &mut Vec<u8>,
-    caret_list_id: u32,
-    caret_para_id: u32,
-    caret_char_pos: u32,
-) -> Result<(), String> {
+/// Return precisely the bytes overwritten by a caret stamp, even when the
+/// on-disk record uses an extended header or follows another record.
+pub(crate) fn raw_caret_range(raw_stream: &[u8]) -> Result<std::ops::Range<usize>, String> {
     let positions = scan_records(raw_stream);
 
     let doc_props_pos = positions
@@ -1417,11 +1384,29 @@ pub fn surgical_update_caret(
         ));
     }
 
-    // 캐럿 위치 필드 업데이트 (offset 14-25)
-    raw_stream[data_off + 14..data_off + 18].copy_from_slice(&caret_list_id.to_le_bytes());
-    raw_stream[data_off + 18..data_off + 22].copy_from_slice(&caret_para_id.to_le_bytes());
-    raw_stream[data_off + 22..data_off + 26].copy_from_slice(&caret_char_pos.to_le_bytes());
+    Ok(data_off + 14..data_off + 26)
+}
 
+/// DocInfo raw_stream 내 DOCUMENT_PROPERTIES 레코드의 캐럿 위치만 갱신한다.
+///
+/// raw_stream 전체를 재직렬화하지 않고, 캐럿 위치 3필드(12바이트)만 in-place 수정.
+/// DocProperties 레코드 구조:
+///   offset 0-1:  section_count (u16)
+///   offset 2-13: page/footnote/endnote/picture/table/equation_start_num (u16 × 6)
+///   offset 14-17: caret_list_id (u32)
+///   offset 18-21: caret_para_id (u32)
+///   offset 22-25: caret_char_pos (u32)
+pub fn surgical_update_caret(
+    raw_stream: &mut Vec<u8>,
+    caret_list_id: u32,
+    caret_para_id: u32,
+    caret_char_pos: u32,
+) -> Result<(), String> {
+    let range = raw_caret_range(raw_stream)?;
+    let caret = &mut raw_stream[range];
+    caret[0..4].copy_from_slice(&caret_list_id.to_le_bytes());
+    caret[4..8].copy_from_slice(&caret_para_id.to_le_bytes());
+    caret[8..12].copy_from_slice(&caret_char_pos.to_le_bytes());
     Ok(())
 }
 

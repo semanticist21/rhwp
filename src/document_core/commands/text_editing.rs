@@ -4,6 +4,8 @@ use super::super::helpers::{
     get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
     logical_to_text_slot,
 };
+use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
+use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
     clamped_control_positions, passed_objects, split_slot_rank, text_to_split_logical_slot,
@@ -318,6 +320,7 @@ pub(super) fn delete_logical_cell_range(
     end: (usize, usize),
     logical: (usize, usize),
 ) -> RemovedNumbers {
+    prepare_memo_merge(paragraphs, start_para, end_para, logical, true);
     let plan = BoundaryPlan::new(paragraphs, start_para, start, end_para, end, Some(logical));
     let removed = plan.removed_numbers(paragraphs, start_para, end_para);
     if start_para == end_para {
@@ -408,6 +411,13 @@ fn delete_cell_range(
             end_offset,
         )));
     }
+    prepare_memo_merge(
+        paragraphs,
+        start_para,
+        end_para,
+        (start_offset, end_offset),
+        false,
+    );
     let mut renumber = delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
     renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
         para.controls
@@ -417,6 +427,127 @@ fn delete_cell_range(
     renumber |= delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, first_len);
     let next = paragraphs.remove(start_para + 1);
     paragraphs[start_para].merge_from(&next);
+    Ok(Some(renumber))
+}
+
+/// 논리 캐럿 범위에는 실제로 선택된 인라인 개체만 포함한다.
+/// 글자 축 API와 달리 개체 직전·직후가 서로 다른 경계다.
+fn logical_cell_boundary(
+    paragraph: &Paragraph,
+    from: usize,
+    to: usize,
+) -> Result<(usize, usize, Vec<usize>), HwpError> {
+    let logical_length = logical_paragraph_length(paragraph);
+    if from > to || to > logical_length {
+        return Err(HwpError::RenderError("셀 캐럿 범위 초과".into()));
+    }
+    let (start, after_start) = logical_to_text_offset(paragraph, from);
+    let (end, after_end) = logical_to_text_offset(paragraph, to);
+    let positions = paragraph.logical_control_positions();
+    let text_positions = paragraph.control_text_positions();
+    let controls: Vec<_> = paragraph
+        .controls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, control)| {
+            if control.is_logical_inline() {
+                return (from..to).contains(&positions[index]).then_some(index);
+            }
+            // 떠 있는 표·그림은 캐럿 칸 없이 글자 위치에 연결된다.
+            // 글자 구간을 선택할 때 기존 셀 범위 소속을 보존한다.
+            let at = text_positions[index];
+            (start < end
+                && matches!(control, Control::Table(_) | Control::Picture(_))
+                && (at > start || (at == start && !after_start))
+                && (at < end || (at == end && (after_end || to == logical_length))))
+                .then_some(index)
+        })
+        .collect();
+    // 개체를 포함하는 필드·범위 표지는 기존 셀 삭제 계약처럼 변경 전에 거절한다.
+    if !controls.is_empty()
+        && (!paragraph.range_tags.is_empty()
+            || !paragraph.markpen_marks.is_empty()
+            || !paragraph.field_ranges.is_empty()
+            || !paragraph.orphan_field_ends.is_empty()
+            || paragraph
+                .controls
+                .iter()
+                .any(|control| matches!(control, Control::Field(_))))
+    {
+        return Err(HwpError::RenderError(
+            "필드 또는 범위 표지가 있는 셀의 개체 경계 삭제는 아직 지원하지 않습니다".into(),
+        ));
+    }
+    Ok((start, end, controls))
+}
+
+fn delete_logical_cell_boundary(
+    paragraph: &mut Paragraph,
+    (start, end, controls): (usize, usize, Vec<usize>),
+) -> bool {
+    let mut renumber = false;
+    for index in controls.into_iter().rev() {
+        renumber |= super::clipboard::erases_object_numbers(&mut paragraph.controls[index]);
+        paragraph.remove_control(index);
+    }
+    crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+        paragraph,
+        start,
+        end - start,
+    );
+    renumber
+}
+
+fn delete_cell_range_logical(
+    paragraphs: &mut Vec<Paragraph>,
+    start_para: usize,
+    start_offset: usize,
+    end_para: usize,
+    end_offset: usize,
+) -> Result<Option<bool>, HwpError> {
+    if start_para > end_para || (start_para == end_para && start_offset > end_offset) {
+        return Err(HwpError::RenderError(
+            "시작 위치가 끝 위치보다 뒤에 있습니다".into(),
+        ));
+    }
+    let first = paragraphs
+        .get(start_para)
+        .ok_or_else(|| HwpError::RenderError("시작 셀 문단 범위 초과".into()))?;
+    let last = paragraphs
+        .get(end_para)
+        .ok_or_else(|| HwpError::RenderError("끝 셀 문단 범위 초과".into()))?;
+    if [first, last].iter().all(|p| {
+        p.controls
+            .iter()
+            .all(|control| !control.is_logical_inline())
+    }) {
+        return delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset);
+    }
+    let first_end = if start_para == end_para {
+        end_offset
+    } else {
+        logical_paragraph_length(first)
+    };
+    let mut renumber = false;
+    let first_boundary = logical_cell_boundary(first, start_offset, first_end)?;
+    if start_para == end_para {
+        if start_offset == end_offset {
+            return Ok(None);
+        }
+        renumber |= delete_logical_cell_boundary(&mut paragraphs[start_para], first_boundary);
+    } else {
+        // 양쪽 경계가 유효한지 모두 확인한 뒤 변경한다.
+        let last_boundary = logical_cell_boundary(last, 0, end_offset)?;
+        renumber |= delete_logical_cell_boundary(&mut paragraphs[end_para], last_boundary);
+        renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
+            para.controls
+                .iter_mut()
+                .any(super::clipboard::erases_object_numbers)
+        });
+        renumber |= delete_logical_cell_boundary(&mut paragraphs[start_para], first_boundary);
+        let next = paragraphs.remove(start_para + 1);
+        paragraphs[start_para].merge_from(&next);
+    }
     Ok(Some(renumber))
 }
 
@@ -449,7 +580,8 @@ pub(crate) fn reflow_caption_to_width(
         let style = styles.para_styles.get(para.para_shape_id as usize);
         reflow_line_segs(
             para,
-            ParagraphBox::content_for_style(width_px, style, dpi),
+            ParagraphBox::content_for_style(width_px, style, dpi)
+                .with_line_wrap_squeeze(caption.line_wrap == 1),
             styles,
             dpi,
         );
@@ -955,7 +1087,7 @@ fn relative_paragraph_flow_advance(paragraph: &Paragraph) -> Option<(i64, bool)>
     let last = paragraph.line_segs.last()?;
     let pushed = paragraph.controls.iter().any(|control| {
         crate::renderer::float_placement::control_splits_area_text(paragraph, control)
-    });
+    }) && !paragraph.text.trim().is_empty();
     Some((
         i64::from(last.vertical_pos) + i64::from(last.line_height) + i64::from(last.line_spacing)
             - i64::from(first.vertical_pos),
@@ -1345,7 +1477,7 @@ fn next_picture_band_column(
 impl DocumentCore {
     /// Return the completed Picture band which currently owns a body
     /// paragraph, together with the host's physical column width.
-    fn picture_band_owning_body_paragraph(
+    pub(crate) fn picture_band_owning_body_paragraph(
         &self,
         section_idx: usize,
         para_idx: usize,
@@ -1739,6 +1871,12 @@ pub(super) fn active_field_control(
         .map(|af| af.control_idx)
 }
 
+/// 삽입 뒤 캐럿을 셀 때 쓰는 시작 자리. 문단 끝을 넘는 위치를 받으면 글은 문단 끝에 들어가므로
+/// 캐럿도 거기서 센다. 끝에 붙은 개체 뒤는 글자 수보다 크지만 올바른 자리라 그대로 둔다.
+pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usize {
+    char_offset.min(super::super::helpers::navigable_text_len(para))
+}
+
 /// 글자를 지우고 넣는다. 누름틀 문단은 누름틀 경계와 다른 컨트롤의 원시 슬롯을 지킨다.
 /// `after_inline_control` 이면 `char_offset` 자리 개체 뒤에 넣는다 (#7444).
 /// 실제로 지운 글자 수를 돌려준다.
@@ -1796,6 +1934,7 @@ fn replace_paragraph_text(
         });
     if !text.is_empty()
         && (para.has_clickhere_field_range()
+            || active.is_some_and(|i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.field_type == FieldType::Bookmark))
             || para.anchors_floating_object(char_offset, replacement_end)
             || replaces_memo_at_shared_boundary)
     {
@@ -2053,6 +2192,27 @@ fn inline_control_at_caret(para: &Paragraph, offset: usize) -> Option<usize> {
         .position(|(ctrl, slot)| slot == offset && ctrl.is_logical_inline())
 }
 
+/// 셀의 일반 입력과 계산식은 붙어 있는 개체 사이를 같은 캐럿으로 가리킨다.
+pub(super) fn insert_between_cell_objects(
+    para: &mut Paragraph,
+    start: usize,
+    offset: usize,
+    text: &str,
+    active: Option<usize>,
+) -> bool {
+    let Some(next) = inline_control_at_caret(para, offset) else {
+        return false;
+    };
+    if para.has_clickhere_field_range() {
+        // 같은 문단의 다른 빈 누름틀로 글이 들어가지 않도록 개체 경계를 지정한다.
+        para.replace_text_at_control_boundary(start, 0, text, active, true, Some(next), false);
+    } else {
+        let passed = logical_to_text_slot(para, offset).1;
+        para.insert_text_between_objects(start, text, passed);
+    }
+    true
+}
+
 /// 서식 글도 일반 입력과 같은 활성 누름틀·개체 앞뒤 소속으로 넣는다.
 pub(super) fn insert_body_text_with_field_affinity(
     para: &mut Paragraph,
@@ -2098,6 +2258,35 @@ pub(crate) struct LocalBodyTextEdit {
     flow_changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) affected_page_index: Option<u32>,
+}
+
+/// The old single line and the first following line bound the effect of a
+/// body edit. A changed profile can affect every page, even with equal rows.
+struct BodyEditPage {
+    page: u32,
+    profile: crate::model::provenance::LayoutCompatibilityProfile,
+    row: LineSeg,
+    following: Option<(usize, i32)>,
+}
+
+impl BodyEditPage {
+    fn unchanged_page(
+        self,
+        core: &DocumentCore,
+        section_idx: usize,
+        para_idx: usize,
+    ) -> Option<u32> {
+        let paragraphs = &core.document.sections[section_idx].paragraphs;
+        (self.profile == core.effective_layout_profile()
+            && paragraphs[para_idx].line_segs.as_slice() == std::slice::from_ref(&self.row)
+            && self.following.is_none_or(|(next, y)| {
+                paragraphs[next]
+                    .line_segs
+                    .first()
+                    .is_some_and(|row| row.vertical_pos == y)
+            }))
+        .then_some(self.page)
+    }
 }
 
 impl DocumentCore {
@@ -2148,21 +2337,10 @@ impl DocumentCore {
         }
 
         let para = &section.paragraphs[para_idx];
+        let inserted_at = insertion_caret_base(para, char_offset);
         let flow_before = body_paragraph_flow_signature(para);
-        let old_profile = self.effective_layout_profile();
-        let next_row = section.paragraphs[para_idx + 1..]
-            .iter()
-            .enumerate()
-            .find_map(|(offset, p)| {
-                p.line_segs
-                    .first()
-                    .map(|row| (para_idx + 1 + offset, row.vertical_pos))
-            });
-        // Exact row equality also checks baseline, horizontal zone and breaks.
-        // If the first following row stays put, vpos repair cannot move the suffix.
-        let local_page = self
-            .page_for_plain_body_edit(section_idx, para_idx, char_offset, delete_count, text)
-            .map(|page| (page, para.line_segs.clone()));
+        let local_page =
+            self.page_for_plain_body_edit(section_idx, para_idx, char_offset, delete_count, text);
         let old_col = self
             .para_column_map
             .get(section_idx)
@@ -2175,114 +2353,127 @@ impl DocumentCore {
         if new_chars_count > 0 && delete_count == 0 {
             self.remember_body_origin(section_idx, para_idx);
         }
-        self.document.sections[section_idx].raw_stream = None;
-
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
-        // 자리차지 표가 걸린 문단 끝에 친 글은 한컴처럼 표 다음에 놓인다. 표 바로 뒤 글을 바꾸는 조합도 표 뒤에 둔다.
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
         let after_table = if delete_count == 0 {
             is_trailing_topbottom_table_end(host, char_offset)
         } else {
             topbottom_table_at(host, char_offset)
         };
-        let deleted_count = replace_paragraph_text(
-            &mut self.document.sections[section_idx].paragraphs[para_idx],
-            char_offset,
-            delete_count,
-            text,
-            active,
-            after_table,
-            false,
-        );
-
-        let restored =
-            deleted_count > 0 && text.is_empty() && self.restore_body_origin(section_idx, para_idx);
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        if !restored {
-            self.reflow_paragraph(section_idx, para_idx);
-            crate::renderer::composer::recalculate_section_vpos(
-                &mut self.document.sections[section_idx].paragraphs,
-                para_idx,
-                None,
-                stored_end_for_reset,
-                &self.styles,
-                self.dpi,
-                doc_hwp3_layout,
+        let edit = |para: &mut Paragraph| {
+            replace_paragraph_text(
+                para,
+                char_offset,
+                delete_count,
+                text,
+                active,
+                after_table,
+                false,
+            )
+        };
+        let mut deleted_count = 0;
+        let single_page = local_page.is_none() && !self.batch_mode && self.page_count() == 1;
+        let band_changed = local_page.is_none()
+            && self.apply_body_edit_through_picture_band(section_idx, para_idx, |para| {
+                deleted_count = edit(para);
+            });
+        let (flow_changed, affected_page_index) = if band_changed {
+            // 한 쪽 안에서 개체 둘레까지 다시 짠 뒤 글줄이 그대로면 다른 쪽과 개체 자산은 바뀌지 않는다.
+            let local = single_page
+                && self.page_count() == 1
+                && flow_before
+                    == body_paragraph_flow_signature(
+                        &self.document.sections[section_idx].paragraphs[para_idx],
+                    );
+            (!local, local.then_some(0))
+        } else {
+            self.document.sections[section_idx].raw_stream = None;
+            deleted_count = edit(&mut self.document.sections[section_idx].paragraphs[para_idx]);
+            let restored = deleted_count > 0
+                && text.is_empty()
+                && self.restore_body_origin(section_idx, para_idx);
+            let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
+            if !restored {
+                self.reflow_paragraph(section_idx, para_idx);
+                crate::renderer::composer::recalculate_section_vpos(
+                    &mut self.document.sections[section_idx].paragraphs,
+                    para_idx,
+                    None,
+                    stored_end_for_reset,
+                    &self.styles,
+                    self.dpi,
+                    doc_hwp3_layout,
+                );
+            }
+            let flow_after = body_paragraph_flow_signature(
+                &self.document.sections[section_idx].paragraphs[para_idx],
             );
-        }
-        let flow_after = body_paragraph_flow_signature(
-            &self.document.sections[section_idx].paragraphs[para_idx],
-        );
-        // 쪽 나눔이 수용한 호스트 구성은 배치가 실제 구성보다 먼저 쓴다. 그 문단은
-        // 쪽 나눔을 미루면 옛 글을 그리므로 흐름이 바뀐 것처럼 다시 나눈다.
-        let paginated_host_composition = self.pagination.get(section_idx).is_some_and(|result| {
-            result
-                .pages
-                .iter()
-                .flat_map(|page| &page.column_contents)
-                .any(|column| column.host_compositions.contains_key(&para_idx))
-        });
-        // 원고지 구역의 칸 배치는 렌더 정규화본에만 있어, 쪽 나눔을 미루면 칸 없이 그린다.
-        // 원고지 문서는 작아 입력마다 다시 나눈다.
-        let cell_grid_section = self.document.sections[section_idx]
-            .section_def
-            .cell_grid()
-            .is_some();
-        let flow_changed =
-            flow_before != flow_after || paginated_host_composition || cell_grid_section;
-        let affected_page_index = local_page
-            .filter(|(_, old_rows)| {
-                let paragraphs = &self.document.sections[section_idx].paragraphs;
-                !flow_changed
-                    && old_profile == self.effective_layout_profile()
-                    && paragraphs[para_idx].line_segs == *old_rows
-                    && next_row
-                        .is_none_or(|(next, y)| paragraphs[next].line_segs[0].vertical_pos == y)
-            })
-            .map(|(page, _)| page);
-        // 원래 줄을 복원해도 같은 쪽의 한 줄과 다음 줄 위치가 그대로라면 그 쪽만 갱신한다.
-        // 그 밖의 복원은 이미 구역을 다시 조판했으므로 쪽 나눔을 보류하지 않는다.
-        let flow_changed = flow_changed || (restored && affected_page_index.is_none());
-        if let Some(page) = affected_page_index {
-            self.recompose_body_paragraph_on_page(section_idx, para_idx, page);
-        } else if !restored {
-            self.recompose_paragraph(section_idx, para_idx);
-            if !self.batch_mode {
-                if flow_changed {
-                    self.paginate();
-                    for _ in 0..2 {
-                        let new_col = self
-                            .para_column_map
-                            .get(section_idx)
-                            .and_then(|map| map.get(para_idx))
-                            .copied()
-                            .unwrap_or(0);
-                        if new_col == old_col {
-                            break;
-                        }
-                        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
-                            &self.document.sections[section_idx].paragraphs[para_idx],
-                        );
-                        self.reflow_paragraph(section_idx, para_idx);
-                        crate::renderer::composer::recalculate_section_vpos(
-                            &mut self.document.sections[section_idx].paragraphs,
-                            para_idx,
-                            None,
-                            stored_end_for_reset,
-                            &self.styles,
-                            self.dpi,
-                            doc_hwp3_layout,
-                        );
-                        self.recompose_paragraph(section_idx, para_idx);
+            // 쪽 나눔에서 쓴 문단 구성은 그릴 때 우선하므로 옛 글이 남지 않게 다시 나눈다.
+            let paginated_host_composition =
+                self.pagination.get(section_idx).is_some_and(|result| {
+                    result
+                        .pages
+                        .iter()
+                        .flat_map(|page| &page.column_contents)
+                        .any(|column| column.host_compositions.contains_key(&para_idx))
+                });
+            let cell_grid_section = self.document.sections[section_idx]
+                .section_def
+                .cell_grid()
+                .is_some();
+            let flow_changed =
+                flow_before != flow_after || cell_grid_section || paginated_host_composition;
+            let affected_page_index = local_page
+                .filter(|_| !flow_changed)
+                .and_then(|before| before.unchanged_page(self, section_idx, para_idx));
+            let flow_changed = flow_changed || (restored && affected_page_index.is_none());
+            if let Some(page) = affected_page_index {
+                self.recompose_body_paragraph_on_page(section_idx, para_idx, page);
+            } else if !restored {
+                self.recompose_paragraph(section_idx, para_idx);
+                if !self.batch_mode {
+                    if flow_changed {
                         self.paginate();
+                        for _ in 0..2 {
+                            let new_col = self
+                                .para_column_map
+                                .get(section_idx)
+                                .and_then(|map| map.get(para_idx))
+                                .copied()
+                                .unwrap_or(0);
+                            if new_col == old_col {
+                                break;
+                            }
+                            let stored_end_for_reset =
+                                crate::renderer::composer::paragraph_flow_end(
+                                    &self.document.sections[section_idx].paragraphs[para_idx],
+                                );
+                            self.reflow_paragraph(section_idx, para_idx);
+                            crate::renderer::composer::recalculate_section_vpos(
+                                &mut self.document.sections[section_idx].paragraphs,
+                                para_idx,
+                                None,
+                                stored_end_for_reset,
+                                &self.styles,
+                                self.dpi,
+                                doc_hwp3_layout,
+                            );
+                            self.recompose_paragraph(section_idx, para_idx);
+                            self.paginate();
+                        }
+                    } else {
+                        self.refresh_render_normalized_body_paragraph_after_edit(
+                            section_idx,
+                            para_idx,
+                        );
                     }
-                } else {
-                    self.refresh_render_normalized_body_paragraph_after_edit(section_idx, para_idx);
                 }
             }
-        }
 
-        let new_offset = char_offset + new_chars_count;
+            (flow_changed, affected_page_index)
+        };
+
+        let new_offset = inserted_at + new_chars_count;
         let para = &self.document.sections[section_idx].paragraphs[para_idx];
         let caret_utf16_pos = if new_offset < para.char_offsets.len() {
             para.char_offsets[new_offset]
@@ -2310,7 +2501,7 @@ impl DocumentCore {
             self.event_log.push(DocumentEvent::TextInserted {
                 section: section_idx,
                 para: para_idx,
-                offset: char_offset,
+                offset: inserted_at,
                 len: new_chars_count,
             });
         }
@@ -2332,7 +2523,7 @@ impl DocumentCore {
         char_offset: usize,
         delete_count: usize,
         text: &str,
-    ) -> Option<u32> {
+    ) -> Option<BodyEditPage> {
         use crate::model::paragraph::ColumnBreakType;
         use crate::renderer::pagination::PageItem;
 
@@ -2421,7 +2612,20 @@ impl DocumentCore {
         {
             return None;
         }
-        Some(*page)
+        let following = section.paragraphs[para_idx + 1..]
+            .iter()
+            .enumerate()
+            .find_map(|(offset, p)| {
+                p.line_segs
+                    .first()
+                    .map(|row| (para_idx + 1 + offset, row.vertical_pos))
+            });
+        Some(BodyEditPage {
+            page: *page,
+            profile: self.effective_layout_profile(),
+            row: para.line_segs[0].clone(),
+            following,
+        })
     }
 
     /// char index → 캐럿 utf16 위치 (문단 끝 이상이면 끝 위치). 편집 경로 스탬핑과
@@ -2503,27 +2707,7 @@ impl DocumentCore {
         char_offset: usize,
         text: &str,
     ) -> Result<String, HwpError> {
-        self.insert_text_at_caret_native(section_idx, para_idx, char_offset, false, text)
-    }
-
-    /// [#7444] `after_inline_control` 이면 `char_offset` 자리에 놓인 개체 뒤에 넣는다
-    /// ([`Paragraph::insert_text_at_caret`]).
-    pub(crate) fn insert_text_at_caret_native(
-        &mut self,
-        section_idx: usize,
-        para_idx: usize,
-        char_offset: usize,
-        after_inline_control: bool,
-        text: &str,
-    ) -> Result<String, HwpError> {
-        self.insert_text_at_slot_native(
-            section_idx,
-            para_idx,
-            char_offset,
-            after_inline_control,
-            0,
-            text,
-        )
+        self.insert_text_at_caret_native(section_idx, para_idx, char_offset, false, 0, text)
     }
 
     /// 한 글자 자리에 맞붙은 논리 개체 가운데 앞 `objects_before`개 뒤에 글을 넣는다.
@@ -2546,7 +2730,7 @@ impl DocumentCore {
                 "누름틀이 있는 문단에서는 맞붙은 개체 사이에 입력할 수 없습니다".into(),
             ));
         }
-        self.insert_text_at_slot_native(
+        self.insert_text_at_caret_native(
             section_idx,
             para_idx,
             char_offset,
@@ -2556,7 +2740,8 @@ impl DocumentCore {
         )
     }
 
-    fn insert_text_at_slot_native(
+    /// 맞붙은 개체 사이에서는 앞 개체 수를, 나머지는 개체 앞뒤의 소속을 쓴다.
+    pub(crate) fn insert_text_at_caret_native(
         &mut self,
         section_idx: usize,
         para_idx: usize,
@@ -2565,6 +2750,42 @@ impl DocumentCore {
         objects_before: usize,
         text: &str,
     ) -> Result<String, HwpError> {
+        let (new_offset, _) = self.insert_body_text(
+            section_idx,
+            para_idx,
+            char_offset,
+            (after_inline_control, objects_before),
+            text,
+            false,
+        )?;
+        Ok(super::super::helpers::json_ok_with(&format!(
+            "\"charOffset\":{}",
+            new_offset
+        )))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn insert_text_for_editor(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        text: &str,
+    ) -> Result<Option<u32>, HwpError> {
+        self.insert_body_text(section_idx, para_idx, char_offset, (false, 0), text, true)
+            .map(|(_, page)| page)
+    }
+
+    fn insert_body_text(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        slot: (bool, usize),
+        text: &str,
+        allow_local: bool,
+    ) -> Result<(usize, Option<u32>), HwpError> {
+        let (after_inline_control, objects_before) = slot;
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
         // 인덱스 범위 검증
@@ -2606,22 +2827,34 @@ impl DocumentCore {
                 );
             }
         };
-        let new_offset = char_offset + new_chars_count;
         if new_chars_count > 0 {
             self.remember_body_origin(section_idx, para_idx);
         }
-        self.apply_body_text_edit(section_idx, para_idx, new_offset, &apply_insert)?;
+        let inserted_at = insertion_caret_base(
+            &self.document.sections[section_idx].paragraphs[para_idx],
+            char_offset,
+        );
+        let new_offset = inserted_at + new_chars_count;
+        let local_page = if allow_local && self.viewport_layout.is_none() {
+            self.page_for_plain_body_edit(section_idx, para_idx, char_offset, 0, text)
+        } else {
+            None
+        };
+        let page = self.apply_body_text_edit(
+            section_idx,
+            para_idx,
+            new_offset,
+            local_page,
+            &apply_insert,
+        )?;
 
         self.event_log.push(DocumentEvent::TextInserted {
             section: section_idx,
             para: para_idx,
-            offset: char_offset,
+            offset: inserted_at,
             len: new_chars_count,
         });
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"charOffset\":{}",
-            new_offset
-        )))
+        Ok((new_offset, page))
     }
 
     /// 텍스트 삭제 (네이티브 에러 타입)
@@ -2685,7 +2918,7 @@ impl DocumentCore {
                 );
             }
         };
-        self.apply_body_text_edit(section_idx, para_idx, char_offset, &apply_delete)?;
+        self.apply_body_text_edit(section_idx, para_idx, char_offset, None, &apply_delete)?;
         if count > 0 {
             self.restore_body_origin(section_idx, para_idx);
         }
@@ -2728,12 +2961,12 @@ impl DocumentCore {
         let apply_replace = |para: &mut Paragraph| {
             para.replace_text_inheriting_char_shapes(char_offset, length, text);
         };
-        self.apply_body_text_edit(
-            section_idx,
-            para_idx,
-            char_offset + new_chars_count,
-            &apply_replace,
-        )?;
+        let inserted_at = insertion_caret_base(
+            &self.document.sections[section_idx].paragraphs[para_idx],
+            char_offset,
+        );
+        let new_offset = inserted_at + new_chars_count;
+        self.apply_body_text_edit(section_idx, para_idx, new_offset, None, &apply_replace)?;
 
         self.event_log.push(DocumentEvent::TextDeleted {
             section: section_idx,
@@ -2744,12 +2977,12 @@ impl DocumentCore {
         self.event_log.push(DocumentEvent::TextInserted {
             section: section_idx,
             para: para_idx,
-            offset: char_offset,
+            offset: inserted_at,
             len: new_chars_count,
         });
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"charOffset\":{}",
-            char_offset + new_chars_count
+            new_offset
         )))
     }
 
@@ -2824,8 +3057,9 @@ impl DocumentCore {
         section_idx: usize,
         para_idx: usize,
         caret_char_offset: usize,
+        local_page: Option<BodyEditPage>,
         apply: &dyn Fn(&mut Paragraph),
-    ) -> Result<(), HwpError> {
+    ) -> Result<Option<u32>, HwpError> {
         let retained_origin = self.terminal_float_edit_origin(section_idx, para_idx);
         let picture_band_applied =
             self.apply_body_edit_through_picture_band(section_idx, para_idx, apply);
@@ -2860,6 +3094,14 @@ impl DocumentCore {
                 stored_end_for_reset,
                 retained_origin,
             );
+            if let Some(page) = local_page
+                .filter(|_| retained_origin.is_none())
+                .and_then(|before| before.unchanged_page(self, section_idx, para_idx))
+            {
+                self.recompose_body_paragraph_on_page(section_idx, para_idx, page);
+                self.set_caret_position_native(section_idx, para_idx, caret_char_offset);
+                return Ok(Some(page));
+            }
             let can_reuse_measurements = checkpoint_profile
                 .is_some_and(|profile| profile == self.effective_layout_profile());
             if let Some(layout) = &mut self.viewport_layout {
@@ -2914,22 +3156,8 @@ impl DocumentCore {
             }
         }
 
-        // 캐럿 위치 갱신 (DocProperties)
-        let para = &self.document.sections[section_idx].paragraphs[para_idx];
-        let caret_utf16_pos = if caret_char_offset < para.char_offsets.len() {
-            para.char_offsets[caret_char_offset]
-        } else if !para.char_offsets.is_empty() {
-            let last = para.char_offsets.len() - 1;
-            let last_char = para.text.chars().nth(last);
-            para.char_offsets[last]
-                + last_char
-                    .map(|c| if (c as u32) > 0xFFFF { 2 } else { 1 })
-                    .unwrap_or(1)
-        } else {
-            (para.controls.len() as u32) * 8
-        };
-        self.stamp_caret(section_idx as u32, para_idx as u32, caret_utf16_pos);
-        Ok(())
+        self.set_caret_position_native(section_idx, para_idx, caret_char_offset);
+        Ok(None)
     }
 
     /// 지정된 문단의 line_segs를 컬럼 너비 기반으로 재계산한다.
@@ -3360,6 +3588,7 @@ impl DocumentCore {
             cell_para_idx,
         )?;
         let old_text_len = cell_para.text.chars().count();
+        let inserted_at = insertion_caret_base(cell_para, char_offset);
         let source_text_before =
             crate::model::raw_provenance::bytes_digest(cell_para.text.as_bytes());
         let stored_frame_before = StoredVerticalFrame::capture(cell_para);
@@ -3475,7 +3704,7 @@ impl DocumentCore {
                         == units_fp_before
                 });
         let cell_flow_changed = loaded_frame_restored || flow_advance_before != flow_advance_after;
-        let new_offset = char_offset + new_chars_count;
+        let new_offset = inserted_at + new_chars_count;
         let focused_after = if focused_target_is_table_cell {
             self.get_cell_paragraph_ref(
                 section_idx,
@@ -3607,7 +3836,7 @@ impl DocumentCore {
             self.invalidate_page_tree_cache_from(0);
         }
         if paginate_immediately {
-            self.paginate_if_needed();
+            self.paginate_after_cell_text_edit(section_idx);
         }
 
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -3975,7 +4204,7 @@ impl DocumentCore {
             self.invalidate_page_tree_cache_from(0);
         }
         if paginate_immediately {
-            self.paginate_if_needed();
+            self.paginate_after_cell_text_edit(section_idx);
         }
 
         self.event_log.push(DocumentEvent::CellTextChanged {
@@ -4789,7 +5018,7 @@ impl DocumentCore {
                         CaptionDirection::Left | CaptionDirection::Right => cap.width,
                         _ => cap.max_width,
                     };
-                    Some(CellReflowMetrics::new(w as i32, 0, 0, false))
+                    Some(CellReflowMetrics::new(w as i32, 0, 0, cap.line_wrap == 1))
                 } else {
                     let width = *table.paragraph_frame_owner_widths().get(cell_idx)?;
                     CellReflowMetrics::for_cell(table, cell_idx, width)
@@ -4800,20 +5029,26 @@ impl DocumentCore {
                 let common = shape.common();
                 let caption = Self::shape_caption_ref(shape)?;
                 Some(CellReflowMetrics::new(
-                    caption.text_width(common.width, &common.margin) as i32,
+                    caption.text_width(
+                        common.stored_dimensions(shape.shape_attr()).0,
+                        &common.margin,
+                    ) as i32,
                     0,
                     0,
-                    false,
+                    caption.line_wrap == 1,
                 ))
             }
             Control::Shape(shape) => Self::text_box_metrics(shape, cell_idx),
             Control::Picture(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
-                    caption.text_width(pic.common.width, &pic.common.margin)
+                    caption.text_width(
+                        pic.common.stored_dimensions(&pic.shape_attr).0,
+                        &pic.common.margin,
+                    )
                 }) as i32,
                 0,
                 0,
-                false,
+                pic.caption.as_ref().is_some_and(|cap| cap.line_wrap == 1),
             )),
             Control::Equation(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
@@ -4821,7 +5056,7 @@ impl DocumentCore {
                 }) as i32,
                 0,
                 0,
-                false,
+                pic.caption.as_ref().is_some_and(|cap| cap.line_wrap == 1),
             )),
             _ => None,
         }
@@ -5046,7 +5281,7 @@ impl DocumentCore {
     }
 
     /// 경로가 끝나는 개체와 그 안의 칸 번호.
-    fn innermost_path_control(
+    pub(super) fn innermost_path_control(
         &self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -5557,6 +5792,13 @@ impl DocumentCore {
         }
 
         let plan = if cell_ctx.is_none() {
+            prepare_memo_merge(
+                &mut self.document.sections[section_idx].paragraphs,
+                start_para,
+                end_para,
+                form_logical_offsets.unwrap_or((start_offset, end_offset)),
+                form_logical_offsets.is_some(),
+            );
             BoundaryPlan::new(
                 &self.document.sections[section_idx].paragraphs,
                 start_para,
@@ -6127,6 +6369,8 @@ impl DocumentCore {
             .split_at_with(char_offset, restore_meta.is_none());
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
+        } else if let Some(id) = self.missing_outline_id(&new_para)? {
+            crate::document_core::hyperlink::set_paragraph_instance_id(&mut new_para, id);
         }
 
         // 새 문단을 현재 문단 뒤에 삽입
@@ -6306,6 +6550,44 @@ impl DocumentCore {
         para.raw_break_type |= 0x04;
         para.page_break_synthesized = false;
 
+        self.reflow_after_paragraph_break_change(section_idx, para_idx);
+        Ok(true)
+    }
+
+    /// 문단 머리의 명시적 쪽 나눔 속성만 해제한다.
+    /// 다른 break 비트와 자연 쪽 경계에서 승격된 소유권은 보존한다.
+    pub fn clear_page_break_at_paragraph_start_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+    ) -> Result<bool, HwpError> {
+        use crate::model::paragraph::ColumnBreakType;
+
+        let section = self.document.sections.get(section_idx).ok_or_else(|| {
+            HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
+        })?;
+        let para = section
+            .paragraphs
+            .get(para_idx)
+            .ok_or_else(|| HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", para_idx)))?;
+        let has_explicit_page = para.raw_break_type & 0x04 != 0
+            || (para.column_type == ColumnBreakType::Page && !para.page_break_synthesized);
+        if !has_explicit_page {
+            return Ok(false);
+        }
+
+        self.document.sections[section_idx].raw_stream = None;
+        let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
+        para.raw_break_type &= !0x04;
+        if !para.page_break_synthesized {
+            para.column_type = ColumnBreakType::from_raw_break_type(para.raw_break_type);
+        }
+
+        self.reflow_after_paragraph_break_change(section_idx, para_idx);
+        Ok(true)
+    }
+
+    fn reflow_after_paragraph_break_change(&mut self, section_idx: usize, para_idx: usize) {
         // [Task #2299] 리셋 판별용 — reflow 이전 저장 흐름 end 캡처.
         let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
             &self.document.sections[section_idx].paragraphs[para_idx],
@@ -6327,12 +6609,10 @@ impl DocumentCore {
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
-        // 구조 분할이 아니라 문단 자신의 속성 변경이다.
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: section_idx,
             para: para_idx,
         });
-        Ok(true)
     }
 
     /// CLI/MCP의 문단 앞 단 나눔 속성 설정. 사용자 분할 명령과 구분한다.
@@ -6369,25 +6649,7 @@ impl DocumentCore {
         } else {
             ColumnBreakType::Column
         };
-        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(para);
-        self.reflow_paragraph(section_idx, para_idx);
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            Some(para_idx..para_idx + 1),
-            stored_end_for_reset,
-            &self.styles,
-            self.dpi,
-            doc_hwp3_layout,
-        );
-        self.recompose_section(section_idx);
-        self.paginate_if_needed();
-        self.invalidate_page_tree_cache();
-        self.event_log.push(DocumentEvent::ParaFormatChanged {
-            section: section_idx,
-            para: para_idx,
-        });
+        self.reflow_after_paragraph_break_change(section_idx, para_idx);
         Ok(true)
     }
 
@@ -6526,6 +6788,15 @@ impl DocumentCore {
             return Err(HwpError::RenderError(format!(
                 "구역 인덱스 {} 범위 초과",
                 section_idx
+            )));
+        }
+
+        // HWP 단 정의는 단 수를 8비트로 저장한다. 더 큰 값은 저장할 때 잘려 다른 단 수가 된다.
+        if column_count > u16::from(u8::MAX) {
+            return Err(HwpError::RenderError(format!(
+                "단 수 {} 범위 초과 (최대 {})",
+                column_count,
+                u8::MAX
             )));
         }
 
@@ -6997,6 +7268,8 @@ impl DocumentCore {
         let mut new_para = cell_para.split_at_with(char_offset, restore_meta.is_none());
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
+        } else if let Some(id) = self.missing_outline_id(&new_para)? {
+            crate::document_core::hyperlink::set_paragraph_instance_id(&mut new_para, id);
         }
 
         // 새 문단을 셀/글상자에 삽입
@@ -8058,21 +8331,17 @@ impl DocumentCore {
         // 없는 문단(중첩 표 host·빈 문단)은 줄 0 = 문단 첫 유닛으로 매핑한다 —
         // 그런 문단의 유닛 서수는 `cell_units` 의 atom 유닛이 권위라 줄 매핑이
         // 필요 없다 (행 수준으로 강등하면 거대 셀에서 전 페이지가 후보로 남는다).
-        let line_target: Option<(usize, usize, bool)> = target.and_then(|(cpi, off)| {
+        let line_target: Option<(usize, usize)> = target.and_then(|(cpi, off)| {
             let para = cell.paragraphs.get(cpi)?;
             if para.line_segs.is_empty() {
-                return Some((cpi, 0, true));
+                return Some((cpi, 0));
             }
             let off16: usize = para.text.chars().take(off).map(char::len_utf16).sum();
             let li = para
                 .line_segs
                 .partition_point(|s| (s.text_start as usize) <= off16)
                 .saturating_sub(1);
-            let at_line_start = para
-                .line_segs
-                .get(li)
-                .is_some_and(|s| s.text_start as usize == off16);
-            Some((cpi, li, at_line_start))
+            Some((cpi, li))
         });
 
         if section_idx >= self.pagination.len() {
@@ -8127,7 +8396,9 @@ impl DocumentCore {
                                         end_cut,
                                         *is_block_split,
                                         *start_cut_is_block,
-                                        line_target,
+                                        // 다음 쪽 첫 글자 앞은 앞쪽 마지막 줄 끝과 같은 오프셋이다.
+                                        // 캐럿은 그 글자가 그려진 새 쪽에서 찾는다.
+                                        line_target.map(|(para, line)| (para, line, false)),
                                         &self.styles,
                                     );
                             }
@@ -8634,7 +8905,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         offset: usize,
         count: usize,
-    ) -> Result<(usize, usize, bool), HwpError> {
+    ) -> Result<(usize, usize, Option<usize>), HwpError> {
         let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
         let (start, after_control) = logical_to_text_offset(para, offset);
         let end = if count == 0 {
@@ -8642,7 +8913,135 @@ impl DocumentCore {
         } else {
             logical_to_text_offset(para, offset.saturating_add(count)).0
         };
-        Ok((start, end.saturating_sub(start), after_control))
+        Ok((
+            start,
+            end.saturating_sub(start),
+            after_control.then_some(offset),
+        ))
+    }
+
+    // Only a previously reflowed plain line in a horizontal, unsplit cell can
+    // keep its frame. A following cell paragraph might inherit a new origin.
+    fn plain_cell_line(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Option<&LineSeg> {
+        let &[(control, cell, 0)] = path else {
+            return None;
+        };
+        let section = self.document.sections.get(section_idx)?;
+        let Control::Table(table) = section
+            .paragraphs
+            .get(parent_para_idx)?
+            .controls
+            .get(control)?
+        else {
+            return None;
+        };
+        let cell = table.cells.get(cell)?;
+        let [para] = cell.paragraphs.as_slice() else {
+            return None;
+        };
+        let [row] = para.line_segs.as_slice() else {
+            return None;
+        };
+        if table.common.treat_as_char
+            || table.common.text_wrap != TextWrap::TopAndBottom
+            || table.caption.is_some()
+            // 한 쪽에 통째로 들어가는 한 줄 표에서는 제목 줄이 반복될 곳이 없다.
+            || (table.repeat_header && table.row_count > 1)
+            || cell.row_span != 1
+            || cell.text_direction != 0
+            || cell.line_wrap != 0
+            || !para.cell_lines_edited
+            || para.text.trim().is_empty()
+            || para.text.chars().any(char::is_control)
+            || !para.controls.is_empty()
+            || !para.field_ranges.is_empty()
+            || !para.orphan_field_ends.is_empty()
+            || !para.title_marks.is_empty()
+            || para.char_shapes.len() > 1
+        {
+            return None;
+        }
+        Some(row)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn page_for_editor_cell(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Option<(u32, LineSeg)> {
+        let section = self.document.sections.get(section_idx)?;
+        if self.batch_mode
+            || self.viewport_layout.is_some()
+            || self.pending_pagination_job.is_some()
+            || self.deferred_pagination_descriptor.is_some()
+            || self.dirty_sections.iter().any(|&dirty| dirty)
+            || section.raw_stream.is_some()
+            || section.section_def.cell_grid().is_some()
+            || self
+                .effective_layout_profile()
+                .legacy_hwp3_stored_geometry()
+            || self
+                .render_normalization
+                .sections
+                .get(section_idx)
+                .is_some_and(Option::is_some)
+        {
+            return None;
+        }
+        let row = self.plain_cell_line(section_idx, parent_para_idx, path)?;
+        let pages = self
+            .find_pages_for_paragraph(section_idx, parent_para_idx)
+            .ok()?;
+        let [page] = pages.as_slice() else {
+            return None;
+        };
+        let first = self.pagination[..section_idx]
+            .iter()
+            .map(|s| s.pages.len())
+            .sum::<usize>();
+        let content = self.pagination[section_idx]
+            .pages
+            .get((*page as usize).checked_sub(first)?)?;
+        let whole = content.column_contents.iter().any(|column| {
+            !column.endnote_flow
+                && column.items.iter().any(|item| {
+                    matches!(
+                        item, PageItem::Table { para_index, control_index }
+                        if *para_index == parent_para_idx && *control_index == path[0].0
+                    )
+                })
+        });
+        whole.then(|| (*page, row.clone()))
+    }
+
+    /// Native editor ranges are validated scalar offsets, with no inline
+    /// controls or paragraph breaks. Keep the same path reflow as before.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replace_text_in_editor_cell(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        offset: usize,
+        count: usize,
+        text: &str,
+    ) -> Result<Option<u32>, HwpError> {
+        let before = self.page_for_editor_cell(section_idx, parent_para_idx, path);
+        self.apply_cell_text_range(
+            section_idx,
+            parent_para_idx,
+            path,
+            (offset, count, None),
+            text,
+            before,
+        )
     }
 
     pub(crate) fn replace_text_in_cell_by_path(
@@ -8657,11 +9056,27 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
-        let (start, count, after_control) = if at_caret {
+        let range = if at_caret {
             self.cell_caret_text_range(section_idx, parent_para_idx, path, offset, count)?
         } else {
-            (offset, count, false)
+            (offset, count, None)
         };
+        self.apply_cell_text_range(section_idx, parent_para_idx, path, range, text, None)?;
+        Ok(super::super::helpers::json_ok_with(&format!(
+            "\"charOffset\":{}",
+            offset + text.chars().count()
+        )))
+    }
+
+    fn apply_cell_text_range(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        (start, count, after_offset): (usize, usize, Option<usize>),
+        text: &str,
+        local_page: Option<(u32, LineSeg)>,
+    ) -> Result<Option<u32>, HwpError> {
         let active = active_field_control(
             self.active_field.as_ref(),
             section_idx,
@@ -8671,27 +9086,12 @@ impl DocumentCore {
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         // 글을 지운 뒤 맞붙은 두 개체 사이에 다시 넣을 때도 원래의 개체 순서를 지킨다.
-        let next_control = if after_control && count == 0 && !text.is_empty() {
-            inline_control_at_caret(cell_para, offset)
-        } else {
-            None
-        };
-        if let Some(next) = next_control {
-            if cell_para.has_clickhere_field_range() {
-                // 같은 문단에 누름틀이 있어도 그 자리가 아닌 다른 빈 필드로 이동하지 않는다.
-                cell_para.replace_text_at_control_boundary(
-                    start,
-                    0,
-                    text,
-                    active,
-                    true,
-                    Some(next),
-                    false,
-                );
-            } else {
-                let passed = logical_to_text_slot(cell_para, offset).1;
-                cell_para.insert_text_between_objects(start, text, passed);
-            }
+        if count == 0
+            && !text.is_empty()
+            && after_offset.is_some_and(|offset| {
+                insert_between_cell_objects(cell_para, start, offset, text, active)
+            })
+        {
             cell_para.invalidate_layout_inputs();
         } else {
             replace_paragraph_text(
@@ -8700,7 +9100,7 @@ impl DocumentCore {
                 count,
                 text,
                 active,
-                after_control,
+                after_offset.is_some(),
                 before_floats,
             );
         }
@@ -8719,10 +9119,20 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
 
-        // 최내곽 실제 셀 폭으로 위에서 reflow한 뒤 section pagination을 갱신한다.
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
+        let page = local_page.and_then(|(page, old_row)| {
+            (self.plain_cell_line(section_idx, parent_para_idx, path)? == &old_row).then_some(page)
+        });
+        if let Some(page) = page {
+            // Layout caches also hold text-dependent single-line overflow
+            // decisions keyed by paragraph address. The frame alone is reusable.
+            self.layout_engine.clear_layout_caches();
+            self.invalidate_render_normalization_section(section_idx);
+            self.invalidate_page_tree_cache_page(page);
+        } else {
+            self.mark_section_dirty(section_idx);
+            self.paginate_if_needed();
+        }
 
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
@@ -8730,10 +9140,7 @@ impl DocumentCore {
             ctrl: outer_ctrl,
             cell: path[0].1,
         });
-        Ok(super::super::helpers::json_ok_with(&format!(
-            "\"charOffset\":{}",
-            offset + text.chars().count()
-        )))
+        Ok(page)
     }
 
     /// 연속한 셀 문단만 들어낸다. 이웃 문단의 스타일·개체·문단 나눔은 그대로 둔다.
@@ -8802,11 +9209,62 @@ impl DocumentCore {
         end_para: usize,
         end_offset: usize,
     ) -> Result<String, HwpError> {
+        self.delete_cell_range_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_para,
+            start_offset,
+            end_para,
+            end_offset,
+            false,
+        )
+    }
+
+    /// 셀 선택의 논리 캐럿 범위를 지운다. 기존 글자 축 API와 함께 유지한다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn delete_range_in_cell_by_path_logical_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_para: usize,
+        start_offset: usize,
+        end_para: usize,
+        end_offset: usize,
+    ) -> Result<String, HwpError> {
+        self.delete_cell_range_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            start_para,
+            start_offset,
+            end_para,
+            end_offset,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn delete_cell_range_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_para: usize,
+        start_offset: usize,
+        end_para: usize,
+        end_offset: usize,
+        logical: bool,
+    ) -> Result<String, HwpError> {
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-        let Some(renumber) =
+        let changed = if logical {
+            delete_cell_range_logical(paragraphs, start_para, start_offset, end_para, end_offset)?
+        } else {
             delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset)?
-        else {
+        };
+        let Some(renumber) = changed else {
             return Ok(super::super::helpers::json_ok_with(&format!(
                 "\"paraIdx\":{},\"charOffset\":{}",
                 start_para, start_offset
@@ -8884,6 +9342,31 @@ impl DocumentCore {
             .map(|seg| seg.vertical_pos);
         let start = logical_boundary(&paragraphs[start_para], start_logical);
         let end = logical_boundary(&paragraphs[end_para], end_logical);
+        let links = if start_para == end_para
+            && end_logical - start_logical > end.0.saturating_sub(start.0)
+        {
+            crossed_cell_links(&paragraphs[start_para], start_logical, end_logical)
+        } else {
+            Vec::new()
+        };
+        let paragraphs = if links.is_empty() {
+            paragraphs
+        } else {
+            let mut candidate = paragraphs[start_para].clone();
+            let mut target = HyperlinkTarget {
+                section: section_idx,
+                para: parent_para_idx,
+                cell_path: path.to_vec(),
+            };
+            if let Some(last) = target.cell_path.last_mut() {
+                last.2 = start_para;
+            }
+            self.unwrap_cell_links_for_edit(&target, &mut candidate, &links)?;
+            let paragraphs =
+                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
+            paragraphs[start_para] = candidate;
+            paragraphs
+        };
         let removed = delete_logical_cell_range(
             paragraphs,
             start_para,
@@ -8965,6 +9448,8 @@ impl DocumentCore {
         };
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
+        } else if let Some(id) = self.missing_outline_id(&new_para)? {
+            crate::document_core::hyperlink::set_paragraph_instance_id(&mut new_para, id);
         }
         self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?
             .insert(cell_para_idx + 1, new_para);

@@ -24,6 +24,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 enum ZOrderControlKind {
     #[default]
     Shape,
+    Picture,
     Equation,
 }
 
@@ -44,6 +45,7 @@ impl ZOrderControlKind {
     fn matches(self, control: &Control) -> bool {
         match (self, control) {
             (Self::Shape, Control::Shape(_)) => true,
+            (Self::Picture, Control::Picture(picture)) => !picture.common.treat_as_char,
             (Self::Equation, Control::Equation(equation)) => !equation.common.treat_as_char,
             _ => false,
         }
@@ -136,7 +138,7 @@ impl DocumentCore {
     fn format_shape_caption_props_json(shape: &ShapeObject) -> String {
         let caption = Self::shape_caption_ref(shape);
         format!(
-            ",\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{}",
+            ",\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{},\"captionSingleLine\":{}",
             caption.is_some(),
             caption.map_or("Bottom", |cap| match cap.direction {
                 CaptionDirection::Left => "Left",
@@ -153,6 +155,7 @@ impl DocumentCore {
             caption.map_or(0i16, |cap| cap.spacing),
             caption.map_or(0u32, |cap| cap.max_width),
             caption.map_or(false, |cap| cap.include_margin),
+            caption.is_some_and(|cap| cap.line_wrap == 1),
         )
     }
 
@@ -166,8 +169,9 @@ impl DocumentCore {
             return Self::clear_shape_caption(shape);
         }
 
-        let default_max_width = shape.common().width;
+        let default_max_width = shape.common().stored_dimensions(shape.shape_attr()).0;
         let ole = matches!(shape, ShapeObject::Ole(_));
+        let numbering = shape.common().numbering_type;
         let mut created = false;
         {
             let caption_slot = Self::shape_caption_mut(shape);
@@ -181,14 +185,12 @@ impl DocumentCore {
                 };
                 // 한컴 12.30에서 그리기 개체 캡션은 그림 캡션처럼 번호 뒤에 마침표가 없다("그림 N").
                 // OLE 개체는 HWP 그림 번호 뒤 마침표를 지킨다.
-                let auto_number = crate::model::control::AutoNumber {
-                    number_type: crate::model::control::AutoNumberType::Picture,
-                    suffix_char: if ole { '.' } else { '\0' },
-                    ..Default::default()
-                };
-                // 한컴 그림/OLE 캡션은 AutoNumber 앞에 "그림" 접두어를 함께 표시한다.
-                let para = Paragraph::new_auto_number_caption("그림 ", auto_number);
-                caption.paragraphs.push(para);
+                caption
+                    .paragraphs
+                    .push(super::common::new_caption_paragraph(
+                        numbering,
+                        if ole { '.' } else { '\0' },
+                    ));
                 *caption_slot = Some(caption);
                 created = true;
             }
@@ -217,6 +219,9 @@ impl DocumentCore {
                 }
                 if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
                     caption.include_margin = v;
+                }
+                if let Some(v) = json_bool(props_json, "captionSingleLine") {
+                    caption.line_wrap = u8::from(v);
                 }
             }
         }
@@ -492,7 +497,7 @@ impl DocumentCore {
         control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
-        use crate::document_core::helpers::{json_bool, json_i32, json_str};
+        use crate::document_core::helpers::{json_bool, json_i16, json_i32, json_str, json_u8};
 
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
@@ -514,12 +519,15 @@ impl DocumentCore {
             .map(|(_, _, height)| height as u32);
         let shape = self.resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)?;
         let skew = validated_skew(shape, props_json)?;
-        let caption_width_before = shape_caption_text_width(shape);
+        let caption_width_before = shape_caption_layout(shape);
         let text_frames = text_frames(shape);
 
         // [#8399] 어울림 배제 밴드 지문 — 그림 속성 편집(#6204)과 같은 재투영 판정.
         let band_geometry_before = super::picture::picture_band_geometry(shape.common());
         // [#6740] 변환 파생 상태 무효화 판정용 — 어떤 대입보다 먼저 잰다.
+        let size_before =
+            super::common::ObjectFrame::read(shape.common(), shape.shape_attr(), props_json);
+        size_before.apply(shape.common_mut());
         let transform_before =
             super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
 
@@ -543,7 +551,16 @@ impl DocumentCore {
             .map(|w| super::clamp_degenerate_size(w, width_before, restore_stored_zero));
         let new_h = crate::document_core::helpers::json_u32(props_json, "height")
             .map(|h| super::clamp_degenerate_size(h, height_before, restore_stored_zero));
+        let previous_numbering = c.numbering_type;
         Self::apply_common_obj_attr_from_json(c, props_json);
+        let numbering = c.numbering_type;
+        if numbering != previous_numbering {
+            super::common::sync_caption_number(
+                Self::shape_caption_mut(shape).as_mut(),
+                previous_numbering,
+                numbering,
+            );
+        }
 
         // ShapeComponentAttr 크기/회전/채우기 동기화
         if let Some(d) = shape.drawing_mut() {
@@ -578,8 +595,8 @@ impl DocumentCore {
             }
 
             // 회전/기울임
-            if let Some(v) = json_i32(props_json, "rotationAngle") {
-                d.shape_attr.rotation_angle = v as i16;
+            if let Some(v) = json_i16(props_json, "rotationAngle") {
+                d.shape_attr.rotation_angle = v;
             }
             // 대칭(flip)
             if let Some(v) = json_bool(props_json, "horzFlip") {
@@ -687,30 +704,30 @@ impl DocumentCore {
                     });
                 solid.pattern_type = v;
             }
-            if let Some(v) = json_i32(props_json, "fillAlpha") {
-                d.fill.alpha = v as u8;
+            if let Some(v) = json_u8(props_json, "fillAlpha") {
+                d.fill.alpha = v;
             }
 
             // 채우기 (그라디언트)
-            if let Some(v) = json_i32(props_json, "gradientType") {
+            if let Some(v) = json_i16(props_json, "gradientType") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.gradient_type = v as i16;
+                grad.gradient_type = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientAngle") {
+            if let Some(v) = json_i16(props_json, "gradientAngle") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.angle = v as i16;
+                grad.angle = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientCenterX") {
+            if let Some(v) = json_i16(props_json, "gradientCenterX") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.center_x = v as i16;
+                grad.center_x = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientCenterY") {
+            if let Some(v) = json_i16(props_json, "gradientCenterY") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.center_y = v as i16;
+                grad.center_y = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientBlur") {
+            if let Some(v) = json_i16(props_json, "gradientBlur") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.blur = v as i16;
+                grad.blur = v;
             }
             apply_gradient_stops(&mut d.fill, props_json);
             // 채우기 (그림) — 같은 문서의 그림 번호만 받는다.
@@ -735,17 +752,17 @@ impl DocumentCore {
 
             // TextBox 속성 업데이트
             if let Some(ref mut tb) = d.text_box {
-                if let Some(v) = json_i32(props_json, "tbMarginLeft") {
-                    tb.margin_left = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginLeft") {
+                    tb.margin_left = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginRight") {
-                    tb.margin_right = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginRight") {
+                    tb.margin_right = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginTop") {
-                    tb.margin_top = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginTop") {
+                    tb.margin_top = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginBottom") {
-                    tb.margin_bottom = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginBottom") {
+                    tb.margin_bottom = v;
                 }
                 if let Some(v) = json_str(props_json, "tbVerticalAlign") {
                     tb.vertical_align = match v.as_str() {
@@ -761,8 +778,8 @@ impl DocumentCore {
 
         // Rectangle 곡률
         if let crate::model::shape::ShapeObject::Rectangle(ref mut rect) = shape {
-            if let Some(v) = crate::document_core::helpers::json_i32(props_json, "roundRate") {
-                rect.round_rate = v as u8;
+            if let Some(v) = crate::document_core::helpers::json_u8(props_json, "roundRate") {
+                rect.round_rate = v;
             }
         }
         // 타원 → 호·부채꼴·활(한컴 다각형 편집·개체 속성 호 테두리)
@@ -781,13 +798,6 @@ impl DocumentCore {
         let scaled = group_geometry::finish_top_level_edit(shape, transform_before);
 
         let caption_changed = Self::apply_shape_caption_props(shape, props_json);
-        reflow_shape_caption_if_width_changed(
-            shape,
-            caption_width_before,
-            &caption_styles,
-            dpi,
-            hwp3_layout,
-        );
 
         // 묶음 크기 바꾸기: original은 두고 current와 자손 행렬에 배율을 합성한다(한컴 12.30).
         if let crate::model::shape::ShapeObject::Group(ref mut group) = shape {
@@ -799,9 +809,23 @@ impl DocumentCore {
         }
         apply_skew(shape, skew);
         group_geometry::apply_edges(shape, props_json);
+        size_before.store(
+            shape.common_mut(),
+            crate::document_core::helpers::json_u32(props_json, "widthRatio"),
+            crate::document_core::helpers::json_u32(props_json, "heightRatio"),
+        );
+        reflow_shape_caption_if_width_changed(
+            shape,
+            caption_width_before,
+            &caption_styles,
+            dpi,
+            hwp3_layout,
+        );
         let rewrap = changed_text_frames(&text_frames, shape);
 
-        if caption_changed {
+        if caption_changed
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
+        {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
 
@@ -998,10 +1022,13 @@ impl DocumentCore {
         styles: &ResolvedStyleSet,
         dpi: f64,
     ) -> Result<(bool, Vec<usize>), HwpError> {
-        use crate::document_core::helpers::{json_bool, json_i32, json_str};
+        use crate::document_core::helpers::{json_bool, json_i16, json_i32, json_str, json_u8};
 
         let skew = validated_skew(shape, props_json)?;
         // [#6740] 변환 파생 상태 무효화 판정용 — 어떤 대입보다 먼저 잰다.
+        let size_before =
+            super::common::ObjectFrame::read(shape.common(), shape.shape_attr(), props_json);
+        size_before.apply(shape.common_mut());
         let transform_before =
             super::common::shape_transform_fingerprint(shape.common(), shape.shape_attr());
 
@@ -1021,7 +1048,16 @@ impl DocumentCore {
             .map(|w| super::clamp_degenerate_size(w, width_before, restore_stored_zero));
         let new_h = crate::document_core::helpers::json_u32(props_json, "height")
             .map(|h| super::clamp_degenerate_size(h, height_before, restore_stored_zero));
+        let previous_numbering = c.numbering_type;
         Self::apply_common_obj_attr_from_json(c, props_json);
+        let numbering = c.numbering_type;
+        if numbering != previous_numbering {
+            super::common::sync_caption_number(
+                Self::shape_caption_mut(shape).as_mut(),
+                previous_numbering,
+                numbering,
+            );
+        }
 
         if let Some(d) = shape.drawing_mut() {
             // [#6806] 본문 경로와 동형 — 값이 바뀔 때만 `current_*` 만 따라간다.
@@ -1043,8 +1079,8 @@ impl DocumentCore {
                     angle,
                 );
             }
-            if let Some(v) = json_i32(props_json, "rotationAngle") {
-                d.shape_attr.rotation_angle = v as i16;
+            if let Some(v) = json_i16(props_json, "rotationAngle") {
+                d.shape_attr.rotation_angle = v;
             }
             if let Some(v) = json_bool(props_json, "horzFlip") {
                 d.shape_attr.horz_flip = v;
@@ -1146,28 +1182,28 @@ impl DocumentCore {
                     });
                 solid.pattern_type = v;
             }
-            if let Some(v) = json_i32(props_json, "fillAlpha") {
-                d.fill.alpha = v as u8;
+            if let Some(v) = json_u8(props_json, "fillAlpha") {
+                d.fill.alpha = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientType") {
+            if let Some(v) = json_i16(props_json, "gradientType") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.gradient_type = v as i16;
+                grad.gradient_type = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientAngle") {
+            if let Some(v) = json_i16(props_json, "gradientAngle") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.angle = v as i16;
+                grad.angle = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientCenterX") {
+            if let Some(v) = json_i16(props_json, "gradientCenterX") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.center_x = v as i16;
+                grad.center_x = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientCenterY") {
+            if let Some(v) = json_i16(props_json, "gradientCenterY") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.center_y = v as i16;
+                grad.center_y = v;
             }
-            if let Some(v) = json_i32(props_json, "gradientBlur") {
+            if let Some(v) = json_i16(props_json, "gradientBlur") {
                 let grad = d.fill.gradient.get_or_insert_with(Default::default);
-                grad.blur = v as i16;
+                grad.blur = v;
             }
             apply_gradient_stops(&mut d.fill, props_json);
             // 채우기 (그림) — 같은 문서의 그림 번호만 받는다.
@@ -1188,17 +1224,17 @@ impl DocumentCore {
                 d.shadow_alpha = v.clamp(0, 255) as u8;
             }
             if let Some(ref mut tb) = d.text_box {
-                if let Some(v) = json_i32(props_json, "tbMarginLeft") {
-                    tb.margin_left = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginLeft") {
+                    tb.margin_left = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginRight") {
-                    tb.margin_right = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginRight") {
+                    tb.margin_right = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginTop") {
-                    tb.margin_top = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginTop") {
+                    tb.margin_top = v;
                 }
-                if let Some(v) = json_i32(props_json, "tbMarginBottom") {
-                    tb.margin_bottom = v as i16;
+                if let Some(v) = json_i16(props_json, "tbMarginBottom") {
+                    tb.margin_bottom = v;
                 }
                 if let Some(v) = json_str(props_json, "tbVerticalAlign") {
                     tb.vertical_align = match v.as_str() {
@@ -1213,8 +1249,8 @@ impl DocumentCore {
         }
 
         if let crate::model::shape::ShapeObject::Rectangle(ref mut rect) = shape {
-            if let Some(v) = crate::document_core::helpers::json_i32(props_json, "roundRate") {
-                rect.round_rate = v as u8;
+            if let Some(v) = crate::document_core::helpers::json_u8(props_json, "roundRate") {
+                rect.round_rate = v;
             }
         }
 
@@ -1230,6 +1266,11 @@ impl DocumentCore {
         }
         apply_skew(shape, skew);
         group_geometry::apply_edges(shape, props_json);
+        size_before.store(
+            shape.common_mut(),
+            crate::document_core::helpers::json_u32(props_json, "widthRatio"),
+            crate::document_core::helpers::json_u32(props_json, "heightRatio"),
+        );
         Ok((caption_changed, changed_text_frames(&text_frames, shape)))
     }
     /// 글상자(Shape) 삭제 (네이티브).
@@ -1359,7 +1400,7 @@ impl DocumentCore {
             shape_type,
             (line_flip_x, line_flip_y),
             polygon_points,
-        );
+        )?;
 
         let stored_end_before = crate::renderer::composer::paragraph_flow_end(
             &self.document.sections[section_idx].paragraphs[para_idx],
@@ -1471,7 +1512,7 @@ impl DocumentCore {
             shape_type,
             line_flips,
             polygon_points,
-        );
+        )?;
         if let (crate::model::shape::ShapeObject::Curve(curve), Some(types)) =
             (&mut shape_obj, segment_types)
         {
@@ -1515,7 +1556,7 @@ impl DocumentCore {
         shape_type: &str,
         (line_flip_x, line_flip_y): (bool, bool),
         polygon_points: &[crate::model::Point],
-    ) -> crate::model::shape::ShapeObject {
+    ) -> Result<crate::model::shape::ShapeObject, HwpError> {
         use crate::model::paragraph::{CharShapeRef, LineSeg};
         use crate::model::shape::*;
         use crate::model::style::{Fill, ShapeBorderLine};
@@ -1587,6 +1628,13 @@ impl DocumentCore {
 
         // ctrl_id 결정
         let is_connector = shape_type.starts_with("connector-");
+        // 한컴은 원본·현재·공통 크기의 0축을 가진 선을 인쇄에서 누락할 수 있다.
+        // 선 끝점은 요청된 0축 그대로 유지하고 저장 프레임만 최소 1HU로 둔다.
+        let (stored_width, stored_height) = if shape_type == "line" || is_connector {
+            (width.max(1), height.max(1))
+        } else {
+            (width, height)
+        };
         let ctrl_id: u32 = match shape_type {
             "line"
             | "connector-straight"
@@ -1608,28 +1656,20 @@ impl DocumentCore {
             _ => 0x24726563,         // '$rec' (rectangle, textbox)
         };
 
-        // instance_id 생성: 고유 해시 (z_order 기반 + 위치/크기)
-        let instance_id: u32 = {
-            let mut h: u32 = 0x7de30000;
-            h = h.wrapping_add(new_z_order as u32 * 0x100);
-            h = h.wrapping_add(horz_offset.wrapping_mul(3));
-            h = h.wrapping_add(vert_offset.wrapping_mul(7));
-            h = h.wrapping_add(width);
-            h = h.wrapping_add(height.wrapping_mul(0x1b));
-            h |= 0x40000000; // bit30 설정 (한컴 호환)
-            if h == 0 {
-                h = 0x7de34b69;
-            }
-            h
-        };
-
+        let instance_id = self.next_instance_id()?;
         let mut common = CommonObjAttr {
             ctrl_id,
             attr,
+            // 새 도형의 번호 종류도 한컴 기본 속성의 그림 번호 비트와 일치시킨다.
+            numbering_type: if shape_type == "para-band" || shape_type == "line" || is_connector {
+                ObjectNumberingType::None
+            } else {
+                ObjectNumberingType::from_hwp5_attr(attr)
+            },
             vertical_offset: vert_offset,
             horizontal_offset: horz_offset,
-            width,
-            height,
+            width: stored_width,
+            height: stored_height,
             z_order: new_z_order,
             instance_id,
             margin: if shape_type == "textbox" {
@@ -1685,10 +1725,10 @@ impl DocumentCore {
             shape_attr: ShapeComponentAttr {
                 ctrl_id,
                 is_two_ctrl_id: true,
-                original_width: width,
-                original_height: height,
-                current_width: width,
-                current_height: height,
+                original_width: stored_width,
+                original_height: stored_height,
+                current_width: stored_width,
+                current_height: stored_height,
                 local_file_version: 1,
                 flip: 0x00080000, // 한컴 기본값
                 rotation_center: crate::model::Point {
@@ -1767,7 +1807,7 @@ impl DocumentCore {
             }
         }
 
-        match shape_type {
+        Ok(match shape_type {
             "line"
             | "connector-straight"
             | "connector-stroke"
@@ -1920,7 +1960,7 @@ impl DocumentCore {
                 y_coords: [0, 0, h_i, h_i],
                 text_art: None,
             }),
-        }
+        })
     }
     /// 실제 편집 쪽에서 같은 표시 층의 부동 수식과 도형을 찾는다.
     fn floating_equation_order_group(
@@ -2399,6 +2439,7 @@ impl DocumentCore {
             let control = &mut section.paragraphs[ppi as usize].controls[ci as usize];
             let common = match control {
                 Control::Shape(shape) => shape.common_mut(),
+                Control::Picture(picture) => &mut picture.common,
                 Control::Equation(equation) => &mut equation.common,
                 _ => unreachable!("개체 주소와 종류를 먼저 검증함"),
             };
@@ -2652,13 +2693,13 @@ impl DocumentCore {
             }
         }
         sa.raw_rendering = raw;
-        // 회전·크기 행렬은 이동 성분이 없으므로 합성 = [rot × sca | (tx, ty)]
+        // 저장 행렬과 같은 순서로 이동 × 회전 × 배율을 합성한다. 독립 그림의 회전에는 이동 성분도 있다.
         sa.render_sx = rot[0] * sca[0] + rot[1] * sca[3];
         sa.render_b = rot[0] * sca[1] + rot[1] * sca[4];
         sa.render_c = rot[3] * sca[0] + rot[4] * sca[3];
         sa.render_sy = rot[3] * sca[1] + rot[4] * sca[4];
-        sa.render_tx = tx;
-        sa.render_ty = ty;
+        sa.render_tx = tx + rot[2] + rot[0] * sca[2] + rot[1] * sca[5];
+        sa.render_ty = ty + rot[5] + rot[3] * sca[2] + rot[4] * sca[5];
     }
 
     /// 최상위 개체를 묶음 로컬 상자 (x, y)로 옮긴다. 최상위에서는 틀 중심에 현재 크기로
@@ -3939,40 +3980,49 @@ fn apply_ellipse_arc(ellipse: &mut crate::model::shape::EllipseShape, props_json
 }
 
 /// 도형 캡션 글 폭. 캡션이 없으면 None이다.
-pub(crate) fn shape_caption_text_width(shape: &ShapeObject) -> Option<u32> {
+pub(crate) fn shape_caption_layout(shape: &ShapeObject) -> Option<super::common::CaptionLayout> {
     let common = shape.common();
-    DocumentCore::shape_caption_ref(shape)
-        .map(|caption| caption.text_width(common.width, &common.margin))
+    DocumentCore::shape_caption_ref(shape).map(|caption| {
+        (
+            caption.text_width(
+                common.stored_dimensions(shape.shape_attr()).0,
+                &common.margin,
+            ),
+            caption.line_wrap,
+            common.numbering_type,
+        )
+    })
 }
 
 /// 속성 변경으로 도형 캡션 글 폭이 바뀌었으면(새 캡션 포함) 캡션 글을 새 폭으로 다시 줄 나눈다.
 /// 한/글 개체 속성의 가로·세로 기울이기 각도 한계(도).
 pub(crate) const MAX_SKEW_DEGREES: i32 = 89;
 
-/// 저장 행렬에서 읽은 가로·세로 기울이기(도). 회전·대칭이 있거나 행렬이 없으면 0이다.
+/// 저장 행렬의 회전을 먼저 풀고 각 축의 대칭을 풀어 기울이기 각도를 읽는다.
 pub(crate) fn skew_degrees(sa: &crate::model::shape::ShapeComponentAttr) -> (f64, f64) {
-    if sa.rotation_angle.rem_euclid(360) != 0
-        || sa.horz_flip
-        || sa.vert_flip
-        || sa.raw_rendering.is_empty()
-        || sa.render_sx <= 0.0
-        || sa.render_sy <= 0.0
-    {
+    if sa.raw_rendering.is_empty() || (sa.rotation_angle.rem_euclid(360) != 0 && !sa.is_sheared()) {
+        return (0.0, 0.0);
+    }
+    let ([sx, b, _, c, sy, _], _) = crate::model::shape::turned_text_box::scale_and_rotation(
+        sa,
+        [sa.render_sx, sa.render_b, sa.render_c, sa.render_sy],
+    );
+    if sx.abs() < 1e-9 || sy.abs() < 1e-9 {
         return (0.0, 0.0);
     }
     let degrees = |shear: f64| ((-shear).atan().to_degrees() * 100.0).round() / 100.0 + 0.0;
     (
-        degrees(sa.render_b / sa.render_sy),
-        degrees(sa.render_c / sa.render_sx),
+        degrees(b * sx.signum() / sy.abs()),
+        degrees(c * sy.signum() / sx.abs()),
     )
 }
 
-/// 다른 속성을 쓰기 전에 요청 전체에서 최종 회전·대칭과 기울이기가 양립하는지 확인한다.
+/// 다른 속성을 쓰기 전에 기울일 수 있는 개체인지, 각도가 범위 안인지 확인한다.
 fn validated_skew(
     shape: &ShapeObject,
     props: &str,
 ) -> Result<(Option<i32>, Option<i32>), HwpError> {
-    use crate::document_core::helpers::{json_bool, json_i32};
+    use crate::document_core::helpers::json_i32;
 
     let axes = (json_i32(props, "skewX"), json_i32(props, "skewY"));
     if axes == (None, None) {
@@ -4003,22 +4053,12 @@ fn validated_skew(
             "기울이기는 -{MAX_SKEW_DEGREES}~{MAX_SKEW_DEGREES}도까지입니다"
         )));
     }
-    let rotation = json_i32(props, "rotationAngle").map_or(sa.rotation_angle, |value| value as i16);
-    if requested != (0.0, 0.0)
-        && (rotation.rem_euclid(360) != 0
-            || json_bool(props, "horzFlip").unwrap_or(sa.horz_flip)
-            || json_bool(props, "vertFlip").unwrap_or(sa.vert_flip))
-    {
-        return Err(HwpError::refusal(
-            "회전하거나 뒤집은 개체는 기울일 수 없습니다",
-        ));
-    }
     Ok(axes)
 }
 
 /// `skewX`·`skewY`(도)를 한/글 12.30처럼 저장 행렬에 넣는다. 배율 행렬에 -tan 전단을 두고,
 /// 이동 행렬과 개체 offset을 기울인 모양의 외접 상자 왼쪽 위로, 개체 크기를 외접 상자로 맞춘다.
-/// 개체 위치(가로·세로 offset)는 그대로 둔다. 회전·대칭한 도형은 기울이지 않는다.
+/// 개체 위치(가로·세로 offset)는 그대로 둔다. 회전·대칭한 도형은 개체 축에서 기울인 뒤 제 방향으로 돌린다.
 /// 조회 결과를 그대로 되먹인 같은 값(직선·묶음의 0 포함)은 아무것도 바꾸지 않는다.
 fn apply_skew(shape: &mut ShapeObject, axes: (Option<i32>, Option<i32>)) {
     if axes == (None, None) {
@@ -4051,6 +4091,24 @@ fn apply_skew(shape: &mut ShapeObject, axes: (Option<i32>, Option<i32>)) {
     let (tan_x, tan_y) = (x.to_radians().tan(), y.to_radians().tan());
     // 원래 좌표 → 기울인 좌표: x' = sx·x − tanX·sy·y, y' = −tanY·sx·x + sy·y
     let (b, c) = (-tan_x * sy, -tan_y * sx);
+    if sa.rotation_angle.rem_euclid(360) != 0 || sa.horz_flip || sa.vert_flip {
+        let fx = if sa.horz_flip { -1.0 } else { 1.0 };
+        let fy = if sa.vert_flip { -1.0 } else { 1.0 };
+        let (sin, cos) = f64::from(sa.rotation_angle).to_radians().sin_cos();
+        let (a, b, c, d) = (sx * fx, b * fx, c * fy, sy * fy);
+        let matrix = [
+            cos * a - sin * c,
+            cos * b - sin * d,
+            sin * a + cos * c,
+            sin * b + cos * d,
+        ];
+        group_geometry::set_outline(shape, original, matrix, true);
+        // 기울일 때는 회전 역행렬의 소수 오차로 로컬 치수가 한 단위씩 줄지 않게 한다.
+        let sa = shape.shape_attr_mut();
+        sa.current_width = current.0 as u32;
+        sa.current_height = current.1 as u32;
+        return;
+    }
     let corners = [(0.0, 0.0), (original.0, 0.0), (0.0, original.1), original]
         .map(|(px, py)| (sx * px + b * py, c * px + sy * py));
     let min_x = corners.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
@@ -4085,13 +4143,13 @@ fn apply_skew(shape: &mut ShapeObject, axes: (Option<i32>, Option<i32>)) {
 
 pub(crate) fn reflow_shape_caption_if_width_changed(
     shape: &mut ShapeObject,
-    before: Option<u32>,
+    before: Option<super::common::CaptionLayout>,
     styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     dpi: f64,
     is_hwp3_variant: bool,
 ) {
-    let after = shape_caption_text_width(shape);
-    if let (Some(width), Some(caption)) = (
+    let after = shape_caption_layout(shape);
+    if let (Some((width, _, _)), Some(caption)) = (
         after.filter(|_| after != before),
         DocumentCore::shape_caption_mut(shape).as_mut(),
     ) {

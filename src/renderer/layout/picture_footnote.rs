@@ -1,6 +1,8 @@
 //! 그림/캡션 레이아웃 + 각주 영역 레이아웃
 
-use super::super::composer::{compose_paragraph, ComposedLine, ComposedParagraph};
+use super::super::composer::{
+    caption_table_lead_hu, compose_paragraph, ComposedLine, ComposedParagraph,
+};
 use super::super::page_layout::LayoutRect;
 use super::super::pagination::{FootnoteFragment, FootnoteRef, FootnoteSource};
 use super::super::render_tree::*;
@@ -37,6 +39,9 @@ enum FootnoteParagraphRoute {
 }
 
 struct FootnoteBlockTableFrame<'a> {
+    control_index: usize,
+    has_text: bool,
+    text_above: bool,
     table: &'a crate::model::table::Table,
     measured: crate::renderer::height_measurer::MeasuredTable,
     top_offset: f64,
@@ -51,6 +56,25 @@ struct FootnoteParagraphPlacement<'a> {
     route: FootnoteParagraphRoute,
     spacing: ParagraphVerticalSpacing,
     block_table: Option<FootnoteBlockTableFrame<'a>>,
+}
+
+impl FootnoteParagraphPlacement<'_> {
+    /// 각주 글줄이 표 위에 들어가면 그 자리에 두고, 걸리면 표 아래로 민다.
+    fn text_lead(&self, para: &Paragraph, dpi: f64) -> Option<f64> {
+        self.block_table
+            .as_ref()
+            .filter(|block| block.has_text)
+            .map(|block| if block.text_above { 0.0 } else { block.advance })
+            .or_else(|| super::note_floats::note_topbottom_lead_px(para, dpi))
+    }
+
+    /// 글을 먼저 그려도 뒤 문단이나 다음 각주는 표 아래에서 시작한다.
+    fn table_floor(&self, top: f64) -> f64 {
+        self.block_table
+            .as_ref()
+            .filter(|block| block.text_above)
+            .map_or(f64::MIN, |block| top + block.advance)
+    }
 }
 
 struct FootnoteLineMetrics {
@@ -102,13 +126,76 @@ pub(super) fn emitted_text_line_top(
     })
 }
 
+/// #8480 각주 자동 번호 슬롯의 공백 한 칸으로는 실제 번호·장식의 폭을 잴 수 없다.
+/// 첫 제어의 원문 구간 안에서만 표시 문자열을 펼쳐 재조판하고, 동일한 물리 줄의
+/// 문자 경계만 가져온다. 원본 자동 번호와 세로 메트릭은 조합·출력에 그대로 넘긴다.
+fn project_numbered_note(
+    para: &Paragraph,
+    content_width_px: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<Paragraph> {
+    let [Control::AutoNumber(auto)] = para.controls.as_slice() else {
+        return None;
+    };
+    if !styles.hangul2024_layout
+        || styles.word_compat_target
+        || para.line_segs.len() < 2
+        || auto.assigned_number == 0
+        || para.text.contains(['\n', '\r', '\t'])
+        || crate::renderer::composer::stored_rows_cross_physical_frame(para)
+    {
+        return None;
+    }
+    let (number, _) = stored_footnote_number_prefix(para, auto.assigned_number)?;
+    let end = *para.char_offsets.get(1)?;
+    if number.is_empty() || number.encode_utf16().count() > end as usize {
+        return None;
+    }
+    let style = styles.para_styles.get(para.para_shape_id as usize)?;
+    let width = content_width_px - style.margin_left - style.margin_right;
+    if !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let mut shadow = para.clone();
+    shadow.text.replace_range(..1, &number);
+    let offsets = number.chars().scan(0u32, |pos, ch| {
+        let start = *pos;
+        *pos += ch.len_utf16() as u32;
+        Some(start)
+    });
+    shadow.char_offsets.splice(..1, offsets);
+    shadow.controls.clear();
+    crate::renderer::composer::reflow_line_segs(
+        &mut shadow,
+        crate::renderer::composer::ParagraphBox::content_width_px(width, dpi),
+        styles,
+        dpi,
+    );
+    if shadow.line_segs.len() != para.line_segs.len()
+        || shadow.line_segs[1].text_start < end
+        || shadow
+            .line_segs
+            .iter()
+            .zip(&para.line_segs)
+            .all(|(fresh, stored)| fresh.text_start == stored.text_start)
+    {
+        return None;
+    }
+    let mut projected = para.clone();
+    for (line, fresh) in projected.line_segs.iter_mut().zip(shadow.line_segs) {
+        line.text_start = fresh.text_start;
+    }
+    Some(projected)
+}
+
 /// [#6034] 저장 LINE_SEG 가 없는 각주 문단은 45자 고정 휴리스틱(compose_lines
 /// 폴백) 대신 **각주 영역 폭**으로 재조판해 compose 한다. 한글 6.x 대 저장본은
 /// 각주 문단에 LINE_SEG 를 저장하지 않는데, 폴백 폭과 실제 영역 폭의 차가 각주
 /// 블록을 부풀려(2912735: rhwp 15줄 vs 한글 9줄) bottom-anchor 인 영역 상단이
 /// 본문 마지막 줄 위로 올라가 구분선이 글줄을 관통했다. 편집 경로
-/// (footnote_ops)의 reflow 계약과 같은 상자를 쓴다. LINE_SEG 가 있으면 종전
-/// 그대로 통과한다.
+/// (footnote_ops)의 reflow 계약과 같은 상자를 쓴다. 저장 줄은 자동 번호의 실제 전진을
+/// 확인한 경우에만 문자 경계를 갱신한다.
 fn compose_footnote_paragraph(
     para: &Paragraph,
     content_width_px: f64,
@@ -137,6 +224,13 @@ fn compose_footnote_paragraph(
         }
     }
     let mut composed = crate::renderer::composer::compose_paragraph_in_context(para, styles);
+    // 번호가 있다는 사실만으로 저장 줄을 무효화하지 않는다. 본문과 같은
+    // 글꼴 교체 근거가 있을 때에만 실제 번호 폭을 포함해 줄 소속을 갱신한다.
+    if crate::renderer::composer::has_scoped_natural_runs(&composed, styles) {
+        if let Some(projected) = project_numbered_note(para, content_width_px, styles, dpi) {
+            return crate::renderer::composer::compose_paragraph_in_context(&projected, styles);
+        }
+    }
     // 각주 영역에 실제 등록된 원본 빈 줄도 저장 높이로 측정한다.
     if composed.lines.is_empty()
         && para.text.is_empty()
@@ -277,6 +371,7 @@ fn footnote_composed_with_number(
             number.text = " ".to_string();
             number.display_text = Some(number_text.trim_end().to_string());
             number.footnote_marker = number_marker;
+            crate::renderer::composer::keep_label_out_of_symbol_slot(&mut number);
             pieces.push(number);
             if local + 1 < chars.len() {
                 let mut after = run;
@@ -297,6 +392,7 @@ fn footnote_composed_with_number(
             number.footnote_marker = number_marker;
             number.char_overlap = None;
             number.inserted_control_text = true;
+            crate::renderer::composer::keep_label_out_of_symbol_slot(&mut number);
             line.runs.insert(0, number);
         }
     }
@@ -684,6 +780,7 @@ impl LayoutEngine {
                     picture,
                 ),
                 outer_shadow: picture.outer_shadow(),
+                reverse: picture.reverse,
                 effect: picture.image_attr.effect,
                 brightness: picture.image_attr.brightness,
                 contrast: picture.image_attr.contrast,
@@ -1027,6 +1124,7 @@ impl LayoutEngine {
                     picture,
                 ),
                 outer_shadow: picture.outer_shadow(),
+                reverse: picture.reverse,
                 effect: picture.image_attr.effect,
                 brightness: picture.image_attr.brightness,
                 contrast: picture.image_attr.contrast,
@@ -1042,12 +1140,23 @@ impl LayoutEngine {
                 ..ImageNode::new(bin_data_id, image_data)
             })
         };
-        let img_node = RenderNode::new(
+        let mut img_node = RenderNode::new(
             img_id,
             node_type,
             BoundingBox::new(adjusted_pic_x, pic_y, pic_width, pic_height),
         );
 
+        // 어울림 그림과 표가 같은 단에서 겹치면 둘 다 문서의 개체 순서로 그린다.
+        // 그림에 층 정보가 없으면 뒤에 삽입한 그림도 표보다 먼저 그려진다.
+        if !picture.common.treat_as_char
+            && picture.common.text_wrap == crate::model::shape::TextWrap::Square
+        {
+            img_node.set_layer(Self::render_layer_from_common(
+                &picture.common,
+                para_index,
+                control_index,
+            ));
+        }
         parent_node.children.push(img_node);
         let mut content_bottom = pic_y + pic_height;
 
@@ -1323,6 +1432,7 @@ impl LayoutEngine {
             .all(|para| !para.line_segs.is_empty())
             && caption.paragraphs[0].line_segs[0].vertical_pos
                 == caption_shape_lead_hu(&caption.paragraphs[0])
+                    .max(caption_table_lead_hu(&caption.paragraphs[0]))
             && caption
                 .paragraphs
                 .windows(2)
@@ -1330,6 +1440,8 @@ impl LayoutEngine {
         let mut para_y = y_start;
         for (pi, para) in caption.paragraphs.iter().enumerate() {
             let first_caption_node = parent_node.children.len();
+            let before_table = para_y;
+            let table_lead = hwpunit_to_px(caption_table_lead_hu(para), self.dpi);
             if stored_ladder && pi == 0 {
                 // 첫 문단의 저장 줄에는 앞 간격 대신 자리차지 도형이 민 높이가 들어간다.
                 para_y =
@@ -1348,6 +1460,7 @@ impl LayoutEngine {
                         - spacing_before,
                 );
             }
+            para_y = para_y.max(before_table + table_lead);
             let para_y_before_layout = para_y;
             // 먼저 문단을 조합
             let mut composed = crate::renderer::composer::compose_caption_paragraph(para, styles);
@@ -1371,7 +1484,8 @@ impl LayoutEngine {
                 cc
             });
 
-            para_y = self.layout_composed_paragraph(
+            para_y = self.layout_composed_paragraph_in_frame(
+                None,
                 tree,
                 parent_node,
                 &composed,
@@ -1390,6 +1504,11 @@ impl LayoutEngine {
                 Some(para),
                 Some(bin_data_content),
                 None, // 캡션 컨텍스트 — wrap zone 무관
+                false,
+                false,
+                None,
+                None,
+                caption.line_wrap == 1,
             );
 
             // Tag only lines emitted by this caption paragraph, not text inside
@@ -1436,6 +1555,8 @@ impl LayoutEngine {
                 para_y_before_layout,
                 bin_data_content,
                 styles,
+                section_index,
+                ctx.as_ref(),
             );
             self.layout_caption_shapes(
                 tree,
@@ -1547,8 +1668,7 @@ impl LayoutEngine {
     /// 그림은 [`Self::layout_caption_topbottom_pictures`]). 표 위끝은 걸린 문단의 저장 줄
     /// 위끝 + 문단 기준 세로 오프셋 + 바깥 위 여백이다.
     ///
-    /// 글이 있는 문단에 걸린 표는 대상이 아니다. 자리차지 표는 그 문단의 글줄을 표 아래로
-    /// 밀어야 하는데 캡션 조판은 글줄을 표와 무관하게 놓으므로, 표만 그리면 글과 겹친다.
+    /// 자리 차지 표가 글줄을 민 만큼만 저장 위치에서 뺀다.
     #[allow(clippy::too_many_arguments)]
     fn layout_caption_floating_tables(
         &self,
@@ -1559,29 +1679,37 @@ impl LayoutEngine {
         para_y: f64,
         bin_data_content: &[BinDataContent],
         styles: &ResolvedStyleSet,
+        section_index: usize,
+        cell_ctx: Option<&super::CellContext>,
     ) {
-        let anchor_y = para
-            .line_segs
-            .first()
-            .filter(|seg| seg.vertical_pos >= 0)
-            .map(|seg| caption_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi))
-            .unwrap_or(para_y);
+        let lead = caption_table_lead_hu(para);
+        let anchor_y = if lead > 0 {
+            para_y - hwpunit_to_px(lead, self.dpi)
+        } else {
+            para.line_segs
+                .first()
+                .filter(|seg| seg.vertical_pos >= 0)
+                .map(|seg| caption_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi))
+                .unwrap_or(para_y)
+        };
         let host_align = styles
             .para_styles
             .get(para.para_shape_id as usize)
             .map(|ps| ps.alignment)
             .unwrap_or(Alignment::Left);
-        if para
-            .text
-            .chars()
-            .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
-        {
-            return;
-        }
-        for ctrl in &para.controls {
+        for (control_idx, ctrl) in para.controls.iter().enumerate() {
             let Control::Table(table) = ctrl else {
                 continue;
             };
+            // 캡션을 품은 개체에서 캡션 문단을 거쳐 표 칸까지 같은 경로로 누르고 편집한다.
+            let enclosing = cell_ctx.map(|ctx| {
+                (
+                    section_index,
+                    ctx.parent_para_index,
+                    ctx.path.as_slice(),
+                    control_idx,
+                )
+            });
             // 자기 캡션을 가진 표는 캡션 띠만큼 격자가 내려간다. 뒤 캡션 문단은 저장 줄
             // 사다리가 그 아래로 민다(`layout_caption`). 옆 캡션은 아직 이 경로가 그 폭과
             // 세로 정렬을 갖지 않으므로 그리지 않는다.
@@ -1617,11 +1745,11 @@ impl LayoutEngine {
                     styles,
                     caption_area,
                     top,
-                    None,
+                    enclosing,
                     bin_data_content,
                     host_align,
                     None,
-                    None,
+                    cell_ctx.map(|ctx| (section_index, ctx)),
                 );
                 continue;
             };
@@ -1664,11 +1792,11 @@ impl LayoutEngine {
                 styles,
                 caption_area,
                 grid_top,
-                None,
+                enclosing,
                 bin_data_content,
                 host_align,
                 None,
-                None,
+                cell_ctx.map(|ctx| (section_index, ctx)),
             );
             let caption_y = if caption.direction == CaptionDirection::Top {
                 top
@@ -1994,7 +2122,7 @@ impl LayoutEngine {
     fn footnote_block_table<'a>(
         para: &'a Paragraph,
         selected: &std::ops::Range<usize>,
-    ) -> Option<&'a crate::model::table::Table> {
+    ) -> Option<(usize, &'a crate::model::table::Table, bool)> {
         // [#8657] 각주 번호(자동 번호 컨트롤)는 같은 호스트 줄의 번호이지 표와 다투는
         // 내용이 아니다. 번호 컨트롤을 빼고 표 하나만 남으면 같은 블록 표 경로로 그린다.
         // 종전에는 `[표]` 단독만 받아, `[자동 번호, 표]` 각주는 영역 높이만 예약하고
@@ -2002,16 +2130,18 @@ impl LayoutEngine {
         let mut content = para
             .controls
             .iter()
-            .filter(|control| !matches!(control, Control::AutoNumber(_)));
-        let (Some(Control::Table(table)), None) = (content.next(), content.next()) else {
+            .enumerate()
+            .filter(|(_, control)| !matches!(control, Control::AutoNumber(_)));
+        let (Some((index, Control::Table(table))), None) = (content.next(), content.next()) else {
             return None;
         };
+        let has_text = para
+            .text
+            .chars()
+            .any(|ch| !ch.is_whitespace() && ch != '\u{fffc}');
         if selected.start != 0
             || selected.end == 0
-            || para
-                .text
-                .chars()
-                .any(|ch| !ch.is_whitespace() && ch != '\u{fffc}')
+            || (has_text && table.common.treat_as_char)
             || !matches!(table.common.text_wrap, TextWrap::TopAndBottom)
             || !matches!(table.common.vert_rel_to, VertRelTo::Para)
             || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
@@ -2037,7 +2167,7 @@ impl LayoutEngine {
                 return None;
             }
         }
-        Some(table)
+        Some((index, table, has_text))
     }
 
     fn footnote_measure_table(
@@ -2080,7 +2210,16 @@ impl LayoutEngine {
             area_width - margin_left - right,
             self.dpi,
         );
-        let left = margin_left + indent;
+        // [#8480] 각주 안에서도 표 제어 앞의 공백은 같은 줄의 펜을
+        // 전진시킨다. 본문과 같은 문자 축에서 해당 표 직전까지만 잰다.
+        let leading = para.controls.iter().position(|control| {
+            matches!(control, crate::model::control::Control::Table(t) if std::ptr::eq(t.as_ref(), table))
+        }).map_or(0.0, |index| {
+            let position = crate::renderer::composer::find_render_inline_control_positions(para)
+                .get(index).copied();
+            super::compute_tac_leading_width(composed, index, styles, position, Some(line_index))
+        });
+        let left = margin_left + indent + leading;
         let outer_left = hwpunit_to_px(table.outer_margin_left as i32, self.dpi);
         let outer_right = hwpunit_to_px(table.outer_margin_right as i32, self.dpi);
         let width = self
@@ -2147,7 +2286,10 @@ impl LayoutEngine {
         selected: &std::ops::Range<usize>,
         area_width: f64,
     ) -> Option<FootnoteBlockTableFrame<'a>> {
-        let table = Self::footnote_block_table(para, selected)?;
+        let (control_index, table, has_text) = Self::footnote_block_table(para, selected)?;
+        if !has_text && composed.lines.len() > 1 {
+            return None;
+        }
         let measured = self.footnote_measure_table(table, styles);
         // Whole-table paint consumes this same resolved row geometry. The
         // empty host is an anchor, not another text row added below the table.
@@ -2161,6 +2303,12 @@ impl LayoutEngine {
         );
         let body_height = rows.iter().sum::<f64>()
             + measured.cell_spacing * (table.row_count as usize + 1) as f64;
+        let offset = crate::renderer::float_placement::table_flow_vertical_offset_hu(&table.common);
+        let text_above = has_text
+            && table.common.flow_with_text
+            && table.common.vert_align == VertAlign::Top
+            && composed.lines.len() == 1
+            && offset >= composed.lines[0].line_height;
         let top_offset = if table.common.treat_as_char {
             // Same stored-band producer as the body TAC path. The verified
             // saved line contains the top/table/bottom outer box.
@@ -2170,8 +2318,7 @@ impl LayoutEngine {
                         .then(|| hwpunit_to_px(table.outer_margin_top as i32, self.dpi))
                 })?
         } else {
-            hwpunit_to_px(table.common.vertical_offset as i32, self.dpi)
-                + hwpunit_to_px(table.outer_margin_top as i32, self.dpi)
+            hwpunit_to_px(offset, self.dpi) + hwpunit_to_px(table.outer_margin_top as i32, self.dpi)
         };
         let mut advance =
             top_offset + body_height + hwpunit_to_px(table.outer_margin_bottom as i32, self.dpi);
@@ -2191,6 +2338,9 @@ impl LayoutEngine {
             (0.0, None)
         };
         Some(FootnoteBlockTableFrame {
+            control_index,
+            has_text,
+            text_above,
             table,
             measured,
             top_offset,
@@ -2212,9 +2362,8 @@ impl LayoutEngine {
         relative_y: f64,
         area_width: f64,
     ) -> FootnoteParagraphPlacement<'a> {
-        let mut block_table = (composed.lines.len() <= 1)
-            .then(|| self.footnote_block_table_frame(para, composed, styles, &selected, area_width))
-            .flatten();
+        let mut block_table =
+            self.footnote_block_table_frame(para, composed, styles, &selected, area_width);
         let route = if para.text.is_empty()
             && para.controls.is_empty()
             && !fragment_draws_number(fragment)
@@ -2244,7 +2393,7 @@ impl LayoutEngine {
             }
         }
         if route == FootnoteParagraphRoute::Numbered {
-            if let Some(block) = block_table.as_mut() {
+            if let Some(block) = block_table.as_mut().filter(|block| !block.has_text) {
                 let number_line_height = composed.lines.first().map_or_else(
                     || hwpunit_to_px(400, self.dpi),
                     |_| {
@@ -2415,11 +2564,16 @@ impl LayoutEngine {
                 area_width,
             );
             total += placement.spacing.before;
+            let table_floor = placement.table_floor(total);
             if selected_start == 0 {
                 float_bottom = float_bottom
                     .max(total + super::note_floats::note_float_extent_px(para, self.dpi));
             }
-            if let Some(block) = placement.block_table {
+            if let Some(block) = placement
+                .block_table
+                .as_ref()
+                .filter(|block| !block.has_text)
+            {
                 total += block.advance;
                 if para_start + selected_end < end_line {
                     total += block.trailing_line_spacing;
@@ -2430,8 +2584,7 @@ impl LayoutEngine {
                 total += hwpunit_to_px(400, self.dpi);
             } else {
                 if selected_start == 0 {
-                    total +=
-                        super::note_floats::note_topbottom_lead_px(para, self.dpi).unwrap_or(0.0);
+                    total += placement.text_lead(para, self.dpi).unwrap_or(0.0);
                 }
                 for index in selected_start..selected_end {
                     // 어울림 개체 양옆으로 나뉜 한 줄(같은 저장 세로 위치의 조각)은 마지막 조각만 줄
@@ -2453,7 +2606,7 @@ impl LayoutEngine {
                     }
                 }
             }
-            total += placement.spacing.after;
+            total = total.max(table_floor) + placement.spacing.after;
             number_drawn |= placement.route == FootnoteParagraphRoute::Numbered;
         }
         total.max(float_bottom) - origin_y
@@ -2470,11 +2623,13 @@ impl LayoutEngine {
             .paragraphs
             .iter()
             .any(|para| {
-                Self::footnote_block_table(para, &(0..1)).is_some()
-                    && compose_footnote_paragraph(para, area_width, styles, self.dpi)
-                        .lines
-                        .len()
-                        <= 1
+                Self::footnote_block_table(para, &(0..1)).is_some_and(|(_, _, has_text)| {
+                    has_text
+                        || compose_footnote_paragraph(para, area_width, styles, self.dpi)
+                            .lines
+                            .len()
+                            <= 1
+                })
             })
             .then(|| {
                 self.footnote_paragraphs_content_height(
@@ -2584,8 +2739,9 @@ impl LayoutEngine {
                     fn_area.width,
                 );
                 let para_top = y + placement.spacing.before;
+                let table_floor = placement.table_floor(para_top);
                 // 자리차지 개체가 첫 줄에 걸치면 글을 그 아래에서 시작한다(한컴 저장 줄과 같은 자리).
-                let topbottom_lead = super::note_floats::note_topbottom_lead_px(para, self.dpi);
+                let topbottom_lead = placement.text_lead(para, self.dpi);
                 let lead = topbottom_lead
                     .filter(|_| selected_start == 0)
                     .unwrap_or(0.0);
@@ -2608,10 +2764,9 @@ impl LayoutEngine {
                         .max(para_top + super::note_floats::note_float_extent_px(para, self.dpi));
                 }
                 if let Some(block) = placement.block_table {
-                    y += placement.spacing.before;
-                    let anchor_y = y;
+                    let anchor_y = para_top;
                     let children_before_number = fn_node.children.len();
-                    if placement.route == FootnoteParagraphRoute::Numbered {
+                    if placement.route == FootnoteParagraphRoute::Numbered && !block.has_text {
                         // 번호와 표는 같은 호스트 줄에 속한다. 번호 줄의 높이를
                         // 표 아래에 다시 더하지 않고 공통 advance에 포함한다.
                         let mut number_host = composed.clone();
@@ -2705,7 +2860,7 @@ impl LayoutEngine {
                         bin_data_content,
                         Some(&block.measured),
                         0,
-                        Some((marker_para, 0)),
+                        Some((marker_para, block.control_index)),
                         style.map_or(Alignment::Left, |style| style.alignment),
                         None,
                         style.map_or(0.0, |style| style.margin_left),
@@ -2726,11 +2881,13 @@ impl LayoutEngine {
                         )),
                         Self::standalone_table_char_border_fill(Some(para), block.table, styles),
                     );
-                    y = anchor_y + block.advance + placement.spacing.after;
-                    if !is_last_selected_line {
-                        y += block.trailing_line_spacing;
+                    if !block.has_text {
+                        y = anchor_y + block.advance + placement.spacing.after;
+                        if !is_last_selected_line {
+                            y += block.trailing_line_spacing;
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if placement.route == FootnoteParagraphRoute::StoredEmpty {
                     y += hwpunit_to_px(composed.lines[0].line_height, self.dpi);
@@ -2915,6 +3072,7 @@ impl LayoutEngine {
                         y = returned_y;
                     }
                 }
+                y = y.max(table_floor + placement.spacing.after);
             }
 
             fn_node.children.append(&mut float_front);

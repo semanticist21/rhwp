@@ -745,7 +745,9 @@ fn collect_bin_order_from_control<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     match ctrl {
         Control::Picture(pic) => {
-            push_bin_order(pic.image_attr.bin_data_id, bin_count, order, seen, storage)?;
+            for id in pic.bin_refs() {
+                push_bin_order(id, bin_count, order, seen, storage)?;
+            }
             // [#2736] 그림 캡션 문단도 순회한다. 표 캡션(아래 arm)·도형 캡션
             // (collect_bin_order_from_shape)은 이미 방문하는데 그림 캡션만 빠져 있어,
             // 같은 캡션 컨테이너인데 소유 개체 종류에 따라 순회 여부가 갈렸다.
@@ -841,7 +843,9 @@ fn collect_bin_order_from_shape<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     match shape {
         ShapeObject::Picture(pic) => {
-            push_bin_order(pic.image_attr.bin_data_id, bin_count, order, seen, storage)?;
+            for id in pic.bin_refs() {
+                push_bin_order(id, bin_count, order, seen, storage)?;
+            }
         }
         ShapeObject::Ole(ole) => {
             if let Ok(id) = u16::try_from(ole.bin_data_id) {
@@ -907,7 +911,9 @@ fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &[u16]) {
 fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
     match ctrl {
         Control::Picture(pic) => {
-            pic.image_attr.bin_data_id = remap_bin_ref(pic.image_attr.bin_data_id, remap);
+            for id in pic.bin_refs_mut() {
+                *id = remap_bin_ref(*id, remap);
+            }
             // [#2736] 그림 캡션 문단 안의 그림도 리맵해야 한다. 미방문 시 캡션 안 그림의
             // bin_data_id 가 재정렬 이전 번호로 남아 엉뚱한 이미지로 해석된다 —
             // 표 캡션에 대한 동형 결함이 이미 table_caption_picture_bin_ref_is_remapped
@@ -949,7 +955,9 @@ fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
 fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &[u16]) {
     match shape {
         ShapeObject::Picture(pic) => {
-            pic.image_attr.bin_data_id = remap_bin_ref(pic.image_attr.bin_data_id, remap);
+            for id in pic.bin_refs_mut() {
+                *id = remap_bin_ref(*id, remap);
+            }
             // [#2767] 그룹 내부 그림(ShapeObject::Picture)은 drawing_mut()이 항상
             // None 이라(모델상 DrawingObjAttr 를 갖지 않음) 아래 공통 캡션 remap
             // 경로를 타지 않는다. Picture 자신의 caption 필드를 직접 재귀해야 한다.
@@ -1039,6 +1047,7 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
     fn fill<S: crate::storage::Storage>(
         pic: &mut crate::model::image::Picture,
         source_is_hwpx: bool,
+        grouped: bool,
         storage: &S,
     ) -> Result<(), S::Error> {
         // HWPX `hp:imgDim`은 논리 원본 이미지 크기이며 IR에 그대로 보존한다. 다만
@@ -1057,10 +1066,24 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
             let effects = crate::model::picture_effects::encode_hwp_picture_effects(&pic.effects);
             storage.reserve(&mut pic.raw_picture_extra, effects.len())?;
             pic.raw_picture_extra.extend_from_slice(&effects);
-            pic.raw_picture_extra
-                .extend_from_slice(&0_u32.to_le_bytes());
-            pic.raw_picture_extra
-                .extend_from_slice(&0_u32.to_le_bytes());
+            // 묶음 밖에서 자른 그림은 끝점만으로 원본 크기를 알 수 없다. 예를 들어 오른쪽과
+            // 아래를 함께 자르면 한쪽 끝을 새 원본으로 오인해 HWP를 다시 열 때 잘린 부분이 살아난다.
+            let (width, height) = pic.img_dim;
+            let c = &pic.crop;
+            let partial = !grouped
+                && c.left >= 0
+                && c.top >= 0
+                && c.right > c.left
+                && c.bottom > c.top
+                && (c.right as u32) <= width
+                && (c.bottom as u32) <= height
+                && (c.left != 0
+                    || c.top != 0
+                    || (c.right as u32) < width
+                    || (c.bottom as u32) < height);
+            let (w, h) = if partial { pic.img_dim } else { (0, 0) };
+            pic.raw_picture_extra.extend_from_slice(&w.to_le_bytes());
+            pic.raw_picture_extra.extend_from_slice(&h.to_le_bytes());
             pic.raw_picture_extra
                 .push(pic.image_attr.transparency_alpha_byte());
         }
@@ -1200,7 +1223,7 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
 
         match shape {
             ShapeObject::Picture(pic) => {
-                fill(pic, source_is_hwpx, storage)?;
+                fill(pic, source_is_hwpx, true, storage)?;
                 if let Some(caption) = &mut pic.caption {
                     walk_caption(caption, source_is_hwpx, storage)?;
                 }
@@ -1329,7 +1352,7 @@ fn normalize_picture_geometry_for_hwp<S: crate::storage::Storage>(
         for control in controls {
             match control {
                 Control::Picture(pic) => {
-                    fill(pic, source_is_hwpx, storage)?;
+                    fill(pic, source_is_hwpx, false, storage)?;
                     if let Some(caption) = &mut pic.caption {
                         walk_caption(caption, source_is_hwpx, storage)?;
                     }
@@ -1900,7 +1923,20 @@ fn adapt_paragraph_with_context<S: crate::storage::Storage>(
                 }
                 materialize_picture_caption_common_attr(pic, report);
             }
-            Control::Shape(shape) => adapt_shape_with_context(shape, report, context, storage)?,
+            Control::Shape(shape) => {
+                adapt_shape_with_context(shape, report, context, storage)?;
+                if let Some(href) = &shape.common().drawing_href {
+                    let data = build_picture_href_ctrl_data(href, storage)?;
+                    if shape.common().hwp5_header_ctrl_data.is_none() {
+                        shape.common_mut().hwp5_header_ctrl_data = Some(
+                            storage
+                                .binary(&AdapterPayload::Href(href))?
+                                .into_boxed_slice(),
+                        );
+                    }
+                    ctrl_data_records[idx].get_or_insert(data);
+                }
+            }
             Control::Equation(eq) => {
                 adapt_equation(eq, report);
                 if let Some(caption) = &mut eq.caption {

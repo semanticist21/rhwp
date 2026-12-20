@@ -4,6 +4,7 @@ use super::super::helpers::{
     find_char_at_x, find_logical_control_positions, is_treat_as_char_object_control,
     navigable_text_len,
 };
+use crate::document_core::native_interaction::PageHit;
 use crate::document_core::{header_footer_apply_to_u8, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -11,6 +12,65 @@ use crate::model::paragraph::Paragraph;
 use crate::renderer::layout::{CellContext, CellPathEntry};
 use crate::renderer::render_tree::{PageRenderTree, TextRunNode};
 use std::sync::Arc;
+
+impl PageHit {
+    pub(in crate::document_core) fn into_json(self, page: u32) -> String {
+        use std::fmt::Write;
+        match self {
+            Self::Legacy(json) => json,
+            Self::Text {
+                section,
+                paragraph,
+                offset,
+                context,
+                is_textbox,
+                x,
+                y,
+                height,
+            } => {
+                let mut json = format!(
+                    r#"{{"sectionIndex":{section},"paragraphIndex":{paragraph},"charOffset":{offset}"#,
+                );
+                if let Some(ctx) = context {
+                    if let Some(outer) = ctx.path.first() {
+                        write!(
+                            json,
+                            concat!(
+                                r#","parentParaIndex":{},"controlIndex":{},"#,
+                                r#""cellIndex":{},"cellParaIndex":{},"cellPath":["#,
+                            ),
+                            ctx.parent_para_index,
+                            outer.control_index,
+                            outer.cell_index,
+                            outer.cell_para_index,
+                        )
+                        .expect("writing to a String cannot fail");
+                        for (i, entry) in ctx.path.iter().enumerate() {
+                            if i > 0 {
+                                json.push(',');
+                            }
+                            write!(
+                                json,
+                                r#"{{"controlIndex":{},"cellIndex":{},"cellParaIndex":{}}}"#,
+                                entry.control_index, entry.cell_index, entry.cell_para_index,
+                            )
+                            .expect("writing to a String cannot fail");
+                        }
+                        json.push(']');
+                        if is_textbox {
+                            json.push_str(r#","isTextBox":true"#);
+                        }
+                    }
+                }
+                write!(
+                    json,
+                    r#","cursorRect":{{"pageIndex":{page},"x":{x:.1},"y":{y:.1},"height":{height:.1}}}}}"#,
+                ).expect("writing to a String cannot fail");
+                json
+            }
+        }
+    }
+}
 
 /// 쪽 렌더 트리의 머리말(또는 꼬리말) 노드.
 fn header_footer_node(
@@ -1897,11 +1957,19 @@ impl DocumentCore {
 
     /// 페이지 좌표에서 문서 위치 찾기 (네이티브)
     pub fn hit_test_native(&self, page_num: u32, x: f64, y: f64) -> Result<String, HwpError> {
-        self.hit_test_within_native(page_num, x, y, None)
+        self.resolve_page_hit(page_num, x, y)
+            .map(|hit| hit.into_json(page_num))
     }
 
-    /// `within`(구역, 바깥 본문 문단, 셀 경로)을 주면 그 글에 머문다. 그 글이 든 글 뒤로 글상자는 그 위의
-    /// 글보다 먼저 받고, 다른 글 뒤로 글상자는 받지 않는다. 본문 글은 경로가 빈다.
+    pub(in crate::document_core) fn resolve_page_hit(
+        &self,
+        page_num: u32,
+        x: f64,
+        y: f64,
+    ) -> Result<PageHit, HwpError> {
+        self.resolve_page_hit_within(page_num, x, y, None)
+    }
+    /// 경로를 주면 같은 글상자 안의 글을 다른 영역보다 먼저 찾는다.
     pub fn hit_test_within_native(
         &self,
         page_num: u32,
@@ -1909,6 +1977,17 @@ impl DocumentCore {
         y: f64,
         within: Option<(usize, usize, &[(usize, usize, usize)])>,
     ) -> Result<String, HwpError> {
+        self.resolve_page_hit_within(page_num, x, y, within)
+            .map(|hit| hit.into_json(page_num))
+    }
+
+    fn resolve_page_hit_within(
+        &self,
+        page_num: u32,
+        x: f64,
+        y: f64,
+        within: Option<(usize, usize, &[(usize, usize, usize)])>,
+    ) -> Result<PageHit, HwpError> {
         // devel처럼 캐시된 쪽 트리를 복제하지 않고 빌려 쓴다.
         self.with_page_tree_cached(page_num, |tree| {
             self.hit_test_page_tree(tree, page_num, x, y, within)
@@ -1922,17 +2001,18 @@ impl DocumentCore {
         x: f64,
         y: f64,
         within: Option<(usize, usize, &[(usize, usize, usize)])>,
-    ) -> Result<String, HwpError> {
+    ) -> Result<PageHit, HwpError> {
         use crate::renderer::layout::{CellContext, CellPathEntry};
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
         use std::collections::HashMap;
 
+        let legacy = |json| Ok(PageHit::Legacy(json));
         if let Some(hit) = super::transformed_text::hit(&tree.root, page_num, x, y) {
-            return Ok(hit);
+            return legacy(hit);
         }
         if let Some(hit) = super::flow_equation_hit::hit(&self.document, &tree.root, page_num, x, y)
         {
-            return Ok(hit);
+            return legacy(hit);
         }
 
         // 문자 위치를 미리 계산한 TextRun 정보
@@ -2366,11 +2446,7 @@ impl DocumentCore {
             Some((line_runs[idx], offset))
         }
 
-        fn format_hit(run: &RunInfo, offset: usize, page_num: u32) -> String {
-            let base = format!(
-                "\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":{}",
-                run.section_index, run.paragraph_index, offset
-            );
+        fn run_hit(run: &RunInfo, offset: usize) -> PageHit {
             // 커서 x 좌표: char_positions로 정확한 위치 계산
             let cursor_x = if offset <= run.char_start {
                 run.bbox_x
@@ -2384,39 +2460,19 @@ impl DocumentCore {
                     run.bbox_x
                 }
             };
-            // 클릭과 키보드 이동은 같은 기준선·글자 크기의 캐럿을 쓴다.
-            let cursor_rect = format!(
-                ",\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}",
-                page_num, cursor_x, run.caret_y, run.caret_h
-            );
-            if let Some(ref ctx) = run.cell_context {
-                let outer = ctx.path.first();
-                let tb = if run.is_textbox {
-                    ",\"isTextBox\":true"
-                } else {
-                    ""
-                };
-                // cellPath: 전체 중첩 경로 배열
-                let path_entries: Vec<String> = ctx
-                    .path
-                    .iter()
-                    .map(|e| {
-                        format!(
-                            "{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}",
-                            e.control_index, e.cell_index, e.cell_para_index
-                        )
-                    })
-                    .collect();
-                let cell_path = format!(",\"cellPath\":[{}]", path_entries.join(","));
-                if let Some(outer) = outer {
-                    format!("{{{},\"parentParaIndex\":{},\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}{}{}{}}}",
-                        base, ctx.parent_para_index, outer.control_index, outer.cell_index, outer.cell_para_index,
-                        cell_path, tb, cursor_rect)
-                } else {
-                    format!("{{{}{}}}", base, cursor_rect)
-                }
-            } else {
-                format!("{{{}{}}}", base, cursor_rect)
+            PageHit::Text {
+                section: run.section_index,
+                paragraph: run.paragraph_index,
+                offset,
+                context: run
+                    .cell_context
+                    .as_ref()
+                    .filter(|ctx| !ctx.path.is_empty())
+                    .cloned(),
+                is_textbox: run.is_textbox,
+                x: cursor_x,
+                y: run.caret_y,
+                height: run.caret_h,
             }
         }
 
@@ -2651,19 +2707,24 @@ impl DocumentCore {
             }
         }
 
-        fn format_body_inline_image_hit(
-            page_num: u32,
-            si: usize,
-            pi: usize,
+        fn body_inline_image_hit(
+            section: usize,
+            paragraph: usize,
             offset: usize,
             x: f64,
             y: f64,
-            h: f64,
-        ) -> String {
-            format!(
-                "{{\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":{},\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}}}",
-                si, pi, offset, page_num, x, y, h
-            )
+            height: f64,
+        ) -> PageHit {
+            PageHit::Text {
+                section,
+                paragraph,
+                offset,
+                context: None,
+                is_textbox: false,
+                x,
+                y,
+                height,
+            }
         }
 
         let mut runs: Vec<RunInfo> = Vec::new();
@@ -2970,8 +3031,8 @@ impl DocumentCore {
                 };
                 let (caret_y, caret_h) = if offset == char_offset { before } else { after };
                 let caret_x = if offset == char_offset { ix } else { right };
-                return Ok(format_body_inline_image_hit(
-                    page_num, si, pi, offset, caret_x, caret_y, caret_h,
+                return Ok(body_inline_image_hit(
+                    si, pi, offset, caret_x, caret_y, caret_h,
                 ));
             }
         }
@@ -3001,8 +3062,7 @@ impl DocumentCore {
                 inline_image_caret_metrics(&runs, (si, pi, char_offset, line_id), iy, ih);
             let right = ix + iw;
             if x >= right && x <= right + after.1 && y >= after.0 && y <= after.0 + after.1 {
-                return Ok(format_body_inline_image_hit(
-                    page_num,
+                return Ok(body_inline_image_hit(
                     si,
                     pi,
                     char_offset + 1,
@@ -3012,8 +3072,7 @@ impl DocumentCore {
                 ));
             }
             if x <= ix && x >= ix - before.1 && y >= before.0 && y <= before.0 + before.1 {
-                return Ok(format_body_inline_image_hit(
-                    page_num,
+                return Ok(body_inline_image_hit(
                     si,
                     pi,
                     char_offset,
@@ -3054,7 +3113,7 @@ impl DocumentCore {
                     gr.bbox_y,
                     gr.bbox_h,
                 ) {
-                    return Ok(field_hit);
+                    return legacy(field_hit);
                 }
             }
         }
@@ -3062,7 +3121,7 @@ impl DocumentCore {
         if runs.is_empty() {
             // 텍스트가 없는 페이지: 첫 구역의 첫 문단 시작 반환
             let (page_content, _, _) = self.find_page(page_num)?;
-            return Ok(format!(
+            return legacy(format!(
                 "{{\"sectionIndex\":{},\"paragraphIndex\":0,\"charOffset\":0}}",
                 page_content.section_index
             ));
@@ -3183,7 +3242,7 @@ impl DocumentCore {
                                     }
                                 });
                             if let Some((idx, _)) = nearest {
-                                return Ok(format_hit(&runs[idx], offset, page_num));
+                                return Ok(run_hit(&runs[idx], offset));
                             }
                             // TextRun이 없으면 기본 반환
                             // [Task #1151 v4] cell_path 가 있으면 cellPath / innerControlIdx
@@ -3202,7 +3261,7 @@ impl DocumentCore {
                                     ci
                                 )
                             };
-                            return Ok(format!(
+                            return legacy(format!(
                                 "{{\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":{},\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}{}}}",
                                 si, pi, offset, page_num, sx, sy, sh, cell_path_str
                             ));
@@ -3301,7 +3360,7 @@ impl DocumentCore {
         });
 
         if let Some((idx, offset)) = hit_cell {
-            return Ok(format_hit(&runs[idx], offset, page_num));
+            return Ok(run_hit(&runs[idx], offset));
         }
 
         // 글자처럼 그림의 위·아래 캡션은 줄 높이에 들어 본문 줄의 y 범위 안에 놓인다. 캡션 글
@@ -3336,7 +3395,7 @@ impl DocumentCore {
             }
             line_runs.sort_by(|a, b| a.bbox_x.total_cmp(&b.bbox_x));
             let (idx, offset) = resolve_x_on_line(&line_runs, x);
-            return Ok(format_hit(line_runs[idx], offset, page_num));
+            return Ok(run_hit(line_runs[idx], offset));
         }
 
         // 클릭 좌표가 속한 칼럼 결정 (다단 지원)
@@ -3369,9 +3428,9 @@ impl DocumentCore {
 
             if !cell_runs.is_empty() {
                 if let Some((run, offset)) = nearest_line_hit(&cell_runs, x, y) {
-                    return Ok(format_hit(run, offset, page_num));
+                    return Ok(run_hit(run, offset));
                 }
-                return Ok(format_hit(cell_runs[0], cell_runs[0].char_start, page_num));
+                return Ok(run_hit(cell_runs[0], cell_runs[0].char_start));
             }
 
             // 양식 컨트롤(FormObject)만 있는 셀: TextRun이 없어 cell_runs가 비어있음.
@@ -3390,7 +3449,7 @@ impl DocumentCore {
                                 )
                             })
                             .collect();
-                        return Ok(format!(
+                        return legacy(format!(
                             "{{\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":0,\
                              \"parentParaIndex\":{},\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{},\
                              \"cellPath\":[{}],\
@@ -3403,7 +3462,7 @@ impl DocumentCore {
                         ));
                     }
                 }
-                return Ok(format!(
+                return legacy(format!(
                     "{{\"sectionIndex\":{},\"paragraphIndex\":0,\"charOffset\":0,\
                      \"parentParaIndex\":{},\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":0,\
                      \"cellPath\":[{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":0}}],\
@@ -3432,21 +3491,21 @@ impl DocumentCore {
                 })
                 .collect();
             if let Some((run, offset)) = nearest_line_hit(&textbox_runs, x, y) {
-                return Ok(format_hit(run, offset, page_num));
+                return Ok(run_hit(run, offset));
             }
-            return Ok(format_textbox_entry(tb, page_num));
+            return legacy(format_textbox_entry(tb, page_num));
         }
 
         // 본문 hit (1차 hit 검사에서 발견된 본문 paragraph)
         if let Some((idx, offset)) = hit_body {
-            return Ok(format_hit(&runs[idx], offset, page_num));
+            return Ok(run_hit(&runs[idx], offset));
         }
 
         // 세로쓰기 본문: 열 끝 아래·열 사이를 누르면 가장 가까운 열의 글자 경계로 간다.
         let page_section = self.find_page(page_num)?.0.section_index;
         if self.body_is_vertical(page_section) {
             if let Some(hit) = self.vertical_body_hit(page_section, page_num, x, y) {
-                return Ok(hit);
+                return legacy(hit);
             }
         }
 
@@ -3467,7 +3526,7 @@ impl DocumentCore {
             // 줄 안에서 클릭 x 를 가장 가까운 문자 위치로 해석
             // (다중 run 줄의 run 경계 빈틈 포함 — 줄 끝으로 스냅하지 않음)
             let (idx, offset) = resolve_x_on_line(&same_line_runs, x);
-            return Ok(format_hit(same_line_runs[idx], offset, page_num));
+            return Ok(run_hit(same_line_runs[idx], offset));
         }
 
         // 3. 가장 가까운 줄 찾기 (y 거리 기준)
@@ -3490,7 +3549,7 @@ impl DocumentCore {
         };
         if candidate_runs.is_empty() {
             let (page_content, _, _) = self.find_page(page_num)?;
-            return Ok(format!(
+            return legacy(format!(
                 "{{\"sectionIndex\":{},\"paragraphIndex\":0,\"charOffset\":0}}",
                 page_content.section_index
             ));
@@ -3517,7 +3576,7 @@ impl DocumentCore {
         // 줄 안에서 클릭 x 를 가장 가까운 문자 위치로 해석
         // (run 경계 빈틈 포함 — 줄 끝으로만 스냅하지 않음)
         let (idx, offset) = resolve_x_on_line(&line_runs, x);
-        Ok(format_hit(line_runs[idx], offset, page_num))
+        Ok(run_hit(line_runs[idx], offset))
     }
 
     /// 안내문 클릭 시 필드 시작 위치를 찾아 hitTest 결과를 반환한다.
@@ -4714,7 +4773,8 @@ impl DocumentCore {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
 
-        let para = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        let (para, in_endnote) =
+            self.resolve_paragraph_and_endnote(section_idx, parent_para_idx, path)?;
         let inline_picture = find_logical_control_positions(para)
             .into_iter()
             .zip(&para.controls)
@@ -4741,22 +4801,13 @@ impl DocumentCore {
         // 커서 좌표를 렌더 트리에서 찾기 ([#2021] 힌트 페이지 우선 탐색)
         // [#4128] 바깥 표 셀 기준으로 후보를 좁힌다. depth 1 이면 char_offset 까지,
         // 중첩 표(depth > 1)면 바깥 셀 행/블록 겹침 수준까지만.
-        // 미주는 문서·구역 끝 쪽에 그려지므로 그 본문 문단의 쪽이 아니라 모든 쪽에서 찾는다.
-        let endnote_root = header_footer.is_none()
-            && matches!(
-                self.document
-                    .sections
-                    .get(section_idx)
-                    .and_then(|section| section.paragraphs.get(parent_para_idx))
-                    .and_then(|para| para.controls.get(path[0].0)),
-                Some(Control::Endnote(_))
-            );
+        // 표 칸과 글상자에서 단 미주도 문서·구역 끝 쪽에 그려지므로 모든 쪽에서 찾는다.
         let pages = if header_footer.is_some() {
             match hint_page {
                 Some(page) => vec![page],
                 None => (0..self.page_count()).collect(),
             }
-        } else if endnote_root {
+        } else if in_endnote {
             Self::order_pages_by_hint((0..self.page_count()).collect(), hint_page)
         } else {
             let (ctrl0, cell0, cpi0) = path[0];
@@ -4784,13 +4835,22 @@ impl DocumentCore {
                 Some((is_header, apply_to)) => Ok(self
                     .header_footer_page_tree(page_num, section_idx, is_header, apply_to)
                     .and_then(|tree| {
-                        tree.root
-                            .children
-                            .iter()
-                            .find(|child| {
-                                header_footer_edit_node(&child.node_type, is_header, apply_to)
-                            })
-                            .and_then(search)
+                        let area = tree.root.children.iter().find(|child| {
+                            header_footer_edit_node(&child.node_type, is_header, apply_to)
+                        })?;
+                        // 표 칸의 쪽·종이 기준 글상자는 클립 밖에도 그리려고 쪽 바로 아래에 둔다.
+                        // 편집 주소는 머리말·꼬리말에 남으므로 그 소속이 같은 개체만 더 찾는다.
+                        search(area).or_else(|| {
+                            let owner = area.header_footer_source.as_ref()?;
+                            tree.root
+                                .children
+                                .iter()
+                                .filter(|node| {
+                                    !node.node_type.is_page_area()
+                                        && node.header_footer_source.as_ref() == Some(owner)
+                                })
+                                .find_map(search)
+                        })
                     })),
                 None => self.with_page_tree_cached(page_num, |tree| Ok(search(&tree.root))),
             };
@@ -4977,7 +5037,9 @@ impl DocumentCore {
                 }
             }
             for child in &node.children {
-                if !include_page_areas && child.node_type.is_page_area() {
+                if !include_page_areas
+                    && (child.node_type.is_page_area() || child.header_footer_source.is_some())
+                {
                     continue;
                 }
                 // 그림만 든 줄의 빈 글자 노드는 그림 뒤에 있다. 앞자리는 옆 캡션과
@@ -5172,7 +5234,9 @@ impl DocumentCore {
                     }
                 }
                 for child in &node.children {
-                    if !include_page_areas && child.node_type.is_page_area() {
+                    if !include_page_areas
+                        && (child.node_type.is_page_area() || child.header_footer_source.is_some())
+                    {
                         continue;
                     }
                     if let Some(hit) = find_any_run(
@@ -6300,16 +6364,25 @@ impl DocumentCore {
                 && y >= node.bbox.y
                 && y <= node.bbox.y + node.bbox.height
         }
-        /// 머리말 문단에 바로 든 표(중첩 표, 글상자·도형 안 표 제외)에서 누른 칸.
+        /// 글상자·캡션·바깥 표를 거쳐 누른 가장 안쪽 칸.
         /// 표 캡션 줄을 누르면 캡션 셀(65534)과 그 줄들을 품은 노드다.
-        fn find_cell(
-            node: &RenderNode,
-            x: f64,
-            y: f64,
-        ) -> Option<(usize, usize, usize, &RenderNode)> {
+        struct Hit<'a> {
+            para: usize,
+            outer: &'a [CellPathEntry],
+            control: usize,
+            index: usize,
+            node: &'a RenderNode,
+        }
+        fn find_cell(node: &RenderNode, x: f64, y: f64, nested: bool) -> Option<Hit<'_>> {
+            // 표를 담은 캡션의 빈 줄과 실제 칸이 겹친다. 칸을 누르지 않았을 때만 캡션 줄을 쓴다.
+            let mut caption_hit = None;
             for child in &node.children {
                 // 캡션 줄의 글자 런은 셀 문맥 [(표 컨트롤, 65534, 캡션 문단)]을 갖는다.
-                if matches!(child.node_type, RenderNodeType::TextLine(_)) && inside(child, x, y) {
+                if !nested
+                    && caption_hit.is_none()
+                    && matches!(child.node_type, RenderNodeType::TextLine(_))
+                    && inside(child, x, y)
+                {
                     let caption = child.children.iter().find_map(|run| {
                         let RenderNodeType::TextRun(run) = &run.node_type else {
                             return None;
@@ -6323,45 +6396,64 @@ impl DocumentCore {
                         }
                     });
                     if let Some((para, control)) = caption {
-                        return Some((para, control, 65534, node));
+                        caption_hit = Some(Hit {
+                            para,
+                            outer: &[],
+                            control,
+                            index: 65534,
+                            node,
+                        });
                     }
-                }
-                // 글상자·도형 안 표의 문단 번호는 머리말 문단이 아니라 그 글상자의 문단이다.
-                if matches!(
-                    child.node_type,
-                    RenderNodeType::Rectangle(_)
-                        | RenderNodeType::Ellipse(_)
-                        | RenderNodeType::Path(_)
-                        | RenderNodeType::Group(_)
-                        | RenderNodeType::TextBox
-                ) {
-                    continue;
                 }
                 if let RenderNodeType::Table(ref table) = child.node_type {
                     let (Some(pi), Some(ci)) = (table.para_index, table.control_index) else {
                         continue;
                     };
+                    // 개체 안 표의 문단 번호를 머리말 문단으로 잘못 읽지 않는다.
+                    let (para, outer) = match table.cell_context.as_ref() {
+                        Some(ctx) => (
+                            ctx.parent_para_index,
+                            ctx.table_container_path(Some(&node.node_type), ci),
+                        ),
+                        None if !nested => (pi, &[][..]),
+                        None => continue,
+                    };
                     for cell in &child.children {
                         if let RenderNodeType::TableCell(ref tc) = cell.node_type {
                             if let Some(index) = tc.model_cell_index {
                                 if inside(cell, x, y) {
-                                    return Some((pi, ci, index as usize, cell));
+                                    return find_cell(cell, x, y, true).or(Some(Hit {
+                                        para,
+                                        outer,
+                                        control: ci,
+                                        index: index as usize,
+                                        node: cell,
+                                    }));
                                 }
                             }
                         }
                     }
-                } else if let Some(found) = find_cell(child, x, y) {
-                    return Some(found);
+                } else {
+                    let nested = nested
+                        || matches!(
+                            child.node_type,
+                            RenderNodeType::Rectangle(_)
+                                | RenderNodeType::Ellipse(_)
+                                | RenderNodeType::Path(_)
+                                | RenderNodeType::Group(_)
+                                | RenderNodeType::TextBox
+                        );
+                    if let Some(found) = find_cell(child, x, y, nested) {
+                        return Some(found);
+                    }
                 }
             }
-            None
+            caption_hit
         }
         /// 칸의 글자 런(중첩 표 안 제외): (칸 문단, 글자 시작, 글자 위치, 노드).
         fn runs<'a>(
             node: &'a RenderNode,
-            para_index: usize,
-            control_index: usize,
-            cell_index: usize,
+            hit: &Hit<'_>,
             out: &mut Vec<(usize, usize, Vec<f64>, &'a RenderNode)>,
         ) {
             for child in &node.children {
@@ -6372,25 +6464,26 @@ impl DocumentCore {
                         else {
                             continue;
                         };
-                        if let [step] = ctx.path.as_slice() {
-                            if ctx.parent_para_index == para_index
-                                && step.control_index == control_index
-                                && step.cell_index == cell_index
+                        if let [outer @ .., step] = ctx.path.as_slice() {
+                            if ctx.parent_para_index == hit.para
+                                && outer == hit.outer
+                                && step.control_index == hit.control
+                                && step.cell_index == hit.index
                             {
                                 let positions = run.replay_positions_for(&run.text).into_owned();
                                 out.push((step.cell_para_index, start, positions, child));
                             }
                         }
                     }
-                    _ => runs(child, para_index, control_index, cell_index, out),
+                    _ => runs(child, hit, out),
                 }
             }
         }
 
         let (host, hf_control) = self.header_footer_path_host(section_idx, is_header, apply_to)?;
-        let (hf_para, table_control, cell_index, cell) = find_cell(hf_node, x, y)?;
+        let hit = find_cell(hf_node, x, y, false)?;
         let mut found = Vec::new();
-        runs(cell, hf_para, table_control, cell_index, &mut found);
+        runs(hit.node, &hit, &mut found);
         // 누른 줄(없으면 가장 가까운 줄)의 런 가운데 x가 가장 가까운 런.
         let line_distance = |node: &RenderNode| {
             if y < node.bbox.y {
@@ -6433,19 +6526,29 @@ impl DocumentCore {
                     node.bbox.height,
                 )
             }
-            None => (0, 0, cell.bbox.x, cell.bbox.y, 12.0),
+            None => (0, 0, hit.node.bbox.x, hit.node.bbox.y, 12.0),
         };
+        let outer: String = hit
+            .outer
+            .iter()
+            .map(|entry| {
+                format!(
+                    ",{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}",
+                    entry.control_index, entry.cell_index, entry.cell_para_index
+                )
+            })
+            .collect();
         Some(format!(
-            "{{\"hit\":true,\"sectionIndex\":{},\"applyTo\":{},\"paraIndex\":{},\"charOffset\":{},\"parentParaIndex\":{},\"cellPath\":[{{\"controlIndex\":{},\"cellIndex\":0,\"cellParaIndex\":{}}},{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}],\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}}}",
+            "{{\"hit\":true,\"sectionIndex\":{},\"applyTo\":{},\"paraIndex\":{},\"charOffset\":{},\"parentParaIndex\":{},\"cellPath\":[{{\"controlIndex\":{},\"cellIndex\":0,\"cellParaIndex\":{}}}{outer},{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}],\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}}}",
             section_idx,
             apply_to,
             cell_para,
             char_offset,
             host,
             hf_control,
-            hf_para,
-            table_control,
-            cell_index,
+            hit.para,
+            hit.control,
+            hit.index,
             cell_para,
             page_num,
             cursor_x,
@@ -7937,7 +8040,8 @@ impl DocumentCore {
 
     /// 구역 `section_idx` 끝(문서 끝이면 마지막 구역)에 모아 그린 미주 가상 문단 `virtual_para_idx`
     /// (히트 테스트가 주는 문단 번호)의 원본 미주. 반환: `{"ok":true,"sectionIdx","paraIdx","notePath",
-    /// "noteControlIdx","noteParaIdx"}`. `notePath`는 미주 번호가 든 문단까지의 셀 경로(`...ByPath` API 꼴,
+    /// "noteControlIdx","noteParaIdx","renderShift"}`. `renderShift`는 번호를 붙인 가상 문단 위치에서
+    /// 빼면 원문 위치가 되는 글자 수다. `notePath`는 미주 번호가 든 문단까지의 셀 경로(`...ByPath` API 꼴,
     /// 본문 미주는 빈 배열)이고 `noteControlIdx`는 그 문단의 미주 컨트롤이다. 미주가 아니면 `{"ok":false}`.
     pub fn get_endnote_source_at_native(
         &self,
@@ -7958,17 +8062,40 @@ impl DocumentCore {
         let Some(src) = src else {
             return Ok("{\"ok\":false}".to_string());
         };
-        let mut steps = Vec::new();
+        let mut path = Vec::new();
         let mut control = src.control_index;
         for entry in &src.cell_path {
-            steps.push(format!(
-                "{{\"controlIndex\":{},\"cellIndex\":{},\"cellParaIndex\":{}}}",
-                control, entry.cell_index, entry.cell_para_index
-            ));
+            path.push((control, entry.cell_index, entry.cell_para_index));
             control = entry.control_index;
         }
+        // 번호 글자 수와 번호가 대신한 원래 공백 수가 다르다. 캐럿을 그릴 때와
+        // 같은 변환으로 두 위치의 차이를 구해야 두 자리 번호나 장식도 맞는다.
+        let render_shift = if src.note_para_index == 0 {
+            let host = self.resolve_control_para(src.section_index, src.para_index, &path)?;
+            let Some(Control::Endnote(note)) = host.controls.get(control) else {
+                return Err(HwpError::RenderError(
+                    "미주의 원본 위치를 찾을 수 없습니다".into(),
+                ));
+            };
+            let end = note
+                .paragraphs
+                .first()
+                .map_or(0, |para| para.text.chars().count());
+            crate::renderer::typeset::endnote_first_para_render_offset(note, end) as i64
+                - end as i64
+        } else {
+            0
+        };
+        let steps = path
+            .iter()
+            .map(|(control, cell, para)| {
+                format!(
+                    "{{\"controlIndex\":{control},\"cellIndex\":{cell},\"cellParaIndex\":{para}}}"
+                )
+            })
+            .collect::<Vec<_>>();
         Ok(format!(
-            "{{\"ok\":true,\"sectionIdx\":{},\"paraIdx\":{},\"notePath\":[{}],\"noteControlIdx\":{},\"noteParaIdx\":{}}}",
+            "{{\"ok\":true,\"sectionIdx\":{},\"paraIdx\":{},\"notePath\":[{}],\"noteControlIdx\":{},\"noteParaIdx\":{},\"renderShift\":{render_shift}}}",
             src.section_index,
             src.para_index,
             steps.join(","),
@@ -8953,8 +9080,7 @@ mod tests {
     }
 
     /// [#4128] 콜드 셀 캐럿 질의가 page tree 를 최대 2장만 빌드하는지 —
-    /// 이슈의 수용 기준("콜드 호출당 신규 빌드 ≤ 1, 컷 경계 2")을 캐시 슬롯
-    /// 계수로 판정한다.
+    /// 축출된 트리도 셀 수 있도록 보유 슬롯과 호출 스레드의 실제 빌드 수를 함께 검사한다.
     #[test]
     fn issue4128_cold_cell_rect_builds_at_most_two_page_trees() {
         let (core, host_pi, host_ci, cell_idx) = issue4128_fixture();
@@ -8967,13 +9093,8 @@ mod tests {
             };
             t.cells[cell_idx].paragraphs.len()
         };
-        let built = |c: &crate::document_core::DocumentCore| {
-            c.page_tree_cache
-                .borrow()
-                .iter()
-                .filter(|t| t.is_some())
-                .count()
-        };
+        let built =
+            |c: &crate::document_core::DocumentCore| c.page_tree_cache.borrow().iter().count();
         // 표 앞/중간/끝 — 문단 축으로 페이지 전 구간을 대표. 캐럿 rect 는 TextRun
         // 이 필요하므로 각 앵커에서 가장 가까운 텍스트 문단을 고른다 (중첩 표 host
         // 문단의 rect 실패는 legacy 와 동일 — A/C 덤프 diff 가 검증).
@@ -8996,9 +9117,12 @@ mod tests {
                 host_ci, cell_idx, cpi
             );
             core.invalidate_page_tree_cache();
+            let start = crate::diagnostics::perf_counters::thread_page_tree_builds();
             let r = core.get_cursor_rect_by_path_native(0, host_pi, &path, 0);
             assert!(r.is_ok(), "cpi={cpi}: {:?}", r.err());
             let n = built(&core);
+            let builds = crate::diagnostics::perf_counters::thread_page_tree_builds() - start;
+            assert!(builds <= 2, "cpi={cpi}: 콜드 page tree {builds}장 생성");
             assert!(n <= 2, "cpi={cpi}: 콜드 page tree {}장 빌드 (기준 ≤2)", n);
         }
         assert_nested_body_caret_ignores_cached_page_areas();
@@ -9045,7 +9169,8 @@ mod tests {
         // 탐색이 페이지의 바로 아래뿐 아니라 하위 트리도 건너뛰는지 확인한다.
         {
             let mut cache = core.page_tree_cache.borrow_mut();
-            let tree = std::sync::Arc::make_mut(cache[0].as_mut().unwrap());
+            let mut retained = cache.remove(0).unwrap();
+            let tree = std::sync::Arc::make_mut(&mut retained);
             fn move_text(node: &mut RenderNode) {
                 if matches!(node.node_type, RenderNodeType::TextRun(_)) {
                     node.bbox.y += 20.0;
@@ -9067,6 +9192,8 @@ mod tests {
                 column.children.push(area);
             }
             tree.root.children.insert(0, column);
+            let bytes = crate::paint::input_cost::page_bytes(tree);
+            cache.insert(0, retained, bytes);
         }
 
         // 이미 채운 캐시를 읽는 동안에도 좌표를 얻을 수 있어야 한다.
@@ -9074,10 +9201,7 @@ mod tests {
         for (offset, expected) in offsets.into_iter().zip(expected) {
             assert_eq!(caret(offset), expected);
         }
-        assert_eq!(
-            cache[0].as_ref().unwrap().root.children[0].children.len(),
-            3
-        );
+        assert_eq!(cache.get(0).unwrap().root.children[0].children.len(), 3);
     }
 
     /// [#4128 진단] 샘플의 PartialTable 메타데이터 실측 — 컷 모델 확인용. 수동 실행.

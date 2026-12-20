@@ -1,9 +1,21 @@
 // 검사 유형: 관계형 소스 가드의 위임 분류. PDF 일치율·실물 px 기대값은 비해당이다.
-// 주석 갱신: 2026-12-10 21:27 KST. 직전 변경 cc76150bea (2026-12-08 19:57:54 KST).
+// 주석 갱신: 2026-12-18 10:03 KST.
 /// 무효화하지 않는 `pub fn (&mut self)` 전수 목록 — (파일, 함수, 분류, 근거).
 ///
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
+    (
+        "queries/bookmark_query.rs",
+        "add_bookmark_native",
+        Exempt::DelegatesTo("add_bookmark_at_native"),
+        "본문 주소를 만든 뒤 공통 책갈피 추가 경로가 bookmark_edited에서 구역 원본을 비운다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "delete_bookmark_native",
+        Exempt::DelegatesTo("delete_bookmark_at_native"),
+        "본문 주소를 만든 뒤 공통 책갈피 삭제 경로가 bookmark_edited에서 구역 원본을 비운다.",
+    ),
     (
         "queries/bookmark_query.rs",
         "table_of_contents_objects_native",
@@ -51,6 +63,18 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "insert_text_in_footnote_native",
         Exempt::DelegatesTo("insert_text_in_footnote_at_native"),
         "개체 앞 입력으로 개체 뒤 입력 겸용 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_in_cell_by_path",
+        Exempt::DelegatesTo("delete_cell_range_by_path"),
+        "글자 축 셀 삭제 공통 함수가 개체 변경·구역 원본 스트림 무효화를 함께 수행한다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_in_cell_by_path_logical_native",
+        Exempt::DelegatesTo("delete_cell_range_by_path"),
+        "논리 캐럿 축 셀 삭제 공통 함수가 개체 변경·구역 원본 스트림 무효화를 함께 수행한다.",
     ),
     (
         "commands/object_ops/shape.rs",
@@ -194,6 +218,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "commands/control_codes.rs",
         "insert_title_mark_native",
+        Exempt::DelegatesTo("insert_title_mark_at_native"),
+        "본문 표시는 빈 경로로 셀과 같은 문단 편집에 맡긴다.",
+    ),
+    (
+        "commands/control_codes.rs",
+        "insert_title_mark_at_native",
         Exempt::DelegatesTo("refresh_section_native"),
         "제목 차례 표시를 문단에 넣은 뒤 그 구역을 다시 맞추며, 구역 갱신이 raw_stream을 비운다.",
     ),
@@ -361,6 +391,24 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "hyperlink.rs",
+        "set_object_hyperlink_native",
+        Exempt::DelegatesTo("commit_hyperlink_paragraph"),
+        "개체 링크를 고친 문단을 반영할 때 그 구역의 원본을 비운다.",
+    ),
+    (
+        "hyperlink.rs",
+        "insert_described_hyperlink_native",
+        Exempt::DelegatesTo("insert_prepared_link"),
+        "설명까지 검증한 뒤 공통 링크 삽입 경로로 문단과 구역을 갱신한다.",
+    ),
+    (
+        "hyperlink.rs",
+        "update_described_hyperlink_native",
+        Exempt::DelegatesTo("update_hyperlink_command"),
+        "링크 명령이나 설명이 바뀐 문단은 공통 수정 경로에서 원본을 무효화한다.",
+    ),
+    (
+        "hyperlink.rs",
         "insert_hyperlink_native",
         Exempt::DelegatesTo("insert_hyperlink_command"),
         "웹 주소 Command를 공통 삽입 경로에 넘긴다. 그 경로가 commit helper로 구역 raw_stream과 페이지 캐시를 무효화한다 (#6963).",
@@ -499,6 +547,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/object_ops/table.rs",
+        "create_table_in_cell_by_path_native",
+        Exempt::DelegatesTo("create_table_in_cell_by_path_placed"),
+        "기본 배치로 생성한다. 공통 구현이 mark_cell_control_dirty로 셀과 구역의 원본을 비운다.",
+    ),
+    (
+        "commands/object_ops/table.rs",
         "delete_cell_table_control_by_path_native",
         Exempt::DelegatesTo("delete_cell_control_by_path_native"),
         "표 종류를 지정하는 래퍼. 공통 helper가 삭제와 구역 raw_stream 무효화를 수행한다.",
@@ -604,32 +658,32 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "queries/memo_query.rs",
         "insert_memo_at",
-        Exempt::DelegatesTo("insert_memo_at_checked"),
-        "겹치는 메모를 막는 insertMemo 경로로 insert_memo_at_checked에 넘긴다. 구역 raw_stream 무효화는 그 함수가 한다.",
+        Exempt::DelegatesTo("insert_memo_checked"),
+        "본문과 표 칸의 메모 및 댓글을 넣는 공통 경로에서 구역 raw_stream을 무효화한다.",
     ),
     (
         "queries/memo_query.rs",
         "insert_memo_by_path",
-        Exempt::DelegatesTo("insert_memo_by_path_checked"),
-        "겹치는 메모를 막는 insertMemoByPath 경로로 insert_memo_by_path_checked에 넘긴다. 구역 raw_stream 무효화는 그 함수가 한다.",
+        Exempt::DelegatesTo("insert_memo_checked"),
+        "본문과 표 칸의 메모 및 댓글을 넣는 공통 경로에서 구역 raw_stream을 무효화한다.",
     ),
     (
         "queries/memo_query.rs",
         "insert_memo_reply_json_native",
-        Exempt::DelegatesTo("insert_memo_at_checked"),
-        "댓글을 부모와 같은 자리에 insert_memo_at_checked(표 칸이면 insert_memo_by_path_checked)로 단다. 두 함수 모두 구역 raw_stream을 무효화한다.",
+        Exempt::DelegatesTo("insert_memo_checked"),
+        "본문과 표 칸의 메모 및 댓글을 넣는 공통 경로에서 구역 raw_stream을 무효화한다.",
     ),
     (
         "queries/memo_query.rs",
         "insert_memo_json_native",
-        Exempt::DelegatesTo("insert_memo_at"),
-        "insertMemo의 {author,text} JSON을 읽은 뒤 insert_memo_at에 넘긴다. 구역 raw_stream 무효화는 insert_memo_at이 한다 (#8017).",
+        Exempt::DelegatesTo("insert_memo_checked"),
+        "본문과 표 칸의 메모 및 댓글을 넣는 공통 경로에서 구역 raw_stream을 무효화한다.",
     ),
     (
         "queries/memo_query.rs",
         "insert_memo_by_path_json_native",
-        Exempt::DelegatesTo("insert_memo_by_path"),
-        "insertMemoByPath의 셀 경로와 JSON을 읽은 뒤 insert_memo_by_path에 넘긴다. 구역 raw_stream 무효화는 insert_memo_by_path가 한다 (#8017).",
+        Exempt::DelegatesTo("insert_memo_checked"),
+        "본문과 표 칸의 메모 및 댓글을 넣는 공통 경로에서 구역 raw_stream을 무효화한다.",
     ),
     (
         "queries/changed_pages.rs",
@@ -718,9 +772,21 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/clipboard.rs",
+        "copy_controls_native",
+        Exempt::SessionState,
+        "여러 개체 복사는 클립보드와 연속 붙이기 횟수만 바꾼다.",
+    ),
+    (
+        "commands/clipboard.rs",
         "copy_control_native",
         Exempt::SessionState,
         "복사 — `self.clipboard` / `self.paste_cascade_count` 만 변경.",
+    ),
+    (
+        "commands/clipboard.rs",
+        "copy_table_cell_range_native",
+        Exempt::SessionState,
+        "셀 블록 복사 — 원본 표는 읽고 독립 표를 복제하여 클립보드와 cascade 상태만 변경.",
     ),
     (
         "commands/document.rs",
@@ -751,6 +817,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "clear_exact_font_instance_native",
         Exempt::SessionState,
         "[#4969] exact slot의 instance request를 제거하고 조판 caches만 무효화. 문서 IR·직렬화 대상 무변경.",
+    ),
+    (
+        "commands/document.rs",
+        "working_copy_native",
+        Exempt::SessionState,
+        "사본에만 조판을 적용한다. 편집 중인 원본은 바꾸지 않는다.",
     ),
     (
         "commands/document.rs",
@@ -792,7 +864,13 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "commands/picture_transform_journal.rs",
         "capture_picture_transform_native",
         Exempt::SessionState,
-        "[#6806] 그림 common/shape 변환 상태를 복제해 Undo 저널과 ID만 갱신. 원본 문서 IR·구역 raw는 읽기만 한다.",
+        "[#6806] 그림 변환과 필요한 본문 줄 상태를 복제해 Undo 저널과 ID만 갱신. 원본 문서 IR·구역 raw는 읽기만 한다.",
+    ),
+    (
+        "commands/picture_transform_journal.rs",
+        "seal_picture_transform_native",
+        Exempt::SessionState,
+        "[#6806] 본문 줄을 변경하지 않고 그림 변환 저널의 저장 범위만 축소한다.",
     ),
     (
         "commands/picture_transform_journal.rs",
@@ -958,6 +1036,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "create_table_native",
         Exempt::DelegatesTo("create_table_with_options_native"),
         "[#5819] 기본 옵션을 전달하는 래퍼. 공통 표 생성 함수가 구역 raw_stream을 무효화한다.",
+    ),
+    (
+        "commands/object_ops/table.rs",
+        "create_table_with_options_native",
+        Exempt::DelegatesTo("create_block_table"),
+        "행 높이 없이 부르는 래퍼. 행 높이까지 받는 공통 생성 함수가 구역 raw_stream을 무효화한다.",
     ),
     (
         "commands/table_ops.rs",
@@ -1191,18 +1275,24 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "queries/bookmark_query.rs",
         "add_bookmark_at_native",
         Exempt::DelegatesTo("insert_point_at"),
-        "글자 자리에 점 책갈피를 넣는다. insert_point_at이 bookmark_edited를 호출해 구역의 원본 스트림을 비운다.",
+        "글자 자리의 책갈피를 넣은 뒤 bookmark_edited에서 구역 원본을 비운다.",
     ),
     (
         "queries/bookmark_query.rs",
         "add_bookmark_at_logical_native",
         Exempt::DelegatesTo("insert_point_at"),
-        "개체 순서를 반영한 점 책갈피도 insert_point_at에서 넣고 bookmark_edited로 원본 스트림을 비운다.",
+        "논리 자리의 책갈피도 같은 경로로 넣고 bookmark_edited에서 구역 원본을 비운다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "add_block_bookmark_logical_native",
+        Exempt::DelegatesTo("insert_block_at"),
+        "논리 범위도 같은 감싸기 경로로 처리하고 bookmark_edited에서 원본을 비운다.",
     ),
     (
         "queries/bookmark_query.rs",
         "add_block_bookmark_native",
-        Exempt::DelegatesTo("wrap_field"),
+        Exempt::DelegatesTo("insert_block_at"),
         "블록 책갈피를 필드 감싸기 공통 helper에 맡긴다. 그 helper가 감싼 뒤 bookmark_edited로 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
     ),
     (
@@ -1258,6 +1348,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "delete_bookmark_at_native",
         Exempt::DelegatesTo("bookmark_edited"),
         "책갈피를 지운 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+    ),
+    (
+        "commands/table_ops.rs",
+        "split_table_cell_into_native",
+        Exempt::DelegatesTo("split_table_cell_with_mode"),
+        "나누기 선택지를 바꿔 모드별 분할에 맡긴다. 그 함수가 칸을 다시 조판한 뒤 구역의 raw_stream을 비운다.",
     ),
     (
         "commands/table_ops.rs",
@@ -1321,6 +1417,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_path_ops.rs",
+        "equalize_table_cell_sizes_by_path_native",
+        Exempt::DelegatesTo("equalize_path_block"),
+        "본문은 equalize_table_cell_sizes_native가, 중첩 표는 edit_table_by_path의 finish_path_layout이 구역 원본을 무효화한다.",
+    ),
+    (
+        "commands/table_path_ops.rs",
         "merge_table_cells_by_path_native",
         Exempt::DelegatesTo("merge_table_cells_by_path"),
         "경로 편집을 맡은 공통 함수가 대상 구역의 원본 스트림을 무효화한다.",
@@ -1364,7 +1466,7 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "commands/table_path_ops.rs",
         "equalize_table_cell_sizes_by_path",
-        Exempt::DelegatesTo("edit_table_by_path"),
+        Exempt::DelegatesTo("equalize_path_block"),
         "깊이 1은 평면 API에, 칸 안·머리말 표는 경로 표 편집 helper에 맡긴다.",
     ),
     (
@@ -1430,7 +1532,7 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "hyperlink.rs",
         "insert_hwp_hyperlink_native",
-        Exempt::DelegatesTo("insert_hyperlink_command"),
+        Exempt::DelegatesTo("insert_prepared_link"),
         "한글 문서 링크 Command를 공통 삽입 경로에 넘긴다. 대상 번호를 새로 매기면 set_link_object_id가 구역 raw_stream을 따로 무효화한다.",
     ),
     (
@@ -1473,13 +1575,25 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "commands/table_formula.rs",
         "set_table_cell_formula",
         Exempt::DelegatesTo("set_table_cell_formula_by_path"),
-        "본문 표 주소를 한 마디 셀 경로로 바꿔 셀 경로 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",
+        "본문 표의 셀 경로를 구성해 계산식을 쓴다.",
+    ),
+    (
+        "commands/table_formula.rs",
+        "set_table_cell_formula_by_path",
+        Exempt::DelegatesTo("set_cell_formula_with_affinity"),
+        "계산식의 삽입 위치와 구역 원본 무효화는 공통 함수에서 처리한다.",
     ),
     (
         "commands/table_formula.rs",
         "remove_table_cell_formulas",
         Exempt::DelegatesTo("remove_table_cell_formulas_by_path"),
-        "본문 표 주소를 한 마디 셀 경로로 바꿔 셀 경로 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",
+        "본문 표 주소를 한 마디 셀 경로로 바꿔 넘긴다.",
+    ),
+    (
+        "commands/table_formula.rs",
+        "remove_table_cell_formulas_by_path",
+        Exempt::DelegatesTo("remove_cell_formulas"),
+        "셀 전체와 개별 계산식 모두 remove_cell_formulas가 지우고 대상 구역의 raw_stream을 비운다.",
     ),
     (
         "commands/table_formula.rs",

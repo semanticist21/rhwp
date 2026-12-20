@@ -15,6 +15,7 @@
 //! 글자처럼 둔 표·그림은 눕힌 쪽에서 가로·세로를 바꾼 대역 그림으로 짠다
 //! (`render_normalization::vertical_objects`). 본문을 세운 뒤 대역 자리에 원래 개체를 그린다:
 //! 열을 따라서는 대역이 차지한 길이(실제 높이)에, 열 두께 방향으로는 열 가운데에 선다.
+use super::table_cell_content::nested_table_cell_context;
 use super::text_measurement::{compute_char_positions, is_cjk_char, is_vertical_rotate_char};
 use super::{CellContext, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
@@ -463,7 +464,7 @@ impl LayoutEngine {
         }
     }
 
-    /// 세운 개체를 `area` 자리에 그린 노드들을 담아 준다. `cell_ctx`는 칸·글상자 안 그림의 경로다.
+    /// 세운 개체를 `area` 자리에 그린 노드들을 담아 준다. `cell_ctx`는 개체가 든 칸·글상자의 경로다.
     #[allow(clippy::too_many_arguments)]
     fn upright_object(
         &self,
@@ -483,7 +484,32 @@ impl LayoutEngine {
             BoundingBox::new(area.x, area.y, area.width, area.height),
         );
         let (margin_left, margin_top) = match control {
+            Control::Table(table) if cell_ctx.is_some_and(|ctx| ctx.in_textbox) => {
+                self.layout_embedded_table(
+                    tree,
+                    &mut placed,
+                    table,
+                    styles,
+                    area,
+                    area.y,
+                    cell_ctx.map(|ctx| {
+                        (
+                            section_index,
+                            ctx.parent_para_index,
+                            ctx.path.as_slice(),
+                            ctrl,
+                        )
+                    }),
+                    bin_data_content,
+                    Alignment::Left,
+                    Some(area.x),
+                    cell_ctx.map(|ctx| (section_index, ctx)),
+                );
+                (table.outer_margin_left, table.outer_margin_top)
+            }
             Control::Table(table) => {
+                let nested = cell_ctx
+                    .map(|ctx| nested_table_cell_context(ctx.parent_para_index, &ctx.path, ctrl));
                 self.layout_table(
                     tree,
                     &mut placed,
@@ -495,10 +521,13 @@ impl LayoutEngine {
                     area.y,
                     bin_data_content,
                     None,
-                    0,
-                    Some((para, ctrl)),
+                    cell_ctx.map_or(0, |ctx| ctx.path.len()),
+                    nested
+                        .as_ref()
+                        .and_then(CellContext::nested_table_meta)
+                        .or(Some((para, ctrl))),
                     Alignment::Left,
-                    None,
+                    nested,
                     0.0,
                     0.0,
                     Some(area.x),
@@ -544,9 +573,47 @@ impl LayoutEngine {
         placed
     }
 
-    /// 세로쓰기 칸·글상자 열에 글자처럼 둔 그림을 본문과 같게 열 가운데에 세우고, 열을 나아간 길이를 준다.
+    /// 세로쓰기에서 글자처럼 취급하지 않는 표는 본문 열 오른쪽에 자기 폭만큼 자리를 쓴다.
+    /// 가로 위치는 열 머리부터 아래로, 세로 위치는 오른쪽부터 왼쪽으로 잰다.
+    pub(super) fn vertical_table_columns<'a>(
+        &'a self,
+        host: &'a Paragraph,
+    ) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+        host.controls
+            .iter()
+            .enumerate()
+            .filter_map(|(ctrl, control)| {
+                let Control::Table(table) = control else {
+                    return None;
+                };
+                if table.common.treat_as_char {
+                    return None;
+                }
+                let offset = hwpunit_to_px(table.common.vertical_offset as i32, self.dpi);
+                let start = hwpunit_to_px(table.common.horizontal_offset as i32, self.dpi);
+                Some((
+                    ctrl,
+                    (self.vertical_table_width(table) + offset).max(0.0),
+                    start,
+                ))
+            })
+    }
+
+    fn vertical_table_width(&self, table: &crate::model::table::Table) -> f64 {
+        let grid: f64 = self
+            .resolve_column_widths(table, table.col_count as usize)
+            .iter()
+            .sum();
+        grid.max(hwpunit_to_px(table.flow_width_hu() as i32, self.dpi))
+            + hwpunit_to_px(
+                i32::from(table.outer_margin_left) + i32::from(table.outer_margin_right),
+                self.dpi,
+            )
+    }
+
+    /// 세로쓰기 칸·글상자의 표·그림을 열 가운데에 세우고, 열을 나아간 길이를 준다.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn place_column_picture(
+    pub(super) fn place_column_object(
         &self,
         tree: &mut PageLayoutContext,
         parent: &mut RenderNode,
@@ -558,17 +625,27 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         bin_data_content: &[BinDataContent],
     ) -> f64 {
-        let Some((control, (width, height))) = host
-            .controls
-            .get(ctrl)
-            .and_then(|c| Some((c, inline_control_occupied_size_hwp(c, styles, self.dpi)?)))
-        else {
+        let Some(control) = host.controls.get(ctrl) else {
             return 0.0;
         };
-        let (width, height) = (
-            hwpunit_to_px(width, self.dpi),
-            hwpunit_to_px(height, self.dpi),
-        );
+        let (width, height, center_x) = match control {
+            Control::Table(table) if !table.common.treat_as_char => (
+                self.vertical_table_width(table),
+                self.calc_nested_table_height(table, styles),
+                center_x - hwpunit_to_px(table.common.vertical_offset as i32, self.dpi) / 2.0,
+            ),
+            _ => {
+                let Some((w, h)) = inline_control_occupied_size_hwp(control, styles, self.dpi)
+                else {
+                    return 0.0;
+                };
+                (
+                    hwpunit_to_px(w, self.dpi),
+                    hwpunit_to_px(h, self.dpi),
+                    center_x,
+                )
+            }
+        };
         let area = LayoutRect {
             x: center_x - width / 2.0,
             y,

@@ -494,3 +494,72 @@ fn master_page_edit_view_draws_only_that_master_page_and_answers_caret_queries()
         .unwrap()
         .contains("\"found\":false"));
 }
+
+/// 한글 12.30에서 첫 본문 1.과 둘째 본문 5. 사이에 바탕쪽 2.·◆·3.·4.를 그린다.
+#[test]
+fn master_page_lists_share_body_counter_and_survive_restart() {
+    let mut core = blank();
+    let target = MASTER_PAGE_APPLY_BASE;
+    let number = r#"{"headType":"Number","numberingId":1,"paraLevel":0}"#;
+    core.insert_text_native(0, 0, 0, "앞").unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.insert_text_native(0, 1, 0, "뒤").unwrap();
+    for para in 0..2 {
+        core.apply_para_format_native(0, para, number).unwrap();
+    }
+    core.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    let bullet = core.create_bullet_native(r#"{"char":"◆"}"#, None).unwrap();
+    let bullet = format!(r#"{{"headType":"Bullet","numberingId":{bullet}}}"#);
+    for (i, (text, format)) in [
+        ("가", number),
+        ("나", bullet.as_str()),
+        (
+            "다",
+            r#"{"headType":"Outline","numberingId":0,"paraLevel":0}"#,
+        ),
+        ("라", number),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i > 0 {
+            core.split_paragraph_in_header_footer_native(0, false, target, i - 1, 1, None)
+                .unwrap();
+        }
+        core.insert_text_in_header_footer_native(0, false, target, i, 0, text)
+            .unwrap();
+        core.apply_para_format_in_hf_native(0, false, target, i, format)
+            .unwrap();
+    }
+    let check = |doc: &DocumentCore, first: usize| {
+        let text = doc
+            .extract_page_text_native(0)
+            .unwrap()
+            .split_whitespace()
+            .collect::<String>();
+        let expected = format!("{}.가◆나{}.다{}.라", first + 1, first + 2, first + 3);
+        assert!(text.contains(&expected), "바탕쪽 {expected}: {text}");
+        assert!(text.contains(&format!("{first}.앞")), "본문 앞: {text}");
+        assert!(
+            text.contains(&format!("{}.뒤", first + 4)),
+            "본문 뒤: {text}"
+        );
+    };
+    check(&core, 1);
+    for xml in [false, true] {
+        let reopen = |doc: &DocumentCore| {
+            let bytes = if xml {
+                doc.export_hwpx_native().unwrap()
+            } else {
+                doc.export_hwp_native().unwrap()
+            };
+            DocumentCore::from_bytes(&bytes).unwrap()
+        };
+        let mut opened = reopen(&core);
+        check(&opened, 1);
+        opened.set_numbering_restart_native(0, 0, 2, 9).unwrap();
+        check(&opened, 9);
+        check(&reopen(&opened), 9);
+    }
+}

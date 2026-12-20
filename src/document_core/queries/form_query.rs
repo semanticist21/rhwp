@@ -251,57 +251,58 @@ impl DocumentCore {
             .and_then(|p| p.controls.get(ci));
 
         match control {
-            Some(Control::Form(f)) => {
-                let form_type_str = form_type_to_str(f.form_type);
-                // properties를 JSON 객체로 직렬화
-                let props: Vec<String> = f
-                    .properties
-                    .iter()
-                    .map(|(k, v)| format!(r#""{}":"{}""#, escape_json(k), escape_json(v)))
-                    .collect();
-                let props_json = format!("{{{}}}", props.join(","));
-
-                // ComboBox: 스크립트에서 InsertString 항목 추출
-                let items_json = if f.form_type == FormType::ComboBox {
-                    let items = f
-                        .properties
-                        .get("_rhwp_items")
-                        .filter(|value| value.len() <= 65536)
-                        .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
-                        .unwrap_or_else(|| {
-                            extract_combobox_items_from_script(&self.document, &f.name)
-                        });
-                    if items.is_empty() {
-                        "[]".to_string()
-                    } else {
-                        let arr: Vec<String> = items
-                            .iter()
-                            .map(|s| format!(r#""{}""#, escape_json(s)))
-                            .collect();
-                        format!("[{}]", arr.join(","))
-                    }
-                } else {
-                    "[]".to_string()
-                };
-
-                Ok(format!(
-                    r#"{{"ok":true,"formType":"{}","name":"{}","value":{},"text":"{}","caption":"{}","enabled":{},"width":{},"height":{},"foreColor":{},"backColor":{},"properties":{},"items":{}}}"#,
-                    form_type_str,
-                    escape_json(&f.name),
-                    f.value,
-                    escape_json(&f.text),
-                    escape_json(&f.caption),
-                    f.enabled,
-                    f.width,
-                    f.height,
-                    f.fore_color,
-                    f.back_color,
-                    props_json,
-                    items_json,
-                ))
-            }
+            Some(Control::Form(f)) => Ok(self.form_object_info_json_native(f)),
             _ => Ok(r#"{"ok":false,"error":"not a form object"}"#.to_string()),
         }
+    }
+
+    /// 본문·셀·주석 등 영역에 관계없이 같은 방식으로 콤보 상자의 목록과 양식 정보를 준다.
+    pub fn form_object_info_json_native(&self, f: &crate::model::control::FormObject) -> String {
+        let form_type_str = form_type_to_str(f.form_type);
+        // properties를 JSON 객체로 직렬화
+        let props: Vec<String> = f
+            .properties
+            .iter()
+            .map(|(k, v)| format!(r#""{}":"{}""#, escape_json(k), escape_json(v)))
+            .collect();
+        let props_json = format!("{{{}}}", props.join(","));
+
+        // ComboBox: 스크립트에서 InsertString 항목 추출
+        let items_json = if f.form_type == FormType::ComboBox {
+            let items = f
+                .properties
+                .get("_rhwp_items")
+                .filter(|value| value.len() <= 65536)
+                .and_then(|value| serde_json::from_str::<Vec<String>>(value).ok())
+                .unwrap_or_else(|| extract_combobox_items_from_script(&self.document, &f.name));
+            if items.is_empty() {
+                "[]".to_string()
+            } else {
+                let arr: Vec<String> = items
+                    .iter()
+                    .map(|s| format!(r#""{}""#, escape_json(s)))
+                    .collect();
+                format!("[{}]", arr.join(","))
+            }
+        } else {
+            "[]".to_string()
+        };
+
+        format!(
+            r#"{{"ok":true,"formType":"{}","name":"{}","value":{},"text":"{}","caption":"{}","enabled":{},"width":{},"height":{},"foreColor":{},"backColor":{},"properties":{},"items":{}}}"#,
+            form_type_str,
+            escape_json(&f.name),
+            f.value,
+            escape_json(&f.text),
+            escape_json(&f.caption),
+            f.enabled,
+            f.width,
+            f.height,
+            f.fore_color,
+            f.back_color,
+            props_json,
+            items_json,
+        )
     }
 }
 

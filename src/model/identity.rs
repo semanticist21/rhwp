@@ -30,19 +30,40 @@ fn reserve_raw(used: &mut BTreeSet<u32>, slot: Option<&[u8]>) {
     }
 }
 
-/// Allocate a nonzero common object ID from the current document snapshot.
-///
-/// Reserve drawing and field IDs as well, without conflating their reference
-/// namespaces or rewriting them. Reserve both table IR and retained HWP raw IDs
-/// when they disagree: either may be observed by the corresponding serializer.
-/// Unknown opaque payloads are not decoded here; this does not certify arbitrary
-/// block cloning. No persisted counter can become stale after a direct IR edit.
-pub(crate) fn next_instance_id(document: &Document) -> Result<u32, HwpError> {
-    Allocator {
-        used: used_instance_ids(document),
-        next: 1,
+/// 같은 문서에서 삭제하거나 되돌린 개체의 번호를 다시 내주지 않는다.
+/// 편집을 시작할 때의 시작점과 별개로 중첩 개체와 원본 레코드의 번호도 매번 대조한다.
+#[derive(Default)]
+pub(crate) struct TargetIds {
+    object: std::cell::Cell<u32>,
+    equation: std::cell::Cell<u32>,
+}
+
+impl TargetIds {
+    pub(crate) fn start(&self, seed: u32) {
+        self.object.set(self.object.get().max(seed & 0x07ff_ffff));
+        self.equation
+            .set(self.equation.get().max(seed & 0x01ff_ffff));
     }
-    .id()
+
+    pub(crate) fn allocate(&self, document: &Document, equation: bool) -> Result<u32, HwpError> {
+        // 한컴 수식의 상위 비트와 일반 도형의 bit30을 유지한다.
+        let (cursor, prefix, limit) = if equation {
+            (&self.equation, 0x4400_0000, 0x03ff_ffff)
+        } else {
+            (&self.object, 0x5000_0000, 0x0fff_ffff)
+        };
+        let used = used_instance_ids(document);
+        for sequence in (cursor.get() + 1)..=limit {
+            let id = prefix | sequence;
+            if !used.contains(&id) && !used.contains(&subject_alias(id)) {
+                cursor.set(sequence);
+                return Ok(id);
+            }
+        }
+        Err(HwpError::RenderError(
+            "개체 번호를 더 이상 매길 수 없습니다".into(),
+        ))
+    }
 }
 
 pub(crate) fn used_instance_ids(document: &Document) -> BTreeSet<u32> {

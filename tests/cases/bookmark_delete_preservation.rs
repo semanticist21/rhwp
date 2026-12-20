@@ -625,6 +625,60 @@ fn block_after_equations_in_a_footer_keeps_both_outside() {
 }
 
 #[test]
+fn typing_at_a_block_bookmark_edge_preserves_the_equation_slot() {
+    use rhwp::wasm_api::HwpDocument;
+
+    for multiple in [false, true] {
+        for before in [false, true] {
+            let mut doc = HwpDocument::create_empty();
+            doc.create_blank_document_native().unwrap();
+            let (start, paragraph, object) = if multiple {
+                doc.insert_text_native(0, 0, 0, "앞").unwrap();
+                doc.split_paragraph_native(0, 0, 1, None).unwrap();
+                (0, 1, 0)
+            } else {
+                doc.insert_text_native(0, 0, 0, "가나").unwrap();
+                (1, 0, 1)
+            };
+            doc.insert_equation_native(0, paragraph, object, "x", 1000, 0)
+                .unwrap();
+            let added = doc
+                .add_block_bookmark_logical_native(&body(0), start, paragraph, object + 1, "수식")
+                .unwrap();
+            assert!(added.contains(r#""ok":true"#), "{added}");
+            let offset = object + usize::from(!before);
+            doc.insert_text_logical(0, paragraph as u32, offset as u32, "새")
+                .unwrap();
+            let at = object + usize::from(before);
+            let check = |core: &DocumentCore| {
+                let items = listed(core);
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0]["startLogical"], if multiple { 0 } else { at });
+                assert_eq!(items[0]["endLogical"], at + 1);
+                let p = &core.document().sections[0].paragraphs[paragraph];
+                let ci = p
+                    .controls
+                    .iter()
+                    .position(|c| matches!(c, Control::Equation(_)))
+                    .unwrap();
+                assert_eq!(p.control_text_positions()[ci], at);
+                if multiple {
+                    assert_eq!(p.orphan_field_ends[0].control_count, ci + 1);
+                    assert_eq!(p.orphan_field_ends[0].char_idx, at);
+                }
+            };
+            check(&doc);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                check(&DocumentCore::from_bytes(&bytes).unwrap());
+            }
+        }
+    }
+}
+
+#[test]
 fn block_bookmarks_in_one_and_several_paragraphs_survive_hwp_and_hwpx() {
     let mut core = block_fixture();
     // 한컴 12.30: 고른 범위로 넣은 책갈피는 책갈피 창 종류가 "블록"이고 이동하면 그 범위를 고른다.

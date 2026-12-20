@@ -202,6 +202,35 @@ fn sideways_letters_advance_by_their_glyph_width() {
     }
 }
 
+/// 한컴 12.30에서 줄 정보 없이 열어 다시 조판한 두 세로쓰기 방향의 열 시작 위치다.
+#[test]
+fn vertical_punctuation_keeps_hancom_breaks() {
+    for direction in [1, 2] {
+        for (pattern, count) in [
+            (",", 6),
+            (".", 6),
+            ("。", 6),
+            ("，", 6),
+            ("(", 25),
+            (")", 25),
+            ("「", 15),
+            ("」", 15),
+            (":", 25),
+            ("-", 15),
+            (",(", 11),
+            (",가", 7),
+            ("가(", 11),
+            ("!", if direction == 1 { 25 } else { 6 }),
+        ] {
+            let text = pattern.repeat(40);
+            let (doc, para, control) = vertical_cell(&text, direction, true, 9000);
+            let (got, _) = columns(&doc, para, control);
+            assert_eq!(got[0].chars().count(), count, "{pattern} 방향 {direction}");
+            assert_eq!(got.concat(), text);
+        }
+    }
+}
+
 /// 낮은 칸은 열 길이를 1440으로 나누고, 글이 행을 늘리지 않는다.
 #[test]
 fn vertical_text_never_grows_its_row() {
@@ -213,4 +242,19 @@ fn vertical_text_never_grows_its_row() {
         "{}",
         row_height(&doc, para, control)
     );
+}
+
+#[test]
+fn text_layout_identifies_vertical_reading_direction_without_affecting_body_runs() {
+    let (doc, _, _) = vertical_cell("漢字", 1, true, 9000);
+    let layout: serde_json::Value =
+        serde_json::from_str(&doc.get_page_text_layout_native(0).unwrap()).unwrap();
+    let runs = layout["runs"].as_array().unwrap();
+    let cell = runs.iter().find(|run| run["text"] == "漢").unwrap();
+    assert_eq!(cell["vertical"], true);
+    assert!(cell.get("textMatrix").is_none());
+    assert!(runs
+        .iter()
+        .filter(|r| r.get("cellPath").is_none())
+        .all(|r| r.get("vertical").is_none()));
 }
