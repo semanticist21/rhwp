@@ -985,3 +985,49 @@ fn typing_after_footnote_marker_by_logical_caret_goes_after_it() {
     );
     assert!(broken.is_empty(), "{broken:#?}");
 }
+
+// 머리말과 꼬리말이 있는 본문 문단을 붙여도 셀에는 글과 그 글에 건 링크만 들어간다.
+#[test]
+fn nested_paste_omits_header_and_footer_but_keeps_link() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+
+    let mut core = blank("가나다");
+    core.split_paragraph_native(0, 0, 3, None).unwrap();
+    core.create_table_ex_native(0, 1, 0, 1, 1, true, None, None)
+        .unwrap();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    core.create_header_footer_native(0, false, 0).unwrap();
+    let url = "https://example.com/link";
+    core.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 1, 2, url)
+        .unwrap();
+    core.copy_selection_logical_native(0, 0, 0, 0, 3).unwrap();
+
+    let target = HyperlinkTarget {
+        section: 0,
+        para: 1,
+        cell_path: vec![(0, 0, 0)],
+    };
+    core.paste_internal_in_cell_native(0, 1, 0, 0, 0, 0)
+        .unwrap();
+    core.paste_internal_in_cell_by_path_native(0, 1, &target.cell_path, 3)
+        .unwrap();
+    let check = |doc: &DocumentCore| {
+        let cells = cell_states(doc);
+        assert_eq!(cells[0].text, "가나다가나다");
+        assert_eq!(cells[0].controls.len(), 2);
+        let links = doc.hyperlinks_native(&target).unwrap();
+        assert_eq!(links.len(), 2);
+        for (index, link) in links.iter().enumerate() {
+            assert_eq!(
+                (link.start, link.end, link.uri.as_str()),
+                (3 * index + 1, 3 * index + 2, url)
+            );
+        }
+        let controls = &doc.document().sections[0].paragraphs[0].controls;
+        assert!(controls.iter().any(|c| matches!(c, Control::Header(_))));
+        assert!(controls.iter().any(|c| matches!(c, Control::Footer(_))));
+    };
+    check(&core);
+    check(&reopen_hwp(&core));
+    check(&DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap());
+}

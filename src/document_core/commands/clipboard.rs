@@ -203,6 +203,14 @@ fn recompute_clipboard_control_mask(para: &Paragraph) -> u32 {
     mask
 }
 
+fn strip_header_footer_definitions(para: &mut Paragraph) {
+    for ci in (0..para.controls.len()).rev() {
+        if matches!(para.controls[ci], Control::Header(_) | Control::Footer(_)) {
+            para.remove_control(ci);
+        }
+    }
+}
+
 pub(super) fn strip_structural_controls_for_text_clipboard(para: &mut Paragraph) {
     // [#4149] clip 사본이지만 다중 문단 붙여넣기에서 중간 문단이 통째로 문서에
     // 스플라이스되어 렌더 입력이 될 수 있다 — 컨트롤 제거로 compose 입력이
@@ -905,11 +913,7 @@ impl DocumentCore {
                 if index != 0 && index != end_para_idx - start_para_idx {
                     continue;
                 }
-                for ci in (0..para.controls.len()).rev() {
-                    if matches!(para.controls[ci], Control::Header(_) | Control::Footer(_)) {
-                        para.remove_control(ci);
-                    }
-                }
+                strip_header_footer_definitions(para);
             }
         }
         Ok(self.store_clipboard(clip_paragraphs))
@@ -1760,6 +1764,15 @@ impl DocumentCore {
         Ok((last_para_idx, merge_point))
     }
 
+    // 본문에서 글과 같은 자리에 붙은 머리말·꼬리말 정의는 셀·글상자·주석 안에
+    // 들어갈 수 없다. 본문에 다시 붙일 수 있도록 클립보드는 두고 사본만 손질한다.
+    fn prepare_nested_paste(&self, paragraphs: &mut [Paragraph]) -> Result<(), HwpError> {
+        for para in paragraphs.iter_mut() {
+            strip_header_footer_definitions(para);
+        }
+        super::clone_identity::reidentify_clipboard(&self.document, paragraphs)
+    }
+
     /// 내부 클립보드의 내용을 표 셀 내부에 붙여넣는다.
     pub fn paste_internal_in_cell_native(
         &mut self,
@@ -1774,7 +1787,7 @@ impl DocumentCore {
             Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
             _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
         };
-        super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
+        self.prepare_nested_paste(&mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
         let before_object = self.paste_before_object;
@@ -1926,7 +1939,7 @@ impl DocumentCore {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
-        super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
+        self.prepare_nested_paste(&mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
         if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
             place_floats_for_note(&mut clip_paras);
