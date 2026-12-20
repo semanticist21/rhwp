@@ -62,3 +62,51 @@ fn enter_moves_bookmarks_after_the_caret_into_the_new_paragraph() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn enter_keeps_point_bookmarks_on_their_side_of_adjacent_equations() {
+    use rhwp::model::control::Control;
+
+    for split in 1..=3 {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나").unwrap();
+        for script in ["x", "y"] {
+            core.insert_equation_native(0, 0, 1, script, 1000, 0)
+                .unwrap();
+        }
+        let body = serde_json::from_value(serde_json::json!({"section": 0, "para": 0})).unwrap();
+        for (offset, name) in [(1, "앞"), (2, "사이"), (3, "뒤")] {
+            core.add_bookmark_at_logical_native(&body, offset, name)
+                .unwrap();
+        }
+        core.split_paragraph_native(0, 0, split, None).unwrap();
+
+        // 세 책갈피의 글자 오프셋은 모두 1이지만, 캐럿은 수식마다 한 칸씩 지난다.
+        let check = |doc: &DocumentCore| {
+            let order = ["앞", "식", "사이", "식", "뒤"];
+            let (left, right) = order.split_at(2 * split - 1);
+            let paragraphs = &doc.document().sections[0].paragraphs;
+            assert_eq!(paragraphs.len(), 2);
+            for (para, expected) in paragraphs.iter().zip([left, right]) {
+                let got: Vec<_> = para
+                    .controls
+                    .iter()
+                    .filter_map(|ctrl| match ctrl {
+                        Control::Bookmark(mark) => Some(mark.name.as_str()),
+                        Control::Equation(_) => Some("식"),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(got, expected, "나누는 자리 {split}");
+            }
+        };
+        check(&core);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}

@@ -3218,15 +3218,11 @@ impl Paragraph {
                                 && (self.spanning_field(ci).is_none() || at >= char_offset)
                                 && !empty_blocks.contains(&ci)
                         })
-                    // 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글과 함께 새 문단으로 가고, 나누는 자리의
-                    // 책갈피는 앞 문단 끝에 남는다(2026-12-16 맥미니에서 Enter로 확인).
+                    // 한컴처럼 나누는 자리의 책갈피는 앞 문단 끝에 둔다. 글자 위치가 같아도
+                    // 수식 같은 인라인 개체 뒤의 책갈피는 개체와 함께 새 문단으로 간다.
                     || (matches!(ctrl, Control::Bookmark(_))
-                        && match mode {
-                           // 표는 인라인 개체 사이에도 놓인다. 같은 글자 자리의 책갈피도 개체 앞뒤로 가른다.
-                           ParagraphSplit::InsertTable => at > char_offset,
-                           ParagraphSplit::Enter => text_positions.get(ci).is_some_and(|&at| at > split_pos),
-                           _ => false,
-                        })
+                        && matches!(mode, ParagraphSplit::Enter | ParagraphSplit::InsertTable)
+                        && at > char_offset)
                     // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
                     || (self.spanning_field(ci).is_some()
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
