@@ -496,6 +496,29 @@ impl DocumentCore {
         formula: &str,
         result_format: &str,
     ) -> Result<String, HwpError> {
+        self.set_cell_formula_with_affinity(
+            section_idx,
+            parent_para_idx,
+            path,
+            caret,
+            formula,
+            result_format,
+            true,
+        )
+    }
+
+    /// 화면 캐럿은 활성 필드로 경계 양쪽을 구분한다. 글자 자리만 받는 호출은 종전의 기준을 따른다.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn set_cell_formula_with_affinity(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        caret: Option<(usize, usize, bool)>,
+        formula: &str,
+        result_format: &str,
+        infer_bookmark: bool,
+    ) -> Result<String, HwpError> {
         let formula = formula.trim();
         if !valid_result_format(result_format) {
             return Err(HwpError::RenderError(format!(
@@ -681,9 +704,7 @@ impl DocumentCore {
                         // 캐럿에 친 글처럼 자리 글자를 넣어 개체 앞·입력 중인 누름틀 안·하이퍼링크 밖을
                         // 고르고, 그 글자 바로 앞에 필드를 넣는다. 자리 글자는 결과를 채운 뒤 지워
                         // 그동안 누름틀이 비지 않게 한다(빈 필드 둘은 안팎을 가릴 수 없다).
-                        // 친 글과 같은 갈래다. 누름틀이 없으면 책갈피·링크처럼 캐럿에서 끝나는 필드가 결과를
-                        // 품지 않고(insert_text_at_caret), 누름틀이 있으면 누름틀 경계를 따진다.
-                        if !para.has_clickhere_field_range() {
+                        if !para.has_clickhere_field_range() && active.is_none() {
                             para.insert_text_at_caret(at, "0", after);
                         } else {
                             // 한컴은 입력 중이 아닌 빈 누름틀을 결과 뒤에 둔다(블록 계산, 누름틀 밖 캐럿).
@@ -700,6 +721,13 @@ impl DocumentCore {
                                         )
                                 })
                                 .map(|r| r.control_idx);
+                            let active = active.or_else(|| {
+                                if infer_bookmark && !after && empty.is_none() {
+                                    para.bookmark_edges(at).1
+                                } else {
+                                    None
+                                }
+                            });
                             para.replace_text_at_control_boundary(
                                 at, 0, "0", active, after, empty, false,
                             );

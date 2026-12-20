@@ -1508,9 +1508,7 @@ impl DocumentCore {
         result.unwrap_or_else(|| r#"{"inField":false}"#.into())
     }
 
-    /// `setActiveFieldAt`: 주소 문단의 `control_idx` 누름틀을 활성 필드로 둔다. 같은 글자 자리에 누름틀이
-    /// 여럿이면 글자 자리로는 하나를 가릴 수 없다. 고른 누름틀을 활성으로 두면 그 자리 입력이 그 누름틀에 든다.
-    /// 누름틀이 아니면 바꾸지 않고 false를 돌려준다.
+    /// 같은 자리에 겹친 누름틀이나 셀 안 블록 책갈피를 컨트롤 번호로 골라 입력한다.
     pub fn set_active_field_at(
         &mut self,
         place: &BookmarkPlace,
@@ -1521,11 +1519,21 @@ impl DocumentCore {
             return Ok(false);
         }
         let para_idx = path.last().map_or(host, |entry| entry.2);
-        let is_click_here = matches!(
-            lists.last().and_then(|(list, _)| list[para_idx].controls.get(control_idx)),
-            Some(Control::Field(field)) if field.field_type == FieldType::ClickHere
-        );
-        if !is_click_here {
+        let Some(para) = lists.last().and_then(|(list, _)| list.get(para_idx)) else {
+            return Ok(false);
+        };
+        let editable = match para.controls.get(control_idx) {
+            Some(Control::Field(field)) => {
+                field.field_type == FieldType::ClickHere
+                    || (field.field_type == FieldType::Bookmark
+                        && !path.is_empty()
+                        && para.field_ranges.iter().any(|r| {
+                            r.control_idx == control_idx && r.start_char_idx < r.end_char_idx
+                        }))
+            }
+            _ => false,
+        };
+        if !editable {
             return Ok(false);
         }
         let info = crate::document_core::ActiveFieldInfo {

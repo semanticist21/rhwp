@@ -270,7 +270,7 @@ impl SerializeContext {
             legacy_body_symbols: doc.uses_legacy_body_symbols(),
             ..Self::default()
         };
-        ctx.linked_para_ids = crate::document_core::hyperlink::linked_outline_ids(doc);
+        ctx.linked_para_ids = crate::document_core::hyperlink::reserved_outline_ids(doc);
         // HWP3 하이퍼링크 필드 번호는 문서의 가장 큰 필드 번호 다음부터 매긴다.
         ctx.generated_hyperlink_id =
             crate::document_core::queries::field_query::document_max_field_id(doc)
@@ -803,7 +803,7 @@ impl SerializeContext {
     }
 
     /// 문서 전역 문단 ID를 하나 발급하고 카운터를 증가시킨다.
-    /// 문단 `p`의 `hp:p id`. 개요 링크가 가리키는 문단은 원래 ID를 한 번 쓰고, 나머지는
+    /// 문단 `p`의 `hp:p id`. 개요와 개요 링크가 가리키는 문단은 원래 ID를 한 번 쓰고, 나머지는
     /// 발급기 번호를 쓰되 그 ID들과 겹치지 않게 건너뛴다.
     pub fn para_id(&mut self, p: &crate::model::paragraph::Paragraph) -> u32 {
         let kept = crate::document_core::hyperlink::paragraph_instance_id(p);

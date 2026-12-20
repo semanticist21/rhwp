@@ -4,6 +4,7 @@
 //! 그 글자 칸 위 변의 가로 막대이고(한컴 12.30처럼), 폭은 그 열(세운 줄)의 폭이다. 열 사이 이동은
 //! 논리 줄 이동이다: 다음 줄은 왼쪽 열이고, 열 안의 세로 자리(`preferredX` 자리에 실은 y)를 지킨다.
 use super::super::helpers::navigable_text_len;
+use crate::document_core::native_interaction::{NativeInteractionBounds, NativeSelectionRect};
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::renderer::render_tree::{RenderNode, RenderNodeType};
@@ -221,7 +222,7 @@ impl DocumentCore {
         (start_para, start_offset): (usize, usize),
         (end_para, end_offset): (usize, usize),
         mark: f64,
-    ) -> Result<String, HwpError> {
+    ) -> Result<Vec<NativeSelectionRect>, HwpError> {
         let mut rects: Vec<(u32, f64, f64, f64, f64)> = Vec::new();
         for para in start_para..=end_para {
             let from = if para == start_para { start_offset } else { 0 };
@@ -260,16 +261,19 @@ impl DocumentCore {
                 }
             }
         }
-        let body: Vec<String> = rects
-            .iter()
+        Ok(rects
+            .into_iter()
             .filter(|r| r.4 > 0.01)
-            .map(|(page, x, y, w, h)| {
-                format!(
-                    "{{\"pageIndex\":{page},\"x\":{x:.1},\"y\":{y:.1},\"width\":{w:.1},\"height\":{h:.1}}}"
-                )
+            .map(|(page, x, y, width, height)| NativeSelectionRect {
+                page,
+                bounds: NativeInteractionBounds {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
             })
-            .collect();
-        Ok(format!("[{}]", body.join(",")))
+            .collect())
     }
 
     /// 세로 본문 쪽을 누른 자리. 글자 위가 아니면(열 끝 아래·열 사이) 누른 x에 가장 가까운 열의,

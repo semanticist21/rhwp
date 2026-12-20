@@ -7,6 +7,15 @@ fn replace_line(para: &mut Paragraph, line: &str) {
     if para.text == line {
         return;
     }
+    // 앞뒤에 글을 동시에 더해도 가운데 남은 원문을 덮어쓰지 않는다.
+    if !para.text.is_empty() && line.len() > para.text.len() {
+        if let Some((before, after)) = line.split_once(para.text.as_str()) {
+            para.insert_text_at(para.text.chars().count(), after);
+            para.insert_text_at(0, before);
+            para.invalidate_layout_inputs();
+            return;
+        }
+    }
     let prefix = para
         .text
         .chars()
@@ -31,6 +40,16 @@ fn common_tail(old: &str, new: &str) -> usize {
         .sum()
 }
 
+/// 같은 앞글이나 뒷글이 줄을 넘었는지 본다. 줄마다 독립적으로 고쳤다면 원래 문단에서 편집한다.
+fn crosses_break(
+    old: impl Iterator<Item = (usize, char)>,
+    new: impl Iterator<Item = (usize, char)>,
+) -> bool {
+    old.zip(new)
+        .take_while(|((_, a), (_, b))| a == b)
+        .any(|((from, _), (to, _))| from != to)
+}
+
 // 긴 메모에서 여러 줄을 한 번에 합치거나 나눠도 같은 앞 글을 매번 복사하지 않게 반씩 처리한다.
 fn join(paragraphs: &mut [Paragraph]) {
     if paragraphs.len() > 1 {
@@ -53,8 +72,8 @@ fn split(mut para: Paragraph, lines: &[&str], out: &mut Vec<Paragraph>) {
     split(tail, right, out);
 }
 
-/// 앞뒤의 같은 문단은 그대로 두고 기존 문단을 짝지어 고친다. 줄 수가 바뀐 곳은
-/// 원래 글자 모양을 버리지 않도록 문단을 먼저 합쳐 고치고 최종 줄바꿈 위치에서 나눈다.
+/// 앞뒤의 같은 문단은 그대로 둔다. 바꾼 부분은 줄바꿈을 뺀 글에서 실제로 바뀐
+/// 글자만 고친 다음 새 줄바꿈 위치에서 나눠, 문단을 넘긴 글자의 모양도 유지한다.
 pub(super) fn edit(mut paragraphs: Vec<Paragraph>, text: &str) -> Vec<Paragraph> {
     let lines: Vec<_> = text.split('\n').collect();
     let same = paragraphs
@@ -72,7 +91,24 @@ pub(super) fn edit(mut paragraphs: Vec<Paragraph>, text: &str) -> Vec<Paragraph>
     let mut changed = paragraphs.split_off(same);
     let lines = &lines[same..lines.len() - tail];
 
-    if changed.is_empty() {
+    let old = changed
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| p.text.chars().map(move |c| (i, c)));
+    let new = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(i, line)| line.chars().map(move |c| (i, c)));
+    let same_breaks = changed.len() == lines.len()
+        && !crosses_break(old.clone(), new.clone())
+        && !crosses_break(old.rev(), new.rev());
+
+    if same_breaks {
+        for (mut para, line) in changed.into_iter().zip(lines) {
+            replace_line(&mut para, line);
+            paragraphs.push(para);
+        }
+    } else if changed.is_empty() {
         for line in lines {
             let mut para = paragraphs
                 .last()
@@ -83,26 +119,15 @@ pub(super) fn edit(mut paragraphs: Vec<Paragraph>, text: &str) -> Vec<Paragraph>
             paragraphs.push(para);
         }
     } else if !lines.is_empty() {
-        // 줄바꿈만 옮기면 다른 문단으로 넘어간 글자도 원래 모양을 유지한다.
-        let common_lines = changed.len().min(lines.len());
-        let moved_breaks = common_lines > 1
-            && changed
-                .iter()
-                .flat_map(|p| p.text.bytes())
-                .eq(lines.iter().flat_map(|line| line.bytes()));
-        let paired = if moved_breaks { 0 } else { common_lines - 1 };
-        for (mut para, line) in changed.drain(..paired).zip(lines) {
-            replace_line(&mut para, line);
-            paragraphs.push(para);
-        }
+        // 줄마다 따로 고치면 ‘가/나/다’를 ‘가나/다!’로 바꿀 때 ‘나’를 새 글로 여기게 된다.
         join(&mut changed);
         let mut para = std::mem::take(&mut changed[0]);
-        let lines = &lines[paired..];
         replace_line(&mut para, &lines.concat());
         let first = paragraphs.len();
         split(para, lines, &mut paragraphs);
-        if moved_breaks {
-            // 문단 모양은 같은 줄에 남기고 새로 늘어난 줄은 마지막 문단을 따른다.
+
+        // 문단 모양은 같은 줄에 남기고 새로 늘어난 줄은 마지막 문단을 따른다.
+        if changed.len() > 1 {
             for (i, line) in paragraphs[first..].iter_mut().enumerate().skip(1) {
                 let template = &changed[i.min(changed.len() - 1)];
                 line.para_shape_id = template.para_shape_id;

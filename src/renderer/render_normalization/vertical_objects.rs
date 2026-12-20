@@ -138,7 +138,7 @@ pub(crate) fn cell_text_height(cell: &Cell, padding_px: f64, dpi: f64) -> f64 {
     }
 }
 
-/// 세로쓰기 칸·글상자에서 글자처럼 둔 그림이 들었거나 한컴이 저장한 줄이 없는 문단을 `extent_px` 열
+/// 세로쓰기 칸·글상자에서 글자처럼 둔 표·그림이 들었거나 한컴이 저장한 줄이 없는 문단을 `extent_px` 열
 /// 길이의 대역 문단으로 짠다. 둘 다 아니면 `None`.
 /// ponytail: 저장 줄을 쓰지 않고 늘 다시 나눈다. 표 칸 편집은 칸 너비로 줄을 나눠 두고 예전 파일의 줄은
 /// 그림 자리를 빼놓았기 때문이다. 한컴이 저장한 열 경계까지 지키려면 줄 폭으로 그 줄을 가려 쓴다.
@@ -149,7 +149,7 @@ pub(crate) fn project(
     direction: u8,
     dpi: f64,
 ) -> Option<Paragraph> {
-    (para.controls.iter().any(is_inline_picture)
+    (has_objects(para)
         || (!para.text.is_empty()
             && !para.layout_float_band
             && !para.layout_object_projection
@@ -281,13 +281,9 @@ pub(crate) fn stored_detour(
     )
 }
 
-fn is_inline_picture(control: &Control) -> bool {
-    matches!(control, Control::Picture(picture) if picture.common.treat_as_char)
-}
-
-/// `line`번 열에 놓이는 글자처럼 둔 그림: (캐럿 자리, 컨트롤 번호, 열을 나아가는 길이 px).
-/// `host`는 원래 그림을 든 문단, `para`는 줄을 나눈 문단(대역 문단이나 저장 줄 그대로)이다.
-pub(crate) fn pictures_in_line(
+/// `line`번 열에 글자처럼 놓인 표·그림: (캐럿 자리, 컨트롤 번호, 열을 나아가는 길이 px).
+/// `host`는 원래 개체를 든 문단, `para`는 줄을 나눈 문단(대역 문단이나 저장 줄 그대로)이다.
+pub(crate) fn objects_in_line(
     host: &Paragraph,
     para: &Paragraph,
     composed: &ComposedParagraph,
@@ -300,7 +296,10 @@ pub(crate) fn pictures_in_line(
         .tac_controls
         .iter()
         .filter_map(|&(_, _, index)| {
-            let control = host.controls.get(index).filter(|c| is_inline_picture(c))?;
+            let control = host
+                .controls
+                .get(index)
+                .filter(|c| common_of(c).is_some())?;
             let (_, height) = inline_control_occupied_size_hwp(control, styles, dpi)?;
             (control_slot_line_index(para, index).unwrap_or(0) == line)
                 .then(|| (carets[index], index, hwpunit_to_px(height, dpi)))

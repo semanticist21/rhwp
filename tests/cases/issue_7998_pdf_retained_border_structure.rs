@@ -1505,6 +1505,25 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
             }
             .unwrap_or_else(|e| panic!("mode {mode}: {e}"));
             topology_bands(&c, &format!("mode {mode} edited"));
+            if mode == 5 {
+                // 경계 그림을 한 번 띠로 바꾼 뒤 같은 명령은 새 그림이나 편집을 만들지 않는다.
+                let before = c.export_hwpx_native().unwrap();
+                let ci = root(&c).0;
+                let repeated = c
+                    .equalize_table_cell_sizes_native(
+                        0,
+                        0,
+                        ci,
+                        (0, 0, 1, 1),
+                        rhwp::model::table::CellSizeAxis::Width,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&repeated).unwrap()["changed"],
+                    false
+                );
+                assert_eq!(c.export_hwpx_native().unwrap(), before);
+            }
             let cells = root(&c).1.cells.len();
             match mode {
                 6 => {

@@ -162,6 +162,19 @@ impl DocumentCore {
                 .is_empty()
     }
 
+    /// 정렬로 양끝이 뒤집히거나 범위 안의 문단이 달라지는 표시만 돌려준다.
+    pub fn paragraph_sort_marks(
+        &self,
+        place: &crate::document_core::queries::BookmarkPlace,
+        first: usize,
+        order: &[usize],
+    ) -> Result<String, HwpError> {
+        let (paragraphs, _) = self.paragraphs_at_place(place)?;
+        check_paragraph_order(first, order, paragraphs.len())?;
+        let marks = displaced_fields(paragraphs, first, order)?;
+        serde_json::to_string(&marks).map_err(|err| HwpError::RenderError(err.to_string()))
+    }
+
     /// 본문(빈 경로)·셀·글상자·머리말·꼬리말·각주·미주 문단 목록에서 `first`부터 `order.len()`개 문단을 `order`(원래 순번)
     /// 차례로 다시 늘어놓는다. 한컴 정렬처럼 문단을 통째로 옮겨 글자·문단 모양과 개체를 지킨다.
     /// 경로의 마지막 항목이 그 목록을 담은 컨테이너다(문단 번호는 쓰지 않는다).
@@ -184,7 +197,7 @@ impl DocumentCore {
             }
             // 본문도 문단 단위로 옮긴다. 문단 나눔을 잘라 붙이면 이웃 문단의 모양과 개요 번호까지 옮겨진다.
             let paragraphs = &mut section.paragraphs;
-            reorder_paragraph_run(paragraphs, first, order);
+            reorder_paragraph_run(paragraphs, first, order)?;
             if first == 0 && order[0] != 0 {
                 let displaced = order
                     .iter()
@@ -208,10 +221,31 @@ impl DocumentCore {
         {
             return Ok(());
         }
+        let note = first == 0
+            && order[0] != 0
+            && matches!(
+                self.innermost_path_control(section_idx, parent_para_idx, path),
+                Some((Control::Footnote(_) | Control::Endnote(_), _))
+            );
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-        reorder_paragraph_run(paragraphs, first, order);
-
+        let last_marker = paragraphs.last().is_some_and(|p| p.char_count_msb);
+        reorder_paragraph_run(paragraphs, first, order)?;
+        if note {
+            let index = order
+                .iter()
+                .position(|n| *n == 0)
+                .expect("확인한 문단 순열");
+            let (head, rest) = paragraphs.split_at_mut(index);
+            move_note_prefix(&mut head[0], &mut rest[0]);
+            let last = paragraphs.len() - 1;
+            for (i, p) in paragraphs.iter_mut().enumerate().take(order.len()) {
+                p.char_count_msb = last_marker && i == last;
+            }
+            for i in [0, index] {
+                self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, i);
+            }
+        }
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
             parent_para_idx,
@@ -225,6 +259,32 @@ impl DocumentCore {
         self.paginate_if_needed();
         Ok(())
     }
+}
+
+/// 주석 번호와 뒤 공백은 첫 줄에 고정하고 문단 모양과 표시 범위는 글과 함께 옮긴다.
+fn move_note_prefix(first: &mut Paragraph, previous: &mut Paragraph) {
+    use crate::model::control::AutoNumberType;
+    if !matches!(previous.controls.first(), Some(Control::AutoNumber(number))
+        if matches!(number.number_type, AutoNumberType::Footnote | AutoNumberType::Endnote))
+    {
+        return;
+    }
+    // 자동 번호는 여덟 단위다. 바로 뒤의 한 칸만 떼어 사용자가 쓴 들여쓰기는 남긴다.
+    let end = if previous.text.starts_with("  ") && previous.char_offsets.get(1) == Some(&8) {
+        9
+    } else {
+        8
+    };
+    let tail = previous.split_at_stream(end);
+    let mut prefix = std::mem::replace(previous, tail);
+    std::mem::swap(&mut prefix.raw_header_extra, &mut previous.raw_header_extra);
+    prefix.raw_header_extra = std::mem::take(&mut first.raw_header_extra);
+    prefix.para_shape_id = first.para_shape_id;
+    prefix.style_id = first.style_id;
+    prefix.column_type = first.column_type;
+    prefix.raw_break_type = first.raw_break_type;
+    prefix.merge_from(first);
+    *first = prefix;
 }
 
 /// 정렬 차례가 문단 순번의 순열이고 `first`부터 그만큼의 문단이 목록(`count`개) 안에 있는가.
@@ -254,12 +314,78 @@ pub(crate) fn check_paragraph_order(
     Ok(())
 }
 
+#[derive(Default, serde::Serialize)]
+struct SortMarks {
+    bookmarks: Vec<(usize, usize)>,
+    memos: Vec<u32>,
+}
+
+/// 두 끝과 그 안의 문단이 함께 이동할 때만 문단에 붙은 원래 필드 표시를 그대로 쓸 수 있다.
+/// 블록 밖에서 시작하거나 끝나는 필드도 있으므로 시작·끝은 문단 목록 전체에서 찾는다.
+fn displaced_fields(
+    paragraphs: &[Paragraph],
+    first: usize,
+    order: &[usize],
+) -> Result<SortMarks, HwpError> {
+    use crate::model::control::FieldType;
+    let mut marks = SortMarks::default();
+    if !paragraphs.iter().any(|p| !p.orphan_field_ends.is_empty()) {
+        return Ok(marks);
+    }
+    let mut to = (0..paragraphs.len()).collect::<Vec<_>>();
+    for (new, &old) in order.iter().enumerate() {
+        to[first + old] = first + new;
+    }
+    let mut ends = std::collections::HashMap::new();
+    for (end, para) in paragraphs.iter().enumerate() {
+        for marker in &para.orphan_field_ends {
+            ends.entry(marker.begin_id_ref).or_insert(end);
+        }
+    }
+    for (start, para) in paragraphs.iter().enumerate() {
+        for (ci, ctrl) in para.controls.iter().enumerate() {
+            let Control::Field(field) = ctrl else {
+                continue;
+            };
+            let Some(&end) = ends.get(&field.field_id) else {
+                continue;
+            };
+            if start >= end || para.field_ranges.iter().any(|r| r.control_idx == ci) {
+                continue;
+            }
+            if to[end].checked_sub(to[start]) == Some(end - start)
+                && to[start + 1..end]
+                    .iter()
+                    .all(|n| (to[start]..to[end]).contains(n))
+            {
+                continue;
+            }
+            if field.field_id != 0 && field.field_type == FieldType::Bookmark {
+                marks.bookmarks.push((start, ci));
+            } else if field.field_id != 0 && field.is_memo() {
+                marks.memos.push(field.field_id);
+            } else {
+                return Err(HwpError::RenderError(
+                    "여러 문단에 걸친 필드의 범위를 유지할 수 없어 정렬하지 못했습니다.".into(),
+                ));
+            }
+        }
+    }
+    Ok(marks)
+}
+
 /// 문단 목록의 `first`부터 `order`(원래 순번, 검사한 순열) 차례로 다시 늘어놓는다.
 pub(crate) fn reorder_paragraph_run(
     paragraphs: &mut Vec<Paragraph>,
     first: usize,
     order: &[usize],
-) {
+) -> Result<(), HwpError> {
+    let marks = displaced_fields(paragraphs, first, order)?;
+    if !marks.bookmarks.is_empty() || !marks.memos.is_empty() {
+        return Err(HwpError::RenderError(
+            "책갈피나 메모가 가리키는 글이 달라져 정렬하지 않았습니다.".into(),
+        ));
+    }
     let end = first + order.len();
     let mut moved: Vec<Option<Paragraph>> = paragraphs.drain(first..end).map(Some).collect();
     let reordered: Vec<Paragraph> = order
@@ -267,11 +393,51 @@ pub(crate) fn reorder_paragraph_run(
         .map(|&index| moved[index].take().expect("순열이라 한 번씩만 꺼낸다"))
         .collect();
     paragraphs.splice(first..first, reordered);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sort_checks_both_field_ends_before_moving_any_paragraph() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        for (i, text) in ["다라", "가나", "마바"].iter().enumerate() {
+            if i > 0 {
+                doc.split_paragraph_native(0, i - 1, 2, None).unwrap();
+            }
+            doc.insert_text_native(0, i, 0, text).unwrap();
+        }
+        let body = crate::document_core::queries::BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: vec![],
+            header_footer: None,
+        };
+        doc.add_block_bookmark_native(&body, 1, 1, 1, "구간")
+            .unwrap();
+        let before = doc.get_bookmarks_native().unwrap();
+        for (first, order) in [(0, &[1, 0][..]), (0, &[0, 2, 1][..]), (1, &[1, 0][..])] {
+            let marks: serde_json::Value =
+                serde_json::from_str(&doc.paragraph_sort_marks(&body, first, order).unwrap())
+                    .unwrap();
+            assert_eq!(marks["bookmarks"].as_array().unwrap().len(), 1);
+            assert!(doc
+                .reorder_paragraphs_by_path_native(0, 0, &[], first, order)
+                .is_err());
+            assert_eq!(doc.get_bookmarks_native().unwrap(), before);
+            assert_eq!(doc.document.sections[0].paragraphs[0].text, "다라");
+        }
+        doc.reorder_paragraphs_by_path_native(0, 0, &[], 0, &[2, 0, 1])
+            .unwrap();
+        let paras = &doc.document.sections[0].paragraphs;
+        assert_eq!(paras[0].text, "마바");
+        assert_eq!(paras[1].text, "다라");
+        assert_eq!(paras[2].text, "가나");
+        assert_eq!(paras[2].orphan_field_ends.len(), 1);
+    }
 
     #[test]
     fn reads_hancom_picture_and_shape_tags() {

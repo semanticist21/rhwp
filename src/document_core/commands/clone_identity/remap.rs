@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use crate::document_core::hyperlink::{
-    drawing_href, paragraph_instance_id, set_drawing_href, set_paragraph_instance_id,
+    drawing_href, is_outline, paragraph_instance_id, set_drawing_href, set_paragraph_instance_id,
     XREF_TARGET_ENDNOTE, XREF_TARGET_FOOTNOTE,
 };
 use crate::error::HwpError;
@@ -306,13 +306,6 @@ struct JoinedOutline {
     id: u32,
     shape: u16,
     style: u8,
-}
-
-fn is_outline(doc: &Document, p: &Paragraph) -> bool {
-    doc.doc_info
-        .para_shapes
-        .get(p.para_shape_id as usize)
-        .is_some_and(|s| s.head_type == crate::model::style::HeadType::Outline)
 }
 
 impl JoinedOutline {

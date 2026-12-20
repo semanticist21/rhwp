@@ -2433,6 +2433,8 @@ pub struct PageLayoutContext {
     cell_overlay_nodes: std::collections::HashMap<NodeId, crate::model::shape::TextWrap>,
     /// 기본 글꼴을 쓰는 2020 꼬리말 쪽번호와 논리 아래쪽 여백.
     pub(crate) implicit_print_footer_number: Option<(NodeId, f64)>,
+    /// 화면에서 안내문이 추가 줄을 점유한 글줄. 인쇄는 별도 원본 프레임을 사용한다.
+    pub(crate) editor_guide_lines: std::collections::HashSet<NodeId>,
 }
 
 impl PageLayoutContext {
@@ -2449,6 +2451,7 @@ impl PageLayoutContext {
             caret_only_lines: Vec::new(),
             cell_overlay_nodes: std::collections::HashMap::new(),
             implicit_print_footer_number: None,
+            editor_guide_lines: std::collections::HashSet::new(),
         }
     }
 

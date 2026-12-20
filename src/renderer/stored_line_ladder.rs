@@ -181,9 +181,6 @@ pub(crate) fn stored_line_ladder_is_uniform_filler(
         let [seg] = para.line_segs.as_slice() else {
             continue;
         };
-        if tuple_of(seg) != tuple {
-            continue;
-        }
         let step = seg.line_height.saturating_add(seg.line_spacing);
 
         let max_fs = para
@@ -209,6 +206,16 @@ pub(crate) fn stored_line_ladder_is_uniform_filler(
                 ls_val,
                 styles.resolved_dpi.unwrap_or(DEFAULT_DPI),
             );
+        if tuple_of(seg) != tuple {
+            // 줄 상자는 같고 간격만 다르면 서식으로 설명되지 않는 그 차이는 저장된 쪽 경계다.
+            if font_contradiction
+                && (seg.line_height, seg.text_height, seg.baseline_distance)
+                    == (tuple.0, tuple.1, tuple.2)
+            {
+                return false;
+            }
+            continue;
+        }
         // 같은 걸음의 다음 저장 줄이 있어야 객체 점유와 대조할 수 있다.
         // 쪽/종이 앵커·TAC·오프셋 객체는 이 문단의 줄 전진을 뜻하지 않는다.
         let object_contradiction = index + 1 < paragraphs.len()

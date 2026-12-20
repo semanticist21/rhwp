@@ -2627,6 +2627,21 @@ impl LayoutEngine {
                 transform.horz_flip = false;
                 transform.vert_flip = false;
             }
+            // Hancom keeps the text of an unrotated, transparent master-page
+            // text box legible even when its saved rectangle was reflected.
+            // A symmetric, invisible rectangle has no outline to reflect.
+            if matches!(parent.node_type, RenderNodeType::MasterPage)
+                && transform.rotation == 0.0
+                && transform.horz_flip
+                && !transform.vert_flip
+                && matches!(shape, ShapeObject::Rectangle(rect)
+                    if rect.drawing.text_box.is_some()
+                        && rect.drawing.border_line.attr & 0x3f == 0
+                        && rect.drawing.fill.fill_type == crate::model::style::FillType::None
+                        && rect.drawing.shadow_type == 0)
+            {
+                transform.horz_flip = false;
+            }
             transform
         };
 
@@ -5961,6 +5976,20 @@ impl LayoutEngine {
                             )
                         };
 
+                        // #8323: a floating group wholly beyond a group-owned
+                        // textbox's source frame is not visible in Hancom Print.
+                        // Do not let its distant bounds expand the enclosing rectangle.
+                        if matrix_positioned
+                            && matches!(shape.as_ref(), ShapeObject::Group(_))
+                            && !child_common.treat_as_char
+                            && !paper_anchored
+                            && child_common.vert_rel_to == VertRelTo::Para
+                            && child_common.text_wrap == TextWrap::InFrontOfText
+                            && child_y >= inner_area.y + inner_area.height
+                        {
+                            continue;
+                        }
+
                         // 중첩 도형: 현재 글상자의 경로 엔트리를 추가하여 자식에 전달
                         let mut nested_parent_path = parent_cell_path.to_vec();
                         nested_parent_path.push(CellPathEntry {
@@ -6484,8 +6513,8 @@ impl LayoutEngine {
             alignment: Alignment,
             absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
             cell_para_index: usize,
-            // 글자처럼 둔 그림: (그 앞에 놓는 글자 번호, 문단, 컨트롤 번호)
-            pictures: Vec<(usize, &'p Paragraph, usize)>,
+            // 표·그림: (그 앞에 놓는 글자 번호, 문단, 컨트롤 번호)
+            objects: Vec<(usize, &'p Paragraph, usize)>,
         }
 
         // (경로 문단 번호, 문단, 그릴 첫 줄, 끝 줄). 연결된 글상자는 첫 글상자 문단의 제 조각만 그린다.
@@ -6579,6 +6608,30 @@ impl LayoutEngine {
             let alignment = get_alignment(composed.para_style_id);
             line_starts.push(Vec::new());
 
+            if first_line == 0 {
+                let first = columns.len();
+                for (ctrl, col_width, start) in self.vertical_table_columns(host) {
+                    columns.push(ColumnInfo {
+                        start_idx: chars.len(),
+                        end_idx: chars.len(),
+                        col_width,
+                        col_spacing: 0.0,
+                        total_height: 0.0,
+                        start,
+                        alignment: Alignment::Left,
+                        absorbed_spacing: 0.0,
+                        cell_para_index: cp_idx,
+                        objects: vec![(chars.len(), host, ctrl)],
+                    });
+                }
+                if first < columns.len()
+                    && host.text.is_empty()
+                    && !vertical_objects::has_objects(host)
+                {
+                    continue;
+                }
+            }
+
             if composed.lines.is_empty() {
                 if first_line > 0 {
                     continue;
@@ -6607,7 +6660,7 @@ impl LayoutEngine {
                     alignment,
                     absorbed_spacing: spacing,
                     cell_para_index: cp_idx,
-                    pictures: Vec::new(),
+                    objects: Vec::new(),
                 });
                 continue;
             }
@@ -6662,18 +6715,18 @@ impl LayoutEngine {
                     }
                 }
 
-                let mut pictures = Vec::new();
-                for (pos, ctrl, length) in vertical_objects::pictures_in_line(
+                let mut objects = Vec::new();
+                for (pos, ctrl, length) in vertical_objects::objects_in_line(
                     host, para, composed, line_idx, styles, self.dpi,
                 ) {
                     let before = chars[col_start..].partition_point(|c| c.char_offset < pos);
-                    pictures.push((col_start + before, host, ctrl));
+                    objects.push((col_start + before, host, ctrl));
                     col_height += length;
                 }
 
-                // 그림만 든 열은 문단 끝일 때만 캐럿 자리를 둔다.
+                // 표·그림만 든 열은 문단 끝일 때만 캐럿 자리를 둔다.
                 if chars.len() == col_start
-                    && (pictures.is_empty() || line_idx + 1 == composed.lines.len())
+                    && (objects.is_empty() || line_idx + 1 == composed.lines.len())
                 {
                     chars.push(empty_anchor(
                         para,
@@ -6718,7 +6771,7 @@ impl LayoutEngine {
                             alignment,
                             absorbed_spacing: 0.0,
                             cell_para_index: cp_idx,
-                            pictures: Vec::new(),
+                            objects: Vec::new(),
                         });
                     }
                 }
@@ -6733,7 +6786,7 @@ impl LayoutEngine {
                     alignment,
                     absorbed_spacing,
                     cell_para_index: cp_idx,
-                    pictures,
+                    objects,
                 });
             }
         }
@@ -6821,12 +6874,12 @@ impl LayoutEngine {
                 };
             let mut char_y = y_start;
             let col_bottom = inner_area.y + inner_area.height;
-            let mut pictures = col.pictures.iter().peekable();
+            let mut objects = col.objects.iter().peekable();
             let place = |tree: &mut PageLayoutContext,
                          shape_node: &mut RenderNode,
                          y: f64,
                          &(_, host, ctrl): &(usize, &Paragraph, usize)| {
-                self.place_column_picture(
+                self.place_column_object(
                     tree,
                     shape_node,
                     host,
@@ -6840,8 +6893,8 @@ impl LayoutEngine {
             };
 
             for i in col.start_idx..col.end_idx {
-                while let Some(picture) = pictures.next_if(|p| p.0 <= i) {
-                    char_y += place(tree, shape_node, char_y, picture);
+                while let Some(object) = objects.next_if(|p| p.0 <= i) {
+                    char_y += place(tree, shape_node, char_y, object);
                 }
                 let ci = &chars[i];
                 let is_rotate = is_vertical_rotate_char(ci.ch);
@@ -6924,8 +6977,8 @@ impl LayoutEngine {
 
                 char_y += advance;
             }
-            for picture in pictures {
-                char_y += place(tree, shape_node, char_y, picture);
+            for object in objects {
+                char_y += place(tree, shape_node, char_y, object);
             }
 
             col_x -= col.col_spacing;
@@ -7369,7 +7422,18 @@ impl LayoutEngine {
                     continue;
                 }
                 let (bottom_y, shape_y) = if let Control::Table(table) = ctrl {
-                    if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
+                    if let Some(advance) = paragraphs
+                        .get(*para_index + 1)
+                        .and_then(|next| super::stored_leading_topbottom_advance(para, next, table))
+                        .filter(|_| {
+                            col_content
+                                .items
+                                .first()
+                                .is_some_and(|item| item.para_index() == *para_index)
+                        })
+                    {
+                        (body_area.y + hwpunit_to_px(advance, self.dpi), body_area.y)
+                    } else if matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper) {
                         let (ref_y, ref_h) = if common.vert_rel_to == VertRelTo::Page {
                             (body_area.y, body_area.height)
                         } else {

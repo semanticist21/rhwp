@@ -750,16 +750,30 @@ fn joining_and_splitting_three_memo_lines_keeps_middle_style() {
     {
         line.set_single_char_shape(shape);
     }
-    for text in ["가나다", "가\n나\n다", "가나다"] {
+    for text in [
+        "가!\n나!\n다!",
+        "가\n나\n다",
+        "가나\n다!",
+        "가\n나\n다",
+        "!가\n나다",
+        "가나다",
+        "가\n나\n다",
+        "가나다",
+        "!가나\n다!",
+    ] {
         core.set_memo_text(id, text).unwrap();
         let lines = &first_memo_mut(&mut core).memo_paragraphs;
         let shapes = lines
             .iter()
             .flat_map(|line| {
-                (0..line.text.chars().count()).map(move |at| line.char_shape_id_at(at))
+                line.text
+                    .chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c != '!')
+                    .map(move |(at, _)| line.char_shape_id_at(at))
             })
             .collect::<Vec<_>>();
-        assert_eq!(shapes, [Some(4), Some(1), Some(0)]);
+        assert_eq!(shapes, [Some(4), Some(1), Some(0)], "{text}");
     }
 }
 
@@ -792,6 +806,48 @@ fn logical_memo_range_wraps_the_inline_slot_and_follows_its_deletion() {
         assert!(memo_list(&doc).is_empty());
         assert_eq!(first_para(&doc).text, "가나");
         assert!(first_para(&doc).field_ranges.is_empty());
+    }
+}
+
+#[test]
+fn typing_before_or_after_the_only_anchored_object_keeps_the_memo_and_reply() {
+    use rhwp::wasm_api::HwpDocument;
+
+    for offset in [1, 2] {
+        let mut doc = HwpDocument::from(core_with("가나"));
+        doc.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+        let id = inserted_id(
+            &doc.insert_memo_json_native(0, 0, 1, 2, r#"{"text":"메모","logical":true}"#)
+                .unwrap(),
+        );
+        doc.insert_memo_reply_json_native(id, r#"{"text":"댓글"}"#)
+            .unwrap();
+        doc.insert_text_logical(0, 0, offset, "새").unwrap();
+        let at = if offset == 1 { 2 } else { 1 };
+        let check = |core: &DocumentCore| {
+            let list = memo_list(core);
+            assert_eq!(list.len(), 2);
+            for item in list {
+                assert_eq!(item["startLogical"], at);
+                assert_eq!(item["endLogical"], at + 1);
+                assert_eq!(item["startCharIdx"], item["endCharIdx"]);
+            }
+            let p = first_para(core);
+            assert_eq!(p.text, "가새나");
+            let positions = p.control_text_positions();
+            for range in &p.field_ranges {
+                let last = range.control_idx + range.inner_slot_count;
+                assert!(matches!(p.controls[last], Control::Equation(_)));
+                assert_eq!(positions[last], at);
+            }
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
     }
 }
 

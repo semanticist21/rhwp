@@ -1886,23 +1886,27 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         char_offset: usize,
     ) -> Result<String, HwpError> {
-        let (Some(&(outer_ctrl, _, _)), Some(&(_, _, inner_para))) = (path.first(), path.last())
-        else {
-            return Err(HwpError::InvalidField("cellPath가 비어 있음".into()));
-        };
+        let (&(outer_ctrl, outer_cell, _), &(_, _, inner_para)) = path
+            .first()
+            .zip(path.last())
+            .ok_or_else(|| HwpError::InvalidField("cellPath가 비어 있음".into()))?;
+        let target = self.resolve_paragraph_by_path(section_idx, parent_para_idx, path)?;
+        find_field_ctrl_idx_in_para(target, char_offset)
+            .ok_or_else(|| HwpError::InvalidField("커서 위치에 누름틀 필드 없음".into()))?;
+
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        remove_field_in_para(para, char_offset)?;
-        // 이 문단이나 그 안쪽의 활성 누름틀은 컨트롤 번호가 밀렸을 수 있다.
-        if self.active_field.as_ref().is_some_and(|active| {
-            active.section_idx == section_idx
-                && active.para_idx == parent_para_idx
-                && active
-                    .cell_path
-                    .as_deref()
-                    .is_some_and(|p| p.starts_with(path))
-        }) {
-            self.clear_active_field();
-        }
+        let removed = remove_field_in_para(para, char_offset)?;
+        Self::remap_active_field_control(
+            &mut self.active_field,
+            section_idx,
+            parent_para_idx,
+            path,
+            |index| match index.cmp(&removed) {
+                std::cmp::Ordering::Less => Some(index),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(index - 1),
+            },
+        );
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner_para);
         self.recalculate_cell_paragraph_vpos_by_path(
             section_idx,
@@ -1918,6 +1922,12 @@ impl DocumentCore {
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
+        self.event_log.push(DocumentEvent::CellTextChanged {
+            section: section_idx,
+            para: parent_para_idx,
+            ctrl: outer_ctrl,
+            cell: outer_cell,
+        });
         Ok(r#"{"ok":true}"#.to_string())
     }
 
@@ -2065,7 +2075,19 @@ impl DocumentCore {
         char_offset: usize,
     ) -> String {
         match self.resolve_paragraph_by_path(section_idx, parent_para_idx, path) {
-            Ok(para) => field_info_at_in_para(para, char_offset),
+            Ok(para) => {
+                if let Some(info) = click_here_info(para, None, char_offset) {
+                    return info;
+                }
+                // 누름틀과 달리 책갈피 경계에서는 방향키로 안쪽을 고른 뒤에만 글을 품는다.
+                match para.bookmark_edges(char_offset) {
+                    (None, None) => r#"{"inField":false}"#.to_string(),
+                    (start, end) => serde_json::json!({
+                        "inField": false, "bookmarkStart": start, "bookmarkEnd": end
+                    })
+                    .to_string(),
+                }
+            }
             Err(_) => r#"{"inField":false}"#.to_string(),
         }
     }

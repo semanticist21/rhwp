@@ -688,6 +688,30 @@ impl DocumentCore {
         col_count: u16,
         options: &super::TableCreationOptions,
     ) -> Result<String, HwpError> {
+        self.create_block_table(
+            section_idx,
+            para_idx,
+            char_offset,
+            row_count,
+            col_count,
+            options,
+            None,
+        )
+    }
+
+    /// 글자처럼 취급하지 않는 표를 만든다. `row_heights_hu` 는 글자처럼 취급하는 표와 같이
+    /// 글 한 줄이 들어가는 높이보다 작으면 그 높이로 올린다.
+    #[allow(clippy::too_many_arguments)]
+    fn create_block_table(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        row_count: u16,
+        col_count: u16,
+        options: &super::TableCreationOptions,
+        row_heights_hu: Option<&[u32]>,
+    ) -> Result<String, HwpError> {
         use crate::model::paragraph::{CharShapeRef, LineSeg};
         use crate::model::style::{
             BorderFill, BorderLine, BorderLineType, CenterLine, DiagonalLine, Fill,
@@ -710,7 +734,7 @@ impl DocumentCore {
         }
         check_table_dimensions(row_count, col_count)?;
 
-        let instance_id = super::super::clone_identity::next_instance_id(&self.document)?;
+        let instance_id = self.next_instance_id()?;
 
         // --- 1. 편집 영역 폭 계산 ---
         let pd = &self.document.sections[section_idx].section_def.page_def;
@@ -741,8 +765,25 @@ impl DocumentCore {
         let inherited_line = creation_line::for_cursor(self, section_idx, para_idx, shape_offset);
         let rendered_row_height: u32 =
             cell_pad.top as u32 + inherited_line.line_height.max(0) as u32 + cell_pad.bottom as u32;
+        let row_heights: Option<Vec<u32>> = row_heights_hu.map(|heights| {
+            heights
+                .iter()
+                .map(|h| (*h).max(rendered_row_height))
+                .collect()
+        });
         let total_width: u32 = col_widths.iter().sum();
-        let total_height = rendered_row_height * row_count as u32;
+        let total_height = match &row_heights {
+            Some(heights) => heights
+                .iter()
+                .try_fold(0u32, |sum, h| sum.checked_add(*h))
+                .filter(|sum| *sum <= i32::MAX as u32)
+                .ok_or_else(|| {
+                    HwpError::RenderError(
+                        "행 높이 합계는 2147483647 HWPUNIT 이하여야 합니다".into(),
+                    )
+                })?,
+            None => rendered_row_height * row_count as u32,
+        };
 
         // BorderFill: 실선 테두리가 있는 기존 항목 재사용, 없으면 새로 생성
         let cell_border_fill_id = {
@@ -805,6 +846,9 @@ impl DocumentCore {
         // 셀 목록 생성
         let mut cells = Vec::with_capacity((row_count as usize) * (col_count as usize));
         for r in 0..row_count {
+            let cell_height = row_heights
+                .as_ref()
+                .map_or(cell_height, |heights| heights[usize::from(r)]);
             for c in 0..col_count {
                 let col_width = col_widths[usize::from(c)];
                 let mut cell = Cell::new_empty(c, r, col_width, cell_height, cell_border_fill_id);
@@ -832,7 +876,7 @@ impl DocumentCore {
                     }
                     // line_segs 보정: new_empty()의 기본 LineSeg는 line_height=0이므로 항상 교체
                     let seg_w = (col_width as i32) - 141 - 141; // 셀 폭 - 좌우 패딩
-                    cp.line_segs = vec![creation_line::cell_line(&inherited_line, seg_w)];
+                    creation_line::initialize_cell(cp, &inherited_line, seg_w);
                 }
                 // raw_list_extra: 빈 벡터 (cell.width 필드가 LIST_HEADER에 직렬화됨)
                 cell.raw_list_extra = Vec::new();
@@ -1130,14 +1174,14 @@ impl DocumentCore {
         inherited_line: crate::model::paragraph::LineSeg,
         anchor: InlineTableAnchor,
     ) -> Result<(crate::model::table::Table, bool), HwpError> {
-        use crate::model::paragraph::{CharShapeRef, LineSeg};
+        use crate::model::paragraph::CharShapeRef;
         use crate::model::style::{
             BorderFill, BorderLine, BorderLineType, CenterLine, DiagonalLine, Fill,
         };
         use crate::model::table::{Cell, Table, TablePageBreak};
 
         let border_fills_before = self.document.doc_info.border_fills.len();
-        let instance_id = super::super::clone_identity::next_instance_id(&self.document)?;
+        let instance_id = self.next_instance_id()?;
 
         let outer_margin: i16 = INLINE_TABLE_OUTER_MARGIN;
 
@@ -1234,7 +1278,7 @@ impl DocumentCore {
                         cp.raw_header_extra = rhe;
                     }
                     let seg_w = (col_w as i32) - 141 - 141;
-                    cp.line_segs = vec![creation_line::cell_line(&inherited_line, seg_w)];
+                    creation_line::initialize_cell(cp, &inherited_line, seg_w);
                 }
                 cell.raw_list_extra = Vec::new();
                 cells.push(cell);
@@ -1348,12 +1392,21 @@ impl DocumentCore {
         check_table_dimensions(row_count, col_count)?;
 
         if !treat_as_char {
-            return self.create_table_native(
+            // 개수가 행·열 수와 다르면 글자처럼 취급하는 표와 같이 기본 크기를 쓴다.
+            let column_widths = col_widths_hu
+                .filter(|widths| widths.len() == usize::from(col_count))
+                .map(|widths| super::TableColumnWidths::Absolute(widths.to_vec()));
+            return self.create_block_table(
                 section_idx,
                 para_idx,
                 char_offset,
                 row_count,
                 col_count,
+                &super::TableCreationOptions {
+                    column_widths,
+                    ..Default::default()
+                },
+                row_heights_hu.filter(|heights| heights.len() == usize::from(row_count)),
             );
         }
 
@@ -1677,12 +1730,19 @@ impl DocumentCore {
         // 둔다. 합성 출처(bit 31)를 남기면 HWPX 저장이 그 문단의 linesegarray를 빼고(#5847),
         // 다시 열 때 새로 짠 줄이 글자처럼 취급 표를 다른 높이에 놓는다. 자리 차지 표도 한컴처럼
         // 줄을 표 위 끝에 두고 뒤 문단을 표 아래에 두는 저장 사다리로 남긴다(`block_table_host_end`).
-        if own_paragraph {
-            if let Ok(paras) =
-                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+        if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+        {
+            // 새 칸의 글 한가운데 표를 넣거나 표 뒤의 글을 분리해도 같은 줄 위치를 보존한다.
+            for (index, para) in paras
+                .iter_mut()
+                .enumerate()
+                .skip(cell_para_idx)
+                .take(table_para_idx + 1 + usize::from(own_paragraph) - cell_para_idx)
             {
-                for seg in &mut paras[table_para_idx].line_segs {
-                    seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                if (own_paragraph && index == table_para_idx) || para.created_table_cell {
+                    for seg in &mut para.line_segs {
+                        seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                    }
                 }
             }
         }

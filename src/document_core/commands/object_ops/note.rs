@@ -280,7 +280,7 @@ impl DocumentCore {
         section_idx: usize,
         footnote_number: u16,
         fallback: (u32, u16, u8),
-    ) -> crate::model::footnote::Footnote {
+    ) -> Result<crate::model::footnote::Footnote, HwpError> {
         use crate::model::footnote::Footnote;
         use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
 
@@ -383,13 +383,14 @@ impl DocumentCore {
             ..Default::default()
         };
 
-        Footnote {
+        Ok(Footnote {
+            instance_id: self.next_instance_id()?,
             number: footnote_number,
             paragraphs: vec![inner_para],
             // [Task #1050] HWP5 CTRL_FOOTNOTE 한컴 default
             after_decoration_letter: 0x0029, // ')'
             ..Default::default()
-        }
+        })
     }
 
     /// 각주를 삽입한다.
@@ -508,7 +509,7 @@ impl DocumentCore {
                 current_para.style_id,
             )
         };
-        let footnote = self.new_footnote(section_idx, footnote_number, fallback);
+        let footnote = self.new_footnote(section_idx, footnote_number, fallback)?;
 
         // 문단에 각주 컨트롤 삽입
         self.document.sections[section_idx].raw_stream = None;
@@ -649,7 +650,7 @@ impl DocumentCore {
             )
         };
         // 번호는 넣은 뒤 구역의 각주 모양대로 다시 매긴다.
-        let footnote = self.new_footnote(section_idx, 1, fallback);
+        let footnote = self.new_footnote(section_idx, 1, fallback)?;
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(para, char_offset);
@@ -718,7 +719,7 @@ impl DocumentCore {
         &self,
         section_idx: usize,
         fallback: (u32, u16, u8),
-    ) -> (crate::model::footnote::Endnote, u8, char, char) {
+    ) -> Result<(crate::model::footnote::Endnote, u8, char, char), HwpError> {
         let shape = &self.document.sections[section_idx]
             .section_def
             .endnote_shape;
@@ -742,13 +743,14 @@ impl DocumentCore {
             style_id,
         );
         let endnote = crate::model::footnote::Endnote {
+            instance_id: self.next_instance_id()?,
             paragraphs: vec![inner_para],
             before_decoration_letter: prefix_char as u16,
             after_decoration_letter: suffix_char as u16,
             number_shape: number_format_code as u32,
             ..Default::default()
         };
-        (endnote, number_format_code, prefix_char, suffix_char)
+        Ok((endnote, number_format_code, prefix_char, suffix_char))
     }
 
     /// 표 셀·글상자(중첩 포함) 문단에 미주를 넣는다. `path`는 `...ByPath` API의 셀 경로이고
@@ -781,7 +783,7 @@ impl DocumentCore {
             )
         };
         let (endnote, number_format_code, prefix_char, suffix_char) =
-            self.new_endnote(section_idx, fallback);
+            self.new_endnote(section_idx, fallback)?;
         let para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         let insert_idx =
             crate::document_core::helpers::inline_control_insert_index(para, char_offset);
@@ -883,7 +885,7 @@ impl DocumentCore {
             )
         };
         let (endnote, number_format_code, prefix_char, suffix_char) =
-            self.new_endnote(section_idx, fallback);
+            self.new_endnote(section_idx, fallback)?;
 
         self.document.sections[section_idx].raw_stream = None;
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];

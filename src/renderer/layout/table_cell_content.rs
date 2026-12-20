@@ -83,6 +83,26 @@ fn vertical_cell_context(
     })
 }
 
+/// 표를 담은 문단의 주소 뒤에 표 단계를 붙인다. 칸과 문단 번호는 칸을 배치할 때 채운다.
+pub(super) fn nested_table_cell_context(
+    parent_para_index: usize,
+    parent_path: &[CellPathEntry],
+    control_index: usize,
+) -> CellContext {
+    let mut path = parent_path.to_vec();
+    path.push(CellPathEntry {
+        control_index,
+        cell_index: 0,
+        cell_para_index: 0,
+        text_direction: 0,
+    });
+    CellContext {
+        in_textbox: false,
+        parent_para_index,
+        path,
+    }
+}
+
 impl LayoutEngine {
     /// 세로쓰기 칸에 떠 있는 그림을 그린다. `anchors`는 `layout_vertical_cell_text`가 준 문단별 그림 자리,
     /// `under`는 그 글이 시작하는 자식 번호다.
@@ -181,8 +201,8 @@ impl LayoutEngine {
             start: f64, // 떠 있는 그림을 피해 열 머리에서 비운 길이
             alignment: Alignment,
             absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
-            // 글자처럼 둔 그림: (그 앞에 놓는 글자 번호, 문단 번호, 컨트롤 번호)
-            pictures: Vec<(usize, usize, usize)>,
+            // 표·그림: (그 앞에 놓는 글자 번호, 문단 번호, 컨트롤 번호)
+            objects: Vec<(usize, usize, usize)>,
             stored_vertical: bool,
             top_inset: f64,
             bottom_inset: f64,
@@ -256,6 +276,33 @@ impl LayoutEngine {
             let alignment = get_alignment(composed.para_style_id);
             line_starts.push(Vec::new());
 
+            if let Some(host) = paragraphs.get(cp_idx) {
+                let first = columns.len();
+                for (ctrl, col_width, start) in self.vertical_table_columns(host) {
+                    columns.push(ColumnInfo {
+                        start_idx: chars.len(),
+                        end_idx: chars.len(),
+                        col_width,
+                        col_spacing: 0.0,
+                        total_height: 0.0,
+                        start,
+                        alignment: Alignment::Left,
+                        absorbed_spacing: 0.0,
+                        objects: vec![(chars.len(), cp_idx, ctrl)],
+                        stored_vertical: false,
+                        top_inset: 0.0,
+                        bottom_inset: 0.0,
+                    });
+                }
+                // 표만 있는 문단에 빈 글줄 너비를 한 번 더 더하지 않는다.
+                if first < columns.len()
+                    && host.text.is_empty()
+                    && !vertical_objects::has_objects(host)
+                {
+                    continue;
+                }
+            }
+
             if composed.lines.is_empty() {
                 // 빈 문단: 빈 열 추가 (개행)
                 // 칼럼 너비 = line_height + line_spacing (전체 피치를 칼럼에 흡수)
@@ -276,7 +323,7 @@ impl LayoutEngine {
                     start: 0.0,
                     alignment,
                     absorbed_spacing: spacing,
-                    pictures: Vec::new(),
+                    objects: Vec::new(),
                     stored_vertical: false,
                     top_inset: 0.0,
                     bottom_inset: 0.0,
@@ -377,9 +424,9 @@ impl LayoutEngine {
                     }
                 }
 
-                let mut pictures = Vec::new();
+                let mut objects = Vec::new();
                 if let Some(Some(projected)) = projected.get(cp_idx) {
-                    for (pos, ctrl, length) in vertical_objects::pictures_in_line(
+                    for (pos, ctrl, length) in vertical_objects::objects_in_line(
                         &paragraphs[cp_idx],
                         projected,
                         composed,
@@ -388,7 +435,7 @@ impl LayoutEngine {
                         self.dpi,
                     ) {
                         let before = chars[col_start..].partition_point(|c| c.char_offset < pos);
-                        pictures.push((col_start + before, cp_idx, ctrl));
+                        objects.push((col_start + before, cp_idx, ctrl));
                         col_height += length;
                     }
                 }
@@ -421,7 +468,7 @@ impl LayoutEngine {
                             start: 0.0,
                             alignment,
                             absorbed_spacing: 0.0,
-                            pictures: Vec::new(),
+                            objects: Vec::new(),
                             stored_vertical: false,
                             top_inset: 0.0,
                             bottom_inset: 0.0,
@@ -438,7 +485,7 @@ impl LayoutEngine {
                     start,
                     alignment,
                     absorbed_spacing,
-                    pictures,
+                    objects,
                     stored_vertical,
                     top_inset,
                     bottom_inset,
@@ -787,7 +834,7 @@ impl LayoutEngine {
                 };
             let mut char_y = y_start;
             let col_bottom = inner_area.y + inner_area.height - col.bottom_inset;
-            let mut pictures = col.pictures.iter().peekable();
+            let mut objects = col.objects.iter().peekable();
             let place = |tree: &mut PageLayoutContext,
                          cell_node: &mut RenderNode,
                          y: f64,
@@ -795,7 +842,7 @@ impl LayoutEngine {
                 let Some(ctx) = cell_ctx(cp_idx) else {
                     return 0.0;
                 };
-                self.place_column_picture(
+                self.place_column_object(
                     tree,
                     cell_node,
                     &paragraphs[cp_idx],
@@ -809,8 +856,8 @@ impl LayoutEngine {
             };
 
             for i in col.start_idx..col.end_idx {
-                while let Some(picture) = pictures.next_if(|p| p.0 <= i) {
-                    char_y += place(tree, cell_node, char_y, picture);
+                while let Some(object) = objects.next_if(|p| p.0 <= i) {
+                    char_y += place(tree, cell_node, char_y, object);
                 }
                 let ci = &chars[i];
                 // 열 높이 초과 시 렌더링 중단
@@ -883,8 +930,8 @@ impl LayoutEngine {
 
                 char_y += ci.advance;
             }
-            for picture in pictures {
-                char_y += place(tree, cell_node, char_y, picture);
+            for object in objects {
+                char_y += place(tree, cell_node, char_y, object);
             }
 
             col_x -= col.col_spacing;
@@ -1159,6 +1206,7 @@ impl LayoutEngine {
         // 글상자 내부 표: 셀 너비 합이 컨테이너 폭을 초과하면 비례 축소
         let col_sum: f64 = col_widths.iter().sum();
         let _rows = self.table_rows_scope(table);
+        let _row_heights = self.table_row_heights_scope(table, styles);
         let max_w = {
             let common_w = hwpunit_to_px(table.common.width as i32, self.dpi);
             if common_w > 0.0 && common_w < container.width {
@@ -1280,8 +1328,61 @@ impl LayoutEngine {
             }
         }
 
-        // 각 셀 레이아웃
-        for (cell_enum_idx, cell) in table.cells.iter().enumerate() {
+        // 글상자 표의 바깥 크기와 테두리는 그대로 두고 안쪽 표가 있으면
+        // 본문과 같은 칸 배치로 글·표의 순서와 전체 편집 경로를 함께 만든다.
+        let simple_cells = if table.cells.iter().any(|cell| {
+            cell.paragraphs
+                .iter()
+                .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        }) {
+            let ctx =
+                enclosing_ctx.map(|(_, pi, path, ci)| nested_table_cell_context(pi, path, ci));
+            self.layout_table_cells(
+                tree,
+                &mut table_node,
+                table,
+                table_section_index.unwrap_or(0),
+                styles,
+                0,
+                container,
+                bin_data_content,
+                enclosing_ctx.map_or(0, |(_, _, path, _)| path.len()),
+                table_para_index.zip(table_control_index),
+                None,
+                ctx.clone(),
+                ctx,
+                &row_col_x,
+                &row_y,
+                None,
+                col_count,
+                row_count,
+                table_x,
+                table_y,
+                &mut h_edges,
+                &mut v_edges,
+                &mut h_span_covered,
+                &mut v_span_covered,
+                None,
+                &[],
+                0.0,
+                0.0,
+                false,
+                None,
+                false,
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+                0.0,
+                false,
+            );
+            &[][..]
+        } else {
+            table.cells.as_slice()
+        };
+        for (cell_enum_idx, cell) in simple_cells.iter().enumerate() {
             let c = cell.col as usize;
             let r = cell.row as usize;
             if c >= col_count || r >= row_count {
@@ -1499,6 +1600,8 @@ impl LayoutEngine {
                 width: inner_width,
                 height: inner_height,
             };
+            // [#10460] 이 칸 안 개체의 상대 크기는 칸을 종이로, 칸 안쪽을 쪽으로 잰다.
+            let _cell_object_size_frame = self.enter_cell_object_size_frame(cell, table);
 
             let mut para_y = text_y_start;
             let para_count = composed_paras.len();

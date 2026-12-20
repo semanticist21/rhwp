@@ -422,6 +422,26 @@ pub(crate) fn unproject<E>(
     // 숨은 문단 끝으로 이은 문단의 공유 줄은 한컴처럼 첫 저장 문단에 저장 축 위치로 되돌린다
     // (devel `JoinedRows`의 역). 그 모양이 아니면 나눈 문단의 줄은 쓰지 않는다.
     let line_segs = match &v.line_segs {
+        // 삭제한 문단 끝만 뒤의 끝 표지로 바뀌고 보이는 글의 축은 그대로인 경우다.
+        // 이때 첫 저장 문단의 줄도 원래 글자 위치를 그대로 가리킨다.
+        Some(segs)
+            if done.len() > 1
+                && done[0].units.len() == v_len
+                && tracking
+                    .items
+                    .iter()
+                    .find(|t| matches!(t.item, TrackedItem::Break(_)))
+                    .is_some_and(|t| t.pos as usize == v_len)
+                && done[0].marks.iter().any(|&(begin, kind, _, pos, end)| {
+                    !begin && kind == DELETE && end && pos as usize == v_len
+                })
+                && segs
+                    .data
+                    .chunks_exact(36)
+                    .all(|row| word(row, 0) as usize <= v_len) =>
+        {
+            Some(segs.clone())
+        }
         Some(segs) if restructured => {
             let mut starts = vec![0u32];
             for stored in &done {

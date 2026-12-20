@@ -41,8 +41,12 @@ pub fn resolve_styles(doc_info: &DocInfo, dpi: f64) -> ResolvedStyleSet {
 /// Resolve styles with the document's format-specific style normalization.
 /// Layout provenance itself remains owned by `LayoutCompatibilityProfile` and
 /// is passed separately to consumers that need it.
-pub(crate) fn resolve_styles_for_document(document: &Document, dpi: f64) -> ResolvedStyleSet {
-    match try_resolve_styles_for_document(document, dpi, &storage::Unbounded) {
+pub(crate) fn resolve_styles_for_document(
+    document: &Document,
+    dpi: f64,
+    environment: Option<&super::font_environment::FontEnvironment>,
+) -> ResolvedStyleSet {
+    match try_resolve_styles_for_document(document, dpi, environment, &storage::Unbounded) {
         Ok(styles) => styles,
         Err(never) => match never {},
     }
@@ -51,6 +55,7 @@ pub(crate) fn resolve_styles_for_document(document: &Document, dpi: f64) -> Reso
 pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     document: &Document,
     dpi: f64,
+    environment: Option<&super::font_environment::FontEnvironment>,
     storage: &S,
 ) -> Result<ResolvedStyleSet, S::Error> {
     let profile = document.layout_profile();
@@ -59,9 +64,13 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     styles.source_hwp3_native = profile.hwp3_native_layout();
     styles.hangul2024_layout = profile.hangul2024_layout();
     styles.legacy_body_symbols = document.uses_legacy_body_symbols();
+    // 한컴 2014 계열(9.x) HWP5도 한양신명조 기호 슬롯의 U+2027을 반각으로 전진한다.
     styles.legacy_hft_symbol_point = document.provenance.format
         == crate::model::provenance::SourceFormat::Hwp5
-        && matches!(document.provenance.hancom_save_major, Some(7 | 8));
+        && matches!(document.provenance.hancom_save_major, Some(7..=9));
+    styles.preserve_hwp2007_hft_round_marker = document.provenance.format
+        == crate::model::provenance::SourceFormat::Hwp5
+        && document.provenance.hancom_save_major == Some(7);
     // 한컴오피스 2018(10.x) 저장본도 한컴 2020 Print 에서 기호 슬롯 한양신명조의 U+2023 을
     // 한컴바탕 프로그램 폭으로 전진시킨다(#10286 민원처리기준표 1~3쪽: 11pt·장평 92% 에서
     // 기호 원점부터 뒤 한글 원점까지 4.68~5.16pt, 전각이면 10.12pt).
@@ -93,6 +102,40 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
         for style in &mut styles.char_styles {
             style.font_families_source_ttf.fill(false);
             style.font_families_print_text_device_frame.fill(false);
+        }
+    }
+    // HWP5에서 내보낸 HWPX도 같은 줄을 다시 구성할 때 원본 폭이 필요하다.
+    if profile.hwp5_stored_pagination_layout() {
+        for (shape, style) in lookup.char_shapes.iter().zip(&mut styles.char_styles) {
+            // #7092의 한글용 HY신명조 대체 폭은 영문 프로그램을 확정하지 않는다.
+            // 82846 한컴 2020 Print 9쪽의 한글은 H2mjsM, 숫자·괄호는
+            // 굴림으로 표시한 한양신명조 원본 전진이다. 76076처럼 실제로
+            // HY신명조를 선택한 경우에는 그 프로그램의 폭과 구두점 소속을 둔다.
+            let latin_id = shape.font_ids[1];
+            let Some(font) = lookup
+                .font_faces
+                .get(1)
+                .and_then(|fonts| fonts.get(latin_id as usize))
+            else {
+                continue;
+            };
+            if font.name == "한양신명조"
+                && !font.is_embedded
+                && font.native_program.is_none()
+                && verified_ttf_substitute(font) == Some("HY신명조")
+                // 원본 폭을 보존하는 표시용 웹폰트는 프로그램 선택이 아니다.
+                && !environment.is_some_and(|env| {
+                    env.replacement_for(&font.name, 1, latin_id).is_some_and(|target| {
+                        !env.preserves_source_metrics_for(&font.name)
+                            || env.selects_true_type(target)
+                            || env.selected_program_identity_for(&font.name, 1, latin_id).is_some()
+                    })
+                })
+            {
+                style.font_families_metric_face[1] =
+                    Some(storage.string(super::legacy_font_advances::HANYANG_HFT_METRIC_FACE)?);
+                style.ascii_punct_latin_slot = true;
+            }
         }
     }
     // [#8582] 호환 대상이 MS 워드이고 워드 줄 높이를 쓰는 문서면 글꼴별 줄 높이 배율을 둔다
@@ -200,7 +243,7 @@ pub(crate) fn resolve_styles_with_environment(
     environment: Option<&super::font_environment::FontEnvironment>,
     profile: crate::model::provenance::LayoutCompatibilityProfile,
 ) -> ResolvedStyleSet {
-    let mut styles = resolve_styles_for_document(document, dpi);
+    let mut styles = resolve_styles_for_document(document, dpi, environment);
     styles.hangul2024_layout = profile.hangul2024_layout();
     styles.inferred_ttf_requires_selection =
         environment.is_some_and(|env| env.explicitly_replaces_source_metrics());
@@ -370,9 +413,12 @@ pub(crate) fn resolve_styles_with_environment(
                     // 독립 2020·2024 Print에서 한양신명조의 영문 슬롯을 굴림으로
                     // 공급한 경우 숫자와 ASCII 구두점은 같은 경로로 그린다.
                     // 원본 프로그램으로 인쇄한 sample16의 Type3 숫자와 구분한다.
-                    if lang == 1
-                        && source_metric_face
-                            == super::legacy_font_advances::HANYANG_HFT_METRIC_FACE
+                    let hanyang_metric = super::legacy_font_advances::HANYANG_HFT_METRIC_FACE;
+                    let gulim_with_hanyang_metrics = matches!(lang, 1 | 5)
+                        && decision.requested_face.as_deref() == Some("한양신명조")
+                        && decision.embedded != Some(true)
+                        && (source_metric_face == hanyang_metric
+                            || source_metric_face == "HY신명조")
                         && environment.is_some_and(|env| {
                             let source = "한양신명조";
                             let font_id = shape.font_ids[lang];
@@ -382,9 +428,11 @@ pub(crate) fn resolve_styles_with_environment(
                                 && env
                                     .selected_program_identity_for(source, lang, font_id)
                                     .is_some()
-                        })
-                    {
-                        style.ascii_punct_latin_slot = true;
+                        });
+                    if gulim_with_hanyang_metrics {
+                        // 대체 TTF HY신명조는 한글 슬롯을 소유한다. 영문·기호에
+                        // 별도로 선택한 굴림은 원 한양신명조의 전진을 사용한다.
+                        style.ascii_punct_latin_slot |= lang == 1;
                     }
                     // 한컴 2020 Print는 문체부 돋음체의 한글에 MDotum을,
                     // 괄호·숫자에 한컴바탕을 쓴다. 두 프로그램을 선언한 경우
@@ -433,7 +481,12 @@ pub(crate) fn resolve_styles_with_environment(
                         // family를 먼저 바꾸면 숫자·영문 슬롯까지 대체 face의 반각
                         // 추정으로 떨어지므로, 치환 전 실제 측정 face와 신뢰·프레임을
                         // 함께 보존한다. 명시적으로 선택한 프로그램은 아래에서 처리한다.
-                        style.font_families_metric_face[lang] = Some(source_metric_face);
+                        style.font_families_metric_face[lang] =
+                            Some(if gulim_with_hanyang_metrics {
+                                hanyang_metric.to_owned()
+                            } else {
+                                source_metric_face
+                            });
                         continue;
                     }
                     // 명시적 프로그램 선택과 독립적으로 검증한 글리프 표가 모두 있어야
@@ -548,7 +601,8 @@ pub(crate) fn resolve_styles_with_environment(
                                 && has_own_metric_table(&face, style.bold, style.italic)
                                 && original.normalized_face.as_deref() != Some(target)
                                 && environment.is_some_and(|env| {
-                                    env.replacement(face) == Some(target)
+                                    env.replacement_for(face, lang, shape.font_ids[lang])
+                                        == Some(target)
                                         && env
                                             .canonical_selection_rule_for(
                                                 face,
@@ -572,6 +626,7 @@ pub(crate) fn resolve_styles_with_environment(
                         && preserve_source_metrics
                         && (original.alt_type == Some(2)
                             || style.font_families_source_hft[lang]
+                            || gulim_with_hanyang_metrics
                             || verified_legacy_widths_with_explicit_fallback)
                         && original.embedded != Some(true)
                         && (source_metric_table.is_some()
@@ -693,6 +748,20 @@ pub(crate) fn resolve_styles_with_environment(
                         latin_program_changed |= lang == 1 && metric_face.is_some();
                         style.font_families_original_glyph_metric_face[lang] = metric_face;
                     }
+                }
+                // #8480 독립 한컴 2022 Print의 HCI Poppy HFT 기울임은
+                // 정체의 합성 기울임과 달리 기존 기울임 표(FONT_456)를 사용한다.
+                // 같은 입력의 2020 Print(#8382)는 정체 전진을 유지하므로
+                // 인쇄 환경에서 별도 프로그램을 확인한 경우에만 선택한다.
+                if style.italic
+                    && !style.bold
+                    && decision.alt_type == Some(2)
+                    && decision.embedded != Some(true)
+                    && style.font_families_metric_face[lang].as_deref() == Some("HCI Poppy")
+                    && environment.and_then(|env| env.hci_poppy_italic_program)
+                        == Some(super::font_environment::HciPoppyItalicProgram::Hft)
+                {
+                    style.font_families_metric_face[lang] = Some("Palatino Linotype".to_owned());
                 }
             }
             style.font_family = style.font_families[0].clone();
@@ -825,6 +894,7 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
         hangul2024_layout: false,
         modern_hft_triangle_advance: false,
         legacy_hft_symbol_point: false,
+        preserve_hwp2007_hft_round_marker: false,
         stored_rows_before_hancom_2024: false,
         native_pua_fonts: Default::default(),
         display_only_otf_slots: Default::default(),
@@ -1049,6 +1119,7 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
     let mut font_families_glyph_fallback_advance_explicit = storage.vec(LANG_COUNT)?;
     let mut font_families_hft_hangul = storage.vec(LANG_COUNT)?;
     let mut font_families_source_hft = storage.vec(LANG_COUNT)?;
+    let mut font_families_hft_symbol_program = storage.vec(LANG_COUNT)?;
     let mut font_families_source_hft_substitute = storage.vec(LANG_COUNT)?;
     let mut font_families_source_ttf = storage.vec(LANG_COUNT)?;
     let mut font_families_verified_hft_bold_tracking = storage.vec(LANG_COUNT)?;
@@ -1071,6 +1142,13 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
             .get(lang)
             .and_then(|faces| faces.get(font_id as usize));
         font_families_source_hft.push(source_font.is_some_and(|face| face.alt_type == 2));
+        font_families_hft_symbol_program.push(
+            source_font
+                .filter(|face| face.alt_type == 2 && !face.is_embedded)
+                .map_or_else(Default::default, |face| {
+                    super::symbol_slot_supply::HftSymbolProgram::for_face(face.name.trim())
+                }),
+        );
         font_families_source_hft_substitute.push(
             source_font
                 .and_then(|face| face.subst_font.as_ref())
@@ -1268,6 +1346,7 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
         font_families_glyph_fallback_advance_explicit,
         font_families_hft_hangul,
         font_families_source_hft,
+        font_families_hft_symbol_program,
         font_families_source_hft_substitute,
         font_families_source_ttf,
         font_families_primary_program: vec![None; LANG_COUNT],
@@ -1367,30 +1446,34 @@ pub(crate) fn is_latin_slot_symbol(ch: char) -> bool {
 /// [#8136] 한/글이 앞 글자 언어와 무관하게 **기호 슬롯** 글꼴로 재고 그리는 글자 중, 블록 단위
 /// 분류(`detect_lang_category` 의 기호 범위) 밖에 있는 것.
 ///
-/// 합성 입력(`samples/lang_slot/gen_lang_slot_probe.py`, 한/글 2024 Print)에서 기호 슬롯에만 둔
-/// 궁서로 그려지거나, 기호 슬롯만 함초롬바탕으로 바꾸면 따라 바뀐 글자다. 어느 슬롯 글꼴에도
-/// 글리프가 없어 한/글이 시스템 대체 글꼴로 그린 글자(‐ ‖ ⁰ ₀ 등)는 슬롯을 가를 수 없어 넣지 않았다.
+/// 일곱 슬롯을 궁서로 두고 한 슬롯만 함초롬돋움으로 바꾼 합성 입력
+/// (`samples/lang_slot/gen_lang_slot_probe.py`)을 한컴 2020·2024 Print 로 출력하면, 기호 슬롯을
+/// 바꾼 입력에서만 글꼴이 따라 바뀐다. 어느 슬롯에도 글리프가 없을 때 쓰이는 시스템 대체
+/// 글꼴(한컴바탕·함초롬바탕)이 아닌 글꼴로 갈라, 종전에 판정하지 못한 ‐ ‖ ⁰ ₀ ｢ ｣ ･ 등도 포함한다.
+/// 그리스·키릴 확장과 ㈝ ㈞ ㉐ ㉼–㉾ ㋌–㋏, 반각 한글 자모는 2020 에서 기호 슬롯이고, 2024 는 슬롯 글꼴과
+/// 무관하게 함초롬바탕으로 그려 다른 슬롯이라는 근거가 없다.
 fn is_symbol_slot_char(cp: u32) -> bool {
     matches!(
         cp,
         // 그리스·키릴
-        0x0391..=0x03A1 | 0x03A3..=0x03A9 | 0x03B1..=0x03C9 | 0x0401 | 0x0410..=0x044F | 0x0451 |
-        // General Punctuation: – — ‗ † ‡ • ‣ ‥ … ‰ ′ ″ ‹ › ※ ‼ ‽ ‾ ⁄ ⁇ ⁎ ⁏ ⁓–⁞
-        // U+2023의 기호 슬롯은 한글·영문 사이에 둔 별도 한컴 2020 Print로 확인했다.
-        0x2013..=0x2014 | 0x2017 | 0x2020..=0x2023 | 0x2025..=0x2026 | 0x2030 | 0x2032..=0x2033 |
-        0x2039..=0x203C | 0x203E | 0x2044 | 0x2047 | 0x204E..=0x204F | 0x2053..=0x205E |
-        // 위·아래 첨자 ⁴ ⁿ ₁–₄ ₐ–ₔ
-        0x2074 | 0x207F | 0x2081..=0x2084 | 0x2090..=0x2094 |
-        // 통화 ₣ ₤ ₧ ₩ €
-        0x20A3..=0x20A4 | 0x20A7 | 0x20A9 | 0x20AC |
-        // Letterlike ℃ ℅ ℉ ℓ № ℡ ™ Ω Å ℮ ℻–ⅎ
-        0x2103 | 0x2105 | 0x2109 | 0x2113 | 0x2116 | 0x2121..=0x2122 | 0x2126 | 0x212B | 0x212E |
-        0x213B..=0x214E |
-        // Number Forms ⅓ ⅔ ⅛–⅞
-        0x2153..=0x2154 | 0x215B..=0x215E |
-        // 괄호·원 한글 ㈀–㈜ ㉠–㉻ ㉿, 단위 ㎀–㎄ ㎈–㏊ ㏏ ㏐ ㏓ ㏖ ㏘ ㏛–㏝
-        0x3200..=0x321C | 0x3260..=0x327B | 0x327F | 0x3380..=0x3384 | 0x3388..=0x33CA |
-        0x33CF..=0x33D0 | 0x33D3 | 0x33D6 | 0x33D8 | 0x33DB..=0x33DD
+        0x0374..=0x0375 | 0x037A..=0x037E | 0x0384..=0x038A | 0x038C | 0x038E..=0x03A1 |
+        0x03A3..=0x03CE | 0x03D0..=0x0482 | 0x048A..=0x04FF |
+        // General Punctuation: ‐ ‑ ‒ – — ‖ ‗ † ‡ • ‣ ‥ … ‰ ‱ ′–‾ ‿–⁞
+        0x2010..=0x2014 | 0x2016..=0x2017 | 0x2020..=0x2023 | 0x2025..=0x2026 | 0x2030..=0x205E |
+        // 위·아래 첨자 ⁰ ⁱ ⁴–ⁿ ₀–₎ ₐ–ₔ
+        0x2070..=0x2071 | 0x2074..=0x208E | 0x2090..=0x2094 |
+        // 통화
+        0x20A0..=0x20B5 |
+        // Letterlike, Number Forms
+        0x2100..=0x214E | 0x2153..=0x215F |
+        // 괄호·원 문자 ㈀–㈞ ㈠–㉃ ㉐–㊣ ㊩–㋏. ㈱ ㈲ ㈹ ㊤–㊨ 은 일본어 슬롯이다.
+        0x3200..=0x321E | 0x3220..=0x3230 | 0x3233..=0x3238 | 0x323A..=0x3243 |
+        0x3250..=0x32A3 | 0x32A9..=0x32CF |
+        // 단위 ㎀–㏿. ㏍ 은 일본어 슬롯이다.
+        0x3380..=0x33CC | 0x33CE..=0x33FF |
+        // 태국 문자, 세로쓰기 괄호, 반각 ｡ ｢ ｣ ､ ･ 와 반각 가타카나·한글 자모
+        0x0E01..=0x0E3A | 0x0E3F..=0x0E5B | 0xFE30..=0xFE4F | 0xFF61..=0xFF9F |
+        0xFFA1..=0xFFBE | 0xFFC2..=0xFFC7 | 0xFFCA..=0xFFCF | 0xFFD2..=0xFFD7 | 0xFFDA..=0xFFDC
     )
 }
 
@@ -1428,6 +1511,20 @@ pub fn detect_lang_category(ch: char) -> usize {
         // 한글 슬롯으로 묶으면 FF5E 물결표 등이 다른 프로그램으로 그려진다.
         0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 => 5,
 
+        // 반각 기호(FFE8–FFEE: │←↑→↓■○)도 기호 슬롯이다. 같은 한컴 2010 저장·같은 엔진
+        // 2020 Print 에서 기호 슬롯이 한양신명조인 문단(#9217 표본)은 `￭` 를 한양신명조 HFT
+        // 프로그램(1em)으로, 기호 슬롯이 바탕인 문단(1191000 122쪽)은 바탕에 없는 글리프라
+        // 대체 글꼴의 반각(0.5em)으로 그린다. 한글 슬롯(휴먼명조)은 두 문서에서 같아 이
+        // 차이를 설명하지 못한다(#10359).
+        0xFFE8..=0xFFEE => 5,
+
+        // 수정자 글자(Spacing Modifier Letters, U+02B0–02FF: ʰ ʹ ʻ ʼ ˆ ˇ ˈ ː ˘ ˙ ˚ ˛ ˜ ˝ 등)도
+        // 기호 슬롯이다. 한 슬롯에만 한양신명조(HFT)를 둔 합성 입력을 한컴 2020 Print 로 출력하면
+        // 기호 슬롯에 둔 입력에서만 18자 모두 한양신명조로 그려지고(`ʼ` 1.56pt @ 10pt), 한글·
+        // 한자·일본어·기타 슬롯에 둔 입력은 대체 글꼴로 간다. 엔진 2024 도 같다. 한글 슬롯으로
+        // 재면 1191000 142쪽 `(ʼ03)` 의 `ʼ` 가 0.5em 으로 벌어진다(#10365).
+        0x02B0..=0x02FF => 5,
+
         // 로마 숫자도 기호 슬롯을 선택한다. 서로 다른 슬롯 크기를 준
         // 독립 41자 표본에서 2020/2024 모두 같은 선택을 확인했다.
         0x2160..=0x2188 => 5,
@@ -1462,6 +1559,8 @@ pub fn detect_lang_category(ch: char) -> usize {
         // CJK Unified Extension B (서로게이트 쌍이 아닌 범위)
         0x20000..=0x2A6DF => 2,
 
+        // [#8136] ㈱ ㈲ ㈹ ㊤–㊨ ㋐–㋾ ㌀–㍿ ㏍ 은 한컴 2020·2024 Print 모두 일본어 슬롯 글꼴을 쓴다.
+        0x3231..=0x3232 | 0x3239 | 0x32A4..=0x32A8 | 0x32D0..=0x32FE | 0x3300..=0x337F | 0x33CD |
         // 일본어: Hiragana, Katakana
         0x3040..=0x309F | 0x30A0..=0x30FF |
         // Katakana Phonetic Extensions

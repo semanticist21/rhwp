@@ -1274,7 +1274,9 @@ where
         hwp5_only_slot_positions.dedup();
         let hwp5_only_units = 8 * hwp5_only_slot_positions.len() as u32;
         let serializable_line_segs = para.serializable_line_segs();
-        let rebased_line_segs: Option<Vec<LineSeg>> = if (!hwp5_only_slot_positions.is_empty()
+        let publish_cell_lines = super::super::line_cache::publish_edited_cell_lines(para);
+        let rebased_line_segs: Option<Vec<LineSeg>> = if (publish_cell_lines
+            || !hwp5_only_slot_positions.is_empty()
             || ctx.line_segs_on_paragraph_axis
             || !symbols.is_empty())
             && !serializable_line_segs.is_empty()
@@ -1296,6 +1298,11 @@ where
                         let paragraph_pos = para.line_seg_text_start_of(seg.text_start);
                         let symbol_units = symbols.project(paragraph_pos) - paragraph_pos;
                         LineSeg {
+                            tag: if publish_cell_lines {
+                                seg.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY
+                            } else {
+                                seg.tag
+                            },
                             text_start: text_start
                                 .saturating_add(symbol_units)
                                 .saturating_sub(shift)
@@ -1338,7 +1345,7 @@ where
         // 플래그가 그대로 실려 한글 2022 가 캐시를 신뢰하다 조판을 폐기한다
         // (08818: 81쪽 → 5쪽). 원본과 같게 방출을 생략해 한글이 재계산하게 한다
         // (#1380 계약). HWP5→HWPX materialize 는 별도 placeholder 를 쓰므로 무관.
-        let all_synthetic = line_segs_are_all_synthetic(axis_line_segs);
+        let all_synthetic = super::super::line_cache::line_segs_are_all_synthetic(axis_line_segs);
         Ok(
             if !axis_line_segs.is_empty() && position_axis_intact && !all_synthetic {
                 // IR 기반 출력 — 원본 lineseg 값 보존 (#177)
@@ -1372,15 +1379,6 @@ where
         )
     })()
     .map_err(|error| SerializeError::XmlError(format!("HWPX lineseg: {error}")))
-}
-
-/// [#5847] 문단의 저장 줄이 **모두** reflow 합성(bit 31)인가 — HWPX 저장은 이런 문단의
-/// `linesegarray` 를 내지 않는다. `export-hwpx --verify` 의 기대 IR 도 이 판정을 쓴다(#8306).
-pub(crate) fn line_segs_are_all_synthetic(line_segs: &[LineSeg]) -> bool {
-    !line_segs.is_empty()
-        && line_segs
-            .iter()
-            .all(|s| s.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0)
 }
 
 /// [#6869] HWPX 저장이 접는(내지 않는) 쪽 번호 위치 컨트롤의 인덱스 — 한 문단에서 첫 번째를

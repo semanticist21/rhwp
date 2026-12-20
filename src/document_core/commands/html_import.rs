@@ -101,18 +101,131 @@ fn inline_paragraph_runs(html: &str) -> Option<Vec<(bool, String)>> {
     Some(runs)
 }
 
-fn html_fragment(html: &str) -> &str {
-    if let Some(start) = html.find("<!--StartFragment-->") {
-        let after = &html[start + 20..];
-        return after.split("<!--EndFragment-->").next().unwrap_or(after);
+fn hides_clipboard_content(tag: &str, key: &str) -> bool {
+    if matches!(key, "head" | "template" | "noscript") || has_html_attribute(tag, "hidden") {
+        return true;
     }
-    if let Some(start) = html.find("<body") {
-        if let Some(gt) = html[start..].find('>') {
-            let inner = &html[start + gt + 1..];
-            return inner.split("</body>").next().unwrap_or(inner);
+    let Some(style) = html_attribute(tag, "style", false) else {
+        return false;
+    };
+    let mut hidden = false;
+    let mut important = false;
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        if !name.trim().eq_ignore_ascii_case("display") {
+            continue;
+        }
+        let (value, priority) = match value.split_once('!') {
+            Some((value, mark)) if mark.trim().eq_ignore_ascii_case("important") => (value, true),
+            Some(_) => continue,
+            None => (value, false),
+        };
+        if (priority || !important) && !value.trim().is_empty() {
+            important = priority;
+            hidden = value.trim().eq_ignore_ascii_case("none");
         }
     }
-    html
+    hidden
+}
+
+fn has_closing_tag(tag: &str, key: &str) -> bool {
+    !tag.ends_with("/>")
+        && !matches!(
+            key,
+            "area"
+                | "base"
+                | "br"
+                | "col"
+                | "embed"
+                | "hr"
+                | "img"
+                | "input"
+                | "link"
+                | "meta"
+                | "param"
+                | "source"
+                | "track"
+                | "wbr"
+        )
+}
+
+/// 속성이나 주석·스크립트에 들어 있는 예제 마크업은 클립보드 조각의 경계가 아니다.
+fn html_fragment(html: &str) -> &str {
+    let (mut fragment, mut body) = (None, None);
+    let mut pos = 0;
+    let mut hidden = Vec::<&str>::new();
+    while let Some(offset) = html[pos..].find('<') {
+        let start = pos + offset;
+        let rest = &html[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            let Some(end) = comment.find("-->") else {
+                break;
+            };
+            pos = start + 4 + end + 3;
+            if hidden.is_empty() {
+                match &comment[..end] {
+                    "StartFragment" if fragment.is_none() => fragment = Some(pos),
+                    "EndFragment" if fragment.is_some() => {
+                        return &html[fragment.unwrap_or(0)..start]
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        let Some(tag) = markup_tag(rest) else { break };
+        pos = start + tag.len();
+        let (name, closing) = tag_name_and_direction(tag);
+        let key = name.to_ascii_lowercase();
+        if closing {
+            if hidden
+                .last()
+                .is_some_and(|open| open.eq_ignore_ascii_case(name))
+            {
+                hidden.pop();
+            } else if key == "body" && hidden.is_empty() && body.is_some() {
+                return &html[fragment.or(body).unwrap_or(0)..start];
+            }
+        } else if has_closing_tag(tag, &key) {
+            match key.as_str() {
+                "script" | "style" | "title" | "textarea" => {
+                    pos += raw_text_end(&html[pos..], name)
+                }
+                "body"
+                    if body.is_none()
+                        && hidden.iter().all(|open| open.eq_ignore_ascii_case("head")) =>
+                {
+                    if hides_clipboard_content(tag, &key) {
+                        return "";
+                    }
+                    hidden.clear();
+                    body = Some(pos);
+                }
+                _ if hidden
+                    .last()
+                    .is_some_and(|open| open.eq_ignore_ascii_case(name))
+                    || hides_clipboard_content(tag, &key) =>
+                {
+                    hidden.push(name)
+                }
+                _ => {}
+            }
+        }
+    }
+    &html[fragment.or(body).unwrap_or(0)..]
+}
+
+fn tag_name_and_direction(tag: &str) -> (&str, bool) {
+    let inner = &tag[1..tag.len() - 1];
+    let name = inner
+        .strip_prefix('/')
+        .unwrap_or(inner)
+        .split(|c: char| c.is_ascii_whitespace() || c == '/')
+        .next()
+        .unwrap_or_default();
+    (name, inner.starts_with('/'))
 }
 
 /// 속성 따옴표 안에 든 부등호까지 태그의 일부다.
@@ -153,7 +266,7 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
     let html = html_fragment(html);
     let mut kept = String::new();
     let (mut pos, mut from) = (0, 0);
-    let (mut image, mut explicit_break) = (false, false);
+    let (mut object_or_marker, mut explicit_break) = (false, false);
     let mut hidden: Vec<&str> = Vec::new();
     while let Some(offset) = html[pos..].find('<') {
         let start = pos + offset;
@@ -172,31 +285,34 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
         };
         pos = start + tag.len();
         let inner = &tag[1..tag.len() - 1];
-        let closing = inner.starts_with('/');
-        let name = inner
-            .strip_prefix('/')
-            .unwrap_or(inner)
-            .split(|c: char| c.is_ascii_whitespace() || c == '/')
-            .next()
-            .unwrap_or_default();
+        let (name, closing) = tag_name_and_direction(tag);
         let key = name.to_ascii_lowercase();
         let suppressing = !hidden.is_empty();
         if closing {
             if hidden.last().is_some_and(|n| n.eq_ignore_ascii_case(name)) {
                 hidden.pop();
             }
-        } else if !inner.ends_with('/') {
-            match key.as_str() {
-                "head" | "template" | "noscript" => hidden.push(name),
-                "style" | "script" | "title" => {
-                    if hidden.is_empty() {
-                        kept.push_str(&html[from..start]);
-                    }
-                    pos += raw_text_end(&html[pos..], name);
-                    from = pos;
-                    continue;
+        } else if matches!(key.as_str(), "style" | "script" | "title") && has_closing_tag(tag, &key)
+        {
+            if !suppressing {
+                kept.push_str(&html[from..start]);
+            }
+            pos += raw_text_end(&html[pos..], name);
+            from = pos;
+            continue;
+        } else if hidden
+            .last()
+            .is_some_and(|open| open.eq_ignore_ascii_case(name))
+            || hides_clipboard_content(tag, &key)
+        {
+            if has_closing_tag(tag, &key) {
+                hidden.push(name);
+            } else {
+                if !suppressing {
+                    kept.push_str(&html[from..start]);
                 }
-                _ => {}
+                from = pos;
+                continue;
             }
         }
         if suppressing || !hidden.is_empty() {
@@ -208,7 +324,6 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
         }
         if !closing {
             match key.as_str() {
-                "img" => image = true,
                 "br" if !html_attribute(tag, "class", false).is_some_and(|value| {
                     value
                         .split_ascii_whitespace()
@@ -217,6 +332,7 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
                 {
                     explicit_break = true
                 }
+                "img" | "table" | "br" => object_or_marker = true,
                 _ => {}
             }
         }
@@ -245,7 +361,7 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
         }
         std::borrow::Cow::Owned(kept)
     };
-    Ok((content, image && !explicit_break))
+    Ok((content, object_or_marker && !explicit_break))
 }
 
 fn begins_with_inline_paragraph(html: &str) -> bool {
@@ -357,6 +473,11 @@ fn is_text_only_html(html: &str) -> bool {
 }
 
 impl DocumentCore {
+    /// 그림과 글 중 어떤 형식으로 붙일지 정할 때 실제 붙이기와 같은 본문을 읽는다.
+    pub fn visible_clipboard_body(&self, html: &str) -> Result<String, HwpError> {
+        visible_fragment(html).map(|(body, _)| body.into_owned())
+    }
+
     /// HTML 을 파싱해 본문 캐럿 자리에 붙인다.
     ///
     /// `char_offset` 과 돌려주는 `charOffset` 은 캐럿의 논리 위치다 — 글자와 각주·미주·글자처럼
@@ -471,6 +592,7 @@ impl DocumentCore {
             let text_offset = text_offset.min(para.text.chars().count());
             // 필드 경계에서는 활성 필드만 붙인 글을 품는다.
             let text_offset = if text_only {
+                let inserted_at = text_offset.min(para.text.chars().count());
                 super::text_editing::insert_body_text_with_field_affinity(
                     para,
                     self.active_field.as_ref(),
@@ -480,7 +602,7 @@ impl DocumentCore {
                     Some(char_offset),
                     &parsed_paras[0],
                 );
-                text_offset
+                inserted_at
             } else {
                 para.insert_text_at_caret(text_offset, &clip_text, after_control)
             };
@@ -1027,7 +1149,7 @@ impl DocumentCore {
         html: &str,
         width: u32,
     ) -> Result<Vec<Paragraph>, HwpError> {
-        let (content, image_without_break) = visible_fragment(html)?;
+        let (content, discard_empty_fallback) = visible_fragment(html)?;
         let html = content.as_ref();
         let metadata_count = crate::document_core::html_table_import::validate_html_common(html)?;
         let doc_info = self.document.doc_info.clone();
@@ -1065,9 +1187,9 @@ impl DocumentCore {
                 if metadata_count > 0 {
                     super::clone_identity::reidentify_clipboard(&self.document, &mut paragraphs)?;
                 }
-                // 읽을 수 없는 그림에 딸린 공백과 빈 문단은 선택을 지우지 않고 평문으로 이어지게 한다.
+                // 읽을 수 없는 개체나 브라우저가 덧붙인 줄만 남으면 선택을 지우지 않고 평문으로 이어지게 한다.
                 if matches!(paragraphs.as_slice(),[p] if p.text.is_empty() && p.controls.is_empty())
-                    || (image_without_break
+                    || (discard_empty_fallback
                         && paragraphs
                             .iter()
                             .all(|p| p.text.trim().is_empty() && p.controls.is_empty()))
@@ -1513,6 +1635,53 @@ mod tests {
     // PartialEq 가 raw_data 를 제외하므로 중복 검색도 이를 걸러내지 못한다.
 
     #[test]
+    fn clip_fragment_uses_only_actual_body_and_fragment_boundaries() {
+        for (html, expected) in [
+            (r#"<body title="갑 > 을"><img src="bad"></body>"#, r#"<img src="bad">"#),
+            (r#"<BODY><span title="갑 </body> 을">정상</span></BODY>"#,r#"<span title="갑 </body> 을">정상</span>"#),
+            (r#"<script>const s="<!--StartFragment-->예제<!--EndFragment-->";</script><body>표시</body>"#,"표시"),
+            (r#"<style>p:after{content:"<body>"}</style><body>표시</body>"#,"표시"),
+            ("<!-- <body>숨김</body> --><body>표시</body>", "표시"),
+            ("<body>앞<!--StartFragment-->선택<!--EndFragment-->뒤</body>", "선택"),
+            ("<body>앞<!--StartFragment--><b title='<!--EndFragment-->'>선택</b><!--EndFragment-->뒤</body>", "<b title='<!--EndFragment-->'>선택</b>"),
+            ("<bodyx>내용</bodyx>", "<bodyx>내용</bodyx>"),
+        ] {
+            assert_eq!(super::html_fragment(html),expected,"{html}");
+        }
+    }
+
+    #[test]
+    fn hidden_clipboard_text_and_markers_do_not_escape_their_element() {
+        for (html, expected) in [
+            ("<span hidden>앞<span>안</span>뒤</span>표시", "표시"),
+            (
+                "<span title='hidden'>본문</span>",
+                "<span title='hidden'>본문</span>",
+            ),
+            (
+                "<span HIDDEN='false'><!--StartFragment-->삭제<!--EndFragment--></span>표시",
+                "표시",
+            ),
+            (
+                "<p style='display: block; DISPLAY : none !important;display:inline'>숨김</p>표시",
+                "표시",
+            ),
+            ("<br hidden><img hidden src='z'><input hidden>글", "글"),
+            ("<body hidden>숨김</body>", ""),
+            (
+                "<p style='display:none;display:inline'>글</p>",
+                "<p style='display:none;display:inline'>글</p>",
+            ),
+            (
+                "<span hidden><script>let a='</span>';</script>숨김</span><img>",
+                "<img>",
+            ),
+        ] {
+            assert_eq!(super::visible_fragment(html).unwrap().0, expected, "{html}");
+        }
+    }
+
+    #[test]
     fn empty_clipboard_html_does_not_replace_the_selection_or_add_styles() {
         let mut doc = DocumentCore::new_empty();
         doc.create_blank_document_native().unwrap();
@@ -1526,6 +1695,9 @@ mod tests {
             r#"<img src="data:image/png;base64,YWJj">"#,
             r#"<p><img src="data:image/png;base64,iVBORw0KGgo="></p><p>&nbsp;</p>"#,
             r#"<br class="Apple-interchange-newline"><img style="color: red">"#,
+            r#"<br class="Apple-interchange-newline">"#,
+            "<br class=Apple-interchange-newline>",
+            "<table></table><p>&nbsp;</p>",
             r#"<img src="https://example.org/a.png">"#,
             "<head><style>p {color:red}</style></head><body><table></table></body>",
             "<style>p {color:red}</style><script>1 + 2</script><table></table>",

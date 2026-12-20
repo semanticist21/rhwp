@@ -3,6 +3,16 @@ use crate::document_core::DocumentCore;
 use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
 use crate::renderer::composer::{reflow_line_segs, ParagraphBox};
 
+/// 새 칸에 실제로 배정한 첫 줄은 쪽 경계와 중첩 표의 자리도 정한다. 글을 넣어 다시 나눈 줄과 구분한다.
+pub(super) fn initialize_cell(para: &mut Paragraph, inherited: &LineSeg, width: i32) {
+    para.created_table_cell = true;
+    para.line_segs = vec![LineSeg {
+        segment_width: width,
+        tag: inherited.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY,
+        ..inherited.clone()
+    }];
+}
+
 pub(super) fn for_cursor(
     core: &DocumentCore,
     section: usize,
@@ -52,16 +62,4 @@ pub(super) fn for_empty(
         core.dpi,
     );
     empty.line_segs.into_iter().next().unwrap_or_default()
-}
-
-/// 새 표의 셀 줄은 한컴이 만든 표처럼 저장 줄로 둔다. 재조판 생산자가 붙이는 합성 출처를
-/// 남기면 넘치지 않은 TAC 표도 재조판 표로 재고 저장 높이를 키운다. 표 문단과 이웃 빈 문단은
-/// 세로 위치가 아직 정해지지 않은 자리표시 줄이므로 합성 출처를 그대로 둔다.
-pub(super) fn cell_line(line: &LineSeg, segment_width: i32) -> LineSeg {
-    let mut line = LineSeg {
-        segment_width,
-        ..line.clone()
-    };
-    line.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
-    line
 }

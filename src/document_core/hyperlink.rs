@@ -417,6 +417,32 @@ impl DocumentCore {
         Ok(id)
     }
 
+    // 다른 문서에서 참조할 수 있으므로 저장 순서와 무관하게 문단을 만들 때 번호를 정한다.
+    pub(crate) fn missing_outline_id(&self, para: &Paragraph) -> Result<Option<u32>, HwpError> {
+        if paragraph_instance_id(para) != 0 || !is_outline(&self.document, para) {
+            return Ok(None);
+        }
+        self.next_instance_id().map(Some)
+    }
+
+    pub(crate) fn identify_outline(
+        &mut self,
+        section: usize,
+        host: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<(), HwpError> {
+        let p = self.resolve_control_para(section, host, path)?;
+        if let Some(id) = self.missing_outline_id(p)? {
+            let para = if path.is_empty() {
+                &mut self.document.sections[section].paragraphs[host]
+            } else {
+                self.get_cell_paragraph_mut_by_path(section, host, path)?
+            };
+            set_paragraph_instance_id(para, id);
+        }
+        Ok(())
+    }
+
     /// 한컴 하이퍼링크 창 한글 문서 탭의 대상 목록: 개요 문단(번호·제목)과 표·그림·수식을 문서 순서로
     /// 주소·인스턴스 ID와 함께 준다. 링크를 따라갈 때도 `#번호`를 이 목록에서 찾는다.
     pub fn link_destinations_native(&self) -> serde_json::Value {
@@ -503,8 +529,9 @@ impl DocumentCore {
         if current != 0 && !shared {
             return Ok((current, false));
         }
-        // 한컴은 큰 번호를 새로 매긴다. HWPX 문단 번호 발급기와 겹치지 않게 큰 수부터 쓴다.
-        let next = ids.into_iter().max().unwrap_or(0).max(0x4000_0000) + 1;
+        let next = self
+            .target_ids
+            .allocate(&self.document, target_type == LINK_TARGET_EQUATION)?;
         Ok((next, true))
     }
 
@@ -1375,6 +1402,13 @@ fn collect_link_objects(
     }
 }
 
+pub(crate) fn is_outline(doc: &crate::model::document::Document, p: &Paragraph) -> bool {
+    doc.doc_info
+        .para_shapes
+        .get(p.para_shape_id as usize)
+        .is_some_and(|s| s.head_type == crate::model::style::HeadType::Outline)
+}
+
 /// 문단 인스턴스 ID(HWP5 PARA_HEADER instanceId, HWPX `hp:p id`). 없으면 0이다.
 pub(crate) fn paragraph_instance_id(p: &Paragraph) -> u32 {
     p.raw_header_extra
@@ -1409,14 +1443,20 @@ const XREF_COMMAND_OUTLINE: &str = "5";
 pub(crate) const XREF_TARGET_FOOTNOTE: u8 = 101;
 pub(crate) const XREF_TARGET_ENDNOTE: u8 = 102;
 
-/// 문서의 개요 링크(`?#번호;0;1;…`, 지금 문서)와 개요 상호 참조(`?#번호;5;…`)가 가리키는 문단
-/// 인스턴스 ID. HWPX 저장이 이 문단의 `hp:p id`를 지켜야 링크·참조가 산다.
-pub(crate) fn linked_outline_ids(
+/// 다른 문서가 참조하는지 알 수 없으므로 모든 개요 번호를 보존한다.
+/// 개요 서식을 바꿔도 이 문서의 링크와 상호 참조가 가리키는 번호는 남긴다.
+pub(crate) fn reserved_outline_ids(
     doc: &crate::model::document::Document,
 ) -> std::collections::HashSet<u32> {
     let mut ids = std::collections::HashSet::new();
     for sec in &doc.sections {
         walk_paragraphs(&sec.paragraphs, &mut |p| {
+            if is_outline(doc, p) {
+                let id = paragraph_instance_id(p);
+                if id != 0 {
+                    ids.insert(id);
+                }
+            }
             for c in &p.controls {
                 let command = match c {
                     Control::Field(f) if f.field_type == FieldType::CrossRef => {

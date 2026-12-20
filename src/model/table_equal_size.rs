@@ -12,6 +12,12 @@ pub enum CellSizeAxis {
     Height,
 }
 
+/// 셀 크기와 나눌 크기의 차이가 이 값(HWPUNIT) 이하면 그 셀은 이미 같은 크기로 본다.
+///
+/// 한/글 2022 실측: 가장 크게 차이 나는 셀이 45·50HU인 블록은 아무것도 바꾸지 않고, 54·56·59HU인
+/// 블록은 나눈다. 높이는 화면에 그린 행 높이, 너비는 칸 경계로 잰 크기와 비교한다.
+const UNCHANGED_HU: i64 = 50;
+
 /// 여러 줄에 걸친 병합 셀이 줄마다 다른 자리를 받으면 맞추지 않는다.
 const CROSSING_LINES: &str =
     "여러 줄에 걸친 병합 셀의 경계가 줄마다 달라 크기를 같게 맞출 수 없습니다";
@@ -156,15 +162,30 @@ impl Table {
     /// 그 줄의 셀 수로 나눠 반올림한 값이 그 줄 셀의 크기가 된다. 여러 줄에 걸친 셀은
     /// 줄마다 같은 자리를 받아야 한다. 반올림으로 생긴 차이만큼 블록 끝 뒤 경계와 표 크기를
     /// 함께 민다. 블록 밖 셀의
-    /// 높이 선언은 그대로 두고, 너비는 새 경계 사이 거리로 맞춘다.
+    /// 크기는 그대로 두고 반올림으로 끝 경계가 밀릴 때만 격자를 함께 옮긴다.
+    ///
+    /// 블록의 모든 셀이 지금 크기와 나눌 크기의 차이가 `UNCHANGED_HU` 이하면 표를 바꾸지 않는다.
     ///
     /// 반환: (옛 셀 번호마다 정렬한 뒤의 새 번호, 너비가 바뀐 셀의 새 번호).
+    /// 이미 같은 크기이면 항등 셀 번호와 빈 너비 변경 목록을 반환한다.
     pub fn equalize_cell_block(
+        &mut self,
+        axis: CellSizeAxis,
+        block: (u16, u16, u16, u16),
+        bounds: &[i64],
+    ) -> Result<(Vec<usize>, Vec<usize>), String> {
+        Ok(self
+            .equalize_cell_block_with_change(axis, block, bounds)?
+            .unwrap_or_else(|| ((0..self.cells.len()).collect(), Vec::new())))
+    }
+
+    /// 편집 경로에서 무변경 여부를 구분해 재조판과 변경 이벤트를 생략할 수 있게 한다.
+    pub(crate) fn equalize_cell_block_with_change(
         &mut self,
         axis: CellSizeAxis,
         (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
         bounds: &[i64],
-    ) -> Result<(Vec<usize>, Vec<usize>), String> {
+    ) -> Result<Option<(Vec<usize>, Vec<usize>)>, String> {
         let height = axis == CellSizeAxis::Height;
         let along = |c: &super::Cell| {
             let (s, n) = if height {
@@ -287,8 +308,29 @@ impl Table {
                 return Err("표 격자가 올바르지 않습니다".to_string());
             }
         }
+        // 블록의 셀이 모두 이미 거의 같은 크기면 한/글처럼 아무것도 바꾸지 않는다.
+        let unchanged = self
+            .cells
+            .iter()
+            .zip(&block_edges)
+            .all(|(cell, edge)| match edge {
+                None => true,
+                Some((s, e)) => {
+                    let (cs, ce) = along(cell);
+                    ((e - s) - (bounds[ce] - bounds[cs])).abs() <= UNCHANGED_HU
+                }
+            });
+        // 선택 밖의 경계가 어긋난 것만으로는 같은 칸을 다시 편집하지 않는다.
+        let uneven = !height && self.column_bounds().is_none();
+        let repair = uneven
+            && self.cells.iter().zip(&block_edges).any(|(cell, edge)| {
+                edge.is_some_and(|(s, e)| (i64::from(cell.width) - (e - s)).abs() > 2)
+            });
+        if unchanged && !repair {
+            return Ok(None);
+        }
         let moved = |at: usize| bounds[at] + if at >= a1 { shift } else { 0 };
-        let edges: Vec<(i64, i64)> = self
+        let mut edges: Vec<(i64, i64)> = self
             .cells
             .iter()
             .zip(&block_edges)
@@ -299,11 +341,56 @@ impl Table {
                 })
             })
             .collect();
+        if uneven {
+            // 선택 밖에서 줄마다 다른 칸 경계만 복원한다. 렌더러가 버린 보조 줄과
+            // 불완전한 줄에는 위에서 정한 격자를 쓰고 원래 선언 너비는 남긴다.
+            let invalid = self.invalid_declared_width_rows();
+            let mut rows = vec![Vec::new(); usize::from(others)];
+            for (i, cell) in self.cells.iter().enumerate() {
+                let row = usize::from(cell.row);
+                if !(b0..b1).contains(&row) && row < rows.len() && !invalid.contains(&cell.row) {
+                    rows[row].push(i);
+                }
+            }
+            let right = moved(usize::from(lines));
+            for mut cells in rows {
+                cells.sort_unstable_by_key(|&i| self.cells[i].col);
+                let (mut col, mut x) = (0, 0);
+                let complete = cells.iter().all(|&i| {
+                    let cell = &self.cells[i];
+                    let (from, to) = along(cell);
+                    if cell.row_span != 1 || from != col || to <= from || cell.width == 0 {
+                        return false;
+                    }
+                    col = to;
+                    x += i64::from(cell.width);
+                    to == usize::from(lines) || x < right
+                });
+                if !complete || col != usize::from(lines) {
+                    continue;
+                }
+                x = 0;
+                for i in cells {
+                    let cell = &self.cells[i];
+                    let end = if along(cell).1 == usize::from(lines) {
+                        right
+                    } else {
+                        x + i64::from(cell.width)
+                    };
+                    edges[i] = (x, end);
+                    x = end;
+                }
+            }
+        }
         let mut grid: Vec<i64> = edges.iter().flat_map(|&(s, e)| [s, e]).collect();
         grid.sort_unstable();
         grid.dedup();
         let new_lines =
             u16::try_from(grid.len() - 1).map_err(|_| "표 줄 수가 너무 많습니다".to_string())?;
+        // 격자에 들어가지 않는 칸이 생기면 영역과 셀을 고치기 전에 중단한다.
+        if usize::from(new_lines) * usize::from(others) > super::MAX_TABLE_GRID_CELLS {
+            return Err("칸 경계를 합치면 표 격자가 너무 커집니다".to_string());
+        }
         let index = |pos: i64| grid.binary_search(&pos).unwrap_or_else(|at| at) as u16;
 
         // 셀 영역(zone)은 옮긴 경계를 덮는 가장 가까운 새 격자선으로 넓힌다.
@@ -336,7 +423,7 @@ impl Table {
                 cell.col = at;
                 cell.col_span = span;
                 let width = (e - s) as u32;
-                if cell.width != width {
+                if cell.width != width && (!uneven || in_block[i]) {
                     cell.width = width;
                     if cell.raw_list_extra.len() >= 4 {
                         cell.raw_list_extra[0..4].copy_from_slice(&width.to_le_bytes());
@@ -353,6 +440,12 @@ impl Table {
             total_height = grown(total_height);
         } else {
             self.col_count = new_lines;
+            // 한컴은 줄마다 폭이 엇갈리면 선택 밖 셀의 선언은 남기고 표는 실제 격자 끝까지 넓힌다.
+            // 표가 더 좁으면 다음 실행 때 방금 맞춘 줄이 표를 벗어난 줄로 빠진다.
+            if uneven && self.cell_spacing == 0 {
+                total_width = total_width
+                    .max(bounds[usize::from(lines)].clamp(0, i64::from(u32::MAX)) as u32);
+            }
             total_width = grown(total_width);
         }
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
@@ -373,6 +466,6 @@ impl Table {
                 widened.push(new);
             }
         }
-        Ok((moved_to, widened))
+        Ok(Some((moved_to, widened)))
     }
 }

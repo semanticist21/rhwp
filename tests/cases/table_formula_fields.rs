@@ -542,46 +542,165 @@ fn circular_formulas_keep_their_results_and_self_references_are_invalid() {
 }
 
 #[test]
+fn a_middle_equation_leaves_both_text_edges_of_a_cell_bookmark_available() {
+    for offset in 0..=2 {
+        let mut doc = open("easy-objects.hwp");
+        let (pi, ci) = first_table(&doc);
+        let path = [(ci, 13, 0)];
+        let place: rhwp::document_core::queries::BookmarkPlace =
+            serde_json::from_value(serde_json::json!({"section":0,"para":pi,"cellPath":path}))
+                .unwrap();
+        doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, "끝")
+            .unwrap();
+        doc.insert_equation_by_path_native(0, pi, &path, offset, "x", 1000, 0)
+            .unwrap();
+        doc.add_block_bookmark_logical_native(&place, 0, 0, 3, "블록")
+            .unwrap();
+        let check = |doc: &DocumentCore| {
+            for (at, edge) in [(0, "bookmarkStart"), (2, "bookmarkEnd")] {
+                let info: Value =
+                    serde_json::from_str(&doc.get_field_info_at_by_path(0, pi, &path, at)).unwrap();
+                assert_eq!(
+                    info[edge].is_number(),
+                    offset != at,
+                    "{offset} {edge} {info}"
+                );
+            }
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}
+
+#[test]
+fn cell_bookmark_boundary_keeps_the_chosen_side_for_text_and_formula() {
+    for at in [0, 1] {
+        for formula in [false, true] {
+            let mut doc = open("easy-objects.hwp");
+            let (pi, ci) = first_table(&doc);
+            let path = [(ci, 13, 0)];
+            let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+                serde_json::json!({"section": 0, "para": pi, "cellPath": path}),
+            )
+            .unwrap();
+            doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+                .unwrap();
+            let info: Value =
+                serde_json::from_str(&doc.get_field_info_at_by_path(0, pi, &path, at)).unwrap();
+            let edge = if at == 0 {
+                "bookmarkStart"
+            } else {
+                "bookmarkEnd"
+            };
+            let control = info[edge].as_u64().unwrap() as usize;
+            assert!(doc.set_active_field_at(&place, control).unwrap());
+            if formula {
+                doc.set_table_cell_formula_by_path(
+                    0,
+                    pi,
+                    &path,
+                    Some((0, at, false)),
+                    "=PRODUCT(ABOVE)",
+                    "%g,",
+                )
+                .unwrap();
+            } else {
+                doc.insert_text_in_cell_native(0, pi, ci, 13, 0, at, "문")
+                    .unwrap();
+            }
+            let want = match (at, formula) {
+                (0, true) => runs(&[
+                    "begin:BOOKMARK",
+                    "begin:FORMULA",
+                    "text:6",
+                    "end",
+                    "text:4",
+                    "end",
+                ]),
+                (_, true) => runs(&[
+                    "begin:BOOKMARK",
+                    "text:4",
+                    "begin:FORMULA",
+                    "text:6",
+                    "end",
+                    "end",
+                ]),
+                (0, false) => runs(&["begin:BOOKMARK", "text:문4", "end"]),
+                (_, false) => runs(&["begin:BOOKMARK", "text:4문", "end"]),
+            };
+            assert_eq!(cell_runs(&doc, 13), want);
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_eq!(cell_runs(&reopened, 13), want);
+            }
+        }
+    }
+}
+
+#[test]
 fn easy_formula_at_a_bookmark_end_beside_a_click_here_closes_inside_the_bookmark() {
-    // 같은 문단에 누름틀이 있으면 책갈피 "4" 끝 캐럿의 결과는 친 글처럼 책갈피 안에 든다. 자리 글자를
-    // 지운 뒤 책갈피 끝이 계산식 끝보다 먼저 쓰여 HWPX 필드가 엇갈렸다.
-    let mut doc = open("easy-objects.hwp");
-    let (pi, ci) = first_table(&doc);
-    doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, " ")
+    // 한컴 12.30에서 같은 숫자 뒤의 필드 안쪽과 오른쪽으로 한 번 더 간 바깥쪽.
+    for after in [false, true] {
+        let mut doc = open("easy-objects.hwp");
+        let (pi, ci) = first_table(&doc);
+        doc.insert_text_in_cell_native(0, pi, ci, 13, 0, 1, " ")
+            .unwrap();
+        let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
+            serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
+        )
         .unwrap();
-    let place: rhwp::document_core::queries::BookmarkPlace = serde_json::from_value(
-        serde_json::json!({"section": 0, "para": pi, "cellPath": [[ci, 13, 0]]}),
-    )
-    .unwrap();
-    doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+        doc.add_block_bookmark_native(&place, 0, 0, 1, "블록")
+            .unwrap();
+        doc.insert_click_here_field_at_by_path(0, pi, &[(ci, 13, 0)], 2, "여기", "", "칸", true)
+            .unwrap();
+        doc.set_table_cell_formula_by_path(
+            0,
+            pi,
+            &[(ci, 13, 0)],
+            Some((0, 1, after)),
+            "=PRODUCT(ABOVE)",
+            "%g,",
+        )
         .unwrap();
-    doc.insert_click_here_field_at_by_path(0, pi, &[(ci, 13, 0)], 2, "여기", "", "칸", true)
-        .unwrap();
-    doc.set_table_cell_formula_by_path(
-        0,
-        pi,
-        &[(ci, 13, 0)],
-        Some((0, 1, false)),
-        "=PRODUCT(ABOVE)",
-        "%g,",
-    )
-    .unwrap();
-    let want = runs(&[
-        "begin:BOOKMARK",
-        "text:4",
-        "begin:FORMULA",
-        "text:6",
-        "end",
-        "end",
-        "text: ",
-        "begin:CLICK_HERE",
-        "end",
-    ]);
-    assert_eq!(cell_runs(&doc, 13), want);
-    let hwpx = doc.export_hwpx_native().unwrap();
-    for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
-        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
-        assert_eq!(cell_runs(&reopened, 13), want);
+        let want = if after {
+            runs(&[
+                "begin:BOOKMARK",
+                "text:4",
+                "end",
+                "begin:FORMULA",
+                "text:6",
+                "end",
+                "text: ",
+                "begin:CLICK_HERE",
+                "end",
+            ])
+        } else {
+            runs(&[
+                "begin:BOOKMARK",
+                "text:4",
+                "begin:FORMULA",
+                "text:6",
+                "end",
+                "end",
+                "text: ",
+                "begin:CLICK_HERE",
+                "end",
+            ])
+        };
+        assert_eq!(cell_runs(&doc, 13), want);
+        let hwpx = doc.export_hwpx_native().unwrap();
+        for bytes in [doc.export_hwp_native().unwrap(), hwpx] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(cell_runs(&reopened, 13), want);
+        }
     }
 }
 

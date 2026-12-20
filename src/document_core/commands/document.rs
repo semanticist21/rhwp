@@ -10,6 +10,7 @@ mod metafile_fonts;
 mod nested_row_page_starts;
 mod reflowed_table_frames;
 mod section_activation;
+mod stale_table_heights;
 mod word_compatibility_cache;
 
 use crate::diagnostics::open_timings::NativeOpenTimings;
@@ -17,7 +18,8 @@ use crate::document_core::validation::{
     CellPath, ValidationReport, ValidationWarning, WarningKind,
 };
 use crate::document_core::{
-    DocumentCore, DocumentSnapshot, PrintSolidFillPrefix, DEFAULT_FALLBACK_FONT,
+    DocumentCore, DocumentSnapshot, PageCache, PrintSolidFillPrefix, DEFAULT_FALLBACK_FONT,
+    LAYER_JSON_BUDGET, LAYER_TREE_BUDGET, PAGE_TREE_BUDGET,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -33,6 +35,7 @@ use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::style_resolver::{resolve_styles_for_document, ResolvedStyleSet};
 use crate::renderer::{px_to_hwpunit, DEFAULT_DPI};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -73,6 +76,12 @@ pub struct HwpExportSnapshot {
 impl HwpExportSnapshot {
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// Native saves may stamp the current caret on this disposable projection.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn into_document(self) -> Document {
+        self.document
     }
 
     fn serialize_with<T>(
@@ -202,6 +211,10 @@ impl DocumentCore {
     pub fn load_bytes(&mut self, data: &[u8], password: Option<&[u8]>) -> Result<(), HwpError> {
         let mut replacement = Self::from_bytes_inner(data, password)?;
         replacement.last_canvas_metric_ticket = self.last_canvas_metric_ticket;
+        // 같은 코어에 문서를 다시 열어도 이전 문서의 래스터 키를 재사용하지 않는다.
+        let generations = replacement.page_generations.get_mut();
+        generations.sequence = self.page_generations.get_mut().sequence;
+        generations.invalidate_all();
         *self = replacement;
         Ok(())
     }
@@ -273,19 +286,20 @@ impl DocumentCore {
         ) {
             return Err(HwpError::InvalidFile(format!("{STANDARD}format")));
         }
-        let parsed =
-            crate::parser::parse_document_for_core(data, password, false).map_err(|error| {
-                match error {
-                    ParseError::EncryptedDocument | ParseError::CryptoError(_) => {
-                        HwpError::InvalidFile(format!("{STANDARD}password"))
-                    }
-                    ParseError::UnsupportedFormat {
-                        code: crate::parser::HWPX_DISTRIBUTION_CODE,
-                        ..
-                    } => HwpError::InvalidFile(format!("{STANDARD}distribution")),
-                    other => HwpError::InvalidFile(other.to_string()),
-                }
-            })?;
+        let parsed = NativeOpenTimings::measure(
+            |t| &mut t.parse,
+            || crate::parser::parse_document_for_core(data, password, false),
+        )
+        .map_err(|error| match error {
+            ParseError::EncryptedDocument | ParseError::CryptoError(_) => {
+                HwpError::InvalidFile(format!("{STANDARD}password"))
+            }
+            ParseError::UnsupportedFormat {
+                code: crate::parser::HWPX_DISTRIBUTION_CODE,
+                ..
+            } => HwpError::InvalidFile(format!("{STANDARD}distribution")),
+            other => HwpError::InvalidFile(other.to_string()),
+        })?;
         if parsed.document.header.distribution {
             return Err(HwpError::InvalidFile(format!("{STANDARD}distribution")));
         }
@@ -400,6 +414,7 @@ impl DocumentCore {
                 crate::renderer::style_resolver::try_resolve_styles_for_document(
                     &document,
                     DEFAULT_DPI,
+                    None,
                     storage,
                 )
             },
@@ -520,6 +535,7 @@ impl DocumentCore {
 
         let sec_count = document.sections.len();
         let mut doc = DocumentCore {
+            target_ids: Default::default(),
             native_pua_fonts: Default::default(),
             document,
             pagination: Vec::new(),
@@ -570,11 +586,12 @@ impl DocumentCore {
             deferred_pagination_descriptor: None,
             pending_pagination_job: None,
             viewport_layout: None,
-            page_tree_cache: RefCell::new(Vec::new()),
+            page_generations: Default::default(),
+            page_tree_cache: RefCell::new(PageCache::new(PAGE_TREE_BUDGET)),
             print_page_tree_cache: RefCell::new(None),
             header_footer_preview_tree_cache: RefCell::new(None),
-            layer_tree_json_cache: RefCell::new(Vec::new()),
-            page_layer_tree_cache: RefCell::new(Vec::new()),
+            layer_tree_json_cache: RefCell::new(PageCache::new(LAYER_JSON_BUDGET)),
+            page_layer_tree_cache: RefCell::new(PageCache::new(LAYER_TREE_BUDGET)),
             embedded_font_cache: Default::default(),
             image_resource_pool: Default::default(),
             print_alpha_prefix: RefCell::new(Vec::new()),
@@ -609,6 +626,7 @@ impl DocumentCore {
         };
 
         tac_cache_repair::repair(&mut doc.document, &doc.styles, DEFAULT_DPI);
+        doc.refresh_stale_table_heights();
         doc.rebuild_embedded_exact_font_sources();
         doc.repair_reparsed_split_cell_cache();
         if viewport {
@@ -2546,6 +2564,11 @@ impl DocumentCore {
                     continue;
                 }
                 let band_paragraphs = &section.paragraphs[range.clone()];
+                let host_has_block_picture = !host.text.trim().is_empty()
+                    && host.controls.iter().any(|control| {
+                        matches!(control, Control::Picture(picture)
+                            if crate::renderer::float_placement::is_para_topbottom_float(&picture.common))
+                    });
                 if !band_paragraphs
                     .iter()
                     .all(crate::renderer::para_has_no_stored_line_segs)
@@ -2553,13 +2576,14 @@ impl DocumentCore {
                     host_index += 1;
                     continue;
                 }
-                if band_paragraphs
-                    .iter()
-                    .zip(&band.line_segs)
-                    .all(|(paragraph, rows)| {
-                        !paragraph.line_segs.is_empty()
-                            && Self::same_row_partition(&paragraph.line_segs, rows)
-                    })
+                if !host_has_block_picture
+                    && band_paragraphs
+                        .iter()
+                        .zip(&band.line_segs)
+                        .all(|(paragraph, rows)| {
+                            !paragraph.line_segs.is_empty()
+                                && Self::same_row_partition(&paragraph.line_segs, rows)
+                        })
                 {
                     // rhwp 가 계산해 저장한 줄(HWP)을 밴드가 그대로 재현한다 — 그 줄이 밴드 줄이다.
                     // 줄은 바꾸지 않고 출처 표지만 되살린다.
@@ -2577,7 +2601,19 @@ impl DocumentCore {
                     {
                         paragraph.publish_float_band_rows(line_segs, space_metrics);
                     }
-                    min_projected.get_or_insert(range.start);
+                    if host_has_block_picture {
+                        crate::renderer::composer::recalculate_section_vpos(
+                            &mut section.paragraphs,
+                            range.start,
+                            Some(range.clone()),
+                            None,
+                            styles,
+                            dpi,
+                            hwp3_layout,
+                        );
+                    } else {
+                        min_projected.get_or_insert(range.start);
+                    }
                 }
                 host_index = range.end.max(host_index + 1);
             }
@@ -4099,14 +4135,13 @@ impl DocumentCore {
         &self,
         serialize: impl FnOnce(&Document) -> Result<T, crate::serializer::SerializeError>,
     ) -> Result<T, HwpError> {
-        self.with_hwpx_export_document(serialize)
-            .map_err(|e| HwpError::RenderError(e.to_string()))
+        serialize(&self.hwpx_export_document()).map_err(|e| HwpError::RenderError(e.to_string()))
     }
 
     /// 저장 검증은 live IR이 아니라 실제 저장기가 소비한 같은 투영을 비교한다.
     /// 캐시 차이를 일괄 무시하지 않으며 내용·속성·줄의 나머지 엄격 비교는 유지한다.
     pub fn hwpx_export_expected_document(&self) -> Document {
-        self.with_hwpx_export_document(Clone::clone)
+        self.hwpx_export_document().into_owned()
     }
 
     /// [#8941][#9878] 편집으로 참조가 끊긴 `BinData` 를 저장 사본에서 뺀다.
@@ -4119,6 +4154,12 @@ impl DocumentCore {
         );
     }
 
+    fn needs_bin_data_pruning(&self, document: &Document) -> bool {
+        let keep = &self.loaded_unreferenced_bin_data;
+        (0..document.bin_data_content.len())
+            .any(|index| !keep.contains(&super::bin_data_prune::retention_key(document, index)))
+    }
+
     /// 처음부터 보존하기로 한 자원만 있으면 복제 없이 문서를 그대로 넘긴다.
     fn with_edit_orphaned_bin_data_pruned<T>(
         &self,
@@ -4126,10 +4167,7 @@ impl DocumentCore {
         preserve_hwp_raw: bool,
         consume: impl FnOnce(&Document) -> T,
     ) -> T {
-        let keep = &self.loaded_unreferenced_bin_data;
-        if (0..document.bin_data_content.len())
-            .all(|index| keep.contains(&super::bin_data_prune::retention_key(document, index)))
-        {
+        if !self.needs_bin_data_pruning(document) {
             return consume(document);
         }
         let mut pruned = document.clone();
@@ -4137,11 +4175,8 @@ impl DocumentCore {
         consume(&pruned)
     }
 
-    fn with_hwpx_export_document<T>(&self, consume: impl FnOnce(&Document) -> T) -> T {
-        // [#8941] 실제 저장과 검증 기대값이 같은 사본에서 삭제된 그림만 제거한다.
-        let consume =
-            |document: &Document| self.with_edit_orphaned_bin_data_pruned(document, false, consume);
-
+    /// 동기 저장은 원본을 빌릴 수 있고, 별도 스레드의 저장은 투영 사본을 그대로 옮긴다.
+    pub(crate) fn hwpx_export_document(&self) -> Cow<'_, Document> {
         let hwp3_origin = matches!(self.source_format, crate::parser::FileFormat::Hwp3)
             || self.document.provenance.hwp3_lineage;
         let lower_markers = |doc: &mut Document| {
@@ -4158,7 +4193,7 @@ impl DocumentCore {
         // 마커를 붙이지 않고 HWPX 출처와 같은 경로로 내보낸다. 마커를 붙이면 다시 연 HWPX 가
         // HWP5-origin 호환 계약으로 조판돼 원본 HWPX 와 쪽수가 갈린다(36376848: 1쪽 → 2쪽).
         // HWP3 계보가 섞인 문서는 마커가 없으면 HWP3 native 조판으로 다시 열리므로 HWP5 축을 남긴다.
-        if matches!(self.source_format, crate::parser::FileFormat::Hwp)
+        let mut projected = if matches!(self.source_format, crate::parser::FileFormat::Hwp)
             && (!self.document.provenance.hwpx_lineage || hwp3_origin)
         {
             let mut doc = self.document.clone();
@@ -4190,7 +4225,7 @@ impl DocumentCore {
             self.write_word_compatibility_rows(&mut doc);
             Self::materialize_hwp5_missing_linesegs_for_hwpx_export(&mut doc);
             lower_markers(&mut doc);
-            consume(&doc)
+            Cow::Owned(doc)
         } else if hwp3_origin
             || self
                 .document
@@ -4233,7 +4268,7 @@ impl DocumentCore {
                 Self::push_hwp3_origin_marker(&mut doc);
             }
             lower_markers(&mut doc);
-            consume(&doc)
+            Cow::Owned(doc)
         } else if grows_tables
             || !page_starts.is_empty()
             || !nested_starts.is_empty()
@@ -4250,10 +4285,15 @@ impl DocumentCore {
                 false,
                 &crate::storage::Unbounded,
             );
-            consume(&doc)
+            Cow::Owned(doc)
         } else {
-            consume(&self.document)
+            Cow::Borrowed(&self.document)
+        };
+        // [#8941] 실제 저장과 검증 기대값이 같은 사본에서 삭제된 그림만 제거한다.
+        if self.needs_bin_data_pruning(&projected) {
+            self.prune_edit_orphaned_bin_data(projected.to_mut(), false);
         }
+        projected
     }
 
     /// HWP3 계보 마커를 export 사본에 심는다(중복 방지).
@@ -4999,9 +5039,24 @@ impl DocumentCore {
             .position(|snapshot| snapshot.id == id)
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
         let snapshot = &self.snapshot_store[idx];
+        if snapshot.document.sections.len() != self.document.sections.len()
+            || !self.can_restore_text_sections(sections)
+        {
+            self.restore_snapshot_native(id)?;
+            return Ok(());
+        }
+        let snapshot = snapshot.clone();
+        self.document = snapshot.document;
+        self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
+        self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
+        self.rebuild_restored_text_sections(sections);
+        Ok(())
+    }
+
+    /// Both whole-document and range history must refresh embedded font slots
+    /// when their text changes. Callers also verify the section structure.
+    pub(crate) fn can_restore_text_sections(&self, sections: &[usize]) -> bool {
         let section_count = self.document.sections.len();
-        // Embedded exact-font slots depend on the document text, so their
-        // registry needs the complete rebuild as well.
         let embedded_fonts = self
             .document
             .doc_info
@@ -5015,20 +5070,14 @@ impl DocumentCore {
                         .as_ref()
                         .is_some_and(|font| font.is_embedded)
             });
-        if self.batch_mode
-            || embedded_fonts
-            || snapshot.document.sections.len() != section_count
-            || sections.iter().any(|&section| section >= section_count)
-            || self.composed.len() != section_count
-            || self.dirty_sections.len() != section_count
-        {
-            self.restore_snapshot_native(id)?;
-            return Ok(());
-        }
-        let snapshot = snapshot.clone();
-        self.document = snapshot.document;
-        self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
-        self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
+        !self.batch_mode
+            && !embedded_fonts
+            && sections.iter().all(|&section| section < section_count)
+            && self.composed.len() == section_count
+            && self.dirty_sections.len() == section_count
+    }
+
+    pub(crate) fn rebuild_restored_text_sections(&mut self, sections: &[usize]) {
         self.pending_cell_format_vpos = false;
         crate::renderer::equation::document_alignment::prepare(&mut self.document);
         for &section in sections {
@@ -5048,7 +5097,6 @@ impl DocumentCore {
         self.overflow_links_cache.borrow_mut().clear();
         self.paginate();
         self.sync_loaded_frame_text_balance();
-        Ok(())
     }
 
     pub(crate) fn snapshot_count(&self) -> usize {
@@ -5574,7 +5622,7 @@ mod validate_linesegs_tests {
     fn eager_reflow_uses_table_frame_owner_width_and_padding() {
         let mut document = short_table_frame_document();
         let owner_width = short_table_frame_target_width(&document);
-        let styles = resolve_styles_for_document(&document, DEFAULT_DPI);
+        let styles = resolve_styles_for_document(&document, DEFAULT_DPI, None);
 
         DocumentCore::reflow_zero_height_paragraphs(
             &mut document,

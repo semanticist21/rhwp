@@ -354,7 +354,7 @@ impl DocumentCore {
         _dpi: f64,
         props_json: &str,
     ) {
-        use crate::document_core::helpers::{json_i32, json_str, json_u32};
+        use crate::document_core::helpers::{json_i16, json_i32, json_str, json_u32};
 
         // [#6807] 자동 크기 재계산의 근거는 "크기 키가 없다" 가 아니라 "크기를 결정하는 값이
         // 바뀌었다" 다. 종전에는 색·기준선·글꼴 이름만 담은 봉지에도 `intrinsic_size_hwp` 가
@@ -372,8 +372,8 @@ impl DocumentCore {
         if let Some(c) = json_u32(props_json, "color") {
             eq.color = c;
         }
-        if let Some(bl) = json_i32(props_json, "baseline") {
-            eq.baseline = bl as i16;
+        if let Some(bl) = json_i16(props_json, "baseline") {
+            eq.baseline = bl;
         }
         if let Some(fn_) = json_str(props_json, "fontName") {
             eq.font_name = fn_;
@@ -926,24 +926,7 @@ impl DocumentCore {
             .flat_map(|paragraph| paragraph.controls.iter())
             .filter(|control| matches!(control, Control::Equation(_)))
             .count() as u32;
-        let equation_instance_order = self
-            .document
-            .sections
-            .iter()
-            .flat_map(|section| section.paragraphs.iter())
-            .flat_map(|paragraph| paragraph.controls.iter())
-            .filter(|control| matches!(control, Control::Equation(_)))
-            .count();
-        // 한컴 계열 0x44 접두는 유지하되, 접두와 겹치지 않는 하위 26비트에 문서 전체
-        // 수식 순서를 배정한다. 구역 번호를 OR하면 구역 0과 64가 같은 ID가 된다.
-        let equation_instance_sequence = u32::try_from(equation_instance_order)
-            .ok()
-            .and_then(|order| order.checked_add(1))
-            .filter(|&order| order <= 0x03ff_ffff)
-            .ok_or_else(|| {
-                HwpError::RenderError("수식 instance ID를 더 이상 배정할 수 없습니다.".to_string())
-            })?;
-        let instance_id = 0x4400_0000 | equation_instance_sequence;
+        let instance_id = self.target_ids.allocate(&self.document, true)?;
         Ok(Equation {
             common: CommonObjAttr {
                 ctrl_id: CTRL_EQUATION,

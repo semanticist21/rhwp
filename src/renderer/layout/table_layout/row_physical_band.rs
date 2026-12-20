@@ -702,7 +702,7 @@ impl LayoutEngine {
                 self.physical_cut_trailing_trim(child, cell, &units, start, end, styles)
             }
         };
-        trailing + self.continued_cut_nested_atom_tail(cell, &units, start, end, styles)
+        trailing.max(self.continued_cut_nested_atom_tail(cell, &units, start, end, styles))
     }
 
     /// 한 칸 안쪽 표는 다 들어가고 그 뒤의 빈 문단만 넘치는 경우다. 마지막 빈 문단까지

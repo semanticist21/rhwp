@@ -3,6 +3,7 @@ use std::io::Cursor;
 
 mod print_alpha;
 mod print_alpha_2024;
+pub(crate) use print_alpha_2024::single_pixel_transfer_frame;
 mod print_alpha_core;
 mod print_alpha_device;
 mod print_crop;
@@ -13,7 +14,9 @@ mod print_rgb555;
 mod print_tone;
 pub(crate) use print_alpha::print_alpha_payload;
 pub(crate) use print_alpha_device::{print_transparent_png, PrintAlphaDeviceGrid};
-pub(crate) use print_crop::{publish_print_jpeg_crop, resolve_print_jpeg_window};
+pub(crate) use print_crop::{
+    intersect_print_bitmap_crop, publish_print_jpeg_crop, resolve_print_jpeg_window,
+};
 pub(crate) use print_jpeg_encode::{
     encode_print_jpeg, print_bottom_cropped_bmp, print_jpeg_bands, print_jpeg_payload,
     PrintJpegTransfer,

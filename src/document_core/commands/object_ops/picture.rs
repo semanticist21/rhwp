@@ -1292,7 +1292,9 @@ impl DocumentCore {
         props_json: &str,
         pixel_size: Option<(f64, f64)>,
     ) -> bool {
-        use crate::document_core::helpers::{json_bool, json_i16, json_i32, json_str, json_u32};
+        use crate::document_core::helpers::{
+            json_bool, json_i16, json_i32, json_i8, json_str, json_u32,
+        };
 
         let size_before =
             super::common::ObjectFrame::read(&pic.common, &pic.shape_attr, props_json);
@@ -1462,11 +1464,11 @@ impl DocumentCore {
         if let Some(v) = json_bool(props_json, "reverse") {
             pic.set_reverse(v);
         }
-        if let Some(v) = json_i32(props_json, "brightness") {
-            pic.image_attr.brightness = v as i8;
+        if let Some(v) = json_i8(props_json, "brightness") {
+            pic.image_attr.brightness = v;
         }
-        if let Some(v) = json_i32(props_json, "contrast") {
-            pic.image_attr.contrast = v as i8;
+        if let Some(v) = json_i8(props_json, "contrast") {
+            pic.image_attr.contrast = v;
         }
         if let Some(v) = json_i32(props_json, "transparency") {
             pic.image_attr.transparency = v.clamp(0, 100) as u8;
@@ -2709,6 +2711,7 @@ impl DocumentCore {
         // --- 1·2. BinData 등록 (콘텐츠 + 메타데이터) ---
         // [Task #2230] 그림 지정(assign_picture_image_native)과 규칙 공유를 위해
         // register_embedded_bin_data 로 추출.
+        let instance_id = self.next_instance_id()?;
         let position_id = self.register_embedded_bin_data(image_data, extension);
 
         if !cell_path.is_empty() {
@@ -2748,6 +2751,7 @@ impl DocumentCore {
                     | (2 << 18)
                     | (1 << 26);
                 let common = CommonObjAttr {
+                    instance_id,
                     ctrl_id: 0x67736F20,
                     attr: common_attr,
                     numbering_type: crate::model::shape::ObjectNumberingType::Picture,
@@ -2866,6 +2870,7 @@ impl DocumentCore {
             //   bits 21-23=text_wrap(0=Square)
             let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26);
             let common = CommonObjAttr {
+                instance_id,
                 ctrl_id: 0x67736F20,
                 attr: common_attr,
                 numbering_type: crate::model::shape::ObjectNumberingType::Picture,
@@ -2943,6 +2948,7 @@ impl DocumentCore {
         //   bits 21-23=text_wrap(0=Square)
         let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26);
         let common = CommonObjAttr {
+            instance_id,
             ctrl_id: 0x67736F20, // "gso " — GenShape
             attr: common_attr,
             numbering_type: crate::model::shape::ObjectNumberingType::Picture,

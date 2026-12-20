@@ -958,7 +958,7 @@ impl DocumentCore {
         }
         self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_section_deferred_in_batch(section_idx);
         for (hf_para_idx, range_start, range_end) in changed_paragraphs {
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: section_idx,
@@ -1334,7 +1334,7 @@ impl DocumentCore {
 
         self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
-        self.rebuild_section(section_idx);
+        self.rebuild_section_deferred_in_batch(section_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: section_idx,
             para: 0,
@@ -1447,7 +1447,7 @@ impl DocumentCore {
             return Ok(());
         }
         let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
-        super::meta_tag::reorder_paragraph_run(paragraphs, first, order);
+        super::meta_tag::reorder_paragraph_run(paragraphs, first, order)?;
         for hf_para_idx in first..first + order.len() {
             self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
         }

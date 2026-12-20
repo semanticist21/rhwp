@@ -18,6 +18,7 @@ use crate::renderer::style_resolver::ResolvedStyleSet;
 pub(super) fn char_shape_mods_affect_text_flow(mods: &crate::model::style::CharShapeMods) -> bool {
     mods.base_size.is_some()
         || mods.font_ids.is_some()
+        || mods.font_slot_ids.is_some()
         || mods.ratios.is_some()
         || mods.spacings.is_some()
         || mods.relative_sizes.is_some()
@@ -1226,9 +1227,9 @@ impl DocumentCore {
         let Some(name) = mods.font_name.take() else {
             return Ok(());
         };
-        if mods.font_id.is_some() || mods.font_ids.is_some() {
+        if mods.font_id.is_some() || mods.font_ids.is_some() || mods.font_slot_ids.is_some() {
             return Err(HwpError::RenderError(
-                "fontName 은 fontId·fontIds 와 함께 쓸 수 없음".to_string(),
+                "fontName 은 fontId·fontIds·fontSlotIds 와 함께 쓸 수 없음".to_string(),
             ));
         }
         let before: Vec<usize> = self
@@ -1443,6 +1444,18 @@ impl DocumentCore {
         self.rebuild_section_deferred_in_batch(sec_idx);
         if self.batch_mode {
             self.recompose_paragraph(sec_idx, para_idx);
+        }
+    }
+
+    /// 줄 높이·문단 간격까지 바꾸는 본문 서식의 꼬리 — `rebuild_paragraph_deferred_in_batch` 와
+    /// 같되, 뒤 문단의 저장 세로 위치도 옮겨지므로 배치를 끝낼 때 구역의 기존 측정값을
+    /// 재사용하지 않게 한다.
+    fn rebuild_paragraph_flow_deferred_in_batch(&mut self, sec_idx: usize, para_idx: usize) {
+        self.rebuild_paragraph_deferred_in_batch(sec_idx, para_idx);
+        if self.batch_mode {
+            if let Some(dirty) = self.dirty_paragraphs.get_mut(sec_idx) {
+                *dirty = None;
+            }
         }
     }
 
@@ -1920,8 +1933,9 @@ impl DocumentCore {
             );
         }
 
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2005,8 +2019,9 @@ impl DocumentCore {
             hwp3,
         );
 
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2154,6 +2169,11 @@ impl DocumentCore {
         // 표 dirty 마킹 — measure_section_incremental이 셀 높이를 재계산하도록
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
 
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2243,6 +2263,11 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos |= affects_vpos;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2560,7 +2585,7 @@ impl DocumentCore {
 
             self.reflow_body_paragraph(sec_idx, para_idx);
             self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_section(sec_idx);
+            self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: sec_idx,
                 para: para_idx,
@@ -2616,8 +2641,9 @@ impl DocumentCore {
             self.dpi,
             hwp3,
         );
+        self.identify_outline(sec_idx, para_idx, &[])?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section(sec_idx);
+        self.rebuild_paragraph_flow_deferred_in_batch(sec_idx, para_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: para_idx,
@@ -2748,6 +2774,11 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos = true;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
+        self.identify_outline(
+            sec_idx,
+            parent_para_idx,
+            &[(control_idx, cell_idx, cell_para_idx)],
+        )?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
@@ -2904,6 +2935,7 @@ impl DocumentCore {
         );
         self.pending_cell_format_vpos |= !header_footer;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_control);
+        self.identify_outline(sec_idx, parent_para_idx, path)?;
         self.document.sections[sec_idx].raw_stream = None;
         self.rebuild_section_deferred_in_batch(sec_idx);
         self.event_log.push(event);

@@ -587,17 +587,26 @@ fn try_serialize_plain_paragraph_with_msb<S: crate::storage::Storage>(
     // (x2x)은 이 함수를 거치지 않고 `serializer/hwpx` 가 날값을 유지한다 — 거기서 축을
     // 옮기면 왕복마다 8씩 흘러내린다(#5943 주석).
     let serializable_line_segs = para.serializable_line_segs();
-    let hwp5_axis_line_segs: Option<Vec<LineSeg>> =
-        if para.hwpx_axis_shift != 0 && !serializable_line_segs.is_empty() {
-            Some(
-                storage.collect(serializable_line_segs.iter().map(|seg| LineSeg {
-                    text_start: para.line_seg_text_start_of(seg.text_start),
-                    ..seg.clone()
-                }))?,
-            )
-        } else {
-            None
-        };
+    // HWP로 다시 연 새 칸도 다음 HWPX 저장 때 실제 줄을 잃지 않아야 한다.
+    let publish_cell_lines = super::line_cache::publish_edited_cell_lines(para);
+    let hwp5_axis_line_segs: Option<Vec<LineSeg>> = if (para.hwpx_axis_shift != 0
+        || publish_cell_lines)
+        && !serializable_line_segs.is_empty()
+    {
+        Some(
+            storage.collect(serializable_line_segs.iter().map(|seg| LineSeg {
+                text_start: para.line_seg_text_start_of(seg.text_start),
+                tag: if publish_cell_lines {
+                    seg.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY
+                } else {
+                    seg.tag
+                },
+                ..seg.clone()
+            }))?,
+        )
+    } else {
+        None
+    };
     let source_line_segs = hwp5_axis_line_segs
         .as_deref()
         .unwrap_or(serializable_line_segs);
@@ -1611,6 +1620,17 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
             // 뒤 글을 컨트롤 자리로 삼키거나 문단을 끊는다. 같은 한 칸을 차지하는 빈칸으로 쓴다.
             c if c < ' ' => {
                 storage.push(&mut code_units, 0x0020)?;
+                prev_end = offset + 1;
+            }
+            // [#10343] 짝 없는 서로게이트는 원래 코드 단위로 되돌린다. `□` 로 저장하면
+            // 다시 열 때 전진 0 계약을 잃는다.
+            '\u{25A1}' => {
+                let unit = para
+                    .unpaired_surrogates
+                    .iter()
+                    .find_map(|&(position, unit)| (position == i).then_some(unit))
+                    .unwrap_or(0x25A1);
+                storage.push(&mut code_units, unit)?;
                 prev_end = offset + 1;
             }
             c => {

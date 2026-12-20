@@ -151,6 +151,43 @@ impl TypesetEngine {
                 input.budget_para_start_height -= lift;
             }
         }
+        // 앞 빈 앵커 표의 확정 상자가 이 문단의 줄에서 닫혔으면 흐름은 문단 윗변보다 앞 간격만큼
+        // 아래에 있다. 확정 상자가 없을 때의 `HostSpacing::after` 와 같은 원점으로 맞춘다.
+        if !st.profile.session_edited() && input.ft.host_spacing.stacked_picture_frame.is_none() {
+            let lift = input.para_idx.checked_sub(1).and_then(|owner| {
+                let previous = input.paragraphs_all.get(owner)?;
+                let Some(PageItem::Table {
+                    para_index,
+                    control_index,
+                }) = st.current_items.last()
+                else {
+                    return None;
+                };
+                let Some(Control::Table(table)) = previous.controls.get(*control_index) else {
+                    return None;
+                };
+                let line = st
+                    .paragraph_float_placements
+                    .get(&(owner, *control_index))?
+                    .stored_successor_line_origin?;
+                (*para_index == owner && (line - st.current_height).abs() <= self.dpi / 7200.0)
+                    .then(|| {
+                        crate::renderer::stored_float_anchor::closed_stack_successor_lift_px(
+                            previous,
+                            input.para,
+                            table,
+                            input.styles,
+                            self.dpi,
+                        )
+                    })
+                    .flatten()
+            });
+            if let Some(lift) = lift {
+                st.align_flow_to(st.current_height - lift);
+                input.para_start_height -= lift;
+                input.budget_para_start_height -= lift;
+            }
+        }
         // A saved opening fragment can establish its column frame through
         // the independently known body boundary. The object-only anchor,
         // saved object height and closing outside margin must close that
@@ -1431,12 +1468,26 @@ impl TypesetEngine {
                         hwpunit_to_px(bottom_hu, self.dpi),
                     )
                 });
+            // #8627: 연속된 자리차지 표에서 뒤의 그림 행은 저장된 첫
+            // 프레임과 양쪽 바깥 여백이 모두 들어가야 이 쪽에서 시작한다.
+            // 그림 앞의 라벨 줄만 들어가는 것은 이 프레임의 수용 근거가 아니다.
+            let stacked_picture_frame = ft
+                .host_spacing
+                .stacked_picture_frame
+                .filter(|_| !has_internal_saved_vpos_reset)
+                .zip(saved_span)
+                .filter(|(_, (anchor, _, _))| {
+                    (anchor - st.current_height).abs() <= ANCHOR_DELAY_FLOAT_EPS_PX
+                })
+                .map(|(height, (anchor, _, _))| anchor + height);
             let saved_object_bottom_fits_current =
                 saved_span.is_some_and(|(anchor_px, _top_px, bottom_px)| {
                     let anchor_delay = (st.current_height - anchor_px).max(0.0);
                     anchor_px <= st.current_height
                         && anchor_delay <= measured_declared_excess + ANCHOR_DELAY_FLOAT_EPS_PX
-                        && bottom_px <= available
+                        && stacked_picture_frame.map_or(bottom_px <= available, |end| {
+                            end <= available + ANCHOR_DELAY_FLOAT_EPS_PX
+                        })
                 });
             // Native HWP5 can carry a complete multi-row RowBreak object frame
             // at the end of a stored page even when sequential host-spacing
@@ -1494,7 +1545,8 @@ impl TypesetEngine {
                                 st.current_height + fmt.spacing_before,
                             ))
                 });
-            let saved_anchor_splits_here = st.has_stored_line_segs
+            let saved_anchor_splits_here = stacked_picture_frame.is_none()
+                && st.has_stored_line_segs
                 // HWPX stores the source anchor as the physical fragment
                 // owner. Native HWP needs the visible-bounds check because a
                 // positive paint inset can put its object below that anchor.
@@ -1781,7 +1833,7 @@ impl TypesetEngine {
                     });
             if !st.current_items.is_empty()
                 && !ft.strict_following_plain_text_fit
-                && declared_overflows_current
+                && (declared_overflows_current || stacked_picture_frame.is_some_and(|end| end > available + ANCHOR_DELAY_FLOAT_EPS_PX))
                 && !first_row_after_displaced_reset
                 && !saved_object_bottom_fits_current
                 && !saved_anchor_splits_here
@@ -2989,21 +3041,32 @@ impl TypesetEngine {
             && para_idx > 0)
             .then(|| paragraphs_all.get(para_idx - 1))
             .flatten()
-            .filter(|previous| {
+            .and_then(|previous| {
                 let previous_spacing_before = styles
                     .para_styles
                     .get(previous.para_shape_id as usize)
                     .map_or(0, |style| {
                         i64::from(crate::renderer::px_to_hwpunit(style.spacing_before, self.dpi))
                     });
-                previous.controls.iter().any(|control| {
+                previous.controls.iter().position(|control| {
                     matches!(control, Control::Table(previous_table)
                         if crate::renderer::stored_float_anchor::stored_empty_anchor_stack_closes_at_outer_box(
                             previous, para, previous_table, previous_spacing_before,
                         ))
                 })
             })
-            .map(|_| st.current_height + fmt.spacing_before);
+            .map(|control| {
+                // 앞 표가 같은 단에서 후속 저장 줄까지 예약했다면 그 바깥 상자 끝이
+                // 이미 줄 원점이다. 현재 커서에 앞 간격을 다시 더하지 않는다.
+                st.paragraph_float_placements
+                    .get(&(para_idx - 1, control))
+                    .filter(|frame| frame.stored_successor_line_origin.is_some())
+                    .filter(|_| st.current_items.iter().any(|item| {
+                        matches!(item, PageItem::Table { para_index, control_index }
+                            if *para_index == para_idx - 1 && *control_index == control)
+                    }))
+                    .map_or(st.current_height + fmt.spacing_before, |frame| frame.occupied_bottom)
+            });
         let constrain_host_placement = HostPlacementConstraint {
             table,
             has_preceding_coanchored_float,
