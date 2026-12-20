@@ -293,7 +293,46 @@ impl DocumentCore {
     pub(super) fn outline_navigation(&self) -> OutlineNavigation {
         let paragraph_pages = self.build_paragraph_page_index();
         let table_row_pages = self.build_table_row_page_index();
-        build_outline_navigation(&self.document, &paragraph_pages, &table_row_pages)
+        let mut navigation =
+            build_outline_navigation(&self.document, &paragraph_pages, &table_row_pages);
+        for entry in &mut navigation.outline {
+            let Some(cell) = &entry.cell else { continue };
+            let key = (entry.section, entry.paragraph, cell.control_index);
+            let Some(parts) = table_row_pages.get(&key) else {
+                continue;
+            };
+            if parts.len() < 2 {
+                continue;
+            }
+            // 한 행이나 병합 셀이 쪽 경계를 걸치면 행의 첫 쪽과 개요 문단의 첫 쪽이 다를 수 있다.
+            let host = &self.document.sections[entry.section].paragraphs[entry.paragraph];
+            let Some(Control::Table(table)) = host.controls.get(cell.control_index) else {
+                continue;
+            };
+            let Some(outer) = table.cells.get(cell.cell_index) else {
+                continue;
+            };
+            let first = outer.row as usize;
+            let end = first + usize::from(outer.row_span.max(1));
+            if !parts
+                .iter()
+                .any(|&(start, stop, page)| start < end && first < stop && page + 1 != entry.page)
+            {
+                continue;
+            }
+            // 중첩 표도 캐럿과 같은 경로를 쓴다. 실제 글줄이 없으면 행 기준 쪽을 유지한다.
+            let path: Vec<_> = cell
+                .cell_path
+                .iter()
+                .map(|step| (step.control_index, step.cell_index, step.cell_para_index))
+                .collect();
+            if let Ok((page, _)) =
+                self.locate_cell_cursor(entry.section, entry.paragraph, &path, 0, None, None)
+            {
+                entry.page = page + 1;
+            }
+        }
+        navigation
     }
 }
 

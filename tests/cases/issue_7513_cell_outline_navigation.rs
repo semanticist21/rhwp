@@ -99,3 +99,31 @@ fn table_cell_outline_is_listed_with_its_cell_path() {
     .unwrap();
     assert_eq!(rect["pageIndex"], 0);
 }
+
+#[test]
+fn split_cell_outline_uses_the_page_of_its_own_first_line() {
+    let (mut doc, parent) = document();
+    // 한 셀에 두 쪽 분량의 개요 문단을 만든다. 문단마다 같은 글을 써도 경로로 찾는다.
+    for para in 0..64 {
+        let offset = if para == 0 { 4 } else { 1 };
+        doc.split_paragraph_in_cell_native(0, parent, 0, 0, para, offset, None)
+            .unwrap();
+        doc.insert_text_in_cell_native(0, parent, 0, 0, para + 1, 0, "줄")
+            .unwrap();
+    }
+    doc.apply_para_format_in_cell_native(0, parent, 0, 0, 64, OUTLINE_LEVEL_1)
+        .unwrap();
+    let nav: Value = serde_json::from_str(&doc.get_outline_navigation_native().unwrap()).unwrap();
+    let entries = nav["outline"].as_array().unwrap();
+    let last = entries.last().unwrap();
+    assert_eq!(last["cellParaIndex"], 64);
+    let caret: Value = serde_json::from_str(
+        &doc.get_cursor_rect_by_path(0, parent as u32, &last["cellPath"].to_string(), 0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(entries[1]["page"], 1);
+    let page = caret["pageIndex"].as_u64().unwrap();
+    assert!(page > 0);
+    assert_eq!(last["page"], page + 1);
+}
