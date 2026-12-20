@@ -6180,8 +6180,15 @@ impl DocumentCore {
         page_num: u32,
         is_header: bool,
     ) -> (usize, u8) {
-        self.get_active_hf_info(page_num, is_header)
-            .unwrap_or_else(|| (self.find_section_for_page(page_num).0, 0))
+        self.header_footer_edit_target(page_num, is_header).0
+    }
+
+    // 빈 쪽에서 새로 만들 위치와 해당 쪽에 이미 표시된 부호를 구분한다.
+    fn header_footer_edit_target(&self, page_num: u32, is_header: bool) -> ((usize, u8), bool) {
+        match self.get_active_hf_info(page_num, is_header) {
+            Some(target) => (target, true),
+            None => ((self.find_section_for_page(page_num).0, 0), false),
+        }
     }
 
     /// 머리말·꼬리말·바탕쪽 편집 대상을 그린 쪽의 렌더 트리. 그 쪽에서 고칠 수 없으면 None.
@@ -6466,16 +6473,16 @@ impl DocumentCore {
     /// `resolve_header_footer_target` 의 JSON 반환 — 좌표 없이 쪽만으로 편집 대상을 묻는
     /// 경로(툴바 `머리말`/`꼬리말`)용. 히트테스트는 영역 판정이 앞에 붙을 뿐 같은 답을 쓴다.
     ///
-    /// 반환: JSON `{"ok":true,"sectionIndex":N,"applyTo":N}`
+    /// 반환: JSON `{"ok":true,"sectionIndex":N,"applyTo":N,"active":true|false}`
     pub fn get_header_footer_edit_target_native(
         &self,
         page_num: u32,
         is_header: bool,
     ) -> Result<String, HwpError> {
-        let (section_idx, apply_to) = self.resolve_header_footer_target(page_num, is_header);
+        let ((section_idx, apply_to), active) = self.header_footer_edit_target(page_num, is_header);
         Ok(super::super::helpers::json_ok_with(&format!(
-            "\"sectionIndex\":{},\"applyTo\":{}",
-            section_idx, apply_to
+            "\"sectionIndex\":{},\"applyTo\":{},\"active\":{}",
+            section_idx, apply_to, active
         )))
     }
 

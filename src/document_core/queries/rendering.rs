@@ -7092,7 +7092,7 @@ impl DocumentCore {
             // 여기에 따로 두면 홀짝만 보고 구체성을 놓친다 (#3234).
             {
                 use crate::model::header_footer::HeaderFooterApply as HFA;
-                use crate::renderer::pagination::{ActiveHeaderFooter, PageItem};
+                use crate::renderer::pagination::ActiveHeaderFooter;
 
                 let mut entries: Vec<(usize, HeaderFooterRef, bool, HFA)> = Vec::new();
                 for (pi, para) in section.paragraphs.iter().enumerate() {
@@ -7159,20 +7159,8 @@ impl DocumentCore {
                     )?;
                 for (page_index, page) in result.pages.iter_mut().enumerate() {
                     // 머리말은 정의된 문단이 나온 쪽부터 적용된다.
-                    let page_last_para = page
-                        .column_contents
-                        .iter()
-                        .flat_map(|col| col.items.iter())
-                        .filter_map(|item| match item {
-                            PageItem::FullParagraph { para_index } => Some(*para_index),
-                            PageItem::PartialParagraph { para_index, .. } => Some(*para_index),
-                            PageItem::Table { para_index, .. } => Some(*para_index),
-                            PageItem::PartialTable { para_index, .. } => Some(*para_index),
-                            PageItem::Shape { para_index, .. } => Some(*para_index),
-                            PageItem::EndnoteSeparator { .. } => None,
-                        })
-                        .max()
-                        .max(carried_hosts[page_index]);
+                    let page_last_para =
+                        page.header_footer_last_paragraph(carried_hosts[page_index]);
                     if let Some(last_pi) = page_last_para {
                         active.accumulate_with_storage(&entries, last_pi, storage)?;
                     }

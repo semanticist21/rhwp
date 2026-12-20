@@ -6,6 +6,7 @@
 //! 표다. 첫 마디가 머리말·꼬리말(`cell` 0, `cell_para`는 머리말·꼬리말 문단)이어도 된다.
 //! 깊이 1 경로는 평면 API에 그대로 맡긴다.
 
+use super::border_paint_structure::StructureEdit;
 use crate::document_core::helpers::json_ok_with;
 use crate::document_core::tac_host_rows::{move_block_below, move_host_row};
 use crate::document_core::{DocumentCore, TableTransposeClipboard};
@@ -25,7 +26,7 @@ pub(super) const DRAWN_BORDERS: &str = "칸 테두리를 개체로 그린 안쪽
 #[derive(Clone, Copy)]
 pub(super) enum Reflow {
     /// 줄·칸 넣기·지우기: 남은 칸의 폭이 그대로라 다시 짜지 않는다(평면 API와 같다).
-    None,
+    Lines(StructureEdit),
     /// 합친 칸: 여러 칸의 문단이 한 칸으로 모여 새 폭과 새 사다리가 필요하다.
     Cell(u16, u16),
     /// 나눈 칸: 저장 줄 폭이 칸 폭을 넘는 칸만 다시 짠다(`reflow_stale_cells_after_split`).
@@ -428,6 +429,8 @@ impl DocumentCore {
         let before =
             self.path_heights_before(section_idx, parent_para_idx, &path[..levels], &measurer);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        let renumber = parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA
+            && matches!(reflow, Reflow::Lines(line) if line.affects_object_numbers(table));
         if painted && topology {
             self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
         } else {
@@ -461,6 +464,9 @@ impl DocumentCore {
         }
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
         self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
+        if renumber {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.finish_path_layout(section_idx, parent_para_idx, path);
         Ok(counts)
     }
@@ -647,7 +653,7 @@ impl DocumentCore {
     /// `reflow`가 고른 칸(칸 번호, 문단 수).
     pub(super) fn reflow_targets(table: &Table, reflow: Reflow) -> Vec<(usize, usize)> {
         match reflow {
-            Reflow::None => Vec::new(),
+            Reflow::Lines(_) => Vec::new(),
             Reflow::Cell(row, col) => table
                 .cells
                 .iter()
@@ -779,18 +785,19 @@ impl DocumentCore {
                 (false, true) => self.delete_table_column_native(s, p, c, index),
             };
         }
+        let edit = match (row, delete) {
+            (true, false) => StructureEdit::InsertRow(index, after),
+            (false, false) => StructureEdit::InsertColumn(index, after),
+            (true, true) => StructureEdit::DeleteRow(index),
+            (false, true) => StructureEdit::DeleteColumn(index),
+        };
         let (rows, cols, _) = self.edit_table_by_path(
             section_idx,
             parent_para_idx,
             path,
             false,
-            Reflow::None,
-            |table| match (row, delete) {
-                (true, false) => table.insert_row_inheriting(index, after, |_, _| {}),
-                (false, false) => table.insert_column_inheriting(index, after, |_, _| {}),
-                (true, true) => table.delete_row(index),
-                (false, true) => table.delete_column(index),
-            },
+            Reflow::Lines(edit),
+            |table| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!(

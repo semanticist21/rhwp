@@ -141,20 +141,7 @@ pub(in crate::renderer::typeset) fn finalize_pages_with_storage<S: crate::storag
         let page_num = assigner.assign_with_storage(page, storage)?;
 
         // 이 페이지에 속하는 머리말/꼬리말 갱신
-        let page_last_para = page
-            .column_contents
-            .iter()
-            .flat_map(|col| col.items.iter())
-            .filter_map(|item| match item {
-                PageItem::FullParagraph { para_index } => Some(*para_index),
-                PageItem::PartialParagraph { para_index, .. } => Some(*para_index),
-                PageItem::Table { para_index, .. } => Some(*para_index),
-                PageItem::PartialTable { para_index, .. } => Some(*para_index),
-                PageItem::Shape { para_index, .. } => Some(*para_index),
-                PageItem::EndnoteSeparator { .. } => None,
-            })
-            .max()
-            .max(carried_hosts[i]);
+        let page_last_para = page.header_footer_last_paragraph(carried_hosts[i]);
 
         if let Some(last_pi) = page_last_para {
             active_hf.accumulate_with_storage(hf_entries, last_pi, storage)?;

@@ -43,6 +43,41 @@ pub(super) enum StructureEdit {
     SplitRange(u16, u16, u16, u16, u16, u16, bool),
 }
 impl StructureEdit {
+    /// 줄·칸을 지울 때 개체가 사라지거나 남은 칸의 번호 순서가 달라지는지 본다.
+    pub(super) fn affects_object_numbers(self, table: &mut Table) -> bool {
+        if let Self::DeleteRow(row) = self {
+            // 지운 줄에서 시작한 세로 병합 셀보다 다음 줄의 왼쪽 셀이 앞으로 온다.
+            let rightmost = table
+                .cells
+                .iter_mut()
+                .filter(|cell| cell.row == row && cell.row_span > 1)
+                .filter_map(|cell| {
+                    super::clipboard::pasted_numbers(&mut cell.paragraphs)
+                        .objects
+                        .then_some(cell.col)
+                })
+                .max();
+            if rightmost.is_some_and(|col| {
+                table.cells.iter_mut().any(|cell| {
+                    row.checked_add(1) == Some(cell.row)
+                        && cell.col < col
+                        && super::clipboard::pasted_numbers(&mut cell.paragraphs).objects
+                })
+            }) {
+                return true;
+            }
+        }
+        matches!(self, Self::DeleteRow(_) | Self::DeleteColumn(_))
+            && table.cells.iter_mut().any(|cell| {
+                self.destination(cell).is_none()
+                    && cell
+                        .paragraphs
+                        .iter_mut()
+                        .flat_map(|para| &mut para.controls)
+                        .any(super::clipboard::erases_object_numbers)
+            })
+    }
+
     pub(super) fn apply(
         self,
         table: &mut Table,
@@ -1227,9 +1262,16 @@ impl DocumentCore {
             StructureEdit::InsertRow(_, false) | StructureEdit::Merge(..) => true,
             _ => false,
         };
+        let renumber = matches!(
+            edit,
+            StructureEdit::DeleteRow(_) | StructureEdit::DeleteColumn(_)
+        ) && edit.affects_object_numbers(self.get_table_mut(si, pi, ti)?);
         let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
         if shifts_rows {
             self.mark_table_text_reflowed_after_edit(si, pi, ti)?;
+        }
+        if renumber {
+            self.refresh_object_numbers(Some(si));
         }
         Ok(counts)
     }
@@ -1244,7 +1286,7 @@ impl DocumentCore {
         let reflow = match edit {
             StructureEdit::Merge(r0, c0, ..) => Reflow::Cell(r0, c0),
             _ if edit.topology() => Reflow::Stale,
-            _ => Reflow::None,
+            _ => Reflow::Lines(edit),
         };
         let prepared = match prepare(&self.document, si, pi, ti) {
             Err(_) if edit.topology() => {
@@ -1422,7 +1464,7 @@ impl DocumentCore {
             _ => return,
         };
         match reflow {
-            Reflow::None => {}
+            Reflow::Lines(_) => {}
             Reflow::Stale => self.reflow_stale_cells_after_split(si, pi, ti),
             Reflow::All => self.reflow_table_cell_paragraphs(si, pi, ti, &cells),
             Reflow::Cell(..) => {

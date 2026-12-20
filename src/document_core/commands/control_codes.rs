@@ -761,6 +761,7 @@ impl DocumentCore {
         // 지운 바탕쪽 안 자리 (구역, 바탕쪽, 바탕쪽 문단, 그 문단 자체의 자리인가).
         let mut master_edits: Vec<(usize, usize, usize, bool)> = Vec::new();
         let mut styles_changed = false;
+        let mut renumber = false;
         // 뒤에서부터 지워야 앞 자리의 컨트롤·글자 번호가 그대로다.
         for code in targets.iter().rev() {
             let steps = code.steps();
@@ -829,8 +830,11 @@ impl DocumentCore {
                             if let Control::Footnote(_) | Control::Endnote(_) = para.controls[ci] {
                                 notes.push(code.section);
                             }
-                            let removed = para.remove_control(ci);
+                            let mut removed = para.remove_control(ci);
                             para.invalidate_layout_inputs();
+                            renumber = renumber
+                                || (!master
+                                    && super::clipboard::erases_object_numbers(&mut removed));
                             match &removed {
                                 Control::Table(table) => {
                                     let key = super::super::TableTextReflowKey::from_table(table);
@@ -919,6 +923,9 @@ impl DocumentCore {
         }
         for &(section, ..) in &master_edits {
             self.sync_section_def_controls_from_section(section);
+        }
+        if renumber {
+            self.refresh_object_numbers(None);
         }
         self.reflow_after_code_erase(body, nested, &sections);
         notes.sort_unstable();

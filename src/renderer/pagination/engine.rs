@@ -3194,19 +3194,7 @@ impl Paginator {
             page.page_index = i as u32;
 
             let page_last_para = page
-                .column_contents
-                .iter()
-                .flat_map(|col| col.items.iter())
-                .filter_map(|item| match item {
-                    PageItem::FullParagraph { para_index } => Some(*para_index),
-                    PageItem::PartialParagraph { para_index, .. } => Some(*para_index),
-                    PageItem::Table { para_index, .. } => Some(*para_index),
-                    PageItem::PartialTable { para_index, .. } => Some(*para_index),
-                    PageItem::Shape { para_index, .. } => Some(*para_index),
-                    PageItem::EndnoteSeparator { .. } => None,
-                })
-                .max()
-                .max(carried_hosts[i])
+                .header_footer_last_paragraph(carried_hosts[i])
                 .unwrap_or(0);
 
             // 현재 페이지까지의 머리말/꼬리말 업데이트

@@ -547,6 +547,19 @@ pub struct PageContent {
 }
 crate::storage::clone_fields!(PageContent, {page_index, page_number, section_index, layout, column_contents, active_header, active_footer, page_number_restarted, page_number_pos, page_hide, footnotes, active_master_page, extra_master_pages, ladder_band_tables});
 
+impl PageContent {
+    /// 이 쪽의 머리말·꼬리말을 결정할 때 포함하는 마지막 본문 문단.
+    pub(crate) fn header_footer_last_paragraph(&self, carried: Option<usize>) -> Option<usize> {
+        self.column_contents
+            .iter()
+            .flat_map(|col| &col.items)
+            .filter(|item| !matches!(item, PageItem::EndnoteSeparator { .. }))
+            .map(PageItem::para_index)
+            .max()
+            .max(carried)
+    }
+}
+
 /// 바탕쪽 참조
 #[derive(Debug, Clone)]
 pub struct MasterPageRef {

@@ -46,7 +46,16 @@ pub(crate) fn assign_auto_numbers(doc: &mut Document) {
 
 /// HWPX의 각주·쪽 번호 캐시는 보존하고 개체에 종속된 표시 번호만 해석한다.
 pub(crate) fn assign_object_numbers(doc: &mut Document) {
-    assign_auto_numbers_with_source(doc, true, false);
+    assign_object_numbers_with_changes(doc, |_, _| {});
+}
+
+/// 개체 번호의 표시값이 바뀐 본문 문단을 알린다. 칸과 캡션은 소유 문단에 포함한다.
+pub(crate) fn assign_object_numbers_with_changes(
+    doc: &mut Document,
+    changed: impl FnMut(usize, usize),
+) {
+    let mut counters = new_counters(doc, true, false);
+    walk_sections(doc, &mut counters, changed);
 }
 
 /// 개체 번호 범주를 갖지 않는 입력의 필드 순서 계약을 보존한다.
@@ -58,6 +67,7 @@ pub(crate) fn assign_auto_numbers_from_fields(doc: &mut Document) {
 struct AutoNumberCounters {
     values: [u16; 6],
     current_objects: [Option<u16>; 3],
+    object_number_changed: bool,
     use_object_categories: bool,
     assign_other_fields: bool,
     /// 틀 번호만 모으는 읽기 전용 순회. 켜면 표시 번호를 쓰지 않는다.
@@ -90,7 +100,7 @@ pub struct BodyObjectNumber {
 pub fn body_object_numbers(doc: &mut Document) -> Vec<BodyObjectNumber> {
     let mut counters = new_counters(doc, true, false);
     counters.record = true;
-    walk_sections(doc, &mut counters);
+    walk_sections(doc, &mut counters, |_, _| {});
     counters.found
 }
 
@@ -110,6 +120,7 @@ fn new_counters(
             doc.doc_properties.equation_start_num.saturating_sub(1),
         ],
         current_objects: [None; 3],
+        object_number_changed: false,
         use_object_categories,
         assign_other_fields,
         record: false,
@@ -158,10 +169,14 @@ fn assign_auto_numbers_with_source(
     assign_other_fields: bool,
 ) {
     let mut counters = new_counters(doc, use_object_categories, assign_other_fields);
-    walk_sections(doc, &mut counters);
+    walk_sections(doc, &mut counters, |_, _| {});
 }
 
-fn walk_sections(doc: &mut Document, counters: &mut AutoNumberCounters) {
+fn walk_sections(
+    doc: &mut Document,
+    counters: &mut AutoNumberCounters,
+    mut changed: impl FnMut(usize, usize),
+) {
     // 모든 섹션, 문단, 컨트롤 순회
     for (section_index, section) in doc.sections.iter_mut().enumerate() {
         // 구역별 시작번호 반영: 0이 아니면 해당 카운터를 리셋
@@ -181,6 +196,7 @@ fn walk_sections(doc: &mut Document, counters: &mut AutoNumberCounters) {
 
         // 본문 문단
         for (para_index, para) in section.paragraphs.iter_mut().enumerate() {
+            counters.object_number_changed = false;
             if counters.record {
                 counters.at = Some((section_index, para_index, Vec::new()));
             }
@@ -190,6 +206,9 @@ fn walk_sections(doc: &mut Document, counters: &mut AutoNumberCounters) {
                 non_note_counter_index,
                 None,
             );
+            if counters.object_number_changed {
+                changed(section_index, para_index);
+            }
         }
     }
 }
@@ -282,9 +301,11 @@ fn assign_auto_numbers_in_controls(
                         continue;
                     }
                     let index = counter_index_for_notes(an.number_type).unwrap();
-                    an.assigned_number = caption_number
+                    let assigned = caption_number
                         .or(counters.current_objects[index - 3])
                         .unwrap_or(1);
+                    counters.object_number_changed |= an.assigned_number != assigned;
+                    an.assigned_number = assigned;
                     // 저장된 number는 캐시이므로 표시 번호로 원본 값을 덮어쓰지 않는다.
                     continue;
                 }

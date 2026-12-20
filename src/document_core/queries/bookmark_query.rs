@@ -96,15 +96,45 @@ impl DocumentCore {
         offset: usize,
         name: &str,
     ) -> Result<String, HwpError> {
+        self.insert_point_at(place, offset, name, false)
+    }
+
+    /// 글자 자리가 같은 두 각주 사이처럼 논리 캐럿만 다른 자리에 책갈피를 넣는다.
+    pub fn add_bookmark_at_logical_native(
+        &mut self,
+        place: &BookmarkPlace,
+        logical_offset: usize,
+        name: &str,
+    ) -> Result<String, HwpError> {
+        self.insert_point_at(place, logical_offset, name, true)
+    }
+
+    fn insert_point_at(
+        &mut self,
+        place: &BookmarkPlace,
+        offset: usize,
+        name: &str,
+        logical: bool,
+    ) -> Result<String, HwpError> {
         if let Some(error) = self.bookmark_name_error(name, None) {
             return Ok(error);
         }
         let (list, idx) = self.bookmark_list_mut(place)?;
         let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+        let (offset, before) = if logical {
+            use crate::document_core::helpers::{logical_paragraph_length, logical_to_text_slot};
+            if offset > logical_paragraph_length(paragraph) {
+                return Err(invalid("책갈피 자리가 문단 끝을 넘습니다"));
+            }
+            let (text, before) = logical_to_text_slot(paragraph, offset);
+            (text, Some(before))
+        } else {
+            (offset, None)
+        };
         if offset > paragraph.text.chars().count() {
             return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
         }
-        let insert_idx = insert_point_bookmark(paragraph, offset, name);
+        let insert_idx = insert_point_bookmark(paragraph, offset, before, name);
         self.shift_active_field(place, insert_idx, true);
         self.bookmark_edited(place);
         Ok(r#"{"ok":true}"#.to_string())
@@ -502,7 +532,17 @@ impl DocumentCore {
         }
         let paragraph = &mut list[idx];
         let positions = find_control_text_positions(paragraph);
-        let insert_idx = find_control_insert_index(paragraph, start);
+        // 글이 없는 머리말·꼬리말의 개체들은 모두 같은 글자 자리에 있다.
+        // 그 뒤에서 다음 문단까지 끈 선택을 첫 개체 바로 뒤로 당기지 않는다.
+        let insert_idx = if place.header_footer.is_some()
+            && field.field_type == FieldType::Bookmark
+            && paragraph.text.is_empty()
+            && paragraph.controls.iter().any(Control::is_logical_inline)
+        {
+            paragraph.controls.len()
+        } else {
+            find_control_insert_index(paragraph, start)
+        };
         // 같은 문단에서 닫히면 BEGIN 뒤·END 앞 사이에 든 컨트롤 수를 적는다(파서와 같은 계약).
         let inner_slot_count = positions
             .iter()
@@ -822,7 +862,7 @@ impl DocumentCore {
             .get_mut(para)
             .ok_or_else(|| HwpError::RenderError("문단 범위 초과".into()))?;
 
-        let insert_idx = insert_point_bookmark(paragraph, char_offset, name);
+        let insert_idx = insert_point_bookmark(paragraph, char_offset, None, name);
         if let Some(active) = self.active_field.as_mut() {
             if active.section_idx == sec
                 && active.para_idx == para
@@ -1222,9 +1262,29 @@ fn crosses(
     !(apart || outer || inner)
 }
 
-/// 문단의 글자 자리에 보통 책갈피를 넣고 그 컨트롤 번호를 돌려준다. 같은 자리의 개체·각주 뒤에 든다.
-fn insert_point_bookmark(paragraph: &mut Paragraph, char_offset: usize, name: &str) -> usize {
-    let insert_idx = find_control_insert_index(paragraph, char_offset);
+/// 캐럿이 지나온 개체 수가 주어지면 그 다음 개체 앞에 둔다. 글자 좌표만 있으면 같은 자리 개체 뒤다.
+fn insert_point_bookmark(
+    paragraph: &mut Paragraph,
+    char_offset: usize,
+    before: Option<usize>,
+    name: &str,
+) -> usize {
+    let insert_idx = before
+        .and_then(|count| {
+            let len = paragraph.text.chars().count();
+            paragraph
+                .controls
+                .iter()
+                .zip(paragraph.control_text_positions())
+                .enumerate()
+                .filter(|(_, (ctrl, at))| ctrl.is_logical_inline() && (*at).min(len) == char_offset)
+                .nth(count)
+                .map(|(i, _)| i)
+                // 글이 없으면 원시 제어 위치 0, 1, … 모두 같은 글자 자리다.
+                // 다음 개체가 없는 마지막 칸은 글자 0으로 되돌리지 않는다.
+                .or_else(|| (len == 0 && count > 0).then_some(paragraph.controls.len()))
+        })
+        .unwrap_or_else(|| find_control_insert_index(paragraph, char_offset));
     paragraph.controls.insert(
         insert_idx,
         Control::Bookmark(Bookmark {

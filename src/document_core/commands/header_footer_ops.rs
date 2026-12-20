@@ -1,6 +1,8 @@
 //! 머리말/꼬리말 생성·조회·텍스트 편집 관련 native 메서드
 
-use super::clipboard::{clip_paragraph_caret_range_for_clipboard, ALL_OBJECTS};
+use super::clipboard::{
+    clip_paragraph_caret_range_for_clipboard, erases_object_numbers, pasted_numbers, ALL_OBJECTS,
+};
 use super::formatting::{
     char_shape_mods_affect_text_flow, para_shape_mods_affect_text_flow, restore_para_meta,
 };
@@ -144,10 +146,7 @@ impl DocumentCore {
         // 만들지 않아 파일명·쪽번호 같은 동적 필드가 현재 문서 문맥으로 해석되게 한다.
         // 글자 수는 문단 끝 1칸을 센다. HWPX 저장기는 이 수로 글 뒤 컨트롤 슬롯을 세므로, 빠지면
         // 문단 끝의 숨은 설명·책갈피 하나를 잃고 모든 표지를 글 뒤로 몰아 쓴다.
-        let empty_para = Paragraph {
-            char_count: 1,
-            ..Default::default()
-        };
+        let empty_para = empty_hf_paragraph();
 
         // 컨트롤 생성
         let ctrl = if is_header {
@@ -446,7 +445,12 @@ impl DocumentCore {
             .skip(actual_offset)
             .take(count)
             .collect();
+        let controls = hf_para.controls.len();
         hf_para.delete_text_at_removing_owned_controls(actual_offset, count);
+        // 글자 자리를 차지한 개체나 새 번호 부호를 지웠을 때만 번호를 다시 센다.
+        if controls != hf_para.controls.len() && master_page_slot(apply_to).is_none() {
+            self.refresh_object_numbers(None);
+        }
 
         // 리플로우
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
@@ -678,6 +682,7 @@ impl DocumentCore {
         let normalized = replacement_text.replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let (cursor_para, cursor_offset);
+        let renumber;
         {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
 
@@ -690,6 +695,9 @@ impl DocumentCore {
             // 본문·칸 논리 지우기와 같은 경계로 지운다. 글이 있는 문단의 논리 끝에서 시작한 범위는
             // 그 끝 개체를 남기고 거기서 끝난 범위는 담으며, 개체만 든 빈 문단의 0은 개체 앞이다.
             let collapsed = (start_para, start_offset) == (end_para, end_offset);
+            renumber = !collapsed
+                && master_page_slot(apply_to).is_none()
+                && pasted_numbers(&mut paragraphs[start_para..=end_para]).objects;
             let start = logical_boundary(&paragraphs[start_para], start_offset);
             let end = logical_boundary(&paragraphs[end_para], end_offset);
             // 지우면 앞뒤 개체가 한 자리에 모인다. 뒤쪽 첫 개체를 문단 끝에서부터 세어 둔다.
@@ -775,6 +783,9 @@ impl DocumentCore {
         }
         self.sync_master_page_edit(section_idx, apply_to);
         self.document.sections[section_idx].raw_stream = None;
+        if renumber {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.rebuild_section(section_idx);
         self.event_log
             .push(DocumentEvent::HeaderFooterTextReplaced {
@@ -1003,7 +1014,10 @@ impl DocumentCore {
 
         // 컨트롤의 8유닛 자리, 뒤 누름틀 범위의 컨트롤 번호, `char_count`를 함께 거둔다.
         // 컨트롤만 빼면 같은 문단의 뒤 컨트롤이 앞으로 당겨 읽힌다(#9948).
-        self.document.sections[section_idx].paragraphs[pi].remove_control(ci);
+        let mut removed = self.document.sections[section_idx].paragraphs[pi].remove_control(ci);
+        if erases_object_numbers(&mut removed) {
+            self.refresh_object_numbers(None);
+        }
         Self::remap_active_field_root_control(&mut self.active_field, section_idx, pi, |index| {
             match index.cmp(&ci) {
                 std::cmp::Ordering::Less => Some(index),
@@ -1032,39 +1046,57 @@ impl DocumentCore {
         let mut items = Vec::new();
         let mut current_index: i32 = -1;
         let current_apply = header_footer_apply_from_u8(current_apply_to);
+        let current =
+            self.find_header_footer_control(current_section_idx, current_is_header, current_apply);
+        // 같은 구역·적용 범위에 부호가 여럿이면 각 부호가 처음 보이는 쪽에서 읽는다.
+        let mut pages = std::collections::HashMap::new();
+        for (index, page) in self.pagination.iter().flat_map(|p| &p.pages).enumerate() {
+            for target in [&page.active_header, &page.active_footer]
+                .into_iter()
+                .flatten()
+            {
+                if target.table_path.is_empty() {
+                    pages
+                        .entry((
+                            target.source_section_index,
+                            target.para_index,
+                            target.control_index,
+                        ))
+                        .or_insert(index);
+                }
+            }
+        }
 
         for (si, section) in self.document.sections.iter().enumerate() {
             for (pi, para) in section.paragraphs.iter().enumerate() {
                 for (ci, ctrl) in para.controls.iter().enumerate() {
-                    let (is_header, apply) = match ctrl {
-                        Control::Header(h) => (true, h.apply_to),
-                        Control::Footer(f) => (false, f.apply_to),
+                    let (is_header, apply, para_count) = match ctrl {
+                        Control::Header(h) => (true, h.apply_to, h.paragraphs.len()),
+                        Control::Footer(f) => (false, f.apply_to, f.paragraphs.len()),
                         _ => continue,
                     };
                     let kind = if is_header { "머리말" } else { "꼬리말" };
                     let label = apply_label(apply);
                     let at = header_footer_apply_to_u8(apply);
 
-                    if si == current_section_idx
-                        && is_header == current_is_header
-                        && apply == current_apply
-                    {
+                    if si == current_section_idx && current == Some((pi, ci)) {
                         current_index = items.len() as i32;
                     }
 
-                    items.push(format!(
-                        "{{\"sectionIdx\":{},\"isHeader\":{},\"applyTo\":{},\"label\":\"{}({})\"}}",
-                        si, is_header, at, kind, label
-                    ));
+                    items.push(serde_json::json!({
+                        "sectionIdx": si, "isHeader": is_header, "applyTo": at,
+                        "label": format!("{}({})", kind, label),
+                        "paraIndex": pi, "controlIndex": ci, "paraCount": para_count,
+                        "pageIndex": pages.get(&(si, pi, ci)),
+                    }));
                 }
             }
         }
 
-        Ok(format!(
-            "{{\"ok\":true,\"items\":[{}],\"currentIndex\":{}}}",
-            items.join(","),
-            current_index
-        ))
+        Ok(
+            serde_json::json!({"ok": true, "items": items, "currentIndex": current_index})
+                .to_string(),
+        )
     }
 
     /// 페이지 단위로 이전/다음 머리말·꼬리말로 이동한다.
@@ -1766,16 +1798,22 @@ impl DocumentCore {
 
         let apply = header_footer_apply_from_u8(apply_to);
 
-        // 1) 기존 HF가 있으면 삭제
-        if self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .is_some()
-        {
-            self.delete_header_footer_native(section_idx, is_header, apply_to)?;
+        // 마당은 해당 부호의 글만 바꾼다. 지웠다 만들면 문단 위치가 바뀌고,
+        // 같은 적용 범위의 다른 쪽 부호가 남아 있을 때는 다시 만들 수도 없다.
+        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
+            let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+            let renumber = pasted_numbers(paragraphs).objects;
+            *paragraphs = vec![empty_hf_paragraph()];
+            if renumber {
+                self.refresh_object_numbers((template_id != 0).then_some(section_idx));
+            }
+            Self::remap_active_field_root_control(&mut self.active_field, section_idx, pi, |i| {
+                (i != ci).then_some(i)
+            });
+            self.document.sections[section_idx].raw_stream = None;
+        } else {
+            self.create_header_footer_native(section_idx, is_header, apply_to)?;
         }
-
-        // 2) 새 HF 생성 (빈 문단 1개)
-        self.create_header_footer_native(section_idx, is_header, apply_to)?;
 
         // 빈 템플릿이면 여기서 종료
         if template_id == 0 {
@@ -1891,6 +1929,13 @@ impl DocumentCore {
         self.rebuild_section(section_idx);
 
         Ok("{\"ok\":true}".to_string())
+    }
+}
+
+fn empty_hf_paragraph() -> Paragraph {
+    Paragraph {
+        char_count: 1,
+        ..Default::default()
     }
 }
 

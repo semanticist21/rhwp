@@ -5013,7 +5013,7 @@ impl DocumentCore {
                 section_idx
             )));
         }
-        let removed_table_key = {
+        let (removed_table_key, renumber) = {
             let section = &mut self.document.sections[section_idx];
             if parent_para_idx >= section.paragraphs.len() {
                 return Err(HwpError::RenderError(format!(
@@ -5040,13 +5040,15 @@ impl DocumentCore {
                 ));
             }
 
-            let removed = para.remove_control(control_idx);
+            let mut removed = para.remove_control(control_idx);
 
             section.raw_stream = None;
-            match removed {
+            let renumber = super::clipboard::erases_object_numbers(&mut removed);
+            let key = match removed {
                 Control::Table(table) => Some(super::super::TableTextReflowKey::from_table(&table)),
                 _ => None,
-            }
+            };
+            (key, renumber)
         };
         if let Some(key) = removed_table_key {
             self.render_normalization.text_reflowed_tables.remove(&key);
@@ -5067,6 +5069,9 @@ impl DocumentCore {
             self.dpi,
             doc_hwp3_layout,
         );
+        if renumber {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.recompose_section(section_idx);
         self.paginate_if_needed();
 

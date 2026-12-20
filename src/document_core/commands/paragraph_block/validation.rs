@@ -13,6 +13,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// 문서 끼워 넣기에서만 본문 구역 부호를 한 번 옮긴다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Repeat,
+    Import,
+}
+
 /// Source-relative owned path. These are not DSEL addresses or persistent IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(
@@ -31,6 +38,8 @@ pub enum ParagraphBlockPathStep {
     GroupChild(usize),
     /// 각주·미주의 문단 목록
     Note,
+    /// 머리말·꼬리말의 문단 목록
+    HeaderFooter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,7 +99,7 @@ pub(super) fn paragraphs<'a>(
     paragraphs: &'a [Paragraph],
     request: &RepeatParagraphBlockRequest,
 ) -> Result<Vec<(Vec<ParagraphBlockPathStep>, &'a Paragraph)>, ParagraphBlockValidationError> {
-    Ok(support::inspect(paragraphs, request)?
+    Ok(support::inspect(paragraphs, request, Purpose::Repeat)?
         .into_iter()
         .filter_map(|located| match located.node {
             SourceNode::Paragraph(p) => Some((located.path, p)),
@@ -108,12 +117,14 @@ pub(super) fn row_source(
     cells: &[usize],
     request: &RepeatParagraphBlockRequest,
 ) -> Result<(), ParagraphBlockValidationError> {
-    let nodes = support::inspect(paras, request)?;
+    let nodes = support::inspect(paras, request, Purpose::Repeat)?;
     // Closure uses actual owner addresses in the original document. A cloned
     // projection would wrongly classify even a same-cell field end as external.
     let mut originals = Vec::new();
     for (relative, index) in cells.iter().enumerate() {
-        for mut located in support::inspect(&original.cells[*index].paragraphs, request)? {
+        for mut located in
+            support::inspect(&original.cells[*index].paragraphs, request, Purpose::Repeat)?
+        {
             let mut path = vec![
                 ParagraphBlockPathStep::Paragraph(0),
                 ParagraphBlockPathStep::Control(0),
@@ -136,13 +147,14 @@ impl DocumentCore {
         &self,
         request: &RepeatParagraphBlockRequest,
     ) -> Result<ParagraphBlockBudget, ParagraphBlockValidationError> {
-        validate_document_block(self.document(), request)
+        validate_document_block(self.document(), request, Purpose::Repeat)
     }
 }
 
 pub(super) fn validate_document_block(
     document: &crate::model::document::Document,
     request: &RepeatParagraphBlockRequest,
+    purpose: Purpose,
 ) -> Result<ParagraphBlockBudget, ParagraphBlockValidationError> {
     // Address/option validation first, with count=0 semantics, before walking.
     let no_op = RepeatParagraphBlockRequest {
@@ -168,7 +180,7 @@ pub(super) fn validate_document_block(
         [request.source_start..request.source_end];
     // Support walk also has node/depth/path caps before any path allocations.
     // In particular it reports Form's exact path before invoking serde costs.
-    let nodes = support::inspect(paragraphs, request)?;
+    let nodes = support::inspect(paragraphs, request, purpose)?;
     let budget = super::document_block_budget(document, request)?;
     references::validate(document, &nodes, request.limits.max_document_nodes)?;
     resources::validate(document, &nodes, request)?;
@@ -182,6 +194,6 @@ pub(super) fn reachable_resources(
 ) -> Result<std::collections::BTreeSet<Resource>, ParagraphBlockValidationError> {
     let paragraphs = &document.sections[request.section_index].paragraphs
         [request.source_start..request.source_end];
-    let nodes = support::inspect(paragraphs, request)?;
+    let nodes = support::inspect(paragraphs, request, Purpose::Import)?;
     resources::collect(document, &nodes, request)
 }

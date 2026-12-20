@@ -304,7 +304,8 @@ impl DocumentCore {
         let preview = validate_source_fill(&source, &inspection, &r.bindings, &r.records, costs)
             .map_err(|e| invalid(e.to_string()))?;
         let mut edits = FillEdits::prepare_source(&source, &inspection, &r.bindings, &preview)?;
-        let paths = validation::paths(&source, &inspection).map_err(|e| invalid(e.to_string()))?;
+        let paths = validation::paths(&source, &inspection, validation::Purpose::Repeat)
+            .map_err(|e| invalid(e.to_string()))?;
         let source_keys = table_keys(&source, &inspection)?;
         // Source projection keys are fresh; inspect the actual source cell descendants.
         let mut source_flags = vec![self

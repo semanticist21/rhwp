@@ -1,6 +1,6 @@
 use super::{
     reject, Located, ParagraphBlockPathStep as Step, ParagraphBlockValidationError as Error,
-    SourceNode,
+    Purpose, SourceNode,
 };
 use crate::document_core::commands::paragraph_block::RepeatParagraphBlockRequest;
 use crate::model::{
@@ -13,42 +13,50 @@ use crate::model::{
 pub(super) fn inspect<'a>(
     paras: &'a [Paragraph],
     request: &RepeatParagraphBlockRequest,
+    purpose: Purpose,
 ) -> Result<Vec<Located<'a>>, Error> {
     let mut scan = Scan {
+        roots: paras,
         path: vec![],
         nodes: vec![],
         paths: None,
         visited: 0,
         path_bytes: 0,
         request,
+        purpose,
     };
     scan.paras(paras)?;
     Ok(scan.nodes)
 }
 
-pub(crate) fn paths(
+pub(in super::super) fn paths(
     paras: &[Paragraph],
     request: &RepeatParagraphBlockRequest,
+    purpose: Purpose,
 ) -> Result<Vec<Vec<Step>>, Error> {
     let mut scan = Scan {
+        roots: paras,
         path: vec![],
         nodes: vec![],
         paths: Some(Vec::new()),
         visited: 0,
         path_bytes: 0,
         request,
+        purpose,
     };
     scan.paras(paras)?;
     Ok(scan.paths.unwrap())
 }
 
 struct Scan<'a, 'r> {
+    roots: &'a [Paragraph],
     path: Vec<Step>,
     nodes: Vec<Located<'a>>,
     paths: Option<Vec<Vec<Step>>>,
     visited: usize,
     path_bytes: usize,
     request: &'r RepeatParagraphBlockRequest,
+    purpose: Purpose,
 }
 impl<'a> Scan<'a, '_> {
     fn at(
@@ -172,6 +180,9 @@ impl<'a> Scan<'a, '_> {
                 Some(Control::Field(f)) if f.field_type == FieldType::ClickHere => {
                     f.ctrl_data_name.as_deref()
                 }
+                Some(Control::Bookmark(b)) if self.path.contains(&Step::HeaderFooter) => {
+                    Some(b.name.as_str())
+                }
                 _ => None,
             };
             let supported = name.is_some_and(|name| {
@@ -206,6 +217,34 @@ impl<'a> Scan<'a, '_> {
             return Err(self.unsupported("picture raw extension"));
         }
         self.caption(p.caption.as_ref())
+    }
+    // 본문 표·그림에 붙인 기본 캡션만 받는다. 셀·글상자 안의 번호나 다른 개체의 번호는 제외한다.
+    fn caption_number(&self, number: &crate::model::control::AutoNumber) -> bool {
+        let [Step::Paragraph(p), Step::Control(c), Step::Caption, Step::Paragraph(0), Step::Control(0)] =
+            self.path.as_slice()
+        else {
+            return false;
+        };
+        matches!(
+            (&self.roots[*p].controls[*c], number.number_type),
+            (Control::Table(_), AutoNumberType::Table)
+                | (Control::Picture(_), AutoNumberType::Picture)
+        ) && number.format == 0
+            && !number.superscript
+            && [number.prefix_char, number.user_symbol, number.suffix_char] == ['\0'; 3]
+    }
+
+    fn importing_body_control(&self) -> bool {
+        self.purpose == Purpose::Import
+            && self.request.count == 1
+            && matches!(self.path.as_slice(), [Step::Paragraph(_), Step::Control(_)])
+    }
+    fn header_footer(&mut self, extra: &[u8], paragraphs: &'a [Paragraph]) -> Result<(), Error> {
+        // HWPX의 머리말·꼬리말 id는 4바이트 정수다. 그 밖의 알 수 없는 확장 데이터는 넘기지 않는다.
+        if !matches!(extra.len(), 0 | 4) {
+            return Err(self.unsupported("header/footer extension"));
+        }
+        self.at(Step::HeaderFooter, |s| s.paras(paragraphs))
     }
     fn control(&mut self, c: &'a Control) -> Result<(), Error> {
         self.keep(SourceNode::Control(c));
@@ -271,12 +310,27 @@ impl<'a> Scan<'a, '_> {
             }
             Control::SectionDef(_) => Err(self.unsupported("SectionDef")),
             Control::ColumnDef(_) => Err(self.unsupported("ColumnDef")),
+            Control::Header(h) if self.importing_body_control() => {
+                self.header_footer(&h.raw_ctrl_extra, &h.paragraphs)
+            }
+            Control::Footer(f) if self.importing_body_control() => {
+                self.header_footer(&f.raw_ctrl_extra, &f.paragraphs)
+            }
+            Control::PageNumberPos(_) if self.importing_body_control() => Ok(()),
             Control::Header(_) => Err(self.unsupported("Header")),
             Control::Footer(_) => Err(self.unsupported("Footer")),
             // 한컴 문서 끼워 넣기는 각주·미주를 함께 옮긴다. 번호는 넣은 뒤 문서 차례로 다시 매긴다.
             Control::Footnote(n) => self.at(Step::Note, |s| s.paras(&n.paragraphs)),
             Control::Endnote(n) => self.at(Step::Note, |s| s.paras(&n.paragraphs)),
-            // 각주·미주 문단 앞의 주석 번호 부호는 주석과 함께 옮긴다. 다른 자동 번호는 막는다.
+            // 머리말·꼬리말 안에서는 현재 쪽과 전체 쪽 수 자동 번호도 허용한다.
+            Control::AutoNumber(a)
+                if matches!(
+                    a.number_type,
+                    AutoNumberType::Page | AutoNumberType::TotalPage
+                ) && self.path.contains(&Step::HeaderFooter) =>
+            {
+                Ok(())
+            }
             Control::AutoNumber(a)
                 if matches!(
                     a.number_type,
@@ -285,9 +339,16 @@ impl<'a> Scan<'a, '_> {
             {
                 Ok(())
             }
+            Control::AutoNumber(a) if self.caption_number(a) => Ok(()),
             Control::AutoNumber(_) => Err(self.unsupported("AutoNumber")),
             Control::NewNumber(_) => Err(self.unsupported("NewNumber")),
             Control::PageNumberPos(_) => Err(self.unsupported("PageNumberPos")),
+            // 점 책갈피는 이름만 담고 있다. 머리말·꼬리말 문단과 함께 한 번만 옮긴다.
+            Control::Bookmark(b)
+                if !b.name.is_empty() && self.path.contains(&Step::HeaderFooter) =>
+            {
+                Ok(())
+            }
             Control::Bookmark(_) => Err(self.unsupported("Bookmark")),
             Control::IndexMark(_) => Err(self.unsupported("IndexMark")),
             Control::PageNumCtrl(_) => Err(self.unsupported("PageNumCtrl")),

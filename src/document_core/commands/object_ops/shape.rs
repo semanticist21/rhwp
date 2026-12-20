@@ -1295,6 +1295,9 @@ impl DocumentCore {
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
+        if matches!(removed, Control::Shape(_)) {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.recompose_section(section_idx);
         self.paginate_if_needed();
 

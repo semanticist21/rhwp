@@ -8,9 +8,67 @@ use super::super::helpers::{
 use super::text_editing::logical_boundary;
 use crate::document_core::{ClipboardData, DocumentCore};
 use crate::error::HwpError;
-use crate::model::control::{Control, FieldType};
+use crate::model::control::{AutoNumberType, Control, FieldType};
 use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{tab_ext_is_placeholder, FieldRange, LineSeg, Paragraph};
+
+#[derive(Default)]
+pub(super) struct PastedNumbers {
+    pub(super) objects: bool,
+    pub(super) footnotes: bool,
+    pub(super) endnotes: bool,
+}
+
+/// 개체를 붙이거나 지울 때뿐 아니라 새 번호 부호만 바뀌어도 뒤 캡션의 번호가 달라진다.
+fn affects_object_numbers(control: &Control) -> bool {
+    match control {
+        Control::Table(_) | Control::Picture(_) | Control::Shape(_) | Control::Equation(_) => true,
+        Control::NewNumber(n) => matches!(
+            n.number_type,
+            AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation
+        ),
+        _ => false,
+    }
+}
+
+/// 머리말·꼬리말과 주석은 안에 든 개체까지 함께 지워진다.
+pub(super) fn erases_object_numbers(control: &mut Control) -> bool {
+    let paragraphs = match control {
+        Control::Header(h) => &mut h.paragraphs,
+        Control::Footer(f) => &mut f.paragraphs,
+        Control::Footnote(n) => &mut n.paragraphs,
+        Control::Endnote(n) => &mut n.paragraphs,
+        _ => return affects_object_numbers(control),
+    };
+    pasted_numbers(paragraphs).objects
+}
+
+/// 머리말·꼬리말과 표 안에 붙인 개체도 본문의 다음 캡션 번호에 영향을 준다.
+pub(super) fn pasted_numbers(paras: &mut [Paragraph]) -> PastedNumbers {
+    use crate::model::identity::walk::{walk, Node};
+    let mut numbers = PastedNumbers::default();
+    if paras.iter().all(|p| p.controls.is_empty()) {
+        return numbers;
+    }
+    let _ = walk(paras, |node| {
+        if let Node::Control(control) = node {
+            match **control {
+                Control::Footnote(_) => numbers.footnotes = true,
+                Control::Endnote(_) => numbers.endnotes = true,
+                // 독립 번호 필드는 순번을 쓰지 않지만 붙인 자리의 번호를 읽어야 한다.
+                Control::AutoNumber(ref n) => {
+                    numbers.objects |= matches!(
+                        n.number_type,
+                        AutoNumberType::Picture | AutoNumberType::Table | AutoNumberType::Equation
+                    )
+                }
+                _ => numbers.objects |= affects_object_numbers(control),
+            }
+        }
+        Ok(())
+    });
+    numbers
+}
 
 /// [Task #1161] 떠 있는 개체 반복 붙여넣기 cascade 1 회당 위치 오프셋(HWPUNIT).
 /// 약 2mm (1mm = 7200/25.4 ≈ 283.46 HWPUNIT). 한컴 정합은 작업지시자 시각 대조로 미세조정.
@@ -1168,6 +1226,26 @@ impl DocumentCore {
         )))
     }
 
+    /// 캡션 없는 개체도 순번을 차지한다. 원본의 저장 번호는 두고 뒤 구역까지 표시 번호만 다시 매긴다.
+    /// 본문 독립 번호는 조판할 때 글자로 바뀐다. 호출자가 통째로 다시 짤 구역을 빼고
+    /// 표시가 바뀐 문단만 갱신해, 표가 자란 문단의 저장 줄을 맞출 표시를 유지한다.
+    pub(super) fn refresh_object_numbers(&mut self, rebuilding: Option<usize>) {
+        let mut changed = Vec::new();
+        crate::parser::assign_object_numbers_with_changes(&mut self.document, |section, para| {
+            if Some(section) != rebuilding {
+                changed.push((section, para));
+            }
+        });
+        for (section, para) in changed {
+            self.recompose_paragraph(section, para);
+        }
+    }
+
+    pub(super) fn recompose_after_object_change(&mut self, section_idx: usize) {
+        self.refresh_object_numbers(Some(section_idx));
+        self.recompose_section(section_idx);
+    }
+
     /// 내부 클립보드의 내용을 캐럿 위치에 붙여넣는다 (본문 문단).
     pub fn paste_internal_native(
         &mut self,
@@ -1414,18 +1492,19 @@ impl DocumentCore {
             doc_hwp3_layout,
         );
 
-        // 6. 선택적 재구성: 삽입된 문단 composed 추가 + 영향 문단 재구성
-        self.recompose_paragraph(section_idx, para_idx);
-        for i in para_idx + 1..=last_para_idx {
-            self.insert_composed_paragraph(section_idx, i);
+        // 6. 개체 번호가 바뀌지 않으면 붙인 문단만 다시 조판한다.
+        let numbers = pasted_numbers(&mut clip_paras);
+        if numbers.objects {
+            self.recompose_after_object_change(section_idx);
+        } else {
+            self.recompose_paragraph(section_idx, para_idx);
+            for i in para_idx + 1..=last_para_idx {
+                self.insert_composed_paragraph(section_idx, i);
+            }
         }
         self.paginate_if_needed();
         // 붙인 각주·미주는 한/글처럼 문서 차례로 번호를 다시 매긴다.
-        if clip_paras.iter().any(|para| {
-            para.controls
-                .iter()
-                .any(|ctrl| matches!(ctrl, Control::Footnote(_) | Control::Endnote(_)))
-        }) {
+        if numbers.footnotes || numbers.endnotes {
             // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
             self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
             self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);
@@ -1590,10 +1669,8 @@ impl DocumentCore {
             &[(control_idx, cell_idx, cell_para_idx)],
             last_para_idx,
         );
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
+        self.finish_cell_paste(section_idx, parent_para_idx, control_idx, &mut clip_paras);
 
         self.event_log.push(DocumentEvent::ContentPasted {
             section: section_idx,
@@ -1714,11 +1791,8 @@ impl DocumentCore {
         }
         self.restack_pasted_cell_paragraphs(section_idx, parent_para_idx, path, last_para_idx);
 
-        let outer_ctrl = path[0].0;
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
+        self.finish_cell_paste(section_idx, parent_para_idx, path[0].0, &mut clip_paras);
 
         self.event_log.push(DocumentEvent::ContentPasted {
             section: section_idx,
@@ -1728,6 +1802,26 @@ impl DocumentCore {
             "\"cellParaIdx\":{},\"charOffset\":{},\"containsField\":{}",
             last_para_idx, merge_point, contains_field
         )))
+    }
+
+    fn finish_cell_paste(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        clip_paras: &mut [Paragraph],
+    ) {
+        if parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA
+            && pasted_numbers(clip_paras).objects
+        {
+            self.refresh_object_numbers(None);
+            // 표가 커지면 본문 저장 줄도 늘려야 하므로 바뀐 문단 표시를 유지한다.
+            self.recompose_cell_host(section_idx, parent_para_idx);
+        } else {
+            self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
+            self.mark_section_dirty(section_idx);
+        }
+        self.paginate_if_needed();
     }
 
     /// 클립보드의 글자 모양(CharShape)을 삽입된 텍스트 범위에 적용한다.
@@ -1852,6 +1946,7 @@ impl DocumentCore {
         )?;
 
         self.cascade_pasted_control(clip_para.controls.first_mut());
+        let renumber = pasted_numbers(std::slice::from_mut(&mut clip_para)).objects;
 
         self.document.sections[section_idx].raw_stream = None;
 
@@ -1988,6 +2083,9 @@ impl DocumentCore {
         );
 
         // 리플로우 + 페이지네이션
+        if renumber {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.recompose_section(section_idx);
         self.paginate_if_needed();
         // 떠 있는 어울림 개체를 붙이면 host 와 개체 옆 뒤 문단의 줄을 밴드 소유자가 다시 낸다
@@ -2079,7 +2177,7 @@ impl DocumentCore {
             control,
         );
         self.reflow_paragraph(section_idx, para_idx);
-        self.recompose_section(section_idx);
+        self.recompose_after_object_change(section_idx);
         self.paginate_if_needed();
         if self.document.sections[section_idx].paragraphs[para_idx]
             .controls

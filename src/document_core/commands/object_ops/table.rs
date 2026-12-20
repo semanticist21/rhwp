@@ -2280,6 +2280,9 @@ impl DocumentCore {
         );
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
+        if parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA {
+            self.refresh_object_numbers(None);
+        }
         self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();

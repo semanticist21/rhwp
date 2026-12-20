@@ -447,6 +447,8 @@ pub struct DocumentCore {
     pub(crate) next_picture_transform_id: u32,
     /// 머리말/꼬리말 감추기: (global_page_index, is_header) 조합
     pub(crate) hidden_header_footer: std::collections::HashSet<(u32, bool)>,
+    /// 같은 구역·종류·적용 범위에 정의가 여럿이면 이 쪽에 표시한 부호를 편집한다.
+    header_footer_edit_page: Option<u32>,
     /// 파일 이름 (머리말/꼬리말 필드 치환용)
     pub(crate) file_name: String,
     /// 현재 활성 필드 위치 (커서가 진입한 누름틀 — 안내문 렌더링 스킵용)
@@ -468,10 +470,15 @@ pub struct DocumentCore {
 }
 
 impl DocumentCore {
+    /// 지정한 쪽의 머리말·꼬리말을 편집한다. 다른 쪽을 잠시 읽은 뒤 원래 쪽으로 돌아갈 수 있게 이전 쪽을 돌려준다.
+    pub fn set_header_footer_edit_page_native(&mut self, page: Option<u32>) -> Option<u32> {
+        std::mem::replace(&mut self.header_footer_edit_page, page)
+    }
+
     /// 구역에서 지정한 머리말/꼬리말 정의의 원본 control 위치를 찾는다.
     ///
     /// 편집 command와 대표 페이지 renderer가 반드시 이 resolver를 공유해야 한다
-    /// (#6453). 먼저 발견된 동일 종류·적용 범위 control이 canonical target이다.
+    /// (#6453). 편집할 쪽을 지정하지 않은 경우 같은 종류·적용 범위의 첫 부호를 사용한다.
     pub(crate) fn find_header_footer_control(
         &self,
         section_idx: usize,
@@ -479,19 +486,71 @@ impl DocumentCore {
         apply_to: HeaderFooterApply,
     ) -> Option<(usize, usize)> {
         let section = self.document.sections.get(section_idx)?;
-        for (para_index, para) in section.paragraphs.iter().enumerate() {
-            for (control_index, control) in para.controls.iter().enumerate() {
-                let matches = match control {
-                    Control::Header(header) => is_header && header.apply_to == apply_to,
-                    Control::Footer(footer) => !is_header && footer.apply_to == apply_to,
-                    _ => false,
-                };
-                if matches {
-                    return Some((para_index, control_index));
-                }
+        let matches = |control: &Control| match control {
+            Control::Header(header) => is_header && header.apply_to == apply_to,
+            Control::Footer(footer) => !is_header && footer.apply_to == apply_to,
+            _ => false,
+        };
+        let selected = self
+            .header_footer_edit_page
+            .and_then(|number| self.find_page(number).ok().map(|(page, _, _)| page));
+        let active = selected.and_then(|page| {
+            if is_header {
+                page.active_header.as_ref()
+            } else {
+                page.active_footer.as_ref()
             }
+        });
+        if let Some(target) = active.filter(|target| {
+            target.source_section_index == section_idx
+                && target.table_path.is_empty()
+                && section
+                    .paragraphs
+                    .get(target.para_index)
+                    .and_then(|p| p.controls.get(target.control_index))
+                    .is_some_and(matches)
+        }) {
+            return Some((target.para_index, target.control_index));
         }
-        None
+        // 홀짝 전용 부호에 가려졌어도 양쪽 부호는 그 문단부터 적용된다.
+        // 고른 쪽까지 나온 부호 중 같은 범위의 마지막 부호를 찾는다.
+        // 다음 구역에 이어진 부호를 편집할 때는 원본 구역 끝에서 적용하던 범위를 따른다.
+        let source = selected.and_then(|page| {
+            if page.section_index == section_idx {
+                Some(page)
+            } else if page.section_index > section_idx
+                && active.is_some_and(|target| target.source_section_index == section_idx)
+            {
+                self.pagination.get(section_idx)?.pages.last()
+            } else {
+                None
+            }
+        });
+        if let Some(page) = source {
+            let carried = self.pagination[section_idx]
+                .pages
+                .get(page.page_index as usize + 1)
+                .and_then(|next| {
+                    crate::renderer::pagination::stored_host_line_before_deferred_float(
+                        page,
+                        next,
+                        &section.paragraphs,
+                    )
+                });
+            let last = page.header_footer_last_paragraph(carried).unwrap_or(0);
+            return section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .take(last.saturating_add(1))
+                .rev()
+                .find_map(|(i, p)| p.controls.iter().rposition(matches).map(|index| (i, index)));
+        }
+        section
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.controls.iter().position(matches).map(|index| (i, index)))
     }
 }
 
@@ -819,6 +878,7 @@ impl DocumentCore {
             picture_transform_store: Vec::new(),
             next_picture_transform_id: 0,
             hidden_header_footer: std::collections::HashSet::new(),
+            header_footer_edit_page: None,
             file_name: String::new(),
             active_field: None,
             para_offset: Vec::new(),

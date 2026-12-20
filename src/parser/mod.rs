@@ -16,7 +16,9 @@
 //! 4. section*.xml → Section (hwpx/section)
 
 mod auto_numbers;
-pub(crate) use auto_numbers::{assign_auto_numbers, assign_auto_numbers_from_fields};
+pub(crate) use auto_numbers::{
+    assign_auto_numbers, assign_auto_numbers_from_fields, assign_object_numbers_with_changes,
+};
 pub use auto_numbers::{body_object_numbers, BodyObjectNumber};
 
 pub mod bin_data;

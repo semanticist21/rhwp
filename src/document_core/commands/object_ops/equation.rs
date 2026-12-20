@@ -670,7 +670,7 @@ impl DocumentCore {
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
-        self.recompose_section(section_idx);
+        self.recompose_after_object_change(section_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -702,6 +702,9 @@ impl DocumentCore {
         paras[cell_para_idx].remove_control(control_idx);
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
+        if parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA {
+            self.refresh_object_numbers(Some(section_idx));
+        }
         self.reflow_after_inline_insert_by_path(section_idx, parent_para_idx, path);
         self.event_log.push(DocumentEvent::PictureDeleted {
             section: section_idx,

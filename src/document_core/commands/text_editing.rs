@@ -150,6 +150,12 @@ struct BoundaryPlan {
     last_form_range: Option<(usize, usize)>,
 }
 
+#[derive(Default)]
+pub(super) struct RemovedNumbers {
+    notes: bool,
+    objects: bool,
+}
+
 impl BoundaryPlan {
     fn new(
         paragraphs: &[Paragraph],
@@ -190,21 +196,32 @@ impl BoundaryPlan {
         plan
     }
 
-    /// 지울 범위에 각주·미주가 있는가. 지우는 표·글상자·묶음·캡션 안의 주석도 센다. 있으면 지운 뒤
-    /// 한/글처럼 번호를 다시 매긴다.
-    fn removes_notes(&self, paragraphs: &[Paragraph], start_para: usize, end_para: usize) -> bool {
-        let holds =
-            |para: &Paragraph, idx: &usize| para.controls.get(*idx).is_some_and(holds_notes);
-        self.first_controls
-            .iter()
-            .any(|idx| holds(&paragraphs[start_para], idx))
-            || self
-                .last_controls
-                .iter()
-                .any(|idx| holds(&paragraphs[end_para], idx))
-            || paragraphs[(start_para + 1).min(end_para)..end_para]
-                .iter()
-                .any(|para| para.controls.iter().any(holds_notes))
+    /// 두 경계에서 고른 부호와 통째로 지우는 가운데 문단만 본다. 글만 지울 때는 번호 순회를 건너뛴다.
+    fn removed_numbers(
+        &self,
+        paragraphs: &mut [Paragraph],
+        start_para: usize,
+        end_para: usize,
+    ) -> RemovedNumbers {
+        let mut removed = RemovedNumbers::default();
+        let mut visit = |control: &mut Control| {
+            removed.notes = removed.notes || holds_notes(control);
+            removed.objects = removed.objects || super::clipboard::erases_object_numbers(control);
+        };
+        for (para, selected) in [
+            (start_para, &self.first_controls),
+            (end_para, &self.last_controls),
+        ] {
+            for &index in selected {
+                visit(&mut paragraphs[para].controls[index]);
+            }
+        }
+        for para in &mut paragraphs[(start_para + 1).min(end_para)..end_para] {
+            for control in &mut para.controls {
+                visit(control);
+            }
+        }
+        removed
     }
 }
 
@@ -292,7 +309,7 @@ fn delete_paragraph_slots(
 }
 
 /// 셀·머리말 문단 목록에서 경계 [start, end)를 본문 지우기와 같은 차례로 지운다. 끝 문단 앞부분, 가운데
-/// 문단, 첫 문단 뒷부분을 지우고 두 끝 문단을 합친다. 각주·미주를 지웠으면 참이다.
+/// 문단, 첫 문단 뒷부분을 지우고 두 끝 문단을 합친다. 다시 매길 번호의 종류를 돌려준다.
 pub(super) fn delete_logical_cell_range(
     paragraphs: &mut Vec<Paragraph>,
     start_para: usize,
@@ -300,9 +317,9 @@ pub(super) fn delete_logical_cell_range(
     end_para: usize,
     end: (usize, usize),
     logical: (usize, usize),
-) -> bool {
+) -> RemovedNumbers {
     let plan = BoundaryPlan::new(paragraphs, start_para, start, end_para, end, Some(logical));
-    let removes_notes = plan.removes_notes(paragraphs, start_para, end_para);
+    let removed = plan.removed_numbers(paragraphs, start_para, end_para);
     if start_para == end_para {
         delete_paragraph_slots(
             &mut paragraphs[start_para],
@@ -311,7 +328,7 @@ pub(super) fn delete_logical_cell_range(
             &plan.first_controls,
             plan.first_form_range,
         );
-        return removes_notes;
+        return removed;
     }
     delete_paragraph_slots(
         &mut paragraphs[end_para],
@@ -331,17 +348,17 @@ pub(super) fn delete_logical_cell_range(
     );
     let next = paragraphs.remove(start_para + 1);
     paragraphs[start_para].merge_from(&next);
-    removes_notes
+    removed
 }
 
 /// 셀 문단의 글자 범위 [start, end)를 지운다. 문단 끝 경계는 뒤에 붙은 개체까지 포함한다.
 /// 셀 API는 글자 자리만 받으므로 범위의 표·그림만 함께 지운다. 수식·도형 같은 다른 칸은 앱이
 /// 논리 축으로 먼저 걷는다.
-fn delete_paragraph_boundary(paragraph: &mut Paragraph, start: usize, end: usize) {
+fn delete_paragraph_boundary(paragraph: &mut Paragraph, start: usize, end: usize) -> bool {
     let text_len = paragraph.text.chars().count();
     let end = end.min(text_len);
     if start > end {
-        return;
+        return false;
     }
     let mut selected = boundary_controls_to_delete(
         paragraph,
@@ -355,16 +372,17 @@ fn delete_paragraph_boundary(paragraph: &mut Paragraph, start: usize, end: usize
         )
     });
     remove_controls_and_text(paragraph, &selected, start, end);
+    !selected.is_empty()
 }
 
-/// flat·중첩 경로 모두 같은 문단 범위를 검증한 뒤 적용한다.
+/// 빈 선택은 None, 실제로 지웠으면 개체 번호를 다시 매길지 돌려준다.
 fn delete_cell_range(
     paragraphs: &mut Vec<Paragraph>,
     start_para: usize,
     start_offset: usize,
     end_para: usize,
     end_offset: usize,
-) -> Result<bool, HwpError> {
+) -> Result<Option<bool>, HwpError> {
     if start_para > end_para || (start_para == end_para && start_offset > end_offset) {
         return Err(HwpError::RenderError(
             "시작 위치가 끝 위치보다 뒤에 있습니다".into(),
@@ -381,18 +399,25 @@ fn delete_cell_range(
         return Err(HwpError::RenderError("셀 글자 위치 범위 초과".into()));
     }
     if start_para == end_para && start_offset == end_offset {
-        return Ok(false);
+        return Ok(None);
     }
     if start_para == end_para {
-        delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, end_offset);
-    } else {
-        delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
-        paragraphs.drain(start_para + 1..end_para);
-        delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, first_len);
-        let next = paragraphs.remove(start_para + 1);
-        paragraphs[start_para].merge_from(&next);
+        return Ok(Some(delete_paragraph_boundary(
+            &mut paragraphs[start_para],
+            start_offset,
+            end_offset,
+        )));
     }
-    Ok(true)
+    let mut renumber = delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
+    renumber |= paragraphs.drain(start_para + 1..end_para).any(|mut para| {
+        para.controls
+            .iter_mut()
+            .any(super::clipboard::erases_object_numbers)
+    });
+    renumber |= delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, first_len);
+    let next = paragraphs.remove(start_para + 1);
+    paragraphs[start_para].merge_from(&next);
+    Ok(Some(renumber))
 }
 
 pub(super) fn cell_vpos_resets(previous: &Paragraph, current: &Paragraph) -> bool {
@@ -5472,6 +5497,24 @@ impl DocumentCore {
         self.inherit_text_reflowed_table_controls(section_idx, para_idx, 0, &kept)
     }
 
+    /// 셀 범위 삭제 후 바뀐 본문 문단만 다시 짜고, 표의 높이 측정 표시를 유지한다.
+    fn finish_cell_range_delete(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        renumber: bool,
+    ) {
+        self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
+        if renumber && parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA {
+            self.refresh_object_numbers(None);
+            self.recompose_cell_host(section_idx, parent_para_idx);
+        } else {
+            self.mark_section_dirty(section_idx);
+        }
+        self.paginate_if_needed();
+    }
+
     fn delete_range_with_boundaries(
         &mut self,
         section_idx: usize,
@@ -5532,7 +5575,7 @@ impl DocumentCore {
                     self.get_cell_paragraph_mut(section_idx, ppi, ci, cei, start_para)?;
                 let mut paragraphs = vec![paragraph.clone()];
                 let changed = delete_cell_range(&mut paragraphs, 0, start_offset, 0, end_offset)?;
-                if changed {
+                if changed.is_some() {
                     *paragraph = paragraphs.remove(0);
                 }
                 changed
@@ -5541,19 +5584,16 @@ impl DocumentCore {
                     self.get_cell_paragraphs_mut_by_path(section_idx, ppi, &[(ci, cei, 0)])?;
                 delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset)?
             };
-            if !changed {
+            let Some(renumber) = changed else {
                 return Ok(super::super::helpers::json_ok_with(&format!(
                     "\"paraIdx\":{},\"charOffset\":{}",
                     start_para, start_offset
                 )));
-            }
+            };
             self.document.sections[section_idx].raw_stream = None;
             self.reflow_cell_paragraph(section_idx, ppi, ci, cei, start_para);
 
-            // 부모 컨트롤 dirty 마킹 + 재페이지네이션
-            self.mark_cell_control_dirty(section_idx, ppi, ci);
-            self.mark_section_dirty(section_idx);
-            self.paginate_if_needed();
+            self.finish_cell_range_delete(section_idx, ppi, ci, renumber);
             self.event_log.push(DocumentEvent::CellTextChanged {
                 section: section_idx,
                 para: ppi,
@@ -5571,9 +5611,8 @@ impl DocumentCore {
             let retained_origin = self.terminal_float_edit_origin(section_idx, start_para);
             let mut reflowed_split_float = None;
             self.document.sections[section_idx].raw_stream = None;
-            // 지울 범위에 각주·미주가 있으면 지운 뒤 한/글처럼 번호를 다시 매긴다.
-            let removes_notes = plan.removes_notes(
-                &self.document.sections[section_idx].paragraphs,
+            let removed = plan.removed_numbers(
+                &mut self.document.sections[section_idx].paragraphs,
                 start_para,
                 end_para,
             );
@@ -5787,6 +5826,9 @@ impl DocumentCore {
                 self.recompose_paragraph(section_idx, start_para);
             }
 
+            if removed.objects {
+                self.refresh_object_numbers(None);
+            }
             // 재페이지네이션
             self.paginate_if_needed();
             if let Some(source) = reflowed_split_float {
@@ -5810,7 +5852,7 @@ impl DocumentCore {
                     self.paginate_if_needed();
                 }
             }
-            if removes_notes {
+            if removed.notes {
                 // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
                 self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
                 self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);
@@ -8762,12 +8804,14 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-        if !delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset)? {
+        let Some(renumber) =
+            delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset)?
+        else {
             return Ok(super::super::helpers::json_ok_with(&format!(
                 "\"paraIdx\":{},\"charOffset\":{}",
                 start_para, start_offset
             )));
-        }
+        };
 
         // [#2755] flat `delete_range_native` 셀 분기와 동일하게 병합 생존 문단(start_para)을
         // 셀 폭 기준으로 재래핑한다. by_path 리플로우는 최내곽 셀 폭을 해석하므로 깊이 1·2+ 를
@@ -8779,10 +8823,8 @@ impl DocumentCore {
 
         // dirty/이벤트는 delete_text_in_cell_by_path 와 동형(최외곽 컨트롤 기준).
         let outer_ctrl = path[0].0;
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
+        self.finish_cell_range_delete(section_idx, parent_para_idx, outer_ctrl, renumber);
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,
             para: parent_para_idx,
@@ -8842,7 +8884,7 @@ impl DocumentCore {
             .map(|seg| seg.vertical_pos);
         let start = logical_boundary(&paragraphs[start_para], start_logical);
         let end = logical_boundary(&paragraphs[end_para], end_logical);
-        let removes_notes = delete_logical_cell_range(
+        let removed = delete_logical_cell_range(
             paragraphs,
             start_para,
             start,
@@ -8869,11 +8911,9 @@ impl DocumentCore {
             None,
         );
         let outer_ctrl = path[0].0;
-        self.mark_cell_control_dirty(section_idx, parent_para_idx, outer_ctrl);
         self.document.sections[section_idx].raw_stream = None;
-        self.mark_section_dirty(section_idx);
-        self.paginate_if_needed();
-        if removes_notes {
+        self.finish_cell_range_delete(section_idx, parent_para_idx, outer_ctrl, removed.objects);
+        if removed.notes {
             // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
             self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
             self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);

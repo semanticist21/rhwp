@@ -116,7 +116,8 @@ impl DocumentCore {
         };
         let source = &self.document.sections[request.section_index].paragraphs
             [request.source_start..request.source_end];
-        let paths = validation::paths(source, request).map_err(|e| invalid(e.to_string()))?;
+        let paths = validation::paths(source, request, validation::Purpose::Repeat)
+            .map_err(|e| invalid(e.to_string()))?;
         let source_tables = table_keys(source, request)?;
         let reflow_flags: Vec<_> = source_tables
             .iter()
@@ -229,15 +230,7 @@ impl DocumentCore {
         mut staged: Vec<Paragraph>,
         inherited: Vec<TableTextReflowKey>,
     ) {
-        let mut has_footnotes = false;
-        let mut has_endnotes = false;
-        let _ = crate::model::identity::walk::walk(&mut staged, |node| {
-            if let crate::model::identity::walk::Node::Control(control) = node {
-                has_footnotes |= matches!(**control, Control::Footnote(_));
-                has_endnotes |= matches!(**control, Control::Endnote(_));
-            }
-            Ok(())
-        });
+        let numbers = super::super::clipboard::pasted_numbers(&mut staged);
         let section = &mut self.document.sections[section_index];
         let displaced = insert_before + staged.len();
         section
@@ -268,11 +261,15 @@ impl DocumentCore {
             hwp3_layout,
         );
         // 대상 문서의 구역별 시작 번호와 이어 세기 규칙을 적용한다.
-        if has_endnotes {
+        if numbers.endnotes {
             self.refresh_endnote_numbers(section_index);
         }
-        self.recompose_section(section_index);
-        if has_footnotes {
+        if numbers.objects {
+            self.recompose_after_object_change(section_index);
+        } else {
+            self.recompose_section(section_index);
+        }
+        if numbers.footnotes {
             self.refresh_footnote_numbers(section_index);
         } else {
             self.paginate_if_needed();

@@ -5212,7 +5212,7 @@ impl HwpDocument {
     /// 이 쪽에서 머리말/꼬리말을 편집할 때 대상이 되는 (구역, applyTo) 를 반환한다.
     ///
     /// 좌표 없이 쪽만으로 묻는 경로(툴바 `머리말`/`꼬리말`)용 — 히트테스트와 같은 답을 쓴다.
-    /// 반환: JSON `{"ok":true,"sectionIndex":N,"applyTo":N}`
+    /// 반환: JSON `{"ok":true,"sectionIndex":N,"applyTo":N,"active":true|false}`
     #[wasm_bindgen(js_name = getHeaderFooterEditTarget)]
     pub fn get_header_footer_edit_target(
         &self,
@@ -5221,6 +5221,12 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         self.get_header_footer_edit_target_native(page_num, is_header)
             .map_err(|e| e.into())
+    }
+
+    /// 한 구역 안에서 같은 범위의 머리말이나 꼬리말이 바뀔 때 화면에 보이는 정의를 편집한다.
+    #[wasm_bindgen(js_name = setHeaderFooterEditPage)]
+    pub fn set_header_footer_edit_page(&mut self, page: Option<u32>) -> Option<u32> {
+        self.core.set_header_footer_edit_page_native(page)
     }
 
     /// 머리말/꼬리말 정의가 속한 구역의 대표 편집 페이지(구역 첫 페이지)를 반환한다.
@@ -15158,6 +15164,23 @@ impl HwpDocument {
                 name,
             )
             .map_err(|e| e.into())
+    }
+
+    /// 글자처럼 취급한 개체도 한 칸씩 세는 캐럿에 책갈피를 넣는다.
+    #[wasm_bindgen(js_name = addBookmarkAtLogical)]
+    pub fn add_bookmark_at_logical(
+        &mut self,
+        place_json: &str,
+        logical_offset: u32,
+        name: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .add_bookmark_at_logical_native(
+                &crate::document_core::queries::parse_bookmark_place(place_json)?,
+                logical_offset as usize,
+                name,
+            )
+            .map_err(JsValue::from)
     }
 
     /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 교정 부호로 감싼다.

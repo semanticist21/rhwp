@@ -13,6 +13,8 @@ use crate::{
 
 pub(super) enum Node<'a> {
     Paras(&'a [Paragraph]),
+    // 본문 부호 아래의 문단 목록도 원본 검사와 복사 경로에서 한 단계다.
+    SubList(&'a [Paragraph]),
     Controls(&'a [Control]),
     Shapes(&'a [ShapeObject]),
     Cells(&'a [Cell]),
@@ -118,6 +120,7 @@ impl Walk {
                 };
             }
             match node {
+                Node::SubList(paras) => child!(Node::Paras(paras)),
                 Node::Para(p) => {
                     if self.source {
                         let skipped = p
@@ -146,10 +149,10 @@ impl Walk {
                     Control::Shape(s) => child!(Node::Shape(s)),
                     Control::Picture(p) => caption!(p.caption.as_ref()),
                     Control::Equation(eq) => caption!(eq.caption.as_ref()),
-                    Control::Header(h) => child!(Node::Paras(&h.paragraphs)),
-                    Control::Footer(f) => child!(Node::Paras(&f.paragraphs)),
-                    Control::Footnote(n) => child!(Node::Paras(&n.paragraphs)),
-                    Control::Endnote(n) => child!(Node::Paras(&n.paragraphs)),
+                    Control::Header(h) => child!(Node::SubList(&h.paragraphs)),
+                    Control::Footer(f) => child!(Node::SubList(&f.paragraphs)),
+                    Control::Footnote(n) => child!(Node::SubList(&n.paragraphs)),
+                    Control::Endnote(n) => child!(Node::SubList(&n.paragraphs)),
                     Control::HiddenComment(c) => child!(Node::Paras(&c.paragraphs)),
                     Control::Field(f) => child!(Node::Paras(&f.memo_paragraphs)),
                     Control::SectionDef(s) => child!(Node::Masters(&s.master_pages)),

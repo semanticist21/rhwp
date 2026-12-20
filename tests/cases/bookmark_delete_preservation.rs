@@ -548,6 +548,83 @@ fn body(para: usize) -> rhwp::document_core::queries::BookmarkPlace {
 }
 
 #[test]
+fn point_bookmarks_keep_their_side_of_inline_equations() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "글").unwrap();
+    for script in ["x", "y"] {
+        core.insert_equation_native(0, 0, 1, script, 1000, 0)
+            .unwrap();
+    }
+    for (offset, name) in [(1, "앞"), (2, "사이"), (3, "뒤")] {
+        core.add_bookmark_at_logical_native(&body(0), offset, name)
+            .unwrap();
+    }
+    assert!(core
+        .add_bookmark_at_logical_native(&body(0), 4, "범위 밖")
+        .is_err());
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        let order: Vec<_> = reopened.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                Control::Bookmark(b) => Some(b.name.as_str()),
+                Control::Equation(_) => Some("수식"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["앞", "수식", "사이", "수식", "뒤"]);
+    }
+}
+
+#[test]
+fn block_after_equations_in_a_footer_keeps_both_outside() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.create_header_footer_native(0, false, 0).unwrap();
+    core.insert_text_in_header_footer_native(0, false, 0, 0, 0, "새꼬리")
+        .unwrap();
+    core.split_paragraph_in_header_footer_native(0, false, 0, 0, 0, None)
+        .unwrap();
+    let footer: Value =
+        serde_json::from_str(&core.get_header_footer_native(0, false, 0).unwrap()).unwrap();
+    let host = footer["paraIndex"].as_u64().unwrap() as usize;
+    let ctrl = footer["controlIndex"].as_u64().unwrap() as usize;
+    for script in ["x", "y"] {
+        core.insert_equation_by_path_native(0, host, &[(ctrl, 0, 0)], 0, script, 1000, 0)
+            .unwrap();
+    }
+    let place = serde_json::from_value(serde_json::json!({
+        "section": 0, "para": 0, "headerFooter": {"isHeader": false, "applyTo": 0}
+    }))
+    .unwrap();
+    let result = core
+        .add_block_bookmark_native(&place, 0, 1, 1, "첫 글자")
+        .unwrap();
+    assert!(result.contains(r#""ok":true"#), "{result}");
+    let check = |doc: &DocumentCore| {
+        let item = &listed(doc)[0];
+        assert_eq!(item["ctrlIdx"], 2);
+        assert_eq!(item["endPara"], 1);
+        assert_eq!(item["end"], 1);
+    };
+    check(&core);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        check(&reopened);
+        reopened.delete_bookmark_at_native(&place, 2).unwrap();
+        assert!(listed(&reopened).is_empty());
+    }
+}
+
+#[test]
 fn block_bookmarks_in_one_and_several_paragraphs_survive_hwp_and_hwpx() {
     let mut core = block_fixture();
     // 한컴 12.30: 고른 범위로 넣은 책갈피는 책갈피 창 종류가 "블록"이고 이동하면 그 범위를 고른다.

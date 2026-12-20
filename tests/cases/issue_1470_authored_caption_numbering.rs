@@ -197,23 +197,445 @@ fn assert_roundtrip(doc: &HwpDocument, picture: bool, expected: &[u16]) {
         );
     }
 }
+// 독립 Print 생산 입력과 같은 1px 투명 원본. 번호 검사는 그림 픽셀에 의존하지 않는다.
+const IMAGE: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 0x0A, 0x49, 0x44, 0x41, 0x54,
+    0x78, 0x9C, 0x63, 0, 1, 0, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0, 0, 0, 0, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+fn captioned_block(picture: bool) -> HwpDocument {
+    let mut doc = fresh();
+    doc.insert_text_native(0, 0, 0, "첫").unwrap();
+    doc.split_paragraph_native(0, 0, 1, None).unwrap();
+    if picture {
+        doc.insert_picture_native(
+            0,
+            1,
+            0,
+            &[],
+            IMAGE,
+            3000,
+            3000,
+            1,
+            1,
+            "png",
+            "그림",
+            None,
+            None,
+        )
+        .unwrap();
+        doc.set_picture_properties_native(0, 1, 0, r#"{"hasCaption":true,"treatAsChar":true}"#)
+            .unwrap();
+    } else {
+        doc.create_table_ex_native(0, 1, 0, 1, 1, true, None, None)
+            .unwrap();
+        doc.set_table_properties_native(0, 1, 0, r#"{"hasCaption":true}"#)
+            .unwrap();
+    }
+    doc
+}
+
+fn copy_captioned_block(doc: &mut HwpDocument) -> Result<String, rhwp::error::HwpError> {
+    doc.apply_template_operation_json_native(&serde_json::json!({
+        "operation":{"action":"repeat_and_fill_paragraph_block",
+            "request":{"block":{"sectionIndex":0,"sourceStart":1,"sourceEnd":2,"insertBefore":1,"count":1},
+                       "bindings":[],"records":[{}]}}
+    }).to_string())
+}
+
+fn assert_painted_after_edit_and_save(doc: &HwpDocument, expected: &[u16]) {
+    assert_eq!(painted(doc), expected, "편집 직후");
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        assert_eq!(painted(&HwpDocument::from_bytes(&bytes).unwrap()), expected);
+    }
+}
+
+// 첫 개체는 캡션이 없어도 번호를 소비한다. 둘째 캡션의 표시 번호만 관찰한다.
+fn copy_first_without_caption(picture: bool) -> HwpDocument {
+    let mut doc = captioned_block(picture);
+    copy_captioned_block(&mut doc).unwrap();
+    if picture {
+        doc.set_picture_properties_native(0, 1, 0, r#"{"hasCaption":false,"treatAsChar":false}"#)
+            .unwrap();
+    } else {
+        doc.set_table_properties_native(0, 1, 0, r#"{"hasCaption":false}"#)
+            .unwrap();
+    }
+    doc.copy_control_native(0, 1, &[], 0).unwrap();
+    assert_eq!(painted(&doc), [2]);
+    doc
+}
+
+#[test]
+fn paste_into_cell_counts_nested_table_before_next_caption() {
+    for by_path in [false, true] {
+        let mut doc = copy_first_without_caption(false);
+        if by_path {
+            doc.paste_internal_in_cell_by_path_native(0, 1, &[(0, 0, 0)], 0)
+                .unwrap();
+        } else {
+            doc.paste_internal_in_cell_native(0, 1, 0, 0, 0, 0).unwrap();
+        }
+        assert_painted_after_edit_and_save(&doc, &[3]);
+        doc.delete_cell_table_control_by_path_native(
+            0,
+            1,
+            r#"[{"controlIndex":0,"cellIndex":0,"cellParaIndex":0}]"#,
+            0,
+        )
+        .unwrap();
+        assert_painted_after_edit_and_save(&doc, &[2]);
+    }
+}
+
+#[test]
+fn deleting_a_pasted_inline_table_selection_renumbers_the_next_caption() {
+    for in_cell in [false, true] {
+        let mut doc = copy_first_without_caption(false);
+        let path = [(0, 0, 0)];
+        if in_cell {
+            doc.paste_internal_in_cell_by_path_logical_native(0, 1, &path, 0)
+                .unwrap();
+        } else {
+            doc.paste_internal_logical_native(0, 0, 1).unwrap();
+        }
+        assert_eq!(painted(&doc), [3]);
+        // 본문 '첫' 뒤 또는 빈 셀 첫 자리에 붙인 표의 논리 한 칸만 고른다.
+        if in_cell {
+            doc.delete_range_in_cell_logical_by_path(0, 1, &path, 0, 0, 0, 1)
+                .unwrap();
+        } else {
+            doc.delete_range_logical_native(0, 0, 1, 0, 2).unwrap();
+        }
+        assert_eq!(doc.document().sections[0].paragraphs[0].text, "첫");
+        assert_painted_after_edit_and_save(&doc, &[2]);
+    }
+}
+
+fn first_cell_at_depth(depth: usize) -> (HwpDocument, Vec<(usize, usize, usize)>) {
+    let mut doc = copy_first_without_caption(false);
+    let path = vec![(0, 0, 0); depth];
+    for level in 1..depth {
+        doc.paste_internal_in_cell_by_path_logical_native(0, 1, &path[..level], 0)
+            .unwrap();
+    }
+    (doc, path)
+}
+
+#[test]
+fn deleting_text_around_a_pasted_table_in_a_cell_renumbers_the_next_caption() {
+    for depth in [1, 2] {
+        let (mut doc, path) = first_cell_at_depth(depth);
+        doc.insert_text_in_cell_by_path(0, 1, &path, 0, "앞뒤")
+            .unwrap();
+        doc.paste_internal_in_cell_by_path_logical_native(0, 1, &path, 1)
+            .unwrap();
+        assert_eq!(painted(&doc), [depth as u16 + 2]);
+        // 글자 자리로는 두 글자를 고르면 그 사이의 표도 함께 지워진다.
+        if depth == 1 {
+            doc.delete_range_native(0, 0, 0, 0, 2, Some((1, 0, 0)))
+                .unwrap();
+        } else {
+            doc.delete_range_in_cell_by_path(0, 1, &path, 0, 0, 0, 2)
+                .unwrap();
+        }
+        assert_painted_after_edit_and_save(&doc, &[depth as u16 + 1]);
+    }
+}
+
+#[test]
+fn deleting_a_row_or_column_with_a_pasted_table_renumbers_the_next_caption() {
+    for depth in [1, 2] {
+        for row in [true, false] {
+            let (mut doc, path) = first_cell_at_depth(depth);
+            doc.edit_table_lines_by_path(0, 1, &path, row, false, 0, true)
+                .unwrap();
+            doc.paste_internal_in_cell_by_path_logical_native(0, 1, &path, 0)
+                .unwrap();
+            assert_eq!(painted(&doc), [depth as u16 + 2]);
+            doc.edit_table_lines_by_path(0, 1, &path, row, true, 0, false)
+                .unwrap();
+            assert_painted_after_edit_and_save(&doc, &[depth as u16 + 1]);
+        }
+    }
+}
+
+#[test]
+fn deleting_a_row_reorders_captions_in_surviving_merged_and_lower_cells() {
+    fn numbers_by_column(doc: &HwpDocument, left_row: u16) -> [u16; 2] {
+        let Control::Table(outer) = &doc.document().sections[0].paragraphs[1].controls[0] else {
+            panic!("바깥 표 없음")
+        };
+        [(left_row, 0), (0, 1)].map(|(row, col)| {
+            let cell = outer.cell_at(row, col).unwrap();
+            let Control::Table(inner) = &cell.paragraphs[0].controls[0] else {
+                panic!("안쪽 표 없음")
+            };
+            let Control::AutoNumber(number) =
+                &inner.caption.as_ref().unwrap().paragraphs[0].controls[0]
+            else {
+                panic!("캡션 번호 없음")
+            };
+            number.assigned_number
+        })
+    }
+
+    let mut doc = copy_first_without_caption(false);
+    doc.insert_table_row_native(0, 1, 0, 0, true).unwrap();
+    doc.insert_table_column_native(0, 1, 0, 0, true).unwrap();
+    doc.merge_table_cells_native(0, 1, 0, 0, 1, 1, 1).unwrap();
+    doc.copy_control_native(0, 2, &[], 0).unwrap();
+    // 오른쪽 병합 셀과 왼쪽 아래 셀에 각각 표를 붙인다. 지울 왼쪽 위 셀은 비어 있다.
+    for cell in [1, 2] {
+        doc.paste_internal_in_cell_by_path_logical_native(0, 1, &[(0, cell, 0)], 0)
+            .unwrap();
+    }
+    assert_eq!(numbers_by_column(&doc, 1), [3, 2]);
+    doc.delete_table_row_native(0, 1, 0, 0).unwrap();
+    assert_eq!(numbers_by_column(&doc, 0), [2, 3]);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = HwpDocument::from_bytes(&bytes).unwrap();
+        assert_eq!(numbers_by_column(&reopened, 0), [2, 3]);
+    }
+}
+
+fn paste_into_header_or_footer(doc: &mut HwpDocument, header: bool) {
+    let created: serde_json::Value =
+        serde_json::from_str(&doc.create_header_footer_native(0, header, 0).unwrap()).unwrap();
+    let control = created["controlIndex"].as_u64().unwrap() as usize;
+    doc.paste_internal_in_cell_by_path_logical_native(0, 0, &[(control, 0, 0)], 0)
+        .unwrap();
+}
+
+#[test]
+fn footer_table_edits_refresh_the_independent_body_number_and_its_caption() {
+    fn check(doc: &HwpDocument, expected: u16) {
+        assert_eq!(painted(doc), [expected]);
+        let text = (0..doc.page_count())
+            .map(|page| doc.extract_page_text_native(page).unwrap())
+            .collect::<String>();
+        assert!(
+            text.split_whitespace()
+                .collect::<String>()
+                .contains(&format!("값{expected}")),
+            "본문 독립 표 번호가 캡션과 다릅니다. {text}"
+        );
+    }
+
+    fn check_after_edit(doc: &HwpDocument, expected: u16) {
+        check(doc, expected);
+        let Control::AutoNumber(number) = &doc.document().sections[0].paragraphs[3].controls[0]
+        else {
+            panic!("자동 번호 없음")
+        };
+        assert_eq!(number.number, 73, "원본 저장 번호를 바꾸지 않는다");
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&HwpDocument::from_bytes(&bytes).unwrap(), expected);
+        }
+    }
+
+    let mut doc = copy_first_without_caption(false);
+    // 표 뒤에 같은 종류의 독립 번호를 둔다. 번호 필드 자신은 순번을 소비하지 않는다.
+    let mut input = doc.document().clone();
+    let paras = &mut input.sections[0].paragraphs;
+    let Control::Table(table) = &paras[2].controls[0] else {
+        panic!("표 없음")
+    };
+    let mut field = table.caption.as_ref().unwrap().paragraphs[0].clone();
+    field.text = field.text.replacen('표', "값", 1);
+    let Control::AutoNumber(number) = &mut field.controls[0] else {
+        panic!("자동 번호 없음")
+    };
+    number.number = 73;
+    paras.push(field);
+    doc.set_document(input);
+    doc.copy_control_native(0, 1, &[], 0).unwrap();
+    check(&doc, 2);
+    paste_into_header_or_footer(&mut doc, false);
+    check_after_edit(&doc, 3);
+    doc.delete_header_footer_native(0, false, 0).unwrap();
+    check_after_edit(&doc, 2);
+}
+
+#[test]
+fn erasing_header_or_footer_codes_renumbers_the_body_table_before_save() {
+    for (header, kind) in [(true, "머리말"), (false, "꼬리말")] {
+        let mut doc = captioned_block(false);
+        // 머리말·꼬리말에 붙일 복사본은 번호만 차지하고, 본문 표에만 캡션을 보인다.
+        doc.set_table_properties_native(0, 1, 0, r#"{"hasCaption":false}"#)
+            .unwrap();
+        doc.copy_control_native(0, 1, &[], 0).unwrap();
+        doc.set_table_properties_native(0, 1, 0, r#"{"hasCaption":true}"#)
+            .unwrap();
+        paste_into_header_or_footer(&mut doc, header);
+        assert_painted_after_edit_and_save(&doc, &[2]);
+        let kinds = [kind.to_string()];
+        let removed = if header {
+            doc.erase_control_codes_native(&kinds, Some(&[0]))
+        } else {
+            doc.erase_control_codes_deep_native(&kinds, &[0])
+        };
+        assert_eq!(removed.unwrap(), 1);
+        assert_painted_after_edit_and_save(&doc, &[1]);
+    }
+}
+
+#[test]
+fn erasing_restart_and_table_codes_updates_the_current_and_following_sections() {
+    use rhwp::model::control::AutoNumberType;
+    let mut doc = captioned_block(false);
+    copy_captioned_block(&mut doc).unwrap();
+    copy_captioned_block(&mut doc).unwrap();
+    // 첫 구역의 표 2개에 이어 둘째 구역의 표도 같은 번호를 이어 받는다.
+    doc.split_section_native(0, 3, 0).unwrap();
+    doc.insert_new_number_of_kind_native(0, 0, 1, 7, AutoNumberType::Table)
+        .unwrap();
+    assert_eq!(painted(&doc), [7, 8, 9]);
+
+    let removed = doc.erase_control_codes_native(&["새 표 번호".into()], None);
+    assert_eq!(removed.unwrap(), 1);
+    assert_painted_after_edit_and_save(&doc, &[1, 2, 3]);
+
+    let removed = doc.erase_control_codes_deep_native(&["표".into()], &[0]);
+    assert_eq!(removed.unwrap(), 1);
+    assert_painted_after_edit_and_save(&doc, &[1, 2]);
+}
+
+#[test]
+fn replacing_or_removing_header_table_restores_following_caption_number() {
+    for (header, template) in [
+        (true, Some(0)),
+        (false, Some(2)),
+        (true, None),
+        (false, None),
+    ] {
+        let mut doc = copy_first_without_caption(false);
+        paste_into_header_or_footer(&mut doc, header);
+        assert_painted_after_edit_and_save(&doc, &[3]);
+        if let Some(id) = template {
+            doc.apply_hf_template_native(0, header, 0, id).unwrap();
+        } else if header {
+            doc.replace_range_in_header_footer_native(0, header, 0, 0, 0, 0, 1, "글")
+                .unwrap();
+        } else {
+            doc.delete_header_footer_native(0, header, 0).unwrap();
+        }
+        assert_painted_after_edit_and_save(&doc, &[2]);
+    }
+}
+
+#[test]
+fn pasting_only_a_number_restart_updates_the_following_table() {
+    use rhwp::model::control::AutoNumberType;
+    let mut doc = fresh();
+    doc.insert_text_native(0, 0, 0, "앞뒤가나").unwrap();
+    for _ in 0..2 {
+        doc.split_paragraph_native(0, 0, 2, None).unwrap();
+    }
+    doc.create_table_ex_native(0, 1, 0, 1, 1, true, None, None)
+        .unwrap();
+    doc.set_table_properties_native(0, 1, 0, r#"{"hasCaption":true}"#)
+        .unwrap();
+    doc.insert_new_number_of_kind_native(0, 2, 1, 7, AutoNumberType::Table)
+        .unwrap();
+    assert_eq!(painted(&doc), [1]);
+    doc.copy_selection_native(0, 2, 0, 2, 2).unwrap();
+    doc.paste_internal_logical_native(0, 0, 1).unwrap();
+    assert_painted_after_edit_and_save(&doc, &[7]);
+}
+
+#[test]
+fn pasting_floating_picture_counts_it_before_next_caption() {
+    for in_place in [false, true] {
+        let mut doc = copy_first_without_caption(true);
+        let result = if in_place {
+            doc.paste_control_in_place_native(0, 0, 1)
+        } else {
+            doc.paste_control_native(0, 0, 1)
+        }
+        .unwrap();
+        let inserted: serde_json::Value = serde_json::from_str(&result).unwrap();
+        assert_painted_after_edit_and_save(&doc, &[3]);
+        doc.delete_picture_control_native(
+            0,
+            inserted["paraIdx"].as_u64().unwrap() as usize,
+            inserted["controlIdx"].as_u64().unwrap() as usize,
+        )
+        .unwrap();
+        assert_painted_after_edit_and_save(&doc, &[2]);
+    }
+}
+
+#[test]
+fn clipboard_renumbers_pasted_table_and_picture_before_save() {
+    for picture in [false, true] {
+        let mut doc = captioned_block(picture);
+        assert_eq!(painted(&doc), [1]);
+        doc.copy_selection_native(0, 0, 1, 1, 0).unwrap();
+        doc.paste_internal_native(0, 0, 1).unwrap();
+        assert_painted_after_edit_and_save(&doc, &[1, 2]);
+    }
+}
+
+#[test]
+fn repeat_captioned_table_and_picture_renumbers_the_following_object() {
+    for picture in [false, true] {
+        let mut doc = captioned_block(picture);
+        assert_eq!(painted(&doc), [1]);
+        copy_captioned_block(&mut doc).unwrap();
+        assert_painted_after_edit_and_save(&doc, &[1, 2]);
+        if picture {
+            doc.delete_picture_control_native(0, 1, 0).unwrap();
+        } else {
+            doc.delete_table_control_native(0, 1, 0).unwrap();
+        }
+        assert_painted_after_edit_and_save(&doc, &[1]);
+    }
+}
+
+#[test]
+fn repeat_keeps_rejecting_a_caption_number_for_a_different_owner() {
+    use rhwp::model::control::AutoNumberType;
+    let mut doc = captioned_block(false);
+    let Control::Table(table) = &mut doc.document_mut().sections[0].paragraphs[1].controls[0]
+    else {
+        panic!("표 없음")
+    };
+    let Control::AutoNumber(number) =
+        &mut table.caption.as_mut().unwrap().paragraphs[0].controls[0]
+    else {
+        panic!("캡션 번호 없음")
+    };
+    number.number_type = AutoNumberType::Picture;
+    let count = doc.document().sections[0].paragraphs.len();
+    assert!(copy_captioned_block(&mut doc)
+        .unwrap_err()
+        .to_string()
+        .contains("AutoNumber"));
+    assert_eq!(doc.document().sections[0].paragraphs.len(), count);
+}
+
 fn exercise(picture: bool) {
     let mut doc = fresh();
     if picture {
-        // 독립 Print 생산 입력과 같은 1px 투명 원본. 번호 검사는 그림 픽셀에 의존하지 않는다.
-        let image: Vec<u8> = vec![
-            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52,
-            0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1F, 0x15, 0xC4, 0x89, 0, 0, 0, 0x0A, 0x49,
-            0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0, 1, 0, 0, 0, 5, 0, 1, 0x0D, 0x0A, 0x2D, 0xB4, 0,
-            0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-        ];
         for i in 0..3 {
             doc.insert_picture_native(
                 0,
                 0,
                 0,
                 &[],
-                &image,
+                IMAGE,
                 5000,
                 5000,
                 1,

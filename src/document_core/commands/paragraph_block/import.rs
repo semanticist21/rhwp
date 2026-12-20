@@ -380,8 +380,8 @@ impl DocumentCore {
         )?;
         let original = &source.sections[request.source_section].paragraphs
             [request.source_start..request.source_end];
-        let paths =
-            validation::paths(original, &source_request).map_err(|e| invalid(e.to_string()))?;
+        let paths = validation::paths(original, &source_request, validation::Purpose::Import)
+            .map_err(|e| invalid(e.to_string()))?;
         let mut allocator = Allocator {
             used: used_instance_ids(&self.document),
             next: 1,
@@ -458,8 +458,12 @@ impl DocumentCore {
             count: request.count,
             limits: request.limits.block,
         };
-        let budget = validation::validate_document_block(source, &source_request)
-            .map_err(|error| invalid(format!("source: {error}")))?;
+        let budget = validation::validate_document_block(
+            source,
+            &source_request,
+            validation::Purpose::Import,
+        )
+        .map_err(|error| invalid(format!("source: {error}")))?;
         let inserted_end = request
             .insert_before
             .checked_add(budget.added_paragraphs)

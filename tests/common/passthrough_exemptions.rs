@@ -512,6 +512,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     // ── 세션/캐시 상태만 변경 (문서 IR 비변경) ──────────────────────────────
     (
         "mod.rs",
+        "set_header_footer_edit_page_native",
+        Exempt::SessionState,
+        "편집 중인 쪽 번호만 바꾼다. 문서 원본과 조판 결과는 바꾸지 않는다.",
+    ),
+    (
+        "mod.rs",
         "set_dpi",
         Exempt::SessionState,
         "렌더 DPI·해소 스타일·페이지네이션만 갱신. 문서 IR 무변경.",
@@ -1184,8 +1190,14 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "queries/bookmark_query.rs",
         "add_bookmark_at_native",
-        Exempt::DelegatesTo("bookmark_edited"),
-        "보통 책갈피를 넣은 뒤 주소 공통 후처리에 맡긴다. 그 helper가 구역 raw_stream을 비우고 다시 조판한다(바탕쪽은 구역 정의도 옮긴다).",
+        Exempt::DelegatesTo("insert_point_at"),
+        "글자 자리에 점 책갈피를 넣는다. insert_point_at이 bookmark_edited를 호출해 구역의 원본 스트림을 비운다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "add_bookmark_at_logical_native",
+        Exempt::DelegatesTo("insert_point_at"),
+        "개체 순서를 반영한 점 책갈피도 insert_point_at에서 넣고 bookmark_edited로 원본 스트림을 비운다.",
     ),
     (
         "queries/bookmark_query.rs",

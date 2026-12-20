@@ -598,6 +598,7 @@ impl DocumentCore {
             picture_transform_store: Vec::new(),
             next_picture_transform_id: 0,
             hidden_header_footer: std::collections::HashSet::new(),
+            header_footer_edit_page: None,
             file_name: String::new(),
             active_field: None,
             para_offset: Vec::new(),
