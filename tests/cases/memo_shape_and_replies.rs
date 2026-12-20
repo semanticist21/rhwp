@@ -186,6 +186,30 @@ fn hancom_replies_survive_both_formats() {
 }
 
 #[test]
+fn hwpx_keeps_each_memo_number_as_the_field_order_for_hancom() {
+    use std::io::Read;
+
+    for bytes in [REPLY_HWP, REPLY_HWPX] {
+        let core = DocumentCore::from_bytes(bytes).unwrap();
+        let out = core.export_hwpx_native().unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("Contents/section0.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let orders: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name("fieldBegin") && n.attribute("type") == Some("MEMO"))
+            .map(|n| n.attribute("zorder").expect("메모와 댓글의 순번"))
+            .collect();
+        // 첫 메모의 둘째 댓글은 맨 나중에 달았다. XML에 나타나는 차례와 다르다.
+        assert_eq!(orders, ["1", "2", "5", "3", "4"]);
+    }
+}
+
+#[test]
 fn reply_shares_the_anchor_and_goes_with_its_parent() {
     let mut core = DocumentCore::from_bytes(REPLY_HWPX).unwrap();
     // 댓글의 댓글은 맨 위 메모의 댓글이 된다.

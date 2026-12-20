@@ -41,8 +41,13 @@ pub fn field_begin_open_tag(field: &Field) -> String {
     let name = xml_escape_attr(field.ctrl_data_name.as_deref().unwrap_or(""));
     // [#task-m100] 원본 `fieldid` 속성 보존 — id 와 별개 값일 수 있어(#1512) 생략하면
     // 왕복 시 영구 손실된다. 없으면(None) 속성 자체를 생략(#1391 자기닫힘 태그 호환).
-    // 교정 부호의 순번. 빠지면 한컴이 자리 바꿈표와 나눔표를 잇지 못해 가로선을 그리지 않는다.
     let zorder = match field.memo_index {
+        // 한컴 12.30은 메모와 댓글에 순번이 없으면 다시 저장할 때 범위 끝을 지운다.
+        _ if field.is_memo() => {
+            let number = crate::document_core::queries::memo_query::memo_number(field);
+            format!(r#" zorder="{number}""#)
+        }
+        // 교정 부호의 순번이 빠지면 한컴이 자리 바꿈표와 나눔표를 잇지 못한다.
         _ if !field.is_numbered_proof_mark() => String::new(),
         0 => r#" zorder="-1""#.to_string(),
         order => format!(r#" zorder="{order}""#),
