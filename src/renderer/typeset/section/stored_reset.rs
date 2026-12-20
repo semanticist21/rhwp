@@ -324,6 +324,38 @@ impl TypesetEngine {
                         styles,
                         self.dpi,
                     );
+                // 앞 문단 편집으로 글자처럼 취급한 표가 통째로 다음 쪽으로 넘어가면
+                // 첫 줄의 저장 위치는 0이 아니라 문단 위 간격이다. 표 한 줄의 바깥 높이와
+                // 간격을 합쳐 새 쪽에는 들어가고 앞 쪽에는 안 들어갈 때만 경계로 본다.
+                let inline_table_margin_restart = st.col_count == 1
+                    && !profile.session_edited()
+                    && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
+                    && cv > 0
+                    && cv < prev_vpos_end
+                    && para.column_type == ColumnBreakType::None
+                    && !para.stored_text_partition_is_dirty()
+                    && !para.cell_format_vpos_dirty
+                    && !para_has_visible_text(para)
+                    && prev_para.controls.is_empty()
+                    && para_style.is_some_and(|style| {
+                        (style.spacing_before - hwpunit_to_px(cv, self.dpi)).abs()
+                            <= hwpunit_to_px(1, self.dpi)
+                    })
+                    && matches!((para.controls.as_slice(), para.line_segs.as_slice()),
+                        ([Control::Table(table)], [line])
+                        if table.common.treat_as_char && table.caption.is_none()
+                            && table.common.height > 0
+                            && i64::from(line.line_height) == i64::from(table.common.height)
+                                + i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom)
+                            && hwpunit_to_px(cv.saturating_add(line.line_height), self.dpi)
+                                <= st.layout.body_area.height)
+                    && native_near_top_reset_exceeds_remaining(
+                        para,
+                        cv,
+                        st.current_height,
+                        st.available_height(),
+                        self.dpi,
+                    );
                 let source_margin_restart = st.col_count == 1
                     && !profile.session_edited()
                     && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
@@ -426,6 +458,7 @@ impl TypesetEngine {
                         || native_inline_shape_reset
                         || stored_top_collision_reset
                         || source_margin_restart
+                        || inline_table_margin_restart
                         || inline_frame_page_restart
                         || stored_picture_group_reset
                         || coanchored_host_reset
