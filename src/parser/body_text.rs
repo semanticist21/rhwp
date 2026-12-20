@@ -725,6 +725,9 @@ fn parse_captured_history(
     use super::tracked_viewtext::Cap;
     use crate::model::track_change::{ParagraphTracking, TrackedAt, TrackedItem};
     let mut tracking = ParagraphTracking::default();
+    // 링크 양쪽 표지만 숨기면 두 조각 사이에 표시 글이 남는다. 숨긴 끝 표지도
+    // 시작과 이어 둬야 다시 저장할 때 여덟 칸이 빠져 뒤 글까지 삭제되지 않는다.
+    let mut hidden_fields = Vec::new();
     for c in super::tracked_viewtext::decode_capture(data)? {
         let item = match c.cap {
             Cap::Begin { kind, change } => TrackedItem::Begin {
@@ -746,6 +749,10 @@ fn parse_captured_history(
                 let records = Record::read_all(&bytes)
                     .map_err(|e| BodyTextError::RecordError(e.to_string()))?;
                 let mut fragment = parse_paragraph(&records)?;
+                link_orphan_field_ends_with(
+                    std::slice::from_mut(&mut fragment),
+                    &mut hidden_fields,
+                );
                 crate::model::track_change::lift_tracking_tags(&mut fragment);
                 TrackedItem::Hidden(Box::new(fragment))
             }

@@ -13,6 +13,7 @@ use crate::model::hyperlink::{
     LINK_TARGET_TABLE,
 };
 use crate::model::paragraph::{FieldRange, Paragraph};
+use crate::model::style::CharShapeMods;
 use crate::parser::tags;
 
 /// 문단 주소. 빈 cell_path는 본문이며 각 경로 항목은 (컨트롤, 셀, 내부 문단)이다.
@@ -300,22 +301,6 @@ impl DocumentCore {
         self.insert_prepared_link(target, start, end, link)
     }
 
-    fn insert_prepared_link(
-        &mut self,
-        target: &HyperlinkTarget,
-        start: usize,
-        end: usize,
-        link: PreparedLink<'_>,
-    ) -> Result<u32, HwpError> {
-        let field_id = self.insert_hyperlink_command(target, start, end, link.command)?;
-        if let Some((kind, at, id)) = link.assign {
-            self.set_link_object_id(kind, at, id)?;
-        }
-        Ok(field_id)
-    }
-
-    /// 선택한 표시 문자열에 웹 링크를 붙인다. 텍스트·글자 서식은 보존한다.
-    /// 한쪽 끝만 걸친 필드와 빈 범위는 오류다. 다른 필드 안이나 필드를 감싼 범위는 받는다. 무선택 삽입은 host가 텍스트 삽입과 함께 한 snapshot으로 묶는다.
     pub fn insert_hyperlink_native(
         &mut self,
         target: &HyperlinkTarget,
@@ -610,6 +595,25 @@ impl DocumentCore {
         end: usize,
         command: String,
     ) -> Result<u32, HwpError> {
+        self.insert_prepared_link(
+            target,
+            start,
+            end,
+            PreparedLink {
+                command,
+                assign: None,
+            },
+        )
+    }
+
+    fn insert_prepared_link(
+        &mut self,
+        target: &HyperlinkTarget,
+        start: usize,
+        end: usize,
+        link: PreparedLink<'_>,
+    ) -> Result<u32, HwpError> {
+        let PreparedLink { command, assign } = link;
         self.validate_hyperlink_paragraph(target, start, end)?;
         let mut candidate = self.hyperlink_paragraph(target)?.clone();
         let len = candidate.text.chars().count();
@@ -720,6 +724,23 @@ impl DocumentCore {
             );
         }
         self.commit_hyperlink_paragraph(target, candidate, field_id)?;
+        if let Some((kind, at, id)) = assign {
+            // 시작 필드를 끼운 문단에서만 뒤쪽 개체나 하위 경로의 첫 개체 번호가 밀린다.
+            let mut at = at.clone();
+            if at.section == target.section
+                && at.para == target.para
+                && at.cell_path.starts_with(&target.cell_path)
+            {
+                let shifted = match at.cell_path.get_mut(target.cell_path.len()) {
+                    Some(step) => Some(&mut step.0),
+                    None => at.control.as_mut(),
+                };
+                if let Some(index) = shifted.filter(|index| **index >= insert_idx) {
+                    *index += 1;
+                }
+            }
+            self.set_link_object_id(kind, &at, id)?;
+        }
         Ok(field_id)
     }
 
@@ -1045,14 +1066,10 @@ impl DocumentCore {
             positions.remove(ctrl_idx);
             positions
         });
-        let formats = match &candidate.controls[ctrl_idx] {
-            Control::Field(f) if restore_format => f
-                .hyperlink_format
-                .as_ref()
-                .filter(|f| f.valid_for(range.end_char_idx - range.start_char_idx))
-                .map(|f| f.edits(range.start_char_idx))
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let formats = if restore_format {
+            original_link_formats(&candidate, &range)
+        } else {
+            Vec::new()
         };
         let (start_raw, end_raw) = match edit.picture_marker_ends {
             Some(ends) => ends,
@@ -1086,6 +1103,17 @@ impl DocumentCore {
             self.check_link_positions("remove", target, &candidate, &expected, None);
         }
         candidate.forget_para_text_if_emptied();
+        self.restore_link_format(&mut candidate, formats)?;
+        self.rebuild_resolved_styles();
+        self.commit_hyperlink_paragraph(target, candidate, field_id)?;
+        Ok(())
+    }
+
+    fn restore_link_format(
+        &mut self,
+        candidate: &mut Paragraph,
+        formats: Vec<(usize, usize, CharShapeMods)>,
+    ) -> Result<(), HwpError> {
         for (start, end, mods) in formats {
             let ids = self
                 .document
@@ -1096,8 +1124,38 @@ impl DocumentCore {
                     .ok_or_else(|| invalid("원래 링크 글자 모양을 복원할 수 없습니다"))
             })?;
         }
+        Ok(())
+    }
+
+    /// 셀에서 링크 한쪽과 인라인 개체를 함께 지울 때는 선택 밖의 그림도 링크 안에 남아 있을 수 있다.
+    /// 먼저 실제 필드 부호만 걷고 범위 삭제가 고른 개체만 지운다.
+    pub(super) fn unwrap_cell_links_for_edit(
+        &mut self,
+        target: &HyperlinkTarget,
+        candidate: &mut Paragraph,
+        ids: &[u32],
+    ) -> Result<(), HwpError> {
+        validate_link_ranges(candidate)?;
+        for &id in ids {
+            let (range, control) = find_link(candidate, id)?;
+            let formats = original_link_formats(candidate, &candidate.field_ranges[range]);
+            let mut positions = candidate.control_text_positions();
+            positions.remove(control);
+            if !candidate.unwrap_field_control(control) {
+                return Err(invalid("링크의 시작과 끝을 찾을 수 없습니다"));
+            }
+            self.check_link_positions("erase", target, candidate, &positions, None);
+            self.restore_link_format(candidate, formats)?;
+        }
+        for &field_id in ids {
+            self.event_log.push(DocumentEvent::HyperlinkChanged {
+                section: target.section,
+                para: target.para,
+                cell_path: target.cell_path.clone(),
+                field_id,
+            });
+        }
         self.rebuild_resolved_styles();
-        self.commit_hyperlink_paragraph(target, candidate, field_id)?;
         Ok(())
     }
 
@@ -1242,14 +1300,7 @@ impl DocumentCore {
         end: usize,
     ) -> Result<(), HwpError> {
         let p = self.hyperlink_paragraph(target)?;
-        if p.field_ranges.iter().any(|r| {
-            r.start_char_idx > r.end_char_idx
-                || r.end_char_idx > p.text.chars().count()
-                || r.control_idx >= p.controls.len()
-        }) || p.char_offsets.len() != p.text.chars().count()
-        {
-            return Err(invalid("필드 범위가 문단과 일치하지 않습니다"));
-        }
+        validate_link_ranges(p)?;
         // 각주·개체·여러 문단 필드가 함께 있어도 링크를 편집한다. 그림은 링크 밖에
         // 남길 수 있는지 확인하고, 경계에 걸린 그림의 저장 순서는 따로 검사한다.
         if p.controls.iter().any(|c| matches!(c, Control::Picture(_))) {
@@ -1524,6 +1575,55 @@ fn collect_hyperlink_targets(
 
 fn invalid(message: &str) -> HwpError {
     HwpError::InvalidField(message.into())
+}
+
+fn validate_link_ranges(p: &Paragraph) -> Result<(), HwpError> {
+    let len = p.text.chars().count();
+    if p.field_ranges.iter().any(|r| {
+        r.start_char_idx > r.end_char_idx
+            || r.end_char_idx > len
+            || r.control_idx >= p.controls.len()
+    }) || p.char_offsets.len() != len
+    {
+        return Err(invalid("필드 범위가 문단과 일치하지 않습니다"));
+    }
+    Ok(())
+}
+
+fn original_link_formats(p: &Paragraph, range: &FieldRange) -> Vec<(usize, usize, CharShapeMods)> {
+    match &p.controls[range.control_idx] {
+        Control::Field(f) => f
+            .hyperlink_format
+            .as_ref()
+            .filter(|f| f.valid_for(range.end_char_idx - range.start_char_idx))
+            .map(|f| f.edits(range.start_char_idx))
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+pub(super) fn crossed_cell_links(p: &Paragraph, start: usize, end: usize) -> Vec<u32> {
+    use super::helpers::{logical_objects_at, text_to_logical_offset};
+    p.field_ranges
+        .iter()
+        .filter_map(|range| {
+            let Control::Field(field) = p.controls.get(range.control_idx)? else {
+                return None;
+            };
+            if field.field_type != FieldType::Hyperlink
+                || range.start_char_idx >= range.end_char_idx
+                || range.end_char_idx > p.char_offsets.len()
+            {
+                return None;
+            }
+            // 시작 글자 앞의 개체와 끝 글자 뒤의 개체는 링크 바깥이다.
+            let from = text_to_logical_offset(p, range.start_char_idx)
+                + logical_objects_at(p, range.start_char_idx);
+            let to = text_to_logical_offset(p, range.end_char_idx);
+            ((start < from && from < end && end <= to) || (from <= start && start < to && to < end))
+                .then_some(field.field_id)
+        })
+        .collect()
 }
 
 fn find_link(p: &Paragraph, id: u32) -> Result<(usize, usize), HwpError> {

@@ -816,7 +816,15 @@ pub(super) fn try_place_empty_para_float_table(
                     if *para_index == para_idx && *control_index == index)
             })
     });
-    if all_floats_placed && para.line_segs.iter().all(super::is_synthetic_line_seg) {
+    // 위아래로 옮기지 않은 표 하나가 문단을 차지하면 표 아래에 따로 그릴 줄이
+    // 없을 수 있다. 조판용 합성 줄을 가진 HWP와 그 줄을 생략한 HWPX를 같이 잰다.
+    if all_floats_placed
+        && para.line_segs.iter().all(super::is_synthetic_line_seg)
+        && (table.common.vertical_offset != 0
+            || crate::renderer::reflow_float_host_line::trailing_advance(
+                para, table, composed, styles, dpi,
+            ) != Some(0.0))
+    {
         if let Some(line) = para.line_segs.first() {
             let advance = crate::renderer::hwpunit_to_px(
                 line.line_height.saturating_add(line.line_spacing),

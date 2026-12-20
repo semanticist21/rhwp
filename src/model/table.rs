@@ -10,6 +10,8 @@ mod contradictory_grid;
 mod inline_grid;
 #[path = "table/row_frames.rs"]
 mod row_frames;
+#[path = "table/stale_width.rs"]
+mod stale_width;
 
 #[path = "table_equal_size.rs"]
 mod equal_size;
@@ -916,6 +918,22 @@ impl Table {
 
         // 실제 모델을 복구하므로 글줄 재조판 뒤에도 폭이 되돌아가지 않는다.
         // 내보내기도 같은 물리 폭과 기존 텍스트 영역 폭의 상대 차이를 보존한다.
+        // 부분 블록의 너비를 맞추면 한컴은 블록 밖 칸의 원래 선언을 두고 저장 줄만 공통 격자에 맞춘다.
+        // 같은 물리 폭을 격자에서 이미 얻는 표는 다시 열 때 그 칸의 선언까지 바꾸지 않는다.
+        if self
+            .contradictory_column_boundaries_hu()
+            .is_some_and(|bounds| {
+                self.cells.iter().zip(&widths).all(|(cell, &width)| {
+                    let start = usize::from(cell.col);
+                    let end = start + usize::from(cell.col_span);
+                    let physical = bounds[end] - bounds[start] - i64::from(self.cell_spacing);
+                    physical.abs_diff(i64::from(width)) <= tolerance
+                })
+            })
+        {
+            return;
+        }
+
         for (cell, width) in self.cells.iter_mut().zip(widths) {
             let delta = i64::from(width) - i64::from(cell.width);
             if delta > 0 {
@@ -1115,9 +1133,18 @@ impl Table {
         &self,
         storage: &S,
     ) -> Result<std::collections::BTreeSet<u16>, S::Error> {
-        let tolerance =
-            (u64::from(self.common.width) / 100).max(usize::from(self.col_count).max(1) as u64);
-        self.declared_width_rows_exceeding_with_storage(tolerance, storage)
+        let tolerance = self.declared_width_tolerance_hu();
+        let invalid = self.declared_width_rows_exceeding_with_storage(tolerance, storage)?;
+        // 닫는 행들이 서로 같은 폭으로 개체 폭을 넘으면 낡은 쪽은 개체 폭이다(stale_width).
+        if self.exceeding_rows_outvote_declared_width_with_storage(&invalid, storage)? {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        Ok(invalid)
+    }
+
+    /// 닫는 행의 칸 폭 합이 개체 폭을 넘어도 같은 폭으로 보는 한도.
+    fn declared_width_tolerance_hu(&self) -> u64 {
+        (u64::from(self.common.width) / 100).max(usize::from(self.col_count).max(1) as u64)
     }
 
     pub(crate) fn declared_width_rows_exceeding_with_storage<S: crate::storage::Storage>(

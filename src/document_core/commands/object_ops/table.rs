@@ -59,7 +59,9 @@ fn find_table_cells(
         return false;
     }
     if let RenderNodeType::Table(ref tn) = node.node_type {
-        if tn.section_index == Some(sec)
+        // 중첩 표의 문단·개체 번호는 그 안에서 다시 매긴다. 본문 표와 번호가 같아도 제외한다.
+        if tn.cell_context.is_none()
+            && tn.section_index == Some(sec)
             && tn.para_index == Some(ppi)
             && tn.control_index == Some(ci)
         {
@@ -77,6 +79,7 @@ fn find_table_cells(
             }
             return true; // 찾음
         }
+        return false;
     }
     for child in &node.children {
         if find_table_cells(child, sec, ppi, ci, page_idx, result) {

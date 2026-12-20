@@ -4249,14 +4249,8 @@ impl DocumentCore {
 
         // HWPX: common 필드에서 직접 읽기. HWP: attr 비트 연산 (common에도 동일하게 파싱됨)
         let treat_as_char = table.common.treat_as_char;
-        let text_wrap = match table.common.text_wrap {
-            crate::model::shape::TextWrap::Square => "Square",
-            crate::model::shape::TextWrap::Tight => "Square",
-            crate::model::shape::TextWrap::Through => "Square",
-            crate::model::shape::TextWrap::TopAndBottom => "TopAndBottom",
-            crate::model::shape::TextWrap::BehindText => "BehindText",
-            crate::model::shape::TextWrap::InFrontOfText => "InFrontOfText",
-        };
+        // HWPX의 Tight·Through도 그림·도형처럼 원래 값으로 읽어야 어울림으로 바꾸는 편집을 구별한다.
+        let text_wrap = Self::wrap_name(table.common.text_wrap);
         let vert_rel_to = match table.common.vert_rel_to {
             crate::model::shape::VertRelTo::Paper => "Paper",
             crate::model::shape::VertRelTo::Page => "Page",
@@ -4450,21 +4444,19 @@ impl DocumentCore {
 
         // 위치 속성: attr 비트 필드
         if let Some(v) = json_str(json, "textWrap") {
-            let bits: u32 = match v.as_str() {
-                "Square" => 0,
-                "TopAndBottom" => 1,
-                "BehindText" => 2,
-                "InFrontOfText" => 3,
-                _ => 0,
+            use crate::model::shape::TextWrap;
+            // HWP는 세 가지 어울림을 같은 비트로 저장하지만 HWPX에는 고른 값을 그대로 쓴다.
+            let (bits, wrap) = match v.as_str() {
+                "Tight" => (0, TextWrap::Tight),
+                "Through" => (0, TextWrap::Through),
+                "TopAndBottom" => (1, TextWrap::TopAndBottom),
+                "BehindText" => (2, TextWrap::BehindText),
+                "InFrontOfText" => (3, TextWrap::InFrontOfText),
+                _ => (0, TextWrap::Square),
             };
             table.attr = (table.attr & !(0x07 << 21)) | (bits << 21);
             touched_attr |= 0x07 << 21;
-            table.common.text_wrap = match bits {
-                1 => crate::model::shape::TextWrap::TopAndBottom,
-                2 => crate::model::shape::TextWrap::BehindText,
-                3 => crate::model::shape::TextWrap::InFrontOfText,
-                _ => crate::model::shape::TextWrap::Square,
-            };
+            table.common.text_wrap = wrap;
         }
         if let Some(v) = json_str(json, "vertRelTo") {
             let bits: u32 = match v.as_str() {
@@ -6063,6 +6055,284 @@ mod tests {
     use crate::parser::control::parse_common_obj_attr;
 
     #[test]
+    fn equalize_preserves_close_row_boundaries_across_cell_spacing() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::{Cell, CellSizeAxis, Table};
+
+        let core = DocumentCore::new_empty();
+        // 한컴 12.30에서 마지막 줄만 맞춘 결과. 나머지 줄은 열 경계와 각 칸의 선언 너비를 유지한다.
+        for (first, outer, size) in [
+            (&[12100u32, 11800][..], 25500, 0),
+            (&[12100, 11798], 25551, 12151),
+            (&[12000, 11850], 25375, 12075),
+            (&[12000, 11798], 25402, 12101),
+            (&[12000, 11600], 25600, 12200),
+            (&[12000, 11200], 26000, 12400),
+            (&[12000, 12025, 12050, 11700], 25550, 12175),
+            (&[12000, 12051, 12102, 11700], 25603, 12201),
+            (&[12000, 13250, 14500, 11700], 28000, 13400),
+            (&[12000, 12025, 12050, 12300], 25500, 12150),
+        ] {
+            let mut table = Table {
+                row_count: first.len() as u16,
+                col_count: 2,
+                cell_spacing: 400,
+                ..Table::default()
+            };
+            table.common.width = 25200;
+            for (row, &a) in first.iter().enumerate() {
+                for (col, width) in [a, 24000 - a].into_iter().enumerate() {
+                    table.cells.push(Cell {
+                        row: row as u16,
+                        col: col as u16,
+                        row_span: 1,
+                        col_span: 1,
+                        width,
+                        ..Cell::default()
+                    });
+                }
+            }
+            table.rebuild_grid();
+            let row = table.row_count - 1;
+            let before = core.drawn_column_bounds(&table);
+            table
+                .equalize_cell_block(CellSizeAxis::Width, (row, 0, row, 1), &before)
+                .unwrap();
+            assert_eq!(table.common.width, outer, "{first:?}");
+            assert_eq!(table.col_count, if size == 0 { 2 } else { 3 });
+            for (i, &a) in first.iter().enumerate() {
+                let widths = if size != 0 && i == usize::from(row) {
+                    [size, size]
+                } else {
+                    [a, 24000 - a]
+                };
+                assert_eq!(
+                    [table.cells[2 * i].width, table.cells[2 * i + 1].width],
+                    widths,
+                    "{first:?}"
+                );
+            }
+            let after = core.drawn_column_bounds(&table);
+            if first.len() == 2 {
+                let a = first[0];
+                assert_eq!(after[1], i64::from(a), "{first:?}: {after:?}");
+                if size != 0 {
+                    assert_eq!(after[2] + 400, i64::from(size.max(a + 100)), "{first:?}");
+                }
+            }
+            let last = table.col_count - 1;
+            assert!(
+                table
+                    .equalize_cell_block_with_change(
+                        CellSizeAxis::Width,
+                        (row, 0, row, last),
+                        &after
+                    )
+                    .unwrap()
+                    .is_none(),
+                "{first:?}: {after:?}"
+            );
+        }
+    }
+
+    fn spaced_table<const N: usize>(
+        widths: [u32; N],
+        cols: u16,
+        outer: u32,
+    ) -> crate::model::table::Table {
+        use crate::model::table::{Cell, Table};
+        let mut table = Table {
+            row_count: N as u16 / cols,
+            col_count: cols,
+            cell_spacing: 400,
+            ..Table::default()
+        };
+        table.common.width = outer;
+        for (i, width) in widths.into_iter().enumerate() {
+            table.cells.push(Cell {
+                row: i as u16 / cols,
+                col: i as u16 % cols,
+                row_span: 1,
+                col_span: 1,
+                width,
+                ..Cell::default()
+            });
+        }
+        table.rebuild_grid();
+        table
+    }
+
+    fn spaced_square_table(widths: [u32; 9]) -> crate::model::table::Table {
+        spaced_table(widths, 3, 25600)
+    }
+
+    #[test]
+    fn equalize_includes_complete_rows_wider_than_the_stored_table() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::CellSizeAxis;
+        let core = DocumentCore::new_empty();
+        // 한컴 12.30에서 A3:B3을 맞추면 처음에 표보다 길던 3행도 열 너비에 반영한다.
+        for (a, b, outer, size, cols) in [
+            (9400, 9000, 27651, 9251, 4),
+            (14000, 11000, 34149, 12500, 4),
+            (14000, 14000, 37149, 14000, 3),
+        ] {
+            let mut table = spaced_square_table([9000, 9102, 5898, 8400, 8100, 7500, a, b, 7549]);
+            let before = core.drawn_column_bounds(&table);
+            table
+                .equalize_cell_block(CellSizeAxis::Width, (2, 0, 2, 1), &before)
+                .unwrap();
+            assert_eq!((table.common.width, table.col_count), (outer, cols));
+            assert_eq!((table.cells[6].width, table.cells[7].width), (size, size));
+            assert!(table.invalid_declared_width_rows().is_empty());
+            assert_eq!(table.cells[2].col, table.cells[5].col);
+            let after = core.drawn_column_bounds(&table);
+            assert!(table
+                .equalize_cell_block_with_change(CellSizeAxis::Width, (2, 0, 2, cols - 2), &after)
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn equalize_keeps_equal_widths_when_two_auxiliary_columns_consume_spacing() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::CellSizeAxis;
+        let core = DocumentCore::new_empty();
+        let mut table = spaced_table(
+            [
+                6000, 7980, 7955, 7945, 6000, 7980, 7955, 7945, 6000, 8100, 7800, 7800,
+            ],
+            4,
+            31880,
+        );
+        let before = core.drawn_column_bounds(&table);
+        table
+            .equalize_cell_block(CellSizeAxis::Width, (2, 1, 2, 3), &before)
+            .unwrap();
+        assert_eq!((table.common.width, table.col_count), (32080, 6));
+        assert!(table.cells[9..].iter().all(|cell| cell.width == 8000));
+        let after = core.drawn_column_bounds(&table);
+        assert!(table
+            .equalize_cell_block_with_change(CellSizeAxis::Width, (2, 1, 2, 5), &after)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn equalize_partial_row_uses_the_widest_cells_from_different_rows() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::CellSizeAxis;
+
+        let core = DocumentCore::new_empty();
+        // 한컴 12.30에서 마지막 줄의 둘째·셋째 칸만 같은 너비로 맞춘 표다.
+        for (widths, outer, size) in [
+            (
+                [10000, 7000, 7000, 6000, 10000, 8000, 8000, 7000, 9000],
+                30600,
+                9500,
+            ),
+            (
+                [9600, 7400, 7000, 6200, 9800, 8000, 8000, 7400, 8600],
+                29600,
+                9200,
+            ),
+            (
+                [10400, 9200, 4400, 7700, 10700, 5600, 6200, 9200, 8600],
+                31300,
+                9650,
+            ),
+            (
+                [9600, 7400, 7000, 6200, 9800, 8000, 8000, 7000, 9000],
+                30000,
+                9400,
+            ),
+        ] {
+            let mut table = spaced_square_table(widths);
+            let before = core.drawn_column_bounds(&table);
+            table
+                .equalize_cell_block(CellSizeAxis::Width, (2, 1, 2, 2), &before)
+                .unwrap();
+            assert_eq!((table.common.width, table.col_count), (outer, 4));
+            for (i, cell) in table.cells.iter().enumerate() {
+                assert_eq!(cell.width, if i < 7 { widths[i] } else { size });
+                assert_eq!(cell.col_span, [1, 2, 1, 1, 2, 1, 1, 1, 2][i]);
+            }
+            let after = core.drawn_column_bounds(&table);
+            assert_eq!(
+                after[2] - after[1],
+                i64::from(size),
+                "{widths:?}: {after:?}"
+            );
+            assert_eq!(
+                after[4] - after[2] + 400,
+                i64::from(size),
+                "{widths:?}: {after:?}"
+            );
+            assert!(table
+                .equalize_cell_block_with_change(CellSizeAxis::Width, (2, 1, 2, 3), &after)
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn equalize_preserves_the_right_boundary_of_a_partial_block() {
+        use crate::document_core::DocumentCore;
+        use crate::model::table::CellSizeAxis;
+
+        let core = DocumentCore::new_empty();
+        // 한컴 12.30에서 A3:B3만 맞추면 C열은 원래 열로 남는다.
+        // 보조 열이 들어간 병합 셀에서 확보한 간격은 표 폭에 두 번 더하지 않는다.
+        for (a, b, outer, size, left_span) in [
+            (9040, 8920, 27160, 8980, 1),
+            (9030, 8940, 27140, 0, 1),
+            (9060, 8880, 27090, 8970, 1),
+            (9050, 8900, 27125, 8975, 1),
+            (9260, 8920, 27130, 9090, 2),
+            (9260, 8860, 27100, 9060, 2),
+            (9260, 8660, 26860, 8960, 1),
+        ] {
+            let widths = [9000, 8500, 6500, 8200, b, 15800 - b, a, 7400, 16600 - a];
+            let mut table = spaced_square_table(widths);
+            let before = core.drawn_column_bounds(&table);
+            table
+                .equalize_cell_block(CellSizeAxis::Width, (2, 0, 2, 1), &before)
+                .unwrap();
+            let cols = if size == 0 { 3 } else { 4 };
+            assert_eq!(
+                (table.common.width, table.col_count),
+                (outer, cols),
+                "{a} {b}"
+            );
+            for (i, cell) in table.cells.iter().enumerate() {
+                let want = if size != 0 && (6..=7).contains(&i) {
+                    size
+                } else {
+                    widths[i]
+                };
+                assert_eq!(cell.width, want);
+                if i % 3 == 2 {
+                    assert_eq!((cell.col, cell.col_span), (cols - 1, 1));
+                }
+            }
+            assert_eq!(table.cells[6].col_span, left_span);
+            let after = core.drawn_column_bounds(&table);
+            assert!(
+                table
+                    .equalize_cell_block_with_change(
+                        CellSizeAxis::Width,
+                        (2, 0, 2, cols - 2),
+                        &after
+                    )
+                    .unwrap()
+                    .is_none(),
+                "{a} {b}: {after:?}"
+            );
+        }
+    }
+
+    #[test]
     fn raw_ctrl_data_offsets_match_parser() {
         // CommonObjAttr layout: [0..4]=flags, [4..8]=v_offset, [8..12]=h_offset, [12..16]=width
         let mut data = vec![0u8; 36];
@@ -6387,6 +6657,31 @@ mod table_attr_save_roundtrip_tests {
                 t.common.vert_rel_to,
             ),
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn table_keeps_hwpx_wrap_until_an_explicit_square_edit() {
+        for name in ["Tight", "Through"] {
+            let mut core = load();
+            let (pi, ci) = find_first_table(&core);
+            let json = format!(r#"{{"textWrap":"{name}","treatAsChar":false}}"#);
+            core.set_table_properties_native(0, pi, ci, &json).unwrap();
+            let mut reopened =
+                DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+            let (pi, ci) = find_first_table(&reopened);
+            let props = reopened.get_table_properties_native(0, pi, ci).unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&props).unwrap()["textWrap"],
+                name
+            );
+            reopened
+                .set_table_properties_native(0, pi, ci, r#"{"textWrap":"Square"}"#)
+                .unwrap();
+            let changed =
+                DocumentCore::from_bytes(&reopened.export_hwpx_native().unwrap()).unwrap();
+            let (pi, ci) = find_first_table(&changed);
+            assert_eq!(table_attrs(&changed, pi, ci).1, TextWrap::Square);
         }
     }
 

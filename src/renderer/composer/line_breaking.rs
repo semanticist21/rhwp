@@ -10365,7 +10365,16 @@ pub(crate) fn recalculate_section_vpos_with_start(
                     orig_prev_end
                 };
                 stored_prev_end
-                    .filter(|&end| next_vpos > bottom && next_vpos > end)
+                    .filter(|&end| {
+                        // 앞에서 이미 옛 쪽 원점을 흐름에 이었다면 다음 쪽의 끝은 원본
+                        // 좌표로 본다. 애초에 넘쳐 있던 빈 줄 간격으로 다시 잇지 않는다.
+                        let trailing_blank = event_shift.is_some()
+                            && end > bottom
+                            && prev_idx.is_some_and(|p| {
+                                paragraphs[p].text.is_empty() && paragraphs[p].controls.is_empty()
+                            });
+                        !trailing_blank && next_vpos > bottom && next_vpos > end
+                    })
                     .map(|end| next_vpos - end)
             })
         } else {
@@ -10507,6 +10516,16 @@ pub(crate) fn recalculate_section_vpos_with_start(
 
         let mut tail_delta = delta;
         if delta != 0 {
+            // 글 편집으로 움직인 원본 줄은 저장 사본의 새 쪽 원점을 찾을 때만 쓴다.
+            // 표 높이가 달라진 것으로 표시하면 조판 자체가 바뀌고 되돌려도 남는다.
+            if start.reflow_overflowed_pages
+                && event_shift.is_none()
+                && start_stored_end.is_some()
+                && !para_modified
+                && is_original_lineseg
+            {
+                paragraphs[pi].before_edit_top.get_or_insert(current_start);
+            }
             let mut saved_line_end = None;
             let text_only = paragraphs[pi].controls.is_empty();
             for seg in &mut paragraphs[pi].line_segs {

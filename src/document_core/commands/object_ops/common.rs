@@ -563,7 +563,7 @@ impl DocumentCore {
             crate::serializer::hwpx::shape::drop_cap_style_str(c.drop_cap_style),
         )
     }
-    pub(super) fn wrap_name(wrap: TextWrap) -> &'static str {
+    pub(in crate::document_core::commands) fn wrap_name(wrap: TextWrap) -> &'static str {
         match wrap {
             TextWrap::Square => "Square",
             TextWrap::Tight => "Tight",

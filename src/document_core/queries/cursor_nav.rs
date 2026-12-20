@@ -3318,10 +3318,16 @@ impl DocumentCore {
 
             // 글자처럼 취급하는 표와 그림은 글줄 사이의 독립 논리 칸을 소유한다.
             // 양끝 캐럿 하나씩을 연결하면 개체 행과 뒤 글줄이 섞인다.
-            // 실제 셀 너비로 다시 감은 글줄은 아래에서 캐럿과 같은 줄 경계로 잇는다.
+            // 칸에 표와 글이 함께 있으면 저장 줄과 새로 나눈 줄 모두 캐럿의 줄 경계로 잇는다.
             // 개체 하나만 골랐거나 그림·수식이 섞인 경우에는 각 개체의 외곽을 그대로 쓴다.
-            let reflowed = cell_target.filter(|_| has_reflowed_inline_table(para));
-            let wraps_text = reflowed.is_some()
+            let table_lines = cell_target.filter(|_| {
+                !para.text.is_empty()
+                    && para
+                        .controls
+                        .iter()
+                        .any(|c| matches!(c, Control::Table(t) if t.common.treat_as_char))
+            });
+            let wraps_text = table_lines.is_some()
                 && sel_end.saturating_sub(sel_start) > 1
                 && !para
                     .controls
@@ -3376,7 +3382,7 @@ impl DocumentCore {
                 .line_segs
                 .iter()
                 .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0);
-            if let Some(target) = reflowed {
+            if let Some(target) = table_lines {
                 rendered_starts = match target {
                     SelectionCellTarget::Flat {
                         parent_para_idx,

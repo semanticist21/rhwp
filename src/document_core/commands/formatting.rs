@@ -1666,6 +1666,29 @@ impl DocumentCore {
         ))
     }
 
+    /// 셀 개체부터 선택해 바꿔 쓸 때의 앞 글자 모양. 한컴은 링크 바로 뒤라면
+    /// 링크 안의 글자가 아니라 끝 부호에 적힌 모양을 쓴다. 문단 맨 앞에서는
+    /// 지운 뒤 남은 문단 첫 자리에서 이어받으므로 따로 적용할 모양이 없다.
+    pub fn char_properties_before_cell_control(
+        &self,
+        section: usize,
+        parent: usize,
+        path: &[(usize, usize, usize)],
+        control: usize,
+    ) -> Result<Option<String>, HwpError> {
+        use crate::document_core::inline_control::active_shape;
+        use crate::serializer::body_text::control_stream_slots;
+
+        let para = self.resolve_paragraph_by_path(section, parent, path)?;
+        let slot = control_stream_slots(para)
+            .get(control)
+            .copied()
+            .ok_or_else(|| HwpError::RenderError("셀 개체를 찾을 수 없습니다".into()))?;
+        Ok(slot
+            .and_then(|(at, _)| at.checked_sub(1))
+            .map(|at| self.build_char_properties_json_by_id(active_shape(para, at) as u16)))
+    }
+
     /// `setCharShapeIdInCell` 의 cellPath 변형 (중첩 표 지원, undo용).
     #[allow(clippy::too_many_arguments)]
     pub fn set_char_shape_id_in_cell_by_path(
@@ -4164,6 +4187,32 @@ mod cell_reflow_width_tests {
         core.set_document(doc);
         let path = vec![(outer_ctrl_idx, 0, 0), (inner_ctrl_idx, 0, 0)];
         (core, path)
+    }
+
+    #[test]
+    fn cell_control_replacement_uses_the_preceding_run_even_in_a_nested_table() {
+        let (mut core, path) = core_with_nested_narrow_cell("가나");
+        core.insert_equation_by_path_native(0, 0, &path, 1, "x", 1000, 0)
+            .unwrap();
+        core.apply_char_format_in_cell_by_path(0, 0, &path, 0, 1, r#"{"bold":true}"#)
+            .unwrap();
+        let properties = core
+            .char_properties_before_cell_control(0, 0, &path, 0)
+            .unwrap()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&properties).unwrap();
+        assert_eq!(value["bold"], true);
+        assert!(core
+            .char_properties_before_cell_control(0, 0, &path, 1)
+            .is_err());
+
+        let (mut head, path) = core_with_nested_narrow_cell("나");
+        head.insert_equation_by_path_native(0, 0, &path, 0, "x", 1000, 0)
+            .unwrap();
+        assert!(head
+            .char_properties_before_cell_control(0, 0, &path, 0)
+            .unwrap()
+            .is_none());
     }
 
     fn inner_cell_line_count(core: &DocumentCore, path: &[(usize, usize, usize)]) -> usize {

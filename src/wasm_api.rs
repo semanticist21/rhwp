@@ -13377,6 +13377,7 @@ impl HwpDocument {
         caret_para: Option<u32>,
         caret_offset: Option<u32>,
         caret_after_object: Option<bool>,
+        caret_between: Option<u32>,
     ) -> Result<String, JsValue> {
         self.core
             .set_cell_formula_with_affinity(
@@ -13387,6 +13388,7 @@ impl HwpDocument {
                 formula,
                 result_format,
                 false,
+                caret_between.map(|offset| offset as usize),
             )
             .map_err(|e| e.into())
     }
@@ -13447,6 +13449,7 @@ impl HwpDocument {
         caret_para: Option<u32>,
         caret_offset: Option<u32>,
         caret_after_object: Option<bool>,
+        caret_between: Option<u32>,
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
         self.core
@@ -13458,6 +13461,7 @@ impl HwpDocument {
                 formula,
                 result_format,
                 false,
+                caret_between.map(|offset| offset as usize),
             )
             .map_err(|e| e.into())
     }
@@ -13469,13 +13473,15 @@ impl HwpDocument {
         section_idx: u32,
         parent_para_idx: u32,
         cell_path_json: &str,
+        formula_control: Option<u32>,
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(cell_path_json)?;
         self.core
-            .remove_table_cell_formulas_by_path(
+            .remove_cell_formulas(
                 section_idx as usize,
                 parent_para_idx as usize,
                 &path,
+                formula_control.map(|i| i as usize),
             )
             .map_err(|e| e.into())
     }
@@ -13694,6 +13700,24 @@ impl HwpDocument {
             char_offset as usize,
         )
         .map_err(|e| e.into())
+    }
+
+    #[wasm_bindgen(js_name = getCharPropertiesBeforeCellControl)]
+    pub fn get_char_properties_before_cell_control(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        control_idx: u32,
+    ) -> Result<Option<String>, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.char_properties_before_cell_control(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            control_idx as usize,
+        )
+        .map_err(Into::into)
     }
 
     #[wasm_bindgen(js_name = setCharShapeIdInCellByPath)]

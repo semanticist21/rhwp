@@ -1345,6 +1345,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_ops.rs",
+        "split_table_cell_into_native",
+        Exempt::DelegatesTo("split_table_cell_with_mode"),
+        "나누기 선택지를 바꿔 모드별 분할에 맡긴다. 그 함수가 칸을 다시 조판한 뒤 구역의 raw_stream을 비운다.",
+    ),
+    (
+        "commands/table_ops.rs",
         "set_table_properties_native",
         Exempt::DelegatesTo("set_table_properties_by_path_native"),
         "본문 표는 깊이 1 경로로 경로판에 맡긴다. 경로판이 구역의 raw_stream을 비운다.",
@@ -1520,7 +1526,7 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "hyperlink.rs",
         "insert_hwp_hyperlink_native",
-        Exempt::DelegatesTo("insert_hyperlink_command"),
+        Exempt::DelegatesTo("insert_prepared_link"),
         "한글 문서 링크 Command를 공통 삽입 경로에 넘긴다. 대상 번호를 새로 매기면 set_link_object_id가 구역 raw_stream을 따로 무효화한다.",
     ),
     (
@@ -1569,13 +1575,19 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "commands/table_formula.rs",
         "set_table_cell_formula_by_path",
         Exempt::DelegatesTo("set_cell_formula_with_affinity"),
-        "본문 표 주소를 한 마디 셀 경로로 바꿔 셀 경로 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",
+        "계산식의 삽입 위치와 구역 원본 무효화는 공통 함수에서 처리한다.",
     ),
     (
         "commands/table_formula.rs",
         "remove_table_cell_formulas",
         Exempt::DelegatesTo("remove_table_cell_formulas_by_path"),
-        "본문 표 주소를 한 마디 셀 경로로 바꿔 셀 경로 함수에 위임한다. 그 함수가 대상 구역의 raw_stream을 비운다.",
+        "본문 표 주소를 한 마디 셀 경로로 바꿔 넘긴다.",
+    ),
+    (
+        "commands/table_formula.rs",
+        "remove_table_cell_formulas_by_path",
+        Exempt::DelegatesTo("remove_cell_formulas"),
+        "셀 전체와 개별 계산식 모두 remove_cell_formulas가 지우고 대상 구역의 raw_stream을 비운다.",
     ),
     (
         "commands/table_formula.rs",

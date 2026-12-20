@@ -340,6 +340,7 @@ pub(crate) fn unproject<E>(
     cur.text_record = v.has_text;
     // 보이는 문단의 영역 태그(변경 추적 외)는 저장 축으로 옮긴다: (보이는 위치, 저장 문단, 저장 위치)
     let mut anchors: Vec<(u32, usize, u32)> = vec![(0, 0, 0)];
+    let mut hidden_cr = None;
     let mut cursor = 0usize;
     let v_len = v.units.len();
     for t in &tracking.items {
@@ -379,8 +380,11 @@ pub(crate) fn unproject<E>(
                             paraend,
                             ..
                         } => {
-                            cur.marks
-                                .push((false, kind, change, offset + t.pos, paraend));
+                            let at = offset + t.pos;
+                            if kind == DELETE && paraend {
+                                hidden_cr = Some((done.len(), at));
+                            }
+                            cur.marks.push((false, kind, change, at, paraend));
                         }
                         _ => {}
                     }
@@ -400,7 +404,12 @@ pub(crate) fn unproject<E>(
     }
     // 마지막 조각은 비어 있어도 붙인다 — 글 끝 자리의 글자 모양 항목이 여기서 옮겨진다.
     anchors.push((cursor as u32, done.len(), cur.len()));
-    cur.append(&v, &v_slots, cursor, v_len, false, true);
+    // 숨은 조각이 마지막 저장 문단의 끝 모양까지 가져온 경우에만 중복을 피한다.
+    // 보이는 삭제 표시 뒤에는 본문의 문단 끝 글자 모양을 그대로 남겨야 한다.
+    let hidden_end = cursor == v_len && hidden_cr == Some((done.len(), cur.len()));
+    if !hidden_end {
+        cur.append(&v, &v_slots, cursor, v_len, false, true);
+    }
     done.push(cur);
 
     // 보이는 문단의 다른 영역 태그(글자 스타일 등)를 저장 위치로 옮긴다.
@@ -496,6 +505,57 @@ pub(crate) fn unproject<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_paragraph_deletion_keeps_the_end_character_shape() {
+        use crate::model::track_change::TrackedAt;
+
+        for text in ["", "유지"] {
+            let mut visible = Stored::new(vec![0; 24]);
+            visible.text_record = !text.is_empty();
+            visible.units.extend(text.encode_utf16());
+            let pos = visible.len();
+            if pos != 0 {
+                visible.shape(0, 0);
+            }
+            visible.shape(pos, 5);
+            let expected = visible.shapes.clone();
+            let records = visible.finish(0, false, false, None, &mut Vec::new());
+            let tracking = ParagraphTracking {
+                items: vec![
+                    TrackedAt {
+                        pos,
+                        item: TrackedItem::Begin {
+                            kind: DELETE,
+                            change: 1,
+                            mark: 1,
+                        },
+                    },
+                    TrackedAt {
+                        pos,
+                        item: TrackedItem::End {
+                            kind: DELETE,
+                            change: 1,
+                            mark: 1,
+                            paraend: true,
+                        },
+                    },
+                ],
+                ..Default::default()
+            };
+            let saved = unproject::<()>(
+                records,
+                &tracking,
+                false,
+                &mut Vec::new(),
+                |_| unreachable!(),
+            )
+            .unwrap();
+            let restored = split(saved);
+            assert_eq!(restored.units, text.encode_utf16().collect::<Vec<_>>());
+            assert_eq!(restored.shapes, expected, "{text:?}");
+        }
+    }
 
     #[test]
     fn inferred_hwp_paragraph_deletion_requires_no_explicit_boundary() {

@@ -153,13 +153,23 @@ fn caret_y(doc: &HwpDocument, para: usize, control: usize, offset: usize) -> f64
 }
 
 /// 저장했다 다시 연 문서도 그림을 같은 자리에 그린다.
-fn assert_survives(doc: &HwpDocument, image: &BoundingBox, label: &str) {
+fn assert_survives(doc: &HwpDocument, image: &BoundingBox, label: &str, inline: bool) {
     for bytes in [
         doc.export_hwp_native().unwrap(),
         doc.export_hwpx_native().unwrap(),
     ] {
-        let (_, images) = drawn(&DocumentCore::from_bytes(&bytes).unwrap());
+        let (texts, images) = drawn(&DocumentCore::from_bytes(&bytes).unwrap());
         assert_eq!(images.len(), 1, "{label}");
+        if inline {
+            let after = texts.iter().find(|t| t.0 == "다").unwrap().1;
+            assert!(
+                near(
+                    images[0].x + images[0].width / 2.0,
+                    after.x + after.width / 2.0
+                ),
+                "{label}: 저장 뒤 열 가운데 {images:?} {after:?}"
+            );
+        }
         assert!(
             near(images[0].x, image.x) && near(images[0].y, image.y),
             "{label}: {image:?} → {images:?}"
@@ -199,7 +209,7 @@ fn an_inline_picture_stands_in_its_column() {
             near(caret(2), image.y) && near(caret(3), after.y),
             "{label}"
         );
-        assert_survives(&doc, &image, &label);
+        assert_survives(&doc, &image, &label, true);
     }
 }
 
@@ -268,7 +278,7 @@ fn a_floating_picture_stands_at_its_stored_offset() {
             let (doc, ..) = with_picture(cell, direction, Some((x, y)));
             let (texts, images) = drawn(&doc);
             assert_eq!((texts.len(), images.len()), (4, 1), "{label}");
-            assert_survives(&doc, &images[0], &label);
+            assert_survives(&doc, &images[0], &label, false);
             images[0]
         };
         let (origin, moved) = (image(0, 0), image(1500, 3000));

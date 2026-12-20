@@ -82,7 +82,7 @@ impl StoredCellSpans {
     /// 사이를 균등하게 나눈다. 다음 중 하나라도 해당하면 `None` 이다.
     /// - 같은 경계가 두 값으로 정해진다(행마다 칸 경계가 서로 모순되는 표).
     /// - 마지막 경계(`col_count`)가 0번 경계와 이어지지 않는다.
-    /// - 폭이 0 이하인 열이 생긴다(경계가 단조 증가하지 않음).
+    /// - 간격을 더한 경계가 단조 증가하지 않거나 실제 칸 폭이 0 이하다.
     /// - 균등 분배 뒤에도 만족하지 못하는 칸이 남는다(0번 경계와 이어지지 않은 칸).
     pub(super) fn solve(&self) -> Option<Vec<f64>> {
         let mut adjacency: Vec<Vec<(usize, f64)>> = vec![Vec::new(); self.col_count + 1];
@@ -125,7 +125,14 @@ impl StoredCellSpans {
             .windows(2)
             .map(|pair| pair[1] - pair[0] - self.spacing)
             .collect();
-        if col_widths.iter().any(|&width| width <= 0.0) || !self.satisfied_by(&col_widths) {
+        // 서로 다른 행에서만 쓰이는 병합 경계의 거리는 칸 간격보다 작을 수 있다.
+        if resolved.windows(2).any(|w| w[1] <= w[0])
+            || self
+                .spans
+                .iter()
+                .any(|&(s, e, _)| resolved[e] - resolved[s] <= self.spacing)
+            || !self.satisfied_by(&col_widths)
+        {
             return None;
         }
         Some(col_widths)

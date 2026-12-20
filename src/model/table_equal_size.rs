@@ -231,7 +231,7 @@ impl Table {
         if a0 >= a1 || b0 >= b1 || a1 > usize::from(lines) || b1 > usize::from(others) {
             return Err("셀 블록이 표 밖에 있습니다".to_string());
         }
-        if bounds.len() != usize::from(lines) + 1 || bounds.windows(2).any(|w| w[0] > w[1]) {
+        if bounds.len() != usize::from(lines) + 1 {
             return Err("표 격자 경계가 올바르지 않습니다".to_string());
         }
 
@@ -256,6 +256,35 @@ impl Table {
                 line.push((s, i));
             }
         }
+        // 선언이 어긋난 표의 화면 격자는 칸 간격을 뺀 열 폭만 준다. 합쳐진 칸도
+        // 물리 경계 사이에서 간격 하나를 뺀 길이가 그 칸의 선언 너비다.
+        let uneven = !height && self.column_bounds().is_none();
+        let gap = if uneven {
+            i64::from(self.cell_spacing.max(0))
+        } else {
+            0
+        };
+        let mut invalid_rows = uneven.then(|| self.invalid_declared_width_rows());
+        let mut physical;
+        let bounds = if gap > 0 {
+            physical = bounds
+                .iter()
+                .enumerate()
+                .map(|(col, x)| x + gap * col as i64)
+                .collect::<Vec<_>>();
+            if let Some(invalid) = &mut invalid_rows {
+                if !invalid.is_empty() && self.restore_full_row_widths(&mut physical, gap) {
+                    invalid.clear();
+                }
+            }
+            &physical[..]
+        } else {
+            bounds
+        };
+        // 병합 칸 사이의 보조 열은 칸 간격보다 좁을 수 있다. 간격을 더한 실제 경계로 검사한다.
+        if bounds.windows(2).any(|w| w[0] > w[1]) {
+            return Err("표 격자 경계가 올바르지 않습니다".to_string());
+        }
         let start = bounds[a0];
         let extent = bounds[a1] - start;
         // 줄마다 그 줄의 칸 수로 블록 길이를 나눈다(한컴 12.30 실측: 두 칸 줄 6750HU, 세 칸 줄 4500HU).
@@ -267,7 +296,7 @@ impl Table {
                 return Err("셀 블록 크기가 올바르지 않습니다".to_string());
             }
             let size = (extent + n / 2) / n;
-            if size <= 0 || size > i64::from(u32::MAX) {
+            if size <= gap || size - gap > i64::from(u32::MAX) {
                 return Err("셀 블록 크기가 올바르지 않습니다".to_string());
             }
             sizes.push(size);
@@ -320,11 +349,44 @@ impl Table {
                     ((e - s) - (bounds[ce] - bounds[cs])).abs() <= UNCHANGED_HU
                 }
             });
+        // 한컴은 칸 간격이 있는 표에서 그려진 경계가 50HU 이내로 맞으면
+        // 어긋난 선언 폭과 열 수를 지키고 부족한 바깥 폭만 늘린다.
+        let drawn_width = (bounds[usize::from(lines)] + gap).clamp(0, i64::from(u32::MAX)) as u32;
+        // 너비를 맞추며 생긴 보조 열은 화면에서 최소 간격을 차지한다. 그 여유만큼
+        // 넓어 보이는 칸은 다시 실행해도 이미 맞춘 선언 너비를 바꾸지 않는다.
+        let spaced_equal = gap > 0
+            && !unchanged
+            && per_line.iter().all(|line| {
+                let width = self.cells[line[0].1].width;
+                line.iter().all(|&(_, i)| {
+                    let cell = &self.cells[i];
+                    let (s, e) = along(cell);
+                    let extra = bounds[e] - bounds[s] - gap - i64::from(width);
+                    if cell.width != width || extra < 0 {
+                        return false;
+                    }
+                    if extra == 0 || e == s + 1 {
+                        return extra == 0;
+                    }
+                    let spare = bounds[s..=e]
+                        .windows(2)
+                        .map(|w| w[1] - w[0])
+                        .filter(|&w| w <= super::contradictory_grid::MIN_SPACED_BOUNDARY_HU)
+                        .sum::<i64>();
+                    extra <= spare
+                })
+            });
+        if (unchanged || spaced_equal) && gap > 0 {
+            if drawn_width <= self.common.width {
+                return Ok(None);
+            }
+            self.sync_ctrl_dimensions(drawn_width, self.common.height);
+            return Ok(Some(((0..self.cells.len()).collect(), Vec::new())));
+        }
         // 선택 밖의 경계가 어긋난 것만으로는 같은 칸을 다시 편집하지 않는다.
-        let uneven = !height && self.column_bounds().is_none();
         let repair = uneven
             && self.cells.iter().zip(&block_edges).any(|(cell, edge)| {
-                edge.is_some_and(|(s, e)| (i64::from(cell.width) - (e - s)).abs() > 2)
+                edge.is_some_and(|(s, e)| (i64::from(cell.width) - (e - s - gap)).abs() > 2)
             });
         if unchanged && !repair {
             return Ok(None);
@@ -341,10 +403,9 @@ impl Table {
                 })
             })
             .collect();
-        if uneven {
+        if let Some(invalid) = &invalid_rows {
             // 선택 밖에서 줄마다 다른 칸 경계만 복원한다. 렌더러가 버린 보조 줄과
             // 불완전한 줄에는 위에서 정한 격자를 쓰고 원래 선언 너비는 남긴다.
-            let invalid = self.invalid_declared_width_rows();
             let mut rows = vec![Vec::new(); usize::from(others)];
             for (i, cell) in self.cells.iter().enumerate() {
                 let row = usize::from(cell.row);
@@ -353,6 +414,7 @@ impl Table {
                 }
             }
             let right = moved(usize::from(lines));
+            let mut outside = Vec::new();
             for mut cells in rows {
                 cells.sort_unstable_by_key(|&i| self.cells[i].col);
                 let (mut col, mut x) = (0, 0);
@@ -363,7 +425,7 @@ impl Table {
                         return false;
                     }
                     col = to;
-                    x += i64::from(cell.width);
+                    x += i64::from(cell.width) + gap;
                     to == usize::from(lines) || x < right
                 });
                 if !complete || col != usize::from(lines) {
@@ -375,10 +437,40 @@ impl Table {
                     let end = if along(cell).1 == usize::from(lines) {
                         right
                     } else {
-                        x + i64::from(cell.width)
+                        x + i64::from(cell.width) + gap
                     };
                     edges[i] = (x, end);
+                    if gap > 0 {
+                        outside.push(i);
+                    }
                     x = end;
+                }
+            }
+            // 한컴에서 칸 간격이 있는 표는 선택 밖의 같은 열을 줄마다 따로 쪼개지 않는다.
+            // 원래 너비는 칸별로 두고 공통 경계만 맞춰야 보조 열의 최소 간격이 거듭 더해지지 않는다.
+            if !outside.is_empty() {
+                // 이웃한 두 열의 가장 넓은 칸이 서로 다른 줄에 있을 수 있다.
+                // 다음 경계는 그 줄의 누적 폭이 아니라 이미 맞춘 왼쪽 경계에서 잰다.
+                outside.sort_unstable_by_key(|&i| self.cells[i].col);
+                let mut shared = vec![0; usize::from(lines) + 1];
+                for &i in &outside {
+                    let cell = &self.cells[i];
+                    let (s, e) = along(cell);
+                    // 맞추는 블록 양 끝과 그 바깥은 새 경계가 생기지 않는 자리다.
+                    shared[e] = if a0 < e && e < a1 {
+                        shared[e].max(shared[s] + i64::from(cell.width) + gap)
+                    } else {
+                        moved(e)
+                    };
+                }
+                if outside.iter().all(|&i| {
+                    let (s, e) = along(&self.cells[i]);
+                    shared[e] - shared[s] > gap
+                }) {
+                    for i in outside {
+                        let (s, e) = along(&self.cells[i]);
+                        edges[i] = (shared[s], shared[e]);
+                    }
                 }
             }
         }
@@ -422,7 +514,7 @@ impl Table {
             } else {
                 cell.col = at;
                 cell.col_span = span;
-                let width = (e - s) as u32;
+                let width = (e - s - gap) as u32;
                 if cell.width != width && (!uneven || in_block[i]) {
                     cell.width = width;
                     if cell.raw_list_extra.len() >= 4 {
@@ -442,11 +534,18 @@ impl Table {
             self.col_count = new_lines;
             // 한컴은 줄마다 폭이 엇갈리면 선택 밖 셀의 선언은 남기고 표는 실제 격자 끝까지 넓힌다.
             // 표가 더 좁으면 다음 실행 때 방금 맞춘 줄이 표를 벗어난 줄로 빠진다.
-            if uneven && self.cell_spacing == 0 {
-                total_width = total_width
-                    .max(bounds[usize::from(lines)].clamp(0, i64::from(u32::MAX)) as u32);
+            if uneven {
+                total_width = total_width.max(drawn_width);
             }
             total_width = grown(total_width);
+            if let Some(mut invalid) = invalid_rows.filter(|_| gap > 0) {
+                if !invalid.is_empty() {
+                    // 편집으로 폭이 줄었거나 표가 넓어지면 제외했던 줄도 정상 범위에 들 수 있다.
+                    self.common.width = total_width;
+                    invalid = self.invalid_declared_width_rows();
+                }
+                total_width = total_width.max(self.minimum_spaced_width(&invalid));
+            }
         }
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
         order.sort_by_key(|&i| (self.cells[i].row, self.cells[i].col));
@@ -467,5 +566,58 @@ impl Table {
             }
         }
         Ok(Some((moved_to, widened)))
+    }
+
+    /// 한컴은 빈칸이나 병합이 없는 표의 너비를 맞출 때 표보다 긴 줄도 다시 센다.
+    /// 화면에서 빠진 줄의 폭을 열마다 복원하고 표의 오른쪽 끝도 함께 넓힌다.
+    fn restore_full_row_widths(&self, bounds: &mut [i64], gap: i64) -> bool {
+        if self.cells.len() != usize::from(self.col_count) * usize::from(self.row_count) {
+            return false;
+        }
+        let mut widest = vec![0; bounds.len()];
+        for (i, cell) in self.cells.iter().enumerate() {
+            if cell.row_span != 1
+                || cell.col_span != 1
+                || cell.width == 0
+                || self.cell_index_at(cell.row, cell.col) != Some(i)
+            {
+                return false;
+            }
+            let col = usize::from(cell.col) + 1;
+            widest[col] = widest[col].max(i64::from(cell.width) + gap);
+        }
+        for col in 1..widest.len() {
+            widest[col] += widest[col - 1];
+        }
+        let last = usize::from(self.col_count);
+        if widest[last] + gap > i64::from(u32::MAX) || widest[last] < bounds[last] {
+            return false;
+        }
+        bounds.copy_from_slice(&widest);
+        true
+    }
+
+    /// 셀 경계를 다시 나눈 뒤 좁은 보조 열이 실제로 더 필요로 하는 폭만 반영한다.
+    /// 병합 셀 안에 이미 여유가 있으면 그 셀의 다른 경계를 밀지 않는다.
+    fn minimum_spaced_width(&self, invalid: &std::collections::BTreeSet<u16>) -> u32 {
+        let gap = i64::from(self.cell_spacing);
+        let last = usize::from(self.col_count);
+        let mut ends = vec![Vec::new(); last + 1];
+        for cell in &self.cells {
+            if invalid.contains(&cell.row) || cell.col_span == 0 || cell.width == 0 {
+                continue;
+            }
+            let start = usize::from(cell.col);
+            let end = start + usize::from(cell.col_span);
+            ends[end].push((start, i64::from(self.physical_cell_width_hu(cell)) + gap));
+        }
+        let mut lower = vec![0; last + 1];
+        for end in 1..=last {
+            let minimum = lower[end - 1] + super::contradictory_grid::MIN_SPACED_BOUNDARY_HU;
+            lower[end] = ends[end]
+                .iter()
+                .fold(minimum, |x, &(s, width)| x.max(lower[s] + width));
+        }
+        (lower[last] + gap).min(i64::from(u32::MAX)) as u32
     }
 }

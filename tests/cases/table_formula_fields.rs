@@ -993,3 +993,40 @@ fn easy_formula_at_the_end_of_a_block_bookmark_stays_outside_it_like_typing() {
         assert_eq!(cell_runs(&reopened, 13), want);
     }
 }
+
+#[test]
+fn a_second_easy_formula_edits_only_the_result_under_the_caret() {
+    let (mut doc, pi, ci) = new_table(&[&["246"], &["가나"]]);
+    let put = |doc: &mut DocumentCore, offset, formula, format| {
+        let reply = doc
+            .set_table_cell_formula_by_path(
+                0,
+                pi,
+                &[(ci, 1, 0)],
+                Some((0, offset, false)),
+                formula,
+                format,
+            )
+            .unwrap();
+        serde_json::from_str::<Value>(&reply).unwrap()["start"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(put(&mut doc, 1, "=SUM(ABOVE)", "%g,"), 1);
+    assert_eq!(put(&mut doc, 5, "=AVG(ABOVE)", "%.2f,"), 5);
+    assert_eq!(put(&mut doc, 11, "=PRODUCT(ABOVE)", "%g,"), 5);
+    assert_eq!(put(&mut doc, 0, "=AVG(ABOVE)", "%.2f,"), 0);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        let (pi, ci) = first_table(&saved);
+        let Control::Table(table) = &saved.document().sections[0].paragraphs[pi].controls[ci]
+        else {
+            panic!("표")
+        };
+        assert_eq!(table.cells[1].paragraphs[0].text, "246.00가246나246");
+        assert_eq!(formula_commands(&saved).len(), 3);
+    }
+}

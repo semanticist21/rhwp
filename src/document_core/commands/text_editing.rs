@@ -4,6 +4,7 @@ use super::super::helpers::{
     get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
     logical_to_text_slot,
 };
+use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
 use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
@@ -2156,6 +2157,27 @@ fn inline_control_at_caret(para: &Paragraph, offset: usize) -> Option<usize> {
         .iter()
         .zip(para.logical_control_positions())
         .position(|(ctrl, slot)| slot == offset && ctrl.is_logical_inline())
+}
+
+/// 셀의 일반 입력과 계산식은 붙어 있는 개체 사이를 같은 캐럿으로 가리킨다.
+pub(super) fn insert_between_cell_objects(
+    para: &mut Paragraph,
+    start: usize,
+    offset: usize,
+    text: &str,
+    active: Option<usize>,
+) -> bool {
+    let Some(next) = inline_control_at_caret(para, offset) else {
+        return false;
+    };
+    if para.has_clickhere_field_range() {
+        // 같은 문단의 다른 빈 누름틀로 글이 들어가지 않도록 개체 경계를 지정한다.
+        para.replace_text_at_control_boundary(start, 0, text, active, true, Some(next), false);
+    } else {
+        let passed = logical_to_text_slot(para, offset).1;
+        para.insert_text_between_objects(start, text, passed);
+    }
+    true
 }
 
 /// 서식 글도 일반 입력과 같은 활성 누름틀·개체 앞뒤 소속으로 넣는다.
@@ -9014,27 +9036,12 @@ impl DocumentCore {
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         // 글을 지운 뒤 맞붙은 두 개체 사이에 다시 넣을 때도 원래의 개체 순서를 지킨다.
-        let next_control = after_offset
-            .filter(|_| count == 0 && !text.is_empty())
-            .and_then(|offset| {
-                inline_control_at_caret(cell_para, offset).map(|next| (next, offset))
-            });
-        if let Some((next, offset)) = next_control {
-            if cell_para.has_clickhere_field_range() {
-                // 같은 문단에 누름틀이 있어도 그 자리가 아닌 다른 빈 필드로 이동하지 않는다.
-                cell_para.replace_text_at_control_boundary(
-                    start,
-                    0,
-                    text,
-                    active,
-                    true,
-                    Some(next),
-                    false,
-                );
-            } else {
-                let passed = logical_to_text_slot(cell_para, offset).1;
-                cell_para.insert_text_between_objects(start, text, passed);
-            }
+        if count == 0
+            && !text.is_empty()
+            && after_offset.is_some_and(|offset| {
+                insert_between_cell_objects(cell_para, start, offset, text, active)
+            })
+        {
             cell_para.invalidate_layout_inputs();
         } else {
             replace_paragraph_text(
@@ -9287,6 +9294,31 @@ impl DocumentCore {
             .map(|seg| seg.vertical_pos);
         let start = logical_boundary(&paragraphs[start_para], start_logical);
         let end = logical_boundary(&paragraphs[end_para], end_logical);
+        let links = if start_para == end_para
+            && end_logical - start_logical > end.0.saturating_sub(start.0)
+        {
+            crossed_cell_links(&paragraphs[start_para], start_logical, end_logical)
+        } else {
+            Vec::new()
+        };
+        let paragraphs = if links.is_empty() {
+            paragraphs
+        } else {
+            let mut candidate = paragraphs[start_para].clone();
+            let mut target = HyperlinkTarget {
+                section: section_idx,
+                para: parent_para_idx,
+                cell_path: path.to_vec(),
+            };
+            if let Some(last) = target.cell_path.last_mut() {
+                last.2 = start_para;
+            }
+            self.unwrap_cell_links_for_edit(&target, &mut candidate, &links)?;
+            let paragraphs =
+                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
+            paragraphs[start_para] = candidate;
+            paragraphs
+        };
         let removes_notes = delete_logical_cell_range(
             paragraphs,
             start_para,

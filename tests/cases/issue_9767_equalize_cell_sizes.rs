@@ -460,7 +460,7 @@ fn extra_widths_outside_the_block_do_not_hide_cells_or_mutate_an_oversized_grid(
 #[test]
 fn equalizing_a_wider_drawn_grid_keeps_the_block_inside_the_table() {
     // 한컴 12.30에서 둘째 줄 전체와 둘째 줄의 뒤 두 칸만 각각 맞춘 저장본.
-    for (mut table, first, drawn, adjusted, again) in [
+    for (original, first, drawn, adjusted, again) in [
         (
             table_with_widths(&[[10000, 14000], [6000, 18000]]),
             0,
@@ -476,22 +476,34 @@ fn equalizing_a_wider_drawn_grid_keeps_the_block_inside_the_table() {
             vec![0, 10000, 17000, 20000, 30000],
         ),
     ] {
-        let cols = table.col_count;
-        table
-            .equalize_cell_block(W, (1, first, 1, table.col_count - 1), &drawn)
-            .unwrap();
-        assert_eq!(i64::from(table.common.width), *drawn.last().unwrap());
-        assert_eq!(table.col_count, cols + 1);
-        assert_eq!(
-            table.cells.iter().map(|c| c.width).collect::<Vec<_>>(),
-            adjusted
-        );
-        let before = serde_json::to_value(&table).unwrap();
-        let (_, changed) = table
-            .equalize_cell_block(W, (1, first, 1, table.col_count - 1), &again)
-            .unwrap();
-        assert!(changed.is_empty());
-        assert_eq!(serde_json::to_value(&table).unwrap(), before);
+        for gap in [0i16, 400] {
+            let mut table = original.clone();
+            table.cell_spacing = gap;
+            let cols = table.col_count;
+            table
+                .equalize_cell_block(W, (1, first, 1, table.col_count - 1), &drawn)
+                .unwrap();
+            assert_eq!(
+                i64::from(table.common.width),
+                *drawn.last().unwrap() + (i64::from(cols) + 1) * i64::from(gap)
+            );
+            assert_eq!(table.col_count, cols + 1);
+            assert_eq!(
+                table.cells.iter().map(|c| c.width).collect::<Vec<_>>(),
+                adjusted
+            );
+            let before = serde_json::to_value(&table).unwrap();
+            // 블록 안에 새 경계가 하나 생겨 화면 열 폭의 합에서 한 간격이 빠진다.
+            let mut again = again.clone();
+            for x in &mut again[2 + usize::from(first)..] {
+                *x -= i64::from(gap);
+            }
+            let (_, changed) = table
+                .equalize_cell_block(W, (1, first, 1, table.col_count - 1), &again)
+                .unwrap();
+            assert!(changed.is_empty());
+            assert_eq!(serde_json::to_value(&table).unwrap(), before);
+        }
     }
 }
 
@@ -606,5 +618,36 @@ fn equalized_tables_survive_repeated_saves() {
         let second = reopened(&export(&first));
         assert_eq!(summary(inner_table(&first).1), want, "{format} 1st nested");
         assert_eq!(summary(inner_table(&second).1), want, "{format} 2nd nested");
+    }
+}
+
+#[test]
+fn editing_an_unselected_cell_keeps_its_width_when_the_grid_needs_no_new_column() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_table_ex_native(0, 0, 0, 2, 2, true, Some(&[14000, 14000]), None)
+        .unwrap();
+    let (para, ctrl, _) = body_table(&doc);
+    let Control::Table(t) = &mut doc.document_mut().sections[0].paragraphs[para].controls[ctrl]
+    else {
+        panic!("표")
+    };
+    // 첫 줄의 둘째 칸은 폭을 맞춘 둘째 줄과 오른쪽 테두리를 공유한다.
+    let c = &mut t.cells[1];
+    c.width = 10000;
+    if c.raw_list_extra.len() >= 4 {
+        c.raw_list_extra[..4].copy_from_slice(&c.width.to_le_bytes());
+    }
+    doc.insert_text_in_cell_native(0, para, ctrl, 1, 0, 0, "셀 고침")
+        .unwrap();
+    for (ext, save) in FORMATS {
+        let d = reopened(&save(&doc));
+        let t = body_table(&d).2;
+        assert_eq!(t.common.width, 28000, "{ext}");
+        assert_eq!(
+            t.cells.iter().map(|c| c.width).collect::<Vec<_>>(),
+            [14000, 10000, 14000, 14000],
+            "{ext}"
+        );
     }
 }

@@ -68,3 +68,26 @@ fn repeated_hwp_save_preserves_deleted_section_history_without_new_pages() {
         bytes = rhwp::serializer::serialize_document(core.document()).unwrap();
     }
 }
+
+#[test]
+fn rebuilding_deleted_sections_preserves_hidden_fields_and_paragraph_end_shapes() {
+    let mut doc = rhwp::parse_document(SOURCE).unwrap();
+    doc.doc_info.raw_stream_dirty = true;
+    for section in &mut doc.sections {
+        section.raw_stream = None;
+    }
+    let reopened = rhwp::parse_document(&rhwp::serialize_document(&doc).unwrap()).unwrap();
+    assert_eq!(doc.sections.len(), reopened.sections.len());
+    for (index, (before, after)) in doc.sections.iter().zip(&reopened.sections).enumerate() {
+        assert_eq!(before.paragraphs.len(), after.paragraphs.len());
+        for (p, (a, b)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+            let source = format!("{:?}", a.tracking);
+            let saved = format!("{:?}", b.tracking);
+            let first_change = source.bytes().zip(saved.bytes()).position(|(l, r)| l != r);
+            assert!(
+                source == saved,
+                "변경 이력 손실: 구역 {index}, 문단 {p}, 위치 {first_change:?}"
+            );
+        }
+    }
+}
