@@ -633,6 +633,7 @@ fn styled_text_query_rejects_annotations_and_real_tab_extensions() {
             }),
             3 => p.orphan_field_ends.push(OrphanFieldEnd {
                 char_idx: 1,
+                control_count: 0,
                 begin_id_ref: 900,
                 field_id: 901,
                 begin_ctrl_id: 0,

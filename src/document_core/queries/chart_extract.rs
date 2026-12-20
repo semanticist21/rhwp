@@ -95,7 +95,7 @@ pub enum ChartSource {
 /// ①은 슬롯의 `extension == "ooxml_chart"` 로, ②는 중첩 CFB 안
 /// `OOXMLChartContents` 유무로 본다. 이름이 아니라 내용으로 판별하는 이유는 HWP5 의
 /// `OleShape` 가 수식·글맵시 등 무엇이든 될 수 있어서다 — 렌더러도 같은 방법을 쓴다.
-fn resolve_slots(doc: &Document, ole: &OleShape) -> (Option<usize>, Option<usize>) {
+pub fn resolve_slots(doc: &Document, ole: &OleShape) -> (Option<usize>, Option<usize>) {
     let zip_part = if ole.bin_data_id > CHART_ID_BASE {
         find_bin_data_index(&doc.bin_data_content, ole.bin_data_id as u16)
             .filter(|&i| doc.bin_data_content[i].extension == "ooxml_chart")

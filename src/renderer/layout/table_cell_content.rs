@@ -11,7 +11,8 @@ use super::border_rendering::{
 };
 use super::shape_layout::overlay_textbox;
 use super::text_measurement::{
-    is_cjk_char, is_vertical_rotate_char, resolved_to_text_style, vertical_substitute_char,
+    is_cjk_char, is_vertical_rotate_char, resolved_to_text_style, vertical_char_advance,
+    vertical_substitute_char,
 };
 use super::utils::{extract_shape_transform, find_bin_data_bytes};
 use super::{CellContext, CellPathEntry, LayoutEngine};
@@ -336,13 +337,16 @@ impl LayoutEngine {
                         let upright = is_cjk_char(ch) || (stored_vertical && ch == '○');
                         let needs_rotation =
                             is_vertical_rotate_char(ch) || (text_direction == 1 && !upright);
-                        let half_advance =
-                            needs_rotation || (!upright && !ch.is_ascii_alphanumeric());
-                        let slot = if half_advance { 0.5 } else { 1.0 };
-                        let glyph_height = text_style.font_size * slot;
+                        let glyph_height = if stored_vertical && ch == '○' {
+                            text_style.font_size
+                        } else {
+                            vertical_char_advance(ch, &text_style, text_direction)
+                        };
                         // 자간은 글자의 잉크 높이 대신 다음 세로 원점을 바꾼다.
-                        let advance = if stored_vertical {
-                            ((text_style.font_size + text_style.letter_spacing) * slot).max(0.0)
+                        let advance = if stored_vertical && text_style.font_size > 0.0 {
+                            (glyph_height
+                                * (1.0 + text_style.letter_spacing / text_style.font_size))
+                                .max(0.0)
                         } else {
                             glyph_height
                         };
@@ -1680,6 +1684,7 @@ impl LayoutEngine {
                                     soft_edge_radius_hu: pic.effects.soft_edge_radius,
                                     picture_effects: crate::renderer::image_resolver::PictureEffectPaint::from_picture(pic),
                                     outer_shadow: pic.outer_shadow(),
+                                    reverse: pic.reverse,
                                     effect: pic.image_attr.effect,
                                     brightness: pic.image_attr.brightness,
                                     contrast: pic.image_attr.contrast,

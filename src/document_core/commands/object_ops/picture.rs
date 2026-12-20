@@ -28,6 +28,12 @@ pub(super) struct PictureBandGeometry {
     vert_align: u8,
     pub(super) treat_as_char: bool,
     text_wrap: u8,
+    text_flow: u8,
+    width_criterion: u8,
+    height_criterion: u8,
+    flow_with_text: bool,
+    allow_overlap: bool,
+    keep_with_anchor: bool,
     margin: (i16, i16, i16, i16),
 }
 
@@ -45,6 +51,12 @@ pub(super) fn picture_band_geometry(
         vert_align: common.vert_align as u8,
         treat_as_char: common.treat_as_char,
         text_wrap: common.text_wrap as u8,
+        text_flow: common.text_flow as u8,
+        width_criterion: common.width_criterion as u8,
+        height_criterion: common.height_criterion as u8,
+        flow_with_text: common.flow_with_text,
+        allow_overlap: common.allow_overlap,
+        keep_with_anchor: common.prevent_page_break != 0,
         margin: (
             common.margin.left,
             common.margin.right,
@@ -393,7 +405,8 @@ impl DocumentCore {
         let sa = &pic.shape_attr;
         let (old_w, old_h) = (f64::from(pic.common.width), f64::from(pic.common.height));
         let (org_w, org_h) = (f64::from(sa.original_width), f64::from(sa.original_height));
-        if sa.rotation_angle.rem_euclid(360) == 0
+        if (sa.rotation_angle.rem_euclid(360) == 0
+            && crate::renderer::image_geometry::picture_frame_matrix(pic).is_none())
             || sa.group_level != 0
             || pic.common.treat_as_char
             || old_w <= 0.0
@@ -471,6 +484,79 @@ impl DocumentCore {
         pic.common.width = width;
         pic.common.height = height;
         true
+    }
+    /// 기울어진 그림을 변 손잡이로 늘이거나 회전·대칭한다. 변의 방향과 길이를 따로
+    /// 바꾸므로 기울기가 남고, 외접 틀의 가운데는 자리 맞춤을 끝낼 때까지 움직이지 않는다.
+    fn transform_picture_edges(
+        pic: &mut crate::model::image::Picture,
+        before: (i16, bool, bool),
+        edges: (Option<u32>, Option<u32>),
+    ) {
+        let sa = &mut pic.shape_attr;
+        if before == (sa.rotation_angle, sa.horz_flip, sa.vert_flip) && edges == (None, None) {
+            return;
+        }
+        let (ow, oh) = (f64::from(sa.original_width), f64::from(sa.original_height));
+        let (sin, cos) = (f64::from(sa.rotation_angle) - f64::from(before.0))
+            .to_radians()
+            .sin_cos();
+        let turn = |x: f64, y: f64, length: Option<u32>, original: f64, flipped: bool| {
+            let k = length.map_or(1.0, |n| f64::from(n.max(1)) / (original * x.hypot(y)));
+            let k = if flipped { -k } else { k };
+            ((cos * x - sin * y) * k, (sin * x + cos * y) * k)
+        };
+        let (a, c) = turn(
+            sa.render_sx,
+            sa.render_c,
+            edges.0,
+            ow,
+            before.1 != sa.horz_flip,
+        );
+        let (b, d) = turn(
+            sa.render_b,
+            sa.render_sy,
+            edges.1,
+            oh,
+            before.2 != sa.vert_flip,
+        );
+        let (mut scale, mut rotation) =
+            crate::model::shape::turned_text_box::scale_and_rotation(sa, [a, b, c, d]);
+        // 한/글은 뒤집기 부호를 크기 대신 회전 행렬에 저장한다.
+        for (axis, flipped) in [(0, sa.horz_flip), (1, sa.vert_flip)] {
+            if flipped {
+                for row in 0..2 {
+                    rotation[3 * row + axis] *= -1.0;
+                    scale[3 * axis + row] *= -1.0;
+                }
+            }
+        }
+        let bounds = |v: f64| v.round().max(1.0) as u32;
+        let width = bounds(a.abs() * ow + b.abs() * oh);
+        let height = bounds(c.abs() * ow + d.abs() * oh);
+        let (w, h) = (f64::from(width), f64::from(height));
+        let common = &mut pic.common;
+        common.horizontal_offset = common
+            .horizontal_offset
+            .wrapping_add(common.width / 2)
+            .wrapping_sub(width / 2);
+        common.vertical_offset = common
+            .vertical_offset
+            .wrapping_add(common.height / 2)
+            .wrapping_sub(height / 2);
+        common.width = width;
+        common.height = height;
+        if edges.0.is_some() {
+            sa.current_width = bounds(ow * scale[0].abs());
+        }
+        if edges.1.is_some() {
+            sa.current_height = bounds(oh * scale[4].abs());
+        }
+        sa.rotation_center.x = (width / 2) as i32;
+        sa.rotation_center.y = (height / 2) as i32;
+        // 독립 그림의 바깥 틀을 양의 좌표로 옮기는 몫은 한컴처럼 회전 행렬에 둔다.
+        rotation[2] = (w - a * ow - b * oh) / 2.0;
+        rotation[5] = (h - c * ow - d * oh) / 2.0;
+        Self::store_group_rendering(sa, (0.0, 0.0), scale, rotation);
     }
     fn apply_picture_display_width(pic: &mut crate::model::image::Picture, width: u32) {
         pic.shape_attr.current_width = super::common::rotated_local_size(
@@ -602,12 +688,12 @@ impl DocumentCore {
 
         Ok(format!(
             concat!(
-                "{{\"width\":{},\"height\":{},\"treatAsChar\":{},",
+                "{{\"width\":{}{},\"height\":{},\"treatAsChar\":{},",
                 "\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",",
                 "\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",",
                 "\"vertOffset\":{},\"horzOffset\":{},",
                 "\"textWrap\":\"{}\"{},\"restrictInPage\":{},\"allowOverlap\":{},\"sizeProtect\":{},",
-                "\"brightness\":{},\"contrast\":{},\"effect\":\"{}\",\"transparency\":{},",
+                "\"brightness\":{},\"contrast\":{},\"effect\":\"{}\",\"transparency\":{},\"reverse\":{},\"hasSkew\":{},",
                 "\"description\":\"{}\",\"href\":\"{}\",\"locked\":{},",
                 // 회전/대칭
                 "\"rotationAngle\":{},\"horzFlip\":{},\"vertFlip\":{},",
@@ -625,9 +711,9 @@ impl DocumentCore {
                 "\"borderColor\":{},\"borderWidth\":{},\"borderAttr\":{},\"borderOutlineStyle\":{},",
                 // 캡션
                 "\"hasCaption\":{},\"captionDirection\":\"{}\",\"captionVertAlign\":\"{}\",",
-                "\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{}{}}}"
+                "\"captionWidth\":{},\"captionSpacing\":{},\"captionMaxWidth\":{},\"captionIncludeMargin\":{},\"captionSingleLine\":{}{}}}"
             ),
-            c.width, c.height, c.treat_as_char,
+            c.width, Self::layout_fields(c), c.height, c.treat_as_char,
             vert_rel, vert_align,
             horz_rel, horz_align,
             c.vertical_offset as i32, c.horizontal_offset as i32,
@@ -636,6 +722,8 @@ impl DocumentCore {
             pic.image_attr.contrast,
             effect,
             pic.image_attr.clamped_transparency(),
+            pic.reverse,
+            crate::renderer::image_geometry::picture_frame_matrix(pic).is_some(),
             desc_escaped,
             crate::document_core::helpers::json_escape(pic.href.as_deref().unwrap_or("")),
             pic.is_locked(),
@@ -669,6 +757,7 @@ impl DocumentCore {
             pic.caption.as_ref().map_or(0i16, |cap| cap.spacing),
             pic.caption.as_ref().map_or(0u32, |cap| cap.max_width),
             pic.caption.as_ref().map_or(false, |cap| cap.include_margin),
+            pic.caption.as_ref().is_some_and(|cap| cap.line_wrap == 1),
             external_path_field,
         ))
     }
@@ -680,6 +769,22 @@ impl DocumentCore {
         control_idx: usize,
         props_json: &str,
     ) -> Result<String, HwpError> {
+        if let Some(href) = crate::document_core::helpers::json_str(props_json, "href") {
+            let p = self
+                .document
+                .sections
+                .get_mut(section_idx)
+                .and_then(|s| s.paragraphs.get_mut(parent_para_idx))
+                .ok_or_else(|| HwpError::RenderError("그림 문단이 없습니다".into()))?;
+            if !matches!(p.controls.get(control_idx), Some(Control::Picture(_))) {
+                return Err(HwpError::RenderError("그림을 찾을 수 없습니다".into()));
+            }
+            crate::document_core::hyperlink::set_drawing_href(
+                p,
+                control_idx,
+                (!href.is_empty()).then_some(href),
+            )?;
+        }
         let stored_end_before = self
             .document
             .sections
@@ -733,7 +838,7 @@ impl DocumentCore {
             // [Task #1151 v2] tac false→true migration 검출용 snapshot.
             let was_tac = pic.common.treat_as_char;
             let had_caption = pic.caption.is_some();
-            let caption_width_before = picture_caption_text_width(pic);
+            let caption_width_before = picture_caption_layout(pic);
             let caption_created = Self::apply_picture_props_inner(pic, props_json, px);
             reflow_picture_caption_if_width_changed(
                 pic,
@@ -753,33 +858,6 @@ impl DocumentCore {
                 was_tac && !now_tac,
             )
         };
-
-        // 그림 하이퍼링크는 HWPX `hp:pic@href`이고, HWP는 한컴처럼 그림 뒤 CTRL_DATA ParameterSet이다.
-        // HWP 원본 문서는 변환 어댑터를 거치지 않으므로 여기서 본문 문단의 CTRL_DATA를 맞춘다.
-        if let Some(href) = crate::document_core::helpers::json_str(props_json, "href") {
-            let data = if href.is_empty() {
-                None
-            } else {
-                match crate::document_core::converters::hwpx_to_hwp::build_picture_href_ctrl_data(
-                    &href,
-                    &crate::storage::Unbounded,
-                ) {
-                    Ok(data) => Some(data),
-                    Err(never) => match never {},
-                }
-            };
-            if let Some(para) = self
-                .document
-                .sections
-                .get_mut(section_idx)
-                .and_then(|section| section.paragraphs.get_mut(parent_para_idx))
-            {
-                para.align_ctrl_data_records();
-                if let Some(slot) = para.ctrl_data_records.get_mut(control_idx) {
-                    *slot = data;
-                }
-            }
-        }
 
         // [Task #1151 v2] floating → inline migration (H1 정합, samples/tac-verify/).
         // 한컴 산출물 Scenario A~D 분석: tac false→true 시 picture 의 control 위치는
@@ -844,7 +922,10 @@ impl DocumentCore {
             self.finish_body_inline_object_reflow(section_idx, parent_para_idx, stored_end);
         }
         // 캡션 생성/삭제 시 자동번호를 재할당한다.
-        if caption_created || caption_removed {
+        if caption_created
+            || caption_removed
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
+        {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         // [Issue #6204] 배제 밴드 기하가 바뀌었으면 그 밴드에 되감긴 문단들의 저장
@@ -1011,7 +1092,7 @@ impl DocumentCore {
             let px = Self::picture_pixel_size(pic, &self.document.bin_data_content);
             let old_inline_size =
                 was_tac.then(|| crate::renderer::composer::inline_picture_line_box_hu(pic));
-            let caption_width_before = picture_caption_text_width(pic);
+            let caption_width_before = picture_caption_layout(pic);
             caption_created = Self::apply_picture_props_inner(pic, props_json, px);
             reflow_picture_caption_if_width_changed(
                 pic,
@@ -1056,7 +1137,9 @@ impl DocumentCore {
             }
         }
         // 한컴 12.30처럼 머리말·꼬리말 그림에도 캡션을 새로 단다. 본문 setter처럼 자동 번호를 다시 매긴다.
-        if caption_created {
+        if caption_created
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
+        {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         // 글자처럼 취급 그림의 위·아래 캡션은 그 머리말 줄 높이에 든다. 캡션이 바뀌면 그 문단을 다시 나눈다.
@@ -1211,8 +1294,19 @@ impl DocumentCore {
     ) -> bool {
         use crate::document_core::helpers::{json_bool, json_i16, json_i32, json_str, json_u32};
 
+        let size_before =
+            super::common::ObjectFrame::read(&pic.common, &pic.shape_attr, props_json);
+        size_before.apply(&mut pic.common);
         let mut transform_before = Self::picture_transform_fingerprint(pic);
         let mut rotation_changed = false;
+        // 원본 그림으로 되돌리기는 회전을 0도로 맞추는 것과 달리 외접 상자를 늘인 기울임도 지운다.
+        let reset_frame = json_bool(props_json, "resetFrame") == Some(true);
+        if reset_frame {
+            pic.shape_attr.raw_rendering.clear();
+            pic.shape_attr.rotation_angle = 0;
+            pic.shape_attr.current_width = pic.common.width;
+            pic.shape_attr.current_height = pic.common.height;
+        }
 
         // 크기 변경 — [#6806] 키가 있어도 값이 같으면 건드리지 않는다. 종전에는 게터가 낸
         // 봉지를 그대로 되먹여도 `current_*` 가 `common.*` 로 덮여(파싱값이 1 어긋난 문서가
@@ -1265,6 +1359,21 @@ impl DocumentCore {
             }
         }
 
+        if width.is_some() {
+            pic.common.width_criterion = crate::model::shape::SizeCriterion::Absolute;
+        }
+        if height.is_some() {
+            pic.common.height_criterion = crate::model::shape::SizeCriterion::Absolute;
+        }
+        let previous_numbering = pic.common.numbering_type;
+        Self::apply_layout_fields(
+            &mut pic.common,
+            json_str(props_json, "widthRelTo").as_deref(),
+            json_str(props_json, "heightRelTo").as_deref(),
+            json_str(props_json, "textFlow").as_deref(),
+            json_bool(props_json, "keepWithAnchor"),
+            json_str(props_json, "numberingType").as_deref(),
+        );
         // 위치 속성
         Self::apply_wrap_fields(
             &mut pic.common,
@@ -1350,6 +1459,9 @@ impl DocumentCore {
         Self::sync_common_obj_attr_known_bits(&mut pic.common);
 
         // 이미지 속성
+        if let Some(v) = json_bool(props_json, "reverse") {
+            pic.set_reverse(v);
+        }
         if let Some(v) = json_i32(props_json, "brightness") {
             pic.image_attr.brightness = v as i8;
         }
@@ -1393,7 +1505,22 @@ impl DocumentCore {
                 pic.shape_attr.flip &= !0x02;
             }
         }
-        if rotation_changed {
+        if reset_frame {
+            pic.shape_attr.rotation_center.x = (pic.common.width / 2) as i32;
+            pic.shape_attr.rotation_center.y = (pic.common.height / 2) as i32;
+        } else if rotation_changed && pic.shape_attr.rotation_angle.rem_euclid(360) == 0 {
+            // 회전을 풀면 마지막 배율에 기록한 그림 크기가 곧 틀 크기다. 원래 크기와 중심은 유지한다.
+            Self::refresh_picture_rotation_layout_for_save(pic);
+        } else if crate::renderer::image_geometry::picture_frame_matrix(pic).is_some() {
+            let before = (transform_before.6, transform_before.7, transform_before.8);
+            let edges = (
+                json_u32(props_json, "edgeWidth"),
+                json_u32(props_json, "edgeHeight"),
+            );
+            Self::transform_picture_edges(pic, before, edges);
+            // 틀의 문단 상대 위치만 고친 경우에도 그림 안쪽의 기울임은 그대로다.
+            transform_before = Self::picture_transform_fingerprint(pic);
+        } else if rotation_changed {
             Self::refresh_picture_rotation_layout_for_save(pic);
         }
 
@@ -1402,7 +1529,7 @@ impl DocumentCore {
         // 그 뒤에 지문을 비교한다. 변화가 없으면 한컴 원본 렌더링 행렬을 그대로 둔다
         // (직렬화기는 `raw_rendering` 이 비어 있을 때만 행렬을 새로 만든다 —
         // src/serializer/control.rs 의 rendering 블록).
-        if Self::picture_transform_fingerprint(pic) != transform_before {
+        if reset_frame || Self::picture_transform_fingerprint(pic) != transform_before {
             pic.shape_attr.raw_rendering.clear();
             // 회전 없는 저장 경로는 이 명시적 행렬을 소비한다. 플래그만 바꾸면
             // 한컴은 반전 전 그림을 출력하므로 원본 사각형 안의 반전도 기록한다.
@@ -1500,6 +1627,11 @@ impl DocumentCore {
         }
 
         let mut caption_created = false;
+        super::common::sync_caption_number(
+            pic.caption.as_mut(),
+            previous_numbering,
+            pic.common.numbering_type,
+        );
 
         // 캡션
         if let Some(has_cap) = json_bool(props_json, "hasCaption") {
@@ -1507,16 +1639,12 @@ impl DocumentCore {
                 // 캡션이 없으면 새로 생성 (기본 문단 포함)
                 if pic.caption.is_none() {
                     let mut cap = crate::model::shape::Caption::default();
-                    // AutoNumber 컨트롤 생성 (번호 할당은 아래에서)
-                    let an = crate::model::control::AutoNumber {
-                        number_type: crate::model::control::AutoNumberType::Picture,
-                        ..Default::default()
-                    };
-                    cap.paragraphs.push(
-                        crate::model::paragraph::Paragraph::new_auto_number_caption("그림 ", an),
-                    );
+                    cap.paragraphs.push(super::common::new_caption_paragraph(
+                        pic.common.numbering_type,
+                        '\0',
+                    ));
                     // 캡션 텍스트 최대 폭 = 개체 폭
-                    cap.max_width = pic.common.width;
+                    cap.max_width = pic.common.stored_dimensions(&pic.shape_attr).0;
                     // 크기·간격을 주지 않으면 표 캡션처럼 30mm·3mm로 만든다.
                     cap.width = 8504;
                     cap.spacing = 850;
@@ -1550,12 +1678,20 @@ impl DocumentCore {
                 if let Some(v) = json_bool(props_json, "captionIncludeMargin") {
                     cap.include_margin = v;
                 }
+                if let Some(v) = json_bool(props_json, "captionSingleLine") {
+                    cap.line_wrap = u8::from(v);
+                }
             } else {
                 pic.caption = None;
                 pic.common.attr &= !(1 << 29);
             }
         }
 
+        size_before.store(
+            &mut pic.common,
+            json_u32(props_json, "widthRatio"),
+            json_u32(props_json, "heightRatio"),
+        );
         caption_created
     }
     /// 띄운 그림(글자처럼 취급 아님)을 다른 문단·셀 문단으로 옮겨 붙이고 위치를 새로 정한다.
@@ -1610,9 +1746,10 @@ impl DocumentCore {
             match para.controls.get(src_control) {
                 Some(Control::Picture(pic)) if !pic.common.treat_as_char => {}
                 Some(Control::Picture(_)) => {
-                    return Err(HwpError::refusal(
-                        "글자처럼 취급하는 그림은 옮겨 붙일 수 없습니다",
-                    ))
+                    // 글자처럼 놓인 그림은 moveInlineControl이 옮긴다. 이 호출은 앵커가 있는 그림만 받는다.
+                    return Err(HwpError::RenderError(
+                        "떠 있는 그림의 위치를 확인할 수 없습니다".into(),
+                    ));
                 }
                 _ => {
                     return Err(HwpError::RenderError(
@@ -2017,7 +2154,7 @@ impl DocumentCore {
         let pic =
             self.picture_image_target_mut(section_idx, parent_para_idx, cell_path, control_idx)?;
         if pic.image_attr.external_path.is_some() {
-            return Err(HwpError::RenderError("이미 연결한 그림입니다".to_string()));
+            return Err(HwpError::refusal("이미 연결한 그림입니다"));
         }
         let id = pic.image_attr.bin_data_id;
         let (content, record) = self
@@ -2861,22 +2998,32 @@ impl DocumentCore {
 }
 
 /// 그림 캡션 글 폭. 캡션이 없으면 None이다.
-pub(crate) fn picture_caption_text_width(pic: &crate::model::image::Picture) -> Option<u32> {
-    pic.caption
-        .as_ref()
-        .map(|caption| caption.text_width(pic.common.width, &pic.common.margin))
+pub(crate) fn picture_caption_layout(
+    pic: &crate::model::image::Picture,
+) -> Option<super::common::CaptionLayout> {
+    pic.caption.as_ref().map(|caption| {
+        (
+            caption.text_width(
+                pic.common.stored_dimensions(&pic.shape_attr).0,
+                &pic.common.margin,
+            ),
+            caption.line_wrap,
+            pic.common.numbering_type,
+        )
+    })
 }
 
 /// 속성 변경으로 캡션 글 폭이 바뀌었으면(새 캡션 포함) 캡션 글을 새 폭으로 다시 줄 나눈다.
 pub(crate) fn reflow_picture_caption_if_width_changed(
     pic: &mut crate::model::image::Picture,
-    before: Option<u32>,
+    before: Option<super::common::CaptionLayout>,
     styles: &crate::renderer::style_resolver::ResolvedStyleSet,
     dpi: f64,
     is_hwp3_variant: bool,
 ) {
-    let after = picture_caption_text_width(pic);
-    if let (Some(width), Some(caption)) = (after.filter(|_| after != before), pic.caption.as_mut())
+    let after = picture_caption_layout(pic);
+    if let (Some((width, _, _)), Some(caption)) =
+        (after.filter(|_| after != before), pic.caption.as_mut())
     {
         super::super::text_editing::reflow_caption_to_width(
             caption,

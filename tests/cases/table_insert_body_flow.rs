@@ -205,3 +205,23 @@ fn inserted_summary_keeps_existing_body_flow_live_and_after_reopen() {
         "재열기 후 원본 본문 소유·내용·정렬: {reopened_result}"
     );
 }
+
+#[test]
+fn wide_text_table_respects_cell_budget_before_insertion() {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().unwrap();
+    let before = doc.document().sections[0].paragraphs.len();
+    assert!(doc.create_table_native(0, 0, 0, 55, 300).is_err());
+    assert_eq!(doc.document().sections[0].paragraphs.len(), before);
+
+    let made: Value =
+        serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 300).unwrap()).unwrap();
+    let p = made["paraIdx"].as_u64().unwrap() as usize;
+    let c = made["controlIdx"].as_u64().unwrap() as usize;
+    let Control::Table(table) = &doc.document().sections[0].paragraphs[p].controls[c] else {
+        panic!("표가 없습니다");
+    };
+    assert_eq!(table.col_count, 300);
+    assert_eq!(table.cells.len(), 300);
+    assert_eq!(table.cells[299].col, 299);
+}

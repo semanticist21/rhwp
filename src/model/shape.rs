@@ -131,6 +131,9 @@ pub struct CommonObjAttr {
     /// HWP5 그림 개체 CTRL_HEADER 직속 ParameterSet. 구성 요소의 CTRL_DATA와 독립적이다.
     #[serde(skip)]
     pub hwp5_header_ctrl_data: Option<Box<[u8]>>,
+    /// 그리기 개체의 한컴 하이퍼링크 명령. 그림은 Picture.href에 보관한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing_href: Option<String>,
     /// 파싱된 필드 이후 추가 바이트 (라운드트립 보존용)
     pub raw_extra: Vec<u8>,
     /// HWPX `lock`(개체 잠금) 속성 보존 (#2840, #2855, #2931).
@@ -145,6 +148,28 @@ pub struct CommonObjAttr {
 }
 
 impl CommonObjAttr {
+    /// 상대 크기 선언은 1만분율이어서 저장 줄과 캡션에는 현재 틀의 길이를 쓴다.
+    pub(crate) fn stored_dimensions(&self, frame: &ShapeComponentAttr) -> (u32, u32) {
+        if self.width_criterion == SizeCriterion::Absolute
+            && self.height_criterion == SizeCriterion::Absolute
+        {
+            return (self.width, self.height);
+        }
+        // 한컴의 1만분율은 회전 전 curSz가 아니라 기울기·회전을 합친 외접 상자의 길이에 걸린다.
+        let [ax, ay, bx, by] = frame.outline_edges();
+        let axis = |declared, first: f64, second: f64, criterion| {
+            if criterion == SizeCriterion::Absolute {
+                declared
+            } else {
+                (first.abs() + second.abs()).round() as u32
+            }
+        };
+        (
+            axis(self.width, ax, bx, self.width_criterion),
+            axis(self.height, ay, by, self.height_criterion),
+        )
+    }
+
     pub(crate) fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
         let lock_bit = 1 << 30;
@@ -491,10 +516,23 @@ impl ShapeComponentAttr {
         )
     }
 
-    /// 저장 행렬이 두 축을 비스듬히 기울였는가. 돌리거나 뒤집기만 한 행렬의 두 축은 직각이다.
+    /// 두 축이 직각이 아니거나, 직각을 이룬 채로 가로와 세로를 서로 반대 각도로 기울인 경우다.
     pub(crate) fn is_sheared(&self) -> bool {
+        if !self.has_saved_affine_geometry() {
+            return false;
+        }
         let (a, b, c, d) = (self.render_sx, self.render_b, self.render_c, self.render_sy);
-        self.has_saved_affine_geometry() && (a * b + c * d).abs() > 1e-3 * a.hypot(c) * b.hypot(d)
+        if (a * b + c * d).abs() > 1e-3 * a.hypot(c) * b.hypot(d) {
+            return true;
+        }
+        // 두 축을 서로 반대 각도로 기울이면 내적은 그대로 0이다. 다각형은 회전을 크기 행렬에
+        // 기록하기도 하므로 합성 행렬에서 개체 회전각을 먼저 푼다. 회전과 역회전이 상쇄돼
+        // 쪽 축에 나란한 상자는 이미 저장 크기로 그려져 원본 크기 행렬을 덧씌우지 않는다.
+        if b == 0.0 && c == 0.0 {
+            return false;
+        }
+        let ([sx, x, _, y, sy, _], _) = turned_text_box::scale_and_rotation(self, [a, b, c, d]);
+        x.abs() > 1e-3 * sy.abs() && y.abs() > 1e-3 * sx.abs()
     }
 
     /// 그린 외곽의 위 변과 왼 변이 쪽에서 가리키는 벡터 `[ax, ay, bx, by]`(HWPUNIT). 기울인 외곽은
@@ -1404,6 +1442,9 @@ pub struct Caption {
     pub max_width: HwpUnit,
     /// 캡션 폭에 마진 포함 여부 (가로 방향일 때만 사용)
     pub include_margin: bool,
+    /// 캡션 문단의 줄 나눔. 0은 보통, 1은 한 줄로 맞춤, 2는 줄 유지다.
+    #[serde(default)]
+    pub line_wrap: u8,
     /// 문단 리스트
     pub paragraphs: Vec<Paragraph>,
 }

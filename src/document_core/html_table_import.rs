@@ -2,7 +2,7 @@
 
 use super::helpers::*;
 use crate::document_core::DocumentCore;
-use crate::model::control::Control;
+use crate::model::control::{Control, Equation};
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::common_obj_offsets;
 
@@ -1399,29 +1399,15 @@ impl DocumentCore {
             return;
         };
 
-        if !src.starts_with("data:") {
-            // 외부 URL 이미지는 처리하지 않음 — 텍스트로 대체
-            let mut para = Paragraph::default();
-            para.text = "[이미지]".to_string();
-            // [#3494] char_count 는 문단 종결자를 포함한다 (model/paragraph.rs:1042).
-            para.char_count = para.text.encode_utf16().count() as u32 + 1;
-            para.char_offsets = para
-                .text
-                .chars()
-                .scan(0u32, |acc, c| {
-                    let off = *acc;
-                    *acc += c.len_utf16() as u32;
-                    Some(off)
-                })
-                .collect();
-            paragraphs.push(para);
-            return;
-        }
-
-        let Some(pic) = self.html_data_img_picture(img_tag, src) else {
+        let Some(control) = self.html_image_control(img_tag, src) else {
             return;
         };
-        let (w_hu, h_hu) = (pic.common.width, pic.common.height);
+        let common = match &control {
+            Control::Equation(eq) => &eq.common,
+            Control::Picture(pic) => &pic.common,
+            _ => return,
+        };
+        let (w_hu, h_hu) = (common.width, common.height);
 
         // 종전에는 본문 텍스트를 "[이미지]" 로 두고 Picture 컨트롤만 붙여
         // 저장·렌더 어느 쪽도 그림을 보지 못했다(HWPX 에 <hp:pic> 없음, 화면엔 글자 "[이미지]").
@@ -1461,10 +1447,49 @@ impl DocumentCore {
             tag: crate::model::paragraph::LineSeg::TAG_SINGLE_SEGMENT_LINE,
             ..Default::default()
         }];
-        para.controls.push(Control::Picture(Box::new(pic)));
+        para.controls.push(control);
         para.ctrl_data_records = vec![None];
 
         paragraphs.push(para);
+    }
+
+    /// 앱이 수식 미리 보기를 넣은 그림은 수식으로 복원한다. 그림 파일에서 수식 코드를 읽지는 않는다.
+    pub(crate) fn html_image_control(&mut self, tag: &str, src: &str) -> Option<Control> {
+        let Some(value) = extract_html_attr(tag, "data-rhwp-equation") else {
+            return self
+                .html_data_img_picture(tag, src)
+                .map(|picture| Control::Picture(Box::new(picture)));
+        };
+        use base64::Engine;
+        if value.len() > MAX_HTML_COMMON_BYTES.div_ceil(3) * 4 {
+            return None;
+        }
+        let mut common = parse_html_common(tag).ok()??;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(value)
+            .ok()?;
+        let data: HtmlEquation = serde_json::from_slice(&bytes).ok()?;
+        if data.font_size > i32::MAX as u32
+            || [&data.script, &data.font_name, &data.version_info]
+                .iter()
+                .any(|text| text.encode_utf16().count() > u16::MAX as usize || text.contains('\0'))
+        {
+            return None;
+        }
+        common.ctrl_id = HTML_COMMON_CTRL_MARKER;
+        Some(Control::Equation(Box::new(Equation {
+            common,
+            script: data.script,
+            font_name: data.font_name,
+            version_info: data.version_info,
+            font_size: data.font_size,
+            color: data.color,
+            baseline: data.baseline,
+            attr: data.attr,
+            eqedit: data.eqedit,
+            unknown: data.unknown,
+            ..Equation::default()
+        })))
     }
 
     /// `data:` URI `<img>` 를 글자처럼 취급하는 그림 컨트롤로 만든다.
@@ -1476,15 +1501,8 @@ impl DocumentCore {
     ) -> Option<crate::model::image::Picture> {
         let decoded = decode_html_data_image(src)?;
 
-        // 종전에는 bin_data_content 에만 넣어 DocInfo BinData 레코드가 없었다 —
-        // HWPX 로는 나가지만 HWP(5.0) 저장에서 그림이 통째로 사라졌다(클라우드 '웹 저장' 실측).
-        // 그림 삽입 경로와 같은 register_embedded_bin_data 로 등록해 두 형식 모두에서 살아남게 한다.
-        let extension = detect_clipboard_image_mime(&decoded)
-            .split('/')
-            .nth(1)
-            .unwrap_or("png")
-            .to_string();
-        let new_bin_id = self.register_embedded_bin_data(&decoded, &extension);
+        let extension = crate::renderer::image_resolver::import_image_extension(&decoded)?;
+        let new_bin_id = self.register_embedded_bin_data(&decoded, extension);
 
         // width/height 추출
         let width = parse_html_attr_f64(img_tag, "width").unwrap_or(200.0);
@@ -1530,12 +1548,9 @@ impl DocumentCore {
     }
 }
 
-/// `<img>` 태그의 src 값(따옴표 양쪽 지원).
+/// 실제 src 속성만 읽고 data-src나 설명 속 문자열은 건너뛴다.
 pub(crate) fn html_img_src(img_tag: &str) -> Option<&str> {
-    ['"', '\''].into_iter().find_map(|quote| {
-        let after = &img_tag[img_tag.find(&format!("src={quote}"))? + 5..];
-        Some(&after[..after.find(quote)?])
-    })
+    html_attribute(img_tag, "src", false)
 }
 
 fn decode_html_data_image(src: &str) -> Option<Vec<u8>> {
@@ -1552,13 +1567,44 @@ fn decode_html_data_image(src: &str) -> Option<Vec<u8>> {
     (!decoded.is_empty() && decoded.len() <= limit).then_some(decoded)
 }
 
+// 수식의 편집 가능한 값만 담는다. 문서 내부의 ID·원본 레코드·다른 문단은 받지 않는다.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HtmlEquation {
+    script: String,
+    font_name: String,
+    version_info: String,
+    font_size: u32,
+    color: u32,
+    baseline: i16,
+    attr: u32,
+    eqedit: u32,
+    unknown: u16,
+}
+
+pub(crate) fn equation_html_attr(eq: &Equation) -> String {
+    use base64::Engine;
+    let data = HtmlEquation {
+        script: eq.script.clone(),
+        font_name: eq.font_name.clone(),
+        version_info: eq.version_info.clone(),
+        font_size: eq.font_size,
+        color: eq.color,
+        baseline: eq.baseline,
+        attr: eq.attr,
+        eqedit: eq.eqedit,
+        unknown: eq.unknown,
+    };
+    let bytes = serde_json::to_vec(&data).expect("수식 내용을 JSON으로 기록한다");
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 const FLOATING_COMMON_ATTR: &str = "data-rhwp-common-v1";
 const INLINE_COMMON_ATTR: &str = "data-rhwp-common-v2";
 // 분리된 HTML 파싱 결과에서만 쓰고 문서에 넣기 전에 실제 개체 종류로 복원한다.
 pub(crate) const HTML_COMMON_CTRL_MARKER: u32 = u32::MAX;
 const MAX_HTML_COMMON_BYTES: usize = 1_048_576;
 
-fn invalid_html_common() -> crate::error::HwpError {
+pub(super) fn invalid_html_common() -> crate::error::HwpError {
     crate::error::HwpError::RenderError("개체의 배치 정보가 올바르지 않습니다".into())
 }
 
@@ -1718,6 +1764,8 @@ pub(crate) fn validate_html_common(html: &str) -> Result<usize, crate::error::Hw
                         .ok_or_else(invalid_html_common)?;
                 }
                 metadata_count += 1;
+            } else if extract_html_attr(tag, "data-rhwp-equation").is_some() {
+                return Err(invalid_html_common());
             }
         }
         rest = &rest[end + 1..];

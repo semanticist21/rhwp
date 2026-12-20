@@ -226,7 +226,7 @@ fn rejected_skew_edit_preserves_other_properties_in_both_formats() {
     };
     let before = props(&core);
     assert!(core
-        .set_shape_properties_native(0, 0, rect, r#"{"width":14600,"skewX":20}"#)
+        .set_shape_properties_native(0, 0, rect, r#"{"width":14600,"skewX":90}"#)
         .is_err());
     assert_eq!(props(&core), before);
     for bytes in [
@@ -234,5 +234,78 @@ fn rejected_skew_edit_preserves_other_properties_in_both_formats() {
         core.export_hwpx_native().unwrap(),
     ] {
         assert_eq!(props(&DocumentCore::from_bytes(&bytes).unwrap()), before);
+    }
+}
+
+#[test]
+fn turned_and_flipped_shapes_keep_both_skew_axes_in_both_formats() {
+    for (angle, x, y, vertical) in [
+        (30, false, false, 10),
+        (90, true, false, 10),
+        (270, false, true, 10),
+        (0, true, true, 10),
+        (30, true, false, 20),
+    ] {
+        let mut doc = fixture();
+        let rect = doc.document().sections[0].paragraphs[0].controls.iter().position(|c|
+            matches!(c,rhwp::model::control::Control::Shape(s) if s.common().horizontal_offset==5000 && s.common().vertical_offset==5000)).unwrap();
+        let turn = serde_json::json!({"rotationAngle":angle,"horzFlip":x,"vertFlip":y});
+        doc.set_shape_properties_native(0, 0, rect, &turn.to_string())
+            .unwrap();
+        doc.set_shape_properties_native(0, 0, rect, r#"{"skewX":20}"#)
+            .unwrap();
+        doc.set_shape_properties_native(
+            0,
+            0,
+            rect,
+            &serde_json::json!({"skewY":-vertical}).to_string(),
+        )
+        .unwrap();
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            let props = |doc: &DocumentCore| {
+                serde_json::from_str::<serde_json::Value>(
+                    &doc.get_shape_properties_native(0, 0, rect).unwrap(),
+                )
+                .unwrap()
+            };
+            let actual = props(&reopened);
+            for key in ["rotationAngle", "horzFlip", "vertFlip"] {
+                assert_eq!(actual[key], turn[key], "{key}: {actual}");
+            }
+            assert_eq!(actual["skewX"], 20);
+            assert_eq!(actual["skewY"], -vertical);
+            let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+            let (x_sign, y_sign) = (if x { -1.0 } else { 1.0 }, if y { -1.0 } else { 1.0 });
+            let (a, b, c, d) = (
+                x_sign,
+                -x_sign * 20f64.to_radians().tan(),
+                y_sign * f64::from(vertical).to_radians().tan(),
+                y_sign,
+            );
+            let width = (cos * a - sin * c).abs() * 12000.0 + (cos * b - sin * d).abs() * 8000.0;
+            let height = (sin * a + cos * c).abs() * 12000.0 + (sin * b + cos * d).abs() * 8000.0;
+            assert!(
+                (actual["width"].as_f64().unwrap() - width).abs() < 2.0,
+                "{actual}"
+            );
+            assert!(
+                (actual["height"].as_f64().unwrap() - height).abs() < 2.0,
+                "{actual}"
+            );
+            reopened
+                .set_shape_properties_native(0, 0, rect, r#"{"rotationAngle":60}"#)
+                .unwrap();
+            assert_eq!(props(&reopened)["skewX"], 20);
+            assert_eq!(props(&reopened)["skewY"], -vertical);
+            reopened
+                .set_shape_properties_native(0, 0, rect, r#"{"skewX":0,"skewY":0}"#)
+                .unwrap();
+            assert_eq!(props(&reopened)["skewX"], 0);
+            assert_eq!(props(&reopened)["skewY"], 0);
+        }
     }
 }

@@ -1712,6 +1712,21 @@ fn should_render_table_caption(table: &crate::model::table::Table) -> bool {
     table.caption.is_some()
 }
 
+/// 위·아래 표 캡션의 가로 범위. 나뉜 쪽도 그 조각을 그린 폭에 좌우 바깥 여백을 더한다.
+pub(super) fn table_caption_span(
+    table: &crate::model::table::Table,
+    x: f64,
+    width: f64,
+    dpi: f64,
+) -> (f64, f64) {
+    if !table.caption.as_ref().is_some_and(|cap| cap.include_margin) {
+        return (x, width);
+    }
+    let left = hwpunit_to_px(i32::from(table.outer_margin_left.max(0)), dpi);
+    let right = hwpunit_to_px(i32::from(table.outer_margin_right.max(0)), dpi);
+    (x - left, width + left + right)
+}
+
 fn caption_flow_extra(caption: &Option<Caption>, caption_height: f64, caption_spacing: f64) -> f64 {
     let is_lr_caption = caption.as_ref().is_some_and(|cap| {
         matches!(
@@ -5434,13 +5449,10 @@ impl LayoutEngine {
         if render_caption {
             if let Some(ref caption) = table.caption {
                 use crate::model::shape::{CaptionDirection, CaptionVertAlign};
+                let (cx, cw) = table_caption_span(table, table_x, table_width, self.dpi);
                 let (cap_x, cap_w, cap_y) = match caption.direction {
-                    CaptionDirection::Top => (table_x, table_width, y_start),
-                    CaptionDirection::Bottom => (
-                        table_x,
-                        table_width,
-                        table_y + table_height + caption_spacing,
-                    ),
+                    CaptionDirection::Top => (cx, cw, y_start),
+                    CaptionDirection::Bottom => (cx, cw, table_y + table_height + caption_spacing),
                     CaptionDirection::Left | CaptionDirection::Right => {
                         let cw = hwpunit_to_px(caption.width as i32, self.dpi);
                         let cx = if caption.direction == CaptionDirection::Left {
@@ -11146,7 +11158,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                             && (self.profile.get().hwp5_stored_pagination_layout()
                                 || self.profile.get().hwpx_stored_layout()))
                         .then(|| {
-                            crate::renderer::float_placement::stored_cell_picture_pushed_line_origin_hu(
+                            crate::renderer::float_placement::stored_cell_table_pushed_line_origin_hu(
                                 &cell.paragraphs,
                                 cp_idx,
                                 &nested_table.common,
@@ -11390,7 +11402,13 @@ content_cell_y + pad_top + match cell.vertical_align {
                                         || self.profile.get().hwpx_stored_layout())
                                     && para.controls.iter().any(|control| {
                                         let common = match control {
-                                            Control::Table(t) => &t.common,
+                                            Control::Table(t) => {
+                                                return crate::renderer::float_placement::stored_cell_table_pushed_line_origin_hu(
+                                                    &cell.paragraphs,
+                                                    cp_idx,
+                                                    &t.common,
+                                                ).is_some();
+                                            }
                                             Control::Picture(p) => &p.common,
                                             Control::Shape(shape) => shape.common(),
                                             _ => return false,
@@ -12226,7 +12244,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         }
         self.render_para_border_groups(
             tree,
-            composed_paras,
+            &|pi| composed_paras.get(pi).map(|p| p.para_style_id),
             cell_node,
             styles,
             &inner_area,

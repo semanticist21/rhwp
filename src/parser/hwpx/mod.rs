@@ -540,11 +540,32 @@ fn canonicalize_bin_item_refs_where(
     if canonical.is_empty() {
         return xml.to_string();
     }
-    const KEY: &str = "binaryItemIDRef=\"";
+    let mut out = canonicalize_ref_attr(xml, &canonical, "binaryItemIDRef=\"", rewrite_tag);
+    if out.contains("imageIDRef=") || out.contains("fileIDRef=") {
+        for key in ["fileIDRef=\"", "imageIDRef=\""] {
+            out = canonicalize_ref_attr(&out, &canonical, key, |tag| {
+                tag.rsplit(':').next() == Some("video")
+            });
+        }
+    }
+    if out.contains("soundIDRef=") {
+        out = canonicalize_ref_attr(&out, &canonical, "soundIDRef=\"", |tag| {
+            tag.rsplit(':').next() == Some("presentation")
+        });
+    }
+    out
+}
+
+fn canonicalize_ref_attr(
+    xml: &str,
+    canonical: &HashMap<&str, String>,
+    key: &str,
+    rewrite_tag: impl Fn(&str) -> bool,
+) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
-    while let Some(pos) = rest.find(KEY) {
-        let value_start = pos + KEY.len();
+    while let Some(pos) = rest.find(key) {
+        let value_start = pos + key.len();
         out.push_str(&rest[..value_start]);
         rest = &rest[value_start..];
         let Some(end) = rest.find('"') else {
@@ -1323,6 +1344,21 @@ pub(crate) fn physical_para_margin_units_from_version(xml: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_and_video_references_use_full_manifest_ids_in_package_order() {
+        let items = ["audio2", "video1", "image1"].map(|id| content::PackageItem {
+            id: id.into(),
+            href: format!("BinData/{id}"),
+            media_type: String::new(),
+            is_embedded: true,
+        });
+        let xml = r#"<hp:presentation soundIDRef="audio2"/><hp:video fileIDRef="video1" imageIDRef="image1"/><hp:other soundIDRef="audio2"/>"#;
+        assert_eq!(
+            canonicalize_bin_item_refs(xml, &items),
+            r#"<hp:presentation soundIDRef="image1"/><hp:video fileIDRef="image2" imageIDRef="image3"/><hp:other soundIDRef="audio2"/>"#
+        );
+    }
 
     #[test]
     fn test_parse_hwpx_invalid_data() {

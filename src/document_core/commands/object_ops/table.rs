@@ -22,8 +22,7 @@ enum InlineTableAnchor {
     /// 표 칸 안 문단. 한/글 2020 이 칸 안에 만든 표와 같게 세로 문단 · 가로 단
     /// (`attr` bits 3-4 = 2, bits 8-9 = 2 — 한/글 표본 `0x082a2211`).
     Cell,
-    /// 바탕쪽 문단. 바탕쪽에는 문단 흐름이 없어 글자처럼 취급·문단 기준 표를 용지 원점에 그린다.
-    /// 새 표는 세로·가로 쪽 기준(본문 영역 왼쪽 위)에 띄운다(`attr` bits 3-4 = 1, bits 8-9 = 1).
+    /// 바탕쪽 표 만들기. 세로·가로 쪽 기준(본문 영역 왼쪽 위)에 띄운다.
     Master,
 }
 
@@ -85,6 +84,17 @@ fn find_table_cells(
         }
     }
     false
+}
+
+// 표 만들기 창은 256칸까지 입력받지만 문자열을 표로 바꿀 때는 더 넓은 표도 만든다.
+// 한컴에서 허용하는 16,384셀 안에서만 열 제한을 넓힌다.
+fn check_table_dimensions(rows: u16, cols: u16) -> Result<(), HwpError> {
+    if rows == 0 || cols == 0 || (cols > 256 && u32::from(rows) * u32::from(cols) > 16384) {
+        return Err(HwpError::RenderError(format!(
+            "행/열 수 범위 오류 (행={rows}, 열={cols})"
+        )));
+    }
+    Ok(())
 }
 
 impl DocumentCore {
@@ -698,12 +708,7 @@ impl DocumentCore {
                 para_idx
             )));
         }
-        if row_count == 0 || col_count == 0 || col_count > 256 {
-            return Err(HwpError::RenderError(format!(
-                "행/열 수 범위 오류 (행={}, 열={}, 열은 1~256)",
-                row_count, col_count
-            )));
-        }
+        check_table_dimensions(row_count, col_count)?;
 
         let instance_id = super::super::clone_identity::next_instance_id(&self.document)?;
 
@@ -1340,12 +1345,7 @@ impl DocumentCore {
                 para_idx
             )));
         }
-        if row_count == 0 || col_count == 0 || col_count > 256 {
-            return Err(HwpError::RenderError(format!(
-                "행/열 수 범위 오류 (행={}, 열={})",
-                row_count, col_count
-            )));
-        }
+        check_table_dimensions(row_count, col_count)?;
 
         if !treat_as_char {
             return self.create_table_native(
@@ -1474,8 +1474,8 @@ impl DocumentCore {
     /// - `treat_as_char` 가 거짓이면 한/글 12.30 이 칸·머리말에서 글자처럼 취급을 끄고 만든 표처럼
     ///   본문 표 만들기와 같은 자리 차지 표(위아래, 쪽 경계 셀 단위, 제목 줄 반복)다.
     ///
-    /// 칸·머리말·꼬리말·주석이 아닌 컨테이너(글상자 등)는 받지 않는다. 입력이 틀리면 문서를 바꾸지
-    /// 않고 오류를 돌려준다.
+    /// 한글 12.30처럼 글상자와 개체 캡션에도 그 안쪽 폭에 맞춘 표를 넣는다.
+    /// 입력이 틀리면 문서를 바꾸지 않고 오류를 돌려준다.
     ///
     /// 반환: `{"ok":true,"cellParaIdx":<표 문단>,"controlIdx":0,"cellPath":[..안쪽 표 첫 칸까지]}`
     #[allow(clippy::too_many_arguments)]
@@ -1491,14 +1491,37 @@ impl DocumentCore {
         row_heights_hu: Option<&[u32]>,
         treat_as_char: bool,
     ) -> Result<String, HwpError> {
+        self.create_table_in_cell_by_path_placed(
+            section_idx,
+            parent_para_idx,
+            path,
+            char_offset,
+            row_count,
+            col_count,
+            col_widths_hu,
+            row_heights_hu,
+            treat_as_char,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_table_in_cell_by_path_placed(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        row_count: u16,
+        col_count: u16,
+        col_widths_hu: Option<&[u32]>,
+        row_heights_hu: Option<&[u32]>,
+        treat_as_char: bool,
+        in_place: bool,
+    ) -> Result<String, HwpError> {
         use crate::model::paragraph::{CharShapeRef, LineSeg};
 
-        if row_count == 0 || col_count == 0 || col_count > 256 {
-            return Err(HwpError::RenderError(format!(
-                "행/열 수 범위 오류 (행={}, 열={})",
-                row_count, col_count
-            )));
-        }
+        check_table_dimensions(row_count, col_count)?;
         let &(_, _, cell_para_idx) = path
             .last()
             .ok_or_else(|| HwpError::RenderError("경로가 비어있습니다".to_string()))?;
@@ -1508,7 +1531,7 @@ impl DocumentCore {
         let treat_as_char = treat_as_char && !master_paragraph;
         if !self.innermost_container_takes_table(section_idx, parent_para_idx, path) {
             return Err(HwpError::RenderError(
-                "경로가 표 칸이나 머리말·꼬리말을 가리키지 않습니다".to_string(),
+                "표를 넣을 문단을 찾을 수 없습니다".to_string(),
             ));
         }
 
@@ -1531,13 +1554,7 @@ impl DocumentCore {
                 Paragraph::new_empty_like(para),
             )
         };
-        let metrics = self
-            .resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
-            .ok_or_else(|| HwpError::RenderError("칸 폭을 알 수 없습니다".to_string()))?;
-        let inner_width = metrics
-            .width
-            .saturating_sub(metrics.horizontal_padding)
-            .max(0);
+        let inner_width = self.cell_text_width_by_path(section_idx, parent_para_idx, path)?;
         let content_width =
             (inner_width - 2 * INLINE_TABLE_OUTER_MARGIN as i32).max(col_count as i32) as u32;
         let inherited_line =
@@ -1552,7 +1569,8 @@ impl DocumentCore {
             default_char_shape_id,
             default_para_shape_id,
             inherited_line,
-            if master_paragraph {
+            // 한컴 12.30에서 문자열로 만든 표는 바탕쪽에서도 원래 문단에 붙는다.
+            if master_paragraph && !in_place {
                 InlineTableAnchor::Master
             } else {
                 InlineTableAnchor::Cell
@@ -1570,72 +1588,102 @@ impl DocumentCore {
             table.raw_table_record_attr = 2 | (1 << 2);
         }
 
-        // 본문 표 문단(`create_table_with_options_native`)과 같은 모양 — 컨트롤 8 + 문단 끝 1.
-        let mut raw_header_extra = vec![0u8; 10];
-        raw_header_extra[0..2].copy_from_slice(&1u16.to_le_bytes());
-        raw_header_extra[4..6].copy_from_slice(&1u16.to_le_bytes());
-        let table_para = Paragraph {
-            text: String::new(),
-            char_count: 9,
-            control_mask: 0x0000_0800,
-            char_offsets: vec![],
-            char_shapes: vec![CharShapeRef {
-                start_pos: 0,
-                char_shape_id: default_char_shape_id,
-            }],
-            line_segs: vec![LineSeg {
-                text_start: 0,
-                line_height: 1000,
-                text_height: 1000,
-                baseline_distance: 850,
-                line_spacing: 600,
-                // 한/글 표준: 자리 차지 표 문단의 줄 폭은 0이다(본문 표 만들기와 같다).
-                segment_width: if treat_as_char { inner_width } else { 0 },
-                // 새 표의 앵커는 한컴 파일에서 읽은 저장 사다리가 아니다.
-                // 뒤 합성 문단과 같은 재조판 경로가 표의 점유를 함께 소비한다.
-                tag: LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY,
-                ..Default::default()
-            }],
-            para_shape_id: default_para_shape_id,
-            style_id: 0,
-            controls: vec![Control::Table(Box::new(table))],
-            ctrl_data_records: vec![None],
-            has_para_text: true,
-            raw_header_extra,
-            ..Default::default()
-        };
-
-        // ── 칸 문단을 가르고 끼운다 ──
         self.document.sections[section_idx].raw_stream = None;
         let paras = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
-        let tail = paras[cell_para_idx].split_for_table(char_offset);
-        let head = &paras[cell_para_idx];
-        let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
-            paras[cell_para_idx] = table_para;
-            cell_para_idx
+        // 한컴 12.30은 머리말·꼬리말에 끌어 만든 표를 글·조판 부호와 같은 문단에 둔다.
+        // 표 전용 문단으로 나눴다 합치면 기존 문단의 스타일과 컨트롤 순서가 바뀐다.
+        let own_paragraph = !in_place || treat_as_char;
+        let (table_para_idx, control_idx) = if !own_paragraph {
+            let para = &mut paras[cell_para_idx];
+            table.common.z_order = para
+                .controls
+                .iter()
+                .filter_map(|c| match c {
+                    Control::Picture(p) => Some(p.common.z_order),
+                    Control::Shape(s) => Some(s.common().z_order),
+                    Control::Table(t) => Some(t.common.z_order),
+                    Control::Equation(e) => Some(e.common.z_order),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(-1)
+                .saturating_add(1);
+            table.raw_ctrl_data[common_obj_offsets::Z_ORDER]
+                .copy_from_slice(&table.common.z_order.to_le_bytes());
+            let idx =
+                Self::insert_inline_control(para, char_offset, Control::Table(Box::new(table)));
+            (cell_para_idx, idx)
         } else {
-            paras.insert(cell_para_idx + 1, table_para);
-            cell_para_idx + 1
+            // 본문 표 문단(`create_table_with_options_native`)과 같은 모양 — 컨트롤 8 + 문단 끝 1.
+            let mut raw_header_extra = vec![0u8; 10];
+            raw_header_extra[0..2].copy_from_slice(&1u16.to_le_bytes());
+            raw_header_extra[4..6].copy_from_slice(&1u16.to_le_bytes());
+            let table_para = Paragraph {
+                text: String::new(),
+                char_count: 9,
+                control_mask: 0x0000_0800,
+                char_offsets: vec![],
+                char_shapes: vec![CharShapeRef {
+                    start_pos: 0,
+                    char_shape_id: default_char_shape_id,
+                }],
+                line_segs: vec![LineSeg {
+                    text_start: 0,
+                    line_height: 1000,
+                    text_height: 1000,
+                    baseline_distance: 850,
+                    line_spacing: 600,
+                    // 한/글 표준: 자리 차지 표 문단의 줄 폭은 0이다(본문 표 만들기와 같다).
+                    segment_width: if treat_as_char { inner_width } else { 0 },
+                    // 새 표의 앵커는 한컴 파일에서 읽은 저장 사다리가 아니다.
+                    // 뒤 합성 문단과 같은 재조판 경로가 표의 점유를 함께 소비한다.
+                    tag: LineSeg::TAG_SINGLE_SEGMENT_LINE | LineSeg::TAG_IMPLEMENTATION_PROPERTY,
+                    ..Default::default()
+                }],
+                para_shape_id: default_para_shape_id,
+                style_id: 0,
+                controls: vec![Control::Table(Box::new(table))],
+                ctrl_data_records: vec![None],
+                has_para_text: true,
+                raw_header_extra,
+                ..Default::default()
+            };
+
+            // ── 칸 문단을 가르고 끼운다 ──
+            let tail = paras[cell_para_idx].split_for_table(char_offset);
+            let head = &paras[cell_para_idx];
+            let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
+                paras[cell_para_idx] = table_para;
+                cell_para_idx
+            } else {
+                paras.insert(cell_para_idx + 1, table_para);
+                cell_para_idx + 1
+            };
+            paras.insert(table_para_idx + 1, tail);
+            // 문단 목록의 끝 표시(char_count MSB)는 마지막 문단에만 — 칸 문단이 늘었다.
+            let last = paras.len() - 1;
+            for (i, p) in paras.iter_mut().enumerate() {
+                p.char_count_msb = i == last;
+            }
+
+            (table_para_idx, 0)
         };
-        paras.insert(table_para_idx + 1, tail);
-        // 문단 목록의 끝 표시(char_count MSB)는 마지막 문단에만 — 칸 문단이 늘었다.
-        let last = paras.len() - 1;
-        for (i, p) in paras.iter_mut().enumerate() {
-            p.char_count_msb = i == last;
-        }
 
         // ── 칸 by-path 편집의 뒤처리 순서(붙여넣기·글자 입력과 같다) ──
-        for i in cell_para_idx..=table_para_idx + 1 {
+        for i in cell_para_idx..=table_para_idx + usize::from(own_paragraph) {
             self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, i);
         }
         // 칸 사다리가 세로 위치까지 정하므로 표 문단 줄은 한컴이 칸 안에 만든 표처럼 저장 줄로
         // 둔다. 합성 출처(bit 31)를 남기면 HWPX 저장이 그 문단의 linesegarray를 빼고(#5847),
         // 다시 열 때 새로 짠 줄이 글자처럼 취급 표를 다른 높이에 놓는다. 자리 차지 표도 한컴처럼
         // 줄을 표 위 끝에 두고 뒤 문단을 표 아래에 두는 저장 사다리로 남긴다(`block_table_host_end`).
-        if let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
-        {
-            for seg in &mut paras[table_para_idx].line_segs {
-                seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+        if own_paragraph {
+            if let Ok(paras) =
+                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+            {
+                for seg in &mut paras[table_para_idx].line_segs {
+                    seg.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                }
             }
         }
         // 새 표 문단 줄의 세로 자리 0은 저장 쪽 되감김이 아니라 아직 놓지 않은 자리다. 되감김으로 읽으면
@@ -1645,7 +1693,7 @@ impl DocumentCore {
             parent_para_idx,
             path,
             cell_para_idx,
-            Some(table_para_idx),
+            own_paragraph.then_some(table_para_idx),
         );
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         if added_border_fill {
@@ -1678,16 +1726,34 @@ impl DocumentCore {
                 )
             })
             .collect();
-        cell_path.push("{\"controlIndex\":0,\"cellIndex\":0,\"cellParaIndex\":0}".to_string());
+        cell_path.push(format!(
+            "{{\"controlIndex\":{control_idx},\"cellIndex\":0,\"cellParaIndex\":0}}"
+        ));
         Ok(crate::document_core::helpers::json_ok_with(&format!(
-            "\"cellParaIdx\":{},\"controlIdx\":0,\"cellPath\":[{}]",
-            table_para_idx,
+            "\"cellParaIdx\":{table_para_idx},\"controlIdx\":{control_idx},\"cellPath\":[{}]",
             cell_path.join(",")
         )))
     }
 
-    /// 경로의 마지막 마디가 **표 칸**·머리말·꼬리말·각주·미주인가(글상자·캡션이 아니라). 경로가
-    /// 틀려도 false. 머리말·꼬리말은 본문 문단의 컨트롤이라 경로의 첫 마디로만 온다.
+    /// 표 만들기 창과 실제 생성이 똑같이 쓰는 셀·글상자·캡션의 안쪽 글 폭(HWPUNIT).
+    pub(crate) fn cell_text_width_by_path(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<i32, HwpError> {
+        let metrics = self
+            .resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
+            .ok_or_else(|| {
+                HwpError::RenderError("표를 넣을 문단의 너비를 알 수 없습니다".into())
+            })?;
+        Ok(metrics
+            .width
+            .saturating_sub(metrics.horizontal_padding)
+            .max(0))
+    }
+
+    /// 표를 넣을 수 있는 편집 영역인지 확인한다. 머리말·꼬리말은 본문에서만 시작한다.
     fn innermost_container_takes_table(
         &self,
         section_idx: usize,
@@ -1702,11 +1768,35 @@ impl DocumentCore {
             return true;
         }
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
-            let paragraphs = match para.controls.get(ctrl_idx) {
-                Some(Control::Table(t)) => match t.cells.get(cell_idx) {
-                    Some(cell) => &cell.paragraphs,
-                    None => return false,
-                },
+            let paragraphs: &[Paragraph] = match para.controls.get(ctrl_idx) {
+                Some(Control::Table(t)) => {
+                    match crate::document_core::queries::cursor_nav::table_step_paragraphs(
+                        t, i, cell_idx,
+                    ) {
+                        Ok(paragraphs) => paragraphs,
+                        Err(_) => return false,
+                    }
+                }
+                Some(Control::Shape(shape)) => {
+                    let Some(paragraphs) =
+                        crate::document_core::helpers::shape_cell_paragraphs(shape, cell_idx)
+                    else {
+                        return false;
+                    };
+                    paragraphs
+                }
+                Some(Control::Picture(pic)) if cell_idx == 0 => {
+                    let Some(caption) = &pic.caption else {
+                        return false;
+                    };
+                    &caption.paragraphs
+                }
+                Some(Control::Equation(eq)) if cell_idx == 0 => {
+                    let Some(caption) = &eq.caption else {
+                        return false;
+                    };
+                    &caption.paragraphs
+                }
                 Some(control @ (Control::Header(_) | Control::Footer(_)))
                     if i == 0 && cell_idx == 0 =>
                 {
@@ -2023,7 +2113,7 @@ impl DocumentCore {
             };
             let had_caption = pic.caption.is_some();
             let px = Self::picture_pixel_size(pic, &self.document.bin_data_content);
-            let caption_width_before = super::picture::picture_caption_text_width(pic);
+            let caption_width_before = super::picture::picture_caption_layout(pic);
             let locked = serde_json::from_str::<serde_json::Value>(props_json)
                 .ok()
                 .and_then(|props| props.get("locked").and_then(serde_json::Value::as_bool));
@@ -2055,7 +2145,9 @@ impl DocumentCore {
             );
             caption_created || (had_caption && pic.caption.is_none())
         };
-        if caption_changed {
+        if caption_changed
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
+        {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         let section = &mut self.document.sections[section_idx];
@@ -2364,7 +2456,7 @@ impl DocumentCore {
                     ))
                 }
             };
-            let caption_width_before = super::shape::shape_caption_text_width(shape);
+            let caption_width_before = super::shape::shape_caption_layout(shape);
             let changed = Self::apply_shape_props_inner(shape, props_json, &caption_styles, dpi)?;
             super::shape::reflow_shape_caption_if_width_changed(
                 shape,
@@ -2380,7 +2472,9 @@ impl DocumentCore {
             textbox_path.push((inner_control_idx, k, 0));
             self.reflow_text_box(section_idx, parent_para_idx, &textbox_path);
         }
-        if caption_changed {
+        if caption_changed
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
+        {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         // 연결된 글상자의 크기·여백이 바뀌면 넘친 줄을 다시 나눈다.

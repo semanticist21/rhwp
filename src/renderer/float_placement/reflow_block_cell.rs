@@ -86,28 +86,30 @@ pub(crate) fn reflow_host_line_height(
 pub(crate) fn has_reflow_block_cell_host(paragraphs: &[Paragraph]) -> bool {
     let mut reflow_started = false;
     let mut has_host = false;
-    for para in paragraphs {
+    for (pi, para) in paragraphs.iter().enumerate() {
         let no_ls = crate::renderer::para_has_no_stored_line_segs(para);
+        let push_text = super::table_pushing_area_text(paragraphs, pi).is_some();
         if para.column_type != ColumnBreakType::None {
             return false;
         }
         if no_ls {
             reflow_started = true;
-        } else if reflow_started
-            || para.stored_text_partition_is_dirty()
-            || para.cell_format_vpos_dirty
-            || para.line_segs.iter().any(|line| {
-                line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-                    || line.vertical_pos < 0
-                    || line.line_height <= 0
-            })
+        } else if !push_text
+            && (reflow_started
+                || para.stored_text_partition_is_dirty()
+                || para.cell_format_vpos_dirty
+                || para.line_segs.iter().any(|line| {
+                    line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
+                        || line.vertical_pos < 0
+                        || line.line_height <= 0
+                }))
         {
             return false;
         }
         for control in &para.controls {
             match control {
                 Control::Table(table)
-                    if no_ls
+                    if (no_ls || push_text)
                         && !table.common.treat_as_char
                         && table.common.text_wrap == TextWrap::TopAndBottom
                         && table.common.vert_rel_to == VertRelTo::Para
@@ -202,6 +204,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
             external_child_splittable: false,
         };
         let mut cursor = 0.0_f64;
+        let mut added_height = 0.0;
         for (pi, para) in paragraphs.iter().enumerate() {
             let style = styles.para_styles.get(para.para_shape_id as usize);
             let last = pi + 1 == paragraphs.len();
@@ -219,14 +222,17 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
             };
             cursor += before;
             flow.host_bottom += before;
-            let no_ls = crate::renderer::para_has_no_stored_line_segs(para);
+            let text_table = super::table_pushing_area_text(paragraphs, pi);
+            let no_ls = crate::renderer::para_has_no_stored_line_segs(para) || text_table.is_some();
             if !no_ls {
                 let top = hwpunit_to_px(para.line_segs.first()?.vertical_pos, dpi) - stored_origin;
-                if top < cursor {
+                // 새 표의 점유가 빠진 뒤 문단도 같은 만큼 민다. 원래 남아 있던 빈 공간은 먼저 쓴다.
+                let shift = (cursor - top).max(0.0);
+                if shift > added_height + 1e-6 {
                     return None;
                 }
-                cursor = top;
-                flow.host_bottom = top;
+                cursor = top + shift;
+                flow.host_bottom = cursor;
                 crate::storage::optional(
                     storage.push(&mut flow.paragraph_origins, cursor),
                     failure,
@@ -235,6 +241,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     let end =
                         hwpunit_to_px(line.vertical_pos.saturating_add(line.line_height), dpi)
                             - stored_origin
+                            + shift
                             + if !last || li + 1 < para.line_segs.len() {
                                 hwpunit_to_px(line.line_spacing, dpi)
                             } else {
@@ -271,7 +278,7 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                             continue;
                         };
                         let offset =
-                            hwpunit_to_px(signed_hwpunit(table.common.vertical_offset), dpi);
+                            hwpunit_to_px(super::table_flow_vertical_offset_hu(&table.common), dpi);
                         let restricted = table.common.flow_with_text;
                         let preceding = if group.side_by_side {
                             0.0
@@ -314,8 +321,19 @@ pub(super) fn reflow_block_cell_flow_with_heights_with_storage<S: crate::storage
                     }
                     block_height += group_height;
                 }
-                let occupied = line_height.max(block_height);
-                cursor += occupied;
+                // 빈 앵커 줄은 표가 흡수한다. 글이 남으면 표와 다른 줄을 쓰므로
+                // 칸 높이와 글줄 원점에 같은 표 높이를 반영한다.
+                // 저장 줄이 없을 때도 실제로 구성한 글줄 위에 표가 겹치는 경우에만 민다.
+                if text_table.is_some_and(|table| {
+                    hwpunit_to_px(super::table_flow_vertical_offset_hu(&table.common), dpi)
+                        < line_height
+                }) {
+                    flow.paragraph_origins[pi] += block_height;
+                    added_height += block_height;
+                    cursor += block_height + line_height;
+                } else {
+                    cursor += line_height.max(block_height);
+                }
                 flow.host_bottom += line_height;
             }
             cursor += after;

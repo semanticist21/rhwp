@@ -60,14 +60,14 @@ impl DocumentCore {
             .enumerate()
             .rev()
             .flat_map(move |(i, section)| {
-                let paragraphs = if i == sec {
-                    &section.paragraphs[..para]
+                let end = if i == sec {
+                    para
                 } else {
-                    &section.paragraphs[..]
+                    section.paragraphs.len()
                 };
-                paragraphs.iter().rev().flat_map(move |root| {
+                (0..end).rev().flat_map(move |pi| {
                     let mut ids = Vec::new();
-                    numbering_flow::walk(root, &mut |p| {
+                    numbering_flow::walk(section, pi, &mut |p, _| {
                         if let Some(head) = self.counted_head(section, p) {
                             ids.push(head.id);
                         }
@@ -206,11 +206,12 @@ impl DocumentCore {
         let mut shapes = BTreeMap::new();
         'run: for (si, section) in self.document.sections.iter().enumerate().skip(section_idx) {
             let first = if si == section_idx { para_idx } else { 0 };
-            for (pi, root) in section.paragraphs.iter().enumerate().skip(first) {
+            for pi in first..section.paragraphs.len() {
                 let mut pending = 0;
                 let mut stop = false;
                 let mut unrepresentable = false;
-                numbering_flow::walk(root, &mut |p| {
+                let mut changes_master = false;
+                numbering_flow::walk(section, pi, &mut |p, in_master| {
                     if stop {
                         return;
                     }
@@ -235,6 +236,7 @@ impl DocumentCore {
                         stop = true;
                         return;
                     }
+                    changes_master |= in_master;
                     pending += 1;
                     shapes.insert(p.para_shape_id, 0);
                 });
@@ -244,7 +246,7 @@ impl DocumentCore {
                     ));
                 }
                 if pending != 0 {
-                    edits.push((si, pi, pending));
+                    edits.push((si, pi, pending, changes_master));
                 }
                 if stop {
                     break 'run;
@@ -259,9 +261,9 @@ impl DocumentCore {
         let first_new = self.document.doc_info.para_shapes.len();
         let allocated = first_new..first_new + shapes.len();
         for section in &self.document.sections {
-            for root in &section.paragraphs {
+            for pi in 0..section.paragraphs.len() {
                 let mut overlaps = false;
-                numbering_flow::walk(root, &mut |p| {
+                numbering_flow::walk(section, pi, &mut |p, _| {
                     overlaps |= allocated.contains(&usize::from(p.para_shape_id));
                 });
                 if overlaps {
@@ -284,10 +286,13 @@ impl DocumentCore {
         }
         // 같은 순서로 다시 순회해 수용한 문단 수만 바꾼다. 같은 표 안에서 다른
         // 목록을 거쳐 원래 ID로 돌아오는 뒤쪽 문단까지 바꾸지 않는다.
-        for (si, pi, mut pending) in edits {
+        for (si, pi, mut pending, changes_master) in edits {
+            if changes_master {
+                self.release_raw_master_pages(si)?;
+            }
             let section = &mut self.document.sections[si];
             section.raw_stream = None;
-            numbering_flow::walk_mut(&mut section.paragraphs[pi], &mut |p| {
+            numbering_flow::walk_mut(section, pi, &mut |p, _| {
                 if pending == 0 || !numbering_flow::counts(p) {
                     return;
                 }
@@ -300,6 +305,9 @@ impl DocumentCore {
                 p.invalidate_layout_inputs();
             });
             debug_assert_eq!(pending, 0);
+            if changes_master {
+                self.sync_section_def_controls_from_section(si);
+            }
             self.event_log.push(DocumentEvent::ParaFormatChanged {
                 section: si,
                 para: pi,

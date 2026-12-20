@@ -10,6 +10,13 @@ pub(crate) fn external_picture_basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or("")
 }
 
+/// 영상 원본. 한/글은 영상 본체와 미리 보기 그림을 서로 다른 자원으로 둔다.
+#[derive(Debug, Clone, serde::Serialize)]
+pub enum VideoSource {
+    Local(u16),
+    Web(String),
+}
+
 /// 그림 개체 (HWPTAG_SHAPE_COMPONENT_PICTURE)
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct Picture {
@@ -38,6 +45,9 @@ pub struct Picture {
     pub padding: Padding,
     /// 그림 속성
     pub image_attr: ImageAttr,
+    /// 동영상일 때 image_attr은 미리 보기 그림만 가리킨다. 외부 원본은 열지 않는다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<Box<VideoSource>>,
     /// HWPX `<hp:pic href="...">` 값.
     ///
     /// 한컴 HWP 저장 결과에서는 이 값이 그림 컨트롤 뒤의 CTRL_DATA ParameterSet
@@ -59,13 +69,53 @@ pub struct Picture {
     /// imgClip extent와 독립(전수 측정: 불일치 24/170)인 (dimwidth, dimheight)를
     /// 그대로 보존한다. HWP5·HWPX 파서가 모두 적재한다.
     pub img_dim: (u32, u32),
-    /// HWPX `<hp:pic reverse="...">` 값 — 그림 좌우 반전(한컴 Automation
-    /// `InsertPicture`의 `reverse` 옵션과 동일 개념). 파서가 읽지 않고 직렬화기가
-    /// 항상 "0"을 방출해 `reverse="1"`로 저장된 그림이 왕복 시 반전이 풀린다.
+    /// 그림 색 반전. 한/글 12.30은 좌우 뒤집기와 별도로 HWPX `hp:pic@reverse`에 저장한다.
     pub reverse: bool,
 }
 
 impl Picture {
+    pub(crate) fn set_video(&mut self, source: VideoSource, preview: u16) {
+        self.video = Some(Box::new(source));
+        self.image_attr.bin_data_id = preview;
+        let w = self.shape_attr.original_width;
+        let h = self.shape_attr.original_height;
+        self.img_dim = (w, h);
+        self.border_x = [0, 0, w as i32, 0];
+        self.border_y = [w as i32, h as i32, 0, h as i32];
+        self.crop.right = w as i32;
+        self.crop.bottom = h as i32;
+    }
+
+    pub(crate) fn bin_refs(&self) -> impl Iterator<Item = u16> {
+        let file = match self.video.as_deref() {
+            Some(VideoSource::Local(id)) => Some(*id),
+            _ => None,
+        };
+        file.into_iter()
+            .chain(std::iter::once(self.image_attr.bin_data_id))
+    }
+
+    pub(crate) fn bin_refs_mut(&mut self) -> impl Iterator<Item = &mut u16> {
+        let file = match self.video.as_deref_mut() {
+            Some(VideoSource::Local(id)) => Some(id),
+            _ => None,
+        };
+        file.into_iter()
+            .chain(std::iter::once(&mut self.image_attr.bin_data_id))
+    }
+
+    /// 한/글 12.30에서 그림 반전만 바꿔 저장하면 SHAPE_COMPONENT의 flip 비트 24만 바뀐다.
+    pub(crate) const REVERSE_BIT: u32 = 1 << 24;
+
+    pub(crate) fn set_reverse(&mut self, reverse: bool) {
+        self.reverse = reverse;
+        if reverse {
+            self.shape_attr.flip |= Self::REVERSE_BIT;
+        } else {
+            self.shape_attr.flip &= !Self::REVERSE_BIT;
+        }
+    }
+
     pub(crate) fn is_locked(&self) -> bool {
         self.common.locked
     }
@@ -561,6 +611,15 @@ pub fn parse_href_ctrl_data(data: &[u8]) -> Option<String> {
     (!href.is_empty()).then(|| href.replace("\\://", "://"))
 }
 
+/// 링크 뒤에 다른 매개 변수가 없는 경우에만 통째로 바꾸거나 다른 문서로 옮긴다.
+pub(crate) fn plain_href_ctrl_data(data: &[u8]) -> Option<String> {
+    let units = u16::from_le_bytes(data.get(20..22)?.try_into().ok()?);
+    if data.len() != 22 + usize::from(units) * 2 {
+        return None;
+    }
+    parse_href_ctrl_data(data)
+}
+
 /// HWP5 SHAPE_COMPONENT_PICTURE 꼬리(`raw_picture_extra`) 안 필드 위치.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PictureExtraLayout {
@@ -720,6 +779,14 @@ mod tests {
             Some(url)
         );
         assert_eq!(parse_href_ctrl_data(&data[..10]), None);
+        let mut record = data;
+        record.extend(escaped.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(plain_href_ctrl_data(&record).as_deref(), Some(url));
+        assert_eq!(plain_href_ctrl_data(&record[..record.len() - 1]), None);
+        // 주소를 읽을 수 있어도 알 수 없는 꼬리가 붙은 매개 변수는 통째로 바꾸지 않는다.
+        record.extend_from_slice(&[0x65, 0x02]);
+        assert_eq!(parse_href_ctrl_data(&record).as_deref(), Some(url));
+        assert_eq!(plain_href_ctrl_data(&record), None);
     }
 
     #[test]

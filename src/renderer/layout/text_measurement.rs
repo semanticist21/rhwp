@@ -1019,6 +1019,25 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
     storage: &S,
 ) -> Result<TextStyle, S::Error> {
     if let Some(cs) = char_style {
+        // 한/글은 가운데 선과 취소선이 겹치면 가운데 선 한 줄만 그린다.
+        // #10416 원본과 편집 속성은 그대로 두고 공통 표시 단계에서만 투영한다.
+        use crate::model::style::UnderlineType;
+        let (underline, strikethrough, strike_shape, strike_color) =
+            if cs.underline == UnderlineType::Center {
+                (
+                    UnderlineType::None,
+                    true,
+                    cs.underline_shape,
+                    cs.underline_color,
+                )
+            } else {
+                (
+                    cs.underline,
+                    cs.strikethrough,
+                    cs.strike_shape,
+                    cs.strike_color,
+                )
+            };
         Ok(TextStyle {
             print_ink_font_size: None,
             script_metrics: styles.script_metrics,
@@ -1173,8 +1192,8 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             color: cs.text_color,
             bold: cs.bold,
             italic: cs.italic,
-            underline: cs.underline,
-            strikethrough: cs.strikethrough,
+            underline,
+            strikethrough,
             kerning: cs.kerning,
             // 단일 출처: 줄 나눔 고속 경로(resolved_letter_spacing)도 같은 글자 모양의
             // `letter_spacing_for_lang` 을 읽는다. 두 경로 동등성 시험(구
@@ -1211,9 +1230,9 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             subscript: cs.subscript,
             emphasis_dot: cs.emphasis_dot,
             underline_shape: cs.underline_shape,
-            strike_shape: cs.strike_shape,
+            strike_shape,
             underline_color: cs.underline_color,
-            strike_color: cs.strike_color,
+            strike_color,
             shade_color: cs.shade_color,
             // [#7418] 한글 등 영문 외 슬롯 run 에서 ASCII 구두점은 영문 슬롯 메트릭으로 잰다.
             ascii_punct_latin: (lang_index != 1 && cs.ascii_punct_latin_slot)
@@ -3878,17 +3897,20 @@ pub(crate) fn borrowed_clusters(text: &str) -> impl Iterator<Item = (usize, &str
 }
 
 /// 세로쓰기에서 한 글자가 열 아래로 나아가는 길이(px). 눕히는 영문·숫자·괄호는 가로로 쓸 때의 글자
-/// 폭(한컴 12.30 저장 열), 한글·영숫자가 아닌 나머지 구두점·기호는 반 칸, 그 밖은 글자 크기다.
+/// 폭만큼, 온점·반점은 세로쓰기 양쪽 모두 한 칸 나아간다(한컴 12.30 저장 열).
 /// 그리기와 열 나누기가 함께 쓴다.
 /// `text_direction`: 1=영문 눕힘, 2=영문 세움.
 pub(crate) fn vertical_char_advance(c: char, style: &TextStyle, text_direction: u8) -> f64 {
     let font_size = style.font_size;
+    if matches!(c, '.' | ',' | '。' | '、' | '，' | '．') {
+        return font_size;
+    }
     let rotated = is_vertical_rotate_char(c) || (text_direction == 1 && !is_cjk_char(c));
-    if rotated && c.is_ascii_graphic() {
+    if (rotated || c == ':') && c.is_ascii_graphic() {
         let mut glyph = style.clone();
         glyph.letter_spacing = 0.0;
         estimate_text_width_exact(c.encode_utf8(&mut [0; 4]), &glyph)
-    } else if rotated || (!is_cjk_char(c) && !c.is_ascii_alphanumeric()) {
+    } else if rotated || (!is_cjk_char(c) && !c.is_ascii_graphic()) {
         font_size * 0.5
     } else {
         font_size

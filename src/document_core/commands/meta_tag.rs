@@ -162,7 +162,7 @@ impl DocumentCore {
                 .is_empty()
     }
 
-    /// 셀·글상자·머리말·꼬리말·각주·미주 문단 목록에서 `first`부터 `order.len()`개 문단을 `order`(원래 순번)
+    /// 본문(빈 경로)·셀·글상자·머리말·꼬리말·각주·미주 문단 목록에서 `first`부터 `order.len()`개 문단을 `order`(원래 순번)
     /// 차례로 다시 늘어놓는다. 한컴 정렬처럼 문단을 통째로 옮겨 글자·문단 모양과 개체를 지킨다.
     /// 경로의 마지막 항목이 그 목록을 담은 컨테이너다(문단 번호는 쓰지 않는다).
     pub fn reorder_paragraphs_by_path_native(
@@ -173,6 +173,30 @@ impl DocumentCore {
         first: usize,
         order: &[usize],
     ) -> Result<(), HwpError> {
+        if path.is_empty() {
+            let section =
+                self.document.sections.get_mut(section_idx).ok_or_else(|| {
+                    HwpError::RenderError(format!("구역 {section_idx} 범위 초과"))
+                })?;
+            check_paragraph_order(first, order, section.paragraphs.len())?;
+            if order.iter().copied().eq(0..order.len()) {
+                return Ok(());
+            }
+            // 본문도 문단 단위로 옮긴다. 문단 나눔을 잘라 붙이면 이웃 문단의 모양과 개요 번호까지 옮겨진다.
+            let paragraphs = &mut section.paragraphs;
+            reorder_paragraph_run(paragraphs, first, order);
+            if first == 0 && order[0] != 0 {
+                let displaced = order
+                    .iter()
+                    .position(|n| *n == 0)
+                    .expect("확인한 문단 순열");
+                let (head, rest) = paragraphs.split_at_mut(displaced);
+                head[0].take_section_start_from(&mut rest[0]);
+            }
+            section.raw_stream = None;
+            self.reflow_moved_paragraphs(section_idx, first..first + order.len());
+            return Ok(());
+        }
         let count = self
             .get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?
             .len();
@@ -220,7 +244,7 @@ pub(crate) fn check_paragraph_order(
             "정렬 차례가 문단 순번의 순열이 아닙니다".into(),
         ));
     }
-    let end = first + order.len();
+    let end = first.saturating_add(order.len());
     if end > count {
         return Err(HwpError::RenderError(format!(
             "문단 {}..{} 범위 초과 (총 {}개)",

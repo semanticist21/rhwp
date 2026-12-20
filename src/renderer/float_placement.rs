@@ -3042,6 +3042,19 @@ pub(crate) fn topbottom_flow_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
     signed_hwpunit(common.vertical_offset).max(0)
 }
 
+/// 한컴은 영역 안에 제한한 자리차지 표의 음수 위치를 저장하되 표와 글은
+/// 문단 맨 위에서부터 배치한다. 제한을 풀거나 글 앞으로 놓은 표는 그대로 둔다.
+pub(crate) fn table_flow_vertical_offset_hu(common: &CommonObjAttr) -> i32 {
+    if is_para_topbottom_float(common)
+        && common.flow_with_text
+        && common.vert_align == VertAlign::Top
+    {
+        topbottom_flow_vertical_offset_hu(common)
+    } else {
+        signed_hwpunit(common.vertical_offset)
+    }
+}
+
 /// A non-overlapping, paragraph-flow table's top caption belongs to the
 /// occupied outer box. A negative offset cannot move that caption before
 /// the accepted flow origin while only the table body is checked for overlap.
@@ -7897,6 +7910,26 @@ pub(crate) fn overflow_para_object_next_page_placement(
     available_height: f64,
     dpi: f64,
 ) -> Option<ParagraphFloatPlacement> {
+    // 조판 부호까지 함께 넘길 개체는 문단을 배치하기 전에 쪽을 정한다.
+    overflow_para_object(control, host_flow_y, available_height, dpi, false)
+}
+
+pub(crate) fn anchor_needs_next_page(
+    control: &Control,
+    host_flow_y: f64,
+    available_height: f64,
+    dpi: f64,
+) -> bool {
+    overflow_para_object(control, host_flow_y, available_height, dpi, true).is_some()
+}
+
+fn overflow_para_object(
+    control: &Control,
+    host_flow_y: f64,
+    available_height: f64,
+    dpi: f64,
+    with_anchor: bool,
+) -> Option<ParagraphFloatPlacement> {
     let (common, frame_height_hu) = match control {
         Control::Picture(picture) if picture.caption.is_none() => {
             (&picture.common, picture_flow_frame_size_hu(picture).1)
@@ -7905,11 +7938,15 @@ pub(crate) fn overflow_para_object_next_page_placement(
             if crate::renderer::composer::shape_caption_for_layout(shape).is_none() =>
         {
             let common = shape.common();
-            (common, signed_hwpunit(common.height))
+            (
+                common,
+                signed_hwpunit(common.stored_dimensions(shape.shape_attr()).1),
+            )
         }
         _ => return None,
     };
-    if common.treat_as_char
+    if (common.prevent_page_break != 0) != with_anchor
+        || common.treat_as_char
         || !common.flow_with_text
         || common.vert_rel_to != VertRelTo::Para
         || common.vert_align != VertAlign::Top
@@ -9597,24 +9634,43 @@ impl ObjectPlacementFrame<'_> {
     /// 조판(흐름 배제 구간)과 배치(문단 시작 점프)가 이 한 계산을 공유한다.
     /// 단과 가로로 겹치지 않거나 문단 기준·글자처럼 취급 개체면 `None`.
     pub(crate) fn page_anchored_topbottom_band(&self, control: &Control) -> Option<(f64, f64)> {
-        let common = match control {
-            Control::Picture(picture) => &picture.common,
-            Control::Shape(shape) => shape.common(),
+        self.topbottom_band(control, false)
+    }
+
+    /// 표 칸을 벗어난 개체는 표를 둔 문단에서 잰다. 칸 안의 줄과 높이는 이 개체를 피하지 않는다.
+    pub(crate) fn detached_cell_topbottom_band(&self, control: &Control) -> Option<(f64, f64)> {
+        self.topbottom_band(control, true)
+    }
+
+    fn topbottom_band(&self, control: &Control, cell: bool) -> Option<(f64, f64)> {
+        let (common, attr) = match control {
+            Control::Picture(picture) => (&picture.common, &picture.shape_attr),
+            Control::Shape(shape) => (shape.common(), shape.shape_attr()),
             _ => return None,
         };
-        if common.treat_as_char
+        if cell {
+            if !unrestricted_cell_float(common)
+                || !matches!(common.vert_align, VertAlign::Top | VertAlign::Inside)
+            {
+                return None;
+            }
+        } else if common.treat_as_char
             || common.text_wrap != TextWrap::TopAndBottom
             || !matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
-            || common.width == 0
-            || common.height == 0
         {
             return None;
         }
+        let (width, height) = common.stored_dimensions(attr);
+        if width == 0 || height == 0 {
+            return None;
+        }
         let width = hwpunit_to_px(
-            common.width as i32 + i32::from(common.margin.left) + i32::from(common.margin.right),
+            i32::try_from(width)
+                .ok()?
+                .checked_add(i32::from(common.margin.left) + i32::from(common.margin.right))?,
             self.dpi,
         );
-        let content_height = hwpunit_to_px(common.height as i32, self.dpi);
+        let content_height = hwpunit_to_px(i32::try_from(height).ok()?, self.dpi);
         let caption = match control {
             Control::Picture(picture) => picture.caption.clone(),
             Control::Shape(shape) => super::composer::shape_caption_for_layout(shape),
@@ -9797,8 +9853,9 @@ impl ObjectPlacementFrame<'_> {
             return None;
         }
         let margin = &common.margin;
-        let width = i64::from(common.width) + i64::from(margin.left) + i64::from(margin.right);
-        let height = i64::from(common.height) + i64::from(margin.top) + i64::from(margin.bottom);
+        let (width, height) = common.stored_dimensions(shape.shape_attr());
+        let width = i64::from(width) + i64::from(margin.left) + i64::from(margin.right);
+        let height = i64::from(height) + i64::from(margin.top) + i64::from(margin.bottom);
         let width = hwpunit_to_px(i32::try_from(width).ok()?, self.dpi);
         let height = hwpunit_to_px(i32::try_from(height).ok()?, self.dpi);
         let (x, mut y) = self.position(common, width, height);
@@ -11237,21 +11294,20 @@ pub(crate) fn resolve_picture_exclusion(
 /// [#8399] 어울림 비-TAC 도형의 배제 밴드. 오프셋이 바깥 여백 상자의 원점이다
 /// ([`shape_wraps_beside_text`]) — 밴드는 그 상자 전체, 잉크는 여백만큼 안쪽이다.
 pub(crate) fn resolve_shape_exclusion(
-    common: &CommonObjAttr,
+    shape: &crate::model::shape::ShapeObject,
     column_horizontal: Range<i32>,
     paragraph_horizontal: Range<i32>,
     paragraph_top: i32,
     paper: PaperOrigin,
 ) -> Option<FrameExclusion> {
+    let common = shape.common();
     if !shape_wraps_beside_text(common) {
         return None;
     }
+    let (width, height) = common.stored_dimensions(shape.shape_attr());
     resolve_float_exclusion(
         common,
-        (
-            i32::try_from(common.width).ok()?,
-            i32::try_from(common.height).ok()?,
-        ),
+        (i32::try_from(width).ok()?, i32::try_from(height).ok()?),
         true,
         column_horizontal,
         paragraph_horizontal,
@@ -11301,11 +11357,7 @@ fn resolve_float_exclusion(
     {
         return None;
     }
-    let policy = match common.text_flow {
-        TextFlow::BothSides => FrameExclusionPolicy::BothSides,
-        TextFlow::LargestOnly => FrameExclusionPolicy::LargestSide,
-        TextFlow::LeftOnly | TextFlow::RightOnly => return None,
-    };
+    let policy = frame_exclusion_policy(common.text_flow);
 
     if column_horizontal.is_empty() || paragraph_horizontal.is_empty() || width <= 0 || height <= 0
     {
@@ -11514,6 +11566,50 @@ pub(crate) fn is_para_topbottom_float(common: &CommonObjAttr) -> bool {
     !common.treat_as_char
         && matches!(common.text_wrap, TextWrap::TopAndBottom)
         && matches!(common.vert_rel_to, VertRelTo::Para)
+}
+
+/// 문자열 일부를 표로 바꾸면 표와 남은 글이 한 문단에 든다. 문단 기준 표의
+/// 바깥 상자가 첫 줄과 겹치면 그 아래에서 글이 시작한다. 글 한 줄이 온전히
+/// 들어갈 만큼 표를 내렸으면 글은 표 위에 남는다.
+pub(crate) fn leading_table_in_text(para: &Paragraph, anchor: VertRelTo) -> Option<&Table> {
+    let table = crate::renderer::height_measurer::sole_nested_table_in_paragraph(para)?;
+    let common = &table.common;
+    let offset = table_flow_vertical_offset_hu(common);
+    (!common.treat_as_char
+        && common.flow_with_text
+        && common.text_wrap == TextWrap::TopAndBottom
+        && common.vert_rel_to == anchor
+        && common.vert_align == VertAlign::Top
+        && (offset == 0
+            || (anchor == VertRelTo::Para
+                && para
+                    .line_segs
+                    .first()
+                    .is_none_or(|line| offset < line.line_height)))
+        && para_has_non_whitespace_text(para))
+    .then_some(table)
+}
+
+/// 새 표 앞에서 연속된 글줄과 한컴에서 표 높이만큼 이미 밀어 저장한 글줄은
+/// 모두 문단 맨 위에 표가 있다. 재조판할 때 이 높이를 한 번만 반영한다.
+pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) -> Option<&Table> {
+    let para = paragraphs.get(index)?;
+    let table = leading_table_in_text(para, VertRelTo::Para)?;
+    if crate::renderer::para_has_no_stored_line_segs(para) {
+        return Some(table);
+    }
+    let start = para.line_segs.first()?.vertical_pos;
+    if start == 0
+        || stored_cell_table_pushed_line_origin_hu(paragraphs, index, &table.common).is_some()
+    {
+        return Some(table);
+    }
+    let previous = paragraphs.get(index.checked_sub(1)?)?.line_segs.last()?;
+    let end = previous
+        .vertical_pos
+        .checked_add(previous.line_height)?
+        .checked_add(previous.line_spacing)?;
+    (start == end).then_some(table)
 }
 
 /// 보이는 글자 없이 문단 기준 자리차지 표를 가진 문단. 이 문단의 흐름 원점은 그려지는
@@ -13708,8 +13804,7 @@ pub(crate) fn stored_cell_pushed_line_block_extent_hu(paragraphs: &[Paragraph]) 
     let pushed = paragraphs.iter().enumerate().any(|(index, para)| {
         para.controls.iter().any(|control| match control {
             Control::Table(table) => {
-                stored_cell_picture_pushed_line_origin_hu(paragraphs, index, &table.common)
-                    .is_some()
+                stored_cell_table_pushed_line_origin_hu(paragraphs, index, &table.common).is_some()
             }
             _ => false,
         })
@@ -13771,10 +13866,43 @@ pub(crate) fn stored_cell_picture_pushed_line_origin_hu(
     para_index: usize,
     common: &CommonObjAttr,
 ) -> Option<i32> {
+    stored_cell_pushed_line_origin_hu(
+        paragraphs,
+        para_index,
+        common,
+        signed_hwpunit(common.vertical_offset),
+    )
+}
+
+pub(crate) fn stored_cell_table_pushed_line_origin_hu(
+    paragraphs: &[Paragraph],
+    para_index: usize,
+    common: &CommonObjAttr,
+) -> Option<i32> {
+    // 음수 위치를 문단 위에 맞춘 뒤 저장 줄로 높이를 확정할 수 있는 건 표 하나뿐이다.
+    // 한 문단에 여러 표를 쌓으면 첫 표 높이와 일치하는 저장 줄은 다음 표의 끝이 아니다.
+    if signed_hwpunit(common.vertical_offset) < 0 {
+        crate::renderer::height_measurer::sole_nested_table_in_paragraph(
+            paragraphs.get(para_index)?,
+        )?;
+    }
+    stored_cell_pushed_line_origin_hu(
+        paragraphs,
+        para_index,
+        common,
+        table_flow_vertical_offset_hu(common),
+    )
+}
+
+fn stored_cell_pushed_line_origin_hu(
+    paragraphs: &[Paragraph],
+    para_index: usize,
+    common: &CommonObjAttr,
+    offset: i32,
+) -> Option<i32> {
     use crate::model::paragraph::LineSeg;
     let para = paragraphs.get(para_index)?;
     let first = para.line_segs.first()?;
-    let offset = signed_hwpunit(common.vertical_offset);
     if common.treat_as_char
         || common.text_wrap != TextWrap::TopAndBottom
         || common.vert_rel_to != VertRelTo::Para
@@ -13842,7 +13970,7 @@ mod tests {
     }
 
     #[test]
-    fn picture_exclusion_maps_only_recovered_side_wrap_flows() {
+    fn picture_exclusion_maps_all_side_wrap_flows() {
         let both_sides = resolve_picture_exclusion(
             &supported_picture(TextFlow::BothSides),
             0..1_000,
@@ -13863,22 +13991,22 @@ mod tests {
         .expect("LargestOnly has a recovered frame policy");
         assert_eq!(largest_only.policy, FrameExclusionPolicy::LargestSide);
 
-        assert!(resolve_picture_exclusion(
-            &supported_picture(TextFlow::LeftOnly),
-            0..1_000,
-            0..1_000,
-            50,
-            PaperOrigin::default(),
-        )
-        .is_none());
-        assert!(resolve_picture_exclusion(
-            &supported_picture(TextFlow::RightOnly),
-            0..1_000,
-            0..1_000,
-            50,
-            PaperOrigin::default(),
-        )
-        .is_none());
+        for (flow, policy) in [
+            (TextFlow::LeftOnly, FrameExclusionPolicy::LeftSide),
+            (TextFlow::RightOnly, FrameExclusionPolicy::RightSide),
+        ] {
+            let exclusion = resolve_picture_exclusion(
+                &supported_picture(flow),
+                0..1_000,
+                0..1_000,
+                50,
+                PaperOrigin::default(),
+            )
+            .expect("한쪽 본문 위치도 그림을 비켜야 한다");
+            assert_eq!(exclusion.policy, policy);
+            assert_eq!(exclusion.horizontal, both_sides.horizontal);
+            assert_eq!(exclusion.vertical, both_sides.vertical);
+        }
     }
 
     #[test]

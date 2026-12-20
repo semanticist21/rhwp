@@ -843,6 +843,12 @@ fn inline_v2_quoted_hidden_image_cannot_bypass_the_zero_preflight_count() {
         base64::engine::general_purpose::STANDARD.encode(PNG)
     );
     reject_atomically(&hidden);
+    reject_atomically(r#"<p title='<TABLE DATA-RHWP-COMMON-V1="숨김">'>글</p>"#);
+    reject_atomically(r#"<p title='<img data-rhwp-equation="숨김">'>글</p>"#);
+    let visible = raw_image(V2, &value).replacen("<img", r#"<img alt="갑 < 을 > 병""#, 1);
+    let mut target = blank();
+    target.paste_html_native(0, 0, 0, &visible).unwrap();
+    assert!(common(first(&target, 0, true).1).unwrap().treat_as_char);
 }
 
 /// 셀의 개체 수(글자처럼·떠 있는 그림과 표).

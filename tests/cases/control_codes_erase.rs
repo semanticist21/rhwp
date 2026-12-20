@@ -57,6 +57,40 @@ fn lines(texts: &[&str]) -> HwpDocument {
 }
 
 #[test]
+fn cell_title_and_hidden_marks_keep_their_own_paragraph() {
+    let mut doc = lines(&["본문", ""]);
+    let table: serde_json::Value =
+        serde_json::from_str(&doc.create_table_native(0, 1, 0, 1, 2).unwrap()).unwrap();
+    let para = table["paraIdx"].as_u64().unwrap() as usize;
+    let control = table["controlIdx"].as_u64().unwrap() as usize;
+    for cell in 0..2 {
+        let path = [(control, cell, 0)];
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, "제목")
+            .unwrap();
+        assert!(doc
+            .insert_title_mark_at_native(0, para, &path, 2, cell == 1)
+            .unwrap());
+    }
+    let kinds = names(&["제목 차례", "차례 숨김"]);
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        let codes = reopened.control_codes_native(&kinds);
+        assert_eq!(codes.len(), 2);
+        assert_eq!(
+            (codes[0].kind, codes[0].path[0].cell_index),
+            ("제목 차례", 0)
+        );
+        assert_eq!(
+            (codes[1].kind, codes[1].path[0].cell_index),
+            ("차례 숨김", 1)
+        );
+    }
+}
+
+#[test]
 fn title_marks_roundtrip_without_moving_text_or_bookmark() {
     let mut doc = lines(&["앞✨뒤", "", "다른 제목"]);
     doc.add_bookmark_native(0, 0, 2, "same-gap").unwrap();

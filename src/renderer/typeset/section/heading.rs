@@ -82,6 +82,45 @@ impl TypesetEngine {
             })
     }
 
+    /// ‘개체와 조판 부호를 항상 같은 쪽에 놓기’면 개체만 다음 쪽으로 보내지 않는다.
+    /// 개체가 위 개체를 비켜 내려가는 거리까지 재고 기준 문단이 시작하기 전에 넘긴다.
+    pub(super) fn keep_anchored_objects_with_storage<S: crate::storage::Storage>(
+        &self,
+        st: &mut TypesetState,
+        para_idx: usize,
+        para: &Paragraph,
+        styles: &ResolvedStyleSet,
+        storage: &S,
+    ) -> Result<(), S::Error> {
+        use crate::model::control::Control;
+        if st.current_items.is_empty() || st.current_height <= 0.5 {
+            return Ok(());
+        }
+        for (ci, control) in para.controls.iter().enumerate() {
+            let common = match control {
+                Control::Shape(shape) => shape.common(),
+                Control::Picture(picture) => &picture.common,
+                _ => continue,
+            };
+            if common.prevent_page_break == 0 || common.treat_as_char {
+                continue;
+            }
+            let drop = st
+                .no_overlap_drop(para_idx, ci, para, st.current_height, styles)
+                .map_or(0.0, |placed| placed.drop);
+            if crate::renderer::float_placement::anchor_needs_next_page(
+                control,
+                st.current_height + drop,
+                st.available_height(),
+                self.dpi,
+            ) {
+                st.advance_column_or_new_page_with_storage(storage)?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn keep_with_next_with_storage<S: crate::storage::Storage>(
         &self,
         st: &mut TypesetState,

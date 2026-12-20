@@ -15,8 +15,8 @@ use crate::model::bin_data::{BinData, BinDataType};
 use crate::model::document::{DocInfo, DocProperties};
 use crate::model::raw_provenance;
 use crate::model::style::{
-    BorderFill, BorderLineType, Bullet, CenterLine, FillType, Font, ImageFillMode, Numbering,
-    ParaShape, Style, TabDef, NUMBERING_LEVELS,
+    BorderFill, BorderLineType, Bullet, CenterLine, FillType, Font, Numbering, ParaShape, Style,
+    TabDef, NUMBERING_LEVELS,
 };
 use crate::parser::tags;
 use std::borrow::Cow;
@@ -686,27 +686,6 @@ fn border_line_type_to_u8(lt: BorderLineType) -> u8 {
     }
 }
 
-pub(super) fn image_fill_mode_to_u8(mode: ImageFillMode) -> u8 {
-    match mode {
-        ImageFillMode::TileAll => 0,
-        ImageFillMode::TileHorzTop => 1,
-        ImageFillMode::TileHorzBottom => 2,
-        ImageFillMode::TileVertLeft => 3,
-        ImageFillMode::TileVertRight => 4,
-        ImageFillMode::FitToSize | ImageFillMode::Total => 5,
-        ImageFillMode::Center => 6,
-        ImageFillMode::CenterTop => 7,
-        ImageFillMode::CenterBottom => 8,
-        ImageFillMode::LeftCenter => 9,
-        ImageFillMode::LeftTop => 10,
-        ImageFillMode::LeftBottom => 11,
-        ImageFillMode::RightCenter => 12,
-        ImageFillMode::RightTop => 13,
-        ImageFillMode::RightBottom => 14,
-        ImageFillMode::None | ImageFillMode::Zoom => 15,
-    }
-}
-
 pub fn serialize_border_fill(bf: &BorderFill) -> Vec<u8> {
     let mut w = ByteWriter::new();
     write_serialize_border_fill(bf, &mut w).expect("Vec binary writer");
@@ -810,7 +789,7 @@ fn serialize_fill<W: std::io::Write>(
         }
         FillType::Image => {
             if let Some(ref img) = fill.image {
-                w.write_u8(image_fill_mode_to_u8(img.fill_mode))?;
+                w.write_u8(img.fill_mode.hwp_value())?;
                 w.write_i8(img.brightness)?;
                 w.write_i8(img.contrast)?;
                 w.write_u8(img.effect)?;

@@ -6,13 +6,14 @@
 //! 둘 다 본문뿐 아니라 표 셀·글상자·캡션·각주·미주·숨은 설명·머리말·꼬리말·바탕쪽에 놓일 수 있어,
 //! `*At` API는 [`BookmarkPlace`] 주소로 그 문단을 가리킨다.
 
-use crate::document_core::helpers::find_control_text_positions;
+use super::field_slots::{field_anchor, wrap_field_slots, FieldPoint};
+use crate::document_core::helpers::{find_control_text_positions, logical_paragraph_length};
 use crate::document_core::{header_footer_apply_from_u8, master_page_slot, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{
     Bookmark, Control, Field, FieldType, IndexMark, Parameter, ParameterList,
 };
-use crate::model::paragraph::{FieldRange, OrphanFieldEnd, Paragraph};
+use crate::model::paragraph::Paragraph;
 use crate::parser::tags;
 
 /// 책갈피가 든 문단의 주소.
@@ -54,7 +55,8 @@ struct BookmarkInfo {
     /// 경로 항목마다 그 컨트롤이 품은 영역의 종류
     areas: Vec<&'static str>,
     /// 블록 책갈피의 끝: 같은 문단 목록 안의 (문단, 글자 자리). 보통 책갈피면 None이다.
-    end: Option<(usize, usize)>,
+    end: Option<FieldPoint>,
+    start_logical: usize,
     /// 그 문단의 글자 자리. 블록이면 시작이다.
     start: usize,
 }
@@ -69,7 +71,7 @@ impl DocumentCore {
             .map(|b| {
                 let end = b
                     .end
-                    .map(|(para, offset)| format!(",\"endPara\":{para},\"end\":{offset}"))
+                    .map(|at| format!(",\"endPara\":{},\"end\":{},\"startLogical\":{},\"endLogical\":{}",at.paragraph,at.text,b.start_logical,at.logical))
                     .unwrap_or_default();
                 format!(
                     "{{\"name\":{},\"sec\":{},\"para\":{},\"ctrlIdx\":{},\"charPos\":{},\"kind\":\"{}\",\"place\":{},\"areas\":{},\"start\":{}{}}}",
@@ -96,15 +98,45 @@ impl DocumentCore {
         offset: usize,
         name: &str,
     ) -> Result<String, HwpError> {
+        self.insert_point_at(place, offset, name, false)
+    }
+
+    /// 글자 자리가 같은 두 각주 사이처럼 논리 캐럿만 다른 자리에 책갈피를 넣는다.
+    pub fn add_bookmark_at_logical_native(
+        &mut self,
+        place: &BookmarkPlace,
+        logical_offset: usize,
+        name: &str,
+    ) -> Result<String, HwpError> {
+        self.insert_point_at(place, logical_offset, name, true)
+    }
+
+    fn insert_point_at(
+        &mut self,
+        place: &BookmarkPlace,
+        offset: usize,
+        name: &str,
+        logical: bool,
+    ) -> Result<String, HwpError> {
         if let Some(error) = self.bookmark_name_error(name, None) {
             return Ok(error);
         }
         let (list, idx) = self.bookmark_list_mut(place)?;
         let paragraph = list.get_mut(idx).ok_or_else(|| invalid("문단 범위 초과"))?;
+        let (offset, before) = if logical {
+            use crate::document_core::helpers::{logical_paragraph_length, logical_to_text_slot};
+            if offset > logical_paragraph_length(paragraph) {
+                return Err(invalid("책갈피 자리가 문단 끝을 넘습니다"));
+            }
+            let (text, before) = logical_to_text_slot(paragraph, offset);
+            (text, Some(before))
+        } else {
+            (offset, None)
+        };
         if offset > paragraph.text.chars().count() {
             return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
         }
-        let insert_idx = insert_point_bookmark(paragraph, offset, name);
+        let insert_idx = insert_point_bookmark(paragraph, offset, before, name);
         self.shift_active_field(place, insert_idx, true);
         self.bookmark_edited(place);
         Ok(r#"{"ok":true}"#.to_string())
@@ -215,8 +247,8 @@ impl DocumentCore {
         let wrapped = self.wrap_field(
             place,
             start,
-            end_para,
-            end,
+            (end_para, end),
+            false,
             field,
             ("교정 부호는", "교정 부호를"),
         )?;
@@ -232,6 +264,29 @@ impl DocumentCore {
         end_para: usize,
         end: usize,
         name: &str,
+    ) -> Result<String, HwpError> {
+        self.insert_block_at(place, start, (end_para, end), name, false)
+    }
+
+    /// 수식이나 그림 등 글자처럼 놓인 개체도 한 자리씩 센 선택 범위를 감싼다.
+    pub fn add_block_bookmark_logical_native(
+        &mut self,
+        place: &BookmarkPlace,
+        start: usize,
+        end_para: usize,
+        end: usize,
+        name: &str,
+    ) -> Result<String, HwpError> {
+        self.insert_block_at(place, start, (end_para, end), name, true)
+    }
+
+    fn insert_block_at(
+        &mut self,
+        place: &BookmarkPlace,
+        start: usize,
+        end: (usize, usize),
+        name: &str,
+        logical: bool,
     ) -> Result<String, HwpError> {
         if let Some(error) = self.bookmark_name_error(name, None) {
             return Ok(error);
@@ -256,8 +311,8 @@ impl DocumentCore {
         if !self.wrap_field(
             place,
             start,
-            end_para,
             end,
+            logical,
             field,
             ("블록 책갈피는", "블록 책갈피를"),
         )? {
@@ -317,7 +372,7 @@ impl DocumentCore {
         if first == last && end == 0 {
             return Err(invalid("감쌀 차례가 비어 있습니다"));
         }
-        if !self.wrap_field(&place, 0, last, end, field, ("차례는", "차례를"))? {
+        if !self.wrap_field(&place, 0, (last, end), false, field, ("차례는", "차례를"))? {
             return Err(HwpError::refusal(
                 "다른 필드와 겹치는 범위는 차례로 감쌀 수 없습니다",
             ));
@@ -340,7 +395,7 @@ impl DocumentCore {
                     .map(|run| run.display_text.as_deref().unwrap_or(&run.text))
                     .collect::<String>()
             });
-            texts.collect::<Vec<_>>().join(" ")
+            texts.collect::<Vec<_>>()
         };
         let found = objects.iter().map(|object| {
             let para = if object.path.is_empty() {
@@ -363,7 +418,10 @@ impl DocumentCore {
                 });
             let mut value = serde_json::json!(object);
             if let Some(caption) = caption {
-                value["caption"] = caption_text(caption).into();
+                let paragraphs = caption_text(caption);
+                value["caption"] = paragraphs.join(" ").into();
+                // 스타일·차례 표식으로 모을 때는 고른 문단의 자동 번호만 쓴다.
+                value["captionTexts"] = paragraphs.into();
             }
             value
         });
@@ -457,13 +515,11 @@ impl DocumentCore {
         &mut self,
         place: &BookmarkPlace,
         start: usize,
-        end_para: usize,
-        end: usize,
+        (end_para, end): (usize, usize),
+        logical: bool,
         field: Field,
         (topic, object): (&str, &str),
     ) -> Result<bool, HwpError> {
-        let field_id = field.field_id;
-        let (ctrl_id, memo_index) = crate::parser::body_text::field_end_identity(&field);
         let (list, idx) = self.bookmark_list_mut(place)?;
         let lengths = |p: &Paragraph| p.text.chars().count();
         if idx >= list.len() || end_para >= list.len() {
@@ -474,7 +530,14 @@ impl DocumentCore {
                 "{topic} 비어 있지 않은 앞에서 뒤로의 범위가 필요합니다"
             )));
         }
-        if start > lengths(&list[idx]) || end > lengths(&list[end_para]) {
+        let limit = |p: &Paragraph| {
+            if logical {
+                logical_paragraph_length(p)
+            } else {
+                lengths(p)
+            }
+        };
+        if start > limit(&list[idx]) || end > limit(&list[end_para]) {
             return Err(invalid("글자 자리가 문단 끝을 넘습니다"));
         }
         // 글자별 원시 좌표가 없는 문단(HWP3 개체 표지)은 슬롯 자리를 셀 수 없다.
@@ -482,9 +545,7 @@ impl DocumentCore {
             .iter()
             .any(|p| p.text.contains('\u{fffc}'))
         {
-            return Err(HwpError::refusal(format!(
-                "이 문단에는 {object} 넣을 수 없습니다"
-            )));
+            return Err(invalid(&format!("이 문단에는 {object} 넣을 수 없습니다")));
         }
         // 그 밖에 좌표 수가 글자 수와 어긋나면 모델이 깨진 것이라 내부 오류다.
         if list[idx..=end_para]
@@ -494,64 +555,13 @@ impl DocumentCore {
             return Err(invalid("문단의 글자 좌표 수가 글자 수와 맞지 않습니다"));
         }
         let range = ((idx, start), (end_para, end));
-        if field_spans(list)
+        if field_spans(list, logical)
             .into_iter()
             .any(|span| crosses(span, range))
         {
             return Ok(false);
         }
-        let paragraph = &mut list[idx];
-        let positions = find_control_text_positions(paragraph);
-        let insert_idx = find_control_insert_index(paragraph, start);
-        // 같은 문단에서 닫히면 BEGIN 뒤·END 앞 사이에 든 컨트롤 수를 적는다(파서와 같은 계약).
-        let inner_slot_count = positions
-            .iter()
-            .skip(insert_idx)
-            .filter(|&&pos| end_para == idx && pos < end)
-            .count();
-        paragraph.shift_for_inline_control_insert(insert_idx, start);
-        paragraph.char_count += 8;
-        paragraph.align_ctrl_data_records();
-        paragraph.controls.insert(insert_idx, Control::Field(field));
-        // CTRL_DATA는 저장기가 `ctrl_data_name`으로 만든다.
-        paragraph.ctrl_data_records.insert(insert_idx, None);
-        if end_para == idx {
-            paragraph.shift_for_control_slot_insert(end);
-            paragraph.char_count += 8;
-            paragraph.field_ranges.push(FieldRange {
-                start_char_idx: start,
-                end_char_idx: end,
-                control_idx: insert_idx,
-                inner_slot_count,
-                ..Default::default()
-            });
-            // 저장기는 이 차례로 END를 쓴다. 파서처럼 닫는 차례(같은 자리면 안쪽부터)로 둔다.
-            paragraph
-                .field_ranges
-                .sort_by_key(|range| (range.end_char_idx, std::cmp::Reverse(range.control_idx)));
-        }
-        paragraph.invalidate_layout_inputs();
-        if end_para != idx {
-            let last = &mut list[end_para];
-            last.shift_for_control_slot_insert(end);
-            last.char_count += 8;
-            let at = last
-                .orphan_field_ends
-                .iter()
-                .position(|other| other.char_idx > end)
-                .unwrap_or(last.orphan_field_ends.len());
-            last.orphan_field_ends.insert(
-                at,
-                OrphanFieldEnd {
-                    char_idx: end,
-                    begin_id_ref: field_id,
-                    begin_ctrl_id: ctrl_id,
-                    memo_index,
-                    ..Default::default()
-                },
-            );
-            last.invalidate_layout_inputs();
-        }
+        let insert_idx = wrap_field_slots(list, range.0, range.1, logical, field)?;
         self.shift_active_field(place, insert_idx, true);
         self.bookmark_edited(place);
         Ok(true)
@@ -689,17 +699,6 @@ impl DocumentCore {
                 self.get_cell_paragraphs_mut_by_path(section, place.para, &place.cell_path)?;
             return Ok((list, inner));
         };
-        if let Some(slot) = master_page_slot(hf.apply_to) {
-            if !place.cell_path.is_empty() {
-                return Err(HwpError::refusal(
-                    "바탕쪽 안 개체의 책갈피는 고칠 수 없습니다",
-                ));
-            }
-            return Ok((
-                &mut self.master_page_mut(section, slot)?.paragraphs,
-                place.para,
-            ));
-        }
         let (host, path) = self.header_footer_path(place, hf)?;
         let inner = path.last().map_or(place.para, |entry| entry.2);
         let list = self.get_cell_paragraphs_mut_by_path(section, host, &path)?;
@@ -712,6 +711,11 @@ impl DocumentCore {
         place: &BookmarkPlace,
         hf: BookmarkHeaderFooter,
     ) -> Result<(usize, Vec<(usize, usize, usize)>), HwpError> {
+        if let Some(slot) = master_page_slot(hf.apply_to) {
+            let mut path = vec![(slot, 0, place.para)];
+            path.extend_from_slice(&place.cell_path);
+            return Ok((crate::document_core::MASTER_PAGE_ROOT_PARA, path));
+        }
         let (host, control) = self
             .find_header_footer_control(
                 place.section,
@@ -726,16 +730,12 @@ impl DocumentCore {
 
     /// 책갈피를 넣거나 빼면 같은 문단 또는 그 문단의 개체 안에 있는 활성 누름틀의 컨트롤 번호를 맞춘다.
     fn shift_active_field(&mut self, place: &BookmarkPlace, ctrl_idx: usize, inserted: bool) {
-        // 활성 누름틀 주소는 본문에서 시작한다. 바탕쪽에는 누름틀 편집이 없다.
         let (host, path) = match place.header_footer {
             None => (place.para, place.cell_path.clone()),
-            Some(hf) if master_page_slot(hf.apply_to).is_none() => {
-                match self.header_footer_path(place, hf) {
-                    Ok(address) => address,
-                    Err(_) => return,
-                }
-            }
-            Some(_) => return,
+            Some(hf) => match self.header_footer_path(place, hf) {
+                Ok(address) => address,
+                Err(_) => return,
+            },
         };
         let Some(active) = self.active_field.as_mut() else {
             return;
@@ -799,50 +799,16 @@ impl DocumentCore {
         char_offset: usize,
         name: &str,
     ) -> Result<String, HwpError> {
-        if name.trim().is_empty() {
-            return Ok(r#"{"ok":false,"error":"책갈피 이름을 입력하세요."}"#.to_string());
-        }
-
-        // 중복 검사
-        let existing = self.collect_bookmarks();
-        if existing.iter().any(|b| b.name == name) {
-            return Ok(
-                r#"{"ok":false,"error":"같은 이름의 책갈피가 이미 등록되어 있습니다."}"#
-                    .to_string(),
-            );
-        }
-
-        let section = self
-            .document
-            .sections
-            .get_mut(sec)
-            .ok_or_else(|| HwpError::RenderError("구역 범위 초과".into()))?;
-        let paragraph = section
-            .paragraphs
-            .get_mut(para)
-            .ok_or_else(|| HwpError::RenderError("문단 범위 초과".into()))?;
-
-        let insert_idx = insert_point_bookmark(paragraph, char_offset, name);
-        if let Some(active) = self.active_field.as_mut() {
-            if active.section_idx == sec
-                && active.para_idx == para
-                && active.cell_path.is_none()
-                && active.control_idx >= insert_idx
-            {
-                active.control_idx += 1;
-            }
-        }
-
-        // 원본 스트림 무효화 — serialize_section 은 raw_stream 이 있으면 IR 을 무시하고
-        // 원본 바이트를 그대로 반환하므로(serializer/body_text.rs), 비우지 않으면 방금
-        // 삽입한 책갈피 컨트롤이 저장 시 통째로 사라진다. recompose_section 은 화면(구성)만
-        // 갱신할 뿐 raw_stream 을 건드리지 않는다. 누름틀·양식 쪽과 동일한 불변식이다.
-        if let Some(s) = self.document.sections.get_mut(sec) {
-            s.raw_stream = None;
-        }
-        self.recompose_section(sec);
-
-        Ok(r#"{"ok":true}"#.to_string())
+        self.add_bookmark_at_native(
+            &BookmarkPlace {
+                section: sec,
+                para,
+                cell_path: Vec::new(),
+                header_footer: None,
+            },
+            char_offset,
+            name,
+        )
     }
 
     /// 책갈피 삭제
@@ -855,11 +821,11 @@ impl DocumentCore {
         let section = self
             .document
             .sections
-            .get_mut(sec)
+            .get(sec)
             .ok_or_else(|| HwpError::RenderError("구역 범위 초과".into()))?;
         let paragraph = section
             .paragraphs
-            .get_mut(para)
+            .get(para)
             .ok_or_else(|| HwpError::RenderError("문단 범위 초과".into()))?;
 
         if ctrl_idx >= paragraph.controls.len() {
@@ -871,36 +837,15 @@ impl DocumentCore {
             return Ok(r#"{"ok":false,"error":"해당 컨트롤이 책갈피가 아닙니다."}"#.to_string());
         }
 
-        if self.active_field.as_ref().is_some_and(|active| {
-            active.section_idx == sec
-                && active
-                    .cell_path
-                    .as_ref()
-                    .is_some_and(|path| path.first().is_some_and(|&(table, _, _)| table > ctrl_idx))
-        }) {
-            // 현재 셀 활성 주소에는 본문 부모 문단 번호가 없어 호스트를 판별할 수 없다.
-            return Err(HwpError::refusal(
-                "셀 누름틀 편집을 끝낸 뒤 책갈피를 삭제하세요.",
-            ));
-        }
-        remove_point_bookmark(paragraph, ctrl_idx)?;
-        if let Some(active) = self.active_field.as_mut() {
-            if active.section_idx == sec
-                && active.para_idx == para
-                && active.cell_path.is_none()
-                && active.control_idx > ctrl_idx
-            {
-                active.control_idx -= 1;
-            }
-        }
-
-        // 원본 스트림 무효화 — 비우지 않으면 삭제한 책갈피가 저장 시 원본 바이트로 되살아난다.
-        if let Some(s) = self.document.sections.get_mut(sec) {
-            s.raw_stream = None;
-        }
-        self.recompose_section(sec);
-
-        Ok(r#"{"ok":true}"#.to_string())
+        self.delete_bookmark_at_native(
+            &BookmarkPlace {
+                section: sec,
+                para,
+                cell_path: Vec::new(),
+                header_footer: None,
+            },
+            ctrl_idx,
+        )
     }
 
     /// 책갈피 이름 변경
@@ -1031,28 +976,17 @@ impl BookmarkWalk<'_, '_> {
             let positions = find_control_text_positions(para);
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 let position = positions.get(ctrl_idx).copied().unwrap_or(0);
-                let (name, start, end) = match ctrl {
-                    Control::Bookmark(bm) => (bm.name.clone(), position, None),
+                let (name, start, start_logical, end) = match ctrl {
+                    Control::Bookmark(bm) => (bm.name.clone(), position, 0, None),
                     Control::Field(field) if field.field_type == FieldType::Bookmark => {
-                        let range = para
-                            .field_ranges
-                            .iter()
-                            .find(|range| range.control_idx == ctrl_idx);
-                        let end = match range {
-                            Some(range) => Some((para_idx, range.end_char_idx)),
-                            None => (field.field_id != 0)
-                                .then(|| orphan_end_of(paragraphs, para_idx, field.field_id))
-                                .flatten()
-                                .map(|(end_para, end_idx)| {
-                                    (
-                                        end_para,
-                                        paragraphs[end_para].orphan_field_ends[end_idx].char_idx,
-                                    )
-                                }),
-                        };
-                        // 끝을 찾지 못한 블록은 시작 자리의 보통 책갈피처럼 보인다.
-                        let start = range.map_or(position, |range| range.start_char_idx);
-                        (field.ctrl_data_name.clone().unwrap_or_default(), start, end)
+                        let anchor =
+                            field_anchor(paragraphs, para_idx, ctrl_idx, field, || position);
+                        (
+                            field.ctrl_data_name.clone().unwrap_or_default(),
+                            anchor.start.text,
+                            anchor.start.logical,
+                            anchor.end,
+                        )
                     }
                     _ => {
                         self.children(ctrl_idx, ctrl, host);
@@ -1069,6 +1003,7 @@ impl BookmarkWalk<'_, '_> {
                     areas: self.areas.clone(),
                     end,
                     start,
+                    start_logical,
                 });
             }
         }
@@ -1173,7 +1108,7 @@ fn orphan_end_of(paragraphs: &[Paragraph], start: usize, field_id: u32) -> Optio
 }
 
 /// 문단 목록의 모든 필드 범위 ((시작 문단, 글자), (끝 문단, 글자)). 끝을 모르는 필드는 시작 자리에서 끝난다.
-fn field_spans(paragraphs: &[Paragraph]) -> Vec<((usize, usize), (usize, usize))> {
+fn field_spans(paragraphs: &[Paragraph], logical: bool) -> Vec<((usize, usize), (usize, usize))> {
     let mut spans = Vec::new();
     for (para_idx, para) in paragraphs.iter().enumerate() {
         let positions = find_control_text_positions(para);
@@ -1181,28 +1116,16 @@ fn field_spans(paragraphs: &[Paragraph]) -> Vec<((usize, usize), (usize, usize))
             let Control::Field(field) = ctrl else {
                 continue;
             };
-            if let Some(range) = para
-                .field_ranges
-                .iter()
-                .find(|range| range.control_idx == ctrl_idx)
-            {
-                spans.push((
-                    (para_idx, range.start_char_idx),
-                    (para_idx, range.end_char_idx),
-                ));
-                continue;
-            }
-            let start = (para_idx, positions.get(ctrl_idx).copied().unwrap_or(0));
-            let end = (field.field_id != 0)
-                .then(|| orphan_end_of(paragraphs, para_idx, field.field_id))
-                .flatten()
-                .map_or(start, |(end_para, end_idx)| {
-                    (
-                        end_para,
-                        paragraphs[end_para].orphan_field_ends[end_idx].char_idx,
-                    )
-                });
-            spans.push((start, end));
+            let anchor = field_anchor(paragraphs, para_idx, ctrl_idx, field, || {
+                positions.get(ctrl_idx).copied().unwrap_or(0)
+            });
+            let key = |point: FieldPoint| {
+                (
+                    point.paragraph,
+                    if logical { point.logical } else { point.text },
+                )
+            };
+            spans.push((key(anchor.start), key(anchor.end.unwrap_or(anchor.start))));
         }
     }
     spans
@@ -1222,9 +1145,29 @@ fn crosses(
     !(apart || outer || inner)
 }
 
-/// 문단의 글자 자리에 보통 책갈피를 넣고 그 컨트롤 번호를 돌려준다. 같은 자리의 개체·각주 뒤에 든다.
-fn insert_point_bookmark(paragraph: &mut Paragraph, char_offset: usize, name: &str) -> usize {
-    let insert_idx = find_control_insert_index(paragraph, char_offset);
+/// 캐럿이 지나온 개체 수가 주어지면 그 다음 개체 앞에 둔다. 글자 좌표만 있으면 같은 자리 개체 뒤다.
+fn insert_point_bookmark(
+    paragraph: &mut Paragraph,
+    char_offset: usize,
+    before: Option<usize>,
+    name: &str,
+) -> usize {
+    let insert_idx = before
+        .and_then(|count| {
+            let len = paragraph.text.chars().count();
+            paragraph
+                .controls
+                .iter()
+                .zip(paragraph.control_text_positions())
+                .enumerate()
+                .filter(|(_, (ctrl, at))| ctrl.is_logical_inline() && (*at).min(len) == char_offset)
+                .nth(count)
+                .map(|(i, _)| i)
+                // 글이 없으면 원시 제어 위치 0, 1, … 모두 같은 글자 자리다.
+                // 다음 개체가 없는 마지막 칸은 글자 0으로 되돌리지 않는다.
+                .or_else(|| (len == 0 && count > 0).then_some(paragraph.controls.len()))
+        })
+        .unwrap_or_else(|| find_control_insert_index(paragraph, char_offset));
     paragraph.controls.insert(
         insert_idx,
         Control::Bookmark(Bookmark {
@@ -1742,6 +1685,157 @@ mod tests {
             out,
             vec![SENTINEL; 64],
             "직렬화가 원본 바이트를 반환하면 유실"
+        );
+    }
+
+    #[test]
+    fn block_bookmark_on_adjacent_notes_distinguishes_touching_and_crossing() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let place = super::BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        for _ in 0..3 {
+            core.insert_footnote_native(0, 0, 0).unwrap();
+        }
+        // 글자는 한 자도 없지만 각주 2개와 다음 각주 1개의 범위는 겹치지 않는다.
+        for (start, end, name, ok) in [
+            (0, 2, "앞", true),
+            (1, 3, "겹침", false),
+            (2, 3, "뒤", true),
+            (1, 2, "안", true),
+        ] {
+            let result: serde_json::Value = serde_json::from_str(
+                &core
+                    .add_block_bookmark_logical_native(&place, start, 0, end, name)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(result["ok"], ok, "{name}");
+        }
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let copy = DocumentCore::from_bytes(&bytes).unwrap();
+            let items: Vec<serde_json::Value> =
+                serde_json::from_str(&copy.get_bookmarks_native().unwrap()).unwrap();
+            assert_eq!(items.len(), 3);
+            for (item, (name, start, end)) in
+                items.iter().zip([("앞", 0, 2), ("안", 1, 2), ("뒤", 2, 3)])
+            {
+                assert_eq!(item["name"], name);
+                assert_eq!(item["startLogical"], start);
+                assert_eq!(item["endLogical"], end);
+            }
+        }
+    }
+
+    #[test]
+    fn point_bookmark_after_adjacent_notes_without_text() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let place = super::BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        for _ in 0..3 {
+            core.insert_footnote_native(0, 0, 0).unwrap();
+        }
+        for slot in 0..=3 {
+            core.add_bookmark_at_logical_native(&place, slot, &format!("표지{slot}"))
+                .unwrap();
+        }
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let copy = DocumentCore::from_bytes(&bytes).unwrap();
+            let p = &copy.document.sections[0].paragraphs[0];
+            let mut seen = 0;
+            let mut names = Vec::new();
+            for control in &p.controls {
+                if let Control::Bookmark(bookmark) = control {
+                    names.push((bookmark.name.clone(), seen));
+                }
+                seen += usize::from(control.is_logical_inline());
+            }
+            assert_eq!(
+                names,
+                (0..=3)
+                    .map(|slot| (format!("표지{slot}"), slot))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn point_bookmarks_stay_on_each_side_of_a_note() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나").unwrap();
+        core.insert_footnote_native(0, 0, 1).unwrap();
+        let place = super::BookmarkPlace {
+            section: 0,
+            para: 0,
+            cell_path: Vec::new(),
+            header_footer: None,
+        };
+        let mut core = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        assert!(core.document.sections[0].raw_stream.is_some());
+        for (slot, name) in [(1, "앞"), (2, "뒤")] {
+            core.add_bookmark_at_logical_native(&place, slot, name)
+                .unwrap();
+            assert!(core.document.sections[0].raw_stream.is_none());
+            core = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        }
+        let p = &core.document.sections[0].paragraphs[0];
+        let offsets = p.logical_control_positions();
+        let marks: Vec<_> = p
+            .controls
+            .iter()
+            .zip(offsets)
+            .filter_map(|(c, at)| {
+                if let Control::Bookmark(b) = c {
+                    Some((b.name.as_str(), at))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(marks, [("앞", 1), ("뒤", 2)]);
+        core.delete_bookmark_at_native(&place, 2).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, "가나");
+    }
+
+    #[test]
+    fn bookmark_before_active_cell_updates_its_host_control() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.add_bookmark_native(0, 0, 0, "칸 앞").unwrap();
+        let table: serde_json::Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+        let para = table["paraIdx"].as_u64().unwrap() as usize;
+        let control = table["controlIdx"].as_u64().unwrap() as usize;
+        let path = [(control, 0, 0)];
+        core.insert_click_here_field_at_by_path(0, para, &path, 0, "안내", "", "칸", true)
+            .unwrap();
+        assert!(core.set_active_field_by_path(0, para, &path, 0));
+        let index = core.document.sections[0].paragraphs[para]
+            .controls
+            .iter()
+            .position(|control| matches!(control, Control::Bookmark(_)))
+            .unwrap();
+        assert!(index < control);
+        core.delete_bookmark_native(0, para, index).unwrap();
+        assert_eq!(
+            core.active_field.as_ref().unwrap().cell_path.as_deref(),
+            Some([(control - 1, 0, 0)].as_slice())
         );
     }
 
@@ -2385,21 +2479,21 @@ mod tests {
     }
 
     #[test]
-    fn block_bookmark_object_marker_is_refusal_but_offset_desync_is_internal() {
+    fn unsupported_object_marker_and_offset_desync_are_errors() {
         let body = super::BookmarkPlace {
             section: 0,
             para: 0,
             cell_path: Vec::new(),
             header_footer: None,
         };
-        // 개체 표지(HWP3) 문단은 사용자가 다른 자리를 고를 수 있어 거절이다.
+        // 개체 표지(HWP3) 문단의 블록 책갈피는 엔진이 아직 처리하지 못한다.
         let mut core = DocumentCore::new_empty();
         core.create_blank_document_native().unwrap();
         core.insert_text_native(0, 0, 0, "가나다").unwrap();
         core.document.sections[0].paragraphs[0].text = "가\u{fffc}다".into();
         assert!(matches!(
             core.add_block_bookmark_native(&body, 0, 0, 3, "끝"),
-            Err(crate::error::HwpError::Refusal(_))
+            Err(crate::error::HwpError::InvalidField(_))
         ));
         // 글자 좌표 수가 어긋난 것은 모델이 깨진 것이라 내부 오류로 남긴다.
         let mut core = DocumentCore::new_empty();

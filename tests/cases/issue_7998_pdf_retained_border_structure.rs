@@ -2569,6 +2569,68 @@ fn reopened(c: &DocumentCore) -> [DocumentCore; 2] {
 }
 
 #[test]
+fn nested_painted_cells_keep_their_edges_through_background_and_row_edits() {
+    let (mut doc, path) = load_nested("nested-dash-image");
+    let original = nested(&doc, &path);
+    let before = pieces(&original);
+    assert!(!before.is_empty());
+    doc.set_cell_background_image_by_path_native(
+        0,
+        0,
+        &path,
+        0,
+        include_bytes!("../fixtures/issue_9146/cell_bg_fill_a.png"),
+        "png",
+    )
+    .unwrap();
+    let filled = nested(&doc, &path);
+    assert_ne!(
+        filled.cells[0].border_fill_id,
+        original.cells[0].border_fill_id
+    );
+    assert_eq!(pieces(&filled), before);
+    doc.clear_cell_background_image_by_path_native(0, 0, &path, 0)
+        .unwrap();
+    doc.split_table_by_path_native(0, 0, &path, 1).unwrap();
+    assert_eq!(nested(&doc, &path).row_count, 1);
+    doc.merge_table_with_next_by_path_native(0, 0, &path)
+        .unwrap();
+    for opened in std::iter::once(&doc).chain(reopened(&doc).iter()) {
+        let table = nested(opened, &path);
+        assert_eq!(table.row_count, original.row_count);
+        assert_eq!(pieces(&table), before);
+    }
+}
+
+#[test]
+fn nested_painted_edge_moves_with_the_selected_cell_and_survives_both_saves() {
+    let (mut doc, path) = load_nested("nested-dash-image");
+    let original = nested(&doc, &path);
+    let before = pieces(&original);
+    assert!(!before.is_empty());
+    doc.move_table_cell_edge_by_path_native(
+        0,
+        0,
+        &path,
+        0,
+        (0, 0),
+        rhwp::model::table::CellSizeAxis::Width,
+        100,
+    )
+    .unwrap();
+    let moved = nested(&doc, &path);
+    assert_eq!(moved.cells[0].width, original.cells[0].width + 100);
+    assert_eq!(moved.cells[1].width, original.cells[1].width - 100);
+    assert_eq!(moved.cells[2].width, original.cells[2].width);
+    let after = pieces(&moved);
+    assert_eq!(after.len(), before.len());
+    assert_ne!(after, before);
+    for opened in reopened(&doc) {
+        assert_eq!(pieces(&nested(&opened, &path)), after);
+    }
+}
+
+#[test]
 fn nested_painted_cell_geometry_rejects_only_edits_that_break_ownership() {
     let (mut doc, path) = load_nested("nested-dash-image");
     let table = nested(&doc, &path);

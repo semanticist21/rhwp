@@ -13,12 +13,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::field_slots::{field_anchor, wrap_field_slots, FieldAnchor, FieldPoint};
 use crate::document_core::helpers::json_escape;
 use crate::document_core::queries::field_query::{shape_lists, FieldLocation, NestedEntry};
 use crate::document_core::DocumentCore;
 use crate::model::control::{Control, Field, FieldType, Parameter};
 use crate::model::document::Document;
-use crate::model::paragraph::{FieldRange, OrphanFieldEnd, Paragraph};
+use crate::model::paragraph::{OrphanFieldEnd, Paragraph};
 use crate::parser::tags;
 
 /// Maximum memo text size in UTF-16 code units.
@@ -131,12 +132,18 @@ struct MemoHit {
     location: Option<FieldLocation>,
     control_idx: usize,
     field: Field,
-    /// Same-paragraph range. A multi-paragraph memo has none; its anchor is
-    /// `anchor_start` in the paragraph that holds the control.
-    range: Option<(usize, usize)>,
-    anchor_start: usize,
+    anchor: FieldAnchor,
     section_index: usize,
     para_index: Option<usize>,
+}
+
+#[derive(Default)]
+struct MemoInput {
+    author: String,
+    text: String,
+    created: Option<MemoTime>,
+    end_para_index: Option<usize>,
+    logical: bool,
 }
 
 /// Memo numbers are document-wide; the next one is one past the largest.
@@ -417,10 +424,8 @@ impl MemoTime {
 
 /// insert 입력의 선택 값 `time`(Unix ms)과 `offset`(UTC 차, 분). 없으면 엔진 시계를 쓴다.
 /// FILETIME 두 칸에 담고 다시 읽을 수 있는 1980–2200년만 받는다.
-pub(crate) fn parse_memo_time(json: &str) -> Result<Option<MemoTime>, MemoError> {
+fn parse_memo_time(value: &serde_json::Value) -> Result<Option<MemoTime>, MemoError> {
     let invalid = || MemoError::insert_failed("메모 만든 때는 1980–2200년의 Unix ms여야 함");
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|_| MemoError::insert_failed("메모 입력 JSON 오류"))?;
     let number = |key: &str| match value.get(key) {
         None => Ok(None),
         Some(number) => number
@@ -687,7 +692,7 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
                 })
                 .collect();
             for index in drop.into_iter().rev() {
-                remove_orphan_end_slot(para, index)?;
+                para.remove_orphan_field_end(index);
             }
             for ctrl in &mut para.controls {
                 match ctrl {
@@ -750,6 +755,95 @@ pub(crate) fn prune_incomplete_memos(paragraphs: &mut [Paragraph]) -> Result<(),
     Ok(())
 }
 
+/// 여러 문단을 지울 때 함께 사라질 기준 글의 양쪽 표지를 걷는다. 일부만 지우면 통째로
+/// 사라질 중간 문단의 표지를 합칠 두 문단의 경계로 옮긴다. 개체 번호를 수집하기 전에 부른다.
+pub(crate) fn prepare_memo_merge(
+    paragraphs: &mut [Paragraph],
+    first: usize,
+    last: usize,
+    offsets: (usize, usize),
+    logical: bool,
+) {
+    if first >= last || last >= paragraphs.len() {
+        return;
+    }
+    let mut remove_begins = Vec::new();
+    let mut remove_ends = HashSet::new();
+    let mut begins = Vec::new();
+    let mut ends = Vec::new();
+    let offset = |point: FieldPoint| if logical { point.logical } else { point.text };
+    for index in 0..last {
+        for (ci, field, anchor) in memo_anchors(paragraphs, index) {
+            let Some(end) = anchor.end else {
+                continue;
+            };
+            if end.paragraph == index || end.paragraph <= first {
+                continue;
+            }
+            let from = (index, offset(anchor.start));
+            let to = (end.paragraph, offset(end));
+            if (first, offsets.0) <= from && to <= (last, offsets.1) {
+                if index == first {
+                    remove_begins.push(ci);
+                }
+                if end.paragraph == last {
+                    remove_ends.insert(field.field_id);
+                }
+            } else if index > first {
+                begins.push((
+                    field.clone(),
+                    paragraphs[index]
+                        .ctrl_data_records
+                        .get(ci)
+                        .cloned()
+                        .flatten(),
+                ));
+            } else if end.paragraph < last {
+                if let Some(marker) = paragraphs[end.paragraph]
+                    .orphan_field_ends
+                    .iter()
+                    .find(|end| end.begin_id_ref == field.field_id)
+                {
+                    ends.push(OrphanFieldEnd {
+                        char_idx: 0,
+                        control_count: 0,
+                        ..marker.clone()
+                    });
+                }
+            }
+        }
+    }
+    let para = &mut paragraphs[first];
+    for ci in remove_begins.into_iter().rev() {
+        para.remove_unclosed_field_begin(ci);
+    }
+    for (field, data) in begins {
+        para.align_ctrl_data_records();
+        para.controls.push(Control::Field(field));
+        para.ctrl_data_records.push(data);
+        para.char_count += 8;
+        para.has_para_text = true;
+        para.invalidate_layout_inputs();
+    }
+    let para = &mut paragraphs[last];
+    for i in (0..para.orphan_field_ends.len()).rev() {
+        if remove_ends.contains(&para.orphan_field_ends[i].begin_id_ref) {
+            para.remove_orphan_field_end(i);
+        }
+    }
+    if !ends.is_empty() {
+        let units = 8 * ends.len() as u32;
+        para.shift_position_metadata_for_stream_insertion(0, units);
+        for position in &mut para.char_offsets {
+            *position += units;
+        }
+        para.orphan_field_ends.splice(..0, ends.into_iter().rev());
+        para.char_count += units;
+        para.has_para_text = true;
+        para.invalidate_layout_inputs();
+    }
+}
+
 /// Delete text, but drop a memo whose whole non-empty anchor disappears in this
 /// edit. A memo whose anchor is only shortened stays. Memos that were already
 /// zero-length anchors are untouched.
@@ -786,7 +880,7 @@ pub(crate) fn delete_text_at_keeping_memos(
         };
         let collapsed = {
             let range = &para.field_ranges[range_idx];
-            range.start_char_idx == range.end_char_idx
+            range.start_char_idx == range.end_char_idx && !range.contains_inline(&para.controls)
         };
         if !collapsed {
             continue;
@@ -917,43 +1011,17 @@ pub(crate) fn drop_memo_fields(paragraphs: &mut [Paragraph]) {
     walk(paragraphs);
 }
 
-/// Plain text with no control or object: every memo paragraph must have only
-/// characters, and all paragraphs must share one paragraph and character shape.
+/// 일반 글자로 고칠 때 개체나 필드가 사라질 수 있는 메모는 보호한다.
 fn memo_readonly_reason(paragraphs: &[Paragraph]) -> Option<&'static str> {
-    let mut object = false;
-    let mut para_shape: Option<u16> = None;
-    let mut char_shape: Option<u32> = None;
-    let mut formatted = false;
-
-    for para in paragraphs {
-        if !para.controls.is_empty()
-            || !para.field_ranges.is_empty()
-            || !para.orphan_field_ends.is_empty()
-            || para.text.contains('\u{fffc}')
-        {
-            object = true;
-        }
-        match para_shape {
-            Some(id) if id != para.para_shape_id => formatted = true,
-            None => para_shape = Some(para.para_shape_id),
-            _ => {}
-        }
-        for shape in &para.char_shapes {
-            match char_shape {
-                Some(id) if id != shape.char_shape_id => formatted = true,
-                None => char_shape = Some(shape.char_shape_id),
-                _ => {}
-            }
-        }
-    }
-
-    if object {
-        Some("object")
-    } else if formatted {
-        Some("formatted")
-    } else {
-        None
-    }
+    paragraphs
+        .iter()
+        .any(|para| {
+            !para.controls.is_empty()
+                || !para.field_ranges.is_empty()
+                || !para.orphan_field_ends.is_empty()
+                || para.text.contains('\u{fffc}')
+        })
+        .then_some("object")
 }
 
 fn effective_id(field: &Field, location: &FieldLocation, control_idx: usize) -> u32 {
@@ -1005,69 +1073,50 @@ fn unsupported_id(field: &Field, section_index: usize, control_idx: usize, ordin
     hash | 1
 }
 
+/// 시작과 끝 모두 같은 문단 목록에서 찾는다. 표 칸이면 안쪽 문단 번호를 쓴다.
+fn memo_anchors(
+    paragraphs: &[Paragraph],
+    index: usize,
+) -> impl Iterator<Item = (usize, &Field, FieldAnchor)> {
+    let para = &paragraphs[index];
+    let mut positions = None;
+    para.controls
+        .iter()
+        .enumerate()
+        .filter_map(move |(ci, control)| {
+            let Control::Field(field) = control else {
+                return None;
+            };
+            if !field.is_memo() {
+                return None;
+            }
+            let anchor = field_anchor(paragraphs, index, ci, field, || {
+                positions
+                    .get_or_insert_with(|| para.control_text_positions())
+                    .get(ci)
+                    .copied()
+                    .unwrap_or(0)
+            });
+            Some((ci, field, anchor))
+        })
+}
+
 fn hits_in_paragraph(
-    para: &Paragraph,
+    paragraphs: &[Paragraph],
+    index: usize,
     location: Option<&FieldLocation>,
     place: &'static str,
     section_index: usize,
     out: &mut Vec<MemoHit>,
 ) {
-    for (range_idx, range) in para.field_ranges.iter().enumerate() {
-        let Some(Control::Field(field)) = para.controls.get(range.control_idx) else {
-            continue;
-        };
-        if !field.is_memo() {
-            continue;
-        }
-        let (id, para_index) = match location {
-            Some(location) => (
-                effective_id(field, location, range.control_idx),
-                Some(location.para_index),
-            ),
-            None => (
-                unsupported_id(field, section_index, range.control_idx, range_idx),
-                None,
-            ),
-        };
-        out.push(MemoHit {
-            id,
-            place,
-            location: location.cloned(),
-            control_idx: range.control_idx,
-            field: field.clone(),
-            range: Some((range.start_char_idx, range.end_char_idx)),
-            anchor_start: range.start_char_idx,
-            section_index,
-            para_index,
-        });
-    }
-
-    // A memo can span paragraphs. HWP5 then has no field range in the anchor
-    // paragraph, only the field begin (and an orphan end later). Report it at
-    // the begin character so the body and author are still reachable.
-    let positions = para.control_text_positions();
-    for (control_idx, ctrl) in para.controls.iter().enumerate() {
-        let Control::Field(field) = ctrl else {
-            continue;
-        };
-        if !field.is_memo() {
-            continue;
-        }
-        if para
-            .field_ranges
-            .iter()
-            .any(|range| range.control_idx == control_idx)
-        {
-            continue;
-        }
-        let anchor_start = positions.get(control_idx).copied().unwrap_or(0);
+    for (control_idx, field, anchor) in memo_anchors(paragraphs, index) {
         let (id, para_index) = match location {
             Some(location) => (
                 effective_id(field, location, control_idx),
                 Some(location.para_index),
             ),
             None => (
-                unsupported_id(field, section_index, control_idx, anchor_start),
+                unsupported_id(field, section_index, control_idx, anchor.start.text),
                 None,
             ),
         };
@@ -1077,8 +1126,7 @@ fn hits_in_paragraph(
             location: location.cloned(),
             control_idx,
             field: field.clone(),
-            range: None,
-            anchor_start,
+            anchor,
             section_index,
             para_index,
         });
@@ -1087,60 +1135,62 @@ fn hits_in_paragraph(
 
 fn hits_in_supported(
     paragraphs: &[Paragraph],
+    index: usize,
     base: &FieldLocation,
     place: &'static str,
     out: &mut Vec<MemoHit>,
 ) {
-    for para in paragraphs {
-        hits_in_paragraph(para, Some(base), place, base.section_index, out);
-        for (control_idx, ctrl) in para.controls.iter().enumerate() {
-            match ctrl {
-                Control::Table(table) => {
-                    for (cell_index, cell) in table.cells.iter().enumerate() {
-                        for (para_index, cell_para) in cell.paragraphs.iter().enumerate() {
+    hits_in_paragraph(
+        paragraphs,
+        index,
+        Some(base),
+        place,
+        base.section_index,
+        out,
+    );
+    for (control_idx, ctrl) in paragraphs[index].controls.iter().enumerate() {
+        match ctrl {
+            Control::Table(table) => {
+                for (cell_index, cell) in table.cells.iter().enumerate() {
+                    for para_index in 0..cell.paragraphs.len() {
+                        let mut location = base.clone();
+                        location.nested_path.push(NestedEntry::TableCell {
+                            control_index: control_idx,
+                            cell_index,
+                            para_index,
+                        });
+                        hits_in_supported(
+                            &cell.paragraphs,
+                            para_index,
+                            &location,
+                            "tableCell",
+                            out,
+                        );
+                    }
+                }
+            }
+            Control::Equation(eq) => {
+                if let Some(cap) = &eq.caption {
+                    hits_in_any(&cap.paragraphs, base.section_index, "unknown", out);
+                }
+            }
+            Control::Shape(shape) => {
+                for (node, list) in shape_lists(shape) {
+                    if node == 0 {
+                        for para_index in 0..list.len() {
                             let mut location = base.clone();
-                            location.nested_path.push(NestedEntry::TableCell {
+                            location.nested_path.push(NestedEntry::TextBox {
                                 control_index: control_idx,
-                                cell_index,
                                 para_index,
                             });
-                            hits_in_supported(
-                                std::slice::from_ref(cell_para),
-                                &location,
-                                "tableCell",
-                                out,
-                            );
+                            hits_in_supported(list, para_index, &location, "textBox", out);
                         }
+                    } else {
+                        hits_in_any(list, base.section_index, "unknown", out);
                     }
                 }
-                Control::Equation(eq) => {
-                    if let Some(cap) = &eq.caption {
-                        hits_in_any(&cap.paragraphs, base.section_index, "unknown", out);
-                    }
-                }
-                Control::Shape(shape) => {
-                    for (node, list) in shape_lists(shape) {
-                        if node == 0 {
-                            for (para_index, box_para) in list.iter().enumerate() {
-                                let mut location = base.clone();
-                                location.nested_path.push(NestedEntry::TextBox {
-                                    control_index: control_idx,
-                                    para_index,
-                                });
-                                hits_in_supported(
-                                    std::slice::from_ref(box_para),
-                                    &location,
-                                    "textBox",
-                                    out,
-                                );
-                            }
-                        } else {
-                            hits_in_any(list, base.section_index, "unknown", out);
-                        }
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
     }
 }
@@ -1153,8 +1203,8 @@ fn hits_in_any(
     place: &'static str,
     out: &mut Vec<MemoHit>,
 ) {
-    for para in paragraphs {
-        hits_in_paragraph(para, None, place, section_index, out);
+    for (index, para) in paragraphs.iter().enumerate() {
+        hits_in_paragraph(paragraphs, index, None, place, section_index, out);
         for ctrl in &para.controls {
             match ctrl {
                 Control::Table(table) => {
@@ -1206,7 +1256,13 @@ impl DocumentCore {
                     para_index,
                     nested_path: Vec::new(),
                 };
-                hits_in_supported(std::slice::from_ref(para), &location, "body", &mut hits);
+                hits_in_supported(
+                    &section.paragraphs,
+                    para_index,
+                    &location,
+                    "body",
+                    &mut hits,
+                );
                 for ctrl in &para.controls {
                     match ctrl {
                         Control::Header(header) => {
@@ -1226,9 +1282,7 @@ impl DocumentCore {
                 }
             }
         }
-        // A paragraph can hold a range-less multi-paragraph memo at its opening
-        // character and a ranged memo later in the text. The walker sees controls
-        // before ranges in that case, so sort by the document position itself.
+        // 같은 글자 위치라도 개체를 사이에 두면 다른 기준 글이다.
         hits.sort_by(|a, b| {
             a.section_index
                 .cmp(&b.section_index)
@@ -1237,7 +1291,7 @@ impl DocumentCore {
                         .unwrap_or(usize::MAX)
                         .cmp(&b.para_index.unwrap_or(usize::MAX))
                 })
-                .then_with(|| a.anchor_start.cmp(&b.anchor_start))
+                .then_with(|| a.anchor.start.logical.cmp(&b.anchor.start.logical))
                 .then_with(|| memo_number(&a.field).cmp(&memo_number(&b.field)))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -1324,51 +1378,22 @@ impl DocumentCore {
             .map_err(|_| MemoError::remove_failed("문단 위치를 찾을 수 없음"))
     }
 
-    /// A memo that spans paragraphs has no same-paragraph field range. Remove the
-    /// opening slot in the anchor paragraph and the orphan closing slot later.
+    /// 여러 문단 메모는 첫 문단의 시작 표지와 끝 문단의 고아 끝 표지가 한 쌍이다.
     fn remove_multi_paragraph_memo(
         &mut self,
         location: &FieldLocation,
-        control_idx: usize,
         hit: &MemoHit,
     ) -> Result<(), MemoError> {
-        let declared_id = if hit.field.field_id != 0 {
-            hit.field.field_id
-        } else {
-            hit.id
-        };
-        let anchor_index = location
-            .nested_path
-            .last()
-            .map(|entry| match entry {
-                NestedEntry::TableCell { para_index, .. }
-                | NestedEntry::TextBox { para_index, .. } => *para_index,
-            })
-            .unwrap_or(location.para_index);
+        let missing = || MemoError::remove_failed("메모 끝 표시를 찾을 수 없음");
+        let end = hit.anchor.end.ok_or_else(missing)?;
         let paragraphs = self.memo_paragraphs_mut(location)?;
-        let end = paragraphs
+        let index = paragraphs[end.paragraph]
+            .orphan_field_ends
             .iter()
-            .enumerate()
-            .find_map(|(para_index, para)| {
-                para.orphan_field_ends
-                    .iter()
-                    .position(|end| end.begin_id_ref == declared_id)
-                    .map(|end_index| (para_index, end_index))
-            })
-            .ok_or_else(|| MemoError::remove_failed("메모 끝 표시를 찾을 수 없음"))?;
-
-        remove_begin_slot(
-            paragraphs
-                .get_mut(anchor_index)
-                .ok_or_else(|| MemoError::remove_failed("메모 문단을 찾을 수 없음"))?,
-            control_idx,
-        )?;
-        remove_orphan_end_slot(
-            paragraphs
-                .get_mut(end.0)
-                .ok_or_else(|| MemoError::remove_failed("메모 끝 문단을 찾을 수 없음"))?,
-            end.1,
-        )?;
+            .position(|end| end.begin_id_ref == hit.field.field_id)
+            .ok_or_else(missing)?;
+        remove_begin_slot(&mut paragraphs[hit.anchor.start.paragraph], hit.control_idx)?;
+        paragraphs[end.paragraph].remove_orphan_field_end(index);
         Ok(())
     }
 
@@ -1390,7 +1415,7 @@ impl DocumentCore {
             .collect()
     }
 
-    /// `insertMemo`: the `{author,text}` JSON argument, then [`Self::insert_memo_at`].
+    /// 본문 메모. endParaIndex가 없으면 한 문단, logical이 없으면 기존 글자 좌표다.
     pub fn insert_memo_json_native(
         &mut self,
         section_idx: usize,
@@ -1399,22 +1424,18 @@ impl DocumentCore {
         end_char_idx: usize,
         json: &str,
     ) -> Result<String, MemoError> {
-        let (author, text) = parse_memo_input(json)?;
-        let created = parse_memo_time(json)?;
-        self.insert_memo_at_checked(
+        self.insert_memo_checked(
             section_idx,
             para_idx,
+            &[],
             start_char_idx,
             end_char_idx,
-            &author,
-            &text,
-            created,
+            parse_memo_input(json)?,
             true,
         )
     }
 
-    /// `insertMemoByPath`: the cell path and `{author,text}` JSON arguments, then
-    /// [`Self::insert_memo_by_path`].
+    /// 표 칸·글상자의 안쪽 문단 목록에 단다.
     pub fn insert_memo_by_path_json_native(
         &mut self,
         section_idx: usize,
@@ -1424,25 +1445,23 @@ impl DocumentCore {
         end_char_idx: usize,
         json: &str,
     ) -> Result<String, MemoError> {
-        let (author, text) = parse_memo_input(json)?;
-        let created = parse_memo_time(json)?;
         let path = Self::parse_cell_path(path_json)
-            .map_err(|e| MemoError::new(MemoErrorCode::InvalidRange, e.to_string()))?;
-        self.insert_memo_by_path_checked(
+            .map_err(|e| MemoError::invalid_range(e.to_string()))?;
+        if path.is_empty() {
+            return Err(MemoError::invalid_range("cellPath가 비어 있음"));
+        }
+        self.insert_memo_checked(
             section_idx,
             para_idx,
             &path,
             start_char_idx,
             end_char_idx,
-            &author,
-            &text,
-            created,
+            parse_memo_input(json)?,
             true,
         )
     }
 
-    /// Insert a memo over a one-paragraph range. `start == end` makes a
-    /// zero-length anchor.
+    /// 한 문단의 글자 범위에 메모를 단다. 시작과 끝이 같으면 그 자리에 단다.
     pub fn insert_memo_at(
         &mut self,
         section_idx: usize,
@@ -1452,106 +1471,22 @@ impl DocumentCore {
         author: &str,
         text: &str,
     ) -> Result<String, MemoError> {
-        self.insert_memo_at_checked(
+        self.insert_memo_checked(
             section_idx,
             para_idx,
+            &[],
             start_char_idx,
             end_char_idx,
-            author,
-            text,
-            None,
+            MemoInput {
+                author: author.into(),
+                text: text.into(),
+                ..Default::default()
+            },
             true,
         )
     }
 
-    /// 겹치는 메모를 막을지(`check_overlap`) 정해 본문에 메모를 단다. 댓글은 부모와 같은 기준 글에 단다.
-    #[allow(clippy::too_many_arguments)]
-    fn insert_memo_at_checked(
-        &mut self,
-        section_idx: usize,
-        para_idx: usize,
-        start_char_idx: usize,
-        end_char_idx: usize,
-        author: &str,
-        text: &str,
-        created: Option<MemoTime>,
-        check_overlap: bool,
-    ) -> Result<String, MemoError> {
-        if self.document_protected() {
-            return Err(MemoError::read_only("protected"));
-        }
-        let author = sanitize_author(author)?;
-        let text = &normalize_memo_text(text);
-        check_text_size(text)?;
-        let (number, field_id) = self.next_memo_identity()?;
-
-        let section = self
-            .document
-            .sections
-            .get(section_idx)
-            .ok_or_else(|| MemoError::invalid_range("구역 위치를 찾을 수 없음"))?;
-        let shape_ref = if section.section_def.memo_shape_id != 0 {
-            section.section_def.memo_shape_id as u32
-        } else {
-            65535
-        };
-        let template = self.memo_body_template(
-            section
-                .paragraphs
-                .get(para_idx)
-                .ok_or_else(|| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?,
-        );
-
-        let mut field = new_memo_field(
-            field_id, number, shape_ref, &author, text, &template, created,
-        )?;
-        // A new memo is an editable field like Hancom's (editable + dirty bits).
-        field.properties |= 0x8001;
-
-        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
-            self.document
-                .sections
-                .get(section_idx)
-                .and_then(|section| section.paragraphs.get(para_idx))
-                .ok_or_else(|| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?,
-        );
-        {
-            let section = self
-                .document
-                .sections
-                .get_mut(section_idx)
-                .ok_or_else(|| MemoError::invalid_range("구역 위치를 찾을 수 없음"))?;
-            section.raw_stream = None;
-            let para = section
-                .paragraphs
-                .get_mut(para_idx)
-                .ok_or_else(|| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?;
-            insert_memo_field_in_para(para, start_char_idx, end_char_idx, field, check_overlap)?;
-        }
-        self.forget_reply_links_of_new_memo(field_id);
-
-        self.reflow_paragraph(section_idx, para_idx);
-        let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            None,
-            stored_end_for_reset,
-            &self.styles,
-            self.dpi,
-            doc_hwp3_layout,
-        );
-        self.recompose_paragraph(section_idx, para_idx);
-        self.paginate_if_needed();
-        self.invalidate_page_tree_cache();
-
-        Ok(format!(
-            "{{\"ok\":true,\"id\":{},\"index\":{}}}",
-            field_id, number
-        ))
-    }
-
-    /// Insert a memo in a table cell or text box addressed by a cell path.
+    /// 표 칸·글상자의 한 문단에 메모를 단다.
     #[allow(clippy::too_many_arguments)]
     pub fn insert_memo_by_path(
         &mut self,
@@ -1563,84 +1498,126 @@ impl DocumentCore {
         author: &str,
         text: &str,
     ) -> Result<String, MemoError> {
-        self.insert_memo_by_path_checked(
+        if path.is_empty() {
+            return Err(MemoError::invalid_range("cellPath가 비어 있음"));
+        }
+        self.insert_memo_checked(
             section_idx,
             para_idx,
             path,
             start_char_idx,
             end_char_idx,
-            author,
-            text,
-            None,
+            MemoInput {
+                author: author.into(),
+                text: text.into(),
+                ..Default::default()
+            },
             true,
         )
     }
 
-    /// [`Self::insert_memo_by_path`]에서 겹치는 메모를 막을지 정한다.
+    /// 댓글만 부모와 같은 기준 글을 허용한다.
     #[allow(clippy::too_many_arguments)]
-    fn insert_memo_by_path_checked(
+    fn insert_memo_checked(
         &mut self,
         section_idx: usize,
         para_idx: usize,
         path: &[(usize, usize, usize)],
         start_char_idx: usize,
         end_char_idx: usize,
-        author: &str,
-        text: &str,
-        created: Option<MemoTime>,
+        input: MemoInput,
         check_overlap: bool,
     ) -> Result<String, MemoError> {
-        if path.is_empty() {
-            return Err(MemoError::invalid_range("cellPath가 비어 있음"));
-        }
         if self.document_protected() {
             return Err(MemoError::read_only("protected"));
         }
-        let author = sanitize_author(author)?;
-        let text = &normalize_memo_text(text);
-        check_text_size(text)?;
+        let author = sanitize_author(&input.author)?;
+        let text = normalize_memo_text(&input.text);
+        check_text_size(&text)?;
         let (number, field_id) = self.next_memo_identity()?;
-        let shape_ref = self
+        let first = path.last().map_or(para_idx, |entry| entry.2);
+        let last = input.end_para_index.unwrap_or(first);
+        let section = self
             .document
             .sections
             .get(section_idx)
-            .map(|section| section.section_def.memo_shape_id)
-            .unwrap_or(0);
-        let shape_ref = if shape_ref != 0 {
-            shape_ref as u32
-        } else {
-            65535
+            .ok_or_else(|| MemoError::invalid_range("구역 위치를 찾을 수 없음"))?;
+        let shape_ref = match section.section_def.memo_shape_id {
+            0 => 65535,
+            id => id as u32,
         };
-        let template = self
-            .get_cell_paragraph_mut_by_path(section_idx, para_idx, path)
-            .map(|para| para.clone())
-            .map_err(|_| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?;
-        let template = self.memo_body_template(&template);
-        let mut field = new_memo_field(
-            field_id, number, shape_ref, &author, text, &template, created,
-        )?;
-        field.properties |= 0x8001;
-
-        {
-            let para = self
+        let parent = section
+            .paragraphs
+            .get(para_idx)
+            .ok_or_else(|| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?;
+        let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(parent);
+        let template = if path.is_empty() {
+            self.memo_body_template(parent)
+        } else {
+            let anchor = self
                 .get_cell_paragraph_mut_by_path(section_idx, para_idx, path)
-                .map_err(|_| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?;
-            insert_memo_field_in_para(para, start_char_idx, end_char_idx, field, check_overlap)?;
-        }
+                .map_err(|_| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?
+                .clone();
+            self.memo_body_template(&anchor)
+        };
+        let field = new_memo_field(
+            field_id,
+            number,
+            shape_ref,
+            &author,
+            &text,
+            &template,
+            input.created,
+        )?;
+        let paragraphs = if path.is_empty() {
+            &mut self.document.sections[section_idx].paragraphs
+        } else {
+            self.get_cell_paragraphs_mut_by_path(section_idx, para_idx, path)
+                .map_err(|_| MemoError::invalid_range("문단 위치를 찾을 수 없음"))?
+        };
+        insert_memo_range(
+            paragraphs,
+            (first, start_char_idx),
+            (last, end_char_idx),
+            input.logical,
+            field,
+            check_overlap,
+        )?;
         self.forget_reply_links_of_new_memo(field_id);
-        let inner_para = path.last().map(|entry| entry.2).unwrap_or(0);
-        self.reflow_cell_paragraph_by_path(section_idx, para_idx, path, inner_para);
-        self.recalculate_cell_paragraph_vpos_by_path(section_idx, para_idx, path, inner_para, None);
-        self.mark_cell_control_dirty(section_idx, para_idx, path[0].0);
-        if let Some(section) = self.document.sections.get_mut(section_idx) {
-            section.raw_stream = None;
+        self.document.sections[section_idx].raw_stream = None;
+        if path.is_empty() {
+            self.reflow_paragraph(section_idx, first);
+            if last != first {
+                self.reflow_paragraph(section_idx, last);
+            }
+            let hwp3_layout = self.document.layout_profile().hwp3_layout();
+            crate::renderer::composer::recalculate_section_vpos(
+                &mut self.document.sections[section_idx].paragraphs,
+                first,
+                None,
+                stored_end_for_reset,
+                &self.styles,
+                self.dpi,
+                hwp3_layout,
+            );
+            self.recompose_paragraph(section_idx, first);
+            if last != first {
+                self.recompose_paragraph(section_idx, last);
+            }
+        } else {
+            self.reflow_cell_paragraph_by_path(section_idx, para_idx, path, first);
+            if last != first {
+                self.reflow_cell_paragraph_by_path(section_idx, para_idx, path, last);
+            }
+            self.recalculate_cell_paragraph_vpos_by_path(section_idx, para_idx, path, first, None);
+            self.mark_cell_control_dirty(section_idx, para_idx, path[0].0);
         }
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
 
         Ok(format!(
-            "{{\"ok\":true,\"id\":{},\"index\":{}}}",
+            r#"{{"ok":true,"id":{},"index":{}}}"#,
             field_id, number
         ))
     }
@@ -1663,6 +1640,20 @@ impl DocumentCore {
         field.raw_type = Some("PROOFREADING_MARKS_CHANGE".into());
         field.ctrl_id = tags::FIELD_PROOFREADING_CHANGE;
         field.instance_id = Some(tags::FIELD_PROOFREADING_CHANGE);
+        if let Some(end) = hit
+            .anchor
+            .end
+            .filter(|end| end.paragraph != hit.anchor.start.paragraph)
+        {
+            let paragraphs = self.memo_paragraphs_mut(&location)?;
+            if let Some(marker) = paragraphs[end.paragraph]
+                .orphan_field_ends
+                .iter_mut()
+                .find(|end| end.begin_id_ref == hit.field.field_id)
+            {
+                marker.begin_ctrl_id = tags::FIELD_PROOFREADING_CHANGE;
+            }
+        }
         if let Some(&(control, _, _)) = Self::flat_path(&location).first() {
             self.mark_cell_control_dirty(location.section_index, location.para_index, control);
         }
@@ -1670,8 +1661,7 @@ impl DocumentCore {
         Ok(())
     }
 
-    /// Replace a memo's body paragraphs. Paragraph/character shapes are kept
-    /// from the first body paragraph; lines split on `\n`.
+    /// 메모·댓글의 글자 모양과 문단 모양을 유지하며 바뀐 글만 고친다.
     pub fn set_memo_text(&mut self, id: u32, text: &str) -> Result<String, MemoError> {
         let text = &normalize_memo_text(text);
         check_text_size(text)?;
@@ -1687,18 +1677,11 @@ impl DocumentCore {
         if let Some(reason) = reason {
             return Err(MemoError::read_only(reason));
         }
-        let template = hit
-            .field
-            .memo_paragraphs
-            .first()
-            .cloned()
-            .unwrap_or_else(|| {
-                self.memo_paragraph_mut(&location)
-                    .map(|para| para.clone())
-                    .unwrap_or_default()
-            });
-
-        let paragraphs = memo_paragraphs_from_text(text, &template)?;
+        let paragraphs = if hit.field.memo_paragraphs.is_empty() {
+            memo_paragraphs_from_text(text, self.memo_paragraph_mut(&location)?)?
+        } else {
+            super::memo_text_edit::edit(hit.field.memo_paragraphs, text)
+        };
         let stored_end_for_reset = self
             .document
             .sections
@@ -1836,16 +1819,27 @@ impl DocumentCore {
             .map(crate::renderer::composer::paragraph_flow_end)
             .ok_or_else(|| MemoError::remove_failed("문단 위치를 찾을 수 없음"))?;
 
-        if hit.range.is_some() {
+        if hit
+            .anchor
+            .end
+            .is_some_and(|end| end.paragraph == hit.anchor.start.paragraph)
+        {
             let para = self.memo_paragraph_mut(&location)?;
             let control_idx = memo_field_range_index(para, hit.control_idx)
                 .ok_or_else(|| MemoError::remove_failed("메모 필드 범위를 찾을 수 없음"))?;
             remove_memo_field_in_para(para, hit.control_idx, control_idx)?;
         } else {
-            self.remove_multi_paragraph_memo(&location, hit.control_idx, &hit)?;
+            self.remove_multi_paragraph_memo(&location, &hit)?;
         }
+        let other_end = hit
+            .anchor
+            .end
+            .filter(|end| end.paragraph != hit.anchor.start.paragraph);
         if location.nested_path.is_empty() {
             self.reflow_paragraph(location.section_index, location.para_index);
+            if let Some(end) = other_end {
+                self.reflow_paragraph(location.section_index, end.paragraph);
+            }
             let hwp3_layout = self.document.layout_profile().hwp3_layout();
             crate::renderer::composer::recalculate_section_vpos(
                 &mut self.document.sections[location.section_index].paragraphs,
@@ -1866,6 +1860,14 @@ impl DocumentCore {
                 &path,
                 inner_para,
             );
+            if let Some(end) = other_end {
+                self.reflow_cell_paragraph_by_path(
+                    location.section_index,
+                    location.para_index,
+                    &path,
+                    end.paragraph,
+                );
+            }
             self.recalculate_cell_paragraph_vpos_by_path(
                 location.section_index,
                 location.para_index,
@@ -1906,8 +1908,7 @@ impl DocumentCore {
         parent_id: u32,
         json: &str,
     ) -> Result<String, MemoError> {
-        let (author, text) = parse_memo_input(json)?;
-        let created = parse_memo_time(json)?;
+        let mut input = parse_memo_input(json)?;
         let hits = self.memo_hits();
         let parents = self.memo_parent_map(&hits);
         let mut root = parent_id;
@@ -1926,37 +1927,24 @@ impl DocumentCore {
             .location
             .clone()
             .ok_or_else(|| MemoError::unsupported_place(parent.place))?;
-        let (start, end) = parent
-            .range
-            .ok_or_else(|| MemoError::unsupported_place("여러 문단에 걸친 메모"))?;
+        let end = parent
+            .anchor
+            .end
+            .ok_or_else(|| MemoError::invalid_range("메모 끝 표시를 찾을 수 없음"))?;
         if parent.field.field_id == 0 {
             return Err(MemoError::unsupported_place("번호가 없는 메모"));
         }
-        let result = if location.nested_path.is_empty() {
-            self.insert_memo_at_checked(
-                location.section_index,
-                location.para_index,
-                start,
-                end,
-                &author,
-                &text,
-                created,
-                false,
-            )?
-        } else {
-            let path = Self::flat_path(&location);
-            self.insert_memo_by_path_checked(
-                location.section_index,
-                location.para_index,
-                &path,
-                start,
-                end,
-                &author,
-                &text,
-                created,
-                false,
-            )?
-        };
+        input.end_para_index = Some(end.paragraph);
+        input.logical = true;
+        let result = self.insert_memo_checked(
+            location.section_index,
+            location.para_index,
+            &Self::flat_path(&location),
+            parent.anchor.start.logical,
+            end.logical,
+            input,
+            false,
+        )?;
         let id = serde_json::from_str::<serde_json::Value>(&result)
             .ok()
             .and_then(|value| value.get("id")?.as_u64())
@@ -2057,19 +2045,17 @@ fn memo_json(
             }
         })
         .unwrap_or_else(|| "null".to_string());
-    let (para_index, start, end) = match &hit.location {
-        Some(location) => {
-            let (start, end) = hit.range.unwrap_or((hit.anchor_start, hit.anchor_start));
-            (
-                location.para_index.to_string(),
-                start.to_string(),
-                end.to_string(),
-            )
+    let start = hit.anchor.start;
+    let end = hit.anchor.end.unwrap_or(start);
+    let coordinate = |n: usize| {
+        if hit.location.is_some() {
+            n.to_string()
+        } else {
+            "null".into()
         }
-        None => ("null".to_string(), "null".to_string(), "null".to_string()),
     };
     format!(
-        "{{\"id\":{},\"index\":{},\"parentId\":{},\"author\":\"{}\",\"date\":{},\"time\":{},\"text\":\"{}\",\"place\":\"{}\",\"sectionIndex\":{},\"paraIndex\":{},\"startCharIdx\":{},\"endCharIdx\":{},\"path\":{},\"page\":{},\"editable\":{},\"readOnlyReason\":{}}}",
+        "{{\"id\":{},\"index\":{},\"parentId\":{},\"author\":\"{}\",\"date\":{},\"time\":{},\"text\":\"{}\",\"place\":\"{}\",\"sectionIndex\":{},\"paraIndex\":{},\"endParaIndex\":{},\"startCharIdx\":{},\"endCharIdx\":{},\"startLogical\":{},\"endLogical\":{},\"path\":{},\"page\":{},\"editable\":{},\"readOnlyReason\":{}}}",
         hit.id,
         memo_number(field),
         parent.map_or_else(|| "null".to_string(), |id| id.to_string()),
@@ -2079,9 +2065,12 @@ fn memo_json(
         json_escape(&memo_text(field)),
         hit.place,
         hit.section_index,
-        para_index,
-        start,
-        end,
+        coordinate(hit.para_index.unwrap_or(0)),
+        coordinate(end.paragraph),
+        coordinate(start.text),
+        coordinate(end.text),
+        coordinate(start.logical),
+        coordinate(end.logical),
         path,
         page,
         editable,
@@ -2093,9 +2082,8 @@ fn memo_json(
     )
 }
 
-/// Read the `{author,text}` argument of the insert entries. A missing member is
-/// empty; anything that is not an object of strings is rejected.
-pub(crate) fn parse_memo_input(json: &str) -> Result<(String, String), MemoError> {
+/// 문자열 본문과 선택한 범위·시각을 읽는다. 잘못된 좌표를 한 문단 범위로 줄이지 않는다.
+fn parse_memo_input(json: &str) -> Result<MemoInput, MemoError> {
     let invalid = || MemoError::insert_failed("메모 입력은 {author,text} 문자열 객체여야 함");
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| invalid())?;
     let object = value.as_object().ok_or_else(invalid)?;
@@ -2104,7 +2092,26 @@ pub(crate) fn parse_memo_input(json: &str) -> Result<(String, String), MemoError
         Some(serde_json::Value::String(text)) => Ok(text.clone()),
         Some(_) => Err(invalid()),
     };
-    Ok((member("author")?, member("text")?))
+    let end_para_index = object
+        .get("endParaIndex")
+        .map(|n| {
+            n.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| MemoError::invalid_range("메모 끝 문단 번호가 잘못됨"))
+        })
+        .transpose()?;
+    let logical = object
+        .get("logical")
+        .map(|value| value.as_bool().ok_or_else(invalid))
+        .transpose()?
+        .unwrap_or(false);
+    Ok(MemoInput {
+        author: member("author")?,
+        text: member("text")?,
+        created: parse_memo_time(&value)?,
+        end_para_index,
+        logical,
+    })
 }
 
 /// Trim, drop `/`, `\`, `;` and control characters, cap at 64 UTF-16 units.
@@ -2201,33 +2208,54 @@ fn memo_paragraphs_from_text(
     Ok(paragraphs)
 }
 
-fn memo_overlaps(para: &Paragraph, start: usize, end: usize) -> bool {
-    para.field_ranges.iter().any(|range| {
-        let Some(Control::Field(field)) = para.controls.get(range.control_idx) else {
-            return false;
-        };
-        if !field.is_memo() {
-            return false;
-        }
-        let (other_start, other_end) = (range.start_char_idx, range.end_char_idx);
-        if start == end {
-            // A zero-length anchor may sit on a boundary, not inside another memo.
-            other_start < start && start < other_end
+fn insert_memo_range(
+    paragraphs: &mut [Paragraph],
+    start: (usize, usize),
+    end: (usize, usize),
+    logical: bool,
+    field: Field,
+    check_overlap: bool,
+) -> Result<(), MemoError> {
+    if start > end || end.0 >= paragraphs.len() {
+        return Err(MemoError::invalid_range("메모 범위가 문단과 맞지 않음"));
+    }
+    for (index, offset) in [start, end] {
+        let para = &paragraphs[index];
+        let length = if logical {
+            crate::document_core::helpers::logical_paragraph_length(para)
         } else {
-            start < other_end && other_start < end
+            para.text.chars().count()
+        };
+        if offset > length {
+            return Err(MemoError::invalid_range("메모 범위가 문단 끝을 넘음"));
         }
-    })
+    }
+    if check_overlap {
+        let position = |point: FieldPoint| {
+            (
+                point.paragraph,
+                if logical { point.logical } else { point.text },
+            )
+        };
+        for index in 0..=end.0 {
+            for (_, _, anchor) in memo_anchors(paragraphs, index) {
+                let other_start = position(anchor.start);
+                let other_end = anchor.end.map_or(other_start, position);
+                if start < other_end && other_start < end {
+                    return Err(MemoError::overlap());
+                }
+            }
+        }
+    }
+    wrap_field_slots(paragraphs, start, end, logical, field)
+        .map_err(|error| MemoError::insert_failed(error.to_string()))?;
+    Ok(())
 }
 
 fn memo_field_range_index(para: &Paragraph, control_idx: usize) -> Option<usize> {
     para.field_ranges
         .iter()
         .position(|range| range.control_idx == control_idx)
-}
-
-fn raw_gaps(para: &Paragraph) -> Result<Vec<(u32, u32)>, MemoError> {
-    crate::document_core::queries::field_query::raw_slot_gaps(para)
-        .map_err(|_| MemoError::insert_failed("메모 자리의 원시 위치를 확인할 수 없음"))
 }
 
 pub(crate) fn insert_memo_field_in_para(
@@ -2237,144 +2265,20 @@ pub(crate) fn insert_memo_field_in_para(
     field: Field,
     check_overlap: bool,
 ) -> Result<(), MemoError> {
-    let text_len = para.text.chars().count();
-    if start > end {
-        return Err(MemoError::invalid_range("시작이 끝보다 뒤"));
-    }
-    if end > text_len {
-        return Err(MemoError::invalid_range("메모 범위가 문단 끝을 넘음"));
-    }
-    if check_overlap && memo_overlaps(para, start, end) {
-        return Err(MemoError::overlap());
-    }
-    let gaps = raw_gaps(para)?;
-    let begin_pos = gaps[start].1;
-    let end_pos = gaps[end].1;
-    let insert_idx =
-        crate::document_core::queries::field_query::control_index_at_gap_end(para, &gaps, start);
-
-    for range in &mut para.field_ranges {
-        if range.control_idx >= insert_idx {
-            range.control_idx += 1;
-        }
-    }
-
-    para.shift_position_metadata_for_stream_insertion(begin_pos, 8);
-    para.shift_position_metadata_for_stream_insertion(end_pos + 8, 8);
-    for offset in &mut para.char_offsets[start..] {
-        *offset += 8;
-    }
-    for offset in &mut para.char_offsets[end..] {
-        *offset += 8;
-    }
-
-    para.align_ctrl_data_records();
-    para.controls.insert(insert_idx, Control::Field(field));
-    para.ctrl_data_records.insert(insert_idx, None);
-
-    let range = FieldRange {
-        start_char_idx: start,
-        end_char_idx: end,
-        control_idx: insert_idx,
-        ..Default::default()
-    };
-    let range_idx = para
-        .field_ranges
-        .iter()
-        .position(|other| {
-            other.start_char_idx > start
-                || (other.start_char_idx == start && other.control_idx > insert_idx)
-        })
-        .unwrap_or(para.field_ranges.len());
-    para.field_ranges.insert(range_idx, range);
-    para.char_count = gaps[text_len].1 + 16 + 1;
-    para.invalidate_layout_inputs();
-    Ok(())
-}
-
-fn shift_after_removed_slot(pos: u32, slot_at: u32) -> u32 {
-    if slot_at == 0 && pos == 0 {
-        0
-    } else if pos >= slot_at {
-        pos.saturating_sub(8)
-    } else {
-        pos
-    }
-}
-
-fn shift_metadata_after_slot(para: &mut Paragraph, slot_at: u32) {
-    for shape in &mut para.char_shapes {
-        shape.start_pos = shift_after_removed_slot(shape.start_pos, slot_at);
-    }
-    for seg in &mut para.line_segs {
-        seg.text_start = shift_after_removed_slot(seg.text_start, slot_at);
-    }
-    for tag in &mut para.range_tags {
-        tag.start = shift_after_removed_slot(tag.start, slot_at);
-        tag.end = shift_after_removed_slot(tag.end, slot_at);
-    }
-    for mark in &mut para.markpen_marks {
-        if let Some(pos) = &mut mark.utf16_pos {
-            *pos = shift_after_removed_slot(*pos, slot_at);
-        }
-    }
+    insert_memo_range(
+        std::slice::from_mut(para),
+        (0, start),
+        (0, end),
+        false,
+        field,
+        check_overlap,
+    )
 }
 
 fn remove_begin_slot(para: &mut Paragraph, control_idx: usize) -> Result<(), MemoError> {
-    let anchor = para
-        .control_text_positions()
-        .get(control_idx)
-        .copied()
-        .ok_or_else(|| MemoError::remove_failed("메모 시작 자리를 찾을 수 없음"))?;
-    let slot_at = para
-        .char_offsets
-        .get(anchor)
-        .copied()
-        .unwrap_or_else(|| para.char_count.saturating_sub(1));
-    if slot_at < 8 {
+    if !para.remove_unclosed_field_begin(control_idx) {
         return Err(MemoError::remove_failed("메모 시작 표시를 찾을 수 없음"));
     }
-    for offset in &mut para.char_offsets[anchor..] {
-        *offset = offset.saturating_sub(8);
-    }
-    shift_metadata_after_slot(para, slot_at);
-    para.field_ranges
-        .retain(|range| range.control_idx != control_idx);
-    for range in &mut para.field_ranges {
-        if range.control_idx > control_idx {
-            range.control_idx -= 1;
-        }
-    }
-    para.controls.remove(control_idx);
-    if control_idx < para.ctrl_data_records.len() {
-        para.ctrl_data_records.remove(control_idx);
-    }
-    para.char_count = para.char_count.saturating_sub(8);
-    para.invalidate_layout_inputs();
-    Ok(())
-}
-
-fn remove_orphan_end_slot(para: &mut Paragraph, end_index: usize) -> Result<(), MemoError> {
-    let char_idx = para
-        .orphan_field_ends
-        .get(end_index)
-        .map(|end| end.char_idx)
-        .ok_or_else(|| MemoError::remove_failed("메모 끝 표시를 찾을 수 없음"))?;
-    let slot_at = if char_idx < para.char_offsets.len() {
-        para.char_offsets[char_idx]
-    } else {
-        para.char_count.saturating_sub(1)
-    };
-    if slot_at < 8 {
-        return Err(MemoError::remove_failed("메모 끝 표시를 찾을 수 없음"));
-    }
-    for offset in &mut para.char_offsets[char_idx..] {
-        *offset = offset.saturating_sub(8);
-    }
-    shift_metadata_after_slot(para, slot_at);
-    para.orphan_field_ends.remove(end_index);
-    para.char_count = para.char_count.saturating_sub(8);
-    para.invalidate_layout_inputs();
     Ok(())
 }
 
@@ -2383,66 +2287,17 @@ fn remove_memo_field_in_para(
     control_idx: usize,
     range_idx: usize,
 ) -> Result<(), MemoError> {
-    let gaps = raw_gaps(para)
+    super::field_query::raw_slot_gaps(para)
         .map_err(|_| MemoError::remove_failed("메모 자리의 원시 위치를 확인할 수 없음"))?;
-    let (start, end) = {
-        let range = para
-            .field_ranges
-            .get(range_idx)
-            .ok_or_else(|| MemoError::remove_failed("메모 필드 범위를 찾을 수 없음"))?;
-        (range.start_char_idx, range.end_char_idx)
-    };
-    if start > end || end > para.text.chars().count() {
+    let range = para
+        .field_ranges
+        .get(range_idx)
+        .ok_or_else(|| MemoError::remove_failed("메모 필드 범위를 찾을 수 없음"))?;
+    if range.start_char_idx > range.end_char_idx || range.end_char_idx > para.text.chars().count() {
         return Err(MemoError::remove_failed("메모 범위가 문단과 맞지 않음"));
     }
-    let begin_pos = gaps[start].1;
-    let end_pos = gaps[end].1;
-    let text_len = para.text.chars().count();
-    let shift = |pos: u32| -> u32 {
-        if begin_pos == 0 && pos == 0 {
-            0
-        } else if pos >= end_pos {
-            pos.saturating_sub(16)
-        } else if pos >= begin_pos {
-            pos.saturating_sub(8)
-        } else {
-            pos
-        }
-    };
-
-    for offset in &mut para.char_offsets[start..end] {
-        *offset = offset.saturating_sub(8);
+    if !para.unwrap_field_control(control_idx) {
+        return Err(MemoError::remove_failed("메모 표시를 찾을 수 없음"));
     }
-    for offset in &mut para.char_offsets[end..] {
-        *offset = offset.saturating_sub(16);
-    }
-    for shape in &mut para.char_shapes {
-        shape.start_pos = shift(shape.start_pos);
-    }
-    for seg in &mut para.line_segs {
-        seg.text_start = shift(seg.text_start);
-    }
-    for tag in &mut para.range_tags {
-        tag.start = shift(tag.start);
-        tag.end = shift(tag.end);
-    }
-    for mark in &mut para.markpen_marks {
-        if let Some(pos) = &mut mark.utf16_pos {
-            *pos = shift(*pos);
-        }
-    }
-
-    para.field_ranges.remove(range_idx);
-    para.controls.remove(control_idx);
-    if control_idx < para.ctrl_data_records.len() {
-        para.ctrl_data_records.remove(control_idx);
-    }
-    for range in &mut para.field_ranges {
-        if range.control_idx > control_idx {
-            range.control_idx -= 1;
-        }
-    }
-    para.char_count = gaps[text_len].1.saturating_sub(16) + 1;
-    para.invalidate_layout_inputs();
     Ok(())
 }

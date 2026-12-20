@@ -1739,6 +1739,7 @@ impl DocumentCore {
     /// - 4: 쪽번호(왼)+파일이름(오) (기본)
     /// - 5: 파일이름(왼)+쪽번호(오) (기본)
     /// - 6~10: 위 1~5와 동일 배치, 볼드+밑줄 스타일
+    /// - 11~15: 아래에 검은 문단 띠, 16~20: 위에 검은 문단 띠, 21~25: 회색 바탕
     pub fn apply_hf_template_native(
         &mut self,
         section_idx: usize,
@@ -1757,7 +1758,7 @@ impl DocumentCore {
                 section_idx
             )));
         }
-        if template_id > 10 {
+        if template_id > 25 {
             return Err(HwpError::RenderError(format!(
                 "알 수 없는 템플릿 ID: {}",
                 template_id
@@ -1785,12 +1786,8 @@ impl DocumentCore {
         }
 
         // 3) 배치/스타일 결정
-        let layout = if template_id <= 5 {
-            template_id
-        } else {
-            template_id - 5
-        };
-        let styled = template_id > 5; // bold + underline
+        let layout = 1 + (template_id - 1) % 5;
+        let styled = (6..=10).contains(&template_id);
 
         // 4) 텍스트 내용 결정
         let text = match layout {
@@ -1831,6 +1828,19 @@ impl DocumentCore {
         };
         let mut para_mods = ParaShapeMods::default();
         para_mods.alignment = Some(alignment);
+        if template_id >= 11 {
+            para_mods.line_spacing = Some(150);
+            para_mods.line_spacing_type = Some(crate::model::style::LineSpacingType::Percent);
+        }
+        if template_id >= 21 {
+            para_mods.border_fill_id =
+                Some(self.create_border_fill_from_json(
+                    r##"{"fillType":"solid","fillColor":"#c0c0c0"}"##,
+                ));
+            para_mods.border_spacing = Some([283; 4]);
+            para_mods.border_connect = Some(false);
+            para_mods.border_ignore_margin = Some(true);
+        }
 
         // 8) 좌+우 배치 템플릿: 오른쪽 정렬 탭 추가
         if layout == 4 || layout == 5 {
@@ -1861,8 +1871,8 @@ impl DocumentCore {
             hf_para.para_shape_id = new_para_id;
         }
 
-        // 9) 볼드+밑줄 스타일 적용
-        if styled {
+        // 9) 진하게·밑줄 또는 한글 마당의 9pt 글자 모양 적용
+        if template_id >= 6 {
             let base_char_id = {
                 let para = self
                     .get_hf_paragraph_ref(section_idx, is_header, apply_to, 0)
@@ -1873,8 +1883,12 @@ impl DocumentCore {
                     .unwrap_or(0)
             };
             let mut char_mods = CharShapeMods::default();
-            char_mods.bold = Some(true);
-            char_mods.underline_type = Some(UnderlineType::Bottom);
+            if styled {
+                char_mods.bold = Some(true);
+                char_mods.underline_type = Some(UnderlineType::Bottom);
+            } else {
+                char_mods.base_size = Some(900);
+            }
             let new_char_id = self
                 .document
                 .find_or_create_char_shape(base_char_id, &char_mods);
@@ -1883,6 +1897,40 @@ impl DocumentCore {
             // 바꾸면 어느 글자에도 붙지 않으므로 문단 전체를 새 모양 하나로 둔다.
             self.get_hf_paragraph_mut(section_idx, is_header, apply_to, 0)?
                 .set_single_char_shape(new_char_id);
+        }
+
+        // 한글 12.30이 저장한 마당은 위쪽 띠를 필드 앞에, 아래쪽 띠를 다음 빈 문단에 둔다.
+        if (11..=20).contains(&template_id) {
+            let band_para = usize::from(template_id <= 15);
+            if band_para == 1 {
+                let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
+                let tail = paragraphs[0].split_at_with(text.chars().count(), true);
+                paragraphs.push(tail);
+            }
+            let (host, control) = self
+                .find_header_footer_control(section_idx, is_header, apply)
+                .ok_or_else(|| HwpError::RenderError("머리말·꼬리말을 찾을 수 없습니다".into()))?;
+            let width = self.document.sections[section_idx]
+                .section_def
+                .page_def
+                .layout_header_width();
+            self.create_shape_control_by_path_native(
+                section_idx,
+                host,
+                &[(control, 0, band_para)],
+                0,
+                (width.max(1) as u32, 300),
+                (0, 0),
+                false,
+                "TopAndBottom",
+                "para-band",
+                (false, false),
+                &[],
+                None,
+            )?;
+            if band_para == 1 {
+                self.reflow_hf_paragraph(section_idx, is_header, apply_to, 1);
+            }
         }
 
         // 10) 리플로우 + 스타일 재해소 + 재페이지네이션

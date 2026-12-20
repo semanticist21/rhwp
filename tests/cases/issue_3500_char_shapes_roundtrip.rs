@@ -290,3 +290,39 @@ fn encoding_matrix_tokens_appear_in_char_pr() {
         );
     }
 }
+
+#[test]
+fn underline_and_strike_match_hancom_hwpx_tokens() {
+    // 한컴 12.30에서 HWP 0~12를 한 글자씩 지정한 문서를 HWPX로 저장한 순서다.
+    for (id, token) in [
+        "SOLID",
+        "DOT",
+        "DASH",
+        "DASH_DOT",
+        "DASH_DOT_DOT",
+        "LONG_DASH",
+        "CIRCLE",
+        "DOUBLE_SLIM",
+        "SLIM_THICK",
+        "THICK_SLIM",
+        "SLIM_THICK_SLIM",
+        "WAVE",
+        "DOUBLEWAVE",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cs = CharShape {
+            underline_type: UnderlineType::Top,
+            underline_shape: id as u8,
+            strikethrough: true,
+            strike_shape: id as u8,
+            ..Default::default()
+        };
+        let xml = char_pr_xml(0, &cs).unwrap();
+        assert!(xml.contains(&format!(r#"<hh:underline type="TOP" shape="{token}""#)));
+        assert!(xml.contains(&format!(r#"<hh:strikeout shape="{token}""#)));
+        assert_eq!(line_shape_id(token), Some(id as u8));
+    }
+    assert_eq!(line_shape_id("DOUBLE_WAVE"), Some(12));
+}

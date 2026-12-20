@@ -14,8 +14,8 @@ impl DocumentCore {
         let mut full_text = String::new();
         // (char_start, char_end, char_shape_id) 형태의 스타일 범위
         let mut style_runs: Vec<(usize, usize, u32)> = Vec::new();
-        // (그림 앞 글자 수, 그림) — 글 사이에 든 그림
-        let mut pictures: Vec<(usize, crate::model::image::Picture)> = Vec::new();
+        // 그림과 수식 사이의 글자 위치를 같은 축에 기록한다.
+        let mut objects: Vec<(usize, Control)> = Vec::new();
 
         let chars: Vec<char> = html.chars().collect();
         let len = chars.len();
@@ -84,12 +84,12 @@ impl DocumentCore {
                 } else if tag_lower.starts_with("<img") {
                     // 글 사이 그림은 그 자리에 글자처럼 취급하는 그림으로 넣는다.
                     // 종전에는 기타 태그로 버려 `<p>앞<img>뒤</p>` 의 그림이 사라졌다.
-                    if let Some(pic) =
+                    if let Some(control) =
                         crate::document_core::html_table_import::html_img_src(&tag_str)
                             .filter(|src| src.starts_with("data:"))
-                            .and_then(|src| self.html_data_img_picture(&tag_str, src))
+                            .and_then(|src| self.html_image_control(&tag_str, src))
                     {
-                        pictures.push((full_text.chars().count(), pic));
+                        objects.push((full_text.chars().count(), control));
                     }
                     pos = tag_end + 1;
                     continue;
@@ -174,10 +174,10 @@ impl DocumentCore {
 
         // 그림은 확장 제어문자 8칸을 차지한다. 그 자리를 char_offsets 의 갭으로 남겨야
         // control_text_positions 가 그림을 글 사이에 되짚는다.
-        for (char_idx, pic) in pictures {
+        for (char_idx, control) in objects {
             para.shift_for_inline_control_insert(para.controls.len(), char_idx);
             para.char_count += 8;
-            para.controls.push(Control::Picture(Box::new(pic)));
+            para.controls.push(control);
             para.ctrl_data_records.push(None);
             para.control_mask |= 0x0000_0800;
             para.has_para_text = true;

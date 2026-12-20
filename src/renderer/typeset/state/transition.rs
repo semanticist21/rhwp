@@ -877,6 +877,58 @@ impl TypesetState {
             });
     }
 
+    /// 한컴처럼 표를 놓은 문단에 속하는 칸 개체의 자리차지 구간은 표 뒤의 본문에도 적용한다.
+    pub(in crate::renderer::typeset) fn register_detached_cell_bands(
+        &mut self,
+        para_index: usize,
+        para: &Paragraph,
+        top: f64,
+        styles: &ResolvedStyleSet,
+    ) {
+        use crate::renderer::page_layout::LayoutRect;
+        let column = self.inline_flow_column();
+        let style = styles.para_styles.get(para.para_shape_id as usize);
+        let left = style.map_or(0.0, |s| s.margin_left);
+        let right = style.map_or(0.0, |s| s.margin_right);
+        let container = LayoutRect {
+            x: column.x + left,
+            width: (column.width - left - right).max(0.0),
+            ..column
+        };
+        let body = self.data.layout.body_area;
+        let paper = LayoutRect {
+            width: self.data.layout.page_width,
+            height: self.data.layout.page_height,
+            ..Default::default()
+        };
+        let frame = crate::renderer::float_placement::ObjectPlacementFrame {
+            container: &container,
+            column: &column,
+            body: &body,
+            paper: &paper,
+            paragraph_y: column.y + top,
+            alignment: style.map_or(crate::model::style::Alignment::Left, |s| s.alignment),
+            dpi: self.data.layout.dpi,
+            page_number: 0,
+        };
+        for control in &para.controls {
+            let Control::Table(table) = control else {
+                continue;
+            };
+            for (top, bottom) in table
+                .cells
+                .iter()
+                .flat_map(|cell| &cell.paragraphs)
+                .flat_map(|para| &para.controls)
+                .filter_map(|child| frame.detached_cell_topbottom_band(child))
+            {
+                if bottom - column.y > self.data.current_height + 0.5 {
+                    self.push_page_anchored_band(para_index, top - column.y, bottom - column.y);
+                }
+            }
+        }
+    }
+
     /// [#9274] 쪽·종이 기준 자리차지 표의 밴드 `(top, bottom)` — 현재 단 위끝 기준 px.
     /// 그림 밴드와 같은 틀(`ObjectPlacementFrame`)에서 계산한다.
     pub(in crate::renderer::typeset) fn page_anchored_table_band(

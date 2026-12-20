@@ -4578,6 +4578,49 @@ impl DocumentCore {
         &mut self.document
     }
 
+    /// 인쇄와 블록 복사에서 원본을 그대로 두고 편집할 사본이다. 파일을 거치지 않고 문서와 조판에 쓰는
+    /// 글꼴과 설정을 옮긴다. 편집 이력·클립보드·화면 캐시는 원본에만 둔다.
+    pub fn working_copy_native(&mut self) -> Self {
+        self.flush_cell_format_vpos();
+        let mut copy = Self {
+            document: self.document.clone(),
+            source_format: self.source_format,
+            file_name: self.file_name.clone(),
+            styles: self.styles.clone(),
+            native_pua_fonts: self.native_pua_fonts.clone(),
+            legacy_font_outlines: self.legacy_font_outlines.clone(),
+            metafile_fonts: self.metafile_fonts.clone(),
+            font_environment: self.font_environment.clone(),
+            host_font_environment: self.host_font_environment.clone(),
+            dpi: self.dpi,
+            fallback_font: self.fallback_font.clone(),
+            layout_engine: self.layout_engine.working_copy(),
+            show_paragraph_marks: self.show_paragraph_marks,
+            show_control_codes: self.show_control_codes,
+            show_transparent_borders: self.show_transparent_borders,
+            show_pictures: self.show_pictures,
+            user_colors: self.user_colors,
+            dim_master_pages: self.dim_master_pages,
+            clip_enabled: self.clip_enabled,
+            respect_vpos_reset: self.respect_vpos_reset,
+            hangul2024_compat: self.hangul2024_compat,
+            print_png_rgb555: self.print_png_rgb555,
+            print_bmp_full_color: self.print_bmp_full_color,
+            hidden_header_footer: self.hidden_header_footer.clone(),
+            held_table_heights: self.held_table_heights.clone(),
+            loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
+            ..Self::new_empty()
+        };
+        copy.restore_text_reflowed_tables_from_snapshot(
+            &self.text_reflowed_table_paths_for_snapshot(),
+        );
+        copy.recompose_all_with_horizontal_shaping();
+        copy.mark_all_sections_dirty();
+        copy.paginate();
+        copy.capture_loaded_source_frames();
+        copy
+    }
+
     /// 문서 IR을 직접 설정한다 (테스트/네이티브 전용).
     ///
     /// [#4582] 이미 문서가 들어 있던 core 에도 쓸 수 있으므로 파생 상태는 손으로 고르지 않고

@@ -4534,7 +4534,8 @@ impl DocumentCore {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         // 렌더 트리에서 TextRun 노드를 재귀적으로 수집
-        fn collect_text_runs(node: &RenderNode, runs: &mut Vec<String>) {
+        fn collect_text_runs(node: &RenderNode, runs: &mut Vec<String>, parent: Option<[f64; 6]>) {
+            let frame = super::transformed_text::child_frame(node, parent);
             if let RenderNodeType::TextRun(ref text_run) = node.node_type {
                 let positions = text_run.replay_positions_for(&text_run.text);
                 let char_x: Vec<String> = positions.iter().map(|v| format!("{:.1}", v)).collect();
@@ -4623,8 +4624,17 @@ impl DocumentCore {
                     _ => String::new(),
                 };
 
+                // 가로 글은 기존 좌표를 그대로 쓰고, 세로쓰기와 변환이 있는 글만 방향을 함께 준다.
+                let mut direction = String::new();
+                if text_run.is_vertical {
+                    direction.push_str(r#","vertical":true"#);
+                }
+                if let Some([a, b, c, d, e, f]) = frame {
+                    use std::fmt::Write as _;
+                    let _ = write!(direction, r#","textMatrix":[{a},{b},{c},{d},{e},{f}]"#);
+                }
                 runs.push(format!(
-                    "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"charX\":[{}]{}{}{}{}{}{}}}",
+                    "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"charX\":[{}]{}{}{}{}{}{}{direction}}}",
                     escaped_text,
                     node.bbox.x,
                     node.bbox.y,
@@ -4640,12 +4650,12 @@ impl DocumentCore {
                 ));
             }
             for child in &node.children {
-                collect_text_runs(child, runs);
+                collect_text_runs(child, runs, frame);
             }
         }
 
         let mut runs = Vec::new();
-        collect_text_runs(&tree.root, &mut runs);
+        collect_text_runs(&tree.root, &mut runs, None);
 
         format!("{{\"runs\":[{}]}}", runs.join(","))
     }
@@ -4772,6 +4782,7 @@ impl DocumentCore {
         // 렌더 트리에서 Table, Image 노드를 재귀적으로 수집
         fn collect_controls(
             node: &RenderNode,
+            parent: Option<&RenderNodeType>,
             controls: &mut Vec<String>,
             doc: &crate::model::document::Document,
             master: Option<usize>,
@@ -4824,7 +4835,9 @@ impl DocumentCore {
                     .or(section)
             };
             let public_para = |pi: usize| {
-                if node.header_footer_source.is_some() && pi >= usize::MAX - 1024 {
+                if (master.is_some() || node.header_footer_source.is_some())
+                    && pi >= usize::MAX - 1024
+                {
                     usize::MAX - pi
                 } else {
                     pi
@@ -4911,18 +4924,15 @@ impl DocumentCore {
                     }
 
                     // 칸·글상자 안 표는 문단·컨트롤 번호가 그 안쪽 문단 기준이라 본문 주소와 겹친다.
-                    // 표 노드의 경로는 마지막 마디가 표 자신(`nested_table_meta`)이므로 그 앞까지를
-                    // 그림·도형처럼 표가 든 칸의 경로(parentParaIdx·cellPath)로 낸다.
                     let container = table_node
                         .cell_context
                         .as_ref()
-                        .filter(|ctx| {
-                            ctx.path.len() > 1
-                                && ctx.path.last().map(|e| e.control_index)
-                                    == table_node.control_index
-                        })
-                        .map(|ctx| {
-                            let path = ctx.path[..ctx.path.len() - 1]
+                        .and_then(|ctx| {
+                            let outer = ctx.table_container_path(parent, table_node.control_index?);
+                            if outer.is_empty() {
+                                return None;
+                            }
+                            let path = outer
                                 .iter()
                                 .map(|e| {
                                     format!(
@@ -4932,10 +4942,10 @@ impl DocumentCore {
                                 })
                                 .collect::<Vec<_>>()
                                 .join(",");
-                            format!(
+                            Some(format!(
                                 ",\"parentParaIdx\":{},\"cellPath\":[{path}]",
                                 public_para(ctx.parent_para_index)
-                            )
+                            ))
                         })
                         .unwrap_or_default();
                     controls.push(format!(
@@ -4947,19 +4957,30 @@ impl DocumentCore {
                     ));
                     // Table 내부도 탐색 (셀 내 수식 등 수집)
                 }
-                // 본문에 떠 있는 양식 개체. 표 셀 안 양식과 머리말·꼬리말 양식은 편집 주소 체계가 달라 내지 않는다.
-                RenderNodeType::FormObject(form)
-                    if form.cell_location.is_none() && node.header_footer_source.is_none() =>
-                {
+                RenderNodeType::FormObject(form) => {
+                    let (parent, table, cell, paragraph) = match form.cell_location {
+                        Some((parent, table, cell, paragraph)) => {
+                            (parent, Some(table), Some(cell), Some(paragraph))
+                        }
+                        None => (form.para_index, None, None, None),
+                    };
+                    // 이름이 같은 양식도 구분할 수 있게 맨 바깥 문단부터의 경로를 준다.
+                    let path = DocumentCore::shape_cell_context_json(
+                        cell,
+                        paragraph,
+                        table,
+                        &node.container_path,
+                    );
                     controls.push(format!(
-                        "{{\"type\":\"form\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}}}",
+                        r#"{{"type":"form","x":{:.1},"y":{:.1},"w":{:.1},"h":{:.1},"secIdx":{},"paraIdx":{},"controlIdx":{}{}{}}}"#,
                         node.bbox.x,
                         node.bbox.y,
                         node.bbox.width,
                         node.bbox.height,
-                        form.section_index,
-                        form.para_index,
+                        public_section(Some(form.section_index)).unwrap_or(form.section_index),
+                        public_para(parent),
                         form.control_index,
+                        path,
                         layer_str
                     ));
                     return;
@@ -5145,7 +5166,7 @@ impl DocumentCore {
                                 .collect();
                             format!(
                                 ",\"parentParaIdx\":{},\"cellPath\":[{}]",
-                                ctx.parent_para_index,
+                                public_para(ctx.parent_para_index),
                                 entries.join(",")
                             )
                         }
@@ -5380,12 +5401,12 @@ impl DocumentCore {
                 _ => {}
             }
             for child in &node.children {
-                collect_controls(child, controls, doc, master);
+                collect_controls(child, Some(&node.node_type), controls, doc, master);
             }
         }
 
         let mut controls = Vec::new();
-        collect_controls(root, &mut controls, document, master);
+        collect_controls(root, None, &mut controls, document, master);
 
         format!("{{\"controls\":[{}]}}", controls.join(","))
     }

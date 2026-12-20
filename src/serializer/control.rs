@@ -11,7 +11,7 @@ use crate::model::document::SectionDef;
 use crate::model::footnote::FootnoteShape;
 use crate::model::footnote::{Endnote, Footnote};
 use crate::model::header_footer::{Footer, Header, HeaderFooterApply, MasterPage};
-use crate::model::image::{ImageEffect, Picture};
+use crate::model::image::{ImageEffect, Picture, VideoSource};
 use crate::model::page::{ColumnDef, ColumnDirection, ColumnType, PageBorderFill, PageDef};
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::{
@@ -503,6 +503,11 @@ fn try_serialize_section_def<S: crate::storage::Storage>(
         records,
         try_make_ctrl_record(tags::CTRL_SECTION_DEF, level, &header, storage)?,
     )?;
+
+    // 원본 HWP의 직접 자식 레코드는 serialize_control이 그대로 쓴다.
+    if let (None, Some(settings)) = (ctrl_data_record, &sd.presentation) {
+        try_ctrl_data_record(Some(&settings.ctrl_data()), level + 1, records, storage)?;
+    }
 
     // PAGE_DEF
     storage.push(
@@ -1232,7 +1237,7 @@ fn write_caption_list<W: std::io::Write>(
         CaptionVertAlign::Center => 1,
         CaptionVertAlign::Bottom => 2,
     };
-    let list_attr: u32 = vert_align_bits << 21;
+    let list_attr: u32 = (vert_align_bits << 21) | (u32::from(caption.line_wrap & 3) << 19);
     w.write_u32(list_attr)?;
     w.write_u16(0)?; // width_ref
 
@@ -1578,6 +1583,22 @@ fn serialize_char_overlap(co: &CharOverlap) -> Vec<u8> {
 // 그림 ('gso ' + Picture)
 // ============================================================
 
+fn picture_component_id(pic: &Picture) -> u32 {
+    if pic.video.is_some() {
+        tags::SHAPE_VIDEO_ID
+    } else {
+        tags::SHAPE_PICTURE_ID
+    }
+}
+
+fn picture_data_tag(pic: &Picture) -> u16 {
+    if pic.video.is_some() {
+        tags::HWPTAG_VIDEO_DATA
+    } else {
+        tags::HWPTAG_SHAPE_COMPONENT_PICTURE
+    }
+}
+
 fn serialize_picture_control(
     pic: &Picture,
     level: u16,
@@ -1618,7 +1639,7 @@ fn try_serialize_picture_control<S: crate::storage::Storage>(
         try_serialize_caption(caption, level + 1, records, storage)?;
     }
     try_payload_record(
-        ControlPayload::Component(tags::SHAPE_PICTURE_ID, &pic.shape_attr, true),
+        ControlPayload::Component(picture_component_id(pic), &pic.shape_attr, true),
         tags::HWPTAG_SHAPE_COMPONENT,
         level + 1,
         records,
@@ -1627,7 +1648,7 @@ fn try_serialize_picture_control<S: crate::storage::Storage>(
     try_ctrl_data_record(component_data, level + 2, records, storage)?;
     try_payload_record(
         ControlPayload::Picture(pic),
-        tags::HWPTAG_SHAPE_COMPONENT_PICTURE,
+        picture_data_tag(pic),
         level + 2,
         records,
         storage,
@@ -1682,6 +1703,19 @@ fn write_picture_data<W: std::io::Write>(
     pic: &Picture,
     w: &mut ByteWriter<W>,
 ) -> std::io::Result<()> {
+    if let Some(source) = pic.video.as_deref() {
+        match source {
+            VideoSource::Local(id) => {
+                w.write_u32(0)?;
+                w.write_u16(*id)?;
+            }
+            VideoSource::Web(tag) => {
+                w.write_u32(1)?;
+                w.write_hwp_string(tag)?;
+            }
+        }
+        return w.write_u16(pic.image_attr.bin_data_id);
+    }
     w.write_color_ref(pic.border_color)?;
     w.write_i32(pic.border_width)?;
     // 테두리 속성 워드(선 종류/끝모양 등, 표 87). 파서는 pic.border_attr.attr 로
@@ -1815,7 +1849,7 @@ fn write_picture_extra<W: std::io::Write>(
         w.write_bytes(extra)?;
         if transparency > 0 {
             // 투명도 앞에 생략된 필드만 채운다. 기존 치수를 다시 붙이면 꼬리 위치가 어긋난다.
-            if matches!(extra.len(), 1 | 5) {
+            if extra.len() < 9 {
                 w.write_bytes(&[0; 8][..9 - extra.len()])?;
             }
             if layout.dim_offset.is_none() {
@@ -2323,7 +2357,7 @@ fn group_container_component_data(
             // (serialize_group_child 의 Group arm). 'gso ' 로 선언하면
             // 한컴이 자식 트리를 세우지 못해 문서를 열지 못한다.
             ShapeObject::Group(_) => tags::SHAPE_CONTAINER_ID,
-            ShapeObject::Picture(_) => tags::SHAPE_PICTURE_ID,
+            ShapeObject::Picture(pic) => picture_component_id(pic),
             ShapeObject::Chart(c) => c.drawing.shape_attr.ctrl_id,
             ShapeObject::Ole(o) => {
                 if o.drawing.shape_attr.ctrl_id != 0 {
@@ -2604,10 +2638,10 @@ fn serialize_group_child_records(
                 tag_id: tags::HWPTAG_SHAPE_COMPONENT,
                 level: comp_level,
                 size: 0,
-                data: serialize_shape_component(tags::SHAPE_PICTURE_ID, &pic.shape_attr, false),
+                data: serialize_shape_component(picture_component_id(pic), &pic.shape_attr, false),
             });
             records.push(Record {
-                tag_id: tags::HWPTAG_SHAPE_COMPONENT_PICTURE,
+                tag_id: picture_data_tag(pic),
                 level: type_level,
                 size: 0,
                 data: serialize_picture_data(pic),
@@ -3393,7 +3427,7 @@ fn serialize_shape_fill<W: std::io::Write>(
     // bit 1: 이미지 채우기
     if fill_type_val & 0x02 != 0 {
         if let Some(ref img) = fill.image {
-            let mode_val = super::doc_info::image_fill_mode_to_u8(img.fill_mode);
+            let mode_val = img.fill_mode.hwp_value();
             w.write_u8(mode_val)?;
             w.write_i8(img.brightness)?;
             w.write_i8(img.contrast)?;

@@ -589,6 +589,40 @@ impl LayoutEngine {
                         );
                     }
                 }
+                // 표 위치나 수가 달라져도 원문은 한 번 그린다. 표 위에 들어가는 글줄은 제자리에 둔다.
+                if para_has_visible_text(para) || para.controls.iter().any(|control| match control {
+                    Control::Picture(pic) => pic.common.treat_as_char,
+                    Control::Shape(shape) => shape.common().treat_as_char,
+                    _ => false,
+                }) {
+                    let text_y = paragraph_origin_y + hwpunit_to_px(
+                        self.area_table_text_start_hu(para, styles, area.width),
+                        self.dpi,
+                    );
+                    let comp = self.compose_header_footer_paragraph(para, page_number, styles);
+                    y_offset = y_offset.max(self.layout_paragraph(
+                        tree,
+                        area_node,
+                        para,
+                        Some(&comp),
+                        styles,
+                        area,
+                        text_y,
+                        0,
+                        usize::MAX - i,
+                        Some(bin_data_content),
+                        None,
+                    ));
+                    y_offset = y_offset.max(self.layout_header_footer_tac_captions(
+                        tree,
+                        area_node,
+                        para,
+                        i,
+                        styles,
+                        outer_section_index.unwrap_or(0),
+                        bin_data_content,
+                    ));
+                }
             } else if has_picture {
                 // Picture 컨트롤이 있는 문단
                 let comp = self.compose_header_footer_paragraph(para, page_number, styles);
@@ -842,13 +876,19 @@ impl LayoutEngine {
                 for (ci, control) in para.controls.iter().enumerate() {
                     if let Control::Shape(shape) = control {
                         let section = if shape.common().treat_as_char {
-                            if has_table {
-                                continue;
-                            }
                             // 그림을 담은 글줄은 캐럿과 캡션을 위해 문단 번호를 뒤집어 쓴다.
                             // 도형은 머리말·꼬리말 전용 구역과 실제 문단 번호로 같은 좌표를 읽는다.
-                            let Some((x, y)) =
-                                tree.get_inline_shape_position(0, usize::MAX - i, ci, None)
+                            // 글줄에 참여하는 표와 함께 놓인 도형은 표의 실제 구역·문단 번호를 쓴다.
+                            let Some((x, y)) = tree
+                                .get_inline_shape_position(0, usize::MAX - i, ci, None)
+                                .or_else(|| {
+                                    tree.get_inline_shape_position(
+                                        outer_section_index.unwrap_or(0),
+                                        i,
+                                        ci,
+                                        None,
+                                    )
+                                })
                             else {
                                 continue;
                             };
@@ -898,7 +938,7 @@ impl LayoutEngine {
                                 styles,
                                 bin_data_content,
                                 outer: None,
-                                editable: false,
+                                editable: true,
                             },
                         );
                     }
@@ -907,22 +947,9 @@ impl LayoutEngine {
             // 한컴은 머리말·꼬리말 틀을 넘친 문단도 본문 위에 겹쳐 그린다. 넘친 문단을 버리지 않는다.
         }
         Self::sort_header_footer_objects_by_z(area_node, hf_paragraphs, paragraph_background_index);
-        let local_composed: Vec<_> = hf_paragraphs
-            .iter()
-            .map(|para| self.compose_header_footer_paragraph(para, page_number, styles))
-            .collect();
-        // 이미지 편집 주소의 센티널은 유지하고 장식 연결의 문단 번호만 로컬화한다.
-        for range in self.para_border_ranges.borrow_mut().iter_mut() {
-            if let Some(index) = usize::MAX
-                .checked_sub(range.9)
-                .filter(|index| *index < hf_paragraphs.len())
-            {
-                range.9 = index;
-            }
-        }
-        self.render_para_border_groups(
+        self.render_area_para_borders(
             tree,
-            &local_composed,
+            hf_paragraphs,
             area_node,
             styles,
             area,
@@ -1080,15 +1107,16 @@ impl LayoutEngine {
         crate::renderer::inline_flow::InlineFlowPlan,
         Vec<MeasuredTable>,
     )> {
-        // 표 전용 painter는 글자처럼 둔 그림을 그리지 않는다. 그런 문단은 저장 줄이 있어도
-        // 줄 배치 결과로 그림까지 그린다.
-        let inline_picture = para.controls.iter().any(
-            |control| matches!(control, Control::Picture(picture) if picture.common.treat_as_char),
-        );
+        // 표 전용 배치는 글자처럼 둔 그림과 도형의 자리를 계산하지 않는다.
+        let inline_drawing = para.controls.iter().any(|control| match control {
+            Control::Picture(picture) => picture.common.treat_as_char,
+            Control::Shape(shape) => shape.common().treat_as_char,
+            _ => false,
+        });
         let reflow = crate::renderer::para_has_no_stored_line_segs(para)
             || para.stored_text_partition_is_dirty()
             || para.stored_rows_include_hidden_guide()
-            || inline_picture;
+            || inline_drawing;
         if !reflow
             || para
                 .text
@@ -1097,6 +1125,7 @@ impl LayoutEngine {
             || !para.controls.iter().all(|control| {
                 matches!(control, Control::Table(table) if table.common.treat_as_char)
                     || matches!(control, Control::Picture(picture) if picture.common.treat_as_char)
+                    || matches!(control, Control::Shape(shape) if shape.common().treat_as_char)
                     || matches!(control, Control::Field(field) if field.field_type == crate::model::control::FieldType::ClickHere)
                     || matches!(
                         control,

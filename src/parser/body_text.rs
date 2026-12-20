@@ -634,11 +634,25 @@ fn parse_paragraph_with_lines(
                     }
                 }
 
+                if let Control::Shape(shape) = &mut control {
+                    let common = shape.common_mut();
+                    common.drawing_href = [
+                        common.hwp5_header_ctrl_data.as_deref(),
+                        ctrl_data.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(crate::model::image::parse_href_ctrl_data);
+                }
                 // CTRL_DATA의 그림 하이퍼링크 → Picture.href (HWPX `hp:pic@href`와 같은 값)
                 if let Control::Picture(ref mut picture) = control {
-                    if let Some(ref cd) = ctrl_data {
-                        picture.href = crate::model::image::parse_href_ctrl_data(cd);
-                    }
+                    picture.href = [
+                        ctrl_data.as_deref(),
+                        picture.common.hwp5_header_ctrl_data.as_deref(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .find_map(crate::model::image::parse_href_ctrl_data);
                 }
 
                 if let Control::Field(ref mut field) = control {
@@ -926,6 +940,7 @@ fn parse_para_text(data: &[u8]) -> ParaTextParts {
                     // (Task #1556). HWP5 쪽만 비어 있었다.
                     orphan_field_ends.push(OrphanFieldEnd {
                         char_idx: char_count,
+                        control_count: ctrl_idx,
                         // HWP5 PARA_TEXT 의 종료 마커는 짝 id 를 싣지 않는다
                         // (`04 00 6b 6c 63 09 01 00 …`). `link_orphan_field_ends` 가
                         // 섹션을 훑어 채운다.
@@ -1318,6 +1333,8 @@ fn parse_section_def(ctrl_data: &[u8], child_records: &[Record], ctrl_level: u16
         if Some(index) == owned_ctrl_data_index {
             // 첫 중첩 CTRL_HEADER 전의 직접 자식 CTRL_DATA는
             // Paragraph.ctrl_data_records가 canonical owner다.
+            sd.presentation =
+                crate::model::presentation::Presentation::from_ctrl_data(&record.data);
             continue;
         }
 

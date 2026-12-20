@@ -1289,11 +1289,23 @@ impl DocumentCore {
         parent_para: usize,
         path: &[(usize, usize, usize)],
     ) -> Result<&'a Paragraph, HwpError> {
+        self.resolve_paragraph_and_endnote(sec, parent_para, path)
+            .map(|(para, _)| para)
+    }
+
+    /// 문단과 함께 그 경로가 미주를 지나는지도 돌려준다. 미주 표는 번호가 있는 쪽과 다른 쪽에 놓일 수 있다.
+    pub(super) fn resolve_paragraph_and_endnote<'a>(
+        &'a self,
+        sec: usize,
+        parent_para: usize,
+        path: &[(usize, usize, usize)],
+    ) -> Result<(&'a Paragraph, bool), HwpError> {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
 
         let (mut para, path) = self.path_root(sec, parent_para, path)?;
+        let mut in_endnote = false;
 
         for (i, &(ctrl_idx, cell_idx, cell_para_idx)) in path.iter().enumerate() {
             let next_para = match para.controls.get(ctrl_idx) {
@@ -1383,6 +1395,7 @@ impl DocumentCore {
                     })?
                 }
                 Some(Control::Endnote(note)) if cell_idx == 0 => {
+                    in_endnote = true;
                     note.paragraphs.get(cell_para_idx).ok_or_else(|| {
                         HwpError::RenderError(format!(
                             "경로[{}]: 미주 문단 {} 범위 초과",
@@ -1401,7 +1414,7 @@ impl DocumentCore {
             para = next_para;
         }
 
-        Ok(para)
+        Ok((para, in_endnote))
     }
 
     /// [Task #1161] 컨트롤 복사/조회용으로 본문 또는 셀 경로의 문단을 통일 반환한다.

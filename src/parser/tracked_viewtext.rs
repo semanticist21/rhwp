@@ -659,7 +659,8 @@ fn write_nodes(nodes: &[Node], bytes: &mut Vec<u8>) {
             bytes.extend(size.to_le_bytes());
         }
         bytes.extend_from_slice(&record.data);
-        write_nodes(&node.children, bytes);
+        // 마지막 본문 문단의 자식에는 구역 끝의 메모·바탕쪽 목록도 있다. 이력 표지를 목록 뒤에 두면
+        // 본문 파서가 그 자리를 구역 꼬리로 읽어 문단 변경을 잃는다.
         if !node.capture.is_empty() {
             let data = encode_capture(&node.capture);
             let size = data.len() as u32;
@@ -674,6 +675,7 @@ fn write_nodes(nodes: &[Node], bytes: &mut Vec<u8>) {
             }
             bytes.extend_from_slice(&data);
         }
+        write_nodes(&node.children, bytes);
     }
 }
 

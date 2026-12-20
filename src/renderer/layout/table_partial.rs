@@ -790,11 +790,8 @@ impl LayoutEngine {
     /// render tree 를 짓지 않는다. 분할 게이트 판정은 `layout_partial_table_cells`
     /// 의 셀 방출 판정과 동일 산식 — 드리프트 금지.
     ///
-    /// `target`: `(cell_para_idx, target_line, at_line_start)`. `None` 은 셀 전체 질의
-    /// (행/블록 겹침만 판정). 컷 경계(`ord == eu`)는 대상 offset 이 정확히 줄 시작일
-    /// 때만 포함한다 — legacy 오름차순 스캔의 inclusive run 매치
-    /// (`offset <= char_start + count`)가 이전 조각을 먼저 돌려주는 동작과 결과
-    /// 페이지가 일치해야 하기 때문.
+    /// `target`: `(cell_para_idx, target_line, include_boundary)`. `None`은 셀 전체 질의다.
+    /// 걸친 줄을 숨길지 판단할 때는 경계까지 포함한다. 캐럿은 다음 쪽의 줄 시작에 둔다.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn partial_table_page_contains_cell_position(
         &self,
@@ -817,7 +814,7 @@ impl LayoutEngine {
         if cell_row >= end_row || cell_end_row <= start_row {
             return false;
         }
-        let Some((cell_para_idx, target_line, at_line_start)) = target else {
+        let Some((cell_para_idx, target_line, include_boundary)) = target else {
             return true;
         };
         // 분할 게이트 — layout_partial_table_cells 와 동일 판정
@@ -872,7 +869,7 @@ impl LayoutEngine {
             start_row,
             end_row.saturating_sub(1),
         );
-        ord >= su && (ord < eu || (ord == eu && at_line_start))
+        ord >= su && (ord < eu || (ord == eu && include_boundary))
     }
 
     /// [#4149] 커서 fast path 의 프로브 사전 계획 — 이 PartialTable 조각에서 `cell` 의
@@ -9904,6 +9901,8 @@ cell_y + pad_top + match cell.vertical_align {
                 }],
             }
         });
+        let (caption_x, caption_width) =
+            super::table_layout::table_caption_span(table, table_x, table_width, self.dpi);
         if render_top_caption {
             if let Some(ref caption) = table.caption {
                 self.layout_caption(
@@ -9912,8 +9911,8 @@ cell_y + pad_top + match cell.vertical_align {
                     caption,
                     styles,
                     col_area,
-                    table_x,
-                    table_width,
+                    caption_x,
+                    caption_width,
                     y_start,
                     bin_data_content,
                     cap_cell_ctx.clone(),
@@ -9938,8 +9937,8 @@ cell_y + pad_top + match cell.vertical_align {
                     caption,
                     styles,
                     col_area,
-                    table_x,
-                    table_width,
+                    caption_x,
+                    caption_width,
                     caption_y,
                     bin_data_content,
                     cap_cell_ctx.clone(),

@@ -419,6 +419,91 @@ fn self_and_circular_references_are_refused() {
 }
 
 #[test]
+fn split_formula_result_roundtrips_and_rejoins_when_a_source_changes() {
+    // 한컴 12.30: 100 + 23 = 123의 1 뒤에서 Enter를 누르면 1/23 두 문단이 되고
+    // 원본 100 뒤에 9를 치자 1032 한 문단으로 돌아왔다.
+    let (mut doc, pi, ci) = new_table(&[&["100", "23", "", "X"]]);
+    doc.set_table_cell_formula(0, pi, ci, 2, "=A1+B1", "%g")
+        .unwrap();
+    doc.split_paragraph_in_cell_native(0, pi, ci, 2, 0, 1, None)
+        .unwrap();
+    doc.recalculate_table_formulas(0, pi, ci, Some(2), true)
+        .unwrap();
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        let (pi, ci) = first_table(&reopened);
+        let fields = reopened.field_targets_native();
+        let target = fields
+            .iter()
+            .find(|target| target.field_type == "formula")
+            .unwrap();
+        assert_eq!(target.value, "1\n23");
+        assert_eq!(target.end_cell_para, Some(1));
+        assert_eq!((target.start, target.end), (0, 2));
+        reopened
+            .insert_text_in_cell_native(0, pi, ci, 3, 0, 1, "Y")
+            .unwrap();
+        reopened
+            .recalculate_table_formulas(0, pi, ci, Some(3), true)
+            .unwrap();
+        assert_eq!(cell(&reopened, "C1").1, "1");
+        reopened
+            .insert_text_in_cell_native(0, pi, ci, 0, 0, 3, "9")
+            .unwrap();
+        reopened
+            .recalculate_table_formulas(0, pi, ci, Some(0), true)
+            .unwrap();
+        assert_eq!(cell(&reopened, "C1").1, "1032");
+        assert_eq!(formula_commands(&reopened), ["=A1+B1??%g;;1032"]);
+        let Control::Table(table) = &reopened.document().sections[0].paragraphs[pi].controls[ci]
+        else {
+            unreachable!()
+        };
+        assert_eq!(table.cells[2].paragraphs.len(), 1);
+    }
+}
+
+#[test]
+fn split_formula_edit_and_unwrap_preserve_surrounding_text() {
+    for remove in [false, true] {
+        let (mut doc, pi, ci) = new_table(&[&["100", "23", "앞뒤"]]);
+        let path = [(ci, 2, 0)];
+        doc.set_table_cell_formula_by_path(0, pi, &path, Some((0, 1, false)), "=A1+B1", "%g")
+            .unwrap();
+        doc.split_paragraph_in_cell_by_path(0, pi, &path, 2, None)
+            .unwrap();
+        doc.split_paragraph_in_cell_by_path(0, pi, &[(ci, 2, 1)], 1, None)
+            .unwrap();
+        if remove {
+            doc.remove_table_cell_formulas(0, pi, ci, 2).unwrap();
+            assert!(formula_commands(&doc).is_empty());
+            let Control::Table(table) = &doc.document().sections[0].paragraphs[pi].controls[ci]
+            else {
+                unreachable!()
+            };
+            let paras = &table.cells[2].paragraphs;
+            assert_eq!(
+                paras.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+                ["앞1", "2", "3뒤"]
+            );
+            assert!(paras.iter().all(|p| p.orphan_field_ends.is_empty()));
+        } else {
+            assert!(doc
+                .set_table_cell_formula(0, pi, ci, 2, "=C1", "%g")
+                .is_err());
+            assert_eq!(cell(&doc, "C1").1, "앞1");
+            doc.set_table_cell_formula(0, pi, ci, 2, "=A1-B1", "%g")
+                .unwrap();
+            assert_eq!(cell(&doc, "C1").1, "앞77뒤");
+            assert_eq!(formula_commands(&doc), ["=A1-B1??%g;;77"]);
+        }
+    }
+}
+
+#[test]
 fn a_hand_edited_result_waits_for_its_own_source_cells() {
     // 한/글 도움말: 손으로 고친 결과는 그 식이 쓰는 셀을 고칠 때까지 다시 계산하지 않는다.
     let (mut doc, pi, ci) = new_table(&[&["1", "2", "", "5"]]);

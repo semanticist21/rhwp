@@ -836,7 +836,7 @@ pub(crate) fn numbering_head_text(
 /// 줄 나눔은 문단 하나만 보고 줄을 채우므로 계수기를 가질 수 없다. 쪽 나누기 전에 여기서
 /// 번호를 정해 두면 줄 나눔(마커 폭)과 배치(그리는 번호)가 같은 문자열을 쓴다.
 ///
-/// 번호 재시작 명령과 같은 순서로 캡션·표 칸·머리말·꼬리말·각주·미주·글상자까지 방문한다.
+/// 번호 재시작 명령과 같은 순서로 바탕쪽·캡션·표 칸·머리말·꼬리말·각주·미주·글상자까지 방문한다.
 /// 계수기는 구역을 넘어 이어지고 빈 기본 표 앵커 문단은 배치와 마찬가지로 건너뛴다.
 pub(crate) fn assign_numbering_markers(
     sections: &mut [crate::model::document::Section],
@@ -845,8 +845,8 @@ pub(crate) fn assign_numbering_markers(
     let mut state = super::NumberingState::default();
     for section in sections {
         let outline_numbering_id = section.section_def.outline_numbering_id;
-        for root in &mut section.paragraphs {
-            super::numbering_flow::walk_mut(root, &mut |para| {
+        for index in 0..section.paragraphs.len() {
+            super::numbering_flow::walk_mut(section, index, &mut |para, _| {
                 para.numbering_marker = match styles.para_styles.get(para.para_shape_id as usize) {
                     Some(style) if style.head_type == HeadType::Bullet => {
                         bullet_marker_text(style, styles)
@@ -3826,6 +3826,18 @@ impl LayoutEngine {
                     ..
                 } = &item.content
                 {
+                    if matches!(&para.controls[*control], Control::Shape(_)) {
+                        // 표와 같은 줄의 도형은 도형 배치가 그린다. 이 줄이 확정한 위치만 건넨다.
+                        tree.set_inline_shape_position(
+                            section_index,
+                            para_index,
+                            *control,
+                            None,
+                            col_area.x + item.x + margin_left,
+                            col_area.y + item.y + margin_top,
+                        );
+                        continue;
+                    }
                     let Control::Picture(picture) = &para.controls[*control] else {
                         continue;
                     };
@@ -6136,7 +6148,7 @@ impl LayoutEngine {
                                 )
                             })
                         });
-                        let form_node = RenderNode::new(
+                        let mut form_node = RenderNode::new(
                             tree.next_id(),
                             RenderNodeType::FormObject(FormObjectNode {
                                 form_type: f.form_type,
@@ -6168,6 +6180,9 @@ impl LayoutEngine {
                             }),
                             BoundingBox::new(x, form_y, tac_w, form_h),
                         );
+                        if let Some(ctx) = cell_ctx {
+                            form_node.container_path.clone_from(&ctx.path);
+                        }
                         line_node.children.push(form_node);
                         x += tac_w;
                     }
@@ -6646,6 +6661,19 @@ impl LayoutEngine {
             else {
                 continue;
             };
+            // 머리말·꼬리말 글줄은 본문과 구분하려고 문단 번호를 뒤집는다.
+            // 수식 자체는 그 번호로 찾되, 캡션 글과 캡션 안 표에는 실제 문단 주소를 준다.
+            let caption_para = match cell_ctx {
+                Some(ctx) => ctx.parent_para_index,
+                None if matches!(
+                    col_node.node_type,
+                    RenderNodeType::Header | RenderNodeType::Footer
+                ) && para_index > usize::MAX / 2 =>
+                {
+                    usize::MAX - para_index
+                }
+                None => para_index,
+            };
             self.layout_equation_caption(
                 tree,
                 col_node,
@@ -6658,7 +6686,7 @@ impl LayoutEngine {
                     editable: true,
                 },
                 section_index,
-                cell_ctx.map_or(para_index, |ctx| ctx.parent_para_index),
+                caption_para,
                 ci,
                 col_area,
             );
@@ -12141,7 +12169,7 @@ impl LayoutEngine {
                                     )
                                 })
                             });
-                            let form_node = RenderNode::new(
+                            let mut form_node = RenderNode::new(
                                 tree.next_id(),
                                 RenderNodeType::FormObject(FormObjectNode {
                                     form_type: f.form_type,
@@ -12167,6 +12195,9 @@ impl LayoutEngine {
                                 }),
                                 BoundingBox::new(x, form_y, tac_w, form_h),
                             );
+                            if let Some(ctx) = cell_ctx.as_ref() {
+                                form_node.container_path.clone_from(&ctx.path);
+                            }
                             line_node.children.push(form_node);
                         }
                     }
@@ -12408,7 +12439,7 @@ impl LayoutEngine {
         for child in &mut line_node.children {
             if let RenderNodeType::TextRun(run) = &mut child.node_type {
                 if run.style.underline == UnderlineType::Bottom {
-                    self.bind_picture_underline(&mut run.style, descent);
+                    run.style.underline_line_descent = Some(descent);
                 }
             }
         }
@@ -12490,20 +12521,6 @@ impl LayoutEngine {
         );
     }
 
-    /// 한컴 2020의 HWPX DASH·DOT는 HWP 저장 시 차례로 2·1이다.
-    /// 그림이 놓인 줄의 출력 스타일만 공통 펜 순서(짧은 선·긴 선)로 맞춘다.
-    /// 저장용 글자 모양과 위 밑줄은 변경하지 않는다.
-    fn bind_picture_underline(&self, style: &mut TextStyle, descent: f64) {
-        style.underline_line_descent = Some(descent);
-        if !self.profile.get().hwpx_container() {
-            style.underline_shape = match style.underline_shape {
-                1 => 2,
-                2 => 1,
-                other => other,
-            };
-        }
-    }
-
     fn emit_picture_underline(
         &self,
         tree: &mut PageLayoutContext,
@@ -12527,7 +12544,7 @@ impl LayoutEngine {
         {
             return;
         }
-        self.bind_picture_underline(&mut style, descent);
+        style.underline_line_descent = Some(descent);
         let mut stroke = |offset: f64, thickness: f64, dash, dash_pattern| {
             let y = baseline_y + offset;
             let line_style = LineStyle {
@@ -13988,6 +14005,7 @@ fn make_picture_image_node(
             soft_edge_radius_hu: pic.effects.soft_edge_radius,
             picture_effects: crate::renderer::image_resolver::PictureEffectPaint::from_picture(pic),
             outer_shadow: pic.outer_shadow(),
+            reverse: pic.reverse,
             effect: pic.image_attr.effect,
             brightness: pic.image_attr.brightness,
             contrast: pic.image_attr.contrast,

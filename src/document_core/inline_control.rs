@@ -187,11 +187,28 @@ fn paragraph_mut<'a>(
     address: &Address,
     protect: bool,
 ) -> Result<&'a mut Paragraph, HwpError> {
-    let mut para = section
-        .paragraphs
-        .get_mut(address.root)
-        .ok_or_else(|| invalid("문단 주소가 잘못되었습니다"))?;
-    for &(ctrl, cell, child) in &address.path {
+    let (mut para, path) = if address.root == super::MASTER_PAGE_ROOT_PARA {
+        let Some((&(slot, 0, child), tail)) = address.path.split_first() else {
+            return Err(invalid("바탕쪽 주소가 잘못되었습니다"));
+        };
+        if slot > usize::from(u8::MAX - super::MASTER_PAGE_APPLY_BASE) {
+            return Err(invalid("바탕쪽 번호가 잘못되었습니다"));
+        }
+        let paragraph = section
+            .section_def
+            .master_pages
+            .get_mut(slot)
+            .and_then(|master| master.paragraphs.get_mut(child))
+            .ok_or_else(|| invalid("바탕쪽 문단 주소가 잘못되었습니다"))?;
+        (paragraph, tail)
+    } else {
+        let paragraph = section
+            .paragraphs
+            .get_mut(address.root)
+            .ok_or_else(|| invalid("문단 주소가 잘못되었습니다"))?;
+        (paragraph, address.path.as_slice())
+    };
+    for &(ctrl, cell, child) in path {
         let control = para
             .controls
             .get_mut(ctrl)
@@ -203,14 +220,20 @@ fn paragraph_mut<'a>(
         }
         para = match control {
             Control::Table(t) => {
-                let cell = t
-                    .cells
-                    .get_mut(cell)
-                    .ok_or_else(|| invalid("셀 주소가 잘못되었습니다"))?;
-                if protect && cell.cell_protect() {
-                    return Err(HwpError::refusal("보호된 셀의 개체를 옮길 수 없습니다"));
+                if cell == super::TABLE_CAPTION_CELL_SENTINEL {
+                    t.caption
+                        .as_mut()
+                        .and_then(|caption| caption.paragraphs.get_mut(child))
+                } else {
+                    let cell = t
+                        .cells
+                        .get_mut(cell)
+                        .ok_or_else(|| invalid("셀 주소가 잘못되었습니다"))?;
+                    if protect && cell.cell_protect() {
+                        return Err(HwpError::refusal("보호된 셀의 개체를 옮길 수 없습니다"));
+                    }
+                    cell.paragraphs.get_mut(child)
                 }
-                cell.paragraphs.get_mut(child)
             }
             Control::Shape(s) => super::helpers::shape_cell_paragraphs_mut(s, cell)
                 .and_then(|paragraphs| paragraphs.get_mut(child)),
@@ -253,7 +276,7 @@ fn adjust_path_after_remove(
 }
 
 /// 캐럿의 정확한 스트림 경계와 컨트롤 삽입 순서를 함께 구한다.
-fn caret_slot(para: &Paragraph, logical: usize) -> Result<(u32, usize), HwpError> {
+pub(crate) fn caret_slot(para: &Paragraph, logical: usize) -> Result<(u32, usize), HwpError> {
     let len = para.text.chars().count();
     if para.ctrl_data_records.len() > para.controls.len() {
         return Err(invalid("문단의 부가 데이터가 컨트롤과 일치하지 않습니다"));
@@ -628,6 +651,11 @@ pub(crate) fn insert_slot(
             range.control_idx += 1;
         }
     }
+    for (index, end) in para.orphan_field_ends.iter_mut().enumerate() {
+        if field_ends[para.field_ranges.len() + index].is_some_and(|at| raw <= at) {
+            end.control_count += 1;
+        }
+    }
     para.align_ctrl_data_records();
     para.controls.insert(ci, slot.control);
     para.ctrl_data_records.insert(ci, slot.data);
@@ -643,6 +671,15 @@ impl DocumentCore {
             self.reflow_paragraph(address.section, address.root);
             return;
         };
+        if address.root == super::MASTER_PAGE_ROOT_PARA && address.path.len() == 1 {
+            self.reflow_hf_paragraph(
+                address.section,
+                false,
+                super::MASTER_PAGE_APPLY_BASE + ctrl as u8,
+                child,
+            );
+            return;
+        }
         let parent = Address {
             path: address.path[..address.path.len() - 1].to_vec(),
             ..address.clone()
@@ -798,6 +835,16 @@ impl DocumentCore {
             if step.0 >= ci {
                 step.0 += 1;
             }
+        }
+        // 두 바탕쪽 모두 원본 레코드를 풀 수 있는지 확인한 뒤에만 저장 대상을 모델로 바꾼다.
+        let owners = [&source_address, &destination_address];
+        for owner in owners {
+            if owner.root == super::MASTER_PAGE_ROOT_PARA {
+                self.raw_master_release_plan(owner.section)?;
+            }
+        }
+        for owner in owners {
+            self.touch_master_root(owner.section, owner.root, &owner.path)?;
         }
         // 복제본과 같은 입력을 다시 적용해 살아 있는 Box 식별자와 조판 캐시를 보존한다.
         let source_para = paragraph_mut(

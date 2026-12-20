@@ -444,6 +444,7 @@ impl DocumentCore {
                     UnderlineType::None => "None",
                     UnderlineType::Bottom => "Bottom",
                     UnderlineType::Top => "Top",
+                    UnderlineType::Center => "Center",
                 };
 
                 // raw CharShape에서 추가 속성 읽기
@@ -629,6 +630,7 @@ impl DocumentCore {
                     UnderlineType::None => "None",
                     UnderlineType::Bottom => "Bottom",
                     UnderlineType::Top => "Top",
+                    UnderlineType::Center => "Center",
                 };
                 let raw_cs = self
                     .document
@@ -842,8 +844,52 @@ impl DocumentCore {
         }
     }
 
-    /// 문단 속성 JSON 생성 헬퍼
-    pub(crate) fn build_para_properties_json(&self, para_shape_id: u16, sec_idx: usize) -> String {
+    /// 편집 주소가 없는 문단에서도 셀 경로로 조회할 때와 같은 개체 속성을 모은다.
+    pub fn paragraph_objects_native(
+        &self,
+        paragraph: &crate::model::paragraph::Paragraph,
+    ) -> Result<Vec<serde_json::Value>, HwpError> {
+        use crate::model::bin_data::{content_index, MAX_BIN_DATA_BYTES};
+        use crate::model::control::Control;
+
+        let mut objects = Vec::new();
+        for (index, control) in paragraph.controls.iter().enumerate() {
+            let mut record = serde_json::json!({ "controlIndex": index });
+            let (kind, properties) = match control {
+                Control::Table(table) => {
+                    record["rowCount"] = table.row_count.into();
+                    record["colCount"] = table.col_count.into();
+                    ("table", self.table_properties_json(table, None))
+                }
+                Control::Picture(picture) => {
+                    let content = &self.document.bin_data_content;
+                    let size = Self::picture_pixel_size(picture, content);
+                    // 원본 바이트가 없는 연결 그림은 배치와 모양만 견준다.
+                    if let Some(data) = content_index(content, picture.image_attr.bin_data_id)
+                        .and_then(|i| content[i].data.load_limited_shared(MAX_BIN_DATA_BYTES))
+                    {
+                        record["digest"] =
+                            crate::paint::resources::resource_digest_hex(data).into();
+                    }
+                    (
+                        "picture",
+                        Self::format_picture_properties_json(picture, size)?,
+                    )
+                }
+                Control::Shape(shape) => ("shape", Self::format_shape_props_inner(shape)?),
+                Control::Equation(eq) => ("equation", Self::equation_properties_json(eq)),
+                _ => continue,
+            };
+            record["kind"] = kind.into();
+            record["properties"] = serde_json::from_str(&properties)
+                .map_err(|e| HwpError::RenderError(format!("개체 속성을 읽을 수 없습니다: {e}")))?;
+            objects.push(record);
+        }
+        Ok(objects)
+    }
+
+    /// 셀 경로로 지정할 수 없는 묶음 안 문단도 같은 모양 조회 결과를 쓴다.
+    pub fn build_para_properties_json(&self, para_shape_id: u16, sec_idx: usize) -> String {
         use crate::model::style::{Alignment, HeadType};
         let ps = self.styles.para_styles.get(para_shape_id as usize);
 

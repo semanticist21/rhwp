@@ -21,6 +21,7 @@ mod vertical_body_caret;
 // [#3281] `fields` CLI 가 필드 위치(NestedEntry)를 읽어야 하므로 공개한다.
 // 읽기 전용 질의 모듈이며 `structure`·`rendering` 과 같은 가시성이다.
 pub mod field_query;
+pub(crate) mod field_slots;
 mod font_decision;
 mod font_metric_coverage;
 pub mod form_action;
@@ -31,6 +32,7 @@ pub(crate) mod memo_query;
 #[cfg(test)]
 mod memo_reply_tests;
 mod memo_shape_query;
+mod memo_text_edit;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-skia"))]
 pub mod png_export;
 mod print_numbers;

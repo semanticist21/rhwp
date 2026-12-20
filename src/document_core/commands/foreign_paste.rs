@@ -757,9 +757,9 @@ impl RemapCtx<'_> {
     }
 
     fn picture(&mut self, picture: &mut Picture) {
-        picture.image_attr.bin_data_id = self
-            .pool
-            .map_id(self.foreign, picture.image_attr.bin_data_id);
+        for id in picture.bin_refs_mut() {
+            *id = self.pool.map_id(self.foreign, *id);
+        }
         if let Some(caption) = &mut picture.caption {
             self.paragraphs(&mut caption.paragraphs);
         }

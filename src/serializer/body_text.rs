@@ -1167,9 +1167,9 @@ pub(crate) fn control_stream_slots(para: &Paragraph) -> Vec<Option<(u32, usize)>
     slots
 }
 
-/// 저장기가 실제로 닫는 각 필드의 스트림 경계다.
+/// 저장기가 닫는 자리. 같은 문단 필드 뒤에 앞 문단에서 시작한 필드 끝을 잇는다.
 pub(crate) fn field_stream_ends(para: &Paragraph) -> Vec<Option<u32>> {
-    let mut ends = vec![None; para.field_ranges.len()];
+    let mut ends = vec![None; para.field_ranges.len() + para.orphan_field_ends.len()];
     serialize_para_text_with_slots(para, None, Some(&mut ends));
     ends
 }
@@ -1310,25 +1310,30 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
             prev_end
         };
 
+        // 글자 다음 개체까지 품은 필드는 빈 필드처럼 해당 개체를 쓴 직후 닫는다.
+        let mut empty_here = empty_fields.remove(&i).unwrap_or_default();
         // 다단락 필드의 종료 마커 — 짝 fieldBegin 이 앞 문단에 있어 `field_ranges` 가
         // 아니라 `orphan_field_ends` 로 온다. 내지 않으면 8유닛 슬롯이 사라져 이 문단의
         // lineseg 가 범위 밖이 되고 조판이 통째로 버려진다(01752 실측: 쪽수 1→2).
         // `begin_ctrl_id` 가 0 이면 필드 종류를 모른다는 뜻이라 내지 않는다 — 종류를
         // 지어내면 한글이 짝을 못 맞춘다.
-        for ofe in para
+        for (index, ofe) in para
             .orphan_field_ends
             .iter()
-            .filter(|o| o.char_idx == i && o.begin_ctrl_id != 0)
+            .enumerate()
+            .filter(|(_, o)| o.char_idx == i && o.begin_ctrl_id != 0)
         {
-            try_push_field_end_ctrl(
-                &mut code_units,
-                FieldEndMarker {
-                    ctrl_id: ofe.begin_ctrl_id,
-                    memo_index: ofe.memo_index,
-                    ..Default::default()
-                },
-                storage,
-            )?;
+            let marker = FieldEndMarker {
+                ctrl_id: ofe.begin_ctrl_id,
+                memo_index: ofe.memo_index,
+                trace_index: Some(para.field_ranges.len() + index),
+            };
+            if ofe.pending_control_end(para, ctrl_idx) {
+                storage.push(&mut empty_here, (ofe.control_count - 1, marker, None))?;
+                continue;
+            }
+            trace_field_end(marker, prev_end, &mut ends);
+            try_push_field_end_ctrl(&mut code_units, marker, storage)?;
             prev_end += 8;
         }
 
@@ -1339,6 +1344,15 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         //    자동번호를 문단 끝에 덧붙여 다시 열 때 공백이 하나 남는다(#7528).
         if let Some(markers) = field_ends.get(&i) {
             for &marker in markers {
+                if let Some(range) = marker.trace_index.map(|index| &para.field_ranges[index]) {
+                    if range.pending_inline_end(para, ctrl_idx) {
+                        storage.push(
+                            &mut empty_here,
+                            (range.control_idx + range.inner_slot_count, marker, None),
+                        )?;
+                        continue;
+                    }
+                }
                 trace_field_end(marker, prev_end, &mut ends);
                 try_push_field_end_ctrl(&mut code_units, marker, storage)?;
                 prev_end += 8;
@@ -1442,7 +1456,6 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         // ① 여기서 끝나는 필드의 FIELD_END 는 위 자리표시자 판정보다 먼저 냈다.
 
         // ② 갭 채우기 — 아직 닫지 않은 빈 필드의 END 자리는 예약해 둔다.
-        let mut empty_here = empty_fields.remove(&i).unwrap_or_default();
         while prev_end + 8 + empty_here.len() as u32 * 8 <= offset
             && ctrl_idx < para.controls.len()
             // 필드를 여는 컨트롤은 자기 시작 위치 전에 방출하지 않는다.
@@ -1644,20 +1657,27 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
     }
 
     // 마지막 문자 뒤(또는 텍스트가 없는 문단)의 고아 종료 마커.
-    for ofe in para
+    for (index, ofe) in para
         .orphan_field_ends
         .iter()
-        .filter(|o| o.char_idx >= text_chars.len() && o.begin_ctrl_id != 0)
+        .enumerate()
+        .filter(|(_, o)| o.char_idx >= text_chars.len() && o.begin_ctrl_id != 0)
     {
-        try_push_field_end_ctrl(
-            &mut code_units,
-            FieldEndMarker {
-                ctrl_id: ofe.begin_ctrl_id,
-                memo_index: ofe.memo_index,
-                ..Default::default()
-            },
-            storage,
-        )?;
+        let marker = FieldEndMarker {
+            ctrl_id: ofe.begin_ctrl_id,
+            memo_index: ofe.memo_index,
+            trace_index: Some(para.field_ranges.len() + index),
+        };
+        if ofe.pending_control_end(para, ctrl_idx) {
+            let last = ofe.control_count - 1;
+            if !trailing_end_after_ctrl.contains_key(&last) {
+                storage.reserve_map(&mut trailing_end_after_ctrl, 1)?;
+            }
+            storage.push(trailing_end_after_ctrl.entry(last).or_default(), marker)?;
+            continue;
+        }
+        trace_field_end(marker, prev_end, &mut ends);
+        try_push_field_end_ctrl(&mut code_units, marker, storage)?;
         prev_end += 8;
     }
 

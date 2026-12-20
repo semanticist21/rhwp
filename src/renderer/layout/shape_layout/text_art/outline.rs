@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ttf_parser::Face;
 
 /// 문서가 쓰는 글꼴만 보관한다. 같은 파일로 그리는 대체 이름은 바이트를 공유한다.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Fonts(HashMap<String, Arc<[u8]>>);
 
 impl Fonts {

@@ -29,6 +29,20 @@ fn inverse_point(m: Matrix, x: f64, y: f64) -> Option<(f64, f64)> {
     Some(((m[3] * x - m[2] * y) / det, (-m[1] * x + m[0] * y) / det))
 }
 
+/// 캐럿·클릭과 발음·교정 부호가 같은 쪽 좌표를 사용한다.
+pub(super) fn child_frame(node: &RenderNode, parent: Option<Matrix>) -> Option<Matrix> {
+    let local = match &node.node_type {
+        RenderNodeType::Rectangle(r)
+            if r.transform.has_transform() && !node.children.is_empty() =>
+        {
+            r.transform.matrix_about(node.bbox)
+        }
+        RenderNodeType::Group(g) if g.paint_transform.is_some() => g.paint_transform?,
+        _ => return parent,
+    };
+    Some(parent.map_or(local, |p| concat(p, local)))
+}
+
 fn visit<T>(
     node: &RenderNode,
     parent: Option<Matrix>,
@@ -38,15 +52,7 @@ fn visit<T>(
     if !node.visible {
         return None;
     }
-    let frame = match &node.node_type {
-        RenderNodeType::Rectangle(r)
-            if r.transform.has_transform() && !node.children.is_empty() =>
-        {
-            let local = r.transform.matrix_about(node.bbox);
-            Some(parent.map_or(local, |p| concat(p, local)))
-        }
-        _ => parent,
-    };
+    let frame = child_frame(node, parent);
     // Later sibling paint is in front. Keep the same composed run/owner, rather
     // than guessing a new line or mapping the physical point to body paragraph 0.
     for child in node.children.iter().rev() {

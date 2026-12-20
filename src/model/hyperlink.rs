@@ -25,6 +25,12 @@ fn command_parts(command: &str) -> (String, Option<&str>) {
                     out.push(next);
                 }
             }
+            '|' => {
+                return (
+                    out,
+                    split_unescaped(chars.as_str(), ';').1.split(';').next(),
+                )
+            }
             ';' => return (out, command[i + 1..].split(';').next()),
             _ => out.push(c),
         }
@@ -59,7 +65,7 @@ pub fn web_command(uri: &str) -> Result<String, HwpError> {
     }
     let mut command = String::with_capacity(uri.len() + 16);
     for c in uri.chars() {
-        if matches!(c, '\\' | ':' | ';' | '#' | '?') {
+        if matches!(c, '\\' | ':' | ';' | '#' | '?' | '|') {
             command.push('\\');
         }
         command.push(c);
@@ -73,7 +79,7 @@ pub fn web_command(uri: &str) -> Result<String, HwpError> {
 fn mail_command(uri: &str) -> Result<String, HwpError> {
     let mut command = String::with_capacity(uri.len() + 8);
     for c in uri.chars() {
-        if matches!(c, '\\' | ';') {
+        if matches!(c, '\\' | ';' | '|') {
             command.push('\\');
         }
         command.push(c);
@@ -93,7 +99,7 @@ pub fn bookmark_command(name: &str) -> Result<String, HwpError> {
     let mut command = String::with_capacity(name.len() + 8);
     command.push('?');
     for c in name.chars() {
-        if matches!(c, '\\' | ':' | ';') {
+        if matches!(c, '\\' | ':' | ';' | '|') {
             command.push('\\');
         }
         command.push(c);
@@ -129,6 +135,10 @@ fn command_fields(command: &str) -> CommandParts {
                 Some(next) => next,
                 None => break,
             },
+            '|' => {
+                chars = split_unescaped(chars.as_str(), ';').1.chars();
+                break;
+            }
             ';' => break,
             '?' if anchor.is_none() => {
                 anchor = Some(String::new());
@@ -198,7 +208,7 @@ fn escaped(text: &str, special: &[char], out: &mut String) -> Result<(), HwpErro
         ));
     }
     for c in text.chars() {
-        if c == '\\' || special.contains(&c) {
+        if matches!(c, '\\' | '|') || special.contains(&c) {
             out.push('\\');
         }
         out.push(c);
@@ -261,6 +271,36 @@ pub fn proof_link_command(command: &str, label: &str) -> Result<String, HwpError
     checked_length(out)
 }
 
+/// 일반 하이퍼링크도 한컴처럼 주소와 설명을 첫 이스케이프하지 않은 세로줄로 나눈다.
+pub fn tooltip(command: &str) -> Option<String> {
+    let (first, _) = split_unescaped(command, ';');
+    let (_, label) = split_unescaped(first, '|');
+    if label.is_empty() {
+        return None;
+    }
+    let mut chars = label.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.extend(chars.next());
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+pub fn with_tooltip(command: &str, label: &str) -> Result<String, HwpError> {
+    let (first, rest) = split_unescaped(command, ';');
+    let (address, _) = split_unescaped(first, '|');
+    let bare = format!("{address};{rest}");
+    if label.is_empty() {
+        Ok(bare)
+    } else {
+        proof_link_command(&bare, label)
+    }
+}
+
 /// 자료 연결 Command에서 설명을 뺀 하이퍼링크 Command. 주소가 비면 연결하지 않은 설명이라 없다.
 pub fn proof_link_target(command: &str) -> Option<String> {
     let (address, rest) = split_unescaped(command, ';');
@@ -283,7 +323,7 @@ fn split_unescaped(text: &str, mark: char) -> (&str, &str) {
     (text, "")
 }
 
-fn checked_length(command: String) -> Result<String, HwpError> {
+pub(crate) fn checked_length(command: String) -> Result<String, HwpError> {
     // HWP5 CTRL_HEADER의 command 길이는 u16 UTF-16 code unit 수다.
     if command.encode_utf16().count() > u16::MAX as usize {
         return Err(HwpError::InvalidField(

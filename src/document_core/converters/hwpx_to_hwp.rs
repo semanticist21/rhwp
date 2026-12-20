@@ -745,7 +745,9 @@ fn collect_bin_order_from_control<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     match ctrl {
         Control::Picture(pic) => {
-            push_bin_order(pic.image_attr.bin_data_id, bin_count, order, seen, storage)?;
+            for id in pic.bin_refs() {
+                push_bin_order(id, bin_count, order, seen, storage)?;
+            }
             // [#2736] 그림 캡션 문단도 순회한다. 표 캡션(아래 arm)·도형 캡션
             // (collect_bin_order_from_shape)은 이미 방문하는데 그림 캡션만 빠져 있어,
             // 같은 캡션 컨테이너인데 소유 개체 종류에 따라 순회 여부가 갈렸다.
@@ -841,7 +843,9 @@ fn collect_bin_order_from_shape<S: crate::storage::Storage>(
 ) -> Result<(), S::Error> {
     match shape {
         ShapeObject::Picture(pic) => {
-            push_bin_order(pic.image_attr.bin_data_id, bin_count, order, seen, storage)?;
+            for id in pic.bin_refs() {
+                push_bin_order(id, bin_count, order, seen, storage)?;
+            }
         }
         ShapeObject::Ole(ole) => {
             if let Ok(id) = u16::try_from(ole.bin_data_id) {
@@ -907,7 +911,9 @@ fn remap_bin_refs_in_paragraphs(paragraphs: &mut [Paragraph], remap: &[u16]) {
 fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
     match ctrl {
         Control::Picture(pic) => {
-            pic.image_attr.bin_data_id = remap_bin_ref(pic.image_attr.bin_data_id, remap);
+            for id in pic.bin_refs_mut() {
+                *id = remap_bin_ref(*id, remap);
+            }
             // [#2736] 그림 캡션 문단 안의 그림도 리맵해야 한다. 미방문 시 캡션 안 그림의
             // bin_data_id 가 재정렬 이전 번호로 남아 엉뚱한 이미지로 해석된다 —
             // 표 캡션에 대한 동형 결함이 이미 table_caption_picture_bin_ref_is_remapped
@@ -949,7 +955,9 @@ fn remap_bin_refs_in_control(ctrl: &mut Control, remap: &[u16]) {
 fn remap_bin_refs_in_shape(shape: &mut ShapeObject, remap: &[u16]) {
     match shape {
         ShapeObject::Picture(pic) => {
-            pic.image_attr.bin_data_id = remap_bin_ref(pic.image_attr.bin_data_id, remap);
+            for id in pic.bin_refs_mut() {
+                *id = remap_bin_ref(*id, remap);
+            }
             // [#2767] 그룹 내부 그림(ShapeObject::Picture)은 drawing_mut()이 항상
             // None 이라(모델상 DrawingObjAttr 를 갖지 않음) 아래 공통 캡션 remap
             // 경로를 타지 않는다. Picture 자신의 caption 필드를 직접 재귀해야 한다.
@@ -1900,7 +1908,20 @@ fn adapt_paragraph_with_context<S: crate::storage::Storage>(
                 }
                 materialize_picture_caption_common_attr(pic, report);
             }
-            Control::Shape(shape) => adapt_shape_with_context(shape, report, context, storage)?,
+            Control::Shape(shape) => {
+                adapt_shape_with_context(shape, report, context, storage)?;
+                if let Some(href) = &shape.common().drawing_href {
+                    let data = build_picture_href_ctrl_data(href, storage)?;
+                    if shape.common().hwp5_header_ctrl_data.is_none() {
+                        shape.common_mut().hwp5_header_ctrl_data = Some(
+                            storage
+                                .binary(&AdapterPayload::Href(href))?
+                                .into_boxed_slice(),
+                        );
+                    }
+                    ctrl_data_records[idx].get_or_insert(data);
+                }
+            }
             Control::Equation(eq) => {
                 adapt_equation(eq, report);
                 if let Some(caption) = &mut eq.caption {

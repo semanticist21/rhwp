@@ -356,10 +356,8 @@ impl SerializeContext {
         }
 
         // BinData: bin_data_content의 storage_id → manifest 엔트리 생성.
-        // manifest id 는 반드시 `image{bin_data_id}` — HWPX 파서(section.rs)가
-        // binaryItemIDRef 의 숫자를 그대로 bin_data_id 로 파싱하므로(숫자 불변식),
-        // 순번(i+1) 명명은 링크 항목으로 id 에 구멍이 있는 문서(#1891 73504)에서
-        // 이름과 id 가 어긋나 재파스 그림 참조가 엉킨다.
+        // 매니페스트 이름은 종류와 storage_id로 정한다. 다시 읽을 때는 이 이름 전체를
+        // 매니페스트에서 찾아 순번으로 바꾼다. 연결 파일 때문에 저장 번호에 빈자리가 있어도 같다.
         for (index, bd) in doc.bin_data_content.iter().enumerate() {
             // 연결 레코드 자리 항목은 BinData 가 아니다 — 아래 bin_data_list 루프가
             // 외부 참조로 처리한다.
@@ -390,14 +388,14 @@ impl SerializeContext {
             // 예전엔 `.bin` 기본값을 붙였으나(#1981), 원본이 확장자 없는 BinData
             // (`BinData/image13.` 등, OLE·미상 임베드)를 담은 경우 라운드트립 확장자
             // 멀티셋이 `bin` vs `""` 로 어긋나 PKG_FAIL 이 났다. 원본 형태를 보존한다.
-            let manifest_id = storage
-                .display(&format_args!("image{}", bd.id))
-                .map_err(context_error)?;
             let ext = bd.extension.as_str();
+            let media_type = mime_from_ext(ext);
+            let manifest_id = storage
+                .display(&format_args!("{}{}", bin_prefix(media_type), bd.id))
+                .map_err(context_error)?;
             let href = storage
                 .display(&format_args!("BinData/{}.{}", manifest_id, ext))
                 .map_err(context_error)?;
-            let media_type = mime_from_ext(ext);
             let additional = usize::from(!ctx.bin_data_map.contains_key(&bd.id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -427,7 +425,7 @@ impl SerializeContext {
         // ZIP 엔트리는 만들지 않고 content.hpf 에 isEmbeded="0" + href(외부 경로,
         // 없으면 빈 문자열)로만 방출한다 — mod.rs 가 ZIP 쓰기와 3-way 단언에서,
         // package_check 가 엔트리 실재 검사에서 각각 제외하므로 패키지는 정합하다.
-        // 명명은 위와 같은 숫자 불변식(`image{storage_id}`)을 따른다.
+        // 이름은 내장 항목과 같은 규칙을 따른다.
         for bd in &doc.doc_info.bin_data_list {
             // storage_id=0 은 "참조 없는 placeholder pic" 센티널(#1567)과 겹치므로
             // 등록하지 않는다 (HWP5 Link 항목은 storage_id 미부여일 수 있음).
@@ -435,6 +433,7 @@ impl SerializeContext {
                 continue;
             }
             let ext = bd.extension.as_deref().unwrap_or("");
+            let media_type = mime_from_ext(ext);
             let additional = usize::from(!ctx.bin_data_map.contains_key(&bd.storage_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -443,12 +442,12 @@ impl SerializeContext {
                 bd.storage_id,
                 BinDataEntry {
                     manifest_id: storage
-                        .display(&format_args!("image{}", bd.storage_id))
+                        .display(&format_args!("{}{}", bin_prefix(media_type), bd.storage_id))
                         .map_err(context_error)?,
                     href: storage
                         .string(bd.abs_path.as_deref().unwrap_or_default())
                         .map_err(context_error)?,
-                    media_type: storage.string(mime_from_ext(ext)).map_err(context_error)?,
+                    media_type: storage.string(media_type).map_err(context_error)?,
                     bin_data_id: bd.storage_id,
                     is_embedded: false,
                 },
@@ -495,6 +494,7 @@ impl SerializeContext {
                 )
                 .map_err(context_error)?;
             let ext = bd.extension.as_deref().unwrap_or("");
+            let media_type = mime_from_ext(ext);
             let additional = usize::from(!ctx.bin_data_map.contains_key(&link_id));
             storage
                 .reserve_map(&mut ctx.bin_data_map, additional)
@@ -503,10 +503,10 @@ impl SerializeContext {
                 link_id,
                 BinDataEntry {
                     manifest_id: storage
-                        .display(&format_args!("image{}", link_id))
+                        .display(&format_args!("{}{}", bin_prefix(media_type), link_id))
                         .map_err(context_error)?,
                     href,
-                    media_type: storage.string(mime_from_ext(ext)).map_err(context_error)?,
+                    media_type: storage.string(media_type).map_err(context_error)?,
                     bin_data_id: link_id,
                     is_embedded: false,
                 },
@@ -1021,6 +1021,16 @@ fn register_border_fills_in_shape(
     Ok(())
 }
 
+fn bin_prefix(media_type: &str) -> &'static str {
+    if media_type.starts_with("audio/") {
+        "audio"
+    } else if media_type.starts_with("video/") {
+        "video"
+    } else {
+        "image"
+    }
+}
+
 fn mime_from_ext(ext: &str) -> &'static str {
     match ext.to_ascii_lowercase().as_str() {
         "png" => "image/png",
@@ -1031,6 +1041,19 @@ fn mime_from_ext(ext: &str) -> &'static str {
         "svg" => "image/svg+xml",
         "wmf" => "image/wmf",
         "emf" => "image/emf",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "wma" => "audio/x-ms-wma",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "mid" | "midi" => "audio/midi",
+        "avi" => "video/avi",
+        "mp4" => "video/mp4",
+        "wmv" => "video/wmv",
+        "mov" => "video/quicktime",
+        "mpeg" | "mpg" => "video/mpeg",
+        "webm" => "video/webm",
         _ => "application/octet-stream",
     }
 }
@@ -1589,6 +1612,9 @@ mod tests {
 
     #[test]
     fn mime_from_ext_covers_common_formats() {
+        assert_eq!(mime_from_ext("wav"), "audio/wav");
+        assert_eq!(bin_prefix(mime_from_ext("WAV")), "audio");
+        assert_eq!(bin_prefix(mime_from_ext("mp4")), "video");
         assert_eq!(mime_from_ext("png"), "image/png");
         assert_eq!(mime_from_ext("PNG"), "image/png");
         assert_eq!(mime_from_ext("jpg"), "image/jpeg");

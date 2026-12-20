@@ -192,6 +192,46 @@ fn moving_a_connected_shape_reroutes_the_connector() {
 }
 
 #[test]
+fn moving_a_single_attached_end_keeps_the_free_end_on_the_page() {
+    for kind in ["connector-straight", "connector-stroke", "connector-arc"] {
+        for first in [true, false] {
+            let (mut doc, para, ctrl, ids) = connected(kind, 3);
+            let (start, end) = if first { (ids[0], 0) } else { (0, ids[1]) };
+            doc.update_connector_subject_ids(0, para, ctrl, start, 1, end, 3);
+            let target = doc.document_mut().sections[0]
+                .paragraphs
+                .iter_mut()
+                .flat_map(|p| p.controls.iter_mut())
+                .find_map(|c| match c {
+                    Control::Shape(s)
+                        if s.drawing().is_some_and(|d| d.inst_id == start.max(end)) =>
+                    {
+                        Some(s)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            target.common_mut().horizontal_offset += 750;
+            doc.update_connectors_in_section(0);
+            let expected = if first {
+                [11750, 7250, 18250, 17000]
+            } else {
+                [11000, 7250, 19750, 17000]
+            };
+            assert_eq!(connector(&doc, para, ctrl).1, expected, "{kind}");
+            for saved in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                let mut reopened = DocumentCore::from_bytes(&saved).unwrap();
+                reopened.update_connectors_in_section(0);
+                assert_eq!(connector(&reopened, para, ctrl).1, expected, "{kind}");
+            }
+        }
+    }
+}
+
+#[test]
 fn single_bend_connector_has_no_midpoint() {
     // 오른쪽에서 위 연결점으로 잇는 꺾인 연결선은 꺾임이 하나라 한/글도 가운데 마름모를 두지 않는다.
     let (mut doc, para, ctrl, _) = connected("connector-stroke", 0);

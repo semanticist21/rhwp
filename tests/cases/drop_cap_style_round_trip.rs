@@ -157,3 +157,25 @@ fn setting_the_style_rewrites_both_hwp_ctrl_data_copies() {
     assert!(drop_cap_ctrl_data(&hwp).is_empty());
     assert_eq!(style(&DocumentCore::from_bytes(&hwp).unwrap()), "None");
 }
+
+#[test]
+fn decorating_a_textbox_locks_it_and_keeps_text_on_the_right() {
+    let mut core = DocumentCore::from_bytes(&fixture("double-line.hwpx")).unwrap();
+    let (para, control) = drop_cap_box(&core);
+    let Control::Shape(shape) =
+        &mut core.document_mut().sections[0].paragraphs[para].controls[control]
+    else {
+        unreachable!()
+    };
+    shape.common_mut().locked = false;
+    shape.common_mut().text_flow = rhwp::model::shape::TextFlow::BothSides;
+    set_style(&mut core, "TripleLine");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let doc = DocumentCore::from_bytes(&bytes).unwrap();
+        let xml = section_xml(&doc.export_hwpx_native().unwrap());
+        assert!(xml.contains(r#"textFlow="RIGHT_ONLY" lock="1" dropcapstyle="TripleLine""#));
+    }
+}

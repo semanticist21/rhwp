@@ -1127,7 +1127,7 @@ impl DocumentCore {
         (columns, rows)
     }
 
-    /// 칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
+    /// 본문·칸 안 표(경로)를 `edit`로 고친다. PDF 칸 테두리 그림이 원래 굵기와 같은 기본 테두리로 증명되면
     /// 그 테두리로 바꾼 뒤 고치고, 아니면 원본 그림을 같은 자리의 새 셀 변으로 옮기며 새 경계만 기본
     /// 테두리로 그린다(`border_paint_rehome`). 본문 표처럼 바뀐 칸을 다시 짠 뒤 줄을 글 높이까지 늘린다.
     pub(super) fn edit_painted_table_by_path<R>(
@@ -1141,8 +1141,10 @@ impl DocumentCore {
         let Some(&(ti, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".into()));
         };
-        let parent = self.painted_host(si, pi, Some(path))?.clone();
-        let (result, parent, fills, paint) = match prepare_in(&self.document, &parent, ti, None) {
+        let nested = (path.len() > 1).then_some(path);
+        let parent = self.painted_host(si, pi, nested)?.clone();
+        let layer = nested.is_none().then_some((si, pi));
+        let (result, parent, fills, paint) = match prepare_in(&self.document, &parent, ti, layer) {
             Ok(None) => {
                 let table = self.resolve_table_mut_by_cell_path(si, pi, path)?;
                 return edit(table).map_err(HwpError::RenderError);
@@ -1166,7 +1168,7 @@ impl DocumentCore {
                 (result, parent, fills, Paint::Unproven)
             }
         };
-        self.commit_painted(si, pi, Some(path), ti, parent, fills, paint, reflow)?;
+        self.commit_painted(si, pi, nested, ti, parent, fills, paint, reflow)?;
         Ok(result)
     }
 

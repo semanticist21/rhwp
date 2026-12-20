@@ -114,7 +114,7 @@ pub(crate) fn stored_owned_tac_line(
                 + i64::from(table.outer_margin_top)
                 + i64::from(table.outer_margin_bottom)
                 + caption_extent)
-    .then_some((owner, line))
+        .then_some((owner, line))
 }
 
 /// Ordinary whitespace rows before an object in the same stored fragment.
@@ -338,6 +338,54 @@ pub(crate) fn stored_tac_lines(para: &Paragraph) -> Option<Vec<StoredTacLine>> {
     Some(lines)
 }
 
+/// 한컴 12.30은 캡션에서 일부 글만 표로 바꾸면 자리 차지 표와 위아래 여백을 남은 글 앞에 둔다.
+/// 저장된 줄 위치에 이미 이 높이가 들어간 경우에도 표의 기준점은 밀기 전 문단의 위끝이다.
+pub(crate) fn caption_table_lead_hu(para: &Paragraph) -> i32 {
+    use crate::model::shape::{TextWrap, VertAlign, VertRelTo};
+    if !para
+        .text
+        .chars()
+        .any(|ch| ch > '\u{001F}' && ch != '\u{FFFC}' && !ch.is_whitespace())
+    {
+        return 0;
+    }
+    para.controls
+        .iter()
+        .filter_map(|ctrl| {
+            let Control::Table(table) = ctrl else {
+                return None;
+            };
+            if table.common.treat_as_char
+                || table.caption.is_some()
+                || table.common.text_wrap != TextWrap::TopAndBottom
+                || table.common.vert_rel_to != VertRelTo::Para
+                || !matches!(table.common.vert_align, VertAlign::Top | VertAlign::Inside)
+            {
+                return None;
+            }
+            let offset =
+                crate::renderer::float_placement::signed_hwpunit(table.common.vertical_offset)
+                    .max(0);
+            if offset
+                >= para
+                    .line_segs
+                    .first()
+                    .map_or(1000, |line| line.line_height.max(1))
+            {
+                return None;
+            }
+            Some(
+                offset
+                    .saturating_add(i32::from(table.outer_margin_top))
+                    .saturating_add(i32::try_from(table.common.height).unwrap_or(i32::MAX))
+                    .saturating_add(i32::from(table.outer_margin_bottom))
+                    .max(0),
+            )
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// 캡션(문단 목록)의 총 높이를 px 로 계산한다.
 ///
 /// 렌더(`calculate_caption_height`)와 측정(`measure_caption`)이 각자 재구현하며 갈라졌던
@@ -405,6 +453,7 @@ pub(crate) fn caption_height_px_in_context_with_storage<S: crate::storage::Stora
             line_seg_height = line_seg_height.max(hwpunit_to_px(para_bottom - para_top, dpi));
         }
 
+        composed_height += hwpunit_to_px(caption_table_lead_hu(para), dpi);
         let composed = compose_caption_paragraph_with_storage(para, styles, storage)?;
         if composed.lines.is_empty() {
             let own_font_size = styles
@@ -449,6 +498,7 @@ fn stored_closed_caption_extent_hu(caption: &Caption) -> Option<i32> {
         if para.line_segs.is_empty()
             || para.stored_text_partition_is_dirty()
             || para.cell_format_vpos_dirty
+            || para.line_segs[0].vertical_pos < caption_table_lead_hu(para)
         {
             return None;
         }

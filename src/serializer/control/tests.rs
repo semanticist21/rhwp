@@ -756,6 +756,24 @@ fn issue1452_picture_transparency_updates_hwp_extra_byte() {
 }
 
 #[test]
+fn editing_transparency_completes_only_the_missing_picture_tail() {
+    for len in 1..=8 {
+        let mut pic = Picture::default();
+        pic.raw_picture_extra = (0..len).collect();
+        let unchanged = serialize_picture_data(&pic);
+        assert!(unchanged.ends_with(&pic.raw_picture_extra));
+        pic.image_attr.transparency = 50;
+        let bytes = serialize_picture_data(&pic);
+        let extra = &bytes[unchanged.len() - pic.raw_picture_extra.len()..];
+        assert!(extra.starts_with(&pic.raw_picture_extra));
+        assert_eq!(extra.len(), 18);
+        let layout = crate::model::image::picture_extra_layout(extra);
+        assert_eq!(layout.alpha_offset, Some(17));
+        assert_eq!(extra[17], 127);
+    }
+}
+
+#[test]
 fn picture_border_attr_word_serialized_from_ir() {
     // 그림 테두리 속성 워드(선 종류/끝모양 비트)가 IR 에서 방출돼야 한다.
     // 레이아웃: border_color(4) + border_width(4) + border_attr(4).
@@ -940,6 +958,7 @@ fn caption_fixture(text: &str) -> Caption {
         spacing: 850,
         max_width: 30000,
         include_margin: true,
+        line_wrap: 0,
         paragraphs: vec![Paragraph {
             char_count: (text.chars().count() + 1) as u32,
             text: text.to_string(),

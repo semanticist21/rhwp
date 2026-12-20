@@ -816,6 +816,7 @@ impl TypesetEngine {
                 st, para_idx, para, paragraphs, storage,
             )?;
             self.keep_with_next_with_storage(st, para_idx, paragraphs, composed, styles, storage)?;
+            self.keep_anchored_objects_with_storage(st, para_idx, para, styles, storage)?;
 
             let absorbed_opening_blank =
                 super::paragraph::stored_lines::stored_blank_prefix_fits_reduced_frame(
@@ -908,6 +909,13 @@ impl TypesetEngine {
                 native_hwp5_footnote_break,
                 storage,
             )?;
+
+            if has_table
+                && st.pages.len() == picture_host_origin.0
+                && st.current_column == picture_host_origin.1
+            {
+                st.register_detached_cell_bands(para_idx, para, picture_host_origin.2, styles);
+            }
 
             if absorbed_opening_blank
                 && st.pages.len() == picture_host_origin.0

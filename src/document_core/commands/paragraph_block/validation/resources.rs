@@ -113,6 +113,19 @@ pub(crate) fn layout_resources(
     for fill in std::iter::once(&def.page_border_fill).chain(&def.extra_page_border_fills) {
         scan.border(fill.border_fill_id, &[])?;
     }
+    if let Some(show) = &def.presentation {
+        scan.fill(&show.fill, &[])?;
+        // 효과음도 그림과 같은 BinData 순번을 쓴다. 저장소 ID와는 다르다.
+        if let Some(id) = show.sound_bin_id() {
+            scan.add(Resource::Image(id), &[])?;
+        } else if !show.sound_id_ref.is_empty() {
+            return Err(reject(
+                &[],
+                "missingResource",
+                "프레젠테이션 효과음을 찾지 못했습니다",
+            ));
+        }
+    }
     scan.drain(&[])?;
     Ok(scan.seen)
 }
@@ -161,7 +174,9 @@ impl Scan<'_> {
             }
             SourceNode::Control(Control::Picture(p))
             | SourceNode::Shape(ShapeObject::Picture(p)) => {
-                self.add(Resource::Image(p.image_attr.bin_data_id), path)?;
+                for id in p.bin_refs() {
+                    self.add(Resource::Image(id), path)?;
+                }
             }
             SourceNode::Shape(s) => {
                 if let Some(d) = s.drawing() {

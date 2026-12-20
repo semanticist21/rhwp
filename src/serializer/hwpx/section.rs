@@ -799,6 +799,7 @@ where
     // [#1984] 각주/미주 모양(구분선 여백·주석간격)을 IR 값으로 치환 — 미치환 시 각주 zone
     // 높이가 기본값으로 고정돼 각주 있는 페이지의 표 분할·페이지 수가 갈린다.
     out = replace_footnote_shape_with_storage(&out, &section.section_def, storage)?;
+    insert_presentation(&mut out, &section.section_def, ctx, storage)?;
 
     // 바탕쪽(masterPage) — secPr 의 masterPageCnt 치환 + secPr 내부 끝에 idRef 참조 삽입.
     // 누락 시 라운드트립에서 바탕쪽 전체(그 안의 그림/표/문단 노드 포함)가 소실된다.
@@ -965,6 +966,7 @@ where
                         &build_secpr_run_with_storage(
                             sd,
                             ctx.effective_char_shape_id(first_run_char_shape_id(p)),
+                            ctx,
                             storage,
                         )?,
                     )
@@ -1068,14 +1070,10 @@ pub(super) fn first_run_char_shape_id(p: &Paragraph) -> u32 {
 ///
 /// [#5873] 표 셀(subList) 안 문단도 같은 보완이 필요하다 —
 /// `table.rs::write_sub_list_paragraphs` 가 이 함수를 재사용한다.
-pub(super) fn build_secpr_run(sd: &SectionDef, first_cs: u32) -> String {
-    build_secpr_run_with_storage(sd, first_cs, &crate::storage::Unbounded)
-        .expect("unbounded section XML")
-}
-
 pub(super) fn build_secpr_run_with_storage<S: crate::storage::Storage>(
     sd: &SectionDef,
     first_cs: u32,
+    ctx: &SerializeContext,
     storage: &S,
 ) -> Result<String, SerializeError>
 where
@@ -1094,6 +1092,7 @@ where
     secpr = replace_visibility_with_storage(&secpr, sd, storage)?;
     secpr = replace_secpr_scalars_with_storage(&secpr, sd, storage)?;
     secpr = replace_footnote_shape_with_storage(&secpr, sd, storage)?;
+    insert_presentation(&mut secpr, sd, ctx, storage)?;
     xml_value(
         storage,
         format_args!(r#"<hp:run charPrIDRef="{}">{}</hp:run>"#, first_cs, secpr),
@@ -2783,12 +2782,18 @@ where
     orphan_emitted.resize(para.orphan_field_ends.len(), false);
     let text_char_count = para.text.chars().count();
     let control_positions = para.control_text_positions();
+    let next_control = |slot: usize| {
+        slot_ctrl_indices
+            .get(slot)
+            .copied()
+            .unwrap_or(para.controls.len())
+    };
 
     // 빈 문단(text == "")의 0-length 필드: 메인 루프가 실행되지 않아
     // pre-char 검사를 통과하지 못한다. 따라서 슬롯마다 `inner_slot_count`를
     // 확인해 fieldEnd를 제자리에 방출한다. 모든 슬롯 뒤에 fieldEnd를 몰면
     // 연속 또는 중첩 필드의 닫는 순서가 뒤바뀐다.
-    if para.text.is_empty() {
+    if para.text.is_empty() && para.orphan_field_ends.is_empty() {
         while slot_idx < slots.len() {
             markpens.before_slot(
                 expected_utf16_pos,
@@ -2827,22 +2832,6 @@ where
                         .saturating_add(8);
                     field_end_emitted[i] = true;
                 }
-            }
-        }
-        // [Task #1556] 빈 문단의 고아 fieldEnd (char_idx == 0).
-        for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
-            if ofe.char_idx == 0 && !orphan_emitted[i] {
-                markpens.before_slot(
-                    expected_utf16_pos,
-                    &mut splitter,
-                    &mut text_buf,
-                    para,
-                    &mut cursor,
-                    storage,
-                )?;
-                emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
-                expected_utf16_pos = expected_utf16_pos.saturating_add(8);
-                orphan_emitted[i] = true;
             }
         }
     }
@@ -2903,7 +2892,11 @@ where
                 .orphan_field_ends
                 .iter()
                 .enumerate()
-                .position(|(i, ofe)| ofe.char_idx == idx && !orphan_emitted[i])
+                .position(|(i, ofe)| {
+                    ofe.char_idx == idx
+                        && !orphan_emitted[i]
+                        && !ofe.pending_control_end(para, next_control(slot_idx))
+                })
                 .filter(|_| !field_begin_owns_gap)
             {
                 flush_text_fragment_with_storage(
@@ -2967,7 +2960,6 @@ where
             // 찍는다(G-순수증식). `inner_slot_count` 가 0 이면 종전과 동일하다.
             for (i, fr) in para.field_ranges.iter().enumerate() {
                 if !field_end_emitted[i]
-                    && fr.start_char_idx == fr.end_char_idx
                     && fr.end_char_idx == idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
@@ -3171,6 +3163,7 @@ where
             if fr.end_char_idx == next_idx
                 && !field_end_emitted[i]
                 && fr.start_char_idx < fr.end_char_idx
+                && !fr.pending_inline_end(para, next_control(slot_idx))
             {
                 flush_text_fragment_with_storage(
                     &mut splitter.content,
@@ -3222,7 +3215,7 @@ where
         if !field_end_emitted[i] {
             let begin_slot_pending = fr.start_char_idx == fr.end_char_idx
                 && slot_ctrl_indices[slot_idx..].contains(&fr.control_idx);
-            if begin_slot_pending {
+            if begin_slot_pending || fr.pending_inline_end(para, next_control(slot_idx)) {
                 continue;
             }
             let guide_units = emit_field_end_at_with_storage(
@@ -3241,7 +3234,7 @@ where
 
     // [Task #1556] 텍스트 끝(char_idx == text_char_count) 의 고아 fieldEnd — para 0.16 케이스.
     for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
-        if !orphan_emitted[i] {
+        if !orphan_emitted[i] && !ofe.pending_control_end(para, next_control(slot_idx)) {
             debug_assert!(
                 ofe.char_idx >= text_char_count,
                 "미방출 고아 fieldEnd 는 텍스트 끝이어야 함"
@@ -3289,10 +3282,7 @@ where
         // 직후에 닫으면 개체가 밖으로 밀려 빈 누름틀이 되고, 한글이 안내문을 본문에
         // 찍는다(G-순수증식 16경로).
         for (i, fr) in para.field_ranges.iter().enumerate() {
-            if !field_end_emitted[i]
-                && fr.start_char_idx == fr.end_char_idx
-                && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
-            {
+            if !field_end_emitted[i] && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx {
                 let guide_units = emit_field_end_at_with_storage(
                     &mut splitter,
                     para,
@@ -3304,6 +3294,21 @@ where
                     .saturating_add(guide_units)
                     .saturating_add(8);
                 field_end_emitted[i] = true;
+            }
+        }
+        for (i, ofe) in para.orphan_field_ends.iter().enumerate() {
+            if !orphan_emitted[i] && !ofe.pending_control_end(para, next_control(slot_idx)) {
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
+                    storage,
+                )?;
+                emit_orphan_field_end_with_storage(&mut splitter.content, ofe, storage)?;
+                expected_utf16_pos = expected_utf16_pos.saturating_add(8);
+                orphan_emitted[i] = true;
             }
         }
     }
@@ -4696,6 +4701,56 @@ where
     storage.bytes(0).map_err(xml_error)?;
     Ok(result)
 }
+
+fn insert_presentation<S: crate::storage::Storage>(
+    xml: &mut String,
+    section: &SectionDef,
+    ctx: &SerializeContext,
+    storage: &S,
+) -> Result<(), SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
+    let Some(value) = &section.presentation else {
+        return Ok(());
+    };
+    let sound = value
+        .sound_bin_id()
+        .and_then(|id| ctx.resolve_bin_id(id))
+        .unwrap_or(&value.sound_id_ref);
+    let at = xml
+        .find("</hp:secPr>")
+        .ok_or_else(|| SerializeError::XmlError("secPr".into()))?;
+    let settings = writer_to_string_with_storage(
+        |w| {
+            super::utils::start_tag_attrs_with_storage(
+                w,
+                "hp:presentation",
+                &[
+                    ("effect", &value.effect),
+                    ("soundIDRef", sound),
+                    ("invertText", if value.invert_text { "1" } else { "0" }),
+                    ("autoshow", if value.auto_show { "1" } else { "0" }),
+                    ("showtime", &value.show_time.to_string()),
+                    (
+                        "applyto",
+                        if value.new_section {
+                            "NewSection"
+                        } else {
+                            "WholeDoc"
+                        },
+                    ),
+                ],
+                storage,
+            )?;
+            super::shape::write_fill_brush_with_storage(w, &value.fill, ctx, storage)?;
+            super::utils::end_tag_with_storage(w, "hp:presentation", storage)
+        },
+        storage,
+    )?;
+    xml_insert(xml, at, &settings, storage)
+}
+
 fn writer_to_string_with_storage<S: crate::storage::Storage, F>(
     f: F,
     storage: &S,
@@ -5147,7 +5202,7 @@ where
         storage,
         format_args!(
             concat!(
-                r#"<hp:{tag} id="{id}" zOrder="{zo}" numberingType="{nt}" textWrap="{tw}" textFlow="{tf}" lock="{lock}" dropcapstyle="{dcs}" href="" groupLevel="{gl}" instid="{iid}"{extra}>"#,
+                r#"<hp:{tag} id="{id}" zOrder="{zo}" numberingType="{nt}" textWrap="{tw}" textFlow="{tf}" lock="{lock}" dropcapstyle="{dcs}" href="{href}" groupLevel="{gl}" instid="{iid}"{extra}>"#,
                 "{block}",
                 "{geometry}",
                 r#"<hp:sz width="{w}" height="{h}" widthRelTo="{wrt}" heightRelTo="{hrt}" protect="{prot}"/>"#,
@@ -5156,6 +5211,7 @@ where
             ),
             tag = tag,
             extra = extra_attrs,
+            href = xml_escape(super::shape::href_attribute(c.drawing_href.as_deref())),
             block = shape_block,
             geometry = geometry,
             id = c.instance_id,
@@ -7769,6 +7825,7 @@ mod tests {
         ];
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 2,
+            control_count: 0,
             begin_id_ref: 1_878_228_493,
             field_id: 627_272_811,
             begin_ctrl_id: 0,
@@ -7844,6 +7901,7 @@ mod tests {
         para.char_count = 10; // 1 + 8 + 1
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 1,
+            control_count: 0,
             begin_id_ref: 42,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -8348,6 +8406,7 @@ mod tests {
         // ① 여는 짝이 **있는** 고아 — 종전 계약대로 방출하되 begin 이 먼저다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
+            control_count: 0,
             begin_id_ref: 1_867_945_539,
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
@@ -8369,6 +8428,7 @@ mod tests {
         //    linesegarray 가 축을 넘겨 그 문단부터 본문이 통째로 폐기된다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
+            control_count: 0,
             begin_id_ref: 0,
             field_id: 0,
             begin_ctrl_id: 0,
@@ -8398,6 +8458,7 @@ mod tests {
         para.controls = vec![Control::Table(Box::default())];
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
+            control_count: 0,
             begin_id_ref: 2_031_845_287,
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
@@ -8411,6 +8472,42 @@ mod tests {
             orphan < table,
             "표 슬롯이 고아 fieldEnd 의 갭을 가로채면 char_offsets 가 밀린다:\n{runs}"
         );
+    }
+
+    /// #8060, #8684, #9517의 다단락 누름틀은 글자 앞이나 빈 문단에서 표를 품고 닫힌다.
+    #[test]
+    fn orphan_field_end_preserves_the_number_of_preceding_tables() {
+        use crate::model::paragraph::OrphanFieldEnd;
+        use crate::serializer::body_text::test_serialize_para_text;
+
+        for text in ["", "가"] {
+            for control_count in 0..=2 {
+                let para = Paragraph {
+                    text: text.to_owned(),
+                    char_offsets: text.chars().map(|_| 24).collect(),
+                    char_count: 25 + text.chars().count() as u32,
+                    controls: vec![Control::Table(Box::default()); 2],
+                    orphan_field_ends: vec![OrphanFieldEnd {
+                        control_count,
+                        begin_id_ref: 2_031_845_287,
+                        begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                };
+
+                let hwp = test_serialize_para_text(&para);
+                let markers: Vec<_> = hwp[..48].chunks_exact(16).map(|slot| slot[0]).collect();
+                let mut expected = vec![0x0b, 0x0b];
+                expected.insert(control_count, 0x04);
+                assert_eq!(markers, expected);
+
+                let hwpx = runs_of(&para);
+                let (before, after) = hwpx.split_once("<hp:fieldEnd").expect("누름틀 끝");
+                assert_eq!(before.matches("<hp:tbl ").count(), control_count);
+                assert_eq!(after.matches("<hp:tbl ").count(), 2 - control_count);
+            }
+        }
     }
 
     /// [#4778] 위치 축이 무너진 문단(파서 미수용 8유닛 슬롯 — 차례표지 0x0008 등)의

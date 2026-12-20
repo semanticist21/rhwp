@@ -388,8 +388,10 @@ impl LayoutEngine {
         table: &Table,
         styles: &ResolvedStyleSet,
     ) -> Option<ReflowBlockCellFlow> {
-        if !cell.paragraphs.iter().any(|para| {
-            crate::renderer::para_has_no_stored_line_segs(para) && !para.text.is_empty()
+        if !cell.paragraphs.iter().enumerate().any(|(pi, para)| {
+            (crate::renderer::para_has_no_stored_line_segs(para) && !para.text.is_empty())
+                || crate::renderer::float_placement::table_pushing_area_text(&cell.paragraphs, pi)
+                    .is_some()
         }) {
             return self.reflow_block_cell_flow(&cell.paragraphs, styles);
         }

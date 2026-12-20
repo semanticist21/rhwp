@@ -486,6 +486,7 @@ pub(crate) fn parse_caption(records: &[Record]) -> Caption {
     };
     caption.include_margin = (caption_attr >> 2) & 0x01 != 0;
     // list_attr bit 21~22: Left/Right 캡션의 세로 정렬 (0=Top, 1=Center, 2=Bottom)
+    caption.line_wrap = ((_list_attr >> 19) & 0x03) as u8;
     caption.vert_align = match (_list_attr >> 21) & 0x03 {
         1 => CaptionVertAlign::Center,
         2 => CaptionVertAlign::Bottom,

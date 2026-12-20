@@ -8,7 +8,7 @@ use rhwp::model::style::{Alignment, LineSpacingType, UnderlineType};
 use rhwp::model::table::Table;
 use serde_json::Value;
 
-const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j0ioAAAAASUVORK5CYII=";
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 const TEXT: &str = "  가🦦나\n다끝  ";
 
 fn blank() -> DocumentCore {

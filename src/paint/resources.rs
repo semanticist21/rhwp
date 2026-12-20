@@ -435,7 +435,8 @@ pub fn source_image_key(
     bin_data_epoch: u32,
     image: &crate::renderer::render_tree::ImageNode,
 ) -> Option<String> {
-    if image.data.is_none() || image.bin_data_id == 0 {
+    // 반전한 출력은 같은 BinData를 쓰는 원본과 다른 바이트이므로 실제로 그릴 그림을 보낸다.
+    if image.data.is_none() || image.bin_data_id == 0 || image.reverse {
         return None;
     }
 

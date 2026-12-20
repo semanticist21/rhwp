@@ -1,6 +1,6 @@
 //! Studio 하이퍼링크의 엄격한 JSON options 어댑터 (#6963).
 use super::HwpDocument;
-use crate::document_core::hyperlink::{HyperlinkTarget, LinkObjectAddress};
+use crate::document_core::hyperlink::{HyperlinkDestination, HyperlinkTarget, LinkObjectAddress};
 use crate::model::hyperlink::HwpLink;
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -23,6 +23,7 @@ struct InsertOptions {
     /// 사용자가 `mailto:` 를 직접 친 주소의 저장 꼴이다.
     #[serde(default)]
     mail_as_web: bool,
+    tooltip: Option<String>,
     /// 한글 문서 링크(문서의 처음·책갈피·개요·표·그림·수식, 지금·다른 문서).
     #[serde(default)]
     hwp: Option<HwpLink>,
@@ -37,6 +38,7 @@ struct InsertOptions {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateOptions {
+    tooltip: Option<String>,
     target: HyperlinkTarget,
     field_id: u32,
     #[serde(default)]
@@ -91,6 +93,32 @@ impl HwpDocument {
         .to_string())
     }
 
+    #[wasm_bindgen(js_name = getObjectHyperlink)]
+    pub fn get_object_hyperlink(
+        &self,
+        target_json: &str,
+        control: usize,
+    ) -> Result<String, JsValue> {
+        let link = self
+            .core
+            .object_hyperlink_native(&parse(target_json)?, control)?;
+        Ok(link.map_or_else(|| "null".into(), |v| v.to_string()))
+    }
+
+    #[wasm_bindgen(js_name = setObjectHyperlink)]
+    pub fn set_object_hyperlink(
+        &mut self,
+        target_json: &str,
+        control: usize,
+        destination_json: &str,
+        tooltip: &str,
+    ) -> Result<(), JsValue> {
+        let link: Option<HyperlinkDestination> = parse(destination_json)?;
+        self.core
+            .set_object_hyperlink_native(&parse(target_json)?, control, link.as_ref(), tooltip)
+            .map_err(Into::into)
+    }
+
     /// 링크가 든 모든 문단 주소(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주)의 JSON 배열.
     /// 각 주소는 `getHyperlinkContext`가 받는 꼴이다.
     #[wasm_bindgen(js_name = getHyperlinkTargets)]
@@ -117,60 +145,45 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = insertHyperlinkEx)]
     pub fn insert_hyperlink_ex(&mut self, options_json: &str) -> Result<u32, JsValue> {
         let o: InsertOptions = parse(options_json)?;
-        let others = [
-            o.uri.is_some(),
-            o.bookmark.is_some(),
-            o.hwp.is_some(),
-            o.file.is_some(),
-        ]
-        .into_iter()
-        .filter(|set| *set)
-        .count();
-        if others != 1 || (o.at.is_some() && o.hwp.is_none()) {
-            return Err(JsValue::from_str(
-                "uri·bookmark·hwp·file 중 하나만 지정해야 합니다",
-            ));
-        }
-        if let Some(link) = &o.hwp {
-            return self
-                .core
-                .insert_hwp_hyperlink_native(&o.target, o.start, o.end, link, o.at.as_ref())
-                .map_err(Into::into);
-        }
-        if let Some(path) = &o.file {
-            return self
-                .core
-                .insert_file_hyperlink_native(&o.target, o.start, o.end, path)
-                .map_err(Into::into);
-        }
-        match (&o.uri, &o.bookmark) {
-            (Some(uri), None) if o.mail_as_web => self
-                .core
-                .insert_hyperlink_mail_as_web_native(&o.target, o.start, o.end, uri),
-            (Some(uri), None) => self
-                .core
-                .insert_hyperlink_native(&o.target, o.start, o.end, uri),
-            (None, Some(name)) => self
-                .core
-                .insert_bookmark_hyperlink_native(&o.target, o.start, o.end, name),
-            _ => return Err(one_destination_error()),
-        }
-        .map_err(Into::into)
+        let dest = match (o.uri, o.bookmark, o.hwp, o.at, o.file) {
+            (Some(uri), None, None, None, None) => HyperlinkDestination::Uri { uri },
+            (None, Some(bookmark), None, None, None) => HyperlinkDestination::Bookmark { bookmark },
+            (None, None, Some(hwp), at, None) => HyperlinkDestination::Document { hwp, at },
+            (None, None, None, None, Some(file)) => HyperlinkDestination::File { file },
+            _ => {
+                return Err(JsValue::from_str(
+                    "uri·bookmark·hwp·file 중 하나만 지정해야 합니다",
+                ))
+            }
+        };
+        self.core
+            .insert_described_hyperlink_native(
+                &o.target,
+                o.start,
+                o.end,
+                &dest,
+                o.tooltip.as_deref().unwrap_or(""),
+                o.mail_as_web,
+            )
+            .map_err(Into::into)
     }
 
     #[wasm_bindgen(js_name = updateHyperlinkEx)]
     pub fn update_hyperlink_ex(&mut self, options_json: &str) -> Result<bool, JsValue> {
         let o: UpdateOptions = parse(options_json)?;
-        match (&o.uri, &o.bookmark) {
-            (Some(uri), None) => self
-                .core
-                .update_hyperlink_native(&o.target, o.field_id, uri),
-            (None, Some(name)) => self
-                .core
-                .update_bookmark_hyperlink_native(&o.target, o.field_id, name),
+        let destination = match (o.uri, o.bookmark) {
+            (Some(uri), None) => HyperlinkDestination::Uri { uri },
+            (None, Some(bookmark)) => HyperlinkDestination::Bookmark { bookmark },
             _ => return Err(one_destination_error()),
-        }
-        .map_err(Into::into)
+        };
+        self.core
+            .update_described_hyperlink_native(
+                &o.target,
+                o.field_id,
+                &destination,
+                o.tooltip.as_deref(),
+            )
+            .map_err(Into::into)
     }
 
     /// 하이퍼링크를 교정 부호 자료 연결로 바꾸고 순번을 돌려준다. `text`는 글 아래에 보일 설명이다.

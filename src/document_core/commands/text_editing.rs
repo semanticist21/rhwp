@@ -4,6 +4,7 @@ use super::super::helpers::{
     get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
     logical_to_text_slot,
 };
+use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
     clamped_control_positions, passed_objects, split_slot_rank, text_to_split_logical_slot,
@@ -301,6 +302,7 @@ pub(super) fn delete_logical_cell_range(
     end: (usize, usize),
     logical: (usize, usize),
 ) -> bool {
+    prepare_memo_merge(paragraphs, start_para, end_para, logical, true);
     let plan = BoundaryPlan::new(paragraphs, start_para, start, end_para, end, Some(logical));
     let removes_notes = plan.removes_notes(paragraphs, start_para, end_para);
     if start_para == end_para {
@@ -386,6 +388,13 @@ fn delete_cell_range(
     if start_para == end_para {
         delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, end_offset);
     } else {
+        prepare_memo_merge(
+            paragraphs,
+            start_para,
+            end_para,
+            (start_offset, end_offset),
+            false,
+        );
         delete_paragraph_boundary(&mut paragraphs[end_para], 0, end_offset);
         paragraphs.drain(start_para + 1..end_para);
         delete_paragraph_boundary(&mut paragraphs[start_para], start_offset, first_len);
@@ -424,7 +433,8 @@ pub(crate) fn reflow_caption_to_width(
         let style = styles.para_styles.get(para.para_shape_id as usize);
         reflow_line_segs(
             para,
-            ParagraphBox::content_for_style(width_px, style, dpi),
+            ParagraphBox::content_for_style(width_px, style, dpi)
+                .with_line_wrap_squeeze(caption.line_wrap == 1),
             styles,
             dpi,
         );
@@ -4764,7 +4774,7 @@ impl DocumentCore {
                         CaptionDirection::Left | CaptionDirection::Right => cap.width,
                         _ => cap.max_width,
                     };
-                    Some(CellReflowMetrics::new(w as i32, 0, 0, false))
+                    Some(CellReflowMetrics::new(w as i32, 0, 0, cap.line_wrap == 1))
                 } else {
                     let width = *table.paragraph_frame_owner_widths().get(cell_idx)?;
                     CellReflowMetrics::for_cell(table, cell_idx, width)
@@ -4775,20 +4785,26 @@ impl DocumentCore {
                 let common = shape.common();
                 let caption = Self::shape_caption_ref(shape)?;
                 Some(CellReflowMetrics::new(
-                    caption.text_width(common.width, &common.margin) as i32,
+                    caption.text_width(
+                        common.stored_dimensions(shape.shape_attr()).0,
+                        &common.margin,
+                    ) as i32,
                     0,
                     0,
-                    false,
+                    caption.line_wrap == 1,
                 ))
             }
             Control::Shape(shape) => Self::text_box_metrics(shape, cell_idx),
             Control::Picture(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
-                    caption.text_width(pic.common.width, &pic.common.margin)
+                    caption.text_width(
+                        pic.common.stored_dimensions(&pic.shape_attr).0,
+                        &pic.common.margin,
+                    )
                 }) as i32,
                 0,
                 0,
-                false,
+                pic.caption.as_ref().is_some_and(|cap| cap.line_wrap == 1),
             )),
             Control::Equation(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
@@ -4796,7 +4812,7 @@ impl DocumentCore {
                 }) as i32,
                 0,
                 0,
-                false,
+                pic.caption.as_ref().is_some_and(|cap| cap.line_wrap == 1),
             )),
             _ => None,
         }
@@ -5514,6 +5530,13 @@ impl DocumentCore {
         }
 
         let plan = if cell_ctx.is_none() {
+            prepare_memo_merge(
+                &mut self.document.sections[section_idx].paragraphs,
+                start_para,
+                end_para,
+                form_logical_offsets.unwrap_or((start_offset, end_offset)),
+                form_logical_offsets.is_some(),
+            );
             BoundaryPlan::new(
                 &self.document.sections[section_idx].paragraphs,
                 start_para,
@@ -8016,21 +8039,17 @@ impl DocumentCore {
         // 없는 문단(중첩 표 host·빈 문단)은 줄 0 = 문단 첫 유닛으로 매핑한다 —
         // 그런 문단의 유닛 서수는 `cell_units` 의 atom 유닛이 권위라 줄 매핑이
         // 필요 없다 (행 수준으로 강등하면 거대 셀에서 전 페이지가 후보로 남는다).
-        let line_target: Option<(usize, usize, bool)> = target.and_then(|(cpi, off)| {
+        let line_target: Option<(usize, usize)> = target.and_then(|(cpi, off)| {
             let para = cell.paragraphs.get(cpi)?;
             if para.line_segs.is_empty() {
-                return Some((cpi, 0, true));
+                return Some((cpi, 0));
             }
             let off16: usize = para.text.chars().take(off).map(char::len_utf16).sum();
             let li = para
                 .line_segs
                 .partition_point(|s| (s.text_start as usize) <= off16)
                 .saturating_sub(1);
-            let at_line_start = para
-                .line_segs
-                .get(li)
-                .is_some_and(|s| s.text_start as usize == off16);
-            Some((cpi, li, at_line_start))
+            Some((cpi, li))
         });
 
         if section_idx >= self.pagination.len() {
@@ -8085,7 +8104,9 @@ impl DocumentCore {
                                         end_cut,
                                         *is_block_split,
                                         *start_cut_is_block,
-                                        line_target,
+                                        // 다음 쪽 첫 글자 앞은 앞쪽 마지막 줄 끝과 같은 오프셋이다.
+                                        // 캐럿은 그 글자가 그려진 새 쪽에서 찾는다.
+                                        line_target.map(|(para, line)| (para, line, false)),
                                         &self.styles,
                                     );
                             }

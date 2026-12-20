@@ -2,9 +2,152 @@
 
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
-use crate::model::control::Control;
+use crate::model::control::{AutoNumber, AutoNumberType, Control};
 use crate::model::paragraph::Paragraph;
-use crate::model::shape::{ShapeObject, TextWrap};
+use crate::model::shape::{
+    Caption, CommonObjAttr, ObjectNumberingType, ShapeComponentAttr, ShapeObject, SizeCriterion,
+    TextWrap,
+};
+
+/// 크기·회전 계산에는 외접 상자의 실측 길이를 쓰고 저장할 때만 본래 기준의 1만분율로 돌린다.
+pub(super) struct ObjectFrame {
+    declared: (u32, u32),
+    extent: (u32, u32),
+}
+
+impl ObjectFrame {
+    pub(super) fn read(c: &CommonObjAttr, attr: &ShapeComponentAttr, props: &str) -> Self {
+        let (w, h) = c.stored_dimensions(attr);
+        // 속성 조회 결과를 그대로 돌려주는 편집기는 길이가 아니라 원래 선언값을 준다.
+        let axis = |raw, length, name, ratio| {
+            if crate::document_core::helpers::json_u32(props, name) == Some(raw)
+                && crate::document_core::helpers::json_u32(props, ratio).is_none()
+            {
+                raw
+            } else {
+                length
+            }
+        };
+        Self {
+            declared: (c.width, c.height),
+            extent: (
+                axis(c.width, w, "width", "widthRatio"),
+                axis(c.height, h, "height", "heightRatio"),
+            ),
+        }
+    }
+
+    pub(super) fn apply(&self, c: &mut CommonObjAttr) {
+        (c.width, c.height) = self.extent;
+    }
+
+    pub(super) fn store(self, c: &mut CommonObjAttr, width: Option<u32>, height: Option<u32>) {
+        let axis = |new, ratio: Option<u32>, old, raw, criterion| {
+            if criterion == SizeCriterion::Absolute {
+                new
+            } else if let Some(ratio) = ratio {
+                ratio
+            } else if new == old || old == 0 {
+                raw
+            } else {
+                (f64::from(raw) * f64::from(new) / f64::from(old))
+                    .round()
+                    .max(1.0) as u32
+            }
+        };
+        c.width = axis(
+            c.width,
+            width,
+            self.extent.0,
+            self.declared.0,
+            c.width_criterion,
+        );
+        c.height = axis(
+            c.height,
+            height,
+            self.extent.1,
+            self.declared.1,
+            c.height_criterion,
+        );
+    }
+}
+
+pub(super) type CaptionLayout = (u32, u8, ObjectNumberingType);
+
+fn caption_label(kind: ObjectNumberingType) -> Option<(&'static str, AutoNumberType)> {
+    match kind {
+        ObjectNumberingType::Picture => Some(("그림 ", AutoNumberType::Picture)),
+        ObjectNumberingType::Table => Some(("표 ", AutoNumberType::Table)),
+        ObjectNumberingType::Equation => Some(("수식 ", AutoNumberType::Equation)),
+        ObjectNumberingType::None => None,
+    }
+}
+
+/// 한컴 12.30은 ‘없음’이면 빈 캡션을, 나머지는 개체의 번호 종류에 맞는 자동 번호를 넣는다.
+pub(super) fn new_caption_paragraph(kind: ObjectNumberingType, suffix_char: char) -> Paragraph {
+    let Some((prefix, number_type)) = caption_label(kind) else {
+        return Paragraph::new_empty();
+    };
+    Paragraph::new_auto_number_caption(
+        prefix,
+        AutoNumber {
+            number_type,
+            suffix_char,
+            ..Default::default()
+        },
+    )
+}
+
+/// 번호 종류를 바꾸면 한컴이 넣는 첫 자동 번호와 그 접두어만 따라 바꾼다.
+/// 직접 고친 접두어, 설명 글과 그 뒤의 다른 조판 부호는 지운 뒤 새로 만들지 않는다.
+pub(super) fn sync_caption_number(
+    caption: Option<&mut Caption>,
+    old: ObjectNumberingType,
+    new: ObjectNumberingType,
+) {
+    if old == new {
+        return;
+    }
+    let Some(p) = caption.and_then(|c| c.paragraphs.first_mut()) else {
+        return;
+    };
+    let label = caption_label(new);
+    if let Some((before, kind)) = caption_label(old) {
+        if !matches!(p.controls.first(), Some(Control::AutoNumber(n)) if n.number_type == kind) {
+            return;
+        }
+        let len = before.chars().count();
+        let generated = p.text.starts_with(before)
+            && p.control_text_positions().first() == Some(&len)
+            && p.text.chars().nth(len) == Some(' ');
+        if let Some((after, ty)) = label {
+            if generated {
+                p.delete_text_at(0, len);
+                p.insert_text_at(0, after);
+            }
+            if let Some(Control::AutoNumber(n)) = p.controls.first_mut() {
+                n.number_type = ty;
+            }
+        } else if generated {
+            let space = usize::from(p.text.chars().nth(len + 1) == Some(' '));
+            p.delete_text_at_removing_owned_controls(0, len + 1 + space);
+        }
+    } else if let Some((prefix, ty)) = label {
+        if p.controls
+            .iter()
+            .any(|c| matches!(c, Control::AutoNumber(_)))
+        {
+            return;
+        }
+        p.insert_text_at(0, &format!("{prefix} "));
+        crate::document_core::queries::hwpctrl_sets::insert_auto_number_in_para(
+            p,
+            prefix.chars().count(),
+            ty,
+        );
+        p.control_mask |= 1 << 0x12;
+    }
+}
 
 /// [#6740] 변환 파생 상태(`raw_rendering`)의 무효화 판정용 지문.
 ///
@@ -396,7 +539,7 @@ impl DocumentCore {
              \"outerMarginRight\":{},\"outerMarginBottom\":{},\
              \"description\":\"{}\",\"dropCapStyle\":\"{}\"",
             c.width,
-            Self::relative_width_field(c),
+            Self::layout_fields(c),
             c.height,
             c.treat_as_char,
             vert_rel,
@@ -431,15 +574,71 @@ impl DocumentCore {
         }
     }
 
-    /// 종이·쪽·단·문단에 따른 너비면 `width`가 1만분율임을 알린다. 고정 너비에는 없다.
-    fn relative_width_field(c: &crate::model::shape::CommonObjAttr) -> &'static str {
+    /// 고정 크기가 아닌 축의 길이는 기준 길이의 1만분율이다.
+    pub(super) fn layout_fields(c: &crate::model::shape::CommonObjAttr) -> String {
         use crate::model::shape::SizeCriterion;
-        match c.width_criterion {
-            SizeCriterion::Paper => r#","widthRelTo":"Paper""#,
-            SizeCriterion::Page => r#","widthRelTo":"Page""#,
-            SizeCriterion::Column => r#","widthRelTo":"Column""#,
-            SizeCriterion::Para => r#","widthRelTo":"Para""#,
-            SizeCriterion::Absolute => "",
+        let mut fields = format!(
+            r#","textFlow":"{:?}","keepWithAnchor":{},"numberingType":"{:?}""#,
+            c.text_flow,
+            c.prevent_page_break != 0,
+            c.numbering_type
+        );
+        for (key, criterion) in [
+            ("widthRelTo", c.width_criterion),
+            ("heightRelTo", c.height_criterion),
+        ] {
+            if criterion != SizeCriterion::Absolute {
+                fields.push_str(&format!(r#","{key}":"{criterion:?}""#));
+            }
+        }
+        fields
+    }
+
+    pub(super) fn apply_layout_fields(
+        c: &mut crate::model::shape::CommonObjAttr,
+        width: Option<&str>,
+        height: Option<&str>,
+        flow: Option<&str>,
+        hold: Option<bool>,
+        numbering: Option<&str>,
+    ) {
+        use crate::model::shape::{ObjectNumberingType, SizeCriterion, TextFlow};
+        c.width_criterion = match width {
+            Some("Paper") => SizeCriterion::Paper,
+            Some("Page") => SizeCriterion::Page,
+            Some("Column") => SizeCriterion::Column,
+            Some("Para") => SizeCriterion::Para,
+            Some("Absolute") => SizeCriterion::Absolute,
+            _ => c.width_criterion,
+        };
+        c.height_criterion = match height {
+            Some("Paper") => SizeCriterion::Paper,
+            Some("Page") => SizeCriterion::Page,
+            Some("Absolute") => SizeCriterion::Absolute,
+            _ => c.height_criterion,
+        };
+        c.text_flow = match flow {
+            Some("BothSides") => TextFlow::BothSides,
+            Some("LeftOnly") => TextFlow::LeftOnly,
+            Some("RightOnly") => TextFlow::RightOnly,
+            Some("LargestOnly") => TextFlow::LargestOnly,
+            _ => c.text_flow,
+        };
+        if let Some(value) = hold {
+            if value != (c.prevent_page_break != 0) {
+                c.prevent_page_break = i32::from(value);
+            }
+        }
+        if let Some(value) = numbering {
+            c.numbering_type = match value {
+                "None" => ObjectNumberingType::None,
+                "Picture" => ObjectNumberingType::Picture,
+                "Table" => ObjectNumberingType::Table,
+                "Equation" => ObjectNumberingType::Equation,
+                _ => c.numbering_type,
+            };
+            c.attr =
+                (c.attr & !ObjectNumberingType::HWP5_ATTR_MASK) | c.numbering_type.hwp5_attr_bits();
         }
     }
 
@@ -494,19 +693,21 @@ impl DocumentCore {
             }
             c.width = width;
         }
-        if let Some(v) = json_str(props_json, "widthRelTo") {
-            c.width_criterion = match v.as_str() {
-                "Paper" => crate::model::shape::SizeCriterion::Paper,
-                "Page" => crate::model::shape::SizeCriterion::Page,
-                "Column" => crate::model::shape::SizeCriterion::Column,
-                "Para" => crate::model::shape::SizeCriterion::Para,
-                "Absolute" => crate::model::shape::SizeCriterion::Absolute,
-                _ => c.width_criterion,
-            };
-        }
         if let Some(h) = json_u32(props_json, "height") {
-            c.height = super::clamp_degenerate_size(h, c.height, restore_stored_zero);
+            let height = super::clamp_degenerate_size(h, c.height, restore_stored_zero);
+            if height != c.height {
+                c.height_criterion = crate::model::shape::SizeCriterion::Absolute;
+            }
+            c.height = height;
         }
+        Self::apply_layout_fields(
+            c,
+            json_str(props_json, "widthRelTo").as_deref(),
+            json_str(props_json, "heightRelTo").as_deref(),
+            json_str(props_json, "textFlow").as_deref(),
+            json_bool(props_json, "keepWithAnchor"),
+            json_str(props_json, "numberingType").as_deref(),
+        );
         Self::apply_wrap_fields(
             c,
             json_bool(props_json, "treatAsChar"),
@@ -557,6 +758,11 @@ impl DocumentCore {
                 "Margin" => crate::model::shape::DropCapStyle::Margin,
                 _ => c.drop_cap_style,
             };
+            // 한글이 만든 장식 글상자는 잠그고 오른쪽에만 문단을 흘린다.
+            if matches!(v.as_str(), "DoubleLine" | "TripleLine" | "Margin") {
+                c.set_locked(true);
+                c.text_flow = crate::model::shape::TextFlow::RightOnly;
+            }
         }
 
         // [#6806] 「쪽 영역 안으로 제한」과 「서로 겹침 허용」은 독립이다 — 한컴은 둘을 동시에 켜서
@@ -660,17 +866,12 @@ impl DocumentCore {
         let sa = &line.drawing.shape_attr;
         if sa.rotation_angle.rem_euclid(360) != 0 || sa.horz_flip || sa.vert_flip {
             let point = |x: i32, y: i32| (f64::from(x), f64::from(y));
-            return if super::shape::group_geometry::move_turned_line_endpoints(
+            super::shape::group_geometry::move_turned_line_endpoints(
                 line,
                 point(start_x, start_y),
                 point(end_x, end_y),
-            ) {
-                Ok(())
-            } else {
-                Err(HwpError::refusal(
-                    "돌린 직선은 돌리기 전 축 밖으로 끝점을 옮길 수 없습니다",
-                ))
-            };
+            );
+            return Ok(());
         }
 
         let min_x = start_x.min(end_x);
@@ -812,9 +1013,9 @@ impl DocumentCore {
             _ => None,
         }
         .ok_or_else(|| HwpError::RenderError("연결선이 아닙니다".to_string()))?;
-        let axis = conn.midpoint_axis().ok_or_else(|| {
-            HwpError::RenderError("가운데 점을 옮길 수 없는 연결선입니다".to_string())
-        })?;
+        let axis = conn
+            .midpoint_axis()
+            .ok_or_else(|| HwpError::refusal("가운데 점을 옮길 수 없는 연결선입니다"))?;
         for point in &mut conn.control_points[1..3] {
             if axis == 'x' {
                 point.x = point.x.saturating_add(dx);

@@ -455,7 +455,12 @@ impl DocumentCore {
         let styles = self.styles.clone();
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         if let Some(caption) = table.caption.as_mut() {
-            let width = caption.text_width(table.common.width, &table.common.margin);
+            let margin = crate::model::Padding {
+                left: table.outer_margin_left,
+                right: table.outer_margin_right,
+                ..table.common.margin
+            };
+            let width = caption.text_width(table.common.width, &margin);
             super::text_editing::reflow_caption_to_width(caption, width, &styles, dpi, hwp3_layout);
         }
         Ok(())
@@ -3587,11 +3592,6 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         use crate::model::table::CellSizeAxis;
         let path = [(control_idx, 0, 0)];
-        if self.has_drawn_table_borders(section_idx, parent_para_idx, &path)? {
-            return Err(HwpError::refusal(
-                "테두리를 그림으로 그린 표는 칸 경계를 옮길 수 없습니다.",
-            ));
-        }
         let rows = match axis {
             CellSizeAxis::Width => Vec::new(),
             CellSizeAxis::Height => {
@@ -3761,30 +3761,70 @@ impl DocumentCore {
         plan: &CellEdgePlan,
     ) -> Result<String, HwpError> {
         use crate::model::table::CellSizeAxis;
-        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let delta = i32::try_from(plan.delta)
             .map_err(|_| HwpError::RenderError("옮길 양이 너무 큽니다".to_string()))?;
-        let cell_map: Vec<usize> = match plan.axis {
-            CellSizeAxis::Width => {
-                let updates: Vec<CellResizeUpdate> = plan
-                    .touched
-                    .before
-                    .iter()
-                    .map(|&cell_idx| (cell_idx, delta))
-                    .chain(
-                        plan.touched
-                            .after
-                            .iter()
-                            .map(|&cell_idx| (cell_idx, -delta)),
-                    )
-                    .map(|(cell_idx, width_delta)| CellResizeUpdate {
-                        cell_idx,
-                        width_delta,
-                        height_delta: 0,
-                    })
-                    .collect();
-                let (reflow, _) = Self::apply_cell_resize_updates(table, &updates, &[]);
-                let cells = table.cells.len();
+        // 테두리 그림이 든 표는 사본에서 새 격자에 맞춰 선까지 옮긴 뒤 한 번에 반영한다.
+        let mut reflow = Vec::new();
+        let mut edit = |table: &mut crate::model::table::Table| -> Result<Vec<usize>, String> {
+            let cell_map: Vec<usize> = match plan.axis {
+                CellSizeAxis::Width => {
+                    let updates: Vec<CellResizeUpdate> = plan
+                        .touched
+                        .before
+                        .iter()
+                        .map(|&cell_idx| (cell_idx, delta))
+                        .chain(
+                            plan.touched
+                                .after
+                                .iter()
+                                .map(|&cell_idx| (cell_idx, -delta)),
+                        )
+                        .map(|(cell_idx, width_delta)| CellResizeUpdate {
+                            cell_idx,
+                            width_delta,
+                            height_delta: 0,
+                        })
+                        .collect();
+                    reflow = Self::apply_cell_resize_updates(table, &updates, &[]).0;
+                    let cells = table.cells.len();
+                    (0..cells).collect()
+                }
+                CellSizeAxis::Height => {
+                    let rows = &plan.rows;
+                    let mut edges: Vec<(i64, i64)> = table
+                        .cells
+                        .iter()
+                        .map(|c| {
+                            let (s, e) = (usize::from(c.row), usize::from(c.row + c.row_span));
+                            (rows[s], rows[e])
+                        })
+                        .collect();
+                    let mut resized = vec![false; edges.len()];
+                    for &i in &plan.touched.before {
+                        edges[i].1 += plan.delta;
+                        resized[i] = true;
+                    }
+                    for &i in &plan.touched.after {
+                        edges[i].0 += plan.delta;
+                        resized[i] = true;
+                    }
+                    table.regrid_rows_from_heights(&edges, &resized, rows)?
+                }
+            };
+            Ok(cell_map)
+        };
+        let cell_map = if self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
+            self.edit_painted_table_by_path(
+                section_idx,
+                parent_para_idx,
+                path,
+                super::table_path_ops::Reflow::All,
+                edit,
+            )?
+        } else {
+            let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+            let map = edit(table).map_err(HwpError::RenderError)?;
+            if !reflow.is_empty() {
                 if let [(control_idx, _, _)] = *path {
                     self.reflow_table_cell_paragraphs(
                         section_idx,
@@ -3795,31 +3835,8 @@ impl DocumentCore {
                 } else {
                     self.reflow_cells_by_path(section_idx, parent_para_idx, path, &reflow);
                 }
-                (0..cells).collect()
             }
-            CellSizeAxis::Height => {
-                let rows = &plan.rows;
-                let mut edges: Vec<(i64, i64)> = table
-                    .cells
-                    .iter()
-                    .map(|c| {
-                        let (s, e) = (usize::from(c.row), usize::from(c.row + c.row_span));
-                        (rows[s], rows[e])
-                    })
-                    .collect();
-                let mut resized = vec![false; edges.len()];
-                for &i in &plan.touched.before {
-                    edges[i].1 += plan.delta;
-                    resized[i] = true;
-                }
-                for &i in &plan.touched.after {
-                    edges[i].0 += plan.delta;
-                    resized[i] = true;
-                }
-                table
-                    .regrid_rows_from_heights(&edges, &resized, rows)
-                    .map_err(HwpError::RenderError)?
-            }
+            map
         };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let cell_map: Vec<String> = cell_map.iter().map(usize::to_string).collect();
@@ -4078,7 +4095,7 @@ impl DocumentCore {
         Ok(self.table_properties_json(table, grown))
     }
 
-    fn table_properties_json(
+    pub(crate) fn table_properties_json(
         &self,
         table: &crate::model::table::Table,
         grown_height: Option<u32>,
@@ -4116,8 +4133,8 @@ impl DocumentCore {
                 crate::model::shape::CaptionVertAlign::Center => 1,
                 crate::model::shape::CaptionVertAlign::Bottom => 2,
             };
-            format!(",\"captionDirection\":{},\"captionVertAlign\":{},\"captionWidth\":{},\"captionSpacing\":{},\"hasCaption\":true",
-                dir, va, cap.width, cap.spacing)
+            format!(",\"captionDirection\":{},\"captionVertAlign\":{},\"captionWidth\":{},\"captionSpacing\":{},\"captionIncludeMargin\":{},\"hasCaption\":true",
+                dir, va, cap.width, cap.spacing, cap.include_margin)
         } else {
             ",\"hasCaption\":false".to_string()
         };
@@ -4176,6 +4193,11 @@ impl DocumentCore {
 
         // 하나의 셀처럼 적용한 범위. ID 0인 범위도 원래 주소 그대로 준다(겹침 확인용).
         let border_fills = &self.document.doc_info.border_fills;
+        let separate = table
+            .border_fill_id
+            .checked_sub(1)
+            .and_then(|i| border_fills.get(usize::from(i)))
+            .is_some_and(|bf| bf.break_cell_separate_line);
         let zones_json = serde_json::Value::Array(
             table
                 .zones
@@ -4196,7 +4218,8 @@ impl DocumentCore {
         )
         .to_string();
         format!(
-            "{{\"cellSpacing\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"pageBreak\":{},\"repeatHeader\":{},{},\"tableWidth\":{},\"tableHeight\":{},\"outerLeft\":{},\"outerRight\":{},\"outerTop\":{},\"outerBottom\":{}{},\"treatAsChar\":{},\"textWrap\":\"{}\",\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\"vertOffset\":{},\"horzOffset\":{},\"restrictInPage\":{},\"allowOverlap\":{},\"keepWithAnchor\":{},\"sizeProtect\":{},\"label\":{},\"cellZones\":{}}}",
+            "{{\"numberingType\":\"{:?}\",\"breakCellSeparateLine\":{separate},\"cellSpacing\":{},\"paddingLeft\":{},\"paddingRight\":{},\"paddingTop\":{},\"paddingBottom\":{},\"pageBreak\":{},\"repeatHeader\":{},{},\"tableWidth\":{},\"tableHeight\":{},\"outerLeft\":{},\"outerRight\":{},\"outerTop\":{},\"outerBottom\":{}{},\"treatAsChar\":{},\"textWrap\":\"{}\",\"vertRelTo\":\"{}\",\"vertAlign\":\"{}\",\"horzRelTo\":\"{}\",\"horzAlign\":\"{}\",\"vertOffset\":{},\"horzOffset\":{},\"restrictInPage\":{},\"allowOverlap\":{},\"keepWithAnchor\":{},\"sizeProtect\":{},\"label\":{},\"cellZones\":{}}}",
+            common.numbering_type,
             table.cell_spacing,
             table.padding.left, table.padding.right, table.padding.top, table.padding.bottom,
             pb, table.repeat_header,
@@ -4239,12 +4262,27 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         json: &str,
     ) -> Result<String, HwpError> {
-        use super::super::helpers::{json_bool, json_i16, json_i32, json_str, json_u32, json_u8};
+        use super::super::helpers::{
+            json_bool, json_color, json_i16, json_i32, json_object, json_str, json_u32, json_u8,
+        };
+        use crate::model::shape::ObjectNumberingType;
         self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         let Some(&(control_idx, _, _)) = path.last() else {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         };
 
+        let numbering = match json_str(json, "numberingType").as_deref() {
+            None => None,
+            Some("None") => Some(ObjectNumberingType::None),
+            Some("Picture") => Some(ObjectNumberingType::Picture),
+            Some("Table") => Some(ObjectNumberingType::Table),
+            Some("Equation") => Some(ObjectNumberingType::Equation),
+            _ => {
+                return Err(HwpError::RenderError(
+                    "표의 번호 종류를 확인해 주세요".into(),
+                ))
+            }
+        };
         let caption_style = self
             .document
             .doc_info
@@ -4285,6 +4323,13 @@ impl DocumentCore {
         }
         // [#7606] 넘긴 키가 바꾼 attr 비트. raw_ctrl_data FLAGS 에는 이 비트만 옮긴다.
         let mut touched_attr: u32 = 0;
+        if let Some(category) = numbering {
+            let mask = ObjectNumberingType::HWP5_ATTR_MASK;
+            table.common.numbering_type = category;
+            table.attr = (table.attr & !mask) | category.hwp5_attr_bits();
+            table.common.attr = table.attr;
+            touched_attr |= mask;
+        }
         if let Some(v) = json_bool(json, "treatAsChar") {
             if v {
                 table.attr |= 0x01;
@@ -4558,17 +4603,30 @@ impl DocumentCore {
 
         // 캡션 생성/수정
         let mut caption_created = false;
-        let mut caption_changed = false;
+        let mut caption_changed = table.caption.as_ref().is_some_and(|cap| cap.include_margin)
+            && (json_i16(json, "outerLeft").is_some() || json_i16(json, "outerRight").is_some());
         if let Some(has_cap) = json_bool(json, "hasCaption") {
             if has_cap && table.caption.is_none() {
                 let mut cap = crate::model::shape::Caption::default();
-                let an = crate::model::control::AutoNumber {
-                    number_type: crate::model::control::AutoNumberType::Table,
-                    ..Default::default()
+                use crate::model::control::{AutoNumber, AutoNumberType};
+                use crate::model::paragraph::Paragraph;
+                // 새 캡션만 개체의 번호 종류로 시작한다. 이미 입력한 캡션 글은 번호 종류를 바꿔도 둔다.
+                let label = match table.common.numbering_type {
+                    ObjectNumberingType::None => None,
+                    ObjectNumberingType::Picture => Some(("그림 ", AutoNumberType::Picture)),
+                    ObjectNumberingType::Table => Some(("표 ", AutoNumberType::Table)),
+                    ObjectNumberingType::Equation => Some(("수식 ", AutoNumberType::Equation)),
                 };
-                // 한컴 표 캡션은 AutoNumber 앞에 "표" 접두어를 함께 표시한다.
                 let mut cap_para =
-                    crate::model::paragraph::Paragraph::new_auto_number_caption("표 ", an);
+                    label.map_or_else(Paragraph::new_empty, |(prefix, number_type)| {
+                        Paragraph::new_auto_number_caption(
+                            prefix,
+                            AutoNumber {
+                                number_type,
+                                ..Default::default()
+                            },
+                        )
+                    });
                 cap_para.style_id = caption_style_id;
                 cap_para.para_shape_id = caption_para_shape_id;
                 cap_para.char_shapes = vec![crate::model::paragraph::CharShapeRef {
@@ -4608,6 +4666,10 @@ impl DocumentCore {
         }
         // 캡션 속성 수정
         if let Some(ref mut cap) = table.caption {
+            if let Some(v) = json_bool(json, "captionIncludeMargin") {
+                cap.include_margin = v;
+                caption_changed = true;
+            }
             if let Some(v) = json_u8(json, "captionDirection") {
                 cap.direction = match v {
                     0 => crate::model::shape::CaptionDirection::Left,
@@ -4653,38 +4715,31 @@ impl DocumentCore {
             }
         }
 
+        // 자동으로 나뉜 두 조각의 안쪽 경계는 표 BorderFill의 대각선 칸을 쓴다. 셀 테두리와 별개다.
+        let separate = json_bool(json, "breakCellSeparateLine");
+        let line = json_object(json, "breakLine");
+        if separate.is_some() || line.is_some() {
+            let id = self
+                .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
+                .border_fill_id;
+            let mut bf = self.cell_border_fill_or_default(id);
+            if let Some(value) = separate {
+                bf.break_cell_separate_line = value;
+            }
+            if let Some(line) = line {
+                bf.diagonal.diagonal_type =
+                    json_u8(&line, "type").unwrap_or(bf.diagonal.diagonal_type);
+                bf.diagonal.width = json_u8(&line, "width").unwrap_or(bf.diagonal.width);
+                bf.diagonal.color = json_color(&line, "color").unwrap_or(bf.diagonal.color);
+            }
+            let id = self.find_or_push_border_fill(bf);
+            self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
+                .border_fill_id = id;
+        }
         // 캡션 생성/수정/삭제 후에는 문서 전체 AutoNumber를 다시 배정한다.
         // 번호 종류를 가진 표는 캡션을 지워도 개체 순번을 계속 소유한다.
-        if caption_created || caption_changed {
-            crate::parser::assign_auto_numbers(&mut self.document);
-            let dpi = self.dpi;
-            let styles = self.styles.clone();
-            if let Ok(tbl) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
-            {
-                if let Some(ref mut cap) = tbl.caption {
-                    let available_width_hu = if matches!(
-                        cap.direction,
-                        crate::model::shape::CaptionDirection::Left
-                            | crate::model::shape::CaptionDirection::Right
-                    ) {
-                        cap.width
-                    } else {
-                        cap.max_width
-                    };
-                    let available_width_px =
-                        crate::renderer::hwpunit_to_px(available_width_hu as i32, dpi);
-                    // 표 캡션 상자 — 캡션은 자기 열이 없으므로 미스냅.
-                    crate::renderer::composer::reflow_line_segs(
-                        &mut cap.paragraphs[0],
-                        crate::renderer::composer::ParagraphBox::content_width_px(
-                            available_width_px,
-                            dpi,
-                        ),
-                        &styles,
-                        dpi,
-                    );
-                }
-            }
+        if caption_created || caption_changed || numbering.is_some() {
+            self.reflow_attached_caption(section_idx, parent_para_idx, path, true)?;
         }
 
         if path.len() > 1 {

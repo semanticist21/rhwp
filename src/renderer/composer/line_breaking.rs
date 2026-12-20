@@ -8408,7 +8408,7 @@ fn layout_picture_band_impl(
                 )
             }
             Control::Shape(shape) => crate::renderer::float_placement::resolve_shape_exclusion(
-                shape.common(),
+                shape,
                 column_horizontal.clone(),
                 host_paragraph_horizontal.clone(),
                 anchor_top,
@@ -8763,7 +8763,7 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             forced = true;
             continue;
         }
-        let overflows = filled > 0.0 && filled + advance > extent_px + 0.5;
+        let overflows = filled > 0.0 && filled + advance > extent_px + 1e-6;
         // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
         if ch == Some(' ') && !forced && overflows {
             continue;
@@ -8773,7 +8773,10 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             opened = if forced {
                 i
             } else {
-                cut(true).or_else(|| cut(false)).unwrap_or(i)
+                // 한컴 12.30은 금칙 부호만 이어져 나눌 자리가 없으면 끝 두 글자도 넘기되 한 글자는 남긴다.
+                cut(true)
+                    .or_else(|| cut(false))
+                    .unwrap_or_else(|| i.saturating_sub(2).max(opened + 1))
             };
             // 다음 열로 넘긴 어절의 앞 글자는 앞 열의 두께에서도 뺀다.
             let moved = &slots[opened..i];

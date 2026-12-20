@@ -1902,6 +1902,9 @@ pub struct ImageNode {
     pub original_size_hu: Option<(u32, u32)>,
     /// 그림 효과 (실사/그레이스케일/흑백/패턴)
     pub effect: ImageEffect,
+    /// 그림 반전은 색을 뒤집고 알파와 좌우 방향은 유지한다.
+    #[serde(skip)]
+    pub reverse: bool,
     /// 밝기 (-100 ~ +100)
     pub brightness: i8,
     /// 명암(대비) (-100 ~ +100)
@@ -2048,6 +2051,7 @@ impl ImageNode {
             transform: ShapeTransform::default(),
             crop: None,
             original_size_hu: None,
+            reverse: false,
             effect: ImageEffect::RealPic,
             brightness: 0,
             contrast: 0,

@@ -476,6 +476,9 @@ pub struct SectionDef {
     /// 줄 번호 (HWPX `visibility@showLineNumber`·`<hp:lineNumberShape>`). HWP5 구역 정의에서
     /// 자리를 확인하지 못해 HWPX 경로에서만 싣는다.
     pub line_number: LineNumberShape,
+    /// 구역의 프레젠테이션 설정. 별도 조판 부호를 더하지 않고 구역 정의의 자리를 쓴다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<Box<super::presentation::Presentation>>,
     /// CTRL_HEADER 데이터의 파싱된 필드 이후 추가 바이트 (라운드트립 보존용)
     pub raw_ctrl_extra: Vec<u8>,
     /// 추가 쪽 테두리/배경 (2번째, 3번째 등)

@@ -5751,7 +5751,7 @@ impl HwpDocument {
         self.has_meta_tags_native()
     }
 
-    /// 셀·글상자·머리말·꼬리말·각주·미주의 문단 `first`부터 `order_json`(원래 순번 배열) 차례로 다시 늘어놓는다.
+    /// 본문(빈 경로)·셀·글상자·머리말·꼬리말·각주·미주의 문단 `first`부터 `order_json`(원래 순번 배열) 차례로 다시 늘어놓는다.
     /// 경로의 마지막 항목이 그 문단 목록을 담은 컨테이너다. 문단을 통째로 옮겨 모양과 개체를 지킨다.
     #[wasm_bindgen(js_name = reorderParagraphsByPath)]
     pub fn reorder_paragraphs_by_path(
@@ -6597,17 +6597,31 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 경로가 가리키는 셀·글상자·캡션의 안쪽 글 폭(HWPUNIT)을 읽는다.
+    #[wasm_bindgen(js_name = getCellTextWidthByPath)]
+    pub fn get_cell_text_width_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+    ) -> Result<i32, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.cell_text_width_by_path(section_idx as usize, parent_para_idx as usize, &path)
+            .map_err(|e| e.into())
+    }
+
     /// [#8262] 표 칸 안 문단에 표를 만든다 — 셀 경로라 깊이에 상관없다.
     ///
     /// `cell_path_json`: 다른 by-path API 와 같은 `[{controlIndex, cellIndex, cellParaIndex}, ...]`.
     /// 마지막 마디의 `cellParaIndex` 가 캐럿이 있는 칸 문단, `char_offset` 은 그 문단의 캐럿 offset.
     ///
     /// options JSON: `{ rowCount, colCount, colWidths?: [u32, ...], rowHeights?: [u32, ...],
-    ///                 treatAsChar?: bool }` — `treatAsChar` 기본값은 참(글자처럼 취급)이다.
+    ///                 treatAsChar?: bool, inPlace?: bool }` — `treatAsChar` 기본값은 참(글자처럼 취급)이다.
     /// 거짓이면 한/글 12.30처럼 자리 차지 표를 만든다. 경로의 첫 마디가 머리말·꼬리말
     /// (`{controlIndex: 머리말 컨트롤, cellIndex: 0, cellParaIndex: 머리말 문단}`)이면 그 문단에 만든다.
     ///
-    /// 반환: `{"ok":true,"cellParaIdx":N,"controlIdx":0,"cellPath":[..안쪽 표 첫 칸까지]}`
+    /// `inPlace`는 떠 있는 표를 문단을 나누지 않고 기존 문단에 붙인다.
+    /// 반환: `{"ok":true,"cellParaIdx":N,"controlIdx":N,"cellPath":[..안쪽 표 첫 칸까지]}`
     #[wasm_bindgen(js_name = createTableInCellByPath)]
     pub fn create_table_in_cell_by_path(
         &mut self,
@@ -6640,7 +6654,7 @@ impl HwpDocument {
         let col_widths = hu_list("colWidths");
         let row_heights = hu_list("rowHeights");
 
-        self.create_table_in_cell_by_path_native(
+        self.create_table_in_cell_by_path_placed(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -6650,6 +6664,10 @@ impl HwpDocument {
             col_widths.as_deref(),
             row_heights.as_deref(),
             treat_as_char,
+            options
+                .get("inPlace")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         )
         .map_err(|e| e.into())
     }
@@ -7681,6 +7699,18 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         self.render_equation_preview_native(script, font_size_hwpunit, color)
             .map_err(|e| e.into())
+    }
+
+    /// 선택한 수식 글꼴로 편집기용 SVG를 만든다. 문서에는 넣지 않는다.
+    #[wasm_bindgen(js_name = renderEquationPreviewWithFont)]
+    pub fn render_equation_preview_with_font(
+        &self,
+        script: &str,
+        font_size_hwpunit: u32,
+        color: u32,
+        font_name: &str,
+    ) -> String {
+        self.render_equation_preview_with_font_native(script, font_size_hwpunit, color, font_name)
     }
 
     /// JSON에서 polygonPoints 배열 파싱
@@ -9221,13 +9251,15 @@ impl HwpDocument {
     /// 문서의 메모를 문서 순서대로 반환한다.
     ///
     /// 반환: `[{id,index,parentId,author,date,text,place,sectionIndex,paraIndex,
-    /// startCharIdx,endCharIdx,path,page,editable,readOnlyReason}]`. parentId는 댓글의 부모 메모 번호다.
+    /// endParaIndex,startCharIdx,endCharIdx,startLogical,endLogical,path,page,editable,readOnlyReason}]`.
+    /// endParaIndex는 본문이나 안쪽 칸의 끝 문단, startLogical과 endLogical은 개체를 한 칸씩 센 자리다.
     #[wasm_bindgen(js_name = getMemoList)]
     pub fn get_memo_list(&self) -> String {
         self.get_memo_list_json()
     }
 
-    /// 한 문단의 범위에 메모를 넣는다. `json` = `{author,text}`.
+    /// 본문 범위에 메모를 넣는다. `json` = `{author,text,endParaIndex?,logical?}`.
+    /// 끝 문단은 기본으로 시작 문단과 같다. logical이 true면 개체도 한 칸씩 센 캐럿 좌표를 받는다.
     ///
     /// 반환: `{"ok":true,"id":N,"index":N}`. 실패는 `{ok:false,code,message}`.
     #[wasm_bindgen(js_name = insertMemo)]
@@ -9250,7 +9282,7 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&e.to_json()))
     }
 
-    /// 표 칸·글상자 안의 범위에 메모를 넣는다.
+    /// 표 칸·글상자 안의 범위에 메모를 넣는다. `json`은 insertMemo와 같고 끝 문단은 칸 안 번호다.
     ///
     /// `path_json` = `[{"controlIndex":N,"cellIndex":N,"cellParaIndex":N}, …]`.
     #[wasm_bindgen(js_name = insertMemoByPath)]
@@ -9845,41 +9877,9 @@ impl HwpDocument {
     /// 반환: JSON `{"ok":true,"guide":"안내문","memo":"메모","name":"이름","editable":true}`
     #[wasm_bindgen(js_name = getClickHereProps)]
     pub fn get_click_here_props(&self, field_id: u32) -> String {
-        use crate::model::control::{Control, FieldType};
-        // 문서 전체에서 fieldId로 필드 찾기
-        for sec in &self.document.sections {
-            for para in &sec.paragraphs {
-                for ctrl in &para.controls {
-                    if let Control::Field(f) = ctrl {
-                        if f.field_id == field_id && f.field_type == FieldType::ClickHere {
-                            return self.format_click_here_props(f);
-                        }
-                    }
-                }
-                // 표/글상자 내부도 탐색
-                for ctrl in &para.controls {
-                    let paras: Vec<&crate::model::paragraph::Paragraph> = match ctrl {
-                        Control::Table(t) => t.cells.iter().flat_map(|c| &c.paragraphs).collect(),
-                        Control::Shape(s) => s
-                            .drawing()
-                            .and_then(|d| d.text_box.as_ref())
-                            .map(|tb| tb.paragraphs.iter().collect())
-                            .unwrap_or_default(),
-                        _ => Vec::new(),
-                    };
-                    for p in paras {
-                        for c in &p.controls {
-                            if let Control::Field(f) = c {
-                                if f.field_id == field_id && f.field_type == FieldType::ClickHere {
-                                    return self.format_click_here_props(f);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        r#"{"ok":false}"#.to_string()
+        self.click_here_target(field_id)
+            .map(|target| self.format_click_here_props(target.field))
+            .unwrap_or_else(|| r#"{"ok":false}"#.to_string())
     }
 
     /// ClickHere 필드 속성을 JSON으로 포맷한다.
@@ -10022,47 +10022,21 @@ impl HwpDocument {
             false
         }
 
-        for sec in &mut self.document.sections {
-            sec.raw_stream = None;
-            for para in &mut sec.paragraphs {
-                if update_field_in_para(para, field_id, guide, memo, new_props_bit, name) {
-                    self.invalidate_page_tree_cache();
-                    return r#"{"ok":true}"#.to_string();
-                }
-                // 표/글상자 내부
-                for ctrl in &mut para.controls {
-                    let found = match ctrl {
-                        Control::Table(t) => t.cells.iter_mut().any(|c| {
-                            c.paragraphs.iter_mut().any(|p| {
-                                update_field_in_para(p, field_id, guide, memo, new_props_bit, name)
-                            })
-                        }),
-                        Control::Shape(s) => {
-                            if let Some(tb) = s.drawing_mut().and_then(|d| d.text_box.as_mut()) {
-                                tb.paragraphs.iter_mut().any(|p| {
-                                    update_field_in_para(
-                                        p,
-                                        field_id,
-                                        guide,
-                                        memo,
-                                        new_props_bit,
-                                        name,
-                                    )
-                                })
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    };
-                    if found {
-                        self.invalidate_page_tree_cache();
-                        return r#"{"ok":true}"#.to_string();
-                    }
-                }
-            }
+        let Some(target) = self.click_here_target(field_id) else {
+            return r#"{"ok":false}"#.to_string();
+        };
+        let (section, para, path) = (target.section, target.para, target.path);
+        let Ok(paragraph) = self.field_path_paragraph_mut(section, para, &path) else {
+            return r#"{"ok":false}"#.to_string();
+        };
+        if !update_field_in_para(paragraph, field_id, guide, memo, new_props_bit, name) {
+            return r#"{"ok":false}"#.to_string();
         }
-        r#"{"ok":false}"#.to_string()
+        self.document.sections[section].raw_stream = None;
+        // 바탕쪽 경로의 변경도 HWP 저장이 읽는 구역 정의에 옮긴다.
+        self.mark_section_dirty(section);
+        self.invalidate_page_tree_cache();
+        r#"{"ok":true}"#.to_string()
     }
 
     /// 커서 좌표(list/para/pos)로 글자 서식을 건다 — 웹한글컨트롤 `Run("CharShape*")`.
@@ -12641,7 +12615,7 @@ impl HwpDocument {
 
     /// 문서에 정의된 문단 번호(Numbering) 목록을 조회한다.
     ///
-    /// 반환값: JSON 배열 [{ id, levelFormats: [...] }, ...]
+    /// 앞 구역에 이어 매길 때도 1수준의 시작 번호는 번호 정의의 시작 값(0)과 따로 둔다.
     /// id는 1-based (ParaShape.numbering_id와 동일)
     #[wasm_bindgen(js_name = getNumberingList)]
     pub fn get_numbering_list(&self) -> String {
@@ -12654,10 +12628,11 @@ impl HwpDocument {
                 .map(|f| format!("\"{}\"", json_escape(f)))
                 .collect();
             items.push(format!(
-                "{{\"id\":{},\"levelFormats\":[{}],\"startNumber\":{}}}",
+                "{{\"id\":{},\"levelFormats\":[{}],\"startNumber\":{},\"firstLevelStart\":{}}}",
                 i + 1,
                 formats.join(","),
-                n.start_number
+                n.start_number,
+                n.level_start_numbers[0]
             ));
         }
         format!("[{}]", items.join(","))
@@ -14130,6 +14105,35 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 한 구역에서 함께 고른 개체를 문서 순서의 [문단, 개체] 배열로 복사한다.
+    #[wasm_bindgen(js_name = copyControls)]
+    pub fn copy_controls(
+        &mut self,
+        section_idx: u32,
+        targets_json: &str,
+    ) -> Result<String, JsValue> {
+        let targets: Vec<(usize, usize)> = serde_json::from_str(targets_json)
+            .map_err(|e| JsValue::from_str(&format!("개체 목록을 확인해 주세요: {e}")))?;
+        self.copy_controls_native(section_idx as usize, &targets)
+            .map_err(|e| e.into())
+    }
+
+    /// 한꺼번에 복사한 개체를 캐럿 문단의 논리 자리에 붙인다.
+    #[wasm_bindgen(js_name = pasteControlsInPlace)]
+    pub fn paste_controls_in_place(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+        logical: u32,
+    ) -> Result<String, JsValue> {
+        self.paste_controls_in_place_native(
+            section_idx as usize,
+            para_idx as usize,
+            logical as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 내부 클립보드에 컨트롤(표/그림/도형)이 포함되어 있는지 확인한다.
     #[wasm_bindgen(js_name = clipboardHasControl)]
     pub fn clipboard_has_control(&self) -> bool {
@@ -15160,6 +15164,23 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 글자처럼 취급한 개체도 한 칸씩 세는 캐럿에 책갈피를 넣는다.
+    #[wasm_bindgen(js_name = addBookmarkAtLogical)]
+    pub fn add_bookmark_at_logical(
+        &mut self,
+        place_json: &str,
+        logical_offset: u32,
+        name: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .add_bookmark_at_logical_native(
+                &crate::document_core::queries::parse_bookmark_place(place_json)?,
+                logical_offset as usize,
+                name,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// 주소 문단의 `start`부터 같은 문단 목록 `end_para` 문단의 `end`까지를 교정 부호로 감싼다.
     /// 다른 필드와 엇갈리면 넣지 않고 `{"ok":false}`, 넣으면 `{"ok":true,"order":n}`이다.
     /// 나눔표(`SPLIT`)의 명령은 짝 부호의 `order`로 끝난다.
@@ -15202,6 +15223,27 @@ impl HwpDocument {
     ) -> Result<String, JsValue> {
         self.core
             .add_block_bookmark_native(
+                &crate::document_core::queries::parse_bookmark_place(place_json)?,
+                start as usize,
+                end_para as usize,
+                end as usize,
+                name,
+            )
+            .map_err(|e| e.into())
+    }
+
+    /// 문장 안의 개체를 한 자리씩 포함한 범위에 블록 책갈피를 넣는다.
+    #[wasm_bindgen(js_name = addBlockBookmarkLogical)]
+    pub fn add_block_bookmark_logical(
+        &mut self,
+        place_json: &str,
+        start: u32,
+        end_para: u32,
+        end: u32,
+        name: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .add_block_bookmark_logical_native(
                 &crate::document_core::queries::parse_bookmark_place(place_json)?,
                 start as usize,
                 end_para as usize,

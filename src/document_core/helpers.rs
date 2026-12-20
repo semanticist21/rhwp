@@ -445,6 +445,7 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
         mods.underline_type = Some(match v.as_str() {
             "Bottom" => UnderlineType::Bottom,
             "Top" => UnderlineType::Top,
+            "Center" => UnderlineType::Center,
             _ => UnderlineType::None,
         });
     }
@@ -1537,6 +1538,11 @@ pub(crate) fn html_to_plain_text(html: &str) -> String {
 /// 첫 여는 태그에서 이름이 일치하는 따옴표 속성의 값을 읽는다.
 /// 다른 속성의 이름·값 안을 검색하지 않으며, 기존 따옴표 값 지원 범위를 유지한다.
 pub(crate) fn html_quoted_attribute<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    html_attribute(tag, attr, true)
+}
+
+/// 클립보드의 일반 HTML은 따옴표 없는 속성도 허용한다. 앱 전용 값은 따옴표를 요구한다.
+pub(crate) fn html_attribute<'a>(tag: &'a str, attr: &str, quoted_only: bool) -> Option<&'a str> {
     let bytes = tag.as_bytes();
     let mut pos = 0;
     while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
@@ -1594,7 +1600,7 @@ pub(crate) fn html_quoted_attribute<'a>(tag: &'a str, attr: &str) -> Option<&'a 
                 return Some(&tag[value_start..value_end]);
             }
         } else {
-            // 따옴표 없는 값도 한 속성으로 건너뛰어 뒤의 유효한 속성을 읽는다.
+            let value_start = pos;
             while bytes
                 .get(pos)
                 .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'>')
@@ -1602,7 +1608,7 @@ pub(crate) fn html_quoted_attribute<'a>(tag: &'a str, attr: &str) -> Option<&'a 
                 pos += 1;
             }
             if name_matches {
-                return None;
+                return (!quoted_only && value_start < pos).then(|| &tag[value_start..pos]);
             }
         }
     }
@@ -1920,7 +1926,7 @@ pub(crate) fn border_fills_equal(
     a: &crate::model::style::BorderFill,
     b: &crate::model::style::BorderFill,
 ) -> bool {
-    if a.attr != b.attr {
+    if a.attr != b.attr || a.break_cell_separate_line != b.break_cell_separate_line {
         return false;
     }
     if a.center_line != b.center_line {

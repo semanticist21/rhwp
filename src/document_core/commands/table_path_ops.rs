@@ -18,9 +18,6 @@ use crate::model::table::Table;
 
 type CellPath = [(usize, usize, usize)];
 
-/// 개체로 그린 칸 테두리가 있는 안쪽 표를 나누거나 붙일 때의 거절 문구(devel #9146).
-pub(super) const DRAWN_BORDERS: &str = "칸 테두리를 개체로 그린 안쪽 표는 아직 고칠 수 없습니다";
-
 /// 칸을 옮기는 편집(합치기·나누기) 뒤 어느 칸을 다시 짤지.
 #[derive(Clone, Copy)]
 pub(super) enum Reflow {
@@ -234,9 +231,6 @@ impl DocumentCore {
                 delta,
             );
         }
-        if self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
-            return Err(HwpError::refusal(DRAWN_BORDERS));
-        }
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
         let rows = match axis {
             crate::model::table::CellSizeAxis::Width => Vec::new(),
@@ -344,6 +338,31 @@ impl DocumentCore {
             .filter_map(outside_binding)
             .any(|v| v.0 == table.common.instance_id);
         Ok(inside || outside)
+    }
+
+    /// 줄을 그대로 옮길 때 칸의 폭·높이와 안 여백은 바뀌지 않는다. 표 밖에 따로 그린 선은
+    /// 원래 표와 쪽 좌표에 매여 있어 줄과 함께 옮길 수 없다.
+    fn check_nested_row_paint(
+        &self,
+        si: usize,
+        pi: usize,
+        path: &CellPath,
+    ) -> Result<bool, HwpError> {
+        let painted = self.check_nested_border_paint(si, pi, path, None)?;
+        let table = self.resolve_table_by_path(si, pi, path)?;
+        let parent = self.resolve_paragraph_by_path(si, pi, &path[..path.len() - 1])?;
+        if parent
+            .controls
+            .iter()
+            .filter_map(PaintRef::from_control)
+            .filter_map(outside_binding)
+            .any(|v| v.0 == table.common.instance_id)
+        {
+            return Err(HwpError::RenderError(
+                "표 밖에 그린 테두리 그림을 줄과 함께 옮길 수 없습니다".into(),
+            ));
+        }
+        Ok(painted)
     }
 
     // 중첩 표에서 소유 관계를 증명할 수 없는 테두리 조각은 편집 전에 거절한다.
@@ -1204,8 +1223,7 @@ impl DocumentCore {
     /// 경로의 표(칸 안의 표·머리말/꼬리말 표)를 `at_row` 줄에서 둘로 나눈다(`splitTable`의 경로판).
     /// 뒤 표는 표를 담은 칸 문단 목록에서 빈 문단 하나 건너 새 문단에 놓인다. 깊이 1이면 평면 API다.
     /// devel #9146처럼 앞·뒤 표 높이(sz)는 편집 전 높이에 각 표의 행 내용 높이가 달라진 만큼을
-    /// 더하고, 그 칸을 품은 표들의 높이를 안쪽에서 바깥쪽으로 맞춘다. 개체로 그린 칸 테두리가 있는
-    /// 표는 거절한다.
+    /// 더하고, 그 칸을 품은 표들의 높이를 안쪽에서 바깥쪽으로 맞춘다. 칸에 붙은 테두리 그림도 칸과 함께 옮긴다.
     /// 반환: `{"ok":true,"frontRows":..,"backCellParaIdx":..,"backParaIdx":..}` — 경로판의 두 번호는
     /// 같은 값으로, 뒤 표가 든 칸 문단 번호다(`backParaIdx`는 앱이 읽는 이름이다).
     pub fn split_table_by_path_native(
@@ -1221,9 +1239,7 @@ impl DocumentCore {
         if path.len() == 1 {
             return self.split_table_native(section_idx, parent_para_idx, control_idx, at_row);
         }
-        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
-            return Err(HwpError::refusal(DRAWN_BORDERS));
-        }
+        self.check_nested_row_paint(section_idx, parent_para_idx, path)?;
         let depth = path.len() - 1;
         let container = &path[..depth];
         let host = container[depth - 1].2;
@@ -1286,7 +1302,7 @@ impl DocumentCore {
     /// 경로의 표에 같은 칸 문단 목록의 다음 표를 이어 붙인다(`mergeTableWithNext`의 경로판).
     /// 사이 내용 규칙은 본문과 같다. 깊이 1이면 평면 API다. devel #9146처럼 붙인 표 높이(sz)는 앞
     /// 표 높이에 행 내용이 늘어난 만큼을 더하고 그 칸을 품은 표들을 맞추며, 앞·뒤 표 어느 쪽이든
-    /// 개체로 그린 칸 테두리가 있으면 거절한다. 반환: `{"ok":true,"rowCount":..}`.
+    /// 칸에 붙은 테두리 그림은 칸과 함께 옮긴다. 반환: `{"ok":true,"rowCount":..}`.
     pub fn merge_table_with_next_by_path_native(
         &mut self,
         section_idx: usize,
@@ -1299,9 +1315,7 @@ impl DocumentCore {
         if path.len() == 1 {
             return self.merge_table_with_next_native(section_idx, parent_para_idx, control_idx);
         }
-        if self.check_nested_border_paint(section_idx, parent_para_idx, path, None)? {
-            return Err(HwpError::refusal(DRAWN_BORDERS));
-        }
+        self.check_nested_row_paint(section_idx, parent_para_idx, path)?;
         let depth = path.len() - 1;
         let container = &path[..depth];
         let host = container[depth - 1].2;
@@ -1317,8 +1331,12 @@ impl DocumentCore {
         let mut back_path = path.to_vec();
         back_path[depth - 1].2 = back_para;
         back_path[depth] = (back_ctrl, 0, 0);
-        if self.check_nested_border_paint(section_idx, parent_para_idx, &back_path, None)? {
-            return Err(HwpError::refusal(DRAWN_BORDERS));
+        if self.check_nested_row_paint(section_idx, parent_para_idx, &back_path)?
+            && front.common.instance_id == 0
+        {
+            return Err(HwpError::RenderError(
+                "앞 표의 테두리 그림 소유 정보를 확인할 수 없습니다".into(),
+            ));
         }
         if u32::from(front_rows) + u32::from(back_rows.max(back_max_row)) > u32::from(u16::MAX) {
             return Err(HwpError::refusal(
@@ -1399,7 +1417,31 @@ impl DocumentCore {
             );
         }
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        let prior = (delta_v != 0
+            && crate::renderer::float_placement::is_para_topbottom_float(&table.common))
+        .then(|| table.common.clone());
         super::table_ops::shift_table_offset(table, delta_h, delta_v);
+        if let Some(prior) = prior {
+            // 한컴이 이 표 아래로 민 글줄만 원점으로 돌려 새 위치에서 다시 조판한다.
+            // 가로 이동이나 원래 문단 간격에는 손대지 않는다.
+            let container = &path[..path.len() - 1];
+            let index = container[container.len() - 1].2;
+            let paragraphs =
+                self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, container)?;
+            let old_origin =
+                crate::renderer::float_placement::stored_cell_table_pushed_line_origin_hu(
+                    paragraphs, index, &prior,
+                );
+            if let Some(top) = old_origin {
+                let para = &mut paragraphs[index];
+                if crate::renderer::float_placement::para_has_non_whitespace_text(para) {
+                    let advance = para.line_segs[0].vertical_pos.saturating_sub(top);
+                    for line in &mut para.line_segs {
+                        line.vertical_pos = line.vertical_pos.saturating_sub(advance);
+                    }
+                }
+            }
+        }
         self.document.sections[section_idx].raw_stream = None;
         self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &[]);
         self.table_path_event(section_idx, parent_para_idx, path);

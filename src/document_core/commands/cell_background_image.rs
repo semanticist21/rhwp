@@ -162,9 +162,8 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         cell_idx: usize,
     ) -> Result<u16, HwpError> {
-        if path.len() > 1 && self.has_drawn_table_borders(section_idx, parent_para_idx, path)? {
-            return Err(HwpError::refusal(super::table_path_ops::DRAWN_BORDERS));
-        }
+        // 배경만 바꾸므로 칸의 치수와 테두리 그림의 자리는 그대로다.
+        self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         self.resolve_table_by_path(section_idx, parent_para_idx, path)?
             .cells
             .get(cell_idx)
@@ -186,7 +185,7 @@ impl DocumentCore {
     }
 
     /// 칸의 `BorderFill` 복제. 칸에 없으면 테두리·채우기 없는 정의다.
-    fn cell_border_fill_or_default(&self, border_fill_id: u16) -> BorderFill {
+    pub(super) fn cell_border_fill_or_default(&self, border_fill_id: u16) -> BorderFill {
         let mut bf = usize::from(border_fill_id)
             .checked_sub(1)
             .and_then(|index| self.document.doc_info.border_fills.get(index))
@@ -207,7 +206,7 @@ impl DocumentCore {
     }
 
     /// 같은 `BorderFill`이 있으면 그 id, 없으면 끝에 덧붙인 id(1부터).
-    fn find_or_push_border_fill(&mut self, bf: BorderFill) -> u16 {
+    pub(super) fn find_or_push_border_fill(&mut self, bf: BorderFill) -> u16 {
         let border_fills = &mut self.document.doc_info.border_fills;
         if let Some(index) = border_fills
             .iter()

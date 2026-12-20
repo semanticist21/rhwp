@@ -827,6 +827,8 @@ pub struct FieldRange {
 /// 이를 기록해 직렬화기가 `<hp:fieldEnd>` 를 같은 위치에 복원한다 (Task #1556).
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct OrphanFieldEnd {
+    /// 끝 문단의 FIELD_END 앞에 있는 컨트롤 수. 같은 글자 자리에서도 개체 앞뒤를 가린다.
+    pub control_count: usize,
     /// text 문자열 내 위치 (이 인덱스 직전에 8유닛 fieldEnd 슬롯이 놓인다).
     /// 텍스트 끝이면 `text.chars().count()`.
     pub char_idx: usize,
@@ -843,6 +845,54 @@ pub struct OrphanFieldEnd {
     /// distinct 8-unit memo end marker whose sixth unit is this number; 0 means
     /// the field is not a memo.
     pub memo_index: u32,
+}
+
+impl FieldRange {
+    /// 글자 길이가 0이어도 개체를 품고 있으면 기준 블록이 남아 있다.
+    pub(crate) fn contains_inline(&self, controls: &[Control]) -> bool {
+        self.last_inline(controls).is_some()
+    }
+
+    /// 그림과 필드 끝 사이에 점 책갈피 같은 조판 부호가 있어도 마지막 그림까지 포함한다.
+    fn last_inline(&self, controls: &[Control]) -> Option<usize> {
+        let start = self.control_idx + 1;
+        let slots = controls.get(start..start.checked_add(self.inner_slot_count)?)?;
+        slots
+            .iter()
+            .rposition(Control::is_logical_inline)
+            .map(|i| start + i)
+    }
+
+    /// 마지막 글자 다음에 이 필드가 품은 개체가 남으면 그 개체 뒤에서 닫는다.
+    pub(crate) fn pending_inline_end(&self, para: &Paragraph, next: usize) -> bool {
+        matches!(para.controls.get(self.control_idx), Some(Control::Field(field))
+            if field.is_memo() || field.field_type == FieldType::Bookmark)
+            && self
+                .last_inline(&para.controls)
+                .is_some_and(|last| last >= next)
+    }
+}
+
+impl OrphanFieldEnd {
+    /// 같은 문자 앞의 표나 조판 부호도 원본에서 종료 표식보다 먼저 나왔다면 순서를 지킨다.
+    pub(crate) fn pending_control_end(&self, para: &Paragraph, next: usize) -> bool {
+        next < self.control_count && self.control_count <= para.controls.len()
+    }
+
+    /// 나눌 수 있는 다단락 필드가 품은 마지막 인라인 개체를 찾는다.
+    fn last_inline(&self, controls: &[Control]) -> Option<usize> {
+        use crate::parser::tags;
+        if !matches!(
+            self.begin_ctrl_id,
+            tags::FIELD_MEMO | tags::FIELD_PROOFREADING_CHANGE | tags::FIELD_BOOKMARK
+        ) {
+            return None;
+        }
+        controls
+            .get(..self.control_count)?
+            .iter()
+            .rposition(Control::is_logical_inline)
+    }
 }
 
 impl Paragraph {
@@ -1337,6 +1387,28 @@ impl Paragraph {
             }
     }
 
+    /// 컨트롤 하나를 넣을 때 그 뒤의 필드 시작 번호와 그 자리를 품은 필드의 안쪽 슬롯 수를 민다.
+    pub(crate) fn shift_field_controls_for_insert(
+        &mut self,
+        control_idx: usize,
+        char_offset: usize,
+    ) {
+        for range in &mut self.field_ranges {
+            if range.control_idx >= control_idx {
+                range.control_idx += 1;
+            } else if char_offset < range.end_char_idx
+                || control_idx <= range.control_idx.saturating_add(range.inner_slot_count)
+            {
+                range.inner_slot_count += 1;
+            }
+        }
+        for end in &mut self.orphan_field_ends {
+            if char_offset < end.char_idx || control_idx < end.control_count {
+                end.control_count += 1;
+            }
+        }
+    }
+
     /// char_offset 위치에 텍스트를 삽입한다.
     /// 인라인 컨트롤(각주/미주/수식/새 번호 등, 8 code unit)을 char_offset 위치에 삽입할 때
     /// 문단 메타데이터를 일괄 시프트한다.
@@ -1365,11 +1437,7 @@ impl Paragraph {
         control_idx: usize,
         char_offset: usize,
     ) {
-        for range in &mut self.field_ranges {
-            if range.control_idx >= control_idx {
-                range.control_idx += 1;
-            }
-        }
+        self.shift_field_controls_for_insert(control_idx, char_offset);
         // FIELD_END는 controls[] 밖의 8유닛이다. 짝이 있는 누름틀 문단에 컨트롤 수만
         // 대입하면 실제 삽입점보다 앞을 가리켜 앞선 줄까지 민다. 이 경우 기존 경로를 유지한다.
         if self.text.is_empty() && self.char_offsets.is_empty() && self.field_ranges.is_empty() {
@@ -1627,8 +1695,13 @@ impl Paragraph {
             .iter()
             .filter(|mark| mark.char_idx == 0)
             .count();
+        let orphan_ends = self
+            .orphan_field_ends
+            .iter()
+            .filter(|end| end.char_idx == 0)
+            .count();
         self.reserve_leading_extended_control_slots(
-            moved_controls + empty_field_ends + title_marks,
+            moved_controls + empty_field_ends + orphan_ends + title_marks,
         );
     }
 
@@ -1778,15 +1851,15 @@ impl Paragraph {
         if index >= self.orphan_field_ends.len() {
             return;
         }
+        // 같은 글자 자리라도 개체나 다른 댓글의 앞뒤에 따라 글자 모양 경계가 다르다.
+        let slot =
+            crate::serializer::body_text::field_stream_ends(self)[self.field_ranges.len() + index];
         let char_idx = self.orphan_field_ends.remove(index).char_idx;
-        self.remove_leading_gap_slot(char_idx);
-    }
-
-    /// `char_idx` 글자 앞 갭의 첫 8유닛을 걷어낸다. 글자 끝 갭(`char_idx` 가 글자 수)도 받는다.
-    ///
-    /// 고아 필드 끝·제목 차례 표시처럼 컨트롤 목록에 없는 표지에 쓴다. 갭 안의 차례는 축에
-    /// 영향이 없으므로 갭의 첫 슬롯을 걷는다.
-    fn remove_leading_gap_slot(&mut self, char_idx: usize) {
+        if slot.is_some() {
+            self.remove_auxiliary_stream_slot(slot);
+            return;
+        }
+        // 짝을 모르는 끝 표지는 저장기가 쓰지 않으므로 글자 앞 갭에서 걷는다.
         let gap_start = match char_idx.checked_sub(1) {
             Some(prev) => self.char_offsets.get(prev).map(|offset| {
                 offset + self.text.chars().nth(prev).map_or(1, Self::char_stream_len)
@@ -1890,12 +1963,34 @@ impl Paragraph {
         if control_idx < self.ctrl_data_records.len() {
             self.ctrl_data_records.remove(control_idx);
         }
+        let mut collapsed_memos = Vec::new();
         for range in &mut self.field_ranges {
             if range.control_idx > control_idx {
                 range.control_idx -= 1;
+            } else if range.control_idx < control_idx
+                && control_idx <= range.control_idx.saturating_add(range.inner_slot_count)
+            {
+                range.inner_slot_count -= 1;
+                if removed.is_logical_inline()
+                    && range.start_char_idx == range.end_char_idx
+                    && is_memo_control(self.controls.get(range.control_idx))
+                    && !range.contains_inline(&self.controls)
+                {
+                    collapsed_memos.push(range.control_idx);
+                }
+            }
+        }
+        for end in &mut self.orphan_field_ends {
+            if end.control_count > control_idx {
+                end.control_count -= 1;
             }
         }
         self.char_count = self.char_count.saturating_sub(CTRL_CHAR_CODE_UNITS);
+        // 그림만 고른 메모와 댓글은 마지막 그림이 사라질 때 함께 걷는다. 원래 빈 메모는 남긴다.
+        collapsed_memos.sort_unstable();
+        for index in collapsed_memos.into_iter().rev() {
+            self.unwrap_field_control(index);
+        }
         self.control_mask =
             Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
         self.forget_para_text_if_emptied();
@@ -1906,15 +2001,24 @@ impl Paragraph {
     /// 문단 메타데이터를 당긴다.
     /// `merge_same_position_shapes` 면 같은 자리로 모인 글자모양을 하나로 합친다(편집 경로).
     fn remove_stream_slot(&mut self, slot_start: u32, merge_same_position_shapes: bool) {
-        let slot_end = slot_start + CTRL_CHAR_CODE_UNITS;
+        self.remove_stream_units(slot_start, CTRL_CHAR_CODE_UNITS, merge_same_position_shapes);
+    }
+
+    fn remove_stream_units(
+        &mut self,
+        slot_start: u32,
+        units: u32,
+        merge_same_position_shapes: bool,
+    ) {
+        let slot_end = slot_start + units;
         for offset in &mut self.char_offsets {
             if *offset >= slot_end {
-                *offset -= CTRL_CHAR_CODE_UNITS;
+                *offset -= units;
             }
         }
         let pull = |pos: &mut u32| {
             if *pos >= slot_end {
-                *pos -= CTRL_CHAR_CODE_UNITS;
+                *pos -= units;
             } else if *pos > slot_start {
                 *pos = slot_start;
             }
@@ -2334,14 +2438,14 @@ impl Paragraph {
                     && keeps_boundary_text_outside(self.controls.get(range.control_idx))
             })
             .count()
-            // 다른 문단에서 닫히는 블록 책갈피의 시작도 경계 글을 밖(시작 앞)에 둔다.
+            // 다른 문단에서 닫히는 블록 책갈피·계산식의 시작도 경계 글을 밖(시작 앞)에 둔다.
             + self
                 .controls
                 .iter()
                 .enumerate()
-                .filter(|&(ci, control)| {
+                .filter(|&(ci, _)| {
                     control_positions.get(ci) == Some(&char_offset)
-                        && self.spanning_field_id(ci).is_some()
+                        && self.spanning_field(ci).is_some()
                         && !self.field_ranges.iter().any(|range| range.control_idx == ci)
                 })
                 .count()) as u32;
@@ -2945,7 +3049,9 @@ impl Paragraph {
                     fr.start_char_idx == split_pos
                         && fr.end_char_idx == split_pos
                         && fr.inner_slot_count == 0
-                        && self.spanning_field_id(fr.control_idx).is_some()
+                        && self
+                            .spanning_field(fr.control_idx)
+                            .is_some_and(|(_, kind)| kind == crate::parser::tags::FIELD_BOOKMARK)
                 });
                 let block = here.next().filter(|_| here.next().is_none())?.control_idx;
                 let alone = text_positions
@@ -2998,6 +3104,7 @@ impl Paragraph {
                         .any(|fr| {
                             fr.control_idx == ci
                                 && fr.start_char_idx >= split_pos
+                                && (self.spanning_field(ci).is_none() || at >= char_offset)
                                 && !empty_blocks.contains(&ci)
                         })
                     // 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글과 함께 새 문단으로 가고, 나누는 자리의
@@ -3009,13 +3116,26 @@ impl Paragraph {
                            ParagraphSplit::Enter => text_positions.get(ci).is_some_and(|&at| at > split_pos),
                            _ => false,
                         })
-                    // 다른 문단에서 끝나는 블록 책갈피의 시작은 놓인 글자 자리를 따라간다.
-                    || (self.spanning_field_id(ci).is_some()
+                    // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
+                    || (self.spanning_field(ci).is_some()
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
-                        && text_positions.get(ci).is_some_and(|&at| at >= split_pos)))
+                        && at >= char_offset))
                     && Some(ci) != kept_number
             })
             .collect();
+
+        // 그림 바로 앞에서 나눌 때 그림 뒤의 필드 끝도 함께 옮긴다.
+        // 같은 글자 위치라도 그림 앞에서 닫히는 필드는 앞 문단에 남는다.
+        let moves_range_end = |para: &Paragraph, range: &FieldRange| {
+            range.end_char_idx == split_pos
+                && range.pending_inline_end(para, 0)
+                && range
+                    .last_inline(&para.controls)
+                    .is_some_and(|ci| moves[ci])
+        };
+        let moves_orphan_end = |para: &Paragraph, end: &OrphanFieldEnd| {
+            end.char_idx == split_pos && end.last_inline(&para.controls).is_some_and(|ci| moves[ci])
+        };
 
         // 분할 지점의 UTF-16 위치
         let utf16_split: u32 = if let Some(pos) = stream {
@@ -3042,9 +3162,19 @@ impl Paragraph {
                 .iter()
                 .filter(|m| m.char_idx == split_pos)
                 .count();
-            // 빈 블록의 끝 표지는 그 갭 맨 뒤 슬롯이며 새 문단 맨 앞으로 간다.
+            let moved_ends = self
+                .field_ranges
+                .iter()
+                .filter(|range| moves_range_end(self, range))
+                .count()
+                + self
+                    .orphan_field_ends
+                    .iter()
+                    .filter(|end| moves_orphan_end(self, end))
+                    .count();
             self.char_offsets[split_pos]
-                - 8 * (moved_controls + moved_marks + empty_blocks.len()).min(gap_slots) as u32
+                - 8 * (moved_controls + moved_marks + moved_ends + empty_blocks.len())
+                    .min(gap_slots) as u32
         } else if !self.char_offsets.is_empty() {
             self.char_stream_end(&text_chars, self.char_offsets.len() - 1, kept_number)
         } else {
@@ -3251,9 +3381,14 @@ impl Paragraph {
         // 다른 문단의 필드를 닫는 고아 끝 가운데 나눈 자리 뒤의 것은 새 문단으로 간다.
         let mut new_orphan_ends: Vec<OrphanFieldEnd> = Vec::new();
         for end in std::mem::take(&mut self.orphan_field_ends) {
-            if end.char_idx > split_pos {
+            if end.char_idx > split_pos || moves_orphan_end(self, &end) {
                 new_orphan_ends.push(OrphanFieldEnd {
                     char_idx: end.char_idx - split_pos,
+                    control_count: moves
+                        .iter()
+                        .take(end.control_count)
+                        .filter(|&&moved| moved)
+                        .count(),
                     ..end
                 });
             } else {
@@ -3262,12 +3397,12 @@ impl Paragraph {
         }
         for fr in &self.field_ranges {
             if empty_blocks.contains(&fr.control_idx) {
-                if let Some(field_id) = self.spanning_field_id(fr.control_idx) {
+                if let Some((field_id, begin_ctrl_id)) = self.spanning_field(fr.control_idx) {
                     new_orphan_ends.push(OrphanFieldEnd {
                         char_idx: 0,
                         begin_id_ref: field_id,
                         field_id: fr.end_field_id,
-                        begin_ctrl_id: crate::parser::tags::FIELD_BOOKMARK,
+                        begin_ctrl_id,
                         ..Default::default()
                     });
                 }
@@ -3283,18 +3418,28 @@ impl Paragraph {
                     end_field_id: fr.end_field_id,
                     inner_slot_count: fr.inner_slot_count,
                 });
-            } else if fr.end_char_idx <= split_pos {
+            } else if fr.end_char_idx <= split_pos && !moves_range_end(self, fr) {
                 // 완전히 원래 문단 쪽
                 kept_field_ranges.push(fr.clone());
-            } else if let Some(field_id) = self.spanning_field_id(fr.control_idx) {
-                // 블록 책갈피는 한컴처럼 두 문단에 걸친다. 시작은 이 문단에 남고 끝 표지는
+            } else if let Some((field_id, begin_ctrl_id)) = self.spanning_field(fr.control_idx) {
+                // 블록 책갈피·계산식·메모는 두 문단에 걸친다. 시작은 이 문단에 남고 끝 표지는
                 // 새 문단의 고아 끝이 된다(끝 슬롯은 자리 그대로 새 문단에 있다).
                 new_orphan_ends.push(OrphanFieldEnd {
                     char_idx: fr.end_char_idx - split_pos,
+                    control_count: moves
+                        .iter()
+                        .take(fr.control_idx + fr.inner_slot_count + 1)
+                        .filter(|&&moved| moved)
+                        .count(),
                     begin_id_ref: field_id,
                     field_id: fr.end_field_id,
-                    begin_ctrl_id: crate::parser::tags::FIELD_BOOKMARK,
-                    ..Default::default()
+                    begin_ctrl_id,
+                    memo_index: match &self.controls[fr.control_idx] {
+                        Control::Field(field) => {
+                            crate::parser::body_text::field_end_identity(field).1
+                        }
+                        _ => 0,
+                    },
                 });
             } else {
                 // 경계에 걸친 필드: 원래 문단에서 종료
@@ -3472,17 +3617,21 @@ impl Paragraph {
         new_para
     }
 
-    /// 문단을 나눠도 두 문단에 걸쳐 남는 필드(블록 책갈피 `%bmk`)면 그 인스턴스 ID.
+    /// 문단을 나눠도 두 문단에 걸쳐 남는 필드면 그 인스턴스 ID와 종료 표지 종류.
     ///
     /// 고아 끝 표지는 이 ID로 짝을 찾으므로 ID가 없는 필드는 걸치게 두지 않는다. 누름틀·
     /// 하이퍼링크 같은 다른 필드는 지금처럼 나눈 자리에서 끝낸다.
-    fn spanning_field_id(&self, control_idx: usize) -> Option<u32> {
+    fn spanning_field(&self, control_idx: usize) -> Option<(u32, u32)> {
         match self.controls.get(control_idx) {
-            Some(Control::Field(field))
-                if field.field_type == FieldType::Bookmark && field.field_id != 0 =>
-            {
-                Some(field.field_id)
-            }
+            Some(Control::Field(field)) if field.field_id != 0 => match field.field_type {
+                FieldType::Bookmark => Some((field.field_id, crate::parser::tags::FIELD_BOOKMARK)),
+                FieldType::Formula => Some((field.field_id, crate::parser::tags::FIELD_FORMULA)),
+                _ if field.is_memo() => Some((
+                    field.field_id,
+                    crate::parser::body_text::memo_marker_id(field),
+                )),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -3698,18 +3847,14 @@ impl Paragraph {
                 .flatten();
             match opener {
                 Some(ci) => {
-                    let start = control_positions.get(ci).copied().unwrap_or(self_text_len);
-                    // 시작과 끝 사이에 든 조판 부호 수(파서와 같은 계약). 끝 자리의 부호는 밖이다.
-                    let inner_slot_count = control_positions
-                        .iter()
-                        .enumerate()
-                        .filter(|&(other_ci, &at)| other_ci > ci && at < char_idx)
-                        .count()
-                        + other
-                            .try_control_text_positions(storage)?
-                            .iter()
-                            .filter(|&&at| at + self_text_len < char_idx)
-                            .count();
+                    let start = control_positions
+                        .get(ci)
+                        .copied()
+                        .unwrap_or(self_text_len)
+                        .min(self_text_len);
+                    // 시작 뒤의 부호와 끝 문단에서 종료 표지 앞까지 지난 부호를 합친다.
+                    let inner_slot_count =
+                        ctrl_offset - ci - 1 + end.control_count.min(other.controls.len());
                     storage.push(
                         &mut self.field_ranges,
                         FieldRange {
@@ -3725,6 +3870,7 @@ impl Paragraph {
                     &mut self.orphan_field_ends,
                     OrphanFieldEnd {
                         char_idx,
+                        control_count: ctrl_offset + end.control_count,
                         ..end.clone()
                     },
                 )?,

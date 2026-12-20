@@ -226,18 +226,9 @@ impl DocumentCore {
         section_index: usize,
         insert_before: usize,
         inserted: Range<usize>,
-        mut staged: Vec<Paragraph>,
+        staged: Vec<Paragraph>,
         inherited: Vec<TableTextReflowKey>,
     ) {
-        let mut has_footnotes = false;
-        let mut has_endnotes = false;
-        let _ = crate::model::identity::walk::walk(&mut staged, |node| {
-            if let crate::model::identity::walk::Node::Control(control) = node {
-                has_footnotes |= matches!(**control, Control::Footnote(_));
-                has_endnotes |= matches!(**control, Control::Endnote(_));
-            }
-            Ok(())
-        });
         let section = &mut self.document.sections[section_index];
         let displaced = insert_before + staged.len();
         section
@@ -255,13 +246,30 @@ impl DocumentCore {
         self.render_normalization
             .text_reflowed_tables
             .extend(inherited);
-        // Existing editor flow rule: fresh host vpos joins the surrounding flow.
-        // No empty paragraph insertion, style substitution or table frame reset.
+        self.reflow_moved_paragraphs(section_index, inserted);
+        self.event_log.push(DocumentEvent::ContentPasted {
+            section: section_index,
+            para: insert_before,
+        });
+    }
+
+    /// 복사·가져오기·정렬로 자리를 옮긴 문단의 줄 높이와 주석 번호를 새 이웃에 맞춘다.
+    pub(crate) fn reflow_moved_paragraphs(&mut self, section_index: usize, moved: Range<usize>) {
         let hwp3_layout = self.document.layout_profile().hwp3_layout();
+        let paragraphs = &mut self.document.sections[section_index].paragraphs;
+        let mut has_footnotes = false;
+        let mut has_endnotes = false;
+        let _ = crate::model::identity::walk::walk(&mut paragraphs[moved.clone()], |node| {
+            if let crate::model::identity::walk::Node::Control(control) = node {
+                has_footnotes |= matches!(**control, Control::Footnote(_));
+                has_endnotes |= matches!(**control, Control::Endnote(_));
+            }
+            Ok(())
+        });
         crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_index].paragraphs,
-            insert_before,
-            Some(inserted),
+            paragraphs,
+            moved.start,
+            Some(moved),
             None,
             &self.styles,
             self.dpi,
@@ -277,9 +285,5 @@ impl DocumentCore {
         } else {
             self.paginate_if_needed();
         }
-        self.event_log.push(DocumentEvent::ContentPasted {
-            section: section_index,
-            para: insert_before,
-        });
     }
 }

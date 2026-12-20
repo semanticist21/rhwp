@@ -39,7 +39,7 @@ use std::io::Write;
 use quick_xml::Writer;
 
 use crate::model::image::{
-    EffectColor, EffectPoint, EffectRgb, ImageEffect, Picture, PictureShadow,
+    EffectColor, EffectPoint, EffectRgb, ImageEffect, Picture, PictureShadow, VideoSource,
 };
 use crate::model::shape::{
     CommonObjAttr, HorzAlign, HorzRelTo, ShapeComponentAttr, SizeCriterion, TextFlow, TextWrap,
@@ -84,7 +84,7 @@ where
     let tf = text_flow_str(pic.common.text_flow);
     let instid = xml_value(storage, pic.instance_id)?;
     let href = pic.href.as_deref().unwrap_or("");
-    // [#2861] 좌우 반전 — 종전 하드코딩 "0" 은 reverse="1" 로 저장된 그림의 반전 정보를
+    // [#2861] 색 반전 — 종전 하드코딩 "0" 은 reverse="1" 로 저장된 그림의 반전 정보를
     // 왕복 시 소실시켰다.
     let reverse = bool01(pic.reverse);
     // [#2875] 개체 잠금 — 종전 하드코딩 "0" 은 lock="1" 로 저장된 그림의 잠금 정보를
@@ -98,27 +98,49 @@ where
     // 그룹 내 그림 개체의 중첩 레벨이 저장 시 유실됐다(shape.rs rect/line 경로는 이미 보존).
     let group_level = xml_value(storage, pic.shape_attr.group_level)?;
 
-    start_tag_attrs_with_storage(
-        w,
-        "hp:pic",
-        &[
-            ("id", &id_str),
-            ("zOrder", &z_order),
-            ("numberingType", &numbering_type),
-            ("textWrap", tw),
-            ("textFlow", tf),
-            ("lock", lock),
-            (
-                "dropcapstyle",
-                super::shape::drop_cap_style_str(pic.common.drop_cap_style),
-            ),
-            ("href", href),
-            ("groupLevel", &group_level),
-            ("instid", &instid),
-            ("reverse", reverse),
-        ],
-        storage,
-    )?;
+    let attrs: [(&str, &str); 11] = [
+        ("id", &id_str),
+        ("zOrder", &z_order),
+        ("numberingType", &numbering_type),
+        ("textWrap", tw),
+        ("textFlow", tf),
+        ("lock", lock),
+        (
+            "dropcapstyle",
+            super::shape::drop_cap_style_str(pic.common.drop_cap_style),
+        ),
+        ("href", super::shape::href_attribute(pic.href.as_deref())),
+        ("groupLevel", &group_level),
+        ("instid", &instid),
+        ("reverse", reverse),
+    ];
+    let name = if let Some(source) = pic.video.as_deref() {
+        let (kind, file, tag) = match source {
+            VideoSource::Local(id) => ("Local", media_ref(ctx, *id, storage)?, ""),
+            VideoSource::Web(tag) => ("Web", "", tag.as_str()),
+        };
+        let mut video_attrs = Vec::new();
+        for attr in attrs
+            .into_iter()
+            .filter(|(key, _)| *key != "reverse")
+            .chain([
+                ("videotype", kind),
+                ("fileIDRef", file),
+                (
+                    "imageIDRef",
+                    media_ref(ctx, pic.image_attr.bin_data_id, storage)?,
+                ),
+                ("tag", tag),
+            ])
+        {
+            storage.push(&mut video_attrs, attr).map_err(xml_error)?;
+        }
+        start_tag_attrs_with_storage(w, "hp:video", &video_attrs, storage)?;
+        "hp:video"
+    } else {
+        start_tag_attrs_with_storage(w, "hp:pic", &attrs, storage)?;
+        "hp:pic"
+    };
 
     // --- 자식 순서 (한컴 관찰 샘플 기준) ---
     // offset, orgSz, curSz, flip, rotationInfo, renderingInfo, imgRect, imgClip,
@@ -133,27 +155,29 @@ where
     // [#1501] 그룹 자식 pic 의 transMatrix(render_tx/sx) 보존 — 종전 identity 고정 출력은
     // 그룹 내 자식을 원점·고유크기로 붕괴시켰다. shape.rs 의 raw_rendering 디코더 공유.
     super::shape::write_rendering_info_with_storage(w, &pic.shape_attr, storage)?;
-    // The outline belongs to the outer object frame, before its crop
-    // rectangle. Keep a stored style even when its width is zero.
-    // A missing/default NONE outline remains absent.
-    if pic.border_attr.attr != 0
-        || pic.border_color != 0
-        || pic.border_width != 0
-        || pic.border_attr.outline_style != 0
-    {
-        let border = crate::model::style::ShapeBorderLine {
-            color: pic.border_color,
-            width: pic.border_width,
-            ..pic.border_attr
-        };
-        super::shape::write_line_shape_with_storage(w, &border, storage)?;
+    if pic.video.is_none() {
+        // The outline belongs to the outer object frame, before its crop
+        // rectangle. Keep a stored style even when its width is zero.
+        // A missing/default NONE outline remains absent.
+        if pic.border_attr.attr != 0
+            || pic.border_color != 0
+            || pic.border_width != 0
+            || pic.border_attr.outline_style != 0
+        {
+            let border = crate::model::style::ShapeBorderLine {
+                color: pic.border_color,
+                width: pic.border_width,
+                ..pic.border_attr
+            };
+            super::shape::write_line_shape_with_storage(w, &border, storage)?;
+        }
+        write_img_rect_with_storage(w, pic, storage)?;
+        write_img_clip_with_storage(w, pic, storage)?;
+        write_in_margin_with_storage(w, pic, storage)?;
+        write_img_dim_with_storage(w, pic, storage)?;
+        write_img_with_storage(w, pic, ctx, storage)?; // 3-way 단언 지점
+        write_effects_with_storage(w, pic, storage)?;
     }
-    write_img_rect_with_storage(w, pic, storage)?;
-    write_img_clip_with_storage(w, pic, storage)?;
-    write_in_margin_with_storage(w, pic, storage)?;
-    write_img_dim_with_storage(w, pic, storage)?;
-    write_img_with_storage(w, pic, ctx, storage)?; // 3-way 단언 지점
-    write_effects_with_storage(w, pic, storage)?;
     write_sz_with_storage(w, &pic.common, storage)?;
     write_pos_with_storage(w, &pic.common, storage)?;
     write_out_margin_with_storage(w, &pic.common, storage)?;
@@ -163,8 +187,11 @@ where
     }
     // 설명 (#1392) — caption 직후 (aift 실물 공존 9건 전수 caption→shapeComment 순서)
     super::shape::write_shape_comment_with_storage(w, &pic.common, storage)?;
+    if !href.is_empty() {
+        super::shape::write_href_with_storage(w, href, storage)?;
+    }
 
-    end_tag_with_storage(w, "hp:pic", storage)?;
+    end_tag_with_storage(w, name, storage)?;
     Ok(())
 }
 
@@ -421,7 +448,33 @@ pub(super) fn write_img_with_storage<W: Write, S: crate::storage::Storage>(
 where
     S::Error: std::fmt::Display,
 {
-    let bin_id = p.image_attr.bin_data_id;
+    let manifest_id = media_ref(ctx, p.image_attr.bin_data_id, storage)?;
+    let bright = xml_value(storage, p.image_attr.brightness)?;
+    let contrast = xml_value(storage, p.image_attr.contrast)?;
+    let effect = image_effect_str(p.image_attr.effect);
+    let alpha = picture_alpha_str_with_storage(p.image_attr.clamped_transparency(), storage)?;
+    empty_tag_with_storage(
+        w,
+        "hc:img",
+        &[
+            ("binaryItemIDRef", manifest_id),
+            ("bright", &bright),
+            ("contrast", &contrast),
+            ("effect", effect),
+            ("alpha", &alpha),
+        ],
+        storage,
+    )
+}
+
+fn media_ref<'a, S: crate::storage::Storage>(
+    ctx: &'a SerializeContext,
+    bin_id: u16,
+    storage: &S,
+) -> Result<&'a str, SerializeError>
+where
+    S::Error: std::fmt::Display,
+{
     // #1567: bin_id==0 은 원본 `binaryItemIDRef=""`(이미지 참조 없는 placeholder pic, 표 셀
     // 등)에 대응한다(파서 `unwrap_or(0)`). resolve 실패해도 빈 ref 를 verbatim 방출해
     // pic 컨트롤을 보존한다(종전: Err → 호출자 section.rs:701 이 조용히 드롭 → IR_DIFF).
@@ -439,23 +492,7 @@ where
             )?))
         }
     };
-
-    let bright = xml_value(storage, p.image_attr.brightness)?;
-    let contrast = xml_value(storage, p.image_attr.contrast)?;
-    let effect = image_effect_str(p.image_attr.effect);
-    let alpha = picture_alpha_str_with_storage(p.image_attr.clamped_transparency(), storage)?;
-    empty_tag_with_storage(
-        w,
-        "hc:img",
-        &[
-            ("binaryItemIDRef", manifest_id),
-            ("bright", &bright),
-            ("contrast", &contrast),
-            ("effect", effect),
-            ("alpha", &alpha),
-        ],
-        storage,
-    )
+    Ok(manifest_id)
 }
 
 fn picture_alpha_str(transparency: u8) -> String {

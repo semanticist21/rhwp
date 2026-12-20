@@ -49,6 +49,9 @@ const MAX_SKEW: i64 = super::shape::MAX_SKEW_DEGREES as i64;
 const VERT_REL_TO: &[&str] = &["Paper", "Page", "Para"];
 const HORZ_REL_TO: &[&str] = &["Paper", "Page", "Column", "Para"];
 const WIDTH_REL_TO: &[&str] = &["Paper", "Page", "Column", "Para", "Absolute"];
+const HEIGHT_REL_TO: &[&str] = &["Paper", "Page", "Absolute"];
+const TEXT_FLOW: &[&str] = &["BothSides", "LeftOnly", "RightOnly", "LargestOnly"];
+const NUMBERING_TYPE: &[&str] = &["None", "Picture", "Table", "Equation"];
 const VERT_ALIGN: &[&str] = &["Top", "Center", "Bottom"];
 const HORZ_ALIGN: &[&str] = &["Left", "Center", "Right", "Inside", "Outside"];
 const TEXT_WRAP: &[&str] = &[
@@ -66,7 +69,14 @@ const CAPTION_VERT_ALIGN: &[&str] = &["Top", "Center", "Bottom"];
 /// `apply_picture_props_inner` 가 읽는 키와 값 형식.
 pub(crate) const PICTURE_PROPS: &[PropSpec] = &[
     prop("width", U32),
+    prop("widthRatio", U32),
+    prop("heightRatio", U32),
+    prop("widthRelTo", PropKind::Enum(WIDTH_REL_TO)),
     prop("height", U32),
+    prop("heightRelTo", PropKind::Enum(HEIGHT_REL_TO)),
+    prop("textFlow", PropKind::Enum(TEXT_FLOW)),
+    prop("keepWithAnchor", PropKind::Bool),
+    prop("numberingType", PropKind::Enum(NUMBERING_TYPE)),
     prop("treatAsChar", PropKind::Bool),
     prop("vertRelTo", PropKind::Enum(VERT_REL_TO)),
     prop("horzRelTo", PropKind::Enum(HORZ_REL_TO)),
@@ -82,6 +92,10 @@ pub(crate) const PICTURE_PROPS: &[PropSpec] = &[
     prop("contrast", I8),
     prop("transparency", PropKind::Int(0, 100)),
     prop("effect", PropKind::Enum(IMAGE_EFFECT)),
+    prop("reverse", PropKind::Bool),
+    prop("edgeWidth", U32),
+    prop("edgeHeight", U32),
+    prop("resetFrame", PropKind::Bool),
     prop("rotationAngle", I16),
     prop("horzFlip", PropKind::Bool),
     prop("vertFlip", PropKind::Bool),
@@ -112,6 +126,7 @@ pub(crate) const PICTURE_PROPS: &[PropSpec] = &[
     caption_prop("captionWidth", U32),
     caption_prop("captionSpacing", I16),
     caption_prop("captionIncludeMargin", PropKind::Bool),
+    caption_prop("captionSingleLine", PropKind::Bool),
 ];
 
 const DROP_CAP_STYLE: &[&str] = &["None", "DoubleLine", "TripleLine", "Margin"];
@@ -125,8 +140,14 @@ const BITS6: PropKind = PropKind::Int(0, 0x3F);
 /// `apply_common_obj_attr_from_json`, 캡션은 `apply_shape_caption_props` 가 읽는다.
 pub(crate) const SHAPE_PROPS: &[PropSpec] = &[
     prop("width", U32),
+    prop("widthRatio", U32),
+    prop("heightRatio", U32),
     prop("widthRelTo", PropKind::Enum(WIDTH_REL_TO)),
     prop("height", U32),
+    prop("heightRelTo", PropKind::Enum(HEIGHT_REL_TO)),
+    prop("textFlow", PropKind::Enum(TEXT_FLOW)),
+    prop("keepWithAnchor", PropKind::Bool),
+    prop("numberingType", PropKind::Enum(NUMBERING_TYPE)),
     prop("restoreStoredZero", PropKind::Bool),
     prop("treatAsChar", PropKind::Bool),
     prop("vertRelTo", PropKind::Enum(VERT_REL_TO)),
@@ -191,6 +212,7 @@ pub(crate) const SHAPE_PROPS: &[PropSpec] = &[
     caption_prop("captionWidth", U32),
     caption_prop("captionSpacing", I16),
     caption_prop("captionIncludeMargin", PropKind::Bool),
+    caption_prop("captionSingleLine", PropKind::Bool),
 ];
 
 /// 최상위 속성의 중복 키를 거부한다. escape 표기가 달라도 같은 키로 판정한다.

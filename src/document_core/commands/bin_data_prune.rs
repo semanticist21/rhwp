@@ -31,6 +31,8 @@
 //! | 참조처 | 어디에 |
 //! | --- | --- |
 //! | `Picture.image_attr.bin_data_id` | 본문·바탕쪽 등의 `Control::Picture` · `ShapeObject::Picture` |
+//! | `Picture.video` | 동영상의 로컬 파일과 별도의 미리 보기 그림 |
+//! | `SectionDef.presentation` | 프레젠테이션의 배경 그림과 효과음 |
 //! | `DrawingObjAttr.fill.image.bin_data_id` | 모든 도형의 채우기 |
 //! | `BorderFill.fill.image.bin_data_id` | **DocInfo** — 문단 밖이라 항상 참조로 센다 |
 //! | `Bullet::image_reference()` | **DocInfo** 그림 글머리표 — 같은 이유로 항상 참조로 센다 |
@@ -83,13 +85,17 @@ impl BinDataPruneReport {
 }
 
 /// 문서 안의 모든 `u16` `bin_data_id` 참조를 방문한다. 두 번째 인자는 원본
-/// 레코드로 저장되는 바탕쪽 참조인지 나타낸다.
+/// 레코드로 저장되는 바탕쪽·프레젠테이션 참조인지 나타낸다.
 ///
 /// `f` 가 값을 바꾸면 그대로 반영된다 — 모으기와 옮기기가 **같은 순회**를 쓰므로 두
 /// 단계가 서로 다른 자리를 볼 수 없다.
 pub(crate) fn visit_bin_data_refs(doc: &mut Document, f: &mut dyn FnMut(&mut u16, bool)) {
     walk(doc, &mut |r, raw| match r {
-        BinRef::Picture(pic) => f(&mut pic.image_attr.bin_data_id, raw),
+        BinRef::Picture(pic) => {
+            for id in pic.bin_refs_mut() {
+                f(id, raw);
+            }
+        }
         BinRef::Id(id) => f(id, raw),
     });
 }
@@ -111,6 +117,22 @@ enum BinRef<'a> {
 
 /// 두 번째 인자는 [`visit_bin_data_refs`] 와 같다.
 fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
+    fn visit_presentation(
+        settings: &mut crate::model::presentation::Presentation,
+        f: &mut dyn FnMut(BinRef<'_>),
+    ) {
+        if let Some(image) = &mut settings.fill.image {
+            f(BinRef::Id(&mut image.bin_data_id));
+        }
+        if let Some(original) = settings.sound_bin_id() {
+            let mut id = original;
+            f(BinRef::Id(&mut id));
+            if id != original {
+                settings.sound_id_ref = format!("image{id}");
+            }
+        }
+    }
+
     fn visit_drawing(drawing: &mut DrawingObjAttr, f: &mut dyn FnMut(BinRef<'_>)) {
         if let Some(image) = drawing.fill.image.as_mut() {
             f(BinRef::Id(&mut image.bin_data_id));
@@ -203,6 +225,9 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
                 Control::HiddenComment(c) => visit_paragraphs(&mut c.paragraphs, f),
                 Control::Field(field) => visit_paragraphs(&mut field.memo_paragraphs, f),
                 Control::SectionDef(section_def) => {
+                    if let Some(settings) = &mut section_def.presentation {
+                        visit_presentation(settings, f);
+                    }
                     for master_page in &mut section_def.master_pages {
                         visit_paragraphs(&mut master_page.paragraphs, f);
                     }
@@ -223,6 +248,16 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
 
     for section in &mut doc.sections {
         visit_paragraphs(&mut section.paragraphs, &mut |r| f(r, false));
+        if let Some(settings) = &mut section.section_def.presentation {
+            // 한글 원본은 구역 정의 아래 CTRL_DATA를 그대로 쓰므로 그 안의 참조 순번을 지킨다.
+            let raw = section.paragraphs.iter().any(|p| {
+                p.controls
+                    .iter()
+                    .zip(&p.ctrl_data_records)
+                    .any(|(ctrl, data)| matches!(ctrl, Control::SectionDef(_)) && data.is_some())
+            });
+            visit_presentation(settings, &mut |r| f(r, raw));
+        }
         let raw_base = section
             .section_def
             .extra_child_records
