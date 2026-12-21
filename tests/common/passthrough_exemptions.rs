@@ -37,6 +37,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
         "commands/paragraph_block/import/clipboard.rs",
         "import_clipboard_native",
+        Exempt::DelegatesTo("import_clipboard_with_styles_native"),
+        "스타일 선택 없이 스타일 선택을 받는 들이기에 맡긴다.",
+    ),
+    (
+        "commands/paragraph_block/import/clipboard.rs",
+        "import_clipboard_with_styles_native",
         Exempt::DelegatesTo("import_detached_paragraphs"),
         "본문은 두고 내부 클립보드만 바꾼다. 조각이 쓰는 자원은 공통 경로가 문서 정보에 더하며 DocInfo 원문을 비운다.",
     ),

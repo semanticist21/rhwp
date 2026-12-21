@@ -261,3 +261,46 @@ fn selected_drawings_paste_together_or_not_at_all() {
         );
     }
 }
+
+/// 문서 끼워 넣기의 스타일 선택을 받아 들이면, 이 문서에도 있는 이름의 스타일은 그 스타일로 잇고 고르지 않은
+/// 글자 모양은 이 문서 스타일의 모양을 쓴다. 선택이 없으면 붙이기처럼 모양이 다른 스타일을 새로 들인다.
+#[test]
+fn a_fragment_imported_with_insert_styles_follows_same_name_styles() {
+    let mut from = blank("가나");
+    assert!(from.update_style_shapes(0, r#"{"fontSize":1600}"#, "{}"));
+    from.copy_selection_native(0, 0, 0, 0, 2).unwrap();
+    let fragment = from.export_clipboard_native().unwrap();
+    let source = HwpDocument::from_bytes(&fragment).unwrap();
+    for (styles, size, added) in [
+        (None, 1600, true),
+        (Some(false), 1150, false),
+        (Some(true), 1600, false),
+    ] {
+        let mut to = HwpDocument::create_empty();
+        to.create_blank_document_native().unwrap();
+        assert!(to.update_style_shapes(0, r#"{"fontSize":1150}"#, "{}"));
+        let count = to.document().doc_info.styles.len();
+        let json = styles.map(|keep| {
+            format!(
+                r#"{{"keepChar":{keep},"keepPara":false,"copy":false,"initialStyleCount":{count}}}"#
+            )
+        });
+        to.import_clipboard_with_styles_native(source.document(), json.as_deref())
+            .unwrap();
+        to.paste_internal_native(0, 0, 0).unwrap();
+        let doc = to.document();
+        let paragraph = &doc.sections[0].paragraphs[0];
+        assert_eq!(paragraph.text, "가나", "{styles:?}");
+        let id = paragraph.char_shape_id_at(0).unwrap();
+        assert_eq!(
+            doc.doc_info.char_shapes[id as usize].base_size, size,
+            "{styles:?}"
+        );
+        assert_eq!(doc.doc_info.styles.len() > count, added, "{styles:?}");
+    }
+    let mut to = HwpDocument::create_empty();
+    to.create_blank_document_native().unwrap();
+    assert!(to
+        .import_clipboard_with_styles_native(source.document(), Some(r#"{"keepChar":true}"#))
+        .is_err());
+}

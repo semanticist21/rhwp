@@ -14282,9 +14282,14 @@ impl HwpDocument {
     }
 
     /// `exportClipboard`로 만든 조각 문서를 이 문서의 내부 클립보드로 들인다. 본문은 바꾸지 않는다.
+    /// `styles`는 문서 끼워 넣기의 스타일 선택 JSON이다(`import_clipboard_with_styles_native` 참고). 없으면 붙이기처럼 들인다.
     #[wasm_bindgen(js_name = importClipboard)]
-    pub fn import_clipboard(&mut self, source: &HwpDocument) -> Result<(), JsValue> {
-        self.import_clipboard_native(source.document())
+    pub fn import_clipboard(
+        &mut self,
+        source: &HwpDocument,
+        styles: Option<String>,
+    ) -> Result<(), JsValue> {
+        self.import_clipboard_with_styles_native(source.document(), styles.as_deref())
             .map_err(JsValue::from)
     }
 

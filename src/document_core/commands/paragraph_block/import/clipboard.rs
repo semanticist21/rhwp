@@ -36,6 +36,7 @@ impl DocumentCore {
             resources(&self.document),
             outline,
             without_section_breaks(&clipboard.paragraphs),
+            None,
         )?;
         fragment.document.sections[0].paragraphs.extend(paragraphs);
         fragment.document.sections[0].raw_stream = None;
@@ -49,6 +50,23 @@ impl DocumentCore {
     /// [`Self::export_clipboard_native`]로 만든 조각을 이 문서의 내부 클립보드로 들인다. 쓰는 자원만 이 문서에
     /// 더하고 본문은 바꾸지 않는다.
     pub fn import_clipboard_native(&mut self, source: &Document) -> Result<(), HwpError> {
+        self.import_clipboard_with_styles_native(source, None)
+    }
+
+    /// [`Self::import_clipboard_native`]에 문서 끼워 넣기의 스타일 선택을 더한다.
+    ///
+    /// `styles`는 문서 끼워 넣기의 스타일 선택(`{"keepChar","keepPara","copy","initialStyleCount"}`)이다. 주면 문단
+    /// 블록 가져오기처럼 이 문서의 앞 `initialStyleCount`개 스타일과 이름이 같은 스타일을 그 스타일로 잇고, 고르지
+    /// 않은 글자·문단 모양은 이 문서 스타일의 모양으로 바꾼다. 없으면 붙이기처럼 모양이 다른 스타일을 새로 들인다.
+    pub fn import_clipboard_with_styles_native(
+        &mut self,
+        source: &Document,
+        styles: Option<&str>,
+    ) -> Result<(), HwpError> {
+        let styles = styles
+            .map(serde_json::from_str::<super::InsertStyles>)
+            .transpose()
+            .map_err(|e| HwpError::InvalidFile(format!("스타일 선택: {e}")))?;
         let section = source
             .sections
             .first()
@@ -58,6 +76,7 @@ impl DocumentCore {
             resources(source),
             section.section_def.outline_numbering_id,
             without_section_breaks(&section.paragraphs[1..]),
+            styles,
         )?;
         let plain_text = paragraphs
             .iter()

@@ -225,6 +225,7 @@ impl DocumentCore {
                     .iter()
                     .flat_map(|master| master.paragraphs.iter().cloned())
                     .collect(),
+                None,
             )?
             .into_iter();
         let imported: Vec<_> = masters
@@ -257,6 +258,7 @@ impl DocumentCore {
         mut source: Document,
         outline: u16,
         mut paragraphs: Vec<Paragraph>,
+        styles: Option<InsertStyles>,
     ) -> Result<Vec<Paragraph>, HwpError> {
         if paragraphs.is_empty() {
             return Err(invalid("가져올 문단이 없습니다"));
@@ -287,7 +289,7 @@ impl DocumentCore {
             &reachable,
             outline,
             limits,
-            None,
+            styles,
         )?;
         remap::paragraphs(&mut paragraphs, &resources)?;
         super::super::clone_identity::reidentify_with_allocator(
