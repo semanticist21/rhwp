@@ -481,8 +481,9 @@ fn inserting_a_table_keeps_bookmarks_with_the_following_text() {
     }
 }
 
+/// 수식만 든 문단을 통째로 오리면 그 뒤 책갈피도 범위 안이라 지우기가 걷고 복사가 담아 한 번만 남는다.
 #[test]
-fn ordinary_cut_keeps_only_the_original_bookmark_after_an_equation() {
+fn ordinary_cut_moves_the_bookmark_after_an_equation_once() {
     let mut core = paragraphs(&["앞", "", "뒤"]);
     core.insert_equation_native(0, 1, 0, "x", 1000, 0).unwrap();
     core.add_bookmark_native(0, 1, 0, "표시").unwrap();
@@ -490,13 +491,10 @@ fn ordinary_cut_keeps_only_the_original_bookmark_after_an_equation() {
     core.delete_range_logical_native(0, 1, 0, 1, 1).unwrap();
     core.paste_internal_native(0, 2, 0).unwrap();
     let paras = &core.document().sections[0].paragraphs;
-    assert!(matches!(
-        paras[1].controls.as_slice(),
-        [Control::Bookmark(_)]
-    ));
+    assert!(paras[1].controls.is_empty());
     assert!(matches!(
         paras[2].controls.as_slice(),
-        [Control::Equation(_)]
+        [Control::Equation(_), Control::Bookmark(_)]
     ));
 }
 

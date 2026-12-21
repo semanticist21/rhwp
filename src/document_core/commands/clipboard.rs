@@ -309,6 +309,48 @@ pub(super) fn clamped_control_positions(para: &Paragraph) -> Vec<usize> {
         .collect()
 }
 
+/// 범위 경계 [start, end) 안에 통째로 든 표지인가. 지우기가 걷고 복사가 담는 같은 집합이다.
+///
+/// 책갈피·숨은 설명은 개체처럼 글자 자리와 그 자리 순위(`split_slot_rank`)로 경계와 견준다. 그래서 범위 끝
+/// 글자 자리의 표지는 끝이 그 앞 개체를 지났을 때만 들고(`a[책갈피]b`의 a만 고르면 밖), 문단 논리 끝이나
+/// 다음 문단으로 이어지는 끝에서는 든다. 같은 문단에서 끝나는 필드는 시작이 범위 안이고 끝이 범위 끝
+/// 앞이어야 든다. 빈 필드가 범위 끝 글자 자리에 있으면 문단을 나눌 때처럼 뒤 조각 것이라, 그 자리 개체를
+/// 모두 지난 끝에서만 든다. 걸친 필드, 다른 문단으로 이어지는 필드, 메모는 들지 않는다(메모는 글 지우기가
+/// 따로 걷는다).
+/// ponytail: 범위 끝 글자 자리에서 끝나는 글 든 필드는 그 자리 안쪽 개체 순서를 보지 않고 든 것으로 친다.
+pub(super) fn mark_inside(
+    para: &Paragraph,
+    positions: &[usize],
+    index: usize,
+    start: (usize, usize),
+    end: (usize, usize),
+) -> bool {
+    let Some(&at) = positions.get(index) else {
+        return false;
+    };
+    let rank = split_slot_rank(para, positions, index);
+    let after_start = at > start.0 || (at == start.0 && rank >= start.1);
+    match &para.controls[index] {
+        Control::Bookmark(_) | Control::HiddenComment(_) => {
+            after_start && (at < end.0 || (at == end.0 && rank < end.1))
+        }
+        Control::Field(field) if !field.is_memo() => {
+            after_start
+                && para
+                    .field_ranges
+                    .iter()
+                    .find(|range| range.control_idx == index)
+                    .is_some_and(|range| {
+                        range.end_char_idx < end.0
+                            || (range.end_char_idx == end.0
+                                && (range.start_char_idx < range.end_char_idx
+                                    || end.1 == ALL_OBJECTS))
+                    })
+        }
+        _ => false,
+    }
+}
+
 /// 컨트롤 `index`가 같은 글자 자리의 split 개체 가운데 몇 번째인가(0부터).
 pub(super) fn split_slot_rank(para: &Paragraph, positions: &[usize], index: usize) -> usize {
     (0..index)
@@ -323,12 +365,20 @@ pub(super) fn split_slot_rank(para: &Paragraph, positions: &[usize], index: usiz
 /// 뺀다. 나누면 앞 문단 끝에 남아 선택 끝에 붙은 컨트롤처럼 복사된다.
 ///
 /// 누름틀 시작은 범위로 고르고, 구역·단 정의는 문단 맨 앞이라 그대로 둔다. 뺀 컨트롤의
-/// 슬롯은 `end` 뒤 갭에 있어 이어지는 `end` 나누기가 함께 버린다.
-fn drop_fixed_controls_after(para: &mut Paragraph, end: usize) {
-    let positions = para.control_edit_positions();
+/// 슬롯은 `end` 뒤 갭에 있어 이어지는 `end` 나누기가 함께 버린다. 끝 글자 자리의 책갈피·숨은 설명은
+/// 지우기와 같은 순위 규칙(`mark_inside`)으로 범위 밖이면 뺀다.
+fn drop_fixed_controls_after(para: &mut Paragraph, (end, end_passed): (usize, usize)) {
+    let positions = clamped_control_positions(para);
+    let ranks: Vec<usize> = (0..para.controls.len())
+        .map(|ci| split_slot_rank(para, &positions, ci))
+        .collect();
     let dropped = |ci: usize, ctrl: &Control| {
-        positions.get(ci).is_some_and(|&pos| pos > end)
-            && !Paragraph::is_split_movable_control(ctrl)
+        positions.get(ci).is_some_and(|&pos| {
+            pos > end
+                || (pos == end
+                    && matches!(ctrl, Control::Bookmark(_) | Control::HiddenComment(_))
+                    && ranks[ci] >= end_passed)
+        }) && !Paragraph::is_split_movable_control(ctrl)
             && !matches!(
                 ctrl,
                 Control::Field(_) | Control::SectionDef(_) | Control::ColumnDef(_)
@@ -399,10 +449,11 @@ fn clip_paragraph_text_range_for_clipboard(
 ) -> Paragraph {
     // 글자 위치 경계는 시작 자리의 개체를 담고, 끝이 문단 끝이면 뒤에 붙은 개체도 담는다.
     let end_after_control = end_char_offset >= source.text.chars().count();
-    clip_paragraph_caret_range_for_clipboard(
+    clip_caret_range(
         source,
         (start_char_offset, 0),
         (end_char_offset, passed_objects(end_after_control)),
+        false,
     )
 }
 
@@ -413,6 +464,7 @@ fn clip_selection(
     start: (usize, usize),
     end: (usize, usize),
     for_table: bool,
+    logical: bool,
 ) -> Paragraph {
     if for_table
         && source.text.is_empty()
@@ -425,7 +477,7 @@ fn clip_selection(
     {
         return source.clone();
     }
-    clip_paragraph_caret_range_for_clipboard(source, start, end)
+    clip_caret_range(source, start, end, logical)
 }
 
 /// [#7444] 캐럿 경계 `(글자 위치, 그 자리에서 지나온 개체 수)` 로 문단을 자른다.
@@ -433,16 +485,48 @@ fn clip_selection(
 /// 그 사이에서 자른다(한/글 12.30: 두 각주 사이에서 시작한 선택은 뒤 각주만 담는다).
 pub(super) fn clip_paragraph_caret_range_for_clipboard(
     source: &Paragraph,
+    start: (usize, usize),
+    end: (usize, usize),
+) -> Paragraph {
+    clip_caret_range(source, start, end, true)
+}
+
+/// `logical`이면 논리 축 지우기와 같은 표지 규칙(`mark_inside`)으로 담는다. 글자 자리 복사는 예전처럼
+/// 끝 글자 자리의 책갈피·숨은 설명을 담고, 걸친 채운 누름틀은 자른 자리에서 닫아 담는다
+/// (글자 자리 지우기가 표지를 남기는 것과 짝이다).
+fn clip_caret_range(
+    source: &Paragraph,
     (start_char_offset, start_passed): (usize, usize),
     (end_char_offset, end_passed): (usize, usize),
+    logical: bool,
 ) -> Paragraph {
     let start_after_control = start_passed > 0;
     let text_len = source.text.chars().count();
     let start = start_char_offset.min(text_len);
     let end = end_char_offset.min(text_len).max(start);
 
+    // 범위 안에 통째로 든 필드(지우기가 걷는 것)만 담는다. 끝에서 나누면 걸친 필드도 앞 조각에 잘려 남으므로
+    // 나누기 전 원래 범위로 고른다.
+    let source_positions = clamped_control_positions(source);
+    let inside_fields: Vec<(usize, usize)> = source
+        .field_ranges
+        .iter()
+        .filter(|range| {
+            mark_inside(
+                source,
+                &source_positions,
+                range.control_idx,
+                (start, start_passed),
+                (end, end_passed),
+            )
+        })
+        .map(|range| (range.start_char_idx, range.end_char_idx))
+        .collect();
     let mut clipped = source.clone();
-    drop_fixed_controls_after(&mut clipped, end);
+    drop_fixed_controls_after(
+        &mut clipped,
+        (end, if logical { end_passed } else { ALL_OBJECTS }),
+    );
     let end_logical = text_to_split_logical_slot(&clipped, end, end_passed);
     // 글 끝에서 그 자리 개체를 모두 지난 끝이면 문단 끝 개체까지 담아 자를 것이 없다. 그 밖의 끝은
     // 그 자리에 남은 떠 있는 개체도 잘라 낸다(글이 없는 문단의 0처럼 개체 앞 끝). `split_at`은 나누는
@@ -450,7 +534,18 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
     if !(end >= text_len && end_passed == ALL_OBJECTS) {
         let _ = clipped.split_fragment(end_logical);
     }
-    if start == 0 && !start_after_control {
+    let inside_field = |para: &Paragraph, index: usize| match para.controls.get(index) {
+        Some(Control::Field(field)) if !logical || field.is_memo() => true,
+        Some(Control::Field(_)) => para.field_ranges.iter().any(|range| {
+            range.control_idx == index
+                && inside_fields.contains(&(range.start_char_idx, range.end_char_idx))
+        }),
+        _ => true,
+    };
+    let field_ok: Vec<bool> = (0..clipped.controls.len())
+        .map(|index| inside_field(&clipped, index))
+        .collect();
+    if start == 0 && !start_after_control && field_ok.iter().all(|&ok| ok) {
         return clipped;
     }
 
@@ -470,6 +565,7 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
         if range.start_char_idx >= start
             && range.end_char_idx <= end
             && range.control_idx < keep_control.len()
+            && field_ok[range.control_idx]
         {
             keep_control[range.control_idx] = true;
         }
@@ -484,9 +580,11 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
         }
         let pos = control_positions.get(idx).copied().unwrap_or(text_len);
         // 시작 자리의 개체는 지나온 수 뒤의 것만 담는다. 떠 있는 개체도 지우기처럼 그 앞 칸 차지 개체 수로
-        // 견준다(`다[수식][떠 있는 그림]라`의 수식 뒤에서 시작하면 그림을 담는다). 그 밖의 컨트롤은 글자
-        // 자리 경계에서만.
-        let at_start = if Paragraph::is_split_movable_control(ctrl) {
+        // 견준다(`다[수식][떠 있는 그림]라`의 수식 뒤에서 시작하면 그림을 담는다). 책갈피·숨은 설명도
+        // 지우기(`mark_inside`)처럼 순위로 견준다. 그 밖의 컨트롤은 글자 자리 경계에서만.
+        let at_start = if Paragraph::is_split_movable_control(ctrl)
+            || matches!(ctrl, Control::Bookmark(_) | Control::HiddenComment(_))
+        {
             slot_ranks[idx] >= start_passed
         } else {
             !start_after_control
@@ -532,13 +630,13 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
     // 남긴 컨트롤과 누름틀 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린
     // 컨트롤과 앞 문단에 남은 슬롯이 섞여 있다.
-    // 나누기 경계에 남았던 책갈피를 다시 넣을 때도 원래 자리에 슬롯을 비운다.
+    // 나누기 경계에 남았던 책갈피·숨은 설명을 다시 넣을 때도 원래 자리에 슬롯을 비운다.
     // 그러지 않으면 책갈피 사이의 수식이 첫 글자 뒤로 넘어간다.
     if !suffix.field_ranges.is_empty()
         || suffix
             .controls
             .iter()
-            .any(|c| matches!(c, Control::Bookmark(_)))
+            .any(|c| matches!(c, Control::Bookmark(_) | Control::HiddenComment(_)))
     {
         suffix.rebuild_char_offsets(&kept_positions);
     }
@@ -657,6 +755,7 @@ impl DocumentCore {
             end_para_idx,
             (end_char_offset, passed_objects(end_after_control)),
             false,
+            false,
         )
     }
 
@@ -720,19 +819,22 @@ impl DocumentCore {
             if from > length || to > length {
                 return Err(range_error());
             }
+            let area_end = index + 1 == list.len();
             let left = if cell {
                 (from, 0)
+            } else if index != first {
+                (0, 0)
             } else {
-                logical_boundary(para, from)
+                logical_boundary(para, from, area_end)
             };
             let right = if index != last {
                 (text_len, ALL_OBJECTS)
             } else if cell {
                 (to, passed_objects(to == text_len))
             } else {
-                logical_boundary(para, to)
+                logical_boundary(para, to, area_end)
             };
-            selected.push(clip_selection(para, left, right, true));
+            selected.push(clip_selection(para, left, right, true, true));
         }
         Ok(self.store_clipboard(selected))
     }
@@ -767,6 +869,7 @@ impl DocumentCore {
         if start_para_idx == end_para_idx && start_logical == end_logical {
             return Ok(super::super::helpers::json_ok_with("\"text\":\"\""));
         }
+        let last = self.document.sections[section_idx].paragraphs.len() - 1;
         let split_by_caret = |paragraph: &Paragraph| {
             // 글자가 없는 문단의 원시 위치는 개체 순서를 나타낸다. 문단 나누기와
             // 같은 캐럿 축을 써 맞붙은 인라인 개체 사이를 가른다.
@@ -810,27 +913,31 @@ impl DocumentCore {
                     }
                     selected.push(fragment);
                 } else {
-                    // 범위가 다음 문단으로 이어지면 이 문단 끝 개체까지 담는다.
+                    // 범위가 다음 문단으로 이어지면 이 문단 끝 개체까지 담고, 앞 문단에서 이어 온 범위는
+                    // 이 문단 처음 개체부터 담는다.
+                    let start = if index == start_para_idx {
+                        logical_boundary(paragraph, from, index == last)
+                    } else {
+                        (0, 0)
+                    };
                     let end = if index == end_para_idx {
-                        logical_boundary(paragraph, to)
+                        logical_boundary(paragraph, to, index == last)
                     } else {
                         (paragraph.text.chars().count(), ALL_OBJECTS)
                     };
-                    selected.push(clip_selection(
-                        paragraph,
-                        logical_boundary(paragraph, from),
-                        end,
-                        for_table,
-                    ));
+                    selected.push(clip_selection(paragraph, start, end, for_table, true));
                 }
             }
             return Ok(self.store_clipboard(selected));
         }
         // 지우기와 같은 경계다. 문단 끝에 붙은 개체(글자처럼 취급하지 않는 도형·그림·표 등)는 논리
         // 오프셋에 칸이 없어 경계 규칙이 담을지 정한다.
-        let start =
-            para(start_para_idx).map_or((start_logical, 0), |p| logical_boundary(p, start_logical));
-        let end = para(end_para_idx).map_or((end_logical, 0), |p| logical_boundary(p, end_logical));
+        let start = para(start_para_idx).map_or((start_logical, 0), |p| {
+            logical_boundary(p, start_logical, start_para_idx == last)
+        });
+        let end = para(end_para_idx).map_or((end_logical, 0), |p| {
+            logical_boundary(p, end_logical, end_para_idx == last)
+        });
         self.copy_selection_range(
             section_idx,
             start_para_idx,
@@ -838,6 +945,7 @@ impl DocumentCore {
             end_para_idx,
             end,
             for_table,
+            true,
         )
     }
 
@@ -849,6 +957,7 @@ impl DocumentCore {
         end_para_idx: usize,
         end: (usize, usize),
         for_table: bool,
+        logical: bool,
     ) -> Result<String, HwpError> {
         // 인덱스 범위 검증
         if section_idx >= self.document.sections.len() {
@@ -881,6 +990,7 @@ impl DocumentCore {
                 start,
                 end,
                 for_table,
+                logical,
             ));
         } else {
             // 다중 문단 선택
@@ -891,6 +1001,7 @@ impl DocumentCore {
                 start,
                 (first_text_len, ALL_OBJECTS),
                 for_table,
+                logical,
             ));
 
             // 중간 문단: 전체 복사
@@ -904,6 +1015,7 @@ impl DocumentCore {
                 (0, 0),
                 end,
                 for_table,
+                logical,
             ));
         }
 
@@ -1144,17 +1256,24 @@ impl DocumentCore {
                 ));
             }
             // 본문·셀 지우기와 같은 경계라 오리기가 지우기와 다른 개체를 담지 않는다. 범위가 다음
-            // 문단으로 이어지면 이 문단 끝 개체까지 담는다.
+            // 문단으로 이어지면 이 문단 끝 개체까지 담고, 앞 문단에서 이어 온 범위는 이 문단 처음
+            // 개체부터 담는다. 다음 문단이 없으면 영역의 마지막 문단이다.
+            let mut next_path = para_path.clone();
+            next_path.last_mut().unwrap().2 = cell_para_idx + 1;
+            let last = self
+                .resolve_paragraph_by_path(section_idx, parent_para_idx, &next_path)
+                .is_err();
+            let start = if cell_para_idx == start_cell_para_idx {
+                logical_boundary(para, from, last)
+            } else {
+                (0, 0)
+            };
             let end = if cell_para_idx == end_cell_para_idx {
-                logical_boundary(para, to)
+                logical_boundary(para, to, last)
             } else {
                 (para.text.chars().count(), ALL_OBJECTS)
             };
-            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
-                para,
-                logical_boundary(para, from),
-                end,
-            ));
+            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(para, start, end));
         }
         Ok(self.store_clipboard(clip_paragraphs))
     }
@@ -1581,9 +1700,9 @@ impl DocumentCore {
             &mut clip_paras,
             move_tail,
         )?;
-        // 1. 현재 문단을 캐럿 위치에서 분할
-        let right_half =
-            self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
+        // 1. 현재 문단을 캐럿 위치에서 분할. 그 자리에 걸린 떠 있는 개체는 친 글처럼 앞 문단에 남는다.
+        let right_half = self.document.sections[section_idx].paragraphs[para_idx]
+            .split_after_floats(char_offset);
 
         // 첫 문단에 합쳐질 개요의 번호와 모양을 유지한다.
         let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
@@ -1753,7 +1872,12 @@ impl DocumentCore {
         }
 
         let split_offset = caret.split_offset(&cell_paras[cell_para_idx])?;
-        let right_half = cell_paras[cell_para_idx].split_at(split_offset);
+        // 그 자리에 걸린 떠 있는 개체는 친 글처럼 앞 문단에 남는다. 고른 개체 앞에 붙일 때만 뒤 조각에 둔다.
+        let right_half = if before_object {
+            cell_paras[cell_para_idx].split_at(split_offset)
+        } else {
+            cell_paras[cell_para_idx].split_after_floats(split_offset)
+        };
         cell_paras[cell_para_idx].merge_from(&clip_paras[0]);
 
         let mut insert_idx = cell_para_idx + 1;
@@ -3792,7 +3916,7 @@ mod clipboard_equation_tests {
         core.insert_equation_native(0, 0, 2, "x", 1000, 0).unwrap();
         core.add_bookmark_native(0, 0, 2, "뒤").unwrap();
         let source = &core.document.sections[0].paragraphs[0];
-        let clipped = super::clip_selection(source, (2, 0), (3, super::ALL_OBJECTS), true);
+        let clipped = super::clip_selection(source, (2, 0), (3, super::ALL_OBJECTS), true, true);
         assert_eq!(clipped.text, "나");
         assert!(matches!(
             clipped.controls.as_slice(),

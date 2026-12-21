@@ -648,6 +648,8 @@ fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
 enum ParagraphSplit {
     Ordinary,
     Enter,
+    /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체를 Enter처럼 앞 문단에 남긴다.
+    Paste,
     InsertTable,
     Stream(u32),
     Fragment,
@@ -3109,6 +3111,13 @@ impl Paragraph {
         )
     }
 
+    /// 여러 문단 붙이기처럼 캐럿 자리에서 나눈다. 그 자리에 친 글처럼, 문단 처음이 아닌 나누는 자리에 걸린
+    /// 떠 있는 개체는 앞 문단에 남는다(Enter와 같다). 문단 논리 끝에서 시작한 범위를 오려 그 자리에 다시
+    /// 붙이면 개체가 원래 문단에 돌아간다.
+    pub fn split_after_floats(&mut self, char_offset: usize) -> Paragraph {
+        self.split_inner(char_offset, ParagraphSplit::Paste)
+    }
+
     /// 표를 끼울 때 뒤에 남을 글의 책갈피도 그 글과 함께 보낸다. 경계의 떠 있는 개체는 기존 표 삽입 규칙을 따른다.
     pub(crate) fn split_for_table(&mut self, char_offset: usize) -> Paragraph {
         self.split_inner(char_offset, ParagraphSplit::InsertTable)
@@ -3129,6 +3138,7 @@ impl Paragraph {
     fn split_inner(&mut self, char_offset: usize, mode: ParagraphSplit) -> Paragraph {
         let enter = matches!(mode, ParagraphSplit::Enter);
         let fragment = matches!(mode, ParagraphSplit::Fragment);
+        let keep_floats = matches!(mode, ParagraphSplit::Enter | ParagraphSplit::Paste);
         let stream = match mode {
             ParagraphSplit::Stream(pos) => Some(pos),
             _ => None,
@@ -3210,7 +3220,7 @@ impl Paragraph {
                 .iter()
                 .filter(|ctrl| Self::occupies_split_slot(ctrl))
                 .count();
-        let keeps_floating_at_split = 0 < char_offset && char_offset < logical_len;
+        let keeps_floating_at_split = 0 < char_offset && char_offset <= logical_len;
         let moves: Vec<bool> = self
             .controls
             .iter()
@@ -3221,12 +3231,15 @@ impl Paragraph {
                 }
                 // Enter: 글 가운데서 나누면 그 자리에 걸린 떠 있는 개체는 앞 문단에 남는다(한/글 12.30 실측:
                 // 개체는 캐럿 자리가 아니고 그 자리에 친 글은 개체 뒤로 가므로, 개체는 앞 글에 붙어 있다).
-                // ponytail: 문단 맨 앞·맨 끝은 실측이 없어 예전처럼 새 문단으로 보낸다.
+                // 문단 논리 끝도 범위 경계(`logical_boundary`)처럼 문단 끝 개체 뒤라 앞 문단에 남긴다.
+                // ponytail: 문단 맨 앞은 실측이 없어 예전처럼 새 문단으로 보낸다.
                 let at = control_positions.get(ci).copied().unwrap_or(usize::MAX);
                 ((Self::is_split_movable_control(ctrl)
                     && (at > char_offset
                         || (at == char_offset
-                            && !(enter && keeps_floating_at_split && ctrl.is_floating_object()))))
+                            && !(keep_floats
+                                && keeps_floating_at_split
+                                && ctrl.is_floating_object()))))
                     || self
                         .field_ranges
                         .iter()

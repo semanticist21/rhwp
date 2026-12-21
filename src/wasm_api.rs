@@ -3455,6 +3455,33 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// `deleteRangeInCellLogicalByPath`와 같이 지우되, 범위 안 떠 있는 개체(글자처럼 취급하지 않는
+    /// 표·그림·도형·수식·양식)는 남은 시작 문단의 범위 시작 자리에 위치 속성 그대로 남긴다.
+    #[wasm_bindgen(js_name = deleteRangeInCellLogicalKeepingFloatsByPath)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn delete_range_in_cell_logical_keeping_floats_by_path_api(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        start_cell_para_idx: u32,
+        start_logical: u32,
+        end_cell_para_idx: u32,
+        end_logical: u32,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.delete_range_in_cell_logical_keeping_floats_by_path(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            start_cell_para_idx as usize,
+            start_logical as usize,
+            end_cell_para_idx as usize,
+            end_logical as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 쪽을 지울 때 셀 경계 안에 전부 들어온 문단을 이웃 문단과 합치지 않고 지운다.
     #[wasm_bindgen(js_name = removeCellParagraphsByPath)]
     pub fn remove_cell_paragraphs_by_path_api(
@@ -11651,6 +11678,27 @@ impl HwpDocument {
         end_logical: u32,
     ) -> Result<String, JsValue> {
         self.delete_range_logical_native(
+            section_idx as usize,
+            start_para_idx as usize,
+            start_logical as usize,
+            end_para_idx as usize,
+            end_logical as usize,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// `deleteRangeLogical`과 같이 지우되, 범위 안 떠 있는 개체(글자처럼 취급하지 않는 표·그림·도형·
+    /// 수식·양식)는 남은 시작 문단의 범위 시작 자리에 위치 속성 그대로 남긴다.
+    #[wasm_bindgen(js_name = deleteRangeLogicalKeepingFloats)]
+    pub fn delete_range_logical_keeping_floats(
+        &mut self,
+        section_idx: u32,
+        start_para_idx: u32,
+        start_logical: u32,
+        end_para_idx: u32,
+        end_logical: u32,
+    ) -> Result<String, JsValue> {
+        self.delete_range_logical_keeping_floats_native(
             section_idx as usize,
             start_para_idx as usize,
             start_logical as usize,

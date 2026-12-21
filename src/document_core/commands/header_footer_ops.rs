@@ -698,8 +698,13 @@ impl DocumentCore {
             renumber = !collapsed
                 && master_page_slot(apply_to).is_none()
                 && pasted_numbers(&mut paragraphs[start_para..=end_para]).objects;
-            let start = logical_boundary(&paragraphs[start_para], start_offset);
-            let end = logical_boundary(&paragraphs[end_para], end_offset);
+            let area_end = paragraphs.len() - 1;
+            let start = logical_boundary(
+                &paragraphs[start_para],
+                start_offset,
+                start_para == area_end,
+            );
+            let end = logical_boundary(&paragraphs[end_para], end_offset, end_para == area_end);
             // 지우면 앞뒤 개체가 한 자리에 모인다. 뒤쪽 첫 개체를 문단 끝에서부터 세어 둔다.
             let last = &mut paragraphs[end_para];
             let following = if normalized.is_empty() || (!collapsed && end.1 == ALL_OBJECTS) {
@@ -730,6 +735,7 @@ impl DocumentCore {
                     end_para,
                     end,
                     (start_offset, end_offset),
+                    false,
                 );
             }
 
@@ -845,8 +851,9 @@ impl DocumentCore {
             }
 
             // 오려 둔 개체가 두 번 남지 않도록 지우기와 같은 논리 경계를 쓴다.
-            let start = logical_boundary(first, start_char_offset);
-            let end = logical_boundary(last, end_char_offset);
+            let area_end = paragraphs.len() - 1;
+            let start = logical_boundary(first, start_char_offset, start_hf_para_idx == area_end);
+            let end = logical_boundary(last, end_char_offset, end_hf_para_idx == area_end);
             if start_hf_para_idx == end_hf_para_idx {
                 vec![clip_paragraph_caret_range_for_clipboard(first, start, end)]
             } else {

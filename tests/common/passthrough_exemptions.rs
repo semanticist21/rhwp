@@ -1,5 +1,5 @@
 // 검사 유형: 관계형 소스 가드의 위임 분류. PDF 일치율·실물 px 기대값은 비해당이다.
-// 주석 갱신: 2026-12-18 10:03 KST.
+// 주석 갱신: 2026-12-21 18:00 KST.
 /// 무효화하지 않는 `pub fn (&mut self)` 전수 목록 — (파일, 함수, 분류, 근거).
 ///
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
@@ -226,6 +226,30 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "delete_range_native",
         Exempt::DelegatesTo("delete_range_with_boundaries"),
         "원문·셀 삭제 경계를 공통 함수로 넘긴다. 공통 함수가 대상 구역의 raw_stream을 비운 뒤 삭제를 적용한다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_logical_native",
+        Exempt::DelegatesTo("delete_range_logical_with"),
+        "본문 논리 지우기를 떠 있는 개체 남기기 여부와 함께 공통 함수로 넘긴다. 공통 함수가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_logical_keeping_floats_native",
+        Exempt::DelegatesTo("delete_range_logical_with"),
+        "떠 있는 개체를 남기는 본문 논리 지우기도 같은 공통 함수가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_in_cell_logical_by_path",
+        Exempt::DelegatesTo("delete_range_in_cell_logical_with"),
+        "칸 논리 지우기를 떠 있는 개체 남기기 여부와 함께 공통 함수로 넘긴다. 공통 함수가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "delete_range_in_cell_logical_keeping_floats_by_path",
+        Exempt::DelegatesTo("delete_range_in_cell_logical_with"),
+        "떠 있는 개체를 남기는 칸 논리 지우기도 같은 공통 함수가 구역 원본을 비운다.",
     ),
     (
         "commands/control_codes.rs",

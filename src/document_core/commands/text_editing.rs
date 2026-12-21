@@ -8,8 +8,8 @@ use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
 use super::super::queries::memo_query::prepare_memo_merge;
 use super::super::queries::rendering::FocusedPageTreePatch;
 use super::clipboard::{
-    clamped_control_positions, passed_objects, split_slot_rank, text_to_split_logical_slot,
-    ALL_OBJECTS,
+    clamped_control_positions, mark_inside, passed_objects, split_slot_rank,
+    text_to_split_logical_slot, ALL_OBJECTS,
 };
 use super::formatting::restore_para_meta;
 use crate::document_core::{
@@ -85,6 +85,7 @@ fn splits_inline_forms(para: &Paragraph) -> bool {
 ///
 /// 같은 글자 자리의 개체는 저장 순서대로 줄을 세우고, 그 앞에 있는 칸 차지 개체 수(순위)로
 /// 경계와 견준다. 떠 있는 개체도 같은 순위를 써서 문단 나누기(`split_at`)가 옮기는 쪽과 맞는다.
+/// 범위 안에 통째로 든 책갈피·숨은 설명·필드도 복사가 담는 것과 같이 고른다(`mark_inside`).
 fn boundary_controls_to_delete(
     para: &Paragraph,
     start: (usize, usize),
@@ -97,15 +98,16 @@ fn boundary_controls_to_delete(
         .filter_map(|(index, control)| {
             let at = positions.get(index).copied()?;
             let rank = split_slot_rank(para, &positions, index);
-            (Paragraph::is_split_movable_control(control)
+            ((Paragraph::is_split_movable_control(control)
                 && (at > start.0 || (at == start.0 && rank >= start.1))
                 && (at < end.0 || (at == end.0 && rank < end.1)))
-                .then_some(index)
+                || mark_inside(para, &positions, index, start, end))
+            .then_some(index)
         })
         .collect()
 }
 
-/// 고른 개체를 뒤에서부터 저장 자리째 걷고 글을 지운다. 필드 범위·범위 태그·형광펜은 글 지우기가
+/// 고른 개체를 뒤에서부터 저장 자리째 걷고 글을 지운다. 걸친 필드 범위·범위 태그·형광펜은 글 지우기가
 /// 줄이거나 옮긴다. 자동 번호는 자리표 글자를 지울 때 함께 사라지므로 따로 걷지 않는다.
 fn remove_controls_and_text(
     paragraph: &mut Paragraph,
@@ -115,11 +117,24 @@ fn remove_controls_and_text(
 ) {
     let mut removed = selected.to_vec();
     removed.sort_unstable();
+    let text_len = paragraph.text.chars().count();
     for &index in removed.iter().rev() {
-        if !matches!(paragraph.controls[index], Control::AutoNumber(_)) {
-            paragraph.remove_control(index);
+        match paragraph.controls[index] {
+            Control::AutoNumber(_) => {}
+            // 범위 안에 통째로 든 필드는 BEGIN·END 슬롯과 내용째 걷는다. 안쪽 필드·개체는 번호가 커서
+            // 먼저 걷혔다. 원시 슬롯을 읽지 못하면 아래 글 지우기가 빈 필드로 줄인다.
+            Control::Field(_) => {
+                let _ = crate::document_core::queries::field_query::remove_field_control_in_para(
+                    paragraph, index,
+                );
+            }
+            _ => {
+                paragraph.remove_control(index);
+            }
         }
     }
+    // 필드와 함께 걷은 내용 글자만큼 지울 끝이 당겨진다.
+    let end = end.saturating_sub(text_len - paragraph.text.chars().count());
     // 기준 글자를 통째로 지운 메모는 한컴처럼 함께 지운다.
     crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
         paragraph,
@@ -128,15 +143,42 @@ fn remove_controls_and_text(
     );
 }
 
+/// 떠 있는 개체 지우기 모드(`keep_floats`)가 남기는 개체: 글자처럼 취급하지 않는 표·그림·도형·수식·양식.
+fn kept_float(control: &Control) -> bool {
+    control.is_floating_object()
+        || matches!(control, Control::Table(table) if !table.common.treat_as_char)
+}
+
+/// 통째로 고른 가운데 문단에서 떠 있는 개체만 남기고 글과 다른 컨트롤을 걷는다.
+/// ponytail: 다른 문단의 필드를 닫는 고아 끝 표지는 남는다. 걸리면 고아 끝도 걷는다.
+fn keep_only_floats(para: &mut Paragraph) {
+    let others: Vec<usize> = (0..para.controls.len())
+        .filter(|&index| {
+            let control = &para.controls[index];
+            !kept_float(control)
+                && !matches!(control, Control::SectionDef(_) | Control::ColumnDef(_))
+        })
+        .collect();
+    let len = para.text.chars().count();
+    remove_controls_and_text(para, &others, 0, len);
+    para.invalidate_layout_inputs();
+}
+
 /// 범위 경계의 논리 캐럿을 (글자 자리, 그 자리에서 지나온 개체 수)로 바꾼다. 본문·셀의 지우기와 복사가
 /// 시작과 끝 모두 이 규칙을 쓴다. 글이 있는 문단의 논리 끝은 그 자리 개체를 모두 지난 경계라, 거기서
 /// 끝나는 범위는 문단 끝 개체를 담고 거기서 시작하는 범위는 담지 않는다. 논리 끝이 0인 문단(떠 있는
 /// 표·그림·글상자만 든 빈 문단)의 0은 문단 처음이기도 해서 개체 앞 경계다. 그래서 그 앞 문단 끝의 문단
-/// 나누기만 지우면 개체가 남고(문단 합치기와 같다), 문단을 통째로 고르면 함께 지운다.
-pub(super) fn logical_boundary(para: &Paragraph, logical: usize) -> (usize, usize) {
+/// 나누기만 지우면 개체가 남고(문단 합치기와 같다), 문단을 통째로 고르면 함께 지운다. 다만 영역(구역·셀·
+/// 글상자·머리말)의 마지막 문단(`last_in_area`)은 뒤에 캐럿 자리가 없어 그 0이 영역 끝이고 개체 뒤 경계다.
+/// 그래야 모두 선택이나 영역 끝까지 고른 범위가 마지막 문단의 개체를 담는다.
+pub(super) fn logical_boundary(
+    para: &Paragraph,
+    logical: usize,
+    last_in_area: bool,
+) -> (usize, usize) {
     let (text, passed) = logical_to_text_slot(para, logical);
     let end = logical_paragraph_length(para);
-    if end > 0 && logical >= end {
+    if (end > 0 || last_in_area) && logical >= end {
         (text, ALL_OBJECTS)
     } else {
         (text, passed)
@@ -146,6 +188,8 @@ pub(super) fn logical_boundary(para: &Paragraph, logical: usize) -> (usize, usiz
 /// 범위 두 끝 문단에서 지울 개체와 양식 논리 범위. 본문과 셀이 같은 경계 규칙으로 고른다.
 #[derive(Default)]
 struct BoundaryPlan {
+    /// 범위 안 떠 있는 개체를 지우지 않고 범위 시작에 남긴다.
+    keep_floats: bool,
     first_controls: Vec<usize>,
     last_controls: Vec<usize>,
     first_form_range: Option<(usize, usize)>,
@@ -166,8 +210,12 @@ impl BoundaryPlan {
         end_para: usize,
         end: (usize, usize),
         form_logical_offsets: Option<(usize, usize)>,
+        keep_floats: bool,
     ) -> Self {
-        let mut plan = Self::default();
+        let mut plan = Self {
+            keep_floats,
+            ..Self::default()
+        };
         if let Some((from, to)) = form_logical_offsets {
             if splits_inline_forms(&paragraphs[start_para]) {
                 plan.first_form_range = Some((
@@ -194,6 +242,26 @@ impl BoundaryPlan {
         }
         if start_para != end_para && plan.last_form_range.is_none() {
             plan.last_controls = boundary_controls_to_delete(&paragraphs[end_para], (0, 0), end);
+        }
+        // 글자 자리 API(`delete_range_native`)는 예전처럼 필드·책갈피·숨은 설명을 남긴다. 걷는 것은
+        // 복사와 맞춘 논리 축 지우기(본문·칸·머리말)뿐이다.
+        if form_logical_offsets.is_none() {
+            let mark = |para: &Paragraph, index: usize| {
+                matches!(
+                    para.controls[index],
+                    Control::Field(_) | Control::Bookmark(_) | Control::HiddenComment(_)
+                )
+            };
+            plan.first_controls
+                .retain(|&index| !mark(&paragraphs[start_para], index));
+            plan.last_controls
+                .retain(|&index| !mark(&paragraphs[end_para], index));
+        }
+        if keep_floats {
+            plan.first_controls
+                .retain(|&index| !kept_float(&paragraphs[start_para].controls[index]));
+            plan.last_controls
+                .retain(|&index| !kept_float(&paragraphs[end_para].controls[index]));
         }
         plan
     }
@@ -268,6 +336,7 @@ fn delete_paragraph_slots(
     end: (usize, usize),
     selected: &[usize],
     form_logical_range: Option<(usize, usize)>,
+    keep_floats: bool,
 ) {
     if let Some((from, to)) = form_logical_range {
         let suffix = para.split_at(to);
@@ -283,7 +352,9 @@ fn delete_paragraph_slots(
         );
         return;
     }
-    if !para.field_ranges.is_empty()
+    // 떠 있는 개체를 남기는 지우기도 자리째 걷어, 범위 안 개체가 글을 지운 범위 시작 자리로 모인다.
+    if (keep_floats && para.controls.iter().any(kept_float))
+        || !para.field_ranges.is_empty()
         || !para.orphan_field_ends.is_empty()
         || !para.range_tags.is_empty()
         || !para.markpen_marks.is_empty()
@@ -319,9 +390,18 @@ pub(super) fn delete_logical_cell_range(
     end_para: usize,
     end: (usize, usize),
     logical: (usize, usize),
+    keep_floats: bool,
 ) -> RemovedNumbers {
     prepare_memo_merge(paragraphs, start_para, end_para, logical, true);
-    let plan = BoundaryPlan::new(paragraphs, start_para, start, end_para, end, Some(logical));
+    let plan = BoundaryPlan::new(
+        paragraphs,
+        start_para,
+        start,
+        end_para,
+        end,
+        Some(logical),
+        keep_floats,
+    );
     let removed = plan.removed_numbers(paragraphs, start_para, end_para);
     if start_para == end_para {
         delete_paragraph_slots(
@@ -330,6 +410,7 @@ pub(super) fn delete_logical_cell_range(
             end,
             &plan.first_controls,
             plan.first_form_range,
+            keep_floats,
         );
         return removed;
     }
@@ -339,8 +420,18 @@ pub(super) fn delete_logical_cell_range(
         end,
         &plan.last_controls,
         plan.last_form_range,
+        keep_floats,
     );
-    paragraphs.drain(start_para + 1..end_para);
+    if keep_floats {
+        // 가운데 문단의 떠 있는 개체는 끝 문단 앞에 모아 첫 문단과 함께 합친다.
+        for mid in (start_para + 1..end_para).rev() {
+            keep_only_floats(&mut paragraphs[mid]);
+            let next = paragraphs.remove(mid + 1);
+            paragraphs[mid].merge_from(&next);
+        }
+    } else {
+        paragraphs.drain(start_para + 1..end_para);
+    }
     let first_len = paragraphs[start_para].text.chars().count();
     delete_paragraph_slots(
         &mut paragraphs[start_para],
@@ -348,6 +439,7 @@ pub(super) fn delete_logical_cell_range(
         (first_len, ALL_OBJECTS),
         &plan.first_controls,
         plan.first_form_range,
+        keep_floats,
     );
     let next = paragraphs.remove(start_para + 1);
     paragraphs[start_para].merge_from(&next);
@@ -5655,6 +5747,7 @@ impl DocumentCore {
             (end_offset, passed_objects(end_after)),
             cell_ctx,
             None,
+            false,
         )
     }
 
@@ -5666,6 +5759,46 @@ impl DocumentCore {
         start_logical: usize,
         end_para: usize,
         end_logical: usize,
+    ) -> Result<String, HwpError> {
+        self.delete_range_logical_with(
+            section_idx,
+            start_para,
+            start_logical,
+            end_para,
+            end_logical,
+            false,
+        )
+    }
+
+    /// [`Self::delete_range_logical_native`]와 같이 지우되, 범위 안 떠 있는 개체(글자처럼 취급하지 않는
+    /// 표·그림·도형·수식·양식)는 지우지 않고 남은 시작 문단의 범위 시작 자리에 위치 속성 그대로 남긴다.
+    /// 글을 표로 바꾸는 명령처럼 범위 글만 옮기는 편집이 쓴다.
+    pub fn delete_range_logical_keeping_floats_native(
+        &mut self,
+        section_idx: usize,
+        start_para: usize,
+        start_logical: usize,
+        end_para: usize,
+        end_logical: usize,
+    ) -> Result<String, HwpError> {
+        self.delete_range_logical_with(
+            section_idx,
+            start_para,
+            start_logical,
+            end_para,
+            end_logical,
+            true,
+        )
+    }
+
+    fn delete_range_logical_with(
+        &mut self,
+        section_idx: usize,
+        start_para: usize,
+        start_logical: usize,
+        end_para: usize,
+        end_logical: usize,
+        keep_floats: bool,
     ) -> Result<String, HwpError> {
         if start_para > end_para || (start_para == end_para && start_logical > end_logical) {
             return Err(HwpError::RenderError(
@@ -5720,9 +5853,13 @@ impl DocumentCore {
         }
         // 맞붙은 개체 사이 경계는 그 사이에서 자른다(한/글 12.30: 두 각주 사이에서 시작한
         // 선택을 오려 두면 뒤 각주만 빠진다).
-        let start =
-            para(start_para).map_or((start_logical, 0), |p| logical_boundary(p, start_logical));
-        let end = para(end_para).map_or((end_logical, 0), |p| logical_boundary(p, end_logical));
+        let last = self.document.sections[section_idx].paragraphs.len() - 1;
+        let start = para(start_para).map_or((start_logical, 0), |p| {
+            logical_boundary(p, start_logical, start_para == last)
+        });
+        let end = para(end_para).map_or((end_logical, 0), |p| {
+            logical_boundary(p, end_logical, end_para == last)
+        });
         self.delete_range_with_boundaries(
             section_idx,
             start_para,
@@ -5731,6 +5868,7 @@ impl DocumentCore {
             end,
             None,
             Some((start_logical, end_logical)),
+            keep_floats,
         )?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"paraIdx\":{},\"charOffset\":{}",
@@ -5764,6 +5902,7 @@ impl DocumentCore {
         end: (usize, usize),
         selected: &[usize],
         form_logical_range: Option<(usize, usize)>,
+        keep_floats: bool,
     ) -> Result<(), HwpError> {
         // 개체를 걷을 때만 글 따라 다시 짠 표의 기록을 남은 개체 번호로 옮긴다.
         let moves_controls = form_logical_range.is_none() && !selected.is_empty();
@@ -5780,6 +5919,7 @@ impl DocumentCore {
             end,
             selected,
             form_logical_range,
+            keep_floats,
         );
         if !moves_controls {
             return Ok(());
@@ -5819,6 +5959,7 @@ impl DocumentCore {
         end: (usize, usize),
         cell_ctx: Option<(usize, usize, usize)>,
         form_logical_offsets: Option<(usize, usize)>,
+        keep_floats: bool,
     ) -> Result<String, HwpError> {
         let (start_offset, end_offset) = (start.0, end.0);
         // 인덱스/범위 검증 — section_idx 범위, start/end para 범위, 뒤집힌 오프셋(start > end)
@@ -5866,6 +6007,7 @@ impl DocumentCore {
                 end_para,
                 end,
                 form_logical_offsets,
+                keep_floats,
             )
         } else {
             BoundaryPlan::default()
@@ -5933,6 +6075,7 @@ impl DocumentCore {
                         end,
                         &plan.first_controls,
                         plan.first_form_range,
+                        keep_floats,
                     )?;
                     // [Task #2299] 리셋 판별용 — reflow 이전 저장 흐름 end 캡처.
                     let stored_end_for_reset = crate::renderer::composer::paragraph_flow_end(
@@ -6021,10 +6164,22 @@ impl DocumentCore {
                     end,
                     &plan.last_controls,
                     plan.last_form_range,
+                    keep_floats,
                 )?;
                 // 2) 중간 문단 역순 제거 (composed도 동기)
                 for mid_para in (start_para + 1..end_para).rev() {
                     self.forget_text_reflowed_tables_in_paragraph_at(section_idx, mid_para);
+                    if keep_floats {
+                        // 떠 있는 개체만 남겨 뒤 문단 앞에 붙인다. 끝 문단과 함께 첫 문단에 합쳐져
+                        // 범위 시작에 남는다.
+                        self.forget_text_reflowed_tables_in_paragraph_at(section_idx, mid_para + 1);
+                        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+                        keep_only_floats(&mut paragraphs[mid_para]);
+                        let next = paragraphs.remove(mid_para + 1);
+                        paragraphs[mid_para].merge_from(&next);
+                        self.remove_composed_paragraph(section_idx, mid_para + 1);
+                        continue;
+                    }
                     self.document.sections[section_idx]
                         .paragraphs
                         .remove(mid_para);
@@ -6043,6 +6198,7 @@ impl DocumentCore {
                         (para_len, ALL_OBJECTS),
                         &plan.first_controls,
                         plan.first_form_range,
+                        keep_floats,
                     )?;
                 }
                 // 4) 첫-마지막 문단 병합 (마지막 문단이 이제 start_para+1에 위치)
@@ -9371,6 +9527,49 @@ impl DocumentCore {
         end_para: usize,
         end_logical: usize,
     ) -> Result<String, HwpError> {
+        self.delete_range_in_cell_logical_with(
+            section_idx,
+            parent_para_idx,
+            path,
+            (start_para, start_logical),
+            (end_para, end_logical),
+            false,
+        )
+    }
+
+    /// [`Self::delete_range_in_cell_logical_by_path`]와 같이 지우되, 범위 안 떠 있는 개체는 지우지 않고
+    /// 남은 시작 문단의 범위 시작 자리에 위치 속성 그대로 남긴다
+    /// ([`Self::delete_range_logical_keeping_floats_native`]와 같다).
+    #[allow(clippy::too_many_arguments)]
+    pub fn delete_range_in_cell_logical_keeping_floats_by_path(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        start_para: usize,
+        start_logical: usize,
+        end_para: usize,
+        end_logical: usize,
+    ) -> Result<String, HwpError> {
+        self.delete_range_in_cell_logical_with(
+            section_idx,
+            parent_para_idx,
+            path,
+            (start_para, start_logical),
+            (end_para, end_logical),
+            true,
+        )
+    }
+
+    fn delete_range_in_cell_logical_with(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        (start_para, start_logical): (usize, usize),
+        (end_para, end_logical): (usize, usize),
+        keep_floats: bool,
+    ) -> Result<String, HwpError> {
         if start_para > end_para || (start_para == end_para && start_logical > end_logical) {
             return Err(HwpError::RenderError(
                 "시작 위치가 끝 위치보다 뒤에 있음".into(),
@@ -9400,8 +9599,9 @@ impl DocumentCore {
             .line_segs
             .first()
             .map(|seg| seg.vertical_pos);
-        let start = logical_boundary(&paragraphs[start_para], start_logical);
-        let end = logical_boundary(&paragraphs[end_para], end_logical);
+        let last = paragraphs.len() - 1;
+        let start = logical_boundary(&paragraphs[start_para], start_logical, start_para == last);
+        let end = logical_boundary(&paragraphs[end_para], end_logical, end_para == last);
         let links = if start_para == end_para
             && end_logical - start_logical > end.0.saturating_sub(start.0)
         {
@@ -9434,6 +9634,7 @@ impl DocumentCore {
             end_para,
             end,
             (start_logical, end_logical),
+            keep_floats,
         );
 
         // 병합 생존 문단을 다시 나누고, 그 원점부터 뒤 문단 위치를 다시 쌓는다(셀 문단 합치기와 같다).

@@ -404,3 +404,11 @@ fn header_footer_range_follows_the_body_boundary_rule() {
         &["가X", "Y라"],
     );
 }
+
+/// 머리말의 마지막 문단이 떠 있는 개체만 들었으면 그 0이 머리말 끝이라 개체 뒤다. 모두 선택이나 거기까지
+/// 고른 범위는 개체도 지운다(마지막이 아닌 그런 문단의 0은 위처럼 개체 앞이다).
+#[test]
+fn a_range_to_the_header_end_takes_the_last_paragraph_object() {
+    check(&["가나", ""], &[(1, 0)], ((0, 0), (1, 0)), "", &[""]);
+    check(&["가나", ""], &[(1, 0)], ((0, 2), (1, 0)), "", &["가나"]);
+}

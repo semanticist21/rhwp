@@ -1,11 +1,11 @@
 //! 관계형: 셀 논리 축 범위 지우기는 본문 `deleteRangeLogical`과 같은 경계 규칙으로 범위 안 개체만 지우고 HWP·HWPX 저장 뒤에도 같다.
-//! 주석 갱신 2026-12-16T03:10:00+09:00. 새 파일.
+//! 주석 갱신 2026-12-21T16:00:00+09:00.
 //! 입력은 메모리에서 공개 편집 API로 만든 칸 문단이며 독립 Print의 실물 px 좌표나 golden을 고정하지 않는다.
 //! 시각 raw 측정은 이 합성 편집 API 검사에 비해당이다.
 //!
 //! 기준(한/글 규칙): 선택 안의 개체는 지우고 밖의 개체는 남긴다. 문단 논리 끝의 개체는 거기서 끝나는
-//! 범위에 들고 거기서 시작하는 범위에는 들지 않는다. 누름틀·숨은 설명은 본문처럼 범위의 끝 문단에서는
-//! 남고, 통째로 고른 가운데 문단에서는 그 문단과 함께 지운다.
+//! 범위에 들고 거기서 시작하는 범위에는 들지 않는다. 누름틀·숨은 설명도 범위 안에 통째로 들면 개체처럼
+//! 지운다(`range_cut_conserves_objects`).
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -32,11 +32,6 @@ enum Kind {
 }
 
 impl Kind {
-    /// 범위의 끝 문단에서도 지우는 개체인가. 누름틀·숨은 설명은 본문처럼 남는다.
-    fn erasable(self) -> bool {
-        !matches!(self, Kind::ClickHere | Kind::HiddenComment)
-    }
-
     fn token(self) -> &'static str {
         match self {
             Kind::Equation => "[수식]",
@@ -342,13 +337,6 @@ fn check(
 /// 한 종류 개체를 범위 시작·끝·가운데·문단 끝과 여러 문단 범위의 경계에 두고 지운다.
 fn matrix(kind: Kind, nested: bool) {
     let t = kind.token();
-    let kept_or = |erased: &str, kept: &str| {
-        if kind.erasable() {
-            erased.to_owned()
-        } else {
-            kept.to_owned()
-        }
-    };
     let label = |case: &str| format!("{kind:?} 중첩={nested} {case}");
     // 한 문단 `가나다라마`의 [1, 4): 시작 자리 개체는 범위 안, 끝 자리 개체는 범위 밖이다.
     let one = ["가나다라마"];
@@ -358,7 +346,7 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 1, kind)],
         (0, 1),
         (0, 4),
-        &[kept_or("가마", &format!("가{t}마"))],
+        &["가마".to_owned()],
         &label("범위 시작"),
     );
     check(
@@ -376,7 +364,7 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 2, kind)],
         (0, 1),
         (0, 4),
-        &[kept_or("가마", &format!("가{t}마"))],
+        &["가마".to_owned()],
         &label("범위 가운데"),
     );
     // 논리 끝에서 끝나는 범위는 문단 끝 개체를 담는다.
@@ -386,7 +374,7 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 5, kind)],
         (0, 1),
         (0, END),
-        &[kept_or("가", &format!("가{t}"))],
+        &["가".to_owned()],
         &label("문단 끝"),
     );
     // 논리 끝에서 시작하는 범위는 그 문단 끝 개체를 담지 않는다.
@@ -405,7 +393,7 @@ fn matrix(kind: Kind, nested: bool) {
         &[(1, 2, kind)],
         (0, 1),
         (1, END),
-        &[kept_or("가", &format!("가{t}"))],
+        &["가".to_owned()],
         &label("끝 문단 논리 끝까지"),
     );
     check(
@@ -414,7 +402,7 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 2, kind)],
         (0, 1),
         (1, 1),
-        &[kept_or("가마", &format!("가{t}마"))],
+        &["가마".to_owned()],
         &label("첫 문단 뒷부분"),
     );
     check(
@@ -423,10 +411,10 @@ fn matrix(kind: Kind, nested: bool) {
         &[(1, 1, kind)],
         (0, 1),
         (1, 2),
-        &[kept_or("가마", &format!("가{t}마"))],
+        &["가마".to_owned()],
         &label("끝 문단 앞부분"),
     );
-    // 통째로 고른 가운데 문단은 누름틀·숨은 설명까지 함께 지운다.
+    // 통째로 고른 가운데 문단은 그 문단째 지운다.
     check(
         nested,
         &["가나", "다", "라마"],
