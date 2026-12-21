@@ -356,7 +356,7 @@ fn same_position_notes_delete_one_by_one_and_inverted_ranges_keep_original() {
 }
 
 #[test]
-fn boundary_with_field_deletes_objects_and_the_logically_whole_field_and_keeps_clipboard() {
+fn boundary_with_field_deletes_objects_and_keeps_field_and_clipboard() {
     for logical in [false, true] {
         let mut core = boundary_document();
         core.copy_selection_logical_native(0, 1, 0, 1, 1).unwrap();
@@ -384,14 +384,7 @@ fn boundary_with_field_deletes_objects_and_the_logically_whole_field_and_keeps_c
             fields(&core),
             core.document().sections[0].paragraphs[0].text.clone(),
         );
-        // 범위 시작 자리의 빈 누름틀은 범위 안에 통째로 들어, 복사와 맞춘 논리 지우기는 개체와 함께 지운다.
-        // 글자 자리 지우기는 예전처럼 남긴다.
-        let kept: Vec<(String, u64)> = if logical {
-            Vec::new()
-        } else {
-            vec![("이름".to_owned(), 0)]
-        };
-        assert_eq!(after.0, kept, "범위 안 누름틀 (논리 축 {logical})");
+        assert_eq!(after.0, vec![("이름".to_owned(), 0)], "누름틀은 남는다");
         for bytes in [
             core.export_hwp_native().unwrap(),
             core.export_hwpx_native().unwrap(),

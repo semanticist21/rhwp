@@ -325,9 +325,9 @@ pub(super) fn clamped_control_positions(para: &Paragraph) -> Vec<usize> {
 /// 책갈피·숨은 설명은 개체처럼 글자 자리와 그 자리 순위(`split_slot_rank`)로 경계와 견준다. 그래서 범위 끝
 /// 글자 자리의 표지는 끝이 그 앞 개체를 지났을 때만 들고(`a[책갈피]b`의 a만 고르면 밖), 문단 논리 끝이나
 /// 다음 문단으로 이어지는 끝에서는 든다. 같은 문단에서 끝나는 필드는 시작이 범위 안이고 끝이 범위 끝
-/// 앞이어야 든다. 빈 필드가 범위 끝 글자 자리에 있으면 문단을 나눌 때처럼 뒤 조각 것이라, 그 자리 개체를
-/// 모두 지난 끝에서만 든다. 걸친 필드, 다른 문단으로 이어지는 필드, 메모는 들지 않는다(메모는 글 지우기가
-/// 따로 걷는다).
+/// 앞이어야 든다. 범위 끝 글자 자리의 빈 필드는 그 뒤 개체를 범위가 지났을 때만 든다. 범위 시작이나 끝에
+/// 닿은 빈 필드와 블록 글만 정확히 고른 블록 책갈피는 밖이다.
+/// 걸친 필드, 다른 문단으로 이어지는 필드, 메모는 들지 않는다(메모는 글 지우기가 따로 걷는다).
 /// ponytail: 범위 끝 글자 자리에서 끝나는 글 든 필드는 그 자리 안쪽 개체 순서를 보지 않고 든 것으로 친다.
 pub(super) fn mark_inside(
     para: &Paragraph,
@@ -346,16 +346,33 @@ pub(super) fn mark_inside(
             after_start && (at < end.0 || (at == end.0 && rank < end.1))
         }
         Control::Field(field) if !field.is_memo() => {
+            // 시작이 범위 시작 자리에 닿았다(사이에 칸 차지 개체가 없다).
+            let touches_start = at == start.0 && rank == start.1;
+            // 그 자리에서 이 필드 뒤의 칸 차지 개체를 범위 끝이 하나라도 지났는가.
+            let occupied = (0..para.controls.len())
+                .filter(|&other| {
+                    positions.get(other) == Some(&at)
+                        && Paragraph::occupies_split_slot(&para.controls[other])
+                })
+                .count();
+            let passes_after = end.1.min(occupied) > rank;
             after_start
                 && para
                     .field_ranges
                     .iter()
                     .find(|range| range.control_idx == index)
                     .is_some_and(|range| {
-                        range.end_char_idx < end.0
-                            || (range.end_char_idx == end.0
-                                && (range.start_char_idx < range.end_char_idx
-                                    || end.1 == ALL_OBJECTS))
+                        let empty = range.start_char_idx == range.end_char_idx;
+                        // 범위 시작이나 끝에 닿은 빈 필드는 밖이다(바꿔 넣는 글이 그 필드에 든다). 문단 논리
+                        // 끝에서 끝나는 범위도 그 자리 개체만 담는다(모두 선택은 앱이 걷는다). 블록 책갈피는
+                        // 한컴 12.30처럼 블록 글만 정확히 고르면 빈 블록으로 남는다(앱 `#dropCrossedBlocks`).
+                        let exact_block = field.field_type == FieldType::Bookmark
+                            && touches_start
+                            && range.end_char_idx == end.0;
+                        !(empty && touches_start)
+                            && !exact_block
+                            && (range.end_char_idx < end.0
+                                || (range.end_char_idx == end.0 && (!empty || passes_after)))
                     })
         }
         _ => false,
