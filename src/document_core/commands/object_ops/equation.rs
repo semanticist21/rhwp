@@ -801,27 +801,7 @@ impl DocumentCore {
         // ColumnDef(다단)·margin_gutter·가로 용지·양면 짝수쪽 여백 교환·손상
         // PageDef 의 A4 폴백을 모두 놓친다 — 그리고 그 결과가 디스크로 나간다.
         // 대화형 편집의 관문과 같은 한 곳을 쓴다.
-        // [#8927] 높아진 수식 줄만큼 뒤 문단의 저장 세로 위치도 다시 잇는다. 글자 입력·
-        // 수식 속성 편집과 같은 순서다. 잇지 않으면 저장본을 다시 연 rhwp가 뒤 문단을
-        // 옛 위치에 그려 수식 줄과 겹친다(한글은 열 때 다시 계산해 드러나지 않는다).
-        let stored_end = crate::renderer::composer::paragraph_flow_end(
-            &self.document.sections[section_idx].paragraphs[para_idx],
-        );
-        self.reflow_paragraph(section_idx, para_idx);
-        let hwp3_layout = self.document.layout_profile().hwp3_layout();
-        crate::renderer::composer::recalculate_section_vpos(
-            &mut self.document.sections[section_idx].paragraphs,
-            para_idx,
-            None,
-            stored_end,
-            &self.styles,
-            self.dpi,
-            hwp3_layout,
-        );
-
-        self.recompose_section(section_idx);
-        self.paginate_if_needed();
-        self.invalidate_page_tree_cache();
+        self.reflow_body_inline_host(section_idx, para_idx);
 
         self.event_log.push(DocumentEvent::PictureInserted {
             section: section_idx,
@@ -871,6 +851,50 @@ impl DocumentCore {
             "{{\"ok\":true,\"cellParaIdx\":{},\"controlIdx\":{}}}",
             cell_para_idx, insert_idx
         ))
+    }
+
+    /// 본문 문단에 넣은 개체 뒤처리(앱 확장이 자리 수식을 다른 개체로 바꾸거나 개체 크기를 고친 뒤에 부른다) —
+    /// 글자 입력처럼 그 문단을 단 폭으로 다시 나누고 뒤 문단의 저장 세로 위치를 이은 뒤 다시 조판한다.
+    pub fn reflow_after_inline_insert_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+    ) -> Result<(), HwpError> {
+        let section = self
+            .document
+            .sections
+            .get_mut(section_idx)
+            .ok_or_else(|| HwpError::RenderError(format!("구역 {section_idx} 범위 초과")))?;
+        if para_idx >= section.paragraphs.len() {
+            return Err(HwpError::RenderError(format!("문단 {para_idx} 범위 초과")));
+        }
+        // 앱 확장도 직접 부르므로 원본 패스스루를 여기서도 무효화한다(#2724).
+        section.raw_stream = None;
+        self.reflow_body_inline_host(section_idx, para_idx);
+        Ok(())
+    }
+
+    /// 높이가 바뀐 줄만큼 뒤 문단의 저장 세로 위치도 다시 잇는다. 글자 입력·수식 속성 편집과 같은
+    /// 순서다. 잇지 않으면 저장본을 다시 연 rhwp가 뒤 문단을 옛 위치에 그려 개체 줄과 겹친다
+    /// (한글은 열 때 다시 계산해 드러나지 않는다, #8927).
+    fn reflow_body_inline_host(&mut self, section_idx: usize, para_idx: usize) {
+        let stored_end = crate::renderer::composer::paragraph_flow_end(
+            &self.document.sections[section_idx].paragraphs[para_idx],
+        );
+        self.reflow_paragraph(section_idx, para_idx);
+        let hwp3_layout = self.document.layout_profile().hwp3_layout();
+        crate::renderer::composer::recalculate_section_vpos(
+            &mut self.document.sections[section_idx].paragraphs,
+            para_idx,
+            None,
+            stored_end,
+            &self.styles,
+            self.dpi,
+            hwp3_layout,
+        );
+        self.recompose_section(section_idx);
+        self.paginate_if_needed();
+        self.invalidate_page_tree_cache();
     }
 
     /// 경로 문단에 넣은 개체 뒤처리(앱 확장이 자리 수식을 다른 개체로 바꾼 뒤에도 부른다) — 경로 글자 입력처럼 그 문단을 가장 안쪽

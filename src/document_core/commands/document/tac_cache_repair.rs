@@ -8,6 +8,9 @@ use crate::renderer::layout::control_line_seg_index;
 use unicode_width::UnicodeWidthChar;
 
 pub(super) fn physically_stale(para: &Paragraph) -> bool {
+    if inline_form_row_overflows(para) {
+        return true;
+    }
     if !supported_host(para) {
         return false;
     }
@@ -96,6 +99,37 @@ pub(super) fn physically_stale(para: &Paragraph) -> bool {
         }
     }
     false
+}
+
+/// 글자처럼 넣은 양식 개체만 든 한 줄에서 개체 폭의 합이 줄 폭을 넘으면 저장 줄이 개체와 어긋난다.
+/// 한컴 12.30은 이런 문단을 열 때 넘는 개체를 다음 줄로 보낸다. 개체 하나가 줄보다 넓은 것은 제 줄에 남는다.
+fn inline_form_row_overflows(para: &Paragraph) -> bool {
+    let [seg] = para.line_segs.as_slice() else {
+        return false;
+    };
+    if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 || seg.segment_width <= 0 {
+        return false;
+    }
+    let mut forms = 0;
+    let mut width = 0i64;
+    for control in &para.controls {
+        match control {
+            Control::Form(form) if form.common.treat_as_char => {
+                forms += 1;
+                width += i64::from(form.width);
+            }
+            Control::SectionDef(_)
+            | Control::ColumnDef(_)
+            | Control::Field(_)
+            | Control::Bookmark(_) => {}
+            _ => return false,
+        }
+    }
+    let has_text = para
+        .text
+        .chars()
+        .any(|c| c != '\u{FFFC}' && !c.is_control() && c.width().is_some_and(|w| w > 0));
+    forms > 1 && !has_text && width > i64::from(seg.segment_width)
 }
 
 fn supported_host(para: &Paragraph) -> bool {
