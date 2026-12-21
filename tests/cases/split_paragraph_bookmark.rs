@@ -1,5 +1,5 @@
 //! 한컴 Enter는 나누는 자리 뒤의 책갈피를 그 글과 함께 새 문단으로 보내고, 나누는 자리의 책갈피는
-//! 앞 문단 끝에 둔다(한글 Mac 12.30, 2026-12-16 실측).
+//! 앞 문단 끝에 둔다(한글 Mac 12.30, 2026-12-16 실측). 여러 문단을 붙일 때 캐럿에서 나누는 것도 같다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -109,4 +109,20 @@ fn enter_keeps_point_bookmarks_on_their_side_of_adjacent_equations() {
             check(&DocumentCore::from_bytes(&bytes).unwrap());
         }
     }
+}
+
+#[test]
+fn pasting_paragraphs_moves_bookmarks_after_the_caret_with_the_text() {
+    // 한컴 12.30 문서 끼워 넣기(붙이기와 같다)는 캐럿 뒤 책갈피를 끝 문단에 붙는 캐럿 뒤 글과 함께 옮긴다
+    // (2026-12-16 맥미니).
+    let mut core = marked(&[1, 3]);
+    core.insert_text_native(0, 0, 4, "가나").unwrap();
+    core.split_paragraph_native(0, 0, 5, None).unwrap();
+    core.copy_selection_native(0, 0, 4, 1, 1).unwrap();
+    core.delete_range_native(0, 0, 4, 1, 1, None).unwrap();
+    core.paste_internal_native(0, 0, 2).unwrap();
+    assert_eq!(
+        places(&core),
+        vec![("표시0".to_string(), 0, 1), ("표시1".to_string(), 1, 2)]
+    );
 }

@@ -648,7 +648,8 @@ fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
 enum ParagraphSplit {
     Ordinary,
     Enter,
-    /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체를 Enter처럼 앞 문단에 남긴다.
+    /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체는 Enter처럼 앞 문단에 남고,
+    /// 나누는 자리 뒤의 보통 책갈피는 그 글을 따라 새 문단으로 간다(한컴 12.30).
     Paste,
     InsertTable,
     Stream(u32),
@@ -3113,7 +3114,7 @@ impl Paragraph {
 
     /// 여러 문단 붙이기처럼 캐럿 자리에서 나눈다. 그 자리에 친 글처럼, 문단 처음이 아닌 나누는 자리에 걸린
     /// 떠 있는 개체는 앞 문단에 남는다(Enter와 같다). 문단 논리 끝에서 시작한 범위를 오려 그 자리에 다시
-    /// 붙이면 개체가 원래 문단에 돌아간다.
+    /// 붙이면 개체가 원래 문단에 돌아간다. 한컴 12.30처럼 나누는 자리 뒤의 보통 책갈피는 그 글을 따라간다.
     pub fn split_after_floats(&mut self, char_offset: usize) -> Paragraph {
         self.split_inner(char_offset, ParagraphSplit::Paste)
     }
@@ -3252,7 +3253,10 @@ impl Paragraph {
                     // 한컴처럼 나누는 자리의 책갈피는 앞 문단 끝에 둔다. 글자 위치가 같아도
                     // 수식 같은 인라인 개체 뒤의 책갈피는 개체와 함께 새 문단으로 간다.
                     || (matches!(ctrl, Control::Bookmark(_))
-                        && matches!(mode, ParagraphSplit::Enter | ParagraphSplit::InsertTable)
+                        && matches!(
+                            mode,
+                            ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
+                        )
                         && at > char_offset)
                     // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
                     || (self.spans_outside_caret(ci)
