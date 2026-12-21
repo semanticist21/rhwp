@@ -1111,3 +1111,68 @@ fn picture_reflow_keeps_wrap_before_inline() {
     assert_eq!(props["textWrap"], "TopAndBottom");
     assert_eq!(props["wrapBeforeInline"], "Square");
 }
+
+/// 바탕쪽 노드 아래에서 처음 만나는 표 노드의 아래끝과, 글 줄들의 위끝.
+fn master_table_bottom_and_lines(core: &DocumentCore) -> (f64, Vec<f64>) {
+    use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+    fn walk(node: &RenderNode, table: &mut Option<f64>, lines: &mut Vec<f64>, in_table: bool) {
+        let inside = in_table || matches!(node.node_type, RenderNodeType::Table(_));
+        match node.node_type {
+            RenderNodeType::Table(_) if table.is_none() => {
+                *table = Some(node.bbox.y + node.bbox.height)
+            }
+            RenderNodeType::TextLine(_) if !in_table => lines.push(node.bbox.y),
+            _ => {}
+        }
+        for child in &node.children {
+            walk(child, table, lines, inside);
+        }
+    }
+    let tree = core.build_page_render_tree(0).unwrap();
+    let master = tree
+        .root
+        .children
+        .iter()
+        .find(|node| matches!(node.node_type, RenderNodeType::MasterPage))
+        .expect("바탕쪽 노드");
+    let (mut table, mut lines) = (None, Vec::new());
+    walk(master, &mut table, &mut lines, false);
+    (table.expect("바탕쪽 표"), lines)
+}
+
+#[test]
+fn master_page_text_after_a_page_anchored_topbottom_table_starts_below_it_like_hancom() {
+    // 한컴 12.30은 바탕쪽의 자리 차지 표 아래로 뒤 바탕쪽 글을 밀어 내린다(한 단·두 단 모두).
+    for columns in [1, 2] {
+        let (mut doc, _) = master_with_table();
+        if columns == 2 {
+            let def = rhwp::model::page::ColumnDef {
+                column_count: 2,
+                same_width: true,
+                spacing: 2268,
+                ..Default::default()
+            };
+            c(&mut doc)
+                .set_master_page_column_def_native(0, MASTER, 0, def)
+                .unwrap();
+        }
+        let last = master(&doc).paragraphs.len() - 1;
+        doc.insert_text_in_header_footer_native(0, false, MASTER, last, 0, "아래글")
+            .unwrap();
+        let check = |core: &DocumentCore| {
+            let (bottom, lines) = master_table_bottom_and_lines(core);
+            let line = lines.iter().copied().fold(f64::MIN, f64::max);
+            assert!(
+                line >= bottom,
+                "{columns}단: 표 아래끝 {bottom} 아래에서 시작해야 한다: {lines:?}"
+            );
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}

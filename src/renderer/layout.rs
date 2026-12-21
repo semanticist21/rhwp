@@ -7443,6 +7443,28 @@ impl LayoutEngine {
                 let mut columns = master_columns(mp.column_def_at(0), text_area.y);
                 let mut column = 0usize;
                 let mut zone_bottom = text_area.y;
+                // 한컴처럼 쪽·용지 기준 자리차지 표가 차지한 띠에 걸린 뒤 바탕쪽 글은 표 아래에서 시작한다.
+                // ponytail: 문단 첫 줄만 띠와 견준다. 띠 위에서 시작해 띠로 흘러드는 문단은 그대로 둔다.
+                let mut bands: Vec<(f64, f64, f64, f64)> = Vec::new();
+                let clear_bands =
+                    |bands: &[(f64, f64, f64, f64)], area: &LayoutRect, top: f64, line: f64| {
+                        let mut top = top;
+                        let mut moved = true;
+                        while moved {
+                            moved = false;
+                            for &(x0, x1, y0, y1) in bands {
+                                if x0 < area.x + area.width
+                                    && area.x < x1
+                                    && top < y1
+                                    && y0 < top + line
+                                {
+                                    top = y1;
+                                    moved = true;
+                                }
+                            }
+                        }
+                        top
+                    };
                 for (pi, para) in mp.paragraphs.iter().enumerate() {
                     let has_controls = !para.controls.is_empty();
                     if pi > 0
@@ -7734,6 +7756,27 @@ impl LayoutEngine {
                                             styles,
                                         ),
                                     );
+                                    if !follows_text
+                                        && !t.common.treat_as_char
+                                        && t.common.text_wrap
+                                            == crate::model::shape::TextWrap::TopAndBottom
+                                    {
+                                        if let Some(node) =
+                                            target_node.children.iter().rev().find(|node| {
+                                                matches!(node.node_type, RenderNodeType::Table(_))
+                                            })
+                                        {
+                                            let b = &node.bbox;
+                                            let margin =
+                                                |hu: i16| hwpunit_to_px(i32::from(hu), self.dpi);
+                                            bands.push((
+                                                b.x - margin(t.outer_margin_left),
+                                                b.x + b.width + margin(t.outer_margin_right),
+                                                b.y - margin(t.outer_margin_top),
+                                                b.y + b.height + margin(t.outer_margin_bottom),
+                                            ));
+                                        }
+                                    }
                                 }
                                 Control::ColumnDef(definition) => {
                                     for mut line in column_separators::master_page_lines(
@@ -7847,6 +7890,14 @@ impl LayoutEngine {
                                 }
                                 let bottom = area.y + area.height;
                                 let mut end = start;
+                                mp_y_offset = clear_bands(
+                                    &bands,
+                                    &area,
+                                    mp_y_offset,
+                                    current.line_segs.get(start).map_or(0.0, |line| {
+                                        hwpunit_to_px(line.line_height, self.dpi)
+                                    }),
+                                );
                                 let mut y = mp_y_offset;
                                 let mut overflow = false;
                                 while end < lines {
@@ -7913,6 +7964,11 @@ impl LayoutEngine {
                                     mp_y_offset = vpos_y;
                                 }
                             }
+                            let line = para
+                                .line_segs
+                                .first()
+                                .map_or(0.0, |line| hwpunit_to_px(line.line_height, self.dpi));
+                            mp_y_offset = clear_bands(&bands, &text_area, mp_y_offset, line);
                             mp_y_offset = self.layout_paragraph(
                                 tree.frame_mut(),
                                 &mut mp_node,
