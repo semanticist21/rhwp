@@ -147,17 +147,24 @@ pub fn parse_chart_xml(xml: &[u8]) -> Option<OoxmlChart> {
     let mut style_reader = Reader::from_reader(xml);
     let mut explicit_style = false;
     let mut theme_font = false;
+    // 한컴 기본 색상표(`hncChartStyle colorIndex="0"`)를 고른 차트는 `accentN` 을 그 색상표로 칠한다.
+    // 한컴 12.30이 넣은 원형의 조각 색(`dPt` accent1~4)을 파랑·주황·회색·노랑으로 그린다
+    // (`rchart-pie.hwpx` 미리 보기). 이 확장은 plot 뒤 `extLst` 에 있으므로 끝까지 찾는다.
+    let mut hancom_color_index = false;
     while let Ok(event) = style_reader.read_event() {
         match event {
             Event::Start(e) | Event::Empty(e) => {
-                if matches!(
-                    e.local_name().as_ref().as_bytes(),
-                    b"style" | b"hncChartStyle"
-                ) {
+                let name = e.local_name();
+                if name.as_ref().as_bytes() == b"hncChartStyle" {
                     explicit_style = true;
+                    hancom_color_index = attr_val(&e, "colorIndex").as_deref() == Some("0");
                     break;
                 }
-                if e.local_name().as_ref().as_bytes() == b"latin"
+                if name.as_ref().as_bytes() == b"style" {
+                    explicit_style = true;
+                }
+                if !explicit_style
+                    && name.as_ref().as_bytes() == b"latin"
                     && attr_val(&e, "typeface")
                         .is_some_and(|name| name.starts_with("+mn-") || name.starts_with("+mj-"))
                 {
@@ -170,7 +177,7 @@ pub fn parse_chart_xml(xml: &[u8]) -> Option<OoxmlChart> {
     }
     chart.implicit_style = !explicit_style;
     let mut state = ParseState {
-        hancom_default_palette: !explicit_style && theme_font,
+        hancom_default_palette: (!explicit_style && theme_font) || hancom_color_index,
         ..ParseState::default()
     };
     let mut buf = Vec::new();
@@ -367,8 +374,10 @@ pub fn parse_chart_xml(xml: &[u8]) -> Option<OoxmlChart> {
     }
 
     // 색을 적지 않은 계열은 계열 수에 따른 한컴 기본 색을 쓴다. 문서 쪽 색상표(-1)는 범례가 따로 읽는다.
+    // 원형·도넛형은 조각 색을 점별 색(`point_colors`)·계열 색·기본 팔레트 차례로 정하므로, 여기서 계열 색을
+    // 채우면 조각이 모두 한 색이 된다. 한컴 12.30도 계열이 일곱 이상인 원형을 조각마다 기본 색으로 칠한다.
     let count = chart.series.len();
-    if count > 6 && chart.color_index != Some(-1) {
+    if count > 6 && chart.color_index != Some(-1) && chart.chart_type != OoxmlChartType::Pie {
         for (i, s) in chart.series.iter_mut().enumerate() {
             s.color
                 .get_or_insert(super::renderer::series_palette(i, count));

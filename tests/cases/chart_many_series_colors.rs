@@ -5,19 +5,24 @@ use rhwp::document_core::DocumentCore;
 
 /// 막대 차트에 계열 `count`개(항목 하나, 값은 모두 10)를 넣고 쪽 SVG를 준다.
 fn page_with_series(count: usize) -> String {
+    chart_page("column", count, &["가"])
+}
+
+/// `kind` 차트에 계열 `count`개(항목마다 값 10)를 넣고 쪽 SVG를 준다.
+fn chart_page(kind: &str, count: usize, labels: &[&str]) -> String {
+    let values = vec![r#""10""#; labels.len()].join(",");
     let series: Vec<String> = (1..=count)
-        .map(|i| format!(r#"{{"name":"s{i}","values":["10"]}}"#))
+        .map(|i| format!(r#"{{"name":"s{i}","values":[{values}]}}"#))
         .collect();
     // 계열 수를 바꾸므로 structure를 켠다.
     let data = format!(
-        r#"{{"structure":true,"labels":["가"],"series":[{}]}}"#,
+        r#"{{"structure":true,"labels":{},"series":[{}]}}"#,
+        serde_json::to_string(labels).unwrap(),
         series.join(",")
     );
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
-    let result = core
-        .insert_chart_native(0, 0, 0, "column", &data, "")
-        .unwrap();
+    let result = core.insert_chart_native(0, 0, 0, kind, &data, "").unwrap();
     assert!(result.contains("\"ok\":true"), "{result}");
     core.render_page_svg_native(0).unwrap()
 }
@@ -68,4 +73,15 @@ fn seven_or_more_series_ramp_lightness_like_hancom() {
     // 여섯 개까지는 기본 색 그대로다.
     let svg = page_with_series(6);
     assert!(has_fill(&svg, "6183D7") && !has_fill(&svg, "2A4CA2"));
+}
+
+#[test]
+fn many_series_pie_keeps_a_color_per_slice() {
+    // 원형·도넛형은 계열이 일곱 이상이어도 조각마다 기본 색이다(계열 색 하나로 칠하지 않는다).
+    for kind in ["pie", "doughnut"] {
+        let svg = chart_page(kind, 7, &["가", "나", "다"]);
+        for hex in ["6183D7", "FE813B", "B0B0B0"] {
+            assert!(has_fill(&svg, hex), "{kind} 조각 #{hex}이 없다");
+        }
+    }
 }
