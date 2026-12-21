@@ -62,6 +62,12 @@ pub struct PrivateInfoParagraph {
     pub path: Vec<ControlCodeStep>,
     pub text: String,
     pub protected: Vec<[usize; 2]>,
+    /// 보호 필드가 아닌 필드(하이퍼링크·누름틀 등)의 글자 범위. 숨은 설명 안 필드는 필드 목록에 없어 여기서만 안다.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<[usize; 2]>,
+    /// 바탕쪽 번호. 있으면 `para`는 그 바탕쪽의 문단 번호다(`private_info_paragraphs_deep_native`만 준다).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master: Option<usize>,
 }
 
 /// 보호 필드 하나의 자리.
@@ -228,17 +234,18 @@ fn is_private_field(control: &Control) -> Option<&Field> {
     }
 }
 
-/// 문단과 그 안 개체의 문단을 문서 차례로 훑는다.
+/// 문단과 그 안 개체의 문단을 문서 차례로 훑는다. `deep`이면 숨은 설명 안도 훑는다.
 fn walk_paragraph<'a>(
     p: &'a Paragraph,
     section: usize,
     para: usize,
     path: &mut Vec<ControlCodeStep>,
+    deep: bool,
     visit: &mut dyn FnMut(&'a Paragraph, usize, usize, &[ControlCodeStep]),
 ) {
     visit(p, section, para, path);
     for (ci, control) in p.controls.iter().enumerate() {
-        for (cell, area, apply_to, paragraphs) in child_lists(control, false) {
+        for (cell, area, apply_to, paragraphs) in child_lists(control, deep) {
             for (i, child) in paragraphs.iter().enumerate() {
                 path.push(ControlCodeStep {
                     control_index: ci,
@@ -247,11 +254,43 @@ fn walk_paragraph<'a>(
                     area,
                     apply_to,
                 });
-                walk_paragraph(child, section, para, path, visit);
+                walk_paragraph(child, section, para, path, deep, visit);
                 path.pop();
             }
         }
     }
+}
+
+/// 찾기 목록의 한 문단. 글이 없는 문단은 넣지 않는다.
+fn listed_paragraph(
+    p: &Paragraph,
+    section: usize,
+    para: usize,
+    path: &[ControlCodeStep],
+    master: Option<usize>,
+) -> Option<PrivateInfoParagraph> {
+    if p.text.is_empty() {
+        return None;
+    }
+    let ranges = |private: bool| {
+        p.field_ranges
+            .iter()
+            .filter(|r| {
+                let field = p.controls.get(r.control_idx).and_then(is_private_field);
+                field.is_some() == private
+            })
+            .map(|r| [r.start_char_idx, r.end_char_idx])
+            .collect()
+    };
+    Some(PrivateInfoParagraph {
+        section,
+        para,
+        path: path.to_vec(),
+        text: p.text.clone(),
+        protected: ranges(true),
+        fields: ranges(false),
+        master,
+    })
 }
 
 fn steps_of(path: &[ControlCodeStep]) -> Vec<Step> {
@@ -265,9 +304,16 @@ pub(crate) fn document_has_private_info(document: &crate::model::document::Docum
     let mut found = false;
     for (section, s) in document.sections.iter().enumerate() {
         for (para, p) in s.paragraphs.iter().enumerate() {
-            walk_paragraph(p, section, para, &mut Vec::new(), &mut |p, _, _, _| {
-                found |= p.controls.iter().any(|c| is_private_field(c).is_some());
-            });
+            walk_paragraph(
+                p,
+                section,
+                para,
+                &mut Vec::new(),
+                false,
+                &mut |p, _, _, _| {
+                    found |= p.controls.iter().any(|c| is_private_field(c).is_some());
+                },
+            );
         }
     }
     found
@@ -280,7 +326,7 @@ impl DocumentCore {
     ) {
         for (section, s) in self.document.sections.iter().enumerate() {
             for (para, p) in s.paragraphs.iter().enumerate() {
-                walk_paragraph(p, section, para, &mut Vec::new(), visit);
+                walk_paragraph(p, section, para, &mut Vec::new(), false, visit);
             }
         }
     }
@@ -307,28 +353,29 @@ impl DocumentCore {
     pub fn private_info_paragraphs_native(&self) -> Vec<PrivateInfoParagraph> {
         let mut out = Vec::new();
         self.walk_private_paragraphs(&mut |p, section, para, path| {
-            if p.text.is_empty() {
-                return;
-            }
-            let protected = p
-                .field_ranges
-                .iter()
-                .filter(|r| {
-                    p.controls
-                        .get(r.control_idx)
-                        .and_then(is_private_field)
-                        .is_some()
-                })
-                .map(|r| [r.start_char_idx, r.end_char_idx])
-                .collect();
-            out.push(PrivateInfoParagraph {
-                section,
-                para,
-                path: path.to_vec(),
-                text: p.text.clone(),
-                protected,
-            });
+            out.extend(listed_paragraph(p, section, para, path, None));
         });
+        out
+    }
+
+    /// [`Self::private_info_paragraphs_native`]에 숨은 설명 안 문단과 바탕쪽(`master`) 문단을 더한 목록.
+    /// 구역마다 본문 차례 다음 바탕쪽 차례다. 캐럿을 둘 수 없는 이 자리의 글도 문단 주소로
+    /// [`Self::mask_text_at_path`]가 바꾼다(바탕쪽 안 개체는 바탕쪽 뿌리 경로).
+    pub fn private_info_paragraphs_deep_native(&self) -> Vec<PrivateInfoParagraph> {
+        let mut out = Vec::new();
+        for (section, s) in self.document.sections.iter().enumerate() {
+            let masters = s.section_def.master_pages.iter().enumerate();
+            let lists = std::iter::once((None, &s.paragraphs))
+                .chain(masters.map(|(slot, master)| (Some(slot), &master.paragraphs)));
+            for (master, paragraphs) in lists {
+                for (para, p) in paragraphs.iter().enumerate() {
+                    let mut path = Vec::new();
+                    walk_paragraph(p, section, para, &mut path, true, &mut |p, _, _, path| {
+                        out.extend(listed_paragraph(p, section, para, path, master));
+                    });
+                }
+            }
+        }
         out
     }
 

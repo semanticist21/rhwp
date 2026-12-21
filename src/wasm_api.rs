@@ -12055,6 +12055,14 @@ impl HwpDocument {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// `getPrivateInfoParagraphs`에 숨은 설명 안 문단과 바탕쪽 문단(`master`: 바탕쪽 번호, `para`는 그
+    /// 바탕쪽의 문단)을 더한다. 캐럿을 둘 수 없는 자리의 글을 찾아 `maskTextAtPath`로 바꾸는 데 쓴다.
+    #[wasm_bindgen(js_name = getPrivateInfoParagraphsDeep)]
+    pub fn get_private_info_paragraphs_deep(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.core.private_info_paragraphs_deep_native())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// 문서의 개인 정보 보호 필드 수.
     #[wasm_bindgen(js_name = privateInfoCount)]
     pub fn private_info_count(&self) -> usize {
