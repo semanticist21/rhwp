@@ -1514,6 +1514,7 @@ impl DocumentCore {
             super::text_editing::insert_body_text_with_field_affinity(
                 &mut self.document.sections[section_idx].paragraphs[para_idx],
                 self.active_field.as_ref(),
+                self.exited_field.as_ref(),
                 section_idx,
                 para_idx,
                 char_offset,
@@ -1731,6 +1732,7 @@ impl DocumentCore {
             };
             super::text_editing::insert_body_text_with_field_affinity(
                 &mut cell_paras[cell_para_idx],
+                None,
                 None,
                 0,
                 0,

@@ -1895,6 +1895,15 @@ pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usiz
 /// 글자를 지우고 넣는다. 누름틀 문단은 누름틀 경계와 다른 컨트롤의 원시 슬롯을 지킨다.
 /// `after_inline_control` 이면 `char_offset` 자리 개체 뒤에 넣는다 (#7444).
 /// 실제로 지운 글자 수를 돌려준다.
+/// 캐럿이 끝 바깥에 선 누름틀이 이 자리의 빈 누름틀인가. 그 자리 글은 한컴처럼 그 누름틀 뒤에 둔다.
+fn exited_empty_at(para: &Paragraph, exited: Option<usize>, char_offset: usize) -> bool {
+    exited.is_some_and(|ci| {
+        para.field_ranges.iter().any(|r| {
+            r.control_idx == ci && r.start_char_idx == char_offset && r.end_char_idx == char_offset
+        })
+    })
+}
+
 fn replace_paragraph_text(
     para: &mut Paragraph,
     char_offset: usize,
@@ -1954,14 +1963,7 @@ fn replace_paragraph_text(
             || para.anchors_floating_object(char_offset, replacement_end)
             || replaces_memo_at_shared_boundary)
     {
-        // 캐럿이 끝 바깥에 선 빈 누름틀 자리의 글은 한컴처럼 그 누름틀 뒤에 둔다.
-        let outside_empty = exited.is_some_and(|ci| {
-            para.field_ranges.iter().any(|r| {
-                r.control_idx == ci
-                    && r.start_char_idx == char_offset
-                    && r.end_char_idx == char_offset
-            })
-        });
+        let outside_empty = exited_empty_at(para, exited, char_offset);
         let deleted = para.replace_text_at_control_boundary(
             char_offset,
             delete_count,
@@ -2243,6 +2245,7 @@ pub(super) fn insert_between_cell_objects(
 pub(super) fn insert_body_text_with_field_affinity(
     para: &mut Paragraph,
     active_field: Option<&ActiveFieldInfo>,
+    exited_field: Option<&ActiveFieldInfo>,
     section_idx: usize,
     para_idx: usize,
     char_offset: usize,
@@ -2250,6 +2253,10 @@ pub(super) fn insert_body_text_with_field_affinity(
     source: &Paragraph,
 ) {
     let active = active_field_control(active_field, section_idx, para_idx, None);
+    let exited = active
+        .is_none()
+        .then(|| active_field_control(exited_field, section_idx, para_idx, None))
+        .flatten();
     let inserted_at = char_offset.min(para.text.chars().count());
     // 자리차지 표가 걸린 문단 끝에 붙인 글은 한컴처럼 표 다음에 놓인다.
     let after = logical
@@ -2266,7 +2273,7 @@ pub(super) fn insert_body_text_with_field_affinity(
             active,
             after,
             next_control,
-            true,
+            !exited_empty_at(para, exited, char_offset),
         );
         para.invalidate_layout_inputs();
     } else {
@@ -2276,7 +2283,7 @@ pub(super) fn insert_body_text_with_field_affinity(
             0,
             &source.text,
             active,
-            None,
+            exited,
             after,
             false,
         );
