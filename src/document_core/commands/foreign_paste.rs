@@ -190,6 +190,7 @@ impl crate::document_core::DocumentCore {
             super::text_editing::insert_body_text_with_field_affinity(
                 para,
                 self.active_field.as_ref(),
+                self.exited_field.as_ref(),
                 section_idx,
                 para_idx,
                 text_offset,

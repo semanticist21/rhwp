@@ -1963,6 +1963,21 @@ pub(super) fn active_field_control(
         .map(|af| af.control_idx)
 }
 
+impl DocumentCore {
+    /// 활성 누름틀이 없을 때 캐럿이 끝 바깥에 선 이 문단의 누름틀.
+    pub(super) fn exited_field_control(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        cell_path: Option<&[(usize, usize, usize)]>,
+    ) -> Option<usize> {
+        if self.active_field.is_some() {
+            return None;
+        }
+        active_field_control(self.exited_field.as_ref(), section_idx, para_idx, cell_path)
+    }
+}
+
 /// 삽입 뒤 캐럿을 셀 때 쓰는 시작 자리. 문단 끝을 넘는 위치를 받으면 글은 문단 끝에 들어가므로
 /// 캐럿도 거기서 센다. 끝에 붙은 개체 뒤는 글자 수보다 크지만 올바른 자리라 그대로 둔다.
 pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usize {
@@ -1972,12 +1987,22 @@ pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usiz
 /// 글자를 지우고 넣는다. 누름틀 문단은 누름틀 경계와 다른 컨트롤의 원시 슬롯을 지킨다.
 /// `after_inline_control` 이면 `char_offset` 자리 개체 뒤에 넣는다 (#7444).
 /// 실제로 지운 글자 수를 돌려준다.
+/// 캐럿이 끝 바깥에 선 누름틀이 이 자리의 빈 누름틀인가. 그 자리 글은 한컴처럼 그 누름틀 뒤에 둔다.
+fn exited_empty_at(para: &Paragraph, exited: Option<usize>, char_offset: usize) -> bool {
+    exited.is_some_and(|ci| {
+        para.field_ranges.iter().any(|r| {
+            r.control_idx == ci && r.start_char_idx == char_offset && r.end_char_idx == char_offset
+        })
+    })
+}
+
 fn replace_paragraph_text(
     para: &mut Paragraph,
     char_offset: usize,
     delete_count: usize,
     text: &str,
     active: Option<usize>,
+    exited: Option<usize>,
     after_inline_control: bool,
     before_floats: bool,
 ) -> usize {
@@ -2030,12 +2055,15 @@ fn replace_paragraph_text(
             || para.anchors_floating_object(char_offset, replacement_end)
             || replaces_memo_at_shared_boundary)
     {
-        let deleted = para.replace_text_keeping_slots(
+        let outside_empty = exited_empty_at(para, exited, char_offset);
+        let deleted = para.replace_text_at_control_boundary(
             char_offset,
             delete_count,
             text,
             active,
             after_inline_control,
+            None,
+            !outside_empty,
         );
         para.invalidate_layout_inputs();
         return deleted;
@@ -2309,6 +2337,7 @@ pub(super) fn insert_between_cell_objects(
 pub(super) fn insert_body_text_with_field_affinity(
     para: &mut Paragraph,
     active_field: Option<&ActiveFieldInfo>,
+    exited_field: Option<&ActiveFieldInfo>,
     section_idx: usize,
     para_idx: usize,
     char_offset: usize,
@@ -2316,6 +2345,10 @@ pub(super) fn insert_body_text_with_field_affinity(
     source: &Paragraph,
 ) {
     let active = active_field_control(active_field, section_idx, para_idx, None);
+    let exited = active
+        .is_none()
+        .then(|| active_field_control(exited_field, section_idx, para_idx, None))
+        .flatten();
     let inserted_at = char_offset.min(para.text.chars().count());
     // 자리차지 표가 걸린 문단 끝에 붙인 글은 한컴처럼 표 다음에 놓인다.
     let after = logical
@@ -2332,11 +2365,20 @@ pub(super) fn insert_body_text_with_field_affinity(
             active,
             after,
             next_control,
-            true,
+            !exited_empty_at(para, exited, char_offset),
         );
         para.invalidate_layout_inputs();
     } else {
-        replace_paragraph_text(para, char_offset, 0, &source.text, active, after, false);
+        replace_paragraph_text(
+            para,
+            char_offset,
+            0,
+            &source.text,
+            active,
+            exited,
+            after,
+            false,
+        );
     }
     para.inherit_inserted_text_controls(source, inserted_at);
 }
@@ -2465,6 +2507,7 @@ impl DocumentCore {
             self.remember_body_origin(section_idx, para_idx);
         }
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
+        let exited = self.exited_field_control(section_idx, para_idx, None);
         let host = &self.document.sections[section_idx].paragraphs[para_idx];
         let after_table = if delete_count == 0 {
             is_trailing_topbottom_table_end(host, char_offset)
@@ -2478,6 +2521,7 @@ impl DocumentCore {
                 delete_count,
                 text,
                 active,
+                exited,
                 after_table,
                 false,
             )
@@ -2927,6 +2971,7 @@ impl DocumentCore {
         // 텍스트 삽입
         let new_chars_count = text.chars().count();
         let active = active_field_control(self.active_field.as_ref(), section_idx, para_idx, None);
+        let exited = self.exited_field_control(section_idx, para_idx, None);
         // 한컴처럼 자리차지 표가 걸린 문단 끝(표만 든 문단 포함)은 표 뒤 자리라, 친 글은 표 다음에 놓인다.
         let after_inline_control = after_inline_control
             || (objects_before == 0
@@ -2941,6 +2986,7 @@ impl DocumentCore {
                     0,
                     text,
                     active,
+                    exited,
                     after_inline_control,
                     false,
                 );
@@ -3767,6 +3813,7 @@ impl DocumentCore {
             parent_para_idx,
             Some(&cell_path),
         );
+        let exited = self.exited_field_control(section_idx, parent_para_idx, Some(&cell_path));
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
@@ -3801,6 +3848,7 @@ impl DocumentCore {
                 delete_count,
                 text,
                 active,
+                exited,
                 after_inline_control,
                 before_floats,
             ),
@@ -9057,6 +9105,7 @@ impl DocumentCore {
             parent_para_idx,
             Some(path),
         );
+        let exited = self.exited_field_control(section_idx, parent_para_idx, Some(path));
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         replace_paragraph_text(
@@ -9065,6 +9114,7 @@ impl DocumentCore {
             0,
             text,
             active,
+            exited,
             after_inline_control,
             before_floats,
         );
@@ -9363,6 +9413,7 @@ impl DocumentCore {
             parent_para_idx,
             Some(path),
         );
+        let exited = self.exited_field_control(section_idx, parent_para_idx, Some(path));
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         // 글을 지운 뒤 맞붙은 두 개체 사이에 다시 넣을 때도 원래의 개체 순서를 지킨다.
@@ -9380,6 +9431,7 @@ impl DocumentCore {
                 count,
                 text,
                 active,
+                exited,
                 after_offset.is_some(),
                 before_floats,
             );

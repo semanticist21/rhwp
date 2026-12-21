@@ -969,6 +969,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "주소의 컨트롤 번호로 고른 활성 필드 포커스 + 렌더 캐시 무효화. 직렬화 비대상.",
     ),
     (
+        "queries/bookmark_query.rs",
+        "mark_field_end_outside_at",
+        Exempt::SessionState,
+        "캐럿이 끝 바깥에 선 누름틀 표시 + 활성 필드 해제. 직렬화 비대상.",
+    ),
+    (
         "queries/field_query.rs",
         "clear_active_field",
         Exempt::SessionState,

@@ -505,6 +505,8 @@ pub struct DocumentCore {
     /// 현재 활성 필드 위치 (커서가 진입한 누름틀 — 안내문 렌더링 스킵용)
     /// (section_idx, para_idx, field_control_idx)
     pub(crate) active_field: Option<ActiveFieldInfo>,
+    /// 캐럿이 끝 바깥에 선 누름틀. 활성 누름틀이 없을 때 그 자리에 친 글은 빈 누름틀에도 들지 않는다.
+    pub(crate) exited_field: Option<ActiveFieldInfo>,
     /// 구역별 문단 인덱스 오프셋 (삽입=+N, 삭제=-N, 페이지네이션 수렴 감지용)
     /// paginate() 후 리셋.
     pub(crate) para_offset: Vec<i32>,
@@ -1015,6 +1017,7 @@ impl DocumentCore {
             header_footer_edit_page: None,
             file_name: String::new(),
             active_field: None,
+            exited_field: None,
             para_offset: Vec::new(),
             source_format: crate::parser::FileFormat::Hwp,
             hml_metadata: None,
