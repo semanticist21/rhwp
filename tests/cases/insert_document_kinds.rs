@@ -1,5 +1,5 @@
 //! 문서 끼워 넣기는 원본 구역을 내부 클립보드 조각으로 옮겨 붙인다. 한컴 12.30(2026-12-21 맥·맥미니)처럼 표 안
-//! 책갈피, 양식 개체, 차트·OLE, 자동·새 번호, 찾아보기 표시를 본문·표 칸·글상자에 옮기는지 본다.
+//! 책갈피, 양식 개체, 차트·OLE, 자동·새 번호, 찾아보기 표시, 다단 설정 나누기를 본문·표 칸·글상자에 옮기는지 본다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::BTreeMap;
@@ -184,4 +184,19 @@ fn auto_and_new_numbers_move_with_the_document() {
 #[test]
 fn index_marks_move_with_the_document() {
     expect("samples/HWP5-nopassword-123456.hwpx", "찾아보기 표시", 3);
+}
+
+#[test]
+fn a_column_definition_break_moves_into_the_body() {
+    // 한컴 12.30은 본문에 다단 설정 나누기를 그대로 옮긴다. 표 칸·글상자에는 단 정의를 적어 두기만 하고 단을
+    // 나누지 않으므로(2026-12-21 맥미니) 엔진은 단 정의 없이 글만 붙인다.
+    let source = "samples/insert_document/multicol.hwp";
+    assert_eq!(
+        insert(source, Place::Body).get("다단 설정 나누기"),
+        Some(&1)
+    );
+    for place in [Place::Cell, Place::TextBox] {
+        let added = insert(source, place);
+        assert_eq!(added.get("다단 설정 나누기"), None, "{place:?}: {added:?}");
+    }
 }

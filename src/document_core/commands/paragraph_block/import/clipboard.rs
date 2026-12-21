@@ -2,7 +2,7 @@
 //! 글자·문단 모양·그림 번호로 옮겨 제 내부 클립보드로 들인다. 들인 뒤에는 같은 문서에서 복사한 조각과 똑같이
 //! 본문·칸·글상자·머리말·주석에 붙는다.
 use crate::{
-    document_core::{ClipboardData, DocumentCore},
+    document_core::{commands::clipboard::opens_column_zone, ClipboardData, DocumentCore},
     error::HwpError,
     model::{
         document::Document,
@@ -102,10 +102,18 @@ fn resources(source: &Document) -> Document {
     }
 }
 
-/// 구역·단 정의는 복사할 때 이미 빠졌으므로 그 정의가 만든 나누기도 옮기지 않는다.
+/// 구역 정의와 첫 문단의 단 정의는 복사할 때 이미 빠졌으므로 그 정의가 만든 나누기도 옮기지 않는다. 단 정의를
+/// 지니고 온 문단(다단 설정 나누기)은 그 다단 나누기를 둔다.
 fn without_section_breaks(paragraphs: &[Paragraph]) -> Vec<Paragraph> {
     let mut paragraphs = paragraphs.to_vec();
     for paragraph in &mut paragraphs {
+        if opens_column_zone(paragraph) {
+            paragraph.raw_break_type &= !1;
+            if paragraph.column_type == ColumnBreakType::Section {
+                paragraph.column_type = ColumnBreakType::MultiColumn;
+            }
+            continue;
+        }
         if matches!(
             paragraph.column_type,
             ColumnBreakType::Section | ColumnBreakType::MultiColumn

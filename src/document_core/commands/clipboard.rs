@@ -211,6 +211,17 @@ fn strip_header_footer_definitions(para: &mut Paragraph) {
     }
 }
 
+/// 구역 중간에서 단 정의로 새 다단 영역을 여는 문단(다단 설정 나누기)인가.
+pub(crate) fn opens_column_zone(para: &Paragraph) -> bool {
+    para.controls
+        .iter()
+        .any(|ctrl| matches!(ctrl, Control::ColumnDef(_)))
+        && !para
+            .controls
+            .iter()
+            .any(|ctrl| matches!(ctrl, Control::SectionDef(_)))
+}
+
 pub(super) fn strip_structural_controls_for_text_clipboard(para: &mut Paragraph) {
     // [#4149] clip 사본이지만 다중 문단 붙여넣기에서 중간 문단이 통째로 문서에
     // 스플라이스되어 렌더 입력이 될 수 있다 — 컨트롤 제거로 compose 입력이
@@ -1039,8 +1050,12 @@ impl DocumentCore {
     }
 
     pub(super) fn store_clipboard(&mut self, mut clip_paragraphs: Vec<Paragraph>) -> String {
-        // 구조적 컨트롤(SectionDef, ColumnDef 등) 제거 — 텍스트 복사에 불필요
-        for para in &mut clip_paragraphs {
+        // 구조적 컨트롤(SectionDef, ColumnDef 등) 제거 — 텍스트 복사에 불필요. 한컴 12.30처럼 둘째 문단부터의
+        // 다단 설정 나누기(구역 정의 없는 단 정의)는 글과 함께 옮긴다. 첫 문단의 정의는 붙일 자리의 것을 쓴다.
+        for (index, para) in clip_paragraphs.iter_mut().enumerate() {
+            if index > 0 && opens_column_zone(para) {
+                continue;
+            }
             strip_structural_controls_for_text_clipboard(para);
         }
 
@@ -1900,6 +1915,13 @@ impl DocumentCore {
     fn prepare_nested_paste(&self, paragraphs: &mut [Paragraph]) -> Result<(), HwpError> {
         for para in paragraphs.iter_mut() {
             strip_header_footer_definitions(para);
+            // 표 칸·글상자는 단을 나누지 않는다. 한컴 12.30은 단 정의를 적어 두기만 하지만 본문 밖에는 단 정의를
+            // 두지 않는 엔진 규칙대로 빼고 글만 붙인다.
+            if opens_column_zone(para) {
+                strip_structural_controls_for_text_clipboard(para);
+                para.column_type = crate::model::paragraph::ColumnBreakType::None;
+                para.raw_break_type &= !2;
+            }
         }
         super::clone_identity::reidentify_clipboard(&self.document, paragraphs)
     }
