@@ -3323,7 +3323,7 @@ impl DocumentCore {
         // 범위 태그·줄 시작이 옛 좌표에 남아 뒤 글의 서식이 앞으로 당겨진다.
         let children_count = insert_idx - control_idx;
         if children_count > 1 {
-            let text_positions = crate::document_core::helpers::find_control_text_positions(para);
+            let text_positions = para.control_edit_positions();
             let char_offset = text_positions
                 .get(control_idx)
                 .copied()

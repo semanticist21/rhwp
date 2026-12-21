@@ -356,8 +356,7 @@ impl DocumentCore {
                 let input: OverlapInput = serde_json::from_str(json)
                     .map_err(|e| invalid(&format!("글자 겹치기 값: {e}")))?;
                 // 고쳐도 겹침이 놓인 자리의 글자 모양(첫 칸)은 그대로 둔다.
-                let positions =
-                    crate::document_core::helpers::find_control_text_positions(paragraph);
+                let positions = paragraph.control_edit_positions();
                 let host_shape = overlap.char_shape_ids.first().copied().unwrap_or_else(|| {
                     paragraph
                         .char_shape_id_at(positions.get(ctrl_idx).copied().unwrap_or(0))
@@ -395,7 +394,8 @@ impl DocumentCore {
             Some(Control::CharOverlap(_)) if !keep_main_text => None,
             _ => return Err(invalid("덧말이나 글자 겹치기가 아닙니다.")),
         };
-        let text_offset = crate::document_core::helpers::find_control_text_positions(paragraph)
+        let text_offset = paragraph
+            .control_edit_positions()
             .get(ctrl_idx)
             .copied()
             .unwrap_or(0);

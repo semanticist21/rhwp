@@ -5782,7 +5782,7 @@ pub(super) fn next_table_to_attach(
     let between = || HwpError::refusal(ATTACH_BETWEEN_CONTENT);
     // `para`의 `ci` 표가 `first` 컨트롤·`from` 글자부터 그 표까지 빈칸·허용 컨트롤만 두었을 때 그 표.
     let back_table = |para: &Paragraph, ci: usize, first: usize, from: usize| {
-        let positions = para.control_text_positions();
+        let positions = para.control_edit_positions();
         let at = positions.get(ci).copied().unwrap_or(0);
         let before_text: String = para
             .text
@@ -5833,7 +5833,7 @@ pub(super) fn next_table_to_attach(
             })
         {
             let from = host
-                .control_text_positions()
+                .control_edit_positions()
                 .get(control_idx)
                 .copied()
                 .unwrap_or(0);
@@ -5841,7 +5841,7 @@ pub(super) fn next_table_to_attach(
             return Ok((parent_para_idx, ci, rows, max_row));
         }
         // 앞 표 문단에서 표 뒤에 놓인 글자와 개체도 두 표 사이 내용이다(#9933).
-        if let Some(&at) = host.control_text_positions().get(control_idx) {
+        if let Some(&at) = host.control_edit_positions().get(control_idx) {
             // 컨트롤이 차지한 글자(HWP3 개체 표식 U+FFFC·자동 번호 자리표시자)는 사이 내용이 아니다.
             // 앞 표 자신의 표식이 `at` 에 남아 있어 HWP3 글자처럼 취급한 표는 늘 거절됐다.
             let owned = host.control_owned_chars();

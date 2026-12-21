@@ -303,7 +303,7 @@ pub(super) fn text_to_split_logical_slot(
 /// (`logical_to_text_slot`과 같다). 맞붙은 개체 사이는 [`split_slot_rank`]로 가린다.
 pub(super) fn clamped_control_positions(para: &Paragraph) -> Vec<usize> {
     let text_len = para.text.chars().count();
-    para.control_text_positions()
+    para.control_edit_positions()
         .into_iter()
         .map(|pos| pos.min(text_len))
         .collect()
@@ -448,7 +448,7 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
     // 그 자리에 남은 떠 있는 개체도 잘라 낸다(글이 없는 문단의 0처럼 개체 앞 끝). `split_at`은 나누는
     // 자리의 개체를 뒤 조각으로 보낸다.
     if !(end >= text_len && end_passed == ALL_OBJECTS) {
-        let _ = clipped.split_at(end_logical);
+        let _ = clipped.split_fragment(end_logical);
     }
     if start == 0 && !start_after_control {
         return clipped;
@@ -463,7 +463,7 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
     let old_ranges = clipped.field_ranges.clone();
 
     let start_logical = text_to_split_logical_slot(&clipped, start, start_passed);
-    let mut suffix = clipped.split_at(start_logical);
+    let mut suffix = clipped.split_fragment(start_logical);
     let mut keep_control = vec![false; old_controls.len()];
 
     for range in &old_ranges {
@@ -1340,7 +1340,7 @@ impl DocumentCore {
                 // 원본 문단 첫 글자가 아니라 컨트롤 앵커 위치의 글자모양을 복사한다.
                 char_shape_id: para
                     .char_shape_id_at(
-                        para.control_text_positions()
+                        para.control_edit_positions()
                             .get(control_idx)
                             .copied()
                             .unwrap_or(0),
@@ -1631,7 +1631,7 @@ impl DocumentCore {
         if clip_count == 1 && !spanning.is_empty() {
             // 나누기가 앞 문단 끝에서 닫은 필드를 원래 끝(오른쪽 조각 안)까지 다시 늘린다.
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
-            let positions = para.control_text_positions();
+            let positions = para.control_edit_positions();
             for fr in &mut para.field_ranges {
                 if let Some(&(_, tail)) = spanning.iter().find(|(ci, _)| *ci == fr.control_idx) {
                     fr.end_char_idx = merge_point + tail;
@@ -3229,7 +3229,7 @@ impl DocumentCore {
             self.para_style_to_css(para.para_shape_id)
         );
         let mut text = self.cell_html_text(para, &chars, file_path);
-        let positions = para.control_text_positions();
+        let positions = para.control_edit_positions();
         let mut cursor = first_offset.min(chars.len());
         for (index, (control, position)) in para.controls.iter().zip(positions).enumerate() {
             if matches!(control, Control::Field(_)) {

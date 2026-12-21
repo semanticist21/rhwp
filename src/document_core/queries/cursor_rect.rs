@@ -97,7 +97,7 @@ fn trailing_topbottom_table_after_text(para: &Paragraph) -> Option<usize> {
     }
     para.controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .position(|(ctrl, position)| {
             position == text_len
                 && matches!(

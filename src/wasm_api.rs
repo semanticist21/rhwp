@@ -4807,13 +4807,14 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// 문단 내 컨트롤의 텍스트 위치 배열을 반환한다.
+    /// 문단 내 컨트롤의 편집 위치 배열을 반환한다. 글자 없는 문단에서도 개체 순서를
+    /// 구분하도록 기존 순번을 쓴다(글이 있으면 텍스트 위치와 같다).
     #[wasm_bindgen(js_name = getControlTextPositions)]
     pub fn get_control_text_positions(&self, section_idx: u32, para_idx: u32) -> String {
         let sections = &self.document.sections;
         if let Some(sec) = sections.get(section_idx as usize) {
             if let Some(para) = sec.paragraphs.get(para_idx as usize) {
-                let positions = crate::document_core::find_control_text_positions(para);
+                let positions = para.control_edit_positions();
                 return format!(
                     "[{}]",
                     positions

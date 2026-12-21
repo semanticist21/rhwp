@@ -1158,7 +1158,7 @@ impl DocumentCore {
         if !para.controls[control_idx].is_logical_inline() {
             return Ok(format!("{{\"ok\":true,\"controlIdx\":{}}}", control_idx));
         }
-        let positions = crate::document_core::helpers::find_control_text_positions(para);
+        let positions = para.control_edit_positions();
         let slot = positions.get(control_idx).copied();
         // 같은 자리의 다른 논리 개체 — 빼낸 뒤의 차례로 센다.
         let others: Vec<usize> = (0..para.controls.len())

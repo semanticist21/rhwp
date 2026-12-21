@@ -1093,7 +1093,7 @@ fn memo_anchors(
             }
             let anchor = field_anchor(paragraphs, index, ci, field, || {
                 positions
-                    .get_or_insert_with(|| para.control_text_positions())
+                    .get_or_insert_with(|| para.control_edit_positions())
                     .get(ci)
                     .copied()
                     .unwrap_or(0)

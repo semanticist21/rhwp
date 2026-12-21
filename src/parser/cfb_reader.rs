@@ -405,17 +405,11 @@ impl CfbReader {
             return None;
         }
 
-        let text: String = data
-            .chunks(2)
-            .filter_map(|chunk| {
-                if chunk.len() == 2 {
-                    let code = u16::from_le_bytes([chunk[0], chunk[1]]);
-                    char::from_u32(code as u32)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // 보충 문자는 대리 쌍으로 온다. 짝이 없는 대리 문자는 버린다.
+        let units = data
+            .chunks_exact(2)
+            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]));
+        let text: String = char::decode_utf16(units).filter_map(Result::ok).collect();
 
         if text.is_empty() {
             None

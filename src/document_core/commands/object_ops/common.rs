@@ -118,7 +118,7 @@ pub(super) fn sync_caption_number(
         }
         let len = before.chars().count();
         let generated = p.text.starts_with(before)
-            && p.control_text_positions().first() == Some(&len)
+            && p.control_edit_positions().first() == Some(&len)
             && p.text.chars().nth(len) == Some(' ');
         if let Some((after, ty)) = label {
             if generated {

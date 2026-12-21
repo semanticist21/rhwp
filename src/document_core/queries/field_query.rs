@@ -3025,7 +3025,7 @@ fn field_range_bounds(core: &DocumentCore, fi: &FieldInfo) -> Option<(usize, usi
     let Some(range) = para.field_ranges.get(fi.field_range_index) else {
         // 다른 문단에서 닫히는 누름틀은 시작 자리부터 이 문단 끝까지다.
         if fi.field_range_index == usize::MAX {
-            let start = *para.control_text_positions().get(fi.control_index?)?;
+            let start = *para.control_edit_positions().get(fi.control_index?)?;
             return Some((start, para.text.chars().count(), String::new()));
         }
         return None;
@@ -3321,7 +3321,7 @@ pub(crate) fn spanning_formulas(paragraphs: &[Paragraph]) -> Vec<SpanningFormula
                             .map(|marker| (last, marker))
                     })
             {
-                let Some(&start) = p.control_text_positions().get(control) else {
+                let Some(&start) = p.control_edit_positions().get(control) else {
                     continue;
                 };
                 let end = paragraphs[last].orphan_field_ends[marker].char_idx;
@@ -3832,7 +3832,7 @@ pub(crate) fn insert_text_with_control_positions(
         return Vec::new();
     }
     if text.is_empty() {
-        return para.control_text_positions();
+        return para.control_edit_positions();
     }
     let offset = char_offset.min(para.text.chars().count());
     let inserted = text.chars().count();
@@ -3869,7 +3869,7 @@ pub(crate) fn insert_text_with_control_positions(
 
 /// 필드 범위와 원래 컨트롤 위치로 문단의 원시 슬롯을 다시 만든다.
 pub(crate) fn rebuild_char_offsets(para: &mut Paragraph) {
-    let positions = para.control_text_positions();
+    let positions = para.control_edit_positions();
     rebuild_char_offsets_at_positions(para, &positions);
 }
 

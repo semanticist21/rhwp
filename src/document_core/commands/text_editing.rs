@@ -1897,7 +1897,7 @@ fn replace_paragraph_text(
         && para
             .controls
             .iter()
-            .zip(para.control_text_positions())
+            .zip(para.control_edit_positions())
             .any(|(ctrl, at)| ctrl.is_floating_object() && at == char_offset)
     {
         let tail = para.split_at(char_offset);
@@ -1929,7 +1929,7 @@ fn replace_paragraph_text(
                         .controls
                         .iter()
                         .take(range.control_idx)
-                        .zip(para.control_text_positions())
+                        .zip(para.control_edit_positions())
                         .any(|(control, at)| at == char_offset && control.is_logical_inline()))
         });
     if !text.is_empty()
@@ -2005,7 +2005,7 @@ fn is_empty_topbottom_table_anchor_for_enter(para: &Paragraph) -> bool {
 fn topbottom_table_at(para: &Paragraph, text_pos: usize) -> bool {
     para.controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .any(|(ctrl, position)| {
             position == text_pos
                 && matches!(
@@ -9976,7 +9976,7 @@ mod tests {
             .iter()
             .position(|c| matches!(c, Control::Equation(_)))
             .expect("수식이 셀 문단에 남아야 한다");
-        (para.text.clone(), para.control_text_positions()[equation])
+        (para.text.clone(), para.control_edit_positions()[equation])
     }
 
     #[test]

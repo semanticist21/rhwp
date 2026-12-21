@@ -244,7 +244,7 @@ mod tests {
                         .position(|c| matches!(c, Control::Footnote(_)))
                         .unwrap();
                     assert_eq!(
-                        host.control_text_positions()[index],
+                        host.control_edit_positions()[index],
                         if accept { 2 } else { at }
                     );
                 }
