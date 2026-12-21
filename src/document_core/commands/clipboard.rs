@@ -523,10 +523,14 @@ fn clip_caret_range(
         .map(|range| (range.start_char_idx, range.end_char_idx))
         .collect();
     let mut clipped = source.clone();
-    drop_fixed_controls_after(
-        &mut clipped,
-        (end, if logical { end_passed } else { ALL_OBJECTS }),
-    );
+    // 문단 끝 개체까지 담는 끝이면 글 뒤 컨트롤을 모두 담는다. 글 없는 문단은 표·그림 뒤 머리말의 글자 자리가
+    // 글 길이를 넘어, 자르면 표 뒤 머리말을 잃었다.
+    if end < text_len || end_passed != ALL_OBJECTS {
+        drop_fixed_controls_after(
+            &mut clipped,
+            (end, if logical { end_passed } else { ALL_OBJECTS }),
+        );
+    }
     let end_logical = text_to_split_logical_slot(&clipped, end, end_passed);
     // 글 끝에서 그 자리 개체를 모두 지난 끝이면 문단 끝 개체까지 담아 자를 것이 없다. 그 밖의 끝은
     // 그 자리에 남은 떠 있는 개체도 잘라 낸다(글이 없는 문단의 0처럼 개체 앞 끝). `split_at`은 나누는

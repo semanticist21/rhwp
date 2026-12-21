@@ -304,3 +304,32 @@ fn a_fragment_imported_with_insert_styles_follows_same_name_styles() {
         .import_clipboard_with_styles_native(source.document(), Some(r#"{"keepChar":true}"#))
         .is_err());
 }
+
+/// 글 없는 첫 문단부터 다음 문단까지 복사하면 떠 있는 표 뒤 머리말도 조각에 담겨 다른 문서로 넘어간다.
+/// (개체뿐인 문단에서 끝나는 복사는 양 끝 머리말을 원래 구역에 두므로 끝 문단에 글이 있게 고른다.)
+#[test]
+fn a_header_after_a_table_in_an_empty_paragraph_moves_with_the_paragraph() {
+    let bytes = std::fs::read("samples/clipboard_header_after_table.hwp").unwrap();
+    let mut from = HwpDocument::from_bytes(&bytes).unwrap();
+    let headers = |doc: &rhwp::model::document::Document| {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.controls)
+            .filter(|control| matches!(control, Control::Header(_)))
+            .count()
+    };
+    assert_eq!(headers(from.document()), 1);
+    assert!(from.document().sections[0].paragraphs[0].text.is_empty());
+    let end = from.document().sections[0].paragraphs[1]
+        .text
+        .chars()
+        .count();
+    assert!(end > 0);
+    from.copy_selection_native(0, 0, 0, 1, end).unwrap();
+    let fragment = HwpDocument::from_bytes(&from.export_clipboard_native().unwrap()).unwrap();
+    let mut to = blank("앞뒤");
+    to.import_clipboard_native(fragment.document()).unwrap();
+    to.paste_internal_native(0, 0, 1).unwrap();
+    assert_eq!(headers(to.document()), 1);
+}
