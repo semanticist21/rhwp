@@ -471,7 +471,8 @@ fn typing_before_table_with_following_empty_link_keeps_both_field_slots() {
     assert!(doc.document().sections[0].paragraphs[1].text.is_empty());
     doc.replace_body_text_local_native(0, 1, 0, 0, "한집")
         .unwrap();
-    assert_eq!(links(&doc), vec![(1, (2, 2))]);
+    // 한컴 12.30은 표만 든 문단의 캐럿 자리를 표 뒤 하나로 둔다. 친 글은 표와 빈 링크 뒤에 놓인다.
+    assert_eq!(links(&doc), vec![(1, (0, 0))]);
     for (format, saved) in reopened(&doc) {
         assert_eq!(links(&saved), links(&doc), "{format}: empty link survives");
         let bytes = if format == "HWP" {

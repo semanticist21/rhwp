@@ -778,11 +778,7 @@ impl Paragraph {
         &self,
         storage: &S,
     ) -> Result<Vec<RangeTag>, S::Error> {
-        // 지워져 빈 글자 스타일 영역은 쓰지 않는다.
-        let kept = |r: &&RangeTag| {
-            (self.markpen_marks.is_empty() || r.tag >> 24 != 2)
-                && (r.char_style_id().is_none() || r.start < r.end)
-        };
+        let kept = |r: &&RangeTag| self.markpen_marks.is_empty() || r.tag >> 24 != 2;
         let mut ranges = storage.vec(self.range_tags.len())?;
         for r in self.range_tags.iter().filter(kept) {
             storage.push(&mut ranges, r.clone())?;
@@ -2985,8 +2981,10 @@ impl Paragraph {
             }
         }
 
-        // 5. range_tags: 삭제 범위에 따라 축소/조정
-        for rt in &mut self.range_tags {
+        // 5. range_tags: 삭제 범위에 따라 축소/조정. 글이 지워져 빈 글자 스타일 영역은 버리고, 원본에 빈 채
+        // 저장된 영역은 그대로 둔다.
+        self.range_tags.retain_mut(|rt| {
+            let had_text = rt.start < rt.end;
             if rt.start >= utf16_end {
                 rt.start -= utf16_delta;
             } else if rt.start > utf16_start {
@@ -2997,7 +2995,8 @@ impl Paragraph {
             } else if rt.end > utf16_start {
                 rt.end = utf16_start;
             }
-        }
+            !(had_text && rt.char_style_id().is_some() && rt.start >= rt.end)
+        });
         if let Some(tracking) = &mut self.tracking {
             tracking.delete(utf16_start, utf16_end);
         }

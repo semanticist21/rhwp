@@ -703,9 +703,18 @@ impl DocumentCore {
         end_col: u16,
     ) -> Result<String, HwpError> {
         // 합친 칸의 행 내용 높이가 달라진 만큼 표 높이와 뒤 문단 자리를 옮긴다(#9803, 줄 넣기와 같은 측정).
+        // 테두리를 그림으로 그린 표는 구조 편집이 늘어난 줄과 표 높이를 띠와 함께 정하므로 다시 옮기지 않는다.
         let path = [(control_idx, 0, 0)];
-        let measurer = self.table_content_measurer();
-        let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
+        let settle = if self
+            .has_drawn_table_borders(section_idx, parent_para_idx, &path)
+            .unwrap_or(true)
+        {
+            None
+        } else {
+            let measurer = self.table_content_measurer();
+            let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
+            Some((measurer, before))
+        };
         // PDF에서 가져온 표의 칸 테두리 그림도 합친 칸에 맞춰 다시 그린다.
         self.mutate_table_structure(
             section_idx,
@@ -715,9 +724,10 @@ impl DocumentCore {
                 start_row, start_col, end_row, end_col,
             ),
         )?;
-        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
-        collapse_fully_merged_grid(table, (start_row, start_col, end_row, end_col));
-        let cell_count = table.cells.len();
+        let cell_count = self
+            .get_table_mut(section_idx, parent_para_idx, control_idx)?
+            .cells
+            .len();
 
         // 주 셀 폭이 흡수된 셀들만큼 넓어졌으므로 문단들을 새 폭으로 재배치(line_segs
         // 재계산)한다. set_table_column_widths_native/resize_table_cells_native와 동일 규약
@@ -755,7 +765,9 @@ impl DocumentCore {
                 cell_idx,
             );
         }
-        self.settle_path_heights(section_idx, parent_para_idx, &path, &measurer, &before);
+        if let Some((measurer, before)) = &settle {
+            self.settle_path_heights(section_idx, parent_para_idx, &path, measurer, before);
+        }
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -850,17 +862,18 @@ impl DocumentCore {
         let path = [(control_idx, 0, 0)];
         // 다른 칸 내용으로 커진 행은 칸의 선언 높이가 아니라 그려진 행 높이를 나눈다(#9803).
         // 테두리를 그림으로 그린 표는 띠를 나눈 칸 상자에 맞춰 그리므로 칸 높이를 따로 고치지 않는다.
-        let split_heights = if self
+        let drawn_borders = self
             .has_drawn_table_borders(section_idx, parent_para_idx, &path)
-            .unwrap_or(true)
-        {
+            .unwrap_or(true);
+        let split_heights = if drawn_borders {
             None
         } else {
             let table = self.resolve_table_by_path(section_idx, parent_para_idx, &path)?;
             self.drawn_row_split_heights(table, row, col, n_rows, m_cols, equal_row_height)
         };
         // 줄이 늘면 행 내용 높이가 달라진 만큼 표 높이와 뒤 문단 자리를 옮긴다(줄 넣기와 같은 측정).
-        let settle = if n_rows > 1 {
+        // 테두리를 그림으로 그린 표는 구조 편집이 줄과 표 높이를 띠와 함께 정한다.
+        let settle = if n_rows > 1 && !drawn_borders {
             let measurer = self.table_content_measurer();
             let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
             Some((measurer, before))

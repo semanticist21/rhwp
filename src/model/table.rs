@@ -920,15 +920,17 @@ impl Table {
         // 내보내기도 같은 물리 폭과 기존 텍스트 영역 폭의 상대 차이를 보존한다.
         // 부분 블록의 너비를 맞추면 한컴은 블록 밖 칸의 원래 선언을 두고 저장 줄만 공통 격자에 맞춘다.
         // 같은 물리 폭을 격자에서 이미 얻는 표는 다시 열 때 그 칸의 선언까지 바꾸지 않는다.
+        // 경계를 겹쳐(폭 0 열) 겨우 푸는 표는 선언이 격자와 너무 달라 물리 폭으로 복구한다(#7445 정본).
         if self
             .contradictory_column_boundaries_hu()
             .is_some_and(|bounds| {
-                self.cells.iter().zip(&widths).all(|(cell, &width)| {
-                    let start = usize::from(cell.col);
-                    let end = start + usize::from(cell.col_span);
-                    let physical = bounds[end] - bounds[start] - i64::from(self.cell_spacing);
-                    physical.abs_diff(i64::from(width)) <= tolerance
-                })
+                bounds.windows(2).all(|pair| pair[1] > pair[0])
+                    && self.cells.iter().zip(&widths).all(|(cell, &width)| {
+                        let start = usize::from(cell.col);
+                        let end = start + usize::from(cell.col_span);
+                        let physical = bounds[end] - bounds[start] - i64::from(self.cell_spacing);
+                        physical.abs_diff(i64::from(width)) <= tolerance
+                    })
             })
         {
             return;

@@ -325,7 +325,7 @@ pub(super) fn split_slot_rank(para: &Paragraph, positions: &[usize], index: usiz
 /// 누름틀 시작은 범위로 고르고, 구역·단 정의는 문단 맨 앞이라 그대로 둔다. 뺀 컨트롤의
 /// 슬롯은 `end` 뒤 갭에 있어 이어지는 `end` 나누기가 함께 버린다.
 fn drop_fixed_controls_after(para: &mut Paragraph, end: usize) {
-    let positions = para.control_text_positions();
+    let positions = para.control_edit_positions();
     let dropped = |ci: usize, ctrl: &Control| {
         positions.get(ci).is_some_and(|&pos| pos > end)
             && !Paragraph::is_split_movable_control(ctrl)

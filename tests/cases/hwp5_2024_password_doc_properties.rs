@@ -43,12 +43,10 @@ fn first_record_data(stream: &[u8]) -> &[u8] {
 fn hangul2024_password_doc_properties_skip_leading_256_bytes() {
     let doc = parse_document_with_password(&sample(), PASSWORD).expect("암호 문서 열기");
     let props = &doc.doc_properties;
+    // 암호를 풀어 연 문서는 앞 256바이트를 떼고 일반 HWP와 같은 26바이트 레코드를 쓴다. 한컴 12.30은
+    // 암호 없는 HWP의 282바이트 문서 속성을 손상 파일로 본다.
     let raw = props.raw_data.as_deref().expect("원본 레코드");
-    assert_eq!(
-        raw.len(),
-        PREFIX + 26,
-        "한글 2024 암호 저장본의 문서 속성 레코드 크기"
-    );
+    assert_eq!(raw.len(), 26, "암호를 푼 문서 속성 레코드 크기");
 
     assert_eq!(usize::from(props.section_count), doc.sections.len());
     assert_eq!(props.section_count, 1);
@@ -87,11 +85,18 @@ fn hangul2024_password_doc_properties_export_hwpx_begin_numbers() {
 #[test]
 fn hangul2024_password_doc_properties_save_keeps_leading_256_bytes() {
     let doc = parse_document_with_password(&sample(), PASSWORD).expect("암호 문서 열기");
-    let original = doc
+    // 연 문서의 DocInfo는 앞 256바이트를 뗀 26바이트 레코드다. 한컴이 쓰는 282바이트 레코드로 되돌려
+    // 저장기의 두 자리 고침과 파서가 뒤 26바이트를 쓰는지 본다.
+    let mut original = doc
         .doc_info
         .raw_stream
         .clone()
         .expect("DocInfo 원본 스트림");
+    assert_eq!(first_record_data(&original).len(), 26);
+    let header = u32::from_le_bytes(original[0..4].try_into().unwrap());
+    original[0..4]
+        .copy_from_slice(&((header & 0xF_FFFF) | (((PREFIX + 26) as u32) << 20)).to_le_bytes());
+    original.splice(4..4, (0..PREFIX).map(|i| i as u8));
     let prefix = first_record_data(&original)[..PREFIX].to_vec();
 
     // 저장기가 구역 수와 캐럿을 고쳐 쓰는 두 자리.
@@ -146,18 +151,21 @@ fn save_and_reopen(core: &DocumentCore) -> [Document; 2] {
 
 #[test]
 fn hangul2024_password_doc_properties_unedited_save_keeps_record() {
-    // 편집 없이 저장하면 원본 레코드(282바이트)를 그대로 쓰고 구역 수·캐럿만 제자리에 고친다.
-    let original = parse_document_with_password(&sample(), PASSWORD).expect("암호 문서 열기");
-    let raw = original
-        .doc_properties
-        .raw_data
-        .clone()
-        .expect("원본 레코드");
+    // 편집 없이 저장해도 구역 수·시작 번호가 그대로다. 한컴 12.30은 암호 없는 HWP의 282바이트 문서 속성을
+    // 손상 파일로 보므로 일반 저장본은 26바이트 레코드를 쓰고, 암호 저장본은 열 때 앞 256바이트를 뗀다.
     let core = DocumentCore::from_bytes_with_password(&sample(), PASSWORD).expect("열기");
+    let plain = core.export_hwp_native().expect("HWP 저장");
+    let mut file = cfb::CompoundFile::open(std::io::Cursor::new(plain)).expect("CFB");
+    let mut packed = Vec::new();
+    file.open_stream("/DocInfo")
+        .expect("DocInfo")
+        .read_to_end(&mut packed)
+        .expect("read");
+    let stream = rhwp::parser::cfb_reader::decompress_stream(&packed).expect("압축 풀기");
+    assert_eq!(first_record_data(&stream).len(), 26, "일반 저장본의 레코드");
     for reopened in save_and_reopen(&core) {
         let saved = reopened.doc_properties.raw_data.as_deref().expect("레코드");
-        assert_eq!(saved.len(), PREFIX + 26);
-        assert_eq!(&saved[..PREFIX], &raw[..PREFIX], "앞 256바이트는 그대로");
+        assert_eq!(saved.len(), 26);
         assert_eq!(numbers(&reopened.doc_properties), [1; 7]);
         assert_eq!(reopened.sections.len(), 1);
     }

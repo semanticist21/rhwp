@@ -1488,7 +1488,7 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
             let want = text(&c.document().sections[0].paragraphs);
             let cells_before = root(&c).1.cells.len();
             if mode == 6 {
-                // 표 전체를 합치면 한컴처럼 줄·칸 수는 그대로인 한 칸 표가 된다.
+                // 표 전체를 합치면 한컴처럼 격자도 한 칸이 된다.
                 let ci = root(&c).0;
                 c.merge_table_cells_native(0, 0, ci, 0, 0, 1, 1)
             } else if mode == 5 {
@@ -1529,8 +1529,8 @@ fn retained_merge_split_and_equalize_redraw_owned_bands_in_both_saves() {
                 6 => {
                     assert_eq!(cells, 1, "mode {mode}");
                     let t = root(&c).1;
-                    assert_eq!((t.row_count, t.col_count), (2, 2), "mode {mode}");
-                    assert_eq!((t.cells[0].row_span, t.cells[0].col_span), (2, 2));
+                    assert_eq!((t.row_count, t.col_count), (1, 1), "mode {mode}");
+                    assert_eq!((t.cells[0].row_span, t.cells[0].col_span), (1, 1));
                 }
                 0 | 1 => assert_eq!(cells, cells_before - 1, "mode {mode}"),
                 2 | 5 => assert_eq!(cells, cells_before, "mode {mode}"),
@@ -3154,8 +3154,9 @@ fn banded_merge_fits_rows_to_reflowed_text() {
     assert_eq!(root(&c).1.get_row_heights(), rows_before, "undo");
 }
 
-/// 줄·칸 전체를 합쳐도 한컴처럼 격자선은 남아 줄·칸 수가 그대로다. 실선 띠, 증명되지 않는 점선 그림,
-/// 기본 테두리 표가 같게 동작한다. 되돌리기와 HWP·HWPX 다시 열기도 같은 격자다.
+/// 줄을 하나씩 합치면 한컴처럼 격자선은 남아 줄·칸 수가 그대로고, 표 전체를 한 칸으로 합치면 한컴처럼
+/// 격자가 한 칸이 된다. 실선 띠, 증명되지 않는 점선 그림, 기본 테두리 표가 같게 동작한다. 되돌리기와
+/// HWP·HWPX 다시 열기도 같은 격자다.
 #[test]
 fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
     let loaders: [(&str, fn() -> DocumentCore); 3] = [
@@ -3200,18 +3201,18 @@ fn whole_row_and_table_merges_keep_the_grid_on_every_paint_path() {
                     .map(|x| (x.row, x.col, x.row_span, x.col_span))
                     .collect::<Vec<_>>()
             };
-            let want = if whole_table {
-                vec![(0, 0, 2, 2)]
+            let (grid, want) = if whole_table {
+                ((1, 1), vec![(0, 0, 1, 1)])
             } else {
-                vec![(0, 0, 1, 2), (1, 0, 1, 2)]
+                ((2, 2), vec![(0, 0, 1, 2), (1, 0, 1, 2)])
             };
             let t = root(&c).1;
-            assert_eq!((t.row_count, t.col_count), (2, 2), "{label} {whole_table}");
+            assert_eq!((t.row_count, t.col_count), grid, "{label} {whole_table}");
             assert_eq!(spans(t), want, "{label} {whole_table}");
             assert_eq!(tagged(&c) > 0, painted, "{label}: paint stays owned");
             for n in reopened(&c) {
                 let t = root(&n).1;
-                assert_eq!((t.row_count, t.col_count), (2, 2), "{label} reopened");
+                assert_eq!((t.row_count, t.col_count), grid, "{label} reopened");
                 assert_eq!(spans(t), want, "{label} reopened");
                 assert_eq!(tagged(&n), tagged(&c), "{label} reopened");
             }

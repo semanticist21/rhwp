@@ -1115,7 +1115,9 @@ impl crate::document_core::DocumentCore {
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
         let insert_idx = {
-            let positions = paragraph.control_edit_positions();
+            // 글이 없는 문단의 개체는 모두 글자 자리 0이고 캐럿 앞 개체 수가 사이 자리를 가린다.
+            let positions =
+                crate::document_core::commands::clipboard::clamped_control_positions(paragraph);
             let mut idx = paragraph.controls.len();
             let mut passed = 0usize;
             for (i, &pos) in positions.iter().enumerate() {

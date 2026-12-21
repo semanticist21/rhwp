@@ -1,6 +1,6 @@
 //! #9248: edited non-distribution ViewText cannot be reused as stale review history.
 use rhwp::document_core::DocumentCore;
-use rhwp::serializer::{ContentLossCode, ContentLossSubject};
+use rhwp::serializer::ContentLossSubject;
 use std::io::Cursor;
 
 #[test]
@@ -18,14 +18,14 @@ fn viewtext_edit_reports_history_loss_without_reintroducing_stale_content() {
         .exists("/ViewText/Section0"));
     core.insert_text_native(0, 0, 0, "가").unwrap();
     let saved = core.export_hwp_with_adapter_snapshot_with_report().unwrap();
-    assert!(saved
+    // 편집한 구역은 변경 추적 이력을 고친 본문으로 다시 써서 ViewText에 싣는다. 낡은 원본 스트림을
+    // 되쓰지 않으므로 이력 손실도 없다.
+    assert!(!saved
         .content_loss()
         .losses()
         .iter()
-        .any(|loss| loss.subject == ContentLossSubject::ReviewHistory
-            && loss.code == ContentLossCode::MetadataReduced
-            && loss.path == "/ViewText/Section0"));
-    assert!(!cfb::CompoundFile::open(Cursor::new(saved.bytes()))
+        .any(|loss| loss.subject == ContentLossSubject::ReviewHistory));
+    assert!(cfb::CompoundFile::open(Cursor::new(saved.bytes()))
         .unwrap()
         .exists("/ViewText/Section0"));
     let reopened = DocumentCore::from_bytes(saved.bytes()).unwrap();

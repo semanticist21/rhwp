@@ -190,9 +190,11 @@ fn exact_css_restores_created_table_and_partial_or_complete_merges() {
             _ => {}
         }
         let expected = geometry(&source);
+        // 한컴처럼 모든 칸을 합친 표는 격자가 한 칸이다.
+        let grid = if mode == 3 { 1 } else { 2 };
         assert_eq!(
             (expected.rows, expected.cols, expected.height),
-            (2, 2, 7007)
+            (grid, grid, 7007)
         );
         assert_saved_geometry(import(&exact_html(&source)), &expected);
     }
