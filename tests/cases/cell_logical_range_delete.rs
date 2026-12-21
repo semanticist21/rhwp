@@ -1,11 +1,11 @@
 //! 관계형: 셀 논리 축 범위 지우기는 본문 `deleteRangeLogical`과 같은 경계 규칙으로 범위 안 개체만 지우고 HWP·HWPX 저장 뒤에도 같다.
-//! 주석 갱신 2026-12-21T16:00:00+09:00.
+//! 주석 갱신 2026-12-22T12:00:00+09:00.
 //! 입력은 메모리에서 공개 편집 API로 만든 칸 문단이며 독립 Print의 실물 px 좌표나 golden을 고정하지 않는다.
 //! 시각 raw 측정은 이 합성 편집 API 검사에 비해당이다.
 //!
 //! 기준(한/글 규칙): 선택 안의 개체는 지우고 밖의 개체는 남긴다. 문단 논리 끝의 개체는 거기서 끝나는
 //! 범위에 들고 거기서 시작하는 범위에는 들지 않는다. 누름틀·숨은 설명도 범위 안에 통째로 들면 개체처럼
-//! 지운다(`range_cut_conserves_objects`).
+//! 지운다(`range_cut_conserves_objects`). 범위 시작이나 끝에 닿은 빈 누름틀은 밖이다.
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::DocumentCore;
@@ -338,7 +338,8 @@ fn check(
 fn matrix(kind: Kind, nested: bool) {
     let t = kind.token();
     let label = |case: &str| format!("{kind:?} 중첩={nested} {case}");
-    // 한 문단 `가나다라마`의 [1, 4): 시작 자리 개체는 범위 안, 끝 자리 개체는 범위 밖이다.
+    // 한 문단 `가나다라마`의 [1, 4): 시작 자리 개체는 범위 안, 끝 자리 개체는 범위 밖이다. 시작 자리에
+    // 닿은 빈 누름틀만 밖이다(바꿔 넣는 글이 그 누름틀에 든다).
     let one = ["가나다라마"];
     check(
         nested,
@@ -346,7 +347,11 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 1, kind)],
         (0, 1),
         (0, 4),
-        &["가마".to_owned()],
+        &[if matches!(kind, Kind::ClickHere) {
+            format!("가{t}마")
+        } else {
+            "가마".to_owned()
+        }],
         &label("범위 시작"),
     );
     check(
@@ -374,7 +379,11 @@ fn matrix(kind: Kind, nested: bool) {
         &[(0, 5, kind)],
         (0, 1),
         (0, END),
-        &["가".to_owned()],
+        &[if matches!(kind, Kind::ClickHere) {
+            format!("가{t}")
+        } else {
+            "가".to_owned()
+        }],
         &label("문단 끝"),
     );
     // 논리 끝에서 시작하는 범위는 그 문단 끝 개체를 담지 않는다.
@@ -393,7 +402,11 @@ fn matrix(kind: Kind, nested: bool) {
         &[(1, 2, kind)],
         (0, 1),
         (1, END),
-        &["가".to_owned()],
+        &[if matches!(kind, Kind::ClickHere) {
+            format!("가{t}")
+        } else {
+            "가".to_owned()
+        }],
         &label("끝 문단 논리 끝까지"),
     );
     check(

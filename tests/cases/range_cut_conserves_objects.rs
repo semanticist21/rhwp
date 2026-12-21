@@ -10,7 +10,9 @@
 //!   시작에 남긴다.
 //! - 범위 안에 통째로 든 누름틀·책갈피·숨은 설명은 지우기가 걷고 복사가 담는다. 범위 끝에 걸친 것은
 //!   어느 쪽도 하지 않아 문서에 남고, 누름틀은 지운 글만큼 줄어든다. 범위 끝 글자 자리의 표지는
-//!   문단을 나눌 때처럼 범위 밖이고, 시작 글자 자리의 표지는 범위 안이다.
+//!   문단을 나눌 때처럼 범위 밖이고, 시작 글자 자리의 표지는 범위 안이다. 다만 범위 시작이나 끝에 닿은 빈
+//!   누름틀은 밖이고, 블록 글만 정확히 지운 블록 책갈피는 빈 블록으로 남는다(앱 `#dropCrossedBlocks`와 같다).
+//! - 문단 처음에서 Enter로 나누면 그 자리의 숨은 설명·책갈피도 글을 따라 새 문단으로 간다.
 //!
 //! 시각 측정: 해당 없음 — 문단의 글과 개체 차례만 견준다.
 #![cfg(not(target_arch = "wasm32"))]
@@ -661,15 +663,7 @@ fn assert_straddle(
 #[test]
 fn whole_fields_bookmarks_and_hidden_comments_move_with_the_cut() {
     for area in [Area::Body, Area::Cell, Area::Nested] {
-        let cases: [(&str, Mark, usize, &str, Range, &[&str]); 5] = [
-            (
-                "빈 누름틀 시작",
-                Mark::Field(""),
-                0,
-                "{}ab",
-                (0, 0, 0, 1),
-                &["b"],
-            ),
+        let cases: [(&str, Mark, usize, &str, Range, &[&str]); 4] = [
             (
                 "값 든 누름틀",
                 Mark::Field("XY"),
@@ -740,10 +734,69 @@ fn whole_fields_bookmarks_and_hidden_comments_move_with_the_cut() {
 }
 
 /// 범위 시작이나 끝에 걸친 누름틀과 범위 밖으로 이어지는 블록 책갈피는 지우기가 남기고(누름틀은 지운
-/// 글만큼 줄어든다) 복사가 담지 않는다.
+/// 글만큼 줄어든다) 복사가 담지 않는다. 범위 시작 자리에 닿은 빈 누름틀도 밖이라(앱이 바꿔 넣을 글을
+/// 그 누름틀에 넣는다) 남고, 문단 논리 끝에서 끝나는 범위도 거기 닿은 빈 누름틀을 남긴다. 블록 책갈피는
+/// 한컴 12.30처럼 블록 글만 정확히 지우면 빈 블록으로 남고, 그 앞 글자까지 지워야 걷힌다.
 #[test]
 fn fields_straddling_a_range_edge_stay_and_are_not_copied() {
     for area in [Area::Body, Area::Cell, Area::Nested] {
+        let empty_start = || {
+            let mut doc = build(area, &["AB", ""], &[], &["AB", ""]);
+            doc.mark(0, 0, Mark::Field(""));
+            assert_eq!(doc.snapshot(), ["{}AB", ""], "{area:?} 시작 빈 누름틀 준비");
+            doc
+        };
+        assert_straddle(
+            &empty_start,
+            (0, 0, 0, 1),
+            &["{}B", ""],
+            "A",
+            &format!("{area:?} 시작 자리 빈 누름틀"),
+        );
+        // 문단 논리 끝에서 끝나는 범위도 거기 닿은 빈 누름틀을 남긴다.
+        let empty_end = || {
+            let mut doc = build(area, &["ABC", ""], &[], &["ABC", ""]);
+            doc.mark(0, 3, Mark::Field(""));
+            assert_eq!(doc.snapshot(), ["ABC{}", ""], "{area:?} 끝 빈 누름틀 준비");
+            doc
+        };
+        assert_straddle(
+            &empty_end,
+            (0, 0, 0, 3),
+            &["{}", ""],
+            "ABC",
+            &format!("{area:?} 문단 끝 빈 누름틀"),
+        );
+        // 글을 표로 바꾸는 떠 있는 개체 남기기 지우기도 같다.
+        let mut doc = empty_start();
+        doc.delete_keeping_floats((0, 0, 0, 1));
+        doc.assert_saved(
+            &strings(&["{}B", ""]),
+            &format!("{area:?} 시작 자리 빈 누름틀 개체 남기기 지우기"),
+        );
+        let block = || {
+            let mut doc = build(area, &["가글나", ""], &[], &["가글나", ""]);
+            let place = doc.place(0);
+            ok(&doc
+                .core
+                .add_block_bookmark_logical_native(&place, 1, 0, 2, "블록")
+                .unwrap());
+            assert_eq!(doc.snapshot(), ["가{글}나", ""], "{area:?} 블록 글 준비");
+            doc
+        };
+        assert_straddle(
+            &block,
+            (0, 1, 0, 2),
+            &["가{}나", ""],
+            "글",
+            &format!("{area:?} 블록 글만 지우기"),
+        );
+        assert_cut(
+            &block,
+            (0, 0, 0, 2),
+            &["나", ""],
+            &format!("{area:?} 블록 앞 글자까지 지우기"),
+        );
         let make = || {
             let mut doc = build(area, &["ab", ""], &[], &["ab", ""]);
             doc.mark(0, 1, Mark::Field("XY"));
@@ -828,14 +881,48 @@ fn objects_in_a_field_paragraph_follow_the_range() {
             assert_eq!(doc.snapshot(), ["[그림~]사[수식]{}아"], "{area:?} 준비");
             doc
         };
-        let cases: [(&str, Range, &[&str]); 4] = [
+        let cases: [(&str, Range, &[&str]); 3] = [
             ("사", (0, 0, 0, 1), &["[수식]{}아"]),
             ("수식", (0, 1, 0, 2), &["[그림~]사{}아"]),
-            ("누름틀과 아", (0, 2, 0, 3), &["[그림~]사[수식]"]),
             ("모두", (0, 0, 0, 3), &[""]),
         ];
         for (case, range, deleted) in cases {
             assert_cut(&make, range, deleted, &format!("{area:?} {case}"));
+        }
+        // 수식 뒤에서 시작하면 그 자리의 빈 누름틀은 범위 시작에 닿아 밖이다. 거기 붙인 글은 누름틀을
+        // 채우므로 제자리 붙이기는 보지 않는다.
+        let mut doc = make();
+        doc.delete((0, 2, 0, 3));
+        doc.assert_saved(
+            &strings(&["[그림~]사[수식]{}"]),
+            &format!("{area:?} 누름틀 뒤 아 지우기"),
+        );
+    }
+}
+
+/// 문단 처음에서 Enter로 나누면 글과 함께 개체가 새 문단으로 가듯, 그 자리의 숨은 설명·책갈피도 글을
+/// 따라간다. 글 가운데서 나눌 때 나누는 자리 뒤의 숨은 설명도 뒤 글과 함께 간다.
+#[test]
+fn enter_moves_zero_width_marks_with_the_text() {
+    for area in [Area::Body, Area::Cell, Area::Nested] {
+        for (mark, token) in [
+            (Mark::HiddenComment, "[숨은설명]"),
+            (Mark::Bookmark, "[책갈피]"),
+        ] {
+            let mut doc = build(area, &["ab"], &[], &["ab"]);
+            doc.mark(0, 0, mark);
+            doc.split(0, 0);
+            doc.assert_saved(
+                &strings(&["", &format!("{token}ab")]),
+                &format!("{area:?} {token} 문단 처음 Enter"),
+            );
+            let mut doc = build(area, &["abc"], &[], &["abc"]);
+            doc.mark(0, 2, mark);
+            doc.split(0, 1);
+            doc.assert_saved(
+                &strings(&["a", &format!("b{token}c")]),
+                &format!("{area:?} {token} 뒤 글과 Enter"),
+            );
         }
     }
 }

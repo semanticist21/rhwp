@@ -3251,13 +3251,15 @@ impl Paragraph {
                                 && !empty_blocks.contains(&ci)
                         })
                     // 한컴처럼 나누는 자리의 책갈피는 앞 문단 끝에 둔다. 글자 위치가 같아도
-                    // 수식 같은 인라인 개체 뒤의 책갈피는 개체와 함께 새 문단으로 간다.
-                    || (matches!(ctrl, Control::Bookmark(_))
-                        && matches!(
-                            mode,
-                            ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
-                        )
-                        && at > char_offset)
+                    // 수식 같은 인라인 개체 뒤의 책갈피는 개체와 함께 새 문단으로 간다. 숨은 설명·찾아보기
+                    // 표식도 같다. 문단 처음에서 나누면 개체처럼 그 자리 표지도 글을 따라 새 문단으로 간다.
+                    || (matches!(
+                        ctrl,
+                        Control::Bookmark(_) | Control::HiddenComment(_) | Control::IndexMark(_)
+                    ) && matches!(
+                        mode,
+                        ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
+                    ) && (at > char_offset || (char_offset == 0 && at == 0)))
                     // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
                     || (self.spans_outside_caret(ci)
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
