@@ -506,7 +506,10 @@ fn plain_field_parameters(field: &Field) -> bool {
         );
         return canonical.parameters.items == field.parameters.items;
     }
-    if field.field_type != FieldType::Hyperlink {
+    if !matches!(
+        field.field_type,
+        FieldType::Hyperlink | FieldType::ClickHere
+    ) {
         return false;
     }
     let [command, extra @ ..] = field.parameters.items.as_slice() else {
@@ -516,9 +519,11 @@ fn plain_field_parameters(field: &Field) -> bool {
     {
         return false;
     }
-    // 명령 안의 설명과 같은 ToolTip 하나 외의 자료는 이전과 같이 거절한다.
+    // 누름틀은 명령 하나만 받는다. 하이퍼링크는 명령 안의 설명과 같은 ToolTip 하나까지 받고
+    // 그 밖의 자료는 이전과 같이 거절한다.
     if !extra.is_empty()
-        && !matches!(extra,[Parameter::String{name: Some(name), value,preserve_space:false}] if name=="ToolTip" && crate::model::hyperlink::tooltip(&field.command).as_ref()==Some(value))
+        && !(field.field_type == FieldType::Hyperlink
+            && matches!(extra,[Parameter::String{name: Some(name), value,preserve_space:false}] if name=="ToolTip" && crate::model::hyperlink::tooltip(&field.command).as_ref()==Some(value)))
     {
         return false;
     }

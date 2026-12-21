@@ -181,7 +181,7 @@ fn span_is_reviewable(
     {
         return true;
     }
-    let positions = p.control_text_positions();
+    let positions = p.control_edit_positions();
     p.controls.iter().enumerate().all(|(i, c)| {
         if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
             return true;
@@ -1334,7 +1334,7 @@ mod tests {
                     let position = paragraph
                         .controls
                         .iter()
-                        .zip(paragraph.control_text_positions())
+                        .zip(paragraph.control_edit_positions())
                         .find_map(|(control, pos)| {
                             matches!(control, Control::Footnote(_)).then_some(pos)
                         });

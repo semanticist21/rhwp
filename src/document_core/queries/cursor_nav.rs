@@ -3657,7 +3657,7 @@ fn logical_starts(para: &Paragraph, starts: impl Iterator<Item = usize>) -> Vec<
     let mut inline: Vec<_> = para
         .controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .filter_map(|(control, at)| control.is_logical_inline().then_some(at))
         .collect();
     inline.sort_unstable();

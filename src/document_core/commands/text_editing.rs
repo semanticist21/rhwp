@@ -1897,7 +1897,7 @@ fn replace_paragraph_text(
         && para
             .controls
             .iter()
-            .zip(para.control_text_positions())
+            .zip(para.control_edit_positions())
             .any(|(ctrl, at)| ctrl.is_floating_object() && at == char_offset)
     {
         let tail = para.split_at(char_offset);
@@ -1929,7 +1929,7 @@ fn replace_paragraph_text(
                         .controls
                         .iter()
                         .take(range.control_idx)
-                        .zip(para.control_text_positions())
+                        .zip(para.control_edit_positions())
                         .any(|(control, at)| at == char_offset && control.is_logical_inline()))
         });
     if !text.is_empty()
@@ -2005,7 +2005,7 @@ fn is_empty_topbottom_table_anchor_for_enter(para: &Paragraph) -> bool {
 fn topbottom_table_at(para: &Paragraph, text_pos: usize) -> bool {
     para.controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .any(|(ctrl, position)| {
             position == text_pos
                 && matches!(
@@ -2260,6 +2260,20 @@ pub(crate) struct LocalBodyTextEdit {
     pub(crate) affected_page_index: Option<u32>,
 }
 
+/// Page numbering resets carry no glyph or separate line box. A single
+/// unchanged reset on the same accepted line does not invalidate local editing.
+fn plain_body_page_reset(para: &Paragraph) -> Option<Option<u16>> {
+    match para.controls.as_slice() {
+        [] => Some(None),
+        [Control::NewNumber(number)]
+            if number.number_type == crate::model::control::AutoNumberType::Page =>
+        {
+            Some(Some(number.number))
+        }
+        _ => None,
+    }
+}
+
 /// The old single line and the first following line bound the effect of a
 /// body edit. A changed profile can affect every page, even with equal rows.
 struct BodyEditPage {
@@ -2267,6 +2281,7 @@ struct BodyEditPage {
     profile: crate::model::provenance::LayoutCompatibilityProfile,
     row: LineSeg,
     following: Option<(usize, i32)>,
+    page_number_reset: Option<u16>,
 }
 
 impl BodyEditPage {
@@ -2277,7 +2292,11 @@ impl BodyEditPage {
         para_idx: usize,
     ) -> Option<u32> {
         let paragraphs = &core.document.sections[section_idx].paragraphs;
-        (self.profile == core.effective_layout_profile()
+        let profile = core.effective_layout_profile();
+        // 원본 raw_stream은 텍스트만 바꿔도 무효화된다. 줄과 후속 원점이
+        // 그대로라는 증거가 있으면 첫 편집의 세션 표시만으로 다른 쪽을 다시 나누지 않는다.
+        (self.profile.with_session_edited(profile.session_edited()) == profile
+            && plain_body_page_reset(&paragraphs[para_idx]) == Some(self.page_number_reset)
             && paragraphs[para_idx].line_segs.as_slice() == std::slice::from_ref(&self.row)
             && self.following.is_none_or(|(next, y)| {
                 paragraphs[next]
@@ -2531,6 +2550,16 @@ impl DocumentCore {
         let para = &section.paragraphs[para_idx];
         let rendered_paragraphs = self.section_render_paragraphs(section_idx);
         let rendered = rendered_paragraphs.get(para_idx)?;
+        let page_number_reset = plain_body_page_reset(para)?;
+        let edit_end = char_offset.checked_add(delete_count)?;
+        if page_number_reset.is_some()
+            && para
+                .control_text_positions()
+                .iter()
+                .any(|&position| (char_offset..=edit_end).contains(&position))
+        {
+            return None;
+        }
         if self.batch_mode
             || self.dirty_sections.iter().any(|&dirty| dirty)
             || self.pending_pagination_job.is_some()
@@ -2542,7 +2571,6 @@ impl DocumentCore {
             || para.column_type != ColumnBreakType::None
             || para.line_segs.len() != 1
             || para.stored_text_partition_is_dirty()
-            || !para.controls.is_empty()
             || !para.title_marks.is_empty()
             || !para.orphan_field_ends.is_empty()
             || para.layout_only_fill_lines != 0
@@ -2625,6 +2653,7 @@ impl DocumentCore {
             profile: self.effective_layout_profile(),
             row: para.line_segs[0].clone(),
             following,
+            page_number_reset,
         })
     }
 
@@ -2756,7 +2785,6 @@ impl DocumentCore {
             char_offset,
             (after_inline_control, objects_before),
             text,
-            false,
         )?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"charOffset\":{}",
@@ -2772,7 +2800,7 @@ impl DocumentCore {
         char_offset: usize,
         text: &str,
     ) -> Result<Option<u32>, HwpError> {
-        self.insert_body_text(section_idx, para_idx, char_offset, (false, 0), text, true)
+        self.insert_body_text(section_idx, para_idx, char_offset, (false, 0), text)
             .map(|(_, page)| page)
     }
 
@@ -2783,7 +2811,6 @@ impl DocumentCore {
         char_offset: usize,
         slot: (bool, usize),
         text: &str,
-        allow_local: bool,
     ) -> Result<(usize, Option<u32>), HwpError> {
         let (after_inline_control, objects_before) = slot;
         let normalized = normalize_text_newlines(text);
@@ -2835,7 +2862,7 @@ impl DocumentCore {
             char_offset,
         );
         let new_offset = inserted_at + new_chars_count;
-        let local_page = if allow_local && self.viewport_layout.is_none() {
+        let local_page = if self.viewport_layout.is_none() {
             self.page_for_plain_body_edit(section_idx, para_idx, char_offset, 0, text)
         } else {
             None
@@ -2918,7 +2945,18 @@ impl DocumentCore {
                 );
             }
         };
-        self.apply_body_text_edit(section_idx, para_idx, char_offset, None, &apply_delete)?;
+        let local_page = if self.viewport_layout.is_none() {
+            self.page_for_plain_body_edit(section_idx, para_idx, char_offset, count, "")
+        } else {
+            None
+        };
+        self.apply_body_text_edit(
+            section_idx,
+            para_idx,
+            char_offset,
+            local_page,
+            &apply_delete,
+        )?;
         if count > 0 {
             self.restore_body_origin(section_idx, para_idx);
         }
@@ -3162,6 +3200,28 @@ impl DocumentCore {
 
     /// 지정된 문단의 line_segs를 컬럼 너비 기반으로 재계산한다.
     pub(crate) fn reflow_paragraph(&mut self, section_idx: usize, para_idx: usize) {
+        let para = &self.document.sections[section_idx].paragraphs[para_idx];
+        // 분리 직후 새 번호 문단은 아직 번호 문자열이 없다. batch에서 쪽 나누기가
+        // 지연되어도 줄 계산 전에 문서 순서의 번호 폭을 확정한다.
+        if matches!(
+            para.numbering_marker,
+            crate::model::paragraph::NumberingMarker::Unresolved
+        ) && self
+            .styles
+            .para_styles
+            .get(para.para_shape_id as usize)
+            .is_some_and(|style| {
+                matches!(
+                    style.head_type,
+                    crate::model::style::HeadType::Number | crate::model::style::HeadType::Outline
+                )
+            })
+        {
+            crate::renderer::layout::assign_numbering_markers(
+                &mut self.document.sections,
+                &self.styles,
+            );
+        }
         let section = &self.document.sections[section_idx];
         let page_def = &section.section_def.page_def;
         // 해당 문단에 적용되는 ColumnDef를 찾음 (구역 내 다단↔단일단 전환 지원)
@@ -7789,7 +7849,7 @@ impl DocumentCore {
             para: &crate::model::paragraph::Paragraph,
             char_offset: usize,
         ) -> Option<(usize, usize, &'static str)> {
-            let positions = crate::document_core::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             for ci in (0..para.controls.len()).rev() {
                 if let Some(&pos) = positions.get(ci) {
                     if pos < char_offset {
@@ -7806,7 +7866,7 @@ impl DocumentCore {
         fn find_last_in_para(
             para: &crate::model::paragraph::Paragraph,
         ) -> Option<(usize, usize, &'static str)> {
-            let positions = crate::document_core::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             for ci in (0..para.controls.len()).rev() {
                 if let Some(ty) = classify_control(&para.controls[ci]) {
                     let pos = positions.get(ci).copied().unwrap_or(0);
@@ -7880,7 +7940,7 @@ impl DocumentCore {
             para: &crate::model::paragraph::Paragraph,
             char_offset: usize,
         ) -> Option<(usize, usize, &'static str)> {
-            let positions = crate::document_core::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             for ci in 0..para.controls.len() {
                 if let Some(&pos) = positions.get(ci) {
                     if pos > char_offset {
@@ -7896,7 +7956,7 @@ impl DocumentCore {
         fn find_first_in_para(
             para: &crate::model::paragraph::Paragraph,
         ) -> Option<(usize, usize, &'static str)> {
-            let positions = crate::document_core::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             for ci in 0..para.controls.len() {
                 if let Some(ty) = classify_control(&para.controls[ci]) {
                     let pos = positions.get(ci).copied().unwrap_or(0);
@@ -9916,7 +9976,7 @@ mod tests {
             .iter()
             .position(|c| matches!(c, Control::Equation(_)))
             .expect("수식이 셀 문단에 남아야 한다");
-        (para.text.clone(), para.control_text_positions()[equation])
+        (para.text.clone(), para.control_edit_positions()[equation])
     }
 
     #[test]

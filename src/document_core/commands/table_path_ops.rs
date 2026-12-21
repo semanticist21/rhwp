@@ -539,7 +539,7 @@ impl DocumentCore {
     }
 
     /// `path`의 각 단계 표의 (편집 전 높이, 행 내용 높이). `settle_path_heights`가 편집 뒤에 쓴다.
-    fn path_heights_before(
+    pub(super) fn path_heights_before(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -561,7 +561,7 @@ impl DocumentCore {
 
     /// `before`(`path_heights_before`) 뒤 행 내용이 바뀐 만큼 `path`의 표 높이와 저장 줄·뒤 문단
     /// vpos를 안쪽에서 바깥쪽으로 옮긴다(devel `with_path_heights`와 같은 규칙).
-    fn settle_path_heights(
+    pub(super) fn settle_path_heights(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -913,7 +913,14 @@ impl DocumentCore {
             path,
             true,
             Reflow::Cell(start_row, start_col),
-            |table| table.merge_cells(start_row, start_col, end_row, end_col),
+            |table| {
+                table.merge_cells(start_row, start_col, end_row, end_col)?;
+                super::table_ops::collapse_fully_merged_grid(
+                    table,
+                    (start_row, start_col, end_row, end_col),
+                );
+                Ok(())
+            },
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"cellCount\":{}", cells)))
@@ -991,6 +998,20 @@ impl DocumentCore {
                 )
             };
         }
+        // 다른 칸 내용으로 커진 행은 그려진 행 높이를 나눈다(평면 API와 같다, #9803).
+        let split_heights = if single {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.drawn_row_split_heights(
+                table,
+                start_row,
+                start_col,
+                n_rows,
+                m_cols,
+                equal_row_height,
+            )
+        } else {
+            None
+        };
         let (_, _, cells) = self.edit_table_by_path(
             section_idx,
             parent_para_idx,
@@ -1006,7 +1027,13 @@ impl DocumentCore {
                         m_cols,
                         equal_row_height,
                         mode,
-                    )
+                    )?;
+                    if let Some(heights) = &split_heights {
+                        super::table_ops::apply_row_split_heights(
+                            table, start_row, start_col, heights,
+                        );
+                    }
+                    Ok(())
                 } else {
                     table.split_cells_in_range(
                         start_row,
@@ -1104,23 +1131,19 @@ impl DocumentCore {
         }
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
         let bounds = match axis {
-            CellSizeAxis::Width => match table.column_bounds() {
-                Some(bounds) => bounds,
-                None if rendered => self.drawn_column_bounds(table),
-                None => {
-                    return Err(error(
-                        "행마다 칸 경계가 달라 셀 너비를 같게 맞출 수 없습니다",
-                    ))
-                }
-            },
+            CellSizeAxis::Width => table
+                .column_bounds()
+                // 화면 격자로 맞출 때 행마다 저장한 칸 경계가 어긋나면 그려진 열 격자를 쓴다.
+                // 원본 격자로 맞출 때는 격자선 없이 물리 칸 경계로 맞춘다(#9767).
+                .or_else(|| rendered.then(|| self.drawn_column_bounds(table))),
             CellSizeAxis::Height if rendered => {
-                self.drawn_row_bounds_by_path(section_idx, parent_para_idx, path)?
+                Some(self.drawn_row_bounds_by_path(section_idx, parent_para_idx, path)?)
             }
-            CellSizeAxis::Height => self.drawn_row_bounds(table, None),
+            CellSizeAxis::Height => Some(self.drawn_row_bounds(table, None)),
         };
         let mut changed = table.clone();
         let Some((moved_to, _)) = changed
-            .equalize_cell_block_with_change(axis, block, &bounds)
+            .equalize_cell_block_for_edit(axis, block, bounds.as_deref())
             .map_err(HwpError::RenderError)?
         else {
             return Ok(super::table_ops::equalize_unchanged(table));
@@ -1134,7 +1157,7 @@ impl DocumentCore {
             Reflow::All,
             |table| {
                 if painted {
-                    table.equalize_cell_block(axis, block, &bounds)?;
+                    table.equalize_cell_block_for_edit(axis, block, bounds.as_deref())?;
                 } else {
                     *table = changed;
                 }

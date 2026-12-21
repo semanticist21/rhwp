@@ -16,7 +16,7 @@ fn field_logical(para: &Paragraph, text: usize, before_control: usize) -> usize 
     text + para
         .controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .enumerate()
         .filter(|(ci, (control, at))| {
             control.is_logical_inline() && ((*at).min(len), *ci) < (text, before_control)

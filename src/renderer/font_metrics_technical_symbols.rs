@@ -76,15 +76,18 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
     // 자영업 생태계 보고서 69쪽의 한컴 2020 Print는 맑은 고딕의
     // 결측 U+30FB를 함초롬돋움(970/1000em)으로 공급한다.
     match (metric.name, metric.em_size, metric.bold, metric.italic, ch) {
-        ("Malgun Gothic", 2048, false, false, '\u{30FB}') => return Some((false, 0)),
-        ("HCR Dotum", 1000, false, false, '\u{30FB}') => return Some((true, 970)),
+        ("Malgun Gothic", 2048, false, false, '\u{30FB}' | '\u{22C5}') => {
+            return Some((false, 0));
+        }
+        ("HCR Dotum", 1000, false, false, '\u{30FB}' | '\u{22C5}') => {
+            return Some((true, 970));
+        }
         _ => {}
     }
     // gulim.ttc(05a38ff2…)의 GulimChe cmap/hmtx. 한글 2024 Print에서도
     // 10pt의 ┌─┬ 원점 간격은 약 10pt다. 이중선은 같은 글꼴에서 반각이며
     // cmap에 없는 나머지 선 문자는 기존 대체 글꼴 판정을 유지한다.
-    if (metric.name, metric.em_size, metric.bold, metric.italic)
-        == ("GulimChe", 1024, false, false)
+    if (metric.name, metric.em_size, metric.bold, metric.italic) == ("GulimChe", 1024, false, false)
     {
         match ch {
             '\u{2500}'..='\u{2503}' | '\u{250C}'..='\u{254B}' => return Some((true, 1024)),
@@ -122,11 +125,12 @@ fn verified_technical_symbol_entry(metric: &FontMetric, ch: char) -> Option<(boo
     {
         return Some((true, 1024));
     }
-    // 현재 HBATANG bef63718…의 U+257A는 1024/1024em이다. 독립 화학 원본
-    // Print의 Haansoft Batang(xref 28, glyph 6)도 같은 전진·사각 잉크를 쓴다.
-    // BatangChe에 없는 표식을 다른 반각 글꼴의 잉크로 그리지 않게 공급을 인증한다.
-    if (metric.name, metric.em_size, metric.bold, metric.italic, ch)
-        == ("Haansoft Batang", 1024, false, false, '\u{257A}')
+    // 위 HBATANG.TTF 1.21의 cmap과 hmtx에서 U+2500..U+257F 128자 모두 1024/1024em.
+    // 한컴 Print의 U+2502도 9pt에서 9pt 전진한다. HNC 반각 괘선은 이 범위 밖이다.
+    // 기존 U+257A는 화학 원본 Print의 Haansoft Batang(xref 28, glyph 6)으로도 확인했다.
+    if (metric.name, metric.em_size, metric.bold, metric.italic)
+        == ("Haansoft Batang", 1024, false, false)
+        && ('\u{2500}'..='\u{257F}').contains(&ch)
     {
         return Some((true, 1024));
     }

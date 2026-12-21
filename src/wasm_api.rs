@@ -4807,13 +4807,14 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
-    /// 문단 내 컨트롤의 텍스트 위치 배열을 반환한다.
+    /// 문단 내 컨트롤의 편집 위치 배열을 반환한다. 글자 없는 문단에서도 개체 순서를
+    /// 구분하도록 기존 순번을 쓴다(글이 있으면 텍스트 위치와 같다).
     #[wasm_bindgen(js_name = getControlTextPositions)]
     pub fn get_control_text_positions(&self, section_idx: u32, para_idx: u32) -> String {
         let sections = &self.document.sections;
         if let Some(sec) = sections.get(section_idx as usize) {
             if let Some(para) = sec.paragraphs.get(para_idx as usize) {
-                let positions = crate::document_core::find_control_text_positions(para);
+                let positions = para.control_edit_positions();
                 return format!(
                     "[{}]",
                     positions
@@ -4825,6 +4826,20 @@ impl HwpDocument {
             }
         }
         "[]".to_string()
+    }
+
+    /// 문단 내 컨트롤의 캐럿 논리 위치 배열을 반환한다.
+    #[wasm_bindgen(js_name = getControlLogicalPositions)]
+    pub fn get_control_logical_positions(&self, section_idx: u32, para_idx: u32) -> String {
+        self.document
+            .sections
+            .get(section_idx as usize)
+            .and_then(|section| section.paragraphs.get(para_idx as usize))
+            .map(|para| {
+                serde_json::to_string(&para.logical_control_positions())
+                    .unwrap_or_else(|_| "[]".to_string())
+            })
+            .unwrap_or_else(|| "[]".to_string())
     }
 
     /// 문서 트리 DFS 기반 다음/이전 편집 가능 위치를 반환한다.
@@ -12503,7 +12518,7 @@ impl HwpDocument {
         let new_csid = updated_style.char_shape_id as u32;
         let new_psid = updated_style.para_shape_id;
         // [#7490] 셀 문단은 저장 줄 기록을 두고 재조판하므로 bit 20 도 새 들여쓰기로 단다.
-        // 본문 문단은 `reflow_body_paragraph` 가 줄을 비우고 다시 짠다.
+        // 본문 문단은 저장 원점을 유지하고 뒤 문단의 세로 위치까지 다시 잇는다.
         let (old_indent, new_indent) = self.core.para_shape_indents(old_psid, new_psid);
 
         for (sec_idx, para_idx) in body_targets {
@@ -12516,6 +12531,7 @@ impl HwpDocument {
             {
                 if style_type == 0 && para.para_shape_id == old_psid {
                     para.para_shape_id = new_psid;
+                    restamp_indentation(&mut para.line_segs, old_indent, new_indent);
                 }
                 para.replace_style_char_shape_preserving_overrides(old_csid, new_csid);
             }

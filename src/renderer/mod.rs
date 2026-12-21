@@ -4131,7 +4131,10 @@ pub(crate) fn square_table_left_lane_end(host: &crate::model::paragraph::Paragra
     let table = tables.next()?;
     let first = host.line_segs.first()?;
     if tables.next().is_some()
-        || table.common.horz_rel_to != HorzRelTo::Para
+        || !matches!(
+            table.common.horz_rel_to,
+            HorzRelTo::Para | HorzRelTo::Column
+        )
         || table.common.horz_align != HorzAlign::Left
         || host.stored_text_partition_is_dirty()
         || host.cell_format_vpos_dirty
@@ -4139,12 +4142,17 @@ pub(crate) fn square_table_left_lane_end(host: &crate::model::paragraph::Paragra
     {
         return None;
     }
-    let end = first
-        .column_start
-        .checked_add(crate::renderer::float_placement::signed_hwpunit(
-            table.common.horizontal_offset,
-        ))?
-        .checked_sub(i32::from(table.outer_margin_left))?;
+    let offset = crate::renderer::float_placement::signed_hwpunit(table.common.horizontal_offset);
+    // 단 기준 오프셋은 단 시작에서 바깥 여백 상자의 왼쪽 변까지의 거리다.
+    // 문단 기준의 기존 저장 줄 계약은 host 시작 및 왼쪽 여백을 함께 소비한다.
+    let end = if table.common.horz_rel_to == HorzRelTo::Column {
+        offset
+    } else {
+        first
+            .column_start
+            .checked_add(offset)?
+            .checked_sub(i32::from(table.outer_margin_left))?
+    };
     (end > 0).then_some(end)
 }
 
@@ -5555,6 +5563,66 @@ pub(crate) fn stored_gap_holds_own_topbottom_object(
         dpi,
     );
     gap >= object_height_px - PUSHDOWN_GAP_TOL_PX && band <= gap + PUSHDOWN_GAP_TOL_PX
+}
+
+/// 같은 문단에 함께 앵커된 문단 기준 자리차지 그림·도형이 저장 gap 을 함께 연다.
+/// 저장 줄은 `문단 원점 + 가장 큰 띠` 이므로 각 개체의 위끝은 문단 원점 + 자기 오프셋이다.
+/// 자기 띠가 가장 큰 띠보다 짧은 개체를 저장 줄 윗변에 바닥 맞추면 그 차이만큼 내려간다.
+/// 돌려주는 값은 저장 줄 윗변에서 문단 원점까지 더 올라가야 할 HU 이며, 앞 흐름 끝을
+/// 넘지 않는다(gap 이 담지 못한 형제 띠로 원점을 추정하지 않는다).
+pub(crate) fn coanchored_topbottom_band_excess_hu(
+    paragraphs: &[crate::model::paragraph::Paragraph],
+    para_index: usize,
+    control_index: usize,
+    dpi: f64,
+) -> i32 {
+    use crate::model::control::Control;
+    use crate::model::shape::{CommonObjAttr, TextWrap, VertRelTo};
+    let Some(para) = paragraphs.get(para_index) else {
+        return 0;
+    };
+    let band = |control: &Control| -> Option<i64> {
+        let (common, caption): (&CommonObjAttr, i64) = match control {
+            Control::Picture(picture) => (
+                &picture.common,
+                crate::renderer::layout::picture_vertical_caption_hu(picture, dpi),
+            ),
+            Control::Shape(shape) => (shape.common(), 0),
+            _ => return None,
+        };
+        (!common.treat_as_char
+            && common.vert_rel_to == VertRelTo::Para
+            && common.text_wrap == TextWrap::TopAndBottom)
+            .then(|| {
+                i64::from(
+                    crate::renderer::float_placement::signed_hwpunit(common.vertical_offset).max(0),
+                ) + i64::from(common.height)
+                    + i64::from(common.margin.top)
+                    + i64::from(common.margin.bottom)
+                    + caption
+            })
+    };
+    let Some(own) = para.controls.get(control_index).and_then(band) else {
+        return 0;
+    };
+    let widest = para
+        .controls
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != control_index)
+        .filter_map(|(_, control)| band(control))
+        .max()
+        .unwrap_or(own);
+    let (Some(line), Some(prev_end)) = (
+        para.line_segs
+            .first()
+            .map(|seg| i64::from(seg.vertical_pos)),
+        stored_previous_flow_end_hu(paragraphs, para_index).map(i64::from),
+    ) else {
+        return 0;
+    };
+    let room = line - prev_end - own;
+    i32::try_from((widest - own).clamp(0, room.max(0))).unwrap_or(0)
 }
 
 /// [#6888] **자기 앵커보다 아래로 떨어진 자리차지(TopAndBottom) 개체**인가.

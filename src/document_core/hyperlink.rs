@@ -1139,7 +1139,7 @@ impl DocumentCore {
         for &id in ids {
             let (range, control) = find_link(candidate, id)?;
             let formats = original_link_formats(candidate, &candidate.field_ranges[range]);
-            let mut positions = candidate.control_text_positions();
+            let mut positions = candidate.control_edit_positions();
             positions.remove(control);
             if !candidate.unwrap_field_control(control) {
                 return Err(invalid("링크의 시작과 끝을 찾을 수 없습니다"));
@@ -1276,7 +1276,7 @@ impl DocumentCore {
     ) {
         let check = if super::queries::field_query::raw_slot_gaps(candidate).is_err() {
             "raw-slots"
-        } else if candidate.control_text_positions() != expected {
+        } else if candidate.control_edit_positions() != expected {
             "positions"
         } else if link.is_some_and(|(control, start, end)| {
             validate_link_picture_boundary(candidate, expected, control, start, end).is_err()
@@ -1304,7 +1304,7 @@ impl DocumentCore {
         // 각주·개체·여러 문단 필드가 함께 있어도 링크를 편집한다. 그림은 링크 밖에
         // 남길 수 있는지 확인하고, 경계에 걸린 그림의 저장 순서는 따로 검사한다.
         if p.controls.iter().any(|c| matches!(c, Control::Picture(_))) {
-            let positions = p.control_text_positions();
+            let positions = p.control_edit_positions();
             for (idx, control) in p.controls.iter().enumerate() {
                 if let Control::Picture(picture) = control {
                     if picture.image_attr.bin_data_id == 0

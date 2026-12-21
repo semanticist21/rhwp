@@ -2249,6 +2249,33 @@ impl DocumentCore {
         profile: RenderProfile,
         options: &crate::renderer::pdf::PdfExportOptions,
     ) -> Result<crate::renderer::pdf::SvgPdfExport, HwpError> {
+        self.render_pages_pdf_native_with_fontdb(page_nums, profile, options, None)
+    }
+
+    /// Export selected pages with a caller-owned reusable font inventory.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn render_pages_pdf_native_with_context(
+        &self,
+        page_nums: &[u32],
+        context: &crate::renderer::pdf::PdfExportContext,
+    ) -> Result<Vec<u8>, HwpError> {
+        self.render_pages_pdf_native_with_fontdb(
+            page_nums,
+            RenderProfile::Print,
+            context.options(),
+            Some(context.fontdb()),
+        )
+        .map(|export| export.bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_pages_pdf_native_with_fontdb(
+        &self,
+        page_nums: &[u32],
+        profile: RenderProfile,
+        options: &crate::renderer::pdf::PdfExportOptions,
+        fontdb: Option<&std::sync::Arc<usvg::fontdb::Database>>,
+    ) -> Result<crate::renderer::pdf::SvgPdfExport, HwpError> {
         if page_nums.is_empty() {
             return Err(HwpError::RenderError(
                 "PDF export requires at least one page".to_string(),
@@ -2271,6 +2298,7 @@ impl DocumentCore {
             &destinations,
             &outline,
             options,
+            fontdb,
         )
         .map_err(HwpError::RenderError)
     }
@@ -4494,64 +4522,64 @@ impl DocumentCore {
         // 두 벌이 된다.
         let wrap_width_before = self.body_wrap_width(section_idx);
         let section = &mut self.document.sections[section_idx];
-        let pd = &mut section.section_def.page_def;
-
         use super::super::helpers::{json_bool, json_u32};
 
-        if let Some(v) = json_u32(json, "width") {
-            pd.width = v;
-        }
-        if let Some(v) = json_u32(json, "height") {
-            pd.height = v;
-        }
-        if let Some(v) = json_u32(json, "marginLeft") {
-            pd.margin_left = v;
-        }
-        if let Some(v) = json_u32(json, "marginRight") {
-            pd.margin_right = v;
-        }
-        if let Some(v) = json_u32(json, "marginTop") {
-            pd.margin_top = v;
-        }
-        if let Some(v) = json_u32(json, "marginBottom") {
-            pd.margin_bottom = v;
-        }
-        if let Some(v) = json_u32(json, "marginHeader") {
-            pd.margin_header = v;
-        }
-        if let Some(v) = json_u32(json, "marginFooter") {
-            pd.margin_footer = v;
-        }
-        if let Some(v) = json_u32(json, "marginGutter") {
-            pd.margin_gutter = v;
-        }
-        if let Some(v) = json_bool(json, "landscape") {
-            pd.landscape = v;
-        }
-        if let Some(v) = json_u32(json, "binding") {
-            pd.binding = match v {
-                1 => BindingMethod::DuplexSided,
-                2 => BindingMethod::TopFlip,
-                _ => BindingMethod::SingleSided,
-            };
-        }
+        let apply_page_patch = |pd: &mut crate::model::page::PageDef| {
+            if let Some(v) = json_u32(json, "width") {
+                pd.width = v;
+            }
+            if let Some(v) = json_u32(json, "height") {
+                pd.height = v;
+            }
+            if let Some(v) = json_u32(json, "marginLeft") {
+                pd.margin_left = v;
+            }
+            if let Some(v) = json_u32(json, "marginRight") {
+                pd.margin_right = v;
+            }
+            if let Some(v) = json_u32(json, "marginTop") {
+                pd.margin_top = v;
+            }
+            if let Some(v) = json_u32(json, "marginBottom") {
+                pd.margin_bottom = v;
+            }
+            if let Some(v) = json_u32(json, "marginHeader") {
+                pd.margin_header = v;
+            }
+            if let Some(v) = json_u32(json, "marginFooter") {
+                pd.margin_footer = v;
+            }
+            if let Some(v) = json_u32(json, "marginGutter") {
+                pd.margin_gutter = v;
+            }
+            if let Some(v) = json_bool(json, "landscape") {
+                pd.landscape = v;
+            }
+            if let Some(v) = json_u32(json, "binding") {
+                pd.binding = match v {
+                    1 => BindingMethod::DuplexSided,
+                    2 => BindingMethod::TopFlip,
+                    _ => BindingMethod::SingleSided,
+                };
+            }
 
-        // FIX 1: attr 비트플래그 재구성 (bit 0 = landscape, bit 1-2 = binding)
-        pd.attr = (pd.attr & !0x07)
-            | (if pd.landscape { 1 } else { 0 })
-            | (match pd.binding {
-                BindingMethod::SingleSided => 0u32,
-                BindingMethod::DuplexSided => 1u32 << 1,
-                BindingMethod::TopFlip => 2u32 << 1,
-            });
+            // FIX 1: attr 비트플래그 재구성 (bit 0 = landscape, bit 1-2 = binding)
+            pd.attr = (pd.attr & !0x07)
+                | (if pd.landscape { 1 } else { 0 })
+                | (match pd.binding {
+                    BindingMethod::SingleSided => 0u32,
+                    BindingMethod::DuplexSided => 1u32 << 1,
+                    BindingMethod::TopFlip => 2u32 << 1,
+                });
+        };
+        apply_page_patch(&mut section.section_def.page_def);
 
-        // FIX 2: paragraphs[0]의 Control::SectionDef에도 page_def 동기화
-        let updated_page_def = section.section_def.page_def.clone();
-        if let Some(para) = section.paragraphs.get_mut(0) {
+        // Every source section definition in this section owns its saved
+        // page settings. Apply the same patch and preserve unspecified values.
+        for para in &mut section.paragraphs {
             for ctrl in &mut para.controls {
                 if let Control::SectionDef(ref mut sd) = ctrl {
-                    sd.page_def = updated_page_def;
-                    break;
+                    apply_page_patch(&mut sd.page_def);
                 }
             }
         }
@@ -5363,9 +5391,18 @@ impl DocumentCore {
                         group_node.para_index,
                         group_node.control_index,
                     ) {
+                        // OLE 수식의 논리 좌표를 투영하는 묶음은 하나의 OLE 개체다.
+                        // 편집 명령은 내부 수식/묶음이 아닌 원본 OLE에 연결한다.
+                        let kind = if group_node.paint_transform.is_some()
+                            && matches!(node.children.as_slice(), [child] if matches!(child.node_type, RenderNodeType::Equation(_)))
+                        {
+                            "ole"
+                        } else {
+                            "group"
+                        };
                         controls.push(format!(
-                            "{{\"type\":\"group\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}{}}}",
-                            node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height,
+                            "{{\"type\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"secIdx\":{},\"paraIdx\":{},\"controlIdx\":{}{}{}}}",
+                            kind, node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height,
                             si, public_para(pi), ci,
                             // 칸 문맥이 없는 글상자 안 묶음은 레이아웃이 남긴 전체 컨테이너 경로를 낸다.
                             if group_node.cell_context.is_some() || node.container_path.is_empty() {
@@ -6191,6 +6228,7 @@ impl DocumentCore {
                     wrap_around_paras: Vec::new(),
                     hidden_empty_paras: std::collections::HashSet::new(),
                     pre_emitted_host_paras: std::collections::HashSet::new(),
+                    offset_spent_hosts: std::collections::HashSet::new(),
                     pre_emitted_host_heights: std::collections::HashMap::new(),
                     pre_emitted_host_content_heights: std::collections::HashMap::new(),
                     endnotes: Vec::new(),
@@ -6599,6 +6637,7 @@ impl DocumentCore {
                     wrap_around_paras: Vec::new(),
                     hidden_empty_paras: std::collections::HashSet::new(),
                     pre_emitted_host_paras: std::collections::HashSet::new(),
+                    offset_spent_hosts: std::collections::HashSet::new(),
                     pre_emitted_host_heights: std::collections::HashMap::new(),
                     pre_emitted_host_content_heights: std::collections::HashMap::new(),
                     endnotes: Vec::new(),
@@ -10215,6 +10254,8 @@ impl DocumentCore {
             // [Task #1755] pre-emit 된 host 문단 → fragment 쪽 host 렌더 억제.
             self.layout_engine
                 .set_pre_emitted_host_paras(&pr.pre_emitted_host_paras);
+            self.layout_engine
+                .set_offset_spent_hosts(&pr.offset_spent_hosts);
             // [#2015] pre-emit host 높이 → layout vert_offset 이중계상 보정.
             self.layout_engine.set_pre_emitted_host_heights(
                 &pr.pre_emitted_host_heights,

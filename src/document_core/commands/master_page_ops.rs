@@ -290,16 +290,27 @@ impl DocumentCore {
     /// 자식의 기본 바탕쪽과 구역 끝 목록의 확장 바탕쪽)를 버려 모델에서 저장하게 한다. 구역 끝의 메모
     /// 목록은 그대로 둔다.
     pub(crate) fn release_raw_master_pages(&mut self, section_idx: usize) -> Result<(), HwpError> {
-        let plan = self.raw_master_release_plan(section_idx)?;
+        Self::release_raw_master_pages_in_document(&mut self.document, section_idx)
+    }
+
+    pub(super) fn release_raw_master_pages_in_document(
+        document: &mut crate::model::document::Document,
+        section_idx: usize,
+    ) -> Result<(), HwpError> {
+        let plan = document
+            .sections
+            .get(section_idx)
+            .ok_or_else(|| HwpError::RenderError(format!("구역 {} 범위 초과", section_idx)))?
+            .raw_master_release_plan();
         if plan.0.is_none() && plan.1.is_none() {
             return Ok(());
         }
         // 원본을 버리기 전에 구역 끝 목록의 봉인이 맞았으면, 버린 뒤의 투영으로 다시 봉인한다.
         // 이 구역의 바탕쪽은 이제 모델이 저장하므로 끝 목록과 어긋나지 않는다.
-        let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        self.document.sections[section_idx].release_raw_master_records(plan);
+        let sealed = crate::model::section_tail::validate_preservation(document).is_ok();
+        document.sections[section_idx].release_raw_master_records(plan);
         if sealed {
-            self.document.seal_section_tail_provenance();
+            document.seal_section_tail_provenance();
         }
         Ok(())
     }

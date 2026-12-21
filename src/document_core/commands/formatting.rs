@@ -2479,16 +2479,63 @@ impl DocumentCore {
         let styles = self.resolve_render_styles();
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, sec_idx, para_shape_id, &styles);
+        let stored_end = paragraph_flow_end(&self.document.sections[sec_idx].paragraphs[para_idx]);
         if let Some(para) = self
             .document
             .sections
             .get_mut(sec_idx)
             .and_then(|s| s.paragraphs.get_mut(para_idx))
         {
-            para.line_segs.clear();
+            // A style change can alter the surrounding spacing of an equation
+            // without changing its stored physical row. Retain that row's
+            // publishable flag only if reflow independently reconstructs it.
+            use crate::model::{control::Control, paragraph::LineSeg};
+            let original_equation_row = (para.text.is_empty()
+                && para.line_segs.len() == 1
+                && !para.stored_text_partition_is_dirty()
+                && para.controls.iter().any(
+                    |control| matches!(control, Control::Equation(eq) if eq.common.treat_as_char),
+                )
+                && para.controls.iter().all(|control| {
+                    matches!(control, Control::Equation(eq) if eq.common.treat_as_char)
+                        || matches!(
+                            control,
+                            Control::SectionDef(_) | Control::ColumnDef(_) | Control::Bookmark(_)
+                        )
+                }))
+            .then(|| para.line_segs[0].clone());
+            // 모양이 바뀐 문단은 저장 줄의 tag와 탭 전진 폭을 이어받지 않는다. 저장 줄이 남으면
+            // 바뀐 탭 정의 대신 옛 전진 폭으로 조판한다. 수식 줄은 위 비교에 원래 줄이 필요하다.
+            if original_equation_row.is_none() {
+                para.line_segs.clear();
+            }
             reflow_line_segs(para, paragraph_box, &styles, self.dpi);
+            if let (Some(original), [row]) = (original_equation_row, para.line_segs.as_mut_slice())
+            {
+                if original.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                    && row.tag & !LineSeg::TAG_IMPLEMENTATION_PROPERTY == original.tag
+                    && row.text_start == original.text_start
+                    && row.line_height == original.line_height
+                    && row.text_height == original.text_height
+                    && row.baseline_distance == original.baseline_distance
+                    && row.column_start == original.column_start
+                    && row.segment_width == original.segment_width
+                {
+                    row.tag = original.tag;
+                }
+            }
         }
         self.fit_cell_grid(sec_idx, para_idx, &styles);
+        let hwp3 = self.document.layout_profile().hwp3_layout();
+        recalculate_section_vpos(
+            &mut self.document.sections[sec_idx].paragraphs,
+            para_idx,
+            None,
+            stored_end,
+            &styles,
+            self.dpi,
+            hwp3,
+        );
     }
 
     /// 구역의 본문 문단 전부를 현재 용지/단 기준으로 다시 접는다 — 쪽 설정이 바뀌어 본문
@@ -2624,6 +2671,7 @@ impl DocumentCore {
             }
             _ => self.resolve_style_para_shape_id(style_id, current_psid),
         };
+        let (old_indent, new_indent) = self.para_shape_indents(current_psid, new_para_shape_id);
 
         let para = self
             .document
@@ -2636,6 +2684,7 @@ impl DocumentCore {
 
         para.style_id = style_id as u8;
         para.para_shape_id = new_para_shape_id;
+        restamp_indentation(&mut para.line_segs, old_indent, new_indent);
         if let Some(old) = old_style {
             para.replace_style_char_shape_preserving_overrides(
                 old.char_shape_id as u32,
@@ -3308,10 +3357,7 @@ impl DocumentCore {
                         ..source.clone()
                     };
                     let para = self.page_hide_source_paragraph(section_idx, &outer)?;
-                    let Some(&at) =
-                        crate::document_core::helpers::find_control_text_positions(para)
-                            .get(outer.control)
-                    else {
+                    let Some(&at) = para.control_edit_positions().get(outer.control) else {
                         continue;
                     };
                     if let Some(&placed) = self

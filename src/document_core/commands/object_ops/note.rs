@@ -430,10 +430,7 @@ impl DocumentCore {
                             if is_before {
                                 count += 1;
                             } else if is_same {
-                                let positions =
-                                    crate::document_core::helpers::find_control_text_positions(
-                                        para,
-                                    );
+                                let positions = para.control_edit_positions();
                                 let pos = positions.get(ci).copied().unwrap_or(usize::MAX);
                                 if pos <= char_offset {
                                     count += 1;
@@ -451,10 +448,7 @@ impl DocumentCore {
                         Control::Table(table)
                             if is_before
                                 || (is_same && {
-                                    let positions =
-                                        crate::document_core::helpers::find_control_text_positions(
-                                            para,
-                                        );
+                                    let positions = para.control_edit_positions();
                                     positions.get(ci).copied().unwrap_or(usize::MAX) <= char_offset
                                 }) =>
                         {
@@ -472,10 +466,7 @@ impl DocumentCore {
                         Control::Shape(shape)
                             if is_before
                                 || (is_same && {
-                                    let positions =
-                                        crate::document_core::helpers::find_control_text_positions(
-                                            para,
-                                        );
+                                    let positions = para.control_edit_positions();
                                     positions.get(ci).copied().unwrap_or(usize::MAX) <= char_offset
                                 }) =>
                         {
@@ -1167,7 +1158,7 @@ impl DocumentCore {
         if !para.controls[control_idx].is_logical_inline() {
             return Ok(format!("{{\"ok\":true,\"controlIdx\":{}}}", control_idx));
         }
-        let positions = crate::document_core::helpers::find_control_text_positions(para);
+        let positions = para.control_edit_positions();
         let slot = positions.get(control_idx).copied();
         // 같은 자리의 다른 논리 개체 — 빼낸 뒤의 차례로 센다.
         let others: Vec<usize> = (0..para.controls.len())

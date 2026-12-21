@@ -428,6 +428,54 @@ impl TypesetEngine {
                         st.vpos_page_base.or(st.vpos_lazy_base),
                         st.current_height, self.dpi,
                     );
+                // #9704: a saved body-start line whose visible bottom would
+                // exactly meet the current body bottom belongs to the next page.
+                // One HU of remaining space is a different, fitting case.
+                let exact_bottom_reset = cv == 0
+                    && st.col_count == 1
+                    && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
+                    && !profile.session_edited()
+                    && !para.stored_text_partition_is_dirty()
+                    && !para.cell_format_vpos_dirty
+                    && !para_hosts_page_anchored_block(para)
+                    && !para_is_page_bottom_fixed_table_anchor(para)
+                    && para.line_segs.first().is_some_and(|line| {
+                        let visible =
+                            hwpunit_to_px(line.line_height.max(line.text_height), self.dpi);
+                        visible > 0.0
+                            && (st.current_height + visible - st.available_height()).abs()
+                                < self.dpi / 14400.0
+                    });
+                // 쪽 기준 글앞 표와 글뒤 장식이 같은 빈 호스트를 공유한다.
+                // 다음 원본 줄의 연속성과 직전 쪽 하단의 되감김이 모두 확인될 때만
+                // 해당 호스트를 새 쪽에 배치한다.
+                let overlay_host_page_restart = profile.hwp5_stored_pagination_layout()
+                    && !profile.session_edited()
+                    && st.col_count == 1
+                    && cv > 0
+                    && cv == para_sb_hu_for_reset
+                    && prev_vpos_end > 60_000
+                    && prev_vpos_end >= body_height_hu_for_variant * 95 / 100
+                    && para.controls.len() > 1
+                    && para.controls.iter().any(|control| matches!(control, Control::Table(table)
+                        if matches!(table.common.vert_rel_to, crate::model::shape::VertRelTo::Page | crate::model::shape::VertRelTo::Paper)))
+                    && para.controls.iter().all(|control| {
+                        use crate::model::shape::{TextWrap, VertRelTo};
+                        let common = match control {
+                            Control::Table(table) => &table.common,
+                            Control::Shape(shape) => shape.common(),
+                            _ => return false,
+                        };
+                        !common.treat_as_char
+                            && matches!(common.text_wrap, TextWrap::InFrontOfText | TextWrap::BehindText)
+                            && (matches!(common.vert_rel_to, VertRelTo::Page | VertRelTo::Paper)
+                                || (matches!(control, Control::Shape(_))
+                                    && common.vert_rel_to == VertRelTo::Para
+                                    && common.vertical_offset == 0))
+                    })
+                    && crate::renderer::float_placement::stored_overlay_host_flow_line(
+                        para, paragraphs.get(para_idx + 1),
+                    ).is_some();
                 let trigger = !stale_closed_float_reset
                     && if st.col_count > 1 {
                         if is_distribute {
@@ -447,6 +495,7 @@ impl TypesetEngine {
                             // [#6535 잔여] 쪽-앵커 블록의 vpos=0 은 절대배치 산물이지
                             // 쪽 리셋 신호가 아니다.
                             && !para_hosts_page_anchored_block(para))
+                        || exact_bottom_reset
                         || near_page_top_reset
                         // The accepted column origin can survive a broken
                         // source ladder. Its dirty/provenance flag controls
@@ -455,6 +504,7 @@ impl TypesetEngine {
                             && !st
                                 .vpos_page_base
                                 .is_some_and(|origin| cv < origin))
+                        || overlay_host_page_restart
                         || native_inline_shape_reset
                         || stored_top_collision_reset
                         || source_margin_restart

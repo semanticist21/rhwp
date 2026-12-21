@@ -97,7 +97,7 @@ fn trailing_topbottom_table_after_text(para: &Paragraph) -> Option<usize> {
     }
     para.controls
         .iter()
-        .zip(para.control_text_positions())
+        .zip(para.control_edit_positions())
         .position(|(ctrl, position)| {
             position == text_len
                 && matches!(
@@ -785,6 +785,11 @@ impl DocumentCore {
                                 (node.bbox.x, node.bbox.y, node.bbox.width, node.bbox.height),
                             );
                         }
+                    }
+                    // 변환 묶음의 자식 좌표는 논리 상자다. 원본 개체의 물리
+                    // 커서 경계를 그 좌표로 다시 덮지 않는다.
+                    if group_node.paint_transform.is_some() {
+                        return;
                     }
                 }
                 RenderNodeType::Rectangle(rect_node) => {
@@ -4398,6 +4403,8 @@ impl DocumentCore {
             .set_hidden_empty_paras(&pr.hidden_empty_paras);
         self.layout_engine
             .set_pre_emitted_host_paras(&pr.pre_emitted_host_paras);
+        self.layout_engine
+            .set_offset_spent_hosts(&pr.offset_spent_hosts);
         self.layout_engine.set_pre_emitted_host_heights(
             &pr.pre_emitted_host_heights,
             &pr.pre_emitted_host_content_heights,

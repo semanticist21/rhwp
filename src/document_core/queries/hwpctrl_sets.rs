@@ -2806,7 +2806,7 @@ pub(crate) fn insert_auto_number_in_para(
     // 컨트롤은 문단 안에서 **글자 차례대로** 놓인다 — 앞선 컨트롤 수가 끼울 자리다. 문단 끝 자동
     // 번호는 제 자리표(마지막 글자) 뒤 자리로 읽히므로, 문단 끝에 넣는 번호는 그 번호 뒤에 둔다.
     let mut control_index = para
-        .control_text_positions()
+        .control_edit_positions()
         .iter()
         .enumerate()
         .filter(|&(ci, &p)| {
@@ -3044,7 +3044,7 @@ mod tests {
             let marks: Vec<_> = para
                 .controls
                 .iter()
-                .zip(para.control_text_positions())
+                .zip(para.control_edit_positions())
                 .filter_map(|(ctrl, pos)| match ctrl {
                     Control::Shape(_) => Some(("도형", pos)),
                     Control::AutoNumber(_) => Some(("번호", pos)),

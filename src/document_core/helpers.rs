@@ -168,7 +168,8 @@ pub(crate) fn find_control_text_positions(para: &Paragraph) -> Vec<usize> {
 /// 생긴다(자동 번호 앞 각주, #9982 표본). 구역·단 정의처럼 글자를 갖지 않는 컨트롤은 그 자리에
 /// 있어도 앞에 남긴다.
 pub(crate) fn inline_control_insert_index(para: &Paragraph, char_offset: usize) -> usize {
-    find_control_text_positions(para)
+    // 글자 없는 문단에서도 떠 있는 개체의 차례를 가리도록 개체 편집용 자리를 쓴다.
+    para.control_edit_positions()
         .iter()
         .zip(&para.controls)
         .position(|(&pos, control)| {
@@ -2095,7 +2096,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(find_control_text_positions(&para), vec![0, 0, 0, 1]);
+        assert_eq!(find_control_text_positions(&para), vec![0, 0, 0, 0]);
         assert_eq!(find_logical_control_positions(&para), vec![0, 0, 0, 1]);
         assert_eq!(logical_paragraph_length(&para), 2);
         assert_eq!(navigable_text_len(&para), 2);
@@ -2121,7 +2122,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert_eq!(find_control_text_positions(&para), vec![0, 0, 0, 1]);
+        assert_eq!(find_control_text_positions(&para), vec![0, 0, 0, 0]);
         assert_eq!(find_logical_control_positions(&para), vec![0, 0, 0, 0]);
         assert_eq!(logical_paragraph_length(&para), 1);
         assert_eq!(navigable_text_len(&para), 1);

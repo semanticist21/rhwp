@@ -118,7 +118,7 @@ pub(super) fn sync_caption_number(
         }
         let len = before.chars().count();
         let generated = p.text.starts_with(before)
-            && p.control_text_positions().first() == Some(&len)
+            && p.control_edit_positions().first() == Some(&len)
             && p.text.chars().nth(len) == Some(' ');
         if let Some((after, ty)) = label {
             if generated {
@@ -1115,7 +1115,9 @@ impl crate::document_core::DocumentCore {
         let paragraph = &mut self.document.sections[section_idx].paragraphs[para_idx];
 
         let insert_idx = {
-            let positions = crate::document_core::helpers::find_control_text_positions(paragraph);
+            // 글이 없는 문단의 개체는 모두 글자 자리 0이고 캐럿 앞 개체 수가 사이 자리를 가린다.
+            let positions =
+                crate::document_core::commands::clipboard::clamped_control_positions(paragraph);
             let mut idx = paragraph.controls.len();
             let mut passed = 0usize;
             for (i, &pos) in positions.iter().enumerate() {
@@ -1268,8 +1270,7 @@ impl crate::document_core::DocumentCore {
         caret: usize,
     ) -> Result<(usize, usize), crate::error::HwpError> {
         use crate::document_core::helpers::{
-            find_control_text_positions, find_logical_control_positions, logical_paragraph_length,
-            logical_to_text_offset,
+            find_logical_control_positions, logical_paragraph_length, logical_to_text_offset,
         };
         if caret > logical_paragraph_length(para) {
             return Err(crate::error::HwpError::RenderError(format!(
@@ -1284,7 +1285,7 @@ impl crate::document_core::DocumentCore {
             .zip(find_logical_control_positions(para))
             .position(|(ctrl, slot)| slot == caret && ctrl.is_logical_inline());
         let insert_idx = next_object.unwrap_or_else(|| {
-            find_control_text_positions(para)
+            para.control_edit_positions()
                 .iter()
                 .position(|&pos| pos > text_offset)
                 .unwrap_or(para.controls.len())

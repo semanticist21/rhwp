@@ -146,7 +146,7 @@ impl DocumentCore {
             .get(para_idx)
             .ok_or_else(|| HwpError::RenderError(format!("문단 인덱스 {} 범위 초과", para_idx)))?;
 
-        let positions = crate::document_core::helpers::find_control_text_positions(para);
+        let positions = para.control_edit_positions();
         for (control_idx, ctrl) in para.controls.iter().enumerate() {
             let number = match ctrl {
                 Control::Footnote(footnote) => footnote.number,
@@ -205,7 +205,7 @@ impl DocumentCore {
                     )));
                 }
             };
-            let positions = crate::document_core::helpers::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             let marker_pos = positions.get(control_idx).copied().ok_or_else(|| {
                 HwpError::RenderError(format!(
                     "각주 컨트롤 {}의 본문 위치를 찾을 수 없습니다",
@@ -1063,7 +1063,7 @@ mod delete_footnote_char_shape_tests {
         // 각주 삽입 후 'c'(char idx 뒤쪽, 각주 마커 이후)의 글자모양을 별도 run(id=9)으로 지정.
         let (control_idx, marker_pos) = {
             let para = &core.document.sections[0].paragraphs[0];
-            let positions = crate::document_core::helpers::find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             let ci = para
                 .controls
                 .iter()

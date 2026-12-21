@@ -724,8 +724,13 @@ pub(super) fn bullet_marker_text(
         ));
     }
     let bullet = styles.bullets.get((bullet_id - 1) as usize)?;
+    let stored_bullet_char = if para_style.checked_bullet && bullet.check_bullet_char != '\0' {
+        bullet.check_bullet_char
+    } else {
+        bullet.bullet_char
+    };
     // U+FFFF는 이미지 글머리표 표시자 — 문자 렌더링 불가, 건너뜀
-    if bullet.bullet_char == '\u{FFFF}' && bullet.image_bullet <= 0 {
+    if stored_bullet_char == '\u{FFFF}' && bullet.image_bullet <= 0 {
         return None;
     }
     // PUA 문자(0xF000~0xF0FF)를 표준 Unicode로 매핑
@@ -736,10 +741,10 @@ pub(super) fn bullet_marker_text(
     } else {
         // 확인된 암묵적 프로그램의 원 주소는 측정·paint까지 보존한다.
         // 표시 투영은 각 렌더러의 기존 공통 경로가 수행한다.
-        if crate::renderer::implicit_symbol::advance_em(bullet.bullet_char).is_some() {
-            bullet.bullet_char
+        if crate::renderer::implicit_symbol::advance_em(stored_bullet_char).is_some() {
+            stored_bullet_char
         } else {
-            map_pua_bullet_char(bullet.bullet_char)
+            map_pua_bullet_char(stored_bullet_char)
         }
     } {
         // [#7418] 글머리표 자리의 soft hyphen(U+00AD)은 한/글이 반각 하이픈으로 그린다
@@ -1481,6 +1486,7 @@ struct RunEmitVars<'a> {
     stored_equation_center: Option<f64>,
     raw_lh: f64,
     alignment: crate::model::style::Alignment,
+    auto_left_tab_position: Option<f64>,
     auto_tab_right: bool,
     available_width: f64,
     text_start_offset: f64,
@@ -1511,8 +1517,40 @@ struct RunEmitVars<'a> {
 // 불필요·유해(㊞ 오라클 −15px)해져 제거. 제거+교정 시 ㊞ = 오라클 +6.2px,
 // issue_2020 도장 정렬 핀 4/4 유지 (PR #2510 코멘트 5017316669 실측).
 
+/// 한글과 영문·숫자가 직접 맞닿을 때만 한글 크기의 1/4을
+/// 전진한다. 문자나 공백을 삽입하지 않아 원문 위치와 양쪽 정렬의 공백 수를 보존한다.
+fn automatic_run_gap(
+    left: Option<&ComposedTextRun>,
+    right: &ComposedTextRun,
+    para: Option<&Paragraph>,
+    char_pos: usize,
+    style: Option<&crate::renderer::style_resolver::ResolvedParaStyle>,
+    styles: &ResolvedStyleSet,
+) -> f64 {
+    let Some(style) = style.filter(|s| s.auto_space_kr_en || s.auto_space_kr_num) else {
+        return 0.0;
+    };
+    let Some(left) = left else {
+        return 0.0;
+    };
+    if left.inserted_control_text || right.inserted_control_text {
+        return 0.0;
+    }
+    let Some((a, b)) = left.text.chars().next_back().zip(right.text.chars().next()) else {
+        return 0.0;
+    };
+    let offsets = para.map_or(&[][..], |p| p.char_offsets.as_slice());
+    style.automatic_gap(a, b, offsets, char_pos, |before| {
+        (if before { left } else { right }).line_box_font_size(styles)
+    })
+}
+
 /// [#1925 추출] `estimate_line_run_widths` 결과 — est 사전 폭 추정 산출물.
 struct LineWidthEst {
+    /// 선두 공백을 따로 배치해도 같은 원문 위치에 간격을 적용한다.
+    automatic_gaps: Vec<(usize, f64)>,
+    /// 자동 줄바꿈 경계의 간격은 앞줄의 양쪽 정렬에서만 예약한다.
+    wrap_gap: f64,
     /// 추정 종료 x (초기값 기준 누적 점유 폭 계산용)
     est_x: f64,
     /// 추정에 포함된 tac 개체 폭 합
@@ -2225,6 +2263,7 @@ fn right_tab_block_width_with_tac(
 /// advance 끝을 넘어간다. 이 두 값을 서로 다른 단계에서 따로 제외하면
 /// 원래 폭에 들어가는 줄까지 압축된다. 장식 공백의 점유는 그대로 남긴다.
 struct VisibleTextLineMeasure {
+    automatic_width: f64,
     inherited_decoration_tail: bool,
     runs: Vec<(String, TextStyle)>,
     char_count: usize,
@@ -2235,6 +2274,7 @@ impl VisibleTextLineMeasure {
         line: &ComposedLine,
         styles: &ResolvedStyleSet,
         trim_ideographic_tail: bool,
+        automatic_width: f64,
     ) -> Option<Self> {
         // 개체·탭·겹침·각주 마커는 각자의 위치/축소 계약으로 측정한다.
         if line.runs.iter().any(|run| {
@@ -2332,6 +2372,7 @@ impl VisibleTextLineMeasure {
             .then_some(Self {
                 runs,
                 char_count,
+                automatic_width,
                 inherited_decoration_tail: inherited_decoration_tail && coherent_tail_style,
             })
     }
@@ -2344,7 +2385,8 @@ impl VisibleTextLineMeasure {
                 measured_style.extra_char_spacing = extra_char_spacing;
                 estimate_text_width_exact(text, &measured_style)
             })
-            .sum()
+            .sum::<f64>()
+            + self.automatic_width
     }
 
     fn width(&self, extra_char_spacing: f64) -> f64 {
@@ -2402,7 +2444,7 @@ pub(super) fn refold_legacy_centered_textbox_title(
     let [first, _] = composed.lines.as_slice() else {
         return None;
     };
-    let visible = VisibleTextLineMeasure::new(first, styles, false)?;
+    let visible = VisibleTextLineMeasure::new(first, styles, false, 0.0)?;
     let advance = visible.advance_width(0.0);
     if advance >= visible.width(0.0) {
         return None;
@@ -8904,6 +8946,9 @@ impl LayoutEngine {
                     == 1;
             let needs_justify = !lone_footnote_number
                 && needs_word_distribution(alignment, is_last_line_of_para, has_forced_break);
+            if needs_justify {
+                total_text_width += line_width_est.wrap_gap;
+            }
             let needs_distribute = !lone_footnote_number && alignment == Alignment::Distribute;
 
             let has_tabs = comp_line.runs.iter().any(|r| r.text.contains('\t'));
@@ -9049,7 +9094,16 @@ impl LayoutEngine {
                 let trim_ideographic_tail = alignment == Alignment::Center
                     && is_last_line_of_para
                     && cell_ctx.as_ref().is_some_and(|context| !context.in_textbox);
-                VisibleTextLineMeasure::new(comp_line, styles, trim_ideographic_tail)
+                VisibleTextLineMeasure::new(
+                    comp_line,
+                    styles,
+                    trim_ideographic_tail,
+                    line_width_est
+                        .automatic_gaps
+                        .iter()
+                        .map(|(_, gap)| gap)
+                        .sum(),
+                )
             } else {
                 None
             };
@@ -9223,8 +9277,13 @@ impl LayoutEngine {
             let needs_justify_spacing =
                 (needs_justify && !ends_at_right_tab) || negative_justified_last_line;
             // 실제 배치할 run 분할이 확정된 뒤 같은 소유 배열을 만든다.
-            let saved_left_tabs = (needs_justify
-                && has_tabs
+            let auto_left_tab_position = styles
+                .para_styles
+                .get(composed.para_style_id as usize)
+                .filter(|style| style.auto_tab_left && style.indent < 0.0)
+                .map(|style| style.margin_left - style.indent);
+            let saved_left_tabs = (has_tabs
+                && (needs_justify || auto_left_tab_position.is_some())
                 && (profile.hwp5_stored_pagination_layout() || profile.hwpx_stored_layout())
                 && !profile.session_edited())
             .then(|| {
@@ -9234,18 +9293,16 @@ impl LayoutEngine {
                     comp_line,
                     line_idx,
                     stored_tab_index_before_line(composed, comp_line),
+                    auto_left_tab_position.is_some(),
                 )
             })
             .flatten();
+            // 저장 왼쪽 탭이 있으면 정렬과 실제 배치 모두 그 전진폭을 사용한다.
+            let auto_left_tab_position =
+                auto_left_tab_position.filter(|_| saved_left_tabs.is_none());
             let unjustified_leading_spaces = if let Some(tabs) = saved_left_tabs {
                 fixed_tab_prefix_by_run(&leading_space_plan.line, tabs)
-            } else if needs_justify_spacing
-                && has_tabs
-                && styles
-                    .para_styles
-                    .get(composed.para_style_id as usize)
-                    .is_some_and(|style| style.auto_tab_left && style.indent < 0.0)
-            {
+            } else if needs_justify_spacing && has_tabs && auto_left_tab_position.is_some() {
                 fixed_tab_prefix_by_run(&leading_space_plan.line, 1)
             } else if needs_justify_spacing
                 && !is_hancom_company_pua_logo_line
@@ -9520,6 +9577,18 @@ impl LayoutEngine {
                         center_excludes_trailing_ws,
                         estimate_text_width_exact,
                     )
+                } else if alignment == Alignment::Right
+                    && soft_wrap_separator_width > 0.0
+                    && !self.profile.get().session_edited()
+                    && self.profile.get().hwp5_stored_pagination_layout()
+                    && para.is_some_and(|p| {
+                        line_tac_offsets_for_width.iter().any(|(_, _, ci)| {
+                            matches!(p.controls.get(*ci), Some(Control::Picture(pic)) if pic.common.treat_as_char)
+                        })
+                    })
+                    && comp_line.runs.iter().any(|run| !run.text.trim().is_empty())
+                {
+                    soft_wrap_separator_width
                 } else {
                     0.0
                 };
@@ -9691,6 +9760,7 @@ impl LayoutEngine {
                 &mut line_node,
                 col_node,
                 emit_line,
+                &line_width_est.automatic_gaps,
                 composed,
                 para,
                 bin_data_content,
@@ -9721,6 +9791,7 @@ impl LayoutEngine {
                     stored_equation_center,
                     raw_lh,
                     alignment,
+                    auto_left_tab_position,
                     auto_tab_right,
                     available_width,
                     text_start_offset,
@@ -10610,6 +10681,7 @@ impl LayoutEngine {
         line_node: &mut RenderNode,
         col_node: &mut RenderNode,
         comp_line: &crate::renderer::composer::ComposedLine,
+        automatic_gaps: &[(usize, f64)],
         composed: &ComposedParagraph,
         para: Option<&Paragraph>,
         bin_data_content: Option<&[BinDataContent]>,
@@ -10643,6 +10715,7 @@ impl LayoutEngine {
             stored_equation_center,
             raw_lh,
             alignment,
+            auto_left_tab_position,
             auto_tab_right,
             available_width,
             text_start_offset,
@@ -10753,7 +10826,11 @@ impl LayoutEngine {
             .flat_map(|p| p.controls.iter().enumerate())
             .filter(|(_, control)| matches!(control, Control::CharOverlap(_) | Control::Ruby(_)))
             .skip(prior_overlaps);
+        let mut gaps = automatic_gaps.iter().copied().peekable();
         for (run_idx, run) in comp_line.runs.iter().enumerate() {
+            if let Some((_, gap)) = gaps.next_if(|(pos, _)| *pos == run_char_pos) {
+                x += gap;
+            }
             let overlap_control_index = if run.inserted_control_text && run.char_overlap.is_some() {
                 overlap_controls.next().map(|(index, _)| index)
             } else {
@@ -10784,11 +10861,7 @@ impl LayoutEngine {
             text_style.default_tab_width = tab_width;
             text_style.tab_stops = tab_stops.to_vec();
             text_style.auto_tab_right = auto_tab_right;
-            text_style.auto_left_tab_position = styles
-                .para_styles
-                .get(composed.para_style_id as usize)
-                .filter(|style| style.auto_tab_left && style.indent < 0.0)
-                .map(|style| style.margin_left - style.indent);
+            text_style.auto_left_tab_position = auto_left_tab_position;
             text_style.available_width = available_width;
             text_style.text_start_offset = text_start_offset;
             // 저장 탭의 순번은 런과 글자 모양 경계를 넘어 이어진다.
@@ -11305,14 +11378,12 @@ impl LayoutEngine {
                 // 글자 배경도 이 줄의 실제 run 상자를 소비한다. 글자 크기나 줄이
                 // 달라져도 종류를 단색으로 축소하지 않고 원래 BorderFill을 그린다.
                 if let Some(bf_idx) = run_border_fill_id.checked_sub(1) {
-                    line_node
-                        .children
-                        .extend(Self::border_fill_background_nodes(
-                            tree,
-                            styles.border_styles.get(usize::from(bf_idx)),
-                            BoundingBox::new(x, text_y, full_width, line_height),
-                            bin_data_content.unwrap_or_default(),
-                        ));
+                    line_node.children.extend(self.border_fill_background_nodes(
+                        tree,
+                        styles.border_styles.get(usize::from(bf_idx)),
+                        BoundingBox::new(x, text_y, full_width, line_height),
+                        bin_data_content.unwrap_or_default(),
+                    ));
                 }
 
                 // 형광펜 배경 사각형 (RangeTag type=2)
@@ -11997,6 +12068,7 @@ impl LayoutEngine {
                                     y,
                                     object_baseline,
                                     shape,
+                                    bin_data_content,
                                 ) + margin_top
                             };
                             // 인라인 좌표 등록 → shape_layout.rs에서 이 Shape를 스킵
@@ -13419,7 +13491,21 @@ impl LayoutEngine {
             .flat_map(|p| p.controls.iter().enumerate())
             .filter(|(_, control)| matches!(control, Control::CharOverlap(_) | Control::Ruby(_)))
             .skip(prior_overlaps);
+        let mut automatic_gaps = Vec::new();
+        let spacing_style = styles.para_styles.get(composed.para_style_id as usize);
         for (run_idx_est, run) in comp_line.runs.iter().enumerate() {
+            let gap = automatic_run_gap(
+                comp_line.runs[..run_idx_est].last(),
+                run,
+                para,
+                run_char_pos_est,
+                spacing_style,
+                styles,
+            );
+            if gap > 0.0 {
+                automatic_gaps.push((run_char_pos_est, gap));
+                est_x += gap;
+            }
             let overlap_control_index = if run.inserted_control_text && run.char_overlap.is_some() {
                 overlap_controls.next().map(|(index, _)| index)
             } else {
@@ -13675,7 +13761,26 @@ impl LayoutEngine {
             .map(|reference| reference.width)
             .sum::<f64>();
         }
+        // 원문에서 직접 맞닿은 쌍이 두 줄로 나뉘면 앞줄의 공백 배분에서
+        // 그 간격을 뺀다. 다음 줄 첫 글자를 밀거나 원문에 공백을 추가하지 않는다.
+        let wrap_gap = composed
+            .lines
+            .get(line_idx + 1)
+            .filter(|next| !comp_line.has_line_break && next.char_start == run_char_pos_est)
+            .and_then(|next| next.runs.first())
+            .map_or(0.0, |right| {
+                automatic_run_gap(
+                    comp_line.runs.last(),
+                    right,
+                    para,
+                    run_char_pos_est,
+                    spacing_style,
+                    styles,
+                )
+            });
         LineWidthEst {
+            automatic_gaps,
+            wrap_gap,
             est_x,
             included_tac_width: included_tac_width_in_est,
         }
@@ -13785,6 +13890,7 @@ impl LayoutEngine {
                                 vars.y,
                                 baseline,
                                 shape,
+                                bin_data_content,
                             ) + margin_top;
                             tree.set_inline_shape_position(
                                 vars.section_index,

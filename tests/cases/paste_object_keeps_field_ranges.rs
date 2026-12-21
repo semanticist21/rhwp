@@ -103,13 +103,13 @@ fn pasting_a_field_fragment_into_a_field_paragraph_keeps_both() {
     );
 }
 
-/// 두 문단 조각(각주 포함)을 누름틀 바로 옆에 붙이면 누름틀은 그대로이고, 누름틀 안에 붙이면 한 문단
-/// 필드인 누름틀은 붙인 자리에서 닫혀 첫 문단에 남는다. HWP·HWPX로 저장해 다시 열어도 같다.
+/// 두 문단 조각(각주 포함)을 누름틀 바로 옆에 붙이면 누름틀은 그대로이고, 누름틀 안에 붙이면 한컴처럼
+/// 누름틀이 붙인 문단 나누기를 품고 두 문단에 걸친다. HWP·HWPX로 저장해 다시 열어도 같다.
 #[test]
 fn pasting_a_two_paragraph_fragment_keeps_the_field_in_a_valid_range() {
     for (logical, expected) in [
         (1usize, ("값값", 3u64, 2u64, 4u64)),
-        (2, ("값", 2, 1, 2)),
+        (2, ("값가나다마바값", 2, 1, 5)),
         (3, ("값값", 2, 1, 3)),
         (4, ("값값", 2, 1, 3)),
     ] {

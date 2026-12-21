@@ -1577,7 +1577,7 @@ impl DocumentCore {
         let char_idx = char_offset.min(hf_para.text.chars().count());
         // 컨트롤은 글자 차례대로 놓인다 — 캐럿 앞 컨트롤 수가 끼울 자리다.
         let control_index = hf_para
-            .control_text_positions()
+            .control_edit_positions()
             .iter()
             .filter(|position| **position < char_idx)
             .count();
@@ -2213,7 +2213,7 @@ pub(crate) fn lower_header_footer_field_markers(
         for (idx, marker) in markers.into_iter().rev() {
             // 마커 앞(같은 자리 포함)에 놓인 컨트롤 수가 새 컨트롤의 차례다.
             let ctrl_idx = para
-                .control_text_positions()
+                .control_edit_positions()
                 .into_iter()
                 .filter(|pos| *pos <= idx)
                 .count();

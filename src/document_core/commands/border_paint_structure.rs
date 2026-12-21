@@ -88,7 +88,12 @@ impl StructureEdit {
             Self::InsertColumn(i, right) => table.insert_column_inheriting(i, right, inherit),
             Self::DeleteRow(i) => table.delete_row(i),
             Self::DeleteColumn(i) => table.delete_column(i),
-            Self::Merge(r0, c0, r1, c1) => table.merge_cells(r0, c0, r1, c1),
+            Self::Merge(r0, c0, r1, c1) => {
+                table.merge_cells(r0, c0, r1, c1)?;
+                // 띠는 줄어든 격자의 바깥 변으로 다시 그린다.
+                super::table_ops::collapse_fully_merged_grid(table, (r0, c0, r1, c1));
+                Ok(())
+            }
             Self::Unmerge(r, c) => table.split_cell(r, c),
             Self::SplitInto(r, c, n, m, equal, mode) => {
                 table.split_cell_with_mode(r, c, n, m, equal, mode)

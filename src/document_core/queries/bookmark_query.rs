@@ -7,7 +7,7 @@
 //! `*At` API는 [`BookmarkPlace`] 주소로 그 문단을 가리킨다.
 
 use super::field_slots::{field_anchor, wrap_field_slots, FieldPoint};
-use crate::document_core::helpers::{find_control_text_positions, logical_paragraph_length};
+use crate::document_core::helpers::logical_paragraph_length;
 use crate::document_core::{header_footer_apply_from_u8, master_page_slot, DocumentCore};
 use crate::error::HwpError;
 use crate::model::control::{
@@ -934,7 +934,7 @@ fn bookmark_raw_start(paragraph: &Paragraph, control_idx: usize) -> Result<u32, 
         return Err(invalid());
     }
     let position = *paragraph
-        .control_text_positions()
+        .control_edit_positions()
         .get(control_idx)
         .ok_or_else(invalid)?;
     // 문단 끝 갭은 문단 끝 표시(마지막 1유닛) 앞에서 끝난다.
@@ -973,7 +973,7 @@ impl BookmarkWalk<'_, '_> {
                 None => self.place.para = para_idx,
             }
             let host = self.host.unwrap_or(para_idx);
-            let positions = find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
                 let position = positions.get(ctrl_idx).copied().unwrap_or(0);
                 let (name, start, start_logical, end) = match ctrl {
@@ -1111,7 +1111,7 @@ fn orphan_end_of(paragraphs: &[Paragraph], start: usize, field_id: u32) -> Optio
 fn field_spans(paragraphs: &[Paragraph], logical: bool) -> Vec<((usize, usize), (usize, usize))> {
     let mut spans = Vec::new();
     for (para_idx, para) in paragraphs.iter().enumerate() {
-        let positions = find_control_text_positions(para);
+        let positions = para.control_edit_positions();
         for (ctrl_idx, ctrl) in para.controls.iter().enumerate() {
             let Control::Field(field) = ctrl else {
                 continue;
@@ -1158,7 +1158,7 @@ fn insert_point_bookmark(
             paragraph
                 .controls
                 .iter()
-                .zip(paragraph.control_text_positions())
+                .zip(paragraph.control_edit_positions())
                 .enumerate()
                 .filter(|(_, (ctrl, at))| ctrl.is_logical_inline() && (*at).min(len) == char_offset)
                 .nth(count)
@@ -1359,10 +1359,7 @@ impl DocumentCore {
                 &self.document.sections[section].paragraphs
             };
             let para = &list[para_idx];
-            let char_pos = find_control_text_positions(para)
-                .get(ci)
-                .copied()
-                .unwrap_or(0);
+            let char_pos = para.control_edit_positions().get(ci).copied().unwrap_or(0);
             let mut cell_path = path[..depth].to_vec();
             if let Some(last) = cell_path.last_mut() {
                 last.2 = para_idx;
@@ -1407,7 +1404,7 @@ impl DocumentCore {
         };
         // 한 문단에서 조건에 맞는 첫 컨트롤(앞으로 찾으면 마지막부터).
         let pick = |para: &Paragraph, accept: &dyn Fn(usize, usize) -> bool| {
-            let positions = find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             let mut order: Vec<usize> = (0..para.controls.len()).collect();
             if !forward {
                 order.reverse();

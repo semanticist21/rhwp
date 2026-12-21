@@ -465,6 +465,81 @@ fn builtin_line_end_forbidden(ch: char) -> bool {
     )
 }
 
+/// HWP 5 문단 모양 속성 2의 bit 4(영문), bit 5(숫자).
+/// 한컴 Print의 ‘제0712호’, ‘비타민 A와’는 경계마다 한글 전각의
+/// 1/4만큼 전진한다. 공백이나 구두점이 끼면 직접 맞닿은 쌍이 아니다.
+impl ResolvedParaStyle {
+    pub(crate) fn automatic_gap(
+        &self,
+        a: char,
+        b: char,
+        offsets: &[u32],
+        right: usize,
+        hangul_size: impl FnOnce(bool) -> f64,
+    ) -> f64 {
+        // 보이는 글자 사이에 본문 제어 문자가 있으면 같은 경계가 아니다.
+        if right == 0
+            || offsets
+                .get(right - 1)
+                .zip(offsets.get(right))
+                .is_some_and(|(&prev, &next)| prev.checked_add(1) != Some(next))
+        {
+            return 0.0;
+        }
+        let enabled = |c: char| {
+            (self.auto_space_kr_en && c.is_ascii_alphabetic())
+                || (self.auto_space_kr_num && c.is_ascii_digit())
+        };
+        if enabled(b) && is_hangul(a) && a != 'ㆍ' {
+            hangul_size(true) / 4.0
+        } else if enabled(a) && is_hangul(b) && b != 'ㆍ' {
+            hangul_size(false) / 4.0
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 원문 문자 경계별 전진폭. 새 줄 첫 토큰은 앞 글자와 분리됐으므로 제외한다.
+fn paragraph_gaps<S: Storage>(
+    para: &Paragraph,
+    chars: &[char],
+    styles: &ResolvedStyleSet,
+    storage: &S,
+) -> Result<Vec<i32>, S::Error> {
+    let Some(style) = styles
+        .para_styles
+        .get(para.para_shape_id as usize)
+        .filter(|s| s.auto_space_kr_en || s.auto_space_kr_num)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut gaps = Vec::new();
+    for (idx, pair) in chars.windows(2).enumerate() {
+        let gap = style.automatic_gap(pair[0], pair[1], &para.char_offsets, idx + 1, |left| {
+            let pos = if left { idx } else { idx + 1 };
+            let offset = para.char_offsets.get(pos).copied().unwrap_or(pos as u32);
+            token_line_font_size(styles, find_active_char_shape(&para.char_shapes, offset))
+        });
+        if gap > 0.0 {
+            if gaps.is_empty() {
+                gaps = storage.vec(chars.len())?;
+                gaps.resize(chars.len(), 0);
+            }
+            gaps[idx + 1] = to_hwp(gap);
+        }
+    }
+    Ok(gaps)
+}
+
+fn leading_gap(gaps: &[i32], start: usize, line_start: usize) -> i32 {
+    if start > line_start {
+        gaps.get(start).copied().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 /// 한글 음절/자모 여부 (옛한글 확장 자모 포함)
 fn is_hangul(ch: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&ch)       // 한글 음절
@@ -3194,6 +3269,7 @@ fn new_word_natural_before_hwp(
     tokens: &[BreakToken],
     token_idx: usize,
     line_start: usize,
+    gaps: &[i32],
 ) -> Option<i32> {
     let mut k = token_idx;
     while k > 0 {
@@ -3205,7 +3281,7 @@ fn new_word_natural_before_hwp(
     if k == token_idx {
         return None;
     }
-    let width = recalc_width_hwp(tokens, k, line_start);
+    let width = recalc_width_hwp(tokens, k, line_start, gaps);
     (width > 0).then_some(width)
 }
 
@@ -3691,6 +3767,7 @@ fn fill_lines(
         korean_break_unit,
         condense_min_space,
         letter_spacing_px,
+        &[],
         initial_start_idx,
         initial_is_first_line,
         allow_metric_tolerance,
@@ -3712,6 +3789,7 @@ fn try_fill_lines<S: Storage>(
     korean_break_unit: u8,
     condense_min_space: u8,
     letter_spacing_px: &[f64],
+    gaps: &[i32],
     initial_start_idx: usize,
     initial_is_first_line: bool,
     allow_metric_tolerance: bool,
@@ -3732,6 +3810,7 @@ fn try_fill_lines<S: Storage>(
         korean_break_unit,
         condense_min_space,
         letter_spacing_px,
+        gaps,
         &mut cursor,
         kerning.as_deref_mut(),
     ) {
@@ -3752,6 +3831,7 @@ fn fill_one_interval(
     korean_break_unit: u8,
     condense_min_space: u8,
     letter_spacing_px: &[f64],
+    gaps: &[i32],
     cursor: &mut FillCursor,
     mut kerning: Option<&mut crate::renderer::kerning::KerningParagraphBreakSession<'_, '_, '_>>,
 ) -> Option<FilledInterval> {
@@ -4179,7 +4259,8 @@ fn fill_one_interval(
                     while ci < *end_idx {
                         let char_w = width_at(ci, cursor.line_max_fs);
                         let current_width = eff_w(cursor.is_first_line);
-                        let candidate_base = cursor.lw + char_w;
+                        let advance = char_w + leading_gap(gaps, ci, cursor.line_start_idx);
+                        let candidate_base = cursor.lw + advance;
                         let candidate_width = if let Some(session) = kerning.as_deref_mut() {
                             candidate_base
                                 + to_hwp(
@@ -4236,7 +4317,7 @@ fn fill_one_interval(
                                 termination: FillTermination::IntervalFull,
                             });
                         }
-                        cursor.lw += char_w;
+                        cursor.lw += advance;
                         ci += 1;
                     }
                     cursor.fallback_char_idx = None;
@@ -4266,7 +4347,8 @@ fn fill_one_interval(
                     cursor.line_max_fs = *max_font_size;
                 }
 
-                let w_hwp = to_hwp(*base_width);
+                let gap = leading_gap(gaps, *start_idx, cursor.line_start_idx);
+                let w_hwp = to_hwp(*base_width) + gap;
                 let effective_width = eff_w(cursor.is_first_line);
                 // 전진폭은 유지하며 일반 자동 줄 경계 비교에서만 후보의 끝 자간을 뺀다.
                 // 작성된 줄바꿈 또는 문단 끝의 압축 자간은 전진폭으로 판정한다.
@@ -4368,7 +4450,11 @@ fn fill_one_interval(
                                 next_start += 1;
                             }
                             cursor.line_start_idx = next_start;
-                            cursor.lw = recalc_width_hwp(tokens, ti, next_start);
+                            cursor.lw = recalc_width_hwp(tokens, ti, next_start, gaps);
+                            // 이전 줄에서 후보 앞에 있던 글자가 이월되지 않으면 그 간격도 제거한다.
+                            let moved_gap = leading_gap(gaps, *start_idx, next_start);
+                            let w_hwp = w_hwp - gap + moved_gap;
+                            let w_hwp_fit = FitWidthHwp(w_hwp_fit.0 - gap + moved_gap);
                             cursor.line_condense_budget =
                                 recalc_condense_budget(tokens, ti, next_start, condense_min_space);
                             cursor.line_max_fs = *max_font_size;
@@ -4429,7 +4515,12 @@ fn fill_one_interval(
                                 ),
                                 cursor.line_condense_budget,
                                 eff_w(false),
-                                new_word_natural_before_hwp(tokens, ti, cursor.line_start_idx),
+                                new_word_natural_before_hwp(
+                                    tokens,
+                                    ti,
+                                    cursor.line_start_idx,
+                                    gaps,
+                                ),
                             ) {
                                 cursor.lw += w_hwp;
                                 cursor.token_index += 1;
@@ -4704,7 +4795,7 @@ fn fill_lines_before_cursor(
                 // 이 글자를 포함한 후 break point 갱신 (end_idx 사용)
                 // → 초과 시 이 글자까지 L0에 포함하고 다음 토큰부터 다음 줄
                 let effective_width = eff_w(is_first_line);
-                let new_word_natural = new_word_natural_before_hwp(tokens, ti, line_start_idx);
+                let new_word_natural = new_word_natural_before_hwp(tokens, ti, line_start_idx, &[]);
                 let token_fits = text_token_fits_line_hwp(
                     lw,
                     FitWidthHwp(w_hwp),
@@ -4746,7 +4837,7 @@ fn fill_lines_before_cursor(
                                 next_start += 1;
                             }
                             line_start_idx = next_start;
-                            lw = recalc_width_hwp(tokens, ti, next_start);
+                            lw = recalc_width_hwp(tokens, ti, next_start, &[]);
                             line_condense_budget =
                                 recalc_condense_budget(tokens, ti, next_start, condense_min_space);
                             line_max_fs = *max_font_size;
@@ -4769,7 +4860,7 @@ fn fill_lines_before_cursor(
                                 FitWidthHwp(w_hwp),
                                 line_condense_budget,
                                 eff_w(false),
-                                new_word_natural_before_hwp(tokens, ti, line_start_idx),
+                                new_word_natural_before_hwp(tokens, ti, line_start_idx, &[]),
                             ) {
                                 lw += w_hwp;
                                 continue;
@@ -4839,7 +4930,12 @@ fn fill_lines_before_cursor(
 }
 
 /// 줄 바꿈 지점 이후 토큰의 누적 폭 재계산 (HWPUNIT)
-fn recalc_width_hwp(tokens: &[BreakToken], current_token_idx: usize, new_line_start: usize) -> i32 {
+fn recalc_width_hwp(
+    tokens: &[BreakToken],
+    current_token_idx: usize,
+    new_line_start: usize,
+    gaps: &[i32],
+) -> i32 {
     let mut w = 0i32;
     for t in &tokens[..current_token_idx] {
         match t {
@@ -4848,7 +4944,7 @@ fn recalc_width_hwp(tokens: &[BreakToken], current_token_idx: usize, new_line_st
                 base_width,
                 ..
             } if *start_idx >= new_line_start => {
-                w += to_hwp(*base_width);
+                w += to_hwp(*base_width) + leading_gap(gaps, *start_idx, new_line_start);
             }
             BreakToken::Space { idx, width, .. } if *idx >= new_line_start => {
                 w += to_hwp(*width);
@@ -6623,7 +6719,12 @@ fn reflow_indentation_pattern(
             .iter()
             .skip(1)
             .any(|line| line.tag & LineSeg::TAG_INDENTATION != 0);
-        (false, hancom_record && continuation_indented)
+        // A merge retains only the host's first line. Its saved paragraph head
+        // still owns the hanging indent when reflow creates continuation lines.
+        // A multi-line source with explicit cleared continuation flags remains
+        // authoritative.
+        let head_only = stored.len() == 1 && stored[0].tag & LineSeg::TAG_PARAGRAPH_HEAD != 0;
+        (false, hancom_record && (continuation_indented || head_only))
     } else if !indent_leaves_line_room_hwp(to_hwp(indent), line_width_hwp) {
         (false, false)
     } else {
@@ -7141,6 +7242,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
         Ok(tokens)
     })
     .transpose()?;
+    let gaps = paragraph_gaps(para, &text_chars, styles, storage)?;
     let mut letter_spacing_px =
         try_resolved_paragraph_letter_spacing(para, &text_chars, styles, space_metric, storage)?;
     if projected.is_some() {
@@ -7395,6 +7497,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                             korean_break_unit,
                             condense_min_space,
                             &letter_spacing_px,
+                            &gaps,
                             &mut replay,
                             None,
                         )?;
@@ -7420,6 +7523,7 @@ fn try_layout_paragraph_in_frame_impl<S: Storage>(
                             korean_break_unit,
                             condense_min_space,
                             &letter_spacing_px,
+                            &gaps,
                             &mut cursor,
                             kerning_break_session.as_mut(),
                         ) else {
@@ -9651,6 +9755,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
         )
         .ok()
     });
+    let gaps = paragraph_gaps(para, &text_chars, styles, storage)?;
     let mut line_breaks = try_fill_lines(
         &tokens[token_start..],
         &text_chars,
@@ -9668,6 +9773,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
             reflow_space_metric,
             storage,
         )?,
+        &gaps,
         reflow_start_idx,
         reflow_is_first_line,
         // A split supplies the new cell's physical box, just like Frame fill.
@@ -9701,6 +9807,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
                 reflow_space_metric,
                 storage,
             )?,
+            &gaps,
             reflow_start_idx,
             reflow_is_first_line,
             !split_stale_cell_reflow,
@@ -10753,6 +10860,7 @@ mod fill_cursor_tests {
             0,
             korean_break_unit,
             condense_min_space,
+            &[],
             &[],
             &mut cursor,
             None,

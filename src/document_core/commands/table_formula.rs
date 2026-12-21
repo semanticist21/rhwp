@@ -559,7 +559,7 @@ impl DocumentCore {
                     && cell.paragraphs.get(p).is_some_and(|para| {
                         para.controls
                             .iter()
-                            .zip(para.control_text_positions())
+                            .zip(para.control_edit_positions())
                             .any(|(c, at)| at == offset && c.is_logical_inline())
                     })
                 {
@@ -594,7 +594,7 @@ impl DocumentCore {
         let text_len = para.text.chars().count();
         let has_fields = !para.field_ranges.is_empty();
         // 한컴은 떠 있는 개체(글자처럼 취급 아님)만 놓인 자리에서 결과를 그 개체 뒤에 넣는다.
-        let positions = para.control_text_positions();
+        let positions = para.control_edit_positions();
         let floating_only = |at: usize| {
             let mut spot = para
                 .controls
