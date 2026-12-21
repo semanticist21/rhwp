@@ -270,12 +270,9 @@ fn typing_at_an_exited_empty_field_end_stays_after_the_field() {
         )
     };
     let mut core = blank("앞");
-    let field = json(
-        &core
-            .insert_click_here_field_at(0, 0, 1, "안내", "", "", true)
-            .unwrap(),
-    );
-    let control = field["controlIdx"].as_u64().unwrap() as usize;
+    core.insert_click_here_field_at(0, 0, 1, "안내", "", "", true)
+        .unwrap();
+    let control = core.document().sections[0].paragraphs[0].field_ranges[0].control_idx;
     assert!(core
         .mark_field_end_outside_at(
             &place(serde_json::json!({"section": 0, "para": 0})),
@@ -297,12 +294,15 @@ fn typing_at_an_exited_empty_field_end_stays_after_the_field() {
         table["controlIdx"].as_u64().unwrap() as usize,
     );
     let path = [(ci, 0, 0)];
-    let field = json(
-        &core
-            .insert_click_here_field_at_by_path(0, pi, &path, 0, "안내", "", "", true)
-            .unwrap(),
-    );
-    let control = field["controlIdx"].as_u64().unwrap() as usize;
+    core.insert_click_here_field_at_by_path(0, pi, &path, 0, "안내", "", "", true)
+        .unwrap();
+    let cell_para = |core: &DocumentCore| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[pi].controls[ci] else {
+            panic!("표가 아니다");
+        };
+        table.cells[0].paragraphs[0].clone()
+    };
+    let control = cell_para(&core).field_ranges[0].control_idx;
     assert!(core
         .mark_field_end_outside_at(
             &place(serde_json::json!({"section": 0, "para": pi, "cellPath": path})),
@@ -311,10 +311,7 @@ fn typing_at_an_exited_empty_field_end_stays_after_the_field() {
         .unwrap());
     core.insert_text_in_cell_native(0, pi, ci, 0, 0, 0, "a")
         .unwrap();
-    let Control::Table(table) = &core.document().sections[0].paragraphs[pi].controls[ci] else {
-        panic!("표가 아니다");
-    };
-    let cell = &table.cells[0].paragraphs[0];
+    let cell = cell_para(&core);
     assert_eq!(
         (
             cell.text.as_str(),
