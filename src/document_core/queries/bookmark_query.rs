@@ -1554,6 +1554,38 @@ impl DocumentCore {
     }
 }
 
+impl DocumentCore {
+    /// 캐럿이 주소 문단 누름틀의 끝 바깥에 섰다고 표시한다. 활성 누름틀은 해제하고, 그 자리에 친 글은
+    /// 한컴처럼 빈 누름틀에도 들지 않는다. 다음 활성 누름틀 해제가 표시를 지운다.
+    pub fn mark_field_end_outside_at(
+        &mut self,
+        place: &BookmarkPlace,
+        control_idx: usize,
+    ) -> Result<bool, HwpError> {
+        let (master, host, path, lists) = self.place_lists(place)?;
+        let para_idx = path.last().map_or(host, |entry| entry.2);
+        let is_click_here = master.is_none()
+            && lists
+                .last()
+                .and_then(|(list, _)| list.get(para_idx))
+                .is_some_and(|para| {
+                    matches!(para.controls.get(control_idx),
+                        Some(Control::Field(field)) if field.field_type == FieldType::ClickHere)
+                });
+        self.clear_active_field();
+        if !is_click_here {
+            return Ok(false);
+        }
+        self.exited_field = Some(crate::document_core::ActiveFieldInfo {
+            section_idx: place.section,
+            para_idx: host,
+            control_idx,
+            cell_path: (!path.is_empty()).then_some(path),
+        });
+        Ok(true)
+    }
+}
+
 fn invalid(message: &str) -> HwpError {
     HwpError::InvalidField(message.to_string())
 }

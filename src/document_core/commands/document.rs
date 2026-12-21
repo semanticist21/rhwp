@@ -618,6 +618,7 @@ impl DocumentCore {
             header_footer_edit_page: None,
             file_name: String::new(),
             active_field: None,
+            exited_field: None,
             para_offset: Vec::new(),
             source_format,
             hml_metadata,

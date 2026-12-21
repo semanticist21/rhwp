@@ -1969,6 +1969,7 @@ impl DocumentCore {
 
     /// 활성 필드를 해제한다.
     pub fn clear_active_field(&mut self) {
+        self.exited_field = None;
         if self.active_field.is_some() {
             self.active_field = None;
             self.invalidate_page_tree_cache();

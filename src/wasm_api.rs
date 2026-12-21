@@ -4807,6 +4807,21 @@ impl HwpDocument {
             .map_err(|e| e.into())
     }
 
+    /// 캐럿이 주소 문단 누름틀의 끝 바깥에 섰다고 표시한다. 그 자리에 친 글은 빈 누름틀에도 들지 않는다.
+    #[wasm_bindgen(js_name = markFieldEndOutsideAt)]
+    pub fn mark_field_end_outside_at(
+        &mut self,
+        place_json: &str,
+        control_idx: u32,
+    ) -> Result<bool, JsValue> {
+        self.core
+            .mark_field_end_outside_at(
+                &crate::document_core::queries::parse_bookmark_place(place_json)?,
+                control_idx as usize,
+            )
+            .map_err(|e| e.into())
+    }
+
     /// 문단 내 컨트롤의 편집 위치 배열을 반환한다. 글자 없는 문단에서도 개체 순서를
     /// 구분하도록 기존 순번을 쓴다(글이 있으면 텍스트 위치와 같다).
     #[wasm_bindgen(js_name = getControlTextPositions)]

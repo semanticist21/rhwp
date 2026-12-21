@@ -253,3 +253,74 @@ fn header_footer_text_and_table_share_the_printed_line_layout() {
         }
     }
 }
+
+/// 한컴 12.30은 누름틀을 넣은 뒤 끝 바깥 캐럿에서 친 글을 모두 빈 누름틀 뒤에 둔다.
+/// 끝 바깥 표시가 없으면 같은 자리의 빈 누름틀이 첫 글자를 품었다.
+#[test]
+fn typing_at_an_exited_empty_field_end_stays_after_the_field() {
+    let place = |value: Value| -> rhwp::document_core::queries::BookmarkPlace {
+        serde_json::from_value(value).unwrap()
+    };
+    let body_range = |core: &DocumentCore| {
+        let para = &core.document().sections[0].paragraphs[0];
+        (
+            para.text.clone(),
+            para.field_ranges[0].start_char_idx,
+            para.field_ranges[0].end_char_idx,
+        )
+    };
+    let mut core = blank("앞");
+    let field = json(
+        &core
+            .insert_click_here_field_at(0, 0, 1, "안내", "", "", true)
+            .unwrap(),
+    );
+    let control = field["controlIdx"].as_u64().unwrap() as usize;
+    assert!(core
+        .mark_field_end_outside_at(
+            &place(serde_json::json!({"section": 0, "para": 0})),
+            control
+        )
+        .unwrap());
+    core.insert_text_native(0, 0, 1, "a").unwrap();
+    core.insert_text_native(0, 0, 2, "b").unwrap();
+    assert_eq!(body_range(&core), ("앞ab".to_string(), 1, 1));
+    // 활성 누름틀 해제가 표시를 지우면 다시 빈 누름틀이 친 글을 품는다.
+    core.clear_active_field();
+    core.insert_text_native(0, 0, 1, "c").unwrap();
+    assert_eq!(body_range(&core), ("앞cab".to_string(), 1, 2));
+
+    let mut core = blank("");
+    let table = json(&core.create_table_native(0, 0, 0, 1, 1).unwrap());
+    let (pi, ci) = (
+        table["paraIdx"].as_u64().unwrap() as usize,
+        table["controlIdx"].as_u64().unwrap() as usize,
+    );
+    let path = [(ci, 0, 0)];
+    let field = json(
+        &core
+            .insert_click_here_field_at_by_path(0, pi, &path, 0, "안내", "", "", true)
+            .unwrap(),
+    );
+    let control = field["controlIdx"].as_u64().unwrap() as usize;
+    assert!(core
+        .mark_field_end_outside_at(
+            &place(serde_json::json!({"section": 0, "para": pi, "cellPath": path})),
+            control,
+        )
+        .unwrap());
+    core.insert_text_in_cell_native(0, pi, ci, 0, 0, 0, "a")
+        .unwrap();
+    let Control::Table(table) = &core.document().sections[0].paragraphs[pi].controls[ci] else {
+        panic!("표가 아니다");
+    };
+    let cell = &table.cells[0].paragraphs[0];
+    assert_eq!(
+        (
+            cell.text.as_str(),
+            cell.field_ranges[0].start_char_idx,
+            cell.field_ranges[0].end_char_idx
+        ),
+        ("a", 0, 0)
+    );
+}
