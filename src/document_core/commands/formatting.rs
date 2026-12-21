@@ -2504,11 +2504,9 @@ impl DocumentCore {
                         )
                 }))
             .then(|| para.line_segs[0].clone());
-            // 모양이 바뀐 문단은 저장 줄의 tag와 탭 전진 폭을 이어받지 않는다. 저장 줄이 남으면
-            // 바뀐 탭 정의 대신 옛 전진 폭으로 조판한다. 수식 줄은 위 비교에 원래 줄이 필요하다.
-            if original_equation_row.is_none() {
-                para.line_segs.clear();
-            }
+            // 저장 줄은 devel처럼 남겨 뒤 줄과 잇는다. 탭의 저장 폭은 옛 모양으로 잰 값이라 버린다.
+            // 남기면 바뀐 탭 정의 대신 옛 전진 폭으로 조판한다.
+            para.drop_stored_tab_widths();
             reflow_line_segs(para, paragraph_box, &styles, self.dpi);
             if let (Some(original), [row]) = (original_equation_row, para.line_segs.as_mut_slice())
             {

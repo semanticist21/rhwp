@@ -5,6 +5,18 @@
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     (
+        "queries/form_query.rs",
+        "set_combo_box_items_native",
+        Exempt::SurgicalRawEdit,
+        "콤보 상자 목록은 구역·DocInfo 밖 문서 스크립트에 산다. HWP Scripts 스트림과 HWPX Scripts 파트 원문을 직접 고쳐 쓴다.",
+    ),
+    (
+        "queries/form_query.rs",
+        "form_char_shape_native",
+        Exempt::DelegatesTo("char_shape_from_json"),
+        "글자 모양을 찾거나 만드는 공통 경로에 맡긴다. 새 모양을 넣을 때만 모델(find_or_create_char_shape)이 DocInfo를 무효화하고, 있던 모양이면 문서가 바뀌지 않는다.",
+    ),
+    (
         "queries/bookmark_query.rs",
         "add_bookmark_native",
         Exempt::DelegatesTo("add_bookmark_at_native"),
