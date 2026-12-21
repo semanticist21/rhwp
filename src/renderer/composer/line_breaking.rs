@@ -3,6 +3,7 @@
 //! 문단 텍스트를 토큰화하고 줄 나눔을 수행한다.
 //! 한글 어절/글자, 영어 단어/하이픈/글자, CJK 개별 분할을 지원한다.
 
+use super::english_hyphenation::{joined_ending, measured_syllables};
 use super::picture_anchor_projection::{self, FramePurpose};
 use super::supplemental_clusters::{ParagraphMetricScope, SourceScalars};
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
@@ -1704,7 +1705,7 @@ fn english_compound_breaks(word: &str) -> Option<impl Iterator<Item = usize>> {
 /// 큰따옴표가 바로 붙은 낱말은 나누지 않고, 쉼표·쌍점·느낌표·물음표·닫는 괄호·숫자·한글이
 /// 붙은 낱말은 나눈다. TeX 미국 영어 패턴(`hypher`)은 앞 2글자·뒤 3글자를 남긴다.
 /// 접두사 자리에서는 한컴처럼 뒤에 두 글자만 남아도 나눈다.
-// 한컴 고유 음절 사전과 다른 자리가 남아 있다.
+// 재지 않은 낱말에는 한컴 고유 음절 사전과 다른 자리가 남아 있다.
 // 한컴이 저장한 bit 19가 있으면 그 자리를 우선하고, 없으면 저장 줄도 이 경계를 참조한다.
 pub(crate) fn for_each_english_syllable_break(
     chars: &[char],
@@ -1752,9 +1753,22 @@ pub(crate) fn for_each_english_syllable_break(
                 a = b;
                 continue;
             }
+            if let Some(syllables) = measured_syllables(word) {
+                let mut p = a;
+                for (index, syllable) in syllables.split('-').enumerate() {
+                    if index > 0 && p < end {
+                        emit(p);
+                    }
+                    p += syllable.len();
+                }
+                a = b;
+                continue;
+            }
             let ending = english_noun_ending(word);
+            let joined = joined_ending(word).map(|at| a + at);
             let mut last_break = end - 1;
             let mut p = a;
+            let mut emitted = 0;
             let mut syllables = hypher::hyphenate_bounded(word, hypher::Lang::English, 2, 3);
             let last = syllables.len().saturating_sub(1);
             for syllable in syllables.by_ref().take(last) {
@@ -1768,7 +1782,11 @@ pub(crate) fn for_each_english_syllable_break(
                         last_break = last_break.min(a + limit);
                     }
                 }
+                if joined == Some(p) && emitted >= 2 {
+                    continue;
+                }
                 emit(p);
+                emitted += 1;
             }
         }
         a = b;

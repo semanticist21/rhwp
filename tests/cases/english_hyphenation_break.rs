@@ -741,3 +741,136 @@ fn narrow_line_draws_only_a_hyphen_that_fits() {
         }
     }
 }
+
+/// 한컴 12.30 Mac PDF에서 남는 너비를 한 칸씩 바꿔 잰 영어 낱말 727개의 나눔 자리.
+const HANCOM_MEASURED_WORDS: &str = "
+abil-ity ab-so-lute ab-so-lutely ab-stract aca-dem-ic ac-cept-able ac-ci-dent ac-ci-dental
+ac-com-pany ac-cord-ing ac-cord-ingly ac-count-ing ach-ieve-ment ac-knowl-edge ac-tiv-ity
+ac-tually ad-di-tion ad-di-tional ad-dress ad-equate ad-just-ment ad-min-istration
+ad-min-istrator ad-min-istrators ad-vant-age ad-van-tages ad-ven-ture ad-ver-tis-ing
+af-ter-noon agree-ment ag-ri-culture al-lo-ca-tor al-pha-bet al-pha-bet-ical al-pha-nu-meric
+al-pha-nu-merics al-ter-native al-ter-natives al-though am-bas-sa-dor amer-i-can anal-y-sis
+an-cient an-i-mal an-ni-ver-sary an-no-ta-tion an-nounce-ment any-body apart-ment
+ap-pa-rently ap-pear-ance ap-pli-cable ap-pli-ca-tion ap-point-ment ap-pre-ciate
+ap-pre-ciates ap-proach ap-pro-priate ap-prox-imately ar-chi-tecture ar-chi-tectures
+ar-gu-ment ar-range-ment ar-range-ments as-sess-ment as-sign-able as-sign-ment as-sis-tance
+as-so-ci-a-tion as-sump-tion at-mos-phere at-ten-tion at-ti-tude at-trac-tive au-di-ence
+au-thenticity au-thor-ity au-to-load-ing au-to-matic avail-able back-ground back-track
+bal-loon ba-si-cally bas-ket-ball beau-tiful be-gin-ning be-hav-ior ben-e-fit bi-og-ra-phy
+birth-day boun-dary break-fast bril-liant broad-cast broth-er build-ing busi-ness
+cal-cu-late cal-cu-lator cal-cu-lators cal-cu-lus cal-en-dar cam-paign can-di-date
+ca-pa-bility ca-pacity cap-tiv-ity cas-cade cat-egory cel-e-brate cer-tainly chair-man
+chal-lenge cham-pion char-ac-ter chem-ical chil-dren choc-olate cir-cum-stance citi-zen
+citi-zens class-room cli-mate co-incidental col-lec-tion col-lege com-bi-na-tion
+com-bi-na-tor com-fort-able com-mand com-mer-cial com-mis-sion com-mit-ment com-mit-tee
+com-mu-ni-cate com-parable com-par-ison com-pat-i-bility com-pat-ible com-peti-tion
+com-piler com-plain com-plete com-plex-ity com-pli-cated com-po-nent com-puter con-cen-trate
+con-cerned con-cern-ing con-clusion con-dition con-fer-ence con-fidence con-formance
+con-nection con-nectivity con-sequence con-servative con-sid-er con-sid-erable con-sid-ers
+con-sistent con-stantly con-struction con-sum-er con-tain-er con-temporary con-tinental
+con-tinue con-trary con-tribution con-trib-utor con-trib-utors con-troversial con-vention
+con-versation cor-po-ration cor-re-spond coun-se-lor cov-ered cre-a-tivity crea-ture
+crim-i-nal criti-cism cul-tural cur-ric-u-lum cus-tom-er dan-ger-ous daugh-ter dead-lock
+deal-ing dec-i-mal de-ci-sion de-clared def-i-nitely de-moc-racy dem-on-strate
+dem-on-strates de-part-ment de-pres-sion de-scrip-tion des-ig-nator des-ig-nators de-sign-er
+des-per-ate de-struc-tion de-tailed de-termine de-termines de-vel-op de-vel-ops de-vi-a-tion
+dif-fer-ence dif-fi-cult di-mension di-mensions di-no-saur di-rec-tion di-rec-tor
+dis-ability dis-able dis-ables dis-appear dis-appears dis-cipline dis-ciplines dis-cov-ery
+dis-crim-ination dis-tribution di-vi-sion do-mes-tic dom-i-nant dra-mat-ic earth-quake
+ec-cen-tricity ed-u-ca-tion ef-fec-tive ef-fi-ciency elec-tricity el-e-ment el-e-men-tary
+el-e-phant el-i-gi-bility el-i-gi-ble elim-i-nate else-where emer-gency emo-tional
+em-ploy-ee em-ploy-ees em-u-lator em-u-lators en-cour-age en-gineer-ing enor-mous
+en-ter-tain-ment en-thu-si-asm en-tirely equip-ment es-pe-cially es-tab-lish es-ti-mate
+eval-uate eval-uates eval-u-a-tion eve-ning even-tually ev-ery-body evi-dence ex-actly
+ex-ami-na-tion ex-am-iner ex-cellent ex-ception ex-cite-ment ex-ec-u-tive ex-ercise
+ex-ercises ex-hibition ex-istence ex-pansion ex-pect-ation ex-pensive ex-pe-ri-ence
+ex-peri-ment ex-perimental ex-peri-ments ex-planation ex-plora-tion ex-pression ex-tend-ing
+ex-tensible ex-tremely fa-cility fa-mil-iar fan-tas-tic fa-vor-ite fa-vor-ites fes-tival
+fi-nan-cial fol-low-ing foot-ball for-eign-er for-gotten for-tunately for-ward foun-da-tion
+fre-quently friend-ship fright-ened func-tional func-tion-ality fun-da-mental fur-ni-ture
+gen-eration gen-erator gen-erators ge-og-raphy gov-ern-ment grad-u-ate grand-mother
+grat-i-tude grav-ity great-ly hap-pi-ness har-ness head-quarters heli-copter hi-er-archical
+his-tor-ical hor-i-zon-tal hos-pi-tal house-hold hu-man-ity hy-phen-ation hy-poth-esis
+hy-po-thetical iden-ti-fication iden-ti-fications il-lus-trate imag-i-nation im-me-di-ately
+im-mi-gra-tion im-peccable im-penetrable im-portance im-pos-sible im-pression im-prove-ment
+in-activity in-cidental in-compat-ible in-cred-ible in-cre-ment in-cremental in-dependence
+in-dication in-dicator in-dicators in-direct in-fallible in-feasible in-finite in-flu-ence
+in-gredient in-heritable in-heritance in-i-tiative in-nocent in-sensitivity in-spect
+in-spection in-struction in-stru-ment in-strumental in-surance in-telligence in-ter-action
+in-ter-activity in-ter-est-ing in-ter-face in-ter-pretation in-ter-view in-troduction
+in-ves-tigation in-vest-ment in-visible in-vitation in-volve-ment ir-rel-e-vant
+ir-rev-ocable jour-nal-ist judg-ment kitch-en knowl-edge lab-o-ratory land-scape lan-guage
+lead-er-ship lec-ture legi-bility leg-is-lation leg-is-lature li-ability lib-eral li-cense
+life-style lis-tener lis-ten-ing lit-er-ature lo-ca-tion ma-chi-nery mag-azine mag-azines
+main-tenance man-age-ment man-tissa man-u-facture man-u-facturer man-u-facturers
+man-u-factures mar-ket-ing mar-riage ma-te-ri-al math-e-mat-ical math-e-matics mean-ingful
+meas-ure-ment meas-ure-ments me-chan-ical mech-a-nism med-i-cal med-i-cine mem-ber-ship
+me-mo-ri-al men-tioned mes-sage mil-lion-aire min-i-ature min-i-mum min-is-ter mi-nor-ity
+mon-itor mon-itors moun-tain move-ment mul-ti-ple mul-ti-plicity mu-nic-i-pal mus-cu-lar
+mu-si-cal mu-si-cian mu-ta-bility mys-te-rious nar-ra-tive na-tional na-tively nat-u-rally
+nav-i-gable nec-es-sary neg-li-gible ne-go-tia-tion ne-go-tia-tions neigh-bor-hood
+nev-er-theless new-comer news-paper night-mare no-body none-the-less north-ern no-ta-bly
+noth-ing nu-clear nu-mer-ical ob-jective ob-jectives ob-servation ob-servations ob-viously
+oc-ca-sion of-fen-sive of-fi-cially op-er-ation op-er-ator opin-ion op-po-nent op-por-tunity
+op-po-si-tion or-di-nary or-gan-ism orig-i-nal oth-er-wise our-selves over-come paint-ing
+par-tic-ipant par-tic-ipants par-tic-ular par-tic-ulars part-ner-ship pas-senger
+patho-logical pend-ing per-form-ance per-mis-sible per-mis-sion per-pen-dic-u-lar
+per-son-ality per-spective per-spectives phe-nom-en-on phi-los-o-phy pho-tog-ra-pher
+phys-ical physi-cian plan-ning point-ing po-lit-i-cal pol-lu-tion pop-u-lar pop-u-lar-ity
+pop-ulation pop-ulations po-si-tion po-si-tion-al po-si-tion-als pos-si-bility po-ten-tial
+prac-tical pref-er-ence pre-fixed preg-nancy prep-a-ra-tion pre-scription pres-i-dential
+pres-sure pre-viously prin-ci-pal print-able print-ables pri-or-ity pris-on-er priv-ilege
+priv-ileges prob-a-bility prob-ably prob-lem-atic pro-ce-dure pro-ducer pro-duction
+pro-fession pro-fessor pro-gram-ming pro-gressive pro-hib-ition pro-mo-tion
+pro-nun-ci-a-tion pro-portion pro-portions pro-posal pros-e-cutor pro-tection pro-tections
+psy-chol-ogy pub-lication pub-li-city pun-ish-ment qual-ification qual-ifications qual-ity
+quar-ter-back query-ing ques-tion ques-tionnaire read-able re-al-ity rea-son-able re-ceipt
+rec-og-nition rec-og-nitions rec-om-mend rec-om-mendation re-construction rec-tangular
+re-duc-tion ref-er-ence re-flected re-frigerator reg-u-lar reg-u-lation re-la-tion
+re-la-tion-ship rel-a-tively rel-a-tivity re-li-ability re-li-gious re-mark-able re-member
+re-members re-movable re-peated rep-e-ti-tion rep-re-senta-tive re-pub-lican rep-u-ta-tion
+re-quire-ment re-searcher res-i-dent re-sist-ance res-o-lution res-o-lutions res-tau-rant
+re-tire-ment re-turned rev-o-lu-tion re-write re-writes round-ing sam-pling sat-isfaction
+scan-ning sci-en-tific search-ing sec-re-tary se-lection se-lections sem-i-conductor
+sen-sible sen-si-tivity sep-a-ra-ble sep-a-rately sep-a-ra-tor set-tle-ment sig-nature
+sig-nificant sim-ilarity sim-u-late sit-uation sit-uations so-cial-ism some-where
+so-phis-ti-cated spe-ci-alized spe-cif-i-cally spec-tac-ular spin-ner state-ment
+stat-istical strat-egy strength-en strip-ped struc-ture sub-stantial suc-ceed suc-cess-ful
+sug-ges-tion su-per-market sup-ple-mental sup-port-er sur-pris-ingly sur-round-ing
+sus-cep-tible sym-bolic sym-pathy syn-chro-nous syn-tac-tical tech-nol-ogy tel-e-phone
+tel-e-vision tem-per-ature tem-po-rary ter-mi-nator ter-mi-nators ter-ri-ble ter-ri-tory
+ter-ror-ism thanks-giv-ing them-selves the-o-ret-ical thou-sand through-out to-morrow
+tour-na-ment tra-di-tional trans-formation tran-sitivity trans-portation treat-ment
+tre-men-dous tri-an-gu-lar turn-ing typ-i-cal typ-i-cally un-breakable un-certainty
+un-changed un-der-go un-der-standing un-employ-ment un-escaped un-filled un-fortunately
+uni-verse un-known un-mount un-necessary un-set-ting util-i-ty val-uable veg-e-ta-ble
+ve-loc-ity ven-er-able vi-o-la-tion vis-i-bility visi-ble vis-i-tor vo-cabu-lary vol-un-teer
+vul-ner-ability vul-ner-able wait-ing won-der-ful work-ing yes-ter-day
+";
+
+#[test]
+fn measured_words_break_only_where_hancom_breaks_them() {
+    let mut wrong = Vec::new();
+    for measured in HANCOM_MEASURED_WORDS.split_whitespace() {
+        let word = measured.replace('-', "");
+        let mut breaks: Vec<usize> = measured
+            .match_indices('-')
+            .enumerate()
+            .map(|(before, (at, _))| at - before)
+            .collect();
+        breaks.push(word.len() - 1);
+        // 다음 자리가 아직 들어가지 않는 너비로 재면 빠진 자리와 더 나눈 자리가 모두 드러난다.
+        for (index, available) in breaks.iter().enumerate() {
+            let first = match index.checked_sub(1) {
+                Some(before) => format!("aaaa {}-", &word[..breaks[before]]),
+                None => "aaaa".to_string(),
+            };
+            let doc = fixture(&format!("aaaa {word} end"), 5 + *available as u32, 1);
+            let drawn = rows(&doc)[0].1.clone();
+            if drawn != first {
+                wrong.push(format!("{measured} {available}: {drawn}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

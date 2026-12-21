@@ -201,6 +201,7 @@ impl ComposedTextRun {
 
 mod auto_number_projection;
 mod conjoining_jamo;
+mod english_hyphenation;
 pub(crate) use auto_number_projection::keep_label_out_of_symbol_slot;
 pub(crate) use auto_number_projection::project_caption as project_caption_auto_numbers;
 pub(crate) use conjoining_jamo::{
