@@ -10493,6 +10493,21 @@ impl HwpDocument {
         self.core.set_forbidden_chars(line_start, line_end)
     }
 
+    /// 호환 문서 설정 `{target, flags}`. `target`은 `HWP201X`(한/글 문서)·`HWP200X`·`MS_WORD`(오피스
+    /// 호환 문서)·`Hunmin`, `flags`는 글자·문단·구역·개체·필드 수준 레이아웃 호환 비트.
+    #[wasm_bindgen(js_name = getCompatibleDocument)]
+    pub fn get_compatible_document(&self) -> String {
+        self.core.compatible_document_json()
+    }
+
+    /// 호환 대상을 바꾸고 그 대상의 레이아웃 호환 비트로 문서를 다시 조판한다. 바뀌었으면 `true`.
+    #[wasm_bindgen(js_name = setCompatibleDocument)]
+    pub fn set_compatible_document(&mut self, target: &str) -> Result<bool, JsValue> {
+        self.core
+            .set_compatible_document_native(target)
+            .map_err(JsValue::from)
+    }
+
     /// 표·그림·글상자 수(본문·머리말·꼬리말·바탕쪽). 문서 정보 > 문서 통계.
     #[wasm_bindgen(js_name = getObjectCount)]
     pub fn get_object_count(&self) -> String {

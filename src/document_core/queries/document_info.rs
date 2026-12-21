@@ -13,6 +13,7 @@ use crate::error::HwpError;
 use crate::model::bin_data::BinDataType;
 use crate::model::control::Control;
 use crate::model::document::{Document, LICENSE_CCL_BIT, LICENSE_KOGL_BIT};
+use crate::model::document_compatibility::{CompatibilityTarget, DocumentCompatibility};
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::ShapeObject;
 
@@ -941,6 +942,34 @@ impl DocumentCore {
         lists[fc::LINE_END] = next_end;
         fc::set_lists(&mut self.document.doc_info, &lists);
         self.document.doc_info.raw_stream_dirty = true;
+        self.reflow_after_document_setting();
+        true
+    }
+
+    /// 호환 문서 설정(한컴 파일 > 호환 문서) `{target, flags}`. `target`은 HWPX `targetProgram`
+    /// 이름(`HWP201X` 한/글 문서, `HWP200X`, `MS_WORD` 오피스 호환 문서, `Hunmin`)이고 `flags`는
+    /// HWP 5 표 56의 글자·문단·구역·개체·필드 수준 레이아웃 호환 비트다.
+    pub fn compatible_document_json(&self) -> String {
+        let compat = DocumentCompatibility::from_records(&self.document.doc_info);
+        serde_json::json!({ "target": compat.target.xml_name(), "flags": compat.flags }).to_string()
+    }
+
+    /// 호환 대상을 바꾸고 문서를 다시 조판한다. 레이아웃 호환 비트는 한컴이 그 대상에 쓰는
+    /// 기본 값으로 맞춘다. 이미 그 대상이면 비트를 그대로 두고 `false`.
+    pub fn set_compatible_document_native(&mut self, target: &str) -> Result<bool, HwpError> {
+        let target = CompatibilityTarget::from_xml(target)
+            .ok_or_else(|| HwpError::InvalidField(format!("호환 대상이 아님: {target}")))?;
+        if DocumentCompatibility::from_records(&self.document.doc_info).target == target {
+            return Ok(false);
+        }
+        target.preset().write(&mut self.document.doc_info);
+        self.document.doc_info.raw_stream_dirty = true;
+        self.reflow_after_document_setting();
+        Ok(true)
+    }
+
+    /// 줄 나눔·줄 높이를 정하는 문서 설정이 바뀐 뒤 문서 전체를 다시 조판한다.
+    fn reflow_after_document_setting(&mut self) {
         self.rebuild_resolved_styles();
         // 안쪽부터 글상자마다, 중첩 표마다 첫 문단에서 한 번씩 영역 전체를 다시 짠다.
         // 본문 표는 아래에서 칸마다 폭을 다시 구하지 않고 표 단위로 처리한다.
@@ -960,6 +989,23 @@ impl DocumentCore {
         });
         for (sec, pi, path) in areas.into_iter().rev() {
             self.reflow_nested_area(sec, pi, &path);
+            self.mark_cell_control_dirty(sec, pi, path[0].0);
+        }
+        // 표·그림·수식의 캡션 글은 캡션 폭으로 문단마다 다시 짠다.
+        let captions = self.nested_paragraph_paths(&|control, path, _| {
+            let Some(&(_, cell, _)) = path.last() else {
+                return false;
+            };
+            match control {
+                Control::Table(_) => cell == 65534,
+                Control::Picture(_) | Control::Equation(_) => true,
+                _ => false,
+            }
+        });
+        for (sec, pi, path) in captions {
+            let para = path[path.len() - 1].2;
+            self.reflow_cell_paragraph_by_path(sec, pi, &path, para);
+            self.recalculate_cell_paragraph_vpos_by_path(sec, pi, &path, para, None);
             self.mark_cell_control_dirty(sec, pi, path[0].0);
         }
         for sec in 0..self.document.sections.len() {
@@ -989,13 +1035,34 @@ impl DocumentCore {
                 .collect();
             for (pi, ci, cells) in tables {
                 self.reflow_table_cell_paragraphs(sec, pi, ci, &cells);
+                // 줄 수나 줄 높이가 달라진 칸에 맞춰 표 높이를 다시 잰다.
+                self.mark_cell_control_dirty(sec, pi, ci);
             }
             self.reflow_body_footnotes(sec);
+            // 미주 글은 각주와 같은 문단 재조판을 쓴다.
+            let endnotes: Vec<(usize, usize, usize)> = self.document.sections[sec]
+                .paragraphs
+                .iter()
+                .enumerate()
+                .flat_map(|(pi, para)| {
+                    para.controls
+                        .iter()
+                        .enumerate()
+                        .filter_map(move |(ci, ctrl)| match ctrl {
+                            Control::Endnote(note) => Some((pi, ci, note.paragraphs.len())),
+                            _ => None,
+                        })
+                })
+                .collect();
+            for (pi, ci, count) in endnotes {
+                for note_para in 0..count {
+                    self.reflow_footnote_paragraph(sec, pi, ci, note_para);
+                }
+            }
         }
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
         self.paginate_if_needed();
-        true
     }
 
     /// 문서 통계의 표·그림·글상자 수 — 본문과 그 속(표 셀·글상자·캡션), 머리말·꼬리말, 바탕쪽.

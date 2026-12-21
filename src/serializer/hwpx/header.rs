@@ -125,11 +125,13 @@ where
             w.get_mut()
                 .write_all(forbidden.as_bytes())
                 .map_err(|e| SerializeError::XmlError(format!("forbiddenWordList: {e}")))?;
-            write_compatible_document(
-                &mut w,
-                DocumentCompatibility::from_records(&doc.doc_info),
-                storage,
-            )?;
+            w.get_mut()
+                .write_all(
+                    DocumentCompatibility::from_records(&doc.doc_info)
+                        .hwpx_xml()
+                        .as_bytes(),
+                )
+                .map_err(|e| SerializeError::XmlError(format!("compatibleDocument: {e}")))?;
             let link =
                 crate::model::document_link::read(doc).map_err(SerializeError::UnsupportedInput)?;
             write_doc_option(&mut w, &link, doc.license_mark(), storage)?;
@@ -1672,34 +1674,6 @@ where
 // =====================================================================
 // <hh:compatibleDocument>, <hh:docOption>, <hh:trackchageConfig>
 // =====================================================================
-fn write_compatible_document<W: Write, S: crate::storage::Storage>(
-    w: &mut Writer<W>,
-    compat: DocumentCompatibility,
-    storage: &S,
-) -> Result<(), SerializeError>
-where
-    S::Error: std::fmt::Display,
-{
-    start_tag_attrs(
-        w,
-        "hh:compatibleDocument",
-        &[("targetProgram", compat.target.xml_name())],
-        storage,
-    )?;
-    let mut flags = compat.xml_layout_flags().peekable();
-    if flags.peek().is_none() {
-        empty_tag(w, "hh:layoutCompatibility", &[], storage)?;
-    } else {
-        start_tag(w, "hh:layoutCompatibility", storage)?;
-        for name in flags {
-            empty_tag(w, name, &[], storage)?;
-        }
-        end_tag(w, "hh:layoutCompatibility", storage)?;
-    }
-    end_tag(w, "hh:compatibleDocument", storage)?;
-    Ok(())
-}
-
 /// HWP 원본의 저작권 표시(FileHeader)는 한컴 HWPX 저장본처럼 `hh:linkinfo` 뒤 `hh:licensemark`로 싣는다.
 fn write_doc_option<W: Write, S: crate::storage::Storage>(
     w: &mut Writer<W>,

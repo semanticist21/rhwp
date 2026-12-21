@@ -189,6 +189,82 @@ impl DocumentCompatibility {
         record.data.extend_from_slice(&data[36..]);
     }
 
+    /// HWPX 머리의 `hh:compatibleDocument` 요소.
+    pub(crate) fn hwpx_xml(self) -> String {
+        let mut xml = format!(
+            "<hh:compatibleDocument targetProgram=\"{}\">",
+            self.target.xml_name()
+        );
+        let mut flags = self.xml_layout_flags().peekable();
+        if flags.peek().is_none() {
+            xml.push_str("<hh:layoutCompatibility/>");
+        } else {
+            xml.push_str("<hh:layoutCompatibility>");
+            for name in flags {
+                xml.push_str(&format!("<{name}/>"));
+            }
+            xml.push_str("</hh:layoutCompatibility>");
+        }
+        xml.push_str("</hh:compatibleDocument>");
+        xml
+    }
+
+    /// 문서의 호환 설정을 바꾼다. 표 55·56 레코드를 제자리에서 갈고(없으면 변경 추적 설정 앞에
+    /// 넣는다), HWPX로 연 문서는 그대로 옮기는 머리 꼬리의 요소도 함께 바꾼다.
+    pub(crate) fn write(self, info: &mut DocInfo) {
+        let is_compat = |r: &RawRecord| {
+            matches!(
+                r.tag_id,
+                HWPTAG_COMPATIBLE_DOCUMENT | HWPTAG_LAYOUT_COMPATIBILITY
+            )
+        };
+        let at = info.extra_records.iter().position(is_compat);
+        info.extra_records.retain(|r| !is_compat(r));
+        let before = at
+            .or_else(|| {
+                info.extra_records
+                    .iter()
+                    .position(|r| r.tag_id == crate::parser::tags::HWPTAG_TRACKCHANGE)
+            })
+            .unwrap_or(info.extra_records.len());
+        self.insert_hwpx_records(info, before);
+        if let Some(tail) = info.hwpx_head_tail.as_mut() {
+            const OPEN: &str = "<hh:compatibleDocument";
+            const CLOSE: &str = "</hh:compatibleDocument>";
+            match tail.find(OPEN) {
+                Some(start) => {
+                    // 자식 없는 빈 요소(`<hh:compatibleDocument .../>`)도 받는다.
+                    let open_end = tail[start..]
+                        .find('>')
+                        .map_or(tail.len(), |e| start + e + 1);
+                    let end = if tail[..open_end].ends_with("/>") {
+                        open_end
+                    } else {
+                        tail[start..]
+                            .find(CLOSE)
+                            .map_or(open_end, |e| start + e + CLOSE.len())
+                    };
+                    tail.replace_range(start..end, &self.hwpx_xml());
+                }
+                // 한컴처럼 금칙 문자 목록(빈 요소 포함) 뒤, 문서 옵션 앞에 둔다.
+                None => {
+                    const LIST: &str = "<hh:forbiddenWordList";
+                    const LIST_CLOSE: &str = "</hh:forbiddenWordList>";
+                    let at = tail
+                        .find(LIST_CLOSE)
+                        .map(|i| i + LIST_CLOSE.len())
+                        .or_else(|| {
+                            let start = tail.find(LIST)?;
+                            tail[start..].find("/>").map(|end| start + end + 2)
+                        })
+                        .unwrap_or(0);
+                    tail.insert_str(at, &self.hwpx_xml());
+                }
+            }
+        }
+        info.raw_stream_dirty = true;
+    }
+
     /// 표 55의 문서 수준 레코드와 표 56의 자식은 변경 추적 설정보다 앞에 온다.
     pub(crate) fn insert_hwpx_records(self, info: &mut DocInfo, before: usize) {
         let target = RawRecord {
