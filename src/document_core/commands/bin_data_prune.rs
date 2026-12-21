@@ -85,11 +85,11 @@ impl BinDataPruneReport {
 }
 
 /// 문서 안의 모든 `u16` `bin_data_id` 참조를 방문한다. 두 번째 인자는 원본
-/// 레코드로 저장되는 바탕쪽·프레젠테이션 참조인지 나타낸다.
+/// 레코드([`RawRecord`])로 저장되는 바탕쪽·프레젠테이션 참조인지 나타낸다.
 ///
 /// `f` 가 값을 바꾸면 그대로 반영된다 — 모으기와 옮기기가 **같은 순회**를 쓰므로 두
 /// 단계가 서로 다른 자리를 볼 수 없다.
-pub(crate) fn visit_bin_data_refs(doc: &mut Document, f: &mut dyn FnMut(&mut u16, bool)) {
+pub(crate) fn visit_bin_data_refs(doc: &mut Document, f: &mut dyn FnMut(&mut u16, RawRecord)) {
     walk(doc, &mut |r, raw| match r {
         BinRef::Picture(pic) => {
             for id in pic.bin_refs_mut() {
@@ -109,6 +109,17 @@ pub(crate) fn visit_pictures(doc: &mut Document, f: &mut dyn FnMut(&mut Picture)
     });
 }
 
+/// 참조를 담은 원본 레코드. 저장기가 그대로 쓰므로 그 안의 순번은 옮기지 못한다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RawRecord {
+    /// 모델에서 직렬화하는 참조.
+    None,
+    /// 이 구역 번호의 바탕쪽 원본 목록. 모델 저장으로 넘길 수 있다.
+    MasterPages(usize),
+    /// 구역 정의 아래 프레젠테이션 CTRL_DATA.
+    Presentation,
+}
+
 /// 순회가 만나는 BinData 참조. 그림은 참조 번호 말고 다른 값도 고칠 수 있게 통째로 준다.
 enum BinRef<'a> {
     Picture(&'a mut Picture),
@@ -116,7 +127,7 @@ enum BinRef<'a> {
 }
 
 /// 두 번째 인자는 [`visit_bin_data_refs`] 와 같다.
-fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
+fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
     fn visit_presentation(
         settings: &mut crate::model::presentation::Presentation,
         f: &mut dyn FnMut(BinRef<'_>),
@@ -246,8 +257,8 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
         }
     }
 
-    for section in &mut doc.sections {
-        visit_paragraphs(&mut section.paragraphs, &mut |r| f(r, false));
+    for (section_index, section) in doc.sections.iter_mut().enumerate() {
+        visit_paragraphs(&mut section.paragraphs, &mut |r| f(r, RawRecord::None));
         if let Some(settings) = &mut section.section_def.presentation {
             // 한글 원본은 구역 정의 아래 CTRL_DATA를 그대로 쓰므로 그 안의 참조 순번을 지킨다.
             let raw = section.paragraphs.iter().any(|p| {
@@ -256,6 +267,11 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
                     .zip(&p.ctrl_data_records)
                     .any(|(ctrl, data)| matches!(ctrl, Control::SectionDef(_)) && data.is_some())
             });
+            let raw = if raw {
+                RawRecord::Presentation
+            } else {
+                RawRecord::None
+            };
             visit_presentation(settings, &mut |r| f(r, raw));
         }
         let raw_base = section
@@ -269,13 +285,18 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
             .is_some_and(crate::model::section_tail::holds_master_lists);
         for master in &mut section.section_def.master_pages {
             let raw = raw_base || (master.is_extension && raw_tail);
+            let raw = if raw {
+                RawRecord::MasterPages(section_index)
+            } else {
+                RawRecord::None
+            };
             visit_paragraphs(&mut master.paragraphs, &mut |r| f(r, raw));
         }
     }
     // DocInfo 의 테두리/배경 이미지 채우기는 문단과 무관하게 살아 있는 참조다.
     for border_fill in &mut doc.doc_info.border_fills {
         if let Some(image) = border_fill.fill.image.as_mut() {
-            f(BinRef::Id(&mut image.bin_data_id), false);
+            f(BinRef::Id(&mut image.bin_data_id), RawRecord::None);
         }
     }
     // 그림 글머리표도 DocInfo 의 1 기준 순번 참조다. 읽는 자리(`image_reference`)와 같은
@@ -284,7 +305,7 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, bool)) {
         let Some(mut id) = bullet.image_reference() else {
             continue;
         };
-        f(BinRef::Id(&mut id), false);
+        f(BinRef::Id(&mut id), RawRecord::None);
         if bullet.raw_para_head.is_none() {
             bullet.image_data[3] = u8::try_from(id).unwrap_or(bullet.image_data[3]);
         } else {
@@ -329,7 +350,7 @@ fn live_positions(
     visit_bin_data_refs(doc, &mut |id, raw| {
         if *id > 0 && (*id as usize) <= before {
             referenced.insert(*id as usize - 1);
-            if preserve_hwp_raw && raw {
+            if preserve_hwp_raw && raw != RawRecord::None {
                 raw_end = raw_end.max(usize::from(*id));
             }
         } else if usize::from(*id) > before {
@@ -428,6 +449,28 @@ pub(crate) fn prune_unreferenced_bin_data_except(
         return BinDataPruneReport::default();
     }
 
+    // 편집으로 끊긴 앞 슬롯만 때문에 안전하게 표현할 수 있는 바탕쪽의 그림까지
+    // 옛 순번을 유지해야 하는 경우에는 저장 사본에서 바탕쪽을 모델 저장으로 넘긴다.
+    // 모르는 원본 목록을 섞어 가진 구역은 기존 보존 규칙을 계속 따른다.
+    if preserve_hwp_raw {
+        let model_live = live_positions(doc, keep_loaded, false);
+        if let Some(first_drop) = (0..before).find(|index| !model_live.contains(index)) {
+            let mut affected = BTreeSet::new();
+            visit_bin_data_refs(doc, &mut |id, raw| {
+                if let RawRecord::MasterPages(section_index) = raw {
+                    if usize::from(*id) > first_drop + 1 && usize::from(*id) <= before {
+                        affected.insert(section_index);
+                    }
+                }
+            });
+            for section_index in affected {
+                let _ = crate::document_core::DocumentCore::release_raw_master_pages_in_document(
+                    doc,
+                    section_index,
+                );
+            }
+        }
+    }
     let referenced = live_positions(doc, keep_loaded, preserve_hwp_raw);
 
     if referenced.len() == before {

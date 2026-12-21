@@ -4084,15 +4084,6 @@ impl LayoutEngine {
                     } else {
                         total_inline_width
                     };
-                    let mut inline_x = match para_alignment {
-                        Alignment::Center | Alignment::Distribute => {
-                            inner_area.x + (inner_area.width - inline_align_width).max(0.0) / 2.0
-                        }
-                        Alignment::Right => {
-                            inner_area.x + (inner_area.width - inline_align_width).max(0.0)
-                        }
-                        _ => inner_area.x,
-                    };
                     // 이 지점에서 일반 표와 부분 표의 배치가 달랐다. 일반 경로는 그림만 있는 글자처럼 취급 개체를
                     // 저장 LINE_SEG 슬롯에 대응시키지만, 이 대체 경로는 모든 그림을 첫 슬롯에 누적했다.
                     // 이 상태는 빈 텍스트 런의 대체 경로 안에서만 유지한다.
@@ -4115,6 +4106,18 @@ impl LayoutEngine {
                         .unwrap_or(0.0);
                     let mut empty_tac_seq_index = 0usize;
                     let mut empty_tac_current_line = 0usize;
+                    // 첫 줄도 일반 표와 같은 문단 여백과 들여쓰기를 쓴다.
+                    let first_line_left =
+                        inner_area.x + effective_margin_left_line(para_margin_left, para_indent, 0);
+                    let mut inline_x = match para_alignment {
+                        Alignment::Center | Alignment::Distribute => {
+                            inner_area.x + (inner_area.width - inline_align_width).max(0.0) / 2.0
+                        }
+                        Alignment::Right => {
+                            inner_area.x + (inner_area.width - inline_align_width).max(0.0)
+                        }
+                        _ => first_line_left,
+                    };
                     let first_tac_width = tac_line_widths
                         .first()
                         .copied()
@@ -4138,10 +4141,7 @@ impl LayoutEngine {
                                 .unwrap_or(inner_area.width);
                             inner_area.x + (right_edge - first_tac_width).max(0.0)
                         }
-                        _ => {
-                            inner_area.x
-                                + effective_margin_left_line(para_margin_left, para_indent, 0)
-                        }
+                        _ => first_line_left,
                     };
                     let picture_paragraph_origin =
                         super::table_inline_picture_origin::rendered_picture_paragraph_origin(
@@ -4155,6 +4155,8 @@ impl LayoutEngine {
                     // [#6122] 텍스트를 가진 문단의 인라인 TAC 개체 폴백은 저장 lineseg 를
                     // 보지 않고 x 만 누적해 왔다 — 폭 초과 개행을 위해 현재 줄과 그 줄의
                     // 흐름 y 를 함께 들고 간다.
+                    // 정렬과 여백으로 이동한 시작점은 이미 놓인 개체의 폭이 아니다.
+                    let mut inline_line_start = inline_x;
                     let mut inline_tac_line = 0usize;
                     let mut inline_tac_y = picture_paragraph_origin;
                     // 폭 초과로 줄을 내린 개체의 하단(#6122). 쪽 분할 칸의 단독 TAC
@@ -4366,7 +4368,7 @@ impl LayoutEngine {
                                         // 나갔다(#4370·#6101 과 같은 인라인 개체 폭 초과
                                         // 미개행 계열).
                                         let wrapped_to_next_line = inline_x
-                                            > inner_area.x + INLINE_WRAP_WIDTH_EPSILON_PX
+                                            > inline_line_start + INLINE_WRAP_WIDTH_EPSILON_PX
                                             && inline_x + clamped_w
                                                 > inner_area.x
                                                     + inner_area.width
@@ -4391,6 +4393,7 @@ impl LayoutEngine {
                                                 }
                                                 _ => inner_area.x + line_margin,
                                             };
+                                            inline_line_start = inline_x;
                                             let first_vpos = para
                                                 .line_segs
                                                 .first()
@@ -6264,7 +6267,46 @@ cell_y + pad_top + match cell.vertical_align {
                                                 })
                                                 .or(source_frame_height.filter(|_| {
                                                     !recursive_cut.start_cut.is_empty()
-                                                })),
+                                                }))
+                                                // [#10555] 쪽 나눔이 예약한 부모 원장의 남은 행 상자.
+                                                .or_else(|| {
+                                                    let (su, eu) = cut_units?;
+                                                    let accepted = self
+                                                        .nested_row_ledger_accepted(
+                                                            cell,
+                                                            table,
+                                                            styles,
+                                                            su,
+                                                            eu,
+                                                            cp_idx,
+                                                            nested_table,
+                                                            recursive_cut.start_row,
+                                                            &recursive_cut.start_cut,
+                                                        )?;
+                                                    // 한/글: 한 행의 높이는 max(선언, 내용) 이다. 남은 상자는
+                                                    // 선언에서 앞 쪽 수용분을 뺀 값과 남은 내용 중 큰 쪽이다.
+                                                    let declared = nested_table
+                                                        .cells
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            usize::from(c.row)
+                                                                == recursive_cut.start_row
+                                                                && c.row_span <= 1
+                                                        })
+                                                        .map(|c| {
+                                                            hwpunit_to_px(c.height as i32, self.dpi)
+                                                        })
+                                                        .fold(0.0, f64::max);
+                                                    Some((declared - accepted).max(
+                                                        self.row_cut_content_height(
+                                                            nested_table,
+                                                            recursive_cut.start_row,
+                                                            &recursive_cut.start_cut,
+                                                            &[],
+                                                            styles,
+                                                        ),
+                                                    ))
+                                                }),
                                             &[],
                                             &[],
                                             para_margin_left,
@@ -7565,14 +7607,19 @@ cell_y + pad_top + match cell.vertical_align {
             && start_cut.is_empty()
             && pre_emitted_host_height <= 0.0
             && (y_start - col_area.y).abs() <= 0.5
-            && host.paragraphs.get(host.para_index).is_some_and(|anchor| {
-                crate::renderer::float_placement::para_offset_consumed_by_page_break(
-                    anchor,
-                    table,
-                    col_area.height,
-                    self.dpi,
-                )
-            });
+            && (
+                // [#10555] 앵커 글줄을 앞 쪽에 먼저 내고(선방출) 표만 이 쪽 맨 위로 넘어왔으면
+                // 오프셋은 앞 쪽 앵커에서 이미 쓰였다(#9060 과 같은 한/글 규칙).
+                self.offset_spent_hosts.borrow().contains(&host.para_index)
+                    || host.paragraphs.get(host.para_index).is_some_and(|anchor| {
+                        crate::renderer::float_placement::para_offset_consumed_by_page_break(
+                            anchor,
+                            table,
+                            col_area.height,
+                            self.dpi,
+                        )
+                    })
+            );
         let effective_vertical_offset = if !is_continuation
             && !para_offset_consumed_by_page_break
             && !table.common.treat_as_char

@@ -309,7 +309,7 @@ fn hwpx_bomb_is_bounded_for_query_and_both_save_targets() {
 
     let mut source = ZipArchive::new(Cursor::new(attack.as_slice())).expect("공격 HWPX ZIP 열기");
     let mut original = source
-        .by_name_raw(bomb_path.as_bytes())
+        .get_raw_by_raw_name(bomb_path.as_bytes())
         .expect("폭탄 원본 엔트리");
     let (original_crc, original_size) = (original.crc32(), original.size());
     let mut original_raw = Vec::new();
@@ -356,7 +356,7 @@ fn hwpx_bomb_is_bounded_for_query_and_both_save_targets() {
     let mut saved_archive =
         ZipArchive::new(Cursor::new(saved_hwpx.into_bytes())).expect("저장 HWPX ZIP 열기");
     let mut written = saved_archive
-        .by_name_raw(bomb_path.as_bytes())
+        .get_raw_by_raw_name(bomb_path.as_bytes())
         .expect("폭탄 BinData 엔트리 보존");
     assert_eq!(
         (written.crc32(), written.size()),

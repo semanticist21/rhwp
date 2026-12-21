@@ -213,9 +213,9 @@ fn memo_author(field: &Field) -> String {
 }
 
 fn memo_date(field: &Field) -> Option<String> {
-    parameter_string(field, "CreateDateTime")
+    crate::model::memo_time::utc_date(&field.command)
+        .or_else(|| parameter_string(field, "CreateDateTime"))
         .or_else(|| parameter_string(field, "Date"))
-        .or_else(|| crate::model::memo_time::date(&field.command))
 }
 
 fn parameter_string(field: &Field, name: &str) -> Option<String> {
@@ -396,24 +396,25 @@ pub(crate) fn renumber_memos(paragraphs: &mut [Paragraph], mut next: u32) -> u32
     next
 }
 
-/// 넣는 쪽이 정한 메모 만든 때: Unix ms와 쓴 사람의 UTC 차(분).
+/// 넣는 쪽이 정한 메모 만든 때: HWP 명령의 UTC FILETIME(100ns, 1601년부터)과 쓴 사람의 UTC 차(분).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MemoTime {
-    unix_ms: i64,
+    filetime: u64,
     offset_minutes: Option<i32>,
 }
 
 impl MemoTime {
-    /// HWP 명령의 UTC FILETIME(100ns, 1601년부터).
     fn filetime(self) -> u64 {
-        (self.unix_ms + 11_644_473_600_000).max(0) as u64 * 10_000
+        self.filetime
     }
 
     /// 한컴 `CreateDateTime`: 쓴 사람의 지역 시각 뒤에 Z(한컴 12.30은 서울 00:33:20 UTC를
     /// `2026-11-05T09:33:20Z`로 썼다). UTC 차를 모르면 None.
     fn hancom_date_time(self) -> Option<String> {
         let offset = chrono::FixedOffset::east_opt(self.offset_minutes? * 60)?;
-        let time = chrono::DateTime::from_timestamp_millis(self.unix_ms)?;
+        let time = chrono::DateTime::from_timestamp_millis(
+            (self.filetime / 10_000) as i64 - 11_644_473_600_000,
+        )?;
         Some(
             time.with_timezone(&offset)
                 .format("%Y-%m-%dT%H:%M:%SZ")
@@ -441,7 +442,7 @@ fn parse_memo_time(value: &serde_json::Value) -> Result<Option<MemoTime>, MemoEr
         return Err(invalid());
     }
     Ok(Some(MemoTime {
-        unix_ms: ms as i64,
+        filetime: (ms as i64 + 11_644_473_600_000).max(0) as u64 * 10_000,
         offset_minutes: number("offset")?.map(|minutes| minutes.clamp(-1440.0, 1440.0) as i32),
     }))
 }
@@ -2083,6 +2084,7 @@ fn memo_json(
 }
 
 /// 문자열 본문과 선택한 범위·시각을 읽는다. 잘못된 좌표를 한 문단 범위로 줄이지 않는다.
+/// 시각은 `date`(RFC 3339, 그 순간만)나 `time`·`offset`(쓴 사람의 지역 시각까지)으로 받는다.
 fn parse_memo_input(json: &str) -> Result<MemoInput, MemoError> {
     let invalid = || MemoError::insert_failed("메모 입력은 {author,text} 문자열 객체여야 함");
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| invalid())?;
@@ -2105,10 +2107,20 @@ fn parse_memo_input(json: &str) -> Result<MemoInput, MemoError> {
         .map(|value| value.as_bool().ok_or_else(invalid))
         .transpose()?
         .unwrap_or(false);
+    let created = match object.get("date") {
+        None => parse_memo_time(&value)?,
+        Some(serde_json::Value::String(date)) => Some(MemoTime {
+            filetime: crate::model::memo_time::parse_rfc3339(date).ok_or_else(|| {
+                MemoError::insert_failed("메모 작성 시각은 유효한 RFC 3339 날짜여야 함")
+            })?,
+            offset_minutes: None,
+        }),
+        Some(_) => return Err(invalid()),
+    };
     Ok(MemoInput {
         author: member("author")?,
         text: member("text")?,
-        created: parse_memo_time(&value)?,
+        created,
         end_para_index,
         logical,
     })

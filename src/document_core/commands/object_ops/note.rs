@@ -430,10 +430,7 @@ impl DocumentCore {
                             if is_before {
                                 count += 1;
                             } else if is_same {
-                                let positions =
-                                    crate::document_core::helpers::find_control_text_positions(
-                                        para,
-                                    );
+                                let positions = para.control_edit_positions();
                                 let pos = positions.get(ci).copied().unwrap_or(usize::MAX);
                                 if pos <= char_offset {
                                     count += 1;
@@ -451,10 +448,7 @@ impl DocumentCore {
                         Control::Table(table)
                             if is_before
                                 || (is_same && {
-                                    let positions =
-                                        crate::document_core::helpers::find_control_text_positions(
-                                            para,
-                                        );
+                                    let positions = para.control_edit_positions();
                                     positions.get(ci).copied().unwrap_or(usize::MAX) <= char_offset
                                 }) =>
                         {
@@ -472,10 +466,7 @@ impl DocumentCore {
                         Control::Shape(shape)
                             if is_before
                                 || (is_same && {
-                                    let positions =
-                                        crate::document_core::helpers::find_control_text_positions(
-                                            para,
-                                        );
+                                    let positions = para.control_edit_positions();
                                     positions.get(ci).copied().unwrap_or(usize::MAX) <= char_offset
                                 }) =>
                         {

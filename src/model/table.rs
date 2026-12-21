@@ -3096,9 +3096,13 @@ impl Table {
             + target.padding.top.max(0) as u32
             + target.padding.bottom.max(0) as u32;
         let leading = one_line.saturating_mul(u32::from(n_rows).saturating_sub(1));
-        let sub_heights: Vec<HwpUnit> = if n_rows == 1 {
-            vec![target_height]
-        } else if !equal_row_height && leading < target_height {
+        let sub_heights: Vec<HwpUnit> = if equal_row_height {
+            let base_h = target_height / n_rows as u32;
+            let remainder_h = target_height - base_h * n_rows as u32;
+            (0..n_rows)
+                .map(|i| base_h + if i == 0 { remainder_h } else { 0 })
+                .collect()
+        } else if leading < target_height {
             (0..n_rows)
                 .map(|i| {
                     if i + 1 == n_rows {
@@ -3109,11 +3113,10 @@ impl Table {
                 })
                 .collect()
         } else {
-            let base_h = target_height / n_rows as u32;
-            let remainder_h = target_height - base_h * n_rows as u32;
-            (0..n_rows)
-                .map(|i| base_h + if i == 0 { remainder_h } else { 0 })
-                .collect()
+            // 앞 줄들에 글 한 줄씩 줄 높이가 모자라면 첫 줄이 높이를 모두 갖는다(#9867).
+            let mut heights = vec![0; usize::from(n_rows)];
+            heights[0] = target_height;
+            heights
         };
 
         // 서브셀의 col_span/row_span 분배 (grid_cols를 m_cols개에 분배)

@@ -406,11 +406,11 @@ fn a_pasted_hwpx_memo_is_written_with_its_new_number() {
             memo["paraIndex"].as_u64().unwrap() as usize,
         )
     };
-    let source_command = memo_fields(std::slice::from_ref(
+    let source_field = memo_fields(std::slice::from_ref(
         &core.document().sections[section].paragraphs[para],
-    ))[0]
-        .command
-        .clone();
+    ))[0];
+    let source_command = source_field.command.clone();
+    let source_date = string_param(source_field, "CreateDateTime");
     let para_len = core.document().sections[section].paragraphs[para]
         .text
         .chars()
@@ -453,8 +453,14 @@ fn a_pasted_hwpx_memo_is_written_with_its_new_number() {
     assert!(before[0]["date"].is_string());
     assert_eq!(
         string_param(pasted[0], "CreateDateTime").as_deref(),
-        before[0]["date"].as_str()
+        source_date.as_deref()
     );
+    let reloaded = DocumentCore::from_bytes(&written).unwrap();
+    let pasted_memo = memo_list(&reloaded)
+        .into_iter()
+        .find(|memo| memo["index"].as_u64() == Some(next))
+        .unwrap();
+    assert_eq!(pasted_memo["date"], before[0]["date"]);
     assert_eq!(string_param(pasted[0], "ID"), Some(format!("memo{next}")));
     assert_eq!(
         string_param(pasted[0], "Command").as_deref(),
@@ -655,7 +661,15 @@ fn the_memo_time_is_the_filetime_hancom_writes() {
     assert_eq!(named("Number").as_deref(), Some("1"));
     assert_eq!(named("MemoShapeIDRef").as_deref(), Some("65535"));
     let reopened = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-    assert_eq!(memo_list(&reopened)[0]["date"], "2026-11-05T09:33:20Z");
+    // 한컴식 지역 시각은 저장본의 CreateDateTime에 남고, 목록의 date는 devel #9404처럼 명령의
+    // FILETIME이 가리키는 UTC 순간이다.
+    let saved = memo_fields(std::slice::from_ref(first_para(&reopened)))[0].clone();
+    assert!(saved.parameters.items.iter().any(|item| matches!(
+        item,
+        Parameter::String { name: Some(key), value, .. }
+            if key == "CreateDateTime" && value == "2026-11-05T09:33:20Z"
+    )));
+    assert_eq!(memo_list(&reopened)[0]["date"], "2026-11-05T00:33:20.782Z");
     assert_eq!(
         memo_list(&reopened)[0]["time"].as_i64(),
         Some(1_793_838_800_782)

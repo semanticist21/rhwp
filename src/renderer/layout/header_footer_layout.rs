@@ -318,7 +318,7 @@ impl LayoutEngine {
         is_header: bool,
         list_attr: u32,
         band_height_hu: u32,
-    ) {
+    ) -> f64 {
         // 머리말·꼬리말의 문단 장식은 본문/부모 셀의 수집 큐와 다른 소유다.
         let parent_border_ranges = std::mem::take(&mut *self.para_border_ranges.borrow_mut());
         let parent_border_override = self.border_box_override.replace(None);
@@ -429,9 +429,21 @@ impl LayoutEngine {
             }
             + stored_mixed_footer_leading;
         let frame = self.header_footer_frame(area, is_header);
+        // 저장 줄이 차지하는 아래끝. 공백뿐인 줄은 그릴 글리프가 없어도 줄 상자를 가지므로
+        // 그린 개체의 bbox 만으로는 꼬리말 내용 높이를 알 수 없다(세로 정렬 기준).
+        let mut occupied_bottom = f64::MIN;
         for (i, para) in hf_paragraphs.iter().enumerate() {
             let paragraph_origin_y = y_offset;
             let hf_shape_section = usize::MAX;
+            if let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) {
+                occupied_bottom = occupied_bottom.max(
+                    paragraph_origin_y
+                        + hwpunit_to_px(
+                            last.vertical_pos - first.vertical_pos + last.line_height,
+                            self.dpi,
+                        ),
+                );
+            }
             // 테이블 컨트롤이 있으면 테이블 렌더링
             let has_table = para.controls.iter().any(|c| matches!(c, Control::Table(_)));
             let has_shape = para.controls.iter().any(|c| matches!(c, Control::Shape(_)));
@@ -589,7 +601,8 @@ impl LayoutEngine {
                         );
                     }
                 }
-                // 표 위치나 수가 달라져도 원문은 한 번 그린다. 표 위에 들어가는 글줄은 제자리에 둔다.
+                // 부동 표는 원래 문단의 글줄을 대체하지 않는다. 표 위치나 수가 달라져도 원문은 한 번
+                // 그리고, 표의 끝은 다음 문단의 진행에만 반영한다. 표 위에 들어가는 글줄은 제자리에 둔다.
                 if para_has_visible_text(para) || para.controls.iter().any(|control| match control {
                     Control::Picture(pic) => pic.common.treat_as_char,
                     Control::Shape(shape) => shape.common().treat_as_char,
@@ -1003,6 +1016,7 @@ impl LayoutEngine {
         *self.para_border_ranges.borrow_mut() = parent_border_ranges;
         self.border_box_override.set(parent_border_override);
         tree.inline_shape_positions = body_positions;
+        occupied_bottom
     }
 
     /// 머리말·꼬리말 문단 바로 안 떠 있는 도형·그림을 본문·셀 개체처럼 (z, 문단, 컨트롤) 차례로 그린다.

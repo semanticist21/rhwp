@@ -88,6 +88,53 @@ pub(super) fn equalize_answer(
     ))
 }
 
+/// 여러 행과 열을 모두 합친 표는 한컴 2×2 사례처럼 내부 격자를 없앤다(#9803).
+/// 한 방향의 병합 격자는 명시적 크기 없는 기존 splitTableCell 역연산에 쓰인다(#7536).
+/// 공개 Table::merge_cells/split_cell 모델 API의 기존 격자 계약도 유지한다.
+pub(super) fn collapse_fully_merged_grid(
+    table: &mut crate::model::table::Table,
+    (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
+) {
+    if table.cells.len() == 1
+        && table.row_count > 1
+        && table.col_count > 1
+        && start_row == 0
+        && start_col == 0
+        && end_row + 1 == table.row_count
+        && end_col + 1 == table.col_count
+    {
+        table.row_count = 1;
+        table.col_count = 1;
+        table.cells[0].row_span = 1;
+        table.cells[0].col_span = 1;
+        table
+            .zones
+            .retain(|zone| zone.start_row == 0 && zone.start_col == 0);
+        for zone in &mut table.zones {
+            zone.end_row = 0;
+            zone.end_col = 0;
+        }
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
+    }
+}
+
+/// 줄로 나눈 칸들(`col` 열, `row` 행부터)에 `drawn_row_split_heights` 의 줄 높이를 적는다.
+pub(super) fn apply_row_split_heights(
+    table: &mut crate::model::table::Table,
+    row: u16,
+    col: u16,
+    heights: &[u32],
+) {
+    for cell in &mut table.cells {
+        if cell.col == col && cell.row >= row && cell.row_span == 1 {
+            if let Some(height) = heights.get(usize::from(cell.row - row)) {
+                cell.height = *height;
+            }
+        }
+    }
+}
+
 /// 셀 크기 같게 맞추기에서 표를 그대로 둔 응답 — 기존 호출자가 읽는 크기와 제자리 `cellMap`을 함께 준다.
 pub(super) fn equalize_unchanged(table: &crate::model::table::Table) -> String {
     let same: Vec<usize> = (0..table.cells.len()).collect();
@@ -655,6 +702,10 @@ impl DocumentCore {
         end_row: u16,
         end_col: u16,
     ) -> Result<String, HwpError> {
+        // 합친 칸의 행 내용 높이가 달라진 만큼 표 높이와 뒤 문단 자리를 옮긴다(#9803, 줄 넣기와 같은 측정).
+        let path = [(control_idx, 0, 0)];
+        let measurer = self.table_content_measurer();
+        let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
         // PDF에서 가져온 표의 칸 테두리 그림도 합친 칸에 맞춰 다시 그린다.
         self.mutate_table_structure(
             section_idx,
@@ -664,10 +715,9 @@ impl DocumentCore {
                 start_row, start_col, end_row, end_col,
             ),
         )?;
-        let cell_count = self
-            .get_table_mut(section_idx, parent_para_idx, control_idx)?
-            .cells
-            .len();
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        collapse_fully_merged_grid(table, (start_row, start_col, end_row, end_col));
+        let cell_count = table.cells.len();
 
         // 주 셀 폭이 흡수된 셀들만큼 넓어졌으므로 문단들을 새 폭으로 재배치(line_segs
         // 재계산)한다. set_table_column_widths_native/resize_table_cells_native와 동일 규약
@@ -705,6 +755,7 @@ impl DocumentCore {
                 cell_idx,
             );
         }
+        self.settle_path_heights(section_idx, parent_para_idx, &path, &measurer, &before);
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -796,6 +847,26 @@ impl DocumentCore {
         equal_row_height: bool,
         mode: CellSplitMode,
     ) -> Result<String, HwpError> {
+        let path = [(control_idx, 0, 0)];
+        // 다른 칸 내용으로 커진 행은 칸의 선언 높이가 아니라 그려진 행 높이를 나눈다(#9803).
+        // 테두리를 그림으로 그린 표는 띠를 나눈 칸 상자에 맞춰 그리므로 칸 높이를 따로 고치지 않는다.
+        let split_heights = if self
+            .has_drawn_table_borders(section_idx, parent_para_idx, &path)
+            .unwrap_or(true)
+        {
+            None
+        } else {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, &path)?;
+            self.drawn_row_split_heights(table, row, col, n_rows, m_cols, equal_row_height)
+        };
+        // 줄이 늘면 행 내용 높이가 달라진 만큼 표 높이와 뒤 문단 자리를 옮긴다(줄 넣기와 같은 측정).
+        let settle = if n_rows > 1 {
+            let measurer = self.table_content_measurer();
+            let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
+            Some((measurer, before))
+        } else {
+            None
+        };
         if n_rows != 1 || m_cols != 1 {
             self.mutate_table_structure(
                 section_idx,
@@ -815,12 +886,16 @@ impl DocumentCore {
                 .split_cell_with_mode(row, col, n_rows, m_cols, equal_row_height, mode)
                 .map_err(HwpError::RenderError)?;
         }
-        let cell_count = self
-            .get_table_mut(section_idx, parent_para_idx, control_idx)?
-            .cells
-            .len();
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        if let Some(heights) = &split_heights {
+            apply_row_split_heights(table, row, col, heights);
+        }
+        let cell_count = table.cells.len();
 
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
+        if let Some((measurer, before)) = &settle {
+            self.settle_path_heights(section_idx, parent_para_idx, &path, measurer, before);
+        }
 
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_section(section_idx);
@@ -3797,6 +3872,54 @@ impl DocumentCore {
             .row_heights
             .first()
             .map_or(0, |&px| (px * 7200.0 / self.dpi).round().max(0.0) as i64)
+    }
+
+    /// 한 행의 실제 높이가 다른 칸 내용으로 커져 있을 때, 칸의 선언 높이만 나누면 새로 생긴 행의
+    /// 경계가 무너진다(#9803). 칸 하나를 줄로만 나눌 때 그려진 행 높이를 나눈 줄 높이를 준다.
+    /// 줄 높이를 같게 나누지 않으면 한컴 12.30처럼 앞 줄마다 그 칸의 내용 높이(글 한 줄)를 두고
+    /// 마지막 줄이 행의 남은 높이를 갖는다(높이 6000 셀을 세 줄로: 1282·1282·3436). 앞 줄들을 다
+    /// 둘 수 없으면 첫 줄만 내용 높이를 갖는다(#9867).
+    pub(super) fn drawn_row_split_heights(
+        &self,
+        table: &crate::model::table::Table,
+        row: u16,
+        col: u16,
+        n_rows: u16,
+        m_cols: u16,
+        equal_row_height: bool,
+    ) -> Option<Vec<u32>> {
+        if n_rows <= 1 || m_cols != 1 || table.cell_spacing != 0 {
+            return None;
+        }
+        let index = table
+            .cells
+            .iter()
+            .position(|cell| cell.row == row && cell.col == col && cell.row_span == 1)?;
+        let bounds = self.drawn_row_bounds(table, None);
+        let extent = *bounds.get(usize::from(row) + 1)? - *bounds.get(usize::from(row))?;
+        let floor = self.cell_content_floor(table, index);
+        if floor <= 0 || extent < floor {
+            return None;
+        }
+        let rows = i64::from(n_rows);
+        let first = if equal_row_height {
+            if extent <= i64::from(table.cells[index].height) || floor.checked_mul(rows)? > extent {
+                return None;
+            }
+            extent / rows
+        } else {
+            floor
+        };
+        let mut heights = vec![u32::try_from(first).ok()?; usize::from(n_rows)];
+        if !equal_row_height && floor.checked_mul(rows - 1)? > extent {
+            heights[1..].fill(0);
+        }
+        let allocated = heights[..heights.len() - 1]
+            .iter()
+            .map(|&value| i64::from(value))
+            .sum::<i64>();
+        *heights.last_mut()? = u32::try_from(extent - allocated).ok()?;
+        Some(heights)
     }
 
     /// 경계 옮기기의 계획: 닿은 칸과 실제로 옮길 양. 더 옮길 수 없으면 `None`이다.

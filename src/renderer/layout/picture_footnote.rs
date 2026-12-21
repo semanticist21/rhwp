@@ -18,7 +18,7 @@ use super::{footnote_separator_length_px, LayoutEngine, ParagraphVerticalSpacing
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::footnote::{FootnoteShape, NumberFormat};
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::shape::{
     Caption, CaptionDirection, CommonObjAttr, HorzAlign, TextWrap, VertAlign, VertRelTo,
 };
@@ -2358,6 +2358,7 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         fragment: Option<FootnoteFragment>,
         number_drawn: bool,
+        last_note_paragraph: bool,
         selected: std::ops::Range<usize>,
         relative_y: f64,
         area_width: f64,
@@ -2388,7 +2389,19 @@ impl LayoutEngine {
                 )
                 .max(0.0);
             }
-            if selected.end == composed.lines.len().max(1) {
+            let terminal_saved_note = last_note_paragraph
+                && fragment.is_none()
+                && self.profile.get().hwp5_stored_pagination_layout()
+                && !self.profile.get().session_edited()
+                && !para.stored_text_partition_is_dirty()
+                && para.controls.is_empty()
+                && !para.line_segs.is_empty()
+                && para.line_segs.len() == composed.lines.len()
+                && para
+                    .line_segs
+                    .iter()
+                    .all(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
+            if selected.end == composed.lines.len().max(1) && !terminal_saved_note {
                 spacing.after = style.map_or(0.0, |style| style.spacing_after).max(0.0);
             }
         }
@@ -2543,7 +2556,7 @@ impl LayoutEngine {
         let mut flat_line = 0usize;
         let mut number_drawn = false;
         let mut float_bottom = f64::MIN;
-        for para in paragraphs {
+        for (index, para) in paragraphs.iter().enumerate() {
             let composed = compose_footnote_paragraph(para, area_width, styles, self.dpi);
             let line_count = composed.lines.len().max(1);
             let para_start = flat_line;
@@ -2559,6 +2572,7 @@ impl LayoutEngine {
                 styles,
                 fragment,
                 number_drawn,
+                index + 1 == paragraphs.len(),
                 selected_start..selected_end,
                 total,
                 area_width,
@@ -2734,6 +2748,7 @@ impl LayoutEngine {
                     styles,
                     fn_ref.fragment,
                     number_drawn,
+                    p_idx + 1 == fn_paras.len(),
                     selected_start..selected_end,
                     y - fn_area.y,
                     fn_area.width,

@@ -1359,10 +1359,7 @@ impl DocumentCore {
                 &self.document.sections[section].paragraphs
             };
             let para = &list[para_idx];
-            let char_pos = find_control_text_positions(para)
-                .get(ci)
-                .copied()
-                .unwrap_or(0);
+            let char_pos = para.control_edit_positions().get(ci).copied().unwrap_or(0);
             let mut cell_path = path[..depth].to_vec();
             if let Some(last) = cell_path.last_mut() {
                 last.2 = para_idx;
@@ -1407,7 +1404,7 @@ impl DocumentCore {
         };
         // 한 문단에서 조건에 맞는 첫 컨트롤(앞으로 찾으면 마지막부터).
         let pick = |para: &Paragraph, accept: &dyn Fn(usize, usize) -> bool| {
-            let positions = find_control_text_positions(para);
+            let positions = para.control_edit_positions();
             let mut order: Vec<usize> = (0..para.controls.len()).collect();
             if !forward {
                 order.reverse();

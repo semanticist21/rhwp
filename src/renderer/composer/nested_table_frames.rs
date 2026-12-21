@@ -32,6 +32,7 @@ pub(super) fn leave_float_slots(paragraph: &mut Paragraph) {
         {
             *control = Control::Unknown(UnknownControl {
                 ctrl_id: crate::parser::tags::CTRL_GEN_SHAPE,
+                ..Default::default()
             });
         }
     }

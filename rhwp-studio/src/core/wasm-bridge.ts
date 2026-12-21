@@ -1885,6 +1885,17 @@ export class WasmBridge {
     } catch { return []; }
   }
 
+  /** 문단 내 컨트롤의 캐럿 논리 위치 배열 반환 */
+  getControlLogicalPositions(sec: number, para: number): number[] {
+    if (!this.doc) return [];
+    if (typeof this.doc.getControlLogicalPositions !== 'function') {
+      return this.getControlTextPositions(sec, para);
+    }
+    try {
+      return JSON.parse(this.doc.getControlLogicalPositions(sec, para));
+    } catch { return []; }
+  }
+
   /** 본문 텍스트 오프셋을 글자처럼 취급한 개체까지 한 칸씩 센 논리 오프셋으로 바꾼다. */
   textToLogicalOffset(sec: number, para: number, textOffset: number): number {
     if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
@@ -2619,6 +2630,24 @@ export class WasmBridge {
     return JSON.parse(
       (this.doc as any).resizeTableCellsByPath(sec, parentPara, pathJson, JSON.stringify(updates)),
     );
+  }
+
+  equalizeTableCellSizes(
+    sec: number, parentPara: number, controlIdx: number,
+    startRow: number, startCol: number, endRow: number, endCol: number,
+    axis: 'width' | 'height',
+  ): { ok: boolean; changed: boolean; rowCount: number; colCount: number; cellMap: number[] } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.doc.equalizeTableCellSizes(sec, parentPara, controlIdx, startRow, startCol, endRow, endCol, axis));
+  }
+
+  equalizeTableCellSizesByPath(
+    sec: number, parentPara: number, path: CellPathLike,
+    startRow: number, startCol: number, endRow: number, endCol: number,
+    axis: 'width' | 'height',
+  ): { ok: boolean; changed: boolean; rowCount: number; colCount: number; cellMap: number[] } {
+    if (!this.doc) throw new Error('문서가 로드되지 않았습니다');
+    return JSON.parse(this.doc.equalizeTableCellSizesByPath(sec, parentPara, JSON.stringify(path), startRow, startCol, endRow, endCol, axis));
   }
 
   /**
