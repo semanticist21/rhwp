@@ -3141,22 +3141,11 @@ impl DocumentCore {
             // cell_path 가 있으면 셀 안 paragraph 에서 control 을 조회, 없으면 outer
             // paragraph 에서 조회 (기존 본문 path).
             if let Some(section) = self.document.sections.get(si) {
+                // 셀·글상자 안 개체는 중첩까지 전체 경로로 그 문단을 찾는다.
                 let target_para = if cell_path.is_empty() {
                     section.paragraphs.get(pi)
                 } else {
-                    // cell_path 의 마지막 entry = picture/shape 가 있는 셀의 (table_ci,
-                    // cell_idx, cell_para_idx). 중첩 표는 본 분기에서 첫 외곽 표 하나만
-                    // resolve (셀 안 표 안 picture 는 후속 task).
-                    let last = cell_path.last().copied().unwrap_or((0, 0, 0));
-                    section
-                        .paragraphs
-                        .get(pi)
-                        .and_then(|p| p.controls.get(last.0))
-                        .and_then(|c| match c {
-                            Control::Table(t) => t.cells.get(last.1),
-                            _ => None,
-                        })
-                        .and_then(|cell| cell.paragraphs.get(last.2))
+                    self.resolve_paragraph_by_path(si, pi, cell_path).ok()
                 };
                 if let Some(para) = target_para {
                     if let Some(ctrl) = para.controls.get(ci) {
@@ -3219,6 +3208,36 @@ impl DocumentCore {
                                 // 그림 bbox 클릭을 커서 앞/뒤 offset으로 변환하지 않는다.
                                 continue;
                             }
+                            // 글 조각이 이 개체가 놓인 문단이나 그 안쪽에 있는지.
+                            let within = |r: &RunInfo| {
+                                r.section_index == si
+                                    && r.cell_context.as_ref().is_some_and(|ctx| {
+                                        ctx.parent_para_index == pi
+                                            && ctx.path.len() >= cell_path.len()
+                                            && ctx.path.iter().zip(cell_path).all(
+                                                |(e, &(control, cell, para))| {
+                                                    e.control_index == control
+                                                        && e.cell_index == cell
+                                                        && e.cell_para_index == para
+                                                },
+                                            )
+                                    })
+                            };
+                            // 개체 상자가 덮은 제 캡션 글은 메인 매칭이 그 글의 자리로 받는다.
+                            if runs.iter().any(|r| {
+                                within(r)
+                                    && r.cell_context.as_ref().is_some_and(|ctx| {
+                                        ctx.path
+                                            .get(cell_path.len())
+                                            .is_some_and(|e| e.control_index == ci)
+                                    })
+                                    && x >= r.bbox_x
+                                    && x <= r.bbox_x + r.bbox_w
+                                    && y >= r.bbox_y
+                                    && y <= r.bbox_y + r.bbox_h
+                            }) {
+                                break;
+                            }
                             let ctrl_positions =
                                 crate::document_core::helpers::find_logical_control_positions(para);
                             let char_offset = ctrl_positions.get(ci).copied().unwrap_or(0);
@@ -3233,9 +3252,19 @@ impl DocumentCore {
                                 .iter()
                                 .enumerate()
                                 .filter(|(_, r)| {
-                                    r.section_index == si
-                                        && r.paragraph_index == pi
-                                        && r.cell_context.is_none()
+                                    // offset은 개체가 놓인 문단의 자리이므로 그 문단의 글 조각만 쓴다.
+                                    match &r.cell_context {
+                                        None => {
+                                            cell_path.is_empty()
+                                                && r.section_index == si
+                                                && r.paragraph_index == pi
+                                        }
+                                        Some(ctx) => {
+                                            !cell_path.is_empty()
+                                                && ctx.path.len() == cell_path.len()
+                                                && within(r)
+                                        }
+                                    }
                                 })
                                 .min_by_key(|(_, r)| {
                                     if offset >= r.char_start
@@ -3249,27 +3278,42 @@ impl DocumentCore {
                             if let Some((idx, _)) = nearest {
                                 return Ok(run_hit(&runs[idx], offset));
                             }
-                            // TextRun이 없으면 기본 반환
-                            // [Task #1151 v4] cell_path 가 있으면 cellPath / innerControlIdx
-                            // 정보 추가 — studio 측 picture select / 그림 속성 대화상자가
-                            // cellPath 인식하여 셀 안 picture 를 정상 처리.
-                            let cell_path_str = if cell_path.is_empty() {
-                                String::new()
-                            } else {
-                                let entries: Vec<String> = cell_path
-                                    .iter()
-                                    .map(|(t, c, p)| format!("[{},{},{}]", t, c, p))
-                                    .collect();
-                                format!(
-                                    ",\"cellPath\":[{}],\"innerControlIdx\":{}",
-                                    entries.join(","),
-                                    ci
-                                )
-                            };
-                            return legacy(format!(
-                                "{{\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":{},\"cursorRect\":{{\"pageIndex\":{},\"x\":{:.1},\"y\":{:.1},\"height\":{:.1}}}{}}}",
-                                si, pi, offset, page_num, sx, sy, sh, cell_path_str
-                            ));
+                            // 글 조각이 없으면 개체 자리를 그 개체가 놓인 문단 주소로 돌려준다.
+                            let in_textbox = cell_path
+                                .first()
+                                .and_then(|&(control, cell, _)| {
+                                    match section.paragraphs.get(pi)?.controls.get(control)? {
+                                        Control::Shape(shape) => {
+                                            super::super::helpers::get_textbox_at(shape, cell)
+                                        }
+                                        _ => None,
+                                    }
+                                })
+                                .is_some();
+                            return Ok(PageHit::Text {
+                                section: si,
+                                paragraph: cell_path.last().map_or(pi, |&(_, _, para)| para),
+                                offset,
+                                context: (!cell_path.is_empty()).then(|| CellContext {
+                                    parent_para_index: pi,
+                                    path: cell_path
+                                        .iter()
+                                        .map(|&(control_index, cell_index, cell_para_index)| {
+                                            CellPathEntry {
+                                                control_index,
+                                                cell_index,
+                                                cell_para_index,
+                                                text_direction: 0,
+                                            }
+                                        })
+                                        .collect(),
+                                    in_textbox,
+                                }),
+                                is_textbox: in_textbox,
+                                x: sx,
+                                y: sy,
+                                height: sh,
+                            });
                         }
                     }
                 }
