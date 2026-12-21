@@ -28,7 +28,7 @@ enum Payload<'a> {
     BinData(&'a BinData),
     FaceName(&'a Font),
     BorderFill(&'a BorderFill),
-    CharShape(&'a crate::model::style::CharShape),
+    CharShape(&'a crate::model::style::CharShape, bool),
     TabDef(&'a TabDef),
     Numbering(&'a Numbering),
     Bullet(&'a Bullet),
@@ -45,7 +45,9 @@ impl super::byte_writer::BinaryProducer for Payload<'_> {
             Self::BinData(value) => write_serialize_bin_data(value, writer),
             Self::FaceName(value) => write_serialize_face_name(value, writer),
             Self::BorderFill(value) => write_serialize_border_fill(value, writer),
-            Self::CharShape(value) => super::char_shape::write_char_shape(value, writer),
+            Self::CharShape(value, legacy) => {
+                super::char_shape::write_char_shape(value, writer, *legacy)
+            }
             Self::TabDef(value) => write_serialize_tab_def(value, writer),
             Self::Numbering(value) => write_serialize_numbering(value, writer),
             Self::Bullet(value) => write_serialize_bullet(value, writer),
@@ -57,7 +59,7 @@ impl super::byte_writer::BinaryProducer for Payload<'_> {
 
 /// DocInfo + DocProperties를 레코드 바이너리 스트림으로 직렬화
 pub fn serialize_doc_info(doc_info: &DocInfo, doc_props: &DocProperties) -> Vec<u8> {
-    match try_serialize_doc_info(doc_info, doc_props, &crate::storage::Unbounded) {
+    match try_serialize_doc_info(doc_info, doc_props, None, &crate::storage::Unbounded) {
         Ok(bytes) => bytes,
         Err(never) => match never {},
     }
@@ -66,6 +68,7 @@ pub fn serialize_doc_info(doc_info: &DocInfo, doc_props: &DocProperties) -> Vec<
 pub(crate) fn try_serialize_doc_info<S: crate::storage::Storage>(
     doc_info: &DocInfo,
     doc_props: &DocProperties,
+    version: Option<&crate::model::document::HwpVersion>,
     storage: &S,
 ) -> Result<Vec<u8>, S::Error> {
     // 원본 스트림이 있고 변경되지 않았으면 그대로 반환 (완벽한 라운드트립).
@@ -180,10 +183,12 @@ pub(crate) fn try_serialize_doc_info<S: crate::storage::Storage>(
         )?;
     }
 
+    let legacy_strike_bit_one =
+        version.is_some_and(|v| (v.major, v.minor, v.build, v.revision) == (5, 0, 2, 4));
     for (i, cs) in doc_info.char_shapes.iter().enumerate() {
         let data = match sealed_raw(cs, &cs.raw_data, seals.map(|s| &s.char_shapes[..]), i) {
             Some(raw) => Cow::Borrowed(raw.as_slice()),
-            None => Cow::Owned(storage.binary(&Payload::CharShape(cs))?),
+            None => Cow::Owned(storage.binary(&Payload::CharShape(cs, legacy_strike_bit_one))?),
         };
         super::record_writer::try_append_record(
             &mut stream,
@@ -369,6 +374,8 @@ fn write_serialize_id_mappings<W: std::io::Write>(
     // 18개 u32 테이블을 쓴다. HWPX에서 DocInfo를 새로 구성할 때도 이
     // 길이를 맞춰 한컴의 DocInfo contract와 동일한 형태로 직렬화한다.
     // 끝 둘은 변경 추적 기록·검토자 개수다(한컴 2020 HWP 실측 229·4).
+    // 읽은 개수(devel `track_change_count`)가 아니라 실제로 쓰는 레코드를 센다. 변경 내용을 받아들이거나
+    // 새로 기록하면 레코드 수가 달라진다.
     let count = |tag| {
         doc_info
             .extra_records

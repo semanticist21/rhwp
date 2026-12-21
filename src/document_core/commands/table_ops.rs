@@ -3339,10 +3339,12 @@ impl DocumentCore {
         table: &mut crate::model::table::Table,
         updates: &[CellResizeUpdate],
         drawn_rows: &[u32],
+        object_height: Option<u32>,
     ) -> (Vec<(usize, usize)>, bool) {
         let original_width = table.common.width;
         let original_height = table.common.height;
-        let resizes_height = updates.iter().any(|u| u.height_delta != 0);
+        // 전체 표 높이를 지정한 편집(devel)은 행 여유분을 다시 세지 않는다.
+        let resizes_height = object_height.is_none() && updates.iter().any(|u| u.height_delta != 0);
         // 한 행 표는 `drawn_rows`가 내용 행 높이(`content_row_floors`)다. 표 높이가 그 행보다 큰 몫(표 크기로
         // 늘인 행)만 여유분으로 두고, 행은 내용 아래로 세지 않는다. 내용으로 자란 몫을 여유분으로 세면 저장
         // 셀 높이 위에 더해지고(새 표), 빼면 늘인 표가 저장 셀 높이로 무너진다.
@@ -3387,7 +3389,11 @@ impl DocumentCore {
             }
         }
         table.update_ctrl_dimensions();
-        if applied_height_delta == 0 {
+        if let Some(height) = object_height {
+            // 전체 표의 높이를 지정하면 이미 그 높이 안에서 행과 간격을 배분했다.
+            // 칸 경계 조절에 쓰는 이전 여유분을 다시 더하지 않는다.
+            table.sync_ctrl_height(height);
+        } else if applied_height_delta == 0 {
             // 이웃 셀의 크기로 보상한 편집은 표 외곽 높이를 보존한다.
             // 최소 셀 크기에 걸릴 수 있으므로 실제 적용한 변화량을 합한다.
             table.sync_ctrl_height(original_height);
@@ -3522,7 +3528,7 @@ impl DocumentCore {
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         // 최상위 표의 측정값을 같은 셀 번호의 중첩 표에 적용하지 않는다.
         let (reflow_cells, inline_height_changed) =
-            Self::apply_cell_resize_updates(table, &updates, &[]);
+            Self::apply_cell_resize_updates(table, &updates, &[], None);
         if inline_height_changed {
             self.invalidate_resized_table_host(
                 section_idx,
@@ -3572,7 +3578,7 @@ impl DocumentCore {
         parent_para_idx: usize,
         control_idx: usize,
         json: &str,
-        unchanged_single_row_height: Option<u32>,
+        object_height: Option<u32>,
     ) -> Result<String, HwpError> {
         let (updates, force_local_resize) = Self::parse_cell_resize_updates(json)?;
 
@@ -3584,7 +3590,8 @@ impl DocumentCore {
             return Err(HwpError::RenderError(LOCAL_RESIZE_UNSUPPORTED.to_string()));
         }
 
-        let drawn_rows = if !updates.iter().any(|u| u.height_delta != 0) {
+        let drawn_rows = if object_height.is_some() || !updates.iter().any(|u| u.height_delta != 0)
+        {
             Vec::new()
         } else if self
             .get_table_mut(section_idx, parent_para_idx, control_idx)?
@@ -3600,14 +3607,8 @@ impl DocumentCore {
             .insert((section_idx, parent_para_idx, control_idx));
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let prior_height = table.common.height;
-        let (reflow_cells, _) = Self::apply_cell_resize_updates(table, &updates, &drawn_rows);
-        if let Some(height) = unchanged_single_row_height {
-            // A fixed single row can already have the requested height while
-            // the declared table extent still carries an older, taller size.
-            debug_assert_eq!(table.row_count, 1);
-            debug_assert!(updates.iter().all(|update| update.height_delta == 0));
-            table.sync_ctrl_height(height);
-        }
+        let (reflow_cells, _) =
+            Self::apply_cell_resize_updates(table, &updates, &drawn_rows, object_height);
         let resized = prior_height != table.common.height;
         if resized {
             self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
@@ -4038,7 +4039,7 @@ impl DocumentCore {
                             height_delta: 0,
                         })
                         .collect();
-                    reflow = Self::apply_cell_resize_updates(table, &updates, &[]).0;
+                    reflow = Self::apply_cell_resize_updates(table, &updates, &[], None).0;
                     let cells = table.cells.len();
                     (0..cells).collect()
                 }
