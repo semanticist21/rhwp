@@ -683,7 +683,7 @@ impl DocumentCore {
         )
     }
 
-    /// 표로 옮기는 범위. 셀은 글자 자리로 문단을 복사하고, 본문과 머리말·꼬리말은 논리 캐럿을 쓴다.
+    /// 표로 옮기는 범위. 셀은 글자 자리로 문단을 복사하고, 본문과 머리말·꼬리말, 각주·미주는 논리 캐럿을 쓴다.
     pub fn copy_selection_for_table_native(
         &mut self,
         place: &crate::document_core::queries::BookmarkPlace,
@@ -695,6 +695,9 @@ impl DocumentCore {
         if !cell && place.header_footer.is_none() {
             return self.copy_logical_range(place.section, place.para, start, last, end, true);
         }
+        // 주석 글의 캐럿은 머리말처럼 글자처럼 취급한 개체를 한 칸씩 센다. 글자 자리로 받으면 수식 한
+        // 칸만큼 범위가 문단을 넘는다.
+        let cell = cell && !matches!(self.area_at_place(place)?, "footnote" | "endnote");
         let (list, first) = self.paragraphs_at_place(place)?;
         let range_error = || HwpError::RenderError("표로 옮길 범위가 올바르지 않습니다".into());
         if first > last || last >= list.len() || (first == last && start > end) {

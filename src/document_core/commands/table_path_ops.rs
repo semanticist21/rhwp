@@ -1839,12 +1839,13 @@ impl DocumentCore {
                 "지정된 컨트롤이 표가 아닙니다".into(),
             ));
         }
-        // 표를 꺼낸 뒤 그 자리에서 나눈다. 앞이 표 앞 글, 뒤가 표 뒤 글이다.
+        // 표를 꺼낸 뒤 그 자리에서 나눈다. 앞이 표 앞 글, 뒤가 표 뒤 글이다. 표를 끼울 때처럼 나눠야
+        // 표 뒤 글의 책갈피가 그 글을 따라간다(보통 나누기는 책갈피를 앞 문단에 남긴다).
         let at = para.logical_control_positions()[control_idx];
         let Control::Table(table) = para.remove_control(control_idx) else {
             unreachable!("표 컨트롤 위치 확인됨")
         };
-        let tail = para.split_at(at);
+        let tail = para.split_for_table(at);
         let mut head = std::mem::take(para);
         let row_count = table.row_count;
         let mut cells = table.cells;

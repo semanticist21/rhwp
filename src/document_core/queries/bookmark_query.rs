@@ -1326,6 +1326,12 @@ impl DocumentCore {
         Ok((paragraphs, index))
     }
 
+    /// 주소 문단을 담은 가장 안쪽 영역의 이름(`footnote`·`table`·`textBox` 등). 본문은 빈 문자열이다.
+    pub(crate) fn area_at_place(&self, place: &BookmarkPlace) -> Result<&'static str, HwpError> {
+        let (_, _, _, lists) = self.place_lists(place)?;
+        Ok(lists.last().map_or("", |(_, area)| *area))
+    }
+
     /// `findNearestControlAt`: 주소 문단(`getBookmarks`의 `place` 꼴)의 글자 자리에서 앞(`forward`면 뒤)으로
     /// 가장 가까운 표·그림·도형·수식·필드·책갈피를 찾는다.
     ///
