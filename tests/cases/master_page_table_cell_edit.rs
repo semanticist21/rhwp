@@ -149,6 +149,35 @@ fn master_page_table_cell_takes_caret_typing_and_paragraph_edits() {
 }
 
 #[test]
+fn page_number_in_the_same_slot_as_a_floating_shape_keeps_its_format() {
+    let (mut doc, path) = master_with_table();
+    let core: &mut DocumentCore = &mut doc;
+    core.insert_text_in_cell_by_path(0, ROOT, &path, 0, "앞뒤")
+        .unwrap();
+    core.create_shape_control_by_path_native(
+        0,
+        ROOT,
+        &path,
+        0,
+        (1350, 1350),
+        (2500, 550),
+        false,
+        "InFrontOfText",
+        "textbox",
+        (false, false),
+        &[],
+        None,
+    )
+    .unwrap();
+    core.insert_page_number_by_path_native(0, ROOT, &path, 0, 1)
+        .unwrap();
+    let paras = cell_paragraphs(core, &path);
+    assert!(
+        matches!(paras[0].controls.as_slice(), [Control::Shape(_), Control::AutoNumber(n)] if n.format == 1)
+    );
+}
+
+#[test]
 fn master_page_table_cell_takes_styles_compose_codes_pictures_and_sorting() {
     let (mut doc, path) = master_with_table();
     let core: &mut DocumentCore = &mut doc;

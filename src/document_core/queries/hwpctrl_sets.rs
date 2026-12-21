@@ -2311,13 +2311,7 @@ impl DocumentCore {
             )));
         }
         let para = self.get_cell_paragraph_mut_by_path(sec, parent_para_idx, path)?;
-        let char_idx = char_idx.min(para.text.chars().count());
-        let index = para
-            .control_text_positions()
-            .iter()
-            .filter(|position| **position < char_idx)
-            .count();
-        insert_auto_number_in_para(para, char_idx, AutoNumberType::Page);
+        let index = insert_auto_number_in_para(para, char_idx, AutoNumberType::Page);
         if let Some(Control::AutoNumber(number)) = para.controls.get_mut(index) {
             number.format = number_format;
         }
@@ -2828,15 +2822,15 @@ pub(crate) fn insert_auto_number_in_para(
     if para.field_ranges.is_empty() {
         para.insert_text_at(char_idx, " ");
     } else {
-        // 필드가 있는 문단은 글 입력처럼 필드 경계(END·BEGIN 슬롯)의 소속을 지켜 자리표를 넣고,
-        // 번호는 원시 스트림에서 자리표 앞에 놓인 컨트롤 수 자리에 둔다. 범위만 늘고 슬롯이 어긋나면
-        // 저장본에 빈칸이 하나 더 생긴다.
+        // 필드 경계(END·BEGIN 슬롯)의 소속을 지켜 자리표를 넣는다.
         para.replace_text_keeping_slots(char_idx, 0, " ", None, false);
-        if let Ok(gaps) = crate::document_core::queries::field_query::raw_slot_gaps(para) {
-            control_index = crate::document_core::queries::field_query::control_index_at_gap_end(
-                para, &gaps, char_idx,
-            );
-        }
+    }
+    // 같은 글자 자리에서도 구역·단 정의와 떠 있는 도형은 새 글자 앞에 남는다.
+    // 번호도 그 자리표 바로 앞까지의 실제 슬롯을 세어 넣어야 뒷개체가 밀리지 않는다.
+    if let Ok(gaps) = crate::document_core::queries::field_query::raw_slot_gaps(para) {
+        control_index = crate::document_core::queries::field_query::control_index_at_gap_end(
+            para, &gaps, char_idx,
+        );
     }
     if let Some(&next) = para.char_offsets.get(char_idx + 1) {
         for offset in &mut para.char_offsets[char_idx + 1..] {
@@ -3017,6 +3011,56 @@ mod tests {
         let core = DocumentCore::new_empty();
         assert_eq!(core.para_shape_set_json(ROOT_LIST_ID, 99), "{}");
         assert_eq!(core.char_shape_set_json(ROOT_LIST_ID, 99, 0), "{}");
+    }
+
+    #[test]
+    fn auto_number_at_start_stays_after_the_floating_anchor_and_before_the_note() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞뒤").unwrap();
+        core.create_shape_control_native(
+            0,
+            0,
+            0,
+            1500,
+            1300,
+            17000,
+            6000,
+            false,
+            "InFrontOfText",
+            "textbox",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+        core.insert_footnote_native(0, 0, 1).unwrap();
+        core.insert_auto_number_at(0, 0, 0, AutoNumberType::Page)
+            .unwrap();
+
+        let check = |doc: &DocumentCore| {
+            let para = &doc.document().sections[0].paragraphs[0];
+            assert_eq!(para.text, " 앞뒤");
+            let marks: Vec<_> = para
+                .controls
+                .iter()
+                .zip(para.control_text_positions())
+                .filter_map(|(ctrl, pos)| match ctrl {
+                    Control::Shape(_) => Some(("도형", pos)),
+                    Control::AutoNumber(_) => Some(("번호", pos)),
+                    Control::Footnote(_) => Some(("각주", pos)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(marks, [("도형", 0), ("번호", 0), ("각주", 2)]);
+        };
+        check(&core);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
     }
 
     fn auto_number_insertion_publishes_the_new_wrap_before_render_and_save() {
