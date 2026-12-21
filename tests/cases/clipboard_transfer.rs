@@ -333,3 +333,65 @@ fn a_header_after_a_table_in_an_empty_paragraph_moves_with_the_paragraph() {
     to.paste_internal_native(0, 0, 1).unwrap();
     assert_eq!(headers(to.document()), 1);
 }
+
+/// 조각 문서에는 빈 문서의 바탕글과 원본 바탕글이 함께 들어 있다. 스타일 사본을 고르면 쓰는 바탕글이 사본(1)이 된다.
+#[test]
+fn a_fragment_imported_as_a_style_copy_takes_the_first_copy_number() {
+    let mut from = blank("가나");
+    assert!(from.update_style_shapes(0, r#"{"fontSize":1600}"#, "{}"));
+    from.copy_selection_native(0, 0, 0, 0, 2).unwrap();
+    let fragment = from.export_clipboard_native().unwrap();
+    let source = HwpDocument::from_bytes(&fragment).unwrap();
+    let mut to = HwpDocument::create_empty();
+    to.create_blank_document_native().unwrap();
+    let count = to.document().doc_info.styles.len();
+    let base = to.document().doc_info.styles[0].local_name.clone();
+    let json =
+        format!(r#"{{"keepChar":false,"keepPara":false,"copy":true,"initialStyleCount":{count}}}"#);
+    to.import_clipboard_with_styles_native(source.document(), Some(&json))
+        .unwrap();
+    // 붙이기는 첫 문단을 캐럿 문단에 이으므로 문단이 아니라 들인 스타일 목록을 본다.
+    let names: Vec<_> = to.document().doc_info.styles[count..]
+        .iter()
+        .map(|style| style.local_name.clone())
+        .collect();
+    assert!(names.contains(&format!("{base} 사본(1)")), "{names:?}");
+    assert!(!names.contains(&format!("{base} 사본(2)")), "{names:?}");
+}
+
+/// 구역마다 따로 들인 조각이 같은 영문 별칭의 스타일을 사본으로 들이면, 앞 조각의 사본과 별칭이 겹치지 않게
+/// 다음 번호를 쓴다.
+#[test]
+fn style_copies_from_separate_fragments_take_distinct_aliases() {
+    let mut to = HwpDocument::create_empty();
+    to.create_blank_document_native().unwrap();
+    to.create_style(r#"{"name":"표 설명","englishName":"Report","type":0,"nextStyleId":0}"#);
+    to.create_style(r#"{"name":"보고서 제목","englishName":"Heading","type":0,"nextStyleId":0}"#);
+    let count = to.document().doc_info.styles.len();
+    let json =
+        format!(r#"{{"keepChar":false,"keepPara":false,"copy":true,"initialStyleCount":{count}}}"#);
+    for name in ["보고서 제목", "표 설명"] {
+        let mut from = blank("가");
+        let id = from.create_style(&format!(
+            r#"{{"name":"{name}","englishName":"Report","type":0,"nextStyleId":0}}"#
+        ));
+        from.apply_style_native(0, 0, id as usize).unwrap();
+        from.copy_selection_native(0, 0, 0, 0, 1).unwrap();
+        let fragment = from.export_clipboard_native().unwrap();
+        let source = HwpDocument::from_bytes(&fragment).unwrap();
+        to.import_clipboard_with_styles_native(source.document(), Some(&json))
+            .unwrap();
+    }
+    let names: Vec<_> = to.document().doc_info.styles[count..]
+        .iter()
+        .map(|style| (style.local_name.as_str(), style.english_name.as_str()))
+        .collect();
+    assert!(
+        names.contains(&("보고서 제목 사본(1)", "Report 사본(1)")),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&("표 설명 사본(2)", "Report 사본(2)")),
+        "{names:?}"
+    );
+}

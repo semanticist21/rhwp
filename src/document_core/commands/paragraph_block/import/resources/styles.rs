@@ -13,14 +13,28 @@ fn same_name(a: &Style, b: &Style) -> bool {
 }
 
 // 구역마다 따로 가져와도 같은 원본 스타일에는 같은 사본 이름을 쓴다.
+// 붙이기 조각처럼 원본에 이름까지 같은 스타일이 둘 있으면 쓰지 않는 쪽은 사본 번호를 차지하지 않는다.
+// 앞 조각이 이미 더한 사본(added)과는 이름이 모두 같을 때만 같은 사본으로 보고, 별칭만 겹치면 다음 번호를 쓴다.
 fn copy_names(
     source: &[Style],
     initial: &[Style],
+    added: &[Style],
+    reachable: &BTreeSet<Resource>,
     meter: &mut Meter,
 ) -> Result<BTreeMap<usize, Style>, HwpError> {
     let mut copies = BTreeMap::new();
     for (id, style) in source.iter().take(usize::from(u8::MAX) + 1).enumerate() {
         if !initial.iter().any(|other| same_name(other, style)) {
+            continue;
+        }
+        let unused = u8::try_from(id).is_ok_and(|id| !reachable.contains(&Resource::Style(id)));
+        let twin = source.iter().enumerate().any(|(other_id, other)| {
+            other_id != id
+                && other.style_type == style.style_type
+                && other.local_name == style.local_name
+                && other.english_name == style.english_name
+        });
+        if unused && twin {
             continue;
         }
         let name = |base: &str, index| {
@@ -39,12 +53,17 @@ fn copy_names(
                 english_name: name(&style.english_name, index),
                 ..Style::default()
             };
-            if !initial
+            let taken = initial
                 .iter()
                 .chain(source)
                 .chain(copies.values())
                 .any(|other| same_name(other, &renamed))
-            {
+                || added.iter().any(|other| {
+                    same_name(other, &renamed)
+                        && (other.local_name != renamed.local_name
+                            || other.english_name != renamed.english_name)
+                });
+            if !taken {
                 copies.insert(id, renamed);
                 break;
             }
@@ -62,12 +81,14 @@ pub(super) fn prepare(
     meter: &mut Meter,
     policy: Option<super::super::InsertStyles>,
 ) -> Result<(), HwpError> {
+    let initial_count = policy.map_or(0, |p| p.initial_style_count);
     let initial = target
         .styles
-        .get(..policy.map_or(0, |p| p.initial_style_count))
+        .get(..initial_count)
         .ok_or_else(|| invalid("invalid initial style count"))?;
     let mut copies = if policy.is_some_and(|p| p.copy) {
-        copy_names(&source.styles, initial, meter)?
+        let added = &target.styles[initial_count..];
+        copy_names(&source.styles, initial, added, reachable, meter)?
     } else {
         BTreeMap::new()
     };
