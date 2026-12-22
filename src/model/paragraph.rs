@@ -3150,10 +3150,31 @@ impl Paragraph {
         self.source_terminal_inline_shape_line = None;
         self.layout_float_band = false;
         let control_positions = self.split_logical_control_positions();
-        let stream_positions = stream.map(|_| self.control_utf16_positions());
+        // 빈 필드의 시작 표지는 끝 표지 앞이다. 저장기가 내는 자리로 읽어야 그 사이에서 나눌 수 있다.
+        let stream_positions = stream.map(|_| {
+            crate::serializer::body_text::control_stream_slots(self)
+                .into_iter()
+                .zip(self.control_utf16_positions())
+                .map(|(slot, raw)| slot.map_or(raw, |(at, _)| at))
+                .collect::<Vec<u32>>()
+        });
         let split_pos = match stream {
             Some(pos) => self.char_offsets.partition_point(|&at| at < pos),
             None => self.split_text_pos_for_logical_offset(char_offset, &control_positions),
+        };
+        // 저장 축에서 나눌 때, 나누는 글자 자리에서 닫히는 필드의 끝 표지가 그 자리 뒤에 있으면 새 문단으로 간다.
+        // 글자 번호만으로는 끝 표지의 앞뒤를 가릴 수 없다. 번호는 필드 범위 다음에 고아 끝 순서다.
+        let stream_ends = stream.map(|pos| {
+            crate::serializer::body_text::field_stream_ends(self)
+                .into_iter()
+                .map(|end| end.is_some_and(|at| at >= pos))
+                .collect::<Vec<bool>>()
+        });
+        let ends_after_split = |index: usize, char_idx: usize| {
+            char_idx == split_pos
+                && stream_ends
+                    .as_ref()
+                    .is_some_and(|ends| ends.get(index).copied().unwrap_or(false))
         };
         let nb_spaces = self.materialized_nb_space_controls();
         let new_nb_spaces = nb_spaces
@@ -3550,8 +3571,15 @@ impl Paragraph {
         let mut cut_field_ends: Vec<usize> = Vec::new();
         // 다른 문단의 필드를 닫는 고아 끝 가운데 나눈 자리 뒤의 것은 새 문단으로 간다.
         let mut new_orphan_ends: Vec<OrphanFieldEnd> = Vec::new();
-        for end in std::mem::take(&mut self.orphan_field_ends) {
-            if end.char_idx > split_pos || moves_orphan_end(self, &end) {
+        let ranges = self.field_ranges.len();
+        for (index, end) in std::mem::take(&mut self.orphan_field_ends)
+            .into_iter()
+            .enumerate()
+        {
+            if end.char_idx > split_pos
+                || moves_orphan_end(self, &end)
+                || ends_after_split(ranges + index, end.char_idx)
+            {
                 new_orphan_ends.push(OrphanFieldEnd {
                     char_idx: end.char_idx - split_pos,
                     control_count: moves
@@ -3565,7 +3593,10 @@ impl Paragraph {
                 self.orphan_field_ends.push(end);
             }
         }
-        for fr in &self.field_ranges {
+        for (index, fr) in self.field_ranges.iter().enumerate() {
+            // 두 문단에 걸칠 수 없는 필드(하이퍼링크 등)는 예전처럼 앞 문단에서 닫는다.
+            let ends_after = ends_after_split(index, fr.end_char_idx)
+                && self.spanning_field_id(fr.control_idx).is_some();
             if empty_blocks.contains(&fr.control_idx) {
                 if let Some((field_id, ctrl_id)) = self.spanning_field_id(fr.control_idx) {
                     new_orphan_ends.push(OrphanFieldEnd {
@@ -3588,7 +3619,7 @@ impl Paragraph {
                     end_field_id: fr.end_field_id,
                     inner_slot_count: fr.inner_slot_count,
                 });
-            } else if fr.end_char_idx <= split_pos && !moves_range_end(self, fr) {
+            } else if fr.end_char_idx <= split_pos && !moves_range_end(self, fr) && !ends_after {
                 // 완전히 원래 문단 쪽
                 kept_field_ranges.push(fr.clone());
             } else if let Some((field_id, ctrl_id)) = self
@@ -3598,6 +3629,7 @@ impl Paragraph {
                 .filter(|_| {
                     self.spans_outside_caret(fr.control_idx)
                         || (!fragment && fr.end_char_idx > split_pos)
+                        || ends_after
                 })
             {
                 // 블록 책갈피·계산식·메모와 채운 누름틀은 한컴처럼 두 문단에 걸친다. 시작은 이 문단에 남고 끝 표지는

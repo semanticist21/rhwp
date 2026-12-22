@@ -54,16 +54,11 @@ fn length(p: &Paragraph) -> u32 {
     p.stream_len()
 }
 
-/// 저장 축의 정확한 자리에서 나눈다. 필드나 다른 영역을 가르거나 자리가 어긋나면 거절한다.
+/// 저장 축의 정확한 자리에서 나눈다. 영역 태그를 가르거나 자리가 어긋나면 거절한다.
+/// 필드 안에서 나눈 두 쪽은 다시 이으면 필드가 되살아난다. 한쪽을 떼어 내는 쪽은 [`cut_span`]이 가린다.
 fn split_exact(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
     let total = length(p);
-    let index = p.char_offsets.partition_point(|&at| at < pos);
-    if pos > total
-        || p.range_tags.iter().any(|r| r.start < pos && pos < r.end)
-        || p.field_ranges
-            .iter()
-            .any(|f| f.start_char_idx < index && index < f.end_char_idx)
-    {
+    if pos > total || p.range_tags.iter().any(|r| r.start < pos && pos < r.end) {
         return Err(unsupported());
     }
     let right = p.split_at_stream(pos);
@@ -126,17 +121,6 @@ fn unfold(
     Ok(())
 }
 
-/// `[from, to)`를 떼어 낸다.
-fn cut(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError> {
-    let right = split_exact(p, to)?;
-    let middle = split_exact(p, from)?;
-    p.merge_from(&right);
-    if length(p) != from + length(&right) {
-        return Err(unsupported());
-    }
-    Ok(middle)
-}
-
 /// 남은 숨김 표지대로 글을 다시 조각에 담는다.
 fn fold(
     p: &mut Paragraph,
@@ -186,7 +170,7 @@ fn fold(
             open.remove(at);
             if open.is_empty() {
                 let mut body = if pos > start {
-                    cut(p, start, pos)?
+                    cut_span(p, start, pos)?
                 } else {
                     let mut empty = Paragraph::new_empty_like(p);
                     empty.char_shapes = vec![crate::model::paragraph::CharShapeRef {
@@ -585,7 +569,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
         if from < to
-            && cut(p, from, to)?
+            && cut_span(p, from, to)?
                 .controls
                 .iter()
                 .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))

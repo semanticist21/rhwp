@@ -214,6 +214,128 @@ fn span_is_reviewable(
     })
 }
 
+/// 짝을 잃은 필드 조각 수: 앞 문단에서 시작한 필드의 끝과 이 문단에서 끝나지 않는 필드의 시작.
+fn loose_field_parts(p: &Paragraph) -> usize {
+    p.orphan_field_ends.len()
+        + p.controls
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| {
+                matches!(c, Control::Field(_))
+                    && !p.field_ranges.iter().any(|r| r.control_idx == *i)
+            })
+            .count()
+}
+
+/// 저장 축의 `[from, to)`를 떼어 낸다. 안에 든 개체와 통째로 든 필드는 조각을 따라간다.
+/// 필드의 한쪽 경계만 떼면 남은 글과 조각 어느 쪽도 그 필드를 닫지 못하므로 거절한다.
+fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError> {
+    let total = p.stream_len();
+    let loose = loose_field_parts(p);
+    if from > to
+        || to > total
+        || p.range_tags
+            .iter()
+            .any(|r| (r.start < from && from < r.end) || (r.start < to && to < r.end))
+    {
+        return Err(unsupported());
+    }
+    let right = p.split_at_stream(to);
+    let middle = p.split_at_stream(from);
+    p.merge_from(&right);
+    if p.stream_len() != total - (to - from)
+        || middle.stream_len() != to - from
+        || loose_field_parts(p) != loose
+        || loose_field_parts(&middle) != 0
+    {
+        return Err(unsupported());
+    }
+    Ok(middle)
+}
+
+/// 글자 `[start, end)`가 저장 축에서 차지하는 범위. 글자 사이에 든 개체와 필드 표지는 범위에 든다.
+/// 양 끝에 맞붙은 개체(각주 번호 등)는 캐럿이 그 개체 바깥쪽에 있을 때만 든다
+/// (`sides`: 시작·끝 캐럿이 같은 글자 자리의 개체 뒤인가). 필드 시작·끝 표지는 맞붙어도 범위 밖이다.
+fn stream_span(
+    p: &Paragraph,
+    start: usize,
+    end: usize,
+    sides: [Option<bool>; 2],
+) -> Option<(u32, u32)> {
+    let slots: Vec<u32> = crate::serializer::body_text::control_stream_slots(p)
+        .into_iter()
+        .zip(&p.controls)
+        .filter(|(_, c)| c.is_logical_inline())
+        .filter_map(|(slot, _)| slot.map(|(at, _)| at))
+        .collect();
+    let width = crate::model::control::CTRL_CHAR_CODE_UNITS;
+    let char_end = |index: usize| {
+        Some(p.char_offsets.get(index)? + Paragraph::char_stream_len(p.text.chars().nth(index)?))
+    };
+    if start == end {
+        // 글자 없이 같은 자리의 개체만 고른 범위. 그 자리의 개체가 이어져 있어야 한다.
+        if sides != [Some(false), Some(true)] {
+            return None;
+        }
+        let gap = start.checked_sub(1).map_or(Some(0), char_end)?;
+        let next = p.char_offsets.get(start).copied();
+        let here = slots
+            .iter()
+            .filter(|at| gap <= **at && next.is_none_or(|next| **at < next));
+        let (from, to) = (*here.clone().min()?, *here.clone().max()? + width);
+        return (to - from == here.count() as u32 * width).then_some((from, to));
+    }
+    let mut from = *p.char_offsets.get(start)?;
+    let mut to = char_end(end - 1)?;
+    if sides[0] == Some(false) {
+        while let Some(at) = slots.iter().find(|at| **at + width == from) {
+            from = *at;
+        }
+    }
+    if sides[1] == Some(true) {
+        while slots.contains(&to) {
+            to += width;
+        }
+    }
+    Some((from, to))
+}
+
+/// 보이는 글을 덮은 채 열려 있는 삭제 범위가 있는가. 삭제한 글은 숨은 조각에 있어 보이는 글을 덮지 않는다.
+fn open_deletion(items: &[TrackedAt]) -> bool {
+    let mut open = Vec::new();
+    for item in items {
+        match item.item {
+            TrackedItem::Begin {
+                kind: tc::DELETE,
+                change,
+                mark,
+            } => open.push((change, mark)),
+            TrackedItem::End {
+                kind: tc::DELETE,
+                change,
+                mark,
+                ..
+            } => {
+                if let Some(at) = open.iter().rposition(|key| *key == (change, mark)) {
+                    open.remove(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    !open.is_empty()
+}
+
+/// 같은 자리의 앞 변경 끝과 숨은 원문은 새 글 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다.
+fn stays_before(item: &TrackedAt, pos: u32) -> bool {
+    item.pos < pos
+        || (item.pos == pos
+            && matches!(
+                item.item,
+                TrackedItem::End { paraend: false, .. } | TrackedItem::Hidden(_)
+            ))
+}
+
 // 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
 fn own_insertion(
     items: &[TrackedAt],
@@ -301,6 +423,27 @@ impl DocumentCore {
         date: &str,
         typing: bool,
     ) -> Result<(), HwpError> {
+        self.record_text_edit_at(
+            section, para, path, start, end, new_text, author, date, typing, [None; 2],
+        )
+    }
+
+    /// `sides`는 시작·끝 캐럿이 같은 글자 자리의 개체(각주 번호 등) 뒤에 있는지다. 모르면 `None`이고,
+    /// 그때 양 끝에 맞붙은 개체는 범위 밖이며 새 글은 개체 앞에 놓인다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_text_edit_at(
+        &mut self,
+        section: usize,
+        para: usize,
+        path: &[(usize, usize, usize)],
+        start: usize,
+        end: usize,
+        new_text: &str,
+        author: &str,
+        date: &str,
+        typing: bool,
+        sides: [Option<bool>; 2],
+    ) -> Result<(), HwpError> {
         if self.document.header.distribution {
             return Err(unsupported());
         }
@@ -309,7 +452,7 @@ impl DocumentCore {
             || author.encode_utf16().count() > usize::from(u16::MAX)
             || iso_to_filetime(date).is_none()
             || new_text.chars().any(char::is_control)
-            || (start == end && new_text.is_empty())
+            || (start == end && new_text.is_empty() && sides != [Some(false), Some(true)])
             || tc::change_records(&self.document.doc_info).count() > 0x00ff_fffd
         {
             return Err(unsupported());
@@ -323,13 +466,22 @@ impl DocumentCore {
             }
         }
         let mut p = self.code_paragraph_mut(section, para, path)?.clone();
+        if end > p.text.chars().count() || start > end {
+            return Err(unsupported());
+        }
         let at = axis(&p, start);
         let until = axis(&p, end);
-        if !plain_span(&p, start, end) {
+        // 제목 차례 표시와 영역 태그는 표지가 놓일 쪽을 정할 수 없어 걸친 편집을 받지 않는다.
+        if p.title_marks
+            .iter()
+            .any(|m| (start..=end).contains(&m.char_idx))
+            || p.range_tags.iter().any(|r| at <= r.end && r.start <= until)
+        {
             return Err(unsupported());
         }
         let length = new_text.encode_utf16().count() as u32;
-        let owned = typing
+        // 개체나 필드가 닿지 않은 글에서만 자기 삽입 기록을 그대로 고친다.
+        let owned = (typing && plain_span(&p, start, end))
             .then(|| {
                 own_insertion(
                     &p.tracking.as_ref()?.items,
@@ -357,16 +509,21 @@ impl DocumentCore {
             items.append(&mut later);
             return self.finish_recorded_text(section, para, path, p);
         }
-        // 자기 삽입과 기존 글을 함께 덮으면 각 경계에서 나누어 뒤부터 지운다.
-        // 다른 사람의 변경이 섞인 범위는 앞에서 처리한 조각까지 복구한다.
+        // 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나누어 뒤부터 지운다.
+        // 자기 삽입은 그 기록에서 덜어 내고 나머지는 삭제로 기록한다.
         if typing && at < until {
             let mut edges = vec![start];
             if let Some(tracking) = &p.tracking {
-                for marker in tracking
-                    .items
-                    .iter()
-                    .filter(|m| m.pos > at && m.pos < until)
-                {
+                for marker in tracking.items.iter().filter(|m| {
+                    m.pos > at
+                        && m.pos < until
+                        && matches!(
+                            m.item,
+                            TrackedItem::Begin { kind: tc::INSERT, change, .. }
+                                | TrackedItem::End { kind: tc::INSERT, change, .. }
+                                if change_belongs_to(&self.document.doc_info, change, "Insert", author)
+                        )
+                }) {
                     let index = p.utf16_pos_to_char_idx(marker.pos);
                     if axis(&p, index) != marker.pos {
                         return Err(unsupported());
@@ -379,15 +536,37 @@ impl DocumentCore {
             if edges.len() > 1 {
                 edges.push(end);
                 let original = self.document.clone();
+                let last = edges.len() - 2;
                 let edited = (|| {
-                    for pair in edges.windows(2).rev() {
-                        self.record_text_edit(
-                            section, para, path, pair[0], pair[1], "", author, date, true,
+                    for (index, pair) in edges.windows(2).enumerate().rev() {
+                        self.record_text_edit_at(
+                            section,
+                            para,
+                            path,
+                            pair[0],
+                            pair[1],
+                            "",
+                            author,
+                            date,
+                            true,
+                            [
+                                sides[0].filter(|_| index == 0),
+                                sides[1].filter(|_| index == last),
+                            ],
                         )?;
                     }
                     if !new_text.is_empty() {
-                        self.record_text_edit(
-                            section, para, path, start, start, new_text, author, date, true,
+                        self.record_text_edit_at(
+                            section,
+                            para,
+                            path,
+                            start,
+                            start,
+                            new_text,
+                            author,
+                            date,
+                            true,
+                            [sides[0]; 2],
                         )?;
                     }
                     Ok(())
@@ -399,94 +578,153 @@ impl DocumentCore {
                 return edited;
             }
         }
-        // 같은 자리의 앞 변경 끝과 숨은 원문은 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다.
-        let mut later = Vec::new();
-        if let Some(tracking) = &mut p.tracking {
-            let before = if typing {
-                tracking
-                    .items
-                    .iter()
-                    .take_while(|m| {
-                        m.pos < at
-                            || (m.pos == at
-                                && matches!(
-                                    m.item,
-                                    TrackedItem::End { paraend: false, .. }
-                                        | TrackedItem::Hidden(_)
-                                ))
-                    })
-                    .count()
-            } else {
-                tracking.items.partition_point(|m| m.pos < at)
-            };
-            if covered_by_other(&tracking.items[..before], 0)
-                || tracking.items.get(before).is_some_and(|m| {
-                    if typing {
-                        m.pos < until
-                    } else {
-                        m.pos <= until
-                    }
+        let mut history = p.tracking.take().unwrap_or_default();
+        let mut tail = std::mem::take(&mut history.items);
+        let mut removed = None;
+        // 숨은 원문과 새 글이 놓일 저장 축 자리와, 그 앞에 남는 표지 수
+        let mut slot = None;
+        let mut kept = None;
+        if end > start || sides == [Some(false), Some(true)] {
+            let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
+            let mut fragment = cut_span(&mut p, from, to)?;
+            if fragment.controls.is_empty() && fragment.text == new_text {
+                return Err(HwpError::refusal("바뀐 글자가 없습니다."));
+            }
+            let head = tail.iter().take_while(|m| stays_before(m, from)).count();
+            let inside = tail[head..]
+                .iter()
+                .take_while(|m| {
+                    m.pos < to
+                        || (m.pos == to
+                            && matches!(m.item, TrackedItem::End { paraend: false, .. }))
                 })
+                .count();
+            // 범위 안에 있던 다른 변경의 표지는 지운 글과 함께 원문 조각에 담는다.
+            // 숨은 원문이나 문단 경계를 걸친 범위는 받지 않는다.
+            let mut inner: Vec<TrackedAt> = tail.drain(head..head + inside).collect();
+            if inner.iter().any(|m| {
+                !matches!(
+                    m.item,
+                    TrackedItem::Begin { .. } | TrackedItem::End { paraend: false, .. }
+                )
+            }) {
+                return Err(unsupported());
+            }
+            for item in &mut inner {
+                item.pos -= from;
+            }
+            for item in &mut tail[head..] {
+                item.pos -= to - from;
+            }
+            fragment.tracking = Some(Box::new(tc::ParagraphTracking {
+                items: inner,
+                ..Default::default()
+            }));
+            removed = Some(fragment);
+            slot = Some(from);
+            kept = Some(head);
+        }
+        if !new_text.is_empty() {
+            // 지운 글이 있던 쪽(개체의 앞이나 뒤)에 넣는다.
+            // 누름틀 문단은 본문 입력처럼 누름틀 경계와 저장 슬롯을 지키며 넣는다.
+            let active = super::text_editing::active_field_control(
+                self.active_field.as_ref(),
+                section,
+                para,
+                (!path.is_empty()).then_some(path),
+            );
+            let place = |after: bool| {
+                let mut trial = p.clone();
+                let index = if trial.has_clickhere_field_range() {
+                    trial.replace_text_keeping_slots(start, 0, new_text, active, after);
+                    start
+                } else {
+                    trial.insert_text_at_caret(start, new_text, after)
+                };
+                let pos = trial.char_offsets.get(index).copied();
+                (trial, pos, index)
+            };
+            let after = sides[0].unwrap_or(false);
+            let mut placed = place(after);
+            if slot.is_some() && placed.1 != slot {
+                placed = place(!after);
+            }
+            let (trial, Some(pos), index) = placed else {
+                return Err(unsupported());
+            };
+            if slot.is_some_and(|from| from != pos) {
+                // 지운 자리가 필드 끝 표지 앞이면 새 글이 그 자리에 놓이지 않는다(책갈피 끝에 친 글은 책갈피 밖이다).
+                // 지우기와 넣기를 따로 기록하고, 넣기를 기록하지 못하면 지우기도 되돌린다.
+                let before = (
+                    self.code_paragraph_mut(section, para, path)?.clone(),
+                    self.document.doc_info.clone(),
+                );
+                self.record_text_edit_at(
+                    section, para, path, start, end, "", author, date, typing, sides,
+                )?;
+                let inserted = self.record_text_edit_at(
+                    section,
+                    para,
+                    path,
+                    start,
+                    start,
+                    new_text,
+                    author,
+                    date,
+                    typing,
+                    [sides[0]; 2],
+                );
+                if inserted.is_err() {
+                    self.document.doc_info = before.1;
+                    self.finish_recorded_text(section, para, path, before.0)?;
+                }
+                return inserted;
+            }
+            let last = new_text
+                .chars()
+                .next_back()
+                .map_or(0, Paragraph::char_stream_len);
+            if trial
+                .char_offsets
+                .get(index + new_text.chars().count() - 1)
+                .copied()
+                != Some(pos + length - last)
             {
                 return Err(unsupported());
             }
-            later = tracking.items.split_off(before);
-            for item in &mut later {
-                item.pos = item.pos - (until - at) + length;
-            }
+            p = trial;
+            slot = Some(pos);
         }
-        if p.text
-            .chars()
-            .skip(start)
-            .take(end - start)
-            .eq(new_text.chars())
-        {
-            return Err(HwpError::refusal("바뀐 글자가 없습니다."));
+        let slot = slot.ok_or_else(unsupported)?;
+        let head =
+            kept.unwrap_or_else(|| tail.iter().take_while(|m| stays_before(m, slot)).count());
+        if open_deletion(&tail[..head]) {
+            return Err(unsupported());
         }
-        let mut removed = if end > start {
-            let mut head = p.clone();
-            head.tracking = None;
-            let from = text_to_logical_offset(&head, start);
-            let to = text_to_logical_offset(&head, end);
-            head.split_at_with(to, false);
-            let fragment = head.split_at_with(from, false);
-            if !fragment.controls.is_empty() {
-                return Err(unsupported());
-            }
-            Some(fragment)
-        } else {
-            None
-        };
+        let mut later = tail.split_off(head);
+        for item in &mut later {
+            item.pos += length;
+        }
         let info = &mut self.document.doc_info;
         let author_id = author_record(info, author)?;
-        let mut changes = Vec::new();
-        if let Some(ref mut fragment) = removed {
+        if let Some(mut fragment) = removed {
             let change = record(info, tc::DELETE, author_id, date);
-            let end_pos = axis(fragment, fragment.text.chars().count());
-            fragment
-                .tracking
-                .get_or_insert_with(Default::default)
-                .items
-                .extend(markers(tc::DELETE, change, 0, end_pos));
-            changes.push(TrackedAt {
-                pos: at,
-                item: TrackedItem::Hidden(Box::new(std::mem::take(fragment))),
+            let [begin, finish] = markers(tc::DELETE, change, 0, fragment.stream_len());
+            let inner = &mut fragment.tracking.get_or_insert_with(Default::default).items;
+            inner.insert(0, begin);
+            inner.push(finish);
+            tail.push(TrackedAt {
+                pos: slot,
+                item: TrackedItem::Hidden(Box::new(fragment)),
             });
-            p.delete_text_at(start, end - start);
         }
         if !new_text.is_empty() {
             let change = record(info, tc::INSERT, author_id, date);
-            p.insert_text_at(start, new_text);
-            changes.extend(markers(
-                tc::INSERT,
-                change,
-                at,
-                at + new_text.encode_utf16().count() as u32,
-            ));
+            tail.extend(markers(tc::INSERT, change, slot, slot + length));
         }
-        let history = p.tracking.get_or_insert_with(Default::default);
-        history.items.extend(changes);
-        history.items.append(&mut later);
+        tail.append(&mut later);
+        history.items = tail;
+        p.tracking = Some(history);
         info.raw_stream_dirty = true;
         self.finish_recorded_text(section, para, path, p)
     }

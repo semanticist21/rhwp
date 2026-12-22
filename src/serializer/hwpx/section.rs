@@ -2818,6 +2818,15 @@ where
                     && fr.start_char_idx == fr.end_char_idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
+                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                    markpens.before_slot(
+                        expected_utf16_pos,
+                        &mut splitter,
+                        &mut text_buf,
+                        para,
+                        &mut cursor,
+                        storage,
+                    )?;
                     let guide_units = emit_field_end_at_with_storage(
                         &mut splitter,
                         para,
@@ -2961,6 +2970,15 @@ where
                     && fr.end_char_idx == idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
+                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                    markpens.before_slot(
+                        expected_utf16_pos,
+                        &mut splitter,
+                        &mut text_buf,
+                        para,
+                        &mut cursor,
+                        storage,
+                    )?;
                     let guide_units = emit_field_end_at_with_storage(
                         &mut splitter,
                         para,
@@ -3056,6 +3074,15 @@ where
                     &mut splitter.content,
                     &mut text_buf,
                     &para.tab_extended,
+                    &mut cursor,
+                    storage,
+                )?;
+                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
                     &mut cursor,
                     storage,
                 )?;
@@ -3167,6 +3194,15 @@ where
                     &mut splitter.content,
                     &mut text_buf,
                     &para.tab_extended,
+                    &mut cursor,
+                    storage,
+                )?;
+                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                markpens.before_slot(
+                    expected_utf16_pos,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
                     &mut cursor,
                     storage,
                 )?;
