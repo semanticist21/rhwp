@@ -4727,6 +4727,7 @@ mod table_paragraph_cut;
 pub(crate) use table_host_flow::stored_unconsumed_rowbreak_host_advance_hu;
 mod kopub_symbol_metrics;
 mod leader_tab;
+mod master_table_bands;
 mod paragraph_frame_widths;
 mod square_host_flow;
 mod table_break_border;
@@ -7448,28 +7449,90 @@ impl LayoutEngine {
                 let mut columns = master_columns(mp.column_def_at(0), text_area.y);
                 let mut column = 0usize;
                 let mut zone_bottom = text_area.y;
-                // 한컴처럼 쪽·용지 기준 자리차지 표가 차지한 띠에 걸린 뒤 바탕쪽 글은 표 아래에서 시작한다.
-                // ponytail: 문단 첫 줄만 띠와 견준다. 띠 위에서 시작해 띠로 흘러드는 문단은 그대로 둔다.
-                let mut bands: Vec<(f64, f64, f64, f64)> = Vec::new();
-                let clear_bands =
-                    |bands: &[(f64, f64, f64, f64)], area: &LayoutRect, top: f64, line: f64| {
-                        let mut top = top;
-                        let mut moved = true;
-                        while moved {
-                            moved = false;
-                            for &(x0, x1, y0, y1) in bands {
-                                if x0 < area.x + area.width
-                                    && area.x < x1
-                                    && top < y1
-                                    && y0 < top + line
-                                {
-                                    top = y1;
-                                    moved = true;
-                                }
-                            }
-                        }
-                        top
+                let draw_table =
+                    |frame: &mut PageLayoutContext,
+                     node: &mut RenderNode,
+                     (pi, ci): (usize, usize),
+                     table: &crate::model::table::Table,
+                     area: &LayoutRect,
+                     y: f64,
+                     origin: Option<(Option<f64>, f64)>| {
+                        let para = &mp.paragraphs[pi];
+                        let alignment = styles
+                            .para_styles
+                            .get(para.para_shape_id as usize)
+                            .map(|s| s.alignment)
+                            .unwrap_or(Alignment::Left);
+                        self.layout_table(
+                            frame,
+                            node,
+                            table,
+                            section_index,
+                            styles,
+                            0,
+                            area,
+                            y,
+                            bin_data_content,
+                            None,
+                            0,
+                            Some((pi, ci)),
+                            alignment,
+                            None,
+                            0.0,
+                            0.0,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            false,
+                            0.0,
+                            origin,
+                            Self::standalone_table_char_border_fill(Some(para), table, styles),
+                        );
                     };
+                // 한컴은 표보다 앞 문단의 글도 쪽·용지 기준 자리차지 표를 피해 앉힌다. 이 표의 자리는 글 흐름과
+                // 무관하므로 글보다 먼저 배치해 띠를 재고, 그린 노드는 제 문단 차례에 넣는다.
+                let mut bands = Vec::new();
+                let mut placed_tables = std::collections::BTreeMap::new();
+                // 자리차지 표가 있는 바탕쪽은 저장된 세로 위치 대신 띠를 피한 흐름으로 줄을 앉힌다.
+                let mut banded = false;
+                for (pi, para) in mp.paragraphs.iter().enumerate() {
+                    for (ci, control) in para.controls.iter().enumerate() {
+                        let Control::Table(t) = control else {
+                            continue;
+                        };
+                        if !master_table_bands::takes_place(t) {
+                            continue;
+                        }
+                        banded = true;
+                        if t.common.vert_rel_to == VertRelTo::Para {
+                            continue;
+                        }
+                        let mut parent = RenderNode::new(
+                            0,
+                            RenderNodeType::MasterPage,
+                            layout_rect_to_bbox(&physical_paper_area),
+                        );
+                        draw_table(
+                            tree.frame_mut(),
+                            &mut parent,
+                            (pi, ci),
+                            t,
+                            &physical_paper_area,
+                            0.0,
+                            None,
+                        );
+                        bands.extend(master_table_bands::table_band(
+                            t,
+                            &parent.children,
+                            self.dpi,
+                        ));
+                        placed_tables.insert((pi, ci), parent.children);
+                    }
+                }
+                // 앞 문단이 개체만 들어 줄 없이 지나갔는가.
+                let mut lineless = false;
                 for (pi, para) in mp.paragraphs.iter().enumerate() {
                     let has_controls = !para.controls.is_empty();
                     if pi > 0
@@ -7505,7 +7568,8 @@ impl LayoutEngine {
                             .iter()
                             .any(|control| matches!(control, Control::Table(_)));
                     let filled = (para.line_segs.is_empty()
-                        && (mixed
+                        && (banded
+                            || mixed
                             || has_table_text
                             || para.controls.iter().any(|control| {
                                 matches!(control, Control::Shape(_))
@@ -7552,15 +7616,21 @@ impl LayoutEngine {
                         .map(|band| band.vertical.end)
                         .max()
                         .unwrap_or(0);
-                    let reserved_hu = if has_table_text {
-                        reserved_hu.max(self.area_table_text_start_hu(
-                            para,
-                            styles,
-                            text_area.width,
-                        ))
-                    } else {
-                        reserved_hu
-                    };
+                    let spacing_before = styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |s| s.spacing_before);
+                    if let Some(line) = para
+                        .line_segs
+                        .first()
+                        .filter(|_| banded && lineless && columns.len() == 1)
+                    {
+                        // 줄 없이 지나간 개체 문단의 몫은 저장된 줄 자리로 메운다.
+                        mp_y_offset = mp_y_offset.max(
+                            text_area.y + hwpunit_to_px(line.vertical_pos, self.dpi)
+                                - spacing_before,
+                        );
+                    }
                     let para_top = if reserved_hu > 0 {
                         para.line_segs.first().map_or(mp_y_offset, |line| {
                             mp_y_offset.max(
@@ -7571,7 +7641,21 @@ impl LayoutEngine {
                     } else {
                         mp_y_offset
                     };
-                    let mut table_bottom = para_top;
+                    // 문단 기준 표는 띠를 피한 첫 줄의 문단 위끝에 매단다.
+                    let para_top = match para.line_segs.first() {
+                        Some(line) if !bands.is_empty() => {
+                            master_table_bands::clear(
+                                &bands,
+                                columns.get(column).unwrap_or(&text_area),
+                                para_top + spacing_before,
+                                hwpunit_to_px(line.line_height, self.dpi),
+                                self.dpi,
+                            ) - spacing_before
+                        }
+                        _ => para_top,
+                    };
+                    let earlier_bands = bands.len();
+                    let mut hosts_table = false;
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             // 글자처럼 놓인 개체는 문단의 실제 글자 자리에서 한 번만 그린다.
@@ -7691,96 +7775,42 @@ impl LayoutEngine {
                                     );
                                 }
                                 Control::Table(t) => {
-                                    let alignment = styles
-                                        .para_styles
-                                        .get(para.para_shape_id as usize)
-                                        .map(|s| s.alignment)
-                                        .unwrap_or(Alignment::Left);
-                                    // 마우스로 끌어 만든 표도 이동 전후에 같은 단·문단을 기준으로 삼는다.
-                                    // 글이 있는 문단은 표마다 따로 밀지 않고 위에서 정한 한 줄의 자리를 쓴다.
-                                    let follows_text =
-                                        crate::renderer::float_placement::is_para_topbottom_float(
-                                            &t.common,
-                                        ) && t.common.flow_with_text
-                                            && t.common.vert_align == VertAlign::Top
-                                            && matches!(
-                                                t.common.horz_rel_to,
-                                                HorzRelTo::Column | HorzRelTo::Para
-                                            );
-                                    let (table_area, table_y) = if follows_text {
-                                        let offset = crate::renderer::float_placement::topbottom_flow_vertical_offset_hu(&t.common);
-                                        if !has_table_text && offset == 0 {
-                                            table_bottom = table_bottom.max(
-                                                para_top + self.calc_nested_table_height(t, styles),
-                                            );
-                                        }
-                                        (
-                                            columns.get(column).unwrap_or(&text_area),
-                                            para_top + hwpunit_to_px(offset, self.dpi),
-                                        )
+                                    hosts_table |= master_table_bands::takes_place(t);
+                                    if let Some(nodes) = placed_tables.remove(&(pi, ci)) {
+                                        target_node.children.extend(nodes);
                                     } else {
-                                        (&physical_paper_area, 0.0)
-                                    };
-                                    self.layout_table(
-                                        tree.frame_mut(),
-                                        target_node,
-                                        t,
-                                        section_index,
-                                        styles,
-                                        0,
-                                        table_area,
-                                        table_y,
-                                        bin_data_content,
-                                        None,
-                                        0,
-                                        Some((pi, ci)),
-                                        alignment,
-                                        None,
-                                        0.0,
-                                        0.0,
-                                        None,
-                                        None,
-                                        None,
-                                        None,
-                                        false,
-                                        false,
-                                        0.0,
-                                        follows_text.then(|| {
+                                        // 마우스로 끌어 만든 표도 이동 전후에 같은 단·문단을 기준으로 삼는다.
+                                        let follows_text =
+                                            crate::renderer::float_placement::is_para_topbottom_float(
+                                                &t.common,
+                                            ) && t.common.vert_align == VertAlign::Top;
+                                        let (area, y) = if follows_text {
+                                            let offset = crate::renderer::float_placement::table_flow_vertical_offset_hu(&t.common);
                                             (
-                                                None,
-                                                table_y
-                                                    + hwpunit_to_px(
-                                                        i32::from(t.outer_margin_top),
-                                                        self.dpi,
-                                                    ),
+                                                columns.get(column).unwrap_or(&text_area),
+                                                para_top + hwpunit_to_px(offset, self.dpi),
                                             )
-                                        }),
-                                        Self::standalone_table_char_border_fill(
-                                            Some(para),
+                                        } else {
+                                            (&physical_paper_area, 0.0)
+                                        };
+                                        let margin = i32::from(t.outer_margin_top);
+                                        let origin = follows_text
+                                            .then(|| (None, y + hwpunit_to_px(margin, self.dpi)));
+                                        let first = target_node.children.len();
+                                        draw_table(
+                                            tree.frame_mut(),
+                                            target_node,
+                                            (pi, ci),
                                             t,
-                                            styles,
-                                        ),
-                                    );
-                                    if !follows_text
-                                        && !t.common.treat_as_char
-                                        && t.common.text_wrap
-                                            == crate::model::shape::TextWrap::TopAndBottom
-                                    {
-                                        if let Some(node) =
-                                            target_node.children.iter().rev().find(|node| {
-                                                matches!(node.node_type, RenderNodeType::Table(_))
-                                            })
-                                        {
-                                            let b = &node.bbox;
-                                            let margin =
-                                                |hu: i16| hwpunit_to_px(i32::from(hu), self.dpi);
-                                            bands.push((
-                                                b.x - margin(t.outer_margin_left),
-                                                b.x + b.width + margin(t.outer_margin_right),
-                                                b.y - margin(t.outer_margin_top),
-                                                b.y + b.height + margin(t.outer_margin_bottom),
-                                            ));
-                                        }
+                                            area,
+                                            y,
+                                            origin,
+                                        );
+                                        bands.extend(master_table_bands::table_band(
+                                            t,
+                                            &target_node.children[first..],
+                                            self.dpi,
+                                        ));
                                     }
                                 }
                                 Control::ColumnDef(definition) => {
@@ -7810,19 +7840,18 @@ impl LayoutEngine {
                             }
                         }
                     }
-                    mp_y_offset = mp_y_offset.max(table_bottom);
-                    // 글 없이 개체만 있는 문단은 표에 빈 글줄을 더하지 않는다.
-                    if !has_controls || !para.text.is_empty() {
+                    mp_y_offset = mp_y_offset.max(para_top);
+                    // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 자리차지 표만 든 문단은 한컴처럼 빈 줄을
+                    // 문단 위끝에 두고, 그 줄은 제 표가 밀지 않는다.
+                    lineless = has_controls && para.text.is_empty() && !hosts_table;
+                    if !lineless {
+                        let bands = if para.text.is_empty() {
+                            &bands[..earlier_bands]
+                        } else {
+                            &bands[..]
+                        };
                         mp_y_offset =
                             mp_y_offset.max(para_top + hwpunit_to_px(reserved_hu, self.dpi));
-                        // 쪽 기준 표를 앞 문단이 이미 지났다면 다시 밀지 않는다.
-                        if let Some(table) = crate::renderer::float_placement::leading_table_in_text(
-                            para,
-                            VertRelTo::Page,
-                        ) {
-                            mp_y_offset = mp_y_offset
-                                .max(body_area.y + self.calc_nested_table_height(table, styles));
-                        }
                         let inline_data = mixed.then_some(bin_data_content);
                         let compose = |para: &crate::model::paragraph::Paragraph| {
                             let mut comp = crate::renderer::composer::compose_paragraph_in_context(
@@ -7893,38 +7922,45 @@ impl LayoutEngine {
                                 if start >= lines {
                                     break;
                                 }
-                                let bottom = area.y + area.height;
+                                // 한컴은 자리차지 표에 밀려 마지막 단을 넘친 줄을 용지 아래끝까지 이어 그린다.
+                                let bottom = if banded && column + 1 == columns.len() {
+                                    physical_paper_area.height
+                                } else {
+                                    area.y + area.height
+                                };
                                 let mut end = start;
-                                mp_y_offset = clear_bands(
-                                    &bands,
+                                let (seat, free) = master_table_bands::seat_lines(
+                                    bands,
+                                    current,
                                     &area,
+                                    start,
                                     mp_y_offset,
-                                    current.line_segs.get(start).map_or(0.0, |line| {
-                                        hwpunit_to_px(line.line_height, self.dpi)
-                                    }),
+                                    spacing_before,
+                                    self.dpi,
                                 );
-                                let mut y = mp_y_offset;
+                                mp_y_offset = seat;
+                                // 한컴은 줄간격을 뺀 줄 높이가 단에 들어가면 그 단에 둔다.
+                                let mut y =
+                                    mp_y_offset + if start == 0 { spacing_before } else { 0.0 };
                                 let mut overflow = false;
-                                while end < lines {
+                                while end < free {
                                     let Some(line) = current.line_segs.get(end) else {
                                         end += 1;
                                         break;
                                     };
-                                    let height = hwpunit_to_px(
-                                        line.line_height + line.line_spacing,
-                                        self.dpi,
-                                    );
+                                    let height = hwpunit_to_px(line.line_height, self.dpi);
                                     if end > start
                                         && line.vertical_pos
                                             < current.line_segs[end - 1].vertical_pos
                                     {
                                         break;
                                     }
-                                    if (end > start || y > area.y) && y + height > bottom {
+                                    if (end > start || mp_y_offset > area.y) && y + height > bottom
+                                    {
                                         overflow = true;
                                         break;
                                     }
-                                    y += height;
+                                    y += height + hwpunit_to_px(line.line_spacing, self.dpi);
                                     end += 1;
                                 }
                                 if end > start {
@@ -7952,6 +7988,14 @@ impl LayoutEngine {
                                 if start >= lines {
                                     break;
                                 }
+                                // 띠에 걸린 줄은 같은 단의 띠 아래에서 잇는다.
+                                if start == free
+                                    && current.line_segs[start].vertical_pos
+                                        >= current.line_segs[start - 1].vertical_pos
+                                {
+                                    refold = false;
+                                    continue;
+                                }
                                 draw_borders(tree, &mut mp_node);
                                 column += 1;
                                 if let Some(next) = columns.get(column) {
@@ -7962,31 +8006,50 @@ impl LayoutEngine {
                         } else {
                             let comp = compose(para);
                             // LINE_SEG vpos로 문단 시작 y 결정 (빈 문단 건너뜀 보상)
-                            if let Some(first_ls) = para.line_segs.first() {
+                            if let Some(first_ls) = para.line_segs.first().filter(|_| !banded) {
                                 let vpos_y =
                                     text_area.y + hwpunit_to_px(first_ls.vertical_pos, self.dpi);
                                 if vpos_y > mp_y_offset {
                                     mp_y_offset = vpos_y;
                                 }
                             }
-                            let line = para
-                                .line_segs
-                                .first()
-                                .map_or(0.0, |line| hwpunit_to_px(line.line_height, self.dpi));
-                            mp_y_offset = clear_bands(&bands, &text_area, mp_y_offset, line);
-                            mp_y_offset = self.layout_paragraph(
-                                tree.frame_mut(),
-                                &mut mp_node,
-                                para,
-                                Some(&comp),
-                                styles,
-                                &text_area,
-                                mp_y_offset,
-                                section_index,
-                                usize::MAX - pi,
-                                inline_data,
-                                None, // 바탕쪽 컨텍스트 — wrap zone 무관
-                            );
+                            let lines = para.line_segs.len().max(1);
+                            let mut start = 0;
+                            while start < lines {
+                                let (top, end) = master_table_bands::seat_lines(
+                                    bands,
+                                    para,
+                                    &text_area,
+                                    start,
+                                    mp_y_offset,
+                                    spacing_before,
+                                    self.dpi,
+                                );
+                                let range = if (start, end) == (0, lines) {
+                                    paragraph_layout::ParagraphLineRange::Whole
+                                } else {
+                                    paragraph_layout::ParagraphLineRange::Partial { start, end }
+                                };
+                                mp_y_offset = self.layout_partial_paragraph_with_spacing_before(
+                                    tree.frame_mut(),
+                                    &mut mp_node,
+                                    para,
+                                    Some(&comp),
+                                    styles,
+                                    styles.hwp3_variant,
+                                    &text_area,
+                                    top,
+                                    range,
+                                    section_index,
+                                    usize::MAX - pi,
+                                    inline_data,
+                                    None, // 바탕쪽 컨텍스트 — wrap zone 무관
+                                    None,
+                                    None,
+                                    false,
+                                );
+                                start = end;
+                            }
                             zone_bottom = zone_bottom.max(mp_y_offset);
                         }
                         if mixed {

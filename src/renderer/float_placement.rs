@@ -12005,21 +12005,20 @@ pub(crate) fn is_para_topbottom_float(common: &CommonObjAttr) -> bool {
 /// 문자열 일부를 표로 바꾸면 표와 남은 글이 한 문단에 든다. 문단 기준 표의
 /// 바깥 상자가 첫 줄과 겹치면 그 아래에서 글이 시작한다. 글 한 줄이 온전히
 /// 들어갈 만큼 표를 내렸으면 글은 표 위에 남는다.
-pub(crate) fn leading_table_in_text(para: &Paragraph, anchor: VertRelTo) -> Option<&Table> {
+fn leading_table_in_text(para: &Paragraph) -> Option<&Table> {
     let table = crate::renderer::height_measurer::sole_nested_table_in_paragraph(para)?;
     let common = &table.common;
     let offset = table_flow_vertical_offset_hu(common);
     (!common.treat_as_char
         && common.flow_with_text
         && common.text_wrap == TextWrap::TopAndBottom
-        && common.vert_rel_to == anchor
+        && common.vert_rel_to == VertRelTo::Para
         && common.vert_align == VertAlign::Top
         && (offset == 0
-            || (anchor == VertRelTo::Para
-                && para
-                    .line_segs
-                    .first()
-                    .is_none_or(|line| offset < line.line_height)))
+            || para
+                .line_segs
+                .first()
+                .is_none_or(|line| offset < line.line_height))
         && para_has_non_whitespace_text(para))
     .then_some(table)
 }
@@ -12028,7 +12027,7 @@ pub(crate) fn leading_table_in_text(para: &Paragraph, anchor: VertRelTo) -> Opti
 /// 모두 문단 맨 위에 표가 있다. 재조판할 때 이 높이를 한 번만 반영한다.
 pub(crate) fn table_pushing_area_text(paragraphs: &[Paragraph], index: usize) -> Option<&Table> {
     let para = paragraphs.get(index)?;
-    let table = leading_table_in_text(para, VertRelTo::Para)?;
+    let table = leading_table_in_text(para)?;
     if crate::renderer::para_has_no_stored_line_segs(para) {
         return Some(table);
     }

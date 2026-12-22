@@ -173,20 +173,23 @@ impl DocumentCore {
             if !lays_text || columns.len() < 2 || column >= columns.len() {
                 continue;
             }
-            let start_y = y;
-            let mut line_y = y;
+            let mut before = style.map_or(0.0, |s| s.spacing_before);
+            let mut line_y = y + before;
             let mut first = 0;
             let mut line = 0;
             while line < para.line_segs.len() {
                 let seg = &para.line_segs[line];
-                let line_height = hwpunit_to_px(seg.line_height + seg.line_spacing, dpi);
+                let line_height = hwpunit_to_px(seg.line_height, dpi);
                 let area = columns[column];
-                if (line > first || line_y > area.y) && line_y + line_height > area.y + area.height
+                // 한컴은 줄간격을 뺀 줄 높이가 단에 들어가면 그 단에 둔다.
+                if (line > first || line_y - before > area.y)
+                    && line_y + line_height > area.y + area.height
                 {
                     if column + 1 >= columns.len() {
                         break;
                     }
                     column += 1;
+                    before = 0.0;
                     line_y = columns[column].y;
                     first = line;
                     reflow_line_segs_after(para, line, line_box(column), &styles, dpi);
@@ -198,15 +201,10 @@ impl DocumentCore {
                     }
                     continue;
                 }
-                line_y += line_height;
+                line_y += line_height + hwpunit_to_px(seg.line_spacing, dpi);
                 line += 1;
             }
-            let before = if first == 0 && line_y >= start_y {
-                style.map_or(0.0, |s| s.spacing_before)
-            } else {
-                0.0
-            };
-            y = line_y + before + style.map_or(0.0, |s| s.spacing_after);
+            y = line_y + style.map_or(0.0, |s| s.spacing_after);
             zone_bottom = zone_bottom.max(y);
         }
     }

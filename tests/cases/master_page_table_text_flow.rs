@@ -1,0 +1,475 @@
+//! 관계형 회귀 — 바탕쪽 글은 한컴처럼 자리차지 표를 줄 단위로 피해 앉는다.
+//! 기준: 한컴오피스 한글 12.30(Mac)이 같은 HWPX를 열어 낸 PDF의 줄 자리와 저장한 줄 좌표(2026-12-22). 기대값은
+//! 바탕쪽 글 영역 위끝에서 잰 줄 위끝(HWPUNIT)이고, 캐럿 자리로 재므로 편집 화면의 캐럿도 함께 확인한다.
+//! - 줄 높이가 표의 바깥 여백 상자와 겹치는 첫 줄부터 표 아래로 내려간다. 맞닿은 줄과 줄간격은 겹친 것이 아니다.
+//! - 표만 든 문단도 제 빈 줄을 차지한다. 문단 기준 표는 그 문단의 위끝에 매달리고 제 빈 줄은 밀지 않는다.
+//! - 문단 위 간격은 표가 민 거리에 묻힌다.
+//!
+//! 입력은 합성 바탕쪽과, 개인정보가 없는 합성 문서를 한컴이 저장한 `master_table_text_flow/`다.
+#![cfg(not(target_arch = "wasm32"))]
+use rhwp::document_core::{DocumentCore, MASTER_PAGE_APPLY_BASE};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+use rhwp::wasm_api::HwpDocument;
+use std::io::{Cursor, Read, Write};
+
+const MASTER: u8 = MASTER_PAGE_APPLY_BASE;
+/// 캐럿 좌표는 0.1px(7.5HWPUNIT)로 반올림된다.
+const TOLERANCE_HU: f64 = 12.0;
+
+const COLUMNS: &str = r#"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="2268"/></hp:ctrl>"#;
+
+fn text(count: usize) -> String {
+    format!("<hp:t>{}</hp:t>", "가".repeat(count))
+}
+
+fn paragraph(content: &str) -> String {
+    format!(
+        r#"<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0"><hp:run charPrIDRef="0">{content}</hp:run></hp:p>"#
+    )
+}
+
+/// 두 줄 한 칸 표. 바깥 여백은 사방 283이다.
+fn table(vertical: &str, horizontal: &str, offset: i32, height: i32, width: i32) -> String {
+    let offset = offset as u32;
+    let row = |row: usize| {
+        format!(
+            r#"<hp:tr><hp:tc name="" header="0" hasMargin="0" protect="0" editable="0" dirty="0" borderFillIDRef="1"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="CENTER" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{}</hp:subList><hp:cellAddr colAddr="0" rowAddr="{row}"/><hp:cellSpan colSpan="1" rowSpan="1"/><hp:cellSz width="{width}" height="{}"/><hp:cellMargin left="510" right="510" top="141" bottom="141"/></hp:tc></hp:tr>"#,
+            paragraph("<hp:t></hp:t>"),
+            height / 2
+        )
+    };
+    format!(
+        r#"<hp:tbl id="1" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="1" rowCnt="2" colCnt="1" cellSpacing="0" borderFillIDRef="1" noAdjust="1"><hp:sz width="{width}" widthRelTo="ABSOLUTE" height="{height}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="{vertical}" horzRelTo="{horizontal}" vertAlign="TOP" horzAlign="LEFT" vertOffset="{offset}" horzOffset="0"/><hp:outMargin left="283" right="283" top="283" bottom="283"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>{}{}</hp:tbl>"#,
+        row(0),
+        row(1)
+    )
+}
+
+fn page_table(offset: i32, height: i32) -> String {
+    table("PAGE", "PAGE", offset, height, 41954)
+}
+
+fn para_table(offset: i32, height: i32) -> String {
+    table("PARA", "PAGE", offset, height, 41954)
+}
+
+/// 바탕쪽 문단을 `contents`로 채운 문서. 줄 정보는 없어 엔진이 줄을 낸다.
+fn master_doc(contents: &[String]) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_master_page_native(0, r#"{"applyTo":0}"#)
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(doc.export_hwpx_native().unwrap())).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut replaced = false;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name.starts_with("Contents/masterpage") {
+            let xml = String::from_utf8(data).unwrap();
+            let start = xml.find("<hp:p ").unwrap();
+            let end = xml.rfind("</hp:subList>").unwrap();
+            let paragraphs: String = contents.iter().map(|c| paragraph(c)).collect();
+            data = format!("{}{paragraphs}{}", &xml[..start], &xml[end..]).into_bytes();
+            replaced = true;
+        }
+        let options =
+            zip::write::SimpleFileOptions::default().compression_method(entry.compression());
+        out.start_file(name, options).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    assert!(replaced, "바탕쪽 파일이 있어야 한다");
+    HwpDocument::from_bytes(&out.finish().unwrap().into_inner()).unwrap()
+}
+
+/// 연 그대로와, HWP·HWPX로 저장해 다시 연 문서를 차례로 본다.
+fn each_form(doc: &DocumentCore, check: impl Fn(&str, &DocumentCore)) {
+    check("연 문서", doc);
+    let hwp = doc.export_hwp_with_adapter_snapshot().unwrap();
+    check("HWP", &DocumentCore::from_bytes(&hwp).unwrap());
+    let hwpx = doc.export_hwpx_native().unwrap();
+    check("HWPX", &DocumentCore::from_bytes(&hwpx).unwrap());
+}
+
+fn json(text: &str) -> serde_json::Value {
+    serde_json::from_str(text).unwrap()
+}
+
+fn caret(core: &DocumentCore, para: usize, offset: usize) -> (f64, f64, f64) {
+    let rect = json(
+        &core
+            .get_cursor_rect_in_header_footer_native(0, false, MASTER, para, offset, 0)
+            .unwrap(),
+    );
+    let read = |key: &str| rect[key].as_f64().unwrap();
+    (read("x"), read("y"), read("height"))
+}
+
+/// 문단마다 줄의 (위끝 HWPUNIT, 줄 첫 글자 번호). 글 영역 맨 위 줄의 캐럿을 0으로 잰다.
+fn line_starts(core: &DocumentCore) -> Vec<Vec<(f64, usize)>> {
+    let page = &core.document().sections[0].section_def.page_def;
+    // 10pt 글자의 캐럿은 줄 위끝(높이 1000·기준선 850)에서 850 − 800만큼 아래다.
+    let top = f64::from(page.margin_top + page.margin_header) + 50.0;
+    core.document().sections[0].section_def.master_pages[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .map(|(p, para)| {
+            let mut lines: Vec<(f64, usize)> = Vec::new();
+            for offset in 0..para.text.chars().count().max(1) {
+                let y = caret(core, p, offset).1 * 75.0 - top;
+                if lines.last().is_none_or(|last| (last.0 - y).abs() > 50.0) {
+                    lines.push((y, offset));
+                }
+            }
+            lines
+        })
+        .collect()
+}
+
+fn assert_lines(name: &str, core: &DocumentCore, expected: &[&[i32]]) {
+    let lines = line_starts(core);
+    let tops: Vec<Vec<i32>> = lines
+        .iter()
+        .map(|para| para.iter().map(|line| line.0.round() as i32).collect())
+        .collect();
+    let close = tops.len() == expected.len()
+        && tops.iter().zip(expected).all(|(got, want)| {
+            got.len() == want.len()
+                && got
+                    .iter()
+                    .zip(*want)
+                    .all(|(a, b)| f64::from(a - b).abs() <= TOLERANCE_HU)
+        });
+    assert!(close, "{name}\n  엔진 {tops:?}\n  한컴 {expected:?}");
+}
+
+#[test]
+fn master_lines_clear_page_anchored_tables_one_line_at_a_time_like_hancom() {
+    let cases: Vec<(&str, Vec<String>, Vec<&[i32]>)> = vec![
+        (
+            "표 앞 문단의 둘째 줄부터 겹침",
+            vec![text(120), page_table(1600, 6000), text(60)],
+            vec![&[0, 8166, 9766], &[11366], &[12966, 14566]],
+        ),
+        (
+            "첫 줄과 맞닿은 표",
+            vec![text(120), page_table(1000, 6000), text(60)],
+            vec![&[0, 7566, 9166], &[10766], &[12366, 13966]],
+        ),
+        (
+            "첫 줄과 1HWPUNIT 겹친 표",
+            vec![text(120), page_table(999, 6000), text(60)],
+            vec![&[7565, 9165, 10765], &[12365], &[13965, 15565]],
+        ),
+        (
+            "표 문단이 먼저이고 표가 아래에 있음",
+            vec![page_table(5000, 6000), text(200)],
+            vec![&[0], &[1600, 3200, 11566, 13166, 14766]],
+        ),
+        (
+            "제 글이 있는 표 문단",
+            vec![
+                text(120),
+                format!("{}{}", page_table(5000, 6000), text(120)),
+                text(60),
+            ],
+            vec![&[0, 1600, 3200], &[11566, 13166, 14766], &[16366, 17966]],
+        ),
+        (
+            "한 줄이 못 들어가는 표 사이 900",
+            vec![
+                text(120),
+                format!("{}{}", page_table(1600, 4000), page_table(7066, 4000)),
+                text(60),
+            ],
+            vec![&[0, 11632, 13232], &[14832], &[16432, 18032]],
+        ),
+        (
+            "한 줄이 꼭 들어가는 표 사이 1000",
+            vec![
+                text(120),
+                format!("{}{}", page_table(1600, 4000), page_table(7166, 4000)),
+                text(60),
+            ],
+            vec![&[0, 6166, 11732], &[13332], &[14932, 16532]],
+        ),
+        (
+            "서로 겹친 두 표",
+            vec![
+                text(120),
+                page_table(1600, 4000),
+                page_table(3000, 4000),
+                text(60),
+            ],
+            vec![&[0, 7566, 9166], &[10766], &[12366], &[13966, 15566]],
+        ),
+    ];
+    for (name, contents, expected) in cases {
+        each_form(&master_doc(&contents), |format, core| {
+            assert_lines(&format!("{name} ({format})"), core, &expected);
+        });
+    }
+}
+
+#[test]
+fn master_paragraph_anchored_tables_hang_from_their_paragraph_like_hancom() {
+    let cases: Vec<(&str, Vec<String>, Vec<&[i32]>)> = vec![
+        (
+            "빈 표 문단",
+            vec![text(120), para_table(0, 6000), text(60)],
+            vec![&[0, 1600, 3200], &[4800], &[11366, 12966]],
+        ),
+        (
+            "빈 표 문단, 표를 5000 내림",
+            vec![text(120), para_table(5000, 4000), text(200)],
+            vec![
+                &[0, 1600, 3200],
+                &[4800],
+                &[6400, 8000, 14366, 15966, 17566],
+            ],
+        ),
+        (
+            "글이 있는 표 문단",
+            vec![
+                text(120),
+                format!("{}{}", para_table(0, 6000), text(60)),
+                text(60),
+            ],
+            vec![&[0, 1600, 3200], &[11366, 12966], &[14566, 16166]],
+        ),
+        (
+            "글이 있는 표 문단, 표를 2000 내림",
+            vec![
+                text(120),
+                format!("{}{}", para_table(2000, 6000), text(60)),
+                text(60),
+            ],
+            vec![&[0, 1600, 3200], &[4800, 13366], &[14966, 16566]],
+        ),
+        (
+            "뒤 문단의 쪽 기준 표에 걸린 표 문단",
+            vec![
+                text(20),
+                para_table(0, 4000),
+                page_table(1000, 4000),
+                text(60),
+            ],
+            vec![&[0], &[5566], &[10132], &[11732, 13332]],
+        ),
+    ];
+    for (name, contents, expected) in cases {
+        each_form(&master_doc(&contents), |format, core| {
+            assert_lines(&format!("{name} ({format})"), core, &expected);
+        });
+    }
+}
+
+#[test]
+fn master_paragraph_spacing_is_absorbed_by_the_table_band_like_hancom() {
+    let mut doc = master_doc(&[text(120), text(120), page_table(5000, 6000), text(60)]);
+    let core: &mut DocumentCore = &mut doc;
+    for para in 0..4 {
+        core.apply_para_format_in_hf_native(
+            0,
+            false,
+            MASTER,
+            para,
+            r#"{"spacingBefore":1400,"spacingAfter":600}"#,
+        )
+        .unwrap();
+    }
+    each_form(&doc, |format, core| {
+        assert_lines(
+            format,
+            core,
+            &[
+                &[700, 2300, 3900],
+                &[11566, 13166, 14766],
+                &[17366],
+                &[19966, 21566],
+            ],
+        );
+    });
+}
+
+#[test]
+fn master_columns_clear_a_table_in_each_column_like_hancom() {
+    let doc = master_doc(&[
+        format!("{COLUMNS}{}", text(900)),
+        page_table(3000, 4000),
+        text(120),
+    ]);
+    each_form(&doc, |format, core| {
+        let lines = line_starts(core);
+        let mut tops: Vec<i32> = lines[0].iter().map(|line| line.0.round() as i32).collect();
+        let second = tops.split_off(38);
+        let near = |got: &[i32], want: &[i32]| {
+            got.iter()
+                .zip(want)
+                .all(|(a, b)| f64::from(a - b).abs() <= TOLERANCE_HU)
+        };
+        assert!(
+            near(&tops, &[0, 1600, 7566, 9166]) && near(&tops[37..], &[63566]),
+            "{format} 첫 단 {tops:?}"
+        );
+        assert!(
+            second.len() == 7 && near(&second, &[0, 1600, 7566, 9166, 10766, 12366, 13966]),
+            "{format} 둘째 단 {second:?}"
+        );
+        assert!(near(&[lines[2][0].0.round() as i32], &[17166]), "{format}");
+    });
+    // 표에 밀려 마지막 단을 넘친 글도 그 단 아래로 이어 그린다.
+    let doc = master_doc(&[
+        format!("{COLUMNS}{}", text(440)),
+        page_table(9000, 50000),
+        text(120),
+    ]);
+    each_form(&doc, |format, core| {
+        let lines = line_starts(core);
+        let overflowed: Vec<f64> = lines[0][20..].iter().map(|line| line.0).collect();
+        assert!(
+            overflowed.len() == 2
+                && (overflowed[0] - 65966.0).abs() <= TOLERANCE_HU
+                && (overflowed[1] - 67566.0).abs() <= TOLERANCE_HU,
+            "{format} {overflowed:?}"
+        );
+        assert!(
+            (lines[2][0].0 - 70766.0).abs() <= TOLERANCE_HU,
+            "{format} {:?}",
+            lines[2]
+        );
+    });
+    // 왼쪽 단에만 놓인 표는 오른쪽 단의 줄을 밀지 않는다.
+    let doc = master_doc(&[
+        format!("{COLUMNS}{}", text(80)),
+        table("PAGE", "COLUMN", 1600, 6000, 15000),
+        text(800),
+    ]);
+    each_form(&doc, |format, core| {
+        let lines = line_starts(core);
+        let right = lines[2]
+            .iter()
+            .position(|line| line.0 < 100.0)
+            .unwrap_or_else(|| panic!("{format} 둘째 단"));
+        assert_eq!(
+            right, 32,
+            "{format} 첫 단의 마지막 줄은 줄간격이 넘쳐도 들어간다"
+        );
+        assert!(
+            (lines[2][right + 1].0 - 1600.0).abs() <= TOLERANCE_HU,
+            "{format}"
+        );
+    });
+}
+
+/// 옮겨 앉은 줄을 누르거나 골라도 그 줄의 글자가 잡힌다.
+#[test]
+fn hit_testing_and_selection_follow_master_lines_moved_below_a_table() {
+    let doc = master_doc(&[text(120), page_table(1600, 6000), text(60)]);
+    each_form(&doc, |format, core| {
+        for (para, lines) in line_starts(core).iter().enumerate() {
+            for &(_, start) in lines {
+                let (x, y, height) = caret(core, para, start);
+                let hit = json(
+                    &core
+                        .hit_test_in_header_footer_target_native(
+                            0,
+                            0,
+                            false,
+                            MASTER,
+                            x + 1.0,
+                            y + height / 2.0,
+                        )
+                        .unwrap(),
+                );
+                assert_eq!(hit["paraIndex"], para, "{format} {hit}");
+                assert_eq!(hit["charOffset"], start, "{format} {hit}");
+            }
+        }
+        let lines = line_starts(core);
+        let second = lines[0][1].1;
+        let rects = json(
+            &core
+                .get_selection_rects_in_header_footer_native(
+                    0,
+                    false,
+                    MASTER,
+                    0,
+                    0,
+                    second - 1,
+                    0,
+                    second + 1,
+                )
+                .unwrap(),
+        );
+        let ys: Vec<f64> = rects
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rect| rect["y"].as_f64().unwrap() * 75.0)
+            .collect();
+        assert_eq!(ys.len(), 2, "{format} {rects}");
+        assert!(
+            (ys[1] - ys[0] - 8166.0).abs() <= TOLERANCE_HU,
+            "{format} 표를 사이에 둔 두 줄: {rects}"
+        );
+    });
+}
+
+/// 표를 옮기면 저장본에 적힌 줄 자리에 매이지 않고 글이 따라 움직인다.
+#[test]
+fn hancom_saved_master_lines_match_and_follow_a_moved_table() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/master_table_text_flow");
+    for name in ["overlap.hwp", "overlap.hwpx"] {
+        let mut core = DocumentCore::from_bytes(&std::fs::read(root.join(name)).unwrap()).unwrap();
+        let tops = |core: &DocumentCore| -> Vec<i32> {
+            line_starts(core)
+                .into_iter()
+                .flatten()
+                .map(|line| line.0.round() as i32)
+                .collect()
+        };
+        let expect = |got: Vec<i32>, want: &[i32]| {
+            assert!(
+                got.len() == want.len()
+                    && got
+                        .iter()
+                        .zip(want)
+                        .all(|(a, b)| f64::from(a - b).abs() <= TOLERANCE_HU),
+                "{name}\n  엔진 {got:?}\n  한컴 {want:?}"
+            );
+        };
+        expect(
+            tops(&core),
+            &[0, 8166, 9766, 11366, 12966, 14566, 16166, 17766],
+        );
+        // 표의 띠는 1600+283 자리에 그린 표를 감싼다.
+        fn tables(node: &RenderNode, out: &mut Vec<f64>) {
+            if matches!(node.node_type, RenderNodeType::Table(_)) {
+                out.push(node.bbox.y);
+            }
+            node.children.iter().for_each(|child| tables(child, out));
+        }
+        let mut found = Vec::new();
+        tables(&core.build_page_render_tree(0).unwrap().root, &mut found);
+        let page = &core.document().sections[0].section_def.page_def;
+        let top = f64::from(page.margin_top + page.margin_header + 1600 + 283);
+        assert!((found[0] * 75.0 - top).abs() <= TOLERANCE_HU, "{found:?}");
+        // 한컴의 no-overlap 저장본과 같은 자리다.
+        core.set_table_properties_by_path_native(
+            0,
+            rhwp::document_core::MASTER_PAGE_ROOT_PARA,
+            &[(0, 0, 1), (0, 0, 0)],
+            r#"{"vertOffset":6400}"#,
+        )
+        .unwrap();
+        expect(
+            tops(&core),
+            &[0, 1600, 3200, 4800, 12966, 14566, 16166, 17766],
+        );
+    }
+}
