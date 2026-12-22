@@ -403,6 +403,11 @@ fn area_typing_follows_the_active_and_exited_click_here() {
                     "{area}"
                 );
             }
+            // 본문처럼 캐럿이 안에 들면 안내문을 숨기고, 끝 바깥이면 보인다.
+            let pages: String = (0..core.page_count())
+                .map(|page| core.render_page_svg_native(page).unwrap())
+                .collect();
+            assert_eq!(pages.contains(">안<"), !inside, "{area} inside={inside}");
             type_at(&mut core, 1, "가");
             type_at(&mut core, 2, "나");
             let expected = if inside { (1, 3, field) } else { (1, 1, field) };

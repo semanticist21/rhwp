@@ -12999,7 +12999,9 @@ impl LayoutEngine {
                     continue;
                 }
 
-                let is_active = if let Some((af_sec, af_para, af_ctrl, ref af_cell)) = *active {
+                let is_active = if self.active_area_field.get() == Some(field.field_id) {
+                    true
+                } else if let Some((af_sec, af_para, af_ctrl, ref af_cell)) = *active {
                     let host_para = cell_ctx
                         .as_ref()
                         .map_or(para_index, |ctx| ctx.parent_para_index);

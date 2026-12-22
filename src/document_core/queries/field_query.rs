@@ -1967,6 +1967,36 @@ impl DocumentCore {
         false
     }
 
+    /// 활성 필드가 각주·미주·머리말·꼬리말·바탕쪽 안에 있으면 그 필드 번호.
+    pub(crate) fn active_area_field_id(&self) -> Option<u32> {
+        let active = self.active_field.as_ref()?;
+        let path = active.cell_path.as_deref()?;
+        let in_area = active.para_idx == crate::document_core::MASTER_PAGE_ROOT_PARA
+            || matches!(
+                self.document
+                    .sections
+                    .get(active.section_idx)?
+                    .paragraphs
+                    .get(active.para_idx)?
+                    .controls
+                    .get(path.first()?.0)?,
+                Control::Footnote(_)
+                    | Control::Endnote(_)
+                    | Control::Header(_)
+                    | Control::Footer(_)
+            );
+        if !in_area {
+            return None;
+        }
+        let para = self
+            .resolve_paragraph_by_path(active.section_idx, active.para_idx, path)
+            .ok()?;
+        match para.controls.get(active.control_idx) {
+            Some(Control::Field(field)) => Some(field.field_id),
+            _ => None,
+        }
+    }
+
     /// 활성 필드를 해제한다.
     pub fn clear_active_field(&mut self) {
         self.exited_field = None;

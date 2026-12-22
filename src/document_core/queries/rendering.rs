@@ -10028,15 +10028,17 @@ impl DocumentCore {
                 .filter(|_| matches!(self.source_format, crate::parser::FileFormat::Hwpx)),
         );
         // 활성 필드 정보를 레이아웃 엔진에 전달 (안내문 숨김용)
-        self.layout_engine
-            .set_active_field(self.active_field.as_ref().map(|af| {
+        self.layout_engine.set_active_field(
+            self.active_field.as_ref().map(|af| {
                 (
                     af.section_idx,
                     af.para_idx,
                     af.control_idx,
                     af.cell_path.clone(),
                 )
-            }));
+            }),
+            self.active_area_field_id(),
+        );
         let (base_page_content, paragraphs, composed) = self.find_page(page_num)?;
         let master_override = header_footer_override.and_then(|(section_idx, _, apply_to)| {
             crate::document_core::master_page_slot(apply_to).map(|slot| (section_idx, slot))

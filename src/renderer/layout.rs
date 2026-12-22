@@ -4477,6 +4477,8 @@ pub struct LayoutEngine {
     /// cell_path: 셀 내 필드일 경우 Some(Vec<(ctrl, cell, para)>)
     active_field:
         std::cell::RefCell<Option<(usize, usize, usize, Option<Vec<(usize, usize, usize)>>)>>,
+    /// 각주·미주·머리말·꼬리말·바탕쪽의 활성 필드 번호. 이 영역은 임시 문단 번호로 배치해 주소로 견줄 수 없다.
+    active_area_field: std::cell::Cell<Option<u32>>,
     /// 조판부호 표시 여부
     show_control_codes: std::cell::Cell<bool>,
     show_editor_visuals: std::cell::Cell<bool>,
@@ -4918,6 +4920,7 @@ impl LayoutEngine {
             endnote_separator_above_hu: std::cell::Cell::new(0),
             endnote_separator_below_hu: std::cell::Cell::new(0),
             active_field: std::cell::RefCell::new(None),
+            active_area_field: std::cell::Cell::new(None),
             show_control_codes: std::cell::Cell::new(false),
             show_editor_visuals: std::cell::Cell::new(true),
             in_table_wrapper: std::cell::Cell::new(false),
@@ -6093,8 +6096,10 @@ impl LayoutEngine {
     pub fn set_active_field(
         &self,
         info: Option<(usize, usize, usize, Option<Vec<(usize, usize, usize)>>)>,
+        area_field: Option<u32>,
     ) {
         *self.active_field.borrow_mut() = info;
+        self.active_area_field.set(area_field);
     }
 
     /// 조판부호 표시 여부 설정
