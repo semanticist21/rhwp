@@ -15,6 +15,7 @@ use super::text_measurement::{
     vertical_substitute_char,
 };
 use super::utils::{extract_shape_transform, find_bin_data_bytes};
+use super::vertical_justify::column_spacing;
 use super::{shape_caption_for_layout, CellContext, CellPathEntry, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
@@ -198,9 +199,11 @@ impl LayoutEngine {
             col_width: f64,   // line_height + line_spacing (px), 마지막 칼럼은 line_height만
             col_spacing: f64, // 항상 0 (line_spacing이 col_width에 흡수됨)
             total_height: f64,
-            start: f64, // 떠 있는 그림을 피해 열 머리에서 비운 길이
+            start: f64,  // 떠 있는 그림을 피해 열 머리에서 비운 길이
+            length: f64, // 그림 위아래로 나뉜 열이 쓰는 길이. 나뉘지 않으면 무한대
             alignment: Alignment,
-            absorbed_spacing: f64, // 흡수된 line_spacing (px) — 마지막 칼럼 후처리용
+            natural_end: bool,     // 문단 끝이나 강제 줄 나눔으로 끝난 열
+            absorbed_spacing: f64, // 흡수된 line_spacing (px). 글자 칸의 왼쪽에 놓인다
             // 표·그림: (그 앞에 놓는 글자 번호, 문단 번호, 컨트롤 번호)
             objects: Vec<(usize, usize, usize)>,
             stored_vertical: bool,
@@ -286,7 +289,9 @@ impl LayoutEngine {
                         col_spacing: 0.0,
                         total_height: 0.0,
                         start,
+                        length: f64::INFINITY,
                         alignment: Alignment::Left,
+                        natural_end: true,
                         absorbed_spacing: 0.0,
                         objects: vec![(chars.len(), cp_idx, ctrl)],
                         stored_vertical: false,
@@ -321,7 +326,9 @@ impl LayoutEngine {
                     col_spacing: 0.0,
                     total_height: 0.0,
                     start: 0.0,
+                    length: f64::INFINITY,
                     alignment,
+                    natural_end: true,
                     absorbed_spacing: spacing,
                     objects: Vec::new(),
                     stored_vertical: false,
@@ -451,12 +458,16 @@ impl LayoutEngine {
                 let used: f64 = columns.iter().map(|c| c.col_width + c.col_spacing).sum();
                 line_starts[cp_idx].push(used);
                 let mut start = 0.0;
+                let mut length = f64::INFINITY;
                 if let Some(para) = para.filter(|_| detours) {
                     let area = (inner_area.width, inner_area.height);
                     let (gap, skip) = vertical_objects::stored_detour(
                         para, composed, line_idx, used, col_height, area, self.dpi,
                     );
                     start = skip;
+                    if let Some(seg) = para.line_segs.get(line_idx) {
+                        length = hwpunit_to_px(seg.segment_width, self.dpi);
+                    }
                     if gap > 0.0 {
                         // 그림이 차지한 빈 열
                         columns.push(ColumnInfo {
@@ -466,7 +477,9 @@ impl LayoutEngine {
                             col_spacing: 0.0,
                             total_height: 0.0,
                             start: 0.0,
+                            length: f64::INFINITY,
                             alignment,
+                            natural_end: true,
                             absorbed_spacing: 0.0,
                             objects: Vec::new(),
                             stored_vertical: false,
@@ -483,7 +496,9 @@ impl LayoutEngine {
                     col_spacing,
                     total_height: col_height,
                     start,
+                    length,
                     alignment,
+                    natural_end: line.has_line_break || line_idx + 1 == composed.lines.len(),
                     absorbed_spacing,
                     objects,
                     stored_vertical,
@@ -496,6 +511,7 @@ impl LayoutEngine {
         // 마지막 칼럼은 뒤에 간격이 불필요하므로 흡수된 line_spacing분 제거
         if let Some(last_col) = columns.last_mut() {
             last_col.col_width -= last_col.absorbed_spacing;
+            last_col.absorbed_spacing = 0.0;
         }
 
         // 2. 열 배치 x좌표 계산 (오른쪽→왼쪽)
@@ -625,13 +641,20 @@ impl LayoutEngine {
                 return None;
             }
             let col_x = cols_x_start + total_cols_width - column.col_width;
-            let free_space = (inner_area.height - column.total_height).max(0.0);
-            let y_start = inner_area.y
-                + match column.alignment {
-                    Alignment::Center | Alignment::Distribute => free_space / 2.0,
-                    Alignment::Right => free_space,
-                    _ => 0.0,
-                };
+            let (lead, gaps) = column_spacing(
+                chars
+                    .iter()
+                    .map(|ci| (ci.ch, ci.advance, ci.advance - ci.glyph_height)),
+                0.0,
+                inner_area.height,
+                column.alignment,
+                column.natural_end,
+            );
+            // 벌린 글자는 한 덩어리 글리프 상자로 놓을 수 없다.
+            if gaps.iter().any(|gap| *gap > 0.0) {
+                return None;
+            }
+            let y_start = inner_area.y + lead;
             let origin = VerticalPoint {
                 x: col_x + column.col_width / 2.0,
                 y: y_start,
@@ -818,21 +841,20 @@ impl LayoutEngine {
         for col in &columns {
             col_x -= col.col_width;
 
-            let free_space = (inner_area.height
-                - col.start
-                - col.top_inset
-                - col.bottom_inset
-                - col.total_height)
-                .max(0.0);
-            let y_start = inner_area.y
-                + col.start
-                + col.top_inset
-                + match col.alignment {
-                    Alignment::Center | Alignment::Distribute => free_space / 2.0,
-                    Alignment::Right => free_space,
-                    _ => 0.0,
-                };
-            let mut char_y = y_start;
+            // 줄 간격은 다음 열 쪽(왼쪽)에 놓이므로 글자와 개체는 줄 높이의 가운데에 선다.
+            let center_x = col_x + (col.col_width + col.absorbed_spacing) / 2.0;
+            let slots = &chars[col.start_idx..col.end_idx];
+            let text_length: f64 = slots.iter().map(|ci| ci.advance).sum();
+            let (lead, gaps) = column_spacing(
+                slots
+                    .iter()
+                    .map(|ci| (ci.ch, ci.advance, ci.advance - ci.glyph_height)),
+                col.total_height - text_length,
+                (inner_area.height - col.start - col.top_inset - col.bottom_inset).min(col.length),
+                col.alignment,
+                col.natural_end,
+            );
+            let mut char_y = inner_area.y + col.start + col.top_inset + lead;
             let col_bottom = inner_area.y + inner_area.height - col.bottom_inset;
             let mut objects = col.objects.iter().peekable();
             let place = |tree: &mut PageLayoutContext,
@@ -847,7 +869,7 @@ impl LayoutEngine {
                     cell_node,
                     &paragraphs[cp_idx],
                     ctrl,
-                    (col_x + col.col_width / 2.0, y),
+                    (center_x, y),
                     section_index,
                     &ctx,
                     styles,
@@ -860,6 +882,7 @@ impl LayoutEngine {
                     char_y += place(tree, cell_node, char_y, object);
                 }
                 let ci = &chars[i];
+                let gap = gaps[i - col.start_idx];
                 // 열 높이 초과 시 렌더링 중단
                 if char_y + ci.advance > col_bottom + 0.5 {
                     break;
@@ -868,14 +891,7 @@ impl LayoutEngine {
                 // 세로쓰기: 모든 문자를 칼럼 중앙에 전각 배치 (영문눕힘과 동일)
                 let char_width = ci.style.font_size;
 
-                // 저장 열의 왼쪽 틈은 다음 열과의 간격이다.
-                // 글자처럼 놓은 그림이 열을 넓히면 글자도 그림과 같은 중심선에 둔다.
-                let char_x = col_x
-                    + if col.stored_vertical && col.objects.is_empty() {
-                        col.col_width - char_width
-                    } else {
-                        (col.col_width - char_width) / 2.0
-                    };
+                let char_x = center_x - char_width / 2.0;
                 // 기호 대체: 세로 형태 Unicode가 있으면 대체 문자를 사용 (회전 불필요)
                 let (render_ch, rotation) = if col.stored_vertical && matches!(ci.ch, '[' | ']') {
                     (ci.ch, 90.0)
@@ -893,7 +909,7 @@ impl LayoutEngine {
                 let mut line_node = RenderNode::new(
                     line_id,
                     RenderNodeType::TextLine(TextLineNode::new(ci.advance, ci.glyph_height * 0.85)),
-                    BoundingBox::new(char_x, char_y, char_width, ci.advance),
+                    BoundingBox::new(char_x, char_y, char_width, ci.advance + gap),
                 );
 
                 let run_id = tree.next_id();
@@ -923,13 +939,18 @@ impl LayoutEngine {
                         layout_positions: None,
                         display_text: None,
                     }),
-                    BoundingBox::new(char_x, char_y, char_width, ci.glyph_height),
+                    BoundingBox::new(
+                        char_x,
+                        char_y,
+                        char_width,
+                        ci.glyph_height + if ci.ch == ' ' { gap } else { 0.0 },
+                    ),
                 );
 
                 line_node.children.push(run_node);
                 cell_node.children.push(line_node);
 
-                char_y += ci.advance;
+                char_y += ci.advance + gap;
             }
             for object in objects {
                 char_y += place(tree, cell_node, char_y, object);

@@ -4738,6 +4738,7 @@ mod terminal_tracking;
 mod text_measurement;
 mod utils;
 pub(crate) mod vertical_body;
+mod vertical_justify;
 
 pub(crate) use super::composer::shape_caption_for_layout;
 pub(crate) use paragraph_layout::ensure_min_baseline;

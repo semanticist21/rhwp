@@ -349,11 +349,14 @@ fn vertical_underlines(
         if !matches!(line.node_type, RenderNodeType::TextLine(_)) {
             continue;
         }
+        // 글자 칸의 줄 상자는 자간과 정렬로 벌린 길이를 품는다. 한컴은 그 사이에도 밑줄을 잇는다.
+        let reach = line.bbox.y + line.bbox.height;
         for node in &mut line.children {
-            let bbox = node.bbox;
+            let mut bbox = node.bbox;
             let RenderNodeType::TextRun(run) = &mut node.node_type else {
                 continue;
             };
+            bbox.height = bbox.height.max(reach - bbox.y);
             let style = &run.style;
             if !run.is_vertical
                 || style.underline == UnderlineType::None
