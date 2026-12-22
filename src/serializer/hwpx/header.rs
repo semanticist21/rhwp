@@ -612,7 +612,7 @@ pub(crate) fn numbering_format_str(code: u8) -> &'static str {
     }
 }
 
-fn diagonal_shape_type(code: u8) -> &'static str {
+pub(crate) fn diagonal_shape_type(code: u8) -> &'static str {
     match code & 0x07 {
         0 => "NONE",
         0b010 => "CENTER",

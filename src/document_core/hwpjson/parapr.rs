@@ -17,6 +17,8 @@
 
 use serde_json::Value;
 
+use crate::serializer::hwpx::header::diagonal_shape_type;
+
 use super::ctx::{attrs, av, b01, enum0, getb, geti, gets, sorted_items, sub, Ids, Model};
 
 /// 클립보드 COLORREF(`0x00BBGGRR`) → HWPX 색 문자열. 규칙은 `fonts_charpr::color` 와 같다.
@@ -51,9 +53,6 @@ const BORDER_TYPE: [&str; 18] = [
     "3D",
     "3D_INSET",
 ];
-
-const SLASH_TYPE: [&str; 5] = ["NONE", "CENTER", "CENTER_BELOW", "CENTER_ABOVE", "ALL"];
-const CENTER_LINE: [&str; 4] = ["NONE", "CROSS", "VERTICAL", "HORIZONTAL"];
 
 const ALIGN_H: [&str; 6] = [
     "JUSTIFY",
@@ -133,23 +132,38 @@ pub fn emit_borderfills(m: &Model, ids: &mut Ids) -> String {
                 ("id", av(hid)),
                 ("threeD", av(b01(getb(v, "td")))),
                 ("shadow", av(b01(getb(v, "sh")))),
-                ("centerLine", av(enum0(&CENTER_LINE, geti(v, "cl", 0)))),
+                (
+                    "centerLine",
+                    av(if geti(v, "cl", 0) & 1 != 0 {
+                        "VERTICAL"
+                    } else {
+                        "NONE"
+                    }),
+                ),
                 ("breakCellSeparateLine", av(b01(getb(v, "bc")))),
             ])
         ));
-        // 대각선(슬래시/백슬래시) — 모델에 backSlash 의 Crooked 키가 없어 0 고정
+        // 대각선·중심선은 HWP5 속성 비트 그대로다: `cl` 첫 비트는 중심선 유무, `sc`는 비트 8~9(slash의
+        // Crooked), `st`·`bt`는 모양 세 비트. backSlash의 Crooked는 한컴처럼 늘 0이다.
+        // 한컴 12.30(Mac)에 값을 바꾼 모델을 붙이고 HWPX로 저장해 쟀다.
         out.push_str(&format!(
             "<hh:slash{}/>",
             attrs(&[
-                ("type", av(enum0(&SLASH_TYPE, geti(v, "st", 0)))),
-                ("Crooked", av(b01(getb(v, "sc")))),
+                (
+                    "type",
+                    av(diagonal_shape_type((geti(v, "st", 0) & 7) as u8))
+                ),
+                ("Crooked", av(geti(v, "sc", 0) & 3)),
                 ("isCounter", av(b01(getb(v, "si")))),
             ])
         ));
         out.push_str(&format!(
             "<hh:backSlash{}/>",
             attrs(&[
-                ("type", av(enum0(&SLASH_TYPE, geti(v, "bt", 0)))),
+                (
+                    "type",
+                    av(diagonal_shape_type((geti(v, "bt", 0) & 7) as u8))
+                ),
                 ("Crooked", av("0")),
                 ("isCounter", av(b01(getb(v, "bi")))),
             ])

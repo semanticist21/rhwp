@@ -289,3 +289,59 @@ fn changing_the_colour_keeps_the_stored_bends() {
         assert_eq!(cell_fills(doc.document())[cell].0, ATTRS[cell], "칸 {cell}");
     }
 }
+
+/// Windows 한/글이 HTML 끝에 싣는 문서 모델(hwpjson)의 표를 붙인다. 한/글 2022가 클립보드에 올린 표의 칸
+/// 정의만 바꿔 한컴 12.30(Mac)에 붙이고 HWPX로 저장해 값의 뜻을 쟀다: `cl`의 첫 비트는 중심선(비트 13),
+/// `sc`는 slash의 Crooked 두 비트(8·9), `st`·`bt`는 ／·＼의 모양 세 비트다.
+#[test]
+fn hancom_clipboard_model_keeps_center_lines_and_bends() {
+    const EXPECTED: [u16; 16] = [
+        0x2100, 0x2200, 0x2300, 0x0108, 0x0240, 0x0348, 0x0148, 0x0248, 0x0140, 0x000c, 0x0018,
+        0x001c, 0x00e0, 0x0008, 0x0040, 0x0048,
+    ];
+    let mut model: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/issue_9172/s14-controls.json")).unwrap();
+    let key = |tail: &str| format!("01DD684C83582CA0000000{tail}");
+    // 4×4 표가 든 문단만 남긴다.
+    let mut paragraph = model["ro"][key("77")].clone();
+    paragraph["np"] = "".into();
+    model["ro"] = serde_json::json!({ "hp": key("77"), key("77"): paragraph });
+    let rows = model["cs"][key("38")]["tr"].clone();
+    let cells = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row.as_array().unwrap());
+    for (index, (cell, attr)) in cells.zip(EXPECTED).enumerate() {
+        let tc = &mut model["sl"][cell["so"].as_str().unwrap()]["tc"];
+        let old = tc["bf"].as_str().unwrap().to_string();
+        let id = format!("center-{index}");
+        tc["bf"] = id.clone().into();
+        let mut fill = model["bf"][old].clone();
+        fill["id"] = (100 + index).into();
+        fill["cl"] = ((attr >> 13) & 1).into();
+        fill["sc"] = ((attr >> 8) & 3).into();
+        fill["st"] = ((attr >> 2) & 7).into();
+        fill["bt"] = ((attr >> 5) & 7).into();
+        model["bf"][id] = fill;
+    }
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.paste_hwp_json_native(0, 0, 0, &model.to_string())
+        .expect("붙이기");
+    let attrs = |doc: &HwpDocument| -> Vec<String> {
+        cell_fills(doc.document())
+            .iter()
+            .map(|fill| format!("{:04x}", fill.0))
+            .collect()
+    };
+    let expected: Vec<String> = EXPECTED.iter().map(|attr| format!("{attr:04x}")).collect();
+    assert_eq!(attrs(&doc), expected);
+    for saved in [
+        doc.export_hwpx_native().expect("HWPX 저장"),
+        doc.export_hwp_with_adapter().expect("HWP 저장"),
+    ] {
+        let reopened = HwpDocument::from_bytes(&saved).expect("다시 열기");
+        assert_eq!(attrs(&reopened), expected, "저장 뒤");
+    }
+}
