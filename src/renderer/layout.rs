@@ -7922,8 +7922,8 @@ impl LayoutEngine {
                                 if start >= lines {
                                     break;
                                 }
-                                // 한컴은 자리차지 표에 밀려 마지막 단을 넘친 줄을 용지 아래끝까지 이어 그린다.
-                                let bottom = if banded && column + 1 == columns.len() {
+                                // 한컴은 마지막 단을 넘친 줄을 용지 아래끝까지 이어 그린다.
+                                let bottom = if column + 1 == columns.len() {
                                     physical_paper_area.height
                                 } else {
                                     area.y + area.height

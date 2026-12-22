@@ -342,6 +342,19 @@ fn master_columns_clear_a_table_in_each_column_like_hancom() {
             lines[2]
         );
     });
+    // 표가 없어도 마지막 단을 넘친 글은 용지 아래끝까지 그린다. 한컴 PDF도 둘째 단에 46줄을 그렸다.
+    let doc = master_doc(&[format!("{COLUMNS}{}", text(20 * (41 + 46)))]);
+    each_form(&doc, |format, core| {
+        let lines = &line_starts(core)[0];
+        assert_eq!(lines.len(), 87, "{format}");
+        for (index, want) in [(40, 64000.0), (41, 0.0), (86, 72000.0)] {
+            assert!(
+                (lines[index].0 - want).abs() <= TOLERANCE_HU,
+                "{format} {index}째 줄 {:?}",
+                lines[index]
+            );
+        }
+    });
     // 왼쪽 단에만 놓인 표는 오른쪽 단의 줄을 밀지 않는다.
     let doc = master_doc(&[
         format!("{COLUMNS}{}", text(80)),
