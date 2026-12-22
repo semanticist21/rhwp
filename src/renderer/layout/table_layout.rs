@@ -6851,7 +6851,13 @@ impl LayoutEngine {
                 } else {
                     0.0
                 };
-                let required_height = line_req.max(object_req);
+                let required_height = if cell.text_direction != 0 {
+                    // 저장 줄의 세로 위치는 칸의 가로 축이다(한 행 칸과 같다).
+                    let padding = pad_top + pad_bottom;
+                    vertical_objects::cell_text_height(cell, padding, self.dpi) + padding
+                } else {
+                    line_req.max(object_req)
+                };
                 span_content_requirements.push((cell_index, required_height));
                 let combined: f64 = (r..r + span).map(|i| row_heights[i]).sum::<f64>()
                     + hwpunit_to_px(1, self.dpi) * table.inner_cell_spacing_hu(span) as f64;

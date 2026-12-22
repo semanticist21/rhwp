@@ -5363,7 +5363,11 @@ let body_height=match nested_body_heights
                     && !self.render_normalization.cell_frame_reflowed(table, cell))
                 .then(|| crate::renderer::float_placement::stored_picture_cell_content_end_hu(cell))
                 .flatten();
-                let content_height = if let Some(flow) = stored_picture_flow {
+                let content_height = if cell.text_direction != 0 && has_nested_table_in_cell {
+                    // 저장 줄의 세로 위치는 칸의 가로 축이고, 한컴 12.30은 안쪽 표가 칸보다 높아도 행을
+                    // 늘리지 않고 칸에서 자른다.
+                    text_height
+                } else if let Some(flow) = stored_picture_flow {
                     hwpunit_to_px(flow.content_height_hu(), self.dpi)
                 } else if let Some(end) = source_picture_end {
                     hwpunit_to_px(end, self.dpi)
@@ -6466,6 +6470,14 @@ let body_height=match nested_body_heights
                 .flatten();
                 let required_height = if let Some(end) = source_picture_end {
                     hwpunit_to_px(end, self.dpi) + pad_top + pad_bottom
+                } else if cell.text_direction != 0
+                    && cell
+                        .paragraphs
+                        .iter()
+                        .any(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+                {
+                    // 한 행 칸과 같다: 세로쓰기 칸의 안쪽 표는 행을 늘리지 않는다.
+                    text_height + pad_top + pad_bottom
                 } else if relaxed_pad_mirror {
                     let object_based = non_inline_h.max(nested_bottom).max(wrap_bottom);
                     let object_req = if object_based > 0.0 {
