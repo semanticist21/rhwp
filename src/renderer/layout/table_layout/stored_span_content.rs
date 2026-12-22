@@ -510,6 +510,24 @@ impl LayoutEngine {
                         advance = next;
                         fit += 1;
                     }
+                    // 저장 쪽 되감김 앞에서 한 유닛 모자라게 멈추면 다음 조각의 시작과 맞춘다.
+                    // 다음 조각은 이 상자 높이에서 위 안여백만 빼고 채워 되감김에서 시작한다
+                    // (`cell_units_fitting_height`). 여기서 아래 안여백까지 세어 한 유닛 앞에서
+                    // 멈추면 그 유닛(하위 표를 지닌 문단)을 어느 조각도 그리지 않는다.
+                    if su == 0
+                        && !straddles_start
+                        && units
+                            .get(fit + 1)
+                            .is_some_and(|unit| unit.page_frame_reset_before)
+                        && self.cell_units_fitting_height(
+                            cell,
+                            table,
+                            styles,
+                            accepted_height - pad_top,
+                        ) == fit + 1
+                    {
+                        fit += 1;
+                    }
                     // 수용 상자에 들어가는 유닛은 그대로 소비한다. 원점0 근처라고
                     // 한 유닛 되감으면 들어가는 줄을 다음 조각으로 잘못 미룬다.
                     // 독립적으로 인증된 저장 owner는 위 경로에서 이미 선택했다.

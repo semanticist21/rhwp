@@ -17,6 +17,10 @@
 //! - 칸 간격 0, 넷째 문단에 "한글"만: 3쪽 그대로. 2쪽에 첫·둘째 문단과 하위 표(A0·A1),
 //!   3쪽에 넣은 문단과 하위 표(B0·B1)가 남는다.
 //!
+//! - 칸 간격 0, '4. 사업의 필요성' 행에 "한글"만: 3쪽 그대로. 병합 칸의 하위 표 A0·A1은 2쪽에
+//!   남는다. 종전 rhwp는 그 행을 글줄로 나누면서 병합 칸의 앞 조각을 하위 표 문단 앞에서
+//!   끊고 다음 조각을 저장 쪽 원점에서 시작해 A0·A1을 어느 쪽에도 그리지 않았다.
+//!
 //! 종전 rhwp는 뒤 행을 통째로 다음 쪽에 넘겼고(칸 간격 0), 넣은 문단의 낡은 되감김 자리에서
 //! 쪽을 끊어 6쪽이 되었다(칸 간격 600HU). 저장본의 쪽 시작 되감김도 한 줄 늦게 적었다.
 //! 칸 간격 600HU의 3쪽은 한/글보다 한 줄 적은 27줄이 들어가 마지막 줄 하나가 5쪽으로
@@ -230,4 +234,26 @@ fn typing_above_a_stored_page_origin_keeps_live_and_saved_pages() {
     assert!(first.contains(&1) && first.contains(&2), "{first:?}");
     assert_eq!(line_pages(&doc, TYPED.0, TYPED.1), [2]);
     assert_saved_like_live(&doc, "첫 문단 입력");
+}
+
+#[test]
+fn typing_in_the_row_below_keeps_the_child_table_before_the_page_origin() {
+    // '4. 사업의 필요성' 행(칸 50·51)에 글을 넣으면 그 행이 글줄로 나뉘어 중첩 표를 행 컷으로 그린다.
+    // 병합 칸은 3쪽 맨 위에서 다시 시작하는 넷째 문단 앞까지(하위 표 A0·A1)를 2쪽에 남긴다.
+    for cell in [50, 51] {
+        let mut doc = open("cell-spacing-0");
+        doc.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0), (1, cell, 0)], 0, "한글")
+            .expect("입력");
+        let saved = [
+            doc.export_hwp_native().expect("HWP 저장"),
+            doc.export_hwpx_native().expect("HWPX 저장"),
+        ]
+        .map(|bytes| HwpDocument::new(&bytes).expect("다시 열기"));
+        for (case, doc) in [("편집 중", &doc), ("hwp", &saved[0]), ("hwpx", &saved[1])] {
+            assert_eq!(doc.page_count(), 3, "칸 {cell} {case}");
+            for (text, page) in [("A0", 1), ("A1", 1), ("B0", 2), ("B1", 2)] {
+                assert_eq!(pages_drawing(doc, text), [page], "칸 {cell} {case} {text}");
+            }
+        }
+    }
 }
