@@ -149,21 +149,95 @@ fn rect(out: &mut Vec<FormPrimitive>, b: BoundingBox, color: &str) {
     }
 }
 
+/// 양식 테두리의 밝은 두 색과 옅은 어두운 색. 가장 어두운 색(#404040)은 배경과 상관없다.
+struct EdgeColors {
+    l1: String,
+    l2: String,
+    d2: String,
+}
+
+impl EdgeColors {
+    /// 한컴 12.30 Mac은 배경색의 색상·채도를 두고 명도만 바꾼다. 색상·명도·채도를 0~240 정수로 버림한 뒤
+    /// 명도를 흰색까지의 3/4·1/2 자리로 밝히고 2/3로 어둡게 한다. 배경 36가지를 인쇄한 PDF의 색과 같다
+    /// (#FFE0C0의 두 색만 한 단계 다르다).
+    fn of(back_color: &str) -> Self {
+        const M: i32 = 240;
+        let rgb = back_color
+            .strip_prefix('#')
+            .filter(|hex| hex.len() == 6)
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .unwrap_or(0xf0f0f0);
+        let [r, g, b] = [rgb >> 16, rgb >> 8, rgb].map(|v| (v & 0xff) as i32);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let (sum, delta) = (max + min, max - min);
+        let lightness = sum * M / 510;
+        let (hue, saturation) = if delta == 0 {
+            (0, 0)
+        } else {
+            let (sector, diff) = if max == r {
+                (0, g - b)
+            } else if max == g {
+                (2, b - r)
+            } else {
+                (4, r - g)
+            };
+            (
+                ((sector * delta + diff) * (M / 6))
+                    .div_euclid(delta)
+                    .rem_euclid(M),
+                delta * M / if sum <= 255 { sum } else { 510 - sum },
+            )
+        };
+        let color = |lightness: i32| {
+            let [h, l, s] = [hue, lightness, saturation].map(f64::from);
+            let (h, l, s) = (h / 40.0, l / 240.0, s / 240.0);
+            let high = if l <= 0.5 {
+                l * (1.0 + s)
+            } else {
+                l + s - l * s
+            };
+            let low = 2.0 * l - high;
+            let channel = |shift: f64| {
+                let h = (h + shift).rem_euclid(6.0);
+                let value = if h < 1.0 {
+                    low + (high - low) * h
+                } else if h < 3.0 {
+                    high
+                } else if h < 4.0 {
+                    low + (high - low) * (4.0 - h)
+                } else {
+                    low
+                };
+                // 버림이 한컴과 같다. 정확한 정수가 이진 오차로 한 단계 내려가지 않게만 한다.
+                (value * 255.0 + 1e-9) as u8
+            };
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                channel(2.0),
+                channel(0.0),
+                channel(-2.0)
+            )
+        };
+        Self {
+            l1: color(lightness + (M - lightness) * 3 / 4),
+            l2: color((lightness + M) / 2),
+            d2: color(lightness * 2 / 3),
+        }
+    }
+}
+
 /// 한컴 BorderType의 테두리. 번호 순서는 한컴 12.30 HwpApp의 이름표(None·Flat·Bump·Etched·Raised·Sunken)이고,
 /// 각 겹의 좌상/우하 색은 한컴 12.30 Mac PDF와 같다. 6 이상은 한컴처럼 그리지 않는다.
-/// ponytail: 명암은 F0F0F0 배경의 한컴 색으로 고정했다. 한컴은 배경색의 명도에서 명암을 구하므로
-/// 다른 배경에서는 밝은 겹이 1~3단계 다르다.
-fn border(out: &mut Vec<FormPrimitive>, b: BoundingBox, s: f64, kind: u8) {
-    const L1: &str = "#fafafa";
-    const L2: &str = "#f6f6f6";
+fn border(out: &mut Vec<FormPrimitive>, b: BoundingBox, s: f64, kind: u8, edges: &EdgeColors) {
     const D1: &str = "#404040";
-    const D2: &str = "#a0a0a0";
+    let EdgeColors { l1, l2, d2 } = edges;
+    let (l1, l2, d2) = (l1.as_str(), l2.as_str(), d2.as_str());
     let rings: &[[&str; 2]] = match kind {
         1 => &[[D1, D1]],
-        2 => &[[L2, D1], [D1, L2]],
-        3 => &[[D2, L1], [L1, D2]],
-        4 => &[[L1, D1], [L2, D2]],
-        5 => &[[D2, L1], [D1, L2]],
+        2 => &[[l2, D1], [D1, l2]],
+        3 => &[[d2, l1], [l1, d2]],
+        4 => &[[l1, D1], [l2, d2]],
+        5 => &[[d2, l1], [D1, l2]],
         _ => &[],
     };
     for (i, [light, dark]) in rings.iter().enumerate() {
@@ -207,6 +281,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
     let s = a.pixel_scale;
     let cy = b.y + b.height / 2.0;
     let mut tx = b.x + 3.0 * s;
+    let edges = EdgeColors::of(&form.back_color);
     let caption = display_form_caption(&form.caption);
     let text = match form.form_type {
         FormType::PushButton | FormType::CheckBox | FormType::RadioButton => caption.as_ref(),
@@ -216,7 +291,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
         FormType::PushButton => {
             rect(&mut out, b, &form.back_color);
             if a.draw_frame {
-                border(&mut out, b, s, a.border_type);
+                border(&mut out, b, s, a.border_type, &edges);
             }
             // 한컴 12.30은 캡션이 단추보다 길면 가운데가 아니라 앞부분부터 보인다.
             tx = (b.x + (b.width - a.label_width) / 2.0).max(b.x + 3.0 * s);
@@ -224,7 +299,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
         FormType::Edit | FormType::ComboBox => {
             rect(&mut out, b, &form.back_color);
             if a.draw_frame {
-                border(&mut out, b, s, a.border_type);
+                border(&mut out, b, s, a.border_type, &edges);
             }
             if form.form_type == FormType::ComboBox {
                 // classic dropdown 버튼은 프레임 안쪽에 놓이며 17 UI pixels 폭이다.
@@ -237,7 +312,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
                 );
                 rect(&mut out, button, &form.back_color);
                 if a.draw_frame {
-                    border(&mut out, button, s, 4);
+                    border(&mut out, button, s, 4, &edges);
                 }
                 let cx = button.x + button.width / 2.0;
                 out.push(FormPrimitive::Polyline {
@@ -256,7 +331,18 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
             let icon = BoundingBox::new(b.x, cy - size / 2.0, size, size);
             rect(&mut out, icon, "#ffffff");
             if a.draw_frame {
-                border(&mut out, icon, s, 5);
+                // 한컴 아이콘의 선 색은 배경색을 따르지 않는다.
+                border(
+                    &mut out,
+                    icon,
+                    s,
+                    5,
+                    &EdgeColors {
+                        l1: "#fafafa".into(),
+                        l2: "#f6f6f6".into(),
+                        d2: "#a0a0a0".into(),
+                    },
+                );
             }
             if form.value != 0 {
                 out.push(FormPrimitive::Polyline {

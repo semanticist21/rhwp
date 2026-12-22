@@ -86,8 +86,15 @@ fn push_button(node: &RenderNode) -> Option<(&FormObjectNode, &RenderNode)> {
 
 /// 테두리 겹의 (위·왼쪽, 오른쪽·아래) 색. 배경 사각형은 빼고 네 변씩 묶는다.
 fn rings(border_type: &str) -> Vec<(String, String)> {
+    rings_on(border_type, 0xf0f0f0)
+}
+
+/// `back_color`는 0x00BBGGRR다.
+fn rings_on(border_type: &str, back_color: u32) -> Vec<(String, String)> {
     let mut core = DocumentCore::from_bytes(HWPX).unwrap();
-    form(&mut core, 0, 2)
+    let button = form(&mut core, 0, 2);
+    button.back_color = back_color;
+    button
         .properties
         .insert("BorderType".into(), border_type.into());
     let core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
@@ -124,17 +131,45 @@ fn push_button_draws_hancom_border_types() {
     );
     assert_eq!(
         rings("3"),
-        [ring("#a0a0a0", "#fafafa"), ring("#fafafa", "#a0a0a0")]
+        [ring("#9f9f9f", "#fafafa"), ring("#fafafa", "#9f9f9f")]
     );
     assert_eq!(
         rings("4"),
-        [ring("#fafafa", "#404040"), ring("#f6f6f6", "#a0a0a0")]
+        [ring("#fafafa", "#404040"), ring("#f6f6f6", "#9f9f9f")]
     );
     assert_eq!(
         rings("5"),
-        [ring("#a0a0a0", "#fafafa"), ring("#404040", "#f6f6f6")]
+        [ring("#9f9f9f", "#fafafa"), ring("#404040", "#f6f6f6")]
     );
     assert!(rings("6").is_empty());
+}
+
+#[test]
+fn push_button_edges_follow_the_background_color_like_hancom() {
+    // 한컴 12.30 Mac이 인쇄한 PDF의 색: 배경(0xRRGGBB)마다 바깥 밝은 겹, 안쪽 밝은 겹, 안쪽 어두운 겹.
+    for (back, light, inner, shade) in [
+        (0x000000, "#bfbfbf", "#7f7f7f", "#000000"),
+        (0x606060, "#d6d6d6", "#afafaf", "#3f3f3f"),
+        (0xf0f0f0, "#fafafa", "#f6f6f6", "#9f9f9f"),
+        (0xffffff, "#ffffff", "#ffffff", "#aaaaaa"),
+        (0xff0000, "#ffbfbf", "#ff7f7f", "#aa0000"),
+        (0x8080ff, "#dfdfff", "#bfbfff", "#0000ff"),
+        (0x804020, "#edc9b7", "#db9471", "#552915"),
+        (0x204080, "#b7caed", "#7196db", "#152b55"),
+        (0xc0a060, "#eee6d6", "#decdae", "#886b36"),
+        (0xece9d8, "#faf9f5", "#f5f3eb", "#b9ae71"),
+        (0xa01080, "#f7b1e9", "#ef66d4", "#680a55"),
+    ] {
+        let bgr = (back & 0xff) << 16 | (back & 0xff00) | back >> 16;
+        assert_eq!(
+            rings_on("4", bgr),
+            [
+                (light.to_string(), "#404040".to_string()),
+                (inner.to_string(), shade.to_string())
+            ],
+            "{back:06x}"
+        );
+    }
 }
 
 #[test]
