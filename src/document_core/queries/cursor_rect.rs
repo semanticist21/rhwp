@@ -4385,15 +4385,17 @@ impl DocumentCore {
         self.layout_engine.set_hwp3_origin_flow_spacing_before(
             super::rendering::uses_hwp3_origin_flow_spacing_before(&self.document),
         );
-        self.layout_engine
-            .set_active_field(self.active_field.as_ref().map(|af| {
+        self.layout_engine.set_active_field(
+            self.active_field.as_ref().map(|af| {
                 (
                     af.section_idx,
                     af.para_idx,
                     af.control_idx,
                     af.cell_path.clone(),
                 )
-            }));
+            }),
+            self.active_area_field_id(),
+        );
         self.layout_engine
             .set_hidden_header_footer(&self.hidden_header_footer);
         self.layout_engine

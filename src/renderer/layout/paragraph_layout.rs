@@ -12999,10 +12999,16 @@ impl LayoutEngine {
                     continue;
                 }
 
-                let is_active = if let Some((af_sec, af_para, af_ctrl, ref af_cell)) = *active {
-                    let host_para = cell_ctx
-                        .as_ref()
-                        .map_or(para_index, |ctx| ctx.parent_para_index);
+                let host_para = cell_ctx
+                    .as_ref()
+                    .map_or(para_index, |ctx| ctx.parent_para_index);
+                // 각주·머리말·바탕쪽은 `usize::MAX` 근처, 미주는 본문 뒤의 임시 번호로 배치한다. 가져온 문서는
+                // 본문과 필드 번호가 겹칠 수 있어 이 영역의 문단만 번호로 견준다.
+                let in_area =
+                    host_para >= usize::MAX - 3000 || host_para >= self.endnote_para_base.get();
+                let is_active = if in_area && self.active_area_field.get() == Some(field.field_id) {
+                    true
+                } else if let Some((af_sec, af_para, af_ctrl, ref af_cell)) = *active {
                     if af_sec != section_index || af_para != host_para || af_ctrl != fr.control_idx
                     {
                         false

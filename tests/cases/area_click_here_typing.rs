@@ -321,3 +321,153 @@ fn typing_at_an_exited_empty_field_end_stays_after_the_field() {
         ("a", 0, 0)
     );
 }
+
+/// 각주·미주·머리말·꼬리말·바탕쪽도 본문처럼 활성 누름틀은 친 글을 이어 품고, 끝 바깥에 선 누름틀은 품지 않는다.
+/// 끝 바깥 표시를 보지 않아 첫 글자만 빈 누름틀에 들었고, 바탕쪽은 활성 누름틀도 보지 않았다.
+#[test]
+fn area_typing_follows_the_active_and_exited_click_here() {
+    use rhwp::document_core::{MASTER_PAGE_APPLY_BASE, MASTER_PAGE_ROOT_PARA};
+    for area in ["footnote", "endnote", "header", "footer", "master"] {
+        for inside in [true, false] {
+            let mut core = blank("본문");
+            let note = |raw: String| (0, json(&raw)["controlIdx"].as_u64().unwrap() as usize);
+            let (host, control) = match area {
+                "footnote" => note(core.insert_footnote_native(0, 0, 1).unwrap()),
+                "endnote" => note(core.insert_endnote_native(0, 0, 1).unwrap()),
+                "master" => {
+                    core.create_master_page_native(0, r#"{"applyTo":0}"#)
+                        .unwrap();
+                    (MASTER_PAGE_ROOT_PARA, 0)
+                }
+                _ => {
+                    let made = json(
+                        &core
+                            .create_header_footer_native(0, area == "header", 0)
+                            .unwrap(),
+                    );
+                    (
+                        made["paraIndex"].as_u64().unwrap() as usize,
+                        made["controlIndex"].as_u64().unwrap() as usize,
+                    )
+                }
+            };
+            let path = [(control, 0, 0)];
+            let type_at = |core: &mut DocumentCore, offset: usize, text: &str| match area {
+                "footnote" | "endnote" => core
+                    .insert_text_in_footnote_native(0, host, control, 0, offset, text)
+                    .unwrap(),
+                _ => {
+                    let apply = if area == "master" {
+                        MASTER_PAGE_APPLY_BASE
+                    } else {
+                        0
+                    };
+                    core.insert_text_in_header_footer_native(
+                        0,
+                        area != "footer",
+                        apply,
+                        0,
+                        offset,
+                        text,
+                    )
+                    .unwrap()
+                }
+            };
+            let range = |core: &DocumentCore| {
+                let info = json(&core.get_field_info_at_by_path(0, host, &path, 1));
+                (
+                    info["startCharIdx"].as_u64().unwrap(),
+                    info["endCharIdx"].as_u64().unwrap(),
+                    info["controlIndex"].as_u64().unwrap() as usize,
+                )
+            };
+            type_at(&mut core, 0, "앞뒤");
+            core.insert_click_here_field_at_by_path(0, host, &path, 1, "안내", "", "", true)
+                .unwrap();
+            let field = range(&core).2;
+            let place = serde_json::from_value(match area {
+                "footnote" | "endnote" => {
+                    serde_json::json!({"section": 0, "para": host, "cellPath": path})
+                }
+                _ => serde_json::json!({"section": 0, "para": 0, "headerFooter": {
+                    "isHeader": area != "footer",
+                    "applyTo": if area == "master" { MASTER_PAGE_APPLY_BASE } else { 0 },
+                }}),
+            })
+            .unwrap();
+            if inside {
+                assert!(core.set_active_field_at(&place, field).unwrap(), "{area}");
+            } else {
+                assert!(
+                    core.mark_field_end_outside_at(&place, field).unwrap(),
+                    "{area}"
+                );
+            }
+            // 본문처럼 캐럿이 안에 들면 안내문을 숨기고, 끝 바깥이면 보인다.
+            let pages: String = (0..core.page_count())
+                .map(|page| core.render_page_svg_native(page).unwrap())
+                .collect();
+            assert_eq!(pages.contains(">안<"), !inside, "{area} inside={inside}");
+            type_at(&mut core, 1, "가");
+            type_at(&mut core, 2, "나");
+            let expected = if inside { (1, 3, field) } else { (1, 1, field) };
+            assert_eq!(range(&core), expected, "{area} inside={inside}");
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let saved = DocumentCore::from_bytes(&bytes).unwrap();
+                let targets = serde_json::to_value(saved.field_targets_native()).unwrap();
+                assert_eq!(
+                    targets[0]["value"].as_str().unwrap(),
+                    if inside { "가나" } else { "" },
+                    "{area} inside={inside}"
+                );
+            }
+        }
+    }
+}
+
+/// 가져온 문서는 본문과 각주·머리말의 필드 번호가 겹칠 수 있다. 활성 누름틀의 안내문만 숨긴다.
+#[test]
+fn active_area_field_keeps_the_guide_of_a_body_field_with_the_same_id() {
+    for area in ["footnote", "endnote", "header"] {
+        let mut core = blank("본문");
+        core.insert_click_here_field_at(0, 0, 0, "밖", "", "", true)
+            .unwrap();
+        let (host, control) = if area == "header" {
+            let made = json(&core.create_header_footer_native(0, true, 0).unwrap());
+            (
+                made["paraIndex"].as_u64().unwrap() as usize,
+                made["controlIndex"].as_u64().unwrap() as usize,
+            )
+        } else {
+            let made = if area == "footnote" {
+                core.insert_footnote_native(0, 0, 1)
+            } else {
+                core.insert_endnote_native(0, 0, 1)
+            };
+            (
+                0,
+                json(&made.unwrap())["controlIdx"].as_u64().unwrap() as usize,
+            )
+        };
+        let path = [(control, 0, 0)];
+        core.insert_click_here_field_at_by_path(0, host, &path, 0, "속", "", "", true)
+            .unwrap();
+        let id = json(&core.get_field_info_at_by_path(0, host, &path, 0))["fieldId"]
+            .as_u64()
+            .unwrap() as u32;
+        for control in &mut core.document_mut().sections[0].paragraphs[0].controls {
+            if let Control::Field(field) = control {
+                field.field_id = id;
+            }
+        }
+        assert!(core.set_active_field_by_path(0, host, &path, 0), "{area}");
+        let pages: String = (0..core.page_count())
+            .map(|page| core.render_page_svg_native(page).unwrap())
+            .collect();
+        assert!(pages.contains(">밖<"), "{area}");
+        assert!(!pages.contains(">속<"), "{area}");
+    }
+}
