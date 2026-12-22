@@ -997,8 +997,10 @@ impl DocumentCore {
             })
             .collect();
         // 먼저 삽입하여 빈 필드로 축소되는 중간 상태를 피한다.
+        let replaced = candidate.replaced_text(start, end - start);
         candidate.insert_text_at(start, text);
         candidate.delete_text_at(start + new_len, end - start);
+        candidate.keep_shared_marks(replaced, text);
         // 경계 삽입의 일반 규칙이 이전 링크 끝까지 늘리지 않도록 정본에서 복원한다.
         for (idx, original) in ranges.into_iter().enumerate() {
             let mut adjusted = original;

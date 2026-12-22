@@ -740,6 +740,8 @@ impl DocumentCore {
             } else {
                 Some(last.split_at(end_offset))
             };
+            let replaced = (lines.len() == 1 && start_para == end_para && start.0 <= end.0)
+                .then(|| paragraphs[start_para].replaced_text(start.0, end.0 - start.0));
             if !collapsed {
                 delete_logical_cell_range(
                     paragraphs,
@@ -778,6 +780,9 @@ impl DocumentCore {
                     exited,
                     after_object,
                 );
+            }
+            if let Some(replaced) = replaced {
+                paragraph.keep_shared_marks(replaced, lines[0]);
             }
             let mut result_para = start_para;
             for line in lines.iter().skip(1) {

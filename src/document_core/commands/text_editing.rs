@@ -2082,6 +2082,7 @@ fn replace_paragraph_text(
     } else {
         0
     };
+    let replaced = para.replaced_text(char_offset, delete_count);
     let deleted = if delete_count > 0 {
         if text.is_empty() {
             crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
@@ -2101,6 +2102,7 @@ fn replace_paragraph_text(
         } else {
             para.insert_text_at_caret(char_offset, text, after_inline_control)
         };
+    para.keep_shared_marks(replaced, text);
     para.regrow_replaced_memos(&replaced_memos, inserted_at, text.chars().count());
     // 본문·셀·중첩 셀이 공유하는 실제 입력 편집 경계다. 줄 구성 자체나
     // Undo의 원본 메타 복원과 구분해, 옛 줄의 탭 전진을 다시 수용하지 않는다.

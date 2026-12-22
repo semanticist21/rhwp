@@ -270,6 +270,14 @@ pub struct Paragraph {
     pub marks: super::marks::ParagraphMarks,
 }
 
+/// 바꾸기 전에 적어 둔 글과 표지. [`Paragraph::keep_shared_marks`]에 넘긴다.
+pub(crate) struct ReplacedText {
+    marks: super::marks::ParagraphMarks,
+    at: usize,
+    text: String,
+    chars: usize,
+}
+
 /// [`Paragraph::numbering_marker`] 의 상태.
 ///
 /// `Debug` 는 값을 드러내지 않는다 — 문서의 `Debug` 문자열을 동일성 증거로 쓰는 검사
@@ -4338,6 +4346,26 @@ impl Paragraph {
             .collect();
     }
 
+    /// `at`의 글자 `count`개를 다른 글로 바꾸기 전에 적어 둔다.
+    pub(crate) fn replaced_text(&self, at: usize, count: usize) -> ReplacedText {
+        ReplacedText {
+            marks: self.marks.clone(),
+            at,
+            text: self.text.chars().skip(at).take(count).collect(),
+            chars: self.text.chars().count(),
+        }
+    }
+
+    /// 지우고 넣어 `text`로 바꾼 뒤 부른다. 처음과 끝에 그대로 남은 글자는 고치지 않은 글자라 표지를 지킨다.
+    /// 지우기가 개체에 딸린 글자까지 지워 글자 수가 다르면 지우고 넣은 표지를 그대로 둔다.
+    pub(crate) fn keep_shared_marks(&mut self, replaced: ReplacedText, text: &str) {
+        let removed = replaced.text.chars().count();
+        if self.text.chars().count() + removed == replaced.chars + text.chars().count() {
+            self.marks
+                .set_replaced(replaced.marks, replaced.at, &replaced.text, text);
+        }
+    }
+
     /// 글자 `char_offset..+delete_count` 를 `text` 로 바꾸고 실제로 지운 글자 수를 돌려준다.
     /// 누름틀 경계와 다른 컨트롤의 원시 슬롯은 바꾸기 전 자리를 지킨다.
     ///
@@ -4646,12 +4674,14 @@ impl Paragraph {
             }
         };
 
+        let replaced = self.replaced_text(at, deleted);
         if deleted > 0 {
             self.delete_text_at(at, deleted);
         }
         if inserted > 0 {
             self.insert_text_at_raw_slot(at, text, after_inline_control, 0, None);
         }
+        self.keep_shared_marks(replaced, text);
         self.field_ranges = (ranges.iter().enumerate())
             .map(|(ri, r)| FieldRange {
                 start_char_idx: place(r.start_char_idx, Slot::Control(r.control_idx)),
@@ -4804,8 +4834,11 @@ impl Paragraph {
             }
             (deleted, at)
         } else {
+            let replaced = self.replaced_text(at, old_end - at);
             let deleted = self.delete_text_at(at, delete_count);
-            (deleted, self.insert_text_at(at, text))
+            let inserted_at = self.insert_text_at(at, text);
+            self.keep_shared_marks(replaced, text);
+            (deleted, inserted_at)
         };
         let new_len = text.chars().count();
         self.regrow_replaced_memos(&replaced_memos, inserted_at, new_len);

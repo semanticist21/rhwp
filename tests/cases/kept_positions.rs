@@ -6,12 +6,15 @@
 //! 같은 글과 빈 문단이 되풀이되는 문서는 같은 자리에 같은 결과를 내야 한다.
 #![cfg(not(target_arch = "wasm32"))]
 
+use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::document_core::{
-    DocumentCore, PrivateInfoRange, MASTER_PAGE_APPLY_BASE, MASTER_PAGE_ROOT_PARA,
+    DocumentCore, FillTemplateRequest, ParagraphBlockPathStep, PrivateInfoRange, TemplateBinding,
+    TemplateFillTarget, TemplateScope, MASTER_PAGE_APPLY_BASE, MASTER_PAGE_ROOT_PARA,
 };
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::shape::ShapeObject;
+use rhwp::wasm_api::HwpDocument;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -954,6 +957,145 @@ fn a_caret_between_inline_objects_and_an_object_target_follow_the_object() {
     );
 }
 
+fn replaced((mut core, area): (DocumentCore, Area), old: &str, new: &str) -> Vec<Vec<Place>> {
+    write(&mut core, &area, &[format!("앞{old}뒤")]);
+    let start = lines(&core, &area)[0].len() - old.chars().count() - 1;
+    let at: Vec<_> = (0..=old.chars().count()).map(|i| (0, start + i)).collect();
+    let snapshot = core.save_snapshot_native();
+    let mut result = Vec::new();
+    let id = capture(&mut core, &area, &at);
+    replace_all(&mut core, &area, start, new);
+    check(&core, area.name);
+    result.push(resolve(&mut core, &area, id));
+    let at: Vec<_> = (0..=new.chars().count()).map(|i| (0, start + i)).collect();
+    let id = capture(&mut core, &area, &at);
+    let redo = core.save_snapshot_native();
+    core.restore_snapshot_native(snapshot).unwrap();
+    result.push(resolve(&mut core, &area, id));
+    let at: Vec<_> = (0..=old.chars().count()).map(|i| (0, start + i)).collect();
+    let id = capture(&mut core, &area, &at);
+    core.restore_snapshot_native(redo).unwrap();
+    result.push(resolve(&mut core, &area, id));
+    for places in &mut result {
+        for place in places {
+            place.0 .1 -= start;
+        }
+    }
+    result
+}
+
+/// 글을 한 번에 바꾸는 엔진 편집. 본문·칸 경로·머리말마다 부르는 함수가 다르다.
+fn replace_all(core: &mut DocumentCore, area: &Area, start: usize, new: &str) {
+    let end = lines(core, area)[0].len() - 1;
+    if area.path.is_empty() {
+        ok(&core
+            .replace_text_native(0, 0, start, end - start, new)
+            .unwrap());
+    } else if let Kind::HeaderFooter(header, apply_to) = area.kind() {
+        ok(&core
+            .replace_range_in_header_footer_native(0, header, apply_to, 0, start, 0, end, new)
+            .unwrap());
+    } else {
+        let mut doc = HwpDocument::from(DocumentCore::new_empty());
+        std::mem::swap(&mut *doc, core);
+        let steps = area.address(0, 0)["path"].to_string();
+        let changed = doc.replace_text_in_cell_by_path_js(
+            0,
+            area.para as u32,
+            &steps,
+            start as u32,
+            (end - start) as u32,
+            new,
+        );
+        assert!(changed.is_ok(), "{}", area.name);
+        std::mem::swap(&mut *doc, core);
+    }
+}
+
+fn offsets(places: &[Place]) -> Vec<(usize, &str)> {
+    places
+        .iter()
+        .map(|((_, offset), state)| (*offset, state.as_str()))
+        .collect()
+}
+
+#[test]
+fn replacing_text_keeps_the_shared_beginning_and_end() {
+    for index in 0..areas().len() {
+        let run = |old: &str, new: &str| replaced(areas().swap_remove(index), old, new);
+        let kept =
+            |range: std::ops::RangeInclusive<usize>| range.map(|i| (i, "kept")).collect::<Vec<_>>();
+        // `회의는 |월요일에 합니다`: `월`만 바뀐다.
+        let [forward, undo, redo] = &run("회의는 월요일에 합니다", "회의는 화요일에 합니다")[..]
+        else {
+            panic!()
+        };
+        assert_eq!(offsets(forward), kept(0..=12));
+        assert_eq!(offsets(undo), kept(0..=12));
+        assert_eq!(forward, redo);
+        // 바뀐 낱말 안의 캐럿은 바뀐 곳 처음으로 간다. 바뀐 곳 끝의 캐럿은 새 글 뒤다.
+        let [forward, undo, redo] = &run("회의는 월요일에 합니다", "회의는 다음 주에 합니다")[..]
+        else {
+            panic!()
+        };
+        let mut want = kept(0..=4);
+        want.extend([(4, "removed"), (4, "removed")]);
+        want.extend(kept(8..=13));
+        assert_eq!(offsets(forward), want);
+        let mut want = kept(0..=4);
+        want.extend([(4, "removed"); 3]);
+        want.extend(kept(7..=12));
+        assert_eq!(offsets(undo), want);
+        assert_eq!(forward, redo);
+        // 겹치는 글이 없으면 안쪽은 모두 바뀐 곳 처음이다.
+        let [forward, undo, _] = &run("월요일", "abcd")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            offsets(forward),
+            [(0, "kept"), (0, "removed"), (0, "removed"), (4, "kept")]
+        );
+        assert_eq!(
+            offsets(undo),
+            [
+                (0, "kept"),
+                (0, "removed"),
+                (0, "removed"),
+                (0, "removed"),
+                (3, "kept")
+            ]
+        );
+        // 되풀이된 글자는 처음부터 세고 끝과 겹쳐 세지 않는다.
+        let [forward, undo, _] = &run("하하하", "하하")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            offsets(forward),
+            [(0, "kept"), (1, "kept"), (2, "kept"), (2, "kept")]
+        );
+        assert_eq!(offsets(undo), [(0, "kept"), (1, "kept"), (2, "kept")]);
+        let [forward, ..] = &run("하하", "하하하하")[..] else {
+            panic!()
+        };
+        assert_eq!(offsets(forward), [(0, "kept"), (1, "kept"), (2, "kept")]);
+        // 화면에 한 글자로 보이는 묶음은 가르지 않는다. 앞은 피부색만, 뒤는 첫가끝 종성만 다르다.
+        let [forward, ..] = &run("👍🏻나", "👍🏿나")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            offsets(forward),
+            [(0, "kept"), (0, "removed"), (2, "kept"), (3, "kept")]
+        );
+        let [forward, ..] = &run("\u{1112}\u{119e}\u{11ab}", "\u{1112}\u{119e}\u{11af}")[..] else {
+            panic!()
+        };
+        assert_eq!(
+            offsets(forward),
+            [(0, "kept"), (0, "removed"), (0, "removed"), (3, "kept")]
+        );
+    }
+}
+
 /// 본문 첫 문단의 모든 자리가 편집 뒤 간 (글자 자리, 상태).
 fn moved(core: &mut DocumentCore, edit: impl FnOnce(&mut DocumentCore)) -> Vec<(usize, String)> {
     let length = lines(core, &body())[0].len();
@@ -1022,6 +1164,103 @@ fn converting_characters_in_place_keeps_every_position() {
         kept([0, 1, 2, 2, 3, 4, 4]),
         "한 글자로 바꾸기"
     );
+}
+
+#[test]
+fn every_engine_replacement_keeps_the_shared_beginning_and_end() {
+    // `월`만 바뀌는 바꾸기다. 앞뒤 글과 바꾼 글의 나머지는 모두 제자리다.
+    let whole = "앞월요일뒤";
+    let same = || kept(0..=5);
+    let target = HyperlinkTarget::body(0, 0);
+    let mut core = body_with(&[whole]);
+    core.insert_hyperlink_native(&target, 1, 4, "https://a.example")
+        .unwrap();
+    let link = core.hyperlinks_native(&target).unwrap()[0].field_id;
+    let relabel = |c: &mut DocumentCore| {
+        assert!(c
+            .replace_hyperlink_text_native(&target, link, "화요일")
+            .unwrap());
+    };
+    assert_eq!(moved(&mut core, relabel), same(), "하이퍼링크 글");
+
+    let mut core = body_with(&[whole]);
+    let snapshot = core.save_snapshot_native();
+    let propose = |c: &mut DocumentCore| {
+        c.propose_text_change(0, 0, &[], 1, 4, "화요일", "검토자", "2026-12-22T00:00:00Z")
+            .unwrap();
+    };
+    assert_eq!(moved(&mut core, propose), same(), "변경 제안");
+    let again = |c: &mut DocumentCore| {
+        c.record_text_edit(
+            0,
+            0,
+            &[],
+            1,
+            4,
+            "수요일",
+            "검토자",
+            "2026-12-22T00:00:00Z",
+            true,
+        )
+        .unwrap();
+    };
+    assert_eq!(moved(&mut core, again), same(), "제안한 글 고치기");
+    let undo = |c: &mut DocumentCore| {
+        c.restore_snapshot_native(snapshot).unwrap();
+    };
+    assert_eq!(moved(&mut core, undo), same(), "변경 제안 되돌리기");
+    // 둘 다 거절하면 원문만 남고, 새 글을 받아들이고 지우기를 거절하면 둘 다 보인다. 어느 쪽도 같은 표지가 둘 생기지 않는다.
+    for (accept, text) in [(false, whole), (true, "앞월요일화요일뒤")] {
+        let mut core = body_with(&[whole]);
+        core.save_snapshot_native();
+        propose(&mut core);
+        for (id, accept) in [(2, accept), (1, false)] {
+            core.decide_text_change(id, accept).unwrap();
+            check(&core, "변경 검토");
+        }
+        assert_eq!(lines(&core, &body())[0].iter().collect::<String>(), text);
+    }
+
+    // 떠 있는 개체가 걸린 글은 개체 앞뒤 슬롯을 지키는 다른 경로로 바꾼다.
+    let mut core = body_with(&[whole]);
+    core.create_shape_control_native(
+        0, 0, 2, 3000, 3000, 1000, 1000, false, "InFrontOfText", "rectangle", false, false, &[],
+    )
+    .unwrap();
+    assert_eq!(core.document().sections[0].paragraphs.len(), 1);
+    let over = |c: &mut DocumentCore| {
+        ok(&c.replace_text_native(0, 0, 1, 3, "화요일").unwrap());
+    };
+    assert_eq!(moved(&mut core, over), same(), "떠 있는 개체를 품은 글");
+
+    let mut core = body_with(&["첫 문단", whole]);
+    let id = capture(
+        &mut core,
+        &body(),
+        &[(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5)],
+    );
+    core.fill_template_native(&FillTemplateRequest {
+        scope: TemplateScope {
+            section_index: 0,
+            start: 1,
+            end: 2,
+            limits: Default::default(),
+        },
+        bindings: vec![TemplateBinding {
+            key: "day".into(),
+            target: TemplateFillTarget::TextRange {
+                path: vec![ParagraphBlockPathStep::Paragraph(0)],
+                start: 1,
+                end: 4,
+            },
+        }],
+        record: [("day".to_owned(), "화요일".to_owned())].into(),
+    })
+    .unwrap();
+    check(&core, "서식 채우기");
+    let got = resolved(&mut core, id);
+    let got: Vec<_> = got.iter().map(place).collect();
+    assert_eq!(got, (0..=5).map(|at| (1, at, "kept")).collect::<Vec<_>>());
 }
 
 #[test]

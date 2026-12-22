@@ -350,8 +350,10 @@ impl DocumentCore {
             for item in &mut later {
                 item.pos = item.pos - (until - at) + length;
             }
+            let replaced = p.replaced_text(start, end - start);
             p.delete_text_at(start, end - start);
             p.insert_text_at(start, new_text);
+            p.keep_shared_marks(replaced, new_text);
             let items = &mut p.tracking.as_mut().unwrap().items;
             items[index + 1].pos = finish;
             items.append(&mut later);
@@ -460,7 +462,12 @@ impl DocumentCore {
         let info = &mut self.document.doc_info;
         let author_id = author_record(info, author)?;
         let mut changes = Vec::new();
+        let replaced = p.replaced_text(start, end - start);
         if let Some(ref mut fragment) = removed {
+            // 새 글로 바꾸면 처음과 끝에 그대로 남은 글자는 보이는 글이 표지를 지닌다. 지운 원문을 되살려도 겹치지 않게 한다.
+            if !new_text.is_empty() {
+                crate::model::marks::clear_position_marks(std::slice::from_mut(fragment));
+            }
             let change = record(info, tc::DELETE, author_id, date);
             let end_pos = axis(fragment, fragment.text.chars().count());
             fragment
@@ -477,6 +484,7 @@ impl DocumentCore {
         if !new_text.is_empty() {
             let change = record(info, tc::INSERT, author_id, date);
             p.insert_text_at(start, new_text);
+            p.keep_shared_marks(replaced, new_text);
             changes.extend(markers(
                 tc::INSERT,
                 change,

@@ -118,22 +118,22 @@ impl ParagraphMarks {
     }
 
     pub(crate) fn insert(&mut self, at: usize, count: usize) {
-        self.replace(at, 0, count);
+        self.replace(at, 0, 0, count);
     }
 
     pub(crate) fn delete(&mut self, at: usize, count: usize) {
-        self.replace(at, count, 0);
+        self.replace(at, 0, count, 0);
     }
 
-    /// `at`의 `removed` 글자를 새 글자 `added`개로 바꾼다.
-    fn replace(&mut self, at: usize, removed: usize, added: usize) {
+    /// `at` 뒤 `kept` 글자는 두고 그다음 `removed` 글자를 새 글자 `added`개로 바꾼다.
+    fn replace(&mut self, at: usize, kept: usize, removed: usize, added: usize) {
         let Some(marks) = self.0.as_mut().filter(|_| removed + added > 0) else {
             return;
         };
         let marks = Arc::make_mut(marks);
         let mut middle = Marks {
             end: 0,
-            runs: marks.cut(at),
+            runs: marks.cut(at + kept),
         };
         let tail = middle.cut(removed);
         marks.push(MarkRun {
@@ -143,6 +143,34 @@ impl ParagraphMarks {
         for run in tail {
             marks.push(run);
         }
+    }
+
+    /// `before`는 글을 바꾸기 전 표지다. `at`의 `old`를 `new`로 바꾼 결과를 새긴다. 처음과 끝에 그대로 남은 글자는
+    /// 고치지 않은 글자로 보고 표지를 지킨다. 화면에 한 글자로 보이는 묶음은 가르지 않고, 처음과 끝은 겹치지 않는다.
+    pub(crate) fn set_replaced(&mut self, before: Self, at: usize, old: &str, new: &str) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let count = |text: &str| text.chars().count();
+        let head: usize = old
+            .graphemes(true)
+            .zip(new.graphemes(true))
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len())
+            .sum();
+        let (old_rest, new_rest) = (&old[head..], &new[head..]);
+        let tail: usize = old_rest
+            .graphemes(true)
+            .rev()
+            .zip(new_rest.graphemes(true).rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len())
+            .sum();
+        *self = before;
+        self.replace(
+            at,
+            count(&old[..head]),
+            count(&old_rest[..old_rest.len() - tail]),
+            count(&new_rest[..new_rest.len() - tail]),
+        );
     }
 
     /// 문단을 나눈다. 원래 문단 끝은 뒤 문단이 가진다.

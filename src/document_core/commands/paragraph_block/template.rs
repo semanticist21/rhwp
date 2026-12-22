@@ -479,8 +479,10 @@ impl<'a> FillEdits<'a> {
                     field_range_index, ..
                 } => DocumentCore::replace_field_text_model(para, *field_range_index, value)?,
                 TemplateFillTarget::TextRange { .. } => {
+                    let replaced = para.replaced_text(range.start, range.end - range.start);
                     para.delete_text_at(range.start, range.end - range.start);
                     para.insert_text_at(range.start, value);
+                    para.keep_shared_marks(replaced, value);
                     para.replace_line_segs(Vec::new());
                 }
             }
