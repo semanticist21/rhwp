@@ -64,3 +64,31 @@ fn text_typed_before_a_control_code_pushes_the_code_back() {
         );
     }
 }
+
+#[test]
+fn enter_before_a_page_code_moves_the_code_with_the_following_text() {
+    let is_number = |c: &Control| matches!(c, Control::NewNumber(_));
+    let split = |at: usize| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다라").unwrap();
+        core.insert_new_number_native(0, 0, 2, 5).unwrap();
+        core.split_paragraph_native(0, 0, at, None).unwrap();
+        core
+    };
+    let core = split(1);
+    assert_eq!(position(&core, 1, is_number), ("나다라".into(), 1));
+    assert!(!core.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .any(is_number));
+    // 나누는 자리에 걸린 부호는 캐럿 앞이라 앞 문단에 남는다.
+    assert_eq!(position(&split(2), 0, is_number), ("가나".into(), 2));
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(position(&saved, 1, is_number), ("나다라".into(), 1));
+    }
+}

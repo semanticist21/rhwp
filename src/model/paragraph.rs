@@ -3260,6 +3260,19 @@ impl Paragraph {
                         mode,
                         ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
                     ) && (at > char_offset || (char_offset == 0 && at == 0)))
+                    // 한컴 12.30은 나누는 자리 뒤의 새 번호·감추기·쪽 번호 위치·머리말·꼬리말도 뒤 글과 함께 새 문단으로
+                    // 보낸다. 나누는 자리에 걸린 것은 캐럿 앞 부호라 앞 문단에 둔다(HWPX로 확인, 문단 처음도 같다).
+                    || (matches!(
+                        ctrl,
+                        Control::NewNumber(_)
+                            | Control::PageHide(_)
+                            | Control::PageNumberPos(_)
+                            | Control::Header(_)
+                            | Control::Footer(_)
+                    ) && matches!(
+                        mode,
+                        ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
+                    ) && at > char_offset)
                     // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
                     || (self.spans_outside_caret(ci)
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
