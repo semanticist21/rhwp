@@ -1,0 +1,158 @@
+//! 실측 — 중첩 분할 표의 행 병합 칸에 글을 길게 넣은 뒤의 쪽 나눔을 한/글 12.30 인쇄와 맞춘다.
+//!
+//! 표본(`samples/nested-rowspan-edit/`)은 kps-ai의 검토서 표 하나만 남긴 문서다. 바깥 3×6 표의
+//! 셋째 행 칸에 "나눔" 중첩 표가 있고, 그 표의 18~23행 병합 칸(칸 39) 넷째 문단은 저장 줄이
+//! 쪽 맨 위(vpos 0)에서 시작한다. `cell-spacing-600`은 중첩 표의 칸 간격만 600HU로 바꿔 그
+//! 문단이 쪽 가운데에 놓인다(저장 되감김이 낡은 문서).
+//!
+//! 넷째 문단 둘째 글자 뒤에 "한글 문단의 쪽 배치를 확인합니다. "를 12번 넣고 저장한 문서를
+//! 한/글 12.30 Mac에서 PDF로 인쇄했다(2026-12-22, HWP·HWPX 같음).
+//! - 칸 간격 0: 5쪽. 넣은 문단 61줄은 3쪽에 35줄, 4쪽에 26줄. 그 아래 '4. 사업의 필요성'
+//!   행은 4쪽의 남은 자리에 이어 놓이고 "(기여 방안 :" 줄부터 5쪽으로 넘어간다.
+//! - 칸 간격 600HU: 5쪽. 넣은 문단은 앞 문단에 이어 3쪽에서 시작하고(28줄), '4. 사업의
+//!   필요성' 행은 5쪽에서 시작한다.
+//!
+//! - 칸 간격 0, 첫 문단 앞에 같은 문장을 2번: 4쪽(넷째 문단이 쪽 맨 위에서 밀려난다).
+//!
+//! 종전 rhwp는 뒤 행을 통째로 다음 쪽에 넘겼고(칸 간격 0), 넣은 문단의 낡은 되감김 자리에서
+//! 쪽을 끊어 6쪽이 되었다(칸 간격 600HU). 저장본의 쪽 시작 되감김도 한 줄 늦게 적었다.
+//! 칸 간격 600HU의 3쪽은 한/글보다 한 줄 적은 27줄이 들어가 마지막 줄 하나가 5쪽으로
+//! 넘어간다(쪽 조각마다 칸 간격을 한/글보다 많이 잡는다, 미해결).
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::wasm_api::HwpDocument;
+
+const TYPED: (usize, usize) = (39, 3);
+
+fn open(name: &str) -> HwpDocument {
+    let bytes = std::fs::read(format!("samples/nested-rowspan-edit/{name}.hwp")).expect("표본");
+    HwpDocument::new(&bytes).expect("열기")
+}
+
+const SENTENCE: &str = "한글 문단의 쪽 배치를 확인합니다. ";
+
+fn type_at(doc: &mut HwpDocument, para: usize, offset: usize, repeat: usize) {
+    doc.insert_text_in_cell_by_path(
+        0,
+        1,
+        &[(0, 2, 0), (1, TYPED.0, para)],
+        offset,
+        &SENTENCE.repeat(repeat),
+    )
+    .expect("입력");
+}
+
+fn type_long_text(doc: &mut HwpDocument) {
+    type_at(doc, TYPED.1, 2, 12);
+}
+
+fn nested_paragraph(doc: &HwpDocument, cell: usize, para: usize) -> &Paragraph {
+    let Control::Table(outer) = &doc.document().sections[0].paragraphs[1].controls[0] else {
+        panic!("바깥 표");
+    };
+    let Control::Table(nested) = &outer.cells[2].paragraphs[0].controls[1] else {
+        panic!("중첩 표");
+    };
+    &nested.cells[cell].paragraphs[para]
+}
+
+/// 중첩 표 칸 문단의 줄마다 놓인 쪽. 줄바꿈 자리의 캐럿은 앞 줄 끝에 놓이므로 줄 안쪽에서 읽는다.
+fn line_pages(doc: &HwpDocument, cell: usize, para: usize) -> Vec<u64> {
+    let paragraph = nested_paragraph(doc, cell, para);
+    let path = format!(
+        r#"[{{"controlIndex":0,"cellIndex":2,"cellParaIndex":0}},{{"controlIndex":1,"cellIndex":{cell},"cellParaIndex":{para}}}]"#
+    );
+    paragraph
+        .line_segs
+        .iter()
+        .map(|line| {
+            let start = paragraph
+                .char_offsets
+                .iter()
+                .position(|&offset| offset >= line.text_start)
+                .unwrap_or(paragraph.char_offsets.len());
+            let inside = (start + 1).min(paragraph.char_offsets.len());
+            let rect = doc
+                .get_cursor_rect_by_path(0, 1, &path, inside as u32)
+                .expect("캐럿");
+            serde_json::from_str::<serde_json::Value>(&rect).expect("JSON")["pageIndex"]
+                .as_u64()
+                .expect("쪽")
+        })
+        .collect()
+}
+
+fn lines_on(pages: &[u64], page: u64) -> usize {
+    pages.iter().filter(|&&p| p == page).count()
+}
+
+/// 넣은 문단과 '4. 사업의 필요성' 행 오른쪽 칸(칸 51)의 줄별 쪽.
+fn placement(doc: &HwpDocument) -> (u32, Vec<u64>, Vec<Vec<u64>>) {
+    (
+        doc.page_count(),
+        line_pages(doc, TYPED.0, TYPED.1),
+        (0..14).map(|para| line_pages(doc, 51, para)).collect(),
+    )
+}
+
+fn assert_saved_like_live(doc: &HwpDocument, case: &str) {
+    let live = placement(doc);
+    for (format, saved) in [
+        ("hwp", doc.export_hwp_native().expect("HWP 저장")),
+        ("hwpx", doc.export_hwpx_native().expect("HWPX 저장")),
+    ] {
+        let reopened = HwpDocument::new(&saved).expect("다시 열기");
+        assert_eq!(
+            placement(&reopened),
+            live,
+            "{case} {format}: 다시 연 쪽 나눔"
+        );
+    }
+}
+
+#[test]
+fn row_after_long_text_continues_on_the_same_page_and_splits_at_lines() {
+    let mut doc = open("cell-spacing-0");
+    assert!(
+        nested_paragraph(&doc, 51, 9).text.contains("기여 방안"),
+        "표본의 '4. 사업의 필요성' 행"
+    );
+    type_long_text(&mut doc);
+
+    let (pages, typed, row) = placement(&doc);
+    assert_eq!(pages, 5);
+    assert_eq!((lines_on(&typed, 2), lines_on(&typed, 3)), (35, 26));
+    // 한/글 4쪽은 "* Open API …" 두 줄까지, 5쪽은 "(기여 방안 :"부터다.
+    assert_eq!(row[0], [3, 3], "행은 넣은 문단이 끝난 4쪽에서 시작한다");
+    assert_eq!(row[7], [3, 3]);
+    assert_eq!(row[9], [4]);
+    assert_saved_like_live(&doc, "칸 간격 0");
+}
+
+#[test]
+fn typed_paragraph_with_a_stale_page_origin_stays_on_its_page() {
+    let mut doc = open("cell-spacing-600");
+    type_long_text(&mut doc);
+
+    let (pages, typed, row) = placement(&doc);
+    assert_eq!(pages, 5, "낡은 되감김 자리에서 쪽을 끊지 않는다");
+    assert_eq!(typed[0], 2, "넣은 문단은 앞 문단에 이어 3쪽에서 시작한다");
+    assert_eq!(lines_on(&typed, 3), 33);
+    assert_eq!(row[0], [4, 4], "뒤 행은 5쪽에서 시작한다");
+    assert_saved_like_live(&doc, "칸 간격 600HU");
+}
+
+#[test]
+fn typing_above_a_stored_page_origin_keeps_live_and_saved_pages() {
+    let mut doc = open("cell-spacing-0");
+    type_at(&mut doc, 0, 0, 2);
+
+    assert_eq!(doc.page_count(), 4);
+    // 병합 칸 첫 문단이 두 쪽에 걸치고, 쪽 맨 위였던 넷째 문단은 그 아래에 이어진다.
+    let first = line_pages(&doc, TYPED.0, 0);
+    assert!(first.contains(&1) && first.contains(&2), "{first:?}");
+    assert_eq!(line_pages(&doc, TYPED.0, TYPED.1), [2]);
+    assert_saved_like_live(&doc, "첫 문단 입력");
+}

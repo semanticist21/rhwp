@@ -5492,6 +5492,15 @@ impl DocumentCore {
                     .and_then(|para| para.controls.get(path[0].0))
                     .is_some_and(|control| control.header_footer_paragraphs().is_some()));
         let note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
+        // 쪽 경계에서 나뉘는 중첩 표의 칸인가(아래에서 낡은 쪽 원점을 푼다).
+        let nested_row_break = path.len() > 1
+            && self
+                .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
+                .is_ok_and(|table| {
+                    !table.common.treat_as_char
+                        && table.layout_page_break()
+                            == crate::model::table::TablePageBreak::RowBreak
+                });
         let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         else {
             return;
@@ -5522,6 +5531,17 @@ impl DocumentCore {
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
         cell_para.cell_lines_edited = true;
+        // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 다시 지은
+        // 문단부터는 앞 내용의 높이가 바뀌어 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
+        // 앞 쪽의 남은 자리에 이어 놓는다(되감김을 따르면 쪽이 비고 한 쪽이 는다). 그래서 이
+        // 문단부터 되감김을 풀어 줄을 잇고(뒤의 vpos 재계산), 쪽 나눔은 조판이 다시 정한다.
+        // 저장할 때 그 나눔 자리를 한/글처럼 되감아 적는다(`nested_row_page_starts`).
+        // ponytail: 뒤 행의 칸이 지닌 저장 되감김은 그대로다. 그 행까지 밀리면 거기서 끊긴다.
+        if nested_row_break {
+            for para in &mut paras[cell_para_idx..] {
+                para.cell_vpos_reset = Some(false);
+            }
+        }
         // 각주·미주 글은 그 안 문단 기준 어울림·자리차지 개체 둘레로 접는다(한컴 12.30).
         if note {
             super::footnote_ops::project_note_float_bands(paras, available_width, &styles, dpi);

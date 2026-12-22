@@ -34,6 +34,17 @@ pub(super) fn shared_closing_line_advance(
         .unwrap_or(0.0)
 }
 
+/// 이 세션이 칸 줄을 다시 지은 행의 뒤에 놓인 행인가.
+///
+/// 저장 줄에 되감김이 없는 행은 한/글이 한 쪽에 둔 행이라 통째로 옮긴다. 앞 행의 편집이 그
+/// 행을 밀어내면 그 기록은 지금 자리의 것이 아니다. 한/글 12.30은 병합 칸에 글을 길게 넣은
+/// 뒤 그 아래 행을 쪽의 남은 자리에 이어 놓고 글줄 사이에서 나눈다(통째로 넘기지 않는다).
+pub(super) fn row_follows_edited_row(table: &Table, row: usize) -> bool {
+    table.cells.iter().any(|cell| {
+        usize::from(cell.row) < row && cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+    })
+}
+
 /// The parent page has reopened this row inside its child text. Its last
 /// visible line stops at its own box, before the advance to the next page.
 pub(super) fn continuation_closing_advance(
@@ -346,11 +357,28 @@ impl LayoutEngine {
         })
     }
 
+    /// 행의 선언 높이에 글줄이 하나 더 들어갈 빈 자리가 남는가.
+    ///
+    /// 한/글 12.30은 그런 행이 쪽 바닥에 걸리면 글줄을 모두 그 쪽에 남기고 빈 자리만 다음 쪽으로
+    /// 넘긴다. 글줄 사이로 나누면 그와 달라지므로, 편집 뒤에 밀린 행이어도 종전처럼 통째로 둔다.
+    pub(super) fn nested_row_has_blank_room(&self, table: &Table, row_cells: &[&Cell]) -> bool {
+        row_cells.iter().all(|cell| {
+            let Some(last) = cell.paragraphs.last().and_then(|p| p.line_segs.last()) else {
+                return true;
+            };
+            let (_, _, top, bottom) = self.resolve_cell_padding(cell, table);
+            let px = |hu: i32| crate::renderer::hwpunit_to_px(hu, self.dpi);
+            px(cell.height as i32) - px(last.vertical_pos + last.line_height) - top - bottom
+                > px(last.line_height + last.line_spacing)
+        })
+    }
+
     pub(super) fn nested_plain_text_row_has_line_cuts(
         &self,
         row_cells: &[&Cell],
         driver_units: &[CellUnit],
         outgrows_page: bool,
+        follows_edited_row: bool,
     ) -> bool {
         // 현재 재조판한 글줄의 컷을 부모에 전달한다. 원본 저장 행을 단지 여러 줄이라는
         // 이유로 다시 나누지 않는다. 원본의 명시적 재시작은 별도 source 경로가 소유한다.
@@ -363,9 +391,11 @@ impl LayoutEngine {
         // 다음 쪽에 통째로 들어갈 행도 한/글은 쪽 바닥에서 나눈다. 저장 줄로는 한/글이 한 쪽에 둔
         // 행과 가릴 수 없으므로, 이 세션의 편집이 지은 칸 줄(`cell_lines_edited`)이 있는 행만 그렇게
         // 나눈다. 저장할 때는 그 나눔 자리를 한/글처럼 되감아 적는다(`nested_row_page_starts`).
+        // 편집한 행 뒤의 행도 그 편집에 밀려 저장 자리를 떠났으므로 같다(`row_follows_edited_row`).
         // 칸의 단일 단 정의 등 자체 배치 상자가 없는 표식도 같은 글줄을 사용한다.
         driver_units.len() > 1
             && (outgrows_page
+                || follows_edited_row
                 || driver_units.iter().any(|unit| unit.reflowed_line_slot)
                 || row_cells
                     .iter()

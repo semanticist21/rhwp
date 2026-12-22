@@ -54,15 +54,30 @@ impl DocumentCore {
         path: &mut Vec<(usize, usize, usize)>,
         starts: &mut Vec<NestedRowPageStart>,
     ) {
+        // 편집한 행 뒤의 행도 화면에서 글줄 사이로 나뉘므로 그 자리를 함께 적는다.
+        let first_edited_row = table
+            .cells
+            .iter()
+            .filter(|cell| cell.paragraphs.iter().any(|p| p.cell_lines_edited))
+            .map(|cell| cell.row)
+            .min();
         for (cell_idx, cell) in table.cells.iter().enumerate() {
             path.last_mut().expect("경로는 표마다 한 항목").1 = cell_idx;
-            if path.len() > 1
-                && !table.common.treat_as_char
-                && table.layout_page_break() == TablePageBreak::RowBreak
-                && cell.paragraphs.iter().any(|p| p.cell_lines_edited)
-                && continuous_lines(&cell.paragraphs)
-            {
-                self.collect_cell_page_starts(host, path, &cell.paragraphs, starts);
+            // 편집한 칸은 다시 지은 문단부터 줄이 이어진다(그 앞의 저장 되감김은 그대로 둔다).
+            let first =
+                cell.paragraphs
+                    .iter()
+                    .position(|p| p.cell_lines_edited)
+                    .or(first_edited_row
+                        .is_some_and(|row| cell.row > row)
+                        .then_some(0));
+            if let Some(first) = first.filter(|&first| {
+                path.len() > 1
+                    && !table.common.treat_as_char
+                    && table.layout_page_break() == TablePageBreak::RowBreak
+                    && continuous_lines(&cell.paragraphs[first..])
+            }) {
+                self.collect_cell_page_starts(host, path, &cell.paragraphs, first, starts);
             }
             for (cell_para_idx, paragraph) in cell.paragraphs.iter().enumerate() {
                 for (control_idx, control) in paragraph.controls.iter().enumerate() {
@@ -77,12 +92,13 @@ impl DocumentCore {
         }
     }
 
-    /// 칸 줄마다 놓인 쪽을 캐럿 자리로 읽어, 앞 줄보다 뒤 쪽에서 시작하는 줄을 모은다.
+    /// 칸 줄마다 놓인 쪽을 캐럿 자리로 읽어, `first` 문단부터 앞 줄보다 뒤 쪽에서 시작하는 줄을 모은다.
     fn collect_cell_page_starts(
         &self,
         (section_idx, para_idx): (usize, usize),
         path: &[(usize, usize, usize)],
         paragraphs: &[Paragraph],
+        first: usize,
         starts: &mut Vec<NestedRowPageStart>,
     ) {
         let mut previous_page = None;
@@ -104,11 +120,27 @@ impl DocumentCore {
                 .join(",");
             let json = format!("[{json}]");
             for (line_idx, line) in paragraph.line_segs.iter().enumerate() {
-                let char_offset = paragraph
-                    .char_offsets
-                    .iter()
-                    .position(|&offset| offset >= line.text_start)
-                    .unwrap_or(paragraph.char_offsets.len());
+                let char_at = |start: u32| {
+                    paragraph
+                        .char_offsets
+                        .iter()
+                        .position(|&offset| offset >= start)
+                        .unwrap_or(paragraph.char_offsets.len())
+                };
+                let line_start = char_at(line.text_start);
+                let line_end = paragraph
+                    .line_segs
+                    .get(line_idx + 1)
+                    .map_or(paragraph.char_offsets.len(), |next| {
+                        char_at(next.text_start)
+                    });
+                // 줄바꿈 자리의 캐럿은 앞 줄 끝에 놓인다. 쪽을 넘긴 첫 줄을 그 머리로 읽으면 앞 쪽으로
+                // 읽혀 되감김이 한 줄 늦게 적힌다. 글자가 있는 줄은 첫 글자 뒤에서 읽는다.
+                let char_offset = if line_idx > 0 && line_start < line_end {
+                    line_start + 1
+                } else {
+                    line_start
+                };
                 let Some(page) = self
                     .get_cursor_rect_by_path_native(section_idx, para_idx, &json, char_offset)
                     .ok()
@@ -117,7 +149,7 @@ impl DocumentCore {
                 else {
                     return;
                 };
-                if previous_page.is_some_and(|previous| page > previous) {
+                if cell_para_idx >= first && previous_page.is_some_and(|previous| page > previous) {
                     starts.push((
                         section_idx,
                         para_idx,

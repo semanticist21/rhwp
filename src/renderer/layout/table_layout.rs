@@ -20007,6 +20007,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                                         || (!row_has_plain_source_boundary
                                             && stored_object_frame_row.is_none()
                                             && rh > row_declared_px + 0.5),
+                                    reflowed_nested_row::row_follows_edited_row(nt, ri)
+                                        && !self.nested_row_has_blank_room(nt, &row_cells),
                                 )
                             });
                             let row_has_blank_source_frame = row_units.iter().any(|units| {
