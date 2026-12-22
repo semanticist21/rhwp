@@ -205,6 +205,16 @@ impl MarkIndex {
         (run.first < marks.end).then_some(run.first.max(marks.start))
     }
 
+    /// `marks` 가운데 문서에 남은 가장 뒤 번호.
+    fn last_of(&self, marks: std::ops::Range<u64>) -> Option<u64> {
+        let after = self
+            .runs_by_mark
+            .partition_point(|&run| self.runs[run].marks.first < marks.end);
+        let run = self.runs[self.runs_by_mark[after.checked_sub(1)?]].marks;
+        let last = run.range().end.min(marks.end) - 1;
+        (last >= marks.start).then_some(last)
+    }
+
     fn object(&self, mark: u64) -> Found<(usize, usize)> {
         let from = self.objects.partition_point(|item| item.0 < mark);
         match self.objects[from..]
@@ -503,7 +513,7 @@ impl Resolver<'_> {
                 removed = true;
                 (left.iter().rev().find_map(after))
                     .or_else(|| next().map(|at| self.start(at)))
-                    // 문단이 통째로 사라졌다. 지운 자리는 같은 목록에 남은 다음 문단 처음이나 앞 문단 끝이다.
+                    // 문단이 통째로 사라졌다. 지운 자리는 같은 목록에 남은 다음 문단 처음이나 앞 문단에 남은 글 끝이다.
                     .or_else(|| {
                         let list = self.source.list_of(level.para);
                         (level.para + 1..list.first + list.len)
@@ -519,7 +529,17 @@ impl Resolver<'_> {
                             .map(|at| self.start(at))
                             .or_else(|| {
                                 let mut previous = (list.first..level.para).rev();
-                                previous.find_map(|previous| take(self.end(previous)))
+                                // 앞 문단도 끝이 지워졌으면 그 문단에 남은 마지막 글자 뒤다.
+                                previous.find_map(|previous| {
+                                    take(self.end(previous)).or_else(|| {
+                                        self.source.runs_of(previous).iter().rev().find_map(|run| {
+                                            self.target
+                                                .last_of(run.marks.range())
+                                                .as_ref()
+                                                .and_then(after)
+                                        })
+                                    })
+                                })
                             })
                     })
                     .or_else(|| level.cell.and_then(|cell| self.neighbour(cell)))

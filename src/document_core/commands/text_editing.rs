@@ -381,9 +381,13 @@ fn delete_paragraph_slots(
     // 문단 끝의 떠 있는 개체는 캐럿 칸이 없으므로 뒤 조각으로 남기지 않는다.
     let suffix =
         (!(end.1 == ALL_OBJECTS && end.0 >= para.text.chars().count())).then(|| para.split_at(to));
-    let _ = para.split_at(from);
-    if let Some(suffix) = suffix {
-        para.merge_from(&suffix);
+    let removed = para.split_at(from);
+    match suffix {
+        Some(suffix) => {
+            para.merge_from(&suffix);
+        }
+        // 버린 조각이 가져간 문단 끝을 남은 문단이 되찾는다.
+        None => para.marks.take_end(para.text.chars().count(), &removed.marks),
     }
 }
 

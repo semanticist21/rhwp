@@ -836,6 +836,42 @@ fn table_rows_columns_and_merges_move_cells_exactly() {
 }
 
 #[test]
+fn emptying_a_paragraph_with_a_note_keeps_its_end() {
+    for logical in [true, false] {
+        let mut core = body_with(&["앞 글", "뒤"]);
+        core.insert_footnote_native(0, 0, 1).unwrap();
+        let area = body();
+        let id = capture(&mut core, &area, &[(0, 0), (0, 2), (0, 4), (1, 0)]);
+        if logical {
+            core.delete_range_logical_native(0, 0, 0, 0, 4).unwrap();
+        } else {
+            core.delete_range_native(0, 0, 0, 0, 3, None).unwrap();
+        }
+        check(&core, "주석 든 문단 비우기");
+        assert_eq!(lines(&core, &area)[0], Vec::<char>::new());
+        let got: Vec<_> = resolved(&mut core, id)
+            .iter()
+            .map(|v| (number(v, "para"), number(v, "offset")))
+            .collect();
+        assert_eq!(got, [(0, 0), (0, 0), (0, 0), (1, 0)], "{logical}");
+    }
+}
+
+#[test]
+fn a_paragraph_deleted_across_sections_falls_back_to_the_text_left_before_it() {
+    let area = body();
+    let mut core = body_with(&["a0", "a1xyz", "a2", "b0xyz", "b1"]);
+    core.split_section_native(0, 3, 0).unwrap();
+    let id = capture(&mut core, &area, &[(1, 1), (1, 4), (2, 1)]);
+    core.merge_section_native(1).unwrap();
+    core.delete_range_native(0, 1, 2, 3, 2, None).unwrap();
+    check(&core, "구역 넘는 지우기");
+    let got = resolved(&mut core, id);
+    let got: Vec<_> = got.iter().map(place).collect();
+    assert_eq!(got, [(1, 1, "kept"), (1, 2, "removed"), (1, 2, "removed")]);
+}
+
+#[test]
 fn sections_and_delete_fragments_keep_positions() {
     let area = body();
     let mut core = body_with(&["같은 글", "같은 글", "같은 글", "같은 글"]);
@@ -1224,7 +1260,19 @@ fn every_engine_replacement_keeps_the_shared_beginning_and_end() {
     // 떠 있는 개체가 걸린 글은 개체 앞뒤 슬롯을 지키는 다른 경로로 바꾼다.
     let mut core = body_with(&[whole]);
     core.create_shape_control_native(
-        0, 0, 2, 3000, 3000, 1000, 1000, false, "InFrontOfText", "rectangle", false, false, &[],
+        0,
+        0,
+        2,
+        3000,
+        3000,
+        1000,
+        1000,
+        false,
+        "InFrontOfText",
+        "rectangle",
+        false,
+        false,
+        &[],
     )
     .unwrap();
     assert_eq!(core.document().sections[0].paragraphs.len(), 1);
