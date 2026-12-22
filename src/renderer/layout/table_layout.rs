@@ -589,6 +589,11 @@ fn extend_clipped_cell_horizontal_clip_to_nested_table_borders(
     if cell_meta.closed_reflow_frame {
         return;
     }
+    // 세로쓰기 칸의 저장 줄 폭은 칸 높이 축이라 안쪽 표의 자리를 잡아 준 근거가 아니다. 한컴 12.30은
+    // 앞 열에 밀리거나 칸보다 넓은 안쪽 표를 칸 경계에서 자른다.
+    if cell_meta.text_direction != 0 {
+        return;
+    }
 
     let host_clip_left = cell_node.bbox.x;
     let host_clip_right = cell_node.bbox.x + cell_node.bbox.width;

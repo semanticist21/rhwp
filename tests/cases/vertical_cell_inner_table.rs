@@ -139,3 +139,26 @@ fn a_table_made_in_a_vertical_cell_keeps_the_outer_height_through_saving() {
         }
     }
 }
+
+#[test]
+fn an_inner_table_wider_than_its_vertical_cell_is_clipped_at_the_cell() {
+    for inline in [false, true] {
+        let doc = vertical_cell(30000, 8, inline);
+        let reopened = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+        for (state, doc) in [("편집", &doc), ("HWPX", &reopened)] {
+            let (table, cell, inner) = outer(doc);
+            assert!(
+                inner.x < table.x - 10.0,
+                "{state}: 안쪽 표가 칸보다 넓다: {inner:?}"
+            );
+            assert!(
+                (cell.x - table.x).abs() < 0.5,
+                "{state}: 자르는 칸 상자는 바깥 표 왼쪽 {}에서 끝난다: {}",
+                table.x,
+                cell.x
+            );
+            let width = f64::from(outer_model(doc).cells[0].width) / 75.0;
+            assert!((cell.width - width).abs() < 0.5, "{state}: {cell:?}");
+        }
+    }
+}
