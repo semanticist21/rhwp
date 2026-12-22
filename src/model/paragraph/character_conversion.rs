@@ -51,11 +51,14 @@ impl Paragraph {
             }
         }
         let mut history = self.tracking.take();
+        // 글자마다 제자리에서 가리므로 그 글자의 자리는 그대로다.
+        let marks = self.marks.clone();
         self.replace_text_inheriting_char_shapes(
             start,
             chars.len(),
             &mask.to_string().repeat(chars.len()),
         );
+        self.marks = marks;
         if let Some(tracking) = &mut history {
             for (entry, pos) in tracking.items.iter_mut().zip(mapped) {
                 entry.pos = pos;
@@ -188,6 +191,8 @@ impl Paragraph {
                 .nth(after)
                 .map_or(self.text.len(), |(p, _)| p);
             self.text.insert(byte, 'ﾞ');
+            // 원래 글자의 표지는 둘째 글자가 이어, 그 글자 뒤의 자리가 두 글자 뒤로 간다.
+            self.marks.insert(at, 1);
         }
         self.text = output;
         for at in tabs {

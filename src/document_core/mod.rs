@@ -481,6 +481,9 @@ pub struct DocumentCore {
     /// [#5769] Undo/Redo용 삭제 조각 저장소 (ID → DeleteFragment).
     /// 스냅샷과 달리 코어가 자동 축출하지 않는다 — TS 히스토리의 discard 계약 참조.
     pub(crate) fragment_store: Vec<(u32, commands::delete_fragment::DeleteFragment)>,
+    /// 편집 앞에 맡겨 아직 돌려주지 않은 자리들
+    pub(crate) position_captures: Vec<commands::kept_positions::PositionCapture>,
+    pub(crate) next_position_capture_id: u32,
     /// 다음 삭제 조각 ID
     pub(crate) next_fragment_id: u32,
     /// [#5769] Stage 4 구역 raw 저널 (ID → SectionRawCapture).
@@ -1008,6 +1011,8 @@ impl DocumentCore {
             group_snapshot: None,
             next_snapshot_id: 0,
             fragment_store: Vec::new(),
+            position_captures: Vec::new(),
+            next_position_capture_id: 0,
             next_fragment_id: 0,
             section_raw_store: Vec::new(),
             next_section_raw_id: 0,

@@ -108,6 +108,7 @@ impl crate::document_core::DocumentCore {
                 pool: &mut pool,
                 next_field_id: next_free_field_id(&self.document),
             };
+            crate::model::marks::clear_position_marks(&mut foreign_paras);
             ctx.paragraphs(&mut foreign_paras);
         }
         // 구역 정의(secd)·단 정의(cold)는 본문 한가운데 놓일 수 없으므로 떼어낸다.
@@ -1081,6 +1082,7 @@ impl crate::document_core::DocumentCore {
                 pool: &mut pool,
                 next_field_id: next_free_field_id(&self.document),
             };
+            crate::model::marks::clear_position_marks(&mut paras);
             ctx.paragraphs(&mut paras);
         }
         for para in &mut paras {

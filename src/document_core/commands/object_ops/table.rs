@@ -1045,6 +1045,9 @@ impl DocumentCore {
             table_para.column_type = para.column_type;
             table_para.raw_break_type = para.raw_break_type;
             table_para.page_break_synthesized = para.page_break_synthesized;
+            table_para
+                .marks
+                .take_end(table_para.text.chars().count(), &para.marks);
             self.document.sections[section_idx].paragraphs[para_idx] = table_para;
             insert_para_idx = para_idx;
             table_control_idx = 0;
@@ -1059,6 +1062,7 @@ impl DocumentCore {
                 .ok_or_else(|| HwpError::RenderError("표 컨트롤 생성 실패".to_string()))?;
             let table_ctrl_data = merged_para.ctrl_data_records.pop().unwrap_or(None);
 
+            merged_para.marks = old_para.marks;
             merged_para.controls = old_para.controls;
             merged_para.ctrl_data_records = old_para.ctrl_data_records;
             while merged_para.ctrl_data_records.len() < merged_para.controls.len() {

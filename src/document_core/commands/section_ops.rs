@@ -140,6 +140,10 @@ impl DocumentCore {
         let section_def = match own_section_def {
             Some(def) => def,
             None => {
+                // 앞 구역에도 남는 바탕쪽을 한 벌 더 둔다.
+                for master in &mut section_def.master_pages {
+                    crate::model::marks::clear_position_marks(&mut master.paragraphs);
+                }
                 insert_leading_control_at(
                     first,
                     0,
@@ -310,6 +314,10 @@ impl DocumentCore {
             };
             for original in &originals {
                 let mut copy = original.clone();
+                crate::model::marks::clear_position_marks(&mut copy.paragraphs);
+                for master in &mut copy.section_def.master_pages {
+                    crate::model::marks::clear_position_marks(&mut master.paragraphs);
+                }
                 // 구역 끝 원본 목록은 원본 구역의 것이다. 복제한 바탕쪽·메모는 모델이 저장한다.
                 copy.trailing_lists = None;
                 copy.raw_stream = None;

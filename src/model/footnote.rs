@@ -35,6 +35,9 @@ pub struct Footnote {
     /// `userChar="42"`). HWP5 의 CTRL_FOOTNOTE 에는 장식 문자 슬롯이 하나뿐이라 값은
     /// 같은 자리에 두고, **어느 이름으로 왔는지**만 기억해 왕복에서 되돌린다.
     pub decoration_is_user_char: bool,
+    /// 편집을 넘어 같은 컨트롤을 가리는 실행 중 표지. 파일에 쓰지 않는다.
+    #[serde(skip)]
+    pub mark: super::marks::ObjectMark,
 }
 
 /// 미주 ('en  ' 컨트롤) — [Task #1050] Footnote 와 동일 구조
@@ -61,8 +64,11 @@ pub struct Endnote {
     /// `userChar="42"`). HWP5 의 CTRL_FOOTNOTE 에는 장식 문자 슬롯이 하나뿐이라 값은
     /// 같은 자리에 두고, **어느 이름으로 왔는지**만 기억해 왕복에서 되돌린다.
     pub decoration_is_user_char: bool,
+    /// 편집을 넘어 같은 컨트롤을 가리는 실행 중 표지. 파일에 쓰지 않는다.
+    #[serde(skip)]
+    pub mark: super::marks::ObjectMark,
 }
-crate::storage::clone_fields!(Endnote, {number, paragraphs, before_decoration_letter, after_decoration_letter, number_shape, instance_id, list_header_property, decoration_is_user_char});
+crate::storage::clone_fields!(Endnote, {number, paragraphs, before_decoration_letter, after_decoration_letter, number_shape, instance_id, list_header_property, decoration_is_user_char, mark});
 
 /// 각주/미주 모양 (HWPTAG_FOOTNOTE_SHAPE)
 #[derive(Debug, Clone, Default, serde::Serialize)]

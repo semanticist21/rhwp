@@ -145,6 +145,9 @@ pub struct CommonObjAttr {
     /// 표·그림·도형에 쓴다. HWP5에는 자리가 없어 한컴도 HWP로 저장하면 지운다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta_tag: Option<String>,
+    /// 편집을 넘어 같은 개체를 가리는 실행 중 표지. 파일에 쓰지 않는다.
+    #[serde(skip)]
+    pub mark: super::marks::ObjectMark,
 }
 
 impl CommonObjAttr {

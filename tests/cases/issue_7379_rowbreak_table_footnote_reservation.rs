@@ -437,6 +437,7 @@ fn intra_row_cut_does_not_publish_a_later_line_footnote() {
                             list_header_property: note.list_header_property,
                             decoration_is_user_char: note.decoration_is_user_char,
                             paragraphs: Vec::new(),
+                            ..Default::default()
                         }));
                     }
                 }
@@ -548,6 +549,7 @@ fn small_note_queue_reserves_the_actual_painted_footnote_area() {
                             list_header_property: note.list_header_property,
                             decoration_is_user_char: note.decoration_is_user_char,
                             paragraphs: Vec::new(),
+                            ..Default::default()
                         }));
                     }
                 }

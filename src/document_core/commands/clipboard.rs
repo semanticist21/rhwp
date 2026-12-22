@@ -2362,6 +2362,9 @@ impl DocumentCore {
         // [Task #2299] 분할 삽입이면 우측 절반까지 신규 구간에 포함해야 한다.
         let mut did_split_for_control = false;
         if is_empty_para && char_offset == 0 {
+            clip_para
+                .marks
+                .take_end(clip_para.text.chars().count(), &para.marks);
             self.document.sections[section_idx].paragraphs[para_idx] = clip_para;
             insert_para_idx = para_idx;
         } else if char_offset == 0 && para.controls.is_empty() {

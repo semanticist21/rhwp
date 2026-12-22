@@ -346,6 +346,9 @@ pub struct Ruby {
     pub option: u32,
     /// 글자 스타일 참조 (`styleIDRef`). (#1587)
     pub style_id_ref: u16,
+    /// 편집을 넘어 같은 컨트롤을 가리는 실행 중 표지. 파일에 쓰지 않는다.
+    #[serde(skip)]
+    pub mark: super::marks::ObjectMark,
 }
 
 /// 글자 겹침 ('tcps' 컨트롤, HWP 스펙 표 152)
@@ -365,6 +368,9 @@ pub struct CharOverlap {
     /// HWP 바이너리 레코드의 문자 배열 여부. 원문 배열은 그대로 보존한다.
     #[serde(skip)]
     pub hwp_wire_chars: bool,
+    /// 편집을 넘어 같은 컨트롤을 가리는 실행 중 표지. 파일에 쓰지 않는다.
+    #[serde(skip)]
+    pub mark: super::marks::ObjectMark,
 }
 
 impl CharOverlap {

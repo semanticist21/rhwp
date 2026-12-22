@@ -338,6 +338,7 @@ impl Fixture {
                 sz_ratio: 50,
                 option: 0x12345678,
                 align: 2,
+                ..Default::default()
             }));
         }
         let master = MasterPage {

@@ -147,11 +147,13 @@ fn reid(control: &mut Control, id: u32) {
     match control {
         Control::Picture(p) => {
             p.common.instance_id = id;
+            p.common.mark = Default::default();
             p.instance_id = id;
         }
         Control::Shape(s) => {
             if let ShapeObject::Rectangle(r) = s.as_mut() {
                 r.common.instance_id = id;
+                r.common.mark = Default::default();
                 r.drawing.inst_id = id;
             }
         }

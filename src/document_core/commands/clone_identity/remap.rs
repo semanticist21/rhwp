@@ -189,6 +189,7 @@ pub(crate) fn reidentify_with_allocator(
     paras: &mut [Paragraph],
     allocator: &mut Allocator,
 ) -> Result<(), HwpError> {
+    crate::model::marks::clear_position_marks(paras);
     let mut subjects = ReferenceMap::default();
     let mut fields = ReferenceMap::default();
     let mut links = LinkTargets::default();

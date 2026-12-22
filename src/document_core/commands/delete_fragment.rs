@@ -93,6 +93,7 @@ impl DocumentCore {
                 self.document.sections.len()
             )));
         }
+        self.assign_position_marks();
         let text_reflowed_table_paths = self.text_reflowed_table_paths_for_snapshot();
         let section = &self.document.sections[section_idx];
         if start_para > end_para {

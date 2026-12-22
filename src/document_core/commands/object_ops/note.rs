@@ -980,6 +980,7 @@ fn convert_note_controls(
                         instance_id,
                         list_header_property,
                         decoration_is_user_char,
+                        mark,
                     } = std::mem::take(note.as_mut());
                     retarget(
                         &mut paragraphs,
@@ -995,6 +996,7 @@ fn convert_note_controls(
                         instance_id,
                         list_header_property,
                         decoration_is_user_char,
+                        mark,
                     }));
                     counts.0 += 1;
                 }
@@ -1008,6 +1010,7 @@ fn convert_note_controls(
                         instance_id,
                         list_header_property,
                         decoration_is_user_char,
+                        mark,
                     } = std::mem::take(note.as_mut());
                     retarget(
                         &mut paragraphs,
@@ -1023,6 +1026,7 @@ fn convert_note_controls(
                         instance_id,
                         list_header_property,
                         decoration_is_user_char,
+                        mark,
                     }));
                     counts.1 += 1;
                 }

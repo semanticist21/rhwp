@@ -2643,6 +2643,7 @@ impl DocumentCore {
                 continue; // 원래 빈 칸 — 자취를 안 남긴다(실측).
             }
             cleared = true;
+            para.marks.delete(0, para.text.chars().count());
             para.text.clear();
             para.char_count = 1;
             para.char_offsets.clear();

@@ -92,6 +92,7 @@ fn overlap_from(
         inner_char_size: input.inner_size,
         expansion: u8::from(input.overlap),
         hwp_wire_chars: false,
+        mark: Default::default(),
     })
 }
 
@@ -362,11 +363,10 @@ impl DocumentCore {
                         .char_shape_id_at(positions.get(ctrl_idx).copied().unwrap_or(0))
                         .unwrap_or(0)
                 });
-                Control::CharOverlap(overlap_from(
-                    input,
-                    host_shape,
-                    Some(overlap.inner_char_size),
-                )?)
+                Control::CharOverlap(CharOverlap {
+                    mark: overlap.mark,
+                    ..overlap_from(input, host_shape, Some(overlap.inner_char_size))?
+                })
             }
             _ => return Err(invalid("덧말이나 글자 겹치기가 아닙니다.")),
         };

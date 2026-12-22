@@ -265,6 +265,9 @@ pub struct Paragraph {
     /// ([`crate::model::track_change`]). 변경 추적이 없는 문단은 `None`이다.
     #[serde(skip_serializing)]
     pub tracking: Option<Box<crate::model::track_change::ParagraphTracking>>,
+    /// 편집을 넘어 같은 글자와 문단 끝을 가리는 실행 중 표지. 직렬화하지 않는다.
+    #[serde(skip)]
+    pub marks: super::marks::ParagraphMarks,
 }
 
 /// [`Paragraph::numbering_marker`] 의 상태.
@@ -2676,6 +2679,7 @@ impl Paragraph {
 
         // 1. 텍스트 삽입
         self.text.insert_str(byte_offset, new_text);
+        self.marks.insert(char_offset, new_chars.len());
         self.refresh_nb_space_control_mask();
 
         // 2. char_offsets 재구축
@@ -2922,6 +2926,7 @@ impl Paragraph {
 
         // 1. 텍스트 삭제
         self.text.drain(byte_start..byte_end);
+        self.marks.delete(char_offset, actual_count);
         self.refresh_nb_space_control_mask();
 
         // 2. char_offsets: 삭제 범위 제거 + 이후 엔트리 시프트
@@ -3350,6 +3355,7 @@ impl Paragraph {
         let byte_offset: usize = text_chars[..split_pos].iter().map(|c| c.len_utf8()).sum();
         let new_text = self.text[byte_offset..].to_string();
         self.text.truncate(byte_offset);
+        let new_marks = self.marks.split(split_pos);
 
         let new_literal_figure_spaces = self
             .literal_figure_spaces
@@ -3788,6 +3794,7 @@ impl Paragraph {
             // 번호는 문서 순서로 다시 계산해야 하는 파생값이다 (#7436).
             numbering_marker: NumberingMarker::Unresolved,
             tracking: new_tracking,
+            marks: new_marks,
         };
         new_para.refresh_nb_space_control_mask();
         for &char_idx in cut_field_ends.iter().rev() {
@@ -3844,9 +3851,13 @@ impl Paragraph {
         // 텍스트 없이 컨트롤만 있는 문단(예: 그림 복사 클립보드)도 병합 대상 (#1323)
         if other.text.is_empty() && other.controls.is_empty() && other.orphan_field_ends.is_empty()
         {
-            return Ok(self.text.chars().count());
+            let chars = self.text.chars().count();
+            self.marks.join(chars, &other.marks, 0);
+            return Ok(chars);
         }
         let self_text_len = self.text.chars().count();
+        self.marks
+            .join(self_text_len, &other.marks, other.text.chars().count());
         let mut nb_spaces = self.materialized_nb_space_controls();
         nb_spaces.extend(
             other

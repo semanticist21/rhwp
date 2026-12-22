@@ -12242,6 +12242,30 @@ impl HwpDocument {
         self.restore_snapshot_native(id).map_err(|e| e.into())
     }
 
+    /// 편집 앞의 자리들을 맡기고 번호를 준다. 편집 뒤 `resolvePositions`로 간 곳을 받는다.
+    ///
+    /// `positions`는 `[{"section","para","path":[{"controlIndex","cellIndex","cellParaIndex"}],"offset"} | null]`이다.
+    /// `path`는 셀 경로 API와 같고 본문이면 비운다. `offset`은 논리 글자 자리다. 그 대신 `control`을 주면 그 문단의 개체를 맡긴다.
+    #[wasm_bindgen(js_name = capturePositions)]
+    pub fn capture_positions(&mut self, positions: &str) -> Result<u32, JsValue> {
+        self.capture_positions_native(positions).map_err(Into::into)
+    }
+
+    /// 맡긴 자리들이 지금 문서에서 간 곳을 맡긴 차례로 돌려주고 번호를 놓는다.
+    ///
+    /// 맡긴 꼴에 글자 자리 `textOffset`과 `state`를 더한다. `state`는 정확한 자리면 `"kept"`, 자리가 든 글이나 개체를 지워
+    /// 지운 자리로 모았으면 `"removed"`, 가릴 수 없으면 `"lost"`다.
+    #[wasm_bindgen(js_name = resolvePositions)]
+    pub fn resolve_positions(&mut self, id: u32) -> Result<String, JsValue> {
+        self.resolve_positions_native(id).map_err(Into::into)
+    }
+
+    /// 쓰지 않을 맡긴 자리를 놓는다.
+    #[wasm_bindgen(js_name = discardPositions)]
+    pub fn discard_positions(&mut self, id: u32) {
+        self.discard_positions_native(id)
+    }
+
     /// 지정 ID의 스냅샷을 제거하여 메모리를 해제한다.
     #[wasm_bindgen(js_name = discardSnapshot)]
     pub fn discard_snapshot(&mut self, id: u32) {

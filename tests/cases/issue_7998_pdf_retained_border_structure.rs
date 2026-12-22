@@ -3018,6 +3018,11 @@ fn dashed_paint_merge_grows_the_row_and_moves_its_paint() {
         let snapshot = c.save_snapshot_native();
         c.merge_table_cells_by_path(0, 0, &path, 0, 0, 0, 1)
             .unwrap_or_else(|e| panic!("{key}: {e}"));
+        assert_eq!(
+            c.check_position_marks_native(),
+            Ok(()),
+            "{key}: a paint cut in two is two objects"
+        );
         let merged = nested(&c, &path);
         assert_eq!(
             (merged.row_count, merged.col_count, merged.cells.len()),

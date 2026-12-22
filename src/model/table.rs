@@ -1698,6 +1698,7 @@ impl Table {
                     ))
                 })?;
                 let mut paragraphs = data.cells[source_row as usize][source_col as usize].clone();
+                super::marks::clear_position_marks(&mut paragraphs);
                 if paragraphs.is_empty() {
                     paragraphs.push(Paragraph::new_empty());
                 }

@@ -1316,6 +1316,7 @@ impl DocumentCore {
         // 블록 셀 → 대상 셀: 내용(과 모양)을 옮긴다.
         let fill = |target: &mut Cell, source: &Cell, shape: bool| {
             target.paragraphs = source.paragraphs.clone();
+            crate::model::marks::clear_position_marks(&mut target.paragraphs);
             if target.paragraphs.is_empty() {
                 target
                     .paragraphs
@@ -6150,6 +6151,7 @@ pub(super) fn split_table_rows(
         .collect();
     // 앞 표와 이동한 셀/내부 컨트롤의 신원은 유지한다.
     back.common.instance_id = back_id;
+    back.common.mark = Default::default();
     if back.raw_ctrl_data.len() >= common_obj_offsets::INSTANCE_ID.end {
         back.raw_ctrl_data[common_obj_offsets::INSTANCE_ID].copy_from_slice(&back_id.to_le_bytes());
     }

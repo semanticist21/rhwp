@@ -38,6 +38,8 @@ mod formatting_runs;
 mod header_footer_ops;
 mod hidden_comment;
 mod html_import;
+// 편집 앞에 맡긴 자리를 편집 뒤 문서에서 표지로 다시 찾기.
+pub(crate) mod kept_positions;
 mod master_page_ops;
 mod meta_tag;
 mod numbering_char_shape;

@@ -1385,6 +1385,7 @@ mod tests {
             sz_ratio: 80,
             option: 3,
             style_id_ref: 5,
+            ..Default::default()
         }));
         section.paragraphs.push(para);
         doc.sections.push(section);

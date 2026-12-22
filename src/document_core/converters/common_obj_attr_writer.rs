@@ -134,6 +134,7 @@ mod tests {
             numbering_type: crate::model::shape::ObjectNumberingType::None,
             drop_cap_style: crate::model::shape::DropCapStyle::None,
             meta_tag: None,
+            mark: Default::default(),
         }
     }
 

@@ -879,6 +879,24 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "`snapshot_store` 에서 항목 제거.",
     ),
     (
+        "commands/kept_positions.rs",
+        "capture_positions_native",
+        Exempt::SessionState,
+        "자리를 `position_captures` 에 적재. 직렬화하지 않는 실행 중 표지만 문단·개체에 준다.",
+    ),
+    (
+        "commands/kept_positions.rs",
+        "resolve_positions_native",
+        Exempt::SessionState,
+        "`position_captures` 에서 항목을 꺼내 지금 IR 을 읽기만 한다.",
+    ),
+    (
+        "commands/kept_positions.rs",
+        "discard_positions_native",
+        Exempt::SessionState,
+        "`position_captures` 에서 항목 제거.",
+    ),
+    (
         "commands/delete_fragment.rs",
         "capture_delete_range_native",
         Exempt::SessionState,

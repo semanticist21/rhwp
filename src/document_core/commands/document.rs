@@ -608,6 +608,8 @@ impl DocumentCore {
             group_snapshot: None,
             next_snapshot_id: 0,
             fragment_store: Vec::new(),
+            position_captures: Vec::new(),
+            next_position_capture_id: 0,
             next_fragment_id: 0,
             section_raw_store: Vec::new(),
             next_section_raw_id: 0,
@@ -4945,6 +4947,7 @@ impl DocumentCore {
 
     fn capture_snapshot(&mut self) -> DocumentSnapshot {
         self.flush_cell_format_vpos();
+        self.assign_position_marks();
         let id = self.next_snapshot_id;
         self.next_snapshot_id += 1;
         crate::diagnostics::perf_counters::record_document_snapshot();

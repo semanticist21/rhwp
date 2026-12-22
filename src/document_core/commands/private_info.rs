@@ -503,6 +503,8 @@ impl DocumentCore {
             let mut original = Vec::new();
             // 표시 형식이 있으면 그 글자를, 없으면 보호 문자를 보인다. 원래 글은 모두 암호화해 둔다.
             let mut shown = display.iter().flatten();
+            // 글자마다 제자리에서 가리므로 그 글자의 자리는 그대로다.
+            let marks = p.marks.clone();
             for (i, &ch) in chars.iter().enumerate().take(*end).skip(*start) {
                 if (ch as u32) <= 0x1f {
                     continue;
@@ -514,6 +516,7 @@ impl DocumentCore {
                     p.replace_text_inheriting_char_shapes(i, 1, &visible.to_string());
                 }
             }
+            p.marks = marks;
             let field = Field {
                 field_type: FieldType::PrivateInfoSecurity,
                 command: build_command(&original, password, mark),
@@ -579,6 +582,7 @@ impl DocumentCore {
             let mut source = char::decode_utf16(original.iter().copied())
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
             let chars: Vec<char> = p.text.chars().collect();
+            let marks = p.marks.clone();
             for (i, &ch) in chars.iter().enumerate().take(range.1).skip(range.0) {
                 if (ch as u32) <= 0x1f {
                     continue;
@@ -588,6 +592,7 @@ impl DocumentCore {
                     p.replace_text_inheriting_char_shapes(i, 1, &next.to_string());
                 }
             }
+            p.marks = marks;
             Self::remap_active_field_control(
                 &mut self.active_field,
                 f.section,

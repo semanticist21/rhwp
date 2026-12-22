@@ -1175,6 +1175,7 @@ fn char_overlap_non_bmp_char_roundtrip() {
         expansion: 0,
         char_shape_ids: vec![3],
         hwp_wire_chars: false,
+        ..Default::default()
     };
     let data = serialize_char_overlap(&co);
     let parsed = crate::parser::control::parse_control(tags::CTRL_TCPS, &data, &[]);
@@ -1208,6 +1209,7 @@ fn char_overlap_256_char_shape_ids_no_wraparound() {
         expansion: 0,
         char_shape_ids: (0u32..256).collect(),
         hwp_wire_chars: false,
+        ..Default::default()
     };
     let data = serialize_char_overlap(&co);
     // 카운트 바이트: chars 카운트(2) + WCHAR(2×2, 펼친 글자끼리 겹침의 전각 공백 표지와 '가')
