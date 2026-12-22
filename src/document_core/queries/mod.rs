@@ -16,6 +16,7 @@ pub mod explore;
 mod flow_equation_hit;
 /// [#9748] ←/→ 가 글자처럼 취급한 표를 지나는 자리의 캐럿 이동 조회.
 mod table_arrow_step;
+mod text_run_source;
 mod transformed_text;
 mod vertical_body_caret;
 // [#3281] `fields` CLI 가 필드 위치(NestedEntry)를 읽어야 하므로 공개한다.

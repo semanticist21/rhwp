@@ -4622,9 +4622,15 @@ impl DocumentCore {
     }
 
     /// 텍스트 레이아웃 정보 (네이티브 에러 타입)
+    ///
+    /// 머리말·꼬리말·주석·바탕쪽 글과 개체·주석 번호 뒤의 글에는 조판 부호 목록과 같은 주소를 `source`로
+    /// 함께 낸다([`super::text_run_source`]). 다른 글은 `secIdx`·`paraIdx`·`cellPath`·`charStart`가 그 주소다.
     pub fn get_page_text_layout_native(&self, page_num: u32) -> Result<String, HwpError> {
+        let tree = self.build_page_tree(page_num)?;
+        let (page, _, _) = self.find_page(page_num)?;
         Ok(Self::page_text_layout_json(
-            &self.build_page_tree(page_num)?,
+            &tree,
+            &super::text_run_source::RunSources::new(self, page),
         ))
     }
 
@@ -4641,11 +4647,20 @@ impl DocumentCore {
         self.build_page_render_tree(page_num)
     }
 
-    fn page_text_layout_json(tree: &PageRenderTree) -> String {
+    fn page_text_layout_json(
+        tree: &PageRenderTree,
+        sources: &super::text_run_source::RunSources,
+    ) -> String {
         use crate::renderer::render_tree::{RenderNode, RenderNodeType};
 
         // 렌더 트리에서 TextRun 노드를 재귀적으로 수집
-        fn collect_text_runs(node: &RenderNode, runs: &mut Vec<String>, parent: Option<[f64; 6]>) {
+        fn collect_text_runs(
+            node: &RenderNode,
+            runs: &mut Vec<String>,
+            parent: Option<[f64; 6]>,
+            sources: &super::text_run_source::RunSources,
+            master: Option<&MasterPageRef>,
+        ) {
             let frame = super::transformed_text::child_frame(node, parent);
             if let RenderNodeType::TextRun(ref text_run) = node.node_type {
                 let positions = text_run.replay_positions_for(&text_run.text);
@@ -4744,8 +4759,11 @@ impl DocumentCore {
                     use std::fmt::Write as _;
                     let _ = write!(direction, r#","textMatrix":[{a},{b},{c},{d},{e},{f}]"#);
                 }
+                let source = sources
+                    .json(node, text_run, master)
+                    .map_or_else(String::new, |source| format!(",\"source\":{source}"));
                 runs.push(format!(
-                    "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"charX\":[{}]{}{}{}{}{}{}{direction}}}",
+                    "{{\"text\":\"{}\",\"x\":{:.1},\"y\":{:.1},\"w\":{:.1},\"h\":{:.1},\"charX\":[{}]{}{}{}{}{}{}{direction}{source}}}",
                     escaped_text,
                     node.bbox.x,
                     node.bbox.y,
@@ -4761,12 +4779,19 @@ impl DocumentCore {
                 ));
             }
             for child in &node.children {
-                collect_text_runs(child, runs, frame);
+                collect_text_runs(child, runs, frame, sources, master);
             }
         }
 
         let mut runs = Vec::new();
-        collect_text_runs(&tree.root, &mut runs, None);
+        for (node, master) in tree
+            .root
+            .children
+            .iter()
+            .zip(sources.masters_of(&tree.root))
+        {
+            collect_text_runs(node, &mut runs, None, sources, master);
+        }
 
         format!("{{\"runs\":[{}]}}", runs.join(","))
     }
