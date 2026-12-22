@@ -427,3 +427,47 @@ fn area_typing_follows_the_active_and_exited_click_here() {
         }
     }
 }
+
+/// 가져온 문서는 본문과 각주·머리말의 필드 번호가 겹칠 수 있다. 활성 누름틀의 안내문만 숨긴다.
+#[test]
+fn active_area_field_keeps_the_guide_of_a_body_field_with_the_same_id() {
+    for area in ["footnote", "endnote", "header"] {
+        let mut core = blank("본문");
+        core.insert_click_here_field_at(0, 0, 0, "밖", "", "", true)
+            .unwrap();
+        let (host, control) = if area == "header" {
+            let made = json(&core.create_header_footer_native(0, true, 0).unwrap());
+            (
+                made["paraIndex"].as_u64().unwrap() as usize,
+                made["controlIndex"].as_u64().unwrap() as usize,
+            )
+        } else {
+            let made = if area == "footnote" {
+                core.insert_footnote_native(0, 0, 1)
+            } else {
+                core.insert_endnote_native(0, 0, 1)
+            };
+            (
+                0,
+                json(&made.unwrap())["controlIdx"].as_u64().unwrap() as usize,
+            )
+        };
+        let path = [(control, 0, 0)];
+        core.insert_click_here_field_at_by_path(0, host, &path, 0, "속", "", "", true)
+            .unwrap();
+        let id = json(&core.get_field_info_at_by_path(0, host, &path, 0))["fieldId"]
+            .as_u64()
+            .unwrap() as u32;
+        for control in &mut core.document_mut().sections[0].paragraphs[0].controls {
+            if let Control::Field(field) = control {
+                field.field_id = id;
+            }
+        }
+        assert!(core.set_active_field_by_path(0, host, &path, 0), "{area}");
+        let pages: String = (0..core.page_count())
+            .map(|page| core.render_page_svg_native(page).unwrap())
+            .collect();
+        assert!(pages.contains(">밖<"), "{area}");
+        assert!(!pages.contains(">속<"), "{area}");
+    }
+}
