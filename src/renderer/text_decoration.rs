@@ -739,16 +739,22 @@ fn page_phases(
     let mut slot_phase: Vec<Option<(f64, bool)>> = vec![None; slots.len()];
     for group in &groups {
         let last = group.members.len() - 1;
+        // 한컴 12.30 PDF: 파선·점선은 개체 자리 뒤의 글에서도 무늬를 다시 시작한다(물결만 잇는다).
+        let wave = group.key.1 >= 11;
+        let mut origin = group.origin;
         for (order, member) in group.members.iter().enumerate() {
             match *member {
                 Member::Run(index) => {
                     let node = &mut root.children[index];
                     if let RenderNodeType::TextRun(run) = &mut node.node_type {
-                        run.style.top_underline_phase = Some(node.bbox.x - group.origin);
+                        run.style.top_underline_phase = Some(node.bbox.x - origin);
                     }
                 }
                 Member::Slot(index) => {
                     slot_phase[index] = Some((slots[index].x0 - group.origin, order == last));
+                    if !wave {
+                        origin = slots[index].x1;
+                    }
                 }
             }
         }
@@ -783,7 +789,7 @@ fn page_phases(
         }
     }
     // 한컴 12.30 PDF: 위 밑줄 글자 모양 자리의 글자처럼 둔 개체 폭에도 글과 같은 높이로 긋는다.
-    // ponytail: 개체 폭의 파선·점선은 개체 왼끝에서 위상을 다시 시작한다(물결만 앞 글에 잇는다).
+    // 한컴 12.30 PDF처럼 개체 폭의 파선·점선은 개체 왼끝에서 위상을 다시 시작한다(물결만 앞 글에 잇는다).
     for (index, slot) in slots.iter_mut().enumerate() {
         let (phase, round_end) = slot_phase[index].unwrap_or((0.0, true));
         slot.style.top_underline_phase = Some(phase);

@@ -126,6 +126,42 @@ fn top_underline_rises_to_the_top_of_a_taller_inline_picture() {
 }
 
 #[test]
+fn dashed_top_underline_restarts_at_the_picture_and_at_the_text_after_it() {
+    // 한컴 12.30 Mac PDF(2026-12-22): 파선·점선·긴 파선 위 밑줄은 앞글(113.44px)·그림 자리
+    // (165.12px)·뒷글(221.92px)이 저마다 제 왼끝에서 온 길이의 첫 토막으로 무늬를 다시 시작한다.
+    for shape in [1, 2, 5] {
+        let mut doc = picture_line_doc();
+        doc.apply_char_format_native(0, 1, 0, 4, &format!(r#"{{"underlineShape":{shape}}}"#))
+            .unwrap();
+        let (picture, plain_baseline, ..) = picture_line(&doc);
+        let svg = doc.render_page_svg_native(0).unwrap();
+        let mut starts = Vec::new();
+        for chunk in svg.split("<line ").skip(1) {
+            let tag = format!(" {}", chunk.split_once('>').unwrap().0);
+            let y: f64 = attr(&tag, "y1").unwrap().parse().unwrap();
+            if attr(&tag, "stroke") != Some(RED)
+                || y <= plain_baseline
+                || y >= picture.y + picture.height
+            {
+                continue;
+            }
+            assert!(
+                attr(&tag, "stroke-dasharray").is_some_and(|dash| !dash.is_empty()),
+                "모양 {shape}: 무늬 선이어야 한다: {tag}"
+            );
+            let offset: f64 = attr(&tag, "stroke-dashoffset").map_or(0.0, |v| v.parse().unwrap());
+            assert!(offset.abs() < 1e-6, "모양 {shape}: 제 왼끝에서 시작: {tag}");
+            starts.push(attr(&tag, "x1").unwrap().parse::<f64>().unwrap());
+        }
+        starts.sort_by(f64::total_cmp);
+        assert_eq!(starts.len(), 3, "모양 {shape}: 앞글·그림·뒷글: {starts:?}");
+        for (ours, hancom) in starts.iter().zip([113.44, 165.12, 221.92]) {
+            assert!((ours - hancom).abs() < 0.5, "모양 {shape}: {starts:?}");
+        }
+    }
+}
+
+#[test]
 fn inline_picture_without_top_underline_keeps_its_gap() {
     // 그림 자리의 글자 모양에서 위 밑줄을 빼면 그림 폭에는 긋지 않는다.
     // 서식 범위는 글자 위치라 개체 자리만 고를 수 없다: 1..2는 '글'과 그 뒤 그림 자리
