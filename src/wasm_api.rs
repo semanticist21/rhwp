@@ -2868,6 +2868,24 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 글자 자리를 차지하지 않는 조판 부호 바로 앞에 글을 넣는다.
+    #[wasm_bindgen(js_name = insertTextBeforeControl)]
+    pub fn insert_text_before_control(
+        &mut self,
+        section_idx: u32,
+        para_idx: u32,
+        control_idx: u32,
+        text: &str,
+    ) -> Result<String, JsValue> {
+        self.insert_text_before_control_native(
+            section_idx as usize,
+            para_idx as usize,
+            control_idx as usize,
+            text,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 논리적 오프셋으로 텍스트를 삽입한다.
     ///
     /// logical_offset: 텍스트 문자 + 인라인 컨트롤을 각각 1로 세는 위치.
