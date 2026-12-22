@@ -439,7 +439,13 @@ pub(crate) fn parse_char_shape_mods(json: &str) -> crate::model::style::CharShap
         mods.text_color = Some(v);
     }
     if let Some(v) = json_color(json, "shadeColor") {
-        mods.shade_color = Some(v);
+        // 속성 JSON은 음영 없음을 흰색(`#ffffff`)으로 내주므로 흰색은 음영 없음으로 받는다.
+        // 흰 값을 그대로 저장하면 한/글이 배경 위 글자 뒤에 흰 상자를 칠한다.
+        mods.shade_color = Some(if v == 0x00FF_FFFF {
+            crate::model::color::NONE
+        } else {
+            v
+        });
     }
     // 확장 속성
     if let Some(v) = json_str(json, "underlineType") {
