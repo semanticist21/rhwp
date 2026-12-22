@@ -1255,6 +1255,25 @@ pub(crate) fn decode_stream_limited(
     }
 }
 
+/// [`decode_stream_limited`]와 같되, 압축이 도중에 깨졌으면 그 앞까지 푼 바이트를 살린다.
+pub(crate) fn decode_readable_stream_limited(
+    raw: Vec<u8>,
+    compressed: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, CfbError> {
+    if !compressed {
+        return decode_stream_limited(raw, compressed, max_bytes);
+    }
+    decompress_stream_limited(&raw, max_bytes).or_else(|error| match error {
+        CfbError::DecompressError(_) => {
+            let output = super::partial_read::inflate_prefix(&raw, max_bytes).ok_or(error)?;
+            super::partial_read::mark(format_args!("압축이 깨진 스트림"));
+            Ok(output)
+        }
+        other => Err(other),
+    })
+}
+
 /// 압축 해제 결과의 **길이만** 센다. 출력을 버퍼에 쌓지 않으므로 메모리 O(1)이다.
 ///
 /// [#2550] `len()`/`is_empty()` 류 질의가 크기를 재려고 전체를 materialize 하지

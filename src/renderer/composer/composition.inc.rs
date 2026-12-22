@@ -427,7 +427,8 @@ fn try_compose_paragraph_with_owners<S: crate::storage::Storage>(
         });
         if let Some(li) = host_line {
             let start = lines[li].char_start.min(total_chars);
-            let end = line_end(&lines, li).min(total_chars);
+            // 저장 줄의 시작이 거꾸로 가는 문서가 있다.
+            let end = line_end(&lines, li).clamp(start, total_chars);
             // 가시 글자 판정: 공백·제어문자·오브젝트마커(U+FFFC)·한컴 PUA 필러
             // (BMP U+E000~F8FF, 보충평면 U+F0000~ — U+F081C 등)는 제외한다.
             // is_alphanumeric 으로 좁히면 별표(`*`)만으로 채운 마스킹 줄

@@ -86,12 +86,13 @@ pub fn parse_doc_info(data: &[u8]) -> Result<(DocInfo, DocProperties), DocInfoEr
                 doc_info.track_change_author_count = id_mappings.track_change_author_count;
             }
             tags::HWPTAG_BIN_DATA => {
-                let mut bin_data = parse_bin_data(&record.data)?;
+                // 짧은 기록도 자리는 지켜야 뒤 기록의 번호가 밀리지 않는다.
+                let mut bin_data = parse_bin_data(&record.data).unwrap_or_default();
                 bin_data.raw_data = Some(record.data.clone());
                 doc_info.bin_data_list.push(bin_data);
             }
             tags::HWPTAG_FACE_NAME => {
-                let mut font = parse_face_name(&record.data)?;
+                let mut font = parse_face_name(&record.data).unwrap_or_default();
                 font.raw_data = Some(record.data.clone());
 
                 // 현재 언어 카테고리 결정
@@ -137,7 +138,7 @@ pub fn parse_doc_info(data: &[u8]) -> Result<(DocInfo, DocProperties), DocInfoEr
                 doc_info.para_shapes.push(ps);
             }
             tags::HWPTAG_STYLE => {
-                let mut style = parse_style(&record.data)?;
+                let mut style = parse_style(&record.data).unwrap_or_default();
                 style.raw_data = Some(record.data.clone());
                 doc_info.styles.push(style);
             }

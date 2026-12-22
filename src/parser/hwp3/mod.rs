@@ -108,10 +108,15 @@ impl Drop for ParagraphDepthGuard {
 
 fn decompress_hwp3_body_limited(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, Hwp3Error> {
     let mut output = Vec::new();
-    flate2::read::DeflateDecoder::new(data)
+    if let Err(source) = flate2::read::DeflateDecoder::new(data)
         .take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut output)
-        .map_err(|source| Hwp3Error::IoError { source })?;
+    {
+        // 압축이 도중에 깨졌으면 그 앞까지 푼 본문으로 연다.
+        output = super::partial_read::inflate_prefix(data, max_bytes)
+            .ok_or(Hwp3Error::IoError { source })?;
+        super::partial_read::mark(format_args!("HWP3 본문 압축"));
+    }
     if output.len() > max_bytes {
         return Err(Hwp3Error::ParseError {
             message: format!(
@@ -3282,7 +3287,9 @@ pub(crate) fn parse_paragraph_list(
     use_decrypted_layout_contract: bool,
 ) -> Result<Vec<crate::model::paragraph::Paragraph>, Hwp3Error> {
     let _depth_guard = ParagraphDepthGuard::enter()?;
-    parse_paragraph_list_inner(
+    let mut paragraphs = Vec::new();
+    match parse_paragraph_list_inner(
+        &mut paragraphs,
         body_cursor,
         doc_char_shapes,
         doc_para_shapes,
@@ -3293,11 +3300,22 @@ pub(crate) fn parse_paragraph_list(
         column_width_hu,
         body_height_hu,
         use_decrypted_layout_contract,
-    )
+    ) {
+        Ok(()) => {}
+        // 본문이 도중에 끊기면 그 앞 문단까지 연다. 한 문단도 읽지 못했으면 오류로 둔다.
+        Err(Hwp3Error::IoError { source })
+            if source.kind() == io::ErrorKind::UnexpectedEof && !paragraphs.is_empty() =>
+        {
+            super::partial_read::mark(format_args!("HWP3 본문이 끊김"));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(paragraphs)
 }
 
 #[inline(never)]
 fn parse_paragraph_list_inner(
+    paragraphs: &mut Vec<crate::model::paragraph::Paragraph>,
     body_cursor: &mut Cursor<&[u8]>,
     doc_char_shapes: &mut Vec<crate::model::style::CharShape>,
     doc_para_shapes: &mut Vec<crate::model::style::ParaShape>,
@@ -3308,11 +3326,10 @@ fn parse_paragraph_list_inner(
     column_width_hu: i32,
     body_height_hu: i32,
     use_decrypted_layout_contract: bool,
-) -> Result<Vec<crate::model::paragraph::Paragraph>, Hwp3Error> {
+) -> Result<(), Hwp3Error> {
     use crate::model::paragraph::{CharShapeRef, LineSeg, Paragraph};
     use byteorder::{LittleEndian, ReadBytesExt};
 
-    let mut paragraphs = Vec::new();
     let mut current_para_shape_id = 0u16;
     let mut prev_para_had_flags_break: bool = false;
     let mut prev_last_pgy: u16 = 0;
@@ -3334,6 +3351,10 @@ fn parse_paragraph_list_inner(
 
     loop {
         let para_start_pos = body_cursor.position();
+        // 끝을 나타내는 빈 문단 없이 마지막 문단에서 정확히 끝난 본문은 잃은 내용이 없다.
+        if !paragraphs.is_empty() && para_start_pos == body_cursor.get_ref().len() as u64 {
+            break;
+        }
         let para_info = Hwp3ParaInfo::read(&mut *body_cursor)?;
         if para_info.char_count == 0 {
             break; // 빈 문단, 리스트 끝
@@ -4396,7 +4417,7 @@ fn parse_paragraph_list_inner(
     // 매칭 + ColumnContent.wrap_anchors 메타데이터 채널로 정합 대체됨.
     // (anchor 종류 (Picture vs Table) 기반 분기 → typeset.rs:495~)
 
-    Ok(paragraphs)
+    Ok(())
 }
 
 /// HWP 3.0 포맷 바이너리를 파싱하여 내부 Document 모델로 변환한다.

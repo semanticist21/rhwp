@@ -334,8 +334,12 @@ where
             // 변경 추적 이력은 편집한 구역도 이력 스트림으로 썼다(`track_history`).
             let reusable = prepared.raw_provenance_permits_reuse();
             if reusable || crate::model::track_change::section_has_history(&prepared) {
+                // 변경 추적 기록이 어긋난 문서는 열 때도 원문 그대로 읽는다. 저장도 그 내용으로 한다.
                 let visible = crate::parser::tracked_viewtext::project(&bytes, &doc.doc_info)
-                    .map_err(|error| SerializeError::UnsupportedInput(error.to_string()))?;
+                    .unwrap_or_else(|error| {
+                        eprintln!("경고: 변경 추적을 적용하지 못해 원문으로 저장한다: {error}");
+                        None
+                    });
                 // 편집하지 않은 ViewText 구역은 이력이 없어도 ViewText로 되쓴다.
                 if (reusable && source_viewtext) || visible.is_some() {
                     // An unedited review stream belongs in ViewText. Reusing it

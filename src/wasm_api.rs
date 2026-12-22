@@ -11958,6 +11958,12 @@ impl HwpDocument {
         source_format_name(self.core.source_format).to_string()
     }
 
+    /// 손상된 곳을 빼고 읽을 수 있는 부분만 연 문서인지. 이런 문서를 원본에 덮어쓰면 빠진 내용을 잃는다.
+    #[wasm_bindgen(js_name = isPartiallyRead)]
+    pub fn is_partially_read(&self) -> bool {
+        self.core.partially_read
+    }
+
     /// HML 열기 메타데이터와 손실 진단을 JSON으로 반환한다.
     /// 다른 입력 포맷에서는 `null`을 반환한다.
     #[wasm_bindgen(js_name = getHmlOpenMetadata)]

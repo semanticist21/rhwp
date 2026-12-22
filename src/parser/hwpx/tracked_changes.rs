@@ -19,28 +19,26 @@ impl Visibility {
         let mut reader = Reader::from_str(xml);
         let mut hidden = HashMap::new();
         let mut numbers = HashMap::new();
+        let mut count = 0usize;
         loop {
             match reader.read_event().map_err(xml_error)? {
                 Event::Start(e) | Event::Empty(e)
                     if local_name(e.name().as_ref()) == b"trackChange" =>
                 {
-                    let ordinal = (numbers.len() + 1).to_string();
+                    count += 1;
+                    let ordinal = count.to_string();
                     let kind = attribute(&e, b"type")?.unwrap_or_default();
                     let hidden_text =
                         matches!(attribute(&e, b"hide")?.as_deref(), Some("1" | "true"))
                             && matches!(kind.as_str(), "Insert" | "Delete");
-                    let declared = match attribute(&e, b"id")? {
-                        Some(id) => id,
-                        None if !hidden_text => ordinal.clone(),
-                        None => return Err(structure("missing change ID")),
-                    };
-                    let id = super::utils::reference_number(&declared)
-                        .ok_or_else(|| structure("invalid change ID"))?;
                     if hidden_text {
                         hidden.insert(ordinal.clone(), kind.clone());
                     }
-                    if numbers.insert(id.to_owned(), (ordinal, kind)).is_some() {
-                        return Err(structure("duplicate change ID"));
+                    // 번호가 없으면 순서를 쓴다. 번호가 숫자가 아니거나 겹치는 기록은 가리킬 수
+                    // 없을 뿐이고, 한컴은 그런 문서도 앞 기록으로 연다.
+                    let declared = attribute(&e, b"id")?.unwrap_or_else(|| ordinal.clone());
+                    if let Some(id) = super::utils::reference_number(&declared) {
+                        numbers.entry(id.to_owned()).or_insert((ordinal, kind));
                     }
                 }
                 Event::Eof => break,
@@ -50,7 +48,26 @@ impl Visibility {
         Ok(Self { hidden, numbers })
     }
 
-    pub(super) fn normalize_references(&self, xml: String) -> Result<String, HwpxError> {
+    /// 검토 번호를 기록 순서로 맞추고 숨긴 변경을 뺀 XML. 뒤의 값이 `None`이면 뺄 것이 없다.
+    ///
+    /// 숨김은 화면 상태일 뿐이다. 적용하지 못하면 문서를 버리지 않고 숨긴 내용까지 보이는 원문으로 연다.
+    pub(super) fn apply(&self, xml: String) -> (String, Option<String>) {
+        if self.numbers.is_empty() {
+            return (xml, None);
+        }
+        let applied = self
+            .normalize_references(xml.clone())
+            .and_then(|normalized| Ok((self.project(&normalized)?, normalized)));
+        match applied {
+            Ok((projected, normalized)) => (normalized, projected),
+            Err(error) => {
+                eprintln!("경고: 변경 추적을 적용하지 못해 원문으로 연다: {error}");
+                (xml, None)
+            }
+        }
+    }
+
+    fn normalize_references(&self, xml: String) -> Result<String, HwpxError> {
         if self.numbers.is_empty() {
             return Ok(xml);
         }
@@ -107,7 +124,7 @@ impl Visibility {
         out.push_str(&xml[copied..]);
         Ok(out)
     }
-    pub(super) fn project(&self, xml: &str) -> Result<Option<String>, HwpxError> {
+    fn project(&self, xml: &str) -> Result<Option<String>, HwpxError> {
         if self.hidden.is_empty() {
             return Ok(None);
         }
@@ -225,6 +242,32 @@ impl Node {
     fn is(&self, name: &[u8]) -> bool {
         self.element()
             .is_some_and(|e| local_name(e.name().as_ref()) == name)
+    }
+    /// 영역 표지면 종류와 시작인지를 돌려준다.
+    fn range_mark(&self) -> Option<(&'static str, bool)> {
+        match local_name(self.element()?.name().as_ref()) {
+            b"insertBegin" => Some(("Insert", true)),
+            b"insertEnd" => Some(("Insert", false)),
+            b"deleteBegin" => Some(("Delete", true)),
+            b"deleteEnd" => Some(("Delete", false)),
+            _ => None,
+        }
+    }
+    /// 속성 하나를 바꾸거나 더한 빈 요소.
+    fn with_attribute(&self, key: &str, value: &str) -> Self {
+        let element = self.element().unwrap();
+        let mut changed = BytesStart::new(element.name().as_ref().to_owned());
+        for a in element.attributes().flatten() {
+            if a.key.as_ref() != key {
+                changed.push_attribute(a);
+            }
+        }
+        changed.push_attribute((key, value));
+        Self {
+            start: None,
+            children: Vec::new(),
+            event: Some(Event::Empty(changed.into_owned())),
+        }
     }
     fn is_xml_spacing(&self) -> bool {
         matches!(&self.event, Some(Event::Text(text))
@@ -362,21 +405,17 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
             Some("1" | "true")
         );
         let starts = stored_line_starts(node)?;
-        let mut ranges = Ranges::default();
+        let mut ranges = Ranges::paired(&node.children, visibility)?;
         let mut axis = Axis::default();
         let mut capture = Capture::new(node.element().unwrap());
         let (changed, hidden_end) = project_content(
             &mut node.children,
-            visibility,
             &mut ranges,
             Some(&mut axis),
             false,
             &mut capture,
             &[],
         )?;
-        if !ranges.active.is_empty() {
-            return Err(structure("unclosed hidden change range in paragraph"));
-        }
         capture.fill(&mut node.children)?;
         if changed {
             preserve_source_lines(node);
@@ -496,9 +535,75 @@ fn element_units(local: &[u8]) -> u32 {
 /// split, or an end whose begin is absent from the whole document. Such an
 /// end encloses nothing, so it adds no content boundary (Hancom Print keeps
 /// the text before it).
+///
+/// 한컴 12.30은 시작과 끝을 종류와 `Id`로만 짝짓는다. 끝의 `TcId`는 보지 않고, 문단 안에서
+/// 닫히지 않은 시작은 없는 것으로 보아 뒤 글을 그대로 보이며, 같은 `Id`가 다시 시작하면 뒤의
+/// 시작만 쓴다. 저장기는 종류와 `TcId`로 짝짓고 닫히지 않은 영역을 문단 끝까지 덮으므로, 여기서 정한
+/// 짝을 표지에 맞춰 둔다. 그대로 넘기면 HWP로 저장할 때 보이던 글이 숨는다.
 #[derive(Default)]
 struct Ranges {
-    active: HashSet<(String, String)>,
+    /// 열린 숨김 영역과 그 시작의 `TcId`.
+    active: HashMap<(String, String), String>,
+    /// 문단 안 표지의 차례로 가리키는, 닫히는 숨김 시작.
+    begins: HashSet<usize>,
+    /// 닫히지 않아 없는 것으로 보는 숨김 시작.
+    unclosed: HashSet<usize>,
+    next_mark: usize,
+}
+impl Ranges {
+    fn paired(nodes: &[Node], visibility: &Visibility) -> Result<Self, HwpxError> {
+        fn collect(
+            nodes: &[Node],
+            visibility: &Visibility,
+            next: &mut usize,
+            open: &mut HashMap<(String, String), Option<usize>>,
+            ranges: &mut Ranges,
+        ) -> Result<(), HwpxError> {
+            for node in nodes {
+                if node.is(b"p") {
+                    continue;
+                }
+                if let Some((kind, begin)) = node.range_mark() {
+                    let index = *next;
+                    *next += 1;
+                    let element = node.element().unwrap();
+                    let hidden = begin
+                        && attribute(element, b"TcId")?.is_some_and(|id| {
+                            visibility.hidden.get(&id).is_some_and(|k| k == kind)
+                        });
+                    if hidden {
+                        ranges.unclosed.insert(index);
+                    }
+                    let Some(id) = attribute(element, b"Id")? else {
+                        continue;
+                    };
+                    let key = (kind.to_owned(), id);
+                    if begin {
+                        open.insert(key, hidden.then_some(index));
+                    } else if let Some(Some(index)) = open.remove(&key) {
+                        ranges.unclosed.remove(&index);
+                        ranges.begins.insert(index);
+                    }
+                    continue;
+                }
+                // 본문 흐름만 영역을 연다. 표·글상자 안의 문단은 제 문단에서 짝짓는다.
+                if node.is(b"run") || node.is(b"t") {
+                    collect(&node.children, visibility, next, open, ranges)?;
+                }
+            }
+            Ok(())
+        }
+        let mut ranges = Self::default();
+        let mut next = 0;
+        collect(
+            nodes,
+            visibility,
+            &mut next,
+            &mut HashMap::new(),
+            &mut ranges,
+        )?;
+        Ok(ranges)
+    }
 }
 /// 문단 하나에서 숨긴 내용을 조각으로 모은다. 조각 자리에는 `<hp:rhwpHidden>`을 남기고,
 /// 문단을 다 본 뒤 그 자리에 조각 원문(`<hp:p>` 하나)을 싣는다. 파서는 이 조각을 보이는 문단의
@@ -606,7 +711,6 @@ impl Capture {
 
 fn project_content(
     nodes: &mut Vec<Node>,
-    visibility: &Visibility,
     ranges: &mut Ranges,
     mut axis: Option<&mut Axis>,
     in_text: bool,
@@ -620,46 +724,39 @@ fn project_content(
         if let Some(element) = node.element() {
             let name = element.name();
             let local = local_name(name.as_ref());
-            if matches!(
-                local,
-                b"insertBegin" | b"insertEnd" | b"deleteBegin" | b"deleteEnd"
-            ) {
-                let kind = if local.starts_with(b"insert") {
-                    "Insert"
-                } else {
-                    "Delete"
-                };
-                let tc_id = attribute(element, b"TcId")?
-                    .ok_or_else(|| structure("missing range change ID"))?;
-                if visibility.hidden.get(&tc_id).is_some_and(|k| k == kind) {
-                    let id =
-                        attribute(element, b"Id")?.ok_or_else(|| structure("missing range ID"))?;
-                    let key = (kind.to_owned(), id);
-                    if local.ends_with(b"Begin") {
-                        if !ranges.active.insert(key) {
-                            return Err(structure("duplicate active change range"));
-                        }
-                        if capture.open.is_none() {
-                            output.push(capture.start());
-                            changed = true;
-                        }
-                        capture.push(path, node);
-                    } else if ranges.active.remove(&key) {
-                        hidden_end |= matches!(
-                            attribute(element, b"paraend")?.as_deref(),
-                            Some("1" | "true")
-                        );
-                        capture.push(path, node);
-                        if ranges.active.is_empty() {
-                            capture.close();
-                        }
-                    } else if capture.open.is_some() {
-                        // Encloses no open range: no boundary, no paragraph-end merge.
-                        capture.push(path, node);
-                    } else {
-                        output.push(node);
+            if let Some((kind, begin)) = node.range_mark() {
+                let index = ranges.next_mark;
+                ranges.next_mark += 1;
+                let key = (
+                    kind.to_owned(),
+                    attribute(element, b"Id")?.unwrap_or_default(),
+                );
+                if ranges.unclosed.contains(&index) {
+                    continue;
+                }
+                if begin && ranges.begins.contains(&index) {
+                    let change = attribute(element, b"TcId")?.unwrap_or_default();
+                    ranges.active.insert(key, change);
+                    if capture.open.is_none() {
+                        output.push(capture.start());
+                        changed = true;
+                    }
+                    capture.push(path, node);
+                } else if let Some(change) = (!begin).then(|| ranges.active.remove(&key)).flatten()
+                {
+                    hidden_end |= matches!(
+                        attribute(element, b"paraend")?.as_deref(),
+                        Some("1" | "true")
+                    );
+                    if attribute(element, b"TcId")?.as_ref() != Some(&change) {
+                        node = node.with_attribute("TcId", &change);
+                    }
+                    capture.push(path, node);
+                    if ranges.active.is_empty() {
+                        capture.close();
                     }
                 } else if capture.open.is_some() {
+                    // Encloses no open range: no boundary, no paragraph-end merge.
                     capture.push(path, node);
                 } else {
                     // 보이는 영역 표지는 제자리에 두어 파서가 이력으로 읽게 한다.
@@ -693,7 +790,6 @@ fn project_content(
             }
             let (child_changed, child_end) = project_content(
                 &mut node.children,
-                visibility,
                 ranges,
                 child_axis,
                 child_in_text,
