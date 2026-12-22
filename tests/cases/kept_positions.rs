@@ -872,6 +872,68 @@ fn a_paragraph_deleted_across_sections_falls_back_to_the_text_left_before_it() {
 }
 
 #[test]
+fn a_range_start_sticks_to_the_character_after_it() {
+    type Edit = fn(&mut DocumentCore, &Area);
+    // (편집, 앞에 붙는 자리, 뒤에 붙는 자리)
+    let cases: [(&str, Edit, usize, usize); 6] = [
+        ("바로 앞에 넣기", |c, a| insert(c, a, 0, 2, "XY"), 2, 4),
+        ("뒤 글자 지우기", |c, a| erase(c, a, (0, 2), (0, 3)), 2, 2),
+        (
+            "뒤 글자 바꾸기",
+            |c, _| {
+                ok(&c.replace_text_native(0, 0, 2, 1, "XY").unwrap());
+            },
+            2,
+            2,
+        ),
+        (
+            "앞뒤를 함께 바꾸기",
+            |c, _| {
+                ok(&c.replace_text_native(0, 0, 1, 2, "XYZ").unwrap());
+            },
+            1,
+            4,
+        ),
+        (
+            "앞 글자 바꾸기",
+            |c, _| {
+                ok(&c.replace_text_native(0, 0, 1, 1, "XY").unwrap());
+            },
+            3,
+            3,
+        ),
+        ("앞에서 넣기", |c, a| insert(c, a, 0, 0, "XY"), 4, 4),
+    ];
+    let area = body();
+    for (name, edit, caret, start) in cases {
+        let mut core = body_with(&["가나다라", "마"]);
+        let mut request = vec![area.address(0, 2), area.address(0, 2)];
+        request[1]["next"] = true.into();
+        let id = core
+            .capture_positions_native(&Value::from(request).to_string())
+            .unwrap();
+        edit(&mut core, &area);
+        check(&core, name);
+        let got: Vec<_> = resolved(&mut core, id)
+            .iter()
+            .map(|v| (number(v, "para"), number(v, "offset")))
+            .collect();
+        assert_eq!(got, [(0, caret), (0, start)], "{name}");
+    }
+    // 문단 처음에서 시작한 범위도 그 앞에 나눈 문단을 넣지 않는다.
+    let mut core = body_with(&["가나"]);
+    let mut request = area.address(0, 0);
+    request["next"] = true.into();
+    let id = core
+        .capture_positions_native(&json!([request]).to_string())
+        .unwrap();
+    insert(&mut core, &area, 0, 0, "앞");
+    split(&mut core, &area, 0, 1);
+    let got = resolved(&mut core, id);
+    assert_eq!(place(&got[0]), (1, 0, "kept"));
+}
+
+#[test]
 fn sections_and_delete_fragments_keep_positions() {
     let area = body();
     let mut core = body_with(&["같은 글", "같은 글", "같은 글", "같은 글"]);

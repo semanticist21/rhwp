@@ -37,6 +37,9 @@ struct Address {
     #[serde(default)]
     offset: usize,
     control: Option<usize>,
+    /// 고른 범위의 시작처럼 뒤 글자에 붙는 자리. 바로 그 자리에 넣은 글은 앞에 온다.
+    #[serde(default)]
+    next: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -363,6 +366,8 @@ struct Captured {
     levels: Vec<Level>,
     /// 개체를 맡겼으면 그 표지. 표지를 갖지 않는 갈래면 안쪽이 `None`이다.
     object: Option<Option<u64>>,
+    /// 뒤 글자에 붙는다([`Address::next`]).
+    next: bool,
 }
 
 /// 맡긴 자리 한 묶음.
@@ -470,7 +475,7 @@ impl Resolver<'_> {
         (list.len > 0).then_some((list.first, 0))
     }
 
-    fn place(&self, levels: &[Level], removed: bool) -> Option<Place> {
+    fn place(&self, levels: &[Level], removed: bool, sticks_next: bool) -> Option<Place> {
         let twice = Cell::new(false);
         let take = |found: Found<(usize, usize)>| match found {
             Found::At(at) => Some(at),
@@ -489,14 +494,21 @@ impl Resolver<'_> {
             })
         };
         let mut removed = removed;
-        for level in levels {
+        for (depth, level) in levels.iter().enumerate() {
+            let sticks_next = sticks_next && depth == 0;
             let (left, right) = level.marks.split_at(level.gap.min(level.marks.len()));
             let next = || {
                 let found = right.iter().find_map(before);
                 found.or_else(|| take(self.end(level.para)))
             };
+            let held = match right.first() {
+                _ if !sticks_next => None,
+                Some(first) => before(first),
+                None => take(self.end(level.para)),
+            };
             // 왼쪽 글자 뒤에 붙어 있다. 그 자리에 넣은 글은 뒤에 온다. 왼쪽을 지웠으면 오른쪽 글자 앞이다.
-            let beside = match left.last() {
+            // 뒤 글자에 붙는 자리는 그 글자를 먼저 찾고, 그것만 바꿨으면 바꾼 글 앞인 왼쪽 글자 뒤다.
+            let beside = held.or_else(|| match left.last() {
                 None => {
                     let place = next().map(|at| self.start(at));
                     // 첫 글자를 지웠어도 문단이 그 자리에서 시작하면 그대로다. 앞 문단과 합쳐졌으면 지운 자리다.
@@ -508,10 +520,12 @@ impl Resolver<'_> {
                     Some(first) => before(first),
                     None => take(self.end(level.para)),
                 }),
-            };
+            });
             let place = beside.or_else(|| {
                 removed = true;
-                (left.iter().rev().find_map(after))
+                // 뒤 글자에 붙는 자리는 앞뒤를 함께 바꾼 글을 지나 뒤에 남은 글자로 간다.
+                (sticks_next.then(next).flatten())
+                    .or_else(|| left.iter().rev().find_map(after))
                     .or_else(|| next().map(|at| self.start(at)))
                     // 문단이 통째로 사라졌다. 지운 자리는 같은 목록에 남은 다음 문단 처음이나 앞 문단에 남은 글 끝이다.
                     .or_else(|| {
@@ -573,17 +587,21 @@ impl Resolver<'_> {
                         state: State::Kept,
                     })
                 }
-                Found::Gone => self.place(&captured.levels, true),
-                Found::Twice => self.place(&captured.levels, true).map(|place| Place {
+                Found::Gone => self.place(&captured.levels, true, captured.next),
+                Found::Twice => self
+                    .place(&captured.levels, true, captured.next)
+                    .map(|place| Place {
+                        state: State::Lost,
+                        ..place
+                    }),
+            },
+            Some(None) => self
+                .place(&captured.levels, true, captured.next)
+                .map(|place| Place {
                     state: State::Lost,
                     ..place
                 }),
-            },
-            Some(None) => self.place(&captured.levels, true).map(|place| Place {
-                state: State::Lost,
-                ..place
-            }),
-            None => self.place(&captured.levels, false),
+            None => self.place(&captured.levels, false, captured.next),
         };
         let place = place.unwrap_or_else(|| {
             // 품은 본문까지 사라졌거나 맡길 때 이미 없던 주소다. 가까운 구역 처음에 둔다.
@@ -639,7 +657,7 @@ impl DocumentCore {
     }
 
     /// 편집 앞의 자리들을 맡기고 번호를 준다. 자리마다 엔진 셀 경로와 논리 글자 자리(`offset`)나 개체 번호(`control`)를
-    /// 적으며 `null`은 그대로 `null`로 돌려준다. 번호는 [`Self::resolve_positions_native`]나
+    /// 적고, 뒤 글자에 붙을 자리는 `next`를 켠다. `null`은 그대로 `null`로 돌려준다. 번호는 [`Self::resolve_positions_native`]나
     /// [`Self::discard_positions_native`]로 놓는다.
     pub fn capture_positions_native(&mut self, positions: &str) -> Result<u32, HwpError> {
         let positions: Vec<Option<Address>> = serde_json::from_str(positions)
@@ -694,6 +712,7 @@ impl DocumentCore {
                 }
                 Some(Captured {
                     section: address.section,
+                    next: address.next,
                     object: object.map(|control| {
                         let control = &paragraphs[levels[0].para].controls[control];
                         object_mark(control).and_then(|mark| mark.get())

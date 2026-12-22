@@ -12246,6 +12246,7 @@ impl HwpDocument {
     ///
     /// `positions`는 `[{"section","para","path":[{"controlIndex","cellIndex","cellParaIndex"}],"offset"} | null]`이다.
     /// `path`는 셀 경로 API와 같고 본문이면 비운다. `offset`은 논리 글자 자리다. 그 대신 `control`을 주면 그 문단의 개체를 맡긴다.
+    /// `"next": true`면 앞 글자가 아니라 뒤 글자에 붙어, 바로 그 자리에 넣은 글이 앞에 온다. 고른 범위의 시작에 쓴다.
     #[wasm_bindgen(js_name = capturePositions)]
     pub fn capture_positions(&mut self, positions: &str) -> Result<u32, JsValue> {
         self.capture_positions_native(positions).map_err(Into::into)
