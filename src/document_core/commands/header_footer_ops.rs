@@ -855,15 +855,26 @@ impl DocumentCore {
             let start = logical_boundary(first, start_char_offset, start_hf_para_idx == area_end);
             let end = logical_boundary(last, end_char_offset, end_hf_para_idx == area_end);
             if start_hf_para_idx == end_hf_para_idx {
-                vec![clip_paragraph_caret_range_for_clipboard(first, start, end)]
+                vec![clip_paragraph_caret_range_for_clipboard(
+                    first,
+                    start,
+                    end,
+                    (true, true),
+                )]
             } else {
                 let mut selected = vec![clip_paragraph_caret_range_for_clipboard(
                     first,
                     start,
                     (first.text.chars().count(), ALL_OBJECTS),
+                    (true, false),
                 )];
                 selected.extend_from_slice(&paragraphs[(start_hf_para_idx + 1)..end_hf_para_idx]);
-                selected.push(clip_paragraph_caret_range_for_clipboard(last, (0, 0), end));
+                selected.push(clip_paragraph_caret_range_for_clipboard(
+                    last,
+                    (0, 0),
+                    end,
+                    (false, true),
+                ));
                 selected
             }
         };

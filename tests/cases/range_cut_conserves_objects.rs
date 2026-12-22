@@ -439,6 +439,15 @@ impl Doc {
         }
     }
 
+    /// 글을 표로 바꿀 때의 복사(`copySelectionForTable`).
+    fn copy_for_table(&mut self, (sp, so, ep, eo): Range) {
+        let place = self.place(sp);
+        ok(&self
+            .core
+            .copy_selection_for_table_native(&place, so, ep, eo)
+            .unwrap());
+    }
+
     fn copy(&mut self, (sp, so, ep, eo): Range) {
         if self.area == Area::Body {
             ok(&self
@@ -897,6 +906,125 @@ fn objects_in_a_field_paragraph_follow_the_range() {
             &strings(&["[그림~]사[수식]{}"]),
             &format!("{area:?} 누름틀 뒤 아 지우기"),
         );
+    }
+}
+
+/// 범위 시작·끝 닿음 규칙은 범위의 실제 첫 문단 시작과 마지막 문단 끝에만 쓴다. 여러 문단 범위 안쪽 문단의
+/// 시작·끝에 닿은 빈 누름틀과 블록 책갈피는 범위 안이라 지우기가 걷고 복사가 담는다.
+#[test]
+fn marks_at_interior_paragraph_edges_are_inside() {
+    for area in [Area::Body, Area::Cell, Area::Nested] {
+        // (준비, 범위, 지운 뒤, 복사해 끝 문단에 붙인 뒤 붙인 문단들)
+        type Make = fn(&mut Doc);
+        let cases: [(&str, Make, &str, Range, &[&str], &[&str]); 3] = [
+            (
+                "첫 문단 끝 빈 누름틀",
+                |doc| doc.mark(0, 2, Mark::Field("")),
+                "가나{}",
+                (0, 0, 1, 2),
+                &["", ""],
+                &["가나{}", "다라"],
+            ),
+            (
+                "끝 문단 처음 빈 누름틀",
+                |doc| doc.mark(1, 0, Mark::Field("")),
+                "{}다라",
+                (0, 1, 1, 2),
+                &["가", ""],
+                &["나", "{}다라"],
+            ),
+            (
+                "끝 문단 처음부터의 블록",
+                |doc| {
+                    let place = doc.place(1);
+                    ok(&doc
+                        .core
+                        .add_block_bookmark_logical_native(&place, 0, 1, 2, "블록")
+                        .unwrap());
+                },
+                "{다라}",
+                (0, 1, 1, 2),
+                &["가", ""],
+                &["나", "{다라}"],
+            ),
+        ];
+        for (case, prepare, marked, range, deleted, pasted) in cases {
+            let make = || {
+                let mut doc = build(area, &["가나", "다라", ""], &[], &["가나", "다라", ""]);
+                prepare(&mut doc);
+                assert!(
+                    doc.snapshot().iter().any(|para| para == marked),
+                    "{area:?} {case} 준비: {:?}",
+                    doc.snapshot()
+                );
+                doc
+            };
+            let mut doc = make();
+            doc.delete(range);
+            doc.assert_saved(&strings(deleted), &format!("{area:?} {case} 지우기"));
+            let mut doc = make();
+            let mut expected = doc.snapshot();
+            expected.pop();
+            expected.extend(strings(pasted));
+            doc.copy(range);
+            doc.paste(2, 0);
+            doc.assert_saved(&expected, &format!("{area:?} {case} 복사해 붙이기"));
+        }
+    }
+}
+
+/// 글을 표로 바꾸는 복사는 조각을 통째로 칸에 옮기므로, 범위 시작에 닿은 빈 누름틀과 블록 글만 정확히 고른
+/// 블록 책갈피를 담는다. 끝에 닿은 빈 누름틀은 범위 끝이 문단 논리 끝일 때만 담는다.
+#[test]
+fn copy_for_table_carries_edge_touching_marks() {
+    for area in [Area::Body, Area::Cell, Area::Nested] {
+        type Make = fn(&mut Doc);
+        let cases: [(&str, &str, Make, Range, &str); 4] = [
+            (
+                "시작 빈 누름틀",
+                "AB",
+                |doc| doc.mark(0, 0, Mark::Field("")),
+                (0, 0, 0, 2),
+                "{}AB",
+            ),
+            (
+                "끝 빈 누름틀",
+                "ABC",
+                |doc| doc.mark(0, 3, Mark::Field("")),
+                (0, 0, 0, 3),
+                "ABC{}",
+            ),
+            // 문단 논리 끝 앞에서 멈춘 범위의 끝 빈 누름틀은 지우기가 원본에 남기므로 담지 않는다.
+            (
+                "글 앞 끝 빈 누름틀",
+                "ABC",
+                |doc| doc.mark(0, 2, Mark::Field("")),
+                (0, 0, 0, 2),
+                "AB",
+            ),
+            (
+                "블록 글만",
+                "가글나",
+                |doc| {
+                    let place = doc.place(0);
+                    ok(&doc
+                        .core
+                        .add_block_bookmark_logical_native(&place, 1, 0, 2, "블록")
+                        .unwrap());
+                },
+                (0, 1, 0, 2),
+                "{글}",
+            ),
+        ];
+        for (case, text, prepare, range, copied) in cases {
+            let mut doc = build(area, &[text, ""], &[], &[text, ""]);
+            prepare(&mut doc);
+            let mut expected = doc.snapshot();
+            doc.copy_for_table(range);
+            doc.paste(1, 0);
+            expected[1] = copied.to_owned();
+            doc.assert_saved(&expected, &format!("{area:?} {case} 표로 옮길 복사"));
+        }
     }
 }
 

@@ -90,6 +90,7 @@ fn boundary_controls_to_delete(
     para: &Paragraph,
     start: (usize, usize),
     end: (usize, usize),
+    edges: (bool, bool),
 ) -> Vec<usize> {
     let positions = clamped_control_positions(para);
     para.controls
@@ -101,7 +102,7 @@ fn boundary_controls_to_delete(
             ((Paragraph::is_split_movable_control(control)
                 && (at > start.0 || (at == start.0 && rank >= start.1))
                 && (at < end.0 || (at == end.0 && rank < end.1)))
-                || mark_inside(para, &positions, index, start, end))
+                || mark_inside(para, &positions, index, start, end, edges))
             .then_some(index)
         })
         .collect()
@@ -237,11 +238,16 @@ impl BoundaryPlan {
             (paragraphs[start_para].text.chars().count(), ALL_OBJECTS)
         };
         if plan.first_form_range.is_none() {
-            plan.first_controls =
-                boundary_controls_to_delete(&paragraphs[start_para], start, first_end);
+            plan.first_controls = boundary_controls_to_delete(
+                &paragraphs[start_para],
+                start,
+                first_end,
+                (true, start_para == end_para),
+            );
         }
         if start_para != end_para && plan.last_form_range.is_none() {
-            plan.last_controls = boundary_controls_to_delete(&paragraphs[end_para], (0, 0), end);
+            plan.last_controls =
+                boundary_controls_to_delete(&paragraphs[end_para], (0, 0), end, (false, true));
         }
         // 글자 자리 API(`delete_range_native`)는 예전처럼 필드·책갈피·숨은 설명을 남긴다. 걷는 것은
         // 복사와 맞춘 논리 축 지우기(본문·칸·머리말)뿐이다.
@@ -459,6 +465,7 @@ fn delete_paragraph_boundary(paragraph: &mut Paragraph, start: usize, end: usize
         paragraph,
         (start, 0),
         (end, passed_objects(end == text_len)),
+        (true, true),
     );
     selected.retain(|&index| {
         matches!(

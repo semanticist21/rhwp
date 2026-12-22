@@ -328,6 +328,8 @@ pub(super) fn clamped_control_positions(para: &Paragraph) -> Vec<usize> {
 /// 앞이어야 든다. 범위 끝 글자 자리의 빈 필드는 그 뒤 개체를 범위가 지났을 때만 든다. 범위 시작이나 끝에
 /// 닿은 빈 필드와 블록 글만 정확히 고른 블록 책갈피는 밖이다.
 /// 걸친 필드, 다른 문단으로 이어지는 필드, 메모는 들지 않는다(메모는 글 지우기가 따로 걷는다).
+/// 닿음 규칙은 `edges`(범위의 실제 시작·끝인가)가 참인 쪽에만 쓴다. 여러 문단 범위 안쪽 문단의 처음·끝과
+/// 글을 표로 옮길 복사는 그 자리 표지를 담는다.
 /// ponytail: 범위 끝 글자 자리에서 끝나는 글 든 필드는 그 자리 안쪽 개체 순서를 보지 않고 든 것으로 친다.
 pub(super) fn mark_inside(
     para: &Paragraph,
@@ -335,6 +337,7 @@ pub(super) fn mark_inside(
     index: usize,
     start: (usize, usize),
     end: (usize, usize),
+    (real_start, real_end): (bool, bool),
 ) -> bool {
     let Some(&at) = positions.get(index) else {
         return false;
@@ -346,8 +349,9 @@ pub(super) fn mark_inside(
             after_start && (at < end.0 || (at == end.0 && rank < end.1))
         }
         Control::Field(field) if !field.is_memo() => {
-            // 시작이 범위 시작 자리에 닿았다(사이에 칸 차지 개체가 없다).
-            let touches_start = at == start.0 && rank == start.1;
+            // 시작이 범위의 실제 시작 자리에 닿았다(사이에 칸 차지 개체가 없다). 여러 문단 범위 안쪽
+            // 문단의 처음은 범위 안이다.
+            let touches_start = real_start && at == start.0 && rank == start.1;
             // 그 자리에서 이 필드 뒤의 칸 차지 개체를 범위 끝이 하나라도 지났는가.
             let occupied = (0..para.controls.len())
                 .filter(|&other| {
@@ -355,7 +359,12 @@ pub(super) fn mark_inside(
                         && Paragraph::occupies_split_slot(&para.controls[other])
                 })
                 .count();
-            let passes_after = end.1.min(occupied) > rank;
+            // 안쪽 문단의 끝(다음 문단으로 이어지는 끝)은 그 자리 표지까지 모두 담는다.
+            let passes_after = if real_end {
+                end.1.min(occupied) > rank
+            } else {
+                end.1 == ALL_OBJECTS
+            };
             after_start
                 && para
                     .field_ranges
@@ -368,6 +377,7 @@ pub(super) fn mark_inside(
                         // 한컴 12.30처럼 블록 글만 정확히 고르면 빈 블록으로 남는다(앱 `#dropCrossedBlocks`).
                         let exact_block = field.field_type == FieldType::Bookmark
                             && touches_start
+                            && real_end
                             && range.end_char_idx == end.0;
                         !(empty && touches_start)
                             && !exact_block
@@ -482,6 +492,7 @@ fn clip_paragraph_text_range_for_clipboard(
         (start_char_offset, 0),
         (end_char_offset, passed_objects(end_after_control)),
         false,
+        (true, true),
     )
 }
 
@@ -493,6 +504,7 @@ fn clip_selection(
     end: (usize, usize),
     for_table: bool,
     logical: bool,
+    edges: (bool, bool),
 ) -> Paragraph {
     if for_table
         && source.text.is_empty()
@@ -505,7 +517,9 @@ fn clip_selection(
     {
         return source.clone();
     }
-    clip_caret_range(source, start, end, logical)
+    // 표로 옮길 조각은 칸에 통째로 들어가므로 범위 끝에 닿은 표지도 담는다.
+    let edges = if for_table { (false, false) } else { edges };
+    clip_caret_range(source, start, end, logical, edges)
 }
 
 /// [#7444] 캐럿 경계 `(글자 위치, 그 자리에서 지나온 개체 수)` 로 문단을 자른다.
@@ -515,8 +529,9 @@ pub(super) fn clip_paragraph_caret_range_for_clipboard(
     source: &Paragraph,
     start: (usize, usize),
     end: (usize, usize),
+    edges: (bool, bool),
 ) -> Paragraph {
-    clip_caret_range(source, start, end, true)
+    clip_caret_range(source, start, end, true, edges)
 }
 
 /// `logical`이면 논리 축 지우기와 같은 표지 규칙(`mark_inside`)으로 담는다. 글자 자리 복사는 예전처럼
@@ -527,6 +542,7 @@ fn clip_caret_range(
     (start_char_offset, start_passed): (usize, usize),
     (end_char_offset, end_passed): (usize, usize),
     logical: bool,
+    edges: (bool, bool),
 ) -> Paragraph {
     let start_after_control = start_passed > 0;
     let text_len = source.text.chars().count();
@@ -546,6 +562,7 @@ fn clip_caret_range(
                 range.control_idx,
                 (start, start_passed),
                 (end, end_passed),
+                edges,
             )
         })
         .map(|range| (range.start_char_idx, range.end_char_idx))
@@ -866,7 +883,14 @@ impl DocumentCore {
             } else {
                 logical_boundary(para, to, area_end)
             };
-            selected.push(clip_selection(para, left, right, true, true));
+            selected.push(clip_selection(
+                para,
+                left,
+                right,
+                true,
+                true,
+                (false, false),
+            ));
         }
         Ok(self.store_clipboard(selected))
     }
@@ -957,7 +981,14 @@ impl DocumentCore {
                     } else {
                         (paragraph.text.chars().count(), ALL_OBJECTS)
                     };
-                    selected.push(clip_selection(paragraph, start, end, for_table, true));
+                    selected.push(clip_selection(
+                        paragraph,
+                        start,
+                        end,
+                        for_table,
+                        true,
+                        (index == start_para_idx, index == end_para_idx),
+                    ));
                 }
             }
             return Ok(self.store_clipboard(selected));
@@ -1023,6 +1054,7 @@ impl DocumentCore {
                 end,
                 for_table,
                 logical,
+                (true, true),
             ));
         } else {
             // 다중 문단 선택
@@ -1034,6 +1066,7 @@ impl DocumentCore {
                 (first_text_len, ALL_OBJECTS),
                 for_table,
                 logical,
+                (true, false),
             ));
 
             // 중간 문단: 전체 복사
@@ -1048,6 +1081,7 @@ impl DocumentCore {
                 end,
                 for_table,
                 logical,
+                (false, true),
             ));
         }
 
@@ -1309,7 +1343,15 @@ impl DocumentCore {
             } else {
                 (para.text.chars().count(), ALL_OBJECTS)
             };
-            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(para, start, end));
+            clip_paragraphs.push(clip_paragraph_caret_range_for_clipboard(
+                para,
+                start,
+                end,
+                (
+                    cell_para_idx == start_cell_para_idx,
+                    cell_para_idx == end_cell_para_idx,
+                ),
+            ));
         }
         Ok(self.store_clipboard(clip_paragraphs))
     }
@@ -3961,7 +4003,14 @@ mod clipboard_equation_tests {
         core.insert_equation_native(0, 0, 2, "x", 1000, 0).unwrap();
         core.add_bookmark_native(0, 0, 2, "뒤").unwrap();
         let source = &core.document.sections[0].paragraphs[0];
-        let clipped = super::clip_selection(source, (2, 0), (3, super::ALL_OBJECTS), true, true);
+        let clipped = super::clip_selection(
+            source,
+            (2, 0),
+            (3, super::ALL_OBJECTS),
+            true,
+            true,
+            (true, true),
+        );
         assert_eq!(clipped.text, "나");
         assert!(matches!(
             clipped.controls.as_slice(),
