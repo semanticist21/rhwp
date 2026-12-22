@@ -14,6 +14,9 @@
 //!
 //! - 칸 간격 0, 첫 문단 앞에 같은 문장을 2번: 4쪽(넷째 문단이 쪽 맨 위에서 밀려난다).
 //!
+//! - 칸 간격 0, 넷째 문단에 "한글"만: 3쪽 그대로. 2쪽에 첫·둘째 문단과 하위 표(A0·A1),
+//!   3쪽에 넣은 문단과 하위 표(B0·B1)가 남는다.
+//!
 //! 종전 rhwp는 뒤 행을 통째로 다음 쪽에 넘겼고(칸 간격 0), 넣은 문단의 낡은 되감김 자리에서
 //! 쪽을 끊어 6쪽이 되었다(칸 간격 600HU). 저장본의 쪽 시작 되감김도 한 줄 늦게 적었다.
 //! 칸 간격 600HU의 3쪽은 한/글보다 한 줄 적은 27줄이 들어가 마지막 줄 하나가 5쪽으로
@@ -58,28 +61,61 @@ fn nested_paragraph(doc: &HwpDocument, cell: usize, para: usize) -> &Paragraph {
     &nested.cells[cell].paragraphs[para]
 }
 
-/// 중첩 표 칸 문단의 줄마다 놓인 쪽. 줄바꿈 자리의 캐럿은 앞 줄 끝에 놓이므로 줄 안쪽에서 읽는다.
-fn line_pages(doc: &HwpDocument, cell: usize, para: usize) -> Vec<u64> {
-    let paragraph = nested_paragraph(doc, cell, para);
-    let path = format!(
+fn cell_path(cell: usize, para: usize) -> String {
+    format!(
         r#"[{{"controlIndex":0,"cellIndex":2,"cellParaIndex":0}},{{"controlIndex":1,"cellIndex":{cell},"cellParaIndex":{para}}}]"#
-    );
+    )
+}
+
+fn page_of(rect: &str) -> u64 {
+    serde_json::from_str::<serde_json::Value>(rect).expect("JSON")["pageIndex"]
+        .as_u64()
+        .expect("쪽")
+}
+
+/// 문단 줄마다 첫 글자의 자리.
+fn line_starts(paragraph: &Paragraph) -> Vec<usize> {
     paragraph
         .line_segs
         .iter()
         .map(|line| {
-            let start = paragraph
+            paragraph
                 .char_offsets
                 .iter()
                 .position(|&offset| offset >= line.text_start)
-                .unwrap_or(paragraph.char_offsets.len());
+                .unwrap_or(paragraph.char_offsets.len())
+        })
+        .collect()
+}
+
+/// 중첩 표 칸 문단의 줄마다 놓인 쪽. 줄바꿈 자리의 캐럿은 앞 줄 끝에 놓이므로 줄 안쪽에서 읽는다.
+fn line_pages(doc: &HwpDocument, cell: usize, para: usize) -> Vec<u64> {
+    let paragraph = nested_paragraph(doc, cell, para);
+    let path = cell_path(cell, para);
+    line_starts(paragraph)
+        .into_iter()
+        .map(|start| {
             let inside = (start + 1).min(paragraph.char_offsets.len());
-            let rect = doc
-                .get_cursor_rect_by_path(0, 1, &path, inside as u32)
-                .expect("캐럿");
-            serde_json::from_str::<serde_json::Value>(&rect).expect("JSON")["pageIndex"]
-                .as_u64()
-                .expect("쪽")
+            page_of(
+                &doc.get_cursor_rect_by_path(0, 1, &path, inside as u32)
+                    .expect("캐럿"),
+            )
+        })
+        .collect()
+}
+
+/// 그 글을 그린 쪽들. 저장 쪽 원점을 지닌 칸은 캐럿 조회가 닿지 않아 그린 글로 본다.
+fn pages_drawing(doc: &HwpDocument, text: &str) -> Vec<u32> {
+    (0..doc.page_count())
+        .filter(|&page| {
+            let layout: serde_json::Value =
+                serde_json::from_str(&doc.get_page_text_layout(page).expect("글 배치"))
+                    .expect("JSON");
+            layout["runs"]
+                .as_array()
+                .expect("runs")
+                .iter()
+                .any(|run| run["text"] == text)
         })
         .collect()
 }
@@ -128,7 +164,46 @@ fn row_after_long_text_continues_on_the_same_page_and_splits_at_lines() {
     assert_eq!(row[0], [3, 3], "행은 넣은 문단이 끝난 4쪽에서 시작한다");
     assert_eq!(row[7], [3, 3]);
     assert_eq!(row[9], [4]);
+    // 4쪽에서 시작하는 줄의 첫 글자는 3쪽에 앞 줄의 끝 자리로도 있다. 선택 상자는 4쪽의 것이다.
+    let start = line_starts(nested_paragraph(&doc, TYPED.0, TYPED.1))[35] as u32;
+    let selected = doc
+        .get_selection_rects_in_cell_by_path(
+            0,
+            1,
+            &cell_path(TYPED.0, TYPED.1),
+            TYPED.1 as u32,
+            start,
+            TYPED.1 as u32,
+            start + 1,
+        )
+        .expect("선택");
+    let selected: Vec<serde_json::Value> = serde_json::from_str(&selected).expect("JSON");
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert_eq!(selected[0]["pageIndex"], 3);
     assert_saved_like_live(&doc, "칸 간격 0");
+}
+
+#[test]
+fn short_text_keeps_the_paragraphs_and_child_tables_on_their_pages() {
+    let mut doc = open("cell-spacing-0");
+    doc.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0), (1, TYPED.0, TYPED.1)], 2, "한글")
+        .expect("입력");
+
+    // 병합 칸이 선언 높이 안에 머물면 행이 그대로라 쪽 나눔도 그대로다.
+    assert_eq!(doc.page_count(), 3);
+    for (text, page) in [("A0", 1), ("A1", 1), ("같음한글", 2), ("B0", 2), ("B1", 2)] {
+        assert_eq!(pages_drawing(&doc, text), [page], "{text}");
+    }
+    for (format, saved) in [
+        ("hwp", doc.export_hwp_native().expect("HWP 저장")),
+        ("hwpx", doc.export_hwpx_native().expect("HWPX 저장")),
+    ] {
+        let reopened = HwpDocument::new(&saved).expect("다시 열기");
+        assert_eq!(reopened.page_count(), 3, "{format}");
+        for (text, page) in [("A0", 1), ("같음한글", 2), ("B0", 2)] {
+            assert_eq!(pages_drawing(&reopened, text), [page], "{format} {text}");
+        }
+    }
 }
 
 #[test]

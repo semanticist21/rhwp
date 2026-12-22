@@ -19880,17 +19880,22 @@ content_cell_y + pad_top + match cell.vertical_align {
                         if matches!(nt.layout_page_break(), TablePageBreak::RowBreak) {
                             let block = super::table_partial::rowspan_block_range(nt, ri);
                             // 선언 높이보다 자란 병합 칸도 원본 줄 컷을 부모에 전달한다.
+                            // 편집으로 저장 쪽 원점을 푼 병합 칸(`reflow_cell_paragraph_by_path_after_edit`)도
+                            // 같다. 그 판정은 줄 높이 합으로 하므로 여기 유닛 합과 어긋날 수 있다.
+                            // 원점이 없는 칸을 행 단위로 끊으면 쪽 경계 뒤의 문단과 하위 표를 잃는다.
                             let split_block = block.0 == ri
                                 && nt.cells.iter().any(|child| {
                                     child.row_span > 1
                                         && child.row as usize >= block.0
                                         && (child.row as usize) < block.1
-                                        && self
+                                        && (child.paragraphs.iter().any(|p| {
+                                            p.cell_lines_edited && p.cell_vpos_reset == Some(false)
+                                        }) || self
                                             .cell_units(child, nt, styles)
                                             .iter()
                                             .map(|unit| unit.height)
                                             .sum::<f64>()
-                                            > hwpunit_to_px(child.height as i32, self.dpi) + 0.5
+                                            > hwpunit_to_px(child.height as i32, self.dpi) + 0.5)
                                 });
                             let row_end = if split_block {
                                 block.1.min(nrow)

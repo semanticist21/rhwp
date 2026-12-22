@@ -5492,15 +5492,18 @@ impl DocumentCore {
                     .and_then(|para| para.controls.get(path[0].0))
                     .is_some_and(|control| control.header_footer_paragraphs().is_some()));
         let note = self.path_terminates_at_note(section_idx, parent_para_idx, path);
-        // 쪽 경계에서 나뉘는 중첩 표의 칸인가(아래에서 낡은 쪽 원점을 푼다).
-        let nested_row_break = path.len() > 1
-            && self
-                .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
-                .is_ok_and(|table| {
-                    !table.common.treat_as_char
-                        && table.layout_page_break()
-                            == crate::model::table::TablePageBreak::RowBreak
-                });
+        // 쪽 경계에서 나뉘는 중첩 표의 칸이면 그 선언 높이(아래에서 낡은 쪽 원점을 푼다).
+        let nested_row_break_height = (path.len() > 1)
+            .then(|| {
+                let cell_idx = path.last()?.1;
+                let table = self
+                    .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)
+                    .ok()?;
+                (!table.common.treat_as_char
+                    && table.layout_page_break() == crate::model::table::TablePageBreak::RowBreak)
+                    .then(|| table.cells.get(cell_idx).map(|cell| i64::from(cell.height)))?
+            })
+            .flatten();
         let Ok(paras) = self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
         else {
             return;
@@ -5531,13 +5534,19 @@ impl DocumentCore {
             None => reflow_line_segs(cell_para, paragraph_box, &styles, dpi),
         }
         cell_para.cell_lines_edited = true;
-        // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 다시 지은
-        // 문단부터는 앞 내용의 높이가 바뀌어 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
+        // 저장 줄의 vpos 되감김은 한/글이 그 문단을 쪽 맨 위에 두었다는 기록이다. 칸이 선언
+        // 높이를 넘겨 자라면 뒤 내용이 밀려 그 자리가 아닐 수 있다. 한/글 12.30은 그런 문단을
         // 앞 쪽의 남은 자리에 이어 놓는다(되감김을 따르면 쪽이 비고 한 쪽이 는다). 그래서 이
         // 문단부터 되감김을 풀어 줄을 잇고(뒤의 vpos 재계산), 쪽 나눔은 조판이 다시 정한다.
         // 저장할 때 그 나눔 자리를 한/글처럼 되감아 적는다(`nested_row_page_starts`).
+        // 선언 높이 안에 머문 칸은 행이 그대로라 저장 자리도 그대로다(되감김을 둔다).
         // ponytail: 뒤 행의 칸이 지닌 저장 되감김은 그대로다. 그 행까지 밀리면 거기서 끊긴다.
-        if nested_row_break {
+        let content: i64 = paras
+            .iter()
+            .flat_map(|para| &para.line_segs)
+            .map(|line| i64::from(line.line_height) + i64::from(line.line_spacing))
+            .sum();
+        if nested_row_break_height.is_some_and(|declared| content > declared) {
             for para in &mut paras[cell_para_idx..] {
                 para.cell_vpos_reset = Some(false);
             }

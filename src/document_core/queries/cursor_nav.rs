@@ -3513,7 +3513,11 @@ impl DocumentCore {
                             None
                         }
                     });
-                    left_hit.zip(right_hit)
+                    // 쪽을 넘어 시작하는 줄의 첫 글자는 앞 쪽에 앞 줄의 끝 자리로만 있다. 그 쪽에서
+                    // 두 캐럿이 한 점에 서면 폭 없는 조각으로 확정하지 않고 글자가 놓인 뒤 쪽을 찾는다.
+                    left_hit.zip(right_hit).filter(|(left, right)| {
+                        range_end == range_start || left.x != right.x || left.y != right.y
+                    })
                 });
 
                 if let Some((lh, rh)) = cursor_pair {

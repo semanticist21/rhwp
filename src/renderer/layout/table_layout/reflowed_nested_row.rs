@@ -34,14 +34,20 @@ pub(super) fn shared_closing_line_advance(
         .unwrap_or(0.0)
 }
 
-/// 이 세션이 칸 줄을 다시 지은 행의 뒤에 놓인 행인가.
+/// 이 세션의 편집으로 자란 행의 뒤에 놓인 행인가.
 ///
-/// 저장 줄에 되감김이 없는 행은 한/글이 한 쪽에 둔 행이라 통째로 옮긴다. 앞 행의 편집이 그
-/// 행을 밀어내면 그 기록은 지금 자리의 것이 아니다. 한/글 12.30은 병합 칸에 글을 길게 넣은
-/// 뒤 그 아래 행을 쪽의 남은 자리에 이어 놓고 글줄 사이에서 나눈다(통째로 넘기지 않는다).
+/// 저장 줄에 되감김이 없는 행은 한/글이 한 쪽에 둔 행이라 통째로 옮긴다. 앞 행이 선언 높이를
+/// 넘겨 자라 그 행을 밀어내면 그 기록은 지금 자리의 것이 아니다. 한/글 12.30은 병합 칸에 글을
+/// 길게 넣은 뒤 그 아래 행을 쪽의 남은 자리에 이어 놓고 글줄 사이에서 나눈다(통째로 넘기지
+/// 않는다). 자란 칸은 편집이 저장 쪽 원점을 풀어 둔다(`reflow_cell_paragraph_by_path_after_edit`).
+/// 선언 높이 안에 머문 편집은 뒤 행을 밀지 않으므로 세지 않는다.
 pub(super) fn row_follows_edited_row(table: &Table, row: usize) -> bool {
     table.cells.iter().any(|cell| {
-        usize::from(cell.row) < row && cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+        usize::from(cell.row) < row
+            && cell
+                .paragraphs
+                .iter()
+                .any(|p| p.cell_lines_edited && p.cell_vpos_reset == Some(false))
     })
 }
 
