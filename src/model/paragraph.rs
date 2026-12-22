@@ -3262,17 +3262,20 @@ impl Paragraph {
                     ) && (at > char_offset || (char_offset == 0 && at == 0)))
                     // 한컴 12.30은 나누는 자리 뒤의 새 번호·감추기·쪽 번호 위치·머리말·꼬리말도 뒤 글과 함께 새 문단으로
                     // 보낸다. 나누는 자리에 걸린 것은 캐럿 앞 부호라 앞 문단에 둔다(HWPX로 확인, 문단 처음도 같다).
-                    || (matches!(
-                        ctrl,
-                        Control::NewNumber(_)
+                    // 합치기를 되돌리는 나누기도 원래 뒤 문단의 부호를 돌려보내야 하므로 나누기 종류를 가리지 않는다.
+                    || (at > char_offset
+                        && match ctrl {
+                            Control::NewNumber(_)
                             | Control::PageHide(_)
-                            | Control::PageNumberPos(_)
-                            | Control::Header(_)
-                            | Control::Footer(_)
-                    ) && matches!(
-                        mode,
-                        ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
-                    ) && at > char_offset)
+                            | Control::PageNumberPos(_) => true,
+                            // 구역 첫 문단의 머리말은 앱이 글 끝에 만든다. 문서 맨 앞에서 Enter를 거듭 쳐도 첫 쪽
+                            // 머리말이 사라지지 않게 구역 정의와 함께 남긴다.
+                            Control::Header(_) | Control::Footer(_) => !self
+                                .controls
+                                .iter()
+                                .any(|c| matches!(c, Control::SectionDef(_))),
+                            _ => false,
+                        })
                     // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
                     || (self.spans_outside_caret(ci)
                         && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)

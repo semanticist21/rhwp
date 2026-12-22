@@ -92,3 +92,20 @@ fn enter_before_a_page_code_moves_the_code_with_the_following_text() {
         assert_eq!(position(&saved, 1, is_number), ("나다라".into(), 1));
     }
 }
+
+#[test]
+fn enter_keeps_the_header_with_the_section_definition() {
+    let is_header = |c: &Control| matches!(c, Control::Header(_));
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가나").unwrap();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    let header = |para: usize| {
+        core.document().sections[0].paragraphs[para]
+            .controls
+            .iter()
+            .any(is_header)
+    };
+    assert!(header(0) && !header(1));
+}
