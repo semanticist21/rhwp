@@ -689,12 +689,14 @@ impl DocumentCore {
         after_inline_control: bool,
     ) -> Result<String, HwpError> {
         let new_chars_count = text.chars().count();
+        let path = [(control_idx, 0, fn_para_idx)];
         let active = super::text_editing::active_field_control(
             self.active_field.as_ref(),
             section_idx,
             para_idx,
-            Some(&[(control_idx, 0, fn_para_idx)]),
+            Some(&path),
         );
+        let exited = self.exited_field_control(section_idx, para_idx, Some(&path));
         let fn_para =
             self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
         let inserted_at = super::text_editing::insert_area_text(
@@ -702,6 +704,7 @@ impl DocumentCore {
             char_offset,
             text,
             active,
+            exited,
             after_inline_control,
         );
 

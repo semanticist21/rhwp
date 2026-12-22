@@ -2190,23 +2190,28 @@ fn empty_paragraph_after_square_wrap_anchor(anchor: &Paragraph) -> Paragraph {
 /// 없으면 그 자리의 첫 빈 누름틀만 새 글자를 품는다. 같은 자리의 빈 누름틀이 모두 글을 품지 않는다.
 /// 실제로 넣은 글자 자리를 돌려준다.
 /// `after_inline_control`이면 `char_offset` 자리에 놓인 글자처럼 취급한 개체 뒤에 넣는다.
+/// `exited`는 캐럿이 끝 바깥에 선 누름틀이다. 본문처럼 그 자리의 빈 누름틀 뒤에 넣는다.
 pub(super) fn insert_area_text(
     para: &mut Paragraph,
     char_offset: usize,
     text: &str,
     active: Option<usize>,
+    exited: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
     if text.is_empty() || !para.has_clickhere_field_range() {
         return para.insert_text_at_caret(char_offset, text, after_inline_control);
     }
     let inserted_at = char_offset.min(para.text.chars().count());
-    para.replace_text_keeping_slots(
+    let absorb_empty = !exited_empty_at(para, exited, inserted_at);
+    para.replace_text_at_control_boundary(
         inserted_at,
         0,
         text,
         active,
         after_inline_control || char_offset > inserted_at,
+        None,
+        absorb_empty,
     );
     para.invalidate_layout_inputs();
     inserted_at

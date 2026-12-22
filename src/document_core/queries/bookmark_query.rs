@@ -1517,10 +1517,7 @@ impl DocumentCore {
         place: &BookmarkPlace,
         control_idx: usize,
     ) -> Result<bool, HwpError> {
-        let (master, host, path, lists) = self.place_lists(place)?;
-        if master.is_some() {
-            return Ok(false);
-        }
+        let (_, host, path, lists) = self.place_lists(place)?;
         let para_idx = path.last().map_or(host, |entry| entry.2);
         let Some(para) = lists.last().and_then(|(list, _)| list.get(para_idx)) else {
             return Ok(false);
@@ -1539,12 +1536,7 @@ impl DocumentCore {
         if !editable {
             return Ok(false);
         }
-        let info = crate::document_core::ActiveFieldInfo {
-            section_idx: place.section,
-            para_idx: host,
-            control_idx,
-            cell_path: (!path.is_empty()).then_some(path),
-        };
+        let info = self.field_info_address(place, control_idx)?;
         if self.active_field.as_ref() == Some(&info) {
             return Ok(false);
         }
@@ -1562,27 +1554,39 @@ impl DocumentCore {
         place: &BookmarkPlace,
         control_idx: usize,
     ) -> Result<bool, HwpError> {
-        let (master, host, path, lists) = self.place_lists(place)?;
+        let (_, host, path, lists) = self.place_lists(place)?;
         let para_idx = path.last().map_or(host, |entry| entry.2);
-        let is_click_here = master.is_none()
-            && lists
-                .last()
-                .and_then(|(list, _)| list.get(para_idx))
-                .is_some_and(|para| {
-                    matches!(para.controls.get(control_idx),
-                        Some(Control::Field(field)) if field.field_type == FieldType::ClickHere)
-                });
+        let is_click_here = lists
+            .last()
+            .and_then(|(list, _)| list.get(para_idx))
+            .is_some_and(|para| {
+                matches!(para.controls.get(control_idx),
+                    Some(Control::Field(field)) if field.field_type == FieldType::ClickHere)
+            });
         self.clear_active_field();
         if !is_click_here {
             return Ok(false);
         }
-        self.exited_field = Some(crate::document_core::ActiveFieldInfo {
+        self.exited_field = Some(self.field_info_address(place, control_idx)?);
+        Ok(true)
+    }
+
+    /// 주소 문단의 누름틀을 입력 API가 견주는 주소로 바꾼다. 바탕쪽은 바탕쪽 뿌리에서 시작한다.
+    fn field_info_address(
+        &self,
+        place: &BookmarkPlace,
+        control_idx: usize,
+    ) -> Result<crate::document_core::ActiveFieldInfo, HwpError> {
+        let (para_idx, path) = match place.header_footer {
+            Some(hf) => self.header_footer_path(place, hf)?,
+            None => (place.para, place.cell_path.clone()),
+        };
+        Ok(crate::document_core::ActiveFieldInfo {
             section_idx: place.section,
-            para_idx: host,
+            para_idx,
             control_idx,
             cell_path: (!path.is_empty()).then_some(path),
-        });
-        Ok(true)
+        })
     }
 }
 

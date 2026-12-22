@@ -13,6 +13,7 @@ use crate::document_core::helpers::{
 };
 use crate::document_core::{
     header_footer_apply_from_u8, header_footer_apply_to_u8, master_page_slot, DocumentCore,
+    MASTER_PAGE_ROOT_PARA,
 };
 use crate::error::HwpError;
 use crate::model::control::Control;
@@ -336,32 +337,36 @@ impl DocumentCore {
         }
     }
 
-    fn active_hf_field_control(
+    /// 머리말·꼬리말·바탕쪽 문단에서 캐럿이 든 누름틀과 끝 바깥에 선 누름틀.
+    fn hf_field_controls(
         &self,
         section_idx: usize,
         is_header: bool,
         apply_to: u8,
         hf_para_idx: usize,
-    ) -> Option<usize> {
-        // 바탕쪽이 아닌 머리말·꼬리말의 활성 누름틀 주소는 그 정의를 가진 본문 문단에서 시작한다.
-        master_page_slot(apply_to)
-            .is_none()
-            .then(|| {
-                self.find_header_footer_control(
-                    section_idx,
-                    is_header,
-                    header_footer_apply_from_u8(apply_to),
-                )
-            })
-            .flatten()
-            .and_then(|(host, control)| {
-                super::text_editing::active_field_control(
-                    self.active_field.as_ref(),
-                    section_idx,
-                    host,
-                    Some(&[(control, 0, hf_para_idx)]),
-                )
-            })
+    ) -> (Option<usize>, Option<usize>) {
+        // 머리말·꼬리말의 누름틀 주소는 그 정의를 가진 본문 문단에서, 바탕쪽은 바탕쪽 뿌리에서 시작한다.
+        let address = match master_page_slot(apply_to) {
+            Some(slot) => Some((MASTER_PAGE_ROOT_PARA, slot)),
+            None => self.find_header_footer_control(
+                section_idx,
+                is_header,
+                header_footer_apply_from_u8(apply_to),
+            ),
+        };
+        let Some((host, control)) = address else {
+            return (None, None);
+        };
+        let path = [(control, 0, hf_para_idx)];
+        (
+            super::text_editing::active_field_control(
+                self.active_field.as_ref(),
+                section_idx,
+                host,
+                Some(&path),
+            ),
+            self.exited_field_control(section_idx, host, Some(&path)),
+        )
     }
 
     /// 머리말/꼬리말 내 텍스트 삽입
@@ -382,11 +387,18 @@ impl DocumentCore {
             )));
         }
 
-        let active = self.active_hf_field_control(section_idx, is_header, apply_to, hf_para_idx);
+        let (active, exited) =
+            self.hf_field_controls(section_idx, is_header, apply_to, hf_para_idx);
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         let new_chars_count = text.chars().count();
-        let inserted_at =
-            super::text_editing::insert_area_text(hf_para, char_offset, text, active, false);
+        let inserted_at = super::text_editing::insert_area_text(
+            hf_para,
+            char_offset,
+            text,
+            active,
+            exited,
+            false,
+        );
 
         // 리플로우 (머리말/꼬리말 영역 폭 기반)
         self.reflow_hf_paragraph(section_idx, is_header, apply_to, hf_para_idx);
@@ -678,7 +690,7 @@ impl DocumentCore {
             }
         }
 
-        let active = self.active_hf_field_control(section_idx, is_header, apply_to, start_para);
+        let (active, exited) = self.hf_field_controls(section_idx, is_header, apply_to, start_para);
         let normalized = replacement_text.replace("\r\n", "\n").replace('\r', "\n");
         let lines: Vec<&str> = normalized.split('\n').collect();
         let (cursor_para, cursor_offset);
@@ -687,11 +699,12 @@ impl DocumentCore {
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
 
             // 지우거나 나눌 때 컨트롤 번호가 달라져도 같은 누름틀에만 이어 붙인다.
-            let active_id =
-                active.and_then(|index| match paragraphs[start_para].controls.get(index) {
-                    Some(Control::Field(field)) => Some(field.field_id),
-                    _ => None,
-                });
+            let field_id = |index: usize| match paragraphs[start_para].controls.get(index) {
+                Some(Control::Field(field)) => Some(field.field_id),
+                _ => None,
+            };
+            let active_id = active.and_then(field_id);
+            let exited_id = exited.and_then(field_id);
             // 본문·칸 논리 지우기와 같은 경계로 지운다. 글이 있는 문단의 논리 끝에서 시작한 범위는
             // 그 끝 개체를 남기고 거기서 끝난 범위는 담으며, 개체만 든 빈 문단의 0은 개체 앞이다.
             let collapsed = (start_para, start_offset) == (end_para, end_offset);
@@ -742,18 +755,21 @@ impl DocumentCore {
             {
                 paragraph.insert_text_before_control(text_offset, lines[0], index);
             } else {
-                let active = active_id.and_then(|id| {
+                let control_of = |id: u32| {
                     paragraph
                         .controls
                         .iter()
                         .position(|c| matches!(c, Control::Field(field) if field.field_id == id))
-                });
+                };
+                let active = active_id.and_then(control_of);
+                let exited = exited_id.and_then(control_of);
                 // 활성 누름틀이 없으면 이 자리에 남은 첫 빈 누름틀에 넣는다.
                 super::text_editing::insert_area_text(
                     paragraph,
                     text_offset,
                     lines[0],
                     active,
+                    exited,
                     after_object,
                 );
             }
