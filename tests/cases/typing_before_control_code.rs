@@ -109,3 +109,43 @@ fn enter_keeps_the_header_with_the_section_definition() {
     };
     assert!(header(0) && !header(1));
 }
+
+#[test]
+fn text_typed_before_a_code_in_a_cell_pushes_the_code_back() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let table: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let (para, control) = (
+        table["paraIdx"].as_u64().unwrap() as usize,
+        table["controlIdx"].as_u64().unwrap() as usize,
+    );
+    let path = [(control, 0, 0)];
+    core.insert_text_in_cell_by_path(0, para, &path, 0, "가나다라")
+        .unwrap();
+    core.insert_new_number_by_path_native(0, para, &path, 2, 5)
+        .unwrap();
+    for text in ["1", "2"] {
+        core.insert_text_before_control_by_path_native(0, para, &path, 0, text)
+            .unwrap();
+    }
+    let cell = |core: &DocumentCore| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표가 아니다");
+        };
+        let cell = &table.cells[0].paragraphs[0];
+        (cell.text.clone(), cell.control_text_positions())
+    };
+    assert_eq!(cell(&core), ("가나12다라".into(), vec![4]));
+    core.insert_text_in_cell_by_path(0, para, &path, 4, "3")
+        .unwrap();
+    assert_eq!(cell(&core), ("가나123다라".into(), vec![4]));
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(cell(&saved), ("가나123다라".into(), vec![4]));
+    }
+}

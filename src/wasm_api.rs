@@ -3320,6 +3320,27 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 표 칸·글상자 문단에서 글자 자리를 차지하지 않는 조판 부호 바로 앞에 글을 넣는다.
+    #[wasm_bindgen(js_name = insertTextBeforeControlByPath)]
+    pub fn insert_text_before_control_by_path(
+        &mut self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+        control_idx: u32,
+        text: &str,
+    ) -> Result<String, JsValue> {
+        let path = DocumentCore::parse_cell_path(path_json)?;
+        self.insert_text_before_control_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            &path,
+            control_idx as usize,
+            text,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// Studio의 커서 좌표는 인라인 개체도 한 자리로 센다. 문자 범위 API와 구별한다.
     #[wasm_bindgen(js_name = replaceTextAtCellCaretByPath)]
     pub fn replace_text_at_cell_caret_by_path(
