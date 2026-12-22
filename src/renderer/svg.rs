@@ -3416,7 +3416,7 @@ impl SvgRenderer {
         // 컨트롤은 자기 영역 밖을 그리지 않는다. 폭보다 긴 캡션은 영역 경계에서 잘린다.
         let clip_id = format!("form-clip-{}", self.next_clip_id());
         self.begin_layer_clip(*bbox, &clip_id);
-        for primitive in drawing.primitives {
+        for primitive in &drawing.primitives {
             match primitive {
                 FormPrimitive::Rect { bbox: b, color } => self.output.push_str(&format!(
                     "<rect x=\"{:.3}\" y=\"{:.3}\" width=\"{:.3}\" height=\"{:.3}\" fill=\"{}\"/>\n",
@@ -3425,12 +3425,16 @@ impl SvgRenderer {
                     "<circle cx=\"{x:.3}\" cy=\"{y:.3}\" r=\"{radius:.3}\" fill=\"{}\"/>\n", escape_xml(&color))),
                 FormPrimitive::Polyline { points, color, width, closed } => {
                     let points = points.iter().map(|p| format!("{:.3},{:.3}",p[0],p[1])).collect::<Vec<_>>().join(" ");
-                    if closed { self.output.push_str(&format!("<polygon points=\"{points}\" fill=\"{}\"/>\n",escape_xml(&color))); }
+                    if *closed { self.output.push_str(&format!("<polygon points=\"{points}\" fill=\"{}\"/>\n",escape_xml(&color))); }
                     else { self.output.push_str(&format!("<polyline points=\"{points}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{width:.3}\"/>\n",escape_xml(&color))); }
                 }
             }
         }
-        if let Some(label) = drawing.label {
+        if let Some(caption) = &drawing.wrapped {
+            let clip_id = format!("form-caption-clip-{}", self.next_clip_id());
+            self.begin_layer_clip(caption.clip, &clip_id);
+        }
+        for label in drawing.labels() {
             if self.font_embed_mode != FontEmbedMode::None {
                 self.font_codepoints
                     .entry(label.font_family.clone())
@@ -3438,11 +3442,17 @@ impl SvgRenderer {
                     .extend(label.text.chars());
             }
             self.output.push_str(&format!(
-                "<text x=\"{:.3}\" y=\"{:.3}\" font-size=\"{:.3}\" fill=\"{}\" font-family=\"{}\" font-weight=\"{}\" font-style=\"{}\">{}</text>\n",
+                "<text x=\"{:.3}\" y=\"{:.3}\" font-size=\"{:.3}\" fill=\"{}\" font-family=\"{}\" font-weight=\"{}\" font-style=\"{}\"{}>{}</text>\n",
                 label.x, label.baseline, label.font_size, escape_xml(&label.color),
                 escape_xml(&super::render_font_family_chain_for_weight(&label.font_family, label.bold)),
                 if label.bold { "bold" } else { "normal" },
-                if label.italic { super::text_italic::CSS_STYLE } else { "normal" }, escape_xml(&label.text)));
+                if label.italic { super::text_italic::CSS_STYLE } else { "normal" },
+                // 나눈 줄은 빈칸으로 시작하거나 끝날 수 있다.
+                if drawing.wrapped.is_some() { " xml:space=\"preserve\"" } else { "" },
+                escape_xml(&label.text)));
+        }
+        if drawing.wrapped.is_some() {
+            self.end_layer_clip();
         }
         self.end_layer_clip();
     }

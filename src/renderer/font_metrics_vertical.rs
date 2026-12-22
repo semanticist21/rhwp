@@ -52,6 +52,20 @@ const VERTICAL_METRICS: &[VerticalMetric] = &[
         top_aligned_text: true,
         bottom_aligned_text: false,
     },
+    // 양식 개체 캡션만 쓴다. 한글 12.30 Mac이 인쇄한 PDF의 줄 간격과 기준선이 한컴이 싣는
+    // malgun.ttf의 hhea 2229/-495(UPEM 2048)와 맞는다.
+    VerticalMetric {
+        name: "Malgun Gothic",
+        bold: false,
+        italic: false,
+        units_per_em: 2048,
+        ascent: 2229,
+        win_descent: 495,
+        page_number_frame: false,
+        line_box: false,
+        top_aligned_text: false,
+        bottom_aligned_text: false,
+    },
     VerticalMetric {
         name: "HCR Dotum",
         bold: false,
@@ -121,6 +135,17 @@ pub(crate) fn font_line_box_em(name: &str, bold: bool, italic: bool) -> Option<(
         f64::from(metric.ascent) / em,
         f64::from(metric.win_descent) / em,
     ))
+}
+
+/// 양식 개체 캡션 한 줄의 (어센트, 디센트) em. 모르는 글꼴은 굴림·바탕처럼 합이 1em인 한글 글꼴로 본다.
+pub(crate) fn form_caption_box_em(name: &str, bold: bool, italic: bool) -> (f64, f64) {
+    exact_vertical_metric(name, bold, italic).map_or((0.85, 0.15), |metric| {
+        let em = f64::from(metric.units_per_em);
+        (
+            f64::from(metric.ascent) / em,
+            f64::from(metric.win_descent) / em,
+        )
+    })
 }
 
 pub(crate) fn win_descent_em(name: &str, bold: bool, italic: bool) -> Option<f64> {

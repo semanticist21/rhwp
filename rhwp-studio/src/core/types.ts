@@ -1637,11 +1637,15 @@ export interface LayerFormObjectOp {
       | { kind: 'circle'; x: number; y: number; radius: number; color: string }
       | { kind: 'polyline'; points: [number, number][]; color: string; width: number; closed: boolean }
     >;
-    label?: {
-      text: string; x: number; baseline: number; fontFamily: string; fontSize: number;
-      bold: boolean; italic: boolean; color: string;
-    } | null;
+    label?: LayerFormLabel | null;
+    /** 자동 줄 바꿈 캡션. label 대신 있고 clip 밖의 글은 그리지 않는다. */
+    wrapped?: { clip: LayerBounds; lines: LayerFormLabel[] };
   };
+}
+
+export interface LayerFormLabel {
+  text: string; x: number; baseline: number; fontFamily: string; fontSize: number;
+  bold: boolean; italic: boolean; color: string;
 }
 
 export interface LayerPlaceholderOp {

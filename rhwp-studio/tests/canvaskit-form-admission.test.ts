@@ -72,3 +72,14 @@ test('malformed form arrays and primitives fail closed before native replay', ()
     assert.equal(formDrawingReplayRejection({ ...op, drawing } as LayerFormObjectOp), 'invalidGeometry');
   }
 });
+
+test('wrapped caption lines pass the same label checks', () => {
+  const op = form(), { label } = op.drawing!, clip = { x: 15, y: 25, width: 70, height: 14 };
+  const wrapped = (lines: unknown, box: unknown = clip) =>
+    ({ ...op, drawing: { primitives: [], label: null, wrapped: { clip: box, lines } } }) as LayerFormObjectOp;
+  assert.equal(formDrawingReplayRejection(wrapped([label, label])), null);
+  assert.equal(formDrawingReplayRejection(wrapped([label, { ...label!, baseline: NaN }])), 'invalidGeometry');
+  assert.equal(formDrawingReplayRejection(wrapped([label], null)), 'invalidGeometry');
+  assert.equal(formDrawingReplayRejection(wrapped(null)), 'invalidGeometry');
+  assert.equal(formDrawingReplayRejection(wrapped(Array(513).fill(label))), 'formPrimitiveBudgetExceeded');
+});

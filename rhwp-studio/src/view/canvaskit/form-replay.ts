@@ -50,8 +50,13 @@ export function formDrawingReplayRejection(op: LayerFormObjectOp): FormDrawingRe
     }
     if (typeof primitive.color !== 'string' || primitive.color.length > 128) return 'formColorBudgetExceeded';
   }
-  const label = drawing.label;
-  if (label !== undefined && label !== null) {
+  const { wrapped } = drawing;
+  if (wrapped !== undefined) {
+    if (!wrapped || typeof wrapped !== 'object' || !validRect(wrapped.clip)
+      || !Array.isArray(wrapped.lines)) return 'invalidGeometry';
+    if (wrapped.lines.length > 512) return 'formPrimitiveBudgetExceeded';
+  }
+  for (const label of drawing.label == null ? wrapped?.lines ?? [] : [drawing.label, ...wrapped?.lines ?? []]) {
     if (typeof label !== 'object') return 'invalidGeometry';
     if ([label.text, label.fontFamily].some(value => typeof value !== 'string'
       || value.length > CANVASKIT_MAX_FORM_TEXT_LENGTH)) return 'formTextBudgetExceeded';

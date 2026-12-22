@@ -944,7 +944,14 @@ fn form_drawing_replay_rejection(
             return Some("formColorBudgetExceeded");
         }
     }
-    if let Some(label) = &drawing.label {
+    if drawing
+        .wrapped
+        .as_ref()
+        .is_some_and(|caption| caption.lines.len() > 512)
+    {
+        return Some("formPrimitiveBudgetExceeded");
+    }
+    for label in drawing.labels() {
         if [&label.text, &label.font_family]
             .into_iter()
             .any(|text| text.encode_utf16().take(4097).count() > 4096)

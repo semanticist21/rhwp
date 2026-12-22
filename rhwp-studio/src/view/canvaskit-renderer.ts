@@ -5766,8 +5766,10 @@ export class CanvasKitLayerRenderer {
           }
         } finally { paint.delete(); }
       }
-      const label = drawing.label;
-      if (label?.text && !this.drawStaticControlText(canvas, label.text, {
+      if (drawing.wrapped) {
+        canvas.clipRect(this.rect(drawing.wrapped.clip), this.canvasKit.ClipOp?.Intersect ?? 0, true);
+      }
+      for (const label of [drawing.label, ...drawing.wrapped?.lines ?? []]) if (label?.text && !this.drawStaticControlText(canvas, label.text, {
         x: label.x, y: label.baseline, fontSize: label.fontSize, color: label.color,
         bold: label.bold, italic: label.italic,
         fontFamilies: [label.fontFamily, 'Noto Sans KR', 'Noto Sans CJK KR'],

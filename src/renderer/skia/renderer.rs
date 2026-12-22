@@ -2788,12 +2788,12 @@ impl SkiaLayerRenderer {
             None,
             Some(true),
         );
-        for primitive in drawing.primitives {
+        for primitive in &drawing.primitives {
             let mut paint = Paint::default();
             paint.set_anti_alias(true);
             match primitive {
                 FormPrimitive::Rect { bbox: b, color } => {
-                    paint.set_color(parse_css_color(&color).unwrap_or(Color::BLACK));
+                    paint.set_color(parse_css_color(color).unwrap_or(Color::BLACK));
                     canvas.draw_rect(
                         Rect::from_xywh(b.x as f32, b.y as f32, b.width as f32, b.height as f32),
                         &paint,
@@ -2805,8 +2805,8 @@ impl SkiaLayerRenderer {
                     radius,
                     color,
                 } => {
-                    paint.set_color(parse_css_color(&color).unwrap_or(Color::BLACK));
-                    canvas.draw_circle((x as f32, y as f32), radius as f32, &paint);
+                    paint.set_color(parse_css_color(color).unwrap_or(Color::BLACK));
+                    canvas.draw_circle((*x as f32, *y as f32), *radius as f32, &paint);
                 }
                 FormPrimitive::Polyline {
                     points,
@@ -2814,10 +2814,10 @@ impl SkiaLayerRenderer {
                     width,
                     closed,
                 } => {
-                    paint.set_color(parse_css_color(&color).unwrap_or(Color::BLACK));
-                    if !closed {
+                    paint.set_color(parse_css_color(color).unwrap_or(Color::BLACK));
+                    if !*closed {
                         paint.set_style(paint::Style::Stroke);
-                        paint.set_stroke_width(width as f32);
+                        paint.set_stroke_width(*width as f32);
                     }
                     let mut builder = PathBuilder::new();
                     for (i, p) in points.iter().enumerate() {
@@ -2827,14 +2827,28 @@ impl SkiaLayerRenderer {
                             builder.line_to((p[0] as f32, p[1] as f32));
                         }
                     }
-                    if closed {
+                    if *closed {
                         builder.close();
                     }
                     canvas.draw_path(&builder.detach(), &paint);
                 }
             }
         }
-        if let Some(label) = drawing.label {
+        if let Some(caption) = &drawing.wrapped {
+            // 아래 restore가 바깥 clip과 함께 되돌린다.
+            let clip = &caption.clip;
+            canvas.clip_rect(
+                Rect::from_xywh(
+                    clip.x as f32,
+                    clip.y as f32,
+                    clip.width as f32,
+                    clip.height as f32,
+                ),
+                None,
+                Some(true),
+            );
+        }
+        for label in drawing.labels() {
             let style = FontStyle::new(
                 if label.bold {
                     skia_safe::font_style::Weight::BOLD

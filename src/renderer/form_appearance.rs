@@ -4,10 +4,12 @@
 //! 솟은 버튼/들어간 입력 프레임을 유지하고 backend별 여백 추측을 제거한다.
 use serde::Serialize;
 
+use super::font_metrics_data::form_caption_box_em;
 use super::form_caption::display_form_caption;
 use super::layout::{estimate_text_width_exact, resolved_to_text_style};
 use super::render_tree::{BoundingBox, FormObjectNode};
-use super::style_resolver::ResolvedStyleSet;
+use super::style_resolver::{declared_space_advance_em, ResolvedStyleSet};
+use super::TextStyle;
 use crate::model::control::{FormObject, FormType};
 
 #[derive(Debug, Clone, Serialize)]
@@ -24,6 +26,12 @@ pub struct FormAppearance {
     pub opaque_background: bool,
     /// 96dpi classic UI pixel을 문서 출력 해상도로 변환한다.
     pub pixel_scale: f64,
+    /// 자동 줄 바꿈으로 나눈 캡션의 줄과 그 폭. 줄을 바꾸지 않는 양식은 없다.
+    #[serde(skip)]
+    pub wrapped_caption: Option<Vec<(String, f64)>>,
+    /// 캡션 글꼴의 (어센트, 디센트) em.
+    #[serde(skip)]
+    pub caption_box: (f64, f64),
 }
 
 impl Default for FormAppearance {
@@ -38,6 +46,8 @@ impl Default for FormAppearance {
             border_type: 4,
             opaque_background: true,
             pixel_scale: 1.0,
+            wrapped_caption: None,
+            caption_box: (0.85, 0.15),
         }
     }
 }
@@ -61,16 +71,30 @@ impl FormAppearance {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0)
         };
-        let style = resolved_to_text_style(styles, id, 0);
+        let mut style = resolved_to_text_style(styles, id, 0);
+        // 양식 글은 문단과 달리 반각이 아니라 글꼴에 든 빈칸 폭으로 쓴다(함초롬바탕 0.3em).
+        style.font_space_em =
+            declared_space_advance_em(&style.font_family, style.bold, style.italic);
+        style.inherited_half_space_em = false;
         let display = FormObjectNode::form_display_text(form);
         let caption = display_form_caption(&form.caption);
-        let label = match form.form_type {
-            FormType::PushButton | FormType::CheckBox | FormType::RadioButton => caption.as_ref(),
-            _ => display.as_deref().unwrap_or(&form.text),
+        let captioned = matches!(
+            form.form_type,
+            FormType::PushButton | FormType::CheckBox | FormType::RadioButton
+        );
+        let label = if captioned {
+            caption.as_ref()
+        } else {
+            display.as_deref().unwrap_or(&form.text)
         };
-        Self {
+        let wraps = captioned
+            && form
+                .properties
+                .get("WordWrap")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let mut appearance = Self {
             label_width: estimate_text_width_exact(label, &style),
-            font_family: style.font_family,
+            font_family: style.font_family.clone(),
             font_size: style.font_size,
             bold: style.bold,
             italic: style.italic,
@@ -95,8 +119,66 @@ impl FormAppearance {
                 .get("BackStyle")
                 .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("TRANSPARENT")),
             pixel_scale: dpi / 96.0,
+            wrapped_caption: None,
+            caption_box: form_caption_box_em(&style.font_family, style.bold, style.italic),
+        };
+        if wraps {
+            let width = f64::from(form.width) * dpi / 7200.0;
+            let area = appearance.caption_area(
+                form.form_type,
+                BoundingBox::new(0.0, 0.0, width, f64::from(form.height) * dpi / 7200.0),
+            );
+            appearance.wrapped_caption = Some(wrap_caption(label, area.width, &style));
         }
+        appearance
     }
+
+    /// 자동 줄 바꿈 캡션을 두는 자리. 한컴은 이 밖의 글을 자른다.
+    fn caption_area(&self, form_type: FormType, b: BoundingBox) -> BoundingBox {
+        let s = self.pixel_scale;
+        let button = form_type == FormType::PushButton;
+        let frame = match self.border_type {
+            _ if !button || !self.draw_frame => 0.0,
+            1 => 1.0,
+            2..=5 => 2.0,
+            _ => 0.0,
+        };
+        let inset = (3.0 + frame) * s;
+        let left = if button { inset } else { ICON_CAPTION_X * s };
+        BoundingBox::new(
+            b.x + left,
+            b.y + inset,
+            (b.width - left - inset).max(0.0),
+            (b.height - 2.0 * inset).max(0.0),
+        )
+    }
+}
+
+/// 체크·라디오 아이콘 왼쪽 끝에서 캡션까지의 거리(UI pixel).
+const ICON_CAPTION_X: f64 = 40.0 / 3.0 + 4.0;
+
+/// 한컴 12.30처럼 낱말과 상관없이 폭을 넘는 글자에서 줄을 바꾼다. 빈칸도 줄 처음과 끝에 그대로 남고,
+/// 폭보다 넓은 글자는 한 줄에 하나씩 놓인다.
+fn wrap_caption(text: &str, width: f64, style: &TextStyle) -> Vec<(String, f64)> {
+    let mut lines: Vec<(String, f64)> = Vec::new();
+    if width <= 0.0 {
+        return lines;
+    }
+    for ch in text.chars() {
+        if let Some((line, used)) = lines.last_mut() {
+            line.push(ch);
+            let next = estimate_text_width_exact(line, style);
+            if next <= width {
+                *used = next;
+                continue;
+            }
+            line.pop();
+        }
+        let line = ch.to_string();
+        let used = estimate_text_width_exact(&line, style);
+        lines.push((line, used));
+    }
+    lines
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,10 +216,28 @@ pub struct FormLabel {
     pub color: String,
 }
 
+/// 자동 줄 바꿈으로 여러 줄이 된 캡션. `clip` 밖의 글은 그리지 않는다.
+#[derive(Debug, Clone, Serialize)]
+pub struct WrappedCaption {
+    pub clip: BoundingBox,
+    pub lines: Vec<FormLabel>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FormDrawing {
     pub primitives: Vec<FormPrimitive>,
+    /// 한 줄 글. 자동 줄 바꿈 캡션이면 없고 `wrapped`에 있다.
     pub label: Option<FormLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrapped: Option<WrappedCaption>,
+}
+
+impl FormDrawing {
+    pub fn labels(&self) -> impl Iterator<Item = &FormLabel> {
+        self.label
+            .iter()
+            .chain(self.wrapped.iter().flat_map(|caption| &caption.lines))
+    }
 }
 
 fn rect(out: &mut Vec<FormPrimitive>, b: BoundingBox, color: &str) {
@@ -275,6 +375,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
         return FormDrawing {
             primitives: out,
             label: None,
+            wrapped: None,
         };
     }
     let a = &form.appearance;
@@ -356,7 +457,7 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
                     closed: false,
                 });
             }
-            tx = b.x + (40.0 / 3.0 + 4.0) * s;
+            tx = b.x + ICON_CAPTION_X * s;
         }
         FormType::RadioButton => {
             if a.opaque_background {
@@ -416,15 +517,13 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
                     color: form.fore_color.clone(),
                 });
             }
-            tx = b.x + (40.0 / 3.0 + 4.0) * s;
+            tx = b.x + ICON_CAPTION_X * s;
         }
     }
-    let label = (!text.is_empty()).then(|| FormLabel {
+    let label = |text: &str, x: f64, baseline: f64| FormLabel {
         text: text.into(),
-        x: tx,
-        // classic single-line control의 글자 상자를 세로 중앙에 놓는다.
-        // 독립 PDF Batang 10pt 기준선은 중심 + 0.35em이다.
-        baseline: cy + a.font_size * 0.35,
+        x,
+        baseline,
         font_family: a.font_family.clone(),
         font_size: a.font_size,
         bold: a.bold,
@@ -434,9 +533,39 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
         } else {
             "#a0a0a0".into()
         },
-    });
+    };
+    let Some(wrapped) = &a.wrapped_caption else {
+        return FormDrawing {
+            primitives: out,
+            // 독립 PDF Batang 10pt 기준선은 중심 + 0.35em이다.
+            label: (!text.is_empty()).then(|| label(text, tx, cy + a.font_size * 0.35)),
+            wrapped: None,
+        };
+    };
+    let (ascent, descent) = a.caption_box;
+    // 한컴의 캡션 한 줄은 글꼴 상자에 em을 넘는 만큼(내부 여유)을 한 번 더 더한 높이다.
+    // 함초롬바탕 1.6em, 맑은 고딕 1.66em, 굴림 1em이고 문단의 줄 간격과 상관없다.
+    let pitch = a.font_size * (2.0 * (ascent + descent) - 1.0);
+    let clip = a.caption_area(form.form_type, b);
+    // 줄 묶음을 세로 가운데에 두되, 자리보다 길면 첫 줄부터 보인다.
+    let block = pitch * wrapped.len() as f64;
+    let top = clip.y + ((clip.height - block) / 2.0).max(0.0);
+    let lines = wrapped
+        .iter()
+        .enumerate()
+        .map(|(i, (text, width))| {
+            let x = if form.form_type == FormType::PushButton {
+                clip.x + (clip.width - width) / 2.0
+            } else {
+                clip.x
+            };
+            label(text, x, top + pitch * i as f64 + a.font_size * ascent)
+        })
+        .take_while(|line| line.baseline - a.font_size * ascent < clip.y + clip.height)
+        .collect();
     FormDrawing {
         primitives: out,
-        label,
+        label: None,
+        wrapped: Some(WrappedCaption { clip, lines }),
     }
 }

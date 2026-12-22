@@ -3004,10 +3004,10 @@ impl WebCanvasRenderer {
         self.ctx.begin_path();
         self.ctx.rect(bbox.x, bbox.y, bbox.width, bbox.height);
         self.ctx.clip();
-        for primitive in drawing.primitives {
+        for primitive in &drawing.primitives {
             match primitive {
                 FormPrimitive::Rect { bbox: b, color } => {
-                    self.ctx.set_fill_style_str(&color);
+                    self.ctx.set_fill_style_str(color);
                     self.ctx.fill_rect(b.x, b.y, b.width, b.height);
                 }
                 FormPrimitive::Circle {
@@ -3017,8 +3017,8 @@ impl WebCanvasRenderer {
                     color,
                 } => {
                     self.ctx.begin_path();
-                    let _ = self.ctx.arc(x, y, radius, 0.0, std::f64::consts::TAU);
-                    self.ctx.set_fill_style_str(&color);
+                    let _ = self.ctx.arc(*x, *y, *radius, 0.0, std::f64::consts::TAU);
+                    self.ctx.set_fill_style_str(color);
                     self.ctx.fill();
                 }
                 FormPrimitive::Polyline {
@@ -3035,19 +3035,26 @@ impl WebCanvasRenderer {
                             self.ctx.line_to(p[0], p[1]);
                         }
                     }
-                    if closed {
+                    if *closed {
                         self.ctx.close_path();
-                        self.ctx.set_fill_style_str(&color);
+                        self.ctx.set_fill_style_str(color);
                         self.ctx.fill();
                     } else {
-                        self.ctx.set_stroke_style_str(&color);
-                        self.ctx.set_line_width(width);
+                        self.ctx.set_stroke_style_str(color);
+                        self.ctx.set_line_width(*width);
                         self.ctx.stroke();
                     }
                 }
             }
         }
-        if let Some(label) = drawing.label {
+        if let Some(caption) = &drawing.wrapped {
+            // 아래 restore가 바깥 clip과 함께 되돌린다.
+            let clip = &caption.clip;
+            self.ctx.begin_path();
+            self.ctx.rect(clip.x, clip.y, clip.width, clip.height);
+            self.ctx.clip();
+        }
+        for label in drawing.labels() {
             self.ctx.set_font(&format!(
                 "{} {} {}px {}",
                 if label.italic {
