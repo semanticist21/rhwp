@@ -387,7 +387,9 @@ fn delete_paragraph_slots(
             para.merge_from(&suffix);
         }
         // 버린 조각이 가져간 문단 끝을 남은 문단이 되찾는다.
-        None => para.marks.take_end(para.text.chars().count(), &removed.marks),
+        None => para
+            .marks
+            .take_end(para.text.chars().count(), &removed.marks),
     }
 }
 
