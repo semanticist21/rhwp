@@ -1214,16 +1214,18 @@ impl DocumentCore {
         };
         let min_row_height: u32 =
             cell_pad.top as u32 + inherited_line.line_height.max(0) as u32 + cell_pad.bottom as u32;
-        let row_heights: Vec<u32> = if let Some(heights) = row_heights_hu {
-            if heights.len() == row_count as usize {
-                heights.iter().map(|h| (*h).max(min_row_height)).collect()
-            } else {
-                vec![min_row_height; row_count as usize]
-            }
-        } else {
-            vec![min_row_height; row_count as usize]
-        };
-        let total_height: u32 = row_heights.iter().sum();
+        // 높이를 정하지 않은 행은 한컴처럼 칸에 안 여백만 적는다. 줄이 차지하는 높이는 표 높이에만 들어가므로
+        // 글자를 줄이면 행도 낮아진다.
+        let requested: Option<Vec<u32>> = row_heights_hu
+            .filter(|heights| heights.len() == row_count as usize)
+            .map(|heights| heights.iter().map(|h| (*h).max(min_row_height)).collect());
+        let total_height: u32 = requested
+            .as_ref()
+            .map_or(min_row_height * u32::from(row_count), |heights| {
+                heights.iter().sum()
+            });
+        let row_heights = requested
+            .unwrap_or_else(|| vec![(cell_pad.top + cell_pad.bottom) as u32; row_count as usize]);
 
         // BorderFill
         let cell_border_fill_id = {
