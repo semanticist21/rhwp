@@ -5,6 +5,7 @@
 //! 같은 꼴로 기록하고, 거절하면 원문이 되살아나며 HWP·HWPX로 저장해 다시 열어도 같아야 한다.
 #![cfg(not(target_arch = "wasm32"))]
 
+use rhwp::document_core::hyperlink::HyperlinkTarget;
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::model::control::Control;
 use rhwp::model::track_change::change_records;
@@ -12,7 +13,7 @@ use rhwp::wasm_api::HwpDocument;
 
 const DATE: &str = "2026-12-23T00:00:00Z";
 
-/// 문단 0 각주, 1 빈 누름틀, 2 블록 책갈피(cde), 3 메모(cde), 4 다른 검토자가 넣은 "ZZ", 5 일반 글.
+/// 문단 0 각주, 1 빈 누름틀, 2 블록 책갈피(cde), 3 메모(cde), 4 다른 검토자가 넣은 "ZZ", 5 하이퍼링크(def).
 fn sample() -> HwpDocument {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
@@ -45,6 +46,8 @@ fn sample() -> HwpDocument {
     doc.insert_memo_json_native(0, 3, 7, 10, r#"{"author":"Other","text":"memo"}"#)
         .unwrap();
     doc.propose_text_change(0, 4, &[], 9, 9, "ZZ", "Other", DATE)
+        .unwrap();
+    doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 5), 7, 10, "https://example.com")
         .unwrap();
     doc
 }
@@ -299,6 +302,23 @@ const CASES: &[Case] = &[
         sides: [None; 2],
         shown: ("FOUR agh", 0),
     },
+    // 하이퍼링크
+    Case {
+        name: "링크를 통째로 걸침",
+        para: 5,
+        range: (6, 11),
+        text: "",
+        sides: [None; 2],
+        shown: ("SIX abh", 0),
+    },
+    Case {
+        name: "링크 앞에 넣음",
+        para: 5,
+        range: (6, 6),
+        text: "Q",
+        sides: [None; 2],
+        shown: ("SIX abQcdefgh", 1),
+    },
     // 다른 검토자가 넣은 글
     Case {
         name: "남의 삽입을 걸쳐 지움",
@@ -439,12 +459,28 @@ fn accepting_a_deletion_that_holds_a_footnote_drops_the_note() {
 #[test]
 fn a_range_that_takes_only_one_end_of_a_field_is_refused() {
     // 책갈피·메모의 끝만 지우면 남은 글과 원문 조각 어느 쪽도 그 필드를 닫지 못한다.
-    for (para, range) in [(2, (10, 12)), (2, (7, 9)), (3, (9, 11)), (3, (6, 8))] {
+    // 하이퍼링크는 두 조각으로 나뉘지 못하므로 링크 글의 일부나 전체만 고친 것도 기록하지 않는다.
+    for (para, range, text) in [
+        (2, (10, 12), ""),
+        (2, (7, 9), ""),
+        (3, (9, 11), ""),
+        (3, (6, 8), ""),
+        (5, (8, 9), ""),
+        (5, (7, 10), ""),
+        (5, (8, 10), ""),
+        (5, (6, 8), ""),
+        (5, (8, 8), "Q"),
+        (5, (8, 9), "Q"),
+    ] {
         let mut doc = sample();
         let before = shape(&doc, para);
-        assert!(doc
-            .propose_text_change(0, para, &[], range.0, range.1, "", "Me", DATE)
-            .is_err());
+        let records = records(&doc);
+        assert!(
+            doc.propose_text_change(0, para, &[], range.0, range.1, text, "Me", DATE)
+                .is_err(),
+            "{para} {range:?} {text:?}"
+        );
         assert_eq!(shape(&doc, para), before);
+        assert_eq!(self::records(&doc), records);
     }
 }

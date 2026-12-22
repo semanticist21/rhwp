@@ -54,11 +54,14 @@ fn length(p: &Paragraph) -> u32 {
     p.stream_len()
 }
 
-/// 저장 축의 정확한 자리에서 나눈다. 영역 태그를 가르거나 자리가 어긋나면 거절한다.
-/// 필드 안에서 나눈 두 쪽은 다시 이으면 필드가 되살아난다. 한쪽을 떼어 내는 쪽은 [`cut_span`]이 가린다.
+/// 저장 축의 정확한 자리에서 나눈다. 영역 태그나 하이퍼링크를 가르거나 자리가 어긋나면 거절한다.
+/// 책갈피·메모·누름틀 안에서 나눈 두 쪽은 다시 이으면 필드가 되살아난다. 한쪽을 떼어 내는 쪽은 [`cut_span`]이 가린다.
 fn split_exact(p: &mut Paragraph, pos: u32) -> Result<Paragraph, HwpError> {
     let total = length(p);
-    if pos > total || p.range_tags.iter().any(|r| r.start < pos && pos < r.end) {
+    if pos > total
+        || p.range_tags.iter().any(|r| r.start < pos && pos < r.end)
+        || inside_closed_field(p, pos)
+    {
         return Err(unsupported());
     }
     let right = p.split_at_stream(pos);

@@ -214,6 +214,27 @@ fn span_is_reviewable(
     })
 }
 
+/// 두 문단에 걸칠 수 없는 필드(하이퍼링크·상호 참조 등)의 시작 표지 뒤부터 끝 표지까지 안쪽인가.
+/// 그 안에서 나누면 필드가 앞쪽에서 닫혀, 다시 이어도 되살아나지 않는다.
+fn inside_closed_field(p: &Paragraph, pos: u32) -> bool {
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    let ends = crate::serializer::body_text::field_stream_ends(p);
+    let index = p.char_offsets.partition_point(|&at| at < pos);
+    p.field_ranges.iter().enumerate().any(|(i, range)| {
+        if p.spanning_field_id(range.control_idx).is_some() {
+            return false;
+        }
+        let begin = slots.get(range.control_idx).copied().flatten();
+        match begin.zip(ends.get(i).copied().flatten()) {
+            Some(((begin, _), end)) => {
+                begin < pos && pos < end + crate::model::control::CTRL_CHAR_CODE_UNITS
+            }
+            // 저장 자리를 모르면 글자 자리로 가린다.
+            None => range.start_char_idx < index && index < range.end_char_idx,
+        }
+    })
+}
+
 /// 짝을 잃은 필드 조각 수: 앞 문단에서 시작한 필드의 끝과 이 문단에서 끝나지 않는 필드의 시작.
 fn loose_field_parts(p: &Paragraph) -> usize {
     p.orphan_field_ends.len()
@@ -237,6 +258,8 @@ fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError
         || p.range_tags
             .iter()
             .any(|r| (r.start < from && from < r.end) || (r.start < to && to < r.end))
+        || inside_closed_field(p, from)
+        || inside_closed_field(p, to)
     {
         return Err(unsupported());
     }
@@ -689,6 +712,9 @@ impl DocumentCore {
                 .get(index + new_text.chars().count() - 1)
                 .copied()
                 != Some(pos + length - last)
+                // 하이퍼링크 안에 넣은 글은 거절할 때 떼어 낼 수 없으므로 기록하지 않는다.
+                || inside_closed_field(&trial, pos)
+                || inside_closed_field(&trial, pos + length)
             {
                 return Err(unsupported());
             }

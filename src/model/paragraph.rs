@@ -3835,7 +3835,7 @@ impl Paragraph {
     /// 블록 책갈피·채운 누름틀·계산식은 원래 컨트롤 코드를, 메모는 본문 표시 종류를 쓴다.
     /// 고아 끝 표지는 이 ID로 짝을 찾으므로 ID가 없는 필드에는 적용하지 않는다.
     /// 하이퍼링크 같은 다른 필드는 나눈 자리에서 끝낸다.
-    fn spanning_field_id(&self, control_idx: usize) -> Option<(u32, u32)> {
+    pub(crate) fn spanning_field_id(&self, control_idx: usize) -> Option<(u32, u32)> {
         match self.controls.get(control_idx) {
             Some(Control::Field(field)) if field.field_id != 0 => match field.field_type {
                 FieldType::Bookmark | FieldType::ClickHere | FieldType::Formula => {
