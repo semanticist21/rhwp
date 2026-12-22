@@ -786,6 +786,9 @@ impl DocumentCore {
         // 원본 스트림 무효화 — 비우지 않으면 저장기가 원본 바이트를 그대로 내 편집이 사라진다.
         self.document.sections[section].raw_stream = None;
         self.recompose_section(section);
+        // 쪽은 머리말·꼬리말을 문단 안 컨트롤 번호로 가리킨다. 넣거나 지운 컨트롤만큼 그 번호가 밀리므로
+        // 쪽을 다시 나누지 않으면 같은 문단의 머리말이 사라진다.
+        self.paginate_if_needed();
     }
 
     /// 책갈피 추가

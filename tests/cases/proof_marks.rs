@@ -250,3 +250,30 @@ fn a_link_becomes_a_proof_link_with_its_note() {
         assert_eq!(proof.link.as_ref().unwrap().uri, "https://example.com/a|b");
     }
 }
+
+#[test]
+fn marks_and_bookmarks_keep_the_header_anchored_in_their_paragraph() {
+    // 머리말 컨트롤은 첫 문단에 있다. 그 앞에 컨트롤을 넣어도 쪽은 머리말을 계속 그린다.
+    let header = |doc: &HwpDocument| {
+        doc.get_page_text_layout_native(0)
+            .unwrap()
+            .contains("\"text\":\"머리말\"")
+    };
+    let with_header = || {
+        let mut doc = document();
+        doc.create_header_footer_native(0, true, 0).unwrap();
+        doc.insert_text_in_header_footer_native(0, true, 0, 0, 0, "머리말")
+            .unwrap();
+        // 머리말 컨트롤이 글 뒤에 놓이도록 한컴 형식으로 다시 연다.
+        let doc = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+        assert!(header(&doc));
+        doc
+    };
+    let mut doc = with_header();
+    doc.insert_proof_mark_native(&at(0), 0, 0, 1, "DELETE", "$RevisionDelete;")
+        .unwrap();
+    assert!(header(&doc), "교정 부호");
+    let mut doc = with_header();
+    doc.add_bookmark_at_native(&at(0), 0, "책갈피").unwrap();
+    assert!(header(&doc), "책갈피");
+}
