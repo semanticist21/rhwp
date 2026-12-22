@@ -967,12 +967,12 @@ fn issue_1633_centerline_excludes_diagonal_on_hwp_export() {
     assert_eq!(
         (bf.attr >> 8) & 0x03,
         3,
-        "CROSS 중심선은 한컴식 slash 중심선 보조 비트를 저장해야 함"
+        "십자 중심선은 한컴처럼 가로선과 세로선 비트를 함께 저장해야 함"
     );
     assert_eq!(
         bf.attr & (1 << 10),
-        1 << 10,
-        "CROSS 중심선은 한컴식 backSlash 중심선 보조 비트를 저장해야 함"
+        0,
+        "한컴 저장본의 십자 중심선(대각선샘플3.hwp, 0x2300)에는 비트 10이 없음"
     );
     assert_eq!(bf.center_line, CenterLine::Cross);
     assert_eq!(bf.diagonal.diagonal_type, 1);

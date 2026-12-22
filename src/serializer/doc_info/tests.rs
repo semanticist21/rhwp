@@ -518,8 +518,8 @@ fn test_serialize_border_fill_cross_centerline_uses_hwp5_center_bits() {
 
     assert_eq!(
         r.read_u16().unwrap(),
-        (1 << 13) | (0x03 << 8) | (1 << 10),
-        "HWP5 바이너리 CROSS 중심선은 한컴 중심선 보조 비트를 함께 저장해야 함"
+        (1 << 13) | (0x03 << 8),
+        "십자 중심선은 한컴 저장본(대각선샘플3.hwp)처럼 0x2300이어야 함"
     );
 }
 

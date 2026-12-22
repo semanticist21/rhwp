@@ -1854,12 +1854,15 @@ fn parse_border_fill(
     for attr in e.attributes().flatten() {
         match attr.key.as_ref().as_bytes() {
             b"centerLine" => {
-                bf.center_line = parse_center_line(&attr);
-                if bf.center_line == CenterLine::None {
-                    bf.attr &= !(1 << 13);
-                } else {
-                    bf.attr |= 1 << 13;
-                }
+                // 값은 중심선 유무만 뜻한다. 방향은 slash의 Crooked까지 읽은 뒤 정한다.
+                set_bit(
+                    &mut bf.attr,
+                    13,
+                    matches!(
+                        attr_str(&attr).as_str(),
+                        "VERTICAL" | "HORIZONTAL" | "CROSS"
+                    ),
+                );
             }
             b"breakCellSeparateLine" => {
                 bf.break_cell_separate_line = parse_bool(&attr);
@@ -2120,6 +2123,7 @@ fn parse_border_fill(
             buf.clear();
         }
     }
+    bf.center_line = CenterLine::from_hwp_attr(bf.attr);
 
     doc_info.border_fills.push(bf);
     Ok(())
@@ -2739,10 +2743,6 @@ fn parse_slash_shape_code(attr: &quick_xml::events::attributes::Attribute) -> u8
         "CENTER_ABOVE" => 0b110,
         _ => 0b111,
     }
-}
-
-fn parse_center_line(attr: &quick_xml::events::attributes::Attribute) -> CenterLine {
-    CenterLine::from_hwpx(&attr_str(attr))
 }
 
 /// HWP5 BORDER_FILL attr 의 대각선 방향 비트 필드를 설정한다.
@@ -4119,9 +4119,11 @@ mod tests {
 
     #[test]
     fn test_center_line_vertical_sets_attr_and_direction() {
+        // 한컴 저장본(추진일정.hwpx)의 가로 중심선이다. Crooked=3은 십자라(대각선샘플3.hwpx)
+        // 여기에 쓰지 않는다.
         let bf = parse_single_border_fill(
             r##"<hh:borderFill id="9" centerLine="VERTICAL">
-                 <hh:slash type="NONE" Crooked="3" isCounter="0"/>
+                 <hh:slash type="NONE" Crooked="1" isCounter="0"/>
                  <hh:backSlash type="NONE" Crooked="0" isCounter="0"/>
                  <hh:diagonal type="SOLID" width="2.0 mm" color="#41C7F4"/>
                </hh:borderFill>"##,
@@ -4129,7 +4131,7 @@ mod tests {
 
         assert_eq!(bf.center_line, CenterLine::Vertical);
         assert_ne!(bf.attr & (1 << 13), 0, "centerLine != NONE → bit 13 설정");
-        assert_eq!((bf.attr >> 8) & 0x03, 3, "slash Crooked=3 보존");
+        assert_eq!((bf.attr >> 8) & 0x03, 1, "slash Crooked=1 보존");
         assert_eq!(
             bf.diagonal.diagonal_type, 1,
             "중심선도 diagonal 스타일 사용"

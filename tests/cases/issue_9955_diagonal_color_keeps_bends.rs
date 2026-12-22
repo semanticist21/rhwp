@@ -143,6 +143,6 @@ fn writing_a_centre_line_still_replaces_the_diagonal_bits() {
     let index = table_index(&doc);
     doc.set_cell_properties_native(0, 0, index, 0, r##"{"centerLine":"VERTICAL"}"##)
         .unwrap();
-    // 한글 문서의 세로 중심선 비트(`CenterLine::hwp_attr_bits`). 빗금과 뒤집힘은 지운다.
-    assert_eq!(first_cell_diagonal(&doc).0, 0x2300, "편집 직후");
+    // 한컴이 저장한 가로 중심선 비트(추진일정.hwp, 0x2300은 십자). 빗금과 뒤집힘은 지운다.
+    assert_eq!(first_cell_diagonal(&doc).0, 0x2100, "편집 직후");
 }

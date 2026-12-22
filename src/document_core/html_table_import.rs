@@ -1349,7 +1349,7 @@ impl DocumentCore {
                 bf.center_line = CenterLine::None;
             }
 
-            // 모양이 그대로인 대각선은 꺾임(빗금 8~9, 반대 빗금 10)과 뒤집힘(11, 12) 비트를
+            // 모양이 그대로인(없던 것도 포함) 대각선은 꺾임(빗금 8, 반대 빗금 9와 예전 값 10)과 뒤집힘(11, 12) 비트를
             // 지킨다. 중심선도 같은 비트를 쓰므로 앞뒤 어느 쪽에 중심선이 있으면 다시 쓴다(#9955).
             let mut kept_shape_bits = 0;
             // 중심선 필드가 비어도 원본 속성의 비트 13이 중심선이면 8~12는 중심선 비트다.
@@ -1357,11 +1357,11 @@ impl DocumentCore {
                 && CenterLine::from_hwp_attr(previous_attr) == CenterLine::None
                 && bf.center_line == CenterLine::None
             {
-                if slash_bits != 0 && slash_bits == (previous_attr >> 2) & 0x07 {
-                    kept_shape_bits |= previous_attr & ((0x03 << 8) | (1 << 11));
+                if slash_bits == (previous_attr >> 2) & 0x07 {
+                    kept_shape_bits |= previous_attr & ((1 << 8) | (1 << 11));
                 }
-                if backslash_bits != 0 && backslash_bits == (previous_attr >> 5) & 0x07 {
-                    kept_shape_bits |= previous_attr & ((1 << 10) | (1 << 12));
+                if backslash_bits == (previous_attr >> 5) & 0x07 {
+                    kept_shape_bits |= previous_attr & ((1 << 9) | (1 << 10) | (1 << 12));
                 }
             }
             bf.attr &= !((0x07 << 2)

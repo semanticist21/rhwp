@@ -761,62 +761,54 @@ pub struct BorderFill {
     pub break_cell_separate_line: bool,
 }
 
-/// 중심선 방향 (HWPX borderFill@centerLine)
+/// 중심선 방향
+///
+/// 이름은 셀 속성 JSON의 `centerLine` 값을 따르며 화면의 방향과 반대다.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub enum CenterLine {
     /// 없음
     #[default]
     None,
-    /// HWPX `VERTICAL` 값. 한컴 2024 기준으로는 셀 중앙 가로선으로 표시된다.
+    /// 셀 가운데를 가로지르는 가로선
     Vertical,
-    /// HWPX `HORIZONTAL` 값. 한컴 2024 기준으로는 셀 중앙 세로선으로 표시된다.
+    /// 셀 가운데를 내려긋는 세로선
     Horizontal,
-    /// 가로+세로 중심선
+    /// 가로선과 세로선
     Cross,
 }
 
+/// 한컴 테두리/배경 속성에서 비트 13(중심선)이 켜지면 비트 8은 가로선, 9는 세로선이다.
+/// 비트 13이 꺼졌으면 같은 비트가 ／와 ＼의 꺾은선이다.
+const CENTER_LINE_FLAG: u16 = 1 << 13;
+const CENTER_LINE_ACROSS: u16 = 1 << 8;
+const CENTER_LINE_DOWN: u16 = 1 << 9;
+
 impl CenterLine {
     pub fn from_hwp_attr(attr: u16) -> Self {
-        if attr & (1 << 13) == 0 {
+        if attr & CENTER_LINE_FLAG == 0 {
             return Self::None;
         }
-        let slash_crooked = attr & (1 << 8) != 0;
-        let backslash_crooked = attr & (1 << 10) != 0;
-        match (slash_crooked, backslash_crooked) {
+        match (attr & CENTER_LINE_ACROSS != 0, attr & CENTER_LINE_DOWN != 0) {
+            (true, true) => Self::Cross,
             (true, false) => Self::Vertical,
             (false, true) => Self::Horizontal,
-            _ => Self::Cross,
-        }
-    }
-
-    pub fn from_hwpx(value: &str) -> Self {
-        match value {
-            "VERTICAL" => Self::Vertical,
-            "HORIZONTAL" => Self::Horizontal,
-            "CROSS" => Self::Cross,
-            _ => Self::None,
+            // 예전 rhwp는 세로선을 비트 10으로 저장했다. 한컴은 중심선에 이 비트를 쓰지 않는다.
+            (false, false) if attr & (1 << 10) != 0 => Self::Horizontal,
+            (false, false) => Self::None,
         }
     }
 
     pub fn hwp_attr_bits(self) -> u16 {
         match self {
             Self::None => 0,
-            Self::Vertical => (1 << 13) | (0x03 << 8),
-            Self::Horizontal => (1 << 13) | (1 << 10),
-            Self::Cross => (1 << 13) | (0x03 << 8) | (1 << 10),
+            Self::Vertical => CENTER_LINE_FLAG | CENTER_LINE_ACROSS,
+            Self::Horizontal => CENTER_LINE_FLAG | CENTER_LINE_DOWN,
+            Self::Cross => CENTER_LINE_FLAG | CENTER_LINE_ACROSS | CENTER_LINE_DOWN,
         }
     }
 
-    pub fn hwp_binary_attr_bits(self) -> u16 {
-        match self {
-            Self::None => 0,
-            Self::Vertical => (1 << 13) | (0x03 << 8),
-            Self::Horizontal => (1 << 13) | (1 << 10),
-            Self::Cross => (1 << 13) | (0x03 << 8) | (1 << 10),
-        }
-    }
-
-    pub fn as_hwpx(self) -> &'static str {
+    /// 셀 속성 JSON의 `centerLine` 값. HWPX 파일 값이 아니다(한컴은 방향과 상관없이 `VERTICAL`을 쓴다).
+    pub fn as_json(self) -> &'static str {
         match self {
             Self::None => "NONE",
             Self::Vertical => "VERTICAL",

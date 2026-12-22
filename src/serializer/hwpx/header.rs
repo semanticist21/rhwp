@@ -495,7 +495,15 @@ where
             ("id", &xml_value(storage, id + 1)?), // HWPX 관찰: id는 1-based
             ("threeD", three_d),
             ("shadow", shadow),
-            ("centerLine", center_line_type(bf)),
+            // 한컴은 가로·세로·십자를 모두 VERTICAL로 쓰고 방향은 slash의 Crooked 두 비트로 가른다.
+            (
+                "centerLine",
+                if attr & (1 << 13) != 0 {
+                    "VERTICAL"
+                } else {
+                    "NONE"
+                },
+            ),
             ("breakCellSeparateLine", bool01(bf.break_cell_separate_line)),
         ],
         storage,
@@ -612,10 +620,6 @@ fn diagonal_shape_type(code: u8) -> &'static str {
         0b110 => "CENTER_ABOVE",
         _ => "ALL",
     }
-}
-
-fn center_line_type(bf: &BorderFill) -> &'static str {
-    effective_center_line(bf).as_hwpx()
 }
 
 fn effective_center_line(bf: &BorderFill) -> CenterLine {
@@ -2278,8 +2282,8 @@ mod tests {
             "centerLine 방향이 보존되어야 함: {xml}"
         );
         assert!(
-            xml.contains(r#"<hh:slash type="NONE" Crooked="3" isCounter="0"/>"#),
-            "VERTICAL 중심선의 HWP attr 보조 비트가 Crooked=3 으로 보존되어야 함: {xml}"
+            xml.contains(r#"<hh:slash type="NONE" Crooked="1" isCounter="0"/>"#),
+            "가로 중심선은 한컴 저장본처럼 Crooked=1이어야 함(3은 십자): {xml}"
         );
     }
 

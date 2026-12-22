@@ -1664,7 +1664,7 @@ impl DocumentCore {
                     diagonal_backslash,
                     bf.diagonal.width,
                     color_ref_to_css(bf.diagonal.color),
-                    center_line.as_hwpx(),
+                    center_line.as_json(),
                     fill_detail_json(&bf.fill),
                 )
             }
@@ -3043,7 +3043,7 @@ impl DocumentCore {
         });
         obj.insert(
             "centerLine".to_string(),
-            serde_json::Value::String(center_line.as_hwpx().to_string()),
+            serde_json::Value::String(center_line.as_json().to_string()),
         );
         serde_json::to_string(&value).unwrap_or_else(|_| json.to_string())
     }

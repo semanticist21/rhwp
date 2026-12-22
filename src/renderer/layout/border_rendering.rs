@@ -1938,9 +1938,10 @@ const DIAGONAL_CENTER: u16 = 0b010;
 ///   bit 5~7: BackSlash(`\`) 대각선 모양
 ///     3비트 중 0b010(HWPX `CENTER`)이 꼭짓점 사이 대각선이다. 꺾은선이 아니면
 ///     한컴은 2·3·6을 같은 대각선 하나로 그리고, 이 비트가 없는 1은 그리지 않는다.
-///   bit 8~9: Slash 대각선 꺾은선
-///   bit 10: BackSlash 대각선 꺾은선
-///   bit 13: 중심선
+///   bit 8: Slash 대각선 꺾은선, bit 9: BackSlash 대각선 꺾은선
+///   bit 13: 중심선(bit 8은 가로선, bit 9는 세로선이 된다)
+/// 꺾은선은 두 꼭짓점에서 60도로 가운데 높이까지 온 뒤 수평선으로 잇는다. 수평선이 놓일 너비가
+/// 없는 좁고 높은 칸은 한컴처럼 곧은 대각선으로 그린다.
 pub(crate) fn render_cell_diagonal(
     tree: &mut PageLayoutContext,
     border_style: &ResolvedBorderStyle,
@@ -1952,8 +1953,8 @@ pub(crate) fn render_cell_diagonal(
     let attr = border_style.diagonal_attr;
     let slash_bits = (attr >> 2) & 0x07;
     let backslash_bits = (attr >> 5) & 0x07;
-    let slash_crooked = (attr >> 8) & 0x03;
-    let backslash_crooked = (attr >> 10) & 0x01;
+    let slash_crooked = attr & (1 << 8) != 0;
+    let backslash_crooked = attr & (1 << 9) != 0;
     let center_line = border_style.center_line;
 
     if slash_bits == 0 && backslash_bits == 0 && center_line == CenterLine::None {
@@ -1999,43 +2000,24 @@ pub(crate) fn render_cell_diagonal(
         CenterLine::None => {}
     }
 
-    if slash_bits != 0 {
-        if slash_crooked != 0 {
-            let p1 = (x1, y2);
-            let p2 = (cell_x + cell_w * 0.4, cy);
-            let p3 = (cell_x + cell_w * 0.6, cy);
-            let p4 = (x2, y1);
+    // 가운데 높이에서 꺾이는 자리까지의 가로 거리: (높이 / 2) / tan 60°
+    let knee = cell_h / 2.0 / 3f64.sqrt();
+    let bends = knee * 2.0 < cell_w;
+    for (bits, crooked, from_y, to_y) in [
+        (slash_bits, slash_crooked, y2, y1),
+        (backslash_bits, backslash_crooked, y1, y2),
+    ] {
+        if bits != 0 && crooked && bends {
             nodes.extend(create_crooked_diagonal_line_nodes(
                 tree,
                 line_type,
                 color,
                 diag.width,
-                &[p1, p2, p3, p4],
+                &[(x1, from_y), (x1 + knee, cy), (x2 - knee, cy), (x2, to_y)],
             ));
-        } else if slash_bits & DIAGONAL_CENTER != 0 {
+        } else if bits & DIAGONAL_CENTER != 0 {
             nodes.extend(create_diagonal_line_nodes(
-                tree, line_type, color, diag.width, x1, y2, x2, y1,
-            ));
-        }
-    }
-
-    if backslash_bits != 0 {
-        let use_crooked = backslash_crooked != 0 || (slash_bits == 0 && slash_crooked != 0);
-        if use_crooked {
-            let p1 = (x1, y1);
-            let p2 = (cell_x + cell_w * 0.4, cy);
-            let p3 = (cell_x + cell_w * 0.6, cy);
-            let p4 = (x2, y2);
-            nodes.extend(create_crooked_diagonal_line_nodes(
-                tree,
-                line_type,
-                color,
-                diag.width,
-                &[p1, p2, p3, p4],
-            ));
-        } else if backslash_bits & DIAGONAL_CENTER != 0 {
-            nodes.extend(create_diagonal_line_nodes(
-                tree, line_type, color, diag.width, x1, y1, x2, y2,
+                tree, line_type, color, diag.width, x1, from_y, x2, to_y,
             ));
         }
     }
@@ -2269,20 +2251,22 @@ mod tests {
         );
 
         assert_eq!(nodes.len(), 3);
+        // 한컴은 꼭짓점에서 60도로 가운데 높이까지 온다: 20 / tan 60°
+        let knee = 20.0 / 3f64.sqrt();
         let first = line_node(&nodes[0]);
         let middle = line_node(&nodes[1]);
         let last = line_node(&nodes[2]);
         assert_eq!(
             (first.x1, first.y1, first.x2, first.y2),
-            (10.0, 20.0, 50.0, 40.0)
+            (10.0, 20.0, 10.0 + knee, 40.0)
         );
         assert_eq!(
             (middle.x1, middle.y1, middle.x2, middle.y2),
-            (50.0, 40.0, 70.0, 40.0)
+            (10.0 + knee, 40.0, 110.0 - knee, 40.0)
         );
         assert_eq!(
             (last.x1, last.y1, last.x2, last.y2),
-            (70.0, 40.0, 110.0, 60.0)
+            (110.0 - knee, 40.0, 110.0, 60.0)
         );
     }
 

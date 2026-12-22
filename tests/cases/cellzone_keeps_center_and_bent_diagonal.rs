@@ -75,7 +75,7 @@ fn fill_change(id: u16) -> String {
 
 #[test]
 fn zone_fill_change_keeps_bent_diagonal_bits() {
-    // 비트 8~9: ／ 꺾은선, 11: ／ 180도 돌림, 10: ＼ 꺾은선.
+    // 비트 9: ＼ 꺾은선, 11: ／ 180도 돌림, 10: 예전 rhwp의 ＼ 꺾은선.
     let bent = (2 << 8) | (1 << 11) | (1 << 10);
     let (mut doc, ppi, ci, id) = zone_doc(|bf| bf.attr |= bent);
     doc.set_cell_zone_properties(0, ppi, ci, 0, 0, 1, 1, &fill_change(id))
