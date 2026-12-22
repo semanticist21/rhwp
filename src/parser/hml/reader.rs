@@ -301,7 +301,8 @@ struct ReadState<'a> {
     max_resource_id: usize,
     /// [#5848] 내부 DTD 가 선언한 엔티티. **리터럴 값만** 담는다 —
     /// 값에 `&` 가 있으면(중첩 참조) 아예 싣지 않으므로 재귀 확장이 성립하지 않는다.
-    doctype_entities: std::collections::HashMap<String, String>,
+    /// 받지 않은 선언은 `None`이다.
+    doctype_entities: std::collections::HashMap<String, Option<String>>,
 }
 
 impl<'a> ReadState<'a> {
@@ -1771,6 +1772,11 @@ impl<'a> ReadState<'a> {
         Ok(())
     }
 
+    /// 그림 원문(Base64)은 글이 아니라 파일 전체 상한만 받는다.
+    fn in_bin_data(&self) -> bool {
+        self.stack.last().map(String::as_str) == Some("BINDATA")
+    }
+
     fn append_text(&mut self, text: &str) -> Result<(), HmlError> {
         if self.pending_capture.is_some() {
             return Ok(());
@@ -2135,7 +2141,7 @@ fn append_cdata(
     text: &quick_xml::events::BytesCData<'_>,
     limits: &HmlLimits,
 ) -> Result<(), HmlError> {
-    if text.len() > limits.max_text_node_bytes {
+    if text.len() > limits.max_text_node_bytes && !state.in_bin_data() {
         return Err(HmlError::LimitExceeded("text node size".to_string()));
     }
     state.append_text(text.as_ref())
@@ -2153,7 +2159,7 @@ fn append_decoded_text(
     text: &quick_xml::events::BytesText<'_>,
     limits: &HmlLimits,
 ) -> Result<(), HmlError> {
-    if text.len() > limits.max_text_node_bytes {
+    if text.len() > limits.max_text_node_bytes && !state.in_bin_data() {
         return Err(HmlError::LimitExceeded("text node size".to_string()));
     }
     state.append_text(text.as_ref())
@@ -2217,7 +2223,7 @@ fn collect_doctype_entities(
         rest = &rest[decl_end + 1..];
 
         let decl = decl.trim();
-        if decl.starts_with('%') || decl.contains("SYSTEM") || decl.contains("PUBLIC") {
+        if decl.starts_with('%') {
             continue;
         }
         let mut parts = decl.splitn(2, char::is_whitespace);
@@ -2225,6 +2231,17 @@ fn collect_doctype_entities(
             continue;
         };
         if name.is_empty() {
+            continue;
+        }
+        if state.doctype_entities.len() >= MAX_ENTITIES {
+            break;
+        }
+        // 받지 않는 선언도 이름은 남긴다. 그 이름을 부르는 본문은 선언하지 않은 이름과 달리 거절한다.
+        state
+            .doctype_entities
+            .entry(name.to_string())
+            .or_insert(None);
+        if decl.contains("SYSTEM") || decl.contains("PUBLIC") {
             continue;
         }
         let Some(tail) = parts.next() else { continue };
@@ -2254,10 +2271,9 @@ fn collect_doctype_entities(
         let Some(resolved) = resolve_char_refs(value) else {
             continue;
         };
-        if state.doctype_entities.len() >= MAX_ENTITIES {
-            break;
-        }
-        state.doctype_entities.insert(name.to_string(), resolved);
+        state
+            .doctype_entities
+            .insert(name.to_string(), Some(resolved));
     }
     Ok(())
 }
@@ -2281,15 +2297,16 @@ fn append_reference(
         "apos" => "'",
         // [#5848] 내부 DTD 가 리터럴로 선언한 엔티티. 값에 `&` 가 없는 것만 실렸으므로
         // 여기서 한 번 붙이고 끝난다 — 재귀 확장이 일어날 수 없다.
-        other if state.doctype_entities.contains_key(other) => {
-            let text = state.doctype_entities[other].clone();
-            return state.append_text(&text);
-        }
-        _ => {
-            return Err(HmlError::InvalidXml(format!(
-                "entity &{name}; is not allowed"
-            )))
-        }
+        _ => match state.doctype_entities.get(name).cloned() {
+            Some(Some(text)) => return state.append_text(&text),
+            Some(None) => {
+                return Err(HmlError::InvalidXml(format!(
+                    "entity &{name}; is not allowed"
+                )))
+            }
+            // 선언하지 않은 이름은 풀지 않고 적힌 글자 그대로 둔다.
+            None => return state.append_text(&format!("&{name};")),
+        },
     };
     state.append_text(value)
 }

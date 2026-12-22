@@ -49,6 +49,16 @@ use super::HwpxError;
 
 /// section*.xml을 파싱하여 Section 모델로 변환한다.
 pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
+    match parse_readable_section(xml)? {
+        (_, Some(error)) => Err(error),
+        (section, None) => Ok(section),
+    }
+}
+
+/// 구역을 읽고, 도중에 읽지 못한 곳이 있으면 그 앞까지의 문단과 오류를 함께 돌려준다.
+///
+/// 그리기 글상자 구조 오류는 어디까지가 글상자인지 알 수 없어 종전대로 문서를 열지 않는다.
+pub(super) fn parse_readable_section(xml: &str) -> Result<(Section, Option<HwpxError>), HwpxError> {
     // A section fragment without secPr opens at Hancom's default A4 page
     // geometry. Explicit section attributes continue to replace the fallback.
     let mut section = Section {
@@ -67,6 +77,7 @@ pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
     // 구역 없음)이나 다음 구역에 값이 새지 않게 한다.
     let sized = section_xml_has_sized_lineseg(xml);
     let _lineseg_scope = SectionLinesegScope::enter(sized);
+    let mut unread = None;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -76,7 +87,14 @@ pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
                 match local {
                     b"p" => {
                         // 최상위 문단
-                        let (para, sec_def_opt) = parse_paragraph(e, &mut reader)?;
+                        let (para, sec_def_opt) = match parse_paragraph(e, &mut reader) {
+                            Ok(parsed) => parsed,
+                            Err(error @ HwpxError::DrawingTextStructure(_)) => return Err(error),
+                            Err(error) => {
+                                unread = Some(error);
+                                break;
+                            }
+                        };
                         // 구역 정의는 첫 secPr 이다. 한 파일에 secPr 이 여럿이면 한컴은 그 자리마다
                         // 구역을 나누고 첫 구역에 첫 secPr 을 쓴다. 뒤 것은 각 문단의 구역 정의
                         // 컨트롤로 남는다. 마지막 것으로 덮으면 HWP 저장본의 첫 구역 여백이
@@ -91,7 +109,10 @@ pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
                 }
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(HwpxError::XmlError(format!("section: {}", e))),
+            Err(e) => {
+                unread = Some(HwpxError::XmlError(format!("section: {}", e)));
+                break;
+            }
             _ => {}
         }
         buf.clear();
@@ -100,7 +121,7 @@ pub fn parse_hwpx_section(xml: &str) -> Result<Section, HwpxError> {
     link_orphan_field_ends_recursive(&mut section.paragraphs);
     inherit_section_endnote_user_symbol(&mut section)?;
 
-    Ok(section)
+    Ok((section, unread))
 }
 
 /// 미주의 자동 번호에 사용자 문자가 비어 있으면 구역의 사용자 기호를 잇는다.
@@ -2570,7 +2591,7 @@ fn decode_track_part(
 ) -> Result<crate::model::track_change::TrackedItem, HwpxError> {
     use crate::model::track_change::TrackedItem;
     let bad = || HwpxError::XmlError(format!("tracking sentinel: {body}"));
-    let (tag, rest) = body.split_at(1);
+    let (tag, rest) = body.split_at_checked(1).ok_or_else(bad)?;
     Ok(match tag {
         "B" | "E" => {
             let mut f = rest.split(':').map(|v| v.parse::<u32>().map_err(|_| bad()));

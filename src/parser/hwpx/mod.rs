@@ -635,11 +635,8 @@ fn attach_hwpx_master_page(
 ) -> Result<bool, HwpxError> {
     match reader.read_file(master_page_href) {
         Ok(master_page_xml) => {
-            let xml = visibility.normalize_references(canonicalize_bin_item_refs(
-                &master_page_xml,
-                bin_data_items,
-            ))?;
-            let projected = visibility.project(&xml)?;
+            let (xml, projected) =
+                visibility.apply(canonicalize_bin_item_refs(&master_page_xml, bin_data_items));
             match section::parse_hwpx_master_page(projected.as_deref().unwrap_or(&xml)) {
                 Ok(master_page) => {
                     section.section_def.master_pages.push(master_page);
@@ -782,7 +779,26 @@ fn parse_hwpx_package(
         "Contents/content.hpf".to_string(),
         content_xml.clone().into_bytes(),
     ));
-    let package_info = content::parse_content_hpf(&content_xml)?;
+    let mut package_info = content::parse_content_hpf(&content_xml)?;
+    if package_info.section_files.is_empty() {
+        // 선언에서 구역을 찾지 못해도 본문 파일이 있으면 번호 순서로 연다. 빈 문서로 열면
+        // 사용자는 내용이 사라진 줄 안다.
+        let mut files: Vec<(u32, String)> = reader
+            .file_names()
+            .into_iter()
+            .filter_map(|name| {
+                let lower = name.to_ascii_lowercase().replace('\\', "/");
+                let number = lower
+                    .strip_prefix("contents/section")?
+                    .strip_suffix(".xml")?
+                    .parse()
+                    .ok()?;
+                Some((number, name))
+            })
+            .collect();
+        files.sort();
+        package_info.section_files = files.into_iter().map(|(_, name)| name).collect();
+    }
 
     // 2-1. rhwp 원본 마커만 있고 정수 alpha 표지가 없으면 예전 rhwp 저장본이다 — 그 시절
     // 저장기는 채우기 alpha 를 0.0~1.0 비율로 썼다(완전 투명 = `1`). header 의 borderFill 과
@@ -971,21 +987,30 @@ fn parse_hwpx_package(
         })
         .flatten();
     let mut sections = Vec::new();
+    let mut unread = None;
     for (section_idx, section_href) in package_info
         .section_files
         .iter()
         .take(loaded_section_count)
         .enumerate()
     {
-        let section_xml = reader.read_file(section_href)?;
+        let section_xml = match reader.read_file(section_href) {
+            Ok(xml) => xml,
+            Err(e @ HwpxError::XmlReadBudgetExceeded { .. }) => return Err(e),
+            Err(e) => {
+                super::partial_read::mark(format_args!("{section_href}: {e}"));
+                sections.push(Section::default());
+                unread.get_or_insert(e);
+                continue;
+            }
+        };
         let stored_xml_digest = hwp3_page_ownership
             .as_ref()
             .map(|_| crate::model::hwp3_page_ownership::digest(section_xml.as_bytes()));
-        let section_xml = tracking_visibility.normalize_references(canonicalize_bin_item_refs(
+        let (section_xml, projected_xml) = tracking_visibility.apply(canonicalize_bin_item_refs(
             &section_xml,
             &package_info.bin_data_items,
-        ))?;
-        let projected_xml = tracking_visibility.project(&section_xml)?;
+        ));
         let can_restore_page_ownership = projected_xml.is_none();
         let section_xml = projected_xml.unwrap_or(section_xml);
         let master_page_refs = match section::collect_hwpx_section_master_page_refs(&section_xml) {
@@ -995,8 +1020,12 @@ fn parse_hwpx_package(
                 Vec::new()
             }
         };
-        match section::parse_hwpx_section(&section_xml) {
-            Ok(mut section) => {
+        match section::parse_readable_section(&section_xml) {
+            Ok((mut section, error)) => {
+                if let Some(e) = error {
+                    super::partial_read::mark(format_args!("{section_href}: {e}"));
+                    unread.get_or_insert(e);
+                }
                 if can_restore_page_ownership {
                     if let (Some(ownership), Some(xml_digest)) =
                         (&hwp3_page_ownership, &stored_xml_digest)
@@ -1056,11 +1085,13 @@ fn parse_hwpx_package(
                 }
                 sections.push(section);
             }
-            Err(e @ HwpxError::DrawingTextStructure(_)) => return Err(e),
-            Err(e) => {
-                eprintln!("경고: {} 파싱 실패: {}", section_href, e);
-                sections.push(Section::default());
-            }
+            Err(e) => return Err(e),
+        }
+    }
+    // 읽은 문단이 하나도 없으면 빈 문서로 보이지 않게 처음 오류로 끝낸다.
+    if let Some(error) = unread {
+        if sections.iter().all(|s| s.paragraphs.is_empty()) {
+            return Err(error);
         }
     }
 

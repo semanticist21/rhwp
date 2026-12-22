@@ -1,0 +1,58 @@
+//! 손상된 곳을 빼고 연 문서인지 여는 동안 기억한다.
+//!
+//! 파서 여러 층이 읽지 못한 곳을 건너뛰고 나머지를 살린다. 그 사실을 잃으면 사용자가 빠진 내용을 모른 채
+//! 원본에 덮어쓰므로, 문서를 여는 쪽이 [`Scope`]로 모아 `ParsedDocument::partially_read`에 남긴다.
+
+use std::cell::Cell;
+use std::io::Read;
+
+thread_local! {
+    static SKIPPED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 읽지 못한 내용을 건너뛰었다고 남긴다.
+pub(crate) fn mark(what: std::fmt::Arguments<'_>) {
+    eprintln!("경고: 읽을 수 있는 부분만 연다 — {what}");
+    SKIPPED.with(|skipped| skipped.set(true));
+}
+
+/// 문서 하나를 여는 범위. 끼워 넣은 문서를 열어도 바깥 문서의 표시를 지키고, 오류로 끝나도 새지 않는다.
+pub(crate) struct Scope(bool);
+
+impl Scope {
+    pub(crate) fn enter() -> Self {
+        Self(SKIPPED.with(|skipped| skipped.replace(false)))
+    }
+
+    pub(crate) fn partially_read(&self) -> bool {
+        SKIPPED.with(Cell::get)
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        SKIPPED.with(|skipped| skipped.set(self.0));
+    }
+}
+
+/// 압축 데이터가 도중에 깨졌을 때 그 앞까지 푼 바이트. `max_bytes`를 넘으면 `None`이다.
+///
+/// 압축 풀기는 오류가 난 호출의 출력을 버리므로 작은 조각으로 읽어 잃는 양을 줄인다.
+pub(crate) fn readable_prefix(mut reader: impl Read, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut output = Vec::new();
+    let mut chunk = [0u8; 64];
+    while let Ok(count @ 1..) = reader.read(&mut chunk) {
+        output.extend_from_slice(&chunk[..count]);
+        if output.len() > max_bytes {
+            return None;
+        }
+    }
+    Some(output)
+}
+
+/// 깨진 raw deflate·zlib 데이터에서 더 많이 푼 쪽. 한 바이트도 풀지 못하면 `None`이다.
+pub(crate) fn inflate_prefix(data: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    let raw = readable_prefix(flate2::read::DeflateDecoder::new(data), max_bytes)?;
+    let zlib = readable_prefix(flate2::read::ZlibDecoder::new(data), max_bytes)?;
+    Some(if zlib.len() > raw.len() { zlib } else { raw }).filter(|output| !output.is_empty())
+}

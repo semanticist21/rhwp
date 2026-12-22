@@ -35,6 +35,7 @@ pub mod hwp_summary;
 pub mod hwpx;
 pub mod ingest;
 pub mod ole_container;
+pub(crate) mod partial_read;
 #[cfg(feature = "pdf-import")]
 pub mod pdf;
 pub mod record;
@@ -387,6 +388,40 @@ fn validate_password_encryption(
     Ok(())
 }
 
+/// 레코드 하나가 스트림 끝을 넘으면 그 앞의 온전한 레코드만 남긴다.
+fn readable_records(mut data: Vec<u8>) -> Vec<u8> {
+    if let Some(len) = record::Record::readable_len(&data) {
+        partial_read::mark(format_args!("레코드가 잘린 스트림"));
+        data.truncate(len);
+    }
+    data
+}
+
+/// 구역 하나를 읽지 못하면 비워 두고 나머지 구역을 연다. 읽은 구역이 하나도 없으면 빈 문서로 보이지
+/// 않게 처음 오류로 끝낸다.
+#[derive(Default)]
+struct UnreadSections(Option<ParseError>);
+
+impl UnreadSections {
+    fn skip(
+        &mut self,
+        index: u32,
+        error: ParseError,
+        sections: &mut Vec<crate::model::document::Section>,
+    ) {
+        partial_read::mark(format_args!("Section{index}: {error}"));
+        sections.push(crate::model::document::Section::default());
+        self.0.get_or_insert(error);
+    }
+
+    fn finish(self, sections: &[crate::model::document::Section]) -> Result<(), ParseError> {
+        match self.0 {
+            Some(error) if sections.iter().all(|s| s.paragraphs.is_empty()) => Err(error),
+            _ => Ok(()),
+        }
+    }
+}
+
 struct OpenedDocInfo {
     info: crate::model::document::DocInfo,
     properties: crate::model::document::DocProperties,
@@ -402,12 +437,18 @@ fn open_doc_info(
     password: Option<&[u8]>,
     file_header: &header::FileHeader,
     budget: &mut Hwp5DocumentOpenDecompressionBudget,
+    salvage: bool,
 ) -> Result<OpenedDocInfo, ParseError> {
     let compressed = file_header.flags.compressed;
     let limit = budget.stream_limit();
     let Some(password) = password else {
-        let data = cfb_reader::decode_stream_limited(raw, compressed, limit)
-            .map_err(ParseError::CfbError)?;
+        let decode = if salvage {
+            cfb_reader::decode_readable_stream_limited
+        } else {
+            cfb_reader::decode_stream_limited
+        };
+        let data = decode(raw, compressed, limit).map_err(ParseError::CfbError)?;
+        let data = readable_records(data);
         budget.consume(data.len()).map_err(ParseError::CfbError)?;
         let (info, properties) =
             doc_info::parse_doc_info(&data).map_err(ParseError::DocInfoError)?;
@@ -474,7 +515,27 @@ fn parse_hwp_inner_with_limits(
 ) -> Result<Document, ParseError> {
     // 1. CFB 컨테이너 열기 (strict → lenient 폴백)
     let mut document = match cfb_reader::CfbReader::open(data) {
-        Ok(cfb) => parse_hwp_with_cfb(cfb, data, password, limits),
+        Ok(cfb) => parse_hwp_with_cfb(cfb, data, password, limits).or_else(|error| {
+            // 컨테이너는 열려도 스트림 하나가 끊기거나 압축이 깨질 수 있다. 그 스트림의 읽히는 부분과
+            // 나머지 구역은 연다. 상한 초과와 암호 오류는 손상이 아니다.
+            if !matches!(
+                error,
+                ParseError::CfbError(
+                    cfb_reader::CfbError::StreamError(_)
+                        | cfb_reader::CfbError::StreamNotFound(_)
+                        | cfb_reader::CfbError::DecompressError(_)
+                )
+            ) {
+                return Err(error);
+            }
+            let Ok(lenient) = cfb_reader::LenientCfbReader::open(data) else {
+                return Err(error);
+            };
+            let document =
+                parse_hwp_with_lenient(lenient, data, password, limits).map_err(|_| error)?;
+            partial_read::mark(format_args!("HWP 스트림 손상"));
+            Ok(document)
+        }),
         Err(strict_err) => {
             eprintln!(
                 "표준 CFB 파서 실패: {}, lenient 파서로 재시도...",
@@ -522,6 +583,7 @@ fn parse_hwp_with_cfb(
         password.filter(|_| encrypted),
         &file_header,
         &mut decompression_budget,
+        false,
     )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
     if let Ok(bytes) = cfb.read_stream_raw_limited(
@@ -1086,7 +1148,11 @@ fn parse_visible_section(
     producer: ShadowMarginProducer,
     shadow_sections: &mut shadow_margins::Sections,
 ) -> Result<crate::model::document::Section, body_text::BodyTextError> {
-    let projected = tracked_viewtext::project_capturing(data, doc_info)?;
+    // 변경 추적 기록이 어긋나면 숨긴 내용까지 보이는 원문으로 연다. 본문은 잃지 않는다.
+    let projected = tracked_viewtext::project_capturing(data, doc_info).unwrap_or_else(|error| {
+        eprintln!("경고: 변경 추적을 적용하지 못해 원문으로 연다: {error}");
+        None
+    });
     let native_hancom = producer == ShadowMarginProducer::Hancom;
     let section_key = (native_hancom || !shadow_sections.is_empty()).then(|| {
         (
@@ -1133,6 +1199,7 @@ fn parse_sections_strict(
     let distribution = file_header.flags.distribution;
     let encrypted = file_header.flags.encrypted;
     let mut sections = Vec::new();
+    let mut unread = UnreadSections::default();
     let keep_hwpx_lines = !rhwp_line_seg_sections.is_empty()
         && cfb
             .read_stream_raw_limited(
@@ -1200,6 +1267,11 @@ fn parse_sections_strict(
         decompression_budget
             .consume(section_data.len())
             .map_err(ParseError::CfbError)?;
+        let section_data = if encrypted {
+            section_data
+        } else {
+            readable_records(section_data)
+        };
 
         let rhwp_section = rhwp_line_seg_sections
             .contains(&crate::model::line_seg_tags::section_digest(&section_data));
@@ -1228,19 +1300,14 @@ fn parse_sections_strict(
                 }
                 sections.push(section);
             }
-            Err(
-                e @ (body_text::BodyTextError::DrawingTextStructure(_)
-                | body_text::BodyTextError::ChangeTrackingStructure(_)),
-            ) => {
+            Err(e @ body_text::BodyTextError::DrawingTextStructure(_)) => {
                 return Err(ParseError::BodyTextError(e));
             }
-            Err(e) => {
-                // 개별 섹션 파싱 실패 시 빈 섹션으로 대체 (전체 실패 방지)
-                eprintln!("경고: Section{} 파싱 실패: {}", i, e);
-                sections.push(crate::model::document::Section::default());
-            }
+            Err(e) => unread.skip(i, ParseError::BodyTextError(e), &mut sections),
         }
     }
+
+    unread.finish(&sections)?;
 
     // [#6868 잔여] 구역 경계를 넘는 누름틀의 종료 마커를 잇는다 — 구역 하나를 파싱하는
     // 동안에는 앞 구역에서 열린 필드를 볼 수 없다.
@@ -1281,6 +1348,7 @@ fn parse_hwp_with_lenient(
         password.filter(|_| encrypted),
         &file_header,
         &mut decompression_budget,
+        true,
     )?;
     doc_info::apply_v5024_strike_bits(&mut doc_info.char_shapes, &file_header.version);
     if let Ok(bytes) = lenient.read_stream_raw_limited(
@@ -1294,6 +1362,7 @@ fn parse_hwp_with_lenient(
     // BodyText 섹션별 파싱
     let section_count = lenient.section_count();
     let mut sections = Vec::new();
+    let mut unread = UnreadSections::default();
     let mut shadow_sections = lenient
         .read_stream_raw_limited(shadow_margins::STREAM, shadow_margins::MAX_BYTES)
         .map(|bytes| shadow_margins::decode(&bytes))
@@ -1346,17 +1415,36 @@ fn parse_hwp_with_lenient(
                     decoded
                 }
                 None => {
-                    let raw = lenient
+                    let body = lenient
                         .read_body_text_section_raw_limited(i, section_raw_limit)
-                        .map_err(ParseError::CfbError)?;
-                    cfb_reader::decode_stream_limited(raw, compressed, section_output_limit)
-                        .map_err(ParseError::CfbError)?
+                        .and_then(|raw| {
+                            cfb_reader::decode_readable_stream_limited(
+                                raw,
+                                compressed,
+                                section_output_limit,
+                            )
+                        });
+                    match body {
+                        Ok(data) => data,
+                        Err(error @ cfb_reader::CfbError::LimitExceeded(_)) => {
+                            return Err(ParseError::CfbError(error));
+                        }
+                        Err(error) => {
+                            unread.skip(i, ParseError::CfbError(error), &mut sections);
+                            continue;
+                        }
+                    }
                 }
             }
         };
         decompression_budget
             .consume(section_data.len())
             .map_err(ParseError::CfbError)?;
+        let section_data = if encrypted {
+            section_data
+        } else {
+            readable_records(section_data)
+        };
 
         match parse_visible_section(
             &section_data,
@@ -1376,18 +1464,14 @@ fn parse_hwp_with_lenient(
                 }
                 sections.push(section);
             }
-            Err(
-                e @ (body_text::BodyTextError::DrawingTextStructure(_)
-                | body_text::BodyTextError::ChangeTrackingStructure(_)),
-            ) => {
+            Err(e @ body_text::BodyTextError::DrawingTextStructure(_)) => {
                 return Err(ParseError::BodyTextError(e));
             }
-            Err(e) => {
-                eprintln!("경고: Section{} 파싱 실패 (lenient): {}", i, e);
-                sections.push(crate::model::document::Section::default());
-            }
+            Err(e) => unread.skip(i, ParseError::BodyTextError(e), &mut sections),
         }
     }
+
+    unread.finish(&sections)?;
 
     // [#6868 잔여] 구역 경계를 넘는 누름틀의 종료 마커 — strict 경로와 같다.
     body_text::link_orphan_field_ends_across_sections(&mut sections);
@@ -1691,6 +1775,8 @@ pub struct HmlImportMetadata {
 /// 공통 IR과 입력 포맷 전용 열기 메타데이터를 분리해 전달한다.
 pub struct ParsedDocument {
     pub document: Document,
+    /// 손상된 곳을 빼고 읽을 수 있는 부분만 열었다. 원본에 덮어쓰면 빠진 내용을 잃는다.
+    pub partially_read: bool,
     pub hml_metadata: Option<HmlImportMetadata>,
     #[cfg(feature = "pdf-import")]
     pub pdf_metadata: Option<pdf::PdfImportMetadata>,
@@ -1728,6 +1814,7 @@ pub(crate) fn parse_pdf_with_metadata_and_request(
     let result = pdf::parse_pdf_with_request_and_progress(data, options, policy, request, progress)
         .map_err(ParseError::PdfError)?;
     Ok(seal_parsed_document(ParsedDocument {
+        partially_read: false,
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1750,6 +1837,7 @@ fn parse_pdf_unsealed_with_policy(
 ) -> Result<ParsedDocument, ParseError> {
     let result = pdf::parse_pdf_with_policy(data, options, policy).map_err(ParseError::PdfError)?;
     Ok(ParsedDocument {
+        partially_read: false,
         document: result.document,
         hml_metadata: None,
         pdf_metadata: Some(result.metadata),
@@ -1832,6 +1920,17 @@ fn parse_document_inner_unsealed(
     password: Option<&[u8]>,
     recover_legacy_hwpx_alpha: bool,
 ) -> Result<ParsedDocument, ParseError> {
+    let scope = partial_read::Scope::enter();
+    let mut parsed = parse_detected_document(data, password, recover_legacy_hwpx_alpha)?;
+    parsed.partially_read = scope.partially_read();
+    Ok(parsed)
+}
+
+fn parse_detected_document(
+    data: &[u8],
+    password: Option<&[u8]>,
+    recover_legacy_hwpx_alpha: bool,
+) -> Result<ParsedDocument, ParseError> {
     let open_policy = document_open_decompression_policy();
     match detect_format(data) {
         FileFormat::Hwp => {
@@ -1855,6 +1954,7 @@ fn parse_document_inner_unsealed(
         FileFormat::Hml => {
             let result = hml::parse_hml(data).map_err(ParseError::from)?;
             Ok(ParsedDocument {
+                partially_read: false,
                 document: result.document,
                 hml_metadata: Some(HmlImportMetadata {
                     hwpml_version: result.metadata.hwpml_version,
@@ -1900,6 +2000,7 @@ fn parse_document_inner_unsealed(
 
 fn without_hml_metadata(document: Document) -> ParsedDocument {
     ParsedDocument {
+        partially_read: false,
         document,
         hml_metadata: None,
         #[cfg(feature = "pdf-import")]

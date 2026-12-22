@@ -25,13 +25,19 @@ const DOCUMENT_HEADER_PATH: &str = "Contents/header.xml";
 /// HWPX로 확정하기 전의 형식 경계이며, 실제 XML·암호 검증은 기존 parser가 소유한다.
 pub(crate) fn has_required_package_entries(data: &[u8]) -> bool {
     let cursor = Cursor::new(data);
-    let Ok(mut archive) = ZipArchive::new(cursor) else {
+    let Ok(archive) = ZipArchive::new(cursor) else {
         return false;
     };
 
-    let has_content_manifest = archive.by_name(CONTENT_MANIFEST_PATH).is_ok();
-    let has_document_header = archive.by_name(DOCUMENT_HEADER_PATH).is_ok();
-    has_content_manifest && has_document_header
+    [CONTENT_MANIFEST_PATH, DOCUMENT_HEADER_PATH]
+        .iter()
+        .all(|path| {
+            archive.index_for_name(path).is_some()
+                || archive
+                    .file_names()
+                    .flatten()
+                    .any(|name| same_entry_path(&name, path))
+        })
 }
 
 /// XML 엔트리(section, header, content.hpf 등) 엔트리당 압축 해제 상한.
@@ -135,6 +141,63 @@ fn read_limited_reserved<R: Read>(
     Ok(result)
 }
 
+/// 참조가 아닌 `&`(`R&D`)를 `&amp;`로 바꾼다. 외부 생성기가 글을 이스케이프하지 않고 쓰면 XML 파서가
+/// 그 자리에서 멈춰 뒤 본문을 잃는다. CDATA와 주석의 `&`는 글자 그대로라 두고, 바꿀 것이 없으면 원문이다.
+fn escape_bare_ampersands(xml: String) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut at = 0;
+    while let Some(found) = xml[at..].find('&').map(|i| at + i) {
+        // 앞쪽 CDATA·주석 안이면 그 끝으로 건너뛴다.
+        let skipped = [("<![CDATA[", "]]>"), ("<!--", "-->")]
+            .iter()
+            .filter_map(|(open, close)| {
+                let start = xml[at..found].rfind(open)? + at;
+                let end = xml[start..].find(close)? + start + close.len();
+                (end > found).then_some(end)
+            })
+            .max();
+        if let Some(end) = skipped {
+            at = end;
+            continue;
+        }
+        at = found + 1;
+        let reference = xml.as_bytes()[at..]
+            .iter()
+            .take(33)
+            .position(|&byte| byte == b';')
+            .is_some_and(|len| {
+                let name = &xml[at..at + len];
+                let name = name.strip_prefix('#').unwrap_or(name);
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+            });
+        if !reference {
+            out.push_str(&xml[copied..at]);
+            out.push_str("amp;");
+            copied = at;
+        }
+    }
+    if copied == 0 {
+        return xml;
+    }
+    out.push_str(&xml[copied..]);
+    out
+}
+
+/// 두 엔트리 경로가 구분자·대소문자·앞 `/`·`./` 표기만 다른가.
+fn same_entry_path(name: &str, path: &str) -> bool {
+    let normal = |path: &str| {
+        let path = path.replace('\\', "/").to_ascii_lowercase();
+        path.trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    normal(name) == normal(path)
+}
+
 /// HWPX ZIP 컨테이너 리더
 pub struct HwpxReader {
     archive: ZipArchive<Cursor<Vec<u8>>>,
@@ -204,14 +267,16 @@ impl HwpxReader {
     pub fn read_file(&mut self, path: &str) -> Result<String, HwpxError> {
         let bytes = self.read_xml_bytes_limited(path, MAX_XML_SIZE)?;
         match String::from_utf8(bytes) {
-            Ok(s) => Ok(s),
+            Ok(s) => Ok(escape_bare_ampersands(s)),
             Err(e) => {
                 eprintln!(
                     "경고: {} UTF-8 손상({}) — 관용(lossy) 디코딩 적용 (U+FFFD 치환)",
                     path,
                     e.utf8_error()
                 );
-                Ok(String::from_utf8_lossy(e.as_bytes()).into_owned())
+                Ok(escape_bare_ampersands(
+                    String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                ))
             }
         }
     }
@@ -332,6 +397,11 @@ impl HwpxReader {
         self.archive
             .index_for_name(path)
             .or_else(|| self.file_names.iter().position(|name| name == path))
+            .or_else(|| {
+                self.file_names
+                    .iter()
+                    .position(|name| same_entry_path(name, path))
+            })
             .ok_or_else(|| HwpxError::MissingFile(path.into()))
     }
 

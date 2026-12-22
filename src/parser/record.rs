@@ -30,6 +30,30 @@ impl Record {
         tags::tag_name(self.tag_id)
     }
 
+    /// 마지막 온전한 레코드의 끝. [`Self::read_all`]이 레코드 크기 때문에 실패하는 스트림에서만 `Some`이고,
+    /// 앞쪽에 온전한 레코드가 없으면 살릴 것이 없어 `None`이다.
+    pub(crate) fn readable_len(data: &[u8]) -> Option<usize> {
+        let word = |at: usize| {
+            data.get(at..at + 4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+        };
+        let mut start = 0;
+        while let Some(header) = word(start) {
+            let (size, body) = match header >> 20 {
+                0xFFF => (word(start + 4), start + 8),
+                size => (Some(size), start + 4),
+            };
+            let end = size
+                .and_then(|size| body.checked_add(size as usize))
+                .filter(|end| *end <= data.len());
+            let Some(end) = end else {
+                return (start > 0 && Self::read_all(data).is_err()).then_some(start);
+            };
+            start = end;
+        }
+        None
+    }
+
     /// 바이트 스트림에서 모든 레코드를 파싱
     pub fn read_all(data: &[u8]) -> Result<Vec<Record>, RecordError> {
         let mut cursor = Cursor::new(data);

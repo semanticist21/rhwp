@@ -345,6 +345,7 @@ impl DocumentCore {
         let storage_error = |error| HwpError::InvalidFile(format!("PDF 오류: {error}"));
         storage.bytes(0).map_err(storage_error)?;
         let mut document = parsed.document;
+        let partially_read = parsed.partially_read;
         let hml_metadata = parsed.hml_metadata;
         #[cfg(feature = "pdf-import")]
         let pdf_metadata = parsed.pdf_metadata;
@@ -621,6 +622,7 @@ impl DocumentCore {
             exited_field: None,
             para_offset: Vec::new(),
             source_format,
+            partially_read,
             hml_metadata,
             #[cfg(feature = "pdf-import")]
             pdf_metadata,
@@ -3280,6 +3282,7 @@ impl DocumentCore {
         self.group_snapshot = None;
         self.next_snapshot_id = 0;
         self.source_format = crate::parser::FileFormat::Hwp;
+        self.partially_read = false;
         self.hml_metadata = None;
         #[cfg(feature = "pdf-import")]
         {
