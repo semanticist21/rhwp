@@ -170,6 +170,67 @@ fn point_bookmark_stays_in_the_imported_footer() {
 }
 
 #[test]
+fn bookmark_in_a_table_cell_is_refused_as_a_bookmark_in_both_formats() {
+    let mut source = blank("앞");
+    source.split_paragraph_native(0, 0, 1, None).unwrap();
+    source.create_table_native(0, 1, 0, 1, 2).unwrap();
+    let body = &source.document().sections[0].paragraphs;
+    let (para, control) = body
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| {
+            let control = p
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))?;
+            Some((i, control))
+        })
+        .unwrap();
+    let place = serde_json::from_value(serde_json::json!({
+        "section": 0, "para": para, "cellPath": [[control, 1, 0]]
+    }))
+    .unwrap();
+    source.add_bookmark_at_native(&place, 0, "칸표").unwrap();
+    let request = ImportParagraphBlockRequest {
+        source_start: para,
+        source_end: para + 1,
+        ..request()
+    };
+    let target = blank("문서");
+    let refusal = |source: &DocumentCore| {
+        target
+            .inspect_paragraph_block_import_native(source.document(), &request)
+            .unwrap_err()
+            .to_string()
+    };
+    // HWP는 책갈피 이름을 CTRL_DATA에도 담는다. 이름뿐이면 HWPX와 같이 책갈피로 알린다.
+    let hwpx = DocumentCore::from_bytes(&source.export_hwpx_native().unwrap()).unwrap();
+    let mut hwp = DocumentCore::from_bytes(&source.export_hwp_native().unwrap()).unwrap();
+    for source in [&hwpx, &hwp] {
+        let error = refusal(source);
+        assert!(error.ends_with(": Bookmark"), "{error}");
+    }
+    // 이름 말고 다른 데이터가 붙었거나 책갈피가 아닌 것의 데이터는 해석하지 못한 데이터로 알린다.
+    let mut table = |change: &dyn Fn(&mut rhwp::model::paragraph::Paragraph)| {
+        change(&mut hwp.document_mut().sections[0].paragraphs[para]);
+        refusal(&hwp)
+    };
+    let error = table(&|p| {
+        let Control::Table(table) = &mut p.controls[control] else {
+            unreachable!()
+        };
+        let records = &mut table.cells[1].paragraphs[0].ctrl_data_records;
+        records[0].as_mut().unwrap().push(0);
+    });
+    assert!(error.contains("uninterpreted CTRL_DATA payload"), "{error}");
+    let error = table(&|p| {
+        p.ctrl_data_records.resize(p.controls.len(), None);
+        p.ctrl_data_records[control] = Some(vec![0x1b, 2, 0, 0, 0, 0]);
+    });
+    assert!(error.contains("uninterpreted CTRL_DATA payload"), "{error}");
+}
+
+#[test]
 fn a_footer_after_a_page_break_is_not_active_before_it() {
     let source = source_with_codes();
     let mut doc = blank("첫쪽");
