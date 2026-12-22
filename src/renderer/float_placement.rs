@@ -1302,6 +1302,17 @@ pub(crate) fn shape_band_height_hu(shape: &crate::model::shape::ShapeObject) -> 
     crate::renderer::composer::with_vertical_caption_hu(shape, height)
 }
 
+/// 칸에 머무는 자리차지 도형의 위·아래 캡션 높이(HWPUNIT). 한컴 12.30은 이만큼도 행을 키운다.
+/// 그림 캡션은 그림 띠(`paragraph_picture_band`)가 센다.
+pub(crate) fn cell_band_caption_hu(control: &Control) -> i32 {
+    match control {
+        Control::Shape(shape) if shape_takes_place(shape) && !leaves_cell_frame(shape.common()) => {
+            crate::renderer::composer::with_vertical_caption_hu(shape, 0)
+        }
+        _ => 0,
+    }
+}
+
 /// 제어 문자가 든 줄을 따라가는 캡션 없는 문단 기준 도형. 한컴 12.30은 어울림·글 앞 도형도
 /// 자리차지 도형처럼 그 줄에 놓는다(다섯째 줄에 걸린 도형의 위끝 = 다섯째 줄 위끝).
 pub(crate) fn shape_rides_anchor_line(shape: &crate::model::shape::ShapeObject) -> bool {

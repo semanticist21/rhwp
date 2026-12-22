@@ -125,7 +125,8 @@ pub(super) fn frame(
                 })?
                 .checked_add(i32::from(common.margin.top) + i32::from(common.margin.bottom))?;
             bottoms.push(bottom);
-            // 아래 캡션은 글을 밀지 않지만 칸 내용에는 든다(`caption_extra`와 같은 규칙).
+            // 캡션은 글을 밀지 않지만 칸 내용에는 든다. 그림은 아래 캡션만(`caption_extra`와 같은 규칙), 도형은
+            // 위 캡션만큼도 내려가므로 위·아래 캡션을 모두 센다. 줄을 미는 도형의 바닥에는 이미 들어 있다.
             let bottom = match control {
                 Control::Picture(picture)
                     if picture.caption.as_ref().is_some_and(|caption| {
@@ -139,6 +140,9 @@ pub(super) fn frame(
                     )
                     .round() as i32
                 }
+                Control::Shape(shape) if !splits => bottom.checked_add(
+                    crate::renderer::composer::with_vertical_caption_hu(shape, 0),
+                )?,
                 _ => bottom,
             };
             content_end = content_end.max(bottom);
