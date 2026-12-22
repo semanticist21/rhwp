@@ -1150,6 +1150,18 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/text_editing.rs",
+        "insert_text_before_control_by_path_native",
+        Exempt::DelegatesTo("insert_text_in_cell_slot"),
+        "조판 부호의 글자 자리만 찾고 삽입·무효화는 공통 셀 삽입이 한다.",
+    ),
+    (
+        "commands/text_editing.rs",
+        "insert_text_in_cell_by_path_at",
+        Exempt::DelegatesTo("insert_text_in_cell_slot"),
+        "개체 뒤 여부만 넘기고 삽입·무효화는 공통 셀 삽입이 한다.",
+    ),
+    (
+        "commands/text_editing.rs",
         "replace_body_text_local_native",
         Exempt::DelegatesTo("replace_body_text_local"),
         "본문 치환과 구역 raw_stream 무효화는 replace_body_text_local이 수행하고, 이 함수는 편집 결과를 JSON으로 반환한다.",

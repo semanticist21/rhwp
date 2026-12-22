@@ -9137,11 +9137,55 @@ impl DocumentCore {
         text: &str,
         after_inline_control: bool,
     ) -> Result<String, HwpError> {
+        self.insert_text_in_cell_slot(
+            section_idx,
+            parent_para_idx,
+            path,
+            char_offset,
+            text,
+            (after_inline_control, None),
+        )
+    }
+
+    /// `insert_text_before_control_native`의 표 칸·글상자 판.
+    pub fn insert_text_before_control_by_path_native(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        control_idx: usize,
+        text: &str,
+    ) -> Result<String, HwpError> {
+        let offset = self
+            .resolve_paragraph_by_path(section_idx, parent_para_idx, path)?
+            .control_edit_positions()
+            .get(control_idx)
+            .copied()
+            .ok_or_else(|| HwpError::RenderError("글을 넣을 조판 부호를 찾지 못했습니다".into()))?;
+        self.insert_text_in_cell_slot(
+            section_idx,
+            parent_para_idx,
+            path,
+            offset,
+            text,
+            (false, Some(control_idx)),
+        )
+    }
+
+    fn insert_text_in_cell_slot(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        char_offset: usize,
+        text: &str,
+        (after_inline_control, before_control): (bool, Option<usize>),
+    ) -> Result<String, HwpError> {
         let normalized = normalize_text_newlines(text);
         let text = normalized.as_ref();
         // 깊이 1 표는 일반 셀 삽입 경로가 셀 폭 리플로우와 vpos 재계산을 이미 담당한다.
         // IME가 cellPath를 항상 전달하더라도 같은 편집 계약을 사용해야 한다.
-        if path.len() == 1 {
+        if path.len() == 1 && before_control.is_none() {
             let (control_idx, cell_idx, cell_para_idx) = path[0];
             // 본문 각주·미주 단계는 주석 문단 입력으로 넣는다(다른 by-path API처럼 주석 문단을 짚는다).
             let note = self
@@ -9189,16 +9233,21 @@ impl DocumentCore {
         let exited = self.exited_field_control(section_idx, parent_para_idx, Some(path));
         let before_floats = self.paste_before_object;
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
-        replace_paragraph_text(
-            cell_para,
-            char_offset,
-            0,
-            text,
-            active,
-            exited,
-            after_inline_control,
-            before_floats,
-        );
+        if let Some(control) = before_control {
+            cell_para.insert_text_before_control(char_offset, text, control);
+            cell_para.invalidate_layout_inputs();
+        } else {
+            replace_paragraph_text(
+                cell_para,
+                char_offset,
+                0,
+                text,
+                active,
+                exited,
+                after_inline_control,
+                before_floats,
+            );
+        }
 
         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
         self.reflow_cell_paragraph_by_path_after_edit(
