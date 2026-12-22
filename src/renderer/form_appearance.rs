@@ -534,15 +534,20 @@ pub fn form_drawing(form: &FormObjectNode, b: BoundingBox) -> FormDrawing {
             "#a0a0a0".into()
         },
     };
+    let (ascent, descent) = a.caption_box;
     let Some(wrapped) = &a.wrapped_caption else {
+        // 한 줄도 아래의 줄 상자를 세로 가운데에 둔 자리다. 굴림·바탕은 중심 + 0.35em,
+        // 함초롬바탕은 0.27em이다. 콤보·입력 상자는 재지 않아 0.35em으로 둔다.
+        let drop = match form.form_type {
+            FormType::ComboBox | FormType::Edit => 0.35,
+            _ => 0.5 - descent,
+        };
         return FormDrawing {
             primitives: out,
-            // 독립 PDF Batang 10pt 기준선은 중심 + 0.35em이다.
-            label: (!text.is_empty()).then(|| label(text, tx, cy + a.font_size * 0.35)),
+            label: (!text.is_empty()).then(|| label(text, tx, cy + a.font_size * drop)),
             wrapped: None,
         };
     };
-    let (ascent, descent) = a.caption_box;
     // 한컴의 캡션 한 줄은 글꼴 상자에 em을 넘는 만큼(내부 여유)을 한 번 더 더한 높이다.
     // 함초롬바탕 1.6em, 맑은 고딕 1.66em, 굴림 1em이고 문단의 줄 간격과 상관없다.
     let pitch = a.font_size * (2.0 * (ascent + descent) - 1.0);

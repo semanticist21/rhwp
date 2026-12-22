@@ -136,3 +136,11 @@ fn wrapped_captions_are_clipped_inside_the_form_in_svg() {
     assert_eq!(plain.label.unwrap().text, "가나다라마바사아자차");
     assert!(plain.wrapped.is_none());
 }
+
+#[test]
+fn single_line_caption_sits_by_its_font_like_hancom() {
+    // 한글 12.30은 60px 단추의 10pt 함초롬바탕 캡션 기준선을 위에서 33.6px에 둔다.
+    let (drawing, bbox) = drawing(&document(), "F16");
+    let baseline = drawing.label.unwrap().baseline - bbox.y;
+    assert!((baseline - 33.6).abs() < 0.3, "{baseline}");
+}
