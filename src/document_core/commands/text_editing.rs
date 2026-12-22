@@ -2932,11 +2932,41 @@ impl DocumentCore {
             para_idx,
             char_offset,
             (after_inline_control, objects_before),
+            None,
             text,
         )?;
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"charOffset\":{}",
             new_offset
+        )))
+    }
+
+    /// 한컴이 조판 부호 앞에 세운 캐럿처럼, 글자 자리를 차지하지 않는 부호(머리말·새 번호 등) 바로 앞에 글을 넣는다.
+    /// 일반 입력은 같은 글자 자리의 부호 뒤에 넣는다.
+    pub fn insert_text_before_control_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+        text: &str,
+    ) -> Result<String, HwpError> {
+        let offset = self
+            .document
+            .sections
+            .get(section_idx)
+            .and_then(|section| section.paragraphs.get(para_idx))
+            .and_then(|para| para.control_edit_positions().get(control_idx).copied())
+            .ok_or_else(|| HwpError::RenderError("글을 넣을 조판 부호를 찾지 못했습니다".into()))?;
+        let (new_offset, _) = self.insert_body_text(
+            section_idx,
+            para_idx,
+            offset,
+            (false, 0),
+            Some(control_idx),
+            text,
+        )?;
+        Ok(super::super::helpers::json_ok_with(&format!(
+            "\"charOffset\":{new_offset}"
         )))
     }
 
@@ -2948,7 +2978,7 @@ impl DocumentCore {
         char_offset: usize,
         text: &str,
     ) -> Result<Option<u32>, HwpError> {
-        self.insert_body_text(section_idx, para_idx, char_offset, (false, 0), text)
+        self.insert_body_text(section_idx, para_idx, char_offset, (false, 0), None, text)
             .map(|(_, page)| page)
     }
 
@@ -2958,6 +2988,7 @@ impl DocumentCore {
         para_idx: usize,
         char_offset: usize,
         slot: (bool, usize),
+        before_control: Option<usize>,
         text: &str,
     ) -> Result<(usize, Option<u32>), HwpError> {
         let (after_inline_control, objects_before) = slot;
@@ -2989,7 +3020,10 @@ impl DocumentCore {
             || (objects_before == 0
                 && is_trailing_topbottom_table_end(&section.paragraphs[para_idx], char_offset));
         let apply_insert = |para: &mut Paragraph| {
-            if objects_before > 0 {
+            if let Some(control) = before_control {
+                para.insert_text_before_control(char_offset, text, control);
+                para.invalidate_layout_inputs();
+            } else if objects_before > 0 {
                 para.insert_text_between_objects(char_offset, text, objects_before);
             } else {
                 replace_paragraph_text(
