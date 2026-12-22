@@ -622,6 +622,24 @@ pub(crate) fn shape_caption_for_layout(shape: &ShapeObject) -> Option<Caption> {
     }
 }
 
+/// 도형 높이에 위·아래 캡션(간격 + 캡션 높이)을 더한 높이(HWPUNIT). 한컴 12.30은 글자처럼 취급 도형의
+/// 줄과 자리차지 도형의 띠를 이만큼 연다(높이 2500 + 간격 850 + 캡션 한 줄 1000 → 4350). 옆 캡션은
+/// 도형 높이에서 잘리므로 더하지 않는다.
+pub(crate) fn with_vertical_caption_hu(shape: &ShapeObject, height: i32) -> i32 {
+    let caption = shape_caption_for_layout(shape).filter(|caption| {
+        matches!(
+            caption.direction,
+            CaptionDirection::Top | CaptionDirection::Bottom
+        )
+    });
+    let boxed = captioned_shape_height_px(
+        f64::from(height),
+        &caption,
+        crate::renderer::HWPUNIT_PER_INCH,
+    );
+    height.max(boxed.round() as i32)
+}
+
 /// 캡션 마지막 줄의 후행 간격을 제외한 도형·캡션의 세로 점유 상자.
 /// 위·아래 캡션은 틀과의 간격을 포함하고 옆 캡션은 같은 세로 띠를 공유한다.
 pub(crate) fn captioned_shape_height_px(

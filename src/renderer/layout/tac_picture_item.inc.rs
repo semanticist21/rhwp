@@ -500,7 +500,7 @@ impl LayoutEngine {
                     CaptionControlKind::Image,
                 ),
             );
-            Self::clip_side_caption(
+            self.clip_side_caption(
                 col_node,
                 caption_first,
                 caption,

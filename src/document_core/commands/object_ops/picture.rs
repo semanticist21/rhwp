@@ -1924,6 +1924,7 @@ impl DocumentCore {
         section.raw_stream = None;
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
+        self.refresh_object_numbers(None);
         self.recompose_after_object_change(section_idx);
         self.paginate_if_needed();
 
@@ -2838,6 +2839,7 @@ impl DocumentCore {
                 self.wrap_cell_text_around_objects(section_idx, para_idx, cell_path);
                 self.keep_cell_lines_stored(section_idx, para_idx, cell_path, &stored);
                 self.mark_section_dirty(section_idx);
+                self.refresh_object_numbers(None);
                 self.recompose_cell_host(section_idx, para_idx);
                 self.paginate_if_needed();
                 self.invalidate_page_tree_cache();
@@ -2915,6 +2917,7 @@ impl DocumentCore {
             let outer_ctrl = cell_path[0].0;
             self.mark_cell_control_dirty(section_idx, para_idx, outer_ctrl);
             self.mark_section_dirty(section_idx);
+            self.refresh_object_numbers(None);
             self.paginate_if_needed();
             // [Task #1151 v9 결함 F] page tree cache invalidate — v5 와 동일 결함 (다른
             // setter 들은 모두 호출하나 본 insert path 의 셀 분기만 누락). 두 picture
@@ -2988,6 +2991,8 @@ impl DocumentCore {
         self.shift_active_field_for_control_insert(section_idx, para_idx, new_ctrl_idx);
 
         self.mark_section_dirty(section_idx);
+        // 뒤에 있는 그림·도형·직선·묶음의 캡션 번호를 민다.
+        self.refresh_object_numbers(None);
         self.paginate_if_needed();
         // [Task #1151 v9 결함 F] page tree cache invalidate (v5 패턴).
         self.invalidate_page_tree_cache();

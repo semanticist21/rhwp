@@ -4022,7 +4022,15 @@ impl LayoutEngine {
                     .map(|ctrl| match ctrl {
                         Control::Picture(pic) => self.cell_wrap_object_visual_bottom(&pic.common),
                         Control::Shape(shape) => {
-                            self.cell_wrap_object_visual_bottom(shape.common())
+                            let bottom = self.cell_wrap_object_visual_bottom(shape.common());
+                            // 측정(height_measurer)과 같이 도형 캡션까지 칸 내용으로 센다.
+                            let caption =
+                                crate::renderer::composer::with_vertical_caption_hu(shape, 0);
+                            if bottom > 0.0 {
+                                bottom + hwpunit_to_px(caption, self.dpi)
+                            } else {
+                                bottom
+                            }
                         }
                         _ => 0.0,
                     })

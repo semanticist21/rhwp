@@ -524,6 +524,7 @@ impl DocumentCore {
 
         // [#8399] 어울림 배제 밴드 지문 — 그림 속성 편집(#6204)과 같은 재투영 판정.
         let band_geometry_before = super::picture::picture_band_geometry(shape.common());
+        let caption_room_before = caption_room(shape);
         // [#6740] 변환 파생 상태 무효화 판정용 — 어떤 대입보다 먼저 잰다.
         let size_before =
             super::common::ObjectFrame::read(shape.common(), shape.shape_attr(), props_json);
@@ -858,11 +859,14 @@ impl DocumentCore {
         self.invalidate_page_tree_cache();
         // [#8399] 어울림 도형의 밴드 기하가 바뀌면 그 밴드에 되감긴 문단의 저장 줄을 새로
         // 새긴다. 밴드를 만들 수 없는 형상이면 종전 경로가 그대로 남는다.
-        let band_geometry_after = self
-            .resolve_shape_control_mut(section_idx, parent_para_idx, control_idx)
-            .ok()
-            .map(|shape| super::picture::picture_band_geometry(shape.common()));
-        if band_geometry_after.as_ref() != Some(&band_geometry_before) {
+        let shape_after = self
+            .resolve_shape_control_ref(section_idx, parent_para_idx, control_idx)
+            .ok();
+        let band_geometry_after =
+            shape_after.map(|shape| super::picture::picture_band_geometry(shape.common()));
+        if band_geometry_after.as_ref() != Some(&band_geometry_before)
+            || shape_after.map(caption_room) != Some(caption_room_before)
+        {
             let _ = self.apply_body_edit_through_picture_band(section_idx, parent_para_idx, |_| {});
             // 글자처럼 취급을 켜거나 끄면(또는 그런 도형의 크기를 바꾸면) 줄 높이가 개체를 따라야
             // 한/글처럼 개체가 줄 위에 선다. 저장 줄을 다시 새기지 않으면 이전 줄 높이로 그리고 저장한다.
@@ -1445,6 +1449,7 @@ impl DocumentCore {
         }
 
         // 리플로우 + 페이지네이션
+        self.refresh_object_numbers(Some(section_idx));
         self.recompose_section(section_idx);
         self.paginate_if_needed();
         // [#8399] 어울림 도형은 host 와 뒤 문단의 줄을 깎는다 — 그림 밴드와 같은 소유자가
@@ -1531,6 +1536,7 @@ impl DocumentCore {
             char_offset,
             Control::Shape(Box::new(shape_obj)),
         );
+        self.refresh_object_numbers(Some(section_idx));
         self.reflow_after_inline_insert_by_path(section_idx, parent_para_idx, path);
         self.event_log.push(DocumentEvent::PictureInserted {
             section: section_idx,
@@ -1660,8 +1666,9 @@ impl DocumentCore {
         let mut common = CommonObjAttr {
             ctrl_id,
             attr,
-            // 새 도형의 번호 종류도 한컴 기본 속성의 그림 번호 비트와 일치시킨다.
-            numbering_type: if shape_type == "para-band" || shape_type == "line" || is_connector {
+            // 새 도형의 번호 종류도 한컴 기본 속성의 그림 번호 비트와 일치시킨다. 한컴 12.30은 직선과
+            // 연결선도 그림으로 센다.
+            numbering_type: if shape_type == "para-band" {
                 ObjectNumberingType::None
             } else {
                 ObjectNumberingType::from_hwp5_attr(attr)
@@ -2937,6 +2944,16 @@ impl DocumentCore {
             self.paragraph_on_even_page(section_idx, insert_target.0),
         );
 
+        // 한컴 12.30은 구성원이 모두 그림이면 묶음도 그림으로 세고, 없음이 하나라도 있으면 없음으로 둔다.
+        let numbering_type = if items
+            .iter()
+            .all(|(_, _, s)| s.common().numbering_type == fc.numbering_type)
+        {
+            fc.numbering_type
+        } else {
+            ObjectNumberingType::None
+        };
+
         // 쪽 절대 좌표는 모든 대상이 같은 쪽에 있을 때만 함께 사용할 수 있다.
         // 배치를 확인할 수 없는 대상도 문서를 수정하기 전에 거절한다.
         let mut on_page = None;
@@ -3050,6 +3067,7 @@ impl DocumentCore {
             common: CommonObjAttr {
                 ctrl_id: 0x24636f6e, // '$con' — 그룹 컨테이너
                 attr: fc.attr,
+                numbering_type,
                 vertical_offset: group_v_off as u32,
                 horizontal_offset: group_h_off as u32,
                 width: group_w,
@@ -3121,6 +3139,7 @@ impl DocumentCore {
 
         // 7) 리플로우 + 페이지네이션
         self.document.sections[section_idx].raw_stream = None;
+        self.refresh_object_numbers(Some(section_idx));
         self.recompose_section(section_idx);
         self.paginate_if_needed();
 
@@ -3354,6 +3373,7 @@ impl DocumentCore {
 
         // 리플로우 + 페이지네이션
         self.document.sections[section_idx].raw_stream = None;
+        self.refresh_object_numbers(Some(section_idx));
         self.recompose_section(section_idx);
         self.paginate_if_needed();
         // 되살린 자식에 붙은 연결선을 최상위 틀의 연결점으로 다시 잇는다.
@@ -4139,6 +4159,20 @@ fn apply_skew(shape: &mut ShapeObject, axes: (Option<i32>, Option<i32>)) {
     let common = shape.common_mut();
     common.width = width as u32;
     common.height = height as u32;
+}
+
+/// 캡션이 글자처럼 취급 도형의 줄이나 자리차지 도형의 띠에 더하는 (가로, 세로) 크기(HWPUNIT). 바뀌면
+/// 그 줄을 다시 새긴다. 다른 배치의 캡션은 글을 밀지 않는다.
+pub(crate) fn caption_room(shape: &ShapeObject) -> (i32, i32) {
+    let common = shape.common();
+    if common.treat_as_char || crate::renderer::float_placement::shape_takes_place(shape) {
+        (
+            crate::renderer::composer::inline_shape_width_hu(shape) - common.width as i32,
+            crate::renderer::composer::with_vertical_caption_hu(shape, 0),
+        )
+    } else {
+        (0, 0)
+    }
 }
 
 pub(crate) fn reflow_shape_caption_if_width_changed(

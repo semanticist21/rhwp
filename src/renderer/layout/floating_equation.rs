@@ -113,7 +113,7 @@ impl LayoutEngine {
                 crate::renderer::render_tree::CaptionControlKind::Image,
             ),
         );
-        Self::clip_side_caption(
+        self.clip_side_caption(
             parent,
             first,
             caption,

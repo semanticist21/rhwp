@@ -119,7 +119,10 @@ pub(super) fn frame(
             }
             let bottom = anchor_top
                 .checked_add(signed_hwpunit(common.vertical_offset).max(0))?
-                .checked_add(signed_hwpunit(common.height))?
+                .checked_add(match control {
+                    Control::Shape(shape) if splits => super::shape_band_height_hu(shape),
+                    _ => signed_hwpunit(common.height),
+                })?
                 .checked_add(i32::from(common.margin.top) + i32::from(common.margin.bottom))?;
             bottoms.push(bottom);
             // 아래 캡션은 글을 밀지 않지만 칸 내용에는 든다(`caption_extra`와 같은 규칙).

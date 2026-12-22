@@ -5466,12 +5466,16 @@ fn header_footer_anchor_font_sizes<S: Storage>(
     )
 }
 
-/// 재조판에 쓰는 실제 흐름 크기에 일반 여백과 그림자가 차지하는 몫을 포함한다.
+/// 재조판에 쓰는 실제 흐름 크기에 일반 여백, 그림자와 캡션이 차지하는 몫을 포함한다.
 pub(super) fn tac_shape_box_hu(shape: &crate::model::shape::ShapeObject) -> (i32, i32) {
     let [left, right, top, bottom] = super::inline_shape_outsets_hu(shape);
+    let side_caption = super::inline_shape_width_hu(shape) - shape.common().width as i32;
+    let height = shape.flow_height_hu().saturating_add(top + bottom);
     (
-        shape.flow_width_hu().saturating_add(left + right),
-        shape.flow_height_hu().saturating_add(top + bottom),
+        shape
+            .flow_width_hu()
+            .saturating_add(left + right + side_caption),
+        super::with_vertical_caption_hu(shape, height),
     )
 }
 

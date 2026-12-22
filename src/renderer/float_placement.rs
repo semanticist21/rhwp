@@ -1287,11 +1287,19 @@ fn takes_place_in_paragraph(common: &CommonObjAttr) -> bool {
         && common.vert_align == VertAlign::Top
 }
 
-/// 캡션 없는 문단 기준 자리차지 도형. 한/글은 이런 도형이 든 문단의 첫 줄을 도형 높이만큼 내린다
+/// 문단 기준 자리차지 도형. 한/글은 이런 도형이 든 문단의 첫 줄을 도형 높이만큼 내린다
 /// (문단 띠 높이 300 → 그 문단 첫 줄 `vertpos=300`, `hancom-original.hwpx`).
 pub(crate) fn shape_takes_place(shape: &crate::model::shape::ShapeObject) -> bool {
     takes_place_in_paragraph(shape.common())
-        && crate::renderer::composer::shape_caption_for_layout(shape).is_none()
+}
+
+/// 자리차지 도형이 글을 미는 높이(HWPUNIT). 위·아래 캡션까지 민다.
+pub(crate) fn shape_band_height_hu(shape: &crate::model::shape::ShapeObject) -> i32 {
+    let height = signed_hwpunit(shape.common().height);
+    let height = shape
+        .restricted_textbox_table_height_hu()
+        .map_or(height, |table| table.max(height));
+    crate::renderer::composer::with_vertical_caption_hu(shape, height)
 }
 
 /// 제어 문자가 든 줄을 따라가는 캡션 없는 문단 기준 도형. 한컴 12.30은 어울림·글 앞 도형도
@@ -1338,14 +1346,7 @@ pub(crate) fn topbottom_text_exclusion(
 ) -> Option<FrameExclusion> {
     let (common, height) = match control {
         Control::Picture(picture) => (&picture.common, picture_flow_frame_size_hu(picture).1),
-        Control::Shape(shape) => {
-            let common = shape.common();
-            let height = signed_hwpunit(common.height);
-            let height = shape
-                .restricted_textbox_table_height_hu()
-                .map_or(height, |table| table.max(height));
-            (common, height)
-        }
+        Control::Shape(shape) => (shape.common(), shape_band_height_hu(shape)),
         _ => return None,
     };
     let top = anchor_top.saturating_add(topbottom_flow_vertical_offset_hu(common));
