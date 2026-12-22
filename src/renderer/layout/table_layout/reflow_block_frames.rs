@@ -305,10 +305,13 @@ impl LayoutEngine {
         }
         let host = self.reflow_block_host_anchor.get()?;
         let (left, frame) = match common.horz_rel_to {
-            HorzRelTo::Paper => (0.0, self.current_paper_width.get()),
+            HorzRelTo::Paper => {
+                let paper = self.page_reference_rects().1;
+                (paper.x, paper.width)
+            }
             HorzRelTo::Page => {
-                let body = self.current_body_area.get();
-                (body.0, body.2)
+                let body = self.page_reference_rects().0;
+                (body.x, body.width)
             }
             HorzRelTo::Column => host.column,
             HorzRelTo::Para => (

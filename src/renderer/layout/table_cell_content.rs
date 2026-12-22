@@ -1050,10 +1050,10 @@ impl LayoutEngine {
             let v_offset = hwpunit_to_px(vertical_offset, self.dpi);
             // 셀은 개체의 소유 경로다. PAPER/PAGE 정렬의 기준 영역까지 셀로
             // 바꾸면 용지에 붙인 글상자가 셀의 이동·크기에 따라 잘못 이동한다.
-            let (body_x, body_y, body_w, body_h) = self.current_body_area.get();
+            let (page_body, paper) = self.page_reference_rects();
             let (ref_x, ref_w) = match child_common.horz_rel_to {
-                HorzRelTo::Paper => (0.0, self.current_paper_width.get()),
-                HorzRelTo::Page => (body_x, body_w),
+                HorzRelTo::Paper => (paper.x, paper.width),
+                HorzRelTo::Page => (page_body.x, page_body.width),
                 // 문단 기준 도형에는 문단 좌우 여백만 반영한다.
                 // 첫 줄 들여쓰기는 떠 있는 도형의 기준 원점에 포함하지 않는다.
                 HorzRelTo::Para => {
@@ -1085,8 +1085,8 @@ impl LayoutEngine {
                 }
             };
             let (ref_y, ref_h) = match child_common.vert_rel_to {
-                VertRelTo::Paper => (0.0, self.current_page_height.get()),
-                VertRelTo::Page => (body_y, body_h),
+                VertRelTo::Paper => (paper.y, paper.height),
+                VertRelTo::Page => (page_body.y, page_body.height),
                 VertRelTo::Para => (para_y, (inner_area.y + inner_area.height - para_y).max(0.0)),
             };
             let y = match child_common.vert_align {

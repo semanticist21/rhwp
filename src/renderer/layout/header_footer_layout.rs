@@ -429,6 +429,7 @@ impl LayoutEngine {
             }
             + stored_mixed_footer_leading;
         let frame = self.header_footer_frame(area, is_header);
+        self.header_footer_object_frame.set(Some(frame));
         // 저장 줄이 차지하는 아래끝. 공백뿐인 줄은 그릴 글리프가 없어도 줄 상자를 가지므로
         // 그린 개체의 bbox 만으로는 꼬리말 내용 높이를 알 수 없다(세로 정렬 기준).
         let mut occupied_bottom = f64::MIN;
@@ -1014,6 +1015,7 @@ impl LayoutEngine {
             paragraph_background_index,
         );
         *self.para_border_ranges.borrow_mut() = parent_border_ranges;
+        self.header_footer_object_frame.set(None);
         self.border_box_override.set(parent_border_override);
         tree.inline_shape_positions = body_positions;
         occupied_bottom

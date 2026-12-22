@@ -4495,6 +4495,8 @@ pub struct LayoutEngine {
     /// 조각을 자르므로, 조각 상자를 쪽 아래로 고정하는 그리기도 같은 아래 끝을 쓴다.
     /// 전체 쪽 빌드의 본문 단 배치 동안에만 채우며 그 밖(프로브·조판)에서는 비어 있다.
     current_footnote_area_tops: std::cell::RefCell<Vec<(f64, f64, f64)>>,
+    /// 머리말·꼬리말을 놓는 동안의 그 틀. 안쪽 칸의 개체도 `쪽`·`종이` 기준을 이 틀에서 잰다.
+    header_footer_object_frame: std::cell::Cell<Option<LayoutRect>>,
     /// 셀 제한을 해제한 NO_LS 자식이 참조하는 외부 호스트 문단 원점.
     reflow_block_host_anchor: std::cell::Cell<Option<table_layout::TableHostAnchor>>,
     /// 현재 페이지의 물리 높이 (px).
@@ -4928,6 +4930,7 @@ impl LayoutEngine {
             in_table_wrapper: std::cell::Cell::new(false),
             current_paper_width: std::cell::Cell::new(0.0),
             current_paper_origin_x: std::cell::Cell::new(0.0),
+            header_footer_object_frame: std::cell::Cell::new(None),
             current_body_area: std::cell::Cell::new((0.0, 0.0, 0.0, 0.0)),
             current_footnote_area_tops: std::cell::RefCell::new(Vec::new()),
             reflow_block_host_anchor: std::cell::Cell::new(None),
@@ -10018,8 +10021,12 @@ impl LayoutEngine {
     }
 
     /// 현재 쪽의 본문 영역과 용지 영역. 칸 안 개체도 `쪽`·`종이` 기준은 칸이 아니라
-    /// 이 영역에서 잰다(칸은 개체의 소유 경로일 뿐 기준 영역이 아니다).
+    /// 이 영역에서 잰다(칸은 개체의 소유 경로일 뿐 기준 영역이 아니다). 머리말·꼬리말 안에서는 한컴
+    /// 12.30처럼 두 기준 모두 그 머리말·꼬리말 틀이다.
     pub(crate) fn page_reference_rects(&self) -> (LayoutRect, LayoutRect) {
+        if let Some(frame) = self.header_footer_object_frame.get() {
+            return (frame, frame);
+        }
         let (x, y, width, height) = self.current_body_area.get();
         let body = LayoutRect {
             x,
