@@ -1228,7 +1228,7 @@ fn converting_characters_in_place_keeps_every_position() {
         display: None,
     };
     let protect = |c: &mut DocumentCore| {
-        c.protect_private_info_native(&[range.clone()], "secret1", '*')
+        c.protect_private_info_native(std::slice::from_ref(&range), "secret1", '*')
             .unwrap();
     };
     assert_eq!(moved(&mut core, protect), all(), "개인 정보 가리기");
