@@ -2760,9 +2760,11 @@ impl Paragraph {
             // Text inserted before an object is also before a memo or empty
             // hyperlink whose opening slot follows that object in the same gap.
             // Both field boundaries must move with their physical slots.
-            // 지정한 개체 앞에 넣는 글은 그 개체 뒤에서 여는 어떤 필드에도 들지 않는다.
+            // 지정한 개체 앞에 넣는 글은 그 개체 뒤에서 여는 어떤 필드에도 들지 않는다. 지정한 것이 필드면 그 필드에도 들지 않는다.
             let before_following_field = fr.start_char_idx == char_offset
-                && before_object.is_some_and(|(_, index)| index < fr.control_idx)
+                && before_object.is_some_and(|(_, index)| {
+                    index < fr.control_idx || before_control == Some(fr.control_idx)
+                })
                 && (before_control.is_some()
                     || is_memo_control(self.controls.get(fr.control_idx))
                     || (fr.start_char_idx == fr.end_char_idx
