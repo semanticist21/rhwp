@@ -125,6 +125,187 @@ fn vertical_all_is_kept_in_hwpx() {
     );
 }
 
+/// 영문 세움은 HWP에 2로 담긴다. 한컴이 같은 문서를 HWPX와 HWP로 저장한 쌍과 앱에서 정한 글상자를 두
+/// 형식으로 번갈아 저장해도 남는다. 종전에는 HWPX→HWP에서 눕힘으로, HWP→HWPX에서 가로로 바뀌었다.
+#[test]
+fn vertical_all_survives_saving_across_formats() {
+    fn first_box(doc: &HwpDocument) -> (usize, usize) {
+        let paragraphs = &doc.document().sections[0].paragraphs;
+        paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(para, p)| {
+                let control = p.controls.iter().position(|control| {
+                    matches!(control, Control::Shape(shape)
+                        if shape.drawing().is_some_and(|drawing| drawing.text_box.is_some()))
+                })?;
+                Some((para, control))
+            })
+            .expect("글상자")
+    }
+    let (mut made, para, control) = doc_with_textbox();
+    made.set_shape_properties_native(0, para, control, r#"{"tbTextDirection":"VerticalAll"}"#)
+        .unwrap();
+    let hancom = |path: &str| HwpDocument::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    for (label, doc) in [
+        ("앱", made),
+        ("한컴 HWPX", hancom("samples/hwpx/tbox-v-flow-01.hwpx")),
+        (
+            "한컴 HWP",
+            hancom("samples/hwpx/hancom-hwp/tbox-v-flow-01.hwp"),
+        ),
+    ] {
+        let hwp = HwpDocument::from_bytes(&doc.export_hwp().unwrap()).unwrap();
+        let hwpx = HwpDocument::from_bytes(&doc.export_hwpx().unwrap()).unwrap();
+        let hwp_to_hwpx = HwpDocument::from_bytes(&hwp.export_hwpx().unwrap()).unwrap();
+        let hwpx_to_hwp = HwpDocument::from_bytes(&hwpx.export_hwp().unwrap()).unwrap();
+        for (path, saved) in [
+            ("그대로", &doc),
+            ("HWP", &hwp),
+            ("HWPX", &hwpx),
+            ("HWP→HWPX", &hwp_to_hwpx),
+            ("HWPX→HWP", &hwpx_to_hwp),
+        ] {
+            let (para, control) = first_box(saved);
+            assert_eq!(
+                direction(saved, para, control),
+                "VerticalAll",
+                "{label} {path}"
+            );
+            assert_eq!(text_box(saved, para, control).list_attr & 0x07, 2);
+        }
+    }
+}
+
+/// 문서 안 모든 글상자와 칸의 방향을 (자리, 방향)으로 훑는다. `set`이 있으면 그 방향으로 바꾼다.
+fn directions(
+    doc: &mut rhwp::model::document::Document,
+    set: Option<u8>,
+) -> Vec<(&'static str, u8)> {
+    use rhwp::model::paragraph::Paragraph;
+    use rhwp::model::shape::ShapeObject;
+    type Out = Vec<(&'static str, u8)>;
+
+    fn shape(object: &mut ShapeObject, place: &'static str, set: Option<u8>, out: &mut Out) {
+        if let ShapeObject::Group(group) = object {
+            for child in &mut group.children {
+                shape(child, "묶음", set, out);
+            }
+        }
+        if let Some(tb) = object.drawing_mut().and_then(|d| d.text_box.as_mut()) {
+            if let Some(code) = set {
+                tb.list_attr = (tb.list_attr & !0x07) | u32::from(code);
+            }
+            let linked = tb.link_list_id != 0 || tb.link_list_next_id != 0;
+            let place = if linked { "연결" } else { place };
+            out.push((place, (tb.list_attr & 0x07) as u8));
+            list(&mut tb.paragraphs, place, set, out);
+        }
+    }
+    fn list(paragraphs: &mut [Paragraph], place: &'static str, set: Option<u8>, out: &mut Out) {
+        for control in paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+            match control {
+                Control::Shape(object) => shape(object, place, set, out),
+                Control::Table(table) => {
+                    let inner = match place {
+                        "머리말" => "머리말 칸",
+                        "꼬리말" => "꼬리말 칸",
+                        _ => "칸",
+                    };
+                    for cell in &mut table.cells {
+                        if let Some(code) = set {
+                            cell.text_direction = code;
+                        }
+                        out.push(("표 칸 방향", cell.text_direction));
+                        list(&mut cell.paragraphs, inner, set, out);
+                    }
+                }
+                Control::Header(header) => list(&mut header.paragraphs, "머리말", set, out),
+                Control::Footer(footer) => list(&mut footer.paragraphs, "꼬리말", set, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for section in &mut doc.sections {
+        if set.is_some() {
+            // 고친 모델을 쓰게 원본 바이트를 버린다.
+            section.raw_stream = None;
+        }
+        list(&mut section.paragraphs, "본문", set, &mut out);
+        for page in &mut section.section_def.master_pages {
+            list(&mut page.paragraphs, "바탕쪽", set, &mut out);
+        }
+        if set.is_some() {
+            // HWP 기본 바탕쪽은 원본 레코드가 남은 동안 그 레코드로 저장된다. 편집 API처럼 버린다.
+            section.section_def.extra_child_records.clear();
+            let masters = section.section_def.master_pages.clone();
+            for control in section.paragraphs.iter_mut().flat_map(|p| &mut p.controls) {
+                if let Control::SectionDef(own) = control {
+                    own.extra_child_records.clear();
+                    own.master_pages = masters.clone();
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 글상자가 본문·묶음·연결·칸·머리말 칸·꼬리말 칸·바탕쪽 어디에 있어도, 또 표 칸에서도 눕힘(1)과
+/// 세움(2)이 HWP와 HWPX를 오가며 남는다.
+#[test]
+fn every_text_direction_survives_both_formats_wherever_it_is() {
+    use rhwp::parser::parse_document;
+    use rhwp::serializer::{serialize_hwp, serialize_hwpx};
+    let mut places = std::collections::BTreeSet::new();
+    let mut lost = Vec::new();
+    for path in [
+        "samples/hwpx/tbox-v-flow-01.hwpx",
+        "tests/fixtures/group_linked_textbox_hancom.hwp",
+        "tests/fixtures/group_grown_textbox_hancom.hwp",
+        "tests/fixtures/behind_textbox_click/master-page-box.hwp",
+        "tests/fixtures/header_cell_page_objects/restricted-shapes-hancom.hwpx",
+    ] {
+        let source = std::fs::read(path).unwrap();
+        for code in [1, 2] {
+            let mut doc = parse_document(&source).unwrap();
+            let expected = directions(&mut doc, Some(code));
+            assert!(expected.iter().all(|(_, found)| *found == code));
+            places.extend(expected.iter().map(|(place, _)| *place));
+            let hwp = serialize_hwp(&doc).unwrap();
+            let hwpx = serialize_hwpx(&doc).unwrap();
+            let crossed = serialize_hwpx(&parse_document(&hwp).unwrap()).unwrap();
+            let back = serialize_hwp(&parse_document(&hwpx).unwrap()).unwrap();
+            for (label, bytes) in [
+                ("HWP", hwp),
+                ("HWPX", hwpx),
+                ("HWP→HWPX", crossed),
+                ("HWPX→HWP", back),
+            ] {
+                let mut saved = parse_document(&bytes).unwrap();
+                let found = directions(&mut saved, None);
+                if found != expected {
+                    lost.push(format!("{path} {code} {label}: {found:?} != {expected:?}"));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+    let wanted = [
+        "꼬리말 칸",
+        "머리말 칸",
+        "묶음",
+        "바탕쪽",
+        "본문",
+        "연결",
+        "칸",
+        "표 칸 방향",
+    ];
+    for place in wanted {
+        assert!(places.contains(place), "{place} 표본이 없다: {places:?}");
+    }
+}
+
 /// 30mm 세로 글상자(8504 HU, 위·아래 안 여백 283)를 만들고 `text`를 넣는다.
 fn vertical_box(text: &str) -> (HwpDocument, usize, usize) {
     let mut doc = HwpDocument::create_empty();

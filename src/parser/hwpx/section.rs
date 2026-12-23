@@ -5431,18 +5431,16 @@ fn parse_draw_text_body(
                                 // (text_direction) 영역에 set — renderer 의
                                 // shape_layout.rs:1652 `(list_attr & 0x07)` 분기
                                 // 가 세로쓰기 (`layout_vertical_textbox_text_with_paras`)
-                                // 활성화. "VERTICAL"/"VERTICALALL" 모두 code 1.
+                                // 활성화. HWP 와 같이 1=영문 눕힘, 2=영문 세움(VERTICALALL)이다.
                                 b"textDirection" => {
                                     let dir = attr_str(&attr);
                                     let direction_code: u32 = match dir.as_str() {
-                                        "VERTICAL" | "VERTICALALL" => 1,
+                                        "VERTICAL" => 1,
+                                        "VERTICALALL" => 2,
                                         _ => 0,
                                     };
                                     text_box.list_attr =
                                         (text_box.list_attr & !0b111) | direction_code;
-                                    // [Task #1379] VERTICAL/VERTICALALL 구분 보존
-                                    // — serializer 역방출용 (list_attr 만으로는 구분 불가).
-                                    text_box.vertical_all = dir == "VERTICALALL";
                                 }
                                 // 글상자 연결: 자기 글 목록 번호와 다음 글상자 번호.
                                 b"linkListIDRef" => {

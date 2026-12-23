@@ -35,8 +35,8 @@ fn issue_1028_hwpx_textbox_vertical_direction_parsed() {
                             if text_direction != 0 {
                                 found_vertical_textbox = true;
                                 assert_eq!(
-                                    text_direction, 1,
-                                    "VERTICALALL 은 코드 1 (세로) 로 매핑되어야 함 \
+                                    text_direction, 2,
+                                    "VERTICALALL 은 한컴 HWP 짝과 같은 코드 2 (영문 세움) 로 매핑되어야 함 \
                                      — list_attr=0x{:08x}",
                                     text_box.list_attr
                                 );

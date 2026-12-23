@@ -918,7 +918,7 @@ fn table_cell_directions(doc: &rhwp::model::document::Document) -> Vec<u8> {
         .collect()
 }
 
-fn rectangle_textbox_directions(doc: &rhwp::model::document::Document) -> Vec<(u8, bool)> {
+fn rectangle_textbox_directions(doc: &rhwp::model::document::Document) -> Vec<u8> {
     use rhwp::model::control::Control;
     use rhwp::model::shape::ShapeObject;
 
@@ -932,7 +932,7 @@ fn rectangle_textbox_directions(doc: &rhwp::model::document::Document) -> Vec<(u
                     .drawing
                     .text_box
                     .as_ref()
-                    .map(|text_box| ((text_box.list_attr & 0x07) as u8, text_box.vertical_all)),
+                    .map(|text_box| (text_box.list_attr & 0x07) as u8),
                 _ => None,
             },
             _ => None,
@@ -1001,22 +1001,16 @@ fn issue_4969_q4_b_public_pairs_adjudicate_verticalall_as_hwp5_code_2() {
     let hwpx_doc = rhwp::parser::parse_document(&hwpx).expect("HWPX parse");
     let hwp_doc = rhwp::parser::parse_document(&hwp).expect("paired HWP parse");
 
-    assert_eq!(rectangle_textbox_directions(&hwpx_doc), vec![(1, true)]);
-    assert_eq!(rectangle_textbox_directions(&hwp_doc), vec![(2, false)]);
+    assert_eq!(rectangle_textbox_directions(&hwpx_doc), vec![2]);
+    assert_eq!(rectangle_textbox_directions(&hwp_doc), vec![2]);
     let hwpx_roundtrip = rhwp::serializer::serialize_hwpx(&hwpx_doc).expect("HWPX serialize");
     let hwpx_roundtrip_doc =
         rhwp::parser::parse_document(&hwpx_roundtrip).expect("HWPX roundtrip parse");
-    assert_eq!(
-        rectangle_textbox_directions(&hwpx_roundtrip_doc),
-        vec![(1, true)]
-    );
+    assert_eq!(rectangle_textbox_directions(&hwpx_roundtrip_doc), vec![2]);
     let hwp_roundtrip = rhwp::serializer::serialize_hwp(&hwp_doc).expect("HWP5 serialize");
     let hwp_roundtrip_doc =
         rhwp::parser::parse_document(&hwp_roundtrip).expect("HWP5 roundtrip parse");
-    assert_eq!(
-        rectangle_textbox_directions(&hwp_roundtrip_doc),
-        vec![(2, false)]
-    );
+    assert_eq!(rectangle_textbox_directions(&hwp_roundtrip_doc), vec![2]);
     assert_eq!(
         adapt_hwpx_vertical_intent(VerticalIntentSurface::HwpxTextBox, "VERTICALALL"),
         adapt_hwp5_vertical_intent(VerticalIntentSurface::Hwp5TextBox, 2)

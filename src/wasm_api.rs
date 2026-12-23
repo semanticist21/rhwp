@@ -5138,15 +5138,12 @@ impl HwpDocument {
                     .ok_or_else(|| JsValue::from_str("셀 인덱스 범위 초과"))?;
                 Ok(cell.text_direction as u32)
             }
-            // 글상자는 list_attr bit 0~2(HWPX VERTICALALL은 영문 세움 2로 알린다).
+            // 글상자는 list_attr bit 0~2.
             Some(Control::Shape(shape)) => Ok(crate::document_core::helpers::get_textbox_at(
                 shape,
                 cell_idx as usize,
             )
-            .map_or(0, |tb| match tb.list_attr & 0x07 {
-                1 if tb.vertical_all => 2,
-                code => code,
-            })),
+            .map_or(0, |tb| tb.list_attr & 0x07)),
             _ => Ok(0),
         }
     }

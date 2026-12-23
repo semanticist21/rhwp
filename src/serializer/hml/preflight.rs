@@ -690,7 +690,6 @@ fn validate_text_box(
 ) {
     let omitted = text_box.paragraphs.is_empty()
         || text_box.list_attr != 0
-        || text_box.vertical_all
         || text_box.vertical_align != VerticalAlign::Center
         || text_box.max_width != width
         || !text_box.raw_list_header_extra.is_empty();

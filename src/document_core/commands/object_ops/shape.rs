@@ -1750,7 +1750,6 @@ impl DocumentCore {
                     font_line_heights_refreshed: false,
                     paint_clip: None,
                     list_attr: 0,
-                    vertical_all: false,
                     text_margin_explicit: false,
                     vertical_align: crate::model::table::VerticalAlign::Top,
                     margin_left: 283,
@@ -2804,7 +2803,6 @@ impl DocumentCore {
                 font_line_heights_refreshed: false,
                 paint_clip: None,
                 list_attr: 0,
-                vertical_all: false,
                 text_margin_explicit: true,
                 vertical_align: crate::model::table::VerticalAlign::Top,
                 margin_left: 0,
@@ -3836,7 +3834,7 @@ impl DocumentCore {
     }
 }
 
-/// 글상자 글 방향 이름. list_attr bit 0~2(1=세로)와 HWPX VERTICALALL 표지를 함께 읽는다.
+/// 글상자 글 방향 이름. list_attr bit 0~2(1=영문 눕힘, 2=영문 세움)를 읽는다.
 /// 그러데이션 색·위치·번짐 중심(`gradientColors`·`gradientPositions`·`gradientStepCenter`).
 /// 색은 COLORREF 숫자다. 개체 모양 복사·새 그리기 속성이 그러데이션을 옮길 때 쓴다.
 fn gradient_stops_json(g: &crate::model::style::GradientFill) -> String {
@@ -3880,25 +3878,24 @@ fn apply_gradient_stops(fill: &mut crate::model::style::Fill, props_json: &str) 
 fn textbox_direction_name(tb: &crate::model::shape::TextBox) -> &'static str {
     match tb.list_attr & 0x07 {
         0 => "Horizontal",
-        1 if !tb.vertical_all => "Vertical",
+        1 => "Vertical",
         _ => "VerticalAll",
     }
 }
 
-/// `tbTextDirection`("Horizontal"|"Vertical"|"VerticalAll")을 적는다. HWPX 파서와 같이
-/// 세로쓰기는 bit 0~2 = 1이고 VERTICALALL은 `vertical_all`로 가른다.
+/// `tbTextDirection`("Horizontal"|"Vertical"|"VerticalAll")을 적는다. HWP·HWPX 파서와 같이
+/// bit 0~2는 영문 눕힘 1, 영문 세움 2다.
 fn apply_textbox_direction(tb: &mut crate::model::shape::TextBox, props_json: &str) {
     let Some(v) = crate::document_core::helpers::json_str(props_json, "tbTextDirection") else {
         return;
     };
-    let (code, all) = match v.as_str() {
-        "Horizontal" => (0, false),
-        "Vertical" => (1, false),
-        "VerticalAll" => (1, true),
+    let code = match v.as_str() {
+        "Horizontal" => 0,
+        "Vertical" => 1,
+        "VerticalAll" => 2,
         _ => return,
     };
     tb.list_attr = (tb.list_attr & !0x07) | code;
-    tb.vertical_all = all;
 }
 
 /// 이 편집이 돌지 않은 도형을 돌리는가.
@@ -3916,16 +3913,14 @@ fn bake_height(shape: &mut ShapeObject, grown: Option<u32>) {
     }
 }
 
-type TextFrame = (u32, bool, Option<CellReflowMetrics>);
+type TextFrame = (u32, Option<CellReflowMetrics>);
 
 /// 안에 든 글상자마다의 글 방향과 줄 길이.
 fn text_frames(shape: &ShapeObject) -> Vec<TextFrame> {
     (0..shape.textbox_shape_count())
         .map(|k| {
-            let direction = get_textbox_at(shape, k);
             (
-                direction.map_or(0, |tb| tb.list_attr & 0x07),
-                direction.is_some_and(|tb| tb.vertical_all),
+                get_textbox_at(shape, k).map_or(0, |tb| tb.list_attr & 0x07),
                 DocumentCore::text_box_metrics(shape, k),
             )
         })
