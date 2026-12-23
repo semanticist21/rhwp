@@ -27,9 +27,9 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 /// px 왕복 반올림 오차는 높이 변화로 보지 않는다.
 const ROUNDING_HU: i64 = 10;
 
-/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px,
-/// 직전 측정 행 높이 px).
-pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, f64, Vec<f64>);
+/// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px [표 높이를
+/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px).
+pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, [f64; 2], Vec<f64>);
 
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
@@ -59,13 +59,14 @@ impl DocumentCore {
                             self.dpi,
                             &crate::storage::Unbounded,
                         );
+                        let objects = heights.iter().sum::<f64>();
+                        let loaded = previous.baseline_declared_row_heights.iter().sum::<f64>();
                         candidates.push((
                             section_idx,
                             para_idx,
                             control_idx,
                             previous.total_height,
-                            heights.iter().sum::<f64>()
-                                - previous.baseline_declared_row_heights.iter().sum::<f64>(),
+                            [objects - previous.fitted_object_height, objects - loaded],
                             previous.row_heights.clone(),
                         ));
                     }
@@ -103,7 +104,7 @@ impl DocumentCore {
             };
             // 크기 조절·셀 높이 명령이 정한 표 높이는 그대로 둔다(경계선 끌기는 표시 높이에 끈 만큼 더한다).
             let fitted = if held.contains(&(section_idx, para_idx, control_idx)) {
-                0.0
+                None
             } else {
                 self.fit_table_height(
                     section_idx,
@@ -113,6 +114,15 @@ impl DocumentCore {
                     current + rounding < previous || row_shrank,
                 )
             };
+            if fitted.is_some() {
+                let tables = &mut self.measured_sections[section_idx].tables;
+                if let Some(table) = (tables.iter_mut())
+                    .find(|t| (t.para_index, t.control_index) == (para_idx, control_idx))
+                {
+                    table.fitted_object_height += object_growth[0];
+                }
+            }
+            let fitted = fitted.unwrap_or(0.0);
             changed |= fitted != 0.0;
             current += fitted;
             if (current - previous).abs() <= rounding {
@@ -132,30 +142,30 @@ impl DocumentCore {
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
     /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
-    /// 바꾼 높이(px)를 돌려준다.
+    /// 바꾼 높이(px)를 돌려준다. 커진 개체에 아직 맞추지 못했으면 None이다.
     fn fit_table_height(
         &mut self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
-        object_growth: f64,
+        [growth, growth_since_load]: [f64; 2],
         shrank: bool,
-    ) -> f64 {
+    ) -> Option<f64> {
         let profile = self.effective_layout_profile();
         let Some(current) = self
             .measured_sections
             .get(section_idx)
             .and_then(|section| section.get_measured_table(para_idx, control_idx))
         else {
-            return 0.0;
+            return None;
         };
         let Control::Table(table) =
             &mut self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx]
         else {
-            return 0.0;
+            return None;
         };
         if table.common.height == 0 || is_page_square(&table.common) {
-            return 0.0;
+            return None;
         }
         let spacing = i64::from(table.outer_cell_spacing_hu());
         let rows_hu = |measured: &MeasuredTable| {
@@ -166,7 +176,7 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
-        let growth = px_to_rounded_hu(object_growth, self.dpi);
+        let growth = px_to_rounded_hu(growth, self.dpi);
         let most = if growth > ROUNDING_HU {
             drawn.max(declared + growth)
         } else {
@@ -174,7 +184,7 @@ impl DocumentCore {
         };
         // 줄어든 행이 없고 불러온 행이 표 높이를 채우며(표 크기로 늘어난 행 포함) 칸 개체도 줄지 않았으면
         // 표 높이가 하한이다. 내용으로 다시 재면 표 크기로 늘어난 불러온 행이 준다.
-        let loaded_fill = growth >= -ROUNDING_HU
+        let loaded_fill = px_to_rounded_hu(growth_since_load, self.dpi) >= -ROUNDING_HU
             && current.baseline_row_heights.as_ref().is_some_and(|rows| {
                 let gaps = current.cell_spacing * rows.len().saturating_sub(1) as f64;
                 px_to_rounded_hu(rows.iter().sum::<f64>() + gaps, self.dpi) + spacing + ROUNDING_HU
@@ -189,8 +199,11 @@ impl DocumentCore {
             declared
         };
         // 글자처럼 취급한 표의 높이가 행과 다르면 `sync_tac_host_row`가 그 줄과 함께 정한다.
-        if least == most || (inline && !fits) {
-            return 0.0;
+        if inline && !fits {
+            return (growth <= 0).then_some(0.0);
+        }
+        if least == most {
+            return Some(0.0);
         }
         let stored = std::mem::take(&mut table.common.height);
         let mut content = HeightMeasurer::new(self.dpi)
@@ -209,12 +222,12 @@ impl DocumentCore {
         }
         let height = rows_hu(&content).clamp(least, most);
         if height <= 0 || (height - declared).abs() <= ROUNDING_HU {
-            return 0.0;
+            return Some(0.0);
         }
         table.sync_ctrl_height(height as u32);
         self.mark_paragraph_dirty(section_idx, para_idx);
         self.mark_section_dirty(section_idx);
-        hwpunit_to_px((height - declared) as i32, self.dpi)
+        Some(hwpunit_to_px((height - declared) as i32, self.dpi))
     }
 
     /// 사용자가 표 높이를 `prior_height`에서 바꾼 만큼 표가 소유한 저장 줄과 뒤 문단을 옮긴다.

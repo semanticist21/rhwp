@@ -218,3 +218,29 @@ fn a_saved_document_returns_to_its_start_after_the_recorded_change_is_gone() {
         assert_eq!(state(&doc), before, "{format} 되돌리기");
     }
 }
+
+/// 표가 자란 채 저장한 파일을 열어 안쪽 표의 글을 지웠다가 다시 쳐도 바깥 표가 안쪽 표를 누르지 않는다.
+#[test]
+fn text_typed_again_in_an_inner_table_grows_the_outer_table_again() {
+    for depth in [2, 3] {
+        let (mut doc, path) = subject(depth);
+        let text = LONG.repeat(8);
+        let length = text.chars().count();
+        doc.insert_text_in_cell_by_path(0, 0, &path, 0, &text)
+            .unwrap();
+        for format in 0..2 {
+            let mut doc = reopened(&mut doc, format);
+            // 불러온 줄과 고친 뒤의 줄은 짜는 길이 다르므로 한 글자를 고친 문서와 견준다.
+            doc.insert_text_in_cell_by_path(0, 0, &path, 0, "가")
+                .unwrap();
+            doc.delete_text_in_cell_by_path(0, 0, &path, 0, 1).unwrap();
+            let grown = state(&doc);
+            doc.delete_text_in_cell_by_path(0, 0, &path, 0, length)
+                .unwrap();
+            assert_ne!(state(&doc), grown);
+            doc.insert_text_in_cell_by_path(0, 0, &path, 0, &text)
+                .unwrap();
+            assert_eq!(state(&doc), grown, "{depth} {format}");
+        }
+    }
+}

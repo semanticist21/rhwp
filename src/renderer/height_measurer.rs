@@ -1171,6 +1171,9 @@ pub struct MeasuredTable {
     /// 행별 하한 기준(`baseline_row_heights`, 없으면 이 측정)을 잰 때의 행 선언 높이와 칸 개체 높이의 합(px).
     /// 편집으로 줄인 선언·개체만큼 그 행의 하한을 낮추는 데 쓴다. 비어 있으면 낮추지 않는다.
     pub baseline_declared_row_heights: Vec<f64>,
+    /// 표 높이(sz)를 마지막으로 내용에 맞춘 때의 행 선언 높이와 칸 개체 높이의 합(px). 편집 재측정이 이어받는다.
+    /// 불러온 값과 견주면 개체가 줄었다가 다시 자란 것을 놓치고, 한 번 자란 표를 고칠 때마다 다시 잰다.
+    pub fitted_object_height: f64,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
     /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
@@ -1199,7 +1202,7 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -4731,6 +4734,7 @@ let body_height=match nested_body_heights
                 row_heights: storage.filled(rc, 0.0)?,
                 baseline_row_heights: None,
                 baseline_declared_row_heights: Vec::new(),
+                fitted_object_height: 0.0,
                 row_frame_heights: None,
                 fragment_block_frames: Vec::new(),
                 nested_row_trims: Vec::new(),
@@ -7457,6 +7461,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             total_height,
             row_heights,
             baseline_row_heights: None,
+            fitted_object_height: baseline_declared_row_heights.iter().sum(),
             baseline_declared_row_heights,
             row_frame_heights,
             fragment_block_frames: Vec::new(),
@@ -7520,6 +7525,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             return Ok(());
         }
         mt.baseline_row_heights = Some(crate::storage::try_clone(baseline, storage)?);
+        mt.fitted_object_height = prev.fitted_object_height;
         // 하한은 편집하지 않은 행의 로드 배분을 지키는 값이다. 편집으로 행 선언을 줄인 행은
         // 줄인 만큼 하한도 낮춰야 화면이 새 선언을 따른다. 낮추지 않으면 로드 높이에 묶여
         // 다시 열기 전까지 줄어들지 않는다.
@@ -8766,6 +8772,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8794,6 +8801,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8829,6 +8837,7 @@ mod tests {
             row_heights: vec![50.0, 30.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8856,6 +8865,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8894,6 +8904,7 @@ mod tests {
             row_heights: vec![50.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8927,6 +8938,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8954,6 +8966,7 @@ mod tests {
             row_heights: vec![50.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9083,6 +9096,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9121,6 +9135,7 @@ mod tests {
             row_heights: vec![20.0, 30.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9153,6 +9168,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9191,6 +9207,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9221,6 +9238,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            fitted_object_height: 0.0,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
