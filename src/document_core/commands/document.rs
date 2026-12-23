@@ -4670,7 +4670,7 @@ impl DocumentCore {
         copy.recompose_all_with_horizontal_shaping();
         copy.mark_all_sections_dirty();
         copy.paginate();
-        copy.capture_loaded_source_frames();
+        // 사본은 불러온 원본이 아니다. 지금 문서를 원본으로 새기면 연 뒤에 지운 그림을 처음부터 안 쓰던 자료로 보아 저장한다.
         copy
     }
 
