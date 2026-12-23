@@ -75,6 +75,58 @@ fn floating_shape_in_a_caption_sits_on_the_line_that_holds_it() {
 }
 
 #[test]
+fn floating_shape_keeps_its_line_after_the_caption_text_is_edited() {
+    // 한컴 12.30은 바깥 캡션에 글을 치면 줄을 다시 내고도 같은 규칙으로 놓는다(위 저장본이 그 결과다).
+    // 우리도 캡션 글을 고친 뒤 도형을 걸린 줄에 두고, 어울림 도형 옆으로 글을 접고, 자리차지 도형이
+    // 걸린 줄을 도형과 그 캡션 아래로 민다. 고치기 전에는 글이 도형 위로 지나갔다.
+    let outer = [(0, 0, 0)];
+    let edited = |name: &str| {
+        let mut doc = open(name);
+        doc.insert_text_in_cell_by_path(0, 3, &outer, 1, "Z")
+            .unwrap();
+        doc
+    };
+    let line = |doc: &HwpDocument, offset: u32| {
+        (caret(doc, OUTER, offset).1 - caret(doc, OUTER, 0).1) * 0.75
+    };
+
+    let front = edited("floating-shape-front.hwp");
+    let drop = inner_caption_drop_pt(&front, 0);
+    assert!((drop - 64.6).abs() < 0.6, "글 앞: {drop}");
+
+    // 어울림: 둘째·셋째 줄이 도형 왼쪽(20pt)과 오른쪽(60pt부터)으로 나뉜다.
+    let square = edited("floating-shape-square.hwp");
+    let drop = inner_caption_drop_pt(&square, 0);
+    assert!((drop - 49.6).abs() < 0.6, "어울림: {drop}");
+    let caption = match &square.document().sections[0].paragraphs[3].controls[0] {
+        rhwp::model::control::Control::Picture(picture) => picture.caption.as_ref().unwrap(),
+        _ => panic!("그림이 아니다"),
+    };
+    let lanes: Vec<(i32, i32, i32)> = caption.paragraphs[0]
+        .line_segs
+        .iter()
+        .map(|seg| (seg.vertical_pos, seg.column_start, seg.segment_width))
+        .collect();
+    assert_eq!(
+        lanes,
+        [
+            (0, 0, 8500),
+            (1600, 0, 2000),
+            (1600, 6000, 2500),
+            (3200, 0, 2000),
+            (3200, 6000, 2500)
+        ]
+    );
+    assert!((line(&square, 16) - 32.0).abs() < 0.6);
+
+    let topbottom = edited("floating-shape-topbottom.hwp");
+    let drop = inner_caption_drop_pt(&topbottom, 0);
+    assert!((drop - 49.6).abs() < 0.6, "자리차지: {drop}");
+    let second = line(&topbottom, 13);
+    assert!((second - 91.6).abs() < 0.6, "밀린 둘째 줄: {second}");
+}
+
+#[test]
 fn takes_place_shape_pushes_the_caption_line_that_holds_an_inline_picture() {
     // 한컴 12.30 저장본: 바깥 캡션 한 줄에 글자처럼 둔 그림과 자리차지 사각형(세로 15pt, 아래 캡션)이
     // 함께 있다. 한컴은 사각형을 캡션 위끝 + 15pt에 두고 그림 줄을 사각형과 그 캡션 아래(90.5pt)로 민다.

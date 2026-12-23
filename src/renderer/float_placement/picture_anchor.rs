@@ -101,11 +101,17 @@ pub(crate) fn caption_shape_line_delta(
     if common.treat_as_char || common.vert_rel_to != VertRelTo::Para {
         return None;
     }
+    // 글을 고쳐 다시 낸 줄은 전폭으로 나눈 줄에서 찾는다. 도형 둘레로 접은 줄은 그렇게 찾지 못하므로
+    // 저장 줄처럼 접은 줄의 꼴에서 찾는다.
     if crate::renderer::para_has_no_stored_line_segs(paragraph) {
-        return unstored_anchor(paragraph, control_index, column_width, styles, dpi, false);
+        let anchor = unstored_anchor(paragraph, control_index, column_width, styles, dpi, false);
+        if anchor.is_some() {
+            return anchor;
+        }
     }
     let lines = &paragraph.line_segs;
-    let owner = *super::stored_control_line_indices(paragraph)?.get(control_index)?;
+    let at = *paragraph.control_utf16_positions().get(control_index)?;
+    let owner = (0..lines.len()).rfind(|&line| paragraph.line_seg_text_start(line) <= at)?;
     let row_top = |at: usize| lines[at].vertical_pos - lines[0].vertical_pos;
     let mut top = match owner.checked_sub(1) {
         Some(before) if super::shape_takes_place(shape) => {

@@ -507,17 +507,18 @@ fn caption_shape_lead_hu(para: &Paragraph) -> i32 {
         .unwrap_or(0)
 }
 
-/// 캡션 문단의 둘째 줄부터 걸린 자리차지 도형이 민 첫 줄과 그 높이(HWPUNIT). 저장 줄이 민 자리를 담는다.
-/// 한 문단에서 처음 찾은 도형 하나만 본다.
+/// 캡션 문단의 둘째 줄부터 걸린 자리차지 도형이 민 첫 줄과 그 높이(HWPUNIT). 저장 줄도, 글을 고친 뒤
+/// 다시 낸 줄도 민 자리를 담는다. 한 문단에서 처음 찾은 도형 하나만 본다.
 fn caption_pushed_line(para: &Paragraph) -> Option<(usize, i32)> {
-    let owners = crate::renderer::float_placement::stored_control_line_indices(para)?;
     para.controls
         .iter()
-        .zip(owners)
-        .find_map(|(control, owner)| {
+        .zip(para.control_utf16_positions())
+        .find_map(|(control, at)| {
             let Control::Shape(shape) = control else {
                 return None;
             };
+            let owner =
+                (0..para.line_segs.len()).rfind(|&line| para.line_seg_text_start(line) <= at)?;
             let before = para.line_segs.get(owner.checked_sub(1)?)?;
             let pushed = para.line_segs.get(owner)?.vertical_pos
                 - (before.vertical_pos + before.line_height + before.line_spacing);

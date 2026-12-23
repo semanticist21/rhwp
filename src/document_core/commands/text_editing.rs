@@ -734,8 +734,9 @@ pub(super) fn project_unstored_caption(
     caption.max_width = stored_max_width;
 }
 
-/// 캡션 글을 미는 개체가 문단 기준 자리차지 도형(문단 띠 등)뿐이거나, 그 도형이 떠난 줄이 남았는가.
-/// ponytail: 그림·어울림 개체가 함께 든 캡션은 기존 캡션 그림 배치가 자리를 정하므로 접지 않는다.
+/// 캡션 글을 미는 개체가 문단 기준 자리차지 도형(문단 띠 등)과 어울림 도형뿐이거나, 그 도형이 떠난 줄이
+/// 남았는가. 한컴 12.30은 캡션 글을 고치면 어울림 도형 옆으로도 글을 접는다.
+/// ponytail: 그림이 함께 든 캡션은 기존 캡션 그림 배치가 자리를 정하므로 접지 않는다.
 fn caption_wraps_shapes(paragraphs: &[Paragraph]) -> bool {
     let mut wrapping = paragraphs
         .iter()
@@ -745,7 +746,8 @@ fn caption_wraps_shapes(paragraphs: &[Paragraph]) -> bool {
     let has_shape = wrapping.peek().is_some();
     wrapping.all(|control| {
         matches!(control, Control::Shape(shape)
-            if crate::renderer::float_placement::shape_takes_place(shape))
+            if crate::renderer::float_placement::shape_takes_place(shape)
+                || shape.common().text_wrap == crate::model::shape::TextWrap::Square)
     }) && (has_shape || paragraphs.iter().any(|para| para.layout_float_band))
 }
 
@@ -5774,7 +5776,7 @@ impl DocumentCore {
     }
 
     /// 경로가 끝나는 영역이 그 안 어울림 개체 둘레로 글을 접으면(가로쓰기 표 칸, 둘레를 접는 글상자,
-    /// 문단 띠가 든 캡션) 그 영역 치수를 돌려준다.
+    /// 문단 띠나 어울림 도형이 든 캡션) 그 영역 치수를 돌려준다.
     /// ponytail: 세로쓰기 칸·글상자와 연결된 글상자는 접지 않는다.
     pub(crate) fn wrapping_area_metrics(
         &self,
