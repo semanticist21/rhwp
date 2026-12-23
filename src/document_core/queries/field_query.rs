@@ -2562,10 +2562,15 @@ pub(crate) fn char_idx_at_code_unit(para: &Paragraph, pos: usize) -> usize {
 /// 한글의 "문서의 시작"은 이 자리다 — 자리차지 개체의 컨트롤 문자는 건너뛰고, 처음 만나는
 /// 인라인 컨트롤이나 글자 앞에서 멈춘다. 컨트롤 하나는 8 코드 유닛이다.
 pub(crate) fn leading_anchor_pos(para: &Paragraph) -> usize {
+    // 글이 스트림 0에서 시작하면 뒤 개체(각주·책갈피·떠 있는 개체)는 앞머리에 있지 않다. 구역·단 정의만
+    // 아래에 적은 새 문단의 대응표 때문에 센다.
+    let text_first = para.char_offsets.first() == Some(&0);
     let mut skipped = 0usize;
     let mut anchored_count = 0usize;
     for ctrl in &para.controls {
         let anchored = match ctrl {
+            Control::SectionDef(_) | Control::ColumnDef(_) => true,
+            _ if text_first => false,
             Control::Table(t) => !t.common.treat_as_char,
             Control::Shape(s) => !s.common().treat_as_char,
             // 누름틀은 **건너뛰면 안 된다** — 그 시작 자리가 캐럿이 서는 곳이다.
@@ -2573,7 +2578,7 @@ pub(crate) fn leading_anchor_pos(para: &Paragraph) -> usize {
             // 자동 번호는 글자 사이에 놓이는 **인라인**이다. 문단 앞머리에 오더라도 캐럿을
             // 밀지 않는다(실측: 쪽 번호를 셋 끼운 문단에서 `SetPos(…, 3)` 이 3 그대로다).
             Control::AutoNumber(_) | Control::NewNumber(_) => false,
-            // 구역·단 정의 같은 표식은 자리를 차지하되 캐럿이 설 곳이 아니다.
+            // 쪽 번호 위치 같은 표식은 자리를 차지하되 캐럿이 설 곳이 아니다.
             _ => true,
         };
         if !anchored {
