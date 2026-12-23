@@ -1238,7 +1238,8 @@ pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
         let (common, caption) = match control {
             Control::Picture(picture) => (&picture.common, &picture.caption),
             Control::Shape(shape) => (shape.common(), &None),
-            Control::Table(table) => (&table.common, &table.caption),
+            // 자리를 차지하는 바깥 표의 크기는 안쪽 표가 자라도 행을 누르지 않는다.
+            Control::Table(inner) if table.common.treat_as_char => (&inner.common, &inner.caption),
             _ => return 0.0,
         };
         if crate::renderer::float_placement::leaves_cell_frame(common) {

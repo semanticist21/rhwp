@@ -1173,6 +1173,13 @@ impl DocumentCore {
         let mut sections = sections.to_vec();
         sections.sort_unstable();
         sections.dedup();
+        // 구역을 통째로 다시 재면 표 높이를 직전에 잰 값과 견줄 수 없다. 칸을 고친 문단은 그 전에 쪽을 나눠 맞춘다.
+        if !sections.is_empty() && !nested.is_empty() {
+            for &(section, para, _) in &nested {
+                self.recompose_cell_host(section, para);
+            }
+            self.paginate();
+        }
         for section in sections {
             self.document.sections[section].raw_stream = None;
             self.recompose_section(section);
