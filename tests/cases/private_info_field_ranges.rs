@@ -217,6 +217,9 @@ fn reopened(core: &DocumentCore) -> [(&'static str, DocumentCore); 2] {
 
 /// `core`의 `starts`를 보호하고, 되돌리기·다시 실행·보호 풀기·다시 열기 모두 보호하지 않은 문서와 견준다.
 fn assert_ranges_kept(mut core: DocumentCore, area: Area, starts: &[usize], case: &str) {
+    // 앞선 편집이 글자·개체의 자리 표지를 빠뜨리거나 겹치지 않았다.
+    core.check_position_marks_native()
+        .unwrap_or_else(|e| panic!("{case}: {e}"));
     let plain = look(&core, area);
     let mut masked = plain.clone();
     let line = masked.text.iter_mut().find(|t| t.contains("0101")).unwrap();
@@ -530,6 +533,7 @@ fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
             let case = format!("{kind} 입력={typed}");
             let mut core = body_lines(&["첫 줄", "둘째 줄"]);
             over_two_lines(&mut core, kind, 4);
+            core.save_snapshot_native();
             let text = "연락 01012345678";
             if typed {
                 type_over(&mut core, 1, 0, 4, text);
@@ -590,6 +594,7 @@ fn text_replacing_the_whole_memo_can_be_protected() {
             around(&mut core);
             core.insert_memo_at(0, 0, at, at + 2, "쓴이", "메모")
                 .unwrap();
+            core.save_snapshot_native();
             let number = "01012345678";
             if typed {
                 type_over(&mut core, 0, at, 2, number);
@@ -617,6 +622,7 @@ fn text_typed_at_a_memo_without_text_can_be_protected() {
     for (name, line, at) in [("빈 문단", "", 0), ("문단 끝", "앞 ", 2)] {
         let mut core = body_lines(&[line]);
         core.insert_memo_at(0, 0, at, at, "쓴이", "메모").unwrap();
+        core.save_snapshot_native();
         core.insert_text_native(0, 0, at, "01012345678").unwrap();
         assert_eq!(
             look(&core, Area::Body).fields,
@@ -639,7 +645,10 @@ fn a_mark_before_an_empty_memo_stays_before_text_typed_at_the_paragraph_end() {
             core.add_bookmark_native(0, 0, 2, "점").unwrap();
         }
         core.insert_memo_at(0, 0, 2, 2, "쓴이", "메모").unwrap();
+        core.save_snapshot_native();
         core.insert_text_native(0, 0, 2, "01012345678").unwrap();
+        core.check_position_marks_native()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
         let para = &core.document().sections[0].paragraphs[0];
         let mark = |c: &Control| matches!(c, Control::Bookmark(_) | Control::NewNumber(_));
         let mark = para.controls.iter().position(mark).unwrap();

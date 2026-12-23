@@ -184,17 +184,21 @@ impl ParagraphMarks {
         Self(Some(Arc::new(Marks { end, runs })))
     }
 
-    /// 뒤 문단을 잇는다. 두 문단 사이의 끝은 사라지고 뒤 문단의 끝이 남는다.
+    /// 뒤 문단을 잇는다. 두 문단 사이의 끝은 사라지고 뒤 문단의 끝이 남는다. 뒤 문단이 아직 표지를 받지 않았으면
+    /// 그 끝을 짚은 자리도 없으므로 앞 문단의 끝을 지킨다.
     pub(crate) fn join(&mut self, chars: usize, other: &Self, other_chars: usize) {
         if self.0.is_none() && other.0.is_none() {
             return;
         }
+        let fresh = other.0.is_none();
         self.assign(chars);
         let mut other = other.clone();
         other.assign(other_chars);
         if let (Some(marks), Some(other)) = (self.0.as_mut(), other.0) {
             let marks = Arc::make_mut(marks);
-            marks.end = other.end;
+            if !fresh {
+                marks.end = other.end;
+            }
             for &run in &other.runs {
                 marks.push(run);
             }

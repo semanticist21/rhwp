@@ -658,6 +658,34 @@ fn blank_paragraphs_keep_their_own_identity() {
 }
 
 #[test]
+fn a_position_in_a_blank_paragraph_stays_before_a_paragraph_added_after_it() {
+    for (mut core, area) in areas() {
+        let name = area.name;
+        write(&mut core, &area, &["앞", "", "뒤"].map(String::from));
+        let snapshot = core.save_snapshot_native();
+        let at = [(0, 1), (1, 0), (2, 0)];
+        let kept = |at: [(usize, usize); 3]| at.map(|at| (at, "kept".to_owned())).to_vec();
+        let id = capture(&mut core, &area, &at);
+        split(&mut core, &area, 1, 0);
+        insert(&mut core, &area, 2, 0, "새 글");
+        check(&core, name);
+        let added = kept([(0, 1), (1, 0), (3, 0)]);
+        assert_eq!(resolve(&mut core, &area, id), added, "{name}");
+        let id = capture(&mut core, &area, &at);
+        core.restore_snapshot_native(snapshot).unwrap();
+        let back = resolve(&mut core, &area, id);
+        assert_eq!(back[..2], kept(at)[..2], "{name} 되돌리기");
+
+        // 나눈 빈 문단을 바로 다시 이어도 원래 빈 문단이다.
+        let id = capture(&mut core, &area, &at);
+        split(&mut core, &area, 1, 0);
+        merge(&mut core, &area, 2);
+        check(&core, name);
+        assert_eq!(resolve(&mut core, &area, id), kept(at), "{name} 다시 잇기");
+    }
+}
+
+#[test]
 fn positions_inside_every_area_follow_their_host_through_body_edits() {
     for (mut core, area) in areas().into_iter().skip(1) {
         write(&mut core, &area, &alike());
@@ -1335,9 +1363,9 @@ fn every_engine_replacement_keeps_the_shared_beginning_and_end() {
         core.decide_text_change(change, false).unwrap();
         check(&core, "각주 되살리기");
     }
-    let place = resolved(&mut core, id)[0].clone();
-    assert_eq!(place["state"], "kept", "{place}");
-    assert_eq!(place["control"].as_u64(), note(&core).map(|at| at as u64));
+    let back = resolved(&mut core, id)[0].clone();
+    assert_eq!(back["state"], "kept", "{back}");
+    assert_eq!(back["control"].as_u64(), note(&core).map(|at| at as u64));
 
     // 떠 있는 개체가 걸린 글은 개체 앞뒤 슬롯을 지키는 다른 경로로 바꾼다.
     let mut core = body_with(&[whole]);
