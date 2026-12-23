@@ -304,7 +304,8 @@ fn shown_text_quote(after_dot: &str) -> Option<usize> {
             .strip_prefix('=')
     })?;
     let rest = rest.trim_start();
-    rest.starts_with(['"', '\'']).then(|| after_dot.len() - rest.len())
+    rest.starts_with(['"', '\''])
+        .then(|| after_dot.len() - rest.len())
 }
 
 /// 스크립트가 양식 개체에 넣어 보이는 글을 `(개체 이름, 글)`로 차례로 넘기고, 바뀐 글만 다시 쓴다.
