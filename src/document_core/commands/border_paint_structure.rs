@@ -1221,12 +1221,12 @@ impl DocumentCore {
         ti: usize,
         axis: crate::model::table::CellSizeAxis,
         block: (u16, u16, u16, u16),
-        bounds: &[i64],
+        bounds: Option<&[i64]>,
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, HwpError> {
         let Some(mut prepared) = prepare(&self.document, si, pi, ti)? else {
             return self
                 .get_table_mut(si, pi, ti)?
-                .equalize_cell_block_with_change(axis, block, bounds)
+                .equalize_cell_block_for_edit(axis, block, bounds)
                 .map_err(HwpError::RenderError);
         };
         let Control::Table(table) = &mut prepared.parent.controls[ti] else {
@@ -1236,7 +1236,7 @@ impl DocumentCore {
             bands.edit_equalize(table, axis, block, bounds)?
         } else {
             table
-                .equalize_cell_block_with_change(axis, block, bounds)
+                .equalize_cell_block_for_edit(axis, block, bounds)
                 .map_err(HwpError::RenderError)?
         };
         let result = match result {

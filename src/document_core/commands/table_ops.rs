@@ -3391,7 +3391,7 @@ impl DocumentCore {
         } else {
             0
         };
-        let columns_before = table.column_bounds();
+        let columns_before = table.column_line_positions();
         let mut applied_width_delta: i64 = 0;
         let mut applied_height_delta: i64 = 0;
         for update in updates {
@@ -3704,10 +3704,12 @@ impl DocumentCore {
             CellSizeAxis::Width => {
                 let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
                 match table.column_bounds() {
-                    Some(bounds) => bounds,
+                    Some(bounds) => Some(bounds),
+                    // 열 차례가 뒤바뀐 표는 그린 격자가 줄마다의 자리와 달라 물리 칸 경계로 맞춘다.
+                    None if table.equalizes_on_cell_edges() => None,
                     None => {
                         let table = table.clone();
-                        self.drawn_column_bounds(&table)
+                        Some(self.drawn_column_bounds(&table))
                     }
                 }
             }
@@ -3739,7 +3741,7 @@ impl DocumentCore {
                     total += height * 7200.0 / self.dpi;
                     bounds.push(total.round() as i64);
                 }
-                bounds
+                Some(bounds)
             }
         };
         let Some(answer) = self.equalize_cell_block_edit(
@@ -3748,7 +3750,7 @@ impl DocumentCore {
             control_idx,
             block,
             axis,
-            &bounds,
+            bounds.as_deref(),
         )?
         else {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
@@ -3784,7 +3786,7 @@ impl DocumentCore {
         control_idx: usize,
         block: (u16, u16, u16, u16),
         axis: crate::model::table::CellSizeAxis,
-        bounds: &[i64],
+        bounds: Option<&[i64]>,
     ) -> Result<Option<String>, HwpError> {
         let Some((moved_to, widened)) = self.equalize_painted_table(
             section_idx,
@@ -3994,7 +3996,7 @@ impl DocumentCore {
         // 셀마다 (지금 길이, 바닥).
         let sizes: Vec<(i64, i64)> = match axis {
             CellSizeAxis::Width => {
-                if table.column_bounds().is_none() {
+                if table.column_line_positions().is_none() {
                     return Err(HwpError::RenderError(
                         "행마다 칸 경계가 달라 칸 경계를 옮길 수 없습니다".to_string(),
                     ));

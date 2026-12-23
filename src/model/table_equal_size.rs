@@ -27,7 +27,28 @@ impl Table {
     ///
     /// 행마다 셀 너비를 왼쪽부터 더해 각 열 경계를 정한다. 비거나 겹친 행, 또는
     /// 행끼리 2HU보다 크게 어긋난 경계가 있으면 하나의 격자로 볼 수 없어 `None`이다.
+    /// 뒤 열의 경계가 앞 열보다 왼쪽에 있어도(`columns_cross`) `None`이다.
     pub fn column_bounds(&self) -> Option<Vec<i64>> {
+        self.column_line_positions()
+            .filter(|bounds| bounds.windows(2).all(|w| w[0] <= w[1]))
+    }
+
+    /// 열 번호 차례와 경계 위치 차례가 다른가.
+    ///
+    /// 열마다 경계는 하나로 정해지지만, 같은 줄에 함께 놓이지 않는 두 경계(윗줄의 2열 경계와
+    /// 아랫줄의 3열 경계)가 서로 지나친 표다. 한 줄의 경계를 거듭 옮긴 옛 저장본에 있다.
+    pub(crate) fn columns_cross(&self) -> bool {
+        self.column_bounds().is_none() && self.column_line_positions().is_some()
+    }
+
+    /// 셀 너비를 같게 맞출 때 그린 격자 대신 줄마다의 물리 칸 경계를 쓸 표인가.
+    /// 셀 간격이나 셀 영역이 있으면 물리 경계로 맞추지 못해 그린 격자를 쓴다.
+    pub(crate) fn equalizes_on_cell_edges(&self) -> bool {
+        self.cell_spacing == 0 && self.zones.is_empty() && self.columns_cross()
+    }
+
+    /// 열 번호마다 정해지는 경계 위치. 차례는 검사하지 않으므로 격자로 쓸 때는 `column_bounds`를 쓴다.
+    pub(crate) fn column_line_positions(&self) -> Option<Vec<i64>> {
         let cols = usize::from(self.col_count);
         let mut bounds: Vec<Option<i64>> = vec![None; cols + 1];
         for row in 0..self.row_count {
@@ -67,7 +88,7 @@ impl Table {
     /// 줄 둘째 셀 colSpan 2). 열마다 가장 넓은 셀로 그리는 한컴은 격자를 나누지 않은 표를 다른
     /// 줄까지 넓혀 그린다. 셀 너비·줄·순서는 그대로 두고 `col`·`col_span`·열 수와 셀 영역만 고친다.
     ///
-    /// `before`는 고치기 전 칸 경계(`column_bounds`)이며 셀 영역을 새 격자로 옮길 때 쓴다.
+    /// `before`는 고치기 전 칸 경계(`column_line_positions`)이며 셀 영역을 새 격자로 옮길 때 쓴다.
     /// 셀 간격이 있거나, 여러 줄에 걸친 셀의 경계가 줄마다 다르거나, 줄 너비가 서로 다르면
     /// 하나의 격자로 나눌 수 없어 그대로 두고 `false`를 돌려준다.
     pub fn regrid_columns_from_widths(&mut self, before: &[i64]) -> bool {
