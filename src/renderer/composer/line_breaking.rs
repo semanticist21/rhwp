@@ -8872,8 +8872,8 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     }
     let from = para.line_segs[kept].text_start;
     let composed = super::compose_paragraph_in_context(para, styles);
-    // 열에 놓이는 차례대로 (UTF-16 자리, 글자, 전진, 글자 높이나 개체 두께).
-    let mut slots: Vec<(u32, Option<char>, f64, i32)> = Vec::new();
+    // 열에 놓이는 차례대로 (UTF-16 자리, 글자, 전진, 글자 높이나 개체 두께, 전진 뒤에 드는 자간).
+    let mut slots: Vec<(u32, Option<char>, f64, i32, f64)> = Vec::new();
     let controls = para.control_utf16_positions();
     let mut objects = composed
         .tac_controls
@@ -8894,21 +8894,25 @@ pub(crate) fn rebreak_vertical_line_segs_after(
         let text_style = run.text_style(styles);
         for ch in run.text.chars() {
             while let Some((_, start, length, thickness)) = objects.next_if(|o| o.0 <= index) {
-                slots.push((start, None, length, thickness));
+                slots.push((start, None, length, thickness, 0.0));
             }
+            let advance =
+                crate::renderer::layout::vertical_char_advance(ch, &text_style, text_direction);
             slots.push((
                 para.char_offsets
                     .get(index)
                     .copied()
                     .unwrap_or(index as u32),
                 Some(ch),
-                crate::renderer::layout::vertical_char_advance(ch, &text_style, text_direction),
+                advance,
                 font_size_to_line_height(text_style.font_size, dpi),
+                crate::renderer::layout::vertical_letter_spacing(advance, &text_style),
             ));
             index += 1;
         }
     }
-    slots.extend(objects.map(|(_, start, length, thickness)| (start, None, length, thickness)));
+    slots
+        .extend(objects.map(|(_, start, length, thickness)| (start, None, length, thickness, 0.0)));
 
     // 열마다 (첫 자리, 가장 높은 글자, 가장 두꺼운 개체).
     let mut columns = vec![(from, 0i32, 0i32)];
@@ -8939,7 +8943,7 @@ pub(crate) fn rebreak_vertical_line_segs_after(
         !(words && joins(a) && joins(b))
     };
     let mut opened = 0;
-    for (i, &(start, ch, advance, thickness)) in slots.iter().enumerate() {
+    for (i, &(start, ch, advance, thickness, tracking)) in slots.iter().enumerate() {
         if kept > 0 && start < from {
             opened = i + 1;
             continue;
@@ -8986,10 +8990,10 @@ pub(crate) fn rebreak_vertical_line_segs_after(
                 moved.iter().map(|slot| slot.3).max().unwrap_or(0),
                 0,
             ));
-            filled = moved.iter().map(|slot| slot.2).sum();
+            filled = moved.iter().map(|slot| slot.2 + slot.4).sum();
             forced = false;
         }
-        filled += advance;
+        filled += advance + tracking;
         if let Some((_, text, object)) = columns.last_mut() {
             let height = if ch.is_some() { text } else { object };
             *height = (*height).max(thickness);

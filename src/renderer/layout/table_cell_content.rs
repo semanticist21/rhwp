@@ -12,7 +12,7 @@ use super::border_rendering::{
 use super::shape_layout::overlay_textbox;
 use super::text_measurement::{
     is_cjk_char, is_vertical_rotate_char, resolved_to_text_style, vertical_char_advance,
-    vertical_substitute_char,
+    vertical_letter_spacing, vertical_substitute_char,
 };
 use super::utils::{extract_shape_transform, find_bin_data_bytes};
 use super::vertical_justify::column_spacing;
@@ -397,13 +397,8 @@ impl LayoutEngine {
                             vertical_char_advance(ch, &text_style, text_direction)
                         };
                         // 자간은 글자의 잉크 높이 대신 다음 세로 원점을 바꾼다.
-                        let advance = if stored_vertical && text_style.font_size > 0.0 {
-                            (glyph_height
-                                * (1.0 + text_style.letter_spacing / text_style.font_size))
-                                .max(0.0)
-                        } else {
-                            glyph_height
-                        };
+                        let advance =
+                            glyph_height + vertical_letter_spacing(glyph_height, &text_style);
                         chars.push(CharInfo {
                             ch,
                             style: text_style.clone(),
@@ -883,8 +878,8 @@ impl LayoutEngine {
                 }
                 let ci = &chars[i];
                 let gap = gaps[i - col.start_idx];
-                // 열 높이 초과 시 렌더링 중단
-                if char_y + ci.advance > col_bottom + 0.5 {
+                // 열 높이 초과 시 렌더링 중단. 끝 글자 뒤의 자간은 열을 넘어도 된다.
+                if char_y + ci.glyph_height > col_bottom + 0.5 {
                     break;
                 }
 
@@ -1050,7 +1045,8 @@ impl LayoutEngine {
             let v_offset = hwpunit_to_px(vertical_offset, self.dpi);
             // 셀은 개체의 소유 경로다. PAPER/PAGE 정렬의 기준 영역까지 셀로
             // 바꾸면 용지에 붙인 글상자가 셀의 이동·크기에 따라 잘못 이동한다.
-            let (page_body, paper) = self.page_reference_rects();
+            let (page_body, paper) =
+                self.cell_object_reference_rects(child_common, cell_node, inner_area);
             let (ref_x, ref_w) = match child_common.horz_rel_to {
                 HorzRelTo::Paper => (paper.x, paper.width),
                 HorzRelTo::Page => (page_body.x, page_body.width),

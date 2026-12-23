@@ -10964,10 +10964,6 @@ pub(crate) fn nested_table_is_overlay(table: &Table) -> bool {
             TextWrap::BehindText | TextWrap::InFrontOfText
         )
         && table.common.vert_rel_to == VertRelTo::Para
-        && matches!(
-            table.common.horz_rel_to,
-            HorzRelTo::Column | HorzRelTo::Para
-        )
 }
 
 /// [#8648] 칸 안의 글 앞/뒤 표 가운데 쪽·종이 기준으로 놓이는 표다. 글 앞/뒤 배치는 글줄을

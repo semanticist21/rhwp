@@ -4689,7 +4689,12 @@ impl LayoutEngine {
                                             &cell.paragraphs, cp_idx,
                                         );
                                     // 칸은 그림의 소유 경로일 뿐 `쪽`·`종이` 기준 영역이 아니다(#9833).
-                                    let (page_body_rect, paper_rect) = self.page_reference_rects();
+                                    let (page_body_rect, paper_rect) = self
+                                        .cell_object_reference_rects(
+                                            &pic.common,
+                                            &cell_node,
+                                            &inner_area,
+                                        );
                                     let (pic_x, pic_y) = self.compute_object_position(
                                         square_flow_common.as_ref().unwrap_or(&pic.common),
                                         picture_box.map_or(pic_w, |frame| frame.width),
@@ -5979,8 +5984,33 @@ cell_y + pad_top + match cell.vertical_align {
                                         .map_or(ctrl_area, |origin| {
                                             self.unrestricted_cell_float_area(&ctrl_area, origin)
                                         });
+                                    // 온전한 칸(table_layout)과 같은 쪽·종이 기준을 쓴다. 이어받는 조각은 앵커를 다시 열지 않는다.
+                                    let page_origin = (owns_paragraph_entry && start_line == 0)
+                                        .then(|| {
+                                            self.nested_page_table_origin(
+                                                nested_table,
+                                                &cell_node,
+                                                &inner_area,
+                                                overlay_frame.as_ref().map(|frame| frame.start),
+                                                styles,
+                                            )
+                                        })
+                                        .flatten();
+                                    let ctrl_area = page_origin
+                                        .filter(|(leaves_cell, ..)| *leaves_cell)
+                                        .map_or(ctrl_area, |(_, x, y)| {
+                                            self.unrestricted_cell_float_area(
+                                                &ctrl_area,
+                                                (Some(x), y),
+                                            )
+                                        });
+                                    let reflow_block_origin = page_origin
+                                        .map(|(_, x, y)| (Some(x), y))
+                                        .or(reflow_block_origin);
                                     let first_new_child = cell_node.children.len();
-                                    let nested_parent = if unrestricted_reflow_block {
+                                    let nested_parent = if unrestricted_reflow_block
+                                        || page_origin.is_some_and(|(leaves_cell, ..)| leaves_cell)
+                                    {
                                         &mut *table_node
                                     } else {
                                         &mut cell_node

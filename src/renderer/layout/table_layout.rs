@@ -10273,7 +10273,11 @@ impl LayoutEngine {
                                     &cell.paragraphs, cp_idx,
                                 );
                             // 칸은 그림의 소유 경로일 뿐 `쪽`·`종이` 기준 영역이 아니다(#9833).
-                            let (page_body_rect, paper_rect) = self.page_reference_rects();
+                            let (page_body_rect, paper_rect) = self.cell_object_reference_rects(
+                                &pic.common,
+                                cell_node,
+                                &inner_area,
+                            );
                             let (pic_x, pic_y) = self.compute_object_position(
                                 positioned_common.as_ref().unwrap_or(&pic.common),
                                 picture_box.map_or(pic_w, |frame| frame.width),
@@ -10705,7 +10709,12 @@ content_cell_y + pad_top + match cell.vertical_align {
                             );
                             let pic_y = if let Some(origin) = planned_picture_origin {
                                 inner_area.y + origin
-                            } else if overlay_para || paragraph_owned_picture {
+                            } else if overlay_para
+                                || paragraph_owned_picture
+                                || crate::renderer::float_placement::page_anchored_cell_object(
+                                    &pic.common,
+                                )
+                            {
                                 // Overlay paint may straddle the cell edge (e.g.
                                 // a border's half stroke). The cell clip owns its
                                 // visibility; moving the bitmap changes its paint.
@@ -12099,16 +12108,35 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 .map_or(ctrl_area, |origin| {
                                     self.unrestricted_cell_float_area(&ctrl_area, origin)
                                 });
-                            let nested_parent = if unrestricted_reflow_block {
+                            // 쪽·종이 기준 글 앞/뒤 표는 도형·그림처럼 그 기준에 놓고 칸 밖에서도 그린다.
+                            let page_origin = self.nested_page_table_origin(
+                                nested_table,
+                                cell_node,
+                                &inner_area,
+                                overlay_frame.as_ref().map(|frame| frame.start),
+                                styles,
+                            );
+                            // 칸을 떠난 표의 보이는 높이는 칸이 아니라 용지가 정한다.
+                            let ctrl_area = page_origin
+                                .filter(|(leaves_cell, ..)| *leaves_cell)
+                                .map_or(ctrl_area, |(_, x, y)| {
+                                    self.unrestricted_cell_float_area(&ctrl_area, (Some(x), y))
+                                });
+                            let nested_parent = if unrestricted_reflow_block
+                                || page_origin.is_some_and(|(leaves_cell, ..)| leaves_cell)
+                            {
                                 &mut *table_node
                             } else {
                                 &mut *cell_node
                             };
-                            let reflow_block_origin = reflow_block_origin.or_else(|| {
-                                stored_before_visible_host
-                                    .and(stored_float_frame)
-                                    .map(|frame| (frame.table_left, frame.table_top))
-                            });
+                            let reflow_block_origin = page_origin
+                                .map(|(_, x, y)| (Some(x), y))
+                                .or(reflow_block_origin)
+                                .or_else(|| {
+                                    stored_before_visible_host
+                                        .and(stored_float_frame)
+                                        .map(|frame| (frame.table_left, frame.table_top))
+                                });
                             let table_h = self.layout_table(
                                 tree,
                                 nested_parent,
@@ -13874,6 +13902,7 @@ content_cell_y + pad_top + match cell.vertical_align {
 
     fn nested_table_is_overlay(&self, table: &crate::model::table::Table) -> bool {
         crate::renderer::float_placement::nested_table_is_overlay(table)
+            || crate::renderer::float_placement::nested_table_is_page_overlay(table)
     }
 
     /// 글 앞/뒤 표는 칸 안의 글줄과 겹친다. 저장본은 다음 줄이 실제 호스트 줄의
