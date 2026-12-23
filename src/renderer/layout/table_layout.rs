@@ -10696,7 +10696,12 @@ content_cell_y + pad_top + match cell.vertical_align {
                             );
                             let pic_y = if let Some(origin) = planned_picture_origin {
                                 inner_area.y + origin
-                            } else if overlay_para || paragraph_owned_picture {
+                            } else if overlay_para
+                                || paragraph_owned_picture
+                                || crate::renderer::float_placement::page_anchored_cell_object(
+                                    &pic.common,
+                                )
+                            {
                                 // Overlay paint may straddle the cell edge (e.g.
                                 // a border's half stroke). The cell clip owns its
                                 // visibility; moving the bitmap changes its paint.
