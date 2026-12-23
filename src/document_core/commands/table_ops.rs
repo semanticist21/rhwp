@@ -3389,6 +3389,7 @@ impl DocumentCore {
         let absolute = (resizes_height && updates.iter().any(|u| u.height.is_some()))
             .then(|| table.occupied_row_height_surplus(drawn_rows));
         let mut height_cells = Vec::new();
+        let mut height_changed = false;
         // 한 행 표는 `drawn_rows`가 내용 행 높이(`content_row_floors`)다. 표 높이가 그 행보다 큰 몫(표 크기로
         // 늘인 행)만 여유분으로 두고, 행은 내용 아래로 세지 않는다. 내용으로 자란 몫을 여유분으로 세면 저장
         // 셀 높이 위에 더해지고(새 표), 빼면 늘인 표가 저장 셀 높이로 무너진다.
@@ -3419,16 +3420,17 @@ impl DocumentCore {
                 cell.shift_text_area_width(delta);
                 applied_width_delta += delta;
             }
-            // 이미 그 높이인 셀은 최소 높이보다 작아도 그대로 둔다.
-            if update.changes_height() && update.height != Some(cell.height) {
+            if update.changes_height() {
                 let old_height = cell.height;
-                cell.height = update
-                    .height
-                    .unwrap_or_else(|| (cell.height as i32 + update.height_delta).max(0) as u32)
-                    .max(MIN_RESIZED_CELL_SIZE);
-                if cell.height != old_height {
-                    height_cells.push(update.cell_idx);
+                // 이미 그 높이인 셀은 최소 높이보다 작아도 그대로 둔다.
+                if update.height != Some(old_height) {
+                    cell.height = update
+                        .height
+                        .unwrap_or_else(|| (old_height as i32 + update.height_delta).max(0) as u32)
+                        .max(MIN_RESIZED_CELL_SIZE);
                 }
+                height_cells.push(update.cell_idx);
+                height_changed |= cell.height != old_height;
                 applied_height_delta += i64::from(cell.height) - i64::from(old_height);
             }
         }
@@ -3443,7 +3445,7 @@ impl DocumentCore {
             // 전체 표의 높이를 지정하면 이미 그 높이 안에서 행과 간격을 배분했다.
             // 칸 경계 조절에 쓰는 이전 여유분을 다시 더하지 않는다.
             table.sync_ctrl_height(height);
-        } else if height_cells.is_empty() {
+        } else if !height_changed {
             table.sync_ctrl_height(original_height);
         } else if let Some(surplus) = absolute {
             table.sync_ctrl_height_after_cell_edit(&height_cells, drawn_rows.to_vec(), surplus);

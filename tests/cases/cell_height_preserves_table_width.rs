@@ -187,3 +187,40 @@ fn resizing_cells_to_given_heights_sets_the_table_height() {
     let total = i64::from(table(&doc, paragraph).common.height);
     assert!((total - i64::from(6000 + line * 2)).abs() <= 30, "{total}");
 }
+
+/// 줄이기 전에 내용 높이를 재려고 한 행을 잠깐 최소로 적으면 병합 셀이 다음 행을 늘려 그린다. 이어서 두 행의
+/// 높이를 함께 정할 때 값이 그대로인 행도 정한 높이로 센다.
+#[test]
+fn a_row_given_its_own_height_again_is_not_counted_as_drawn() {
+    let (mut doc, paragraph, control) = created_table();
+    doc.merge_table_cells_native(0, paragraph, control, 1, 1, 2, 1)
+        .unwrap();
+    let merged = table(&doc, paragraph)
+        .cells
+        .iter()
+        .position(|cell| cell.row_span == 2)
+        .unwrap();
+    let cell_at = |row: u16| {
+        table(&doc, paragraph)
+            .cells
+            .iter()
+            .position(|cell| cell.row == row && cell.col == 0)
+            .unwrap()
+    };
+    let (top, middle, last) = (cell_at(0), cell_at(1), cell_at(2));
+    for [first, second, both] in [[2000, 3000, 5000], [200, 3400, 5000], [1600, 3400, 5000]] {
+        let updates = serde_json::json!([
+            { "cellIdx": top, "height": 1300 },
+            { "cellIdx": middle, "height": first },
+            { "cellIdx": last, "height": second },
+            { "cellIdx": merged, "height": both },
+        ]);
+        doc.resize_table_cells(0, paragraph as u32, control as u32, &updates.to_string())
+            .unwrap();
+        assert_eq!(
+            table(&doc, paragraph).common.height,
+            6300,
+            "{first} {second}"
+        );
+    }
+}
