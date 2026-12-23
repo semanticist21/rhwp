@@ -1981,7 +1981,8 @@ pub(super) fn active_field_control(
 
 /// 캐럿이 들어가 입력할 수 있는 필드. 글을 지우고 바꿔도 남는다.
 fn takes_caret(control: &Control) -> bool {
-    matches!(control, Control::Field(field) if matches!(field.field_type, FieldType::ClickHere | FieldType::Bookmark))
+    matches!(control, Control::Field(field) if field.is_form_code()
+        || matches!(field.field_type, FieldType::ClickHere | FieldType::Bookmark))
 }
 
 /// 활성 누름틀과 끝 바깥에 선 누름틀이 문단의 (누름틀 전체 수, 몇 번째)인지.
