@@ -529,7 +529,7 @@ impl DocumentCore {
 
     /// 한글의 책갈피 상호 참조는 이름을 경로로 쓴다. 같은 문서에서 그 이름을 가리키는
     /// 코드만 옮기고, 이름을 표시하는 참조는 보이는 글도 함께 바꾼다.
-    pub(super) fn rename_with_bookmark_references(
+    pub(crate) fn rename_with_bookmark_references(
         &mut self,
         old: &str,
         new: &str,
@@ -2937,6 +2937,80 @@ fn code_unit_pos(para: &Paragraph, char_idx: usize, control_idx: usize) -> usize
 /// 레이아웃은 파서 대칭이다(`parser::body_text::parse_ctrl_data_field_name`):
 /// 헤더 10바이트 + 이름 길이(u16 LE, 글자 수) + UTF-16LE 이름.
 /// 인코더가 둘이 되면 한쪽만 고쳐져 조용히 어긋나므로 여기 하나만 둔다.
+/// 누름틀의 안내문과 메모를 바꾼다. 명령·HWPX 매개변수·저장할 때 되살리는 안내문 run을 함께 고친다.
+/// 값이 그대로면 원본 명령(뒤 공백 따위)을 보존한다.
+pub(crate) fn set_click_here_guide(para: &mut Paragraph, ci: usize, guide: &str, memo: &str) {
+    use crate::model::control::{Parameter, ParameterList};
+
+    fn update_parameters(
+        params: &mut ParameterList,
+        command: &str,
+        guide: &str,
+        memo: &str,
+    ) -> bool {
+        let mut found = false;
+        for item in &mut params.items {
+            match item {
+                Parameter::String {
+                    name: Some(name),
+                    value,
+                    ..
+                } => match name.as_str() {
+                    "Command" => {
+                        *value = command.to_string();
+                        found = true;
+                    }
+                    "Direction" => *value = guide.to_string(),
+                    "HelpState" => *value = memo.to_string(),
+                    _ => {}
+                },
+                Parameter::List(list) => found |= update_parameters(list, command, guide, memo),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    let filled = para
+        .field_ranges
+        .iter()
+        .any(|r| r.control_idx == ci && r.start_char_idx < r.end_char_idx);
+    let Some(Control::Field(f)) = para.controls.get_mut(ci) else {
+        return;
+    };
+    let orig_guide = f.guide_text().unwrap_or("").to_string();
+    if guide == orig_guide && memo == f.memo_text().unwrap_or("") {
+        return;
+    }
+    let command = Field::build_clickhere_command(guide, memo);
+    // HWPX 원문 캐시와 파싱된 안내문·메모 매개변수도 같은 값으로 갱신한다.
+    f.raw_parameters_xml = None;
+    if !update_parameters(&mut f.parameters, &command, guide, memo) && !f.parameters.is_empty() {
+        f.parameters.items.push(Parameter::String {
+            name: Some("Command".into()),
+            value: command.clone(),
+            preserve_space: false,
+        });
+    }
+    f.command = command;
+    // 미기입 안내문은 저장할 때 본문 run으로 복원된다. 서식과 뒤 공백은 유지한다.
+    if guide != orig_guide {
+        // 새 안내문이 기존 입력값과 같아져도 재적재에서 안내문 잔재로 지우지 않는다.
+        if filled {
+            f.properties |= 1 << 15;
+        }
+        if let Some(residue) = f.guide_residue.as_mut() {
+            if let Some(suffix) = residue
+                .text
+                .strip_prefix(&orig_guide)
+                .filter(|suffix| suffix.chars().all(char::is_whitespace))
+            {
+                residue.text = format!("{guide}{suffix}");
+            }
+        }
+    }
+}
+
 pub(crate) fn write_ctrl_data_name(
     records: &mut Vec<Option<Vec<u8>>>,
     control_idx: usize,

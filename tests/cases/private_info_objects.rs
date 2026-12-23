@@ -1,0 +1,268 @@
+//! 개인 정보 찾기의 개체 글 목록(`private_info_objects_native`)과 가리기(`mask_private_info_objects_native`).
+//!
+//! 한컴 Windows 도구 > 개인 정보 바꾸기의 모두 바꾸기는 문서 전체를 다룬다. 문단 글이 아닌 덧말·글자 겹침·
+//! 글맵시·책갈피 이름·찾아보기 표시·양식 개체·누름틀 안내문·메모 안 표·메모 지은이의 글도 찾아 가리고, HWP·HWPX로
+//! 저장한 파일에 원래 글이 남지 않는다. 입력은 빈 문서에 만든 합성 문서다.
+#![cfg(not(target_arch = "wasm32"))]
+use rhwp::document_core::queries::BookmarkPlace;
+use rhwp::model::control::{Control, FormObject, FormType};
+use rhwp::model::document::Document;
+use rhwp::wasm_api::HwpDocument;
+
+const OVERLAP: &str = "9.8.7.6";
+
+fn phone(n: usize) -> String {
+    format!("010-1111-{n:04}")
+}
+
+fn place(para: usize) -> BookmarkPlace {
+    BookmarkPlace {
+        section: 0,
+        para,
+        cell_path: Vec::new(),
+        header_footer: None,
+    }
+}
+
+fn shape(doc: &mut HwpDocument) -> (usize, usize) {
+    let made = doc
+        .create_shape_control_native(
+            0,
+            0,
+            0,
+            9000,
+            4000,
+            0,
+            0,
+            false,
+            "InFrontOfText",
+            "rectangle",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+    let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+    let at = |key: &str| made[key].as_u64().unwrap() as usize;
+    (at("paraIdx"), at("controlIdx"))
+}
+
+fn form(doc: &mut HwpDocument, form_type: FormType, caption: &str, text: &str, item: &str) {
+    let (p, c) = shape(doc);
+    let mut form = FormObject {
+        form_type,
+        caption: caption.into(),
+        text: text.into(),
+        width: 9000,
+        height: 2000,
+        enabled: true,
+        ..Default::default()
+    };
+    if !item.is_empty() {
+        form.properties.insert("listItem0".into(), item.into());
+        form.properties
+            .insert("listItemDisplay0".into(), format!("보임 {item}"));
+    }
+    form.common.width = 9000;
+    form.common.height = 2000;
+    form.common.treat_as_char = true;
+    doc.document_mut().sections[0].paragraphs[p].controls[c] = Control::Form(Box::new(form));
+}
+
+/// 자리마다 다른 번호를 둔 문서와 (갈래, 글) 목록.
+fn document() -> (HwpDocument, Vec<String>) {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문입니다").unwrap();
+    doc.insert_ruby_native(
+        0,
+        0,
+        1,
+        &format!(r#"{{"mainText":"{}","rubyText":"{}"}}"#, phone(1), phone(2)),
+    )
+    .unwrap();
+    doc.insert_char_overlap_native(0, 0, 1, &format!(r#"{{"text":"{OVERLAP}","shape":1}}"#))
+        .unwrap();
+    for (offset, name) in [(2, phone(3)), (3, phone(4))] {
+        let made = doc
+            .add_bookmark_at_native(&place(0), offset, &name)
+            .unwrap();
+        assert!(made.contains("true"), "{made}");
+    }
+    let made = doc
+        .add_block_bookmark_native(&place(0), 0, 0, 1, &phone(5))
+        .unwrap();
+    assert!(made.contains("true"), "{made}");
+    doc.add_index_mark_at_native(&place(0), 4, &phone(6), &phone(7))
+        .unwrap();
+    doc.insert_click_here_field_at(0, 0, 5, &phone(8), &phone(9), "이름", true)
+        .unwrap();
+    let (p, c) = shape(&mut doc);
+    doc.set_text_art_native(0, p, c, &format!(r#"{{"text":"글맵시\n{}"}}"#, phone(10)))
+        .unwrap();
+    form(&mut doc, FormType::CheckBox, &phone(11), "", "");
+    form(&mut doc, FormType::Edit, "", &phone(12), "");
+    form(&mut doc, FormType::ComboBox, "", "", &phone(13));
+
+    // 메모 본문의 글은 메모로 찾는다. 메모에 붙인 표 칸의 글만 개체 글이다.
+    doc.insert_memo_at(0, 0, 0, 1, &phone(14), "메모")
+        .unwrap_or_else(|_| panic!("메모"));
+    let mut table = HwpDocument::create_empty();
+    table.create_blank_document_native().unwrap();
+    table.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let host = table.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.controls.iter().any(|c| matches!(c, Control::Table(_))))
+        .unwrap();
+    let control = table.document().sections[0].paragraphs[host]
+        .controls
+        .iter()
+        .position(|c| matches!(c, Control::Table(_)))
+        .unwrap();
+    table
+        .insert_text_in_cell_native(0, host, control, 0, 0, 0, &phone(15))
+        .unwrap();
+    let mut with_table = table.document().sections[0].paragraphs[host].clone();
+    while !matches!(with_table.controls.first(), Some(Control::Table(_))) {
+        with_table.controls.remove(0);
+        with_table.ctrl_data_records.clear();
+    }
+    for p in &mut doc.document_mut().sections[0].paragraphs {
+        for control in &mut p.controls {
+            if let Control::Field(f) = control {
+                if f.command.starts_with("MEMO/") {
+                    f.memo_paragraphs.push(with_table.clone());
+                }
+            }
+        }
+    }
+    let mut texts: Vec<String> = (1..=15).map(phone).collect();
+    texts.push(OVERLAP.into());
+    (doc, texts)
+}
+
+/// 문서 모델 전체에 글이 남았는지. 저장본은 다시 읽은 모델로 본다.
+fn holds(document: &Document, text: &str) -> bool {
+    let model = format!("{:?}", document.sections);
+    // 글자 겹침은 글자 배열로, 원본 레코드는 UTF-16 바이트 배열로 실린다.
+    let chars = format!("{:?}", text.chars().collect::<Vec<_>>());
+    let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let bytes = format!("{bytes:?}");
+    let inner = |list: &str| list[1..list.len() - 1].to_string();
+    model.contains(text) || model.contains(&inner(&chars)) || model.contains(&inner(&bytes))
+}
+
+fn edits(doc: &mut HwpDocument, texts: &[String]) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    for (index, slot) in doc.private_info_objects_native().iter().enumerate() {
+        for text in texts {
+            if let Some(at) = slot.text.find(text.as_str()) {
+                out.push((index, slot.text[..at].chars().count(), text.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn kinds(doc: &mut HwpDocument) -> Vec<&'static str> {
+    let mut kinds: Vec<_> = doc
+        .private_info_objects_native()
+        .into_iter()
+        .filter(|slot| !slot.text.is_empty())
+        .map(|slot| slot.kind)
+        .collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    kinds
+}
+
+#[test]
+fn every_object_text_is_masked_and_saved_files_keep_no_original() {
+    let (mut doc, texts) = document();
+    assert_eq!(
+        kinds(&mut doc),
+        [
+            "bookmark",
+            "form",
+            "guide",
+            "index",
+            "memoAuthor",
+            "memoObject",
+            "overlap",
+            "ruby",
+            "wordArt"
+        ]
+    );
+    let save = |doc: &mut HwpDocument| {
+        [
+            ("HWP", doc.export_hwp_native().unwrap()),
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+        ]
+    };
+    // 만든 문서와, 저장해 다시 연 두 문서(원본 스트림·매개변수 원문이 있는 문서)에서 모두 가린다.
+    let mut sources = vec![("만든 문서", None)];
+    sources.extend(save(&mut doc).map(|(label, bytes)| (label, Some(bytes))));
+    for (label, bytes) in sources {
+        let mut doc = match bytes {
+            Some(bytes) => HwpDocument::from_bytes(&bytes).unwrap(),
+            None => document().0,
+        };
+        let missing: Vec<_> = texts
+            .iter()
+            .filter(|text| !holds(doc.document(), text))
+            .collect();
+        let found = edits(&mut doc, &texts);
+        let seen = texts
+            .iter()
+            .filter(|text| found.iter().any(|(_, _, t)| t == *text))
+            .count();
+        assert_eq!(seen + missing.len(), texts.len(), "{label} {missing:?}");
+        // HWP는 콤보 상자 항목을 싣지 않는다. 그 밖의 글은 저장본에도 있어야 검사가 뜻이 있다.
+        assert!(
+            missing.is_empty() || (label == "HWP" && missing.len() == 1),
+            "{label}: {missing:?}"
+        );
+        doc.mask_private_info_objects_native(&found, '*').unwrap();
+        doc.check_position_marks_native().unwrap();
+        assert!(edits(&mut doc, &texts).is_empty(), "{label}");
+        for (format, bytes) in save(&mut doc) {
+            let mut back = HwpDocument::from_bytes(&bytes).unwrap();
+            for text in &texts {
+                assert!(!holds(back.document(), text), "{label}→{format}: {text}");
+            }
+            assert!(edits(&mut back, &texts).is_empty(), "{label}→{format}");
+            let names: Vec<_> = back
+                .private_info_objects_native()
+                .into_iter()
+                .filter(|slot| slot.kind == "bookmark")
+                .map(|slot| slot.text)
+                .collect();
+            let masked = "*".repeat(13);
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(
+                sorted,
+                [masked.clone(), format!("{masked} 2"), format!("{masked} 3")],
+                "이름이 겹치면 번호를 붙인다: {label}→{format}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_changed_original_leaves_the_document_alone() {
+    let (mut doc, texts) = document();
+    let mut wanted = edits(&mut doc, &texts);
+    wanted.last_mut().unwrap().1 += 1;
+    let before = doc.private_info_objects_native();
+    assert!(doc.mask_private_info_objects_native(&wanted, '*').is_err());
+    assert_eq!(doc.private_info_objects_native(), before);
+    let beyond = [(before.len(), 0, "없음".to_string())];
+    assert!(doc.mask_private_info_objects_native(&beyond, '*').is_err());
+    // 메모 지은이는 `/`로 나눈 명령에 들어 그 문자로 가릴 수 없다.
+    let author = before.iter().position(|s| s.kind == "memoAuthor").unwrap();
+    let edit = [(author, 0, before[author].text.clone())];
+    assert!(doc.mask_private_info_objects_native(&edit, '/').is_err());
+    assert_eq!(doc.private_info_objects_native(), before);
+}

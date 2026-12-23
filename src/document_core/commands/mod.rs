@@ -49,6 +49,7 @@ mod object_ops;
 pub(crate) mod paragraph_block;
 mod paragraph_format_path;
 pub(crate) mod private_info;
+mod private_objects;
 pub use object_ops::{
     check_picture_props, check_shape_props, TableColumnWidths, TableCreationOptions,
 };
