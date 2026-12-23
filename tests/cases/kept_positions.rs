@@ -1335,9 +1335,9 @@ fn every_engine_replacement_keeps_the_shared_beginning_and_end() {
         core.decide_text_change(change, false).unwrap();
         check(&core, "각주 되살리기");
     }
-    let place = resolved(&mut core, id)[0].clone();
-    assert_eq!(place["state"], "kept", "{place}");
-    assert_eq!(place["control"].as_u64(), note(&core).map(|at| at as u64));
+    let back = resolved(&mut core, id)[0].clone();
+    assert_eq!(back["state"], "kept", "{back}");
+    assert_eq!(back["control"].as_u64(), note(&core).map(|at| at as u64));
 
     // 떠 있는 개체가 걸린 글은 개체 앞뒤 슬롯을 지키는 다른 경로로 바꾼다.
     let mut core = body_with(&[whole]);
