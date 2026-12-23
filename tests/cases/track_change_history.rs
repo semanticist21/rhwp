@@ -785,3 +785,74 @@ fn a_link_around_recorded_text_follows_that_text() {
         }
     }
 }
+
+/// 글과 함께 지운 그림은 저장하고 다시 연 뒤 거절해도 제 내용으로 돌아온다.
+#[test]
+fn rejecting_a_reopened_deletion_brings_its_picture_back() {
+    use rhwp::model::control::Control;
+    use rhwp::model::paragraph::Paragraph;
+    let deleted: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
+    let kept: &[u8] = include_bytes!("../../assets/logo/logo-32.png");
+    /// 문단 안 그림의 바이트 수.
+    fn objects(core: &DocumentCore, para: &Paragraph) -> Vec<usize> {
+        let contents = &core.document().bin_data_content;
+        (para.controls.iter())
+            .filter_map(|control| match control {
+                Control::Picture(picture) => {
+                    let id = usize::from(picture.image_attr.bin_data_id);
+                    let bytes = (id.checked_sub(1)).and_then(|index| contents.get(index));
+                    Some(bytes.map_or(0, |bytes| bytes.data.load().len()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let table = core.create_table_native(0, 0, 0, 1, 1).unwrap();
+    let table: serde_json::Value = serde_json::from_str(&table).unwrap();
+    let para = table["paraIdx"].as_u64().unwrap() as usize;
+    let path = [(table["controlIdx"].as_u64().unwrap() as usize, 0, 0)];
+    let put_picture = |core: &mut DocumentCore, at, bytes, size| {
+        core.insert_picture_in_cell_native(
+            0, para, at, &path, bytes, 1000, 1000, size, size, "png", "", None, None,
+        )
+        .unwrap();
+    };
+    core.insert_text_in_cell_native(0, para, path[0].0, 0, 0, 0, "abcdef")
+        .unwrap();
+    put_picture(&mut core, 2, deleted, 16);
+    put_picture(&mut core, 6, kept, 32);
+    let state = |core: &DocumentCore| {
+        let Control::Table(table) =
+            &core.document().sections[0].paragraphs[para].controls[path[0].0]
+        else {
+            panic!("표")
+        };
+        let cell = &table.cells[0].paragraphs[0];
+        (cell.text.clone(), objects(core, cell))
+    };
+    let original = state(&core);
+    core.record_text_edit(0, para, &path, 1, 4, "", "김", "2026-12-24T06:15:00Z", true)
+        .unwrap();
+    let shown = state(&core);
+    assert_ne!(shown, original);
+    let hwp = core.export_hwp_native().unwrap();
+    let hwpx = core.export_hwpx_native().unwrap();
+    let crossed = [
+        open(&hwpx).export_hwp_native().unwrap(),
+        open(&hwp).export_hwpx_native().unwrap(),
+    ];
+    for (name, mut core) in [
+        ("화면", core),
+        ("HWP", open(&hwp)),
+        ("HWPX", open(&hwpx)),
+        ("HWPX에서 HWP", open(&crossed[0])),
+        ("HWP에서 HWPX", open(&crossed[1])),
+    ] {
+        assert_eq!(state(&core), shown, "{name}");
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(state(&core), original, "{name}");
+        assert_eq!(state(&open(&core.export_hwp_native().unwrap())), original);
+    }
+}
