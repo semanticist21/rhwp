@@ -2525,6 +2525,32 @@ impl DocumentCore {
             );
         }
 
+        // 세로쓰기 칸·글상자는 글자마다 선 줄이다. 문단 부호는 아래로 칠하고 끝에서 열마다 잇는다.
+        let vertical = cell_target.is_some_and(|target| {
+            let flat;
+            let (parent, path) = match target {
+                SelectionCellTarget::Flat {
+                    parent_para_idx,
+                    control_idx,
+                    cell_idx,
+                } => {
+                    flat = [(control_idx, cell_idx, start_para_idx)];
+                    (parent_para_idx, &flat[..])
+                }
+                SelectionCellTarget::Path {
+                    parent_para_idx,
+                    path,
+                } => (parent_para_idx, path),
+            };
+            self.resolve_innermost_cell_metrics(section_idx, parent, path)
+                .is_some_and(|metrics| metrics.text_direction != 0)
+        });
+        let (mark_right, mark_down) = if vertical {
+            (0.0, PARAGRAPH_MARK_SELECTION_WIDTH)
+        } else {
+            (PARAGRAPH_MARK_SELECTION_WIDTH, 0.0)
+        };
+
         // ── 커서 위치를 pre-built tree에서 직접 찾는 헬퍼 ──
         #[derive(Clone)]
         struct CursorHit {
@@ -3366,7 +3392,8 @@ impl DocumentCore {
                 if rects.len() > first {
                     if paragraph_mark_selected {
                         if let Some(last) = rects.last_mut() {
-                            last.bounds.width += PARAGRAPH_MARK_SELECTION_WIDTH;
+                            last.bounds.width += mark_right;
+                            last.bounds.height += mark_down;
                         }
                     }
                     continue;
@@ -3531,10 +3558,10 @@ impl DocumentCore {
                         (para_idx < end_para_idx && range_end == sel_end) ||
                         // 같은 문단 내 강제 줄바꿈: 줄 끝까지 선택되고 다음 줄 시작이 sel_end이면 확장
                         (range_end == sel_end && range_end >= line_char_end && line_idx + 1 < line_count));
-                    let mark_width = if ends_at_paragraph_mark {
-                        PARAGRAPH_MARK_SELECTION_WIDTH
+                    let (mark_width, mark_height) = if ends_at_paragraph_mark {
+                        (mark_right, mark_down)
                     } else {
-                        0.0
+                        (0.0, 0.0)
                     };
                     // 여러 줄에 걸친 블록의 줄 사이 여백만 채운다. 한 줄 안에서는 글자 자리부터 칠한다.
                     let extend_left_to_column = cell_target.is_none()
@@ -3589,7 +3616,8 @@ impl DocumentCore {
                                         x: rect.x,
                                         y: rect.y,
                                         width: rect.width,
-                                        height: rect.height,
+                                        height: rect.height
+                                            + if index + 1 == count { mark_height } else { 0.0 },
                                     },
                                 });
                             }
@@ -3613,6 +3641,12 @@ impl DocumentCore {
                         (rh.x - lh.x).abs() + mark_width
                     };
 
+                    // 글자 없이 문단 부호만 고른 세로 열은 글자 칸 폭으로 부호 길이만 칠한다.
+                    let (width, rect_h) = if vertical && range_start == range_end {
+                        (rect_h, 0.0)
+                    } else {
+                        (width, rect_h)
+                    };
                     if width > 0.01 {
                         rendered_segments += 1;
                         rects.push(NativeSelectionRect {
@@ -3621,7 +3655,7 @@ impl DocumentCore {
                                 x: rect_x,
                                 y: rect_y,
                                 width,
-                                height: rect_h,
+                                height: rect_h + mark_height,
                             },
                         });
                     }
@@ -3643,7 +3677,11 @@ impl DocumentCore {
             );
         }
 
-        Ok(rects)
+        Ok(if vertical {
+            super::vertical_body_caret::join_columns(rects)
+        } else {
+            rects
+        })
     }
 }
 

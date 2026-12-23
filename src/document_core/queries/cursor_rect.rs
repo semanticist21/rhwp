@@ -2426,6 +2426,19 @@ impl DocumentCore {
             x: f64,
             y: f64,
         ) -> Option<(&'a RunInfo, usize)> {
+            // 세로쓰기는 줄이 열이다. 글자 사이가 벌어진 열마다 글자 높이가 달라 y로 줄을 고를 수 없다.
+            if candidates.iter().any(|r| r.vertical) {
+                let glyphs: Vec<&RunInfo> =
+                    candidates.iter().copied().filter(|r| r.vertical).collect();
+                let boxes: Vec<_> = glyphs
+                    .iter()
+                    .map(|r| (r.bbox_x, r.bbox_y, r.bbox_w, r.bbox_h))
+                    .collect();
+                let (index, after) = super::vertical_body_caret::nearest_in_column(&boxes, x, y)?;
+                let run = glyphs[index];
+                let offset = if after { run.char_count } else { 0 };
+                return Some((run, run.char_start + offset));
+            }
             let line_y = candidates
                 .iter()
                 .filter(|r| y >= r.bbox_y && y <= r.bbox_y + r.bbox_h)
