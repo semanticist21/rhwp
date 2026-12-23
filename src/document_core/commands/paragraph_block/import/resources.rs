@@ -124,6 +124,30 @@ fn intern<T: Serialize>(
     Ok(index as u32)
 }
 
+/// 그림 글머리표가 가리키는 그림을 `id`로 바꾼다. 읽는 자리([`Bullet::image_reference`])와 HWPX 저장이 그대로
+/// 다시 쓰는 원본 구간을 함께 고친다. 원본에 없던 그림(0)은 없는 채로 두어 글머리표 문자를 그린다.
+fn set_bullet_image(bullet: &mut Bullet, id: u16) -> Result<(), HwpError> {
+    // HWP는 그림 번호를 한 바이트에 담는다. 넘치는 번호를 들이면 HWP로 저장하지 못한다.
+    let byte = u8::try_from(id)
+        .map_err(|_| invalid("image bullet picture exceeds the 255th BinData entry"))?;
+    let Some(raw) = &bullet.raw_para_head else {
+        bullet.image_data[3] = byte;
+        return Ok(());
+    };
+    const KEY: &str = "binaryItemIDRef=\"";
+    let (before, rest) = raw
+        .split_once(KEY)
+        .filter(|(_, rest)| !rest.contains(KEY))
+        .ok_or_else(|| invalid("image bullet picture reference is not unique"))?;
+    let (_, after) = rest
+        .split_once('"')
+        .ok_or_else(|| invalid("image bullet picture reference is malformed"))?;
+    bullet.raw_para_head = Some(format!("{before}{KEY}image{id}\"{after}"));
+    bullet.image_bullet = i32::from(id);
+    bullet.hwpx_image_without_ref = id == 0;
+    Ok(())
+}
+
 impl Resources {
     pub fn id(&self, resource: Resource) -> Result<u32, HwpError> {
         self.map
@@ -323,8 +347,11 @@ impl Resources {
                         if v.char_shape_id != u32::MAX {
                             v.char_shape_id = result.id(Resource::Char(v.char_shape_id))?;
                         }
-                        // 그림 글머리표는 검증 단계에서 거부하므로 원본 구간의 참조는 글자 모양뿐이다.
-                        if let Some(raw) = &original.raw_para_head {
+                        if let Some(id) = original.image_reference() {
+                            let id = result.image(id)?;
+                            set_bullet_image(&mut v, id)?;
+                        }
+                        if let Some(raw) = &v.raw_para_head {
                             let mapped = v.char_shape_id;
                             let raw = map_para_head_char_refs(raw, |_, old| {
                                 (original.char_shape_id == old).then_some(mapped)
