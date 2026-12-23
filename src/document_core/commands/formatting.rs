@@ -1434,6 +1434,30 @@ impl DocumentCore {
         }
     }
 
+    /// 칸·머리말·주석 문단 서식의 꼬리 — `rebuild_section_deferred_in_batch` 와 같되, 배치 밖에서는
+    /// 구역 전체가 아니라 그 문단을 품은 본문 문단만 다시 짠다. 구역 전체를 다시 짜면 바뀐 표를 가릴 수
+    /// 없어, 여러 줄 늘어난 글자처럼 취급 표가 옛 높이에 머문다(`recompose_cell_host`). 줄이나 간격이
+    /// 바뀌는 서식이면 표에 적힌 옛 높이로 행을 누르지 않게 글을 고친 표처럼 표시한다.
+    pub(crate) fn rebuild_cell_host_deferred_in_batch(
+        &mut self,
+        sec_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) {
+        if self.pending_cell_format_vpos {
+            // 글상자·머리말·주석은 표가 아니라 표시할 것이 없다.
+            let _ = self.mark_table_text_reflowed_after_edit(sec_idx, para_idx, control_idx);
+        }
+        if self.batch_mode {
+            self.rebuild_section_deferred_in_batch(sec_idx);
+        } else {
+            self.rebuild_resolved_styles();
+            self.flush_cell_format_vpos();
+            self.recompose_cell_host(sec_idx, para_idx);
+            self.paginate();
+        }
+    }
+
     /// 본문 문단 서식 뮤테이터의 꼬리 — `rebuild_section_deferred_in_batch` 와 같되,
     /// 배치 중에는 그 문단을 바로 다시 조합한다.
     ///
@@ -1544,7 +1568,7 @@ impl DocumentCore {
         }
 
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1629,7 +1653,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_ctrl);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, outer_ctrl);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1747,7 +1771,7 @@ impl DocumentCore {
         let outer_ctrl = path[0].0;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_ctrl);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, outer_ctrl);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -1810,7 +1834,7 @@ impl DocumentCore {
         self.pending_cell_format_vpos = true;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -2195,7 +2219,7 @@ impl DocumentCore {
         }
 
         // [#6639] 배치 중에는 셀별로 모으고, 스타일 갱신 뒤 조각마다 한 번 재배치한다.
-        self.pending_cell_format_vpos |= affects_vpos;
+        self.pending_cell_format_vpos |= affects_vpos || marker_changed;
 
         // 표 dirty 마킹 — measure_section_incremental이 셀 높이를 재계산하도록
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
@@ -2206,7 +2230,7 @@ impl DocumentCore {
             &[(control_idx, cell_idx, cell_para_idx)],
         )?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -2293,7 +2317,7 @@ impl DocumentCore {
             cell_idx,
             cell_para_idx,
         );
-        self.pending_cell_format_vpos |= affects_vpos;
+        self.pending_cell_format_vpos |= affects_vpos || marker_changed;
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
         self.identify_outline(
             sec_idx,
@@ -2301,7 +2325,7 @@ impl DocumentCore {
             &[(control_idx, cell_idx, cell_para_idx)],
         )?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -2797,7 +2821,7 @@ impl DocumentCore {
             self.pending_cell_format_vpos = true;
             self.mark_cell_control_dirty(sec_idx, parent_para_idx, control_idx);
             self.document.sections[sec_idx].raw_stream = None;
-            self.rebuild_section_deferred_in_batch(sec_idx);
+            self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
             self.event_log.push(DocumentEvent::CharFormatChanged {
                 section: sec_idx,
                 para: parent_para_idx,
@@ -2864,7 +2888,7 @@ impl DocumentCore {
             &[(control_idx, cell_idx, cell_para_idx)],
         )?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, control_idx);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section: sec_idx,
             para: parent_para_idx,
@@ -3022,7 +3046,7 @@ impl DocumentCore {
         self.mark_cell_control_dirty(sec_idx, parent_para_idx, outer_control);
         self.identify_outline(sec_idx, parent_para_idx, path)?;
         self.document.sections[sec_idx].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec_idx);
+        self.rebuild_cell_host_deferred_in_batch(sec_idx, parent_para_idx, outer_control);
         self.event_log.push(event);
         Ok("{\"ok\":true}".to_string())
     }

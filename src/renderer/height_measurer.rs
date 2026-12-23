@@ -6827,7 +6827,12 @@ let body_height=match nested_body_heights
                     storage,
                 )?;
                 row_heights.iter().sum::<f64>() + cell_spacing * row_count.saturating_sub(1) as f64
-            } else if deficit <= TAC_FLOOR_OVERFLOW_NOSHRINK_CAP_PX || reflowed_floor {
+            } else if deficit <= TAC_FLOOR_OVERFLOW_NOSHRINK_CAP_PX
+                || reflowed_floor
+                // 칸 글이나 서식을 고쳐 자란 표의 선언 높이는 고치기 전 값이다. 한컴은 고친 칸의
+                // 내용으로 표 높이를 다시 정한다.
+                || self.render_normalization.table_text_reflowed(table)
+            {
                 // [docs#926] 재조판 칸이 하한을 세운 표도 균일 축소하지 않는다. 균일 축소는
                 // 저장 줄의 낡은 내용이 선언을 크게 넘는 표의 종전 처리이고, 재조판 내용은
                 // 한/글이 행을 키워 담는다(위 `reflowed_cell_rows`, docs#458 과 같은 규칙).

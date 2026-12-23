@@ -170,12 +170,12 @@ impl DocumentCore {
             if affects_vpos {
                 self.reflow_cell_paragraph_by_path(section, parent, path, inner_para);
             }
-            self.pending_cell_format_vpos |= affects_vpos;
+            self.pending_cell_format_vpos |= affects_vpos || marker_changed;
         }
         self.identify_outline(section, parent, path)?;
         self.mark_cell_control_dirty(section, parent, outer_control);
         self.document.sections[section].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(section);
+        self.rebuild_cell_host_deferred_in_batch(section, parent, outer_control);
         self.event_log.push(DocumentEvent::ParaFormatChanged {
             section,
             para: parent,
