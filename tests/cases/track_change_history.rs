@@ -1105,3 +1105,42 @@ fn changes_beside_a_title_mark_can_be_rejected() {
         }
     }
 }
+
+/// 블록 책갈피에 걸친 글은 책갈피 없이 복사된다. 빈 자리가 남으면 HWP로 저장할 때 붙인 글에 기록한 변경이 어긋난다.
+#[test]
+fn a_change_in_text_copied_from_inside_a_block_bookmark_can_be_rejected() {
+    let date = "2026-12-24T06:15:00Z";
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "앞줄").unwrap();
+    core.split_paragraph_native(0, 0, 2, None).unwrap();
+    core.insert_text_native(0, 1, 0, "가나다라").unwrap();
+    let place = rhwp::document_core::queries::BookmarkPlace {
+        section: 0,
+        para: 1,
+        cell_path: vec![],
+        header_footer: None,
+    };
+    core.add_block_bookmark_native(&place, 0, 1, 4, "블")
+        .unwrap();
+    // 앞 문단 끝부터 책갈피 중간까지 복사해 문서 끝에 붙인다.
+    core.copy_selection_logical_native(0, 0, 1, 1, 2).unwrap();
+    core.paste_internal_logical_native(0, 1, 4).unwrap();
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    assert_eq!(texts(&core), ["앞줄", "가나다라줄", "가나"]);
+    core.record_text_edit(0, 2, &[], 1, 1, "새글", "김", date, true)
+        .unwrap();
+    assert_eq!(texts(&core)[2], "가새글나");
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(texts(&core), ["앞줄", "가나다라줄", "가나"]);
+    }
+}

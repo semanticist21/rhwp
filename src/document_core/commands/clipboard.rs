@@ -714,10 +714,9 @@ fn clip_caret_range(
     (suffix.orphan_field_ends).retain(|end| !whole.contains(&end.begin_id_ref));
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
     // 남긴 컨트롤과 필드 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린 컨트롤과 앞 문단에 남은
-    // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
-    if !suffix.controls.is_empty() {
-        suffix.rebuild_char_offsets(&kept_positions);
-    }
+    // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다. 버린 컨트롤의 빈 갭이 남아도
+    // HWP로 저장한 뒤 변경 기록의 자리가 어긋난다.
+    suffix.rebuild_char_offsets(&kept_positions);
     suffix
 }
 
