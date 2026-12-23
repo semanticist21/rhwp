@@ -3328,6 +3328,42 @@ impl DocumentCore {
         self.table_content_row_floors(&bare, parent_para_idx, control_idx)
     }
 
+    /// 표 높이와 쪽 나눔으로 늘기 전의 행 높이. `stored`는 병합하지 않은 셀에 적은 높이, `own`은 그 셀의
+    /// 내용까지, `merged`는 병합 셀의 내용까지 넣은 높이다. 병합 셀에 적은 높이는 넣지 않는다.
+    ///
+    /// 반환: `{"stored":[N,...],"own":[N,...],"merged":[N,...]}`
+    pub fn get_table_row_heights_by_path_native(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path_json: &str,
+    ) -> Result<String, HwpError> {
+        let path = Self::parse_table_path(path_json)?;
+        let control_idx = path.last().map_or(0, |step| step.0);
+        let mut table = self
+            .resolve_table_by_path(section_idx, parent_para_idx, &path)?
+            .clone();
+        let stored = table.get_raw_row_heights();
+        let grown = |table: &crate::model::table::Table| -> Vec<u32> {
+            let floors = self.table_content_row_floors(table, parent_para_idx, control_idx);
+            stored
+                .iter()
+                .enumerate()
+                .map(|(row, &height)| height.max(floors.get(row).copied().unwrap_or(0)))
+                .collect()
+        };
+        for cell in &mut table.cells {
+            if cell.row_span > 1 {
+                cell.height = 0;
+            }
+        }
+        let merged = grown(&table);
+        table.cells.retain(|cell| cell.row_span <= 1);
+        table.rebuild_grid();
+        let own = grown(&table);
+        Ok(serde_json::json!({ "stored": stored, "own": own, "merged": merged }).to_string())
+    }
+
     /// 좌표가 가리키는 최상위 표의 내용 맞춤 행에만 현재 측정 높이를 공급한다.
     pub(super) fn measured_top_level_row_heights(
         &self,

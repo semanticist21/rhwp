@@ -11553,6 +11553,25 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 표 높이와 쪽 나눔으로 늘기 전의 행 높이(HWPUNIT)를 경로로 조회한다.
+    ///
+    /// 반환: JSON `{"stored":[N,...],"own":[N,...],"merged":[N,...]}` — 셀에 적은 높이, 병합하지 않은 셀의
+    /// 내용까지 넣은 높이, 병합 셀의 내용까지 넣은 높이. 병합 셀에 적은 높이는 넣지 않는다.
+    #[wasm_bindgen(js_name = getTableRowHeightsByPath)]
+    pub fn get_table_row_heights_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+    ) -> Result<String, JsValue> {
+        self.get_table_row_heights_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            path_json,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 경로 기반 수직 커서 이동 (중첩 표용).
     ///
     /// 반환: JSON `{DocumentPosition + CursorRect + preferredX}`

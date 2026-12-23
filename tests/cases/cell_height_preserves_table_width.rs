@@ -252,3 +252,37 @@ fn rows_never_count_below_their_text() {
         );
     }
 }
+
+/// 줄 높이 조회는 셀에 적은 높이, 병합하지 않은 셀의 글, 병합 셀의 글로 필요한 높이를 나눠 준다.
+#[test]
+fn row_heights_separate_the_text_of_merged_cells() {
+    let (mut doc, paragraph, control) = created_table();
+    doc.merge_table_cells_native(0, paragraph, control, 0, 1, 1, 1)
+        .unwrap();
+    let merged = table(&doc, paragraph)
+        .cells
+        .iter()
+        .position(|cell| cell.row_span == 2)
+        .unwrap();
+    let path = serde_json::json!([{ "controlIndex": control, "cellIndex": 0, "cellParaIndex": 0 }])
+        .to_string();
+    let rows = |doc: &HwpDocument| -> serde_json::Value {
+        serde_json::from_str(
+            &doc.get_table_row_heights_by_path_native(0, paragraph, &path)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let empty = rows(&doc);
+    assert_eq!(empty["own"], empty["merged"]);
+    for _ in 0..3 {
+        doc.split_paragraph_in_cell_native(0, paragraph, control, merged, 0, 0, None)
+            .unwrap();
+    }
+    let grown = rows(&doc);
+    assert_eq!(grown["stored"], empty["stored"]);
+    assert_eq!(grown["own"], empty["own"]);
+    assert_eq!(grown["merged"][0], empty["merged"][0]);
+    assert!(grown["merged"][1].as_u64() > empty["merged"][1].as_u64());
+    assert_eq!(grown["merged"][2], empty["merged"][2]);
+}
