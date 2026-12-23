@@ -3628,7 +3628,7 @@ impl DocumentCore {
     }
 
     /// 편집 뒤 쪽 나눔이 문단이나 그 뒷부분을 너비가 다른 단으로 옮겼으면 옮긴 단 너비로 다시 접는다.
-    /// 한컴 12.30은 앞 문단에서 Enter를 쳐 밀려난 문단도 새 단 경계에서 다시 접는다. 단에 들어선 첫 줄이
+    /// 한컴 12.30은 앞 문단에서 Enter를 쳐 밀려난 문단도 새 단 경계에서 다시 접는다. 단에 놓인 줄이
     /// 다른 단의 너비이거나 너비가 다른 단 경계 앞뒤 줄의 너비가 같으면 어긋난 것이다.
     /// 줄이 바뀐 문단이 있으면 `true`다(호출부가 쪽을 다시 나눈다).
     pub(crate) fn refold_unequal_column_paragraphs(&mut self, sections: &[usize]) -> bool {
@@ -3660,23 +3660,26 @@ impl DocumentCore {
             {
                 continue;
             }
-            let mut pieces: std::collections::BTreeMap<usize, Vec<(usize, usize)>> =
-                std::collections::BTreeMap::new();
+            let mut pieces: std::collections::BTreeMap<
+                usize,
+                Vec<(usize, std::ops::Range<usize>)>,
+            > = std::collections::BTreeMap::new();
             for column in result.pages.iter().flat_map(|page| &page.column_contents) {
                 for item in &column.items {
-                    let (para_index, start_line) = match item {
-                        PageItem::FullParagraph { para_index } => (*para_index, 0),
+                    let (para_index, lines) = match item {
+                        PageItem::FullParagraph { para_index } => (*para_index, 0..usize::MAX),
                         PageItem::PartialParagraph {
                             para_index,
                             start_line,
+                            end_line,
                             ..
-                        } => (*para_index, *start_line),
+                        } => (*para_index, *start_line..*end_line),
                         _ => continue,
                     };
                     pieces
                         .entry(para_index)
                         .or_default()
-                        .push((column.column_index as usize, start_line));
+                        .push((column.column_index as usize, lines));
                 }
             }
             let stale: Vec<usize> = pieces
@@ -3694,20 +3697,21 @@ impl DocumentCore {
                         ParagraphBox::body_for_style(width, style, self.dpi).width_hwp()
                     };
                     let line_width = |line: usize| Some(para.line_segs.get(line)?.segment_width);
-                    let from_other_column = list.iter().any(|&(column, start)| {
-                        widths
-                            .get(column)
-                            .zip(line_width(start))
-                            .is_some_and(|(&own, line)| {
+                    let from_other_column = list.iter().any(|(column, lines)| {
+                        let end = lines.end.min(para.line_segs.len());
+                        let placed = para.line_segs.get(lines.start..end);
+                        (widths.get(*column).zip(placed)).is_some_and(|(&own, placed)| {
+                            placed.iter().map(|line| line.segment_width).any(|line| {
                                 line != folded(own)
                                     && widths
                                         .iter()
                                         .any(|&width| differs(width, own) && line == folded(width))
                             })
+                        })
                     });
                     from_other_column
                         || list.windows(2).any(|pair| {
-                            let start = pair[1].1;
+                            let start = pair[1].1.start;
                             widths
                                 .get(pair[0].0)
                                 .zip(widths.get(pair[1].0))

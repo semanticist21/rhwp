@@ -6392,12 +6392,11 @@ impl DocumentCore {
                 );
             }
         }
-        // 편집으로 일부 문단만 바뀐 구역: 새 쪽 나눔에서 너비가 다른 단으로 옮긴 문단은 그 단 너비로
-        // 다시 접고 또 나눈다. 불러온 문서는 저장 줄대로 둔다.
+        // 편집한 구역: 새 쪽 나눔에서 너비가 다른 단으로 옮긴 문단은 그 단 너비로 다시 접고 또 나눈다.
+        // 처음 나누는(불러오거나 되돌린) 문서는 저장 줄대로 둔다.
         let edited_sections: Vec<usize> = (0..self.document.sections.len())
             .filter(|&index| {
-                self.dirty_sections.get(index) == Some(&true)
-                    && matches!(self.dirty_paragraphs.get(index), Some(Some(_)))
+                self.dirty_sections.get(index) == Some(&true) && index < self.dirty_paragraphs.len()
             })
             .collect();
         self.paginate_viewport_pass_with_storage(&empty_breaks, None, clean_prefix, storage)?;
