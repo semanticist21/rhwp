@@ -21,8 +21,9 @@
 //! - 어울림·자리차지 개체는 걸친 칸을 모두 비운다. 줄이 개체와 만나는지는 격자 높이가 아니라 줄 위끝부터
 //!   글자 높이까지로 본다. 자리차지 개체에 막힌 줄은 개체 뒤 첫 격자 줄로 내려간다(빈 줄도 그렇다).
 //! - 개체 옆 좁은 줄에서는 남은 칸에 본래 폭으로 다 들지 않는 라틴 낱말을 칸이 차는 자리에서 끊는다.
-//! - 표만 든 문단의 표는 위아래 바깥 여백까지의 높이를 줄 격자 줄 수로 올린 띠를 차지한다. 글자처럼 취급한
+//! - 표는 위아래 바깥 여백까지의 높이를 줄 격자 줄 수로 올린 띠를 차지한다. 표만 든 문단의 글자처럼 취급한
 //!   표는 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓이고, 자리 차지 표는 띠 위에 놓인 뒤 문단 줄이 한 줄을 더 쓴다.
+//!   글 위에 놓인 자리 차지 표는 글이 띠 다음 줄부터 칸에 놓인다.
 
 use crate::model::control::Control;
 use crate::model::paragraph::CellGrid;
@@ -538,8 +539,8 @@ pub(crate) fn place_line_runs(
 }
 
 /// 칸에 맞춰 짜는 본문 문단인가: 문단 모양이 줄 격자를 쓰고(문단 모양 bit 8) 칸에 놓을 수 있는
-/// 개체나 글을 비키게 하는 그림·도형만 든 글 문단이다. 표가 든 문단은 칸에 짜지 않고, 표만 든 문단의
-/// 표 자리만 줄 격자에 맞춘다([`lone_table`]).
+/// 개체나 글을 비키게 하는 그림·도형, 글 위에 놓인 자리 차지 표([`row_band_table`])만 든 글 문단이다. 그 밖의
+/// 표가 든 문단은 칸에 짜지 않는다.
 pub(crate) fn paragraph_takes_grid(
     para: &crate::model::paragraph::Paragraph,
     para_shapes: &[crate::model::style::ParaShape],
@@ -591,6 +592,14 @@ fn takes_grid(
             if beside_objects && pushes_text(control) {
                 return true;
             }
+            // 글 위에 놓인 자리 차지 표: 글은 표 띠 다음 줄부터 칸에 놓인다.
+            if beside_objects
+                && matches!(control, Control::Table(table) if !table.common.treat_as_char)
+                && !para.text.trim().is_empty()
+                && row_band_table(para, para_shapes).is_some()
+            {
+                return true;
+            }
             let common = match control {
                 // 머리말·꼬리말은 첫 문단에 붙지만 글 사이에 자리를 차지하지 않고, 주석 번호는 한 칸이다.
                 Control::Header(_)
@@ -610,21 +619,22 @@ fn takes_grid(
         })
 }
 
-/// 원고지 본문에서 표 하나만 든 빈 문단의 표와 그 잰 크기.
-pub(crate) struct LoneTable {
+/// 원고지 본문에서 줄 격자 띠를 차지하는 표([`row_band_table`])와 그 잰 크기.
+pub(crate) struct RowBandTable {
     pub paragraph: usize,
     pub control: usize,
     /// 잰 표 높이(HWPUNIT, 바깥 여백 제외).
     pub height: i32,
     /// 표를 칸에 놓을 때 쓰는 첫 줄 들여쓰기(HWPUNIT). 왼쪽·양쪽 정렬이 아니면 0이다.
     pub indent: i32,
-    /// 자리 차지 표 아래에 문단이 갖는 줄의 높이(HWPUNIT). 없으면 0이다.
+    /// 표만 든 문단에서 자리 차지 표 아래에 문단이 갖는 줄의 높이(HWPUNIT). 없으면 0이다.
     pub tail: i32,
 }
 
-/// 원고지 본문에서 표 하나만 든 빈 문단이면 그 표의 차례. 글자처럼 취급한 표와 문단 위끝에 붙인
-/// 자리 차지 표만 본다(다른 배치는 한/글 규칙을 재지 않았다).
-pub(crate) fn lone_table(
+/// 원고지 본문 문단에 개체가 표 하나뿐이고 그 표가 줄 격자 띠를 차지하면 그 표의 차례. 문단 위끝에 붙인
+/// 자리 차지 표(글이 함께 있어도 된다)와, 표만 든 문단의 글자처럼 취급한 표만 본다(다른 배치는 한/글
+/// 규칙을 재지 않았다).
+pub(crate) fn row_band_table(
     para: &crate::model::paragraph::Paragraph,
     para_shapes: &[crate::model::style::ParaShape],
 ) -> Option<usize> {
@@ -632,7 +642,7 @@ pub(crate) fn lone_table(
     let on_grid = para_shapes
         .get(para.para_shape_id as usize)
         .is_some_and(|shape| shape.attr1 & (1 << 8) != 0);
-    if !on_grid || !para.text.trim().is_empty() {
+    if !on_grid {
         return None;
     }
     let mut objects = para.controls.iter().enumerate().filter(|(_, control)| {
@@ -645,21 +655,27 @@ pub(crate) fn lone_table(
         return None;
     }
     let common = &table.common;
-    (common.treat_as_char
-        || (common.text_wrap == TextWrap::TopAndBottom
-            && common.vert_rel_to == VertRelTo::Para
-            && common.vertical_offset == 0))
-        .then_some(index)
+    let above_text = !common.treat_as_char
+        && common.text_wrap == TextWrap::TopAndBottom
+        && common.vert_rel_to == VertRelTo::Para
+        && common.vertical_offset == 0;
+    // 글과 함께 든 글자처럼 취급한 표는 재지 않았다.
+    (above_text || (common.treat_as_char && para.text.trim().is_empty())).then_some(index)
 }
 
-/// 렌더 사본에서 [`lone_table`] 표가 차지하는 자리를 줄 격자에 맞춘다.
+/// 렌더 사본에서 [`row_band_table`] 표가 차지하는 자리를 줄 격자에 맞춘다.
 ///
 /// 한/글 12.30은 표와 위아래 바깥 여백의 높이를 줄 격자 줄 수로 올린 띠를 비운다. 글자처럼 취급한 표는
 /// 그 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓는다. 자리 차지 표는 띠 위에 놓고 표가 걸린 문단의 줄이 그
-/// 아래 한 줄을 차지한다(2026-12-24 200자 B5에서 줄 수와 안팎 여백을 바꾼 표 10개의 인쇄 PDF와 한/글이
-/// 다시 저장한 줄). 띠에서 남는 높이와 칸까지의 거리는 표 바깥 여백에 담아 표 배치가 그대로 쓰게 한다.
+/// 아래 한 줄을 차지한다. 글과 한 문단에 든 자리 차지 표는 글이 띠 다음 줄부터 칸에 놓인다(2026-12-24
+/// 200자 B5에서 줄 수와 안팎 여백을 바꾼 표 10개와 글과 함께 든 표 4개의 인쇄 PDF, 한/글이 다시 저장한 줄).
+/// 띠에서 남는 높이와 칸까지의 거리는 표 바깥 여백에 담아 표 배치가 그대로 쓰게 한다.
 /// 쪽을 넘어 나뉘는 표도 전체 높이로 띠를 잡는다(조각마다의 띠는 재지 않았다).
-fn fit_table_rows(para: &mut crate::model::paragraph::Paragraph, fit: &LoneTable, grid: CellGrid) {
+fn fit_table_rows(
+    para: &mut crate::model::paragraph::Paragraph,
+    fit: &RowBandTable,
+    grid: CellGrid,
+) {
     let Some(Control::Table(table)) = para.controls.get_mut(fit.control) else {
         return;
     };
@@ -710,7 +726,7 @@ pub(crate) fn project_section_rows(
     paragraphs: &mut [crate::model::paragraph::Paragraph],
     para_shapes: &[crate::model::style::ParaShape],
     grid: CellGrid,
-    tables: &[LoneTable],
+    tables: &[RowBandTable],
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     let mut next_y: Option<i32> = None;

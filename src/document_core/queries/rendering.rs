@@ -8169,11 +8169,11 @@ impl DocumentCore {
                     &mut np[index],
                 );
             }
-            // 원고지 본문에서 표만 든 문단은 표가 차지할 줄 격자 줄 수를 잰 표 높이로 정한다.
+            // 원고지 본문의 표가 차지할 줄 격자 줄 수는 잰 표 높이로 정한다.
             let mut grid_tables = Vec::new();
             if cell_grid.is_some() {
                 for (paragraph, para) in np.iter().enumerate() {
-                    let Some(control) = crate::renderer::cell_grid::lone_table(
+                    let Some(control) = crate::renderer::cell_grid::row_band_table(
                         para,
                         &self.document.doc_info.para_shapes,
                     ) else {
@@ -8211,24 +8211,29 @@ impl DocumentCore {
                         .map_or(0, |style| {
                             crate::renderer::px_to_hwpunit(style.indent, self.dpi)
                         });
-                    // 표 아래 문단 줄: 저장 줄이 없으면 표 배치가 더하는 꼬리 줄, 있으면 그 저장 줄이다.
-                    let tail = crate::renderer::reflow_float_host_line::trailing_advance(
-                        para,
-                        table,
-                        None,
-                        &self.styles,
-                        self.dpi,
-                    )
-                    .map(|tail| crate::renderer::px_to_hwpunit(tail, self.dpi))
-                    .or_else(|| {
-                        para.line_segs
-                            .last()
-                            .map(|line| line.line_height.saturating_add(line.line_spacing))
-                    })
-                    .unwrap_or(0);
+                    // 표만 든 문단이 표 아래에 갖는 줄: 저장 줄이 없으면 표 배치가 더하는 꼬리 줄, 있으면 그 저장
+                    // 줄이다. 글이 든 문단은 글줄이 줄 격자를 채우므로 따로 없다.
+                    let tail = if para.text.trim().is_empty() {
+                        crate::renderer::reflow_float_host_line::trailing_advance(
+                            para,
+                            table,
+                            None,
+                            &self.styles,
+                            self.dpi,
+                        )
+                        .map(|tail| crate::renderer::px_to_hwpunit(tail, self.dpi))
+                        .or_else(|| {
+                            para.line_segs
+                                .last()
+                                .map(|line| line.line_height.saturating_add(line.line_spacing))
+                        })
+                        .unwrap_or(0)
+                    } else {
+                        0
+                    };
                     storage.push(
                         &mut grid_tables,
-                        crate::renderer::cell_grid::LoneTable {
+                        crate::renderer::cell_grid::RowBandTable {
                             paragraph,
                             control,
                             height: crate::renderer::px_to_hwpunit(measured.total_height, self.dpi),

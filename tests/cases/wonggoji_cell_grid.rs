@@ -573,22 +573,27 @@ fn top_rule(svg: &str, width: f64) -> (f64, f64) {
         .expect("표 괘선")
 }
 
-/// 원고지 본문에서 표만 든 문단은 표와 위아래 바깥 여백의 높이를 줄 격자 줄 수로 올린 띠를 차지한다.
-/// 글자처럼 취급한 표는 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓이고, 자리 차지 표는 띠 위에 놓인 뒤 표가
-/// 걸린 문단의 줄이 한 줄을 더 차지한다. 그래서 표 뒤 글도 칸 줄에 선다.
+/// 원고지 본문의 표는 표와 위아래 바깥 여백의 높이를 줄 격자 줄 수로 올린 띠를 차지한다. 표만 든 문단에서
+/// 글자처럼 취급한 표는 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓이고, 자리 차지 표는 띠 위에 놓인 뒤 표가 걸린
+/// 문단의 줄이 한 줄을 더 차지한다. 글과 한 문단에 든 자리 차지 표는 문단 위끝에 놓이고 글은 띠 다음 줄부터
+/// 칸에 놓인다. 그래서 표 뒤 글도 칸 줄에 선다.
 ///
-/// 기대값은 한/글 12.30이 같은 문서를 인쇄한 PDF(2026-12-24, 200자 B5)의 표 위 괘선 자리와 표 뒤 글의 줄
-/// 번호다. `table-inline`은 석 줄 표(4줄 띠), `table-float`는 안팎 여백 없는 한 줄 표(1줄 띠와 문단 줄)이고,
-/// `-hancom`은 한/글이 저장해 표 문단에 저장 줄이 있는 문서다(한 줄 표에 바깥 여백 283HU: 2줄 띠, 석 줄
-/// 자리 차지 표: 4줄 띠).
+/// 기대값은 한/글 12.30이 같은 문서를 인쇄한 PDF(2026-12-24, 200자 B5)의 표 위 괘선 자리와 글줄의 줄 번호다.
+/// `table-inline`은 석 줄 표(4줄 띠), `table-float`는 안팎 여백 없는 한 줄 표(1줄 띠와 문단 줄),
+/// `table-above-text`는 첫 문단의 글 다섯 자 뒤에 걸린 한 줄 표(1줄 띠)다. `-hancom`은 한/글이 저장해 표 문단에
+/// 저장 줄이 있는 문서다(한 줄 표에 바깥 여백 283HU: 2줄 띠, 석 줄 자리 차지 표: 4줄 띠, 둘째 문단 글 앞의
+/// 석 줄 표: 4줄 띠).
 #[test]
-fn lone_tables_take_whole_grid_rows_like_hancom() {
-    for (name, top, left, row) in [
-        ("table-inline", 175.8, 147.5, 5),
-        ("table-float", 155.0, 109.4, 4),
-        ("table-inline-hancom", 181.4, 147.5, 3),
-        ("table-float-hancom", 158.7, 109.4, 7),
-    ] {
+fn tables_take_whole_grid_rows_like_hancom() {
+    let cases: [(&str, f64, f64, &[i64]); 6] = [
+        ("table-inline", 175.8, 147.5, &[0, 5, 6]),
+        ("table-float", 155.0, 109.4, &[0, 4, 5]),
+        ("table-inline-hancom", 181.4, 147.5, &[0, 3, 4]),
+        ("table-float-hancom", 158.7, 109.4, &[0, 7, 8]),
+        ("table-above-text", 102.1, 109.4, &[1, 2, 3]),
+        ("table-above-text-hancom", 158.7, 109.4, &[0, 5, 6, 7]),
+    ];
+    for (name, top, left, expected) in cases {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/fixtures/wonggoji/{name}.hwpx"));
         let core = DocumentCore::from_bytes(&std::fs::read(path).expect(name)).expect("열기");
@@ -599,8 +604,24 @@ fn lone_tables_take_whole_grid_rows_like_hancom() {
             (y - top).abs() < 0.6 && (x - left).abs() < 0.6,
             "{name}: 표 위 괘선 ({x}, {y}), 한컴 ({left}, {top})"
         );
-        let rows: Vec<i64> = page_rows(&core, 0).into_iter().map(|row| row.0).collect();
-        assert_eq!(rows[..2], [0, row], "{name}: 글줄 {rows:?}");
+        let rows = page_rows(&core, 0);
+        let numbers: Vec<i64> = rows.iter().map(|row| row.0).collect();
+        assert!(numbers.starts_with(expected), "{name}: 글줄 {numbers:?}");
+        // 표 아래 글은 들인 칸부터 한 칸에 한 자씩 놓인다.
+        let below = match name {
+            "table-above-text" => Some((
+                0,
+                "|우|리|집|강|아|지|는|봄|에|태|어|났|다|이|름|은|해|피|이",
+            )),
+            "table-above-text-hancom" => Some((
+                1,
+                "|지|는|봄|에|태|어|났|다|이|름|은|해|피|이|고|아|주|귀|엽",
+            )),
+            _ => None,
+        };
+        if let Some((line, cells)) = below {
+            assert_eq!(rows[line].1, cells, "{name}");
+        }
     }
 }
 
