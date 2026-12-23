@@ -195,3 +195,8 @@ fn restricted_cell_objects_measure_paper_and_page_from_the_cell() {
 fn page_and_paper_relative_pictures_leave_the_cell() {
     assert_hancom_places(PICTURES, "ABCDJ");
 }
+
+#[test]
+fn page_and_paper_relative_tables_leave_the_cell() {
+    assert_hancom_places(TABLES, "ABCDEFGHJK");
+}

@@ -12095,16 +12095,35 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 .map_or(ctrl_area, |origin| {
                                     self.unrestricted_cell_float_area(&ctrl_area, origin)
                                 });
-                            let nested_parent = if unrestricted_reflow_block {
+                            // 쪽·종이 기준 글 앞/뒤 표는 도형·그림처럼 그 기준에 놓고 칸 밖에서도 그린다.
+                            let page_origin = self.nested_page_table_origin(
+                                nested_table,
+                                cell_node,
+                                &inner_area,
+                                overlay_frame.as_ref().map(|frame| frame.start),
+                                styles,
+                            );
+                            // 칸을 떠난 표의 보이는 높이는 칸이 아니라 용지가 정한다.
+                            let ctrl_area = page_origin
+                                .filter(|(leaves_cell, ..)| *leaves_cell)
+                                .map_or(ctrl_area, |(_, x, y)| {
+                                    self.unrestricted_cell_float_area(&ctrl_area, (Some(x), y))
+                                });
+                            let nested_parent = if unrestricted_reflow_block
+                                || page_origin.is_some_and(|(leaves_cell, ..)| leaves_cell)
+                            {
                                 &mut *table_node
                             } else {
                                 &mut *cell_node
                             };
-                            let reflow_block_origin = reflow_block_origin.or_else(|| {
-                                stored_before_visible_host
-                                    .and(stored_float_frame)
-                                    .map(|frame| (frame.table_left, frame.table_top))
-                            });
+                            let reflow_block_origin = page_origin
+                                .map(|(_, x, y)| (Some(x), y))
+                                .or(reflow_block_origin)
+                                .or_else(|| {
+                                    stored_before_visible_host
+                                        .and(stored_float_frame)
+                                        .map(|frame| (frame.table_left, frame.table_top))
+                                });
                             let table_h = self.layout_table(
                                 tree,
                                 nested_parent,
@@ -13870,6 +13889,7 @@ content_cell_y + pad_top + match cell.vertical_align {
 
     fn nested_table_is_overlay(&self, table: &crate::model::table::Table) -> bool {
         crate::renderer::float_placement::nested_table_is_overlay(table)
+            || crate::renderer::float_placement::nested_table_is_page_overlay(table)
     }
 
     /// 글 앞/뒤 표는 칸 안의 글줄과 겹친다. 저장본은 다음 줄이 실제 호스트 줄의

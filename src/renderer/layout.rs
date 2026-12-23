@@ -10066,6 +10066,68 @@ impl LayoutEngine {
         (*inner, cell)
     }
 
+    /// 칸 안 글 앞/뒤 표 가운데 쪽·종이 기준으로 놓이는 표의 (칸 밖에 그리는가, 본체 왼끝, 본체 위끝).
+    /// `overlay_top`은 문단 기준 표의 바깥 상자 위끝이다. 도형·그림과 같은 기준을 쓴다.
+    pub(crate) fn nested_page_table_origin(
+        &self,
+        table: &crate::model::table::Table,
+        cell_node: &RenderNode,
+        inner: &LayoutRect,
+        overlay_top: Option<f64>,
+        styles: &ResolvedStyleSet,
+    ) -> Option<(bool, f64, f64)> {
+        let common = &table.common;
+        let paragraph = common.vert_rel_to == VertRelTo::Para;
+        let on_page = matches!(common.horz_rel_to, HorzRelTo::Paper | HorzRelTo::Page);
+        if common.treat_as_char
+            || !matches!(
+                common.text_wrap,
+                TextWrap::BehindText | TextWrap::InFrontOfText
+            )
+            || (paragraph && !on_page)
+        {
+            return None;
+        }
+        let px = |hu: i16| hwpunit_to_px(i32::from(hu), self.dpi);
+        let (left, right) = (px(table.outer_margin_left), px(table.outer_margin_right));
+        let (top, bottom) = (px(table.outer_margin_top), px(table.outer_margin_bottom));
+        let width = hwpunit_to_px(common.width.min(i32::MAX as u32) as i32, self.dpi)
+            * self.render_table_width_scale(table);
+        if let Some((x, y)) = self.cell_object_host_origin(common, width) {
+            return Some((true, x + left, y + top));
+        }
+        let (page, paper) = self.cell_object_reference_rects(common, cell_node, inner);
+        let across = match common.horz_rel_to {
+            HorzRelTo::Paper => paper,
+            HorzRelTo::Page => page,
+            HorzRelTo::Column | HorzRelTo::Para => *inner,
+        };
+        let x = crate::renderer::object_alignment::aligned_horizontal_origin(
+            across.x + left,
+            across.width - left - right,
+            width,
+            common.horz_align.on_page(self.current_page_number.get()),
+            hwpunit_to_px(signed_hwpunit(common.horizontal_offset), self.dpi),
+        );
+        if paragraph {
+            return Some((!common.flow_with_text, x, overlay_top? + top));
+        }
+        let down = if common.vert_rel_to == VertRelTo::Paper {
+            paper
+        } else {
+            page
+        };
+        let height = self.calc_nested_table_height(table, styles) - top - bottom;
+        let (y, _) = crate::renderer::float_placement::absolute_table_vertical_geometry(
+            table,
+            down.y,
+            down.height,
+            height,
+            self.dpi,
+        );
+        Some((true, x, y))
+    }
+
     /// 단(column) 콘텐츠 레이아웃 전에 페이지 좌표계 상태를 채운다.
     /// build_single_column 과 [#4149] 셀 커서 fast path 프로브가 공유한다 —
     /// 프로브가 전량 빌드와 동일한 좌표계(용지 폭/본문 영역)에서 동작해야
