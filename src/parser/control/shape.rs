@@ -280,6 +280,7 @@ pub(crate) fn parse_gso_control(ctrl_data: &[u8], child_records: &[Record]) -> C
             line.common = common;
             let is_connector = drawing.shape_attr.ctrl_id == tags::SHAPE_CONNECTOR_ID;
             line.drawing = drawing;
+            line.restore_flat_axis();
             parse_line_shape_data(shape_tag_data, &mut line, is_connector);
             ShapeObject::Line(line)
         }
