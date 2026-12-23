@@ -1911,12 +1911,13 @@ impl Table {
         );
     }
 
-    /// `cells`의 높이를 값으로 정한 뒤의 표 높이. 그 셀들의 행은 정한 높이로, 나머지 행은 내용으로 자란
+    /// `cells`의 높이를 값으로 정한 뒤의 표 높이. 그 셀들의 행은 정한 높이와 내용 높이(`content_rows`) 중 큰 쪽으로, 나머지 행은 내용으로 자란
     /// 높이까지 센다. 자란 행을 저장 셀 높이로 세면 표 높이가 그린 행보다 작아져 다음 조판이 마지막 행을 깎는다.
     pub(crate) fn sync_ctrl_height_after_cell_edit(
         &mut self,
         cells: &[usize],
         mut drawn_rows: Vec<HwpUnit>,
+        content_rows: &[HwpUnit],
         surplus: HwpUnit,
     ) {
         let stored = self.get_raw_row_heights();
@@ -1926,7 +1927,7 @@ impl Table {
             // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
             if stored.get(row).is_some_and(|&height| height > 0) {
                 if let Some(drawn) = drawn_rows.get_mut(row) {
-                    *drawn = 0;
+                    *drawn = content_rows.get(row).copied().unwrap_or(0);
                 }
             }
         }

@@ -224,3 +224,31 @@ fn a_row_given_its_own_height_again_is_not_counted_as_drawn() {
         );
     }
 }
+
+/// 병합 셀과 그 첫 행의 높이를 함께 정해도 고치지 않은 마지막 행은 글줄 높이로 센다. 글보다 낮게 정한 행도
+/// 표 높이에서는 글 높이로 센다.
+#[test]
+fn rows_never_count_below_their_text() {
+    let (mut doc, paragraph, control) = created_table();
+    let line = table(&doc, paragraph).common.height / 3;
+    doc.merge_table_cells_native(0, paragraph, control, 0, 1, 1, 1)
+        .unwrap();
+    let merged = table(&doc, paragraph)
+        .cells
+        .iter()
+        .position(|cell| cell.row_span == 2)
+        .unwrap();
+    for (first, both, expected) in [(3000, 3282, 3000 + line * 2), (300, 600, line * 3)] {
+        let updates = serde_json::json!([
+            { "cellIdx": 0, "height": first },
+            { "cellIdx": merged, "height": both },
+        ]);
+        doc.resize_table_cells(0, paragraph as u32, control as u32, &updates.to_string())
+            .unwrap();
+        let total = i64::from(table(&doc, paragraph).common.height);
+        assert!(
+            (total - i64::from(expected)).abs() <= 30,
+            "{first}: {total} != {expected}"
+        );
+    }
+}

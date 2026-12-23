@@ -2120,6 +2120,12 @@ impl DocumentCore {
             }
             CellTable::Path(_) => Vec::new(),
         };
+        let content_rows = if top_u32("height").is_some() {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.table_row_content_heights(table, parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
         if let (CellTable::Body(control_idx), Some(_)) = (site, top_u32("height")) {
             self.held_table_heights
                 .insert((section_idx, parent_para_idx, control_idx));
@@ -2230,7 +2236,12 @@ impl DocumentCore {
                 table.sync_ctrl_height(original_height);
             }
             if height_changed {
-                table.sync_ctrl_height_after_cell_edit(&[cell_idx], drawn_rows, height_surplus);
+                table.sync_ctrl_height_after_cell_edit(
+                    &[cell_idx],
+                    drawn_rows,
+                    &content_rows,
+                    height_surplus,
+                );
             }
             if text_direction_changed || wrap_changed {
                 table.invalidate_layout_page_break();
@@ -3301,6 +3312,22 @@ impl DocumentCore {
             .collect()
     }
 
+    /// 행마다 병합하지 않은 셀의 내용이 필요로 하는 높이. 셀에 적은 높이와 병합 셀은 빼고 잰다.
+    fn table_row_content_heights(
+        &self,
+        table: &crate::model::table::Table,
+        parent_para_idx: usize,
+        control_idx: usize,
+    ) -> Vec<u32> {
+        let mut bare = table.clone();
+        bare.cells.retain(|cell| cell.row_span <= 1);
+        for cell in &mut bare.cells {
+            cell.height = 0;
+        }
+        bare.rebuild_grid();
+        self.table_content_row_floors(&bare, parent_para_idx, control_idx)
+    }
+
     /// 좌표가 가리키는 최상위 표의 내용 맞춤 행에만 현재 측정 높이를 공급한다.
     pub(super) fn measured_top_level_row_heights(
         &self,
@@ -3378,6 +3405,7 @@ impl DocumentCore {
         table: &mut crate::model::table::Table,
         updates: &[CellResizeUpdate],
         drawn_rows: &[u32],
+        content_rows: &[u32],
         object_height: Option<u32>,
     ) -> (Vec<(usize, usize)>, bool) {
         let original_width = table.common.width;
@@ -3448,7 +3476,12 @@ impl DocumentCore {
         } else if !height_changed {
             table.sync_ctrl_height(original_height);
         } else if let Some(surplus) = absolute {
-            table.sync_ctrl_height_after_cell_edit(&height_cells, drawn_rows.to_vec(), surplus);
+            table.sync_ctrl_height_after_cell_edit(
+                &height_cells,
+                drawn_rows.to_vec(),
+                content_rows,
+                surplus,
+            );
         } else if applied_height_delta == 0 {
             // 이웃 셀의 크기로 보상한 편집은 표 외곽 높이를 보존한다.
             // 최소 셀 크기에 걸릴 수 있으므로 실제 적용한 변화량을 합한다.
@@ -3557,6 +3590,47 @@ impl DocumentCore {
         }
     }
 
+    /// 높이를 값으로 정하면 테두리 그림이 소유 셀을 잃는 중첩 표를 셀 속성의 높이처럼 거절한다.
+    fn check_resized_border_paint(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        updates: &[CellResizeUpdate],
+    ) -> Result<(), HwpError> {
+        let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+        for update in updates {
+            let (Some(height), Some(cell)) = (update.height, table.cells.get(update.cell_idx))
+            else {
+                continue;
+            };
+            if height == cell.height {
+                continue;
+            }
+            let projected = crate::model::table::Cell {
+                row: cell.row,
+                col: cell.col,
+                row_span: cell.row_span,
+                col_span: cell.col_span,
+                width: cell.width,
+                height,
+                padding: cell.padding,
+                ..Default::default()
+            };
+            let painted = self.check_nested_border_paint(
+                section_idx,
+                parent_para_idx,
+                path,
+                Some((update.cell_idx, &projected)),
+            )?;
+            // 표에 테두리 그림이 없으면 나머지 셀도 볼 것이 없다.
+            if !painted {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// [#7189] 중첩 표의 셀 크기를 셀 경로로 조절한다.
     ///
     /// 평면 API(`resize_table_cells_native`)는 `(구역, 문단, 컨트롤)` 로 최상위 표만 닿아,
@@ -3591,9 +3665,16 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
+        let content_rows = if updates.iter().any(|u| u.height.is_some()) {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.table_row_content_heights(table, parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
+        self.check_resized_border_paint(section_idx, parent_para_idx, path, &updates)?;
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         let (reflow_cells, inline_height_changed) =
-            Self::apply_cell_resize_updates(table, &updates, &drawn_rows, None);
+            Self::apply_cell_resize_updates(table, &updates, &drawn_rows, &content_rows, None);
         if inline_height_changed {
             self.invalidate_resized_table_host(
                 section_idx,
@@ -3667,13 +3748,26 @@ impl DocumentCore {
             } else {
                 self.measured_top_level_row_heights(section_idx, parent_para_idx, control_idx)
             };
+        let content_rows = if object_height.is_none() && updates.iter().any(|u| u.height.is_some())
+        {
+            let path = [(control_idx, 0, 0)];
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, &path)?;
+            self.table_row_content_heights(table, parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
         // 끈 만큼 정한 표 높이는 다음 쪽 나누기가 행 내용으로 다시 맞추지 않는다.
         self.held_table_heights
             .insert((section_idx, parent_para_idx, control_idx));
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let prior_height = table.common.height;
-        let (reflow_cells, _) =
-            Self::apply_cell_resize_updates(table, &updates, &drawn_rows, object_height);
+        let (reflow_cells, _) = Self::apply_cell_resize_updates(
+            table,
+            &updates,
+            &drawn_rows,
+            &content_rows,
+            object_height,
+        );
         let resized = prior_height != table.common.height;
         if resized {
             self.sync_resized_table_host(section_idx, parent_para_idx, control_idx, prior_height)?;
@@ -4107,7 +4201,7 @@ impl DocumentCore {
                             height: None,
                         })
                         .collect();
-                    reflow = Self::apply_cell_resize_updates(table, &updates, &[], None).0;
+                    reflow = Self::apply_cell_resize_updates(table, &updates, &[], &[], None).0;
                     let cells = table.cells.len();
                     (0..cells).collect()
                 }
