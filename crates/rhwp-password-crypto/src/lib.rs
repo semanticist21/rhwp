@@ -120,7 +120,15 @@ impl std::error::Error for PasswordCryptoError {}
 /// DocInfo에서 확인한 키를 본문과 나중에 읽을 그림에도 그대로 쓴다.
 /// 암호를 기록하거나 디버그 출력에 키를 노출하지 않는다.
 #[derive(Clone, Copy)]
-pub struct Hwp5Key([u8; 16]);
+pub struct Hwp5Key([u8; 16], Hwp5Cipher);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hwp5Cipher {
+    /// 한/글 7.0 이후(EncryptVersion 4).
+    Aes,
+    /// 그 전(EncryptVersion 0~2). HWP3과 키 유도와 암호가 같고 키는 앞 8바이트만 쓴다.
+    Des,
+}
 
 impl Hwp5Key {
     /// Mac 한글 12.30은 UTF-16 코드 단위의 상위·하위 바이트 중 0인 자리를
@@ -157,20 +165,40 @@ impl Hwp5Key {
     fn from_input(input: &[u8]) -> Self {
         let mut key = [0_u8; 16];
         key.copy_from_slice(&Sha1::digest(input)[..16]);
-        Self(key)
+        Self(key, Hwp5Cipher::Aes)
+    }
+
+    /// 한/글 7.0 전 방식의 키. 암호가 UTF-8이 아니면 `None`이다.
+    pub fn before_hwp70(password: &[u8]) -> Option<Self> {
+        let des = derive_hwp3_legacy_des_key(std::str::from_utf8(password).ok()?);
+        let mut key = [0; 16];
+        key[..8].copy_from_slice(&des);
+        Some(Self(key, Hwp5Cipher::Des))
     }
 
     /// 그림 암호문을 다시 쓰기 전에 새 저장 키와 전체를 대조한다.
     pub fn matches(self, other: Self) -> bool {
-        u128::from_ne_bytes(self.0) == u128::from_ne_bytes(other.0)
+        self.1 == other.1 && u128::from_ne_bytes(self.0) == u128::from_ne_bytes(other.0)
     }
 
     pub fn encrypt(self, plaintext: &[u8]) -> Vec<u8> {
-        hwp5_transform(plaintext, &self.0, true)
+        self.transform(plaintext, true)
     }
 
     pub fn decrypt(self, ciphertext: &[u8]) -> Vec<u8> {
-        hwp5_transform(ciphertext, &self.0, false)
+        self.transform(ciphertext, false)
+    }
+
+    fn transform(self, input: &[u8], encrypt: bool) -> Vec<u8> {
+        match self.1 {
+            Hwp5Cipher::Aes => hwp5_transform(input, &self.0, encrypt),
+            Hwp5Cipher::Des => {
+                let mut output = input.to_vec();
+                let key = self.0[..8].try_into().expect("DES key size");
+                hwp3_des_ecb(&mut output, key, encrypt);
+                output
+            }
+        }
     }
 }
 
