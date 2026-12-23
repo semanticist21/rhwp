@@ -217,13 +217,7 @@ fn decide_all(core: &mut DocumentCore, accept: bool, case: &str) {
 
 #[test]
 fn a_deleted_paragraph_joined_to_its_neighbour_comes_back_when_rejected() {
-    for area in [
-        Area::Body,
-        Area::Cell,
-        Area::Note,
-        Area::Header,
-        Area::TextBox,
-    ] {
+    for area in AREAS {
         for join in [Join::Previous, Join::Next, Join::Unrecorded] {
             let case = format!("{area:?} {join:?}");
             let mut host = Host::new(area);
@@ -522,6 +516,102 @@ fn several_deleted_paragraphs_in_a_row_come_back_in_order() {
         decide_all(&mut core, false, "거절");
         assert_eq!(lines(&core, Area::Body), ["앞", "성명", "주소", "끝"]);
     }
+}
+
+const AREAS: [Area; 5] = [
+    Area::Body,
+    Area::Cell,
+    Area::Note,
+    Area::Header,
+    Area::TextBox,
+];
+
+/// 저장된 글자마다 그 글자를 지운 기록. 문단 끝은 `\n`이다.
+type Deleted = Vec<(char, Option<u32>)>;
+
+/// `앞|하나`부터 `끝|글`까지 앱처럼 골라 지운다. 글 셋과 문단 끝 둘이 기록 다섯으로 남는다.
+fn deleted_across_paragraphs(area: Area) -> (Host, Deleted) {
+    let mut host = Host::new(area);
+    host.append(0, "하나");
+    host.append(2, "글");
+    for (at, from, count) in [(0, host.length(0) - 2, 2), (1, 0, 2), (2, 0, 1)] {
+        let (para, path) = host.place(at);
+        host.core
+            .record_text_edit(0, para, &path, from, from + count, "", AUTHOR, DATE, true)
+            .unwrap();
+    }
+    host.join(2);
+    host.join(1);
+    let stored = "앞하나\n성명\n끝글".chars();
+    let rows = [0, 1, 1, 5, 2, 2, 4, 3, 0].map(|row| Some(row).filter(|&row| row > 0));
+    (host, stored.zip(rows).collect())
+}
+
+fn visible(stored: &Deleted) -> Vec<String> {
+    let text: String = stored
+        .iter()
+        .filter_map(|&(c, row)| row.is_none().then_some(c))
+        .collect();
+    text.split('\n').map(String::from).collect()
+}
+
+/// 여러 문단에 걸친 삭제에서 한 줄만 결정해도 나머지 삭제는 그대로이고, 화면과 두 형식의 파일이 같다.
+#[test]
+fn deciding_one_row_of_a_deletion_across_paragraphs_keeps_the_other_rows() {
+    fn decide(core: &mut DocumentCore, stored: &mut Deleted, id: u32, accept: bool, case: &str) {
+        core.decide_text_change(id, accept)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        stored.retain(|&(_, row)| !accept || row != Some(id));
+        for (_, row) in stored {
+            *row = row
+                .filter(|&old| old != id)
+                .map(|old| old - u32::from(old > id));
+        }
+    }
+    let mut wrong = Vec::new();
+    for area in AREAS {
+        let (host, stored) = deleted_across_paragraphs(area);
+        let saved = reopened(&host.core);
+        for (source, mut core) in [("열린 문서", host.core)].into_iter().chain(saved) {
+            let mut check = |core: &DocumentCore, stored: &Deleted, case: &str| {
+                let want = visible(stored);
+                let mut seen = vec![("화면", lines(core, area))];
+                seen.extend(reopened(core).map(|(format, core)| (format, lines(&core, area))));
+                for (place, got) in seen {
+                    if got != want {
+                        wrong.push(format!(
+                            "{area:?} {source} {case} {place}: {got:?} != {want:?}"
+                        ));
+                    }
+                }
+            };
+            check(&core, &stored, "지운 뒤");
+            let start = core.save_snapshot_native();
+            for first in 1..=5 {
+                for accept in [true, false] {
+                    core.restore_snapshot_native(start).unwrap();
+                    let mut one = stored.clone();
+                    let case = format!("{first}={accept}");
+                    decide(&mut core, &mut one, first, accept, &case);
+                    check(&core, &one, &case);
+                    if area != Area::Body {
+                        continue;
+                    }
+                    let middle = core.save_snapshot_native();
+                    for second in 1..=4 {
+                        for accept in [true, false] {
+                            core.restore_snapshot_native(middle).unwrap();
+                            let mut two = one.clone();
+                            let case = format!("{case} {second}={accept}");
+                            decide(&mut core, &mut two, second, accept, &case);
+                            check(&core, &two, &case);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// `성명` 문단의 영역 표지: (시작인가, 종류, 자리, 문단 끝까지 덮는가).

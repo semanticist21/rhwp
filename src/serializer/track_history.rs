@@ -221,8 +221,7 @@ impl Stored {
                     None => continue,
                 },
             };
-            explicit_end_deletion |=
-                kind == DELETE && paraend && pos == text_len && start == text_len;
+            explicit_end_deletion |= kind == DELETE && paraend && pos == text_len;
             self.ranges.push((
                 start,
                 if paraend { cr_end } else { pos },

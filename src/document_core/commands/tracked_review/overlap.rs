@@ -246,11 +246,27 @@ fn history(items: Vec<TrackedAt>) -> Option<Box<tc::ParagraphTracking>> {
     })
 }
 
-/// 문단 경계가 사라지면 앞쪽 범위는 더는 문단 끝을 덮지 않는다.
+/// 문단 경계가 사라지면 그 끝을 덮던 범위는 더는 문단 끝을 덮지 않는다. 앞선 숨은 경계의 범위는 그대로 둔다.
 fn forget_end(items: &mut [TrackedAt], pos: u32) {
-    for entry in items.iter_mut().rev().take_while(|e| e.pos == pos) {
-        if let TrackedItem::End { paraend, .. } = &mut entry.item {
+    fn forget(item: &mut TrackedItem) {
+        if let TrackedItem::End { paraend, .. } = item {
             *paraend = false;
+        }
+    }
+    for entry in items.iter_mut().rev().take_while(|e| e.pos == pos) {
+        match &mut entry.item {
+            TrackedItem::Break(_) => return,
+            TrackedItem::Hidden(f) => {
+                let width = length(f);
+                let inner = f.tracking.iter_mut().flat_map(|t| &mut t.items);
+                inner
+                    .filter(|at| at.pos >= width)
+                    .for_each(|at| forget(&mut at.item));
+                if width > 0 {
+                    return;
+                }
+            }
+            item => forget(item),
         }
     }
 }
@@ -371,13 +387,10 @@ impl Ends {
             return ends;
         };
         let insert = decision.kind == tc::INSERT;
-        // 삭제는 저장 문단의 끝에서 닫히면 그 끝도 지운다. 삽입은 문단 끝까지 넣었다고 적은 것만 해당한다.
-        let own =
-            |item: &TrackedItem| decision.is_mark(item, false) && (!insert || ends_paragraph(item));
-        let other = |item: &TrackedItem| {
-            !decision.is_mark(item, false)
-                && matches!(*item, TrackedItem::End { kind: tc::DELETE, change, .. }
-                    if decision.hides(tc::DELETE, change))
+        let own = |item: &TrackedItem| decision.is_mark(item, false);
+        let hides = |item: &TrackedItem| {
+            matches!(*item, TrackedItem::End { kind: tc::DELETE, change, .. }
+                if decision.hides(tc::DELETE, change))
         };
         if insert && !erase {
             return ends;
@@ -387,8 +400,15 @@ impl Ends {
             .enumerate()
             .filter(|(_, e)| matches!(e.item, TrackedItem::Break(_)));
         for (order, (at, entry)) in breaks.enumerate() {
-            if reaches(items, at, entry.pos, own)
-                && (erase || !reaches(items, at, entry.pos, other))
+            let reaches = |wanted: &dyn Fn(&TrackedItem) -> bool| {
+                reaches(items, at, entry.pos, |item| wanted(item))
+            };
+            // 문단 끝까지 지웠다고 적은 삭제가 없을 때만, 저장 문단의 끝에서 닫힌 삭제가 그 끝도 지운 것으로 본다.
+            // 삽입은 문단 끝까지 넣었다고 적은 것만 해당한다.
+            let explicit = insert || reaches(&|item| hides(item) && ends_paragraph(item));
+            let covers = |item: &TrackedItem| !explicit || ends_paragraph(item);
+            if reaches(&|item| own(item) && covers(item))
+                && (erase || !reaches(&|item| !own(item) && hides(item) && covers(item)))
             {
                 let shape = items[..at].iter().rev().find_map(|e| match &e.item {
                     TrackedItem::Hidden(f) if e.pos == entry.pos && length(f) == 0 => {
@@ -399,7 +419,10 @@ impl Ends {
                 ends.hidden.push((order, shape));
             }
         }
-        ends.visible = insert && reaches(items, items.len(), length(p), own);
+        ends.visible = insert
+            && reaches(items, items.len(), length(p), |item| {
+                own(item) && ends_paragraph(item)
+            });
         ends
     }
 
