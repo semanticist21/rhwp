@@ -1292,7 +1292,7 @@ impl DocumentCore {
             self.mark_table_text_reflowed_after_edit(si, pi, ti)?;
         }
         if renumber {
-            self.refresh_object_numbers(Some(si));
+            self.refresh_object_numbers(None);
         }
         Ok(counts)
     }

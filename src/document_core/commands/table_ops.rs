@@ -366,7 +366,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_table_section(section_idx, parent_para_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableRowInserted {
@@ -397,7 +397,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableColumnInserted {
@@ -426,7 +426,7 @@ impl DocumentCore {
             super::border_paint_structure::StructureEdit::DeleteRow(row_idx),
         )?;
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_table_section(section_idx, parent_para_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableRowDeleted {
@@ -456,7 +456,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableColumnDeleted {
@@ -778,7 +778,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellsMerged {
@@ -814,7 +814,7 @@ impl DocumentCore {
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -919,7 +919,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -1042,7 +1042,7 @@ impl DocumentCore {
         self.reflow_stale_cells_after_split(section_idx, parent_para_idx, control_idx);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -1527,7 +1527,7 @@ impl DocumentCore {
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),
         };
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_table_section(section_idx, parent_para_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         let (row_count, col_count) = {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
@@ -2445,10 +2445,8 @@ impl DocumentCore {
             // 구역만 표시하면 일괄 편집이 끝나도 표를 담은 문단의 옛 행 높이를 재사용한다.
             self.mark_paragraph_dirty(section_idx, parent_para_idx);
             self.mark_section_dirty(section_idx);
-        } else if resized_from.is_some() {
-            self.recompose_cell_host(section_idx, parent_para_idx);
         } else {
-            self.recompose_section(section_idx);
+            self.recompose_cell_host(section_idx, parent_para_idx);
         }
         self.paginate_if_needed();
 
@@ -2757,7 +2755,7 @@ impl DocumentCore {
         if self.batch_mode {
             self.mark_section_dirty(section_idx);
         } else {
-            self.recompose_section(section_idx);
+            self.recompose_cell_host(section_idx, parent_para_idx);
             self.paginate_if_needed();
         }
 
@@ -2951,7 +2949,7 @@ impl DocumentCore {
             self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
@@ -3738,7 +3736,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
@@ -3813,11 +3811,7 @@ impl DocumentCore {
         self.reflow_table_cell_paragraphs(section_idx, parent_para_idx, control_idx, &reflow_cells);
 
         self.document.sections[section_idx].raw_stream = None;
-        if resized {
-            self.recompose_cell_host(section_idx, parent_para_idx);
-        } else {
-            self.recompose_section(section_idx);
-        }
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         Ok("{\"ok\":true}".to_string())
@@ -3923,7 +3917,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -4031,7 +4025,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::CellSplit {
@@ -4335,7 +4329,7 @@ impl DocumentCore {
         self.reflow_table_cell_paragraphs(section_idx, parent_para_idx, control_idx, &reflow);
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         Ok(super::super::helpers::json_ok_with(&format!(

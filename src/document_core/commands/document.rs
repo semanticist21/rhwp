@@ -669,7 +669,6 @@ impl DocumentCore {
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: Default::default(),
             batch_mode: false,
-            batch_recompose_sections: Default::default(),
             page_footnote_sections: Default::default(),
             pending_cell_format_vpos: false,
             master_page_sync_pending: false,
@@ -4993,11 +4992,6 @@ impl DocumentCore {
     /// 종료 시 paginate()를 1회 실행하여 모든 dirty 구역을 처리한다.
     pub fn end_batch_native(&mut self) -> Result<String, HwpError> {
         self.batch_mode = false;
-        for section in std::mem::take(&mut self.batch_recompose_sections) {
-            if section < self.document.sections.len() {
-                self.recompose_section(section);
-            }
-        }
         self.flush_cell_format_vpos();
         self.paginate();
         self.settle_page_footnotes();

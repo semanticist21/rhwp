@@ -1458,28 +1458,34 @@ impl DocumentCore {
         }
     }
 
-    /// 본문 문단 서식 뮤테이터의 꼬리 — `rebuild_section_deferred_in_batch` 와 같되,
-    /// 배치 중에는 그 문단을 바로 다시 조합한다.
-    ///
-    /// 본문 문단은 셀과 달리 composed 에 글자 모양 런을 들고 있다. 다시 조합하지 않으면
-    /// `end_batch` 의 paginate 가 옛 런으로 재고 그린다. 배치 밖에서는 전체 rebuild 가
-    /// 구역을 다시 조합하므로 따로 할 일이 없다.
+    /// 본문 문단 서식 뮤테이터의 꼬리 — `rebuild_section_deferred_in_batch` 와 같되 그 문단을 바로 다시
+    /// 조합한다. 본문 문단은 셀과 달리 composed 에 글자 모양 런을 들고 있어, 다시 조합하지 않으면
+    /// paginate 가 옛 런으로 재고 그린다. 글이 그대로인 다른 문단의 조합 결과는 남긴다.
     pub(crate) fn rebuild_paragraph_deferred_in_batch(&mut self, sec_idx: usize, para_idx: usize) {
-        self.rebuild_section_deferred_in_batch(sec_idx);
-        if self.batch_mode {
-            self.recompose_paragraph(sec_idx, para_idx);
-        }
+        self.rebuild_paragraph(sec_idx, para_idx, false);
     }
 
     /// 줄 높이·문단 간격까지 바꾸는 본문 서식의 꼬리 — `rebuild_paragraph_deferred_in_batch` 와
-    /// 같되, 뒤 문단의 저장 세로 위치도 옮겨지므로 배치를 끝낼 때 구역의 기존 측정값을
-    /// 재사용하지 않게 한다.
+    /// 같되, 뒤 문단의 저장 세로 위치도 옮겨지므로 구역의 기존 측정값을 재사용하지 않게 한다.
     fn rebuild_paragraph_flow_deferred_in_batch(&mut self, sec_idx: usize, para_idx: usize) {
-        self.rebuild_paragraph_deferred_in_batch(sec_idx, para_idx);
+        self.rebuild_paragraph(sec_idx, para_idx, true);
+    }
+
+    fn rebuild_paragraph(&mut self, sec_idx: usize, para_idx: usize, remeasure: bool) {
         if self.batch_mode {
+            self.rebuild_section_deferred_in_batch(sec_idx);
+        } else {
+            self.rebuild_resolved_styles();
+            self.flush_cell_format_vpos();
+        }
+        self.recompose_paragraph(sec_idx, para_idx);
+        if remeasure {
             if let Some(dirty) = self.dirty_paragraphs.get_mut(sec_idx) {
                 *dirty = None;
             }
+        }
+        if !self.batch_mode {
+            self.paginate();
         }
     }
 
