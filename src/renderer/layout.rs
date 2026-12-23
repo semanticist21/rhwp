@@ -7571,8 +7571,12 @@ impl LayoutEngine {
                             .controls
                             .iter()
                             .any(|control| matches!(control, Control::Table(_)));
+                    let hosts_table = para.controls.iter().any(
+                        |control| matches!(control, Control::Table(t) if !t.common.treat_as_char),
+                    );
                     let filled = (para.line_segs.is_empty()
                         && (banded
+                            || hosts_table
                             || mixed
                             || has_table_text
                             || para.controls.iter().any(|control| {
@@ -7659,7 +7663,6 @@ impl LayoutEngine {
                         _ => para_top,
                     };
                     let earlier_bands = bands.len();
-                    let mut hosts_table = false;
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             // 글자처럼 놓인 개체는 문단의 실제 글자 자리에서 한 번만 그린다.
@@ -7774,7 +7777,6 @@ impl LayoutEngine {
                                     );
                                 }
                                 Control::Table(t) => {
-                                    hosts_table |= master_table_bands::takes_place(t);
                                     if let Some(nodes) = placed_tables.remove(&(pi, ci)) {
                                         target_node.children.extend(nodes);
                                     } else {
@@ -7840,8 +7842,8 @@ impl LayoutEngine {
                         }
                     }
                     mp_y_offset = mp_y_offset.max(para_top);
-                    // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 자리차지 표만 든 문단은 한컴처럼 빈 줄을
-                    // 문단 위끝에 두고, 그 줄은 제 표가 밀지 않는다.
+                    // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 띄운 표만 든 문단은 배치 방식과 상관없이
+                    // 한컴처럼 빈 줄을 문단 위끝에 두고, 그 줄은 제 자리차지 표가 밀지 않는다.
                     lineless = has_controls && para.text.is_empty() && !hosts_table;
                     if !lineless {
                         let bands = if para.text.is_empty() {
