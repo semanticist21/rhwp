@@ -446,3 +446,139 @@ fn captioned_lines_and_groups_that_take_a_band_push_text_like_hancom() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// 한컴 12.30은 칸 안 문단 기준 자리차지·어울림 직선의 캡션만큼 행을 키운다. 안 여백 141HU·직선 1500HU·
+/// 간격 850HU·캡션 한 줄 1000HU·안 여백 141HU = 3632HU(48.4px).
+#[test]
+fn a_floating_line_caption_grows_its_cell_row() {
+    for wrap in ["TopAndBottom", "Square"] {
+        floating_line_caption_grows_its_cell_row(wrap);
+    }
+}
+
+fn floating_line_caption_grows_its_cell_row(wrap: &str) {
+    let mut doc = blank();
+    let table = parse(doc.create_table_native(0, 0, 0, 2, 1).unwrap());
+    let (para, control) = (
+        table["paraIdx"].as_u64().unwrap() as u32,
+        table["controlIdx"].as_u64().unwrap() as u32,
+    );
+    let path = json!([{"controlIndex":control,"cellIndex":0,"cellParaIndex":0}]);
+    let cell = path.to_string();
+    let made = parse(
+        doc.create_shape_control(
+            &json!({"sectionIdx":0,"paraIdx":para,"cellPath":path,"charOffset":0,"shapeType":"line",
+                "width":12000,"height":1500,"treatAsChar":false,"textWrap":wrap})
+            .to_string(),
+        )
+        .unwrap(),
+    );
+    let inner = made["controlIdx"].as_u64().unwrap() as u32;
+    let set = |doc: &mut HwpDocument, props: Value| {
+        doc.set_cell_shape_properties_by_path(0, para, &cell, inner, &props.to_string())
+            .unwrap();
+    };
+    set(
+        &mut doc,
+        json!({"vertRelTo":"Para","horzRelTo":"Para","vertOffset":0,"horzOffset":0,"restrictInPage":true}),
+    );
+    // (첫 칸 위끝·높이, 직선 위끝)
+    let places = |doc: &HwpDocument| {
+        fn line(node: &RenderNode) -> Option<f64> {
+            match &node.node_type {
+                RenderNodeType::Line(line) if line.control_index.is_some() => Some(node.bbox.y),
+                _ => node.children.iter().find_map(line),
+            }
+        }
+        let boxes = parse(
+            doc.get_table_cell_bboxes_by_path_native(0, para as usize, &cell)
+                .unwrap(),
+        );
+        (
+            boxes[0]["y"].as_f64().unwrap(),
+            boxes[0]["h"].as_f64().unwrap(),
+            line(&doc.build_page_render_tree(0).unwrap().root).unwrap(),
+        )
+    };
+    let bare = places(&doc).1;
+    for side in ["Bottom", "Top"] {
+        set(&mut doc, json!({"hasCaption":true,"captionDirection":side}));
+        let [hwp, hwpx] = both_formats(&mut doc);
+        for (doc, form) in [(&doc, "편집"), (&hwp, "HWP"), (&hwpx, "HWPX")] {
+            let (top, height, line) = places(doc);
+            let label = format!("{wrap} {side} {form}: 캡션 없이 {bare}, 있으면 {height}");
+            assert!((height - 3632.0 / 75.0).abs() < 0.6, "{label}");
+            let caption = &caption_lines(doc)[0];
+            assert!(
+                caption.y >= top && caption.y + 13.0 <= top + height,
+                "{label}: 캡션 {}",
+                caption.y
+            );
+            // 캡션이 직선(높이 20px)을 덮지 않는다.
+            if side == "Bottom" {
+                assert!(
+                    caption.y >= line + 20.0,
+                    "{label}: 직선 {line} 캡션 {}",
+                    caption.y
+                );
+            } else {
+                assert!(
+                    line >= caption.y + 13.0,
+                    "{label}: 직선 {line} 캡션 {}",
+                    caption.y
+                );
+            }
+        }
+    }
+    set(&mut doc, json!({"hasCaption":false}));
+    assert!(
+        (places(&doc).1 - bare).abs() < 0.6,
+        "캡션을 빼면 되돌아온다"
+    );
+}
+
+/// `cell-rows.hwpx`를 연 한컴 12.30 Mac 화면에서 잰 행 높이(px, 오차 0.5). 행마다 칸 안 직선(높이 1500HU)의 배치·캡션이 다르다.
+/// 종이 기준 자리차지 직선의 두 행(번호 13·14)은 뺀다. 한컴은 직선만큼도 키우지 않아 17.0px인데 우리는 직선만큼 키운다.
+const HANCOM_CELL_ROWS: [(usize, &str, f64); 14] = [
+    (0, "자리차지, 아래", 48.3),
+    (1, "자리차지, 위", 48.5),
+    (2, "자리차지, 아래, 글", 61.7),
+    (3, "자리차지, 위, 글", 62.1),
+    (4, "자리차지, 왼쪽", 23.7),
+    (5, "자리차지, 아래, 칸 밖으로 나감", 17.0),
+    (6, "글 앞, 아래", 48.3),
+    (7, "글 앞, 위", 48.5),
+    (8, "자리차지, 아래, 세로 1000HU", 61.9),
+    (9, "자리차지, 아래, 바깥 여백 300HU", 56.7),
+    (10, "어울림, 아래", 48.5),
+    (11, "어울림, 위", 48.3),
+    (12, "자리차지, 캡션 없음", 23.9),
+    (15, "글 앞, 종이 기준, 아래", 17.0),
+];
+
+#[test]
+fn captioned_lines_in_cells_grow_their_rows_like_hancom() {
+    let bytes = include_bytes!("../fixtures/line_group_caption/cell-rows.hwpx");
+    let mut opened = HwpDocument::from_bytes(bytes).unwrap();
+    let [hwp, hwpx] = both_formats(&mut opened);
+    let mut wrong = Vec::new();
+    for (doc, form) in [(&opened, "연 문서"), (&hwp, "HWP"), (&hwpx, "HWPX")] {
+        let table = doc.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .position(|control| matches!(control, rhwp::model::control::Control::Table(_)))
+            .unwrap();
+        let path = json!([{"controlIndex":table,"cellIndex":0,"cellParaIndex":0}]).to_string();
+        let boxes = parse(
+            doc.get_table_cell_bboxes_by_path_native(0, 0, &path)
+                .unwrap(),
+        );
+        for (row, name, height) in HANCOM_CELL_ROWS {
+            let ours = boxes[row]["h"].as_f64().unwrap();
+            if (ours - height).abs() > 0.7 {
+                wrong.push(format!("{form} {row} {name}: 한컴 {height} 우리 {ours}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -3602,6 +3602,24 @@ impl LayoutEngine {
         }
     }
 
+    /// 칸 안 그림·도형의 [`Self::non_inline_control_flow_height`]에 자리차지 도형의 캡션을 더한 높이.
+    fn cell_band_height(&self, control: &Control) -> f64 {
+        let common = match control {
+            Control::Picture(picture) => &picture.common,
+            Control::Shape(shape) => shape.common(),
+            _ => return 0.0,
+        };
+        let height = self.non_inline_control_flow_height(common);
+        if height <= 0.0 {
+            return 0.0;
+        }
+        height
+            + hwpunit_to_px(
+                crate::renderer::float_placement::cell_band_caption_hu(control),
+                self.dpi,
+            )
+    }
+
     pub(crate) fn cell_non_inline_control_flow_height(&self, common: &CommonObjAttr) -> f64 {
         let top_and_bottom_height = self.non_inline_control_flow_height(common);
         if top_and_bottom_height > 0.0 || common.treat_as_char {
@@ -3627,11 +3645,7 @@ impl LayoutEngine {
     ) -> f64 {
         controls
             .iter()
-            .map(|ctrl| match ctrl {
-                Control::Picture(pic) => self.non_inline_control_flow_height(&pic.common),
-                Control::Shape(shape) => self.non_inline_control_flow_height(shape.common()),
-                _ => 0.0,
-            })
+            .map(|ctrl| self.cell_band_height(ctrl))
             .fold(0.0, f64::max)
     }
 
@@ -3713,8 +3727,7 @@ impl LayoutEngine {
                 continue;
             }
             if matches!(common.text_wrap, TextWrap::TopAndBottom) {
-                top_and_bottom_h =
-                    top_and_bottom_h.max(self.non_inline_control_flow_height(common));
+                top_and_bottom_h = top_and_bottom_h.max(self.cell_band_height(ctrl));
             } else {
                 other_h += self.cell_non_inline_control_flow_height(common);
             }

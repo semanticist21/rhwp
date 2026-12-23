@@ -2552,6 +2552,24 @@ impl HeightMeasurer {
         }
     }
 
+    /// 칸 안 그림·도형의 [`Self::non_inline_control_flow_height`]에 자리차지 도형의 캡션을 더한 높이.
+    fn cell_band_height(&self, control: &Control) -> f64 {
+        let common = match control {
+            Control::Picture(picture) => &picture.common,
+            Control::Shape(shape) => shape.common(),
+            _ => return 0.0,
+        };
+        let height = self.non_inline_control_flow_height(common);
+        if height <= 0.0 {
+            return 0.0;
+        }
+        height
+            + hwpunit_to_px(
+                crate::renderer::float_placement::cell_band_caption_hu(control),
+                self.dpi,
+            )
+    }
+
     /// 셀 세로 정렬 기준 콘텐츠 높이에 들어가는 비-flow 개체의 시각 bottom.
     ///
     /// [Issue #5593] 글 앞으로(`InFrontOfText`)·글 뒤로(`BehindText`) 개체도 포함한다.
@@ -3478,7 +3496,7 @@ impl HeightMeasurer {
                         Control::Shape(shape) => shape.common(),
                         _ => continue,
                     };
-                    let height = self.non_inline_control_flow_height(common);
+                    let height = self.cell_band_height(ctrl);
                     if height <= 0.0 {
                         continue;
                     }
@@ -5742,9 +5760,7 @@ let body_height=match nested_body_heights
                                     Control::Picture(pic) => {
                                         Some(self.non_inline_control_flow_height(&pic.common))
                                     }
-                                    Control::Shape(sh) => {
-                                        Some(self.non_inline_control_flow_height(sh.common()))
-                                    }
+                                    Control::Shape(_) => Some(self.cell_band_height(c)),
                                     _ => None,
                                 })
                                 .fold(0.0f64, f64::max);
@@ -5791,9 +5807,7 @@ let body_height=match nested_body_heights
                                 Control::Picture(pic) => {
                                     Some(self.non_inline_control_flow_height(&pic.common))
                                 }
-                                Control::Shape(sh) => {
-                                    Some(self.non_inline_control_flow_height(sh.common()))
-                                }
+                                Control::Shape(_) => Some(self.cell_band_height(c)),
                                 _ => None,
                             })
                             .fold(0.0f64, f64::max);
