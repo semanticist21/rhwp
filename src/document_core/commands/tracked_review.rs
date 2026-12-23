@@ -163,7 +163,8 @@ fn span_is_reviewable(
         || p.orphan_field_ends
             .iter()
             .any(|f| boundary || a <= f.char_idx)
-        || p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx))
+        // 문단 끝의 변경은 표시를 가르지 않는다. 글 범위는 표시에 닿기만 해도 어느 쪽에 둘지 정할 수 없다.
+        || (!boundary && p.title_marks.iter().any(|m| (a..=b).contains(&m.char_idx)))
     {
         return false;
     }

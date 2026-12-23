@@ -1030,3 +1030,78 @@ fn a_paragraph_that_ends_in_ruby_can_be_joined_while_recording() {
         }
     }
 }
+
+/// 제목 차례 표시가 있는 문단에서도 기록한 글과 문단 끝을 거절할 수 있다. 표시는 제자리에 남는다.
+#[test]
+fn changes_beside_a_title_mark_can_be_rejected() {
+    const DATE: &str = "2026-12-24T06:15:00Z";
+    let build = |line: usize, mark: usize| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "앞").unwrap();
+        core.split_paragraph_native(0, 0, 1, None).unwrap();
+        core.insert_text_native(0, 1, 0, "가나다").unwrap();
+        assert!(core.insert_title_mark_native(0, line, mark, false).unwrap());
+        core
+    };
+    let state = |core: &DocumentCore| -> Vec<_> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| {
+                let marks: Vec<usize> = p.title_marks.iter().map(|mark| mark.char_idx).collect();
+                (p.text.clone(), p.char_offsets.clone(), marks, p.char_count)
+            })
+            .collect()
+    };
+    let reject = |mut core: DocumentCore, original: &Vec<_>, case: &str| {
+        let files = [
+            ("HWP", core.export_hwp_native().unwrap()),
+            ("HWPX", core.export_hwpx_native().unwrap()),
+        ];
+        core.decide_text_change(1, false)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(&state(&core), original, "{case}");
+        for (format, bytes) in files {
+            let mut opened = DocumentCore::from_bytes(&bytes).unwrap();
+            opened
+                .decide_text_change(1, false)
+                .unwrap_or_else(|error| panic!("{case} {format}: {error}"));
+            assert_eq!(&state(&opened), original, "{case} {format}");
+        }
+    };
+    for mark in [0, 1, 3] {
+        for at in 0..=3 {
+            // 앱은 붙인 글을 겹쳐 두고 그 안쪽을 기록한 뒤 바깥 글자를 지운다.
+            let mut core = build(1, mark);
+            let original = state(&core);
+            core.insert_text_native(0, 1, at, "새새").unwrap();
+            core.record_text_edit(0, 1, &[], at + 1, at + 1, "새", "박", DATE, true)
+                .unwrap();
+            core.delete_text_native(0, 1, at + 2, 1).unwrap();
+            core.delete_text_native(0, 1, at, 1).unwrap();
+            assert_eq!(state(&core)[1].0.chars().count(), 4);
+            reject(core, &original, &format!("표시 {mark} 넣은 자리 {at}"));
+        }
+        for line in [0, 1] {
+            if line == 0 && mark > 1 {
+                continue;
+            }
+            let mut core = build(line, mark);
+            let original = state(&core);
+            core.record_boundary_before_merge(0, 0, &[], 1, "박", DATE)
+                .unwrap();
+            core.merge_paragraph_native(0, 1).unwrap();
+            assert_eq!(state(&core)[0].0, "앞가나다");
+            reject(core, &original, &format!("표시 {line}:{mark} 문단 끝"));
+            // 기록하지 않고 이어도 뒤 글이 표시의 자리를 덮지 않는다.
+            let mut core = build(line, mark);
+            core.merge_paragraph_native(0, 1).unwrap();
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let opened = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_eq!(state(&opened), state(&core), "표시 {line}:{mark} 잇기");
+            }
+        }
+    }
+}

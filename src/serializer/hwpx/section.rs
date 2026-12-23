@@ -2460,6 +2460,23 @@ impl PositionedMarkpens<'_> {
             if pos > position {
                 break;
             }
+            // 같은 글자 앞의 제목 차례 표시도 8유닛 자리를 갖는다. 그 뒤의 표지보다 먼저 쓰지 않으면 다시 열 때
+            // 표시가 뒤에 넣은 글의 변경에 들어, 거절하면 함께 사라진다.
+            let idx = cursor.source_char_idx();
+            let pending = cursor.title_marks[cursor.mark_idx..]
+                .iter()
+                .take_while(|m| m.char_idx == idx)
+                .count();
+            if pending > 0 {
+                let done = cursor.title_marks[..cursor.mark_idx]
+                    .iter()
+                    .filter(|m| m.char_idx == idx)
+                    .count();
+                let start = para.title_mark_gap_start(idx) + done as u32 * 8;
+                let before = (pos.saturating_sub(start) / 8) as usize;
+                let end = cursor.mark_idx + pending.min(before);
+                flush_title_marks_until(splitter, cursor, start, end, storage)?;
+            }
             splitter.cut_before_with_storage(pos, storage)?;
             storage
                 .push_str(&mut splitter.content, "<hp:t>")
@@ -2695,8 +2712,10 @@ where
         ..Default::default()
     };
 
-    // fast path: 슬롯·필드·고아 fieldEnd·경계 없음 — 텍스트 전체를 단일 run 으로
+    // fast path: 슬롯·필드·고아 fieldEnd·경계 없음 — 텍스트 전체를 단일 run 으로. 제목 차례 표시와 다른 표지가 함께
+    // 있으면 저장 축 자리로 차례를 가려야 하므로 메인 경로로 간다.
     if slots.is_empty()
+        && (para.title_marks.is_empty() || para.markpen_marks.is_empty())
         && para.field_ranges.is_empty()
         && para.orphan_field_ends.is_empty()
         && splitter.single_run()

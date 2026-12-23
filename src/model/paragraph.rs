@@ -1414,7 +1414,10 @@ impl Paragraph {
                     })
             })
             .count();
-        let slots = self.controls.len() + self.field_ranges.len() + self.orphan_field_ends.len();
+        let slots = self.controls.len()
+            + self.field_ranges.len()
+            + self.orphan_field_ends.len()
+            + self.title_marks.len();
         chars.iter().map(|&c| Self::char_stream_len(c)).sum::<u32>()
             + slots as u32 * CTRL_CHAR_CODE_UNITS
             - owned as u32
@@ -1879,7 +1882,7 @@ impl Paragraph {
     }
 
     /// 직렬화 순서에서 이 갭의 필드 끝 뒤부터 차례 표시가 놓인다.
-    fn title_mark_gap_start(&self, char_idx: usize) -> u32 {
+    pub(crate) fn title_mark_gap_start(&self, char_idx: usize) -> u32 {
         let gap_start = char_idx.checked_sub(1).map_or(0, |prev| {
             let chars: Vec<char> = self.text.chars().collect();
             let owned = matches!(chars[prev], ' ' | '\u{FFFC}')
@@ -3452,6 +3455,20 @@ impl Paragraph {
                     .as_ref()
                     .is_some_and(|ends| ends.get(index).copied().unwrap_or(false))
         };
+        // 제목 차례 표시도 저장 축에서 나눌 때는 제 8유닛 자리로 앞뒤를 가린다.
+        let marks_after_split = (self.title_marks.iter().enumerate())
+            .filter(|&(index, mark)| match stream {
+                Some(pos) if mark.char_idx == split_pos => {
+                    let before = self.title_marks[..index].iter().rev();
+                    let before = before
+                        .take_while(|other| other.char_idx == split_pos)
+                        .count();
+                    let slot = before as u32 * CTRL_CHAR_CODE_UNITS;
+                    self.title_mark_gap_start(split_pos) + slot >= pos
+                }
+                _ => mark.char_idx >= split_pos,
+            })
+            .count();
         let nb_spaces = self.materialized_nb_space_controls();
         let new_nb_spaces = nb_spaces
             .iter()
@@ -3701,14 +3718,13 @@ impl Paragraph {
         // 2-1. 제목 차례 표시 분할 — 문자 인덱스 기준이라 뒤 절반은 원점을 옮긴다.
         let new_title_marks: Vec<TitleMark> = self
             .title_marks
+            .split_off(self.title_marks.len() - marks_after_split)
             .iter()
-            .filter(|m| m.char_idx >= split_pos)
             .map(|m| TitleMark {
                 char_idx: m.char_idx - split_pos,
                 ignore: m.ignore,
             })
             .collect();
-        self.title_marks.retain(|m| m.char_idx < split_pos);
         // 나눈 자리의 형광펜 끝 표지는 앞 문단을 닫으므로 앞 문단에 남긴다.
         let stays = |m: &MarkpenMark| {
             m.char_idx < split_pos || (m.char_idx == split_pos && m.color.is_none())
@@ -4219,7 +4235,8 @@ impl Paragraph {
         // 텍스트 없이 컨트롤만 있는 문단(예: 그림 복사 클립보드)도 병합 대상 (#1323)
         let blank = other.text.is_empty()
             && other.controls.is_empty()
-            && other.orphan_field_ends.is_empty();
+            && other.orphan_field_ends.is_empty()
+            && other.title_marks.is_empty();
         if blank && self.tracking.is_none() && other.tracking.is_none() {
             let chars = self.text.chars().count();
             self.marks.join(chars, &other.marks, 0);
@@ -4258,6 +4275,9 @@ impl Paragraph {
                 .orphan_field_ends
                 .iter()
                 .filter(|end| end.char_idx >= self_text_len)
+                .count()
+            + (self.title_marks.iter())
+                .filter(|mark| mark.char_idx >= self_text_len)
                 .count();
         let trailing_ctrl_units = trailing_slots as u32 * 8;
         let utf16_end: u32 = if !self.char_offsets.is_empty() {
