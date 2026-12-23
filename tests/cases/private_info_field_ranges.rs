@@ -597,6 +597,24 @@ fn typing_beside_a_click_here_field_moves_a_later_field_end_once() {
     assert_reopens(&core, Area::Body, "누름틀");
 }
 
+/// 슬롯이 필드 범위와 어긋난 문단이 하나 있어도 모두 보호가 멈추지 않는다.
+#[test]
+fn a_paragraph_with_misplaced_slots_does_not_stop_the_batch() {
+    let mut core = with_fields(Area::Body, Kind::Memo, &[(MATCHES[0], MATCHES[0] + LEN)]);
+    let plain = look(&core, Area::Body);
+    // 메모의 끝 표지가 문단 끝에 놓인 문단.
+    let mut document = core.document().clone();
+    for offset in &mut document.sections[0].paragraphs[0].char_offsets[MATCHES[0] + LEN..] {
+        *offset -= 8;
+    }
+    core.set_document(document);
+    assert_eq!(protect(&mut core, &MATCHES), Ok(2));
+    assert_eq!(look(&core, Area::Body).fields, plain.fields);
+    assert_reopens(&core, Area::Body, "보호");
+    core.unprotect_private_info_native(PASSWORD).unwrap();
+    assert_eq!(look(&core, Area::Body), plain);
+}
+
 /// 보호한 글을 되살릴 수 없게 가려도 뒤에 있는 검토 기록은 제 글에 남는다.
 #[test]
 fn irreversible_masking_keeps_a_tracked_change_behind_the_protection() {

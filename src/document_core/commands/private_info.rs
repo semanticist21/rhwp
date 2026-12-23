@@ -15,6 +15,7 @@
 use base64::Engine as _;
 
 use super::control_codes::{child_lists, ControlCodeStep};
+use crate::document_core::queries::field_query::raw_slot_gaps;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType};
@@ -508,6 +509,14 @@ impl DocumentCore {
                         "메모나 링크 같은 필드에 일부만 걸친 글은 보호할 수 없습니다.",
                     ));
                 }
+            }
+            // 저장 슬롯이 필드 범위와 어긋난 문단 하나 때문에 문서 전체의 보호가 멈추지 않게, 화면에 보이는
+            // 범위에 맞춰 슬롯을 다시 놓는다. 그래도 맞지 않으면 아무것도 보호하지 않고 멈춘다.
+            if raw_slot_gaps(p).is_err() {
+                let mut seated = p.clone();
+                seated.rebuild_char_offsets(&seated.slot_positions());
+                raw_slot_gaps(&seated)?;
+                *p = seated;
             }
         }
         let mut field_id = self.next_click_here_field_id();
