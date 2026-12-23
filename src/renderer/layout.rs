@@ -7572,12 +7572,18 @@ impl LayoutEngine {
                             .controls
                             .iter()
                             .any(|control| matches!(control, Control::Table(_)));
-                    let hosts_table = para.controls.iter().any(
-                        |control| matches!(control, Control::Table(t) if !t.common.treat_as_char),
-                    );
+                    let floating = para
+                        .controls
+                        .iter()
+                        .filter(|control| {
+                            control.is_floating_object()
+                                || matches!(control, Control::Table(t) if !t.common.treat_as_char)
+                        })
+                        .count();
                     let filled = (para.line_segs.is_empty()
                         && (banded
-                            || hosts_table
+                            || !bands.is_empty()
+                            || (para.text.is_empty() && floating > 0)
                             || mixed
                             || has_table_text
                             || para.controls.iter().any(|control| {
@@ -7610,7 +7616,8 @@ impl LayoutEngine {
                         .controls
                         .iter()
                         .filter(|control| {
-                            matches!(control, Control::Shape(_))
+                            !para.text.is_empty()
+                                && matches!(control, Control::Shape(_))
                                 && crate::renderer::float_placement::control_splits_text(
                                     para, control,
                                 )
@@ -7685,6 +7692,33 @@ impl LayoutEngine {
                         }
                     };
                     let earlier_bands = bands.len();
+                    // 빈 문단에 걸린 문단 기준 자리차지 도형·그림도 표처럼 단 너비의 띠를 차지한다. 글이 있는 문단은
+                    // `reserved_hu`가 맡는다.
+                    if para.text.is_empty() {
+                        let area = columns.get(column).unwrap_or(&text_area);
+                        for control in para.controls.iter().filter(|control| {
+                            Self::control_common_attr(control).is_some_and(
+                                crate::renderer::float_placement::is_para_topbottom_float,
+                            )
+                        }) {
+                            let Some(band) =
+                                crate::renderer::float_placement::topbottom_text_exclusion(
+                                    control,
+                                    0..0,
+                                    0,
+                                )
+                            else {
+                                continue;
+                            };
+                            let (start, end) = (band.vertical.start, band.vertical.end);
+                            bands.push(BoundingBox {
+                                x: area.x,
+                                y: para_top + hwpunit_to_px(start, self.dpi),
+                                width: area.width,
+                                height: hwpunit_to_px(end - start, self.dpi),
+                            });
+                        }
+                    }
                     earlier_tables.extend(
                         placed_tables
                             .range((pi, 0)..(pi + 1, 0))
@@ -7890,19 +7924,11 @@ impl LayoutEngine {
                         }
                     }
                     mp_y_offset = mp_y_offset.max(para_top);
-                    // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 띄운 표만 든 문단은 배치 방식과 상관없이
-                    // 한컴처럼 빈 줄을 문단 위끝에 두고, 그 줄은 제 자리차지 표가 밀지 않는다. 띄운 표·도형이
+                    // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 띄운 표·도형·그림이 있으면 배치 방식과
+                    // 상관없이 한컴처럼 빈 줄을 문단 위끝에 두고, 그 줄은 제 자리차지 개체가 밀지 않는다. 띄운 개체가
                     // 둘 이상이면 민다.
-                    lineless = has_controls && para.text.is_empty() && !hosts_table;
+                    lineless = has_controls && para.text.is_empty() && floating == 0;
                     if !lineless {
-                        let floating = para
-                            .controls
-                            .iter()
-                            .filter(|control| {
-                                control.is_floating_object()
-                                    || matches!(control, Control::Table(t) if !t.common.treat_as_char)
-                            })
-                            .count();
                         let bands = if para.text.is_empty() && floating < 2 {
                             &bands[..earlier_bands]
                         } else {
