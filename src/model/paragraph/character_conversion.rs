@@ -29,6 +29,24 @@ impl Paragraph {
         {
             return Err(invalid());
         }
+        // 한 글자의 저장 폭 가운데에 걸린 검토 기록은 옮길 자리가 없다. 바꾸기 전에 거른다.
+        let splits_character = |pos: u32| {
+            chars
+                .iter()
+                .zip(&self.char_offsets[start..end])
+                .any(|(&c, &at)| at < pos && pos < at.saturating_add(Self::char_stream_len(c)))
+        };
+        if let Some(history) = &self.tracking {
+            if history
+                .items
+                .iter()
+                .any(|entry| splits_character(entry.pos))
+            {
+                return Err(invalid());
+            }
+        }
+        // 가린 글의 암호화된 원문도 남기지 않는다. 걷은 슬롯만큼 뒤 검토 기록도 당겨지므로 그 자리를 세기 전에 걷는다.
+        self.unwrap_private_info_within(start, end, None);
         let mut mapped = Vec::new();
         if let Some(history) = &self.tracking {
             let mut delta = 0i64;
@@ -43,9 +61,6 @@ impl Paragraph {
             }
             for entry in &history.items {
                 let offset = after.partition_point(|(last, _)| *last <= entry.pos);
-                if offset < chars.len() && self.char_offsets[start + offset] < entry.pos {
-                    return Err(invalid());
-                }
                 let shift = offset.checked_sub(1).map_or(0, |i| after[i].1);
                 mapped.push(u32::try_from(i64::from(entry.pos) + shift).map_err(|_| invalid())?);
             }
@@ -59,8 +74,6 @@ impl Paragraph {
                 &mask.to_string().repeat(chars.len()),
             );
         } else {
-            // 가린 글의 암호화된 원문도 남기지 않는다.
-            self.unwrap_private_info_within(start, end, None);
             for at in start..end {
                 self.replace_character_in_place(at, mask);
             }

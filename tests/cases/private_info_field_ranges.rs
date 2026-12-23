@@ -596,3 +596,23 @@ fn typing_beside_a_click_here_field_moves_a_later_field_end_once() {
     protect(&mut core, &MATCHES[..1]).unwrap();
     assert_reopens(&core, Area::Body, "누름틀");
 }
+
+/// 보호한 글을 되살릴 수 없게 가려도 뒤에 있는 검토 기록은 제 글에 남는다.
+#[test]
+fn irreversible_masking_keeps_a_tracked_change_behind_the_protection() {
+    for mask in ['#', '🔒'] {
+        let mut core = body_lines(&["01012345678 뒤 지울 글 끝"]);
+        protect(&mut core, &[0]).unwrap();
+        core.propose_text_change(0, 0, &[], 14, 18, "", "검토자", "2026-12-23T00:00:00Z")
+            .unwrap();
+        let shown = look(&core, Area::Body).text[0].clone();
+        let original: String = shown.chars().take(LEN).collect();
+        core.mask_text_at_path(0, 0, &[], None, 0, &original, mask)
+            .unwrap();
+        core.decide_text_change(1, false).unwrap();
+        assert_eq!(
+            look(&core, Area::Body).text,
+            [format!("{} 뒤 지울 글 끝", mask.to_string().repeat(LEN))]
+        );
+    }
+}
