@@ -2362,7 +2362,7 @@ impl DocumentCore {
             clip_para
                 .marks
                 .take_end(clip_para.text.chars().count(), &para.marks);
-            clip_para.take_change_history(para);
+            clip_para.take_hidden_content(para);
             self.document.sections[section_idx].paragraphs[para_idx] = clip_para;
             insert_para_idx = para_idx;
         } else if char_offset == 0 && para.controls.is_empty() {

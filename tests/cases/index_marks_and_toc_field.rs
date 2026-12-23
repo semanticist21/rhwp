@@ -267,3 +267,52 @@ fn splitting_two_joined_contents_lists_keeps_each_to_its_own_lines() {
         assert_eq!(ranges(&doc), apart[1..], "{close:?}");
     }
 }
+
+/// 차례를 닫는 빈 줄에 표를 넣거나 붙여도 차례는 남고, 표는 차례 뒤에 놓인다.
+#[test]
+fn a_table_on_the_closing_line_of_a_contents_list_stays_behind_it() {
+    let range = |core: &DocumentCore| {
+        let fields = core.table_of_contents_fields_native();
+        let at = |key: &str| fields[0][key].as_u64();
+        (at("para"), at("start"), at("endPara"), at("end"))
+    };
+    let kept = (Some(1), Some(0), Some(2), Some(0));
+    type Insert = fn(&mut HwpDocument);
+    let inserts: [(&str, Insert); 3] = [
+        ("만들기", |doc| {
+            doc.create_table_native(0, 2, 0, 1, 1).unwrap();
+        }),
+        ("개체 붙이기", |doc| {
+            doc.create_table_native(0, 3, 1, 1, 1).unwrap();
+            doc.copy_control_native(0, 4, &[], 0).unwrap();
+            doc.paste_control_native(0, 2, 0).unwrap();
+        }),
+        ("HTML 붙이기", |doc| {
+            doc.paste_html_native(0, 2, 0, "<table><tr><td>가</td></tr></table>")
+                .unwrap();
+        }),
+    ];
+    for (name, insert) in inserts {
+        let mut doc = lines(&["앞", "T1", "", "뒤"]);
+        doc.wrap_table_of_contents_native(0, 1, 2, "{}").unwrap();
+        assert_eq!(range(&doc), kept);
+        insert(&mut doc);
+        doc.check_position_marks_native().unwrap();
+        let check = |core: &DocumentCore| {
+            assert_eq!(range(core), kept, "{name}");
+            let host = &core.document().sections[0].paragraphs[2];
+            assert!(
+                matches!(host.controls[..], [rhwp::model::control::Control::Table(_)]),
+                "{name}: {:?}",
+                host.controls
+            );
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwpx_native().unwrap(),
+            doc.export_hwp_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}

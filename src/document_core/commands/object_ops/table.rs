@@ -1048,7 +1048,7 @@ impl DocumentCore {
             table_para
                 .marks
                 .take_end(table_para.text.chars().count(), &para.marks);
-            table_para.take_change_history(para);
+            table_para.take_hidden_content(para);
             self.document.sections[section_idx].paragraphs[para_idx] = table_para;
             insert_para_idx = para_idx;
             table_control_idx = 0;
@@ -1722,7 +1722,7 @@ impl DocumentCore {
             let tail = paras[cell_para_idx].split_for_table(char_offset);
             let head = &paras[cell_para_idx];
             let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
-                table_para.take_change_history(head);
+                table_para.take_hidden_content(head);
                 paras[cell_para_idx] = table_para;
                 cell_para_idx
             } else {

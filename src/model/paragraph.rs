@@ -4083,14 +4083,40 @@ impl Paragraph {
     }
 
     /// 비어 보이는 `replaced`를 이 문단으로 갈아 끼우거나 버리기 전에, 그 문단이 품은 지운 원문과 문단 끝
-    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다.
-    pub(crate) fn take_change_history(&mut self, replaced: &Paragraph) {
-        if replaced.tracking.is_some() {
+    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다. 앞 문단에서 연 필드(차례, 메모,
+    /// 블록 책갈피)를 그 문단에서 닫았으면 끝 표지를 이 문단 맨 앞에 둔다. 버리면 필드가 사라지고, 뒤에 두면
+    /// 새로 넣은 표가 차례에 들어 차례를 새로 고칠 때 지워진다.
+    pub(crate) fn take_hidden_content(&mut self, replaced: &Paragraph) {
+        if let Some(history) = &replaced.tracking {
             let end = self.stream_len();
+            // 빈 문단의 기록은 필드 끝 표지의 앞뒤에만 있다.
+            let mut history = history.clone();
+            for at in &mut history.items {
+                at.pos = 0;
+            }
             self.tracking
                 .get_or_insert_with(Default::default)
-                .append(replaced.tracking.as_deref(), end);
+                .append(Some(&history), end);
         }
+        let ends = &replaced.orphan_field_ends;
+        if ends.is_empty() {
+            return;
+        }
+        let units = ends.len() as u32 * CTRL_CHAR_CODE_UNITS;
+        self.shift_position_metadata_for_stream_insertion(0, units);
+        for offset in &mut self.char_offsets {
+            *offset += units;
+        }
+        self.char_count += units;
+        self.has_para_text = true;
+        self.orphan_field_ends.splice(
+            0..0,
+            ends.iter().map(|end| OrphanFieldEnd {
+                char_idx: 0,
+                control_count: 0,
+                ..end.clone()
+            }),
+        );
     }
 
     pub(crate) fn merge_from_with_storage<S: crate::storage::Storage>(
