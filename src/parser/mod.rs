@@ -481,7 +481,7 @@ fn open_doc_info(
     let (opened, size) =
         if file_header.encrypt_version == crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION {
             crypto::with_hwp5_password(password, decode)
-        } else if raw.len() % 8 != 0 {
+        } else if !raw.len().is_multiple_of(8) {
             // 8바이트 블록 암호의 결과가 아니다. 암호를 다시 물어도 열 수 없다.
             Err(crypto::CryptoError::UnsupportedScheme {
                 encrypt_version: file_header.encrypt_version,
