@@ -279,7 +279,12 @@ impl DocumentCore {
             ));
         }
         if let Some(page) = start_page {
+            let untouched = self.document.sections[0].raw_stream.is_some();
             self.apply_section_def_json(0, &format!("{{\"pageNum\":{page}}}"))?;
+            if untouched {
+                // 시작 번호는 줄과 쪽 나눔을 바꾸지 않는다. 봉인을 남기면 글을 고친 문서로 보고 저장된 배치를 버린다.
+                self.document.sections[0].raw_provenance = None;
+            }
         }
         if count == 1 {
             return Ok(json_ok_with(&format!("\"sections\":{}", per_copy)));

@@ -786,6 +786,21 @@ fn repeated_sections_renumber_objects_and_restart_pages() {
     assert_eq!(shown(&doc), shown(&saved));
 }
 
+#[test]
+fn a_start_page_does_not_lay_a_saved_document_out_again() {
+    let bytes = std::fs::read("samples/hwpx/issue2019_floating_form_74312.hwpx").unwrap();
+    let saved = HwpDocument::from_bytes(&bytes)
+        .unwrap()
+        .export_hwp_native()
+        .unwrap();
+    let mut doc = HwpDocument::from_bytes(&saved).unwrap();
+    let one = pages(&doc).len();
+    doc.repeat_sections_native(3, Some(1)).unwrap();
+    assert_eq!(pages(&doc).len(), one * 3);
+    let saved = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(pages(&saved), pages(&doc));
+}
+
 /// 구역마다 문단의 (글, 나누기, 문단 맨 앞 단 정의의 단 수).
 fn breaks(doc: &HwpDocument) -> Vec<Vec<(String, &'static str, Option<u16>)>> {
     use rhwp::model::control::Control;
