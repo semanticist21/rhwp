@@ -1911,6 +1911,27 @@ impl Table {
         );
     }
 
+    /// `cell_idx`의 높이를 값으로 정한 뒤의 표 높이. 그 셀의 행은 정한 높이로, 나머지 행은 내용으로 자란
+    /// 높이까지 센다. 자란 행을 저장 셀 높이로 세면 표 높이가 그린 행보다 작아져 다음 조판이 마지막 행을 깎는다.
+    pub(crate) fn sync_ctrl_height_after_cell_edit(
+        &mut self,
+        cell_idx: usize,
+        mut drawn_rows: Vec<HwpUnit>,
+        surplus: HwpUnit,
+    ) {
+        let cell = &self.cells[cell_idx];
+        let start = usize::from(cell.row);
+        let end = start + usize::from(cell.row_span);
+        let stored = self.get_raw_row_heights();
+        for (row, drawn) in drawn_rows.iter_mut().enumerate() {
+            // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
+            if (start..end).contains(&row) && stored.get(row).is_some_and(|&height| height > 0) {
+                *drawn = 0;
+            }
+        }
+        self.sync_ctrl_height(self.occupied_row_sum(&drawn_rows).saturating_add(surplus));
+    }
+
     pub(crate) fn sync_ctrl_height(&mut self, height: HwpUnit) {
         self.common.height = height;
         if self.raw_ctrl_data.len() >= common_obj_offsets::HEIGHT.end {

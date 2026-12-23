@@ -2222,7 +2222,7 @@ impl DocumentCore {
                 table.sync_ctrl_height(original_height);
             }
             if height_changed {
-                table.sync_ctrl_height_from_rows(&drawn_rows, height_surplus);
+                table.sync_ctrl_height_after_cell_edit(cell_idx, drawn_rows, height_surplus);
             }
             if text_direction_changed || wrap_changed {
                 table.invalidate_layout_page_break();
