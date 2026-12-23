@@ -1054,3 +1054,86 @@ fn one_deletion_of_text_and_the_paragraph_end_does_not_widen_another_deletion() 
         }
     }
 }
+
+/// 서식 변경을 기록한 문단의 끝도 지울 수 있다. 서식 기록은 남아, 모두 거절하면 처음 서식으로 돌아온다.
+#[test]
+fn a_paragraph_end_with_a_recorded_format_change_can_be_deleted() {
+    let state = |core: &DocumentCore| -> Vec<_> {
+        let info = &core.document().doc_info;
+        (paragraphs(core, Area::Body).iter())
+            .map(|p| {
+                let bold: Vec<bool> = (0..p.text.chars().count())
+                    .map(|at| info.char_shapes[p.char_shape_id_at(at).unwrap() as usize].bold)
+                    .collect();
+                let shape = &info.para_shapes[usize::from(p.para_shape_id)];
+                (p.text.clone(), shape.alignment, bold)
+            })
+            .collect()
+    };
+    for kind in ["ParaShape", "CharShape"] {
+        // 문단 끝이 내가 방금 넣은 것이면 되돌리고, 원래 있던 것이면 삭제로 기록한다.
+        for own_end in [false, true] {
+            let mut host = Host::new(Area::Body);
+            if own_end {
+                host.merge(2);
+            }
+            let original = state(&host.core);
+            if own_end {
+                host.split_at(1, 2);
+                host.core
+                    .record_paragraph_boundary(0, 1, &[], 2, None, AUTHOR, DATE)
+                    .unwrap();
+            }
+            let shape = |core: &DocumentCore| {
+                let p = &paragraphs(core, Area::Body)[1];
+                match kind {
+                    "ParaShape" => u32::from(p.para_shape_id),
+                    _ => p.char_shape_id_at(0).unwrap(),
+                }
+            };
+            let before = shape(&host.core);
+            if kind == "ParaShape" {
+                let center = r#"{"alignment":"center"}"#;
+                host.core.apply_para_format_native(0, 1, center)
+            } else {
+                host.core
+                    .apply_char_format_native(0, 1, 0, 2, r#"{"bold":true}"#)
+            }
+            .unwrap();
+            let row = serde_json::json!([{
+                "kind": kind, "sectionIndex": 0, "paragraphIndex": 1,
+                "charOffset": 0, "endCharOffset": 2,
+                "previousShapeId": before, "currentShapeId": shape(&host.core),
+            }]);
+            host.core
+                .record_format_changes_json(&row.to_string(), AUTHOR, DATE)
+                .unwrap();
+            let reversed = host
+                .core
+                .reverse_own_paragraph_boundary(0, 1, &[], 2, true, AUTHOR)
+                .unwrap();
+            assert_eq!(reversed, own_end, "{kind}");
+            if !reversed {
+                host.join(2);
+            }
+            assert_eq!(lines(&host.core, Area::Body), ["앞", "성명끝"], "{kind}");
+            let edited = state(&host.core);
+            for (format, opened) in reopened(&host.core) {
+                assert_eq!(state(&opened), edited, "{kind} {own_end} {format}");
+                for forward in [false, true] {
+                    let mut core =
+                        DocumentCore::from_bytes(&opened.export_hwp_native().unwrap()).unwrap();
+                    let case = format!("{kind} {own_end} {format} {forward}");
+                    if forward && !own_end {
+                        core.decide_text_change(1, false)
+                            .unwrap_or_else(|e| panic!("{case}: {e}"));
+                    }
+                    decide_all(&mut core, false, &case);
+                    assert_eq!(state(&core), original, "{case}");
+                }
+            }
+            decide_all(&mut host.core, false, kind);
+            assert_eq!(state(&host.core), original, "{kind} {own_end}");
+        }
+    }
+}
