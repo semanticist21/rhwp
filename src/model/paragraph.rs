@@ -3561,7 +3561,13 @@ impl Paragraph {
         let byte_offset: usize = text_chars[..split_pos].iter().map(|c| c.len_utf8()).sum();
         let new_text = self.text[byte_offset..].to_string();
         self.text.truncate(byte_offset);
-        let new_marks = self.marks.split(split_pos);
+        // 글도 새 문단으로 갈 개체도 없으면 앞쪽이 원래 문단이다. 끝에 넣은 글이 자리 뒤에 오듯, 빈 줄에 있던 자리도
+        // 나눠 만든 문단 앞에 남는다.
+        let new_marks = if text_chars.is_empty() && !moves.contains(&true) {
+            Default::default()
+        } else {
+            self.marks.split(split_pos)
+        };
 
         let new_literal_figure_spaces = self
             .literal_figure_spaces
