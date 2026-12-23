@@ -81,7 +81,11 @@ fn block_inserted_beside_a_merged_line_keeps_its_own_cells() {
         core.copy_table_cells_native(0, para, control, 0, 0, r1, c1)
             .unwrap();
         let before = cells(&core);
+        // 스냅샷이 글자·개체에 자리 표지를 준 뒤 끼운다. 끼운 셀은 복사한 셀의 표지를 지니지 않는다.
+        core.save_snapshot_native();
         core.paste_table_cells_native(0, para, control, rows.into(), (!rows).into(), mode)
+            .unwrap_or_else(|e| panic!("{mode}: {e}"));
+        core.check_position_marks_native()
             .unwrap_or_else(|e| panic!("{mode}: {e}"));
 
         // 끼운 자리 뒤의 원래 셀은 한 줄(칸)씩 밀리고, 끼운 줄에는 복사한 셀이 그대로 있다.
