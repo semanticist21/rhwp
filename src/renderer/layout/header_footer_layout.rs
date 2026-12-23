@@ -573,6 +573,16 @@ impl LayoutEngine {
                             &frame,
                             paragraph_origin_y,
                         );
+                        // 칸 안 개체가 재는 자리는 여백과 줄 가운데를 더한 표 원점이 아니라 문단 위끝이다.
+                        let _host = self.reflow_block_host_scope(
+                            true,
+                            super::table_layout::TableHostAnchor {
+                                column: (table_area.x, table_area.width),
+                                margins: (0.0, 0.0),
+                                table_y,
+                                para_y: Some(paragraph_origin_y),
+                            },
+                        );
                         y_offset = self.layout_table(
                             tree,
                             area_node,
