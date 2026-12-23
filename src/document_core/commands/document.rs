@@ -167,6 +167,74 @@ fn validate_exact_font_instance_language_index(
     Ok(())
 }
 
+/// 두 문서의 본문 문단이 같고, 표 하나도 줄 높이가 같은지. 표 안의 글은 달라도 된다.
+fn same_outside_table(
+    a: &Document,
+    b: &Document,
+    section: usize,
+    para: usize,
+    control: usize,
+) -> bool {
+    use crate::model::paragraph::Paragraph;
+    fn shapes(paragraph: &Paragraph) -> impl Iterator<Item = (u32, u32)> + '_ {
+        paragraph
+            .char_shapes
+            .iter()
+            .map(|shape| (shape.start_pos, shape.char_shape_id))
+    }
+    // 같은 칸의 같은 줄 수·높이면 표와 뒤 문단의 자리가 그대로다.
+    fn lines(paragraph: &Paragraph) -> impl Iterator<Item = (i32, i32, i32, i32)> + '_ {
+        paragraph.line_segs.iter().map(|line| {
+            (
+                line.vertical_pos,
+                line.line_height,
+                line.text_height,
+                line.line_spacing,
+            )
+        })
+    }
+    fn table_at(
+        document: &Document,
+        (section, para, control): (usize, usize, usize),
+    ) -> Option<&crate::model::table::Table> {
+        let paragraph = document.sections.get(section)?.paragraphs.get(para)?;
+        match paragraph.controls.get(control)? {
+            Control::Table(table) => Some(table),
+            _ => None,
+        }
+    }
+    let at = (section, para, control);
+    let (Some(ta), Some(tb)) = (table_at(a, at), table_at(b, at)) else {
+        return false;
+    };
+    a.doc_info.char_shapes.len() == b.doc_info.char_shapes.len()
+        && a.doc_info.para_shapes.len() == b.doc_info.para_shapes.len()
+        && a.doc_info.border_fills.len() == b.doc_info.border_fills.len()
+        && a.doc_info.styles.len() == b.doc_info.styles.len()
+        && a.bin_data_content.len() == b.bin_data_content.len()
+        && a.sections.len() == b.sections.len()
+        && a.sections.iter().zip(&b.sections).all(|(a, b)| {
+            a.paragraphs.len() == b.paragraphs.len()
+                && a.paragraphs.iter().zip(&b.paragraphs).all(|(a, b)| {
+                    a.text == b.text
+                        && a.para_shape_id == b.para_shape_id
+                        && a.style_id == b.style_id
+                        && a.line_segs == b.line_segs
+                        && a.controls.len() == b.controls.len()
+                        && shapes(a).eq(shapes(b))
+                })
+        })
+        && ta.cells.len() == tb.cells.len()
+        && ta.cells.iter().zip(&tb.cells).all(|(a, b)| {
+            a.height == b.height
+                && a.paragraphs.len() == b.paragraphs.len()
+                && a.paragraphs
+                    .iter()
+                    .zip(&b.paragraphs)
+                    .all(|(a, b)| a.controls.len() == b.controls.len() && lines(a).eq(lines(b)))
+        })
+}
+
 impl DocumentCore {
     /// [Task #741 후속] 외부 file path 그림 영역 의 binary 영역 영역 base_dir 영역 영역 자동 load.
     ///
@@ -5073,6 +5141,65 @@ impl DocumentCore {
         self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
         self.rebuild_restored_text_sections(sections);
         Ok(())
+    }
+
+    /// 표 셀 글자 입력 하나를 되돌리거나 다시 실행한다. 바뀐 표의 줄 높이가 그대로면 쪽 나눔을
+    /// 셀 입력처럼 미루고 `false`를, 아니면 [`Self::restore_snapshot_native`]로 전부 다시 만들고 `true`를 준다.
+    ///
+    /// 호출자는 스냅샷과 현재 문서가 문단 `para`의 표 `control` 안에서만 다름을 보장해야 한다. 문서는 어느
+    /// 길이든 스냅샷 그대로다. 본문 문단이나 글자·문단 모양 목록이 다르면 조합 결과를 다시 쓰지 않는다.
+    pub fn restore_cell_typing_snapshot_native(
+        &mut self,
+        id: u32,
+        section: usize,
+        para: usize,
+        control: usize,
+        cell: usize,
+        cell_para: usize,
+    ) -> Result<bool, HwpError> {
+        let same = self.viewport_layout.is_none()
+            && self.can_restore_text_sections(&[section])
+            && self
+                .snapshot_store
+                .iter()
+                .find(|snapshot| snapshot.id == id)
+                .is_some_and(|snapshot| {
+                    same_outside_table(&self.document, &snapshot.document, section, para, control)
+                });
+        let normalized = self
+            .render_normalization
+            .sections
+            .get(section)
+            .is_some_and(|section| section.is_some());
+        let pending_flow = self
+            .deferred_pagination_descriptor
+            .as_ref()
+            .is_some_and(|pending| pending.cell_flow_changed);
+        if !same || pending_flow {
+            self.restore_snapshot_native(id)?;
+            return Ok(true);
+        }
+        let snapshot = self
+            .snapshot_store
+            .iter()
+            .find(|snapshot| snapshot.id == id)
+            .cloned()
+            .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {id} 없음")))?;
+        self.document = snapshot.document;
+        self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
+        self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
+        self.mark_cell_control_dirty(section, para, control);
+        self.mark_render_normalization_path_dirty(section, para, control, cell, cell_para)?;
+        // 정규화본이 있는 구역은 셀 입력처럼 그 사본도 다시 만든다.
+        if normalized {
+            self.invalidate_render_normalization_section(section);
+            self.compute_render_normalized();
+        }
+        self.mark_section_pagination_dirty(section);
+        self.invalidate_page_tree_cache();
+        self.overflow_links_cache.borrow_mut().clear();
+        self.sync_loaded_frame_text_balance();
+        Ok(false)
     }
 
     /// Both whole-document and range history must refresh embedded font slots

@@ -12286,6 +12286,29 @@ impl HwpDocument {
         self.restore_snapshot_native(id).map_err(|e| e.into())
     }
 
+    /// 표 셀 글자 입력 하나를 스냅샷으로 되돌린다. 쪽 나눔을 미뤘으면 `false`, 바로 했으면 `true`를 준다.
+    /// 스냅샷 뒤로 그 표 안의 글만 바뀌었을 때 쓴다. 미룬 쪽 나눔은 `flushDeferredPagination`이 한다.
+    #[wasm_bindgen(js_name = restoreCellTypingSnapshot)]
+    pub fn restore_cell_typing_snapshot(
+        &mut self,
+        id: u32,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+    ) -> Result<bool, JsValue> {
+        self.restore_cell_typing_snapshot_native(
+            id,
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            cell_idx,
+            cell_para_idx,
+        )
+        .map_err(Into::into)
+    }
+
     /// 편집 앞의 자리들을 맡기고 번호를 준다. 편집 뒤 `resolvePositions`로 간 곳을 받는다.
     ///
     /// `positions`는 `[{"section","para","path":[{"controlIndex","cellIndex","cellParaIndex"}],"offset"} | null]`이다.
