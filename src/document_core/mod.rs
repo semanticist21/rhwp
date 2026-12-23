@@ -410,6 +410,9 @@ pub struct DocumentCore {
     /// 칸·글상자 안 떠 있는 개체를 고른 채 붙이는 중이다. 한컴 12.30처럼 붙인 글을 그 앵커 앞에 둔다.
     /// 캐럿 자리에 친 글은 앵커 뒤로 가므로(`insert_text_at_slot`) 붙이는 쪽이 켜고 끈다.
     pub(crate) paste_before_object: bool,
+    /// 문서를 표 칸·글상자에 끼워 넣는 중이다. 한컴 12.30처럼 끼운 문단의 머리말·꼬리말을 함께 넣는다.
+    /// 보통 붙이기는 본문의 머리말·꼬리말을 칸에 들이지 않으므로 끼워 넣는 쪽이 켜고 끈다.
+    pub(crate) paste_keeps_header_footer: bool,
     /// 구역별 문단 dirty 비트맵.
     /// None = 전체 dirty (초기 로드 또는 전체 재구성 시).
     /// Some(vec) = vec[para_idx] = true이면 해당 문단만 재측정.
@@ -988,6 +991,7 @@ impl DocumentCore {
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
             paste_before_object: false,
+            paste_keeps_header_footer: false,
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

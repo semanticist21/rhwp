@@ -578,7 +578,7 @@ crate::storage::clone_fields!(MasterPageRef, {section_index, master_page_index})
 /// 표 안의 표처럼 다중 중첩도 표현할 수 있다.
 #[derive(Debug, Clone)]
 pub struct HeaderFooterTableStep {
-    /// 바깥 controls 리스트에서 Table 컨트롤의 인덱스
+    /// 바깥 controls 리스트에서 Table 컨트롤(글상자면 그 도형)의 인덱스
     pub table_control_index: usize,
     /// 표 셀 인덱스
     pub cell_index: usize,
@@ -605,11 +605,35 @@ pub struct HeaderFooterRef {
 }
 crate::storage::clone_fields!(HeaderFooterRef, {para_index, control_index, source_section_index, table_path});
 
+/// 머리말·꼬리말·쪽 번호 위치를 품을 수 있는 문단 묶음. 표는 셀마다 하나, 글상자는 하나다.
+///
+/// 한컴 12.30은 머리말이 있는 문서를 표 칸이나 글상자에 끼워 넣으면 그 부호를 칸·글상자 문단에 두고
+/// 쪽에는 본문에 둔 것처럼 그린다(2026-12-23 Mac 저장본·PDF). 글상자는 칸 하나짜리 표처럼 센다.
+pub(crate) fn nested_paragraph_lists(
+    control: &Control,
+) -> impl DoubleEndedIterator<Item = &[Paragraph]> {
+    let (cells, text_box) = match control {
+        Control::Table(table) => (Some(table.cells.iter()), None),
+        Control::Shape(shape) => (
+            None,
+            shape
+                .drawing()
+                .and_then(|drawing| drawing.text_box.as_ref()),
+        ),
+        _ => (None, None),
+    };
+    cells
+        .into_iter()
+        .flatten()
+        .map(|cell| cell.paragraphs.as_slice())
+        .chain(text_box.map(|text_box| text_box.paragraphs.as_slice()))
+}
+
 /// 두 조판 경로가 공유하는 구역의 마지막 쪽번호 위치 선언이다.
 pub(crate) fn collect_page_number_pos(
     paragraphs: &[crate::model::paragraph::Paragraph],
 ) -> Option<crate::model::control::PageNumberPos> {
-    // 쪽번호 위치는 표 셀 안에 저장돼도 구역의 출력 컨트롤이다.
+    // 쪽번호 위치는 표 셀이나 글상자 안에 저장돼도 구역의 출력 컨트롤이다.
     // 최상위 문단의 기존 마지막 선언 선택을 셀의 소스 순서까지 확장한다.
     // 머리말/꼬리말 내용 자체를 구역 선언으로 끌어올리지는 않는다.
     paragraphs.iter().rev().find_map(|para| {
@@ -618,12 +642,9 @@ pub(crate) fn collect_page_number_pos(
             .rev()
             .find_map(|control| match control {
                 Control::PageNumberPos(pos) => Some(pos.clone()),
-                Control::Table(table) => table
-                    .cells
-                    .iter()
+                control => nested_paragraph_lists(control)
                     .rev()
-                    .find_map(|cell| collect_page_number_pos(&cell.paragraphs)),
-                _ => None,
+                    .find_map(collect_page_number_pos),
             })
     })
 }
@@ -748,29 +769,28 @@ pub(crate) fn collect_header_footer_controls_with_storage<S: crate::storage::Sto
                     };
                     storage.push(&mut hf_entries, (pi, r, false, f.apply_to))?;
                 }
-                Control::Table(table) => {
+                control => {
                     crate::renderer::pagination::collect_nested_header_footer_controls_with_storage(
-                        table,
+                        control,
                         pi,
                         section_index,
                         ci,
                         &[],
                         &mut hf_entries, storage)?;
                 }
-                _ => {}
             }
         }
     }
     Ok((hf_entries, page_number_pos))
 }
 
-/// 표 셀 안에 중첩된 Header/Footer 컨트롤을 재귀적으로 수집한다.
+/// 표 셀이나 글상자 안에 중첩된 Header/Footer 컨트롤을 재귀적으로 수집한다.
 ///
-/// `base_path` 는 바깥 문단에서 `table` 까지 내려온 경로(마지막 단계의 셀/문단은
+/// `base_path` 는 바깥 문단에서 `host` 까지 내려온 경로(마지막 단계의 셀/문단은
 /// 이 함수 안에서 채운다). 수집된 항목은 최상위 문단 인덱스 `pi` 를 그대로 써서
 /// 페이지 매핑 정합성을 유지한다(PageHide 수집과 동일 규약).
 pub(crate) fn collect_nested_header_footer_controls(
-    table: &crate::model::table::Table,
+    host: &Control,
     pi: usize,
     section_index: usize,
     table_control_index: usize,
@@ -778,7 +798,7 @@ pub(crate) fn collect_nested_header_footer_controls(
     hf_entries: &mut Vec<(usize, HeaderFooterRef, bool, HeaderFooterApply)>,
 ) {
     match collect_nested_header_footer_controls_with_storage(
-        table,
+        host,
         pi,
         section_index,
         table_control_index,
@@ -792,7 +812,7 @@ pub(crate) fn collect_nested_header_footer_controls(
 }
 
 pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::storage::Storage>(
-    table: &crate::model::table::Table,
+    host: &Control,
     pi: usize,
     section_index: usize,
     table_control_index: usize,
@@ -800,8 +820,8 @@ pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::stora
     hf_entries: &mut Vec<(usize, HeaderFooterRef, bool, HeaderFooterApply)>,
     storage: &S,
 ) -> Result<(), S::Error> {
-    for (cell_idx, cell) in table.cells.iter().enumerate() {
-        for (cpi, cp) in cell.paragraphs.iter().enumerate() {
+    for (cell_idx, paragraphs) in nested_paragraph_lists(host).enumerate() {
+        for (cpi, cp) in paragraphs.iter().enumerate() {
             let mut path = storage.try_collect(
                 base_path
                     .iter()
@@ -849,7 +869,7 @@ pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::stora
                             ),
                         )?;
                     }
-                    Control::Table(inner) => {
+                    inner => {
                         collect_nested_header_footer_controls_with_storage(
                             inner,
                             pi,
@@ -860,7 +880,6 @@ pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::stora
                             storage,
                         )?;
                     }
-                    _ => {}
                 }
             }
         }
@@ -870,20 +889,15 @@ pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::stora
 }
 
 /// `HeaderFooterRef` 가 가리키는 Header/Footer 컨트롤을 원본 문단 슬라이스에서 해석한다.
-/// `table_path` 를 따라 표 셀 안까지 내려간다.
+/// `table_path` 를 따라 표 셀이나 글상자 안까지 내려간다.
 pub(crate) fn resolve_header_footer_control<'a>(
     paragraphs: &'a [Paragraph],
     hf_ref: &HeaderFooterRef,
 ) -> Option<&'a Control> {
     let mut para = paragraphs.get(hf_ref.para_index)?;
     for step in &hf_ref.table_path {
-        let Control::Table(table) = para.controls.get(step.table_control_index)? else {
-            return None;
-        };
-        para = table
-            .cells
-            .get(step.cell_index)?
-            .paragraphs
+        para = nested_paragraph_lists(para.controls.get(step.table_control_index)?)
+            .nth(step.cell_index)?
             .get(step.cell_para_index)?;
     }
     para.controls.get(hf_ref.control_index)
