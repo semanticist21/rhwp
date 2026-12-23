@@ -9,6 +9,8 @@ pub(crate) mod cell_grid_areas;
 mod char_style;
 // 한/글 글머리표·그림 글머리표 사용자 정의 모양.
 mod bullet_create;
+// 글자처럼 취급한 개체의 캡션 글이 바뀐 뒤 그 줄 높이.
+mod caption_host_line;
 // 표 칸 배경 그림 넣기·지우기.
 mod cell_background_image;
 mod clipboard;
