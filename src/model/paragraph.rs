@@ -1,6 +1,7 @@
 //! 문단 (Paragraph, CharRun, LineSeg, RangeTag)
 
 use super::control::{Control, FieldType, CTRL_CHAR_CODE_UNITS};
+use super::page::ColumnDef;
 use serde::{Deserialize, Serialize};
 
 mod char_style;
@@ -1570,23 +1571,104 @@ impl Paragraph {
             .saturating_sub(auxiliary_slots)
             .min(self.controls.len());
         let required_slots = occupied_controls.max(leading_defs) + auxiliary_slots + 1;
-        let shift = (required_slots as u32 * 8).saturating_sub(existing_room);
+        let (slot, shift) = if self.char_offsets.is_empty() {
+            // 글이 없으면 예약 공간을 셀 첫 글자가 없다. 앞선 정의 뒤의 한 자리만 민다.
+            (index as u32 * 8, 8)
+        } else {
+            (
+                (index as u32 * 8).min(existing_room),
+                (required_slots as u32 * 8).saturating_sub(existing_room),
+            )
+        };
         for offset in &mut self.char_offsets {
             *offset += shift;
         }
-        self.shift_position_metadata_for_stream_insertion(
-            (index as u32 * 8).min(existing_room),
-            shift,
-        );
+        if shift > 0 {
+            self.shift_format_positions(slot, shift);
+        }
+        if let Some(tracking) = &mut self.tracking {
+            tracking.insert_leading(slot, shift);
+        }
         for range in &mut self.field_ranges {
             if range.control_idx >= index {
                 range.control_idx += 1;
+            }
+        }
+        for end in &mut self.orphan_field_ends {
+            if end.control_count >= index {
+                end.control_count += 1;
             }
         }
         self.align_ctrl_data_records();
         self.ctrl_data_records.insert(index, None);
         self.controls.insert(index, control);
         Ok(())
+    }
+
+    /// 다단 설정 나누기의 단 정의를 문단 맨 앞에 넣는다. 나누기 표시(`column_type`·`raw_break_type`)는
+    /// 호출자가 정한다.
+    pub fn insert_leading_column_definition(&mut self, definition: ColumnDef) {
+        match self.insert_leading_definition(
+            0,
+            Control::ColumnDef(definition),
+            &crate::storage::Unbounded,
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+        self.char_count += CTRL_CHAR_CODE_UNITS;
+        self.has_para_text = true;
+        self.control_mask |= 1 << 0x0002;
+    }
+
+    /// 문단 맨 앞의 단 정의를 모두 빼고 그 수를 돌려준다. 나누기 표시는 호출자가 정한다.
+    pub fn remove_leading_column_definitions(&mut self) -> usize {
+        let count = self
+            .controls
+            .iter()
+            .take_while(|control| matches!(control, Control::ColumnDef(_)))
+            .count();
+        if count == 0 {
+            return 0;
+        }
+        let slots = CTRL_CHAR_CODE_UNITS * count as u32;
+        let char_count = self.char_count.saturating_sub(slots);
+        // 이력은 저장 원문 줄까지 함께 옮긴다.
+        let mut tracking = self.tracking.take();
+        if let Some(tracking) = &mut tracking {
+            tracking.delete(0, slots);
+        }
+        self.detach_leading_definitions(count);
+        self.tracking = tracking;
+        self.char_count = char_count;
+        count
+    }
+
+    /// 맨 앞 정의 `count`개를 컨트롤 자료와 함께 떼고 그 자리를 거둔다.
+    fn detach_leading_definitions(&mut self, count: usize) -> Vec<(Control, Option<Vec<u8>>)> {
+        self.align_ctrl_data_records();
+        let definitions = self
+            .controls
+            .drain(..count)
+            .zip(self.ctrl_data_records.drain(..count))
+            .collect();
+        for range in &mut self.field_ranges {
+            range.control_idx -= count;
+        }
+        for end in &mut self.orphan_field_ends {
+            end.control_count = end.control_count.saturating_sub(count);
+        }
+        // 파일에서 읽은 HWPX 첫 문단의 줄 시작은 정의 자리 일부를 세지 않는 축이다(#5961).
+        // 정의를 떼면 그 차이가 없어지므로 HWP5 축으로 올린 뒤 정의 자리를 거둔다.
+        let axis_shift = std::mem::take(&mut self.hwpx_axis_shift);
+        for seg in &mut self.line_segs {
+            seg.text_start += axis_shift;
+        }
+        self.release_leading_extended_control_slots(count);
+        self.control_mask =
+            Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
+        self.forget_para_text_if_emptied();
+        definitions
     }
 
     /// 선행 확장 제어문자가 들어갈 만큼 첫 텍스트 앞 스트림 좌표를 확보한다.
@@ -1683,27 +1765,8 @@ impl Paragraph {
         if count == 0 {
             return;
         }
-        displaced.align_ctrl_data_records();
-        let definitions: Vec<Control> = displaced.controls.drain(..count).collect();
-        let records: Vec<Option<Vec<u8>>> = displaced.ctrl_data_records.drain(..count).collect();
-        for range in &mut displaced.field_ranges {
-            range.control_idx -= count;
-        }
-        // 파일에서 읽은 HWPX 첫 문단의 줄 시작은 정의 자리 일부를 세지 않는 축이다(#5961).
-        // 정의를 떼면 그 차이가 없어지므로 HWP5 축으로 올린 뒤 정의 자리를 거둔다.
-        let axis_shift = std::mem::take(&mut displaced.hwpx_axis_shift);
-        for seg in &mut displaced.line_segs {
-            seg.text_start += axis_shift;
-        }
-        displaced.release_leading_extended_control_slots(count);
-        displaced.control_mask = Self::compute_control_mask_for(
-            &displaced.text,
-            &displaced.controls,
-            &displaced.field_ranges,
-        );
-        displaced.forget_para_text_if_emptied();
-
-        for (index, (definition, record)) in definitions.into_iter().zip(records).enumerate() {
+        let definitions = displaced.detach_leading_definitions(count);
+        for (index, (definition, record)) in definitions.into_iter().enumerate() {
             match self.insert_leading_definition(index, definition, &crate::storage::Unbounded) {
                 Ok(()) => {}
                 Err(never) => match never {},
@@ -2296,6 +2359,19 @@ impl Paragraph {
             })
     }
 
+    /// 글자 `at`에서 시작하는 링크·책갈피·코드가 그 자리의 글자처럼 놓인 개체보다 먼저 열리는가. 그 개체 뒤는
+    /// 필드 안이다.
+    fn field_opens_before_object(&self, at: usize) -> bool {
+        let positions = self.control_edit_positions();
+        self.field_ranges.iter().any(|r| {
+            r.start_char_idx == at
+                && r.start_char_idx < r.end_char_idx
+                && keeps_boundary_text_outside(self.controls.get(r.control_idx))
+                && (r.control_idx + 1..self.controls.len())
+                    .any(|ci| positions[ci] == at && self.controls[ci].is_logical_inline())
+        })
+    }
+
     /// 글자 `at`에서 끝나는 필드 가운데 그 자리에 친 글을 품는 것이 있고, 그 자리에 글자처럼 놓인 개체는
     /// 없는가. 누름틀·계산식은 호출부가 경계를 정한다.
     fn grows_at_end(&self, at: usize) -> bool {
@@ -2323,7 +2399,12 @@ impl Paragraph {
     ) -> usize {
         // 개체에 붙은 입력은 누름틀과 같은 슬롯 편집기로 양쪽 경계를 함께 옮긴다.
         let at = char_offset.min(self.char_offsets.len());
-        if !new_text.is_empty() && before_control.is_none() && self.has_inline_field_boundary(at) {
+        if !new_text.is_empty()
+            && before_control.is_none()
+            && (self.has_inline_field_boundary(at)
+                || ((after_inline_control || objects_before > 0)
+                    && self.field_opens_before_object(at)))
+        {
             let positions = self.control_edit_positions();
             let mut here = self
                 .controls
@@ -2825,10 +2906,10 @@ impl Paragraph {
         }
 
         // 구역·단 정의 등의 원시 슬롯 뒤에서는 첫 글자 위치가 0보다
-        // 클 수 있다. 그 위치에 치는 글자도 첫 글자의 모양을 잇는다.
+        // 클 수 있다. 그 위치에 치는 글자도 첫 글자의 모양을 잇는다. 링크 앞에 친 글자는 링크로 덮은 글자의 모양이
+        // 아니라 링크 시작 표지의 모양을 잇는다.
         let keep_first_text_shape = char_offset == 0
-            && self.char_offsets.first() == Some(&utf16_insert_pos)
-            && !at_hyperlink_start
+            && (at_hyperlink_start || self.char_offsets.first() == Some(&utf16_insert_pos))
             && !inserts_before_inline_control;
         // 문단 첫 자리의 보호 필드 앞에 친 글도 첫 글자의 모양을 잇는다.
         let first_shape = (char_offset == 0 && before_protection.is_some() && !at_hyperlink_start)
@@ -3487,10 +3568,14 @@ impl Paragraph {
                                 .any(|c| matches!(c, Control::SectionDef(_))),
                             _ => false,
                         })
-                    // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
-                    || (self.spans_outside_caret(ci)
-                        && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
-                        && at >= char_offset))
+                    // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다. 앞 문단에 남기면 필드가 앞 글과
+                    // 문단 끝까지 품는다. 나누는 자리의 누름틀은 경계에 친 글을 품으므로 앞 문단에 둔다.
+                    || (matches!(ctrl, Control::Field(field)
+                            if at > char_offset
+                                || (at == char_offset
+                                    && field.field_id != 0
+                                    && field.field_type != FieldType::ClickHere))
+                        && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)))
                     && Some(ci) != kept_number
             })
             .collect();
@@ -4066,14 +4151,53 @@ impl Paragraph {
         }
     }
 
+    /// 비어 보이는 `replaced`를 이 문단으로 갈아 끼우거나 버리기 전에, 그 문단이 품은 지운 원문과 문단 끝
+    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다. 앞 문단에서 연 필드(차례, 메모,
+    /// 블록 책갈피)를 그 문단에서 닫았으면 끝 표지를 이 문단 맨 앞에 둔다. 버리면 필드가 사라지고, 뒤에 두면
+    /// 새로 넣은 표가 차례에 들어 차례를 새로 고칠 때 지워진다.
+    pub(crate) fn take_hidden_content(&mut self, replaced: &Paragraph) {
+        if let Some(history) = &replaced.tracking {
+            let end = self.stream_len();
+            // 빈 문단의 기록은 필드 끝 표지의 앞뒤에만 있다.
+            let mut history = history.clone();
+            for at in &mut history.items {
+                at.pos = 0;
+            }
+            self.tracking
+                .get_or_insert_with(Default::default)
+                .append(Some(&history), end);
+        }
+        let ends = &replaced.orphan_field_ends;
+        if ends.is_empty() {
+            return;
+        }
+        let units = ends.len() as u32 * CTRL_CHAR_CODE_UNITS;
+        self.shift_position_metadata_for_stream_insertion(0, units);
+        for offset in &mut self.char_offsets {
+            *offset += units;
+        }
+        self.char_count += units;
+        self.has_para_text = true;
+        self.orphan_field_ends.splice(
+            0..0,
+            ends.iter().map(|end| OrphanFieldEnd {
+                char_idx: 0,
+                control_count: 0,
+                ..end.clone()
+            }),
+        );
+    }
+
     pub(crate) fn merge_from_with_storage<S: crate::storage::Storage>(
         &mut self,
         other: &Paragraph,
         storage: &S,
     ) -> Result<usize, S::Error> {
         // 텍스트 없이 컨트롤만 있는 문단(예: 그림 복사 클립보드)도 병합 대상 (#1323)
-        if other.text.is_empty() && other.controls.is_empty() && other.orphan_field_ends.is_empty()
-        {
+        let blank = other.text.is_empty()
+            && other.controls.is_empty()
+            && other.orphan_field_ends.is_empty();
+        if blank && self.tracking.is_none() && other.tracking.is_none() {
             let chars = self.text.chars().count();
             self.marks.join(chars, &other.marks, 0);
             return Ok(chars);
@@ -4119,6 +4243,18 @@ impl Paragraph {
         } else {
             0
         } + trailing_ctrl_units;
+
+        // 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
+        if self.tracking.is_some() || other.tracking.is_some() {
+            self.tracking
+                .get_or_insert_with(Default::default)
+                .append(other.tracking.as_deref(), utf16_end);
+        }
+
+        // 글을 모두 지운 문단은 숨은 원문만 품는다. 남는 글이 없으므로 글자 모양과 줄은 앞 문단 것을 둔다.
+        if blank {
+            return Ok(self_text_len);
+        }
 
         // 0. tab_extended: 두 문단의 짝을 각자 탭 수에 맞춘 뒤 잇는다
         if !self.tab_extended.is_empty() || !other.tab_extended.is_empty() {
@@ -4231,13 +4367,6 @@ impl Paragraph {
             tag,
             ..Default::default()
         }])?);
-
-        // 5-0. 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
-        if self.tracking.is_some() || other.tracking.is_some() {
-            self.tracking
-                .get_or_insert_with(Default::default)
-                .append(other.tracking.as_deref(), utf16_end);
-        }
 
         // 5. range_tags 결합 (other의 start/end에 utf16_end 추가)
         for rt in &other.range_tags {
@@ -4920,6 +5049,16 @@ impl Paragraph {
                 ..r.clone()
             })
             .collect();
+        // 링크 처음의 개체 뒤에 친 글은 링크 안이다. 링크를 풀 때 되돌릴 서식도 그만큼 늘린다.
+        for r in &self.field_ranges {
+            if deleted == 0 && r.start_char_idx == at && r.end_char_idx > at + inserted {
+                if let Some(Control::Field(field)) = self.controls.get_mut(r.control_idx) {
+                    if let Some(format) = &mut field.hyperlink_format {
+                        format.replace(0, 0, inserted);
+                    }
+                }
+            }
+        }
         for (i, (end, x)) in self.orphan_field_ends.iter_mut().zip(orphans).enumerate() {
             end.char_idx = place(x, Slot::Orphan(i));
         }

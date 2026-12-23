@@ -685,6 +685,14 @@ impl DocumentCore {
         let start_raw = raw_boundary(&candidate, start);
         shift_axis(&mut candidate, end_raw, 8)?;
         shift_axis(&mut candidate, start_raw, 8)?;
+        // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
+        // 그 모양을 잇는다.
+        if start == 0 {
+            let mut shapes = candidate.char_shapes.iter_mut();
+            if let Some(shape) = shapes.find(|s| s.start_pos == start_raw + 8) {
+                shape.start_pos = start_raw;
+            }
+        }
         for r in &mut candidate.field_ranges {
             if r.control_idx >= insert_idx {
                 r.control_idx += 1;
@@ -1388,16 +1396,19 @@ fn path_paragraphs(control: &Control, cell_idx: usize) -> Option<&[Paragraph]> {
         Control::Equation(picture) if cell_idx == 0 => Some(&picture.caption.as_ref()?.paragraphs),
         Control::Footnote(note) if cell_idx == 0 => Some(&note.paragraphs),
         Control::Endnote(note) if cell_idx == 0 => Some(&note.paragraphs),
+        Control::HiddenComment(comment) if cell_idx == 0 => Some(&comment.paragraphs),
         _ if cell_idx == 0 => control.header_footer_paragraphs().map(Vec::as_slice),
         _ => None,
     }
 }
 
 /// 컨트롤이 품은 문단 목록들(표 셀·글상자·캡션·머리말·꼬리말·각주·미주)과 그 경로 셀 번호.
+/// 숨은 설명은 따로 문서로 열어 고치므로 경로로만 짚고 이 목록에는 넣지 않는다.
 pub(crate) fn child_lists(control: &Control) -> Vec<(usize, &[Paragraph])> {
     let cells: Vec<usize> = match control {
         Control::Table(table) => (0..table.cells.len()).chain([65534]).collect(),
         Control::Shape(shape) => (0..shape.textbox_shape_count()).chain([65534]).collect(),
+        Control::HiddenComment(_) => Vec::new(),
         _ => vec![0],
     };
     cells

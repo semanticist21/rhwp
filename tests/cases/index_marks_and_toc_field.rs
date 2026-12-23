@@ -205,3 +205,114 @@ fn table_of_contents_range_leaves_out_text_sharing_its_paragraphs() {
         assert_eq!(texts(&reopened), texts(&doc));
     }
 }
+
+/// 두 차례 사이의 문단 끝을 지웠다가 다시 나눠도 뒤 차례는 제 첫 줄에서 시작한다. 시작 표지가 앞 문단에 남으면 뒤
+/// 차례가 앞 차례의 끝 줄까지 품어, 새로 고칠 때 두 차례가 겹친다.
+#[test]
+fn splitting_two_joined_contents_lists_keeps_each_to_its_own_lines() {
+    for close in ["", "A2"] {
+        let len = close.chars().count();
+        let mut doc = lines(&["앞", "A1", close, "B1", "B2", "뒤"]);
+        doc.wrap_table_of_contents_native(0, 1, 2, "A").unwrap();
+        doc.wrap_table_of_contents_native(0, 3, 4, "B").unwrap();
+        let ranges = |core: &DocumentCore| -> Vec<(String, u64, u64, u64, u64)> {
+            let fields = core.table_of_contents_fields_native();
+            let at = |field: &serde_json::Value, key: &str| field[key].as_u64().unwrap();
+            let list = fields.as_array().unwrap().iter().map(|field| {
+                (
+                    field["command"].as_str().unwrap().to_string(),
+                    at(field, "para"),
+                    at(field, "start"),
+                    at(field, "endPara"),
+                    at(field, "end"),
+                )
+            });
+            list.collect()
+        };
+        let apart = ranges(&doc);
+        let end = len as u64;
+        assert_eq!(
+            apart,
+            [("A".into(), 1, 0, 2, end), ("B".into(), 3, 0, 4, 2)]
+        );
+        doc.merge_paragraph_native(0, 3).unwrap();
+        let joined = [("A".into(), 1, 0, 2, end), ("B".into(), 2, end, 3, 2)];
+        assert_eq!(ranges(&doc), joined, "{close:?}");
+
+        // 이은 자리보다 앞에서 나눠도 뒤 차례의 시작은 제 글을 따라간다.
+        if len > 0 {
+            let mut early = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+            early.split_paragraph_native(0, 2, 1, None).unwrap();
+            assert_eq!(
+                ranges(&early),
+                [("A".into(), 1, 0, 3, 1), ("B".into(), 3, 1, 4, 2)]
+            );
+        }
+
+        doc.split_paragraph_native(0, 2, len, None).unwrap();
+        assert_eq!(ranges(&doc), apart, "{close:?}");
+        doc.check_position_marks_native().unwrap();
+        for bytes in [
+            doc.export_hwpx_native().unwrap(),
+            doc.export_hwp_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(ranges(&reopened), apart, "{close:?}");
+        }
+
+        // 앞 차례만 풀고 줄을 지워도 뒤 차례는 남는다.
+        doc.merge_paragraph_native(0, 3).unwrap();
+        doc.unwrap_table_of_contents_native(0, 1, 0).unwrap();
+        doc.split_paragraph_native(0, 2, len, None).unwrap();
+        assert_eq!(ranges(&doc), apart[1..], "{close:?}");
+    }
+}
+
+/// 차례를 닫는 빈 줄에 표를 넣거나 붙여도 차례는 남고, 표는 차례 뒤에 놓인다.
+#[test]
+fn a_table_on_the_closing_line_of_a_contents_list_stays_behind_it() {
+    let range = |core: &DocumentCore| {
+        let fields = core.table_of_contents_fields_native();
+        let at = |key: &str| fields[0][key].as_u64();
+        (at("para"), at("start"), at("endPara"), at("end"))
+    };
+    let kept = (Some(1), Some(0), Some(2), Some(0));
+    type Insert = fn(&mut HwpDocument);
+    let inserts: [(&str, Insert); 3] = [
+        ("만들기", |doc| {
+            doc.create_table_native(0, 2, 0, 1, 1).unwrap();
+        }),
+        ("개체 붙이기", |doc| {
+            doc.create_table_native(0, 3, 1, 1, 1).unwrap();
+            doc.copy_control_native(0, 4, &[], 0).unwrap();
+            doc.paste_control_native(0, 2, 0).unwrap();
+        }),
+        ("HTML 붙이기", |doc| {
+            doc.paste_html_native(0, 2, 0, "<table><tr><td>가</td></tr></table>")
+                .unwrap();
+        }),
+    ];
+    for (name, insert) in inserts {
+        let mut doc = lines(&["앞", "T1", "", "뒤"]);
+        doc.wrap_table_of_contents_native(0, 1, 2, "{}").unwrap();
+        assert_eq!(range(&doc), kept);
+        insert(&mut doc);
+        doc.check_position_marks_native().unwrap();
+        let check = |core: &DocumentCore| {
+            assert_eq!(range(core), kept, "{name}");
+            let host = &core.document().sections[0].paragraphs[2];
+            assert!(
+                matches!(host.controls[..], [rhwp::model::control::Control::Table(_)]),
+                "{name}: {:?}",
+                host.controls
+            );
+        };
+        check(&doc);
+        for bytes in [
+            doc.export_hwpx_native().unwrap(),
+            doc.export_hwp_native().unwrap(),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap());
+        }
+    }
+}

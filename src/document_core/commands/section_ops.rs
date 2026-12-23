@@ -435,6 +435,11 @@ impl DocumentCore {
             && self.document.sections.get(at).is_some_and(|sec| {
                 sec.paragraphs.len() == 1
                     && sec.paragraphs[0].text.is_empty()
+                    // 글을 지운 기록이 남은 구역은 비어 보여도 원문을 품는다.
+                    && sec.paragraphs[0]
+                        .tracking
+                        .as_ref()
+                        .is_none_or(|history| history.items.is_empty())
                     && sec.paragraphs[0]
                         .controls
                         .iter()
@@ -555,10 +560,9 @@ fn take_memo_groups(section: &mut Section) -> Option<crate::model::section_tail:
 /// 문단 맨 앞 `at`번째 컨트롤 자리(앞의 선행 정의 뒤)에 확장 제어 문자 하나를 넣고 그 8유닛만큼
 /// 문단 좌표를 민다. 선행 정의는 글자보다 앞이므로 넣는 자리는 언제나 첫 글자 앞이다.
 fn insert_leading_control_at(para: &mut Paragraph, at: usize, control: Control) {
-    para.shift_for_inline_control_insert(at, 0);
-    para.controls.insert(at, control);
-    if para.ctrl_data_records.len() >= at && !para.ctrl_data_records.is_empty() {
-        para.ctrl_data_records.insert(at, None);
+    match para.insert_leading_definition(at, control, &crate::storage::Unbounded) {
+        Ok(()) => {}
+        Err(never) => match never {},
     }
     para.char_count += EXTENDED_CONTROL_UNITS;
     para.control_mask |= SECTION_COLUMN_DEF_MASK;

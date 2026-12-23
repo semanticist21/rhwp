@@ -76,9 +76,8 @@ impl Paragraph {
                 &mask.to_string().repeat(chars.len()),
             );
         } else {
-            for at in start..end {
-                self.replace_character_in_place(at, mask);
-            }
+            let changes: Vec<_> = (start..end).map(|at| (at, mask)).collect();
+            self.replace_characters_in_place(&changes);
         }
         self.marks = marks;
         if let Some(tracking) = &mut history {
@@ -90,31 +89,48 @@ impl Paragraph {
         Ok(())
     }
 
-    /// 글자 `at` 하나를 제자리에서 바꾼다. 글자 수가 그대로여서 필드·책갈피·글자 모양·형광펜과 검토
-    /// 표지는 저마다 같은 글자에 남는다. 지우고 넣으면 그 글자에서 끝나거나 시작하는 필드가 줄어든다.
-    pub(crate) fn replace_character_in_place(&mut self, at: usize, new: char) {
-        let Some((byte, old)) = self.text.char_indices().nth(at) else {
+    /// `(글자 번호, 새 글자)`마다 글자를 제자리에서 바꾼다. 번호는 오름차순이고 탭은 받지 않는다. 글자 수가
+    /// 그대로여서 필드·책갈피·글자 모양·형광펜과 검토 표지는 저마다 같은 글자에 남는다. 지우고 넣으면 그
+    /// 글자에서 끝나거나 시작하는 필드가 줄어든다.
+    pub(crate) fn replace_characters_in_place(&mut self, changes: &[(usize, char)]) {
+        let mut chars: Vec<char> = self.text.chars().collect();
+        let changes = &changes[..changes.partition_point(|&(at, _)| at < chars.len())];
+        if changes.is_empty() {
             return;
-        };
-        let (before, after) = (old.len_utf16(), new.len_utf16());
-        if before != after {
-            self.resize_character(at, before > after);
         }
-        self.text
-            .replace_range(byte..byte + old.len_utf8(), new.encode_utf8(&mut [0; 4]));
+        let mut tabs = Vec::new();
+        let (mut cursor, mut tab_count) = (0, 0);
+        for &(at, new) in changes {
+            let (before, after) = (chars[at].len_utf16(), new.len_utf16());
+            if before != after {
+                self.resize_character(at, before > after);
+            }
+            tab_count += Self::tab_count(&chars[cursor..at]);
+            cursor = at;
+            if tabs.last() != Some(&tab_count) {
+                tabs.push(tab_count);
+            }
+            chars[at] = new;
+        }
+        self.text = chars.into_iter().collect();
         // 옛 글자의 저장 표기는 새 글자의 것이 아니다.
-        self.literal_figure_spaces.retain(|&index| index != at);
-        if new == '\u{2007}' {
-            let index = self.literal_figure_spaces.partition_point(|&i| i < at);
-            self.literal_figure_spaces.insert(index, at);
-        }
-        self.unpaired_surrogates.retain(|&(index, _)| index != at);
+        let kept = |index: &usize| changes.binary_search_by_key(index, |&(at, _)| at).is_err();
+        self.literal_figure_spaces.retain(kept);
+        self.literal_figure_spaces.extend(
+            changes
+                .iter()
+                .filter(|&&(_, new)| new == '\u{2007}')
+                .map(|&(at, _)| at),
+        );
+        self.literal_figure_spaces.sort_unstable();
+        self.unpaired_surrogates.retain(|(index, _)| kept(index));
         let mut nb_spaces = self.materialized_nb_space_controls();
-        nb_spaces.retain(|&index| index != at);
+        nb_spaces.retain(kept);
         self.nb_space_control_indices = Some(nb_spaces);
         self.refresh_nb_space_control_mask();
-        let tabs = self.text.chars().take(at).filter(|&c| c == '\t').count();
-        self.drop_stale_tab_widths(tabs, tabs);
+        for at in tabs {
+            self.drop_stale_tab_widths(at, at);
+        }
         self.invalidate_layout_inputs();
     }
 
@@ -259,6 +275,36 @@ impl Paragraph {
 mod tests {
     use super::*;
     use crate::model::paragraph::{CharShapeRef, RangeTag, TitleMark};
+
+    #[test]
+    fn replacing_characters_keeps_shapes_and_width_records_of_the_others() {
+        let mut p = Paragraph::new_empty();
+        p.insert_text_at(0, "가𠮷\t나\u{2007}다\u{2007}\u{a0}라\u{a0}");
+        p.literal_figure_spaces = vec![4, 6];
+        p.nb_space_control_indices = Some(vec![7, 9]);
+        let origin = p.char_offsets[3];
+        p.char_shapes = [(0, 1), (origin, 2)]
+            .map(|(start_pos, char_shape_id)| CharShapeRef {
+                start_pos,
+                char_shape_id,
+            })
+            .to_vec();
+        let count = p.char_count;
+        p.replace_characters_in_place(&[(1, '*'), (3, '\u{2007}'), (4, '*'), (7, '𠮷'), (99, 'x')]);
+        assert_eq!(p.text, "가*\t\u{2007}*다\u{2007}𠮷라\u{a0}");
+        assert_eq!(p.char_count, count);
+        assert_eq!(p.char_offsets[3], origin - 1);
+        assert_eq!(p.char_shape_id_at(2), Some(1));
+        assert_eq!(p.char_shape_id_at(3), Some(2));
+        assert_eq!(p.literal_figure_spaces, [3, 6]);
+        assert_eq!(p.nb_space_control_indices, Some(vec![9]));
+        for pair in p.char_offsets.windows(2).zip(p.text.chars()) {
+            let ([from, to], c) = (pair.0, pair.1) else {
+                unreachable!()
+            };
+            assert_eq!(to - from, Paragraph::char_stream_len(c));
+        }
+    }
 
     #[test]
     fn supplementary_hanja_moves_stream_offsets_without_moving_characters() {
