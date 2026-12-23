@@ -2094,36 +2094,12 @@ fn replace_paragraph_text(
     };
     let (active, exited) = (active.and_then(kept), exited.and_then(kept));
     let replaced_memos = para.memos_within(char_offset, replacement_end);
-    // Preserve the opening slots on either side of the replacement. The
-    // generic delete/insert path can leave a following link's opening slot
-    // ahead of the new memo text even when the link range is correct.
-    let replaces_memo_at_shared_boundary = !text.is_empty()
-        && !replaced_memos.is_empty()
-        && para.field_ranges.iter().any(|range| {
-            range.start_char_idx == char_offset
-                && replaced_memos.contains(&range.control_idx)
-                && ((range.end_char_idx == replacement_end
-                    && para.field_ranges.iter().any(|next| {
-                        next.start_char_idx == replacement_end
-                            && next.end_char_idx > replacement_end
-                            && matches!(
-                                para.controls.get(next.control_idx),
-                                Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink
-                            )
-                    }))
-                    || para
-                        .controls
-                        .iter()
-                        .take(range.control_idx)
-                        .zip(para.control_edit_positions())
-                        .any(|(control, at)| at == char_offset && control.is_logical_inline()))
-        });
     if !text.is_empty()
         && (para.has_clickhere_field_range()
             || active.is_some_and(|i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.field_type == FieldType::Bookmark))
             || para.anchors_floating_object(char_offset, replacement_end)
             || para.replaces_part_of_protection(char_offset, replacement_end)
-            || replaces_memo_at_shared_boundary)
+            || para.replaces_memo_at_shared_boundary(char_offset, replacement_end))
     {
         let outside_empty = exited_empty_at(para, exited, char_offset);
         let deleted = para.replace_text_at_control_boundary(

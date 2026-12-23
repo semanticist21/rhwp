@@ -4798,6 +4798,13 @@ impl Paragraph {
             }
         };
 
+        // 통째로 바뀌는 메모는 새 글을 품는다. 그 앞 개체도 새 글 앞에 두어 여는 차례를 지킨다.
+        let regrown = if inserted > 0 {
+            self.memos_within(at, at + deleted)
+        } else {
+            Vec::new()
+        };
+        let last_regrown = regrown.iter().copied().max().unwrap_or(0);
         // 지우기와 넣기도 이 표지들을 옮기므로 편집 전 자리에서 센다.
         let orphans: Vec<_> = self.orphan_field_ends.iter().map(|e| e.char_idx).collect();
         let titles: Vec<_> = self.title_marks.iter().map(|m| m.char_idx).collect();
@@ -4809,7 +4816,11 @@ impl Paragraph {
         }
         self.field_ranges = (ranges.iter().enumerate())
             .map(|(ri, r)| FieldRange {
-                start_char_idx: place(r.start_char_idx, Slot::Control(r.control_idx)),
+                start_char_idx: if regrown.contains(&r.control_idx) {
+                    at
+                } else {
+                    place(r.start_char_idx, Slot::Control(r.control_idx))
+                },
                 end_char_idx: place(r.end_char_idx, Slot::End(ri)),
                 ..r.clone()
             })
@@ -4821,7 +4832,14 @@ impl Paragraph {
             mark.char_idx = place(x, Slot::Title(i));
         }
         let moved: Vec<usize> = (positions.iter().enumerate())
-            .map(|(ci, &p)| place(p, Slot::Control(ci)))
+            .map(|(ci, &p)| {
+                let to = place(p, Slot::Control(ci));
+                if ci < last_regrown && p > at {
+                    to.min(at)
+                } else {
+                    to
+                }
+            })
             .collect();
         self.rebuild_char_offsets(&moved);
         if let Some(char_shape_id) = field_tail_shape {
@@ -4938,18 +4956,59 @@ impl Paragraph {
             .collect()
     }
 
+    /// 글자 `start..end`를 지우고 다시 넣으면 통째로 바뀌는 메모가 같은 자리의 다른 표지와 차례가 어긋나는가.
+    /// 그러면 [`Self::replace_text_at_control_boundary`]로 슬롯을 지키며 바꾼다. 뒤에서 여는 링크, 같은 자리에서
+    /// 먼저 열어 바꾼 글 뒤까지 이어지는 필드와 앞 개체, 같은 자리에서 닫는 바깥 메모가 그렇다.
+    pub(crate) fn replaces_memo_at_shared_boundary(&self, start: usize, end: usize) -> bool {
+        let memos = self.memos_within(start, end);
+        if memos.is_empty() {
+            return false;
+        }
+        let positions = self.control_edit_positions();
+        let opens_first = |ci: usize| match &self.controls[ci] {
+            Control::SectionDef(_) | Control::ColumnDef(_) => false,
+            Control::Field(_) => match self.field_ranges.iter().find(|r| r.control_idx == ci) {
+                Some(r) => r.start_char_idx == start && r.end_char_idx > end,
+                None => positions.get(ci) == Some(&start) && self.spans_outside_caret(ci),
+            },
+            _ => positions.get(ci) == Some(&start),
+        };
+        self.field_ranges.iter().any(|r| {
+            let control = self.controls.get(r.control_idx);
+            let link = matches!(control, Some(Control::Field(field))
+                if field.field_type == FieldType::Hyperlink);
+            (link && r.start_char_idx == end && r.end_char_idx > end)
+                || (is_memo_control(control) && r.start_char_idx < start && r.end_char_idx == end)
+                || (memos.contains(&r.control_idx)
+                    && r.start_char_idx == start
+                    && (0..r.control_idx).any(opens_first))
+        })
+    }
+
+    /// 지금 슬롯에서 읽은 컨트롤 자리. 문단 끝 자동 번호는 자리표 글자 자리로 둔다.
+    pub(crate) fn slot_positions(&self) -> Vec<usize> {
+        let mut positions = self.control_edit_positions();
+        if let Some(ci) = self.trailing_auto_number(&positions) {
+            positions[ci] = self.char_offsets.len() - 1;
+        }
+        positions
+    }
+
     /// A replacement deletes a memo's whole anchor and then inserts the new
     /// text where it collapsed. Typing at a zero-length memo does not grow it,
     /// so the replaced memos take the inserted text here.
     pub(crate) fn regrow_replaced_memos(&mut self, memos: &[usize], at: usize, inserted: usize) {
-        if inserted == 0 {
+        if inserted == 0 || memos.is_empty() {
             return;
         }
+        let positions = self.slot_positions();
         for fr in &mut self.field_ranges {
             if memos.contains(&fr.control_idx) && fr.start_char_idx == at && fr.end_char_idx == at {
                 fr.end_char_idx += inserted;
             }
         }
+        // 끝 표지는 아직 새 글 앞에 있다. 범위에 맞춰 새 글 뒤로 옮긴다.
+        self.rebuild_char_offsets(&positions);
     }
 
     /// [#7866] 글자 `char_offset..+delete_count` 를 `text` 로 바꾸되, 새 글자가 지운 글자의
@@ -4974,29 +5033,24 @@ impl Paragraph {
         let old_ids: Vec<u32> = (at..old_end)
             .map(|offset| self.char_shape_id_at(offset).unwrap_or(0))
             .collect();
-        let replaced_memos = self.memos_within(at, old_end);
         // 누름틀 문단은 지운 글자 앞 슬롯을 새 글 앞에, 사이·뒤 슬롯을 새 글 뒤에 두고, 새 글은
         // 첫 지운 글자의 누름틀 소속을 잇는다. 지우고 넣으면 경계의 개체·빈 누름틀이 새 글 뒤로 밀린다.
         let (deleted, inserted_at) = if old_end > at
             && (self.has_clickhere_field_range()
                 || self.anchors_floating_object(at, old_end)
-                || self.replaces_part_of_protection(at, old_end))
+                || self.replaces_part_of_protection(at, old_end)
+                || self.replaces_memo_at_shared_boundary(at, old_end))
         {
             let deleted = self.replace_text_keeping_slots(at, delete_count, text, None, false);
-            // 통째로 바뀐 메모는 새 글을 다시 품도록 바꾼 자리로 모은다(아래 regrow).
-            for fr in &mut self.field_ranges {
-                if replaced_memos.contains(&fr.control_idx) {
-                    fr.start_char_idx = at;
-                    fr.end_char_idx = at;
-                }
-            }
             (deleted, at)
         } else {
+            let replaced_memos = self.memos_within(at, old_end);
             let deleted = self.delete_text_at(at, delete_count);
-            (deleted, self.insert_text_at(at, text))
+            let inserted_at = self.insert_text_at(at, text);
+            self.regrow_replaced_memos(&replaced_memos, inserted_at, text.chars().count());
+            (deleted, inserted_at)
         };
         let new_len = text.chars().count();
-        self.regrow_replaced_memos(&replaced_memos, inserted_at, new_len);
         let Some(&last_id) = old_ids.last() else {
             return deleted;
         };

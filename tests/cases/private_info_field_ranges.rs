@@ -467,6 +467,76 @@ fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
     }
 }
 
+/// 메모를 단 글을 통째로 바꾸면 메모가 새 글을 품고, 표지도 새 글을 감싸 그 글을 보호할 수 있다.
+#[test]
+fn text_replacing_the_whole_memo_can_be_protected() {
+    let link = |core: &mut DocumentCore, from, to| {
+        let target = HyperlinkTarget {
+            section: 0,
+            para: 0,
+            cell_path: vec![],
+        };
+        core.insert_hyperlink_native(&target, from, to, "https://example.com")
+            .unwrap();
+    };
+    type Around<'a> = &'a dyn Fn(&mut DocumentCore);
+    // (이름, 글, 메모 시작, 메모보다 먼저 거는 필드, 바꾼 뒤 그 필드의 범위)
+    let cases: [(&str, &str, usize, Around, Option<(usize, usize)>); 7] = [
+        ("가운데", "앞 대표 뒤", 2, &|_| {}, None),
+        ("끝", "앞 대표", 2, &|_| {}, None),
+        ("처음", "대표 뒤", 0, &|_| {}, None),
+        ("문단 전체", "대표", 0, &|_| {}, None),
+        (
+            "뒤 링크",
+            "앞 대표 뒤",
+            2,
+            &|c| link(c, 4, 6),
+            Some((13, 15)),
+        ),
+        (
+            "같은 자리에서 연 링크",
+            "앞 대표 뒤",
+            2,
+            &|c| link(c, 2, 6),
+            Some((2, 15)),
+        ),
+        (
+            "같은 자리에서 연 책갈피",
+            "앞 대표 뒤",
+            2,
+            &|c| bookmark(c, Area::Body, 0, &[], 2, (0, 6)),
+            Some((2, 15)),
+        ),
+    ];
+    for (name, text, at, around, other) in cases {
+        for typed in [false, true] {
+            let case = format!("{name} 입력={typed}");
+            let mut core = body_lines(&[text]);
+            around(&mut core);
+            core.insert_memo_at(0, 0, at, at + 2, "쓴이", "메모")
+                .unwrap();
+            let number = "01012345678";
+            if typed {
+                core.replace_body_text_local_native(0, 0, at, 2, number)
+                    .unwrap();
+            } else {
+                core.replace_text_native(0, 0, at, 2, number).unwrap();
+            }
+            let shown = look(&core, Area::Body);
+            assert_eq!(shown.text, [text.replace("대표", number)], "{case}");
+            let ranges = |memo: bool| {
+                (shown.fields.iter())
+                    .filter(|f| (f.0 == "Memo") == memo)
+                    .map(|f| (f.1, f.2))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ranges(true), [(at, at + LEN)], "{case}");
+            assert_eq!(ranges(false), Vec::from_iter(other), "{case}");
+            assert_ranges_kept(core, Area::Body, &[at], &case);
+        }
+    }
+}
+
 /// 빈 메모가 있는 문단 끝이나 개체 앞에 친 글도 메모 뒤에 놓이고 보호할 수 있다.
 #[test]
 fn text_typed_at_a_memo_without_text_can_be_protected() {
