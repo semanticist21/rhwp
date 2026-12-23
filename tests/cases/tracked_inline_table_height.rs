@@ -168,36 +168,53 @@ fn a_saved_document_returns_to_its_start_after_the_recorded_change_is_gone() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/issue7661_backgrounds/verification/gradient.hwpx"
     );
-    let bytes = std::fs::read(file).unwrap();
-    let path = [(2, 1, 0)];
-    let long = LONG.repeat(3);
-    // 불러온 줄과 고친 뒤의 줄은 짜는 길이 다르므로, 글을 넣었다 뺀 문서를 처음으로 삼는다.
-    let open = || {
-        let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
-        doc.insert_text_in_cell_by_path(0, 0, &path, 0, &long)
-            .unwrap();
-        doc.delete_text_in_cell_by_path(0, 0, &path, 0, long.chars().count())
-            .unwrap();
-        doc
-    };
-    let before = state(&open());
-    let grown = |doc: &mut DocumentCore| {
-        doc.record_text_edit(0, 0, &path, 0, 0, &long, "가", DATE, true)
-            .unwrap();
-        assert_ne!(state(doc), before);
-    };
-    let mut doc = open();
-    grown(&mut doc);
-    doc.decide_text_change(1, false).unwrap();
-    assert_eq!(state(&doc), before, "거절");
-    let mut doc = open();
-    grown(&mut doc);
-    doc.record_text_edit(0, 0, &path, 0, long.chars().count(), "", "가", DATE, true)
+    let original = std::fs::read(file).unwrap();
+    let hwp = DocumentCore::from_bytes(&original)
+        .unwrap()
+        .export_hwp_native()
         .unwrap();
-    assert_eq!(state(&doc), before, "지우기");
-    let mut doc = open();
-    let saved = doc.save_snapshot_native();
-    grown(&mut doc);
-    doc.restore_snapshot_native(saved).unwrap();
-    assert_eq!(state(&doc), before, "되돌리기");
+    for (format, bytes) in [("HWPX", original), ("HWP", hwp)] {
+        let path = [(2, 1, 0)];
+        let long = LONG.repeat(3);
+        // 불러온 줄과 고친 뒤의 줄은 짜는 길이 다르므로, 글을 넣었다 뺀 문서를 처음으로 삼는다.
+        let open = || {
+            let mut doc = DocumentCore::from_bytes(&bytes).unwrap();
+            doc.insert_text_in_cell_by_path(0, 0, &path, 0, &long)
+                .unwrap();
+            doc.delete_text_in_cell_by_path(0, 0, &path, 0, long.chars().count())
+                .unwrap();
+            doc
+        };
+        let before = state(&open());
+        let grown = |doc: &mut DocumentCore| {
+            doc.record_text_edit(0, 0, &path, 0, 0, &long, "가", DATE, true)
+                .unwrap();
+            assert_ne!(state(doc), before);
+        };
+        let mut doc = open();
+        grown(&mut doc);
+        doc.decide_text_change(1, false).unwrap();
+        assert_eq!(state(&doc), before, "{format} 거절");
+        // 첫 결정이 남긴 높이를 다음 결정이 불러온 높이로 보면 표가 낮아지지 않는다. 결정한 변경의 번호는 뒤에서 당겨진다.
+        for order in [[1, 1], [2, 1]] {
+            let mut doc = open();
+            grown(&mut doc);
+            doc.record_text_edit(0, 0, &path, 0, 0, &long, "나", DATE, true)
+                .unwrap();
+            for id in order {
+                doc.decide_text_change(id, false).unwrap();
+            }
+            assert_eq!(state(&doc), before, "{format} 모두 거절 {order:?}");
+        }
+        let mut doc = open();
+        grown(&mut doc);
+        doc.record_text_edit(0, 0, &path, 0, long.chars().count(), "", "가", DATE, true)
+            .unwrap();
+        assert_eq!(state(&doc), before, "{format} 지우기");
+        let mut doc = open();
+        let saved = doc.save_snapshot_native();
+        grown(&mut doc);
+        doc.restore_snapshot_native(saved).unwrap();
+        assert_eq!(state(&doc), before, "{format} 되돌리기");
+    }
 }

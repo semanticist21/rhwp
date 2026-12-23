@@ -5924,6 +5924,12 @@ impl DocumentCore {
     /// (정규화·측정) → 페이지네이션 → 페이지 트리. 앞 단계를 뒤 단계보다 늦게
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
     pub(crate) fn rebuild_derived_state(&mut self) {
+        self.rebuild_derived_state_after(Vec::new());
+    }
+
+    /// 편집 중인 문서를 그 문서의 다른 상태로 바꾼 뒤 다시 만든다. `measured`의 표가 불러온 행 높이를 잇는다. 잇지
+    /// 않으면 지금 자라 있는 높이를 불러온 높이로 보아 표가 다시 낮아지지 않는다.
+    pub(crate) fn rebuild_derived_state_after(&mut self, measured: Vec<MeasuredSection>) {
         self.pending_cell_format_vpos = false;
         crate::renderer::equation::document_alignment::prepare(&mut self.document);
         self.rebuild_resolved_styles();
@@ -5931,7 +5937,7 @@ impl DocumentCore {
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
         self.measured_tables.clear();
-        self.measured_sections.clear();
+        self.measured_sections = measured;
         self.dirty_paragraphs.clear();
         self.para_column_map.clear();
         self.invalidate_page_tree_cache();

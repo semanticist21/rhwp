@@ -1506,7 +1506,14 @@ impl DocumentCore {
         let (doc, masters) = self.decided_document(id, accept, single)?;
         let original = self.install_review_document(doc, &masters)?;
         self.reflow_decided_cells(&original);
-        self.rebuild_derived_state();
+        let mut measured = std::mem::take(&mut self.measured_sections);
+        if self.viewport_layout.is_some() || measured.len() != self.document.sections.len() {
+            measured.clear();
+        }
+        for (rows, section) in measured.iter_mut().zip(&self.document.sections) {
+            rows.follow_tables(&section.paragraphs);
+        }
+        self.rebuild_derived_state_after(measured);
         let mut path = Vec::new();
         let mut tables = Vec::new();
         for (section, (before, after)) in original

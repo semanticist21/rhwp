@@ -8259,6 +8259,24 @@ impl MeasuredSection {
             .unwrap_or(false)
     }
 
+    /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 불러온 높이를 잇도록 차례대로 새 번호를 준다. 표가 늘거나 줄었으면
+    /// 어느 표인지 알 수 없어 버린다.
+    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) {
+        let places = || {
+            paragraphs.iter().enumerate().flat_map(|(para, p)| {
+                (p.controls.iter().enumerate())
+                    .filter(|(_, control)| matches!(control, Control::Table(_)))
+                    .map(move |(control, _)| (para, control))
+            })
+        };
+        if places().count() != self.tables.len() {
+            self.tables.clear();
+        }
+        for (table, place) in self.tables.iter_mut().zip(places()) {
+            (table.para_index, table.control_index) = place;
+        }
+    }
+
     /// 문단 삽입 시 인덱스 조정 (전체 재측정 회피).
     /// insert_at 위치에 더미 측정값을 삽입하고, 이후 표의 para_index를 +1.
     pub fn shift_for_insert(&mut self, insert_at: usize) {
