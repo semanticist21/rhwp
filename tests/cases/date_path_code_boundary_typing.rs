@@ -272,3 +272,61 @@ fn active_form_editable_code_in_a_footnote_keeps_typing_at_its_edges() {
         .collect();
     assert_eq!(values, vec![format!("앞{PATH}끝")]);
 }
+
+/// 고른 코드의 글을 모두 지우고 친 글은 바로 뒤에 붙은 누름틀이 아니라 그 코드에 든다.
+#[test]
+fn an_emptied_active_code_keeps_typing_beside_a_clickhere_field() {
+    use rhwp::model::control::Control;
+    let mut core = open();
+    core.insert_click_here_field_at(0, 1, 15, "안내", "", "", true)
+        .unwrap();
+    let para = &mut core.document_mut().sections[0].paragraphs[1];
+    let index = para
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Field(f) if f.field_type == FieldType::Path))
+        .unwrap();
+    if let Control::Field(field) = &mut para.controls[index] {
+        field.properties |= 1;
+    }
+    let code = para.clone();
+    core.insert_footnote_native(0, 0, 14).unwrap();
+    let host = &mut core.document_mut().sections[0].paragraphs[0];
+    let note = host
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Footnote(_)))
+        .unwrap();
+    let Control::Footnote(footnote) = &mut host.controls[note] else {
+        unreachable!()
+    };
+    footnote.paragraphs = vec![code];
+
+    let body = serde_json::from_str(r#"{"section":0,"para":1}"#).unwrap();
+    assert!(core.set_active_field_at(&body, index).unwrap());
+    core.delete_text_native(0, 1, 0, 15).unwrap();
+    core.insert_text_native(0, 1, 0, "새").unwrap();
+    let place = serde_json::from_str(&format!(
+        r#"{{"section":0,"para":0,"cellPath":[[{note},0,0]]}}"#
+    ))
+    .unwrap();
+    assert!(core.set_active_field_at(&place, index).unwrap());
+    core.delete_text_in_footnote_native(0, 0, note, 0, 0, 15)
+        .unwrap();
+    core.insert_text_in_footnote_native(0, 0, note, 0, 0, "새")
+        .unwrap();
+    let values: Vec<(bool, String)> = core
+        .field_targets_native()
+        .into_iter()
+        .filter(|target| target.field_type != "date")
+        .map(|target| (target.cell_path.is_empty(), target.value))
+        .collect();
+    for in_body in [true, false] {
+        let of: Vec<&str> = values
+            .iter()
+            .filter(|(body, _)| *body == in_body)
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(of, ["새", ""], "body {in_body}: {values:?}");
+    }
+}
