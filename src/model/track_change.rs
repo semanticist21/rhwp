@@ -499,12 +499,14 @@ impl ParagraphTracking {
     }
 
     /// `at`에서 문단을 나눈다. 뒤 문단의 이력을 돌려준다. 나눈 자리를 가로지른 영역은
-    /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다.
+    /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다. 문단 끝까지 덮던 영역은 `at`이 글 끝이어도
+    /// 뒤 문단이 된 문단 끝을 가로지른다.
     pub fn split(&mut self, at: u32) -> Option<Box<ParagraphTracking>> {
         let mut back = Vec::new();
         let mut front = Vec::new();
         let mut input = std::mem::take(&mut self.items).into_iter();
         let mut opened_here = Vec::new();
+        let mut covering = None;
         while let Some(first) = input.as_slice().first() {
             let group = Self::boundary_len(input.as_slice());
             let follows = first.pos == at
@@ -536,6 +538,40 @@ impl ParagraphTracking {
                 &mut front
             };
             to.extend(input.by_ref().take(group.max(1)));
+            if follows || group > 0 {
+                continue;
+            }
+            // 바깥 영역이 먼저 열리고 나중에 닫히도록 시작은 앞에, 끝은 뒤에 끼운다.
+            if let Some(TrackedAt {
+                pos,
+                item:
+                    TrackedItem::End {
+                        kind,
+                        change,
+                        mark,
+                        paraend: paraend @ true,
+                    },
+            }) = front.last_mut().filter(|last| last.pos == at)
+            {
+                *paraend = false;
+                let (pos, kind, change, mark) = (*pos, *kind, *change, *mark);
+                back.insert(
+                    *covering.get_or_insert(back.len()),
+                    TrackedAt {
+                        pos,
+                        item: TrackedItem::Begin { kind, change, mark },
+                    },
+                );
+                back.push(TrackedAt {
+                    pos,
+                    item: TrackedItem::End {
+                        kind,
+                        change,
+                        mark,
+                        paraend: true,
+                    },
+                });
+            }
         }
         self.items = front;
         for t in &mut back {

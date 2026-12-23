@@ -438,3 +438,127 @@ fn joining_cells_or_tables_keeps_the_deleted_text_between_them() {
     core.merge_table_with_next_native(0, para, control).unwrap();
     assert_deleted_name_returns(core, "표 붙이기");
 }
+
+/// 여러 문단을 잇달아 지워 어느 차례로 합쳐도 원문이 제 문단으로 돌아온다.
+#[test]
+fn several_deleted_paragraphs_in_a_row_come_back_in_order() {
+    for joins in [[2, 1], [1, 1]] {
+        let mut host = Host::new(Area::Body);
+        host.split(1);
+        host.append(2, "주소");
+        for at in [1, 2] {
+            host.core
+                .record_text_edit(0, at, &[], 0, 2, "", AUTHOR, DATE, true)
+                .unwrap();
+        }
+        for at in joins {
+            host.join(at);
+        }
+        let mut core = host.core;
+        assert_eq!(lines(&core, Area::Body), ["앞", "끝"], "{joins:?}");
+        for (format, mut opened) in reopened(&core) {
+            let case = format!("{joins:?} {format}");
+            decide_all(&mut opened, false, &case);
+            assert_eq!(
+                lines(&opened, Area::Body),
+                ["앞", "성명", "주소", "끝"],
+                "{case}"
+            );
+        }
+        decide_all(&mut core, false, "거절");
+        assert_eq!(lines(&core, Area::Body), ["앞", "성명", "주소", "끝"]);
+    }
+}
+
+/// `성명` 문단의 영역 표지: (시작인가, 종류, 자리, 문단 끝까지 덮는가).
+fn marks(core: &DocumentCore) -> Vec<(bool, u8, u32, bool)> {
+    let Some(history) = &paragraphs(core, Area::Body)[1].tracking else {
+        return vec![];
+    };
+    history
+        .items
+        .iter()
+        .map(|at| match at.item {
+            TrackedItem::Begin { kind, .. } => (true, kind, at.pos, false),
+            TrackedItem::End { kind, paraend, .. } => (false, kind, at.pos, paraend),
+            _ => panic!("{at:?}"),
+        })
+        .collect()
+}
+
+/// 문단 글과 끝을 함께 넣은 기록은 그 끝에서 Enter를 누르면 새 줄의 끝까지 덮고, Backspace로 되돌아온다.
+#[test]
+fn a_change_that_covers_a_paragraph_end_keeps_it_across_enter_and_backspace() {
+    let mut host = Host::new(Area::Body);
+    host.core
+        .record_text_edit(0, 1, &[], 2, 2, "새", AUTHOR, DATE, true)
+        .unwrap();
+    let history = host.core.document_mut().sections[0].paragraphs[1]
+        .tracking
+        .as_mut()
+        .unwrap();
+    for at in &mut history.items {
+        match &mut at.item {
+            TrackedItem::Begin { .. } => at.pos = 0,
+            TrackedItem::End { paraend, .. } => *paraend = true,
+            _ => {}
+        }
+    }
+    let covered = [(true, tc::INSERT, 0, false), (false, tc::INSERT, 3, true)];
+    assert_eq!(marks(&host.core), covered);
+    host.split(1);
+    for (format, mut opened) in reopened(&host.core) {
+        assert_eq!(lines(&opened, Area::Body), ["앞", "성명새", "", "끝"]);
+        decide_all(&mut opened, false, format);
+        assert_eq!(lines(&opened, Area::Body), ["앞", "", "끝"], "{format}");
+    }
+    host.merge(2);
+    assert_eq!(marks(&host.core), covered);
+    for (format, mut opened) in reopened(&host.core) {
+        assert_eq!(marks(&opened), covered, "{format}");
+        decide_all(&mut opened, false, format);
+        assert_eq!(lines(&opened, Area::Body), ["앞", "끝"], "{format}");
+    }
+    decide_all(&mut host.core, false, "거절");
+    assert_eq!(lines(&host.core, Area::Body), ["앞", "끝"]);
+}
+
+#[test]
+fn a_paragraph_shape_change_follows_the_line_split_from_its_end() {
+    let shape = |core: &DocumentCore, at: usize| paragraphs(core, Area::Body)[at].para_shape_id;
+    let mut host = Host::new(Area::Body);
+    let before = shape(&host.core, 1);
+    host.core
+        .apply_para_format_native(0, 1, r#"{"alignment":"center"}"#)
+        .unwrap();
+    let after = shape(&host.core, 1);
+    assert_ne!(before, after);
+    let row = serde_json::json!([{
+        "kind": "ParaShape", "sectionIndex": 0, "paragraphIndex": 1,
+        "charOffset": 0, "endCharOffset": 2,
+        "previousShapeId": before, "currentShapeId": after,
+    }]);
+    host.core
+        .record_format_changes_json(&row.to_string(), AUTHOR, DATE)
+        .unwrap();
+    let covered = marks(&host.core);
+    assert_eq!(covered.last().unwrap(), &(false, tc::PARA_SHAPE, 2, true));
+    host.split(1);
+    for (format, mut opened) in reopened(&host.core) {
+        assert_eq!(shape(&opened, 2), shape(&opened, 1), "{format}");
+        decide_all(&mut opened, false, format);
+        for at in [1, 2] {
+            let align =
+                opened.document().doc_info.para_shapes[usize::from(shape(&opened, at))].alignment;
+            let own = host.core.document().doc_info.para_shapes[usize::from(before)].alignment;
+            assert_eq!(align, own, "{format} {at}");
+        }
+    }
+    host.merge(2);
+    assert_eq!(marks(&host.core), covered);
+    for (format, opened) in reopened(&host.core) {
+        assert_eq!(marks(&opened), covered, "{format}");
+    }
+    decide_all(&mut host.core, false, "거절");
+    assert_eq!(shape(&host.core, 1), before);
+}
