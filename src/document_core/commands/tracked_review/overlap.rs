@@ -570,14 +570,21 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     {
         last += 1;
     }
-    // 이 범위 뒤에 글 없이 숨은 문단 경계가 이어지는가.
+    // 이 범위 뒤에 글 없이 숨은 문단 경계가 이어지는가. 문단 끝까지 지웠다고 적은 삭제가 따로 있으면 글만 지운 삭제는
+    // 그 경계와 관계없다.
     let edge = items[last].pos;
     let meets_break = items[last + 1..]
         .iter()
         .take_while(|e| {
             e.pos == edge && !matches!(&e.item, TrackedItem::Hidden(f) if length(f) > 0)
         })
-        .any(|e| matches!(e.item, TrackedItem::Break(_)));
+        .position(|e| matches!(e.item, TrackedItem::Break(_)))
+        .is_some_and(|gap| {
+            !reaches(items, last + 1 + gap, edge, |item| {
+                matches!(*item, TrackedItem::End { kind: tc::DELETE, change, paraend: true, .. }
+                    if decision.hides(tc::DELETE, change))
+            })
+        });
     let before = length(p);
 
     let mut items = p.tracking.take().unwrap().items;

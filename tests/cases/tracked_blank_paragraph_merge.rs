@@ -1137,3 +1137,33 @@ fn a_paragraph_end_with_a_recorded_format_change_can_be_deleted() {
         }
     }
 }
+
+/// 넣은 글을 다른 사람이 지우고 그 줄의 끝도 따로 지웠다. 넣은 글을 거절하면 그 글만 지운 기록도 함께 사라진다.
+/// 남으면 검토 창에 아무것도 바꾸지 않는 줄이 보인다.
+#[test]
+fn a_deletion_of_rejected_text_does_not_leave_an_empty_row_beside_a_deleted_end() {
+    for line in ["", "성명"] {
+        let mut host = Host::new(Area::Body);
+        if line.is_empty() {
+            host.core.delete_text_native(0, 1, 0, 2).unwrap();
+        }
+        let at = line.chars().count();
+        host.core
+            .record_text_edit(0, 1, &[], at, at, "넣은", "가", DATE, true)
+            .unwrap();
+        host.core
+            .record_text_edit(0, 1, &[], at, at + 2, "", AUTHOR, DATE, true)
+            .unwrap();
+        host.join(2);
+        let files = reopened(&host.core);
+        for (format, mut core) in [("화면", host.core)].into_iter().chain(files) {
+            let case = format!("{line:?} {format}");
+            core.decide_text_change(1, false).unwrap();
+            let left = tc::change_records(&core.document().doc_info).count();
+            assert_eq!(left, 1, "{case}");
+            core.decide_text_change(1, false).unwrap();
+            assert_eq!(lines(&core, Area::Body), ["앞", line, "끝"], "{case}");
+            assert!(!tc::has_changes(&core.document().doc_info), "{case}");
+        }
+    }
+}
