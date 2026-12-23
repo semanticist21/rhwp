@@ -108,6 +108,15 @@ pub fn bookmark_command(name: &str) -> Result<String, HwpError> {
     checked_length(command)
 }
 
+/// 책갈피 링크 Command의 대상 이름만 바꾼다. 설명과 나머지 칸은 둔다.
+pub(crate) fn with_bookmark(command: &str, name: &str) -> Result<String, HwpError> {
+    let (first, rest) = split_unescaped(command, ';');
+    let label = &first[split_unescaped(first, '|').0.len()..];
+    let new = bookmark_command(name)?;
+    let (address, _) = split_unescaped(&new, ';');
+    checked_length(format!("{address}{label};{rest}"))
+}
+
 /// Command가 지금 문서의 책갈피 링크이면 책갈피 이름을 돌려준다. 개요·표·그림·수식
 /// 대상(`?#번호;0;1;0;` 등)과 다른 문서·문서의 처음 링크는 책갈피가 아니다.
 pub fn command_bookmark(command: &str) -> Option<String> {

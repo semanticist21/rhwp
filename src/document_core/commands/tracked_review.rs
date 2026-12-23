@@ -1236,7 +1236,7 @@ fn mask_hidden_paragraphs(
 impl DocumentCore {
     // 바탕쪽을 바꾼 뒤에도 HWP가 원본 레코드를 다시 쓰지 않게 한다.
     // 새 문서를 설치하는 동안 원본을 보관해 어느 구역이든 해제하지 못하면 함께 원복한다.
-    fn install_review_document(
+    pub(super) fn install_review_document(
         &mut self,
         candidate: crate::model::document::Document,
         masters: &[usize],

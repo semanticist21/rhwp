@@ -204,7 +204,35 @@ fn command_tokens(field: &Field) -> Vec<&str> {
     field.command.split('/').collect()
 }
 
-fn memo_author(field: &Field) -> String {
+/// 메모 지은이를 바꾼다. 필드 명령과 HWPX 매개변수에 겹쳐 적힌 자리를 모두 고친다.
+pub(crate) fn set_memo_author(field: &mut Field, author: &str) -> Result<(), MemoError> {
+    if author.contains(['/', '\\', ';']) {
+        return Err(MemoError::invalid_author());
+    }
+    let mut parts: Vec<_> = field.command.split('/').collect();
+    if parts.first() == Some(&"MEMO") && parts.len() > 5 {
+        parts[5] = author;
+        field.command = parts.join("/");
+    }
+    field.raw_parameters_xml = None;
+    for item in &mut field.parameters.items {
+        if let Parameter::String {
+            name: Some(key),
+            value,
+            ..
+        } = item
+        {
+            match key.as_str() {
+                "Author" => *value = author.to_string(),
+                "Command" => *value = field.command.clone(),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn memo_author(field: &Field) -> String {
     parameter_string(field, "Author")
         .or_else(|| command_tokens(field).get(5).map(|s| (*s).to_string()))
         .unwrap_or_default()

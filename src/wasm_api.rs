@@ -10284,40 +10284,9 @@ impl HwpDocument {
         name: &str,
         editable: bool,
     ) -> String {
-        use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
+        use crate::model::control::{Control, FieldType};
 
         let new_props_bit = if editable { 1u32 } else { 0u32 };
-
-        fn update_parameters(
-            params: &mut ParameterList,
-            command: &str,
-            guide: &str,
-            memo: &str,
-        ) -> bool {
-            let mut found = false;
-            for item in &mut params.items {
-                match item {
-                    Parameter::String {
-                        name: Some(name),
-                        value,
-                        ..
-                    } => match name.as_str() {
-                        "Command" => {
-                            *value = command.to_string();
-                            found = true;
-                        }
-                        "Direction" => *value = guide.to_string(),
-                        "HelpState" => *value = memo.to_string(),
-                        _ => {}
-                    },
-                    Parameter::List(list) => {
-                        found |= update_parameters(list, command, guide, memo);
-                    }
-                    _ => {}
-                }
-            }
-            found
-        }
 
         // 필드를 찾아 수정하고, ctrl_data_records 바이너리도 갱신
         fn update_field_in_para(
@@ -10328,67 +10297,26 @@ impl HwpDocument {
             new_props_bit: u32,
             new_name: &str,
         ) -> bool {
-            for (ci, ctrl) in para.controls.iter_mut().enumerate() {
-                if let Control::Field(f) = ctrl {
-                    if f.field_id == field_id && f.field_type == FieldType::ClickHere {
-                        // guide/memo가 원본과 동일하면 command 문자열을 보존한다.
-                        // 원본 command에는 trailing space 등이 포함될 수 있으므로
-                        // 불필요한 재구축을 피해야 한컴 호환성이 유지된다.
-                        let orig_guide = f.guide_text().unwrap_or("").to_string();
-                        let orig_memo = f.memo_text().unwrap_or("").to_string();
-                        if guide != orig_guide || memo != orig_memo {
-                            // guide 또는 memo가 변경되었으므로 command 재구축
-                            let new_command = Field::build_clickhere_command(guide, memo);
-                            // HWPX 원문 캐시와 파싱된 안내문·메모 매개변수도 같은 값으로 갱신한다.
-                            f.raw_parameters_xml = None;
-                            if !update_parameters(&mut f.parameters, &new_command, guide, memo)
-                                && !f.parameters.is_empty()
-                            {
-                                f.parameters.items.push(Parameter::String {
-                                    name: Some("Command".into()),
-                                    value: new_command.clone(),
-                                    preserve_space: false,
-                                });
-                            }
-                            f.command = new_command;
-                            // 미기입 안내문은 저장할 때 본문 run으로 복원된다. 서식과 뒤 공백은 유지한다.
-                            if guide != orig_guide {
-                                // 새 안내문이 기존 입력값과 같아져도 재적재에서 안내문 잔재로 지우지 않는다.
-                                if para.field_ranges.iter().any(|r| {
-                                    r.control_idx == ci && r.start_char_idx < r.end_char_idx
-                                }) {
-                                    f.properties |= 1 << 15;
-                                }
-                                if let Some(residue) = f.guide_residue.as_mut() {
-                                    if let Some(suffix) = residue
-                                        .text
-                                        .strip_prefix(&orig_guide)
-                                        .filter(|suffix| suffix.chars().all(char::is_whitespace))
-                                    {
-                                        residue.text = format!("{guide}{suffix}");
-                                    }
-                                }
-                            }
-                        }
-                        // command가 변경되지 않았으면 원본 보존
-
-                        f.properties = (f.properties & !1) | new_props_bit;
-                        f.ctrl_data_name = if new_name.is_empty() {
-                            None
-                        } else {
-                            Some(new_name.to_string())
-                        };
-                        // ctrl_data_records 바이너리 갱신
-                        crate::document_core::queries::field_query::write_ctrl_data_name(
-                            &mut para.ctrl_data_records,
-                            ci,
-                            new_name,
-                        );
-                        return true;
-                    }
-                }
+            let Some(ci) = para.controls.iter().position(|c| {
+                matches!(c, Control::Field(f)
+                    if f.field_id == field_id && f.field_type == FieldType::ClickHere)
+            }) else {
+                return false;
+            };
+            crate::document_core::queries::field_query::set_click_here_guide(
+                para, ci, guide, memo,
+            );
+            if let Control::Field(f) = &mut para.controls[ci] {
+                f.properties = (f.properties & !1) | new_props_bit;
+                f.ctrl_data_name = (!new_name.is_empty()).then(|| new_name.to_string());
             }
-            false
+            // ctrl_data_records 바이너리 갱신
+            crate::document_core::queries::field_query::write_ctrl_data_name(
+                &mut para.ctrl_data_records,
+                ci,
+                new_name,
+            );
+            true
         }
 
         let Some(target) = self.click_here_target(field_id) else {
@@ -12144,6 +12072,25 @@ impl HwpDocument {
     pub fn get_private_info_paragraphs_deep(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.core.private_info_paragraphs_deep_native())
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// 문단 글이 아닌 개체의 글(덧말·글자 겹침·글맵시·책갈피 이름·찾아보기 표시·양식 개체·누름틀
+    /// 안내문·그림과 도형의 링크·메모 안 개체의 글·메모 지은이) 목록. `[{kind,area?,text,locked}]`이고
+    /// 배열 차례가 `maskPrivateInfoObjects`가 받는 번호다.
+    #[wasm_bindgen(js_name = getPrivateInfoObjects)]
+    pub fn get_private_info_objects(&mut self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.core.private_info_objects_native())
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// `[[번호, 글자 자리, 원문], …]`의 글자를 가린다. 원문이 하나라도 다르면 아무것도 바꾸지 않는다.
+    #[wasm_bindgen(js_name = maskPrivateInfoObjects)]
+    pub fn mask_private_info_objects(&mut self, edits: &str, mask: char) -> Result<(), JsValue> {
+        let edits: Vec<(usize, usize, String)> =
+            serde_json::from_str(edits).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        self.core
+            .mask_private_info_objects_native(&edits, mask)
+            .map_err(Into::into)
     }
 
     /// 문서의 개인 정보 보호 필드 수.

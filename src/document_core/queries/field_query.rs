@@ -9,7 +9,7 @@ use crate::model::event::DocumentEvent;
 use crate::model::paragraph::{FieldRange, Paragraph};
 use crate::parser::tags;
 
-fn bookmark_path(name: &str) -> String {
+pub(crate) fn bookmark_path(name: &str) -> String {
     let prefix = if name.starts_with('#') { "?\\" } else { "?" };
     format!(
         "{prefix}{};",
@@ -17,7 +17,27 @@ fn bookmark_path(name: &str) -> String {
     )
 }
 
-fn set_reference_path(field: &mut Field, path: &str, suffix: &str) -> Result<(), HwpError> {
+/// 책갈피를 가리키는 상호 참조 명령의 책갈피 이름과 그 뒤 칸. 한글은 책갈피의 첫 #을 개체 번호와 구별해
+/// `?\#`으로 적는다. 구버전이 그대로 쓴 #도 같은 이름으로 읽는다.
+pub(crate) fn bookmark_reference(command: &str) -> Option<(String, &str)> {
+    let mut name = String::new();
+    let mut chars = command.strip_prefix('?')?.chars();
+    loop {
+        match chars.next()? {
+            '\\' => name.push(chars.next()?),
+            ';' => break,
+            c => name.push(c),
+        }
+    }
+    let rest = chars.as_str().strip_prefix("6;")?;
+    (!name.is_empty()).then_some((name, rest))
+}
+
+pub(crate) fn set_reference_path(
+    field: &mut Field,
+    path: &str,
+    suffix: &str,
+) -> Result<(), HwpError> {
     set_reference_command(field, path, format!("{path}6;{suffix}"))
 }
 
@@ -525,90 +545,6 @@ impl DocumentCore {
             }
         }
         out
-    }
-
-    /// 한글의 책갈피 상호 참조는 이름을 경로로 쓴다. 같은 문서에서 그 이름을 가리키는
-    /// 코드만 옮기고, 이름을 표시하는 참조는 보이는 글도 함께 바꾼다.
-    pub(super) fn rename_with_bookmark_references(
-        &mut self,
-        old: &str,
-        new: &str,
-        rename: impl FnOnce(&mut Self) -> Result<(), HwpError>,
-    ) -> Result<(), HwpError> {
-        if old.is_empty() || old == new {
-            return rename(self);
-        }
-        // 한글은 책갈피의 첫 #을 개체 번호와 구별한다. 구버전이 그대로 쓴 #도 찾는다.
-        let old_prefix = format!("{}6;", bookmark_path(old));
-        let legacy_prefix = old_prefix
-            .strip_prefix(r"?\#")
-            .map(|tail| format!("?#{tail}"));
-        let matching_prefix = |command: &str| {
-            std::iter::once(old_prefix.as_str())
-                .chain(legacy_prefix.as_deref())
-                .find(|prefix| command.starts_with(*prefix))
-        };
-        let new_path = bookmark_path(new);
-        // 같은 문단에 번호가 겹치는 필드가 있어도 각 범위를 한 번씩만 고친다.
-        let mut targets = std::collections::BTreeSet::new();
-        for target in self.field_targets_native() {
-            if target.field_type != "crossref" || matching_prefix(&target.command).is_none() {
-                continue;
-            }
-            let mut path = target.cell_path;
-            let mut para = target.para;
-            if let Some(slot) = target.master {
-                path.insert(0, (slot, 0, para));
-                para = crate::document_core::MASTER_PAGE_ROOT_PARA;
-            }
-            // 안쪽 칸뿐 아니라 그 칸이나 주석·글상자를 품은 바깥 칸도 고치기 전에 확인한다.
-            if (1..=path.len()).any(|depth| {
-                self.resolve_cell_by_path(target.section, para, &path[..depth])
-                    .is_ok_and(|cell| cell.cell_protect())
-            }) {
-                return Err(HwpError::refusal(
-                    "보호한 셀에 이 책갈피를 가리키는 상호 참조가 있어 이름을 바꿀 수 없습니다",
-                ));
-            }
-            targets.insert((target.section, para, path));
-        }
-        if targets.is_empty() {
-            return rename(self);
-        }
-        // 앱의 실행 취소 이력이 없는 직접 호출에서도 뒤쪽 경로를 고치지 못하면 앞선 편집까지 복원한다.
-        let original = self.document.clone();
-        let result = (|| {
-            rename(self)?;
-            for (section, para, path) in targets {
-                self.edit_text_at_path(section, para, &path, None, |p| {
-                    for index in (0..p.field_ranges.len()).rev() {
-                        let control = p.field_ranges[index].control_idx;
-                        let Some(Control::Field(field)) = p.controls.get_mut(control) else {
-                            continue;
-                        };
-                        if field.field_type != FieldType::CrossRef {
-                            continue;
-                        }
-                        let Some(prefix) = matching_prefix(&field.command) else {
-                            continue;
-                        };
-                        let rest = field.command[prefix.len()..].to_owned();
-                        let show_name = rest.starts_with("1;");
-                        set_reference_path(field, &new_path, &rest)?;
-                        if show_name {
-                            write_field_text_keeping_properties(p, index, new)?;
-                        }
-                    }
-                    Ok(())
-                })?;
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            self.document = original;
-            self.rebuild_derived_state();
-        }
-        result
     }
 
     /// 사용자가 상호 참조를 갱신할 때만 옛 첫 # 표기를 고친다. 글이 같으면 서식도 건드리지 않는다.
@@ -2947,6 +2883,80 @@ fn code_unit_pos(para: &Paragraph, char_idx: usize, control_idx: usize) -> usize
 /// 레이아웃은 파서 대칭이다(`parser::body_text::parse_ctrl_data_field_name`):
 /// 헤더 10바이트 + 이름 길이(u16 LE, 글자 수) + UTF-16LE 이름.
 /// 인코더가 둘이 되면 한쪽만 고쳐져 조용히 어긋나므로 여기 하나만 둔다.
+/// 누름틀의 안내문과 메모를 바꾼다. 명령·HWPX 매개변수·저장할 때 되살리는 안내문 run을 함께 고친다.
+/// 값이 그대로면 원본 명령(뒤 공백 따위)을 보존한다.
+pub(crate) fn set_click_here_guide(para: &mut Paragraph, ci: usize, guide: &str, memo: &str) {
+    use crate::model::control::{Parameter, ParameterList};
+
+    fn update_parameters(
+        params: &mut ParameterList,
+        command: &str,
+        guide: &str,
+        memo: &str,
+    ) -> bool {
+        let mut found = false;
+        for item in &mut params.items {
+            match item {
+                Parameter::String {
+                    name: Some(name),
+                    value,
+                    ..
+                } => match name.as_str() {
+                    "Command" => {
+                        *value = command.to_string();
+                        found = true;
+                    }
+                    "Direction" => *value = guide.to_string(),
+                    "HelpState" => *value = memo.to_string(),
+                    _ => {}
+                },
+                Parameter::List(list) => found |= update_parameters(list, command, guide, memo),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    let filled = para
+        .field_ranges
+        .iter()
+        .any(|r| r.control_idx == ci && r.start_char_idx < r.end_char_idx);
+    let Some(Control::Field(f)) = para.controls.get_mut(ci) else {
+        return;
+    };
+    let orig_guide = f.guide_text().unwrap_or("").to_string();
+    if guide == orig_guide && memo == f.memo_text().unwrap_or("") {
+        return;
+    }
+    let command = Field::build_clickhere_command(guide, memo);
+    // HWPX 원문 캐시와 파싱된 안내문·메모 매개변수도 같은 값으로 갱신한다.
+    f.raw_parameters_xml = None;
+    if !update_parameters(&mut f.parameters, &command, guide, memo) && !f.parameters.is_empty() {
+        f.parameters.items.push(Parameter::String {
+            name: Some("Command".into()),
+            value: command.clone(),
+            preserve_space: false,
+        });
+    }
+    f.command = command;
+    // 미기입 안내문은 저장할 때 본문 run으로 복원된다. 서식과 뒤 공백은 유지한다.
+    if guide != orig_guide {
+        // 새 안내문이 기존 입력값과 같아져도 재적재에서 안내문 잔재로 지우지 않는다.
+        if filled {
+            f.properties |= 1 << 15;
+        }
+        if let Some(residue) = f.guide_residue.as_mut() {
+            if let Some(suffix) = residue
+                .text
+                .strip_prefix(&orig_guide)
+                .filter(|suffix| suffix.chars().all(char::is_whitespace))
+            {
+                residue.text = format!("{guide}{suffix}");
+            }
+        }
+    }
+}
+
 pub(crate) fn write_ctrl_data_name(
     records: &mut Vec<Option<Vec<u8>>>,
     control_idx: usize,
@@ -3476,7 +3486,7 @@ pub(crate) fn set_field_text_in_para(
 }
 
 /// 필드 범위 `range_idx`의 글을 바꾸고 필드 속성은 그대로 둔다.
-fn write_field_text_keeping_properties(
+pub(crate) fn write_field_text_keeping_properties(
     para: &mut Paragraph,
     range_idx: usize,
     text: &str,

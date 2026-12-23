@@ -225,7 +225,7 @@ impl DocumentCore {
     }
 
     /// 그 문단을 다시 짜고 쪽을 다시 나눈다. 셀은 경로의 가장 안쪽 셀 폭, 주석은 주석 영역 폭으로 짠다.
-    fn after_compose_edit(&mut self, host: ComposeHost) {
+    pub(super) fn after_compose_edit(&mut self, host: ComposeHost) {
         let sec = host.section();
         self.document.sections[sec].raw_stream = None;
         match host {
