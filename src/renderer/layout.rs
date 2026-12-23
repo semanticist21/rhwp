@@ -7527,14 +7527,15 @@ impl LayoutEngine {
                             0.0,
                             None,
                         );
-                        bands.extend(master_table_bands::table_band(
-                            t,
-                            &parent.children,
-                            self.dpi,
-                        ));
-                        placed_tables.insert((pi, ci), parent.children);
+                        let band = master_table_bands::table_band(t, &parent.children, self.dpi);
+                        bands.extend(band);
+                        let blocks = band.filter(|_| !t.common.allow_overlap);
+                        placed_tables.insert((pi, ci), (parent.children, blocks));
                     }
                 }
+                // 문단 기준 표가 피할 띠: 앞 문단의 표, 제 문단의 쪽·용지 기준 표, 제 문단에서 먼저 놓은 표.
+                // 겹침을 허용한 표는 다른 표를 밀지도 않는다.
+                let mut earlier_tables = Vec::new();
                 // 앞 문단이 개체만 들어 줄 없이 지나갔는가.
                 let mut lineless = false;
                 for (pi, para) in mp.paragraphs.iter().enumerate() {
@@ -7663,6 +7664,11 @@ impl LayoutEngine {
                         _ => para_top,
                     };
                     let earlier_bands = bands.len();
+                    earlier_tables.extend(
+                        placed_tables
+                            .range((pi, 0)..(pi + 1, 0))
+                            .filter_map(|(_, (_, band))| *band),
+                    );
                     if has_controls {
                         for (ci, ctrl) in para.controls.iter().enumerate() {
                             // 글자처럼 놓인 개체는 문단의 실제 글자 자리에서 한 번만 그린다.
@@ -7777,7 +7783,7 @@ impl LayoutEngine {
                                     );
                                 }
                                 Control::Table(t) => {
-                                    if let Some(nodes) = placed_tables.remove(&(pi, ci)) {
+                                    if let Some((nodes, _)) = placed_tables.remove(&(pi, ci)) {
                                         target_node.children.extend(nodes);
                                     } else {
                                         // 마우스로 끌어 만든 표도 이동 전후에 같은 단·문단을 기준으로 삼는다.
@@ -7795,23 +7801,43 @@ impl LayoutEngine {
                                             (&physical_paper_area, 0.0)
                                         };
                                         let margin = i32::from(t.outer_margin_top);
-                                        let origin = follows_text
-                                            .then(|| (None, y + hwpunit_to_px(margin, self.dpi)));
                                         let first = target_node.children.len();
-                                        draw_table(
-                                            tree.frame_mut(),
-                                            target_node,
-                                            (pi, ci),
-                                            t,
-                                            area,
-                                            y,
-                                            origin,
-                                        );
-                                        bands.extend(master_table_bands::table_band(
-                                            t,
-                                            &target_node.children[first..],
-                                            self.dpi,
-                                        ));
+                                        let mut draw = |node: &mut RenderNode, y: f64| {
+                                            let origin = follows_text.then(|| {
+                                                (None, y + hwpunit_to_px(margin, self.dpi))
+                                            });
+                                            draw_table(
+                                                tree.frame_mut(),
+                                                node,
+                                                (pi, ci),
+                                                t,
+                                                area,
+                                                y,
+                                                origin,
+                                            );
+                                            master_table_bands::table_band(
+                                                t,
+                                                &node.children[first..],
+                                                self.dpi,
+                                            )
+                                        };
+                                        let mut band = draw(target_node, y);
+                                        // 겹침을 허용하지 않고 쪽 영역 안으로 제한한 문단 기준 표는 앞 표 아래로 쌓인다.
+                                        let shift = band.map_or(0.0, |band| {
+                                            master_table_bands::stacking_drop(
+                                                &earlier_tables,
+                                                &t.common,
+                                                band,
+                                                self.dpi,
+                                            )
+                                        });
+                                        if follows_text && shift > 0.0 {
+                                            target_node.children.truncate(first);
+                                            band = draw(target_node, y + shift);
+                                        }
+                                        bands.extend(band);
+                                        earlier_tables
+                                            .extend(band.filter(|_| !t.common.allow_overlap));
                                     }
                                 }
                                 Control::ColumnDef(definition) => {
@@ -7843,10 +7869,19 @@ impl LayoutEngine {
                     }
                     mp_y_offset = mp_y_offset.max(para_top);
                     // 글 없이 개체만 있는 문단은 빈 글줄을 더하지 않는다. 띄운 표만 든 문단은 배치 방식과 상관없이
-                    // 한컴처럼 빈 줄을 문단 위끝에 두고, 그 줄은 제 자리차지 표가 밀지 않는다.
+                    // 한컴처럼 빈 줄을 문단 위끝에 두고, 그 줄은 제 자리차지 표가 밀지 않는다. 띄운 표·도형이
+                    // 둘 이상이면 민다.
                     lineless = has_controls && para.text.is_empty() && !hosts_table;
                     if !lineless {
-                        let bands = if para.text.is_empty() {
+                        let floating = para
+                            .controls
+                            .iter()
+                            .filter(|control| {
+                                control.is_floating_object()
+                                    || matches!(control, Control::Table(t) if !t.common.treat_as_char)
+                            })
+                            .count();
+                        let bands = if para.text.is_empty() && floating < 2 {
                             &bands[..earlier_bands]
                         } else {
                             &bands[..]
