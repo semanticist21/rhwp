@@ -3691,6 +3691,9 @@ pub(crate) fn remove_field_control_in_para(
             shift(position);
         }
     }
+    if let Some(tracking) = &mut para.tracking {
+        tracking.delete(slots, slots + 16);
+    }
     para.char_count = para_end + 1;
     // 슬롯 자리에서 시작하던 글자모양이 뒤 글자 경계와 겹치면 뒤 글자에 쓰이던 것을 남긴다.
     let shapes = std::mem::take(&mut para.char_shapes);

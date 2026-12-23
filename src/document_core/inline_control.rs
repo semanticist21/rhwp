@@ -541,6 +541,9 @@ pub(crate) fn remove_slot(para: &mut Paragraph, ci: usize) -> Result<(Slot, u32)
         }
     }
     para.range_tags = survivors;
+    if let Some(tracking) = &mut para.tracking {
+        tracking.delete(raw, end);
+    }
     for offset in &mut para.char_offsets {
         *offset = collapse(*offset);
     }
@@ -616,6 +619,14 @@ pub(crate) fn insert_slot(
     for offset in &mut para.char_offsets {
         if *offset >= raw {
             *offset += 8;
+        }
+    }
+    // 변경 기록도 같은 좌표를 쓴다. 남겨 두면 HWP로 저장할 때 숨은 원문이 이 슬롯 가운데에 끼어든다.
+    if let Some(tracking) = &mut para.tracking {
+        match slot.control {
+            // 구역 앞머리에 두는 쪽 번호 위치는 그 뒤 글의 변경에 들지 않는다.
+            Control::PageNumberPos(_) => tracking.insert_leading(raw, 8),
+            _ => tracking.insert(raw, 8),
         }
     }
     for tag in &mut para.range_tags {

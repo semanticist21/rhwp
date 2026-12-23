@@ -1490,6 +1490,8 @@ impl DocumentCore {
             }
         }
 
+        para.shift_position_metadata_for_stream_insertion(insert_utf16_pos, 8);
+
         // char_count 갱신 (확장 제어문자 8 + 기존)
         para.char_count += 8;
 

@@ -86,11 +86,16 @@ fn split(records: Vec<Record>) -> Parts {
 
 /// 컨트롤 슬롯 시작 위치 (k번째가 k번째 CTRL_HEADER).
 fn owned_slots(units: &[u16]) -> Vec<usize> {
+    slots(units, owned_slot)
+}
+
+/// `wanted`가 고르는 제어 문자의 시작 위치.
+fn slots(units: &[u16], wanted: impl Fn(u16) -> bool) -> Vec<usize> {
     let mut slots = Vec::new();
     let mut at = 0;
     while at < units.len() {
         let unit = units[at];
-        if owned_slot(unit) {
+        if wanted(unit) {
             slots.push(at);
         }
         at += if extended_slot(unit) { 8 } else { 1 };
@@ -330,6 +335,7 @@ pub(crate) fn unproject<E>(
     let last = word(&visible[0].data, 0) & 0x8000_0000 != 0;
     let v = split(visible);
     let v_slots = owned_slots(&v.units);
+    let wide = slots(&v.units, extended_slot);
     let restructured = tracking
         .items
         .iter()
@@ -343,7 +349,13 @@ pub(crate) fn unproject<E>(
     let mut cursor = 0usize;
     let v_len = v.units.len();
     for t in &tracking.items {
-        let pos = (t.pos as usize).min(v_len);
+        let mut pos = (t.pos as usize).min(v_len);
+        // 어긋난 기록이 8유닛 제어 문자를 가르면 문단 전체를 읽지 못한다. 그 문자 뒤에 둔다.
+        if let Some(&slot) = wide[..wide.partition_point(|&slot| slot < pos)].last() {
+            if pos < slot + 8 {
+                pos = slot + 8;
+            }
+        }
         if pos > cursor {
             anchors.push((cursor as u32, done.len(), cur.len()));
             cur.append(&v, &v_slots, cursor, pos, false, false);
