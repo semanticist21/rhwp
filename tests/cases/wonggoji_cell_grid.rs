@@ -558,3 +558,81 @@ fn saved_manuscript_lines_keep_hancom_line_spacing() {
     let reopened = DocumentCore::from_bytes(&hwpx).unwrap();
     assert_eq!(cell_lines(&reopened), before, "HWPX로 다시 연 칸 배치");
 }
+
+/// 쪽 SVG에서 폭이 `width`px인 가로선 가운데 가장 위 것의 (y, 왼쪽 x). 본문 표의 위 괘선을 찾는다.
+fn top_rule(svg: &str, width: f64) -> (f64, f64) {
+    svg.split("<line")
+        .skip(1)
+        .filter_map(|tag| {
+            let (x1, y1) = (attr(tag, "x1")?, attr(tag, "y1")?);
+            let (x2, y2) = (attr(tag, "x2")?, attr(tag, "y2")?);
+            ((y1 - y2).abs() < 0.01 && ((x2 - x1).abs() - width).abs() < 0.5)
+                .then_some((y1, x1.min(x2)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .expect("표 괘선")
+}
+
+/// 원고지 본문에서 표만 든 문단은 표와 위아래 바깥 여백의 높이를 줄 격자 줄 수로 올린 띠를 차지한다.
+/// 글자처럼 취급한 표는 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓이고, 자리 차지 표는 띠 위에 놓인 뒤 표가
+/// 걸린 문단의 줄이 한 줄을 더 차지한다. 그래서 표 뒤 글도 칸 줄에 선다.
+///
+/// 기대값은 한/글 12.30이 같은 문서를 인쇄한 PDF(2026-12-24, 200자 B5)의 표 위 괘선 자리와 표 뒤 글의 줄
+/// 번호다. `table-inline`은 석 줄 표(4줄 띠), `table-float`는 안팎 여백 없는 한 줄 표(1줄 띠와 문단 줄)이고,
+/// `-hancom`은 한/글이 저장해 표 문단에 저장 줄이 있는 문서다(한 줄 표에 바깥 여백 283HU: 2줄 띠, 석 줄
+/// 자리 차지 표: 4줄 띠).
+#[test]
+fn lone_tables_take_whole_grid_rows_like_hancom() {
+    for (name, top, left, row) in [
+        ("table-inline", 175.8, 147.5, 5),
+        ("table-float", 155.0, 109.4, 4),
+        ("table-inline-hancom", 181.4, 147.5, 3),
+        ("table-float-hancom", 158.7, 109.4, 7),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/wonggoji/{name}.hwpx"));
+        let core = DocumentCore::from_bytes(&std::fs::read(path).expect(name)).expect("열기");
+        let svg = core.render_page_svg_native(0).expect("1쪽 SVG");
+        // 본문 표는 폭 12000HWPUNIT(160px)이다.
+        let (y, x) = top_rule(&svg, 160.0);
+        assert!(
+            (y - top).abs() < 0.6 && (x - left).abs() < 0.6,
+            "{name}: 표 위 괘선 ({x}, {y}), 한컴 ({left}, {top})"
+        );
+        let rows: Vec<i64> = page_rows(&core, 0).into_iter().map(|row| row.0).collect();
+        assert_eq!(rows[..2], [0, row], "{name}: 글줄 {rows:?}");
+    }
+}
+
+/// 원고지에서 만든 표 뒤의 글은 편집 중에도 줄 격자 줄에 선다.
+#[test]
+fn text_after_a_table_made_in_a_manuscript_stays_on_grid_rows() {
+    for inline in [true, false] {
+        let mut core = manuscript_blank();
+        core.insert_text_native(0, 0, 0, "가나다라마바사").unwrap();
+        if inline {
+            // 글자처럼 취급한 표는 앱처럼 글 사이에 낸 빈 문단에 넣는다.
+            core.split_paragraph_native(0, 0, 3, None).unwrap();
+            core.split_paragraph_native(0, 1, 0, None).unwrap();
+            core.create_table_ex_native(0, 1, 0, 2, 2, true, None, None)
+                .unwrap();
+        } else {
+            core.create_table_ex_native(0, 0, 3, 2, 2, false, None, None)
+                .unwrap();
+        }
+        let pitch = f64::from(core.document().sections[0].section_def.line_grid) / 75.0;
+        let svg = core.render_page_svg_native(0).expect("1쪽 SVG");
+        let baseline = |ch: char| {
+            glyph_runs(&svg)
+                .into_iter()
+                .find(|glyph| glyph.0 == ch)
+                .map(|glyph| glyph.2)
+                .unwrap_or_else(|| panic!("{ch}"))
+        };
+        let rows = (baseline('라') - baseline('가')) / pitch;
+        assert!(
+            rows > 1.5 && (rows - rows.round()).abs() < 0.02,
+            "inline={inline}: 표 뒤 글이 {rows}줄 아래"
+        );
+    }
+}

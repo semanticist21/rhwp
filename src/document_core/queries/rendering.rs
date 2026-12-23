@@ -8169,11 +8169,81 @@ impl DocumentCore {
                     &mut np[index],
                 );
             }
+            // 원고지 본문에서 표만 든 문단은 표가 차지할 줄 격자 줄 수를 잰 표 높이로 정한다.
+            let mut grid_tables = Vec::new();
+            if cell_grid.is_some() {
+                for (paragraph, para) in np.iter().enumerate() {
+                    let Some(control) = crate::renderer::cell_grid::lone_table(
+                        para,
+                        &self.document.doc_info.para_shapes,
+                    ) else {
+                        continue;
+                    };
+                    let Some(Control::Table(table)) = para.controls.get(control) else {
+                        continue;
+                    };
+                    let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
+                        .with_stored_geometry_policy(profile.stored_geometry_policy())
+                        .with_native_hwp5(profile.hwp5_stored_pagination_layout())
+                        .with_hwpx_stored_layout(profile.hwpx_stored_layout())
+                        .with_session_edited(profile.session_edited())
+                        .measure_table_with_storage(
+                            table,
+                            paragraph,
+                            control,
+                            &self.styles,
+                            storage,
+                        )?;
+                    if !measured.total_height.is_finite() || measured.total_height <= 0.0 {
+                        continue;
+                    }
+                    let indent = self
+                        .styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .filter(|style| {
+                            matches!(
+                                style.alignment,
+                                crate::model::style::Alignment::Justify
+                                    | crate::model::style::Alignment::Left
+                            )
+                        })
+                        .map_or(0, |style| {
+                            crate::renderer::px_to_hwpunit(style.indent, self.dpi)
+                        });
+                    // 표 아래 문단 줄: 저장 줄이 없으면 표 배치가 더하는 꼬리 줄, 있으면 그 저장 줄이다.
+                    let tail = crate::renderer::reflow_float_host_line::trailing_advance(
+                        para,
+                        table,
+                        None,
+                        &self.styles,
+                        self.dpi,
+                    )
+                    .map(|tail| crate::renderer::px_to_hwpunit(tail, self.dpi))
+                    .or_else(|| {
+                        para.line_segs
+                            .last()
+                            .map(|line| line.line_height.saturating_add(line.line_spacing))
+                    })
+                    .unwrap_or(0);
+                    storage.push(
+                        &mut grid_tables,
+                        crate::renderer::cell_grid::LoneTable {
+                            paragraph,
+                            control,
+                            height: crate::renderer::px_to_hwpunit(measured.total_height, self.dpi),
+                            indent,
+                            tail,
+                        },
+                    )?;
+                }
+            }
             let grid_rows = cell_grid.map_or_else(Vec::new, |grid| {
                 crate::renderer::cell_grid::project_section_rows(
                     &mut np,
                     &self.document.doc_info.para_shapes,
                     grid,
+                    &grid_tables,
                 )
             });
             if has_cell_stack {

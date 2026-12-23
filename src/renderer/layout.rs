@@ -16573,6 +16573,24 @@ impl LayoutEngine {
                                     outer_top_px - v_offset_px.max(0.0)
                                 };
                         }
+                        // 원고지 줄은 줄 간격 없이 줄 격자를 채워, 저장 줄을 따르는 표의 위 바깥 여백을 앞 줄이
+                        // 소비하지 않는다. 표가 차지할 줄은 이미 여백까지 잡았으므로 그리는 자리만 내린다
+                        // (한/글 12.30이 저장한 200자 원고지의 자리 차지 표 인쇄: 테두리가 줄 격자 + 283HU).
+                        if column_top_outer_box_inset_y == 0.0
+                            && fragment_outer_top_px == 0.0
+                            && !physical_outer_box_paint_inset
+                            && v_offset_px == 0.0
+                            && t.outer_margin_top > 0
+                            && is_para_topbottom_float(&t.common)
+                            && !crate::renderer::para_has_no_stored_line_segs(para)
+                            && para_index
+                                .checked_sub(1)
+                                .and_then(|previous| paragraphs.get(previous))
+                                .is_some_and(|previous| previous.layout_cell_grid.is_some())
+                        {
+                            column_top_outer_box_inset_y =
+                                hwpunit_to_px(i32::from(t.outer_margin_top), self.dpi);
+                        }
                         // 문단 위로 올라가는 음수 세로 오프셋은 문단 윗변에서 멈춘다. 그
                         // 자리는 오프셋 0 과 같은 바깥 여백 상자의 윗변이라 테두리는
                         // `outMargin.top` 아래에 선다. 조판은 이 여백을 표 점유에 이미

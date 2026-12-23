@@ -21,6 +21,8 @@
 //! - 어울림·자리차지 개체는 걸친 칸을 모두 비운다. 줄이 개체와 만나는지는 격자 높이가 아니라 줄 위끝부터
 //!   글자 높이까지로 본다. 자리차지 개체에 막힌 줄은 개체 뒤 첫 격자 줄로 내려간다(빈 줄도 그렇다).
 //! - 개체 옆 좁은 줄에서는 남은 칸에 본래 폭으로 다 들지 않는 라틴 낱말을 칸이 차는 자리에서 끊는다.
+//! - 표만 든 문단의 표는 위아래 바깥 여백까지의 높이를 줄 격자 줄 수로 올린 띠를 차지한다. 글자처럼 취급한
+//!   표는 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓이고, 자리 차지 표는 띠 위에 놓인 뒤 문단 줄이 한 줄을 더 쓴다.
 
 use crate::model::control::Control;
 use crate::model::paragraph::CellGrid;
@@ -536,7 +538,8 @@ pub(crate) fn place_line_runs(
 }
 
 /// 칸에 맞춰 짜는 본문 문단인가: 문단 모양이 줄 격자를 쓰고(문단 모양 bit 8) 칸에 놓을 수 있는
-/// 개체나 글을 비키게 하는 그림·도형만 든 글 문단이다. 표가 든 문단은 지금처럼 짠다.
+/// 개체나 글을 비키게 하는 그림·도형만 든 글 문단이다. 표가 든 문단은 칸에 짜지 않고, 표만 든 문단의
+/// 표 자리만 줄 격자에 맞춘다([`lone_table`]).
 pub(crate) fn paragraph_takes_grid(
     para: &crate::model::paragraph::Paragraph,
     para_shapes: &[crate::model::style::ParaShape],
@@ -607,6 +610,97 @@ fn takes_grid(
         })
 }
 
+/// 원고지 본문에서 표 하나만 든 빈 문단의 표와 그 잰 크기.
+pub(crate) struct LoneTable {
+    pub paragraph: usize,
+    pub control: usize,
+    /// 잰 표 높이(HWPUNIT, 바깥 여백 제외).
+    pub height: i32,
+    /// 표를 칸에 놓을 때 쓰는 첫 줄 들여쓰기(HWPUNIT). 왼쪽·양쪽 정렬이 아니면 0이다.
+    pub indent: i32,
+    /// 자리 차지 표 아래에 문단이 갖는 줄의 높이(HWPUNIT). 없으면 0이다.
+    pub tail: i32,
+}
+
+/// 원고지 본문에서 표 하나만 든 빈 문단이면 그 표의 차례. 글자처럼 취급한 표와 문단 위끝에 붙인
+/// 자리 차지 표만 본다(다른 배치는 한/글 규칙을 재지 않았다).
+pub(crate) fn lone_table(
+    para: &crate::model::paragraph::Paragraph,
+    para_shapes: &[crate::model::style::ParaShape],
+) -> Option<usize> {
+    use crate::model::shape::{TextWrap, VertRelTo};
+    let on_grid = para_shapes
+        .get(para.para_shape_id as usize)
+        .is_some_and(|shape| shape.attr1 & (1 << 8) != 0);
+    if !on_grid || !para.text.trim().is_empty() {
+        return None;
+    }
+    let mut objects = para.controls.iter().enumerate().filter(|(_, control)| {
+        !crate::renderer::composer::control_is_width_neutral_marker(control)
+    });
+    let (index, Control::Table(table)) = objects.next()? else {
+        return None;
+    };
+    if objects.next().is_some() {
+        return None;
+    }
+    let common = &table.common;
+    (common.treat_as_char
+        || (common.text_wrap == TextWrap::TopAndBottom
+            && common.vert_rel_to == VertRelTo::Para
+            && common.vertical_offset == 0))
+        .then_some(index)
+}
+
+/// 렌더 사본에서 [`lone_table`] 표가 차지하는 자리를 줄 격자에 맞춘다.
+///
+/// 한/글 12.30은 표와 위아래 바깥 여백의 높이를 줄 격자 줄 수로 올린 띠를 비운다. 글자처럼 취급한 표는
+/// 그 띠 가운데, 들인 칸 다음 칸 왼쪽에 놓는다. 자리 차지 표는 띠 위에 놓고 표가 걸린 문단의 줄이 그
+/// 아래 한 줄을 차지한다(2026-12-24 200자 B5에서 줄 수와 안팎 여백을 바꾼 표 10개의 인쇄 PDF와 한/글이
+/// 다시 저장한 줄). 띠에서 남는 높이와 칸까지의 거리는 표 바깥 여백에 담아 표 배치가 그대로 쓰게 한다.
+/// 쪽을 넘어 나뉘는 표도 전체 높이로 띠를 잡는다(조각마다의 띠는 재지 않았다).
+fn fit_table_rows(para: &mut crate::model::paragraph::Paragraph, fit: &LoneTable, grid: CellGrid) {
+    let Some(Control::Table(table)) = para.controls.get_mut(fit.control) else {
+        return;
+    };
+    let inline = table.common.treat_as_char;
+    let occupied = fit
+        .height
+        .saturating_add(i32::from(table.outer_margin_top))
+        .saturating_add(i32::from(table.outer_margin_bottom));
+    let slack = line_pitch(occupied, grid) - occupied;
+    let above = if inline { slack / 2 } else { 0 };
+    // 표 아래 문단 줄은 표 배치가 제 높이로 더하므로 줄 격자까지 모자란 만큼을 함께 담는다. 그 줄을
+    // 줄 격자 높이로 키우면 표 높이와 같아질 때 표 배치가 표의 줄로 읽는다.
+    let below = slack - above
+        + if !inline && fit.tail > 0 {
+            line_pitch(fit.tail, grid) - fit.tail
+        } else {
+            0
+        };
+    let left = if inline && fit.indent > 0 {
+        let (cells, _) = indent_cells(f64::from(fit.indent), f64::from(grid.cell));
+        cells as i32 * grid.cell - fit.indent
+    } else {
+        0
+    };
+    let grow = |margin: i16, by: i32| {
+        i16::try_from(i32::from(margin).saturating_add(by)).unwrap_or(i16::MAX)
+    };
+    table.outer_margin_top = grow(table.outer_margin_top, above);
+    table.outer_margin_bottom = grow(table.outer_margin_bottom, below);
+    table.outer_margin_left = grow(table.outer_margin_left, left);
+    table.common.margin.top = table.outer_margin_top;
+    table.common.margin.bottom = table.outer_margin_bottom;
+    table.common.margin.left = table.outer_margin_left;
+    if inline {
+        // 표가 든 줄은 띠가 이미 줄 격자를 채운다. 표를 넣기 전 빈 줄일 때 담아 둔 격자 나머지를 버린다.
+        for line in &mut para.line_segs {
+            line.line_spacing = 0;
+        }
+    }
+}
+
 /// 렌더 정규화본의 원고지 문단에 칸 격자를 붙이고 줄을 줄 격자 높이로 바꾼다.
 ///
 /// 저장 줄의 높이·기준선은 글자 크기(한/글도 그렇게 저장한다)라 렌더 사본에서만 줄 상자를 격자
@@ -616,6 +710,7 @@ pub(crate) fn project_section_rows(
     paragraphs: &mut [crate::model::paragraph::Paragraph],
     para_shapes: &[crate::model::style::ParaShape],
     grid: CellGrid,
+    tables: &[LoneTable],
 ) -> Vec<usize> {
     let mut changed = Vec::new();
     let mut next_y: Option<i32> = None;
@@ -623,6 +718,10 @@ pub(crate) fn project_section_rows(
     // 글을 비키게 하는 개체 뒤로는 문단 사이 틈도 한/글이 저장한 자리다.
     let mut beside_objects = false;
     for (index, para) in paragraphs.iter_mut().enumerate() {
+        if let Some(table) = tables.iter().find(|table| table.paragraph == index) {
+            fit_table_rows(para, table, grid);
+            changed.push(index);
+        }
         let Some(first) = para.line_segs.first().map(|line| line.vertical_pos) else {
             continue;
         };
