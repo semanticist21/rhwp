@@ -2817,6 +2817,16 @@ where
                     && fr.start_char_idx == fr.end_char_idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
+                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
+                    markpens.flush_with_storage(
+                        splitter.ir_pos(expected_utf16_pos),
+                        &mut splitter,
+                        &mut text_buf,
+                        para,
+                        &mut cursor,
+                        storage,
+                    )?;
                     let guide_units = emit_field_end_at_with_storage(
                         &mut splitter,
                         para,
@@ -2950,6 +2960,16 @@ where
                     && fr.end_char_idx == idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
+                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
+                    markpens.flush_with_storage(
+                        splitter.ir_pos(expected_utf16_pos),
+                        &mut splitter,
+                        &mut text_buf,
+                        para,
+                        &mut cursor,
+                        storage,
+                    )?;
                     let guide_units = emit_field_end_at_with_storage(
                         &mut splitter,
                         para,
@@ -3045,6 +3065,16 @@ where
                     &mut splitter.content,
                     &mut text_buf,
                     &para.tab_extended,
+                    &mut cursor,
+                    storage,
+                )?;
+                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
+                markpens.flush_with_storage(
+                    splitter.ir_pos(expected_utf16_pos),
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
                     &mut cursor,
                     storage,
                 )?;
@@ -3155,6 +3185,16 @@ where
                     &mut splitter.content,
                     &mut text_buf,
                     &para.tab_extended,
+                    &mut cursor,
+                    storage,
+                )?;
+                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
+                // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
+                markpens.flush_with_storage(
+                    splitter.ir_pos(expected_utf16_pos),
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
                     &mut cursor,
                     storage,
                 )?;

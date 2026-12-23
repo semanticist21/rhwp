@@ -3268,6 +3268,8 @@ pub struct FieldTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_cell_para: Option<usize>,
     pub value: String,
+    /// 양식 모드에서 편집 가능(속성 비트 0). 누름틀뿐 아니라 파일 이름 같은 코드도 이 값을 싣는다.
+    pub editable_in_form: bool,
 }
 
 /// 한컴 12.30은 결과 글 사이에서 Enter를 누르면 계산식 시작과 끝을 서로 다른 셀 문단에 둔다.
@@ -3378,6 +3380,7 @@ fn collect_field_targets(
                     .skip(range.start_char_idx)
                     .take(range.end_char_idx.saturating_sub(range.start_char_idx))
                     .collect(),
+                editable_in_form: field.is_editable_in_form(),
             });
         }
     }
@@ -3403,6 +3406,7 @@ fn collect_field_targets(
                     end: span.end,
                     end_cell_para: Some(span.last),
                     value: span.value(paragraphs),
+                    editable_in_form: field.is_editable_in_form(),
                 });
                 path.pop();
             }

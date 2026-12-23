@@ -1319,6 +1319,26 @@ fn every_engine_replacement_keeps_the_shared_beginning_and_end() {
         assert_eq!(lines(&core, &body())[0].iter().collect::<String>(), text);
     }
 
+    // 바꾼 글에 각주가 끼어 있어도 앞뒤 글은 제자리고, 거절하면 되살린 각주도 원래 각주다.
+    let mut core = body_with(&[whole]);
+    core.insert_footnote_native(0, 0, 3).unwrap();
+    let is_note = |c: &Control| matches!(c, Control::Footnote(_));
+    let note = |c: &DocumentCore| {
+        let controls = &c.document().sections[0].paragraphs[0].controls;
+        controls.iter().position(is_note)
+    };
+    let at = json!([{"section": 0, "para": 0, "control": note(&core).unwrap()}]).to_string();
+    let id = core.capture_positions_native(&at).unwrap();
+    assert_eq!(moved(&mut core, propose), kept([0, 1, 2, 3, 3, 4]), "각주");
+    assert_eq!(note(&core), None);
+    for change in [2, 1] {
+        core.decide_text_change(change, false).unwrap();
+        check(&core, "각주 되살리기");
+    }
+    let place = resolved(&mut core, id)[0].clone();
+    assert_eq!(place["state"], "kept", "{place}");
+    assert_eq!(place["control"].as_u64(), note(&core).map(|at| at as u64));
+
     // 떠 있는 개체가 걸린 글은 개체 앞뒤 슬롯을 지키는 다른 경로로 바꾼다.
     let mut core = body_with(&[whole]);
     core.create_shape_control_native(

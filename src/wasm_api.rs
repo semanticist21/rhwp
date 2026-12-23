@@ -1274,10 +1274,12 @@ impl HwpDocument {
         author: &str,
         date: &str,
         typing: Option<bool>,
+        start_after: Option<bool>,
+        end_after: Option<bool>,
     ) -> Result<(), JsValue> {
         let path = parse_cell_path_arg(path_json)?;
         self.core
-            .record_text_edit(
+            .record_text_edit_at(
                 section as usize,
                 para as usize,
                 &path,
@@ -1287,6 +1289,7 @@ impl HwpDocument {
                 author,
                 date,
                 typing.unwrap_or(false),
+                [start_after, end_after],
             )
             .map_err(JsValue::from)
     }

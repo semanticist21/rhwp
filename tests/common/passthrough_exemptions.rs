@@ -534,6 +534,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "변경 제안을 공통 변경 기록 함수에 맡긴다. 그 함수가 고친 구역의 패스스루를 무효화한다.",
     ),
     (
+        "commands/tracked_review.rs",
+        "record_text_edit",
+        Exempt::DelegatesTo("record_text_edit_at"),
+        "캐럿이 개체의 어느 쪽인지 모르는 호출을 같은 기록 함수에 넘긴다. 그 함수가 DocInfo와 고친 구역의 패스스루를 무효화한다.",
+    ),
+    (
         "queries/field_query.rs",
         "repair_bookmark_reference",
         Exempt::DelegatesTo("edit_text_at_path"),
