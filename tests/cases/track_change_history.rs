@@ -856,3 +856,177 @@ fn rejecting_a_reopened_deletion_brings_its_picture_back() {
         assert_eq!(state(&open(&core.export_hwp_native().unwrap())), original);
     }
 }
+
+/// 필드 값과 함께 지운 글은 저장하고 다시 연 뒤 거절해도 필드 안팎의 제자리로 돌아온다.
+#[test]
+fn rejecting_a_reopened_deletion_puts_the_value_back_into_its_field() {
+    let date = "2026-12-24T06:15:00Z";
+    let fields = |core: &DocumentCore| {
+        let para = &core.document().sections[0].paragraphs[0];
+        let ranges: Vec<_> = (para.field_ranges.iter())
+            .map(|field| (field.start_char_idx, field.end_char_idx))
+            .collect();
+        (para.text.clone(), ranges)
+    };
+    let mut wrong = Vec::new();
+    // 필드는 "값글"을 감싼다.
+    for (text, memo) in [("ab값글끝", false), ("ab값글", false), ("ab값글끝", true)] {
+        let length = text.chars().count();
+        for (from, to) in [
+            (0, length),
+            (1, length),
+            (2, length),
+            (2, 4),
+            (3, length),
+            (0, 4),
+        ] {
+            for typed in ["", "접수"] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.insert_text_native(0, 0, 0, &text.replace("값글", ""))
+                    .unwrap();
+                if memo {
+                    core.insert_text_native(0, 0, 2, "값글").unwrap();
+                    core.insert_memo_at(0, 0, 2, 4, "저자", "메모").unwrap();
+                } else {
+                    let field = core
+                        .insert_click_here_field_at(0, 0, 2, "안내", "", "이름", true)
+                        .unwrap();
+                    let field: serde_json::Value = serde_json::from_str(&field).unwrap();
+                    core.set_field_value_by_id(field["fieldId"].as_u64().unwrap() as u32, "값글")
+                        .unwrap();
+                }
+                let original = fields(&core);
+                let case = format!("{text} 메모 {memo} {from}..{to} {typed:?}");
+                // 앱처럼 필드에 걸친 범위는 필드 경계에서 나누어 뒤부터 지운다.
+                let mut edges = vec![from, 2, 4, to];
+                edges.retain(|edge| (from..=to).contains(edge));
+                edges.dedup();
+                for piece in edges.windows(2).rev() {
+                    let typed = if piece[0] == from { typed } else { "" };
+                    core.record_text_edit(0, 0, &[], piece[0], piece[1], typed, "김", date, true)
+                        .unwrap();
+                }
+                let shown = fields(&core);
+                for (name, bytes) in [
+                    ("HWP", core.export_hwp_native().unwrap()),
+                    ("HWPX", core.export_hwpx_native().unwrap()),
+                ] {
+                    let opened = open(&bytes);
+                    if fields(&opened) != shown {
+                        wrong.push(format!("{case} {name}: 연 뒤 {:?}", fields(&opened)));
+                    }
+                    // 앞 기록부터, 또는 뒤 기록부터 거절한다.
+                    for (order, mut core) in [("앞", opened), ("뒤", open(&bytes))] {
+                        loop {
+                            let last =
+                                track_change::change_records(&core.document().doc_info).count();
+                            if last == 0 {
+                                break;
+                            }
+                            let id = if order == "앞" { 1 } else { last as u32 };
+                            core.decide_text_change(id, false).unwrap();
+                        }
+                        if fields(&core) != original {
+                            wrong.push(format!(
+                                "{case} {name} {order}: {:?} != {original:?}",
+                                fields(&core)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 고른 글 끝의 각주는 메모가 거기서 시작하거나 끝나도 함께 지워진다. 거절하면 메모와 각주가 모두 돌아온다.
+#[test]
+fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
+    for (memo, at, from, to, sides, left) in [
+        ((3, 5), 3, 1, 3, [Some(false), Some(true)], "가라마바"),
+        ((3, 5), 5, 5, 6, [Some(false), Some(true)], "가나다라마"),
+        ((1, 3), 3, 3, 5, [Some(false), Some(true)], "가나다바"),
+        ((1, 3), 1, 0, 1, [Some(false), Some(true)], "나다라마바"),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다라마바").unwrap();
+        core.insert_memo_at(0, 0, memo.0, memo.1, "저자", "메모")
+            .unwrap();
+        core.insert_footnote_native(0, 0, at).unwrap();
+        let date = "2026-12-24T06:15:00Z";
+        core.record_text_edit_at(0, 0, &[], from, to, "", "박", date, true, sides)
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            let count = |core: &DocumentCore, what: &str| {
+                (core.document().sections[0].paragraphs[0].controls.iter())
+                    .filter(|control| format!("{control:?}").starts_with(what))
+                    .count()
+            };
+            let case = format!("{memo:?} {at} {from}..{to}");
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                left,
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (0, 1),
+                "{case}"
+            );
+            while track_change::change_records(&core.document().doc_info).count() > 0 {
+                core.decide_text_change(1, false).unwrap();
+            }
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                "가나다라마바",
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (1, 1),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// 덧말이나 글자 겹침으로 끝나는 문단도 기록하며 이을 수 있다.
+#[test]
+fn a_paragraph_that_ends_in_ruby_can_be_joined_while_recording() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가").unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.insert_text_native(0, 1, 0, "나").unwrap();
+    core.insert_ruby_native(0, 0, 1, r#"{"mainText":"본말","rubyText":"덧"}"#)
+        .unwrap();
+    core.record_boundary_before_merge(0, 0, &[], 1, "박", "2026-12-24T06:15:00Z")
+        .unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        for (accept, want) in [(true, vec!["가나"]), (false, vec!["가", "나"])] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            core.decide_text_change(1, accept).unwrap();
+            let paragraphs = &core.document().sections[0].paragraphs;
+            assert_eq!(
+                paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                want
+            );
+            assert!((paragraphs[0].controls.iter())
+                .any(|c| matches!(c, rhwp::model::control::Control::Ruby(_))));
+        }
+    }
+}
