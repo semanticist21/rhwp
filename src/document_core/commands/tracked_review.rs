@@ -3,7 +3,6 @@ mod boundaries;
 mod format;
 mod overlap;
 
-use crate::document_core::helpers::text_to_logical_offset;
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
