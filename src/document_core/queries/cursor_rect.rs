@@ -1039,12 +1039,21 @@ impl DocumentCore {
                         height: line_metrics.1,
                     },
                 );
-                stops.entry(pos + 1).or_insert(CursorHit {
+                // 도형만 든 줄은 글 자리를 높이 0으로 접어 그 빈 글 조각이 개체 위끝에 남는다.
+                // 개체 뒤 자리가 그 조각을 따르면 캐럿이 줄 위로 뜨므로 개체 앞과 같은 높이에 둔다.
+                let (top, bottom) =
+                    host_line.map_or((y, y + h), |(line_y, line_h, _)| (line_y, line_y + line_h));
+                let after = stops.entry(pos + 1).or_insert(CursorHit {
                     page_index,
                     x: x + w,
                     y: line_metrics.0,
                     height: line_metrics.1,
                 });
+                let after_mid = after.y + after.height / 2.0;
+                if after_mid < top || after_mid > bottom {
+                    after.y = line_metrics.0;
+                    after.height = line_metrics.1;
+                }
             }
             inline_controls.sort_by_key(|&(ci, raw_pos, pos, _, _)| (raw_pos, pos, ci));
 

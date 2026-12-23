@@ -205,3 +205,21 @@ fn inline_object_line_follows_its_caption_lines() {
         );
     }
 }
+
+#[test]
+fn caret_after_a_lone_inline_shape_stays_on_its_line() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.create_shape_control(
+        &json!({"sectionIdx":0,"paraIdx":0,"charOffset":0,"shapeType":"rectangle",
+            "width":9000,"height":6000,"treatAsChar":true})
+        .to_string(),
+    )
+    .unwrap();
+    let caret = |offset| parse(doc.get_cursor_rect_native(0, 0, offset).unwrap());
+    let (before, after) = (caret(0), caret(1));
+    // 도형 오른쪽 끝에서, 도형 앞 캐럿과 같은 높이에 선다.
+    assert_eq!(after["y"], before["y"]);
+    assert_eq!(after["height"], before["height"]);
+    assert!(after["x"].as_f64().unwrap() > before["x"].as_f64().unwrap() + 100.0);
+}
