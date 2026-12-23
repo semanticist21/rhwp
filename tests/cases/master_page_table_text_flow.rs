@@ -4,6 +4,7 @@
 //! - 줄 높이가 표의 바깥 여백 상자와 겹치는 첫 줄부터 표 아래로 내려간다. 맞닿은 줄과 줄간격은 겹친 것이 아니다.
 //! - 표만 든 문단도 제 빈 줄을 차지한다. 문단 기준 표는 그 문단의 위끝에 매달리고, 혼자면 제 빈 줄은 밀지 않는다.
 //! - 문단 위 간격은 표가 민 거리에 묻힌다.
+//! - 문단 기준 도형·그림은 문단 위끝에서 재고, 글 앞·글 뒤만 제 문단의 표가 민 첫 줄에서 잰다.
 //!
 //! 입력은 합성 바탕쪽과, 개인정보가 없는 합성 문서를 한컴이 저장한 `master_table_text_flow/`다.
 #![cfg(not(target_arch = "wasm32"))]
@@ -17,6 +18,9 @@ const MASTER: u8 = MASTER_PAGE_APPLY_BASE;
 const TOLERANCE_HU: f64 = 12.0;
 
 const COLUMNS: &str = r#"<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="2" sameSz="1" sameGap="2268"/></hp:ctrl>"#;
+
+/// 검은 점 하나.
+const PNG: &[u8] = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00:~\x9bU\x00\x00\x00\x0aIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82";
 
 fn text(count: usize) -> String {
     format!("<hp:t>{}</hp:t>", "가".repeat(count))
@@ -45,8 +49,30 @@ fn table(vertical: &str, horizontal: &str, offset: i32, height: i32, width: i32)
     )
 }
 
-/// 문단 기준으로 놓은 글 앞 사각형. 줄도 표도 밀지 않지만 문단에 든 띄운 개체로 센다.
-const RECT: &str = r##"<hp:rect id="2" zOrder="1" numberingType="PICTURE" textWrap="IN_FRONT_OF_TEXT" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="2" ratio="0"><hp:offset x="0" y="0"/><hp:orgSz width="15000" height="2000"/><hp:curSz width="15000" height="2000"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="7500" centerY="1000" rotateimage="0"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="15000" y="0"/><hc:pt2 x="15000" y="2000"/><hc:pt3 x="0" y="2000"/><hp:sz width="15000" widthRelTo="ABSOLUTE" height="2000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="3000" horzOffset="20000"/><hp:outMargin left="0" right="0" top="0" bottom="0"/></hp:rect>"##;
+/// 도형·그림이 함께 쓰는 크기 15000×2000과 문단 기준 자리.
+fn object_place(offset: i32) -> String {
+    format!(
+        r#"<hp:sz width="15000" widthRelTo="ABSOLUTE" height="2000" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="0" allowOverlap="1" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="{offset}" horzOffset="20000"/><hp:outMargin left="0" right="0" top="0" bottom="0"/>"#
+    )
+}
+
+const OBJECT_SIZE: &str = r#"<hp:offset x="0" y="0"/><hp:orgSz width="15000" height="2000"/><hp:curSz width="15000" height="2000"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="7500" centerY="1000" rotateimage="0"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo>"#;
+
+/// 문단 기준으로 놓은 사각형.
+fn rect(wrap: &str, offset: i32) -> String {
+    format!(
+        r##"<hp:rect id="2" zOrder="1" numberingType="PICTURE" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="2" ratio="0">{OBJECT_SIZE}<hp:lineShape color="#000000" width="33" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" headfill="1" tailfill="1" headSz="MEDIUM_MEDIUM" tailSz="MEDIUM_MEDIUM" outlineStyle="NORMAL" alpha="0"/><hc:pt0 x="0" y="0"/><hc:pt1 x="15000" y="0"/><hc:pt2 x="15000" y="2000"/><hc:pt3 x="0" y="2000"/>{}</hp:rect>"##,
+        object_place(offset)
+    )
+}
+
+/// 문단 기준으로 놓은 그림. 그림 자료는 [`master_doc`]이 넣는다.
+fn picture(wrap: &str, offset: i32) -> String {
+    format!(
+        r#"<hp:pic id="3" zOrder="1" numberingType="PICTURE" textWrap="{wrap}" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="3" reverse="0">{OBJECT_SIZE}<hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="15000" y="0"/><hc:pt2 x="15000" y="2000"/><hc:pt3 x="0" y="2000"/></hp:imgRect><hp:imgClip left="0" right="15000" top="0" bottom="2000"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="15000" dimheight="2000"/><hc:img binaryItemIDRef="image1" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:effects/>{}</hp:pic>"#,
+        object_place(offset)
+    )
+}
 
 fn page_table(offset: i32, height: i32) -> String {
     table("PAGE", "PAGE", offset, height, 41954)
@@ -77,6 +103,14 @@ fn master_doc(contents: &[String]) -> HwpDocument {
             let paragraphs: String = contents.iter().map(|c| paragraph(c)).collect();
             data = format!("{}{paragraphs}{}", &xml[..start], &xml[end..]).into_bytes();
             replaced = true;
+        } else if name == "Contents/content.hpf" {
+            data = String::from_utf8(data)
+                .unwrap()
+                .replace(
+                    "</opf:manifest>",
+                    r#"<opf:item id="image1" href="BinData/image1.png" media-type="image/png" isEmbeded="1"/></opf:manifest>"#,
+                )
+                .into_bytes();
         }
         let options =
             zip::write::SimpleFileOptions::default().compression_method(entry.compression());
@@ -84,6 +118,12 @@ fn master_doc(contents: &[String]) -> HwpDocument {
         out.write_all(&data).unwrap();
     }
     assert!(replaced, "바탕쪽 파일이 있어야 한다");
+    out.start_file(
+        "BinData/image1.png",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    out.write_all(PNG).unwrap();
     HwpDocument::from_bytes(&out.finish().unwrap().into_inner()).unwrap()
 }
 
@@ -132,19 +172,50 @@ fn line_starts(core: &DocumentCore) -> Vec<Vec<(f64, usize)>> {
         .collect()
 }
 
-/// 바탕쪽 글 영역 위끝에서 잰 표 위끝(HWPUNIT). 그린 차례다.
-fn table_tops(core: &DocumentCore) -> Vec<f64> {
-    fn walk(node: &RenderNode, out: &mut Vec<f64>) {
-        if matches!(node.node_type, RenderNodeType::Table(_)) {
+/// 바탕쪽 글 영역 위끝에서 잰 노드 위끝(HWPUNIT). 그린 차례다.
+fn node_tops(core: &DocumentCore, matches: fn(&RenderNode) -> bool) -> Vec<f64> {
+    fn walk(node: &RenderNode, matches: fn(&RenderNode) -> bool, out: &mut Vec<f64>) {
+        if matches(node) {
             out.push(node.bbox.y * 75.0);
         }
-        node.children.iter().for_each(|child| walk(child, out));
+        node.children
+            .iter()
+            .for_each(|child| walk(child, matches, out));
     }
     let page = &core.document().sections[0].section_def.page_def;
     let top = f64::from(page.margin_top + page.margin_header);
     let mut found = Vec::new();
-    walk(&core.build_page_render_tree(0).unwrap().root, &mut found);
+    walk(
+        &core.build_page_render_tree(0).unwrap().root,
+        matches,
+        &mut found,
+    );
     found.iter().map(|y| y - top).collect()
+}
+
+fn table_tops(core: &DocumentCore) -> Vec<f64> {
+    node_tops(core, |node| {
+        matches!(node.node_type, RenderNodeType::Table(_))
+    })
+}
+
+/// [`rect`]와 [`picture`]의 위끝을 위에서부터 견준다.
+fn assert_objects(name: &str, core: &DocumentCore, expected: &[i32]) {
+    let mut tops = node_tops(core, |node| {
+        matches!(
+            node.node_type,
+            RenderNodeType::Rectangle(_) | RenderNodeType::Image(_)
+        ) && (node.bbox.height * 75.0 - 2000.0).abs() < 50.0
+    });
+    tops.sort_by(f64::total_cmp);
+    assert!(
+        tops.len() == expected.len()
+            && tops
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - f64::from(*b)).abs() <= TOLERANCE_HU),
+        "{name} 도형\n  엔진 {tops:?}\n  한컴 {expected:?}"
+    );
 }
 
 fn assert_lines(name: &str, core: &DocumentCore, expected: &[&[i32]]) {
@@ -356,7 +427,11 @@ fn master_paragraph_anchored_tables_stack_below_earlier_tables_like_hancom() {
         ),
         (
             "문단 기준과 글 앞 도형",
-            vec![before(), format!("{}{RECT}", para_table(0, 4000)), after()],
+            vec![
+                before(),
+                format!("{}{}", para_table(0, 4000), rect("IN_FRONT_OF_TEXT", 3000)),
+                after(),
+            ],
             vec![&[0, 1600, 3200], &[9366], &[10966, 12566]],
             &[5083],
         ),
@@ -364,7 +439,11 @@ fn master_paragraph_anchored_tables_stack_below_earlier_tables_like_hancom() {
             "걸리는 쪽 기준과 글 앞 도형",
             vec![
                 before(),
-                format!("{}{RECT}", page_table(5000, 4000)),
+                format!(
+                    "{}{}",
+                    page_table(5000, 4000),
+                    rect("IN_FRONT_OF_TEXT", 3000)
+                ),
                 after(),
             ],
             vec![&[0, 1600, 3200], &[9566], &[11166, 12766]],
@@ -491,6 +570,144 @@ fn master_paragraph_anchored_tables_stack_below_earlier_tables_like_hancom() {
             );
         });
     }
+}
+
+/// 문단 기준 표와 한 문단에 든 문단 기준 도형·그림. 기대값은 한컴 12.30(Mac) PDF에서 읽은 자리다(2026-12-24).
+/// - 글 앞·글 뒤는 표가 민 첫 줄에서, 나머지 감싸기는 문단 위끝에서 잰다.
+/// - 문단에 든 차례와 글이 있는지는 상관없다. 표는 늘 문단 위끝에 매달린다.
+#[test]
+fn master_shapes_beside_a_paragraph_table_hang_like_hancom() {
+    let narrow = || table("PARA", "PAGE", 0, 4000, 15000);
+    let front = |offset: i32| rect("IN_FRONT_OF_TEXT", offset);
+    let mut cases: Vec<(String, String, Vec<&[i32]>, i32)> = vec![
+        (
+            "도형 먼저".into(),
+            format!("{}{}", front(3000), para_table(0, 4000)),
+            vec![&[9366], &[10966, 12566]],
+            12376,
+        ),
+        (
+            "표 둘".into(),
+            format!(
+                "{}{}{}",
+                para_table(0, 4000),
+                para_table(0, 6000),
+                front(3000)
+            ),
+            vec![&[15932], &[17532, 19132]],
+            18940,
+        ),
+        (
+            "글이 있음".into(),
+            format!("{}{}{}", para_table(0, 4000), front(3000), text(60)),
+            vec![&[9366, 10966], &[12566, 14166]],
+            12376,
+        ),
+        (
+            "표 둘과 글".into(),
+            format!(
+                "{}{}{}{}",
+                para_table(0, 4000),
+                para_table(0, 6000),
+                front(3000),
+                text(60)
+            ),
+            vec![&[15932, 17532], &[19132, 20732]],
+            18940,
+        ),
+        (
+            "쪽 기준 표".into(),
+            format!("{}{}", page_table(5000, 4000), front(3000)),
+            vec![&[9566], &[11166, 12766]],
+            12568,
+        ),
+        (
+            "글만 있음".into(),
+            format!("{}{}", front(3000), text(60)),
+            vec![&[4800, 6400], &[8000, 9600]],
+            7804,
+        ),
+        (
+            "글 앞 그림".into(),
+            format!(
+                "{}{}",
+                para_table(0, 4000),
+                picture("IN_FRONT_OF_TEXT", 3000)
+            ),
+            vec![&[9366], &[10966, 12566]],
+            12376,
+        ),
+        (
+            "어울림 그림".into(),
+            format!("{}{}", narrow(), picture("SQUARE", 3000)),
+            vec![&[9366], &[10966, 12566]],
+            7804,
+        ),
+    ];
+    for (wrap, near, far) in [
+        ("IN_FRONT_OF_TEXT", 12376, 29368),
+        ("BEHIND_TEXT", 12376, 29368),
+        ("SQUARE", 7804, 24808),
+        ("TIGHT", 7804, 24808),
+        ("THROUGH", 7804, 24808),
+    ] {
+        for (offset, top) in [(3000, near), (20000, far)] {
+            cases.push((
+                format!("{wrap} {offset}"),
+                format!("{}{}", narrow(), rect(wrap, offset)),
+                vec![&[9366], &[10966, 12566]],
+                top,
+            ));
+        }
+    }
+    for (name, host, rest, top) in cases {
+        let doc = master_doc(&[text(120), host, text(60)]);
+        each_form(&doc, |format, core| {
+            let name = format!("{name} ({format})");
+            let mut lines: Vec<&[i32]> = vec![&[0, 1600, 3200]];
+            lines.extend(&rest);
+            assert_lines(&name, core, &lines);
+            assert_objects(&name, core, &[top]);
+            for table in table_tops(core) {
+                assert!(
+                    [5083.0, 9649.0, 5283.0]
+                        .iter()
+                        .any(|want| (table - want).abs() <= TOLERANCE_HU),
+                    "{name} 표 {table}"
+                );
+            }
+        });
+    }
+    // 문단 위 간격은 문단 위끝에 들지 않고, 단이 둘이면 그 단의 줄에서 잰다.
+    let mut spaced = master_doc(&[
+        text(120),
+        format!("{}{}", para_table(0, 4000), front(3000)),
+        text(60),
+    ]);
+    let core: &mut DocumentCore = &mut spaced;
+    core.apply_para_format_in_hf_native(
+        0,
+        false,
+        MASTER,
+        1,
+        r#"{"spacingBefore":1400,"spacingAfter":600}"#,
+    )
+    .unwrap();
+    each_form(&spaced, |format, core| {
+        let lines: [&[i32]; 3] = [&[0, 1600, 3200], &[9366], &[11266, 12866]];
+        assert_lines(&format!("문단 간격 ({format})"), core, &lines);
+        assert_objects(&format!("문단 간격 ({format})"), core, &[11668]);
+    });
+    let columns = master_doc(&[
+        format!("{COLUMNS}{}", text(80)),
+        format!("{}{}", narrow(), front(3000)),
+        text(40),
+    ]);
+    each_form(&columns, |format, core| {
+        let lines: [&[i32]; 3] = [&[0, 1600, 3200, 4800], &[10966], &[12566, 14166]];
+        assert_lines(&format!("두 단 ({format})"), core, &lines);
+        assert_objects(&format!("두 단 ({format})"), core, &[13972]);
+    });
 }
 
 /// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
