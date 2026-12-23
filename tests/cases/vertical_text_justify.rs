@@ -271,3 +271,122 @@ fn the_underline_runs_through_the_widened_gaps() {
         }
     }
 }
+
+/// 쪽에 세운 글자마다 (글자 번호, 왼쪽, 위, 폭, 높이) px. 열마다 묶는다.
+fn glyph_columns(doc: &HwpDocument) -> Vec<Vec<(usize, f64, f64, f64, f64)>> {
+    fn walk(node: &RenderNode, out: &mut Vec<Vec<(usize, f64, f64, f64, f64)>>) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            if let (true, Some(start)) = (run.is_vertical && !run.text.is_empty(), run.char_start) {
+                let b = &node.bbox;
+                let glyph = (start, b.x, b.y, b.width, b.height);
+                match out
+                    .last_mut()
+                    .filter(|column| (column[0].1 - b.x).abs() < 0.5)
+                {
+                    Some(column) => column.push(glyph),
+                    None => out.push(vec![glyph]),
+                }
+            }
+        }
+        node.children.iter().for_each(|child| walk(child, out));
+    }
+    let mut out = Vec::new();
+    walk(&doc.build_page_render_tree(0).unwrap().root, &mut out);
+    out
+}
+
+/// 본문에 만든 표나 글상자의 (문단, 컨트롤) 번호.
+fn container(doc: &HwpDocument) -> (u32, u32) {
+    let paragraphs = &doc.document().sections[0].paragraphs;
+    let found = paragraphs.iter().enumerate().find_map(|(para, p)| {
+        let control = p.controls.iter().position(|control| {
+            matches!(
+                control,
+                rhwp::model::control::Control::Table(_) | rhwp::model::control::Control::Shape(_)
+            )
+        })?;
+        Some((para as u32, control as u32))
+    });
+    found.expect("표나 글상자")
+}
+
+/// 벌린 글자 사이도 끊기지 않게 고른 열마다 한 상자를 준다.
+#[test]
+fn a_selection_covers_each_column_with_one_box() {
+    for cell in [false, true] {
+        for text in [TEXT, WORD, "가나AB 다라 1마 바사아자차카타"] {
+            let (_, doc) = columns(cell, text, "justify", false);
+            let (para, control) = container(&doc);
+            let end = text.chars().count() as u32;
+            let rects: serde_json::Value = serde_json::from_str(
+                &doc.get_selection_rects_in_cell(0, para, control, 0, 0, 0, 0, end)
+                    .unwrap(),
+            )
+            .unwrap();
+            let rects = rects.as_array().unwrap();
+            let glyphs = glyph_columns(&doc);
+            assert_eq!(rects.len(), glyphs.len(), "칸 {cell}: {rects:?}");
+            for (rect, column) in rects.iter().zip(&glyphs) {
+                let at = |key: &str| rect[key].as_f64().unwrap();
+                let (first, last) = (column[0], column[column.len() - 1]);
+                assert!((at("x") - first.1).abs() < 0.2, "칸 {cell}: {rect}");
+                assert!((at("y") - first.2).abs() < 0.2, "칸 {cell}: {rect}");
+                let bottom = at("y") + at("height");
+                assert!(
+                    (bottom - last.2 - last.4).abs() < 0.3,
+                    "칸 {cell}: {rect} 끝 {last:?}"
+                );
+            }
+        }
+    }
+}
+
+/// 벌린 글자 사이를 누르면 누른 열의 두 글자 사이로 간다.
+fn assert_gap_clicks(doc: &HwpDocument, columns: &[Vec<(usize, f64, f64, f64, f64)>], label: &str) {
+    let mut gaps = 0;
+    for column in columns {
+        for pair in column.windows(2) {
+            let (above, below) = (pair[0], pair[1]);
+            let gap = below.2 - above.2 - above.4;
+            if gap < 0.5 {
+                continue;
+            }
+            gaps += 1;
+            for share in [0.2, 0.8] {
+                let (x, y) = (above.1 + above.3 / 2.0, above.2 + above.4 + gap * share);
+                let hit: serde_json::Value =
+                    serde_json::from_str(&doc.hit_test_native(0, x, y).unwrap()).unwrap();
+                assert_eq!(
+                    hit["charOffset"].as_u64(),
+                    Some(below.0 as u64),
+                    "{label} ({x:.1}, {y:.1}) {above:?} {below:?}: {hit}"
+                );
+            }
+        }
+    }
+    assert!(gaps >= 6, "{label}: 벌어진 글자 사이 {gaps}곳");
+}
+
+#[test]
+fn a_click_between_spread_letters_stays_in_its_column() {
+    for cell in [false, true] {
+        for (text, alignment) in [(WORD, "justify"), (TEXT, "distribute")] {
+            let (_, doc) = columns(cell, text, alignment, false);
+            // 칸·상자 안에 다 드는 앞 세 열을 누른다.
+            let glyphs = glyph_columns(&doc);
+            let shown = &glyphs[..glyphs.len().min(if cell { 2 } else { 3 })];
+            assert_gap_clicks(&doc, shown, &format!("칸 {cell} {alignment}"));
+        }
+    }
+    let bytes = std::fs::read("tests/fixtures/vertical_section/lie.hwpx").unwrap();
+    let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+    let spacing = r#"{"spacings":[50,50,50,50,50,50,50]}"#;
+    doc.apply_char_format_native(0, 0, 0, 10, spacing).unwrap();
+    // 세로 본문의 글자 칸은 자간까지 품어 서로 닿으므로 누를 틈이 없다.
+    let first = &glyph_columns(&doc)[0];
+    assert!(first.len() > 5);
+    for pair in first.windows(2) {
+        let gap = pair[1].2 - pair[0].2 - pair[0].4;
+        assert!(gap.abs() < 0.5, "세로 본문 {pair:?}");
+    }
+}

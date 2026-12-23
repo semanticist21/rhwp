@@ -103,6 +103,58 @@ fn caret_in(glyphs: &[Glyph], para: usize, offset: usize) -> Option<VerticalCare
         })
 }
 
+/// 고른 글자 칸을 열마다 한 상자로 잇는다. 정렬과 자간이 벌린 글자 사이도 칠해진다. 빈칸과 눕힌 영문은 칸 폭이
+/// 달라, 같은 쪽에서 좁은 쪽의 가운데가 다른 쪽 안에 들면 한 열로 보고 둘을 다 덮는다.
+pub(crate) fn join_columns(rects: Vec<NativeSelectionRect>) -> Vec<NativeSelectionRect> {
+    let mut joined: Vec<NativeSelectionRect> = Vec::new();
+    for rect in rects {
+        let next = rect.bounds;
+        match joined.last_mut().filter(|last| {
+            let b = &last.bounds;
+            let (narrow, wide) = if b.width < next.width {
+                (b, &next)
+            } else {
+                (&next, b)
+            };
+            let center = narrow.x + narrow.width / 2.0;
+            last.page == rect.page && center > wide.x && center < wide.x + wide.width
+        }) {
+            Some(last) => {
+                let b = &mut last.bounds;
+                let right = (b.x + b.width).max(next.x + next.width);
+                let bottom = (b.y + b.height).max(next.y + next.height);
+                b.x = b.x.min(next.x);
+                b.y = b.y.min(next.y);
+                b.width = right - b.x;
+                b.height = bottom - b.y;
+            }
+            None => joined.push(rect),
+        }
+    }
+    joined
+}
+
+/// 누른 자리에 가장 가까운 열의 가장 가까운 글자 칸 번호와, 그 칸의 아래 반(뒤 자리)인지. 글자 사이가
+/// 벌어져 있어도 누른 열을 벗어나지 않는다. `boxes`는 (왼쪽, 위, 폭, 높이)다.
+pub(crate) fn nearest_in_column(
+    boxes: &[(f64, f64, f64, f64)],
+    x: f64,
+    y: f64,
+) -> Option<(usize, bool)> {
+    let center = |b: &(f64, f64, f64, f64)| b.0 + b.2 / 2.0;
+    let column = boxes
+        .iter()
+        .map(center)
+        .min_by(|a, b| (x - a).abs().total_cmp(&(x - b).abs()))?;
+    let away = |b: &(f64, f64, f64, f64)| (b.1 - y).max(y - b.1 - b.3).max(0.0);
+    let (index, b) = boxes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| (center(b) - column).abs() < 0.5)
+        .min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b)))?;
+    Some((index, y > b.1 + b.3 / 2.0))
+}
+
 impl DocumentCore {
     /// 본문이 세로쓰기인 구역인지(쪽 > 글자 방향 설정).
     pub(crate) fn body_is_vertical(&self, sec: usize) -> bool {
@@ -223,7 +275,16 @@ impl DocumentCore {
         (end_para, end_offset): (usize, usize),
         mark: f64,
     ) -> Result<Vec<NativeSelectionRect>, HwpError> {
-        let mut rects: Vec<(u32, f64, f64, f64, f64)> = Vec::new();
+        let rect = |page, x, y, width, height| NativeSelectionRect {
+            page,
+            bounds: NativeInteractionBounds {
+                x,
+                y,
+                width,
+                height,
+            },
+        };
+        let mut rects: Vec<NativeSelectionRect> = Vec::new();
         for para in start_para..=end_para {
             let from = if para == start_para { start_offset } else { 0 };
             let to = if para == end_para {
@@ -233,47 +294,29 @@ impl DocumentCore {
             };
             let glyphs = self.vertical_glyphs(sec, para);
             let first_of_para = rects.len();
-            for g in glyphs
-                .iter()
-                .filter(|g| !g.empty && g.offset >= from && g.offset < to)
-            {
-                match rects.last_mut() {
-                    // 열이 다르면(같은 쪽 다른 x) 새 상자다. 다른 문단의 열이 같은 x일 수는 없다.
-                    Some(r) if r.0 == g.page && (r.1 - g.x).abs() < 0.5 => {
-                        let bottom = (r.2 + r.4).max(g.y + g.h);
-                        r.2 = r.2.min(g.y);
-                        r.4 = bottom - r.2;
-                    }
-                    _ => rects.push((g.page, g.x, g.y, g.w, g.h)),
-                }
-            }
+            rects.extend(
+                glyphs
+                    .iter()
+                    .filter(|g| !g.empty && g.offset >= from && g.offset < to)
+                    .map(|g| rect(g.page, g.x, g.y, g.w, g.h)),
+            );
             if para < end_para {
                 if rects.len() > first_of_para {
                     if let Some(r) = rects.last_mut() {
-                        r.4 += mark;
+                        r.bounds.height += mark;
                     }
                 } else if let Some(c) = caret_in(
                     &glyphs,
                     para,
                     navigable_text_len(self.get_render_paragraph_ref(sec, para)?),
                 ) {
-                    rects.push((c.page, c.x, c.y, c.w, mark));
+                    rects.push(rect(c.page, c.x, c.y, c.w, mark));
                 }
             }
         }
-        Ok(rects
-            .into_iter()
-            .filter(|r| r.4 > 0.01)
-            .map(|(page, x, y, width, height)| NativeSelectionRect {
-                page,
-                bounds: NativeInteractionBounds {
-                    x,
-                    y,
-                    width,
-                    height,
-                },
-            })
-            .collect())
+        let mut joined = join_columns(rects);
+        joined.retain(|r| r.bounds.height > 0.01);
+        Ok(joined)
     }
 
     /// 세로 본문 쪽을 누른 자리. 글자 위가 아니면(열 끝 아래·열 사이) 누른 x에 가장 가까운 열의,
@@ -286,31 +329,10 @@ impl DocumentCore {
         y: f64,
     ) -> Option<String> {
         let glyphs = self.vertical_glyphs_on_page(sec, page);
-        let column = glyphs
-            .iter()
-            .min_by(|a, b| {
-                let d = |g: &Glyph| (x - (g.x + g.w / 2.0)).abs();
-                d(a).total_cmp(&d(b))
-            })?
-            .x;
-        let in_column: Vec<&Glyph> = glyphs
-            .iter()
-            .filter(|g| (g.x - column).abs() < 0.5)
-            .collect();
-        let g = in_column.iter().min_by(|a, b| {
-            let d = |g: &Glyph| {
-                if y < g.y {
-                    g.y - y
-                } else if y > g.y + g.h {
-                    y - g.y - g.h
-                } else {
-                    0.0
-                }
-            };
-            d(a).total_cmp(&d(b))
-        })?;
-        let after = !g.empty && y > g.y + g.h / 2.0;
-        let offset = g.offset + usize::from(after);
+        let boxes: Vec<_> = glyphs.iter().map(|g| (g.x, g.y, g.w, g.h)).collect();
+        let (index, after) = nearest_in_column(&boxes, x, y)?;
+        let g = &glyphs[index];
+        let offset = g.offset + usize::from(after && !g.empty);
         let caret = caret_in(&glyphs, g.para, offset)?;
         Some(format!(
             "{{\"sectionIndex\":{},\"paragraphIndex\":{},\"charOffset\":{},\"cursorRect\":{}}}",
