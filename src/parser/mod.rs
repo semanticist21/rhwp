@@ -569,8 +569,7 @@ fn parse_hwp_with_cfb(
 
     // 3. DocInfo 파싱 (비밀번호 암호 문서: raw 읽기 → 복호화)
     //
-    // EncryptVersion 4(한글 7.0 이후)만 지원한다. 구버전 1~3을 같은 알고리즘으로
-    // 해석하면 WrongPassword로 오진하므로 FileHeader 단계에서 명시적으로 거부한다.
+    // 0~2는 한글 7.0 전의 DES, 4는 그 뒤의 AES이다. 다른 번호는 FileHeader 단계에서 거부한다.
     let raw = cfb
         .read_stream_raw_limited("/DocInfo", decompression_budget.raw_stream_limit())
         .map_err(ParseError::CfbError)?;
@@ -1913,7 +1912,7 @@ pub fn parse_document(data: &[u8]) -> Result<Document, ParseError> {
 /// 포맷 자동 감지 후 비밀번호와 함께 공통 IR만 반환한다.
 ///
 /// 비암호 문서와 다른 지원 포맷에서는 비밀번호를 무시한다. 암호화된 HWP5의
-/// EncryptVersion이 4가 아니면 `UnsupportedScheme`을 반환하며, HWP3는 압축
+/// EncryptVersion이 0~2나 4가 아니면 `UnsupportedScheme`을 반환하며, HWP3는 압축
 /// 암호 본문, HWPX는 ODF AES-256-CBC/PBKDF2 패키지를 지원한다.
 pub fn parse_document_with_password(data: &[u8], password: &[u8]) -> Result<Document, ParseError> {
     parse_document_with_metadata_password(data, password).map(|parsed| parsed.document)
@@ -3792,6 +3791,16 @@ mod tests {
     }
 
     fn encrypt_hwp_streams_for_test(data: &[u8], password: &[u8]) -> Vec<u8> {
+        encrypt_hwp_streams_with(data, crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION, |raw| {
+            crypto::encrypt_password_stream_for_test(raw, password)
+        })
+    }
+
+    fn encrypt_hwp_streams_with(
+        data: &[u8],
+        encrypt_version: u32,
+        encrypt: impl Fn(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
         use std::io::{Read, Write};
 
         let mut compound =
@@ -3815,13 +3824,13 @@ mod tests {
                 let mut stream = compound.open_stream(&path).expect("암호화 대상 스트림");
                 stream.read_to_end(&mut raw).unwrap();
             }
-            let encrypted = crypto::encrypt_password_stream_for_test(&raw, password);
+            let encrypted = encrypt(&raw);
             let mut stream = compound.create_stream(&path).expect("암호문 스트림 갱신");
             stream.write_all(&encrypted).unwrap();
         }
 
         let bytes = compound.into_inner().into_inner();
-        set_password_header(&bytes, crypto::SUPPORTED_PASSWORD_ENCRYPT_VERSION)
+        set_password_header(&bytes, encrypt_version)
     }
 
     fn extra_stream_payload<'a>(doc: &'a Document, path: &str) -> &'a [u8] {
@@ -3907,88 +3916,86 @@ mod tests {
         );
     }
 
-    fn check_incomplete_password_body(
-        protected: &[u8],
-        section: &[u8],
-        password: &[u8],
-        compressed: bool,
-    ) {
-        use crate::serializer::record_writer::write_record;
+    /// 암호를 건 본문이 잘려 있으면 글이 빠진 채 말없이 열리지 않는다. 압축하지 않은 본문이 레코드 경계에서 잘리면
+    /// 암호가 없는 문서에서도 끝과 구별할 수 없으므로, 같은 자리에서 자른 암호 없는 문서와 결과가 같은지만 본다.
+    #[test]
+    fn test_truncated_password_body_is_never_opened_silently() {
+        const PASSWORD: &[u8] = b"truncated-password";
 
-        let records = record::Record::read_all(section).unwrap();
-        let header = &records[0];
-        assert_eq!(header.tag_id, tags::HWPTAG_PARA_HEADER);
-        let mut fields = header.data.clone();
-        fields[..4].copy_from_slice(&0x8000_0004u32.to_le_bytes());
-        let start = write_record(header.tag_id, 0, &fields);
-        let text = |level, data: &[u8]| write_record(tags::HWPTAG_PARA_TEXT, level, data);
-        assert!(password_section_text_is_complete(
-            &[start.clone(), text(1, b"a\0b\0c\0\r\0")].concat()
-        ));
-        let mut empty = [0u8; 22];
-        empty[0] = 1;
-        let blank = write_record(header.tag_id, 0, &empty);
-        assert!(password_section_text_is_complete(&blank));
-        assert!(password_section_text_is_complete(
-            &[blank, text(1, b"\r\0")].concat()
-        ));
-        assert!(password_section_text_is_complete(
-            &[
-                start.clone(),
-                text(1, b"a\0b\0c\0\r\0"),
-                write_record(tags::HWPTAG_CTRL_HEADER, 1, &[0; 4]),
-                write_record(header.tag_id, 2, &empty),
-                text(3, b"\r\0"),
-                start.clone(),
-                text(1, b"d\0e\0f\0\r\0"),
-            ]
-            .concat()
-        ));
-        let tail = |tag| {
-            [
-                write_record(tag, 1, &[0; 16]),
-                write_record(header.tag_id, 2, &empty),
-                text(3, b"\r\0"),
-            ]
-            .concat()
-        };
-        for tag in [tags::HWPTAG_LIST_HEADER, tags::HWPTAG_MEMO_LIST] {
-            assert!(password_section_text_is_complete(
-                &[start.clone(), text(1, b"a\0b\0c\0\r\0"), tail(tag)].concat()
-            ));
+        let compressed =
+            std::fs::read("tests/fixtures/issue6802/1400000-200600006_toc_leader_fill.hwp")
+                .unwrap();
+        let mut source = parse_document(&compressed).unwrap();
+        source.header.compressed = false;
+        source.header.flags &= !1;
+        source.header.raw_data = None;
+        for section in &mut source.sections {
+            section.raw_stream = None;
         }
-        let late_text = |tag| [start.clone(), tail(tag), text(1, b"a\0b\0c\0\r\0")].concat();
-        // 문단 머리만 남거나, 다른 깊이나 본문 뒤의 글이 빈 본문을 정상처럼 보이게 해서는 안 된다.
-        for body in [
-            late_text(tags::HWPTAG_LIST_HEADER),
-            late_text(tags::HWPTAG_MEMO_LIST),
-            start.clone(),
-            write_record(header.tag_id, 0, &[]),
-            write_record(header.tag_id, 0, &empty[..21]),
-            [start.clone(), text(2, b"a\0b\0c\0\r\0")].concat(),
-            [start.clone(), text(1, b"a\0\r\0")].concat(),
-            [start.clone(), text(1, b"a\0b\0c\0\r\0"), text(1, b"\r\0")].concat(),
-            [
-                start.clone(),
-                text(1, b"a\0b\0c\0\r\0"),
-                write_record(tags::HWPTAG_CTRL_HEADER, 1, &[0; 4]),
-                write_record(header.tag_id, 2, &empty),
-                text(3, b"\r\0"),
-                text(1, b"\r\0"),
-            ]
-            .concat(),
-            [section, &start].concat(),
-        ] {
-            let raw = if compressed { raw_deflate(&body) } else { body };
-            let encrypted = crypto::encrypt_password_stream_for_test(&raw, password);
-            let broken = replace_raw_stream(protected, "/BodyText/Section0", &encrypted);
-            for bytes in [&broken, &force_lenient_cfb_fallback(&broken)] {
-                assert!(matches!(
-                    parse_document_with_password(bytes, password),
-                    Err(ParseError::CryptoError(
-                        crypto::CryptoError::UnreadablePasswordBody
-                    ))
-                ));
+        source.doc_info.raw_stream = None;
+        let uncompressed = crate::serializer::serialize_document(&source).unwrap();
+        let texts = |document: &Document| {
+            document
+                .sections
+                .iter()
+                .flat_map(|section| &section.paragraphs)
+                .map(|paragraph| paragraph.text.clone())
+                .collect::<Vec<_>>()
+        };
+        for (plain, is_compressed) in [(&compressed, true), (&uncompressed, false)] {
+            let mut reader = cfb_reader::CfbReader::open(plain).unwrap();
+            let header = header::parse_file_header(&reader.read_file_header().unwrap()).unwrap();
+            assert_eq!(header.flags.compressed, is_compressed);
+            let plain_body = reader
+                .read_stream_raw_limited("/BodyText/Section0", usize::MAX)
+                .unwrap();
+            for (key, version) in [
+                (Hwp5Key::new(PASSWORD), 4),
+                (Hwp5Key::before_hwp70(PASSWORD).unwrap(), 0),
+            ] {
+                let protected = encrypt_hwp_streams_with(plain, version, |raw| {
+                    let mut padded = raw.to_vec();
+                    padded.resize(raw.len().next_multiple_of(16), 0);
+                    key.encrypt(&padded)
+                });
+                let whole = parse_document_with_password(&protected, PASSWORD).unwrap();
+                assert!(texts(&whole).iter().any(|text| !text.is_empty()));
+                let body = cfb_reader::CfbReader::open(&protected)
+                    .unwrap()
+                    .read_stream_raw_limited("/BodyText/Section0", usize::MAX)
+                    .unwrap();
+                let blocks = body.len() / 16;
+                for kept in (1..blocks)
+                    .step_by((blocks / 24).max(1))
+                    .chain([blocks - 1])
+                {
+                    let cut =
+                        replace_raw_stream(&protected, "/BodyText/Section0", &body[..kept * 16]);
+                    for bytes in [&cut, &force_lenient_cfb_fallback(&cut)] {
+                        let Ok(parsed) = parse_document_with_metadata_password(bytes, PASSWORD)
+                        else {
+                            continue;
+                        };
+                        if parsed.partially_read || texts(&parsed.document) == texts(&whole) {
+                            continue;
+                        }
+                        let place = format!("방식 {version}, {kept}/{blocks} 블록");
+                        assert!(!is_compressed, "{place}");
+                        let plain_cut = replace_raw_stream(
+                            plain,
+                            "/BodyText/Section0",
+                            &plain_body[..kept * 16],
+                        );
+                        let unprotected =
+                            parse_document_with_metadata_password(&plain_cut, PASSWORD).unwrap();
+                        assert!(!unprotected.partially_read, "{place}");
+                        assert_eq!(
+                            texts(&unprotected.document),
+                            texts(&parsed.document),
+                            "{place}"
+                        );
+                    }
+                }
             }
         }
     }
