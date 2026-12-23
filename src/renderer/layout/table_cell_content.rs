@@ -1045,7 +1045,8 @@ impl LayoutEngine {
             let v_offset = hwpunit_to_px(vertical_offset, self.dpi);
             // 셀은 개체의 소유 경로다. PAPER/PAGE 정렬의 기준 영역까지 셀로
             // 바꾸면 용지에 붙인 글상자가 셀의 이동·크기에 따라 잘못 이동한다.
-            let (page_body, paper) = self.page_reference_rects();
+            let (page_body, paper) =
+                self.cell_object_reference_rects(child_common, cell_node, inner_area);
             let (ref_x, ref_w) = match child_common.horz_rel_to {
                 HorzRelTo::Paper => (paper.x, paper.width),
                 HorzRelTo::Page => (page_body.x, page_body.width),

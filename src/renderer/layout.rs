@@ -10043,6 +10043,29 @@ impl LayoutEngine {
         (body, paper)
     }
 
+    /// 칸 안 개체의 `쪽`·`종이` 가로 기준 (쪽, 종이). 한컴 12.30은 `쪽 영역 안으로 제한`을 켠 문단 기준
+    /// 개체를 칸에 가두고 종이 기준은 칸 상자, 쪽 기준은 칸 안쪽에서 잰다. 나머지는 쪽의 영역이다.
+    pub(crate) fn cell_object_reference_rects(
+        &self,
+        common: &crate::model::shape::CommonObjAttr,
+        cell_node: &RenderNode,
+        inner: &LayoutRect,
+    ) -> (LayoutRect, LayoutRect) {
+        if !common.flow_with_text || common.vert_rel_to != VertRelTo::Para {
+            return self.page_reference_rects();
+        }
+        let cell = match cell_node.node_type {
+            RenderNodeType::TableCell(_) => LayoutRect {
+                x: cell_node.bbox.x,
+                y: cell_node.bbox.y,
+                width: cell_node.bbox.width,
+                height: cell_node.bbox.height,
+            },
+            _ => *inner,
+        };
+        (*inner, cell)
+    }
+
     /// 단(column) 콘텐츠 레이아웃 전에 페이지 좌표계 상태를 채운다.
     /// build_single_column 과 [#4149] 셀 커서 fast path 프로브가 공유한다 —
     /// 프로브가 전량 빌드와 동일한 좌표계(용지 폭/본문 영역)에서 동작해야

@@ -184,3 +184,9 @@ fn assert_hancom_places(bytes: &[u8], names: &str) {
 fn unrestricted_cell_objects_drop_from_the_paragraph_that_holds_the_table() {
     assert_hancom_places(SHAPES, "EH");
 }
+
+#[test]
+fn restricted_cell_objects_measure_paper_and_page_from_the_cell() {
+    assert_hancom_places(SHAPES, "FGK");
+    assert_hancom_places(PICTURES, "FGK");
+}

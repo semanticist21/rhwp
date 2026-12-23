@@ -4689,7 +4689,12 @@ impl LayoutEngine {
                                             &cell.paragraphs, cp_idx,
                                         );
                                     // 칸은 그림의 소유 경로일 뿐 `쪽`·`종이` 기준 영역이 아니다(#9833).
-                                    let (page_body_rect, paper_rect) = self.page_reference_rects();
+                                    let (page_body_rect, paper_rect) = self
+                                        .cell_object_reference_rects(
+                                            &pic.common,
+                                            &cell_node,
+                                            &inner_area,
+                                        );
                                     let (pic_x, pic_y) = self.compute_object_position(
                                         square_flow_common.as_ref().unwrap_or(&pic.common),
                                         picture_box.map_or(pic_w, |frame| frame.width),
