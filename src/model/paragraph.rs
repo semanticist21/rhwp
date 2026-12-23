@@ -2728,6 +2728,20 @@ impl Paragraph {
                         && is_memo_control(self.controls.get(r.control_idx))
                 }));
         let settled = uncounted_slots.then(|| {
+            // 이 자리에 남는 빈 필드보다 앞선 컨트롤은 그 필드와 함께 글 앞에 남는다. 뒤 문단까지 가는 책갈피·메모가
+            // 여기서 열리면 친 글은 그 앞에 놓이고, 그 뒤 컨트롤도 글 뒤에 온다.
+            let kept_field = (self.field_ranges.iter())
+                .filter(|r| r.start_char_idx == text_len)
+                .map(|r| r.control_idx)
+                .filter(|&ci| before_object.is_none_or(|(_, object)| ci < object))
+                .max();
+            let opening = (0..self.controls.len()).find(|&ci| {
+                control_positions
+                    .get(ci)
+                    .is_some_and(|&pos| pos >= text_len)
+                    && self.spans_outside_caret(ci)
+                    && !self.field_ranges.iter().any(|r| r.control_idx == ci)
+            });
             let mut trailing = 0;
             let place = |(ci, &pos): (usize, &usize)| {
                 if Some(ci) == trailing_number {
@@ -2737,12 +2751,14 @@ impl Paragraph {
                     return pos;
                 }
                 trailing += 1;
-                let before_text = match before_object {
+                let before_caret = match before_object {
                     Some((_, object)) => ci < object,
                     None => {
                         text_len == 0 || after_inline_control || trailing <= requested - text_len
                     }
                 };
+                let before_text = kept_field.is_some_and(|kept| ci < kept)
+                    || (before_caret && opening.is_none_or(|opening| ci < opening));
                 text_len
                     + if before_text {
                         0

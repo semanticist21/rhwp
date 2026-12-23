@@ -228,6 +228,14 @@ fn assert_ranges_kept(mut core: DocumentCore, area: Area, starts: &[usize], case
         .collect();
 
     let before = core.save_snapshot_native();
+    // 보호는 어긋난 슬롯을 다시 놓으므로, 편집한 문단의 표지가 이미 맞는지는 누름틀을 넣어 본다.
+    if area == Area::Body {
+        let para = plain.text.iter().position(|t| t.contains("0101")).unwrap();
+        core.insert_click_here_field_at(0, para, 0, "안내", "", "검사", true)
+            .unwrap_or_else(|e| panic!("{case} 필드 넣기: {e}"));
+        core.clear_active_field();
+        core.restore_snapshot_native(before).unwrap();
+    }
     let count = protect(&mut core, starts).unwrap_or_else(|e| panic!("{case}: {e}"));
     assert_eq!(count, starts.len(), "{case}");
     assert_eq!(look(&core, area), masked, "{case} 보호");
@@ -462,6 +470,48 @@ fn text_typed_on_an_empty_closing_line_can_be_protected() {
     }
 }
 
+/// 앞 문단의 필드가 닫히는 빈 줄에서 뒤 문단까지 가는 필드가 열리면, 친 글은 두 필드 사이에 놓인다.
+#[test]
+fn text_typed_between_a_closing_and_an_opening_field_stays_out_of_both() {
+    let opening_at = |core: &DocumentCore| {
+        let para = &core.document().sections[0].paragraphs[1];
+        let opening = para.controls.iter().enumerate().position(|(ci, control)| {
+            matches!(control, Control::Field(_))
+                && !para.field_ranges.iter().any(|r| r.control_idx == ci)
+        });
+        para.control_text_positions()[opening.unwrap()]
+    };
+    for closing in [None, Some("차례"), Some("메모"), Some("책갈피")] {
+        for opening in ["메모", "책갈피"] {
+            if closing == Some("책갈피") && opening == "책갈피" {
+                continue; // 도우미가 붙이는 책갈피 이름이 겹친다.
+            }
+            let case = format!("{closing:?} {opening}");
+            let mut core = body_lines(&["첫 줄", "", "셋째 줄"]);
+            if let Some(kind) = closing {
+                over_two_lines(&mut core, kind, 0);
+            }
+            if opening == "메모" {
+                core.insert_memo_json_native(0, 1, 0, 2, r#"{"text":"메모","endParaIndex":2}"#)
+                    .unwrap();
+            } else {
+                bookmark(&mut core, Area::Body, 1, &[], 0, (2, 2));
+            }
+            core.insert_text_native(0, 1, 0, "연락 01012345678")
+                .unwrap();
+            assert_eq!(opening_at(&core), MATCHES[0] + LEN, "{case}");
+            core.insert_memo_at(0, 1, 0, 1, "쓴이", "다음")
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            protect(&mut core, &MATCHES[..1]).unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(opening_at(&core), MATCHES[0] + LEN, "{case} 보호");
+            assert_reopens(&core, Area::Body, &case);
+            for (format, opened) in reopened(&core) {
+                assert_eq!(opening_at(&opened), MATCHES[0] + LEN, "{case} {format}");
+            }
+        }
+    }
+}
+
 #[test]
 fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
     for kind in ["메모", "책갈피"] {
@@ -565,6 +615,35 @@ fn text_typed_at_a_memo_without_text_can_be_protected() {
             "{name}"
         );
         assert_ranges_kept(core, Area::Body, &[at], name);
+    }
+}
+
+/// 문단 끝의 빈 메모 바로 앞에 있는 점 책갈피·새 번호는 메모와 함께 친 글 앞에 남는다.
+#[test]
+fn a_mark_before_an_empty_memo_stays_before_text_typed_at_the_paragraph_end() {
+    for number in [false, true] {
+        let case = format!("새 번호={number}");
+        let mut core = body_lines(&["앞 "]);
+        if number {
+            core.insert_new_number_native(0, 0, 2, 7).unwrap();
+        } else {
+            core.add_bookmark_native(0, 0, 2, "점").unwrap();
+        }
+        core.insert_memo_at(0, 0, 2, 2, "쓴이", "메모").unwrap();
+        core.insert_text_native(0, 0, 2, "01012345678").unwrap();
+        let para = &core.document().sections[0].paragraphs[0];
+        let mark = |c: &Control| matches!(c, Control::Bookmark(_) | Control::NewNumber(_));
+        let mark = para.controls.iter().position(mark).unwrap();
+        assert_eq!(para.control_text_positions()[mark], 2, "{case}");
+        assert_eq!(
+            look(&core, Area::Body).fields,
+            [("Memo".to_string(), 2, 2)],
+            "{case}"
+        );
+        // 보호는 어긋난 슬롯을 다시 놓으므로, 표지가 맞는지는 메모를 더 넣어 본다.
+        core.insert_memo_at(0, 0, 3, 5, "쓴이", "다음")
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert_reopens(&core, Area::Body, &case);
     }
 }
 
