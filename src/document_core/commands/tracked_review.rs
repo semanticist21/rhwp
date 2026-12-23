@@ -555,20 +555,31 @@ impl DocumentCore {
             items.append(&mut later);
             return self.finish_recorded_text(section, para, path, p);
         }
-        // 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서 나누어 뒤부터 지운다.
-        // 자기 삽입은 그 기록에서 덜어 내고 나머지는 삭제로 기록한다.
+        // 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서, 이미 지운 글을 덮으면 그 자리에서 나누어 뒤부터
+        // 지운다. 자기 삽입은 그 기록에서 덜어 내고, 이미 지운 글은 제 기록에 두고, 나머지는 삭제로 기록한다.
         if typing && at < until {
             let mut edges = vec![start];
+            let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
             if let Some(tracking) = &p.tracking {
                 for marker in tracking.items.iter().filter(|m| {
-                    m.pos > at
-                        && m.pos < until
-                        && matches!(
-                            m.item,
-                            TrackedItem::Begin { kind: tc::INSERT, change, .. }
-                                | TrackedItem::End { kind: tc::INSERT, change, .. }
-                                if change_belongs_to(&self.document.doc_info, change, "Insert", author)
-                        )
+                    m.pos > from
+                        && m.pos < to
+                        && match m.item {
+                            TrackedItem::Begin {
+                                kind: tc::INSERT,
+                                change,
+                                ..
+                            }
+                            | TrackedItem::End {
+                                kind: tc::INSERT,
+                                change,
+                                ..
+                            } => {
+                                change_belongs_to(&self.document.doc_info, change, "Insert", author)
+                            }
+                            TrackedItem::Hidden(_) | TrackedItem::Break(_) => true,
+                            _ => false,
+                        }
                 }) {
                     let index = p.utf16_pos_to_char_idx(marker.pos);
                     if axis(&p, index) != marker.pos {
@@ -638,7 +649,13 @@ impl DocumentCore {
             if fragment.controls.is_empty() && fragment.text == new_text {
                 return Err(HwpError::refusal("바뀐 글자가 없습니다."));
             }
-            let head = tail.iter().take_while(|m| stays_before(m, from)).count();
+            // 지운 글은 같은 자리에 먼저 지운 글과 문단 끝 뒤에 있다. 앞 문단 끝의 표지를 범위에 넣지 않는다.
+            let head = tail
+                .iter()
+                .rposition(|m| {
+                    m.pos < from || (m.pos == from && !matches!(m.item, TrackedItem::Begin { .. }))
+                })
+                .map_or(0, |last| last + 1);
             let inside = tail[head..]
                 .iter()
                 .take_while(|m| {

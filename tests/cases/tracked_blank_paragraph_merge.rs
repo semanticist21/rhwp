@@ -677,6 +677,94 @@ fn enter_after_deleting_across_paragraphs_starts_a_new_line() {
     }
 }
 
+/// 여러 문단에 걸쳐 지운 자리에 맞닿거나 그 자리를 걸친 글도 지우고 바꿀 수 있다. 저장한 파일도 같고, 모두 거절하면
+/// 처음 글로 돌아온다.
+#[test]
+fn text_next_to_a_deletion_across_paragraphs_can_be_deleted_and_replaced() {
+    /// (이름, `앞|글`의 `|`부터 센 시작과 끝, 넣을 글, 보이는 글)
+    type Edit = (&'static str, isize, isize, &'static str, &'static str);
+    const EDITS: [Edit; 8] = [
+        ("뒤 글자 지우기", 0, 1, "", "앞나"),
+        ("뒤 글자 바꾸기", 0, 1, "새", "앞새나"),
+        ("뒤 글 모두 지우기", 0, 2, "", "앞"),
+        ("앞 글자 지우기", -1, 0, "", "글나"),
+        ("앞 글자 바꾸기", -1, 0, "새", "새글나"),
+        ("모두 지우기", -1, 2, "", ""),
+        ("모두 바꾸기", -1, 2, "새", "새"),
+        ("걸친 글 바꾸기", -1, 1, "새글", "새글나"),
+    ];
+    let mut wrong = Vec::new();
+    for area in AREAS {
+        // 다시 연 문서와 다른 검토자는 본문에서만 본다.
+        let body = matches!(area, Area::Body);
+        for author in [AUTHOR, "다른 검토자"]
+            .into_iter()
+            .take(1 + usize::from(body))
+        {
+            for opened in 0..if body { 3 } else { 1 } {
+                for (name, from, to, text, want) in EDITS {
+                    let mut host = Host::new(area);
+                    host.append(0, "하나");
+                    host.append(2, "글나");
+                    for (at, from, count) in [(0, host.length(0) - 2, 2), (1, 0, 2), (2, 0, 1)] {
+                        let (para, path) = host.place(at);
+                        host.core
+                            .record_text_edit(
+                                0,
+                                para,
+                                &path,
+                                from,
+                                from + count,
+                                "",
+                                AUTHOR,
+                                DATE,
+                                true,
+                            )
+                            .unwrap();
+                    }
+                    host.join(2);
+                    host.join(1);
+                    if opened > 0 {
+                        let mut files = reopened(&host.core).into_iter();
+                        host.core = files.nth(opened - 1).unwrap().1;
+                    }
+                    let case = format!("{area:?} {author} {opened} {name}");
+                    let seam = host.length(0) as isize - 2;
+                    let (para, path) = host.place(0);
+                    let (from, to) = ((seam + from) as usize, (seam + to) as usize);
+                    let done = host
+                        .core
+                        .record_text_edit(0, para, &path, from, to, text, author, DATE, true);
+                    if let Err(error) = done {
+                        wrong.push(format!("{case}: {error}"));
+                        continue;
+                    }
+                    let mut check = |core: &DocumentCore, want: &[&str], case: &str| {
+                        let got = lines(core, area);
+                        if got != want {
+                            wrong.push(format!("{case}: {got:?} != {want:?}"));
+                        }
+                    };
+                    check(&host.core, &[want], &case);
+                    let files = reopened(&host.core);
+                    for (format, mut core) in files.into_iter().chain([("화면", host.core)]) {
+                        let case = format!("{case} {format}");
+                        check(&core, &[want], &case);
+                        let start = core.save_snapshot_native();
+                        decide_all(&mut core, true, &case);
+                        check(&core, &[want], &format!("{case} 수락"));
+                        core.restore_snapshot_native(start).unwrap();
+                        decide_all(&mut core, false, &case);
+                        let before = ["앞하나", "성명", "끝글나"];
+                        check(&core, &before, &format!("{case} 거절"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// `성명` 문단의 영역 표지: (시작인가, 종류, 자리, 문단 끝까지 덮는가).
 fn marks(core: &DocumentCore) -> Vec<(bool, u8, u32, bool)> {
     let Some(history) = &paragraphs(core, Area::Body)[1].tracking else {
