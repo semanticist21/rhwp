@@ -512,6 +512,17 @@ fn text_typed_between_a_closing_and_an_opening_field_stays_out_of_both() {
     }
 }
 
+/// 입력 경로로 글자를 바꾼다. 이 경로는 한 번에 8자까지 받으므로 나머지는 친 글 가운데에 이어 친다.
+fn type_over(core: &mut DocumentCore, para: usize, at: usize, count: usize, text: &str) {
+    let chars: Vec<char> = text.chars().collect();
+    let (head, tail) = (chars.len() - 9, chars.len() - 2);
+    let first: String = chars[..head].iter().chain(&chars[tail..]).collect();
+    let rest: String = chars[head..tail].iter().collect();
+    core.replace_body_text_local_native(0, para, at, count, &first)
+        .unwrap();
+    core.insert_text_native(0, para, at + head, &rest).unwrap();
+}
+
 #[test]
 fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
     for kind in ["메모", "책갈피"] {
@@ -521,8 +532,7 @@ fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
             over_two_lines(&mut core, kind, 4);
             let text = "연락 01012345678";
             if typed {
-                core.replace_body_text_local_native(0, 1, 0, 4, text)
-                    .unwrap();
+                type_over(&mut core, 1, 0, 4, text);
             } else {
                 core.replace_text_native(0, 1, 0, 4, text).unwrap();
             }
@@ -582,8 +592,7 @@ fn text_replacing_the_whole_memo_can_be_protected() {
                 .unwrap();
             let number = "01012345678";
             if typed {
-                core.replace_body_text_local_native(0, 0, at, 2, number)
-                    .unwrap();
+                type_over(&mut core, 0, at, 2, number);
             } else {
                 core.replace_text_native(0, 0, at, 2, number).unwrap();
             }
