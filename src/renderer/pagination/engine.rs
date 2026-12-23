@@ -1340,6 +1340,8 @@ impl Paginator {
             endnote_between_notes_hu: 0,
             endnote_separator_above_hu: 0,
             endnote_separator_below_hu: 0,
+            carried: Default::default(),
+            page_number_offset: 0,
         })
     }
 
