@@ -3,6 +3,7 @@ mod boundaries;
 mod format;
 mod overlap;
 
+use super::control_codes::child_lists;
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -919,6 +920,54 @@ fn changed_table_inputs(
     }
 }
 
+fn same_content(old: &Paragraph, new: &Paragraph) -> bool {
+    let shapes = |p: &Paragraph| -> Vec<_> {
+        let shapes = p.char_shapes.iter();
+        shapes.map(|s| (s.start_pos, s.char_shape_id)).collect()
+    };
+    old.text == new.text
+        && shapes(old) == shapes(new)
+        && old.para_shape_id == new.para_shape_id
+        && old.controls.len() == new.controls.len()
+}
+
+// 글·모양·개체 수가 달라진 칸·글상자·주석 문단의 경로를 준다. 문단이 나뉘거나 합쳐진 목록은 앞뒤의 같은 문단을
+// 뺀 나머지이고, 문단만 없어졌으면 그 자리의 문단이다.
+fn changed_nested_paragraphs(
+    before: &Paragraph,
+    after: &Paragraph,
+    path: &mut Vec<(usize, usize, usize)>,
+    changed: &mut dyn FnMut(&[(usize, usize, usize)]),
+) {
+    for (control, (before, after)) in before.controls.iter().zip(&after.controls).enumerate() {
+        let lists = (child_lists(before, true).into_iter()).zip(child_lists(after, true));
+        for ((cell, _, _, old), (_, _, _, new)) in lists {
+            let aligned = old.len() == new.len();
+            let same = |(a, b): &(&Paragraph, &Paragraph)| same_content(a, b);
+            let head = old.iter().zip(new).take_while(same).count();
+            let tail = (old.iter().rev().zip(new.iter().rev()))
+                .take(old.len().min(new.len()) - head)
+                .take_while(same)
+                .count();
+            for (index, paragraph) in new.iter().enumerate() {
+                path.push((control, cell, index));
+                let differs = if aligned {
+                    !same_content(&old[index], paragraph)
+                } else {
+                    index == head || (index > head && index < new.len() - tail)
+                };
+                if differs {
+                    changed(path);
+                }
+                if aligned {
+                    changed_nested_paragraphs(&old[index], paragraph, path, changed);
+                }
+                path.pop();
+            }
+        }
+    }
+}
+
 // 기록 번호는 파일의 DocInfo 순번이므로 하나를 없애면 뒤 기록을 가리키는 표지도 함께 옮긴다.
 fn remap_tag(tag: &mut u32, id: u32, modified: &mut bool) -> Result<(), HwpError> {
     if tc::is_tracking_tag(*tag) {
@@ -1414,9 +1463,43 @@ impl DocumentCore {
         Ok((doc, masters))
     }
 
+    /// 칸·글상자·주석의 글이나 모양을 바꾼 결정은 먼저 그 편집처럼 줄을 다시 짜고 쪽을 나눈다. 기록하며 자란
+    /// 글자처럼 취급 표의 높이와 표가 놓인 줄, 뒤 글은 직전에 잰 높이와 견줘야 되돌릴 수 있어, 파생 상태를 새로
+    /// 만들기 전에 부른다.
+    fn reflow_decided_cells(&mut self, original: &Document) {
+        let pairs = (original.sections.iter()).zip(&self.document.sections);
+        let mut nested = Vec::new();
+        let mut hosts = Vec::new();
+        for (section, (before, after)) in pairs.enumerate() {
+            if before.paragraphs.len() != after.paragraphs.len() {
+                // 본문 문단을 나누거나 합치는 결정은 칸을 바꾸지 않는다.
+                return;
+            }
+            for (para, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                let known = nested.len();
+                changed_nested_paragraphs(old, new, &mut Vec::new(), &mut |path| {
+                    nested.push((section, para, path.to_vec()));
+                });
+                if nested.len() > known || !same_content(old, new) {
+                    hosts.push((section, para));
+                }
+            }
+        }
+        if nested.is_empty() {
+            return;
+        }
+        self.rebuild_resolved_styles();
+        self.reflow_after_code_erase(vec![], nested, &[]);
+        for (section, para) in hosts {
+            self.recompose_paragraph(section, para);
+        }
+        self.paginate();
+    }
+
     fn decide_change(&mut self, id: u32, accept: bool, single: bool) -> Result<(), HwpError> {
         let (doc, masters) = self.decided_document(id, accept, single)?;
         let original = self.install_review_document(doc, &masters)?;
+        self.reflow_decided_cells(&original);
         self.rebuild_derived_state();
         let mut path = Vec::new();
         let mut tables = Vec::new();

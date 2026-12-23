@@ -166,7 +166,7 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
-        let growth = i64::from(px_to_hwpunit(object_growth, self.dpi));
+        let growth = px_to_rounded_hu(object_growth, self.dpi);
         let most = if growth > ROUNDING_HU {
             drawn.max(declared + growth)
         } else {

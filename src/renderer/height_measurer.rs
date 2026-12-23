@@ -1226,7 +1226,7 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
         .fold(0.0f64, f64::max)
 }
 
-/// 행별 선언 높이에 칸 흐름 그림·도형 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
+/// 행별 선언 높이에 칸 흐름 그림·도형·표 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
 /// 그 행은 불러온 높이보다 낮아질 수 있다. 개체 밖 내용은 세지 않아, 글을 다시 짠 차이로는 낮아지지 않는다.
 pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
     table: &Table,
@@ -1238,6 +1238,7 @@ pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
         let (common, caption) = match control {
             Control::Picture(picture) => (&picture.common, &picture.caption),
             Control::Shape(shape) => (shape.common(), &None),
+            Control::Table(table) => (&table.common, &table.caption),
             _ => return 0.0,
         };
         if crate::renderer::float_placement::leaves_cell_frame(common) {
