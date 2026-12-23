@@ -4671,6 +4671,7 @@ impl DocumentCore {
             )
             .is_some()
         {
+            self.keep_drawn_row_heights(section_idx, parent_para_idx, control_idx);
             self.materialize_managed_cell_metrics_for_edit(section_idx);
         }
         if section_idx >= self.document.sections.len() {
@@ -4791,7 +4792,7 @@ impl DocumentCore {
         parent_para_idx: usize,
         control_idx: usize,
     ) {
-        let _ = control_idx;
+        self.keep_drawn_row_heights(section_idx, parent_para_idx, control_idx);
         // The outer paragraph is the measurement-cache owner for every nested
         // table below this control. One revision bit invalidates the complete
         // measured subtree without writing lifecycle state into source tables.
@@ -5006,6 +5007,7 @@ impl DocumentCore {
     ) {
         use crate::renderer::hwpunit_to_px;
 
+        self.keep_drawn_row_heights(section_idx, parent_para_idx, control_idx);
         self.settle_numbering_marker(|core| {
             core.get_cell_paragraph_ref(
                 section_idx,
@@ -5565,6 +5567,7 @@ impl DocumentCore {
             self.reflow_text_box(sec, pi, path);
             return;
         }
+        self.keep_drawn_row_heights(sec, pi, path[0].0);
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let hwp3 = self.document.layout_profile().hwp3_layout();
@@ -5659,6 +5662,7 @@ impl DocumentCore {
         else {
             return;
         };
+        self.keep_drawn_row_heights(section_idx, parent_para_idx, path[0].0);
         self.settle_numbering_marker(|core| {
             core.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
                 .ok()?
@@ -9243,6 +9247,7 @@ impl DocumentCore {
             .resolve_paragraph_by_path(section_idx, parent_para_idx, path)
             .is_ok()
         {
+            self.keep_drawn_row_heights(section_idx, parent_para_idx, path[0].0);
             self.materialize_managed_cell_metrics_for_edit(section_idx);
         }
         if path.is_empty() {

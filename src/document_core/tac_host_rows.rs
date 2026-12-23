@@ -145,6 +145,63 @@ impl DocumentCore {
         changed || self.join_moved_page_starts()
     }
 
+    /// 행 합보다 낮게 저장된 글자처럼 취급 표는 열 때 행을 눌러 그린다. 칸의 글줄을 처음 고칠 때 그린 높이를
+    /// 칸 높이로 적으면 문서만 보고 조판해도 고치지 않은 행이 그대로이고, 되돌리거나 다시 열어도 같다.
+    /// 본문 표의 직전 측정이 지금 문서의 것일 때만 적는다.
+    pub(crate) fn keep_drawn_row_heights(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) {
+        let Some(section) = self.document.sections.get_mut(section_idx) else {
+            return;
+        };
+        let current = matches!(self.dirty_paragraphs.get(section_idx), Some(Some(dirty))
+            if dirty.len() == section.paragraphs.len() && dirty.get(para_idx) == Some(&false));
+        if !current || (self.held_table_heights).contains(&(section_idx, para_idx, control_idx)) {
+            return;
+        }
+        let Some(Control::Table(table)) =
+            section.paragraphs[para_idx].controls.get_mut(control_idx)
+        else {
+            return;
+        };
+        if !table.common.treat_as_char || table.has_edited_cell_lines() {
+            return;
+        }
+        let Some(measured) = self
+            .measured_sections
+            .get(section_idx)
+            .and_then(|section| section.get_measured_table(para_idx, control_idx))
+            .filter(|measured| {
+                measured.unwrapped_table_depth == 0
+                    && measured.row_heights.len() == usize::from(table.row_count)
+            })
+        else {
+            return;
+        };
+        // 행마다 반올림하면 그 합이 표 높이와 어긋난다. 행 끝을 반올림한다.
+        let mut end = 0.0;
+        let mut ends = vec![0];
+        ends.extend(measured.row_heights.iter().map(|height| {
+            end += height;
+            px_to_rounded_hu(end, self.dpi)
+        }));
+        for index in 0..table.cells.len() {
+            let (row, span) = (table.cells[index].row, table.cells[index].row_span);
+            let (row, span) = (usize::from(row), usize::from(span));
+            let Some(end) = ends.get(row + span) else {
+                continue;
+            };
+            let drawn = end - ends[row] + table.inner_cell_spacing_hu(span);
+            let cell = &mut table.cells[index];
+            if let Ok(drawn @ 1..) = u32::try_from(drawn) {
+                cell.height = cell.height.min(drawn);
+            }
+        }
+    }
+
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
     /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).

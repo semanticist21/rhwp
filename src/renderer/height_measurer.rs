@@ -6704,7 +6704,8 @@ let body_height=match nested_body_heights
         // [편집 세션] TAC 비례 축소(아래 분기)는 저장 시점 형상 전용 보정이다 —
         // 편집으로 셀이 자란 성장분까지 선언높이로 눌러 다른 행의 몫을 잠식한다
         // (셀 Enter 재현: 표가 선언 높이에 고정된 채 행 경계만 위로 밀림).
-        // 편집 세션은 실측을 신뢰한다.
+        // 편집 세션은 실측을 신뢰한다. HWPX 는 칸을 고친 표만 그렇게 하고, 눌러 그린 행은 처음
+        // 고칠 때 그린 높이를 칸 높이로 적어 지킨다(`keep_drawn_row_heights`).
         // 저장 글줄이 없는 셀은 현재 내용으로 재조판한다. 표/셀 선언의 수치 일치는
         // 내용 높이를 줄일 근거가 아니며 선언이 조금 달라도 같은 규칙을 적용한다.
         // 현재 프레임이 발행한 중첩 표와 뒤 글줄의 실제 높이도 이 계약에 포함한다.
@@ -6737,6 +6738,7 @@ let body_height=match nested_body_heights
             raw_table_height
         } else if table.common.treat_as_char
             && !self.session_edited
+            && !table.has_edited_cell_lines()
             && !reflowed_cell_rows
             && common_h > 0.0
             && raw_table_height > common_h + shrink_threshold
