@@ -314,12 +314,13 @@ fn reopen(
     Ok(())
 }
 
-/// 넣은 문단 끝을 거절하면 뒤 문단과 잇는다. 통째로 넣은 문단은 뒤 문단의 서식을 건드리지 않고 없앤다.
+/// 넣은 문단 끝을 거절하면 뒤 문단과 잇는다. 이은 문단은 앞 문단의 모양을 쓴다. 앞 문단의 넣은 글을 먼저 거절해 비었어도
+/// 같아야 처리하는 순서와 관계없이 원래 모양이 돌아온다.
 fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpError> {
     if index + 1 >= paragraphs.len() {
         return Ok(());
     }
-    let p = &paragraphs[index];
+    let p = &mut paragraphs[index];
     let empty = p.text.is_empty()
         && p.controls.is_empty()
         && p.tracking
@@ -330,16 +331,25 @@ fn join_next(paragraphs: &mut Vec<Paragraph>, index: usize) -> Result<(), HwpErr
                 TrackedItem::Break(_) => false,
                 _ => true,
             });
-    if empty {
-        paragraphs.remove(index);
-        return Ok(());
+    if let Some(tracking) = p.tracking.as_mut().filter(|_| empty) {
+        // 글이 없는 문단에 남은 기록 가운데 문단 모양의 것만 이은 문단에서도 뜻이 있다.
+        let shape = |e: &TrackedAt| matches!(key(&e.item), Some((_, tc::PARA_SHAPE, _, _)));
+        tracking.items.retain(shape);
+        if tracking.items.is_empty() {
+            p.tracking = None;
+        }
     }
     if paragraphs[index + 1]
         .controls
         .iter()
         .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
     {
-        return Err(unsupported());
+        if !empty {
+            return Err(unsupported());
+        }
+        // 구역·단 정의로 시작하는 문단은 앞 문단에 이을 수 없으므로 빈 문단만 없앤다.
+        paragraphs.remove(index);
+        return Ok(());
     }
     let right = paragraphs.remove(index + 1);
     paragraphs[index].merge_from(&right);
