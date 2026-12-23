@@ -406,6 +406,43 @@ impl ParagraphTracking {
         self.insert_saved_lines(at, len);
     }
 
+    /// `[start, end)`의 글을 길이가 `len`인 표지 둘로 감쌌다. 그 글을 모두 덮던 영역은 표지까지 덮고, 일부만 덮던 영역은
+    /// 표지 안에 남는다.
+    pub(crate) fn wrap(&mut self, start: u32, end: u32, len: u32) {
+        let mut open = Vec::new();
+        let (mut inside, mut after) = (false, false);
+        for index in 0..self.items.len() {
+            let pos = self.items[index].pos;
+            let item = &self.items[index].item;
+            let paragraph_end = Self::covers_paragraph_end(item);
+            // 표지 안에서 닫히는 시작은 첫 표지 안에, 표지 밖에서 연 끝은 끝 표지 밖에 둔다.
+            let (closes_inside, covers) = match *item {
+                TrackedItem::Begin { kind, change, mark } => {
+                    open.push((kind, change, mark, pos));
+                    let closes = self.items[index..].iter().any(|entry| {
+                        entry.pos < end
+                            && matches!(entry.item, TrackedItem::End { kind: k, change: c, mark: m, .. }
+                                if (k, c, m) == (kind, change, mark))
+                    });
+                    (closes, true)
+                }
+                TrackedItem::End {
+                    kind, change, mark, ..
+                } => {
+                    let begin = (open.iter())
+                        .rposition(|&(k, c, m, _)| (k, c, m) == (kind, change, mark))
+                        .map(|at| open.remove(at).3);
+                    (false, begin.is_some_and(|begin| begin <= start))
+                }
+                TrackedItem::Hidden(_) => (false, false),
+                TrackedItem::Break(_) => (false, true),
+            };
+            inside |= pos > start || (pos == start && closes_inside);
+            after |= pos > end || (pos == end && (covers || paragraph_end));
+            self.items[index].pos += len * (u32::from(inside) + u32::from(after));
+        }
+    }
+
     /// 한 글자가 길어지면 그 글 앞의 문단 끝과 숨은 원문은 그대로 두고 뒤 표지를 모두 민다.
     pub(crate) fn expand_character(&mut self, at: u32) {
         self.shift_after(at, 1, false);

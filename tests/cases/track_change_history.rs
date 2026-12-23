@@ -721,3 +721,67 @@ fn a_deletion_that_crosses_the_edge_of_an_insertion_keeps_that_edge() {
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 기록한 글을 링크로 감싸면 링크 표지까지 그 글의 기록에 든다. 기록한 글 옆의 링크는 그대로 남는다.
+#[test]
+fn a_link_around_recorded_text_follows_that_text() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let target = HyperlinkTarget::body(0, 0);
+    // (기록한 범위, 링크 범위, 거절한 글, 거절 뒤 링크 글). 글은 `앞링크뒤`다.
+    for (from, to, start, end, text, link) in [
+        (1, 3, 1, 3, "앞뒤", None),
+        (0, 4, 1, 3, "", None),
+        (0, 1, 1, 3, "링크뒤", Some("링크")),
+        (3, 4, 1, 3, "앞링크", Some("링크")),
+        (1, 4, 1, 4, "앞", None),
+    ] {
+        for unlink in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            let all: Vec<char> = "앞링크뒤".chars().collect();
+            let rest: String = [&all[..from], &all[to..]].concat().iter().collect();
+            let put: String = all[from..to].iter().collect();
+            core.insert_text_native(0, 0, 0, &rest).unwrap();
+            core.record_text_edit(
+                0,
+                0,
+                &[],
+                from,
+                from,
+                &put,
+                "박",
+                "2026-12-24T06:15:00Z",
+                true,
+            )
+            .unwrap();
+            let id = core
+                .insert_hyperlink_native(&target, start, end, "https://example.com")
+                .unwrap();
+            if unlink {
+                core.remove_hyperlink_native(&target, id).unwrap();
+            }
+            let files = [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ]
+            .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+            for (source, mut core) in ["HWP", "HWPX", "화면"]
+                .into_iter()
+                .zip(files.into_iter().chain([core]))
+            {
+                let case = format!("{from}..{to} 링크 {start}..{end} 풀기 {unlink} {source}");
+                core.decide_text_change(1, false)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert_eq!(
+                    core.document().sections[0].paragraphs[0].text,
+                    text,
+                    "{case}"
+                );
+                let links = core.hyperlinks_native(&target).unwrap();
+                let links: Vec<_> = links.iter().map(|link| link.text.as_str()).collect();
+                let want: Vec<&str> = link.filter(|_| !unlink).into_iter().collect();
+                assert_eq!(links, want, "{case}");
+            }
+        }
+    }
+}
