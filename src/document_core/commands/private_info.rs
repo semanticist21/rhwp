@@ -228,6 +228,17 @@ fn decrypt_command(command: &str, password: &str) -> Option<Vec<u16>> {
     Some(text.split_off(prefix.len()))
 }
 
+/// 다른 프로그램이 원래 글에 함께 넣은 제어 문자를 본문 파서처럼 읽는다. 글로 둘 수 없는 제어 문자는 `None`이다.
+fn original_character(c: char) -> Option<char> {
+    match c {
+        '\t' | '\n' => Some(c),
+        '\u{18}' => Some('\u{00ad}'),
+        '\u{1e}' => Some('\u{00a0}'),
+        '\u{1f}' => Some('\u{2007}'),
+        _ => ((c as u32) > 0x1f).then_some(c),
+    }
+}
+
 fn is_private_field(control: &Control) -> Option<&Field> {
     match control {
         Control::Field(f) if f.field_type == FieldType::PrivateInfoSecurity => Some(f),
@@ -614,8 +625,13 @@ impl DocumentCore {
                     continue;
                 }
                 let Some(next) = source.next() else { break };
-                if next != ch && (next as u32) > 0x1f {
-                    p.replace_character_in_place(i, next);
+                match original_character(next) {
+                    // 탭은 저장 폭이 8유닛이고 폭 기록도 따로 있어 제자리에서 바꾸지 않는다.
+                    Some('\t') => {
+                        p.replace_text_inheriting_char_shapes(i, 1, "\t");
+                    }
+                    Some(next) if next != ch => p.replace_character_in_place(i, next),
+                    _ => {}
                 }
             }
             p.marks = marks;
@@ -777,6 +793,30 @@ mod tests {
         assert_eq!(core.unprotect_private_info_native("secret1").unwrap(), 1);
         assert_eq!(body_text(&core), "전화 010-1234-5678 끝");
         assert_eq!(core.private_info_count_native(), 0);
+    }
+
+    /// 우리는 제어 문자를 암호문에 넣지 않지만 다른 프로그램이 만든 필드에는 들어 있을 수 있다.
+    #[test]
+    fn unprotect_restores_control_characters_of_the_original() {
+        let mut core = blank_with("앞 1234567 뒤");
+        core.protect_private_info_native(&[range(2, 7)], "secret1", '*')
+            .unwrap();
+        let foreign: Vec<u16> = "가\t나\u{1e}다\u{1}라".encode_utf16().collect();
+        for control in &mut core.document.sections[0].paragraphs[0].controls {
+            if let Control::Field(field) = control {
+                field.command = build_command(&foreign, "secret1", '*');
+            }
+        }
+        assert_eq!(core.unprotect_private_info_native("secret1").unwrap(), 1);
+        assert_eq!(body_text(&core), "앞 가\t나\u{a0}다*라 뒤");
+        core.check_position_marks_native().unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let back = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(body_text(&back), "앞 가\t나\u{a0}다*라 뒤");
+        }
     }
 
     #[test]
