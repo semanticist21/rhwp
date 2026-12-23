@@ -1,7 +1,8 @@
-//! 바탕쪽의 자리차지 표가 차지한 띠와, 그 띠를 피해 앉는 글줄. 한컴 12.30 저장본의 줄 좌표로 확인한 규칙이다.
+//! 바탕쪽의 자리차지 표가 차지한 띠와, 그 띠를 피해 앉는 글줄·표. 한컴 12.30 저장본의 줄 좌표와 PDF로 확인한 규칙이다.
 
 use super::{hwpunit_to_px, LayoutRect, TextWrap};
 use crate::model::paragraph::Paragraph;
+use crate::model::shape::CommonObjAttr;
 use crate::model::table::Table;
 use crate::renderer::render_tree::{BoundingBox, RenderNode, RenderNodeType};
 
@@ -45,6 +46,26 @@ pub(super) fn clear(
         top = band.y + band.height;
     }
     top
+}
+
+/// 문단 기준 표의 띠 `band`가 앞서 놓인 표의 띠와 겹치지 않으려면 내려가야 할 거리. 한컴은 "서로 겹침 허용"을
+/// 켜거나 "쪽 영역 안으로 제한"을 끈 표를 내리지 않고, 가로로 겹치지 않는 표는 나란히 둔다.
+pub(super) fn stacking_drop(
+    earlier: &[BoundingBox],
+    common: &CommonObjAttr,
+    band: BoundingBox,
+    dpi: f64,
+) -> f64 {
+    if common.allow_overlap || !common.flow_with_text {
+        return 0.0;
+    }
+    let area = LayoutRect {
+        x: band.x,
+        y: band.y,
+        width: band.width,
+        height: band.height,
+    };
+    clear(earlier, &area, band.y, band.height, dpi) - band.y
 }
 
 /// `start`째 줄부터 띠에 걸리지 않고 이어지는 줄 묶음의 (조판을 시작할 y, 끝 줄 번호).
