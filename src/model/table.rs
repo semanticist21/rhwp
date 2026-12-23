@@ -1849,7 +1849,7 @@ impl Table {
                 u64::from(match (height, drawn) {
                     (0, Some(drawn)) if !spanned => drawn,
                     (0, _) => 400,
-                    (height, Some(drawn)) if occupied && !spanned => height.max(drawn),
+                    (height, Some(drawn)) if occupied => height.max(drawn),
                     _ => height,
                 })
             })
@@ -1919,13 +1919,16 @@ impl Table {
         mut drawn_rows: Vec<HwpUnit>,
         surplus: HwpUnit,
     ) {
+        // 병합 셀의 높이는 걸친 행 가운데 마지막 행이 받는다(`row_height_sum`).
         let cell = &self.cells[cell_idx];
-        let start = usize::from(cell.row);
-        let end = start + usize::from(cell.row_span);
-        let stored = self.get_raw_row_heights();
-        for (row, drawn) in drawn_rows.iter_mut().enumerate() {
-            // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
-            if (start..end).contains(&row) && stored.get(row).is_some_and(|&height| height > 0) {
+        let row = usize::from(cell.row) + usize::from(cell.row_span.max(1)) - 1;
+        // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
+        if self
+            .get_raw_row_heights()
+            .get(row)
+            .is_some_and(|&height| height > 0)
+        {
+            if let Some(drawn) = drawn_rows.get_mut(row) {
                 *drawn = 0;
             }
         }
