@@ -2057,6 +2057,13 @@ pub(super) fn insertion_caret_base(para: &Paragraph, char_offset: usize) -> usiz
     char_offset.min(super::super::helpers::navigable_text_len(para))
 }
 
+/// 활성 필드가 양식 모드에서 고치는 코드인가. 누름틀이 없는 문단에서도 경계에 친 글을 그 코드가 품는다.
+fn is_active_form_code(para: &Paragraph, active: Option<usize>) -> bool {
+    active.is_some_and(
+        |i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.is_form_code()),
+    )
+}
+
 /// 글자를 지우고 넣는다. 누름틀 문단은 누름틀 경계와 다른 컨트롤의 원시 슬롯을 지킨다.
 /// `after_inline_control` 이면 `char_offset` 자리 개체 뒤에 넣는다 (#7444).
 /// 실제로 지운 글자 수를 돌려준다.
@@ -2106,6 +2113,7 @@ fn replace_paragraph_text(
     if !text.is_empty()
         && (para.has_clickhere_field_range()
             || active.is_some_and(|i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.field_type == FieldType::Bookmark))
+            || is_active_form_code(para, active)
             || para.anchors_floating_object(char_offset, replacement_end)
             || para.replaces_part_of_protection(char_offset, replacement_end)
             || para.replaces_memo_at_shared_boundary(char_offset, replacement_end))
@@ -2348,7 +2356,7 @@ pub(super) fn insert_area_text(
     exited: Option<usize>,
     after_inline_control: bool,
 ) -> usize {
-    if text.is_empty() || !para.has_clickhere_field_range() {
+    if text.is_empty() || !(para.has_clickhere_field_range() || is_active_form_code(para, active)) {
         return para.insert_text_at_caret(char_offset, text, after_inline_control);
     }
     let inserted_at = char_offset.min(para.text.chars().count());
@@ -2385,7 +2393,7 @@ pub(super) fn insert_between_objects(
     let Some(next) = inline_control_at_caret(para, offset) else {
         return false;
     };
-    if para.has_clickhere_field_range() {
+    if para.has_clickhere_field_range() || is_active_form_code(para, active) {
         // 같은 문단의 다른 빈 누름틀로 글이 들어가지 않도록 개체 경계를 지정한다.
         para.replace_text_at_control_boundary(start, 0, text, active, true, Some(next), false);
     } else {

@@ -189,3 +189,86 @@ fn typing_at_summary_code_boundaries_stays_outside_the_code() {
         &[(FieldType::Summary, DATE), (FieldType::Path, PATH)],
     );
 }
+
+/// '양식 모드에서 편집 가능'한 코드를 활성 필드로 고르면 처음·끝에 친 글과 모두 지우고 친 글도 그 코드의 글이다.
+/// 속성이 없는 코드는 고를 수 없고, 고르지 않은 코드의 경계 입력은 그대로 밖에 둔다.
+#[test]
+fn active_form_editable_code_keeps_typing_at_its_edges() {
+    use rhwp::model::control::Control;
+    let place = r#"{"section":0,"para":1}"#;
+    let mut core = open();
+    let para = &mut core.document_mut().sections[0].paragraphs[1];
+    let index = para
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Field(f) if f.field_type == FieldType::Path))
+        .unwrap();
+    let set = |core: &mut DocumentCore, on: bool| {
+        if let Control::Field(field) =
+            &mut core.document_mut().sections[0].paragraphs[1].controls[index]
+        {
+            field.properties = (field.properties & !1) | u32::from(on);
+        }
+    };
+    let place = serde_json::from_str(place).unwrap();
+    set(&mut core, false);
+    assert!(!core.set_active_field_at(&place, index).unwrap());
+    set(&mut core, true);
+    core.insert_text_native(0, 1, 15, "밖").unwrap();
+    assert!(core.set_active_field_at(&place, index).unwrap());
+    core.insert_text_native(0, 1, 15, "끝").unwrap();
+    core.insert_text_native(0, 1, 0, "앞").unwrap();
+    let edited = format!("앞{PATH}끝");
+    assert_eq!(state(&core).1[1], (FieldType::Path, edited.clone()));
+    core.delete_text_native(0, 1, 0, edited.chars().count())
+        .unwrap();
+    core.insert_text_native(0, 1, 0, "새 이름").unwrap();
+    check(
+        core,
+        &[&format!("A{DATE}B"), "새 이름밖C"],
+        &[(FieldType::Date, DATE), (FieldType::Path, "새 이름")],
+    );
+}
+
+/// 각주 문단의 입력도 고른 코드의 처음·끝에서 그 코드에 든다.
+#[test]
+fn active_form_editable_code_in_a_footnote_keeps_typing_at_its_edges() {
+    use rhwp::model::control::Control;
+    let mut core = open();
+    let code = core.document().sections[0].paragraphs[1].clone();
+    core.insert_footnote_native(0, 0, 14).unwrap();
+    let host = &mut core.document_mut().sections[0].paragraphs[0];
+    let note = host
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Footnote(_)))
+        .unwrap();
+    let Control::Footnote(footnote) = &mut host.controls[note] else {
+        unreachable!()
+    };
+    footnote.paragraphs = vec![code];
+    let index = footnote.paragraphs[0]
+        .controls
+        .iter()
+        .position(|control| matches!(control, Control::Field(_)))
+        .unwrap();
+    if let Control::Field(field) = &mut footnote.paragraphs[0].controls[index] {
+        field.properties |= 1;
+    }
+    let place = serde_json::from_str(&format!(
+        r#"{{"section":0,"para":0,"cellPath":[[{note},0,0]]}}"#
+    ))
+    .unwrap();
+    assert!(core.set_active_field_at(&place, index).unwrap());
+    core.insert_text_in_footnote_native(0, 0, note, 0, 15, "끝")
+        .unwrap();
+    core.insert_text_in_footnote_native(0, 0, note, 0, 0, "앞")
+        .unwrap();
+    let values: Vec<String> = core
+        .field_targets_native()
+        .into_iter()
+        .filter(|target| !target.cell_path.is_empty())
+        .map(|target| target.value)
+        .collect();
+    assert_eq!(values, vec![format!("앞{PATH}끝")]);
+}

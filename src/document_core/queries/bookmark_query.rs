@@ -1525,6 +1525,7 @@ impl DocumentCore {
         let editable = match para.controls.get(control_idx) {
             Some(Control::Field(field)) => {
                 field.field_type == FieldType::ClickHere
+                    || field.is_form_code()
                     || (field.field_type == FieldType::Bookmark
                         && !path.is_empty()
                         && para.field_ranges.iter().any(|r| {

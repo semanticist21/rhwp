@@ -1,4 +1,4 @@
-//! XML 서식의 그룹에 속한 표 행과 연결된 Instance 노드를 함께 반복·삭제한다.
+//! XML 서식의 그룹에 속한 표 행들과 연결된 Instance 노드를 함께 반복·삭제한다.
 mod binding;
 
 use self::binding::{stored_paths, Binding, Group};
@@ -15,6 +15,7 @@ use crate::model::table::{Cell, Table};
 use crate::model::xml_template::Part;
 use crate::storage::Unbounded;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 fn invalid() -> HwpError {
     HwpError::InvalidField("이 위치에서 XML 필드 그룹을 편집할 수 없습니다.".into())
@@ -116,6 +117,8 @@ struct RowGroup {
     group: Group,
     exact: BTreeMap<u32, Vec<usize>>,
     instance: String,
+    /// 그룹의 입력 칸이 놓인 행들. 이 행들을 통째로 반복하거나 지운다.
+    rows: Range<u16>,
     row: u16,
     col: u16,
 }
@@ -145,19 +148,32 @@ impl RowGroup {
         let exact = stored_paths(&instance, &ids)?;
         let selected = selected.resolve(&exact)?;
         let group = Group::find(&schema, &instance, &selected.path)?;
+        let bottom = |c: &Cell| c.row.saturating_add(c.row_span.max(1));
+        let own_path = |c: &Cell| {
+            let command = field(c)?.properties.get("Command")?;
+            let path = Binding::parse(command)?.resolve(&exact)?.path;
+            path.starts_with(&group.path).then_some(path)
+        };
         let mut paths = Vec::new();
+        let mut rows = cell.row..cell.row;
         for other in &table.cells {
-            if other.row > cell.row || other.row.saturating_add(other.row_span) <= cell.row {
+            if let Some(path) = own_path(other) {
+                rows = rows.start.min(other.row)..rows.end.max(bottom(other));
+                paths.push(path);
+            }
+        }
+        // 이 행들에는 그룹의 입력 칸과 글만 든 이름표 칸만 있고, 행 밖으로 걸친 칸이 없어야 한다.
+        for other in &table.cells {
+            if other.row >= rows.end || bottom(other) <= rows.start {
                 continue;
             }
-            if other.row_span != 1 || other.cell_protect() {
+            let copyable = match own_path(other) {
+                Some(_) => !other.cell_protect(),
+                None => other.paragraphs.iter().all(|p| p.controls.is_empty()),
+            };
+            if !copyable || other.row < rows.start || bottom(other) > rows.end {
                 return None;
             }
-            paths.push(
-                Binding::parse(field(other)?.properties.get("Command")?)?
-                    .resolve(&exact)?
-                    .path,
-            );
         }
         paths.sort_unstable();
         let mut leaves = group.leaves.clone();
@@ -169,6 +185,7 @@ impl RowGroup {
             group,
             exact,
             instance,
+            rows,
             row: cell.row,
             col: cell.col,
         })
@@ -199,6 +216,7 @@ impl DocumentCore {
             group,
             exact,
             mut instance,
+            rows,
             row,
             col,
         } = RowGroup::find(&self.document, table, cell).ok_or_else(invalid)?;
@@ -206,6 +224,7 @@ impl DocumentCore {
             return Err(invalid());
         }
 
+        let height = rows.end - rows.start;
         // 먼저 문서 전체의 참조와 이름을 확인한다. 한 행 밖의 연결을 끊고 부분 성공하지 않는다.
         let mut ids = BTreeSet::new();
         let mut names = BTreeSet::new();
@@ -221,7 +240,7 @@ impl DocumentCore {
         let mut row_orders = table
             .cells
             .iter()
-            .filter(|c| c.row == row)
+            .filter(|c| rows.contains(&c.row))
             .filter_map(field)
             .filter_map(order)
             .collect::<Vec<_>>();
@@ -270,11 +289,14 @@ impl DocumentCore {
         let boundary = row_orders.last().copied().unwrap_or_default();
         let mut copy_orders = BTreeSet::new();
         let mut next = table.clone();
+        // 행을 하나씩 넣고 지우는 셈은 여러 행에 걸친 칸의 높이를 세지 않는다. 일반 행 편집처럼 행 합 위의 여유분만
+        // 지켜 표 높이를 다시 적는다.
+        let surplus = table.row_height_surplus(&[]);
         if repeat {
             let mut copied = table
                 .cells
                 .iter()
-                .filter(|c| c.row == row)
+                .filter(|c| rows.contains(&c.row))
                 .cloned()
                 .collect::<Vec<_>>();
             let mut allocator = Allocator {
@@ -282,13 +304,20 @@ impl DocumentCore {
                 next: 1,
             };
             let mut xml_ids = Allocator { used: ids, next: 1 };
-            for (index, c) in copied.iter_mut().enumerate() {
+            let mut index = 0;
+            for c in &mut copied {
                 super::clone_identity::reidentify_with_allocator(
                     &mut c.paragraphs,
                     &mut allocator,
                 )?;
-                let Control::Form(f) = &mut c.paragraphs[0].controls[0] else {
-                    return Err(invalid());
+                let form = c
+                    .paragraphs
+                    .first_mut()
+                    .and_then(|p| p.controls.first_mut());
+                let Some(Control::Form(f)) = form else {
+                    // 이름표 칸은 글을 그대로 베낀다. 셀 필드 이름은 행을 넣을 때처럼 비워 겹치지 않게 한다.
+                    c.field_name = None;
+                    continue;
                 };
                 let b = Binding::parse(&f.properties["Command"])
                     .and_then(|b| b.resolve(&exact))
@@ -301,8 +330,9 @@ impl DocumentCore {
                 let tab = if contiguous {
                     order(f).unwrap() + width
                 } else {
-                    max_order + 1 + index as i32
+                    max_order + 1 + index
                 };
+                index += 1;
                 f.properties.insert("TabOrder".into(), tab.to_string());
                 f.properties.insert("Command".into(), command);
                 let base = f.name.clone();
@@ -316,25 +346,41 @@ impl DocumentCore {
                     i = i.checked_add(1).ok_or_else(invalid)?;
                 }
             }
-            next.insert_row(row, true).map_err(HwpError::RenderError)?;
-            for mut source in copied {
-                source.row = row + 1;
-                let target = next
-                    .cell_index_at(source.row, source.col)
-                    .ok_or_else(invalid)?;
-                if next.cells[target].col_span != source.col_span {
-                    return Err(invalid());
-                }
-                next.cells[target] = source;
+            // 행마다 바로 아래에 행을 넣고, 그 구간을 원래 묶음과 베낀 묶음으로 채운다.
+            for i in 0..height {
+                next.insert_row(rows.start + 2 * i, true)
+                    .map_err(HwpError::RenderError)?;
             }
+            let block = rows.start..rows.end + height;
+            next.cells.retain(|c| !block.contains(&c.row));
+            next.cells.extend(
+                table
+                    .cells
+                    .iter()
+                    .filter(|c| rows.contains(&c.row))
+                    .cloned(),
+            );
+            next.cells.extend(copied.into_iter().map(|mut c| {
+                c.row += height;
+                c
+            }));
+            next.cells.sort_by_key(|c| (c.row, c.col));
+            next.rebuild_row_sizes();
+            next.rebuild_grid();
             let duplicate = instance[group.range.clone()].to_owned();
             instance.insert_str(group.range.end, &duplicate);
         } else {
-            next.delete_row(row).map_err(HwpError::RenderError)?;
+            for _ in rows.clone() {
+                next.delete_row(rows.start).map_err(HwpError::RenderError)?;
+            }
             instance.replace_range(group.range, "");
         }
+        next.sync_ctrl_height_from_rows(&[], surplus);
         let caret = next
-            .cell_index_at((row + u16::from(repeat)).min(next.row_count - 1), col)
+            .cell_index_at(
+                (row + if repeat { height } else { 0 }).min(next.row_count - 1),
+                col,
+            )
             .ok_or_else(invalid)?;
         let bytes: Vec<u8> = instance.encode_utf16().flat_map(u16::to_le_bytes).collect();
         Part::Instance
@@ -544,6 +590,169 @@ mod tests {
         *command = command.replace("7446", "7445");
         assert_eq!(core.xml_form_group_actions_native(0, 0, 2, 0), 0);
         assert!(core.edit_xml_form_group_native(0, 0, 2, 0, false).is_err());
+    }
+
+    /// 2×2 양식의 그룹마다 둘째 입력 칸을 아래 행으로 내리고 그 앞에 이름표 칸을 둔다(그룹마다 두 행).
+    fn two_row_groups(core: &mut DocumentCore) {
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        let heights = [1000, 1700];
+        let mut cells = Vec::new();
+        for group in 0..2u16 {
+            for col in 0..2u16 {
+                let mut c = table.cells[table.cell_index_at(group, col).unwrap()].clone();
+                c.row = group * 2 + col;
+                c.col = 1;
+                c.height = heights[usize::from(col)];
+                let mut label = c.clone();
+                label.col = 0;
+                label.paragraphs = vec![Default::default()];
+                label.paragraphs[0].text = ["이름", "수량"][usize::from(col)].into();
+                cells.extend([label, c]);
+            }
+        }
+        table.cells = cells;
+        table.row_count = 4;
+        table.common.height = 5400;
+        table.rebuild_row_sizes();
+        table.rebuild_grid();
+    }
+
+    fn two_row_state(core: &DocumentCore) -> Vec<(String, Vec<usize>, String, u32)> {
+        let table = core.resolve_table_by_path(0, 0, &[(2, 0, 0)]).unwrap();
+        assert_eq!(table.cells.len(), usize::from(table.row_count) * 2);
+        (0..table.row_count)
+            .map(|row| {
+                let cell = &table.cells[table.cell_index_at(row, 1).unwrap()];
+                let form = field(cell).unwrap();
+                let label = &table.cells[table.cell_index_at(row, 0).unwrap()];
+                (
+                    label.paragraphs[0].text.clone(),
+                    Binding::parse(&form.properties["Command"]).unwrap().path,
+                    form.properties["TabOrder"].clone(),
+                    cell.height,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_group_over_two_rows_with_labels_repeats_and_deletes_as_a_block() {
+        let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        two_row_groups(&mut core);
+        let rows = |groups: usize| {
+            (0..groups * 2)
+                .map(|row| {
+                    (
+                        ["이름", "수량"][row % 2].to_owned(),
+                        vec![row / 2 + 1, row % 2 + 1],
+                        (row + 1).to_string(),
+                        [1000, 1700][row % 2],
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(two_row_state(&core), rows(2));
+        // 첫 그룹의 어느 입력 칸에서나 켜지고 이름표 칸에서는 켜지지 않는다.
+        for (cell, actions) in [(0, 0), (1, 3), (2, 0), (3, 3)] {
+            assert_eq!(core.xml_form_group_actions_native(0, 0, 2, cell), actions);
+        }
+        let copied = core.edit_xml_form_group_native(0, 0, 2, 3, true).unwrap();
+        assert_eq!(two_row_state(&core), rows(3));
+        let table = core.resolve_table_by_path(0, 0, &[(2, 0, 0)]).unwrap();
+        assert_eq!((table.cells[copied].row, table.cells[copied].col), (3, 1));
+        assert_eq!(table.common.height, 8100);
+        let names = table
+            .cells
+            .iter()
+            .filter_map(field)
+            .map(|f| f.name.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(names.len(), 6);
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut opened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(two_row_state(&opened), rows(3));
+            opened
+                .edit_xml_form_group_native(0, 0, 2, copied, false)
+                .unwrap();
+            assert_eq!(two_row_state(&opened), rows(2));
+        }
+    }
+
+    #[test]
+    fn a_cell_across_two_groups_or_a_control_in_a_label_blocks_the_edit() {
+        for case in 0..2 {
+            let mut core = DocumentCore::from_bytes(FORM).unwrap();
+            two_row_groups(&mut core);
+            let table = core.get_table_mut(0, 0, 2).unwrap();
+            if case == 0 {
+                // 첫 그룹의 둘째 이름표가 다음 그룹까지 걸친다.
+                table.cells[2].row_span = 2;
+                table.cells.remove(4);
+                table.rebuild_row_sizes();
+                table.rebuild_grid();
+            } else {
+                // 묶이지 않은 양식 개체라 묶음 번호가 겹쳐서 막히지는 않는다.
+                let mut control = table.cells[1].paragraphs[0].controls[0].clone();
+                let Control::Form(f) = &mut control else {
+                    panic!()
+                };
+                f.properties.remove("Command");
+                table.cells[0].paragraphs[0].controls.push(control);
+            }
+            let rows = format!("{:?}", core.get_table_mut(0, 0, 2).unwrap().cells);
+            let before = part_text(&core.document, Part::Instance);
+            for repeat in [false, true] {
+                assert!(core.edit_xml_form_group_native(0, 0, 2, 1, repeat).is_err());
+            }
+            assert_eq!(part_text(&core.document, Part::Instance), before);
+            let table = core.get_table_mut(0, 0, 2).unwrap();
+            assert_eq!(format!("{:?}", table.cells), rows);
+        }
+    }
+
+    #[test]
+    fn a_label_merged_over_the_block_keeps_the_table_height() {
+        // 이름표의 높이가 두 행의 합(2700)과 같을 때와 더 클 때.
+        for label in [2700, 5000] {
+            let mut core = DocumentCore::from_bytes(FORM).unwrap();
+            two_row_groups(&mut core);
+            let table = core.get_table_mut(0, 0, 2).unwrap();
+            table.cells.retain(|c| c.col == 1 || c.row % 2 == 0);
+            for c in table.cells.iter_mut().filter(|c| c.col == 0) {
+                c.row_span = 2;
+                c.height = label;
+            }
+            table.common.height = label * 2;
+            table.rebuild_row_sizes();
+            table.rebuild_grid();
+            let at = table.cell_index_at(1, 1).unwrap();
+            let height =
+                |core: &mut DocumentCore| core.get_table_mut(0, 0, 2).unwrap().common.height;
+            let copied = core.edit_xml_form_group_native(0, 0, 2, at, true).unwrap();
+            assert_eq!(height(&mut core), label * 3);
+            core.edit_xml_form_group_native(0, 0, 2, copied, false)
+                .unwrap();
+            assert_eq!(height(&mut core), label * 2);
+            core.edit_xml_form_group_native(0, 0, 2, at, false).unwrap();
+            assert_eq!(height(&mut core), label);
+        }
+    }
+
+    #[test]
+    fn a_label_without_paragraphs_or_with_a_cell_name_is_copied() {
+        let mut core = DocumentCore::from_bytes(FORM).unwrap();
+        two_row_groups(&mut core);
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        table.cells[0].paragraphs.clear();
+        table.cells[2].field_name = Some("성명".into());
+        core.edit_xml_form_group_native(0, 0, 2, 1, true).unwrap();
+        let table = core.get_table_mut(0, 0, 2).unwrap();
+        assert_eq!(table.row_count, 6);
+        let named = table.cells.iter().filter(|c| c.field_name.is_some());
+        assert_eq!(named.count(), 1);
     }
 
     #[test]

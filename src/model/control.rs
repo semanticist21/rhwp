@@ -1003,6 +1003,19 @@ impl Field {
         self.properties & 1 != 0
     }
 
+    /// 양식 모드에서 글을 고칠 수 있는 날짜·파일 경로·문서 정보 코드. 누름틀처럼 골라 경계에 친 글도 품는다.
+    pub(crate) fn is_form_code(&self) -> bool {
+        self.is_editable_in_form()
+            && matches!(
+                self.field_type,
+                FieldType::Date
+                    | FieldType::DocDate
+                    | FieldType::Path
+                    | FieldType::Summary
+                    | FieldType::UserInfo
+            )
+    }
+
     /// 수정됨(dirty) 표식 (properties bit 15) — `clear_initial_field_texts` 의 보존 게이트.
     /// HWPX `<hp:fieldBegin dirty="..">` 가 이 비트의 대응물이다 (#3545).
     pub fn is_dirty(&self) -> bool {
