@@ -4191,10 +4191,12 @@ impl Paragraph {
     }
 
     /// 비어 보이는 `replaced`를 이 문단으로 갈아 끼우거나 버리기 전에, 그 문단이 품은 지운 원문과 문단 끝
-    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다. 앞 문단에서 연 필드(차례, 메모,
+    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다. 맡긴 자리가 쓰는 문단 끝 표지도 잇는다. 앞 문단에서 연 필드(차례, 메모,
     /// 블록 책갈피)를 그 문단에서 닫았으면 끝 표지를 이 문단 맨 앞에 둔다. 버리면 필드가 사라지고, 뒤에 두면
     /// 새로 넣은 표가 차례에 들어 차례를 새로 고칠 때 지워진다.
     pub(crate) fn take_hidden_content(&mut self, replaced: &Paragraph) {
+        self.marks
+            .take_end(self.text.chars().count(), &replaced.marks);
         if let Some(history) = &replaced.tracking {
             let end = self.stream_len();
             // 빈 문단의 기록은 필드 끝 표지의 앞뒤에만 있다.

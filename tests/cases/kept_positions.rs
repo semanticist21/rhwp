@@ -1765,6 +1765,27 @@ fn a_table_put_in_an_empty_paragraph_keeps_that_paragraph() {
     assert_eq!(place(&resolved(&mut core, id)[0]), (empty, 0, "kept"));
 }
 
+/// 빈 줄에 붙인 HTML이 그 줄을 갈아 끼워도 그 줄의 자리는 붙인 내용에 남는다.
+#[test]
+fn html_pasted_on_a_blank_line_keeps_that_line() {
+    let table = "<table><tr><td>칸</td></tr></table>";
+    for (html, last) in [
+        (table.to_owned(), 1),
+        (format!("<p>글</p>{table}"), 2),
+        (format!("{table}<p>글</p>"), 2),
+    ] {
+        let mut core = body_with(&["앞", "", "뒤"]);
+        let id = capture(&mut core, &body(), &[(0, 1), (1, 0), (2, 0)]);
+        ok(&core.paste_html_native(0, 1, 0, &html).unwrap());
+        check(&core, &html);
+        let got = resolved(&mut core, id);
+        let got: Vec<_> = got.iter().map(place).collect();
+        assert_eq!(got[0], (0, 1, "kept"), "{html}");
+        assert_eq!((got[1].0, got[1].2), (1, "kept"), "{html} {got:?}");
+        assert_eq!(got[2], (last + 1, 0, "kept"), "{html}");
+    }
+}
+
 /// 표를 넣을 수 있는 모든 영역의 빈 줄. 표 줄이 그 줄을 대신하므로 그 줄의 자리도 표 줄이 잇는다.
 #[test]
 fn a_table_put_on_a_blank_line_inside_another_area_keeps_that_line() {
