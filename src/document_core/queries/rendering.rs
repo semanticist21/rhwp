@@ -3841,7 +3841,11 @@ impl DocumentCore {
     }
 
     /// 단일 구역의 SectionDef 필드를 JSON에서 업데이트 (재조판 없이)
-    fn apply_section_def_json(&mut self, section_idx: usize, json: &str) -> Result<(), HwpError> {
+    pub(crate) fn apply_section_def_json(
+        &mut self,
+        section_idx: usize,
+        json: &str,
+    ) -> Result<(), HwpError> {
         use super::super::helpers::{json_bool, json_i16, json_u16, json_u32, json_u8};
 
         // 개요 번호 모양은 문서의 번호 정의(1부터)를 가리킨다. 0은 정의 없이 개요 수준만 쓴다.

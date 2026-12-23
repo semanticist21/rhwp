@@ -4684,11 +4684,16 @@ impl HwpDocument {
     // ─── Phase 1: 기본 편집 보조 API ───────────────────────────
 
     /// 한컴 메일 머지처럼 모든 구역을 `count`벌로 늘려 문서 끝에 잇는다. 벌마다 필드·메모 번호를 새로 매긴다.
+    /// `startPage`를 주면 벌마다 쪽 번호를 그 번호부터 센다.
     ///
     /// 반환: `{"ok":true,"sections":<벌 하나의 구역 수>}`
     #[wasm_bindgen(js_name = repeatSections)]
-    pub fn repeat_sections(&mut self, count: u32) -> Result<String, JsValue> {
-        self.repeat_sections_native(count as usize)
+    pub fn repeat_sections(
+        &mut self,
+        count: u32,
+        start_page: Option<u16>,
+    ) -> Result<String, JsValue> {
+        self.repeat_sections_native(count as usize, start_page)
             .map_err(|e| e.into())
     }
 
