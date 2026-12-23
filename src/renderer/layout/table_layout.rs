@@ -4464,6 +4464,8 @@ impl LayoutEngine {
         // 펼친 투명 래퍼 대신 그리는 표의 셀 내용 주소 기준. 그 밖에는 None이다.
         unwrapped_cell_ctx: Option<CellContext>,
     ) -> f64 {
+        // 개체 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = styles.text_direction_scope(0);
         // [#6929] 진입 시점의 단 상태 — 이후 이 함수가 자식을 붙이므로 먼저 찍어 둔다.
         let column_is_empty_on_entry = col_node.children.is_empty();
         // 확정된 자식 원점으로 배치하면서 가용 높이만 이전 흐름 원점에서 재면,

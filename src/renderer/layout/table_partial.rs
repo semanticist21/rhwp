@@ -7368,6 +7368,8 @@ cell_y + pad_top + match cell.vertical_align {
         resolved_table_left: Option<f64>,
         predecessor_flow_bottom: Option<f64>,
     ) -> f64 {
+        // 개체 안의 글은 세로쓰기 구역에서도 제 방향으로 짠다.
+        let _direction = styles.text_direction_scope(0);
         let para = match paragraphs.get(para_index) {
             Some(p) => p,
             None => return y_start,

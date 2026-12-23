@@ -8918,6 +8918,17 @@ pub(crate) fn rebreak_vertical_line_segs_after(
     let mut columns = vec![(from, 0i32, 0i32)];
     let (mut filled, mut forced) = (0.0f64, false);
     let style = styles.para_styles.get(para.para_shape_id as usize);
+    // 본문의 들여쓰기는 문단 첫 열을, 내어쓰기는 나머지 열을 짧게 하고 탭은 다음 탭 자리까지 나아간다.
+    // ponytail: 세로 칸·글상자는 새로 짠 줄의 들여쓰기와 탭을 그리지 않으므로 그리기와 맞춰 세지 않는다.
+    let body = style.filter(|_| styles.text_direction() != 0);
+    let indent = body.map_or(0.0, |style| style.indent);
+    let inset = |column: usize| {
+        if column == 0 {
+            indent.max(0.0)
+        } else {
+            (-indent).max(0.0)
+        }
+    };
     let (latin, hangul) = style.map_or((0, 0), |style| {
         (style.english_break_unit, style.korean_break_unit)
     });
@@ -8952,7 +8963,23 @@ pub(crate) fn rebreak_vertical_line_segs_after(
             forced = true;
             continue;
         }
-        let overflows = filled > 0.0 && filled + advance > extent_px + 1e-6;
+        let inset = inset(kept + columns.len() - 1);
+        let mut advance = advance;
+        if let Some(style) = body.filter(|_| ch == Some('\t')) {
+            let from = style.margin_left + inset + filled;
+            let (stop, kind, _) = crate::renderer::layout::find_next_tab_stop(
+                from,
+                &style.tab_stops,
+                styles.default_tab_width(style.default_tab_width),
+                style.auto_tab_right,
+                extent_px,
+                style.margin_left,
+            );
+            if kind == 0 {
+                advance = stop - from;
+            }
+        }
+        let overflows = filled > 0.0 && filled + advance > extent_px - inset + 1e-6;
         // 열 끝을 넘는 빈칸은 그 열 끝에 매달고 다음 열은 글자부터 연다(한컴 12.30 세로 글상자).
         if ch == Some(' ') && !forced && overflows {
             continue;

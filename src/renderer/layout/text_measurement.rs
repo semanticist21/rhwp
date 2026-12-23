@@ -1051,6 +1051,7 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             };
         Ok(TextStyle {
             print_ink_font_size: None,
+            text_direction: styles.text_direction(),
             script_metrics: styles.script_metrics,
             native_pua_metrics: (!styles.has_exact_font_source(char_style_id, lang_index))
                 .then(|| {
@@ -1214,7 +1215,7 @@ fn try_char_style_to_text_style<S: crate::renderer::style_resolver::storage::Sto
             italic: cs.italic,
             underline,
             strikethrough,
-            kerning: cs.kerning,
+            kerning: cs.kerning && styles.text_direction() == 0,
             // 단일 출처: 줄 나눔 고속 경로(resolved_letter_spacing)도 같은 글자 모양의
             // `letter_spacing_for_lang` 을 읽는다. 두 경로 동등성 시험(구
             // letter_spacing_matches_full_style_resolution)을 이 공유가 구조적으로 대체한다.
@@ -2411,6 +2412,38 @@ fn measure_scalar_advance<'a>(
             measurement_character: None,
             base_width_px,
             final_width_px,
+            bold_tracking_px: 0.0,
+            applied_letter_spacing_px,
+            metric: None,
+            character_match: "notApplicable",
+            dash_leader: false,
+            negative_spacing_clamped: false,
+        };
+    }
+
+    // 세로쓰기 본문은 세로 칸·글상자와 같은 전진과 자간을 쓴다. 정렬이 더하는 몫만 여기서 얹는다.
+    if style.text_direction != 0 {
+        let base_width_px = if cluster_len[i] > 1 {
+            style.font_size
+        } else {
+            vertical_char_advance(chars[i], style, style.text_direction)
+        };
+        let applied_letter_spacing_px = vertical_letter_spacing(base_width_px, style);
+        let mut final_width_px = base_width_px + applied_letter_spacing_px;
+        if i >= style.unjustified_leading_spaces {
+            final_width_px += style.extra_char_spacing;
+            if c == ' ' {
+                final_width_px += style.extra_word_spacing;
+            }
+        }
+        if let Some(compression) = style.space_compression.as_ref().filter(|_| c == ' ') {
+            final_width_px -= compression.reduction_at(i);
+        }
+        return CharWidthDecision {
+            width_source: "verticalAdvance",
+            measurement_character: None,
+            base_width_px,
+            final_width_px: final_width_px.max(0.0),
             bold_tracking_px: 0.0,
             applied_letter_spacing_px,
             metric: None,
@@ -3678,6 +3711,9 @@ fn measure_unrounded<S: crate::storage::Storage>(
 /// 저장 metric과 재조판 metric이 같은 style에는 `None`을 반환해 별도 보정이 없도록
 /// 한다. 따라서 글꼴명이나 고정 글자 크기에 의존하지 않는다.
 pub(crate) fn hancom_regenerated_space_width(style: &TextStyle) -> Option<f64> {
+    if style.text_direction != 0 {
+        return None;
+    }
     let (glyph_size, ratio, _) = style_params(style);
     let font_size = space_metric_font_size(style, glyph_size, true);
     // [#7387] `use_font_space` run 은 반각이 아니라 영문 슬롯 글꼴의 공백폭이 기준이다.
@@ -4098,7 +4134,17 @@ pub(crate) fn vertical_char_advance(c: char, style: &TextStyle, text_direction: 
     if (rotated || c == ':') && c.is_ascii_graphic() {
         let mut glyph = style.clone();
         glyph.letter_spacing = 0.0;
+        glyph.text_direction = 0;
+        glyph.extra_char_spacing = 0.0;
+        glyph.extra_word_spacing = 0.0;
+        glyph.extra_dash_advance = 0.0;
+        if let Some(latin) = glyph.ascii_punct_latin.as_mut() {
+            latin.letter_spacing = 0.0;
+        }
         estimate_text_width_exact(c.encode_utf8(&mut [0; 4]), &glyph)
+    } else if c == ' ' {
+        // 한글은 장평과 상관없이 한 칸이지만 빈칸은 장평만큼 준다(한컴 12.30).
+        font_size * 0.5 * if style.ratio > 0.0 { style.ratio } else { 1.0 }
     } else if rotated || (!is_cjk_char(c) && !c.is_ascii_graphic()) {
         font_size * 0.5
     } else {

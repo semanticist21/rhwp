@@ -721,6 +721,7 @@ fn test_layout_with_composed_styles() {
 
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         source_hwp3_native: false,
         legacy_body_symbols: false,
         word_compat_target: false,
@@ -896,6 +897,7 @@ fn test_layout_multi_run_x_position() {
     let composed: Vec<_> = paragraphs.iter().map(|p| compose_paragraph(p)).collect();
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         source_hwp3_native: false,
         legacy_body_symbols: false,
         word_compat_target: false,
@@ -1021,6 +1023,7 @@ fn test_resolved_to_text_style() {
 
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         source_hwp3_native: false,
         legacy_body_symbols: false,
         word_compat_target: false,
@@ -1083,6 +1086,7 @@ fn test_resolved_to_text_style_with_ratio() {
 
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         source_hwp3_native: false,
         legacy_body_symbols: false,
         word_compat_target: false,
@@ -1382,6 +1386,7 @@ fn test_layout_table_basic() {
     // border_fill_id=1은 styles.border_styles[0]을 참조 (1-indexed)
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
         hwp3_variant: false,
@@ -2140,6 +2145,7 @@ fn test_tac_leading_width_block_table_full_line() {
     };
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
         hwp3_variant: false,
@@ -2242,6 +2248,7 @@ fn test_tac_leading_width_inline_table_partial() {
     };
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
         hwp3_variant: false,
@@ -3117,6 +3124,7 @@ fn page_bg_color_and_image_present(
 
     let styles = ResolvedStyleSet {
         section_tab_width_bits: Default::default(),
+        text_direction_bits: Default::default(),
         page_number_char_style_id: None,
         style_char_shapes: Vec::new(),
         hwp3_variant: false,

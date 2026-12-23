@@ -3562,6 +3562,7 @@ impl DocumentCore {
         } else {
             Vec::new()
         };
+        let direction_scope = self.styles.text_direction_scope(direction);
         reflow_line_segs(
             para,
             ParagraphBox::body_for_style(
@@ -3605,6 +3606,7 @@ impl DocumentCore {
             );
             vertical_objects::restore(para, originals);
         }
+        drop(direction_scope);
         // 원고지 구역: 칸 수로 줄을 다시 나누고, 문단 세로 위치를 셈하는 줄 간격을 격자에 맞춘다.
         let document = &mut self.document;
         crate::renderer::cell_grid::fit_body_paragraph(

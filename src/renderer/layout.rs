@@ -6226,6 +6226,7 @@ impl LayoutEngine {
         let turned = (layout.body_text_direction != 0 && layout.body_vertical_header)
             .then(|| vertical_body::turned_layout(layout));
         let page_area_layout = turned.as_ref().unwrap_or(layout);
+        let area_direction = turned.as_ref().map_or(0, |_| layout.body_text_direction);
         let erect_from = |tree: &mut PageRenderTree, first: usize, erect: bool| {
             if !erect {
                 return;
@@ -6243,6 +6244,7 @@ impl LayoutEngine {
         };
         if !hide_header {
             let first = tree.root.children.len();
+            let _direction = styles.text_direction_scope(area_direction);
             self.build_header(
                 &mut tree,
                 page_content,
@@ -6272,6 +6274,7 @@ impl LayoutEngine {
         // [#8688] 본문 단을 그리는 동안에만 이 쪽 각주 영역을 노출한다.
         *self.current_footnote_area_tops.borrow_mut() =
             self.footnote_area_tops(page_content, paragraphs, footnote_shape, styles, layout);
+        let direction = styles.text_direction_scope(layout.body_text_direction);
         let body_flow_bottoms = self.build_columns(
             tree.frame_mut(),
             &mut body_node,
@@ -6286,6 +6289,7 @@ impl LayoutEngine {
             outline_numbering_id,
             wrap_around_paras,
         );
+        drop(direction);
         self.current_footnote_area_tops.borrow_mut().clear();
 
         // 단 구분선은 build_columns 내부의 emit_zone_column_separators 가 zone(또는
@@ -6462,6 +6466,7 @@ impl LayoutEngine {
 
         // 각주 영역 (세로쓰기 구역은 본문처럼 눕힌 쪽에 짜서 세운다)
         let first = tree.root.children.len();
+        let direction = styles.text_direction_scope(layout.body_text_direction);
         self.build_footnote_area(
             &mut tree,
             page_content,
@@ -6472,6 +6477,7 @@ impl LayoutEngine {
             bin_data_content,
             &body_flow_bottoms,
         );
+        drop(direction);
         erect_from(&mut tree, first, layout.body_text_direction != 0);
 
         // 꼬리말 + 쪽 번호 (감추기 설정 시 건너뜀)
@@ -6481,6 +6487,7 @@ impl LayoutEngine {
             .map(|ph| ph.hide_footer)
             .unwrap_or(false);
         let first = tree.root.children.len();
+        let direction = styles.text_direction_scope(area_direction);
         let mut footer_node = if !hide_footer {
             self.build_footer(
                 tree.frame_mut(),
@@ -6507,6 +6514,7 @@ impl LayoutEngine {
             page_area_layout,
             page_border_fill,
         );
+        drop(direction);
         // 머리말 쪽 번호는 build_page_number가 루트에 먼저 넣는다. 꼬리말을 그 뒤에 둔다.
         tree.root.children.push(footer_node);
         erect_from(&mut tree, first, turned.is_some());

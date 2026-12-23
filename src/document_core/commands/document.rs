@@ -986,6 +986,7 @@ impl DocumentCore {
 
             // 원고지 구역: 저장 줄이 없어 새로 짠 글 문단은 칸 수로 다시 나눈다.
             let cell_grid = section.section_def.cell_grid();
+            let text_direction = section.section_def.text_direction;
             if cell_grid.is_some() {
                 super::cell_grid_areas::mark(
                     section,
@@ -1051,6 +1052,12 @@ impl DocumentCore {
                         para,
                         &source_doc_info.para_shapes,
                     );
+                // 세로쓰기 구역의 글 문단도 저장 줄이 없으면 편집할 때와 같은 세로 전진으로 열을 짓는다.
+                let unlined_vertical_paragraph = text_direction != 0
+                    && !para.text.is_empty()
+                    && (para.line_segs.is_empty()
+                        || (para.line_segs.len() == 1
+                            && para.line_segs[0].is_missing_lineseg_placeholder()));
                 // An HWP5 export omits temporary lines but writes a distinct
                 // placeholder for paragraphs that actually had no lines.
                 // Rebuild omitted body rows for paper-anchored wrap shapes so
@@ -1114,7 +1121,9 @@ impl DocumentCore {
                                 col_width,
                                 styles.para_styles.get(para.para_shape_id as usize),
                                 dpi,
-                            );
+                            )
+                            .with_text_direction(text_direction);
+                            let _direction = styles.text_direction_scope(text_direction);
                             if section_sized {
                                 reflow_line_segs_in_stored_section(
                                     &mut trial,
@@ -1131,7 +1140,8 @@ impl DocumentCore {
                                 )
                         };
                 let para_style = styles.para_styles.get(para.para_shape_id as usize);
-                let paragraph_box = ParagraphBox::body_for_style(col_width, para_style, dpi);
+                let paragraph_box = ParagraphBox::body_for_style(col_width, para_style, dpi)
+                    .with_text_direction(text_direction);
                 if source_table_frames
                     && current_single_column
                     && !stored_for_other_width
@@ -1153,6 +1163,7 @@ impl DocumentCore {
                 } else if unlined_grid_paragraph
                     || unlined_paper_shape_host
                     || stored_for_other_width
+                    || unlined_vertical_paragraph
                     || Self::needs_line_seg_reflow_in_scope(para, include_empty, section_sized)
                 {
                     if stored_for_other_width {
@@ -1161,11 +1172,13 @@ impl DocumentCore {
                     }
                     // 본문: 열 상자를 그대로 넘긴다 — 렌더가 깎는 상자와 같아야 한다.
                     // 개체 여백은 공통으로 계상하고, 저장 구역의 간격 호환은 전용 진입점에 둔다.
+                    let direction_scope = styles.text_direction_scope(text_direction);
                     if section_sized {
                         reflow_line_segs_in_stored_section(para, paragraph_box, styles, dpi);
                     } else {
                         reflow_line_segs(para, paragraph_box, styles, dpi);
                     }
+                    drop(direction_scope);
                     if let (Some(grid), Some(style)) = (cell_grid, para_style) {
                         if crate::renderer::cell_grid::paragraph_takes_grid(
                             para,
