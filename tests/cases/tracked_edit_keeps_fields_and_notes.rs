@@ -511,6 +511,27 @@ fn deleting_my_typed_text_with_the_footnote_before_it_hides_the_note() {
     doc.record_text_edit_at(0, 0, &[], 8, 8, "x", "Me", DATE, true, [Some(true); 2])
         .expect("각주 뒤 입력");
     assert_eq!(shape(&doc, 0).0, "ONE abcdxefgh");
+    // 각주에 닿아 있어도 내 글만 지우면 삽입 기록을 거둔다.
+    let mut typed = HwpDocument::new(&doc.export_hwp_native().unwrap()).unwrap();
+    typed
+        .record_text_edit_at(0, 0, &[], 8, 9, "", "Me", DATE, true, [None; 2])
+        .expect("내 글 지우기");
+    assert_eq!(
+        (shape(&typed, 0).0.as_str(), notes(&typed), records(&typed)),
+        ("ONE abcdefgh", 1, first - 1)
+    );
+    // 앱은 범위 양 끝 캐럿이 개체 앞인지 뒤인지 함께 넘긴다.
+    for sides in [[None; 2], [Some(false); 2]] {
+        let mut doc = HwpDocument::new(&doc.export_hwp_native().unwrap()).unwrap();
+        doc.record_text_edit_at(0, 0, &[], 7, 9, "", "Me", DATE, true, sides)
+            .expect("내 글과 각주를 걸친 삭제");
+        // 내 삽입 기록은 사라지고 원문 "d"와 각주의 삭제 하나만 남는다.
+        assert_eq!(
+            (shape(&doc, 0).0.as_str(), notes(&doc), records(&doc)),
+            ("ONE abcefgh", 0, first),
+            "{sides:?}"
+        );
+    }
     doc.record_text_edit_at(0, 0, &[], 7, 9, "", "Me", DATE, true, [None; 2])
         .expect("내 글과 각주를 걸친 삭제");
     assert_eq!(shape(&doc, 0).0, "ONE abcefgh");
