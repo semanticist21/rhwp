@@ -112,6 +112,32 @@ fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
         }
         let edited = ["새SRCHEAD", "HOSTBODY", "SRCBODY", "새SRCFOOT", "-1-"];
         assert_eq!(texts(&doc), edited, "{name}");
+        // 캐럿은 그린 머리말 글 위에 서고, 그 자리를 누르면 같은 문단을 가리킨다.
+        let rect = doc
+            .get_cursor_rect_in_header_footer_native(0, true, 0, 0, 1, 0)
+            .unwrap();
+        let number = |json: &str, key: &str| -> f64 {
+            let at = json.find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
+            json[at..]
+                .split([',', '}'])
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let (x, y) = (number(&rect, "x"), number(&rect, "y"));
+        let head = lines(&doc)[0].0;
+        assert!(
+            y < head && head < y + number(&rect, "height"),
+            "{name}: {rect}"
+        );
+        let hit = doc
+            .hit_test_in_header_footer_native(0, true, x + 1.0, y + 2.0)
+            .unwrap();
+        assert!(
+            hit.contains("\"hit\":true") && hit.contains("\"paraIndex\":0"),
+            "{name}: {hit}"
+        );
         for bytes in [
             doc.export_hwp_native().unwrap(),
             doc.export_hwpx_native().unwrap(),
@@ -137,5 +163,36 @@ fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
             ["HOSTBODY", "SRCBODY", "새SRCFOOT", "-1-"],
             "{name}"
         );
+    }
+}
+
+/// 머리말 마당도 표 칸·글상자 문단에 든 부호의 글을 바꾼다. 띠가 든 마당은 그 머리말 안에 띠를 넣는다.
+#[test]
+fn a_header_template_fills_the_header_hosted_in_a_cell_or_text_box() {
+    let hosted_in_body = |doc: &HwpDocument| {
+        doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|para| &para.controls)
+            .any(|control| matches!(control, rhwp::model::control::Control::Header(_)))
+    };
+    for name in ["hancom-cell.hwp", "hancom-text-box.hwp"] {
+        for template in [2, 7, 12, 17] {
+            let mut doc = open(name);
+            doc.apply_hf_template_native(0, true, 0, template)
+                .unwrap_or_else(|error| panic!("{name} 마당 {template}: {error}"));
+            assert!(!hosted_in_body(&doc), "{name} 마당 {template}");
+            // 머리말 글 자리에 쪽 번호가 든다.
+            assert_eq!(
+                texts(&doc),
+                ["1", "HOSTBODY", "SRCBODY", "SRCFOOT", "-1-"],
+                "{name} 마당 {template}"
+            );
+            let shapes = doc
+                .get_header_footer_native(0, true, 0)
+                .unwrap()
+                .contains("\"paraCount\":2");
+            assert_eq!(shapes, template == 12, "{name} 마당 {template}");
+        }
     }
 }

@@ -1826,16 +1826,23 @@ impl DocumentCore {
 
         // 마당은 해당 부호의 글만 바꾼다. 지웠다 만들면 문단 위치가 바뀌고,
         // 같은 적용 범위의 다른 쪽 부호가 남아 있을 때는 다시 만들 수도 없다.
-        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
+        if let Some(target) = self.find_header_footer_ref(section_idx, is_header, apply) {
+            let (pi, ci) = (target.para_index, target.control_index);
             let paragraphs = self.get_hf_paragraphs_mut(section_idx, is_header, apply_to)?;
             let renumber = pasted_numbers(paragraphs).objects;
             *paragraphs = vec![empty_hf_paragraph()];
             if renumber {
                 self.refresh_object_numbers((template_id != 0).then_some(section_idx));
             }
-            Self::remap_active_field_root_control(&mut self.active_field, section_idx, pi, |i| {
-                (i != ci).then_some(i)
-            });
+            // 표 칸·글상자 문단에 든 부호는 본문 문단의 누름틀 주소에 들지 않는다.
+            if target.table_path.is_empty() {
+                Self::remap_active_field_root_control(
+                    &mut self.active_field,
+                    section_idx,
+                    pi,
+                    |i| (i != ci).then_some(i),
+                );
+            }
             self.document.sections[section_idx].raw_stream = None;
         } else {
             self.create_header_footer_native(section_idx, is_header, apply_to)?;
@@ -1970,17 +1977,30 @@ impl DocumentCore {
                 let tail = paragraphs[0].split_at_with(text.chars().count(), true);
                 paragraphs.push(tail);
             }
-            let (host, control) = self
-                .find_header_footer_control(section_idx, is_header, apply)
+            let target = self
+                .find_header_footer_ref(section_idx, is_header, apply)
                 .ok_or_else(|| HwpError::RenderError("머리말·꼬리말을 찾을 수 없습니다".into()))?;
+            // 표 칸·글상자 문단에 든 부호는 그 칸·글상자까지의 경로 뒤에 선다.
+            let mut path: Vec<(usize, usize, usize)> = target
+                .table_path
+                .iter()
+                .map(|step| {
+                    (
+                        step.table_control_index,
+                        step.cell_index,
+                        step.cell_para_index,
+                    )
+                })
+                .collect();
+            path.push((target.control_index, 0, band_para));
             let width = self.document.sections[section_idx]
                 .section_def
                 .page_def
                 .layout_header_width();
             self.create_shape_control_by_path_native(
                 section_idx,
-                host,
-                &[(control, 0, band_para)],
+                target.para_index,
+                &path,
                 0,
                 (width.max(1) as u32, 300),
                 (0, 0),
