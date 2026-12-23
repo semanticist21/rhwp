@@ -248,6 +248,7 @@ where
                         collect(&tb.paragraphs, out, storage)?;
                     }
                 }
+                Control::HiddenComment(h) => collect(&h.paragraphs, out, storage)?,
                 _ => {}
             }
         }
@@ -320,6 +321,7 @@ fn attach(paras: &mut [Paragraph], records: &HashMap<u32, Record>) {
                         attach(&mut tb.paragraphs, records);
                     }
                 }
+                Control::HiddenComment(h) => attach(&mut h.paragraphs, records),
                 _ => {}
             }
         }
