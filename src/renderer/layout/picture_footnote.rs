@@ -490,8 +490,11 @@ fn caption_shape_lead_hu(para: &Paragraph) -> i32 {
     para.controls
         .iter()
         .filter(|control| {
-            matches!(control, Control::Shape(_))
-                && crate::renderer::float_placement::control_splits_text(para, control)
+            // 한컴 12.30은 글자처럼 둔 개체가 든 캡션 줄도 같은 문단의 자리차지 도형 아래로 민다.
+            matches!(control, Control::Shape(shape)
+                if crate::renderer::float_placement::control_splits_text(para, control)
+                    || (crate::renderer::float_placement::shape_takes_place(shape)
+                        && para.controls.iter().any(Control::is_treat_as_char_object)))
         })
         .filter_map(|control| {
             crate::renderer::float_placement::topbottom_text_exclusion(control, 0..0, 0)
@@ -502,6 +505,28 @@ fn caption_shape_lead_hu(para: &Paragraph) -> i32 {
         // 밀기 전의 줄에는 그 높이가 없다.
         .filter(|&lead| lead <= line.vertical_pos)
         .unwrap_or(0)
+}
+
+/// 캡션 문단의 둘째 줄부터 걸린 자리차지 도형이 민 첫 줄과 그 높이(HWPUNIT). 저장 줄도, 글을 고친 뒤
+/// 다시 낸 줄도 민 자리를 담는다. 한 문단에서 처음 찾은 도형 하나만 본다.
+fn caption_pushed_line(para: &Paragraph) -> Option<(usize, i32)> {
+    para.controls
+        .iter()
+        .zip(para.control_utf16_positions())
+        .find_map(|(control, at)| {
+            let Control::Shape(shape) = control else {
+                return None;
+            };
+            let owner =
+                (0..para.line_segs.len()).rfind(|&line| para.line_seg_text_start(line) <= at)?;
+            let before = para.line_segs.get(owner.checked_sub(1)?)?;
+            let pushed = para.line_segs.get(owner)?.vertical_pos
+                - (before.vertical_pos + before.line_height + before.line_spacing);
+            (!shape.common().treat_as_char
+                && crate::renderer::float_placement::shape_takes_place(shape)
+                && pushed > 0)
+                .then_some((owner, pushed))
+        })
 }
 
 impl LayoutEngine {
@@ -1533,6 +1558,19 @@ impl LayoutEngine {
                 }
             }
 
+            // 한컴 12.30은 둘째 줄부터 걸린 자리차지 도형과 그 캡션 아래로 그 줄부터 민다.
+            if let Some((from, pushed)) = caption_pushed_line(para) {
+                let pushed = hwpunit_to_px(pushed, self.dpi);
+                for node in &mut parent_node.children[first_caption_node..] {
+                    if matches!(&node.node_type, RenderNodeType::TextLine(line)
+                        if line.line_index.is_some_and(|at| at as usize >= from))
+                    {
+                        Self::translate_subtree_y(node, pushed);
+                    }
+                }
+                para_y += pushed;
+            }
+
             if let Some(context) = ctx.as_ref() {
                 // 캡션 안 그림에는 바깥 개체의 캡션 소유자를 달지 않는다.
                 self.layout_inline_picture_captions(
@@ -1569,6 +1607,7 @@ impl LayoutEngine {
                 section_index,
                 ctx.as_ref(),
             );
+            let first_shape_node = parent_node.children.len();
             self.layout_caption_shapes(
                 tree,
                 parent_node,
@@ -1580,6 +1619,10 @@ impl LayoutEngine {
                 styles,
                 bin_data_content,
             );
+            // 한컴 12.30은 캡션에 띄운 도형과 그 캡션도 캡션 칸 오른쪽 끝에서 자른다.
+            let shape_overflows = parent_node.children[first_shape_node..]
+                .iter()
+                .any(|node| node.bbox.x + node.bbox.width > content_x + content_width + 0.5);
             // 글자처럼 취급하지 않은 캡션 수식은 캡션 칸을 기준으로 개체 위치에 띄운다.
             for (ci, ctrl) in para.controls.iter().enumerate() {
                 let Control::Equation(eq) = ctrl else {
@@ -1624,25 +1667,27 @@ impl LayoutEngine {
             }
             // 한컴 12.30은 캡션에 글자처럼 둔 그림·표·도형(옆 캡션 포함)이 캡션 칸보다 넓으면
             // 캡션 폭에서 자른다(옆 캡션 글도 잘린다). 세로로는 자르지 않는다.
-            if para.controls.iter().any(|ctrl| {
-                let (common, caption) = match ctrl {
-                    Control::Picture(picture) => (&picture.common, picture.caption.clone()),
-                    Control::Table(table) => (&table.common, table.caption.clone()),
-                    Control::Shape(shape) => {
-                        (shape.common(), super::shape_caption_for_layout(shape))
-                    }
-                    _ => return false,
-                };
-                let side = caption.filter(|c| {
-                    matches!(
-                        c.direction,
-                        CaptionDirection::Left | CaptionDirection::Right
-                    )
-                });
-                let width =
-                    common.width as i32 + side.map_or(0, |c| c.width as i32 + i32::from(c.spacing));
-                common.treat_as_char && hwpunit_to_px(width, self.dpi) > content_width + 0.5
-            }) {
+            if shape_overflows
+                || para.controls.iter().any(|ctrl| {
+                    let (common, caption) = match ctrl {
+                        Control::Picture(picture) => (&picture.common, picture.caption.clone()),
+                        Control::Table(table) => (&table.common, table.caption.clone()),
+                        Control::Shape(shape) => {
+                            (shape.common(), super::shape_caption_for_layout(shape))
+                        }
+                        _ => return false,
+                    };
+                    let side = caption.filter(|c| {
+                        matches!(
+                            c.direction,
+                            CaptionDirection::Left | CaptionDirection::Right
+                        )
+                    });
+                    let width = common.width as i32
+                        + side.map_or(0, |c| c.width as i32 + i32::from(c.spacing));
+                    common.treat_as_char && hwpunit_to_px(width, self.dpi) > content_width + 0.5
+                })
+            {
                 for node in &mut parent_node.children[first_caption_node..] {
                     // 옆 캡션의 세로 자름 범위는 그대로 두고 가로 범위만 겹친다.
                     let (top, bottom) = node
@@ -1855,6 +1900,13 @@ impl LayoutEngine {
                 caption_area.y + hwpunit_to_px(origin, self.dpi)
             })
             .unwrap_or(para_y);
+        let first_line_y = para
+            .line_segs
+            .first()
+            .filter(|seg| seg.vertical_pos >= 0)
+            .map_or(para_y, |seg| {
+                caption_area.y + hwpunit_to_px(seg.vertical_pos, self.dpi)
+            });
         let style = styles.para_styles.get(para.para_shape_id as usize);
         let margin_left = style.map_or(0.0, |style| style.margin_left);
         let margin_right = style.map_or(0.0, |style| style.margin_right);
@@ -1881,6 +1933,16 @@ impl LayoutEngine {
                 };
                 position
             } else {
+                // 둘째 줄부터 걸린 도형은 그 줄에 놓는다. 첫 줄은 자리차지 도형이 밀기 전 자리다.
+                let anchor_y = crate::renderer::float_placement::caption_shape_line_delta(
+                    para,
+                    ci,
+                    caption_area.width,
+                    styles,
+                    self.dpi,
+                )
+                .filter(|delta| *delta > 0.0)
+                .map_or(anchor_y, |delta| first_line_y + delta);
                 let area = LayoutRect {
                     x: caption_area.x,
                     y: anchor_y,

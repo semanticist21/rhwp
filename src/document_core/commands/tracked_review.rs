@@ -508,7 +508,9 @@ impl DocumentCore {
         // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
         let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
         // 개체나 필드가 닿지 않은 글에서만 자기 삽입 기록을 그대로 고친다.
-        let owned = (typing && plain_span(&p, start, end))
+        // 자기 삽입 전체를 지우는 것은 각주 번호 같은 개체가 닿아 있어도 그 기록을 거두는 일이다.
+        let plain = plain_span(&p, start, end);
+        let owned = typing
             .then(|| {
                 own_insertion(
                     &p.tracking.as_ref()?.items,
@@ -518,7 +520,15 @@ impl DocumentCore {
                     author,
                 )
             })
-            .flatten();
+            .flatten()
+            .filter(|(index, _)| {
+                let items = &p.tracking.as_ref().unwrap().items;
+                plain
+                    || (at < until
+                        && new_text.is_empty()
+                        && at == items[*index].pos
+                        && until == items[*index + 1].pos)
+            });
         if let Some((index, id)) = owned {
             let items = &p.tracking.as_ref().unwrap().items;
             if at == items[index].pos && until == items[index + 1].pos && new_text.is_empty() {
@@ -578,9 +588,10 @@ impl DocumentCore {
                             author,
                             date,
                             true,
+                            // 자기 삽입 표지 앞에 붙은 개체는 앞 조각의 글과 함께 지운다.
                             [
                                 sides[0].filter(|_| index == 0),
-                                sides[1].filter(|_| index == last),
+                                if index == last { sides[1] } else { Some(true) },
                             ],
                         )?;
                     }

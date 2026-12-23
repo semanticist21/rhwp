@@ -82,6 +82,65 @@ pub(crate) fn stored_picture_anchor_delta(
     full_width_anchor(paragraph, control_index, column_width, styles, dpi, debug)
 }
 
+/// 캡션 문단에 걸린 문단 기준 떠 있는 도형의 앵커 줄 위끝(문단 첫 줄 위끝 기준 px).
+///
+/// 한컴 12.30은 캡션 안에서도 도형을 제어 문자가 든 줄에 놓는다(둘째 줄에 걸린 글 앞 도형의
+/// 위끝 = 둘째 줄 위끝 + 세로 오프셋). 어울림 도형이 좁힌 줄에서는 제어 문자가 뒤 줄로 밀리므로
+/// 전폭으로 나눈 줄에서 찾고, 자리차지 도형은 걸린 줄을 제 아래로 밀므로 앞 줄 끝이 위끝이다.
+pub(crate) fn caption_shape_line_delta(
+    paragraph: &Paragraph,
+    control_index: usize,
+    column_width: f64,
+    styles: &ResolvedStyleSet,
+    dpi: f64,
+) -> Option<f64> {
+    let Control::Shape(shape) = paragraph.controls.get(control_index)? else {
+        return None;
+    };
+    let common = shape.common();
+    if common.treat_as_char || common.vert_rel_to != VertRelTo::Para {
+        return None;
+    }
+    // 글을 고쳐 다시 낸 줄은 전폭으로 나눈 줄에서 찾는다. 도형 둘레로 접은 줄은 그렇게 찾지 못하므로
+    // 저장 줄처럼 접은 줄의 꼴에서 찾는다.
+    if crate::renderer::para_has_no_stored_line_segs(paragraph) {
+        let anchor = unstored_anchor(paragraph, control_index, column_width, styles, dpi, false);
+        if anchor.is_some() {
+            return anchor;
+        }
+    }
+    let lines = &paragraph.line_segs;
+    let at = *paragraph.control_utf16_positions().get(control_index)?;
+    let owner = (0..lines.len()).rfind(|&line| paragraph.line_seg_text_start(line) <= at)?;
+    let row_top = |at: usize| lines[at].vertical_pos - lines[0].vertical_pos;
+    let mut top = match owner.checked_sub(1) {
+        Some(before) if super::shape_takes_place(shape) => {
+            row_top(before) + lines[before].line_height + lines[before].line_spacing
+        }
+        _ => row_top(owner),
+    };
+    if common.text_wrap == TextWrap::Square && common.vert_align == VertAlign::Top {
+        // 어울림 도형 옆 줄은 좁게 저장된다. 도형이 그 첫 줄을 덮고 앞 줄은 덮지 않는 첫 줄이 앵커다.
+        let style = styles.para_styles.get(paragraph.para_shape_id as usize);
+        let full = column_width - style.map_or(0.0, |s| s.margin_left + s.margin_right);
+        let offset = common.vertical_offset as i32;
+        let beside = lines.iter().position(|line| {
+            crate::renderer::hwpunit_to_px(line.segment_width as i32, dpi) + 0.7 < full
+        });
+        if let Some(beside) = beside {
+            let clear = beside
+                .checked_sub(1)
+                .map_or(i32::MIN, |at| row_top(at) + lines[at].text_height);
+            let covered = row_top(beside) + lines[beside].text_height;
+            top = (0..=owner)
+                .map(row_top)
+                .find(|anchor| (clear..covered).contains(&(anchor + offset)))
+                .unwrap_or(top);
+        }
+    }
+    Some(crate::renderer::hwpunit_to_px(top, dpi))
+}
+
 /// 저장 줄이 없는 문단의 앵커 줄. 둘째 줄부터는 문단 위 간격 아래의 줄 윗변이다.
 fn unstored_anchor(
     paragraph: &Paragraph,
