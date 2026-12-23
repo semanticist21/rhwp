@@ -614,6 +614,38 @@ fn deciding_one_row_of_a_deletion_across_paragraphs_keeps_the_other_rows() {
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// 여러 문단을 골라 지운 자리에서 Enter를 누르면 새 줄이 생기고, 두 형식의 파일에도 그 줄이 있다.
+#[test]
+fn enter_after_deleting_across_paragraphs_starts_a_new_line() {
+    for area in AREAS {
+        for reopen in [None, Some(0), Some(1)] {
+            let case = format!("{area:?} {reopen:?}");
+            let (mut host, _) = deleted_across_paragraphs(area);
+            if let Some(format) = reopen {
+                let [hwp, hwpx] = reopened(&host.core);
+                host.core = [hwp.1, hwpx.1].into_iter().nth(format).unwrap();
+            }
+            let caret = host.length(0) - 1;
+            let (para, path) = host.place(0);
+            assert!(
+                host.core
+                    .reverse_own_paragraph_boundary(0, para, &path, caret, false, AUTHOR)
+                    .unwrap(),
+                "{case}"
+            );
+            assert_eq!(lines(&host.core, area), ["앞", "글"], "{case}");
+            for (format, mut opened) in reopened(&host.core) {
+                assert_eq!(lines(&opened, area), ["앞", "글"], "{case} {format}");
+                decide_all(&mut opened, false, &case);
+                let rejected = ["앞하나", "성명", "끝글"];
+                assert_eq!(lines(&opened, area), rejected, "{case} {format} 거절");
+            }
+            decide_all(&mut host.core, true, &case);
+            assert_eq!(lines(&host.core, area), ["앞", "글"], "{case} 수락");
+        }
+    }
+}
+
 /// `성명` 문단의 영역 표지: (시작인가, 종류, 자리, 문단 끝까지 덮는가).
 fn marks(core: &DocumentCore) -> Vec<(bool, u8, u32, bool)> {
     let Some(history) = &paragraphs(core, Area::Body)[1].tracking else {

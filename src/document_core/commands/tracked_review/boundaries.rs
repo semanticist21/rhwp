@@ -3,7 +3,8 @@ use super::*;
 use crate::model::paragraph::ParaMeta;
 
 impl DocumentCore {
-    /// 내가 방금 바꾼 한 문단 끝에서 반대 키를 누르면 변경을 한 번만 되돌린다.
+    /// 내가 방금 바꾼 문단 끝에서 반대 키를 누르면 변경을 한 번만 되돌린다. 여러 문단에 걸쳐 지운 자리에는 지운
+    /// 문단 끝이 여럿 모이므로 마지막 것을 되살린다. 남은 뒤 글이 제 문단 모양으로 새 줄에 선다.
     pub fn reverse_own_paragraph_boundary(
         &mut self,
         section: usize,
@@ -48,7 +49,7 @@ impl DocumentCore {
                 "이 문단 끝의 서식 변경을 먼저 검토해 주세요.".into(),
             ));
         }
-        let mut ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
+        let ids = history.items.iter().enumerate().filter_map(|(i, entry)| {
             if !at_caret(entry.pos) {
                 return None;
             }
@@ -65,21 +66,21 @@ impl DocumentCore {
                 && tc::ParagraphTracking::boundary_len(items) == if inserted { 2 } else { 3 })
             .then_some(change)
         });
-        let Some(id) = ids.next() else {
+        let ids: Vec<u32> = ids.collect();
+        if ids.is_empty() {
             return Ok(false);
-        };
-        if ids.next().is_some()
-            || !change_belongs_to(
-                &self.document.doc_info,
-                id,
-                if inserted { "Insert" } else { "Delete" },
-                author,
-            )
-        {
+        }
+        let kind = if inserted { "Insert" } else { "Delete" };
+        let info = &self.document.doc_info;
+        let Some(id) = ids
+            .into_iter()
+            .rev()
+            .find(|&id| change_belongs_to(info, id, kind, author))
+        else {
             return Err(HwpError::RenderError(
                 "이 문단 끝의 변경을 검토 창에서 먼저 수락하거나 거절해 주세요.".into(),
             ));
-        }
+        };
         self.decide_change(id, false, true)?;
         Ok(true)
     }
