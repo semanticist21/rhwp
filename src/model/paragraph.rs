@@ -2296,6 +2296,19 @@ impl Paragraph {
             })
     }
 
+    /// 글자 `at`에서 시작하는 링크·책갈피·코드가 그 자리의 글자처럼 놓인 개체보다 먼저 열리는가. 그 개체 뒤는
+    /// 필드 안이다.
+    fn field_opens_before_object(&self, at: usize) -> bool {
+        let positions = self.control_edit_positions();
+        self.field_ranges.iter().any(|r| {
+            r.start_char_idx == at
+                && r.start_char_idx < r.end_char_idx
+                && keeps_boundary_text_outside(self.controls.get(r.control_idx))
+                && (r.control_idx + 1..self.controls.len())
+                    .any(|ci| positions[ci] == at && self.controls[ci].is_logical_inline())
+        })
+    }
+
     /// 글자 `at`에서 끝나는 필드 가운데 그 자리에 친 글을 품는 것이 있고, 그 자리에 글자처럼 놓인 개체는
     /// 없는가. 누름틀·계산식은 호출부가 경계를 정한다.
     fn grows_at_end(&self, at: usize) -> bool {
@@ -2323,7 +2336,12 @@ impl Paragraph {
     ) -> usize {
         // 개체에 붙은 입력은 누름틀과 같은 슬롯 편집기로 양쪽 경계를 함께 옮긴다.
         let at = char_offset.min(self.char_offsets.len());
-        if !new_text.is_empty() && before_control.is_none() && self.has_inline_field_boundary(at) {
+        if !new_text.is_empty()
+            && before_control.is_none()
+            && (self.has_inline_field_boundary(at)
+                || ((after_inline_control || objects_before > 0)
+                    && self.field_opens_before_object(at)))
+        {
             let positions = self.control_edit_positions();
             let mut here = self
                 .controls
@@ -4932,6 +4950,16 @@ impl Paragraph {
                 ..r.clone()
             })
             .collect();
+        // 링크 처음의 개체 뒤에 친 글은 링크 안이다. 링크를 풀 때 되돌릴 서식도 그만큼 늘린다.
+        for r in &self.field_ranges {
+            if deleted == 0 && r.start_char_idx == at && r.end_char_idx > at + inserted {
+                if let Some(Control::Field(field)) = self.controls.get_mut(r.control_idx) {
+                    if let Some(format) = &mut field.hyperlink_format {
+                        format.replace(0, 0, inserted);
+                    }
+                }
+            }
+        }
         for (i, (end, x)) in self.orphan_field_ends.iter_mut().zip(orphans).enumerate() {
             end.char_idx = place(x, Slot::Orphan(i));
         }

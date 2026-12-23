@@ -209,3 +209,41 @@ fn typing_at_the_end_of_a_memo_leaves_room_for_the_next_one() {
     doc.insert_memo_at(0, 0, 5, 6, "쓴이", "다음").unwrap();
     assert_saved(&doc, "가<나[다라]새><마>바", "안쪽 링크 뒤 메모");
 }
+
+/// 링크 처음에 놓인 개체 뒤에 친 글은 그 개체 뒤, 링크 안에 남는다. 종전에는 링크 밖에 두려고 개체 앞으로 넘어갔다.
+#[test]
+fn typing_after_a_note_that_opens_a_link_stays_after_the_note() {
+    for kind in NOTES {
+        let m = mark(kind);
+        let link = |notes: usize| {
+            let mut doc = blank("가나다라마바");
+            doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 2, 4, "https://example.com")
+                .unwrap();
+            for _ in 0..notes {
+                insert(&mut doc, kind, 3);
+            }
+            doc.delete_text_native(0, 0, 2, 1).unwrap();
+            doc
+        };
+        assert_eq!(picture(&link(1)), format!("가나[{m}라]마바"), "{kind}");
+        assert_eq!(picture(&link(2)), format!("가나[{m}{m}라]마바"), "{kind}");
+        for (notes, at, expected) in [
+            (1, 2, format!("가나새[{m}라]마바")),
+            (1, 3, format!("가나[{m}새라]마바")),
+            (2, 3, format!("가나[{m}새{m}라]마바")),
+            (2, 4, format!("가나[{m}{m}새라]마바")),
+        ] {
+            let mut doc = link(notes);
+            doc.insert_text_logical(0, 0, at, "새").unwrap();
+            assert_saved(&doc, &expected, &format!("{kind} {notes} {at}"));
+            doc.check_position_marks_native().unwrap();
+            let para = &doc.document().sections[0].paragraphs[0];
+            let range = &para.field_ranges[0];
+            let Control::Field(field) = &para.controls[range.control_idx] else {
+                panic!("{:?}", para.controls)
+            };
+            let len = range.end_char_idx - range.start_char_idx;
+            assert!(field.hyperlink_format.as_ref().unwrap().valid_for(len));
+        }
+    }
+}
