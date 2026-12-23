@@ -2000,10 +2000,11 @@ impl DocumentCore {
         let stored_end =
             paragraph_flow_state(&self.document.sections[sec_idx].paragraphs[para_idx]);
         let old_id = self.document.sections[sec_idx].paragraphs[para_idx].para_shape_id;
-        let marker_changed = marker_shape_changed(
-            &self.document.doc_info.para_shapes[old_id as usize],
-            &self.document.doc_info.para_shapes[para_shape_id as usize],
-        );
+        // 손상된 문서의 문단은 없는 모양을 가리킬 수 있다. 그때도 새 모양으로 고칠 수 있어야 한다.
+        let shapes = &self.document.doc_info.para_shapes;
+        let marker_changed = shapes
+            .get(old_id as usize)
+            .is_none_or(|old| marker_shape_changed(old, &shapes[para_shape_id as usize]));
         let styles = self.resolve_render_styles();
         let available_box = {
             let section = &self.document.sections[sec_idx];
@@ -2252,10 +2253,11 @@ impl DocumentCore {
                     &self.document.doc_info.para_shapes[para_shape_id as usize],
                 )
             });
-        let marker_changed = marker_shape_changed(
-            &self.document.doc_info.para_shapes[old_id as usize],
-            &self.document.doc_info.para_shapes[para_shape_id as usize],
-        );
+        // 손상된 문서의 문단은 없는 모양을 가리킬 수 있다. 그때도 새 모양으로 고칠 수 있어야 한다.
+        let shapes = &self.document.doc_info.para_shapes;
+        let marker_changed = shapes
+            .get(old_id as usize)
+            .is_none_or(|old| marker_shape_changed(old, &shapes[para_shape_id as usize]));
         let (old_indent, new_indent) = self.para_shape_indents(old_id, para_shape_id);
         self.restamp_cell_format_origin(
             (
