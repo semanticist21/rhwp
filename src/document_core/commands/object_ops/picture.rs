@@ -2071,11 +2071,14 @@ impl DocumentCore {
         cell_path: &[(usize, usize, usize)],
         control_idx: usize,
     ) -> Result<String, HwpError> {
-        let changed = self
-            .picture_image_target_mut(section_idx, parent_para_idx, cell_path, control_idx)?
-            .clear_effects();
+        let changed = self.edit_picture_effects(
+            section_idx,
+            parent_para_idx,
+            cell_path,
+            control_idx,
+            |pic| Ok(pic.clear_effects()),
+        )?;
         if changed {
-            self.document.sections[section_idx].raw_stream = None;
             self.after_picture_image_edit(section_idx, parent_para_idx, control_idx);
         }
         Ok(format!("{{\"ok\":true,\"changed\":{changed}}}"))
@@ -2107,6 +2110,35 @@ impl DocumentCore {
         control_idx: usize,
         effects_json: &str,
     ) -> Result<String, HwpError> {
+        self.edit_picture_effects(
+            section_idx,
+            parent_para_idx,
+            cell_path,
+            control_idx,
+            |pic| {
+                let next = crate::model::picture_effects::apply_picture_effects_json(
+                    &pic.effects,
+                    effects_json,
+                )
+                .map_err(HwpError::RenderError)?;
+                pic.set_effects(next);
+                Ok(())
+            },
+        )?;
+        self.after_picture_image_edit(section_idx, parent_para_idx, control_idx);
+        Ok("{\"ok\":true}".to_string())
+    }
+
+    /// 그림 효과를 고친다. 글자처럼 취급한 그림은 한컴처럼 효과 상자만큼 줄 안 자리를 차지하므로, 그 자리가
+    /// 바뀌면 저장 줄을 다시 낸다.
+    fn edit_picture_effects<T>(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        cell_path: &[(usize, usize, usize)],
+        control_idx: usize,
+        edit: impl FnOnce(&mut crate::model::image::Picture) -> Result<T, HwpError>,
+    ) -> Result<T, HwpError> {
         let stored_end_before = self
             .document
             .sections
@@ -2115,20 +2147,16 @@ impl DocumentCore {
             .and_then(crate::renderer::composer::paragraph_flow_end);
         let pic =
             self.picture_image_target_mut(section_idx, parent_para_idx, cell_path, control_idx)?;
-        let next =
-            crate::model::picture_effects::apply_picture_effects_json(&pic.effects, effects_json)
-                .map_err(HwpError::RenderError)?;
-        // 글자처럼 취급한 그림은 한컴처럼 효과 상자만큼 줄 안 자리를 차지하므로 저장 줄을 다시 낸다.
         let room = |pic: &crate::model::image::Picture| {
             pic.common
                 .treat_as_char
                 .then(|| crate::renderer::composer::inline_picture_margins_hu(pic))
         };
         let room_before = room(pic);
-        pic.set_effects(next);
+        let edited = edit(pic)?;
         let room_changed = room_before != room(pic);
-        self.document.sections[section_idx].raw_stream = None;
         if room_changed {
+            self.document.sections[section_idx].raw_stream = None;
             if let Some(&(_, _, cell_para)) = cell_path.last() {
                 self.reflow_cell_paragraph_by_path(
                     section_idx,
@@ -2157,8 +2185,7 @@ impl DocumentCore {
                 );
             }
         }
-        self.after_picture_image_edit(section_idx, parent_para_idx, control_idx);
-        Ok("{\"ok\":true}".to_string())
+        Ok(edited)
     }
 
     /// 그림을 `path` 파일에 연결한다(한컴 삽입 그림 저장하기 뒤, 문서에 포함 끄기).

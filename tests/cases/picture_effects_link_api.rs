@@ -9,6 +9,7 @@
 use rhwp::model::bin_data::BinDataType;
 use rhwp::model::control::Control;
 use rhwp::model::image::{Picture, PictureShadow};
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 
 const PNG: &[u8] = include_bytes!("../../assets/logo/logo-32.png");
@@ -110,6 +111,125 @@ fn clear_picture_effects_matches_hancom_tail_in_body_and_header() {
         panic!("머리말 그림이 아니다");
     };
     assert_cleared(pic);
+}
+
+/// 첫 쪽의 그림과 글의 윗변.
+fn tops(doc: &HwpDocument) -> Vec<f64> {
+    fn collect(node: &RenderNode, tops: &mut Vec<f64>) {
+        if matches!(
+            node.node_type,
+            RenderNodeType::Image(_) | RenderNodeType::TextRun(_)
+        ) {
+            tops.push(node.bbox.y);
+        }
+        node.children.iter().for_each(|child| collect(child, tops));
+    }
+    let mut tops = Vec::new();
+    collect(&doc.build_page_render_tree(0).unwrap().root, &mut tops);
+    tops
+}
+
+/// 글자처럼 취급한 그림은 효과 상자만큼 줄에서 자리를 더 차지한다. 효과를 지우면 줄도 처음으로 돌아온다.
+#[test]
+fn clearing_picture_effects_returns_the_line_to_its_first_place() {
+    for area in ["본문", "표 칸", "머리말"] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "앞뒤").unwrap();
+        doc.split_paragraph_native(0, 0, 1, None).unwrap();
+        let number = |json: &str, key: &str| {
+            let json: serde_json::Value = serde_json::from_str(json).unwrap();
+            json[key].as_u64().unwrap() as usize
+        };
+        let (para, path) = match area {
+            "본문" => (0, vec![]),
+            "표 칸" => {
+                let made = doc
+                    .create_table_ex_native(0, 0, 1, 1, 1, true, Some(&[20000]), Some(&[1000]))
+                    .unwrap();
+                (
+                    number(&made, "paraIdx"),
+                    vec![(number(&made, "controlIdx"), 0, 0)],
+                )
+            }
+            _ => {
+                let made = doc.create_header_footer_native(0, true, 0).unwrap();
+                (
+                    number(&made, "paraIndex"),
+                    vec![(number(&made, "controlIndex"), 0, 0)],
+                )
+            }
+        };
+        let (width, height) = (2400, 2400);
+        if area == "표 칸" {
+            doc.insert_picture_in_cell_native(
+                0, para, 0, &path, PNG, width, height, 32, 32, "png", "", None, None,
+            )
+            .unwrap();
+            let json = serde_json::json!([{"controlIndex": path[0].0, "cellIndex": 0, "cellParaIndex": 0}]);
+            doc.set_cell_picture_properties_by_path_native(
+                0,
+                para,
+                &json.to_string(),
+                0,
+                r#"{"treatAsChar":true}"#,
+            )
+            .unwrap();
+        } else {
+            let made = doc
+                .insert_picture_native(
+                    0, para, 0, &path, PNG, width, height, 32, 32, "png", "", None, None,
+                )
+                .unwrap();
+            if path.is_empty() {
+                let control = number(&made, "controlIdx");
+                doc.set_picture_properties_native(0, para, control, r#"{"treatAsChar":true}"#)
+                    .unwrap();
+            }
+        }
+        let host = &doc.document().sections[0].paragraphs[para];
+        let controls = match path.first().map(|step| &host.controls[step.0]) {
+            None => &host.controls,
+            Some(Control::Table(table)) => &table.cells[0].paragraphs[0].controls,
+            Some(Control::Header(header)) => &header.paragraphs[0].controls,
+            _ => unreachable!(),
+        };
+        let picture = controls
+            .iter()
+            .position(|c| matches!(c, Control::Picture(p) if p.common.treat_as_char))
+            .unwrap_or_else(|| panic!("{area}: 글자처럼 취급한 그림이 없다"));
+        let first = tops(&doc);
+        assert!(first.len() >= 3, "{area}: {first:?}");
+        for effects in [
+            r##"{"glow":{"alpha":0.5,"radius":1000,"color":"#9d5cbb"}}"##,
+            r##"{"shadow":{"style":"OUTSIDE","alpha":0.5,"radius":600,"direction":45,"distance":600,"alignStyle":"CENTER","skewX":0,"skewY":0,"scaleX":1,"scaleY":1,"color":"#000000"}}"##,
+        ] {
+            doc.set_picture_effects_native(0, para, &path, picture, effects)
+                .unwrap();
+            assert_ne!(tops(&doc), first, "{area} 효과를 건 뒤");
+            doc.clear_picture_effects_native(0, para, &path, picture)
+                .unwrap();
+            for (when, seen) in [
+                ("지운 뒤", tops(&doc)),
+                (
+                    "HWP 다시 열기",
+                    tops(&HwpDocument::from_bytes(&doc.export_hwp().unwrap()).unwrap()),
+                ),
+                (
+                    "HWPX 다시 열기",
+                    tops(&HwpDocument::from_bytes(&doc.export_hwpx().unwrap()).unwrap()),
+                ),
+            ] {
+                assert_eq!(seen.len(), first.len(), "{area} {when}");
+                for (now, then) in seen.iter().zip(&first) {
+                    assert!(
+                        (now - then).abs() < 0.1,
+                        "{area} {when}: {seen:?} != {first:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn props(doc: &HwpDocument, para: usize, ctrl: usize) -> serde_json::Value {
