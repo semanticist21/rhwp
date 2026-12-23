@@ -544,6 +544,7 @@ impl DocumentCore {
             let mut shown = display.iter().flatten();
             // 글자마다 제자리에서 가리므로 그 글자의 자리는 그대로다.
             let marks = p.marks.clone();
+            let mut changes = Vec::new();
             for (i, &ch) in chars.iter().enumerate().take(*end).skip(*start) {
                 if (ch as u32) <= 0x1f {
                     continue;
@@ -552,9 +553,10 @@ impl DocumentCore {
                 original.extend_from_slice(ch.encode_utf16(&mut buf));
                 let visible = shown.next().copied().unwrap_or(mark);
                 if visible != ch {
-                    p.replace_character_in_place(i, visible);
+                    changes.push((i, visible));
                 }
             }
+            p.replace_characters_in_place(&changes);
             p.marks = marks;
             let field = Field {
                 field_type: FieldType::PrivateInfoSecurity,
@@ -622,6 +624,7 @@ impl DocumentCore {
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
             let chars: Vec<char> = p.text.chars().collect();
             let marks = p.marks.clone();
+            let mut changes = Vec::new();
             for (i, &ch) in chars.iter().enumerate().take(range.1).skip(range.0) {
                 if (ch as u32) <= 0x1f {
                     continue;
@@ -632,10 +635,11 @@ impl DocumentCore {
                     Some('\t') => {
                         p.replace_text_inheriting_char_shapes(i, 1, "\t");
                     }
-                    Some(next) if next != ch => p.replace_character_in_place(i, next),
+                    Some(next) if next != ch => changes.push((i, next)),
                     _ => {}
                 }
             }
+            p.replace_characters_in_place(&changes);
             p.marks = marks;
             Self::remap_active_field_control(
                 &mut self.active_field,
