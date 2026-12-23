@@ -4034,8 +4034,10 @@ impl Paragraph {
         storage: &S,
     ) -> Result<usize, S::Error> {
         // 텍스트 없이 컨트롤만 있는 문단(예: 그림 복사 클립보드)도 병합 대상 (#1323)
-        if other.text.is_empty() && other.controls.is_empty() && other.orphan_field_ends.is_empty()
-        {
+        let blank = other.text.is_empty()
+            && other.controls.is_empty()
+            && other.orphan_field_ends.is_empty();
+        if blank && self.tracking.is_none() && other.tracking.is_none() {
             let chars = self.text.chars().count();
             self.marks.join(chars, &other.marks, 0);
             return Ok(chars);
@@ -4081,6 +4083,18 @@ impl Paragraph {
         } else {
             0
         } + trailing_ctrl_units;
+
+        // 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
+        if self.tracking.is_some() || other.tracking.is_some() {
+            self.tracking
+                .get_or_insert_with(Default::default)
+                .append(other.tracking.as_deref(), utf16_end);
+        }
+
+        // 글을 모두 지운 문단은 숨은 원문만 품는다. 남는 글이 없으므로 글자 모양과 줄은 앞 문단 것을 둔다.
+        if blank {
+            return Ok(self_text_len);
+        }
 
         // 0. tab_extended: 두 문단의 짝을 각자 탭 수에 맞춘 뒤 잇는다
         if !self.tab_extended.is_empty() || !other.tab_extended.is_empty() {
@@ -4193,13 +4207,6 @@ impl Paragraph {
             tag,
             ..Default::default()
         }])?);
-
-        // 5-0. 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
-        if self.tracking.is_some() || other.tracking.is_some() {
-            self.tracking
-                .get_or_insert_with(Default::default)
-                .append(other.tracking.as_deref(), utf16_end);
-        }
 
         // 5. range_tags 결합 (other의 start/end에 utf16_end 추가)
         for rt in &other.range_tags {

@@ -1,0 +1,309 @@
+//! 변경을 기록하며 글을 모두 지운 문단은 비어 보이지만 지운 원문을 품는다. 그 문단을 앞뒤 문단과 합쳐도
+//! 저장한 파일에 원문이 남아 거절하면 돌아와야 한다.
+use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::model::track_change::{self as tc, TrackedItem};
+
+const AUTHOR: &str = "검토자";
+const DATE: &str = "2026-12-23T06:15:00Z";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Area {
+    Body,
+    Cell,
+    Note,
+    Header,
+}
+
+/// 지운 문단을 합치는 길.
+#[derive(Clone, Copy, Debug)]
+enum Join {
+    /// 앞 문단 끝까지 지운다(빈 줄에서 Backspace, 앞 문단 끝부터 고른 Delete).
+    Previous,
+    /// 줄 끝까지 골라 지워 뒤 문단이 올라온다.
+    Next,
+    /// 기록을 끄고 빈 줄에서 Backspace를 누른다.
+    Unrecorded,
+}
+
+struct Host {
+    core: DocumentCore,
+    area: Area,
+    parent: usize,
+    control: usize,
+}
+
+fn index(json: &str, key: &str) -> usize {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    value[key].as_u64().unwrap() as usize
+}
+
+fn paragraphs(core: &DocumentCore, area: Area) -> &[Paragraph] {
+    let body = &core.document().sections[0].paragraphs;
+    if area == Area::Body {
+        return body;
+    }
+    body.iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|control| match (area, control) {
+            (Area::Cell, Control::Table(table)) => Some(&table.cells[0].paragraphs[..]),
+            (Area::Note, Control::Footnote(note)) => Some(&note.paragraphs[..]),
+            (Area::Header, Control::Header(header)) => Some(&header.paragraphs[..]),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// 각주 첫 문단은 번호 자리 공백으로 시작하므로 앞뒤 공백은 견주지 않는다.
+fn lines(core: &DocumentCore, area: Area) -> Vec<String> {
+    paragraphs(core, area)
+        .iter()
+        .map(|p| p.text.trim().to_string())
+        .collect()
+}
+
+impl Host {
+    /// 영역에 `앞`, `성명`, `끝` 세 문단을 둔다.
+    fn new(area: Area) -> Self {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let (parent, control) = match area {
+            Area::Body => (0, 0),
+            Area::Cell => {
+                let table = core.create_table_native(0, 0, 0, 1, 1).unwrap();
+                (index(&table, "paraIdx"), index(&table, "controlIdx"))
+            }
+            Area::Note => {
+                let note = core.insert_footnote_native(0, 0, 0).unwrap();
+                (index(&note, "paraIdx"), index(&note, "controlIdx"))
+            }
+            Area::Header => {
+                core.create_header_footer_native(0, true, 0).unwrap();
+                let controls = &core.document().sections[0].paragraphs[0].controls;
+                let header = |c: &Control| matches!(c, Control::Header(_));
+                (0, controls.iter().position(header).unwrap())
+            }
+        };
+        let mut host = Self {
+            core,
+            area,
+            parent,
+            control,
+        };
+        for (at, text) in ["앞", "성명", "끝"].into_iter().enumerate() {
+            if at > 0 {
+                host.split(at - 1);
+            }
+            host.append(at, text);
+        }
+        assert_eq!(lines(&host.core, area), ["앞", "성명", "끝"], "{area:?}");
+        host
+    }
+
+    fn length(&self, at: usize) -> usize {
+        paragraphs(&self.core, self.area)[at].text.chars().count()
+    }
+
+    fn place(&self, at: usize) -> (usize, Vec<(usize, usize, usize)>) {
+        if self.area == Area::Body {
+            (at, vec![])
+        } else {
+            (self.parent, vec![(self.control, 0, at)])
+        }
+    }
+
+    fn append(&mut self, at: usize, text: &str) {
+        let (end, (para, path)) = (self.length(at), self.place(at));
+        let (core, control) = (&mut self.core, self.control);
+        match self.area {
+            Area::Body => core.insert_text_native(0, para, end, text),
+            Area::Cell => core.insert_text_in_cell_by_path(0, para, &path, end, text),
+            Area::Note => core.insert_text_in_footnote_native(0, para, control, at, end, text),
+            Area::Header => core.insert_text_in_header_footer_native(0, true, 0, at, end, text),
+        }
+        .unwrap();
+    }
+
+    /// 문단 끝에서 Enter를 누른다.
+    fn split(&mut self, at: usize) {
+        let (end, (para, path)) = (self.length(at), self.place(at));
+        let (core, control) = (&mut self.core, self.control);
+        match self.area {
+            Area::Body => core.split_paragraph_native(0, para, end, None),
+            Area::Cell => core.split_paragraph_in_cell_by_path(0, para, &path, end, None),
+            Area::Note => core.split_paragraph_in_footnote_native(0, para, control, at, end, None),
+            Area::Header => core.split_paragraph_in_header_footer_native(0, true, 0, at, end, None),
+        }
+        .unwrap();
+    }
+
+    fn merge(&mut self, at: usize) {
+        let (para, path) = self.place(at);
+        let (core, control) = (&mut self.core, self.control);
+        match self.area {
+            Area::Body => core.merge_paragraph_native(0, para),
+            Area::Cell => core.merge_paragraph_in_cell_by_path(0, para, &path),
+            Area::Note => core.merge_paragraph_in_footnote_native(0, para, control, at),
+            Area::Header => core.merge_paragraph_in_header_footer_native(0, true, 0, at),
+        }
+        .unwrap();
+    }
+
+    /// `성명`을 기록하며 지운다. 문단은 빈 줄로 남는다.
+    fn erase(&mut self) {
+        let (para, path) = self.place(1);
+        self.core
+            .record_text_edit(0, para, &path, 0, 2, "", AUTHOR, DATE, true)
+            .unwrap();
+        assert_eq!(lines(&self.core, self.area), ["앞", "", "끝"]);
+    }
+
+    /// 앱처럼 문단 끝의 삭제를 기록한 뒤 `at` 문단을 앞 문단에 합친다.
+    fn join(&mut self, at: usize) {
+        let (end, (para, path)) = (self.length(at - 1), self.place(at - 1));
+        self.core
+            .record_boundary_before_merge(0, para, &path, end, AUTHOR, DATE)
+            .unwrap();
+        self.merge(at);
+    }
+}
+
+fn reopened(core: &DocumentCore) -> [(&'static str, DocumentCore); 2] {
+    [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ]
+    .map(|(name, bytes)| (name, DocumentCore::from_bytes(&bytes).unwrap()))
+}
+
+fn decide_all(core: &mut DocumentCore, accept: bool, case: &str) {
+    let count = tc::change_records(&core.document().doc_info).count() as u32;
+    for id in (1..=count).rev() {
+        core.decide_text_change(id, accept)
+            .unwrap_or_else(|e| panic!("{case} accept={accept} id={id}: {e}"));
+    }
+    assert!(!tc::has_changes(&core.document().doc_info), "{case}");
+}
+
+#[test]
+fn a_deleted_paragraph_joined_to_its_neighbour_comes_back_when_rejected() {
+    for area in [Area::Body, Area::Cell, Area::Note, Area::Header] {
+        for join in [Join::Previous, Join::Next, Join::Unrecorded] {
+            let case = format!("{area:?} {join:?}");
+            let mut host = Host::new(area);
+            let before = host.core.save_snapshot_native();
+            host.erase();
+            let (changes, rejected) = match join {
+                Join::Previous => {
+                    host.join(1);
+                    (2, vec!["앞", "성명", "끝"])
+                }
+                Join::Next => {
+                    host.join(2);
+                    (2, vec!["앞", "성명", "끝"])
+                }
+                Join::Unrecorded => {
+                    host.merge(1);
+                    (1, vec!["앞성명", "끝"])
+                }
+            };
+            let mut core = host.core;
+            assert_eq!(lines(&core, area), ["앞", "끝"], "{case}");
+            core.check_position_marks_native().unwrap();
+            for (format, mut opened) in reopened(&core) {
+                let case = format!("{case} {format}");
+                assert_eq!(lines(&opened, area), ["앞", "끝"], "{case}");
+                let records = tc::change_records(&opened.document().doc_info).count();
+                assert_eq!(records, changes, "{case}");
+                let joined = opened.save_snapshot_native();
+                decide_all(&mut opened, false, &case);
+                assert_eq!(lines(&opened, area), rejected, "{case} 거절");
+                opened.restore_snapshot_native(joined).unwrap();
+                decide_all(&mut opened, true, &case);
+                assert_eq!(lines(&opened, area), ["앞", "끝"], "{case} 수락");
+            }
+            // 다시 열지 않은 문서와, 되돌리고 다시 실행한 문서도 원문을 지닌다.
+            let after = core.save_snapshot_native();
+            core.restore_snapshot_native(before).unwrap();
+            assert_eq!(lines(&core, area), ["앞", "성명", "끝"], "{case} 되돌리기");
+            assert!(!tc::has_changes(&core.document().doc_info), "{case}");
+            core.restore_snapshot_native(after).unwrap();
+            decide_all(&mut core, false, &case);
+            assert_eq!(lines(&core, area), rejected, "{case} 다시 실행 뒤 거절");
+        }
+    }
+}
+
+/// 지운 문단은 남는 글이 없으므로 앞의 빈 문단이 그 글자 모양을 이어받지 않는다.
+#[test]
+fn an_empty_paragraph_keeps_its_character_shape_when_a_deleted_one_joins_it() {
+    let mut host = Host::new(Area::Body);
+    let core = &mut host.core;
+    core.delete_text_native(0, 0, 0, 1).unwrap();
+    core.apply_char_format_native(0, 1, 0, 2, r#"{"bold":true}"#)
+        .unwrap();
+    let shape =
+        |core: &DocumentCore, at: usize| paragraphs(core, Area::Body)[at].char_shape_id_at(0);
+    let own = shape(core, 0);
+    assert_ne!(own, shape(core, 1));
+    core.record_text_edit(0, 1, &[], 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    host.join(1);
+    assert_eq!(shape(&host.core, 0), own);
+    for (format, mut opened) in reopened(&host.core) {
+        assert_eq!(lines(&opened, Area::Body), ["", "끝"], "{format}");
+        decide_all(&mut opened, false, format);
+        assert_eq!(lines(&opened, Area::Body), ["", "성명", "끝"], "{format}");
+    }
+}
+
+/// 넣은 문단 끝을 기록 없이 지우면 그 표지는 합친 문단의 끝을 가리키지 않는다. 남으면 거절할 때 뒤 문단까지 붙는다.
+#[test]
+fn an_inserted_paragraph_end_does_not_move_to_the_end_of_the_blank_line_joined_to_it() {
+    let mut host = Host::new(Area::Body);
+    host.split(1);
+    host.core
+        .record_paragraph_boundary(0, 1, &[], 2, None, AUTHOR, DATE)
+        .unwrap();
+    assert_eq!(lines(&host.core, Area::Body), ["앞", "성명", "", "끝"]);
+    host.merge(2);
+    decide_all(&mut host.core, false, "거절");
+    assert_eq!(lines(&host.core, Area::Body), ["앞", "성명", "끝"]);
+}
+
+/// 원문을 잃은 채 저장된 파일에는 본문에서 가리키지 않는 삭제 기록만 남는다. 그런 파일도 열리고, 남은 변경은
+/// 검토할 수 있다.
+#[test]
+fn a_file_that_already_lost_the_deleted_text_still_opens() {
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.join(1);
+    let tracking = host.core.document_mut().sections[0].paragraphs[0]
+        .tracking
+        .as_mut()
+        .unwrap();
+    tracking
+        .items
+        .retain(|at| !matches!(at.item, TrackedItem::Hidden(_)));
+    for (format, mut opened) in reopened(&host.core) {
+        assert_eq!(lines(&opened, Area::Body), ["앞", "끝"], "{format}");
+        assert_eq!(
+            tc::change_records(&opened.document().doc_info).count(),
+            2,
+            "{format}"
+        );
+        // 글을 잃은 기록은 되돌릴 자리가 없어 거절하고 문서를 그대로 둔다.
+        assert!(opened.decide_text_change(1, false).is_err(), "{format}");
+        assert_eq!(lines(&opened, Area::Body), ["앞", "끝"], "{format}");
+        opened.decide_text_change(2, false).unwrap();
+        assert_eq!(lines(&opened, Area::Body), ["앞", "", "끝"], "{format}");
+        for (again, reopened) in reopened(&opened) {
+            assert_eq!(
+                lines(&reopened, Area::Body),
+                ["앞", "", "끝"],
+                "{format} {again}"
+            );
+        }
+    }
+}
