@@ -152,13 +152,10 @@ impl DocumentCore {
         shrank: bool,
     ) -> Option<f64> {
         let profile = self.effective_layout_profile();
-        let Some(current) = self
+        let current = self
             .measured_sections
-            .get(section_idx)
-            .and_then(|section| section.get_measured_table(para_idx, control_idx))
-        else {
-            return None;
-        };
+            .get(section_idx)?
+            .get_measured_table(para_idx, control_idx)?;
         let Control::Table(table) =
             &mut self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx]
         else {
