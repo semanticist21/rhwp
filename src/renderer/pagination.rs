@@ -903,6 +903,47 @@ pub(crate) fn resolve_header_footer_control<'a>(
     para.controls.get(hf_ref.control_index)
 }
 
+/// [`nested_paragraph_lists`]의 `list`번째 문단 묶음을 고칠 수 있게 얻는다.
+pub(crate) fn nested_paragraphs_mut(
+    control: &mut Control,
+    list: usize,
+) -> Option<&mut Vec<Paragraph>> {
+    match control {
+        Control::Table(table) => table.cells.get_mut(list).map(|cell| &mut cell.paragraphs),
+        Control::Shape(shape) if list == 0 => shape
+            .drawing_mut()
+            .and_then(|drawing| drawing.text_box.as_mut())
+            .map(|text_box| &mut text_box.paragraphs),
+        _ => None,
+    }
+}
+
+/// `HeaderFooterRef`가 가리키는 부호를 가진 문단. 본문 문단이거나 `table_path` 끝의 칸·글상자 문단이다.
+pub(crate) fn resolve_header_footer_host_mut<'a>(
+    paragraphs: &'a mut [Paragraph],
+    hf_ref: &HeaderFooterRef,
+) -> Option<&'a mut Paragraph> {
+    let mut para = paragraphs.get_mut(hf_ref.para_index)?;
+    for step in &hf_ref.table_path {
+        para = nested_paragraphs_mut(
+            para.controls.get_mut(step.table_control_index)?,
+            step.cell_index,
+        )?
+        .get_mut(step.cell_para_index)?;
+    }
+    Some(para)
+}
+
+/// [`resolve_header_footer_control`]의 고치는 쪽.
+pub(crate) fn resolve_header_footer_control_mut<'a>(
+    paragraphs: &'a mut [Paragraph],
+    hf_ref: &HeaderFooterRef,
+) -> Option<&'a mut Control> {
+    resolve_header_footer_host_mut(paragraphs, hf_ref)?
+        .controls
+        .get_mut(hf_ref.control_index)
+}
+
 /// 쪽별 활성 머리말/꼬리말 선택기.
 ///
 /// 등장한 컨트롤을 **종류별 칸에 나눠** 누적하고, 쓸 때 쪽 홀짝에 맞춰 고른다. 홀수/짝수

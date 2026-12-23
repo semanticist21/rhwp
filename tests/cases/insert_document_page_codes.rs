@@ -85,3 +85,57 @@ fn inserting_a_document_into_a_text_box_keeps_its_header_and_footer() {
     let hwpx = HwpDocument::from_bytes(&host.export_hwpx_native().unwrap()).unwrap();
     assert_eq!(texts(&hwpx), PAGE);
 }
+
+/// 표 칸·글상자 문단에 든 머리말·꼬리말도 그 쪽의 편집 대상이고 그 자리에서 고친다. 고친 글은 HWP·HWPX로
+/// 저장해도 같은 부호에 남고, 지우면 쪽에서 사라진다.
+#[test]
+fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
+    for name in ["hancom-cell.hwp", "hancom-text-box.hwp"] {
+        let mut doc = open(name);
+        for (is_header, before) in [(true, "SRCHEAD"), (false, "SRCFOOT")] {
+            let target = doc
+                .get_header_footer_edit_target_native(0, is_header)
+                .unwrap();
+            assert!(
+                target.contains("\"sectionIndex\":0,\"applyTo\":0,\"active\":true"),
+                "{name}: {target}"
+            );
+            let info = doc.get_header_footer_native(0, is_header, 0).unwrap();
+            assert!(
+                info.contains("\"exists\":true") && info.contains(before),
+                "{name}: {info}"
+            );
+            doc.insert_text_in_header_footer_native(0, is_header, 0, 0, 0, "새글")
+                .unwrap();
+            doc.delete_text_in_header_footer_native(0, is_header, 0, 0, 1, 1)
+                .unwrap();
+        }
+        let edited = ["새SRCHEAD", "HOSTBODY", "SRCBODY", "새SRCFOOT", "-1-"];
+        assert_eq!(texts(&doc), edited, "{name}");
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let saved = HwpDocument::from_bytes(&bytes).unwrap();
+            assert_eq!(texts(&saved), edited, "{name}");
+            // 부호는 새로 생기지 않고 칸·글상자 문단에 그대로 있다.
+            let body = &saved.document().sections[0].paragraphs;
+            assert!(
+                !body.iter().flat_map(|para| &para.controls).any(|control| {
+                    matches!(
+                        control,
+                        rhwp::model::control::Control::Header(_)
+                            | rhwp::model::control::Control::Footer(_)
+                    )
+                }),
+                "{name}"
+            );
+        }
+        doc.delete_header_footer_native(0, true, 0).unwrap();
+        assert_eq!(
+            texts(&doc),
+            ["HOSTBODY", "SRCBODY", "새SRCFOOT", "-1-"],
+            "{name}"
+        );
+    }
+}

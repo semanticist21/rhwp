@@ -82,12 +82,17 @@ impl DocumentCore {
             ));
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        if let Some((pi, ci)) = self.find_header_footer_control(section_idx, is_header, apply) {
+        // 표 칸·글상자 문단에 든 부호는 그 표·글상자를 가진 본문 문단과, 안쪽 문단에서의 컨트롤 번호를 알린다.
+        if let Some(target) = self.find_header_footer_ref(section_idx, is_header, apply) {
+            let (pi, ci) = (target.para_index, target.control_index);
             let section = &self.document.sections[section_idx];
-            let ctrl = &section.paragraphs[pi].controls[ci];
+            let ctrl = crate::renderer::pagination::resolve_header_footer_control(
+                &section.paragraphs,
+                &target,
+            );
             let (paragraphs, at) = match ctrl {
-                Control::Header(h) => (&h.paragraphs, h.apply_to),
-                Control::Footer(f) => (&f.paragraphs, f.apply_to),
+                Some(Control::Header(h)) => (&h.paragraphs, h.apply_to),
+                Some(Control::Footer(f)) => (&f.paragraphs, f.apply_to),
                 _ => unreachable!(),
             };
             let text: String = paragraphs
@@ -224,43 +229,23 @@ impl DocumentCore {
             });
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+        let kind = if is_header { "머리말" } else { "꼬리말" };
+        let paragraphs = self
+            .header_footer_paragraphs_mut(section_idx, is_header, apply)
             .ok_or_else(|| {
-                let kind = if is_header { "머리말" } else { "꼬리말" };
                 HwpError::RenderError(format!(
                     "{}({})이 존재하지 않습니다",
                     kind,
                     apply_label(apply)
                 ))
             })?;
-
-        let ctrl = &mut self.document.sections[section_idx].paragraphs[pi].controls[ci];
-        match ctrl {
-            Control::Header(h) => {
-                if hf_para_idx >= h.paragraphs.len() {
-                    return Err(HwpError::RenderError(format!(
-                        "머리말 문단 인덱스 {} 범위 초과 (총 {}개)",
-                        hf_para_idx,
-                        h.paragraphs.len()
-                    )));
-                }
-                Ok(&mut h.paragraphs[hf_para_idx])
-            }
-            Control::Footer(f) => {
-                if hf_para_idx >= f.paragraphs.len() {
-                    return Err(HwpError::RenderError(format!(
-                        "꼬리말 문단 인덱스 {} 범위 초과 (총 {}개)",
-                        hf_para_idx,
-                        f.paragraphs.len()
-                    )));
-                }
-                Ok(&mut f.paragraphs[hf_para_idx])
-            }
-            _ => Err(HwpError::RenderError(
-                "컨트롤이 머리말/꼬리말이 아닙니다".to_string(),
-            )),
-        }
+        let count = paragraphs.len();
+        paragraphs.get_mut(hf_para_idx).ok_or_else(|| {
+            HwpError::RenderError(format!(
+                "{} 문단 인덱스 {} 범위 초과 (총 {}개)",
+                kind, hf_para_idx, count
+            ))
+        })
     }
 
     /// 머리말/꼬리말 내부 문단에 대한 불변 참조를 얻는다.
@@ -278,13 +263,8 @@ impl DocumentCore {
                 .get(hf_para_idx);
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self.find_header_footer_control(section_idx, is_header, apply)?;
-        let ctrl = &self.document.sections[section_idx].paragraphs[pi].controls[ci];
-        match ctrl {
-            Control::Header(h) => h.paragraphs.get(hf_para_idx),
-            Control::Footer(f) => f.paragraphs.get(hf_para_idx),
-            _ => None,
-        }
+        self.header_footer_paragraphs(section_idx, is_header, apply)?
+            .get(hf_para_idx)
     }
 
     /// 머리말/꼬리말 정의의 전체 문단 슬라이스를 얻는다.
@@ -298,18 +278,9 @@ impl DocumentCore {
             return Ok(&self.master_page_ref(section_idx, slot)?.paragraphs);
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string())
-            })?;
-        match &self.document.sections[section_idx].paragraphs[pi].controls[ci] {
-            Control::Header(header) => Ok(&header.paragraphs),
-            Control::Footer(footer) => Ok(&footer.paragraphs),
-            _ => Err(HwpError::RenderError(
-                "컨트롤이 머리말/꼬리말이 아닙니다".to_string(),
-            )),
-        }
+        self.header_footer_paragraphs(section_idx, is_header, apply)
+            .map(Vec::as_slice)
+            .ok_or_else(|| HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string()))
     }
 
     /// 머리말/꼬리말 정의의 전체 문단 벡터를 얻는다.
@@ -323,18 +294,8 @@ impl DocumentCore {
             return Ok(&mut self.master_page_mut(section_idx, slot)?.paragraphs);
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string())
-            })?;
-        match &mut self.document.sections[section_idx].paragraphs[pi].controls[ci] {
-            Control::Header(header) => Ok(&mut header.paragraphs),
-            Control::Footer(footer) => Ok(&mut footer.paragraphs),
-            _ => Err(HwpError::RenderError(
-                "컨트롤이 머리말/꼬리말이 아닙니다".to_string(),
-            )),
-        }
+        self.header_footer_paragraphs_mut(section_idx, is_header, apply)
+            .ok_or_else(|| HwpError::RenderError("머리말/꼬리말 정의를 찾을 수 없음".to_string()))
     }
 
     /// 머리말·꼬리말·바탕쪽 문단에서 캐럿이 든 누름틀과 끝 바깥에 선 누름틀.
@@ -1047,30 +1008,43 @@ impl DocumentCore {
             )));
         }
         let apply = header_footer_apply_from_u8(apply_to);
-        let (pi, ci) = self
-            .find_header_footer_control(section_idx, is_header, apply)
-            .ok_or_else(|| {
-                let kind = if is_header { "머리말" } else { "꼬리말" };
-                HwpError::RenderError(format!(
-                    "{}({})이 존재하지 않습니다",
-                    kind,
-                    apply_label(apply)
-                ))
-            })?;
+        let missing = || {
+            let kind = if is_header { "머리말" } else { "꼬리말" };
+            HwpError::RenderError(format!(
+                "{}({})이 존재하지 않습니다",
+                kind,
+                apply_label(apply)
+            ))
+        };
+        let target = self
+            .find_header_footer_ref(section_idx, is_header, apply)
+            .ok_or_else(missing)?;
+        let (pi, ci) = (target.para_index, target.control_index);
 
         // 컨트롤의 8유닛 자리, 뒤 누름틀 범위의 컨트롤 번호, `char_count`를 함께 거둔다.
         // 컨트롤만 빼면 같은 문단의 뒤 컨트롤이 앞으로 당겨 읽힌다(#9948).
-        let mut removed = self.document.sections[section_idx].paragraphs[pi].remove_control(ci);
+        let mut removed = crate::renderer::pagination::resolve_header_footer_host_mut(
+            &mut self.document.sections[section_idx].paragraphs,
+            &target,
+        )
+        .ok_or_else(missing)?
+        .remove_control(ci);
         if erases_object_numbers(&mut removed) {
             self.refresh_object_numbers(None);
         }
-        Self::remap_active_field_root_control(&mut self.active_field, section_idx, pi, |index| {
-            match index.cmp(&ci) {
-                std::cmp::Ordering::Less => Some(index),
-                std::cmp::Ordering::Equal => None,
-                std::cmp::Ordering::Greater => Some(index - 1),
-            }
-        });
+        // 표 칸·글상자 문단에서 뺀 부호는 본문 문단의 컨트롤 번호를 바꾸지 않는다.
+        if target.table_path.is_empty() {
+            Self::remap_active_field_root_control(
+                &mut self.active_field,
+                section_idx,
+                pi,
+                |index| match index.cmp(&ci) {
+                    std::cmp::Ordering::Less => Some(index),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some(index - 1),
+                },
+            );
+        }
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);
         self.paginate_if_needed();

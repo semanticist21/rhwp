@@ -6670,17 +6670,20 @@ impl DocumentCore {
                 };
                 if let Some(ref r) = hf_ref {
                     let source_sec = r.source_section_index;
-                    if let Some(section) = self.document.sections.get(source_sec) {
-                        if let Some(para) = section.paragraphs.get(r.para_index) {
-                            if let Some(ctrl) = para.controls.get(r.control_index) {
-                                let apply_to = match ctrl {
-                                    Control::Header(h) => header_footer_apply_to_u8(h.apply_to),
-                                    Control::Footer(f) => header_footer_apply_to_u8(f.apply_to),
-                                    _ => 0,
-                                };
-                                return Some((source_sec, apply_to));
-                            }
-                        }
+                    // 표 칸·글상자 문단에 든 부호도 그 쪽에 그린 것이면 편집 대상이다.
+                    let ctrl = self.document.sections.get(source_sec).and_then(|section| {
+                        crate::renderer::pagination::resolve_header_footer_control(
+                            &section.paragraphs,
+                            r,
+                        )
+                    });
+                    if let Some(ctrl) = ctrl {
+                        let apply_to = match ctrl {
+                            Control::Header(h) => header_footer_apply_to_u8(h.apply_to),
+                            Control::Footer(f) => header_footer_apply_to_u8(f.apply_to),
+                            _ => 0,
+                        };
+                        return Some((source_sec, apply_to));
                     }
                 }
                 return None;
