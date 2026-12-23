@@ -370,16 +370,6 @@ pub enum VerticalAlign {
 }
 
 impl Cell {
-    /// 이 칸이나 그 안의 표에 이번 편집에서 다시 만든 글줄이 있는가.
-    pub(crate) fn has_edited_lines(&self) -> bool {
-        self.paragraphs.iter().any(|paragraph| {
-            paragraph.cell_lines_edited
-                || paragraph.controls.iter().any(|control| {
-                    matches!(control, crate::model::control::Control::Table(child) if child.has_edited_cell_lines())
-                })
-        })
-    }
-
     pub fn set_apply_inner_margin(&mut self, value: bool) {
         self.apply_inner_margin = value;
         self.set_list_header_flag(CELL_FLAG_HAS_MARGIN, value);
@@ -741,7 +731,14 @@ impl Table {
     /// 이 표나 자식 표에 이번 편집에서 다시 만든 칸 글줄이 있는가.
     /// 저장된 호스트의 끝과 현재 칸의 끝을 구분할 때 사용한다.
     pub(crate) fn has_edited_cell_lines(&self) -> bool {
-        self.cells.iter().any(Cell::has_edited_lines)
+        self.cells.iter().any(|cell| {
+            cell.paragraphs.iter().any(|paragraph| {
+                paragraph.cell_lines_edited
+                    || paragraph.controls.iter().any(|control| {
+                        matches!(control, crate::model::control::Control::Table(child) if child.has_edited_cell_lines())
+                    })
+            })
+        })
     }
 
     /// [#9005] 저장 표 크기(`common.height`)가 숨긴 안내문을 담은 칸 내용으로 잰 값인가.
