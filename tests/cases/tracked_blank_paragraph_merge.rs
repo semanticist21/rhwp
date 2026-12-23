@@ -939,3 +939,30 @@ fn rejecting_pasted_paragraphs_in_any_order_brings_the_paragraph_shape_back() {
         }
     }
 }
+
+/// 한컴은 글과 문단 끝을 한 기록으로 지운다. 그 글만 지운 다른 사람의 기록은 문단 끝을 지우지 않았으므로, 한컴의
+/// 기록을 거절하면 문단이 다시 나뉜다.
+#[test]
+fn one_deletion_of_text_and_the_paragraph_end_does_not_widen_another_deletion() {
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.join(2);
+    let body = &mut host.core.document_mut().sections[0].paragraphs;
+    let items = &mut body[1].tracking.as_mut().unwrap().items;
+    // 문단 끝만 지운 기록(2)을 지운 글 앞에서 열어 글과 문단 끝을 함께 덮는다.
+    let hidden = (items.iter())
+        .position(|at| matches!(at.item, TrackedItem::Hidden(_)))
+        .unwrap();
+    assert!(matches!(
+        items[hidden + 1].item,
+        TrackedItem::Begin { change: 2, .. }
+    ));
+    items.swap(hidden, hidden + 1);
+    for (id, want) in [(2, vec!["앞", "", "끝"]), (1, vec!["앞", "끝"])] {
+        for (format, mut core) in reopened(&host.core) {
+            assert_eq!(lines(&core, Area::Body), ["앞", "끝"], "{format}");
+            core.decide_text_change(id, false).unwrap();
+            assert_eq!(lines(&core, Area::Body), want, "{format} {id}");
+        }
+    }
+}
