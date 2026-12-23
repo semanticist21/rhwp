@@ -5583,6 +5583,21 @@ impl DocumentCore {
         }
     }
 
+    /// 개체 속성을 바꾼 뒤 다시 짠다. 자동 번호를 다시 매겼으면(`renumbered`) 다른 문단의 번호 글자도
+    /// 바뀌므로 구역 전체를 다시 짠다.
+    pub(crate) fn recompose_object_host(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        renumbered: bool,
+    ) {
+        if renumbered {
+            self.recompose_section(section_idx);
+        } else {
+            self.recompose_cell_host(section_idx, para_idx);
+        }
+    }
+
     /// 구역을 dirty로 표시만 한다 (재조판 없이).
     /// 셀 내부 편집처럼 composed 데이터가 불변인 경우 사용.
     pub(crate) fn mark_section_dirty(&mut self, section_idx: usize) {

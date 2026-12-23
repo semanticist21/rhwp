@@ -922,10 +922,10 @@ impl DocumentCore {
             self.finish_body_inline_object_reflow(section_idx, parent_para_idx, stored_end);
         }
         // 캡션 생성/삭제 시 자동번호를 재할당한다.
-        if caption_created
+        let renumbered = caption_created
             || caption_removed
-            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
-        {
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some();
+        if renumbered {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
         // [Issue #6204] 배제 밴드 기하가 바뀌었으면 그 밴드에 되감긴 문단들의 저장
@@ -994,7 +994,7 @@ impl DocumentCore {
         // 리플로우
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_object_host(section_idx, parent_para_idx, renumbered);
         self.paginate_if_needed();
         // [Task #1151 v5] page tree cache invalidate — 다른 picture/shape setter (셀 shape
         // by_path / 셀 picture by_path / header-footer picture / shape 등) 모두 호출하나
@@ -1925,7 +1925,7 @@ impl DocumentCore {
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
         self.refresh_object_numbers(None);
-        self.recompose_after_object_change(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -2451,7 +2451,7 @@ impl DocumentCore {
 
     fn after_picture_image_edit(&mut self, section_idx: usize, para: usize, ctrl: usize) {
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, para);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         self.event_log.push(DocumentEvent::PictureResized {

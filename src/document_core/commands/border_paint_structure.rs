@@ -78,6 +78,15 @@ impl StructureEdit {
             })
     }
 
+    /// 줄·칸을 지울 때 주석이 사라지거나 남은 칸의 번호 순서가 달라질 수 있는지 본다.
+    pub(super) fn affects_note_numbers(self, table: &mut Table) -> bool {
+        matches!(self, Self::DeleteRow(_) | Self::DeleteColumn(_))
+            && table.cells.iter_mut().any(|cell| {
+                let numbers = super::clipboard::pasted_numbers(&mut cell.paragraphs);
+                numbers.footnotes || numbers.endnotes
+            })
+    }
+
     pub(super) fn apply(
         self,
         table: &mut Table,
@@ -1287,12 +1296,16 @@ impl DocumentCore {
             edit,
             StructureEdit::DeleteRow(_) | StructureEdit::DeleteColumn(_)
         ) && edit.affects_object_numbers(self.get_table_mut(si, pi, ti)?);
+        let renumber_notes = edit.affects_note_numbers(self.get_table_mut(si, pi, ti)?);
         let counts = self.mutate_table_structure_unmarked(si, pi, ti, edit)?;
         if shifts_rows {
             self.mark_table_text_reflowed_after_edit(si, pi, ti)?;
         }
         if renumber {
             self.refresh_object_numbers(None);
+        }
+        if renumber_notes {
+            self.renumber_notes(si);
         }
         Ok(counts)
     }

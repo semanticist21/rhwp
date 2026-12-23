@@ -842,7 +842,7 @@ impl DocumentCore {
         Self::set_line_endpoints(ctrl, start_x, start_y, end_x, end_y)?;
 
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, para_idx);
         self.paginate_if_needed();
         self.update_connectors_in_section(section_idx);
 
@@ -967,7 +967,7 @@ impl DocumentCore {
             .ok_or_else(|| HwpError::RenderError("컨트롤 범위 초과".to_string()))?;
         Self::shift_connector_midpoint(ctrl, dx, dy)?;
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, para_idx);
         self.paginate_if_needed();
         Ok("{\"ok\":true}".to_string())
     }
