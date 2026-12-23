@@ -10304,9 +10304,7 @@ impl HwpDocument {
             }) else {
                 return false;
             };
-            crate::document_core::queries::field_query::set_click_here_guide(
-                para, ci, guide, memo,
-            );
+            crate::document_core::queries::field_query::set_click_here_guide(para, ci, guide, memo);
             if let Control::Field(f) = &mut para.controls[ci] {
                 f.properties = (f.properties & !1) | new_props_bit;
                 f.ctrl_data_name = (!new_name.is_empty()).then(|| new_name.to_string());
