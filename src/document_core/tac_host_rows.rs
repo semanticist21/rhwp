@@ -53,20 +53,26 @@ impl DocumentCore {
                         continue;
                     };
                     if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
-                        let Ok(heights) = declared_and_object_row_heights(
-                            table,
-                            previous.row_heights.len(),
-                            self.dpi,
-                            &crate::storage::Unbounded,
-                        );
-                        let objects = heights.iter().sum::<f64>();
+                        let objects = |nested_tables| {
+                            let Ok(heights) = declared_and_object_row_heights(
+                                table,
+                                previous.row_heights.len(),
+                                self.dpi,
+                                nested_tables,
+                                &crate::storage::Unbounded,
+                            );
+                            heights.iter().sum::<f64>()
+                        };
                         let loaded = previous.baseline_declared_row_heights.iter().sum::<f64>();
                         candidates.push((
                             section_idx,
                             para_idx,
                             control_idx,
                             previous.total_height,
-                            [objects - previous.fitted_object_height, objects - loaded],
+                            [
+                                objects(table.common.treat_as_char) - previous.fitted_object_height,
+                                objects(true) - loaded,
+                            ],
                             previous.row_heights.clone(),
                         ));
                     }

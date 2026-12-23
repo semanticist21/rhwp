@@ -1231,18 +1231,20 @@ pub(crate) fn declared_row_height_px(table: &Table, row: usize, dpi: f64) -> f64
 
 /// 행별 선언 높이에 칸 흐름 그림·도형·표 높이를 더한 값(px). 편집이 개체를 지우거나 줄이면 이 값이 준 만큼
 /// 그 행은 불러온 높이보다 낮아질 수 있다. 개체 밖 내용은 세지 않아, 글을 다시 짠 차이로는 낮아지지 않는다.
+/// 표 높이(sz)를 맞출 때는 자리를 차지하는 표의 안쪽 표를 빼고 센다(`nested_tables`가 거짓). 그런 표의 크기는 안쪽 표가
+/// 자라도 행을 누르지 않는다.
 pub(crate) fn declared_and_object_row_heights<S: crate::storage::Storage>(
     table: &Table,
     row_count: usize,
     dpi: f64,
+    nested_tables: bool,
     storage: &S,
 ) -> Result<Vec<f64>, S::Error> {
     let object_height = |control: &Control| {
         let (common, caption) = match control {
             Control::Picture(picture) => (&picture.common, &picture.caption),
             Control::Shape(shape) => (shape.common(), &None),
-            // 자리를 차지하는 바깥 표의 크기는 안쪽 표가 자라도 행을 누르지 않는다.
-            Control::Table(inner) if table.common.treat_as_char => (&inner.common, &inner.caption),
+            Control::Table(inner) if nested_tables => (&inner.common, &inner.caption),
             _ => return 0.0,
         };
         if crate::renderer::float_placement::leaves_cell_frame(common) {
@@ -7446,7 +7448,14 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         let (row_block_start, row_block_end) =
             compute_row_blocks_with_storage(table, row_heights.len(), storage)?;
         let baseline_declared_row_heights =
-            declared_and_object_row_heights(table, row_heights.len(), self.dpi, storage)?;
+            declared_and_object_row_heights(table, row_heights.len(), self.dpi, true, storage)?;
+        let fitted_object_height = if table.common.treat_as_char {
+            baseline_declared_row_heights.iter().sum()
+        } else {
+            declared_and_object_row_heights(table, row_heights.len(), self.dpi, false, storage)?
+                .iter()
+                .sum()
+        };
         if std::env::var("RHWP_DIAG_MEASURED_TABLE").is_ok_and(|filter| {
             filter == "all"
                 || filter
@@ -7461,7 +7470,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             total_height,
             row_heights,
             baseline_row_heights: None,
-            fitted_object_height: baseline_declared_row_heights.iter().sum(),
+            fitted_object_height,
             baseline_declared_row_heights,
             row_frame_heights,
             fragment_block_frames: Vec::new(),

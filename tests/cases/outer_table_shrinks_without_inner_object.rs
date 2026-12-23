@@ -34,6 +34,19 @@ fn state(doc: &DocumentCore) -> Vec<String> {
     out
 }
 
+/// 쪽에 그린 바깥 표의 높이 합(px).
+fn drawn(doc: &DocumentCore) -> f64 {
+    let layouts = (0..doc.page_count()).map(|page| {
+        let layout = doc.get_page_control_layout_native(page).unwrap();
+        serde_json::from_str::<serde_json::Value>(&layout).unwrap()
+    });
+    layouts
+        .flat_map(|layout| layout["controls"].as_array().unwrap().clone())
+        .filter(|control| control["type"] == "table" && control.get("cellPath").is_none())
+        .map(|control| control["h"].as_f64().unwrap())
+        .sum()
+}
+
 /// 경로의 칸에 든 문단들.
 fn cell<'a>(doc: &'a DocumentCore, host: usize, path: &Path) -> &'a [Paragraph] {
     let mut list = doc.document().sections[0].paragraphs.as_slice();
@@ -83,6 +96,7 @@ fn subject(outer_inline: bool, inner_inline: bool, depth: usize) -> (DocumentCor
 #[test]
 fn removing_a_table_from_a_cell_sizes_the_outer_table_at_once() {
     let mut wrong = Vec::new();
+    let mut unsaved = 0.0;
     for depth in [2, 3] {
         for outer_inline in [true, false] {
             for inner_inline in [true, false] {
@@ -130,6 +144,13 @@ fn removing_a_table_from_a_cell_sizes_the_outer_table_at_once() {
                         }
                     }
                     let shown = state(&doc);
+                    // 저장하지 않은 문서와 같은 높이로 그린다. 불러온 줄과 새로 짠 줄은 조금 다르다.
+                    let height = drawn(&doc);
+                    if source == 0 {
+                        unsaved = height;
+                    } else if (height - unsaved).abs() > 2.0 {
+                        wrong.push(format!("{name}: 그린 높이 {height} != {unsaved}"));
+                    }
                     // 그 칸을 한 번 더 고친 문서가 바른 높이를 준다.
                     owner.last_mut().unwrap().2 = 0;
                     doc.insert_text_in_cell_by_path(0, host, &owner, 0, "가")
