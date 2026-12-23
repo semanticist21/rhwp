@@ -3419,7 +3419,8 @@ impl DocumentCore {
                 cell.shift_text_area_width(delta);
                 applied_width_delta += delta;
             }
-            if update.changes_height() {
+            // 이미 그 높이인 셀은 최소 높이보다 작아도 그대로 둔다.
+            if update.changes_height() && update.height != Some(cell.height) {
                 let old_height = cell.height;
                 cell.height = update
                     .height
