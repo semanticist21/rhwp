@@ -241,11 +241,13 @@ pub fn detect_format(data: &[u8]) -> FileFormat {
         }
         // ZIP 시그니처는 HWPX 후보일 뿐이다. XLSX/DOCX 등 OOXML도 같은 매직을
         // 사용하므로 중앙 디렉터리의 HWPX 필수 엔트리까지 확인해 최종 확정한다.
+        // 끝이 잘려 중앙 디렉터리가 없으면 남은 로컬 헤더에서 확인한다.
         if data[0] == 0x50
             && data[1] == 0x4B
             && data[2] == 0x03
             && data[3] == 0x04
-            && hwpx::reader::has_required_package_entries(data)
+            && (hwpx::reader::has_required_package_entries(data)
+                || hwpx::zip_repair::repair(data).is_some())
         {
             return FileFormat::Hwpx;
         }

@@ -16,8 +16,8 @@ use zip::ZipArchive;
 
 use super::HwpxError;
 
-const CONTENT_MANIFEST_PATH: &str = "Contents/content.hpf";
-const DOCUMENT_HEADER_PATH: &str = "Contents/header.xml";
+pub(super) const CONTENT_MANIFEST_PATH: &str = "Contents/content.hpf";
+pub(super) const DOCUMENT_HEADER_PATH: &str = "Contents/header.xml";
 
 /// ZIP 중앙 디렉터리에 HWPX 필수 엔트리 두 개가 모두 있는지 확인한다.
 ///
@@ -188,7 +188,7 @@ fn escape_bare_ampersands(xml: String) -> String {
 }
 
 /// 두 엔트리 경로가 구분자·대소문자·앞 `/`·`./` 표기만 다른가.
-fn same_entry_path(name: &str, path: &str) -> bool {
+pub(super) fn same_entry_path(name: &str, path: &str) -> bool {
     let normal = |path: &str| {
         let path = path.replace('\\', "/").to_ascii_lowercase();
         path.trim_start_matches("./")

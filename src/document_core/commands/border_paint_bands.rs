@@ -234,7 +234,7 @@ impl Bands {
         table: &mut crate::model::table::Table,
         axis: crate::model::table::CellSizeAxis,
         block: (u16, u16, u16, u16),
-        bounds: &[i64],
+        bounds: Option<&[i64]>,
     ) -> Result<Option<(Vec<usize>, Vec<usize>)>, HwpError> {
         let own: Vec<[u32; 4]> = table
             .cells
@@ -242,7 +242,7 @@ impl Bands {
             .map(|c| self.cells.get(&(c.row, c.col)).copied().ok_or_else(error))
             .collect::<Result<_, _>>()?;
         let Some((moved_to, widened)) = table
-            .equalize_cell_block_with_change(axis, block, bounds)
+            .equalize_cell_block_for_edit(axis, block, bounds)
             .map_err(HwpError::RenderError)?
         else {
             return Ok(None);

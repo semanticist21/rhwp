@@ -1135,7 +1135,10 @@ impl DocumentCore {
                 .column_bounds()
                 // 화면 격자로 맞출 때 행마다 저장한 칸 경계가 어긋나면 그려진 열 격자를 쓴다.
                 // 원본 격자로 맞출 때는 격자선 없이 물리 칸 경계로 맞춘다(#9767).
-                .or_else(|| rendered.then(|| self.drawn_column_bounds(table))),
+                .or_else(|| {
+                    (rendered && !table.equalizes_on_cell_edges())
+                        .then(|| self.drawn_column_bounds(table))
+                }),
             CellSizeAxis::Height if rendered => {
                 Some(self.drawn_row_bounds_by_path(section_idx, parent_para_idx, path)?)
             }

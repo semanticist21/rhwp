@@ -18,6 +18,7 @@ pub mod reader;
 pub mod section;
 mod tracked_changes;
 pub mod utils;
+pub(crate) mod zip_repair;
 
 use std::collections::{HashMap, HashSet};
 
@@ -1295,11 +1296,44 @@ pub fn parse_hwpx_with_password(data: &[u8], password: &[u8]) -> Result<Document
     parse_hwpx_for_open(data, Some(password), false)
 }
 
+/// 끝이 잘린 HWPX의 고친 사본. 잃은 내용이 있으면 부분 읽기로 남기고, 열어도 보일 글이 없으면
+/// 빈 문서로 꾸미지 않고 오류로 끝낸다.
+fn repaired_package(data: &[u8]) -> Result<Option<Vec<u8>>, HwpxError> {
+    let Some(repaired) = zip_repair::repair(data) else {
+        return Ok(None);
+    };
+    if !repaired.complete {
+        let mut reader = reader::HwpxReader::open(&repaired.bytes)?;
+        if !reader.contains_entry("META-INF/manifest.xml") {
+            // 암호 문서는 푸는 데 필요한 값을 파일 끝쪽 manifest.xml에 둔다. 그 값 없이 암호문을 글로 읽지 않는다.
+            let header = reader
+                .read_xml_bytes_limited(reader::DOCUMENT_HEADER_PATH, reader::MAX_XML_SIZE)?;
+            let first = header.iter().find(|byte| {
+                !byte.is_ascii_whitespace() && !b"\xEF\xBB\xBF\xFF\xFE".contains(byte)
+            });
+            if first != Some(&b'<') {
+                return Err(HwpxError::XmlError(
+                    "파일 끝이 잘렸고 header.xml이 XML이 아니다. 암호 문서라면 암호를 푸는 데 필요한 META-INF/manifest.xml이 남아 있지 않다".into(),
+                ));
+            }
+        }
+        if !repaired.has_body {
+            return Err(HwpxError::MissingFile(
+                "본문(Contents/section*.xml)에 이르기 전에 파일이 끝났다".into(),
+            ));
+        }
+        super::partial_read::mark(format_args!("끝이 잘린 HWPX"));
+    }
+    Ok(Some(repaired.bytes))
+}
+
 pub(super) fn parse_hwpx_for_open(
     data: &[u8],
     password: Option<&[u8]>,
     recover_legacy_alpha: bool,
 ) -> Result<Document, HwpxError> {
+    let repaired = repaired_package(data)?;
+    let data = repaired.as_deref().unwrap_or(data);
     let decrypted = match password {
         Some(_) if is_distribution_package(data)? => None,
         Some(password) => crypto::decrypt_hwpx_package(data, password)?,

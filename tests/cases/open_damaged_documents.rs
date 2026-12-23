@@ -5,7 +5,10 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use rhwp::document_core::DocumentCore;
-use rhwp::parser::{parse_document_with_metadata, ParsedDocument};
+use rhwp::model::document::Document;
+use rhwp::parser::{
+    parse_document_with_metadata, parse_document_with_password, ParseError, ParsedDocument,
+};
 use zip::write::SimpleFileOptions;
 
 const DELETED: &str = r#"<hh:trackChanges itemCnt="2"><hh:trackChange type="Delete" date="2023-07-03T23:04:00Z" authorID="1" hide="1" id="1"/><hh:trackChange type="Insert" date="2023-07-03T23:04:00Z" authorID="1" hide="0" id="2"/></hh:trackChanges>"#;
@@ -61,8 +64,11 @@ fn p(text: &str) -> String {
 }
 
 fn texts(parsed: &ParsedDocument) -> Vec<String> {
-    parsed
-        .document
+    document_texts(&parsed.document)
+}
+
+fn document_texts(document: &Document) -> Vec<String> {
+    document
         .sections
         .iter()
         .flat_map(|section| &section.paragraphs)
@@ -323,4 +329,176 @@ fn hml_name_without_a_declaration_stays_as_written() {
     // 받지 않는 선언을 부르는 문서는 그대로 거절한다.
     let external = r#"<!DOCTYPE HWPML [<!ENTITY copy SYSTEM "file:///etc/hosts">]>"#;
     assert!(parse_document_with_metadata(hml(external).as_bytes()).is_err());
+}
+
+const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
+const CENTRAL_HEADER: &[u8] = b"PK\x01\x02";
+
+fn find(bytes: &[u8], signature: &[u8]) -> usize {
+    bytes
+        .windows(signature.len())
+        .position(|window| window == signature)
+        .unwrap()
+}
+
+/// `name` 엔트리의 로컬 헤더 자리.
+fn entry_start(zip: &[u8], name: &str) -> usize {
+    (0..zip.len() - 30 - name.len())
+        .find(|&at| {
+            zip[at..].starts_with(LOCAL_HEADER) && zip[at + 30..].starts_with(name.as_bytes())
+        })
+        .unwrap_or_else(|| panic!("{name} 엔트리"))
+}
+
+/// 한컴 저장본의 차례(본문 뒤에 그림·content.hpf·manifest.xml)로 다시 묶은 ZIP.
+fn hancom_order(bytes: &[u8]) -> Vec<u8> {
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut names: Vec<String> = (0..source.len())
+        .map(|i| source.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    names.sort_by_key(|name| match name.as_str() {
+        "mimetype" => 0,
+        "version.xml" => 1,
+        "Contents/header.xml" => 2,
+        "Contents/content.hpf" => 6,
+        name if name.starts_with("META-INF") => 7,
+        name if name.starts_with("Contents/section") => 3,
+        name if name.starts_with("BinData") => 4,
+        _ => 5,
+    });
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in names {
+        let entry = source.by_name(&name).unwrap();
+        out.raw_copy_file(entry).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn pictures(parsed: &ParsedDocument) -> Vec<Vec<u8>> {
+    parsed
+        .document
+        .bin_data_content
+        .iter()
+        .map(|content| content.data.load())
+        .collect()
+}
+
+#[test]
+fn hwpx_with_every_entry_opens_whole_without_a_readable_directory() {
+    for bytes in [
+        with_body(DELETED, &(p("가") + &p("나"))),
+        sample("hwpx/issue2019_floating_form_74312.hwpx"),
+    ] {
+        let original = parse_document_with_metadata(&bytes).unwrap();
+        let expected = texts(&original);
+        let mut padded = bytes.clone();
+        padded.resize(bytes.len() + 100_000, 0);
+        let directory = find(&bytes, CENTRAL_HEADER);
+        for (name, damaged) in [
+            ("0으로 채운 끝", padded),
+            ("목록 도중에 잘림", bytes[..directory + 60].to_vec()),
+        ] {
+            let parsed = parse_document_with_metadata(&damaged).expect(name);
+            assert_eq!(texts(&parsed), expected, "{name}");
+            assert_eq!(pictures(&parsed), pictures(&original), "{name}");
+            assert!(!parsed.partially_read, "{name}");
+        }
+    }
+}
+
+#[test]
+fn cut_hwpx_opens_what_is_left_and_reports_it() {
+    let bytes = hancom_order(&with_body(DELETED, &(p("가") + &p("나") + &p("다"))));
+    let whole = texts(&parse_document_with_metadata(&bytes).unwrap());
+    // content.hpf와 manifest.xml을 잃어도 본문은 모두 남는다.
+    let cut = &bytes[..entry_start(&bytes, "Contents/content.hpf") + 20];
+    let parsed = parse_document_with_metadata(cut).expect("본문 뒤에서 잘림");
+    assert_eq!(texts(&parsed), whole);
+    assert!(parsed.partially_read);
+    let core = DocumentCore::from_bytes(cut).unwrap();
+    for saved in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let reopened = parse_document_with_metadata(&saved).unwrap();
+        assert_eq!(texts(&reopened), whole);
+        assert!(!reopened.partially_read);
+    }
+    // 본문에 이르기 전에 끝나면 빈 문서로 열지 않는다.
+    let section = entry_start(&bytes, "Contents/section0.xml");
+    for end in [section, section + 40] {
+        assert!(parse_document_with_metadata(&bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn cut_real_hwpx_keeps_the_readable_start_and_its_pictures() {
+    let bytes = hancom_order(&sample("hwpx/issue2019_floating_form_74312.hwpx"));
+    let original = parse_document_with_metadata(&bytes).unwrap();
+    let expected = texts(&original);
+    // 그림 참조는 content.hpf 없이도 이어진다.
+    let after_pictures = &bytes[..entry_start(&bytes, "Contents/content.hpf")];
+    let parsed = parse_document_with_metadata(after_pictures).unwrap();
+    assert_eq!(texts(&parsed), expected);
+    assert!(!pictures(&original).is_empty());
+    assert_eq!(pictures(&parsed), pictures(&original));
+    // 본문 도중에 잘리면 그 앞까지, 잘린 뒤가 0으로 채워져도 그 앞까지 연다.
+    let section = entry_start(&bytes, "Contents/section0.xml");
+    let next = section + 4 + find(&bytes[section + 4..], LOCAL_HEADER);
+    let middle = section + (next - section) / 2;
+    let mut zeroed = bytes.clone();
+    zeroed[middle..].fill(0);
+    for (name, damaged) in [("잘림", &bytes[..middle]), ("0으로 채움", &zeroed[..])] {
+        let parsed = parse_document_with_metadata(damaged).expect(name);
+        let shown = texts(&parsed);
+        assert!(parsed.partially_read, "{name}");
+        assert!(shown.len() > 1 && shown.len() < expected.len(), "{name}");
+        let kept = shown.len() - 1;
+        assert_eq!(shown[..kept], expected[..kept], "{name}");
+    }
+}
+
+#[test]
+fn cut_password_hwpx_still_asks_for_the_password() {
+    let original = sample("HWP5-password-123456.hwpx");
+    let expected = document_texts(&parse_document_with_password(&original, b"123456").unwrap());
+    let mut padded = original.clone();
+    padded.resize(original.len() + 100_000, 0);
+    let ordered = hancom_order(&original);
+    let without_directory = ordered[..find(&ordered, CENTRAL_HEADER)].to_vec();
+    for (name, bytes) in [
+        ("0으로 채운 끝", &padded),
+        ("목록 없음", &without_directory),
+    ] {
+        let error = parse_document_with_metadata(bytes).err().expect(name);
+        assert!(
+            matches!(error, ParseError::EncryptedDocument),
+            "{name}: {error}"
+        );
+        let opened = DocumentCore::from_bytes_with_password(bytes, b"123456").expect(name);
+        assert_eq!(document_texts(opened.document()), expected, "{name}");
+        assert!(DocumentCore::from_bytes_with_password(bytes, b"654321").is_err());
+    }
+    // 푸는 데 필요한 값까지 잘리면 암호를 다시 묻지 않고 그 까닭을 알린다.
+    let lost = &ordered[..entry_start(&ordered, "Contents/content.hpf")];
+    let error = parse_document_with_metadata(lost)
+        .err()
+        .expect("암호를 풀 값이 없다")
+        .to_string();
+    assert!(error.contains("META-INF/manifest.xml"), "{error}");
+}
+
+#[test]
+fn other_cut_zip_files_stay_unsupported() {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["[Content_Types].xml", "word/document.xml"] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"<w/>").unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let error = parse_document_with_metadata(&bytes[..find(&bytes, CENTRAL_HEADER)])
+        .err()
+        .expect("HWPX가 아니다")
+        .to_string();
+    assert!(error.contains("UNSUPPORTED_FILE_FORMAT"), "{error}");
 }
