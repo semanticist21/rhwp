@@ -1075,11 +1075,35 @@ impl DocumentCore {
         current_is_header: bool,
         current_apply_to: u8,
     ) -> Result<String, HwpError> {
+        use crate::renderer::pagination::{
+            collect_header_footer_controls_with_storage, resolve_header_footer_control,
+            HeaderFooterRef,
+        };
         let mut items = Vec::new();
         let mut current_index: i32 = -1;
         let current_apply = header_footer_apply_from_u8(current_apply_to);
-        let current =
-            self.find_header_footer_control(current_section_idx, current_is_header, current_apply);
+        // 부호의 자리: 구역, 본문 문단, 부호가 든 문단에서의 번호, 본문 문단에서 그 칸·글상자 문단까지의 경로.
+        let place = |target: &HeaderFooterRef| {
+            (
+                target.source_section_index,
+                target.para_index,
+                target.control_index,
+                target
+                    .table_path
+                    .iter()
+                    .map(|step| {
+                        [
+                            step.table_control_index,
+                            step.cell_index,
+                            step.cell_para_index,
+                        ]
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let current = self
+            .find_header_footer_ref(current_section_idx, current_is_header, current_apply)
+            .map(|target| place(&target));
         // 같은 구역·적용 범위에 부호가 여럿이면 각 부호가 처음 보이는 쪽에서 읽는다.
         let mut pages = std::collections::HashMap::new();
         for (index, page) in self.pagination.iter().flat_map(|p| &p.pages).enumerate() {
@@ -1087,41 +1111,42 @@ impl DocumentCore {
                 .into_iter()
                 .flatten()
             {
-                if target.table_path.is_empty() {
-                    pages
-                        .entry((
-                            target.source_section_index,
-                            target.para_index,
-                            target.control_index,
-                        ))
-                        .or_insert(index);
-                }
+                pages.entry(place(target)).or_insert(index);
             }
         }
 
+        // 표 칸·글상자 문단에 든 부호(문서를 끼워 넣은 자리)도 문서 차례로 싣고 `hostPath`로 구분한다.
         for (si, section) in self.document.sections.iter().enumerate() {
-            for (pi, para) in section.paragraphs.iter().enumerate() {
-                for (ci, ctrl) in para.controls.iter().enumerate() {
-                    let (is_header, apply, para_count) = match ctrl {
-                        Control::Header(h) => (true, h.apply_to, h.paragraphs.len()),
-                        Control::Footer(f) => (false, f.apply_to, f.paragraphs.len()),
-                        _ => continue,
-                    };
-                    let kind = if is_header { "머리말" } else { "꼬리말" };
-                    let label = apply_label(apply);
-                    let at = header_footer_apply_to_u8(apply);
+            let (entries, _) = match collect_header_footer_controls_with_storage(
+                &section.paragraphs,
+                si,
+                &crate::storage::Unbounded,
+            ) {
+                Ok(found) => found,
+                Err(never) => match never {},
+            };
+            for (_, target, is_header, apply) in entries {
+                let para_count = match resolve_header_footer_control(&section.paragraphs, &target) {
+                    Some(Control::Header(h)) => h.paragraphs.len(),
+                    Some(Control::Footer(f)) => f.paragraphs.len(),
+                    _ => continue,
+                };
+                let kind = if is_header { "머리말" } else { "꼬리말" };
+                let label = apply_label(apply);
+                let at = header_footer_apply_to_u8(apply);
+                let place = place(&target);
 
-                    if si == current_section_idx && current == Some((pi, ci)) {
-                        current_index = items.len() as i32;
-                    }
-
-                    items.push(serde_json::json!({
-                        "sectionIdx": si, "isHeader": is_header, "applyTo": at,
-                        "label": format!("{}({})", kind, label),
-                        "paraIndex": pi, "controlIndex": ci, "paraCount": para_count,
-                        "pageIndex": pages.get(&(si, pi, ci)),
-                    }));
+                if current.as_ref() == Some(&place) {
+                    current_index = items.len() as i32;
                 }
+
+                items.push(serde_json::json!({
+                    "sectionIdx": si, "isHeader": is_header, "applyTo": at,
+                    "label": format!("{}({})", kind, label),
+                    "paraIndex": place.1, "controlIndex": place.2, "hostPath": place.3,
+                    "paraCount": para_count,
+                    "pageIndex": pages.get(&place),
+                }));
             }
         }
 

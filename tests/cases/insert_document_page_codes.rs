@@ -112,6 +112,13 @@ fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
             doc.delete_text_in_header_footer_native(0, is_header, 0, 0, 1, 1)
                 .unwrap();
         }
+        // 머리말·꼬리말 목록에도 실리고, 그린 쪽과 칸·글상자까지의 경로를 알린다.
+        let list = doc.get_header_footer_list_native(0, false, 0).unwrap();
+        assert_eq!(list.matches("\"pageIndex\":0").count(), 2, "{name}: {list}");
+        assert!(
+            !list.contains("\"hostPath\":[]") && list.contains("\"currentIndex\":1"),
+            "{name}: {list}"
+        );
         let edited = ["새SRCHEAD", "HOSTBODY", "SRCBODY", "새SRCFOOT", "-1-"];
         assert_eq!(texts(&doc), edited, "{name}");
         // 캐럿은 그린 머리말 글 위에 서고, 그 자리를 누르면 같은 문단을 가리킨다.
