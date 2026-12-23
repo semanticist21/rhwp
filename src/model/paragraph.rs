@@ -3505,10 +3505,14 @@ impl Paragraph {
                                 .any(|c| matches!(c, Control::SectionDef(_))),
                             _ => false,
                         })
-                    // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다.
-                    || (self.spans_outside_caret(ci)
-                        && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)
-                        && at >= char_offset))
+                    // 다른 문단에서 끝나는 필드의 시작은 놓인 캐럿 자리를 따라간다. 앞 문단에 남기면 필드가 앞 글과
+                    // 문단 끝까지 품는다. 나누는 자리의 누름틀은 경계에 친 글을 품으므로 앞 문단에 둔다.
+                    || (matches!(ctrl, Control::Field(field)
+                            if at > char_offset
+                                || (at == char_offset
+                                    && field.field_id != 0
+                                    && field.field_type != FieldType::ClickHere))
+                        && !self.field_ranges.iter().any(|fr| fr.control_idx == ci)))
                     && Some(ci) != kept_number
             })
             .collect();
