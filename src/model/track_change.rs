@@ -390,6 +390,8 @@ impl ParagraphTracking {
         let mut hidden_width = 0;
         let mut owner = None;
         let mut index = 0;
+        // 같은 자리에서 앞 항목이 밀리면 뒤 항목도 밀린다. 지운 문단 끝 뒤에 숨은 원문이 글 앞에 남으면 안 된다.
+        let mut moved = false;
         while index < self.items.len() {
             let group = Self::boundary_len(&self.items[index..]);
             for (offset, entry) in self.items[index..index + group.max(1)]
@@ -397,12 +399,14 @@ impl ParagraphTracking {
                 .enumerate()
             {
                 let moves = entry.pos > at
+                    || (moved && entry.pos == at)
                     || (move_paragraph_end
                         && entry.pos == at
                         && (group > 0
                             || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
                 if moves {
                     entry.pos += len;
+                    moved = true;
                 } else {
                     hidden_width += Self::stored_width(entry);
                     if matches!(entry.item, TrackedItem::Break(_)) {
@@ -523,7 +527,8 @@ impl ParagraphTracking {
                                 false
                             }
                         }
-                        _ => false,
+                        // 앞 항목이 뒤 문단으로 갔으면 그 뒤에 숨은 원문도 따라간다.
+                        _ => !back.is_empty(),
                     });
             let to = if first.pos > at || follows {
                 &mut back
