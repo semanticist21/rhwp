@@ -5553,6 +5553,25 @@ impl DocumentCore {
         }
     }
 
+    /// 표의 줄·칸·칸 속성을 바꾼 뒤 그 표를 품은 본문 문단만 다시 짠다. 행 높이는 불러온 배분에 묶지
+    /// 않고 새 내용으로 정한다.
+    pub(crate) fn recompose_table_host(&mut self, section_idx: usize, para_idx: usize) {
+        self.forget_loaded_row_floor(section_idx, para_idx);
+        self.recompose_cell_host(section_idx, para_idx);
+    }
+
+    /// 문단이 품은 표의 불러온 행 배분을 비운다. 그 배분은 글을 칠 때 다른 행이 줄지 않게 하는
+    /// 하한이라(`floor_rows_to_prev`), 남겨 두면 글자나 여백을 줄여도 행이 낮아지지 않는다.
+    pub(crate) fn forget_loaded_row_floor(&mut self, section_idx: usize, para_idx: usize) {
+        if let Some(measured) = self.measured_sections.get_mut(section_idx) {
+            for table in &mut measured.tables {
+                if table.para_index == para_idx {
+                    table.baseline_row_heights = Some(Vec::new());
+                }
+            }
+        }
+    }
+
     /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
     /// 짜면 바뀐 문단을 가릴 수 없어, 칸이 자란 글자처럼 취급 표의 저장 줄을 맞추지 못한다
     /// (`tac_host_rows`). 바탕쪽 문단처럼 본문 문단이 아닌 자리는 구역 전체를 다시 짠다.

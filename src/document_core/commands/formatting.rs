@@ -1447,6 +1447,7 @@ impl DocumentCore {
         if self.pending_cell_format_vpos {
             // 글상자·머리말·주석은 표가 아니라 표시할 것이 없다.
             let _ = self.mark_table_text_reflowed_after_edit(sec_idx, para_idx, control_idx);
+            self.forget_loaded_row_floor(sec_idx, para_idx);
         }
         if self.batch_mode {
             self.rebuild_section_deferred_in_batch(sec_idx);
