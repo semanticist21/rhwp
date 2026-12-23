@@ -68,6 +68,7 @@ fn paginate(offset: i32, prefix: f64, text: &str, row_heights: Vec<f64>) -> Pagi
             row_heights,
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),

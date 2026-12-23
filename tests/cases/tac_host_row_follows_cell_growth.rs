@@ -299,64 +299,264 @@ fn page_that_takes_the_pushed_paragraph_survives_save() {
     assert_same_pages(&restored, &original, limit, "지운 뒤 다시 열기");
 }
 
-/// 다시 연 HWPX의 표 칸에 한 줄씩 넣어도 고치지 않은 행은 그대로이고 표가 그만큼 자란다.
-#[test]
-fn typing_lines_into_a_reopened_hwpx_cell_keeps_the_other_rows() {
-    const LINES: usize = 7;
-    for edited in 0..3 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shape {
+    Plain,
+    /// 첫 열의 위 두 행을 합친다.
+    Merged,
+    /// 한 칸짜리 표 안에 둔다.
+    Nested,
+}
+
+/// 다시 연 HWPX의 글자처럼 취급 표(3행 2열) 하나와 그 자리.
+struct InlineTable {
+    doc: DocumentCore,
+    /// 표가 든 칸까지의 경로. 본문 표는 비어 있다.
+    outer: Vec<(usize, usize, usize)>,
+    control: usize,
+}
+
+/// (칸 번호, 행, 합친 행 수, 높이)
+type CellBox = (usize, u64, u64, f64);
+
+impl InlineTable {
+    /// `shortage`만큼 행 합보다 낮게 저장한 표를 연다.
+    fn new(shape: Shape, shortage: u32) -> Self {
         let mut doc = DocumentCore::new_empty();
         doc.create_blank_document_native().unwrap();
         doc.insert_text_native(0, 0, 0, "앞").unwrap();
-        doc.create_table_ex_native(0, 0, 1, 3, 1, true, Some(&[15000]), Some(&[4000; 3]))
-            .unwrap();
-        let mut doc = open(&doc.export_hwpx_native().unwrap());
-        let control = title_control(&doc);
-        let rows = |doc: &DocumentCore| -> Vec<f64> {
-            let cells: serde_json::Value = serde_json::from_str(
-                &doc.get_table_cell_bboxes_at_page_native(0, 0, control, 0)
-                    .unwrap(),
+        doc.split_paragraph_native(0, 0, 1, None).unwrap();
+        doc.insert_text_native(0, 1, 0, "뒤").unwrap();
+        let (widths, heights) = ([15000, 15000], [4000; 3]);
+        let outer = if shape == Shape::Nested {
+            doc.create_table_ex_native(0, 0, 1, 1, 1, true, Some(&[36000]), None)
+                .unwrap();
+            let outer = vec![(title_control(&doc), 0, 0)];
+            doc.create_table_in_cell_by_path_native(
+                0,
+                0,
+                &outer,
+                0,
+                3,
+                2,
+                Some(&widths),
+                Some(&heights),
+                true,
             )
             .unwrap();
-            let cells = cells.as_array().unwrap();
-            cells
-                .iter()
-                .map(|cell| cell["h"].as_f64().unwrap())
-                .collect()
-        };
-        let before = rows(&doc);
-        for line in 0..LINES {
-            doc.insert_text_in_cell_native(0, 0, control, edited, line, 0, "줄")
+            outer
+        } else {
+            doc.create_table_ex_native(0, 0, 1, 3, 2, true, Some(&widths), Some(&heights))
                 .unwrap();
-            if line + 1 < LINES {
-                doc.split_paragraph_in_cell_native(0, 0, control, edited, line, 1, None)
-                    .unwrap();
-            }
-            let now = rows(&doc);
-            for row in (0..3).filter(|&row| row != edited) {
-                close(
-                    now[row],
-                    before[row],
-                    &format!("{edited}행 {line}번째 줄 뒤 {row}행"),
-                );
+            vec![]
+        };
+        let control = if outer.is_empty() {
+            title_control(&doc)
+        } else {
+            0
+        };
+        if shape == Shape::Merged {
+            doc.merge_table_cells_native(0, 0, control, 0, 0, 1, 0)
+                .unwrap();
+        }
+        let mut made = Self {
+            doc,
+            outer,
+            control,
+        };
+        let height = made.saved_height();
+        assert!(height >= 12000, "{shape:?}: {height}");
+        if shortage > 0 {
+            // 표 높이와 그 표가 놓인 줄, 뒤 문단을 함께 낮춘다.
+            let nested = !made.outer.is_empty();
+            made.table().common.height = height - shortage;
+            let shift = shortage as i32;
+            let paragraphs = &mut made.doc.document_mut().sections[0].paragraphs;
+            if nested {
+                let Control::Table(outer) = &mut paragraphs[0].controls[made.outer[0].0] else {
+                    unreachable!()
+                };
+                for line in &mut outer.cells[0].paragraphs[0].line_segs {
+                    line.line_height -= shift;
+                    line.text_height -= shift;
+                }
+            } else {
+                for line in &mut paragraphs[0].line_segs {
+                    if line.text_height > 12000 - shift {
+                        line.line_height -= shift;
+                        line.text_height -= shift;
+                    }
+                }
+                for line in &mut paragraphs[1].line_segs {
+                    line.vertical_pos -= shift;
+                }
             }
         }
-        let grown = rows(&doc);
-        assert!(
-            grown[edited] > before[edited] * 2.0,
-            "고친 행이 자란다: {before:?} -> {grown:?}"
-        );
-        let reopened = open(&doc.export_hwpx_native().unwrap());
-        for (row, height) in rows(&reopened).into_iter().enumerate() {
-            close(
-                height,
-                grown[row],
-                &format!("{edited}행을 고친 저장본의 {row}행"),
+        made.doc = open(&made.doc.export_hwpx_native().unwrap());
+        assert_eq!(made.saved_height(), height - shortage, "{shape:?}");
+        made
+    }
+
+    fn table(&mut self) -> &mut rhwp::model::table::Table {
+        let mut para = &mut self.doc.document_mut().sections[0].paragraphs[0];
+        for &(control, cell, at) in &self.outer {
+            let Control::Table(table) = &mut para.controls[control] else {
+                panic!("바깥 표")
+            };
+            para = &mut table.cells[cell].paragraphs[at];
+        }
+        let Control::Table(table) = &mut para.controls[self.control] else {
+            panic!("표")
+        };
+        table
+    }
+
+    fn saved_height(&mut self) -> u32 {
+        self.table().common.height
+    }
+
+    fn path(&self, cell: usize, para: usize) -> Vec<(usize, usize, usize)> {
+        let mut path = self.outer.clone();
+        path.push((self.control, cell, para));
+        path
+    }
+
+    fn boxes(&self, doc: &DocumentCore) -> Vec<CellBox> {
+        let path: Vec<_> = self
+            .path(0, 0)
+            .into_iter()
+            .map(|(control, cell, para)| {
+                serde_json::json!({"controlIndex": control, "cellIndex": cell, "cellParaIndex": para})
+            })
+            .collect();
+        let json = doc
+            .get_table_cell_bboxes_by_path_native(0, 0, &serde_json::to_string(&path).unwrap())
+            .unwrap();
+        let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        cells
+            .iter()
+            .map(|cell| {
+                (
+                    cell["cellIdx"].as_u64().unwrap() as usize,
+                    cell["row"].as_u64().unwrap(),
+                    cell["rowSpan"].as_u64().unwrap(),
+                    cell["h"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn next_paragraph(&self) -> i32 {
+        self.doc.document().sections[0].paragraphs[1].line_segs[0].vertical_pos
+    }
+
+    /// 모든 칸, 뒤 문단, 두 형식의 저장본이 처음과 같다. 본문 표는 표 높이도 같다.
+    fn assert_as(&mut self, before: &(Vec<CellBox>, i32, u32), case: &str) {
+        let same = |boxes: Vec<CellBox>, case: &str| {
+            assert_eq!(boxes.len(), before.0.len(), "{case}");
+            for (now, then) in boxes.iter().zip(&before.0) {
+                close(now.3, then.3, &format!("{case} 칸 {}", then.0));
+            }
+        };
+        same(self.boxes(&self.doc), case);
+        assert_eq!(self.next_paragraph(), before.1, "{case} 뒤 문단");
+        assert_eq!(self.saved_height(), before.2, "{case} 표 높이");
+        for (format, bytes) in [
+            ("HWP", self.doc.export_hwp_native().unwrap()),
+            ("HWPX", self.doc.export_hwpx_native().unwrap()),
+        ] {
+            let case = format!("{case} {format} 다시 열기");
+            let mut opened = Self {
+                doc: open(&bytes),
+                outer: self.outer.clone(),
+                control: self.control,
+            };
+            same(opened.boxes(&opened.doc), &case);
+            assert!(
+                (i64::from(opened.saved_height()) - i64::from(before.2)).abs() <= 10,
+                "{case}"
             );
         }
-        for line in (1..LINES).rev() {
-            doc.merge_paragraph_in_cell_native(0, 0, control, edited, line)
-                .unwrap();
+    }
+
+    fn state(&mut self) -> (Vec<CellBox>, i32, u32) {
+        (
+            self.boxes(&self.doc),
+            self.next_paragraph(),
+            self.saved_height(),
+        )
+    }
+}
+
+/// 다시 연 HWPX의 표 칸에 글을 넣으면 고치지 않은 행은 그대로이고, 늘어난 줄만큼만 표가 자란다. 표 높이가 행
+/// 합보다 낮게 저장된 표도 줄을 늘리지 않는 글로는 달라지지 않는다. 넣은 것을 거꾸로 지우면 처음으로 돌아온다.
+#[test]
+fn typing_into_a_reopened_hwpx_cell_changes_only_the_row_that_grows() {
+    const LINES: usize = 7;
+    for shape in [Shape::Plain, Shape::Merged, Shape::Nested] {
+        for shortage in [0, 1000] {
+            let cells = if shape == Shape::Merged { 5 } else { 6 };
+            for cell in 0..cells {
+                let case = format!("{shape:?} {shortage} 칸 {cell}");
+                let mut table = InlineTable::new(shape, shortage);
+                let before = table.state();
+                let sum: f64 = before.0.iter().filter(|c| c.2 == 1).map(|c| c.3).sum();
+                if shape == Shape::Plain {
+                    close(sum / 2.0, f64::from(12000 - shortage) / 75.0, &case);
+                }
+                let path = table.path(cell, 0);
+                table
+                    .doc
+                    .insert_text_in_cell_by_path(0, 0, &path, 0, "줄")
+                    .unwrap();
+                table.assert_as(&before, &format!("{case} 한 글자"));
+                table
+                    .doc
+                    .delete_text_in_cell_by_path(0, 0, &path, 0, 1)
+                    .unwrap();
+                table.assert_as(&before, &format!("{case} 한 글자를 지운 뒤"));
+
+                let owner = before.0.iter().find(|c| c.0 == cell).unwrap();
+                let last_row = owner.1 + owner.2 - 1;
+                for line in 0..LINES {
+                    let path = table.path(cell, line);
+                    if line > 0 {
+                        let previous = table.path(cell, line - 1);
+                        table
+                            .doc
+                            .split_paragraph_in_cell_by_path(0, 0, &previous, 1, None)
+                            .unwrap();
+                    }
+                    table
+                        .doc
+                        .insert_text_in_cell_by_path(0, 0, &path, 0, "줄")
+                        .unwrap();
+                    for (now, then) in table.boxes(&table.doc).iter().zip(&before.0) {
+                        if !(then.1..then.1 + then.2).contains(&last_row) {
+                            close(
+                                now.3,
+                                then.3,
+                                &format!("{case} {line}번째 줄 뒤 칸 {}", then.0),
+                            );
+                        }
+                    }
+                }
+                let grown = table.boxes(&table.doc);
+                let owner_now = grown.iter().find(|c| c.0 == cell).unwrap();
+                assert!(owner_now.3 > 140.0, "{case}: {before:?} -> {grown:?}");
+                for line in (1..LINES).rev() {
+                    let path = table.path(cell, line);
+                    table
+                        .doc
+                        .merge_paragraph_in_cell_by_path(0, 0, &path)
+                        .unwrap();
+                }
+                table
+                    .doc
+                    .delete_text_in_cell_by_path(0, 0, &path, 0, LINES)
+                    .unwrap();
+                table.assert_as(&before, &format!("{case} 줄을 합친 뒤"));
+            }
         }
-        close(rows(&doc)[edited], before[edited], "줄을 합친 뒤");
     }
 }

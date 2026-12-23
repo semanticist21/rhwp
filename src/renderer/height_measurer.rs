@@ -1171,6 +1171,9 @@ pub struct MeasuredTable {
     /// 행별 하한 기준(`baseline_row_heights`, 없으면 이 측정)을 잰 때의 행 선언 높이와 칸 개체 높이의 합(px).
     /// 편집으로 줄인 선언·개체만큼 그 행의 하한을 낮추는 데 쓴다. 비어 있으면 낮추지 않는다.
     pub baseline_declared_row_heights: Vec<f64>,
+    /// 글자처럼 취급 표를 표 높이에 맞춰 누르기 전의 행 높이와, 한 행짜리 칸 내용이 차지하는 높이(px).
+    /// 편집하면 `baseline_row_heights`와 같은 때의 값을 잇는다. 누르지도 고치지도 않은 표는 비어 있다.
+    pub unsqueezed_rows: Vec<(f64, f64)>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
     /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
@@ -1199,7 +1202,7 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, unsqueezed_rows, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -4711,6 +4714,7 @@ let body_height=match nested_body_heights
                 row_heights: storage.filled(rc, 0.0)?,
                 baseline_row_heights: None,
                 baseline_declared_row_heights: Vec::new(),
+                unsqueezed_rows: Vec::new(),
                 row_frame_heights: None,
                 fragment_block_frames: Vec::new(),
                 nested_row_trims: Vec::new(),
@@ -6650,6 +6654,30 @@ let body_height=match nested_body_heights
             );
         }
 
+        let mut unsqueezed_rows = Vec::new();
+        if table.common.treat_as_char && !self.session_edited {
+            let contents = content_row_floor.iter().copied();
+            unsqueezed_rows = storage.collect(row_heights.iter().copied().zip(contents))?;
+        }
+        let mut squeezed = false;
+        // 세션 편집 표시는 HWP5에만 선다. HWPX에서도 고친 칸이 선언보다 자란 만큼 표가 자란다. 표 높이에 맞춰
+        // 누르면 고치지 않은 행이 줄고, 줄일 여유가 없으면 고친 칸의 줄이 겹친다. 자란 몫은 빼고 맞춘 뒤 더한다.
+        // 본문 표는 불러올 때와 견줘 `keep_loaded_squeeze`가 마저 정한다.
+        let mut edited_growth = Vec::new();
+        if table.common.treat_as_char && !self.session_edited && table.has_edited_cell_lines() {
+            edited_growth = storage.filled(row_count, 0.0f64)?;
+            for cell in table.cells.iter().filter(|cell| cell.has_edited_lines()) {
+                let first = cell.row as usize;
+                for row in first..(first + cell.row_span as usize).min(row_count) {
+                    let declared = declared_row_height_px(table, row, self.dpi);
+                    edited_growth[row] = (row_heights[row] - declared).max(0.0);
+                }
+            }
+        }
+        for (height, growth) in row_heights.iter_mut().zip(&edited_growth) {
+            *height -= growth;
+        }
+
         // 셀 간격 포함한 표 높이
         let cell_spacing = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
         let raw_table_height: f64 =
@@ -6720,10 +6748,8 @@ let body_height=match nested_body_heights
             && raw_table_height > common_h + shrink_threshold
             && raw_table_height - reflowed_row_growth > common_h + shrink_threshold
             && raw_table_height <= common_h * TAC_SHRINK_MAX_OVERFLOW_RATIO
-            // 세션 편집 표시는 HWP5에만 선다. HWPX에서도 칸 글을 고친 표는 커진 만큼 표가 자란다.
-            // 누르면 고치지 않은 행이 줄고, 줄일 여유가 없으면 고친 칸의 줄이 겹친다.
-            && !table.has_edited_cell_lines()
         {
+            squeezed = true;
             // [#5748] 비례 축소가 '내용이 딱 맞는 행'까지 누르면 그 행의 글자가
             // 칸 클립에 잘린다(156682735 제목 셋째 줄 8.3px 잘림). 한글은 저장
             // 좌표에 여유가 있는 행에서만 부족분을 흡수한다 — 행별 하한을 저장
@@ -6965,7 +6991,13 @@ let body_height=match nested_body_heights
             common_h
         } else {
             raw_table_height
-        };
+        } + edited_growth.iter().sum::<f64>();
+        for (height, growth) in row_heights.iter_mut().zip(&edited_growth) {
+            *height += growth;
+        }
+        if !squeezed && edited_growth.is_empty() {
+            unsqueezed_rows.clear();
+        }
 
         // 저장 줄 없는 그림 셀은 위에서 확정한 줄 구성으로 실제 그림을 그린다.
         // 낡은 common.height로 다시 줄이면 마지막 그림이 셀 clip에 잘리고,
@@ -7445,6 +7477,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             row_heights,
             baseline_row_heights: None,
             baseline_declared_row_heights,
+            unsqueezed_rows,
             row_frame_heights,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -7463,6 +7496,58 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             row_block_start,
             row_block_end,
         })
+    }
+
+    /// 표 높이보다 행이 큰 채 저장된 글자처럼 취급 표는 행을 눌러 연다. 칸 글을 고치면 표 높이가 새 행 높이로
+    /// 바뀌어 얼마나 눌렀는지 그 값으로는 알 수 없으므로, 행마다 불러온 높이를 두고 내용이 넘칠 때만 넘친 만큼
+    /// 키운다. 고친 것을 되돌리면 불러온 높이로 돌아온다. 선언 높이나 개체를 바꾼 행은 새 선언을 따른다.
+    /// [`Self::floor_rows_to_prev_with_storage`]가 기준을 이어받기 전에 부른다.
+    fn keep_loaded_squeeze(
+        mt: &mut MeasuredTable,
+        prev: &MeasuredTable,
+        table: &Table,
+        cell_spacing: f64,
+        dpi: f64,
+    ) {
+        let loaded = prev
+            .baseline_row_heights
+            .as_ref()
+            .unwrap_or(&prev.row_heights);
+        let count = mt.row_heights.len();
+        let declared = &mt.baseline_declared_row_heights;
+        let opened_declared = &prev.baseline_declared_row_heights;
+        // 투명 래퍼를 펼친 측정의 행은 안쪽 표의 것이라 바깥 표와 견줄 수 없다.
+        if mt.unwrapped_table_depth > 0 {
+            return;
+        }
+        if [
+            loaded.len(),
+            prev.unsqueezed_rows.len(),
+            mt.unsqueezed_rows.len(),
+            declared.len(),
+            opened_declared.len(),
+        ] != [count; 5]
+        {
+            return;
+        }
+        for (row, height) in mt.row_heights.iter_mut().enumerate() {
+            let (loaded, (_, opened)) = (loaded[row], prev.unsqueezed_rows[row]);
+            let (raw, content) = mt.unsqueezed_rows[row];
+            let base = if (declared[row] - opened_declared[row]).abs() > 0.05 {
+                declared[row]
+            } else {
+                loaded.min(raw)
+            };
+            // 열 때부터 눌려 넘친 몫은 그대로 넘친다.
+            *height = base.max(content - (opened - loaded).max(0.0));
+        }
+        Self::restore_shrunk_merged_cells(table, count, &mut mt.row_heights, cell_spacing, dpi);
+        let before = mt.cumulative_heights[count];
+        for (row, height) in mt.row_heights.iter().enumerate() {
+            let gap = if row > 0 { cell_spacing } else { 0.0 };
+            mt.cumulative_heights[row + 1] = mt.cumulative_heights[row] + height + gap;
+        }
+        mt.total_height += mt.cumulative_heights[count] - before;
     }
 
     /// [편집 세션] 재측정 행 높이에 로드 시점 배분을 행별 하한으로 적용한다.
@@ -7514,6 +7599,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             &mut mt.baseline_declared_row_heights,
             crate::storage::try_clone(&prev.baseline_declared_row_heights, storage)?,
         );
+        mt.unsqueezed_rows = crate::storage::try_clone(&prev.unsqueezed_rows, storage)?;
         // 저장 조판을 따르는 문서(HWPX, 편집을 되돌려 불러온 그대로가 된 HWP5)는 행을 누르지 않고
         // 로드 배분만 잇는다. 표 높이를 다시 정할 때(`fit_table_height`) 이 배분이 하한이다.
         if !floor {
@@ -7628,6 +7714,19 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
                     if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
                         let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
+                        if !self.session_edited
+                            && table.common.treat_as_char
+                            && !table.common.size_protect
+                            && table.has_edited_cell_lines()
+                        {
+                            Self::keep_loaded_squeeze(
+                                &mut measured_table,
+                                prev,
+                                table,
+                                cs,
+                                self.dpi,
+                            );
+                        }
                         Self::floor_rows_to_prev_with_storage(
                             &mut measured_table,
                             prev,
@@ -7777,6 +7876,13 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
                     // 편집 세션 재측정: 로드 시점 행 배분을 하한으로 유지한다.
                     if let Some(prev) = prev_measured.get_measured_table(para_idx, ctrl_idx) {
                         let cs = hwpunit_to_px(table.cell_spacing as i32, self.dpi);
+                        if !self.session_edited
+                            && table.common.treat_as_char
+                            && !table.common.size_protect
+                            && table.has_edited_cell_lines()
+                        {
+                            Self::keep_loaded_squeeze(&mut mt, prev, table, cs, self.dpi);
+                        }
                         Self::floor_rows_to_prev_with_storage(
                             &mut mt,
                             prev,
@@ -8735,6 +8841,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8763,6 +8870,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8798,6 +8906,7 @@ mod tests {
             row_heights: vec![50.0, 30.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8825,6 +8934,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8863,6 +8973,7 @@ mod tests {
             row_heights: vec![50.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8896,6 +9007,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -8923,6 +9035,7 @@ mod tests {
             row_heights: vec![50.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9052,6 +9165,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9090,6 +9204,7 @@ mod tests {
             row_heights: vec![20.0, 30.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9122,6 +9237,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9160,6 +9276,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
@@ -9190,6 +9307,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             baseline_declared_row_heights: Vec::new(),
+            unsqueezed_rows: Vec::new(),
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),
             nested_row_trims: Vec::new(),
