@@ -104,16 +104,24 @@ pub(crate) fn needs_password_compression(doc: &Document, bytes: &[u8]) -> bool {
             || (!script_stream_compressed(doc) && inflate_script_stream(bytes).is_err()))
 }
 
+/// 머리말, 본문, 그 뒤 나머지 파트의 원문. 스트림이 없으면 모두 비어 있다.
+type ScriptParts = (Vec<u8>, Vec<u8>, Vec<u8>);
+
 pub(crate) fn script_parts_from_streams(
     document: &Document,
 ) -> Result<(Vec<u8>, Vec<u8>), HwpError> {
+    let (header, source, _) = split_script_stream(document)?;
+    Ok((header, source))
+}
+
+fn split_script_stream(document: &Document) -> Result<ScriptParts, HwpError> {
     let compressed = script_stream_compressed(document);
     let Some((_, bytes)) = document
         .extra_streams
         .iter()
         .find(|(path, _)| path.trim_start_matches('/') == "Scripts/DefaultJScript")
     else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(Default::default());
     };
     if bytes.len() > MAX_SCRIPT_BYTES {
         return Err(invalid());
@@ -164,7 +172,8 @@ pub(crate) fn script_parts_from_streams(
         offset = end;
         Ok(decoded)
     };
-    Ok((part()?, part()?))
+    let (header, source) = (part()?, part()?);
+    Ok((header, source, raw[offset..].to_vec()))
 }
 
 pub(crate) fn script_sources_from_streams(
@@ -244,17 +253,11 @@ const SCRIPT_RESERVED: [&str; 39] = [
 
 /// 여는 따옴표 다음부터 JScript 문자열을 읽는다. 이스케이프를 푼 글과 닫는 따옴표의 바이트 자리다.
 fn string_literal(rest: &str, quote: char) -> Option<(String, usize)> {
-    let mut text = String::new();
-    let mut chars = rest.char_indices();
-    let hex = |chars: &mut std::str::CharIndices, count: usize| -> Option<char> {
-        let digits: String = (0..count)
-            .map(|_| chars.next().map(|(_, c)| c))
-            .collect::<Option<_>>()?;
-        char::from_u32(u32::from_str_radix(&digits, 16).ok()?)
-    };
+    let mut text = Vec::new();
+    let mut chars = rest.char_indices().peekable();
     loop {
-        match chars.next()? {
-            (_, '\\') => text.push(match chars.next()?.1 {
+        let c = match chars.next()? {
+            (_, '\\') => match chars.next()?.1 {
                 'n' => '\n',
                 'r' => '\r',
                 't' => '\t',
@@ -262,14 +265,27 @@ fn string_literal(rest: &str, quote: char) -> Option<(String, usize)> {
                 'f' => '\u{c}',
                 'v' => '\u{b}',
                 '0' => '\0',
-                'x' => hex(&mut chars, 2)?,
-                'u' => hex(&mut chars, 4)?,
+                kind @ ('x' | 'u') => {
+                    let digits: String = (0..if kind == 'x' { 2 } else { 4 })
+                        .map(|_| chars.next().map(|(_, c)| c))
+                        .collect::<Option<_>>()?;
+                    // 이모지는 두 이스케이프로 나뉘므로 UTF-16으로 모은 뒤 글자로 바꾼다.
+                    text.push(u16::from_str_radix(&digits, 16).ok()?);
+                    continue;
+                }
+                // 역슬래시로 이은 줄은 글에 들지 않는다.
+                '\r' => {
+                    chars.next_if(|&(_, c)| c == '\n');
+                    continue;
+                }
+                '\n' | '\u{2028}' | '\u{2029}' => continue,
                 c => c,
-            }),
-            (at, c) if c == quote => return Some((text, at)),
-            (_, '\n') => return None,
-            (_, c) => text.push(c),
-        }
+            },
+            (at, c) if c == quote => return Some((String::from_utf16(&text).ok()?, at)),
+            (_, '\n' | '\r') => return None,
+            (_, c) => c,
+        };
+        text.extend_from_slice(c.encode_utf16(&mut [0; 2]));
     }
 }
 
@@ -294,16 +310,20 @@ pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usiz
         .then_some((text, index))
 }
 
-/// 점 다음 글이 양식 개체에 보이는 글을 넣는 `InsertString("`, `Text = "`, `Caption = "`이면 따옴표의 자리.
+/// 점 다음 글이 양식 개체에 보이는 글을 넣는 `InsertString("`, `Text = "`, `Caption += "`이면 따옴표의 자리.
 fn shown_text_quote(after_dot: &str) -> Option<usize> {
-    let rest = after_dot.strip_prefix("InsertString(").or_else(|| {
-        ["Text", "Caption"]
-            .iter()
-            .find_map(|name| after_dot.strip_prefix(name))?
-            .trim_start()
-            .strip_prefix('=')
-    })?;
-    let rest = rest.trim_start();
+    let code = after_dot.trim_start();
+    let rest = match code.strip_prefix("InsertString") {
+        Some(rest) => rest.trim_start().strip_prefix('(')?,
+        None => {
+            let rest = ["Text", "Caption"]
+                .iter()
+                .find_map(|name| code.strip_prefix(name))?
+                .trim_start();
+            rest.strip_prefix('+').unwrap_or(rest).strip_prefix('=')?
+        }
+    };
+    let rest = rest.trim_start_matches(|c: char| c == '(' || c.is_whitespace());
     rest.starts_with(['"', '\''])
         .then(|| after_dot.len() - rest.len())
 }
@@ -332,6 +352,7 @@ pub(crate) fn edit_shown_texts(
             continue;
         };
         let owner = source[..dot]
+            .trim_end()
             .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
             .next()
             .unwrap_or_default();
@@ -536,13 +557,31 @@ pub(crate) fn set_combo_box_items(
 fn store_scripts(document: &mut Document, header: &str, source: &str) -> Result<(), HwpError> {
     let encode =
         |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
-    let (header_bytes, source_bytes) = (encode(header), encode(source));
+    // 한컴이 비워 두는 뒤쪽 파트와 글 앞의 BOM도 원본 것을 그대로 둔다.
+    let (old_header, old_source, tail) = match split_script_stream(document) {
+        Ok(parts) => parts,
+        Err(_) => Default::default(),
+    };
+    let encode_like = |old: &[u8], text: &str| {
+        let bom: &[u8] = if old.starts_with(&[0xff, 0xfe]) {
+            &[0xff, 0xfe]
+        } else {
+            &[]
+        };
+        [bom, &encode(text)].concat()
+    };
+    let header_bytes = encode_like(&old_header, header);
+    let source_bytes = encode_like(&old_source, source);
     let mut raw = Vec::with_capacity(header_bytes.len() + source_bytes.len() + 20);
     raw.extend_from_slice(&((header_bytes.len() / 2) as u32).to_le_bytes());
     raw.extend_from_slice(&header_bytes);
     raw.extend_from_slice(&((source_bytes.len() / 2) as u32).to_le_bytes());
     raw.extend_from_slice(&source_bytes);
-    raw.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    if tail.is_empty() {
+        raw.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    } else {
+        raw.extend_from_slice(&tail);
+    }
     if raw.len() > MAX_SCRIPT_BYTES {
         return Err(HwpError::Refusal(
             "스크립트가 1MB를 넘어 목록을 더 넣을 수 없습니다".into(),
@@ -595,8 +634,8 @@ fn store_scripts(document: &mut Document, header: &str, source: &str) -> Result<
     }
     for (path, bytes) in &mut document.hwpx_aux_entries {
         match path.as_str() {
-            "Scripts/headerScripts" => *bytes = header_bytes.clone(),
-            "Scripts/sourceScripts" => *bytes = source_bytes.clone(),
+            "Scripts/headerScripts" => *bytes = encode_like(bytes, header),
+            "Scripts/sourceScripts" => *bytes = encode_like(bytes, source),
             _ => {}
         }
     }

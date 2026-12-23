@@ -351,3 +351,94 @@ fn script_texts_keep_their_code_and_escapes() {
         assert!(edits(&mut back, &texts).is_empty());
     }
 }
+
+/// 손으로 짠 스크립트. 글 밖의 코드와 뒤쪽 파트, BOM은 한 바이트도 바뀌지 않아야 한다.
+#[test]
+fn hand_written_scripts_keep_everything_outside_the_masked_text() {
+    use std::io::Write;
+    let source = |text: &str| {
+        format!(
+            "목록 . InsertString (\"{text}\", 0);\r\n목록.Text += '{text}'; // '\r\n목록.Caption = (\"{text}\");\r\nif (목록.Text == \"{text}\") {{}}\r\n"
+        )
+    };
+    let stream = |source: &str| {
+        let parts = ["\u{feff}var a = 1;", source, "var pre=1;", "var post=2;"];
+        let mut raw = Vec::new();
+        for part in parts {
+            let units: Vec<u16> = part.encode_utf16().collect();
+            raw.extend((units.len() as u32).to_le_bytes());
+            raw.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+        }
+        raw.extend([255; 4]);
+        raw
+    };
+    let mut document = rhwp::parse_document(include_bytes!("../../saved/blank2010.hwp")).unwrap();
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    encoder.write_all(&stream(&source(&phone(1)))).unwrap();
+    let stored = encoder.finish().unwrap();
+    let path = "/Scripts/DefaultJScript";
+    document.extra_streams.retain(|(name, _)| name != path);
+    document.extra_streams.push((path.into(), stored));
+    let bytes = rhwp::serializer::serialize_hwp(&document).unwrap();
+    let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+    let texts = [phone(1)];
+    let found = edits(&mut doc, &texts);
+    assert_eq!(found.len(), 3);
+    doc.mask_private_info_objects_native(&found, '*').unwrap();
+    let saved = rhwp::parse_document(&doc.export_hwp_native().unwrap()).unwrap();
+    let (_, stored) = saved
+        .extra_streams
+        .iter()
+        .find(|(name, _)| name == path)
+        .unwrap();
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(
+        &mut flate2::read::DeflateDecoder::new(&stored[..]),
+        &mut raw,
+    )
+    .unwrap();
+    // 견주는 식의 글은 화면에 보이지 않아 그대로 둔다.
+    let masked = source(&"*".repeat(13));
+    let (shown, compared) = masked.split_once("if (").unwrap();
+    let compared = compared.replace(&"*".repeat(13), &phone(1));
+    assert_eq!(raw, stream(&format!("{shown}if ({compared}")));
+}
+
+#[test]
+fn script_texts_with_escapes_and_joined_lines_are_found() {
+    let text = phone(1);
+    let (head, tail) = text.split_at(4);
+    for written in [
+        format!("\\ud83d\\ude00{text}"),
+        format!("{head}\\\r\n{tail}"),
+        format!("{head}\\\n{tail}"),
+        format!("\\x30{}", &text[1..]),
+    ] {
+        let mut document =
+            rhwp::parse_document(include_bytes!("../../saved/blank2010.hwp")).unwrap();
+        document
+            .hwpx_aux_entries
+            .retain(|(path, _)| !path.starts_with("Scripts/"));
+        let utf16 =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        document
+            .hwpx_aux_entries
+            .push(("Scripts/headerScripts".into(), utf16("")));
+        document.hwpx_aux_entries.push((
+            "Scripts/sourceScripts".into(),
+            utf16(&format!("목록.Text = \"{written}\";")),
+        ));
+        let bytes = rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap();
+        let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+        let found = edits(&mut doc, std::slice::from_ref(&text));
+        assert_eq!(found.len(), 1, "{written}");
+        doc.mask_private_info_objects_native(&found, '*').unwrap();
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let mut back = HwpDocument::from_bytes(&bytes).unwrap();
+            assert!(edits(&mut back, std::slice::from_ref(&text)).is_empty());
+        }
+    }
+}
