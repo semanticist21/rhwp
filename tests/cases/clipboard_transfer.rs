@@ -586,3 +586,246 @@ fn an_imported_style_brings_its_bullet_picture() {
         }
     }
 }
+
+/// `ids` 순번(0부터) 그림을 본문에서 지우고 HWP로 저장해 다시 연다. 저장 번호에는 구멍이 남는다.
+fn with_deleted_pictures(pictures: u8, deleted: &[usize]) -> HwpDocument {
+    let mut doc = blank("그림");
+    for n in 0..pictures {
+        let bytes = [b"\x89PNG\r\n\x1a\nown".as_slice(), &[n]].concat();
+        doc.insert_picture_native(
+            0,
+            0,
+            0,
+            &[],
+            &bytes,
+            3000,
+            3000,
+            1,
+            1,
+            "png",
+            "점",
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let mut doc = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    for &n in deleted {
+        let mark = [b"\x89PNG\r\n\x1a\nown".as_slice(), &[n as u8]].concat();
+        let document = doc.document();
+        let (paragraph, control) = document.sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(p, paragraph)| (0..paragraph.controls.len()).map(move |c| (p, c)))
+            .find(|&(p, c)| {
+                matches!(&document.sections[0].paragraphs[p].controls[c], Control::Picture(picture)
+                    if document.bin_data_content[usize::from(picture.image_attr.bin_data_id) - 1].data.load() == mark)
+            })
+            .unwrap();
+        doc.delete_picture_control_native(0, paragraph, control)
+            .unwrap();
+    }
+    let doc = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(
+        doc.document().bin_data_content.len(),
+        usize::from(pictures) - deleted.len()
+    );
+    doc
+}
+
+/// 숨은 설명을 고칠 때마다 글머리표와 그림이 한 벌씩 늘던 결함.
+#[test]
+fn editing_a_hidden_comment_keeps_one_copy_of_a_picture_bullet() {
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    for (at, mut doc) in saved(&picture_bullets(1, MARK)).into_iter().enumerate() {
+        let shape = doc.document().sections[0].paragraphs[0].para_shape_id;
+        let counts = |doc: &HwpDocument| {
+            let document = doc.document();
+            (
+                document.doc_info.bullets.len(),
+                document.bin_data_content.len(),
+                document.doc_info.bin_data_list.len(),
+            )
+        };
+        let before = counts(&doc);
+        doc.insert_hidden_comment_native(0, 0, &[], 0).unwrap();
+        let control = doc.document().sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .position(|control| matches!(control, Control::HiddenComment(_)))
+            .unwrap();
+        for _ in 0..3 {
+            let mut edited = doc.hidden_comment_document(0, 0, &[], control).unwrap();
+            edited.insert_text_native(0, 0, 0, "글").unwrap();
+            doc.set_hidden_comment_from(0, 0, &[], control, edited.document())
+                .unwrap();
+        }
+        assert_eq!(counts(&doc), before, "{at}");
+        for back in saved(&doc) {
+            assert_eq!(bullet_picture(back.document(), shape), MARK, "{at}");
+        }
+    }
+}
+
+/// 앞 그림을 지우면 HWPX 매니페스트 이름의 번호와 자리가 어긋난다. 번호를 두 번 고치면 다른 그림이 된다.
+#[test]
+fn a_picture_bullet_keeps_its_picture_after_an_earlier_picture_is_deleted() {
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    let mut made = picture_bullets(0, MARK);
+    for n in 0..2u8 {
+        let bytes = [b"\x89PNG\r\n\x1a\nown".as_slice(), &[n]].concat();
+        made.insert_picture_native(
+            0,
+            0,
+            0,
+            &[],
+            &bytes,
+            3000,
+            3000,
+            1,
+            1,
+            "png",
+            "점",
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    // 글머리표 그림이 맨 뒤로 가도록 목록을 돌린다.
+    let document = made.document_mut();
+    document.bin_data_content.rotate_left(1);
+    document.doc_info.bin_data_list.rotate_left(1);
+    for (n, (content, record)) in document
+        .bin_data_content
+        .iter_mut()
+        .zip(&mut document.doc_info.bin_data_list)
+        .enumerate()
+    {
+        content.id = n as u16 + 1;
+        record.storage_id = n as u16 + 1;
+        record.raw_data = None;
+    }
+    document.doc_info.bullets[0].image_data[3] = 3;
+    document.doc_info.bullets[0].raw_data = None;
+    for control in document.sections[0]
+        .paragraphs
+        .iter_mut()
+        .flat_map(|p| &mut p.controls)
+    {
+        if let Control::Picture(picture) = control {
+            picture.image_attr.bin_data_id -= 1;
+        }
+    }
+    document.doc_info.raw_stream_dirty = true;
+    document.sections[0].raw_stream = None;
+    for (at, mut doc) in saved(&made).into_iter().enumerate() {
+        let shape = |doc: &HwpDocument| {
+            let paragraphs = &doc.document().sections[0].paragraphs;
+            paragraphs
+                .iter()
+                .find(|p| p.text.contains("글머리"))
+                .unwrap()
+                .para_shape_id
+        };
+        assert_eq!(bullet_picture(doc.document(), shape(&doc)), MARK);
+        let first = doc.document().sections[0]
+            .paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(p, paragraph)| {
+                let c = paragraph.controls.iter().position(
+                    |c| matches!(c, Control::Picture(p) if p.image_attr.bin_data_id == 1),
+                )?;
+                Some((p, c))
+            })
+            .unwrap();
+        doc.delete_picture_control_native(0, first.0, first.1)
+            .unwrap();
+        for back in saved(&doc) {
+            assert_eq!(bullet_picture(back.document(), shape(&back)), MARK, "{at}");
+            for again in saved(&back) {
+                assert_eq!(
+                    bullet_picture(again.document(), shape(&again)),
+                    MARK,
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+/// 저장 번호에 구멍이 있는 문서로 스타일을 가져와도 글머리표는 제 그림을, 글꼴은 제 파일을 가리킨다.
+/// 덮어쓰기를 되풀이해도 그림은 한 벌이다.
+#[test]
+fn styles_imported_into_a_document_with_missing_picture_numbers_keep_their_files() {
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    const FONT: &[u8] = b"\0\x01\0\0font";
+    let mut made = picture_bullets(0, MARK);
+    let shape = made.document().sections[0].paragraphs[0].para_shape_id;
+    let id = made.create_style(r#"{"name":"그림 목록","englishName":"","type":0,"nextStyleId":0}"#);
+    let document = made.document_mut();
+    document
+        .bin_data_content
+        .push(rhwp::model::bin_data::BinDataContent {
+            id: 2,
+            data: FONT.to_vec().into(),
+            extension: "ttf".into(),
+        });
+    document
+        .doc_info
+        .bin_data_list
+        .push(rhwp::model::bin_data::BinData {
+            storage_id: 2,
+            extension: Some("ttf".into()),
+            ..document.doc_info.bin_data_list[0].clone()
+        });
+    let font = rhwp::model::style::Font {
+        name: "담은 글꼴".into(),
+        is_embedded: true,
+        resolved_bin_data_id: Some(2),
+        alt_type: 1,
+        ..Default::default()
+    };
+    document.doc_info.font_faces[0].push(font);
+    let mut char_shape = document.doc_info.char_shapes[0].clone();
+    char_shape.raw_data = None;
+    char_shape.font_ids[0] = document.doc_info.font_faces[0].len() as u16 - 1;
+    document.doc_info.char_shapes.push(char_shape);
+    let style = &mut document.doc_info.styles[id as usize];
+    style.para_shape_id = shape;
+    style.char_shape_id = document.doc_info.char_shapes.len() as u16 - 1;
+    style.raw_data = None;
+    document.doc_info.raw_stream_dirty = true;
+    let from = HwpDocument::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
+    let font_bytes = |doc: &HwpDocument| {
+        let document = doc.document();
+        let font = document.doc_info.font_faces[0]
+            .iter()
+            .find(|font| font.name == "담은 글꼴")
+            .unwrap();
+        let id = font.resolved_bin_data_id.unwrap();
+        let content = document.bin_data_content.iter().find(|c| c.id == id);
+        content.unwrap().data.load().to_vec()
+    };
+    assert_eq!(font_bytes(&from), FONT);
+    for (pictures, deleted) in [(3, vec![0]), (5, vec![0, 2, 3])] {
+        let mut to = with_deleted_pictures(pictures, &deleted);
+        for _ in 0..3 {
+            to.import_styles_native(from.document(), &["그림 목록".into()], true)
+                .unwrap();
+        }
+        assert_eq!(font_bytes(&to), FONT, "{pictures}");
+        assert_eq!(
+            to.document().bin_data_content.len(),
+            usize::from(pictures) - deleted.len() + 2
+        );
+        let [hwp, hwpx] = saved(&to);
+        assert_eq!(font_bytes(&hwpx), FONT, "{pictures}");
+        for back in [to, hwp, hwpx] {
+            let styles = &back.document().doc_info.styles;
+            let style = styles.iter().find(|s| s.local_name == "그림 목록").unwrap();
+            assert_eq!(bullet_picture(back.document(), style.para_shape_id), MARK);
+        }
+    }
+}
