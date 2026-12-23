@@ -353,3 +353,83 @@ fn irreversible_masking_keeps_the_ranges_of_fields_over_the_same_text() {
         }
     }
 }
+
+/// `lines`를 줄마다 한 문단으로 넣은 본문.
+fn body_lines(lines: &[&str]) -> DocumentCore {
+    let mut core = blank();
+    for (para, line) in lines.iter().enumerate() {
+        if para > 0 {
+            let end = lines[para - 1].chars().count();
+            core.split_paragraph_native(0, para - 1, end, None).unwrap();
+        }
+        if !line.is_empty() {
+            core.insert_text_native(0, para, 0, line).unwrap();
+        }
+    }
+    core
+}
+
+/// 첫 문단 처음부터 둘째 문단 `end`까지 거는 필드. 차례는 늘 둘째 문단 끝에서 닫힌다.
+fn over_two_lines(core: &mut DocumentCore, kind: &str, end: usize) {
+    match kind {
+        "차례" => {
+            core.wrap_table_of_contents_native(0, 0, 1, "{}").unwrap();
+        }
+        "메모" => {
+            core.insert_memo_json_native(0, 0, 0, end, r#"{"text":"메모","endParaIndex":1}"#)
+                .unwrap();
+        }
+        _ => bookmark(core, Area::Body, 0, &[], 0, (1, end)),
+    }
+    assert_eq!(look(core, Area::Body).ends, [end], "{kind}");
+}
+
+fn assert_reopens(core: &DocumentCore, area: Area, case: &str) {
+    let expected = look(core, area);
+    for (format, opened) in reopened(core) {
+        assert_eq!(look(&opened, area), expected, "{case} {format}");
+    }
+}
+
+/// 앞 문단의 필드가 닫힌 바로 뒤에서 다른 필드가 열려도, 다시 열 때 두 필드의 끝이 뒤바뀌지 않는다.
+#[test]
+fn a_field_opening_where_another_closes_keeps_both_ends_when_reopened() {
+    let (from, to) = (MATCHES[0], MATCHES[0] + LEN);
+    for outer in ["책갈피", "메모"] {
+        for kind in [Kind::Memo, Kind::Link, Kind::Bookmark] {
+            let mut core = body_lines(&["첫 줄", "연락 01012345678 끝"]);
+            over_two_lines(&mut core, outer, from);
+            match kind {
+                Kind::Memo => {
+                    core.insert_memo_at(0, 1, from, to, "쓴이", "메모").unwrap();
+                }
+                Kind::Link => {
+                    let target = HyperlinkTarget {
+                        section: 0,
+                        para: 1,
+                        cell_path: vec![],
+                    };
+                    core.insert_hyperlink_native(&target, from, to, "https://example.com")
+                        .unwrap();
+                }
+                _ => bookmark(&mut core, Area::Body, 1, &[], from, (1, to)),
+            }
+            let case = format!("{outer} 뒤 {kind:?}");
+            let shown = look(&core, Area::Body);
+            assert_eq!(
+                (shown.ends.as_slice(), shown.fields.len()),
+                (&[from][..], 1),
+                "{case}"
+            );
+            assert_eq!((shown.fields[0].1, shown.fields[0].2), (from, to), "{case}");
+            assert_reopens(&core, Area::Body, &case);
+        }
+    }
+}
+
+/// 자동 번호가 뒤에 있는 문단에서 공백 바로 뒤에 필드가 끝나도, 그 공백을 번호 자리로 읽지 않는다.
+#[test]
+fn a_space_before_a_field_end_is_not_the_place_of_a_note_number() {
+    let core = with_fields(Area::Note, Kind::Bookmark, &[(17, 30)]);
+    assert_reopens(&core, Area::Note, "각주 책갈피");
+}
