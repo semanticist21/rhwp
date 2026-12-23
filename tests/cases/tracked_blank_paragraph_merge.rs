@@ -15,6 +15,7 @@ enum Area {
     Cell,
     Note,
     Header,
+    TextBox,
 }
 
 /// 지운 문단을 합치는 길.
@@ -51,6 +52,9 @@ fn paragraphs(core: &DocumentCore, area: Area) -> &[Paragraph] {
             (Area::Cell, Control::Table(table)) => Some(&table.cells[0].paragraphs[..]),
             (Area::Note, Control::Footnote(note)) => Some(&note.paragraphs[..]),
             (Area::Header, Control::Header(header)) => Some(&header.paragraphs[..]),
+            (Area::TextBox, Control::Shape(shape)) => {
+                Some(&shape.drawing()?.text_box.as_ref()?.paragraphs[..])
+            }
             _ => None,
         })
         .unwrap()
@@ -84,6 +88,26 @@ impl Host {
                 let controls = &core.document().sections[0].paragraphs[0].controls;
                 let header = |c: &Control| matches!(c, Control::Header(_));
                 (0, controls.iter().position(header).unwrap())
+            }
+            Area::TextBox => {
+                let shape = core
+                    .create_shape_control_native(
+                        0,
+                        0,
+                        0,
+                        9000,
+                        9000,
+                        0,
+                        0,
+                        false,
+                        "InFrontOfText",
+                        "textbox",
+                        false,
+                        false,
+                        &[],
+                    )
+                    .unwrap();
+                (index(&shape, "paraIdx"), index(&shape, "controlIdx"))
             }
         };
         let mut host = Self {
@@ -119,7 +143,9 @@ impl Host {
         let (core, control) = (&mut self.core, self.control);
         match self.area {
             Area::Body => core.insert_text_native(0, para, end, text),
-            Area::Cell => core.insert_text_in_cell_by_path(0, para, &path, end, text),
+            Area::Cell | Area::TextBox => {
+                core.insert_text_in_cell_by_path(0, para, &path, end, text)
+            }
             Area::Note => core.insert_text_in_footnote_native(0, para, control, at, end, text),
             Area::Header => core.insert_text_in_header_footer_native(0, true, 0, at, end, text),
         }
@@ -132,7 +158,9 @@ impl Host {
         let (core, control) = (&mut self.core, self.control);
         match self.area {
             Area::Body => core.split_paragraph_native(0, para, end, None),
-            Area::Cell => core.split_paragraph_in_cell_by_path(0, para, &path, end, None),
+            Area::Cell | Area::TextBox => {
+                core.split_paragraph_in_cell_by_path(0, para, &path, end, None)
+            }
             Area::Note => core.split_paragraph_in_footnote_native(0, para, control, at, end, None),
             Area::Header => core.split_paragraph_in_header_footer_native(0, true, 0, at, end, None),
         }
@@ -144,7 +172,7 @@ impl Host {
         let (core, control) = (&mut self.core, self.control);
         match self.area {
             Area::Body => core.merge_paragraph_native(0, para),
-            Area::Cell => core.merge_paragraph_in_cell_by_path(0, para, &path),
+            Area::Cell | Area::TextBox => core.merge_paragraph_in_cell_by_path(0, para, &path),
             Area::Note => core.merge_paragraph_in_footnote_native(0, para, control, at),
             Area::Header => core.merge_paragraph_in_header_footer_native(0, true, 0, at),
         }
@@ -189,7 +217,13 @@ fn decide_all(core: &mut DocumentCore, accept: bool, case: &str) {
 
 #[test]
 fn a_deleted_paragraph_joined_to_its_neighbour_comes_back_when_rejected() {
-    for area in [Area::Body, Area::Cell, Area::Note, Area::Header] {
+    for area in [
+        Area::Body,
+        Area::Cell,
+        Area::Note,
+        Area::Header,
+        Area::TextBox,
+    ] {
         for join in [Join::Previous, Join::Next, Join::Unrecorded] {
             let case = format!("{area:?} {join:?}");
             let mut host = Host::new(area);

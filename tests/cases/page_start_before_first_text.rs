@@ -4,6 +4,7 @@
 use rhwp::wasm_api::HwpDocument;
 
 /// 둘째 쪽 첫 문단에 `글자 뒤`를 두고 `edit`로 그 안에 개체를 넣은 뒤 둘째 쪽의 시작 자리를 준다.
+/// 그 자리부터 쪽 끝까지 지우면 앞쪽 글만 남는다.
 fn second_page_start(edit: impl FnOnce(&mut HwpDocument)) -> serde_json::Value {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
@@ -14,6 +15,18 @@ fn second_page_start(edit: impl FnOnce(&mut HwpDocument)) -> serde_json::Value {
     let starts: serde_json::Value =
         serde_json::from_str(&doc.page_caret_starts().unwrap()).unwrap();
     assert_eq!(starts.as_array().unwrap().len(), 2, "{starts}");
+    let start = starts[1]["pos"].as_u64().unwrap() as usize;
+    let end = doc.document().sections[0].paragraphs[1]
+        .text
+        .chars()
+        .count();
+    doc.delete_range_native(0, 1, start, 1, end, None).unwrap();
+    let left: Vec<_> = doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .map(|paragraph| paragraph.text.as_str())
+        .collect();
+    assert_eq!(left, ["앞쪽", ""], "쪽 지우기");
     starts[1].clone()
 }
 
