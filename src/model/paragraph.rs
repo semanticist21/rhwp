@@ -2843,10 +2843,10 @@ impl Paragraph {
         }
 
         // 구역·단 정의 등의 원시 슬롯 뒤에서는 첫 글자 위치가 0보다
-        // 클 수 있다. 그 위치에 치는 글자도 첫 글자의 모양을 잇는다.
+        // 클 수 있다. 그 위치에 치는 글자도 첫 글자의 모양을 잇는다. 링크 앞에 친 글자는 링크로 덮은 글자의 모양이
+        // 아니라 링크 시작 표지의 모양을 잇는다.
         let keep_first_text_shape = char_offset == 0
-            && self.char_offsets.first() == Some(&utf16_insert_pos)
-            && !at_hyperlink_start
+            && (at_hyperlink_start || self.char_offsets.first() == Some(&utf16_insert_pos))
             && !inserts_before_inline_control;
         // 문단 첫 자리의 보호 필드 앞에 친 글도 첫 글자의 모양을 잇는다.
         let first_shape = (char_offset == 0 && before_protection.is_some() && !at_hyperlink_start)

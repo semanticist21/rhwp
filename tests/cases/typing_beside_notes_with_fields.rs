@@ -6,6 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::DocumentCore;
 use rhwp::model::control::{Control, FieldType};
 use rhwp::wasm_api::HwpDocument;
 
@@ -244,6 +245,46 @@ fn typing_after_a_note_that_opens_a_link_stays_after_the_note() {
             };
             let len = range.end_char_idx - range.start_char_idx;
             assert!(field.hyperlink_format.as_ref().unwrap().valid_for(len));
+        }
+    }
+}
+
+/// 문단을 여는 링크 앞에 친 글은 링크를 걸기 전 글자 모양을 잇는다. 구역 첫 문단은 구역·단 정의 뒤에서 시작한다.
+#[test]
+fn text_typed_before_a_link_that_opens_a_paragraph_keeps_the_original_shape() {
+    for at in [0, 1] {
+        let mut doc = blank("가나다라");
+        doc.split_paragraph_native(0, 0, 2, None).unwrap();
+        doc.apply_char_format_native(0, at, 0, 2, r#"{"bold":true,"fontSize":2000}"#)
+            .unwrap();
+        let shape = |core: &DocumentCore, i: usize| {
+            let id = core.document().sections[0].paragraphs[at]
+                .char_shape_id_at(i)
+                .unwrap();
+            let shape = &core.document().doc_info.char_shapes[id as usize];
+            (shape.bold, shape.base_size, shape.text_color)
+        };
+        let own = shape(&doc, 0);
+        assert_eq!((own.0, own.1), (true, 2000));
+        doc.insert_hyperlink_native(&HyperlinkTarget::body(0, at), 0, 2, "https://example.com")
+            .unwrap();
+        // 앱은 링크를 건 글에 링크 색을 입힌다.
+        doc.apply_char_format_native(0, at, 0, 2, r##"{"textColor":"#0000ff"}"##)
+            .unwrap();
+        let link = shape(&doc, 0);
+        assert_ne!(link, own);
+        doc.insert_text_native(0, at, 0, "새").unwrap();
+        doc.insert_text_native(0, at, 1, "글").unwrap();
+        let check = |core: &DocumentCore, case: &str| {
+            let shapes: Vec<_> = (0..4).map(|i| shape(core, i)).collect();
+            assert_eq!(shapes, [own, own, link, link], "{at} {case}");
+        };
+        check(&doc, "편집");
+        for (case, bytes) in [
+            ("HWP", doc.export_hwp_native().unwrap()),
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap(), case);
         }
     }
 }

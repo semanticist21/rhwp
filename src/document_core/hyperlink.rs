@@ -685,6 +685,14 @@ impl DocumentCore {
         let start_raw = raw_boundary(&candidate, start);
         shift_axis(&mut candidate, end_raw, 8)?;
         shift_axis(&mut candidate, start_raw, 8)?;
+        // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
+        // 그 모양을 잇는다.
+        if start == 0 {
+            let mut shapes = candidate.char_shapes.iter_mut();
+            if let Some(shape) = shapes.find(|s| s.start_pos == start_raw + 8) {
+                shape.start_pos = start_raw;
+            }
+        }
         for r in &mut candidate.field_ranges {
             if r.control_idx >= insert_idx {
                 r.control_idx += 1;
