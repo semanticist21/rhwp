@@ -7689,21 +7689,16 @@ impl LayoutEngine {
                                     // (한컴 정합). col_area 로 paper_area 를 그대로 넘기면
                                     // Para-Left 개체가 용지 좌단(x=0), Para-Right 개체가
                                     // 용지 우단(x=용지폭)에 붙어 좌우 여백 밖으로 튄다
-                                    // (머리말 쪽번호/홀수형 상자). 세로 기준은 기존 동작을
-                                    // 보존하기 위해 용지 y/height 를 유지하고, 가로(x/width)
-                                    // 만 본문 영역으로 교정한다. `Paper`/`Page` 기준은
-                                    // compute_object_position 에서 paper_area/body_area 를
-                                    // 직접 쓰므로 이 값에 영향받지 않는다.
-                                    let para_y = match ctrl {
-                                        Control::Shape(shape)
-                                            if crate::renderer::float_placement::shape_takes_place(
-                                                shape,
-                                            ) =>
-                                        {
-                                            para_top
-                                        }
-                                        _ => paper_area.y,
-                                    };
+                                    // (머리말 쪽번호/홀수형 상자). 가로(x/width)만 본문 영역으로
+                                    // 교정한다. `Paper`/`Page` 기준은 compute_object_position 에서
+                                    // paper_area/body_area 를 직접 쓰므로 이 값에 영향받지 않는다.
+                                    //
+                                    // 문단 기준 세로 위치는 감싸기와 상관없이 그 문단 위끝에서 잰다. 한/글
+                                    // 12.30 인쇄(2026-12-24): 위 여백 8504의 바탕쪽 첫 문단에 글 앞 사각형을
+                                    // 문단 기준 3000으로 두면 용지 위에서 11504에 그리고, 400자 원고지(2)
+                                    // 서식은 칸 표 아래로 밀린 문단(71384)에 -74490으로 건 둥근 테두리를
+                                    // 칸 표 둘레(5400)에 그린다.
+                                    let para_y = para_top;
                                     let master_col_area = LayoutRect {
                                         x: body_area.x,
                                         y: paper_area.y,
