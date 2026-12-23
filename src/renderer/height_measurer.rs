@@ -6666,12 +6666,16 @@ let body_height=match nested_body_heights
         let mut edited_growth = Vec::new();
         if table.common.treat_as_char && !self.session_edited && table.has_edited_cell_lines() {
             edited_growth = storage.filled(row_count, 0.0f64)?;
+            let mut edited_rows = storage.filled(row_count, false)?;
             for cell in table.cells.iter().filter(|cell| cell.has_edited_lines()) {
                 let first = cell.row as usize;
                 for row in first..(first + cell.row_span as usize).min(row_count) {
-                    let declared = declared_row_height_px(table, row, self.dpi);
-                    edited_growth[row] = (row_heights[row] - declared).max(0.0);
+                    edited_rows[row] = true;
                 }
+            }
+            for row in (0..row_count).filter(|&row| edited_rows[row]) {
+                let declared = declared_row_height_px(table, row, self.dpi);
+                edited_growth[row] = (row_heights[row] - declared).max(0.0);
             }
         }
         for (height, growth) in row_heights.iter_mut().zip(&edited_growth) {

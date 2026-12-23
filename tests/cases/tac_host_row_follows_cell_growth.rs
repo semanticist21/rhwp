@@ -499,7 +499,7 @@ fn typing_into_a_reopened_hwpx_cell_changes_only_the_row_that_grows() {
             for cell in 0..cells {
                 let case = format!("{shape:?} {shortage} 칸 {cell}");
                 let mut table = InlineTable::new(shape, shortage);
-                let before = table.state();
+                let mut before = table.state();
                 let sum: f64 = before.0.iter().filter(|c| c.2 == 1).map(|c| c.3).sum();
                 if shape == Shape::Plain {
                     close(sum / 2.0, f64::from(12000 - shortage) / 75.0, &case);
@@ -555,6 +555,10 @@ fn typing_into_a_reopened_hwpx_cell_changes_only_the_row_that_grows() {
                     .doc
                     .delete_text_in_cell_by_path(0, 0, &path, 0, LINES)
                     .unwrap();
+                if shape == Shape::Nested {
+                    // 칸 안 표는 눌러 그리지 않는다. 자랐다 줄면 저장하는 표 높이만 그린 행의 합이 된다.
+                    before.2 = 12000;
+                }
                 table.assert_as(&before, &format!("{case} 줄을 합친 뒤"));
             }
         }
