@@ -102,3 +102,88 @@ fn combined_width_and_height_edit_still_updates_the_declared_width() {
     assert_eq!(table(&doc, paragraph).cells[0].width, cell_width + 900);
     assert_eq!(table(&doc, paragraph).cells[0].height, 3000);
 }
+
+/// 셀 높이를 정해도 저장 높이보다 내용으로 자란 다른 행을 그린 높이로 센다. 저장 셀 높이로 세면 표 높이가
+/// 그린 행보다 작아져 다음 조판이 마지막 행을 깎고, 이어서 정할 때마다 표 높이가 어긋난다.
+#[test]
+fn setting_a_cell_height_counts_other_rows_as_drawn() {
+    for merged_from in [None, Some(0), Some(1)] {
+        let (mut doc, paragraph, control) = created_table();
+        if let Some(row) = merged_from {
+            doc.merge_table_cells_native(0, paragraph, control, row, 1, row + 1, 1)
+                .unwrap();
+        }
+        let line = table(&doc, paragraph).common.height / 3;
+        let stored: Vec<u32> = table(&doc, paragraph)
+            .cells
+            .iter()
+            .map(|cell| cell.height)
+            .collect();
+        assert!(stored[0] < line, "새 표의 행은 저장 높이보다 크게 그린다");
+        for height in [3000, 5000, 2000] {
+            doc.set_cell_properties_native(
+                0,
+                paragraph,
+                control,
+                0,
+                &format!(r#"{{"height":{height}}}"#),
+            )
+            .unwrap();
+            let table = table(&doc, paragraph);
+            let total = i64::from(table.common.height);
+            let expected = i64::from(height + line * 2);
+            assert!(
+                (total - expected).abs() <= 30,
+                "merged {merged_from:?} height {height}: {total} != {expected}"
+            );
+            // 다른 셀의 저장 높이는 그대로다.
+            assert!(table
+                .cells
+                .iter()
+                .zip(&stored)
+                .skip(1)
+                .all(|(cell, height)| cell.height == *height));
+        }
+    }
+}
+
+/// 여러 셀의 높이를 한 번에 값으로 정하면 표 높이는 정한 행 높이의 합이다. 내용으로 자란 새 표의 행 높이가
+/// 여유분으로 남지 않고, 이미 키운 행을 다시 줄여도 옛 높이가 남지 않는다.
+#[test]
+fn resizing_cells_to_given_heights_sets_the_table_height() {
+    let (mut doc, paragraph, control) = created_table();
+    let line = table(&doc, paragraph).common.height / 3;
+    for rows in [
+        [1282_u32, 2564, 5000],
+        [4000, 1500, 3000],
+        [2000, 1500, 9000],
+    ] {
+        let updates: Vec<_> = (0..6)
+            .map(|cell| serde_json::json!({ "cellIdx": cell, "height": rows[cell / 2] }))
+            .collect();
+        doc.resize_table_cells(
+            0,
+            paragraph as u32,
+            control as u32,
+            &serde_json::to_string(&updates).unwrap(),
+        )
+        .unwrap();
+        let table = table(&doc, paragraph);
+        assert_eq!(table.common.height, rows.iter().sum::<u32>());
+        for (cell, value) in table.cells.iter().enumerate() {
+            assert_eq!(value.height, rows[cell / 2]);
+        }
+    }
+
+    // 정하지 않은 행은 그린 높이로 센다.
+    let (mut doc, paragraph, control) = created_table();
+    doc.resize_table_cells(
+        0,
+        paragraph as u32,
+        control as u32,
+        r#"[{"cellIdx":2,"height":6000},{"cellIdx":3,"height":6000}]"#,
+    )
+    .unwrap();
+    let total = i64::from(table(&doc, paragraph).common.height);
+    assert!((total - i64::from(6000 + line * 2)).abs() <= 30, "{total}");
+}

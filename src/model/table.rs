@@ -1911,25 +1911,23 @@ impl Table {
         );
     }
 
-    /// `cell_idx`의 높이를 값으로 정한 뒤의 표 높이. 그 셀의 행은 정한 높이로, 나머지 행은 내용으로 자란
+    /// `cells`의 높이를 값으로 정한 뒤의 표 높이. 그 셀들의 행은 정한 높이로, 나머지 행은 내용으로 자란
     /// 높이까지 센다. 자란 행을 저장 셀 높이로 세면 표 높이가 그린 행보다 작아져 다음 조판이 마지막 행을 깎는다.
     pub(crate) fn sync_ctrl_height_after_cell_edit(
         &mut self,
-        cell_idx: usize,
+        cells: &[usize],
         mut drawn_rows: Vec<HwpUnit>,
         surplus: HwpUnit,
     ) {
-        // 병합 셀의 높이는 걸친 행 가운데 마지막 행이 받는다(`row_height_sum`).
-        let cell = &self.cells[cell_idx];
-        let row = usize::from(cell.row) + usize::from(cell.row_span.max(1)) - 1;
-        // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
-        if self
-            .get_raw_row_heights()
-            .get(row)
-            .is_some_and(|&height| height > 0)
-        {
-            if let Some(drawn) = drawn_rows.get_mut(row) {
-                *drawn = 0;
+        let stored = self.get_raw_row_heights();
+        for cell in cells.iter().filter_map(|&idx| self.cells.get(idx)) {
+            // 병합 셀의 높이는 걸친 행 가운데 마지막 행이 받는다(`row_height_sum`).
+            let row = usize::from(cell.row) + usize::from(cell.row_span.max(1)) - 1;
+            // 높이를 정하지 않은 행(0)은 고친 행이어도 그린 높이로 센다.
+            if stored.get(row).is_some_and(|&height| height > 0) {
+                if let Some(drawn) = drawn_rows.get_mut(row) {
+                    *drawn = 0;
+                }
             }
         }
         self.sync_ctrl_height(self.occupied_row_sum(&drawn_rows).saturating_add(surplus));
