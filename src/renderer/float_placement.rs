@@ -94,7 +94,7 @@ mod stored_span_content_frame;
 pub(crate) use stored_span_content_frame::stored_continuous_span_prefixes_hu;
 mod picture_anchor;
 mod square_lane;
-pub(crate) use picture_anchor::stored_picture_anchor_delta;
+pub(crate) use picture_anchor::{caption_shape_line_delta, stored_picture_anchor_delta};
 pub(crate) use square_lane::{
     flanking_successor_host_advance_hu, square_successor_starts_beside_table,
     stored_empty_square_side_lane_offset_hu, stored_line_lane_probe,
