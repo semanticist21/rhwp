@@ -480,3 +480,109 @@ fn a_picture_bullet_brings_its_picture_to_another_document() {
         }
     }
 }
+
+fn bullet_picture(doc: &rhwp::model::document::Document, para_shape: u16) -> Vec<u8> {
+    let shape = &doc.doc_info.para_shapes[usize::from(para_shape)];
+    let bullet = &doc.doc_info.bullets[usize::from(shape.numbering_id) - 1];
+    let id = bullet.image_reference().expect("글머리표 그림");
+    doc.bin_data_content[usize::from(id) - 1]
+        .data
+        .load()
+        .to_vec()
+}
+
+/// 그림이 다른 글머리표 `others`개 뒤에 `mark` 글머리표를 만들어 첫 문단에 건 문서.
+fn picture_bullets(others: usize, mark: &[u8]) -> HwpDocument {
+    let mut doc = blank("글머리");
+    for n in 0..others {
+        let other = [b"\x89PNG\r\n\x1a\n".as_slice(), &(n as u32).to_le_bytes()].concat();
+        doc.create_bullet_native(r#"{"char":"●"}"#, Some((&other, "png")))
+            .unwrap();
+    }
+    let bullet = doc
+        .create_bullet_native(r#"{"char":"●"}"#, Some((mark, "png")))
+        .unwrap();
+    doc.apply_para_format_native(
+        0,
+        0,
+        &format!(r#"{{"headType":"Bullet","numberingId":{bullet},"paraLevel":0}}"#),
+    )
+    .unwrap();
+    doc.split_paragraph_native(0, 0, 3, None).unwrap();
+    doc
+}
+
+fn saved(doc: &HwpDocument) -> [HwpDocument; 2] {
+    [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ]
+    .map(|bytes| HwpDocument::from_bytes(&bytes).unwrap())
+}
+
+/// HWP 글머리표의 그림 번호는 두 바이트다. 아랫바이트만 읽으면 300번째 그림이 44번째 그림으로 바뀐다.
+#[test]
+fn a_picture_bullet_past_the_255th_picture_keeps_its_picture() {
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    let shape =
+        |doc: &HwpDocument, p: usize| doc.document().sections[0].paragraphs[p].para_shape_id;
+    let made = picture_bullets(299, MARK);
+    for mut from in saved(&made) {
+        assert_eq!(bullet_picture(from.document(), shape(&from, 0)), MARK);
+        from.copy_selection_native(0, 0, 0, 1, 0).unwrap();
+        let fragment = from.export_clipboard_native().unwrap();
+        let source = HwpDocument::from_bytes(&fragment).unwrap();
+        for others in [0, 298] {
+            for mut to in saved(&picture_bullets(others, b"\x89PNG\r\n\x1a\nown")) {
+                to.import_clipboard_native(source.document()).unwrap();
+                to.paste_internal_native(0, 1, 0).unwrap();
+                for back in saved(&to) {
+                    assert_eq!(back.document().sections[0].paragraphs[1].text, "글머리");
+                    assert_eq!(bullet_picture(back.document(), shape(&back, 1)), MARK);
+                }
+            }
+        }
+    }
+}
+
+/// HWPX 글머리표 그림에는 8×8 패턴 효과를 적을 값이 없다. 들이면 그 문서를 HWPX로 저장하지 못하므로 거절한다.
+#[test]
+fn a_picture_bullet_with_a_pattern_effect_is_refused() {
+    let mut from = picture_bullets(0, b"\x89PNG\r\n\x1a\nbullet");
+    from.document_mut().doc_info.bullets[0].image_data[2] = 3;
+    let mut to = blank("대상");
+    assert!(to.import_clipboard_native(from.document()).is_err());
+    assert!(to.document().doc_info.bullets.is_empty());
+    to.export_hwpx_native().unwrap();
+}
+
+/// 스타일 가져오기도 그림 글머리표의 그림을 함께 들인다. 번호만 옮기면 이 문서의 다른 그림을 가리킨다.
+#[test]
+fn an_imported_style_brings_its_bullet_picture() {
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    let mut made = picture_bullets(0, MARK);
+    let shape = made.document().sections[0].paragraphs[0].para_shape_id;
+    let id = made.create_style(r#"{"name":"그림 목록","englishName":"","type":0,"nextStyleId":0}"#);
+    let style = &mut made.document_mut().doc_info.styles[id as usize];
+    style.para_shape_id = shape;
+    style.raw_data = None;
+    made.document_mut().doc_info.raw_stream_dirty = true;
+    for (from_at, from) in saved(&made).iter().enumerate() {
+        for (to_at, mut to) in saved(&picture_bullets(1, b"\x89PNG\r\n\x1a\nown"))
+            .into_iter()
+            .enumerate()
+        {
+            to.import_styles_native(from.document(), &["그림 목록".into()], false)
+                .unwrap();
+            for (back_at, back) in saved(&to).iter().enumerate() {
+                let styles = &back.document().doc_info.styles;
+                let style = styles.iter().find(|s| s.local_name == "그림 목록").unwrap();
+                assert_eq!(
+                    bullet_picture(back.document(), style.para_shape_id),
+                    MARK,
+                    "{from_at} {to_at} {back_at}"
+                );
+            }
+        }
+    }
+}

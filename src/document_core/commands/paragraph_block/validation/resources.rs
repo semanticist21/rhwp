@@ -336,6 +336,14 @@ impl Scan<'_> {
                         self.add(Resource::Char(b.char_shape_id), path)?;
                     }
                     if let Some(id) = b.image_reference() {
+                        // HWPX 글머리표 그림에는 이 효과를 적을 값이 없다. 들이면 그 문서를 HWPX로 저장하지 못한다.
+                        if b.raw_para_head.is_none() && b.image_data[2] == 3 {
+                            return Err(reject(
+                                path,
+                                "unsupportedInput",
+                                "picture bullet uses the 8x8 pattern effect",
+                            ));
+                        }
                         self.add(Resource::Image(id), path)?;
                     }
                 }

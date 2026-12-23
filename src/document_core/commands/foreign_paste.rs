@@ -460,6 +460,18 @@ impl BinPool {
     }
 
     /// 외부 바이너리 참조를 현재 문서 번호로 옮긴다(없으면 그때 실어 들인다).
+    /// 그림 글머리표의 그림을 들인다. 원본 구간에서 그림 참조를 짚을 수 없으면 글머리표 문자로 둔다.
+    fn map_bullet(&mut self, foreign: &Document, bullet: &mut crate::model::style::Bullet) {
+        let Some(old) = bullet.image_reference() else {
+            return;
+        };
+        let id = self.map_id(foreign, old);
+        if !bullet.set_image_reference(id) {
+            bullet.image_bullet = 0;
+            bullet.raw_para_head = None;
+        }
+    }
+
     fn map_id(&mut self, foreign: &Document, old: u16) -> u16 {
         if old == 0 {
             return 0;
@@ -489,15 +501,17 @@ impl BinPool {
                 ..Default::default()
             });
         record.raw_data = None;
+        record.fill_hwp_attributes();
         record.storage_id = self.next_storage_id;
         self.next_storage_id = self.next_storage_id.saturating_add(1);
 
-        self.list.push(record);
+        // 저장은 이 번호로 레코드를 찾는다. 순번을 적으면 번호에 구멍이 있는 문서에서 그림이 비어 저장된다.
         self.content.push(BinDataContent {
-            id: new_id,
+            id: record.storage_id,
             data: src.data.clone(),
             extension: src.extension.clone(),
         });
+        self.list.push(record);
         self.imported = true;
         self.map.insert(old, new_id);
         new_id
@@ -618,6 +632,7 @@ fn merge_foreign_doc_info(
             let mut candidate = bullet.clone();
             candidate.raw_data = None;
             candidate.char_shape_id = map.char_shape(candidate.char_shape_id);
+            pool.map_bullet(foreign, &mut candidate);
             let idx = find_or_push(dst, &mut index, candidate);
             map.bullets.push(u16::try_from(idx).unwrap_or(0));
         }
@@ -1236,6 +1251,7 @@ impl StyleShapeImport<'_> {
             let mut candidate = bullet.clone();
             candidate.raw_data = None;
             candidate.char_shape_id = self.char_shape(candidate.char_shape_id);
+            self.pool.map_bullet(self.foreign, &mut candidate);
             let idx = find_or_push_once(&mut self.current.doc_info.bullets, candidate);
             self.current.doc_info.bullet_count = self.current.doc_info.bullets.len() as u32;
             let id = u16::try_from(idx + 1).unwrap_or(0);

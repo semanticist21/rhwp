@@ -943,34 +943,20 @@ fn write_serialize_bullet<W: std::io::Write>(
         bullet.image_bullet
     })?;
 
-    // 이미지 글머리 데이터 (4바이트)
+    // 이미지 글머리 데이터 (5바이트, 끝 두 바이트가 그림 번호)
     let mut image_data = bullet.image_data;
     if let Some(id) = hwpx_image {
-        image_data[3] = u8::try_from(id).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "그림 글머리표 BinData 순번이 HWP 범위를 초과합니다",
-            )
-        })?;
+        image_data[3..].copy_from_slice(&id.to_le_bytes());
     }
-    for &byte in &image_data {
+    // 그림 번호의 윗바이트와 체크 글머리표 문자가 모두 없으면 예전처럼 24바이트로 쓴다.
+    let long = image_data[4] != 0
+        || bullet.check_bullet_char != '\0'
+        || bullet.raw_data.as_ref().is_some_and(|raw| raw.len() >= 25);
+    for &byte in &image_data[..if long { 5 } else { 4 }] {
         w.write_u8(byte)?;
     }
 
     // 체크 글머리표 문자 (WCHAR)
-    if bullet.check_bullet_char != '\0'
-        || bullet.raw_data.as_ref().is_some_and(|raw| raw.len() >= 25)
-    {
-        w.write_u8(
-            bullet
-                .raw_data
-                .as_ref()
-                .filter(|raw| raw.len() >= 25)
-                .and_then(|raw| raw.get(22))
-                .copied()
-                .unwrap_or(0),
-        )?;
-    }
     w.write_u16(char_to_wchar(bullet.check_bullet_char))?;
 
     Ok(())
