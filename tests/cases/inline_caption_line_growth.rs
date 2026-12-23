@@ -173,6 +173,19 @@ fn inline_object_line_follows_its_caption_lines() {
         );
         // 저장한 뒤 다시 열어도 같다.
         let reopened = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+        // 개체 앞뒤의 캐럿은 "앞" 글자와 같은 밑선에 선다. 줄이 캡션만큼 자라 밑선이 개체 아래로 내려가도 같다.
+        // 표는 제 문단에 혼자 놓인다.
+        let around = if kind == "table" { 0..0 } else { 0..3 };
+        let carets: Vec<i64> = around
+            .map(|offset| {
+                let rect = parse(doc.get_cursor_rect_native(0, para, offset).unwrap());
+                rect["y"].as_f64().unwrap().round() as i64
+            })
+            .collect();
+        assert!(
+            carets.iter().all(|y| *y == carets[0]),
+            "{kind} 캐럿 {carets:?}"
+        );
         // 고친 화면도 다시 연 화면과 같은 자리에 개체·캡션·뒤 문단을 그린다.
         assert_eq!(drawn(&doc), drawn(&reopened), "{kind} 화면");
         let (height, baseline, advance, lines, _) = state(&reopened, para, control);

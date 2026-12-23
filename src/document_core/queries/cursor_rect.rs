@@ -964,6 +964,27 @@ impl DocumentCore {
             let ctrl_positions = find_logical_control_positions(para);
             let raw_ctrl_positions = para.control_text_positions();
             let mut inline_controls = Vec::new();
+            // 이 문단의 본문 줄 (위끝, 높이, 밑선).
+            fn collect_body_lines(
+                node: &RenderNode,
+                sec: usize,
+                para_idx: usize,
+                lines: &mut Vec<(f64, f64, f64)>,
+            ) {
+                if let RenderNodeType::TextLine(line) = &node.node_type {
+                    if line.section_index == Some(sec)
+                        && line.para_index == Some(para_idx)
+                        && line.caption_owner.is_none()
+                    {
+                        lines.push((node.bbox.y, line.line_height, line.baseline));
+                    }
+                }
+                for child in &node.children {
+                    collect_body_lines(child, sec, para_idx, lines);
+                }
+            }
+            let mut body_lines = Vec::new();
+            collect_body_lines(&tree.root, sec, para_idx, &mut body_lines);
 
             for (ci, ctrl) in para.controls.iter().enumerate() {
                 if !is_inline_cursor_control(ctrl) {
@@ -985,16 +1006,28 @@ impl DocumentCore {
                     .next_back()
                     .map(|(_, hit)| (hit.y, hit.height))
                     .or_else(|| stops.values().next().map(|hit| (hit.y, hit.height)));
+                // 캡션까지 품어 개체보다 높아진 줄에서는 글의 밑선이 개체 아래로 내려간다.
+                // 그 줄 안의 글은 같은 줄로 보고, 글이 없으면 줄의 밑선에 선다.
+                let host_line = body_lines.iter().copied().find(|&(line_y, line_h, _)| {
+                    let center = y + h / 2.0;
+                    line_h > h + 0.5 && center >= line_y && center <= line_y + line_h
+                });
                 let line_metrics = nearby_text_metrics
                     .filter(|(text_y, text_h)| {
                         let text_mid = *text_y + *text_h / 2.0;
-                        text_mid >= y && text_mid <= y + h
+                        let (top, bottom) = host_line
+                            .map_or((y, y + h), |(line_y, line_h, _)| (line_y, line_y + line_h));
+                        text_mid >= top && text_mid <= bottom
                     })
                     .unwrap_or_else(|| {
                         let fallback_h = 12.0;
-                        let baseline = h * 0.85;
                         let ascent = fallback_h * 0.8;
-                        (y + (baseline - ascent).max(0.0), fallback_h)
+                        match host_line {
+                            Some((line_y, _, baseline)) => {
+                                (line_y + (baseline - ascent).max(0.0), fallback_h)
+                            }
+                            None => (y + (h * 0.85 - ascent).max(0.0), fallback_h),
+                        }
                     });
 
                 stops.insert(
