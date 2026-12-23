@@ -105,6 +105,8 @@ fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
                 info.contains("\"exists\":true") && info.contains(before),
                 "{name}: {info}"
             );
+            // 부호가 든 칸·글상자까지의 경로를 알린다. 본문 직속 부호는 빈 경로다.
+            assert!(!info.contains("\"hostPath\":[]"), "{name}: {info}");
             doc.insert_text_in_header_footer_native(0, is_header, 0, 0, 0, "새글")
                 .unwrap();
             doc.delete_text_in_header_footer_native(0, is_header, 0, 0, 1, 1)
@@ -157,6 +159,9 @@ fn a_header_or_footer_hosted_in_a_cell_or_text_box_is_edited_in_place() {
                 "{name}"
             );
         }
+        // 그 쪽에 그리지 않을 때의 편집 화면도 칸·글상자 안 부호를 찾는다.
+        doc.build_header_footer_edit_preview_tree(0, 0, false, 0)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
         doc.delete_header_footer_native(0, true, 0).unwrap();
         assert_eq!(
             texts(&doc),

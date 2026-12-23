@@ -9966,20 +9966,14 @@ impl DocumentCore {
         apply_to: u8,
     ) -> Result<HeaderFooterRef, HwpError> {
         let apply = header_footer_apply_from_u8(apply_to);
-        let (para_index, control_index) = self
-            .find_header_footer_control(section_idx, is_header, apply)
+        // 표 칸·글상자 문단에 든 부호도 편집 대상이다.
+        self.find_header_footer_ref(section_idx, is_header, apply)
             .ok_or_else(|| {
                 HwpError::RenderError(format!(
                     "머리말/꼬리말 편집 target을 찾을 수 없습니다: sec={}, is_header={}, apply_to={}",
                     section_idx, is_header, apply_to
                 ))
-            })?;
-        Ok(HeaderFooterRef {
-            para_index,
-            control_index,
-            source_section_index: section_idx,
-            table_path: Vec::new(),
-        })
+            })
     }
 
     /// 구역 첫 페이지에 요청한 HF 정의를 임시로 투영한 렌더 트리.

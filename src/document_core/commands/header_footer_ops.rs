@@ -102,9 +102,21 @@ impl DocumentCore {
                 .join("\n");
             let kind = if is_header { "header" } else { "footer" };
             let label = apply_label(at);
+            // 본문 문단에서 부호를 가진 칸·글상자 문단까지의 [컨트롤, 칸, 칸 문단] 마디. 본문 직속이면 비어 있다.
+            let host_path = target
+                .table_path
+                .iter()
+                .map(|step| {
+                    format!(
+                        "[{},{},{}]",
+                        step.table_control_index, step.cell_index, step.cell_para_index
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             Ok(format!(
-                "{{\"ok\":true,\"exists\":true,\"kind\":\"{}\",\"applyTo\":{},\"label\":\"{}\",\"paraIndex\":{},\"controlIndex\":{},\"paraCount\":{},\"text\":\"{}\"}}",
-                kind, header_footer_apply_to_u8(at), label, pi, ci, paragraphs.len(),
+                "{{\"ok\":true,\"exists\":true,\"kind\":\"{}\",\"applyTo\":{},\"label\":\"{}\",\"paraIndex\":{},\"controlIndex\":{},\"hostPath\":[{}],\"paraCount\":{},\"text\":\"{}\"}}",
+                kind, header_footer_apply_to_u8(at), label, pi, ci, host_path, paragraphs.len(),
                 super::super::helpers::json_escape(&text)
             ))
         } else {
