@@ -327,6 +327,27 @@ fn stream_span(
     Some((from, to))
 }
 
+/// 글자 `[start, end)`와 함께 고른 앞뒤 개체 가운데 필드 표지가 사이에 있어 [`stream_span`]에 들지 못한 것이 있는가.
+fn objects_apart(p: &Paragraph, start: usize, end: usize, sides: [Option<bool>; 2]) -> [bool; 2] {
+    let Some((from, to)) = stream_span(p, start, end, sides) else {
+        return [false; 2];
+    };
+    let before = start
+        .checked_sub(1)
+        .map_or(0, |index| p.char_offsets[index]);
+    let after = p.char_offsets.get(end).copied().unwrap_or(u32::MAX);
+    let mut apart = [false; 2];
+    let slots = crate::serializer::body_text::control_stream_slots(p);
+    for (slot, _) in (slots.into_iter().zip(&p.controls))
+        .filter(|(_, control)| control.is_logical_inline())
+        .filter_map(|(slot, _)| slot)
+    {
+        apart[0] |= sides[0] == Some(false) && before <= slot && slot < from;
+        apart[1] |= sides[1] == Some(true) && to <= slot && slot < after;
+    }
+    apart
+}
+
 /// 보이는 글을 덮은 채 열려 있는 삭제 범위가 있는가. 삭제한 글은 숨은 조각에 있어 보이는 글을 덮지 않는다.
 fn open_deletion(items: &[TrackedAt]) -> bool {
     let mut open = Vec::new();
@@ -557,10 +578,11 @@ impl DocumentCore {
         }
         // 자기 삽입과 다른 글을 함께 덮으면 자기 삽입의 경계에서, 이미 지운 글을 덮으면 그 자리에서 나누어 뒤부터
         // 지운다. 자기 삽입은 그 기록에서 덜어 내고, 이미 지운 글은 제 기록에 두고, 나머지는 삭제로 기록한다.
-        if typing && at < until {
+        // 고른 글 끝의 개체가 필드 표지 너머에 있으면 그 개체만 따로 지운다.
+        if at < until {
             let mut edges = vec![start];
             let (from, to) = stream_span(&p, start, end, sides).ok_or_else(unsupported)?;
-            if let Some(tracking) = &p.tracking {
+            if let Some(tracking) = p.tracking.as_ref().filter(|_| typing) {
                 for marker in tracking.items.iter().filter(|m| {
                     m.pos > from
                         && m.pos < to
@@ -590,27 +612,28 @@ impl DocumentCore {
                     }
                 }
             }
-            if edges.len() > 1 {
-                edges.push(end);
+            edges.push(end);
+            let apart = objects_apart(&p, start, end, sides);
+            let mut pieces: Vec<_> = (edges.windows(2))
+                // 자기 삽입 표지 앞에 붙은 개체는 앞 조각의 글과 함께 지운다.
+                .map(|pair| (pair[0], pair[1], [None, Some(true)]))
+                .collect();
+            let last = pieces.len() - 1;
+            pieces[0].2[0] = if apart[0] { Some(true) } else { sides[0] };
+            pieces[last].2[1] = if apart[1] { Some(false) } else { sides[1] };
+            let object = [Some(false), Some(true)];
+            if apart[0] {
+                pieces.insert(0, (start, start, object));
+            }
+            if apart[1] {
+                pieces.push((end, end, object));
+            }
+            if pieces.len() > 1 {
                 let original = self.document.clone();
-                let last = edges.len() - 2;
                 let edited = (|| {
-                    for (index, pair) in edges.windows(2).enumerate().rev() {
+                    for &(from, to, sides) in pieces.iter().rev() {
                         self.record_text_edit_at(
-                            section,
-                            para,
-                            path,
-                            pair[0],
-                            pair[1],
-                            "",
-                            author,
-                            date,
-                            true,
-                            // 자기 삽입 표지 앞에 붙은 개체는 앞 조각의 글과 함께 지운다.
-                            [
-                                sides[0].filter(|_| index == 0),
-                                if index == last { sides[1] } else { Some(true) },
-                            ],
+                            section, para, path, from, to, "", author, date, typing, sides,
                         )?;
                     }
                     if !new_text.is_empty() {
@@ -623,7 +646,7 @@ impl DocumentCore {
                             new_text,
                             author,
                             date,
-                            true,
+                            typing,
                             [sides[0]; 2],
                         )?;
                     }

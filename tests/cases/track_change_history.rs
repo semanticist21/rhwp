@@ -940,3 +940,59 @@ fn rejecting_a_reopened_deletion_puts_the_value_back_into_its_field() {
     }
     assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// 고른 글 끝의 각주는 메모가 거기서 시작하거나 끝나도 함께 지워진다. 거절하면 메모와 각주가 모두 돌아온다.
+#[test]
+fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
+    for (memo, at, from, to, sides, left) in [
+        ((3, 5), 3, 1, 3, [Some(false), Some(true)], "가라마바"),
+        ((3, 5), 5, 5, 6, [Some(false), Some(true)], "가나다라마"),
+        ((1, 3), 3, 3, 5, [Some(false), Some(true)], "가나다바"),
+        ((1, 3), 1, 0, 1, [Some(false), Some(true)], "나다라마바"),
+    ] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다라마바").unwrap();
+        core.insert_memo_at(0, 0, memo.0, memo.1, "저자", "메모")
+            .unwrap();
+        core.insert_footnote_native(0, 0, at).unwrap();
+        let date = "2026-12-24T06:15:00Z";
+        core.record_text_edit_at(0, 0, &[], from, to, "", "박", date, true, sides)
+            .unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            let count = |core: &DocumentCore, what: &str| {
+                (core.document().sections[0].paragraphs[0].controls.iter())
+                    .filter(|control| format!("{control:?}").starts_with(what))
+                    .count()
+            };
+            let case = format!("{memo:?} {at} {from}..{to}");
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                left,
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (0, 1),
+                "{case}"
+            );
+            while track_change::change_records(&core.document().doc_info).count() > 0 {
+                core.decide_text_change(1, false).unwrap();
+            }
+            assert_eq!(
+                core.document().sections[0].paragraphs[0].text,
+                "가나다라마바",
+                "{case}"
+            );
+            assert_eq!(
+                (count(&core, "Footnote"), count(&core, "Field")),
+                (1, 1),
+                "{case}"
+            );
+        }
+    }
+}
