@@ -1370,7 +1370,10 @@ impl DocumentCore {
         };
         let mut masters = Vec::new();
         found += remove_change(&mut doc, id, decision.as_ref(), &mut masters)?;
-        if found == 0 || (single && found != 1) {
+        // 기록을 끄고 지워 원문까지 버린 변경은 바꿀 글이 없다. 적용하거나 삽입을 거절하면 기록만 지운다. 되살릴
+        // 글이 없는 삭제는 거절하지 않는다.
+        let gone = text && !single && (accept || kind == tc::INSERT) && !before.contains(&id);
+        if (found == 0 && !gone) || (single && found != 1) {
             return Err(unsupported());
         }
         // 지운 글에만 걸려 있던 다른 변경은 더 검토할 내용이 없으므로 기록도 없앤다.

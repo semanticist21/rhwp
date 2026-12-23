@@ -309,6 +309,25 @@ fn a_file_that_already_lost_the_deleted_text_still_opens() {
     }
 }
 
+/// 기록을 끄고 지운 원문까지 골라 지우면 기록만 남는다. 적용하면 글은 그대로이고 기록이 없어진다.
+#[test]
+fn a_change_whose_text_was_deleted_without_tracking_can_be_accepted() {
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.core.delete_range_native(0, 0, 0, 2, 1, None).unwrap();
+    for (format, mut opened) in reopened(&host.core)
+        .into_iter()
+        .chain([("열린 문서", host.core)])
+    {
+        assert_eq!(lines(&opened, Area::Body), [""], "{format}");
+        assert!(opened.has_hidden_review_text(), "{format}");
+        assert!(opened.decide_text_change(1, false).is_err(), "{format}");
+        decide_all(&mut opened, true, format);
+        assert!(!opened.has_hidden_review_text(), "{format}");
+        assert_eq!(lines(&opened, Area::Body), [""], "{format}");
+    }
+}
+
 /// 지운 문단 끝과 숨은 원문이 같은 자리에 있을 때, 그 앞에 글을 넣거나 줄을 나누면 둘 다 뒤로 간다.
 #[test]
 fn deleted_paragraph_text_stays_behind_its_deleted_paragraph_end() {
