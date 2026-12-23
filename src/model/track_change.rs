@@ -378,6 +378,18 @@ impl ParagraphTracking {
         self.shift_after(at, len, true);
     }
 
+    /// 글보다 앞에 서는 구역·단 정의가 `at`에 들어왔다. 그 자리의 이력은 모두 정의 뒤에 둔다.
+    /// 앞에 남은 영역은 정의를 감싸 검토할 때 나누지 못한다.
+    pub(crate) fn insert_leading(&mut self, at: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        for t in self.items.iter_mut().filter(|t| t.pos >= at) {
+            t.pos += len;
+        }
+        self.insert_saved_lines(at, len);
+    }
+
     /// 한 글자가 길어지면 그 글 앞의 문단 끝과 숨은 원문은 그대로 두고 뒤 표지를 모두 민다.
     pub(crate) fn expand_character(&mut self, at: u32) {
         self.shift_after(at, 1, false);

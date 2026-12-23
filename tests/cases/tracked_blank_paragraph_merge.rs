@@ -2,7 +2,8 @@
 //! 저장한 파일에 원문이 남아 거절하면 돌아와야 한다.
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::page::ColumnDef;
+use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
 use rhwp::model::track_change::{self as tc, TrackedItem};
 
 const AUTHOR: &str = "검토자";
@@ -578,4 +579,67 @@ fn an_imported_section_does_not_replace_a_section_with_deleted_text() {
     decide_all(&mut core, false, "거절");
     let text = all_text(&core.document().sections[1].paragraphs);
     assert_eq!(text, "성명");
+}
+
+/// 줄 맨 앞에서 바꾼 글은 그 줄 앞에 다단 설정이나 구역을 나눠도, 다단 설정을 지워도 그 글에 남는다.
+#[test]
+fn a_change_at_the_start_of_a_line_stays_behind_a_new_column_or_section_definition() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Front {
+        Columns,
+        ColumnsAndBack,
+        Section,
+    }
+    let body = |core: &DocumentCore| -> Vec<String> {
+        core.document()
+            .sections
+            .iter()
+            .flat_map(|section| &section.paragraphs)
+            .map(|p| p.text.trim().to_string())
+            .collect()
+    };
+    for front in [Front::Columns, Front::ColumnsAndBack, Front::Section] {
+        // (고른 글자 수, 바꾼 글, 거절한 글, 적용한 글)
+        for (count, typed, accepted) in [(0, "새", "새성명"), (1, "새", "새명"), (2, "", "")]
+        {
+            let mut host = Host::new(Area::Body);
+            host.core
+                .record_text_edit(0, 1, &[], 0, count, typed, AUTHOR, DATE, true)
+                .unwrap();
+            if front == Front::Section {
+                host.core.split_section_native(0, 1, 0).unwrap();
+            } else {
+                let para = &mut host.core.document_mut().sections[0].paragraphs[1];
+                let width = para.char_count;
+                para.insert_leading_column_definition(ColumnDef {
+                    column_count: 2,
+                    same_width: true,
+                    ..Default::default()
+                });
+                assert!(matches!(para.controls[0], Control::ColumnDef(_)));
+                assert_eq!(para.char_count, width + 8);
+                para.column_type = ColumnBreakType::MultiColumn;
+                para.raw_break_type = 0x02;
+                if front == Front::ColumnsAndBack {
+                    assert_eq!(para.remove_leading_column_definitions(), 1);
+                    assert_eq!(para.remove_leading_column_definitions(), 0);
+                    assert_eq!(para.char_count, width);
+                    assert!(para.controls.is_empty());
+                    para.column_type = ColumnBreakType::None;
+                    para.raw_break_type = 0;
+                }
+            }
+            for (accept, middle) in [(false, "성명"), (true, accepted)] {
+                for (format, mut opened) in reopened(&host.core) {
+                    let case = format!("{front:?} {count}{typed} {format} 적용={accept}");
+                    decide_all(&mut opened, accept, &case);
+                    assert_eq!(body(&opened), ["앞", middle, "끝"], "{case}");
+                }
+            }
+            let case = format!("{front:?} {count}{typed}");
+            decide_all(&mut host.core, false, &case);
+            assert_eq!(body(&host.core), ["앞", "성명", "끝"], "{case}");
+            host.core.check_position_marks_native().unwrap();
+        }
+    }
 }
