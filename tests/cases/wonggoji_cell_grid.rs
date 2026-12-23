@@ -380,6 +380,11 @@ fn page_rows(core: &DocumentCore, page: u32) -> Vec<(i64, String)> {
 
 /// 그림·도형이 있는 원고지의 줄은 막힌 칸을 비우고 격자 줄에 남는다. 쪽보다 긴 문단도 같다.
 /// 기대값은 한/글 12.30이 같은 문서를 인쇄한 PDF에서 읽은 `쪽 줄 칸 소속`이다.
+///
+/// `line-ends-*`는 줄 끝에 걸린 라틴 낱말이다(200자는 칸 폭 2863, 400자는 2466HWPUNIT). 칸이 찬 자리에서
+/// 끊고, 남는 꼬리가 세 글자 이하면 줄 끝 너머에 매달며, 넘친 글자는 다음 칸 왼쪽부터 본래 폭으로 잇는다.
+/// 이 둘의 기대값은 우리 결과를 한/글 12.30 인쇄 PDF(2026-12-23)와 줄마다 글과 낱말 왼쪽 자리(1.5px 안)로
+/// 맞춰 본 뒤 적었다.
 #[test]
 fn manuscript_rows_beside_objects_use_the_cells_hancom_uses() {
     let mut failures = Vec::new();
@@ -395,6 +400,14 @@ fn manuscript_rows_beside_objects_use_the_cells_hancom_uses() {
         (
             "beside-breaks",
             include_str!("../fixtures/wonggoji/beside-breaks.txt"),
+        ),
+        (
+            "line-ends-200",
+            include_str!("../fixtures/wonggoji/line-ends-200.txt"),
+        ),
+        (
+            "line-ends-400",
+            include_str!("../fixtures/wonggoji/line-ends-400.txt"),
         ),
     ] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -419,4 +432,129 @@ fn manuscript_rows_beside_objects_use_the_cells_hancom_uses() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// 칸 폭이 홀수 HWPUNIT(200자 2863)이면 반각 짝 바로 뒤의 낱자는 칸을 다 쓴 뒤에도 한 칸을 받아 가운데에 서고,
+/// 짝수(400자 2466)면 그 칸 왼쪽에서 본래 폭으로 잇는다. 한/글 12.30 인쇄(2026-12-23)에서 `…ab|cd|e`의 e는
+/// 200자에서 칸 왼쪽 +12px, 400자에서 +0px에 있다(칸 폭만 2466·2551·2700·2800으로 바꾼 문서도 홀짝대로다).
+#[test]
+fn letter_after_a_pair_takes_a_cell_only_on_odd_cell_widths() {
+    for (name, takes_cell) in [("line-ends-200", true), ("line-ends-400", false)] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/wonggoji/{name}.hwpx"));
+        let core = DocumentCore::from_bytes(&std::fs::read(path).expect(name)).expect("열기");
+        let sd = &core.document().sections[0].section_def;
+        let left = f64::from(sd.page_def.margin_left) / 75.0;
+        let cell = f64::from(sd.char_grid) / 75.0;
+        let svg = core.render_page_svg_native(0).expect("1쪽 SVG");
+        // 1쪽의 소문자 e는 한 칸 들인 줄 `…ab|cd|e`의 것 하나다(스물둘째 칸).
+        let (_, x, _, _) = glyph_runs(&svg)
+            .into_iter()
+            .find(|glyph| glyph.0 == 'e')
+            .expect("e");
+        let offset = (x - left) / cell - 21.0;
+        assert!((-0.01..0.5).contains(&offset), "{name}: {offset}");
+        assert_eq!(offset > 0.2, takes_cell, "{name}: {offset}");
+    }
+}
+
+/// 각주·미주 번호는 본문에서도 주석 글 앞에서도 칸 왼쪽에 붙는다. 한/글 12.30 인쇄(2026-12-23)에서 본문의
+/// `1)`은 칸 왼쪽 +0px(전에는 칸 가운데로 +8px), 각주 글 앞의 `10)`과 미주 글 앞의 `1)`도 첫 칸 왼쪽이다.
+#[test]
+fn note_numbers_sit_at_the_left_of_their_cell() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wonggoji/notes.hwpx");
+    let core = DocumentCore::from_bytes(&std::fs::read(path).expect("notes")).expect("열기");
+    let sd = &core.document().sections[0].section_def;
+    let left = f64::from(sd.page_def.margin_left) / 75.0;
+    let cell = f64::from(sd.char_grid) / 75.0;
+    let mut numbers = 0;
+    for page in 0..core.page_count() {
+        let svg = core.render_page_svg_native(page).expect("쪽 SVG");
+        let mut rows = std::collections::BTreeMap::<i64, Vec<(f64, char)>>::new();
+        for (ch, x, y, _) in glyph_runs(&svg) {
+            rows.entry(y.round() as i64).or_default().push((x, ch));
+        }
+        for glyphs in rows.values_mut() {
+            glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // 번호는 `)`로 끝나는 숫자 묶음이다. 그 첫 숫자가 칸 왼쪽에 있다.
+            for close in (0..glyphs.len()).filter(|&i| glyphs[i].1 == ')') {
+                let first = (0..close)
+                    .rev()
+                    .take_while(|&i| glyphs[i].1.is_ascii_digit())
+                    .last()
+                    .expect("번호 숫자");
+                let cells = (glyphs[first].0 - left) / cell;
+                assert!(
+                    (cells - cells.round()).abs() < 0.02,
+                    "{}쪽 번호 자리 {cells}",
+                    page + 1
+                );
+                numbers += 1;
+            }
+        }
+    }
+    // 본문 번호 12개(각주 11, 미주 1)와 주석 글 앞 번호 12개
+    assert_eq!(numbers, 24);
+}
+
+/// 저장본의 원고지 줄은 한/글이 적는 대로 줄 간격이 0이다. 한/글 12.30은 줄 높이+줄 간격을 줄 격자 한 칸의
+/// 가운데에 놓으므로, 격자 나머지(2048HU)를 줄 간격에 적으면 글자를 칸 위로 1024HU 올려 그린다
+/// (2026-12-23, 줄 간격만 다른 두 HWPX의 한/글 인쇄 PDF에서 글자 위끝 82.536pt와 72.336pt).
+#[test]
+fn saved_manuscript_lines_keep_hancom_line_spacing() {
+    let mut core = fixture();
+    let stored: Vec<i32> = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .flat_map(|para| para.line_segs.iter().map(|line| line.line_spacing))
+        .collect();
+    assert!(
+        stored.iter().all(|spacing| *spacing == 0),
+        "한/글 저장 줄 간격 {stored:?}"
+    );
+    // 한 문단을 고치면 구역의 원고지 줄이 모두 격자 나머지를 줄 간격에 담는다.
+    core.insert_text_native(0, 0, 0, "가").unwrap();
+    let fitted = &core.document().sections[0].paragraphs[1].line_segs;
+    assert!(
+        fitted.iter().all(|line| line.line_spacing == 3968 - 1920),
+        "고친 뒤 모델의 줄 간격"
+    );
+    let before = cell_lines(&core);
+
+    let hwp = DocumentCore::from_bytes(&core.export_hwp_native().expect("HWP")).unwrap();
+    for (index, para) in hwp.document().sections[0].paragraphs.iter().enumerate() {
+        assert!(!para.line_segs.is_empty(), "HWP {index}문단의 저장 줄");
+        for line in &para.line_segs {
+            assert_eq!(
+                (line.line_height, line.line_spacing),
+                (1920, 0),
+                "HWP {index}문단"
+            );
+        }
+    }
+    assert_eq!(cell_lines(&hwp), before, "HWP로 다시 연 칸 배치");
+
+    // HWPX는 고치지 않은 문단의 저장 줄을 그대로 적는다(고친 문단은 줄을 적지 않는다).
+    let hwpx = core.export_hwpx_native().expect("HWPX");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&hwpx)).expect("HWPX ZIP");
+    let mut xml = String::new();
+    std::io::Read::read_to_string(
+        &mut archive.by_name("Contents/section0.xml").expect("구역"),
+        &mut xml,
+    )
+    .unwrap();
+    let spacings: Vec<&str> = xml
+        .split("<hp:lineseg ")
+        .skip(1)
+        .filter(|line| line.contains("vertsize=\"1920\""))
+        .filter_map(|line| line.split("spacing=\"").nth(1)?.split('"').next())
+        .collect();
+    assert!(!spacings.is_empty(), "HWPX 본문의 저장 줄");
+    assert!(
+        spacings.iter().all(|spacing| *spacing == "0"),
+        "HWPX 줄 간격 {spacings:?}"
+    );
+    let reopened = DocumentCore::from_bytes(&hwpx).unwrap();
+    assert_eq!(cell_lines(&reopened), before, "HWPX로 다시 연 칸 배치");
 }

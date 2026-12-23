@@ -53,7 +53,8 @@ pub(crate) struct LinePlacement {
 
 /// 한 줄을 칸에 놓는다. `advances[i]`는 i번째 글자의 전진폭, `digit_advances[i]`는 그 글자 글꼴의
 /// 숫자 폭(홀로 선 `.`·`,` 자리), `cols`는 줄의 칸 수, `cell`은 칸 폭이다. 단위는 셋이 같으면 된다.
-/// 줄 끝 다음 한 칸(`cols`)까지는 매단 글자를 칸에 놓는다.
+/// 줄이 비운 `first_cell`칸 뒤로 `cols`칸까지 칸에 놓고, 그 너머 글자는 다음 칸 왼쪽부터 본래 폭으로 잇는다.
+/// `odd_cell`은 칸 폭이 홀수 HWPUNIT이라는 뜻이다.
 pub(crate) fn place_line(
     chars: &[char],
     advances: &[f64],
@@ -61,6 +62,7 @@ pub(crate) fn place_line(
     first_cell: usize,
     cols: usize,
     cell: f64,
+    odd_cell: bool,
 ) -> LinePlacement {
     let mut placement = LinePlacement {
         cell: vec![0; chars.len()],
@@ -69,10 +71,21 @@ pub(crate) fn place_line(
     };
     let advance = |i: usize| advances.get(i).copied().unwrap_or(0.0);
     let mut i = 0;
+    // 한/글 12.30은 첫 줄을 한 칸 들이면 스물한째 칸까지, 두 칸 들이면 스물두째 칸까지 칸에 놓는다.
+    let limit = cols + first_cell;
+    // 바로 앞 칸이 반각 짝이었는가.
+    let mut after_pair = false;
     while i < chars.len() {
         let k = placement.cells;
-        if k > cols {
-            // 줄 끝 매단 칸 뒤로 넘친 글자는 칸 없이 본래 폭으로 잇는다(한/글 `E|FG`).
+        let pair = pairs_in_cell(chars[i])
+            && chars.get(i + 1).copied().is_some_and(pairs_in_cell)
+            && advance(i) + advance(i + 1) <= cell + 0.01;
+        // 한/글 12.30은 칸 폭이 홀수 HWPUNIT이면 반각 짝 바로 뒤의 낱자 하나에 칸을 다 쓴 뒤에도 칸을 준다
+        // (`10|0%`의 0, `ab|C`의 C). 칸 폭이 짝수면 주지 않는다. 2026-12-23에 칸 폭만 바꾼 문서를 인쇄해
+        // 2551·2863에서는 주고 2466·2700·2800에서는 주지 않음을 봤다. 반 칸을 내림해 세는 것으로 보인다.
+        let extra = k == limit && odd_cell && after_pair && !pair && chars[i] != OBJECT_MARK;
+        if k >= limit && !extra {
+            // 칸을 넘친 글자는 칸 없이 본래 폭으로 잇는다(한/글 `E|FG`).
             let mut x = 0.0;
             for j in i..chars.len() {
                 placement.cell[j] = k;
@@ -82,16 +95,14 @@ pub(crate) fn place_line(
             placement.cells = k + 1;
             break;
         }
+        after_pair = pair;
         if chars[i] == OBJECT_MARK {
             placement.cell[i] = k;
             placement.cells = k + cells_for(advance(i), cell);
             i += 1;
             continue;
         }
-        if pairs_in_cell(chars[i])
-            && chars.get(i + 1).copied().is_some_and(pairs_in_cell)
-            && advance(i) + advance(i + 1) <= cell + 0.01
-        {
+        if pair {
             let start = (cell - advance(i) - advance(i + 1)) / 2.0;
             placement.cell[i] = k;
             placement.cell[i + 1] = k;
@@ -100,7 +111,10 @@ pub(crate) fn place_line(
             i += 2;
         } else {
             placement.cell[i] = k;
-            placement.offset[i] = if matches!(chars[i], '.' | ',') {
+            placement.offset[i] = if chars[i] == NOTE_MARK {
+                // 한/글 12.30은 각주·미주 번호를 칸 왼쪽에 붙인다(본문의 번호도 주석 글 앞의 번호도).
+                0.0
+            } else if matches!(chars[i], '.' | ',') {
                 (cell - 2.0 * digit_advances.get(i).copied().unwrap_or(0.0)) / 2.0
             } else {
                 (cell - advance(i)) / 2.0
@@ -137,8 +151,8 @@ fn fill_word(chars: &[char], natural: &[i32], cell: i32, room: usize) -> (usize,
 
 /// 문단을 줄로 나눈다. 돌려주는 값은 줄마다 첫 글자 차례다(첫 줄은 0).
 ///
-/// `natural[i]`는 i번째 글자의 본래 전진폭(HWPUNIT, 라틴 낱말이 남은 칸에 드는지 볼 때만 쓴다),
-/// `width`는 줄 폭(칸 수는 내림하고 낱말이 드는지는 폭 그대로 본다), `first_cells`·`rest_cells`는 첫 줄·나머지 줄이 비우는 칸 수다. `\n`은 강제 줄 바꿈이다.
+/// `natural[i]`는 i번째 글자의 본래 전진폭(HWPUNIT, 반각 두 자가 한 칸에 드는지 볼 때만 쓴다),
+/// `width`는 줄 폭(칸 수는 내림한다), `first_cells`·`rest_cells`는 첫 줄·나머지 줄이 비우는 칸 수다. `\n`은 강제 줄 바꿈이다.
 pub(crate) fn line_starts(
     chars: &[char],
     natural: &[i32],
@@ -151,7 +165,7 @@ pub(crate) fn line_starts(
     let mut first = first_cells;
     loop {
         let from = starts.last().copied().unwrap_or(0);
-        let end = line_end(chars, natural, from, width, cell, first, false);
+        let end = line_end(chars, natural, from, width, cell, first);
         if end >= chars.len() && (end == from || chars.last() != Some(&'\n')) {
             return starts;
         }
@@ -160,8 +174,38 @@ pub(crate) fn line_starts(
     }
 }
 
-/// `from`에서 시작하는 줄의 끝 글자 차례. 폭 `width`에서 `first`칸을 비우고 채운다. `narrowed`면 개체 옆
-/// 좁은 줄이라 들지 않는 라틴 낱말을 칸이 차는 자리에서 끊는다.
+/// 줄 끝 너머에 매달 수 있는 라틴 글자 수. 한/글 12.30(2026-12-23 인쇄)은 `AB|CDE`·`…io|na`·`AB|C!`를
+/// 한 줄에 두고 `III|IIII`·`ab|cdef`는 칸이 찬 자리에서 끊는다.
+const HUNG_TAIL: usize = 3;
+
+/// 줄의 칸이 찬 뒤 남은 라틴 꼬리 `tail`에서 그 줄에 매다는 글자 수.
+/// 영숫자 낱말은 통째로만 매달고(넘치면 칸이 찬 자리에서 끊는다), 여는 괄호와 매단 문장부호 뒤에서 새로
+/// 시작하는 낱말은 다음 줄로 넘긴다(한/글 `ABCDE|.`·`AB|(가)`).
+fn hung_len(tail: &[char]) -> usize {
+    let mut over = 0;
+    while over < tail.len() {
+        let ch = tail[over];
+        let len = if ch.is_ascii_alphanumeric() {
+            if over > 0 {
+                return over;
+            }
+            tail.iter()
+                .take_while(|ch| ch.is_ascii_alphanumeric())
+                .count()
+        } else if crate::renderer::composer::is_line_end_forbidden(ch) {
+            return over;
+        } else {
+            1
+        };
+        if over + len > HUNG_TAIL {
+            return over;
+        }
+        over += len;
+    }
+    over
+}
+
+/// `from`에서 시작하는 줄의 끝 글자 차례. 폭 `width`에서 `first`칸을 비우고 채운다.
 fn line_end(
     chars: &[char],
     natural: &[i32],
@@ -169,10 +213,8 @@ fn line_end(
     width: i32,
     cell: i32,
     first: usize,
-    narrowed: bool,
 ) -> usize {
     let cols = (width / cell.max(1)).max(1) as usize;
-    let line_width = i64::from(width);
     let mut k = first;
     let mut i = from;
     while i < chars.len() {
@@ -187,29 +229,24 @@ fn line_end(
             i += 1;
             continue;
         }
-        if in_latin_word(ch) {
+        let hangs = crate::renderer::composer::is_line_start_forbidden(ch);
+        if in_latin_word(ch) && !(hangs && k >= cols) {
+            // 줄 끝을 이미 넘은 뒤에 시작하는 낱말은 다음 줄로 간다(한/글 `ABC| D`·`100%| (`).
+            if k > cols && i > from {
+                return i;
+            }
+            // 낱말을 어절로 지키는 문단 모양이어도 한/글은 원고지에서 라틴 낱말을 칸이 찬 자리에서 끊는다.
             let end = (i..chars.len())
                 .find(|&j| !in_latin_word(chars[j]))
                 .unwrap_or(chars.len());
-            let width: i64 = (i..end)
-                .map(|j| i64::from(natural.get(j).copied().unwrap_or(cell)))
-                .sum();
-            let fits = i64::from(cell) * k as i64 + width <= line_width;
-            let hangs = crate::renderer::composer::is_line_start_forbidden(ch);
             let word = (&chars[i..end], natural.get(i..end).unwrap_or(&[]));
-            if !fits && narrowed && !hangs {
-                let (placed, cells) = fill_word(word.0, word.1, cell, cols.saturating_sub(k));
-                if i + placed < end {
-                    return if i + placed == from { end } else { i + placed };
-                }
-                k += cells;
-                i = end;
-                continue;
+            let (placed, cells) = fill_word(word.0, word.1, cell, cols.saturating_sub(k));
+            let stop = i + placed + hung_len(&word.0[placed..]);
+            if stop < end {
+                return if stop == from { end } else { stop };
             }
-            if !fits && i > from && !hangs {
-                return i;
-            }
-            k += fill_word(word.0, word.1, cell, usize::MAX).1;
+            let tail = (&word.0[placed..], word.1.get(placed..).unwrap_or(&[]));
+            k += cells + fill_word(tail.0, tail.1, cell, usize::MAX).1;
             i = end;
             continue;
         }
@@ -225,7 +262,7 @@ fn line_end(
             i += 1;
             continue;
         }
-        if k >= cols && i > from && !crate::renderer::composer::is_line_start_forbidden(ch) {
+        if k >= cols && i > from && !hangs {
             return i;
         }
         k += 1;
@@ -260,13 +297,15 @@ pub(crate) struct LineObject {
 }
 
 /// 한 줄이 놓일 칸 자리. `origin`은 줄 첫 칸 왼쪽, `width`는 거기서 문단 오른쪽 여백까지의 폭(px)이고
-/// 줄은 `first_cells`칸을 비우고 시작한다. `number_chars`는 줄 앞에 글자로 붙인 미주 번호의 글자 수다.
+/// 줄은 `first_cells`칸을 비우고 시작한다. `number_chars`는 줄 앞에 글자로 붙인 미주 번호의 글자 수이고,
+/// `note_number`는 줄의 첫 자동 번호가 각주 글 앞의 각주 번호라는 뜻이다.
 pub(crate) struct LineFrame {
     pub grid: CellGrid,
     pub origin: f64,
     pub width: f64,
     pub first_cells: usize,
     pub number_chars: usize,
+    pub note_number: bool,
     pub alignment: crate::model::style::Alignment,
     pub dpi: f64,
 }
@@ -288,6 +327,7 @@ pub(crate) fn place_line_runs(
         width,
         first_cells,
         number_chars,
+        note_number,
         alignment,
         dpi,
     } = frame;
@@ -333,6 +373,7 @@ pub(crate) fn place_line_runs(
         ) {
             object_before(child.bbox.x, &mut chars, &mut advances, &mut digits);
         }
+        let leading_note = note_number && !chars.contains(&NOTE_MARK);
         let mut mark = |ch: char| {
             chars.push(ch);
             advances.push(width);
@@ -350,7 +391,8 @@ pub(crate) fn place_line_runs(
         run.style.extra_char_spacing = 0.0;
         run.style.extra_dash_advance = 0.0;
         if run.display_text.is_some() {
-            mark(NUMBER_MARK);
+            // 각주 글 앞의 번호는 본문의 주석 번호처럼 칸 왼쪽에 붙는다.
+            mark(if leading_note { NOTE_MARK } else { NUMBER_MARK });
             continue;
         }
         let positions = compute_char_positions(&run.text, &run.style);
@@ -363,18 +405,20 @@ pub(crate) fn place_line_runs(
     }
     object_before(f64::INFINITY, &mut chars, &mut advances, &mut digits);
     let cols = (width / cell + 1e-3).floor().max(1.0) as usize;
-    // 미주 번호는 글자 수와 상관없이 자동 번호처럼 한 칸이다.
+    let odd_cell = grid.cell % 2 != 0;
+    // 미주 번호는 글자 수와 상관없이 본문의 주석 번호처럼 한 칸이고 칸 왼쪽에 붙는다.
     let number = number_chars.min(chars.len());
     let mut placement = if number > 1 {
         let width: f64 = advances[..number].iter().sum();
         let one = |rest: &[f64], first: f64| [&[first][..], &rest[number..]].concat();
         let mut placement = place_line(
-            &[&[NUMBER_MARK][..], &chars[number..]].concat(),
+            &[&[NOTE_MARK][..], &chars[number..]].concat(),
             &one(&advances, width),
             &one(&digits, 0.0),
             first_cells,
             cols,
             cell,
+            odd_cell,
         );
         let (at, mut left) = (placement.cell[0], placement.offset[0]);
         placement.cell.splice(..1, vec![at; number]);
@@ -388,7 +432,15 @@ pub(crate) fn place_line_runs(
         placement.offset.splice(..1, offsets);
         placement
     } else {
-        place_line(&chars, &advances, &digits, first_cells, cols, cell)
+        place_line(
+            &chars,
+            &advances,
+            &digits,
+            first_cells,
+            cols,
+            cell,
+            odd_cell,
+        )
     };
     let free = cols.saturating_sub(placement.cells);
     let shift = match alignment {
@@ -813,15 +865,7 @@ pub(crate) fn rows_beside(
             let end = if full_of_indent {
                 at
             } else {
-                line_end(
-                    &text.chars,
-                    &text.natural,
-                    at,
-                    width,
-                    grid.cell,
-                    empty,
-                    narrowed,
-                )
+                line_end(&text.chars, &text.natural, at, width, grid.cell, empty)
             };
             let height = text
                 .height(at..end, para, styles, dpi)
@@ -1036,6 +1080,62 @@ pub(crate) fn fit_section_spacing(
     changed
 }
 
+/// 저장할 구역 사본의 원고지 줄 간격을 한/글처럼 0으로 되돌린다([`fit_section_spacing`]의 반대).
+///
+/// 한/글 12.30은 원고지 줄을 글자 높이·줄 간격 0으로 적고, 줄 높이+줄 간격을 줄 격자 한 칸의 가운데에
+/// 놓는다. 격자 나머지를 줄 간격에 담은 채 저장하면 한/글이 글자를 칸 위로 그만큼의 절반 올려 그린다
+/// (200자 B5에서 2048HU를 적으면 1024HU, 2026-12-23 인쇄 PDF). 바꿀 줄이 없으면 구역을 그대로 돌려준다.
+pub(crate) fn stored_section<'a>(
+    section: std::borrow::Cow<'a, crate::model::document::Section>,
+    para_shapes: &[crate::model::style::ParaShape],
+) -> std::borrow::Cow<'a, crate::model::document::Section> {
+    let Some(grid) = section.section_def.cell_grid() else {
+        return section;
+    };
+    if !section
+        .paragraphs
+        .iter()
+        .any(|para| fitted_lines(para, para_shapes, grid).next().is_some())
+    {
+        return section;
+    }
+    let mut staged = section.into_owned();
+    clear_fitted_spacing(&mut staged.paragraphs, para_shapes, grid);
+    std::borrow::Cow::Owned(staged)
+}
+
+/// 원고지 본문 문단에서 줄 간격에 격자 나머지를 담은 줄을 0으로 되돌린다.
+pub(crate) fn clear_fitted_spacing(
+    paragraphs: &mut [crate::model::paragraph::Paragraph],
+    para_shapes: &[crate::model::style::ParaShape],
+    grid: CellGrid,
+) {
+    for para in paragraphs.iter_mut() {
+        let fitted: Vec<usize> = fitted_lines(para, para_shapes, grid).collect();
+        for index in fitted {
+            para.line_segs[index].line_spacing = 0;
+        }
+    }
+}
+
+/// 줄 간격이 격자 나머지인 줄의 차례.
+fn fitted_lines<'a>(
+    para: &'a crate::model::paragraph::Paragraph,
+    para_shapes: &[crate::model::style::ParaShape],
+    grid: CellGrid,
+) -> impl Iterator<Item = usize> + 'a {
+    let takes_grid = paragraph_takes_grid(para, para_shapes);
+    para.line_segs
+        .iter()
+        .enumerate()
+        .filter(move |(_, line)| {
+            takes_grid
+                && line.line_spacing != 0
+                && line.line_spacing == line_pitch(line.line_height, grid) - line.line_height
+        })
+        .map(|(index, _)| index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1090,9 +1190,10 @@ mod tests {
         (chars, widths)
     }
 
-    fn lines(text: &str) -> Vec<String> {
+    /// 스무 칸 줄로 나눈 결과. 첫 줄은 `first`칸을 들인다.
+    fn rows(text: &str, first: usize) -> Vec<String> {
         let (chars, widths) = natural(text);
-        let starts = line_starts(&chars, &widths, 20 * CELL, CELL, 1, 0);
+        let starts = line_starts(&chars, &widths, 20 * CELL, CELL, first, 0);
         starts
             .iter()
             .enumerate()
@@ -1101,6 +1202,70 @@ mod tests {
                 chars[s..e].iter().collect()
             })
             .collect()
+    }
+
+    fn lines(text: &str) -> Vec<String> {
+        rows(text, 1)
+    }
+
+    /// 한글 `n`자.
+    fn hangul(n: usize) -> String {
+        "가나다라마바사아자차카타파하거너더러머버"
+            .chars()
+            .take(n)
+            .collect()
+    }
+
+    /// 한/글 12.30이 200자 B5 원고지를 인쇄한 줄(2026-12-23). 라틴 낱말은 칸이 찬 자리에서 끊되 남는
+    /// 꼬리가 세 글자 이하면 줄 끝 너머에 매단다.
+    #[test]
+    fn latin_words_break_at_cell_fill_or_hang_a_short_tail_like_hancom() {
+        // (첫 줄 들임, 한글 글자 수, 뒤 글, 첫 줄에 남는 뒤 글의 글자 수)
+        for (first, n, tail, kept) in [
+            (0, 18, "ABCDE나", 5),
+            (0, 17, "IIIIIII 나", 3),
+            (0, 15, "internationa 나", 13),
+            (0, 16, "MMMMMMM 나", 8),
+            (0, 19, "abcdef나", 2),
+            (0, 20, "AB나", 2),
+            (0, 20, "abc나", 3),
+            (0, 19, "ABCDE나", 1),
+            // 줄 끝을 넘은 뒤에 시작하는 낱말은 넘긴다. 줄 끝에서 시작하면 매단다.
+            (0, 18, "ABC D나", 4),
+            (0, 19, " AB나", 3),
+            (0, 20, " AB나", 1),
+            (0, 17, "AB CD EF나", 6),
+            (0, 19, "A BC나", 2),
+            (0, 14, " ABCDEFG 12", 9),
+            // 문장부호는 매단 글자가 셋을 넘지 않을 때만 매달고 여는 괄호는 넘긴다.
+            (0, 18, "ABCDE.나", 5),
+            (0, 18, "AB(가)나", 2),
+            (0, 18, "ABC!나", 4),
+            (0, 17, "abcde, 나", 7),
+            (0, 16, "3,000,000원", 9),
+            // 첫 줄을 한 칸 들인 문단(본문 열아홉 칸)
+            (1, 19, "AB나", 2),
+            (1, 18, "ABCDE나", 1),
+            (1, 16, " 1234567나", 8),
+            (1, 16, " ABCDEF 나", 3),
+            (1, 15, "abcdefghijk나", 11),
+            (1, 15, "abcdefghijkl나", 8),
+        ] {
+            let text = format!("{}{tail}", hangul(n));
+            let want: String = text.chars().take(n + kept).collect();
+            assert_eq!(rows(&text, first)[0], want, "{first}칸 들임 {text}");
+        }
+        assert_eq!(
+            rows(
+                "가,나.다 a.b,c 3.14, 끝. Supercalifragilistic 한글과English섞기 100% (괄호) 「낫표」 —줄표— 끝!",
+                0
+            ),
+            [
+                "가,나.다 a.b,c 3.14, 끝. Super",
+                "califragilistic 한글과English섞기 100% ",
+                "(괄호) 「낫표」 —줄표— 끝!",
+            ]
+        );
     }
 
     #[test]
@@ -1169,7 +1334,7 @@ mod tests {
                 _ => 1864.0,
             })
             .collect();
-        let p = place_line(&text, &adv, &vec![1056.0; text.len()], 1, 20, 2863.0);
+        let p = place_line(&text, &adv, &vec![1056.0; text.len()], 1, 20, 2863.0, true);
         // H | 20 | 24 | . | 공백 | 다 | .
         assert_eq!(p.cell, [1, 2, 2, 3, 3, 4, 5, 6, 7]);
         assert_eq!(p.cells, 8);
@@ -1181,16 +1346,97 @@ mod tests {
         assert_eq!(p.offset[7], (2863.0 - 1864.0) / 2.0);
     }
 
+    /// `text`의 칸 배치에서 마지막 `last`글자의 (칸, 칸 왼쪽에서의 거리). 칸 폭 2863이면 홀수, 2800이면 짝수다.
+    fn placed_tail(first: usize, cell: i32, text: &str, last: usize) -> Vec<(usize, f64)> {
+        let (chars, widths) = natural(text);
+        let adv: Vec<f64> = widths.iter().map(|&w| f64::from(w)).collect();
+        let p = place_line(
+            &chars,
+            &adv,
+            &vec![1056.0; chars.len()],
+            first,
+            20,
+            f64::from(cell),
+            cell % 2 != 0,
+        );
+        let from = chars.len() - last;
+        p.cell[from..]
+            .iter()
+            .copied()
+            .zip(p.offset[from..].iter().copied())
+            .collect()
+    }
+
+    /// 한/글 12.30 인쇄(2026-12-23): 줄이 들인 칸 뒤로 스무 칸까지 칸에 놓고, 그 너머는 다음 칸
+    /// 왼쪽에서 본래 폭으로 잇는다.
     #[test]
-    fn overflow_past_the_hanging_cell_flows_at_natural_width() {
-        // 한/글: 20칸 줄의 `ABCDEFG`는 A~D가 16~19칸, E가 매단 20칸, F·G는 21칸 왼쪽부터 본래 폭.
-        let text: Vec<char> = "ABCDEFG".chars().collect();
-        let adv = [1356.0, 1160.0, 1316.0, 1380.0, 1204.0, 1184.0, 1312.0];
-        let p = place_line(&text, &adv, &[1056.0; 7], 16, 20, 2863.0);
-        assert_eq!(p.cell, [16, 17, 18, 19, 20, 21, 21]);
-        assert_eq!(p.offset[4], (2863.0 - 1204.0) / 2.0);
-        assert_eq!(p.offset[5], 0.0);
-        assert_eq!(p.offset[6], 1184.0);
+    fn overflow_past_twenty_cells_flows_at_natural_width() {
+        let centred = |advance: f64| (2863.0 - advance) / 2.0;
+        let line = |n: usize, tail: &str| format!("{}{tail}", hangul(n));
+        // 한 칸 들인 줄: A~D가 16~19칸, E가 20칸, F·G는 21칸 왼쪽부터 본래 폭.
+        assert_eq!(
+            placed_tail(1, 2863, &line(15, "ABCDEFG"), 4),
+            [
+                (19, centred(1380.0)),
+                (20, centred(1204.0)),
+                (21, 0.0),
+                (21, 1184.0)
+            ]
+        );
+        // 들이지 않은 줄: E가 19칸, F·G는 20칸 왼쪽부터.
+        assert_eq!(
+            placed_tail(0, 2863, &line(15, "ABCDEFG"), 3),
+            [(19, centred(1204.0)), (20, 0.0), (20, 1184.0)]
+        );
+        // 두 칸 들인 줄: E 20칸, F 21칸, G는 22칸 왼쪽.
+        assert_eq!(
+            placed_tail(2, 2863, &line(14, "ABCDEFG"), 3),
+            [(20, centred(1204.0)), (21, centred(1184.0)), (22, 0.0)]
+        );
+        // 넘친 글자는 짝이든 문장부호든 칸 왼쪽에서 본래 폭으로 잇는다.
+        assert_eq!(
+            placed_tail(0, 2863, &line(20, "bcd"), 3),
+            [(20, 0.0), (20, 1100.0), (20, 2200.0)]
+        );
+        assert_eq!(placed_tail(0, 2863, &line(20, ","), 1), [(20, 0.0)]);
+        assert_eq!(placed_tail(0, 2863, &line(20, "d"), 1), [(20, 0.0)]);
+    }
+
+    /// 한/글 12.30 인쇄(2026-12-23): 칸 폭이 홀수 HWPUNIT(200자 2863)이면 반각 짝 바로 뒤의 낱자 하나는
+    /// 칸을 다 쓴 뒤에도 칸을 받고, 짝수(400자 2466, 칸 폭만 2800으로 바꾼 문서)면 받지 않는다.
+    #[test]
+    fn single_after_a_pair_takes_one_more_cell_only_on_odd_cells() {
+        let centred = |cell: f64, advance: f64| (cell - advance) / 2.0;
+        let line = |n: usize, tail: &str| format!("{}{tail}", hangul(n));
+        // `bc|d`(한 칸 들인 줄), `10|0%`, `bc|D`, `bc|.`
+        assert_eq!(
+            placed_tail(1, 2863, &line(19, "bcd"), 1),
+            [(21, centred(2863.0, 1100.0))]
+        );
+        assert_eq!(
+            placed_tail(0, 2863, &line(19, "100%"), 2),
+            [(20, centred(2863.0, 1056.0)), (21, 0.0)]
+        );
+        assert_eq!(
+            placed_tail(0, 2863, &line(19, "bcD"), 1),
+            [(20, centred(2863.0, 1380.0))]
+        );
+        assert_eq!(
+            placed_tail(0, 2863, &line(19, "bc."), 1),
+            [(20, centred(2863.0, 2112.0))]
+        );
+        // 짝 뒤에 전각 글자가 오면 다시 칸에 맞아 낱자는 넘친다.
+        assert_eq!(
+            placed_tail(0, 2863, &format!("bc{}d", hangul(19)), 1),
+            [(20, 0.0)]
+        );
+        // 짝수 칸 폭
+        assert_eq!(placed_tail(1, 2800, &line(19, "bcd"), 1), [(21, 0.0)]);
+        assert_eq!(
+            placed_tail(0, 2800, &line(19, "100%"), 2),
+            [(20, 0.0), (20, 1056.0)]
+        );
+        assert_eq!(placed_tail(0, 2800, &line(19, "bcD"), 1), [(20, 0.0)]);
     }
 
     /// 원고지 정서법을 켠 빈 문서에 글을 넣으면 칸 수로 줄이 나뉘고, 글자는 칸 폭·줄 격자 간격으로
