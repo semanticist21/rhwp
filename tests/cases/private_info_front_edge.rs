@@ -608,7 +608,7 @@ fn text_typed_between_a_note_and_the_protection_stays_between_them() {
     }
 }
 
-/// 변경 내용 기록은 필드에 맞닿은 자리를 받지 않는다. 앞 글에 기록하면 보호도 함께 밀린다.
+/// 변경 내용으로 기록한 글도 보호한 글 바로 앞에서는 필드 밖에 남고, 앞 글에 기록하면 보호도 함께 밀린다.
 #[test]
 fn recorded_text_never_enters_the_protection() {
     let (mut core, ..) = protected(Area::Body);
@@ -625,12 +625,12 @@ fn recorded_text_never_enters_the_protection() {
             true,
         )
     };
-    assert!(record(START).is_err());
+    record(START).unwrap();
     record(1).unwrap();
     assert_kept(
         &mut core,
-        &[[START + 1, START + 1 + LEN]],
-        "연가락 01012345678 끝",
+        &[[START + 2, START + 2 + LEN]],
+        "연가락 가01012345678 끝",
         "기록",
     );
 }
