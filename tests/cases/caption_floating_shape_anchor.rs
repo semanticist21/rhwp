@@ -68,7 +68,10 @@ fn floating_shape_in_a_caption_sits_on_the_line_that_holds_it() {
     let drop = inner_caption_drop_pt(&topbottom, 0);
     assert!((drop - 49.6).abs() < 0.6, "자리차지: {drop}");
     let second_line = (caret(&topbottom, OUTER, 12).1 - caret(&topbottom, OUTER, 0).1) * 0.75;
-    assert!((second_line - 91.6).abs() < 0.6, "밀린 둘째 줄: {second_line}");
+    assert!(
+        (second_line - 91.6).abs() < 0.6,
+        "밀린 둘째 줄: {second_line}"
+    );
 }
 
 #[test]
