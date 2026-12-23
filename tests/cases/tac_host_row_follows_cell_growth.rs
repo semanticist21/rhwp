@@ -298,3 +298,65 @@ fn page_that_takes_the_pushed_paragraph_survives_save() {
     let restored = open(&doc.export_hwp_native().expect("지운 뒤 저장"));
     assert_same_pages(&restored, &original, limit, "지운 뒤 다시 열기");
 }
+
+/// 다시 연 HWPX의 표 칸에 한 줄씩 넣어도 고치지 않은 행은 그대로이고 표가 그만큼 자란다.
+#[test]
+fn typing_lines_into_a_reopened_hwpx_cell_keeps_the_other_rows() {
+    const LINES: usize = 7;
+    for edited in 0..3 {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        doc.insert_text_native(0, 0, 0, "앞").unwrap();
+        doc.create_table_ex_native(0, 0, 1, 3, 1, true, Some(&[15000]), Some(&[4000; 3]))
+            .unwrap();
+        let mut doc = open(&doc.export_hwpx_native().unwrap());
+        let control = title_control(&doc);
+        let rows = |doc: &DocumentCore| -> Vec<f64> {
+            let cells: serde_json::Value = serde_json::from_str(
+                &doc.get_table_cell_bboxes_at_page_native(0, 0, control, 0)
+                    .unwrap(),
+            )
+            .unwrap();
+            let cells = cells.as_array().unwrap();
+            cells
+                .iter()
+                .map(|cell| cell["h"].as_f64().unwrap())
+                .collect()
+        };
+        let before = rows(&doc);
+        for line in 0..LINES {
+            doc.insert_text_in_cell_native(0, 0, control, edited, line, 0, "줄")
+                .unwrap();
+            if line + 1 < LINES {
+                doc.split_paragraph_in_cell_native(0, 0, control, edited, line, 1, None)
+                    .unwrap();
+            }
+            let now = rows(&doc);
+            for row in (0..3).filter(|&row| row != edited) {
+                close(
+                    now[row],
+                    before[row],
+                    &format!("{edited}행 {line}번째 줄 뒤 {row}행"),
+                );
+            }
+        }
+        let grown = rows(&doc);
+        assert!(
+            grown[edited] > before[edited] * 2.0,
+            "고친 행이 자란다: {before:?} -> {grown:?}"
+        );
+        let reopened = open(&doc.export_hwpx_native().unwrap());
+        for (row, height) in rows(&reopened).into_iter().enumerate() {
+            close(
+                height,
+                grown[row],
+                &format!("{edited}행을 고친 저장본의 {row}행"),
+            );
+        }
+        for line in (1..LINES).rev() {
+            doc.merge_paragraph_in_cell_native(0, 0, control, edited, line)
+                .unwrap();
+        }
+        close(rows(&doc)[edited], before[edited], "줄을 합친 뒤");
+    }
+}

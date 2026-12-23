@@ -6720,6 +6720,9 @@ let body_height=match nested_body_heights
             && raw_table_height > common_h + shrink_threshold
             && raw_table_height - reflowed_row_growth > common_h + shrink_threshold
             && raw_table_height <= common_h * TAC_SHRINK_MAX_OVERFLOW_RATIO
+            // 세션 편집 표시는 HWP5에만 선다. HWPX에서도 칸 글을 고친 표는 커진 만큼 표가 자란다.
+            // 누르면 고치지 않은 행이 줄고, 줄일 여유가 없으면 고친 칸의 줄이 겹친다.
+            && !table.has_edited_cell_lines()
         {
             // [#5748] 비례 축소가 '내용이 딱 맞는 행'까지 누르면 그 행의 글자가
             // 칸 클립에 잘린다(156682735 제목 셋째 줄 8.3px 잘림). 한글은 저장
