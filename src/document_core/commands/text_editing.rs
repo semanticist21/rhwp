@@ -108,6 +108,14 @@ fn boundary_controls_to_delete(
         .collect()
 }
 
+/// 개체를 걷을 때 함께 사라진 메모(`memos`)를 남은 컨트롤 번호 목록에서 빼고 뒤 번호를 당긴다.
+fn pull_control_indexes(indexes: &mut Vec<usize>, memos: &[usize]) {
+    indexes.retain(|index| !memos.contains(index));
+    for index in indexes {
+        *index -= memos.iter().filter(|&&memo| memo < *index).count();
+    }
+}
+
 /// 고른 개체를 뒤에서부터 저장 자리째 걷고 글을 지운다. 걸친 필드 범위·범위 태그·형광펜은 글 지우기가
 /// 줄이거나 옮긴다. 자동 번호는 자리표 글자를 지울 때 함께 사라지므로 따로 걷지 않는다.
 fn remove_controls_and_text(
@@ -119,7 +127,7 @@ fn remove_controls_and_text(
     let mut removed = selected.to_vec();
     removed.sort_unstable();
     let text_len = paragraph.text.chars().count();
-    for &index in removed.iter().rev() {
+    while let Some(index) = removed.pop() {
         match paragraph.controls[index] {
             Control::AutoNumber(_) => {}
             // 범위 안에 통째로 든 필드는 BEGIN·END 슬롯과 내용째 걷는다. 안쪽 필드·개체는 번호가 커서
@@ -130,7 +138,8 @@ fn remove_controls_and_text(
                 );
             }
             _ => {
-                paragraph.remove_control(index);
+                let (_, memos) = paragraph.remove_control_and_memos(index);
+                pull_control_indexes(&mut removed, &memos);
             }
         }
     }
@@ -588,12 +597,13 @@ fn logical_cell_boundary(
 
 fn delete_logical_cell_boundary(
     paragraph: &mut Paragraph,
-    (start, end, controls): (usize, usize, Vec<usize>),
+    (start, end, mut controls): (usize, usize, Vec<usize>),
 ) -> bool {
     let mut renumber = false;
-    for index in controls.into_iter().rev() {
+    while let Some(index) = controls.pop() {
         renumber |= super::clipboard::erases_object_numbers(&mut paragraph.controls[index]);
-        paragraph.remove_control(index);
+        let (_, memos) = paragraph.remove_control_and_memos(index);
+        pull_control_indexes(&mut controls, &memos);
     }
     crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
         paragraph,

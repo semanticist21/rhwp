@@ -146,6 +146,12 @@ impl ControlCode {
             .collect()
     }
 
+    /// `other`와 같은 문단의 자리인가.
+    fn shares_paragraph(&self, other: &ControlCode) -> bool {
+        (self.section, self.master, self.para) == (other.section, other.master, other.para)
+            && self.steps() == other.steps()
+    }
+
     /// `other`가 이 자리의 컨트롤(바탕쪽 지우기면 그 구역의 바탕쪽) 안에 드는가.
     fn contains(&self, other: &ControlCode) -> bool {
         if self.erase == Erase::MasterPages {
@@ -789,10 +795,22 @@ impl DocumentCore {
         let mut master_edits: Vec<(usize, usize, usize, bool)> = Vec::new();
         let mut styles_changed = false;
         let mut renumber = false;
-        // 뒤에서부터 지워야 앞 자리의 컨트롤·글자 번호가 그대로다.
-        for code in targets.iter().rev() {
+        // 마지막 개체와 함께 사라진 메모 (그 문단의 자리, 메모의 컨트롤 번호).
+        // ponytail: 메모와 그 개체 사이에 있는 떠 있는 표 안의 경로는 당기지 않는다.
+        let mut gone_memos: Vec<(&ControlCode, usize)> = Vec::new();
+        // 뒤에서부터 지워야 앞 자리의 컨트롤·글자 번호가 그대로다. 메모가 함께 사라지면 그 뒤 번호만 당긴다.
+        for &code in targets.iter().rev() {
             let steps = code.steps();
-            match code.erase {
+            let mut erase = code.erase;
+            if let Erase::Control(ci) | Erase::Field(ci) | Erase::Hyperlink(ci, _) = &mut erase {
+                let memos = (gone_memos.iter()).filter(|(at, _)| at.shares_paragraph(code));
+                let before: Vec<usize> = memos.map(|&(_, memo)| memo).collect();
+                if before.contains(ci) {
+                    continue;
+                }
+                *ci -= before.iter().filter(|&memo| memo < ci).count();
+            }
+            match erase {
                 Erase::Section => {
                     merges.push(code.section);
                     continue;
@@ -857,7 +875,8 @@ impl DocumentCore {
                             if let Control::Footnote(_) | Control::Endnote(_) = para.controls[ci] {
                                 notes.push(code.section);
                             }
-                            let mut removed = para.remove_control(ci);
+                            let (mut removed, memos) = para.remove_control_and_memos(ci);
+                            gone_memos.extend(memos.into_iter().map(|memo| (code, memo)));
                             para.invalidate_layout_inputs();
                             renumber = renumber
                                 || (!master
@@ -917,7 +936,7 @@ impl DocumentCore {
                 continue;
             }
             if let Erase::Control(removed) | Erase::Field(removed) | Erase::Hyperlink(removed, _) =
-                code.erase
+                erase
             {
                 Self::remap_active_field_control(
                     &mut self.active_field,

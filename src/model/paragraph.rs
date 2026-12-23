@@ -2018,6 +2018,12 @@ impl Paragraph {
     /// 형광펜 표지를 모두 8유닛 당기고, 뒤 누름틀 범위의 컨트롤 번호도 하나씩 줄인다.
     /// 종전에는 경로마다 `char_offsets` 만 당겨 개체 뒤 글자모양 경계가 8유닛 뒤에 남았다.
     pub(crate) fn remove_control(&mut self, control_idx: usize) -> Control {
+        self.remove_control_and_memos(control_idx).0
+    }
+
+    /// [`Self::remove_control`]과 같고, 함께 걷은 빈 메모들의 원래 컨트롤 번호도 돌려준다. 메모는 걷은 개체보다
+    /// 번호가 작으므로, 여러 개체를 번호로 걷는 쪽은 남은 번호를 그만큼 당겨야 한다.
+    pub(crate) fn remove_control_and_memos(&mut self, control_idx: usize) -> (Control, Vec<usize>) {
         // 저장기가 실제로 쓰는 자리를 먼저 쓴다. 갭만 세면 앞 필드의 끝 표지(FIELD_END)도
         // 컨트롤로 세어, 필드가 글자 사이에서 끝날 때 뒤 각주·개체의 자리를 대신 걷어낸다.
         if let Some(Some((start, _))) =
@@ -2065,10 +2071,10 @@ impl Paragraph {
         if let Some(&start) = self.control_utf16_positions().get(control_idx) {
             self.remove_stream_slot(start, false);
         }
-        self.remove_control_entry(control_idx)
+        self.remove_control_entry(control_idx).0
     }
 
-    fn remove_control_entry(&mut self, control_idx: usize) -> Control {
+    fn remove_control_entry(&mut self, control_idx: usize) -> (Control, Vec<usize>) {
         let removed = self.controls.remove(control_idx);
         if control_idx < self.ctrl_data_records.len() {
             self.ctrl_data_records.remove(control_idx);
@@ -2097,14 +2103,12 @@ impl Paragraph {
         }
         self.char_count = self.char_count.saturating_sub(CTRL_CHAR_CODE_UNITS);
         // 그림만 고른 메모와 댓글은 마지막 그림이 사라질 때 함께 걷는다. 원래 빈 메모는 남긴다.
-        collapsed_memos.sort_unstable();
-        for index in collapsed_memos.into_iter().rev() {
-            self.unwrap_field_control(index);
-        }
+        collapsed_memos.sort_unstable_by(|a, b| b.cmp(a));
+        collapsed_memos.retain(|&index| self.unwrap_field_control(index));
         self.control_mask =
             Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
         self.forget_para_text_if_emptied();
-        removed
+        (removed, collapsed_memos)
     }
 
     /// `slot_start` 에서 시작하는 8유닛 자리를 스트림에서 걷어내고 같은 좌표를 쓰는
