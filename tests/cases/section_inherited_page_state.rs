@@ -81,9 +81,25 @@ fn later_sections_follow_pages_added_to_an_earlier_section() {
 
 #[test]
 fn later_sections_keep_inherited_headers_when_their_host_paragraph_moves() {
-    let mut doc = three_sections();
-    // 머리말이 든 문단 앞에서 문단을 나눠 그 머리말의 문단 번호를 바꾼다.
-    doc.split_paragraph_native(0, 0, 0, None).unwrap();
-    doc.insert_text_native(0, 0, 0, "TOP").unwrap();
+    let bytes = include_bytes!("../../saved/blank2010.hwp");
+    let mut document = rhwp::parse_document(bytes).unwrap();
+    let section = document.sections[0].clone();
+    document.sections.extend([section.clone(), section]);
+    let bytes = rhwp::serializer::hwpx::serialize_hwpx(&document).unwrap();
+    let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+    doc.create_header_footer_native(1, true, 0).unwrap();
+    doc.insert_text_in_header_footer_native(1, true, 0, 0, 0, "HEAD")
+        .unwrap();
+    for (section, text) in ["FIRST", "HOST", "LAST"].iter().enumerate() {
+        doc.insert_text_native(section, 0, 0, text).unwrap();
+    }
+    // 앞 구역에 이으면 머리말이 든 문단이 첫 구역의 둘째 문단이 된다.
+    doc.merge_section_native(1).unwrap();
+    assert_eq!(page_texts(&doc), ["HEADFIRSTHOST", "HEADLAST"]);
+
+    // 그 앞에서 Enter를 눌러 머리말이 든 문단의 번호를 바꾼다.
+    doc.split_paragraph_native(0, 0, 5, None).unwrap();
+    doc.insert_text_native(0, 1, 0, "NEW").unwrap();
+    assert_eq!(page_texts(&doc), ["HEADFIRSTNEWHOST", "HEADLAST"]);
     assert_like_reopened(&mut doc);
 }
