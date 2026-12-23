@@ -427,11 +427,26 @@ fn a_field_opening_where_another_closes_keeps_both_ends_when_reopened() {
     }
 }
 
-/// 자동 번호가 뒤에 있는 문단에서 공백 바로 뒤에 필드가 끝나도, 그 공백을 번호 자리로 읽지 않는다.
+/// 자동 번호가 뒤에 있는 문단에서 공백 바로 뒤에 필드가 끝나도, 그 공백을 번호 자리로 읽지 않는다. 번호
+/// 자리표도 공백이라 글만 견주면 번호가 앞 공백으로 옮겨도 같으므로 번호 자리도 견준다.
 #[test]
 fn a_space_before_a_field_end_is_not_the_place_of_a_note_number() {
-    let core = with_fields(Area::Note, Kind::Bookmark, &[(17, 30)]);
-    assert_reopens(&core, Area::Note, "각주 책갈피");
+    let number_at = |core: &DocumentCore| {
+        let para = &paragraphs(core, Area::Note)[0];
+        let number = |c: &Control| matches!(c, Control::AutoNumber(_));
+        para.control_text_positions()[para.controls.iter().position(number).unwrap()]
+    };
+    // 번호와 떨어진 공백, 번호 바로 앞 공백.
+    for (text, span) in [(TEXT, (17, 30)), ("그림 ", (0, 3))] {
+        let (mut core, para, path) = document(Area::Note, text);
+        assert_eq!(number_at(&core), text.chars().count(), "{text}");
+        bookmark(&mut core, Area::Note, para, &path, span.0, (para, span.1));
+        assert_eq!(number_at(&core), text.chars().count(), "{text}");
+        assert_reopens(&core, Area::Note, text);
+        for (format, opened) in reopened(&core) {
+            assert_eq!(number_at(&opened), number_at(&core), "{text} {format}");
+        }
+    }
 }
 
 /// 앞 문단에서 연 필드가 닫히는 빈 줄에 친 글은 그 필드 뒤에 놓이고, 그 글을 보호할 수 있다.
