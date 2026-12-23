@@ -5148,6 +5148,7 @@ impl DocumentCore {
     ///
     /// 호출자는 스냅샷과 현재 문서가 문단 `para`의 표 `control` 안에서만 다름을 보장해야 한다. 문서는 어느
     /// 길이든 스냅샷 그대로다. 본문 문단이나 글자·문단 모양 목록이 다르면 조합 결과를 다시 쓰지 않는다.
+    /// 표의 앞선 측정도 남기므로 행 높이는 입력했을 때처럼 불러온 배분을 하한으로 지킨다.
     pub fn restore_cell_typing_snapshot_native(
         &mut self,
         id: u32,
@@ -5201,8 +5202,9 @@ impl DocumentCore {
         // 정규화본이 있는 구역은 셀 입력처럼 그 사본도 다시 만든다.
         if normalized {
             self.invalidate_render_normalization_section(section);
-            self.compute_render_normalized();
         }
+        // 정규화 표시는 표를 메모리 주소로 가린다. 문서를 바꿔 끼웠으므로 새 표로 다시 적는다.
+        self.compute_render_normalized();
         self.mark_section_pagination_dirty(section);
         self.invalidate_page_tree_cache();
         self.overflow_links_cache.borrow_mut().clear();

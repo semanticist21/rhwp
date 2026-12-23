@@ -104,3 +104,32 @@ fn a_change_outside_the_table_is_not_reused() {
     assert!(whole);
     assert_eq!(pages(&core), before_pages);
 }
+
+#[test]
+fn a_table_that_outgrew_its_saved_heights_keeps_its_rows_before_the_pages_are_laid_out() {
+    let bytes = include_bytes!("../fixtures/semanticist21_next10_review/uneven-height-edited.hwpx");
+    let mut core = DocumentCore::from_bytes(bytes).unwrap();
+    let control = 2;
+    assert!(matches!(
+        core.document().sections[0].paragraphs[0].controls[control],
+        Control::Table(_)
+    ));
+    // 다른 칸의 줄 수를 바꿔 저장된 행 높이를 버리게 한다.
+    core.insert_text_in_cell_native(0, 0, control, 4, 0, 0, "바")
+        .unwrap();
+    let long = "긴 글을 넣어서 줄 수를 바꿉니다 ".repeat(3);
+    core.insert_text_in_cell_native(0, 0, control, 2, 0, 0, &long)
+        .unwrap();
+    let before = pages(&core);
+    let undo = core.save_snapshot_native();
+    core.insert_text_in_cell_native_deferred_pagination(0, 0, control, 4, 0, 0, "마")
+        .unwrap();
+    core.flush_deferred_pagination();
+    let whole = core
+        .restore_cell_typing_snapshot_native(undo, 0, 0, control, 4, 0)
+        .unwrap();
+    assert!(!whole);
+    assert_eq!(pages(&core), before, "쪽을 나누기 전 화면");
+    core.flush_deferred_pagination();
+    assert_eq!(pages(&core), before, "쪽을 나눈 뒤 화면");
+}
