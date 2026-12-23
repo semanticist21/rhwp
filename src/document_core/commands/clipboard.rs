@@ -695,6 +695,10 @@ fn clip_caret_range(
             let new_control_idx = index_map.get(range.control_idx).and_then(|idx| *idx)?;
             range.start_char_idx -= start;
             range.end_char_idx -= start;
+            range.inner_slot_count = (index_map.iter().skip(range.control_idx + 1))
+                .take(range.inner_slot_count)
+                .flatten()
+                .count();
             range.control_idx = new_control_idx;
             Some(range)
         })
@@ -703,6 +707,11 @@ fn clip_caret_range(
     suffix.controls = new_controls;
     suffix.ctrl_data_records = new_records;
     suffix.field_ranges = new_field_ranges;
+    // 필드 첫머리의 개체 뒤에서 잘랐으면 나누기가 끝 표지만 뒤 조각에 남긴다. 시작부터 다시 담은 필드에는 그 표지가 필요 없다.
+    let whole: Vec<u32> = (suffix.field_ranges.iter())
+        .filter_map(|range| Some(suffix.spanning_field_id(range.control_idx)?.0))
+        .collect();
+    (suffix.orphan_field_ends).retain(|end| !whole.contains(&end.begin_id_ref));
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
     // 남긴 컨트롤과 필드 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린 컨트롤과 앞 문단에 남은
     // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
@@ -4072,6 +4081,29 @@ mod clipboard_equation_tests {
         ));
         assert_eq!(clipped.control_text_positions(), [0, 0, 0]);
         assert_eq!(clipped.char_offsets, [24]);
+    }
+
+    /// 첫머리의 각주 뒤에서 복사한 메모는 시작과 끝 표지를 하나씩만 담는다.
+    #[test]
+    fn a_memo_copied_from_behind_its_first_note_closes_once() {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가나다").unwrap();
+        core.insert_memo_at(0, 0, 0, 2, "저자", "메모").unwrap();
+        core.insert_footnote_native(0, 0, 0).unwrap();
+        let clipped = super::clip_caret_range(
+            &core.document.sections[0].paragraphs[0],
+            (0, 1),
+            (2, 0),
+            true,
+            (true, true),
+        );
+        assert_eq!(clipped.text, "가나");
+        assert!(matches!(clipped.controls.as_slice(), [Control::Field(_)]));
+        assert_eq!(clipped.field_ranges.len(), 1);
+        assert_eq!(clipped.field_ranges[0].inner_slot_count, 0);
+        assert!(clipped.orphan_field_ends.is_empty());
+        assert_eq!(clipped.char_offsets, [8, 9]);
     }
 
     #[test]
