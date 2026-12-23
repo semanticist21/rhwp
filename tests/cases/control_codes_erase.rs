@@ -727,6 +727,142 @@ fn erasing_the_whole_document_reaches_master_pages_and_hidden_comments() {
     }
 }
 
+/// 숨은 설명(본문 문단과 표 칸)의 링크도 본문 링크처럼 풀고, 링크를 걸 때 덮은 글자색·밑줄을 되돌린다.
+/// 저장한 파일을 다시 연 뒤에 지워도 같다. 필드 목록에는 숨은 설명 안 링크를 넣지 않는다.
+#[test]
+fn erasing_hyperlinks_in_hidden_comments_restores_their_format() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    use rhwp::model::paragraph::Paragraph;
+    use rhwp::model::style::UnderlineType;
+    let link = |doc: &mut HwpDocument, text: &str| {
+        doc.insert_text_native(0, 0, 0, text).unwrap();
+        let len = text.chars().count();
+        let target = HyperlinkTarget::body(0, 0);
+        doc.insert_hyperlink_native(&target, 0, len, &format!("mailto:{text}"))
+            .unwrap();
+        doc.apply_char_format_native(
+            0,
+            0,
+            0,
+            len,
+            r##"{"textColor":"#0000ff","underline":true}"##,
+        )
+        .unwrap();
+    };
+    let mut doc = lines(&["", ""]);
+    link(&mut doc, "body@a.kr");
+    let table: serde_json::Value =
+        serde_json::from_str(&doc.create_table_native(0, 1, 0, 1, 1).unwrap()).unwrap();
+    let at = |key: &str| table[key].as_u64().unwrap() as usize;
+    let (table_para, table_control) = (at("paraIdx"), at("controlIdx"));
+    for (para, path, offset, text) in [
+        (0, vec![], 9, "note@a.kr"),
+        (table_para, vec![(table_control, 0, 0)], 0, "cell@a.kr"),
+    ] {
+        let inserted: serde_json::Value = serde_json::from_str(
+            &doc.insert_hidden_comment_native(0, para, &path, offset)
+                .unwrap(),
+        )
+        .unwrap();
+        let control = inserted["controlIdx"].as_u64().unwrap() as usize;
+        let mut sub = HwpDocument::from(
+            doc.hidden_comment_document(0, para, &path, control)
+                .unwrap(),
+        );
+        link(&mut sub, text);
+        doc.set_hidden_comment_from(0, para, &path, control, sub.document())
+            .unwrap();
+    }
+
+    fn walk(paragraphs: &[Paragraph], out: &mut Vec<Paragraph>) {
+        for p in paragraphs {
+            if p.text.contains('@') {
+                out.push(p.clone());
+            }
+            for c in &p.controls {
+                match c {
+                    Control::HiddenComment(h) => walk(&h.paragraphs, out),
+                    Control::Table(t) => t.cells.iter().for_each(|c| walk(&c.paragraphs, out)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    // 글, 링크 수, 파랗거나 밑줄 친 글자 모양이 남았는지.
+    let state = |core: &DocumentCore| {
+        let mut found = Vec::new();
+        walk(&core.document().sections[0].paragraphs, &mut found);
+        let mut rows: Vec<(String, usize, bool)> = found
+            .iter()
+            .map(|p| {
+                let links = p
+                    .controls
+                    .iter()
+                    .filter(
+                        |c| matches!(c, Control::Field(f) if f.field_type == FieldType::Hyperlink),
+                    )
+                    .count();
+                let shapes = &core.document().doc_info.char_shapes;
+                let styled = (0..p.text.chars().count()).any(|i| {
+                    let shape = &shapes[p.char_shape_id_at(i).unwrap() as usize];
+                    shape.text_color != 0 || shape.underline_type != UnderlineType::None
+                });
+                (p.text.clone(), links, styled)
+            })
+            .collect();
+        rows.sort();
+        rows
+    };
+    let expected = |links: usize, styled: bool| {
+        ["body@a.kr", "cell@a.kr", "note@a.kr"].map(|text| (text.to_string(), links, styled))
+    };
+    let kind = names(&["하이퍼링크"]);
+    let check = |label: &str, core: &mut DocumentCore| {
+        assert_eq!(state(core), expected(1, true), "{label}: 지우기 전");
+        assert_eq!(
+            core.hyperlink_targets_native().len(),
+            1,
+            "{label}: 링크 문단"
+        );
+        assert_eq!(
+            core.control_codes_native(&kind).len(),
+            1,
+            "{label}: 찾아가기"
+        );
+        let erased = core.erase_control_codes_native(&kind, None).unwrap();
+        assert_eq!(erased, 3, "{label}");
+        assert_eq!(state(core), expected(0, false), "{label}: 지운 뒤");
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(state(&reopened), expected(0, false), "{label}: 저장본");
+        }
+    };
+    for (label, bytes) in [
+        ("HWP 다시 열기", doc.export_hwp_native().unwrap()),
+        ("HWPX 다시 열기", doc.export_hwpx_native().unwrap()),
+    ] {
+        check(label, &mut DocumentCore::from_bytes(&bytes).unwrap());
+    }
+    // 앱은 블록에서 고른 자리만 번호로 지운다. 숨은 설명 하나를 골라도 나머지 링크는 그대로다.
+    let mut block = DocumentCore::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+    let index = block
+        .control_codes_deep_native(&kind)
+        .iter()
+        .position(|code| code.para == 0 && !code.path.is_empty())
+        .unwrap();
+    let erased = block
+        .erase_control_codes_deep_native(&kind, &[index])
+        .unwrap();
+    assert_eq!(erased, 1, "블록");
+    let mut left = expected(1, true);
+    left[2] = ("note@a.kr".to_string(), 0, false);
+    assert_eq!(state(&block), left, "블록");
+    check("편집 중", &mut doc);
+}
+
 #[test]
 fn erasing_master_pages_skips_codes_inside_them() {
     let mut doc = lines(&["본문"]);
