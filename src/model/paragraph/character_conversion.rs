@@ -192,11 +192,6 @@ impl Paragraph {
             if shorter {
                 // 탁점을 합칠 때 본체 글자와 그 서식은 그대로 두고 둘째 글자만 줄인다.
                 self.delete_text_at(after, 1);
-                for mark in &mut self.title_marks {
-                    if mark.char_idx > after {
-                        mark.char_idx -= 1;
-                    }
-                }
                 continue;
             }
             self.resize_character(at, false);

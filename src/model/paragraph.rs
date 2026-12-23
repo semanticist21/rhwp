@@ -2510,13 +2510,13 @@ impl Paragraph {
                     let ends_here_outside = range.start_char_idx < range.end_char_idx
                         && range.end_char_idx == effective_char_offset
                         && keeps_boundary_text_outside(control);
-                    // 보호 필드 앞의 빈 메모(캐럿 자리 메모)도 친 글을 품지 않는다.
+                    // 빈 메모(캐럿 자리 메모)도 친 글을 품지 않는다.
                     let empty_link_before_object = range.start_char_idx == effective_char_offset
                         && range.end_char_idx == effective_char_offset
                         && range.control_idx < object_index
                         && matches!(control,
                             Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink
-                                || (before_protection.is_some() && field.is_memo()));
+                                || field.is_memo());
                     ends_here_outside || empty_link_before_object
                 })
                 .count();
@@ -2610,6 +2610,7 @@ impl Paragraph {
                 .count() as u32;
             (self.controls.len() as u32 + empty_link_ends) * 8
         };
+        let requested = char_offset;
         let char_offset = effective_char_offset;
         // 링크 경계에 삽입하는 글자는 링크 밖에 둔다. 시작 경계에서는 링크의
         // 서식 run을 뒤로 밀고, 끝 경계에서는 복원된 일반 서식 run을 유지한다.
@@ -2713,6 +2714,48 @@ impl Paragraph {
             } else {
                 utf16_insert_pos
             };
+
+        // 글 없는 문단이나 빈 메모·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
+        // 슬롯을 다 세지 않는다. 그대로 두면 앞 문단에서 연 차례·메모가 닫히는 빈 줄에 친 글이 끝 표지 앞에
+        // 놓여 범위와 어긋나고, 그 문단에 필드를 더 넣지 못한다. 글을 넣은 뒤 범위에 맞춰 슬롯을 다시 놓는다.
+        let uncounted_slots = effective_char_offset == text_len
+            && (text_len == 0
+                && !(self.field_ranges.is_empty() && self.orphan_field_ends.is_empty())
+                || self.title_marks.iter().any(|m| m.char_idx == text_len)
+                || self.field_ranges.iter().any(|r| {
+                    r.start_char_idx == text_len
+                        && r.end_char_idx == text_len
+                        && is_memo_control(self.controls.get(r.control_idx))
+                }));
+        let settled = uncounted_slots.then(|| {
+            let mut trailing = 0;
+            let place = |(ci, &pos): (usize, &usize)| {
+                if Some(ci) == trailing_number {
+                    return text_len - 1;
+                }
+                if pos < text_len {
+                    return pos;
+                }
+                trailing += 1;
+                let before_text = match before_object {
+                    Some((_, object)) => ci < object,
+                    None => {
+                        text_len == 0 || after_inline_control || trailing <= requested - text_len
+                    }
+                };
+                text_len
+                    + if before_text {
+                        0
+                    } else {
+                        new_text.chars().count()
+                    }
+            };
+            control_positions
+                .iter()
+                .enumerate()
+                .map(place)
+                .collect::<Vec<_>>()
+        });
 
         // 새 텍스트의 UTF-16 총 길이
         let new_chars: Vec<char> = new_text.chars().collect();
@@ -2877,16 +2920,24 @@ impl Paragraph {
             }
         }
 
-        // 5-2. 다른 문단의 필드를 닫는 고아 끝도 뒤 글자와 함께 민다. 같은 자리의 끝은
+        // 5-2. 다른 문단의 필드를 닫는 고아 끝과 제목 차례 표시도 뒤 글자와 함께 민다. 같은 자리의 끝은
         //      그대로 둔다 — 글은 끝 슬롯 뒤(범위 밖)에 들어간다.
         for end in &mut self.orphan_field_ends {
             if end.char_idx > char_offset {
                 end.char_idx += inserted_len;
             }
         }
+        for mark in &mut self.title_marks {
+            if mark.char_idx > char_offset {
+                mark.char_idx += inserted_len;
+            }
+        }
 
         // 6. char_count 갱신
         self.char_count += utf16_delta;
+        if let Some(positions) = settled {
+            self.rebuild_char_offsets(&positions);
+        }
 
         if let Some(char_shape_id) = first_shape {
             self.restore_char_shape_runs(
@@ -3144,12 +3195,17 @@ impl Paragraph {
         // IME 조합 중 delete→insert 사이클에서 필드가 일시적으로 비워질 수 있음.
         self.field_ranges
             .retain(|fr| fr.start_char_idx <= fr.end_char_idx);
-        // 다른 문단의 필드를 닫는 고아 끝도 같은 규칙으로 당긴다.
-        for end in &mut self.orphan_field_ends {
-            if end.char_idx >= del_end {
-                end.char_idx -= actual_count;
-            } else if end.char_idx > char_offset {
-                end.char_idx = char_offset;
+        // 다른 문단의 필드를 닫는 고아 끝과 제목 차례 표시도 같은 규칙으로 당긴다.
+        for at in (self
+            .orphan_field_ends
+            .iter_mut()
+            .map(|end| &mut end.char_idx))
+        .chain(self.title_marks.iter_mut().map(|mark| &mut mark.char_idx))
+        {
+            if *at >= del_end {
+                *at -= actual_count;
+            } else if *at > char_offset {
+                *at = char_offset;
             }
         }
 
@@ -4307,7 +4363,10 @@ impl Paragraph {
             && offsets.get(at).is_some_and(|&start| {
                 offsets
                     .get(at + 1)
-                    .is_none_or(|&next| next >= start + CTRL_CHAR_CODE_UNITS)
+                    // 뒤에 필드 끝 같은 슬롯이 있는 일반 공백은 1 + 8k 만큼 떨어진다.
+                    .is_none_or(|&next| {
+                        next > start && (next - start).is_multiple_of(CTRL_CHAR_CODE_UNITS)
+                    })
             })
     }
 
@@ -4739,6 +4798,9 @@ impl Paragraph {
             }
         };
 
+        // 지우기와 넣기도 이 표지들을 옮기므로 편집 전 자리에서 센다.
+        let orphans: Vec<_> = self.orphan_field_ends.iter().map(|e| e.char_idx).collect();
+        let titles: Vec<_> = self.title_marks.iter().map(|m| m.char_idx).collect();
         if deleted > 0 {
             self.delete_text_at(at, deleted);
         }
@@ -4752,11 +4814,11 @@ impl Paragraph {
                 ..r.clone()
             })
             .collect();
-        for (i, end) in self.orphan_field_ends.iter_mut().enumerate() {
-            end.char_idx = place(end.char_idx, Slot::Orphan(i));
+        for (i, (end, x)) in self.orphan_field_ends.iter_mut().zip(orphans).enumerate() {
+            end.char_idx = place(x, Slot::Orphan(i));
         }
-        for (i, mark) in self.title_marks.iter_mut().enumerate() {
-            mark.char_idx = place(mark.char_idx, Slot::Title(i));
+        for (i, (mark, x)) in self.title_marks.iter_mut().zip(titles).enumerate() {
+            mark.char_idx = place(x, Slot::Title(i));
         }
         let moved: Vec<usize> = (positions.iter().enumerate())
             .map(|(ci, &p)| place(p, Slot::Control(ci)))

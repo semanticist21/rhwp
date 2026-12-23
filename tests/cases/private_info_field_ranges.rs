@@ -433,3 +433,96 @@ fn a_space_before_a_field_end_is_not_the_place_of_a_note_number() {
     let core = with_fields(Area::Note, Kind::Bookmark, &[(17, 30)]);
     assert_reopens(&core, Area::Note, "각주 책갈피");
 }
+
+/// 앞 문단에서 연 필드가 닫히는 빈 줄에 친 글은 그 필드 뒤에 놓이고, 그 글을 보호할 수 있다.
+#[test]
+fn text_typed_on_an_empty_closing_line_can_be_protected() {
+    for kind in ["차례", "메모", "책갈피"] {
+        let mut core = body_lines(&["첫 줄", ""]);
+        over_two_lines(&mut core, kind, 0);
+        core.insert_text_native(0, 1, 0, "연락 01012345678")
+            .unwrap();
+        assert_eq!(look(&core, Area::Body).ends, [0], "{kind}");
+        assert_ranges_kept(core, Area::Body, &MATCHES[..1], kind);
+    }
+}
+
+#[test]
+fn text_replacing_the_whole_last_line_of_a_field_can_be_protected() {
+    for kind in ["메모", "책갈피"] {
+        for typed in [false, true] {
+            let case = format!("{kind} 입력={typed}");
+            let mut core = body_lines(&["첫 줄", "둘째 줄"]);
+            over_two_lines(&mut core, kind, 4);
+            let text = "연락 01012345678";
+            if typed {
+                core.replace_body_text_local_native(0, 1, 0, 4, text)
+                    .unwrap();
+            } else {
+                core.replace_text_native(0, 1, 0, 4, text).unwrap();
+            }
+            assert_eq!(look(&core, Area::Body).ends, [0], "{case}");
+            assert_ranges_kept(core, Area::Body, &MATCHES[..1], &case);
+        }
+    }
+}
+
+/// 빈 메모가 있는 문단 끝이나 개체 앞에 친 글도 메모 뒤에 놓이고 보호할 수 있다.
+#[test]
+fn text_typed_at_a_memo_without_text_can_be_protected() {
+    for (name, line, at) in [("빈 문단", "", 0), ("문단 끝", "앞 ", 2)] {
+        let mut core = body_lines(&[line]);
+        core.insert_memo_at(0, 0, at, at, "쓴이", "메모").unwrap();
+        core.insert_text_native(0, 0, at, "01012345678").unwrap();
+        assert_eq!(
+            look(&core, Area::Body).fields,
+            [("Memo".to_string(), at, at)],
+            "{name}"
+        );
+        assert_ranges_kept(core, Area::Body, &[at], name);
+    }
+}
+
+/// 앞에 글을 넣거나 지우면 제목 차례 표시도 제 글자를 따라가고, 그 문단의 글을 보호할 수 있다.
+#[test]
+fn title_marks_follow_their_text_so_the_paragraph_can_be_protected() {
+    let mut core = body_lines(&["연락 01012345678 끝"]);
+    let marks = |core: &DocumentCore| -> Vec<usize> {
+        let para = &core.document().sections[0].paragraphs[0];
+        para.title_marks.iter().map(|m| m.char_idx).collect()
+    };
+    assert!(core.insert_title_mark_native(0, 0, 14, false).unwrap());
+    core.insert_text_native(0, 0, 0, "새 ").unwrap();
+    assert_eq!(marks(&core), [16]);
+    core.delete_text_native(0, 0, 0, 2).unwrap();
+    assert_eq!(marks(&core), [14]);
+    let end = 16;
+    core.insert_text_native(0, 0, end, " 꼬리").unwrap();
+    assert_eq!(marks(&core), [14]);
+    protect(&mut core, &MATCHES[..1]).unwrap();
+    for (format, opened) in reopened(&core) {
+        assert_eq!(marks(&opened), [14], "{format}");
+        assert_eq!(
+            look(&opened, Area::Body),
+            look(&core, Area::Body),
+            "{format}"
+        );
+    }
+}
+
+/// 누름틀이 있는 문단에 친 글은 앞 문단에서 연 필드의 끝을 친 글자 수만큼만 민다.
+#[test]
+fn typing_beside_a_click_here_field_moves_a_later_field_end_once() {
+    let mut core = body_lines(&["첫 줄", "연락 01012345678 끝"]);
+    over_two_lines(&mut core, "책갈피", 15);
+    core.insert_click_here_field_at(0, 1, 0, "안내", "", "틀", true)
+        .unwrap();
+    core.clear_active_field();
+    let before = look(&core, Area::Body).ends[0];
+    core.insert_text_native(0, 1, 2, "처").unwrap();
+    assert_eq!(look(&core, Area::Body).ends, [before + 1]);
+    core.delete_text_native(0, 1, 2, 1).unwrap();
+    assert_eq!(look(&core, Area::Body).ends, [before]);
+    protect(&mut core, &MATCHES[..1]).unwrap();
+    assert_reopens(&core, Area::Body, "누름틀");
+}
