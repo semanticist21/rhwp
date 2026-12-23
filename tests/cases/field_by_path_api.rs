@@ -58,6 +58,8 @@ fn header_code_and_page_number_by_path_survive_saves() {
     for reopened in std::iter::once(&doc).chain(reopen_both(&doc).iter()) {
         let codes = summaries(reopened);
         assert_eq!(codes.len(), 1);
+        // 양식 모드에서 편집 가능(속성 1)이 저장한 뒤에도 목록에 나온다.
+        assert!(codes[0].editable_in_form);
         assert_eq!(codes[0].cell_path, path);
         assert_eq!(codes[0].value, "지은이");
         assert_eq!(codes[0].command, "$author");
