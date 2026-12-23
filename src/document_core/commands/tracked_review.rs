@@ -796,7 +796,9 @@ impl DocumentCore {
         } else {
             (vec![], vec![(section, para, path.to_vec())])
         };
-        self.reflow_after_code_erase(body, nested, &[section]);
+        // 고친 문단만 다시 짠다. 구역 전체를 다시 짜면 여러 곳을 바꾸는 편집이 문단 수의 제곱으로 느려진다.
+        self.reflow_after_code_erase(body, nested, &[]);
+        self.recompose_cell_host(section, para);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(())
@@ -1575,6 +1577,56 @@ mod tests {
             core.decide_text_change(id, false).unwrap();
         }
         assert_eq!(core.document.sections[0].paragraphs[0].text, text);
+    }
+
+    /// 기록하는 편집도 고친 문단만 다시 짠다. 구역 전체를 다시 짜면 1,600곳 바꾸기가 6초에서 48초로 늘어난다.
+    #[test]
+    fn recording_lays_out_only_the_edited_paragraph() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        for para in 0..4 {
+            doc.insert_text_native(0, para, 0, "가나다").unwrap();
+            doc.split_paragraph_native(0, para, 3, None).unwrap();
+        }
+        doc.begin_batch_native().unwrap();
+        doc.record_text_edit(0, 1, &[], 1, 2, "라", "나", "2026-12-24T00:00:00Z", true)
+            .unwrap();
+        doc.record_text_edit(0, 3, &[], 0, 0, "마", "나", "2026-12-24T00:00:00Z", true)
+            .unwrap();
+        assert_eq!(
+            doc.dirty_paragraphs[0],
+            Some(vec![false, true, false, true, false])
+        );
+        doc.end_batch_native().unwrap();
+    }
+
+    /// 글자처럼 취급 표의 칸에 기록하며 줄을 늘리면 기록하지 않을 때처럼 뒤 글이 표 아래로 내려간다.
+    #[test]
+    fn recording_in_an_inline_table_moves_the_text_below_it() {
+        let line_end = |tracked: bool| {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().unwrap();
+            doc.create_table_ex_native(0, 0, 0, 1, 1, true, Some(&[6000]), None)
+                .unwrap();
+            let table = doc.document.sections[0].paragraphs[0]
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))
+                .unwrap();
+            doc.insert_text_in_cell_native(0, 0, table, 0, 0, 0, "가")
+                .unwrap();
+            let path = [(table, 0, 0)];
+            let text = "나".repeat(40);
+            if tracked {
+                doc.record_text_edit(0, 0, &path, 1, 1, &text, "나", "2026-12-24T00:00:00Z", true)
+                    .unwrap();
+            } else {
+                doc.insert_text_in_cell_by_path(0, 0, &path, 1, &text)
+                    .unwrap();
+            }
+            doc.document.sections[0].paragraphs[0].line_segs[0].line_height
+        };
+        assert_eq!(line_end(true), line_end(false));
     }
 
     #[test]
