@@ -237,11 +237,7 @@ pub fn parse_chart_xml(xml: &[u8]) -> Option<OoxmlChart> {
                 chart.categories = labels
                     .labels
                     .iter()
-                    .map(|point| {
-                        quick_xml::escape::unescape(&point.text)
-                            .map(|value| value.into_owned())
-                            .unwrap_or_else(|_| point.text.clone())
-                    })
+                    .map(|point| point.text.clone())
                     .collect();
             }
             for (series, source) in chart.series.iter_mut().zip(data.series.iter()) {

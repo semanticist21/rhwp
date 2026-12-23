@@ -162,6 +162,25 @@ fn boundary(
     })
 }
 
+/// 글자 `text`에서 열어 `end`에서 닫는 필드가 그 자리의 개인 정보 보호 필드보다 앞에서 열려야 하면 그
+/// (원시 위치, 컨트롤 번호). 빈 필드는 보호한 글에 들지 않고, 보호한 글을 모두 감싼 필드는 보호 필드를 품는다.
+pub(super) fn slot_before_protection(
+    para: &Paragraph,
+    text: usize,
+    end: usize,
+) -> Option<(u32, usize)> {
+    let control = para.protection_starting_at(text)?;
+    let range = para
+        .field_ranges
+        .iter()
+        .find(|range| range.control_idx == control)?;
+    if text < end && end < range.end_char_idx {
+        return None;
+    }
+    let (raw, _) = (*crate::serializer::body_text::control_stream_slots(para).get(control)?)?;
+    Some((raw, control))
+}
+
 /// 문단 목록에서 고른 범위에 시작·끝 표지를 함께 넣고 시작 컨트롤 번호를 돌려준다.
 /// 호출자가 필드 종류별 겹침 규칙을 검사한다. 양쪽 경계를 모두 확인한 뒤에만 문서를 바꾼다.
 pub(crate) fn wrap_field_slots(
@@ -176,13 +195,22 @@ pub(crate) fn wrap_field_slots(
             "필드 범위가 문단과 맞지 않습니다".into(),
         ));
     }
-    let begin = boundary(&list[start.0], start.1, logical, true)?;
-    let close = if start == end {
+    let mut begin = boundary(&list[start.0], start.1, logical, true)?;
+    let mut close = if start == end {
         begin
     } else {
         boundary(&list[end.0], end.1, logical, false)?
     };
     let single = start.0 == end.0;
+    let last = if single { close.text } else { usize::MAX };
+    if let Some((raw, control)) = slot_before_protection(&list[start.0], begin.text, last)
+        .filter(|&(_, control)| control < begin.control)
+    {
+        (begin.raw, begin.control) = (raw, control);
+        if start == end {
+            close = begin;
+        }
+    }
     if single && (close.control < begin.control || close.raw < begin.raw) {
         return Err(HwpError::InvalidField(
             "필드의 끝이 시작보다 앞에 있습니다".into(),

@@ -7,7 +7,7 @@
 //!
 //! 이 층은 **기계적**이다 — 값이 수치인지, CSV 행·열 수가 맞는지, 원형에 계열을 더해도
 //! 되는지 같은 의미 검증은 코어 한 곳에 둔다(검증기를 코어와 CLI 로 가르지 않는다).
-//! 여기서 거부하는 것은 주소 오류·중복 지목·겹침·XML 을 깨뜨리는 텍스트·구조 좌표 부재뿐이다.
+//! 여기서 거부하는 것은 주소 오류·중복 지목·겹침·제어 문자가 든 텍스트·구조 좌표 부재뿐이다.
 //!
 //! ## 구조 편집의 형태 (#5652)
 //!
@@ -120,10 +120,7 @@ pub enum PatchError {
         series: usize,
         point: usize,
     },
-    /// XML 을 깨뜨리는 문자(`<`, `>`, `&`, 제어문자)가 들어 있다.
-    ///
-    /// 이스케이프해서 넣지 않고 거부한다. 최소 diff 의 전제는 "쓴 텍스트가 곧
-    /// 파일의 바이트"이고, 몰래 이스케이프하면 왕복이 그 전제를 잃는다.
+    /// XML 에 넣을 수 없는 제어 문자가 들어 있다. `<`, `>`, `&` 는 이스케이프해 쓴다.
     UnsafeText {
         series: usize,
         point: usize,
@@ -142,7 +139,7 @@ pub enum PatchError {
     SeriesNameNotPatchable {
         series: usize,
     },
-    /// [#5652] 계열명에 XML 특수문자가 있다.
+    /// [#5652] 계열명에 제어 문자가 있다.
     UnsafeName {
         series: usize,
     },
@@ -201,7 +198,7 @@ impl std::fmt::Display for PatchError {
                 "계열 {series} 점 {point} 은 빈 값(<c:v/>)이라 제자리 치환 대상이 아니다"
             ),
             Self::UnsafeText { series, point } => {
-                write!(f, "계열 {series} 점 {point} 의 값에 XML 특수문자가 있다")
+                write!(f, "계열 {series} 점 {point} 의 글에 제어 문자가 있다")
             }
             Self::SpanOutOfRange { series, point } => {
                 write!(f, "계열 {series} 점 {point} 의 구간이 입력 밖이다")
@@ -216,7 +213,7 @@ impl std::fmt::Display for PatchError {
                 )
             }
             Self::UnsafeName { series } => {
-                write!(f, "계열 {series} 의 이름에 XML 특수문자가 있다")
+                write!(f, "계열 {series} 의 이름에 제어 문자가 있다")
             }
             Self::BlockNotResizable { series, target } => write!(
                 f,
@@ -296,13 +293,16 @@ impl PatchError {
     }
 }
 
-/// `<c:v>` 안에 그대로 놓아도 XML 이 깨지지 않는 텍스트인가.
+/// `<c:v>` 에 넣을 수 있는 텍스트인가(제어 문자가 없다).
 ///
 /// [#5652] 코어가 계열명·라벨·새 점 텍스트를 선검사할 수 있게 공개한다.
 pub fn is_safe_text(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | '&') || c.is_control())
+    !text.chars().any(char::is_control)
+}
+
+/// `<`, `>`, `&` 만 이스케이프한다(한컴 저장본도 따옴표는 그대로 둔다).
+fn escaped(text: &str) -> std::borrow::Cow<'_, str> {
+    quick_xml::escape::partial_escape(text)
 }
 
 /// 결정된 splice 하나 — 구간을 이 바이트열로 바꾼다. 길이 0 구간이면 삽입, 빈 바이트열이면 삭제.
@@ -499,7 +499,8 @@ impl<'a> Planner<'a> {
             point: edit.point,
             len: points.len(),
         })?;
-        if !is_safe_text(&edit.text) {
+        // 바뀌지 않은 글은 파일의 줄바꿈까지 원본 바이트 그대로 둔다.
+        if edit.text != point.text && !is_safe_text(&edit.text) {
             return Err(PatchError::UnsafeText {
                 series: edit.series,
                 point: edit.point,
@@ -539,9 +540,14 @@ impl<'a> Planner<'a> {
             series: edit.series,
             point: edit.point,
         })?;
+        // 바뀌지 않은 글은 원본 표기(`&#38;` 등)를 그대로 둔다.
+        let bytes = match self.xml.get(span.clone()) {
+            Some(raw) if edit.text == point.text => raw.to_vec(),
+            _ => escaped(&edit.text).as_bytes().to_vec(),
+        };
         self.push(
             span,
-            edit.text.as_bytes().to_vec(),
+            bytes,
             Addr::Point {
                 series: edit.series,
                 point: edit.point,
@@ -559,7 +565,11 @@ impl<'a> Planner<'a> {
         if !is_safe_text(text) {
             return Err(PatchError::UnsafeName { series });
         }
-        self.push(span, text.as_bytes().to_vec(), Addr::Structure { series });
+        self.push(
+            span,
+            escaped(text).as_bytes().to_vec(),
+            Addr::Structure { series },
+        );
         Ok(())
     }
 
@@ -1068,6 +1078,7 @@ fn fill_block(
 
 /// 새 점 요소 — 코퍼스(한컴) 형상 그대로 `<c:pt idx="n"><c:v>text</c:v></c:pt>`.
 fn point_element(prefix: &str, idx: usize, text: &str) -> String {
+    let text = escaped(text);
     format!("<{prefix}pt idx=\"{idx}\"><{prefix}v>{text}</{prefix}v></{prefix}pt>")
 }
 
@@ -1316,14 +1327,58 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_text_is_refused() {
+    fn control_characters_are_refused_and_xml_characters_are_escaped() {
         let xml = CHART.as_bytes();
         let data = scan_chart_values(xml).expect("스캔");
-        for bad in ["1<2", "a&b", "x>y", "a\nb"] {
-            assert!(
-                apply_value_edits(xml, &data, &[edit(0, 0, bad)]).is_err(),
-                "`{bad}` 는 거부되어야 한다"
-            );
+        assert!(apply_value_edits(xml, &data, &[edit(0, 0, "a\nb")]).is_err());
+        // XML 문자는 이스케이프해 쓰고, 다시 읽으면 같은 글이다. 그대로 되쓰면 바이트도 같다.
+        let text = "1 < 2 & R&D > &amp;";
+        let out = apply_value_edits(xml, &data, &[edit(0, 0, text)]).expect("패치");
+        let data = scan_chart_values(&out).expect("스캔");
+        assert_eq!(data.series[0].values[0].text, text);
+        assert_eq!(
+            apply_value_edits(&out, &data, &[edit(0, 0, text)]).expect("패치"),
+            out
+        );
+    }
+
+    /// 파일의 항목 이름에 줄바꿈이 있어도 그대로 두면 계열을 넣거나 덧붙일 수 있다. 새로 쓴 제어 문자는
+    /// 여전히 거절한다.
+    #[test]
+    fn unchanged_labels_with_line_breaks_are_copied() {
+        let xml = concat!(
+            r#"<c:chartSpace><c:chart><c:plotArea><c:barChart><c:ser>"#,
+            r#"<c:idx val="0"/><c:order val="0"/>"#,
+            r#"<c:cat><c:strLit><c:ptCount val="1"/>"#,
+            "<c:pt idx=\"0\"><c:v>위\n아래</c:v></c:pt></c:strLit></c:cat>",
+            r#"<c:val><c:numLit><c:ptCount val="1"/>"#,
+            r#"<c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val>"#,
+            r#"</c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+        );
+        let data = scan_chart_values(xml.as_bytes()).expect("스캔");
+        let labels = |text: &str| Some(vec![text.to_string()]);
+        let values = vec!["2".to_string()];
+        let insert = |label: &str| ChartEdit::InsertSeries {
+            at: 0,
+            name: None,
+            labels: labels(label),
+            values: values.clone(),
+        };
+        let append = |label: &str| ChartEdit::AppendSeries {
+            name: None,
+            labels: labels(label),
+            values: values.clone(),
+        };
+        for edit in [insert("위\n아래"), append("위\n아래")] {
+            let out = apply_chart_edits(xml.as_bytes(), &data, &[edit]).expect("계열 추가");
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.matches("<c:v>위\n아래</c:v>").count(), 2, "{text}");
+        }
+        for edit in [insert("위\n새 줄"), append("위\n새 줄")] {
+            assert!(matches!(
+                apply_chart_edits(xml.as_bytes(), &data, &[edit]),
+                Err(PatchError::UnsafeText { .. })
+            ));
         }
     }
 

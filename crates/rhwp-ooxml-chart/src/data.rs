@@ -37,8 +37,8 @@ pub struct ChartPoint {
     /// 없다.** 결측치는 실데이터에서 흔하므로 문서 전체 읽기를 막지 않고, 그 점을 지목한
     /// 편집만 거부한다(`patch::PatchError::ValueNotPatchable`).
     pub span: Option<Range<usize>>,
-    /// 구간의 바이트 그대로. **이스케이프를 해제하지 않는다** — 이 문자열을 되쓰면
-    /// 바이트가 원본과 같아야 한다는 것이 최소 diff 의 기준이다.
+    /// 구간의 글. 이스케이프(`&amp;` 등)를 푼 값이다 — 쓰는 쪽(`patch`)이 다시 이스케이프하고,
+    /// 바뀌지 않은 글은 원본 바이트를 그대로 둔다.
     pub text: String,
     /// [#5652] `<c:pt …>…</c:pt>` **요소** 구간 `[start, end)`.
     ///
@@ -858,10 +858,9 @@ pub fn scan_chart_values(xml: &[u8]) -> Result<ChartData, ChartScanError> {
                             // 닫는 태그 직전 = 텍스트 끝. 닫는 태그 길이를 계산하지 않는다.
                             let span = start..pos_before;
                             let idx = state.cur_idx.unwrap_or(0);
-                            let body = text
-                                .get(span.clone())
-                                .map(str::to_string)
-                                .unwrap_or_default();
+                            let raw = text.get(span.clone()).unwrap_or_default();
+                            let body = quick_xml::escape::unescape(raw)
+                                .map_or_else(|_| raw.to_string(), |text| text.into_owned());
                             push_point(
                                 &mut state,
                                 ChartPoint {

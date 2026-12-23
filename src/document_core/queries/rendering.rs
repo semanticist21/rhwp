@@ -5582,6 +5582,16 @@ impl DocumentCore {
         }
     }
 
+    /// 표의 줄·칸을 바꾼 뒤 구역을 다시 짠다. Batch 안에서는 표를 품은 문단만 짜고 구역은 batch 끝에
+    /// 한 번 짠다(표 정렬은 줄마다 이 길을 지난다). 바탕쪽 표는 품은 본문 문단이 없어 그때마다 구역을 짠다.
+    pub(crate) fn recompose_table_section(&mut self, section_idx: usize, para_idx: usize) {
+        if !self.batch_mode || para_idx >= self.document.sections[section_idx].paragraphs.len() {
+            return self.recompose_section(section_idx);
+        }
+        self.recompose_paragraph(section_idx, para_idx);
+        self.batch_recompose_sections.insert(section_idx);
+    }
+
     /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
     /// 짜면 바뀐 문단을 가릴 수 없어, 칸이 자란 글자처럼 취급 표의 저장 줄을 맞추지 못한다
     /// (`tac_host_rows`). 바탕쪽 문단처럼 본문 문단이 아닌 자리는 구역 전체를 다시 짠다.
@@ -6324,6 +6334,7 @@ impl DocumentCore {
     pub(crate) fn paginate_if_needed(&mut self) {
         if !self.batch_mode {
             self.paginate();
+            self.settle_page_footnotes();
         }
     }
 
@@ -6416,8 +6427,8 @@ impl DocumentCore {
                 );
             }
         }
-        // 편집으로 일부 문단만 바뀐 구역: 너비가 다른 단에 걸친 문단이 새 쪽 나눔에서 다른
-        // 줄로 단을 넘기면 그 단 너비로 다시 접고 한 번 더 나눈다. 불러온 문서는 저장 줄대로 둔다.
+        // 편집으로 일부 문단만 바뀐 구역: 새 쪽 나눔에서 너비가 다른 단으로 옮긴 문단은 그 단 너비로
+        // 다시 접고 또 나눈다. 불러온 문서는 저장 줄대로 둔다.
         let edited_sections: Vec<usize> = (0..self.document.sections.len())
             .filter(|&index| {
                 self.dirty_sections.get(index) == Some(&true)
@@ -6425,7 +6436,12 @@ impl DocumentCore {
             })
             .collect();
         self.paginate_viewport_pass_with_storage(&empty_breaks, None, clean_prefix, storage)?;
-        if self.refold_unequal_column_paragraphs(&edited_sections) {
+        // 다시 접은 문단이 뒤 문단을 또 다른 단으로 옮길 수 있어 자리가 잡힐 때까지 되풀이한다.
+        // ponytail: 두 단을 오가는 문단에 갇히지 않게 여덟 번에서 멈춘다. 남은 문단은 다음 편집이 접는다.
+        for _ in 0..8 {
+            if !self.refold_unequal_column_paragraphs(&edited_sections) {
+                break;
+            }
             self.paginate_pass_with_storage(&empty_breaks, storage)?;
         }
         self.settle_body_page_fields(&empty_breaks);

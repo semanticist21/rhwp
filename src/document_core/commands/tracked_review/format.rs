@@ -357,6 +357,20 @@ impl Review {
         let Some(at) = span.mark else {
             return Ok(());
         };
+        // 글이 없는 문단은 서식이 개체 자리까지 문단 전체에 걸린다. 끝 표지만 되돌리면 표의 줄 높이와
+        // 이어 칠 글의 모양이 바뀐 채 남는다.
+        if p.text.is_empty() && !holds_other_storage(p) {
+            let mut restored = false;
+            for shape in &mut p.char_shapes {
+                if shape.char_shape_id == u32::from(span.current) {
+                    shape.char_shape_id = previous;
+                    restored = true;
+                }
+            }
+            if restored {
+                return Ok(());
+            }
+        }
         let shapes = mark_shapes(p, at);
         if shapes.is_empty() && at >= p.char_count.saturating_sub(1) {
             p.char_shapes.insert(
@@ -376,6 +390,14 @@ impl Review {
         }
         Ok(())
     }
+}
+
+// 합친 문단의 머리나 숨은 원문처럼 다른 저장 글이 함께 들었는가.
+fn holds_other_storage(p: &Paragraph) -> bool {
+    p.tracking
+        .iter()
+        .flat_map(|t| &t.items)
+        .any(|m| matches!(&m.item, TrackedItem::Break(_) | TrackedItem::Hidden(_)))
 }
 
 fn has_own_target(p: &Paragraph, id: u32) -> bool {

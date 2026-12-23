@@ -22,6 +22,20 @@ fn json(text: String) -> Value {
 /// 단별 너비 47.3mm·94.7mm, 간격 8mm의 두 단 빈 문서에 시험 글을 120번 이어 친다.
 /// `para`가 1이면 빈 첫 문단 뒤의 둘째 문단(단 정의 조판 부호가 없는 보통 문단)에 친다.
 fn typed_document(para_idx: usize) -> (HwpDocument, usize) {
+    let mut doc = unequal_columns();
+    if para_idx == 1 {
+        doc.split_paragraph_native(0, 0, 0, None).unwrap();
+    }
+    let mut len = 0;
+    for _ in 0..120 {
+        doc.insert_text_native(0, para_idx, len, UNIT).unwrap();
+        len += UNIT.chars().count();
+    }
+    (doc, len)
+}
+
+/// 단별 너비 47.3mm·94.7mm, 간격 8mm의 두 단 빈 문서.
+fn unequal_columns() -> HwpDocument {
     let mut doc = HwpDocument::create_empty();
     doc.create_blank_document_native().unwrap();
     doc.set_column_def_native(0, 2, 0, false, 2268).unwrap();
@@ -34,15 +48,7 @@ fn typed_document(para_idx: usize) -> (HwpDocument, usize) {
             }
         }
     }
-    if para_idx == 1 {
-        doc.split_paragraph_native(0, 0, 0, None).unwrap();
-    }
-    let mut len = 0;
-    for _ in 0..120 {
-        doc.insert_text_native(0, para_idx, len, UNIT).unwrap();
-        len += UNIT.chars().count();
-    }
-    (doc, len)
+    doc
 }
 
 struct Run {
@@ -286,4 +292,75 @@ fn paragraph_pushed_down_by_enter_refolds_at_the_new_column_boundary() {
     doc.split_paragraph_native(0, 0, 0, None).unwrap();
     assert_folded_per_column(&doc, 1, len, SECOND_COLUMN_START - 16);
     assert_carets_on_drawn_lines(&doc, 1, len);
+}
+
+/// 모두 바꾸기로 글이 줄거나 늘어 다른 단으로 통째로 옮긴 문단은 옮긴 단의 너비로 접는다.
+/// 한 문단씩 새로 친 문서와 줄 나눔이 같아야 한다.
+#[test]
+fn replace_all_refolds_paragraphs_that_move_whole_into_another_column() {
+    let build = |word: &str| {
+        let mut doc = unequal_columns();
+        let text = format!("{word} ").repeat(20);
+        for para in 0..14 {
+            if para > 0 {
+                doc.split_paragraph_native(0, para - 1, text.chars().count(), None)
+                    .unwrap();
+            }
+            doc.insert_text_native(0, para, 0, &text).unwrap();
+        }
+        doc
+    };
+    // 문단마다 (줄 시작 글자, 줄 너비)와 그 줄을 그린 단.
+    let lines = |doc: &HwpDocument| -> Vec<Vec<(usize, i32, usize)>> {
+        let column_x = second_column_x(doc);
+        (0..14)
+            .map(|para_idx| {
+                let drawn = runs(doc, para_idx);
+                let para = &doc.document().sections[0].paragraphs[para_idx];
+                para.line_segs
+                    .iter()
+                    .map(|line| {
+                        let start = para.char_offsets.partition_point(|&o| o < line.text_start);
+                        let run = drawn
+                            .iter()
+                            .find(|run| run.start <= start && start < run.start + run.len)
+                            .unwrap_or_else(|| panic!("{para_idx}: {}", dump(doc, para_idx)));
+                        (start, line.segment_width, usize::from(run.x >= column_x))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    for (from, to) in [("바꿀낱말", "말"), ("말", "바꿀낱말")] {
+        let mut doc = build(from);
+        let before = lines(&doc);
+        // 앱의 모두 바꾸기: 뒤 낱말부터 하나씩 바꾸고 쪽은 끝에 한 번 나눈다.
+        doc.begin_batch_native().unwrap();
+        for para in (0..14).rev() {
+            for word in (0..20).rev() {
+                let len = from.chars().count();
+                doc.replace_text_native(0, para, word * (len + 1), len, to)
+                    .unwrap();
+            }
+        }
+        doc.end_batch_native().unwrap();
+        let after = lines(&doc);
+        assert!(
+            before.iter().zip(&after).any(|(b, a)| {
+                let column = b[0].2;
+                b.iter().all(|line| line.2 == column) && a.iter().all(|line| line.2 != column)
+            }),
+            "{from}→{to}: 통째로 다른 단으로 옮긴 문단이 있어야 한다"
+        );
+        for (para_idx, para) in after.iter().enumerate() {
+            for &(_, width, column) in para {
+                assert!(
+                    (width > 20000) == (column == 1),
+                    "{from}→{to} 문단 {para_idx}: 단 {column}의 줄 너비 {width}\n{}",
+                    dump(&doc, para_idx)
+                );
+            }
+        }
+        assert_eq!(after, lines(&build(to)), "{from}→{to}");
+    }
 }

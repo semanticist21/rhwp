@@ -730,7 +730,7 @@ impl DocumentCore {
                         // 고르고, 그 글자 바로 앞에 필드를 넣는다. 자리 글자는 결과를 채운 뒤 지워
                         // 그동안 누름틀이 비지 않게 한다(빈 필드 둘은 안팎을 가릴 수 없다).
                         if let Some(offset) = between {
-                            if !super::text_editing::insert_between_cell_objects(
+                            if !super::text_editing::insert_between_objects(
                                 para, at, offset, "0", active,
                             ) {
                                 return Err(HwpError::RenderError(

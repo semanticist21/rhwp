@@ -263,7 +263,7 @@ fn chart_data_title_reads_and_writes_like_hancom_data_dialog() {
     }
     let refused = json(
         &core
-            .set_chart_data_by_index_native(0, &edits("a<b"))
+            .set_chart_data_by_index_native(0, &edits("a\u{1}b"))
             .unwrap(),
     );
     assert_eq!(refused["ok"], false, "{refused}");
@@ -790,4 +790,69 @@ fn volume_candles_keep_their_open_and_close() {
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(result["invalid"][0]["reason"], "candleAnchorBroken");
     assert_eq!(data(&core, 0)["series"], before["series"]);
+}
+
+/// 표에서 온 이름표·계열 이름·제목·바깥 층의 `&`, `<`, `>`는 이스케이프해 쓰고 읽을 때 되돌린다.
+/// 저장본에서 온 글도 화면·편집 창에는 `R&D`로 보인다. 값만 고쳐도 다시 이스케이프하지 않는다.
+#[test]
+fn chart_texts_with_xml_characters_round_trip() {
+    let labels = serde_json::json!(["R&D", "A<B>", "\"따옴표\""]);
+    let edits = |values: [&str; 3]| {
+        serde_json::json!({
+            "structure": true,
+            "labels": labels,
+            "labelLevels": [["P&L", "", "x<y"]],
+            "series": [
+                {"name": "매출 & 비용", "values": values},
+                {"name": "<합계>", "values": ["4", "5", "6"]}
+            ],
+            "title": "Q&A &amp; R&D"
+        })
+        .to_string()
+    };
+    let check = |core: &DocumentCore, values: [&str; 3], case: &str| {
+        let value = data(core, 0);
+        assert_eq!(value["labels"], labels, "{case}");
+        assert_eq!(
+            value["labelLevels"],
+            serde_json::json!([["P&L", "", "x<y"]]),
+            "{case}"
+        );
+        assert_eq!(value["series"][0]["name"], "매출 & 비용", "{case}");
+        assert_eq!(value["series"][1]["name"], "<합계>", "{case}");
+        assert_eq!(
+            value["series"][0]["values"],
+            serde_json::json!(values),
+            "{case}"
+        );
+        assert_eq!(value["title"], "Q&A &amp; R&D", "{case}");
+    };
+    let mut core = blank();
+    let first = ["1", "2", "3"];
+    let result = json(
+        &core
+            .insert_chart_native(0, 0, 0, "column", &edits(first), "")
+            .unwrap(),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    check(&core, first, "넣기");
+    for (format, mut reopened) in [("HWP", reopen_hwp(&core)), ("HWPX", reopen_hwpx(&core))] {
+        check(&reopened, first, format);
+        let second = ["7", "8", "9"];
+        let wrote = json(
+            &reopened
+                .set_chart_data_by_index_native(0, &edits(second))
+                .unwrap(),
+        );
+        assert_eq!(wrote["ok"], true, "{format}: {wrote}");
+        check(&reopened, second, format);
+        check(&reopen_hwp(&reopened), second, format);
+        check(&reopen_hwpx(&reopened), second, format);
+        let svg = reopened.render_page_svg_native(0).unwrap();
+        assert!(svg.contains("R&amp;D"), "{format}");
+        assert!(
+            !svg.contains("R&amp;amp;D"),
+            "{format}: 두 번 이스케이프했다"
+        );
+    }
 }

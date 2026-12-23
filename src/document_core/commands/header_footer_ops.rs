@@ -446,6 +446,7 @@ impl DocumentCore {
             )));
         }
 
+        let turns = self.field_turns();
         let hf_para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
         // [Task #2337] undo 재삽입용으로 삭제될 텍스트를 먼저 확보한다. char 단위 슬라이스는
         // delete_text_at 의 클램핑(text_len - char_offset)과 동일 범위이며, Rust char 경계로
@@ -458,9 +459,15 @@ impl DocumentCore {
             .take(count)
             .collect();
         let controls = hf_para.controls.len();
-        hf_para.delete_text_at_removing_owned_controls(actual_offset, count);
+        crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+            hf_para,
+            actual_offset,
+            count,
+        );
         // 글자 자리를 차지한 개체나 새 번호 부호를 지웠을 때만 번호를 다시 센다.
-        if controls != hf_para.controls.len() && master_page_slot(apply_to).is_none() {
+        let removed = controls != hf_para.controls.len();
+        self.restore_field_turns(turns);
+        if removed && master_page_slot(apply_to).is_none() {
             self.refresh_object_numbers(None);
         }
 
@@ -1286,6 +1293,9 @@ impl DocumentCore {
         // 있어(margin_left/right 가 0.0 으로 폴백) 여백을 무시한 폭으로 리플로우해버린다.
         // formatting.rs 의 reflow_cell_paragraph(twin, text_editing.rs)와 동일하게
         // doc_info 에서 매번 새로 resolve 한다.
+        self.settle_numbering_marker(|core| {
+            core.get_hf_paragraph_ref(section_idx, is_header, apply_to, hf_para_idx)
+        });
         let styles = self.resolve_render_styles();
 
         // 문단 여백 적용
@@ -1386,6 +1396,7 @@ impl DocumentCore {
         {
             let para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
             para.para_shape_id = new_id;
+            para.numbering_marker = Default::default();
             restamp_indentation(&mut para.line_segs, old_indent, new_indent);
         }
 
@@ -1470,6 +1481,7 @@ impl DocumentCore {
             let para = self.get_hf_paragraph_mut(section_idx, is_header, apply_to, hf_para_idx)?;
             para.style_id = style_id as u8;
             para.para_shape_id = para_shape;
+            para.numbering_marker = Default::default();
             restamp_indentation(&mut para.line_segs, old_indent, new_indent);
             match old_style {
                 Some(old) => para.replace_style_char_shape_preserving_overrides(

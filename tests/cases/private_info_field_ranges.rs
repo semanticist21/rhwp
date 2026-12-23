@@ -1,0 +1,355 @@
+//! 관계형. 보호하거나 보호를 풀어도 같은 글에 걸린 다른 필드의 글자 범위는 그대로다.
+//!
+//! 종전에는 글자를 지우고 다시 넣어 바꾸었다. 마지막 글자를 바꾸면 거기서 끝나는 링크가 빈 링크가 되었고,
+//! 전화번호에 단 메모는 끝 표지와 범위가 어긋나 문서 전체의 `모두 보호`가 실패했다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::{DocumentCore, PrivateInfoRange};
+use rhwp::model::control::{Control, FieldType};
+use rhwp::model::paragraph::Paragraph;
+
+const PASSWORD: &str = "secret1";
+/// "연락 "(3) 뒤 전화번호 11글자, " 또는 "(4) 뒤 전화번호 11글자. 둘째 번호에는 UTF-16 두 단위 글자가 있다.
+const TEXT: &str = "연락 01012345678 또는 010😀7654321 끝";
+const LEN: usize = 11;
+const MATCHES: [usize; 2] = [3, 18];
+
+type Path = Vec<(usize, usize, usize)>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Area {
+    Body,
+    Cell,
+    Note,
+    Header,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Memo,
+    Link,
+    ClickHere,
+    Bookmark,
+}
+
+fn blank() -> DocumentCore {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core
+}
+
+fn number(json: &str, key: &str) -> usize {
+    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+    value[key].as_u64().unwrap() as usize
+}
+
+/// 영역에 `text`를 넣은 문서와 그 문단의 주소.
+fn document(area: Area, text: &str) -> (DocumentCore, usize, Path) {
+    let mut core = blank();
+    match area {
+        Area::Body => {
+            core.insert_text_native(0, 0, 0, text).unwrap();
+            (core, 0, vec![])
+        }
+        Area::Cell => {
+            let table = core.create_table_native(0, 0, 0, 1, 1).unwrap();
+            let para = number(&table, "paraIdx");
+            let path = vec![(number(&table, "controlIdx"), 0, 0)];
+            core.insert_text_in_cell_by_path(0, para, &path, 0, text)
+                .unwrap();
+            (core, para, path)
+        }
+        Area::Note => {
+            let note = core.insert_footnote_native(0, 0, 0).unwrap();
+            let (para, control) = (number(&note, "paraIdx"), number(&note, "controlIdx"));
+            core.insert_text_in_footnote_native(0, para, control, 0, 0, text)
+                .unwrap();
+            (core, para, vec![(control, 0, 0)])
+        }
+        Area::Header => {
+            core.create_header_footer_native(0, true, 0).unwrap();
+            core.insert_text_in_header_footer_native(0, true, 0, 0, 0, text)
+                .unwrap();
+            (core, 0, vec![])
+        }
+    }
+}
+
+fn bookmark(
+    core: &mut DocumentCore,
+    area: Area,
+    para: usize,
+    path: &[(usize, usize, usize)],
+    from: usize,
+    (end_para, to): (usize, usize),
+) {
+    let steps: Vec<_> = path.iter().map(|&(a, b, c)| [a, b, c]).collect();
+    let mut place = serde_json::json!({ "section": 0, "para": para, "cellPath": steps });
+    if area == Area::Header {
+        place["headerFooter"] = serde_json::json!({ "isHeader": true, "applyTo": 0 });
+    }
+    let place = serde_json::from_value(place).unwrap();
+    let result = core
+        .add_block_bookmark_native(&place, from, end_para, to, &format!("표시{from}"))
+        .unwrap();
+    assert!(result.contains("\"ok\":true"), "{result}");
+}
+
+/// `TEXT`의 `spans`마다 `kind` 필드를 건 문서. 누름틀은 그 자리의 글이 값이다.
+fn with_fields(area: Area, kind: Kind, spans: &[(usize, usize)]) -> DocumentCore {
+    let chars: Vec<char> = TEXT.chars().collect();
+    let outside = chars.iter().enumerate().filter(|(at, _)| {
+        kind != Kind::ClickHere || !spans.iter().any(|&(from, to)| (from..to).contains(at))
+    });
+    let text: String = outside.map(|(_, c)| c).collect();
+    let (mut core, para, path) = document(area, &text);
+    for (index, &(from, to)) in spans.iter().enumerate() {
+        match kind {
+            Kind::Memo if path.is_empty() => {
+                core.insert_memo_at(0, para, from, to, "쓴이", "메모")
+                    .unwrap();
+            }
+            Kind::Memo => {
+                core.insert_memo_by_path(0, para, &path, from, to, "쓴이", "메모")
+                    .unwrap();
+            }
+            Kind::Link => {
+                let target = HyperlinkTarget {
+                    section: 0,
+                    para,
+                    cell_path: path.clone(),
+                };
+                core.insert_hyperlink_native(&target, from, to, "https://example.com")
+                    .unwrap();
+            }
+            Kind::ClickHere => {
+                let name = format!("틀{index}");
+                core.insert_click_here_field_at(0, para, from, "안내", "", &name, true)
+                    .unwrap();
+                let value: String = chars[from..to].iter().collect();
+                core.set_field_value_by_name(&name, &value).unwrap();
+                core.clear_active_field();
+            }
+            Kind::Bookmark => bookmark(&mut core, area, para, &path, from, (para, to)),
+        }
+    }
+    core
+}
+
+/// 번호가 든 문단에서 시작 자리마다 보호한다.
+fn protect(core: &mut DocumentCore, starts: &[usize]) -> Result<usize, String> {
+    let owner = core
+        .private_info_paragraphs_native()
+        .into_iter()
+        .find(|p| p.text.contains("0101"))
+        .unwrap();
+    let ranges: Vec<PrivateInfoRange> = starts
+        .iter()
+        .map(|offset| {
+            serde_json::from_value(serde_json::json!({
+                "section": owner.section, "para": owner.para, "path": owner.path,
+                "offset": offset, "length": LEN
+            }))
+            .unwrap()
+        })
+        .collect();
+    core.protect_private_info_native(&ranges, PASSWORD, '*')
+        .map_err(|e| e.to_string())
+}
+
+fn paragraphs(core: &DocumentCore, area: Area) -> &[Paragraph] {
+    let body = &core.document().sections[0].paragraphs;
+    if area == Area::Body {
+        return body;
+    }
+    body.iter()
+        .flat_map(|p| &p.controls)
+        .find_map(|control| match (area, control) {
+            (Area::Cell, Control::Table(table)) => Some(&table.cells[0].paragraphs[..]),
+            (Area::Note, Control::Footnote(note)) => Some(&note.paragraphs[..]),
+            (Area::Header, Control::Header(header)) => Some(&header.paragraphs[..]),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// 영역의 글과, 보호 필드가 아닌 필드의 종류·글자 범위, 다른 문단에서 열린 필드의 끝 자리.
+#[derive(Clone, Debug, PartialEq)]
+struct Look {
+    text: Vec<String>,
+    fields: Vec<(String, usize, usize)>,
+    ends: Vec<usize>,
+}
+
+fn look(core: &DocumentCore, area: Area) -> Look {
+    let paragraphs = paragraphs(core, area);
+    let mut fields: Vec<_> = paragraphs
+        .iter()
+        .flat_map(|p| p.field_ranges.iter().map(move |r| (p, r)))
+        .filter_map(|(p, r)| match &p.controls[r.control_idx] {
+            Control::Field(f) if f.field_type != FieldType::PrivateInfoSecurity => Some((
+                format!("{:?}", f.field_type),
+                r.start_char_idx,
+                r.end_char_idx,
+            )),
+            _ => None,
+        })
+        .collect();
+    fields.sort();
+    Look {
+        text: paragraphs.iter().map(|p| p.text.clone()).collect(),
+        fields,
+        ends: paragraphs
+            .iter()
+            .flat_map(|p| p.orphan_field_ends.iter().map(|end| end.char_idx))
+            .collect(),
+    }
+}
+
+fn reopened(core: &DocumentCore) -> [(&'static str, DocumentCore); 2] {
+    [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ]
+    .map(|(name, bytes)| (name, DocumentCore::from_bytes(&bytes).unwrap()))
+}
+
+/// `core`의 `starts`를 보호하고, 되돌리기·다시 실행·보호 풀기·다시 열기 모두 보호하지 않은 문서와 견준다.
+fn assert_ranges_kept(mut core: DocumentCore, area: Area, starts: &[usize], case: &str) {
+    let plain = look(&core, area);
+    let mut masked = plain.clone();
+    let line = masked.text.iter_mut().find(|t| t.contains("0101")).unwrap();
+    let inside = |at: usize| starts.iter().any(|&from| (from..from + LEN).contains(&at));
+    *line = line
+        .chars()
+        .enumerate()
+        .map(|(at, c)| if inside(at) { '*' } else { c })
+        .collect();
+
+    let before = core.save_snapshot_native();
+    let count = protect(&mut core, starts).unwrap_or_else(|e| panic!("{case}: {e}"));
+    assert_eq!(count, starts.len(), "{case}");
+    assert_eq!(look(&core, area), masked, "{case} 보호");
+    let after = core.save_snapshot_native();
+    core.restore_snapshot_native(before).unwrap();
+    assert_eq!(look(&core, area), plain, "{case} 되돌리기");
+    core.restore_snapshot_native(after).unwrap();
+    assert_eq!(look(&core, area), masked, "{case} 다시 실행");
+
+    for (format, mut opened) in reopened(&core) {
+        assert_eq!(look(&opened, area), masked, "{case} {format}");
+        opened.unprotect_private_info_native(PASSWORD).unwrap();
+        assert_eq!(look(&opened, area), plain, "{case} {format} 풀기");
+        // 표지와 범위가 맞아야 다시 보호할 수 있다.
+        protect(&mut opened, starts).unwrap_or_else(|e| panic!("{case} {format} 다시: {e}"));
+        assert_eq!(look(&opened, area), masked, "{case} {format} 다시 보호");
+    }
+    core.unprotect_private_info_native(PASSWORD).unwrap();
+    assert_eq!(look(&core, area), plain, "{case} 풀기");
+    for (format, opened) in reopened(&core) {
+        assert_eq!(look(&opened, area), plain, "{case} 풀고 {format}");
+    }
+}
+
+#[test]
+fn fields_beside_or_over_the_protected_text_keep_their_ranges() {
+    // 번호 앞뒤로 필드가 더 품는 글자 수. 마지막은 번호 바로 앞에서 끝나는 필드다.
+    let shapes: [(&str, fn(usize) -> (usize, usize)); 5] = [
+        ("같은 범위", |at| (at, at + LEN)),
+        ("끝에서 끝남", |at| (at - 2, at + LEN)),
+        ("시작에서 시작", |at| (at, at + LEN + 2)),
+        ("감쌈", |at| (at - 1, at + LEN + 1)),
+        ("바로 앞에서 끝남", |at| (at - 2, at)),
+    ];
+    let all = [Kind::Memo, Kind::Link, Kind::ClickHere, Kind::Bookmark];
+    let areas: [(Area, &[Kind]); 4] = [
+        (Area::Body, &all),
+        (Area::Cell, &[Kind::Memo, Kind::Link, Kind::Bookmark]),
+        (Area::Note, &[Kind::Bookmark]),
+        (Area::Header, &[Kind::Bookmark]),
+    ];
+    for (area, kinds) in areas {
+        for &kind in kinds {
+            for (name, shape) in shapes {
+                let spans = MATCHES.map(shape);
+                for starts in [&MATCHES[..1], &MATCHES[1..], &MATCHES[..]] {
+                    let core = with_fields(area, kind, &spans);
+                    let case = format!("{area:?} {kind:?} {name} {starts:?}");
+                    assert_eq!(look(&core, area).fields.len(), 2, "{case}");
+                    assert_ranges_kept(core, area, starts, &case);
+                }
+            }
+        }
+    }
+}
+
+/// 앞 문단에서 연 필드가 보호한 글의 앞이나 끝에서 닫혀도 닫는 자리는 그대로다.
+#[test]
+fn a_field_closing_on_a_later_line_keeps_its_end() {
+    for (name, end) in [
+        ("책갈피 앞", Some(MATCHES[0])),
+        ("책갈피 끝", Some(MATCHES[0] + LEN)),
+        ("차례", None),
+    ] {
+        let mut core = blank();
+        core.insert_text_native(0, 0, 0, "첫 줄").unwrap();
+        core.split_paragraph_native(0, 0, 3, None).unwrap();
+        core.insert_text_native(0, 1, 0, "연락 01012345678")
+            .unwrap();
+        match end {
+            Some(end) => bookmark(&mut core, Area::Body, 0, &[], 0, (1, end)),
+            None => {
+                core.wrap_table_of_contents_native(0, 0, 1, "{}").unwrap();
+            }
+        }
+        assert_eq!(
+            look(&core, Area::Body).ends,
+            [end.unwrap_or(MATCHES[0] + LEN)],
+            "{name}"
+        );
+        assert_ranges_kept(core, Area::Body, &MATCHES[..1], name);
+    }
+}
+
+/// 되살릴 수 없게 가려도 같은 범위의 필드는 그대로이고, 보호한 글을 가리면 암호화한 원문도 남지 않는다.
+#[test]
+fn irreversible_masking_keeps_the_ranges_of_fields_over_the_same_text() {
+    let (from, to) = (MATCHES[1], MATCHES[1] + LEN);
+    for kind in [Kind::Link, Kind::Memo, Kind::ClickHere, Kind::Bookmark] {
+        for mask in ['#', '🔒'] {
+            for protected in [false, true] {
+                let case = format!("{kind:?} {mask} 보호={protected}");
+                let mut core = with_fields(Area::Body, kind, &[(from, to)]);
+                let plain = look(&core, Area::Body);
+                if protected {
+                    protect(&mut core, &[from]).unwrap();
+                }
+                let shown = look(&core, Area::Body).text[0].clone();
+                let original: String = shown.chars().skip(from).take(LEN).collect();
+                let mut masked = plain.clone();
+                masked.text[0] = shown.replace(&original, &mask.to_string().repeat(LEN));
+                let before = core.save_snapshot_native();
+                core.mask_text_at_path(0, 0, &[], None, from, &original, mask)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+                assert_eq!(look(&core, Area::Body), masked, "{case}");
+                assert_eq!(core.private_info_count_native(), 0, "{case}");
+                for (format, mut opened) in reopened(&core) {
+                    assert_eq!(look(&opened, Area::Body), masked, "{case} {format}");
+                    // 표지와 범위가 맞아야 필드를 더 넣을 수 있다.
+                    opened
+                        .insert_memo_at(0, 0, 0, 1, "쓴이", "다음")
+                        .unwrap_or_else(|e| panic!("{case} {format}: {e:?}"));
+                }
+                core.insert_memo_at(0, 0, 0, 1, "쓴이", "다음")
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                core.restore_snapshot_native(before).unwrap();
+                assert_eq!(
+                    look(&core, Area::Body).fields,
+                    plain.fields,
+                    "{case} 되돌리기"
+                );
+            }
+        }
+    }
+}

@@ -11,7 +11,7 @@ use crate::parser::parse_chart_xml;
 pub enum TitleError {
     /// XML 이 UTF-8 이 아니거나 `c:chart`·`c:plotArea` 를 찾지 못했다.
     NoChart,
-    /// XML 을 깨뜨리는 문자(`<`, `>`, `&`, 제어 문자)가 들어 있다.
+    /// XML 에 넣을 수 없는 제어 문자가 들어 있다.
     UnsafeText,
 }
 
@@ -19,7 +19,7 @@ impl std::fmt::Display for TitleError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoChart => write!(f, "차트 XML 에서 c:chart·c:plotArea 를 찾지 못했다"),
-            Self::UnsafeText => write!(f, "차트 제목에 XML 특수문자가 있다"),
+            Self::UnsafeText => write!(f, "차트 제목에 제어 문자가 있다"),
         }
     }
 }
@@ -138,12 +138,10 @@ pub fn chart_title(xml: &[u8]) -> Option<String> {
 
 /// 차트 제목을 바꾼 XML. 빈 제목은 제목을 지운다(`c:title` 을 빼고 `autoTitleDeleted=1`).
 pub fn set_chart_title(xml: &[u8], title: &str) -> Result<Vec<u8>, TitleError> {
-    if title
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | '&') || c.is_control())
-    {
+    if title.chars().any(char::is_control) {
         return Err(TitleError::UnsafeText);
     }
+    let title = quick_xml::escape::partial_escape(title);
     let head = Head::locate(xml).ok_or(TitleError::NoChart)?;
     let (text, c, region) = (head.text, head.c.as_str(), head.head());
     let a = head.a.as_deref().unwrap_or("a:");
@@ -283,10 +281,13 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_title_is_refused() {
+    fn control_characters_are_refused_and_xml_characters_round_trip() {
         assert_eq!(
-            set_chart_title(HANCOM_DEFAULT.as_bytes(), "a<b"),
+            set_chart_title(HANCOM_DEFAULT.as_bytes(), "a\u{1}b"),
             Err(TitleError::UnsafeText)
         );
+        let title = "R&D <1분기> &amp;";
+        let out = set_chart_title(HANCOM_DEFAULT.as_bytes(), title).unwrap();
+        assert_eq!(chart_title(&out).as_deref(), Some(title));
     }
 }

@@ -5427,10 +5427,16 @@ fn fixup_hwp3_notes_in_controls(
     controls: &mut [crate::model::control::Control],
     state: &mut Hwp3NoteFixupState,
 ) {
-    use crate::model::control::Control;
+    use crate::model::control::{AutoNumberType, Control};
 
     for control in controls {
         match control {
+            // 새 번호는 뒤 주석부터 그 번호로 매긴다.
+            Control::NewNumber(new) => match new.number_type {
+                AutoNumberType::Footnote => state.footnote_number = new.number.max(1),
+                AutoNumberType::Endnote => state.endnote_number = new.number.max(1),
+                _ => {}
+            },
             Control::Footnote(footnote) => {
                 footnote.number = state.footnote_number;
                 state.footnote_number = state.footnote_number.saturating_add(1);
@@ -6063,6 +6069,64 @@ mod tests {
     use crate::model::paragraph::Paragraph;
     use std::fs::File;
     use std::io::Read;
+
+    /// 새 번호 뒤 주석은 그 번호부터 센다. 뒤에 번호를 다시 매겨도 주석 안 번호가 그대로다.
+    #[test]
+    fn footnotes_after_a_new_number_start_from_it() {
+        use crate::model::control::{AutoNumber, AutoNumberType, NewNumber};
+        use crate::model::footnote::Footnote;
+
+        let note = || {
+            let paragraph = Paragraph {
+                controls: vec![Control::AutoNumber(AutoNumber {
+                    number_type: AutoNumberType::Footnote,
+                    ..Default::default()
+                })],
+                ..Default::default()
+            };
+            Control::Footnote(Box::new(Footnote {
+                paragraphs: vec![paragraph],
+                ..Default::default()
+            }))
+        };
+        let new_number = Control::NewNumber(NewNumber {
+            number_type: AutoNumberType::Footnote,
+            number: 5,
+        });
+        let mut document = Document::default();
+        document.sections.push(Section {
+            paragraphs: vec![Paragraph {
+                controls: vec![note(), new_number, note(), note()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut state = Hwp3NoteFixupState {
+            footnote_number: 1,
+            endnote_number: 1,
+            has_endnote: false,
+            number_suffix: ')',
+        };
+        let numbers = |document: &Document| -> Vec<(u16, u16)> {
+            document.sections[0].paragraphs[0]
+                .controls
+                .iter()
+                .filter_map(|control| match control {
+                    Control::Footnote(note) => match &note.paragraphs[0].controls[0] {
+                        Control::AutoNumber(auto) => Some((note.number, auto.assigned_number)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+
+        crate::parser::assign_auto_numbers_from_fields(&mut document);
+        fixup_hwp3_notes_in_controls(&mut document.sections[0].paragraphs[0].controls, &mut state);
+        assert_eq!(numbers(&document), [(1, 1), (5, 5), (6, 6)]);
+        crate::parser::assign_auto_numbers(&mut document);
+        assert_eq!(numbers(&document), [(1, 1), (5, 5), (6, 6)]);
+    }
 
     #[test]
     fn open_decompression_hwp3_body_rejects_output_past_limit() {

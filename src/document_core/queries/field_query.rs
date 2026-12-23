@@ -3524,9 +3524,9 @@ pub(crate) fn insert_field_in_para(
     let text_len = para.text.chars().count();
     let start = char_offset.min(text_len);
     let gaps = raw_slot_gaps(para)?;
-    // 새 BEGIN·END는 시작 글자 바로 앞, 그 갭의 끝에 놓인다.
-    let insert_pos = gaps[start].1;
-    let insert_idx = control_index_at_gap_end(para, &gaps, start);
+    // 새 BEGIN·END는 시작 글자 바로 앞, 그 갭의 끝에 놓인다. 거기서 시작하는 보호 필드보다는 앞이다.
+    let (insert_pos, insert_idx) = super::field_slots::slot_before_protection(para, start, start)
+        .unwrap_or_else(|| (gaps[start].1, control_index_at_gap_end(para, &gaps, start)));
 
     for range in &mut para.field_ranges {
         if range.control_idx >= insert_idx {

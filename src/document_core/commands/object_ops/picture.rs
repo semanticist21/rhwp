@@ -1992,7 +1992,8 @@ impl DocumentCore {
     }
 
     /// 그림의 이미지를 바꾼다(한컴 그림 줄이기). 그 BinData를 이 그림만 쓰면 바이트를 제자리에서
-    /// 바꿔 옛 이미지가 저장본에 남지 않고, 다른 개체도 쓰면 새 BinData를 단다. 개체 틀·원래 크기는
+    /// 바꿔 옛 이미지가 저장본에 남지 않고, 다른 개체도 쓰면 새 BinData를 단다. 문서에 이미 같은 이미지가
+    /// 있으면 그것을 쓴다(함께 쓰던 그림들을 차례로 바꿀 때 사본이 늘지 않는다). 개체 틀·원래 크기는
     /// 그대로 두고 자르기는 새 이미지 전체, imgDim은 새 픽셀×75다. 되돌리기는 스냅샷이 맡는다.
     ///
     /// 반환: `{"ok":true,"binDataId":<N>,"replacedInPlace":bool}`
@@ -2020,14 +2021,37 @@ impl DocumentCore {
         )
     }
 
+    fn is_embedded_bin_data(&self, index: usize) -> bool {
+        self.document
+            .bin_data_content
+            .get(index)
+            .is_some_and(|content| {
+                self.document.doc_info.bin_data_list.iter().any(|bd| {
+                    bd.storage_id == content.id
+                        && bd.data_type == crate::model::bin_data::BinDataType::Embedding
+                })
+            })
+    }
+
+    /// 같은 바이트와 확장자의 내장 BinData 번호.
+    fn same_embedded_bin_data(&self, image_data: &[u8], extension: &str) -> Option<u16> {
+        let contents = &self.document.bin_data_content;
+        let index = (0..contents.len()).find(|&index| {
+            let content = &contents[index];
+            content.extension.eq_ignore_ascii_case(extension)
+                && self.is_embedded_bin_data(index)
+                && content
+                    .data
+                    .load_limited_shared(image_data.len())
+                    .is_some_and(|bytes| *bytes == *image_data)
+        })?;
+        u16::try_from(index + 1).ok()
+    }
+
     /// 이 그림만 쓰는 내장 BinData면 그 순번을 돌려준다.
     fn sole_embedded_bin_data(&mut self, bin_data_id: u16) -> Option<usize> {
         let index = usize::from(bin_data_id).checked_sub(1)?;
-        let storage_id = self.document.bin_data_content.get(index)?.id;
-        let embedded = self.document.doc_info.bin_data_list.iter().any(|bd| {
-            bd.storage_id == storage_id
-                && bd.data_type == crate::model::bin_data::BinDataType::Embedding
-        });
+        let embedded = self.is_embedded_bin_data(index);
         let mut uses = 0usize;
         super::super::bin_data_prune::visit_bin_data_refs(&mut self.document, &mut |id, _| {
             uses += usize::from(*id == bin_data_id);
@@ -2431,12 +2455,17 @@ impl DocumentCore {
             .picture_image_target_mut(section_idx, parent_para_idx, cell_path, control_idx)?
             .image_attr
             .bin_data_id;
-        let sole = if in_place {
+        let same = in_place
+            .then(|| self.same_embedded_bin_data(image_data, extension))
+            .flatten();
+        let sole = if in_place && same.is_none() {
             self.sole_embedded_bin_data(old_id)
         } else {
             None
         };
-        let position_id = if let Some(index) = sole {
+        let position_id = if let Some(id) = same {
+            id
+        } else if let Some(index) = sole {
             let content = &mut self.document.bin_data_content[index];
             content.data = crate::model::bin_data::BinDataBytes::from_shared(image_data);
             content.extension = extension.to_string();

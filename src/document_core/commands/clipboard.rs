@@ -1873,10 +1873,7 @@ impl DocumentCore {
         self.paginate_if_needed();
         // 붙인 각주·미주는 한/글처럼 문서 차례로 번호를 다시 매긴다.
         if numbers.footnotes || numbers.endnotes {
-            // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
-            self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
-            self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);
-            self.paginate_if_needed();
+            self.renumber_notes_after_edit(section_idx);
         }
 
         self.event_log.push(DocumentEvent::ContentPasted {

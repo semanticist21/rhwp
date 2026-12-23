@@ -348,3 +348,70 @@ fn transparency_completes_legacy_tail_without_duplicating_dimensions() {
         assert_eq!(p.image_attr.transparency, 50);
     }
 }
+
+/// 두 그림이 함께 쓰던 이미지를 각각 같은 새 바이트로 바꾸면(그림 줄이기) 저장본에는 새 이미지 하나만 남는다.
+/// 종전에는 첫 그림에 새 BinData를 단 뒤 둘째 그림에도 똑같은 이미지를 하나 더 넣었다.
+#[test]
+fn replacing_every_picture_that_shares_an_image_keeps_one_image() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    for _ in 0..3 {
+        core.insert_picture_native(0, 0, 0, &[], LOGO, 600, 600, 16, 16, "png", "", None, None)
+            .unwrap();
+    }
+    let places = |core: &DocumentCore| -> Vec<(usize, usize, u16)> {
+        let mut out = Vec::new();
+        for (pi, p) in core.document().sections[0].paragraphs.iter().enumerate() {
+            for (ci, c) in p.controls.iter().enumerate() {
+                if let Control::Picture(pic) = c {
+                    out.push((pi, ci, pic.image_attr.bin_data_id));
+                }
+            }
+        }
+        out
+    };
+    let shared = places(&core)[0].2;
+    for p in &mut core.document_mut().sections[0].paragraphs {
+        for c in &mut p.controls {
+            if let Control::Picture(pic) = c {
+                pic.image_attr.bin_data_id = shared;
+            }
+        }
+    }
+    // 원본 문서처럼 함께 쓰는 이미지 하나만 든 파일에서 시작한다.
+    let mut core = reopened(&core).into_iter().next().unwrap().1;
+    assert_eq!(core.document().bin_data_content.len(), 1);
+
+    let tiny = [LOGO, b"shrunk"].concat();
+    for (pi, ci, _) in places(&core) {
+        core.replace_picture_image_native(0, pi, &[], ci, &tiny, 8, 8, "png")
+            .unwrap();
+    }
+    for (name, doc) in reopened(&core) {
+        assert_eq!(doc.document().bin_data_content.len(), 1, "{name}");
+        assert_eq!(
+            doc.document().bin_data_content[0].data.load(),
+            tiny,
+            "{name}"
+        );
+        let ids: std::collections::BTreeSet<_> = places(&doc).iter().map(|p| p.2).collect();
+        assert_eq!((places(&doc).len(), ids.len()), (3, 1), "{name}");
+    }
+    // 한 그림만 다시 바꾸면 나머지는 그대로다.
+    let (pi, ci, _) = places(&core)[1];
+    core.replace_picture_image_native(0, pi, &[], ci, LOGO, 16, 16, "png")
+        .unwrap();
+    for (name, doc) in reopened(&core) {
+        let image = |(_, _, id): (usize, usize, u16)| {
+            doc.document().bin_data_content[usize::from(id) - 1]
+                .data
+                .load()
+        };
+        let images: Vec<_> = places(&doc).into_iter().map(image).collect();
+        assert_eq!(
+            images,
+            [tiny.clone(), LOGO.to_vec(), tiny.clone()],
+            "{name}"
+        );
+    }
+}

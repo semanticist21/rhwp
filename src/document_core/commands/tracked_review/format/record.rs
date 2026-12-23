@@ -1,22 +1,13 @@
 //! 실제 서식 명령이 읽은 이전 모양과 적용한 모양이 모두 확인된 범위만 기록한다.
 use super::*;
-use crate::document_core::helpers::logical_to_text_offset;
+use crate::document_core::helpers::{logical_paragraph_length, logical_to_text_offset};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-// 실제로 비어 있는 저장 문단 자체의 끝 글자만 대상으로 삼는다. 이웃한 빈 run의 모양은 추측하지 않는다.
+// 글이 없는(비었거나 표 같은 컨트롤만 든) 저장 문단 자체의 끝 글자만 대상으로 삼는다. 이웃한 빈 run의
+// 모양은 추측하지 않는다.
 fn empty_end_shape(p: &Paragraph) -> Option<u16> {
-    if !p.text.is_empty()
-        || !p.char_offsets.is_empty()
-        || !p
-            .controls
-            .iter()
-            .all(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
-        || p.tracking
-            .iter()
-            .flat_map(|t| &t.items)
-            .any(|m| matches!(&m.item, TrackedItem::Break(_) | TrackedItem::Hidden(_)))
-    {
+    if !p.text.is_empty() || !p.char_offsets.is_empty() || holds_other_storage(p) {
         return None;
     }
     let id = p.char_shape_id_at(0)?;
@@ -203,7 +194,13 @@ impl DocumentCore {
                     }
                     (0, p.char_count.saturating_sub(1))
                 }
-                Kind::CharShape if row.char_offset == 0 && row.end_char_offset == 0 => {
+                // 글이 없으면 글자처럼 놓인 개체까지 고른 범위도 문단 전체다.
+                Kind::CharShape
+                    if row.char_offset == 0
+                        && (row.end_char_offset == 0
+                            || (p.text.is_empty()
+                                && row.end_char_offset <= logical_paragraph_length(p))) =>
+                {
                     if empty_end_shape(p) != Some(row.current_shape_id) {
                         return Err(invalid_format());
                     }
@@ -215,8 +212,7 @@ impl DocumentCore {
                     let b = logical_to_text_offset(p, row.end_char_offset).0;
                     if a >= b
                         || b > p.char_offsets.len()
-                        || text_to_logical_offset(p, a) != row.char_offset
-                        || text_to_logical_offset(p, b) != row.end_char_offset
+                        || row.end_char_offset > logical_paragraph_length(p)
                         || !review_span(p, a, b, true)
                     {
                         return Err(invalid_format());

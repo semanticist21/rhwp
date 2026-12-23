@@ -367,6 +367,11 @@ pub(crate) fn caret_slot(para: &Paragraph, logical: usize) -> Result<(u32, usize
                 .ok_or_else(|| invalid("문단의 문자 좌표가 너무 큽니다"))?;
         }
     }
+    // 보호 필드가 시작하는 자리면 그 필드 앞이다.
+    let protection = para.protection_starting_at(text);
+    if let Some((slot, ci)) = protection.and_then(|ci| slots[ci].map(|(slot, _)| (slot, ci))) {
+        return Ok((slot, ci));
+    }
     let ci = slots
         .iter()
         .position(|slot| slot.is_some_and(|(pos, _)| pos >= raw))

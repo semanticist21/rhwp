@@ -428,7 +428,8 @@ impl DocumentCore {
         found.collect::<Vec<_>>().into()
     }
 
-    /// 본문의 차례 필드를 문서 차례로 준다: 시작 문단·컨트롤, 끝 문단(같은 문단에서 닫히면 시작 문단)과 만들기 선택.
+    /// 본문의 차례 필드를 문서 차례로 준다: 시작 문단·논리 자리·컨트롤, 끝 문단(같은 문단에서 닫히면 시작 문단)·논리
+    /// 자리와 만들기 선택. 시작·끝 문단에는 차례 밖의 글도 있을 수 있어 자리까지 있어야 차례만 다시 만든다.
     pub fn table_of_contents_fields_native(&self) -> serde_json::Value {
         let mut out = Vec::new();
         for (section, s) in self.document.sections.iter().enumerate() {
@@ -438,21 +439,17 @@ impl DocumentCore {
                     if field.field_type != FieldType::TableOfContents {
                         continue;
                     }
-                    let closed = p.field_ranges.iter().any(|r| r.control_idx == control);
-                    let end_para = if closed {
-                        Some(para)
-                    } else {
-                        (field.field_id != 0)
-                            .then(|| orphan_end_of(&s.paragraphs, para, field.field_id))
-                            .flatten()
-                            .map(|(end, _)| end)
-                    };
-                    let Some(end_para) = end_para else { continue };
+                    let anchor = field_anchor(&s.paragraphs, para, control, field, || {
+                        p.control_edit_positions()[control]
+                    });
+                    let Some(end) = anchor.end else { continue };
                     out.push(serde_json::json!({
                         "section": section,
                         "para": para,
+                        "start": anchor.start.logical,
                         "control": control,
-                        "endPara": end_para,
+                        "endPara": end.paragraph,
+                        "end": end.logical,
                         "command": field.command,
                     }));
                 }
