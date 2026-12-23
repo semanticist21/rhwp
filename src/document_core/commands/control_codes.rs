@@ -764,23 +764,7 @@ impl DocumentCore {
         self.erase_control_codes_walk(kinds, Some(indices), true)
     }
 
-    /// 하나라도 지우지 못하면 문서를 그대로 둔다.
     fn erase_control_codes_walk(
-        &mut self,
-        kinds: &[String],
-        indices: Option<&[usize]>,
-        deep: bool,
-    ) -> Result<usize, HwpError> {
-        let original = (self.document.clone(), self.active_field.clone());
-        let erased = self.erase_each_control_code(kinds, indices, deep);
-        if erased.is_err() {
-            (self.document, self.active_field) = original;
-            self.rebuild_derived_state();
-        }
-        erased
-    }
-
-    fn erase_each_control_code(
         &mut self,
         kinds: &[String],
         indices: Option<&[usize]>,
