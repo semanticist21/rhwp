@@ -2389,6 +2389,28 @@ impl PositionedMarkpens<'_> {
         self.flush_with_storage(pos, splitter, text, para, cursor, storage)
     }
 
+    /// 필드 끝 표지를 쓰고 그다음 자리를 돌려준다. 그 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다. 뒤로 가면 지운 값을
+    /// 거절했을 때 글이 필드 밖으로 나온다. 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로
+    /// 남아야 한다.
+    fn field_end<S: crate::storage::Storage>(
+        &mut self,
+        position: u32,
+        range: &FieldRange,
+        splitter: &mut RunSplitter,
+        text: &mut String,
+        para: &Paragraph,
+        cursor: &mut InlineCursor<'_>,
+        storage: &S,
+    ) -> Result<u32, SerializeError>
+    where
+        S::Error: std::fmt::Display,
+    {
+        let pos = splitter.ir_pos(position);
+        self.flush_with_storage(pos, splitter, text, para, cursor, storage)?;
+        let guide_units = emit_field_end_at_with_storage(splitter, para, range, position, storage)?;
+        Ok(position.saturating_add(guide_units).saturating_add(8))
+    }
+
     fn flush(
         &mut self,
         position: u32,
@@ -2831,26 +2853,15 @@ where
                     && fr.start_char_idx == fr.end_char_idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
-                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                    markpens.flush_with_storage(
-                        splitter.ir_pos(expected_utf16_pos),
+                    expected_utf16_pos = markpens.field_end(
+                        expected_utf16_pos,
+                        fr,
                         &mut splitter,
                         &mut text_buf,
                         para,
                         &mut cursor,
                         storage,
                     )?;
-                    let guide_units = emit_field_end_at_with_storage(
-                        &mut splitter,
-                        para,
-                        fr,
-                        expected_utf16_pos,
-                        storage,
-                    )?;
-                    expected_utf16_pos = expected_utf16_pos
-                        .saturating_add(guide_units)
-                        .saturating_add(8);
                     field_end_emitted[i] = true;
                 }
             }
@@ -2974,26 +2985,15 @@ where
                     && fr.end_char_idx == idx
                     && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx
                 {
-                    // 빈 필드의 시작과 끝 표지 사이 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                    // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                    markpens.flush_with_storage(
-                        splitter.ir_pos(expected_utf16_pos),
+                    expected_utf16_pos = markpens.field_end(
+                        expected_utf16_pos,
+                        fr,
                         &mut splitter,
                         &mut text_buf,
                         para,
                         &mut cursor,
                         storage,
                     )?;
-                    let guide_units = emit_field_end_at_with_storage(
-                        &mut splitter,
-                        para,
-                        fr,
-                        expected_utf16_pos,
-                        storage,
-                    )?;
-                    expected_utf16_pos = expected_utf16_pos
-                        .saturating_add(guide_units)
-                        .saturating_add(8);
                     field_end_emitted[i] = true;
                 }
             }
@@ -3082,26 +3082,15 @@ where
                     &mut cursor,
                     storage,
                 )?;
-                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                markpens.flush_with_storage(
-                    splitter.ir_pos(expected_utf16_pos),
+                expected_utf16_pos = markpens.field_end(
+                    expected_utf16_pos,
+                    fr,
                     &mut splitter,
                     &mut text_buf,
                     para,
                     &mut cursor,
                     storage,
                 )?;
-                let guide_units = emit_field_end_at_with_storage(
-                    &mut splitter,
-                    para,
-                    fr,
-                    expected_utf16_pos,
-                    storage,
-                )?;
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
                 field_end_emitted[i] = true;
             }
         }
@@ -3202,29 +3191,18 @@ where
                     &mut cursor,
                     storage,
                 )?;
-                // 끝 표지 자리의 형광펜·변경 추적 표지는 끝 표지 앞이다.
-                // 표지가 없으면 run을 자르지 않는다. 누름틀 안내문 run의 글자 모양이 그대로 남아야 한다.
-                markpens.flush_with_storage(
-                    splitter.ir_pos(expected_utf16_pos),
+                // [#1407] fieldEnd 는 8유닛 슬롯을 소비한다. expected 를 +8 진행하지
+                // 않으면 다음 idx 에서 텍스트-끝 슬롯(newNum 등)이 이 8유닛 갭을
+                // 가로채 텍스트가 +8 밀린다 (143E 문단 0.14: char_offsets[3] 27→35).
+                expected_utf16_pos = markpens.field_end(
+                    expected_utf16_pos,
+                    fr,
                     &mut splitter,
                     &mut text_buf,
                     para,
                     &mut cursor,
                     storage,
                 )?;
-                let guide_units = emit_field_end_at_with_storage(
-                    &mut splitter,
-                    para,
-                    fr,
-                    expected_utf16_pos,
-                    storage,
-                )?;
-                // [#1407] fieldEnd 는 8유닛 슬롯을 소비한다. expected 를 +8 진행하지
-                // 않으면 다음 idx 에서 텍스트-끝 슬롯(newNum 등)이 이 8유닛 갭을
-                // 가로채 텍스트가 +8 밀린다 (143E 문단 0.14: char_offsets[3] 27→35).
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
                 field_end_emitted[i] = true;
             }
         }
@@ -3258,16 +3236,15 @@ where
             if begin_slot_pending || fr.pending_inline_end(para, next_control(slot_idx)) {
                 continue;
             }
-            let guide_units = emit_field_end_at_with_storage(
-                &mut splitter,
-                para,
-                fr,
+            expected_utf16_pos = markpens.field_end(
                 expected_utf16_pos,
+                fr,
+                &mut splitter,
+                &mut text_buf,
+                para,
+                &mut cursor,
                 storage,
             )?;
-            expected_utf16_pos = expected_utf16_pos
-                .saturating_add(guide_units)
-                .saturating_add(8);
             field_end_emitted[i] = true;
         }
     }
@@ -3323,16 +3300,15 @@ where
         // 찍는다(G-순수증식 16경로).
         for (i, fr) in para.field_ranges.iter().enumerate() {
             if !field_end_emitted[i] && fr.control_idx + fr.inner_slot_count == emitted_ctrl_idx {
-                let guide_units = emit_field_end_at_with_storage(
-                    &mut splitter,
-                    para,
-                    fr,
+                expected_utf16_pos = markpens.field_end(
                     expected_utf16_pos,
+                    fr,
+                    &mut splitter,
+                    &mut text_buf,
+                    para,
+                    &mut cursor,
                     storage,
                 )?;
-                expected_utf16_pos = expected_utf16_pos
-                    .saturating_add(guide_units)
-                    .saturating_add(8);
                 field_end_emitted[i] = true;
             }
         }
@@ -3355,16 +3331,15 @@ where
     // [Task #1893] 방어: 지연분이 슬롯 루프에서 매칭되지 못했으면 말미에 방출(종전 동작).
     for (i, fr) in para.field_ranges.iter().enumerate() {
         if !field_end_emitted[i] {
-            let guide_units = emit_field_end_at_with_storage(
-                &mut splitter,
-                para,
-                fr,
+            expected_utf16_pos = markpens.field_end(
                 expected_utf16_pos,
+                fr,
+                &mut splitter,
+                &mut text_buf,
+                para,
+                &mut cursor,
                 storage,
             )?;
-            expected_utf16_pos = expected_utf16_pos
-                .saturating_add(guide_units)
-                .saturating_add(8);
             field_end_emitted[i] = true;
         }
     }

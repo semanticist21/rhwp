@@ -856,3 +856,87 @@ fn rejecting_a_reopened_deletion_brings_its_picture_back() {
         assert_eq!(state(&open(&core.export_hwp_native().unwrap())), original);
     }
 }
+
+/// 필드 값과 함께 지운 글은 저장하고 다시 연 뒤 거절해도 필드 안팎의 제자리로 돌아온다.
+#[test]
+fn rejecting_a_reopened_deletion_puts_the_value_back_into_its_field() {
+    let date = "2026-12-24T06:15:00Z";
+    let fields = |core: &DocumentCore| {
+        let para = &core.document().sections[0].paragraphs[0];
+        let ranges: Vec<_> = (para.field_ranges.iter())
+            .map(|field| (field.start_char_idx, field.end_char_idx))
+            .collect();
+        (para.text.clone(), ranges)
+    };
+    let mut wrong = Vec::new();
+    // 필드는 "값글"을 감싼다.
+    for (text, memo) in [("ab값글끝", false), ("ab값글", false), ("ab값글끝", true)] {
+        let length = text.chars().count();
+        for (from, to) in [
+            (0, length),
+            (1, length),
+            (2, length),
+            (2, 4),
+            (3, length),
+            (0, 4),
+        ] {
+            for typed in ["", "접수"] {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.insert_text_native(0, 0, 0, &text.replace("값글", ""))
+                    .unwrap();
+                if memo {
+                    core.insert_text_native(0, 0, 2, "값글").unwrap();
+                    core.insert_memo_at(0, 0, 2, 4, "저자", "메모").unwrap();
+                } else {
+                    let field = core
+                        .insert_click_here_field_at(0, 0, 2, "안내", "", "이름", true)
+                        .unwrap();
+                    let field: serde_json::Value = serde_json::from_str(&field).unwrap();
+                    core.set_field_value_by_id(field["fieldId"].as_u64().unwrap() as u32, "값글")
+                        .unwrap();
+                }
+                let original = fields(&core);
+                let case = format!("{text} 메모 {memo} {from}..{to} {typed:?}");
+                // 앱처럼 필드에 걸친 범위는 필드 경계에서 나누어 뒤부터 지운다.
+                let mut edges = vec![from, 2, 4, to];
+                edges.retain(|edge| (from..=to).contains(edge));
+                edges.dedup();
+                for piece in edges.windows(2).rev() {
+                    let typed = if piece[0] == from { typed } else { "" };
+                    core.record_text_edit(0, 0, &[], piece[0], piece[1], typed, "김", date, true)
+                        .unwrap();
+                }
+                let shown = fields(&core);
+                for (name, bytes) in [
+                    ("HWP", core.export_hwp_native().unwrap()),
+                    ("HWPX", core.export_hwpx_native().unwrap()),
+                ] {
+                    let opened = open(&bytes);
+                    if fields(&opened) != shown {
+                        wrong.push(format!("{case} {name}: 연 뒤 {:?}", fields(&opened)));
+                    }
+                    // 앞 기록부터, 또는 뒤 기록부터 거절한다.
+                    for (order, mut core) in [("앞", opened), ("뒤", open(&bytes))] {
+                        loop {
+                            let last =
+                                track_change::change_records(&core.document().doc_info).count();
+                            if last == 0 {
+                                break;
+                            }
+                            let id = if order == "앞" { 1 } else { last as u32 };
+                            core.decide_text_change(id, false).unwrap();
+                        }
+                        if fields(&core) != original {
+                            wrong.push(format!(
+                                "{case} {name} {order}: {:?} != {original:?}",
+                                fields(&core)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
+}
