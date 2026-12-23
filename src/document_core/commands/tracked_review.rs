@@ -353,14 +353,20 @@ fn open_deletion(items: &[TrackedAt]) -> bool {
     !open.is_empty()
 }
 
-/// 같은 자리의 앞 변경 끝과 숨은 원문은 새 글 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다.
+/// 같은 자리의 앞 변경 끝과 숨은 원문은 새 글 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다. 지운 문단 끝까지 담은
+/// 원문은 새 글 뒤에 둔다. 새 글이 그 문단 끝과 뒤 문단 머리 사이에 들면 HWP에서는 지운 글에 묻혀 사라진다.
 fn stays_before(item: &TrackedAt, pos: u32) -> bool {
+    let ends_paragraph =
+        |entry: &TrackedAt| matches!(entry.item, TrackedItem::End { paraend: true, .. });
     item.pos < pos
         || (item.pos == pos
-            && matches!(
-                item.item,
-                TrackedItem::End { paraend: false, .. } | TrackedItem::Hidden(_)
-            ))
+            && match &item.item {
+                TrackedItem::End { paraend, .. } => !paraend,
+                TrackedItem::Hidden(original) => !(original.tracking.iter())
+                    .flat_map(|tracking| &tracking.items)
+                    .any(ends_paragraph),
+                _ => false,
+            })
 }
 
 // 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
