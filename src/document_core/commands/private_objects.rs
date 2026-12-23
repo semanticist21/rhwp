@@ -3,15 +3,20 @@
 //! 덧말·글자 겹침·글맵시·책갈피 이름·찾아보기 표시·양식 개체·누름틀 안내문·메모 안 개체의 글·메모 지은이는
 //! 문단 목록([`DocumentCore::private_info_paragraphs_deep_native`])에 없다. 찾기와 가리기가 같은 함수로
 //! 문서를 훑으므로 목록의 차례 번호가 곧 자리다. 그림과 도형에 건 링크 주소는 찾기만 한다.
+//!
+//! 책갈피 이름이 바뀌면 그 이름을 가리키던 상호 참조와 링크를 함께 옮긴다. 이름 바꾸기도 같은 길을 쓴다.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::compose_controls::ComposeHost;
+use crate::document_core::hyperlink::{drawing_href, set_drawing_href};
 use crate::document_core::queries::{field_query, memo_query};
 use crate::document_core::{DocumentCore, MASTER_PAGE_APPLY_BASE, MASTER_PAGE_ROOT_PARA};
 use crate::error::HwpError;
-use crate::model::control::{Control, Field, FieldType, FormObject};
+use crate::model::control::{Control, Field, FieldType, FormObject, Parameter};
 use crate::model::document::Document;
+use crate::model::form_script;
+use crate::model::hyperlink::{command_bookmark, with_bookmark};
 use crate::model::paragraph::Paragraph;
 use crate::model::shape::ShapeObject;
 
@@ -25,12 +30,12 @@ pub struct PrivateObjectText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<&'static str>,
     pub text: String,
-    /// 보호한 셀 안이거나(링크는 늘) 가릴 수 없는 자리.
+    /// 가릴 수 없는 자리. 보호한 셀 안, 보호한 셀의 상호 참조가 가리키는 책갈피, 고칠 수 없는 스크립트, 링크다.
     pub locked: bool,
 }
 
 /// 지금 훑는 문단의 자리.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Place {
     section: usize,
     master: Option<usize>,
@@ -44,7 +49,11 @@ struct Place {
 
 /// 글 하나. 여러 곳에 겹쳐 저장된 글은 문단이나 필드로 받아 함께 고친다.
 enum Slot<'a> {
+    /// 문단에 들어선 자리. 글이 아니라 목록에 넣지 않는다.
+    Enter(&'a mut Paragraph),
     Text(&'a mut String),
+    /// 문서 스크립트의 글. 구역에 있지 않다.
+    Script(&'a mut String),
     Chars(&'a mut Vec<char>),
     Paragraph(&'a mut Paragraph),
     Guide(&'a mut Paragraph, usize),
@@ -66,9 +75,9 @@ impl Slot<'_> {
         let guide = |p: &Paragraph, c| field(p, c).and_then(Field::guide_text).map(str::to_string);
         let help = |p: &Paragraph, c| field(p, c).and_then(Field::memo_text).map(str::to_string);
         match self {
-            Slot::Text(text) => (*text).clone(),
+            Slot::Text(text) | Slot::Script(text) => (*text).clone(),
             Slot::Chars(chars) => chars.iter().collect(),
-            Slot::Paragraph(p) => p.text.clone(),
+            Slot::Enter(p) | Slot::Paragraph(p) => p.text.clone(),
             Slot::Guide(p, c) => guide(p, *c).unwrap_or_default(),
             Slot::Help(p, c) => help(p, *c).unwrap_or_default(),
             Slot::Bookmark(p, c) => match &p.controls[*c] {
@@ -83,7 +92,7 @@ impl Slot<'_> {
 
     fn write(self, text: String) -> Result<(), HwpError> {
         match self {
-            Slot::Text(slot) => *slot = text,
+            Slot::Text(slot) | Slot::Script(slot) => *slot = text,
             Slot::Chars(chars) => *chars = text.chars().collect(),
             Slot::Guide(p, c) | Slot::Help(p, c) if field(p, c).is_none() => {}
             Slot::Guide(p, c) => {
@@ -108,7 +117,7 @@ impl Slot<'_> {
             Slot::Author(field) => memo_query::set_memo_author(field, &text).map_err(|_| {
                 HwpError::refusal("메모 지은이에는 이 문자를 쓸 수 없습니다. 다른 문자를 고르세요.")
             })?,
-            Slot::Paragraph(_) | Slot::Link(_) => return Err(stale()),
+            Slot::Enter(_) | Slot::Paragraph(_) | Slot::Link(_) => return Err(stale()),
         }
         Ok(())
     }
@@ -135,8 +144,32 @@ fn stale() -> HwpError {
 
 type Visit<'v> = dyn FnMut(&'static str, &Place, Slot<'_>) -> Result<(), HwpError> + 'v;
 
-/// 문서를 차례로 훑는다. 구역 정의 컨트롤 안의 바탕쪽은 구역 바탕쪽의 사본이라 보지 않는다.
+/// 문서를 차례로 훑고 끝에 문서 스크립트의 글을 본다. 구역 정의 컨트롤 안의 바탕쪽은 구역 바탕쪽의 사본이라
+/// 보지 않는다.
 fn walk(document: &mut Document, visit: &mut Visit) -> Result<(), HwpError> {
+    // 스크립트는 양식 개체를 이름으로 짚는다. 보호한 셀 안 개체의 글이면 함께 막는다.
+    let mut protected = HashSet::new();
+    let mut forms = |kind, at: &Place, slot: Slot<'_>| {
+        if let (true, Slot::Enter(p)) = (at.locked, &slot) {
+            protected.extend(p.controls.iter().filter_map(|control| match control {
+                Control::Form(form) => Some(form.name.clone()),
+                _ => None,
+            }));
+        }
+        visit(kind, at, slot)
+    };
+    sections(document, &mut forms)?;
+    let fixed = !form_script::scripts_writable(document);
+    form_script::edit_shown_texts(document, &mut |owner, text| {
+        let at = Place {
+            locked: fixed || protected.contains(owner),
+            ..Default::default()
+        };
+        visit("form", &at, Slot::Script(text))
+    })
+}
+
+fn sections(document: &mut Document, visit: &mut Visit) -> Result<(), HwpError> {
     for (section, s) in document.sections.iter_mut().enumerate() {
         let mut at = Place {
             section,
@@ -162,6 +195,7 @@ fn paragraphs(list: &mut [Paragraph], at: &mut Place, visit: &mut Visit) -> Resu
             Some(step) => step.2 = i,
             None => at.para = i,
         }
+        visit("", at, Slot::Enter(p))?;
         if at.memo.is_some_and(|depth| depth > 0) {
             visit("memoObject", at, Slot::Paragraph(p))?;
         }
@@ -312,12 +346,148 @@ fn form_texts(form: &mut FormObject, at: &Place, visit: &mut Visit) -> Result<()
     Ok(())
 }
 
+/// 다시 조판할 문단과, 고치기 전 줄 흐름의 끝(본문 문단만).
+struct Host {
+    at: Place,
+    end: Option<i32>,
+}
+
+/// 문서 사본에 한 고치기. [`DocumentCore::install_object_edit`]이 문서에 넣고 다시 조판한다.
+#[derive(Default)]
+struct ObjectEdit {
+    hosts: Vec<Host>,
+    touched: BTreeSet<usize>,
+    masters: BTreeSet<usize>,
+}
+
+impl ObjectEdit {
+    fn touch(&mut self, at: &Place) {
+        self.touched.insert(at.section);
+        if at.master.is_some() {
+            self.masters.insert(at.section);
+        }
+    }
+
+    /// 줄 안에서 폭이 바뀐 문단. 숨은 설명과 메모 안은 쪽에 그리지 않는다.
+    fn reflow(&mut self, at: &Place, end: Option<i32>) {
+        if matches!(at.area, None | Some("master")) && self.hosts.last().is_none_or(|h| h.at != *at)
+        {
+            self.hosts.push(Host {
+                at: at.clone(),
+                end,
+            });
+        }
+    }
+}
+
+/// 문단의 줄 흐름 끝. 상자 안은 상자가 스스로 다시 짜므로 본문만 본다.
+fn flow_end(at: &Place, p: &Paragraph) -> Option<i32> {
+    (at.path.is_empty() && at.master.is_none())
+        .then(|| crate::renderer::composer::paragraph_flow_end(p))
+        .flatten()
+}
+
+/// `renamed`의 옛 이름을 가리키던 상호 참조와 링크를 새 이름으로 옮긴다. 이름을 표시하는 참조는 보이는 글도
+/// 바꾼다. 묶음 안 도형의 링크는 옮기지 않는다.
+fn move_bookmark_references(
+    document: &mut Document,
+    renamed: &HashMap<String, String>,
+    edit: &mut ObjectEdit,
+) -> Result<(), HwpError> {
+    sections(document, &mut |_, at, slot| {
+        let Slot::Enter(p) = slot else {
+            return Ok(());
+        };
+        let end = flow_end(at, p);
+        let mut changed = false;
+        let mut shown = Vec::new();
+        for c in 0..p.controls.len() {
+            if let Control::Field(field) = &mut p.controls[c] {
+                match field.field_type {
+                    FieldType::CrossRef => {
+                        let Some((old, rest)) = field_query::bookmark_reference(&field.command)
+                        else {
+                            continue;
+                        };
+                        let Some(new) = renamed.get(&old) else {
+                            continue;
+                        };
+                        let rest = rest.to_owned();
+                        let path = field_query::bookmark_path(new);
+                        field_query::set_reference_path(field, &path, &rest)?;
+                        if rest.starts_with("1;") {
+                            shown.push((c, new));
+                        }
+                        changed = true;
+                    }
+                    FieldType::Hyperlink => {
+                        if let Some(new) = moved_link(&field.command, renamed)? {
+                            for item in &mut field.parameters.items {
+                                if let Parameter::String {
+                                    name: Some(name),
+                                    value,
+                                    ..
+                                } = item
+                                {
+                                    if name == "Command" {
+                                        *value = new.clone();
+                                    }
+                                }
+                            }
+                            field.raw_parameters_xml = None;
+                            field.command = new;
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let href = drawing_href(&p.controls[c]).map(|href| moved_link(href, renamed));
+            if let Some(new) = href.transpose()?.flatten() {
+                // 링크 자리에 다른 속성을 둔 개체는 옛 주소를 남긴다. 찾기는 고치지 못한 링크로 계속 알린다.
+                changed |= set_drawing_href(p, c, Some(new)).is_ok();
+            }
+        }
+        // 뒤쪽 범위부터 고쳐야 앞 범위의 자리가 밀리지 않는다.
+        for index in (0..p.field_ranges.len()).rev() {
+            let control = p.field_ranges[index].control_idx;
+            if let Some((_, new)) = shown.iter().find(|(c, _)| *c == control) {
+                field_query::write_field_text_keeping_properties(p, index, new)?;
+                edit.reflow(at, end);
+            }
+        }
+        if changed {
+            edit.touch(at);
+        }
+        Ok(())
+    })
+}
+
+fn moved_link(
+    command: &str,
+    renamed: &HashMap<String, String>,
+) -> Result<Option<String>, HwpError> {
+    command_bookmark(command)
+        .and_then(|old| renamed.get(&old))
+        .map(|new| with_bookmark(command, new))
+        .transpose()
+}
+
 impl DocumentCore {
     /// 문단 글이 아닌 개체의 글 목록. 배열 차례가 [`Self::mask_private_info_objects_native`]의 번호다.
     /// 문서는 바꾸지 않는다(가리기와 같은 함수로 훑으려고 가변으로 빌린다).
     pub fn private_info_objects_native(&mut self) -> Vec<PrivateObjectText> {
         let mut out = Vec::new();
+        // 보호한 셀의 상호 참조가 가리키는 책갈피는 이름을 바꿀 수 없다.
+        let mut referred = HashSet::new();
         let listed = walk(&mut self.document, &mut |kind, at, slot| {
+            if let Slot::Enter(p) = slot {
+                if at.locked {
+                    referred.extend(p.controls.iter().filter_map(bookmark_target));
+                }
+                return Ok(());
+            }
             out.push(PrivateObjectText {
                 kind,
                 area: at.area,
@@ -327,12 +497,15 @@ impl DocumentCore {
             Ok(())
         });
         debug_assert!(listed.is_ok());
+        for slot in out.iter_mut().filter(|slot| slot.kind == "bookmark") {
+            slot.locked |= referred.contains(&slot.text);
+        }
         out
     }
 
     /// `(번호, 글자 자리, 원문)`의 글자를 `mask`로 바꾼다. 줄바꿈과 탭은 둔다. 원문이 하나라도 다르거나
     /// 바꿀 수 없는 자리가 있으면 아무것도 바꾸지 않는다. 책갈피 이름이 겹치면 번호를 붙이고, 그 이름을
-    /// 가리키던 상호 참조를 함께 옮긴다.
+    /// 가리키던 상호 참조와 링크를 함께 옮긴다. 이름을 표시하는 상호 참조는 글자 수가 달라질 수 있다.
     pub fn mask_private_info_objects_native(
         &mut self,
         edits: &[(usize, usize, String)],
@@ -348,29 +521,35 @@ impl DocumentCore {
         if wanted.is_empty() {
             return Ok(());
         }
-        let mut names: HashSet<String> = self
-            .private_info_objects_native()
+        let listed = self.private_info_objects_native();
+        for index in wanted.keys() {
+            if listed.get(*index).ok_or_else(stale)?.locked {
+                return Err(HwpError::refusal("바꿀 수 없는 자리의 글입니다."));
+            }
+        }
+        let mut names: HashSet<String> = listed
             .into_iter()
             .filter(|slot| slot.kind == "bookmark")
             .map(|slot| slot.text)
             .collect();
         let mut renamed: HashMap<String, String> = HashMap::new();
-        let mut hosts: Vec<Place> = Vec::new();
-        let (mut touched, mut masters) = (Vec::new(), Vec::new());
+        let mut edit = ObjectEdit::default();
         let mut document = self.document.clone();
-        let mut index = 0;
+        let (mut next, mut end) = (0, None);
         walk(&mut document, &mut |kind, at, slot| {
+            if let Slot::Enter(p) = slot {
+                if at.path.is_empty() {
+                    end = flow_end(at, p);
+                }
+                return Ok(());
+            }
+            let index = next;
+            next += 1;
             let Some(edits) = wanted.remove(&index) else {
-                index += 1;
                 return Ok(());
             };
-            index += 1;
-            if at.locked || kind == "link" {
-                return Err(HwpError::refusal("바꿀 수 없는 자리의 글입니다."));
-            }
-            touched.push(at.section);
-            if at.master.is_some() {
-                masters.push(at.section);
+            if !matches!(slot, Slot::Script(_)) {
+                edit.touch(at);
             }
             if let Slot::Paragraph(p) = slot {
                 return edits
@@ -406,47 +585,115 @@ impl DocumentCore {
                     })
                     .clone();
             }
-            // 덧말과 글자 겹침은 줄 안에서 폭을 차지한다. 숨은 설명과 메모 안은 쪽에 그리지 않는다.
-            if matches!(kind, "ruby" | "overlap") && matches!(at.area, None | Some("master")) {
-                let mut host = at.clone();
-                // 바탕쪽 안 개체의 문단은 바탕쪽 뿌리 경로로 짚는다.
-                if let Some(slot) = at.master.filter(|_| !at.path.is_empty()) {
-                    host.path.insert(0, (slot, 0, at.para));
-                    host.para = MASTER_PAGE_ROOT_PARA;
-                }
-                hosts.push(host);
+            // 덧말과 글자 겹침은 줄 안에서 폭을 차지한다.
+            if matches!(kind, "ruby" | "overlap") {
+                edit.reflow(at, end.filter(|_| at.path.is_empty()));
             }
             slot.write(new)
         })?;
         if !wanted.is_empty() {
             return Err(stale());
         }
-        for list in [&mut touched, &mut masters] {
-            list.sort_unstable();
-            list.dedup();
+        if !renamed.is_empty() {
+            move_bookmark_references(&mut document, &renamed, &mut edit)?;
         }
-        for &section in &touched {
+        self.install_object_edit(document, edit)
+    }
+
+    /// `rename`으로 책갈피 이름을 바꾸고 그 이름을 가리키던 상호 참조와 링크를 옮긴다. 보호한 셀에 상호 참조가
+    /// 있으면 아무것도 바꾸지 않는다.
+    pub(crate) fn rename_with_bookmark_references(
+        &mut self,
+        old: &str,
+        new: &str,
+        rename: impl FnOnce(&mut Self) -> Result<(), HwpError>,
+    ) -> Result<(), HwpError> {
+        if old.is_empty() || old == new {
+            return rename(self);
+        }
+        let mut document = self.document.clone();
+        let mut protected = false;
+        sections(&mut document, &mut |_, at, slot| {
+            if let (true, Slot::Enter(p)) = (at.locked, slot) {
+                protected |= p
+                    .controls
+                    .iter()
+                    .filter_map(bookmark_target)
+                    .any(|name| name == old);
+            }
+            Ok(())
+        })?;
+        if protected {
+            return Err(HwpError::refusal(
+                "보호한 셀에 이 책갈피를 가리키는 상호 참조가 있어 이름을 바꿀 수 없습니다",
+            ));
+        }
+        let renamed = HashMap::from([(old.to_owned(), new.to_owned())]);
+        // 책갈피 이름은 rename이 고친다. 옮길 참조를 먼저 다 고쳐 보고, 하나라도 못 고치면 시작하지 않는다.
+        move_bookmark_references(&mut document, &renamed, &mut ObjectEdit::default())?;
+        rename(self)?;
+        let mut edit = ObjectEdit::default();
+        let mut document = self.document.clone();
+        move_bookmark_references(&mut document, &renamed, &mut edit)?;
+        if edit.touched.is_empty() {
+            return Ok(());
+        }
+        self.install_object_edit(document, edit)
+    }
+
+    /// 고친 사본을 문서로 삼고, 폭이 바뀐 문단을 다시 짠 다음 쪽을 한 번만 나눈다.
+    fn install_object_edit(
+        &mut self,
+        mut document: Document,
+        edit: ObjectEdit,
+    ) -> Result<(), HwpError> {
+        for &section in &edit.touched {
             document.sections[section].raw_stream = None;
         }
-        let original = self.install_review_document(document, &masters)?;
-        let moved = renamed
-            .iter()
-            .try_for_each(|(old, new)| self.rename_with_bookmark_references(old, new, |_| Ok(())));
-        if let Err(error) = moved {
-            self.document = original;
-            self.rebuild_derived_state();
-            return Err(error);
+        let masters: Vec<usize> = edit.masters.into_iter().collect();
+        self.install_review_document(document, &masters)?;
+        let batch = std::mem::replace(&mut self.batch_mode, true);
+        for Host { at, end } in &edit.hosts {
+            match (at.master, at.path.as_slice()) {
+                (Some(slot), []) => self.after_compose_edit(ComposeHost::HeaderFooter {
+                    sec: at.section,
+                    is_header: true,
+                    apply_to: MASTER_PAGE_APPLY_BASE + slot as u8,
+                    para: at.para,
+                }),
+                // 바탕쪽 안 개체의 문단은 바탕쪽 뿌리 경로로 짚는다.
+                (Some(slot), path) => {
+                    let path: Vec<_> = std::iter::once((slot, 0, at.para))
+                        .chain(path.iter().copied())
+                        .collect();
+                    self.reflow_field_path_paragraph(at.section, MASTER_PAGE_ROOT_PARA, &path, None)
+                }
+                (None, path) => {
+                    self.reflow_field_path_paragraph(at.section, at.para, path, *end);
+                }
+            }
         }
-        for host in &hosts {
-            self.after_compose_edit(compose_host(host));
+        self.batch_mode = batch;
+        for &section in &masters {
+            self.sync_section_def_controls_from_section(section);
         }
-        for section in touched {
+        for section in edit.touched {
             self.mark_section_dirty(section);
             self.recompose_section(section);
         }
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(())
+    }
+}
+
+/// 상호 참조가 가리키는 책갈피 이름.
+fn bookmark_target(control: &Control) -> Option<String> {
+    match control {
+        Control::Field(field) if field.field_type == FieldType::CrossRef => {
+            field_query::bookmark_reference(&field.command).map(|(name, _)| name)
+        }
+        _ => None,
     }
 }
 
@@ -460,22 +707,4 @@ fn mask_paragraph(p: &mut Paragraph, start: usize, text: &str, mask: char) -> Re
         at += piece.chars().count() + 1;
     }
     Ok(())
-}
-
-fn compose_host(at: &Place) -> ComposeHost<'_> {
-    let sec = at.section;
-    match (at.master, at.path.as_slice()) {
-        (Some(slot), []) => ComposeHost::HeaderFooter {
-            sec,
-            is_header: true,
-            apply_to: MASTER_PAGE_APPLY_BASE + slot as u8,
-            para: at.para,
-        },
-        (None, []) => ComposeHost::Body { sec, para: at.para },
-        (_, path) => ComposeHost::Cell {
-            sec,
-            parent_para: at.para,
-            path,
-        },
-    }
 }

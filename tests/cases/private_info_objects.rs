@@ -266,3 +266,88 @@ fn a_changed_original_leaves_the_document_alone() {
     assert!(doc.mask_private_info_objects_native(&edit, '/').is_err());
     assert_eq!(doc.private_info_objects_native(), before);
 }
+
+/// 상호 참조 하나가 든 문단. 숨은 설명과 본문에 같은 것을 둔다.
+fn reference(name: &str) -> rhwp::model::paragraph::Paragraph {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let field = rhwp::model::control::Field {
+        field_type: rhwp::model::control::FieldType::CrossRef,
+        command: format!("?{name};6;1;0;0;"),
+        ctrl_id: rhwp::parser::tags::FIELD_CROSSREF,
+        field_id: 77,
+        ..Default::default()
+    };
+    doc.insert_field_by_path(0, 0, &[], 0, field, name).unwrap();
+    let mut p = doc.document().sections[0].paragraphs[0].clone();
+    while !matches!(p.controls.first(), Some(Control::Field(_))) {
+        p.controls.remove(0);
+        p.ctrl_data_records.clear();
+        for range in &mut p.field_ranges {
+            range.control_idx -= 1;
+        }
+    }
+    p
+}
+
+#[test]
+fn references_inside_hidden_comments_follow_a_masked_bookmark() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    doc.insert_text_native(0, 0, 0, "본문").unwrap();
+    doc.add_bookmark_at_native(&place(0), 1, &phone(1)).unwrap();
+    doc.insert_hidden_comment_native(0, 0, &[], 1).unwrap();
+    for p in &mut doc.document_mut().sections[0].paragraphs {
+        for control in &mut p.controls {
+            if let Control::HiddenComment(comment) = control {
+                comment.paragraphs = vec![reference(&phone(1))];
+            }
+        }
+    }
+    let texts = [phone(1)];
+    // 참조가 보이는 글은 문단 목록이 찾는다. 개체 글로는 책갈피 이름만 찾는다.
+    let found = edits(&mut doc, &texts);
+    assert_eq!(found.len(), 1);
+    doc.mask_private_info_objects_native(&found, '*').unwrap();
+    assert!(!holds(doc.document(), &texts[0]));
+    let masked = format!("?{};6;1;0;0;", "*".repeat(13));
+    assert!(format!("{:?}", doc.document().sections).contains(&masked));
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        assert!(!holds(
+            HwpDocument::from_bytes(&bytes).unwrap().document(),
+            &texts[0]
+        ));
+    }
+}
+
+#[test]
+fn script_texts_keep_their_code_and_escapes() {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let items = |n: usize| format!(r#"["{}","둘 \\ \"셋\"",".Text = 넷"]"#, phone(n));
+    doc.set_combo_box_items_native("목록", &items(1)).unwrap();
+    doc.set_combo_box_items_native("다른", &items(2)).unwrap();
+    let texts = [phone(1), phone(2)];
+    let found = edits(&mut doc, &texts);
+    assert_eq!(found.len(), 2);
+    // 따옴표로 가려도 스크립트 문자열이 깨지지 않는다.
+    doc.mask_private_info_objects_native(&found, '"').unwrap();
+    let expected = serde_json::json!(["\"".repeat(13), "둘 \\ \"셋\"", ".Text = 넷"]);
+    let read = |doc: &HwpDocument, name: &str| -> serde_json::Value {
+        serde_json::from_str(&doc.combo_box_items_native(name)).unwrap()
+    };
+    for name in ["목록", "다른"] {
+        assert_eq!(read(&doc, name), expected);
+    }
+    for bytes in [
+        doc.export_hwp_native().unwrap(),
+        doc.export_hwpx_native().unwrap(),
+    ] {
+        let mut back = HwpDocument::from_bytes(&bytes).unwrap();
+        assert_eq!(read(&back, "목록"), expected);
+        assert!(edits(&mut back, &texts).is_empty());
+    }
+}

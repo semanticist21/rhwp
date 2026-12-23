@@ -242,15 +242,8 @@ const SCRIPT_RESERVED: [&str; 39] = [
     "XHwpDocuments",
 ];
 
-/// `이름.InsertString("글", 번호);` 한 줄을 읽는다. 줄에 그 호출 하나만 있을 때만 읽고,
-/// 글의 JScript 이스케이프를 푼다. 목록을 읽는 쪽과 다시 쓰는 쪽이 같은 줄을 본다.
-pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usize)> {
-    let rest = line
-        .trim()
-        .strip_prefix(name)?
-        .strip_prefix(".InsertString(")?
-        .trim_start()
-        .strip_prefix('"')?;
+/// 여는 따옴표 다음부터 JScript 문자열을 읽는다. 이스케이프를 푼 글과 닫는 따옴표의 바이트 자리다.
+fn string_literal(rest: &str, quote: char) -> Option<(String, usize)> {
     let mut text = String::new();
     let mut chars = rest.char_indices();
     let hex = |chars: &mut std::str::CharIndices, count: usize| -> Option<char> {
@@ -259,7 +252,7 @@ pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usiz
             .collect::<Option<_>>()?;
         char::from_u32(u32::from_str_radix(&digits, 16).ok()?)
     };
-    let end = loop {
+    loop {
         match chars.next()? {
             (_, '\\') => text.push(match chars.next()?.1 {
                 'n' => '\n',
@@ -273,10 +266,23 @@ pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usiz
                 'u' => hex(&mut chars, 4)?,
                 c => c,
             }),
-            (at, '"') => break at,
+            (at, c) if c == quote => return Some((text, at)),
+            (_, '\n') => return None,
             (_, c) => text.push(c),
         }
-    };
+    }
+}
+
+/// `이름.InsertString("글", 번호);` 한 줄을 읽는다. 줄에 그 호출 하나만 있을 때만 읽고,
+/// 글의 JScript 이스케이프를 푼다. 목록을 읽는 쪽과 다시 쓰는 쪽이 같은 줄을 본다.
+pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usize)> {
+    let rest = line
+        .trim()
+        .strip_prefix(name)?
+        .strip_prefix(".InsertString(")?
+        .trim_start()
+        .strip_prefix('"')?;
+    let (text, end) = string_literal(rest, '"')?;
     let rest = rest[end + 1..].trim_start().strip_prefix(',')?.trim_start();
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let index = rest[..digits].parse().ok()?;
@@ -286,6 +292,91 @@ pub(crate) fn insert_string_call(line: &str, name: &str) -> Option<(String, usiz
         .trim()
         .is_empty()
         .then_some((text, index))
+}
+
+/// 점 다음 글이 양식 개체에 보이는 글을 넣는 `InsertString("`, `Text = "`, `Caption = "`이면 따옴표의 자리.
+fn shown_text_quote(after_dot: &str) -> Option<usize> {
+    let rest = after_dot.strip_prefix("InsertString(").or_else(|| {
+        ["Text", "Caption"]
+            .iter()
+            .find_map(|name| after_dot.strip_prefix(name))?
+            .trim_start()
+            .strip_prefix('=')
+    })?;
+    let rest = rest.trim_start();
+    rest.starts_with(['"', '\'']).then(|| after_dot.len() - rest.len())
+}
+
+/// 스크립트가 양식 개체에 넣어 보이는 글을 `(개체 이름, 글)`로 차례로 넘기고, 바뀐 글만 다시 쓴다.
+/// 콤보 상자 목록은 양식 개체가 아니라 여기에만 있다. 읽을 수 없는 스크립트는 건너뛴다.
+pub(crate) fn edit_shown_texts(
+    document: &mut Document,
+    edit: &mut dyn FnMut(&str, &mut String) -> Result<(), HwpError>,
+) -> Result<(), HwpError> {
+    let Ok((header, source)) = scripts(document) else {
+        return Ok(());
+    };
+    let (mut out, mut copied, mut at) = (String::new(), 0, 0);
+    while let Some(dot) = source[at..].find('.').map(|i| at + i) {
+        at = dot + 1;
+        let Some(open) = shown_text_quote(&source[at..]).map(|i| at + i) else {
+            continue;
+        };
+        let quote = if source[open..].starts_with('"') {
+            '"'
+        } else {
+            '\''
+        };
+        let Some((old, len)) = string_literal(&source[open + 1..], quote) else {
+            continue;
+        };
+        let owner = source[..dot]
+            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .next()
+            .unwrap_or_default();
+        let mut text = old.clone();
+        edit(owner, &mut text)?;
+        at = open + 1 + len;
+        if text == old {
+            continue;
+        }
+        out.push_str(&source[copied..=open]);
+        for c in text.chars() {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+                continue;
+            }
+            if c == '\\' || c == quote {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        copied = at;
+    }
+    if copied == 0 {
+        return Ok(());
+    }
+    out.push_str(&source[copied..]);
+    store_scripts(document, &header, &out)
+}
+
+/// 한컴 HWPX는 머리말·본문 두 파트로 스크립트를 둔다. 다른 이름의 파트만 있으면 저장할 곳이 맞지 않는다.
+fn standard_script_parts(document: &Document) -> bool {
+    let has = |part: &str| document.hwpx_aux_entry(part).is_some();
+    !document
+        .hwpx_aux_entries
+        .iter()
+        .any(|(path, _)| path.starts_with("Scripts/"))
+        || (has("Scripts/headerScripts") && has("Scripts/sourceScripts"))
+}
+
+/// 스크립트를 고쳐 저장할 수 있는지. 배포용 봉투와 한컴 형식이 아닌 파트는 고치지 못한다.
+pub(crate) fn scripts_writable(document: &Document) -> bool {
+    standard_script_parts(document)
+        && !document.extra_streams.iter().any(|(path, bytes)| {
+            path.trim_start_matches('/') == "Scripts/DefaultJScript"
+                && is_distribution_envelope(bytes)
+        })
 }
 
 /// 콤보 상자 목록을 문서 스크립트의 `InsertString` 줄로 다시 쓴다(한컴 도움말 양식 개체 도구 상자).
@@ -329,18 +420,7 @@ pub(crate) fn set_combo_box_items(
             "목록 항목에는 탭이나 줄 바꿈 같은 제어 문자를 넣을 수 없습니다",
         ));
     }
-    // 한컴 HWPX는 머리말·본문 두 파트로 스크립트를 둔다. 다른 이름의 파트만 있으면 저장할 곳이 맞지 않는다.
-    let parts: Vec<&str> = document
-        .hwpx_aux_entries
-        .iter()
-        .map(|(path, _)| path.as_str())
-        .filter(|path| path.starts_with("Scripts/"))
-        .collect();
-    if !parts.is_empty()
-        && !["Scripts/headerScripts", "Scripts/sourceScripts"]
-            .iter()
-            .all(|part| parts.contains(part))
-    {
+    if !standard_script_parts(document) {
         // 고칠 수 있는 입력이 아니라 아직 못 하는 경우라 안내가 아닌 오류다(docs/policy.md EDIT-007).
         return Err(HwpError::InvalidField(
             "한컴 형식이 아닌 스크립트 파트의 콤보 상자 목록은 아직 고치지 못합니다".into(),
