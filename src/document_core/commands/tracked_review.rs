@@ -1531,6 +1531,23 @@ mod tests {
         );
     }
 
+    /// 다른 검토자의 글에 걸친 편집을 기록해 `shown`이 되고, 새 기록을 거절하면 앞 글과 기록 수로 돌아간다.
+    fn records_then_rejects(
+        core: &mut DocumentCore,
+        shown: &str,
+        edit: impl FnOnce(&mut DocumentCore) -> Result<(), HwpError>,
+    ) {
+        let before = tc::change_records(&core.document.doc_info).count();
+        let text = core.document.sections[0].paragraphs[0].text.clone();
+        edit(core).unwrap();
+        assert_eq!(core.document.sections[0].paragraphs[0].text, shown);
+        while tc::change_records(&core.document.doc_info).count() > before {
+            let id = tc::change_records(&core.document.doc_info).count() as u32;
+            core.decide_text_change(id, false).unwrap();
+        }
+        assert_eq!(core.document.sections[0].paragraphs[0].text, text);
+    }
+
     #[test]
     fn live_typing_can_extend_edit_and_erase_its_own_insertion() {
         let mut core = DocumentCore::new_empty();
@@ -1543,9 +1560,10 @@ mod tests {
         }
         assert_eq!(core.document.sections[0].paragraphs[0].text, "원한😀문");
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 1);
-        assert!(core
-            .record_text_edit(0, 0, &[], 2, 3, "외", "이", when, true)
-            .is_err());
+        // 다른 검토자가 넣은 글을 바꾸면 그 글과 표시를 지운 원문에 담아 기록하고, 거절하면 되살린다.
+        records_then_rejects(&mut core, "원한외문", |core| {
+            core.record_text_edit(0, 0, &[], 2, 3, "외", "이", when, true)
+        });
         core.record_text_edit(0, 0, &[], 1, 3, "", "김", when, true)
             .unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "원문");
@@ -1666,11 +1684,9 @@ mod tests {
         let when = "2026-12-02T06:15:00Z";
         core.record_text_edit(0, 0, &[], 2, 2, "추가", "김", when, true)
             .unwrap();
-        let original = core.document.clone();
-        assert!(core
-            .record_text_edit(0, 0, &[], 1, 5, "덮기", "이", when, true)
-            .is_err());
-        assert_eq!(format!("{:?}", core.document), format!("{original:?}"));
+        records_then_rejects(&mut core, "앞덮기뒤", |core| {
+            core.record_text_edit(0, 0, &[], 1, 5, "덮기", "이", when, true)
+        });
         core.record_text_edit(0, 0, &[], 1, 5, "교체", "김", when, true)
             .unwrap();
         assert_eq!(core.document.sections[0].paragraphs[0].text, "앞교체뒤");
@@ -1766,10 +1782,12 @@ mod tests {
         assert!(matches!(&items[0].item, TrackedItem::Hidden(original) if original.text=="제안"));
         assert_eq!(tc::change_records(&core.document.doc_info).count(), 2);
         assert_eq!(tc::author_records(&core.document.doc_info).count(), 1);
-        assert!(core
-            .propose_text_change(0, 0, &[], 2, 3, "겹침", "별도", "2026-12-02T06:15:00Z")
-            .is_err());
-        assert_eq!(tc::author_records(&core.document.doc_info).count(), 1);
+        records_then_rejects(&mut core, "연구겹침획서", |core| {
+            core.propose_text_change(0, 0, &[], 2, 3, "겹침", "별도", "2026-12-02T06:15:00Z")
+        });
+        let p = &core.document.sections[0].paragraphs[0];
+        let items = &p.tracking.as_ref().unwrap().items;
+        assert!(matches!(&items[0].item, TrackedItem::Hidden(original) if original.text=="제안"));
     }
     #[test]
     fn separate_proposals_in_one_paragraph_keep_the_other_original() {
