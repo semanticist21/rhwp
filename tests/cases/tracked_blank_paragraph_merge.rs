@@ -333,3 +333,108 @@ fn deleted_paragraph_text_stays_behind_its_deleted_paragraph_end() {
         core.check_position_marks_native().unwrap();
     }
 }
+
+fn all_text(paragraphs: &[Paragraph]) -> String {
+    let mut text = String::new();
+    for p in paragraphs {
+        text += &p.text;
+        for control in &p.controls {
+            if let Control::Table(table) = control {
+                for cell in &table.cells {
+                    text += &all_text(&cell.paragraphs);
+                }
+            }
+        }
+    }
+    text
+}
+
+/// 숨은 `성명`이 보이지 않다가, 저장해 다시 연 문서와 열린 문서 모두에서 거절하면 한 번 돌아온다.
+fn assert_deleted_name_returns(mut core: DocumentCore, case: &str) {
+    let body = |core: &DocumentCore| all_text(&core.document().sections[0].paragraphs);
+    assert!(!body(&core).contains("성명"), "{case}");
+    core.check_position_marks_native().unwrap();
+    for (format, mut opened) in reopened(&core) {
+        assert!(!body(&opened).contains("성명"), "{case} {format}");
+        decide_all(&mut opened, false, &format!("{case} {format}"));
+        assert_eq!(body(&opened).matches("성명").count(), 1, "{case} {format}");
+    }
+    decide_all(&mut core, false, case);
+    assert_eq!(body(&core).matches("성명").count(), 1, "{case}");
+}
+
+/// 글을 모두 지운 빈 줄에 표·개체를 넣으면 그 줄을 개체 문단으로 갈아 끼운다. 숨은 원문은 그 문단으로 옮긴다.
+#[test]
+fn objects_placed_on_a_deleted_line_keep_its_deleted_text() {
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.core.create_table_native(0, 1, 0, 1, 1).unwrap();
+    assert_deleted_name_returns(host.core, "본문 표");
+
+    // 구역·단 정의만 남은 첫 줄
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "성명").unwrap();
+    core.record_text_edit(0, 0, &[], 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    core.create_table_native(0, 0, 0, 1, 1).unwrap();
+    assert_deleted_name_returns(core, "첫 줄 표");
+
+    let mut host = Host::new(Area::Cell);
+    host.erase();
+    let (para, path) = host.place(1);
+    host.core
+        .create_table_in_cell_by_path_native(0, para, &path, 0, 1, 1, None, None, true)
+        .unwrap();
+    assert_deleted_name_returns(host.core, "칸 표");
+
+    let mut host = Host::new(Area::Body);
+    let table = host.core.create_table_native(0, 2, 1, 1, 1).unwrap();
+    let (para, control) = (index(&table, "paraIdx"), index(&table, "controlIdx"));
+    host.core
+        .copy_control_native(0, para, &[], control)
+        .unwrap();
+    host.core
+        .record_text_edit(0, 1, &[], 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    host.core.paste_control_native(0, 1, 0).unwrap();
+    assert_deleted_name_returns(host.core, "개체 붙이기");
+
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.core
+        .paste_html_native(0, 1, 0, "<table><tr><td>칸</td></tr></table>")
+        .unwrap();
+    assert_deleted_name_returns(host.core, "HTML 표 붙이기");
+}
+
+/// 글을 모두 지운 칸을 합치거나, 글을 모두 지운 줄을 사이에 둔 두 표를 붙여도 숨은 원문은 남는다.
+#[test]
+fn joining_cells_or_tables_keeps_the_deleted_text_between_them() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let table = core.create_table_native(0, 0, 0, 1, 2).unwrap();
+    let (para, control) = (index(&table, "paraIdx"), index(&table, "controlIdx"));
+    let path = [(control, 1, 0)];
+    core.insert_text_in_cell_by_path(0, para, &path, 0, "성명")
+        .unwrap();
+    core.record_text_edit(0, para, &path, 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    core.merge_table_cells_native(0, para, control, 0, 0, 0, 1)
+        .unwrap();
+    assert_deleted_name_returns(core, "칸 합치기");
+
+    let mut core = Host::new(Area::Body).core;
+    core.create_table_native(0, 2, 0, 1, 1).unwrap();
+    let front = core.create_table_native(0, 0, 1, 1, 1).unwrap();
+    let (para, control) = (index(&front, "paraIdx"), index(&front, "controlIdx"));
+    let name = core.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|p| p.text == "성명")
+        .unwrap();
+    core.record_text_edit(0, name, &[], 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    core.merge_table_with_next_native(0, para, control).unwrap();
+    assert_deleted_name_returns(core, "표 붙이기");
+}

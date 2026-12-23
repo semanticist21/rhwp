@@ -4028,6 +4028,17 @@ impl Paragraph {
         }
     }
 
+    /// 비어 보이는 `replaced`를 이 문단으로 갈아 끼우거나 버리기 전에, 그 문단이 품은 지운 원문과 문단 끝
+    /// 기록을 끝에 잇는다. 그냥 버리면 변경을 거절해도 원문이 돌아오지 않는다.
+    pub(crate) fn take_change_history(&mut self, replaced: &Paragraph) {
+        if replaced.tracking.is_some() {
+            let end = self.stream_len();
+            self.tracking
+                .get_or_insert_with(Default::default)
+                .append(replaced.tracking.as_deref(), end);
+        }
+    }
+
     pub(crate) fn merge_from_with_storage<S: crate::storage::Storage>(
         &mut self,
         other: &Paragraph,

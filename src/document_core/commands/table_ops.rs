@@ -5995,7 +5995,8 @@ pub(super) fn take_attached_table(
     let end = if keep_back { back_para } else { back_para + 1 };
     let removed: Vec<_> = paras.drain(host + 1..end).collect();
     for mut para in removed {
-        if para.controls.is_empty() && para.orphan_field_ends.is_empty() {
+        if para.controls.is_empty() && para.orphan_field_ends.is_empty() && para.tracking.is_none()
+        {
             continue;
         }
         let len = para.text.chars().count();

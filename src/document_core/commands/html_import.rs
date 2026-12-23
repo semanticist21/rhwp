@@ -676,7 +676,8 @@ impl DocumentCore {
                 let host = &mut self.document.sections[section_idx].paragraphs[para_idx];
                 if host.controls.is_empty() {
                     // 빈 왼쪽 문단을 첫 번째 파싱 문단으로 대체
-                    *host = parsed_paras[0].clone();
+                    let replaced = std::mem::replace(host, parsed_paras[0].clone());
+                    host.take_change_history(&replaced);
                 } else {
                     // 구역 첫 문단처럼 구역·단 정의가 든 빈 문단을 갈아 끼우면 그 정의가 사라진다.
                     // 첫 파싱 문단을 병합하고 문단 모양만 그 문단을 따른다.
@@ -714,7 +715,8 @@ impl DocumentCore {
             } else {
                 last_para_idx = insert_idx - 1;
                 // 마지막 문단이 컨트롤 문단이면 그 뒤 위치
-                let last = &self.document.sections[section_idx].paragraphs[last_para_idx];
+                let last = &mut self.document.sections[section_idx].paragraphs[last_para_idx];
+                last.take_change_history(&right_half);
                 merge_point = last.text.chars().count();
             }
 

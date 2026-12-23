@@ -1048,6 +1048,7 @@ impl DocumentCore {
             table_para
                 .marks
                 .take_end(table_para.text.chars().count(), &para.marks);
+            table_para.take_change_history(para);
             self.document.sections[section_idx].paragraphs[para_idx] = table_para;
             insert_para_idx = para_idx;
             table_control_idx = 0;
@@ -1062,7 +1063,13 @@ impl DocumentCore {
                 .ok_or_else(|| HwpError::RenderError("표 컨트롤 생성 실패".to_string()))?;
             let table_ctrl_data = merged_para.ctrl_data_records.pop().unwrap_or(None);
 
+            // 표는 부호 뒤에 놓이므로 문단 끝 기록은 표 뒤로 옮긴다.
+            let table_at = old_para.stream_len();
             merged_para.marks = old_para.marks;
+            merged_para.tracking = old_para.tracking;
+            if let Some(tracking) = &mut merged_para.tracking {
+                tracking.insert(table_at, 8);
+            }
             merged_para.controls = old_para.controls;
             merged_para.ctrl_data_records = old_para.ctrl_data_records;
             while merged_para.ctrl_data_records.len() < merged_para.controls.len() {
@@ -1680,7 +1687,7 @@ impl DocumentCore {
             let mut raw_header_extra = vec![0u8; 10];
             raw_header_extra[0..2].copy_from_slice(&1u16.to_le_bytes());
             raw_header_extra[4..6].copy_from_slice(&1u16.to_le_bytes());
-            let table_para = Paragraph {
+            let mut table_para = Paragraph {
                 text: String::new(),
                 char_count: 9,
                 control_mask: 0x0000_0800,
@@ -1715,6 +1722,7 @@ impl DocumentCore {
             let tail = paras[cell_para_idx].split_for_table(char_offset);
             let head = &paras[cell_para_idx];
             let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
+                table_para.take_change_history(head);
                 paras[cell_para_idx] = table_para;
                 cell_para_idx
             } else {
