@@ -355,6 +355,22 @@ impl ParagraphTracking {
         0
     }
 
+    /// 문단 끝까지 덮는 표지이거나, 그 끝을 지운 표지만 담은 빈 조각인가.
+    fn covers_paragraph_end(item: &TrackedItem) -> bool {
+        match item {
+            TrackedItem::End { paraend, .. } => *paraend,
+            TrackedItem::Hidden(original) => {
+                original.char_count <= 1
+                    && original
+                        .tracking
+                        .iter()
+                        .flat_map(|tracking| &tracking.items)
+                        .any(|inner| Self::covers_paragraph_end(&inner.item))
+            }
+            _ => false,
+        }
+    }
+
     fn stored_width(entry: &TrackedAt) -> u32 {
         match &entry.item {
             TrackedItem::Hidden(original) => original.char_count.saturating_sub(1),
@@ -414,8 +430,7 @@ impl ParagraphTracking {
                     || (moved && entry.pos == at)
                     || (move_paragraph_end
                         && entry.pos == at
-                        && (group > 0
-                            || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
+                        && (group > 0 || Self::covers_paragraph_end(&entry.item)));
                 if moves {
                     entry.pos += len;
                     moved = true;

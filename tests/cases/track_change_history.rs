@@ -621,3 +621,24 @@ fn rebuilt_hwp_history_reads_back_unchanged() {
         assert_eq!(report.total(), 0, "{sample}: {:?}", report.counts());
     }
 }
+
+/// 지운 문단 끝이 문단 모양 변경 표지에 싸여 있어도, 그 앞에 넣은 글이 지운 글이 되지 않는다.
+#[test]
+fn typing_at_the_start_of_every_paragraph_survives_both_formats() {
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        core.document().sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    for source in [HWPX, HWP] {
+        let mut core = open(source);
+        for at in 0..texts(&core).len() {
+            core.insert_text_native(0, at, 0, "가").unwrap();
+        }
+        let want = texts(&core);
+        assert_eq!(texts(&open(&core.export_hwpx_native().unwrap())), want);
+        assert_eq!(texts(&open(&core.export_hwp_native().unwrap())), want);
+    }
+}
