@@ -5164,7 +5164,15 @@ impl DocumentCore {
                 .iter()
                 .find(|snapshot| snapshot.id == id)
                 .is_some_and(|snapshot| {
-                    same_outside_table(&self.document, &snapshot.document, section, para, control)
+                    // 저장된 높이를 버린 표가 달라지면 줄 높이가 같아도 표와 뒤 글의 자리가 바뀐다.
+                    self.text_reflowed_table_paths_for_snapshot() == snapshot.text_reflowed_tables
+                        && same_outside_table(
+                            &self.document,
+                            &snapshot.document,
+                            section,
+                            para,
+                            control,
+                        )
                 });
         let normalized = self
             .render_normalization
