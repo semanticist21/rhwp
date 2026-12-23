@@ -106,3 +106,88 @@ fn a_new_inline_body_table_writes_only_its_padding() {
     assert!(table.cells.iter().all(|cell| cell.height == 282));
     assert_eq!(table.common.height, 2564);
 }
+
+/// 표의 행 높이(HWPUNIT). 행마다 첫 칸의 상자를 잰다.
+fn drawn_rows(doc: &HwpDocument, para: usize, path: &[(usize, usize, usize)]) -> Vec<f64> {
+    let path: Vec<_> = path
+        .iter()
+        .map(|&(control, cell, paragraph)| {
+            serde_json::json!({"controlIndex": control, "cellIndex": cell, "cellParaIndex": paragraph})
+        })
+        .collect();
+    let boxes: Vec<serde_json::Value> = serde_json::from_str(
+        &doc.get_table_cell_bboxes_by_path(0, para as u32, &serde_json::to_string(&path).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    boxes
+        .iter()
+        .filter(|cell| cell["col"] == 0)
+        .map(|cell| cell["h"].as_f64().unwrap() * 75.0)
+        .collect()
+}
+
+#[test]
+fn a_height_set_on_a_cell_of_a_new_nested_table_is_the_height_it_is_drawn_with() {
+    for inline in [false, true] {
+        let mut doc = HwpDocument::create_empty();
+        doc.create_blank_document_native().unwrap();
+        let made: serde_json::Value =
+            serde_json::from_str(&doc.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+        let para = made["paraIdx"].as_u64().unwrap() as usize;
+        let control = made["controlIdx"].as_u64().unwrap() as usize;
+        doc.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &[(control, 0, 0)],
+            0,
+            2,
+            2,
+            None,
+            None,
+            inline,
+        )
+        .unwrap();
+        let path = [(control, 0, 0), (0, 0, 0)];
+        // 칸에는 여백(282)만 적혀 있고 표 높이(2564)는 글줄을 담는다. 그 차이를 정한 높이에 더하지 않는다.
+        for cell in [2, 3] {
+            doc.set_cell_properties_by_cell_path_native(0, para, &path, cell, r#"{"height":1362}"#)
+                .unwrap();
+        }
+        let check = |doc: &HwpDocument, step: &str| {
+            let rows = drawn_rows(doc, para, &path);
+            assert_eq!(rows.len(), 2, "{step} 글자처럼 {inline}");
+            for (row, want) in rows.iter().zip([1282.0, 1362.0]) {
+                assert!(
+                    (row - want).abs() <= 20.0,
+                    "{step} 글자처럼 {inline}: {rows:?}"
+                );
+            }
+        };
+        check(&doc, "정한 뒤");
+        for bytes in [
+            doc.export_hwp_native().unwrap(),
+            doc.export_hwpx_native().unwrap(),
+        ] {
+            let mut saved = HwpDocument::from_bytes(&bytes).unwrap();
+            check(&saved, "다시 열어");
+            // 한컴이 저장한 표처럼 칸에 여백만 적힌 채 연 표도 같다.
+            for cell in [0, 1] {
+                saved
+                    .set_cell_properties_by_cell_path_native(
+                        0,
+                        para,
+                        &path,
+                        cell,
+                        r#"{"height":2000}"#,
+                    )
+                    .unwrap();
+            }
+            let rows = drawn_rows(&saved, para, &path);
+            assert!(
+                (rows[0] - 2000.0).abs() <= 20.0 && (rows[1] - 1362.0).abs() <= 20.0,
+                "다시 정한 뒤 글자처럼 {inline}: {rows:?}"
+            );
+        }
+    }
+}

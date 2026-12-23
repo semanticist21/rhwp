@@ -2097,13 +2097,19 @@ impl DocumentCore {
         // 대상 셀의 적용 직전 id — 아래 borrow 블록이 정상 완료되면 채워진다.
         let mut target_bf_before = 0u16;
 
-        // 높이를 정하지 않은 행은 표 높이를 다시 적을 때 지금 그린 높이로 센다(본문 표만 측정이 있다).
+        // 높이를 정하지 않은 행은 표 높이를 다시 적을 때 지금 그린 높이로 센다. 쪽 나누기 측정이 없는 칸 안
+        // 표는 내용으로 자란 높이를 잰다. 재지 않으면 칸에 적지 않은 글줄 높이가 표의 여유분으로 세어져 정한
+        // 높이 위에 더해진다.
         let drawn_rows = match site {
             CellTable::Body(control_idx) => top_u32("height")
                 .map(|_| {
                     self.measured_top_level_row_heights(section_idx, parent_para_idx, control_idx)
                 })
                 .unwrap_or_default(),
+            CellTable::Path(_) if top_u32("height").is_some() => {
+                let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+                self.table_content_row_floors(table, parent_para_idx, control_idx)
+            }
             CellTable::Path(_) => Vec::new(),
         };
         if let (CellTable::Body(control_idx), Some(_)) = (site, top_u32("height")) {
@@ -3246,8 +3252,18 @@ impl DocumentCore {
         else {
             return Vec::new();
         };
+        self.table_content_row_floors(table, parent_para_idx, control_idx)
+    }
+
+    /// [`Self::content_row_floors`]의 본문. 칸 안의 표처럼 쪽 나누기 측정이 없는 표도 잰다.
+    fn table_content_row_floors(
+        &self,
+        table: &crate::model::table::Table,
+        parent_para_idx: usize,
+        control_idx: usize,
+    ) -> Vec<u32> {
         // 쪽 나누기 측정은 표 높이로 늘린 행이다. 표 높이를 지우고 행 내용만 다시 잰다.
-        let mut unstretched = (**table).clone();
+        let mut unstretched = table.clone();
         unstretched.common.height = 0;
         let profile = self.effective_layout_profile();
         let measured = crate::renderer::height_measurer::HeightMeasurer::new(self.dpi)
@@ -3540,10 +3556,16 @@ impl DocumentCore {
             return Err(HwpError::RenderError(LOCAL_RESIZE_UNSUPPORTED.to_string()));
         }
 
+        // 최상위 표의 측정값을 같은 셀 번호의 중첩 표에 적용하지 않고, 이 표의 내용만 잰다.
+        let drawn_rows = if updates.iter().any(|u| u.height_delta != 0) {
+            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+            self.table_content_row_floors(table, parent_para_idx, control_idx)
+        } else {
+            Vec::new()
+        };
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        // 최상위 표의 측정값을 같은 셀 번호의 중첩 표에 적용하지 않는다.
         let (reflow_cells, inline_height_changed) =
-            Self::apply_cell_resize_updates(table, &updates, &[], None);
+            Self::apply_cell_resize_updates(table, &updates, &drawn_rows, None);
         if inline_height_changed {
             self.invalidate_resized_table_host(
                 section_idx,
