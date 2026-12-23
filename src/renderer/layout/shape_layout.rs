@@ -1781,25 +1781,8 @@ impl LayoutEngine {
         let caption_opt = shape_caption_for_layout(shape);
         let caption = caption_opt.as_ref();
         let caption_height = self.calculate_caption_height(&caption_opt, styles);
-        let caption_spacing = caption
-            .map(|c| hwpunit_to_px(c.spacing as i32, self.dpi))
-            .unwrap_or(0.0);
-
-        use crate::model::shape::CaptionDirection;
-
-        // 캡션 방향에 따라 도형 위치 오프셋 계산
-        let (caption_top_offset, caption_left_offset) = if let Some(c) = caption {
-            match c.direction {
-                CaptionDirection::Top => (caption_height + caption_spacing, 0.0),
-                CaptionDirection::Left => {
-                    let cw = hwpunit_to_px(c.width as i32, self.dpi);
-                    (0.0, cw + caption_spacing)
-                }
-                _ => (0.0, 0.0),
-            }
-        } else {
-            (0.0, 0.0)
-        };
+        let (caption_top_offset, caption_left_offset) =
+            self.shape_caption_offset(caption, caption_height);
         // [Issue #2075] restrictInPage(flow_with_text, HWP5 attr bit 13) 하단 클램프.
         // layout_body_picture(PR #2033, 이슈 #2032)에는 이 클램프가 있으나 도형 경로엔
         // 빠져 있었다("layout_body_picture와 동일 로직" 주석과 달리 미갱신). vert=Para +
@@ -1934,6 +1917,27 @@ impl LayoutEngine {
         }
     }
 
+    /// 캡션까지 품은 상자의 원점에서 도형까지의 (세로, 가로) 거리. 위·왼쪽 캡션만 도형을 민다.
+    pub(crate) fn shape_caption_offset(
+        &self,
+        caption: Option<&crate::model::shape::Caption>,
+        caption_height: f64,
+    ) -> (f64, f64) {
+        use crate::model::shape::CaptionDirection;
+        let Some(caption) = caption else {
+            return (0.0, 0.0);
+        };
+        let spacing = hwpunit_to_px(caption.spacing as i32, self.dpi);
+        match caption.direction {
+            CaptionDirection::Top => (caption_height + spacing, 0.0),
+            CaptionDirection::Left => {
+                let width = hwpunit_to_px(caption.width as i32, self.dpi);
+                (0.0, width + spacing)
+            }
+            _ => (0.0, 0.0),
+        }
+    }
+
     /// 도형 캡션을 그린다. 첫 좌표는 캡션까지 품은 상자, 다음 좌표는 도형의 왼쪽 위다.
     /// `context`가 있으면 표 캡션처럼 그 경로에 셀 65534 마디를 이어, 캡션 글의 캐럿·누르기가
     /// 셀 API로 이어지게 한다.
@@ -2016,7 +2020,7 @@ impl LayoutEngine {
             }),
             owner,
         );
-        Self::clip_side_caption(
+        self.clip_side_caption(
             parent,
             caption_first,
             caption,
@@ -2388,7 +2392,7 @@ impl LayoutEngine {
     }
 
     /// 도형이 든 컨테이너의 전체 경로. 표 셀 도형은 상위 경로 대신 table_cell_ref로 온다(#1138).
-    fn shape_container_path(
+    pub(crate) fn shape_container_path(
         parent_cell_path: &[CellPathEntry],
         table_cell_ref: Option<(usize, usize, usize)>,
     ) -> Vec<CellPathEntry> {

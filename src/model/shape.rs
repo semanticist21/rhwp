@@ -1493,6 +1493,9 @@ pub struct Caption {
 }
 
 impl Caption {
+    /// 캡션 글줄의 최소 폭(HWPUNIT). 한컴 12.30은 개체가 이보다 좁아도 글을 이 폭으로 나눈다.
+    pub const MIN_LINE_WIDTH: HwpUnit = 1440;
+
     /// 위·아래 캡션의 '여백 부분까지 너비 확대'가 개체 왼쪽보다 앞서 여는 폭(왼쪽 바깥 여백).
     pub fn margin_extension_left(&self, margin: &Padding) -> HwpUnit {
         match self.direction {
@@ -1513,6 +1516,12 @@ impl Caption {
                 .saturating_add(margin.right.max(0) as HwpUnit),
             _ => object_width,
         }
+    }
+
+    /// 캡션 글을 나누는 줄 폭. [`Self::text_width`]가 최소 폭보다 좁으면 최소 폭이다.
+    pub fn line_width(&self, object_width: HwpUnit, margin: &Padding) -> HwpUnit {
+        self.text_width(object_width, margin)
+            .max(Self::MIN_LINE_WIDTH)
     }
 }
 

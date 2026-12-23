@@ -466,6 +466,10 @@ fn shape_prop_list_matches_the_setter() {
         env!("CARGO_MANIFEST_DIR"),
         "/src/document_core/commands/object_ops/shape/group_geometry.rs"
     ));
+    let shadow = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/document_core/commands/object_ops/shape/shadow_props.rs"
+    ));
     let mut read = std::collections::BTreeSet::new();
     // 도형 변경 전에 별도로 검사하는 기울기와 회전·대칭 키도 CLI 계약에 속한다.
     for (body, argument) in [
@@ -473,6 +477,7 @@ fn shape_prop_list_matches_the_setter() {
         (fn_body(shape, "apply_shape_caption_props"), "props_json"),
         (fn_body(shape, "validated_skew"), "props"),
         (fn_body(geometry, "apply_edges"), "props"),
+        (fn_body(shadow, "apply"), "props"),
         (
             fn_body(common, "apply_common_obj_attr_from_json"),
             "props_json",

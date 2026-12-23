@@ -2743,13 +2743,25 @@ impl HeightMeasurer {
                             if para_no_ls_empty && shape.common().treat_as_char =>
                         {
                             hwpunit_to_px(
-                                crate::renderer::composer::inline_shape_occupied_size_hu(shape).1,
+                                crate::renderer::composer::with_vertical_caption_hu(
+                                    shape,
+                                    crate::renderer::composer::inline_shape_occupied_size_hu(shape)
+                                        .1,
+                                ),
                                 self.dpi,
                             )
                         }
-                        Control::Shape(shape) => self
-                            .cell_wrap_object_visual_bottom(shape.common())
-                            .max(tac_bottom(shape.common(), 0)),
+                        Control::Shape(shape) => {
+                            let bottom = self.cell_wrap_object_visual_bottom(shape.common());
+                            if bottom > 0.0 {
+                                // 도형은 위 캡션만큼도 내려가므로 위·아래 캡션을 모두 센다.
+                                let caption =
+                                    crate::renderer::composer::with_vertical_caption_hu(shape, 0);
+                                bottom + hwpunit_to_px(caption, self.dpi)
+                            } else {
+                                tac_bottom(shape.common(), 0)
+                            }
+                        }
                         _ => 0.0,
                     })
                     .fold(0.0f64, f64::max);

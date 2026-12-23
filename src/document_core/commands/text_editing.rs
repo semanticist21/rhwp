@@ -680,7 +680,8 @@ pub(crate) fn reflow_caption_to_width(
     is_hwp3_variant: bool,
 ) {
     caption.max_width = width_hu;
-    let width_px = crate::renderer::hwpunit_to_px(width_hu as i32, dpi);
+    let line_width = width_hu.max(crate::model::shape::Caption::MIN_LINE_WIDTH);
+    let width_px = crate::renderer::hwpunit_to_px(line_width as i32, dpi);
     for para in &mut caption.paragraphs {
         let style = styles.para_styles.get(para.para_shape_id as usize);
         reflow_line_segs(
@@ -5307,7 +5308,8 @@ impl DocumentCore {
                     let w = match cap.direction {
                         CaptionDirection::Left | CaptionDirection::Right => cap.width,
                         _ => cap.max_width,
-                    };
+                    }
+                    .max(crate::model::shape::Caption::MIN_LINE_WIDTH);
                     Some(CellReflowMetrics::new(w as i32, 0, 0, cap.line_wrap == 1))
                 } else {
                     let width = *table.paragraph_frame_owner_widths().get(cell_idx)?;
@@ -5319,7 +5321,7 @@ impl DocumentCore {
                 let common = shape.common();
                 let caption = Self::shape_caption_ref(shape)?;
                 Some(CellReflowMetrics::new(
-                    caption.text_width(
+                    caption.line_width(
                         common.stored_dimensions(shape.shape_attr()).0,
                         &common.margin,
                     ) as i32,
@@ -5331,7 +5333,7 @@ impl DocumentCore {
             Control::Shape(shape) => Self::text_box_metrics(shape, cell_idx),
             Control::Picture(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
-                    caption.text_width(
+                    caption.line_width(
                         pic.common.stored_dimensions(&pic.shape_attr).0,
                         &pic.common.margin,
                     )
@@ -5342,7 +5344,7 @@ impl DocumentCore {
             )),
             Control::Equation(pic) => Some(CellReflowMetrics::new(
                 pic.caption.as_ref().map_or(pic.common.width, |caption| {
-                    caption.text_width(pic.common.width, &pic.common.margin)
+                    caption.line_width(pic.common.width, &pic.common.margin)
                 }) as i32,
                 0,
                 0,

@@ -1249,10 +1249,7 @@ fn supports_floating_objects_host(para: &Paragraph) -> bool {
         para.controls.iter().filter_map(|control| {
             let (common, captioned) = match control {
                 Control::Picture(picture) => (&picture.common, picture.caption.is_some()),
-                Control::Shape(shape) => (
-                    shape.common(),
-                    super::composer::shape_caption_for_layout(shape).is_some(),
-                ),
+                Control::Shape(shape) => (shape.common(), captioned_beside_text(shape)),
                 _ => return None,
             };
             matches!(common.text_wrap, TextWrap::Square | TextWrap::TopAndBottom)
@@ -1273,6 +1270,12 @@ fn supports_floating_objects_host(para: &Paragraph) -> bool {
     })
 }
 
+/// 줄 배치가 아직 세지 않는 도형 캡션. 자리차지 도형의 띠는 캡션까지 품는다.
+fn captioned_beside_text(shape: &crate::model::shape::ShapeObject) -> bool {
+    super::composer::shape_caption_for_layout(shape).is_some()
+        && !super::float_placement::shape_takes_place(shape)
+}
+
 fn supports_single_float_host(para: &Paragraph) -> bool {
     super::para_has_no_stored_line_segs(para)
         && !para.text.trim().is_empty()
@@ -1283,8 +1286,7 @@ fn supports_single_float_host(para: &Paragraph) -> bool {
         && para.controls.iter().all(|control| match control {
             Control::Picture(picture) => picture.caption.is_none(),
             Control::Shape(shape) => {
-                control_places_own_rows(para, control)
-                    && super::composer::shape_caption_for_layout(shape).is_none()
+                control_places_own_rows(para, control) && !captioned_beside_text(shape)
             }
             Control::Equation(equation) => {
                 !equation.common.treat_as_char

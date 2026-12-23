@@ -15,7 +15,7 @@ use super::text_measurement::{
     vertical_substitute_char,
 };
 use super::utils::{extract_shape_transform, find_bin_data_bytes};
-use super::{CellContext, CellPathEntry, LayoutEngine};
+use super::{shape_caption_for_layout, CellContext, CellPathEntry, LayoutEngine};
 use crate::model::bin_data::BinDataContent;
 use crate::model::control::Control;
 use crate::model::paragraph::Paragraph;
@@ -1096,6 +1096,13 @@ impl LayoutEngine {
             ),
             None => (0, 0, 0, None),
         };
+        // 본문 도형처럼 위·왼쪽 캡션만큼 도형을 옮기고 캡션을 그린다.
+        let caption = shape_caption_for_layout(shape);
+        let caption_height = self.calculate_caption_height(&caption, styles);
+        let (caption_top, caption_left) =
+            self.shape_caption_offset(caption.as_ref(), caption_height);
+        let frame = (child_x, child_y);
+        let (child_x, child_y) = (child_x + caption_left, child_y + caption_top);
         let children_before = cell_node.children.len();
         self.layout_shape_object(
             tree,
@@ -1135,6 +1142,35 @@ impl LayoutEngine {
                     }));
                 }
             }
+        }
+        if let Some(caption) = caption.as_ref() {
+            // 캡션 글의 누르기·캐럿은 이 도형을 품은 칸의 경로에서 시작한다.
+            let context = edit_source
+                .map(|(_, _, context)| context.clone())
+                .or_else(|| {
+                    let path = Self::shape_container_path(parent_cell_path, shape_table_cell_ref);
+                    (!path.is_empty()).then_some(CellContext {
+                        in_textbox: false,
+                        parent_para_index: outer_para_idx,
+                        path,
+                    })
+                });
+            self.layout_shape_caption(
+                tree,
+                cell_node,
+                caption,
+                child_common,
+                frame,
+                (child_x, child_y),
+                (child_w, child_h),
+                caption_height,
+                styles,
+                sec_idx,
+                bin_data_content,
+                context,
+                inner_ctrl_idx,
+                None,
+            );
         }
         // Cell-local paint order is settled after all paragraphs are assembled.
         // BehindText must move below even the text emitted before its anchor.
