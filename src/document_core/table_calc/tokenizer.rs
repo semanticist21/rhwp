@@ -4,6 +4,8 @@
 /// 절대 충돌하지 않도록 0이 아닌 u32::MAX를 사용한다.
 pub const WILDCARD_ROW: u32 = u32::MAX;
 
+const MAX_FORMULA_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     /// 읽을 수 없는 숫자·문자 또는 자원 상한 초과
@@ -42,6 +44,10 @@ pub enum DirectionKind {
 /// 하나뿐인 글자라 받되, 저장본은 한/글에서도 계산되도록 바꾼 식을 남긴다. 이미 문서에 든 식은
 /// 한/글과 같은 결과를 내도록 바꾸지 않고 읽는다.
 pub(crate) fn normalize_formula(input: &str) -> String {
+    // 빈칸을 자르거나 글자를 줄이면 상한을 넘은 입력이 통과하므로, 그대로 넘겨 `tokenize`가 거절하게 한다.
+    if input.len() > MAX_FORMULA_BYTES {
+        return input.to_string();
+    }
     input
         .trim()
         .chars()
@@ -60,7 +66,7 @@ pub(crate) fn normalize_formula(input: &str) -> String {
 /// 선행 '=' 또는 '@'는 제거한다.
 pub fn tokenize(input: &str) -> Vec<Token> {
     // 자유 입력은 WASM에서도 길이·토큰 수를 제한해 큰 할당과 깊은 AST를 막는다.
-    if input.len() > 64 * 1024 {
+    if input.len() > MAX_FORMULA_BYTES {
         return vec![Token::Invalid];
     }
     let s = input.trim();
