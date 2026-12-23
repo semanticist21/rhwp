@@ -382,7 +382,7 @@ fn validate(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Value> {
     {
         out.push(invalid(
             "unsafeTitle",
-            "차트 제목에는 <, >, &, 제어 문자를 쓸 수 없습니다.".to_string(),
+            "차트 제목에는 제어 문자를 쓸 수 없습니다.".to_string(),
         ));
     }
     out
@@ -534,7 +534,7 @@ fn validate_levels(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::Valu
             if !unchanged && !is_safe_text(text) {
                 out.push(serde_json::json!({
                     "reason": "unsafeText", "level": l, "point": p, "value": text,
-                    "message": format!("라벨 `{}` 에 XML 특수문자(<, >, &, 제어문자)가 있습니다 — 이스케이프하지 않고 거부합니다.", text),
+                    "message": format!("라벨 `{}` 에 제어 문자가 있습니다.", text),
                 }));
             }
         }
@@ -936,7 +936,7 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                     } else if !is_safe_text(text) {
                         out.push(serde_json::json!({
                             "reason": "unsafeText", "point": p, "value": text,
-                            "message": format!("라벨 `{}` 에 XML 특수문자(<, >, &, 제어문자)가 있습니다 — 이스케이프하지 않고 거부합니다.", text),
+                            "message": format!("라벨 `{}` 에 제어 문자가 있습니다.", text),
                         }));
                     } else if p < have.len() {
                         // 기존 점 — 라벨을 가진 계열마다 구간이 있어야 한다.
@@ -993,7 +993,7 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                     if !is_safe_text(name) {
                         out.push(serde_json::json!({
                             "reason": "unsafeText", "series": i, "field": "name", "value": name,
-                            "message": format!("계열 {} 의 새 이름에 XML 특수문자가 있습니다.", i),
+                            "message": format!("계열 {} 의 새 이름에 제어 문자가 있습니다.", i),
                         }));
                     } else if have.name_span.is_none() {
                         out.push(serde_json::json!({
@@ -1044,7 +1044,7 @@ fn validate_structure(data: &ChartData, edits: &ChartEdits) -> Vec<serde_json::V
                 Some(name) if !is_safe_text(name) => {
                     out.push(serde_json::json!({
                         "reason": "unsafeText", "series": i, "field": "name", "value": name,
-                        "message": format!("신설 계열 {} 의 이름에 XML 특수문자가 있습니다.", i),
+                        "message": format!("신설 계열 {} 의 이름에 제어 문자가 있습니다.", i),
                     }));
                 }
                 Some(_) if template.name_span.is_none() => {

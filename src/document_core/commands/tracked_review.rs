@@ -156,9 +156,10 @@ fn span_is_reviewable(
     }
     // 필드 경계와 개체 슬롯을 걸치면 같은 글자 자리라도 제안 표지가 놓일 쪽을 정할 수 없다.
     // 범위 밖의 필드와 개체는 문단의 글 편집이 옮겨 주므로 그 앞뒤의 일반 글은 검토할 수 있다.
+    // 모양만 바꾸면 글자와 개체가 자리를 지키므로 같은 문단에서 닫힌 필드와 개체를 걸쳐도 된다.
     if p.field_ranges
         .iter()
-        .any(|f| !boundary && a <= f.end_char_idx && f.start_char_idx <= b)
+        .any(|f| !boundary && !format_only && a <= f.end_char_idx && f.start_char_idx <= b)
         || p.orphan_field_ends
             .iter()
             .any(|f| boundary || a <= f.char_idx)
@@ -183,6 +184,9 @@ fn span_is_reviewable(
     }
     let positions = p.control_edit_positions();
     p.controls.iter().enumerate().all(|(i, c)| {
+        if format_only && !matches!(c, Control::Field(_)) {
+            return true;
+        }
         if matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)) {
             return true;
         }
@@ -206,7 +210,7 @@ fn span_is_reviewable(
             }
         }
         positions.get(i).is_some_and(|pos| {
-            !(a..=b).contains(pos)
+            (format_only || !(a..=b).contains(pos))
                 && (!matches!(c, Control::Field(_))
                     || p.field_ranges.iter().any(|r| r.control_idx == i)
                     || b < *pos)
@@ -308,7 +312,7 @@ impl DocumentCore {
         if author.is_empty()
             || author.encode_utf16().count() > usize::from(u16::MAX)
             || iso_to_filetime(date).is_none()
-            || new_text.chars().any(char::is_control)
+            || new_text.chars().any(|c| c.is_control() && c != '\t')
             || (start == end && new_text.is_empty())
             || tc::change_records(&self.document.doc_info).count() > 0x00ff_fffd
         {
@@ -328,7 +332,8 @@ impl DocumentCore {
         if !plain_span(&p, start, end) {
             return Err(unsupported());
         }
-        let length = new_text.encode_utf16().count() as u32;
+        // 탭은 글자 하나지만 문단 좌표로는 8유닛이다.
+        let length: u32 = new_text.chars().map(Paragraph::char_stream_len).sum();
         let owned = typing
             .then(|| {
                 own_insertion(
@@ -485,12 +490,7 @@ impl DocumentCore {
             let change = record(info, tc::INSERT, author_id, date);
             p.insert_text_at(start, new_text);
             p.keep_shared_marks(replaced, new_text);
-            changes.extend(markers(
-                tc::INSERT,
-                change,
-                at,
-                at + new_text.encode_utf16().count() as u32,
-            ));
+            changes.extend(markers(tc::INSERT, change, at, at + length));
         }
         let history = p.tracking.get_or_insert_with(Default::default);
         history.items.extend(changes);

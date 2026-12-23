@@ -2,7 +2,7 @@
 
 use super::super::helpers::{
     get_textbox_from_shape, logical_objects_at, logical_paragraph_length, logical_to_text_offset,
-    logical_to_text_slot,
+    logical_to_text_slot, text_to_logical_offset,
 };
 use super::super::hyperlink::{crossed_cell_links, HyperlinkTarget};
 use super::super::queries::memo_query::prepare_memo_merge;
@@ -1977,7 +1977,64 @@ pub(super) fn active_field_control(
         .map(|af| af.control_idx)
 }
 
+/// 캐럿이 들어가 입력할 수 있는 필드. 글을 지우고 바꿔도 남는다.
+fn takes_caret(control: &Control) -> bool {
+    matches!(control, Control::Field(field) if matches!(field.field_type, FieldType::ClickHere | FieldType::Bookmark))
+}
+
+/// 활성 누름틀과 끝 바깥에 선 누름틀이 문단의 (누름틀 전체 수, 몇 번째)인지.
+pub(super) struct FieldTurns([Option<(usize, usize)>; 2]);
+
 impl DocumentCore {
+    fn active_field_paragraph(&self, field: &ActiveFieldInfo) -> Option<&Paragraph> {
+        match &field.cell_path {
+            Some(path) => self
+                .resolve_paragraph_by_path(field.section_idx, field.para_idx, path)
+                .ok(),
+            None => self
+                .document
+                .sections
+                .get(field.section_idx)?
+                .paragraphs
+                .get(field.para_idx),
+        }
+    }
+
+    /// 글을 지우거나 바꾸기 전에 활성 누름틀의 차례를 잡아 둔다. 글과 함께 없어지는 보호 필드·메모가 앞에
+    /// 있으면 컨트롤 번호가 당겨지므로 편집 뒤 [`Self::restore_field_turns`]로 다시 찾는다.
+    pub(super) fn field_turns(&self) -> FieldTurns {
+        FieldTurns([&self.active_field, &self.exited_field].map(|field| {
+            let field = field.as_ref()?;
+            let controls = &self.active_field_paragraph(field)?.controls;
+            let before = controls.get(..field.control_idx)?;
+            let count = |controls: &[Control]| controls.iter().filter(|c| takes_caret(c)).count();
+            Some((count(controls), count(before)))
+        }))
+    }
+
+    pub(super) fn restore_field_turns(&mut self, FieldTurns(turns): FieldTurns) {
+        let found = [&self.active_field, &self.exited_field].map(|field| {
+            let controls = &self.active_field_paragraph(field.as_ref()?)?.controls;
+            Some(
+                controls
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, control)| takes_caret(control))
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let fields = [&mut self.active_field, &mut self.exited_field];
+        for ((field, turn), found) in fields.into_iter().zip(turns).zip(found) {
+            if let (Some(field), Some((count, turn)), Some(found)) = (field, turn, found) {
+                // 누름틀까지 지운 편집은 차례로 찾지 못한다. 캐럿이 옮겨 가며 새로 정한다.
+                if found.len() == count && turn < count {
+                    field.control_idx = found[turn];
+                }
+            }
+        }
+    }
+
     /// 활성 누름틀이 없을 때 캐럿이 끝 바깥에 선 이 문단의 누름틀.
     pub(super) fn exited_field_control(
         &self,
@@ -2038,36 +2095,18 @@ fn replace_paragraph_text(
         return 0;
     }
     let replacement_end = char_offset + delete_count;
+    let unwrapped = para.unwrap_private_info_within(char_offset, replacement_end, None);
+    let kept = |ci: usize| {
+        (!unwrapped.contains(&ci)).then(|| ci - unwrapped.iter().filter(|&&r| r < ci).count())
+    };
+    let (active, exited) = (active.and_then(kept), exited.and_then(kept));
     let replaced_memos = para.memos_within(char_offset, replacement_end);
-    // Preserve the opening slots on either side of the replacement. The
-    // generic delete/insert path can leave a following link's opening slot
-    // ahead of the new memo text even when the link range is correct.
-    let replaces_memo_at_shared_boundary = !text.is_empty()
-        && !replaced_memos.is_empty()
-        && para.field_ranges.iter().any(|range| {
-            range.start_char_idx == char_offset
-                && replaced_memos.contains(&range.control_idx)
-                && ((range.end_char_idx == replacement_end
-                    && para.field_ranges.iter().any(|next| {
-                        next.start_char_idx == replacement_end
-                            && next.end_char_idx > replacement_end
-                            && matches!(
-                                para.controls.get(next.control_idx),
-                                Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink
-                            )
-                    }))
-                    || para
-                        .controls
-                        .iter()
-                        .take(range.control_idx)
-                        .zip(para.control_edit_positions())
-                        .any(|(control, at)| at == char_offset && control.is_logical_inline()))
-        });
     if !text.is_empty()
         && (para.has_clickhere_field_range()
             || active.is_some_and(|i| matches!(para.controls.get(i), Some(Control::Field(field)) if field.field_type == FieldType::Bookmark))
             || para.anchors_floating_object(char_offset, replacement_end)
-            || replaces_memo_at_shared_boundary)
+            || para.replaces_part_of_protection(char_offset, replacement_end)
+            || para.replaces_memo_at_shared_boundary(char_offset, replacement_end))
     {
         let outside_empty = exited_empty_at(para, exited, char_offset);
         let deleted = para.replace_text_at_control_boundary(
@@ -2333,8 +2372,8 @@ fn inline_control_at_caret(para: &Paragraph, offset: usize) -> Option<usize> {
         .position(|(ctrl, slot)| slot == offset && ctrl.is_logical_inline())
 }
 
-/// 셀의 일반 입력과 계산식은 붙어 있는 개체 사이를 같은 캐럿으로 가리킨다.
-pub(super) fn insert_between_cell_objects(
+/// 본문·셀의 일반 입력과 계산식은 붙어 있는 개체 사이를 같은 캐럿으로 가리킨다.
+pub(super) fn insert_between_objects(
     para: &mut Paragraph,
     start: usize,
     offset: usize,
@@ -2548,6 +2587,7 @@ impl DocumentCore {
             )
         };
         let mut deleted_count = 0;
+        let turns = self.field_turns();
         let single_page = local_page.is_none() && !self.batch_mode && self.page_count() == 1;
         let band_changed = local_page.is_none()
             && self.apply_body_edit_through_picture_band(section_idx, para_idx, |para| {
@@ -2648,6 +2688,7 @@ impl DocumentCore {
 
             (flow_changed, affected_page_index)
         };
+        self.restore_field_turns(turns);
 
         let new_offset = inserted_at + new_chars_count;
         let para = &self.document.sections[section_idx].paragraphs[para_idx];
@@ -2905,17 +2946,6 @@ impl DocumentCore {
         objects_before: usize,
         text: &str,
     ) -> Result<String, HwpError> {
-        let para = self
-            .document
-            .sections
-            .get(section_idx)
-            .and_then(|section| section.paragraphs.get(para_idx))
-            .ok_or_else(|| HwpError::RenderError("문단 인덱스 범위 초과".into()))?;
-        if para.has_clickhere_field_range() {
-            return Err(HwpError::RenderError(
-                "누름틀이 있는 문단에서는 맞붙은 개체 사이에 입력할 수 없습니다".into(),
-            ));
-        }
         self.insert_text_at_caret_native(
             section_idx,
             para_idx,
@@ -3033,7 +3063,11 @@ impl DocumentCore {
                 para.insert_text_before_control(char_offset, text, control);
                 para.invalidate_layout_inputs();
             } else if objects_before > 0 {
-                para.insert_text_between_objects(char_offset, text, objects_before);
+                let caret = text_to_logical_offset(para, char_offset) + objects_before;
+                if !insert_between_objects(para, char_offset, caret, text, active) {
+                    para.insert_text_between_objects(char_offset, text, objects_before);
+                }
+                para.invalidate_layout_inputs();
             } else {
                 replace_paragraph_text(
                     para,
@@ -3143,6 +3177,7 @@ impl DocumentCore {
         } else {
             None
         };
+        let turns = self.field_turns();
         self.apply_body_text_edit(
             section_idx,
             para_idx,
@@ -3150,6 +3185,7 @@ impl DocumentCore {
             local_page,
             &apply_delete,
         )?;
+        self.restore_field_turns(turns);
         if count > 0 {
             self.restore_body_origin(section_idx, para_idx);
         }
@@ -3197,7 +3233,9 @@ impl DocumentCore {
             char_offset,
         );
         let new_offset = inserted_at + new_chars_count;
+        let turns = self.field_turns();
         self.apply_body_text_edit(section_idx, para_idx, new_offset, None, &apply_replace)?;
+        self.restore_field_turns(turns);
 
         self.event_log.push(DocumentEvent::TextDeleted {
             section: section_idx,
@@ -3427,30 +3465,43 @@ impl DocumentCore {
         Ok(None)
     }
 
+    /// 갓 나누었거나 머리 모양을 바꾼 번호 문단은 아직 번호 문자열이 없다. batch에서 쪽 나누기가
+    /// 지연되어도 줄 계산 전에 문서 순서의 번호 폭을 확정한다. 본문·칸·글상자·캡션·주석·머리말의
+    /// 줄 계산이 모두 거친다.
+    pub(crate) fn settle_numbering_marker(
+        &mut self,
+        find: impl for<'a> FnOnce(&'a mut Self) -> Option<&'a Paragraph>,
+    ) {
+        use crate::model::{paragraph::NumberingMarker, style::HeadType};
+        let Some(shape) = find(self)
+            .filter(|para| matches!(para.numbering_marker, NumberingMarker::Unresolved))
+            .map(|para| usize::from(para.para_shape_id))
+        else {
+            return;
+        };
+        let numbered = self
+            .document
+            .doc_info
+            .para_shapes
+            .get(shape)
+            .is_some_and(|shape| matches!(shape.head_type, HeadType::Number | HeadType::Outline));
+        if !numbered {
+            return;
+        }
+        // 방금 만든 문단 모양은 쪽을 나누기 전까지 `self.styles`에 없다.
+        let fresh = (self.styles.para_styles.len() != self.document.doc_info.para_shapes.len())
+            .then(|| self.resolve_render_styles());
+        crate::renderer::layout::assign_numbering_markers(
+            &mut self.document.sections,
+            fresh.as_ref().unwrap_or(&self.styles),
+        );
+    }
+
     /// 지정된 문단의 line_segs를 컬럼 너비 기반으로 재계산한다.
     pub(crate) fn reflow_paragraph(&mut self, section_idx: usize, para_idx: usize) {
-        let para = &self.document.sections[section_idx].paragraphs[para_idx];
-        // 분리 직후 새 번호 문단은 아직 번호 문자열이 없다. batch에서 쪽 나누기가
-        // 지연되어도 줄 계산 전에 문서 순서의 번호 폭을 확정한다.
-        if matches!(
-            para.numbering_marker,
-            crate::model::paragraph::NumberingMarker::Unresolved
-        ) && self
-            .styles
-            .para_styles
-            .get(para.para_shape_id as usize)
-            .is_some_and(|style| {
-                matches!(
-                    style.head_type,
-                    crate::model::style::HeadType::Number | crate::model::style::HeadType::Outline
-                )
-            })
-        {
-            crate::renderer::layout::assign_numbering_markers(
-                &mut self.document.sections,
-                &self.styles,
-            );
-        }
+        self.settle_numbering_marker(|core| {
+            core.document.sections[section_idx].paragraphs.get(para_idx)
+        });
         let section = &self.document.sections[section_idx];
         let page_def = &section.section_def.page_def;
         // 해당 문단에 적용되는 ColumnDef를 찾음 (구역 내 다단↔단일단 전환 지원)
@@ -3555,9 +3606,9 @@ impl DocumentCore {
         );
     }
 
-    /// 편집 뒤 쪽 나눔이 너비가 다른 단에 걸친 문단을 접은 줄과 다른 자리에서 다음 단으로
-    /// 넘겼으면 새 단 너비로 다시 접는다. 한컴 12.30은 앞 문단에서 Enter를 쳐 밀려난 문단도
-    /// 새 단 경계에서 다시 접는다. 단 경계 앞뒤 줄의 너비가 같으면 어긋난 것이다.
+    /// 편집 뒤 쪽 나눔이 문단이나 그 뒷부분을 너비가 다른 단으로 옮겼으면 옮긴 단 너비로 다시 접는다.
+    /// 한컴 12.30은 앞 문단에서 Enter를 쳐 밀려난 문단도 새 단 경계에서 다시 접는다. 단에 들어선 첫 줄이
+    /// 다른 단의 너비이거나 너비가 다른 단 경계 앞뒤 줄의 너비가 같으면 어긋난 것이다.
     /// 줄이 바뀐 문단이 있으면 `true`다(호출부가 쪽을 다시 나눈다).
     pub(crate) fn refold_unequal_column_paragraphs(&mut self, sections: &[usize]) -> bool {
         let mut changed = false;
@@ -3565,48 +3616,85 @@ impl DocumentCore {
             let Some(result) = self.pagination.get(section_idx) else {
                 continue;
             };
+            let section = &self.document.sections[section_idx];
+            // 단 정의가 놓인 문단과 그 단들의 너비(px). 너비가 다른 단이 없으면 볼 문단도 없다.
+            let columns: Vec<(usize, Vec<f64>)> = section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .flat_map(|(at, para)| para.controls.iter().map(move |control| (at, control)))
+                .filter_map(|(at, control)| {
+                    let Control::ColumnDef(def) = control else {
+                        return None;
+                    };
+                    let page_def = &section.section_def.page_def;
+                    let layout = PageLayoutInfo::from_page_def(page_def, def, self.dpi);
+                    Some((at, layout.column_areas.iter().map(|a| a.width).collect()))
+                })
+                .collect();
+            let differs = |a: f64, b: f64| (a - b).abs() > 0.5;
+            if !columns
+                .iter()
+                .any(|(_, widths)| widths.iter().any(|&width| differs(width, widths[0])))
+            {
+                continue;
+            }
             let mut pieces: std::collections::BTreeMap<usize, Vec<(usize, usize)>> =
                 std::collections::BTreeMap::new();
             for column in result.pages.iter().flat_map(|page| &page.column_contents) {
                 for item in &column.items {
-                    if let PageItem::PartialParagraph {
-                        para_index,
-                        start_line,
-                        ..
-                    } = item
-                    {
-                        pieces
-                            .entry(*para_index)
-                            .or_default()
-                            .push((column.column_index as usize, *start_line));
-                    }
+                    let (para_index, start_line) = match item {
+                        PageItem::FullParagraph { para_index } => (*para_index, 0),
+                        PageItem::PartialParagraph {
+                            para_index,
+                            start_line,
+                            ..
+                        } => (*para_index, *start_line),
+                        _ => continue,
+                    };
+                    pieces
+                        .entry(para_index)
+                        .or_default()
+                        .push((column.column_index as usize, start_line));
                 }
             }
-            let section = &self.document.sections[section_idx];
             let stale: Vec<usize> = pieces
                 .into_iter()
                 .filter(|(para_idx, list)| {
                     let Some(para) = section.paragraphs.get(*para_idx) else {
                         return false;
                     };
-                    let column_def =
-                        Self::find_column_def_for_paragraph(&section.paragraphs, *para_idx);
-                    let layout = PageLayoutInfo::from_page_def(
-                        &section.section_def.page_def,
-                        &column_def,
-                        self.dpi,
-                    );
-                    let width_of = |column: usize| layout.column_areas.get(column).map(|a| a.width);
-                    list.windows(2).any(|pair| {
-                        let start = pair[1].1;
-                        width_of(pair[0].0)
-                            .zip(width_of(pair[1].0))
-                            .is_some_and(|(a, b)| (a - b).abs() > 0.5)
-                            && start > 0
-                            && start < para.line_segs.len()
-                            && para.line_segs[start].segment_width
-                                == para.line_segs[start - 1].segment_width
-                    })
+                    let defined = columns.partition_point(|(at, _)| at <= para_idx);
+                    let Some((_, widths)) = defined.checked_sub(1).map(|i| &columns[i]) else {
+                        return false;
+                    };
+                    let style = self.styles.para_styles.get(para.para_shape_id as usize);
+                    let folded = |width: f64| {
+                        ParagraphBox::body_for_style(width, style, self.dpi).width_hwp()
+                    };
+                    let line_width = |line: usize| Some(para.line_segs.get(line)?.segment_width);
+                    let from_other_column = list.iter().any(|&(column, start)| {
+                        widths
+                            .get(column)
+                            .zip(line_width(start))
+                            .is_some_and(|(&own, line)| {
+                                line != folded(own)
+                                    && widths
+                                        .iter()
+                                        .any(|&width| differs(width, own) && line == folded(width))
+                            })
+                    });
+                    from_other_column
+                        || list.windows(2).any(|pair| {
+                            let start = pair[1].1;
+                            widths
+                                .get(pair[0].0)
+                                .zip(widths.get(pair[1].0))
+                                .is_some_and(|(&a, &b)| differs(a, b))
+                                && start > 0
+                                && line_width(start).is_some()
+                                && line_width(start) == line_width(start - 1)
+                        })
                 })
                 .map(|(para_idx, _)| para_idx)
                 .collect();
@@ -3870,6 +3958,7 @@ impl DocumentCore {
         );
         let exited = self.exited_field_control(section_idx, parent_para_idx, Some(&cell_path));
         let before_floats = self.paste_before_object;
+        let turns = self.field_turns();
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
             parent_para_idx,
@@ -3909,6 +3998,7 @@ impl DocumentCore {
             ),
         };
         debug_assert_eq!(deleted_count, delete_count);
+        self.restore_field_turns(turns);
 
         // 부모 컨트롤 dirty 마킹 (표 또는 글상자)
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
@@ -4253,6 +4343,7 @@ impl DocumentCore {
         };
 
         // 셀 문단 접근 검증 및 텍스트 삭제
+        let turns = self.field_turns();
         let cell_para = self.get_cell_paragraph_mut(
             section_idx,
             parent_para_idx,
@@ -4276,6 +4367,7 @@ impl DocumentCore {
             char_offset,
             count,
         );
+        self.restore_field_turns(turns);
 
         // 부모 컨트롤 dirty 마킹 (표 또는 글상자)
         self.mark_cell_control_dirty(section_idx, parent_para_idx, control_idx);
@@ -4889,6 +4981,15 @@ impl DocumentCore {
     ) {
         use crate::renderer::hwpunit_to_px;
 
+        self.settle_numbering_marker(|core| {
+            core.get_cell_paragraph_ref(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+            )
+        });
         let styles = self.resolve_render_styles();
         let available_width = hwpunit_to_px(
             metrics.width.saturating_sub(metrics.horizontal_padding),
@@ -5513,10 +5614,31 @@ impl DocumentCore {
     ) {
         use crate::renderer::hwpunit_to_px;
 
+        // 본문 각주·미주 문단은 어느 명령으로 고치든 주석 편집과 같은 상자로 접는다. 상자가 다르면
+        // 왼쪽 여백이 있는 문단의 줄이 명령마다 다르게 그려지고, 단 폭 각주가 쪽 폭으로 접힌다.
+        if let [(control, _, _)] = *path {
+            if self
+                .get_footnote_paragraph_ref(section_idx, parent_para_idx, control, cell_para_idx)
+                .is_some()
+            {
+                self.reflow_footnote_paragraph(
+                    section_idx,
+                    parent_para_idx,
+                    control,
+                    cell_para_idx,
+                );
+                return;
+            }
+        }
         let Some(metrics) = self.resolve_innermost_cell_metrics(section_idx, parent_para_idx, path)
         else {
             return;
         };
+        self.settle_numbering_marker(|core| {
+            core.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)
+                .ok()?
+                .get(cell_para_idx)
+        });
         let styles = self.resolve_render_styles();
         let dpi = self.dpi;
         let available_width = hwpunit_to_px(
@@ -5908,7 +6030,8 @@ impl DocumentCore {
                 .get(section_idx)
                 .and_then(|section| section.paragraphs.get(end_para))
                 .is_some_and(|para| end_offset >= para.text.chars().count());
-        self.delete_range_with_boundaries(
+        let turns = self.field_turns();
+        let result = self.delete_range_with_boundaries(
             section_idx,
             start_para,
             (start_offset, 0),
@@ -5917,7 +6040,9 @@ impl DocumentCore {
             cell_ctx,
             None,
             false,
-        )
+        );
+        self.restore_field_turns(turns);
+        result
     }
 
     /// 본문 선택을 복사와 같은 캐럿 축으로 지운다. 셀의 경계 개체는 이 API의 범위 밖이다.
@@ -6029,6 +6154,7 @@ impl DocumentCore {
         let end = para(end_para).map_or((end_logical, 0), |p| {
             logical_boundary(p, end_logical, end_para == last)
         });
+        let turns = self.field_turns();
         self.delete_range_with_boundaries(
             section_idx,
             start_para,
@@ -6039,6 +6165,7 @@ impl DocumentCore {
             Some((start_logical, end_logical)),
             keep_floats,
         )?;
+        self.restore_field_turns(turns);
         Ok(super::super::helpers::json_ok_with(&format!(
             "\"paraIdx\":{},\"charOffset\":{}",
             start_para, start_logical
@@ -6480,10 +6607,7 @@ impl DocumentCore {
                 }
             }
             if removed.notes {
-                // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
-                self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
-                self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);
-                self.paginate_if_needed();
+                self.renumber_notes_after_edit(section_idx);
             }
 
             // 캐럿 위치 갱신
@@ -9316,12 +9440,14 @@ impl DocumentCore {
             );
         }
 
+        let turns = self.field_turns();
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
             cell_para,
             char_offset,
             count,
         );
+        self.restore_field_turns(turns);
 
         // [#2755] 깊이 ≥ 2 중첩 셀도 flat `delete_text_in_cell_native` 처럼 최내곽 셀 폭으로
         // 재래핑하고 vpos 를 재계산한다(깊이 1 은 위 위임 가드가 flat 경로로 처리).
@@ -9549,12 +9675,13 @@ impl DocumentCore {
         );
         let exited = self.exited_field_control(section_idx, parent_para_idx, Some(path));
         let before_floats = self.paste_before_object;
+        let turns = self.field_turns();
         let cell_para = self.get_cell_paragraph_mut_by_path(section_idx, parent_para_idx, path)?;
         // 글을 지운 뒤 맞붙은 두 개체 사이에 다시 넣을 때도 원래의 개체 순서를 지킨다.
         if count == 0
             && !text.is_empty()
             && after_offset.is_some_and(|offset| {
-                insert_between_cell_objects(cell_para, start, offset, text, active)
+                insert_between_objects(cell_para, start, offset, text, active)
             })
         {
             cell_para.invalidate_layout_inputs();
@@ -9570,6 +9697,7 @@ impl DocumentCore {
                 before_floats,
             );
         }
+        self.restore_field_turns(turns);
 
         let inner_cell_para_idx = path.last().map(|entry| entry.2).unwrap_or(0);
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, inner_cell_para_idx);
@@ -9723,6 +9851,7 @@ impl DocumentCore {
         end_offset: usize,
         logical: bool,
     ) -> Result<String, HwpError> {
+        let turns = self.field_turns();
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         let changed = if logical {
@@ -9730,6 +9859,7 @@ impl DocumentCore {
         } else {
             delete_cell_range(paragraphs, start_para, start_offset, end_para, end_offset)?
         };
+        self.restore_field_turns(turns);
         let Some(renumber) = changed else {
             return Ok(super::super::helpers::json_ok_with(&format!(
                 "\"paraIdx\":{},\"charOffset\":{}",
@@ -9825,6 +9955,7 @@ impl DocumentCore {
                 "시작 위치가 끝 위치보다 뒤에 있음".into(),
             ));
         }
+        let turns = self.field_turns();
         let paragraphs =
             self.get_cell_paragraphs_mut_by_path(section_idx, parent_para_idx, path)?;
         for (index, logical) in [(start_para, start_logical), (end_para, end_logical)] {
@@ -9886,6 +10017,7 @@ impl DocumentCore {
             (start_logical, end_logical),
             keep_floats,
         );
+        self.restore_field_turns(turns);
 
         // 병합 생존 문단을 다시 나누고, 그 원점부터 뒤 문단 위치를 다시 쌓는다(셀 문단 합치기와 같다).
         self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, path, start_para);
@@ -9908,10 +10040,7 @@ impl DocumentCore {
         self.document.sections[section_idx].raw_stream = None;
         self.finish_cell_range_delete(section_idx, parent_para_idx, outer_ctrl, removed.objects);
         if removed.notes {
-            // 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
-            self.number_notes_by_section(crate::model::control::AutoNumberType::Footnote, None);
-            self.number_notes_by_section(crate::model::control::AutoNumberType::Endnote, None);
-            self.paginate_if_needed();
+            self.renumber_notes_after_edit(section_idx);
         }
         self.event_log.push(DocumentEvent::CellTextChanged {
             section: section_idx,

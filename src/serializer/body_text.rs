@@ -1410,13 +1410,13 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         // 아직 0 이라 판정이 실패한다 — 그 자리를 채운 뒤 다시 물어야 자리표시자를 알아본다
         // (#4957: `secd`·`cold` 를 앞세운 HWP3 첫 문단).
         //
-        // 두 번째 물음(`after_gap`)도 공백 자리표시자를 받아야 각주·개체 바로 뒤나 구역·단
-        // 정의 뒤의 자동번호가 자기 자리에 써진다. 다만 이때는 자리 폭으로도 가린다. 공백
-        // 자리표시자는 판별자가 글자가 아니라 `controls[ctrl_idx]` 의 코드(0x0012)뿐인데, 갭을
-        // 채우고 나면 `ctrl_idx` 가 다른 컨트롤을 가리켜 미주 앞의 **진짜 공백**이 자동번호로
-        // 오인될 수 있다(#3495 SO-SUEOP 문단 238). 자리표시자는 8유닛이라 다음 글자가 8의
-        // 배수만큼 뒤에 오고, 1유닛인 진짜 공백은 뒤에 슬롯이 붙어도 그렇지 않다.
-        let is_placeholder = |prev_end: u32, ctrl_idx: usize, after_gap: bool| -> bool {
+        // 두 번째 물음도 공백 자리표시자를 받아야 각주·개체 바로 뒤나 구역·단 정의 뒤의
+        // 자동번호가 자기 자리에 써진다. 공백은 자리 폭으로도 가린다. 판별자가 글자가 아니라
+        // `controls[ctrl_idx]` 의 코드(0x0012)뿐이라, 미주 앞(#3495 SO-SUEOP 문단 238)이나 번호
+        // 바로 앞에서 끝나는 필드 안의 **진짜 공백**이 자동번호로 오인될 수 있다. 자리표시자는
+        // 8유닛이라 다음 글자가 8의 배수만큼 뒤에 오고, 1유닛인 진짜 공백은 뒤에 슬롯이 붙어도
+        // 그렇지 않다.
+        let is_placeholder = |prev_end: u32, ctrl_idx: usize| -> bool {
             if offset != prev_end
                 || ctrl_idx >= para.controls.len()
                 || !next_offset.map_or(is_last_text_char, |n| n >= offset + 8)
@@ -1440,13 +1440,12 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
                 // 공백 12개 -> 11개, 뒤 텍스트가 한 칸 당겨짐).
                 ' ' => {
                     matches!(control_char_code_and_id(&para.controls[ctrl_idx]).0, 0x0012)
-                        && (!after_gap
-                            || next_offset.is_none_or(|n| (n - offset).is_multiple_of(8)))
+                        && next_offset.is_none_or(|n| (n - offset).is_multiple_of(8))
                 }
                 _ => false,
             }
         };
-        if is_placeholder(prev_end, ctrl_idx, false) {
+        if is_placeholder(prev_end, ctrl_idx) {
             if let Some(slots) = slots.as_deref_mut() {
                 slots[ctrl_idx] = Some((prev_end, i));
             }
@@ -1523,7 +1522,7 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         // ③-b 갭을 채우고 나서 자리표시자를 다시 묻는다 — 위 첫 물음은 선두 예약 갭
         //     때문에 실패했을 수 있다. 여기서 걸리면 `ctrl_idx` 가 갭을 채운 만큼 앞으로
         //     가 있어, 자리표시자가 **자기 컨트롤**과 짝지어진다(#4957).
-        if is_placeholder(prev_end, ctrl_idx, true) {
+        if is_placeholder(prev_end, ctrl_idx) {
             if let Some(slots) = slots.as_deref_mut() {
                 slots[ctrl_idx] = Some((prev_end, i));
             }
@@ -1548,7 +1547,7 @@ fn try_serialize_para_text_with_slots<S: crate::storage::Storage>(
         // ④-b 끝 표지가 이 글자 앞 자리를 채웠으면 자리표시자를 한 번 더 묻는다. 자리표(U+FFFC)
         //     바로 앞에서 빈 필드가 닫히면(HWP3 하이퍼링크 뒤 책갈피) 그 뒤에야 글자가 제
         //     자리에 오므로, 묻지 않으면 자리표를 글자로 써 다시 연 문서에 없던 글자가 생긴다.
-        if prev_end != before_close && is_placeholder(prev_end, ctrl_idx, true) {
+        if prev_end != before_close && is_placeholder(prev_end, ctrl_idx) {
             if let Some(slots) = slots.as_deref_mut() {
                 slots[ctrl_idx] = Some((prev_end, i));
             }

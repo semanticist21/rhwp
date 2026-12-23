@@ -459,6 +459,9 @@ impl DocumentCore {
         // 문단 모양 변경 직후에는 새 id가 이전 rebuild의 styles에 없을 수 있다.
         // 머리말/꼬리말과 셀의 재조판처럼 현재 doc_info에서 해석한 같은 스타일로
         // 줄 폭과 들여쓰기 플래그를 만든다.
+        self.settle_numbering_marker(|core| {
+            core.get_footnote_paragraph_ref(section_idx, para_idx, control_idx, fn_para_idx)
+        });
         let styles = self.resolve_render_styles();
 
         // 문단 여백 적용
@@ -583,6 +586,7 @@ impl DocumentCore {
             let fn_para =
                 self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
             fn_para.para_shape_id = new_id;
+            fn_para.numbering_marker = Default::default();
             restamp_indentation(&mut fn_para.line_segs, old_indent, new_indent);
         }
 
@@ -737,12 +741,18 @@ impl DocumentCore {
         char_offset: usize,
         count: usize,
     ) -> Result<String, HwpError> {
+        let turns = self.field_turns();
         let fn_para =
             self.get_footnote_paragraph_mut(section_idx, para_idx, control_idx, fn_para_idx)?;
         // [Task #2337] undo 재삽입용 삭제 텍스트 확보 (HF 와 동일 방식 — char 슬라이스로
         // delete_text_at 클램핑과 동일 범위). 역연산 삭제 커맨드가 사용한다.
         let deleted_text: String = fn_para.text.chars().skip(char_offset).take(count).collect();
-        fn_para.delete_text_at_removing_owned_controls(char_offset, count);
+        crate::document_core::queries::memo_query::delete_text_at_keeping_memos(
+            fn_para,
+            char_offset,
+            count,
+        );
+        self.restore_field_turns(turns);
 
         self.reflow_footnote_paragraph(section_idx, para_idx, control_idx, fn_para_idx);
 

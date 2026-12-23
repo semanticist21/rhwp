@@ -29,6 +29,24 @@ impl Paragraph {
         {
             return Err(invalid());
         }
+        // 한 글자의 저장 폭 가운데에 걸린 검토 기록은 옮길 자리가 없다. 바꾸기 전에 거른다.
+        let splits_character = |pos: u32| {
+            chars
+                .iter()
+                .zip(&self.char_offsets[start..end])
+                .any(|(&c, &at)| at < pos && pos < at.saturating_add(Self::char_stream_len(c)))
+        };
+        if let Some(history) = &self.tracking {
+            if history
+                .items
+                .iter()
+                .any(|entry| splits_character(entry.pos))
+            {
+                return Err(invalid());
+            }
+        }
+        // 가린 글의 암호화된 원문도 남기지 않는다. 걷은 슬롯만큼 뒤 검토 기록도 당겨지므로 그 자리를 세기 전에 걷는다.
+        self.unwrap_private_info_within(start, end, None);
         let mut mapped = Vec::new();
         if let Some(history) = &self.tracking {
             let mut delta = 0i64;
@@ -43,9 +61,6 @@ impl Paragraph {
             }
             for entry in &history.items {
                 let offset = after.partition_point(|(last, _)| *last <= entry.pos);
-                if offset < chars.len() && self.char_offsets[start + offset] < entry.pos {
-                    return Err(invalid());
-                }
                 let shift = offset.checked_sub(1).map_or(0, |i| after[i].1);
                 mapped.push(u32::try_from(i64::from(entry.pos) + shift).map_err(|_| invalid())?);
             }
@@ -53,11 +68,18 @@ impl Paragraph {
         let mut history = self.tracking.take();
         // 글자마다 제자리에서 가리므로 그 글자의 자리는 그대로다.
         let marks = self.marks.clone();
-        self.replace_text_inheriting_char_shapes(
-            start,
-            chars.len(),
-            &mask.to_string().repeat(chars.len()),
-        );
+        if chars.contains(&'\t') {
+            // 탭은 저장 폭이 8유닛이고 폭 기록도 따로 있어 제자리에서 바꾸지 않는다.
+            self.replace_text_inheriting_char_shapes(
+                start,
+                chars.len(),
+                &mask.to_string().repeat(chars.len()),
+            );
+        } else {
+            for at in start..end {
+                self.replace_character_in_place(at, mask);
+            }
+        }
         self.marks = marks;
         if let Some(tracking) = &mut history {
             for (entry, pos) in tracking.items.iter_mut().zip(mapped) {
@@ -66,6 +88,54 @@ impl Paragraph {
         }
         self.tracking = history;
         Ok(())
+    }
+
+    /// 글자 `at` 하나를 제자리에서 바꾼다. 글자 수가 그대로여서 필드·책갈피·글자 모양·형광펜과 검토
+    /// 표지는 저마다 같은 글자에 남는다. 지우고 넣으면 그 글자에서 끝나거나 시작하는 필드가 줄어든다.
+    pub(crate) fn replace_character_in_place(&mut self, at: usize, new: char) {
+        let Some((byte, old)) = self.text.char_indices().nth(at) else {
+            return;
+        };
+        let (before, after) = (old.len_utf16(), new.len_utf16());
+        if before != after {
+            self.resize_character(at, before > after);
+        }
+        self.text
+            .replace_range(byte..byte + old.len_utf8(), new.encode_utf8(&mut [0; 4]));
+        // 옛 글자의 저장 표기는 새 글자의 것이 아니다.
+        self.literal_figure_spaces.retain(|&index| index != at);
+        if new == '\u{2007}' {
+            let index = self.literal_figure_spaces.partition_point(|&i| i < at);
+            self.literal_figure_spaces.insert(index, at);
+        }
+        self.unpaired_surrogates.retain(|&(index, _)| index != at);
+        let mut nb_spaces = self.materialized_nb_space_controls();
+        nb_spaces.retain(|&index| index != at);
+        self.nb_space_control_indices = Some(nb_spaces);
+        self.refresh_nb_space_control_mask();
+        let tabs = self.text.chars().take(at).filter(|&c| c == '\t').count();
+        self.drop_stale_tab_widths(tabs, tabs);
+        self.invalidate_layout_inputs();
+    }
+
+    /// 글자 `at`의 UTF-16 폭을 하나 줄이거나 늘리고 뒤 저장 좌표를 맞춘다. 글자 번호는 그대로다.
+    fn resize_character(&mut self, at: usize, shorter: bool) {
+        let unit = self.char_offsets[at] + 1;
+        if shorter {
+            self.remove_stream_units(unit, 1, false);
+            self.char_count -= 1;
+            return;
+        }
+        // 그 글자 바로 뒤, 뒤따르는 책갈피·필드 슬롯 앞에 한 칸 늘린다.
+        // 캐럿 입력은 같은 자리의 표식을 안팎으로 고를 수 있어 여기서는 원문 스트림 축을 쓴다.
+        self.shift_format_positions(unit, 1);
+        if let Some(tracking) = &mut self.tracking {
+            tracking.expand_character(self.char_offsets[at]);
+        }
+        for pos in &mut self.char_offsets[at + 1..] {
+            *pos += 1;
+        }
+        self.char_count += 1;
     }
 
     pub(crate) fn convert_letters(
@@ -130,35 +200,17 @@ impl Paragraph {
         for (at, shorter, change_count) in sizes.into_iter().rev() {
             let after = at + 1;
             let unit = self.char_offsets[at] + 1;
+            // 확장 한자는 한 글자에 UTF-16 두 자리다. 글자와 필드의 번호는 바꾸지 않는다.
+            if !change_count {
+                self.resize_character(at, shorter);
+                continue;
+            }
             if shorter {
-                // 확장 한자는 한 글자에 UTF-16 두 자리다. 글자와 필드의 번호는 바꾸지 않는다.
-                if !change_count {
-                    self.remove_stream_units(unit, 1, false);
-                    self.char_count -= 1;
-                    continue;
-                }
                 // 탁점을 합칠 때 본체 글자와 그 서식은 그대로 두고 둘째 글자만 줄인다.
                 self.delete_text_at(after, 1);
-                for mark in &mut self.title_marks {
-                    if mark.char_idx > after {
-                        mark.char_idx -= 1;
-                    }
-                }
                 continue;
             }
-            // 확장 한자나 탁점의 본체 바로 뒤, 뒤따르는 책갈피·필드 슬롯 앞에 한 칸 늘린다.
-            // 캐럿 입력은 같은 자리의 표식을 안팎으로 고를 수 있어 여기서는 원문 스트림 축을 쓴다.
-            self.shift_format_positions(unit, 1);
-            if let Some(tracking) = &mut self.tracking {
-                tracking.expand_character(self.char_offsets[at]);
-            }
-            for pos in &mut self.char_offsets[after..] {
-                *pos += 1;
-            }
-            self.char_count += 1;
-            if !change_count {
-                continue;
-            }
+            self.resize_character(at, false);
             self.char_offsets.insert(after, unit);
             let advance = |p: &mut usize| {
                 if *p >= after {

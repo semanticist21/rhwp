@@ -600,6 +600,8 @@ impl DocumentCore {
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: Default::default(),
             batch_mode: false,
+            batch_recompose_sections: Default::default(),
+            page_footnote_sections: Default::default(),
             pending_cell_format_vpos: false,
             master_page_sync_pending: false,
             event_log: Vec::new(),
@@ -4922,8 +4924,14 @@ impl DocumentCore {
     /// 종료 시 paginate()를 1회 실행하여 모든 dirty 구역을 처리한다.
     pub fn end_batch_native(&mut self) -> Result<String, HwpError> {
         self.batch_mode = false;
+        for section in std::mem::take(&mut self.batch_recompose_sections) {
+            if section < self.document.sections.len() {
+                self.recompose_section(section);
+            }
+        }
         self.flush_cell_format_vpos();
         self.paginate();
+        self.settle_page_footnotes();
         let result = self.serialize_event_log();
         self.event_log.clear();
         Ok(result)
@@ -5029,6 +5037,8 @@ impl DocumentCore {
         self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
         self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);
         self.bump_bin_data_epoch();
+        // 되돌린 문서의 각주 번호는 스냅샷이 담은 그대로 둔다.
+        self.page_footnote_sections.clear();
         // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다.
         self.rebuild_derived_state();
         Ok(super::super::helpers::json_ok())

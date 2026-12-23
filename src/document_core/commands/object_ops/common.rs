@@ -1118,6 +1118,7 @@ impl crate::document_core::DocumentCore {
             // 글이 없는 문단의 개체는 모두 글자 자리 0이고 캐럿 앞 개체 수가 사이 자리를 가린다.
             let positions =
                 crate::document_core::commands::clipboard::clamped_control_positions(paragraph);
+            let protection = paragraph.protection_starting_at(char_offset);
             let mut idx = paragraph.controls.len();
             let mut passed = 0usize;
             for (i, &pos) in positions.iter().enumerate() {
@@ -1125,6 +1126,7 @@ impl crate::document_core::DocumentCore {
                 // 번호와 자리표가 갈라져 저장본에 공백이 하나 더 생긴다(#9982,
                 // `helpers::inline_control_insert_index` 와 같은 규칙).
                 if pos > char_offset
+                    || Some(i) == protection
                     || (pos == char_offset
                         && matches!(paragraph.controls[i], Control::AutoNumber(_)))
                 {
@@ -1290,6 +1292,10 @@ impl crate::document_core::DocumentCore {
                 .position(|&pos| pos > text_offset)
                 .unwrap_or(para.controls.len())
         });
+        // 보호 필드가 시작하는 자리면 그 필드 앞이다.
+        let insert_idx = para
+            .protection_starting_at(text_offset)
+            .map_or(insert_idx, |protection| insert_idx.min(protection));
         Ok((text_offset, insert_idx))
     }
 }

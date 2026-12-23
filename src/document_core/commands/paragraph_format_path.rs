@@ -161,7 +161,7 @@ impl DocumentCore {
         paragraph.para_shape_id = shape_id;
         restamp_indentation(&mut paragraph.line_segs, old_indent, new_indent);
         if marker_changed {
-            paragraph.invalidate_layout_inputs();
+            paragraph.invalidate_format_layout_inputs();
         }
         if header_footer {
             self.reflow_cell_paragraph_by_path(section, parent, path, inner_para);

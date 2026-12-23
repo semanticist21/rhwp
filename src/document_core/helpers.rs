@@ -166,14 +166,18 @@ pub(crate) fn find_control_text_positions(para: &Paragraph) -> Vec<usize> {
 /// 자동 번호는 자기 자리표 글자 앞에 놓이므로, 그 글자 자리에 넣는 컨트롤은 번호 앞에 둔다.
 /// 뒤에 두면 넣은 8칸이 번호 앞에 생겨 번호와 자리표가 갈라지고, 저장본에 공백이 하나 더
 /// 생긴다(자동 번호 앞 각주, #9982 표본). 구역·단 정의처럼 글자를 갖지 않는 컨트롤은 그 자리에
-/// 있어도 앞에 남긴다.
+/// 있어도 앞에 남긴다. 그 글자에서 시작하는 개인 정보 보호 필드보다도 앞에 둔다.
 pub(crate) fn inline_control_insert_index(para: &Paragraph, char_offset: usize) -> usize {
+    let protection = para.protection_starting_at(char_offset);
     // 글자 없는 문단에서도 떠 있는 개체의 차례를 가리도록 개체 편집용 자리를 쓴다.
     para.control_edit_positions()
         .iter()
         .zip(&para.controls)
-        .position(|(&pos, control)| {
-            pos > char_offset || (pos == char_offset && matches!(control, Control::AutoNumber(_)))
+        .enumerate()
+        .position(|(index, (&pos, control))| {
+            pos > char_offset
+                || Some(index) == protection
+                || (pos == char_offset && matches!(control, Control::AutoNumber(_)))
         })
         .unwrap_or(para.controls.len())
 }

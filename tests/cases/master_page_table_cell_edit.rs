@@ -394,6 +394,47 @@ fn master_table(core: &DocumentCore, path: &[(usize, usize, usize)]) -> rhwp::mo
     (**table).clone()
 }
 
+/// 표 정렬처럼 묶음 안에서 줄을 붙이고 지워도 바탕쪽 표는 하나씩 한 편집과 같다.
+#[test]
+fn master_page_table_rows_move_in_a_batch_like_single_edits() {
+    let moved = |batch: bool| {
+        let (mut doc, path) = master_with_table();
+        let core = c(&mut doc);
+        for cell in 0..4 {
+            let at = [path[0], (path[1].0, cell, 0)];
+            core.insert_text_in_cell_by_path(0, ROOT, &at, 0, &format!("칸{cell}"))
+                .unwrap();
+        }
+        if batch {
+            core.begin_batch_native().unwrap();
+        }
+        core.copy_table_cells_by_path(0, ROOT, &path, (0, 0, 0, 1))
+            .unwrap();
+        core.paste_table_cells_by_path(0, ROOT, &path, 1, 0, "down")
+            .unwrap();
+        assert_eq!(master_table(core, &path).row_count, 3);
+        core.delete_table_row_by_path_native(0, ROOT, &path, 0)
+            .unwrap();
+        if batch {
+            core.end_batch_native().unwrap();
+        }
+        let mut table = master_table(core, &path);
+        assert_eq!(table.row_count, 2);
+        table.cells.sort_by_key(|cell| (cell.row, cell.col));
+        let texts: Vec<String> = table
+            .cells
+            .iter()
+            .map(|cell| cell.paragraphs[0].text.clone())
+            .collect();
+        assert_eq!(texts, ["칸2", "칸3", "칸0", "칸1"], "batch={batch}");
+        (
+            core.render_page_svg_native(0).unwrap(),
+            core.export_hwp_native().unwrap(),
+        )
+    };
+    assert!(moved(true) == moved(false));
+}
+
 /// 바탕쪽 표도 줄·칸 넣기·지우기, 셀 합치기·나누기, 셀 속성을 셀 경로로 고치고 두 형식에 남는다.
 #[test]
 fn master_page_table_structure_edits_through_cell_paths() {

@@ -314,24 +314,19 @@ fn footnote_at<'a>(
     }
 }
 
-/// 각주 하나의 번호·모양을 맞춘다. 바뀐 것이 있으면 true.
-fn sync_footnote(note: &mut Footnote, shape: &FootnoteShape, number: Option<u16>) -> bool {
+/// 각주 하나의 번호 모양·장식 문자를 구역의 각주 모양과 맞춘다. 바뀐 것이 있으면 true.
+fn sync_footnote(note: &mut Footnote, shape: &FootnoteShape) -> bool {
     let before = (
-        note.number,
         note.number_shape,
         note.before_decoration_letter,
         note.after_decoration_letter,
     );
-    if let Some(number) = number {
-        note.number = number;
-    }
     note.number_shape = FootnoteShape::number_format_attr_code(shape.number_format);
     let suffix = effective_suffix(shape);
     note.before_decoration_letter = shape.prefix_char as u16;
     note.after_decoration_letter = suffix as u16;
     let mut changed = before
         != (
-            note.number,
             note.number_shape,
             note.before_decoration_letter,
             note.after_decoration_letter,
@@ -459,7 +454,7 @@ impl DocumentCore {
         let shape = section.section_def.footnote_shape.clone();
         let mut styled = false;
         for_each_footnote(&mut section.paragraphs, &mut |note| {
-            styled |= sync_footnote(note, &shape, None);
+            styled |= sync_footnote(note, &shape);
         });
         if styled {
             section.raw_stream = None;
@@ -468,11 +463,29 @@ impl DocumentCore {
         if styled && !renumbered.contains(&section_idx) {
             self.recompose_section(section_idx);
         }
+        self.page_footnote_sections.insert(section_idx);
         self.paginate_if_needed();
-        if shape.numbering == FootnoteNumbering::RestartPage && !self.batch_mode {
-            self.renumber_page_footnotes(section_idx, 1);
-        }
         self.invalidate_page_tree_cache();
+    }
+
+    /// 주석을 지우거나 붙인 뒤 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
+    pub(crate) fn renumber_notes_after_edit(&mut self, section_idx: usize) {
+        self.number_notes_by_section(AutoNumberType::Footnote, None);
+        self.number_notes_by_section(AutoNumberType::Endnote, None);
+        self.page_footnote_sections.insert(section_idx);
+        self.paginate_if_needed();
+    }
+
+    /// 주석이 바뀐 구역 가운데 쪽마다 새로 시작하는 구역의 번호를 쪽 배정에 맞춘다.
+    /// Batch 안에서는 쪽을 나누지 않으므로 끝까지 미룬다.
+    pub(crate) fn settle_page_footnotes(&mut self) {
+        for section_idx in std::mem::take(&mut self.page_footnote_sections) {
+            if self.document.sections.get(section_idx).is_some_and(|s| {
+                s.section_def.footnote_shape.numbering == FootnoteNumbering::RestartPage
+            }) {
+                self.renumber_page_footnotes(section_idx, 1);
+            }
+        }
     }
 
     pub(crate) fn renumber_page_footnotes(&mut self, section_idx: usize, first: u16) {
@@ -507,11 +520,15 @@ impl DocumentCore {
             }
         }
         let section = &mut self.document.sections[section_idx];
-        let shape = section.section_def.footnote_shape.clone();
         let mut changed = false;
         for (source, number) in numbers {
             if let Some(note) = footnote_at(&mut section.paragraphs, &source) {
-                changed |= sync_footnote(note, &shape, Some(number));
+                changed |= Self::set_note_number(
+                    &mut note.number,
+                    &mut note.paragraphs,
+                    AutoNumberType::Footnote,
+                    number,
+                );
             }
         }
         if changed {

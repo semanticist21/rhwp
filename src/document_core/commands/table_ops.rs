@@ -358,7 +358,7 @@ impl DocumentCore {
         )?;
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_table_section(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableRowInserted {
@@ -418,7 +418,7 @@ impl DocumentCore {
             super::border_paint_structure::StructureEdit::DeleteRow(row_idx),
         )?;
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_table_section(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::TableRowDeleted {
@@ -1426,6 +1426,20 @@ impl DocumentCore {
                     let table =
                         self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
                     table.rebuild_grid();
+                    // 끼운 줄·칸은 옆 줄의 병합을 물려받는다. 블록 셀이 제자리에 들어가도록 먼저 푼다.
+                    let inherited: Vec<(u16, u16)> = table
+                        .cells
+                        .iter()
+                        .filter(|c| {
+                            let start = if horizontal { c.col } else { c.row };
+                            (at..at + count).contains(&start) && (c.row_span > 1 || c.col_span > 1)
+                        })
+                        .map(|c| (c.row, c.col))
+                        .collect();
+                    for (row, col) in inherited {
+                        table.split_cell(row, col).map_err(HwpError::RenderError)?;
+                    }
+                    table.rebuild_grid();
                     // 끼운 칸(줄)의 너비(높이)를 블록 칸(줄)의 것으로 둔다.
                     for k in 0..count {
                         for other in 0..span_total {
@@ -1505,7 +1519,7 @@ impl DocumentCore {
             _ => return Err(err("셀 붙이기 방식을 확인해 주세요")),
         };
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_table_section(section_idx, parent_para_idx);
         self.paginate_if_needed();
         let (row_count, col_count) = {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;

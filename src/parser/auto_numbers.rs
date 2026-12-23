@@ -76,6 +76,8 @@ struct AutoNumberCounters {
     /// 캡션·주석으로 내려가면 비운다.
     at: Option<(usize, usize, CellSteps)>,
     found: Vec<BodyObjectNumber>,
+    /// 지금 순회하는 주석의 종류와 번호. 번호가 없는 주석이나 주석 밖이면 없다.
+    note: Option<(AutoNumberType, u16)>,
 }
 
 /// 본문 문단에서 안쪽 문단까지의 (컨트롤, 칸, 문단) 걸음. 머리말·꼬리말은 칸 번호가 0이다.
@@ -126,10 +128,17 @@ fn new_counters(
         record: false,
         at: None,
         found: Vec::new(),
+        note: None,
     }
 }
 
 impl AutoNumberCounters {
+    /// 주석 안 자동 번호는 몇 개든 그 주석의 번호다. 구역이나 쪽마다 새로 매긴 번호도 그대로 따른다.
+    /// 번호가 없는 주석은 차례로 센다.
+    fn enter_note(&mut self, kind: AutoNumberType, number: u16) {
+        self.note = (number > 0).then_some((kind, number));
+    }
+
     fn enter_object(&mut self, control: &crate::model::control::Control) -> Option<u16> {
         use crate::model::{control::Control, shape::ObjectNumberingType};
         if !self.use_object_categories {
@@ -332,7 +341,10 @@ fn assign_auto_numbers_in_controls(
                     .flatten()
                 });
                 if let Some(idx) = index {
-                    counters.values[idx] += 1;
+                    counters.values[idx] = match counters.note {
+                        Some((kind, number)) if kind == an.number_type => number,
+                        _ => counters.values[idx] + 1,
+                    };
                     an.assigned_number = counters.values[idx];
                     an.number = counters.values[idx];
                 }
@@ -559,6 +571,7 @@ fn assign_auto_numbers_in_controls(
                 }
             }
             Control::Footnote(fn_) => {
+                counters.enter_note(AutoNumberType::Footnote, fn_.number);
                 for para in &mut fn_.paragraphs {
                     assign_auto_numbers_in_controls(
                         &mut para.controls,
@@ -567,8 +580,10 @@ fn assign_auto_numbers_in_controls(
                         None,
                     );
                 }
+                counters.note = None;
             }
             Control::Endnote(en) => {
+                counters.enter_note(AutoNumberType::Endnote, en.number);
                 for para in &mut en.paragraphs {
                     assign_auto_numbers_in_controls(
                         &mut para.controls,
@@ -577,6 +592,7 @@ fn assign_auto_numbers_in_controls(
                         None,
                     );
                 }
+                counters.note = None;
             }
             Control::NewNumber(nn) => {
                 if let Some(idx) = counter_index_for_notes(nn.number_type) {

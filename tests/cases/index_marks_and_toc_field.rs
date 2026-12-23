@@ -128,7 +128,10 @@ fn table_of_contents_field_wraps_paragraphs_and_survives_saving() {
     assert!(id > 0);
     let fields = |core: &DocumentCore| core.table_of_contents_fields_native();
     let want = serde_json::json!([
-        {"section": 0, "para": 1, "control": 0, "endPara": 3, "command": command}
+        {
+            "section": 0, "para": 1, "start": 0, "control": 0,
+            "endPara": 3, "end": 4, "command": command
+        }
     ]);
     assert_eq!(fields(&doc), want);
     let texts = |core: &DocumentCore| -> Vec<String> {
@@ -155,11 +158,50 @@ fn table_of_contents_field_wraps_paragraphs_and_survives_saving() {
     single
         .wrap_table_of_contents_native(0, 0, 0, command)
         .unwrap();
-    assert_eq!(single.table_of_contents_fields_native()[0]["endPara"], 0);
+    let single = &single.table_of_contents_fields_native()[0];
+    assert_eq!((&single["endPara"], &single["end"]), (&0.into(), &4.into()));
 
     doc.unwrap_table_of_contents_native(0, 1, 0).unwrap();
     assert_eq!(fields(&doc), serde_json::json!([]));
     assert_eq!(texts(&doc)[1..4], ["T1\t1", "T2\t2", "T3\t3"]);
     let reopened = DocumentCore::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
     assert_eq!(fields(&reopened), serde_json::json!([]));
+}
+
+/// 차례의 시작·끝 자리는 그 문단에 차례 밖의 글이 함께 있어도 감싼 글만 가리킨다.
+/// 끝 문단 번호만 주면 새로 고침이 끝 줄 뒤에 친 글과 그 줄에 붙인 다음 문단까지 지운다.
+#[test]
+fn table_of_contents_range_leaves_out_text_sharing_its_paragraphs() {
+    let mut doc = lines(&["앞", "T1\t1", "T2\t2", "뒤 문단"]);
+    doc.wrap_table_of_contents_native(0, 1, 2, "{}").unwrap();
+    let range = |core: &DocumentCore| {
+        let fields = core.table_of_contents_fields_native();
+        let at = |key: &str| fields[0][key].as_u64().unwrap() as usize;
+        ((at("para"), at("start")), (at("endPara"), at("end")))
+    };
+    assert_eq!(range(&doc), ((1, 0), (2, 4)));
+
+    // 끝 줄 뒤에 친 글.
+    doc.insert_text_native(0, 2, 4, " 메모").unwrap();
+    assert_eq!(range(&doc), ((1, 0), (2, 4)));
+    // 다음 문단 맨 앞에서 Backspace로 끝 줄에 붙인 문단.
+    doc.merge_paragraph_native(0, 3).unwrap();
+    assert_eq!(range(&doc), ((1, 0), (2, 4)));
+    // 첫 줄을 앞 문단에 붙이면 차례는 그 글 뒤에서 시작한다.
+    doc.merge_paragraph_native(0, 1).unwrap();
+    assert_eq!(range(&doc), ((0, 1), (1, 4)));
+
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        let paragraphs = &core.document().sections[0].paragraphs;
+        paragraphs.iter().map(|p| p.text.clone()).collect()
+    };
+    assert_eq!(texts(&doc), ["앞T1\t1", "T2\t2 메모뒤 문단"]);
+    for bytes in [
+        doc.export_hwpx_native().unwrap(),
+        doc.export_hwp_native().unwrap(),
+    ] {
+        let reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(range(&reopened), ((0, 1), (1, 4)));
+        assert_eq!(texts(&reopened), texts(&doc));
+    }
 }

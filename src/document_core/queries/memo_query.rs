@@ -847,7 +847,7 @@ pub(crate) fn prepare_memo_merge(
 
 /// Delete text, but drop a memo whose whole non-empty anchor disappears in this
 /// edit. A memo whose anchor is only shortened stays. Memos that were already
-/// zero-length anchors are untouched.
+/// zero-length anchors are untouched. 글을 모두 지운 개인 정보 보호 필드도 함께 지운다.
 /// 사용자 편집 지우기 전용이라 지운 글자를 차지한 자동 번호 같은 컨트롤도 함께 지운다.
 pub(crate) fn delete_text_at_keeping_memos(
     para: &mut Paragraph,
@@ -857,6 +857,7 @@ pub(crate) fn delete_text_at_keeping_memos(
     if count == 0 {
         return 0;
     }
+    para.unwrap_private_info_within(char_offset, char_offset.saturating_add(count), None);
     let mut anchored_memos: Vec<(usize, u32)> = Vec::new();
     for range in &para.field_ranges {
         if range.start_char_idx >= range.end_char_idx {

@@ -1916,6 +1916,9 @@ impl DocumentCore {
         // 사용하므로). 줄간격뿐 아니라 여백/들여쓰기/줄나눔 단위도 사용 가능 폭·토큰
         // 경계를 바꾼다 — [#4324] para_shape_mods_affect_text_flow(:16 부근) 참고.
         if para_shape_mods_affect_text_flow(&mods) {
+            self.settle_numbering_marker(|core| {
+                core.document.sections[sec_idx].paragraphs.get(para_idx)
+            });
             let styles = self.resolve_render_styles();
             let section = &self.document.sections[sec_idx];
             let page_def = &section.section_def.page_def;
@@ -2025,6 +2028,10 @@ impl DocumentCore {
             if marker_changed {
                 para.invalidate_format_layout_inputs();
             }
+            self.settle_numbering_marker(|core| {
+                core.document.sections[sec_idx].paragraphs.get(para_idx)
+            });
+            let para = &mut self.document.sections[sec_idx].paragraphs[para_idx];
             reflow_line_segs(para, available_box, &styles, self.dpi);
         }
         self.fit_cell_grid(sec_idx, para_idx, &styles);
@@ -2682,6 +2689,7 @@ impl DocumentCore {
 
         para.style_id = style_id as u8;
         para.para_shape_id = new_para_shape_id;
+        para.numbering_marker = Default::default();
         restamp_indentation(&mut para.line_segs, old_indent, new_indent);
         if let Some(old) = old_style {
             para.replace_style_char_shape_preserving_overrides(
@@ -2692,6 +2700,9 @@ impl DocumentCore {
             para.set_single_char_shape(new_char_shape_id);
         }
 
+        self.settle_numbering_marker(|core| {
+            core.document.sections[sec_idx].paragraphs.get(para_idx)
+        });
         let styles = self.resolve_render_styles();
         let paragraph_box =
             body_paragraph_box_for_para_shape(self, sec_idx, new_para_shape_id, &styles);
@@ -2823,6 +2834,7 @@ impl DocumentCore {
             )?;
             cell_para.style_id = style_id as u8;
             cell_para.para_shape_id = new_para_shape_id;
+            cell_para.numbering_marker = Default::default();
             cell_para.cell_format_vpos_dirty = true;
             restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
             if let Some(old) = old_style {
@@ -2977,6 +2989,7 @@ impl DocumentCore {
                     self.get_cell_paragraph_mut_by_path(sec_idx, parent_para_idx, path)?;
                 cell_para.style_id = style_id as u8;
                 cell_para.para_shape_id = new_para_shape_id;
+                cell_para.numbering_marker = Default::default();
                 cell_para.cell_format_vpos_dirty |= !header_footer;
                 restamp_indentation(&mut cell_para.line_segs, old_indent, new_indent);
                 if let Some(old) = old_style {

@@ -220,6 +220,40 @@ fn edited_note_wraps_at_column_width() {
     assert!(tree.to_string().contains("넘치는"));
 }
 
+/// 단 폭 각주에 스타일을 다시 주어도 쪽 폭이 아니라 단 폭으로 접는다.
+#[test]
+fn styling_a_note_keeps_its_column_width() {
+    use rhwp::model::control::Control;
+    let mut doc = open("c2-eachColumn.hwp");
+    let control = doc.document().sections[0].paragraphs[0]
+        .controls
+        .iter()
+        .position(|c| matches!(c, Control::Footnote(_)))
+        .unwrap();
+    let at = json(doc.get_note_edit_info_native(0, 0, control).unwrap())["charOffset"]
+        .as_u64()
+        .unwrap() as usize;
+    doc.insert_text_in_footnote_native(0, 0, control, 0, at, &"넘치는 각주 ".repeat(12))
+        .unwrap();
+    let note = |doc: &HwpDocument| match &doc.document().sections[0].paragraphs[0].controls[control]
+    {
+        Control::Footnote(note) => note.paragraphs[0].clone(),
+        _ => unreachable!(),
+    };
+    let before = note(&doc);
+    assert!(before.line_segs.len() > 2);
+    doc.apply_cell_style_by_path_native(0, 0, &[(control, 0, 0)], before.style_id as usize)
+        .unwrap();
+    let after = note(&doc);
+    let lines = |para: &rhwp::model::paragraph::Paragraph| -> Vec<(u32, i32)> {
+        para.line_segs
+            .iter()
+            .map(|line| (line.text_start, line.segment_width))
+            .collect()
+    };
+    assert_eq!(lines(&after), lines(&before));
+}
+
 #[test]
 fn column_and_margin_changes_refold_existing_notes() {
     // 단 수·쪽 여백을 바꾸면 각주 영역 폭이 바뀐다. 한/글 12.30 Mac은 이미 있는 각주도 곧바로 새 폭으로

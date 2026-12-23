@@ -15,6 +15,7 @@
 use base64::Engine as _;
 
 use super::control_codes::{child_lists, ControlCodeStep};
+use crate::document_core::queries::field_query::raw_slot_gaps;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType};
@@ -261,6 +262,27 @@ fn walk_paragraph<'a>(
     }
 }
 
+/// 문단에서 필드가 덮는 글자 범위와 보호 필드인지. 여러 문단에 걸친 메모·링크 등은 이 문단의 끝까지, 또는 처음부터다.
+fn field_extents(p: &Paragraph) -> Vec<(bool, [usize; 2])> {
+    let private = |ci: usize| p.controls.get(ci).and_then(is_private_field).is_some();
+    let closed = p
+        .field_ranges
+        .iter()
+        .map(|r| (private(r.control_idx), [r.start_char_idx, r.end_char_idx]));
+    let len = p.text.chars().count();
+    let ends = p
+        .orphan_field_ends
+        .iter()
+        .map(|end| (false, [0, end.char_idx]));
+    let positions = p.control_edit_positions();
+    let open = p.controls.iter().enumerate().filter_map(|(ci, control)| {
+        let spans_out = matches!(control, Control::Field(_))
+            && !p.field_ranges.iter().any(|r| r.control_idx == ci);
+        spans_out.then(|| (private(ci), [positions[ci].min(len), len]))
+    });
+    closed.chain(ends).chain(open).collect()
+}
+
 /// 찾기 목록의 한 문단. 글이 없는 문단은 넣지 않는다.
 fn listed_paragraph(
     p: &Paragraph,
@@ -273,13 +295,10 @@ fn listed_paragraph(
         return None;
     }
     let ranges = |private: bool| {
-        p.field_ranges
-            .iter()
-            .filter(|r| {
-                let field = p.controls.get(r.control_idx).and_then(is_private_field);
-                field.is_some() == private
-            })
-            .map(|r| [r.start_char_idx, r.end_char_idx])
+        field_extents(p)
+            .into_iter()
+            .filter(|&(is_private, _)| is_private == private)
+            .map(|(_, range)| range)
             .collect()
     };
     Some(PrivateInfoParagraph {
@@ -478,19 +497,26 @@ impl DocumentCore {
                     return Err(invalid("표시 형식이 보호할 글과 맞지 않습니다"));
                 }
             }
-            // 필드 경계를 가로지르거나 보호한 글 안이면 감싸지 않는다.
-            for r in &p.field_ranges {
-                let crosses = (r.start_char_idx > *start && r.start_char_idx < *end)
-                    || (r.end_char_idx > *start && r.end_char_idx < *end);
-                let inside_private = r.start_char_idx <= *start
-                    && *end <= r.end_char_idx
-                    && p.controls
-                        .get(r.control_idx)
-                        .and_then(is_private_field)
-                        .is_some();
-                if crosses || inside_private {
-                    return Err(invalid("필드에 걸친 글은 보호할 수 없습니다"));
+            // 필드 경계를 가로지르거나 보호한 글이 들었으면 감싸지 않는다.
+            for (private, [from, to]) in field_extents(p) {
+                if private && from < *end && *start < to {
+                    return Err(HwpError::refusal(
+                        "이미 보호한 글은 다시 보호할 수 없습니다.",
+                    ));
                 }
+                if [from, to].iter().any(|at| *start < *at && *at < *end) {
+                    return Err(HwpError::refusal(
+                        "메모나 링크 같은 필드에 일부만 걸친 글은 보호할 수 없습니다.",
+                    ));
+                }
+            }
+            // 저장 슬롯이 필드 범위와 어긋난 문단 하나 때문에 문서 전체의 보호가 멈추지 않게, 화면에 보이는
+            // 범위에 맞춰 슬롯을 다시 놓는다. 그래도 맞지 않으면 아무것도 보호하지 않고 멈춘다.
+            if raw_slot_gaps(p).is_err() {
+                let mut seated = p.clone();
+                seated.rebuild_char_offsets(&seated.slot_positions());
+                raw_slot_gaps(&seated)?;
+                *p = seated;
             }
         }
         let mut field_id = self.next_click_here_field_id();
@@ -513,7 +539,7 @@ impl DocumentCore {
                 original.extend_from_slice(ch.encode_utf16(&mut buf));
                 let visible = shown.next().copied().unwrap_or(mark);
                 if visible != ch {
-                    p.replace_text_inheriting_char_shapes(i, 1, &visible.to_string());
+                    p.replace_character_in_place(i, visible);
                 }
             }
             p.marks = marks;
@@ -588,8 +614,8 @@ impl DocumentCore {
                     continue;
                 }
                 let Some(next) = source.next() else { break };
-                if next != ch {
-                    p.replace_text_inheriting_char_shapes(i, 1, &next.to_string());
+                if next != ch && (next as u32) > 0x1f {
+                    p.replace_character_in_place(i, next);
                 }
             }
             p.marks = marks;

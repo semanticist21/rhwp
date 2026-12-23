@@ -2779,7 +2779,6 @@ where
         .map_err(xml_error)?;
     orphan_emitted.resize(para.orphan_field_ends.len(), false);
     let text_char_count = para.text.chars().count();
-    let control_positions = para.control_text_positions();
     let next_control = |slot: usize| {
         slot_ctrl_indices
             .get(slot)
@@ -2872,20 +2871,11 @@ where
             // char_offsets 가 +8 밀렸다(36380743 문단 0.10: 표가 fieldEnd 자리로 당겨짐).
             // 갭 소유자인 고아 fieldEnd 를 먼저 방출하고 while 을 재평가한다.
             //
-            // [#4902] 단, 그 갭을 다투는 슬롯이 **이 문단의 fieldBegin** 이면 양보하지
-            // 않는다. 한 자리에서 begin 과 (앞 문단 필드를 닫는) 고아 end 가 겹치면
-            // 원본 순서는 언제나 `begin → end → end` 다 — HWP5 PARA_TEXT 실측
-            // (08368 문단: `<0x0003 %clk><0x0004><0x0004>해 도 별 목 차`).
-            // 고아를 앞세우면 `<hp:fieldEnd>` 가 짝 `<hp:fieldBegin>` 보다 먼저 나가고,
-            // 한글은 그 지점에서 구역 파싱을 포기해 **이후 본문을 통째로 버린다**
-            // (실측: 19쪽 35,205자 → 2쪽 7,838자, 개체 45→1. 고아를 짝 뒤로 옮기거나
-            // 지우면 100% 복원되고, beginIDRef 값만 고치는 것으로는 복원되지 않는다).
-            // #1948 이 막으려던 것은 **표 등 다른 슬롯**이 갭을 가로채는 경우다.
-            // 그 fieldBegin 이 정말 이 갭(이 글자 앞)에 놓인 것일 때만이다. 뒤 글자 앞의
-            // fieldBegin 이 앞 갭의 고아 end 를 앞지르면 두 문단에 걸친 필드의 짝이 뒤바뀐다
-            // (블록 책갈피를 그 안에서 나눈 문단: `라마<end>바<begin>사`).
-            let field_begin_owns_gap = matches!(slots[slot_idx], Control::Field(_))
-                && control_positions.get(slot_ctrl_indices[slot_idx]) == Some(&idx);
+            // [#4902] 한 자리에서 이 문단의 fieldBegin 과 고아 end 가 겹치면 원본이 적은 차례를
+            // 지킨다. 08368 문단은 `<0x0003 %clk><0x0004><0x0004>해 도 별 목 차`라 고아를 앞세우면
+            // 한글이 그 지점에서 구역 파싱을 포기하고 이후 본문을 버린다(19쪽 → 2쪽). 거꾸로 앞
+            // 문단의 책갈피가 닫힌 바로 뒤에서 메모가 열리면 `<0x0004><0x0003>`이고, begin 을
+            // 앞세우면 다시 열 때 두 필드의 끝이 뒤바뀐다. 차례는 고아 end 의 `control_count`가 가린다.
             if let Some(oi) = para
                 .orphan_field_ends
                 .iter()
@@ -2895,7 +2885,6 @@ where
                         && !orphan_emitted[i]
                         && !ofe.pending_control_end(para, next_control(slot_idx))
                 })
-                .filter(|_| !field_begin_owns_gap)
             {
                 flush_text_fragment_with_storage(
                     &mut splitter.content,
@@ -3080,14 +3069,13 @@ where
         // `<hp:ctrl><hp:autoNum/></hp:ctrl>` 뒤에 실제 텍스트만 이어진다).
         // placeholder 판별: 일반 공백과 구분하기 위해 직후 offset 의 +8 jump 를 본다
         // (마지막 문자면 jump 가 char_offsets 에 없으므로 placeholder 로 간주).
+        // 뒤에 필드 끝 같은 슬롯이 있는 일반 공백은 1 + 8k 만큼 떨어지므로 8의 배수일 때만이다.
         let is_autonum_placeholder = c == ' '
             && serialized(&splitter) == expected_utf16_pos.saturating_add(title_gap_units)
             && para
                 .char_offsets
                 .get(idx + 1)
-                .copied()
-                .unwrap_or_else(|| char_pos.saturating_add(8))
-                >= char_pos.saturating_add(8);
+                .is_none_or(|&next| next > char_pos && (next - char_pos).is_multiple_of(8));
         if slot_idx < slots.len()
             && matches!(slots[slot_idx], Control::AutoNumber(_))
             && is_autonum_placeholder
@@ -8418,7 +8406,8 @@ mod tests {
         // ① 여는 짝이 **있는** 고아 — 종전 계약대로 방출하되 begin 이 먼저다.
         para.orphan_field_ends = vec![OrphanFieldEnd {
             char_idx: 0,
-            control_count: 0,
+            // 고아 end 는 이 문단의 begin 뒤에 있다.
+            control_count: 1,
             begin_id_ref: 1_867_945_539,
             field_id: 0,
             begin_ctrl_id: crate::parser::tags::FIELD_CLICKHERE,

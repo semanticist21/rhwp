@@ -3553,21 +3553,30 @@ impl DocumentCore {
                     continue;
                 }
                 *counter = counter.saturating_add(1);
-                if *number == *counter {
-                    continue;
-                }
-                *number = *counter;
-                for note_para in note_paragraphs {
-                    for note_ctrl in &mut note_para.controls {
-                        if let Control::AutoNumber(auto_num) = note_ctrl {
-                            if auto_num.number_type == kind {
-                                auto_num.number = *counter;
-                                auto_num.assigned_number = *counter;
-                            }
-                        }
+                changed |= Self::set_note_number(number, note_paragraphs, kind, *counter);
+            }
+        }
+        changed
+    }
+    /// 주석 하나의 번호와 그 안 자동 번호만 `value`로 바꾼다. 번호 모양·장식 문자는 두며, 바뀌면 true.
+    /// HWPX는 자동 번호에 저장된 값을 그대로 읽으므로, 주석 번호가 맞아도 자동 번호는 다를 수 있다.
+    pub(super) fn set_note_number(
+        number: &mut u16,
+        note_paragraphs: &mut [Paragraph],
+        kind: crate::model::control::AutoNumberType,
+        value: u16,
+    ) -> bool {
+        let mut changed = *number != value;
+        *number = value;
+        for note_para in note_paragraphs {
+            for note_ctrl in &mut note_para.controls {
+                if let Control::AutoNumber(auto_num) = note_ctrl {
+                    if auto_num.number_type == kind {
+                        changed |= (auto_num.number, auto_num.assigned_number) != (value, value);
+                        auto_num.number = value;
+                        auto_num.assigned_number = value;
                     }
                 }
-                changed = true;
             }
         }
         changed

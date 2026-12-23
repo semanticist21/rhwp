@@ -3026,6 +3026,50 @@ mod tests {
             .collect()
     }
 
+    /// 주석 안 자동 번호는 몇 개든 그 주석의 번호고, 번호 없는 뒤 주석은 이어서 센다.
+    #[test]
+    fn auto_numbers_in_a_footnote_take_its_number() {
+        use crate::model::control::{AutoNumber, AutoNumberType, Control};
+        use crate::model::footnote::Footnote;
+        use crate::model::paragraph::Paragraph;
+
+        let note = |number, slots| {
+            let slot = Control::AutoNumber(AutoNumber {
+                number_type: AutoNumberType::Footnote,
+                ..Default::default()
+            });
+            let mut paragraph = Paragraph::default();
+            paragraph.controls = vec![slot; slots];
+            Control::Footnote(Box::new(Footnote {
+                number,
+                paragraphs: vec![paragraph],
+                ..Default::default()
+            }))
+        };
+        let mut document = document_with_number_controls(vec![note(3, 2), note(0, 1)]);
+
+        assign_auto_numbers(&mut document);
+
+        let inner: Vec<Vec<_>> = document.sections[0].paragraphs[0]
+            .controls
+            .iter()
+            .map(|control| {
+                let Control::Footnote(note) = control else {
+                    unreachable!()
+                };
+                note.paragraphs[0]
+                    .controls
+                    .iter()
+                    .map(|control| match control {
+                        Control::AutoNumber(auto) => (auto.number, auto.assigned_number),
+                        _ => unreachable!(),
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(inner, [vec![(3, 3), (3, 3)], vec![(4, 4)]]);
+    }
+
     #[test]
     fn total_page_auto_number_does_not_advance_page_counter() {
         use crate::model::control::{AutoNumber, AutoNumberType, Control};

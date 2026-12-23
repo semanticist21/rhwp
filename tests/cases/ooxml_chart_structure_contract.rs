@@ -875,7 +875,7 @@ fn overlapping_structure_edits_are_refused() {
     );
 }
 
-/// 이름·라벨·새 점의 XML 특수문자는 이스케이프하지 않고 거부한다.
+/// 이름·라벨·새 점의 제어 문자는 거부한다.
 #[test]
 fn unsafe_texts_are_refused_for_names_labels_and_new_points() {
     assert_eq!(
@@ -883,13 +883,13 @@ fn unsafe_texts_are_refused_for_names_labels_and_new_points() {
             TWO_SERIES_BAR,
             &[ChartEdit::SeriesName {
                 series: 0,
-                text: "R&D".to_string()
+                text: "R\u{1}D".to_string()
             }]
         ),
         Err(PatchError::UnsafeName { series: 0 })
     );
     assert_eq!(
-        apply(TWO_SERIES_BAR, &[label(0, 0, "a<b")]),
+        apply(TWO_SERIES_BAR, &[label(0, 0, "a\u{1}b")]),
         Err(PatchError::UnsafeText {
             series: 0,
             point: 0
@@ -901,7 +901,7 @@ fn unsafe_texts_are_refused_for_names_labels_and_new_points() {
             &[ChartEdit::AppendPoints {
                 series: 0,
                 target: EditTarget::Value,
-                texts: strs(&["1", "x>y"])
+                texts: strs(&["1", "x\u{1}y"])
             }]
         ),
         Err(PatchError::UnsafeText {

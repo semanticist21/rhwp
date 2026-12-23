@@ -640,7 +640,7 @@ pub const TAB_EXT_PLACEHOLDER: [u16; 7] = [0, 0, 0, 0, 0, 0, 0x0009];
 /// 상호 참조의 글은 한/글이 문서를 열 때와 상호 참조를 업데이트할 때 다시 쓴다.
 /// 한/글은 날짜·파일 경로 코드의 글을 문서를 열 때와 다른 이름으로 저장할 때, 문서 요약
 /// 코드(상용구)의 글을 저장할 때와 문서 요약을 고칠 때 다시 쓴다. 코드 경계에서 친 글이
-/// 코드 안에 들어가면 그때 사라진다.
+/// 코드 안에 들어가면 그때 사라진다. 개인 정보 보호를 풀 때도 필드의 글을 원래 글로 다시 쓴다.
 fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
     // 블록 책갈피도 한컴 12.30처럼 시작·끝 경계에서 친 글을 범위 밖에 둔다.
     matches!(control, Some(Control::Field(field))
@@ -653,6 +653,7 @@ fn keeps_boundary_text_outside(control: Option<&Control>) -> bool {
             | FieldType::MailMerge
             | FieldType::CrossRef
             | FieldType::Bookmark
+            | FieldType::PrivateInfoSecurity
     ))
 }
 
@@ -1178,6 +1179,8 @@ impl Paragraph {
                     .any(|at| matches!(at.item, crate::model::track_change::TrackedItem::Break(_)))
         });
         self.invalidate_layout_inputs();
+        // 바뀐 머리의 번호 폭은 다음 줄 계산이 새로 정한다.
+        self.numbering_marker = NumberingMarker::Unresolved;
         if let Some(tracking) = &mut self.tracking {
             tracking.keep_hwpx_join_lines = keep;
         }
@@ -2251,6 +2254,34 @@ impl Paragraph {
         self.insert_text_at_slot(char_offset, new_text, false, 0, Some(control))
     }
 
+    /// 글자 `at`에서 시작하는 첫 개인 정보 보호 필드의 컨트롤 번호. 보호 필드는 보호한 글만 감싸므로 그
+    /// 자리에 넣는 글과 컨트롤은 모두 이 컨트롤 앞에 둔다. 안에 들면 보호를 풀 때 원래 글에 덮인다.
+    pub(crate) fn protection_starting_at(&self, at: usize) -> Option<usize> {
+        self.field_ranges
+            .iter()
+            .filter(|r| r.start_char_idx == at && self.is_protection(r))
+            .map(|r| r.control_idx)
+            .min()
+    }
+
+    /// 글을 감싼 개인 정보 보호 필드인가.
+    fn is_protection(&self, range: &FieldRange) -> bool {
+        range.start_char_idx < range.end_char_idx
+            && matches!(self.controls.get(range.control_idx),
+                Some(Control::Field(field)) if field.field_type == FieldType::PrivateInfoSecurity)
+    }
+
+    /// 바꿀 글 `start..end`가 한 보호 필드의 글 일부인가. 바꾼 글은 그 필드 안에 남는다.
+    pub(crate) fn replaces_part_of_protection(&self, start: usize, end: usize) -> bool {
+        start < end
+            && self.field_ranges.iter().any(|r| {
+                self.is_protection(r)
+                    && r.start_char_idx <= start
+                    && end <= r.end_char_idx
+                    && (start, end) != (r.start_char_idx, r.end_char_idx)
+            })
+    }
+
     /// 같은 글자 위치의 개체 앞뒤를 구별해야 하는 메모·블록 책갈피 경계인가.
     fn has_inline_field_boundary(&self, at: usize) -> bool {
         self.field_ranges.iter().any(|r| {
@@ -2263,6 +2294,23 @@ impl Paragraph {
                 matches!(c, Control::Field(f) if f.is_memo() || f.field_type == FieldType::Bookmark)
                     && !self.field_ranges.iter().any(|r| r.control_idx == ci)
             })
+    }
+
+    /// 글자 `at`에서 끝나는 필드 가운데 그 자리에 친 글을 품는 것이 있고, 그 자리에 글자처럼 놓인 개체는
+    /// 없는가. 누름틀·계산식은 호출부가 경계를 정한다.
+    fn grows_at_end(&self, at: usize) -> bool {
+        self.field_ranges.iter().any(|r| {
+            let control = self.controls.get(r.control_idx);
+            r.start_char_idx < r.end_char_idx
+                && r.end_char_idx == at
+                && !keeps_boundary_text_outside(control)
+                && !matches!(control, Some(Control::Field(field))
+                    if matches!(field.field_type, FieldType::ClickHere | FieldType::Formula))
+        }) && !self
+            .controls
+            .iter()
+            .zip(self.control_edit_positions())
+            .any(|(control, position)| position == at && control.is_logical_inline())
     }
 
     fn insert_text_at_slot(
@@ -2296,6 +2344,28 @@ impl Paragraph {
                 self.replace_text_at_control_boundary(at, 0, new_text, None, after, next, false);
                 return at;
             }
+        }
+        // 문단 가운데에서 끝나며 새 글을 품는 필드(메모 등)는 끝 표지도 새 글 뒤로 옮긴다. 아래 원시 입력은
+        // 다음 글자 바로 앞, 곧 끝 표지 뒤에 넣어 범위와 표지가 어긋나고 그 문단에 필드를 더 넣지 못한다.
+        if !new_text.is_empty()
+            && objects_before == 0
+            && before_control.is_none()
+            && at < self.char_offsets.len()
+            && self.grows_at_end(at)
+        {
+            // 같은 자리에서 닫는 필드는 안쪽부터 닫아야 안쪽 링크는 두고 바깥 메모만 늘어난다.
+            self.field_ranges
+                .sort_by_key(|r| (r.end_char_idx, std::cmp::Reverse(r.control_idx)));
+            self.replace_text_at_control_boundary(
+                at,
+                0,
+                new_text,
+                None,
+                after_inline_control,
+                None,
+                false,
+            );
+            return at;
         }
         self.insert_text_at_raw_slot(
             char_offset,
@@ -2397,6 +2467,19 @@ impl Paragraph {
                     .any(|(_, (ctrl, _))| ctrl.is_floating_object()));
         let before_object =
             inline_object.filter(|_| !after_inline_control && char_offset <= text_len);
+        // 이 자리에서 시작하는 개인 정보 보호 필드보다 뒤에 놓일 글은 그 필드 바로 앞에 넣는다.
+        let before_protection = self
+            .protection_starting_at(effective_char_offset)
+            .filter(|&protection| before_object.is_none_or(|(_, object)| protection < object))
+            .and_then(|protection| {
+                same_position
+                    .clone()
+                    .enumerate()
+                    .find(|(_, (index, _))| *index == protection)
+                    .map(|(preceding, _)| (preceding, protection))
+            });
+        let before_object = before_protection.or(before_object);
+        let before_control = before_protection.map(|(_, index)| index).or(before_control);
         let inserts_before_inline_control = before_object.is_some();
 
         // 바이트 삽입 위치 계산
@@ -2438,11 +2521,13 @@ impl Paragraph {
                     let ends_here_outside = range.start_char_idx < range.end_char_idx
                         && range.end_char_idx == effective_char_offset
                         && keeps_boundary_text_outside(control);
+                    // 빈 메모(캐럿 자리 메모)도 친 글을 품지 않는다.
                     let empty_link_before_object = range.start_char_idx == effective_char_offset
                         && range.end_char_idx == effective_char_offset
                         && range.control_idx < object_index
                         && matches!(control,
-                            Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink);
+                            Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink
+                                || field.is_memo());
                     ends_here_outside || empty_link_before_object
                 })
                 .count();
@@ -2536,6 +2621,7 @@ impl Paragraph {
                 .count() as u32;
             (self.controls.len() as u32 + empty_link_ends) * 8
         };
+        let requested = char_offset;
         let char_offset = effective_char_offset;
         // 링크 경계에 삽입하는 글자는 링크 밖에 둔다. 시작 경계에서는 링크의
         // 서식 run을 뒤로 밀고, 끝 경계에서는 복원된 일반 서식 run을 유지한다.
@@ -2590,11 +2676,13 @@ impl Paragraph {
         // 글을 모두 지운 블록 책갈피(아래 5-1에서 친 글을 품는 빈 범위)는 원시 스트림에서도 끝 슬롯 앞에
         // 넣는다. 끝 슬롯 뒤에 넣으면 범위와 원시 슬롯이 어긋나 같은 갭의 뒤 컨트롤(다른 블록 시작 따위)
         // 자리를 잘못 센다. 누름틀 같은 다른 필드는 기존 원시 입력점의 서식을 잇도록 그대로 둔다.
+        // 보호 필드 앞에 넣는 글은 이미 그 앞 책갈피의 시작·끝 슬롯 사이에 있다.
         let absorbing_ends = self
             .field_ranges
             .iter()
             .filter(|range| {
-                range.start_char_idx == char_offset
+                before_protection.is_none()
+                    && range.start_char_idx == char_offset
                     && range.end_char_idx == char_offset
                     && matches!(self.controls.get(range.control_idx),
                         Some(Control::Field(field)) if field.field_type == FieldType::Bookmark)
@@ -2637,6 +2725,64 @@ impl Paragraph {
             } else {
                 utf16_insert_pos
             };
+
+        // 글 없는 문단이나 빈 메모·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
+        // 슬롯을 다 세지 않는다. 그대로 두면 앞 문단에서 연 차례·메모가 닫히는 빈 줄에 친 글이 끝 표지 앞에
+        // 놓여 범위와 어긋나고, 그 문단에 필드를 더 넣지 못한다. 글을 넣은 뒤 범위에 맞춰 슬롯을 다시 놓는다.
+        let uncounted_slots = effective_char_offset == text_len
+            && (text_len == 0
+                && !(self.field_ranges.is_empty() && self.orphan_field_ends.is_empty())
+                || self.title_marks.iter().any(|m| m.char_idx == text_len)
+                || self.field_ranges.iter().any(|r| {
+                    r.start_char_idx == text_len
+                        && r.end_char_idx == text_len
+                        && is_memo_control(self.controls.get(r.control_idx))
+                }));
+        let settled = uncounted_slots.then(|| {
+            // 이 자리에 남는 빈 필드보다 앞선 컨트롤은 그 필드와 함께 글 앞에 남는다. 뒤 문단까지 가는 책갈피·메모가
+            // 여기서 열리면 친 글은 그 앞에 놓이고, 그 뒤 컨트롤도 글 뒤에 온다.
+            let kept_field = (self.field_ranges.iter())
+                .filter(|r| r.start_char_idx == text_len)
+                .map(|r| r.control_idx)
+                .filter(|&ci| before_object.is_none_or(|(_, object)| ci < object))
+                .max();
+            let opening = (0..self.controls.len()).find(|&ci| {
+                control_positions
+                    .get(ci)
+                    .is_some_and(|&pos| pos >= text_len)
+                    && self.spans_outside_caret(ci)
+                    && !self.field_ranges.iter().any(|r| r.control_idx == ci)
+            });
+            let mut trailing = 0;
+            let place = |(ci, &pos): (usize, &usize)| {
+                if Some(ci) == trailing_number {
+                    return text_len - 1;
+                }
+                if pos < text_len {
+                    return pos;
+                }
+                trailing += 1;
+                let before_caret = match before_object {
+                    Some((_, object)) => ci < object,
+                    None => {
+                        text_len == 0 || after_inline_control || trailing <= requested - text_len
+                    }
+                };
+                let before_text = kept_field.is_some_and(|kept| ci < kept)
+                    || (before_caret && opening.is_none_or(|opening| ci < opening));
+                text_len
+                    + if before_text {
+                        0
+                    } else {
+                        new_text.chars().count()
+                    }
+            };
+            control_positions
+                .iter()
+                .enumerate()
+                .map(place)
+                .collect::<Vec<_>>()
+        });
 
         // 새 텍스트의 UTF-16 총 길이
         let new_chars: Vec<char> = new_text.chars().collect();
@@ -2684,6 +2830,10 @@ impl Paragraph {
             && self.char_offsets.first() == Some(&utf16_insert_pos)
             && !at_hyperlink_start
             && !inserts_before_inline_control;
+        // 문단 첫 자리의 보호 필드 앞에 친 글도 첫 글자의 모양을 잇는다.
+        let first_shape = (char_offset == 0 && before_protection.is_some() && !at_hyperlink_start)
+            .then(|| self.char_shape_id_at(0))
+            .flatten();
 
         // 1. 텍스트 삽입
         self.text.insert_str(byte_offset, new_text);
@@ -2798,16 +2948,36 @@ impl Paragraph {
             }
         }
 
-        // 5-2. 다른 문단의 필드를 닫는 고아 끝도 뒤 글자와 함께 민다. 같은 자리의 끝은
+        // 5-2. 다른 문단의 필드를 닫는 고아 끝과 제목 차례 표시도 뒤 글자와 함께 민다. 같은 자리의 끝은
         //      그대로 둔다 — 글은 끝 슬롯 뒤(범위 밖)에 들어간다.
         for end in &mut self.orphan_field_ends {
             if end.char_idx > char_offset {
                 end.char_idx += inserted_len;
             }
         }
+        for mark in &mut self.title_marks {
+            if mark.char_idx > char_offset {
+                mark.char_idx += inserted_len;
+            }
+        }
 
         // 6. char_count 갱신
         self.char_count += utf16_delta;
+        if let Some(positions) = settled {
+            self.rebuild_char_offsets(&positions);
+        }
+
+        if let Some(char_shape_id) = first_shape {
+            self.restore_char_shape_runs(
+                0,
+                inserted_len,
+                &[CharShapeRun {
+                    start_offset: 0,
+                    end_offset: inserted_len,
+                    char_shape_id,
+                }],
+            );
+        }
 
         effective_char_offset
     }
@@ -3054,12 +3224,17 @@ impl Paragraph {
         // IME 조합 중 delete→insert 사이클에서 필드가 일시적으로 비워질 수 있음.
         self.field_ranges
             .retain(|fr| fr.start_char_idx <= fr.end_char_idx);
-        // 다른 문단의 필드를 닫는 고아 끝도 같은 규칙으로 당긴다.
-        for end in &mut self.orphan_field_ends {
-            if end.char_idx >= del_end {
-                end.char_idx -= actual_count;
-            } else if end.char_idx > char_offset {
-                end.char_idx = char_offset;
+        // 다른 문단의 필드를 닫는 고아 끝과 제목 차례 표시도 같은 규칙으로 당긴다.
+        for at in (self
+            .orphan_field_ends
+            .iter_mut()
+            .map(|end| &mut end.char_idx))
+        .chain(self.title_marks.iter_mut().map(|mark| &mut mark.char_idx))
+        {
+            if *at >= del_end {
+                *at -= actual_count;
+            } else if *at > char_offset {
+                *at = char_offset;
             }
         }
 
@@ -4223,7 +4398,10 @@ impl Paragraph {
             && offsets.get(at).is_some_and(|&start| {
                 offsets
                     .get(at + 1)
-                    .is_none_or(|&next| next >= start + CTRL_CHAR_CODE_UNITS)
+                    // 뒤에 필드 끝 같은 슬롯이 있는 일반 공백은 1 + 8k 만큼 떨어진다.
+                    .is_none_or(|&next| {
+                        next > start && (next - start).is_multiple_of(CTRL_CHAR_CODE_UNITS)
+                    })
             })
     }
 
@@ -4422,6 +4600,7 @@ impl Paragraph {
         let at = char_offset.min(len);
         let deleted = delete_count.min(len - at);
         let inserted = text.chars().count();
+        self.unwrap_private_info_within(at, at + deleted, active);
         let mut positions = self.control_edit_positions();
         let inline_boundary = deleted == 0 && self.has_inline_field_boundary(at);
         // 빈 문단의 합성 개체 번호는 원시 글자 위치로는 모두 0이다. 셀 테두리는 항상 맨 앞이다.
@@ -4546,6 +4725,8 @@ impl Paragraph {
                         | Control::Form(_)
                         | Control::Footnote(_)
                         | Control::Endnote(_)
+                        | Control::CharOverlap(_)
+                        | Control::Ruby(_)
                         | Control::AutoNumber(_)
                 ))
             };
@@ -4571,32 +4752,26 @@ impl Paragraph {
                 .min()
                 .map(|(_, ri)| ri);
             // (우선순위, BEGIN 차례, END 차례, 새 글자를 품을지). 다른 빈 누름틀은 고른 자리를 따른다.
+            // 보호 필드(3)는 그 안에서 여는 빈 누름틀·메모·개체보다 먼저 새 글자를 밖에 둔다.
             let wants: Vec<_> = (ranges.iter().enumerate())
                 .filter_map(|(ri, r)| {
                     let begin = (r.start_char_idx == at)
                         .then(|| order(Slot::Control(r.control_idx)))
                         .flatten();
                     let end = order(Slot::End(ri));
-                    // 계산식·날짜·파일 경로·문서 요약·메일 머지·상호 참조 코드 경계의 입력은 필드 밖에 둔다.
-                    let outside = matches!(
-                        self.controls.get(r.control_idx),
-                        Some(Control::Field(field))
-                            if matches!(
-                                field.field_type,
-                                FieldType::ClickHere
-                                    | FieldType::Hyperlink
-                                    | FieldType::Formula
-                                    | FieldType::Date
-                                    | FieldType::Path
-                                    | FieldType::Summary
-                                    | FieldType::MailMerge
-                                    | FieldType::CrossRef
-                                    | FieldType::Bookmark
-                            )
-                    ) || r.pending_inline_end(self, 0);
+                    // 누름틀·계산식과 날짜·파일 경로 같은 코드 경계의 입력은 필드 밖에 둔다.
+                    let control = self.controls.get(r.control_idx);
+                    let outside = keeps_boundary_text_outside(control)
+                        || matches!(
+                            control,
+                            Some(Control::Field(field))
+                                if matches!(field.field_type, FieldType::ClickHere | FieldType::Formula)
+                        )
+                        || r.pending_inline_end(self, 0);
                     match () {
                         _ if begin.is_none() && end.is_none() => None,
                         _ if Some(r.control_idx) == active => Some((0, begin, end, true)),
+                        _ if self.is_protection(r) => Some((3, begin, end, false)),
                         _ if first_empty == Some(ri) => Some((1, begin, end, true)),
                         _ if empty_here(r) && !r.pending_inline_end(self, 0) => None,
                         _ => Some((2, begin, end, !outside)),
@@ -4617,15 +4792,16 @@ impl Paragraph {
             // 앞 개체를 넘어가거나 뒤 개체까지 지나치면 같은 글자 자리라도 다른 캐럿이다.
             let mut left_edge = lowest;
             let mut right_edge = gap.len();
+            let inline =
+                |s: &Slot| matches!(s, Slot::Control(ci) if self.controls[*ci].is_logical_inline());
+            left_edge = gap[..preferred]
+                .iter()
+                .rposition(inline)
+                .map_or(left_edge, |i| i + 1);
+            if let Some(i) = gap[preferred..].iter().position(inline) {
+                right_edge = preferred + i;
+            }
             if inline_boundary {
-                let inline = |s: &Slot| matches!(s, Slot::Control(ci) if self.controls[*ci].is_logical_inline());
-                left_edge = gap[..preferred]
-                    .iter()
-                    .rposition(inline)
-                    .map_or(lowest, |i| i + 1);
-                if let Some(i) = gap[preferred..].iter().position(inline) {
-                    right_edge = preferred + i;
-                }
                 // 다음 문단에서 닫히는 필드도 여는 표지 앞에 새 글자를 둔다.
                 if let Some(begin) = (left_edge..preferred).find(|&i| {
                     matches!(gap[i], Slot::Control(ci) if self.spans_outside_caret(ci)
@@ -4647,6 +4823,7 @@ impl Paragraph {
                 .min_by_key(|&m| {
                     (
                         misses(m, 0),
+                        misses(m, 3),
                         m < left_edge || m > right_edge,
                         misses(m, 1),
                         misses(m, 2),
@@ -4677,6 +4854,16 @@ impl Paragraph {
         };
 
         let replaced = self.replaced_text(at, deleted);
+        // 통째로 바뀌는 메모는 새 글을 품는다. 그 앞 개체도 새 글 앞에 두어 여는 차례를 지킨다.
+        let regrown = if inserted > 0 {
+            self.memos_within(at, at + deleted)
+        } else {
+            Vec::new()
+        };
+        let last_regrown = regrown.iter().copied().max().unwrap_or(0);
+        // 지우기와 넣기도 이 표지들을 옮기므로 편집 전 자리에서 센다.
+        let orphans: Vec<_> = self.orphan_field_ends.iter().map(|e| e.char_idx).collect();
+        let titles: Vec<_> = self.title_marks.iter().map(|m| m.char_idx).collect();
         if deleted > 0 {
             self.delete_text_at(at, deleted);
         }
@@ -4686,19 +4873,30 @@ impl Paragraph {
         self.keep_shared_marks(replaced, text);
         self.field_ranges = (ranges.iter().enumerate())
             .map(|(ri, r)| FieldRange {
-                start_char_idx: place(r.start_char_idx, Slot::Control(r.control_idx)),
+                start_char_idx: if regrown.contains(&r.control_idx) {
+                    at
+                } else {
+                    place(r.start_char_idx, Slot::Control(r.control_idx))
+                },
                 end_char_idx: place(r.end_char_idx, Slot::End(ri)),
                 ..r.clone()
             })
             .collect();
-        for (i, end) in self.orphan_field_ends.iter_mut().enumerate() {
-            end.char_idx = place(end.char_idx, Slot::Orphan(i));
+        for (i, (end, x)) in self.orphan_field_ends.iter_mut().zip(orphans).enumerate() {
+            end.char_idx = place(x, Slot::Orphan(i));
         }
-        for (i, mark) in self.title_marks.iter_mut().enumerate() {
-            mark.char_idx = place(mark.char_idx, Slot::Title(i));
+        for (i, (mark, x)) in self.title_marks.iter_mut().zip(titles).enumerate() {
+            mark.char_idx = place(x, Slot::Title(i));
         }
         let moved: Vec<usize> = (positions.iter().enumerate())
-            .map(|(ci, &p)| place(p, Slot::Control(ci)))
+            .map(|(ci, &p)| {
+                let to = place(p, Slot::Control(ci));
+                if ci < last_regrown && p > at {
+                    to.min(at)
+                } else {
+                    to
+                }
+            })
             .collect();
         self.rebuild_char_offsets(&moved);
         if let Some(char_shape_id) = field_tail_shape {
@@ -4770,6 +4968,36 @@ impl Paragraph {
                 .any(|(ctrl, at)| ctrl.is_floating_object() && start < at && at <= end)
     }
 
+    /// 글자 `start..end`를 지우거나 바꾸기 전에 그 안에 통째로 든 개인 정보 보호 필드를 걷는다. 남기면 원래 글
+    /// 없이 암호문만 남아 새로 친 글이 보호된 글로 다뤄지고 보호 해제가 그 글을 덮어쓴다. 걷은 컨트롤 번호를 준다.
+    /// `owner` 필드의 값을 바꾸는 중이면 그 번호가 밀리지 않게 안쪽(뒤 번호) 보호 필드만 걷는다.
+    pub(crate) fn unwrap_private_info_within(
+        &mut self,
+        start: usize,
+        end: usize,
+        owner: Option<usize>,
+    ) -> Vec<usize> {
+        let mut found: Vec<usize> = self
+            .field_ranges
+            .iter()
+            .filter(|r| {
+                r.start_char_idx < r.end_char_idx
+                    && start <= r.start_char_idx
+                    && r.end_char_idx <= end
+                    && owner.is_none_or(|owner| r.control_idx > owner)
+                    && matches!(
+                        self.controls.get(r.control_idx),
+                        Some(Control::Field(f)) if f.field_type == FieldType::PrivateInfoSecurity
+                    )
+            })
+            .map(|r| r.control_idx)
+            .collect();
+        // 뒤 컨트롤부터 걷어야 앞 컨트롤 번호가 그대로다.
+        found.sort_unstable_by(|a, b| b.cmp(a));
+        found.retain(|&ci| self.unwrap_field_control(ci));
+        found
+    }
+
     /// Memo fields whose whole non-empty anchor lies in `start..end`. When that
     /// span is replaced, [`Self::regrow_replaced_memos`] gives them the new text.
     pub(crate) fn memos_within(&self, start: usize, end: usize) -> Vec<usize> {
@@ -4785,18 +5013,59 @@ impl Paragraph {
             .collect()
     }
 
+    /// 글자 `start..end`를 지우고 다시 넣으면 통째로 바뀌는 메모가 같은 자리의 다른 표지와 차례가 어긋나는가.
+    /// 그러면 [`Self::replace_text_at_control_boundary`]로 슬롯을 지키며 바꾼다. 뒤에서 여는 링크, 같은 자리에서
+    /// 먼저 열어 바꾼 글 뒤까지 이어지는 필드와 앞 개체, 같은 자리에서 닫는 바깥 메모가 그렇다.
+    pub(crate) fn replaces_memo_at_shared_boundary(&self, start: usize, end: usize) -> bool {
+        let memos = self.memos_within(start, end);
+        if memos.is_empty() {
+            return false;
+        }
+        let positions = self.control_edit_positions();
+        let opens_first = |ci: usize| match &self.controls[ci] {
+            Control::SectionDef(_) | Control::ColumnDef(_) => false,
+            Control::Field(_) => match self.field_ranges.iter().find(|r| r.control_idx == ci) {
+                Some(r) => r.start_char_idx == start && r.end_char_idx > end,
+                None => positions.get(ci) == Some(&start) && self.spans_outside_caret(ci),
+            },
+            _ => positions.get(ci) == Some(&start),
+        };
+        self.field_ranges.iter().any(|r| {
+            let control = self.controls.get(r.control_idx);
+            let link = matches!(control, Some(Control::Field(field))
+                if field.field_type == FieldType::Hyperlink);
+            (link && r.start_char_idx == end && r.end_char_idx > end)
+                || (is_memo_control(control) && r.start_char_idx < start && r.end_char_idx == end)
+                || (memos.contains(&r.control_idx)
+                    && r.start_char_idx == start
+                    && (0..r.control_idx).any(opens_first))
+        })
+    }
+
+    /// 지금 슬롯에서 읽은 컨트롤 자리. 문단 끝 자동 번호는 자리표 글자 자리로 둔다.
+    pub(crate) fn slot_positions(&self) -> Vec<usize> {
+        let mut positions = self.control_edit_positions();
+        if let Some(ci) = self.trailing_auto_number(&positions) {
+            positions[ci] = self.char_offsets.len() - 1;
+        }
+        positions
+    }
+
     /// A replacement deletes a memo's whole anchor and then inserts the new
     /// text where it collapsed. Typing at a zero-length memo does not grow it,
     /// so the replaced memos take the inserted text here.
     pub(crate) fn regrow_replaced_memos(&mut self, memos: &[usize], at: usize, inserted: usize) {
-        if inserted == 0 {
+        if inserted == 0 || memos.is_empty() {
             return;
         }
+        let positions = self.slot_positions();
         for fr in &mut self.field_ranges {
             if memos.contains(&fr.control_idx) && fr.start_char_idx == at && fr.end_char_idx == at {
                 fr.end_char_idx += inserted;
             }
         }
+        // 끝 표지는 아직 새 글 앞에 있다. 범위에 맞춰 새 글 뒤로 옮긴다.
+        self.rebuild_char_offsets(&positions);
     }
 
     /// [#7866] 글자 `char_offset..+delete_count` 를 `text` 로 바꾸되, 새 글자가 지운 글자의
@@ -4817,33 +5086,30 @@ impl Paragraph {
         let len = self.text.chars().count();
         let at = char_offset.min(len);
         let old_end = at.saturating_add(delete_count).min(len);
+        self.unwrap_private_info_within(at, old_end, None);
         let old_ids: Vec<u32> = (at..old_end)
             .map(|offset| self.char_shape_id_at(offset).unwrap_or(0))
             .collect();
-        let replaced_memos = self.memos_within(at, old_end);
         // 누름틀 문단은 지운 글자 앞 슬롯을 새 글 앞에, 사이·뒤 슬롯을 새 글 뒤에 두고, 새 글은
         // 첫 지운 글자의 누름틀 소속을 잇는다. 지우고 넣으면 경계의 개체·빈 누름틀이 새 글 뒤로 밀린다.
         let (deleted, inserted_at) = if old_end > at
-            && (self.has_clickhere_field_range() || self.anchors_floating_object(at, old_end))
+            && (self.has_clickhere_field_range()
+                || self.anchors_floating_object(at, old_end)
+                || self.replaces_part_of_protection(at, old_end)
+                || self.replaces_memo_at_shared_boundary(at, old_end))
         {
             let deleted = self.replace_text_keeping_slots(at, delete_count, text, None, false);
-            // 통째로 바뀐 메모는 새 글을 다시 품도록 바꾼 자리로 모은다(아래 regrow).
-            for fr in &mut self.field_ranges {
-                if replaced_memos.contains(&fr.control_idx) {
-                    fr.start_char_idx = at;
-                    fr.end_char_idx = at;
-                }
-            }
             (deleted, at)
         } else {
             let replaced = self.replaced_text(at, old_end - at);
+            let replaced_memos = self.memos_within(at, old_end);
             let deleted = self.delete_text_at(at, delete_count);
             let inserted_at = self.insert_text_at(at, text);
             self.keep_shared_marks(replaced, text);
+            self.regrow_replaced_memos(&replaced_memos, inserted_at, text.chars().count());
             (deleted, inserted_at)
         };
         let new_len = text.chars().count();
-        self.regrow_replaced_memos(&replaced_memos, inserted_at, new_len);
         let Some(&last_id) = old_ids.last() else {
             return deleted;
         };

@@ -361,8 +361,7 @@ fn patcher_rejects_bad_addresses_duplicates_and_unsafe_text() {
     let cases: Vec<(ValueEdit, &str)> = vec![
         (value(99, 0, "1"), "없는 계열"),
         (value(0, 99, "1"), "없는 점"),
-        (value(0, 0, "1 < 2"), "XML 특수문자"),
-        (value(0, 0, "a&b"), "XML 특수문자"),
+        (value(0, 0, "a\u{1}b"), "제어 문자"),
     ];
     for (edit, why) in cases {
         assert!(
@@ -3329,7 +3328,7 @@ fn structure_matrix_rules_are_enforced() {
         (
             "unsafeText",
             Box::new(|e| {
-                e["labels"][0] = serde_json::json!("R&D");
+                e["labels"][0] = serde_json::json!("R\u{1}D");
             }),
         ),
         (
