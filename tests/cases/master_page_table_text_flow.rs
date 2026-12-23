@@ -267,6 +267,21 @@ fn master_paragraph_anchored_tables_hang_from_their_paragraph_like_hancom() {
     }
 }
 
+/// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
+#[test]
+fn an_empty_paragraph_with_only_an_overlay_or_square_table_takes_one_line_like_hancom() {
+    for (wrap, offset, width) in [("BEHIND_TEXT", 1600, 41954), ("SQUARE", 20000, 8000)] {
+        let host = table("PAGE", "PAGE", offset, 6000, width).replace("TOP_AND_BOTTOM", wrap);
+        each_form(&master_doc(&[text(120), host, text(60)]), |format, core| {
+            assert_lines(
+                &format!("{wrap} ({format})"),
+                core,
+                &[&[0, 1600, 3200], &[4800], &[6400, 8000]],
+            );
+        });
+    }
+}
+
 #[test]
 fn master_paragraph_spacing_is_absorbed_by_the_table_band_like_hancom() {
     let mut doc = master_doc(&[text(120), text(120), page_table(5000, 6000), text(60)]);
