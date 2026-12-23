@@ -7650,18 +7650,39 @@ impl LayoutEngine {
                     } else {
                         mp_y_offset
                     };
-                    // 문단 기준 표는 띠를 피한 첫 줄의 문단 위끝에 매단다.
-                    let para_top = match para.line_segs.first() {
+                    // `top`에서 시작한 문단의 첫 줄이 띠를 피해 앉는 자리에서 거꾸로 잰 문단 위끝.
+                    let seated_top = |top: f64, bands: &[BoundingBox]| match para.line_segs.first()
+                    {
                         Some(line) if !bands.is_empty() => {
                             master_table_bands::clear(
-                                &bands,
+                                bands,
                                 columns.get(column).unwrap_or(&text_area),
-                                para_top + spacing_before,
+                                top + spacing_before,
                                 hwpunit_to_px(line.line_height, self.dpi),
                                 self.dpi,
                             ) - spacing_before
                         }
-                        _ => para_top,
+                        _ => top,
+                    };
+                    // 문단 기준 표는 띠를 피한 첫 줄의 문단 위끝에 매단다.
+                    let para_top = seated_top(para_top, &bands);
+                    // 문단 기준 도형·그림도 문단 위끝에서 잰다. 글 앞·글 뒤 개체만 제 문단의 자리차지 개체가 민 첫 줄에서
+                    // 잰다. 한/글 12.30 인쇄(2026-12-24): 문단 위끝 4800에 높이 4000인 문단 기준 표와 오프셋 3000인
+                    // 사각형이 함께 들면 글 앞·글 뒤는 12366(민 줄 9366), 나머지 감싸기는 7800에 놓인다. 400자
+                    // 원고지(2) 서식은 칸 표 아래로 밀린 문단(71384)에 -74490으로 건 둥근 테두리를 칸 표
+                    // 둘레(5400)에 그린다.
+                    let object_top = |control: &Control, bands: &[BoundingBox]| {
+                        let overlay = Self::control_common_attr(control).is_some_and(|common| {
+                            matches!(
+                                common.text_wrap,
+                                TextWrap::InFrontOfText | TextWrap::BehindText
+                            )
+                        });
+                        if overlay {
+                            seated_top(para_top + hwpunit_to_px(reserved_hu, self.dpi), bands)
+                        } else {
+                            para_top
+                        }
                     };
                     let earlier_bands = bands.len();
                     earlier_tables.extend(
@@ -7670,7 +7691,13 @@ impl LayoutEngine {
                             .filter_map(|(_, (_, band))| *band),
                     );
                     if has_controls {
-                        for (ci, ctrl) in para.controls.iter().enumerate() {
+                        // 글 앞·글 뒤 개체는 제 문단의 표가 민 첫 줄에서 재므로 표를 먼저 놓는다. 겹침 차례는 층이 정한다.
+                        let (tables, others): (Vec<_>, Vec<_>) = para
+                            .controls
+                            .iter()
+                            .enumerate()
+                            .partition(|(_, control)| matches!(control, Control::Table(_)));
+                        for (ci, ctrl) in tables.into_iter().chain(others) {
                             // 글자처럼 놓인 개체는 문단의 실제 글자 자리에서 한 번만 그린다.
                             if mixed && ctrl.is_treat_as_char_object() {
                                 continue;
@@ -7702,12 +7729,7 @@ impl LayoutEngine {
                                     // 교정한다. `Paper`/`Page` 기준은 compute_object_position 에서
                                     // paper_area/body_area 를 직접 쓰므로 이 값에 영향받지 않는다.
                                     //
-                                    // 문단 기준 세로 위치는 감싸기와 상관없이 그 문단 위끝에서 잰다. 한/글
-                                    // 12.30 인쇄(2026-12-24): 위 여백 8504의 바탕쪽 첫 문단에 글 앞 사각형을
-                                    // 문단 기준 3000으로 두면 용지 위에서 11504에 그리고, 400자 원고지(2)
-                                    // 서식은 칸 표 아래로 밀린 문단(71384)에 -74490으로 건 둥근 테두리를
-                                    // 칸 표 둘레(5400)에 그린다.
-                                    let para_y = para_top;
+                                    // 문단 기준 세로 위치는 `object_top`에서 잰다.
                                     let master_col_area = LayoutRect {
                                         x: body_area.x,
                                         y: paper_area.y,
@@ -7725,7 +7747,7 @@ impl LayoutEngine {
                                         &master_col_area,
                                         body_area,
                                         &paper_area,
-                                        para_y,
+                                        object_top(ctrl, &bands),
                                         Alignment::Left,
                                         bin_data_content,
                                         &std::collections::HashMap::new(),
@@ -7748,7 +7770,7 @@ impl LayoutEngine {
                                         &physical_paper_area,
                                         body_area,
                                         &paper_area,
-                                        mp_y_offset,
+                                        object_top(ctrl, &bands),
                                         Alignment::Left,
                                     );
                                     let pic_area = super::layout::LayoutRect {
@@ -7888,6 +7910,25 @@ impl LayoutEngine {
                         };
                         mp_y_offset =
                             mp_y_offset.max(para_top + hwpunit_to_px(reserved_hu, self.dpi));
+                        // 본문 줄 조판은 어울림 그림·도형만 든 문단의 빈 줄 높이를 건너뛴다. 바탕쪽에서는 한컴처럼 그 줄도
+                        // 자리를 차지하므로 줄이 앉은 `top`에서 끝을 다시 잰다.
+                        let square_host = para.text.is_empty()
+                            && para.controls.iter().any(|control| {
+                                control.is_floating_object()
+                                    && Self::control_common_attr(control)
+                                        .is_some_and(|common| common.text_wrap == TextWrap::Square)
+                            });
+                        let spacing_after = styles
+                            .para_styles
+                            .get(para.para_shape_id as usize)
+                            .map_or(0.0, |s| s.spacing_after);
+                        let empty_line_end = |top: f64| match para.line_segs.first() {
+                            Some(line) if square_host => {
+                                let line = line.line_height + line.line_spacing;
+                                top + spacing_before + hwpunit_to_px(line, self.dpi) + spacing_after
+                            }
+                            _ => top,
+                        };
                         let inline_data = mixed.then_some(bin_data_content);
                         let compose = |para: &crate::model::paragraph::Paragraph| {
                             let mut comp = crate::renderer::composer::compose_paragraph_in_context(
@@ -8018,6 +8059,7 @@ impl LayoutEngine {
                                         None,
                                         None,
                                     );
+                                    mp_y_offset = mp_y_offset.max(empty_line_end(seat));
                                     zone_bottom = zone_bottom.max(mp_y_offset);
                                     start = end;
                                 }
@@ -8084,6 +8126,7 @@ impl LayoutEngine {
                                     None,
                                     false,
                                 );
+                                mp_y_offset = mp_y_offset.max(empty_line_end(top));
                                 start = end;
                             }
                             zone_bottom = zone_bottom.max(mp_y_offset);
