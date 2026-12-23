@@ -2,7 +2,7 @@
 //! 기준: 한컴오피스 한글 12.30(Mac)이 같은 HWPX를 열어 낸 PDF의 줄 자리와 저장한 줄 좌표(2026-12-22). 기대값은
 //! 바탕쪽 글 영역 위끝에서 잰 줄 위끝(HWPUNIT)이고, 캐럿 자리로 재므로 편집 화면의 캐럿도 함께 확인한다.
 //! - 줄 높이가 표의 바깥 여백 상자와 겹치는 첫 줄부터 표 아래로 내려간다. 맞닿은 줄과 줄간격은 겹친 것이 아니다.
-//! - 표만 든 문단도 제 빈 줄을 차지한다. 문단 기준 표는 그 문단의 위끝에 매달리고, 혼자면 제 빈 줄은 밀지 않는다.
+//! - 띄운 표·도형·그림만 든 문단도 제 빈 줄을 차지한다. 문단 기준 표는 그 문단의 위끝에 매달리고, 혼자면 제 빈 줄은 밀지 않는다.
 //! - 문단 위 간격은 표가 민 거리에 묻힌다.
 //! - 문단 기준 도형·그림은 문단 위끝에서 재고, 글 앞·글 뒤만 제 문단의 표가 민 첫 줄에서 잰다.
 //!
@@ -708,6 +708,108 @@ fn master_shapes_beside_a_paragraph_table_hang_like_hancom() {
         assert_lines(&format!("두 단 ({format})"), core, &lines);
         assert_objects(&format!("두 단 ({format})"), core, &[13972]);
     });
+}
+
+/// 띄운 도형·그림만 든 빈 문단. 기대값은 한컴 12.30(Mac) PDF에서 읽은 자리다(2026-12-24).
+/// - 감싸기와 세로 기준에 상관없이 한 줄을 차지하고, 자리차지는 표처럼 줄 단위로 글을 민다.
+/// - 띄운 개체가 둘 이상이면 제 빈 줄도 자리차지 개체를 피한다.
+#[test]
+fn an_empty_paragraph_with_only_shapes_takes_one_line_like_hancom() {
+    let front = |offset: i32| rect("IN_FRONT_OF_TEXT", offset);
+    let block = |offset: i32| rect("TOP_AND_BOTTOM", offset);
+    let mut cases: Vec<(String, Vec<String>, Vec<&[i32]>, Vec<i32>)> = vec![
+        (
+            "자리차지 3000".into(),
+            vec![block(3000)],
+            vec![&[4800], &[6400, 9804]],
+            vec![7804],
+        ),
+        (
+            "자리차지 0".into(),
+            vec![block(0)],
+            vec![&[4800], &[6804, 8400]],
+            vec![4804],
+        ),
+        (
+            "자리차지 그림 0".into(),
+            vec![picture("TOP_AND_BOTTOM", 0)],
+            vec![&[4800], &[6804, 8400]],
+            vec![4804],
+        ),
+        (
+            "글 앞 그림".into(),
+            vec![picture("IN_FRONT_OF_TEXT", 3000)],
+            vec![&[4800], &[6400, 8000]],
+            vec![7804],
+        ),
+        (
+            "표와 자리차지 3000".into(),
+            vec![format!(
+                "{}{}",
+                table("PARA", "PAGE", 0, 4000, 15000),
+                block(3000)
+            )],
+            vec![&[9800], &[11400, 12996]],
+            vec![7804],
+        ),
+        (
+            "자리차지와 글 앞".into(),
+            vec![format!("{}{}", block(0), front(3000))],
+            vec![&[6800], &[8400, 9996]],
+            vec![4804, 9804],
+        ),
+        (
+            "쪽 기준 표 다음 문단".into(),
+            vec![page_table(5000, 4000), front(3000)],
+            vec![&[9566], &[11166], &[12768, 14364]],
+            vec![14176],
+        ),
+        (
+            "쪽 기준 표 다음 문단의 그림".into(),
+            vec![page_table(5000, 4000), picture("IN_FRONT_OF_TEXT", 3000)],
+            vec![&[9566], &[11166], &[12768, 14364]],
+            vec![14175],
+        ),
+        (
+            "두 문단".into(),
+            vec![front(3000), front(3000)],
+            vec![&[4800], &[6400], &[8004, 9600]],
+            vec![7804, 9404],
+        ),
+        (
+            "쪽 기준".into(),
+            vec![front(30000).replace(r#"vertRelTo="PARA""#, r#"vertRelTo="PAGE""#)],
+            vec![&[4800], &[6400, 8000]],
+            vec![30004],
+        ),
+    ];
+    for wrap in [
+        "IN_FRONT_OF_TEXT",
+        "BEHIND_TEXT",
+        "SQUARE",
+        "TIGHT",
+        "THROUGH",
+        "TOP_AND_BOTTOM",
+    ] {
+        cases.push((
+            format!("{wrap} 20000"),
+            vec![rect(wrap, 20000)],
+            vec![&[4800], &[6400, 8000]],
+            vec![24808],
+        ));
+    }
+    for (name, hosts, rest, objects) in cases {
+        let mut contents = vec![text(120)];
+        contents.extend(hosts);
+        contents.push(text(60));
+        each_form(&master_doc(&contents), |format, core| {
+            let name = format!("{name} ({format})");
+            let mut lines: Vec<&[i32]> = vec![&[0, 1600, 3200]];
+            lines.extend(&rest);
+            assert_lines(&name, core, &lines);
+            assert_objects(&name, core, &objects);
+        });
+    }
 }
 
 /// 자리차지가 아닌 띄운 표만 든 빈 문단도 제 줄 하나를 차지한다(한컴 PDF의 뒤 문단 첫 줄 6400).
