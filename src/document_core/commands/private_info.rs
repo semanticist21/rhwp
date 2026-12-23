@@ -228,6 +228,17 @@ fn decrypt_command(command: &str, password: &str) -> Option<Vec<u16>> {
     Some(text.split_off(prefix.len()))
 }
 
+/// 다른 프로그램이 원래 글에 함께 넣은 제어 문자를 본문 파서처럼 읽는다. 글로 둘 수 없는 제어 문자는 `None`이다.
+fn original_character(c: char) -> Option<char> {
+    match c {
+        '\t' | '\n' => Some(c),
+        '\u{18}' => Some('\u{00ad}'),
+        '\u{1e}' => Some('\u{00a0}'),
+        '\u{1f}' => Some('\u{2007}'),
+        _ => ((c as u32) > 0x1f).then_some(c),
+    }
+}
+
 fn is_private_field(control: &Control) -> Option<&Field> {
     match control {
         Control::Field(f) if f.field_type == FieldType::PrivateInfoSecurity => Some(f),
@@ -328,7 +339,7 @@ pub(crate) fn document_has_private_info(document: &crate::model::document::Docum
                 section,
                 para,
                 &mut Vec::new(),
-                false,
+                true,
                 &mut |p, _, _, _| {
                     found |= p.controls.iter().any(|c| is_private_field(c).is_some());
                 },
@@ -341,18 +352,20 @@ pub(crate) fn document_has_private_info(document: &crate::model::document::Docum
 impl DocumentCore {
     fn walk_private_paragraphs<'a>(
         &'a self,
+        deep: bool,
         visit: &mut dyn FnMut(&'a Paragraph, usize, usize, &[ControlCodeStep]),
     ) {
         for (section, s) in self.document.sections.iter().enumerate() {
             for (para, p) in s.paragraphs.iter().enumerate() {
-                walk_paragraph(p, section, para, &mut Vec::new(), false, visit);
+                walk_paragraph(p, section, para, &mut Vec::new(), deep, visit);
             }
         }
     }
 
+    /// 문서의 보호 필드. 숨은 설명 안의 보호도 세어야 암호 변경과 해제가 그 글을 남기지 않는다.
     fn protected_fields(&self) -> Vec<Protected> {
         let mut out = Vec::new();
-        self.walk_private_paragraphs(&mut |p, section, para, path| {
+        self.walk_private_paragraphs(true, &mut |p, section, para, path| {
             for range in &p.field_ranges {
                 if let Some(field) = p.controls.get(range.control_idx).and_then(is_private_field) {
                     out.push(Protected {
@@ -371,7 +384,7 @@ impl DocumentCore {
     /// 개인 정보 찾기에 쓰는 문단(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주) 글과 이미 보호한 범위.
     pub fn private_info_paragraphs_native(&self) -> Vec<PrivateInfoParagraph> {
         let mut out = Vec::new();
-        self.walk_private_paragraphs(&mut |p, section, para, path| {
+        self.walk_private_paragraphs(false, &mut |p, section, para, path| {
             out.extend(listed_paragraph(p, section, para, path, None));
         });
         out
@@ -531,6 +544,7 @@ impl DocumentCore {
             let mut shown = display.iter().flatten();
             // 글자마다 제자리에서 가리므로 그 글자의 자리는 그대로다.
             let marks = p.marks.clone();
+            let mut changes = Vec::new();
             for (i, &ch) in chars.iter().enumerate().take(*end).skip(*start) {
                 if (ch as u32) <= 0x1f {
                     continue;
@@ -539,9 +553,10 @@ impl DocumentCore {
                 original.extend_from_slice(ch.encode_utf16(&mut buf));
                 let visible = shown.next().copied().unwrap_or(mark);
                 if visible != ch {
-                    p.replace_character_in_place(i, visible);
+                    changes.push((i, visible));
                 }
             }
+            p.replace_characters_in_place(&changes);
             p.marks = marks;
             let field = Field {
                 field_type: FieldType::PrivateInfoSecurity,
@@ -609,15 +624,22 @@ impl DocumentCore {
                 .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
             let chars: Vec<char> = p.text.chars().collect();
             let marks = p.marks.clone();
+            let mut changes = Vec::new();
             for (i, &ch) in chars.iter().enumerate().take(range.1).skip(range.0) {
                 if (ch as u32) <= 0x1f {
                     continue;
                 }
                 let Some(next) = source.next() else { break };
-                if next != ch && (next as u32) > 0x1f {
-                    p.replace_character_in_place(i, next);
+                match original_character(next) {
+                    // 탭은 저장 폭이 8유닛이고 폭 기록도 따로 있어 제자리에서 바꾸지 않는다.
+                    Some('\t') => {
+                        p.replace_text_inheriting_char_shapes(i, 1, "\t");
+                    }
+                    Some(next) if next != ch => changes.push((i, next)),
+                    _ => {}
                 }
             }
+            p.replace_characters_in_place(&changes);
             p.marks = marks;
             Self::remap_active_field_control(
                 &mut self.active_field,
@@ -777,6 +799,30 @@ mod tests {
         assert_eq!(core.unprotect_private_info_native("secret1").unwrap(), 1);
         assert_eq!(body_text(&core), "전화 010-1234-5678 끝");
         assert_eq!(core.private_info_count_native(), 0);
+    }
+
+    /// 우리는 제어 문자를 암호문에 넣지 않지만 다른 프로그램이 만든 필드에는 들어 있을 수 있다.
+    #[test]
+    fn unprotect_restores_control_characters_of_the_original() {
+        let mut core = blank_with("앞 1234567 뒤");
+        core.protect_private_info_native(&[range(2, 7)], "secret1", '*')
+            .unwrap();
+        let foreign: Vec<u16> = "가\t나\u{1e}다\u{1}라".encode_utf16().collect();
+        for control in &mut core.document.sections[0].paragraphs[0].controls {
+            if let Control::Field(field) = control {
+                field.command = build_command(&foreign, "secret1", '*');
+            }
+        }
+        assert_eq!(core.unprotect_private_info_native("secret1").unwrap(), 1);
+        assert_eq!(body_text(&core), "앞 가\t나\u{a0}다*라 뒤");
+        core.check_position_marks_native().unwrap();
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let back = DocumentCore::from_bytes(&bytes).unwrap();
+            assert_eq!(body_text(&back), "앞 가\t나\u{a0}다*라 뒤");
+        }
     }
 
     #[test]

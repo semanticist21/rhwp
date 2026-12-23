@@ -378,6 +378,18 @@ impl ParagraphTracking {
         self.shift_after(at, len, true);
     }
 
+    /// 글보다 앞에 서는 구역·단 정의가 `at`에 들어왔다. 그 자리의 이력은 모두 정의 뒤에 둔다.
+    /// 앞에 남은 영역은 정의를 감싸 검토할 때 나누지 못한다.
+    pub(crate) fn insert_leading(&mut self, at: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        for t in self.items.iter_mut().filter(|t| t.pos >= at) {
+            t.pos += len;
+        }
+        self.insert_saved_lines(at, len);
+    }
+
     /// 한 글자가 길어지면 그 글 앞의 문단 끝과 숨은 원문은 그대로 두고 뒤 표지를 모두 민다.
     pub(crate) fn expand_character(&mut self, at: u32) {
         self.shift_after(at, 1, false);
@@ -390,6 +402,8 @@ impl ParagraphTracking {
         let mut hidden_width = 0;
         let mut owner = None;
         let mut index = 0;
+        // 같은 자리에서 앞 항목이 밀리면 뒤 항목도 밀린다. 지운 문단 끝 뒤에 숨은 원문이 글 앞에 남으면 안 된다.
+        let mut moved = false;
         while index < self.items.len() {
             let group = Self::boundary_len(&self.items[index..]);
             for (offset, entry) in self.items[index..index + group.max(1)]
@@ -397,12 +411,14 @@ impl ParagraphTracking {
                 .enumerate()
             {
                 let moves = entry.pos > at
+                    || (moved && entry.pos == at)
                     || (move_paragraph_end
                         && entry.pos == at
                         && (group > 0
                             || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
                 if moves {
                     entry.pos += len;
+                    moved = true;
                 } else {
                     hidden_width += Self::stored_width(entry);
                     if matches!(entry.item, TrackedItem::Break(_)) {
@@ -495,12 +511,14 @@ impl ParagraphTracking {
     }
 
     /// `at`에서 문단을 나눈다. 뒤 문단의 이력을 돌려준다. 나눈 자리를 가로지른 영역은
-    /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다.
+    /// 앞 문단 끝에서 닫고 뒤 문단 처음에서 다시 연다. 문단 끝까지 덮던 영역은 `at`이 글 끝이어도
+    /// 뒤 문단이 된 문단 끝을 가로지른다.
     pub fn split(&mut self, at: u32) -> Option<Box<ParagraphTracking>> {
         let mut back = Vec::new();
         let mut front = Vec::new();
         let mut input = std::mem::take(&mut self.items).into_iter();
         let mut opened_here = Vec::new();
+        let mut covering = None;
         while let Some(first) = input.as_slice().first() {
             let group = Self::boundary_len(input.as_slice());
             let follows = first.pos == at
@@ -523,7 +541,8 @@ impl ParagraphTracking {
                                 false
                             }
                         }
-                        _ => false,
+                        // 앞 항목이 뒤 문단으로 갔으면 그 뒤에 숨은 원문도 따라간다.
+                        _ => !back.is_empty(),
                     });
             let to = if first.pos > at || follows {
                 &mut back
@@ -531,6 +550,40 @@ impl ParagraphTracking {
                 &mut front
             };
             to.extend(input.by_ref().take(group.max(1)));
+            if follows || group > 0 {
+                continue;
+            }
+            // 바깥 영역이 먼저 열리고 나중에 닫히도록 시작은 앞에, 끝은 뒤에 끼운다.
+            if let Some(TrackedAt {
+                pos,
+                item:
+                    TrackedItem::End {
+                        kind,
+                        change,
+                        mark,
+                        paraend: paraend @ true,
+                    },
+            }) = front.last_mut().filter(|last| last.pos == at)
+            {
+                *paraend = false;
+                let (pos, kind, change, mark) = (*pos, *kind, *change, *mark);
+                back.insert(
+                    *covering.get_or_insert(back.len()),
+                    TrackedAt {
+                        pos,
+                        item: TrackedItem::Begin { kind, change, mark },
+                    },
+                );
+                back.push(TrackedAt {
+                    pos,
+                    item: TrackedItem::End {
+                        kind,
+                        change,
+                        mark,
+                        paraend: true,
+                    },
+                });
+            }
         }
         self.items = front;
         for t in &mut back {

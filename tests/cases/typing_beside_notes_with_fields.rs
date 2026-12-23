@@ -6,6 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::DocumentCore;
 use rhwp::model::control::{Control, FieldType};
 use rhwp::wasm_api::HwpDocument;
 
@@ -208,4 +209,82 @@ fn typing_at_the_end_of_a_memo_leaves_room_for_the_next_one() {
     assert_saved(&doc, "가<나[다라]새>마바", "안쪽 링크");
     doc.insert_memo_at(0, 0, 5, 6, "쓴이", "다음").unwrap();
     assert_saved(&doc, "가<나[다라]새><마>바", "안쪽 링크 뒤 메모");
+}
+
+/// 링크 처음에 놓인 개체 뒤에 친 글은 그 개체 뒤, 링크 안에 남는다. 종전에는 링크 밖에 두려고 개체 앞으로 넘어갔다.
+#[test]
+fn typing_after_a_note_that_opens_a_link_stays_after_the_note() {
+    for kind in NOTES {
+        let m = mark(kind);
+        let link = |notes: usize| {
+            let mut doc = blank("가나다라마바");
+            doc.insert_hyperlink_native(&HyperlinkTarget::body(0, 0), 2, 4, "https://example.com")
+                .unwrap();
+            for _ in 0..notes {
+                insert(&mut doc, kind, 3);
+            }
+            doc.delete_text_native(0, 0, 2, 1).unwrap();
+            doc
+        };
+        assert_eq!(picture(&link(1)), format!("가나[{m}라]마바"), "{kind}");
+        assert_eq!(picture(&link(2)), format!("가나[{m}{m}라]마바"), "{kind}");
+        for (notes, at, expected) in [
+            (1, 2, format!("가나새[{m}라]마바")),
+            (1, 3, format!("가나[{m}새라]마바")),
+            (2, 3, format!("가나[{m}새{m}라]마바")),
+            (2, 4, format!("가나[{m}{m}새라]마바")),
+        ] {
+            let mut doc = link(notes);
+            doc.insert_text_logical(0, 0, at, "새").unwrap();
+            assert_saved(&doc, &expected, &format!("{kind} {notes} {at}"));
+            doc.check_position_marks_native().unwrap();
+            let para = &doc.document().sections[0].paragraphs[0];
+            let range = &para.field_ranges[0];
+            let Control::Field(field) = &para.controls[range.control_idx] else {
+                panic!("{:?}", para.controls)
+            };
+            let len = range.end_char_idx - range.start_char_idx;
+            assert!(field.hyperlink_format.as_ref().unwrap().valid_for(len));
+        }
+    }
+}
+
+/// 문단을 여는 링크 앞에 친 글은 링크를 걸기 전 글자 모양을 잇는다. 구역 첫 문단은 구역·단 정의 뒤에서 시작한다.
+#[test]
+fn text_typed_before_a_link_that_opens_a_paragraph_keeps_the_original_shape() {
+    for at in [0, 1] {
+        let mut doc = blank("가나다라");
+        doc.split_paragraph_native(0, 0, 2, None).unwrap();
+        doc.apply_char_format_native(0, at, 0, 2, r#"{"bold":true,"fontSize":2000}"#)
+            .unwrap();
+        let shape = |core: &DocumentCore, i: usize| {
+            let id = core.document().sections[0].paragraphs[at]
+                .char_shape_id_at(i)
+                .unwrap();
+            let shape = &core.document().doc_info.char_shapes[id as usize];
+            (shape.bold, shape.base_size, shape.text_color)
+        };
+        let own = shape(&doc, 0);
+        assert_eq!((own.0, own.1), (true, 2000));
+        doc.insert_hyperlink_native(&HyperlinkTarget::body(0, at), 0, 2, "https://example.com")
+            .unwrap();
+        // 앱은 링크를 건 글에 링크 색을 입힌다.
+        doc.apply_char_format_native(0, at, 0, 2, r##"{"textColor":"#0000ff"}"##)
+            .unwrap();
+        let link = shape(&doc, 0);
+        assert_ne!(link, own);
+        doc.insert_text_native(0, at, 0, "새").unwrap();
+        doc.insert_text_native(0, at, 1, "글").unwrap();
+        let check = |core: &DocumentCore, case: &str| {
+            let shapes: Vec<_> = (0..4).map(|i| shape(core, i)).collect();
+            assert_eq!(shapes, [own, own, link, link], "{at} {case}");
+        };
+        check(&doc, "편집");
+        for (case, bytes) in [
+            ("HWP", doc.export_hwp_native().unwrap()),
+            ("HWPX", doc.export_hwpx_native().unwrap()),
+        ] {
+            check(&DocumentCore::from_bytes(&bytes).unwrap(), case);
+        }
+    }
 }

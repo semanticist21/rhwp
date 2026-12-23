@@ -104,6 +104,43 @@ fn deep_list_adds_hidden_comments_and_master_pages() {
     assert_eq!(json[3]["path"][0]["area"], "cell");
 }
 
+/// 숨은 설명 안 글도 목록의 주소로 보호하고, 저장해 다시 연 문서에서 암호를 바꾸고 푼다.
+#[test]
+fn protection_inside_a_hidden_comment_is_counted_and_lifted() {
+    let mut doc = document();
+    let comment = doc
+        .private_info_paragraphs_deep_native()
+        .into_iter()
+        .find(|p| p.text == COMMENT)
+        .unwrap();
+    // 앞 세 글자의 링크 뒤부터 보호한다.
+    let ranges: Vec<rhwp::document_core::PrivateInfoRange> =
+        serde_json::from_value(serde_json::json!([{
+            "section": comment.section, "para": comment.para, "path": comment.path,
+            "offset": 3, "length": 10,
+        }]))
+        .unwrap();
+    doc.protect_private_info_native(&ranges, "secret1", '*')
+        .unwrap();
+    let texts = |doc: &HwpDocument| -> Vec<String> {
+        deep_texts(doc).into_iter().map(|(_, text)| text).collect()
+    };
+    for (label, bytes) in [
+        ("HWP", doc.export_hwp_native().unwrap()),
+        ("HWPX", doc.export_hwpx_native().unwrap()),
+    ] {
+        let mut back = HwpDocument::from_bytes(&bytes).unwrap();
+        assert!(texts(&back).contains(&"010**********".into()), "{label}");
+        assert_eq!(back.private_info_count_native(), 1, "{label}");
+        back.change_private_info_password_native("secret1", "next123")
+            .unwrap();
+        assert_eq!(back.unprotect_private_info_native("next123").unwrap(), 1);
+        assert_eq!(back.private_info_count_native(), 0, "{label}");
+        assert!(texts(&back).contains(&COMMENT.into()), "{label}");
+        back.check_position_marks_native().unwrap();
+    }
+}
+
 #[test]
 fn listed_addresses_mask_every_place_and_saved_files_keep_no_original() {
     let mut doc = document();
