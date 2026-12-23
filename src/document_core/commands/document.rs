@@ -581,6 +581,7 @@ impl DocumentCore {
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
             paste_before_object: false,
+            paste_keeps_header_footer: false,
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

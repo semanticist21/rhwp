@@ -1,0 +1,87 @@
+//! 표 칸·글상자에 끼워 넣은 문서의 머리말·꼬리말·쪽 번호 위치를 한컴 12.30처럼 쪽에 그린다.
+//!
+//! 한컴 12.30 Mac(2026-12-23): 머리말 "SRCHEAD", 꼬리말 "SRCFOOT", 쪽 번호 위치(가운데 아래, 줄표)를 둔
+//! 문서를 입력 > 문서 끼워 넣기로 글상자와 표 칸에 넣어 저장했다(`hancom-text-box.hwp`, `hancom-cell.hwp`).
+//! 한컴은 그 부호를 글상자·칸 문단에 두고, 화면과 PDF에는 본문에 둔 것처럼 머리말·꼬리말·"- 1 -"을 그린다.
+//! 고치기 전에는 칸의 것만 그리고 글상자의 것은 그리지 않았으며, 끼워 넣을 때 머리말·꼬리말을 버렸다.
+#![cfg(not(target_arch = "wasm32"))]
+use rhwp::wasm_api::HwpDocument;
+
+fn open(name: &str) -> HwpDocument {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/insert_document_page_codes")
+        .join(name);
+    HwpDocument::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// 첫 쪽에 그린 글을 줄(위에서 아래)마다 모은다. 빈칸은 뺀다.
+fn lines(doc: &HwpDocument) -> Vec<(f64, String)> {
+    let svg = doc.render_page_svg_native(0).unwrap();
+    let attr = |tag: &str, name: &str| -> f64 {
+        let at = tag.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+        tag[at..].split('"').next().unwrap().parse().unwrap()
+    };
+    let mut glyphs: Vec<(f64, f64, String)> = svg
+        .split("<text")
+        .skip(1)
+        .map(|piece| {
+            let (tag, rest) = piece.split_once('>').unwrap();
+            let text = rest.split("</text>").next().unwrap().trim().to_string();
+            (attr(tag, "y"), attr(tag, "x"), text)
+        })
+        .collect();
+    glyphs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut lines: Vec<(f64, String)> = Vec::new();
+    for (y, _, text) in glyphs {
+        match lines.last_mut() {
+            Some((last, line)) if (*last - y).abs() < 0.5 => line.push_str(&text),
+            _ => lines.push((y, text)),
+        }
+    }
+    lines
+}
+
+fn texts(doc: &HwpDocument) -> Vec<String> {
+    lines(doc).into_iter().map(|(_, text)| text).collect()
+}
+
+const PAGE: [&str; 5] = ["SRCHEAD", "HOSTBODY", "SRCBODY", "SRCFOOT", "-1-"];
+
+#[test]
+fn page_codes_inside_a_text_box_or_cell_are_drawn_on_the_page() {
+    let cell = lines(&open("hancom-cell.hwp"));
+    let text_box = lines(&open("hancom-text-box.hwp"));
+    for found in [&cell, &text_box] {
+        let found: Vec<&str> = found.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(found, PAGE);
+    }
+    // 머리말·꼬리말·쪽 번호는 칸에 들었든 글상자에 들었든 같은 자리다.
+    for index in [0, 3, 4] {
+        assert!((cell[index].0 - text_box[index].0).abs() < 0.1);
+    }
+}
+
+#[test]
+fn inserting_a_document_into_a_text_box_keeps_its_header_and_footer() {
+    let paste = |keep: bool| {
+        let mut source = open("source.hwp");
+        source.copy_selection_native(0, 0, 0, 0, 7).unwrap();
+        let fragment = HwpDocument::from_bytes(&source.export_clipboard_native().unwrap()).unwrap();
+        let mut host = open("host-text-box.hwp");
+        host.import_clipboard_with_styles_native(fragment.document(), None)
+            .unwrap();
+        host.set_paste_keeps_header_footer(keep);
+        host.paste_internal_in_cell_by_path_native(0, 0, &[(2, 0, 0)], 0)
+            .unwrap();
+        host.set_paste_keeps_header_footer(false);
+        host
+    };
+    // 보통 붙이기는 본문의 머리말·꼬리말을 글상자에 들이지 않는다.
+    assert_eq!(texts(&paste(false)), ["HOSTBODY", "SRCBODY", "-1-"]);
+    let host = paste(true);
+    assert_eq!(texts(&host), PAGE);
+    let hwp = HwpDocument::from_bytes(&host.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(texts(&hwp), PAGE);
+    let hwpx = HwpDocument::from_bytes(&host.export_hwpx_native().unwrap()).unwrap();
+    assert_eq!(texts(&hwpx), PAGE);
+}

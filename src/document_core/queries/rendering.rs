@@ -7393,9 +7393,10 @@ impl DocumentCore {
                             // 표 셀 안에 중첩 정의된 머리말/꼬리말도 수집한다. (수능 수학
                             // 선택과목 소책자의 4쪽 머리말이 제목표 셀 안에 있는 사례 — 이게
                             // 없으면 4쪽 쪽번호가 2쪽 머리말로 대체돼 잘못 표시된다.)
-                            Control::Table(table) => {
+                            // 글상자 안에 든 것도 같다(한컴 12.30이 글상자에 끼워 넣은 문서의 머리말).
+                            host => {
                                 crate::renderer::pagination::collect_nested_header_footer_controls(
-                                    table,
+                                    host,
                                     pi,
                                     idx,
                                     ci,
@@ -7403,7 +7404,6 @@ impl DocumentCore {
                                     &mut entries,
                                 );
                             }
-                            _ => {}
                         }
                     }
                 }

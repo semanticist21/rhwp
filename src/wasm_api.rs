@@ -14744,6 +14744,13 @@ impl HwpDocument {
         self.set_paste_before_object(on);
     }
 
+    /// 문서를 표 칸·글상자에 끼워 넣는 동안 켠다. 켜 두면 칸 붙이기가 붙이는 문단의 머리말·꼬리말을
+    /// 그대로 넣는다(한컴 12.30). 넣은 뒤 끈다.
+    #[wasm_bindgen(js_name = setPasteKeepsHeaderFooter)]
+    pub fn paste_keeps_header_footer(&mut self, on: bool) {
+        self.set_paste_keeps_header_footer(on);
+    }
+
     /// 내부 클립보드의 내용을 cellPath가 가리키는 중첩 표 셀에 붙여넣는다.
     ///
     /// 반환값: JSON `{"ok":true,"cellParaIdx":<idx>,"charOffset":<offset>}`

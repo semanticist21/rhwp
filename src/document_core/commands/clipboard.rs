@@ -1892,6 +1892,12 @@ impl DocumentCore {
         self.paste_before_object = on;
     }
 
+    /// 문서를 표 칸·글상자에 끼워 넣을 때 켠다. 켜 두는 동안 칸 붙이기가 붙이는 문단의 머리말·꼬리말을
+    /// 그대로 넣는다(한컴 12.30은 끼운 문서의 머리말·꼬리말을 칸에 두고 쪽에 그린다). 끝나면 끈다.
+    pub fn set_paste_keeps_header_footer(&mut self, on: bool) {
+        self.paste_keeps_header_footer = on;
+    }
+
     pub(super) fn paste_paragraphs_into_cell_paragraphs(
         cell_paras: &mut Vec<Paragraph>,
         cell_para_idx: usize,
@@ -1968,11 +1974,14 @@ impl DocumentCore {
         Ok((last_para_idx, merge_point))
     }
 
-    // 본문에서 글과 같은 자리에 붙은 머리말·꼬리말 정의는 셀·글상자·주석 안에
-    // 들어갈 수 없다. 본문에 다시 붙일 수 있도록 클립보드는 두고 사본만 손질한다.
+    // 본문에서 글과 같은 자리에 붙은 머리말·꼬리말 정의는 보통 붙이기로 셀·글상자·주석 안에
+    // 들이지 않는다. 본문에 다시 붙일 수 있도록 클립보드는 두고 사본만 손질한다.
+    // 문서 끼워 넣기(`paste_keeps_header_footer`)는 한컴 12.30처럼 그대로 넣는다.
     fn prepare_nested_paste(&self, paragraphs: &mut [Paragraph]) -> Result<(), HwpError> {
         for para in paragraphs.iter_mut() {
-            strip_header_footer_definitions(para);
+            if !self.paste_keeps_header_footer {
+                strip_header_footer_definitions(para);
+            }
             // 표 칸·글상자는 단을 나누지 않는다. 한컴 12.30은 단 정의를 적어 두기만 하지만 본문 밖에는 단 정의를
             // 두지 않는 엔진 규칙대로 빼고 글만 붙인다.
             if opens_column_zone(para) {
