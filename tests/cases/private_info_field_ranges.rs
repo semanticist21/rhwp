@@ -721,10 +721,12 @@ fn irreversible_masking_keeps_a_tracked_change_behind_the_protection() {
         let original: String = shown.chars().take(LEN).collect();
         core.mask_text_at_path(0, 0, &[], None, 0, &original, mask)
             .unwrap();
-        core.decide_text_change(1, false).unwrap();
-        assert_eq!(
-            look(&core, Area::Body).text,
-            [format!("{} 뒤 지울 글 끝", mask.to_string().repeat(LEN))]
-        );
+        let before = core.save_snapshot_native();
+        let hidden = mask.to_string().repeat(LEN);
+        for (accept, rest) in [(false, " 뒤 지울 글 끝"), (true, " 뒤  끝")] {
+            core.restore_snapshot_native(before).unwrap();
+            core.decide_text_change(1, accept).unwrap();
+            assert_eq!(look(&core, Area::Body).text, [format!("{hidden}{rest}")]);
+        }
     }
 }
