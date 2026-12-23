@@ -114,8 +114,12 @@ impl Parser {
         Some(left)
     }
 
-    /// term = factor (('*' | '/') factor)*
+    /// term = '+'* factor (('*' | '/') factor)*
+    ///
+    /// 한/글 12.30은 항 앞의 `+`를 부호로 받는다(A1=10, B1=4: `=+A1`=10, `=++A1`=10, `=(+A1)*2`=20,
+    /// `=SUM(+A1,B1)`=14, `=B1-+A1`=-6). `*`·`/` 뒤의 `+`는 앞 수를 버려(`=2*+A1`=10) 받지 않는다.
     fn parse_term(&mut self) -> Option<FormulaNode> {
+        while self.expect(&Token::Plus) {}
         let mut left = self.parse_factor()?;
         while let Some(tok) = self.peek() {
             match tok {

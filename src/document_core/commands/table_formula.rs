@@ -16,8 +16,8 @@ use crate::document_core::queries::field_query::{
 };
 use crate::document_core::table_calc::{
     evaluate_formula_in_table, format_formula_result, formula_command, formula_references,
-    is_invalid_result_error, split_formula_command, tokenize, DirectionKind, TableContext, Token,
-    FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
+    is_invalid_result_error, normalize_formula, split_formula_command, tokenize, DirectionKind,
+    TableContext, Token, FORMULA_FIELD_PROP, INVALID_RESULT_TEXT,
 };
 use crate::error::HwpError;
 use crate::model::control::{Control, Field, FieldType, Parameter, ParameterList};
@@ -521,7 +521,7 @@ impl DocumentCore {
         infer_bookmark: bool,
         between: Option<usize>,
     ) -> Result<String, HwpError> {
-        let formula = formula.trim();
+        let formula = &normalize_formula(formula);
         if !valid_result_format(result_format) {
             return Err(HwpError::RenderError(format!(
                 "계산식 결과 형식 오류: {result_format}"

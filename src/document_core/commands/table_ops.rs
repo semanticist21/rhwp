@@ -5497,6 +5497,7 @@ impl DocumentCore {
         formula: &str,
     ) -> Result<String, HwpError> {
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+        let formula = &crate::document_core::table_calc::normalize_formula(formula);
         let (result, references, _) =
             evaluate_formula_on_table(table, target_row, target_col, formula)?;
         let cells: Vec<_> = references
@@ -5543,6 +5544,7 @@ impl DocumentCore {
             Some(Control::Table(t)) => t,
             _ => return Err(HwpError::RenderError("표 컨트롤이 아님".into())),
         };
+        let formula = &crate::document_core::table_calc::normalize_formula(formula);
         let (result, references, target_cell_idx) =
             evaluate_formula_on_table(table, target_row, target_col, formula)?;
 

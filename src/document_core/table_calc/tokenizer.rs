@@ -36,6 +36,26 @@ pub enum DirectionKind {
     Below,
 }
 
+/// 새로 받은 식을 한/글이 읽는 글자로 바꾼다: `×`·`÷`는 `*`·`/`, 전각 기호·글자는 반각으로.
+///
+/// 한/글 12.30 계산식 창은 `=A1×B1`·`=A1÷B1`·`＝A1+B1`·`=A1－B1`에 "잘못된 계산식"을 쓴다. 뜻이
+/// 하나뿐인 글자라 받되, 저장본은 한/글에서도 계산되도록 바꾼 식을 남긴다. 이미 문서에 든 식은
+/// 한/글과 같은 결과를 내도록 바꾸지 않고 읽는다.
+pub(crate) fn normalize_formula(input: &str) -> String {
+    input
+        .trim()
+        .chars()
+        .map(|ch| match ch {
+            '×' => '*',
+            '÷' => '/',
+            '−' => '-',
+            '\u{3000}' => ' ',
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(ch) - 0xFEE0).unwrap_or(ch),
+            _ => ch,
+        })
+        .collect()
+}
+
 /// 계산식 문자열을 토큰 스트림으로 변환한다.
 /// 선행 '=' 또는 '@'는 제거한다.
 pub fn tokenize(input: &str) -> Vec<Token> {

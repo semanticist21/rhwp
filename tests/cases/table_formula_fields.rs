@@ -397,6 +397,32 @@ fn wildcard_formulas_ending_in_a_question_mark_keep_their_formula() {
     assert_eq!(formula_commands(&reopened), ["=A?+B???%g,;;12"]);
 }
 
+/// 한/글 12.30은 `=A1×B1`·`＝A1+B1`처럼 쓴 식에 "잘못된 계산식"을 적으므로 한/글이 읽는 식으로 바꿔 남긴다.
+#[test]
+fn typed_signs_are_stored_in_the_form_hancom_reads() {
+    let (mut doc, pi, ci) = new_table(&[&["10", "4", ""]]);
+    for (typed, stored, text) in [
+        ("=A1×B1", "=A1*B1", "40"),
+        ("=A1÷B1", "=A1/B1", "2.5"),
+        ("＝A1－B1", "=A1-B1", "6"),
+        ("=A1−B1", "=A1-B1", "6"),
+        ("＝ＳＵＭ（A1：B1，１）", "=SUM(A1:B1,1)", "15"),
+        ("=+A1", "=+A1", "10"),
+    ] {
+        doc.set_table_cell_formula(0, pi, ci, 2, typed, "%g,")
+            .unwrap_or_else(|e| panic!("{typed}: {e}"));
+        assert_eq!(cell(&doc, "C1").1, text, "{typed}");
+        assert_eq!(formula_commands(&doc), [format!("{stored}??%g,;;{text}")]);
+        // 셀에 쓰지 않는 계산도 같은 식을 돌려준다.
+        let answer: Value = serde_json::from_str(
+            &doc.evaluate_table_formula(0, pi, ci, 0, 2, typed, false)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(answer["formula"], stored);
+    }
+}
+
 #[test]
 fn self_and_circular_references_are_refused() {
     let (mut doc, pi, ci) = new_table(&[&["", "", ""]]);
