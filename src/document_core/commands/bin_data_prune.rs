@@ -254,6 +254,9 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
     ) {
         for para in paragraphs {
             visit_controls(&mut para.controls, f);
+            for fragment in para.hidden_fragments_mut() {
+                visit_paragraphs(std::slice::from_mut(fragment), f);
+            }
         }
     }
 

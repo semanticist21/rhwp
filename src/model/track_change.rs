@@ -264,6 +264,26 @@ pub enum TrackedItem {
     Break(Box<Paragraph>),
 }
 
+impl Paragraph {
+    /// 변경 추적으로 숨은 내용의 조각 문단. 문서의 개체를 모두 훑는 순회는 이것도 함께 지나야 거절해 되살린
+    /// 개체가 온전하다.
+    pub(crate) fn hidden_fragments(&self) -> impl Iterator<Item = &Paragraph> {
+        let items = self.tracking.iter().flat_map(|tracking| &tracking.items);
+        items.filter_map(|tracked| match &tracked.item {
+            TrackedItem::Hidden(fragment) => Some(&**fragment),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn hidden_fragments_mut(&mut self) -> impl Iterator<Item = &mut Paragraph> {
+        let items = (self.tracking.iter_mut()).flat_map(|tracking| &mut tracking.items);
+        items.filter_map(|tracked| match &mut tracked.item {
+            TrackedItem::Hidden(fragment) => Some(&mut **fragment),
+            _ => None,
+        })
+    }
+}
+
 /// 보이는 글 축의 자리에 고정한 이력 항목.
 #[derive(Debug, Clone)]
 pub struct TrackedAt {
