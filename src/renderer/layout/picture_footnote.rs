@@ -898,7 +898,7 @@ impl LayoutEngine {
                     CaptionControlKind::Image,
                 ),
             );
-            Self::clip_side_caption(
+            self.clip_side_caption(
                 parent_node,
                 caption_first,
                 caption,
@@ -1245,7 +1245,7 @@ impl LayoutEngine {
                     CaptionControlKind::Image,
                 ),
             );
-            Self::clip_side_caption(
+            self.clip_side_caption(
                 parent_node,
                 caption_first,
                 caption,
@@ -1326,8 +1326,10 @@ impl LayoutEngine {
     }
 
     /// 한컴 12.30은 왼쪽·오른쪽 캡션을 개체 높이에서 잘라 그린다(넘친 줄은 개체 아래 경계에서
-    /// 잘린다). `first`부터 덧붙은 캡션 노드에 그 높이의 자름 상자를 단다.
+    /// 잘린다). 줄의 최소 폭보다 좁은 개체(세로선)의 위·아래 캡션은 개체 폭에서 잘라, 세로선이면
+    /// 글이 보이지 않는다. `first`부터 덧붙은 캡션 노드에 자름 상자를 단다.
     pub(crate) fn clip_side_caption(
+        &self,
         parent_node: &mut RenderNode,
         first: usize,
         caption: &Caption,
@@ -1336,14 +1338,24 @@ impl LayoutEngine {
         top: f64,
         bottom: f64,
     ) {
-        if !matches!(
-            caption.direction,
-            CaptionDirection::Left | CaptionDirection::Right
-        ) {
-            return;
-        }
-        // 가로로는 자르지 않도록 캡션 칸보다 넉넉히 둔다.
-        let (left, right, bottom) = (x - width, x + width * 2.0, bottom.max(top));
+        let first = first.min(parent_node.children.len());
+        let nodes = &parent_node.children[first..];
+        let (left, right, top, bottom) = match caption.direction {
+            // 가로로는 자르지 않도록 캡션 칸보다 넉넉히 둔다.
+            CaptionDirection::Left | CaptionDirection::Right => {
+                (x - width, x + width * 2.0, top, bottom.max(top))
+            }
+            _ if width < hwpunit_to_px(Caption::MIN_LINE_WIDTH as i32, self.dpi) => {
+                // 세로로는 캡션 글줄을 모두 담는다.
+                let top = nodes.iter().map(|n| n.bbox.y).fold(f64::MAX, f64::min);
+                let bottom = nodes
+                    .iter()
+                    .map(|n| n.bbox.y + n.bbox.height)
+                    .fold(top, f64::max);
+                (x, x + width, top, bottom)
+            }
+            _ => return,
+        };
         let clip = {
             use crate::model::text_clip::{ClipCommand, TextClipPath};
             TextClipPath {
@@ -1357,7 +1369,6 @@ impl LayoutEngine {
                 even_odd: false,
             }
         };
-        let first = first.min(parent_node.children.len());
         for node in &mut parent_node.children[first..] {
             if node.paint_clip.is_none() {
                 node.paint_clip = Some(vec![clip.clone()]);
@@ -1896,19 +1907,10 @@ impl LayoutEngine {
             // 원점을 등록하므로 위·왼쪽 캡션만큼 도형을 옮긴다.
             let caption = super::shape_caption_for_layout(shape);
             let caption_height = self.calculate_caption_height(&caption, styles);
-            let (top, left) = match caption.as_ref() {
-                Some(c) if common.treat_as_char => {
-                    let spacing = hwpunit_to_px(c.spacing as i32, self.dpi);
-                    match c.direction {
-                        CaptionDirection::Top => (caption_height + spacing, 0.0),
-                        CaptionDirection::Left => {
-                            (0.0, hwpunit_to_px(c.width as i32, self.dpi) + spacing)
-                        }
-                        _ => (0.0, 0.0),
-                    }
-                }
-                _ => (0.0, 0.0),
-            };
+            let (top, left) = self.shape_caption_offset(
+                caption.as_ref().filter(|_| common.treat_as_char),
+                caption_height,
+            );
             self.layout_shape_object(
                 tree,
                 parent_node,
@@ -3264,7 +3266,7 @@ impl LayoutEngine {
                 ctx,
                 None,
             );
-            Self::clip_side_caption(
+            self.clip_side_caption(
                 fn_node,
                 caption_first,
                 caption,

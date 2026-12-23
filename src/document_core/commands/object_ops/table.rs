@@ -2503,7 +2503,7 @@ impl DocumentCore {
         self.touch_master_root(section_idx, parent_para_idx, &path)?;
         let caption_styles = self.resolve_render_styles();
         let (dpi, hwp3_layout) = (self.dpi, self.document.layout_profile().hwp3_layout());
-        let (caption_changed, rewrap) = {
+        let (caption_changed, rewrap, room_changed) = {
             let section = self.document.sections.get_mut(section_idx).ok_or_else(|| {
                 HwpError::RenderError(format!("구역 인덱스 {} 범위 초과", section_idx))
             })?;
@@ -2523,7 +2523,9 @@ impl DocumentCore {
                 }
             };
             let caption_width_before = super::shape::shape_caption_layout(shape);
-            let changed = Self::apply_shape_props_inner(shape, props_json, &caption_styles, dpi)?;
+            let room_before = super::shape::caption_room(shape);
+            let (caption_changed, rewrap) =
+                Self::apply_shape_props_inner(shape, props_json, &caption_styles, dpi)?;
             super::shape::reflow_shape_caption_if_width_changed(
                 shape,
                 caption_width_before,
@@ -2531,7 +2533,9 @@ impl DocumentCore {
                 dpi,
                 hwp3_layout,
             );
-            changed
+            let room_changed =
+                shape.common().treat_as_char && room_before != super::shape::caption_room(shape);
+            (caption_changed, rewrap, room_changed)
         };
         for k in rewrap {
             let mut textbox_path = path.clone();
@@ -2551,6 +2555,18 @@ impl DocumentCore {
         if self.path_terminates_at_note(section_idx, parent_para_idx, &path) {
             if let Some(&(_, _, note_para)) = path.last() {
                 self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, note_para);
+            }
+        } else if room_changed {
+            // 글자처럼 취급 도형의 캡션은 그림처럼 셀 줄 높이와 폭에 든다.
+            if let Some(&(_, _, cell_para)) = path.last() {
+                self.reflow_cell_paragraph_by_path(section_idx, parent_para_idx, &path, cell_para);
+                self.recalculate_cell_paragraph_vpos_by_path(
+                    section_idx,
+                    parent_para_idx,
+                    &path,
+                    cell_para,
+                    None,
+                );
             }
         } else {
             self.wrap_cell_text_around_objects(section_idx, parent_para_idx, &path);

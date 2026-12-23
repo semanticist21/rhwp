@@ -192,9 +192,8 @@ impl<'a> Scan<'a, '_> {
                 Some(Control::Field(f)) if f.field_type == FieldType::ClickHere => {
                     f.ctrl_data_name.as_deref()
                 }
-                Some(Control::Bookmark(b)) if self.path.contains(&Step::HeaderFooter) => {
-                    Some(b.name.as_str())
-                }
+                // 이름만 담은 책갈피 데이터는 해석한 것이다. 옮길 수 있는 자리인지는 control()이 책갈피로 가린다.
+                Some(Control::Bookmark(b)) => Some(b.name.as_str()),
                 _ => None,
             };
             let supported = name.is_some_and(|name| {
