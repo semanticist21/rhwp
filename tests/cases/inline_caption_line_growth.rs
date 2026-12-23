@@ -5,6 +5,7 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::shape::ShapeObject;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 use serde_json::{json, Value};
 
@@ -116,6 +117,36 @@ fn state(doc: &HwpDocument, para: usize, control: usize) -> (i32, i32, i32, usiz
     )
 }
 
+/// 쪽에 그린 글줄과 그림·도형 상자의 (글, 위끝)을 위에서 아래 차례로 준다.
+fn drawn(doc: &HwpDocument) -> Vec<(String, i32)> {
+    fn walk(node: &RenderNode, out: &mut Vec<(String, i32)>) {
+        match &node.node_type {
+            RenderNodeType::TextLine(_) => {
+                let text: String = node
+                    .children
+                    .iter()
+                    .filter_map(|child| match &child.node_type {
+                        RenderNodeType::TextRun(run) => Some(run.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                out.push((text.trim().to_string(), node.bbox.y.round() as i32));
+            }
+            RenderNodeType::Image(_) => {
+                out.push(("<그림>".to_string(), node.bbox.y.round() as i32))
+            }
+            RenderNodeType::Rectangle(_) => {
+                out.push(("<사각형>".to_string(), node.bbox.y.round() as i32))
+            }
+            _ => {}
+        }
+        node.children.iter().for_each(|child| walk(child, out));
+    }
+    let mut out = Vec::new();
+    walk(&doc.build_page_render_tree(0).unwrap().root, &mut out);
+    out
+}
+
 #[test]
 fn inline_object_line_follows_its_caption_lines() {
     // (종류, 친 글을 잇는 횟수, 한 줄 캡션일 때, 한컴이 세 줄 캡션으로 저장한 값)
@@ -142,6 +173,8 @@ fn inline_object_line_follows_its_caption_lines() {
         );
         // 저장한 뒤 다시 열어도 같다.
         let reopened = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+        // 고친 화면도 다시 연 화면과 같은 자리에 개체·캡션·뒤 문단을 그린다.
+        assert_eq!(drawn(&doc), drawn(&reopened), "{kind} 화면");
         let (height, baseline, advance, lines, _) = state(&reopened, para, control);
         assert_eq!(
             (height, baseline, advance, lines),

@@ -57,5 +57,7 @@ impl DocumentCore {
             self.dpi,
             hwp3_layout,
         );
+        // 화면이 새 줄 높이로 개체와 뒤 문단을 놓도록 문단 구성을 다시 만든다.
+        self.recompose_paragraph(section_idx, parent_para_idx);
     }
 }
