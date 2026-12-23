@@ -883,8 +883,8 @@ impl LayoutEngine {
                 }
                 let ci = &chars[i];
                 let gap = gaps[i - col.start_idx];
-                // 열 높이 초과 시 렌더링 중단
-                if char_y + ci.advance > col_bottom + 0.5 {
+                // 열 높이 초과 시 렌더링 중단. 끝 글자 뒤의 자간은 열을 넘어도 된다.
+                if char_y + ci.glyph_height > col_bottom + 0.5 {
                     break;
                 }
 
