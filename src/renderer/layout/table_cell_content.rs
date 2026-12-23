@@ -12,7 +12,7 @@ use super::border_rendering::{
 use super::shape_layout::overlay_textbox;
 use super::text_measurement::{
     is_cjk_char, is_vertical_rotate_char, resolved_to_text_style, vertical_char_advance,
-    vertical_substitute_char,
+    vertical_letter_spacing, vertical_substitute_char,
 };
 use super::utils::{extract_shape_transform, find_bin_data_bytes};
 use super::vertical_justify::column_spacing;
@@ -397,13 +397,8 @@ impl LayoutEngine {
                             vertical_char_advance(ch, &text_style, text_direction)
                         };
                         // 자간은 글자의 잉크 높이 대신 다음 세로 원점을 바꾼다.
-                        let advance = if stored_vertical && text_style.font_size > 0.0 {
-                            (glyph_height
-                                * (1.0 + text_style.letter_spacing / text_style.font_size))
-                                .max(0.0)
-                        } else {
-                            glyph_height
-                        };
+                        let advance =
+                            glyph_height + vertical_letter_spacing(glyph_height, &text_style);
                         chars.push(CharInfo {
                             ch,
                             style: text_style.clone(),

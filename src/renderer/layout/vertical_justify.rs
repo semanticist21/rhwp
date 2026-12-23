@@ -6,7 +6,7 @@
 //! - 나눔 정렬: 문단 끝 열까지 빈칸에만 나눈다.
 //! - 배분 정렬: 모든 열의 글자와 빈칸 사이에 나눈다.
 //! - 글자처럼 놓인 개체는 길이만 차지하고 벌릴 자리는 더하지 않는다.
-//! - 열 끝에 매달린 빈칸은 어느 정렬에서도 길이에 넣지 않는다.
+//! - 열 끝에 매달린 빈칸과 끝 글자 뒤의 자간은 어느 정렬에서도 길이에 넣지 않는다.
 
 use crate::model::style::Alignment;
 
@@ -25,8 +25,8 @@ pub(super) fn column_spacing(
     let last = slots.iter().rposition(|(ch, ..)| !ch.is_whitespace());
     let end = last.map_or(slots.len(), |last| last + 1);
     let used: f64 = slots[..end].iter().map(|slot| slot.1).sum();
-    let free = room - objects - used;
-    let spare = free.max(0.0);
+    let tail = last.map_or(0.0, |last| slots[last].2);
+    let spare = (room - objects - (used - tail)).max(0.0);
     match alignment {
         Alignment::Center => return (spare / 2.0, gaps),
         Alignment::Right => return (spare, gaps),
@@ -47,8 +47,7 @@ pub(super) fn column_spacing(
         if open.is_empty() && alignment != Alignment::Split {
             open = between.collect();
         }
-        // 벌린 열의 끝 글자 뒤에는 자간도 남기지 않는다.
-        let extra = (free + slots[last].2.max(0.0)).max(0.0) / open.len().max(1) as f64;
+        let extra = spare / open.len().max(1) as f64;
         for at in open {
             gaps[at] = extra;
         }

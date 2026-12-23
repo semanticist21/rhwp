@@ -4106,6 +4106,16 @@ pub(crate) fn vertical_char_advance(c: char, style: &TextStyle, text_direction: 
     }
 }
 
+/// 세로쓰기 한 글자 뒤에 드는 자간(px). 한컴 12.30은 나아가는 길이에 자간 비율을 곱해 빈칸·눕힌 영문도
+/// 제 폭만큼 벌린다. 열을 나누거나 끝에 맞출 때 마지막 글자 뒤의 자간은 세지 않는다.
+pub(crate) fn vertical_letter_spacing(advance: f64, style: &TextStyle) -> f64 {
+    if style.font_size > 0.0 {
+        (advance * style.letter_spacing / style.font_size).max(-advance)
+    } else {
+        0.0
+    }
+}
+
 /// 세로쓰기에서 CW 90° 회전해야 하는 문자 판별
 ///
 /// text_direction과 무관하게 항상 회전되는 문자:

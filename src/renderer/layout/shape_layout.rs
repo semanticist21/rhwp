@@ -28,7 +28,7 @@ use super::paragraph_layout::{
 };
 use super::text_measurement::{
     estimate_text_width, is_cjk_char, is_vertical_rotate_char, resolved_to_text_style,
-    vertical_char_advance, vertical_substitute_char,
+    vertical_char_advance, vertical_letter_spacing, vertical_substitute_char,
 };
 use super::utils::{
     drawing_to_line_style, drawing_to_shape_style, extract_shape_transform, find_bin_data,
@@ -6771,7 +6771,7 @@ impl LayoutEngine {
                             is_para_end: false,
                             anchor: false,
                         });
-                        col_height += advance;
+                        col_height += advance + vertical_letter_spacing(advance, &text_style);
                         char_offset += 1;
                     }
                 }
@@ -6944,12 +6944,23 @@ impl LayoutEngine {
                     vertical_char_advance(ci.ch, &ci.style, text_direction)
                 }
             };
-            let text_length: f64 = slots.iter().filter(|ci| !ci.anchor).map(advance_of).sum();
+            let tracking_of = |ci: &CharInfo| {
+                if ci.anchor {
+                    0.0
+                } else {
+                    vertical_letter_spacing(advance_of(ci), &ci.style)
+                }
+            };
+            let text_length: f64 = slots
+                .iter()
+                .filter(|ci| !ci.anchor)
+                .map(|ci| advance_of(ci) + tracking_of(ci))
+                .sum();
             let (lead, gaps) = column_spacing(
                 slots
                     .iter()
                     .filter(|ci| !ci.anchor)
-                    .map(|ci| (ci.ch, advance_of(ci), 0.0)),
+                    .map(|ci| (ci.ch, advance_of(ci) + tracking_of(ci), tracking_of(ci))),
                 col.total_height - text_length,
                 (inner_area.height - col.start).min(col.length),
                 col.alignment,
@@ -6984,7 +6995,8 @@ impl LayoutEngine {
                 let needs_rotation =
                     !ci.anchor && (is_rotate || (text_direction == 1 && !is_cjk_char(ci.ch)));
                 let advance = advance_of(ci);
-                let gap = gaps.get(i - col.start_idx).copied().unwrap_or(0.0);
+                // 다음 글자까지 비우는 길이: 자간과 정렬로 벌린 몫
+                let gap = tracking_of(ci) + gaps.get(i - col.start_idx).copied().unwrap_or(0.0);
 
                 // 열 높이 초과 시 렌더링 중단. 그림이 열을 채운 문단의 캐럿 자리는 남긴다.
                 if !ci.anchor && char_y + advance > col_bottom + 0.5 {
