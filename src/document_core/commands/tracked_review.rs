@@ -193,21 +193,8 @@ fn span_is_reviewable(
         if boundary {
             // 문단 끝의 변경은 앞 문단 마지막 슬롯 뒤, 뒤 문단 첫 슬롯 앞이다.
             // 개체의 글자 위치가 그 끝과 같아도 개체 자체를 잘라내지 않는다.
-            if c.is_floating_object()
-                || c.is_treat_as_char_object()
-                || matches!(
-                    c,
-                    Control::Table(_)
-                        | Control::Footnote(_)
-                        | Control::Endnote(_)
-                        | Control::Bookmark(_)
-                )
-            {
-                return true;
-            }
-            if matches!(c, Control::Field(_)) {
-                return p.field_ranges.iter().any(|r| r.control_idx == i);
-            }
+            return !matches!(c, Control::Field(_))
+                || p.field_ranges.iter().any(|r| r.control_idx == i);
         }
         positions.get(i).is_some_and(|pos| {
             (format_only || !(a..=b).contains(pos))

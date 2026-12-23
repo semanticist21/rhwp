@@ -996,3 +996,37 @@ fn deleting_text_up_to_a_memo_takes_the_note_at_its_edge() {
         }
     }
 }
+
+/// 덧말이나 글자 겹침으로 끝나는 문단도 기록하며 이을 수 있다.
+#[test]
+fn a_paragraph_that_ends_in_ruby_can_be_joined_while_recording() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가").unwrap();
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.insert_text_native(0, 1, 0, "나").unwrap();
+    core.insert_ruby_native(0, 0, 1, r#"{"mainText":"본말","rubyText":"덧"}"#)
+        .unwrap();
+    core.record_boundary_before_merge(0, 0, &[], 1, "박", "2026-12-24T06:15:00Z")
+        .unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        for (accept, want) in [(true, vec!["가나"]), (false, vec!["가", "나"])] {
+            let mut core = DocumentCore::from_bytes(&bytes).unwrap();
+            core.decide_text_change(1, accept).unwrap();
+            let paragraphs = &core.document().sections[0].paragraphs;
+            assert_eq!(
+                paragraphs
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>(),
+                want
+            );
+            assert!((paragraphs[0].controls.iter())
+                .any(|c| matches!(c, rhwp::model::control::Control::Ruby(_))));
+        }
+    }
+}
