@@ -1709,12 +1709,13 @@ impl Paragraph {
     /// 그려지지 않는다.
     ///
     /// 호출 전에 제어문자를 `controls` 에서 빼고, 뺀 선두 연속 개수를 넘긴다. 선행 공간이
-    /// 그보다 작으면 있는 만큼만 거둔다.
+    /// 그보다 작으면 있는 만큼만 거둔다. 글이 없는 문단은 선행 공간을 잴 첫 글자가 없으므로 뺀 만큼 거둔다.
     pub(crate) fn release_leading_extended_control_slots(&mut self, control_count: usize) {
+        let room = self.char_offsets.first().copied();
         let released = u32::try_from(control_count)
             .unwrap_or(u32::MAX)
             .saturating_mul(8)
-            .min(self.char_offsets.first().copied().unwrap_or(0));
+            .min(room.unwrap_or(self.char_count.saturating_sub(1)));
         if released == 0 {
             return;
         }
