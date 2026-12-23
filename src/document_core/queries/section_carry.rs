@@ -8,6 +8,7 @@ use super::rendering::{apply_page_number_layouts_for_section, assign_master_page
 use crate::model::control::{AutoNumberType, Control};
 use crate::model::document::Section;
 use crate::model::header_footer::HeaderFooterApply;
+use crate::renderer::page_number::{PageControlEvents, PageNumberAssigner};
 use crate::renderer::pagination::{
     collect_header_footer_controls_with_storage, header_footer_carried_hosts_with_storage,
     ActiveHeaderFooter, HeaderFooterRef, MasterPageRef, PaginationResult, SectionCarry,
@@ -123,9 +124,15 @@ pub(super) fn finish_section_pages<S: Storage>(
     // [Issue #6206] 표 셀 안 `newNum`은 `page_number_offset`의 최상위 스캔에 걸리지 않는다. 그런 구역에도 이어 받은
     // 번호를 더하되, 재시작이 발화한 쪽부터는 멈춘다. `새 번호로 시작` 값은 절대값이라 더하면 안 된다.
     let offset = page_number_offset(section, carry.last_page_number);
-    let previous = std::mem::replace(&mut result.page_number_offset, offset);
-    for page in (result.pages.iter_mut()).take_while(|page| !page.page_number_restarted) {
-        page.page_number = page.page_number - previous + offset;
+    // 홀짝 조정(`pgct`)은 이어 받은 번호로 다시 센다. 구역 안 번호로 고른 홀짝에 번호를 더하면 어긋난다.
+    if std::mem::replace(&mut result.page_number_offset, offset) != offset {
+        let events =
+            PageControlEvents::collect_with_storage(&result.pages, &section.paragraphs, storage)?;
+        let mut numbers = PageNumberAssigner::new_for_pages(&events.new_numbers, offset + 1)
+            .with_parity_adjusts(&events.parity_adjusts);
+        for page in (result.pages.iter_mut()).take_while(|page| !page.page_number_restarted) {
+            page.page_number = numbers.assign_with_storage(page, storage)?;
+        }
     }
     // 맞쪽 여백, 바탕쪽, 머리말·꼬리말은 모두 최종 쪽 번호로 고른다.
     apply_page_number_layouts_for_section(result, section);
@@ -310,6 +317,24 @@ mod tests {
         add_page(&mut core, 0);
         assert_eq!(numbers(&core)[1..], restarted);
         same_as_full_layout(&mut core, "새 번호");
+    }
+
+    /// 쪽 중간의 홀짝 조정은 구역 안 차례가 아니라 이어 받은 번호를 본다.
+    #[test]
+    fn an_odd_or_even_start_inside_a_later_section_counts_from_the_earlier_ones() {
+        use crate::model::control::{Control, PageNumCtrl, PageStartsOn};
+        let mut core = document(&[1, 3, 1]);
+        let page_starts_on = PageStartsOn::Odd;
+        let start = Control::PageNumCtrl(PageNumCtrl { page_starts_on });
+        core.document.sections[1].paragraphs[1].controls.push(start);
+        core.mark_all_sections_dirty();
+        core.paginate();
+        assert_eq!(numbers(&core), [vec![1], vec![2, 3, 4], vec![5]]);
+        add_page(&mut core, 0);
+        assert_eq!(numbers(&core), [vec![1, 2], vec![3, 5, 6], vec![7]]);
+        same_as_full_layout(&mut core, "홀수 쪽부터");
+        remove_page(&mut core, 0);
+        assert_eq!(numbers(&core), [vec![1], vec![2, 3, 4], vec![5]]);
     }
 
     #[test]
