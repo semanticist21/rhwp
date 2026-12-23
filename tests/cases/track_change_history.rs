@@ -642,3 +642,82 @@ fn typing_at_the_start_of_every_paragraph_survives_both_formats() {
         assert_eq!(texts(&open(&core.export_hwp_native().unwrap())), want);
     }
 }
+
+/// 두 검토자의 변경이 엇갈려도 저장한 파일은 화면과 같고, 어느 차례로 결정해도 제 글만 바뀐다.
+#[test]
+fn a_deletion_that_crosses_the_edge_of_an_insertion_keeps_that_edge() {
+    /// 저장된 글자마다 넣은 기록인가, 지운 기록인가.
+    fn visible(stored: &[(char, bool, bool)]) -> String {
+        stored.iter().filter(|c| !c.2).map(|c| c.0).collect()
+    }
+    let date = "2026-12-24T06:15:00Z";
+    let mut wrong = Vec::new();
+    for (from, to) in (0..7).flat_map(|from| (from + 1..=7).map(move |to| (from, to))) {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "ab다라").unwrap();
+        core.record_text_edit(0, 0, &[], 1, 1, "new", "박", date, true)
+            .unwrap();
+        core.record_text_edit(0, 0, &[], from, to, "", "김", date, true)
+            .unwrap();
+        let stored: Vec<_> = ("anewb다라".chars().enumerate())
+            .map(|(i, c)| (c, (1..4).contains(&i), (from..to).contains(&i)))
+            .collect();
+        let open = |core: &DocumentCore| {
+            [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ]
+            .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap())
+        };
+        let [hwp, hwpx] = open(&core);
+        let [again, _] = open(&hwpx);
+        let [_, crossed] = open(&hwp);
+        for (source, mut core) in [
+            ("화면", core),
+            ("HWP", hwp),
+            ("HWPX", hwpx),
+            ("HWPX에서 HWP", again),
+            ("HWP에서 HWPX", crossed),
+        ] {
+            let start = core.save_snapshot_native();
+            for deletion_first in [true, false] {
+                for (delete, insert) in [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    core.restore_snapshot_native(start).unwrap();
+                    let case = format!("{from}..{to} {source} {deletion_first} {delete} {insert}");
+                    let mut want = stored.clone();
+                    // 앞 기록을 결정하면 뒤 기록의 번호가 하나 줄어든다.
+                    let steps = if deletion_first {
+                        [(true, 2), (false, 1)]
+                    } else {
+                        [(false, 1), (true, 1)]
+                    };
+                    for (deletion, id) in steps {
+                        if track_change::change_records(&core.document().doc_info).count()
+                            < id as usize
+                        {
+                            continue;
+                        }
+                        let accept = if deletion { delete } else { insert };
+                        if let Err(error) = core.decide_text_change(id, accept) {
+                            wrong.push(format!("{case}: {error}"));
+                            break;
+                        }
+                        match (deletion, accept) {
+                            (true, true) => want.retain(|c| !c.2),
+                            (true, false) => want.iter_mut().for_each(|c| c.2 = false),
+                            (false, true) => {}
+                            (false, false) => want.retain(|c| !c.1),
+                        }
+                        let text = &core.document().sections[0].paragraphs[0].text;
+                        if *text != visible(&want) {
+                            wrong.push(format!("{case}: {text:?} != {:?}", visible(&want)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}

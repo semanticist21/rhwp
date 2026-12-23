@@ -761,13 +761,18 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
         return;
     }
     para.range_tags.retain(|t| !is_tracking_tag(t.tag));
-    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
     let tracking = para.tracking.get_or_insert_with(Default::default);
-    tracking.items.extend(
-        events
-            .into_iter()
-            .map(|(pos, _, _, item)| TrackedAt { pos, item }),
-    );
+    // 이미 담긴 표지는 짝이 조각 밖에 있는 더 넓은 영역의 것이라, 같은 자리에서 먼저 열리고 늦게 닫힌다.
+    events.extend(tracking.items.drain(..).map(|t| {
+        let begin = matches!(t.item, TrackedItem::Begin { .. });
+        let order = if begin { (1, 0) } else { (0, u64::MAX) };
+        (t.pos, order.0, order.1, t.item)
+    }));
+    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
+    tracking.items = events
+        .into_iter()
+        .map(|(pos, _, _, item)| TrackedAt { pos, item })
+        .collect();
 }
 
 /// 같은 자리 영역 표지의 순서 (시작, 끝). 바깥(긴) 영역이 먼저 열리고 안쪽이 먼저 닫힌다.

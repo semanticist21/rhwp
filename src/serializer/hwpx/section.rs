@@ -1153,7 +1153,9 @@ where
         .as_deref()
         .filter(|t| super::tracking::has_inline_history(para) || !t.hwpx_source_lines.is_empty())
     {
-        let (clone, tokens) = super::tracking::with_tokens(para, tracking, ctx);
+        let mut tracking = tracking.clone();
+        super::tracking::number_marks(&mut tracking.items, &mut Vec::new(), ctx);
+        let (clone, tokens) = super::tracking::with_tokens(para, &tracking);
         let (runs, linesegs, vert_end) =
             render_plain_paragraph_parts_with_storage(&clone, vert_start, ctx, storage)?;
         let saved = (!para.stored_text_partition_dirty || tracking.keep_hwpx_join_lines)

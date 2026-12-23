@@ -84,17 +84,51 @@ pub(super) fn restructures(para: &Paragraph) -> bool {
     })
 }
 
+/// 표지 번호가 없는(HWP 출처) 시작과 끝에 새 번호를 붙인다. 시작과 끝이 숨은 조각의 안팎에 나뉘어 있어도 같은 번호가 되게
+/// 조각까지 저장 순서대로 훑는다.
+pub(super) fn number_marks(
+    items: &mut [TrackedAt],
+    open: &mut Vec<(u8, u32, u32)>,
+    ctx: &mut SerializeContext,
+) {
+    for entry in items {
+        match &mut entry.item {
+            TrackedItem::Begin { kind, change, mark } if matches!(*kind, INSERT | DELETE) => {
+                if *mark == 0 {
+                    ctx.track_mark_seq += 1;
+                    *mark = ctx.track_mark_seq;
+                }
+                open.push((*kind, *change, *mark));
+            }
+            TrackedItem::End {
+                kind, change, mark, ..
+            } if matches!(*kind, INSERT | DELETE) => {
+                let paired = open
+                    .iter()
+                    .rposition(|&(k, c, _)| k == *kind && c == *change)
+                    .map(|i| open.remove(i).2);
+                if *mark == 0 {
+                    *mark = paired.unwrap_or(0);
+                }
+            }
+            TrackedItem::Hidden(fragment) => {
+                if let Some(tracking) = &mut fragment.tracking {
+                    number_marks(&mut tracking.items, open, ctx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// 자리표를 끼운 복제 문단과 자리표 목록.
 pub(super) fn with_tokens<'a>(
     para: &Paragraph,
     tracking: &'a ParagraphTracking,
-    ctx: &mut SerializeContext,
 ) -> (Paragraph, Vec<Token<'a>>) {
     let mut clone = para.clone();
     clone.tracking = None;
     let mut tokens = Vec::new();
-    // 짝 없는 표지 번호(HWP 출처)는 저장할 때 새로 붙인다.
-    let mut open: Vec<(u8, u32, u32)> = Vec::new();
     let mut previous_position = None;
     for (index, t) in tracking.items.iter().enumerate() {
         let token = match &t.item {
@@ -127,44 +161,25 @@ pub(super) fn with_tokens<'a>(
                 shape: mark.checked_sub(1),
                 paragraph_end: *paraend,
             },
-            TrackedItem::Begin { kind, change, mark } => {
-                let mark = if *mark == 0 {
-                    ctx.track_mark_seq += 1;
-                    ctx.track_mark_seq
-                } else {
-                    *mark
-                };
-                open.push((*kind, *change, mark));
-                Token::Mark {
-                    begin: true,
-                    kind: *kind,
-                    change: *change,
-                    mark,
-                    paraend: false,
-                }
-            }
+            TrackedItem::Begin { kind, change, mark } => Token::Mark {
+                begin: true,
+                kind: *kind,
+                change: *change,
+                mark: *mark,
+                paraend: false,
+            },
             TrackedItem::End {
                 kind,
                 change,
                 mark,
                 paraend,
-            } => {
-                let paired = open
-                    .iter()
-                    .rposition(|&(k, c, _)| k == *kind && c == *change)
-                    .map(|i| open.remove(i).2);
-                Token::Mark {
-                    begin: false,
-                    kind: *kind,
-                    change: *change,
-                    mark: if *mark == 0 {
-                        paired.unwrap_or(0)
-                    } else {
-                        *mark
-                    },
-                    paraend: *paraend,
-                }
-            }
+            } => Token::Mark {
+                begin: false,
+                kind: *kind,
+                change: *change,
+                mark: *mark,
+                paraend: *paraend,
+            },
             TrackedItem::Hidden(fragment) => Token::Hidden(fragment),
             TrackedItem::Break(head) => {
                 // 뒤 저장 문단의 문단 모양 변경은 경계 다음 항목에 있다.

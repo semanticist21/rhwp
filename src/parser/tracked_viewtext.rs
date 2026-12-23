@@ -1005,6 +1005,8 @@ fn capture_history(
     // (저장 위치, 순서, 겹침 순서, 항목). 같은 자리에서 시작하면 바깥(긴) 영역이 먼저 열리고,
     // 같은 자리에서 끝나면 안쪽(늦게 연) 영역이 먼저 닫힌다. 범위가 같으면 삭제가 바깥이다.
     let mut events: Vec<(usize, u8, u64, Cap)> = Vec::new();
+    // 한쪽 표지만 숨은 구간 안에 있는 영역은 그 표지를 조각에 담는다. 조각 뒤로 옮기면 영역이 지운 글까지 넓어진다.
+    let mut crossing: Vec<Vec<(usize, u8, u64, Cap)>> = vec![Vec::new(); spans.len()];
     // 숨은 구간 안의 영역은 조각에 담는다. 구간 경계의 빈 영역도 안쪽으로 본다.
     let inside = |start: usize, end: usize| {
         spans.iter().any(|&(a, b, cr)| {
@@ -1026,24 +1028,37 @@ fn capture_history(
         let paraend = end == len && units.last() == Some(&13);
         let _ = seq;
         let order = crate::model::track_change::nesting_order(start as u32, end as u32, kind);
-        events.push((start, 1, order.0, Cap::Begin { kind, change }));
         let end_key = if start == end { 2 } else { 0 };
-        events.push((
-            end,
-            end_key,
-            order.1,
-            Cap::End {
-                kind,
-                change,
-                paraend,
-            },
-        ));
+        let end_mark = Cap::End {
+            kind,
+            change,
+            paraend,
+        };
+        for event in [
+            (start, 1, order.0, Cap::Begin { kind, change }),
+            (end, end_key, order.1, end_mark),
+        ] {
+            let within = spans
+                .iter()
+                .position(|&(a, b, _)| a < event.0 && event.0 < b);
+            within
+                .filter(|_| kind != crate::model::track_change::PARA_SHAPE)
+                .map_or(&mut events, |span| &mut crossing[span])
+                .push(event);
+        }
     }
     for (seq, &(a, b, with_cr)) in spans.iter().enumerate() {
+        let mut marks = std::mem::take(&mut crossing[seq]);
+        marks.sort_by_key(|(pos, key, order, _)| (*pos, *key, *order));
         let mut fragment = Node {
             record: node.record.clone(),
             children: Vec::new(),
-            capture: Vec::new(),
+            capture: (marks.into_iter())
+                .map(|(pos, _, _, cap)| CapAt {
+                    pos: (pos - a) as u32,
+                    cap,
+                })
+                .collect(),
         };
         let level = node.record.level + 1;
         let mut text: Vec<u8> = units[a..b].iter().flat_map(|u| u.to_le_bytes()).collect();
