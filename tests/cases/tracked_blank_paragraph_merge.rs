@@ -562,3 +562,20 @@ fn a_paragraph_shape_change_follows_the_line_split_from_its_end() {
     decide_all(&mut host.core, false, "거절");
     assert_eq!(shape(&host.core, 1), before);
 }
+
+/// 쪽 모양을 유지하며 문서를 끼워 넣을 때, 글을 모두 지워 비어 보이는 구역을 버리지 않는다.
+#[test]
+fn an_imported_section_does_not_replace_a_section_with_deleted_text() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "성명").unwrap();
+    core.record_text_edit(0, 0, &[], 0, 2, "", AUTHOR, DATE, true)
+        .unwrap();
+    let source = Host::new(Area::Body).core;
+    core.import_section_layout_native(source.document(), 0, 0, true)
+        .unwrap();
+    assert_eq!(core.document().sections.len(), 2);
+    decide_all(&mut core, false, "거절");
+    let text = all_text(&core.document().sections[1].paragraphs);
+    assert_eq!(text, "성명");
+}

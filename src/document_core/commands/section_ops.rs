@@ -435,6 +435,11 @@ impl DocumentCore {
             && self.document.sections.get(at).is_some_and(|sec| {
                 sec.paragraphs.len() == 1
                     && sec.paragraphs[0].text.is_empty()
+                    // 글을 지운 기록이 남은 구역은 비어 보여도 원문을 품는다.
+                    && sec.paragraphs[0]
+                        .tracking
+                        .as_ref()
+                        .is_none_or(|history| history.items.is_empty())
                     && sec.paragraphs[0]
                         .controls
                         .iter()
