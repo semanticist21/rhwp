@@ -621,8 +621,8 @@ pub struct Bullet {
     /// HWPX에서 그림 사용을 표시했지만 실제 그림 참조가 없는 원본 속성이다.
     #[serde(skip_serializing)]
     pub hwpx_image_without_ref: bool,
-    /// 이미지 글머리 데이터 (대비, 밝기, 효과, ID)
-    pub image_data: [u8; 4],
+    /// 이미지 글머리 데이터 (대비, 밝기, 효과, 그림 번호 두 바이트)
+    pub image_data: [u8; 5],
     /// 체크 글머리표 문자
     pub check_bullet_char: char,
     /// HWPX `<hh:bullet>` 자식 `<hh:paraHead>`(+`<hh:img>`) 원본 구간 (무손실 splice 용).
@@ -639,9 +639,43 @@ impl Bullet {
             return None;
         }
         if self.raw_para_head.is_none() {
-            return (self.image_data[3] != 0).then_some(u16::from(self.image_data[3]));
+            return Some(u16::from_le_bytes([self.image_data[3], self.image_data[4]]))
+                .filter(|id| *id > 0);
         }
         u16::try_from(self.image_bullet).ok().filter(|id| *id > 0)
+    }
+
+    /// HWP 그림 데이터에 적는 그림 번호를 바꾼다.
+    pub(crate) fn set_image_number(&mut self, id: u16) {
+        self.image_data[3..].copy_from_slice(&id.to_le_bytes());
+    }
+
+    /// 다른 문서로 옮긴 그림 글머리표가 `id`를 가리키게 한다. 읽는 자리([`Self::image_reference`])와 HWPX
+    /// 저장이 그대로 다시 쓰는 원본 구간을 함께 고친다. 원본에 없던 그림(0)은 없는 채로 두어 글머리표 문자를
+    /// 그린다. 원본 구간에서 그림 참조 하나를 짚을 수 없으면 아무것도 바꾸지 않고 `false`다.
+    pub(crate) fn set_image_reference(&mut self, id: u16) -> bool {
+        if self.raw_para_head.is_none() {
+            self.set_image_number(id);
+            return true;
+        }
+        let Some(raw) = self.para_head_with_image(&format!("image{id}")) else {
+            return false;
+        };
+        self.raw_para_head = Some(raw);
+        self.image_bullet = i32::from(id);
+        self.hwpx_image_without_ref = id == 0;
+        true
+    }
+
+    /// 원본 구간의 그림 이름을 `item`으로 바꾼 글. 원본 구간이 없거나 그림 참조 하나를 짚을 수 없으면 `None`이다.
+    pub(crate) fn para_head_with_image(&self, item: &str) -> Option<String> {
+        const KEY: &str = "binaryItemIDRef=\"";
+        let (before, rest) = self.raw_para_head.as_ref()?.split_once(KEY)?;
+        if rest.contains(KEY) {
+            return None;
+        }
+        let (_, after) = rest.split_once('"')?;
+        Some(format!("{before}{KEY}{item}\"{after}"))
     }
 }
 

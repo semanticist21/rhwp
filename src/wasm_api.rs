@@ -6120,6 +6120,7 @@ impl HwpDocument {
     /// 여러 셀의 width/height를 한 번에 조절한다 (배치).
     ///
     /// json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
+    /// `heightDelta`는 화면 높이에 더하고, 대신 `height`를 주면 셀 높이를 그 값으로 정한다.
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = resizeTableCells)]
     pub fn resize_table_cells(
@@ -11485,6 +11486,25 @@ impl HwpDocument {
         .map_err(|e| e.into())
     }
 
+    /// 표 높이와 쪽 나눔으로 늘기 전의 행 높이(HWPUNIT)를 경로로 조회한다.
+    ///
+    /// 반환: JSON `{"stored":[N,...],"own":[N,...],"merged":[N,...]}` — 셀에 적은 높이, 병합하지 않은 셀의
+    /// 내용까지 넣은 높이, 병합 셀의 내용까지 넣은 높이. 병합 셀에 적은 높이는 넣지 않는다.
+    #[wasm_bindgen(js_name = getTableRowHeightsByPath)]
+    pub fn get_table_row_heights_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+    ) -> Result<String, JsValue> {
+        self.get_table_row_heights_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            path_json,
+        )
+        .map_err(|e| e.into())
+    }
+
     /// 경로 기반 수직 커서 이동 (중첩 표용).
     ///
     /// 반환: JSON `{DocumentPosition + CursorRect + preferredX}`
@@ -12216,6 +12236,29 @@ impl HwpDocument {
     #[wasm_bindgen(js_name = restoreSnapshot)]
     pub fn restore_snapshot(&mut self, id: u32) -> Result<String, JsValue> {
         self.restore_snapshot_native(id).map_err(|e| e.into())
+    }
+
+    /// 표 셀 글자 입력 하나를 스냅샷으로 되돌린다. 쪽 나눔을 미뤘으면 `false`, 바로 했으면 `true`를 준다.
+    /// 스냅샷 뒤로 그 표 안의 글만 바뀌었을 때 쓴다. 미룬 쪽 나눔은 `flushDeferredPagination`이 한다.
+    #[wasm_bindgen(js_name = restoreCellTypingSnapshot)]
+    pub fn restore_cell_typing_snapshot(
+        &mut self,
+        id: u32,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+        cell_idx: usize,
+        cell_para_idx: usize,
+    ) -> Result<bool, JsValue> {
+        self.restore_cell_typing_snapshot_native(
+            id,
+            section_idx,
+            parent_para_idx,
+            control_idx,
+            cell_idx,
+            cell_para_idx,
+        )
+        .map_err(Into::into)
     }
 
     /// 편집 앞의 자리들을 맡기고 번호를 준다. 편집 뒤 `resolvePositions`로 간 곳을 받는다.

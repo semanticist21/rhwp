@@ -47,7 +47,7 @@ impl DocumentCore {
     /// applyCharFormat 글자 속성과 바탕 글자 모양이고 `fontSize` 0은 '본문 글자 크기 따름'이다.
     /// 없거나 null이면 글머리표가 본문 글자 모양을 따른다.
     /// `image`(바이트, 확장자)가 있으면 그 그림을 문서에 넣어 그림 글머리표로 만든다. 문자는 그림을
-    /// 그리지 못할 때 쓴다. HWP는 그림 번호를 한 바이트에 담으므로 255번째 그림까지 쓸 수 있다.
+    /// 그리지 못할 때 쓴다. HWP는 그림 번호를 두 바이트에 담는다.
     pub fn create_bullet_native(
         &mut self,
         json: &str,
@@ -93,8 +93,8 @@ impl DocumentCore {
             {
                 return Err(error("그림 글머리표의 그림이 비었거나 확장자가 잘못됨"));
             }
-            if self.document.bin_data_content.len() >= usize::from(u8::MAX) {
-                return Err(error("그림 글머리표는 문서의 255번째 그림까지 쓸 수 있음"));
+            if self.document.bin_data_content.len() >= usize::from(u16::MAX) {
+                return Err(error("문서에 그림을 더 넣을 수 없음"));
             }
         }
         if self.document.doc_info.bullets.len() >= usize::from(u16::MAX) {
@@ -114,10 +114,13 @@ impl DocumentCore {
             text_distance,
             char_shape_id,
             bullet_char,
-            // 한/글 HWP처럼 그림 사용 여부 1과 그림 데이터 넷째 바이트의 그림 번호로 둔다.
+            // 한/글 HWP처럼 그림 사용 여부 1과 그림 데이터 끝의 그림 번호로 둔다.
             image_bullet: i32::from(image_bullet > 0),
             // 대비·밝기 0, 효과 실제 그림, 그림 번호.
-            image_data: [0, 0, 0, image_bullet as u8],
+            image_data: {
+                let [low, high] = image_bullet.to_le_bytes();
+                [0, 0, 0, low, high]
+            },
             ..Default::default()
         });
         // 원본 DocInfo 스트림을 그대로 쓰지 않도록 표시한다.
