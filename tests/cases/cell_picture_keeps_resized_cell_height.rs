@@ -454,7 +454,7 @@ fn a_take_place_picture_keeps_an_inline_table_below_body_text_on_its_page() {
 
 #[test]
 fn a_table_made_with_row_heights_keeps_the_height_it_draws() {
-    // 앱의 표 만들기(높이 지정)·표 그리기처럼 첫 셀 높이를 정하고 나머지 셀을 같은 줄 높이로 조절한다.
+    // 앱의 표 만들기(높이 지정)·표 그리기처럼 첫 셀 높이를 정하고 나머지 셀을 같은 높이 값으로 맞춘다.
     for (rows, row_height) in [(5u16, 1600u32), (2, 10000)] {
         let mut doc = DocumentCore::new_empty();
         doc.create_blank_document_native().expect("빈 문서");
@@ -470,12 +470,7 @@ fn a_table_made_with_row_heights_keeps_the_height_it_draws() {
         )
         .expect("첫 셀 높이");
         let updates: Vec<String> = (1..cells.len())
-            .map(|cell| {
-                format!(
-                    "{{\"cellIdx\":{cell},\"widthDelta\":0,\"heightDelta\":{}}}",
-                    row_height as i64 - i64::from(cells[0])
-                )
-            })
+            .map(|cell| format!("{{\"cellIdx\":{cell},\"widthDelta\":0,\"height\":{row_height}}}"))
             .collect();
         doc.resize_table_cells_by_cell_path_native(
             0,
