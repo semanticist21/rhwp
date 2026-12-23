@@ -335,12 +335,8 @@ impl Scan<'_> {
                     if b.char_shape_id != u32::MAX {
                         self.add(Resource::Char(b.char_shape_id), path)?;
                     }
-                    if b.image_bullet != 0 {
-                        return Err(reject(
-                            path,
-                            "unsupportedResource",
-                            "image bullet reference encoding requires a separate contract",
-                        ));
+                    if let Some(id) = b.image_reference() {
+                        self.add(Resource::Image(id), path)?;
                     }
                 }
                 Resource::Image(id) => {

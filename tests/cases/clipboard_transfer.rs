@@ -395,3 +395,88 @@ fn style_copies_from_separate_fragments_take_distinct_aliases() {
         "{names:?}"
     );
 }
+
+/// 그림 글머리표 문단은 제 그림째 옮겨 간다. 대상 문서에 다른 그림이 먼저 있어 그림 번호가 어긋나는 때와,
+/// 번호를 원본 구간(HWPX `paraHead`)에도 적는 문서끼리도 같은 그림을 가리켜야 한다.
+#[test]
+fn a_picture_bullet_brings_its_picture_to_another_document() {
+    // 엔진은 그림을 풀지 않고 바이트를 옮기므로 서로 다르기만 하면 된다.
+    const OTHER: &[u8] = b"\x89PNG\r\n\x1a\nother";
+    const MARK: &[u8] = b"\x89PNG\r\n\x1a\nbullet";
+    let picture_of = |doc: &rhwp::model::document::Document, paragraph: usize| {
+        let paragraph = &doc.sections[0].paragraphs[paragraph];
+        let shape = &doc.doc_info.para_shapes[usize::from(paragraph.para_shape_id)];
+        assert_eq!(shape.head_type, rhwp::model::style::HeadType::Bullet);
+        let bullet = &doc.doc_info.bullets[usize::from(shape.numbering_id) - 1];
+        let id = bullet.image_reference().expect("글머리표 그림");
+        doc.bin_data_content[usize::from(id) - 1]
+            .data
+            .load()
+            .to_vec()
+    };
+    let reopen = |doc: &HwpDocument, hwpx: bool| {
+        let bytes = if hwpx {
+            doc.export_hwpx_native().unwrap()
+        } else {
+            doc.export_hwp_native().unwrap()
+        };
+        HwpDocument::from_bytes(&bytes).unwrap()
+    };
+    let mut made = blank("글머리");
+    let bullet = made
+        .create_bullet_native(r#"{"char":"●"}"#, Some((MARK, "png")))
+        .unwrap();
+    made.apply_para_format_native(
+        0,
+        0,
+        &format!(r#"{{"headType":"Bullet","numberingId":{bullet},"paraLevel":0}}"#),
+    )
+    .unwrap();
+    // 문단 끝까지 골라야 문단 모양이 함께 간다.
+    made.split_paragraph_native(0, 0, 3, None).unwrap();
+    for from_hwpx in [false, true] {
+        for to_hwpx in [false, true] {
+            let mut from = reopen(&made, from_hwpx);
+            let mut target = blank("그림");
+            target
+                .insert_picture_native(
+                    0,
+                    0,
+                    0,
+                    &[],
+                    OTHER,
+                    3000,
+                    3000,
+                    1,
+                    1,
+                    "png",
+                    "점",
+                    None,
+                    None,
+                )
+                .unwrap();
+            let mut to = reopen(&target, to_hwpx);
+            to.split_paragraph_native(0, 0, 2, None).unwrap();
+            from.copy_selection_native(0, 0, 0, 1, 0).unwrap();
+            let fragment = from.export_clipboard_native().unwrap();
+            let source = HwpDocument::from_bytes(&fragment).unwrap();
+            // 두 번 붙여도 정의와 그림은 한 벌이다.
+            for _ in 0..2 {
+                to.import_clipboard_native(source.document()).unwrap();
+            }
+            to.paste_internal_native(0, 1, 0).unwrap();
+            let doc = to.document();
+            assert_eq!(doc.sections[0].paragraphs[1].text, "글머리");
+            assert_eq!(picture_of(doc, 1), MARK, "{from_hwpx} {to_hwpx}");
+            assert_eq!(doc.bin_data_content.len(), 2);
+            for saved_hwpx in [false, true] {
+                let saved = reopen(&to, saved_hwpx);
+                assert_eq!(
+                    picture_of(saved.document(), 1),
+                    MARK,
+                    "{from_hwpx} {to_hwpx} {saved_hwpx}"
+                );
+            }
+        }
+    }
+}
