@@ -578,9 +578,10 @@ impl DocumentCore {
                             author,
                             date,
                             true,
+                            // 자기 삽입 표지 앞에 붙은 개체는 앞 조각의 글과 함께 지운다.
                             [
                                 sides[0].filter(|_| index == 0),
-                                sides[1].filter(|_| index == last),
+                                if index == last { sides[1] } else { Some(true) },
                             ],
                         )?;
                     }
