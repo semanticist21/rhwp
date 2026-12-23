@@ -339,7 +339,7 @@ pub(crate) fn document_has_private_info(document: &crate::model::document::Docum
                 section,
                 para,
                 &mut Vec::new(),
-                false,
+                true,
                 &mut |p, _, _, _| {
                     found |= p.controls.iter().any(|c| is_private_field(c).is_some());
                 },
@@ -352,18 +352,20 @@ pub(crate) fn document_has_private_info(document: &crate::model::document::Docum
 impl DocumentCore {
     fn walk_private_paragraphs<'a>(
         &'a self,
+        deep: bool,
         visit: &mut dyn FnMut(&'a Paragraph, usize, usize, &[ControlCodeStep]),
     ) {
         for (section, s) in self.document.sections.iter().enumerate() {
             for (para, p) in s.paragraphs.iter().enumerate() {
-                walk_paragraph(p, section, para, &mut Vec::new(), false, visit);
+                walk_paragraph(p, section, para, &mut Vec::new(), deep, visit);
             }
         }
     }
 
+    /// 문서의 보호 필드. 숨은 설명 안의 보호도 세어야 암호 변경과 해제가 그 글을 남기지 않는다.
     fn protected_fields(&self) -> Vec<Protected> {
         let mut out = Vec::new();
-        self.walk_private_paragraphs(&mut |p, section, para, path| {
+        self.walk_private_paragraphs(true, &mut |p, section, para, path| {
             for range in &p.field_ranges {
                 if let Some(field) = p.controls.get(range.control_idx).and_then(is_private_field) {
                     out.push(Protected {
@@ -382,7 +384,7 @@ impl DocumentCore {
     /// 개인 정보 찾기에 쓰는 문단(본문·표 셀·글상자·캡션·머리말·꼬리말·각주·미주) 글과 이미 보호한 범위.
     pub fn private_info_paragraphs_native(&self) -> Vec<PrivateInfoParagraph> {
         let mut out = Vec::new();
-        self.walk_private_paragraphs(&mut |p, section, para, path| {
+        self.walk_private_paragraphs(false, &mut |p, section, para, path| {
             out.extend(listed_paragraph(p, section, para, path, None));
         });
         out
