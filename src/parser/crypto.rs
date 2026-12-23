@@ -11,8 +11,16 @@ use super::cfb_reader::{decompress_stream, decompress_stream_limited, CfbError};
 use super::record::Record;
 use super::tags;
 
-/// 현재 지원하는 HWP5 비밀번호 암호화 방식(FileHeader EncryptVersion).
+/// 저장할 때 쓰는 HWP5 비밀번호 암호화 방식(FileHeader EncryptVersion).
 pub use crate::password_crypto::HWP5_ENCRYPT_VERSION as SUPPORTED_PASSWORD_ENCRYPT_VERSION;
+
+/// 열 수 있는 암호 방식인지. 0~2는 한/글 7.0 전의 DES이고 4는 그 뒤의 AES이다.
+///
+/// 한/글 12.30은 0·1·2로 적힌 DES 암호문을 열고, 3으로 적으면 맞는 암호도 틀렸다고 한다. 0으로 적힌
+/// AES 암호문도 열지 않으므로 번호로 방식을 정한다.
+pub(crate) fn supports_password_scheme(encrypt_version: u32) -> bool {
+    matches!(encrypt_version, 0..=2 | SUPPORTED_PASSWORD_ENCRYPT_VERSION)
+}
 
 // 한컴은 암호 HWP의 첫 문서 속성 레코드에서 실제 속성 앞 256바이트를 건너뛴다.
 // 암호를 풀고 난 뒤의 모델과 원본 보존 스트림은 일반 HWP와 같은 26바이트를 쓴다.
@@ -100,8 +108,6 @@ pub enum CryptoError {
     DecompressError(String),
     DecompressedStreamLimitExceeded { max_bytes: usize },
     WrongPassword,
-    UnverifiedPassword,
-    UnreadablePasswordBody,
     UnsupportedScheme { encrypt_version: u32 },
 }
 
@@ -123,17 +129,9 @@ impl std::fmt::Display for CryptoError {
             Self::WrongPassword => {
                 write!(f, "비밀번호가 일치하지 않거나 암호화 데이터가 손상되었습니다")
             }
-            Self::UnverifiedPassword => write!(
-                f,
-                "암호 방식이 기록되지 않은 문서입니다 (EncryptVersion 0). 입력한 비밀번호로 문서 정보를 확인하지 못했습니다. 오류코드: HWP_PASSWORD_UNVERIFIED"
-            ),
-            Self::UnreadablePasswordBody => write!(
-                f,
-                "문서 정보는 읽었지만 암호화된 본문을 읽지 못했습니다. 오류코드: HWP_PASSWORD_BODY_UNREADABLE"
-            ),
             Self::UnsupportedScheme { encrypt_version } => write!(
                 f,
-                "지원하지 않는 암호화 방식: EncryptVersion {encrypt_version} (지원: {SUPPORTED_PASSWORD_ENCRYPT_VERSION})"
+                "지원하지 않는 암호화 방식: EncryptVersion {encrypt_version} (지원: 0~2, {SUPPORTED_PASSWORD_ENCRYPT_VERSION})"
             ),
         }
     }
