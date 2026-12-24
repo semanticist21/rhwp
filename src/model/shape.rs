@@ -507,6 +507,17 @@ impl Default for ShapeComponentAttr {
 }
 
 impl ShapeComponentAttr {
+    /// 이 도형 자신의 저장 배율(첫 scaMatrix의 가로 e1, 세로 e5). 묶음 배율은 그다음 쌍이다.
+    fn own_scale(&self) -> Option<(f64, f64)> {
+        // 쌍 개수(2바이트)와 이동 행렬(48바이트) 다음이 첫 scaMatrix다.
+        let value = |index: usize| {
+            let at = 2 + 48 + index * 8;
+            let bytes = self.raw_rendering.get(at..at + 8)?;
+            Some(f64::from_le_bytes(bytes.try_into().ok()?))
+        };
+        Some((value(0)?, value(4)?))
+    }
+
     /// 묶음 자식의 합성 행렬이 원본 상자를 옮긴 외접 상자 크기(HWPUNIT).
     pub(crate) fn rendered_extent(&self) -> (f64, f64) {
         let (w, h) = (
@@ -1049,6 +1060,53 @@ pub struct LineShape {
     pub started_right_or_bottom: bool,
     /// 연결선 데이터 (ctrl_id='$col'일 때만 Some)
     pub connector: Option<ConnectorData>,
+}
+
+impl LineShape {
+    /// 수평선·수직선의 크기 0을 되돌린다. 한/글은 선을 원래 크기 100×100으로 두고 배율로 늘려, 눕힌 축의 배율이 0이다.
+    ///
+    /// - HWPX: 공용 파서는 `curSz` 0을 "크기를 바꾸지 않음"으로 보고 원래 크기로 채운다. 배율이 0이면 정말 0이다.
+    ///   개체 크기 1은 한/글도 적으므로, 원래 크기와 같은 값만 0으로 되돌린다.
+    /// - 우리 구판은 그렇게 채운 100을 HWP에 저장했다. 표본에는 배율이 0인 축의 개체 크기가 100인 선이 없어 바로 편다.
+    ///   현재 크기만 100인 표본은 있어 그대로 두고, 개체 크기를 저장하지 않는 묶음 안 선도 고치지 않는다.
+    pub(crate) fn restore_flat_axis(&mut self) {
+        const UNSCALED: u32 = 100;
+        let attr = &mut self.drawing.shape_attr;
+        let Some((e1, e5)) = attr.own_scale() else {
+            return;
+        };
+        let (common, original, current, was_zero) = if e1 == 0.0 && e5 != 0.0 {
+            (
+                &mut self.common.width,
+                attr.original_width,
+                &mut attr.current_width,
+                &mut attr.current_width_was_zero,
+            )
+        } else if e5 == 0.0 && e1 != 0.0 {
+            (
+                &mut self.common.height,
+                attr.original_height,
+                &mut attr.current_height,
+                &mut attr.current_height_was_zero,
+            )
+        } else {
+            return;
+        };
+        if *was_zero {
+            *current = 0;
+            *was_zero = false;
+            if *common == original {
+                *common = 0;
+            }
+        } else if attr.group_level == 0
+            && original == UNSCALED
+            && *common == UNSCALED
+            && matches!(*current, 0 | UNSCALED)
+        {
+            *common = 0;
+            *current = 0;
+        }
+    }
 }
 
 /// 연결선 타입 (9종)

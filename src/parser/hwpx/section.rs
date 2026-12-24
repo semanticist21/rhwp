@@ -5838,7 +5838,7 @@ fn parse_shape_object(
         caption,
     };
 
-    let shape = match shape_type {
+    let mut shape = match shape_type {
         b"rect" => ShapeObject::Rectangle(RectangleShape {
             common,
             drawing,
@@ -5944,6 +5944,10 @@ fn parse_shape_object(
             text_art: None,
         }),
     };
+
+    if let ShapeObject::Line(line) = &mut shape {
+        line.restore_flat_axis();
+    }
 
     Ok(Control::Shape(Box::new(shape)))
 }
