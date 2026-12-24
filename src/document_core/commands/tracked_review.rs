@@ -1137,28 +1137,59 @@ fn document_references(doc: &mut Document) -> std::collections::BTreeSet<u32> {
     ids
 }
 
-/// 붙일 조각의 변경 기록이 문서에도 있거나 이미 없어진 기록이면 조각에서 기록과 지운 글을 뺀다.
+/// 붙일 조각의 변경 기록 가운데 문서에도 있는 기록과 그 지운 글을 조각에서 뺀다. 이 조각에만 남은 기록은 여기서 빼면
+/// 지운 글이 어디에도 남지 않으므로 그대로 둔다. 이미 없어진 기록이 섞인 조각은 번호를 믿을 수 없어 모두 뺀다.
 pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph]) {
-    fn strip(paragraphs: &mut [Paragraph]) {
+    use std::collections::BTreeSet;
+    fn ids_in(p: &mut Paragraph) -> BTreeSet<u32> {
+        let mut ids = BTreeSet::new();
+        referenced(std::slice::from_mut(p), &mut ids);
+        ids
+    }
+    fn strip(paragraphs: &mut [Paragraph], dropped: &BTreeSet<u32>) {
         for p in paragraphs {
-            p.tracking = None;
-            p.range_tags.retain(|r| !tc::is_tracking_tag(r.tag));
+            if ids_in(p).is_disjoint(dropped) {
+                continue;
+            }
+            p.range_tags.retain(|r| {
+                !tc::is_tracking_tag(r.tag) || !dropped.contains(&(r.tag & 0x00ff_ffff))
+            });
+            if let Some(tracking) = &mut p.tracking {
+                // 번호 없는 문단 경계는 바로 앞 지운 글을 따른다.
+                let mut kept = false;
+                tracking.items.retain_mut(|entry| match &mut entry.item {
+                    TrackedItem::Begin { change, .. } | TrackedItem::End { change, .. } => {
+                        !dropped.contains(change)
+                    }
+                    TrackedItem::Hidden(original) | TrackedItem::Break(original) => {
+                        let ids = ids_in(original);
+                        if !ids.is_empty() {
+                            kept = !ids.is_subset(dropped);
+                        }
+                        strip(std::slice::from_mut(original), dropped);
+                        kept
+                    }
+                });
+                tracking.hwpx_source_lines.clear();
+                if tracking.items.is_empty() {
+                    p.tracking = None;
+                }
+            }
             let _ = visit_owned(p, &mut |children, _, _| {
-                strip(children);
+                strip(children, dropped);
                 Ok(())
             });
         }
     }
-    let mut ids = std::collections::BTreeSet::new();
+    let mut ids = BTreeSet::new();
     referenced(copied, &mut ids);
-    if ids.is_empty() {
+    let Some(&last) = ids.last() else {
         return;
+    };
+    if last <= tc::change_records(&doc.doc_info).count() as u32 {
+        ids = &ids & &document_references(doc);
     }
-    let records = tc::change_records(&doc.doc_info).count() as u32;
-    if ids.last().is_some_and(|&last| last > records) || !ids.is_disjoint(&document_references(doc))
-    {
-        strip(copied);
-    }
+    strip(copied, &ids);
 }
 
 // 기록 하나를 문서에서 없애고 뒤 기록 번호를 당긴다. 처리한 범위 수와 바뀐 바탕쪽의 구역을 돌려준다.
