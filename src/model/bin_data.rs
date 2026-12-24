@@ -575,6 +575,20 @@ pub(crate) fn content_index(contents: &[BinDataContent], id: u16) -> Option<usiz
     }
 }
 
+impl BinData {
+    /// HWPX 그림 기록은 HWP 속성이 비어 있다. 그대로 HWP로 저장하면 외부 파일 연결로 읽히므로 채운다.
+    pub(crate) fn fill_hwp_attributes(&mut self) {
+        if self.attr & 0xf != 0 {
+            return;
+        }
+        (self.attr, self.status) = match self.data_type {
+            BinDataType::Link => return,
+            BinDataType::Storage => (0x0002, BinDataStatus::NotAccessed),
+            BinDataType::Embedding => (0x0101, BinDataStatus::Success),
+        };
+    }
+}
+
 /// Register embedded bytes using the shared content-position/storage-id contract.
 /// Callers that accept external batches must validate counts before registration.
 pub(crate) fn register_embedded_bin_data(

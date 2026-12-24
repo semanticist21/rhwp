@@ -424,8 +424,19 @@ struct BinPool {
     list: Vec<BinData>,
     content: Vec<BinDataContent>,
     map: HashMap<u16, u16>,
+    /// 이 문서 그림의 바이트 지문. 들일 그림과 견줄 때만 채운다.
+    digests: HashMap<usize, Option<Digest>>,
     next_storage_id: u16,
     imported: bool,
+}
+
+type Digest = [u8; 32];
+
+/// 바이트가 없는 항목은 서로 같은 그림으로 보지 않는다.
+fn digest(content: &BinDataContent) -> Option<Digest> {
+    use sha2::{Digest as _, Sha256};
+    let bytes = content.data.load_shared();
+    (!bytes.is_empty()).then(|| Sha256::digest(&bytes).into())
 }
 
 impl BinPool {
@@ -445,6 +456,7 @@ impl BinPool {
             list,
             content,
             map: HashMap::new(),
+            digests: HashMap::new(),
             next_storage_id,
             imported: false,
         }
@@ -459,7 +471,61 @@ impl BinPool {
         self.imported
     }
 
-    /// 외부 바이너리 참조를 현재 문서 번호로 옮긴다(없으면 그때 실어 들인다).
+    /// 그림 글머리표의 그림을 들인다. 원본 구간에서 그림 참조를 짚을 수 없으면 글머리표 문자로 둔다.
+    fn map_bullet(&mut self, foreign: &Document, bullet: &mut crate::model::style::Bullet) {
+        let Some(old) = bullet.image_reference() else {
+            return;
+        };
+        let id = self.map_id(foreign, old);
+        if !bullet.set_image_reference(id) {
+            bullet.image_bullet = 0;
+            bullet.raw_para_head = None;
+        }
+    }
+
+    /// 내장 글꼴의 파일을 들인다. 글꼴은 그림과 달리 순번이 아니라 저장 번호로 파일을 찾는다.
+    fn map_font(&mut self, foreign: &Document, font: &mut crate::model::style::Font) {
+        let mut map = |id: &mut Option<u16>| {
+            let Some(old) = *id else { return };
+            let ordinal = foreign.bin_data_content.iter().position(|c| c.id == old);
+            let ordinal = ordinal.and_then(|index| u16::try_from(index + 1).ok());
+            let new = self.map_id(foreign, ordinal.unwrap_or(0));
+            *id = new
+                .checked_sub(1)
+                .map(|index| self.content[usize::from(index)].id);
+        };
+        map(&mut font.resolved_bin_data_id);
+        if let Some(substitute) = &mut font.subst_font {
+            map(&mut substitute.resolved_bin_data_id);
+        }
+    }
+
+    /// 이 문서에 이미 있는 같은 그림의 자리. 같은 문서에서 나온 사본이면 자리도 같으므로 `near`부터 본다.
+    fn find_same(&mut self, record: &BinData, src: &BinDataContent, near: usize) -> Option<usize> {
+        let link = record.data_type == BinDataType::Link;
+        let wanted = if link { None } else { Some(digest(src)?) };
+        std::iter::once(near)
+            .chain(0..self.content.len())
+            .find(|&index| {
+                let (Some(own), Some(content)) = (self.list.get(index), self.content.get(index))
+                else {
+                    return false;
+                };
+                if own.data_type != record.data_type
+                    || own.abs_path != record.abs_path
+                    || own.rel_path != record.rel_path
+                {
+                    return false;
+                }
+                if link {
+                    return own.abs_path.is_some() || own.rel_path.is_some();
+                }
+                own.storage_id == content.id
+                    && *self.digests.entry(index).or_insert_with(|| digest(content)) == wanted
+            })
+    }
+
+    /// 외부 바이너리 참조(순번)를 현재 문서 순번으로 옮긴다. 같은 그림이 있으면 그것을 쓰고 없으면 그때 실어 들인다.
     fn map_id(&mut self, foreign: &Document, old: u16) -> u16 {
         if old == 0 {
             return 0;
@@ -473,11 +539,6 @@ impl BinPool {
             self.map.insert(old, 0);
             return 0;
         };
-        let new_id = u16::try_from(self.content.len().max(self.list.len()) + 1).unwrap_or(0);
-        if new_id == 0 {
-            self.map.insert(old, 0);
-            return 0;
-        }
         let mut record = foreign
             .doc_info
             .bin_data_list
@@ -488,16 +549,28 @@ impl BinPool {
                 extension: Some(src.extension.clone()),
                 ..Default::default()
             });
+        if let Some(index) = self.find_same(&record, src, usize::from(old - 1)) {
+            let id = u16::try_from(index + 1).unwrap_or(0);
+            self.map.insert(old, id);
+            return id;
+        }
+        let new_id = u16::try_from(self.content.len().max(self.list.len()) + 1).unwrap_or(0);
+        if new_id == 0 {
+            self.map.insert(old, 0);
+            return 0;
+        }
         record.raw_data = None;
+        record.fill_hwp_attributes();
         record.storage_id = self.next_storage_id;
         self.next_storage_id = self.next_storage_id.saturating_add(1);
 
-        self.list.push(record);
+        // 저장은 이 번호로 레코드를 찾는다. 순번을 적으면 번호에 구멍이 있는 문서에서 그림이 비어 저장된다.
         self.content.push(BinDataContent {
-            id: new_id,
+            id: record.storage_id,
             data: src.data.clone(),
             extension: src.extension.clone(),
         });
+        self.list.push(record);
         self.imported = true;
         self.map.insert(old, new_id);
         new_id
@@ -543,9 +616,7 @@ fn merge_foreign_doc_info(
         for font in foreign_slot {
             let mut candidate = font.clone();
             candidate.raw_data = None;
-            if let Some(bin) = candidate.resolved_bin_data_id {
-                candidate.resolved_bin_data_id = Some(pool.map_id(foreign, bin));
-            }
+            pool.map_font(foreign, &mut candidate);
             let idx = find_or_push(dst, &mut index, candidate);
             slot_map.push(u16::try_from(idx).unwrap_or(0));
         }
@@ -618,6 +689,7 @@ fn merge_foreign_doc_info(
             let mut candidate = bullet.clone();
             candidate.raw_data = None;
             candidate.char_shape_id = map.char_shape(candidate.char_shape_id);
+            pool.map_bullet(foreign, &mut candidate);
             let idx = find_or_push(dst, &mut index, candidate);
             map.bullets.push(u16::try_from(idx).unwrap_or(0));
         }
@@ -1152,9 +1224,7 @@ impl StyleShapeImport<'_> {
             None => {
                 let mut candidate = font.clone();
                 candidate.raw_data = None;
-                if let Some(bin) = candidate.resolved_bin_data_id {
-                    candidate.resolved_bin_data_id = Some(self.pool.map_id(self.foreign, bin));
-                }
+                self.pool.map_font(self.foreign, &mut candidate);
                 let dst = &mut self.current.doc_info.font_faces[slot];
                 dst.push(candidate);
                 dst.len() - 1
@@ -1236,6 +1306,7 @@ impl StyleShapeImport<'_> {
             let mut candidate = bullet.clone();
             candidate.raw_data = None;
             candidate.char_shape_id = self.char_shape(candidate.char_shape_id);
+            self.pool.map_bullet(self.foreign, &mut candidate);
             let idx = find_or_push_once(&mut self.current.doc_info.bullets, candidate);
             self.current.doc_info.bullet_count = self.current.doc_info.bullets.len() as u32;
             let id = u16::try_from(idx + 1).unwrap_or(0);

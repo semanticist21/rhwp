@@ -334,11 +334,15 @@ where
     S::Error: std::fmt::Display,
 {
     let value = match resolved_bin_data_id {
-        Some(id) => ctx.resolve_bin_id(id).ok_or_else(|| {
-            SerializeError::XmlError(format!(
-                "embedded font `{font_name}` references missing BinData id {id}"
-            ))
-        })?,
+        // 글꼴 참조는 그림과 달리 순번이 아니라 저장 번호다.
+        Some(id) => match ctx.bin_data_map.get(&id) {
+            Some(entry) => entry.manifest_id.as_str(),
+            None => {
+                return Err(SerializeError::XmlError(format!(
+                    "embedded font `{font_name}` references missing BinData id {id}"
+                )))
+            }
+        },
         None => original_ref,
     };
     xml_value(storage, value)
@@ -1141,9 +1145,14 @@ where
     // 못하는 속성까지 무손실 복원(numbering.raw_para_heads 와 동일 패턴, #2790).
     // 없으면(HWP5 경로 등) widthAdjust/textOffset/charPrIDRef 만 필드값으로 채운
     // 뼈대로 폴백 — checkable 은 checkedChar 유무를 따른다(#3028).
+    // 구간 안의 그림 이름은 순번이고 매니페스트 이름은 저장 번호라, 번호에 구멍이 있으면 서로 다르다.
     if let Some(raw) = &b.raw_para_head {
+        let named = b
+            .image_reference()
+            .and_then(|id| ctx.resolve_bin_id(id))
+            .and_then(|item| b.para_head_with_image(item));
         w.get_mut()
-            .write_all(raw.as_bytes())
+            .write_all(named.as_ref().unwrap_or(raw).as_bytes())
             .map_err(|e| SerializeError::XmlError(format!("bullet paraHead splice: {e}")))?;
     } else {
         if let Some(id) = b.image_reference() {

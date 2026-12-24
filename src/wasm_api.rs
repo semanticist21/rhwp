@@ -6112,6 +6112,7 @@ impl HwpDocument {
     /// 여러 셀의 width/height를 한 번에 조절한다 (배치).
     ///
     /// json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
+    /// `heightDelta`는 화면 높이에 더하고, 대신 `height`를 주면 셀 높이를 그 값으로 정한다.
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = resizeTableCells)]
     pub fn resize_table_cells(
@@ -11542,6 +11543,25 @@ impl HwpDocument {
         path_json: &str,
     ) -> Result<String, JsValue> {
         self.get_table_cell_bboxes_by_path_native(
+            section_idx as usize,
+            parent_para_idx as usize,
+            path_json,
+        )
+        .map_err(|e| e.into())
+    }
+
+    /// 표 높이와 쪽 나눔으로 늘기 전의 행 높이(HWPUNIT)를 경로로 조회한다.
+    ///
+    /// 반환: JSON `{"stored":[N,...],"own":[N,...],"merged":[N,...]}` — 셀에 적은 높이, 병합하지 않은 셀의
+    /// 내용까지 넣은 높이, 병합 셀의 내용까지 넣은 높이. 병합 셀에 적은 높이는 넣지 않는다.
+    #[wasm_bindgen(js_name = getTableRowHeightsByPath)]
+    pub fn get_table_row_heights_by_path(
+        &self,
+        section_idx: u32,
+        parent_para_idx: u32,
+        path_json: &str,
+    ) -> Result<String, JsValue> {
+        self.get_table_row_heights_by_path_native(
             section_idx as usize,
             parent_para_idx as usize,
             path_json,

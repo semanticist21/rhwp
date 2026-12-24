@@ -981,18 +981,15 @@ fn parse_bullet(data: &[u8]) -> Result<Bullet, DocInfoError> {
     // 이미지 글머리표 여부 (INT32, 4바이트)
     let image_bullet = r.read_i32().unwrap_or(0);
 
-    // 이미지 글머리 데이터 (4바이트)
-    let mut image_data = [0u8; 4];
-    for byte in &mut image_data {
+    // 이미지 글머리 데이터 (5바이트, 끝 두 바이트가 그림 번호). 예전 rhwp가 쓴 24바이트 레코드는
+    // 그림 번호의 윗바이트 없이 체크 글머리표 문자가 이어진다.
+    let mut image_data = [0u8; 5];
+    let stored = if data.len() == 24 { 4 } else { 5 };
+    for byte in &mut image_data[..stored] {
         *byte = r.read_u8().unwrap_or(0);
     }
 
     // 체크 글머리표 문자 (WCHAR, 2바이트)
-    // Recent Hancom records store the second byte of the image ID before
-    // checkedChar. Keep compatibility with older 24-byte rhwp records.
-    if data.len() >= 25 {
-        let _ = r.read_u8();
-    }
     let check_char_u16 = r.read_u16().unwrap_or(0);
     let check_bullet_char = char::from_u32(check_char_u16 as u32).unwrap_or('\0');
 

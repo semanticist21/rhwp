@@ -300,14 +300,14 @@ fn walk(doc: &mut Document, f: &mut dyn FnMut(BinRef<'_>, RawRecord)) {
         }
     }
     // 그림 글머리표도 DocInfo 의 1 기준 순번 참조다. 읽는 자리(`image_reference`)와 같은
-    // 필드에 되돌려 쓴다 — 순번은 줄기만 하므로 `u8` 자리를 넘지 않는다.
+    // 필드에 되돌려 쓴다.
     for bullet in &mut doc.doc_info.bullets {
         let Some(mut id) = bullet.image_reference() else {
             continue;
         };
         f(BinRef::Id(&mut id), RawRecord::None);
         if bullet.raw_para_head.is_none() {
-            bullet.image_data[3] = u8::try_from(id).unwrap_or(bullet.image_data[3]);
+            bullet.set_image_number(id);
         } else {
             bullet.image_bullet = i32::from(id);
         }

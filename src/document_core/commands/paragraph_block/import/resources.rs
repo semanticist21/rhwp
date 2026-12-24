@@ -323,8 +323,15 @@ impl Resources {
                         if v.char_shape_id != u32::MAX {
                             v.char_shape_id = result.id(Resource::Char(v.char_shape_id))?;
                         }
-                        // 그림 글머리표는 검증 단계에서 거부하므로 원본 구간의 참조는 글자 모양뿐이다.
-                        if let Some(raw) = &original.raw_para_head {
+                        if let Some(id) = original.image_reference() {
+                            let id = result.image(id)?;
+                            if !v.set_image_reference(id) {
+                                return Err(invalid(
+                                    "image bullet picture reference is not unique",
+                                ));
+                            }
+                        }
+                        if let Some(raw) = &v.raw_para_head {
                             let mapped = v.char_shape_id;
                             let raw = map_para_head_char_refs(raw, |_, old| {
                                 (original.char_shape_id == old).then_some(mapped)
