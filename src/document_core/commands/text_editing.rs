@@ -355,7 +355,7 @@ fn delete_paragraph_slots(
 ) {
     if let Some((from, to)) = form_logical_range {
         let suffix = para.split_at(to);
-        para.split_at(from);
+        para.cut_from(from);
         para.merge_from(&suffix);
         return;
     }
@@ -378,8 +378,8 @@ fn delete_paragraph_slots(
                 && !matches!(c, Control::SectionDef(_) | Control::ColumnDef(_))
         })
     {
-        // 나누고 합치면 걸친 필드·범위 태그·형광펜이 잘린다. 나누기(`split_at`)가 옮기지 않는 책갈피·
-        // 숨은 설명·찾아보기 표시 같은 자리 표지도 앞 조각 끝으로 끌려가 범위 뒤 제자리를 잃는다.
+        // 나누고 합치면 걸친 필드·범위 태그·형광펜이 잘리고, 범위 안의 책갈피·숨은 설명·찾아보기 표시 같은
+        // 자리 표지도 버리는 조각에 실려 사라진다.
         // 그런 문단은 고른 개체만 자리째 걷고 글을 지운다. 구역·단 정의는 늘 문단 맨 앞이라 그대로다.
         remove_controls_and_text(para, selected, start.0, end.0);
         para.invalidate_layout_inputs();
@@ -6146,7 +6146,7 @@ impl DocumentCore {
             if start_logical != end_logical {
                 let paragraph = &mut self.document.sections[section_idx].paragraphs[start_para];
                 let suffix = paragraph.split_at(end_logical);
-                paragraph.split_at(start_logical);
+                paragraph.cut_from(start_logical);
                 paragraph.merge_from(&suffix);
                 self.document.sections[section_idx].raw_stream = None;
                 self.reflow_body_after_range_deletion(section_idx, start_para);

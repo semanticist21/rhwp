@@ -1848,7 +1848,7 @@ impl DocumentCore {
         let Control::Table(table) = para.remove_control(control_idx) else {
             unreachable!("표 컨트롤 위치 확인됨")
         };
-        let tail = para.split_for_table(at);
+        let tail = para.split_at(at);
         let mut head = std::mem::take(para);
         let row_count = table.row_count;
         let mut cells = table.cells;

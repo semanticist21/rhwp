@@ -664,7 +664,8 @@ enum ParagraphSplit {
     /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체는 Enter처럼 앞 문단에 남고,
     /// 나누는 자리 뒤의 보통 책갈피는 그 글을 따라 새 문단으로 간다(한컴 12.30).
     Paste,
-    InsertTable,
+    /// 가운데를 들어내려고 자르기: 뒤 조각은 버리므로 보통 책갈피 같은 자리 표지는 앞 조각에 남긴다.
+    Cut,
     Stream(u32),
     Fragment,
 }
@@ -3394,9 +3395,9 @@ impl Paragraph {
         self.split_inner(char_offset, ParagraphSplit::Paste)
     }
 
-    /// 표를 끼울 때 뒤에 남을 글의 책갈피도 그 글과 함께 보낸다. 경계의 떠 있는 개체는 기존 표 삽입 규칙을 따른다.
-    pub(crate) fn split_for_table(&mut self, char_offset: usize) -> Paragraph {
-        self.split_inner(char_offset, ParagraphSplit::InsertTable)
+    /// `char_offset` 뒤를 들어낸다. 그 안의 보통 책갈피·숨은 설명·찾아보기 표지는 지우지 않고 이 문단 끝에 남긴다.
+    pub(crate) fn cut_from(&mut self, char_offset: usize) -> Paragraph {
+        self.split_inner(char_offset, ParagraphSplit::Cut)
     }
 
     /// 저장 스트림의 UTF-16 자리에서 나눈다. 캐럿이 구분하지 못하는 떠 있는 개체와 구조 컨트롤 사이도
@@ -3552,10 +3553,8 @@ impl Paragraph {
                     || (matches!(
                         ctrl,
                         Control::Bookmark(_) | Control::HiddenComment(_) | Control::IndexMark(_)
-                    ) && matches!(
-                        mode,
-                        ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
-                    ) && (at > char_offset || (char_offset == 0 && at == 0)))
+                    ) && !matches!(mode, ParagraphSplit::Cut | ParagraphSplit::Fragment)
+                        && (at > char_offset || (char_offset == 0 && at == 0)))
                     // 한컴 12.30은 나누는 자리 뒤의 새 번호·감추기·쪽 번호 위치·머리말·꼬리말도 뒤 글과 함께 새 문단으로
                     // 보낸다. 나누는 자리에 걸린 것은 캐럿 앞 부호라 앞 문단에 둔다(HWPX로 확인, 문단 처음도 같다).
                     // 합치기를 되돌리는 나누기도 원래 뒤 문단의 부호를 돌려보내야 하므로 나누기 종류를 가리지 않는다.
@@ -3643,6 +3642,21 @@ impl Paragraph {
                 .map(|character| Self::char_stream_len(*character))
                 .sum()
         };
+
+        // 나눈 자리 뒤에 있었지만 앞 문단에 남는 컨트롤(구역 첫 문단의 머리말 등)의 자리. 새 문단에 두면 주인 없는 8유닛이
+        // 되어 HWPX 저장기가 뒤 필드의 시작과 끝을 그 자리로 당겨 필드가 빈다.
+        let mut left_slots: Vec<u32> = if stream.is_none() && split_pos < text_chars.len() {
+            crate::serializer::body_text::control_stream_slots(self)
+                .into_iter()
+                .zip(&moves)
+                .filter_map(|(slot, &moved)| slot.filter(|_| !moved))
+                .filter(|&(_, at)| at > split_pos)
+                .map(|(slot, _)| slot - utf16_split)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        left_slots.sort_unstable();
 
         // === 새 문단 구성 ===
 
@@ -4109,6 +4123,9 @@ impl Paragraph {
             marks: new_marks,
         };
         new_para.refresh_nb_space_control_mask();
+        for &slot in left_slots.iter().rev() {
+            new_para.remove_stream_slot(slot, true);
+        }
         for &char_idx in cut_field_ends.iter().rev() {
             new_para.remove_gap_slot(char_idx);
         }

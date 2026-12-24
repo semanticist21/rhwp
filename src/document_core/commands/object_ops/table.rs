@@ -1098,8 +1098,8 @@ impl DocumentCore {
             // 문단 중간이면 분할 후 삽입
             if char_offset > 0 && !para.text.is_empty() {
                 did_split_for_table = true;
-                let new_para = self.document.sections[section_idx].paragraphs[para_idx]
-                    .split_for_table(char_offset);
+                let new_para =
+                    self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
                 self.document.sections[section_idx]
                     .paragraphs
                     .insert(para_idx + 1, new_para);
@@ -1721,7 +1721,7 @@ impl DocumentCore {
             };
 
             // ── 칸 문단을 가르고 끼운다 ──
-            let tail = paras[cell_para_idx].split_for_table(char_offset);
+            let tail = paras[cell_para_idx].split_at(char_offset);
             let head = &paras[cell_para_idx];
             let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
                 table_para

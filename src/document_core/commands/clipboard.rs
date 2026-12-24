@@ -963,9 +963,9 @@ impl DocumentCore {
                 if split_by_caret(paragraph) {
                     // 양식과 글자 없이 맞붙은 개체를 각 캐럿 자리에서 자른다.
                     let mut fragment = paragraph.clone();
-                    fragment.split_at(to);
+                    fragment.cut_from(to);
                     if from > 0 {
-                        fragment = fragment.split_at(from);
+                        fragment = fragment.cut_from(from);
                     }
                     selected.push(fragment);
                 } else {
