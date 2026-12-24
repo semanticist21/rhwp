@@ -36,9 +36,7 @@ fn texts(document: &Document) -> Vec<&str> {
 }
 
 fn error(bytes: &[u8], password: &[u8]) -> ParseError {
-    parse_document_with_password(bytes, password)
-        .err()
-        .expect("열리면 안 된다")
+    parse_document_with_password(bytes, password).expect_err("열리면 안 된다")
 }
 
 #[test]
