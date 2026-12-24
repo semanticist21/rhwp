@@ -268,6 +268,38 @@ fn cut_span(p: &mut Paragraph, from: u32, to: u32) -> Result<Paragraph, HwpError
     Ok(middle)
 }
 
+/// 저장 축의 `[from, to)`를 지우고 (지운 길이, 떼어 낸 조각)을 돌려준다. 한쪽 표지만 범위에 든 필드(범위를 일부만 덮은
+/// 메모·책갈피, 다른 문단에 걸친 필드)의 표지는 남겨 필드가 남은 글을 덮는다.
+fn erase_span(p: &mut Paragraph, from: u32, to: u32) -> Result<(u32, Vec<Paragraph>), HwpError> {
+    let width = crate::model::control::CTRL_CHAR_CODE_UNITS;
+    let begins = crate::serializer::body_text::control_stream_slots(p);
+    let ends = crate::serializer::body_text::field_stream_ends(p);
+    let inside = |at: Option<u32>| at.filter(|at| (from..to).contains(at));
+    let (closed, orphans) = ends.split_at(p.field_ranges.len());
+    let mut kept: Vec<u32> = orphans.iter().filter_map(|&end| inside(end)).collect();
+    for (index, control) in p.controls.iter().enumerate() {
+        if !matches!(control, Control::Field(_)) {
+            continue;
+        }
+        let begin = inside(begins[index].map(|(at, _)| at));
+        let range = p.field_ranges.iter().position(|r| r.control_idx == index);
+        let end = inside(range.and_then(|at| closed[at]));
+        if begin.is_some() != end.is_some() {
+            kept.extend(begin.or(end));
+        }
+    }
+    kept.sort_unstable();
+    let mut pieces = Vec::new();
+    let mut until = to;
+    for start in kept.iter().rev().map(|at| at + width).chain([from]) {
+        if start < until {
+            pieces.push(cut_span(p, start, until)?);
+        }
+        until = start.saturating_sub(width);
+    }
+    Ok((to - from - kept.len() as u32 * width, pieces))
+}
+
 /// 글자 `[start, end)`가 저장 축에서 차지하는 범위. 글자 사이에 든 개체와 필드 표지는 범위에 든다.
 /// 양 끝에 맞붙은 개체(각주 번호 등)는 캐럿이 그 개체 바깥쪽에 있을 때만 든다
 /// (`sides`: 시작·끝 캐럿이 같은 글자 자리의 개체 뒤인가). 필드 시작·끝 표지는 맞붙어도 범위 밖이다.

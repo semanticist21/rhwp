@@ -611,11 +611,9 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
     // 지우는 삽입이 문단 끝은 두고 글만 덮으면, 그 끝을 숨기는 다른 삭제는 남아야 한다.
     let spares_end = decision.kind == tc::INSERT && !ending && meets_break && to == flat_end;
     if erase {
-        if from < to
-            && cut_span(p, from, to)?
-                .controls
-                .iter()
-                .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
+        let (removed, pieces) = erase_span(p, from, to)?;
+        if (pieces.iter().flat_map(|piece| &piece.controls))
+            .any(|c| matches!(c, Control::SectionDef(_) | Control::ColumnDef(_)))
         {
             return Err(unsupported());
         }
@@ -654,7 +652,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
         }
         for mark in &mut marks {
             mark.pos = if mark.pos >= to {
-                mark.pos - (to - from)
+                mark.pos - removed
             } else {
                 mark.pos.min(from)
             };

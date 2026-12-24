@@ -3555,11 +3555,10 @@ pub(crate) fn insert_field_in_para(
         control_idx: insert_idx,
         ..Default::default()
     };
-    let range_idx = para
-        .field_ranges
-        .iter()
+    // 목록은 닫는 순서다. 여기서 닫히는 필드 뒤, 이 필드를 품은 필드 앞에 둔다.
+    let range_idx = (para.field_ranges.iter())
         .position(|range| {
-            range.start_char_idx > start
+            range.end_char_idx > start
                 || (range.start_char_idx == start && range.control_idx > insert_idx)
         })
         .unwrap_or(para.field_ranges.len());

@@ -4484,8 +4484,9 @@ impl Paragraph {
                 )?,
             }
         }
-        self.field_ranges
-            .sort_by_key(|range| (range.start_char_idx, range.control_idx));
+        // 저장기는 같은 글자에서 끝나는 필드를 목록 순서로 닫는다. 앞 문단에서 닫힌 것, 뒤 문단에서 닫힌 것, 두 문단에
+        // 걸쳤던 것의 순서가 곧 닫는 순서다. 시작 순서로 바꾸면 바깥 필드가 먼저 닫혀 두 필드가 엇갈린다.
+        self.field_ranges.sort_by_key(|range| range.end_char_idx);
 
         // 5-2. controls / ctrl_data_records / control_mask 병합 (#1323)
         //      ctrl_data_records[i]는 controls[i] 대응이므로 self 쪽을 None 패딩 후 이어붙인다.
