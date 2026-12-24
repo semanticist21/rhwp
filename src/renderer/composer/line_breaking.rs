@@ -3,7 +3,7 @@
 //! 문단 텍스트를 토큰화하고 줄 나눔을 수행한다.
 //! 한글 어절/글자, 영어 단어/하이픈/글자, CJK 개별 분할을 지원한다.
 
-use super::english_hyphenation::{joined_ending, measured_syllables};
+use super::english_hyphenation::{joined_ending, lone_tail, measured_syllables};
 use super::picture_anchor_projection::{self, FramePurpose};
 use super::supplemental_clusters::{ParagraphMetricScope, SourceScalars};
 use super::{char_lang_slot, find_active_char_shape, is_lang_neutral, ComposedParagraph};
@@ -1787,6 +1787,10 @@ pub(crate) fn for_each_english_syllable_break(
                 }
                 emit(p);
                 emitted += 1;
+            }
+            // 패턴이 뒤에 세 글자를 남기느라 못 나눈 낱말은 한컴처럼 어미 앞에서 나눈다.
+            if emitted == 0 && b - 2 < end && lone_tail(word) {
+                emit(b - 2);
             }
         }
         a = b;
