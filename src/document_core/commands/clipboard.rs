@@ -704,16 +704,9 @@ fn clip_caret_range(
     suffix.ctrl_data_records = new_records;
     suffix.field_ranges = new_field_ranges;
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
-    // 남긴 컨트롤과 누름틀 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린
-    // 컨트롤과 앞 문단에 남은 슬롯이 섞여 있다.
-    // 나누기 경계에 남았던 책갈피·숨은 설명을 다시 넣을 때도 원래 자리에 슬롯을 비운다.
-    // 그러지 않으면 책갈피 사이의 수식이 첫 글자 뒤로 넘어간다.
-    if !suffix.field_ranges.is_empty()
-        || suffix
-            .controls
-            .iter()
-            .any(|c| matches!(c, Control::Bookmark(_) | Control::HiddenComment(_)))
-    {
+    // 남긴 컨트롤과 필드 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린 컨트롤과 앞 문단에 남은
+    // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
+    if !suffix.controls.is_empty() {
         suffix.rebuild_char_offsets(&kept_positions);
     }
     suffix
