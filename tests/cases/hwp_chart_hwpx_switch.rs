@@ -30,13 +30,15 @@ fn part(hwpx: &[u8], name: &str) -> Option<String> {
     Some(text)
 }
 
-/// 구역 XML 의 `<hp:switch>…</hp:switch>` 에서 개체마다 다른 번호(id)만 지운 것.
+/// 구역 XML 의 `<hp:switch>…</hp:switch>` 에서 개체마다 다른 번호(id)와 저장소 이름을 지운 것.
+/// 한컴은 저장소를 `ole1`, 우리는 `image1` 로 부른다. 한컴 12.30 은 `image1.OLE` 를 가리키는
+/// 차트도 제 차트로 열고 데이터 편집을 준다(2026-12-24 MacBook).
 fn switch_markup(hwpx: &[u8]) -> String {
     let section = part(hwpx, "Contents/section0.xml").expect("구역");
     let start = section.find("<hp:switch>").expect("차트 switch");
     let end = section.find("</hp:switch>").expect("switch 끝");
     let mut markup = section[start..end].to_string();
-    for tag in ["<hp:chart id=\"", "<hp:ole id=\""] {
+    for tag in ["<hp:chart id=\"", "<hp:ole id=\"", "binaryItemIDRef=\""] {
         let at = markup
             .find(tag)
             .unwrap_or_else(|| panic!("{tag}: {markup}"))
