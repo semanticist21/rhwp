@@ -848,10 +848,286 @@ ve-loc-ity ven-er-able vi-o-la-tion vis-i-bility visi-ble vis-i-tor vo-cabu-lary
 vul-ner-ability vul-ner-able wait-ing won-der-ful work-ing yes-ter-day
 ";
 
+/// 같은 방법으로 2026-12-24에 더 잰 2,400개. macOS 설명서(man)에 자주 나오는 여섯 글자 이상 낱말이다.
+const HANCOM_MEASURED_MORE: &str = "
+aban-don ab-bre-viated ab-bre-vi-a-tion ab-bre-vi-a-tions ab-nor-mal abort-ed aborts ab-sence
+ab-sent ab-straction ac-cents ac-cept ac-cepted ac-cept-ing ac-cepts ac-cess ac-cessed ac-cesses
+ac-ces-sible ac-cess-ing ac-ci-dentally ac-com-modate ac-com-plished ac-cord-ance ac-count
+ac-counts ac-cu-mu-lated ac-cu-racy ac-cu-rate ac-cu-rately ach-ieve ach-ieved ac-quire across
+ac-tion ac-tions ac-ti-vate ac-ti-vated ac-tive ac-tual adap-tive add-ing ad-di-tion-ally
+ad-dressed ad-dresses ad-dress-ing ad-jacent ad-just ad-justed ad-min-istrative adopt-ed
+ad-vance ad-vanced ad-ver-tised ad-ver-tise-ment ad-vice af-fect af-fected af-fect-ing af-fects
+against agents ag-gregate al-go-rithm al-go-rithms aliased ali-ases ali-as-ing aligned
+align-ment al-lo-cate al-lo-cated al-lo-cates al-lo-cat-ing al-lo-ca-tion al-lo-ca-tions
+al-low-able al-lowed al-low-ing al-lows al-most al-pha-betic al-ready al-tered al-ter-nate
+al-ter-nation al-to-gether al-ways am-bi-guity am-big-uous amount amounts anal-o-gous an-a-lysed
+an-chor anch-ored an-chors anon-y-mous an-oth-er an-swer an-swers any-one any-thing any-way
+any-where ap-pear ap-peared ap-pear-ing ap-pears ap-pend ap-pended ap-pend-ing ap-pends ap-plied
+ap-plies ap-ply-ing ap-pre-ciated ap-pro-pri-ately ap-prox-imate ar-bi-tra-rily ar-bi-trary
+ar-chive ar-chived ar-chives arith-metic around ar-range ar-rays ar-rive ar-rives ar-ticle
+ar-ticles as-cend-ing ask-ing as-pects as-sert as-serted as-ser-tion as-ser-tions as-sess
+as-sign as-signed as-sign-ing as-signs as-so-ciate as-so-ciated as-so-ciates as-so-cia-tive
+as-sume as-sumed as-sumes as-sum-ing as-ter-isk asyn-chro-nous asyn-chronously atom-ic at-tach
+at-tached at-tack at-tack-er at-tacks at-tempt at-tempted at-tempt-ing at-tempts at-trib-ute
+at-trib-utes au-thenti-cate au-thenti-cated au-thenti-cat-ing au-thenti-ca-tion au-thenti-ca-tor
+au-thor au-thor-ization au-thorized au-thors au-to-mated au-to-mati-cally aux-il-iary
+avail-ability aver-age avoid-ed avoid-ing avoids back-ing back-space back-spaces back-tracking
+back-up back-ups back-ward back-wards bal-anced ban-ner bar-ney bat-tery be-cause be-come
+be-comes be-fore be-gins be-half be-have be-haves be-hind be-lieve be-long be-long-ing be-longs
+be-sides bet-ter be-tween be-yond bi-naries bi-na-ry bind-ing bind-ings bit-wise blanks blessed
+bless-ing blocked block-ing blocks bod-ies boot-strap bot-tom bounce boun-da-ries bra-ces
+brack-et brack-eted brack-ets branch branch-es break-ing breaks bridge brief-ly bro-ken brought
+brows-er buck-et buck-ets buf-fer buf-fered buf-fer-ing buf-fers builds bun-dle bun-dled
+bun-dler bun-dles by-pass cach-ed ca-ches cach-ing cal-cu-lated cal-cu-lation called call-er
+call-ing can-cel can-not can-on-ical ca-pa-bilities ca-pa-ble cap-i-tal cap-ture cap-tured
+cap-tures cap-tur-ing care-ful care-fully car-riage cat-e-go-ries caught caused caus-es caus-ing
+cau-tion cav-eats cen-ter cer-tain cer-tif-i-cate cer-tif-i-cates chance change changed changes
+chang-ing chan-nel chan-nels chap-ter char-ac-ter-istics checked check-er check-ing check-out
+checks choice choices choose choo-ses chop-ped chos-en chunks ci-pher ci-phers cir-cu-lar
+cir-cum-flex clari-ty classes clas-si-fication clause clean-ly clean-up cleared clear-ly clears
+cli-ent cli-ents cloned clon-ing closed close-ly clos-er closes clos-ing clo-sure clo-sures
+clus-ter cod-ing co-erce col-lat-ing col-la-tion col-lect col-lected co-lons col-ors col-umn
+col-umns com-bine com-bined com-bin-ing com-ing com-mas com-ment com-ments com-mit com-mits
+com-mit-ters com-mon com-monly com-mu-ni-ca-tion com-mu-ni-ca-tions com-mun-ity com-pact
+com-pare com-pared com-pares com-par-ing com-pi-la-tion com-pile com-piled com-piles compil-ing
+com-ple-ment com-pleted com-pletely com-pleter com-pleters com-plet-ing com-pletion com-pletions
+com-plex com-pliance com-pliant com-posed com-pound com-press com-pressed com-presses
+com-press-ing com-pression com-pute com-puted con-catenated con-catenation con-cept con-cepts
+con-cern con-cerns con-currency con-di-tional con-fig-uration con-fig-urations con-figure
+con-figured con-figures con-figur-ing con-firmation con-flict con-flicts con-form con-forms
+con-fuse con-fused con-fus-ing con-fusion con-junction con-nect con-nected con-nect-ing
+con-nects con-sec-utive con-sid-erably con-sid-erations con-sid-ered con-sist con-sistency
+con-sistently con-sist-ing con-sists con-sole con-stant con-stants con-straint con-straints
+con-struct con-structed con-struct-ing con-structor con-structors con-structs con-sult
+con-sulted con-sume con-sumed con-tact con-tain con-tained con-tain-ing con-tains con-tent
+con-tents con-text con-texts con-tinuation con-tinued con-tract con-trast con-tributed con-trol
+con-trols con-venience con-venient con-ven-tional con-version con-versions con-vert con-verted
+con-vert-ing con-verts cook-ies cop-ied cop-ies copy-ing copy-right cor-rect cor-rected
+cor-rec-tion cor-rec-tions cor-rectly cor-re-spond-ing cor-rupt cor-rupted cor-rup-tion count-ed
+coun-ter coun-ter-parts count-ing coun-try counts cou-ple course cov-ers craft-ed crash-es
+crash-ing cre-ate cre-ated cre-ates cre-at-ing cre-a-tion cre-a-tor cre-den-tial cre-den-tials
+cred-it cri-teria crit-ical cryp-to-graphic cur-rent cur-rently curs-es cur-sor cus-tom cy-cles
+dae-mon dae-mons dam-aged dash-es day-light dec-ade de-cide de-cided de-cides dec-la-ra-tion
+dec-la-ra-tions de-clare de-clares de-clar-ing de-code de-coded de-cod-ing de-com-press
+de-com-pressed de-com-pression de-creas-ing dec-re-ment dedi-cated de-fault de-faults de-ferred
+de-fine de-fined de-fines de-fin-ing def-i-nition def-i-nitions de-layed de-lays del-e-gate
+dele-gated de-lete de-leted de-le-tes de-let-ing de-le-tion de-lim-it de-limited de-lim-iter
+de-lim-iters de-liv-er de-liv-ered de-liv-eries de-liv-er-ing de-liv-ery de-mand de-note
+de-noted de-notes de-pend de-pend-encies de-pend-ency de-pend-ent de-pend-ing de-pends
+dep-re-cated dep-re-cation de-rived de-scend-ing de-scribe de-scribed de-scribes de-scrib-ing
+de-scrip-tive de-sign des-ignated de-signed de-sir-able de-sired de-spite des-ti-na-tion
+des-ti-na-tions de-stroy de-stroyed de-struc-tive de-struc-tor de-struc-tors de-tach de-tached
+de-tail de-tails de-tect de-tected de-tection de-tects de-termined de-termin-ing de-vel-oped
+de-vel-oper de-vel-opers de-vel-op-ment de-vice de-vices di-ag-nostic di-ag-nostics di-a-lect
+di-a-lects dic-tion-aries dic-tionary dif-fer dif-fer-ent dif-fer-ently dif-fers di-gest
+di-gests dig-i-tal dig-its di-rect di-rected di-rec-tive di-rec-tives di-rectly di-rec-to-ries
+di-rec-tory dis-abled dis-abling dis-allow dis-allowed dis-card dis-carded dis-cards dis-connect
+dis-couraged dis-cov-er dis-covered dis-cussed dis-cussion dis-patch dis-play dis-played
+dis-play-ing dis-plays dis-tinct dis-tinction dis-tinguish dis-tinguished dis-trib-ute
+dis-tributed div-ided docu-ment doc-umentation docu-mented docu-ments dol-lar do-main do-mains
+dot-ted dou-ble dou-bled dou-bles driv-er driv-ers drives dump-ed dump-ing du-pli-cate
+du-pli-cated du-pli-cates du-ra-tion dur-ing dy-nam-ic dy-nam-ically eas-ier easi-est easi-ly
+ech-oed edit-ed ed-it-ing ed-i-tion ed-i-tor ed-i-tors ef-fect ef-fec-tively ef-fects
+ef-fi-cient ef-fi-ciently ef-fort ei-ther elapsed el-lip-sis em-u-late em-u-lation en-able
+en-abled en-ables en-abling en-cap-su-lated en-cap-su-la-tion en-close en-closed en-clos-ing
+en-code en-coded enc-odes en-cod-ing en-coun-ter en-coun-tered en-coun-ters en-cour-aged
+en-crypt en-crypted en-crypt-ing en-cryption end-ing en-force en-forced en-gine en-gines
+en-hanced en-hance-ments enough en-roll-ment en-sure en-sures en-sur-ing en-tered en-ter-ing
+en-ters en-tire en-ti-ties en-tity en-tries en-ve-lope en-vi-ron en-vi-ron-ment en-vi-ron-mental
+en-vi-ron-ments equal-ity equals equiv-alent equiv-alents erased er-ro-neous er-ro-neously
+er-rors es-cape es-caped es-capes es-cap-ing es-sen-tial es-sen-tially es-tab-lished eval-uated
+eval-u-at-ing events ev-ery-one ev-ery-thing ev-ery-where ex-am-ine ex-am-ined ex-am-ines
+ex-am-in-ing ex-am-ple ex-am-ples ex-ceed ex-ceeded ex-ceeds ex-cept ex-cess ex-change
+ex-clamation ex-clude ex-cluded ex-cludes ex-clud-ing ex-clusion ex-clusions ex-clusive
+ex-ecut-able ex-ecut-ables ex-ecute exe-cuted ex-ecutes ex-ecut-ing ex-ecution ex-empt
+ex-haustive ex-isted ex-ist-ing ex-ists ex-ited ex-it-ing exod-ist ex-pand ex-panded ex-pand-ing
+ex-pands ex-pect ex-pected ex-pect-ing ex-pects ex-pense ex-pira-tion ex-pire ex-pired ex-pires
+ex-plain ex-plained ex-plain-ing ex-planatory ex-plicit ex-plicitly ex-ploit ex-ponent ex-port
+ex-ported ex-port-ing ex-ports ex-posed ex-press ex-pressed ex-tend ex-tended ex-tends
+ex-tension ex-tensions ex-tensive ex-tern ex-ternal ex-tract ex-tracted ex-tract-ing ex-traction
+ex-tracts ex-treme fa-cil-i-tate fa-cili-ties fac-tor fac-tors failed fail-ing fail-ure
+fail-ures fair-ly fall-back fam-ily fash-ion fast-er faults fea-ture fea-tures feed-back
+fetch-ed fields fig-ure fil-led fil-ter fil-tered fil-ter-ing fil-ters fi-nally find-ing
+fin-ger-print fin-ger-prints fin-ish fin-ished fin-ishes fire-wall fix-ing flex-i-bility
+flex-i-ble float-ing flour-ish flush-ed flush-es flush-ing fold-ed fold-er fold-ing fol-low
+fol-lowed fol-lows foot-er foot-print for-bidden forced forces forc-ing fore-ground for-eign
+for-ever for-get for-got forked fork-ing for-mal for-mat for-mats formed for-mer for-merly
+for-warded for-ward-ing for-ward-ings fourth frac-tion frac-tional frag-ment frag-ments frames
+frame-work frame-works free-ing free-ly fre-quency friends func-tion func-tions fur-ther fu-ture
+gar-bage gate-way gath-ers gen-eral gen-erally gen-erate gen-erated gen-erates gen-erat-ing
+ge-neric get-ting giv-ing glob-al glob-ally grace-fully gram-mar grant-ed gran-ularity
+graph-ical graph-ics grate-ful great-er greedy greet-ing group-ed group-ing group-ings groups
+guar-an-tee guar-an-teed guar-an-tees hack-ers han-dle han-dled han-dler han-dlers han-dles
+han-dling hand-shake hap-pen hap-pened hap-pen-ing hap-pens hard-er hard-ware hash-ed hash-es
+hash-ing hav-ing head-er head-ers heav-ily height he-lios help-er help-ful help-ing hid-den
+hi-er-archies hi-er-archy high-er high-est high-light high-lighted high-lighting high-ly
+his-tor-ic his-tory hold-ing hon-ored hooked hope-fully hor-i-zon-tally host-ing how-ever
+hy-phen hy-phens iden-ti-cal iden-ti-cally iden-ti-fier iden-ti-fiers iden-ti-fies iden-ti-fy
+iden-ti-fy-ing iden-ti-ties iden-tity ig-nore ig-nor-ed ig-nores ig-nor-ing il-le-gal im-ages
+im-me-di-ate im-pact im-ple-ment im-plementation im-plementations im-plemented im-plement-ing
+im-ple-ments im-plications im-plicit im-plicitly im-plies im-port im-portant im-ported
+im-port-ing im-pose im-posed im-prove im-proved in-active in-advertently in-appropriate in-clude
+in-cluded in-cludes in-clud-ing in-clusion in-clusive in-com-ing in-complete in-con-sistencies
+in-con-sistent in-correct in-correctly in-crease in-creased in-creases in-creas-ing
+in-creas-ingly in-cremented in-crement-ing in-deed in-def-initely in-dent in-dentation in-dented
+in-dependent in-dependently in-dexed in-dexes in-dex-ing in-dicate in-dicated in-dicates
+in-dicat-ing in-dices in-directly in-dividual in-dividually in-finity in-formation
+in-forma-tional in-herit in-herited in-i-tial in-i-ti-alize in-i-tialized in-i-tially
+in-i-tiator in-ner-most in-puts in-secure in-sensitive in-sert in-serted in-sert-ing in-sertion
+in-serts in-side in-stall in-stallation in-stallations in-stalled in-staller in-stal-ling
+in-stalls in-stance in-stances in-stead in-structs in-sufficient in-tact in-teger in-tegers
+in-tegral in-tegrated in-tegrity in-tend in-tended in-tent in-ten-tion-ally in-ter-act
+in-ter-active in-ter-actively in-ter-cept in-ter-change in-ter-est in-ter-ested in-ter-mediate
+in-ternal in-ternally in-ternals in-ter-polate in-ter-po-lated in-ter-polat-ing in-ter-polation
+in-ter-pret in-terpreted in-ter-preter in-ter-preters in-ter-pret-ing in-ter-prets in-ter-rupt
+in-ter-rupted in-ter-rupts in-ter-section in-ter-val in-ter-vals in-ter-ven-ing in-troduce
+in-troduced in-troduces in-valid in-verse in-verted in-vocation in-vocations in-voke in-voked
+in-vokes in-vok-ing in-volve in-volved in-volves in-volv-ing is-sued is-sues is-su-ing ital-ic
+iter-ate iter-at-ing iter-ation iter-ations it-self joined join-ing keep-ing ker-nel key-board
+kil-led know-ing la-bels large-ly la-tency lat-est lat-ter launch launched lay-ers lay-out
+lead-er lead-ing leaked leaves leav-ing left-most leg-acy le-git-imate length lengths let-ter
+let-ters lev-els lex-ical lex-i-cally lex-icals li-braries li-brary life-time like-ly
+lim-i-tation lim-i-tations lim-ited lim-it-ing lim-its linked link-er link-ing list-ed lis-ten
+lis-tens list-ing list-ings lit-er-al lit-er-ally lit-er-als lit-tle load-ed load-ing lo-cale
+lo-cales lo-cal-ization lo-cal-ize lo-calized lo-cally lo-cate lo-cated locked lock-ing log-ged
+log-ging log-i-cal log-ins lon-ger looked look-ing look-up look-ups loop-ing ma-chine ma-chines
+mac-ros mag-i-cal mail-box mail-er mail-ing main-ly main-tain main-tained main-tainer
+main-tain-ing main-tains mak-ing mal-formed ma-li-cious man-age man-aged man-ag-er man-ages
+man-ag-ing man-datory man-i-fest ma-nip-u-late ma-nip-u-lated ma-nip-u-lat-ing ma-nip-u-lation
+man-ner man-ual man-ually man-uals mar-gin marked mark-er mark-up mas-ter match-ed match-er
+match-es match-ing mat-ter mat-ters max-imal max-imum mean-ing mean-ingless mean-ings meas-ure
+meas-ured me-dium mem-ber mem-bers mem-o-ry men-tion mere-ly merged meth-od meth-ods met-ric
+met-rics mi-cro-seconds mid-dle mil-li-seconds min-i-mal mi-nute mi-nutes mir-ror mis-lead-ing
+mis-match missed miss-ing mis-take mit-i-gate mod-els mod-ern mod-ifi-able mod-ification
+mod-ifications modi-fier modi-fiers modi-fies mod-ify mod-ify-ing mod-ule mod-ules mod-ulus
+mo-ment moni-tored mon-itor-ing months mor-tal most-ly mo-tion mount-ed mount-ing mounts mov-ing
+mul-ti-dimen-sional mul-ti-plication mul-ti-plier mu-tually name-ly nam-ing na-tive nat-u-ral
+na-ture near-est near-ly nec-es-sa-rily need-ed need-ing ne-gated neg-ation neg-ative nei-ther
+nest-ed nest-ing net-work net-work-ing net-works non-existent non-zero nor-mal nor-mal-ization
+nor-mal-ized nor-mally no-ta-tion no-tice no-ti-fi-ca-tion no-ti-fi-ca-tions no-ti-fied no-ti-fy
+no-tion num-ber num-bered num-ber-ing num-bers nu-meri-cally nu-mer-ous ob-ject ob-jects
+ob-scure ob-served ob-so-lete ob-tain ob-tained ob-vious oc-ca-sion-ally oc-cur-rence
+oc-cur-rences oc-curs oc-tets of-fered of-fers of-fi-cial off-set off-sets on-wards opa-que
+opened open-ing op-er-and op-er-ands op-er-ate op-er-ates op-er-at-ing op-era-tional
+op-por-tun-istic op-posed op-po-site op-ti-mization op-ti-mizations op-ti-mized op-tion
+op-tional op-tion-ally op-tions or-dered or-der-ing or-ders or-di-nal or-di-nals ori-ented
+ori-gin orig-i-nally or-igi-nated oth-ers out-going out-put out-puts out-side out-standing
+over-all over-flow over-flows over-head over-lay over-load over-loaded over-loading over-ride
+over-rides over-riding over-view over-write over-writing own-ers own-er-ship pack-age pack-ages
+packed pack-et pack-ets pad-ding paired para-graph para-graphs par-al-lel pa-ram-e-ter
+pa-ram-e-ters pa-rens pa-rent pa-ren-theses pa-ren-thesis pa-ren-thesised pa-ren-the-sized
+par-ity parsed pars-er pars-ers pars-es pars-ing par-ti-al par-ti-ally par-tic-ularly
+par-ti-tion par-ti-tion-ing par-ti-tions passed pass-es pass-ing pas-sive pass-word pass-words
+patch-es pat-ri-cia pat-tern pat-terns pe-cu-liar pen-al-ty peo-ple per-cent per-cent-age
+per-form per-formed per-form-ing per-forms per-haps pe-ri-od pe-ri-odi-cally per-ma-nent per-mit
+per-mits per-mit-ted per-sist per-sis-tent per-son per-son-al per-son-alities per-sons phrase
+picked pic-ture pieces pipe-line pipe-lines pipe-lining placed pla-ce-holder pla-ces plac-ing
+plat-form plat-forms please point-ed point-er point-ers points pol-i-cies pol-i-cy popu-lated
+port-ability port-able port-ably port-ed por-ters port-ing por-tion por-tions posi-tioned
+pos-itive pos-si-bil-ities pos-si-ble pos-si-bly post-ed post-fix post-master po-ten-tially
+pow-er-ful pow-ers prac-tice pre-cede pre-ceded prec-e-dence pre-cedes pre-ced-ing pre-cise
+pre-cisely pre-cision pre-defined pred-i-cate pred-i-cates pre-fer pref-erable pre-ferred
+pre-fix pre-fixes pre-fix-ing pre-pared pre-par-ing pres-ence pres-ent pre-sented pres-ents
+pre-serve pre-served pre-serves pre-serv-ing pre-set press-ed pre-sum-ably pre-tend pret-ty
+pre-vent pre-vented pre-vent-ing pre-vents pre-vious pri-maries pri-mar-ily pri-mary prin-ci-ple
+print-ed print-er print-ers print-ing prints pri-or-ities pri-vacy pri-vate priv-ileged probes
+prob-lem prob-lems pro-ceed pro-ceeds proc-ess proc-essed proc-esses proc-ess-ing pro-cess-or
+pro-cess-ors pro-duce pro-duced pro-duces pro-duc-ing prod-uct pro-file pro-files profil-ing
+pro-gram pro-grammer pro-grammers pro-grams prog-ress pro-hibited proj-ect proj-ects prompt
+prompt-ed prompt-ing prompts prop-agate propa-gated prop-er prop-erly prop-er-ties prop-erty
+pro-tect pro-tected pro-to-col pro-to-cols pro-to-type pro-to-types pro-vide pro-vided pro-vider
+pro-viders pro-vides pro-vid-ing pseu-do pub-lic pub-licly pub-lished punc-tu-a-tion pure-ly
+pur-pose pur-poses push-ed push-es push-ing put-ting quali-fied quali-fier quali-fiers qual-ify
+quan-ti-fier quan-ti-fiers quer-ies queued queues quick-ly quo-tas quo-ta-tion quot-ed quotes
+quot-ing ra-coon raised rais-es ran-dom ran-domly rang-es rare-ly rath-er reach-able reached
+reach-es read-ability read-er read-ers read-ing real-ly rea-son rea-son-ably rea-sons re-build
+re-ceive re-ceived re-ceiver re-ceives re-ceiv-ing re-cent re-cently rec-ipe re-cip-i-ent
+re-cip-i-ents rec-og-nize rec-og-nized rec-og-nizes rec-om-mended re-compile re-cord re-corded
+re-cord-ing re-cords re-cov-er re-cov-ery re-curse re-cursion re-cursive re-cursively re-define
+re-defined re-direct re-directed re-direction re-directions re-directs re-dis-tribute re-duce
+re-duced re-duces re-dundant ref-er-enced ref-er-enc-ing ref-er-ent re-ferral re-ferrals re-fers
+re-flect re-flects re-fresh re-freshed re-fuse re-fuses re-gard re-garded re-gard-ing
+re-gard-less re-gion re-gions reg-is-ter reg-is-tered reg-is-ters reg-is-tra-tion reg-is-try
+re-gression re-ject re-jected re-jects re-lated re-lat-ing re-la-tional rel-a-tive re-lease
+re-leased re-leases rel-e-vant re-li-able re-li-ably re-lies re-load re-ly-ing re-main
+re-mainder re-main-ing re-mains re-membered re-mote re-motely re-moval re-move re-moved re-moves
+re-mov-ing re-name re-named re-nam-ing ren-der ren-dered ren-der-ing re-pair re-peat re-peatedly
+re-place re-placed re-place-ment re-place-ments re-places re-plac-ing rep-li-ca re-plicated
+rep-li-cation re-plies re-port re-ported re-port-ing re-ports re-pository rep-re-sent
+rep-re-senta-tion rep-re-senta-tions rep-re-sented rep-re-sent-ing rep-re-sents re-quest
+re-quested re-quest-ing re-quests re-quire re-quired re-quires re-quir-ing re-served re-sets
+re-sides re-size re-solve re-solved re-solver re-solves re-solv-ing re-source re-sources
+re-spect re-spected re-spective re-spectively re-spond res-ponder re-sponds re-sponse re-sponses
+re-spon-si-bility re-spon-sible re-start re-started re-starts re-store re-stored re-stores
+re-stor-ing re-strict re-stricted re-striction re-strictions re-stricts re-sult re-sultant
+re-sulted re-sult-ing re-sults re-sume re-tain re-tained re-tries re-trieve re-trieved re-turn
+re-turn-ing re-turns reused re-verse re-versed re-vert re-vised re-vision re-voked re-writ-ing
+right-most rights ro-bust root-ed ro-tate ro-tated ro-ta-tion rough-ly round-ed rout-er routes
+rou-tine rou-tines rout-ing run-ning safe-ly safe-ty sam-ple sam-ples sand-box sat-isfied
+sat-isfy sav-ing say-ing sca-lar sca-lars scal-ing sched-uled sched-ul-ing sche-ma scheme
+schemes scop-ed scopes scop-ing scratch screen script script-ing scripts scroll scroll-ing
+search searched search-es sec-ond sec-on-dary sec-onds se-cret se-crets sec-tion sec-tions
+sec-tor sec-tors se-cure se-curity seg-ment seg-men-ta-tion seg-ments se-lect se-lected
+se-lect-ing se-lectively se-lector se-lects se-man-tics sem-aphore sem-aphores sem-i-colon
+sem-i-colons send-er send-ing sen-si-tive sen-tence sep-a-rate sep-a-rated sep-a-rat-ing
+se-quence se-quences se-quen-tial se-quen-tially se-ri-al ser-ies se-ri-ous serv-er serv-ers
+serves serv-ice serv-ices ses-sion ses-sions set-ting set-tings sev-eral shad-ow shared shares
+shar-ing she-bang shells shift-ed ship-ped short-er short-hand should show-ing shut-down sig-nal
+sig-nals sign-ed sig-nificantly sign-ing si-lence si-lent si-lently sim-ilar sim-ilarly sim-ple
+sim-pler sim-plified sim-ply si-mul-ta-neous si-mul-ta-neously sin-gle skip-ping slash-es
+sli-ces slight-ly small-er snap-shot snap-shots snip-pet sock-et sock-ets soft-ware sole-ly
+sol-ution sol-utions some-how some-one some-thing some-times some-what sort-ed sort-ing source
+sourced sour-ces spaces spac-ing sparse spawned speak-ing spe-cial spe-cially spe-cif-ic
+spec-i-fi-ca-tion spec-i-fi-ca-tions speci-fier speci-fiers speci-fies spec-i-fy spec-i-fy-ing
+spell-ing splice splits split-ting spu-rious square sta-ble stacked stacks stamps stand-ard
+stand-ards stand-out stands start-ed start-ing starts stat-ed states stat-ic stat-ically
+sta-tistics sta-tus sticky stop-ped stop-ping stor-age stor-ed stores stor-ing strange stream
+stream-ing streams strength strict strict-ly string strings strong strong-ly struc-tured styles
+sub-class sub-ject sub-jected sub-mission sub-mit sub-ordinate sub-pattern sub-patterns
+sub-script sub-script-ing sub-scription sub-scripts sub-section sub-sequent sub-sequently
+sub-set sub-stitute sub-stituted sub-stitutes sub-stitution sub-stitutions sub-system
+sub-systems sub-tle sub-type suc-ceeded suc-cess suc-cess-fully suc-ces-sive suf-fi-cient
+suf-fi-ciently suf-fix suf-fixes sug-gested suit-able suit-ably suites sum-mary su-pe-ri-or
+sup-plies sup-ply sup-ply-ing sup-port sup-ported sup-port-ing sup-ports sup-pose sup-posed
+sup-press sup-pressed sup-presses sur-pris-ing sur-ro-gate sur-rounded sus-pend sus-pended
+switch switch-ed switches switch-ing sym-bol sym-bols sym-metric syn-chro-ni-za-tion
+synchron-ized syn-o-nym syn-on-ymous syn-o-nyms syn-opsis syn-tac-tic syn-tac-ti-cally syn-tax
+syn-taxes sys-tem sys-tems ta-bles tag-ged taint-ed taint-ing tak-ing tar-get tar-gets
+tech-ni-cal tech-ni-que tech-ni-ques tem-plate tem-plates tem-po-ra-ries tem-po-ra-rily
+ter-mi-nal ter-mi-nals ter-mi-nate ter-mi-nated ter-mi-nates ter-mi-nat-ing ter-mi-nation
+ter-nary test-ed test-ing tex-tual thanks there-fore there-of things thinks though thought
+thread thread-ed thread-ing threads thresh-old through thrown throws tick-et tick-ets timers
+tim-ing to-geth-er tog-gle to-kens to-tally to-wards traced trac-ing tracked track-er track-ing
+tracks traf-fic trail-ing trans-action trans-actions trans-fer trans-ferred trans-fers
+trans-form tran-sition trans-late trans-lated trans-lates trans-lation trans-lations
+trans-literation trans-mission trans-mit trans-parent trans-parently trans-port tra-versal
+tra-verse treat-ed treat-ing treats tricky trig-ger trig-gered trig-gers triv-i-al trou-ble
+trun-cate trun-cated trun-cat-ing trun-ca-tion trust-ed try-ing tun-nel turned tu-to-rial
+type-set typ-ing un-able un-affected un-ambiguous un-as-signed un-authenticated un-available
+un-bound un-com-pressed un-con-di-tion-ally un-defined un-deliverable un-der-line un-der-lined
+un-der-lying un-der-score un-der-scores un-der-stand un-der-stands un-der-stood un-documented
+un-done un-expected uni-fied un-in-tended unique uni-ver-sal un-less un-like un-likely
+un-limited un-link un-load un-lock un-locked un-modified un-mounted un-opened un-pack un-packed
+un-privileged un-qualified un-quoted un-reachable un-readable un-related un-reported un-safe
+un-signed un-specified un-successful un-supported un-trusted un-used un-usual up-date up-dated
+up-dates up-dat-ing up-grade up-graded up-grad-ing up-load usa-ble use-ful use-less usu-ally
+util-ities val-i-date va-li-dated val-i-dat-ing val-i-dation val-idity val-ues var-i-a-ble
+var-i-a-bles var-iant var-iants var-ies va-ri-e-ty var-i-ous vec-tor ven-dor ver-ba-tim ver-bose
+ver-bo-sity ver-ification veri-fies ver-ify ver-ify-ing ver-sion ver-sions ver-sus ver-ti-cal
+vi-brant viewed view-ing vir-tual vis-u-al vol-ume vol-umes vol-un-tarily vul-ner-abilities
+want-ed warned warn-ing warn-ings watch-dog weak-en weight wel-come what-ever when-ever
+where-abouts where-as wher-ever wheth-er which-ever wide-ly win-dow win-dows wish-es with-in
+with-out worked wrap-ped wrap-per wrap-ping writ-able writ-er writ-ers writes writ-ing writ-ten
+yields your-self ze-roes zom-bie
+";
+
 #[test]
 fn measured_words_break_only_where_hancom_breaks_them() {
     let mut wrong = Vec::new();
-    for measured in HANCOM_MEASURED_WORDS.split_whitespace() {
+    for measured in HANCOM_MEASURED_WORDS
+        .split_whitespace()
+        .chain(HANCOM_MEASURED_MORE.split_whitespace())
+    {
         let word = measured.replace('-', "");
         let mut breaks: Vec<usize> = measured
             .match_indices('-')
