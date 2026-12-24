@@ -453,6 +453,13 @@ impl DocumentCore {
         )
     }
 
+    /// 계산식 편집이 미룬 쪽 나눔을 끝낸다. 묶음 안에서는 묶음 끝이 한 번 나눈다.
+    fn paginate_formula_edit(&mut self) {
+        if !self.batch_mode {
+            self.flush_deferred_pagination();
+        }
+    }
+
     /// 셀에 계산식 필드를 넣거나 그 셀 계산식을 바꾼다(한/글 표 > 계산식·쉬운 계산식·블록 계산식).
     ///
     /// 셀 첫 문단의 글은 계산 결과로 바뀐다. 결과 형식은 `%g`(기본)·`%.Nf`(소수 N자리)에 세 자리
@@ -880,7 +887,7 @@ impl DocumentCore {
             Some(cell_idx),
             false,
         )?;
-        self.flush_deferred_pagination();
+        self.paginate_formula_edit();
 
         let cells: Vec<_> = refs
             .into_iter()
@@ -1011,7 +1018,7 @@ impl DocumentCore {
             }
         }
         if removed > 0 {
-            self.flush_deferred_pagination();
+            self.paginate_formula_edit();
         } else if target.is_some() {
             return Err(HwpError::RenderError(
                 "지울 계산식을 찾을 수 없습니다".into(),
@@ -1182,7 +1189,7 @@ impl DocumentCore {
         }
         changed_cells.reverse();
         if paginate && !changed_cells.is_empty() {
-            self.flush_deferred_pagination();
+            self.paginate_formula_edit();
         }
         Ok(serde_json::json!({
             "ok": true,

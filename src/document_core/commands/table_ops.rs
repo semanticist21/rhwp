@@ -1297,6 +1297,23 @@ impl DocumentCore {
         col: u16,
         mode: &str,
     ) -> Result<String, HwpError> {
+        // 끼워 넣기는 줄·칸마다 표를 고친다. 쪽은 끝에 한 번만 나눈다.
+        let batch = std::mem::replace(&mut self.batch_mode, true);
+        let result = self.place_table_cells(section_idx, parent_para_idx, path, row, col, mode);
+        self.batch_mode = batch;
+        self.paginate_if_needed();
+        result
+    }
+
+    fn place_table_cells(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        row: u16,
+        col: u16,
+        mode: &str,
+    ) -> Result<String, HwpError> {
         use crate::model::table::{Cell, Table};
         let nested = path.len() > 1;
         let err = |m: &str| HwpError::RenderError(m.to_string());
@@ -1528,7 +1545,6 @@ impl DocumentCore {
         };
         self.document.sections[section_idx].raw_stream = None;
         self.recompose_table_host(section_idx, parent_para_idx);
-        self.paginate_if_needed();
         let (row_count, col_count) = {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
             (table.row_count, table.col_count)

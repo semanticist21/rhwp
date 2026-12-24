@@ -1056,3 +1056,40 @@ fn a_second_easy_formula_edits_only_the_result_under_the_caret() {
         assert_eq!(formula_commands(&saved).len(), 3);
     }
 }
+
+#[test]
+fn formulas_in_a_batch_lay_the_pages_out_once() {
+    use rhwp::diagnostics::perf_counters::WorkCounters;
+    let edit = |batch: bool| {
+        let mut doc = open("easy.hwpx");
+        let (pi, ci) = first_table(&doc);
+        if batch {
+            doc.begin_batch_native().unwrap();
+        }
+        let before = WorkCounters::current();
+        for (cell, formula) in [(3, "=SUM(LEFT)"), (4, "=AVG(LEFT)"), (3, "=A1+B1")] {
+            doc.set_table_cell_formula(0, pi, ci, cell, formula, "%g,")
+                .unwrap();
+        }
+        doc.remove_table_cell_formulas(0, pi, ci, 4).unwrap();
+        let laid = WorkCounters::current().since(before).typeset_paragraphs;
+        if batch {
+            doc.end_batch_native().unwrap();
+        }
+        let texts = ["D1", "E1"].map(|name| cell(&doc, name).1);
+        (
+            laid,
+            texts,
+            doc.page_count(),
+            doc.get_table_cell_bboxes_at_page_native(0, pi, ci, 0)
+                .unwrap(),
+        )
+    };
+    let (stepwise, batched) = (edit(false), edit(true));
+    assert!(stepwise.0 > 0);
+    assert_eq!(batched.0, 0, "묶음 안에서는 쪽을 나누지 않는다");
+    assert_eq!(
+        (batched.1, batched.2, batched.3),
+        (stepwise.1, stepwise.2, stepwise.3)
+    );
+}
