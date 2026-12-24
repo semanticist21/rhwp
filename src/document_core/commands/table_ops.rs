@@ -2513,6 +2513,7 @@ impl DocumentCore {
             }
         }
 
+        let border_paint_changed = !paint_plan.is_empty();
         let border_paint_undo_id = if paint_plan.is_empty() {
             None
         } else if capture_inverse {
@@ -2567,6 +2568,8 @@ impl DocumentCore {
             "borderFillLenBefore": border_fill_len_before,
             "docInfoDirtyBefore": doc_info_dirty_before,
             "borderPaintUndoId": border_paint_undo_id,
+            // 되돌릴 번호가 없는 경로 표에서도 그림이 바뀌었는지 알린다.
+            "borderPaintChanged": border_paint_changed,
         });
         Ok(response.to_string())
     }
