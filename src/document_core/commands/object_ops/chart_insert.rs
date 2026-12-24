@@ -237,6 +237,55 @@ fn chart_payload(
     Ok((cfb, patched))
 }
 
+/// 한컴 `<hp:default><hp:ole>`: 차트와 같은 개체가 저장소를 가리키고 `id` 는 차트의 것, `instid 0`·
+/// `curSz 0`·`rotateimage="1"` 이다.
+fn hwpx_chart_fallback(ole: &OleShape) -> OleShape {
+    let mut fallback = ole.clone();
+    fallback.common.instance_id = 0;
+    fallback.hwpx_ole_id = Some(ole.common.instance_id);
+    let shape = &mut fallback.drawing.shape_attr;
+    shape.current_width_was_zero = true;
+    shape.current_height_was_zero = true;
+    shape.rotate_image = true;
+    fallback
+}
+
+/// HWP 에서 온 차트는 OLE 저장소 하나뿐이다(`<hp:chart>` 표식이 없다). HWPX 로 쓸 사본에서 한컴
+/// 저장본처럼 저장소의 차트 XML 을 `Chart/chartN.xml` 로 꺼내고 `<hp:switch>` 로 올린다.
+pub(crate) fn raise_ole_charts_for_hwpx(doc: &mut crate::model::document::Document) {
+    let mut contents = std::mem::take(&mut doc.bin_data_content);
+    let mut chart_num = contents
+        .iter()
+        .filter(|c| c.extension == "ooxml_chart")
+        .filter_map(|c| c.id.checked_sub(CHART_ID_BASE))
+        .max()
+        .unwrap_or(0);
+    crate::document_core::converters::hwpx_to_hwp::for_each_ole_mut(doc, &mut |ole| {
+        if ole.chart_id_ref.is_some() {
+            return;
+        }
+        let Some(xml) = u16::try_from(ole.bin_data_id)
+            .ok()
+            .and_then(|id| crate::model::bin_data::content_index(&contents, id))
+            .and_then(|index| parse_ole_container(&contents[index].data.load()))
+            .and_then(|container| container.ooxml_chart)
+        else {
+            return;
+        };
+        chart_num += 1;
+        contents.push(BinDataContent {
+            id: CHART_ID_BASE + chart_num,
+            data: xml.into(),
+            extension: "ooxml_chart".to_string(),
+        });
+        let fallback = hwpx_chart_fallback(ole);
+        ole.bin_data_id = u32::from(CHART_ID_BASE + chart_num);
+        ole.chart_id_ref = Some(format!("Chart/chart{chart_num}.xml"));
+        ole.chart_switch_fallback = Some(Box::new(fallback));
+    });
+    doc.bin_data_content = contents;
+}
+
 impl DocumentCore {
     /// 본문 문단의 글자 자리에 한컴 차트 만들기와 같은 차트를 넣는다.
     ///
@@ -423,15 +472,8 @@ impl DocumentCore {
         if hwpx {
             // `<hp:switch>`: 바깥 `<hp:chart>` 는 Chart/chartN.xml, `<hp:default><hp:ole>` 는 위 저장소다.
             let chart_num = self.register_chart_part(xml.into());
-            let mut fallback = ole.clone();
-            fallback.bin_data_id = position_id;
-            fallback.common.instance_id = 0;
-            fallback.hwpx_ole_id = Some(instance_id);
-            // 한컴 `<hp:ole>` 의 `curSz 0`·`rotateimage="1"` 이다.
-            let shape = &mut fallback.drawing.shape_attr;
-            shape.current_width_was_zero = true;
-            shape.current_height_was_zero = true;
-            shape.rotate_image = true;
+            ole.bin_data_id = position_id;
+            let fallback = hwpx_chart_fallback(&ole);
             ole.bin_data_id = u32::from(CHART_ID_BASE + chart_num);
             ole.chart_id_ref = Some(format!("Chart/chart{chart_num}.xml"));
             ole.chart_switch_fallback = Some(Box::new(fallback));

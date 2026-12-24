@@ -4306,6 +4306,13 @@ impl DocumentCore {
         if self.needs_bin_data_pruning(&projected) {
             self.prune_edit_orphaned_bin_data(projected.to_mut(), false);
         }
+        // HWP 에서 온 차트는 한컴처럼 `<hp:chart>` 와 대체 OLE 로 쓴다.
+        if crate::document_core::queries::chart_extract::collect_charts(&projected)
+            .iter()
+            .any(|chart| chart.zip_part.is_none() && chart.nested_copy.is_some())
+        {
+            super::object_ops::chart_insert::raise_ole_charts_for_hwpx(projected.to_mut());
+        }
         projected
     }
 
