@@ -2812,7 +2812,7 @@ impl Paragraph {
                 utf16_insert_pos
             };
 
-        // 글 없는 문단이나 빈 메모·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
+        // 글 없는 문단이나 빈 메모·코드·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
         // 슬롯을 다 세지 않는다. 그대로 두면 앞 문단에서 연 차례·메모가 닫히는 빈 줄에 친 글이 끝 표지 앞에
         // 놓여 범위와 어긋나고, 그 문단에 필드를 더 넣지 못한다. 글을 넣은 뒤 범위에 맞춰 슬롯을 다시 놓는다.
         let uncounted_slots = effective_char_offset == text_len
@@ -2822,7 +2822,8 @@ impl Paragraph {
                 || self.field_ranges.iter().any(|r| {
                     r.start_char_idx == text_len
                         && r.end_char_idx == text_len
-                        && is_memo_control(self.controls.get(r.control_idx))
+                        && (is_memo_control(self.controls.get(r.control_idx))
+                            || keeps_boundary_text_outside(self.controls.get(r.control_idx)))
                 }));
         let settled = uncounted_slots.then(|| {
             // 이 자리에 남는 빈 필드보다 앞선 컨트롤은 그 필드와 함께 글 앞에 남는다. 뒤 문단까지 가는 책갈피·메모가

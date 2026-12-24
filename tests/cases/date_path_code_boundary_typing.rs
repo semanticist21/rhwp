@@ -330,3 +330,20 @@ fn an_emptied_active_code_keeps_typing_beside_a_clickhere_field() {
         assert_eq!(of, ["새", ""], "body {in_body}: {values:?}");
     }
 }
+
+/// 문단 끝 코드의 글을 통째로 바꿔도 코드의 시작 표지가 새 글과 끝 표지 앞에 놓인다.
+#[test]
+fn text_typed_over_a_code_at_the_paragraph_end_stays_between_its_marks() {
+    let mut core = open();
+    for (para, start, code) in [(0, 1, DATE), (1, 0, PATH)] {
+        let length = code.chars().count();
+        core.delete_text_native(0, para, start + length, 1).unwrap();
+        core.delete_text_native(0, para, start, length).unwrap();
+        core.insert_text_native(0, para, start, "새글").unwrap();
+    }
+    check(
+        core,
+        &["A새글", "새글"],
+        &[(FieldType::Date, "새글"), (FieldType::Path, "새글")],
+    );
+}

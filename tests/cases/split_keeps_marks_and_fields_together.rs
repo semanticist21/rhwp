@@ -3,7 +3,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
-use rhwp::document_core::queries::BookmarkPlace;
+use rhwp::document_core::queries::{BookmarkHeaderFooter, BookmarkPlace};
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
@@ -235,6 +235,49 @@ fn a_masked_name_can_be_restored_after_the_split() {
             let last = shown(&reopened).pop().unwrap();
             assert!(last.ends_with("나다|라마바사[값]아"), "{command}: {last}");
         }
+    }
+}
+
+/// 머리말의 가린 이름 앞에 두 줄을 붙여도 뒤 책갈피가 이름과 함께 가서 이름을 되살릴 수 있다.
+#[test]
+fn a_masked_name_in_a_header_can_be_restored_after_pasting_lines_before_it() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.create_header_footer_native(0, true, 0).unwrap();
+    core.insert_text_in_header_footer_native(0, true, 0, 0, 0, "가나다라마바사")
+        .unwrap();
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        (core.private_info_paragraphs_native().into_iter())
+            .filter(|p| !p.path.is_empty())
+            .map(|p| p.text)
+            .collect()
+    };
+    let paragraphs = core.private_info_paragraphs_native();
+    let header = paragraphs.iter().find(|p| !p.path.is_empty()).unwrap();
+    let range = serde_json::json!({
+        "section": 0, "para": header.para, "path": header.path, "offset": 2, "length": 3
+    });
+    core.protect_private_info_native(&[serde_json::from_value(range).unwrap()], "12345", '*')
+        .unwrap();
+    let place = BookmarkPlace {
+        section: 0,
+        para: 0,
+        cell_path: Vec::new(),
+        header_footer: Some(BookmarkHeaderFooter {
+            is_header: true,
+            apply_to: 0,
+        }),
+    };
+    core.add_bookmark_at_native(&place, 6, "점").unwrap();
+    core.replace_range_in_header_footer_native(0, true, 0, 0, 1, 0, 1, "XX\nYY")
+        .unwrap();
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(reopened.unprotect_private_info_native("12345").unwrap(), 1);
+        assert_eq!(texts(&reopened), ["가XX", "YY나다라마바사"]);
     }
 }
 
