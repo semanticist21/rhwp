@@ -174,6 +174,14 @@ fn sources() -> Vec<(&'static str, u32)> {
     sources
 }
 
+/// 가져온 그대로의 표가 줄 넣기를 받는가.
+fn accepts_a_line(name: &str, source: u32) -> bool {
+    let mut core = open(name);
+    let (para, path, _) = find(&core, source);
+    core.edit_table_lines_by_path(0, para, &path, true, false, 0, true)
+        .is_ok()
+}
+
 #[test]
 fn pasted_cells_can_be_saved_in_every_mode() {
     for (name, source) in sources() {
@@ -207,7 +215,8 @@ fn pasted_cells_can_be_saved_in_every_mode() {
                 }
                 let (para, path, _) = find(&core, id);
                 let inserted = core.edit_table_lines_by_path(0, para, &path, true, false, 0, true);
-                if target != "같은 표" {
+                // 붙이기 전에도 줄을 넣지 못하던 표만 붙인 뒤에 거절할 수 있다.
+                if target != "같은 표" || accepts_a_line(name, source) {
                     inserted.unwrap_or_else(|error| panic!("{label}, 줄 넣기: {error}"));
                 }
                 save(&core, &format!("{label}, 줄 넣기"));
@@ -225,6 +234,31 @@ fn cells_pasted_with_rows_and_columns_swapped_can_be_saved() {
         core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, last.0, last.1))
             .unwrap();
         core.paste_table_cells_transposed_as_new_table_native(0, 0, 0)
+            .unwrap();
+        check(&core, name);
+        assert_eq!(owned(&find(&core, source).2), owned(&table), "{name}");
+    }
+}
+
+/// 칸 안의 표에 바꿔 붙여도 원래 셀의 테두리를 잃지 않고 저장한다.
+#[test]
+fn cells_swapped_into_a_nested_table_can_be_saved() {
+    for (name, source) in sources() {
+        let mut core = open(name);
+        let (para, path, table) = find(&core, source);
+        let last = (table.row_count - 1, table.col_count - 1);
+        core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, last.0, last.1))
+            .unwrap();
+        let id = add_table(&mut core);
+        let (host, outer, _) = find(&core, id);
+        let (rows, cols) = (table.col_count, table.row_count);
+        core.create_table_in_cell_by_path_native(0, host, &outer, 0, rows, cols, None, None, true)
+            .unwrap();
+        let (para, path) = (tables(&core).into_iter())
+            .find(|(para, path, _)| *para == host && path.len() == 2 && path[0].0 == outer[0].0)
+            .map(|(para, path, _)| (para, path))
+            .unwrap();
+        core.paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
             .unwrap();
         check(&core, name);
         assert_eq!(owned(&find(&core, source).2), owned(&table), "{name}");

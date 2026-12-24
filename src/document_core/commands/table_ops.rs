@@ -1117,26 +1117,9 @@ impl DocumentCore {
         start_row: u16,
         start_col: u16,
     ) -> Result<String, HwpError> {
-        let mut data = self
-            .table_transpose_clipboard
-            .as_ref()
-            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
-            .data
-            .clone();
-
+        let data = self.transposed_cells_to_paste()?;
         let source_rows = data.source_rows;
         let source_cols = data.source_cols;
-        // 원래 셀에 남은 개체와 번호가 겹치지 않게 사본 전체에 새 번호를 매긴다.
-        let counts: Vec<usize> = data.cells.iter().flatten().map(Vec::len).collect();
-        let mut copied: Vec<_> = (data.cells.iter_mut().flatten())
-            .flat_map(std::mem::take)
-            .collect();
-        super::tracked_review::drop_copied_history(&mut self.document, &mut copied);
-        super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
-        let mut copied = copied.into_iter();
-        for (cell, count) in data.cells.iter_mut().flatten().zip(counts) {
-            cell.extend(copied.by_ref().take(count));
-        }
         let changed_cells = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             table.paste_transposed_cells(start_row, start_col, &data)?
@@ -1162,6 +1145,30 @@ impl DocumentCore {
             "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
             source_rows, source_cols, source_cols, source_rows
         )))
+    }
+
+    /// 행/열을 바꿔 붙일 사본. 문서에 남은 변경 기록은 빼고, 원래 셀에 남은 개체와 번호가 겹치지 않게 사본 전체에
+    /// 새 번호를 매긴다.
+    pub(super) fn transposed_cells_to_paste(
+        &mut self,
+    ) -> Result<crate::model::table::TableTransposeData, HwpError> {
+        let mut data = self
+            .table_transpose_clipboard
+            .as_ref()
+            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
+            .data
+            .clone();
+        let counts: Vec<usize> = data.cells.iter().flatten().map(Vec::len).collect();
+        let mut copied: Vec<_> = (data.cells.iter_mut().flatten())
+            .flat_map(std::mem::take)
+            .collect();
+        super::tracked_review::drop_copied_history(&mut self.document, &mut copied);
+        super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
+        let mut copied = copied.into_iter();
+        for (cell, count) in data.cells.iter_mut().flatten().zip(counts) {
+            cell.extend(copied.by_ref().take(count));
+        }
+        Ok(data)
     }
 
     /// 행/열을 바꾼 셀 문단을 새 폭으로 다시 짜고 셀마다 줄 위치를 처음부터 쌓은 뒤 구역을 다시 조판한다.
