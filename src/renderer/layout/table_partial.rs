@@ -5866,15 +5866,28 @@ cell_y + pad_top + match cell.vertical_align {
                                             nested_table.cell_spacing as i32,
                                             self.dpi,
                                         );
+                                        // 한 행도 못 넣었으면 통째로 그린다. 이 조각이 가진 유닛이라 다음
+                                        // 조각은 그 뒤에서 시작하므로, 비우면 어느 쪽에도 나오지 않는다.
                                         Some(calc_nested_split_rows(
                                             &nrow_heights,
                                             ncell_spacing,
                                             0.0,
                                             available_h,
                                         ))
+                                        .filter(|split| split.end_row > split.start_row)
                                     } else {
                                         None
                                     };
+                                    let nested_y =
+                                        if split_info.is_none() && nested_h > available_h + 0.5 {
+                                            // 온전한 칸(table_layout)처럼 칸 안쪽 아래 끝에서 시작한다.
+                                            ctrl_area.y =
+                                                nested_y.min(inner_area.y + inner_area.height);
+                                            ctrl_area.height = nested_h;
+                                            ctrl_area.y
+                                        } else {
+                                            nested_y
+                                        };
                                     let split_info = split_info.map(|mut split| {
                                         if let (Some((row, height)), Some(cut)) =
                                             (remaining_child_row, split.recursive_cut.as_ref())

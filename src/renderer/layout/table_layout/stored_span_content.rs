@@ -440,7 +440,10 @@ impl LayoutEngine {
                 owner
             } else if prior_h > 0.0 {
                 let fit = self.cell_units_fitting_height(cell, table, styles, prior_h - pad_top);
-                self.snap_units_to_stored_cell_reset(cell, table, styles, 0, fit)
+                self.kept_page_origin_beside_grown_cell(cell, table, styles, fit)
+                    .unwrap_or_else(|| {
+                        self.snap_units_to_stored_cell_reset(cell, table, styles, 0, fit)
+                    })
             } else {
                 0
             }
@@ -528,6 +531,13 @@ impl LayoutEngine {
                     {
                         fit += 1;
                     }
+                    if su == 0 && !straddles_start {
+                        if let Some(origin) =
+                            self.kept_page_origin_beside_grown_cell(cell, table, styles, fit)
+                        {
+                            return origin;
+                        }
+                    }
                     // 수용 상자에 들어가는 유닛은 그대로 소비한다. 원점0 근처라고
                     // 한 유닛 되감으면 들어가는 줄을 다음 조각으로 잘못 미룬다.
                     // 독립적으로 인증된 저장 owner는 위 경로에서 이미 선택했다.
@@ -540,6 +550,32 @@ impl LayoutEngine {
         };
         unit_diagnostics::trace_span_cut(cell, start_row, end_row, prior_h, cell_height, su, eu);
         (su, eu)
+    }
+
+    /// 같은 블록의 옆 칸이 편집으로 자라 병합 칸의 첫 조각 상자가 낮아져도, 병합 칸이 지닌 저장 쪽
+    /// 원점 앞의 내용은 앞 쪽에 남는다. 그 원점의 유닛 번호다. 한/글 12.30은 옆 칸에 글을 넣어도
+    /// 병합 칸의 하위 표를 제 쪽에 둔다. 앞 조각의 끝과 다음 조각의 시작이 함께 쓴다.
+    fn kept_page_origin_beside_grown_cell(
+        &self,
+        cell: &Cell,
+        table: &Table,
+        styles: &ResolvedStyleSet,
+        fit: usize,
+    ) -> Option<usize> {
+        let rows = cell.row..cell.row + cell.row_span;
+        if super::reflowed_nested_row::grown_by_edit(cell)
+            || !table.cells.iter().any(|other| {
+                rows.contains(&other.row) && super::reflowed_nested_row::grown_by_edit(other)
+            })
+        {
+            return None;
+        }
+        self.cell_units(cell, table, styles)
+            .iter()
+            .skip(1)
+            .position(|unit| unit.page_frame_reset_before)
+            .map(|index| index + 1)
+            .filter(|&origin| fit < origin)
     }
 
     pub(in crate::renderer::layout) fn rowbreak_prior_row_height(

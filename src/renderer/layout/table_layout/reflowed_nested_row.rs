@@ -42,13 +42,17 @@ pub(super) fn shared_closing_line_advance(
 /// 않는다). 자란 칸은 편집이 저장 쪽 원점을 풀어 둔다(`reflow_cell_paragraph_by_path_after_edit`).
 /// 선언 높이 안에 머문 편집은 뒤 행을 밀지 않으므로 세지 않는다.
 pub(super) fn row_follows_edited_row(table: &Table, row: usize) -> bool {
-    table.cells.iter().any(|cell| {
-        usize::from(cell.row) < row
-            && cell
-                .paragraphs
-                .iter()
-                .any(|p| p.cell_lines_edited && p.cell_vpos_reset == Some(false))
-    })
+    table
+        .cells
+        .iter()
+        .any(|cell| usize::from(cell.row) < row && grown_by_edit(cell))
+}
+
+/// 편집으로 선언 높이를 넘겨 자라 저장 쪽 원점을 푼 칸인가.
+pub(super) fn grown_by_edit(cell: &Cell) -> bool {
+    cell.paragraphs
+        .iter()
+        .any(|p| p.cell_lines_edited && p.cell_vpos_reset == Some(false))
 }
 
 /// The parent page has reopened this row inside its child text. Its last
