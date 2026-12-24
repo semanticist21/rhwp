@@ -1008,10 +1008,21 @@ impl DocumentCore {
                     .or_else(|| stops.values().next().map(|hit| (hit.y, hit.height)));
                 // 캡션까지 품어 개체보다 높아진 줄에서는 글의 밑선이 개체 아래로 내려간다.
                 // 그 줄 안의 글은 같은 줄로 보고, 글이 없으면 줄의 밑선에 선다.
-                let host_line = body_lines.iter().copied().find(|&(line_y, line_h, _)| {
+                // 캡션이 없는 개체는 줄이 글자 크기로 높아도 종전대로 개체 상자를 기준으로 한다.
+                let captioned = match ctrl {
+                    Control::Table(table) => table.caption.is_some(),
+                    Control::Picture(picture) => picture.caption.is_some(),
+                    Control::Equation(equation) => equation.caption.is_some(),
+                    Control::Shape(shape) => {
+                        crate::document_core::helpers::get_caption_from_shape(shape).is_some()
+                    }
+                    _ => false,
+                };
+                let own_line = body_lines.iter().copied().find(|&(line_y, line_h, _)| {
                     let center = y + h / 2.0;
-                    line_h > h + 0.5 && center >= line_y && center <= line_y + line_h
+                    center >= line_y && center <= line_y + line_h
                 });
+                let host_line = own_line.filter(|&(_, line_h, _)| captioned && line_h > h + 0.5);
                 let line_metrics = nearby_text_metrics
                     .filter(|(text_y, text_h)| {
                         let text_mid = *text_y + *text_h / 2.0;
@@ -1041,14 +1052,15 @@ impl DocumentCore {
                 );
                 // 도형만 든 줄은 글 자리를 높이 0으로 접어 그 빈 글 조각이 개체 위끝에 남는다.
                 // 개체 뒤 자리가 그 조각을 따르면 캐럿이 줄 위로 뜨므로 개체 앞과 같은 높이에 둔다.
-                let (top, bottom) =
-                    host_line.map_or((y, y + h), |(line_y, line_h, _)| (line_y, line_y + line_h));
                 let after = stops.entry(pos + 1).or_insert(CursorHit {
                     page_index,
                     x: x + w,
                     y: line_metrics.0,
                     height: line_metrics.1,
                 });
+                // 글자가 개체보다 큰 줄에서는 뒤 자리의 글 캐럿이 개체 상자 밖으로 나가도 제 줄 안이다.
+                let (top, bottom) =
+                    own_line.map_or((y, y + h), |(line_y, line_h, _)| (line_y, line_y + line_h));
                 let after_mid = after.y + after.height / 2.0;
                 if after_mid < top || after_mid > bottom {
                     after.y = line_metrics.0;
