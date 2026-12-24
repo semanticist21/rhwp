@@ -1137,6 +1137,30 @@ fn document_references(doc: &mut Document) -> std::collections::BTreeSet<u32> {
     ids
 }
 
+/// 붙일 조각의 변경 기록이 문서에도 있거나 이미 없어진 기록이면 조각에서 기록과 지운 글을 뺀다.
+pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph]) {
+    fn strip(paragraphs: &mut [Paragraph]) {
+        for p in paragraphs {
+            p.tracking = None;
+            p.range_tags.retain(|r| !tc::is_tracking_tag(r.tag));
+            let _ = visit_owned(p, &mut |children, _, _| {
+                strip(children);
+                Ok(())
+            });
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    referenced(copied, &mut ids);
+    if ids.is_empty() {
+        return;
+    }
+    let records = tc::change_records(&doc.doc_info).count() as u32;
+    if ids.last().is_some_and(|&last| last > records) || !ids.is_disjoint(&document_references(doc))
+    {
+        strip(copied);
+    }
+}
+
 // 기록 하나를 문서에서 없애고 뒤 기록 번호를 당긴다. 처리한 범위 수와 바뀐 바탕쪽의 구역을 돌려준다.
 fn remove_change(
     doc: &mut Document,

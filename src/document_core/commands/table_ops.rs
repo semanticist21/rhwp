@@ -1131,6 +1131,7 @@ impl DocumentCore {
         let mut copied: Vec<_> = (data.cells.iter_mut().flatten())
             .flat_map(std::mem::take)
             .collect();
+        super::tracked_review::drop_copied_history(&mut self.document, &mut copied);
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut copied = copied.into_iter();
         for (cell, count) in data.cells.iter_mut().flatten().zip(counts) {
@@ -1311,18 +1312,14 @@ impl DocumentCore {
         let err = |m: &str| HwpError::RenderError(m.to_string());
         // 원래 셀에 남은 개체와 번호가 겹치지 않게 사본에 새 번호를 매긴다. 겹치면 PDF에서 가져온 표의 테두리
         // 그림이 어느 셀의 것인지 가릴 수 없다.
-        let (mut copied, source) = match &self.clipboard {
-            Some(clip) => (
-                clip.paragraphs.clone(),
-                (clip.paragraphs.first().and_then(|p| p.controls.first()))
-                    .and_then(|control| match control {
-                        Control::Table(table) => Some(table.common.instance_id),
-                        _ => None,
-                    })
-                    .filter(|_| !clip.from_other_document),
-            ),
-            None => (Vec::new(), None),
-        };
+        let source = (self.clipboard.as_ref())
+            .filter(|clip| !clip.from_other_document)
+            .and_then(|clip| clip.paragraphs.first()?.controls.first())
+            .and_then(|control| match control {
+                Control::Table(table) => Some(table.common.instance_id),
+                _ => None,
+            });
+        let mut copied = self.clipboard_fragment().unwrap_or_default();
         super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
         let mut block: Table = match copied.as_mut_slice() {
             [para] => match para.controls.as_mut_slice() {
