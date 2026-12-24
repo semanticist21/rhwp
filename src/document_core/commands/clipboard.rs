@@ -211,6 +211,33 @@ fn strip_header_footer_definitions(para: &mut Paragraph) {
     }
 }
 
+/// 붙일 조각에서 붙일 구역에 이미 있는 것과 적용 쪽까지 똑같은 머리말·꼬리말을 뺀다. 구역 첫 문단의 글을 오려도
+/// 머리말은 그 구역에 남으므로, 조각에 든 사본까지 붙이면 두 벌이 된다. 다른 구역에는 그대로 넣는다.
+/// ponytail: 오린 뒤 원래 머리말을 고치고 붙이면 다른 머리말로 본다.
+fn drop_repeated_header_footers(
+    section: &crate::model::document::Section,
+    copied: &mut [Paragraph],
+) {
+    let content = |control: &Control| {
+        matches!(control, Control::Header(_) | Control::Footer(_))
+            .then(|| serde_json::to_string(control).ok())
+            .flatten()
+    };
+    for para in copied {
+        for ci in (0..para.controls.len()).rev() {
+            let Some(own) = content(&para.controls[ci]) else {
+                continue;
+            };
+            let repeated = (section.paragraphs.iter())
+                .flat_map(|para| &para.controls)
+                .any(|control| content(control).as_ref() == Some(&own));
+            if repeated {
+                para.remove_control(ci);
+            }
+        }
+    }
+}
+
 /// 구역 중간에서 단 정의로 새 다단 영역을 여는 문단(다단 설정 나누기)인가.
 pub(crate) fn opens_column_zone(para: &Paragraph) -> bool {
     para.controls
@@ -1710,6 +1737,9 @@ impl DocumentCore {
             )));
         }
 
+        if !self.paste_keeps_header_footer {
+            drop_repeated_header_footers(&self.document.sections[section_idx], &mut clip_paras);
+        }
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
         // Reidentify prunes memo fragments; report what actually remains.
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
