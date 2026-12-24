@@ -2823,7 +2823,8 @@ impl Paragraph {
                     r.start_char_idx == text_len
                         && r.end_char_idx == text_len
                         && (is_memo_control(self.controls.get(r.control_idx))
-                            || keeps_boundary_text_outside(self.controls.get(r.control_idx)))
+                            || (counted(r.control_idx)
+                                && keeps_boundary_text_outside(self.controls.get(r.control_idx))))
                 }));
         let settled = uncounted_slots.then(|| {
             // 이 자리에 남는 빈 필드보다 앞선 컨트롤은 그 필드와 함께 글 앞에 남는다. 뒤 문단까지 가는 책갈피·메모가
