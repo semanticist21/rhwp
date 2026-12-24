@@ -612,7 +612,7 @@ impl DocumentCore {
                     Ok(())
                 })();
                 if edited.is_err() {
-                    self.document = original;
+                    self.swap_document(original);
                     self.rebuild_derived_state();
                 }
                 return edited;
@@ -1233,7 +1233,42 @@ fn mask_hidden_paragraphs(
     Ok(modified)
 }
 
+/// 본문 문단에 놓인 표의 (구역, 문단, 컨트롤) 자리.
+fn table_places(document: &Document) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+    document
+        .sections
+        .iter()
+        .enumerate()
+        .flat_map(|(s, section)| {
+            section
+                .paragraphs
+                .iter()
+                .enumerate()
+                .flat_map(move |(p, paragraph)| {
+                    paragraph
+                        .controls
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, control)| matches!(control, Control::Table(_)))
+                        .map(move |(c, _)| (s, p, c))
+                })
+        })
+}
+
 impl DocumentCore {
+    /// 문서를 고친 사본으로 바꾸고 앞 문서를 돌려준다. 글이 늘거나 준 표라는 표시는 표의 메모리 주소에
+    /// 걸려 있어 사본에 옮겨 적는다. 배치 안에서는 아직 쪽을 나누지 않아, 표시를 잃으면 옛 높이가 남는다.
+    /// 표가 놓인 자리가 달라진 사본에는 옮기지 않는다.
+    pub(super) fn swap_document(&mut self, document: Document) -> Document {
+        let marks = self.text_reflowed_table_paths_for_snapshot();
+        let same = table_places(&self.document).eq(table_places(&document));
+        let previous = std::mem::replace(&mut self.document, document);
+        if same {
+            self.restore_text_reflowed_tables_from_snapshot(&marks);
+        }
+        previous
+    }
+
     // 바탕쪽을 바꾼 뒤에도 HWP가 원본 레코드를 다시 쓰지 않게 한다.
     // 새 문서를 설치하는 동안 원본을 보관해 어느 구역이든 해제하지 못하면 함께 원복한다.
     pub(super) fn install_review_document(
@@ -1243,10 +1278,10 @@ impl DocumentCore {
     ) -> Result<crate::model::document::Document, HwpError> {
         let sealed = !masters.is_empty()
             && crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        let original = std::mem::replace(&mut self.document, candidate);
+        let original = self.swap_document(candidate);
         for &section in masters {
             if let Err(error) = self.release_raw_master_pages(section) {
-                self.document = original;
+                self.swap_document(original);
                 return Err(error);
             }
             self.sync_section_def_controls_from_section(section);
@@ -1437,7 +1472,7 @@ impl DocumentCore {
             if let Err(error) =
                 self.recalculate_table_formulas_by_path(section, para, &path, edited_cell, true)
             {
-                self.document = original;
+                self.swap_document(original);
                 self.rebuild_derived_state();
                 return Err(error);
             }
