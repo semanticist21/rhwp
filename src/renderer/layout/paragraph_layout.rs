@@ -10253,6 +10253,13 @@ impl LayoutEngine {
                             .endnote_para_source_for(para_index)
                             .filter(|_| line_idx == 0 && cell_ctx.is_none())
                             .map_or(0, |source| source.marker_chars),
+                        note_number: line_idx == 0
+                            && matches!(
+                                p.controls.first(),
+                                Some(Control::AutoNumber(number))
+                                    if number.number_type
+                                        == crate::model::control::AutoNumberType::Footnote
+                            ),
                         alignment,
                         dpi: self.dpi,
                     },

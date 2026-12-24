@@ -207,7 +207,11 @@ where
         );
     }
     for (i, sec) in doc.sections.iter().enumerate() {
-        let xml = section::write_section_with_storage(sec, doc, i, &mut ctx, storage)?;
+        let stored = crate::renderer::cell_grid::stored_section(
+            std::borrow::Cow::Borrowed(sec),
+            &doc.doc_info.para_shapes,
+        );
+        let xml = section::write_section_with_storage(&stored, doc, i, &mut ctx, storage)?;
         ctx.check_storage()?;
         if let Some(ownership) = &mut hwp3_page_ownership {
             ownership.push_section(sec, &xml);

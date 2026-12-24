@@ -881,6 +881,14 @@ pub fn hwpx_export_expected_document(doc: &Document) -> Document {
         for para in &mut section.paragraphs {
             normalize_paragraph_like_hwpx_export(para, policy);
         }
+        // 원고지 줄은 한/글처럼 줄 간격 0으로 저장한다.
+        if let Some(grid) = section.section_def.cell_grid() {
+            crate::renderer::cell_grid::clear_fitted_spacing(
+                &mut section.paragraphs,
+                &doc.doc_info.para_shapes,
+                grid,
+            );
+        }
     }
     expected
 }

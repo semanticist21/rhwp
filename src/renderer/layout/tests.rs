@@ -2906,6 +2906,32 @@ fn master_page_paper_relative_shape_uses_page_origin() {
     assert!((bbox.y - hwpunit_to_px(2_250, DEFAULT_DPI)).abs() < 0.01);
 }
 
+/// 한/글 12.30 인쇄(2026-12-24): 바탕쪽의 문단 기준 글 앞 도형은 용지 위끝이 아니라 그 문단 위끝에서 잰다.
+#[test]
+fn master_page_para_relative_shape_hangs_from_its_paragraph() {
+    let tree = render_tree_with_master_page_control(Control::Shape(Box::new(
+        ShapeObject::Rectangle(RectangleShape {
+            common: CommonObjAttr {
+                width: 7_500,
+                height: 3_000,
+                vertical_offset: 3_000,
+                horz_rel_to: HorzRelTo::Column,
+                vert_rel_to: VertRelTo::Para,
+                text_wrap: TextWrap::InFrontOfText,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )));
+    let layout = PageLayoutInfo::from_page_def_default(&a4_page_def(), &ColumnDef::default());
+
+    let bbox = first_master_child_bbox(&tree, |node_type| {
+        matches!(node_type, RenderNodeType::Rectangle(_))
+    });
+    assert!((bbox.x - layout.body_area.x).abs() < 0.01);
+    assert!((bbox.y - layout.body_area.y - hwpunit_to_px(3_000, DEFAULT_DPI)).abs() < 0.01);
+}
+
 #[test]
 fn master_page_paper_relative_picture_uses_page_origin() {
     let tree = render_tree_with_master_page_control(Control::Picture(Box::new(

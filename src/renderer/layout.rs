@@ -7689,21 +7689,16 @@ impl LayoutEngine {
                                     // (한컴 정합). col_area 로 paper_area 를 그대로 넘기면
                                     // Para-Left 개체가 용지 좌단(x=0), Para-Right 개체가
                                     // 용지 우단(x=용지폭)에 붙어 좌우 여백 밖으로 튄다
-                                    // (머리말 쪽번호/홀수형 상자). 세로 기준은 기존 동작을
-                                    // 보존하기 위해 용지 y/height 를 유지하고, 가로(x/width)
-                                    // 만 본문 영역으로 교정한다. `Paper`/`Page` 기준은
-                                    // compute_object_position 에서 paper_area/body_area 를
-                                    // 직접 쓰므로 이 값에 영향받지 않는다.
-                                    let para_y = match ctrl {
-                                        Control::Shape(shape)
-                                            if crate::renderer::float_placement::shape_takes_place(
-                                                shape,
-                                            ) =>
-                                        {
-                                            para_top
-                                        }
-                                        _ => paper_area.y,
-                                    };
+                                    // (머리말 쪽번호/홀수형 상자). 가로(x/width)만 본문 영역으로
+                                    // 교정한다. `Paper`/`Page` 기준은 compute_object_position 에서
+                                    // paper_area/body_area 를 직접 쓰므로 이 값에 영향받지 않는다.
+                                    //
+                                    // 문단 기준 세로 위치는 감싸기와 상관없이 그 문단 위끝에서 잰다. 한/글
+                                    // 12.30 인쇄(2026-12-24): 위 여백 8504의 바탕쪽 첫 문단에 글 앞 사각형을
+                                    // 문단 기준 3000으로 두면 용지 위에서 11504에 그리고, 400자 원고지(2)
+                                    // 서식은 칸 표 아래로 밀린 문단(71384)에 -74490으로 건 둥근 테두리를
+                                    // 칸 표 둘레(5400)에 그린다.
+                                    let para_y = para_top;
                                     let master_col_area = LayoutRect {
                                         x: body_area.x,
                                         y: paper_area.y,
@@ -16662,6 +16657,24 @@ impl LayoutEngine {
                                 } else {
                                     outer_top_px - v_offset_px.max(0.0)
                                 };
+                        }
+                        // 원고지 줄은 줄 간격 없이 줄 격자를 채워, 저장 줄을 따르는 표의 위 바깥 여백을 앞 줄이
+                        // 소비하지 않는다. 표가 차지할 줄은 이미 여백까지 잡았으므로 그리는 자리만 내린다
+                        // (한/글 12.30이 저장한 200자 원고지의 자리 차지 표 인쇄: 테두리가 줄 격자 + 283HU).
+                        if column_top_outer_box_inset_y == 0.0
+                            && fragment_outer_top_px == 0.0
+                            && !physical_outer_box_paint_inset
+                            && v_offset_px == 0.0
+                            && t.outer_margin_top > 0
+                            && is_para_topbottom_float(&t.common)
+                            && !crate::renderer::para_has_no_stored_line_segs(para)
+                            && para_index
+                                .checked_sub(1)
+                                .and_then(|previous| paragraphs.get(previous))
+                                .is_some_and(|previous| previous.layout_cell_grid.is_some())
+                        {
+                            column_top_outer_box_inset_y =
+                                hwpunit_to_px(i32::from(t.outer_margin_top), self.dpi);
                         }
                         // 문단 위로 올라가는 음수 세로 오프셋은 문단 윗변에서 멈춘다. 그
                         // 자리는 오프셋 0 과 같은 바깥 여백 상자의 윗변이라 테두리는

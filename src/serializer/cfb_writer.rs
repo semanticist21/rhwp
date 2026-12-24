@@ -323,6 +323,12 @@ where
             let prepared =
                 super::form_identity::prepare_section(section, doc, &mut form_id_allocator)?;
             let prepared = super::hwpx_lineage_lines::prepare_section(prepared, doc);
+            // 원본 스트림을 그대로 쓰는 구역은 고친 줄이 없다.
+            let prepared = if prepared.raw_provenance_permits_reuse() {
+                prepared
+            } else {
+                crate::renderer::cell_grid::stored_section(prepared, &doc.doc_info.para_shapes)
+            };
             let shadow_capture = super::shadow_margin_metadata::Capture::start();
             let bytes = super::body_text::try_serialize_section_for_version(
                 &prepared,
@@ -410,6 +416,12 @@ where
             let prepared =
                 super::form_identity::prepare_section(&sub, doc, &mut form_id_allocator)?;
             let prepared = super::hwpx_lineage_lines::prepare_section(prepared, doc);
+            // 원본 스트림을 그대로 쓰는 구역은 고친 줄이 없다.
+            let prepared = if prepared.raw_provenance_permits_reuse() {
+                prepared
+            } else {
+                crate::renderer::cell_grid::stored_section(prepared, &doc.doc_info.para_shapes)
+            };
             let shadow_capture = super::shadow_margin_metadata::Capture::start();
             let bytes = super::body_text::try_serialize_section_for_version(
                 &prepared,
