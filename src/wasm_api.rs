@@ -6120,7 +6120,8 @@ impl HwpDocument {
     /// 여러 셀의 width/height를 한 번에 조절한다 (배치).
     ///
     /// json: `[{"cellIdx":0,"widthDelta":150},{"cellIdx":2,"heightDelta":-100}]`
-    /// `heightDelta`는 화면 높이에 더하고, 대신 `height`를 주면 셀 높이를 그 값으로 정한다.
+    /// `heightDelta`는 셀에 적힌 높이에 더하고, 표 높이가 행 높이의 합보다 크면 그 차이를 그대로 남긴다.
+    /// 그런 표나 글로 자란 행을 보이는 높이로 정하려면 `height`로 셀 높이를 준다.
     /// 반환: JSON `{"ok":true}`
     #[wasm_bindgen(js_name = resizeTableCells)]
     pub fn resize_table_cells(
