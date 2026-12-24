@@ -277,3 +277,34 @@ fn typing_beside_the_row_span_cell_keeps_its_child_table_on_its_page() {
         }
     }
 }
+
+#[test]
+fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
+    // 한 행도 못 넣은 하위 표를 다음 조각이 다시 그리는 칸에서는, 앞 조각이 통째로 그리면 두 쪽에 겹친다.
+    let cases = [
+        ("cell-spacing-600", 11, 0, usize::MAX, 12, ["B0", "B1"]),
+        ("cell-spacing-600", 4, 0, usize::MAX, 12, ["B0", "B1"]),
+        ("cell-spacing-0", TYPED.0, 2, usize::MAX, 3, ["A0", "A1"]),
+        ("cell-spacing-0", TYPED.0, 2, 0, 1, ["A0", "A1"]),
+    ];
+    for (name, cell, para, offset, repeat, children) in cases {
+        let mut doc = open(name);
+        let length = nested_paragraph(&doc, cell, para).text.chars().count();
+        doc.insert_text_in_cell_by_path(
+            0,
+            1,
+            &[(0, 2, 0), (1, cell, para)],
+            offset.min(length),
+            &SENTENCE.repeat(repeat),
+        )
+        .expect("입력");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwpx", &hwpx)] {
+            for child in children {
+                let pages = pages_drawing(doc, child);
+                assert_eq!(pages.len(), 1, "{name} 칸 {cell} {case} {child}: {pages:?}");
+            }
+        }
+    }
+}

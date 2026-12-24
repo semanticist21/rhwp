@@ -28,8 +28,8 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 const ROUNDING_HU: i64 = 10;
 
 /// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px,
-/// 직전 측정 행 높이 px).
-pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, f64, Vec<f64>);
+/// 직전 측정 행 높이 px, 표 명령이 고친 표면 직전 측정의 내용 행 높이 px).
+pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, f64, Vec<f64>, Option<Vec<f64>>);
 
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
@@ -79,6 +79,9 @@ impl DocumentCore {
                             heights.iter().sum::<f64>()
                                 - previous.baseline_declared_row_heights.iter().sum::<f64>(),
                             previous.row_heights.clone(),
+                            previous
+                                .row_floor_released
+                                .then(|| previous.content_row_heights()),
                         ));
                     }
                 }
@@ -93,10 +96,17 @@ impl DocumentCore {
         let rounding = hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
         let held = std::mem::take(&mut self.held_table_heights);
         let mut changed = false;
-        for &(section_idx, para_idx, control_idx, previous, object_growth, ref previous_rows) in
-            candidates
+        for &(
+            section_idx,
+            para_idx,
+            control_idx,
+            previous,
+            object_growth,
+            ref previous_rows,
+            ref released,
+        ) in candidates
         {
-            let Some((mut current, caption, row_shrank)) = self
+            let Some((mut current, caption, row_shrank, content_shrank)) = self
                 .measured_sections
                 .get(section_idx)
                 .and_then(|section| section.get_measured_table(para_idx, control_idx))
@@ -108,7 +118,16 @@ impl DocumentCore {
                             .iter()
                             .zip(previous_rows)
                             .any(|(now, before)| now + rounding < *before);
-                    (table.total_height, table.caption_height, row_shrank)
+                    // 모든 행이 함께 줄면 옛 표 크기가 그만큼 늘려 측정한 행은 낮아지지 않는다.
+                    let content_shrank = released
+                        .as_ref()
+                        .is_some_and(|rows| table.content_shrank_from(rows));
+                    (
+                        table.total_height,
+                        table.caption_height,
+                        row_shrank,
+                        content_shrank,
+                    )
                 })
             else {
                 continue;
@@ -123,6 +142,7 @@ impl DocumentCore {
                     control_idx,
                     object_growth,
                     current + rounding < previous || row_shrank,
+                    content_shrank,
                 )
             };
             changed |= fitted != 0.0;
@@ -152,12 +172,17 @@ impl DocumentCore {
         control_idx: usize,
         object_growth: f64,
         shrank: bool,
+        content_shrank: bool,
     ) -> f64 {
         let profile = self.effective_layout_profile();
         let Some(current) = self
             .measured_sections
-            .get(section_idx)
-            .and_then(|section| section.get_measured_table(para_idx, control_idx))
+            .get_mut(section_idx)
+            .and_then(|section| {
+                section.tables.iter_mut().find(|table| {
+                    (table.para_index, table.control_index) == (para_idx, control_idx)
+                })
+            })
         else {
             return 0.0;
         };
@@ -193,7 +218,7 @@ impl DocumentCore {
                     >= declared
             });
         let least = if !inline
-            && (shrank || (fits && !loaded_fill))
+            && (shrank || content_shrank || (fits && !loaded_fill))
             && i64::from(table.edited_row_height_sum(&[])) < declared
         {
             0
@@ -217,6 +242,20 @@ impl DocumentCore {
         table.common.height = stored;
         if profile.session_edited() {
             let cell_spacing = hwpunit_to_px(i32::from(table.cell_spacing), self.dpi);
+            // 명령이 줄인 내용만큼 하한도 낮춘다. 옛 표 높이로 늘어난 측정값을 하한으로 두면 덜 줄어든다.
+            if content_shrank && !inline {
+                let floors = match current.baseline_row_heights.take() {
+                    Some(rows) if rows.len() == content.row_heights.len() => rows,
+                    _ => content.row_heights.clone(),
+                };
+                current.baseline_row_heights = Some(
+                    floors
+                        .iter()
+                        .zip(&content.row_heights)
+                        .map(|(floor, height)| floor.min(*height))
+                        .collect(),
+                );
+            }
             HeightMeasurer::floor_rows_to_prev(&mut content, current, cell_spacing);
         }
         let height = rows_hu(&content).clamp(least, most);

@@ -5866,15 +5866,24 @@ cell_y + pad_top + match cell.vertical_align {
                                             nested_table.cell_spacing as i32,
                                             self.dpi,
                                         );
-                                        // 한 행도 못 넣었으면 통째로 그린다. 이 조각이 가진 유닛이라 다음
-                                        // 조각은 그 뒤에서 시작하므로, 비우면 어느 쪽에도 나오지 않는다.
+                                        // 옆 칸이 자라 낮아진 병합 칸 조각은 저장 쪽 원점까지를 가진다. 다음
+                                        // 조각이 그 원점에서 시작하므로, 한 행도 못 넣은 표를 비우면 어느
+                                        // 쪽에도 나오지 않는다. 다른 칸은 다음 조각이 그 표를 다시 그린다.
+                                        let ends_at_kept_origin =
+                                            cut_units.is_some_and(|(_, end)| {
+                                                self.kept_page_origin_beside_grown_cell(
+                                                    cell, table, styles, 0,
+                                                ) == Some(end)
+                                            });
                                         Some(calc_nested_split_rows(
                                             &nrow_heights,
                                             ncell_spacing,
                                             0.0,
                                             available_h,
                                         ))
-                                        .filter(|split| split.end_row > split.start_row)
+                                        .filter(|split| {
+                                            split.end_row > split.start_row || !ends_at_kept_origin
+                                        })
                                     } else {
                                         None
                                     };

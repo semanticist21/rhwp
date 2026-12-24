@@ -189,3 +189,54 @@ fn a_batch_and_note_renumbering_shrink_the_table_like_a_single_command() {
         assert_eq!(height(&notes, para, control), expected, "{case} 각주 번호");
     }
 }
+
+#[test]
+fn a_reopened_floating_table_shrinks_to_its_content_at_once() {
+    // 떠 있는 표는 옛 표 높이로 늘어난 채 측정된다. 그 높이를 하한으로 삼으면 덜 줄고, 다음 명령이나 다시
+    // 열기에서 또 줄어든다. 모든 칸에 글이 있는 표로 형식마다 같은 높이에 이르는지 본다.
+    type Command = fn(&mut DocumentCore, usize, usize);
+    let smaller: Command = |core, para, control| {
+        core.apply_char_format_in_cell_native(0, para, control, 4, 0, 0, 3, r#"{"fontSize":1000}"#)
+            .unwrap();
+    };
+    let without_column: Command = |core, para, control| {
+        core.delete_table_column_native(0, para, control, 1)
+            .unwrap();
+    };
+    let heights = |core: &DocumentCore, para: usize, control: usize| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표가 아니다");
+        };
+        (table.common.height, row(core, para, control).round())
+    };
+    for (name, command) in [("글자 크기", smaller), ("열 지우기", without_column)] {
+        let mut results = Vec::new();
+        for (inline, hwpx) in [(true, false), (true, true), (false, true), (false, false)] {
+            let case = format!("{name} 글자처럼={inline} hwpx={hwpx}");
+            let (mut core, para, control) = reopened_as(inline, hwpx);
+            for cell in [0, 1, 2, 3, 5, 6, 7, 8] {
+                core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "칸글")
+                    .unwrap();
+            }
+            let saved = if hwpx {
+                core.export_hwpx_native().unwrap()
+            } else {
+                core.export_hwp_native().unwrap()
+            };
+            let mut core = DocumentCore::from_bytes(&saved).unwrap();
+            command(&mut core, para, control);
+            let live = heights(&core, para, control);
+            let id = core.save_snapshot_native();
+            core.restore_snapshot_native(id).unwrap();
+            assert_eq!(heights(&core, para, control), live, "{case} 다시 짜기");
+            core.set_cell_properties_native(0, para, control, 0, r#"{"fieldName":"x"}"#)
+                .unwrap();
+            assert_eq!(heights(&core, para, control), live, "{case} 다음 명령");
+            results.push((case, live));
+        }
+        for (case, live) in &results {
+            assert_eq!(live.1, results[0].1 .1, "{case}: {results:?}");
+        }
+    }
+}

@@ -1201,6 +1201,43 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
+impl MeasuredTable {
+    /// 칸 내용과 안 여백만으로 정한 행 높이(px). 표 크기(sz)로 늘린 몫은 들지 않는다.
+    pub(crate) fn content_row_heights(&self) -> Vec<f64> {
+        let mut rows = vec![0.0f64; self.row_heights.len()];
+        let height = |cell: &MeasuredCell| {
+            cell.padding_top + cell.total_content_height + cell.padding_bottom
+        };
+        for cell in self.cells.iter().filter(|cell| cell.row_span <= 1) {
+            if let Some(row) = rows.get_mut(cell.row) {
+                *row = row.max(height(cell));
+            }
+        }
+        for cell in self.cells.iter().filter(|cell| cell.row_span > 1) {
+            let end = (cell.row + cell.row_span).min(rows.len());
+            let Some(covered) = rows.get_mut(cell.row..end) else {
+                continue;
+            };
+            let lack = height(cell) - covered.iter().sum::<f64>();
+            if let Some(last) = covered.last_mut().filter(|_| lack > 0.0) {
+                *last += lack;
+            }
+        }
+        rows
+    }
+
+    /// `rows`(직전 측정의 `content_row_heights`)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
+    pub(crate) fn content_shrank_from(&self, rows: &[f64]) -> bool {
+        const ROUNDING_PX: f64 = 0.15;
+        let now = self.content_row_heights();
+        if now.len() != rows.len() {
+            return now.iter().sum::<f64>() + ROUNDING_PX < rows.iter().sum::<f64>();
+        }
+        now.iter()
+            .zip(rows)
+            .any(|(now, before)| now + ROUNDING_PX < *before)
+    }
+}
 crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
@@ -7527,9 +7564,10 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             return Ok(());
         }
         let mut kept = crate::storage::try_clone(baseline, storage)?;
-        // 서식·속성 명령이 줄인 행만 하한을 낮춘다. 글을 쳐서 커진 행의 지금 높이는 하한으로 삼지
-        // 않아야 글을 지웠을 때 불러온 높이로 돌아온다.
-        if prev.row_floor_released {
+        // 서식·속성 명령이 내용을 줄였을 때만 하한을 낮춘다. 글을 쳐서 커진 행의 지금 높이는 하한으로 삼지
+        // 않아야 글을 지웠을 때 불러온 높이로 돌아온다. 이 측정은 옛 표 높이로 늘어나 있을 수 있어
+        // `fit_table_height`가 내용 높이까지 마저 낮춘다.
+        if prev.row_floor_released && mt.content_shrank_from(&prev.content_row_heights()) {
             for (floor, height) in kept.iter_mut().zip(&mt.row_heights) {
                 *floor = floor.min(*height);
             }
