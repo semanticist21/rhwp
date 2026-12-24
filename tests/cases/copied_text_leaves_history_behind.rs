@@ -210,7 +210,9 @@ fn a_recorded_move_can_be_rejected_as_a_whole() {
                 core.delete_text_native(0, 2, start, count).unwrap();
             }
         }
-        record(&mut core, &first, 1, 3, "");
+        // 숨은 글이 사이에 있으므로 앱처럼 조각마다 뒤부터 지운다.
+        record(&mut core, &first, 2, 3, "");
+        record(&mut core, &first, 1, 2, "");
         check(
             &mut core,
             para,
@@ -222,32 +224,107 @@ fn a_recorded_move_can_be_rejected_as_a_whole() {
     }
 }
 
-/// 누름틀 안에서 밖까지 덮어 쓴 글을 옮겨도 원래 글이 모두 돌아온다.
+/// 누름틀 안에서 밖까지 덮어 쓴 글을 복사해도 원래 글이 모두 돌아온다.
 #[test]
-fn moving_text_typed_over_a_field_edge_keeps_the_original() {
-    for copy in [true, false] {
-        let (mut core, para, path) = document(false);
-        core.insert_click_here_field_at(0, 0, 5, "안내", "", "틀", true)
+fn copying_text_typed_over_a_field_edge_keeps_the_original() {
+    let (mut core, para, path) = document(false);
+    core.insert_click_here_field_at(0, 0, 5, "안내", "", "틀", true)
+        .unwrap();
+    core.set_field_value_by_name("틀", "값글").unwrap();
+    assert_eq!(lines(&core, para, &path)[0], "가나다라마값글바");
+    record(&mut core, &at(para, &path, 0), 6, 8, "셋넷");
+    assert_eq!(lines(&core, para, &path)[0], "가나다라마값셋넷");
+    core.copy_selection_logical_native(0, 0, 4, 0, 8).unwrap();
+    core.paste_internal_native(0, 2, 1).unwrap();
+    check(
+        &mut core,
+        para,
+        &path,
+        &["가나다라마값셋넷", "둘째문단", "끝마값셋넷줄"],
+        &["가나다라마값글바", "둘째문단", "끝마값셋넷줄"],
+        "누름틀 끝을 덮어 쓴 글",
+    );
+}
+
+/// `from`부터 `to`까지(문단, 글자 자리) 기록하지 않고 오려 낸다.
+fn cut(
+    core: &mut DocumentCore,
+    para: usize,
+    path: &Path,
+    from: (usize, usize),
+    to: (usize, usize),
+) {
+    if path.is_empty() {
+        core.copy_selection_logical_native(0, from.0, from.1, to.0, to.1)
             .unwrap();
-        core.set_field_value_by_name("틀", "값글").unwrap();
-        assert_eq!(lines(&core, para, &path)[0], "가나다라마값글바");
-        let first = at(para, &path, 0);
-        record(&mut core, &first, 6, 8, "셋넷");
-        assert_eq!(lines(&core, para, &path)[0], "가나다라마값셋넷");
-        core.copy_selection_logical_native(0, 0, 4, 0, 8).unwrap();
-        core.paste_internal_native(0, 2, 1).unwrap();
-        let mut accepted = "가나다라마값셋넷";
-        if !copy {
-            record(&mut core, &first, 4, 8, "");
-            accepted = "가나다라";
-        }
+        core.delete_range_logical_native(0, from.0, from.1, to.0, to.1)
+            .unwrap();
+    } else {
+        core.copy_selection_in_cell_by_path_native(0, para, path, from.0, from.1, to.0, to.1)
+            .unwrap();
+        core.delete_range_in_cell_by_path(0, para, path, from.0, from.1, to.0, to.1)
+            .unwrap();
+    }
+}
+
+fn paste(core: &mut DocumentCore, para: usize, path: &Path, (index, offset): (usize, usize)) {
+    if path.is_empty() {
+        core.paste_internal_native(0, index, offset).unwrap();
+    } else {
+        let (_, target) = at(para, path, index);
+        core.paste_internal_in_cell_by_path_native(0, para, &target, offset)
+            .unwrap();
+    }
+}
+
+/// 양 끝 문단의 기록은 원래 자리에 남지만, 통째로 오린 가운데 문단의 기록은 조각에만 있으므로 함께 옮긴다.
+#[test]
+fn a_whole_paragraph_cut_between_others_takes_its_only_history_along() {
+    for cell in [false, true] {
+        let (mut core, para, path) = document(cell);
+        record(&mut core, &at(para, &path, 0), 2, 4, "");
+        record(&mut core, &at(para, &path, 1), 0, 2, "");
+        cut(&mut core, para, &path, (0, 1), (2, 1));
+        assert_eq!(lines(&core, para, &path), ["가줄"]);
+        paste(&mut core, para, &path, (0, 2));
         check(
             &mut core,
             para,
             &path,
-            &[accepted, "둘째문단", "끝마값셋넷줄"],
-            &["가나다라마값글바", "둘째문단", "끝마값셋넷줄"],
-            &format!("복사 {copy}"),
+            &["가줄나마바", "문단", "끝"],
+            &["가다라줄나마바", "둘째문단", "끝"],
+            &format!("칸 {cell}"),
+        );
+    }
+}
+
+/// 여러 문단에 걸친 삽입 기록은 조각에서 통째로 빠지고, 같은 문단에서 조각에만 남은 삭제 기록은 옮겨진다.
+#[test]
+fn a_record_shared_with_the_source_leaves_the_others_in_its_paragraph() {
+    for cell in [false, true] {
+        let (mut core, para, path) = document(cell);
+        record(&mut core, &at(para, &path, 0), 3, 3, "새롬");
+        if cell {
+            core.split_paragraph_in_cell_by_path(0, para, &path, 4, None)
+                .unwrap();
+        } else {
+            core.split_paragraph_native(0, 0, 4, None).unwrap();
+        }
+        record(&mut core, &at(para, &path, 1), 1, 3, "");
+        assert_eq!(
+            lines(&core, para, &path),
+            ["가나다새", "롬바", "둘째문단", "끝줄"]
+        );
+        cut(&mut core, para, &path, (0, 4), (2, 1));
+        assert_eq!(lines(&core, para, &path), ["가나다새째문단", "끝줄"]);
+        paste(&mut core, para, &path, (1, 2));
+        check(
+            &mut core,
+            para,
+            &path,
+            &["가나다새째문단", "끝줄", "롬바", "둘"],
+            &["가나다째문단", "끝줄", "롬라마바", "둘"],
+            &format!("칸 {cell}"),
         );
     }
 }
@@ -278,6 +355,40 @@ fn a_cut_table_takes_its_only_history_along() {
     assert_eq!(references(&core), [true, false]);
 }
 
+/// 칸 안의 표에 행과 열을 바꿔 붙일 때도 보이는 글만 붙는다.
+#[test]
+fn cells_swapped_into_a_nested_table_leave_history_behind() {
+    let (mut core, para, path) = document(true);
+    record(&mut core, &at(para, &path, 0), 2, 4, "");
+    let host = vec![(path[0].0, 0, 2)];
+    core.create_table_in_cell_by_path_native(0, para, &host, 2, 1, 1, None, None, false)
+        .unwrap();
+    let cell = list(&core, para, &path);
+    let (index, control) = (cell.iter().enumerate())
+        .find_map(|(index, p)| {
+            let control = (p.controls.iter()).position(|c| matches!(c, Control::Table(_)))?;
+            Some((index, control))
+        })
+        .unwrap();
+    let nested = [(path[0].0, 0, index), (control, 0, 0)];
+    let inner = |core: &DocumentCore| -> Vec<String> {
+        let Control::Table(table) = &list(core, para, &path)[index].controls[control] else {
+            unreachable!()
+        };
+        (table.cells[0].paragraphs.iter())
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, 0, 0))
+        .unwrap();
+    core.paste_table_cells_transposed_by_path(0, para, &nested, 0, 0)
+        .unwrap();
+    assert_eq!(inner(&core)[..2], ["가나마바", LINES[1]]);
+    assert_eq!(decide_all(&mut core, false), 0);
+    assert_eq!(inner(&core)[..2], ["가나마바", LINES[1]]);
+    assert_eq!(lines(&core, para, &path)[0], LINES[0]);
+}
+
 /// 칸을 칸으로 붙일 때도, 행과 열을 바꿔 붙일 때도 보이는 글만 붙는다.
 #[test]
 fn copied_cells_leave_history_behind() {
@@ -296,8 +407,9 @@ fn copied_cells_leave_history_behind() {
                 .collect()
         };
         let places = tables(&core);
-        let (source, target) = (places.iter())
-            .partition::<Vec<_>, _>(|&&(pi, ci)| lines(&core, pi, &vec![(ci, 0, 0)])[0] != "");
+        let (source, target) = (places.iter()).partition::<Vec<_>, _>(|&&(pi, ci)| {
+            !lines(&core, pi, &vec![(ci, 0, 0)])[0].is_empty()
+        });
         let ((from, from_control), (to, to_control)) = (source[0], target[0]);
         let source = vec![(from_control, 0, 0)];
         if swapped {
