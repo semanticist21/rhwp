@@ -1382,12 +1382,12 @@ impl LayoutEngine {
             }
         }
 
-        // 글상자 표의 바깥 크기와 테두리는 그대로 두고 안쪽 표가 있으면
+        // 글상자 표의 바깥 크기와 테두리는 그대로 두고 안쪽 표나 세로쓰기 칸이 있으면
         // 본문과 같은 칸 배치로 글·표의 순서와 전체 편집 경로를 함께 만든다.
         let simple_cells = if table.cells.iter().any(|cell| {
-            cell.paragraphs
-                .iter()
-                .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
+            cell.text_direction != 0
+                || (cell.paragraphs.iter())
+                    .any(|para| para.controls.iter().any(|c| matches!(c, Control::Table(_))))
         }) {
             let ctx =
                 enclosing_ctx.map(|(_, pi, path, ci)| nested_table_cell_context(pi, path, ci));
