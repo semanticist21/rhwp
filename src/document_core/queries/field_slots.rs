@@ -219,6 +219,10 @@ pub(crate) fn wrap_field_slots(
     let field_id = field.field_id;
     let (begin_ctrl_id, memo_index) = crate::parser::body_text::field_end_identity(&field);
     let para = &mut list[start.0];
+    // 한 문단의 글을 감싸면 그 글의 변경 기록이 두 표지까지 덮는다. 끝 표지만 밖에 남으면 그 기록을 거절할 때 메모가 빈다.
+    let tracking = (single && begin.raw < close.raw)
+        .then(|| para.tracking.take())
+        .flatten();
     para.shift_field_controls_for_insert(begin.control, begin.text);
     para.shift_position_metadata_for_stream_insertion(begin.raw, 8);
     for offset in &mut para.char_offsets[begin.text..] {
@@ -233,6 +237,11 @@ pub(crate) fn wrap_field_slots(
     let para = &mut list[end.0];
     let shifted = if single { 8 } else { 0 };
     para.shift_position_metadata_for_stream_insertion(close.raw + shifted, 8);
+    if let Some(mut tracking) = tracking {
+        tracking.wrap(begin.raw, close.raw, 8);
+        para.tracking = Some(tracking);
+        para.invalidate_stored_text_partition();
+    }
     for offset in &mut para.char_offsets[close.text..] {
         *offset += 8;
     }

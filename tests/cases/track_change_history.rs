@@ -786,6 +786,43 @@ fn a_link_around_recorded_text_follows_that_text() {
     }
 }
 
+/// 지운 글 바로 앞의 글을 링크로 감싸도 지운 글은 링크 밖에 남아 처리할 수 있다.
+#[test]
+fn a_link_up_to_deleted_text_leaves_that_text_outside() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let target = HyperlinkTarget::body(0, 0);
+    // 지운 글(`다라`)은 2에 있다.
+    for (start, end) in [(0, 2), (1, 2), (2, 4), (0, 1), (3, 4)] {
+        for (accept, text) in [(false, "가나다라마바"), (true, "가나마바")] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            core.insert_text_native(0, 0, 0, "가나다라마바").unwrap();
+            let date = "2026-12-24T06:15:00Z";
+            core.record_text_edit(0, 0, &[], 2, 4, "", "박", date, true)
+                .unwrap();
+            core.insert_hyperlink_native(&target, start, end, "https://example.com")
+                .unwrap();
+            let links = |core: &DocumentCore| -> Vec<String> {
+                let links = core.hyperlinks_native(&target).unwrap();
+                links.into_iter().map(|link| link.text).collect()
+            };
+            let linked = links(&core);
+            let files = [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ];
+            let opened = files.map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+            for mut core in opened.into_iter().chain([core]) {
+                core.decide_text_change(1, accept)
+                    .unwrap_or_else(|error| panic!("{start}..{end} {accept}: {error}"));
+                let shown = &core.document().sections[0].paragraphs[0].text;
+                assert_eq!(shown, text, "{start}..{end}");
+                assert_eq!(links(&core), linked, "{start}..{end}");
+            }
+        }
+    }
+}
+
 /// 글과 함께 지운 그림은 저장하고 다시 연 뒤 거절해도 제 내용으로 돌아온다.
 #[test]
 fn rejecting_a_reopened_deletion_brings_its_picture_back() {

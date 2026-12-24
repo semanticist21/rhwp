@@ -454,7 +454,8 @@ impl ParagraphTracking {
                         .map(|at| open.remove(at).3);
                     (false, begin.is_some_and(|begin| begin <= start))
                 }
-                TrackedItem::Hidden(_) => (false, false),
+                // 감싼 글 바로 뒤의 지운 글은 끝 표지 밖에 둔다. 표지 안에서 연 영역에 든 것은 그 영역과 함께 안에 남는다.
+                TrackedItem::Hidden(_) => (false, open.iter().all(|&(.., begin)| begin <= start)),
                 TrackedItem::Break(_) => (false, true),
             };
             inside |= pos > start || (pos == start && closes_inside);
