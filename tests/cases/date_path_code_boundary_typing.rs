@@ -347,3 +347,34 @@ fn text_typed_over_a_code_at_the_paragraph_end_stays_between_its_marks() {
         &[(FieldType::Date, "새글"), (FieldType::Path, "새글")],
     );
 }
+
+/// 문단 끝 수식 뒤에 글을 모두 지운 코드가 있어도, 수식 앞에 친 글은 수식 앞에 놓인다.
+#[test]
+fn text_typed_before_an_object_stays_before_it_when_an_emptied_code_follows() {
+    use rhwp::model::control::Control;
+    let mut core = open();
+    let length = DATE.chars().count();
+    core.delete_text_native(0, 0, 1 + length, 1).unwrap();
+    core.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+    core.delete_text_native(0, 0, 1, length).unwrap();
+    core.insert_text_native(0, 0, 1, "새").unwrap();
+    let saved = [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ]
+    .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+    for (format, doc) in ["화면", "HWP", "HWPX"]
+        .into_iter()
+        .zip(std::iter::once(&core).chain(&saved))
+    {
+        let para = &doc.document().sections[0].paragraphs[0];
+        let equation = (para.controls.iter())
+            .position(|control| matches!(control, Control::Equation(_)))
+            .unwrap();
+        assert_eq!(
+            (para.text.as_str(), para.control_text_positions()[equation]),
+            ("A새", 2),
+            "{format}"
+        );
+    }
+}
