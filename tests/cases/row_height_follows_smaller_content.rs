@@ -8,6 +8,10 @@ use rhwp::model::control::Control;
 
 /// 가운데 칸 글이 40pt인 3×3 표를 HWP로 저장하고 다시 연 문서와 표 자리.
 fn reopened(inline: bool) -> (DocumentCore, usize, usize) {
+    reopened_as(inline, false)
+}
+
+fn reopened_as(inline: bool, hwpx: bool) -> (DocumentCore, usize, usize) {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
     core.create_table_native(0, 0, 0, 3, 3).unwrap();
@@ -31,7 +35,11 @@ fn reopened(inline: bool) -> (DocumentCore, usize, usize) {
         .unwrap();
     core.apply_char_format_in_cell_native(0, para, control, 4, 0, 0, 3, r#"{"fontSize":4000}"#)
         .unwrap();
-    let saved = core.export_hwp_native().unwrap();
+    let saved = if hwpx {
+        core.export_hwpx_native().unwrap()
+    } else {
+        core.export_hwp_native().unwrap()
+    };
     let core = DocumentCore::from_bytes(&saved).unwrap();
     let (para, control) = at(&core);
     (core, para, control)
@@ -81,5 +89,103 @@ fn a_row_gets_lower_when_its_cell_margin_gets_smaller() {
             (back - before).abs() < 1.0,
             "글자처럼={inline}: {before} → {tall} → {back}"
         );
+    }
+}
+
+#[test]
+fn a_row_grown_by_typing_returns_after_a_command_on_another_cell() {
+    // 글로 커진 행의 높이가 다른 칸 명령 뒤에 새 하한이 되면, 글을 지워도 행이 큰 채로 남는다.
+    type Command = fn(&mut DocumentCore, usize, usize);
+    let commands: [(&str, Command); 3] = [
+        ("필드 이름", |core, para, control| {
+            core.set_cell_properties_native(0, para, control, 8, r#"{"fieldName":"x"}"#)
+                .unwrap();
+        }),
+        ("글자 크기", |core, para, control| {
+            core.insert_text_in_cell_native(0, para, control, 8, 0, 0, "글")
+                .unwrap();
+            core.apply_char_format_in_cell_native(
+                0,
+                para,
+                control,
+                8,
+                0,
+                0,
+                1,
+                r#"{"fontSize":900}"#,
+            )
+            .unwrap();
+        }),
+        ("칸 합치기", |core, para, control| {
+            core.merge_table_cells_native(0, para, control, 2, 0, 2, 1)
+                .unwrap();
+        }),
+    ];
+    for inline in [false, true] {
+        for (name, command) in commands {
+            let (mut core, para, control) = reopened(inline);
+            let before = row(&core, para, control);
+            for _ in 0..4 {
+                core.split_paragraph_in_cell_native(0, para, control, 4, 0, 0, None)
+                    .unwrap();
+            }
+            let grown = row(&core, para, control);
+            assert!(grown > before + 50.0, "{name} 글자처럼={inline}");
+            command(&mut core, para, control);
+            for _ in 0..4 {
+                core.merge_paragraph_in_cell_native(0, para, control, 4, 1)
+                    .unwrap();
+            }
+            let back = row(&core, para, control);
+            assert!(
+                (back - before).abs() < 1.0,
+                "{name} 글자처럼={inline}: {before} → {grown} → {back}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_batch_and_note_renumbering_shrink_the_table_like_a_single_command() {
+    // 구역 전체를 다시 짜는 명령이 섞여도, 큰 글이 있던 열을 지운 표는 하나씩 지웠을 때와 높이가 같다.
+    let height = |core: &DocumentCore, para: usize, control: usize| {
+        let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+        else {
+            panic!("표가 아니다");
+        };
+        (table.common.height, row(core, para, control).round())
+    };
+    for (inline, hwpx) in [(false, true), (true, true), (true, false)] {
+        let case = format!("글자처럼={inline} hwpx={hwpx}");
+        let (mut single, para, control) = reopened_as(inline, hwpx);
+        let before = height(&single, para, control);
+        single
+            .delete_table_column_native(0, para, control, 1)
+            .unwrap();
+        let expected = height(&single, para, control);
+        assert!(expected.0 < before.0, "{case}: {before:?} → {expected:?}");
+
+        let (mut batch, ..) = reopened_as(inline, hwpx);
+        let last = batch.document().sections[0].paragraphs.len() - 1;
+        batch.begin_batch_native().unwrap();
+        batch
+            .delete_table_column_native(0, para, control, 1)
+            .unwrap();
+        batch
+            .apply_para_format_native(0, last, r#"{"alignment":"center"}"#)
+            .unwrap();
+        batch.end_batch_native().unwrap();
+        assert_eq!(height(&batch, para, control), expected, "{case} 일괄 편집");
+
+        let (mut notes, ..) = reopened_as(inline, hwpx);
+        notes.insert_text_native(0, last, 0, "본문").unwrap();
+        notes.insert_footnote_native(0, last, 1).unwrap();
+        notes
+            .insert_footnote_by_path_native(0, para, &[(control, 4, 0)], 1)
+            .unwrap();
+        notes
+            .delete_table_column_native(0, para, control, 1)
+            .unwrap();
+        assert_eq!(height(&notes, para, control), expected, "{case} 각주 번호");
     }
 }

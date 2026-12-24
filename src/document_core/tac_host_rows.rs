@@ -33,19 +33,31 @@ pub(crate) type TacHostRowCandidate = (usize, usize, usize, f64, f64, Vec<f64>);
 
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
-    /// 구역 전체를 다시 재는 경우(불러오기 등)는 편집한 표를 가릴 수 없어 넣지 않는다.
+    /// 구역 전체를 다시 재는 경우(불러오기 등)는 표 명령이 고쳤다고 표시한 표(`release_row_floor`)만 넣는다.
+    /// 일괄 편집이나 각주 번호 갱신이 구역 전체를 다시 짜도 그 표의 높이는 하나씩 한 편집과 같아야 한다.
     pub(crate) fn tac_host_row_candidates(&self) -> Vec<TacHostRowCandidate> {
         let mut candidates = Vec::new();
         for (section_idx, dirty) in self.dirty_paragraphs.iter().enumerate() {
-            let (Some(dirty), Some(section), Some(measured)) = (
-                dirty.as_deref(),
+            let (Some(section), Some(measured)) = (
                 self.document.sections.get(section_idx),
                 self.measured_sections.get(section_idx),
             ) else {
                 continue;
             };
+            // 문단 수가 달라졌으면 직전 측정의 문단 번호가 지금 문단을 가리키지 않는다.
+            let same_paragraphs = measured.fallback_paragraphs.len() == section.paragraphs.len();
+            let edited = |para_idx: usize| match dirty.as_deref() {
+                Some(bits) => bits.get(para_idx).copied().unwrap_or(false),
+                None => {
+                    same_paragraphs
+                        && measured
+                            .tables
+                            .iter()
+                            .any(|table| table.para_index == para_idx && table.row_floor_released)
+                }
+            };
             for (para_idx, para) in section.paragraphs.iter().enumerate() {
-                if !dirty.get(para_idx).copied().unwrap_or(false) {
+                if !edited(para_idx) {
                     continue;
                 }
                 for (control_idx, control) in para.controls.iter().enumerate() {

@@ -5553,20 +5553,19 @@ impl DocumentCore {
         }
     }
 
-    /// 표의 줄·칸·칸 속성을 바꾼 뒤 그 표를 품은 본문 문단만 다시 짠다. 행 높이는 불러온 배분에 묶지
-    /// 않고 새 내용으로 정한다.
+    /// 표의 줄·칸·칸 속성을 바꾼 뒤 그 표를 품은 본문 문단만 다시 짠다. 내용이 준 행은 낮아진다.
     pub(crate) fn recompose_table_host(&mut self, section_idx: usize, para_idx: usize) {
-        self.forget_loaded_row_floor(section_idx, para_idx);
+        self.release_row_floor(section_idx, para_idx);
         self.recompose_cell_host(section_idx, para_idx);
     }
 
-    /// 문단이 품은 표의 불러온 행 배분을 비운다. 그 배분은 글을 칠 때 다른 행이 줄지 않게 하는
-    /// 하한이라(`floor_rows_to_prev`), 남겨 두면 글자나 여백을 줄여도 행이 낮아지지 않는다.
-    pub(crate) fn forget_loaded_row_floor(&mut self, section_idx: usize, para_idx: usize) {
+    /// 문단이 품은 표의 행이 새 내용만큼 낮아질 수 있게 한다. 불러온 행 배분은 글을 칠 때 다른 행이
+    /// 줄지 않게 하는 하한이라(`floor_rows_to_prev`), 그대로 두면 글자나 여백을 줄여도 행이 낮아지지 않는다.
+    pub(crate) fn release_row_floor(&mut self, section_idx: usize, para_idx: usize) {
         if let Some(measured) = self.measured_sections.get_mut(section_idx) {
             for table in &mut measured.tables {
                 if table.para_index == para_idx {
-                    table.baseline_row_heights = Some(Vec::new());
+                    table.row_floor_released = true;
                 }
             }
         }

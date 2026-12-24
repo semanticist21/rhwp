@@ -2442,7 +2442,7 @@ impl DocumentCore {
         self.nested_table_properties_changed(section_idx, parent_para_idx, path);
         self.document.sections[section_idx].raw_stream = None;
         if resized_from.is_none() {
-            self.forget_loaded_row_floor(section_idx, parent_para_idx);
+            self.release_row_floor(section_idx, parent_para_idx);
         }
         if self.batch_mode {
             // 구역만 표시하면 일괄 편집이 끝나도 표를 담은 문단의 옛 행 높이를 재사용한다.
@@ -3815,7 +3815,7 @@ impl DocumentCore {
 
         self.document.sections[section_idx].raw_stream = None;
         if !resized {
-            self.forget_loaded_row_floor(section_idx, parent_para_idx);
+            self.release_row_floor(section_idx, parent_para_idx);
         }
         self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
