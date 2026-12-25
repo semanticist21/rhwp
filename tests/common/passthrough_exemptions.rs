@@ -988,6 +988,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_ops.rs",
+        "paste_table_cells_by_path",
+        Exempt::DelegatesTo("place_table_cells"),
+        "쪽 나누기를 한 번으로 묶는 래퍼다. 셀을 붙이는 본체가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/table_ops.rs",
         "copy_table_cells_transposed_native",
         Exempt::SessionState,
         "복사 — `table_transpose_clipboard` 에만 기록.",
