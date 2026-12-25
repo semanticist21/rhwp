@@ -22,13 +22,13 @@ const FALLBACK_PRV_IMAGE: &[u8] = include_bytes!("blank2010_assets/prvimage.bin"
 
 /// v0.9.3까지의 rhwp HWPX 변환본은 blank2010의 고정 스트림과
 /// DOC_DATA의 두 인쇄 항목에 대신 기록한 이어받기 값을 함께 갖는다.
-/// 출처 마커와 고정 스트림이 둘 다 있는 이전 저장본에만 적용한다. 우리 저장은 종료 문자 뒤의
-/// 옛 경로를 지우므로(`clear_path_padding`) 고정 스트림이 빈 스트림이 된 저장본도 함께 받는다.
+/// 출처 마커와 고정 스트림이 둘 다 있는 이전 저장본에만 적용한다. 빈 스트림은 연결 문서가 없는 새
+/// 변환본과 가릴 수 없으므로, 인쇄 값이 들어 있어도 이어받기로 읽지 않는다.
 pub(in crate::parser) fn restore_legacy_link(streams: &mut [(String, Vec<u8>)], info: &DocInfo) {
-    let cleared = document_link::inheritance_stream(false, false);
-    let Some((_, bytes)) = streams.iter_mut().find(|(path, data)| {
-        path == document_link::STREAM && (data.as_slice() == LEGACY_LINK_DOC || *data == cleared)
-    }) else {
+    let Some((_, bytes)) = streams
+        .iter_mut()
+        .find(|(path, data)| path == document_link::STREAM && data.as_slice() == LEGACY_LINK_DOC)
+    else {
         return;
     };
     let Some(data) = info

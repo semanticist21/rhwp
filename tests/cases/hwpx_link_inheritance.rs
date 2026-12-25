@@ -5,9 +5,11 @@
 //! 저장 필드와 반복 변환을 검사하며 화면 배치나 인쇄 번호를 판정하지 않는다.
 
 use rhwp::DocumentCore;
-use std::io::Read;
+use std::io::{Read, Write};
 
 const LINK: &str = "/DocOptions/_LinkDoc";
+const LEGACY_LINK_DOC: &[u8] =
+    include_bytes!("../../src/parser/hwpx/blank2010_assets/doc_options_link_doc.bin");
 
 fn header(bytes: &[u8]) -> String {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -98,11 +100,8 @@ fn only_legacy_conversions_recover_the_misplaced_values() {
             doc.extra_streams
                 .push((HWPX_ORIGIN_STREAM_PATH.into(), b"2".to_vec()));
         }
-        doc.extra_streams.push((
-            LINK.into(),
-            include_bytes!("../../src/parser/hwpx/blank2010_assets/doc_options_link_doc.bin")
-                .to_vec(),
-        ));
+        doc.extra_streams
+            .push((LINK.into(), LEGACY_LINK_DOC.to_vec()));
         doc.doc_info.raw_stream = None;
         let print = doc
             .doc_info
@@ -118,8 +117,59 @@ fn only_legacy_conversions_recover_the_misplaced_values() {
             print.data[20] = 1;
         }
         let bytes = serialize_document(&doc).unwrap();
+        // 이 포크의 저장은 종료 문자 뒤에 남은 옛 경로를 지운다. 옛 변환본이 지닌 고정 스트림을 그대로 다시 넣는다.
+        let mut cfb = cfb::CompoundFile::open(std::io::Cursor::new(bytes)).unwrap();
+        cfb.create_stream(LINK)
+            .unwrap()
+            .write_all(LEGACY_LINK_DOC)
+            .unwrap();
+        let bytes = cfb.into_inner().into_inner();
         let reopened = DocumentCore::from_bytes(&bytes).unwrap();
         assert_eq!(reopened.document().doc_info.print_method, Some(1));
         assert!(header(&reopened.export_hwpx_native().unwrap()).contains(&link(expected, expected)));
     }
+}
+
+/// 마커 없는 새 HWPX가 인쇄 방식을 지녀도, HWP로 바꿔 다시 열면 꺼 둔 이어받기가 켜지지 않는다.
+#[test]
+fn print_method_of_an_unmarked_hwpx_does_not_enable_inheritance() {
+    let mut blank = DocumentCore::new_empty();
+    blank.create_blank_document_native().unwrap();
+    blank.document_mut().doc_info.hwpx_head_tail =
+        Some(format!("<hh:docOption>{}</hh:docOption>", link(0, 0)));
+    let mut input =
+        zip::ZipArchive::new(std::io::Cursor::new(blank.export_hwpx_native().unwrap())).unwrap();
+    let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "META-INF/rhwp-hwp5-origin" {
+            continue;
+        }
+        if name == "settings.xml" {
+            data = concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>"#,
+                r#"<ha:HWPApplicationSetting xmlns:ha="http://www.hancom.co.kr/hwpml/2011/app" "#,
+                r#"xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">"#,
+                r#"<ha:CaretPosition listIDRef="0" paraIDRef="0" pos="0"/>"#,
+                r#"<config:config-item-set name="PrintInfo">"#,
+                r#"<config:config-item name="PrintMethod" type="short">1</config:config-item>"#,
+                r#"</config:config-item-set></ha:HWPApplicationSetting>"#,
+            )
+            .into();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&data).unwrap();
+    }
+    let hwpx = output.finish().unwrap().into_inner();
+    let source = DocumentCore::from_bytes(&hwpx).unwrap();
+    assert_eq!(source.document().doc_info.print_method, Some(1));
+    let hwp = source.export_hwp_native().unwrap();
+    let reopened = DocumentCore::from_bytes(&hwp).unwrap();
+    assert_eq!(reopened.document().doc_info.print_method, Some(1));
+    assert!(header(&reopened.export_hwpx_native().unwrap()).contains(&link(0, 0)));
 }
