@@ -225,28 +225,6 @@ fn a_recorded_move_can_be_rejected_as_a_whole() {
     }
 }
 
-/// 누름틀 안에서 밖까지 덮어 쓴 글을 복사해도 원래 글이 모두 돌아온다.
-#[test]
-fn copying_text_typed_over_a_field_edge_keeps_the_original() {
-    let (mut core, para, path) = document(false);
-    core.insert_click_here_field_at(0, 0, 5, "안내", "", "틀", true)
-        .unwrap();
-    core.set_field_value_by_name("틀", "값글").unwrap();
-    assert_eq!(lines(&core, para, &path)[0], "가나다라마값글바");
-    record(&mut core, &at(para, &path, 0), 6, 8, "셋넷");
-    assert_eq!(lines(&core, para, &path)[0], "가나다라마값셋넷");
-    core.copy_selection_logical_native(0, 0, 4, 0, 8).unwrap();
-    core.paste_internal_native(0, 2, 1).unwrap();
-    check(
-        &mut core,
-        para,
-        &path,
-        &["가나다라마값셋넷", "둘째문단", "끝마값셋넷줄"],
-        &["가나다라마값글바", "둘째문단", "끝마값셋넷줄"],
-        "누름틀 끝을 덮어 쓴 글",
-    );
-}
-
 /// `from`부터 `to`까지(문단, 글자 자리) 기록하지 않고 오려 낸다.
 fn cut(
     core: &mut DocumentCore,
@@ -297,6 +275,33 @@ fn a_whole_paragraph_cut_between_others_takes_its_only_history_along() {
             &format!("칸 {cell}"),
         );
     }
+}
+
+/// 누름틀 글의 끝을 덮어 쓴 기록도 누름틀 문단을 통째로 오리면 조각에만 남으므로, 거절하면 누름틀의 원래 글이 돌아온다.
+#[test]
+fn a_cut_field_takes_the_change_at_its_edge_along() {
+    let (mut core, para, path) = document(false);
+    core.insert_click_here_field_at(0, 1, 2, "안내", "", "틀", true)
+        .unwrap();
+    core.set_field_value_by_name("틀", "값글").unwrap();
+    record(&mut core, &at(para, &path, 0), 2, 4, "");
+    record(&mut core, &at(para, &path, 1), 3, 4, "셋넷");
+    assert_eq!(lines(&core, para, &path)[1], "둘째값셋넷문단");
+    cut(&mut core, para, &path, (0, 1), (2, 1));
+    assert_eq!(lines(&core, para, &path), ["가줄"]);
+    paste(&mut core, para, &path, (0, 2));
+    check(
+        &mut core,
+        para,
+        &path,
+        &["가줄나마바", "둘째값셋넷문단", "끝"],
+        &["가다라줄나마바", "둘째값글문단", "끝"],
+        "누름틀 문단 옮기기",
+    );
+    assert_eq!(decide_all(&mut core, false), 0);
+    let fields = core.collect_all_fields();
+    let values: Vec<&str> = fields.iter().map(|field| field.value.as_str()).collect();
+    assert_eq!(values, ["값글"]);
 }
 
 /// 오린 뒤 앞선 기록을 결정하면 문서의 뒤 기록 번호가 당겨진다. 조각의 기록도 함께 따라가 제 기록과 지운 글을 지키고,
