@@ -12,6 +12,7 @@ use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, HeightMeasurer, MeasuredTable,
 };
@@ -137,7 +138,7 @@ impl DocumentCore {
                     // 모든 행이 함께 줄면 옛 표 크기가 그만큼 늘려 측정한 행은 낮아지지 않는다.
                     let content_shrank = released
                         .as_ref()
-                        .is_some_and(|rows| table.content_shrank_from(rows));
+                        .map(|rows| table.content_shrank_from(rows));
                     (
                         table.total_height,
                         table.caption_height,
@@ -189,6 +190,7 @@ impl DocumentCore {
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
     /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
+    /// 표 명령이 고친 표면 `command`가 Some(내용이 줄었는가)이고, 저장할 높이를 열린 문서에도 바로 적는다.
     /// 바꾼 높이(px)를 돌려준다. 커진 개체에 아직 맞추지 못했으면 None이다.
     fn fit_table_height(
         &mut self,
@@ -197,9 +199,12 @@ impl DocumentCore {
         control_idx: usize,
         [growth, growth_since_load]: [f64; 2],
         shrank: bool,
-        content_shrank: bool,
+        command: Option<bool>,
     ) -> Option<f64> {
         let profile = self.effective_layout_profile();
+        let saved = command.and_then(|_| {
+            self.table_grown_height_by_path(section_idx, para_idx, &[(control_idx, 0, 0)])
+        });
         let current = self
             .measured_sections
             .get_mut(section_idx)?
@@ -223,6 +228,26 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
+        if command.is_some() && !inline {
+            // 새 표의 높이는 행 합이다. 저장할 높이는 1이 모자랄 수 있어 묶음 편집과 하나씩 한 편집이 갈리므로 행
+            // 합을 바로 쓴다.
+            let new = is_new_table_laid_out_by_rows(table);
+            let rows = if new {
+                Some(drawn)
+            } else {
+                saved.map(i64::from)
+            };
+            if let Some(height) = rows.filter(|&height| height > 0 && height != declared) {
+                table.sync_ctrl_height(height as u32);
+                self.mark_paragraph_dirty(section_idx, para_idx);
+                self.mark_section_dirty(section_idx);
+                return Some(hwpunit_to_px((height - declared) as i32, self.dpi));
+            }
+            if new {
+                return Some(0.0);
+            }
+        }
+        let content_shrank = command == Some(true);
         let growth = px_to_rounded_hu(growth, self.dpi);
         let most = if growth > ROUNDING_HU {
             drawn.max(declared + growth)
