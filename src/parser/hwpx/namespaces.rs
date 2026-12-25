@@ -23,9 +23,11 @@ const RAW_PARENTS: [&str; 2] = ["numbering", "bullet"];
 /// `xsi:type`처럼 값에 이름을 적는 속성의 네임스페이스.
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
+const OWPML_2024: &str = "http://www.owpml.org/owpml/2024/";
+
 /// 저장본 루트가 `uri`를 선언하는 접두어. 2024판 OWPML의 주소는 저장본이 쓰는 2011판으로 본다.
 pub(super) fn saved_prefix(uri: &str) -> Option<&'static str> {
-    let part_2024 = uri.strip_prefix("http://www.owpml.org/owpml/2024/");
+    let part_2024 = uri.strip_prefix(OWPML_2024);
     SAVED_NAMESPACES
         .iter()
         .find(|(_, saved)| {
@@ -322,6 +324,13 @@ impl Canonicalizer {
         if uri == XSI && self.raw.is_some() {
             return None;
         }
+        // 문서 설정 조각이 스스로 선언한 이름은 그대로 끼워 넣어도 뜻이 같다. 이런 이름만 있으면 원문을 둔다.
+        let bound_inside = self.raw.as_ref().is_some_and(|raw| {
+            raw.depth == 1
+                && depth >= raw.depth
+                && self.open.first().is_some_and(|root| root.is_raw_parent)
+                && !uri.starts_with(OWPML_2024)
+        });
         let prefix = match saved_prefix(&uri) {
             Some(saved) => saved.to_owned(),
             None => {
@@ -333,7 +342,7 @@ impl Canonicalizer {
                 prefix
             }
         };
-        self.changed |= prefix != source;
+        self.changed |= prefix != source && !bound_inside;
         Some(prefix)
     }
 
