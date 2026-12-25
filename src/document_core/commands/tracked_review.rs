@@ -2172,7 +2172,7 @@ mod tests {
                 .unwrap();
             assert_ne!(old, new);
             // 넣은 글을 거절하면 그 글에만 걸린 서식 변경도 함께 사라진다.
-            let (rejected, _, _) = reopened.decided_document(1, false, false).unwrap();
+            let (rejected, ..) = reopened.decided_document(1, false, false).unwrap();
             assert_eq!(rejected.sections[0].paragraphs[0].text, "가나다라마바사");
             assert_eq!(tc::change_records(&rejected.doc_info).count(), 0);
             reopened.decide_text_change(1, true).unwrap();

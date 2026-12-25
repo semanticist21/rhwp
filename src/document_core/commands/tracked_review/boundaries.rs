@@ -541,7 +541,7 @@ mod tests {
             .unwrap();
             assert_eq!(format["canDecide"], true);
             // 문단 합치기를 수락하면 뒤 문단이 사라지므로 그 문단의 서식 변경도 함께 사라진다.
-            let (joined, _) = reopened.decided_document(2, true, false).unwrap();
+            let (joined, ..) = reopened.decided_document(2, true, false).unwrap();
             assert_eq!(joined.sections[0].paragraphs.len(), 1);
             assert_eq!(tc::change_records(&joined.doc_info).count(), 0);
 

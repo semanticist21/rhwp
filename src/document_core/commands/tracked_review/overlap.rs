@@ -804,7 +804,7 @@ mod tests {
             }
             for accept in [true, false] {
                 let decided = match core.decided_document(id, accept, false) {
-                    Ok((decided, _)) => decided,
+                    Ok((decided, ..)) => decided,
                     Err(error) => {
                         wrong.push(format!("{id} {accept} {record}: {error}"));
                         continue;
