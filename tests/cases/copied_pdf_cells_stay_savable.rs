@@ -399,7 +399,7 @@ fn cell_text_cut_and_pasted_back_keeps_its_borders() {
     assert!(cut > 0, "오린 글에 테두리가 딸려 나가야 한다");
 }
 
-/// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장한다.
+/// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장하고, 다시 열어도 그림과 글이 제자리에 있다.
 #[test]
 fn a_document_with_ambiguous_border_owners_can_be_saved() {
     for (name, source) in sources() {
@@ -416,13 +416,6 @@ fn a_document_with_ambiguous_border_owners_can_be_saved() {
         table.cells[0].paragraphs = source.cells[0].paragraphs.clone();
         let document = core.document().clone();
         core.set_document(document);
-        let drawn = |core: &DocumentCore| {
-            (pages(core).iter())
-                .filter(|line| !line.contains(" text"))
-                .count()
-        };
-        for (format, reopened) in save(&core, name) {
-            assert_eq!(drawn(&reopened), drawn(&core), "{name}, {format}");
-        }
+        check(&core, name);
     }
 }

@@ -1865,6 +1865,25 @@ fn normal_rows_do_not_add_a_row_grid_sidecar() {
     assert!(z.by_name(ROW_GRID).is_err());
     assert_xml_rows(&b, 2);
 }
+/// 첫 문단 표마다 칸에 든 그림·도형의 (표, 칸, 자리, 크기).
+fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4])> {
+    let mut out = Vec::new();
+    for (ti, ctrl) in (c.document().sections[0].paragraphs[0].controls.iter()).enumerate() {
+        let Control::Table(t) = ctrl else { continue };
+        for (ci, cell) in t.cells.iter().enumerate() {
+            for ctrl in cell.paragraphs.iter().flat_map(|p| &p.controls) {
+                let a = match ctrl {
+                    Control::Picture(p) => &p.common,
+                    Control::Shape(s) => s.common(),
+                    _ => continue,
+                };
+                let rect = [a.horizontal_offset, a.vertical_offset, a.width, a.height];
+                out.push((ti, ci, rect));
+            }
+        }
+    }
+    out
+}
 #[test]
 fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
     let mut c = merged_native();
@@ -1874,7 +1893,17 @@ fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
         .push(Control::Table(Box::new(original)));
     // 번호가 같은 사본이 있으면 칸 테두리 그림이 어느 표의 것인지 가릴 수 없다. 소유만 빼고 저장한다.
     assert!(border_paint::encode(c.document()).unwrap().is_none());
-    DocumentCore::from_bytes(&c.export_hwpx_native().unwrap()).unwrap();
+    let before = cell_drawings(&c);
+    assert!(!before.is_empty());
+    for bytes in [
+        c.export_hwpx_native().unwrap(),
+        c.export_hwp_with_adapter_snapshot().unwrap(),
+    ] {
+        assert_eq!(
+            cell_drawings(&DocumentCore::from_bytes(&bytes).unwrap()),
+            before
+        );
+    }
     let mut c = merged_native();
     let ci = root(&c).0;
     let Control::Table(t) = &mut c.document_mut().sections[0].paragraphs[0].controls[ci] else {
