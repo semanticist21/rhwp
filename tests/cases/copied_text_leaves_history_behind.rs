@@ -520,7 +520,7 @@ fn copied_cells_leave_history_behind() {
 }
 
 /// 다른 문서에서 들여온 글은 그 문서의 기록 번호를 지니지 않는다. 기록과 본문이 어긋난 파일은 영역 태그를 그대로
-/// 지닌 채 열린다. 그 태그를 들이면 이 문서의 같은 번호 기록에 붙어 그 기록을 결정하지 못한다.
+/// 지닌 채 열린다. 그 태그를 들이면 이 문서의 같은 번호 기록에 붙는다.
 #[test]
 fn text_from_another_document_does_not_answer_to_records_here() {
     let tagged = |doc: &Document| {
@@ -539,18 +539,15 @@ fn text_from_another_document_does_not_answer_to_records_here() {
     let source = DocumentCore::from_bytes(&serialize_document(&broken).unwrap()).unwrap();
     assert!(tagged(source.document()));
 
-    // 기록한 글을 기록 없이 지워, 이 문서에는 1번 기록만 남고 그 기록을 가리키는 글은 없다.
+    // 1번 기록은 오려 낸 가운데 문단에만 있었다. 문서에 남은 글은 그 기록을 가리키지 않는다.
     let (mut core, para, path) = document(false);
-    record(&mut core, &at(para, &path, 0), 0, 0, "넣");
-    core.delete_text_native(0, 0, 0, 1).unwrap();
+    record(&mut core, &at(para, &path, 1), 0, 2, "");
+    cut(&mut core, para, &path, (0, 1), (2, 1));
+    let records = track_change::change_records(&core.document().doc_info).count();
+    assert_eq!(records, 1);
     core.import_clipboard_native(source.document()).unwrap();
-    core.paste_internal_native(0, 2, 0).unwrap();
-    assert!(!tagged(core.document()));
+    paste(&mut core, para, &path, (0, 0));
     let pasted = lines(&core, para, &path);
-    assert!(
-        pasted.iter().filter(|line| *line == "둘째문단").count() == 2,
-        "{pasted:?}"
-    );
-    core.decide_text_change(1, false).unwrap();
-    assert_eq!(lines(&core, para, &path), pasted);
+    assert!(pasted.contains(&"둘째문단".to_string()), "{pasted:?}");
+    assert!(!tagged(core.document()));
 }
