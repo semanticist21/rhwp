@@ -122,47 +122,52 @@ fn marks_and_objects_stay_between_the_same_letters() {
 fn objects_keep_their_place_in_a_part_of_a_marked_text() {
     for mark in ["메모", "링크", "블록 책갈피"] {
         for object in ["<각>", "<식>", "<도>"] {
-            let mut core = blank(&["가뒷마바글", "앞뒤"]);
-            match mark {
-                "메모" => {
-                    core.insert_memo_at(0, 0, 0, 5, "김", "메모").unwrap();
-                }
-                "링크" => {
-                    core.insert_hyperlink_native(
-                        &HyperlinkTarget::body(0, 0),
-                        0,
-                        5,
-                        "https://example.com",
-                    )
-                    .unwrap();
-                }
-                _ => {
-                    core.add_block_bookmark_native(&body(), 0, 0, 5, "블록")
+            // 표시 안에서 시작하는 조각과, 표시와 함께 시작해 안에서 끝나는 조각
+            for ((from, to), (start, end), want) in
+                [((0, 5), (1, 5), "뒷{}마바글"), ((1, 4), (1, 3), "뒷{}마")]
+            {
+                let mut core = blank(&["가뒷마바글", "앞뒤"]);
+                match mark {
+                    "메모" => {
+                        core.insert_memo_at(0, 0, from, to, "김", "메모").unwrap();
+                    }
+                    "링크" => {
+                        core.insert_hyperlink_native(
+                            &HyperlinkTarget::body(0, 0),
+                            from,
+                            to,
+                            "https://example.com",
+                        )
                         .unwrap();
+                    }
+                    _ => {
+                        core.add_block_bookmark_native(&body(), from, 0, to, "블록")
+                            .unwrap();
+                    }
                 }
+                match object {
+                    "<각>" => core.insert_footnote_native(0, 0, 2),
+                    "<식>" => core.insert_equation_native(0, 0, 2, "x", 1000, 0),
+                    _ => core.create_shape_control_native(
+                        0,
+                        0,
+                        2,
+                        3000,
+                        3000,
+                        0,
+                        0,
+                        false,
+                        "InFrontOfText",
+                        "rectangle",
+                        false,
+                        false,
+                        &[],
+                    ),
+                }
+                .unwrap();
+                let source = format!("가뒷{object}마바글");
+                copy_and_check(core, start, end, &source, &want.replace("{}", object));
             }
-            match object {
-                "<각>" => core.insert_footnote_native(0, 0, 2),
-                "<식>" => core.insert_equation_native(0, 0, 2, "x", 1000, 0),
-                _ => core.create_shape_control_native(
-                    0,
-                    0,
-                    2,
-                    3000,
-                    3000,
-                    0,
-                    0,
-                    false,
-                    "InFrontOfText",
-                    "rectangle",
-                    false,
-                    false,
-                    &[],
-                ),
-            }
-            .unwrap();
-            let source = format!("가뒷{object}마바글");
-            copy_and_check(core, 1, 5, &source, &source[3..]);
         }
     }
 }
