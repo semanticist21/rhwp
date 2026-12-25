@@ -2121,8 +2121,16 @@ impl DocumentCore {
             CellTable::Path(_) => Vec::new(),
         };
         let content_rows = if top_u32("height").is_some() {
-            let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
-            self.table_row_content_heights(table, parent_para_idx, control_idx)
+            let mut table = self
+                .resolve_table_by_path(section_idx, parent_para_idx, path)?
+                .clone();
+            // 글자 방향도 함께 바꾸면 지금 줄은 곧 버릴 줄이라 높이의 근거가 아니다.
+            if let Some(cell) = table.cells.get_mut(cell_idx) {
+                if top_u8("textDirection").is_some_and(|v| v != cell.text_direction) {
+                    cell.text_direction = 1;
+                }
+            }
+            self.table_row_content_heights(table, &[cell_idx], parent_para_idx, control_idx)
         } else {
             Vec::new()
         };
@@ -3312,18 +3320,26 @@ impl DocumentCore {
             .collect()
     }
 
-    /// 행마다 병합하지 않은 셀의 내용이 필요로 하는 높이. 셀에 적은 높이와 병합 셀은 빼고 잰다.
+    /// 행마다 병합하지 않은 셀의 내용이 필요로 하는 높이. 셀에 적은 높이와 병합 셀은 빼고 잰다. 세로쓰기
+    /// 글은 행을 늘리지 않으므로, 우리가 낸 열과 곧 다시 나눌 `edited` 셀의 열은 세지 않는다.
     fn table_row_content_heights(
         &self,
-        table: &crate::model::table::Table,
+        mut bare: crate::model::table::Table,
+        edited: &[usize],
         parent_para_idx: usize,
         control_idx: usize,
     ) -> Vec<u32> {
-        let mut bare = table.clone();
-        bare.cells.retain(|cell| cell.row_span <= 1);
-        for cell in &mut bare.cells {
-            cell.height = 0;
+        for (index, cell) in bare.cells.iter_mut().enumerate() {
+            // 세로쓰기 글은 셀에 적은 높이까지만 잰다(`vertical_objects::cell_text_height`). 0은 정하지
+            // 않은 높이라 옛 열 길이가 그대로 나온다.
+            cell.height = u32::from(cell.text_direction != 0);
+            if cell.text_direction != 0 && edited.contains(&index) {
+                for paragraph in &mut cell.paragraphs {
+                    paragraph.cell_lines_edited = true;
+                }
+            }
         }
+        bare.cells.retain(|cell| cell.row_span <= 1);
         bare.rebuild_grid();
         self.table_content_row_floors(&bare, parent_para_idx, control_idx)
     }
@@ -3703,7 +3719,8 @@ impl DocumentCore {
         };
         let content_rows = if updates.iter().any(|u| u.height.is_some()) {
             let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
-            self.table_row_content_heights(table, parent_para_idx, control_idx)
+            let edited: Vec<usize> = updates.iter().map(|update| update.cell_idx).collect();
+            self.table_row_content_heights(table.clone(), &edited, parent_para_idx, control_idx)
         } else {
             Vec::new()
         };
@@ -3788,7 +3805,8 @@ impl DocumentCore {
         {
             let path = [(control_idx, 0, 0)];
             let table = self.resolve_table_by_path(section_idx, parent_para_idx, &path)?;
-            self.table_row_content_heights(table, parent_para_idx, control_idx)
+            let edited: Vec<usize> = updates.iter().map(|update| update.cell_idx).collect();
+            self.table_row_content_heights(table.clone(), &edited, parent_para_idx, control_idx)
         } else {
             Vec::new()
         };

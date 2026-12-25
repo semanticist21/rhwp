@@ -390,6 +390,81 @@ fn typing_beside_an_inline_picture_keeps_the_low_cell() {
     }
 }
 
+/// 글이 든 세로쓰기 칸을 낮춰도 옛 열 길이로 행이 버티지 않는다. 높이를 칸 속성으로 정하든 끌어서 정하든,
+/// 한컴이 저장한 열이든 같다. 같은 줄의 가로쓰기 칸 글은 그대로 행 높이의 하한이다.
+#[test]
+fn lowering_a_vertical_cell_with_text_follows_the_given_height() {
+    type Lower = fn(&mut HwpDocument, usize, usize);
+    let by_property: Lower = |doc, para, control| {
+        doc.set_cell_properties_native(0, para, control, 0, r#"{"height":2700}"#)
+            .unwrap();
+    };
+    let by_resize: Lower = |doc, para, control| {
+        let updates = json!([{ "cellIdx": 0, "height": 2700 }]).to_string();
+        doc.resize_table_cells(0, para as u32, control as u32, &updates)
+            .unwrap();
+    };
+    let turned: Lower = |doc, para, control| {
+        let props = json!({ "textDirection": 2, "height": 2700 }).to_string();
+        doc.set_cell_properties_native(0, para, control, 0, &props)
+            .unwrap();
+    };
+    for (name, lower) in [
+        ("칸 속성", by_property),
+        ("크기 조절", by_resize),
+        ("글자 방향과 함께", turned),
+    ] {
+        for (saved, neighbor) in [(false, false), (true, false), (false, true)] {
+            let label = format!("{name} 저장본={saved} 옆 칸={neighbor}");
+            let (mut doc, para, control) = container(true, 1);
+            doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, &"가나다라마바".repeat(12))
+                .unwrap();
+            if saved {
+                doc = HwpDocument::from_bytes(&doc.export_hwpx_native().unwrap()).unwrap();
+            }
+            if neighbor {
+                doc.insert_table_column_native(0, para, control, 0, true)
+                    .unwrap();
+                // 새 열의 칸은 옆 칸에 적은 높이를 물려받는다. 글만 행을 받치도록 낮춘다.
+                let props = r#"{"textDirection":0,"height":1000}"#;
+                doc.set_cell_properties_native(0, para, control, 1, props)
+                    .unwrap();
+                doc.insert_text_in_cell_native(0, para, control, 1, 0, 0, "글")
+                    .unwrap();
+                doc.apply_char_format_in_cell_native(
+                    0,
+                    para,
+                    control,
+                    1,
+                    0,
+                    0,
+                    1,
+                    r#"{"fontSize":6000}"#,
+                )
+                .unwrap();
+            }
+            lower(&mut doc, para, control);
+            let height = first_cell_height(&doc);
+            if neighbor {
+                assert!((70.0..120.0).contains(&height), "{label}: {height}");
+            } else {
+                assert!((height - 36.0).abs() < 0.6, "{label}: {height}");
+            }
+        }
+    }
+}
+
+/// 첫 쪽 첫 표의 첫 칸을 그린 높이.
+fn first_cell_height(doc: &DocumentCore) -> f64 {
+    fn find(node: &RenderNode) -> Option<f64> {
+        if matches!(node.node_type, RenderNodeType::TableCell(_)) {
+            return Some(node.bbox.height);
+        }
+        node.children.iter().find_map(find)
+    }
+    find(&doc.build_page_render_tree(0).unwrap().root).unwrap()
+}
+
 /// 글이 그림을 피하지 못해도 그림에 가려 안 보이지 않는다. 글 앞으로 둔 그림만 글 위에 그린다.
 #[test]
 fn only_a_picture_in_front_of_text_covers_the_text() {
