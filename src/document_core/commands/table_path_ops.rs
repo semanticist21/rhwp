@@ -798,6 +798,11 @@ impl DocumentCore {
     ) {
         let depth = path.len() - 1;
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, cells);
+        // 칸 글이 바뀌었으면 표 높이(sz)도 글을 치거나 지울 때처럼 맞춘다. 옛 높이로 두면 표를 담은 줄과 달라 화면은
+        // 표의 위 바깥 여백을 빼고 그리고, 저장은 자란 높이로 적어 다시 열면 표가 내려간다.
+        if !cells.is_empty() {
+            self.fit_nested_table_by_path(section_idx, parent_para_idx, path, true);
+        }
         // 표를 담은 칸(머리말·꼬리말) 문단의 줄 높이와 뒤 문단 위치도 표 크기를 따른다.
         let container = &path[..depth];
         let host = container[depth - 1].2;

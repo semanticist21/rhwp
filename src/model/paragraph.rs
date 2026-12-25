@@ -3139,19 +3139,12 @@ impl Paragraph {
             // after its markers, so the memo must not swallow it.
             let is_caret_memo = fr.start_char_idx == fr.end_char_idx
                 && is_memo_control(self.controls.get(fr.control_idx));
-            // Text inserted before an object is also before a memo or empty
-            // hyperlink whose opening slot follows that object in the same gap.
-            // Both field boundaries must move with their physical slots.
-            // 지정한 개체 앞에 넣는 글은 그 개체 뒤에서 여는 어떤 필드에도 들지 않는다. 지정한 것이 필드면 그 필드에도 들지 않는다.
+            // 개체 앞에 넣는 글은 그 개체 뒤에서 여는 어떤 필드에도 들지 않는다. 글을 지워 빈 필드가 그 글을 품으면 범위가
+            // 자기 시작 표지보다 앞서고 HWPX 저장에서 필드 끝이 사라진다. 지정한 것이 필드면 그 필드에도 들지 않는다.
             let before_following_field = fr.start_char_idx == char_offset
                 && before_object.is_some_and(|(_, index)| {
                     index < fr.control_idx || before_control == Some(fr.control_idx)
-                })
-                && (before_control.is_some()
-                    || is_memo_control(self.controls.get(fr.control_idx))
-                    || (fr.start_char_idx == fr.end_char_idx
-                        && matches!(self.controls.get(fr.control_idx),
-                            Some(Control::Field(field)) if field.field_type == FieldType::Hyperlink)));
+                });
             if fr.start_char_idx > char_offset
                 || before_following_field
                 || (outside
@@ -4739,10 +4732,12 @@ impl Paragraph {
     fn control_owns_char(&self, ci: usize, at: usize, chars: &[char], offsets: &[u32]) -> bool {
         let marker = match chars.get(at) {
             Some('\u{FFFC}') => true,
-            Some(' ') => matches!(
-                self.controls.get(ci),
-                Some(Control::AutoNumber(_) | Control::NewNumber(_))
-            ),
+            Some(' ') => match self.controls.get(ci) {
+                Some(Control::AutoNumber(_)) => true,
+                // 파서는 새 번호에 자리표시자를 만들지 않는다. 폭을 읽을 수 없는 끝 빈칸은 글로 본다.
+                Some(Control::NewNumber(_)) => at + 1 < chars.len(),
+                _ => false,
+            },
             _ => false,
         };
         marker

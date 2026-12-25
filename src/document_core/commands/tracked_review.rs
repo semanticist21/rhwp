@@ -1100,30 +1100,35 @@ fn visit_paragraphs(
     Ok(found)
 }
 
-// 본문과 숨은 원문이 가리키는 기록 번호.
-fn referenced(paragraphs: &mut [Paragraph], ids: &mut std::collections::BTreeSet<u32>) {
+// 본문과 숨은 원문이 가리키는 기록 번호를 하나씩 돈다.
+fn each_change(paragraphs: &mut [Paragraph], visit: &mut dyn FnMut(&mut u32)) {
     for p in paragraphs {
-        ids.extend(
-            p.range_tags
-                .iter()
-                .filter(|r| tc::is_tracking_tag(r.tag))
-                .map(|r| r.tag & 0x00ff_ffff),
-        );
+        for r in (p.range_tags.iter_mut()).filter(|r| tc::is_tracking_tag(r.tag)) {
+            let mut change = r.tag & 0x00ff_ffff;
+            visit(&mut change);
+            r.tag = (r.tag & 0xff00_0000) | change;
+        }
         for entry in p.tracking.iter_mut().flat_map(|t| &mut t.items) {
             match &mut entry.item {
                 TrackedItem::Begin { change, .. } | TrackedItem::End { change, .. } => {
-                    ids.insert(*change);
+                    visit(change);
                 }
                 TrackedItem::Hidden(f) | TrackedItem::Break(f) => {
-                    referenced(std::slice::from_mut(f.as_mut()), ids)
+                    each_change(std::slice::from_mut(f.as_mut()), visit)
                 }
             }
         }
         let _ = visit_owned(p, &mut |children, _, _| {
-            referenced(children, ids);
+            each_change(children, visit);
             Ok(())
         });
     }
+}
+
+fn referenced(paragraphs: &mut [Paragraph], ids: &mut std::collections::BTreeSet<u32>) {
+    each_change(paragraphs, &mut |change| {
+        ids.insert(*change);
+    });
 }
 
 fn document_references(doc: &mut Document) -> std::collections::BTreeSet<u32> {
@@ -1138,8 +1143,9 @@ fn document_references(doc: &mut Document) -> std::collections::BTreeSet<u32> {
 }
 
 /// 붙일 조각의 변경 기록 가운데 문서에도 있는 기록과 그 지운 글을 조각에서 뺀다. 이 조각에만 남은 기록은 여기서 빼면
-/// 지운 글이 어디에도 남지 않으므로 그대로 둔다. 이미 없어진 기록이 섞인 조각은 번호를 믿을 수 없어 모두 뺀다.
-pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph]) {
+/// 지운 글이 어디에도 남지 않으므로 그대로 둔다. `moves`면 원래 글이 곧 없어지므로 문서에 있는 기록도 둔다. 문서에서
+/// 이미 없앤 기록은 늘 뺀다.
+pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph], moves: bool) {
     use std::collections::BTreeSet;
     fn ids_in(p: &mut Paragraph) -> BTreeSet<u32> {
         let mut ids = BTreeSet::new();
@@ -1183,12 +1189,12 @@ pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph]) 
     }
     let mut ids = BTreeSet::new();
     referenced(copied, &mut ids);
-    let Some(&last) = ids.last() else {
+    if ids.is_empty() {
         return;
-    };
-    if last <= tc::change_records(&doc.doc_info).count() as u32 {
-        ids = &ids & &document_references(doc);
     }
+    let last = tc::change_records(&doc.doc_info).count() as u32;
+    let kept = document_references(doc);
+    ids.retain(|id| *id > last || (!moves && kept.contains(id)));
     strip(copied, &ids);
 }
 
@@ -1479,13 +1485,13 @@ impl DocumentCore {
         self.decide_change(id, accept, false)
     }
 
-    /// 결정을 적용한 문서와, 바뀐 바탕쪽이 있는 구역. 열린 문서는 그대로 둔다.
+    /// 결정을 적용한 문서, 바뀐 바탕쪽이 있는 구역, 없앤 차례의 기록 번호. 열린 문서는 그대로 둔다.
     fn decided_document(
         &self,
         id: u32,
         accept: bool,
         single: bool,
-    ) -> Result<(Document, Vec<usize>), HwpError> {
+    ) -> Result<(Document, Vec<usize>, Vec<u32>), HwpError> {
         if self.document.header.distribution {
             return Err(unsupported());
         }
@@ -1534,6 +1540,7 @@ impl DocumentCore {
         if (found == 0 && !gone) || (single && found != 1) {
             return Err(unsupported());
         }
+        let mut removed = vec![id];
         // 지운 글에만 걸려 있던 다른 변경은 더 검토할 내용이 없으므로 기록도 없앤다.
         let after = document_references(&mut doc);
         for orphan in before
@@ -1546,6 +1553,7 @@ impl DocumentCore {
             .rev()
         {
             remove_change(&mut doc, orphan, None, &mut masters)?;
+            removed.push(orphan);
         }
         masters.sort_unstable();
         masters.dedup();
@@ -1556,7 +1564,7 @@ impl DocumentCore {
                 *byte &= !0x40;
             }
         }
-        Ok((doc, masters))
+        Ok((doc, masters, removed))
     }
 
     /// 칸·글상자·주석의 글이나 모양을 바꾼 결정은 먼저 그 편집처럼 줄을 다시 짜고 쪽을 나눈다. 기록하며 자란
@@ -1593,7 +1601,7 @@ impl DocumentCore {
     }
 
     fn decide_change(&mut self, id: u32, accept: bool, single: bool) -> Result<(), HwpError> {
-        let (doc, masters) = self.decided_document(id, accept, single)?;
+        let (doc, masters, removed) = self.decided_document(id, accept, single)?;
         let original = self.install_review_document(doc, &masters)?;
         self.reflow_decided_cells(&original);
         let mut measured = std::mem::take(&mut self.measured_sections);
@@ -1628,7 +1636,50 @@ impl DocumentCore {
                 return Err(error);
             }
         }
+        let log = [self.removed_changes.as_slice(), &removed].concat();
+        self.follow_removed_changes(log);
         Ok(())
+    }
+
+    /// 문서에서 없앤 기록의 목록을 `log`로 바꾸고, 담아 둔 조각의 기록 번호를 문서와 함께 당긴다. 되돌리기로 목록이
+    /// 짧아지면 번호도 되돌린다. 없앤 기록은 어느 기록과도 겹치지 않는 번호로 바꿔 두어 붙일 때 뺀다.
+    pub(super) fn follow_removed_changes(&mut self, log: Vec<u32>) {
+        const GONE: u32 = 0x0080_0000;
+        let old = std::mem::replace(&mut self.removed_changes, log);
+        let new = &self.removed_changes;
+        let same = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        if same == old.len() && same == new.len() {
+            return;
+        }
+        let mut renumber = |id: &mut u32| {
+            for (index, &change) in old.iter().enumerate().skip(same).rev() {
+                if *id == GONE + index as u32 {
+                    *id = change;
+                } else if (change..GONE).contains(&*id) {
+                    *id += 1;
+                }
+            }
+            for (index, &change) in new.iter().enumerate().skip(same) {
+                if *id == change {
+                    *id = GONE + index as u32;
+                } else if (change..GONE).contains(&*id) {
+                    *id -= 1;
+                }
+            }
+        };
+        let saved = self.saved_clipboards.iter_mut().map(|s| &mut s.clipboard);
+        for clip in saved.chain([&mut self.clipboard]).flatten() {
+            each_change(&mut clip.paragraphs, &mut renumber);
+        }
+        let swapped = [
+            &mut self.table_transpose_clipboard,
+            &mut self.aside_table_transpose_clipboard,
+        ];
+        for transpose in swapped.into_iter().flatten() {
+            for paragraphs in transpose.data.cells.iter_mut().flatten() {
+                each_change(paragraphs, &mut renumber);
+            }
+        }
     }
 }
 
@@ -2156,7 +2207,7 @@ mod tests {
                 .unwrap();
             assert_ne!(old, new);
             // 넣은 글을 거절하면 그 글에만 걸린 서식 변경도 함께 사라진다.
-            let (rejected, _) = reopened.decided_document(1, false, false).unwrap();
+            let (rejected, ..) = reopened.decided_document(1, false, false).unwrap();
             assert_eq!(rejected.sections[0].paragraphs[0].text, "가나다라마바사");
             assert_eq!(tc::change_records(&rejected.doc_info).count(), 0);
             reopened.decide_text_change(1, true).unwrap();
