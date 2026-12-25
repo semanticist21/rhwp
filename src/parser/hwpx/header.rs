@@ -12,7 +12,6 @@ use crate::model::style::*;
 use crate::model::track_change as tc;
 use crate::parser::tags;
 use crate::serializer::hwpx::char_shape_tables::{line_shape_id, underline_type_from_hwpx};
-use crate::serializer::hwpx::header::SAVED_NAMESPACES;
 
 use super::utils::{
     attr_str, local_name, parse_bool, parse_color, parse_fill_alpha_byte, parse_gradient_type,
@@ -366,8 +365,9 @@ fn inherited_namespaces(xml: &str) -> std::collections::BTreeMap<String, String>
                         continue;
                     }
                     let uri = attr_str(&attr);
-                    if !SAVED_NAMESPACES.contains(&(key, uri.as_str())) {
-                        let prefix = key.strip_prefix("xmlns:").unwrap_or("");
+                    let prefix = key.strip_prefix("xmlns:").unwrap_or("");
+                    // 2024판 주소도 저장본의 같은 접두어로 본다.
+                    if super::namespaces::saved_prefix(&uri) != Some(prefix) {
                         bindings.insert(
                             prefix.to_owned(),
                             format!(r#" {key}="{}""#, quick_xml::escape::escape(uri)),
@@ -462,17 +462,20 @@ fn bind_fragment(
 
 /// 전역 설정을 원문 그대로 옮긴다. 구형 머리는 설정 다음에 참조 목록을 두기도 한다.
 fn extract_head_tail(xml: &str) -> Option<String> {
-    use crate::model::document_link::{head_reader, HEAD_NS};
+    use crate::model::document_link::head_reader;
     use quick_xml::name::{Namespace, ResolveResult};
 
     let mut reader = head_reader(xml).ok()?;
-    let head_ns = ResolveResult::Bound(Namespace(HEAD_NS));
+    let is_head = |ns: &ResolveResult<'_>| {
+        matches!(ns, ResolveResult::Bound(Namespace(uri))
+            if super::namespaces::saved_prefix(uri) == Some("hh"))
+    };
     // 실제 머리 루트에 들어간 다음에는 직접 자식 하나씩 통째로 건너뛴다.
     loop {
         match reader.read_event().ok()? {
             Event::Start(tag) => {
                 let (ns, name) = reader.resolver().resolve_element(tag.name());
-                if ns != head_ns || name.as_ref() != "head" {
+                if !is_head(&ns) || name.as_ref() != "head" {
                     return None;
                 }
                 break;
@@ -490,7 +493,7 @@ fn extract_head_tail(xml: &str) -> Option<String> {
         match event {
             Event::Start(tag) | Event::Empty(tag) => {
                 let (ns, name) = reader.resolver().resolve_element(tag.name());
-                let in_head = ns == head_ns;
+                let in_head = is_head(&ns);
                 if !empty {
                     reader.read_to_end(tag.name()).ok()?;
                 }

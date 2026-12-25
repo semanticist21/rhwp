@@ -2069,7 +2069,10 @@ fn diff_picture_properties(
     for (element, changed) in [
         ("glow", a.effects.glow != b.effects.glow),
         ("reflection", a.effects.reflection != b.effects.reflection),
-        ("parameterset", a.hwpx_parameter_set != b.hwpx_parameter_set),
+        (
+            "parameterset",
+            a.current_parameter_set() != b.current_parameter_set(),
+        ),
     ] {
         if changed {
             diff.push(IrDifference::HwpxProperty {

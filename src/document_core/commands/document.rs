@@ -3643,6 +3643,7 @@ impl DocumentCore {
                 || !super::header_footer_ops::has_header_footer_file_name_fields(&self.document))
             && cache_updates.is_empty()
             && !has_hf_field_markers
+            && !self.needs_published_cell_origins(&self.document)
         {
             return self
                 .with_edit_orphaned_bin_data_pruned(
@@ -3661,6 +3662,7 @@ impl DocumentCore {
         self.write_page_starts(&mut snapshot, &page_starts);
         Self::write_nested_row_page_starts(&mut snapshot, &nested_starts);
         self.writeback_reflowed_table_frames(&mut snapshot);
+        self.write_published_cell_origins(&mut snapshot);
         self.write_laid_out_tab_widths(&mut snapshot);
         super::header_footer_ops::refresh_header_footer_file_name_fields(
             &mut snapshot,
@@ -4178,6 +4180,7 @@ impl DocumentCore {
         self.write_page_starts(&mut snapshot, &self.shifted_page_starts());
         Self::write_nested_row_page_starts(&mut snapshot, &self.nested_row_page_starts());
         self.writeback_reflowed_table_frames_with_storage(&mut snapshot, true, storage)?;
+        self.write_published_cell_origins(&mut snapshot);
         self.write_laid_out_tab_widths(&mut snapshot);
         if keep_chart_drop_caps {
             crate::document_core::converters::hwpx_to_hwp::keep_chart_drop_caps(&mut snapshot);

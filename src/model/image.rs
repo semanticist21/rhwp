@@ -80,6 +80,14 @@ pub struct Picture {
 }
 
 impl Picture {
+    /// 저장할 매개변수 원문. 링크를 고친 뒤에는 옛 주소가 든 원문을 쓰지 않는다.
+    pub(crate) fn current_parameter_set(&self) -> Option<&super::hwpx_property::HwpxProperty> {
+        self.hwpx_parameter_set.as_deref().filter(|set| {
+            set.hyperlink()
+                .is_none_or(|link| self.href.as_deref() == Some(link))
+        })
+    }
+
     pub(crate) fn set_video(&mut self, source: VideoSource, preview: u16) {
         self.video = Some(Box::new(source));
         self.image_attr.bin_data_id = preview;

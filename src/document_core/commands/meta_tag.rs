@@ -53,7 +53,9 @@ fn paragraph_has_meta_tag(paragraph: &Paragraph) -> bool {
     paragraph.controls.iter().any(|control| {
         control_meta_tag(control).is_some_and(Option::is_some)
             || matches!(control, Control::Table(table)
-                if table.cells.iter().any(|cell| cell.meta_tag.is_some()))
+            if table.cells.iter().any(|cell| {
+                cell.meta_tag.as_deref().is_some_and(|tag| !tag.is_empty())
+            }))
     })
 }
 

@@ -3698,10 +3698,8 @@ fn parse_table_cell(
                                 // BREAK(0)이 됐고, SQUEEZE 셀은 한글이 줄을 다시 나눠
                                 // 셀·표 높이가 달라졌다(코퍼스 표본에 SQUEEZE 3,019회).
                                 b"lineWrap" => cell.line_wrap = sub_list_line_wrap(&attr),
-                                // 한컴 셀 태그(태그 넣기). JSON을 그대로 둔다.
-                                b"metatag" => {
-                                    cell.meta_tag = Some(attr_str(&attr)).filter(|t| !t.is_empty());
-                                }
+                                // 한컴 셀 태그(태그 넣기). JSON을 그대로 두고, 빈 값도 없는 값과 구분한다.
+                                b"metatag" => cell.meta_tag = Some(attr_str(&attr)),
                                 _ => {}
                             }
                         }
@@ -3743,8 +3741,7 @@ fn parse_table_cell(
                             .attributes()
                             .flatten()
                             .find(|attr| attr.key.as_ref().as_bytes() == b"metatag")
-                            .map(|attr| attr_str(&attr))
-                            .filter(|tag| !tag.is_empty());
+                            .map(|attr| attr_str(&attr));
                     }
                     b"cellAddr" => {
                         for attr in ce.attributes().flatten() {
@@ -3989,10 +3986,11 @@ fn parse_picture(
                         } else {
                             super::property::read("hp:parameterset", ce, reader)?
                         };
-                        // 하이퍼링크 목록은 `href`에서 다시 쓴다.
-                        if let Some(link) = super::property::hyperlink(&set) {
+                        if let Some(link) = set.hyperlink() {
                             href.get_or_insert_with(|| link.to_owned());
-                        } else {
+                        }
+                        // 하이퍼링크뿐인 목록은 `href`에서 다시 쓴다.
+                        if !set.is_plain_hyperlink() {
                             parameter_set = Some(Box::new(set));
                         }
                     }

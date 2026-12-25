@@ -24,19 +24,6 @@ fn children(tag: &str) -> &'static [&'static str] {
     }
 }
 
-/// 개체 하이퍼링크 매개변수(539 → 623 → 613)의 주소.
-pub(super) fn hyperlink(set: &HwpxProperty) -> Option<&str> {
-    let named = |prop: &HwpxProperty, id: &str| {
-        (prop.attributes.iter()).any(|(key, value)| key == "name" && value == id)
-    };
-    named(set, "539").then_some(())?;
-    (set.children.iter())
-        .filter(|list| list.tag == "hp:listParam" && named(list, "623"))
-        .flat_map(|list| &list.children)
-        .find(|item| item.tag == "hp:stringParam" && named(item, "613") && !item.value.is_empty())
-        .map(|item| item.value.as_str())
-}
-
 pub(super) fn empty(tag: &'static str, start: &BytesStart<'_>) -> HwpxProperty {
     let mut attributes = Vec::new();
     for attr in start.attributes().flatten() {

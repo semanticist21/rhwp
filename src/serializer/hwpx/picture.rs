@@ -187,11 +187,11 @@ where
     }
     // 설명 (#1392) — caption 직후 (aift 실물 공존 9건 전수 caption→shapeComment 순서)
     super::shape::write_shape_comment_with_storage(w, &pic.common, storage)?;
-    if !href.is_empty() {
+    let parameter_set = pic.current_parameter_set();
+    if !href.is_empty() && parameter_set.is_none_or(|set| set.hyperlink().is_none()) {
         super::shape::write_href_with_storage(w, href, storage)?;
     }
-
-    if let Some(prop) = &pic.hwpx_parameter_set {
+    if let Some(prop) = parameter_set {
         super::property::write(w, prop, storage)?;
     }
     end_tag_with_storage(w, name, storage)?;

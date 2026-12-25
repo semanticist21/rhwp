@@ -24,7 +24,7 @@ const RAW_PARENTS: [&str; 2] = ["numbering", "bullet"];
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 /// 저장본 루트가 `uri`를 선언하는 접두어. 2024판 OWPML의 주소는 저장본이 쓰는 2011판으로 본다.
-fn saved_prefix(uri: &str) -> Option<&'static str> {
+pub(super) fn saved_prefix(uri: &str) -> Option<&'static str> {
     let part_2024 = uri.strip_prefix("http://www.owpml.org/owpml/2024/");
     SAVED_NAMESPACES
         .iter()
