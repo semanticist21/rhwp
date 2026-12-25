@@ -342,13 +342,21 @@ pub(crate) fn unproject<E>(
         .any(|t| matches!(t.item, TrackedItem::Hidden(_) | TrackedItem::Break(_)));
     let mut done: Vec<Stored> = Vec::new();
     let mut cur = Stored::new(v.header.clone());
+    // 보이는 서식은 마지막 저장 문단의 것이다. 첫 저장 문단에는 자기 서식을 되돌린다.
+    let last_break = (tracking.first_format).and_then(|_| {
+        (tracking.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+    });
+    if let (Some((shape, style)), true) = (tracking.first_format, last_break.is_some()) {
+        cur.header[8..10].copy_from_slice(&shape.to_le_bytes());
+        cur.header[10] = style;
+    }
     cur.text_record = v.has_text;
     // 보이는 문단의 영역 태그(변경 추적 외)는 저장 축으로 옮긴다: (보이는 위치, 저장 문단, 저장 위치)
     let mut anchors: Vec<(u32, usize, u32)> = vec![(0, 0, 0)];
     let mut hidden_cr = None;
     let mut cursor = 0usize;
     let v_len = v.units.len();
-    for t in &tracking.items {
+    for (index, t) in tracking.items.iter().enumerate() {
         let mut pos = (t.pos as usize).min(v_len);
         // 어긋난 기록이 8유닛 제어 문자를 가르면 문단 전체를 읽지 못한다. 그 문자 뒤에 둔다.
         if let Some(&slot) = wide[..wide.partition_point(|&slot| slot < pos)].last() {
@@ -407,7 +415,10 @@ pub(crate) fn unproject<E>(
                 }
             }
             TrackedItem::Break(head) => {
-                let h = split(render(head)?);
+                let mut h = split(render(head)?);
+                if last_break == Some(index) {
+                    h.header[8..11].copy_from_slice(&v.header[8..11]);
+                }
                 let next = Stored::new(h.header);
                 done.push(std::mem::replace(&mut cur, next));
             }

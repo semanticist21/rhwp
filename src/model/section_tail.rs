@@ -192,6 +192,10 @@ pub(crate) fn validate_preservation(doc: &Document) -> Result<(), String> {
 }
 
 impl Field {
+    pub(crate) fn has_memo_tail(&self) -> bool {
+        self.is_memo() && !self.memo_paragraphs.is_empty()
+    }
+
     pub(crate) fn memo_index_from_command(&self) -> u32 {
         if self.memo_index != 0 {
             return self.memo_index;
@@ -219,9 +223,7 @@ pub(crate) fn collect<'a, S: crate::storage::Storage>(
         for para in paragraphs {
             for ctrl in &para.controls {
                 match ctrl {
-                    Control::Field(field)
-                        if field.is_memo() && !field.memo_paragraphs.is_empty() =>
-                    {
+                    Control::Field(field) if field.has_memo_tail() => {
                         // The tail is keyed by the memo number; a field that kept
                         // only its command (HWPX conversion) must still match.
                         storage.push(

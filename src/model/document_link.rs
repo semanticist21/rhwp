@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 pub(crate) const HEAD_NS: &str = "http://www.hancom.co.kr/hwpml/2011/head";
-const STREAM: &str = "/DocOptions/_LinkDoc";
+pub(crate) const STREAM: &str = "/DocOptions/_LinkDoc";
 const PATH_BYTES: usize = 520;
 const STREAM_BYTES: usize = PATH_BYTES + 4;
 
@@ -38,6 +38,13 @@ pub(crate) fn clear_path_padding(path: &str, bytes: &mut [u8]) {
     if let Some(end) = field.chunks_exact(2).position(|u| u == [0, 0]) {
         field[end * 2..].fill(0);
     }
+}
+
+/// 연결 경로 없이 쪽(bit 0)·각주(bit 1) 번호 이어받기만 담은 스트림.
+pub(crate) fn inheritance_stream(page: bool, footnote: bool) -> Vec<u8> {
+    let mut data = vec![0; STREAM_BYTES];
+    data[PATH_BYTES] = u8::from(page) | (u8::from(footnote) << 1);
+    data
 }
 
 impl DocumentLink {

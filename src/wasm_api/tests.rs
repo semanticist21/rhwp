@@ -16195,6 +16195,7 @@ fn test_save_picture() {
     let picture = crate::model::image::Picture {
         common: ref_pic.common.clone(),
         border_paint_fingerprint: None,
+        hwpx_zero_img_rect: false,
         shape_attr: ref_pic.shape_attr.clone(),
         border_color: ref_pic.border_color,
         border_width: ref_pic.border_width,
@@ -16213,6 +16214,7 @@ fn test_save_picture() {
         caption: None,
         img_dim: (0, 0),
         reverse: ref_pic.reverse,
+        hwpx_parameter_set: None,
     };
 
     // 5. 문단 구성 (참조 파일: 단일 문단에 SectionDef + ColumnDef + Picture)
@@ -17391,6 +17393,7 @@ fn test_save_pic_in_table() {
     let picture = crate::model::image::Picture {
         common: ref_pic.common.clone(),
         border_paint_fingerprint: None,
+        hwpx_zero_img_rect: false,
         shape_attr: ref_pic.shape_attr.clone(),
         border_color: ref_pic.border_color,
         border_width: ref_pic.border_width,
@@ -17409,6 +17412,7 @@ fn test_save_pic_in_table() {
         caption: None,
         img_dim: (0, 0),
         reverse: ref_pic.reverse,
+        hwpx_parameter_set: None,
     };
 
     // 6. 셀 내부 문단 구성 (cc=9: gso(8)+CR(1), mask=0x00000800)

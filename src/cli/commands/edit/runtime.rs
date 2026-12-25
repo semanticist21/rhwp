@@ -96,6 +96,16 @@ pub(crate) fn edit_verify_report(
     out_bytes: &[u8],
     source_is_hwpx: bool,
 ) -> (serde_json::Value, bool) {
+    edit_verify_report_with(doc, out_bytes, source_is_hwpx, |_| true)
+}
+
+/// 구조 비교와 명령별 결과 검사를 한 번 다시 연 문서에 함께 적용한다.
+pub(super) fn edit_verify_report_with(
+    doc: &rhwp::wasm_api::HwpDocument,
+    out_bytes: &[u8],
+    source_is_hwpx: bool,
+    check: impl FnOnce(&rhwp::model::document::Document) -> bool,
+) -> (serde_json::Value, bool) {
     let reloaded = match rhwp::wasm_api::HwpDocument::from_bytes(out_bytes) {
         Ok(d) => d,
         Err(e) => {
@@ -107,12 +117,12 @@ pub(crate) fn edit_verify_report(
     };
     // HWP3 하이퍼텍스트는 HWP·HWPX 모두 하이퍼링크 필드로 저장하므로 그 형태만 걷어낸다.
     let diff = if rhwp::parser::detect_format(out_bytes) == rhwp::parser::FileFormat::Hwpx {
-        let expected = doc.hwpx_export_expected_document();
         rhwp::serializer::hwpx::roundtrip::strip_hwp3_hyperlink_fields(
-            &expected,
-            rhwp::serializer::hwpx::roundtrip::diff_exported_hwpx_documents(
-                &expected,
-                reloaded.document(),
+            &doc.hwpx_export_expected_document(),
+            super::super::conversion::verify_hwpx_export(
+                doc,
+                &reloaded,
+                rhwp::parser::FileFormat::Hwpx,
             ),
         )
     } else {
@@ -130,17 +140,11 @@ pub(crate) fn edit_verify_report(
     } else {
         diff
     };
-    if diff.is_empty() {
-        (
-            serde_json::json!({ "identical": true, "diffCount": 0 }),
-            false,
-        )
-    } else {
-        (
-            serde_json::json!({ "identical": false, "diffCount": diff.differences.len() }),
-            true,
-        )
-    }
+    let count = diff.differences.len() + usize::from(!check(reloaded.document()));
+    (
+        serde_json::json!({ "identical": count == 0, "diffCount": count }),
+        count != 0,
+    )
 }
 
 pub(crate) fn edit_serialize(

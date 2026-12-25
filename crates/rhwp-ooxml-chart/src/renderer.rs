@@ -830,6 +830,8 @@ fn series_color(s: &OoxmlSeries, position: usize) -> String {
 }
 
 /// 계열 표식 모양의 번호([`marker_path`]). 표식이 없으면 None.
+/// #10687 한컴에서 막대를 꺾은선으로 바꾸면 도표의 표식은 켜져도
+/// 개별 계열은 symbol=none이다. 그래프의 점과 범례가 이 함수를 함께 쓴다.
 fn series_marker(s: &OoxmlSeries, position: usize) -> Option<usize> {
     let named = |name: &str| {
         [

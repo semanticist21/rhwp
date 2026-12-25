@@ -728,6 +728,30 @@ impl Cell {
 }
 
 impl Table {
+    /// rhwp가 이번 세션에 다시 짠 칸 문단이 있는 표인가. 한컴이 저장한 줄을 그대로 가진 표는 그
+    /// 높이(sz)가 한컴 조판값이므로 rhwp 측정으로 덮어쓰지 않는다. 본문 표는 이번 편집의 재조판
+    /// 표시도 본다.
+    ///
+    /// 파일에서 읽은 상태만으로는 다시 짠 증거가 되지 않는다 — 저장 줄이 없거나 옛 rhwp 줄
+    /// 표지(bit 31)를 지닌 칸 문단이라도 편집하지 않았으면 원본 높이를 쓴다. 한컴 2020은 이런
+    /// HWP 를 편집 없이 HWPX 로 저장해도 칸 줄을 새로 쓰지 않고 표 높이를 원본 그대로 둔다
+    /// (#8996, `samples/80168_regulatory_analysis.hwp` 표 184개 전부). rhwp 측정 높이로 키우면
+    /// 다시 열 때 그 선언 높이로 표를 통째로 다음 쪽에 넘겨 쪽 수가 157→159 로 갈렸다.
+    pub(crate) fn has_reflowed_cell_text(&self) -> bool {
+        self.cells
+            .iter()
+            .flat_map(|cell| &cell.paragraphs)
+            .any(|paragraph| {
+                // 재조판은 저장 태그를 보존하면서 새 줄·공백 규칙을 함께 발행할 수도 있다.
+                // 그 발행 출처를 소비해야 중첩 셀의 정상 저장 태그를 미편집으로 오인하지 않는다.
+                paragraph
+                    .layout_space_metrics
+                    .iter()
+                    .zip(&paragraph.line_segs)
+                    .any(|((start, _), line)| *start == line.text_start)
+            })
+    }
+
     /// 이 표나 자식 표에 이번 편집에서 다시 만든 칸 글줄이 있는가.
     /// 저장된 호스트의 끝과 현재 칸의 끝을 구분할 때 사용한다.
     pub(crate) fn has_edited_cell_lines(&self) -> bool {
@@ -2791,7 +2815,16 @@ impl Table {
 
         // 비주 셀을 제거하며 (한컴 오피스와 동일하게 셀을 실제로 제거) 그 문단을 통째로
         // 옮긴다. 컨트롤·필드 범위와 빈 문단도 그대로 간다. 빈 셀(컨트롤 없는 빈 문단
-        // 하나)만 보탤 내용이 없어 건너뛴다. 변경을 기록하며 지운 원문을 품은 문단은 빈 셀이 아니다.
+        // 하나)만 보탤 내용이 없어 건너뛴다. 뒤 칸에 내용이 있으면 빈 주 셀도 같다.
+        // 변경을 기록하며 지운 원문을 품은 문단은 빈 셀이 아니다.
+        let is_empty_cell = |cell: &Cell| {
+            matches!(
+                cell.paragraphs.as_slice(),
+                [para] if para.text.is_empty()
+                    && para.controls.is_empty()
+                    && para.tracking.as_ref().is_none_or(|t| t.items.is_empty())
+            )
+        };
         let mut extra_paragraphs: Vec<Paragraph> = Vec::new();
         self.cells.retain_mut(|cell| {
             if cell.col == start_col && cell.row == start_row {
@@ -2804,13 +2837,7 @@ impl Table {
             if !in_range {
                 return true; // 범위 밖 셀 유지
             }
-            let empty_cell = matches!(
-                cell.paragraphs.as_slice(),
-                [para] if para.text.is_empty()
-                    && para.controls.is_empty()
-                    && para.tracking.as_ref().is_none_or(|t| t.items.is_empty())
-            );
-            if !empty_cell {
+            if !is_empty_cell(cell) {
                 extra_paragraphs.append(&mut cell.paragraphs);
             }
             false
@@ -2837,6 +2864,9 @@ impl Table {
         primary.height = new_height;
 
         // 옮긴 문단 추가
+        if !extra_paragraphs.is_empty() && is_empty_cell(primary) {
+            primary.paragraphs.clear();
+        }
         for para in extra_paragraphs {
             primary.paragraphs.push(para);
         }

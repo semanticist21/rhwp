@@ -20,6 +20,9 @@ pub enum VideoSource {
 /// 그림 개체 (HWPTAG_SHAPE_COMPONENT_PICTURE)
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct Picture {
+    /// 그림 자체의 hp:parameterset. 필드 명령과 별도로 저장한다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hwpx_parameter_set: Option<Box<crate::model::hwpx_property::HwpxProperty>>,
     /// 개체 공통 속성
     pub common: CommonObjAttr,
     /// Integrity seal for a proven PDF stroke fragment, restored by the bounded sidecar.
@@ -39,6 +42,9 @@ pub struct Picture {
     pub border_x: [i32; 4],
     /// 그림 꼭짓점의 뒤 네 INT32: [pt2.x, pt2.y, pt3.x, pt3.y].
     pub border_y: [i32; 4],
+    /// HWPX의 네 꼭짓점에 x, y가 모두 0으로 명시됐다. 좌표가 없는 경우와 구별한다.
+    #[serde(skip)]
+    pub hwpx_zero_img_rect: bool,
     /// 자르기 정보
     pub crop: CropInfo,
     /// 안쪽 여백
@@ -126,7 +132,7 @@ impl Picture {
 
     /// Construct an embedded picture with the existing insertion geometry contract.
     /// `common` owns placement; the source crop and imgDim both use pixels × 75.
-    pub(crate) fn from_embedded_image(
+    pub fn from_embedded_image(
         common: CommonObjAttr,
         bin_data_id: u16,
         natural_width_px: u32,

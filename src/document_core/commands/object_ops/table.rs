@@ -894,10 +894,12 @@ impl DocumentCore {
         // 바이트 레이아웃: flags(4) + v_offset(4) + h_offset(4) + width(4) + height(4)
         //                 + z_order(4) + margin_l(2) + margin_r(2) + margin_t(2) + margin_b(2)
         //                 + instance_id(4) = 36바이트 (+ 여유 2바이트 = 38)
-        // vert=Para(2), horz=Column(2), flow_with_text(쪽 영역 안으로 제한), wrap=TopAndBottom(1)
+        // vert=Para(2), horz=Column(2), wrap=TopAndBottom(1) — 한컴 새 표의 기준이고 아래 `attr`과 같다.
         // width_criterion=Absolute(4), height_criterion=Absolute(2)
         // 한컴 2024가 만든 표의 위치 기본값과 같다(vertRelTo=PARA, horzRelTo=COLUMN, flowWithText=1).
         // 새 표의 기본 번호 종류는 TABLE이다. 캡션의 존재가 번호 범주를 정하지 않는다.
+        // bit 13: 본문 영역 안으로 제한(`flow_with_text`). 한글 새 표의 기본값이고 아래 `attr`에도 켜져 있다.
+        // 빠지면 한글이 쪽 끝 표를 각주 위에 겹쳐 그린다(scaffold 표의 #8520과 같다).
         let flags: u32 =
             (2 << 3) | (2 << 8) | (1 << 13) | (4 << 15) | (2 << 18) | (1 << 21) | (2 << 26);
         let outer_margin: i16 = 283; // ~1mm
@@ -914,6 +916,7 @@ impl DocumentCore {
             .copy_from_slice(&outer_margin.to_le_bytes());
         raw_ctrl_data[common_obj_offsets::INSTANCE_ID].copy_from_slice(&instance_id.to_le_bytes());
 
+        let repeat_header = options.repeat_header.unwrap_or(true);
         let mut table = Table {
             attr: 0x082A2210, // 한컴 기본값 (blank_h_saved.hwp)
             row_count,
@@ -930,10 +933,10 @@ impl DocumentCore {
             zones: Vec::new(),
             cells,
             cell_grid: Vec::new(),
-            // 한컴 2024가 만든 표는 pageBreak="CELL" repeatHeader="1"이다.
-            // HWPX CELL은 저장소 공통 IR의 RowBreak에 대응한다.
+            // 한컴 새 표는 쪽 경계에서 나누고 제목 줄을 반복한다. HWPX CELL은 저장소 공통 IR의
+            // RowBreak에 대응한다. 제목 셀 표시는 옵션으로 청한 때에만 켠다(한컴 새 표는 0).
             page_break: TablePageBreak::RowBreak,
-            repeat_header: options.repeat_header.unwrap_or(true),
+            repeat_header,
             caption: None,
             common: crate::model::shape::CommonObjAttr {
                 attr: flags,
@@ -964,7 +967,7 @@ impl DocumentCore {
             raw_ctrl_seal: None,
             // 새 표도 HWP5 저장기의 raw TABLE 레코드 우선 계약을 지킨다.
             // HWPX CELL (HWP5 RowBreak) + repeatHeader
-            raw_table_record_attr: 2 | (u32::from(options.repeat_header.unwrap_or(true)) << 2),
+            raw_table_record_attr: 2 | (u32::from(repeat_header) << 2),
             // [#3570] 한컴은 TABLE 레코드를 zone 개수까지만 쓴다 — 여분 2바이트 없음.
             raw_table_record_extra: Vec::new(),
             layout_page_break_cache: Default::default(),
@@ -2225,7 +2228,8 @@ impl DocumentCore {
                 dpi,
                 hwp3_layout,
             );
-            caption_created || (had_caption && pic.caption.is_none())
+            let caption_changed = caption_created || (had_caption && pic.caption.is_none());
+            caption_changed
         };
         if caption_changed
             || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()

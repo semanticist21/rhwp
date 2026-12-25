@@ -627,9 +627,7 @@ fn parse_hwp_with_cfb(
         shadow_margin_producer,
         &mut shadow_sections,
         section_count,
-        compressed,
-        distribution,
-        encrypted,
+        &file_header.flags,
         password,
         &mut decompression_budget,
         &doc_info,
@@ -687,6 +685,10 @@ fn parse_hwp_with_cfb(
     let is_hwpx_variant = extra_streams
         .iter()
         .any(|(p, _)| p == crate::model::document::HWPX_ORIGIN_STREAM_PATH);
+
+    if is_hwpx_variant {
+        hwpx::contract_streams::restore_legacy_link(&mut extra_streams, &doc_info);
+    }
 
     let mut doc = Document {
         memo_parents: Vec::new(),
@@ -1075,6 +1077,83 @@ fn parse_visible_section(
     Ok(section)
 }
 
+// HWP 5.0 rev 1.3의 FileHeader 속성 bit 14는 변경 추적 문서를 뜻한다.
+// 변경 이력은 ViewText에만 남을 수 있으므로 #5169의 표시 투영을 유지한다.
+fn untracked_shape_refs(data: &[u8], count: usize) -> Option<Result<(), u32>> {
+    let records = record::Record::read_all(data).ok()?;
+    let mut found = false;
+    let mut invalid = None;
+    for record in records {
+        match record.tag_id {
+            // 범위 표식이 있는 경우 원래 선택을 유지한다.
+            tags::HWPTAG_PARA_RANGE_TAG => return None,
+            tags::HWPTAG_PARA_CHAR_SHAPE => {
+                let entries = record.data.chunks_exact(8);
+                if !entries.remainder().is_empty() {
+                    return None;
+                }
+                for entry in entries {
+                    found = true;
+                    let id = u32::from_le_bytes(entry[4..].try_into().unwrap());
+                    if id as usize >= count {
+                        invalid.get_or_insert(id);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found.then(|| invalid.map_or(Ok(()), Err))
+}
+
+/// 암호·배포용이 아닌 문서에서만 두 스트림을 비교한다. 한글의 변경 추적이 없는
+/// 문서에는 현재 DocInfo로 해석할 수 없는 과거 ViewText가 남기도 한다.
+fn select_plain_section(
+    rendered: Option<Vec<u8>>,
+    read_body: impl FnOnce() -> Result<Vec<u8>, cfb_reader::CfbError>,
+    decode_only_body: fn(Vec<u8>, bool, usize) -> Result<Vec<u8>, cfb_reader::CfbError>,
+    index: u32,
+    flags: &header::FileHeaderFlags,
+    info: &crate::model::document::DocInfo,
+    budget: &mut Hwp5DocumentOpenDecompressionBudget,
+) -> Result<(Vec<u8>, bool), ParseError> {
+    let Some(view) = rendered else {
+        let body = read_body()
+            .and_then(|raw| decode_only_body(raw, flags.compressed, budget.stream_limit()))
+            .map_err(ParseError::CfbError)?;
+        return Ok((body, false));
+    };
+    if flags.raw & (1 << 14) != 0
+        || info.track_change_count != 0
+        || info
+            .extra_records
+            .iter()
+            .any(|r| r.tag_id == tags::HWPTAG_TRACK_CHANGE)
+    {
+        return Ok((view, true));
+    }
+    let count = info.char_shapes.len();
+    let Some(Err(id)) = untracked_shape_refs(&view, count) else {
+        return Ok((view, true));
+    };
+    // 호출자가 선택된 스트림을 차감한다. 비교에만 쓴 스트림도 누적 상한에 포함한다.
+    let limit = budget
+        .max_stream_output_bytes
+        .min(budget.remaining.saturating_sub(view.len()));
+    if let Ok(body) =
+        read_body().and_then(|raw| cfb_reader::decode_stream_limited(raw, flags.compressed, limit))
+    {
+        if starts_with_paragraph_header(&body) && untracked_shape_refs(&body, count) == Some(Ok(()))
+        {
+            budget.consume(view.len()).map_err(ParseError::CfbError)?;
+            eprintln!("경고: ViewText/Section{index} 미등록 글자 모양 ID {id} (등록 {count}개). BodyText/Section{index} 사용");
+            return Ok((body, false));
+        }
+        budget.consume(body.len()).map_err(ParseError::CfbError)?;
+    }
+    Ok((view, true))
+}
+
 /// CfbReader로 섹션들 파싱
 #[allow(clippy::too_many_arguments)]
 fn parse_sections_strict(
@@ -1083,13 +1162,14 @@ fn parse_sections_strict(
     producer: ShadowMarginProducer,
     shadow_sections: &mut shadow_margins::Sections,
     section_count: u32,
-    compressed: bool,
-    distribution: bool,
-    encrypted: bool,
+    flags: &header::FileHeaderFlags,
     password: Option<Hwp5Key>,
     decompression_budget: &mut Hwp5DocumentOpenDecompressionBudget,
     doc_info: &crate::model::document::DocInfo,
 ) -> Result<Vec<crate::model::document::Section>, ParseError> {
+    let compressed = flags.compressed;
+    let distribution = flags.distribution;
+    let encrypted = flags.encrypted;
     let mut sections = Vec::new();
     let mut unread = UnreadSections::default();
     let keep_hwpx_lines = !rhwp_line_seg_sections.is_empty()
@@ -1143,19 +1223,17 @@ fn parse_sections_strict(
                 .read_viewtext_section_raw_limited(i, section_raw_limit)
                 .ok()
                 .and_then(|raw| decode_rendered_viewtext(raw, compressed, section_output_limit));
-            match rendered {
-                Some(decoded) => {
-                    from_viewtext = true;
-                    decoded
-                }
-                None => {
-                    let raw = cfb
-                        .read_body_text_section_raw_limited(i, section_raw_limit)
-                        .map_err(ParseError::CfbError)?;
-                    cfb_reader::decode_stream_limited(raw, compressed, section_output_limit)
-                        .map_err(ParseError::CfbError)?
-                }
-            }
+            let (data, is_view) = select_plain_section(
+                rendered,
+                || cfb.read_body_text_section_raw_limited(i, section_raw_limit),
+                cfb_reader::decode_stream_limited,
+                i,
+                flags,
+                doc_info,
+                decompression_budget,
+            )?;
+            from_viewtext = is_view;
+            data
         };
         decompression_budget
             .consume(section_data.len())
@@ -1307,31 +1385,26 @@ fn parse_hwp_with_lenient(
                 .read_viewtext_section_raw_limited(i, section_raw_limit)
                 .ok()
                 .and_then(|raw| decode_rendered_viewtext(raw, compressed, section_output_limit));
-            match rendered {
-                Some(decoded) => {
-                    from_viewtext = true;
-                    decoded
+            let selected = select_plain_section(
+                rendered,
+                || lenient.read_body_text_section_raw_limited(i, section_raw_limit),
+                cfb_reader::decode_readable_stream_limited,
+                i,
+                &file_header.flags,
+                &doc_info,
+                &mut decompression_budget,
+            );
+            match selected {
+                Ok((data, is_view)) => {
+                    from_viewtext = is_view;
+                    data
                 }
-                None => {
-                    let body = lenient
-                        .read_body_text_section_raw_limited(i, section_raw_limit)
-                        .and_then(|raw| {
-                            cfb_reader::decode_readable_stream_limited(
-                                raw,
-                                compressed,
-                                section_output_limit,
-                            )
-                        });
-                    match body {
-                        Ok(data) => data,
-                        Err(error @ cfb_reader::CfbError::LimitExceeded(_)) => {
-                            return Err(ParseError::CfbError(error));
-                        }
-                        Err(error) => {
-                            unread.skip(i, ParseError::CfbError(error), &mut sections);
-                            continue;
-                        }
-                    }
+                Err(error @ ParseError::CfbError(cfb_reader::CfbError::LimitExceeded(_))) => {
+                    return Err(error);
+                }
+                Err(error) => {
+                    unread.skip(i, error, &mut sections);
+                    continue;
                 }
             }
         };

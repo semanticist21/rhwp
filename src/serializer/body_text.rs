@@ -999,7 +999,7 @@ fn guide_residue_for<'a>(
     if f.is_dirty() {
         return None;
     }
-    let residue = f.guide_residue.as_ref()?;
+    let residue = f.guide_residue.as_deref()?;
     if residue.text.is_empty() {
         return None;
     }
@@ -1931,7 +1931,10 @@ fn field_end_marker(ctrl: &Control) -> FieldEndMarker {
             trace_index: None,
         },
         Control::Field(field) => FieldEndMarker {
-            ctrl_id: field.ctrl_id,
+            ctrl_id: (field.ctrl_id == tags::FIELD_UNKNOWN)
+                .then(|| tags::revision_marker(&field.command))
+                .flatten()
+                .unwrap_or(field.ctrl_id),
             memo_index: if field.is_numbered_proof_mark() {
                 field.memo_index
             } else {
@@ -1964,6 +1967,11 @@ fn push_field_end_ctrl(code_units: &mut Vec<u16>, marker: FieldEndMarker) {
             0x0000,
             0x0004,
         ]);
+    } else if tags::is_revision_marker(marker.ctrl_id) {
+        // 교정부호 끝 표식은 시작 ID의 하위 세 바이트와 여섯 번째 단위의 순번을 쓴다.
+        let start = code_units.len();
+        push_extended_ctrl(code_units, 0x0004, marker.ctrl_id & 0x00ff_ffff);
+        code_units[start + 5] = marker.memo_index as u16;
     } else {
         push_extended_ctrl(code_units, 0x0004, marker.ctrl_id);
         if marker.memo_index != 0 {

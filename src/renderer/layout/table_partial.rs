@@ -103,7 +103,12 @@ pub(super) fn inline_para_horizontal_offset_px(
     synthetic_reclassified_stack: bool,
     dpi: f64,
 ) -> f64 {
-    if !synthetic_reclassified_stack || !matches!(common.horz_rel_to, HorzRelTo::Para) {
+    // 저장 줄 없는 인라인 그림도 합성 줄에 놓인다. 더미를 나눠 만든
+    // 어울림 그림만 원래의 문단 기준 오프셋을 복원한다.
+    if !synthetic_reclassified_stack
+        || !matches!(common.horz_rel_to, HorzRelTo::Para)
+        || !matches!(common.text_wrap, crate::model::shape::TextWrap::Square)
+    {
         return 0.0;
     }
     hwpunit_to_px(common.horizontal_offset as i32, dpi)
@@ -2375,6 +2380,7 @@ impl LayoutEngine {
                         composed_store.eager_slice(),
                         &cell.paragraphs,
                         styles,
+                        Some(inner_width),
                     );
                     vpos_h
                         .max(line_h)
@@ -2547,6 +2553,30 @@ impl LayoutEngine {
             .then(|| self.stored_empty_picture_cell_frame(cell, table, styles))
             .flatten()
             .filter(|frame| hwpunit_to_px(frame.content_height_hu, self.dpi) <= inner_height + 0.5);
+            // 온전한 무저장줄 인라인 그림 셀의 정렬에는 그림 사이 줄 전진도
+            // 포함한다. 실제 컷을 소비하는 칸은 기존 조각의 소유 높이를 유지한다.
+            let reflow_picture_content_height = (!cell_was_split
+                && !is_rowbreak_straddle
+                && !cell_content_cut_by_slice
+                && cut_units.is_none()
+                && cell.paragraphs.iter().all(|para| {
+                    para.text.is_empty()
+                        && crate::renderer::para_has_no_stored_line_segs(para)
+                        && !para.controls.is_empty()
+                        && para.controls.iter().all(|control| {
+                            matches!(control, Control::Picture(pic) if pic.common.treat_as_char)
+                        })
+                }))
+            .then(|| {
+                crate::renderer::float_placement::reflow_picture_cell_frame(
+                    cell,
+                    inner_width,
+                    styles,
+                    self.dpi,
+                )
+            })
+            .flatten()
+            .map(|frame| frame.content_height);
             // 닫는 저장 빈 줄과 자식은 수용한 조각의 같은 세로 상자에 속한다.
             // 정렬에서 빈 줄을 빼면 가운데/아래 정렬이 먼저 그린 자식까지 민다.
             let stored_closing_content_height = stored_wrapper_closing_height
@@ -2559,6 +2589,7 @@ impl LayoutEngine {
                     stored_empty_picture_frame
                         .map(|frame| hwpunit_to_px(frame.content_height_hu, self.dpi))
                 })
+                .or(reflow_picture_content_height)
                 .or(reflow_content_height)
                 .unwrap_or(total_content_height);
             // [#3820 Stage 78] RowBreak 마지막 physical tail은 paginator가 정한
@@ -2630,7 +2661,15 @@ impl LayoutEngine {
                     .then_some(content)
                 })
                 .flatten();
-            let centered_content_height = if let Some(height) = block_suffix_content_height
+            let captioned_opening_content = (!is_continuation && !is_block_split)
+                .then(|| {
+                    self.saved_captioned_opening_alignment_height(
+                        table, cell_row, start_cut, end_cut, styles,
+                    )
+                })
+                .flatten();
+            let centered_content_height = if let Some(height) = captioned_opening_content
+                .or(block_suffix_content_height)
                 .or(slack_opening_content)
                 .or(displaced_cut_content)
             {
@@ -3749,7 +3788,50 @@ impl LayoutEngine {
                 // RowBreak fragment에도 쓴다. 빈 paragraph의 image controls는 source
                 // char position이 같아도 HWP LINE_SEG가 각각의 flow slot을 보존한다.
                 let control_lines = composed.control_line_indices(para);
-                let tac_line_widths: Vec<f64> = {
+                let unstored_tac_rows: Vec<crate::renderer::TacObjectStackSlot> =
+                    if crate::renderer::para_has_no_stored_line_segs(para)
+                        && composed.lines.iter().all(|line| line.runs.is_empty())
+                        && crate::renderer::para_allows_unstored_tac_object_stack(para)
+                    {
+                        let style = styles.para_styles.get(para.para_shape_id as usize);
+                        let avail = (inner_width
+                            - style.map_or(0.0, |s| s.margin_left)
+                            - style.map_or(0.0, |s| s.margin_right))
+                        .max(0.0);
+                        let mut slots = Vec::new();
+                        crate::renderer::for_each_tac_object_stack_slot(
+                            para,
+                            self.dpi,
+                            Some(avail),
+                            |slot| slots.push(slot),
+                        );
+                        slots
+                    } else {
+                        Vec::new()
+                    };
+                let unstored_tac_row_tops: Vec<f64> = if unstored_tac_rows.is_empty() {
+                    Vec::new()
+                } else {
+                    let style = styles.para_styles.get(para.para_shape_id as usize);
+                    let avail = (inner_width
+                        - style.map_or(0.0, |s| s.margin_left)
+                        - style.map_or(0.0, |s| s.margin_right))
+                    .max(0.0);
+                    crate::renderer::tac_object_stack_row_tops(
+                        para,
+                        self.dpi,
+                        Some(avail),
+                        styles,
+                        style,
+                    )
+                };
+                let tac_line_widths: Vec<f64> = if let Some(last) = unstored_tac_rows.last() {
+                    let mut line_widths = vec![0.0f64; last.row + 1];
+                    for slot in &unstored_tac_rows {
+                        line_widths[slot.row] += slot.width;
+                    }
+                    line_widths
+                } else {
                     let mut line_widths = vec![0.0f64; composed.lines.len().max(1)];
                     for (index, ctrl) in source_controls.iter().enumerate() {
                         let (is_tac, width) = match ctrl {
@@ -4076,8 +4158,12 @@ impl LayoutEngine {
                         })
                         .map(|width| width.min(inner_area.width))
                         .unwrap_or(total_inline_width);
-                    let inline_align_width = if total_inline_width
-                        > inner_area.width + INLINE_WRAP_WIDTH_EPSILON_PX
+                    let inline_align_width = if !unstored_tac_rows.is_empty() {
+                        tac_line_widths
+                            .first()
+                            .copied()
+                            .unwrap_or(total_inline_width)
+                    } else if total_inline_width > inner_area.width + INLINE_WRAP_WIDTH_EPSILON_PX
                         && para.line_segs.len() > 1
                     {
                         first_inline_width
@@ -4367,29 +4453,43 @@ impl LayoutEngine {
                                         // 보지 않고 x 만 누적해 둘째 그림이 칸·용지 밖으로
                                         // 나갔다(#4370·#6101 과 같은 인라인 개체 폭 초과
                                         // 미개행 계열).
-                                        let wrapped_to_next_line = inline_x
-                                            > inline_line_start + INLINE_WRAP_WIDTH_EPSILON_PX
-                                            && inline_x + clamped_w
-                                                > inner_area.x
-                                                    + inner_area.width
-                                                    + INLINE_WRAP_WIDTH_EPSILON_PX
-                                            && inline_tac_line + 1 < para.line_segs.len();
+                                        let unstored_slot_row = unstored_tac_rows
+                                            .iter()
+                                            .find(|slot| slot.control == ctrl_idx)
+                                            .map(|slot| slot.row)
+                                            .filter(|&row| row > inline_tac_line);
+                                        let wrapped_to_next_line = unstored_slot_row.is_some()
+                                            || (inline_x
+                                                > inline_line_start + INLINE_WRAP_WIDTH_EPSILON_PX
+                                                && inline_x + clamped_w
+                                                    > inner_area.x
+                                                        + inner_area.width
+                                                        + INLINE_WRAP_WIDTH_EPSILON_PX
+                                                && inline_tac_line + 1 < para.line_segs.len());
                                         if wrapped_to_next_line {
-                                            inline_tac_line += 1;
+                                            inline_tac_line =
+                                                unstored_slot_row.unwrap_or(inline_tac_line + 1);
                                             let line_margin = effective_margin_left_line(
                                                 para_margin_left,
                                                 para_indent,
                                                 inline_tac_line,
                                             );
+                                            let line_w = if unstored_slot_row.is_some() {
+                                                tac_line_widths
+                                                    .get(inline_tac_line)
+                                                    .copied()
+                                                    .unwrap_or(clamped_w)
+                                            } else {
+                                                clamped_w
+                                            };
                                             inline_x = match para_alignment {
                                                 Alignment::Center | Alignment::Distribute => {
                                                     inner_area.x
-                                                        + (inner_area.width - clamped_w).max(0.0)
-                                                            / 2.0
+                                                        + (inner_area.width - line_w).max(0.0) / 2.0
                                                 }
                                                 Alignment::Right => {
                                                     inner_area.x
-                                                        + (inner_area.width - clamped_w).max(0.0)
+                                                        + (inner_area.width - line_w).max(0.0)
                                                 }
                                                 _ => inner_area.x + line_margin,
                                             };
@@ -4407,12 +4507,29 @@ impl LayoutEngine {
                                                         segment.vertical_pos - first_vpos,
                                                         self.dpi,
                                                     );
+                                            } else if let Some(top) =
+                                                unstored_tac_row_tops.get(inline_tac_line)
+                                            {
+                                                inline_tac_y = picture_paragraph_origin + top;
                                             }
                                         }
+                                        let has_unstored_slot = unstored_tac_rows
+                                            .iter()
+                                            .any(|slot| slot.control == ctrl_idx);
+                                        let (margin_l, margin_r, margin_t, margin_b) =
+                                            if has_unstored_slot && stored_picture_left.is_none() {
+                                                super::paragraph_layout::tac_object_outer_margins_px(
+                                                    &pic.common,
+                                                    self.dpi,
+                                                )
+                                            } else {
+                                                (0.0, 0.0, 0.0, 0.0)
+                                            };
                                         // [#4068] `#2004` 정규화가 부동 그림 스택을 인라인으로
                                         // 재분류하며 버린 `horzOffset` 을 되살린다.
                                         let pic_area = LayoutRect {
-                                            x: stored_picture_left.unwrap_or(inline_x)
+                                            x: stored_picture_left
+                                                .unwrap_or(inline_x + margin_l)
                                                 + inline_para_horizontal_offset_px(
                                                     &pic.common,
                                                     para.line_segs
@@ -4424,7 +4541,7 @@ impl LayoutEngine {
                                                         }),
                                                     self.dpi,
                                                 ),
-                                            y: inline_tac_y,
+                                            y: inline_tac_y + margin_t,
                                             width: clamped_w,
                                             height: clamped_h,
                                         };
@@ -4444,12 +4561,12 @@ impl LayoutEngine {
                                         );
                                         if split_cell_tac_flow || wrapped_to_next_line {
                                             wrapped_tac_flow_bottom = Some(
-                                                wrapped_tac_flow_bottom
-                                                    .unwrap_or(f64::MIN)
-                                                    .max(inline_tac_y + clamped_h),
+                                                wrapped_tac_flow_bottom.unwrap_or(f64::MIN).max(
+                                                    inline_tac_y + margin_t + clamped_h + margin_b,
+                                                ),
                                             );
                                         }
-                                        inline_x += clamped_w;
+                                        inline_x += margin_l + clamped_w + margin_r;
                                         continue;
                                     }
                                     inline_x += pic_w;
@@ -5131,6 +5248,45 @@ cell_y + pad_top + match cell.vertical_align {
                                             shape.common(),
                                             self.dpi,
                                         );
+                                    let unstored_slot_row = unstored_tac_rows
+                                        .iter()
+                                        .find(|slot| slot.control == ctrl_idx)
+                                        .map(|slot| slot.row);
+                                    if let Some(row) =
+                                        unstored_slot_row.filter(|&row| row > inline_tac_line)
+                                    {
+                                        inline_tac_line = row;
+                                        let line_margin = effective_margin_left_line(
+                                            para_margin_left,
+                                            para_indent,
+                                            inline_tac_line,
+                                        );
+                                        let line_w = tac_line_widths
+                                            .get(inline_tac_line)
+                                            .copied()
+                                            .unwrap_or(occupied_width);
+                                        inline_x = match para_alignment {
+                                            Alignment::Center | Alignment::Distribute => {
+                                                inner_area.x
+                                                    + (inner_area.width - line_w).max(0.0) / 2.0
+                                            }
+                                            Alignment::Right => {
+                                                inner_area.x + (inner_area.width - line_w).max(0.0)
+                                            }
+                                            _ => inner_area.x + line_margin,
+                                        };
+                                        inline_line_start = inline_x;
+                                        if let Some(top) =
+                                            unstored_tac_row_tops.get(inline_tac_line)
+                                        {
+                                            inline_tac_y = picture_paragraph_origin + top;
+                                        }
+                                    }
+                                    let fallback_y = if unstored_slot_row.is_some() {
+                                        inline_tac_y + margin_top
+                                    } else {
+                                        para_y_before_compose + margin_top
+                                    };
                                     let (shape_x, shape_y) = tree
                                         .get_inline_shape_position(
                                             section_index,
@@ -5138,10 +5294,7 @@ cell_y + pad_top + match cell.vertical_align {
                                             ctrl_idx,
                                             Some(&cell_context),
                                         )
-                                        .unwrap_or((
-                                            inline_x + margin_left,
-                                            para_y_before_compose + margin_top,
-                                        ));
+                                        .unwrap_or((inline_x + margin_left, fallback_y));
                                     let shape_area = LayoutRect {
                                         x: shape_x,
                                         y: shape_y,
@@ -5501,7 +5654,7 @@ cell_y + pad_top + match cell.vertical_align {
                                     // 첫 원본 유닛을 소유할 때만 앵커를 새로 연다.
                                     let overlay_frame = (owns_paragraph_entry && start_line == 0)
                                         .then(|| crate::renderer::float_placement::nested_overlay_outer_frame(
-                                            nested_table, para_y_before_lines, nested_h, self.dpi,
+                                            para, ctrl_idx, nested_table, para_y_before_lines, nested_h, self.dpi,
                                         ))
                                         .flatten();
                                     let nested_origin = if stored_nested_block_frame

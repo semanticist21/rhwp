@@ -461,7 +461,7 @@ impl DocumentCore {
         }
         let renumbered = self.number_notes_by_section(AutoNumberType::Footnote, None);
         if styled && !renumbered.contains(&section_idx) {
-            self.recompose_section(section_idx);
+            self.recompose_note_hosts(section_idx, None);
         }
         self.page_footnote_sections.insert(section_idx);
         self.paginate_if_needed();

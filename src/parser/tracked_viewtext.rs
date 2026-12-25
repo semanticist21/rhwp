@@ -316,8 +316,8 @@ fn hidden_units(
     Ok(hidden)
 }
 
-/// Carry a hidden terminator and wholly hidden content separately. A deleted
-/// paragraph can still supply the paragraph format when its end joins the next.
+/// Carry a hidden terminator and wholly hidden content separately. The
+/// surviving paragraph mark supplies the final format across deleted boundaries.
 fn project_paragraph(
     mut node: Node,
     visibility: &Visibility,
@@ -527,7 +527,41 @@ fn merge_paragraphs(first: &mut Node, mut next: Node) -> Result<(), BodyTextErro
         .children
         .iter()
         .any(|child| child.record.tag_id == tags::HWPTAG_CTRL_HEADER);
-    if !next_is_terminator {
+    let next_format = next
+        .record
+        .data
+        .get(8..11)
+        .ok_or_else(|| invalid("short joined paragraph header"))?;
+    let first_format = first
+        .record
+        .data
+        .get_mut(8..11)
+        .ok_or_else(|| invalid("short joined paragraph header"))?;
+    // 이력: 이은 문단이 뒤 문단의 서식을 쓰므로 첫 저장 문단의 서식은 따로 둔다.
+    if !first.capture.is_empty() && !matches!(first.capture[0].cap, Cap::FirstFormat(_)) {
+        let format = [first_format[0], first_format[1], first_format[2]];
+        first.capture.insert(
+            0,
+            CapAt {
+                pos: 0,
+                cap: Cap::FirstFormat(format),
+            },
+        );
+    }
+    let format_changed = first_format != next_format;
+    first_format.copy_from_slice(next_format);
+    // A single table control occupies one eight-unit source slot. Its saved
+    // local row describes the table's physical frame, which is still owned by
+    // that control when only the paragraph mark is replaced. Text-bearing
+    // joins must instead recompose when the surviving format changes.
+    let table_only_host = text_child(first).is_some_and(|index| {
+        let data = &first.children[index].record.data;
+        data.len() == 18 && data.starts_with(&[11, 0]) && data.ends_with(&[13, 0])
+    }) && first.children.iter().any(|child| {
+        child.record.tag_id == tags::HWPTAG_CTRL_HEADER
+            && word(&child.record.data, 0) == Some(tags::CTRL_TABLE)
+    });
+    if !next_is_terminator || (format_changed && !table_only_host) {
         first
             .children
             .retain(|c| c.record.tag_id != tags::HWPTAG_PARA_LINE_SEG);
@@ -580,6 +614,18 @@ fn merge_paragraphs(first: &mut Node, mut next: Node) -> Result<(), BodyTextErro
                     .iter_mut()
                     .find(|c| c.record.tag_id == tags::HWPTAG_PARA_CHAR_SHAPE)
                 {
+                    // The previous terminator can leave a character-shape entry
+                    // at the join offset. The next visible run supersedes it.
+                    if let Some(start) = word(&child.record.data, 0) {
+                        if let Some(index) = target
+                            .record
+                            .data
+                            .chunks_exact(8)
+                            .position(|shape| word(shape, 0).unwrap() >= start)
+                        {
+                            target.record.data.truncate(index * 8);
+                        }
+                    }
                     target.record.data.extend(child.record.data);
                     continue;
                 }
@@ -653,8 +699,8 @@ fn project_nodes(
         {
             merge_paragraphs(output.last_mut().unwrap(), node)?;
         } else if fully_hidden {
-            // No visible line is emitted. Retain the first paragraph's format
-            // until a visible sibling supplies content across the deleted CR.
+            // No visible line is emitted. Retain the first paragraph's identity
+            // and boundary until a sibling supplies a surviving paragraph mark.
             match pending.as_mut() {
                 None => pending = Some(node),
                 // 보이는 것이 없는 문단이 이어지면 보이는 결과는 앞 문단 그대로다. 이력만
@@ -784,6 +830,8 @@ pub(crate) enum Cap {
     Hidden(Vec<u8>),
     /// 뒤 저장 문단의 PARA_HEADER 본문
     Break(Vec<u8>),
+    /// 첫 저장 문단 PARA_HEADER의 문단 모양·스타일 바이트. 이력 맨 앞에 둔다.
+    FirstFormat([u8; 3]),
 }
 
 fn encode_capture(items: &[CapAt]) -> Vec<u8> {
@@ -815,6 +863,10 @@ fn encode_capture(items: &[CapAt]) -> Vec<u8> {
                 out.push(3);
                 out.extend((header.len() as u32).to_le_bytes());
                 out.extend_from_slice(header);
+            }
+            Cap::FirstFormat(format) => {
+                out.push(4);
+                out.extend_from_slice(format);
             }
         }
     }
@@ -857,6 +909,10 @@ pub(crate) fn decode_capture(data: &[u8]) -> Result<Vec<CapAt>, BodyTextError> {
             3 => {
                 let len = word(take(&mut at, 4)?, 0).ok_or_else(bad)? as usize;
                 Cap::Break(take(&mut at, len)?.to_vec())
+            }
+            4 => {
+                let format = take(&mut at, 3)?;
+                Cap::FirstFormat([format[0], format[1], format[2]])
             }
             _ => return Err(bad()),
         };

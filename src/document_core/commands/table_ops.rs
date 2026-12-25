@@ -723,6 +723,12 @@ impl DocumentCore {
             let before = self.path_heights_before(section_idx, parent_para_idx, &path, &measurer);
             Some((measurer, before))
         };
+        let corners = self.merge_corner_borders(
+            section_idx,
+            parent_para_idx,
+            &path,
+            (start_row, start_col, end_row, end_col),
+        );
         // PDF에서 가져온 표의 칸 테두리 그림도 합친 칸에 맞춰 다시 그린다.
         self.mutate_table_structure(
             section_idx,
@@ -736,6 +742,13 @@ impl DocumentCore {
             .get_table_mut(section_idx, parent_para_idx, control_idx)?
             .cells
             .len();
+        self.join_merged_borders(
+            section_idx,
+            parent_para_idx,
+            &path,
+            (start_row, start_col),
+            corners,
+        );
 
         // 주 셀 폭이 흡수된 셀들만큼 넓어졌으므로 문단들을 새 폭으로 재배치(line_segs
         // 재계산)한다. set_table_column_widths_native/resize_table_cells_native와 동일 규약
@@ -790,6 +803,92 @@ impl DocumentCore {
             "\"cellCount\":{}",
             cell_count
         )))
+    }
+
+    /// 합친 셀의 테두리/배경 ID. 왼쪽·위 선, 배경, 대각선은 첫 셀에서, 오른쪽·아래 선은
+    /// 마지막 셀에서 온다(한글 2022 실측). 첫 셀의 ID를 그대로 쓰면 되면 `None`.
+    fn merged_cell_border_fill_id(&mut self, first_id: u16, last_id: u16) -> Option<u16> {
+        use super::super::helpers::border_fills_equal;
+        if first_id == last_id {
+            return None;
+        }
+        let fills = &self.document.doc_info.border_fills;
+        // ID 0 is the public no-border/no-fill value and has no DocInfo record.
+        let empty = crate::model::style::BorderFill {
+            borders: [crate::model::style::BorderLine {
+                line_type: crate::model::style::BorderLineType::None,
+                ..Default::default()
+            }; 4],
+            ..Default::default()
+        };
+        let lookup = |id: u16| match id {
+            0 => Some(&empty),
+            _ => fills.get(usize::from(id) - 1),
+        };
+        let first = lookup(first_id)?;
+        let last = lookup(last_id)?;
+        let mut merged = first.clone();
+        merged.borders[1] = last.borders[1];
+        merged.borders[3] = last.borders[3];
+        // 원본 레코드가 남으면 저장할 때 바꾼 선이 사라진다.
+        merged.raw_data = None;
+        if border_fills_equal(first, &merged) {
+            return None;
+        }
+        if let Some(index) = fills.iter().position(|f| border_fills_equal(f, &merged)) {
+            return u16::try_from(index + 1).ok();
+        }
+        let id = u16::try_from(fills.len() + 1).ok()?;
+        self.document.doc_info.border_fills.push(merged);
+        self.document.doc_info.raw_stream_dirty = true;
+        Some(id)
+    }
+
+    /// 합칠 범위의 첫 셀과 마지막 셀의 테두리/배경 ID. 테두리를 그림으로 그린 표는 그림이
+    /// 선을 정하므로 `None`이다.
+    pub(super) fn merge_corner_borders(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        (start_row, start_col, end_row, end_col): (u16, u16, u16, u16),
+    ) -> Option<(u16, u16)> {
+        if self
+            .has_drawn_table_borders(section_idx, parent_para_idx, path)
+            .unwrap_or(true)
+        {
+            return None;
+        }
+        let table = self
+            .resolve_table_by_path(section_idx, parent_para_idx, path)
+            .ok()?;
+        table
+            .cell_at(start_row, start_col)
+            .zip(table.cell_at(end_row, end_col))
+            .map(|(first, last)| (first.border_fill_id, last.border_fill_id))
+    }
+
+    /// 합친 셀에 `merge_corner_borders`의 두 모서리 테두리를 잇는다. 테두리를 바꿨으면 참.
+    pub(super) fn join_merged_borders(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        (row, col): (u16, u16),
+        corners: Option<(u16, u16)>,
+    ) -> bool {
+        let Some(id) =
+            corners.and_then(|(first, last)| self.merged_cell_border_fill_id(first, last))
+        else {
+            return false;
+        };
+        if let Ok(table) = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path) {
+            if let Some(cell) = table.cell_at_mut(row, col) {
+                cell.border_fill_id = id;
+            }
+        }
+        self.rebuild_resolved_styles();
+        true
     }
 
     pub fn split_table_cell_native(

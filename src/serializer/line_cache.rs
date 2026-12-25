@@ -55,7 +55,7 @@ pub(super) fn can_serialize_hwpx_line_partition(
 
 /// #10348: 새 칸의 첫 줄에서 물려받은 임시 표식은 실제 편집으로 만든 줄에만
 /// 한해 저장 사본에서 걷는다. 원본 누락 줄과 빈 칸의 견본은 그대로 둔다.
-pub(super) fn publish_edited_cell_lines(para: &Paragraph) -> bool {
+pub(crate) fn publish_edited_cell_lines(para: &Paragraph) -> bool {
     para.created_table_cell
         && para.cell_lines_edited
         && !para.text.is_empty()
@@ -74,7 +74,7 @@ pub(super) fn publish_edited_cell_lines(para: &Paragraph) -> bool {
 
 /// [#5847] 문단의 저장 줄이 **모두** reflow 합성(bit 31)인가 — HWPX 저장은 이런 문단의
 /// `linesegarray` 를 내지 않는다. `export-hwpx --verify` 의 기대 IR 도 이 판정을 쓴다(#8306).
-pub(super) fn line_segs_are_all_synthetic(line_segs: &[LineSeg]) -> bool {
+pub(crate) fn line_segs_are_all_synthetic(line_segs: &[LineSeg]) -> bool {
     !line_segs.is_empty()
         && line_segs
             .iter()

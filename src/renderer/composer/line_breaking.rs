@@ -339,6 +339,14 @@ fn break_before_text_token(
     {
         return true;
     }
+    // 개체 뒤도 같은 LB20의 줄바꿈 기회다. 영문·숫자 낱말은 개체 옆에 다 들지 않으면
+    // 통째로 다음 줄로 간다(한글 2024 인쇄, 본문 폭 93% 표와 도형). 이 후보가 없으면 낱말이
+    // 글자 단위로 끊긴다. 한글 낱말은 한/글도 개체 옆에서 글자 단위로 끊으므로 넣지 않는다.
+    if previous == '\u{FFFC}'
+        && (is_latin(text_chars[start_idx]) || text_chars[start_idx].is_ascii_digit())
+    {
+        return true;
+    }
     // 수식 뒤 단위의 곱셈점도 낱말 경계다. 독립 Print의 `(kN․|m)`처럼
     // 앞쪽 단위가 물리 폭 안에 들면 공백/수식 앞까지 되감지 않는다.
     if matches!(previous, '\u{2024}' | '\u{2219}')
@@ -3700,8 +3708,26 @@ impl<'a> TabFill<'a> {
     }
 
     /// 줄 안 위치 `lw_hwp` 의 탭이 끝나는 줄 안 위치(HWPUNIT).
+    ///
+    /// 줄 안 위치는 정수라 앞 탭이 멈춘 눈금을 px로 되돌리면 눈금보다 조금 작을 수 있다.
+    /// 그대로 다음 눈금을 찾으면 같은 자리가 나오므로(기본 탭 4000 에서 28000), 반올림 폭인
+    /// 반 HWPUNIT 안의 눈금은 이미 닿은 것으로 본다.
     fn next_hwp(&self, lw_hwp: i32, first_line: bool, origin_override: Option<f64>) -> i32 {
         let lw_px = lw_hwp as f64 / 75.0;
+        let next = self.next_hwp_from_px(lw_hwp, lw_px, first_line, origin_override);
+        if next > lw_hwp {
+            return next;
+        }
+        self.next_hwp_from_px(lw_hwp, lw_px + 0.5 / 75.0, first_line, origin_override)
+    }
+
+    fn next_hwp_from_px(
+        &self,
+        lw_hwp: i32,
+        lw_px: f64,
+        first_line: bool,
+        origin_override: Option<f64>,
+    ) -> i32 {
         let origin = origin_override.unwrap_or(self.line_origin_px[usize::from(!first_line)]);
         let (position, tab_type, _) = crate::renderer::layout::find_next_tab_stop(
             origin + lw_px,
@@ -3716,6 +3742,20 @@ impl<'a> TabFill<'a> {
             0 | 3 => to_hwp(position - origin).max(lw_hwp),
             _ => to_hwp(((lw_px / self.default_width()).floor() + 1.0) * self.default_width()),
         }
+    }
+
+    /// 내어쓰기 자동 탭까지 포함한 탭 하나의 도착 위치. 줄 채움과 개체 줄 판정이 함께 쓴다.
+    fn advance_hwp(
+        &self,
+        lw_hwp: i32,
+        first_line: bool,
+        origin_override: Option<f64>,
+        auto_left_target: Option<f64>,
+    ) -> i32 {
+        auto_left_target
+            .filter(|target| first_line && to_hwp(*target) > lw_hwp)
+            .map(to_hwp)
+            .unwrap_or_else(|| self.next_hwp(lw_hwp, first_line, origin_override))
     }
 
     /// 줄 안 위치 `lw_hwp` 다음의 명시적 왼쪽·가운데·소수점 정지가 줄 오른쪽 끝(`line_width_hwp`)
@@ -3740,15 +3780,22 @@ impl<'a> TabFill<'a> {
     }
 }
 
+/// 내어쓰기 자동 탭의 문단 기준 도착점.
+fn auto_left_tab_target(
+    style: Option<&super::super::style_resolver::ResolvedParaStyle>,
+) -> Option<f64> {
+    style
+        .filter(|style| style.auto_tab_left)
+        .map(|style| -style.indent)
+        .filter(|target| *target > 0.0)
+}
+
 /// 내어쓰기 자동 탭의 문단 기준 도착점을 줄 채우기 토큰에 전달한다.
 fn apply_auto_left_tab_targets(
     tokens: &mut [BreakToken],
     style: Option<&super::super::style_resolver::ResolvedParaStyle>,
 ) {
-    let target = style
-        .filter(|style| style.auto_tab_left)
-        .map(|style| -style.indent)
-        .filter(|target| *target > 0.0);
+    let target = auto_left_tab_target(style);
     for token in tokens {
         if let BreakToken::Tab {
             auto_left_target, ..
@@ -4009,12 +4056,12 @@ fn fill_one_interval(
                             0.0
                         }
                 });
-                let next_tab_hwp = auto_left_target
-                    .filter(|target| cursor.is_first_line && to_hwp(*target) > cursor.lw)
-                    .map(to_hwp)
-                    .unwrap_or_else(|| {
-                        tabs.next_hwp(cursor.lw, cursor.is_first_line, origin_override)
-                    });
+                let next_tab_hwp = tabs.advance_hwp(
+                    cursor.lw,
+                    cursor.is_first_line,
+                    origin_override,
+                    *auto_left_target,
+                );
                 if *max_font_size > cursor.line_max_fs {
                     cursor.line_max_fs = *max_font_size;
                 }
@@ -6232,6 +6279,9 @@ fn field_led_leading_control(
 /// control 앞의 실제 text 폭과 합쳐 현재 줄의 폭을 넘는 경우만 대상으로 한다.
 /// 같은 줄에 들어가는 작은 object와 복수 control 문단의 기존 reflow는 건드리지 않는다.
 ///
+/// 개체 앞뒤의 탭은 줄 채움과 같은 `tabs` 규칙으로 전진한다. 탭을 글자처럼 고정 폭으로 재면
+/// 탭으로 오른쪽에 놓은 표가 줄에 들어가는데도 다음 줄로 밀린다.
+///
 /// 돌려주는 값은 (개체 글자 위치, 개체 원시 위치, 개체 줄 높이, 뒤 글자를 다음 줄로 넘기는지)다.
 fn inline_control_requires_own_line(
     para: &Paragraph,
@@ -6240,6 +6290,7 @@ fn inline_control_requires_own_line(
     line_breaks: &[LineBreakResult],
     available_width_px: f64,
     indent_px: f64,
+    tabs: TabFill<'_>,
     reflow_is_first_line: bool,
     styles: &ResolvedStyleSet,
     space_metric: SpaceMetric,
@@ -6298,7 +6349,25 @@ fn inline_control_requires_own_line(
             &[],
         ))
     };
-    let prefix_width = width_of(line.start_idx..position);
+    let auto_left_target =
+        auto_left_tab_target(styles.para_styles.get(para.para_shape_id as usize));
+    // 줄 안 위치 `start_hwp`에서 `range`를 놓은 뒤의 줄 안 위치.
+    let advance = |start_hwp: i32, range: Range<usize>, first_line: bool| {
+        let mut x = start_hwp;
+        let mut run_start = range.start;
+        for tab in range.clone().filter(|&i| text_chars[i] == '\t') {
+            if run_start < tab {
+                x += width_of(run_start..tab);
+            }
+            x = tabs.advance_hwp(x, first_line, None, auto_left_target);
+            run_start = tab + 1;
+        }
+        if run_start < range.end {
+            x += width_of(run_start..range.end);
+        }
+        x
+    };
+    let prefix_width = advance(0, line.start_idx..position, is_first_line);
 
     let tolerance_hwp = line_break_tolerance_hwp(available_hwp);
     if control_width <= available_hwp + tolerance_hwp
@@ -6317,9 +6386,69 @@ fn inline_control_requires_own_line(
         .rfind(|&i| !text_chars[i].is_whitespace())
         .map_or(position, |i| i + 1);
     let suffix_row = suffix_end > position
-        && control_width + width_of(position..suffix_end)
+        && advance(control_width, position..suffix_end, false)
             > row_hwp + line_break_tolerance_hwp(row_hwp);
     Some((position, utf16_start, height, suffix_row))
+}
+
+/// 글자처럼 취급 표가 놓인 줄의 글과 개체 폭의 합이 줄 폭을 넘는지 본다.
+fn inline_table_row_overflows(
+    para: &Paragraph,
+    occupied_controls: &[(usize, u32, i32, i32)],
+    text_chars: &[char],
+    line_breaks: &[LineBreakResult],
+    available_width_px: f64,
+    indent_px: f64,
+    styles: &ResolvedStyleSet,
+    space_metric: SpaceMetric,
+) -> bool {
+    let table_position = para
+        .controls
+        .iter()
+        .zip(para.control_text_positions())
+        .find_map(|(control, position)| {
+            matches!(control, Control::Table(table) if table.common.treat_as_char)
+                .then_some(position)
+        });
+    let Some((line_idx, line)) = table_position.and_then(|position| {
+        line_breaks
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.start_idx <= position && position < line.end_idx)
+    }) else {
+        return false;
+    };
+    // 줄 끝 공백은 줄을 넘기지 않는다.
+    let text_end = (line.start_idx..line.end_idx)
+        .rfind(|&index| !text_chars[index].is_whitespace())
+        .map_or(line.start_idx, |index| index + 1);
+    let scope = ParagraphMetricScope::new(text_chars, styles)
+        .with_space_metric(space_metric)
+        .with_source_scalars(SourceScalars::of(para));
+    let text: String = text_chars[line.start_idx..text_end].iter().collect();
+    let text_width = to_hwp(measure_token_width(
+        &scope,
+        &text,
+        line.start_idx,
+        &para.char_offsets,
+        &para.char_shapes,
+        styles,
+        0,
+        &[],
+    ));
+    let object_width: i32 = occupied_controls
+        .iter()
+        .filter(|(position, ..)| (line.start_idx..line.end_idx).contains(position))
+        .map(|(_, _, width, _)| width)
+        .sum();
+    let indent = if line_idx == 0 {
+        indent_px.max(0.0)
+    } else {
+        (-indent_px).max(0.0)
+    };
+    let available = to_hwp((available_width_px - indent).max(1.0));
+    text_width.saturating_add(object_width)
+        > available.saturating_add(line_break_tolerance_hwp(available))
 }
 
 fn char_index_to_utf16_offset(para: &Paragraph, char_index: usize) -> u32 {
@@ -9257,6 +9386,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
 
     if !split_stale_cell_reflow
         && (supports_inline_picture_frame_controls(para)
+            || super::inline_frame_admission::supports_inline_shape_frame_controls(para)
             || supports_inline_form_frame_controls(para))
     {
         // An edit invalidates the old text/control partition together. Project
@@ -9782,13 +9912,15 @@ fn try_reflow_line_segs_impl<S: Storage>(
         .ok()
     });
     let gaps = paragraph_gaps(para, &text_chars, styles, storage)?;
+    // 줄 채움과 개체 줄 판정이 같은 탭 규칙을 소비한다.
+    let tabs = TabFill::for_paragraph(para_style, indent_px, available_width_px)
+        .with_stop_overflow_wraps(styles);
     let mut line_breaks = try_fill_lines(
         &tokens[token_start..],
         &text_chars,
         available_width_px,
         indent_px,
-        TabFill::for_paragraph(para_style, indent_px, available_width_px)
-            .with_stop_overflow_wraps(styles),
+        tabs,
         english_break_unit,
         korean_break_unit,
         condense_min_space,
@@ -9821,8 +9953,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
             &text_chars,
             available_width_px,
             indent_px,
-            TabFill::for_paragraph(para_style, indent_px, available_width_px)
-                .with_stop_overflow_wraps(styles),
+            tabs,
             english_break_unit,
             korean_break_unit,
             condense_min_space,
@@ -9893,12 +10024,58 @@ fn try_reflow_line_segs_impl<S: Storage>(
                     &line_breaks,
                     available_width_px,
                     table_indent_px,
+                    tabs,
                     reflow_is_first_line,
                     styles,
                     reflow_space_metric,
                 )
             })
             .flatten();
+    // 위 채움은 표 폭을 모른다(#3211). 표 옆 글이 줄을 넘으면 저장 줄이 없는 표 문단과
+    // 같은 채움(#7160)으로 다시 나눈다. 표 폭도 줄 폭에 들어가 남은 자리만큼만 담는다.
+    // 저장 줄이 없는 문단은 그릴 때 그 채움으로 다시 나누므로 여기서 고칠 것이 없다.
+    if edited_tac_table
+        && !split_stale_cell_reflow
+        && forced_inline_line.is_none()
+        && orig
+            .as_ref()
+            .is_some_and(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+        && inline_table_row_overflows(
+            para,
+            &occupied_controls,
+            &text_chars,
+            &line_breaks,
+            available_width_px,
+            table_indent_px,
+            styles,
+            reflow_space_metric,
+        )
+    {
+        let mut input = storage.clone_record(para)?;
+        input.line_segs.clear();
+        let mut frame = paragraph_box.frame(orig.as_ref().map_or(0, |line| line.vertical_pos));
+        if let Some(mut lines) = try_layout_paragraph_in_frame_impl(
+            &input,
+            &mut frame,
+            styles,
+            dpi,
+            true,
+            FrameStart::Scalar(0),
+            FramePurpose::Body,
+            storage,
+        )? {
+            // 위 채움처럼 원래 줄의 표시를 잇는다. 채움이 붙인 구현 표시를 그대로 두면
+            // 저장되던 줄이 HWPX에서 빠지고, 그릴 때 줄을 다시 나눠 기록과 어긋난다.
+            for line in &mut lines {
+                line.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+            }
+            para.replace_line_segs_with_space_metrics(
+                lines,
+                frame.try_project_space_metrics_since(0, storage)?,
+            );
+            return Ok(false);
+        }
+    }
     let floating_anchors = floating_anchor_char_font_sizes_with_storage(para, styles, storage)?;
     let header_footer_anchors = header_footer_anchor_font_sizes(para, styles, storage)?;
     let preserved_prefix_len = preserved_prefix.len();

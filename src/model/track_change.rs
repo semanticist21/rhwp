@@ -280,6 +280,82 @@ pub struct ParagraphTracking {
     pub hwpx_source_lines: Vec<LineSeg>,
     /// 서식만 바뀌어도 원본 줄 시작은 병합된 저장 문단의 경계를 구분한다.
     pub keep_hwpx_join_lines: bool,
+    /// 숨은 문단 끝으로 이은 문단은 살아남은 마지막 문단 끝의 서식을 쓴다. 그때 첫 저장 문단이 원래 쓰던
+    /// (문단 모양, 스타일)이다. 값이 있으면 보이는 문단의 서식은 마지막 저장 문단의 것이고, 없으면 첫 저장 문단의 것이다.
+    pub first_format: Option<(u16, u8)>,
+}
+
+/// 한 문단에 이어진 저장 문단마다의 서식. `head`는 그 저장 문단을 여는 경계 항목이고, 첫 저장 문단이면 `None`이다.
+impl Paragraph {
+    /// 보이는 서식의 주인인 저장 문단.
+    fn format_owner(&self) -> Option<usize> {
+        let tracking = self.tracking.as_deref()?;
+        tracking.first_format?;
+        (tracking.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+    }
+
+    pub(crate) fn stored_format(&self, head: Option<usize>) -> (u16, u8) {
+        let visible = (self.para_shape_id, self.style_id);
+        if head == self.format_owner() {
+            return visible;
+        }
+        let Some(tracking) = self.tracking.as_deref() else {
+            return visible;
+        };
+        match head.map(|at| &tracking.items[at].item) {
+            Some(TrackedItem::Break(head)) => (head.para_shape_id, head.style_id),
+            _ => tracking.first_format.unwrap_or(visible),
+        }
+    }
+
+    pub(crate) fn set_stored_format(&mut self, head: Option<usize>, format: (u16, u8)) {
+        if head == self.format_owner() {
+            (self.para_shape_id, self.style_id) = format;
+        }
+        let Some(tracking) = self.tracking.as_deref_mut() else {
+            return;
+        };
+        match head.map(|at| &mut tracking.items[at].item) {
+            Some(TrackedItem::Break(head)) => (head.para_shape_id, head.style_id) = format,
+            _ if tracking.first_format.is_some() => tracking.first_format = Some(format),
+            _ => {}
+        }
+    }
+
+    /// 방금 `at`에 둔 숨은 경계로 이은 문단이 살아남은 끝의 서식 `format`을 쓰게 한다. 저장하고 다시 연 모습과 같다.
+    pub(crate) fn join_stored_format(&mut self, at: usize, format: (u16, u8)) {
+        let visible = (self.para_shape_id, self.style_id);
+        let Some(tracking) = self.tracking.as_deref_mut() else {
+            return;
+        };
+        let is_break = |t: &TrackedAt| matches!(t.item, TrackedItem::Break(_));
+        let had_format = tracking.first_format.is_some();
+        tracking.first_format.get_or_insert(visible);
+        if tracking.items[at + 1..].iter().any(is_break) {
+            return;
+        }
+        // 지금까지 보이던 서식은 바로 앞 저장 문단의 것이다.
+        if had_format {
+            if let Some(TrackedItem::Break(head)) =
+                (tracking.items[..at].iter_mut().rfind(|t| is_break(t))).map(|t| &mut t.item)
+            {
+                (head.para_shape_id, head.style_id) = visible;
+            }
+        }
+        (self.para_shape_id, self.style_id) = format;
+    }
+
+    /// 이력을 이 문단의 것으로 둔다. 숨은 경계가 없으면 첫 저장 문단의 서식을 따로 둘 까닭이 없다.
+    pub(crate) fn set_tracked_items(&mut self, items: Vec<TrackedAt>, first: Option<(u16, u8)>) {
+        self.tracking = (!items.is_empty()).then(|| {
+            let joined = (items.iter()).any(|t| matches!(t.item, TrackedItem::Break(_)));
+            Box::new(ParagraphTracking {
+                items,
+                first_format: first.filter(|_| joined),
+                ..Default::default()
+            })
+        });
+    }
 }
 
 impl ParagraphTracking {
@@ -641,6 +717,18 @@ impl ParagraphTracking {
         for t in &mut back {
             t.pos -= at;
         }
+        // 나눈 자리의 저장 문단은 양쪽에 있다. 보이는 서식은 두 문단이 함께 쓴다.
+        let joined = |items: &[TrackedAt]| {
+            (items.iter().rev()).find_map(|t| match &t.item {
+                TrackedItem::Break(head) => Some((head.para_shape_id, head.style_id)),
+                _ => None,
+            })
+        };
+        let front_last = joined(&self.items);
+        let back_format = (self.first_format)
+            .map(|first| front_last.unwrap_or(first))
+            .filter(|_| joined(&back).is_some());
+        self.first_format = self.first_format.filter(|_| front_last.is_some());
         let open = open_ranges(&self.items);
         for &(kind, change, mark) in &open {
             self.items.push(TrackedAt {
@@ -663,6 +751,7 @@ impl ParagraphTracking {
         (!back.is_empty()).then(|| {
             Box::new(ParagraphTracking {
                 items: back,
+                first_format: back_format,
                 ..Default::default()
             })
         })

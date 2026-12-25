@@ -237,15 +237,6 @@ fn reaches(
     false
 }
 
-fn history(items: Vec<TrackedAt>) -> Option<Box<tc::ParagraphTracking>> {
-    (!items.is_empty()).then(|| {
-        Box::new(tc::ParagraphTracking {
-            items,
-            ..Default::default()
-        })
-    })
-}
-
 /// 문단 경계가 사라지면 그 끝을 덮던 범위는 더는 문단 끝을 덮지 않는다. 앞선 숨은 경계의 범위는 그대로 둔다.
 fn forget_end(items: &mut [TrackedAt], pos: u32) {
     fn forget(item: &mut TrackedItem) {
@@ -279,7 +270,16 @@ fn reopen(
     end_shape: Option<u32>,
 ) -> Result<(), HwpError> {
     let p = &mut paragraphs[index];
-    let mut left = p.tracking.take().ok_or_else(unsupported)?.items;
+    let before = |p: &Paragraph| {
+        let items = &p.tracking.as_deref()?.items;
+        (items[..at].iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+    };
+    let left_format = p.stored_format(before(p));
+    let right_format = p.stored_format(Some(at));
+    let visible = (p.para_shape_id, p.style_id);
+    let tracking = p.tracking.take().ok_or_else(unsupported)?;
+    let first_format = tracking.first_format;
+    let mut left = tracking.items;
     let mut following = left.split_off(at);
     let TrackedAt {
         pos,
@@ -307,8 +307,14 @@ fn reopen(
             });
         }
     }
-    p.tracking = history(left);
-    right.tracking = history(following);
+    p.set_tracked_items(left, first_format);
+    right.set_tracked_items(following, first_format.map(|_| right_format));
+    if first_format.is_some() {
+        // 앞 문단은 자기 마지막 저장 문단의, 뒤 문단은 이은 문단 전체의 마지막 서식을 쓴다.
+        (p.para_shape_id, p.style_id) = left_format;
+        (right.para_shape_id, right.style_id) = visible;
+    }
+    p.invalidate_layout_inputs();
     right.invalidate_layout_inputs();
     paragraphs.insert(index + 1, right);
     Ok(())
@@ -374,7 +380,7 @@ pub(super) fn resolve(
         } else {
             count += strip(p, decision);
         }
-        ends.apply(paragraphs, index, erase)?;
+        ends.apply(paragraphs, index, erase, decision.kind == tc::INSERT)?;
     }
     Ok(count)
 }
@@ -441,17 +447,14 @@ impl Ends {
         paragraphs: &mut Vec<Paragraph>,
         index: usize,
         erase: bool,
+        insert: bool,
     ) -> Result<(), HwpError> {
         if self.visible {
             join_next(paragraphs, index)?;
         }
         for (order, shape) in self.hidden.into_iter().rev() {
-            let items = &mut paragraphs[index]
-                .tracking
-                .as_mut()
-                .ok_or_else(unsupported)?
-                .items;
-            let at = items
+            let p = &mut paragraphs[index];
+            let at = (p.tracking.as_ref().ok_or_else(unsupported)?.items)
                 .iter()
                 .enumerate()
                 .filter(|(_, e)| matches!(e.item, TrackedItem::Break(_)))
@@ -459,10 +462,7 @@ impl Ends {
                 .ok_or_else(unsupported)?
                 .0;
             if erase {
-                drop_break(items, at);
-                if items.is_empty() {
-                    paragraphs[index].tracking = None;
-                }
+                drop_break(p, at, insert);
             } else {
                 reopen(paragraphs, index, at, shape)?;
             }
@@ -472,7 +472,17 @@ impl Ends {
 }
 
 /// 숨은 문단 경계를 없앤다. 앞 문단에 합쳐지는 문단의 서식 변경은 바꿀 문단이 없으므로 함께 뺀다.
-fn drop_break(items: &mut Vec<TrackedAt>, at: usize) {
+///
+/// 지운 끝을 받아들이면 뒤 저장 문단의 서식이 남고, 넣은 끝을 거절하면(`insert`) 앞 저장 문단의 서식이 남는다.
+fn drop_break(p: &mut Paragraph, at: usize, insert: bool) {
+    let Some(tracking) = p.tracking.as_deref() else {
+        return;
+    };
+    let front =
+        (tracking.items[..at].iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)));
+    let format = p.stored_format(if insert { front } else { Some(at) });
+    let first_format = tracking.first_format;
+    let mut items = p.tracking.take().map(|t| t.items).unwrap_or_default();
     let pos = items.remove(at).pos;
     forget_end(&mut items[..at], pos);
     let next = items[at..]
@@ -485,6 +495,11 @@ fn drop_break(items: &mut Vec<TrackedAt>, at: usize) {
         index += 1;
         !own || !matches!(key(&entry.item), Some((_, tc::PARA_SHAPE, _, _)))
     });
+    p.set_tracked_items(items, first_format);
+    if first_format.is_some() {
+        p.set_stored_format(front, format);
+        p.invalidate_layout_inputs();
+    }
 }
 
 /// 보이는 글을 그대로 두는 결정은 표지만 뺀다.
@@ -580,7 +595,9 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
         .any(|e| matches!(e.item, TrackedItem::Break(_)));
     let before = length(p);
 
-    let mut items = p.tracking.take().unwrap().items;
+    let tracking = p.tracking.take().unwrap();
+    let first_format = tracking.first_format;
+    let mut items = tracking.items;
     let mut tail = items.split_off(last + 1);
     let mut marks = Vec::new();
     let (mut shift, mut flat_end) = (0, 0);
@@ -659,7 +676,7 @@ fn resolve_last(p: &mut Paragraph, decision: &Decision, erase: bool) -> Result<b
         entry.pos = entry.pos + after - before;
     }
     items.extend(tail);
-    p.tracking = history(items);
+    p.set_tracked_items(items, first_format);
     p.invalidate_layout_inputs();
     p.char_count = after + 1;
     Ok(true)
@@ -861,7 +878,7 @@ mod tests {
         };
         let mut p = Paragraph::new_empty();
         p.insert_text_at(0, "가나다라마바");
-        p.tracking = history(vec![mark(0, begin), mark(3, end(7)), mark(6, end(8))]);
+        p.set_tracked_items(vec![mark(0, begin), mark(3, end(7)), mark(6, end(8))], None);
         let mut paragraphs = vec![p];
         let decision = Decision {
             id: 1,

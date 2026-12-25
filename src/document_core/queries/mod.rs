@@ -16,6 +16,7 @@ pub mod explore;
 mod flow_equation_hit;
 /// [#9748] ←/→ 가 글자처럼 취급한 표를 지나는 자리의 캐럿 이동 조회.
 mod table_arrow_step;
+pub mod text_anchor;
 mod text_run_source;
 mod transformed_text;
 mod vertical_body_caret;

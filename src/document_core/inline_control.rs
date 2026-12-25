@@ -740,6 +740,13 @@ impl DocumentCore {
             &self.styles,
             self.dpi,
         );
+        self.recalculate_cell_paragraph_vpos_by_path(
+            address.section,
+            address.root,
+            &address.path,
+            child,
+            Some(child),
+        );
     }
 
     /// 복제본에서 모든 주소·슬롯 변경을 검증한 뒤 원본 개체를 옮긴다.
@@ -862,6 +869,42 @@ impl DocumentCore {
         for owner in owners {
             self.touch_master_root(owner.section, owner.root, &owner.path)?;
         }
+        // 원래 저장된 줄 끝을 기준으로 실제 쪽 나눔과 개체 이동에 따른
+        // 높이 차이를 구분한다. 한 구역의 두 편집 지점 중 앞쪽부터 갱신한다.
+        // 바탕쪽 문단은 본문 흐름에 없으므로 세지 않는다.
+        let mut flow_starts = Vec::with_capacity(sections.len());
+        for (section, _) in &sections {
+            let root = owners
+                .into_iter()
+                .filter(|address| {
+                    address.section == *section && address.root != super::MASTER_PAGE_ROOT_PARA
+                })
+                .map(|address| address.root)
+                .min();
+            let end = root.and_then(|root| {
+                crate::renderer::composer::paragraph_flow_end(
+                    &self.document.sections[*section].paragraphs[root],
+                )
+            });
+            flow_starts.push((*section, root, end));
+        }
+        // #10426. 대상 칸의 내용 높이 변화가 바깥 표와 그 뒤 문단에도
+        // 반영돼야 한다. 본문 이동과 개체를 공유하는 표는 한 번만 측정한다.
+        let receiving_cell = !destination_address.path.is_empty()
+            && (source_address.section != destination_address.section
+                || source_address.root != destination_address.root
+                || source_address.path.first().map(|s| s.0)
+                    != destination_address.path.first().map(|s| s.0));
+        let heights = receiving_cell.then(|| {
+            let measurer = self.table_content_measurer();
+            let before = self.path_heights_before(
+                destination_address.section,
+                destination_address.root,
+                &destination_address.path,
+                &measurer,
+            );
+            (measurer, before)
+        });
         // 복제본과 같은 입력을 다시 적용해 살아 있는 Box 식별자와 조판 캐시를 보존한다.
         let source_para = paragraph_mut(
             &mut self.document.sections[source_address.section],
@@ -881,7 +924,28 @@ impl DocumentCore {
             self.document.sections[address.section].raw_stream = None;
             self.reflow_inline_control_owner(address);
         }
-        for (section_index, _) in sections {
+        if let Some((measurer, before)) = &heights {
+            self.settle_path_heights(
+                destination_address.section,
+                destination_address.root,
+                &destination_address.path,
+                measurer,
+                before,
+            );
+        }
+        let hwp3 = self.document.layout_profile().hwp3_layout();
+        for (section_index, root, old_end) in flow_starts {
+            if let Some(root) = root {
+                crate::renderer::composer::recalculate_section_vpos(
+                    &mut self.document.sections[section_index].paragraphs,
+                    root,
+                    None,
+                    old_end,
+                    &self.styles,
+                    self.dpi,
+                    hwp3,
+                );
+            }
             self.recompose_section(section_index);
         }
         self.active_field = None;

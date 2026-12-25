@@ -195,7 +195,14 @@ impl DocumentCore {
                 item: TrackedItem::Break(Box::new(next)),
             }
         });
+        let removed = head.as_ref().and_then(|head| match &head.item {
+            TrackedItem::Break(next) => Some((next.para_shape_id, next.style_id)),
+            _ => None,
+        });
         items.splice(index..index, pair.into_iter().chain(head));
+        if let Some(format) = removed {
+            p.join_stored_format(index + 2, format);
+        }
         info.raw_stream_dirty = true;
         self.finish_recorded_text(section, parent, path, p)
     }

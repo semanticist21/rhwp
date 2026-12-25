@@ -538,8 +538,8 @@ pub(super) fn unwrapped_table_cell_ctx(
 /// 둘 다 HWPUNIT 정수 비교다).
 pub(super) fn tables_with_ladder_reserved_nested_overflow(
     table: &crate::model::table::Table,
-) -> std::collections::HashSet<(u32, usize, usize)> {
-    let mut reserved = std::collections::HashSet::new();
+) -> std::collections::HashMap<(u32, usize, usize), bool> {
+    let mut reserved = std::collections::HashMap::new();
     for (index, cell) in table.cells.iter().enumerate() {
         // 폭 변경 전 호스트 사다리는 새 부모 셀의 과폭 paint를 인증하지 않는다.
         // 자식의 원본 폭은 보존하되 clip은 현재 물리 셀 경계를 소유한다.
@@ -562,10 +562,13 @@ pub(super) fn tables_with_ladder_reserved_nested_overflow(
                 let stored_width = super::control_line_seg_index(para, control_index)
                     .and_then(|line| para.line_segs.get(line))
                     .map_or(0, |segment| segment.segment_width);
-                if nested.common.width > 0
-                    && i64::from(stored_width) >= i64::from(nested.common.width)
-                {
-                    reserved.insert((index, para_index, control_index));
+                // 저장 줄이 있으면 그 줄이 폭을 품었는지(`true`)와 못 품었는지(`false`)를
+                // 함께 남긴다. 못 품은 표는 부모 셀보다 좁아도 셀 밖으로 나간 몫을 자른다.
+                if nested.common.width > 0 && stored_width > 0 {
+                    reserved.insert(
+                        (index, para_index, control_index),
+                        i64::from(stored_width) >= i64::from(nested.common.width),
+                    );
                 }
             }
         }
@@ -575,7 +578,7 @@ pub(super) fn tables_with_ladder_reserved_nested_overflow(
 
 fn extend_clipped_cell_horizontal_clip_to_nested_table_borders(
     cell_node: &mut RenderNode,
-    ladder_reserved_tables: &std::collections::HashSet<(u32, usize, usize)>,
+    ladder_reserved_tables: &std::collections::HashMap<(u32, usize, usize), bool>,
     // [#6861] 넓힌 clip 의 상한 — 본문 우단. 사다리가 자리를 잡아 줬어도 **용지 밖까지**
     // 내보내지는 않는다(1480000-201200206: 상한 없이 켜면 용지 밖 2 → 9).
     ladder_reserved_clip_right_limit: f64,
@@ -610,18 +613,27 @@ fn extend_clipped_cell_horizontal_clip_to_nested_table_borders(
         // [#5587] 부모 셀보다 넓게 저장된 중첩표는 clip 확장 대상이 아니다.
         // [#6861] 단, **저장 사다리가 그 폭만큼 자리를 잡아 준** 경우는 예외다 —
         // 한글도 그때는 부모 경계를 넘겨 그린다(위 헬퍼의 판별).
-        let ladder_reserved = cell_meta
+        let ladder_state = cell_meta
             .model_cell_index
             .zip(table_meta.para_index)
             .zip(table_meta.control_index)
-            .is_some_and(|((cell, para), control)| {
-                ladder_reserved_tables.contains(&(cell, para, control))
+            .and_then(|((cell, para), control)| {
+                ladder_reserved_tables.get(&(cell, para, control)).copied()
             });
+        let ladder_reserved = ladder_state == Some(true);
+        // 저장 줄이 표 폭을 품지 못했는데(자리를 안 잡아 줌) 표가 부모 셀 밖으로 나가면,
+        // 부모보다 좁은 표여도 한/글은 부모 경계에서 자른다(한/글 2020: 광주광역시 정비
+        // 조례 별지 제3호 서식 — 줄 폭 46820HU 의 호스트 줄에 47617HU 표가 들여쓰기
+        // 500HU 뒤에서 시작해 부모 셀 오른쪽 괘선을 약 4px 넘지만, 정본은 그 괘선에서 끊는다).
+        let unreserved_overflow = ladder_state == Some(false)
+            && (table_left < host_clip_left - NESTED_FRAGMENT_EDGE_EPSILON_PX
+                || table_right > host_clip_right + NESTED_FRAGMENT_EDGE_EPSILON_PX);
         // 사다리가 잡아 준 자리라도 본문 우단을 넘어서까지 열어 주지는 않는다.
         let ladder_reserved = ladder_reserved
             && table_node.bbox.x + table_node.bbox.width
                 <= ladder_reserved_clip_right_limit + NESTED_OVER_WIDE_EPSILON_PX;
-        let over_wide = table_node.bbox.width > host_clip_width + NESTED_OVER_WIDE_EPSILON_PX
+        let over_wide = (table_node.bbox.width > host_clip_width + NESTED_OVER_WIDE_EPSILON_PX
+            || unreserved_overflow)
             && !ladder_reserved;
         let mut found_outer_vertical_border = false;
 
@@ -1692,12 +1704,12 @@ pub(super) fn extend_completed_nested_table_border_clips(
     repair_unclipped_hwpx_top_residue: bool,
     // [#6861] 저장 사다리가 과폭 중첩 표의 자리를 잡아 준 소유 경로들과, 그때 열어 줄
     // 오른쪽 상한(용지 우단).
-    ladder_reserved_tables: &std::collections::HashSet<(u32, usize, usize)>,
+    ladder_reserved_tables: &std::collections::HashMap<(u32, usize, usize), bool>,
     ladder_reserved_clip_right_limit: f64,
 ) {
     // 셀 번호는 각 표 안에서 다시 시작한다. 하위 표는 자신의 layout에서
     // 계산한 예약만 사용하며, 상위 표의 같은 번호를 물려받지 않는다.
-    let no_inherited_reservations = std::collections::HashSet::new();
+    let no_inherited_reservations = std::collections::HashMap::new();
     for child in &mut node.children {
         extend_completed_nested_table_border_clips(
             tree,
@@ -3166,9 +3178,8 @@ impl LayoutEngine {
             .render_normalization
             .borrow()
             .row_frame_reflowed(table, row)
-            && table.cells.iter().any(|cell| {
-                usize::from(cell.row) == row
-                    && self.original_stored_text_frame_cell(cell, table, styles)
+            && self.cells_starting_on_row(table, row).any(|cell| {
+                self.original_stored_text_frame_cell(cell, table, styles)
                     && stored_plain_text_cell_has_frame_reset(cell, styles, self.dpi)
             })
     }
@@ -4484,7 +4495,7 @@ impl LayoutEngine {
             .is_none()
             .then(|| self.measured_reflow_block_table(table, styles))
             .flatten();
-        let measured_table = measured_table.or(reflow_measured.as_ref());
+        let measured_table = measured_table.or(reflow_measured.as_deref());
         if table.cells.is_empty() {
             if depth == 0 {
                 return y_start;
@@ -6453,7 +6464,7 @@ impl LayoutEngine {
         if measured_table.is_none() {
             if let Some(frames) = self
                 .measured_reflow_block_table(table, styles)
-                .and_then(|measured| measured.row_frame_heights)
+                .and_then(|measured| measured.row_frame_heights.clone())
             {
                 return frames;
             }
@@ -6764,6 +6775,12 @@ impl LayoutEngine {
             }
         }
 
+        Self::seed_reflowed_span_row_floors(
+            table,
+            &mut row_heights,
+            &mut content_row_floor,
+            self.dpi,
+        );
         let initial_span_rows = row_heights.clone();
         let mut span_content_requirements = Vec::new();
         // 2단계: 병합 셀에서 미지 행 높이를 반복적으로 해결
@@ -7205,7 +7222,13 @@ impl LayoutEngine {
             Some(cell_inner_width_px),
         );
         let object_based = self
-            .calc_nested_controls_bottom_height(parent, &composed_paras, paragraphs, styles)
+            .calc_nested_controls_bottom_height(
+                parent,
+                &composed_paras,
+                paragraphs,
+                styles,
+                Some(cell_inner_width_px),
+            )
             .max(self.calc_non_inline_controls_flow_height(paragraphs))
             .max(self.calc_cell_wrap_objects_bottom_height(paragraphs, styles))
             .max(self.calc_cell_flow_objects_bottom_height(
@@ -7437,26 +7460,25 @@ impl LayoutEngine {
             0.0
         };
         if lines.is_empty() {
-            // [#10114] 줄이 없는 문단의 글자처럼 취급 그림·도형은 칸 그림 배치와 같은
-            // 합성 줄 구성(`for_each_tac_object_stack_slot`)으로 센다. 같은 줄의 그림은
-            // 한 줄 높이, 가용 폭을 넘친 그림은 다음 줄이며 줄 사이 간격은 없다.
-            // 400HU 자리 줄로 세거나 그림마다 더하면 세로 정렬이 그 차이만큼 어긋난다.
-            let avail = available_width_px.map(|width| {
-                let margin_l = para_style.map_or(0.0, |s| s.margin_left);
-                let margin_r = para_style.map_or(0.0, |s| s.margin_right);
-                (width - margin_l - margin_r).max(0.0)
-            });
-            let tac_picture_h: f64 = crate::renderer::tac_object_stack_line_metrics(
-                para, self.dpi, avail, styles, para_style,
-            )
-            .map_or(0.0, |rows| rows.iter().map(|(h, _)| h).sum());
+            // [#10114/#10774] 줄이 없는 문단의 글자처럼 취급 그림·도형은 칸 측정
+            // (`height_measurer`)·문단 배치(`paragraph_layout`)·칸 그림 배치와 같은
+            // 합성 줄 구성과 줄간격(`leading`) 규칙을 공유한다.
             // [#2169] NO_LS 순수 빈 문단 = em 줄박스 (한글 공식).
             let h = if crate::renderer::para_has_no_stored_line_segs(para)
                 && para.controls.is_empty()
             {
                 self.reflow_empty_cell_line_metrics(para, styles, para_style, is_last_para)
                     .0
-            } else if tac_picture_h > 0.0 {
+            } else if let Some(tac_picture_h) =
+                crate::renderer::tac_object_stack_cell_para_height_px(
+                    para,
+                    self.dpi,
+                    available_width_px,
+                    styles,
+                    para_style,
+                    is_last_para,
+                )
+            {
                 tac_picture_h
             } else {
                 hwpunit_to_px(400, self.dpi)
@@ -7619,20 +7641,12 @@ impl LayoutEngine {
         {
             return Some(0.0);
         }
-        let [para] = cell.paragraphs.as_slice() else {
-            return None;
-        };
-        let [line] = para.line_segs.as_slice() else {
-            return None;
-        };
-        let style = styles.para_styles.get(para.para_shape_id as usize)?;
-        if !profile.hwpx_stored_layout()
-            || line.vertical_pos <= 0
-            || crate::renderer::px_to_hwpunit(style.spacing_before, self.dpi) != line.vertical_pos
-        {
+        if !profile.hwpx_stored_layout() && !profile.hwp5_stored_pagination_layout() {
             return None;
         }
-        let height = crate::renderer::float_placement::stored_picture_only_cell_height_hu(cell)?;
+        let height = crate::renderer::float_placement::stored_picture_with_lead_height_hu(
+            cell, styles, self.dpi,
+        )?;
         let slack = (inner_height - hwpunit_to_px(height, self.dpi)).max(0.0);
         Some(match alignment {
             VerticalAlign::Top => 0.0,
@@ -9162,11 +9176,7 @@ impl LayoutEngine {
             let unstored_tac_rows: Vec<crate::renderer::TacObjectStackSlot> =
                 if crate::renderer::para_has_no_stored_line_segs(para)
                     && composed.lines.iter().all(|line| line.runs.is_empty())
-                    && para.controls.iter().all(|c| match c {
-                        Control::Picture(p) => p.common.treat_as_char,
-                        Control::Shape(s) => s.common().treat_as_char,
-                        _ => false,
-                    })
+                    && crate::renderer::para_allows_unstored_tac_object_stack(para)
                 {
                     let style = styles.para_styles.get(para.para_shape_id as usize);
                     let avail = (inner_area.width
@@ -9184,8 +9194,9 @@ impl LayoutEngine {
                 } else {
                     Vec::new()
                 };
-            // 합성 줄별 시작 y(문단 원점 기준): 앞 줄들의 높이. 칸 안 그림 줄 사이에는
-            // 한/글도 간격을 두지 않는다(한/글 2020 Print: 두 줄 막대가 빈틈없이 이어진다).
+            // [#10114/#10774] 합성 줄별 시작 y(문단 원점 기준): 앞 줄들의 `높이 + leading`.
+            // 줄간격 100%(`leading = 0`)인 `#10114`에서는 빈틈없이 이어지고, 줄간격 > 100%인
+            // `#10774`에서는 한/글 출력과 같이 줄바꿈된 그림 줄 사이에도 문단 `leading`을 둔다.
             let unstored_tac_row_tops: Vec<f64> = if unstored_tac_rows.is_empty() {
                 Vec::new()
             } else {
@@ -9194,22 +9205,13 @@ impl LayoutEngine {
                     - style.map_or(0.0, |s| s.margin_left)
                     - style.map_or(0.0, |s| s.margin_right))
                 .max(0.0);
-                crate::renderer::tac_object_stack_line_metrics(
+                crate::renderer::tac_object_stack_row_tops(
                     para,
                     self.dpi,
                     Some(avail),
                     styles,
                     style,
                 )
-                .map_or_else(Vec::new, |rows| {
-                    rows.iter()
-                        .scan(0.0, |top, (h, _)| {
-                            let start = *top;
-                            *top += h;
-                            Some(start)
-                        })
-                        .collect()
-                })
             };
             // 줄별 TAC 컨트롤 너비 합산: 각 TAC가 속한 줄을 판별하여 줄별 최대 너비 계산
             let tac_line_widths: Vec<f64> = if let Some(last) = unstored_tac_rows.last() {
@@ -9962,6 +9964,7 @@ impl LayoutEngine {
                                     })
                                     .unwrap_or(0.0)
                                 };
+                                let mut has_registered_left = false;
                                 if !wrapped_by_width {
                                     if let Some(left) = tree.take_cell_picture_left(
                                         cell_node,
@@ -9970,9 +9973,23 @@ impl LayoutEngine {
                                         ctrl_idx,
                                     ) {
                                         inline_x = left;
+                                        has_registered_left = true;
                                     }
                                 }
-                                let picture_y = tac_img_y + baseline_offset;
+                                let unstored_slot = unstored_tac_rows
+                                    .iter()
+                                    .find(|slot| slot.control == ctrl_idx)
+                                    .copied();
+                                let (margin_l, margin_r, margin_t, margin_b) =
+                                    if unstored_slot.is_some() && !has_registered_left {
+                                        super::paragraph_layout::tac_object_outer_margins_px(
+                                            &pic.common,
+                                            self.dpi,
+                                        )
+                                    } else {
+                                        (0.0, 0.0, 0.0, 0.0)
+                                    };
+                                let picture_y = tac_img_y + baseline_offset + margin_t;
                                 if std::env::var("RHWP_6313_DBG").is_ok() && tac_img_y > 700.0 {
                                     let segs: Vec<(i32, i32)> = para
                                         .line_segs
@@ -9984,7 +10001,7 @@ impl LayoutEngine {
                                     );
                                 }
                                 let pic_area = LayoutRect {
-                                    x: inline_x,
+                                    x: inline_x + margin_l,
                                     y: picture_y,
                                     width: clamped_w,
                                     height: clamped_h,
@@ -10010,17 +10027,19 @@ impl LayoutEngine {
                                     tac_flow_bottom = Some(
                                         tac_flow_bottom
                                             .unwrap_or(f64::MIN)
-                                            .max(picture_y + clamped_h),
+                                            .max(picture_y + clamped_h + margin_b),
                                     );
                                 }
                                 // 옆 캡션은 그 폭과 간격만큼 다음 그림을 민다.
-                                inline_x += clamped_w
+                                inline_x += margin_l
+                                    + clamped_w
                                     + hwpunit_to_px(
                                         crate::renderer::composer::inline_side_caption_hu(pic)
                                             .iter()
                                             .sum(),
                                         self.dpi,
-                                    );
+                                    )
+                                    + margin_r;
                                 continue;
                             }
                             inline_x += pic_w;
@@ -10893,7 +10912,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // [Task #500] Picture 분기와 정합: target_line 산출 + 줄 변경 시
                             // inline_x/tac_img_y 리셋. multi-line paragraph 에서 사각형이
                             // ls[1]+ 에 있을 때 paragraph 첫 줄 좌표가 잘못 사용되던 결함 정정.
-                            let target_line = if all_runs_empty && para.line_segs.len() > 1 {
+                            let mut target_line = if all_runs_empty && para.line_segs.len() > 1 {
                                 let li = tac_seq_index.min(para.line_segs.len() - 1);
                                 tac_seq_index += 1;
                                 li
@@ -10914,6 +10933,12 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     })
                                     .unwrap_or(0)
                             };
+                            if let Some(slot) = unstored_tac_rows
+                                .iter()
+                                .find(|slot| slot.control == ctrl_idx)
+                            {
+                                target_line = slot.row;
+                            }
                             if target_line > current_tac_line {
                                 current_tac_line = target_line;
                                 let line_w =
@@ -10948,6 +10973,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                                         para.line_segs.first().map(|f| f.vertical_pos).unwrap_or(0);
                                     tac_img_y = para_y_before_compose
                                         + hwpunit_to_px(seg.vertical_pos - first_vpos, self.dpi);
+                                } else if let Some(top) = unstored_tac_row_tops.get(target_line) {
+                                    tac_img_y = para_y_before_compose + top;
                                 }
                             }
                             if !will_render_inline {
@@ -11388,6 +11415,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                             sequential_control_origin.unwrap_or(para_y_before_compose);
                         let overlay_frame =
                             crate::renderer::float_placement::nested_overlay_outer_frame(
+                                para,
+                                ctrl_idx,
                                 nested_table,
                                 overlay_paragraph_origin,
                                 self.calc_nested_table_height(nested_table, styles),
@@ -13088,6 +13117,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     &composed_paras,
                     &source_cell.paragraphs,
                     styles,
+                    Some(inner_width),
                 );
                 let wrap_object_bottom = self
                     .calc_cell_wrap_objects_bottom_height(&cell.paragraphs, styles)
@@ -13319,6 +13349,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     &composed_paras,
                     &cell.paragraphs,
                     styles,
+                    Some(inner_width),
                 )
                 .max(self.calc_cell_wrap_objects_bottom_height(&cell.paragraphs, styles))
                 .max(self.calc_non_inline_controls_flow_height(&cell.paragraphs));
@@ -14223,6 +14254,7 @@ content_cell_y + pad_top + match cell.vertical_align {
         composed_paras: &[ComposedParagraph],
         paragraphs: &[Paragraph],
         styles: &ResolvedStyleSet,
+        available_width_px: Option<f64>,
     ) -> f64 {
         if let Some(layout) = self.sequential_nested_cell_layout(composed_paras, paragraphs, styles)
         {
@@ -14281,7 +14313,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         count,
                         styles.para_styles.get(para.para_shape_id as usize),
                         styles,
-                        None,
+                        available_width_px,
                     );
                     start
                 })
@@ -14740,7 +14772,30 @@ content_cell_y + pad_top + match cell.vertical_align {
                     })
                     .sum();
                 let para_h = if line_count == 0 {
-                    let h = if nested_h > 0.0 {
+                    let cell_inner_w = (cell.width > 0 && cell.width < 0x8000_0000).then(|| {
+                        let cell_w = hwpunit_to_px(cell.width as i32, self.dpi);
+                        let pad_l = hwpunit_to_px(cell.padding.left as i32, self.dpi);
+                        let pad_r = hwpunit_to_px(cell.padding.right as i32, self.dpi);
+                        crate::renderer::composer::cell_inner_text_width(
+                            cell_w, pad_l, pad_r, self.dpi,
+                        )
+                    });
+                    let h = if !has_table_in_para {
+                        if let Some(tac_h) = crate::renderer::tac_object_stack_cell_para_height_px(
+                            para,
+                            self.dpi,
+                            cell_inner_w,
+                            styles,
+                            para_style,
+                            is_last_para,
+                        ) {
+                            tac_h
+                        } else if nested_h > 0.0 {
+                            nested_h
+                        } else {
+                            hwpunit_to_px(400, self.dpi)
+                        }
+                    } else if nested_h > 0.0 {
                         nested_h
                     } else {
                         hwpunit_to_px(400, self.dpi)
@@ -16031,23 +16086,54 @@ content_cell_y + pad_top + match cell.vertical_align {
                 // 누락이 이 투영 경로들에도 있었다. 한쪽만 고치면 회계와 컷이 어긋나
                 // 글자를 잃는다(실측 −324자). 줄이 있으면 TAC 그림은 이미 그 줄
                 // 높이에 들어 있어 이중 계상이 된다.
-                let nested_h: f64 = para
-                    .controls
-                    .iter()
-                    .enumerate()
-                    .map(|(index, ctrl)| match ctrl {
-                        Control::Table(_) if comp.frame_owns_inline_table(index) => 0.0,
-                        Control::Table(t) => self.calc_nested_table_height(t, styles),
-                        Control::Picture(pic)
-                            if pic.common.treat_as_char && comp.lines.is_empty() =>
-                        {
-                            hwpunit_to_px(pic.common.height.min(i32::MAX as u32) as i32, self.dpi)
-                                + hwpunit_to_px(pic.common.margin.top as i32, self.dpi)
-                                + hwpunit_to_px(pic.common.margin.bottom as i32, self.dpi)
-                        }
-                        _ => 0.0,
+                let para_style = styles.para_styles.get(para.para_shape_id as usize);
+                let is_cell_last_para = pi + 1 == cell.paragraphs.len();
+                let has_table_in_para =
+                    para.controls.iter().any(|c| matches!(c, Control::Table(_)));
+                let nested_h: f64 = if comp.lines.is_empty() && !has_table_in_para {
+                    crate::renderer::tac_object_stack_cell_para_height_px(
+                        para,
+                        self.dpi,
+                        Some(inner_width),
+                        styles,
+                        para_style,
+                        is_cell_last_para,
+                    )
+                    .unwrap_or_else(|| {
+                        para.controls
+                            .iter()
+                            .map(|ctrl| match ctrl {
+                                Control::Picture(pic) if pic.common.treat_as_char => {
+                                    hwpunit_to_px(
+                                        pic.common.height.min(i32::MAX as u32) as i32,
+                                        self.dpi,
+                                    ) + hwpunit_to_px(pic.common.margin.top as i32, self.dpi)
+                                        + hwpunit_to_px(pic.common.margin.bottom as i32, self.dpi)
+                                }
+                                _ => 0.0,
+                            })
+                            .sum()
                     })
-                    .sum();
+                } else {
+                    para.controls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, ctrl)| match ctrl {
+                            Control::Table(_) if comp.frame_owns_inline_table(index) => 0.0,
+                            Control::Table(t) => self.calc_nested_table_height(t, styles),
+                            Control::Picture(pic)
+                                if pic.common.treat_as_char && comp.lines.is_empty() =>
+                            {
+                                hwpunit_to_px(
+                                    pic.common.height.min(i32::MAX as u32) as i32,
+                                    self.dpi,
+                                ) + hwpunit_to_px(pic.common.margin.top as i32, self.dpi)
+                                    + hwpunit_to_px(pic.common.margin.bottom as i32, self.dpi)
+                            }
+                            _ => 0.0,
+                        })
+                        .sum()
+                };
                 let empty_line_box = if comp.lines.is_empty()
                     && nested_h <= 0.0
                     && para.line_segs.is_empty()
@@ -16072,7 +16158,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                     continue;
                 }
 
-                let para_style = styles.para_styles.get(para.para_shape_id as usize);
                 if pi == 0 && pad_top > 0.5 {
                     cell_units.push((pad_top, false, 0.0, false, None));
                 }
@@ -16113,7 +16198,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                     // [#2279 axis A] 문단 말미 줄간격은 셀의 마지막 문단에서만 탈락 —
                     // mt(calc_para_lines_height / #2211 include_trailing_ls)와 정합.
                     // 종전 per-문단 탈락은 25문단 셀에서 -83px 과소(86712 r27).
-                    let is_cell_last_para = pi + 1 == cell.paragraphs.len();
                     let line_spacing = if li + 1 == comp.lines.len() && is_cell_last_para {
                         0.0
                     } else {
@@ -16429,8 +16513,10 @@ content_cell_y + pad_top + match cell.vertical_align {
             cell.row_span > 1
                 && eu > su
                 && eu < len
-                && crate::renderer::float_placement::stored_picture_cell_content_end_hu(cell)
-                    .is_some()
+                && crate::renderer::float_placement::stored_picture_cell_content_end_hu(
+                    cell, styles, self.dpi,
+                )
+                .is_some()
         })
     }
 
@@ -16522,7 +16608,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     || (cell.row_span > 1
                         && eu > su
                         && crate::renderer::float_placement::stored_picture_cell_content_end_hu(
-                            cell,
+                            cell, styles, self.dpi,
                         )
                         .is_some()
                         && picture_band_height.is_some_and(|band| {
@@ -16799,7 +16885,8 @@ content_cell_y + pad_top + match cell.vertical_align {
         {
             return None;
         }
-        let source = crate::renderer::float_placement::stored_picture_cell_flow(cell)?;
+        let source =
+            crate::renderer::float_placement::stored_picture_cell_flow(cell, styles, self.dpi)?;
         let units = self.cell_units(cell, table, styles);
         let (start, end) = cut.unwrap_or((0, units.len()));
         let (start, end) = (start.min(units.len()), end.min(units.len()));
@@ -19575,10 +19662,18 @@ content_cell_y + pad_top + match cell.vertical_align {
                     _ => false,
                 });
             let line_count = comp.lines.len();
+            let is_row_fragment = |li| {
+                line_count == p.line_segs.len()
+                    && crate::renderer::height_measurer::stored_seg_is_row_fragment(p, li)
+            };
+            // 그림 양쪽으로 나뉜 줄은 마지막 조각에서만 세로로 전진한다.
+            // 개체와 겹치는 높이도 아래의 행 분할 단위와 같은 조각에서 한 번만 뺀다.
+            let advances_line = |li| !p.layout_float_band || !is_row_fragment(li + 1);
             let line_core_height: f64 = comp
                 .lines
                 .iter()
                 .enumerate()
+                .filter(|(li, _)| advances_line(*li))
                 .map(|(li, line)| corrected_h(line, li))
                 .sum();
             let overlapping_host_height = if picture_host_advance.is_some() {
@@ -19587,6 +19682,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         .lines
                         .iter()
                         .enumerate()
+                        .filter(|(li, _)| advances_line(*li))
                         .map(|(li, line)| {
                             let include_spacing = !is_last_para
                                 || li + 1 < line_count
@@ -19972,7 +20068,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     .collect()
                             };
                             row_cells.sort_by_key(|child| (child.row, child.col));
-                            let prior_span = Self::row_has_prior_rowspan_cover(nt, ri);
+                            let prior_span = self.row_has_prior_rowspan_cover(nt, ri);
                             let starts_span = nt
                                 .cells
                                 .iter()
@@ -21110,19 +21206,24 @@ content_cell_y + pad_top + match cell.vertical_align {
                     // 문단에 표가 하나뿐이고 그 표가 글 앞·뒤 개체일 때의 그리기 상자.
                     let overlay_frame = match source_controls
                         .iter()
-                        .filter_map(|control| match control {
-                            Control::Table(child) => Some(child.as_ref()),
+                        .enumerate()
+                        .filter_map(|(control_index, control)| match control {
+                            Control::Table(child) => Some((control_index, child.as_ref())),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
                         .as_slice()
                     {
-                        [child] => crate::renderer::float_placement::nested_overlay_outer_frame(
-                            child,
-                            0.0,
-                            self.calc_nested_table_height(child, styles),
-                            self.dpi,
-                        ),
+                        [(control_index, child)] => {
+                            crate::renderer::float_placement::nested_overlay_outer_frame(
+                                p,
+                                *control_index,
+                                child,
+                                0.0,
+                                self.calc_nested_table_height(child, styles),
+                                self.dpi,
+                            )
+                        }
                         _ => None,
                     };
                     let target_h = if stored_before_visible_host.is_some()
@@ -21514,7 +21615,38 @@ content_cell_y + pad_top + match cell.vertical_align {
                 } else if collapse_empty_rowbreak_spacer {
                     0.0
                 } else if line_count == 0 {
-                    let h = if nested_h > 0.0 {
+                    let h = if !has_table_in_para {
+                        if let Some(tac_h) = crate::renderer::tac_object_stack_cell_para_height_px(
+                            p,
+                            self.dpi,
+                            Some(inner_width),
+                            styles,
+                            para_style,
+                            is_last_para,
+                        ) {
+                            tac_h
+                        } else if nested_h > 0.0 {
+                            nested_h
+                                + if is_last_para {
+                                    0.0
+                                } else {
+                                    crate::renderer::height_measurer::no_ls_tac_object_host_trailing_spacing_px(
+                                        p, styles, self.dpi,
+                                    )
+                                    .unwrap_or(0.0)
+                                }
+                        } else if crate::renderer::para_has_no_stored_line_segs(p)
+                            && source_controls.iter().all(|ctrl| {
+                                matches!(ctrl, Control::Table(t)
+                                    if self.nested_table_takes_no_flow(cell, pi, t))
+                            })
+                        {
+                            self.reflow_empty_cell_line_metrics(p, styles, para_style, is_last_para)
+                                .0
+                        } else {
+                            hwpunit_to_px(400, self.dpi)
+                        }
+                    } else if nested_h > 0.0 {
                         // 원자 표·그림도 호스트 글줄의 뒤 간격을 소유한다. 행별 투영과
                         // 측정·부분 배치에서 쓰는 같은 간격을 한 번 계상한다.
                         // 조각 끝의 이송 간격 제외는 nested_atom_invisible_tail이
@@ -21740,10 +21872,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                 unit_cum += para_h;
             } else {
                 // 저장 좌우 조각은 한 물리 줄이므로 조각 사이에서는 셀을 분할하지 않는다.
-                let is_row_fragment = |li| {
-                    line_count == p.line_segs.len()
-                        && crate::renderer::height_measurer::stored_seg_is_row_fragment(p, li)
-                };
                 for li in 0..line_count {
                     if is_row_fragment(li) {
                         continue;
@@ -21996,7 +22124,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                 .borrow()
                 .cell_frame_reflowed(table, cell)
         {
-            if let Some(flow) = crate::renderer::float_placement::stored_picture_cell_flow(cell) {
+            if let Some(flow) =
+                crate::renderer::float_placement::stored_picture_cell_flow(cell, styles, self.dpi)
+            {
                 // 다음 저장 앵커까지의 전진량은 이미 그림과 빈 줄을 함께 담는다.
                 // 내용·그림 소유 유닛은 유지하고 같은 공간을 다시 더한 몫만 회수한다.
                 for (pi, para) in cell.paragraphs.iter().enumerate() {
@@ -22317,6 +22447,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                         }
                         let Some(frame) =
                             crate::renderer::float_placement::nested_overlay_outer_frame(
+                                para,
+                                control_index,
                                 child,
                                 origin,
                                 self.calc_nested_table_height(child, styles),
@@ -22514,7 +22646,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             if seen.get(unit.para_idx).is_some_and(|seen| !seen) {
                 seen[unit.para_idx] = true;
                 if let Some(para) = cell.paragraphs.get(unit.para_idx) {
-                    for control in &para.controls {
+                    for (control_index, control) in para.controls.iter().enumerate() {
                         let Control::Table(child) = control else {
                             continue;
                         };
@@ -22523,6 +22655,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                         }
                         if let Some(frame) =
                             crate::renderer::float_placement::nested_overlay_outer_frame(
+                                para,
+                                control_index,
                                 child,
                                 origin,
                                 self.calc_nested_table_height(child, styles),
@@ -26409,6 +26543,41 @@ content_cell_y + pad_top + match cell.vertical_align {
         Some(hwpunit_to_px(table.common.height as i32, self.dpi))
     }
 
+    /// A captioned saved single-cell frame can finish with an empty stored
+    /// line. The line remains part of the centered content even though it has
+    /// no glyphs. Use its actual saved bottom, excluding inter-page advance.
+    pub(super) fn saved_captioned_opening_alignment_height(
+        &self,
+        table: &crate::model::table::Table,
+        row: usize,
+        start_cut: &[usize],
+        end_cut: &[usize],
+        styles: &ResolvedStyleSet,
+    ) -> Option<f64> {
+        if table.caption.as_ref()?.direction != crate::model::shape::CaptionDirection::Top {
+            return None;
+        }
+        let physical =
+            self.saved_single_cell_opening_frame_height(table, row, start_cut, end_cut, styles)?;
+        let cell = table.cells.first()?;
+        let units = self.cell_units(cell, table, styles);
+        let closing = units.get(end_cut.first()?.checked_sub(1)?)?;
+        let para = cell.paragraphs.get(closing.para_idx)?;
+        let [line] = para.line_segs.as_slice() else {
+            return None;
+        };
+        if !para.text.is_empty() || !para.controls.is_empty() || !closing.empty_spacer {
+            return None;
+        }
+        let origin = cell.paragraphs.first()?.line_segs.first()?.vertical_pos;
+        if origin != 0 {
+            return None;
+        }
+        let content = hwpunit_to_px(line.vertical_pos.checked_add(line.line_height)?, self.dpi);
+        let (_, _, top, bottom) = self.resolve_cell_padding(cell, table);
+        (content + top + bottom <= physical).then_some(content)
+    }
+
     /// 단일 셀 각주 큐를 예약하기 전에 정확한 원본 컷을 찾는다.
     /// 이후 스캐너와 실제 배치도 같은 유효성 검사를 소비한다.
     pub(crate) fn saved_single_cell_opening_frame_cut(
@@ -27240,18 +27409,14 @@ content_cell_y + pad_top + match cell.vertical_align {
         // already recorded by HWPX cell measurement, including equal origins.
         let use_measured_page_reset =
             mode == StoredPlainRestartCut::PageCapacity && self.profile.get().hwpx_stored_layout();
-        let mut cells: Vec<_> = table
-            .cells
-            .iter()
-            // RowCut indices enumerate ordinary cells. Spanning owners have
-            // their own continuation cuts and cannot invalidate this stream.
-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
-            .collect();
-        cells.sort_by_key(|cell| cell.col);
+        // RowCut indices enumerate ordinary cells in stable column order.
+        // Spanning owners retain their own continuation cuts.
+        let cells = self.indexed_row_cut_cell_order(table, row);
         let mut cut = Vec::new();
         let mut resumed = false;
         let mut confirmed_source_boundary = !source_owned;
-        for cell in cells {
+        for index in cells {
+            let cell = &table.cells[index];
             if cell.row_span != 1
                 || cell.paragraphs.iter().any(|para| {
                     !crate::renderer::cell_paragraph_has_only_text_metadata(para)
@@ -27949,7 +28114,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             && !native_hwp5_single_cell_topbottom_cross_para_reset;
         let allow_midpage_reset_absorb =
             self.profile.get().hwpx_stored_layout() || row_has_top_and_bottom_flow;
-        let rewind_internal_hard_break_orphan = Self::row_has_prior_rowspan_cover(table, row);
+        let rewind_internal_hard_break_orphan = self.row_has_prior_rowspan_cover(table, row);
         let rowbreak_atomic_non_inline_entry = matches!(
             table.layout_page_break(),
             crate::model::table::TablePageBreak::RowBreak
@@ -28377,6 +28542,9 @@ content_cell_y + pad_top + match cell.vertical_align {
                     || hwpx_page_scale_cross_para_reset
                     || hwp5_page_scale_cross_para_reset
                     || shared_empty_frame
+                    || (current_frame_cut
+                        && u.hard_break_before
+                        && self.stored_nested_restart_closed_by_successor(cell, table, j, styles))
                     || (current_frame_cut
                         && u.page_frame_reset_before
                         && self.stored_shared_cell_frame(table, cell, j, styles));
@@ -29982,8 +30150,8 @@ content_cell_y + pad_top + match cell.vertical_align {
         true
     }
 
-    fn row_has_prior_rowspan_cover(table: &crate::model::table::Table, row: usize) -> bool {
-        table.cells.iter().any(|cell| {
+    fn row_has_prior_rowspan_cover(&self, table: &crate::model::table::Table, row: usize) -> bool {
+        self.spanning_cells(table).any(|cell| {
             let start = cell.row as usize;
             let end = start + (cell.row_span as usize).max(1);
             cell.row_span > 1 && start < row && row < end
@@ -32543,6 +32711,17 @@ content_cell_y + pad_top + match cell.vertical_align {
             return Some(0.0);
         }
         let selected = &units[start..end];
+        // 뒤 호스트 문단의 저장 원점이 확인한 이어받은 조각은 그 물리 높이로 닫힌다.
+        // 앞 줄에 이어 붙을 때의 줄 전진을 새 쪽 첫 줄에 다시 예약하지 않는다.
+        if end == run_end {
+            if let Some(height) = self.stored_nested_restart_height(cell, units, start, styles) {
+                return Some(
+                    height
+                        - self.nested_continuation_header_height(cell, units, start, styles)
+                        - selected.iter().map(|unit| unit.height).sum::<f64>(),
+                );
+            }
+        }
         // 호스트의 저장 글줄은 자식 표 안에서 선택한 행 컷의 물리 여백을
         // 대신하지 않는다. 실제 자식 커서와 앞뒤 띠를 함께 보존한 부분 투영은
         // 아래의 공통 자식 프레임 질의로 예약한다. 스칼라 저장 띠는 기존대로 둔다.
@@ -33187,7 +33366,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             if r >= row_count {
                 continue;
             }
-            let rowspan_touched = table.cells.iter().any(|cell| {
+            let rowspan_touched = self.spanning_cells(table).any(|cell| {
                 cell.row_span > 1
                     && usize::from(cell.row) <= r
                     && r < usize::from(cell.row) + usize::from(cell.row_span)
@@ -33198,10 +33377,9 @@ content_cell_y + pad_top + match cell.vertical_align {
             // (resolve_row_heights) 유지. 단 RowBreak 의 큰 rowspan 블록 내부
             // 행을 typeset 이 per-row cut 으로 분할한 split boundary 에서는
             // 렌더러도 같은 cut 높이를 적용해야 한다.
-            let has_single_row_cells = table
-                .cells
-                .iter()
-                .any(|c| c.row as usize == r && c.row_span == 1);
+            let has_single_row_cells = self
+                .cells_starting_on_row(table, r)
+                .any(|c| c.row_span == 1);
             if rowspan_touched && su.is_empty() && eu.is_empty() && !has_single_row_cells {
                 continue;
             }
@@ -33529,7 +33707,7 @@ content_cell_y + pad_top + match cell.vertical_align {
     ) -> Option<f64> {
         // 병합 밴드의 일반 셀 내용이 모두 끝났으면 기존 밴드가 행을 닫는다.
         // 미소비 유닛이 있는 실제 분할만 독립 셀의 최소 높이를 이어받는다.
-        if Self::row_has_prior_rowspan_cover(table, row)
+        if self.row_has_prior_rowspan_cover(table, row)
             && accepted_cut.is_some_and(|cut| {
                 cut.is_empty()
                     || self
@@ -33545,10 +33723,8 @@ content_cell_y + pad_top + match cell.vertical_align {
         {
             return None;
         }
-        table
-            .cells
-            .iter()
-            .filter(|cell| cell.row as usize == row && cell.row_span == 1)
+        self.cells_starting_on_row(table, row)
+            .filter(|cell| cell.row_span == 1)
             .filter(|cell| {
                 cell.height < 0x8000_0000
                     && Self::cell_has_plain_reflow_paragraphs(
@@ -34131,7 +34307,22 @@ content_cell_y + pad_top + match cell.vertical_align {
                     })
                     .sum();
                 if line_count == 0 {
-                    let h = if nested_h > 0.0 {
+                    let h = if !has_table_in_para {
+                        if let Some(tac_h) = crate::renderer::tac_object_stack_cell_para_height_px(
+                            para,
+                            self.dpi,
+                            None,
+                            styles,
+                            para_style,
+                            is_last_para,
+                        ) {
+                            tac_h
+                        } else if nested_h > 0.0 {
+                            nested_h
+                        } else {
+                            hwpunit_to_px(400, self.dpi)
+                        }
+                    } else if nested_h > 0.0 {
                         nested_h
                     } else {
                         hwpunit_to_px(400, self.dpi)

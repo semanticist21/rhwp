@@ -224,13 +224,7 @@ impl Review {
                         continue;
                     }
                     if self.kind == tc::PARA_SHAPE {
-                        let shape = match head {
-                            None => p.para_shape_id,
-                            Some(i) => match &history.items[i].item {
-                                TrackedItem::Break(h) => h.para_shape_id,
-                                _ => unreachable!(),
-                            },
-                        };
+                        let shape = p.stored_format(head).0;
                         let head_start = head.map_or(0, |i| history.items[i].pos);
                         let head_end = history.items[index + 1..]
                             .iter()
@@ -340,14 +334,8 @@ impl Review {
 
     fn restore(&self, p: &mut Paragraph, span: &Span) -> Result<(), HwpError> {
         if self.kind == tc::PARA_SHAPE {
-            match span.head {
-                None => p.para_shape_id = self.previous,
-                Some(i) => match &mut p.tracking.as_mut().ok_or_else(invalid_format)?.items[i].item
-                {
-                    TrackedItem::Break(head) => head.para_shape_id = self.previous,
-                    _ => return Err(invalid_format()),
-                },
-            }
+            let (_, style) = p.stored_format(span.head);
+            p.set_stored_format(span.head, (self.previous, style));
             return Ok(());
         }
         let previous = u32::from(self.previous);
@@ -692,7 +680,7 @@ mod tests {
                                     })
                                     .unwrap()
                             } else {
-                                p.para_shape_id
+                                p.stored_format(None).0
                             };
                             assert_eq!(
                                 got,

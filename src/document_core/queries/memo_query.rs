@@ -2222,6 +2222,7 @@ fn new_memo_field(
         memo_paragraphs: memo_paragraphs_from_text(text, template)?,
         memo_text_direction: None,
         raw_parameters_xml: None,
+        meta_tag: None,
         parameters,
         guide_residue: None,
         hyperlink_format: None,

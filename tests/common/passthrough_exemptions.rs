@@ -83,6 +83,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "개체 앞 입력으로 개체 뒤 입력 겸용 함수에 위임한다. 그 함수가 구역의 raw_stream을 비운다.",
     ),
     (
+        "commands/foreign_paste.rs",
+        "paste_foreign_document_native",
+        Exempt::DelegatesTo("paste_foreign_document_impl"),
+        "외부 문서 붙여넣기를 공통 함수에 위임한다. 공통 함수가 DocInfo 및 대상 구역 원본 스트림을 무효화한다.",
+    ),
+    (
         "commands/text_editing.rs",
         "delete_range_in_cell_by_path",
         Exempt::DelegatesTo("delete_cell_range_by_path"),
@@ -190,6 +196,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "insert_picture_in_cell_native",
         Exempt::DelegatesTo("insert_picture_native_anchored"),
         "칸 경로를 검증한 뒤 같은 공통 구현에 칸 문단 앵커로 위임한다(#8556).",
+    ),
+    (
+        "commands/object_ops/picture.rs",
+        "insert_picture_overlay_native",
+        Exempt::DelegatesTo("insert_picture_native_anchored"),
+        "용지 기준 글 앞으로 그림을 넣는 진입점은 동일한 구역 무효화 및 이미지 자원 등록 공통 구현에 위임한다(#10120).",
     ),
     (
         "commands/clipboard.rs",
@@ -1384,6 +1396,30 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "add_block_bookmark_logical_native",
         Exempt::DelegatesTo("insert_block_at"),
         "논리 범위도 같은 감싸기 경로로 처리하고 bookmark_edited에서 원본을 비운다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "insert_index_mark_native",
+        Exempt::DelegatesTo("insert_index_mark_by_path_native"),
+        "본문 색인 삽입을 경로 공통 편집으로 위임한다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "insert_index_mark_by_path_native",
+        Exempt::DelegatesTo("bookmark_edited"),
+        "색인 삽입 뒤 공통 편집 후처리가 구역 raw_stream을 비우고 다시 조판한다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "remove_index_mark_native",
+        Exempt::DelegatesTo("remove_index_mark_by_path_native"),
+        "본문 색인 삭제를 경로 공통 편집으로 위임한다.",
+    ),
+    (
+        "queries/bookmark_query.rs",
+        "remove_index_mark_by_path_native",
+        Exempt::DelegatesTo("bookmark_edited"),
+        "색인 삭제 뒤 공통 편집 후처리가 구역 raw_stream을 비우고 다시 조판한다.",
     ),
     (
         "queries/bookmark_query.rs",

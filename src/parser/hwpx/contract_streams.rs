@@ -2,7 +2,11 @@
 //! 문서 요약은 저장 시점의 content.hpf를 기준으로 cfb_writer가 만든다.
 
 use super::reader::HwpxReader;
+use crate::model::document::DocInfo;
+use crate::model::document_link;
 
+/// `saved/blank2010.hwp`의 `_LinkDoc`(524 B). 구버전 변환본 판별용으로만 사용한다.
+const LEGACY_LINK_DOC: &[u8] = include_bytes!("blank2010_assets/doc_options_link_doc.bin");
 pub(crate) const FALLBACK_SCRIPTS_JSCRIPT_VERSION: &[u8] =
     include_bytes!("blank2010_assets/scripts_jscript_version.bin");
 /// [Task #852 Stage 2.2] HWPX 컨테이너에 `Scripts/sourceScripts` 가 없는 경우
@@ -15,6 +19,37 @@ const FALLBACK_SCRIPTS_DEFAULT_JSCRIPT: &[u8] =
 const FALLBACK_PRV_TEXT: &[u8] = include_bytes!("blank2010_assets/prvtext.bin");
 /// HWPX 컨테이너에 `Preview/PrvImage.png` 가 없을 때 fallback (5126 byte, blank PNG).
 const FALLBACK_PRV_IMAGE: &[u8] = include_bytes!("blank2010_assets/prvimage.bin");
+
+/// v0.9.3까지의 rhwp HWPX 변환본은 blank2010의 고정 스트림과
+/// DOC_DATA의 두 인쇄 항목에 대신 기록한 이어받기 값을 함께 갖는다.
+/// 출처 마커와 고정 스트림이 둘 다 있는 이전 저장본에만 적용한다.
+pub(in crate::parser) fn restore_legacy_link(streams: &mut [(String, Vec<u8>)], info: &DocInfo) {
+    let Some((_, bytes)) = streams
+        .iter_mut()
+        .find(|(path, data)| path == document_link::STREAM && data.as_slice() == LEGACY_LINK_DOC)
+    else {
+        return;
+    };
+    let Some(data) = info
+        .extra_records
+        .iter()
+        .find(|r| r.tag_id == crate::parser::tags::HWPTAG_DOC_DATA && r.level == 0)
+        .map(|r| &r.data)
+    else {
+        return;
+    };
+    use crate::parser::doc_info::doc_data_value;
+    let (Some(page @ 0..=1), Some(footnote @ 0..=1)) = (
+        doc_data_value(data, crate::model::document::HWP5_DOC_DATA_KEY_PRINT_METHOD),
+        doc_data_value(data, 0x0007_4010),
+    ) else {
+        return;
+    };
+    if *data != super::header::print_data(page, footnote) {
+        return;
+    }
+    *bytes = document_link::inheritance_stream(page != 0, footnote != 0);
+}
 
 /// HWPX 컨테이너 → HWP OLE 스트림 매핑 결과
 pub(super) struct ContractStreams {

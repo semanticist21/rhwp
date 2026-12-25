@@ -545,7 +545,7 @@ impl DocumentCore {
     }
 
     /// `path`의 각 단계 표의 (편집 전 높이, 행 내용 높이). `settle_path_heights`가 편집 뒤에 쓴다.
-    pub(super) fn path_heights_before(
+    pub(crate) fn path_heights_before(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -567,7 +567,7 @@ impl DocumentCore {
 
     /// `before`(`path_heights_before`) 뒤 행 내용이 바뀐 만큼 `path`의 표 높이와 저장 줄·뒤 문단
     /// vpos를 안쪽에서 바깥쪽으로 옮긴다(devel `with_path_heights`와 같은 규칙).
-    pub(super) fn settle_path_heights(
+    pub(crate) fn settle_path_heights(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,
@@ -913,6 +913,8 @@ impl DocumentCore {
                 end_col,
             );
         }
+        let range = (start_row, start_col, end_row, end_col);
+        let corners = self.merge_corner_borders(section_idx, parent_para_idx, path, range);
         let (_, _, cells) = self.edit_table_by_path(
             section_idx,
             parent_para_idx,
@@ -921,13 +923,19 @@ impl DocumentCore {
             Reflow::Cell(start_row, start_col),
             |table| {
                 table.merge_cells(start_row, start_col, end_row, end_col)?;
-                super::table_ops::collapse_fully_merged_grid(
-                    table,
-                    (start_row, start_col, end_row, end_col),
-                );
+                super::table_ops::collapse_fully_merged_grid(table, range);
                 Ok(())
             },
         )?;
+        if self.join_merged_borders(
+            section_idx,
+            parent_para_idx,
+            path,
+            (start_row, start_col),
+            corners,
+        ) {
+            self.finish_path_layout(section_idx, parent_para_idx, path);
+        }
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"cellCount\":{}", cells)))
     }

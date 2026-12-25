@@ -359,11 +359,25 @@ impl TypesetEngine {
             st.force_new_page_with_storage(storage)?;
             // [#8471] 앞 문단의 넘긴 표나 개체가 이 쪽을 차지했으면 쪽 나누기는 그다음 쪽에서 시작한다.
             // 한글 3 문서의 저장 쪽 경계에서 만든 나누기는 사용자의 쪽 나누기가 아니다.
-            if (force_page_break || para_style_break)
-                && !para.page_break_synthesized
-                && st.page_start_owns_deferred_frame_before(para_idx)
-            {
-                st.force_new_page_with_storage(storage)?;
+            if force_page_break || para_style_break {
+                // 쪽 기준 장식 표의 잔여 행도 앞 문단에 소속된다. 명시적 쪽
+                // 나눔은 그 조각을 담은 쪽을 먼저 확정한 뒤 적용한다.
+                let owns_page_overlay = st.current_column_overlay_continuations.iter().any(|cont| {
+                    cont.para_index < para_idx
+                        && matches!(
+                            paragraphs.get(cont.para_index)
+                                .and_then(|p| p.controls.get(cont.control_index)),
+                            Some(Control::Table(table)) if table.common.vert_rel_to == crate::model::shape::VertRelTo::Page
+                        )
+                });
+                if owns_page_overlay {
+                    st.flush_column_always_with_storage(storage)?;
+                    st.push_new_page_with_storage(storage)?;
+                } else if !para.page_break_synthesized
+                    && st.page_start_owns_deferred_frame_before(para_idx)
+                {
+                    st.force_new_page_with_storage(storage)?;
+                }
             }
             // [Task #702] 쪽나누기 + 새 ColumnDef = 새 페이지에서 col 정의 적용.
             // 단 수·종류가 같아도 단 너비·방향·구분선이 바뀐 정의는 새 쪽부터 그 배치를 쓴다.

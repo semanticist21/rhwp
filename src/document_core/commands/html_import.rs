@@ -364,6 +364,11 @@ fn visible_fragment(html: &str) -> Result<(std::borrow::Cow<'_, str>, bool), Hwp
     Ok((content, object_or_marker && !explicit_break))
 }
 
+/// 앱에서 개체로 고른 표를 복사한 HTML인가. 이런 표는 칸별로 풀지 않고 개체째 셀 안에 넣는다.
+fn has_object_metadata(html: &str) -> bool {
+    html.to_ascii_lowercase().contains("data-rhwp-common-")
+}
+
 fn begins_with_inline_paragraph(html: &str) -> bool {
     let mut content = html_fragment(html).trim_start();
     while let Some(comment) = content.strip_prefix("<!--") {
@@ -959,6 +964,18 @@ impl DocumentCore {
             cell_idx,
         );
         let mut parsed_paras = self.parse_html_to_paragraphs(html, width)?;
+        if char_offset == 0 && !has_object_metadata(html) {
+            if let Some(result) = self.try_paste_html_cell_block(
+                section_idx,
+                parent_para_idx,
+                control_idx,
+                cell_idx,
+                cell_para_idx,
+                &parsed_paras,
+            )? {
+                return Ok(result);
+            }
+        }
         // 셀 안에 떠 있는 개체는 주석처럼 그 셀 문단 세로·단 가로 기준 자리 0에 둔다.
         super::clipboard::place_floats_for_note(&mut parsed_paras);
         if parsed_paras.is_empty() {
@@ -1080,6 +1097,22 @@ impl DocumentCore {
                 path[path.len() - 1].1,
             );
             let mut parsed = self.parse_html_to_paragraphs(html, width)?;
+            if let ([(control, cell, paragraph)], CellCaret::Text(0) | CellCaret::Logical(0)) =
+                (path, caret)
+            {
+                if !has_object_metadata(html) {
+                    if let Some(result) = self.try_paste_html_cell_block(
+                        section_idx,
+                        parent_para_idx,
+                        *control,
+                        *cell,
+                        *paragraph,
+                        &parsed,
+                    )? {
+                        return Ok(result);
+                    }
+                }
+            }
             super::clipboard::place_floats_for_note(&mut parsed);
             parsed
         };
@@ -1445,6 +1478,7 @@ impl DocumentCore {
                     // 그림만 든 항목도 버리지 않는다 — 버리면 등록한 그림 데이터만 문서에 남는다.
                     if !para.text.trim().is_empty() || !para.controls.is_empty() {
                         para.text = format!("• {}", para.text);
+                        para.mark_all_figure_spaces_literal();
                         // 글머리 기호("• ")만큼 글자 위치와 스타일 구간을 오른쪽으로 민다.
                         // 다시 세지 않고 밀어야 글 사이 그림의 자리(8칸 갭)가 남는다.
                         // start_pos 는 UTF-16 코드유닛 단위(char_offsets 와 동일 축).
@@ -1594,6 +1628,7 @@ impl DocumentCore {
             for chunk in chars.chunks(Self::FLUSH_LINE_CHAR_CAP) {
                 let mut para = Paragraph::default();
                 para.text = chunk.iter().collect();
+                para.mark_all_figure_spaces_literal();
                 // [#3494] char_count 는 문단 종결자를 포함한다 (model/paragraph.rs:1042).
                 para.char_count = para.text.encode_utf16().count() as u32 + 1;
                 para.char_offsets = para

@@ -468,13 +468,30 @@ impl TypesetEngine {
                                     crate::renderer::float_placement::overflow_para_object_next_page_placement(
                                         ctrl,
                                         host_top + drop,
+                    para.text.is_empty()
+                                            && para.controls.iter().all(|c| matches!(c, Control::ColumnDef(_) | Control::SectionDef(_) | Control::Picture(_)))
+                                            && paragraphs.get(para_idx + 1).is_some_and(|next| {
+                                                next.text.is_empty() && matches!(next.controls.as_slice(), [Control::Table(_)])
+                                            }),
                                         st.available_height(),
                                         self.dpi,
                                     )
                                 })
                             {
-                                if let Some(own) = own_box {
-                                    st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement);
+                                // 저장 표·개체 뒤에 쌓을 자리와 쪽은 이월한 개체 전체가 정하고, 같은 쪽 안에서는
+                                // 겹침 불허 개체의 실제 상자로 다시 비킨다.
+                                let (shared, target_page) = st.place_with_deferred_frames(
+                                    paragraphs,
+                                    (para_idx, ctrl_idx),
+                                    placement,
+                                    styles,
+                                    self.dpi,
+                                );
+                                let own_drop = own_box.filter(|_| target_page.is_none()).map_or(0.0, |own| {
+                                    st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement)
+                                });
+                                if own_drop == 0.0 {
+                                    placement = shared;
                                 }
                                 st.defer_stored_frame(
                                     crate::renderer::typeset::DeferredStoredFrameControl {
@@ -483,27 +500,29 @@ impl TypesetEngine {
                                         para_index: para_idx,
                                         control_index: ctrl_idx,
                                         placement,
-                                        target_page: None,
+                                        target_page,
                                     },
                                 );
                                 continue;
                             }
                         }
-                        let routed =
-                            if crate::renderer::pagination::is_routable_anchored_picture_or_shape(
-                                ctrl,
-                            ) || crate::renderer::pagination::rides_anchor_page(para, ctrl)
-                            {
-                                crate::renderer::pagination::find_inline_control_target_page(
-                                    &st.pages,
-                                    &st.current_items,
-                                    para_idx,
-                                    ctrl_idx,
-                                    para,
-                                )
-                            } else {
-                                None
-                            };
+                        let routed = match ctrl {
+                            // 수식의 원시 제어 슬롯을 저장/재조판 줄 경계에 투영한다.
+                            // ComposedParagraph.inline_controls의 line_index는 모든
+                            // 개체가 0인 미계산 값이므로 실제 소유 줄로 쓸 수 없다.
+                            Control::Equation(eq) if eq.common.treat_as_char => {
+                                crate::renderer::pagination::find_inline_control_target_page_with_storage(
+                                    &st.pages, &st.current_items, para_idx, ctrl_idx, para, storage,
+                                )?
+                            }
+                            _ if crate::renderer::pagination::is_routable_anchored_picture_or_shape(ctrl)
+                                || crate::renderer::pagination::rides_anchor_page(para, ctrl) => {
+                                crate::renderer::pagination::find_inline_control_target_page_with_storage(
+                                    &st.pages, &st.current_items, para_idx, ctrl_idx, para, storage,
+                                )?
+                            }
+                            _ => None,
+                        };
                         let item = PageItem::Shape {
                             para_index: para_idx,
                             control_index: ctrl_idx,
@@ -621,6 +640,34 @@ impl TypesetEngine {
                                 || (st.pages.len(), st.current_column)
                                     == (picture_host_origin.0, picture_host_origin.1))
                         {
+                            if let Some(placement) =
+                                crate::renderer::float_placement::trailing_picture_gap_placement(
+                                    para,
+                                    &paragraphs[para_idx + 1..],
+                                    ctrl_idx,
+                                    picture_host_origin.2,
+                                    self.dpi,
+                                )
+                                .filter(|p| {
+                                    p.occupied_bottom <= st.available_height()
+                                        && p.table_top >= st.current_height
+                                })
+                            {
+                                st.record_paragraph_float_placement_with_storage(
+                                    (para_idx, ctrl_idx),
+                                    placement,
+                                    storage,
+                                )?;
+                                st.add_visible_float_exclusion(
+                                    super::super::VisibleFloatExclusion {
+                                        para_index: para_idx,
+                                        table_index: None,
+                                        top: placement.table_top,
+                                        bottom: placement.occupied_bottom,
+                                    },
+                                );
+                                continue;
+                            }
                             let host_style = styles.para_styles.get(para.para_shape_id as usize);
                             if let Some(placements) =
                                 crate::renderer::float_placement::stored_picture_stack_before_host(

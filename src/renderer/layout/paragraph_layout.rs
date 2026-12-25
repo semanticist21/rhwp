@@ -541,6 +541,36 @@ fn should_wrap_middle_anchored_table(
         && occupied_width + table_footprint > line_width + 0.5
 }
 
+/// 둘째 줄부터의 저장 줄 가운데 이 표가 첫 요소인 줄의 번호.
+///
+/// 표 바로 앞 글자의 위치와 표 자신의 슬롯 위치를 저장 줄 시작과 견준다. 글자 번호만으로는
+/// 「앞 줄 끝의 표」와 「새 줄을 여는 표」가 같은 자리로 보인다.
+fn stored_row_started_by_table(
+    para: &Paragraph,
+    inline_tables: &[(usize, &crate::model::table::Table)],
+    table_idx: usize,
+) -> Option<usize> {
+    let control = inline_tables.get(table_idx)?.0;
+    let line = super::control_line_seg_index(para, control).filter(|line| *line > 0)?;
+    let position = *para.control_text_positions().get(control)?;
+    let previous_char = *para.char_offsets.get(position.checked_sub(1)?)?;
+    (previous_char < para.line_seg_text_start(line)
+        && !inline_tables[..table_idx]
+            .iter()
+            .any(|(earlier, _)| super::control_line_seg_index(para, *earlier) == Some(line)))
+    .then_some(line)
+}
+
+/// 둘째 줄부터의 저장 줄이 시작하는 가로 위치. 줄의 남는 폭을 문단 정렬대로 앞에 둔다.
+fn stored_row_start_x(alignment: Alignment, left: f64, right: f64, row_width: f64) -> f64 {
+    let spare = (right - left - row_width).max(0.0);
+    match alignment {
+        Alignment::Center | Alignment::Distribute => left + spare / 2.0,
+        Alignment::Right => left + spare,
+        _ => left,
+    }
+}
+
 /// 선행 inline TAC 표의 Bottom caption이 첫 저장 줄을 소유하고, 표 뒤의 첫 visible
 /// 문자가 두 번째 저장 줄에서 시작하는 좁은 HWP5 계약인지 판정한다.
 ///
@@ -4246,6 +4276,8 @@ impl LayoutEngine {
             occupied_width += estimate_text_width(&text, &style);
         }
         let mut last_inline_object_pos = None;
+        let mut inline_table_count = 0;
+        let mut other_inline_object = false;
         for (index, control) in para.controls.iter().enumerate() {
             if owners.get(index).copied().flatten() != Some(owner) {
                 continue;
@@ -4280,6 +4312,11 @@ impl LayoutEngine {
                 ),
                 _ => continue,
             };
+            if matches!(control, Control::Table(_)) {
+                inline_table_count += 1;
+            } else {
+                other_inline_object = true;
+            }
             occupied_width += width;
             last_inline_object_pos =
                 Some(last_inline_object_pos.unwrap_or(0).max(positions[index]));
@@ -4354,6 +4391,18 @@ impl LayoutEngine {
             styled_left,
             (area.width - styled_left - style.margin_right).max(0.0),
         ));
+        // An overfull saved row of tables in an empty host cannot certify
+        // a shared horizontal pen. Pagination emits those tables separately;
+        // preserve the ordinary per-table alignment instead of carrying a pen
+        // from a different physical row (and potentially a different page).
+        if para.text.is_empty()
+            && stored.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+            && inline_table_count > 1
+            && !other_inline_object
+            && occupied_width > width + hwpunit_to_px(1, self.dpi)
+        {
+            return None;
+        }
         let free_width = (width - occupied_width).max(0.0);
         let alignment = match style.alignment {
             Alignment::Center | Alignment::Distribute => free_width / 2.0,
@@ -4722,17 +4771,46 @@ impl LayoutEngine {
         let first_line_left = col_area.x + margin_left + first_line_indent + first_marker;
         let first_line_width = available_width - first_line_indent - first_marker;
         let stored_line_breaks = inline_table_stored_line_breaks(para);
-        // #8480 첫 텍스트 구간 안에서 저장 줄이 나뉘면 표는 다음 줄 소속이다.
-        // 아래 글자 배치가 사용하는 나눔과 전진량으로 첫 줄만 정렬한다.
-        // 줄 끝 여백은 본문처럼 정렬 폭에서 빼고 실제 글자 전진은 유지한다.
-        let first_row_width = match (stored_line_breaks.first(), segments.first()) {
-            (Some(&(end, _)), Some(&(0, segment_end))) if end > 0 && end < segment_end => {
-                let visible_end = text_chars[..end]
-                    .iter()
-                    .rposition(|ch| !matches!(ch, ' ' | '\u{2007}'))
-                    .map_or(0, |index| index + 1);
-                text_metrics.width(0, visible_end)
+        // 저장 줄 하나의 정렬 폭: 글자, 각주 번호, 그 줄에 놓인 표. 줄 끝 공백은 본문처럼
+        // 빼되 표 앞 공백은 내용이다.
+        let stored_row_width = |metrics: &inline_table_geometry::InlineTableTextMetrics,
+                                line_index: usize,
+                                start: usize,
+                                end: usize|
+         -> f64 {
+            let mut content_end = text_chars[start..end]
+                .iter()
+                .rposition(|ch| !matches!(ch, ' ' | '\u{2007}' | '\n'))
+                .map_or(start, |last| start + last + 1);
+            let mut width = 0.0;
+            for (index, (control, _)) in inline_tables.iter().enumerate() {
+                if super::control_line_seg_index(para, *control) == Some(line_index) {
+                    let (left, right) = table_om_px[index];
+                    width += table_declared_widths[index] + left + right;
+                    if let Some(&position) = control_positions_for_lead.get(*control) {
+                        content_end = content_end.max(position.min(end));
+                    }
+                }
             }
+            for &(position, number, control) in
+                composed.map_or(&[][..], |comp| comp.footnote_positions.as_slice())
+            {
+                if (start..end).contains(&position) {
+                    width += super::note_reference::reference(
+                        para.controls.get(control),
+                        number,
+                        styles,
+                        super::note_reference::control_style_id(Some(para), control, char_style_id),
+                        control,
+                    )
+                    .width;
+                }
+            }
+            width + metrics.width(start, content_end)
+        };
+        // #8480 저장 줄이 나뉘면 첫 줄에 놓인 글자와 표만으로 첫 줄을 정렬한다.
+        let first_row_width = match stored_line_breaks.first() {
+            Some(&(end, _)) if end > 0 => stored_row_width(&text_metrics, 0, 0, end),
             _ => total_width,
         };
         let start_x = match alignment {
@@ -4917,6 +4995,61 @@ impl LayoutEngine {
                 with_stored_tabs(metric_scope.style(styles, style_id, language, index), index)
             },
         );
+        // HWP3의 실제 표 소속 저장 줄은 해당 글자 사이 공백 보정도 보존한다.
+        // 표가 차지한 폭을 함께 세어 현재 가용 폭을 넘기는 낡은 보정은 쓰지 않는다.
+        if styles.source_hwp3_native
+            && alignment == Alignment::Justify
+            && !para.stored_text_partition_is_dirty()
+            && table_seg_index + 1 < para.line_segs.len()
+        {
+            let start = if table_seg_index == 0 {
+                0
+            } else {
+                stored_line_breaks
+                    .iter()
+                    .find(|(_, index)| *index == table_seg_index)
+                    .map_or(text_chars.len(), |(start, _)| *start)
+            };
+            let end = stored_line_breaks
+                .iter()
+                .find(|(_, index)| *index > table_seg_index)
+                .map_or(text_chars.len(), |(end, _)| *end);
+            if let Some((raw_start, correction)) =
+                para.hwp3_saved_space_corrections.get(table_seg_index)
+            {
+                if table_seg.is_some_and(|line| {
+                    line.text_start == *raw_start
+                        && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                }) && start < end
+                    && !text_chars[start..end].contains(&'\t')
+                {
+                    let owned_width: f64 = inline_tables
+                        .iter()
+                        .zip(&table_declared_widths)
+                        .zip(&table_om_px)
+                        .filter(|(((index, _), _), _)| {
+                            control_positions_for_lead
+                                .get(*index)
+                                .is_some_and(|position| (start..end).contains(position))
+                        })
+                        .map(|(((_, _), width), (left, right))| width + left + right)
+                        .sum();
+                    let line_left = if table_seg_index == 0 {
+                        start_x
+                    } else {
+                        continuation_line_start_x
+                    };
+                    text_advance.apply_saved_table_line_spacing(
+                        &text_chars,
+                        start,
+                        end,
+                        hwpunit_to_px(i32::from(*correction) * 4, self.dpi),
+                        right_margin - line_left - owned_width,
+                        hwpunit_to_px(4, self.dpi),
+                    );
+                }
+            }
+        }
         let text_metrics = inline_table_geometry::InlineTableTextMetrics::new(
             &text_chars,
             &segments,
@@ -5274,7 +5407,30 @@ impl LayoutEngine {
                             } else {
                                 current_y += line_step;
                             }
-                            inline_x = continuation_line_start_x;
+                            // 저장 줄이면 그 줄의 글자와 표를 함께 문단 정렬에 맞춘다.
+                            let aligned_row = stored_break_seg.filter(|_| {
+                                matches!(
+                                    alignment,
+                                    Alignment::Center | Alignment::Distribute | Alignment::Right
+                                )
+                            });
+                            inline_x =
+                                aligned_row.map_or(continuation_line_start_x, |line_index| {
+                                    let row_end = stored_line_breaks
+                                        .get(next_break)
+                                        .map_or(text_chars.len(), |&(end, _)| end);
+                                    stored_row_start_x(
+                                        alignment,
+                                        continuation_line_start_x,
+                                        right_margin,
+                                        stored_row_width(
+                                            &text_metrics,
+                                            line_index,
+                                            ch_idx,
+                                            row_end,
+                                        ),
+                                    )
+                                });
                             line_run_x = inline_x;
                         }
 
@@ -5378,6 +5534,10 @@ impl LayoutEngine {
                 //   정본 869.6).
                 let stored_outer_top =
                     self.inline_table_stored_owned_top(para, tbl, *ctrl_idx, tbl_h, (y, current_y));
+                // 표 위치를 저장 줄에서 얻었으면 가로 위치도 그 줄에서 얻는다. 표가 그 줄의
+                // 첫 요소일 때 앞 줄 글자 끝의 펜을 이으면 표가 용지 밖으로 나간다.
+                let stored_row_start = stored_outer_top
+                    .and_then(|_| stored_row_started_by_table(para, &inline_tables, table_idx));
                 let table_wrapped = should_wrap_middle_anchored_table(
                     control_positions.get(*ctrl_idx).copied(),
                     text_chars.len(),
@@ -5389,6 +5549,22 @@ impl LayoutEngine {
                 if table_wrapped {
                     current_y += line_step;
                     inline_x = continuation_line_start_x;
+                }
+                // 표 뒤 글자가 같은 줄에 이어지면 그 줄의 나눔은 표가 이미 소비했다.
+                let shares_row_with_text = stored_row_start.is_some_and(|line_index| {
+                    stored_line_breaks
+                        .get(next_break)
+                        .is_some_and(|&(start, line)| {
+                            line == line_index && control_positions.get(*ctrl_idx) == Some(&start)
+                        })
+                });
+                if let Some(offset) = stored_row_start
+                    .and_then(|line| inline_table_stored_line_top_offset_px(para, line, self.dpi))
+                {
+                    current_y = y + offset;
+                    if shares_row_with_text {
+                        next_break += 1;
+                    }
                 }
                 let (om_left, om_right) = table_om_px[table_idx];
                 let om_bottom = hwpunit_to_px(tbl.outer_margin_bottom as i32, self.dpi);
@@ -5451,6 +5627,7 @@ impl LayoutEngine {
                             .find(|&&(char_idx, _)| char_idx == position)
                             .map(|&(_, line_index)| line_index)
                     });
+                let table_break_line = table_break_line.or(stored_row_start);
                 let table_line_index = table_break_line.unwrap_or(table_seg_index);
                 let table_pen_x = if table_line_index > 0
                     && (table_break_line.is_some()
@@ -5472,14 +5649,21 @@ impl LayoutEngine {
                         marker_geometry.map_or(0.0, |geometry| geometry.line_px(table_line_index));
                     let left = line_start_x + line_indent + marker;
                     let width = (available_width - line_indent - marker).max(0.0);
-                    let footprint = table_declared_widths[table_idx] + om_left + om_right;
-                    match alignment {
-                        Alignment::Center | Alignment::Distribute => {
-                            left + (width - footprint).max(0.0) / 2.0
-                        }
-                        Alignment::Right => left + (width - footprint).max(0.0),
-                        _ => left,
-                    }
+                    let footprint = stored_row_start.map_or(
+                        table_declared_widths[table_idx] + om_left + om_right,
+                        |line| {
+                            // 같은 줄에 이어지는 표와 글자도 정렬 폭에 넣는다.
+                            let row_end = if shares_row_with_text {
+                                stored_line_breaks
+                                    .get(next_break)
+                                    .map_or(text_chars.len(), |&(end, _)| end)
+                            } else {
+                                *e
+                            };
+                            stored_row_width(&text_metrics, line, *e, row_end)
+                        },
+                    );
+                    stored_row_start_x(alignment, left, left + width, footprint)
                 } else {
                     inline_x
                 };
@@ -6884,17 +7068,18 @@ impl LayoutEngine {
         let alignment = para_style
             .map(|s| s.alignment)
             .unwrap_or(Alignment::Justify);
-        let stored_minimum_cell_width = self.profile.get().native_hwp5_layout()
-            && cell_ctx.as_ref().is_some_and(|context| !context.in_textbox)
-            && para.is_some_and(|source| {
-                crate::renderer::composer::stored_minimum_cell_row_width(
-                    source,
-                    col_area.width,
-                    para_style,
-                    self.dpi,
-                )
-                .is_some()
-            });
+        let stored_minimum_cell_width =
+            cell_ctx.as_ref().is_some_and(|context| !context.in_textbox)
+                && para.is_some_and(|source| {
+                    crate::renderer::composer::stored_minimum_cell_row_width(
+                        self.profile.get().stored_geometry_policy(),
+                        source,
+                        col_area.width,
+                        para_style,
+                        self.dpi,
+                    )
+                    .is_some()
+                });
         let spacing_before = crate::renderer::hwp3_variant_flow_spacing_before(
             para_style.map(|s| s.spacing_before).unwrap_or(0.0),
             self.use_hwp3_origin_flow_spacing_before.get(),
@@ -7863,14 +8048,51 @@ impl LayoutEngine {
             } else {
                 stored_bl
             };
-            let object_baseline = ensure_min_baseline(
-                crate::renderer::corrected_line_baseline_for_source(
-                    stored_bl,
+            // A stored top-aligned picture-only row has a genuine zero
+            // baseline. The text minimum must not shift its pictures down.
+            let stored_top_picture_row = !source_metrics_reflowed
+                && runs_all_whitespace
+                && para_style.is_some_and(|style| style.vertical_alignment == 1)
+                && para.is_some_and(|p| {
+                    let Some(seg) = p.line_segs.get(line_idx) else {
+                        return false;
+                    };
+                    if crate::renderer::composer::line_metrics_regenerated(p, line_idx)
+                        || seg.baseline_distance != 0
+                        || seg.line_height <= 0
+                        || seg.line_height != seg.text_height
+                        || line_tac_offsets_for_width.is_empty()
+                    {
+                        return false;
+                    }
+                    let mut tallest = 0i64;
+                    for (_, _, ci) in &line_tac_offsets_for_width {
+                        let Some(Control::Picture(pic)) = p.controls.get(*ci) else {
+                            return false;
+                        };
+                        if pic.caption.is_some() || !pic.common.treat_as_char {
+                            return false;
+                        }
+                        tallest = tallest.max(
+                            i64::from(pic.common.height)
+                                + i64::from(pic.common.margin.top)
+                                + i64::from(pic.common.margin.bottom),
+                        );
+                    }
+                    tallest == i64::from(seg.line_height)
+                });
+            let object_baseline = if stored_top_picture_row {
+                0.0
+            } else {
+                ensure_min_baseline(
+                    crate::renderer::corrected_line_baseline_for_source(
+                        stored_bl,
+                        max_fs,
+                        source_metrics_reflowed,
+                    ),
                     max_fs,
-                    source_metrics_reflowed,
-                ),
-                max_fs,
-            );
+                )
+            };
             let (line_height, baseline) = if text_before_picture_line {
                 let font_lh = max_fs.max(1.0);
                 let font_bl = max_fs * 0.85;
@@ -8478,6 +8700,10 @@ impl LayoutEngine {
                 // 유효한 저장 줄의 시작·폭은 완성된 프레임이다. 문단 여백을
                 // 다시 적용하지 않고 별도 줄 들여쓰기만 소비한다.
                 (line_indent, 0.0)
+            } else if uses_minimum_cell_frame && self.profile.get().hwp3_native_layout() {
+                // 최소 상자가 왼쪽 여백을 대신한다. 한컴 재저장본의 첫 줄
+                // 들여쓰기 표식은 실제 칸 너비가 좁아도 유효하다.
+                (if line_idx == 0 { indent.max(0.0) } else { 0.0 }, 0.0)
             } else if uses_minimum_cell_frame
                 || hwp3_password_stored_segment_line_box
                 || stored_segment_line_box_cannot_hold_margins
@@ -9374,9 +9600,21 @@ impl LayoutEngine {
             } else {
                 vec![0; leading_space_plan.line.runs.len()]
             };
+            // #8123의 휴먼고딕 HWP3 원본은 한컴 2020이 현재 글꼴 전진으로
+            // 저장 줄의 공백 배분을 다시 계산한다. 그 원본의 줄 나눔은 보존한다.
+            let recompute_hwp3_human_gothic_spaces = styles.source_hwp3_native
+                && comp_line.runs.iter().any(|run| {
+                    styles
+                        .char_styles
+                        .get(run.char_style_id as usize)
+                        .is_some_and(|style| {
+                            style.font_family_for_lang(0).split(',').next() == Some("휴먼고딕")
+                        })
+                });
             let hwp3_saved_space = para
                 .filter(|p| {
-                    needs_justify
+                    !recompute_hwp3_human_gothic_spaces
+                        && needs_justify
                         && alignment == Alignment::Justify
                         && !p.stored_text_partition_is_dirty()
                         && !p.layout_object_projection
@@ -10580,9 +10818,7 @@ impl LayoutEngine {
                         )
                     })
                     .map(|metrics| {
-                        let height: f64 = metrics.iter().map(|(h, _)| *h).sum();
-                        let leading: f64 = metrics.iter().map(|(_, s)| *s).sum();
-                        (height, leading)
+                        crate::renderer::tac_object_stack_paragraph_fallback_metrics(&metrics)
                     })
                 })
                 .unwrap_or((hwpunit_to_px(400, self.dpi), 0.0));
@@ -13411,6 +13647,20 @@ impl LayoutEngine {
                 .partial_cmp(&b.marker_x)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+        let aligned_visible_text = comp_line.runs.iter().any(|run| !run.text.trim().is_empty());
+        let align_shift = if aligned_visible_text {
+            match styles
+                .para_styles
+                .get(para_style_id as usize)
+                .map(|style| style.alignment)
+            {
+                Some(Alignment::Center) => guide_alignment_width / 2.0,
+                Some(Alignment::Right) => guide_alignment_width,
+                _ => 0.0,
+            }
+        } else {
+            0.0
+        };
         let mut accumulated_shift = 0.0_f64;
         let mut accumulated_y = 0.0_f64;
         for marker in &mut markers {
@@ -13437,6 +13687,37 @@ impl LayoutEngine {
                 suffix_y = last.bbox.y;
                 tree.editor_guide_lines.insert(line_node.id);
             }
+            // 안내문 자체가 한 줄에 들어가도, 이미 배치한 뒤 문장까지는
+            // 들어가지 않을 수 있다. 칸 안의 편집 표시에서만 뒤 문장을
+            // 다음 줄로 넘기고, 인쇄에는 원래 글자 상자를 유지한다.
+            // 가운데·오른쪽 정렬은 모든 안내문이 들어간 뒤 한 번에
+            // 왼쪽으로 보정한다. 중간 위치로 새 행을 예약하면 #9005처럼
+            // 짧은 항목 사이의 안내문도 원래 행 높이를 바꾼다.
+            if align_shift == 0.0
+                && marker.node.editor_only
+                && cell_ctx.is_some()
+                && self.show_editor_visuals.get()
+            {
+                let right = line_node.bbox.x + line_node.bbox.width;
+                let suffix_width = line_node
+                    .children
+                    .iter()
+                    .filter(|child| {
+                        child.bbox.x >= shift_x
+                            && (child.bbox.y - previous_y).abs() < 0.5
+                            && matches!(&child.node_type, RenderNodeType::TextRun(run) if !run.text.is_empty())
+                    })
+                    .map(|child| child.bbox.x + child.bbox.width - shift_x)
+                    .fold(0.0, f64::max);
+                if suffix_width > 0.0
+                    && suffix_width <= line_node.bbox.width
+                    && suffix_x + suffix_width > right
+                {
+                    suffix_x = line_node.bbox.x;
+                    suffix_y += line_height;
+                    tree.editor_guide_lines.insert(line_node.id);
+                }
+            }
             let delta_x = suffix_x - shift_x;
             let delta_y = suffix_y - previous_y;
             for child in &mut line_node.children {
@@ -13456,20 +13737,6 @@ impl LayoutEngine {
         }
         // Visible text and its guide form one screen-aligned line. Keep each
         // original print box while moving the combined line for alignment.
-        let aligned_visible_text = comp_line.runs.iter().any(|run| !run.text.trim().is_empty());
-        let align_shift = if aligned_visible_text {
-            match styles
-                .para_styles
-                .get(para_style_id as usize)
-                .map(|style| style.alignment)
-            {
-                Some(Alignment::Center) => guide_alignment_width / 2.0,
-                Some(Alignment::Right) => guide_alignment_width,
-                _ => 0.0,
-            }
-        } else {
-            0.0
-        };
         if align_shift > 0.0 && accumulated_y == 0.0 {
             let shift = line_node
                 .children
@@ -15421,8 +15688,6 @@ pub fn map_pua_bullet_char(ch: char) -> char {
             // 반각 전진은 implicit_symbol_advance_em이 별도로 소유한다.
             0xF0854 => '\u{300E}', // 『 LEFT WHITE CORNER BRACKET
             0xF0855 => '\u{300F}', // 』 RIGHT WHITE CORNER BRACKET
-            // 예시 마커 — `(F00DA 단풍 철 : 철 성분)` 패턴 — 한컴 PDF 시각 검증 필요
-            0xF00DA => '\u{25B8}', // ▸ BLACK SMALL TRIANGLE (잠정, 시각 판정 후 정정)
             // [Task #826] HWP3 한컴 PUA 그래픽 라인 (PR #753 후속 — johab.rs:65,67).
             // 한컴 함초롬 폰트는 PUA glyph 보유, rhwp-studio 번들 폰트 (오픈 라이선스)
             // 부재 → render-time substitution. 측정/렌더링 양쪽 자동 적용.

@@ -464,6 +464,7 @@ export class CanvasKitLayerRenderer {
   private readonly failedTextBlobKeys = new Set<string>();
   private readonly typefaceIds = new WeakMap<Typeface, number>();
   private readonly fontTypefaceIds = new WeakMap<Font, number>();
+  private readonly syntheticBoldFonts = new WeakSet<Font>();
   private nextTypefaceId = 1;
   private readonly fallbackFamilyCache = new Map<string, CanvasKitLocalTypeface | null>();
   private readonly treeFingerprints = new WeakMap<PageLayerTree, Set<string>>();
@@ -3279,6 +3280,49 @@ export class CanvasKitLayerRenderer {
       && bounds.height > 0;
   }
 
+  /** 공통 엔진이 원문에서 선택한 잉크와 장평을 그대로 써서 표시용 글꼴의 영향을 피한다. */
+  private drawSymbolInk(canvas: SkCanvas, ink: NonNullable<LayerTextRunOp['symbolInk']>[number],
+    x: number, y: number, fill: SkPaint, stroke: SkPaint | null | undefined): void {
+    const [, shape, dx, dy, rx, ry, detail] = ink;
+    const cx = x + dx, cy = y + dy;
+    if (![cx, cy, rx, ry, detail].every(Number.isFinite) || rx < 0 || ry < 0) {
+      this.unsupportedOps.add('textRun:invalidSymbolInk');
+      return;
+    }
+    const bounds = (scale: number) => this.canvasKit.LTRBRect(cx - rx * scale, cy - ry * scale,
+      cx + rx * scale, cy + ry * scale);
+    const builder = new this.canvasKit.PathBuilder();
+    try {
+      switch (shape) {
+        case 'diamond':
+          builder.moveTo(cx - rx, cy);
+          builder.lineTo(cx, cy - ry);
+          builder.lineTo(cx + detail, cy);
+          builder.lineTo(cx, cy + ry);
+          builder.close();
+          break;
+        case 'ellipse':
+        case 'ring':
+          builder.addOval(bounds(1));
+          if (shape === 'ring') builder.addOval(bounds(detail), true);
+          break;
+        case 'rectangle':
+        case 'frame':
+          builder.addRect(bounds(1));
+          if (shape === 'frame') builder.addRect(bounds(detail), true);
+          break;
+        default:
+          this.unsupportedOps.add('textRun:invalidSymbolInk');
+          return;
+      }
+      const path = builder.detach();
+      try {
+        canvas.drawPath(path, fill);
+        if (stroke) canvas.drawPath(path, stroke);
+      } finally { path.delete(); }
+    } finally { builder.delete(); }
+  }
+
   private renderTextRun(canvas: SkCanvas, op: LayerTextRunOp): void {
     if (op.charOverlap && op.legacyVisuals?.charOverlap === 'mirror') {
       return;
@@ -3437,8 +3481,14 @@ export class CanvasKitLayerRenderer {
             setScaleX?: (scale: number) => void;
           };
           const physical = selected?.record ? localFontFaceStyle(selected.record) : null;
-          adjustable.setEmbolden?.(selected?.syntheticStyle?.bold
-            ?? (style.bold === true && (selected?.hostFace?.weight ?? physical?.weight ?? 400) < 600));
+          const syntheticBold = selected?.syntheticStyle?.bold
+            ?? (style.bold === true && (selected?.hostFace?.weight ?? physical?.weight ?? 400) < 600);
+          // #10759: Skia의 mask 굵기와 한글의 외곽선을 겹쳐 적용하지 않는다.
+          if (syntheticBold && !style.textPaint && !outlineType && !style.emboss && !style.engrave) {
+            this.syntheticBoldFonts.add(target);
+          } else {
+            adjustable.setEmbolden?.(syntheticBold);
+          }
           const physicalItalic = selected?.hostFace
             ? ['italic', 'oblique'].includes(selected.hostFace.slant ?? '') : physical?.italic === true;
           adjustable.setSkewX?.((selected?.syntheticStyle?.italic ?? (style.italic === true && !physicalItalic)) ? syntheticItalicSkew(style) : 0);
@@ -3447,10 +3497,12 @@ export class CanvasKitLayerRenderer {
         font = this.makeFont(typeface, fontSize);
         adjustFont(font);
         const sourceGlyphIndices = new Set<number>();
+        let displayIndices: number[] | undefined;
         if (hasLayoutPositions && op.puaGlyphCandidates?.length && !op.isVertical) {
           const view = compatibilityGlyphView(codePoints, replayPositions!, op.puaGlyphCandidates, font);
           if (!view) {this.unsupportedOps.add('textRun:invalidCompatibilityGlyph'); return;}
           codePoints.splice(0, codePoints.length, ...view.points);
+          displayIndices = view.displayIndices;
           replayPositions = view.positions;
           glyphReplayText = view.text;
           for (const index of view.sourceIndices) sourceGlyphIndices.add(index);
@@ -3471,7 +3523,9 @@ export class CanvasKitLayerRenderer {
         const visibleMissingSigns = new Set<number>();
         const fallbackSpans: Array<{ start: number; end: number; fontIndex: number }> = [];
         const measuredSupplierIndices = new Map<number, number>();
-        const wingdingsDiamond = -4;
+        const symbolProgram = -4;
+        const symbolInk = op.symbolInk?.length
+          ? new Map(op.symbolInk.map(ink => [ink[0], ink])) : undefined;
         let oldHangulTypeface: CanvasKitLocalTypeface | null = null;
         if (hasLayoutPositions) {
           const primaryGlyphIds = font.getGlyphIDs(glyphReplayText, codePoints.length);
@@ -3580,12 +3634,10 @@ export class CanvasKitLayerRenderer {
             candidateGlyphIds.push(signFont.getGlyphIDs(glyphReplayText, codePoints.length)
               .map((id, i) => isPrintableSign(codePoints[i]) ? id : 0));
           }
-          const sourcePoints = op.text.includes('\uf077') ? Array.from(op.text) : null;
           const selectedFontIndices = codePoints.map((codePoint, index) => {
             // 위치/전진은 공통 positions가 소유한다. TAB·공백은 font가 visible gid를 갖고 있어도 글리프 잉크가 아니다.
             if (/^\s$/u.test(codePoint)) return -3;
-            if (sourcePoints?.length === codePoints.length && sourcePoints[index] === '\uf077'
-              && (codePoint === '⬥' || codePoint === '\uf077')) return wingdingsDiamond;
+            if (symbolInk?.has(displayIndices?.[index] ?? index)) return symbolProgram;
             const code = codePoint.codePointAt(0) ?? 0;
             if (!sourceGlyphIndices.has(index) && ((code >= 0x1100 && code <= 0x11ff)
               || (code >= 0xa960 && code <= 0xa97f)
@@ -3631,7 +3683,7 @@ export class CanvasKitLayerRenderer {
           while (spanStart < codePoints.length) {
             const fontIndex = selectedFontIndices[spanStart];
             let spanEnd = spanStart + 1;
-            if (fontIndex !== -1 && fontIndex !== wingdingsDiamond) {
+            if (fontIndex !== -1 && fontIndex !== symbolProgram) {
               while (spanEnd < codePoints.length && selectedFontIndices[spanEnd] === fontIndex) {
                 spanEnd += 1;
               }
@@ -3778,23 +3830,14 @@ export class CanvasKitLayerRenderer {
           let hasMissingGlyph = false;
           for (const { start: runStart, end: runEnd, fontIndex } of fallbackSpans) {
             if (fontIndex === -3) continue;
-            if (fontIndex === wingdingsDiamond) {
-              // implicit_symbol.rs의 원 글꼴 좌표. 가로 장평과 paint pass의 이동만 적용한다.
-              const x = originX + replayPositions![runStart] + offsetX;
-              const y = originY + baselineShift + offsetY;
-              const sy = fontSize / 2048;
-              const sx = sy * ratio;
-              const path = this.createCommandPath([
-                { type: 'moveTo', x: x + 173 * sx, y: y - 740 * sy },
-                { type: 'lineTo', x: x + 592 * sx, y: y - 1159 * sy },
-                { type: 'lineTo', x: x + 1010 * sx, y: y - 740 * sy },
-                { type: 'lineTo', x: x + 592 * sx, y: y - 321 * sy },
-                { type: 'closePath' },
-              ]);
-              try {
-                canvas.drawPath(path, fillPaint);
-                if (strokePaint) canvas.drawPath(path, strokePaint);
-              } finally { path.delete(); }
+            if (fontIndex === symbolProgram) {
+              const ink = symbolInk?.get(displayIndices?.[runStart] ?? runStart);
+              if (!ink) {
+                this.unsupportedOps.add('textRun:invalidSymbolInk');
+                continue;
+              }
+              this.drawSymbolInk(canvas, ink, originX + replayPositions![runStart] + offsetX,
+                originY + baselineShift + offsetY, fillPaint, strokePaint);
               continue;
             }
             if (fontIndex === -2) {
@@ -4863,7 +4906,24 @@ export class CanvasKitLayerRenderer {
       clusterLengthUtf16: range?.length ?? text?.length ?? null, reason: 'textBlobConstructionFailed', fallback };
   }
 
+  private drawTextStroke(font: Font, paint: SkPaint, draw: (stroke: SkPaint) => void): void {
+    if (!this.syntheticBoldFonts.has(font)) return;
+    const stroke = paint.copy();
+    try {
+      stroke.setStyle(this.canvasKit.PaintStyle.Stroke);
+      stroke.setStrokeWidth(font.getSize() * 0.02);
+      draw(stroke);
+    } finally {
+      stroke.delete();
+    }
+  }
+
   private drawCachedText(canvas: SkCanvas, text: string, x: number, y: number, paint: SkPaint, font: Font): void {
+    this.drawTextFill(canvas, text, x, y, paint, font);
+    this.drawTextStroke(font, paint, stroke => this.drawTextFill(canvas, text, x, y, stroke, font));
+  }
+
+  private drawTextFill(canvas: SkCanvas, text: string, x: number, y: number, paint: SkPaint, font: Font): void {
     const fontKey = this.textBlobFontKey(font);
     if (!fontKey || !this.canvasKit.TextBlob || typeof canvas.drawTextBlob !== 'function') {
       canvas.drawText(text, x, y, paint, font);
@@ -4889,6 +4949,16 @@ export class CanvasKitLayerRenderer {
   }
 
   private drawCachedGlyphs(canvas: SkCanvas, glyphs: Uint16Array, positions: Float32Array, x: number, y: number, font: Font, paint: SkPaint,
+    range?: { start: number; length: number }): void {
+    // Keep fractional glyph origins from the layout. Slight hinting aligns
+    // horizontal strokes while preserving their spacing along the baseline.
+    font.setSubpixel(true);
+    font.setHinting(this.canvasKit.FontHinting.Slight);
+    this.drawGlyphFill(canvas, glyphs, positions, x, y, font, paint, range);
+    this.drawTextStroke(font, paint, stroke => this.drawGlyphFill(canvas, glyphs, positions, x, y, font, stroke, range));
+  }
+
+  private drawGlyphFill(canvas: SkCanvas, glyphs: Uint16Array, positions: Float32Array, x: number, y: number, font: Font, paint: SkPaint,
     range?: { start: number; length: number }): void {
     // Keep fractional glyph origins from the layout. Slight hinting aligns
     // horizontal strokes while preserving their spacing along the baseline.

@@ -416,6 +416,9 @@ pub struct LineNumberShape {
 /// 구역 정의 (HWPTAG_CTRL_HEADER - 'secd')
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct SectionDef {
+    /// 구역 자체의 hp:parameterset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hwpx_parameter_set: Option<Box<crate::model::hwpx_property::HwpxProperty>>,
     /// 속성 비트 플래그
     pub flags: u32,
     /// 단 간격

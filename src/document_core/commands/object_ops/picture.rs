@@ -2640,6 +2640,7 @@ impl DocumentCore {
             paper_offset_x_hu,
             paper_offset_y_hu,
             false,
+            crate::model::shape::TextWrap::Square,
         )
     }
 
@@ -2686,6 +2687,43 @@ impl DocumentCore {
             offset_x_hu,
             offset_y_hu,
             true,
+            crate::model::shape::TextWrap::Square,
+        )
+    }
+
+    /// 용지 기준 그림을 글 앞으로 삽입해 원래 글자 흐름을 유지한다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_picture_overlay_native(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        char_offset: usize,
+        image_data: &[u8],
+        width: u32,
+        height: u32,
+        natural_width_px: u32,
+        natural_height_px: u32,
+        extension: &str,
+        description: &str,
+        x_hu: i32,
+        y_hu: i32,
+    ) -> Result<String, HwpError> {
+        self.insert_picture_native_anchored(
+            section_idx,
+            para_idx,
+            char_offset,
+            &[],
+            image_data,
+            width,
+            height,
+            natural_width_px,
+            natural_height_px,
+            extension,
+            description,
+            Some(x_hu),
+            Some(y_hu),
+            false,
+            crate::model::shape::TextWrap::InFrontOfText,
         )
     }
 
@@ -2706,6 +2744,7 @@ impl DocumentCore {
         paper_offset_x_hu: Option<i32>,
         paper_offset_y_hu: Option<i32>,
         anchor_in_cell: bool,
+        paper_wrap: crate::model::shape::TextWrap,
     ) -> Result<String, HwpError> {
         use crate::model::image::Picture;
         use crate::model::paragraph::{CharShapeRef, LineSeg};
@@ -3005,7 +3044,7 @@ impl DocumentCore {
         //   bits 3-4=vert_rel_to(0=Paper), bits 8-10=horz_rel_to(0=Paper),
         //   bits 15-17=width_criterion(4=Absolute), bits 18-20=height_criterion(2=Absolute),
         //   bits 21-23=text_wrap(0=Square)
-        let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26);
+        let common_attr: u32 = (4 << 15) | (2 << 18) | (1 << 26) | ((paper_wrap as u32) << 21);
         let common = CommonObjAttr {
             instance_id,
             ctrl_id: 0x67736F20, // "gso " — GenShape
@@ -3014,7 +3053,7 @@ impl DocumentCore {
             treat_as_char: false,
             vert_rel_to: VertRelTo::Paper,
             horz_rel_to: HorzRelTo::Paper,
-            text_wrap: crate::model::shape::TextWrap::Square,
+            text_wrap: paper_wrap,
             horizontal_offset: offset_x_hu.max(0) as u32,
             vertical_offset: offset_y_hu.max(0) as u32,
             width,

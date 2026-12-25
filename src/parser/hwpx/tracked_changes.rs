@@ -326,6 +326,59 @@ fn preserve_source_lines(node: &mut Node) {
     node.children = kept;
 }
 
+/// The surviving paragraph mark owns the joined paragraph's formatting.
+/// Keep the first paragraph's identity and page/column boundary attributes.
+fn inherit_paragraph_format(first: &mut Node, next: &Node) -> Result<(), HwpxError> {
+    let next_start = next
+        .element()
+        .ok_or_else(|| structure("missing paragraph element"))?;
+    let first_start = first
+        .start
+        .as_mut()
+        .ok_or_else(|| structure("missing joined paragraph start"))?;
+    let is_format = |key: &str| matches!(key, "paraPrIDRef" | "styleIDRef");
+    let mut attributes = Vec::new();
+    for attribute in first_start.attributes() {
+        let attribute = attribute.map_err(|e| structure(&e.to_string()))?;
+        if !is_format(attribute.key.as_ref()) {
+            attributes.push((
+                attribute.key.as_ref().to_owned(),
+                attribute
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .map_err(xml_error)?
+                    .into_owned(),
+            ));
+        }
+    }
+    for attribute in next_start.attributes() {
+        let attribute = attribute.map_err(|e| structure(&e.to_string()))?;
+        if is_format(attribute.key.as_ref()) {
+            attributes.push((
+                attribute.key.as_ref().to_owned(),
+                attribute
+                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .map_err(xml_error)?
+                    .into_owned(),
+            ));
+        }
+    }
+    // 첫 저장 문단의 서식은 저장할 때 되살리도록 한 번만 따로 적는다.
+    if attribute(first_start, b"rhwpFirstParaPr")?.is_none() {
+        for (own, name) in [
+            (&b"paraPrIDRef"[..], "rhwpFirstParaPr"),
+            (b"styleIDRef", "rhwpFirstStyle"),
+        ] {
+            let value = attribute(first_start, own)?.unwrap_or_else(|| "0".into());
+            attributes.push((name.to_owned(), value.into()));
+        }
+    }
+    first_start.clear_attributes();
+    for (key, value) in &attributes {
+        first_start.push_attribute((key.as_str(), value.as_str()));
+    }
+    Ok(())
+}
+
 /// One paragraph of a list after projection, on the stored text axis.
 struct Piece {
     merged: bool,
@@ -458,8 +511,9 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
         // the stored lines of the chain: Hancom Print keeps them, and they
         // start a line at the first visible unit after the mark only when
         // the mark breaks the line. Without stored lines the mark breaks.
+        let deleted_boundary = hidden_end;
         let join = previous.is_some()
-            && (hidden_end
+            && (deleted_boundary
                 || start.is_some_and(|(start, starts)| {
                     let line = starts.iter().copied().filter(|&s| s >= start).min();
                     match line {
@@ -485,9 +539,18 @@ fn project_lists(nodes: &mut Vec<Node>, visibility: &Visibility) -> Result<(), H
             preserve_source_lines(&mut output[previous]);
             preserve_source_lines(&mut node);
             if join {
+                if let Some(Event::Empty(start)) = output[previous].event.take() {
+                    output[previous].start = Some(start);
+                }
                 // 저장 문단 경계는 뒤 문단의 머리 속성과 함께 남겨 저장할 때 되살린다.
                 let mut head = node.element().unwrap().to_owned();
                 head.set_name("hp:rhwpBreak");
+                if deleted_boundary {
+                    inherit_paragraph_format(&mut output[previous], &node)?;
+                    // 지운 문단 끝의 글자 모양은 뒤 문단의 첫 run이 대신한다. 빈 run도 서식 변경 이력을
+                    // 지니므로 여기서 버리지 않고 파서가 그 자리의 모양만 바꾼다.
+                    head.push_attribute(("rhwpDeletedEnd", "1"));
+                }
                 output[previous].children.push(Node {
                     start: None,
                     children: Vec::new(),

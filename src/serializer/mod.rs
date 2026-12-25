@@ -17,7 +17,7 @@ pub mod header;
 pub mod hml;
 pub mod hwpx;
 mod hwpx_lineage_lines;
-mod line_cache;
+pub(crate) mod line_cache;
 pub mod mini_cfb;
 /// [#4100] 중첩 OLE CFB 의 스트림 교체 — 루트 CLSID 와 나머지 스트림을 보존한다.
 pub mod ole_container;
