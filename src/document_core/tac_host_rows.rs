@@ -12,6 +12,7 @@ use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
+use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, HeightMeasurer, MeasuredTable,
 };
@@ -28,7 +29,7 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 const ROUNDING_HU: i64 = 10;
 
 /// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px [표 높이를
-/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 직전 측정의 내용 행 높이 px).
+/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 그 앞 명령 뒤의 내용 행 높이 px).
 pub(crate) type TacHostRowCandidate = (
     usize,
     usize,
@@ -43,21 +44,22 @@ impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
     /// 구역 전체를 다시 재는 경우(불러오기 등)는 표 명령이 고쳤다고 표시한 표(`release_row_floor`)만 넣는다.
     /// 일괄 편집이나 각주 번호 갱신이 구역 전체를 다시 짜도 그 표의 높이는 하나씩 한 편집과 같아야 한다.
-    pub(crate) fn tac_host_row_candidates(&self) -> Vec<TacHostRowCandidate> {
+    pub(crate) fn tac_host_row_candidates(&mut self) -> Vec<TacHostRowCandidate> {
         let mut candidates = Vec::new();
         for (section_idx, dirty) in self.dirty_paragraphs.iter().enumerate() {
             let (Some(section), Some(measured)) = (
                 self.document.sections.get(section_idx),
-                self.measured_sections.get(section_idx),
+                self.measured_sections.get_mut(section_idx),
             ) else {
                 continue;
             };
-            // 문단 수가 달라졌으면 직전 측정의 문단 번호가 지금 문단을 가리키지 않는다.
-            let same_paragraphs = measured.fallback_paragraphs.len() == section.paragraphs.len();
+            // 문단 수가 달라졌으면 직전 측정의 문단 번호가 지금 문단을 가리키지 않는다. 표가 그대로면 차례로 잇는다.
+            let same_tables = measured.fallback_paragraphs.len() == section.paragraphs.len()
+                || measured.follow_tables(&section.paragraphs);
             let edited = |para_idx: usize| match dirty.as_deref() {
                 Some(bits) => bits.get(para_idx).copied().unwrap_or(false),
                 None => {
-                    same_paragraphs
+                    same_tables
                         && measured
                             .tables
                             .iter()
@@ -96,7 +98,7 @@ impl DocumentCore {
                             previous.row_heights.clone(),
                             previous
                                 .row_floor_released
-                                .then(|| previous.content_row_heights()),
+                                .then(|| previous.commanded_content_rows()),
                         ));
                     }
                 }
@@ -136,7 +138,7 @@ impl DocumentCore {
                     // 모든 행이 함께 줄면 옛 표 크기가 그만큼 늘려 측정한 행은 낮아지지 않는다.
                     let content_shrank = released
                         .as_ref()
-                        .is_some_and(|rows| table.content_shrank_from(rows));
+                        .map(|rows| table.content_shrank_from(rows));
                     (
                         table.total_height,
                         table.caption_height,
@@ -188,6 +190,7 @@ impl DocumentCore {
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
     /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
+    /// 표 명령이 고친 표면 `command`가 Some(내용이 줄었는가)이고, 저장할 높이를 열린 문서에도 바로 적는다.
     /// 바꾼 높이(px)를 돌려준다. 커진 개체에 아직 맞추지 못했으면 None이다.
     fn fit_table_height(
         &mut self,
@@ -196,9 +199,12 @@ impl DocumentCore {
         control_idx: usize,
         [growth, growth_since_load]: [f64; 2],
         shrank: bool,
-        content_shrank: bool,
+        command: Option<bool>,
     ) -> Option<f64> {
         let profile = self.effective_layout_profile();
+        let saved = command.and_then(|_| {
+            self.table_grown_height_by_path(section_idx, para_idx, &[(control_idx, 0, 0)])
+        });
         let current = self
             .measured_sections
             .get_mut(section_idx)?
@@ -222,6 +228,26 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
+        if command.is_some() && !inline {
+            // 새 표의 높이는 행 합이다. 저장할 높이는 1이 모자랄 수 있어 묶음 편집과 하나씩 한 편집이 갈리므로 행
+            // 합을 바로 쓴다.
+            let new = is_new_table_laid_out_by_rows(table);
+            let rows = if new {
+                Some(drawn)
+            } else {
+                saved.map(i64::from)
+            };
+            if let Some(height) = rows.filter(|&height| height > 0 && height != declared) {
+                table.sync_ctrl_height(height as u32);
+                self.mark_paragraph_dirty(section_idx, para_idx);
+                self.mark_section_dirty(section_idx);
+                return Some(hwpunit_to_px((height - declared) as i32, self.dpi));
+            }
+            if new {
+                return Some(0.0);
+            }
+        }
+        let content_shrank = command == Some(true);
         let growth = px_to_rounded_hu(growth, self.dpi);
         let most = if growth > ROUNDING_HU {
             drawn.max(declared + growth)
@@ -554,7 +580,17 @@ impl DocumentCore {
                 return false;
             }
         }
-        if crate::renderer::para_has_no_stored_line_segs(para) {
+        // 한 번에 묶은 편집에서 문단을 나누면 줄을 먼저 다시 짜, 줄이 이미 새 행 높이를 담는다.
+        let margins = i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
+        let line_fits = (i64::from(table.common.height) - content).abs() > ROUNDING_HU
+            && control_line_seg_index(para, control_idx)
+                .and_then(|row| para.line_segs.get(row))
+                .is_some_and(|seg| {
+                    let line_table = i64::from(seg.text_height) - margins - caption_hu;
+                    seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+                        && (line_table - content).abs() <= ROUNDING_HU
+                });
+        if line_fits || crate::renderer::para_has_no_stored_line_segs(para) {
             let para = &mut self.document.sections[section_idx].paragraphs[para_idx];
             let (Ok(content @ 1..), Some(Control::Table(table))) =
                 (u32::try_from(content), para.controls.get_mut(control_idx))
@@ -577,7 +613,6 @@ impl DocumentCore {
             return false;
         };
         let declared = i64::from(table.common.height);
-        let margins = i64::from(table.outer_margin_top) + i64::from(table.outer_margin_bottom);
         // 줄이 담은 표 높이가 선언 높이와 같아야 한다. 칸 그림 속성 변경처럼 표 크기를 먼저 고친 편집은 선언 높이가 줄보다 앞서 있으므로,
         // 직전 쪽 나누기가 잰 높이를 담은 줄도 그 표의 줄로 본다.
         let old_band = i64::from(seg.text_height);

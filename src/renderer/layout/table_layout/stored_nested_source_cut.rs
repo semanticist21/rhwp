@@ -2,13 +2,16 @@
 
 use crate::model::control::Control;
 use crate::model::paragraph::LineSeg;
+use crate::model::shape::TextWrap;
 use crate::model::table::{Cell, Table};
 
 use super::{CellUnit, LayoutEngine, NestedTableCut, ResolvedStyleSet};
 
 impl LayoutEngine {
-    /// 저장 글줄 뒤의 단일 자식 표가 아직 현재 컷에 들어오지 않은 호스트 문단.
-    pub(in crate::renderer::layout) fn stored_carried_child_host(
+    /// 조각의 끝이 자른 문단의 하위 표가 아직 이 조각에 들어오지 않았으면 그 문단이다.
+    /// 다음 조각의 시작 유닛 뒤에 표의 유닛이 남아 있으므로, 자리가 남아도 표는 그 조각이 그린다.
+    /// 문단 안에서 쪽이 나뉘어 저장된 작은 표는 유닛 없이 마지막 글줄 뒤에 놓이므로 그 글줄을 따른다.
+    pub(in crate::renderer::layout) fn child_table_left_to_next_cut(
         &self,
         table: &Table,
         cell: &Cell,
@@ -16,43 +19,31 @@ impl LayoutEngine {
         end: usize,
         styles: &ResolvedStyleSet,
     ) -> Option<usize> {
-        let profile = self.profile.get();
-        if start >= end
-            || cell.dirty_flag
-            || profile.session_edited()
-            || !(profile.hwpx_stored_layout() || profile.hwp5_stored_pagination_layout())
-        {
-            return None;
-        }
         let units = self.cell_units(cell, table, styles);
-        let previous = units.get(end - 1)?;
-        let next = units.get(end)?;
-        if previous.para_idx != next.para_idx
-            || previous.empty_spacer
-            || previous.reflowed_line_slot
-            || previous.vis_start >= previous.vis_end
-            || next.vis_start != previous.vis_end
-            || next.vis_start != next.vis_end
-            || (next.nested_row.is_none() && !next.mixed_nested_fragment)
-        {
-            return None;
-        }
-        let paragraph = cell.paragraphs.get(previous.para_idx)?;
-        let line = paragraph.line_segs.get(previous.vis_end - 1)?;
-        (!paragraph.stored_text_partition_is_dirty()
-            && !paragraph.cell_format_vpos_dirty
-            && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
-            && paragraph
-                .controls
-                .iter()
-                .filter(|control| matches!(control, Control::Table(_)))
-                .count()
-                == 1
-            && !units[start..end].iter().any(|unit| {
-                unit.para_idx == previous.para_idx
-                    && (unit.nested_row.is_some() || unit.mixed_nested_fragment)
-            }))
-        .then_some(previous.para_idx)
+        let host = units.get(end)?.para_idx;
+        let mut tables = (cell.paragraphs.get(host)?.controls.iter().enumerate()).filter_map(
+            |(index, control)| match control {
+                Control::Table(child) => Some((index, child.as_ref())),
+                _ => None,
+            },
+        );
+        let (control, child) = tables.next().filter(|_| tables.next().is_none())?;
+        let owns_child = |unit: &CellUnit| {
+            unit.para_idx == host && (unit.nested_row.is_some() || unit.mixed_nested_fragment)
+        };
+        let left = if units.iter().any(owns_child) {
+            units[end..].iter().any(owns_child) && !units.get(start..end)?.iter().any(owns_child)
+        } else {
+            !child.common.treat_as_char
+                && child.common.text_wrap == TextWrap::TopAndBottom
+                && self
+                    .stored_nested_before_visible_host(table, cell, host, styles)
+                    .is_none()
+                && self
+                    .stored_nested_float_placement(table, cell, host, child, control, 0.0, styles)
+                    .is_none()
+        };
+        left.then_some(host)
     }
 
     /// 현재 조각의 첫 자식이 닫히는 좌표는 그 직후 저장 줄로 확인한다.

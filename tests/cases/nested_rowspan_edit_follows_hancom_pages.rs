@@ -280,14 +280,20 @@ fn typing_beside_the_row_span_cell_keeps_its_child_table_on_its_page() {
 
 #[test]
 fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
-    // 한 행도 못 넣은 하위 표를 다음 조각이 다시 그리는 칸에서는, 앞 조각이 통째로 그리면 두 쪽에 겹친다.
+    // 다음 조각의 시작 유닛 뒤에 하위 표가 남으면 자리가 있어도 그 조각이 그리고, 남지 않으면 자리가
+    // 없어도 이 조각이 그린다. 앞을 어기면 두 쪽에 겹치고 뒤를 어기면 어느 쪽에도 나오지 않는다.
     let cases = [
-        ("cell-spacing-600", 11, 0, usize::MAX, 12, ["B0", "B1"]),
-        ("cell-spacing-600", 4, 0, usize::MAX, 12, ["B0", "B1"]),
-        ("cell-spacing-0", TYPED.0, 2, usize::MAX, 3, ["A0", "A1"]),
-        ("cell-spacing-0", TYPED.0, 2, 0, 1, ["A0", "A1"]),
+        ("cell-spacing-600", 11, 0, usize::MAX, 12),
+        ("cell-spacing-600", 4, 0, usize::MAX, 12),
+        ("cell-spacing-600", TYPED.0, 2, usize::MAX, 3),
+        ("cell-spacing-600", TYPED.0, 2, usize::MAX, 12),
+        ("cell-spacing-0", TYPED.0, 2, 0, 1),
+        ("cell-spacing-0", TYPED.0, 2, usize::MAX, 3),
+        ("cell-spacing-0", TYPED.0, 2, usize::MAX, 12),
+        ("cell-spacing-0", TYPED.0, 4, usize::MAX, 1),
     ];
-    for (name, cell, para, offset, repeat, children) in cases {
+    let mut wrong = Vec::new();
+    for (name, cell, para, offset, repeat) in cases {
         let mut doc = open(name);
         let length = nested_paragraph(&doc, cell, para).text.chars().count();
         doc.insert_text_in_cell_by_path(
@@ -301,10 +307,13 @@ fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
         let hwpx =
             HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
         for (case, doc) in [("편집 중", &doc), ("hwpx", &hwpx)] {
-            for child in children {
-                let pages = pages_drawing(doc, child);
-                assert_eq!(pages.len(), 1, "{name} 칸 {cell} {case} {child}: {pages:?}");
+            let pages = ["A0", "A1", "B0", "B1"].map(|child| pages_drawing(doc, child));
+            if pages.iter().any(|pages| pages.len() != 1) {
+                wrong.push(format!(
+                    "{name} 칸 {cell} 문단 {para} ×{repeat} {case}: {pages:?}"
+                ));
             }
         }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

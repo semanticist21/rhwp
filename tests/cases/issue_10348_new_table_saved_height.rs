@@ -52,6 +52,15 @@ fn filled_table(rows: u32, font_size: u32) -> HwpDocument {
     doc
 }
 
+/// 그린 행 높이 합(HWPUNIT).
+fn drawn_height(doc: &HwpDocument) -> u32 {
+    let (para, control, _) = first_table(doc);
+    let json = doc.get_table_cell_bboxes(0, para, control, None).unwrap();
+    let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let rows = cells.iter().step_by(COLS as usize);
+    (rows.map(|cell| cell["h"].as_f64().unwrap()).sum::<f64>() * 75.0).round() as u32
+}
+
 /// 쪽마다 글자가 놓인 세로 위치.
 fn text_rows(doc: &HwpDocument) -> Vec<Vec<f64>> {
     (0..doc.page_count())
@@ -115,22 +124,37 @@ fn smaller_text_keeps_the_rows_in_place_after_saving_twice() {
 
 #[test]
 fn saving_writes_the_drawn_height_without_touching_the_open_document() {
-    let doc = filled_table(10, 800);
-    let before = first_table(&doc).2.common.height;
-    let reopened = HwpDocument::new(&doc.export_hwpx().unwrap()).unwrap();
-    let saved = first_table(&reopened).2;
-    // 칸 안 여백 141 + 글줄 800 + 여백 141
-    assert!(
-        saved.common.height.abs_diff(10 * 1082) <= 10,
-        "{}",
-        saved.common.height
-    );
-    assert!(saved.common.height < before);
-    assert_eq!(first_table(&doc).2.common.height, before);
-    assert!(saved
-        .cells
-        .iter()
-        .all(|cell| cell.paragraphs[0].text == "항목"));
+    // 처음에는 표 명령이 표 높이를 어림값 그대로 두고 저장본만 고쳐, 저장 높이가 열린 문서보다 작아야 했다.
+    // 이제 칸 글자 크기를 바꿀 때마다 그 표를 다시 재서 열린 문서의 표 높이도 줄어든 행을 따라간다. 한/글도 행을
+    // 내용 높이로 그리므로 그린 높이, 열린 문서의 높이, 저장 높이가 모두 행 합과 같아야 한다.
+    // 행 높이는 칸 안 여백 141 + 글줄 + 여백 141이다.
+    // 글자를 키워 행이 자란 표도 같다.
+    for font_size in [800, 1000, 1200] {
+        let rows = 10 * (font_size + 282);
+        let doc = filled_table(10, font_size);
+        let before = first_table(&doc).2.common.height;
+        let hwpx = HwpDocument::new(&doc.export_hwpx().unwrap()).unwrap();
+        let hwp = HwpDocument::new(&doc.export_hwp().unwrap()).unwrap();
+        assert_eq!(first_table(&doc).2.common.height, before);
+        for (label, doc) in [("열린 문서", &doc), ("hwpx", &hwpx), ("hwp", &hwp)] {
+            let height = first_table(doc).2.common.height;
+            assert!(
+                height.abs_diff(rows) <= 10,
+                "{label} {font_size}: 표 높이 {height}"
+            );
+            // 칸 좌표는 0.1px로 반올림한다.
+            let drawn = drawn_height(doc);
+            assert!(
+                drawn.abs_diff(rows) <= 40,
+                "{label} {font_size}: 그린 높이 {drawn}"
+            );
+            assert!(first_table(doc)
+                .2
+                .cells
+                .iter()
+                .all(|cell| cell.paragraphs[0].text == "항목"));
+        }
+    }
 }
 
 #[test]
@@ -140,6 +164,33 @@ fn default_and_larger_text_keep_their_height_rule() {
         let reopened = HwpDocument::new(&doc.export_hwpx().unwrap()).unwrap();
         let height = first_table(&reopened).2.common.height;
         assert!(height.abs_diff(10 * (font_size + 282)) <= 10, "{height}");
+    }
+}
+
+#[test]
+fn a_reopened_table_holds_the_height_it_saves_after_its_text_grows() {
+    // 다시 연 표도 글자를 키우면 저장할 높이를 열린 문서에 바로 적는다.
+    let made = filled_table(10, 800);
+    for bytes in [made.export_hwpx().unwrap(), made.export_hwp().unwrap()] {
+        let mut doc = HwpDocument::new(&bytes).unwrap();
+        let (p, c, _) = first_table(&doc);
+        for cell in 0..10 * COLS as usize {
+            doc.apply_char_format_in_cell(
+                0,
+                p as usize,
+                c as usize,
+                cell,
+                0,
+                0,
+                2,
+                r#"{"fontSize":1200}"#,
+            )
+            .unwrap();
+        }
+        let saved = HwpDocument::new(&doc.export_hwpx().unwrap()).unwrap();
+        let saved = first_table(&saved).2.common.height;
+        assert_eq!(first_table(&doc).2.common.height, saved);
+        assert!(saved.abs_diff(10 * 1482) <= 10, "{saved}");
     }
 }
 

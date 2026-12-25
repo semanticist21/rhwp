@@ -1000,6 +1000,12 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
     ),
     (
         "commands/table_ops.rs",
+        "paste_table_cells_by_path",
+        Exempt::DelegatesTo("place_table_cells"),
+        "쪽 나누기를 한 번으로 묶는 래퍼다. 셀을 붙이는 본체가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/table_ops.rs",
         "copy_table_cells_transposed_native",
         Exempt::SessionState,
         "복사 — `table_transpose_clipboard` 에만 기록.",
@@ -1071,6 +1077,13 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         "restore_snapshot_native",
         Exempt::WholeDocument,
         "스냅샷 문서로 통째 복원. 스냅샷은 저장 시점의 패스스루 상태를 그대로 담고 있다.",
+    ),
+    (
+        "commands/document.rs",
+        "restore_cell_typing_snapshot_native",
+        Exempt::WholeDocument,
+        "표 셀 글자 입력의 되돌리기·다시 실행. `restore_snapshot_native` 처럼 `self.document` 를 \
+         스냅샷 문서로 통째 바꾸므로 패스스루도 스냅샷 시점 것이 된다.",
     ),
     (
         "commands/delete_fragment.rs",

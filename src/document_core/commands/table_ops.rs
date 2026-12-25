@@ -294,6 +294,21 @@ impl DocumentCore {
                 if table.common.height != height {
                     table.sync_ctrl_height(height);
                 }
+                // 글자처럼 취급한 표의 저장 줄은 아래에서 표가 홀로 쓸 때만 옮긴다. 직전 측정도 새 높이로 적어 다음 쪽
+                // 나누기가 그대로 둔 줄을 옮기지 않게 한다.
+                if table.common.treat_as_char {
+                    let grown = crate::renderer::hwpunit_to_px(
+                        (i64::from(height) - declared) as i32,
+                        self.dpi,
+                    );
+                    let measured = self.measured_sections.get_mut(section_idx);
+                    for table in measured.into_iter().flat_map(|section| &mut section.tables) {
+                        if (table.para_index, table.control_index) == (parent_para_idx, control_idx)
+                        {
+                            table.total_height += grown;
+                        }
+                    }
+                }
             }
         }
         if !self
