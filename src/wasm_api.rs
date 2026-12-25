@@ -13007,6 +13007,7 @@ impl HwpDocument {
     /// 그리고 원본 레코드로 다시 쓰는 바탕쪽·구역 끝 목록(확장 바탕쪽·메모)의 문단 머리와 덧말을 함께 고친다.
     fn remap_style_ids(&mut self, remap: impl Fn(u16) -> u16) {
         use crate::model::identity::walk::{walk, Node};
+        use crate::model::track_change::TrackedItem;
 
         let remap_records = |records: &mut [crate::model::document::RawRecord]| {
             // 저장된 바탕쪽은 원본 레코드를 다시 쓴다. 문단·덧말의 스타일 슬롯만 함께 보정한다.
@@ -13039,11 +13040,16 @@ impl HwpDocument {
                 }
             }
         };
-        let remap_paragraphs = |paragraphs: &mut [Paragraph]| {
+        fn remap_paragraphs(
+            paragraphs: &mut [Paragraph],
+            remap: &dyn Fn(u16) -> u16,
+            remap_records: &dyn Fn(&mut [crate::model::document::RawRecord]),
+        ) {
+            let renumber = |style: &mut u8| *style = remap(u16::from(*style)) as u8;
             walk(paragraphs, |node| {
                 match node {
                     Node::Paragraph(para) => {
-                        para.style_id = remap(u16::from(para.style_id)) as u8;
+                        renumber(&mut para.style_id);
                         // 글자에 적힌 글자 스타일(영역 태그 종류 1)도 따라간다. 지운 스타일(0으로
                         // 옮겨짐)을 가리키던 영역은 바탕글 글자 스타일이 되지 않게 지운다.
                         para.range_tags.retain_mut(|tag| {
@@ -13054,6 +13060,27 @@ impl HwpDocument {
                             tag.tag = (tag.tag & 0xff00_0000) | new;
                             new != 0
                         });
+                        // 변경 추적으로 숨은 원문과 저장 문단도 같은 스타일 표를 가리킨다.
+                        if let Some(tracking) = &mut para.tracking {
+                            if let Some((_, style)) = &mut tracking.first_format {
+                                renumber(style);
+                            }
+                            for at in &mut tracking.items {
+                                if let TrackedItem::Hidden(hidden) | TrackedItem::Break(hidden) =
+                                    &mut at.item
+                                {
+                                    remap_paragraphs(
+                                        std::slice::from_mut(&mut **hidden),
+                                        remap,
+                                        remap_records,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(tail) = &mut para.split_tail {
+                            renumber(&mut tail.own.1);
+                            renumber(&mut tail.shown.1);
+                        }
                     }
                     Node::Control(Control::Ruby(ruby)) => {
                         ruby.style_id_ref = remap(ruby.style_id_ref);
@@ -13066,7 +13093,9 @@ impl HwpDocument {
                 Ok(())
             })
             .expect("style reference traversal is infallible");
-        };
+        }
+        let remap_paragraphs =
+            |paragraphs: &mut [Paragraph]| remap_paragraphs(paragraphs, &remap, &remap_records);
         // 구역 끝 목록은 원본 레코드와 모델 투영이 같을 때만 저장한다. 둘을 함께 고쳤으면 다시 봉인한다.
         let tail_sealed =
             crate::model::section_tail::validate_preservation(&self.core.document).is_ok();

@@ -1170,3 +1170,36 @@ fn an_object_put_in_place_of_deleted_lines_keeps_their_formats() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// 스타일을 지우거나 옮기면 지운 문단 끝 뒤에 숨은 저장 문단의 스타일 번호도 따라간다.
+#[test]
+fn deleting_a_style_renumbers_the_hidden_paragraphs_too() {
+    let mut doc = rhwp::wasm_api::HwpDocument::create_empty();
+    doc.create_blank_document_native().unwrap();
+    let ids: Vec<u8> = ["하나", "둘", "셋"]
+        .iter()
+        .map(|name| doc.create_style(&format!(r#"{{"name":"{name}","type":0}}"#)) as u8)
+        .collect();
+    for (para, text) in ["나나", "다다", "라라"].into_iter().enumerate() {
+        doc.insert_text_native(0, para, 0, text).unwrap();
+        doc.split_paragraph_native(0, para, 2, None).unwrap();
+        doc.apply_style_native(0, para, usize::from(ids[[1, 2, 1][para]]))
+            .unwrap();
+    }
+    delete_paragraph_end(&mut doc, 0);
+    delete_paragraph_end(&mut doc, 0);
+    assert!(doc.delete_style(u32::from(ids[0])));
+    reject_all(&mut doc);
+    let styles: Vec<_> = (doc.document().sections[0].paragraphs.iter())
+        .take(3)
+        .map(|p| (p.text.as_str(), p.style_id))
+        .collect();
+    assert_eq!(
+        styles,
+        [
+            ("나나", ids[1] - 1),
+            ("다다", ids[2] - 1),
+            ("라라", ids[1] - 1)
+        ]
+    );
+}
