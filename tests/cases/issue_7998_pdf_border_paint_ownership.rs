@@ -383,7 +383,11 @@ fn stale_geometry_owner_and_ambiguous_ids_cannot_attach_border_metadata() {
         .unwrap();
     let owners = |d: &rhwp::model::document::Document| {
         let bytes = border_paint::encode(d).unwrap().unwrap();
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+        // 셀에 붙은 그리기라는 것만 적은 기록(0x20)은 테두리 소유가 아니다.
+        bytes[12..]
+            .chunks_exact(69)
+            .filter(|r| r[28] & 0x20 == 0)
+            .count()
     };
     let before = owners(&d);
     d.sections[0].paragraphs[0].controls.push(duplicate);

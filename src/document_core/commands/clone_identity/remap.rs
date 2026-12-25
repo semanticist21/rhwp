@@ -24,23 +24,42 @@ use crate::model::{
     shape::{common_obj_offsets, CommonObjAttr, ShapeObject},
 };
 
-#[derive(Default)]
-struct ReferenceMap(BTreeMap<u32, Option<u32>>);
+/// 옛 번호가 받은 새 번호. 옛 버전에서 셀을 붙인 문서는 칸마다 같은 번호가 있으므로, 문단 목록(칸·글상자·주석)마다
+/// 그 안의 번호를 따로 모아 참조를 품은 가장 안쪽 목록에서 찾는다. 겹치지 않은 번호는 어느 목록에서 찾아도 같다.
+struct ReferenceMap {
+    ids: BTreeMap<(usize, u32), Option<u32>>,
+    /// 지금 도는 자리를 품은 목록들. 0은 조각 전체다.
+    open: Vec<usize>,
+    lists: usize,
+}
+
+impl Default for ReferenceMap {
+    fn default() -> Self {
+        Self {
+            ids: BTreeMap::new(),
+            open: vec![0],
+            lists: 1,
+        }
+    }
+}
 
 impl ReferenceMap {
     fn add(&mut self, old: u32, new: u32) {
-        self.0
-            .entry(old)
-            .and_modify(|value| {
-                if *value != Some(new) {
-                    *value = None;
-                }
-            })
-            .or_insert(Some(new));
+        for &list in &self.open {
+            self.ids
+                .entry((list, old))
+                .and_modify(|value| {
+                    if *value != Some(new) {
+                        *value = None;
+                    }
+                })
+                .or_insert(Some(new));
+        }
     }
 
     fn rewrite(&self, id: &mut u32, kind: &str) -> Result<(), HwpError> {
-        match self.0.get(id) {
+        let found = (self.open.iter().rev()).find_map(|&list| self.ids.get(&(list, *id)));
+        match found {
             Some(Some(new)) => *id = *new,
             Some(None) => {
                 return Err(HwpError::RenderError(format!(
@@ -51,6 +70,45 @@ impl ReferenceMap {
             None => {}
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct References {
+    subjects: ReferenceMap,
+    fields: ReferenceMap,
+    links: LinkTargets,
+}
+
+impl References {
+    fn maps(&mut self) -> [&mut ReferenceMap; 8] {
+        let links = &mut self.links;
+        [
+            &mut self.subjects,
+            &mut self.fields,
+            &mut links.outline,
+            &mut links.table,
+            &mut links.figure,
+            &mut links.equation,
+            &mut links.footnote,
+            &mut links.endnote,
+        ]
+    }
+
+    /// 두 번 도는 차례가 같으므로 목록은 연 차례로 가린다.
+    fn follow(&mut self, node: &Node<'_>) {
+        for map in self.maps() {
+            match node {
+                Node::Paragraphs(_) => {
+                    map.open.push(map.lists);
+                    map.lists += 1;
+                }
+                Node::End => {
+                    map.open.pop();
+                }
+                _ => return,
+            }
+        }
     }
 }
 
@@ -190,14 +248,18 @@ pub(crate) fn reidentify_with_allocator(
     allocator: &mut Allocator,
 ) -> Result<(), HwpError> {
     crate::model::marks::clear_position_marks(paras);
-    let mut subjects = ReferenceMap::default();
-    let mut fields = ReferenceMap::default();
-    let mut links = LinkTargets::default();
+    let mut references = References::default();
 
     // All destinations are assigned before any forward/backward ref is resolved.
     walk(paras, |node| {
+        references.follow(node);
+        let References {
+            subjects,
+            fields,
+            links,
+        } = &mut references;
         match node {
-            Node::Paragraphs(_) => {}
+            Node::Paragraphs(_) | Node::End => {}
             Node::Paragraph(para) => {
                 if let Some(raw) = para.raw_header_extra.get_mut(6..10) {
                     let id = allocator.id()?;
@@ -216,7 +278,7 @@ pub(crate) fn reidentify_with_allocator(
                     &mut links.table,
                 )?,
                 Control::Picture(pic) => {
-                    remap_picture(pic, allocator, &mut subjects, &mut links.figure)?
+                    remap_picture(pic, allocator, subjects, &mut links.figure)?
                 }
                 Control::Equation(eq) => remap_common_raw(
                     &mut eq.common,
@@ -247,7 +309,7 @@ pub(crate) fn reidentify_with_allocator(
             },
             Node::Shape(shape) => {
                 if let ShapeObject::Picture(pic) = shape {
-                    remap_picture(pic, allocator, &mut subjects, &mut links.figure)?;
+                    remap_picture(pic, allocator, subjects, &mut links.figure)?;
                 } else {
                     let old_common = shape.common().instance_id;
                     let old_drawing = shape.drawing().map(|d| d.inst_id);
@@ -263,7 +325,7 @@ pub(crate) fn reidentify_with_allocator(
                     if let Some(old) = old_drawing.filter(|id| *id != 0) {
                         subjects.add(old, target);
                     }
-                    subject_common(&mut subjects, old_common, target);
+                    subject_common(subjects, old_common, target);
                     if let ShapeObject::Ole(ole) = shape {
                         if ole.hwpx_ole_id.is_some() {
                             ole.hwpx_ole_id = Some(allocator.id()?);
@@ -275,7 +337,16 @@ pub(crate) fn reidentify_with_allocator(
         Ok(())
     })?;
 
+    for map in references.maps() {
+        map.lists = 1;
+    }
     walk(paras, |node| {
+        references.follow(node);
+        let References {
+            subjects,
+            fields,
+            links,
+        } = &references;
         match node {
             Node::Paragraph(para) => {
                 LinkTargets::paragraph(para, |command, cross| links.command(command, cross))?;

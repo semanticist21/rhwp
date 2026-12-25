@@ -96,14 +96,18 @@ impl CellBorderPaint {
         }
     }
 }
+/// 테두리 노릇을 할 수 있는 그림·도형의 공통 속성.
+pub(crate) fn common_mut(c: &mut Control) -> Option<&mut CommonObjAttr> {
+    match c {
+        Control::Picture(p) => Some(&mut p.common),
+        Control::Shape(s) => Some(s.common_mut()),
+        _ => None,
+    }
+}
 /// Called only after validating the current binding. Remaining sides keep the
 /// same physical crop/resource; the journal captures the old role for undo.
 pub(crate) fn keep_sides(c: &mut Control, mask: u8, outside: bool) -> Option<()> {
-    let a = match c {
-        Control::Picture(p) => &mut p.common,
-        Control::Shape(s) => s.common_mut(),
-        _ => return None,
-    };
+    let a = common_mut(c)?;
     if outside {
         let tag = a.outside_cell_border_paint.as_mut()?;
         let pen = tag.paint.cell_pen;
@@ -911,6 +915,14 @@ impl Record {
     }
 }
 
+/// 테두리 소유 없이 셀에 붙은 그리기라는 것만 적는 기록의 자리.
+const FRAME_ONLY: CellBorderPaint = CellBorderPaint {
+    side: CellSide::Left,
+    source_id: 0,
+    sides: 0,
+    cell_pen: None,
+};
+
 pub fn encode(doc: &Document) -> Result<Option<Vec<u8>>, String> {
     encode_with_storage(doc, &crate::storage::Unbounded)
 }
@@ -959,16 +971,7 @@ where
                 let (paint, hash, frame_only) = if let Some((paint, hash)) = border {
                     (paint, hash, false)
                 } else {
-                    (
-                        CellBorderPaint {
-                            side: CellSide::Left,
-                            source_id: 0,
-                            sides: 0,
-                            cell_pen: None,
-                        },
-                        frame.unwrap(),
-                        true,
-                    )
+                    (FRAME_ONLY, frame.unwrap(), true)
                 };
                 storage
                     .push(
@@ -1026,9 +1029,17 @@ where
         }
         Ok(())
     })?;
-    // 번호가 겹쳐 어느 셀의 테두리인지 가릴 수 없는 그림은 보통 그림으로 저장한다. 그림은 그대로 보이고 테두리로
-    // 고치는 연결만 잃는다. 여기서 거절하면 사용자가 문서를 통째로 저장하지 못한다.
-    records.retain(|r| counts.get(&r.id) == Some(&1) && counts.get(&r.owner.table) == Some(&1));
+    // 번호가 겹쳐 어느 셀의 테두리인지 가릴 수 없는 그림은 테두리로 고치는 연결만 뺀다. 여기서 거절하면 사용자가 문서를
+    // 통째로 저장하지 못한다. 셀에 붙은 그리기라는 표시는 읽을 때 셀마다 다시 확인하므로 번호마다 하나씩 남긴다. 그마저
+    // 빼면 다시 열 때 그림이 셀 안 여백 아래로 내려가고 글도 밀린다.
+    records.retain_mut(|r| {
+        if counts.get(&r.id) == Some(&1) && counts.get(&r.owner.table) == Some(&1) {
+            return true;
+        }
+        r.paint = FRAME_ONLY;
+        r.frame_only = true;
+        r.frame && counts.insert(r.id, 0) != Some(0)
+    });
     if records.is_empty() {
         return Ok(None);
     }
@@ -1144,10 +1155,9 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
         let Some(record) = records.get(&r.as_ref().common().instance_id) else {
             return;
         };
-        if counts.get(&record.id) != Some(&1)
-            || counts.get(&record.owner.table) != Some(&1)
-            || r.as_ref().raster() != record.raster
-        {
+        let unique =
+            counts.get(&record.id) == Some(&1) && counts.get(&record.owner.table) == Some(&1);
+        if (!unique && !record.frame_only) || r.as_ref().raster() != record.raster {
             return;
         }
         if let Some(frame) = record.outside {
@@ -1165,18 +1175,17 @@ pub fn decode(doc: &mut Document, bytes: &[u8]) {
                     fingerprint: record.fingerprint,
                 });
             }
-        } else if counts.get(&record.id) == Some(&1)
-            && counts.get(&record.owner.table) == Some(&1)
-            && owner == Some(record.owner)
-            && (if record.frame_only {
-                frame_fingerprint(r.as_ref(), record.owner, &mut resources)
-            } else {
-                fingerprint(r.as_ref(), record.owner, record.paint, &mut resources)
-            }) == Some(record.fingerprint)
-            && (!record.frame
-                || frame_fingerprint(r.as_ref(), record.owner, &mut resources)
-                    == Some(record.fingerprint))
-        {
+        } else if let Some(owner) = owner.filter(|&owner| !unique || owner == record.owner) {
+            // 번호가 겹친 그림은 놓인 셀마다 셀에 붙은 그리기인지만 확인한다.
+            if (!record.frame_only
+                && fingerprint(r.as_ref(), owner, record.paint, &mut resources)
+                    != Some(record.fingerprint))
+                || (record.frame
+                    && frame_fingerprint(r.as_ref(), owner, &mut resources)
+                        != Some(record.fingerprint))
+            {
+                return;
+            }
             r.seal(record.fingerprint);
             r.common().cell_frame_paint = record.frame;
             if !record.frame_only {

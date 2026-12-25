@@ -5932,7 +5932,7 @@ impl DocumentCore {
     /// 않아 칸 안 표가 그 안에 눌리고 글이 테두리 밖으로 나간다.
     /// 바깥 칸 줄을 다시 짜면 그 칸의 사다리도 다시 쌓으므로 더 바깥 표도 같은 길로 맞춘다.
     /// 칸 내용을 지워 줄어든 표는 행 내용까지 줄이되 칸 높이(cellSz) 합 아래로는 줄이지 않는다.
-    fn fit_nested_table_by_path(
+    pub(super) fn fit_nested_table_by_path(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,

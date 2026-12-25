@@ -650,6 +650,7 @@ impl DocumentCore {
             held_table_heights: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
+            removed_changes: Vec::new(),
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,
@@ -5029,6 +5030,7 @@ impl DocumentCore {
             document: self.document.clone(),
             text_reflowed_tables: self.text_reflowed_table_paths_for_snapshot(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
+            removed_changes: self.removed_changes.clone(),
         }
     }
 
@@ -5098,6 +5100,7 @@ impl DocumentCore {
             .find(|snapshot| snapshot.id == id)
             .cloned()
             .ok_or_else(|| HwpError::RenderError(format!("스냅샷 {} 없음", id)))?;
+        self.follow_removed_changes(snapshot.removed_changes);
         self.document = snapshot.document;
         self.loaded_unreferenced_bin_data = snapshot.loaded_unreferenced_bin_data;
         self.restore_text_reflowed_tables_from_snapshot(&snapshot.text_reflowed_tables);

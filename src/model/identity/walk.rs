@@ -8,6 +8,8 @@ use crate::model::{
 
 pub(crate) enum Node<'a> {
     Paragraphs(&'a mut [Paragraph]),
+    /// 앞서 연 `Paragraphs`를 그 안의 목록까지 다 돌았다.
+    End,
     Paragraph(&'a mut Paragraph),
     Control(&'a mut Control),
     Shape(&'a mut ShapeObject),
@@ -33,8 +35,10 @@ pub(crate) fn walk(
         visit(&mut node)?;
         match node {
             Node::Paragraphs(paras) => {
+                stack.push(Node::End);
                 stack.extend(paras.iter_mut().rev().map(Node::Paragraph));
             }
+            Node::End => {}
             Node::Paragraph(para) => {
                 stack.extend(para.controls.iter_mut().rev().map(Node::Control))
             }
