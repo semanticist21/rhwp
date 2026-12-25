@@ -240,32 +240,166 @@ fn cells_pasted_with_rows_and_columns_swapped_can_be_saved() {
     }
 }
 
-/// 칸 안의 표에 바꿔 붙여도 원래 셀의 테두리를 잃지 않고 저장한다.
+/// 칸 안의 표에 붙여도(행·열을 바꾸든 그대로든) 원래 셀의 테두리를 잃지 않고 저장하고, 자란 표를 같은 자리에 그린다.
 #[test]
 fn cells_swapped_into_a_nested_table_can_be_saved() {
     for (name, source) in sources() {
-        let mut core = open(name);
-        let (para, path, table) = find(&core, source);
-        let last = (table.row_count - 1, table.col_count - 1);
-        core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, last.0, last.1))
+        for swapped in [true, false] {
+            let label = format!("{name}의 {source}, 행·열 바꿈 {swapped}");
+            let mut core = open(name);
+            let (para, path, table) = find(&core, source);
+            let range = (0, 0, table.row_count - 1, table.col_count - 1);
+            if swapped {
+                core.copy_table_cells_transposed_by_path(0, para, &path, range)
+            } else {
+                core.copy_table_cells_by_path(0, para, &path, range)
+            }
             .unwrap();
-        let id = add_table(&mut core);
-        let (host, outer, _) = find(&core, id);
-        let (rows, cols) = (table.col_count, table.row_count);
-        core.create_table_in_cell_by_path_native(0, host, &outer, 0, rows, cols, None, None, true)
+            let id = add_table(&mut core);
+            let (host, outer, _) = find(&core, id);
+            let (rows, cols) = (table.col_count, table.row_count);
+            core.create_table_in_cell_by_path_native(
+                0, host, &outer, 0, rows, cols, None, None, true,
+            )
             .unwrap();
-        let (para, path) = (tables(&core).into_iter())
-            .find(|(para, path, _)| *para == host && path.len() == 2 && path[0].0 == outer[0].0)
-            .map(|(para, path, _)| (para, path))
+            let (para, path) = (tables(&core).into_iter())
+                .find(|(para, path, _)| *para == host && path.len() == 2 && path[0].0 == outer[0].0)
+                .map(|(para, path, _)| (para, path))
+                .unwrap();
+            if swapped {
+                core.paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
+            } else {
+                core.paste_table_cells_by_path(0, para, &path, 0, 0, "overwrite")
+            }
             .unwrap();
-        core.paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
-            .unwrap();
-        check(&core, name);
-        assert_eq!(owned(&find(&core, source).2), owned(&table), "{name}");
+            check(&core, &label);
+            assert_eq!(owned(&find(&core, source).2), owned(&table), "{label}");
+        }
     }
 }
 
-/// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장한다.
+/// 셀 하나나 보통 표의 셀을 테두리 그림이 든 표에 끼워 넣어도 그 표에 줄과 칸을 더 넣을 수 있다.
+#[test]
+fn a_table_with_drawn_borders_takes_lines_after_cells_are_inserted() {
+    for (name, source) in sources() {
+        for mode in &MODES[2..] {
+            for from_plain in [false, true] {
+                let label = format!("{name}의 {source}, {mode}, 보통 표에서 {from_plain}");
+                let mut core = open(name);
+                let from = if from_plain {
+                    add_table(&mut core)
+                } else {
+                    source
+                };
+                let (para, path, _) = find(&core, from);
+                core.copy_table_cells_by_path(0, para, &path, (0, 0, 0, 0))
+                    .unwrap();
+                let (para, path, table) = find(&core, source);
+                let last = (table.row_count - 1, table.col_count - 1);
+                core.paste_table_cells_by_path(0, para, &path, last.0, last.1, mode)
+                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                check(&core, &label);
+                for row in [true, false] {
+                    core.edit_table_lines_by_path(0, para, &path, row, false, 0, true)
+                        .unwrap_or_else(|error| panic!("{label}, 줄 {row}: {error}"));
+                }
+                save(&core, &format!("{label}, 줄·칸 넣기"));
+            }
+        }
+    }
+}
+
+/// 테두리 노릇을 하는 그림의 수. 셀 앞에 그리는 자리만 지닌 보통 그림은 세지 않는다.
+fn borders(table: &Table) -> usize {
+    (table.cells.iter())
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|para| &para.controls)
+        .filter_map(common)
+        .filter(|common| common.cell_border_paint.is_some())
+        .count()
+}
+
+/// 표 첫 셀의 글을 모두 골라 복사하고 그 끝(문단, 논리 자리)을 돌려준다.
+fn copy_cell_text(core: &mut DocumentCore, source: u32) -> (usize, usize) {
+    let (para, path, table) = find(core, source);
+    let last = table.cells[0].paragraphs.len() - 1;
+    let end = (0..200)
+        .rev()
+        .find(|&end| {
+            core.copy_selection_in_cell_by_path_logical_native(0, para, &path, 0, 0, last, end)
+                .is_ok()
+        })
+        .unwrap();
+    (last, end)
+}
+
+/// 셀의 글을 골라 다른 표에 글로 붙이면 따라온 테두리 그림은 그 표의 테두리가 아니다.
+#[test]
+fn cell_text_pasted_into_another_table_brings_no_borders() {
+    for (name, source) in sources() {
+        for by_path in [true, false] {
+            let label = format!("{name}의 {source}, 경로 {by_path}");
+            let mut core = open(name);
+            copy_cell_text(&mut core, source);
+            let id = add_table(&mut core);
+            let (para, path, _) = find(&core, id);
+            if by_path {
+                core.paste_internal_in_cell_by_path_native(0, para, &path, 0)
+            } else {
+                core.paste_internal_in_cell_native(0, para, path[0].0, 0, 0, 0)
+            }
+            .unwrap();
+            assert_eq!(borders(&find(&core, id).2), 0, "{label}");
+            check(&core, &label);
+            for row in [true, false] {
+                core.edit_table_lines_by_path(0, para, &path, row, false, 0, true)
+                    .unwrap_or_else(|error| panic!("{label}, 줄 {row}: {error}"));
+            }
+            save(&core, &format!("{label}, 줄·칸 넣기"));
+        }
+    }
+}
+
+/// 테두리 그림이 든 표의 다른 셀에 글로 붙이면 그 셀의 제 테두리만 남는다.
+#[test]
+fn cell_text_pasted_into_another_cell_adds_no_borders() {
+    for (name, source) in sources() {
+        let label = format!("{name}의 {source}");
+        let mut core = open(name);
+        copy_cell_text(&mut core, source);
+        let (para, path, table) = find(&core, source);
+        let mut target = path.clone();
+        target.last_mut().unwrap().1 = table.cells.len() - 1;
+        core.paste_internal_in_cell_by_path_native(0, para, &target, 0)
+            .unwrap();
+        assert_eq!(borders(&find(&core, source).2), borders(&table), "{label}");
+        save(&core, &label);
+    }
+}
+
+/// 셀의 글을 모두 오려 그 셀에 되붙이면 함께 지워진 테두리도 그 셀의 테두리로 돌아온다.
+#[test]
+fn cell_text_cut_and_pasted_back_keeps_its_borders() {
+    let mut cut = 0;
+    for (name, source) in sources() {
+        let label = format!("{name}의 {source}");
+        let mut core = open(name);
+        let (para, path, table) = find(&core, source);
+        let (last, end) = copy_cell_text(&mut core, source);
+        core.delete_range_in_cell_logical_by_path(0, para, &path, 0, 0, last, end)
+            .unwrap();
+        cut += borders(&table) - borders(&find(&core, source).2);
+        core.paste_internal_in_cell_by_path_native(0, para, &path, 0)
+            .unwrap();
+        assert_eq!(borders(&find(&core, source).2), borders(&table), "{label}");
+        core.edit_table_lines_by_path(0, para, &path, true, false, 0, true)
+            .unwrap_or_else(|error| panic!("{label}, 줄 넣기: {error}"));
+        save(&core, &label);
+    }
+    assert!(cut > 0, "오린 글에 테두리가 딸려 나가야 한다");
+}
+
+/// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장하고, 다시 열어도 그림과 글이 제자리에 있다.
 #[test]
 fn a_document_with_ambiguous_border_owners_can_be_saved() {
     for (name, source) in sources() {
@@ -282,13 +416,6 @@ fn a_document_with_ambiguous_border_owners_can_be_saved() {
         table.cells[0].paragraphs = source.cells[0].paragraphs.clone();
         let document = core.document().clone();
         core.set_document(document);
-        let drawn = |core: &DocumentCore| {
-            (pages(core).iter())
-                .filter(|line| !line.contains(" text"))
-                .count()
-        };
-        for (format, reopened) in save(&core, name) {
-            assert_eq!(drawn(&reopened), drawn(&core), "{name}, {format}");
-        }
+        check(&core, name);
     }
 }

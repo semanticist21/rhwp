@@ -2071,7 +2071,13 @@ impl DocumentCore {
     // 본문에서 글과 같은 자리에 붙은 머리말·꼬리말 정의는 보통 붙이기로 셀·글상자·주석 안에
     // 들이지 않는다. 본문에 다시 붙일 수 있도록 클립보드는 두고 사본만 손질한다.
     // 문서 끼워 넣기(`paste_keeps_header_footer`)는 한컴 12.30처럼 그대로 넣는다.
-    fn prepare_nested_paste(&self, paragraphs: &mut [Paragraph]) -> Result<(), HwpError> {
+    fn prepare_nested_paste(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        paragraphs: &mut [Paragraph],
+    ) -> Result<(), HwpError> {
         for para in paragraphs.iter_mut() {
             if !self.paste_keeps_header_footer {
                 strip_header_footer_definitions(para);
@@ -2084,6 +2090,7 @@ impl DocumentCore {
                 para.raw_break_type &= !2;
             }
         }
+        self.release_border_paint_in_text(section_idx, parent_para_idx, path, paragraphs);
         super::clone_identity::reidentify_clipboard(&self.document, paragraphs)
     }
 
@@ -2100,7 +2107,8 @@ impl DocumentCore {
         let Some(mut clip_paras) = self.clipboard_fragment() else {
             return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
-        self.prepare_nested_paste(&mut clip_paras)?;
+        let path = [(control_idx, cell_idx, cell_para_idx)];
+        self.prepare_nested_paste(section_idx, parent_para_idx, &path, &mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
 
         let before_object = self.paste_before_object;
@@ -2251,7 +2259,7 @@ impl DocumentCore {
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
         }
-        self.prepare_nested_paste(&mut clip_paras)?;
+        self.prepare_nested_paste(section_idx, parent_para_idx, path, &mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
         if self.path_terminates_at_note(section_idx, parent_para_idx, path) {
             place_floats_for_note(&mut clip_paras);
