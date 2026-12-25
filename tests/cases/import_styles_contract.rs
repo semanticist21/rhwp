@@ -66,6 +66,7 @@ fn source() -> HwpDocument {
         position: TAB_AT,
         tab_type: 1,
         fill_type: 0,
+        hwpx_case_position_char: false,
     }];
     info.tab_defs.push(tabs);
     let tab_def = (info.tab_defs.len() - 1) as u16;
