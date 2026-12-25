@@ -496,8 +496,11 @@ impl DocumentCore {
         let before =
             self.path_heights_before(section_idx, parent_para_idx, &path[..levels], &measurer);
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
-        let renumber = parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA
-            && matches!(reflow, Reflow::Lines(line) if line.affects_object_numbers(table));
+        let body = parent_para_idx != crate::document_core::MASTER_PAGE_ROOT_PARA;
+        let renumber =
+            body && matches!(reflow, Reflow::Lines(line) if line.affects_object_numbers(table));
+        let renumber_notes =
+            body && matches!(reflow, Reflow::Lines(line) if line.affects_note_numbers(table));
         if painted && topology {
             self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
         } else {
@@ -532,7 +535,10 @@ impl DocumentCore {
         self.reflow_cells_by_path(section_idx, parent_para_idx, path, &cells);
         self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
         if renumber {
-            self.refresh_object_numbers(Some(section_idx));
+            self.refresh_object_numbers(None);
+        }
+        if renumber_notes {
+            self.renumber_notes(section_idx);
         }
         self.finish_path_layout(section_idx, parent_para_idx, path);
         Ok(counts)
@@ -809,7 +815,7 @@ impl DocumentCore {
     fn finish_path_layout(&mut self, section_idx: usize, parent_para_idx: usize, path: &CellPath) {
         self.mark_cell_control_dirty(section_idx, parent_para_idx, path[0].0);
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_table_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
     }

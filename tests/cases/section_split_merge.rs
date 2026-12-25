@@ -683,7 +683,10 @@ fn repeated_sections_copy_every_section_with_fresh_field_and_memo_numbers() {
         .unwrap();
     let before = texts(&doc);
     let defs: Vec<_> = (0..2).map(|s| page_def(&doc, s)).collect();
-    assert_eq!(json(&doc.repeat_sections_native(3).unwrap())["sections"], 2);
+    assert_eq!(
+        json(&doc.repeat_sections_native(3, None).unwrap())["sections"],
+        2
+    );
     let ids = |doc: &HwpDocument| -> Vec<u32> {
         (0..doc.document().sections.len())
             .flat_map(|section| {
@@ -723,13 +726,79 @@ fn repeated_sections_copy_every_section_with_fresh_field_and_memo_numbers() {
     };
     let one = memos(&doc);
     assert!(!one.is_empty());
-    doc.repeat_sections_native(2).unwrap();
+    doc.repeat_sections_native(2, None).unwrap();
     let reopened = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
     assert_eq!(
         memos(&reopened),
         [&one[..], &one[..]].concat(),
         "벌마다 메모가 따로 남는다"
     );
+}
+
+#[test]
+fn repeated_sections_renumber_objects_and_restart_pages() {
+    use rhwp::model::control::Control;
+    let bytes = std::fs::read("samples/issue10045/caption_numbering.hwp").unwrap();
+    let mut doc = HwpDocument::from_bytes(&bytes).unwrap();
+    let per = doc.document().sections.len();
+    let one = pages(&doc).len();
+    // 한 벌이면 늘릴 것이 없다.
+    assert_eq!(
+        json(&doc.repeat_sections_native(1, Some(4)).unwrap())["sections"],
+        per
+    );
+    assert_eq!(doc.document().sections.len(), per);
+    doc.repeat_sections_native(3, Some(4)).unwrap();
+    // 벌마다 준 번호부터 세고 쪽 수는 서식의 배수다.
+    let numbers: Vec<_> = pages(&doc).into_iter().map(|(_, number)| number).collect();
+    assert_eq!(numbers.len(), one * 3);
+    for copy in numbers.chunks(one) {
+        assert_eq!(copy, (4..4 + one as u64).collect::<Vec<_>>());
+    }
+    let tables: Vec<u32> = doc
+        .document()
+        .sections
+        .iter()
+        .flat_map(|section| &section.paragraphs)
+        .flat_map(|para| &para.controls)
+        .filter_map(|control| match control {
+            Control::Table(table) => Some(table.common.instance_id),
+            Control::Picture(picture) => Some(picture.common.instance_id),
+            _ => None,
+        })
+        .collect();
+    assert!(tables.len() >= 3);
+    assert_eq!(
+        tables
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        tables.len(),
+        "벌마다 개체 번호가 다르다"
+    );
+    // 저장하지 않은 화면과 인쇄도 다시 연 파일처럼 캡션 번호를 잇는다.
+    let shown = |doc: &HwpDocument| -> Vec<String> {
+        (0..doc.page_count())
+            .map(|page| doc.render_page_svg_native(page).unwrap())
+            .collect()
+    };
+    let saved = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(shown(&doc), shown(&saved));
+}
+
+#[test]
+fn a_start_page_does_not_lay_a_saved_document_out_again() {
+    let bytes = std::fs::read("samples/hwpx/issue2019_floating_form_74312.hwpx").unwrap();
+    let saved = HwpDocument::from_bytes(&bytes)
+        .unwrap()
+        .export_hwp_native()
+        .unwrap();
+    let mut doc = HwpDocument::from_bytes(&saved).unwrap();
+    let one = pages(&doc).len();
+    doc.repeat_sections_native(3, Some(1)).unwrap();
+    assert_eq!(pages(&doc).len(), one * 3);
+    let saved = HwpDocument::from_bytes(&doc.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(pages(&saved), pages(&doc));
 }
 
 /// 구역마다 문단의 (글, 나누기, 문단 맨 앞 단 정의의 단 수).

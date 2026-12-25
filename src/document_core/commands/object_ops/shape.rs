@@ -813,9 +813,9 @@ impl DocumentCore {
         );
         let rewrap = changed_text_frames(&text_frames, shape);
 
-        if caption_changed
-            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
-        {
+        let renumbered = caption_changed
+            || crate::document_core::helpers::json_str(props_json, "numberingType").is_some();
+        if renumbered {
             crate::parser::assign_auto_numbers(&mut self.document);
         }
 
@@ -843,7 +843,7 @@ impl DocumentCore {
         // 리플로우 + 렌더 트리 캐시 무효화
         let section = &mut self.document.sections[section_idx];
         section.raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_object_host(section_idx, parent_para_idx, renumbered);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         // [#8399] 어울림 도형의 밴드 기하가 바뀌면 그 밴드에 되감긴 문단의 저장 줄을 새로
@@ -869,7 +869,7 @@ impl DocumentCore {
                     parent_para_idx,
                     stored_end_before,
                 );
-                self.recompose_section(section_idx);
+                self.recompose_cell_host(section_idx, parent_para_idx);
                 self.paginate_if_needed();
                 self.invalidate_page_tree_cache();
             }
@@ -1320,9 +1320,9 @@ impl DocumentCore {
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
         if matches!(removed, Control::Shape(_)) {
-            self.refresh_object_numbers(Some(section_idx));
+            self.refresh_object_numbers(None);
         }
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, parent_para_idx);
         self.paginate_if_needed();
 
         self.event_log.push(DocumentEvent::PictureDeleted {
@@ -2203,7 +2203,7 @@ impl DocumentCore {
         }
 
         self.document.sections[section_idx].raw_stream = None;
-        self.recompose_section(section_idx);
+        self.recompose_cell_host(section_idx, para_idx);
         self.paginate_if_needed();
 
         Ok(result)

@@ -5866,15 +5866,37 @@ cell_y + pad_top + match cell.vertical_align {
                                             nested_table.cell_spacing as i32,
                                             self.dpi,
                                         );
+                                        // 옆 칸이 자라 낮아진 병합 칸 조각은 저장 쪽 원점까지를 가진다. 다음
+                                        // 조각이 그 원점에서 시작하므로, 한 행도 못 넣은 표를 비우면 어느
+                                        // 쪽에도 나오지 않는다. 다른 칸은 다음 조각이 그 표를 다시 그린다.
+                                        let ends_at_kept_origin =
+                                            cut_units.is_some_and(|(_, end)| {
+                                                self.kept_page_origin_beside_grown_cell(
+                                                    cell, table, styles, 0,
+                                                ) == Some(end)
+                                            });
                                         Some(calc_nested_split_rows(
                                             &nrow_heights,
                                             ncell_spacing,
                                             0.0,
                                             available_h,
                                         ))
+                                        .filter(|split| {
+                                            split.end_row > split.start_row || !ends_at_kept_origin
+                                        })
                                     } else {
                                         None
                                     };
+                                    let nested_y =
+                                        if split_info.is_none() && nested_h > available_h + 0.5 {
+                                            // 온전한 칸(table_layout)처럼 칸 안쪽 아래 끝에서 시작한다.
+                                            ctrl_area.y =
+                                                nested_y.min(inner_area.y + inner_area.height);
+                                            ctrl_area.height = nested_h;
+                                            ctrl_area.y
+                                        } else {
+                                            nested_y
+                                        };
                                     let split_info = split_info.map(|mut split| {
                                         if let (Some((row, height)), Some(cut)) =
                                             (remaining_child_row, split.recursive_cut.as_ref())

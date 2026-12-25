@@ -3841,7 +3841,11 @@ impl DocumentCore {
     }
 
     /// 단일 구역의 SectionDef 필드를 JSON에서 업데이트 (재조판 없이)
-    fn apply_section_def_json(&mut self, section_idx: usize, json: &str) -> Result<(), HwpError> {
+    pub(crate) fn apply_section_def_json(
+        &mut self,
+        section_idx: usize,
+        json: &str,
+    ) -> Result<(), HwpError> {
         use super::super::helpers::{json_bool, json_i16, json_u16, json_u32, json_u8};
 
         // 개요 번호 모양은 문서의 번호 정의(1부터)를 가리킨다. 0은 정의 없이 개요 수준만 쓴다.
@@ -5549,14 +5553,22 @@ impl DocumentCore {
         }
     }
 
-    /// 표의 줄·칸을 바꾼 뒤 구역을 다시 짠다. Batch 안에서는 표를 품은 문단만 짜고 구역은 batch 끝에
-    /// 한 번 짠다(표 정렬은 줄마다 이 길을 지난다). 바탕쪽 표는 품은 본문 문단이 없어 그때마다 구역을 짠다.
-    pub(crate) fn recompose_table_section(&mut self, section_idx: usize, para_idx: usize) {
-        if !self.batch_mode || para_idx >= self.document.sections[section_idx].paragraphs.len() {
-            return self.recompose_section(section_idx);
+    /// 표의 줄·칸·칸 속성을 바꾼 뒤 그 표를 품은 본문 문단만 다시 짠다. 내용이 준 행은 낮아진다.
+    pub(crate) fn recompose_table_host(&mut self, section_idx: usize, para_idx: usize) {
+        self.release_row_floor(section_idx, para_idx);
+        self.recompose_cell_host(section_idx, para_idx);
+    }
+
+    /// 문단이 품은 표의 행이 새 내용만큼 낮아질 수 있게 한다. 불러온 행 배분은 글을 칠 때 다른 행이
+    /// 줄지 않게 하는 하한이라(`floor_rows_to_prev`), 그대로 두면 글자나 여백을 줄여도 행이 낮아지지 않는다.
+    pub(crate) fn release_row_floor(&mut self, section_idx: usize, para_idx: usize) {
+        if let Some(measured) = self.measured_sections.get_mut(section_idx) {
+            for table in &mut measured.tables {
+                if table.para_index == para_idx {
+                    table.row_floor_released = true;
+                }
+            }
         }
-        self.recompose_paragraph(section_idx, para_idx);
-        self.batch_recompose_sections.insert(section_idx);
     }
 
     /// 칸·글상자·주석 안 개체를 바꾼 뒤 그 개체를 품은 본문 문단만 다시 짠다. 구역 전체를 다시
@@ -5567,6 +5579,21 @@ impl DocumentCore {
             self.recompose_paragraph(section_idx, para_idx);
         } else {
             self.recompose_section(section_idx);
+        }
+    }
+
+    /// 개체 속성을 바꾼 뒤 다시 짠다. 자동 번호를 다시 매겼으면(`renumbered`) 다른 문단의 번호 글자도
+    /// 바뀌므로 구역 전체를 다시 짠다.
+    pub(crate) fn recompose_object_host(
+        &mut self,
+        section_idx: usize,
+        para_idx: usize,
+        renumbered: bool,
+    ) {
+        if renumbered {
+            self.recompose_section(section_idx);
+        } else {
+            self.recompose_cell_host(section_idx, para_idx);
         }
     }
 

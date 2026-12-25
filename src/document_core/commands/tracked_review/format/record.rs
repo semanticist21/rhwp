@@ -335,7 +335,7 @@ impl DocumentCore {
                 Ok(())
             });
             if let Err(error) = result {
-                self.document = original;
+                self.swap_document(original);
                 self.rebuild_derived_state();
                 return Err(error);
             }

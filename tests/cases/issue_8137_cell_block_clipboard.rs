@@ -65,3 +65,52 @@ fn cell_block_clipboard_preserves_format_and_roundtrips() {
         assert!(reopened.document().doc_info.char_shapes[char_shape_id].bold);
     }
 }
+
+#[test]
+fn inserting_a_wider_block_lays_the_pages_out_no_more_often() {
+    use rhwp::diagnostics::perf_counters::WorkCounters;
+    let paste = |size: u16, mode: &str| {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        let created: Value =
+            serde_json::from_str(&core.create_table_native(0, 0, 0, 3, 3).unwrap()).unwrap();
+        let para = created["paraIdx"].as_u64().unwrap() as usize;
+        let ctrl = created["controlIdx"].as_u64().unwrap() as usize;
+        for cell in 0..9 {
+            core.insert_text_in_cell_native(0, para, ctrl, cell, 0, 0, &format!("Cell{cell}"))
+                .unwrap();
+        }
+        let last = size - 1;
+        core.copy_table_cell_range_native(0, para, &[(ctrl, 0, 0)], [0, 0, last, last])
+            .unwrap();
+        let before = WorkCounters::current();
+        core.paste_table_cells_native(0, para, ctrl, 0, 0, mode)
+            .unwrap();
+        let laid = WorkCounters::current().since(before).typeset_paragraphs;
+        let boxes = |core: &DocumentCore| {
+            let boxes = core
+                .get_table_cell_bboxes_at_page_native(0, para, ctrl, 0)
+                .unwrap();
+            serde_json::from_str::<Value>(&boxes).unwrap()
+        };
+        let drawn = boxes(&core);
+        assert_eq!(
+            drawn.as_array().unwrap().len(),
+            match (mode, size) {
+                ("overwrite", _) => 9,
+                // 블록 마지막 줄(칸)은 표의 남은 줄(칸)까지 병합한다.
+                (_, size) => 9 + usize::from(size * size),
+            }
+        );
+        // 붙인 직후의 그림이 모든 쪽을 다시 나눈 그림과 같다.
+        core.begin_batch_native().unwrap();
+        core.end_batch_native().unwrap();
+        assert_eq!(boxes(&core), drawn, "{mode} {size}");
+        laid
+    };
+    for mode in ["overwrite", "left", "right", "up", "down"] {
+        let once = paste(1, mode);
+        assert!(once > 0);
+        assert_eq!(paste(3, mode), once, "{mode}");
+    }
+}

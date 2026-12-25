@@ -263,27 +263,39 @@ impl DocumentCore {
 
     /// 한컴 메일 머지가 레코드마다 서식 전체를 잇듯이, 문서의 모든 구역을 `count`벌이 되게 문서 끝에
     /// 차례로 복제한다. 벌마다 필드 번호와 메모 번호를 새로 매겨, 벌마다 누름틀·메모를 따로 채우고
-    /// 저장할 수 있게 한다. 구역 정의(용지·바탕쪽·머리말 등)와 글·개체는 원본 구역 그대로다.
+    /// 저장할 수 있게 한다. 구역 정의(용지·바탕쪽·머리말 등)와 글·개체는 원본 구역 그대로다. 개체 번호도
+    /// 벌마다 새로 매기고 캡션 번호는 문서 순서로 잇는다. `start_page`를 주면 첫 구역의 시작 쪽 번호로
+    /// 적어 벌마다 그 번호부터 센다. 쪽을 다시 나누지 않도록 늘리면서 함께 적는다.
     /// 반환: `{"ok":true,"sections":<벌 하나의 구역 수>}`
-    pub fn repeat_sections_native(&mut self, count: usize) -> Result<String, HwpError> {
+    pub fn repeat_sections_native(
+        &mut self,
+        count: usize,
+        start_page: Option<u16>,
+    ) -> Result<String, HwpError> {
         let per_copy = self.document.sections.len();
         if count == 0 || per_copy == 0 {
             return Err(HwpError::RenderError(
                 "늘릴 벌 수와 구역을 확인해 주세요".to_string(),
             ));
         }
-        self.flush_cell_format_vpos();
-        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
-        let mut next_field = 0u32;
-        let mut next_memo = 0u32;
-        for section in &self.document.sections {
-            for para in &section.paragraphs {
-                crate::document_core::queries::field_query::collect_max_field_id(
-                    para,
-                    &mut next_field,
-                );
+        if let Some(page) = start_page {
+            let untouched = self.document.sections[0].raw_stream.is_some();
+            self.apply_section_def_json(0, &format!("{{\"pageNum\":{page}}}"))?;
+            if untouched {
+                // 시작 번호는 줄과 쪽 나눔을 바꾸지 않는다. 봉인을 남기면 글을 고친 문서로 보고 저장된 배치를 버린다.
+                self.document.sections[0].raw_provenance = None;
             }
         }
+        if count == 1 {
+            return Ok(json_ok_with(&format!("\"sections\":{}", per_copy)));
+        }
+        self.flush_cell_format_vpos();
+        let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut allocator = crate::model::identity::Allocator {
+            used: crate::model::identity::used_instance_ids(&self.document),
+            next: 1,
+        };
+        let mut next_memo = 0u32;
         for (memo, _) in
             crate::model::section_tail::collect(&self.document.sections, &crate::storage::Unbounded)
                 .unwrap_or_else(|never| match never {})
@@ -291,17 +303,34 @@ impl DocumentCore {
             next_memo = next_memo.max(memo);
         }
         let originals = self.document.sections.clone();
+        let mut copies = Vec::new();
         for _ in 1..count {
             let mut fields = std::collections::HashMap::new();
             let mut memos = std::collections::HashMap::new();
-            let mut field = |id: u32| -> u32 {
+            // 구역을 건너 이어진 참조도 같은 벌의 개체를 가리키게 한 벌의 문단을 모아 번호를 매긴다.
+            let mut body: Vec<_> = originals
+                .iter()
+                .flat_map(|s| s.paragraphs.clone())
+                .collect();
+            if super::clone_identity::reidentify_with_allocator(&mut body, &mut allocator).is_err()
+            {
+                // 원본에 같은 번호의 개체가 여럿이면 참조 대상을 가릴 수 없어 원본 번호를 둔다.
+                body = originals
+                    .iter()
+                    .flat_map(|s| s.paragraphs.clone())
+                    .collect();
+            }
+            let mut body = body.into_iter();
+            let mut field = |id: u32| -> Result<u32, HwpError> {
                 if id == 0 {
-                    return 0;
+                    return Ok(0);
                 }
-                *fields.entry(id).or_insert_with(|| {
-                    next_field += 1;
-                    next_field
-                })
+                if let Some(id) = fields.get(&id) {
+                    return Ok(*id);
+                }
+                let new = allocator.id()?;
+                fields.insert(id, new);
+                Ok(new)
             };
             let mut memo = |index: u32| -> u32 {
                 if index == 0 {
@@ -314,6 +343,7 @@ impl DocumentCore {
             };
             for original in &originals {
                 let mut copy = original.clone();
+                copy.paragraphs = body.by_ref().take(original.paragraphs.len()).collect();
                 crate::model::marks::clear_position_marks(&mut copy.paragraphs);
                 for master in &mut copy.section_def.master_pages {
                     crate::model::marks::clear_position_marks(&mut master.paragraphs);
@@ -327,19 +357,19 @@ impl DocumentCore {
                         return Ok(());
                     };
                     for end in &mut para.orphan_field_ends {
-                        end.begin_id_ref = field(end.begin_id_ref);
-                        end.field_id = field(end.field_id);
+                        end.begin_id_ref = field(end.begin_id_ref)?;
+                        end.field_id = field(end.field_id)?;
                         if end.begin_ctrl_id == crate::parser::tags::FIELD_MEMO {
                             end.memo_index = memo(end.memo_index);
                         }
                     }
                     for range in &mut para.field_ranges {
-                        range.end_field_id = field(range.end_field_id);
+                        range.end_field_id = field(range.end_field_id)?;
                     }
                     for control in &mut para.controls {
                         if let Control::Field(f) = control {
-                            f.field_id = field(f.field_id);
-                            f.instance_id = f.instance_id.map(&mut field);
+                            f.field_id = field(f.field_id)?;
+                            f.instance_id = f.instance_id.map(&mut field).transpose()?;
                             if f.is_memo() {
                                 let index = memo(f.memo_index_from_command());
                                 f.memo_index = index;
@@ -354,14 +384,15 @@ impl DocumentCore {
                         }
                     }
                     Ok(())
-                })
-                .expect("필드 번호 방문자는 오류를 반환하지 않는다");
-                self.document.sections.push(copy);
+                })?;
+                copies.push(copy);
             }
         }
+        self.document.sections.extend(copies);
         if tail_sealed {
             self.document.seal_section_tail_provenance();
         }
+        crate::parser::assign_object_numbers_with_changes(&mut self.document, |_, _| {});
         self.rebuild_after_section_change(per_copy);
         Ok(json_ok_with(&format!("\"sections\":{}", per_copy)))
     }

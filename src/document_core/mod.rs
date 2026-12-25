@@ -468,8 +468,6 @@ pub struct DocumentCore {
     pub(crate) loaded_unreferenced_bin_data: BinDataRetention,
     /// Batch 모드 플래그 — true이면 paginate() 스킵
     pub(crate) batch_mode: bool,
-    /// Batch 안에서 표만 고쳐 나머지 문단의 재조판을 끝으로 미룬 구역.
-    pub(crate) batch_recompose_sections: std::collections::BTreeSet<usize>,
     /// 주석이 바뀌어 다음 쪽 배정 뒤 쪽마다 새로 시작하는 각주 번호를 다시 매길 구역.
     pub(crate) page_footnote_sections: std::collections::BTreeSet<usize>,
     /// 셀 문단 서식으로 무효화된 vpos. RowBreak 조각별 첫 변경부터 한 번만 갱신한다.
@@ -1116,7 +1114,6 @@ impl DocumentCore {
             bin_data_epoch: 0,
             loaded_unreferenced_bin_data: Default::default(),
             batch_mode: false,
-            batch_recompose_sections: Default::default(),
             page_footnote_sections: Default::default(),
             pending_cell_format_vpos: false,
             master_page_sync_pending: false,

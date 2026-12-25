@@ -713,6 +713,12 @@ impl DocumentCore {
             self.recompose_paragraph(section_idx, para_idx);
         } else {
             let inner_para = path.last().map(|entry| entry.2).unwrap_or(0);
+            // 줄 수가 바뀌면 표에 적힌 높이는 고치기 전 값이다.
+            let lines = |core: &Self| {
+                core.resolve_paragraph_by_path(section_idx, para_idx, path)
+                    .map_or(0, |paragraph| paragraph.line_segs.len())
+            };
+            let before = lines(self);
             self.reflow_cell_paragraph_by_path(section_idx, para_idx, path, inner_para);
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
@@ -722,6 +728,10 @@ impl DocumentCore {
                 None,
             );
             self.mark_cell_control_dirty(section_idx, para_idx, path[0].0);
+            if lines(self) != before {
+                // 글상자·머리말·주석은 표가 아니라 표시할 것이 없다.
+                let _ = self.mark_table_text_reflowed_after_edit(section_idx, para_idx, path[0].0);
+            }
         }
         self.document.sections[section_idx].raw_stream = None;
         self.mark_section_dirty(section_idx);

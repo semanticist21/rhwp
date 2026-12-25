@@ -1668,7 +1668,7 @@ fn copies_never_share_marks_and_a_deleted_original_is_not_followed_to_its_copy()
         three(),
         area.address(0, 2),
         |c: &mut DocumentCore| {
-            c.repeat_sections_native(2).unwrap();
+            c.repeat_sections_native(2, None).unwrap();
         },
         drop_first
     );
@@ -1722,7 +1722,7 @@ fn copies_never_share_marks_and_a_deleted_original_is_not_followed_to_its_copy()
         master(),
         area.address(0, 2),
         |c: &mut DocumentCore| {
-            c.repeat_sections_native(2).unwrap();
+            c.repeat_sections_native(2, None).unwrap();
         },
         |c: &mut DocumentCore| {
             c.delete_master_page_native(0, 16).unwrap();

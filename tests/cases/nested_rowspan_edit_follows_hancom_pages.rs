@@ -257,3 +257,54 @@ fn typing_in_the_row_below_keeps_the_child_table_before_the_page_origin() {
         }
     }
 }
+
+#[test]
+fn typing_beside_the_row_span_cell_keeps_its_child_table_on_its_page() {
+    // 병합 칸 옆 첫 칸(칸 40)의 글이 두 줄로 늘어 행이 자라도 하위 표 A0·A1은 2쪽에 남는다. 한/글
+    // 12.30에 직접 입력한 문서와 저장본을 다시 연 화면이 그렇다. 종전에는 편집 중 화면만 3쪽으로 넘겼다.
+    for text in ["한글", SENTENCE] {
+        let mut doc = open("cell-spacing-0");
+        doc.insert_text_in_cell_by_path(0, 1, &[(0, 2, 0), (1, 40, 0)], 0, text)
+            .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            assert_eq!(doc.page_count(), 3, "{text} {case}");
+            for (child, page) in [("A0", 1), ("A1", 1), ("B0", 2), ("B1", 2)] {
+                assert_eq!(pages_drawing(doc, child), [page], "{text} {case} {child}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
+    // 한 행도 못 넣은 하위 표를 다음 조각이 다시 그리는 칸에서는, 앞 조각이 통째로 그리면 두 쪽에 겹친다.
+    let cases = [
+        ("cell-spacing-600", 11, 0, usize::MAX, 12, ["B0", "B1"]),
+        ("cell-spacing-600", 4, 0, usize::MAX, 12, ["B0", "B1"]),
+        ("cell-spacing-0", TYPED.0, 2, usize::MAX, 3, ["A0", "A1"]),
+        ("cell-spacing-0", TYPED.0, 2, 0, 1, ["A0", "A1"]),
+    ];
+    for (name, cell, para, offset, repeat, children) in cases {
+        let mut doc = open(name);
+        let length = nested_paragraph(&doc, cell, para).text.chars().count();
+        doc.insert_text_in_cell_by_path(
+            0,
+            1,
+            &[(0, 2, 0), (1, cell, para)],
+            offset.min(length),
+            &SENTENCE.repeat(repeat),
+        )
+        .expect("입력");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwpx", &hwpx)] {
+            for child in children {
+                let pages = pages_drawing(doc, child);
+                assert_eq!(pages.len(), 1, "{name} 칸 {cell} {case} {child}: {pages:?}");
+            }
+        }
+    }
+}

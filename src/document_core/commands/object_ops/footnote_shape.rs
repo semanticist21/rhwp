@@ -470,10 +470,15 @@ impl DocumentCore {
 
     /// 주석을 지우거나 붙인 뒤 번호만 다시 매긴다. 주석마다 고친 번호 모양·장식 문자는 그대로 둔다.
     pub(crate) fn renumber_notes_after_edit(&mut self, section_idx: usize) {
+        self.renumber_notes(section_idx);
+        self.paginate_if_needed();
+    }
+
+    /// 쪽은 부르는 쪽이 나눈다.
+    pub(crate) fn renumber_notes(&mut self, section_idx: usize) {
         self.number_notes_by_section(AutoNumberType::Footnote, None);
         self.number_notes_by_section(AutoNumberType::Endnote, None);
         self.page_footnote_sections.insert(section_idx);
-        self.paginate_if_needed();
     }
 
     /// 주석이 바뀐 구역 가운데 쪽마다 새로 시작하는 구역의 번호를 쪽 배정에 맞춘다.

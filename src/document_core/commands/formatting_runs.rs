@@ -168,7 +168,7 @@ impl DocumentCore {
         }
         self.mark_cell_control_dirty(sec, para, path[0].0);
         self.document.sections[sec].raw_stream = None;
-        self.rebuild_section_deferred_in_batch(sec);
+        self.rebuild_cell_host_deferred_in_batch(sec, para, path[0].0);
         self.event_log.push(DocumentEvent::CharFormatChanged {
             section: sec,
             para,
