@@ -1104,3 +1104,69 @@ fn halves_joined_onto_another_paragraph_take_its_format() {
         want.map(|(text, owner)| (text.to_string(), formats[owner]))
     );
 }
+
+/// 글을 모두 지운 이은 문단에 개체를 넣어도, 거절하면 숨은 저장 문단마다 제 서식이 돌아온다.
+#[test]
+fn an_object_put_in_place_of_deleted_lines_keeps_their_formats() {
+    type Put = fn(&mut DocumentCore, usize);
+    let cases: [(&str, Put); 3] = [
+        ("표 넣기", |core, para| {
+            core.create_table_native(0, para, 0, 1, 1).unwrap();
+        }),
+        ("표 붙이기", |core, para| {
+            let made = core.create_table_native(0, para + 1, 0, 1, 1).unwrap();
+            let made: serde_json::Value = serde_json::from_str(&made).unwrap();
+            let [at, control] =
+                ["paraIdx", "controlIdx"].map(|key| made[key].as_u64().unwrap() as usize);
+            core.copy_control_native(0, at, &[], control).unwrap();
+            core.paste_control_native(0, para, 0).unwrap();
+        }),
+        ("HTML 표 붙이기", |core, para| {
+            core.paste_html_native(0, para, 0, "<table><tr><td>칸</td></tr></table>")
+                .unwrap();
+        }),
+    ];
+    let mut failures = Vec::new();
+    for first in [false, true] {
+        for (name, put) in cases {
+            let mut source = vec![("나나", 130), ("다", 150), ("뒤", 110)];
+            if !first {
+                source.insert(0, ("앞", 110));
+            }
+            let para = usize::from(!first);
+            let (mut core, formats) = spaced_lines(&source);
+            // 스타일 번호도 문단 모양처럼 따라온다.
+            core.apply_style_native(0, para + 1, 3).unwrap();
+            let style = core.document().sections[0].paragraphs[para + 1].clone();
+            for (at, len) in [(para, 2), (para + 1, 1)] {
+                core.record_text_edit(
+                    0,
+                    at,
+                    &[],
+                    0,
+                    len,
+                    "",
+                    "검토자",
+                    "2026-12-26T00:00:00Z",
+                    false,
+                )
+                .unwrap();
+            }
+            delete_paragraph_end(&mut core, para);
+            put(&mut core, para);
+            reject_all(&mut core);
+            let got: Vec<_> = (core.document().sections[0].paragraphs.iter())
+                .filter(|p| p.text == "나나" || p.text == "다")
+                .map(|p| (p.text.as_str(), p.para_shape_id, p.style_id))
+                .collect();
+            let want = [
+                ("나나", formats[para], 0),
+                ("다", style.para_shape_id, style.style_id),
+            ];
+            if got != want {
+                failures.push(format!("{name}, 첫 문단={first}: {got:?} != {want:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -4375,9 +4375,24 @@ impl Paragraph {
             for at in &mut history.items {
                 at.pos = 0;
             }
-            self.tracking
-                .get_or_insert_with(Default::default)
-                .append(Some(&history), end);
+            // 이은 문단이면 이 문단이 그 첫 저장 문단의 자리를 잇고, 보이는 서식은 마지막 저장 문단의 것이다.
+            let joined = history.first_format.is_some();
+            if joined
+                && self
+                    .tracking
+                    .as_deref()
+                    .is_none_or(|t| t.first_format.is_none())
+            {
+                (self.para_shape_id, self.style_id) = replaced.stored_format(None);
+            }
+            let hidden = Paragraph {
+                para_shape_id: replaced.para_shape_id,
+                style_id: replaced.style_id,
+                split_tail: replaced.split_tail,
+                tracking: Some(history),
+                ..Default::default()
+            };
+            self.append_tracking(&hidden, end);
         }
         let ends = &replaced.orphan_field_ends;
         if ends.is_empty() {

@@ -1070,6 +1070,12 @@ impl DocumentCore {
             let table_at = old_para.stream_len();
             merged_para.marks = old_para.marks;
             merged_para.tracking = old_para.tracking;
+            // 숨은 문단 끝으로 이은 문단은 보이는 서식이 마지막 저장 문단의 것이라 바꾸면 그 서식을 잃는다.
+            if (merged_para.tracking.as_deref()).is_some_and(|t| t.first_format.is_some()) {
+                merged_para.para_shape_id = old_para.para_shape_id;
+                merged_para.style_id = old_para.style_id;
+                merged_para.split_tail = old_para.split_tail;
+            }
             if let Some(tracking) = &mut merged_para.tracking {
                 tracking.insert(table_at, 8);
             }
