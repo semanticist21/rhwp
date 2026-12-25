@@ -500,9 +500,8 @@ fn zero_size_text_outside_the_body_flow_keeps_the_line_box_caret() {
         core.get_cursor_rect_in_cell_native(0, host, control, 0, 0, end)
             .unwrap(),
     );
-    assert!(
-        (caret["rotation"].as_f64().unwrap() - 30.0).abs() < 1e-3,
-        "{caret}"
-    );
+    // 원본 엔진은 글을 외곽과 함께 돌려 캐럿도 30도로 기울인다. 이 포크는 한글 12.30처럼 돌린 글상자의 글을 똑바로
+    // 앉히므로 캐럿도 기울지 않는다.
+    assert!(caret.get("rotation").is_none(), "{caret}");
     assert_height("회전한 글상자", &caret, &line_box(&core));
 }
