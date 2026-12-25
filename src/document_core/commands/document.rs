@@ -800,7 +800,7 @@ impl DocumentCore {
     }
 
     /// 저장 줄이 없는 캡션을 실제 프레임 너비와 원본 글자모양으로 구성한다.
-    /// 기존 저장 줄과 컨트롤 호스트는 별도 계약이므로 재조판하지 않는다.
+    /// 기존 저장 줄과 개체를 품은 캡션은 별도 계약이므로 재조판하지 않는다.
     fn reflow_unstored_caption_paragraphs(
         paragraphs: &mut [crate::model::paragraph::Paragraph],
         styles: &ResolvedStyleSet,
@@ -871,10 +871,12 @@ impl DocumentCore {
                     for caption_para in &mut caption.paragraphs {
                         if caption_para.line_segs.is_empty()
                             && width > 0.0
+                            // 자동 번호와 필드·책갈피처럼 줄 폭을 쓰지 않는 표지만 든 캡션이다. 필드를 넣은
+                            // 캡션은 저장기가 줄을 싣지 않으므로(편집 뒤 무효) 여기서 다시 나눈다.
                             && caption_para
                                 .controls
                                 .iter()
-                                .all(|c| matches!(c, Control::AutoNumber(_)))
+                                .all(crate::renderer::composer::control_is_width_neutral_marker)
                             && caption_para.char_count > 0
                             && caption_para.char_shapes.iter().any(|shape| {
                                 styles
