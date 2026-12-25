@@ -1865,8 +1865,8 @@ fn normal_rows_do_not_add_a_row_grid_sidecar() {
     assert!(z.by_name(ROW_GRID).is_err());
     assert_xml_rows(&b, 2);
 }
-/// 첫 문단 표마다 칸에 든 그림·도형의 (표, 칸, 자리, 크기).
-fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4])> {
+/// 첫 문단 표마다 칸에 든 그림·도형의 (표, 칸, 자리와 크기, [테두리 소유, 셀에 붙은 그리기]).
+fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4], [bool; 2])> {
     let mut out = Vec::new();
     let tables = (c.document().sections[0].paragraphs[0].controls.iter()).filter_map(|c| match c {
         Control::Table(t) => Some(t),
@@ -1881,7 +1881,8 @@ fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4])> {
                     _ => continue,
                 };
                 let rect = [a.horizontal_offset, a.vertical_offset, a.width, a.height];
-                out.push((ti, ci, rect));
+                let marks = [a.cell_border_paint.is_some(), a.cell_frame_paint];
+                out.push((ti, ci, rect, marks));
             }
         }
     }
@@ -1894,18 +1895,15 @@ fn row_projection_rejects_ambiguous_ids_and_physical_holes() {
     c.document_mut().sections[0].paragraphs[0]
         .controls
         .push(Control::Table(Box::new(original)));
-    // 번호가 같은 사본이 있으면 칸 테두리 그림이 어느 표의 것인지 가릴 수 없다. 소유만 빼고 저장한다.
-    assert!(border_paint::encode(c.document()).unwrap().is_none());
+    // 번호가 같은 사본이 있어도 칸에 남은 그림을 그대로 저장한다. 테두리 소유는 생기지 않는다.
     let before = cell_drawings(&c);
     assert!(!before.is_empty());
     for bytes in [
         c.export_hwpx_native().unwrap(),
         c.export_hwp_with_adapter_snapshot().unwrap(),
     ] {
-        assert_eq!(
-            cell_drawings(&DocumentCore::from_bytes(&bytes).unwrap()),
-            before
-        );
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(cell_drawings(&saved), before);
     }
     let mut c = merged_native();
     let ci = root(&c).0;
