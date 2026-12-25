@@ -892,6 +892,19 @@ fn is_hwp3_to_hwpx_incomparable(
         // `(0,0,width,0)/(width,height,0,height)` 실제 사각형을 반드시 기록한다.
         // curSz·imgDim·다른 기하가 함께 달라지면 detail에 ';'가 붙으므로 남긴다.
         IrDifference::PictureSize { detail, .. } => is_hwp3_zero_img_rect_materialization(detail),
+        // 승격한 하이퍼링크 필드의 빈 범위도 HWP3 원본에는 없다.
+        IrDifference::FieldContent {
+            section,
+            paragraph,
+            detail,
+            ..
+        } => only_hyperlink_ranges_added(
+            expected_document
+                .sections
+                .get(*section)
+                .and_then(|s| s.paragraphs.get(*paragraph)),
+            detail,
+        ),
         _ => false,
     }
 }

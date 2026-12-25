@@ -240,4 +240,23 @@ fn verify_ignores_only_hyperlink_fields_added_for_hwp3_sources() {
         )),
         "{real:?}"
     );
+
+    // HWPX 저장본도 같다.
+    let saved = hwp3.export_hwpx_native().expect("HWPX 저장");
+    let reloaded = DocumentCore::from_bytes(&saved).expect("저장본 로드");
+    let real = rhwp::serializer::hwpx::roundtrip::strip_hwp3_to_hwpx_noise(
+        hwp3.document(),
+        reloaded.document(),
+        rhwp::serializer::hwpx::roundtrip::diff_exported_hwpx_documents(
+            hwp3.document(),
+            reloaded.document(),
+        ),
+    );
+    assert!(
+        !real
+            .differences
+            .iter()
+            .any(|d| matches!(d, IrDifference::FieldContent { .. })),
+        "{real:?}"
+    );
 }
