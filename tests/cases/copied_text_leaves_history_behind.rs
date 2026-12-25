@@ -299,6 +299,46 @@ fn a_whole_paragraph_cut_between_others_takes_its_only_history_along() {
     }
 }
 
+/// 오린 뒤 앞선 기록을 결정하면 문서의 뒤 기록 번호가 당겨진다. 조각의 기록도 함께 따라가 제 기록과 지운 글을 지키고,
+/// 결정을 되돌리면 원래 번호로 돌아온다.
+#[test]
+fn records_in_the_cut_text_follow_a_decision_and_its_undo() {
+    for cell in [false, true] {
+        for accept in [false, true] {
+            for undone in [false, true] {
+                let (mut core, para, path) = document(cell);
+                record(&mut core, &at(para, &path, 0), 2, 4, "");
+                record(&mut core, &at(para, &path, 1), 0, 2, "");
+                cut(&mut core, para, &path, (0, 1), (2, 1));
+                let snapshot = core.save_snapshot_native();
+                core.decide_text_change(1, accept).unwrap();
+                if undone {
+                    core.restore_snapshot_native(snapshot).unwrap();
+                }
+                let end = lines(&core, para, &path)[0].chars().count();
+                paste(&mut core, para, &path, (0, end));
+                // 되돌리지 않은 결정은 뒤에 어떻게 결정해도 그대로다.
+                let first = |later: bool| {
+                    let taken = if undone { later } else { accept };
+                    if taken {
+                        "가줄나마바"
+                    } else {
+                        "가다라줄나마바"
+                    }
+                };
+                check(
+                    &mut core,
+                    para,
+                    &path,
+                    &[first(true), "문단", "끝"],
+                    &[first(false), "둘째문단", "끝"],
+                    &format!("칸 {cell}, 수락 {accept}, 되돌림 {undone}"),
+                );
+            }
+        }
+    }
+}
+
 /// 여러 문단에 걸친 삽입 기록은 조각에서 통째로 빠지고, 같은 문단에서 조각에만 남은 삭제 기록은 옮겨진다.
 #[test]
 fn a_record_shared_with_the_source_leaves_the_others_in_its_paragraph() {

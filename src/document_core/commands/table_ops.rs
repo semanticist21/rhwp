@@ -1177,7 +1177,7 @@ impl DocumentCore {
                 .collect(),
             ..Default::default()
         }))];
-        super::tracked_review::drop_copied_history(&mut self.document, &mut carrier);
+        super::tracked_review::drop_copied_history(&mut self.document, &mut carrier, false);
         super::clone_identity::reidentify_clipboard(&self.document, &mut carrier)?;
         if let Some(Control::Table(table)) = carrier[0].controls.first_mut() {
             for (cell, copied) in (data.cells.iter_mut().flatten()).zip(&mut table.cells) {

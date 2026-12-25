@@ -1170,9 +1170,8 @@ impl DocumentCore {
     pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
         let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
         let mut paragraphs = clip.paragraphs.clone();
-        if !clip.moves_history {
-            super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs);
-        }
+        let moves = clip.moves_history;
+        super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs, moves);
         Some(paragraphs)
     }
 
