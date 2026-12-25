@@ -2228,8 +2228,7 @@ impl DocumentCore {
                 dpi,
                 hwp3_layout,
             );
-            let caption_changed = caption_created || (had_caption && pic.caption.is_none());
-            caption_changed
+            caption_created || (had_caption && pic.caption.is_none())
         };
         if caption_changed
             || crate::document_core::helpers::json_str(props_json, "numberingType").is_some()
