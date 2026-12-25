@@ -555,7 +555,7 @@ impl LayoutEngine {
     /// 같은 블록의 옆 칸이 편집으로 자라 병합 칸의 첫 조각 상자가 낮아져도, 병합 칸이 지닌 저장 쪽
     /// 원점 앞의 내용은 앞 쪽에 남는다. 그 원점의 유닛 번호다. 한/글 12.30은 옆 칸에 글을 넣어도
     /// 병합 칸의 하위 표를 제 쪽에 둔다. 앞 조각의 끝과 다음 조각의 시작이 함께 쓴다.
-    pub(in crate::renderer::layout) fn kept_page_origin_beside_grown_cell(
+    fn kept_page_origin_beside_grown_cell(
         &self,
         cell: &Cell,
         table: &Table,
