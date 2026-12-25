@@ -1,9 +1,33 @@
 // 검사 유형: 관계형 소스 가드의 위임 분류. PDF 일치율·실물 px 기대값은 비해당이다.
-// 주석 갱신: 2026-12-21 18:00 KST.
+// 주석 갱신: 2026-12-26 03:00 KST.
 /// 무효화하지 않는 `pub fn (&mut self)` 전수 목록 — (파일, 함수, 분류, 근거).
 ///
 /// 파일 경로는 [`SCAN_ROOT`] 기준 상대 경로다. 병합 `devel` 기준 46건(2026-08-30 동결).
 const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
+    (
+        "commands/object_ops/picture.rs",
+        "clear_picture_effects_native",
+        Exempt::DelegatesTo("after_picture_image_edit"),
+        "효과를 지웠을 때만 그림 편집 공통 마무리가 구역 원본을 비운다. 지울 효과가 없으면 문서가 바뀌지 않는다.",
+    ),
+    (
+        "commands/object_ops/picture.rs",
+        "set_picture_effects_native",
+        Exempt::DelegatesTo("after_picture_image_edit"),
+        "효과를 바꾼 뒤 그림 편집 공통 마무리가 구역 원본을 비운다.",
+    ),
+    (
+        "commands/private_objects.rs",
+        "private_info_objects_native",
+        Exempt::SessionState,
+        "개체 글을 읽어 목록만 만든다. 가리기와 같은 함수로 훑으려고 가변으로 빌릴 뿐 문서는 바꾸지 않는다.",
+    ),
+    (
+        "commands/private_objects.rs",
+        "mask_private_info_objects_native",
+        Exempt::DelegatesTo("install_object_edit"),
+        "고친 사본을 넣는 공통 경로가 글이 바뀐 구역의 원본을 비운다. 문서 스크립트는 구역 원본 밖에 산다.",
+    ),
     (
         "queries/form_query.rs",
         "set_combo_box_items_native",
