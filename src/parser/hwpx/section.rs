@@ -4270,6 +4270,7 @@ fn parse_picture(
         buf.clear();
     }
 
+    shape_attr.id_was_zero = grouped_id_is_zero(e, &shape_attr);
     if common.instance_id == 0 && picture_instance_id != 0 {
         common.instance_id = picture_instance_id;
     }
@@ -4561,6 +4562,12 @@ enum ShapeStorageKind {
     Group,
     Drawing,
     TextBoxDrawing,
+}
+
+/// 한컴은 묶음 안 개체의 `id`를 0으로 두기도 한다.
+fn grouped_id_is_zero(e: &quick_xml::events::BytesStart, shape_attr: &ShapeComponentAttr) -> bool {
+    shape_attr.group_level > 0
+        && (e.attributes().flatten()).any(|a| a.key.as_ref() == "id" && parse_u32(&a) == 0)
 }
 
 #[derive(Default)]
@@ -5677,9 +5684,7 @@ fn parse_shape_object(
     let mut e_end2 = crate::model::Point::default();
 
     let object_ids = parse_object_element_attrs(e, &mut common, &mut shape_attr);
-    // 한컴은 묶음 안 개체의 `id`를 0으로 두기도 한다.
-    shape_attr.id_was_zero = shape_attr.group_level > 0
-        && (e.attributes().flatten()).any(|a| a.key.as_ref() == "id" && parse_u32(&a) == 0);
+    shape_attr.id_was_zero = grouped_id_is_zero(e, &shape_attr);
     let connect_line_type = parse_connect_line_type_attr(e);
     // [#4388] `<hp:arc>` 전용 `type` 속성 — 다른 태그의 동명 `type` 속성과
     // 섞이지 않도록 shape_type == b"arc" 로 한정한다.
@@ -6123,6 +6128,7 @@ fn parse_container_body(
     let mut preserved_children = Vec::new();
 
     parse_object_element_attrs(e, &mut common, &mut shape_attr);
+    shape_attr.id_was_zero = grouped_id_is_zero(e, &shape_attr);
 
     let mut caption: Option<crate::model::shape::Caption> = None;
     let mut buf = Vec::new();

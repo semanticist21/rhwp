@@ -78,7 +78,10 @@ where
     // 속성 순서 (PictureType + 부모 AbstractShapeObjectType):
     // id, zOrder, numberingType, textWrap, textFlow, lock, dropcapstyle,
     // href, groupLevel, instid, reverse
-    let id_str = xml_value(storage, pic.common.instance_id)?;
+    let id_str = xml_value(
+        storage,
+        super::shape::element_id(&pic.common, &pic.shape_attr),
+    )?;
     let z_order = xml_value(storage, pic.common.z_order)?;
     let tw = text_wrap_str(pic.common.text_wrap);
     let tf = text_flow_str(pic.common.text_flow);

@@ -289,3 +289,78 @@ fn docs1277_ungrouping_keeps_every_text_art() {
         assert_eq!(groups(doc.document()).len(), count - 1);
     }
 }
+
+/// 한컴은 묶음 안 그림과 묶음의 `id`를 0으로 두고 `instid`만 적기도 한다. 도형처럼 둘 다 그대로 되쓴다.
+#[test]
+fn grouped_pictures_and_groups_keep_a_zero_id() {
+    use std::io::{Read, Write};
+    let bytes = sample("issue10692/deferred-pictures-two.hwpx");
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut entry = input.by_index(index).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "Contents/section0.xml" {
+            let mut xml = String::from_utf8(data).unwrap();
+            let picture = elements(&xml, "pic").remove(0);
+            let inner = |level: u8, instid: u32| {
+                picture
+                    .replace(r#" id="801""#, r#" id="0""#)
+                    .replace(r#"groupLevel="0""#, &format!(r#"groupLevel="{level}""#))
+                    .replace(r#"instid="901""#, &format!(r#"instid="{instid}""#))
+            };
+            let geometry = |tag: &str| {
+                let start = picture.find(&format!("<hp:{tag} ")).unwrap();
+                let end = start + picture[start..].find("/>").unwrap() + 2;
+                &picture[start..end]
+            };
+            let group = |id: u32, level: u8, instid: u32, children: &str| {
+                format!(
+                    concat!(
+                        r#"<hp:container id="{}" zOrder="1" numberingType="PICTURE" "#,
+                        r#"textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" "#,
+                        r#"dropcapstyle="None" href="" groupLevel="{}" instid="{}">"#,
+                        "{}{}{}{}{}{}{}</hp:container>"
+                    ),
+                    id,
+                    level,
+                    instid,
+                    geometry("offset"),
+                    geometry("orgSz"),
+                    geometry("curSz"),
+                    children,
+                    geometry("sz"),
+                    geometry("pos"),
+                    geometry("outMargin"),
+                )
+            };
+            let nested = group(0, 1, 912, &inner(2, 913));
+            let outer = group(910, 0, 910, &format!("{}{nested}", inner(1, 911)));
+            xml = xml.replacen(&picture, &outer, 1);
+            data = xml.into_bytes();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&data).unwrap();
+    }
+    let source = output.finish().unwrap().into_inner();
+    let ids = |hwpx: &[u8]| -> Vec<[u32; 3]> {
+        (section_xml(hwpx).split('<'))
+            .filter(|tag| tag.starts_with("hp:pic ") || tag.starts_with("hp:container "))
+            .map(|tag| ["id", "groupLevel", "instid"].map(|name| attribute(tag, name) as u32))
+            .collect()
+    };
+    let want = ids(&source);
+    assert_eq!(
+        want[..4],
+        [[910, 0, 910], [0, 1, 911], [0, 1, 912], [0, 2, 913]]
+    );
+    let doc = DocumentCore::from_bytes(&source).unwrap();
+    let saved = doc.export_hwpx_native().unwrap();
+    assert_eq!(ids(&saved), want);
+    let again = DocumentCore::from_bytes(&saved).unwrap();
+    assert_eq!(ids(&again.export_hwpx_native().unwrap()), want);
+}

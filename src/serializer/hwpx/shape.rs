@@ -42,7 +42,7 @@ use super::table::write_caption;
 use super::utils::{empty_tag, end_tag, start_tag, start_tag_attrs, text};
 use super::SerializeError;
 
-/// 그리기 개체 요소의 `id`. 원본이 0으로 적은 묶음 안 개체는 0을 되쓴다.
+/// 묶음·그림·그리기 개체 요소의 `id`. 원본이 0으로 적은 묶음 안 개체는 0을 되쓴다.
 pub(super) fn element_id(common: &CommonObjAttr, attr: &ShapeComponentAttr) -> u32 {
     if attr.id_was_zero && attr.group_level > 0 {
         0
@@ -502,7 +502,8 @@ pub(super) fn write_container_open_with_storage<W: Write, S: crate::storage::Sto
 where
     S::Error: std::fmt::Display,
 {
-    let id_str = xml_value(storage, common.instance_id)?;
+    let id_str = xml_value(storage, element_id(common, sa))?;
+    let instid = xml_value(storage, common.instance_id)?;
     let z_order = xml_value(storage, common.z_order)?;
     let tw = text_wrap_str(common.text_wrap);
     let tf = text_flow_str(common.text_flow);
@@ -525,7 +526,7 @@ where
             ("dropcapstyle", drop_cap_style_str(common.drop_cap_style)),
             ("href", href_attribute(common.drawing_href.as_deref())),
             ("groupLevel", &group_level),
-            ("instid", &id_str),
+            ("instid", &instid),
         ],
         storage,
     )?;
