@@ -2365,7 +2365,7 @@ crate::storage::clone_fields!(MeasuredCell, {row, col, row_span, padding_top, pa
 /// `DocumentCore::paginate_pass` 가 `TypesetEngine::typeset_section_with_variant` 에
 /// 넘기는 것이 `measured.tables` 뿐이고, 문단 높이는 `TypesetEngine::format_paragraph`
 /// 가 자기 안에서 다시 만든다.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MeasuredSection {
     /// 문단별 측정 정보 — **프로덕션 페이지네이션은 읽지 않는다**(#4605).
     ///
@@ -8396,6 +8396,26 @@ impl MeasuredSection {
             .get(para_index)
             .map(|p| p.has_table)
             .unwrap_or(false)
+    }
+
+    /// `paragraphs`의 표마다 다음 측정이 이을 불러온 행 높이만 남긴 사본.
+    pub(crate) fn loaded_rows(&self, paragraphs: &[Paragraph]) -> Self {
+        let tables = (self.tables.iter())
+            .filter(|table| {
+                (paragraphs.get(table.para_index))
+                    .and_then(|para| para.controls.get(table.control_index))
+                    .is_some_and(|control| matches!(control, Control::Table(_)))
+            })
+            .map(|table| MeasuredTable {
+                cells: Vec::new(),
+                row_floor_released: false,
+                ..table.clone()
+            })
+            .collect();
+        Self {
+            fallback_paragraphs: Vec::new(),
+            tables,
+        }
     }
 
     /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 불러온 높이를 잇도록 차례대로 새 번호를 준다. 표가 늘거나 줄었으면

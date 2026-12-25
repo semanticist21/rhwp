@@ -1814,16 +1814,17 @@ impl DocumentCore {
         let backup = (
             self.document.clone(),
             self.text_reflowed_table_paths_for_snapshot(),
+            self.loaded_rows(),
         );
         let mut removed_any = false;
         for current in order.into_iter().rev() {
             if let Err(error) = self.remove_memo_only(current) {
-                let (document, text_reflowed_table_paths) = backup;
+                let (document, text_reflowed_table_paths, loaded_rows) = backup;
                 self.document = document;
                 if removed_any {
                     self.restore_text_reflowed_tables_from_snapshot(&text_reflowed_table_paths);
                     self.bump_bin_data_epoch();
-                    self.rebuild_derived_state();
+                    self.rebuild_derived_state_after(loaded_rows);
                 }
                 return Err(error);
             }

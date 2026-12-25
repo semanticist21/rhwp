@@ -313,7 +313,7 @@ impl DocumentCore {
                 para: pi,
             });
         }
-        self.rebuild_derived_state();
+        self.rebuild_derived_state_after(self.loaded_rows());
         Ok(crate::document_core::helpers::json_ok())
     }
 }

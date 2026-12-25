@@ -15,6 +15,7 @@ use crate::model::control::{AutoNumberType, Control};
 use crate::model::document::Section;
 use crate::model::page::ColumnDef;
 use crate::model::paragraph::{ColumnBreakType, Paragraph};
+use crate::renderer::height_measurer::MeasuredSection;
 
 /// 구역 첫 문단의 문단 머리 나누기 바이트. 한/글은 구역(0x01)과 다단(0x02)을 함께 적는다.
 const SECTION_START_BREAK: u8 = 0x03;
@@ -68,6 +69,7 @@ impl DocumentCore {
 
         self.flush_cell_format_vpos();
         let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut loaded_rows = self.loaded_rows();
         let section = &mut self.document.sections[section_idx];
         let column_def = Self::find_column_def_for_paragraph(&section.paragraphs, first_moved - 1);
         // 구역 중간의 구역 정의(HWPX 한 파일의 여러 secPr 등)가 있으면 그 자리에서 쓰이는 정의를 잇는다.
@@ -86,6 +88,18 @@ impl DocumentCore {
         section_def.table_num = 0;
         section_def.equation_num = 0;
         let mut paragraphs = section.paragraphs.split_off(first_moved);
+        let rows = &mut loaded_rows[section_idx];
+        let (kept, moved) = std::mem::take(&mut rows.tables)
+            .into_iter()
+            .partition(|table| table.para_index < first_moved);
+        rows.tables = kept;
+        loaded_rows.insert(
+            section_idx + 1,
+            MeasuredSection {
+                tables: moved,
+                ..Default::default()
+            },
+        );
         section.raw_stream = None;
         let source_cache_seal = section
             .raw_provenance
@@ -180,7 +194,7 @@ impl DocumentCore {
         if tail_sealed {
             self.document.seal_section_tail_provenance();
         }
-        self.rebuild_after_section_change(new_section_idx);
+        self.rebuild_after_section_change(new_section_idx, loaded_rows);
         Ok(json_ok_with(&format!(
             "\"section\":{},\"para\":0,\"charOffset\":0",
             new_section_idx
@@ -209,6 +223,9 @@ impl DocumentCore {
         let rewrap = (self.body_wrap_width(section_idx) - self.body_wrap_width(previous)).abs()
             > f64::EPSILON;
         let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut loaded_rows = self.loaded_rows();
+        let moved = loaded_rows.remove(section_idx);
+        loaded_rows[previous].tables.extend(moved.tables);
         let mut removed = self.document.sections.remove(section_idx);
         // 지운 구역의 바탕쪽은 사라지므로 그 구역 끝의 바탕쪽 목록도 버린다. 마지막 구역 끝에 쓰는
         // 메모 목록은 합친 구역 끝으로 옮긴다.
@@ -254,7 +271,7 @@ impl DocumentCore {
         if tail_sealed {
             self.document.seal_section_tail_provenance();
         }
-        self.rebuild_after_section_change(previous);
+        self.rebuild_after_section_change(previous, loaded_rows);
         Ok(json_ok_with(&format!(
             "\"section\":{},\"para\":{}",
             previous, first_moved
@@ -388,12 +405,15 @@ impl DocumentCore {
                 copies.push(copy);
             }
         }
+        let loaded_rows = std::iter::repeat_n(self.loaded_rows(), count)
+            .flatten()
+            .collect();
         self.document.sections.extend(copies);
         if tail_sealed {
             self.document.seal_section_tail_provenance();
         }
         crate::parser::assign_object_numbers_with_changes(&mut self.document, |_, _| {});
-        self.rebuild_after_section_change(per_copy);
+        self.rebuild_after_section_change(per_copy, loaded_rows);
         Ok(json_ok_with(&format!("\"sections\":{}", per_copy)))
     }
 
@@ -494,15 +514,18 @@ impl DocumentCore {
         };
         self.flush_cell_format_vpos();
         let tail_sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut loaded_rows = self.loaded_rows();
         if reuse {
             self.document.sections[at] = new;
+            loaded_rows[at] = Default::default();
         } else {
             self.document.sections.insert(at, new);
+            loaded_rows.insert(at, Default::default());
         }
         if tail_sealed {
             self.document.seal_section_tail_provenance();
         }
-        self.rebuild_after_section_change(at);
+        self.rebuild_after_section_change(at, loaded_rows);
     }
 
     /// 쪽 지우기에서 전체 구역을 없앨 때 인접 구역의 용지·번호·머리말을 그대로 둔다.
@@ -515,6 +538,8 @@ impl DocumentCore {
         }
         self.flush_cell_format_vpos();
         let sealed = crate::model::section_tail::validate_preservation(&self.document).is_ok();
+        let mut loaded_rows = self.loaded_rows();
+        loaded_rows.remove(index);
         let mut removed = self.document.sections.remove(index);
         // 마지막 구역 끝에 쓰는 원본 메모 목록은 새 마지막 구역으로 옮긴다. 새 마지막 구역은 문서 메모 목록을
         // 맡으므로 원본 스트림을 그대로 다시 쓰지 않는다.
@@ -525,13 +550,21 @@ impl DocumentCore {
         if sealed {
             self.document.seal_section_tail_provenance();
         }
-        self.rebuild_after_section_change(index.min(count - 2));
+        self.rebuild_after_section_change(index.min(count - 2), loaded_rows);
         Ok(())
     }
 
     /// 구역 수가 바뀌면 구역 번호로 맞춘 파생 상태를 모두 다시 만들고 주석 번호를 다시 매긴다.
-    fn rebuild_after_section_change(&mut self, section_idx: usize) {
-        self.rebuild_derived_state();
+    /// `loaded_rows`는 새 구역마다 그 표들이 지키던 행 높이를 표 차례로 담는다.
+    fn rebuild_after_section_change(
+        &mut self,
+        section_idx: usize,
+        mut loaded_rows: Vec<MeasuredSection>,
+    ) {
+        for (rows, section) in loaded_rows.iter_mut().zip(&self.document.sections) {
+            rows.follow_tables(&section.paragraphs);
+        }
+        self.rebuild_derived_state_after(loaded_rows);
         // 문서 끝 미주는 마지막 구역이 모아 그린다.
         if !self
             .number_notes_by_section(AutoNumberType::Endnote, None)

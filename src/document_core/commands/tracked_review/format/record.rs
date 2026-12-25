@@ -318,6 +318,7 @@ impl DocumentCore {
         if author_id.is_some() {
             doc.doc_info.raw_stream_dirty = true;
         }
+        let loaded_rows = self.loaded_rows();
         let original = self.install_review_document(doc, &[])?;
         // 기록의 모든 위치가 최초 모양이 된 경우에만 없앤다. 번호가 당겨지므로 뒤에서부터 결정한다.
         for id in amended.into_iter().rev() {
@@ -336,7 +337,7 @@ impl DocumentCore {
             });
             if let Err(error) = result {
                 self.swap_document(original);
-                self.rebuild_derived_state();
+                self.rebuild_derived_state_after(loaded_rows);
                 return Err(error);
             }
         }

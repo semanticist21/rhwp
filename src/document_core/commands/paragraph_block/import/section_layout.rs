@@ -136,6 +136,7 @@ impl DocumentCore {
             (
                 self.document.clone(),
                 self.text_reflowed_table_paths_for_snapshot(),
+                self.loaded_rows(),
             )
         });
         resources.reserve(&mut self.document)?;
@@ -156,12 +157,12 @@ impl DocumentCore {
             Self::find_initial_column_def(&src.paragraphs),
             replace_empty,
         );
-        if let Some((original, reflowed)) = restore {
+        if let Some((original, reflowed, loaded_rows)) = restore {
             if let Err(error) = self.import_master_pages_from_section(to, source, from) {
                 self.document = original;
                 self.restore_text_reflowed_tables_from_snapshot(&reflowed);
                 self.bump_bin_data_epoch();
-                self.rebuild_derived_state();
+                self.rebuild_derived_state_after(loaded_rows);
                 return Err(error);
             }
         }

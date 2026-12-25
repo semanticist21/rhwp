@@ -341,8 +341,7 @@ impl DocumentCore {
         self.refresh_exact_font_measurement_contexts();
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
-        self.measured_tables.clear();
-        self.measured_sections.clear();
+        self.forget_measurements();
         self.dirty_paragraphs.clear();
         self.para_column_map.clear();
         self.invalidate_page_tree_cache();

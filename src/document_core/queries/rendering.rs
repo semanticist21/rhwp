@@ -6070,13 +6070,53 @@ impl DocumentCore {
     /// 파생 순서는 소비 순서와 같다: 스타일 → exact source/context → 문단 구성 →
     /// (정규화·측정) → 페이지네이션 → 페이지 트리. 앞 단계를 뒤 단계보다 늦게
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
+    ///
+    /// 다른 문서로 갈아끼웠거나 글꼴처럼 측정의 기준이 바뀐 때만 부른다. 불러온 행 높이도 버리므로, 같은 문서의
+    /// 다른 상태로 바꾼 뒤에는 [`Self::rebuild_derived_state_after`]를 쓴다.
     pub(crate) fn rebuild_derived_state(&mut self) {
+        self.forget_measurements();
         self.rebuild_derived_state_after(Vec::new());
+    }
+
+    /// 측정의 기준이 바뀌었으므로 옛 기준으로 잰 값을 되돌리기 이력의 것까지 버린다.
+    pub(crate) fn forget_measurements(&mut self) {
+        self.measured_tables.clear();
+        self.measured_sections.clear();
+        for snapshot in self
+            .snapshot_store
+            .iter_mut()
+            .chain(&mut self.group_snapshot)
+        {
+            snapshot.loaded_rows.clear();
+        }
+        for (_, fragment) in &mut self.fragment_store {
+            fragment.loaded_rows = Default::default();
+        }
+    }
+
+    /// 지금 문서의 표마다 다음 측정이 이을 불러온 행 높이. 구역마다 하나이며, 이 문서 상태와 함께 보관했다가
+    /// 그 상태로 돌아올 때 [`Self::rebuild_derived_state_after`]에 넘긴다.
+    pub(crate) fn loaded_rows(&self) -> Vec<MeasuredSection> {
+        (self.document.sections.iter().enumerate())
+            .map(|(index, section)| {
+                // 화면 폭으로 잰 행이나, 묶음 편집이 옮긴 뒤 아직 재지 않은 표의 자리는 이을 수 없다.
+                let stale = self.viewport_layout.is_some()
+                    || self.batch_mode && self.dirty_sections.get(index) != Some(&false);
+                (self.measured_sections.get(index))
+                    .filter(|_| !stale)
+                    .map_or_else(Default::default, |rows| {
+                        rows.loaded_rows(&section.paragraphs)
+                    })
+            })
+            .collect()
     }
 
     /// 편집 중인 문서를 그 문서의 다른 상태로 바꾼 뒤 다시 만든다. `measured`의 표가 불러온 행 높이를 잇는다. 잇지
     /// 않으면 지금 자라 있는 높이를 불러온 높이로 보아 표가 다시 낮아지지 않는다.
-    pub(crate) fn rebuild_derived_state_after(&mut self, measured: Vec<MeasuredSection>) {
+    pub(crate) fn rebuild_derived_state_after(&mut self, mut measured: Vec<MeasuredSection>) {
+        if self.viewport_layout.is_some() || measured.len() != self.document.sections.len() {
+            measured.clear();
+        }
         self.pending_cell_format_vpos = false;
         crate::renderer::equation::document_alignment::prepare(&mut self.document);
         self.rebuild_resolved_styles();
@@ -6925,7 +6965,10 @@ impl DocumentCore {
                     storage,
                 )?;
                 measured
-            } else if !self.measured_sections[idx].fallback_paragraphs.is_empty() {
+            } else if !self.measured_sections[idx].fallback_paragraphs.is_empty()
+                // 되돌린 문서는 표가 지키던 불러온 행 높이만 이어받는다.
+                || !self.measured_sections[idx].tables.is_empty()
+            {
                 let dirty_paras = self
                     .dirty_paragraphs
                     .get(idx)

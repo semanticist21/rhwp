@@ -161,7 +161,7 @@ impl DocumentCore {
         let id = index as u16 + 1;
         if self.numbering_in_use(id) {
             // 이 번호를 쓰는 문단은 문서 어디에나 있으므로 스타일부터 쪽 나눔까지 한 번에 다시 만든다.
-            self.rebuild_derived_state();
+            self.rebuild_derived_state_after(self.loaded_rows());
         } else {
             self.rebuild_resolved_styles();
         }

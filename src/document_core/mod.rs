@@ -277,6 +277,8 @@ struct DocumentSnapshot {
     id: u32,
     document: Document,
     text_reflowed_tables: table_reflow_owners::TableReflowSnapshot,
+    /// 표마다 지키던 불러온 행 높이. 이 문서의 표 자리에 맞으므로 지금 문서의 것과 섞지 않는다.
+    loaded_rows: Vec<MeasuredSection>,
     loaded_unreferenced_bin_data: BinDataRetention,
     removed_changes: Vec<u32>,
 }

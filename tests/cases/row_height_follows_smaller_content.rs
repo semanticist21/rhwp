@@ -240,3 +240,165 @@ fn a_reopened_floating_table_shrinks_to_its_content_at_once() {
         }
     }
 }
+
+/// 칸 `cell`에 `lines`줄을 더 만들거나(`grow`) 도로 지운다.
+fn type_lines(core: &mut DocumentCore, para: usize, control: usize, cell: usize, grow: bool) {
+    for line in 0..3 {
+        if grow {
+            core.split_paragraph_in_cell_native(0, para, control, cell, line, 0, None)
+                .unwrap();
+        } else {
+            core.merge_paragraph_in_cell_native(0, para, control, cell, 3 - line)
+                .unwrap();
+        }
+    }
+}
+
+fn row_heights(core: &DocumentCore, para: usize, control: usize) -> Vec<f64> {
+    let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+    let json = core
+        .get_table_cell_bboxes_by_path_native(0, para, &path)
+        .unwrap();
+    let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    (cells.iter())
+        .step_by(3)
+        .map(|cell| cell["h"].as_f64().unwrap())
+        .collect()
+}
+
+fn assert_rows(core: &DocumentCore, para: usize, control: usize, want: &[f64], context: &str) {
+    let got = row_heights(core, para, control);
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0),
+        "{context}: {want:?} → {got:?}"
+    );
+}
+
+/// 스냅샷으로 되돌리거나 다시 실행한 뒤에도, 글을 쳐서 커진 행은 그 글을 지우면 불러온 높이로 돌아온다.
+#[test]
+fn a_restored_snapshot_keeps_the_loaded_row_heights() {
+    for hwpx in [false, true] {
+        for redo in [false, true] {
+            let context = format!("HWPX={hwpx} 다시 실행={redo}");
+            let (mut core, para, control) = reopened_as(false, hwpx);
+            let loaded = row_heights(&core, para, control);
+            type_lines(&mut core, para, control, 3, true);
+            let tall = row_heights(&core, para, control);
+            assert!(tall[1] > loaded[1] - 1.0, "{context}");
+            let before = core.save_snapshot_native();
+            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
+                .unwrap();
+            let after = core.save_snapshot_native();
+            core.restore_snapshot_native(before).unwrap();
+            assert_rows(&core, para, control, &tall, &context);
+            if redo {
+                core.restore_snapshot_native(after).unwrap();
+            }
+            type_lines(&mut core, para, control, 3, false);
+            assert_rows(&core, para, control, &loaded, &context);
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let saved = DocumentCore::from_bytes(&bytes).unwrap();
+                assert_rows(&saved, para, control, &loaded, &format!("{context} 저장"));
+            }
+        }
+    }
+}
+
+/// 스냅샷과 지금 문서의 표나 구역 수가 달라도 불러온 높이는 제 표만 따라간다.
+#[test]
+fn loaded_row_heights_follow_their_own_table_through_a_restore() {
+    // (이름, 스냅샷 뒤에 하는 편집)
+    type Step = fn(&mut DocumentCore, usize);
+    let cases: [(&str, Step); 3] = [
+        ("앞에 표 넣기", |core, para| {
+            core.split_paragraph_native(0, para, 0, None).unwrap();
+            core.create_table_native(0, para, 0, 3, 3).unwrap();
+        }),
+        ("표 지우기", |core, para| {
+            core.delete_paragraph_native(0, para).unwrap();
+        }),
+        ("구역 넣기", |core, para| {
+            let last = core.document().sections[0].paragraphs.len() - 1;
+            assert!(last > para);
+            core.split_section_native(0, last, 0).unwrap();
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (name, step) in cases {
+        for redo in [false, true] {
+            let (mut core, para, control) = reopened_as(false, false);
+            let end = core.document().sections[0].paragraphs.len() - 1;
+            core.split_paragraph_native(0, end, 0, None).unwrap();
+            let loaded = row_heights(&core, para, control);
+            type_lines(&mut core, para, control, 3, true);
+            let before = core.save_snapshot_native();
+            step(&mut core, para);
+            let after = core.save_snapshot_native();
+            core.restore_snapshot_native(before).unwrap();
+            if redo {
+                core.restore_snapshot_native(after).unwrap();
+                core.restore_snapshot_native(before).unwrap();
+            }
+            type_lines(&mut core, para, control, 3, false);
+            let got = row_heights(&core, para, control);
+            if (got.iter().zip(&loaded)).any(|(a, b)| (a - b).abs() >= 1.0) {
+                failures.push(format!("{name} 다시 실행={redo}: {loaded:?} → {got:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// 구역을 나누고 합치거나 벌로 늘리거나, 지운 문단을 조각으로 되돌린 뒤에도 표는 불러온 행 높이를 지킨다.
+#[test]
+fn rebuilding_the_layout_keeps_the_loaded_row_heights() {
+    type Step = fn(&mut DocumentCore, usize);
+    let cases: [(&str, Step); 4] = [
+        ("구역 나누고 합치기", |core, para| {
+            core.split_section_native(0, para, 0).unwrap();
+            core.merge_section_native(1).unwrap();
+        }),
+        ("구역 늘리기", |core, _| {
+            core.repeat_sections_native(2, None).unwrap();
+        }),
+        ("지운 문단 되돌리기", |core, _| {
+            let last = core.document().sections[0].paragraphs.len() - 1;
+            core.split_paragraph_native(0, last, 0, None).unwrap();
+            let fragment = core.capture_delete_range_native(0, last, last + 1).unwrap();
+            core.delete_range_native(0, last, 0, last + 1, 0, None)
+                .unwrap();
+            core.restore_delete_fragment_native(fragment).unwrap();
+        }),
+        ("새 번호로 시작", |core, _| {
+            let last = core.document().sections[0].paragraphs.len() - 1;
+            core.apply_para_format_native(0, last, r#"{"headType":"Outline","paraLevel":0}"#)
+                .unwrap();
+            core.set_numbering_restart_native(0, last, 2, 3).unwrap();
+        }),
+    ];
+    let mut failures = Vec::new();
+    for (name, step) in cases {
+        let (mut core, para, control) = reopened_as(false, false);
+        let end = core.document().sections[0].paragraphs.len() - 1;
+        core.split_paragraph_native(0, end, 0, None).unwrap();
+        let loaded = row_heights(&core, para, control);
+        type_lines(&mut core, para, control, 3, true);
+        step(&mut core, para);
+        let sections = &core.document().sections;
+        let (para, control) = (sections[0].paragraphs.iter().enumerate())
+            .find_map(|(para, p)| {
+                let table = |control: &Control| matches!(control, Control::Table(_));
+                Some((para, p.controls.iter().position(table)?))
+            })
+            .unwrap();
+        type_lines(&mut core, para, control, 3, false);
+        let got = row_heights(&core, para, control);
+        if (got.iter().zip(&loaded)).any(|(a, b)| (a - b).abs() >= 1.0) {
+            failures.push(format!("{name}: {loaded:?} → {got:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

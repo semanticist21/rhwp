@@ -73,6 +73,8 @@ pub struct DeleteFragment {
     /// Renderer provenance projected to logical paths before paragraph clones
     /// replace their live Box identities.
     pub(crate) text_reflowed_table_paths: TableReflowSnapshot,
+    /// 삭제 직전 구역의 표마다 지키던 불러온 행 높이.
+    pub(crate) loaded_rows: crate::renderer::height_measurer::MeasuredSection,
 }
 
 impl DocumentCore {
@@ -133,6 +135,7 @@ impl DocumentCore {
                 self.document.doc_properties.caret_para_id,
             ),
             text_reflowed_table_paths,
+            loaded_rows: self.loaded_rows().swap_remove(section_idx),
         };
 
         let id = self.next_fragment_id;
@@ -218,7 +221,9 @@ impl DocumentCore {
         // 파생 상태 재구성 — 스냅샷 복원과 동일 경로(compose·paginate·캐시 비움).
         // 여기서 recalculate_section_vpos 를 다시 돌리지 않는다 — 원본 캐시 좌표가
         // 이미 조각으로 복원됐으므로 재계산은 오히려 바이트를 어긋나게 한다.
-        self.rebuild_derived_state();
+        let mut loaded_rows = self.loaded_rows();
+        loaded_rows[frag.section_idx] = frag.loaded_rows;
+        self.rebuild_derived_state_after(loaded_rows);
 
         // 성공한 경우에만 조각을 소비한다. 앞선 전제 오류에서는 저장소 항목을
         // 보존해 CommandHistory 가 동일 ID로 재시도하거나 명시적으로 discard 할 수 있다.

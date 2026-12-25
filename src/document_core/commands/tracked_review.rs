@@ -582,6 +582,7 @@ impl DocumentCore {
             if edges.len() > 1 {
                 edges.push(end);
                 let original = self.document.clone();
+                let loaded_rows = self.loaded_rows();
                 let last = edges.len() - 2;
                 let edited = (|| {
                     for (index, pair) in edges.windows(2).enumerate().rev() {
@@ -620,7 +621,7 @@ impl DocumentCore {
                 })();
                 if edited.is_err() {
                     self.swap_document(original);
-                    self.rebuild_derived_state();
+                    self.rebuild_derived_state_after(loaded_rows);
                 }
                 return edited;
             }
@@ -1602,12 +1603,10 @@ impl DocumentCore {
 
     fn decide_change(&mut self, id: u32, accept: bool, single: bool) -> Result<(), HwpError> {
         let (doc, masters, removed) = self.decided_document(id, accept, single)?;
+        let loaded_rows = self.loaded_rows();
         let original = self.install_review_document(doc, &masters)?;
         self.reflow_decided_cells(&original);
         let mut measured = std::mem::take(&mut self.measured_sections);
-        if self.viewport_layout.is_some() || measured.len() != self.document.sections.len() {
-            measured.clear();
-        }
         for (rows, section) in measured.iter_mut().zip(&self.document.sections) {
             rows.follow_tables(&section.paragraphs);
         }
@@ -1632,7 +1631,7 @@ impl DocumentCore {
                 self.recalculate_table_formulas_by_path(section, para, &path, edited_cell, true)
             {
                 self.swap_document(original);
-                self.rebuild_derived_state();
+                self.rebuild_derived_state_after(loaded_rows);
                 return Err(error);
             }
         }

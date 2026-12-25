@@ -200,7 +200,7 @@ impl TextCheckpoint {
         {
             core.rebuild_restored_text_sections(&[section_idx]);
         } else {
-            core.rebuild_derived_state();
+            core.rebuild_derived_state_after(core.loaded_rows());
         }
         Ok(())
     }

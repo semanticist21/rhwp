@@ -4951,8 +4951,7 @@ impl DocumentCore {
         if registration == ExactFontRegistryRegistration::Registered {
             self.recompose_all_with_horizontal_shaping();
             self.mark_all_sections_dirty();
-            self.measured_tables.clear();
-            self.measured_sections.clear();
+            self.forget_measurements();
             self.dirty_paragraphs.clear();
             self.para_column_map.clear();
             self.invalidate_page_tree_cache();
@@ -5127,8 +5126,7 @@ impl DocumentCore {
         self.refresh_exact_font_measurement_contexts();
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
-        self.measured_tables.clear();
-        self.measured_sections.clear();
+        self.forget_measurements();
         self.dirty_paragraphs.clear();
         self.para_column_map.clear();
         self.invalidate_page_tree_cache();
@@ -5180,6 +5178,7 @@ impl DocumentCore {
             id,
             document: self.document.clone(),
             text_reflowed_tables: self.text_reflowed_table_paths_for_snapshot(),
+            loaded_rows: self.loaded_rows(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
             removed_changes: self.removed_changes.clone(),
         }
@@ -5258,8 +5257,9 @@ impl DocumentCore {
         self.bump_bin_data_epoch();
         // 되돌린 문서의 각주 번호는 스냅샷이 담은 그대로 둔다.
         self.page_footnote_sections.clear();
-        // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다.
-        self.rebuild_derived_state();
+        // 문서를 통째로 갈아끼웠으므로 파생 상태는 전부 새 원본에서 다시 만든다. 불러온 행 높이는 스냅샷이 담은
+        // 것을 잇는다. 잇지 않으면 글을 쳐서 커진 행이 그 글을 지워도 낮아지지 않는다.
+        self.rebuild_derived_state_after(snapshot.loaded_rows);
         Ok(super::super::helpers::json_ok())
     }
 

@@ -39,7 +39,7 @@ impl DocumentCore {
         self.document.doc_info.raw_stream_dirty = true;
         if self.numbering_in_use(numbering_id) {
             // 이 번호를 쓰는 문단은 문서 어디에나 있으므로 스타일부터 쪽 나눔까지 한 번에 다시 만든다.
-            self.rebuild_derived_state();
+            self.rebuild_derived_state_after(self.loaded_rows());
         } else {
             // 아직 아무 문단도 쓰지 않는 번호(막 만든 정의)는 새 글자 모양만 스타일 해소에 넣는다.
             self.rebuild_resolved_styles();

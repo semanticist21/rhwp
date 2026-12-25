@@ -89,6 +89,10 @@ impl DocumentCore {
         }
 
         // [#8342] 전체 구역을 버린 뒤 구역 주소에 의존하는 파생 상태를 다시 만든다.
+        let loaded_rows = (self.loaded_rows().into_iter().enumerate())
+            .filter(|(index, _)| keep.contains_key(index))
+            .map(|(_, rows)| rows)
+            .collect();
         let mut section_index = 0;
         let before = self.document.sections.len();
         self.document.sections.retain(|_| {
@@ -109,7 +113,7 @@ impl DocumentCore {
         self.loaded_unreferenced_bin_data = Default::default();
 
         if sections_changed {
-            self.rebuild_derived_state();
+            self.rebuild_derived_state_after(loaded_rows);
         } else {
             self.invalidate_page_tree_cache();
             self.paginate_if_needed();
