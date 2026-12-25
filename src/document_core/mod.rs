@@ -619,6 +619,109 @@ impl DocumentCore {
             .enumerate()
             .find_map(|(i, p)| p.controls.iter().position(matches).map(|index| (i, index)))
     }
+
+    /// [`find_header_footer_control`](Self::find_header_footer_control)에 표 칸·글상자 문단에 든 부호까지
+    /// 더한 자리. 글을 읽고 고치는 command가 쓴다.
+    ///
+    /// 한/글 12.30은 표 칸·글상자에 끼운 문서의 머리말·꼬리말을 그 칸·글상자 문단에 두고 쪽에는 본문에 둔
+    /// 것처럼 그린다(2026-12-23 Mac 저장본·PDF). 고른 쪽에 그린 부호가 칸·글상자 안의 것이면 그것을, 아니면
+    /// 본문 문단 직속 부호를, 그것도 없으면 구역에서 처음 나오는 칸·글상자 안 부호를 쓴다.
+    pub(crate) fn find_header_footer_ref(
+        &self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: HeaderFooterApply,
+    ) -> Option<crate::renderer::pagination::HeaderFooterRef> {
+        use crate::renderer::pagination::{
+            collect_header_footer_controls_with_storage, resolve_header_footer_control,
+            HeaderFooterRef,
+        };
+        let section = self.document.sections.get(section_idx)?;
+        let matches = |control: &Control| match control {
+            Control::Header(header) => is_header && header.apply_to == apply_to,
+            Control::Footer(footer) => !is_header && footer.apply_to == apply_to,
+            _ => false,
+        };
+        let drawn = self
+            .header_footer_edit_page
+            .and_then(|number| self.find_page(number).ok().map(|(page, _, _)| page))
+            .and_then(|page| {
+                if is_header {
+                    page.active_header.as_ref()
+                } else {
+                    page.active_footer.as_ref()
+                }
+            })
+            .filter(|target| {
+                target.source_section_index == section_idx
+                    && !target.table_path.is_empty()
+                    && resolve_header_footer_control(&section.paragraphs, target)
+                        .is_some_and(matches)
+            });
+        if let Some(target) = drawn {
+            return Some(target.clone());
+        }
+        if let Some((para_index, control_index)) =
+            self.find_header_footer_control(section_idx, is_header, apply_to)
+        {
+            return Some(HeaderFooterRef {
+                para_index,
+                control_index,
+                source_section_index: section_idx,
+                table_path: Vec::new(),
+            });
+        }
+        let (entries, _) = match collect_header_footer_controls_with_storage(
+            &section.paragraphs,
+            section_idx,
+            &crate::storage::Unbounded,
+        ) {
+            Ok(found) => found,
+            Err(never) => match never {},
+        };
+        entries
+            .into_iter()
+            .find(|(_, target, header, apply)| {
+                *header == is_header && *apply == apply_to && !target.table_path.is_empty()
+            })
+            .map(|(_, target, _, _)| target)
+    }
+
+    /// [`find_header_footer_ref`](Self::find_header_footer_ref)가 찾은 머리말·꼬리말의 문단들.
+    pub(crate) fn header_footer_paragraphs(
+        &self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: HeaderFooterApply,
+    ) -> Option<&Vec<Paragraph>> {
+        let target = self.find_header_footer_ref(section_idx, is_header, apply_to)?;
+        match crate::renderer::pagination::resolve_header_footer_control(
+            &self.document.sections[section_idx].paragraphs,
+            &target,
+        )? {
+            Control::Header(header) => Some(&header.paragraphs),
+            Control::Footer(footer) => Some(&footer.paragraphs),
+            _ => None,
+        }
+    }
+
+    /// [`header_footer_paragraphs`](Self::header_footer_paragraphs)의 고치는 쪽.
+    pub(crate) fn header_footer_paragraphs_mut(
+        &mut self,
+        section_idx: usize,
+        is_header: bool,
+        apply_to: HeaderFooterApply,
+    ) -> Option<&mut Vec<Paragraph>> {
+        let target = self.find_header_footer_ref(section_idx, is_header, apply_to)?;
+        match crate::renderer::pagination::resolve_header_footer_control_mut(
+            &mut self.document.sections[section_idx].paragraphs,
+            &target,
+        )? {
+            Control::Header(header) => Some(&mut header.paragraphs),
+            Control::Footer(footer) => Some(&mut footer.paragraphs),
+            _ => None,
+        }
+    }
 }
 
 /// `DocumentCore` 는 스레드 경계 너머로 소유될 수 있어야 한다 — native 소비자(MCP 서버,
