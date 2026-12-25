@@ -380,6 +380,7 @@ impl TypesetEngine {
                     crate::renderer::float_placement::overflow_para_object_next_page_placement(
                         control,
                         origin + anchor + drop,
+                        false,
                         st.available_height(),
                         self.dpi,
                     )
@@ -480,6 +481,7 @@ impl TypesetEngine {
                 crate::renderer::float_placement::overflow_para_object_next_page_placement(
                     control,
                     top,
+                    false,
                     if page == 0 { heights.0 } else { heights.1 },
                     self.dpi,
                 )

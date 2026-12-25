@@ -359,6 +359,7 @@ pub(super) fn focused_cell_start_rect_json(
         hit.x,
         hit.y,
         hit.height,
+        hit.char_offset_y,
         Some(cell_bbox.into()),
     ))
 }

@@ -545,7 +545,7 @@ pub(super) fn finish_group_edit(
             sa.current_height = (f64::from(sa.current_height) * ky).round() as u32;
             sa.rotation_center.x = (w / 2) as i32;
             sa.rotation_center.y = (h / 2) as i32;
-            scale_descendants(&mut group.children, kx, ky);
+            scale_descendants(group, kx, ky);
         }
         return;
     }

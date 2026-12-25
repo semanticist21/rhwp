@@ -1557,6 +1557,7 @@ fn leaves_page(placement: &ObjectPlacementFrame<'_>, control: &Control, anchor: 
         && super::float_placement::overflow_para_object_next_page_placement(
             control,
             placement.paragraph_y + anchor - placement.column.y,
+            false,
             placement.column.height,
             placement.dpi,
         )

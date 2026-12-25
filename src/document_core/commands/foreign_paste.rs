@@ -1171,7 +1171,7 @@ impl crate::document_core::DocumentCore {
                 map: &id_map,
                 foreign,
                 pool: &mut pool,
-                next_field_id: next_free_field_id(&self.document),
+                next_field_id: Some(next_free_field_id(&self.document)),
             };
             crate::model::marks::clear_position_marks(&mut paras);
             ctx.paragraphs(&mut paras);

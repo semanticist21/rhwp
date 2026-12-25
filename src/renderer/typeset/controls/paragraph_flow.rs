@@ -643,7 +643,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                         );
                     } else if let Some((band, host_vpos)) = routed_band(
                         paragraphs_all,
-                        para_idx,
+                        (para_idx, ctrl_idx),
                         table,
                         table_para_start_height,
                         engine.dpi,
@@ -791,7 +791,7 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
 /// host 첫 저장 줄의 vpos 를 돌려준다.
 fn routed_band(
     paragraphs: &[Paragraph],
-    para_idx: usize,
+    (para_idx, ctrl_idx): (usize, usize),
     table: &crate::model::table::Table,
     host_top: f64,
     dpi: f64,
@@ -823,6 +823,7 @@ fn routed_band(
     Some((
         super::super::VisibleFloatExclusion {
             para_index: para_idx,
+            table_index: Some(ctrl_idx),
             top,
             bottom,
         },

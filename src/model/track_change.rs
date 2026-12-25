@@ -950,6 +950,7 @@ mod saved_line_tests {
             ..Default::default()
         };
         let mut tracking = ParagraphTracking {
+            first_format: None,
             items: vec![
                 TrackedAt {
                     pos: 2,

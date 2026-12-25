@@ -974,7 +974,7 @@ impl DocumentCore {
             .is_some_and(border_fill_paints);
         if painted {
             table_border_fill_id =
-                self.create_border_fill_from_css(&[0.0; 4], &[0; 4], &[0; 4], None);
+                self.create_border_fill_from_css(&[0.0; 4], &[0; 4], &[0; 4], None, None);
         }
 
         // raw_table_record_attr: 정상 파일 패턴 기반 (DIFF-5 수정)

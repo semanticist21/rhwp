@@ -2805,6 +2805,7 @@ impl DocumentCore {
                 alpha: 0,
             },
             text_box: Some(TextBox {
+                editable: false,
                 font_line_heights_refreshed: false,
                 paint_clip: None,
                 list_attr: 0,

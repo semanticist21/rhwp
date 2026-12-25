@@ -353,7 +353,7 @@ impl PictureEffects {
 }
 
 /// HWPX 그림 네온 효과 (`hp:glow`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct PictureGlow {
     pub alpha: Option<String>,
     pub radius: Option<String>,
@@ -361,7 +361,7 @@ pub struct PictureGlow {
 }
 
 /// HWPX 그림 반사 효과 (`hp:reflection`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct PictureReflection {
     pub align_style: Option<String>,
     pub radius: Option<String>,

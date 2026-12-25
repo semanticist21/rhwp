@@ -474,7 +474,6 @@ impl ShapeComponentAttr {
 impl Default for ShapeComponentAttr {
     fn default() -> Self {
         Self {
-            href: None,
             ctrl_id: 0,
             is_two_ctrl_id: false,
             offset_x: 0,

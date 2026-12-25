@@ -8441,7 +8441,14 @@ pub(crate) fn overflow_para_object_next_page_placement(
     dpi: f64,
 ) -> Option<ParagraphFloatPlacement> {
     // 조판 부호까지 함께 넘길 개체는 문단을 배치하기 전에 쪽을 정한다.
-    overflow_para_object(control, host_flow_y, available_height, dpi, false)
+    overflow_para_object(
+        control,
+        host_flow_y,
+        has_following_table,
+        available_height,
+        dpi,
+        false,
+    )
 }
 
 pub(crate) fn anchor_needs_next_page(
@@ -8450,12 +8457,13 @@ pub(crate) fn anchor_needs_next_page(
     available_height: f64,
     dpi: f64,
 ) -> bool {
-    overflow_para_object(control, host_flow_y, available_height, dpi, true).is_some()
+    overflow_para_object(control, host_flow_y, false, available_height, dpi, true).is_some()
 }
 
 fn overflow_para_object(
     control: &Control,
     host_flow_y: f64,
+    has_following_table: bool,
     available_height: f64,
     dpi: f64,
     with_anchor: bool,
