@@ -1868,8 +1868,11 @@ fn normal_rows_do_not_add_a_row_grid_sidecar() {
 /// 첫 문단 표마다 칸에 든 그림·도형의 (표, 칸, 자리, 크기).
 fn cell_drawings(c: &DocumentCore) -> Vec<(usize, usize, [u32; 4])> {
     let mut out = Vec::new();
-    for (ti, ctrl) in (c.document().sections[0].paragraphs[0].controls.iter()).enumerate() {
-        let Control::Table(t) = ctrl else { continue };
+    let tables = (c.document().sections[0].paragraphs[0].controls.iter()).filter_map(|c| match c {
+        Control::Table(t) => Some(t),
+        _ => None,
+    });
+    for (ti, t) in tables.enumerate() {
         for (ci, cell) in t.cells.iter().enumerate() {
             for ctrl in cell.paragraphs.iter().flat_map(|p| &p.controls) {
                 let a = match ctrl {
