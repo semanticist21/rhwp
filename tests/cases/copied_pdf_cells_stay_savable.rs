@@ -240,28 +240,41 @@ fn cells_pasted_with_rows_and_columns_swapped_can_be_saved() {
     }
 }
 
-/// 칸 안의 표에 바꿔 붙여도 원래 셀의 테두리를 잃지 않고 저장한다.
+/// 칸 안의 표에 붙여도(행·열을 바꾸든 그대로든) 원래 셀의 테두리를 잃지 않고 저장하고, 자란 표를 같은 자리에 그린다.
 #[test]
 fn cells_swapped_into_a_nested_table_can_be_saved() {
     for (name, source) in sources() {
-        let mut core = open(name);
-        let (para, path, table) = find(&core, source);
-        let last = (table.row_count - 1, table.col_count - 1);
-        core.copy_table_cells_transposed_by_path(0, para, &path, (0, 0, last.0, last.1))
+        for swapped in [true, false] {
+            let label = format!("{name}의 {source}, 행·열 바꿈 {swapped}");
+            let mut core = open(name);
+            let (para, path, table) = find(&core, source);
+            let range = (0, 0, table.row_count - 1, table.col_count - 1);
+            if swapped {
+                core.copy_table_cells_transposed_by_path(0, para, &path, range)
+            } else {
+                core.copy_table_cells_by_path(0, para, &path, range)
+            }
             .unwrap();
-        let id = add_table(&mut core);
-        let (host, outer, _) = find(&core, id);
-        let (rows, cols) = (table.col_count, table.row_count);
-        core.create_table_in_cell_by_path_native(0, host, &outer, 0, rows, cols, None, None, true)
+            let id = add_table(&mut core);
+            let (host, outer, _) = find(&core, id);
+            let (rows, cols) = (table.col_count, table.row_count);
+            core.create_table_in_cell_by_path_native(
+                0, host, &outer, 0, rows, cols, None, None, true,
+            )
             .unwrap();
-        let (para, path) = (tables(&core).into_iter())
-            .find(|(para, path, _)| *para == host && path.len() == 2 && path[0].0 == outer[0].0)
-            .map(|(para, path, _)| (para, path))
+            let (para, path) = (tables(&core).into_iter())
+                .find(|(para, path, _)| *para == host && path.len() == 2 && path[0].0 == outer[0].0)
+                .map(|(para, path, _)| (para, path))
+                .unwrap();
+            if swapped {
+                core.paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
+            } else {
+                core.paste_table_cells_by_path(0, para, &path, 0, 0, "overwrite")
+            }
             .unwrap();
-        core.paste_table_cells_transposed_by_path(0, para, &path, 0, 0)
-            .unwrap();
-        check(&core, name);
-        assert_eq!(owned(&find(&core, source).2), owned(&table), "{name}");
+            check(&core, &label);
+            assert_eq!(owned(&find(&core, source).2), owned(&table), "{label}");
+        }
     }
 }
 
