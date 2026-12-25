@@ -675,9 +675,61 @@ pub fn strip_hwp3_hyperlink_fields(expected_document: &Document, mut diff: IrDif
             expected,
             actual,
         ),
+        // 저장본의 하이퍼링크 필드는 시작 바로 뒤에서 끝나는 빈 범위를 갖는다.
+        IrDifference::FieldContent {
+            section,
+            paragraph,
+            detail,
+            ..
+        } => !only_hyperlink_ranges_added(
+            expected_document
+                .sections
+                .get(*section)
+                .and_then(|s| s.paragraphs.get(*paragraph)),
+            detail,
+        ),
         _ => true,
     });
     diff
+}
+
+/// 문단(셀 안 포함)의 HWP3 하이퍼텍스트 수.
+fn hwp3_hyperlink_count(paragraph: &crate::model::paragraph::Paragraph) -> usize {
+    paragraph
+        .controls
+        .iter()
+        .map(|control| match control {
+            crate::model::control::Control::Hyperlink(_) => 1,
+            crate::model::control::Control::Table(table) => table
+                .cells
+                .iter()
+                .flat_map(|cell| &cell.paragraphs)
+                .map(hwp3_hyperlink_count)
+                .sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// 필드가 없던 문단에 하이퍼텍스트 수 이내의 빈 범위만 생겼는가. 글자를 감싼 범위나 앞 문단
+/// 필드를 닫는 표지는 하이퍼링크 저장이 만들지 않으므로 차이로 남긴다.
+fn only_hyperlink_ranges_added(
+    paragraph: Option<&crate::model::paragraph::Paragraph>,
+    detail: &str,
+) -> bool {
+    let Some(ranges) = detail
+        .strip_prefix("fieldScope: expected=([], []) actual=([(")
+        .and_then(|rest| rest.strip_suffix(")], [])"))
+    else {
+        return false;
+    };
+    let ranges: Vec<_> = ranges.split("), (").collect();
+    paragraph.is_some_and(|para| ranges.len() <= hwp3_hyperlink_count(para))
+        && ranges.iter().all(|range| {
+            range
+                .split_once(", ")
+                .is_some_and(|(start, end)| start == end)
+        })
 }
 
 /// `actual` 이 `expected` 와 같은 글자 모양 순서이고, 각 자리가 문단(셀 안 포함)의 HWP3
@@ -687,27 +739,10 @@ fn char_shapes_shifted_by_hyperlink_ends(
     expected: &str,
     actual: &str,
 ) -> bool {
-    fn hyperlinks(paragraphs: &[&crate::model::paragraph::Paragraph]) -> u32 {
-        paragraphs
-            .iter()
-            .flat_map(|para| para.controls.iter())
-            .map(|control| match control {
-                crate::model::control::Control::Hyperlink(_) => 1,
-                crate::model::control::Control::Table(table) => hyperlinks(
-                    &table
-                        .cells
-                        .iter()
-                        .flat_map(|cell| cell.paragraphs.iter())
-                        .collect::<Vec<_>>(),
-                ),
-                _ => 0,
-            })
-            .sum()
-    }
     let Some(paragraph) = paragraph else {
         return false;
     };
-    let limit = hyperlinks(&[paragraph]) * 8;
+    let limit = hwp3_hyperlink_count(paragraph) as u32 * 8;
     let runs = |list: &str| -> Option<Vec<(u32, u32)>> {
         let inner = list.trim().strip_prefix('[')?.strip_suffix(']')?;
         if inner.is_empty() {

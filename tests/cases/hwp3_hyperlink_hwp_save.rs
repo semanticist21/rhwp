@@ -202,6 +202,26 @@ fn verify_ignores_only_hyperlink_fields_added_for_hwp3_sources() {
     );
     assert_eq!(shifted.differences.len(), 2, "{shifted:?}");
 
+    // 링크가 하나인 문단에 생긴 빈 범위 하나만 걷고, 글자를 감싼 범위·남는 범위·사라진 범위는 남긴다.
+    let scope = |detail: &str| IrDifference::FieldContent {
+        section: 0,
+        paragraph: 27,
+        path: String::new(),
+        detail: format!("fieldScope: {detail}"),
+    };
+    let scopes = strip_hwp3_hyperlink_fields(
+        hwp3.document(),
+        IrDiff {
+            differences: vec![
+                scope("expected=([], []) actual=([(11, 11)], [])"),
+                scope("expected=([], []) actual=([(11, 12)], [])"),
+                scope("expected=([], []) actual=([(11, 11), (12, 12)], [])"),
+                scope("expected=([(11, 11)], []) actual=([], [])"),
+            ],
+        },
+    );
+    assert_eq!(scopes.differences.len(), 3, "{scopes:?}");
+
     // 실제 HWP 저장본 대조도 비어 있다.
     let snapshot = hwp3.prepare_hwp_export_snapshot();
     let saved = hwp3.export_hwp_native().expect("HWP 저장");
@@ -214,7 +234,9 @@ fn verify_ignores_only_hyperlink_fields_added_for_hwp3_sources() {
     assert!(
         !real.differences.iter().any(|d| matches!(
             d,
-            IrDifference::ParagraphControls { .. } | IrDifference::ParagraphCharShapes { .. }
+            IrDifference::ParagraphControls { .. }
+                | IrDifference::ParagraphCharShapes { .. }
+                | IrDifference::FieldContent { .. }
         )),
         "{real:?}"
     );

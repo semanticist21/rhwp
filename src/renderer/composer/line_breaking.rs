@@ -9384,9 +9384,11 @@ fn try_reflow_line_segs_impl<S: Storage>(
         available_width_px
     };
 
+    let inline_shape_host =
+        super::inline_frame_admission::supports_inline_shape_frame_controls(para);
     if !split_stale_cell_reflow
         && (supports_inline_picture_frame_controls(para)
-            || super::inline_frame_admission::supports_inline_shape_frame_controls(para)
+            || inline_shape_host
             || supports_inline_form_frame_controls(para))
     {
         // An edit invalidates the old text/control partition together. Project
@@ -9396,7 +9398,7 @@ fn try_reflow_line_segs_impl<S: Storage>(
         let mut input = storage.clone_record(para)?;
         input.line_segs.clear();
         let mut frame = paragraph_box.frame(orig.as_ref().map_or(0, |line| line.vertical_pos));
-        if let Some(lines) = try_layout_paragraph_in_frame_impl(
+        if let Some(mut lines) = try_layout_paragraph_in_frame_impl(
             &input,
             &mut frame,
             styles,
@@ -9406,6 +9408,17 @@ fn try_reflow_line_segs_impl<S: Storage>(
             FramePurpose::Body,
             storage,
         )? {
+            // 도형 줄은 원래 줄의 표시를 잇는다. 채움이 붙인 구현 표시를 그대로 두면 저장되던
+            // 줄이 HWPX에서 빠져, 도형 캡션만큼 넓힌 자리를 다시 연 문서가 잃는다.
+            if inline_shape_host
+                && orig
+                    .as_ref()
+                    .is_some_and(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
+            {
+                for line in &mut lines {
+                    line.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
+                }
+            }
             para.replace_line_segs_with_space_metrics(
                 lines,
                 frame.try_project_space_metrics_since(0, storage)?,
