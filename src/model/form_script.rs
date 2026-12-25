@@ -558,10 +558,7 @@ fn store_scripts(document: &mut Document, header: &str, source: &str) -> Result<
     let encode =
         |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     // 한컴이 비워 두는 뒤쪽 파트와 글 앞의 BOM도 원본 것을 그대로 둔다.
-    let (old_header, old_source, tail) = match split_script_stream(document) {
-        Ok(parts) => parts,
-        Err(_) => Default::default(),
-    };
+    let (old_header, old_source, tail) = split_script_stream(document).unwrap_or_default();
     let encode_like = |old: &[u8], text: &str| {
         let bom: &[u8] = if old.starts_with(&[0xff, 0xfe]) {
             &[0xff, 0xfe]
