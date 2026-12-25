@@ -683,6 +683,9 @@ impl DocumentCore {
         );
         let end_raw = raw_boundary(&candidate, end);
         let start_raw = raw_boundary(&candidate, start);
+        if let Some(tracking) = &mut candidate.tracking {
+            tracking.wrap(start_raw, end_raw, 8);
+        }
         shift_axis(&mut candidate, end_raw, 8)?;
         shift_axis(&mut candidate, start_raw, 8)?;
         // 첫 글자의 모양은 링크의 시작 표지부터 적용한다. 구역·단 정의 뒤에서 시작하는 문단에서도 링크 앞에 친 글이
@@ -1096,6 +1099,10 @@ impl DocumentCore {
         };
         if start_raw < 8 || end_raw.saturating_sub(start_raw) < 8 {
             return Err(invalid("필드 마커 좌표가 올바르지 않습니다"));
+        }
+        if let Some(tracking) = &mut candidate.tracking {
+            tracking.delete(end_raw - 8, end_raw);
+            tracking.delete(start_raw - 8, start_raw);
         }
         shift_axis(&mut candidate, end_raw, -8)?;
         shift_axis(&mut candidate, start_raw, -8)?;

@@ -1765,6 +1765,34 @@ fn a_table_put_in_an_empty_paragraph_keeps_that_paragraph() {
     assert_eq!(place(&resolved(&mut core, id)[0]), (empty, 0, "kept"));
 }
 
+/// 표를 넣을 수 있는 모든 영역의 빈 줄. 표 줄이 그 줄을 대신하므로 그 줄의 자리도 표 줄이 잇는다.
+#[test]
+fn a_table_put_on_a_blank_line_inside_another_area_keeps_that_line() {
+    let text = ["앞", "", "뒤"].map(String::from);
+    let mut made = Vec::new();
+    for (mut core, area) in areas() {
+        if area.path.is_empty() {
+            continue;
+        }
+        write(&mut core, &area, &text);
+        let id = capture(&mut core, &area, &[(0, 1), (1, 0), (2, 0)]);
+        let path = area.at(1);
+        let table = core
+            .create_table_in_cell_by_path_native(0, area.para, &path, 0, 1, 1, None, None, true);
+        // 표를 받지 않는 영역도 있다.
+        if table.is_err() {
+            continue;
+        }
+        check(&core, area.name);
+        let at = lines(&core, &area);
+        let got = resolve(&mut core, &area, id);
+        let kept = |para, offset| ((para, offset), "kept".to_owned());
+        assert_eq!(got[..2], [kept(0, 1), kept(1, 0)], "{} {at:?}", area.name);
+        made.push(area.name);
+    }
+    assert!(made.contains(&"표 칸"), "{made:?}");
+}
+
 #[test]
 fn marks_never_reach_saved_bytes_debug_text_or_serialization() {
     for (mut core, area) in areas() {

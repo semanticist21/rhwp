@@ -4,6 +4,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::page::ColumnDef;
 use rhwp::model::paragraph::{ColumnBreakType, Paragraph};
+use rhwp::model::style::{Alignment, ParaShapeMods};
 use rhwp::model::track_change::{self as tc, TrackedItem};
 
 const AUTHOR: &str = "검토자";
@@ -154,7 +155,11 @@ impl Host {
 
     /// 문단 끝에서 Enter를 누른다.
     fn split(&mut self, at: usize) {
-        let (end, (para, path)) = (self.length(at), self.place(at));
+        self.split_at(at, self.length(at));
+    }
+
+    fn split_at(&mut self, at: usize, end: usize) {
+        let (para, path) = self.place(at);
         let (core, control) = (&mut self.core, self.control);
         match self.area {
             Area::Body => core.split_paragraph_native(0, para, end, None),
@@ -177,6 +182,32 @@ impl Host {
             Area::Header => core.merge_paragraph_in_header_footer_native(0, true, 0, at),
         }
         .unwrap();
+    }
+
+    fn align(&mut self, at: usize, alignment: Alignment) {
+        let base = paragraphs(&self.core, self.area)[at].para_shape_id;
+        let mods = ParaShapeMods {
+            alignment: Some(alignment),
+            ..Default::default()
+        };
+        let document = self.core.document_mut();
+        let shape = document.find_or_create_para_shape(base, &mods);
+        let body = &mut document.sections[0].paragraphs;
+        let list = if self.area == Area::Body {
+            body
+        } else {
+            match &mut body[self.parent].controls[self.control] {
+                Control::Table(table) => &mut table.cells[0].paragraphs,
+                Control::Footnote(note) => &mut note.paragraphs,
+                Control::Header(header) => &mut header.paragraphs,
+                Control::Shape(shape) => {
+                    let text_box = &mut shape.drawing_mut().unwrap().text_box;
+                    &mut text_box.as_mut().unwrap().paragraphs
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        list[at].para_shape_id = shape;
     }
 
     /// `성명`을 기록하며 지운다. 문단은 빈 줄로 남는다.
@@ -217,13 +248,7 @@ fn decide_all(core: &mut DocumentCore, accept: bool, case: &str) {
 
 #[test]
 fn a_deleted_paragraph_joined_to_its_neighbour_comes_back_when_rejected() {
-    for area in [
-        Area::Body,
-        Area::Cell,
-        Area::Note,
-        Area::Header,
-        Area::TextBox,
-    ] {
+    for area in AREAS {
         for join in [Join::Previous, Join::Next, Join::Unrecorded] {
             let case = format!("{area:?} {join:?}");
             let mut host = Host::new(area);
@@ -524,6 +549,134 @@ fn several_deleted_paragraphs_in_a_row_come_back_in_order() {
     }
 }
 
+const AREAS: [Area; 5] = [
+    Area::Body,
+    Area::Cell,
+    Area::Note,
+    Area::Header,
+    Area::TextBox,
+];
+
+/// 저장된 글자마다 그 글자를 지운 기록. 문단 끝은 `\n`이다.
+type Deleted = Vec<(char, Option<u32>)>;
+
+/// `앞|하나`부터 `끝|글`까지 앱처럼 골라 지운다. 글 셋과 문단 끝 둘이 기록 다섯으로 남는다.
+fn deleted_across_paragraphs(area: Area) -> (Host, Deleted) {
+    let mut host = Host::new(area);
+    host.append(0, "하나");
+    host.append(2, "글");
+    for (at, from, count) in [(0, host.length(0) - 2, 2), (1, 0, 2), (2, 0, 1)] {
+        let (para, path) = host.place(at);
+        host.core
+            .record_text_edit(0, para, &path, from, from + count, "", AUTHOR, DATE, true)
+            .unwrap();
+    }
+    host.join(2);
+    host.join(1);
+    let stored = "앞하나\n성명\n끝글".chars();
+    let rows = [0, 1, 1, 5, 2, 2, 4, 3, 0].map(|row| Some(row).filter(|&row| row > 0));
+    (host, stored.zip(rows).collect())
+}
+
+fn visible(stored: &Deleted) -> Vec<String> {
+    let text: String = stored
+        .iter()
+        .filter_map(|&(c, row)| row.is_none().then_some(c))
+        .collect();
+    text.split('\n').map(String::from).collect()
+}
+
+/// 여러 문단에 걸친 삭제에서 한 줄만 결정해도 나머지 삭제는 그대로이고, 화면과 두 형식의 파일이 같다.
+#[test]
+fn deciding_one_row_of_a_deletion_across_paragraphs_keeps_the_other_rows() {
+    fn decide(core: &mut DocumentCore, stored: &mut Deleted, id: u32, accept: bool, case: &str) {
+        core.decide_text_change(id, accept)
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        stored.retain(|&(_, row)| !accept || row != Some(id));
+        for (_, row) in stored {
+            *row = row
+                .filter(|&old| old != id)
+                .map(|old| old - u32::from(old > id));
+        }
+    }
+    let mut wrong = Vec::new();
+    for area in AREAS {
+        let (host, stored) = deleted_across_paragraphs(area);
+        let saved = reopened(&host.core);
+        for (source, mut core) in [("열린 문서", host.core)].into_iter().chain(saved) {
+            let mut check = |core: &DocumentCore, stored: &Deleted, case: &str| {
+                let want = visible(stored);
+                let mut seen = vec![("화면", lines(core, area))];
+                seen.extend(reopened(core).map(|(format, core)| (format, lines(&core, area))));
+                for (place, got) in seen {
+                    if got != want {
+                        wrong.push(format!(
+                            "{area:?} {source} {case} {place}: {got:?} != {want:?}"
+                        ));
+                    }
+                }
+            };
+            check(&core, &stored, "지운 뒤");
+            let start = core.save_snapshot_native();
+            for first in 1..=5 {
+                for accept in [true, false] {
+                    core.restore_snapshot_native(start).unwrap();
+                    let mut one = stored.clone();
+                    let case = format!("{first}={accept}");
+                    decide(&mut core, &mut one, first, accept, &case);
+                    check(&core, &one, &case);
+                    if area != Area::Body {
+                        continue;
+                    }
+                    let middle = core.save_snapshot_native();
+                    for second in 1..=4 {
+                        for accept in [true, false] {
+                            core.restore_snapshot_native(middle).unwrap();
+                            let mut two = one.clone();
+                            let case = format!("{case} {second}={accept}");
+                            decide(&mut core, &mut two, second, accept, &case);
+                            check(&core, &two, &case);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 여러 문단을 골라 지운 자리에서 Enter를 누르면 새 줄이 생기고, 두 형식의 파일에도 그 줄이 있다.
+#[test]
+fn enter_after_deleting_across_paragraphs_starts_a_new_line() {
+    for area in AREAS {
+        for reopen in [None, Some(0), Some(1)] {
+            let case = format!("{area:?} {reopen:?}");
+            let (mut host, _) = deleted_across_paragraphs(area);
+            if let Some(format) = reopen {
+                let [hwp, hwpx] = reopened(&host.core);
+                host.core = [hwp.1, hwpx.1].into_iter().nth(format).unwrap();
+            }
+            let caret = host.length(0) - 1;
+            let (para, path) = host.place(0);
+            assert!(
+                host.core
+                    .reverse_own_paragraph_boundary(0, para, &path, caret, false, AUTHOR)
+                    .unwrap(),
+                "{case}"
+            );
+            assert_eq!(lines(&host.core, area), ["앞", "글"], "{case}");
+            for (format, mut opened) in reopened(&host.core) {
+                assert_eq!(lines(&opened, area), ["앞", "글"], "{case} {format}");
+                decide_all(&mut opened, false, &case);
+                let rejected = ["앞하나", "성명", "끝글"];
+                assert_eq!(lines(&opened, area), rejected, "{case} {format} 거절");
+            }
+            decide_all(&mut host.core, true, &case);
+            assert_eq!(lines(&host.core, area), ["앞", "글"], "{case} 수락");
+        }
+    }
+}
+
 /// `성명` 문단의 영역 표지: (시작인가, 종류, 자리, 문단 끝까지 덮는가).
 fn marks(core: &DocumentCore) -> Vec<(bool, u8, u32, bool)> {
     let Some(history) = &paragraphs(core, Area::Body)[1].tracking else {
@@ -693,6 +846,123 @@ fn a_change_at_the_start_of_a_line_stays_behind_a_new_column_or_section_definiti
             decide_all(&mut host.core, false, &case);
             assert_eq!(body(&host.core), ["앞", "성명", "끝"], "{case}");
             host.core.check_position_marks_native().unwrap();
+        }
+    }
+}
+
+/// 기록하며 붙인 문단을 거절하면 어느 순서로 처리해도 원래 문단의 모양이 돌아온다. 넣은 글을 먼저 거절해 앞 문단이
+/// 비어도, 문단 끝을 거절할 때 뒤에 붙은 문단의 모양을 쓰지 않는다.
+#[test]
+fn rejecting_pasted_paragraphs_in_any_order_brings_the_paragraph_shape_back() {
+    let shapes = |core: &DocumentCore, area: Area| -> Vec<_> {
+        (paragraphs(core, area).iter())
+            .map(|p| {
+                let info = &core.document().doc_info;
+                (
+                    p.text.trim().to_string(),
+                    info.para_shapes[usize::from(p.para_shape_id)].alignment,
+                    p.char_shape_id_at(p.text.chars().count() - 1),
+                )
+            })
+            .collect()
+    };
+    for area in AREAS {
+        for count in [2, 3] {
+            for shape_recorded in [false, true] {
+                let mut host = Host::new(area);
+                let original = shapes(&host.core, area);
+                // 성명 → 가 ¶ 나 ¶ … 성명. 붙인 문단은 저마다 다른 모양이다.
+                for at in 1..=count {
+                    let (para, path) = host.place(at);
+                    let mark = usize::from(at < count);
+                    host.core
+                        .record_text_edit(0, para, &path, 0, 0, "가", AUTHOR, DATE, true)
+                        .unwrap();
+                    if mark == 0 {
+                        host.align(at, Alignment::Right);
+                        break;
+                    }
+                    host.split_at(at, 1);
+                    if at > 1 {
+                        host.align(at, Alignment::Center);
+                    }
+                    host.core
+                        .record_paragraph_boundary(0, para, &path, 1, None, AUTHOR, DATE)
+                        .unwrap();
+                }
+                if shape_recorded && area == Area::Body {
+                    // 첫 문단의 모양도 기록하며 바꿨다.
+                    let before = paragraphs(&host.core, area)[1].para_shape_id;
+                    host.core
+                        .apply_para_format_native(0, 1, r#"{"alignment":"center"}"#)
+                        .unwrap();
+                    let row = serde_json::json!([{
+                        "kind": "ParaShape", "sectionIndex": 0, "paragraphIndex": 1,
+                        "charOffset": 0, "endCharOffset": 1,
+                        "previousShapeId": before,
+                        "currentShapeId": paragraphs(&host.core, area)[1].para_shape_id,
+                    }]);
+                    host.core
+                        .record_format_changes_json(&row.to_string(), AUTHOR, DATE)
+                        .unwrap();
+                }
+                let changes = tc::change_records(&host.core.document().doc_info).count() as u32;
+                let forward: Vec<u32> = (1..=changes).collect();
+                let backward: Vec<u32> = (1..=changes).rev().collect();
+                // 글을 모두 먼저, 문단 끝을 나중에 거절하는 순서.
+                let texts_first = {
+                    let (texts, ends): (Vec<u32>, Vec<u32>) =
+                        forward.iter().copied().partition(|id| id % 2 == 1);
+                    [texts, ends].concat()
+                };
+                let open = host.core.save_snapshot_native();
+                for order in [&forward, &backward, &texts_first] {
+                    host.core.restore_snapshot_native(open).unwrap();
+                    let mut files = reopened(&host.core);
+                    for at in 0..3 {
+                        let (format, core) = match files.get_mut(at) {
+                            Some((format, core)) => (*format, core),
+                            None => ("화면", &mut host.core),
+                        };
+                        let case = format!("{area:?} {count} {shape_recorded} {format} {order:?}");
+                        for (done, &id) in order.iter().enumerate() {
+                            // 처리한 기록은 목록에서 빠지고 뒤 기록의 번호가 당겨진다.
+                            let gone = order[..done].iter().filter(|&&other| other < id).count();
+                            core.decide_text_change(id - gone as u32, false)
+                                .unwrap_or_else(|e| panic!("{case} id={id}: {e}"));
+                        }
+                        assert!(!tc::has_changes(&core.document().doc_info), "{case}");
+                        assert_eq!(shapes(core, area), original, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 한컴은 글과 문단 끝을 한 기록으로 지운다. 그 글만 지운 다른 사람의 기록은 문단 끝을 지우지 않았으므로, 한컴의
+/// 기록을 거절하면 문단이 다시 나뉜다.
+#[test]
+fn one_deletion_of_text_and_the_paragraph_end_does_not_widen_another_deletion() {
+    let mut host = Host::new(Area::Body);
+    host.erase();
+    host.join(2);
+    let body = &mut host.core.document_mut().sections[0].paragraphs;
+    let items = &mut body[1].tracking.as_mut().unwrap().items;
+    // 문단 끝만 지운 기록(2)을 지운 글 앞에서 열어 글과 문단 끝을 함께 덮는다.
+    let hidden = (items.iter())
+        .position(|at| matches!(at.item, TrackedItem::Hidden(_)))
+        .unwrap();
+    assert!(matches!(
+        items[hidden + 1].item,
+        TrackedItem::Begin { change: 2, .. }
+    ));
+    items.swap(hidden, hidden + 1);
+    for (id, want) in [(2, vec!["앞", "", "끝"]), (1, vec!["앞", "끝"])] {
+        for (format, mut core) in reopened(&host.core) {
+            assert_eq!(lines(&core, Area::Body), ["앞", "끝"], "{format}");
+            core.decide_text_change(id, false).unwrap();
+            assert_eq!(lines(&core, Area::Body), want, "{format} {id}");
         }
     }
 }

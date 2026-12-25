@@ -1511,15 +1511,11 @@ impl DocumentCore {
                 start_col,
             );
         }
-        let data = self
-            .table_transpose_clipboard
-            .as_ref()
-            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".into()))?
-            .data
-            .clone();
+        let data = self.transposed_cells_to_paste()?;
         let changed = self
             .resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?
             .paste_transposed_cells(start_row, start_col, &data)?;
+        self.release_pasted_border_paint(section_idx, parent_para_idx, path, &changed, false)?;
         self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &changed);
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(transpose_json(data.source_rows, data.source_cols))
@@ -1848,7 +1844,7 @@ impl DocumentCore {
         let Control::Table(table) = para.remove_control(control_idx) else {
             unreachable!("표 컨트롤 위치 확인됨")
         };
-        let tail = para.split_for_table(at);
+        let tail = para.split_at(at);
         let mut head = std::mem::take(para);
         let row_count = table.row_count;
         let mut cells = table.cells;

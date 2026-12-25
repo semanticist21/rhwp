@@ -1125,19 +1125,20 @@ impl DocumentCore {
         start_row: u16,
         start_col: u16,
     ) -> Result<String, HwpError> {
-        let data = self
-            .table_transpose_clipboard
-            .as_ref()
-            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
-            .data
-            .clone();
-
+        let data = self.transposed_cells_to_paste()?;
         let source_rows = data.source_rows;
         let source_cols = data.source_cols;
         let changed_cells = {
             let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
             table.paste_transposed_cells(start_row, start_col, &data)?
         };
+        self.release_pasted_border_paint(
+            section_idx,
+            parent_para_idx,
+            &[(control_idx, 0, 0)],
+            &changed_cells,
+            false,
+        )?;
 
         self.document.sections[section_idx].raw_stream = None;
         self.relayout_transposed_cells(section_idx, parent_para_idx, control_idx, &changed_cells);
@@ -1152,6 +1153,30 @@ impl DocumentCore {
             "\"sourceRows\":{},\"sourceCols\":{},\"targetRows\":{},\"targetCols\":{}",
             source_rows, source_cols, source_cols, source_rows
         )))
+    }
+
+    /// 행/열을 바꿔 붙일 사본. 문서에 남은 변경 기록은 빼고, 원래 셀에 남은 개체와 번호가 겹치지 않게 사본 전체에
+    /// 새 번호를 매긴다.
+    pub(super) fn transposed_cells_to_paste(
+        &mut self,
+    ) -> Result<crate::model::table::TableTransposeData, HwpError> {
+        let mut data = self
+            .table_transpose_clipboard
+            .as_ref()
+            .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
+            .data
+            .clone();
+        let counts: Vec<usize> = data.cells.iter().flatten().map(Vec::len).collect();
+        let mut copied: Vec<_> = (data.cells.iter_mut().flatten())
+            .flat_map(std::mem::take)
+            .collect();
+        super::tracked_review::drop_copied_history(&mut self.document, &mut copied);
+        super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
+        let mut copied = copied.into_iter();
+        for (cell, count) in data.cells.iter_mut().flatten().zip(counts) {
+            cell.extend(copied.by_ref().take(count));
+        }
+        Ok(data)
     }
 
     /// 행/열을 바꾼 셀 문단을 새 폭으로 다시 짜고 셀마다 줄 위치를 처음부터 쌓은 뒤 구역을 다시 조판한다.
@@ -1300,9 +1325,20 @@ impl DocumentCore {
         use crate::model::table::{Cell, Table};
         let nested = path.len() > 1;
         let err = |m: &str| HwpError::RenderError(m.to_string());
-        let mut block: Table = match self.clipboard.as_ref().map(|c| c.paragraphs.as_slice()) {
-            Some([para]) => match para.controls.as_slice() {
-                [Control::Table(table)] => (**table).clone(),
+        // 원래 셀에 남은 개체와 번호가 겹치지 않게 사본에 새 번호를 매긴다. 겹치면 PDF에서 가져온 표의 테두리
+        // 그림이 어느 셀의 것인지 가릴 수 없다.
+        let source = (self.clipboard.as_ref())
+            .filter(|clip| !clip.from_other_document)
+            .and_then(|clip| clip.paragraphs.first()?.controls.first())
+            .and_then(|control| match control {
+                Control::Table(table) => Some(table.common.instance_id),
+                _ => None,
+            });
+        let mut copied = self.clipboard_fragment().unwrap_or_default();
+        super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
+        let mut block: Table = match copied.as_mut_slice() {
+            [para] => match para.controls.as_mut_slice() {
+                [Control::Table(table)] => *std::mem::take(table),
                 _ => return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string())),
             },
             _ => return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string())),
@@ -1311,14 +1347,15 @@ impl DocumentCore {
             return Err(HwpError::RenderError("붙일 셀 블록이 없습니다".to_string()));
         }
         block.rebuild_grid();
-        let (row_count, col_count, anchor) = {
+        let (row_count, col_count, anchor, same_table) = {
             let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
             table.rebuild_grid();
             let anchor = table
                 .cell_at(row, col)
                 .map(|c| (c.row, c.col, c.row_span.max(1), c.col_span.max(1)))
                 .ok_or_else(|| err("붙일 셀을 찾을 수 없습니다"))?;
-            (table.row_count, table.col_count, anchor)
+            let same_table = source == Some(table.common.instance_id);
+            (table.row_count, table.col_count, anchor, same_table)
         };
         let (br, bc) = (block.row_count, block.col_count);
         // 블록 셀 → 대상 셀: 내용(과 모양)을 옮긴다.
@@ -1336,7 +1373,7 @@ impl DocumentCore {
                 target.text_direction = source.text_direction;
                 target.line_wrap = source.line_wrap;
                 target.vertical_align = source.vertical_align;
-                target.apply_inner_margin = source.apply_inner_margin;
+                target.set_apply_inner_margin(source.apply_inner_margin);
             }
         };
         // 블록의 줄(칸)마다 셀을 칸(줄) 차례로 모은다.
@@ -1371,6 +1408,13 @@ impl DocumentCore {
                         cols = cols.max(placed as u16);
                     }
                 }
+                self.release_pasted_border_paint(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    &changed,
+                    same_table,
+                )?;
                 self.document.sections[section_idx].raw_stream = None;
                 if nested {
                     self.relayout_table_cells_by_path(section_idx, parent_para_idx, path, &changed);
@@ -1430,6 +1474,7 @@ impl DocumentCore {
                 let widths = block.get_column_widths();
                 let heights = block.get_row_heights();
                 let mut merges = Vec::new();
+                let mut placed = Vec::new();
                 {
                     let table =
                         self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
@@ -1500,6 +1545,7 @@ impl DocumentCore {
                         };
                         if let Some(index) = table.cell_index_at(r0, c0) {
                             fill(&mut table.cells[index], source, true);
+                            placed.push((index, table.cells[index].paragraphs.len()));
                         }
                         if r1 > r0 || c1 > c0 {
                             merges.push((r0, c0, r1, c1));
@@ -1507,6 +1553,13 @@ impl DocumentCore {
                     }
                     table.update_ctrl_dimensions();
                 }
+                self.release_pasted_border_paint(
+                    section_idx,
+                    parent_para_idx,
+                    path,
+                    &placed,
+                    false,
+                )?;
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1537,6 +1590,61 @@ impl DocumentCore {
             "\"rowCount\":{},\"colCount\":{},\"startRow\":{},\"startCol\":{},\"rows\":{},\"cols\":{}",
             row_count, col_count, start_row, start_col, rows, cols
         )))
+    }
+
+    /// 셀에 붙인 PDF 테두리 그림을 고칠 수 있는 테두리로 치지 않는다. 보이는 모양은 같다. 소유를 남기면 엔진이 그
+    /// 표의 모든 변이 그림이라고 증명해야 해서 줄·칸을 넣거나 지울 수 없다. 원래 표의 같은 크기 셀에 덮어 쓴
+    /// 그림(`same_table`)만 그대로 그 셀의 테두리가 된다. 새 셀을 벗어나는 그림은 저장하면 셀에 붙은 그리기로
+    /// 남지 못하므로 화면에서도 보통 그림으로 둔다.
+    pub(super) fn release_pasted_border_paint(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        cells: &[(usize, usize)],
+        same_table: bool,
+    ) -> Result<(), HwpError> {
+        use crate::model::border_paint::{fits_cell_frame, valid_paint, PaintRef, Resources};
+        let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
+        let id = table.common.instance_id;
+        let mut resources = Resources::new(&self.document.bin_data_content);
+        let mut released = Vec::new();
+        for &(index, _) in cells {
+            let cell = &table.cells[index];
+            for (pi, para) in cell.paragraphs.iter().enumerate() {
+                for (ci, control) in para.controls.iter().enumerate() {
+                    let Some(paint) = PaintRef::from_control(control) else {
+                        continue;
+                    };
+                    let common = paint.common();
+                    let border = common.cell_border_paint.is_some()
+                        && !(same_table && valid_paint(id, cell, paint, &mut resources).is_some());
+                    let frame = common.cell_frame_paint
+                        && !fits_cell_frame(id, cell, paint, &mut resources);
+                    if border || frame {
+                        released.push((index, pi, ci, border, frame));
+                    }
+                }
+            }
+        }
+        if released.is_empty() {
+            return Ok(());
+        }
+        let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+        for (index, pi, ci, border, frame) in released {
+            let common = match &mut table.cells[index].paragraphs[pi].controls[ci] {
+                Control::Picture(picture) => &mut picture.common,
+                Control::Shape(shape) => shape.common_mut(),
+                _ => continue,
+            };
+            if border {
+                common.cell_border_paint = None;
+            }
+            if frame {
+                common.cell_frame_paint = false;
+            }
+        }
+        Ok(())
     }
 
     /// 행/열 바꿈 복사 버퍼 보유 여부.

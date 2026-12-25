@@ -506,7 +506,25 @@ pub struct PaginationResult {
     pub endnote_separator_above_hu: i32,
     /// 현재 섹션 미주의 정규화된 "구분선 아래" 마진(HU).
     pub endnote_separator_below_hu: i32,
+    /// 쪽을 마무리할 때 앞 구역에서 이어받은 것. 지금 이어받을 것과 다르면 다시 마무리한다.
+    pub carried: SectionCarry,
+    /// 구역 안에서 매긴 쪽 번호에 더한 값.
+    pub page_number_offset: u32,
 }
+
+/// 뒤 구역이 이어받는 앞 구역의 상태: 마지막 쪽 번호, 쪽 번호 위치, 홀짝별 머리말·꼬리말·바탕쪽.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SectionCarry {
+    pub last_page_number: u32,
+    pub page_number_pos: Option<crate::model::control::PageNumberPos>,
+    pub header_odd: Option<HeaderFooterRef>,
+    pub header_even: Option<HeaderFooterRef>,
+    pub footer_odd: Option<HeaderFooterRef>,
+    pub footer_even: Option<HeaderFooterRef>,
+    pub master_odd: Option<MasterPageRef>,
+    pub master_even: Option<MasterPageRef>,
+}
+crate::storage::clone_fields!(SectionCarry, {last_page_number, page_number_pos, header_odd, header_even, footer_odd, footer_even, master_odd, master_even});
 
 /// 한 페이지에 배치될 콘텐츠
 #[derive(Debug, Clone)]
@@ -563,7 +581,7 @@ impl PageContent {
 }
 
 /// 바탕쪽 참조
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasterPageRef {
     /// 구역 인덱스
     pub section_index: usize,
@@ -576,7 +594,7 @@ crate::storage::clone_fields!(MasterPageRef, {section_index, master_page_index})
 ///
 /// 최상위 문단 → 표 → 셀 → 셀 문단 순으로 내려간다. 여러 단계가 쌓이면
 /// 표 안의 표처럼 다중 중첩도 표현할 수 있다.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderFooterTableStep {
     /// 바깥 controls 리스트에서 Table 컨트롤(글상자면 그 도형)의 인덱스
     pub table_control_index: usize,
@@ -588,7 +606,7 @@ pub struct HeaderFooterTableStep {
 crate::storage::clone_fields!(HeaderFooterTableStep, {table_control_index, cell_index, cell_para_index});
 
 /// 머리말/꼬리말 참조
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderFooterRef {
     /// Header/Footer 컨트롤이 있는 (최상위) 문단 인덱스
     pub para_index: usize,
@@ -789,28 +807,6 @@ pub(crate) fn collect_header_footer_controls_with_storage<S: crate::storage::Sto
 /// `base_path` 는 바깥 문단에서 `host` 까지 내려온 경로(마지막 단계의 셀/문단은
 /// 이 함수 안에서 채운다). 수집된 항목은 최상위 문단 인덱스 `pi` 를 그대로 써서
 /// 페이지 매핑 정합성을 유지한다(PageHide 수집과 동일 규약).
-pub(crate) fn collect_nested_header_footer_controls(
-    host: &Control,
-    pi: usize,
-    section_index: usize,
-    table_control_index: usize,
-    base_path: &[HeaderFooterTableStep],
-    hf_entries: &mut Vec<(usize, HeaderFooterRef, bool, HeaderFooterApply)>,
-) {
-    match collect_nested_header_footer_controls_with_storage(
-        host,
-        pi,
-        section_index,
-        table_control_index,
-        base_path,
-        hf_entries,
-        &crate::storage::Unbounded,
-    ) {
-        Ok(v) => v,
-        Err(never) => match never {},
-    }
-}
-
 pub(crate) fn collect_nested_header_footer_controls_with_storage<S: crate::storage::Storage>(
     host: &Control,
     pi: usize,

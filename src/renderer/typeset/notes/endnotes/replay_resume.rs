@@ -138,6 +138,7 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
         row_frame_heights,
         baseline_row_heights,
         baseline_declared_row_heights,
+        fitted_object_height,
         fragment_block_frames,
         nested_row_trims,
         caption_height,
@@ -159,6 +160,7 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
     words.optional_reals(row_frame_heights.as_deref());
     words.optional_reals(baseline_row_heights.as_deref());
     words.reals(baseline_declared_row_heights);
+    words.real(*fitted_object_height);
     words.count(fragment_block_frames.len());
     for (start, end) in fragment_block_frames {
         words.count(*start);

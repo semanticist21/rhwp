@@ -621,3 +621,167 @@ fn rebuilt_hwp_history_reads_back_unchanged() {
         assert_eq!(report.total(), 0, "{sample}: {:?}", report.counts());
     }
 }
+
+/// 지운 문단 끝이 문단 모양 변경 표지에 싸여 있어도, 그 앞에 넣은 글이 지운 글이 되지 않는다.
+#[test]
+fn typing_at_the_start_of_every_paragraph_survives_both_formats() {
+    let texts = |core: &DocumentCore| -> Vec<String> {
+        core.document().sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| p.text.clone())
+            .collect()
+    };
+    for source in [HWPX, HWP] {
+        let mut core = open(source);
+        for at in 0..texts(&core).len() {
+            core.insert_text_native(0, at, 0, "가").unwrap();
+        }
+        let want = texts(&core);
+        assert_eq!(texts(&open(&core.export_hwpx_native().unwrap())), want);
+        assert_eq!(texts(&open(&core.export_hwp_native().unwrap())), want);
+    }
+}
+
+/// 두 검토자의 변경이 엇갈려도 저장한 파일은 화면과 같고, 어느 차례로 결정해도 제 글만 바뀐다.
+#[test]
+fn a_deletion_that_crosses_the_edge_of_an_insertion_keeps_that_edge() {
+    /// 저장된 글자마다 넣은 기록인가, 지운 기록인가.
+    fn visible(stored: &[(char, bool, bool)]) -> String {
+        stored.iter().filter(|c| !c.2).map(|c| c.0).collect()
+    }
+    let date = "2026-12-24T06:15:00Z";
+    let mut wrong = Vec::new();
+    for (from, to) in (0..7).flat_map(|from| (from + 1..=7).map(move |to| (from, to))) {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "ab다라").unwrap();
+        core.record_text_edit(0, 0, &[], 1, 1, "new", "박", date, true)
+            .unwrap();
+        core.record_text_edit(0, 0, &[], from, to, "", "김", date, true)
+            .unwrap();
+        let stored: Vec<_> = ("anewb다라".chars().enumerate())
+            .map(|(i, c)| (c, (1..4).contains(&i), (from..to).contains(&i)))
+            .collect();
+        let open = |core: &DocumentCore| {
+            [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ]
+            .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap())
+        };
+        let [hwp, hwpx] = open(&core);
+        let [again, _] = open(&hwpx);
+        let [_, crossed] = open(&hwp);
+        for (source, mut core) in [
+            ("화면", core),
+            ("HWP", hwp),
+            ("HWPX", hwpx),
+            ("HWPX에서 HWP", again),
+            ("HWP에서 HWPX", crossed),
+        ] {
+            let start = core.save_snapshot_native();
+            for deletion_first in [true, false] {
+                for (delete, insert) in [(true, true), (true, false), (false, true), (false, false)]
+                {
+                    core.restore_snapshot_native(start).unwrap();
+                    let case = format!("{from}..{to} {source} {deletion_first} {delete} {insert}");
+                    let mut want = stored.clone();
+                    // 앞 기록을 결정하면 뒤 기록의 번호가 하나 줄어든다.
+                    let steps = if deletion_first {
+                        [(true, 2), (false, 1)]
+                    } else {
+                        [(false, 1), (true, 1)]
+                    };
+                    for (deletion, id) in steps {
+                        if track_change::change_records(&core.document().doc_info).count()
+                            < id as usize
+                        {
+                            continue;
+                        }
+                        let accept = if deletion { delete } else { insert };
+                        if let Err(error) = core.decide_text_change(id, accept) {
+                            wrong.push(format!("{case}: {error}"));
+                            break;
+                        }
+                        match (deletion, accept) {
+                            (true, true) => want.retain(|c| !c.2),
+                            (true, false) => want.iter_mut().for_each(|c| c.2 = false),
+                            (false, true) => {}
+                            (false, false) => want.retain(|c| !c.1),
+                        }
+                        let text = &core.document().sections[0].paragraphs[0].text;
+                        if *text != visible(&want) {
+                            wrong.push(format!("{case}: {text:?} != {:?}", visible(&want)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 기록한 글을 링크로 감싸면 링크 표지까지 그 글의 기록에 든다. 기록한 글 옆의 링크는 그대로 남는다.
+#[test]
+fn a_link_around_recorded_text_follows_that_text() {
+    use rhwp::document_core::hyperlink::HyperlinkTarget;
+    let target = HyperlinkTarget::body(0, 0);
+    // (기록한 범위, 링크 범위, 거절한 글, 거절 뒤 링크 글). 글은 `앞링크뒤`다.
+    for (from, to, start, end, text, link) in [
+        (1, 3, 1, 3, "앞뒤", None),
+        (0, 4, 1, 3, "", None),
+        (0, 1, 1, 3, "링크뒤", Some("링크")),
+        (3, 4, 1, 3, "앞링크", Some("링크")),
+        (1, 4, 1, 4, "앞", None),
+    ] {
+        for unlink in [false, true] {
+            let mut core = DocumentCore::new_empty();
+            core.create_blank_document_native().unwrap();
+            let all: Vec<char> = "앞링크뒤".chars().collect();
+            let rest: String = [&all[..from], &all[to..]].concat().iter().collect();
+            let put: String = all[from..to].iter().collect();
+            core.insert_text_native(0, 0, 0, &rest).unwrap();
+            core.record_text_edit(
+                0,
+                0,
+                &[],
+                from,
+                from,
+                &put,
+                "박",
+                "2026-12-24T06:15:00Z",
+                true,
+            )
+            .unwrap();
+            let id = core
+                .insert_hyperlink_native(&target, start, end, "https://example.com")
+                .unwrap();
+            if unlink {
+                core.remove_hyperlink_native(&target, id).unwrap();
+            }
+            let files = [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ]
+            .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+            for (source, mut core) in ["HWP", "HWPX", "화면"]
+                .into_iter()
+                .zip(files.into_iter().chain([core]))
+            {
+                let case = format!("{from}..{to} 링크 {start}..{end} 풀기 {unlink} {source}");
+                core.decide_text_change(1, false)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                assert_eq!(
+                    core.document().sections[0].paragraphs[0].text,
+                    text,
+                    "{case}"
+                );
+                let links = core.hyperlinks_native(&target).unwrap();
+                let links: Vec<_> = links.iter().map(|link| link.text.as_str()).collect();
+                let want: Vec<&str> = link.filter(|_| !unlink).into_iter().collect();
+                assert_eq!(links, want, "{case}");
+            }
+        }
+    }
+}

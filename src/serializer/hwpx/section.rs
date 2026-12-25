@@ -1153,7 +1153,9 @@ where
         .as_deref()
         .filter(|t| super::tracking::has_inline_history(para) || !t.hwpx_source_lines.is_empty())
     {
-        let (clone, tokens) = super::tracking::with_tokens(para, tracking, ctx);
+        let mut tracking = tracking.clone();
+        super::tracking::number_marks(&mut tracking.items, &mut Vec::new(), ctx);
+        let (clone, tokens) = super::tracking::with_tokens(para, &tracking);
         let (runs, linesegs, vert_end) =
             render_plain_paragraph_parts_with_storage(&clone, vert_start, ctx, storage)?;
         let saved = (!para.stored_text_partition_dirty || tracking.keep_hwpx_join_lines)
@@ -2539,6 +2541,7 @@ where
     }
 
     let slot_count = inferred_control_slot_count(para);
+    let template_pending = ctx.body_coldef_template_pending;
     // [#4778] U+FFFC 마커는 컨트롤이 없어도 위치 축의 정규 시민이다(HWP3 암호 변환본:
     // 마커 리터럴이 그대로 방출돼 재파싱 고정점 유지 — #3739 --verify 계약). 억제는
     // **마커로 설명되지 않는 8유닛 구멍**(차례표지 0x0008 등 파서 미수용 슬롯)에만 건다.
@@ -2698,6 +2701,17 @@ where
 
     // mismatch 경로: 슬롯 위치 추정 불가 — 텍스트(경계 분할 포함) 후 슬롯 일괄 방출
     if slot_count != slots.len() {
+        // 필드가 글을 덮고 있으면 말미 일괄 방출은 그 필드를 비운다. 필드 범위와 컨트롤 자리로 슬롯을 다시 놓고
+        // 제자리에 쓴다. 저장 줄은 옛 좌표라 쓰지 않는다.
+        if (para.field_ranges.iter()).any(|range| range.start_char_idx < range.end_char_idx) {
+            let mut placed = storage.clone_paragraph(para).map_err(xml_error)?;
+            placed.rebuild_char_offsets(&para.control_edit_positions());
+            if inferred_control_slot_count(&placed) == placed.controls.len() {
+                ctx.body_coldef_template_pending = template_pending;
+                let runs = render_runs_in_paragraph_scope_with_storage(&placed, ctx, storage)?.0;
+                return Ok((runs, false, 0, Vec::new(), Vec::new()));
+            }
+        }
         split_text_into_with_storage(&mut splitter, para, &mut cursor, storage)?;
         // [#3532] 본문 끝 zero-width 글자모양 경계(문단 마크 전용 모양)는 말미
         // 컨트롤보다 앞에 적용한다 — 종전에는 컨트롤을 먼저 몰아써서 재파싱

@@ -3,6 +3,7 @@ mod boundaries;
 mod format;
 mod overlap;
 
+use super::control_codes::child_lists;
 use crate::document_core::queries::document_info::iso_to_filetime;
 use crate::document_core::DocumentCore;
 use crate::error::HwpError;
@@ -352,14 +353,20 @@ fn open_deletion(items: &[TrackedAt]) -> bool {
     !open.is_empty()
 }
 
-/// 같은 자리의 앞 변경 끝과 숨은 원문은 새 글 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다.
+/// 같은 자리의 앞 변경 끝과 숨은 원문은 새 글 앞에 둔다. 뒤 변경의 시작은 새 글과 함께 옮긴다. 지운 문단 끝까지 담은
+/// 원문은 새 글 뒤에 둔다. 새 글이 그 문단 끝과 뒤 문단 머리 사이에 들면 HWP에서는 지운 글에 묻혀 사라진다.
 fn stays_before(item: &TrackedAt, pos: u32) -> bool {
+    let ends_paragraph =
+        |entry: &TrackedAt| matches!(entry.item, TrackedItem::End { paraend: true, .. });
     item.pos < pos
         || (item.pos == pos
-            && matches!(
-                item.item,
-                TrackedItem::End { paraend: false, .. } | TrackedItem::Hidden(_)
-            ))
+            && match &item.item {
+                TrackedItem::End { paraend, .. } => !paraend,
+                TrackedItem::Hidden(original) => !(original.tracking.iter())
+                    .flat_map(|tracking| &tracking.items)
+                    .any(ends_paragraph),
+                _ => false,
+            })
 }
 
 // 자신이 방금 넣은 글은 같은 삽입 기록을 고친다. 다른 검토자의 글과 겹친 영역은 그대로 둔다.
@@ -796,7 +803,9 @@ impl DocumentCore {
         } else {
             (vec![], vec![(section, para, path.to_vec())])
         };
-        self.reflow_after_code_erase(body, nested, &[section]);
+        // 고친 문단만 다시 짠다. 구역 전체를 다시 짜면 여러 곳을 바꾸는 편집이 문단 수의 제곱으로 느려진다.
+        self.reflow_after_code_erase(body, nested, &[]);
+        self.recompose_cell_host(section, para);
         self.paginate_if_needed();
         self.invalidate_page_tree_cache();
         Ok(())
@@ -913,6 +922,54 @@ fn changed_table_inputs(
                 changed_table_inputs(old, new, path, inputs);
             }
             path.pop();
+        }
+    }
+}
+
+fn same_content(old: &Paragraph, new: &Paragraph) -> bool {
+    let shapes = |p: &Paragraph| -> Vec<_> {
+        let shapes = p.char_shapes.iter();
+        shapes.map(|s| (s.start_pos, s.char_shape_id)).collect()
+    };
+    old.text == new.text
+        && shapes(old) == shapes(new)
+        && old.para_shape_id == new.para_shape_id
+        && old.controls.len() == new.controls.len()
+}
+
+// 글·모양·개체 수가 달라진 칸·글상자·주석 문단의 경로를 준다. 문단이 나뉘거나 합쳐진 목록은 앞뒤의 같은 문단을
+// 뺀 나머지이고, 문단만 없어졌으면 그 자리의 문단이다.
+fn changed_nested_paragraphs(
+    before: &Paragraph,
+    after: &Paragraph,
+    path: &mut Vec<(usize, usize, usize)>,
+    changed: &mut dyn FnMut(&[(usize, usize, usize)]),
+) {
+    for (control, (before, after)) in before.controls.iter().zip(&after.controls).enumerate() {
+        let lists = (child_lists(before, true).into_iter()).zip(child_lists(after, true));
+        for ((cell, _, _, old), (_, _, _, new)) in lists {
+            let aligned = old.len() == new.len();
+            let same = |(a, b): &(&Paragraph, &Paragraph)| same_content(a, b);
+            let head = old.iter().zip(new).take_while(same).count();
+            let tail = (old.iter().rev().zip(new.iter().rev()))
+                .take(old.len().min(new.len()) - head)
+                .take_while(same)
+                .count();
+            for (index, paragraph) in new.iter().enumerate() {
+                path.push((control, cell, index));
+                let differs = if aligned {
+                    !same_content(&old[index], paragraph)
+                } else {
+                    index == head || (index > head && index < new.len() - tail)
+                };
+                if differs {
+                    changed(path);
+                }
+                if aligned {
+                    changed_nested_paragraphs(&old[index], paragraph, path, changed);
+                }
+                path.pop();
+            }
         }
     }
 }
@@ -1078,6 +1135,61 @@ fn document_references(doc: &mut Document) -> std::collections::BTreeSet<u32> {
         }
     }
     ids
+}
+
+/// 붙일 조각의 변경 기록 가운데 문서에도 있는 기록과 그 지운 글을 조각에서 뺀다. 이 조각에만 남은 기록은 여기서 빼면
+/// 지운 글이 어디에도 남지 않으므로 그대로 둔다. 이미 없어진 기록이 섞인 조각은 번호를 믿을 수 없어 모두 뺀다.
+pub(super) fn drop_copied_history(doc: &mut Document, copied: &mut [Paragraph]) {
+    use std::collections::BTreeSet;
+    fn ids_in(p: &mut Paragraph) -> BTreeSet<u32> {
+        let mut ids = BTreeSet::new();
+        referenced(std::slice::from_mut(p), &mut ids);
+        ids
+    }
+    fn strip(paragraphs: &mut [Paragraph], dropped: &BTreeSet<u32>) {
+        for p in paragraphs {
+            if ids_in(p).is_disjoint(dropped) {
+                continue;
+            }
+            p.range_tags.retain(|r| {
+                !tc::is_tracking_tag(r.tag) || !dropped.contains(&(r.tag & 0x00ff_ffff))
+            });
+            if let Some(tracking) = &mut p.tracking {
+                // 번호 없는 문단 경계는 바로 앞 지운 글을 따른다.
+                let mut kept = false;
+                tracking.items.retain_mut(|entry| match &mut entry.item {
+                    TrackedItem::Begin { change, .. } | TrackedItem::End { change, .. } => {
+                        !dropped.contains(change)
+                    }
+                    TrackedItem::Hidden(original) | TrackedItem::Break(original) => {
+                        let ids = ids_in(original);
+                        if !ids.is_empty() {
+                            kept = !ids.is_subset(dropped);
+                        }
+                        strip(std::slice::from_mut(original), dropped);
+                        kept
+                    }
+                });
+                tracking.hwpx_source_lines.clear();
+                if tracking.items.is_empty() {
+                    p.tracking = None;
+                }
+            }
+            let _ = visit_owned(p, &mut |children, _, _| {
+                strip(children, dropped);
+                Ok(())
+            });
+        }
+    }
+    let mut ids = BTreeSet::new();
+    referenced(copied, &mut ids);
+    let Some(&last) = ids.last() else {
+        return;
+    };
+    if last <= tc::change_records(&doc.doc_info).count() as u32 {
+        ids = &ids & &document_references(doc);
+    }
+    strip(copied, &ids);
 }
 
 // 기록 하나를 문서에서 없애고 뒤 기록 번호를 당긴다. 처리한 범위 수와 바뀐 바탕쪽의 구역을 돌려준다.
@@ -1412,10 +1524,51 @@ impl DocumentCore {
         Ok((doc, masters))
     }
 
+    /// 칸·글상자·주석의 글이나 모양을 바꾼 결정은 먼저 그 편집처럼 줄을 다시 짜고 쪽을 나눈다. 기록하며 자란
+    /// 글자처럼 취급 표의 높이와 표가 놓인 줄, 뒤 글은 직전에 잰 높이와 견줘야 되돌릴 수 있어, 파생 상태를 새로
+    /// 만들기 전에 부른다.
+    fn reflow_decided_cells(&mut self, original: &Document) {
+        let pairs = (original.sections.iter()).zip(&self.document.sections);
+        let mut nested = Vec::new();
+        let mut hosts = Vec::new();
+        for (section, (before, after)) in pairs.enumerate() {
+            if before.paragraphs.len() != after.paragraphs.len() {
+                // 본문 문단을 나누거나 합치는 결정은 칸을 바꾸지 않는다.
+                return;
+            }
+            for (para, (old, new)) in before.paragraphs.iter().zip(&after.paragraphs).enumerate() {
+                let known = nested.len();
+                changed_nested_paragraphs(old, new, &mut Vec::new(), &mut |path| {
+                    nested.push((section, para, path.to_vec()));
+                });
+                if nested.len() > known || !same_content(old, new) {
+                    hosts.push((section, para));
+                }
+            }
+        }
+        if nested.is_empty() {
+            return;
+        }
+        self.rebuild_resolved_styles();
+        self.reflow_after_code_erase(vec![], nested, &[]);
+        for (section, para) in hosts {
+            self.recompose_paragraph(section, para);
+        }
+        self.paginate();
+    }
+
     fn decide_change(&mut self, id: u32, accept: bool, single: bool) -> Result<(), HwpError> {
         let (doc, masters) = self.decided_document(id, accept, single)?;
         let original = self.install_review_document(doc, &masters)?;
-        self.rebuild_derived_state();
+        self.reflow_decided_cells(&original);
+        let mut measured = std::mem::take(&mut self.measured_sections);
+        if self.viewport_layout.is_some() || measured.len() != self.document.sections.len() {
+            measured.clear();
+        }
+        for (rows, section) in measured.iter_mut().zip(&self.document.sections) {
+            rows.follow_tables(&section.paragraphs);
+        }
+        self.rebuild_derived_state_after(measured);
         let mut path = Vec::new();
         let mut tables = Vec::new();
         for (section, (before, after)) in original
@@ -1575,6 +1728,56 @@ mod tests {
             core.decide_text_change(id, false).unwrap();
         }
         assert_eq!(core.document.sections[0].paragraphs[0].text, text);
+    }
+
+    /// 기록하는 편집도 고친 문단만 다시 짠다. 구역 전체를 다시 짜면 1,600곳 바꾸기가 6초에서 48초로 늘어난다.
+    #[test]
+    fn recording_lays_out_only_the_edited_paragraph() {
+        let mut doc = DocumentCore::new_empty();
+        doc.create_blank_document_native().unwrap();
+        for para in 0..4 {
+            doc.insert_text_native(0, para, 0, "가나다").unwrap();
+            doc.split_paragraph_native(0, para, 3, None).unwrap();
+        }
+        doc.begin_batch_native().unwrap();
+        doc.record_text_edit(0, 1, &[], 1, 2, "라", "나", "2026-12-24T00:00:00Z", true)
+            .unwrap();
+        doc.record_text_edit(0, 3, &[], 0, 0, "마", "나", "2026-12-24T00:00:00Z", true)
+            .unwrap();
+        assert_eq!(
+            doc.dirty_paragraphs[0],
+            Some(vec![false, true, false, true, false])
+        );
+        doc.end_batch_native().unwrap();
+    }
+
+    /// 글자처럼 취급 표의 칸에 기록하며 줄을 늘리면 기록하지 않을 때처럼 뒤 글이 표 아래로 내려간다.
+    #[test]
+    fn recording_in_an_inline_table_moves_the_text_below_it() {
+        let line_end = |tracked: bool| {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().unwrap();
+            doc.create_table_ex_native(0, 0, 0, 1, 1, true, Some(&[6000]), None)
+                .unwrap();
+            let table = doc.document.sections[0].paragraphs[0]
+                .controls
+                .iter()
+                .position(|c| matches!(c, Control::Table(_)))
+                .unwrap();
+            doc.insert_text_in_cell_native(0, 0, table, 0, 0, 0, "가")
+                .unwrap();
+            let path = [(table, 0, 0)];
+            let text = "나".repeat(40);
+            if tracked {
+                doc.record_text_edit(0, 0, &path, 1, 1, &text, "나", "2026-12-24T00:00:00Z", true)
+                    .unwrap();
+            } else {
+                doc.insert_text_in_cell_by_path(0, 0, &path, 1, &text)
+                    .unwrap();
+            }
+            doc.document.sections[0].paragraphs[0].line_segs[0].line_height
+        };
+        assert_eq!(line_end(true), line_end(false));
     }
 
     #[test]

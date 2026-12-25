@@ -906,7 +906,7 @@ impl DocumentCore {
                 selected
             }
         };
-        Ok(self.store_clipboard(clip_paragraphs))
+        Ok(self.store_clipboard(clip_paragraphs, false))
     }
 
     /// 머리말/꼬리말 캐럿 위치의 글자 속성을 조회한다.

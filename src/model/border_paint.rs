@@ -536,16 +536,26 @@ fn frame_fingerprint(p: PaintRef<'_>, o: Owner, resources: &mut Resources<'_>) -
     }
     let x = i64::from(a.horizontal_offset as i32) + i64::from(o.left);
     let y = i64::from(a.vertical_offset as i32) + i64::from(o.top);
+    // 셀에 적힌 높이는 최소 높이라 붙인 셀처럼 내용이 더 높을 수 있으므로 아래쪽은 견주지 않는다.
     if a.width == 0
         || a.height == 0
         || x < -1
         || y < -1
         || x + i64::from(a.width) > i64::from(o.width) + 1
-        || y + i64::from(a.height) > i64::from(o.height) + 1
     {
         return None;
     }
     p.digest(resources)
+}
+
+/// 셀에 붙은 그리기로 저장하고 다시 읽을 수 있는 자리인가.
+pub(crate) fn fits_cell_frame(
+    table: u32,
+    cell: &super::table::Cell,
+    p: PaintRef<'_>,
+    resources: &mut Resources<'_>,
+) -> bool {
+    frame_fingerprint(p, Owner::new(table, cell), resources).is_some()
 }
 
 fn geometry_digest(r: &RectangleShape) -> Option<[u8; 32]> {
@@ -1016,6 +1026,9 @@ where
         }
         Ok(())
     })?;
+    // 번호가 겹쳐 어느 셀의 테두리인지 가릴 수 없는 그림은 보통 그림으로 저장한다. 그림은 그대로 보이고 테두리로
+    // 고치는 연결만 잃는다. 여기서 거절하면 사용자가 문서를 통째로 저장하지 못한다.
+    records.retain(|r| counts.get(&r.id) == Some(&1) && counts.get(&r.owner.table) == Some(&1));
     if records.is_empty() {
         return Ok(None);
     }
@@ -1031,13 +1044,7 @@ where
             })
             .sum::<usize>();
     if over_budget || size > MAX_BYTES {
-        return Err("cell border paint metadata budget exceeded".into());
-    }
-    if records
-        .iter()
-        .any(|r| counts.get(&r.id) != Some(&1) || counts.get(&r.owner.table) != Some(&1))
-    {
-        return Err("ambiguous cell border paint ownership".into());
+        return Ok(None);
     }
     let mut bytes = storage.vec(size).map_err(|e| e.to_string())?;
     let compound = cell_pens || records.iter().any(|r| r.paint.sides != 0);

@@ -995,3 +995,74 @@ fn a_take_place_picture_moves_the_drawn_inline_table_by_its_height() {
         );
     }
 }
+
+/// 큰 그림째 저장한 파일을 열어 그림을 줄였다가 처음 크기로 되돌리면 표도 처음 높이로 돌아온다.
+#[test]
+fn a_loaded_picture_made_small_and_large_again_gives_the_table_its_height_back() {
+    for (inline_table, inline_picture) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        for format in ["HWP", "HWPX"] {
+            let mut doc = DocumentCore::new_empty();
+            doc.create_blank_document_native().expect("빈 문서");
+            doc.create_table_ex_native(0, 0, 0, 2, 2, inline_table, None, None)
+                .expect("표");
+            let (para, control, ..) = declared(&doc);
+            doc.insert_picture_in_cell_native(
+                0,
+                para,
+                0,
+                &[(control, 0, 0)],
+                &PNG,
+                9600,
+                9600,
+                1,
+                1,
+                "png",
+                "그림",
+                None,
+                None,
+            )
+            .expect("칸 안 그림 넣기");
+            let path =
+                format!("[{{\"controlIndex\":{control},\"cellIndex\":0,\"cellParaIndex\":0}}]");
+            let set = |doc: &mut DocumentCore, props: String| {
+                doc.set_cell_picture_properties_by_path_native(0, para, &path, 0, &props)
+                    .expect("칸 그림 속성");
+            };
+            if !inline_picture {
+                set(
+                    &mut doc,
+                    "{\"treatAsChar\":false,\"textWrap\":\"TopAndBottom\"}".into(),
+                );
+            }
+            // 배치만 바꾸면 표 높이가 그림 아래 글줄을 담지 않는다. 크기를 바꿔 표가 내용을 담게 한다.
+            for height in [3000, 9600] {
+                set(&mut doc, format!("{{\"height\":{height}}}"));
+            }
+            let bytes = match format {
+                "HWP" => doc.export_hwp_native(),
+                _ => doc.export_hwpx_native(),
+            };
+            let mut doc = DocumentCore::from_bytes(&bytes.expect("저장")).expect("다시 열기");
+            let (_, _, height, _) = declared(&doc);
+            let drawn = drawn_height(&doc);
+            for small in [3000, 1000] {
+                set(&mut doc, format!("{{\"height\":{small}}}"));
+                assert!(drawn_height(&doc) + 10.0 < drawn);
+                set(&mut doc, "{\"height\":9600}".into());
+                let label = format!("{format} {inline_table} {inline_picture} {small}");
+                assert!(
+                    declared(&doc).2.abs_diff(height) <= 10,
+                    "{label}: {} != {height}",
+                    declared(&doc).2
+                );
+                assert!(
+                    (drawn_height(&doc) - drawn).abs() <= 0.5,
+                    "{label}: {} != {drawn}",
+                    drawn_height(&doc)
+                );
+            }
+        }
+    }
+}

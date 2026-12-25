@@ -664,7 +664,8 @@ enum ParagraphSplit {
     /// 여러 문단 붙이기: 공용 자르기에 더해 나누는 자리의 떠 있는 개체는 Enter처럼 앞 문단에 남고,
     /// 나누는 자리 뒤의 보통 책갈피는 그 글을 따라 새 문단으로 간다(한컴 12.30).
     Paste,
-    InsertTable,
+    /// 가운데를 들어내려고 자르기: 뒤 조각은 버리므로 보통 책갈피 같은 자리 표지는 앞 조각에 남긴다.
+    Cut,
     Stream(u32),
     Fragment,
 }
@@ -2018,6 +2019,12 @@ impl Paragraph {
     /// 형광펜 표지를 모두 8유닛 당기고, 뒤 누름틀 범위의 컨트롤 번호도 하나씩 줄인다.
     /// 종전에는 경로마다 `char_offsets` 만 당겨 개체 뒤 글자모양 경계가 8유닛 뒤에 남았다.
     pub(crate) fn remove_control(&mut self, control_idx: usize) -> Control {
+        self.remove_control_and_memos(control_idx).0
+    }
+
+    /// [`Self::remove_control`]과 같고, 함께 걷은 빈 메모들의 원래 컨트롤 번호도 돌려준다. 메모는 걷은 개체보다
+    /// 번호가 작으므로, 여러 개체를 번호로 걷는 쪽은 남은 번호를 그만큼 당겨야 한다.
+    pub(crate) fn remove_control_and_memos(&mut self, control_idx: usize) -> (Control, Vec<usize>) {
         // 저장기가 실제로 쓰는 자리를 먼저 쓴다. 갭만 세면 앞 필드의 끝 표지(FIELD_END)도
         // 컨트롤로 세어, 필드가 글자 사이에서 끝날 때 뒤 각주·개체의 자리를 대신 걷어낸다.
         if let Some(Some((start, _))) =
@@ -2065,10 +2072,10 @@ impl Paragraph {
         if let Some(&start) = self.control_utf16_positions().get(control_idx) {
             self.remove_stream_slot(start, false);
         }
-        self.remove_control_entry(control_idx)
+        self.remove_control_entry(control_idx).0
     }
 
-    fn remove_control_entry(&mut self, control_idx: usize) -> Control {
+    fn remove_control_entry(&mut self, control_idx: usize) -> (Control, Vec<usize>) {
         let removed = self.controls.remove(control_idx);
         if control_idx < self.ctrl_data_records.len() {
             self.ctrl_data_records.remove(control_idx);
@@ -2097,14 +2104,12 @@ impl Paragraph {
         }
         self.char_count = self.char_count.saturating_sub(CTRL_CHAR_CODE_UNITS);
         // 그림만 고른 메모와 댓글은 마지막 그림이 사라질 때 함께 걷는다. 원래 빈 메모는 남긴다.
-        collapsed_memos.sort_unstable();
-        for index in collapsed_memos.into_iter().rev() {
-            self.unwrap_field_control(index);
-        }
+        collapsed_memos.sort_unstable_by(|a, b| b.cmp(a));
+        collapsed_memos.retain(|&index| self.unwrap_field_control(index));
         self.control_mask =
             Self::compute_control_mask_for(&self.text, &self.controls, &self.field_ranges);
         self.forget_para_text_if_emptied();
-        removed
+        (removed, collapsed_memos)
     }
 
     /// `slot_start` 에서 시작하는 8유닛 자리를 스트림에서 걷어내고 같은 좌표를 쓰는
@@ -2807,7 +2812,7 @@ impl Paragraph {
                 utf16_insert_pos
             };
 
-        // 글 없는 문단이나 빈 메모·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
+        // 글 없는 문단이나 빈 메모·코드·제목 차례 표시가 있는 문단 끝에서는 위 자리가 필드 끝과 제목 차례 표시의
         // 슬롯을 다 세지 않는다. 그대로 두면 앞 문단에서 연 차례·메모가 닫히는 빈 줄에 친 글이 끝 표지 앞에
         // 놓여 범위와 어긋나고, 그 문단에 필드를 더 넣지 못한다. 글을 넣은 뒤 범위에 맞춰 슬롯을 다시 놓는다.
         let uncounted_slots = effective_char_offset == text_len
@@ -2817,7 +2822,9 @@ impl Paragraph {
                 || self.field_ranges.iter().any(|r| {
                     r.start_char_idx == text_len
                         && r.end_char_idx == text_len
-                        && is_memo_control(self.controls.get(r.control_idx))
+                        && (is_memo_control(self.controls.get(r.control_idx))
+                            || (counted(r.control_idx)
+                                && keeps_boundary_text_outside(self.controls.get(r.control_idx))))
                 }));
         let settled = uncounted_slots.then(|| {
             // 이 자리에 남는 빈 필드보다 앞선 컨트롤은 그 필드와 함께 글 앞에 남는다. 뒤 문단까지 가는 책갈피·메모가
@@ -3390,9 +3397,9 @@ impl Paragraph {
         self.split_inner(char_offset, ParagraphSplit::Paste)
     }
 
-    /// 표를 끼울 때 뒤에 남을 글의 책갈피도 그 글과 함께 보낸다. 경계의 떠 있는 개체는 기존 표 삽입 규칙을 따른다.
-    pub(crate) fn split_for_table(&mut self, char_offset: usize) -> Paragraph {
-        self.split_inner(char_offset, ParagraphSplit::InsertTable)
+    /// `char_offset` 뒤를 들어낸다. 그 안의 보통 책갈피·숨은 설명·찾아보기 표지는 지우지 않고 이 문단 끝에 남긴다.
+    pub(crate) fn cut_from(&mut self, char_offset: usize) -> Paragraph {
+        self.split_inner(char_offset, ParagraphSplit::Cut)
     }
 
     /// 저장 스트림의 UTF-16 자리에서 나눈다. 캐럿이 구분하지 못하는 떠 있는 개체와 구조 컨트롤 사이도
@@ -3548,10 +3555,8 @@ impl Paragraph {
                     || (matches!(
                         ctrl,
                         Control::Bookmark(_) | Control::HiddenComment(_) | Control::IndexMark(_)
-                    ) && matches!(
-                        mode,
-                        ParagraphSplit::Enter | ParagraphSplit::InsertTable | ParagraphSplit::Paste
-                    ) && (at > char_offset || (char_offset == 0 && at == 0)))
+                    ) && !matches!(mode, ParagraphSplit::Cut | ParagraphSplit::Fragment)
+                        && (at > char_offset || (char_offset == 0 && at == 0)))
                     // 한컴 12.30은 나누는 자리 뒤의 새 번호·감추기·쪽 번호 위치·머리말·꼬리말도 뒤 글과 함께 새 문단으로
                     // 보낸다. 나누는 자리에 걸린 것은 캐럿 앞 부호라 앞 문단에 둔다(HWPX로 확인, 문단 처음도 같다).
                     // 합치기를 되돌리는 나누기도 원래 뒤 문단의 부호를 돌려보내야 하므로 나누기 종류를 가리지 않는다.
@@ -3639,6 +3644,21 @@ impl Paragraph {
                 .map(|character| Self::char_stream_len(*character))
                 .sum()
         };
+
+        // 나눈 자리 뒤에 있었지만 앞 문단에 남는 컨트롤(구역 첫 문단의 머리말 등)의 자리. 새 문단에 두면 주인 없는 8유닛이
+        // 되어 HWPX 저장기가 뒤 필드의 시작과 끝을 그 자리로 당겨 필드가 빈다.
+        let mut left_slots: Vec<u32> = if stream.is_none() && split_pos < text_chars.len() {
+            crate::serializer::body_text::control_stream_slots(self)
+                .into_iter()
+                .zip(&moves)
+                .filter_map(|(slot, &moved)| slot.filter(|_| !moved))
+                .filter(|&(_, at)| at > split_pos)
+                .map(|(slot, _)| slot - utf16_split)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        left_slots.sort_unstable();
 
         // === 새 문단 구성 ===
 
@@ -4105,6 +4125,9 @@ impl Paragraph {
             marks: new_marks,
         };
         new_para.refresh_nb_space_control_mask();
+        for &slot in left_slots.iter().rev() {
+            new_para.remove_stream_slot(slot, true);
+        }
         for &char_idx in cut_field_ends.iter().rev() {
             new_para.remove_gap_slot(char_idx);
         }

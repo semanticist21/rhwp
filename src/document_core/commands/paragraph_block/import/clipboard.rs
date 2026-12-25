@@ -88,6 +88,7 @@ impl DocumentCore {
             plain_text,
             copied_table_text_reflowed: false,
             from_other_document: true,
+            moves_history: false,
         });
         Ok(())
     }

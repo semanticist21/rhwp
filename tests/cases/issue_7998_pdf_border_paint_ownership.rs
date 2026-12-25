@@ -381,6 +381,15 @@ fn stale_geometry_owner_and_ambiguous_ids_cannot_attach_border_metadata() {
             }
         })
         .unwrap();
+    let owners = |d: &rhwp::model::document::Document| {
+        let bytes = border_paint::encode(d).unwrap().unwrap();
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+    };
+    let before = owners(&d);
     d.sections[0].paragraphs[0].controls.push(duplicate);
-    assert!(border_paint::encode(&d).is_err());
+    assert_eq!(
+        owners(&d),
+        before - 1,
+        "가릴 수 없는 그림만 소유 없이 저장한다"
+    );
 }

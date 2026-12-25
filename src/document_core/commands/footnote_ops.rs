@@ -219,52 +219,7 @@ impl DocumentCore {
             let section = &mut self.document.sections[section_idx];
             let para = &mut section.paragraphs[para_idx];
 
-            let marker_utf16_pos = para.char_offsets.get(marker_pos).copied().unwrap_or(0);
-            for offset in para.char_offsets.iter_mut().skip(marker_pos) {
-                if *offset >= 8 {
-                    *offset -= 8;
-                }
-            }
-            // char_shapes/range_tags 도 char_offsets 와 함께 되돌린다 — 삽입 경로
-            // (shift_for_inline_control_insert)와 대칭되는 삭제측 시프트가 없으면
-            // 삭제 지점 이후 글자모양 run·range_tag 경계가 텍스트와 어긋난다.
-            for cs in &mut para.char_shapes {
-                if cs.start_pos > marker_utf16_pos {
-                    cs.start_pos = cs.start_pos.saturating_sub(8);
-                }
-            }
-            for rt in &mut para.range_tags {
-                if rt.start >= marker_utf16_pos {
-                    rt.start = rt.start.saturating_sub(8);
-                }
-                if rt.end >= marker_utf16_pos {
-                    rt.end = rt.end.saturating_sub(8);
-                }
-            }
-
-            let removed = para.controls.remove(control_idx);
-            if control_idx < para.ctrl_data_records.len() {
-                para.ctrl_data_records.remove(control_idx);
-            }
-            // 뒤 컨트롤 번호가 하나씩 당겨진다. 누름틀 범위가 옛 번호에 남으면 다음 컨트롤을
-            // 가리켜, 각주 뒤 누름틀이 조회와 저장에서 사라진다.
-            for range in &mut para.field_ranges {
-                if range.control_idx > control_idx {
-                    range.control_idx -= 1;
-                }
-            }
-            if para.char_count >= 8 {
-                para.char_count -= 8;
-            }
-            if !para
-                .controls
-                .iter()
-                .any(|c| matches!(c, Control::Footnote(_) | Control::Endnote(_)))
-            {
-                para.control_mask &= !(1u32 << 0x0011);
-            }
-            para.forget_para_text_if_emptied();
-
+            let removed = para.remove_control(control_idx);
             Self::reflow_paragraph_line_segs_after_control_delete(
                 para,
                 &removed,

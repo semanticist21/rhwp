@@ -146,6 +146,12 @@ impl ControlCode {
             .collect()
     }
 
+    /// `other`와 같은 문단의 자리인가.
+    fn shares_paragraph(&self, other: &ControlCode) -> bool {
+        (self.section, self.master, self.para) == (other.section, other.master, other.para)
+            && self.steps() == other.steps()
+    }
+
     /// `other`가 이 자리의 컨트롤(바탕쪽 지우기면 그 구역의 바탕쪽) 안에 드는가.
     fn contains(&self, other: &ControlCode) -> bool {
         if self.erase == Erase::MasterPages {
@@ -789,10 +795,26 @@ impl DocumentCore {
         let mut master_edits: Vec<(usize, usize, usize, bool)> = Vec::new();
         let mut styles_changed = false;
         let mut renumber = false;
-        // 뒤에서부터 지워야 앞 자리의 컨트롤·글자 번호가 그대로다.
-        for code in targets.iter().rev() {
+        // 마지막 개체와 함께 사라진 메모 (그 문단의 자리, 메모의 컨트롤 번호).
+        let mut gone_memos: Vec<(&ControlCode, usize)> = Vec::new();
+        // 뒤에서부터 지워야 앞 자리의 컨트롤·글자 번호가 그대로다. 메모가 함께 사라지면 그 뒤 번호만 당긴다.
+        // 메모와 그 개체 사이에 든 떠 있는 표·글상자의 번호도 당겨지므로 안쪽 자리를 먼저 지운다.
+        let mut order: Vec<&ControlCode> = targets.iter().rev().copied().collect();
+        order.sort_by_key(|code| std::cmp::Reverse(code.path.len()));
+        for code in order {
             let steps = code.steps();
-            match code.erase {
+            let mut erase = code.erase;
+            if let Erase::Control(ci) | Erase::Field(ci) | Erase::Hyperlink(ci, _) = &mut erase {
+                let memos = (gone_memos.iter()).filter(|(at, _)| at.shares_paragraph(code));
+                let before: Vec<usize> = memos.map(|&(_, memo)| memo).collect();
+                if before.contains(ci) {
+                    continue;
+                }
+                *ci -= before.iter().filter(|&memo| memo < ci).count();
+            }
+            // 이번에 이 문단에서 사라지는 컨트롤 번호
+            let mut gone: Vec<usize> = Vec::new();
+            match erase {
                 Erase::Section => {
                     merges.push(code.section);
                     continue;
@@ -857,7 +879,9 @@ impl DocumentCore {
                             if let Control::Footnote(_) | Control::Endnote(_) = para.controls[ci] {
                                 notes.push(code.section);
                             }
-                            let mut removed = para.remove_control(ci);
+                            let (mut removed, memos) = para.remove_control_and_memos(ci);
+                            gone.extend(&memos);
+                            gone_memos.extend(memos.into_iter().map(|memo| (code, memo)));
                             para.invalidate_layout_inputs();
                             renumber = renumber
                                 || (!master
@@ -917,19 +941,28 @@ impl DocumentCore {
                 continue;
             }
             if let Erase::Control(removed) | Erase::Field(removed) | Erase::Hyperlink(removed, _) =
-                code.erase
+                erase
             {
+                gone.push(removed);
+                let pull = |index: usize| {
+                    (!gone.contains(&index))
+                        .then(|| index - gone.iter().filter(|&&other| other < index).count())
+                };
                 Self::remap_active_field_control(
                     &mut self.active_field,
                     code.section,
                     code.para,
                     &steps,
-                    |index| match index.cmp(&removed) {
-                        std::cmp::Ordering::Less => Some(index),
-                        std::cmp::Ordering::Equal => None,
-                        std::cmp::Ordering::Greater => Some(index - 1),
-                    },
+                    pull,
                 );
+                // 이미 지운 안쪽 문단을 다시 짤 때 쓸 경로도 당긴다.
+                nested.retain_mut(|(section, para, path)| {
+                    let inside = (*section, *para) == (code.section, code.para)
+                        && path.len() > steps.len()
+                        && path.starts_with(&steps);
+                    let owner = inside.then(|| &mut path[steps.len()].0);
+                    owner.is_none_or(|owner| pull(*owner).map(|index| *owner = index).is_some())
+                });
             }
             if steps.is_empty() {
                 body.push((code.section, code.para));
@@ -1124,6 +1157,13 @@ impl DocumentCore {
         let mut sections = sections.to_vec();
         sections.sort_unstable();
         sections.dedup();
+        // 구역을 통째로 다시 재면 표 높이를 직전에 잰 값과 견줄 수 없다. 칸을 고친 문단은 그 전에 쪽을 나눠 맞춘다.
+        if !sections.is_empty() && !nested.is_empty() {
+            for &(section, para, _) in &nested {
+                self.recompose_cell_host(section, para);
+            }
+            self.paginate();
+        }
         for section in sections {
             self.document.sections[section].raw_stream = None;
             self.recompose_section(section);

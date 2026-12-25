@@ -1098,8 +1098,8 @@ impl DocumentCore {
             // 문단 중간이면 분할 후 삽입
             if char_offset > 0 && !para.text.is_empty() {
                 did_split_for_table = true;
-                let new_para = self.document.sections[section_idx].paragraphs[para_idx]
-                    .split_for_table(char_offset);
+                let new_para =
+                    self.document.sections[section_idx].paragraphs[para_idx].split_at(char_offset);
                 self.document.sections[section_idx]
                     .paragraphs
                     .insert(para_idx + 1, new_para);
@@ -1490,6 +1490,8 @@ impl DocumentCore {
             }
         }
 
+        para.shift_position_metadata_for_stream_insertion(insert_utf16_pos, 8);
+
         // char_count 갱신 (확장 제어문자 8 + 기존)
         para.char_count += 8;
 
@@ -1719,9 +1721,12 @@ impl DocumentCore {
             };
 
             // ── 칸 문단을 가르고 끼운다 ──
-            let tail = paras[cell_para_idx].split_for_table(char_offset);
+            let tail = paras[cell_para_idx].split_at(char_offset);
             let head = &paras[cell_para_idx];
             let table_para_idx = if head.text.is_empty() && head.controls.is_empty() {
+                table_para
+                    .marks
+                    .take_end(table_para.text.chars().count(), &head.marks);
                 table_para.take_hidden_content(head);
                 paras[cell_para_idx] = table_para;
                 cell_para_idx
@@ -2388,6 +2393,7 @@ impl DocumentCore {
             inner_control_idx,
         );
         let deleted_table;
+        let took_place;
         let beside_text;
         let took_line;
         {
@@ -2410,6 +2416,9 @@ impl DocumentCore {
 
             let removed = para.remove_control(inner_control_idx);
             deleted_table = matches!(removed, Control::Table(_));
+            // 자리를 차지하던 표는 줄 대신 문단 사이를 벌려 놓았다.
+            took_place = matches!(&removed, Control::Table(table) if !table.common.treat_as_char
+                && table.common.text_wrap == crate::model::shape::TextWrap::TopAndBottom);
             beside_text = super::super::footnote_ops::wraps_text(&removed);
             took_line = beside_text || removed.is_treat_as_char_object();
             Self::reflow_paragraph_line_segs_after_control_delete(
@@ -2431,7 +2440,7 @@ impl DocumentCore {
         // 지운 개체에 붙어 있던 연결선은 끝을 떼어 그 자리에 남긴다.
         self.detach_dangling_connectors();
         // 접는 영역에서 줄을 차지하던 개체를 지웠으면 그 높이만큼 내려가 있던 뒤 문단을 다시 쌓는다.
-        if took_line && !bands.is_empty() {
+        if took_place || (took_line && !bands.is_empty()) {
             self.recalculate_cell_paragraph_vpos_by_path(
                 section_idx,
                 parent_para_idx,

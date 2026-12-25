@@ -6,6 +6,7 @@ mod metafile_fonts;
 mod metafile_resources;
 
 use super::super::helpers::color_ref_to_css;
+use super::section_carry::finish_section_pages;
 use crate::document_core::{
     header_footer_apply_from_u8, DeferredPaginationJobState, DeferredPaginationStepResult,
     DeferredPaginationTargetStatus, DocumentCore, PendingPaginationJob, PrintSolidFillPrefix,
@@ -36,7 +37,7 @@ use crate::renderer::layer_renderer::LayerRenderer;
 use crate::renderer::layout::{estimate_text_width_exact, CellContext};
 use crate::renderer::page_layout::PageLayoutInfo;
 use crate::renderer::pagination::{
-    HeaderFooterRef, MasterPageRef, PageContent, PaginationResult, Paginator,
+    HeaderFooterRef, MasterPageRef, PageContent, PaginationResult, Paginator, SectionCarry,
 };
 use crate::renderer::render_tree::{
     BoundingBox, FieldMarkerType, PageRenderTree, RenderNode, RenderNodeType, TextRunNode,
@@ -1238,7 +1239,7 @@ fn insert_hwp3_title_filler_page(result: &mut PaginationResult, section_index: u
     result.pages.insert(0, blank);
 }
 
-fn assign_master_pages_for_section(
+pub(super) fn assign_master_pages_for_section(
     result: &mut PaginationResult,
     section_index: usize,
     section: &Section,
@@ -1344,69 +1345,10 @@ fn assign_master_pages_for_section(
     }
 }
 
-/// 구역에서 사용하지 않은 홀짝 슬롯도 정의 순서대로 다음 구역에 넘긴다.
-/// 캐시된 쪽의 활성 참조만 읽으면 홀수 한 쪽 구역의 Even 정의가 사라진다.
-/// 최초 조판과 뒤 구역만 편집한 재조판이 같은 수집·자원 정책을 소비한다.
-fn update_header_footer_carry_from_section<S: crate::storage::Storage>(
-    section_index: usize,
+pub(super) fn apply_page_number_layouts_for_section(
+    result: &mut PaginationResult,
     section: &Section,
-    header_odd: &mut Option<HeaderFooterRef>,
-    header_even: &mut Option<HeaderFooterRef>,
-    footer_odd: &mut Option<HeaderFooterRef>,
-    footer_even: &mut Option<HeaderFooterRef>,
-    storage: &S,
-) -> Result<(), S::Error> {
-    let (entries, _) = crate::renderer::pagination::collect_header_footer_controls_with_storage(
-        &section.paragraphs,
-        section_index,
-        storage,
-    )?;
-    for (_, reference, is_header, apply_to) in entries {
-        let (odd, even) = if is_header {
-            (&mut *header_odd, &mut *header_even)
-        } else {
-            (&mut *footer_odd, &mut *footer_even)
-        };
-        match apply_to {
-            HeaderFooterApply::Both => {
-                *odd = Some(crate::storage::try_clone(&reference, storage)?);
-                *even = Some(reference);
-            }
-            HeaderFooterApply::Odd => *odd = Some(reference),
-            HeaderFooterApply::Even => *even = Some(reference),
-        }
-    }
-    Ok(())
-}
-
-fn update_master_page_carry_from_section(
-    section_index: usize,
-    section: &Section,
-    carry_master_odd: &mut Option<MasterPageRef>,
-    carry_master_even: &mut Option<MasterPageRef>,
 ) {
-    use crate::model::header_footer::HeaderFooterApply;
-
-    for (master_page_index, master_page) in section.section_def.master_pages.iter().enumerate() {
-        if master_page.is_extension {
-            continue;
-        }
-        let master_ref = MasterPageRef {
-            section_index,
-            master_page_index,
-        };
-        match master_page.apply_to {
-            HeaderFooterApply::Both => {
-                *carry_master_odd = Some(master_ref.clone());
-                *carry_master_even = Some(master_ref);
-            }
-            HeaderFooterApply::Odd => *carry_master_odd = Some(master_ref),
-            HeaderFooterApply::Even => *carry_master_even = Some(master_ref),
-        }
-    }
-}
-
-fn apply_page_number_layouts_for_section(result: &mut PaginationResult, section: &Section) {
     let page_def = &section.section_def.page_def;
     for page in &mut result.pages {
         page.layout
@@ -5982,6 +5924,12 @@ impl DocumentCore {
     /// (정규화·측정) → 페이지네이션 → 페이지 트리. 앞 단계를 뒤 단계보다 늦게
     /// 만들면 같은 패스 안에서 옛 값이 섞인다.
     pub(crate) fn rebuild_derived_state(&mut self) {
+        self.rebuild_derived_state_after(Vec::new());
+    }
+
+    /// 편집 중인 문서를 그 문서의 다른 상태로 바꾼 뒤 다시 만든다. `measured`의 표가 불러온 행 높이를 잇는다. 잇지
+    /// 않으면 지금 자라 있는 높이를 불러온 높이로 보아 표가 다시 낮아지지 않는다.
+    pub(crate) fn rebuild_derived_state_after(&mut self, measured: Vec<MeasuredSection>) {
         self.pending_cell_format_vpos = false;
         crate::renderer::equation::document_alignment::prepare(&mut self.document);
         self.rebuild_resolved_styles();
@@ -5989,7 +5937,7 @@ impl DocumentCore {
         self.recompose_all_with_horizontal_shaping();
         self.mark_all_sections_dirty();
         self.measured_tables.clear();
-        self.measured_sections.clear();
+        self.measured_sections = measured;
         self.dirty_paragraphs.clear();
         self.para_column_map.clear();
         self.invalidate_page_tree_cache();
@@ -6252,28 +6200,20 @@ impl DocumentCore {
                     page_count: self.page_count(),
                 };
             };
-            apply_page_number_layouts_for_section(&mut result, section);
-            assign_master_pages_for_section(&mut result, section_index, section, &None, &None);
+            // 이 경로는 구역이 하나인 문서만 거친다.
+            let carry = SectionCarry::default();
+            let Ok(()) = finish_section_pages(
+                &mut result,
+                section_index,
+                section,
+                &carry,
+                &crate::storage::Unbounded,
+            );
             result
         };
         if self.pagination.len() <= section_index {
             self.pagination
-                .resize_with(section_index + 1, || PaginationResult {
-                    pages: Vec::new(),
-                    wrap_around_paras: Vec::new(),
-                    hidden_empty_paras: std::collections::HashSet::new(),
-                    pre_emitted_host_paras: std::collections::HashSet::new(),
-                    offset_spent_hosts: std::collections::HashSet::new(),
-                    pre_emitted_host_heights: std::collections::HashMap::new(),
-                    pre_emitted_host_content_heights: std::collections::HashMap::new(),
-                    endnotes: Vec::new(),
-                    endnote_paragraphs: Vec::new(),
-                    endnote_para_sources: Vec::new(),
-                    endnote_measured_tables: Vec::new(),
-                    endnote_between_notes_hu: 0,
-                    endnote_separator_above_hu: 0,
-                    endnote_separator_below_hu: 0,
-                });
+                .resize_with(section_index + 1, PaginationResult::default);
         }
         self.pagination[section_index] = result;
         if self.measured_tables.len() <= section_index {
@@ -6671,25 +6611,7 @@ impl DocumentCore {
         // 벡터 크기 동기화
         let sec_count = self.document.sections.len();
         while self.pagination.len() < sec_count {
-            storage.push(
-                &mut self.pagination,
-                PaginationResult {
-                    pages: Vec::new(),
-                    wrap_around_paras: Vec::new(),
-                    hidden_empty_paras: std::collections::HashSet::new(),
-                    pre_emitted_host_paras: std::collections::HashSet::new(),
-                    offset_spent_hosts: std::collections::HashSet::new(),
-                    pre_emitted_host_heights: std::collections::HashMap::new(),
-                    pre_emitted_host_content_heights: std::collections::HashMap::new(),
-                    endnotes: Vec::new(),
-                    endnote_paragraphs: Vec::new(),
-                    endnote_para_sources: Vec::new(),
-                    endnote_measured_tables: Vec::new(),
-                    endnote_between_notes_hu: 0,
-                    endnote_separator_above_hu: 0,
-                    endnote_separator_below_hu: 0,
-                },
-            )?;
+            storage.push(&mut self.pagination, PaginationResult::default())?;
         }
         self.pagination.truncate(sec_count);
         while self.para_column_map.len() < sec_count {
@@ -6740,18 +6662,8 @@ impl DocumentCore {
             storage.push(&mut self.dirty_paragraphs, None)?;
         }
         self.dirty_paragraphs.truncate(sec_count);
-        // 구역 간 쪽번호 위치/번호 상속
-        let mut carry_page_number_pos: Option<crate::model::control::PageNumberPos> = None;
-        let mut carry_last_page_number: u32 = 0; // 이전 구역의 마지막 쪽번호
-
-        // 구역 간 머리말/꼬리말 상속 (이전 구역의 홀수/짝수 페이지별 carry)
-        use crate::renderer::pagination::HeaderFooterRef;
-        let mut carry_header_odd: Option<HeaderFooterRef> = None;
-        let mut carry_header_even: Option<HeaderFooterRef> = None;
-        let mut carry_footer_odd: Option<HeaderFooterRef> = None;
-        let mut carry_footer_even: Option<HeaderFooterRef> = None;
-        let mut carry_master_odd: Option<MasterPageRef> = None;
-        let mut carry_master_even: Option<MasterPageRef> = None;
+        // 앞 구역에서 이어받는 쪽 번호·쪽 번호 위치·머리말·꼬리말·바탕쪽
+        let mut carry = SectionCarry::default();
 
         // [Task #1046] reflow force-break hint (구역별). reflow 루프(paginate)가 누적해 전달.
         let empty_breaks: std::collections::HashSet<usize> = std::collections::HashSet::new();
@@ -6761,6 +6673,8 @@ impl DocumentCore {
         let mut issue2424_measure_elapsed = std::time::Duration::ZERO;
         let mut issue2424_typeset_elapsed = std::time::Duration::ZERO;
         let mut issue2424_postprocess_elapsed = std::time::Duration::ZERO;
+        let hwp3_origin_page_tolerance = self.document.layout_profile().hwp3_layout()
+            || uses_hwp3_origin_page_tolerance(&self.document);
         for (idx, section) in self.document.sections.iter().enumerate() {
             if viewport
                 .as_ref()
@@ -6772,32 +6686,29 @@ impl DocumentCore {
                 .styles
                 .section_tab_scope(section.section_def.default_tab_spacing, self.dpi);
             if !self.dirty_sections[idx] {
-                // dirty가 아닌 구역에서도 carry를 업데이트
-                if let Some(pages) = self.pagination.get(idx) {
-                    if let Some(last) = pages.pages.last() {
-                        if last.page_number_pos.is_some() {
-                            carry_page_number_pos =
-                                crate::storage::try_clone(&last.page_number_pos, storage)?;
-                        }
-                        carry_last_page_number = last.page_number;
+                let result = &mut self.pagination[idx];
+                let fills_title_page = |last_page_number| {
+                    should_insert_hwp3_title_filler_page(
+                        hwp3_origin_page_tolerance,
+                        idx,
+                        section,
+                        last_page_number,
+                    )
+                };
+                if result.carried.page_number_pos == carry.page_number_pos
+                    && fills_title_page(result.carried.last_page_number)
+                        == fills_title_page(carry.last_page_number)
+                {
+                    // 이어받는 것이 그대로면 쪽도 그대로다. 달라졌으면 쪽을 다시 나누지 않고 마무리만 다시 한다.
+                    if result.carried != carry {
+                        finish_section_pages(result, idx, section, &carry, storage)?;
                     }
+                    carry.pass(idx, section, result, storage)?;
+                    continue;
                 }
-                update_header_footer_carry_from_section(
-                    idx,
-                    section,
-                    &mut carry_header_odd,
-                    &mut carry_header_even,
-                    &mut carry_footer_odd,
-                    &mut carry_footer_even,
-                    storage,
-                )?;
-                update_master_page_carry_from_section(
-                    idx,
-                    section,
-                    &mut carry_master_odd,
-                    &mut carry_master_even,
-                );
-                continue;
+                // 이 구역의 미주를 그리는 마지막 구역도 함께 나눈다.
+                self.dirty_sections[idx] = true;
+                self.dirty_sections[sec_count - 1] = true;
             }
 
             // [#2004] render-전용 정규화본(부동 이미지 스택 인라인 재분류) 우선. 원본 무손상.
@@ -6921,8 +6832,6 @@ impl DocumentCore {
             }
 
             let issue2424_typeset_started = issue2424_profile_enabled.then(std::time::Instant::now);
-            let hwp3_origin_page_tolerance = self.document.layout_profile().hwp3_layout()
-                || uses_hwp3_origin_page_tolerance(&self.document);
             let column_def = Self::find_initial_column_def(para_src);
             // TypesetEngine을 main pagination으로 사용. RHWP_USE_PAGINATOR=1 로 fallback 가능.
             let use_paginator = std::env::var("RHWP_USE_PAGINATOR")
@@ -7138,7 +7047,7 @@ impl DocumentCore {
                 hwp3_origin_page_tolerance,
                 idx,
                 section,
-                carry_last_page_number,
+                carry.last_page_number,
             ) {
                 insert_hwp3_title_filler_page(&mut result, idx);
             }
@@ -7207,267 +7116,8 @@ impl DocumentCore {
                 }
             }
 
-            // [#5802] 이 구역 정의가 반영되기 **전**의 carry 스냅샷 — 아래 재선택
-            // 블록의 슬롯(종류×홀짝) 단위 상속 폴백이 쓴다. 현재 구역 정의까지 섞인
-            // carry 로 폴백하면 정의 문단 앞 쪽들이 자기 구역의 (나중) 정의를 미리
-            // 쓰게 되므로, 앞 구역까지의 상태를 따로 보관한다.
-            let carry_hf_before_section = (
-                crate::storage::try_clone(&carry_header_odd, storage)?,
-                crate::storage::try_clone(&carry_header_even, storage)?,
-                crate::storage::try_clone(&carry_footer_odd, storage)?,
-                crate::storage::try_clone(&carry_footer_even, storage)?,
-            );
-            update_header_footer_carry_from_section(
-                idx,
-                section,
-                &mut carry_header_odd,
-                &mut carry_header_even,
-                &mut carry_footer_odd,
-                &mut carry_footer_even,
-                storage,
-            )?;
-
-            // 새 구역의 첫 위치 선언이 실제로 적용되기 전까지는 앞 구역 설정을 잇는다.
-            // 구역 뒤쪽에 선언이 있다는 이유로 그 앞 쪽들의 쪽번호를 지우지 않는다.
-            // 명시적인 위치 0도 Some이므로, 첫 선언 이후의 표시/감추기는 그대로 보존한다.
-            if let Some(ref prev_pnp) = carry_page_number_pos {
-                for page in result
-                    .pages
-                    .iter_mut()
-                    .take_while(|page| page.page_number_pos.is_none())
-                {
-                    page.page_number_pos = Some(crate::storage::try_clone(prev_pnp, storage)?);
-                }
-            }
-
-            // 구역 시작 쪽 번호: 구역 정의의 시작 번호(한/글 [구역 설정]-[시작 쪽 번호]-사용자,
-            // `page_num > 0`)가 있으면 구역 첫 쪽을 그 번호로 매긴다. 없으면 NewNumber(Page)
-            // 컨트롤이 없을 때 이전 구역에서 이어짐.
-            let start_page_num = u32::from(section.section_def.page_num);
-            let has_new_number = {
-                use crate::model::control::{AutoNumberType, Control};
-                section.paragraphs.iter().any(|p|
-                    p.controls.iter().any(|c| matches!(c, Control::NewNumber(nn) if nn.number_type == AutoNumberType::Page))
-                )
-            };
-            let page_number_offset = if start_page_num > 0 {
-                start_page_num - 1
-            } else if has_new_number {
-                0
-            } else {
-                let carried = if idx > 0 { carry_last_page_number } else { 0 };
-                // 시작 쪽 번호 홀수(1)·짝수(2): 한컴 12.30은 빈 쪽을 넣지 않고, 이어 받을 번호가
-                // 그 홀짝이 아니면 번호를 하나 건너뛴다(첫 구역은 1에서 2로).
-                let wants_odd = match section.section_def.page_num_type {
-                    1 => Some(true),
-                    2 => Some(false),
-                    _ => None,
-                };
-                match wants_odd {
-                    Some(odd) if ((carried + 1) % 2 == 1) != odd => carried + 1,
-                    _ => carried,
-                }
-            };
-            if page_number_offset > 0 {
-                // [Issue #6206] 표 셀 안 `newNum` 은 위 최상위 스캔(`has_new_number`)에
-                // 걸리지 않는다. 그런 구역에도 carry 를 더하되, 재시작이 발화한 쪽부터는
-                // 멈춘다 — `새 번호로 시작` 값은 절대값이라 carry 를 얹으면 안 된다.
-                // (재시작 앞 쪽들은 종전대로 앞 구역에서 이어져야 한다.)
-                for page in &mut result.pages {
-                    if page.page_number_restarted {
-                        break;
-                    }
-                    page.page_number += page_number_offset;
-                }
-            }
-
-            // 맞쪽 편집 layout 은 구역 간 쪽번호 carry 이후 최종 page_number 기준으로 갱신한다.
-            apply_page_number_layouts_for_section(&mut result, section);
-
-            // 바탕쪽 선택은 구역 간 쪽번호 carry 보정 이후 최종 page_number 기준으로 수행한다.
-            assign_master_pages_for_section(
-                &mut result,
-                idx,
-                section,
-                &carry_master_odd,
-                &carry_master_even,
-            );
-            update_master_page_carry_from_section(
-                idx,
-                section,
-                &mut carry_master_odd,
-                &mut carry_master_even,
-            );
-
-            // 구역 간 머리말/꼬리말 상속 (쪽번호 보정 이후 실행)
-            if idx > 0 {
-                let section_has_header = result.pages.iter().any(|p| p.active_header.is_some());
-                if !section_has_header {
-                    for page in &mut result.pages {
-                        let is_odd = page.page_number % 2 == 1;
-                        page.active_header = if is_odd {
-                            crate::storage::try_clone(&carry_header_odd, storage)?
-                        } else {
-                            crate::storage::try_clone(&carry_header_even, storage)?
-                        };
-                    }
-                }
-                let section_has_footer = result.pages.iter().any(|p| p.active_footer.is_some());
-                if !section_has_footer {
-                    for page in &mut result.pages {
-                        let is_odd = page.page_number % 2 == 1;
-                        page.active_footer = if is_odd {
-                            crate::storage::try_clone(&carry_footer_odd, storage)?
-                        } else {
-                            crate::storage::try_clone(&carry_footer_even, storage)?
-                        };
-                    }
-                }
-            }
-            // 첫 쪽 감추기: hide_header/hide_footer가 true이면 구역 첫 쪽의 머리말/꼬리말 제거
-            if section.section_def.hide_header {
-                if let Some(first_page) = result.pages.first_mut() {
-                    first_page.active_header = None;
-                }
-            }
-            if section.section_def.hide_footer {
-                if let Some(first_page) = result.pages.first_mut() {
-                    first_page.active_footer = None;
-                }
-            }
-
-            // carry 업데이트
-            if let Some(last) = result.pages.last() {
-                if last.page_number_pos.is_some() {
-                    carry_page_number_pos =
-                        crate::storage::try_clone(&last.page_number_pos, storage)?;
-                }
-                carry_last_page_number = last.page_number;
-            }
-
-            // 같은 구역 내 머리말/꼬리말 재선택:
-            // pagination 은 구역 **지역** 쪽번호로 골랐다. 구역 간 쪽번호 carry 가 홀수면
-            // 그 구역 모든 쪽의 홀짝이 뒤집히므로, carry 가 반영된 최종 쪽번호로 다시 고른다.
-            // 규칙은 pagination 과 같은 `ActiveHeaderFooter` 를 쓴다 — 같은 규칙의 사본을
-            // 여기에 따로 두면 홀짝만 보고 구체성을 놓친다 (#3234).
-            {
-                use crate::model::header_footer::HeaderFooterApply as HFA;
-                use crate::renderer::pagination::ActiveHeaderFooter;
-
-                let mut entries: Vec<(usize, HeaderFooterRef, bool, HFA)> = Vec::new();
-                for (pi, para) in section.paragraphs.iter().enumerate() {
-                    for (ci, ctrl) in para.controls.iter().enumerate() {
-                        match ctrl {
-                            Control::Header(h) => {
-                                storage.push(
-                                    &mut entries,
-                                    (
-                                        pi,
-                                        HeaderFooterRef {
-                                            para_index: pi,
-                                            control_index: ci,
-                                            source_section_index: idx,
-                                            table_path: Vec::new(),
-                                        },
-                                        true,
-                                        h.apply_to,
-                                    ),
-                                )?;
-                            }
-                            Control::Footer(f) => {
-                                storage.push(
-                                    &mut entries,
-                                    (
-                                        pi,
-                                        HeaderFooterRef {
-                                            para_index: pi,
-                                            control_index: ci,
-                                            source_section_index: idx,
-                                            table_path: Vec::new(),
-                                        },
-                                        false,
-                                        f.apply_to,
-                                    ),
-                                )?;
-                            }
-                            // 표 셀 안에 중첩 정의된 머리말/꼬리말도 수집한다. (수능 수학
-                            // 선택과목 소책자의 4쪽 머리말이 제목표 셀 안에 있는 사례 — 이게
-                            // 없으면 4쪽 쪽번호가 2쪽 머리말로 대체돼 잘못 표시된다.)
-                            // 글상자 안에 든 것도 같다(한컴 12.30이 글상자에 끼워 넣은 문서의 머리말).
-                            host => {
-                                crate::renderer::pagination::collect_nested_header_footer_controls(
-                                    host,
-                                    pi,
-                                    idx,
-                                    ci,
-                                    &[],
-                                    &mut entries,
-                                );
-                            }
-                        }
-                    }
-                }
-                let has_header = entries.iter().any(|(_, _, is_header, _)| *is_header);
-                let has_footer = entries.iter().any(|(_, _, is_header, _)| !*is_header);
-
-                let mut active = ActiveHeaderFooter::default();
-                let carried_hosts =
-                    crate::renderer::pagination::header_footer_carried_hosts_with_storage(
-                        &result.pages,
-                        &section.paragraphs,
-                        storage,
-                    )?;
-                for (page_index, page) in result.pages.iter_mut().enumerate() {
-                    // 머리말은 정의된 문단이 나온 쪽부터 적용된다.
-                    let page_last_para =
-                        page.header_footer_last_paragraph(carried_hosts[page_index]);
-                    if let Some(last_pi) = page_last_para {
-                        active.accumulate_with_storage(&entries, last_pi, storage)?;
-                    }
-                    let (header, footer) = active.active_with_storage(page.page_number, storage)?;
-                    // 이 구역에 없는 종류는 건드리지 않는다 — 앞 구역에서 상속받은 것이 살아 있다.
-                    //
-                    // [#5802] 종류는 있어도 **슬롯(홀짝)** 이 비면 앞 구역 carry 의 같은
-                    // 홀짝 슬롯을 상속한다. 종전에는 종류 단위로 통째 덮어써, 홀수
-                    // 머리말만 정의한 구역의 짝수 쪽(611쪽 보고서 ~300쪽)이 앞 구역의
-                    // 짝수 정의를 잃고 빈 머리말이 됐다. 폴백은 홀짝 교차 없이 같은
-                    // 슬롯만 본다 — 홀수 전용 정의가 짝수 쪽에 번지지 않게.
-                    let is_odd = page.page_number % 2 == 1;
-                    let (prev_h_odd, prev_h_even, prev_f_odd, prev_f_even) =
-                        &carry_hf_before_section;
-                    if has_header {
-                        page.active_header = if header.is_some() {
-                            header
-                        } else {
-                            if is_odd {
-                                crate::storage::try_clone(prev_h_odd, storage)?
-                            } else {
-                                crate::storage::try_clone(prev_h_even, storage)?
-                            }
-                        };
-                    }
-                    if has_footer {
-                        page.active_footer = if footer.is_some() {
-                            footer
-                        } else {
-                            if is_odd {
-                                crate::storage::try_clone(prev_f_odd, storage)?
-                            } else {
-                                crate::storage::try_clone(prev_f_even, storage)?
-                            }
-                        };
-                    }
-                }
-            }
-            // 같은 구역 머리말/꼬리말 보정이 첫쪽 감춤을 되돌리지 않도록 마지막에 재적용한다.
-            if let Some(first_page) = result.pages.first_mut() {
-                if section.section_def.hide_header {
-                    first_page.active_header = None;
-                }
-                if section.section_def.hide_footer {
-                    first_page.active_footer = None;
-                }
-            }
+            finish_section_pages(&mut result, idx, section, &carry, storage)?;
+            carry.pass(idx, section, &result, storage)?;
             if viewport.is_some() {
                 self.invalidate_page_tree_cache();
             }

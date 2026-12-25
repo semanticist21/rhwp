@@ -355,6 +355,22 @@ impl ParagraphTracking {
         0
     }
 
+    /// 문단 끝까지 덮는 표지이거나, 그 끝을 지운 표지만 담은 빈 조각인가.
+    fn covers_paragraph_end(item: &TrackedItem) -> bool {
+        match item {
+            TrackedItem::End { paraend, .. } => *paraend,
+            TrackedItem::Hidden(original) => {
+                original.char_count <= 1
+                    && original
+                        .tracking
+                        .iter()
+                        .flat_map(|tracking| &tracking.items)
+                        .any(|inner| Self::covers_paragraph_end(&inner.item))
+            }
+            _ => false,
+        }
+    }
+
     fn stored_width(entry: &TrackedAt) -> u32 {
         match &entry.item {
             TrackedItem::Hidden(original) => original.char_count.saturating_sub(1),
@@ -390,6 +406,43 @@ impl ParagraphTracking {
         self.insert_saved_lines(at, len);
     }
 
+    /// `[start, end)`의 글을 길이가 `len`인 표지 둘로 감쌌다. 그 글을 모두 덮던 영역은 표지까지 덮고, 일부만 덮던 영역은
+    /// 표지 안에 남는다.
+    pub(crate) fn wrap(&mut self, start: u32, end: u32, len: u32) {
+        let mut open = Vec::new();
+        let (mut inside, mut after) = (false, false);
+        for index in 0..self.items.len() {
+            let pos = self.items[index].pos;
+            let item = &self.items[index].item;
+            let paragraph_end = Self::covers_paragraph_end(item);
+            // 표지 안에서 닫히는 시작은 첫 표지 안에, 표지 밖에서 연 끝은 끝 표지 밖에 둔다.
+            let (closes_inside, covers) = match *item {
+                TrackedItem::Begin { kind, change, mark } => {
+                    open.push((kind, change, mark, pos));
+                    let closes = self.items[index..].iter().any(|entry| {
+                        entry.pos < end
+                            && matches!(entry.item, TrackedItem::End { kind: k, change: c, mark: m, .. }
+                                if (k, c, m) == (kind, change, mark))
+                    });
+                    (closes, true)
+                }
+                TrackedItem::End {
+                    kind, change, mark, ..
+                } => {
+                    let begin = (open.iter())
+                        .rposition(|&(k, c, m, _)| (k, c, m) == (kind, change, mark))
+                        .map(|at| open.remove(at).3);
+                    (false, begin.is_some_and(|begin| begin <= start))
+                }
+                TrackedItem::Hidden(_) => (false, false),
+                TrackedItem::Break(_) => (false, true),
+            };
+            inside |= pos > start || (pos == start && closes_inside);
+            after |= pos > end || (pos == end && (covers || paragraph_end));
+            self.items[index].pos += len * (u32::from(inside) + u32::from(after));
+        }
+    }
+
     /// 한 글자가 길어지면 그 글 앞의 문단 끝과 숨은 원문은 그대로 두고 뒤 표지를 모두 민다.
     pub(crate) fn expand_character(&mut self, at: u32) {
         self.shift_after(at, 1, false);
@@ -414,8 +467,7 @@ impl ParagraphTracking {
                     || (moved && entry.pos == at)
                     || (move_paragraph_end
                         && entry.pos == at
-                        && (group > 0
-                            || matches!(entry.item, TrackedItem::End { paraend: true, .. })));
+                        && (group > 0 || Self::covers_paragraph_end(&entry.item)));
                 if moves {
                     entry.pos += len;
                     moved = true;
@@ -746,13 +798,18 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
         return;
     }
     para.range_tags.retain(|t| !is_tracking_tag(t.tag));
-    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
     let tracking = para.tracking.get_or_insert_with(Default::default);
-    tracking.items.extend(
-        events
-            .into_iter()
-            .map(|(pos, _, _, item)| TrackedAt { pos, item }),
-    );
+    // 이미 담긴 표지는 짝이 조각 밖에 있는 더 넓은 영역의 것이라, 같은 자리에서 먼저 열리고 늦게 닫힌다.
+    events.extend(tracking.items.drain(..).map(|t| {
+        let begin = matches!(t.item, TrackedItem::Begin { .. });
+        let order = if begin { (1, 0) } else { (0, u64::MAX) };
+        (t.pos, order.0, order.1, t.item)
+    }));
+    events.sort_by_key(|(pos, key, seq, _)| (*pos, *key, *seq));
+    tracking.items = events
+        .into_iter()
+        .map(|(pos, _, _, item)| TrackedAt { pos, item })
+        .collect();
 }
 
 /// 같은 자리 영역 표지의 순서 (시작, 끝). 바깥(긴) 영역이 먼저 열리고 안쪽이 먼저 닫힌다.

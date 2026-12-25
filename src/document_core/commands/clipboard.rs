@@ -211,6 +211,33 @@ fn strip_header_footer_definitions(para: &mut Paragraph) {
     }
 }
 
+/// 붙일 조각에서 붙일 구역에 이미 있는 것과 적용 쪽까지 똑같은 머리말·꼬리말을 뺀다. 구역 첫 문단의 글을 오려도
+/// 머리말은 그 구역에 남으므로, 조각에 든 사본까지 붙이면 두 벌이 된다. 다른 구역에는 그대로 넣는다.
+/// ponytail: 오린 뒤 원래 머리말을 고치고 붙이면 다른 머리말로 본다.
+fn drop_repeated_header_footers(
+    section: &crate::model::document::Section,
+    copied: &mut [Paragraph],
+) {
+    let content = |control: &Control| {
+        matches!(control, Control::Header(_) | Control::Footer(_))
+            .then(|| serde_json::to_string(control).ok())
+            .flatten()
+    };
+    for para in copied {
+        for ci in (0..para.controls.len()).rev() {
+            let Some(own) = content(&para.controls[ci]) else {
+                continue;
+            };
+            let repeated = (section.paragraphs.iter())
+                .flat_map(|para| &para.controls)
+                .any(|control| content(control).as_ref() == Some(&own));
+            if repeated {
+                para.remove_control(ci);
+            }
+        }
+    }
+}
+
 /// 구역 중간에서 단 정의로 새 다단 영역을 여는 문단(다단 설정 나누기)인가.
 pub(crate) fn opens_column_zone(para: &Paragraph) -> bool {
     para.controls
@@ -677,16 +704,9 @@ fn clip_caret_range(
     suffix.ctrl_data_records = new_records;
     suffix.field_ranges = new_field_ranges;
     suffix.control_mask = recompute_clipboard_control_mask(&suffix);
-    // 남긴 컨트롤과 누름틀 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린
-    // 컨트롤과 앞 문단에 남은 슬롯이 섞여 있다.
-    // 나누기 경계에 남았던 책갈피·숨은 설명을 다시 넣을 때도 원래 자리에 슬롯을 비운다.
-    // 그러지 않으면 책갈피 사이의 수식이 첫 글자 뒤로 넘어간다.
-    if !suffix.field_ranges.is_empty()
-        || suffix
-            .controls
-            .iter()
-            .any(|c| matches!(c, Control::Bookmark(_) | Control::HiddenComment(_)))
-    {
+    // 남긴 컨트롤과 필드 표지를 원래 글자 자리 앞 갭에 둔다 — 나눈 문단의 갭에는 버린 컨트롤과 앞 문단에 남은
+    // 컨트롤의 슬롯이 섞여 있거나 빠져 있어, 그대로 두면 붙인 개체가 뒤 글을 넘어간다.
+    if !suffix.controls.is_empty() {
         suffix.rebuild_char_offsets(&kept_positions);
     }
     suffix
@@ -892,7 +912,7 @@ impl DocumentCore {
                 (false, false),
             ));
         }
-        Ok(self.store_clipboard(selected))
+        Ok(self.store_clipboard(selected, true))
     }
 
     fn copy_logical_range(
@@ -963,9 +983,9 @@ impl DocumentCore {
                 if split_by_caret(paragraph) {
                     // 양식과 글자 없이 맞붙은 개체를 각 캐럿 자리에서 자른다.
                     let mut fragment = paragraph.clone();
-                    fragment.split_at(to);
+                    fragment.cut_from(to);
                     if from > 0 {
-                        fragment = fragment.split_at(from);
+                        fragment = fragment.cut_from(from);
                     }
                     selected.push(fragment);
                 } else {
@@ -991,7 +1011,7 @@ impl DocumentCore {
                     ));
                 }
             }
-            return Ok(self.store_clipboard(selected));
+            return Ok(self.store_clipboard(selected, for_table));
         }
         // 지우기와 같은 경계다. 문단 끝에 붙은 개체(글자처럼 취급하지 않는 도형·그림·표 등)는 논리
         // 오프셋에 칸이 없어 경계 규칙이 담을지 정한다.
@@ -1097,10 +1117,26 @@ impl DocumentCore {
                 strip_header_footer_definitions(para);
             }
         }
-        Ok(self.store_clipboard(clip_paragraphs))
+        Ok(self.store_clipboard(clip_paragraphs, for_table))
     }
 
-    pub(super) fn store_clipboard(&mut self, mut clip_paragraphs: Vec<Paragraph>) -> String {
+    /// 붙일 조각. 복사한 글의 변경 기록이 문서에 아직 있으면 지운 글과 기록을 빼고 보이는 글만 붙인다. 함께 붙이면
+    /// 기록 하나가 두 곳을 덮어, 거절할 때 지운 글이 붙인 자리에도 살아난다. 원본을 잘라 내 기록이 이 조각에만
+    /// 남았으면 그대로 옮긴다.
+    pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
+        let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
+        let mut paragraphs = clip.paragraphs.clone();
+        if !clip.moves_history {
+            super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs);
+        }
+        Some(paragraphs)
+    }
+
+    pub(super) fn store_clipboard(
+        &mut self,
+        mut clip_paragraphs: Vec<Paragraph>,
+        moves_history: bool,
+    ) -> String {
         // 구조적 컨트롤(SectionDef, ColumnDef 등) 제거 — 텍스트 복사에 불필요. 한컴 12.30처럼 둘째 문단부터의
         // 다단 설정 나누기(구역 정의 없는 단 정의)는 글과 함께 옮긴다. 첫 문단의 정의는 붙일 자리의 것을 쓴다.
         for (index, para) in clip_paragraphs.iter_mut().enumerate() {
@@ -1124,6 +1160,7 @@ impl DocumentCore {
             plain_text: plain_text.clone(),
             copied_table_text_reflowed: false,
             from_other_document: false,
+            moves_history,
         });
 
         super::super::helpers::json_ok_with(&format!("\"text\":\"{}\"", escaped))
@@ -1213,6 +1250,7 @@ impl DocumentCore {
             plain_text: plain_text.clone(),
             copied_table_text_reflowed: false,
             from_other_document: false,
+            moves_history: false,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -1273,6 +1311,7 @@ impl DocumentCore {
             plain_text,
             copied_table_text_reflowed: false,
             from_other_document: false,
+            moves_history: false,
         });
 
         Ok(super::super::helpers::json_ok_with(&format!(
@@ -1353,7 +1392,7 @@ impl DocumentCore {
                 ),
             ));
         }
-        Ok(self.store_clipboard(clip_paragraphs))
+        Ok(self.store_clipboard(clip_paragraphs, false))
     }
 
     /// 컨트롤 객체(표, 이미지, 도형)를 내부 클립보드에 복사한다.
@@ -1404,6 +1443,7 @@ impl DocumentCore {
             plain_text: text.clone(),
             copied_table_text_reflowed: false,
             from_other_document: false,
+            moves_history: false,
         });
         self.paste_cascade_count = 0;
         Ok(serde_json::json!({"ok":true,"text":text}).to_string())
@@ -1568,6 +1608,7 @@ impl DocumentCore {
             plain_text,
             copied_table_text_reflowed,
             from_other_document: false,
+            moves_history: false,
         });
         // [Task #1161] 새 컨트롤 복사 → cascade 리셋(다음 첫 붙여넣기부터 누적 시작).
         self.paste_cascade_count = 0;
@@ -1672,9 +1713,8 @@ impl DocumentCore {
         char_offset: usize,
         logical: Option<usize>,
     ) -> Result<String, HwpError> {
-        let mut clip_paras = match &self.clipboard {
-            Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
-            _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
+        let Some(mut clip_paras) = self.clipboard_fragment() else {
+            return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         // 인덱스 검증
         if section_idx >= self.document.sections.len() {
@@ -1690,6 +1730,9 @@ impl DocumentCore {
             )));
         }
 
+        if !self.paste_keeps_header_footer {
+            drop_repeated_header_footers(&self.document.sections[section_idx], &mut clip_paras);
+        }
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
         // Reidentify prunes memo fragments; report what actually remains.
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
@@ -2003,9 +2046,8 @@ impl DocumentCore {
         cell_para_idx: usize,
         char_offset: usize,
     ) -> Result<String, HwpError> {
-        let mut clip_paras = match &self.clipboard {
-            Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
-            _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
+        let Some(mut clip_paras) = self.clipboard_fragment() else {
+            return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         self.prepare_nested_paste(&mut clip_paras)?;
         let contains_field = clipboard_paragraphs_contain_field(&clip_paras);
@@ -2152,9 +2194,8 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         caret: CellCaret,
     ) -> Result<String, HwpError> {
-        let mut clip_paras = match &self.clipboard {
-            Some(c) if !c.paragraphs.is_empty() => c.paragraphs.clone(),
-            _ => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
+        let Some(mut clip_paras) = self.clipboard_fragment() else {
+            return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string());
         };
         if path.is_empty() {
             return Err(HwpError::RenderError("경로가 비어있습니다".to_string()));
@@ -2317,9 +2358,9 @@ impl DocumentCore {
             .as_ref()
             .is_some_and(|clipboard| clipboard.copied_table_text_reflowed);
         // 클립보드에서 컨트롤 문단 확인
-        let mut clip_para = match &self.clipboard {
-            Some(c) => match c.paragraphs.first() {
-                Some(p) if !p.controls.is_empty() => p.clone(),
+        let mut clip_para = match self.clipboard_fragment() {
+            Some(paragraphs) => match paragraphs.into_iter().next() {
+                Some(p) if !p.controls.is_empty() => p,
                 _ => return Ok("{\"ok\":false,\"error\":\"no control in clipboard\"}".to_string()),
             },
             None => return Ok("{\"ok\":false,\"error\":\"clipboard empty\"}".to_string()),
@@ -2538,14 +2579,9 @@ impl DocumentCore {
     ) -> Result<String, HwpError> {
         use crate::document_core::inline_control::{caret_slot, insert_slot, remove_slot};
         let mut clips = self
-            .clipboard
-            .as_ref()
-            .filter(|c| {
-                c.paragraphs.len() >= 2 && c.paragraphs.iter().all(Self::is_floating_fragment)
-            })
-            .ok_or_else(|| HwpError::RenderError("함께 복사한 개체가 없습니다".into()))?
-            .paragraphs
-            .clone();
+            .clipboard_fragment()
+            .filter(|clips| clips.len() >= 2 && clips.iter().all(Self::is_floating_fragment))
+            .ok_or_else(|| HwpError::RenderError("함께 복사한 개체가 없습니다".into()))?;
         let mut dest = self
             .document
             .sections
@@ -2591,12 +2627,15 @@ impl DocumentCore {
         para_idx: usize,
         logical: usize,
     ) -> Result<String, HwpError> {
-        let mut clip_para = match self.clipboard.as_ref().and_then(|c| c.paragraphs.first()) {
+        let mut clip_para = match self
+            .clipboard_fragment()
+            .and_then(|clips| clips.into_iter().next())
+        {
             Some(p)
                 if p.controls.len() == 1
                     && matches!(p.controls[0], Control::Picture(_) | Control::Shape(_)) =>
             {
-                p.clone()
+                p
             }
             _ => return Ok("{\"ok\":false,\"error\":\"no picture or shape in clipboard\"}".into()),
         };
@@ -3986,6 +4025,7 @@ mod nested_cell_paste_reflow_tests {
             plain_text: text,
             copied_table_text_reflowed: false,
             from_other_document: false,
+            moves_history: false,
         });
 
         core.paste_internal_in_cell_by_path_native(0, 0, &path, 0)

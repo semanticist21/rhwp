@@ -6,6 +6,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use rhwp::document_core::hyperlink::HyperlinkTarget;
+use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::{Control, FieldType};
 use rhwp::wasm_api::HwpDocument;
@@ -285,6 +286,119 @@ fn text_typed_before_a_link_that_opens_a_paragraph_keeps_the_original_shape() {
             ("HWPX", doc.export_hwpx_native().unwrap()),
         ] {
             check(&DocumentCore::from_bytes(&bytes).unwrap(), case);
+        }
+    }
+}
+
+/// 각주에만 단 메모는 그 각주와 함께 사라진다. 그 사이의 책갈피도 함께 지울 때 번호가 밀려 다른 개체를 지우거나
+/// 멈추지 않는다.
+#[test]
+fn a_memo_that_goes_with_its_note_does_not_shift_the_rest_of_the_selection() {
+    let memo = r#"{"author":"저자","text":"메모","logical":true}"#;
+    for in_cell in [false, true] {
+        let mut doc = blank("앞");
+        doc.split_paragraph_native(0, 0, 1, None).unwrap();
+        doc.split_paragraph_native(0, 1, 0, None).unwrap();
+        doc.insert_text_native(0, 2, 0, "뒤").unwrap();
+        let mut para = 1;
+        let mut path = Vec::new();
+        if in_cell {
+            let table = doc.create_table_native(0, 1, 0, 1, 2).unwrap();
+            let table: serde_json::Value = serde_json::from_str(&table).unwrap();
+            para = table["paraIdx"].as_u64().unwrap() as usize;
+            path.push((table["controlIdx"].as_u64().unwrap() as usize, 0, 0));
+        }
+        // 가 [수식] <[책갈피][각주]> 나다라
+        if let [(control, ..)] = path[..] {
+            let json = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+            doc.insert_text_in_cell_by_path(0, para, &path, 0, "가나다라")
+                .unwrap();
+            doc.insert_equation_by_path_native(0, para, &path, 1, "x", 1000, 0)
+                .unwrap();
+            doc.insert_footnote_by_path_native(0, para, &path, 1)
+                .unwrap();
+            doc.insert_memo_by_path_json_native(0, para, &json, 2, 3, memo)
+                .unwrap();
+        } else {
+            doc.insert_text_native(0, para, 0, "가나다라").unwrap();
+            doc.insert_equation_native(0, para, 1, "x", 1000, 0)
+                .unwrap();
+            doc.insert_footnote_native(0, para, 1).unwrap();
+            doc.insert_memo_json_native(0, para, 2, 3, memo).unwrap();
+        }
+        let place = BookmarkPlace {
+            section: 0,
+            para,
+            cell_path: path.clone(),
+            header_footer: None,
+        };
+        doc.add_bookmark_at_logical_native(&place, 2, "점").unwrap();
+        let here = |doc: &HwpDocument| {
+            let host = &doc.document().sections[0].paragraphs[para];
+            let own = match path[..] {
+                [(control, ..)] => match &host.controls[control] {
+                    Control::Table(table) => &table.cells[0].paragraphs[0],
+                    _ => panic!("표가 아닙니다"),
+                },
+                _ => host,
+            };
+            let kinds: Vec<_> = (own.controls.iter())
+                .map(|control| match control {
+                    Control::Equation(_) => "수식",
+                    Control::Field(_) => "메모",
+                    Control::Bookmark(_) => "책갈피",
+                    Control::Footnote(_) => "각주",
+                    _ => "다른 개체",
+                })
+                .collect();
+            (own.text.clone(), kinds)
+        };
+        let start = (
+            "가나다라".to_string(),
+            vec!["수식", "메모", "책갈피", "각주"],
+        );
+        assert_eq!(here(&doc), start, "칸 {in_cell}");
+        let saved = doc.save_snapshot_native();
+        for keep_floats in [false, true] {
+            doc.restore_snapshot_native(saved).unwrap();
+            match (in_cell, keep_floats) {
+                (false, false) => doc.delete_range_logical_native(0, para, 2, para, 4),
+                (false, true) => {
+                    doc.delete_range_logical_keeping_floats_native(0, para, 2, para, 4)
+                }
+                (true, false) => {
+                    doc.delete_range_in_cell_logical_by_path(0, para, &path, 0, 2, 0, 4)
+                }
+                (true, true) => doc.delete_range_in_cell_logical_keeping_floats_by_path(
+                    0, para, &path, 0, 2, 0, 4,
+                ),
+            }
+            .unwrap();
+            assert_eq!(
+                here(&doc),
+                ("가다라".to_string(), vec!["수식"]),
+                "칸 {in_cell} 떠 있는 개체 남김 {keep_floats}"
+            );
+        }
+        // 조판 부호 지우기도 책갈피와 각주를 뒤에서부터 지운다.
+        doc.restore_snapshot_native(saved).unwrap();
+        let kinds = ["책갈피", "각주", "메모"].map(String::from);
+        for count in [2, 3] {
+            doc.restore_snapshot_native(saved).unwrap();
+            doc.erase_control_codes_native(&kinds[..count], None)
+                .unwrap();
+            assert_eq!(
+                here(&doc),
+                ("가나다라".to_string(), vec!["수식"]),
+                "칸 {in_cell} 조판 부호 {count}"
+            );
+        }
+        if !in_cell {
+            // 통째로 고른 가운데 문단에서는 떠 있는 개체만 남는다.
+            doc.restore_snapshot_native(saved).unwrap();
+            doc.delete_range_logical_keeping_floats_native(0, 0, 1, 2, 0)
+                .unwrap();
+            assert_eq!(doc.document().sections[0].paragraphs[0].text, "앞뒤");
         }
     }
 }

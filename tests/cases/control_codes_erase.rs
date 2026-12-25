@@ -880,3 +880,64 @@ fn erasing_master_pages_skips_codes_inside_them() {
         .master_pages
         .is_empty());
 }
+
+/// 메모는 개체 하나에만 달려 있고, 그 사이의 떠 있는 글상자마다 수식이 있다. 바깥 수식과 함께 메모가 사라지면
+/// 글상자의 번호가 당겨지므로 안쪽 수식을 먼저 지워야 한다.
+#[test]
+fn erasing_an_object_with_its_memo_still_reaches_the_boxes_between_them() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "가나").unwrap();
+    core.insert_memo_json_native(0, 0, 0, 2, r#"{"author":"저자","text":"메모"}"#)
+        .unwrap();
+    for _ in 0..3 {
+        core.create_shape_control_native(
+            0,
+            0,
+            1,
+            9000,
+            6000,
+            0,
+            0,
+            false,
+            "InFrontOfText",
+            "textbox",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+    }
+    core.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+    // 메모를 단 글을 지워 수식에만 남긴다.
+    for _ in 0..2 {
+        core.delete_text_native(0, 0, 0, 1).unwrap();
+    }
+    let kinds = |core: &DocumentCore| -> String {
+        (core.document().sections[0].paragraphs[0].controls.iter())
+            .filter_map(|control| match control {
+                Control::Field(_) => Some('메'),
+                Control::Shape(_) => Some('상'),
+                Control::Equation(_) => Some('수'),
+                _ => None,
+            })
+            .collect()
+    };
+    let count = core.document().sections[0].paragraphs[0].controls.len();
+    for control in 0..count {
+        if matches!(
+            core.document().sections[0].paragraphs[0].controls[control],
+            Control::Shape(_)
+        ) {
+            core.insert_equation_by_path_native(0, 0, &[(control, 0, 0)], 0, "y", 1000, 0)
+                .unwrap();
+        }
+    }
+    assert_eq!(kinds(&core), "메상상상수");
+    let erased = core
+        .erase_control_codes_native(&["수식".to_string()], None)
+        .unwrap();
+    assert_eq!(erased, 4);
+    assert_eq!(kinds(&core), "상상상");
+    assert!(core.control_codes_native(&["수식".to_string()]).is_empty());
+}
