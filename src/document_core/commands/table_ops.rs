@@ -1166,15 +1166,23 @@ impl DocumentCore {
             .ok_or_else(|| HwpError::RenderError("행/열 바꿈 복사 데이터가 없습니다".to_string()))?
             .data
             .clone();
-        let counts: Vec<usize> = data.cells.iter().flatten().map(Vec::len).collect();
-        let mut copied: Vec<_> = (data.cells.iter_mut().flatten())
-            .flat_map(std::mem::take)
-            .collect();
-        super::tracked_review::drop_copied_history(&mut self.document, &mut copied);
-        super::clone_identity::reidentify_clipboard(&self.document, &mut copied)?;
-        let mut copied = copied.into_iter();
-        for (cell, count) in data.cells.iter_mut().flatten().zip(counts) {
-            cell.extend(copied.by_ref().take(count));
+        // 셀마다 번호가 겹쳐 있어도 가리도록 셀 붙이기처럼 표의 칸에 담아 매긴다.
+        let mut carrier = [crate::model::paragraph::Paragraph::default()];
+        carrier[0].controls = vec![Control::Table(Box::new(crate::model::table::Table {
+            cells: (data.cells.iter_mut().flatten())
+                .map(|paragraphs| crate::model::table::Cell {
+                    paragraphs: std::mem::take(paragraphs),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }))];
+        super::tracked_review::drop_copied_history(&mut self.document, &mut carrier, false);
+        super::clone_identity::reidentify_clipboard(&self.document, &mut carrier)?;
+        if let Some(Control::Table(table)) = carrier[0].controls.first_mut() {
+            for (cell, copied) in (data.cells.iter_mut().flatten()).zip(&mut table.cells) {
+                *cell = std::mem::take(&mut copied.paragraphs);
+            }
         }
         Ok(data)
     }

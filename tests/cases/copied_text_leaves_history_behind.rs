@@ -7,6 +7,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::track_change;
+use rhwp::wasm_api::HwpDocument;
 
 const DATE: &str = "2026-12-24T00:00:00Z";
 const LINES: [&str; 3] = ["가나다라마바", "둘째문단", "끝줄"];
@@ -224,28 +225,6 @@ fn a_recorded_move_can_be_rejected_as_a_whole() {
     }
 }
 
-/// 누름틀 안에서 밖까지 덮어 쓴 글을 복사해도 원래 글이 모두 돌아온다.
-#[test]
-fn copying_text_typed_over_a_field_edge_keeps_the_original() {
-    let (mut core, para, path) = document(false);
-    core.insert_click_here_field_at(0, 0, 5, "안내", "", "틀", true)
-        .unwrap();
-    core.set_field_value_by_name("틀", "값글").unwrap();
-    assert_eq!(lines(&core, para, &path)[0], "가나다라마값글바");
-    record(&mut core, &at(para, &path, 0), 6, 8, "셋넷");
-    assert_eq!(lines(&core, para, &path)[0], "가나다라마값셋넷");
-    core.copy_selection_logical_native(0, 0, 4, 0, 8).unwrap();
-    core.paste_internal_native(0, 2, 1).unwrap();
-    check(
-        &mut core,
-        para,
-        &path,
-        &["가나다라마값셋넷", "둘째문단", "끝마값셋넷줄"],
-        &["가나다라마값글바", "둘째문단", "끝마값셋넷줄"],
-        "누름틀 끝을 덮어 쓴 글",
-    );
-}
-
 /// `from`부터 `to`까지(문단, 글자 자리) 기록하지 않고 오려 낸다.
 fn cut(
     core: &mut DocumentCore,
@@ -298,6 +277,73 @@ fn a_whole_paragraph_cut_between_others_takes_its_only_history_along() {
     }
 }
 
+/// 누름틀 글의 끝을 덮어 쓴 기록도 누름틀 문단을 통째로 오리면 조각에만 남으므로, 거절하면 누름틀의 원래 글이 돌아온다.
+#[test]
+fn a_cut_field_takes_the_change_at_its_edge_along() {
+    let (mut core, para, path) = document(false);
+    core.insert_click_here_field_at(0, 1, 2, "안내", "", "틀", true)
+        .unwrap();
+    core.set_field_value_by_name("틀", "값글").unwrap();
+    record(&mut core, &at(para, &path, 0), 2, 4, "");
+    record(&mut core, &at(para, &path, 1), 3, 4, "셋넷");
+    assert_eq!(lines(&core, para, &path)[1], "둘째값셋넷문단");
+    cut(&mut core, para, &path, (0, 1), (2, 1));
+    assert_eq!(lines(&core, para, &path), ["가줄"]);
+    paste(&mut core, para, &path, (0, 2));
+    check(
+        &mut core,
+        para,
+        &path,
+        &["가줄나마바", "둘째값셋넷문단", "끝"],
+        &["가다라줄나마바", "둘째값글문단", "끝"],
+        "누름틀 문단 옮기기",
+    );
+    assert_eq!(decide_all(&mut core, false), 0);
+    let fields = core.collect_all_fields();
+    let values: Vec<&str> = fields.iter().map(|field| field.value.as_str()).collect();
+    assert_eq!(values, ["값글"]);
+}
+
+/// 오린 뒤 앞선 기록을 결정하면 문서의 뒤 기록 번호가 당겨진다. 조각의 기록도 함께 따라가 제 기록과 지운 글을 지키고,
+/// 결정을 되돌리면 원래 번호로 돌아온다.
+#[test]
+fn records_in_the_cut_text_follow_a_decision_and_its_undo() {
+    for cell in [false, true] {
+        for accept in [false, true] {
+            for undone in [false, true] {
+                let (mut core, para, path) = document(cell);
+                record(&mut core, &at(para, &path, 0), 2, 4, "");
+                record(&mut core, &at(para, &path, 1), 0, 2, "");
+                cut(&mut core, para, &path, (0, 1), (2, 1));
+                let snapshot = core.save_snapshot_native();
+                core.decide_text_change(1, accept).unwrap();
+                if undone {
+                    core.restore_snapshot_native(snapshot).unwrap();
+                }
+                let end = lines(&core, para, &path)[0].chars().count();
+                paste(&mut core, para, &path, (0, end));
+                // 되돌리지 않은 결정은 뒤에 어떻게 결정해도 그대로다.
+                let first = |later: bool| {
+                    let taken = if undone { later } else { accept };
+                    if taken {
+                        "가줄나마바"
+                    } else {
+                        "가다라줄나마바"
+                    }
+                };
+                check(
+                    &mut core,
+                    para,
+                    &path,
+                    &[first(true), "문단", "끝"],
+                    &[first(false), "둘째문단", "끝"],
+                    &format!("칸 {cell}, 수락 {accept}, 되돌림 {undone}"),
+                );
+            }
+        }
+    }
+}
+
 /// 여러 문단에 걸친 삽입 기록은 조각에서 통째로 빠지고, 같은 문단에서 조각에만 남은 삭제 기록은 옮겨진다.
 #[test]
 fn a_record_shared_with_the_source_leaves_the_others_in_its_paragraph() {
@@ -326,6 +372,44 @@ fn a_record_shared_with_the_source_leaves_the_others_in_its_paragraph() {
             &["가나다째문단", "끝줄", "롬라마바", "둘"],
             &format!("칸 {cell}"),
         );
+    }
+}
+
+/// 앱의 표 선 긋기처럼 칸 글을 새 칸에 먼저 붙이고 원래 범위를 지울 때, 옮긴다고 알리면 기록과 지운 글도 따라간다.
+/// 알리지 않은 복사는 보이는 글만 붙인다.
+#[test]
+fn text_moved_to_another_cell_takes_its_history_along() {
+    for moves in [None, Some(true)] {
+        let (mut core, para, path) = document(true);
+        let control = path[0].0;
+        core.insert_table_row_native(0, para, control, 0, true)
+            .unwrap();
+        record(&mut core, &at(para, &path, 1), 1, 3, "");
+        let mut doc = HwpDocument::from(core);
+        let json = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+        doc.copy_selection_in_cell_by_path_logical(0, para as u32, &json, 0, 2, 2, 2, moves)
+            .unwrap();
+        doc.paste_internal_in_cell_by_path_native(0, para, &[(control, 1, 0)], 0)
+            .unwrap();
+        let moved = vec![(control, 1, 0)];
+        if moves.is_none() {
+            assert_eq!(decide_all(&mut doc, false), 0);
+            assert_eq!(lines(&doc, para, &path), LINES);
+            assert_eq!(lines(&doc, para, &moved), ["다라마바", "둘단", "끝줄"]);
+            continue;
+        }
+        doc.delete_range_in_cell_logical_by_path(0, para, &path, 0, 2, 2, 2)
+            .unwrap();
+        check(
+            &mut doc,
+            para,
+            &moved,
+            &["다라마바", "둘단", "끝줄"],
+            &["다라마바", "둘째문단", "끝줄"],
+            "다른 칸으로 옮기기",
+        );
+        assert_eq!(decide_all(&mut doc, false), 0);
+        assert_eq!(lines(&doc, para, &path), ["가나"]);
     }
 }
 

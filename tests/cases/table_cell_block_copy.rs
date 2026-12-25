@@ -342,3 +342,174 @@ fn cell_block_copy_text_lists_cell_paragraphs_like_hancom() {
         "\r\nA1a\r\nA1b\r\nx\ty\r\n\r\nA2\r\nB2\r\nC2\r\n"
     );
 }
+
+/// 옛 버전에서 셀을 붙인 문서는 두 칸의 블록 책갈피가 같은 필드 번호를 쓴다. 그런 칸을 함께 붙여도 블록의 시작과
+/// 끝은 붙인 칸 안에서 이어진다.
+#[test]
+fn cells_that_share_a_field_id_can_be_copied_together() {
+    use rhwp::document_core::queries::BookmarkPlace;
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.split_paragraph_native(0, 0, 0, None).unwrap();
+    core.create_table_native(0, 1, 0, 2, 2).unwrap();
+    core.insert_text_in_cell_native(0, 1, 0, 0, 0, 0, "가나다")
+        .unwrap();
+    core.split_paragraph_in_cell_by_path(0, 1, &[(0, 0, 0)], 3, None)
+        .unwrap();
+    core.insert_text_in_cell_native(0, 1, 0, 0, 1, 0, "라마바")
+        .unwrap();
+    let place = BookmarkPlace {
+        section: 0,
+        para: 1,
+        cell_path: vec![(0, 0, 0)],
+        header_footer: None,
+    };
+    core.add_block_bookmark_native(&place, 1, 1, 2, "블록")
+        .unwrap();
+    let mut document = core.document().clone();
+    document.sections[0].raw_stream = None;
+    let Control::Table(cells) = &mut document.sections[0].paragraphs[1].controls[0] else {
+        panic!("표가 없습니다")
+    };
+    cells.cells[1].paragraphs = cells.cells[0].paragraphs.clone();
+    core.set_document(document);
+
+    // 칸의 블록 (시작 번호, 끝이 가리키는 번호)
+    let block = |core: &DocumentCore, cell: usize| {
+        let paragraphs = &table(core, 1).cells[cell].paragraphs;
+        let begin = (paragraphs[0].controls.iter()).find_map(|control| match control {
+            Control::Field(field) => Some(field.field_id),
+            _ => None,
+        });
+        let end = paragraphs[1].orphan_field_ends.first();
+        (begin.unwrap(), end.unwrap().begin_id_ref)
+    };
+    assert_eq!(block(&core, 0), block(&core, 1), "두 칸의 번호가 겹친다");
+    let reopened = [
+        ("HWP", core.export_hwp_native().unwrap()),
+        ("HWPX", core.export_hwpx_native().unwrap()),
+    ]
+    .map(|(name, bytes)| (name, DocumentCore::from_bytes(&bytes).unwrap()));
+    for (name, core) in [("화면", core)].into_iter().chain(reopened) {
+        for (swapped, pasted) in [(false, [2, 3]), (true, [1, 3])] {
+            let case = format!("{name}, 바꿔 붙이기 {swapped}");
+            let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap())
+                .ok()
+                .filter(|_| name != "화면")
+                .unwrap_or_else(|| {
+                    let mut copy = DocumentCore::new_empty();
+                    copy.set_document(core.document().clone());
+                    copy
+                });
+            if swapped {
+                core.copy_table_cells_transposed_native(0, 1, 0, 0, 0, 0, 1)
+                    .unwrap();
+                core.paste_table_cells_transposed_native(0, 1, 0, 0, 1)
+                    .unwrap();
+            } else {
+                core.copy_table_cells_native(0, 1, 0, 0, 0, 0, 1).unwrap();
+                core.paste_table_cells_native(0, 1, 0, 1, 0, "overwrite")
+                    .unwrap();
+            }
+            let check = |core: &DocumentCore, case: &str| {
+                let blocks = pasted.map(|cell| block(core, cell));
+                for (begin, end) in blocks {
+                    assert_eq!(begin, end, "{case}");
+                }
+                assert_ne!(blocks[0], blocks[1], "{case}");
+            };
+            check(&core, &case);
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                check(&DocumentCore::from_bytes(&bytes).unwrap(), &case);
+            }
+        }
+    }
+}
+
+/// 함께 복사한 칸 사이의 참조는 복사한 칸을 가리킨다.
+#[test]
+fn references_between_copied_cells_point_at_the_copy() {
+    use rhwp::document_core::hyperlink::{HyperlinkTarget, LinkObjectAddress};
+    use rhwp::model::hyperlink::{HwpLink, LINK_TARGET_TABLE};
+    for swapped in [false, true] {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+        core.create_table_native(0, 1, 0, 2, 2).unwrap();
+        core.insert_text_in_cell_native(0, 1, 0, 0, 0, 0, "링크")
+            .unwrap();
+        core.create_table_in_cell_by_path_native(0, 1, &[(0, 1, 0)], 0, 1, 1, None, None, false)
+            .unwrap();
+        let target = |core: &DocumentCore, cell: usize| {
+            (table(core, 1).cells[cell].paragraphs.iter())
+                .flat_map(|p| &p.controls)
+                .find_map(|control| match control {
+                    Control::Table(table) => Some(table.common.instance_id),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        // 링크가 가리키는 개체 번호
+        let link = |core: &DocumentCore, cell: usize| {
+            let command = (table(core, 1).cells[cell].paragraphs[0].controls.iter())
+                .find_map(|control| match control {
+                    Control::Field(field) => Some(field.command.as_str()),
+                    _ => None,
+                })
+                .unwrap();
+            let id: String = (command.chars())
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            id.parse::<u32>().unwrap()
+        };
+        let place = HyperlinkTarget {
+            section: 0,
+            para: 1,
+            cell_path: vec![(0, 0, 0)],
+        };
+        let (para, control) = (table(&core, 1).cells[1].paragraphs.iter().enumerate())
+            .find_map(|(para, p)| {
+                let is_table = |c: &Control| matches!(c, Control::Table(_));
+                Some((para, p.controls.iter().position(is_table)?))
+            })
+            .unwrap();
+        let object = LinkObjectAddress {
+            section: 0,
+            para: 1,
+            cell_path: vec![(0, 1, para)],
+            control: Some(control),
+        };
+        let destination = HwpLink {
+            path: String::new(),
+            anchor: String::new(),
+            target_type: LINK_TARGET_TABLE,
+            open: 0,
+        };
+        core.insert_hwp_hyperlink_native(&place, 0, 2, &destination, Some(&object))
+            .unwrap();
+        let source = target(&core, 1);
+        assert_eq!(link(&core, 0), source);
+        let (first, second) = if swapped {
+            core.copy_table_cells_transposed_native(0, 1, 0, 0, 0, 0, 1)
+                .unwrap();
+            core.paste_table_cells_transposed_native(0, 1, 0, 0, 1)
+                .unwrap();
+            (1, 3)
+        } else {
+            core.copy_table_cells_native(0, 1, 0, 0, 0, 0, 1).unwrap();
+            core.paste_table_cells_native(0, 1, 0, 1, 0, "overwrite")
+                .unwrap();
+            (2, 3)
+        };
+        assert_ne!(target(&core, second), source);
+        assert_eq!(
+            link(&core, first),
+            target(&core, second),
+            "바꿔 붙이기 {swapped}"
+        );
+    }
+}

@@ -161,7 +161,7 @@ pub(crate) struct ClipboardData {
     pub(crate) copied_table_text_reflowed: bool,
     /// 다른 문서에서 들여온 조각인가.
     pub(crate) from_other_document: bool,
-    /// 표 칸으로 옮길 조각인가. 원래 글은 곧 지우므로 변경 기록도 함께 옮긴다.
+    /// 표로 바꾸거나 다른 칸으로 옮길 조각인가. 원래 글은 곧 지우므로 변경 기록도 함께 옮긴다.
     pub(crate) moves_history: bool,
 }
 
@@ -278,6 +278,7 @@ struct DocumentSnapshot {
     document: Document,
     text_reflowed_tables: table_reflow_owners::TableReflowSnapshot,
     loaded_unreferenced_bin_data: BinDataRetention,
+    removed_changes: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,6 +416,9 @@ pub struct DocumentCore {
     /// 문서를 표 칸·글상자에 끼워 넣는 중이다. 한컴 12.30처럼 끼운 문단의 머리말·꼬리말을 함께 넣는다.
     /// 보통 붙이기는 본문의 머리말·꼬리말을 칸에 들이지 않으므로 끼워 넣는 쪽이 켜고 끈다.
     pub(crate) paste_keeps_header_footer: bool,
+    /// 문서에서 없앤 변경 기록의 번호를 없앤 차례로 적는다. 번호는 저마다 없앨 때의 순번이다. 담아 둔 조각의 기록
+    /// 번호를 문서에 맞추는 데 쓴다.
+    pub(crate) removed_changes: Vec<u32>,
     /// 구역별 문단 dirty 비트맵.
     /// None = 전체 dirty (초기 로드 또는 전체 재구성 시).
     /// Some(vec) = vec[para_idx] = true이면 해당 문단만 재측정.
@@ -1097,6 +1101,7 @@ impl DocumentCore {
             held_table_heights: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
+            removed_changes: Vec::new(),
             dirty_paragraphs: Vec::new(),
             para_column_map: Vec::new(),
             deferred_pagination_revision: 0,

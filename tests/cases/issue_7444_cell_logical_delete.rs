@@ -108,7 +108,7 @@ fn insertion_and_copy_after_picture_keep_the_other_logical_slots() {
         .unwrap();
     assert_cell(&doc, "3X0", Some(1));
     let copied = doc
-        .copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 2, 0, 4)
+        .copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 2, 0, 4, None)
         .unwrap();
     let copied: serde_json::Value = serde_json::from_str(&copied).unwrap();
     assert_eq!(copied["text"], "X0");
@@ -198,11 +198,11 @@ fn cell_inline_picture_selection_owns_picture_box_and_clipboard() {
     let rects = rects.as_array().unwrap();
     assert_eq!(rects.len(), 1, "{rects:?}");
     assert_rect_matches(&rects[0], bbox);
-    doc.copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 2, 0, 3)
+    doc.copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 2, 0, 3, None)
         .unwrap();
     let html = doc.get_clipboard_html();
     assert!(html.contains(">0</span>") && !html.contains("<img"));
-    doc.copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 1, 0, 2)
+    doc.copy_selection_in_cell_by_path_logical(0, 1, PATH, 0, 1, 0, 2, None)
         .unwrap();
     assert!(doc.get_clipboard_html().contains("<img"));
 }

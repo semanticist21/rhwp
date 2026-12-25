@@ -4578,10 +4578,12 @@ impl Paragraph {
     fn control_owns_char(&self, ci: usize, at: usize, chars: &[char], offsets: &[u32]) -> bool {
         let marker = match chars.get(at) {
             Some('\u{FFFC}') => true,
-            Some(' ') => matches!(
-                self.controls.get(ci),
-                Some(Control::AutoNumber(_) | Control::NewNumber(_))
-            ),
+            Some(' ') => match self.controls.get(ci) {
+                Some(Control::AutoNumber(_)) => true,
+                // 파서는 새 번호에 자리표시자를 만들지 않는다. 폭을 읽을 수 없는 끝 빈칸은 글로 본다.
+                Some(Control::NewNumber(_)) => at + 1 < chars.len(),
+                _ => false,
+            },
             _ => false,
         };
         marker

@@ -211,27 +211,71 @@ fn strip_header_footer_definitions(para: &mut Paragraph) {
     }
 }
 
-/// 붙일 조각에서 붙일 구역에 이미 있는 것과 적용 쪽까지 똑같은 머리말·꼬리말을 뺀다. 구역 첫 문단의 글을 오려도
-/// 머리말은 그 구역에 남으므로, 조각에 든 사본까지 붙이면 두 벌이 된다. 다른 구역에는 그대로 넣는다.
+/// 붙일 조각에서 붙여도 보이는 것이 달라지지 않는 머리말·꼬리말을 뺀다. 구역 첫 문단의 글을 오려도 머리말은 그
+/// 구역에 남으므로, 조각에 든 사본까지 붙이면 두 벌이 된다. 머리말은 놓인 자리부터 적용되므로 구역에 같은 것이
+/// 있어도 붙일 자리에 다른 머리말이 적용 중이면 넣어야 붙인 쪽에 제 머리말이 보인다.
 /// ponytail: 오린 뒤 원래 머리말을 고치고 붙이면 다른 머리말로 본다.
 fn drop_repeated_header_footers(
     section: &crate::model::document::Section,
+    host: usize,
     copied: &mut [Paragraph],
 ) {
-    let content = |control: &Control| {
-        matches!(control, Control::Header(_) | Control::Footer(_))
-            .then(|| serde_json::to_string(control).ok())
-            .flatten()
+    use crate::model::header_footer::HeaderFooterApply::{Both, Even, Odd};
+    /// 홀수 쪽 머리말, 짝수 쪽 머리말, 홀수 쪽 꼬리말, 짝수 쪽 꼬리말
+    type Shown = [Option<String>; 4];
+    let place = |control: &Control| match control {
+        Control::Header(header) => Some((0, header.apply_to)),
+        Control::Footer(footer) => Some((2, footer.apply_to)),
+        _ => None,
     };
+    // 붙인 머리말의 개체와 문단은 번호를 새로 받으므로 같은 차례로 다시 매겨 견준다.
+    let numbered = |control: &Control| {
+        let mut copy = [Paragraph::default()];
+        copy[0].controls.push(control.clone());
+        let mut allocator = crate::model::identity::Allocator {
+            used: Default::default(),
+            next: 1,
+        };
+        let _ = super::clone_identity::reidentify_with_allocator(&mut copy, &mut allocator);
+        copy[0].controls.pop()
+    };
+    // 쪽 배치처럼 한 문단 안에서는 홀수·짝수 쪽 정의가 차례와 상관없이 양쪽 정의를 이긴다.
+    let define = |shown: &mut Shown, controls: &[&Control]| {
+        for specific in [false, true] {
+            for control in controls {
+                let Some((row, apply)) = place(control).filter(|p| (p.1 != Both) == specific)
+                else {
+                    continue;
+                };
+                let content = serde_json::to_string(&numbered(control)).ok();
+                if apply != Even {
+                    shown[row].clone_from(&content);
+                }
+                if apply != Odd {
+                    shown[row + 1] = content;
+                }
+            }
+        }
+    };
+    if !(copied.iter().flat_map(|para| &para.controls)).any(|control| place(control).is_some()) {
+        return;
+    }
+    let mut before = Shown::default();
+    for para in &section.paragraphs[..host] {
+        define(&mut before, &para.controls.iter().collect::<Vec<_>>());
+    }
+    // 첫 조각은 붙일 문단에 합쳐져 그 문단의 정의와 한 문단을 이룬다.
+    let mut host = section.paragraphs[host].controls.as_slice();
     for para in copied {
+        let own: Vec<&Control> = host.iter().chain(&para.controls).collect();
+        let mut without = before.clone();
+        define(&mut without, &own[..host.len()]);
+        define(&mut before, &own);
+        host = &[];
         for ci in (0..para.controls.len()).rev() {
-            let Some(own) = content(&para.controls[ci]) else {
-                continue;
-            };
-            let repeated = (section.paragraphs.iter())
-                .flat_map(|para| &para.controls)
-                .any(|control| content(control).as_ref() == Some(&own));
-            if repeated {
+            if place(&para.controls[ci])
+                .is_some_and(|(row, _)| before[row..row + 2] == without[row..row + 2])
+            {
                 para.remove_control(ci);
             }
         }
@@ -1126,9 +1170,8 @@ impl DocumentCore {
     pub(super) fn clipboard_fragment(&mut self) -> Option<Vec<Paragraph>> {
         let clip = (self.clipboard.as_ref()).filter(|clip| !clip.paragraphs.is_empty())?;
         let mut paragraphs = clip.paragraphs.clone();
-        if !clip.moves_history {
-            super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs);
-        }
+        let moves = clip.moves_history;
+        super::tracked_review::drop_copied_history(&mut self.document, &mut paragraphs, moves);
         Some(paragraphs)
     }
 
@@ -1665,8 +1708,12 @@ impl DocumentCore {
                 "붙일 캐럿 위치를 확인해 주세요".into(),
             ));
         }
-        let (text, _) = logical_to_text_offset(para, logical_offset);
-        self.paste_internal_at_caret_native(section_idx, para_idx, text, Some(logical_offset))
+        self.paste_internal_at_caret_native(
+            section_idx,
+            para_idx,
+            logical_offset,
+            Some(logical_offset),
+        )
     }
 
     /// 내부 클립보드를 본문 논리 캐럿(`insertTextLogical` 과 같은 축)에 붙인다.
@@ -1691,21 +1738,15 @@ impl DocumentCore {
                 "붙일 캐럿 위치를 확인해 주세요".into(),
             ));
         }
-        let text_fragment = self.clipboard.as_ref().is_some_and(|clipboard| {
-            matches!(clipboard.paragraphs.as_slice(), [only] if only.controls.is_empty())
-        });
-        if text_fragment {
-            let (text, _) = logical_to_text_offset(para, logical_offset);
-            return self.paste_internal_at_caret_native(
-                section_idx,
-                para_idx,
-                text,
-                Some(logical_offset),
-            );
-        }
-        self.paste_internal_at_caret_native(section_idx, para_idx, logical_offset, None)
+        self.paste_internal_at_caret_native(
+            section_idx,
+            para_idx,
+            logical_offset,
+            Some(logical_offset),
+        )
     }
 
+    /// `logical`이 없으면 `char_offset`은 `paste_internal_native`가 받는 자리다.
     fn paste_internal_at_caret_native(
         &mut self,
         section_idx: usize,
@@ -1730,8 +1771,16 @@ impl DocumentCore {
             )));
         }
 
+        // 아래에서 머리말이 빠져 글만 남아도 받은 자리는 담긴 조각의 축 그대로다.
+        let logical = logical.or_else(|| {
+            (clip_paras.len() > 1 || !clip_paras[0].controls.is_empty()).then_some(char_offset)
+        });
         if !self.paste_keeps_header_footer {
-            drop_repeated_header_footers(&self.document.sections[section_idx], &mut clip_paras);
+            drop_repeated_header_footers(
+                &self.document.sections[section_idx],
+                para_idx,
+                &mut clip_paras,
+            );
         }
         super::clone_identity::reidentify_clipboard(&self.document, &mut clip_paras)?;
         // Reidentify prunes memo fragments; report what actually remains.
@@ -1749,6 +1798,8 @@ impl DocumentCore {
 
             // 텍스트 삽입
             let target = &self.document.sections[section_idx].paragraphs[para_idx];
+            let char_offset =
+                logical.map_or(char_offset, |at| logical_to_text_offset(target, at).0);
             let caret_base = super::text_editing::insertion_caret_base(target, char_offset);
             let inserted_at = char_offset.min(target.text.chars().count());
             super::text_editing::insert_body_text_with_field_affinity(
