@@ -3281,11 +3281,7 @@ impl DocumentCore {
 
                 // 묶음과 같은 기준·정렬에서 묶음 상자 안 (lx, ly) 에 오도록 오프셋을 정한다.
                 // 가운데/오른쪽 정렬은 자식과 묶음의 크기 차이만큼 보정해야 같은 자리다.
-                let inst_id = child.drawing().map_or(0, |drawing| drawing.inst_id);
                 let c = child.common_mut();
-                if c.instance_id == 0 {
-                    c.instance_id = inst_id;
-                }
                 let (lx, ly, w, h) = (lx as i32, ly as i32, w, h);
                 c.horizontal_offset =
                     match crate::renderer::object_alignment::page_horz_align(gc.horz_align) {

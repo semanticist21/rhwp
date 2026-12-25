@@ -446,6 +446,9 @@ pub struct ShapeComponentAttr {
     /// `Paragraph.ctrl_data_records` 가 갖는다.
     #[serde(skip)]
     pub ctrl_data: Option<Vec<u8>>,
+    /// HWPX 원본이 묶음 안 개체의 `id`를 0으로 적었고 `instid`로 채운 경우 true. 저장할 때 0을 되쓴다.
+    #[serde(skip)]
+    pub id_was_zero: bool,
 }
 
 impl ShapeComponentAttr {

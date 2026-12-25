@@ -5313,7 +5313,10 @@ where
             )?,
             block = shape_block,
             geometry = geometry,
-            id = c.instance_id,
+            id = drawing.map_or(c.instance_id, |d| super::shape::element_id(
+                c,
+                &d.shape_attr
+            )),
             zo = c.z_order,
             nt = super::shape::numbering_type_str(c.numbering_type),
             // [#2840] lock(개체 잠금) — IR 보존 값 방출 (종전 "0" 하드코딩).

@@ -5677,12 +5677,9 @@ fn parse_shape_object(
     let mut e_end2 = crate::model::Point::default();
 
     let object_ids = parse_object_element_attrs(e, &mut common, &mut shape_attr);
-    // 한컴은 묶음 안 개체의 `id`를 0으로 두기도 한다. 고유 번호는 `instid`가 따로 지니므로 0을 그대로 지킨다.
-    if shape_attr.group_level > 0
-        && (e.attributes().flatten()).any(|a| a.key.as_ref() == "id" && parse_u32(&a) == 0)
-    {
-        common.instance_id = 0;
-    }
+    // 한컴은 묶음 안 개체의 `id`를 0으로 두기도 한다.
+    shape_attr.id_was_zero = shape_attr.group_level > 0
+        && (e.attributes().flatten()).any(|a| a.key.as_ref() == "id" && parse_u32(&a) == 0);
     let connect_line_type = parse_connect_line_type_attr(e);
     // [#4388] `<hp:arc>` 전용 `type` 속성 — 다른 태그의 동명 `type` 속성과
     // 섞이지 않도록 shape_type == b"arc" 로 한정한다.

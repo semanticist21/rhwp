@@ -42,6 +42,15 @@ use super::table::write_caption;
 use super::utils::{empty_tag, end_tag, start_tag, start_tag_attrs, text};
 use super::SerializeError;
 
+/// 그리기 개체 요소의 `id`. 원본이 0으로 적은 묶음 안 개체는 0을 되쓴다.
+pub(super) fn element_id(common: &CommonObjAttr, attr: &ShapeComponentAttr) -> u32 {
+    if attr.id_was_zero && attr.group_level > 0 {
+        0
+    } else {
+        common.instance_id
+    }
+}
+
 // =====================================================================
 // <hp:textart>
 // =====================================================================
@@ -60,7 +69,7 @@ where
 {
     let c = &rect.common;
     let sa = &rect.drawing.shape_attr;
-    let id_str = xml_value(storage, c.instance_id)?;
+    let id_str = xml_value(storage, element_id(c, sa))?;
     let z_order = xml_value(storage, c.z_order)?;
     let group_level = xml_value(storage, sa.group_level)?;
     let instid = xml_value(
@@ -200,7 +209,7 @@ where
     // 속성 (부모 AbstractShapeObjectType + 자신):
     // id, zOrder, numberingType, textWrap, textFlow, lock, dropcapstyle,
     // href, groupLevel, instid, ratio
-    let id_str = xml_value(storage, c.instance_id)?;
+    let id_str = xml_value(storage, element_id(c, sa))?;
     let z_order = xml_value(storage, c.z_order)?;
     let tw = text_wrap_str(c.text_wrap);
     let tf = text_flow_str(c.text_flow);
@@ -327,7 +336,7 @@ where
         "hp:line"
     };
 
-    let id_str = xml_value(storage, c.instance_id)?;
+    let id_str = xml_value(storage, element_id(c, sa))?;
     let z_order = xml_value(storage, c.z_order)?;
     let group_level = xml_value(storage, sa.group_level)?;
     let instid = xml_value(
