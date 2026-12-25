@@ -1890,7 +1890,8 @@ where
     } else {
         super::utils::xml_value(
             storage,
-            format_args!("#{:02X}{:02X}{:02X}{:02X}", a, r, g, b),
+            // 한컴처럼 상위 바이트 앞의 0은 적지 않는다.
+            format_args!("#{:X}{:02X}{:02X}{:02X}", a, r, g, b),
         )
     }
 }

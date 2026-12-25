@@ -201,8 +201,8 @@ pub fn parse_color_str(s: &str) -> u32 {
             let b = v & 0xFF;
             return b << 16 | g << 8 | r;
         }
-    } else if hex.len() == 8 {
-        // AARRGGBB → 0xAABBGGRR (alpha 보존)
+    } else if hex.len() == 7 || hex.len() == 8 {
+        // AARRGGBB → 0xAABBGGRR (alpha 보존). 한컴은 상위 바이트 앞의 0을 빼고 일곱 자리로도 적는다(`#BB0C442`).
         if let Ok(v) = u32::from_str_radix(hex, 16) {
             let a = (v >> 24) & 0xFF;
             let r = (v >> 16) & 0xFF;
@@ -327,6 +327,7 @@ mod tests {
     fn test_parse_color_str_with_alpha() {
         // AARRGGBB → 0xAABBGGRR (alpha 보존)
         assert_eq!(parse_color_str("#80FF0000"), 0x800000FF);
+        assert_eq!(parse_color_str("#BB0C442"), 0x0B42C4B0); // 앞의 0이 빠진 일곱 자리
         assert_eq!(parse_color_str("#FF000000"), 0xFF000000); // 상위 바이트 비제로 → 채우기 없음
         assert_eq!(parse_color_str("#00FF0000"), 0x000000FF); // alpha=00 → 동일
     }

@@ -110,6 +110,10 @@ fn groups(document: &Document) -> Vec<(usize, usize, &GroupShape)> {
     out
 }
 
+fn is_text_art(shape: &ShapeObject) -> bool {
+    matches!(shape, ShapeObject::Rectangle(rect) if rect.text_art.is_some())
+}
+
 /// 다른 문단을 고친 뒤 되풀이해 저장해도 원문 개체의 내용과 자리가 같아야 한다.
 fn assert_survives_edit_and_repeated_save(name: &str, element: &str, count: usize) {
     let source = sample(name);
@@ -172,7 +176,9 @@ fn docs1277_verify_reports_lost_group_object() {
     let ShapeObject::Group(group) = shape.as_mut() else {
         unreachable!()
     };
-    group.preserved_children.pop().unwrap();
+    // 원본 엔진은 글맵시를 `preserved_children`에 원문으로 둔다. 이 포크는 글맵시를 읽어 그리므로 자식 도형에서 뺀다.
+    let at = (group.children.iter()).position(is_text_art).unwrap();
+    group.children.remove(at);
     assert!(!diff_documents(doc.document(), &lost).is_empty());
 }
 
@@ -250,12 +256,36 @@ fn docs1277_grouping_again_moves_text_art_with_siblings() {
     assert!(ellipse.iter().any(|(x, y)| x.abs() + y.abs() > 100.0));
 }
 
-/// 글맵시를 단독 개체로 옮길 수 없으므로, 묶음 풀기는 문서를 바꾸지 않고 거절한다.
+/// 묶음을 풀면 글맵시도 단독 개체로 남고, 저장하고 다시 열어도 하나도 사라지지 않는다.
+/// 원본 엔진은 글맵시를 원문으로만 보관해 풀기를 거절하지만, 이 포크는 글맵시를 읽어 그리므로 풀 수 있다.
 #[test]
-fn docs1277_ungrouping_is_refused_without_losing_text_art() {
+fn docs1277_ungrouping_keeps_every_text_art() {
+    let text_art = |xml: &str| -> Vec<(String, String)> {
+        let mut found: Vec<_> = (elements(xml, "textart").iter())
+            .map(|element| {
+                let tag = element.split_once('>').unwrap().0;
+                let text = tag.split_once(" text=\"").unwrap().1.to_string();
+                let id = attribute(tag, "instid");
+                (
+                    format!("{id} {text}"),
+                    elements(element, "textartPr").remove(0),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
     let mut doc = DocumentCore::from_bytes(&sample("docs1277/2509855.hwpx")).unwrap();
-    let before = section_xml(&doc.export_hwpx_native().unwrap());
-    let (p, c, _) = groups(doc.document())[0];
-    assert!(doc.ungroup_shape_native(0, p, c).is_err());
-    assert_eq!(section_xml(&doc.export_hwpx_native().unwrap()), before);
+    let before = text_art(&section_xml(&doc.export_hwpx_native().unwrap()));
+    assert_eq!(before.len(), 10);
+    let (count, (p, c, group)) = (groups(doc.document()).len(), groups(doc.document())[0]);
+    assert_eq!(group.children.iter().filter(|c| is_text_art(c)).count(), 2);
+    doc.ungroup_shape_native(0, p, c).unwrap();
+    assert_eq!(groups(doc.document()).len(), count - 1);
+    for _ in 0..2 {
+        let saved = doc.export_hwpx_native().unwrap();
+        assert_eq!(text_art(&section_xml(&saved)), before);
+        doc = DocumentCore::from_bytes(&saved).unwrap();
+        assert_eq!(groups(doc.document()).len(), count - 1);
+    }
 }
