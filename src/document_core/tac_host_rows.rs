@@ -28,7 +28,7 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 const ROUNDING_HU: i64 = 10;
 
 /// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px [표 높이를
-/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 직전 측정의 내용 행 높이 px).
+/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 그 앞 명령 뒤의 내용 행 높이 px).
 pub(crate) type TacHostRowCandidate = (
     usize,
     usize,
@@ -96,7 +96,7 @@ impl DocumentCore {
                             previous.row_heights.clone(),
                             previous
                                 .row_floor_released
-                                .then(|| previous.content_row_heights()),
+                                .then(|| previous.commanded_content_rows()),
                         ));
                     }
                 }

@@ -240,3 +240,106 @@ fn a_reopened_floating_table_shrinks_to_its_content_at_once() {
         }
     }
 }
+
+/// 모든 칸에 글이 있고 첫 칸만 40pt인 3×3 표를 저장하고 다시 연 문서.
+fn filled(inline: bool, hwpx: bool) -> DocumentCore {
+    let (mut core, para, control) = reopened_as(inline, hwpx);
+    for cell in [0, 1, 2, 3, 5, 6, 7, 8] {
+        core.insert_text_in_cell_native(0, para, control, cell, 0, 0, "칸글")
+            .unwrap();
+    }
+    let last = core.document().sections[0].paragraphs.len() - 1;
+    core.insert_text_native(0, last, 0, "뒤 글").unwrap();
+    let saved = if hwpx {
+        core.export_hwpx_native().unwrap()
+    } else {
+        core.export_hwp_native().unwrap()
+    };
+    DocumentCore::from_bytes(&saved).unwrap()
+}
+
+fn first_table(core: &DocumentCore) -> (usize, usize) {
+    core.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(para, paragraph)| {
+            let table = |control: &Control| matches!(control, Control::Table(_));
+            Some((para, paragraph.controls.iter().position(table)?))
+        })
+        .unwrap()
+}
+
+/// 표 높이(sz)와 행마다 그린 높이.
+fn sizes(core: &DocumentCore) -> (u32, Vec<i64>) {
+    let (para, control) = first_table(core);
+    let Control::Table(table) = &core.document().sections[0].paragraphs[para].controls[control]
+    else {
+        unreachable!()
+    };
+    let json = core
+        .get_table_cell_bboxes_by_path_native(
+            0,
+            para,
+            &format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#),
+        )
+        .unwrap();
+    let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    let rows = cells
+        .iter()
+        .step_by(usize::from(table.col_count))
+        .map(|cell| cell["h"].as_f64().unwrap().round() as i64)
+        .collect();
+    (table.common.height, rows)
+}
+
+#[test]
+fn a_command_shrinks_rows_whose_text_was_deleted_and_laid_out_before() {
+    // 글을 지우고 쪽을 나눈 뒤의 명령은 직전 측정과 견주면 줄어든 내용을 모른다. 바로 이어진 명령과 같아야 한다.
+    // 한/글 12.30 Mac은 저장된 표 높이가 행보다 커도 행을 내용 높이로 그린다. 저장한 표 높이가 행과 같아야
+    // 다시 열어도 행이 늘어나지 않는다.
+    const ROW: u32 = 1000 + 141 * 2;
+    for (inline, hwpx) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("글자처럼={inline} hwpx={hwpx}");
+        let mut long = filled(inline, hwpx);
+        let (para, control) = first_table(&long);
+        long.apply_char_format_in_cell_native(0, para, control, 4, 0, 0, 3, r#"{"fontSize":1000}"#)
+            .unwrap();
+        long.insert_text_in_cell_native(0, para, control, 4, 0, 3, &"긴글".repeat(60))
+            .unwrap();
+        let saved = if hwpx {
+            long.export_hwpx_native().unwrap()
+        } else {
+            long.export_hwp_native().unwrap()
+        };
+        let [mut laid_out, at_once] = [true, false].map(|laid_out| {
+            let mut core = DocumentCore::from_bytes(&saved).unwrap();
+            let (para, control) = first_table(&core);
+            assert!(sizes(&core).1[1] > 100, "{case}: 긴 글이 든 행");
+            core.delete_text_in_cell_native_deferred_pagination(0, para, control, 4, 0, 3, 120)
+                .unwrap();
+            if laid_out {
+                core.flush_deferred_pagination();
+            }
+            core.set_cell_properties_native(0, para, control, 0, r#"{"fieldName":"x"}"#)
+                .unwrap();
+            core
+        });
+        let assert_content = |core: &DocumentCore, when: &str| {
+            let (height, rows) = sizes(core);
+            assert_eq!(rows, [17, 17, 17], "{case} {when}");
+            assert!(height.abs_diff(3 * ROW) <= 10, "{case} {when}: {height}");
+        };
+        assert_content(&at_once, "바로 명령");
+        assert_content(&laid_out, "쪽을 나눈 뒤 명령");
+        for (format, saved) in [
+            ("hwp", laid_out.export_hwp_native().unwrap()),
+            ("hwpx", laid_out.export_hwpx_native().unwrap()),
+        ] {
+            assert_content(&DocumentCore::from_bytes(&saved).unwrap(), format);
+        }
+        let id = laid_out.save_snapshot_native();
+        laid_out.restore_snapshot_native(id).unwrap();
+        assert_content(&laid_out, "다시 짜기");
+    }
+}
