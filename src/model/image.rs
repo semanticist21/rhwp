@@ -378,7 +378,7 @@ pub struct PictureReflection {
 }
 
 /// HWPX 반사의 시작·끝 값 (`hp:alpha`, `hp:pos`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct EffectRange {
     pub start: Option<String>,
     pub end: Option<String>,
@@ -522,14 +522,14 @@ pub struct PictureShadow {
 }
 
 /// HWPX 효과의 x/y 좌표성 값 (`hp:skew`, `hp:scale`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct EffectPoint {
     pub x: Option<String>,
     pub y: Option<String>,
 }
 
 /// HWPX 효과 색상 (`hp:effectsColor`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct EffectColor {
     pub color_type: Option<String>,
     pub scheme_idx: Option<String>,
@@ -542,14 +542,14 @@ pub struct EffectColor {
 }
 
 /// HWPX 색 효과 (`<hp:effect type="SAT_MOD" value="1.75"/>`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct ColorEffect {
     pub kind: String,
     pub value: String,
 }
 
 /// HWPX 효과 RGB 색상 (`hp:rgb`).
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct EffectRgb {
     pub r: Option<String>,
     pub g: Option<String>,
