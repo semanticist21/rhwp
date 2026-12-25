@@ -1830,16 +1830,4 @@ const EXEMPT: &[(&str, &str, Exempt, &str)] = &[
         Exempt::DelegatesTo("insert_auto_number_at"),
         "커서 좌표를 구역·문단·글자 자리로 풀어 insert_auto_number_at 에 맡긴다. 그 함수가 구역의 raw_stream을 비운다.",
     ),
-    (
-        "commands/document.rs",
-        "restore_cell_typing_snapshot_native",
-        Exempt::WholeDocument,
-        "스냅샷 문서로 되돌린다. 스냅샷은 저장 시점의 패스스루 상태를 그대로 담고 있다.",
-    ),
-    (
-        "commands/table_ops.rs",
-        "paste_table_cells_by_path",
-        Exempt::DelegatesTo("place_table_cells"),
-        "셀 블록을 놓는 공통 구현이 구역의 raw_stream을 비운다.",
-    ),
 ];
