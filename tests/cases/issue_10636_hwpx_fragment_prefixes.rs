@@ -360,10 +360,12 @@ fn only_names_change_in_a_fragment() {
 }
 
 /// 뜻을 확정할 수 없는 문서는 고치지 않는다. 원문 조각이 그대로 남는다.
+/// 원본 엔진은 `ns1`을 선언하지 않은 채 둔다. 이 포크는 XML이 유효하도록 그 요소에 선언만 더한다.
 #[test]
 fn documents_that_cannot_be_resolved_stay() {
     // 문서를 고치면 `ns1:z`가 `hc:z`로 바뀐다.
     const MARK: &str = "<ns1:z/>";
+    const BOUND: &str = r#"<ns1:z xmlns:ns1="http://www.hancom.co.kr/hwpml/2011/core"/>"#;
     let save = |tail: &str| saved_header(&renamed_with_tail(&[("hc", "ns1")], tail));
     assert!(save(&format!("<hh:a/>{MARK}")).contains("<hh:a/><hc:z/>"));
     for tail in [
@@ -383,8 +385,11 @@ fn documents_that_cannot_be_resolved_stay() {
         "<hh:a><b xmlns='urn:b'>Custom</b></hh:a>",
         "<hh:a xmlns:i='http://www.w3.org/2001/XMLSchema-instance' i:type='Custom'/>",
     ] {
-        let tail = format!("{tail}{MARK}");
-        assert!(save(&tail).contains(&tail), "{tail}");
+        let saved = save(&format!("{tail}{MARK}"));
+        assert!(saved.contains(&format!("{tail}{BOUND}")), "{tail}");
+        // `y`는 원본에도 선언이 없어 이을 주소가 없다. 그 밖의 접두어는 모두 선언돼야 한다.
+        let known = saved.replace("<y:a/>", "").replace(" y:k='1'", "");
+        assert_all_prefixes_bound(&known, tail);
     }
 }
 

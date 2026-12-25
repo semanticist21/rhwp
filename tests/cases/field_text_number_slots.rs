@@ -276,7 +276,8 @@ fn assert_edited(core: &DocumentCore, number: Number, place: Place, edit: Edit) 
     let inherits_suffix =
         matches!(place, Place::First) || matches!((number, place), (Number::New, Place::AfterEnd));
     let italic_new = match edit {
-        Edit::SetValue if inherits_suffix => Some(field),
+        // 값 전체를 바꾸면 누름틀 자신의 글자 모양을 지킨다(원본 엔진 규칙). 이 포크는 전에 뒤 글자의 모양을 이었다.
+        Edit::SetValue => None,
         Edit::ActiveEnd if inherits_suffix => Some((field.1 - 1, field.1)),
         _ => None,
     };

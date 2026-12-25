@@ -67,13 +67,16 @@ fn print_method_does_not_enable_link_inheritance() {
     doc.document_mut()
         .extra_streams
         .retain(|(name, _)| name != LINK);
-    for data in [vec![0; 524], vec![1; 521]] {
-        doc.document_mut()
-            .extra_streams
-            .push((LINK.to_string(), data));
-        assert!(header(&doc.export_hwpx_native().unwrap()).contains(&link(0, 0)));
-        doc.document_mut().extra_streams.pop();
-    }
+    doc.document_mut()
+        .extra_streams
+        .push((LINK.to_string(), vec![0; 524]));
+    assert!(header(&doc.export_hwpx_native().unwrap()).contains(&link(0, 0)));
+    doc.document_mut().extra_streams.pop();
+    // 원본 엔진은 잘린 스트림을 이어받기 없음으로 읽어 내보낸다. 이 포크는 연결 문서 경로를 말없이 잃지 않게 거절한다.
+    doc.document_mut()
+        .extra_streams
+        .push((LINK.to_string(), vec![1; 521]));
+    assert!(doc.export_hwpx_native().is_err());
 }
 
 #[test]
