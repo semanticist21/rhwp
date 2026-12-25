@@ -309,6 +309,8 @@ fn reopen(
     }
     p.set_tracked_items(left, first_format);
     right.set_tracked_items(following, first_format.map(|_| right_format));
+    // 끝이 기억하던 서식은 끝을 지닌 뒤 문단이 가져갔다.
+    p.split_tail = None;
     if first_format.is_some() {
         // 앞 문단은 자기 마지막 저장 문단의, 뒤 문단은 이은 문단 전체의 마지막 서식을 쓴다.
         (p.para_shape_id, p.style_id) = left_format;

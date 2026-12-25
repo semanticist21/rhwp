@@ -687,6 +687,8 @@ fn sweep_paragraph(base: &str, a: &Paragraph, b: &Paragraph, out: &mut Divergenc
         layout_cell_grid: _,
         layout_field_values: _,
         numbering_marker: _,
+        // 나눈 문단을 다시 이을 때만 쓰는 편집 중 기억이다.
+        split_tail: _,
         // 실행 중에만 있는 표지라 파일 왕복 비교 대상이 아니다.
         marks: _,
         tracking,

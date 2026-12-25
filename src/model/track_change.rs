@@ -9,6 +9,8 @@
 //!   HWPX `date`는 UTC(`Z`)라 한국 표준시(UTC+9)와 9시간 차이가 난다. 모양 번호는 해당 파일의 글자·문단 모양 표를 직접 가리킨다.
 //! - 검토자: 이름 길이 u16, 예약 u16, 이름 UTF-16, 표시 u32, 예약 u32.
 
+use serde::{Deserialize, Serialize};
+
 use crate::model::document::{DocInfo, RawRecord};
 use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::parser::tags::{HWPTAG_MEMO_SHAPE, HWPTAG_TRACK_CHANGE, HWPTAG_TRACK_CHANGE_AUTHOR};
@@ -283,9 +285,24 @@ pub struct ParagraphTracking {
     /// 숨은 문단 끝으로 이은 문단은 살아남은 마지막 문단 끝의 서식을 쓴다. 그때 첫 저장 문단이 원래 쓰던
     /// (문단 모양, 스타일)이다. 값이 있으면 보이는 문단의 서식은 마지막 저장 문단의 것이고, 없으면 첫 저장 문단의 것이다.
     pub first_format: Option<(u16, u8)>,
-    /// 이은 문단을 나눈 뒤쪽이다. 앞쪽은 `first_format`을 쓰던 저장 문단의 앞부분인데 보이는 서식만 함께 쓴다.
-    /// 다시 이으면 그 저장 문단의 서식을 되찾는다.
-    pub split_from_front: bool,
+}
+
+/// 이은 문단을 저장 문단 가운데서 나눈 앞쪽이 기억하는 서식. 두 쪽은 보이는 서식을 함께 쓰지만 나뉜 저장 문단의
+/// 제 서식은 다를 수 있다. 뒤쪽을 다시 이으면 이 값으로 제 서식을 되찾는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitTail {
+    /// 나뉜 저장 문단의 (문단 모양, 스타일)
+    pub own: (u16, u8),
+    /// 나눌 때 보이던 (문단 모양, 스타일). 그 뒤 앞쪽의 서식을 바꿨으면 되찾지 않는다.
+    pub shown: (u16, u8),
+}
+
+/// 숨은 문단 끝을 지닌 문단을 이을 때 바뀌는 서식. 이은 것을 되돌릴 때 양쪽에 그대로 돌려준다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinedFormat {
+    visible: (u16, u8),
+    first: Option<(u16, u8)>,
+    split_tail: Option<SplitTail>,
 }
 
 /// 한 문단에 이어진 저장 문단마다의 서식. `head`는 그 저장 문단을 여는 경계 항목이고, 첫 저장 문단이면 `None`이다.
@@ -294,7 +311,7 @@ impl Paragraph {
     fn format_owner(&self) -> Option<usize> {
         let tracking = self.tracking.as_deref()?;
         tracking.first_format?;
-        (tracking.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+        tracking.last_break()
     }
 
     pub(crate) fn stored_format(&self, head: Option<usize>) -> (u16, u8) {
@@ -348,38 +365,53 @@ impl Paragraph {
         (self.para_shape_id, self.style_id) = format;
     }
 
+    pub(crate) fn joined_format(&self) -> JoinedFormat {
+        JoinedFormat {
+            visible: (self.para_shape_id, self.style_id),
+            first: self.tracking.as_deref().and_then(|t| t.first_format),
+            split_tail: self.split_tail,
+        }
+    }
+
+    pub(crate) fn set_joined_format(&mut self, format: JoinedFormat) {
+        (self.para_shape_id, self.style_id) = format.visible;
+        self.split_tail = format.split_tail;
+        if let Some(tracking) = self.tracking.as_deref_mut() {
+            tracking.first_format = format.first;
+        }
+    }
+
+    /// `other`를 이으면 보이는 서식이 그 문단의 마지막 저장 문단 것으로 바뀌는가.
+    pub(crate) fn join_changes_format(&self, other: &Paragraph) -> bool {
+        let first = |p: &Paragraph| p.tracking.as_deref().and_then(|t| t.first_format);
+        other
+            .tracking
+            .as_deref()
+            .is_some_and(|t| t.last_break().is_some())
+            && (first(self).is_some() || first(other).is_some())
+    }
+
     /// 뒤 문단(`other`)의 이력을 `offset`에 잇는다. 뒤 문단이 숨은 경계를 지녔으면 그 마지막 저장 문단이 이은 문단의
     /// 마지막이 되어 보이는 서식을 정한다. 지금까지 보이던 이 문단의 서식은 제 저장 문단에 남긴다.
     pub(crate) fn append_tracking(&mut self, other: &Paragraph, offset: u32) {
-        let last_break = |t: &ParagraphTracking| {
-            (t.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
-        };
         let visible = (self.para_shape_id, self.style_id);
+        let changes = self.join_changes_format(other);
         let theirs = other.tracking.as_deref();
         let tracking = self.tracking.get_or_insert_with(Default::default);
-        let last = theirs.and_then(last_break);
-        let joined =
-            tracking.first_format.is_some() || theirs.is_some_and(|t| t.first_format.is_some());
-        let mut format = None;
-        if let (Some(at), Some(theirs), true) = (last, theirs, joined) {
-            let last_format = other.stored_format(Some(at));
-            let own = theirs
-                .first_format
-                .filter(|_| {
-                    theirs.split_from_front && visible == (other.para_shape_id, other.style_id)
-                })
-                .unwrap_or(visible);
-            let front = last_break(tracking).filter(|_| tracking.first_format.is_some());
+        if let (Some(theirs), true) = (theirs, changes) {
+            // 뒤 문단이 이 문단에서 나뉜 뒤쪽이면 나뉜 저장 문단의 제 서식을 되찾는다.
+            let own = (self.split_tail)
+                .filter(|tail| tail.shown == visible && theirs.first_format == Some(tail.own))
+                .map_or(visible, |tail| tail.own);
+            let front = (tracking.last_break()).filter(|_| tracking.first_format.is_some());
             match front.map(|at| &mut tracking.items[at].item) {
                 Some(TrackedItem::Break(head)) => (head.para_shape_id, head.style_id) = own,
                 _ => tracking.first_format = Some(own),
             }
-            format = Some(last_format);
+            (self.para_shape_id, self.style_id) = other.stored_format(theirs.last_break());
+            self.split_tail = other.split_tail;
         }
         tracking.append(theirs, offset);
-        if let Some(format) = format {
-            (self.para_shape_id, self.style_id) = format;
-        }
     }
 
     /// 이력을 이 문단의 것으로 둔다. 숨은 경계가 없으면 첫 저장 문단의 서식을 따로 둘 까닭이 없다.
@@ -396,6 +428,10 @@ impl Paragraph {
 }
 
 impl ParagraphTracking {
+    fn last_break(&self) -> Option<usize> {
+        (self.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+    }
+
     /// 다시 연 문서는 삭제된 문단 끝의 표지를 빈 원문 조각 안에 담는다.
     pub(crate) fn reopened_paragraph_deletion(items: &[TrackedAt]) -> Option<(&Paragraph, u32)> {
         let [TrackedAt {
@@ -788,7 +824,6 @@ impl ParagraphTracking {
         (!back.is_empty()).then(|| {
             Box::new(ParagraphTracking {
                 items: back,
-                split_from_front: back_format.is_some(),
                 first_format: back_format,
                 ..Default::default()
             })
@@ -989,7 +1024,6 @@ mod saved_line_tests {
         };
         let mut tracking = ParagraphTracking {
             first_format: None,
-            split_from_front: false,
             items: vec![
                 TrackedAt {
                     pos: 2,

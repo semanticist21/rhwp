@@ -929,3 +929,178 @@ fn joined_paragraphs_get_their_own_formats_back_after_a_visible_join() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// 문단마다 줄 간격이 다른 글과 그 문단 서식. 같은 줄 간격은 같은 서식이다.
+fn spaced_lines(lines: &[(&str, u32)]) -> (DocumentCore, Vec<u16>) {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    for (para, &(text, spacing)) in lines.iter().enumerate() {
+        core.insert_text_native(0, para, 0, text).unwrap();
+        if para + 1 < lines.len() {
+            let end = text.chars().count();
+            core.split_paragraph_native(0, para, end, None).unwrap();
+        }
+        core.apply_para_format_native(0, para, &format!(r#"{{"lineSpacing":{spacing}}}"#))
+            .unwrap();
+    }
+    let formats = line_formats(&core).into_iter().map(|line| line.1).collect();
+    (core, formats)
+}
+
+/// 글이 있는 문단의 글과 문단 서식.
+fn line_formats(core: &DocumentCore) -> Vec<(String, u16)> {
+    (core.document().sections[0].paragraphs.iter())
+        .filter(|p| !p.text.is_empty())
+        .map(|p| (p.text.clone(), p.para_shape_id))
+        .collect()
+}
+
+/// 문단 끝을 지운 기록을 남기고 뒤 문단을 잇는다.
+fn delete_paragraph_end(core: &mut DocumentCore, para: usize) {
+    let end = (core.document().sections[0].paragraphs[para].text)
+        .chars()
+        .count();
+    core.record_boundary_before_merge(0, para, &[], end, "검토자", "2026-12-26T00:00:00Z")
+        .unwrap();
+    core.merge_paragraph_native(0, para + 1).unwrap();
+}
+
+fn reject_all(core: &mut DocumentCore) {
+    let count = track_change::change_records(&core.document().doc_info).count();
+    for id in (1..=count as u32).rev() {
+        core.decide_text_change(id, false).unwrap();
+    }
+}
+
+fn removed_meta(merged: &str) -> Option<rhwp::model::paragraph::ParaMeta> {
+    let merged: serde_json::Value = serde_json::from_str(merged).unwrap();
+    Some(serde_json::from_value(merged["removedParaMeta"].clone()).unwrap())
+}
+
+/// 지운 문단 끝을 품은 문단을 앞 문단에 이었다가 되돌리면 두 문단의 서식이 모두 돌아온다.
+#[test]
+fn undoing_a_join_gives_both_paragraphs_their_formats_back() {
+    let (mut core, formats) = spaced_lines(&[("가가", 110), ("나나", 130), ("다다", 150)]);
+    delete_paragraph_end(&mut core, 1);
+    let before = line_formats(&core);
+    let removed = core.merge_paragraph_native(0, 1).unwrap();
+    core.split_paragraph_native(0, 0, 2, removed_meta(&removed))
+        .unwrap();
+    assert_eq!(line_formats(&core), before);
+    reject_all(&mut core);
+    let want = [("가가", 0), ("나나", 1), ("다다", 2)];
+    assert_eq!(
+        line_formats(&core),
+        want.map(|(text, owner)| (text.to_string(), formats[owner]))
+    );
+}
+
+/// 칸 안에서도 같다.
+#[test]
+fn undoing_a_join_in_a_cell_gives_both_paragraphs_their_formats_back() {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    let made: serde_json::Value =
+        serde_json::from_str(&core.create_table_native(0, 0, 0, 1, 1).unwrap()).unwrap();
+    let [para, control] = ["paraIdx", "controlIdx"].map(|key| made[key].as_u64().unwrap() as usize);
+    let formats = |core: &DocumentCore| -> Vec<(String, u16)> {
+        let table = &core.document().sections[0].paragraphs[para].controls[control];
+        let rhwp::model::control::Control::Table(table) = table else {
+            panic!("표가 아니다");
+        };
+        (table.cells[0].paragraphs.iter())
+            .map(|p| (p.text.clone(), p.para_shape_id))
+            .collect()
+    };
+    for (at, text) in ["가가", "나나", "다다"].into_iter().enumerate() {
+        if at > 0 {
+            core.split_paragraph_in_cell_native(0, para, control, 0, at - 1, 2, None)
+                .unwrap();
+        }
+        core.insert_text_in_cell_native(0, para, control, 0, at, 0, text)
+            .unwrap();
+        let props = format!(r#"{{"lineSpacing":{}}}"#, 110 + 20 * at);
+        core.apply_para_format_in_cell_native(0, para, control, 0, at, &props)
+            .unwrap();
+    }
+    let original = formats(&core);
+    core.record_boundary_before_merge(
+        0,
+        para,
+        &[(control, 0, 1)],
+        2,
+        "검토자",
+        "2026-12-26T00:00:00Z",
+    )
+    .unwrap();
+    core.merge_paragraph_in_cell_native(0, para, control, 0, 2)
+        .unwrap();
+    let before = formats(&core);
+    let removed = core
+        .merge_paragraph_in_cell_native(0, para, control, 0, 1)
+        .unwrap();
+    core.split_paragraph_in_cell_native(0, para, control, 0, 0, 2, removed_meta(&removed))
+        .unwrap();
+    assert_eq!(formats(&core), before);
+    reject_all(&mut core);
+    assert_eq!(formats(&core), original);
+}
+
+/// 이은 문단을 나누고 다시 이은 것을 되돌려도, 다음에 이을 때 첫 저장 문단의 서식을 되찾는다.
+#[test]
+fn undoing_a_rejoin_keeps_what_the_halves_remember() {
+    let (mut core, formats) = spaced_lines(&[("나나", 130), ("다다", 150)]);
+    delete_paragraph_end(&mut core, 0);
+    // 나눈 앞쪽을 한 번 더 나눠도 두 조각이 모두 첫 저장 문단의 것이다.
+    core.split_paragraph_native(0, 0, 1, None).unwrap();
+    core.split_paragraph_native(0, 1, 0, None).unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    let removed = core.merge_paragraph_native(0, 1).unwrap();
+    core.split_paragraph_native(0, 0, 1, removed_meta(&removed))
+        .unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    reject_all(&mut core);
+    assert_eq!(
+        line_formats(&core),
+        [
+            ("나나".to_string(), formats[0]),
+            ("다다".to_string(), formats[1])
+        ]
+    );
+}
+
+/// 나눈 앞쪽을 다른 문단에 이었다가 되돌려도, 뒤쪽을 다시 이을 때 나뉜 저장 문단의 서식을 되찾는다.
+#[test]
+fn undoing_a_join_of_the_front_half_keeps_what_it_remembers() {
+    let (mut core, formats) = spaced_lines(&[("가가", 110), ("나나", 130), ("다다", 150)]);
+    delete_paragraph_end(&mut core, 1);
+    core.split_paragraph_native(0, 1, 1, None).unwrap();
+    let removed = core.merge_paragraph_native(0, 1).unwrap();
+    core.split_paragraph_native(0, 0, 2, removed_meta(&removed))
+        .unwrap();
+    core.merge_paragraph_native(0, 2).unwrap();
+    reject_all(&mut core);
+    let want = [("가가", 0), ("나나", 1), ("다다", 2)];
+    assert_eq!(
+        line_formats(&core),
+        want.map(|(text, owner)| (text.to_string(), formats[owner]))
+    );
+}
+
+/// 나눈 두 쪽을 다른 문단에 이으면 그 문단의 서식이 남는다. 보이는 서식이 우연히 같아도 그렇다.
+#[test]
+fn halves_joined_onto_another_paragraph_take_its_format() {
+    let (mut core, formats) =
+        spaced_lines(&[("가가", 110), ("나나", 130), ("다다", 110), ("라라", 150)]);
+    assert_eq!(formats[0], formats[2]);
+    delete_paragraph_end(&mut core, 1);
+    core.split_paragraph_native(0, 1, 1, None).unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    core.merge_paragraph_native(0, 1).unwrap();
+    reject_all(&mut core);
+    let want = [("가가나나", 0), ("다다", 2), ("라라", 3)];
+    assert_eq!(
+        line_formats(&core),
+        want.map(|(text, owner)| (text.to_string(), formats[owner]))
+    );
+}

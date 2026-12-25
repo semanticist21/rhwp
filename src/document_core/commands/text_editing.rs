@@ -7079,7 +7079,7 @@ impl DocumentCore {
 
         // 문단 분리
         let mut new_para = self.document.sections[section_idx].paragraphs[para_idx]
-            .split_at_with(char_offset, restore_meta.is_none());
+            .split_or_undo_join(char_offset, restore_meta.as_ref());
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
         } else if let Some(id) = self.missing_outline_id(&new_para)? {
@@ -7630,8 +7630,10 @@ impl DocumentCore {
         let current_para = self.document.sections[section_idx]
             .paragraphs
             .remove(para_idx);
-        let removed_meta =
-            super::super::helpers::removed_para_meta_field(&current_para.capture_meta());
+        let removed_meta = super::super::helpers::removed_para_meta_field(
+            &self.document.sections[section_idx].paragraphs[prev_idx]
+                .capture_join_meta(&current_para),
+        );
         let merge_point =
             self.document.sections[section_idx].paragraphs[prev_idx].merge_from(&current_para);
         self.inherit_text_reflowed_table_controls(
@@ -7978,7 +7980,7 @@ impl DocumentCore {
             cell_para_idx,
         )?;
         let original_vpos = cell_para.line_segs.first().map(|seg| seg.vertical_pos);
-        let mut new_para = cell_para.split_at_with(char_offset, restore_meta.is_none());
+        let mut new_para = cell_para.split_or_undo_join(char_offset, restore_meta.as_ref());
         if let Some(meta) = restore_meta {
             restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
         } else if let Some(id) = self.missing_outline_id(&new_para)? {
@@ -8139,11 +8141,12 @@ impl DocumentCore {
                         HwpError::RenderError("지정된 표 컨트롤에 캡션이 없습니다".to_string())
                     })?;
                     let removed = cap.paragraphs.remove(cell_para_idx);
-                    removed_meta = removed.capture_meta();
+                    removed_meta = cap.paragraphs[prev_idx].capture_join_meta(&removed);
                     merge_point = cap.paragraphs[prev_idx].merge_from(&removed);
                 } else {
                     let removed = table.cells[cell_idx].paragraphs.remove(cell_para_idx);
-                    removed_meta = removed.capture_meta();
+                    removed_meta =
+                        table.cells[cell_idx].paragraphs[prev_idx].capture_join_meta(&removed);
                     merge_point = table.cells[cell_idx].paragraphs[prev_idx].merge_from(&removed);
                 }
             }
@@ -8152,13 +8155,13 @@ impl DocumentCore {
                     HwpError::RenderError("지정된 도형 컨트롤에 캡션이 없습니다".to_string())
                 })?;
                 let removed = cap.paragraphs.remove(cell_para_idx);
-                removed_meta = removed.capture_meta();
+                removed_meta = cap.paragraphs[prev_idx].capture_join_meta(&removed);
                 merge_point = cap.paragraphs[prev_idx].merge_from(&removed);
             }
             Some(Control::Shape(shape)) => {
                 if let Some(tb) = super::super::helpers::get_textbox_at_mut(shape, cell_idx) {
                     let removed = tb.paragraphs.remove(cell_para_idx);
-                    removed_meta = removed.capture_meta();
+                    removed_meta = tb.paragraphs[prev_idx].capture_join_meta(&removed);
                     merge_point = tb.paragraphs[prev_idx].merge_from(&removed);
                 } else {
                     return Err(HwpError::RenderError(
@@ -8169,7 +8172,7 @@ impl DocumentCore {
             Some(Control::Picture(pic)) => {
                 if let Some(ref mut cap) = pic.caption {
                     let removed = cap.paragraphs.remove(cell_para_idx);
-                    removed_meta = removed.capture_meta();
+                    removed_meta = cap.paragraphs[prev_idx].capture_join_meta(&removed);
                     merge_point = cap.paragraphs[prev_idx].merge_from(&removed);
                 } else {
                     return Err(HwpError::RenderError(
@@ -8180,7 +8183,7 @@ impl DocumentCore {
             Some(Control::Equation(pic)) => {
                 if let Some(ref mut cap) = pic.caption {
                     let removed = cap.paragraphs.remove(cell_para_idx);
-                    removed_meta = removed.capture_meta();
+                    removed_meta = cap.paragraphs[prev_idx].capture_join_meta(&removed);
                     merge_point = cap.paragraphs[prev_idx].merge_from(&removed);
                 } else {
                     return Err(HwpError::RenderError(
@@ -10287,7 +10290,7 @@ impl DocumentCore {
                 .map(|seg| seg.vertical_pos);
             (
                 vpos,
-                paras[cell_para_idx].split_at_with(char_offset, restore_meta.is_none()),
+                paras[cell_para_idx].split_or_undo_join(char_offset, restore_meta.as_ref()),
             )
         };
         if let Some(meta) = restore_meta {
@@ -10368,8 +10371,8 @@ impl DocumentCore {
                 .map(|seg| seg.vertical_pos);
             let removed = paras.remove(cell_para_idx);
             // 사라지는 문단의 스코프 메타 — undo(split)가 되돌릴 값이다 (Task #2342).
-            let removed_meta = Some(removed.capture_meta());
             let prev = &mut paras[prev_idx];
+            let removed_meta = Some(prev.capture_join_meta(&removed));
             // 나누기와 같은 논리 자리(인라인 개체도 한 자리)로 이음매를 준다.
             let merge_point = logical_paragraph_length(prev);
             prev.merge_from(&removed);

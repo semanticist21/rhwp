@@ -266,6 +266,9 @@ pub struct Paragraph {
     /// ([`crate::model::track_change`]). 변경 추적이 없는 문단은 `None`이다.
     #[serde(skip_serializing)]
     pub tracking: Option<Box<crate::model::track_change::ParagraphTracking>>,
+    /// 이은 문단을 나눈 앞쪽만 지니는 실행 중 기억. 저장하지 않는다.
+    #[serde(skip)]
+    pub split_tail: Option<crate::model::track_change::SplitTail>,
     /// 편집을 넘어 같은 글자와 문단 끝을 가리는 실행 중 표지. 직렬화하지 않는다.
     #[serde(skip)]
     pub marks: super::marks::ParagraphMarks,
@@ -348,6 +351,9 @@ pub struct ParaMeta {
     pub raw_header_extra: Vec<u8>,
     /// TAB 확장 데이터 — 문단 전체가 통째로 이동하므로 분할 없이 그대로 옮긴다.
     pub tab_extended: Vec<[u16; 7]>,
+    /// 문단을 이어 서식이나 나눈 앞쪽의 기억이 바뀐 때 (앞 문단, 사라진 문단)의 원래 서식.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<[crate::model::track_change::JoinedFormat; 2]>,
 }
 
 /// 문단 번호 시작 방식
@@ -3490,6 +3496,17 @@ impl Paragraph {
             numbering_restart: self.numbering_restart,
             raw_header_extra: self.raw_header_extra.clone(),
             tab_extended: self.tab_extended.clone(),
+            joined: None,
+        }
+    }
+
+    /// `removed`를 이 문단에 잇기 직전에, 되돌릴 때 양쪽에 돌려줄 값을 캡처한다.
+    pub(crate) fn capture_join_meta(&self, removed: &Paragraph) -> ParaMeta {
+        let remembers = self.split_tail.is_some() || removed.split_tail.is_some();
+        ParaMeta {
+            joined: (remembers || self.join_changes_format(removed))
+                .then(|| [self.joined_format(), removed.joined_format()]),
+            ..removed.capture_meta()
         }
     }
 
@@ -3530,6 +3547,21 @@ impl Paragraph {
                 ParagraphSplit::Ordinary
             },
         )
+    }
+
+    /// 문단을 나눈다. 잇기를 되돌릴 때는 그때 캡처한 `undo`로 두 문단이 원래 쓰던 저장 서식을 되찾는다.
+    /// 사라졌던 문단의 나머지 값은 호출부가 [`Self::apply_meta`]로 돌려준다. `undo`가 없으면 Enter다.
+    pub(crate) fn split_or_undo_join(
+        &mut self,
+        char_offset: usize,
+        undo: Option<&ParaMeta>,
+    ) -> Paragraph {
+        let mut back = self.split_at_with(char_offset, undo.is_none());
+        if let Some([front, removed]) = undo.and_then(|meta| meta.joined) {
+            self.set_joined_format(front);
+            back.set_joined_format(removed);
+        }
+        back
     }
 
     /// 여러 문단 붙이기처럼 캐럿 자리에서 나눈다. 그 자리에 친 글처럼, 문단 처음이 아닌 나누는 자리에 걸린
@@ -3989,6 +4021,13 @@ impl Paragraph {
             .tracking
             .as_mut()
             .and_then(|tracking| tracking.split(utf16_split));
+        // 저장 문단 가운데서 나누면 앞쪽은 그 저장 문단의 제 서식을 기억하고, 앞서 기억하던 것은 끝을 따라간다.
+        let new_split_tail = self.split_tail;
+        let shown = (self.para_shape_id, self.style_id);
+        if let Some(own) = (new_tracking.as_deref()).and_then(|tracking| tracking.first_format) {
+            self.split_tail =
+                (own != shown).then_some(crate::model::track_change::SplitTail { own, shown });
+        }
 
         for fr in &self.field_ranges {
             if fr.start_char_idx < split_pos && split_pos < fr.end_char_idx {
@@ -4268,6 +4307,7 @@ impl Paragraph {
             // 번호는 문서 순서로 다시 계산해야 하는 파생값이다 (#7436).
             numbering_marker: NumberingMarker::Unresolved,
             tracking: new_tracking,
+            split_tail: new_split_tail,
             marks: new_marks,
         };
         new_para.refresh_nb_space_control_mask();
