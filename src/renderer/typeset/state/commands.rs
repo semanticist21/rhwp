@@ -316,6 +316,37 @@ impl TypesetState {
         Some((start - px(i32::from(left)), end + px(i32::from(right))))
     }
 
+    /// 표를 다음 쪽으로 넘긴다. 겹침을 허용하지 않은 표는 뒤에 넘기는 개체가 비킬 상자도 남긴다.
+    pub(in crate::renderer::typeset) fn defer_table_frame(
+        &mut self,
+        para: &Paragraph,
+        frame: crate::renderer::typeset::DeferredStoredFrameControl,
+        styles: &crate::renderer::style_resolver::ResolvedStyleSet,
+        dpi: f64,
+    ) {
+        let next_page = self.data.pages.len() + 1;
+        if let Some(Control::Table(table)) = para.controls.get(frame.control_index) {
+            let range = self.float_outer_horizontal_range(para, frame.control_index, styles, dpi);
+            if let (Some((left, right)), true) = (
+                range,
+                crate::renderer::float_placement::no_overlap::keeps_apart(&table.common)
+                    && frame.target_page.unwrap_or(next_page) == next_page,
+            ) {
+                let body = self.data.layout.body_area.y;
+                let above = crate::renderer::hwpunit_to_px(i32::from(table.outer_margin_top), dpi);
+                self.data.next_page_no_overlap_boxes.push(
+                    crate::renderer::float_placement::no_overlap::ObjectBox {
+                        left,
+                        right,
+                        top: body + frame.placement.table_top - above,
+                        bottom: body + frame.placement.occupied_bottom,
+                    },
+                );
+            }
+        }
+        self.defer_stored_frame(frame);
+    }
+
     /// 저장 프레임의 다음 쪽 소유를 현재 호스트 흐름과 분리해 보관한다.
     pub(in crate::renderer::typeset) fn defer_stored_frame(
         &mut self,

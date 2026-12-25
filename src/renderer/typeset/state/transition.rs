@@ -613,24 +613,33 @@ impl TypesetState {
         own.detached |= settled.is_some();
         Some(own)
     }
-    /// 다음 쪽 맨 위로 넘긴 개체를 먼저 넘긴 개체 아래에 두고, 그 쪽에서 비킬 영역을 남긴다.
+    /// 다음 쪽 맨 위로 넘긴 개체를 먼저 넘긴 개체 아래에 두고, 그 쪽에서 비킬 영역을 남긴다. `shared`는 상자를
+    /// 남기지 않은 이월 프레임까지 본 자리다. 상자끼리 막지 않으면 그 자리에서 다시 살핀다.
     pub(in crate::renderer::typeset) fn defer_no_overlap_box(
         &mut self,
         key: (usize, usize),
         para: &Paragraph,
         own: crate::renderer::float_placement::no_overlap::Settled,
+        shared: crate::renderer::float_placement::ParagraphFloatPlacement,
         placement: &mut crate::renderer::float_placement::ParagraphFloatPlacement,
-    ) -> f64 {
+    ) {
         let placed = if own.apart {
             self.data.next_page_no_overlap_boxes.as_slice()
         } else {
             &[]
         };
-        let (drop, mut area) = crate::renderer::float_placement::no_overlap::settle_at_top(
-            own.area,
-            self.data.layout.body_area.y,
-            placed,
-        );
+        let settle = |top: f64| {
+            crate::renderer::float_placement::no_overlap::settle_at_top(
+                own.area,
+                self.data.layout.body_area.y + top,
+                placed,
+            )
+        };
+        let (mut drop, mut area) = settle(0.0);
+        if drop == 0.0 {
+            (drop, area) = settle(shared.anchor_y - placement.anchor_y);
+            *placement = shared;
+        }
         if own.apart {
             self.data.next_page_no_overlap_boxes.push(area);
         }
@@ -639,7 +648,7 @@ impl TypesetState {
         let common = match control {
             Control::Picture(picture) => &picture.common,
             Control::Shape(shape) => shape.common(),
-            _ => return drop,
+            _ => return,
         };
         // 저장 줄은 한/글이 다음 쪽 글을 이미 개체 옆에 짠 자리다.
         let square = crate::renderer::composer::control_is_square_float_object(control);
@@ -668,7 +677,6 @@ impl TypesetState {
                 },
             ));
         }
-        drop
     }
 
     /// 실제로 현재 단에 방출한 그림만 등록한다. 미래/다른 쪽의 그림은 예약하지 않는다.

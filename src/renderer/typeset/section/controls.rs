@@ -487,11 +487,15 @@ impl TypesetEngine {
                                     styles,
                                     self.dpi,
                                 );
-                                let own_drop = own_box.filter(|_| target_page.is_none()).map_or(0.0, |own| {
-                                    st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement)
-                                });
-                                if own_drop == 0.0 {
-                                    placement = shared;
+                                match own_box.filter(|_| target_page.is_none()) {
+                                    Some(own) => st.defer_no_overlap_box(
+                                        (para_idx, ctrl_idx),
+                                        para,
+                                        own,
+                                        shared,
+                                        &mut placement,
+                                    ),
+                                    None => placement = shared,
                                 }
                                 st.defer_stored_frame(
                                     crate::renderer::typeset::DeferredStoredFrameControl {

@@ -178,7 +178,7 @@ pub(super) fn try_defer(
     } else {
         (None, 0.0)
     };
-    st.defer_stored_frame(DeferredStoredFrameControl {
+    let frame = DeferredStoredFrameControl {
         // 재시작 문단은 표와 같은 다음 쪽에서 시작한다(`entry` 의 저장 이월 경로와 같다).
         target_page: restart_para.map(|_| st.pages.len() + 1).or(stacked_page),
         kind: DeferredStoredFrameKind::Table,
@@ -199,7 +199,8 @@ pub(super) fn try_defer(
             occupied_bottom: stacked_top + bottom,
         },
         following_body_para_index: restart_para,
-    });
+    };
+    st.defer_table_frame(para, frame, input.styles, dpi);
     true
 }
 

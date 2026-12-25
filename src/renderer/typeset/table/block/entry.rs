@@ -379,7 +379,7 @@ impl TypesetEngine {
                         false,
                     )
                 {
-                    st.defer_stored_frame(crate::renderer::typeset::DeferredStoredFrameControl {
+                    let frame = crate::renderer::typeset::DeferredStoredFrameControl {
                         target_page: following_body.and_then(|(_, page)| page),
                         kind: crate::renderer::typeset::DeferredStoredFrameKind::Table,
                         para_index: para_idx,
@@ -387,7 +387,8 @@ impl TypesetEngine {
                         placement,
                         following_body_para_index: following_body
                             .map(|(index, _)| para_idx + 1 + index),
-                    });
+                    };
+                    st.defer_table_frame(para, frame, styles, self.dpi);
                     return None;
                 }
             }

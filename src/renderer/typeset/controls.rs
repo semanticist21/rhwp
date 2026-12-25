@@ -668,7 +668,7 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
             })
         {
             if let Some(own) = own_box {
-                st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, &mut placement);
+                st.defer_no_overlap_box((para_idx, ctrl_idx), para, own, placement, &mut placement);
             }
             st.defer_stored_frame(super::DeferredStoredFrameControl {
                 following_body_para_index: None,

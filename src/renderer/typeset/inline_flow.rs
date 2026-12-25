@@ -389,7 +389,7 @@ impl TypesetEngine {
             st.mark_object_placed(key);
             if let Some(mut placement) = overflow {
                 if let Some(own) = own {
-                    st.defer_no_overlap_box(key, para, own, &mut placement);
+                    st.defer_no_overlap_box(key, para, own, placement, &mut placement);
                 }
                 st.defer_stored_frame(super::DeferredStoredFrameControl {
                     following_body_para_index: None,
