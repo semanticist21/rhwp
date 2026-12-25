@@ -5249,6 +5249,7 @@ impl DocumentCore {
                 (parent_para_idx, control_idx, cell_idx),
             );
         }
+        self.refit_inline_caption_host_line(section_idx, parent_para_idx, control_idx, cell_idx);
     }
 
     /// [#6639] 각 셀을 한 번 순회한다. 저장 RowBreak 원점은 유지하고 변경된 조각만 갱신한다.
