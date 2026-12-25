@@ -96,14 +96,18 @@ impl CellBorderPaint {
         }
     }
 }
+/// 테두리 노릇을 할 수 있는 그림·도형의 공통 속성.
+pub(crate) fn common_mut(c: &mut Control) -> Option<&mut CommonObjAttr> {
+    match c {
+        Control::Picture(p) => Some(&mut p.common),
+        Control::Shape(s) => Some(s.common_mut()),
+        _ => None,
+    }
+}
 /// Called only after validating the current binding. Remaining sides keep the
 /// same physical crop/resource; the journal captures the old role for undo.
 pub(crate) fn keep_sides(c: &mut Control, mask: u8, outside: bool) -> Option<()> {
-    let a = match c {
-        Control::Picture(p) => &mut p.common,
-        Control::Shape(s) => s.common_mut(),
-        _ => return None,
-    };
+    let a = common_mut(c)?;
     if outside {
         let tag = a.outside_cell_border_paint.as_mut()?;
         let pen = tag.paint.cell_pen;

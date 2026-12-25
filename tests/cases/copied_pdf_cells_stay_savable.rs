@@ -278,6 +278,37 @@ fn cells_swapped_into_a_nested_table_can_be_saved() {
     }
 }
 
+/// 셀 하나나 보통 표의 셀을 테두리 그림이 든 표에 끼워 넣어도 그 표에 줄과 칸을 더 넣을 수 있다.
+#[test]
+fn a_table_with_drawn_borders_takes_lines_after_cells_are_inserted() {
+    for (name, source) in sources() {
+        for mode in &MODES[2..] {
+            for from_plain in [false, true] {
+                let label = format!("{name}의 {source}, {mode}, 보통 표에서 {from_plain}");
+                let mut core = open(name);
+                let from = if from_plain {
+                    add_table(&mut core)
+                } else {
+                    source
+                };
+                let (para, path, _) = find(&core, from);
+                core.copy_table_cells_by_path(0, para, &path, (0, 0, 0, 0))
+                    .unwrap();
+                let (para, path, table) = find(&core, source);
+                let last = (table.row_count - 1, table.col_count - 1);
+                core.paste_table_cells_by_path(0, para, &path, last.0, last.1, mode)
+                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                check(&core, &label);
+                for row in [true, false] {
+                    core.edit_table_lines_by_path(0, para, &path, row, false, 0, true)
+                        .unwrap_or_else(|error| panic!("{label}, 줄 {row}: {error}"));
+                }
+                save(&core, &format!("{label}, 줄·칸 넣기"));
+            }
+        }
+    }
+}
+
 /// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장한다.
 #[test]
 fn a_document_with_ambiguous_border_owners_can_be_saved() {

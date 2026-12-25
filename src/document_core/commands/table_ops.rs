@@ -1560,6 +1560,11 @@ impl DocumentCore {
                     &placed,
                     false,
                 )?;
+                // 본문 표의 줄·칸은 모든 변이 테두리 그림일 때만 넣는다. 끼운 셀의 그림만 풀면 표가 섞여 그 뒤로 줄·칸을
+                // 넣지 못하므로 표 전체를 푼다.
+                if !nested {
+                    self.release_table_border_paint(section_idx, parent_para_idx, path[0].0)?;
+                }
                 for (r0, c0, r1, c1) in merges {
                     self.merge_table_cells_by_path(
                         section_idx,
@@ -1604,7 +1609,9 @@ impl DocumentCore {
         cells: &[(usize, usize)],
         same_table: bool,
     ) -> Result<(), HwpError> {
-        use crate::model::border_paint::{fits_cell_frame, valid_paint, PaintRef, Resources};
+        use crate::model::border_paint::{
+            common_mut, fits_cell_frame, valid_paint, PaintRef, Resources,
+        };
         let table = self.resolve_table_by_path(section_idx, parent_para_idx, path)?;
         let id = table.common.instance_id;
         let mut resources = Resources::new(&self.document.bin_data_content);
@@ -1632,16 +1639,45 @@ impl DocumentCore {
         }
         let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
         for (index, pi, ci, border, frame) in released {
-            let common = match &mut table.cells[index].paragraphs[pi].controls[ci] {
-                Control::Picture(picture) => &mut picture.common,
-                Control::Shape(shape) => shape.common_mut(),
-                _ => continue,
+            let control = &mut table.cells[index].paragraphs[pi].controls[ci];
+            let Some(common) = common_mut(control) else {
+                continue;
             };
             if border {
                 common.cell_border_paint = None;
             }
             if frame {
                 common.cell_frame_paint = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// 본문 표에 딸린 PDF 테두리 그림을 셀 안팎 모두 보통 그림으로 둔다. 보이는 모양은 같다.
+    fn release_table_border_paint(
+        &mut self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        control_idx: usize,
+    ) -> Result<(), HwpError> {
+        use crate::model::border_paint::{common_mut, outside_binding, PaintRef};
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        let id = table.common.instance_id;
+        for control in (table.cells.iter_mut())
+            .flat_map(|cell| &mut cell.paragraphs)
+            .flat_map(|para| &mut para.controls)
+        {
+            if let Some(common) = common_mut(control) {
+                common.cell_border_paint = None;
+            }
+        }
+        for control in &mut self.document.sections[section_idx].paragraphs[parent_para_idx].controls
+        {
+            let bound = PaintRef::from_control(control)
+                .and_then(outside_binding)
+                .is_some_and(|(table, ..)| table == id);
+            if let Some(common) = common_mut(control).filter(|_| bound) {
+                common.outside_cell_border_paint = None;
             }
         }
         Ok(())
