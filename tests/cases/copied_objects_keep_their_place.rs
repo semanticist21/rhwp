@@ -46,6 +46,7 @@ fn sequence(core: &DocumentCore, para: usize) -> String {
                     Control::Footnote(_) => "<각>",
                     Control::Equation(_) => "<식>",
                     Control::Shape(_) => "<도>",
+                    Control::NewNumber(_) => "<새>",
                     _ => "",
                 };
             }
@@ -109,6 +110,11 @@ fn marks_and_objects_stay_between_the_same_letters() {
     inline_table(&mut core, 1);
     inline_table(&mut core, 1);
     copy_and_check(core, 1, 2, "가<찾><표><표>아", "<찾><표><표>아");
+
+    // 새 번호 뒤에서 끝나는 빈칸은 번호의 자리표가 아니라 글이다.
+    let mut core = blank(&["가나 다라", "앞뒤"]);
+    core.insert_new_number_native(0, 0, 2, 5).unwrap();
+    copy_and_check(core, 1, 3, "가나<새> 다라", "나<새> ");
 }
 
 /// 메모·링크·블록 책갈피의 일부만 담은 조각에서도 개체는 제자리에 있다.
