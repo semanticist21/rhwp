@@ -383,3 +383,66 @@ fn text_typed_before_an_object_stays_before_it_when_an_emptied_code_follows() {
         );
     }
 }
+
+/// 글을 모두 지운 코드·블록 책갈피가 개체 뒤에 있을 때 개체 앞에 친 글은 그 필드에 들지 않는다. 들면 범위가 자기
+/// 시작 표지보다 앞서고, HWPX로 저장할 때 필드 끝이 사라진다.
+#[test]
+fn text_typed_before_an_object_keeps_both_marks_of_an_emptied_field_after_it() {
+    use rhwp::document_core::queries::BookmarkPlace;
+    for ty in [FieldType::Date, FieldType::Path, FieldType::Bookmark] {
+        // 첫 문단은 `A`, 둘째 문단은 필드로 시작한다.
+        let (mut core, length) = match ty {
+            FieldType::Date => {
+                let mut core = open();
+                core.split_paragraph_native(0, 0, 1, None).unwrap();
+                (core, DATE.chars().count())
+            }
+            FieldType::Path => {
+                let mut core = open();
+                core.split_paragraph_native(0, 1, 0, None).unwrap();
+                core.delete_paragraph_native(0, 0).unwrap();
+                core.insert_text_native(0, 0, 0, "A").unwrap();
+                (core, PATH.chars().count())
+            }
+            _ => {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.insert_text_native(0, 0, 0, "A책갈피").unwrap();
+                core.split_paragraph_native(0, 0, 1, None).unwrap();
+                let place = BookmarkPlace {
+                    section: 0,
+                    para: 1,
+                    cell_path: Vec::new(),
+                    header_footer: None,
+                };
+                core.add_block_bookmark_native(&place, 0, 1, 3, "이름")
+                    .unwrap();
+                (core, 3)
+            }
+        };
+        core.insert_equation_native(0, 0, 1, "x", 1000, 0).unwrap();
+        core.merge_paragraph_native(0, 1).unwrap();
+        core.delete_text_native(0, 0, 1, length).unwrap();
+        core.insert_text_native(0, 0, 1, "새").unwrap();
+        let saved = [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ]
+        .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap());
+        for (format, doc) in ["화면", "HWP", "HWPX"]
+            .into_iter()
+            .zip(std::iter::once(&core).chain(&saved))
+        {
+            let para = &doc.document().sections[0].paragraphs[0];
+            let marks: Vec<_> = (para.field_ranges.iter())
+                .map(|range| (range.start_char_idx, range.end_char_idx))
+                .collect();
+            assert!(
+                para.text.starts_with("A새"),
+                "{ty:?} {format}: {}",
+                para.text
+            );
+            assert_eq!(marks, [(2, 2)], "{ty:?} {format}");
+        }
+    }
+}

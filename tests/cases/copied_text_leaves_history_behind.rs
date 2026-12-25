@@ -5,8 +5,10 @@
 use rhwp::document_core::queries::BookmarkPlace;
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::paragraph::Paragraph;
+use rhwp::model::document::Document;
+use rhwp::model::paragraph::{Paragraph, RangeTag};
 use rhwp::model::track_change;
+use rhwp::serializer::serialize_document;
 use rhwp::wasm_api::HwpDocument;
 
 const DATE: &str = "2026-12-24T00:00:00Z";
@@ -515,4 +517,37 @@ fn copied_cells_leave_history_behind() {
         assert_eq!(lines(&core, to, &target), pasted, "{case}");
         assert_eq!(lines(&core, from, &source), LINES, "{case}");
     }
+}
+
+/// 다른 문서에서 들여온 글은 그 문서의 기록 번호를 지니지 않는다. 기록과 본문이 어긋난 파일은 영역 태그를 그대로
+/// 지닌 채 열린다. 그 태그를 들이면 이 문서의 같은 번호 기록에 붙는다.
+#[test]
+fn text_from_another_document_does_not_answer_to_records_here() {
+    let tagged = |doc: &Document| {
+        (doc.sections[0].paragraphs.iter())
+            .flat_map(|p| &p.range_tags)
+            .any(|r| track_change::is_tracking_tag(r.tag))
+    };
+    // 기록 목록 없이 삽입 태그만 있는 파일
+    let mut broken = document(false).0.document().clone();
+    broken.sections[0].raw_stream = None;
+    broken.sections[0].paragraphs[1].range_tags.push(RangeTag {
+        start: 0,
+        end: 2,
+        tag: u32::from(track_change::INSERT) << 24 | 1,
+    });
+    let source = DocumentCore::from_bytes(&serialize_document(&broken).unwrap()).unwrap();
+    assert!(tagged(source.document()));
+
+    // 1번 기록은 오려 낸 가운데 문단에만 있었다. 문서에 남은 글은 그 기록을 가리키지 않는다.
+    let (mut core, para, path) = document(false);
+    record(&mut core, &at(para, &path, 1), 0, 2, "");
+    cut(&mut core, para, &path, (0, 1), (2, 1));
+    let records = track_change::change_records(&core.document().doc_info).count();
+    assert_eq!(records, 1);
+    core.import_clipboard_native(source.document()).unwrap();
+    paste(&mut core, para, &path, (0, 0));
+    let pasted = lines(&core, para, &path);
+    assert!(pasted.contains(&"둘째문단".to_string()), "{pasted:?}");
+    assert!(!tagged(core.document()));
 }
