@@ -467,8 +467,10 @@ fn grouped_float_table_and_picture_keep_one_paragraph_anchors_cells_and_source()
         ok(&target.paste_html_native(0, 0, 0, &html).unwrap());
         assert_eq!(target.document().sections[0].paragraphs.len(), 1);
         assert_eq!(body_contents(&target), expected);
+        // 문서를 값으로 묶어 돌면 반복자가 큰 문서 구조체를 스택에 여러 벌 올려 2MB를 넘긴다.
+        let (source_saved, target_saved) = (saved(&source), saved(&target));
         for (format, (source_saved, target_saved)) in
-            saved(&source).into_iter().zip(saved(&target)).enumerate()
+            source_saved.iter().zip(&target_saved).enumerate()
         {
             assert!(!source_saved.document().bin_data_content.is_empty(), "복사 전 원문 그림: source_format {source_format}, saved_format {format}, source bins {:?}, doc_info {:?}", source.document().bin_data_content.iter().map(|bin| (bin.id, bin.extension.as_str())).collect::<Vec<_>>(), source.document().doc_info.bin_data_list);
             assert_eq!(body_contents(&target_saved), body_contents(&source_saved));
