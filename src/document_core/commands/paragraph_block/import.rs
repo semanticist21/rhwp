@@ -17,6 +17,7 @@ use crate::model::{
     },
     paragraph::Paragraph,
     style::Font,
+    track_change::is_tracking_tag,
 };
 use crate::{document_core::DocumentCore, error::HwpError};
 pub use resources::ImportResourceCounts;
@@ -264,10 +265,12 @@ impl DocumentCore {
             return Err(invalid("가져올 문단이 없습니다"));
         }
         mend_references(&mut source.doc_info);
-        // 변경 추적 이력은 원본 문서의 작성자 목록을 가리키므로 보이는 글만 옮긴다.
+        // 변경 추적 이력은 원본 문서의 작성자와 기록 번호를 가리키므로 보이는 글만 옮긴다. 기록과 본문이 어긋난 파일은
+        // 이력 대신 영역 태그를 지닌 채 열리므로, 태그도 남기면 이 문서의 같은 번호 기록에 붙는다.
         walk(&mut paragraphs, |node| {
             if let Node::Paragraph(paragraph) = node {
                 paragraph.tracking = None;
+                paragraph.range_tags.retain(|r| !is_tracking_tag(r.tag));
             }
             Ok(())
         })?;
