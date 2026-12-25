@@ -7,6 +7,7 @@ use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
 use rhwp::model::track_change;
+use rhwp::wasm_api::HwpDocument;
 
 const DATE: &str = "2026-12-24T00:00:00Z";
 const LINES: [&str; 3] = ["가나다라마바", "둘째문단", "끝줄"];
@@ -326,6 +327,44 @@ fn a_record_shared_with_the_source_leaves_the_others_in_its_paragraph() {
             &["가나다째문단", "끝줄", "롬라마바", "둘"],
             &format!("칸 {cell}"),
         );
+    }
+}
+
+/// 앱의 표 선 긋기처럼 칸 글을 새 칸에 먼저 붙이고 원래 범위를 지울 때, 옮긴다고 알리면 기록과 지운 글도 따라간다.
+/// 알리지 않은 복사는 보이는 글만 붙인다.
+#[test]
+fn text_moved_to_another_cell_takes_its_history_along() {
+    for moves in [None, Some(true)] {
+        let (mut core, para, path) = document(true);
+        let control = path[0].0;
+        core.insert_table_row_native(0, para, control, 0, true)
+            .unwrap();
+        record(&mut core, &at(para, &path, 1), 1, 3, "");
+        let mut doc = HwpDocument::from(core);
+        let json = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+        doc.copy_selection_in_cell_by_path_logical(0, para as u32, &json, 0, 2, 2, 2, moves)
+            .unwrap();
+        doc.paste_internal_in_cell_by_path_native(0, para, &[(control, 1, 0)], 0)
+            .unwrap();
+        let moved = vec![(control, 1, 0)];
+        if moves.is_none() {
+            assert_eq!(decide_all(&mut doc, false), 0);
+            assert_eq!(lines(&doc, para, &path), LINES);
+            assert_eq!(lines(&doc, para, &moved), ["다라마바", "둘단", "끝줄"]);
+            continue;
+        }
+        doc.delete_range_in_cell_logical_by_path(0, para, &path, 0, 2, 2, 2)
+            .unwrap();
+        check(
+            &mut doc,
+            para,
+            &moved,
+            &["다라마바", "둘단", "끝줄"],
+            &["다라마바", "둘째문단", "끝줄"],
+            "다른 칸으로 옮기기",
+        );
+        assert_eq!(decide_all(&mut doc, false), 0);
+        assert_eq!(lines(&doc, para, &path), ["가나"]);
     }
 }
 

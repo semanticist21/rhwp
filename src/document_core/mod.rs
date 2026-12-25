@@ -161,7 +161,7 @@ pub(crate) struct ClipboardData {
     pub(crate) copied_table_text_reflowed: bool,
     /// 다른 문서에서 들여온 조각인가.
     pub(crate) from_other_document: bool,
-    /// 표 칸으로 옮길 조각인가. 원래 글은 곧 지우므로 변경 기록도 함께 옮긴다.
+    /// 표로 바꾸거나 다른 칸으로 옮길 조각인가. 원래 글은 곧 지우므로 변경 기록도 함께 옮긴다.
     pub(crate) moves_history: bool,
 }
 

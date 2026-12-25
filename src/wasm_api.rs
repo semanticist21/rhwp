@@ -14506,6 +14506,9 @@ impl HwpDocument {
 
     /// cellPath가 가리키는 셀의 논리 캐럿 범위(글자와 글자처럼 취급한 개체가 한 칸씩)를 내부
     /// 클립보드에 복사한다. 수식 같은 개체 바로 뒤에서 시작한 선택은 그 개체를 담지 않는다.
+    ///
+    /// `moves`가 참이면 붙인 다음 원래 범위를 지워 옮길 글이다. 보통 복사는 붙일 때 변경 기록과 지운 글을 빼므로,
+    /// 그렇게 옮기면 원래 자리를 지울 때 함께 사라진다.
     #[wasm_bindgen(js_name = copySelectionInCellByPathLogical)]
     pub fn copy_selection_in_cell_by_path_logical(
         &mut self,
@@ -14516,9 +14519,10 @@ impl HwpDocument {
         start_logical: u32,
         end_cell_para_idx: u32,
         end_logical: u32,
+        moves: Option<bool>,
     ) -> Result<String, JsValue> {
         let path = DocumentCore::parse_cell_path(path_json)?;
-        self.copy_selection_in_cell_by_path_logical_native(
+        let copied = self.copy_selection_in_cell_by_path_logical_native(
             section_idx as usize,
             parent_para_idx as usize,
             &path,
@@ -14526,8 +14530,11 @@ impl HwpDocument {
             start_logical as usize,
             end_cell_para_idx as usize,
             end_logical as usize,
-        )
-        .map_err(|e| e.into())
+        )?;
+        if let Some(clip) = &mut self.clipboard {
+            clip.moves_history = moves == Some(true);
+        }
+        Ok(copied)
     }
 
     /// 컨트롤 객체(표, 이미지, 도형)를 내부 클립보드에 복사한다.
