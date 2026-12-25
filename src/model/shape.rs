@@ -505,6 +505,7 @@ impl Default for ShapeComponentAttr {
             render_b: 0.0,
             render_c: 0.0,
             ctrl_data: None,
+            id_was_zero: false,
         }
     }
 }
