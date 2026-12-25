@@ -1709,8 +1709,12 @@ impl DocumentCore {
                 "붙일 캐럿 위치를 확인해 주세요".into(),
             ));
         }
-        let (text, _) = logical_to_text_offset(para, logical_offset);
-        self.paste_internal_at_caret_native(section_idx, para_idx, text, Some(logical_offset))
+        self.paste_internal_at_caret_native(
+            section_idx,
+            para_idx,
+            logical_offset,
+            Some(logical_offset),
+        )
     }
 
     /// 내부 클립보드를 본문 논리 캐럿(`insertTextLogical` 과 같은 축)에 붙인다.
@@ -1735,21 +1739,15 @@ impl DocumentCore {
                 "붙일 캐럿 위치를 확인해 주세요".into(),
             ));
         }
-        let text_fragment = self.clipboard.as_ref().is_some_and(|clipboard| {
-            matches!(clipboard.paragraphs.as_slice(), [only] if only.controls.is_empty())
-        });
-        if text_fragment {
-            let (text, _) = logical_to_text_offset(para, logical_offset);
-            return self.paste_internal_at_caret_native(
-                section_idx,
-                para_idx,
-                text,
-                Some(logical_offset),
-            );
-        }
-        self.paste_internal_at_caret_native(section_idx, para_idx, logical_offset, None)
+        self.paste_internal_at_caret_native(
+            section_idx,
+            para_idx,
+            logical_offset,
+            Some(logical_offset),
+        )
     }
 
+    /// `logical`이 없으면 `char_offset`은 `paste_internal_native`가 받는 자리다.
     fn paste_internal_at_caret_native(
         &mut self,
         section_idx: usize,
@@ -1774,6 +1772,10 @@ impl DocumentCore {
             )));
         }
 
+        // 아래에서 머리말이 빠져 글만 남아도 받은 자리는 담긴 조각의 축 그대로다.
+        let logical = logical.or_else(|| {
+            (clip_paras.len() > 1 || !clip_paras[0].controls.is_empty()).then_some(char_offset)
+        });
         if !self.paste_keeps_header_footer {
             drop_repeated_header_footers(
                 &self.document.sections[section_idx],
@@ -1797,6 +1799,8 @@ impl DocumentCore {
 
             // 텍스트 삽입
             let target = &self.document.sections[section_idx].paragraphs[para_idx];
+            let char_offset =
+                logical.map_or(char_offset, |at| logical_to_text_offset(target, at).0);
             let caret_base = super::text_editing::insertion_caret_base(target, char_offset);
             let inserted_at = char_offset.min(target.text.chars().count());
             super::text_editing::insert_body_text_with_field_affinity(

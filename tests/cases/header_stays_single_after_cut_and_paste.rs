@@ -298,3 +298,35 @@ fn a_header_with_a_change_record_stays_single() {
         assert_eq!(headers.count(), 1, "{name}");
     }
 }
+
+/// 조각에서 머리말이 빠져 글만 남아도 개체 뒤 캐럿 자리에 붙고, 캐럿은 붙인 글 뒤에 선다.
+#[test]
+fn a_piece_that_loses_its_header_lands_at_the_caret() {
+    for note in [false, true] {
+        for header in [false, true] {
+            let mut core = blank(&["가나다", "라마바사"]);
+            if header {
+                core.create_header_footer_native(0, true, 0).unwrap();
+            }
+            if note {
+                core.insert_footnote_native(0, 1, 1).unwrap();
+            } else {
+                core.insert_equation_native(0, 1, 1, "x", 1000, 0).unwrap();
+            }
+            core.copy_selection_logical_native(0, 0, 0, 0, 3).unwrap();
+            let pasted: serde_json::Value =
+                serde_json::from_str(&core.paste_internal_logical_native(0, 1, 2).unwrap())
+                    .unwrap();
+            let case = format!("각주 {note}, 머리말 {header}");
+            assert_eq!(pasted["charOffset"], 4, "{case}");
+            for (name, doc) in [("화면", core.document().clone())]
+                .into_iter()
+                .chain(reopened(&core).map(|(name, doc)| (name, doc.document().clone())))
+            {
+                let para = &doc.sections[0].paragraphs[1];
+                assert_eq!(para.text, "라가나다마바사", "{case}, {name}");
+                assert_eq!(para.control_text_positions(), [1], "{case}, {name}");
+            }
+        }
+    }
+}
