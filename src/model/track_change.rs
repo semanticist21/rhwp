@@ -989,6 +989,7 @@ mod saved_line_tests {
         };
         let mut tracking = ParagraphTracking {
             first_format: None,
+            split_from_front: false,
             items: vec![
                 TrackedAt {
                     pos: 2,
