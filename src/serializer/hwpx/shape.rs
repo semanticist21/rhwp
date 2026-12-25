@@ -111,7 +111,7 @@ where
         .unwrap_or("LEFT");
     let font_type = match art.font_type {
         1 => "TTF",
-        2 => "HFT",
+        2 => "HTF",
         _ => "REP",
     };
     let line_spacing = xml_value(storage, art.line_spacing)?;
@@ -159,9 +159,12 @@ where
         }
         end_tag_with_storage(w, "hp:outline", storage)?;
     }
-    write_sz_with_storage(w, c, storage)?;
-    write_pos_with_storage(w, c, storage)?;
-    write_out_margin_with_storage(w, c, storage)?;
+    // 한컴은 묶음 안 글맵시에 배치 자식을 적지 않는다. 자리는 묶음과 변환 행렬이 정한다.
+    if sa.group_level == 0 {
+        write_sz_with_storage(w, c, storage)?;
+        write_pos_with_storage(w, c, storage)?;
+        write_out_margin_with_storage(w, c, storage)?;
+    }
     if let Some(cap) = &rect.drawing.caption {
         write_caption_with_storage(w, cap, ctx, storage)?;
     }

@@ -5624,7 +5624,8 @@ fn parse_text_art_pr(e: &quick_xml::events::BytesStart, art: &mut crate::model::
             b"fontType" => {
                 art.font_type = match attr_str(&attr).as_str() {
                     "TTF" => 1,
-                    "HFT" => 2,
+                    // 한컴은 글맵시의 한글 전용 글꼴을 `HTF`로 적는다.
+                    "HTF" | "HFT" => 2,
                     _ => 0,
                 }
             }
