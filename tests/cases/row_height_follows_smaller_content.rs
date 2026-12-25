@@ -294,6 +294,73 @@ fn sizes(core: &DocumentCore) -> (u32, Vec<i64>) {
 }
 
 #[test]
+fn a_batch_that_moves_the_table_to_another_paragraph_still_fits_its_height() {
+    // 표 앞에서 문단을 나누거나 앞 문단에 합치면 표가 다른 문단으로 간다. 측정값이 따라가지 않으면 표 높이가
+    // 그대로였다.
+    type Step = fn(&mut DocumentCore);
+    let smaller: Step = |core| {
+        let (para, control) = first_table(core);
+        core.apply_char_format_in_cell_native(0, para, control, 4, 0, 0, 3, r#"{"fontSize":1000}"#)
+            .unwrap();
+    };
+    let longer: Step = |core| {
+        let (para, control) = first_table(core);
+        core.insert_text_in_cell_native(0, para, control, 8, 0, 0, &"긴 글 ".repeat(40))
+            .unwrap();
+    };
+    let split: Step = |core| {
+        core.split_paragraph_native(0, first_table(core).0, 0, None)
+            .unwrap();
+    };
+    let merge: Step = |core| {
+        core.merge_paragraph_native(0, first_table(core).0).unwrap();
+    };
+    let page_break: Step = |core| {
+        core.insert_page_break_native(0, first_table(core).0, 0)
+            .unwrap();
+    };
+    let below = |core: &DocumentCore| {
+        let last = core.document().sections[0].paragraphs.len() - 1;
+        let json = core.get_cursor_rect_native(0, last, 0).unwrap();
+        let rect: serde_json::Value = serde_json::from_str(&json).unwrap();
+        (
+            rect["pageIndex"].as_u64().unwrap(),
+            rect["y"].as_f64().unwrap().round() as i64,
+        )
+    };
+    for hwpx in [false, true] {
+        let cases: [(&str, &[Step]); 8] = [
+            ("나누기, 작은 글자", &[split, smaller]),
+            ("작은 글자, 나누기", &[smaller, split]),
+            ("나누기, 긴 글", &[split, longer]),
+            ("긴 글, 나누기", &[longer, split]),
+            ("쪽 나누기, 작은 글자", &[page_break, smaller]),
+            ("작은 글자, 쪽 나누기", &[smaller, page_break]),
+            ("나누고 합치기, 작은 글자", &[split, merge, smaller]),
+            ("작은 글자, 나누고 합치기", &[smaller, split, merge]),
+        ];
+        for (name, steps) in cases {
+            let mut single = filled(true, hwpx);
+            let mut batch = filled(true, hwpx);
+            let before = sizes(&single);
+            batch.begin_batch_native().unwrap();
+            for step in steps {
+                step(&mut single);
+                step(&mut batch);
+            }
+            batch.end_batch_native().unwrap();
+            let expected = (sizes(&single), below(&single));
+            assert_ne!(expected.0, before, "{name} hwpx={hwpx}");
+            assert_eq!(
+                (sizes(&batch), below(&batch)),
+                expected,
+                "{name} hwpx={hwpx}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_command_shrinks_rows_whose_text_was_deleted_and_laid_out_before() {
     // 글을 지우고 쪽을 나눈 뒤의 명령은 직전 측정과 견주면 줄어든 내용을 모른다. 바로 이어진 명령과 같아야 한다.
     // 한/글 12.30 Mac은 저장된 표 높이가 행보다 커도 행을 내용 높이로 그린다. 저장한 표 높이가 행과 같아야

@@ -5547,6 +5547,10 @@ impl DocumentCore {
             );
         }
         self.mark_section_dirty(section_idx);
+        // 문단 수가 바뀐 편집 뒤에도 표마다 제 측정값을 잇는다.
+        if let Some(measured) = self.measured_sections.get_mut(section_idx) {
+            measured.follow_tables(&self.document.sections[section_idx].paragraphs);
+        }
         // 전체 문단 dirty (모두 재측정 필요)
         if section_idx < self.dirty_paragraphs.len() {
             self.dirty_paragraphs[section_idx] = None;
@@ -5709,6 +5713,9 @@ impl DocumentCore {
         // measured_sections: 인덱스 조정으로 기존 측정값 재사용 (전체 재측정 회피)
         if section_idx < self.measured_sections.len() {
             self.measured_sections[section_idx].shift_for_insert(para_idx);
+            // 표를 품은 문단을 나누면 표가 새 문단으로 간다. 옛 자리에 남은 측정값으로는 표 높이를 다시 맞추지 못한다.
+            self.measured_sections[section_idx]
+                .follow_tables(&self.document.sections[section_idx].paragraphs);
         }
         // dirty_paragraphs: 삽입된 문단과 분할 원본만 dirty 표시
         if section_idx < self.dirty_paragraphs.len() {
@@ -5742,7 +5749,15 @@ impl DocumentCore {
         self.mark_section_dirty(section_idx);
         // measured_sections: 인덱스 조정으로 기존 측정값 재사용
         if section_idx < self.measured_sections.len() {
-            self.measured_sections[section_idx].shift_for_remove(para_idx);
+            let measured = &mut self.measured_sections[section_idx];
+            // 표를 품은 문단을 앞 문단에 합치면 표는 남는다. 그 측정값을 지운 문단과 함께 버리지 않는다.
+            let tables = measured
+                .follow_tables(&self.document.sections[section_idx].paragraphs)
+                .then(|| std::mem::take(&mut measured.tables));
+            measured.shift_for_remove(para_idx);
+            if let Some(tables) = tables {
+                measured.tables = tables;
+            }
         }
         // dirty_paragraphs: 병합 대상 문단만 dirty 표시
         if section_idx < self.dirty_paragraphs.len() {

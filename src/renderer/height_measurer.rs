@@ -8345,8 +8345,8 @@ impl MeasuredSection {
     }
 
     /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 불러온 높이를 잇도록 차례대로 새 번호를 준다. 표가 늘거나 줄었으면
-    /// 어느 표인지 알 수 없어 버린다.
-    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) {
+    /// 어느 표인지 알 수 없어 그대로 두고 false다.
+    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) -> bool {
         let places = || {
             paragraphs.iter().enumerate().flat_map(|(para, p)| {
                 (p.controls.iter().enumerate())
@@ -8355,11 +8355,12 @@ impl MeasuredSection {
             })
         };
         if places().count() != self.tables.len() {
-            self.tables.clear();
+            return false;
         }
         for (table, place) in self.tables.iter_mut().zip(places()) {
             (table.para_index, table.control_index) = place;
         }
+        true
     }
 
     /// 문단 삽입 시 인덱스 조정 (전체 재측정 회피).
