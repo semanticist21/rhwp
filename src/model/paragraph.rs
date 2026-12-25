@@ -4426,13 +4426,7 @@ impl Paragraph {
 
         // 변경 추적 이력 결합 — 뒤 문단 항목은 결합 지점만큼 민다.
         if self.tracking.is_some() || other.tracking.is_some() {
-            let format = (self.para_shape_id, self.style_id);
-            let tracking = self.tracking.get_or_insert_with(Default::default);
-            // 뒤 문단에 이어진 저장 문단이 있어도 저장하고 다시 열면 지금 보이는 서식이 나오게 한다.
-            if (other.tracking.as_ref()).is_some_and(|t| t.first_format.is_some()) {
-                tracking.first_format.get_or_insert(format);
-            }
-            tracking.append(other.tracking.as_deref(), utf16_end);
+            self.append_tracking(other, utf16_end);
         }
 
         // 글을 모두 지운 문단은 숨은 원문만 품는다. 남는 글이 없으므로 글자 모양과 줄은 앞 문단 것을 둔다.

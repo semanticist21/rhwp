@@ -785,3 +785,147 @@ fn a_link_around_recorded_text_follows_that_text() {
         }
     }
 }
+
+/// 지운 문단 끝으로 이은 문단에 다른 문단을 이어도, 거절하면 저장 문단마다 제 서식이 돌아온다.
+#[test]
+fn joined_paragraphs_get_their_own_formats_back_after_a_visible_join() {
+    const DATE: &str = "2026-12-02T06:15:00Z";
+    type Step = fn(&mut DocumentCore);
+    // 문단 끝을 지운 기록을 남기고 잇는다.
+    fn delete_end(core: &mut DocumentCore, para: usize) {
+        let end = (core.document().sections[0].paragraphs[para].text)
+            .chars()
+            .count();
+        core.record_boundary_before_merge(0, para, &[], end, "검토자", DATE)
+            .unwrap();
+        core.merge_paragraph_native(0, para + 1).unwrap();
+    }
+    // 기록 없이 잇는다.
+    fn join(core: &mut DocumentCore, para: usize) {
+        core.merge_paragraph_native(0, para + 1).unwrap();
+    }
+    fn lines(core: &DocumentCore) -> Vec<(String, u16)> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| (p.text.clone(), p.para_shape_id))
+            .collect()
+    }
+    // (이름, 편집, 모두 거절한 문단과 처음 서식의 주인)
+    let cases: [(&str, Step, &[(&str, usize)]); 7] = [
+        (
+            "지운 끝 다음 그냥 잇기",
+            |core| {
+                delete_end(core, 0);
+                join(core, 0);
+                join(core, 0);
+            },
+            &[("가가", 0), ("나나다다라라", 1)],
+        ),
+        (
+            "지운 끝이 있는 두 문단 잇기",
+            |core| {
+                delete_end(core, 2);
+                delete_end(core, 0);
+                join(core, 0);
+            },
+            &[("가가", 0), ("나나다다", 1), ("라라", 3)],
+        ),
+        (
+            "지운 끝이 있는 문단을 앞 문단에 잇기",
+            |core| {
+                delete_end(core, 2);
+                join(core, 1);
+            },
+            &[("가가", 0), ("나나다다", 1), ("라라", 3)],
+        ),
+        (
+            "뒤에서부터 지운 끝",
+            |core| {
+                delete_end(core, 2);
+                delete_end(core, 1);
+                delete_end(core, 0);
+            },
+            &[("가가", 0), ("나나", 1), ("다다", 2), ("라라", 3)],
+        ),
+        (
+            "앞에서부터 지운 끝",
+            |core| {
+                delete_end(core, 0);
+                delete_end(core, 0);
+                delete_end(core, 0);
+            },
+            &[("가가", 0), ("나나", 1), ("다다", 2), ("라라", 3)],
+        ),
+        (
+            "이은 문단을 나누고 다시 잇기",
+            |core| {
+                delete_end(core, 1);
+                core.split_paragraph_native(0, 1, 1, None).unwrap();
+                join(core, 1);
+            },
+            &[("가가", 0), ("나나", 1), ("다다", 2), ("라라", 3)],
+        ),
+        (
+            "이은 문단의 글 지우기",
+            |core| {
+                delete_end(core, 1);
+                core.record_text_edit(0, 1, &[], 0, 1, "", "검토자", DATE, false)
+                    .unwrap();
+            },
+            &[("가가", 0), ("나나", 1), ("다다", 2), ("라라", 3)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, edit, rejected) in cases {
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.insert_text_native(0, 0, 0, "가가나나다다라라")
+            .unwrap();
+        for para in 0..3 {
+            core.split_paragraph_native(0, para, 2, None).unwrap();
+        }
+        for para in 0..4 {
+            let props = format!(r#"{{"lineSpacing":{}}}"#, 110 + 20 * para);
+            core.apply_para_format_native(0, para, &props).unwrap();
+        }
+        let formats: Vec<u16> = lines(&core).into_iter().map(|line| line.1).collect();
+        assert_eq!(
+            formats
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
+        edit(&mut core);
+        let edited = lines(&core);
+        let rejected: Vec<_> = (rejected.iter())
+            .map(|&(text, owner)| (text.to_string(), formats[owner]))
+            .collect();
+        for (kind, bytes) in [
+            ("hwp", core.export_hwp_native().unwrap()),
+            ("hwpx", core.export_hwpx_native().unwrap()),
+        ] {
+            let context = format!("{name} {kind}");
+            for accept in [false, true] {
+                let mut reopened = DocumentCore::from_bytes(&bytes).unwrap();
+                if lines(&reopened) != edited {
+                    failures.push(format!(
+                        "{context}: 다시 열기 {:?} != {edited:?}",
+                        lines(&reopened)
+                    ));
+                }
+                let count = track_change::change_records(&reopened.document().doc_info).count();
+                for id in (1..=count as u32).rev() {
+                    reopened.decide_text_change(id, accept).unwrap();
+                }
+                let expected = if accept { &edited } else { &rejected };
+                if &lines(&reopened) != expected {
+                    failures.push(format!(
+                        "{context}: 수락={accept} {:?} != {expected:?}",
+                        lines(&reopened)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

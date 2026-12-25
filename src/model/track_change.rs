@@ -283,6 +283,9 @@ pub struct ParagraphTracking {
     /// 숨은 문단 끝으로 이은 문단은 살아남은 마지막 문단 끝의 서식을 쓴다. 그때 첫 저장 문단이 원래 쓰던
     /// (문단 모양, 스타일)이다. 값이 있으면 보이는 문단의 서식은 마지막 저장 문단의 것이고, 없으면 첫 저장 문단의 것이다.
     pub first_format: Option<(u16, u8)>,
+    /// 이은 문단을 나눈 뒤쪽이다. 앞쪽은 `first_format`을 쓰던 저장 문단의 앞부분인데 보이는 서식만 함께 쓴다.
+    /// 다시 이으면 그 저장 문단의 서식을 되찾는다.
+    pub split_from_front: bool,
 }
 
 /// 한 문단에 이어진 저장 문단마다의 서식. `head`는 그 저장 문단을 여는 경계 항목이고, 첫 저장 문단이면 `None`이다.
@@ -343,6 +346,40 @@ impl Paragraph {
             }
         }
         (self.para_shape_id, self.style_id) = format;
+    }
+
+    /// 뒤 문단(`other`)의 이력을 `offset`에 잇는다. 뒤 문단이 숨은 경계를 지녔으면 그 마지막 저장 문단이 이은 문단의
+    /// 마지막이 되어 보이는 서식을 정한다. 지금까지 보이던 이 문단의 서식은 제 저장 문단에 남긴다.
+    pub(crate) fn append_tracking(&mut self, other: &Paragraph, offset: u32) {
+        let last_break = |t: &ParagraphTracking| {
+            (t.items.iter()).rposition(|t| matches!(t.item, TrackedItem::Break(_)))
+        };
+        let visible = (self.para_shape_id, self.style_id);
+        let theirs = other.tracking.as_deref();
+        let tracking = self.tracking.get_or_insert_with(Default::default);
+        let last = theirs.and_then(last_break);
+        let joined =
+            tracking.first_format.is_some() || theirs.is_some_and(|t| t.first_format.is_some());
+        let mut format = None;
+        if let (Some(at), Some(theirs), true) = (last, theirs, joined) {
+            let last_format = other.stored_format(Some(at));
+            let own = theirs
+                .first_format
+                .filter(|_| {
+                    theirs.split_from_front && visible == (other.para_shape_id, other.style_id)
+                })
+                .unwrap_or(visible);
+            let front = last_break(tracking).filter(|_| tracking.first_format.is_some());
+            match front.map(|at| &mut tracking.items[at].item) {
+                Some(TrackedItem::Break(head)) => (head.para_shape_id, head.style_id) = own,
+                _ => tracking.first_format = Some(own),
+            }
+            format = Some(last_format);
+        }
+        tracking.append(theirs, offset);
+        if let Some(format) = format {
+            (self.para_shape_id, self.style_id) = format;
+        }
     }
 
     /// 이력을 이 문단의 것으로 둔다. 숨은 경계가 없으면 첫 저장 문단의 서식을 따로 둘 까닭이 없다.
@@ -751,6 +788,7 @@ impl ParagraphTracking {
         (!back.is_empty()).then(|| {
             Box::new(ParagraphTracking {
                 items: back,
+                split_from_front: back_format.is_some(),
                 first_format: back_format,
                 ..Default::default()
             })

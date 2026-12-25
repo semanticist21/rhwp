@@ -120,7 +120,9 @@ impl DocumentCore {
         {
             return Err(unsupported());
         }
-        let meta = next.capture_meta();
+        let mut meta = next.capture_meta();
+        // 뒤 문단도 숨은 경계로 이은 문단이면 이 경계가 여는 것은 그 첫 저장 문단이다.
+        (meta.para_shape_id, meta.style_id) = next.stored_format(None);
         self.record_paragraph_boundary(section, parent, path, offset, Some(meta), author, date)
     }
 
