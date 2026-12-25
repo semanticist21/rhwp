@@ -1653,6 +1653,53 @@ impl DocumentCore {
         Ok(())
     }
 
+    /// `path`가 가리키는 셀에 글로 붙일 문단에 섞여 온 PDF 테두리 그림을 셀 붙이기처럼 보통 그림으로 둔다. 테두리를
+    /// 그림으로 그린 표에서 제 테두리를 잃은 셀에 꼭 맞는 그림만 남긴다. 셀 글을 모두 오리면 테두리도 함께 나가므로
+    /// 되붙일 때 돌아와야 한다.
+    pub(super) fn release_border_paint_in_text(
+        &self,
+        section_idx: usize,
+        parent_para_idx: usize,
+        path: &[(usize, usize, usize)],
+        paragraphs: &mut [crate::model::paragraph::Paragraph],
+    ) {
+        use crate::model::border_paint::{
+            common_mut, fits_cell_frame, valid_paint, PaintRef, Resources,
+        };
+        // 글상자·주석·캡션에는 테두리를 가질 셀이 없다.
+        let cell = (self
+            .resolve_table_by_path(section_idx, parent_para_idx, path)
+            .ok())
+        .zip(path.last())
+        .and_then(|(table, &(_, cell, _))| {
+            Some((table.common.instance_id, table.cells.get(cell)?))
+        });
+        let lost_borders = matches!(
+            self.has_drawn_table_borders(section_idx, parent_para_idx, path),
+            Ok(true)
+        ) && cell.is_some_and(|(_, cell)| {
+            (cell.paragraphs.iter().flat_map(|para| &para.controls))
+                .filter_map(PaintRef::from_control)
+                .all(|paint| paint.common().cell_border_paint.is_none())
+        });
+        let mut resources = Resources::new(&self.document.bin_data_content);
+        for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
+            let Some(paint) = PaintRef::from_control(control) else {
+                continue;
+            };
+            let border = lost_borders
+                && cell.is_some_and(|(id, cell)| {
+                    valid_paint(id, cell, paint, &mut resources).is_some()
+                });
+            let frame = paint.common().cell_frame_paint
+                && cell.is_some_and(|(id, cell)| fits_cell_frame(id, cell, paint, &mut resources));
+            if let Some(common) = common_mut(control) {
+                common.cell_border_paint = common.cell_border_paint.filter(|_| border);
+                common.cell_frame_paint = frame;
+            }
+        }
+    }
+
     /// 본문 표에 딸린 PDF 테두리 그림을 셀 안팎 모두 보통 그림으로 둔다. 보이는 모양은 같다.
     fn release_table_border_paint(
         &mut self,

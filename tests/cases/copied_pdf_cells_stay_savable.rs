@@ -309,6 +309,96 @@ fn a_table_with_drawn_borders_takes_lines_after_cells_are_inserted() {
     }
 }
 
+/// 테두리 노릇을 하는 그림의 수. 셀 앞에 그리는 자리만 지닌 보통 그림은 세지 않는다.
+fn borders(table: &Table) -> usize {
+    (table.cells.iter())
+        .flat_map(|cell| &cell.paragraphs)
+        .flat_map(|para| &para.controls)
+        .filter_map(common)
+        .filter(|common| common.cell_border_paint.is_some())
+        .count()
+}
+
+/// 표 첫 셀의 글을 모두 골라 복사하고 그 끝(문단, 논리 자리)을 돌려준다.
+fn copy_cell_text(core: &mut DocumentCore, source: u32) -> (usize, usize) {
+    let (para, path, table) = find(core, source);
+    let last = table.cells[0].paragraphs.len() - 1;
+    let end = (0..200)
+        .rev()
+        .find(|&end| {
+            core.copy_selection_in_cell_by_path_logical_native(0, para, &path, 0, 0, last, end)
+                .is_ok()
+        })
+        .unwrap();
+    (last, end)
+}
+
+/// 셀의 글을 골라 다른 표에 글로 붙이면 따라온 테두리 그림은 그 표의 테두리가 아니다.
+#[test]
+fn cell_text_pasted_into_another_table_brings_no_borders() {
+    for (name, source) in sources() {
+        for by_path in [true, false] {
+            let label = format!("{name}의 {source}, 경로 {by_path}");
+            let mut core = open(name);
+            copy_cell_text(&mut core, source);
+            let id = add_table(&mut core);
+            let (para, path, _) = find(&core, id);
+            if by_path {
+                core.paste_internal_in_cell_by_path_native(0, para, &path, 0)
+            } else {
+                core.paste_internal_in_cell_native(0, para, path[0].0, 0, 0, 0)
+            }
+            .unwrap();
+            assert_eq!(borders(&find(&core, id).2), 0, "{label}");
+            check(&core, &label);
+            for row in [true, false] {
+                core.edit_table_lines_by_path(0, para, &path, row, false, 0, true)
+                    .unwrap_or_else(|error| panic!("{label}, 줄 {row}: {error}"));
+            }
+            save(&core, &format!("{label}, 줄·칸 넣기"));
+        }
+    }
+}
+
+/// 테두리 그림이 든 표의 다른 셀에 글로 붙이면 그 셀의 제 테두리만 남는다.
+#[test]
+fn cell_text_pasted_into_another_cell_adds_no_borders() {
+    for (name, source) in sources() {
+        let label = format!("{name}의 {source}");
+        let mut core = open(name);
+        copy_cell_text(&mut core, source);
+        let (para, path, table) = find(&core, source);
+        let mut target = path.clone();
+        target.last_mut().unwrap().1 = table.cells.len() - 1;
+        core.paste_internal_in_cell_by_path_native(0, para, &target, 0)
+            .unwrap();
+        assert_eq!(borders(&find(&core, source).2), borders(&table), "{label}");
+        save(&core, &label);
+    }
+}
+
+/// 셀의 글을 모두 오려 그 셀에 되붙이면 함께 지워진 테두리도 그 셀의 테두리로 돌아온다.
+#[test]
+fn cell_text_cut_and_pasted_back_keeps_its_borders() {
+    let mut cut = 0;
+    for (name, source) in sources() {
+        let label = format!("{name}의 {source}");
+        let mut core = open(name);
+        let (para, path, table) = find(&core, source);
+        let (last, end) = copy_cell_text(&mut core, source);
+        core.delete_range_in_cell_logical_by_path(0, para, &path, 0, 0, last, end)
+            .unwrap();
+        cut += borders(&table) - borders(&find(&core, source).2);
+        core.paste_internal_in_cell_by_path_native(0, para, &path, 0)
+            .unwrap();
+        assert_eq!(borders(&find(&core, source).2), borders(&table), "{label}");
+        core.edit_table_lines_by_path(0, para, &path, true, false, 0, true)
+            .unwrap_or_else(|error| panic!("{label}, 줄 넣기: {error}"));
+        save(&core, &label);
+    }
+    assert!(cut > 0, "오린 글에 테두리가 딸려 나가야 한다");
+}
+
 /// 전에 붙여 이미 번호가 겹친 문서(복구한 사본)도 저장한다.
 #[test]
 fn a_document_with_ambiguous_border_owners_can_be_saved() {
