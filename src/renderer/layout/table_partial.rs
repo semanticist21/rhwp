@@ -3365,9 +3365,6 @@ impl LayoutEngine {
                 }
             }
             let reflow_block_flow = self.reflow_block_cell_flow_in_cell(cell, table, styles);
-            let child_left_to_next_cut = cut_units.and_then(|(start, end)| {
-                self.child_table_left_to_next_cut(table, cell, start, end, styles)
-            });
             for cp_idx in loop_start..loop_end_excl {
                 let para = &cell.paragraphs[cp_idx];
                 let no_overlap_square_stack = if deferred_opening_picture_height.is_some() {
@@ -5543,9 +5540,27 @@ cell_y + pad_top + match cell.vertical_align {
                             Control::Table(nested_table) => {
                                 // 현재 컷이 글줄에서 끝나면 자식 표는 다음 조각이 배치한다.
                                 // 셀 clip은 아직 선택되지 않은 자식의 쪽 소속을 정하지 않는다.
-                                if child_left_to_next_cut == Some(cp_idx)
-                                    || (projected_table_anchor.is_some()
-                                        && nested_cursor_split.is_none())
+                                let whole_child = cut_units.and_then(|cut| {
+                                    self.whole_child_table_in_cut(
+                                        table,
+                                        cell,
+                                        cut,
+                                        (cp_idx, ctrl_idx),
+                                        styles,
+                                    )
+                                });
+                                if cut_units.is_some_and(|cut| {
+                                    !whole_child.unwrap_or_else(|| {
+                                        !self.child_table_left_to_next_cut(
+                                            table,
+                                            cell,
+                                            cut,
+                                            (cp_idx, ctrl_idx),
+                                            styles,
+                                        )
+                                    })
+                                }) || (projected_table_anchor.is_some()
+                                    && nested_cursor_split.is_none())
                                 {
                                     continue;
                                 }
@@ -5560,22 +5575,38 @@ cell_y + pad_top + match cell.vertical_align {
                                 // 텍스트 줄만 선택된 조각은 같은 문단의 다른 저장 줄에
                                 // 실린 TAC 표를 소유하지 않는다. 실제 중첩 행·재귀 컷이
                                 // 선택된 경우에는 그 컷이 원본 줄 대신 소유권을 정한다.
-                                if nested_table.common.treat_as_char
-                                    && cut_units.is_some()
+                                let lines_exclude_table = |from: usize, to: usize| {
+                                    nested_table.common.treat_as_char
+                                        && stored_control_owned_by_line_window(
+                                            para, ctrl_idx, from, to,
+                                        )
+                                        .or_else(|| {
+                                            frame_owner.map(|owner| from <= owner && owner < to)
+                                        })
+                                        .is_some_and(|owned| !owned)
+                                };
+                                if cut_units.is_some()
+                                    && whole_child.is_none()
                                     && nested_cut_rows.is_none()
                                     && nested_cursor_split.is_none()
                                     && mixed_nested_split.is_none()
-                                    && stored_control_owned_by_line_window(
-                                        para, ctrl_idx, start_line, end_line,
-                                    )
-                                    .or_else(|| {
-                                        frame_owner
-                                            .map(|owner| start_line <= owner && owner < end_line)
-                                    })
-                                    .is_some_and(|owned| !owned)
+                                    && lines_exclude_table(start_line, end_line)
                                 {
                                     continue;
                                 }
+                                // 다음 조각이 같은 문단의 남은 줄에서 시작하면 이 표도 그 조각이 그린다.
+                                let next_cut_draws_table = || {
+                                    cut_units.is_some_and(|(_, end)| {
+                                        let (from, to) = self.cell_line_ranges_from_cut(
+                                            cell,
+                                            table,
+                                            styles,
+                                            end,
+                                            usize::MAX,
+                                        )[cp_idx];
+                                        from < to && !lines_exclude_table(from, to)
+                                    })
+                                };
                                 let nested_h = self.calc_nested_table_height(nested_table, styles);
                                 let stored_line_holds_table = !self.profile.get().session_edited()
                                     && self.profile.get().hwp5_stored_pagination_layout()
@@ -5916,9 +5947,9 @@ cell_y + pad_top + match cell.vertical_align {
                                         )
                                     });
                                     // 중첩 표가 가용 공간을 초과하면 NestedTableSplit 적용
-                                    let split_info = if let Some(split) =
-                                        mixed_nested_split.as_ref()
-                                    {
+                                    let split_info = if whole_child.is_some() {
+                                        None
+                                    } else if let Some(split) = mixed_nested_split.as_ref() {
                                         Some(NestedTableSplit {
                                             start_row: split.start_row,
                                             end_row: split.end_row,
@@ -6024,10 +6055,15 @@ cell_y + pad_top + match cell.vertical_align {
                                             recursive_cut: None,
                                         })
                                     } else {
-                                        // 이 조각이 가진 표에 한 행도 넣을 자리가 없으면 온전히 그린다.
-                                        // 뒤에 그릴 조각이 없어 비우면 어느 쪽에도 나오지 않는다.
+                                        // 자리가 모자란 표는 다음 조각이 처음부터 그리면 여기서 그리지 않는다.
+                                        // 그릴 조각이 더 없으면 온전히 그린다. 들어가는 행만 그리면 나머지 행이
+                                        // 어느 쪽에도 나오지 않는다.
+                                        if fitting_rows.is_some() && next_cut_draws_table() {
+                                            continue;
+                                        }
                                         fitting_rows.clone().filter(|split| {
-                                            available_h > 0.0 && split.end_row > split.start_row
+                                            available_h > 0.0
+                                                && split.end_row == nested_table.row_count as usize
                                         })
                                     };
                                     let split_info = split_info.map(|mut split| {
@@ -6067,14 +6103,19 @@ cell_y + pad_top + match cell.vertical_align {
                                             .as_ref()
                                             .is_none_or(|split| split.recursive_cut.is_none())
                                         && fitting_rows.is_some_and(|split| {
-                                            split.end_row < nested_table.row_count as usize
+                                            whole_child.is_some()
+                                                || split.end_row < nested_table.row_count as usize
                                         });
                                     let nested_y = if loses_rows {
                                         // 온전한 표는 남은 높이로 행을 다시 거르지 않는다.
                                         // 컷이 자리를 잡아 둔 표는 칸 안쪽 아래 끝에 맞추고, 자리가 없는
                                         // 표는 온전한 칸(table_layout)처럼 그 끝에서 시작한다.
                                         let reserved =
-                                            if split_info.is_some() { nested_h } else { 0.0 };
+                                            if split_info.is_some() || whole_child.is_some() {
+                                                nested_h
+                                            } else {
+                                                0.0
+                                            };
                                         ctrl_area.y = nested_y.min(
                                             (inner_area.y + inner_area.height - reserved)
                                                 .max(inner_area.y),

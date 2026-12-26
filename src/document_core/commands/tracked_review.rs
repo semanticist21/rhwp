@@ -1608,9 +1608,7 @@ impl DocumentCore {
         self.reflow_decided_cells(&original);
         let mut measured = std::mem::take(&mut self.measured_sections);
         for (rows, section) in measured.iter_mut().zip(&self.document.sections) {
-            if !rows.follow_tables(&section.paragraphs) {
-                rows.tables.clear();
-            }
+            rows.follow_tables(&section.paragraphs);
         }
         self.rebuild_derived_state_after(measured);
         let mut path = Vec::new();

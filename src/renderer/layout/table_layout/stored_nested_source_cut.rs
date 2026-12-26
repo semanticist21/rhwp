@@ -4,35 +4,35 @@ use crate::model::control::Control;
 use crate::model::paragraph::LineSeg;
 use crate::model::shape::TextWrap;
 use crate::model::table::{Cell, Table};
+use crate::renderer::float_placement::nested_overlay_outer_frame;
 
 use super::{CellUnit, LayoutEngine, NestedTableCut, ResolvedStyleSet};
 
 impl LayoutEngine {
-    /// 조각의 끝이 자른 문단의 하위 표가 아직 이 조각에 들어오지 않았으면 그 문단이다.
+    /// 조각의 끝이 자른 문단의 하위 표가 아직 이 조각에 들어오지 않았는가.
     /// 다음 조각의 시작 유닛 뒤에 표의 유닛이 남아 있으므로, 자리가 남아도 표는 그 조각이 그린다.
     /// 문단 안에서 쪽이 나뉘어 저장된 작은 표는 유닛 없이 마지막 글줄 뒤에 놓이므로 그 글줄을 따른다.
     pub(in crate::renderer::layout) fn child_table_left_to_next_cut(
         &self,
         table: &Table,
         cell: &Cell,
-        start: usize,
-        end: usize,
+        (start, end): (usize, usize),
+        (host, control): (usize, usize),
         styles: &ResolvedStyleSet,
-    ) -> Option<usize> {
+    ) -> bool {
         let units = self.cell_units(cell, table, styles);
-        let host = units.get(end)?.para_idx;
-        let mut tables = (cell.paragraphs.get(host)?.controls.iter().enumerate()).filter_map(
-            |(index, control)| match control {
-                Control::Table(child) => Some((index, child.as_ref())),
-                _ => None,
-            },
-        );
-        let (control, child) = tables.next().filter(|_| tables.next().is_none())?;
+        if units.get(end).is_none_or(|unit| unit.para_idx != host) {
+            return false;
+        }
+        let Control::Table(child) = &cell.paragraphs[host].controls[control] else {
+            return false;
+        };
         let owns_child = |unit: &CellUnit| {
             unit.para_idx == host && (unit.nested_row.is_some() || unit.mixed_nested_fragment)
         };
-        let left = if units.iter().any(owns_child) {
-            units[end..].iter().any(owns_child) && !units.get(start..end)?.iter().any(owns_child)
+        if units.iter().any(owns_child) {
+            units[end..].iter().any(owns_child)
+                && !units[start.min(end)..end].iter().any(owns_child)
         } else {
             !child.common.treat_as_char
                 && child.common.text_wrap == TextWrap::TopAndBottom
@@ -42,8 +42,62 @@ impl LayoutEngine {
                 && self
                     .stored_nested_float_placement(table, cell, host, child, control, 0.0, styles)
                     .is_none()
+        }
+    }
+
+    /// 행이나 컷으로 나누지 않는 하위 표를 이 조각이 그리는가. 컷이 표를 나누면 `None`이다.
+    /// 표의 아래 끝이 들어온 조각 하나가 온전히 그린다. 글 앞·뒤 표는 문단 위끝에서 재고, 표가 여럿인
+    /// 문단의 유닛은 어느 표의 것인지 적지 않으므로 표 높이로 나눠 본다.
+    pub(in crate::renderer::layout) fn whole_child_table_in_cut(
+        &self,
+        table: &Table,
+        cell: &Cell,
+        (start, end): (usize, usize),
+        (host, control): (usize, usize),
+        styles: &ResolvedStyleSet,
+    ) -> Option<bool> {
+        let tables: Vec<_> = (cell.paragraphs[host].controls.iter().enumerate())
+            .filter_map(|(index, control)| match control {
+                Control::Table(child) => {
+                    Some((index, child, self.calc_nested_table_height(child, styles)))
+                }
+                _ => None,
+            })
+            .collect();
+        let &(_, child, height) = tables.iter().find(|(index, ..)| *index == control)?;
+        let units = self.cell_units(cell, table, styles);
+        let mut band: Vec<_> = (units.iter().enumerate())
+            .filter(|(_, unit)| unit.para_idx == host)
+            .collect();
+        if band.iter().any(|(_, unit)| unit.nested_row.is_some()) {
+            return None;
+        }
+        let reserved = band.iter().any(|(_, unit)| unit.mixed_nested_fragment);
+        let overlay = nested_overlay_outer_frame(child, 0.0, height, self.dpi)
+            .filter(|_| tables.len() > 1 || !reserved);
+        let bottom = if let Some(frame) = overlay {
+            frame.end
+        } else {
+            band.retain(|(_, unit)| unit.mixed_nested_fragment);
+            if tables.len() < 2
+                || height > self.current_body_area.get().3
+                || band.is_empty()
+                || band.iter().any(|(_, unit)| unit.mixed_nested_recursive)
+            {
+                return None;
+            }
+            let through = tables.iter().filter(|(index, ..)| *index <= control);
+            let share = through.map(|(.., height)| height).sum::<f64>()
+                / tables.iter().map(|(.., height)| height).sum::<f64>();
+            band.iter().map(|(_, unit)| unit.height).sum::<f64>() * share
         };
-        left.then_some(host)
+        let mut edge = 0.0;
+        let owner = band.iter().find(|(_, unit)| {
+            edge += unit.height;
+            edge + 0.5 >= bottom
+        });
+        let (last, _) = owner.or(band.last())?;
+        Some((start..end).contains(last))
     }
 
     /// 현재 조각의 첫 자식이 닫히는 좌표는 그 직후 저장 줄로 확인한다.

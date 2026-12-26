@@ -5871,13 +5871,10 @@ impl DocumentCore {
         if section_idx < self.measured_sections.len() {
             let measured = &mut self.measured_sections[section_idx];
             // 표를 품은 문단을 앞 문단에 합치면 표는 남는다. 그 측정값을 지운 문단과 함께 버리지 않는다.
-            let tables = measured
-                .follow_tables(&self.document.sections[section_idx].paragraphs)
-                .then(|| std::mem::take(&mut measured.tables));
+            measured.follow_tables(&self.document.sections[section_idx].paragraphs);
+            let tables = std::mem::take(&mut measured.tables);
             measured.shift_for_remove(para_idx);
-            if let Some(tables) = tables {
-                measured.tables = tables;
-            }
+            measured.tables = tables;
         }
         // dirty_paragraphs: 병합 대상 문단만 dirty 표시
         if section_idx < self.dirty_paragraphs.len() {
@@ -6425,13 +6422,19 @@ impl DocumentCore {
                 .resize_with(section_index + 1, || MeasuredSection {
                     fallback_paragraphs: Vec::new(),
                     tables: Vec::new(),
+                    gained_tables: false,
                 });
+        }
+        for section in &mut self.document.sections {
+            crate::model::marks::mark_tables(&mut section.paragraphs);
         }
         let tac_host_rows = self.tac_host_row_candidates();
         self.measured_tables[section_index] = pending.measured.tables.clone();
         self.measured_tables[section_index]
             .extend_from_slice(&self.pagination[section_index].endnote_measured_tables);
         self.measured_sections[section_index] = pending.measured;
+        self.measured_sections[section_index]
+            .own_tables(&self.document.sections[section_index].paragraphs);
         self.dirty_sections
             .resize(self.document.sections.len(), false);
         self.dirty_sections[section_index] = false;
@@ -6729,6 +6732,9 @@ impl DocumentCore {
             .map(|started| started.elapsed())
             .unwrap_or_default();
         // 이번에 바뀐 문단의 글자처럼 취급 표는 측정 뒤 저장 줄을 맞춘다(아래 끝).
+        for section in &mut self.document.sections {
+            crate::model::marks::mark_tables(&mut section.paragraphs);
+        }
         let tac_host_rows = self.tac_host_row_candidates();
         // [#2308] #2004 revision cache와 #2195 sparse overlay를 source IR에서 갱신한다.
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);
@@ -6854,6 +6860,7 @@ impl DocumentCore {
                 MeasuredSection {
                     fallback_paragraphs: Vec::new(),
                     tables: Vec::new(),
+                    gained_tables: false,
                 },
             )?;
         }
@@ -6956,6 +6963,7 @@ impl DocumentCore {
                     MeasuredSection {
                         fallback_paragraphs: Vec::new(),
                         tables: Vec::new(),
+                        gained_tables: false,
                     },
                 );
                 if norm.is_some()
@@ -7212,6 +7220,8 @@ impl DocumentCore {
                         // the new measurements without rebuilding earlier page trees.
                         state.active = Some((engine, cursor));
                         self.measured_sections[idx] = measured;
+                        self.measured_sections[idx]
+                            .own_tables(&self.document.sections[idx].paragraphs);
                         return Ok(());
                     }
                     if section_done {
@@ -7264,6 +7274,7 @@ impl DocumentCore {
                 self.measured_tables[idx].push(crate::storage::try_clone(table, storage)?);
             }
             self.measured_sections[idx] = measured;
+            self.measured_sections[idx].own_tables(&self.document.sections[idx].paragraphs);
 
             // ── 수렴 감지: 이전 페이지네이션과 비교하여 변경 흡수 지점 탐색 ──
             // 판단 후 검증: 수렴으로 복사한 결과를 full pagination과 비교하여 정합성 확인

@@ -1169,8 +1169,6 @@ fn tac_host_font_trailing_spacing_px(
 /// 표의 측정된 높이 정보
 #[derive(Debug, Clone)]
 pub struct MeasuredTable {
-    /// 잰 표의 실행 중 표지. 묶음 편집이 표를 옮기거나 지운 뒤에도 같은 표를 찾는다.
-    pub mark: crate::model::marks::ObjectMark,
     /// 문단 인덱스
     pub para_index: usize,
     /// 컨트롤 인덱스
@@ -1193,11 +1191,13 @@ pub struct MeasuredTable {
     /// 표 높이(sz)를 마지막으로 내용에 맞춘 때의 행 선언 높이와 칸 개체 높이의 합(px). 편집 재측정이 이어받는다.
     /// 불러온 값과 견주면 개체가 줄었다가 다시 자란 것을 놓치고, 한 번 자란 표를 고칠 때마다 다시 잰다.
     pub fitted_object_height: f64,
-    /// 불러온 때나 마지막 표 명령 뒤에 잰 내용 행 높이(px, `content_row_heights`). None이면 이 측정이 그것이다. 글만 고친
-    /// 재측정이 이어받아, 글을 지우고 쪽을 나눈 뒤에 온 명령도 준 내용을 안다.
-    pub commanded_content_rows: Option<Vec<f64>>,
+    /// 표 명령이 견줄 앞 내용. None이면 이 측정이 그것이다. 글만 고친 재측정이 이어받아, 글을 지우고 쪽을 나눈
+    /// 뒤에 온 명령도 준 내용을 안다.
+    pub commanded_content_rows: Option<CommandedRows>,
     /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
     pub row_floor_released: bool,
+    /// 잰 표의 표지(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤와 스냅샷에서 그 표를 찾는다.
+    pub owner: Option<u64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
     /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
@@ -1226,6 +1226,17 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
+
+/// 표 명령이 내용이 줄었는지 견줄 행 높이(px, `content_row_heights`).
+#[derive(Clone, Debug)]
+pub struct CommandedRows {
+    /// 불러온 때나 마지막 표 명령 뒤의 내용. 이보다 줄면 표 높이(sz)를 낮출 수 있다.
+    pub last: Vec<f64>,
+    /// 행별 하한(`baseline_row_heights`)을 정한 때의 내용. 이보다 줄어야 하한을 낮춘다. 편집으로 늘린 내용을
+    /// 되돌린 것만으로는 불러온 행이 낮아지지 않는다.
+    pub floor: Vec<f64>,
+}
+
 impl MeasuredTable {
     /// 칸 내용과 안 여백만으로 정한 행 높이(px). 표 크기(sz)로 늘린 몫은 들지 않는다.
     pub(crate) fn content_row_heights(&self) -> Vec<f64> {
@@ -1251,12 +1262,17 @@ impl MeasuredTable {
         rows
     }
 
-    /// 표 명령이 내용이 줄었는지 견줄 행 높이.
-    pub(crate) fn commanded_content_rows(&self) -> Vec<f64> {
-        (self.commanded_content_rows.clone()).unwrap_or_else(|| self.content_row_heights())
+    pub(crate) fn commanded_content_rows(&self) -> CommandedRows {
+        (self.commanded_content_rows.clone()).unwrap_or_else(|| {
+            let last = self.content_row_heights();
+            CommandedRows {
+                floor: last.clone(),
+                last,
+            }
+        })
     }
 
-    /// `rows`(직전 측정의 `commanded_content_rows`)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
+    /// `rows`(직전 측정의 `commanded_content_rows` 가운데 하나)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
     pub(crate) fn content_shrank_from(&self, rows: &[f64]) -> bool {
         const ROUNDING_PX: f64 = 0.15;
         let now = self.content_row_heights();
@@ -1268,7 +1284,8 @@ impl MeasuredTable {
             .any(|(now, before)| now + ROUNDING_PX < *before)
     }
 }
-crate::storage::clone_fields!(MeasuredTable, {mark, para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(CommandedRows, {last, floor});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -2392,8 +2409,10 @@ pub struct MeasuredSection {
     pub fallback_paragraphs: Vec<MeasuredParagraph>,
     /// 표별 측정 정보 (문단 내 인라인 표). 프로덕션 페이지네이션이 읽는 유일한 필드다.
     pub tables: Vec<MeasuredTable>,
+    /// 잰 뒤에 표가 늘었다. 이때 측정값이 모두 제 표를 잃었으면 문서를 바꿔 넣은 것이 아니라 표를 지운 것이다.
+    pub gained_tables: bool,
 }
-crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables});
+crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables, gained_tables});
 
 /// 높이 측정 엔진
 pub struct HeightMeasurer {
@@ -2995,6 +3014,7 @@ impl HeightMeasurer {
         let mut measured = MeasuredSection {
             fallback_paragraphs: Vec::new(),
             tables: Vec::new(),
+            gained_tables: false,
         };
         self.extend_section_measurements_with_storage(
             paragraphs,
@@ -4804,7 +4824,7 @@ let body_height=match nested_body_heights
                 row_heights: storage.filled(rc, 0.0)?,
                 baseline_row_heights: None,
                 commanded_content_rows: None,
-                mark: table.common.mark,
+                owner: None,
                 row_floor_released: false,
                 baseline_declared_row_heights: Vec::new(),
                 fitted_object_height: 0.0,
@@ -7602,7 +7622,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             baseline_row_heights: None,
             fitted_object_height,
             commanded_content_rows: None,
-            mark: table.common.mark,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights,
             row_frame_heights,
@@ -7654,10 +7674,6 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         floor: bool,
         storage: &S,
     ) -> Result<(), S::Error> {
-        // 묶음 편집이 지운 표의 측정값은 그 자리에 남는다. 거기 새로 넣은 표는 잇지 않는다.
-        if prev.mark.get().is_some() && prev.mark.get() != mt.mark.get() {
-            return Ok(());
-        }
         // 하한 기준은 직전 측정이 아니라 **로드 시점 배분**이다 — 직전 측정을
         // 기준으로 삼으면 편집으로 커진 행이 undo/삭제 뒤에도 하한에 걸려
         // 되돌아오지 못한다(셀 끝 Enter 4회 → 역병합 4회: 표가 커진 채 잔존,
@@ -7675,10 +7691,20 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         // 서식·속성 명령이 내용을 줄였을 때만 하한을 낮춘다. 글을 쳐서 커진 행의 지금 높이는 하한으로 삼지
         // 않아야 글을 지웠을 때 불러온 높이로 돌아온다. 이 측정은 옛 표 높이로 늘어나 있을 수 있어
         // `fit_table_height`가 내용 높이까지 마저 낮춘다.
-        let commanded = prev.commanded_content_rows();
-        if !prev.row_floor_released {
-            mt.commanded_content_rows = Some(storage.collect(commanded)?);
-        } else if mt.content_shrank_from(&commanded) {
+        let mut commanded = prev.commanded_content_rows();
+        let mut lowered = false;
+        if prev.row_floor_released {
+            lowered = mt.content_shrank_from(&commanded.floor);
+            commanded.last = mt.content_row_heights();
+            for (floor, height) in commanded.floor.iter_mut().zip(&commanded.last) {
+                *floor = floor.min(*height);
+            }
+        }
+        mt.commanded_content_rows = Some(CommandedRows {
+            last: storage.collect(commanded.last)?,
+            floor: storage.collect(commanded.floor)?,
+        });
+        if lowered {
             for (floor, height) in kept.iter_mut().zip(&mt.row_heights) {
                 *floor = floor.min(*height);
             }
@@ -7822,6 +7848,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         Ok(MeasuredSection {
             fallback_paragraphs: measured_paras,
             tables: measured_tables,
+            gained_tables: false,
         })
     }
 
@@ -7971,6 +7998,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         Ok(MeasuredSection {
             fallback_paragraphs: measured_paras,
             tables: measured_tables,
+            gained_tables: false,
         })
     }
 
@@ -8419,18 +8447,20 @@ impl MeasuredSection {
             .unwrap_or(false)
     }
 
-    /// 잰 자리의 표가 가진 표지를 적는다(`floor_rows_to_prev`도 본다). 그 뒤 표가 옮겨지거나 지워져도 제 측정값을 찾는다.
-    pub(crate) fn mark_tables(&mut self, paragraphs: &[Paragraph]) {
-        for rows in &mut self.tables {
-            let control = (paragraphs.get(rows.para_index))
-                .and_then(|para| para.controls.get(rows.control_index));
-            if let Some(Control::Table(table)) = control {
-                rows.mark = table.common.mark;
-            }
+    /// 잰 표마다 문서의 그 표를 적는다. 정규화한 사본을 쟀어도 원본 표를 적는다.
+    pub(crate) fn own_tables(&mut self, paragraphs: &[Paragraph]) {
+        for table in &mut self.tables {
+            let control = paragraphs
+                .get(table.para_index)
+                .and_then(|para| para.controls.get(table.control_index));
+            table.owner = match control {
+                Some(Control::Table(owner)) => owner.common.mark.get(),
+                _ => None,
+            };
         }
     }
 
-    /// `paragraphs`의 표마다 다음 측정이 이을 행 높이만 남긴 사본. 표지를 적은 측정값은 자리가 달라도 그 표만 잇는다.
+    /// `paragraphs`의 표마다 다음 측정이 이을 행 높이만 남긴 사본.
     pub(crate) fn loaded_rows(&self, paragraphs: &[Paragraph]) -> Self {
         let mut tables = Vec::new();
         for (para_index, para) in paragraphs.iter().enumerate() {
@@ -8438,11 +8468,9 @@ impl MeasuredSection {
                 let Control::Table(table) = control else {
                     continue;
                 };
-                let same = |rows: &&MeasuredTable| match rows.mark.get() {
-                    Some(mark) => table.common.mark.get() == Some(mark),
-                    None => (rows.para_index, rows.control_index) == (para_index, control_index),
-                };
-                tables.extend(self.tables.iter().find(same).map(|rows| MeasuredTable {
+                let mark = table.common.mark.get();
+                let own = |rows: &&MeasuredTable| mark.is_some() && rows.owner == mark;
+                tables.extend(self.tables.iter().find(own).map(|rows| MeasuredTable {
                     para_index,
                     control_index,
                     // 칸을 버리므로 표 명령이 견줄 내용 높이는 지금 적어 둔다.
@@ -8455,26 +8483,51 @@ impl MeasuredSection {
         Self {
             fallback_paragraphs: Vec::new(),
             tables,
+            gained_tables: false,
         }
     }
 
-    /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 불러온 높이를 잇도록 차례대로 새 번호를 준다. 표가 늘거나 줄었으면
-    /// 어느 표인지 알 수 없어 그대로 두고 false다.
-    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) -> bool {
-        let places = || {
-            paragraphs.iter().enumerate().flat_map(|(para, p)| {
-                (p.controls.iter().enumerate())
-                    .filter(|(_, control)| matches!(control, Control::Table(_)))
-                    .map(move |(control, _)| (para, control))
+    /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 제 측정값을 잇도록 새 번호를 주고, 없어진 표의 측정값은 버린다.
+    /// 문서를 사본으로 바꿔 넣어 모든 표를 알아볼 수 없으면 수가 같을 때 차례대로 잇는다.
+    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) {
+        let mut places: Vec<_> = paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(para, p)| {
+                p.controls
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(control, c)| match c {
+                        Control::Table(table) => Some((table.common.mark.get(), (para, control))),
+                        _ => None,
+                    })
             })
-        };
-        if places().count() != self.tables.len() {
-            return false;
-        }
-        for (table, place) in self.tables.iter_mut().zip(places()) {
-            (table.para_index, table.control_index) = place;
-        }
-        true
+            .collect();
+        // 표지가 없는 표는 잰 뒤에 생겼다.
+        let known: std::collections::HashMap<_, _> = (places.iter().copied())
+            .filter(|(owner, _)| owner.is_some())
+            .collect();
+        let owners: std::collections::HashSet<_> =
+            self.tables.iter().map(|table| table.owner).collect();
+        places.retain(|(owner, _)| owner.is_none() || !owners.contains(owner));
+        let lost = (self.tables.iter())
+            .filter(|table| !known.contains_key(&table.owner))
+            .count();
+        let replaced = !self.gained_tables && lost == self.tables.len() && lost == places.len();
+        self.gained_tables |= !replaced && !places.is_empty();
+        let mut places = places.into_iter();
+        self.tables.retain_mut(|table| {
+            let place = match known.get(&table.owner) {
+                Some(&place) => Some((table.owner, place)),
+                None if replaced => places.next(),
+                None => None,
+            };
+            if let Some((owner, place)) = place {
+                table.owner = owner;
+                (table.para_index, table.control_index) = place;
+            }
+            place.is_some()
+        });
     }
 
     /// 문단 삽입 시 인덱스 조정 (전체 재측정 회피).
@@ -8966,7 +9019,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -8998,7 +9051,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9037,7 +9090,7 @@ mod tests {
             row_heights: vec![50.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9068,7 +9121,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9110,7 +9163,7 @@ mod tests {
             row_heights: vec![50.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9147,7 +9200,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9178,7 +9231,7 @@ mod tests {
             row_heights: vec![50.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9311,7 +9364,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9353,7 +9406,7 @@ mod tests {
             row_heights: vec![20.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9389,7 +9442,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9431,7 +9484,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9465,7 +9518,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
-            mark: Default::default(),
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,

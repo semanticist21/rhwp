@@ -562,9 +562,7 @@ impl DocumentCore {
         mut loaded_rows: Vec<MeasuredSection>,
     ) {
         for (rows, section) in loaded_rows.iter_mut().zip(&self.document.sections) {
-            if !rows.follow_tables(&section.paragraphs) {
-                rows.tables.clear();
-            }
+            rows.follow_tables(&section.paragraphs);
         }
         self.rebuild_derived_state_after(loaded_rows);
         // 문서 끝 미주는 마지막 구역이 모아 그린다.

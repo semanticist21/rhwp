@@ -5136,11 +5136,6 @@ impl DocumentCore {
     /// Batch 모드를 시작한다. 이후 Command 호출 시 paginate()를 건너뛴다.
     pub fn begin_batch_native(&mut self) -> Result<String, HwpError> {
         self.batch_mode = true;
-        // 묶음 편집은 다시 재지 않고 표를 옮기거나 지운다. 그 사이 뜨는 스냅샷이 표마다 제 행 높이를 찾게 한다.
-        self.assign_position_marks();
-        for (rows, section) in (self.measured_sections.iter_mut()).zip(&self.document.sections) {
-            rows.mark_tables(&section.paragraphs);
-        }
         self.event_log.clear();
         Ok(super::super::helpers::json_ok())
     }

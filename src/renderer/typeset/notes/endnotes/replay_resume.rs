@@ -130,7 +130,6 @@ impl Words {
 fn table_words(table: &MeasuredTable) -> Vec<u64> {
     // 필드를 더하면 여기서 컴파일이 멈춘다.
     let MeasuredTable {
-        mark: _,
         para_index,
         control_index,
         unwrapped_table_depth,
@@ -142,6 +141,8 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
         fitted_object_height,
         commanded_content_rows,
         row_floor_released,
+        // 표지는 측정값이 아니다.
+        owner: _,
         fragment_block_frames,
         nested_row_trims,
         caption_height,
@@ -164,7 +165,8 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
     words.optional_reals(baseline_row_heights.as_deref());
     words.reals(baseline_declared_row_heights);
     words.real(*fitted_object_height);
-    words.optional_reals(commanded_content_rows.as_deref());
+    words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.last[..]));
+    words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.floor[..]));
     words.count(usize::from(*row_floor_released));
     words.count(fragment_block_frames.len());
     for (start, end) in fragment_block_frames {

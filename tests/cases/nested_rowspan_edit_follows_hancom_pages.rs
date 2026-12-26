@@ -278,6 +278,107 @@ fn typing_beside_the_row_span_cell_keeps_its_child_table_on_its_page() {
     }
 }
 
+/// 첫 칸에 짧은 줄 `lines`개와, 글이 `repeat`번 반복되고 `rows`행 하위 표 `children`개를 품은 문단이 있는 문서.
+fn split_cell_with_children(
+    lines: usize,
+    repeat: usize,
+    (children, rows): (usize, usize),
+    wrap: &str,
+) -> HwpDocument {
+    let mut doc = HwpDocument::create_empty();
+    doc.create_blank_document_native().expect("빈 문서");
+    doc.create_table_native(0, 0, 0, 2, 2).expect("바깥 표");
+    let (host, control) = doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(host, para)| {
+            let table = |control: &Control| matches!(control, Control::Table(_));
+            Some((host, para.controls.iter().position(table)?))
+        })
+        .expect("바깥 표 자리");
+    let paragraphs = |doc: &HwpDocument| -> Vec<Paragraph> {
+        let Control::Table(outer) = &doc.document().sections[0].paragraphs[host].controls[control]
+        else {
+            panic!("바깥 표");
+        };
+        outer.cells[0].paragraphs.clone()
+    };
+    let tables = |para: &Paragraph| {
+        let table = |control: &&Control| matches!(control, Control::Table(_));
+        para.controls.iter().filter(table).count()
+    };
+    let hosts = |doc: &HwpDocument| -> Vec<usize> {
+        let paragraphs = paragraphs(doc);
+        (0..paragraphs.len())
+            .filter(|&index| tables(&paragraphs[index]) > 0)
+            .collect()
+    };
+    for line in 0..lines {
+        let text = format!("줄{line}");
+        let at = text.chars().count();
+        doc.insert_text_in_cell_native(0, host, control, 0, line, 0, &text)
+            .expect("짧은 줄");
+        doc.split_paragraph_in_cell_native(0, host, control, 0, line, at, None)
+            .expect("줄 나누기");
+    }
+    for child in 0..children {
+        let at = paragraphs(&doc).len() - 1;
+        let path = [(control, 0, at)];
+        doc.create_table_in_cell_by_path_native(
+            0,
+            host,
+            &path,
+            0,
+            rows as u16,
+            2,
+            None,
+            Some(&vec![if rows == 1 { 3000 } else { 1500 }; rows]),
+            false,
+        )
+        .expect("하위 표");
+        let at = *hosts(&doc).last().expect("하위 표 문단");
+        for row in 0..rows {
+            doc.insert_text_in_cell_by_path(
+                0,
+                host,
+                &[(control, 0, at), (0, row * 2, 0)],
+                0,
+                &format!("Q{child}{row}"),
+            )
+            .expect("하위 표 글");
+        }
+    }
+    // 하위 표를 한 문단에 모으고 그 문단에 글을 넣는다.
+    let found = hosts(&doc);
+    for _ in found[0]..*found.last().expect("하위 표 문단") {
+        doc.merge_paragraph_in_cell_by_path(0, host, &[(control, 0, found[0] + 1)])
+            .expect("문단 합치기");
+    }
+    doc.insert_text_in_cell_by_path(
+        0,
+        host,
+        &[(control, 0, found[0])],
+        0,
+        &"글줄 채우기 글줄 채우기 글줄 채우기 ".repeat(repeat),
+    )
+    .expect("글");
+    if wrap != "TopAndBottom" {
+        doc.set_table_properties_by_path_native(
+            0,
+            host,
+            &[(control, 0, found[0]), (0, 0, 0)],
+            &format!(r#"{{"textWrap":"{wrap}"}}"#),
+        )
+        .expect("배치");
+    }
+    let last = paragraphs(&doc);
+    let at = last[last.len() - 1].text.chars().count();
+    doc.insert_text_in_cell_native(0, host, control, 0, last.len() - 1, at, "끝줄")
+        .expect("끝줄");
+    doc
+}
+
 #[test]
 fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
     // 다음 조각의 시작 유닛 뒤에 하위 표가 남으면 자리가 있어도 그 조각이 그리고, 남지 않으면 자리가
@@ -312,6 +413,38 @@ fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
                 wrong.push(format!(
                     "{name} 칸 {cell} 문단 {para} ×{repeat} {case}: {pages:?}"
                 ));
+            }
+        }
+    }
+    // 하위 표의 문단이 쪽 사이에서 나뉘고 하위 표가 유닛을 갖지 않는 칸. 다음 조각도 같은 문단을 그린다.
+    let split = [
+        (36, 3, 2, 1, "TopAndBottom"),
+        (38, 3, 2, 1, "TopAndBottom"),
+        (30, 9, 2, 1, "TopAndBottom"),
+        (32, 9, 1, 1, "Square"),
+        (38, 9, 1, 1, "Square"),
+        // 첫 글줄에 놓이는 글 앞 표.
+        (34, 9, 1, 3, "InFrontOfText"),
+        // 글 앞 표가 첫 쪽의 남은 자리보다 크다.
+        (38, 9, 1, 3, "InFrontOfText"),
+        // 컷이 두 표의 유닛 사이를 지난다.
+        (34, 3, 2, 1, "TopAndBottom"),
+        (28, 9, 2, 1, "Square"),
+        // 두 표의 유닛이 표 높이보다 적다.
+        (34, 9, 2, 3, "TopAndBottom"),
+    ];
+    for (lines, repeat, children, rows, wrap) in split {
+        let doc = split_cell_with_children(lines, repeat, (children, rows), wrap);
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwpx", &hwpx)] {
+            for (child, row) in (0..children).flat_map(|c| (0..rows).map(move |r| (c, r))) {
+                let pages = pages_drawing(doc, &format!("Q{child}{row}"));
+                if pages.len() != 1 {
+                    wrong.push(format!(
+                        "줄 {lines} ×{repeat} {wrap} 하위 표 {child} 행 {row} {case}: {pages:?}"
+                    ));
+                }
             }
         }
     }
