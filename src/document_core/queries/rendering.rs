@@ -6267,6 +6267,9 @@ impl DocumentCore {
                     gained_tables: false,
                 });
         }
+        for section in &mut self.document.sections {
+            crate::model::marks::mark_tables(&mut section.paragraphs);
+        }
         let tac_host_rows = self.tac_host_row_candidates();
         self.measured_tables[section_index] = pending.measured.tables.clone();
         self.measured_tables[section_index]
@@ -6571,6 +6574,9 @@ impl DocumentCore {
             .map(|started| started.elapsed())
             .unwrap_or_default();
         // 이번에 바뀐 문단의 글자처럼 취급 표는 측정 뒤 저장 줄을 맞춘다(아래 끝).
+        for section in &mut self.document.sections {
+            crate::model::marks::mark_tables(&mut section.paragraphs);
+        }
         let tac_host_rows = self.tac_host_row_candidates();
         // [#2308] #2004 revision cache와 #2195 sparse overlay를 source IR에서 갱신한다.
         let issue2424_normalize_started = issue2424_profile_enabled.then(std::time::Instant::now);

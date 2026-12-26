@@ -1179,8 +1179,8 @@ pub struct MeasuredTable {
     pub commanded_content_rows: Option<CommandedRows>,
     /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
     pub row_floor_released: bool,
-    /// 잰 표의 주소(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤에 그 표를 찾는다.
-    pub owner: Option<usize>,
+    /// 잰 표의 표지(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤와 스냅샷에서 그 표를 찾는다.
+    pub owner: Option<u64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
     /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
@@ -8337,11 +8337,6 @@ pub(crate) fn compute_row_blocks_with_storage<S: crate::storage::Storage>(
     Ok((start, end))
 }
 
-/// 표를 가리키는 주소. 문단과 컨트롤 목록을 옮겨도 `Box`에 든 표는 그대로 있다.
-fn table_address(table: &Table) -> usize {
-    std::ptr::from_ref(table) as usize
-}
-
 impl MeasuredSection {
     /// 문단 인덱스로 측정된 문단 높이를 조회한다.
     /// [`MeasuredSection::fallback_paragraphs`] 를 읽는다 — 프로덕션 페이지네이션 경로가 아니다.
@@ -8392,7 +8387,7 @@ impl MeasuredSection {
                 .get(table.para_index)
                 .and_then(|para| para.controls.get(table.control_index));
             table.owner = match control {
-                Some(Control::Table(owner)) => Some(table_address(owner)),
+                Some(Control::Table(owner)) => owner.common.mark.get(),
                 _ => None,
             };
         }
@@ -8409,17 +8404,18 @@ impl MeasuredSection {
                     .iter()
                     .enumerate()
                     .filter_map(move |(control, c)| match c {
-                        Control::Table(table) => {
-                            Some((Some(table_address(table)), (para, control)))
-                        }
+                        Control::Table(table) => Some((table.common.mark.get(), (para, control))),
                         _ => None,
                     })
             })
             .collect();
-        let known: std::collections::HashMap<_, _> = places.iter().copied().collect();
+        // 표지가 없는 표는 잰 뒤에 생겼다.
+        let known: std::collections::HashMap<_, _> = (places.iter().copied())
+            .filter(|(owner, _)| owner.is_some())
+            .collect();
         let owners: std::collections::HashSet<_> =
             self.tables.iter().map(|table| table.owner).collect();
-        places.retain(|(owner, _)| !owners.contains(owner));
+        places.retain(|(owner, _)| owner.is_none() || !owners.contains(owner));
         let lost = (self.tables.iter())
             .filter(|table| !known.contains_key(&table.owner))
             .count();

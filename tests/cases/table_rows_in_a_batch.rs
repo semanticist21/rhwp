@@ -104,9 +104,8 @@ fn row_heights(doc: &HwpDocument) -> Vec<Vec<i64>> {
         .collect()
 }
 
-#[test]
-fn each_table_keeps_its_own_rows_when_others_are_removed_or_moved() {
-    // 글자 크기가 달라 행 높이가 다른 한 칸짜리 표 셋.
+/// 글자 크기가 달라 행 높이가 다른 한 칸짜리 표 셋을 담은 파일.
+fn three_tables() -> Vec<u8> {
     let mut made = HwpDocument::create_empty();
     made.create_blank_document_native().unwrap();
     made.insert_text_native(0, 0, 0, "끝 문단").unwrap();
@@ -121,7 +120,12 @@ fn each_table_keeps_its_own_rows_when_others_are_removed_or_moved() {
                 .unwrap();
         }
     }
-    let bytes = made.export_hwp().unwrap();
+    made.export_hwp().unwrap()
+}
+
+#[test]
+fn each_table_keeps_its_own_rows_when_others_are_removed_or_moved() {
+    let bytes = three_tables();
     let new_table = |doc: &mut HwpDocument| {
         let last = doc.document().sections[0].paragraphs.len() - 1;
         doc.create_table_native(0, last, 0, 3, 1).unwrap();
@@ -178,5 +182,33 @@ fn each_table_keeps_its_own_rows_when_others_are_removed_or_moved() {
 
         assert_eq!(row_heights(&single), row_heights(&saved), "{name}: 저장본");
         assert_eq!(row_heights(&batched), row_heights(&single), "{name}: 묶음");
+    }
+}
+
+#[test]
+fn each_table_keeps_its_own_rows_when_typing_is_undone_and_redone() {
+    // 스냅샷으로 되돌리면 표가 사본으로 바뀐다. 사본은 앞서 다른 표가 쓰던 메모리에 놓일 수 있다.
+    let bytes = three_tables();
+    for (rounds, table) in (2..8).flat_map(|rounds| (0..3).map(move |table| (rounds, table))) {
+        let mut doc = HwpDocument::new(&bytes).unwrap();
+        let rows = row_heights(&doc);
+        doc.split_paragraph_native(0, 0, 0, None).unwrap();
+        let (para, control) = tables(&doc)[table];
+        let typed = doc.save_snapshot_native();
+        doc.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
+            .unwrap();
+        let redo = doc.save_snapshot_native();
+        for _ in 0..rounds {
+            for id in [typed, redo] {
+                let laid_out = doc
+                    .restore_cell_typing_snapshot_native(id, 0, para, control, 0, 0)
+                    .unwrap();
+                assert!(!laid_out, "쪽 나눔을 미룬 되돌리기여야 한다");
+            }
+        }
+        doc.merge_paragraph_native(0, 1).unwrap();
+        let saved = HwpDocument::new(&doc.export_hwp().unwrap()).unwrap();
+        assert_eq!(row_heights(&doc), rows, "{rounds}번, 표 {table}");
+        assert_eq!(row_heights(&saved), rows, "저장본 {rounds}번, 표 {table}");
     }
 }

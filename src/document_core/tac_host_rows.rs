@@ -1077,4 +1077,49 @@ mod tests {
         assert_eq!(move_block_below(&mut reset, 0, 0, 100, 150), Some(vec![]));
         assert_positions(&reset[1], &[150]);
     }
+
+    #[test]
+    fn each_table_finds_its_own_measurement_in_a_copy_at_swapped_addresses() {
+        // 스냅샷으로 바꿔 끼운 사본의 표는 방금 지운 문서의 다른 표가 쓰던 메모리에 놓일 수 있다.
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        for rows in [2, 3] {
+            core.create_table_native(0, 0, 0, rows, 1).unwrap();
+        }
+        let places = |core: &DocumentCore| {
+            let paragraphs = core.document.sections[0].paragraphs.iter().enumerate();
+            paragraphs
+                .flat_map(|(para, p)| (0..p.controls.len()).map(move |control| (para, control)))
+                .filter(|&(para, control)| {
+                    let control = &core.document.sections[0].paragraphs[para].controls[control];
+                    matches!(control, Control::Table(_))
+                })
+                .collect::<Vec<_>>()
+        };
+        let measured = |core: &DocumentCore| {
+            let rows = places(core).into_iter().map(|(para, control)| {
+                let table = core.measured_sections[0].get_measured_table(para, control);
+                table.map(|table| table.row_heights.len())
+            });
+            rows.collect::<Vec<_>>()
+        };
+        assert_eq!(measured(&core), [Some(2), Some(3)]);
+
+        let [first, second] = places(&core)[..] else {
+            panic!("표 둘");
+        };
+        let mut take = |(para, control): (usize, usize)| {
+            let controls = &mut core.document.sections[0].paragraphs[para].controls;
+            std::mem::replace(&mut controls[control], Control::Table(Box::default()))
+        };
+        let (Control::Table(mut a), Control::Table(mut b)) = (take(first), take(second)) else {
+            panic!("표 둘");
+        };
+        std::mem::swap(&mut *a, &mut *b);
+        for ((para, control), table) in [(first, b), (second, a)] {
+            core.document.sections[0].paragraphs[para].controls[control] = Control::Table(table);
+        }
+        core.measured_sections[0].follow_tables(&core.document.sections[0].paragraphs);
+        assert_eq!(measured(&core), [Some(2), Some(3)]);
+    }
 }

@@ -231,6 +231,13 @@ impl ObjectMark {
     pub(crate) fn get(self) -> Option<u64> {
         (self.0 != 0).then_some(self.0)
     }
+
+    /// 표지가 없으면 받는다.
+    fn assign(&mut self) {
+        if self.0 == 0 {
+            self.0 = take(1);
+        }
+    }
 }
 
 /// 표지를 가질 수 있는 컨트롤의 표지. 글자처럼 한 칸을 차지하는 컨트롤은 모두 갖는다.
@@ -282,13 +289,22 @@ pub(crate) fn assign_position_marks(paragraphs: &mut [Paragraph]) -> usize {
             para.marks.assign(chars);
         }
         Node::Control(control) => {
-            if let Some(mark) = object_mark_mut(control).filter(|mark| mark.0 == 0) {
-                *mark = ObjectMark(take(1));
+            if let Some(mark) = object_mark_mut(control) {
+                mark.assign();
             }
         }
         _ => {}
     });
     mismatched
+}
+
+/// 문단에 놓인 표마다 표지를 준다. 높이를 잴 때마다 부르므로 글자와 칸 속은 보지 않는다.
+pub(crate) fn mark_tables(paragraphs: &mut [Paragraph]) {
+    for control in paragraphs.iter_mut().flat_map(|para| &mut para.controls) {
+        if let Control::Table(table) = control {
+            table.common.mark.assign();
+        }
+    }
 }
 
 /// 문서에 한 벌 더 넣을 사본의 표지를 지운다. 원본과 같은 표지가 둘이면 어느 쪽도 짚을 수 없다.
