@@ -54,18 +54,16 @@ impl DocumentCore {
             ) else {
                 continue;
             };
-            // 문단 수가 달라졌으면 직전 측정의 문단 번호가 지금 문단을 가리키지 않는다. 표가 그대로면 차례로 잇는다.
-            let same_tables = measured.fallback_paragraphs.len() == section.paragraphs.len()
-                || measured.follow_tables(&section.paragraphs);
+            // 문단 수가 달라졌으면 직전 측정의 문단 번호가 지금 문단을 가리키지 않는다.
+            if measured.fallback_paragraphs.len() != section.paragraphs.len() {
+                measured.follow_tables(&section.paragraphs);
+            }
             let edited = |para_idx: usize| match dirty.as_deref() {
                 Some(bits) => bits.get(para_idx).copied().unwrap_or(false),
-                None => {
-                    same_tables
-                        && measured
-                            .tables
-                            .iter()
-                            .any(|table| table.para_index == para_idx && table.row_floor_released)
-                }
+                None => measured
+                    .tables
+                    .iter()
+                    .any(|table| table.para_index == para_idx && table.row_floor_released),
             };
             for (para_idx, para) in section.paragraphs.iter().enumerate() {
                 if !edited(para_idx) {

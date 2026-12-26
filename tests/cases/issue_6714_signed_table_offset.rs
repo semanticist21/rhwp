@@ -61,6 +61,7 @@ fn paginate(offset: i32, prefix: f64, text: &str, row_heights: Vec<f64>) -> Pagi
     }
     let section = MeasuredSection {
         fallback_paragraphs: measured,
+        gained_tables: false,
         tables: vec![MeasuredTable {
             para_index,
             control_index: 0,
@@ -70,6 +71,7 @@ fn paginate(offset: i32, prefix: f64, text: &str, row_heights: Vec<f64>) -> Pagi
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             row_frame_heights: None,
             fragment_block_frames: Vec::new(),

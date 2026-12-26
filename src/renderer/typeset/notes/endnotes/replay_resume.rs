@@ -141,6 +141,8 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
         fitted_object_height,
         commanded_content_rows,
         row_floor_released,
+        // 주소는 측정값이 아니다.
+        owner: _,
         fragment_block_frames,
         nested_row_trims,
         caption_height,

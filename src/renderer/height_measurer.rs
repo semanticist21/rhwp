@@ -1179,6 +1179,8 @@ pub struct MeasuredTable {
     pub commanded_content_rows: Option<CommandedRows>,
     /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
     pub row_floor_released: bool,
+    /// 잰 표의 주소(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤에 그 표를 찾는다.
+    pub owner: Option<usize>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
     pub fragment_block_frames: Vec<(usize, usize)>,
     /// 앞 조각이 쪽 프레임에서 줄인 중첩 표 끝 행. 조각 배치만 채운다.
@@ -1266,7 +1268,7 @@ impl MeasuredTable {
     }
 }
 crate::storage::clone_fields!(CommandedRows, {last, floor});
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -2390,8 +2392,10 @@ pub struct MeasuredSection {
     pub fallback_paragraphs: Vec<MeasuredParagraph>,
     /// 표별 측정 정보 (문단 내 인라인 표). 프로덕션 페이지네이션이 읽는 유일한 필드다.
     pub tables: Vec<MeasuredTable>,
+    /// 잰 뒤에 표가 늘었다. 이때 측정값이 모두 제 표를 잃었으면 문서를 바꿔 넣은 것이 아니라 표를 지운 것이다.
+    pub gained_tables: bool,
 }
-crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables});
+crate::storage::clone_fields!(MeasuredSection, {fallback_paragraphs, tables, gained_tables});
 
 /// 높이 측정 엔진
 pub struct HeightMeasurer {
@@ -2993,6 +2997,7 @@ impl HeightMeasurer {
         let mut measured = MeasuredSection {
             fallback_paragraphs: Vec::new(),
             tables: Vec::new(),
+            gained_tables: false,
         };
         self.extend_section_measurements_with_storage(
             paragraphs,
@@ -4800,6 +4805,7 @@ let body_height=match nested_body_heights
                 row_heights: storage.filled(rc, 0.0)?,
                 baseline_row_heights: None,
                 commanded_content_rows: None,
+                owner: None,
                 row_floor_released: false,
                 baseline_declared_row_heights: Vec::new(),
                 fitted_object_height: 0.0,
@@ -7543,6 +7549,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             baseline_row_heights: None,
             fitted_object_height,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights,
             row_frame_heights,
@@ -7768,6 +7775,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         Ok(MeasuredSection {
             fallback_paragraphs: measured_paras,
             tables: measured_tables,
+            gained_tables: false,
         })
     }
 
@@ -7917,6 +7925,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         Ok(MeasuredSection {
             fallback_paragraphs: measured_paras,
             tables: measured_tables,
+            gained_tables: false,
         })
     }
 
@@ -8328,6 +8337,11 @@ pub(crate) fn compute_row_blocks_with_storage<S: crate::storage::Storage>(
     Ok((start, end))
 }
 
+/// 표를 가리키는 주소. 문단과 컨트롤 목록을 옮겨도 `Box`에 든 표는 그대로 있다.
+fn table_address(table: &Table) -> usize {
+    std::ptr::from_ref(table) as usize
+}
+
 impl MeasuredSection {
     /// 문단 인덱스로 측정된 문단 높이를 조회한다.
     /// [`MeasuredSection::fallback_paragraphs`] 를 읽는다 — 프로덕션 페이지네이션 경로가 아니다.
@@ -8371,23 +8385,59 @@ impl MeasuredSection {
             .unwrap_or(false)
     }
 
-    /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 불러온 높이를 잇도록 차례대로 새 번호를 준다. 표가 늘거나 줄었으면
-    /// 어느 표인지 알 수 없어 그대로 두고 false다.
-    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) -> bool {
-        let places = || {
-            paragraphs.iter().enumerate().flat_map(|(para, p)| {
-                (p.controls.iter().enumerate())
-                    .filter(|(_, control)| matches!(control, Control::Table(_)))
-                    .map(move |(control, _)| (para, control))
+    /// 잰 표마다 문서의 그 표를 적는다. 정규화한 사본을 쟀어도 원본 표를 적는다.
+    pub(crate) fn own_tables(&mut self, paragraphs: &[Paragraph]) {
+        for table in &mut self.tables {
+            let control = paragraphs
+                .get(table.para_index)
+                .and_then(|para| para.controls.get(table.control_index));
+            table.owner = match control {
+                Some(Control::Table(owner)) => Some(table_address(owner)),
+                _ => None,
+            };
+        }
+    }
+
+    /// 문단과 컨트롤 번호를 바꾼 변경 뒤에 표마다 제 측정값을 잇도록 새 번호를 주고, 없어진 표의 측정값은 버린다.
+    /// 문서를 사본으로 바꿔 넣어 모든 표를 알아볼 수 없으면 수가 같을 때 차례대로 잇는다.
+    pub(crate) fn follow_tables(&mut self, paragraphs: &[Paragraph]) {
+        let mut places: Vec<_> = paragraphs
+            .iter()
+            .enumerate()
+            .flat_map(|(para, p)| {
+                p.controls
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(control, c)| match c {
+                        Control::Table(table) => {
+                            Some((Some(table_address(table)), (para, control)))
+                        }
+                        _ => None,
+                    })
             })
-        };
-        if places().count() != self.tables.len() {
-            return false;
-        }
-        for (table, place) in self.tables.iter_mut().zip(places()) {
-            (table.para_index, table.control_index) = place;
-        }
-        true
+            .collect();
+        let known: std::collections::HashMap<_, _> = places.iter().copied().collect();
+        let owners: std::collections::HashSet<_> =
+            self.tables.iter().map(|table| table.owner).collect();
+        places.retain(|(owner, _)| !owners.contains(owner));
+        let lost = (self.tables.iter())
+            .filter(|table| !known.contains_key(&table.owner))
+            .count();
+        let replaced = !self.gained_tables && lost == self.tables.len() && lost == places.len();
+        self.gained_tables |= !replaced && !places.is_empty();
+        let mut places = places.into_iter();
+        self.tables.retain_mut(|table| {
+            let place = match known.get(&table.owner) {
+                Some(&place) => Some((table.owner, place)),
+                None if replaced => places.next(),
+                None => None,
+            };
+            if let Some((owner, place)) = place {
+                table.owner = owner;
+                (table.para_index, table.control_index) = place;
+            }
+            place.is_some()
+        });
     }
 
     /// 문단 삽입 시 인덱스 조정 (전체 재측정 회피).
@@ -8879,6 +8929,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -8910,6 +8961,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -8948,6 +9000,7 @@ mod tests {
             row_heights: vec![50.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -8978,6 +9031,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9019,6 +9073,7 @@ mod tests {
             row_heights: vec![50.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9055,6 +9110,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9085,6 +9141,7 @@ mod tests {
             row_heights: vec![50.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9217,6 +9274,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9258,6 +9316,7 @@ mod tests {
             row_heights: vec![20.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9293,6 +9352,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9334,6 +9394,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9367,6 +9428,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            owner: None,
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,

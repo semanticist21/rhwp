@@ -6247,6 +6247,10 @@ impl DocumentCore {
             .filter(|index| !selected.contains(index))
             .map(|index| index - selected.iter().filter(|&&removed| removed < index).count())
             .collect();
+        // 같은 묶음 편집에서 새로 넣은 표가 지운 표의 행 높이를 잇지 않게 한다.
+        if let Some(measured) = self.measured_sections.get_mut(section_idx) {
+            measured.follow_tables(&self.document.sections[section_idx].paragraphs);
+        }
         self.inherit_text_reflowed_table_controls(section_idx, para_idx, 0, &kept)
     }
 

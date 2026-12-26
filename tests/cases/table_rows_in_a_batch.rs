@@ -2,6 +2,7 @@
 //! 묶음 안에서는 표를 품은 문단만 다시 짜고 구역은 끝에 한 번 짠다.
 #![cfg(not(target_arch = "wasm32"))]
 
+use rhwp::model::control::Control;
 use rhwp::wasm_api::HwpDocument;
 
 const ROWS: u16 = 12;
@@ -69,5 +70,113 @@ fn rows_moved_in_a_batch_match_rows_moved_one_by_one() {
         }
         assert!(batched.export_hwpx().unwrap() == single.export_hwpx().unwrap());
         assert!(batched.export_hwp().unwrap() == single.export_hwp().unwrap());
+    }
+}
+
+/// 본문의 표가 놓인 (문단, 컨트롤).
+fn tables(doc: &HwpDocument) -> Vec<(usize, usize)> {
+    let paragraphs = doc.document().sections[0].paragraphs.iter().enumerate();
+    paragraphs
+        .flat_map(|(para, p)| {
+            let controls = p.controls.iter().enumerate();
+            controls
+                .filter(|(_, control)| matches!(control, Control::Table(_)))
+                .map(move |(control, _)| (para, control))
+        })
+        .collect()
+}
+
+/// 표마다 행 높이(px).
+fn row_heights(doc: &HwpDocument) -> Vec<Vec<i64>> {
+    tables(doc)
+        .into_iter()
+        .map(|(para, control)| {
+            let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+            let json = doc
+                .get_table_cell_bboxes_by_path_native(0, para, &path)
+                .unwrap();
+            let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+            cells
+                .iter()
+                .map(|cell| cell["h"].as_f64().unwrap().round() as i64)
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn each_table_keeps_its_own_rows_when_others_are_removed_or_moved() {
+    // 글자 크기가 달라 행 높이가 다른 한 칸짜리 표 셋.
+    let mut made = HwpDocument::create_empty();
+    made.create_blank_document_native().unwrap();
+    made.insert_text_native(0, 0, 0, "끝 문단").unwrap();
+    for size in [1500, 2500, 4000] {
+        made.create_table_native(0, 0, 0, 3, 1).unwrap();
+        let (para, control) = tables(&made)[0];
+        for cell in 0..3 {
+            made.insert_text_in_cell_native(0, para, control, cell, 0, 0, "글")
+                .unwrap();
+            let size = format!(r#"{{"fontSize":{size}}}"#);
+            made.apply_char_format_in_cell_native(0, para, control, cell, 0, 0, 1, &size)
+                .unwrap();
+        }
+    }
+    let bytes = made.export_hwp().unwrap();
+    let new_table = |doc: &mut HwpDocument| {
+        let last = doc.document().sections[0].paragraphs.len() - 1;
+        doc.create_table_native(0, last, 0, 3, 1).unwrap();
+    };
+    let edits: [(&str, &dyn Fn(&mut HwpDocument)); 5] = [
+        ("표를 지우고 새 표", &|doc| {
+            let (para, control) = tables(doc)[0];
+            doc.delete_table_control_native(0, para, control).unwrap();
+            new_table(doc);
+        }),
+        (
+            "새 표를 만들고 다른 표를 모두 지우기",
+            &|doc| {
+                new_table(doc);
+                for _ in 0..3 {
+                    let (para, control) = tables(doc)[0];
+                    doc.delete_table_control_native(0, para, control).unwrap();
+                }
+            },
+        ),
+        ("표를 범위로 지우고 새 표", &|doc| {
+            let (para, _) = tables(doc)[0];
+            doc.delete_range_logical_native(0, para, 0, para + 1, 0)
+                .unwrap();
+            new_table(doc);
+        }),
+        ("표를 다음 표와 붙이고 새 표", &|doc| {
+            let (para, control) = tables(doc)[0];
+            doc.merge_table_with_next_by_path_native(0, para, &[(control, 0, 0)])
+                .unwrap();
+            new_table(doc);
+        }),
+        (
+            "글자처럼 취급한 표를 다음 표 아래로 옮기기",
+            &|doc| {
+                let [_, (para, control), (next, _)] = tables(doc)[..] else {
+                    panic!("표 셋");
+                };
+                doc.set_table_properties_native(0, para, control, r#"{"treatAsChar":true}"#)
+                    .unwrap();
+                doc.move_standalone_table_native(0, para, control, next + 1)
+                    .unwrap();
+            },
+        ),
+    ];
+    for (name, edit) in edits {
+        let mut single = HwpDocument::new(&bytes).unwrap();
+        edit(&mut single);
+        let mut batched = HwpDocument::new(&bytes).unwrap();
+        batched.begin_batch_native().unwrap();
+        edit(&mut batched);
+        batched.end_batch_native().unwrap();
+        let saved = HwpDocument::new(&single.export_hwp().unwrap()).unwrap();
+
+        assert_eq!(row_heights(&single), row_heights(&saved), "{name}: 저장본");
+        assert_eq!(row_heights(&batched), row_heights(&single), "{name}: 묶음");
     }
 }
