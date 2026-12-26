@@ -73,8 +73,15 @@ impl LayoutEngine {
             return None;
         }
         let reserved = band.iter().any(|(_, unit)| unit.mixed_nested_fragment);
-        let overlay = nested_overlay_outer_frame(child, 0.0, height, self.dpi)
-            .filter(|_| tables.len() > 1 || !reserved);
+        let overlay = nested_overlay_outer_frame(
+            &cell.paragraphs[host],
+            control,
+            child,
+            0.0,
+            height,
+            self.dpi,
+        )
+        .filter(|_| tables.len() > 1 || !reserved);
         let bottom = if let Some(frame) = overlay {
             frame.end
         } else {
