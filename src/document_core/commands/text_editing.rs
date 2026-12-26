@@ -6934,7 +6934,12 @@ impl DocumentCore {
             let mut new_para = empty_paragraph_after_table_anchor(
                 &self.document.sections[section_idx].paragraphs[para_idx],
             );
+            let mut reformatted = false;
             if let Some(meta) = restore_meta {
+                let anchor = &mut self.document.sections[section_idx].paragraphs[para_idx];
+                let shown = anchor.para_shape_id;
+                anchor.undo_join_after_objects(&mut new_para, &meta);
+                reformatted = shown != anchor.para_shape_id;
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]
@@ -6947,6 +6952,10 @@ impl DocumentCore {
                 .and_then(|m| m.get(para_idx))
                 .copied()
                 .unwrap_or(0);
+            if reformatted {
+                self.reflow_paragraph(section_idx, para_idx);
+                self.recompose_paragraph(section_idx, para_idx);
+            }
             self.reflow_paragraph(section_idx, new_para_idx);
             let doc_hwp3_layout = self.document.layout_profile().hwp3_layout();
             crate::renderer::composer::recalculate_section_vpos(
@@ -7041,6 +7050,8 @@ impl DocumentCore {
             // 기본 상속은 유지하되, merge undo가 준 원래 문단 메타는 모든 생성 분기에서
             // 동일하게 적용해야 한다 (Task #2342 review).
             if let Some(meta) = restore_meta {
+                self.document.sections[section_idx].paragraphs[para_idx]
+                    .undo_join_after_objects(&mut new_para, &meta);
                 restore_para_meta(&mut new_para, meta, &self.document.doc_info.para_shapes);
             }
             self.document.sections[section_idx]

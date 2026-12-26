@@ -351,7 +351,7 @@ pub struct ParaMeta {
     pub raw_header_extra: Vec<u8>,
     /// TAB 확장 데이터 — 문단 전체가 통째로 이동하므로 분할 없이 그대로 옮긴다.
     pub tab_extended: Vec<[u16; 7]>,
-    /// 문단을 이어 서식이나 나눈 앞쪽의 기억이 바뀐 때 (앞 문단, 사라진 문단)의 원래 서식.
+    /// 변경 이력이나 나눈 앞쪽의 기억이 있는 문단을 이은 때 (앞 문단, 사라진 문단)의 원래 서식.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined: Option<[crate::model::track_change::JoinedFormat; 2]>,
 }
@@ -3502,9 +3502,9 @@ impl Paragraph {
 
     /// `removed`를 이 문단에 잇기 직전에, 되돌릴 때 양쪽에 돌려줄 값을 캡처한다.
     pub(crate) fn capture_join_meta(&self, removed: &Paragraph) -> ParaMeta {
-        let remembers = self.split_tail.is_some() || removed.split_tail.is_some();
+        let remembers = |p: &Paragraph| p.split_tail.is_some() || p.tracking.is_some();
         ParaMeta {
-            joined: (remembers || self.join_changes_format(removed))
+            joined: (remembers(self) || remembers(removed))
                 .then(|| [self.joined_format(), removed.joined_format()]),
             ..removed.capture_meta()
         }
@@ -3557,11 +3557,20 @@ impl Paragraph {
         undo: Option<&ParaMeta>,
     ) -> Paragraph {
         let mut back = self.split_at_with(char_offset, undo.is_none());
-        if let Some([front, removed]) = undo.and_then(|meta| meta.joined) {
-            self.set_joined_format(front);
-            back.set_joined_format(removed);
+        if let Some(joined) = undo.and_then(|meta| meta.joined) {
+            self.undo_join(&mut back, joined);
         }
         back
+    }
+
+    /// 표나 개체만 남기고 빈 문단 `back`을 새로 세워 잇기를 되돌릴 때, 뒤에 붙었던 이력과 서식을 돌려준다.
+    pub(crate) fn undo_join_after_objects(&mut self, back: &mut Paragraph, undo: &ParaMeta) {
+        let Some(joined) = undo.joined else {
+            return;
+        };
+        let end = self.stream_len();
+        back.tracking = (self.tracking.as_mut()).and_then(|tracking| tracking.split(end));
+        self.undo_join(back, joined);
     }
 
     /// 여러 문단 붙이기처럼 캐럿 자리에서 나눈다. 그 자리에 친 글처럼, 문단 처음이 아닌 나누는 자리에 걸린

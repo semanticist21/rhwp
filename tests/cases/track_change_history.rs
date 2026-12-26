@@ -1235,6 +1235,148 @@ fn text_pasted_in_place_of_deleted_lines_gets_its_own_format_back() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// 지운 원문을 품은 빈 문단을 표나 OLE만 든 문단에 이었다가 되돌리면 이력과 서식이 제 문단으로 돌아온다.
+#[test]
+fn undoing_a_join_onto_an_object_paragraph_gives_the_history_back() {
+    let state = |core: &DocumentCore| -> Vec<String> {
+        (core.document().sections[0].paragraphs.iter())
+            .map(|p| {
+                let tracking = p
+                    .tracking
+                    .as_deref()
+                    .map(|t| (&t.first_format, format!("{:?}", t.items)));
+                format!(
+                    "{:?} {} {} {} {tracking:?}",
+                    p.text,
+                    p.controls.len(),
+                    p.para_shape_id,
+                    p.style_id
+                )
+            })
+            .collect()
+    };
+    let delete = |core: &mut DocumentCore, para: usize, len: usize| {
+        core.record_text_edit(
+            0,
+            para,
+            &[],
+            0,
+            len,
+            "",
+            "검토자",
+            "2026-12-26T00:00:00Z",
+            false,
+        )
+        .unwrap();
+    };
+    let mut failures = Vec::new();
+    for ole in [false, true] {
+        for joined in [false, true] {
+            let name = format!("OLE={ole} 숨은 문단 끝={joined}");
+            let mut core = if ole {
+                DocumentCore::from_bytes(&std::fs::read("samples/한셀OLE.hwp").unwrap()).unwrap()
+            } else {
+                let mut core = DocumentCore::new_empty();
+                core.create_blank_document_native().unwrap();
+                core.create_table_native(0, 0, 0, 1, 1).unwrap();
+                core
+            };
+            let anchor = (core.document().sections[0].paragraphs.iter())
+                .position(|p| {
+                    p.controls.iter().any(|c| {
+                        matches!(
+                            c,
+                            rhwp::model::control::Control::Table(_)
+                                | rhwp::model::control::Control::Shape(_)
+                        )
+                    })
+                })
+                .unwrap();
+            if ole {
+                core.split_paragraph_native(0, anchor, 0, None).unwrap();
+            }
+            core.insert_text_native(0, anchor + 1, 0, "나나").unwrap();
+            core.split_paragraph_native(0, anchor + 1, 2, None).unwrap();
+            core.insert_text_native(0, anchor + 2, 0, "다").unwrap();
+            for (para, spacing) in [(anchor + 1, 130), (anchor + 2, 150)] {
+                let format = format!(r#"{{"lineSpacing":{spacing}}}"#);
+                core.apply_para_format_native(0, para, &format).unwrap();
+            }
+            let original = line_formats(&core);
+            delete(&mut core, anchor + 1, 2);
+            if joined {
+                delete(&mut core, anchor + 2, 1);
+                delete_paragraph_end(&mut core, anchor + 1);
+            }
+            let before = state(&core);
+            let removed = core.merge_paragraph_native(0, anchor + 1).unwrap();
+            let at: serde_json::Value = serde_json::from_str(&removed).unwrap();
+            let at = at["charOffset"].as_u64().unwrap() as usize;
+            core.split_paragraph_native(0, anchor, at, removed_meta(&removed))
+                .unwrap();
+            let after = state(&core);
+            if after != before {
+                let brief = |lines: &[String]| -> Vec<String> {
+                    let short = |l: &String| l.chars().take(90).collect();
+                    lines.iter().map(short).collect()
+                };
+                failures.push(format!(
+                    "{name}: {:?} → {:?}",
+                    brief(&before),
+                    brief(&after)
+                ));
+            }
+            for bytes in [
+                core.export_hwp_native().unwrap(),
+                core.export_hwpx_native().unwrap(),
+            ] {
+                let mut saved = DocumentCore::from_bytes(&bytes).unwrap();
+                reject_all(&mut saved);
+                let texts = |lines: &[(String, u16)]| -> Vec<String> {
+                    lines.iter().map(|l| l.0.clone()).collect()
+                };
+                if texts(&line_formats(&saved)) != texts(&original) {
+                    failures.push(format!("{name}: 저장 뒤 거절 {:?}", line_formats(&saved)));
+                }
+            }
+            reject_all(&mut core);
+            if line_formats(&core) != original {
+                failures.push(format!(
+                    "{name}: 거절 {:?} != {original:?}",
+                    line_formats(&core)
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// 잇는 자리 양쪽에 지운 글이 있어도 되돌리면 저마다 제 문단에 남는다.
+#[test]
+fn undoing_a_join_leaves_deleted_text_at_the_seam_with_its_own_paragraph() {
+    let (mut core, _) = spaced_lines(&[("가나", 110), ("다라", 130)]);
+    for (para, start) in [(0, 1), (1, 0)] {
+        core.record_text_edit(
+            0,
+            para,
+            &[],
+            start,
+            start + 1,
+            "",
+            "검토자",
+            "2026-12-26T00:00:00Z",
+            false,
+        )
+        .unwrap();
+    }
+    let removed = core.merge_paragraph_native(0, 1).unwrap();
+    core.split_paragraph_native(0, 0, 1, removed_meta(&removed))
+        .unwrap();
+    reject_all(&mut core);
+    let texts: Vec<_> = line_formats(&core).into_iter().map(|line| line.0).collect();
+    assert_eq!(texts, ["가나", "다라"]);
+}
+
 /// 스타일을 지우거나 옮기면 지운 문단 끝 뒤에 숨은 저장 문단의 스타일 번호도 따라간다.
 #[test]
 fn deleting_a_style_renumbers_the_hidden_paragraphs_too() {

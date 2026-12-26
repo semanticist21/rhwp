@@ -303,6 +303,8 @@ pub struct JoinedFormat {
     visible: (u16, u8),
     first: Option<(u16, u8)>,
     split_tail: Option<SplitTail>,
+    /// 이력 항목 수. 이음매에 놓인 항목은 자리만으로 어느 문단 것인지 모른다.
+    items: usize,
 }
 
 /// 한 문단에 이어진 저장 문단마다의 서식. `head`는 그 저장 문단을 여는 경계 항목이고, 첫 저장 문단이면 `None`이다.
@@ -370,10 +372,40 @@ impl Paragraph {
             visible: (self.para_shape_id, self.style_id),
             first: self.tracking.as_deref().and_then(|t| t.first_format),
             split_tail: self.split_tail,
+            items: self.tracking.as_deref().map_or(0, |t| t.items.len()),
         }
     }
 
-    pub(crate) fn set_joined_format(&mut self, format: JoinedFormat) {
+    /// 이은 자리에서 나눈 이 문단과 `back`에 잇기 전의 이력과 서식을 돌려준다.
+    pub(crate) fn undo_join(&mut self, back: &mut Paragraph, [front, removed]: [JoinedFormat; 2]) {
+        let end = self.stream_len();
+        let items = |p: &mut Paragraph| {
+            (p.tracking.as_deref_mut()).map_or_else(Vec::new, |t| std::mem::take(&mut t.items))
+        };
+        let (mut head, mut tail) = (items(self), items(back));
+        // 나누며 영역을 닫고 다시 열었으면 항목 수가 달라진다. 그때는 자리로 나눈 대로 둔다.
+        if head.len() + tail.len() == front.items + removed.items {
+            for item in &mut tail {
+                item.pos += end;
+            }
+            head.append(&mut tail);
+            tail = head.split_off(front.items);
+            for item in &mut tail {
+                item.pos = item.pos.saturating_sub(end);
+            }
+        }
+        for (p, items) in [(&mut *self, head), (&mut *back, tail)] {
+            if items.is_empty() {
+                p.tracking = None;
+            } else {
+                p.tracking.get_or_insert_with(Default::default).items = items;
+            }
+        }
+        self.set_joined_format(front);
+        back.set_joined_format(removed);
+    }
+
+    fn set_joined_format(&mut self, format: JoinedFormat) {
         (self.para_shape_id, self.style_id) = format.visible;
         self.split_tail = format.split_tail;
         if let Some(tracking) = self.tracking.as_deref_mut() {
