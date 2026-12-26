@@ -41,6 +41,24 @@ pub(crate) type TacHostRowCandidate = (
     Option<CommandedRows>,
 );
 
+/// 표의 줄 수, 칸 수, 칸 높이 합.
+pub(crate) type TableSize = (u16, u16, i64);
+
+pub(crate) fn table_size(table: &Table) -> TableSize {
+    let rows = i64::from(table.edited_row_height_sum(&[]));
+    (table.row_count, table.col_count, rows)
+}
+
+/// 줄·칸을 넣고 지우는 표의 높이(`DocumentCore::follow_structure_height`).
+#[derive(Clone, Copy)]
+pub(crate) struct StructureHeight {
+    first: i64,
+    first_size: TableSize,
+    last: i64,
+    /// 이 명령 뒤 쪽 나누기가 높이를 아직 맞추지 않았다.
+    settling: bool,
+}
+
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
     /// 구역 전체를 다시 재는 경우(불러오기 등)는 표 명령이 고쳤다고 표시한 표(`release_row_floor`)만 넣는다.
@@ -185,6 +203,7 @@ impl DocumentCore {
                 }
             }
             let fitted = fitted.unwrap_or(0.0);
+            self.settle_structure_height(section_idx, para_idx, control_idx);
             changed |= fitted != 0.0;
             current += fitted;
             if (current - previous).abs() <= rounding {
@@ -199,6 +218,22 @@ impl DocumentCore {
             );
         }
         changed || self.join_moved_page_starts()
+    }
+
+    /// 줄·칸을 넣거나 지운 명령 뒤에 맞춘 높이도 그 명령이 정한 높이로 적는다. 뒤의 다른 편집이 바꾼 높이는 잇지
+    /// 않는다.
+    fn settle_structure_height(&mut self, section_idx: usize, para_idx: usize, control_idx: usize) {
+        let control =
+            &self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx];
+        let Control::Table(table) = control else {
+            return;
+        };
+        let known =
+            (table.common.mark.get()).and_then(|mark| self.structure_heights.get_mut(&mark));
+        if let Some(known) = known.filter(|known| known.settling) {
+            known.last = i64::from(table.common.height);
+            known.settling = false;
+        }
     }
 
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
@@ -335,6 +370,57 @@ impl DocumentCore {
         self.mark_paragraph_dirty(section_idx, para_idx);
         self.mark_section_dirty(section_idx);
         Some(hwpunit_to_px((height - declared) as i32, self.dpi))
+    }
+
+    /// 줄·칸을 넣거나 지운 본문 표의 높이를 처음 높이와 잇는다. `before`는 편집 전 크기이고, 안쪽 표를 고쳐
+    /// 칸 내용만 바뀐 바깥 표면 None이다. 한컴 12.30은 넣은 줄을 지우면 처음 높이로 돌아간다. 편집한 문서의
+    /// 측정은 저장 줄을 쓰지 않아 한컴보다 작을 수 있으므로, 돌아온 표를 내용으로 다시 맞추면 처음보다 낮아진다.
+    /// 처음 있던 줄을 지우면 표 높이로 늘어난 몫이 사라지므로 붙들지 않는다.
+    pub(crate) fn follow_structure_height(
+        &mut self,
+        host: (usize, usize, usize),
+        declared: i64,
+        before: Option<TableSize>,
+    ) {
+        let table = (self.document.sections.get_mut(host.0))
+            .and_then(|section| section.paragraphs.get_mut(host.1))
+            .and_then(|para| para.controls.get_mut(host.2));
+        let Some(Control::Table(table)) = table else {
+            return;
+        };
+        let Some(mark) = table.common.mark.get() else {
+            return;
+        };
+        let mut height = i64::from(table.common.height);
+        let size = table_size(table);
+        let known = (self.structure_heights.get(&mark)).filter(|known| known.last == declared);
+        let first = known.map_or(declared, |known| known.first);
+        let first_size = known.map_or(before.unwrap_or(size), |known| known.first_size);
+        let held = if before.is_none() {
+            height > declared || (known.is_some() && (first..=declared).contains(&height))
+        } else {
+            known.is_some()
+                && height < declared
+                && size.0 >= first_size.0
+                && size.1 >= first_size.1
+                && size.2 >= first_size.2
+        };
+        if held && height < first {
+            height = first;
+            table.sync_ctrl_height(first as u32);
+        }
+        if held {
+            self.held_table_heights.insert(host);
+        }
+        self.structure_heights.insert(
+            mark,
+            StructureHeight {
+                first,
+                first_size,
+                last: height,
+                settling: true,
+            },
+        );
     }
 
     /// 사용자가 표 높이를 `prior_height`에서 바꾼 만큼 표가 소유한 저장 줄과 뒤 문단을 옮긴다.

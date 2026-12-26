@@ -648,6 +648,7 @@ impl DocumentCore {
                 .map_err(storage_error)?,
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
+            structure_heights: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
@@ -4731,6 +4732,7 @@ impl DocumentCore {
             print_bmp_full_color: self.print_bmp_full_color,
             hidden_header_footer: self.hidden_header_footer.clone(),
             held_table_heights: self.held_table_heights.clone(),
+            structure_heights: self.structure_heights.clone(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
             ..Self::new_empty()
         };

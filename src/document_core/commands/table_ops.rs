@@ -270,11 +270,9 @@ impl DocumentCore {
         // 표 아래 끝을 담는다. 높이가 바뀐 만큼 그 줄들을 옮겨야 재열기 조판이 표와 겹치지 않는다.
         let path = [(control_idx, 0, 0)];
         let measurer = self.table_content_measurer();
-        let declared = i64::from(
-            self.get_table_mut(section_idx, parent_para_idx, control_idx)?
-                .common
-                .height,
-        );
+        let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+        let declared = i64::from(table.common.height);
+        let size = crate::document_core::tac_host_rows::table_size(table);
         let before = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
@@ -322,6 +320,11 @@ impl DocumentCore {
                 }
             }
         }
+        self.follow_structure_height(
+            (section_idx, parent_para_idx, control_idx),
+            declared,
+            Some(size),
+        );
         if !self
             .get_table_mut(section_idx, parent_para_idx, control_idx)?
             .common

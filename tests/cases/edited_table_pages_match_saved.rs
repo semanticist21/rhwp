@@ -126,3 +126,38 @@ fn a_command_that_changes_no_content_keeps_a_row_split_over_pages() {
     core.insert_table_column_native(0, 6, 0, 0, true).unwrap();
     assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
 }
+
+#[test]
+fn deleting_an_inserted_row_gives_back_the_stored_height() {
+    // 한컴도 25590에서 26690으로 늘었다가 25590으로 돌아오고 두 쪽을 지킨다.
+    let path = "samples/task2279/36410902_gyeoljae.hwpx";
+    let outer = (0, 3, 0);
+    let heights = |core: &DocumentCore| {
+        everywhere(core, |core| {
+            let table = table(core, outer);
+            let Control::Table(inner) = &table.cells[0].paragraphs[0].controls[0] else {
+                panic!("안쪽 표가 아닙니다");
+            };
+            (core.page_count(), table.common.height, inner.common.height)
+        })
+    };
+    let loaded = heights(&open(path));
+    assert_eq!(loaded, [(2, 28991, 25590); 3]);
+
+    let mut core = open(path);
+    let inner = vec![(0, 0, 0), (0, 0, 0)];
+    core.insert_table_row_by_path_native(0, 3, &inner, 12, true)
+        .unwrap();
+    for (pages, outer, inner) in heights(&core) {
+        assert_eq!(pages, 2);
+        assert_eq!(outer - 28991, inner - 25590, "바깥 표도 넣은 줄만큼 는다");
+    }
+    core.delete_table_row_by_path_native(0, 3, &inner, 13)
+        .unwrap();
+    assert_eq!(heights(&core), loaded, "안쪽 표");
+
+    let mut core = open(path);
+    core.insert_table_row_native(0, 3, 0, 0, true).unwrap();
+    core.delete_table_row_native(0, 3, 0, 1).unwrap();
+    assert_eq!(heights(&core), loaded, "바깥 표");
+}
