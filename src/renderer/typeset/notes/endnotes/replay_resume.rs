@@ -141,7 +141,8 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
         fitted_object_height,
         commanded_content_rows,
         row_floor_released,
-        // 주소는 측정값이 아니다.
+        session_edited,
+        // 표지는 측정값이 아니다.
         owner: _,
         fragment_block_frames,
         nested_row_trims,
@@ -168,6 +169,7 @@ fn table_words(table: &MeasuredTable) -> Vec<u64> {
     words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.last[..]));
     words.optional_reals(commanded_content_rows.as_ref().map(|rows| &rows.floor[..]));
     words.count(usize::from(*row_floor_released));
+    words.count(usize::from(*session_edited));
     words.count(fragment_block_frames.len());
     for (start, end) in fragment_block_frames {
         words.count(*start);

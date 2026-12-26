@@ -47,6 +47,9 @@ impl DocumentCore {
     /// 일괄 편집이나 각주 번호 갱신이 구역 전체를 다시 짜도 그 표의 높이는 하나씩 한 편집과 같아야 한다.
     pub(crate) fn tac_host_row_candidates(&mut self) -> Vec<TacHostRowCandidate> {
         let mut candidates = Vec::new();
+        let session_edited = self.effective_layout_profile().session_edited();
+        let measurers = [!session_edited, session_edited]
+            .map(|edited| self.table_content_measurer().with_session_edited(edited));
         for (section_idx, dirty) in self.dirty_paragraphs.iter().enumerate() {
             let (Some(section), Some(measured)) = (
                 self.document.sections.get(section_idx),
@@ -58,12 +61,13 @@ impl DocumentCore {
             if measured.fallback_paragraphs.len() != section.paragraphs.len() {
                 measured.follow_tables(&section.paragraphs);
             }
+            let released: Vec<usize> = (measured.tables.iter())
+                .filter(|table| table.row_floor_released)
+                .map(|table| table.para_index)
+                .collect();
             let edited = |para_idx: usize| match dirty.as_deref() {
                 Some(bits) => bits.get(para_idx).copied().unwrap_or(false),
-                None => measured
-                    .tables
-                    .iter()
-                    .any(|table| table.para_index == para_idx && table.row_floor_released),
+                None => released.contains(&para_idx),
             };
             for (para_idx, para) in section.paragraphs.iter().enumerate() {
                 if !edited(para_idx) {
@@ -73,7 +77,18 @@ impl DocumentCore {
                     let Control::Table(table) = control else {
                         continue;
                     };
-                    if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
+                    let previous = (measured.tables.iter_mut())
+                        .find(|t| (t.para_index, t.control_index) == (para_idx, control_idx));
+                    if let Some(previous) = previous {
+                        if previous.row_floor_released && previous.session_edited != session_edited
+                        {
+                            let [then, now] = measurers.each_ref().map(|measurer| {
+                                let table = measurer.measure_table(table, 0, 0, &self.styles);
+                                table.content_row_heights()
+                            });
+                            previous.rebase_commanded_rows(&then, &now);
+                            previous.session_edited = session_edited;
+                        }
                         let objects = |nested_tables| {
                             let Ok(heights) = declared_and_object_row_heights(
                                 table,

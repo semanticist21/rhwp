@@ -1179,6 +1179,8 @@ pub struct MeasuredTable {
     pub commanded_content_rows: Option<CommandedRows>,
     /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
     pub row_floor_released: bool,
+    /// 내용 높이(`commanded_content_rows`)를 편집한 문서의 규칙으로 쟀는가. 불러온 문서는 저장 줄을 달리 잰다.
+    pub session_edited: bool,
     /// 잰 표의 표지(`MeasuredSection::own_tables`). 문단과 컨트롤 번호를 바꾼 편집 뒤와 스냅샷에서 그 표를 찾는다.
     pub owner: Option<u64>,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
@@ -1255,6 +1257,22 @@ impl MeasuredTable {
         })
     }
 
+    /// 견줄 내용 높이를 이번 측정과 같은 규칙으로 옮긴다. `then`과 `now`는 같은 표를 직전 규칙과 이번 규칙으로 잰
+    /// 내용이다. 옮기지 않으면 첫 편집에서 규칙만 달라진 몫을 내용이 준 것으로 본다.
+    pub(crate) fn rebase_commanded_rows(&mut self, then: &[f64], now: &[f64]) {
+        let mut rows = self.commanded_content_rows();
+        for basis in [&mut rows.last, &mut rows.floor] {
+            if basis.len() == now.len() {
+                for (height, (then, now)) in basis.iter_mut().zip(then.iter().zip(now)) {
+                    *height += now - then;
+                }
+            } else if let Some(last) = basis.last_mut() {
+                *last += now.iter().sum::<f64>() - then.iter().sum::<f64>();
+            }
+        }
+        self.commanded_content_rows = Some(rows);
+    }
+
     /// `rows`(직전 측정의 `commanded_content_rows` 가운데 하나)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
     pub(crate) fn content_shrank_from(&self, rows: &[f64]) -> bool {
         const ROUNDING_PX: f64 = 0.15;
@@ -1268,7 +1286,7 @@ impl MeasuredTable {
     }
 }
 crate::storage::clone_fields!(CommandedRows, {last, floor});
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, session_edited, owner, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -4807,6 +4825,7 @@ let body_height=match nested_body_heights
                 commanded_content_rows: None,
                 owner: None,
                 row_floor_released: false,
+                session_edited: false,
                 baseline_declared_row_heights: Vec::new(),
                 fitted_object_height: 0.0,
                 row_frame_heights: None,
@@ -7551,6 +7570,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: self.session_edited,
             baseline_declared_row_heights,
             row_frame_heights,
             fragment_block_frames: Vec::new(),
@@ -7631,6 +7651,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             last: storage.collect(commanded.last)?,
             floor: storage.collect(commanded.floor)?,
         });
+        mt.session_edited = prev.session_edited;
         if lowered {
             for (floor, height) in kept.iter_mut().zip(&mt.row_heights) {
                 *floor = floor.min(*height);
@@ -8927,6 +8948,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -8959,6 +8981,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -8998,6 +9021,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9029,6 +9053,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9071,6 +9096,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9108,6 +9134,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9139,6 +9166,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9272,6 +9300,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9314,6 +9343,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9350,6 +9380,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9392,6 +9423,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,
@@ -9426,6 +9458,7 @@ mod tests {
             commanded_content_rows: None,
             owner: None,
             row_floor_released: false,
+            session_edited: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
             row_frame_heights: None,

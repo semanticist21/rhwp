@@ -112,3 +112,17 @@ fn deleting_an_inserted_row_takes_back_the_page_it_added() {
     core.delete_table_row_native(0, 0, 3, 1).unwrap();
     assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
 }
+
+#[test]
+fn a_command_that_changes_no_content_keeps_a_row_split_over_pages() {
+    // 불러온 문서와 편집한 문서는 저장 줄을 달리 재므로 같은 칸의 내용 높이가 다르다.
+    let path = "samples/issue8472/cell_picture_row_split.hwp";
+    let mut core = open(path);
+    let pages = core.page_count();
+    core.set_cell_properties_native(0, 6, 0, 0, r#"{"fieldName":"이름"}"#)
+        .unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
+    let mut core = open(path);
+    core.insert_table_column_native(0, 6, 0, 0, true).unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
+}
