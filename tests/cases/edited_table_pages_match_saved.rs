@@ -56,3 +56,50 @@ fn a_table_split_over_pages_keeps_the_height_of_its_first_page() {
         assert_eq!(heights(&core), [height; 3], "{path} 글자 넣기");
     }
 }
+
+/// 표에 그린 글자 수와 문서에 든 글자 수. 빈칸은 세지 않는다.
+fn drawn_and_written(core: &DocumentCore, at: At) -> (usize, usize) {
+    let count = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
+    let mut drawn = 0;
+    for page in 0..core.page_count() {
+        let layout = core.get_page_text_layout_native(page).unwrap();
+        let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
+        for run in layout["runs"].as_array().unwrap() {
+            if run["parentParaIdx"] == at.1 && run["controlIdx"] == at.2 {
+                drawn += count(run["text"].as_str().unwrap());
+            }
+        }
+    }
+    let written = (table(core, at).cells.iter())
+        .flat_map(|cell| &cell.paragraphs)
+        .map(|para| count(&para.text))
+        .sum();
+    (drawn, written)
+}
+
+#[test]
+fn a_merged_cell_ending_on_a_split_row_shows_all_its_text() {
+    let path = "tests/fixtures/issue6935/18179365_high_voltage_collision.hwp";
+    let at = (0, 0, 2);
+    let check = |core: &DocumentCore, edit: &str| {
+        for (drawn, written) in everywhere(core, |core| drawn_and_written(core, at)) {
+            assert_eq!(drawn, written, "{edit}");
+        }
+    };
+    let mut core = open(path);
+    core.insert_table_row_native(0, 0, 2, 0, true).unwrap();
+    check(&core, "줄 넣기");
+    for size in [800, 3000] {
+        let mut core = open(path);
+        for para in 0..table(&core, at).cells[11].paragraphs.len() {
+            let end = table(&core, at).cells[11].paragraphs[para]
+                .text
+                .chars()
+                .count();
+            let format = format!(r#"{{"fontSize":{size}}}"#);
+            core.apply_char_format_in_cell_native(0, 0, 2, 11, para, 0, end, &format)
+                .unwrap();
+        }
+        check(&core, &format!("글자 크기 {size}"));
+    }
+}

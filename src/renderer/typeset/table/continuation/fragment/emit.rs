@@ -3772,7 +3772,21 @@ impl TypesetEngine {
                 &accepted_straddle_cells,
                 styles,
             )
-            .or(next_start_row_height_override);
+            .or(next_start_row_height_override)
+            // 일반 칸이 끝났어도 그 행에서 끝나는 병합 칸의 글이 남았으면 행을 닫지 않는다. 닫으면 남은 글이
+            // 어느 쪽에도 나오지 않는다.
+            .or_else(|| {
+                complete_physical_end_cut
+                    .then(|| {
+                        layout_engine.unfinished_ending_span_remainder(
+                            row_geometry_table,
+                            end_row,
+                            &accepted_straddle_cells,
+                            styles,
+                        )
+                    })
+                    .flatten()
+            });
         if defer_terminal_advance && next_start_row_height_override.is_some() {
             st.advance_column_or_new_page();
         }
