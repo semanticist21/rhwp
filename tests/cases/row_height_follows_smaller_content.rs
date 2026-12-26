@@ -410,3 +410,47 @@ fn a_command_shrinks_rows_whose_text_was_deleted_and_laid_out_before() {
         assert_content(&laid_out, "다시 짜기");
     }
 }
+
+/// 표 높이(sz)를 행 내용보다 `extra`(HWPUNIT)만큼 크게 저장한 떠 있는 3×3 HWP 표.
+fn stretched(extra: u32) -> DocumentCore {
+    let reopen =
+        |core: &DocumentCore| DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    let mut core = filled(false, false);
+    let (para, control) = first_table(&core);
+    core.apply_char_format_in_cell_native(0, para, control, 4, 0, 0, 3, r#"{"fontSize":1000}"#)
+        .unwrap();
+    let mut core = reopen(&core);
+    let Control::Table(table) =
+        &mut core.document_mut().sections[0].paragraphs[para].controls[control]
+    else {
+        unreachable!()
+    };
+    table.common.height += extra;
+    let height = table.common.height.to_le_bytes();
+    table.raw_ctrl_data[16..20].copy_from_slice(&height);
+    reopen(&core)
+}
+
+fn name_first_cell(core: &mut DocumentCore) {
+    let (para, control) = first_table(core);
+    core.set_cell_properties_native(0, para, control, 0, r#"{"fieldName":"x"}"#)
+        .unwrap();
+}
+
+#[test]
+fn deleting_text_added_after_opening_keeps_the_rows_as_opened() {
+    // 연 뒤에 넣은 글을 지운 것은 불러온 내용이 준 것이 아니다. 사이에 명령이 있었어도 행이 불러온 높이로 돌아온다.
+    let mut core = stretched(6000);
+    let (para, control) = first_table(&core);
+    let opened = sizes(&core);
+    assert_eq!(opened.1, [44, 44, 44], "표 높이로 늘어난 행");
+    core.insert_text_in_cell_native(0, para, control, 4, 0, 3, &"긴글".repeat(60))
+        .unwrap();
+    name_first_cell(&mut core);
+    core.delete_text_in_cell_native(0, para, control, 4, 0, 3, 120)
+        .unwrap();
+    name_first_cell(&mut core);
+    assert_eq!(sizes(&core), opened);
+    let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+    assert_eq!(sizes(&saved), opened, "다시 연 문서");
+}

@@ -14,7 +14,7 @@ use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
-    declared_and_object_row_heights, HeightMeasurer, MeasuredTable,
+    declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
 };
 use crate::renderer::layout::{control_line_seg_index, stored_page_square_origin};
 use crate::renderer::page_layout::PageLayoutInfo;
@@ -29,7 +29,7 @@ pub(crate) type ShiftedPageEdge = (usize, (usize, usize), bool);
 const ROUNDING_HU: i64 = 10;
 
 /// 직전 쪽 나누기 측정과 비교할 표: (구역, 문단, 컨트롤, 직전 측정 높이 px, 칸 개체가 커진 높이 px [표 높이를
-/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 그 앞 명령 뒤의 내용 행 높이 px).
+/// 마지막으로 맞춘 뒤, 불러온 뒤], 직전 측정 행 높이 px, 표 명령이 고친 표면 견줄 앞 내용).
 pub(crate) type TacHostRowCandidate = (
     usize,
     usize,
@@ -37,7 +37,7 @@ pub(crate) type TacHostRowCandidate = (
     f64,
     [f64; 2],
     Vec<f64>,
-    Option<Vec<f64>>,
+    Option<CommandedRows>,
 );
 
 impl DocumentCore {
@@ -136,9 +136,9 @@ impl DocumentCore {
                             .zip(previous_rows)
                             .any(|(now, before)| now + rounding < *before);
                     // 모든 행이 함께 줄면 옛 표 크기가 그만큼 늘려 측정한 행은 낮아지지 않는다.
-                    let content_shrank = released
-                        .as_ref()
-                        .map(|rows| table.content_shrank_from(rows));
+                    let content_shrank = released.as_ref().map(|rows| {
+                        [&rows.last, &rows.floor].map(|rows| table.content_shrank_from(rows))
+                    });
                     (
                         table.total_height,
                         table.caption_height,
@@ -190,7 +190,8 @@ impl DocumentCore {
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
     /// 합으로 정한다. 글자처럼 취급하지 않은 표는 옛 sz가 크면 모든 행이 늘어난다. 칸 개체가 커지면 옛 sz로 행이
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
-    /// 표 명령이 고친 표면 `command`가 Some(내용이 줄었는가)이고, 저장할 높이를 열린 문서에도 바로 적는다.
+    /// 표 명령이 고친 표면 `command`가 Some([앞 명령 뒤보다, 행별 하한을 정한 때보다] 내용이 줄었는가)이고,
+    /// 저장할 높이를 열린 문서에도 바로 적는다.
     /// 바꾼 높이(px)를 돌려준다. 커진 개체에 아직 맞추지 못했으면 None이다.
     fn fit_table_height(
         &mut self,
@@ -199,7 +200,7 @@ impl DocumentCore {
         control_idx: usize,
         [growth, growth_since_load]: [f64; 2],
         shrank: bool,
-        command: Option<bool>,
+        command: Option<[bool; 2]>,
     ) -> Option<f64> {
         let profile = self.effective_layout_profile();
         let saved = command.and_then(|_| {
@@ -247,7 +248,7 @@ impl DocumentCore {
                 return Some(0.0);
             }
         }
-        let content_shrank = command == Some(true);
+        let [content_shrank, floors_shrank] = command.unwrap_or_default();
         let growth = px_to_rounded_hu(growth, self.dpi);
         let most = if growth > ROUNDING_HU {
             drawn.max(declared + growth)
@@ -291,7 +292,7 @@ impl DocumentCore {
         if profile.session_edited() {
             let cell_spacing = hwpunit_to_px(i32::from(table.cell_spacing), self.dpi);
             // 명령이 줄인 내용만큼 하한도 낮춘다. 옛 표 높이로 늘어난 측정값을 하한으로 두면 덜 줄어든다.
-            if content_shrank && !inline {
+            if floors_shrank && !inline {
                 let floors = match current.baseline_row_heights.take() {
                     Some(rows) if rows.len() == content.row_heights.len() => rows,
                     _ => content.row_heights.clone(),

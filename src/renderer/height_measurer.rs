@@ -1174,9 +1174,9 @@ pub struct MeasuredTable {
     /// 표 높이(sz)를 마지막으로 내용에 맞춘 때의 행 선언 높이와 칸 개체 높이의 합(px). 편집 재측정이 이어받는다.
     /// 불러온 값과 견주면 개체가 줄었다가 다시 자란 것을 놓치고, 한 번 자란 표를 고칠 때마다 다시 잰다.
     pub fitted_object_height: f64,
-    /// 불러온 때나 마지막 표 명령 뒤에 잰 내용 행 높이(px, `content_row_heights`). None이면 이 측정이 그것이다. 글만 고친
-    /// 재측정이 이어받아, 글을 지우고 쪽을 나눈 뒤에 온 명령도 준 내용을 안다.
-    pub commanded_content_rows: Option<Vec<f64>>,
+    /// 표 명령이 견줄 앞 내용. None이면 이 측정이 그것이다. 글만 고친 재측정이 이어받아, 글을 지우고 쪽을 나눈
+    /// 뒤에 온 명령도 준 내용을 안다.
+    pub commanded_content_rows: Option<CommandedRows>,
     /// 다음 측정에서 내용이 준 행의 하한을 새 높이로 낮춘다(`DocumentCore::release_row_floor`).
     pub row_floor_released: bool,
     /// 조각이 실제 수용한 물리 행 상자의 소유 범위. 원본 전체 측정은 비어 있다.
@@ -1207,6 +1207,17 @@ pub struct MeasuredTable {
     /// 단일 행 블록이면 row_block_end[r] == r + 1.
     pub row_block_end: Vec<usize>,
 }
+
+/// 표 명령이 내용이 줄었는지 견줄 행 높이(px, `content_row_heights`).
+#[derive(Clone, Debug)]
+pub struct CommandedRows {
+    /// 불러온 때나 마지막 표 명령 뒤의 내용. 이보다 줄면 표 높이(sz)를 낮출 수 있다.
+    pub last: Vec<f64>,
+    /// 행별 하한(`baseline_row_heights`)을 정한 때의 내용. 이보다 줄어야 하한을 낮춘다. 편집으로 늘린 내용을
+    /// 되돌린 것만으로는 불러온 행이 낮아지지 않는다.
+    pub floor: Vec<f64>,
+}
+
 impl MeasuredTable {
     /// 칸 내용과 안 여백만으로 정한 행 높이(px). 표 크기(sz)로 늘린 몫은 들지 않는다.
     pub(crate) fn content_row_heights(&self) -> Vec<f64> {
@@ -1232,12 +1243,17 @@ impl MeasuredTable {
         rows
     }
 
-    /// 표 명령이 내용이 줄었는지 견줄 행 높이.
-    pub(crate) fn commanded_content_rows(&self) -> Vec<f64> {
-        (self.commanded_content_rows.clone()).unwrap_or_else(|| self.content_row_heights())
+    pub(crate) fn commanded_content_rows(&self) -> CommandedRows {
+        (self.commanded_content_rows.clone()).unwrap_or_else(|| {
+            let last = self.content_row_heights();
+            CommandedRows {
+                floor: last.clone(),
+                last,
+            }
+        })
     }
 
-    /// `rows`(직전 측정의 `commanded_content_rows`)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
+    /// `rows`(직전 측정의 `commanded_content_rows` 가운데 하나)보다 내용이 준 행이 있는가. 줄 수가 바뀌었으면 합으로 견준다.
     pub(crate) fn content_shrank_from(&self, rows: &[f64]) -> bool {
         const ROUNDING_PX: f64 = 0.15;
         let now = self.content_row_heights();
@@ -1249,6 +1265,7 @@ impl MeasuredTable {
             .any(|(now, before)| now + ROUNDING_PX < *before)
     }
 }
+crate::storage::clone_fields!(CommandedRows, {last, floor});
 crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
@@ -7594,10 +7611,20 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         // 서식·속성 명령이 내용을 줄였을 때만 하한을 낮춘다. 글을 쳐서 커진 행의 지금 높이는 하한으로 삼지
         // 않아야 글을 지웠을 때 불러온 높이로 돌아온다. 이 측정은 옛 표 높이로 늘어나 있을 수 있어
         // `fit_table_height`가 내용 높이까지 마저 낮춘다.
-        let commanded = prev.commanded_content_rows();
-        if !prev.row_floor_released {
-            mt.commanded_content_rows = Some(storage.collect(commanded)?);
-        } else if mt.content_shrank_from(&commanded) {
+        let mut commanded = prev.commanded_content_rows();
+        let mut lowered = false;
+        if prev.row_floor_released {
+            lowered = mt.content_shrank_from(&commanded.floor);
+            commanded.last = mt.content_row_heights();
+            for (floor, height) in commanded.floor.iter_mut().zip(&commanded.last) {
+                *floor = floor.min(*height);
+            }
+        }
+        mt.commanded_content_rows = Some(CommandedRows {
+            last: storage.collect(commanded.last)?,
+            floor: storage.collect(commanded.floor)?,
+        });
+        if lowered {
             for (floor, height) in kept.iter_mut().zip(&mt.row_heights) {
                 *floor = floor.min(*height);
             }
