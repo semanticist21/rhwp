@@ -205,3 +205,14 @@ fn a_row_added_below_a_blank_top_stays_on_the_first_page() {
         );
     }
 }
+
+#[test]
+fn a_table_before_a_blank_line_follows_its_page_when_rows_push_it_on() {
+    // 표 뒤 공백 줄의 저장 자리는 앞쪽에서 이어진 좌표다. 새 쪽에서도 그대로 쓰면 표가 한 쪽 더 밀린다.
+    let mut core = open("samples/hwpx/2025년 1분기 해외직접투자 보도자료f.hwpx");
+    for _ in 0..3 {
+        core.insert_table_row_native(0, 0, 3, 0, true).unwrap();
+    }
+    let [live, hwp, hwpx] = everywhere(&core, |core| core.page_count());
+    assert_eq!((live, live), (hwp, hwpx));
+}

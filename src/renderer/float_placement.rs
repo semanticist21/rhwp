@@ -5527,6 +5527,7 @@ pub(crate) fn stored_float_before_whitespace_line_frame(
     table: &Table,
     measured_height: f64,
     successor_spacing_before: f64,
+    frame_vpos: i32,
     dpi: f64,
 ) -> Option<ParagraphFloatPlacement> {
     use crate::model::{
@@ -5593,14 +5594,15 @@ pub(crate) fn stored_float_before_whitespace_line_frame(
     let end = top + i64::from(table.common.height) + i64::from(table.outer_margin_bottom);
     let host_line_end = end + i64::from(anchor.line_height) + i64::from(anchor.line_spacing);
     let next_before = (successor_spacing_before * 7200.0 / dpi).round() as i64;
-    if start < 0
+    if start < i64::from(frame_vpos)
         || end != i64::from(anchor.vertical_pos)
         || !(host_line_end == i64::from(after.vertical_pos)
             || host_line_end.checked_add(next_before) == Some(i64::from(after.vertical_pos)))
     {
         return None;
     }
-    let px = |hu: i64| hu as f64 * dpi / 7200.0;
+    // 저장 줄이 쪽을 넘어 이어지면 이 쪽을 연 줄의 원점을 뺀다.
+    let px = |hu: i64| (hu - i64::from(frame_vpos)) as f64 * dpi / 7200.0;
     Some(ParagraphFloatPlacement {
         flow: ParagraphFloatFlow::NextLine,
         anchor_y: px(start),
@@ -14812,14 +14814,14 @@ mod tests {
                 ..Default::default()
             };
             let frame = stored_float_before_whitespace_line_frame(
-                &previous, &host, &next, &table, 50.0, 3.0, 7200.0,
+                &previous, &host, &next, &table, 50.0, 3.0, 0, 7200.0,
             )
             .expect("저장 상자와 후속 줄의 간격이 닫힌다");
             assert_eq!(frame.table_top, 132.0);
             assert_eq!(frame.stored_successor_line_origin, Some(195.0));
             next.line_segs[0].vertical_pos += 1;
             assert!(stored_float_before_whitespace_line_frame(
-                &previous, &host, &next, &table, 50.0, 3.0, 7200.0,
+                &previous, &host, &next, &table, 50.0, 3.0, 0, 7200.0,
             )
             .is_none());
         }
