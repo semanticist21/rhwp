@@ -485,6 +485,15 @@ impl DocumentCore {
                 let [column] = page.column_contents.as_slice() else {
                     continue;
                 };
+                // 구역 첫 줄이 쪽 맨 앞보다 아래로 적혀 있으면 그만큼 뒤 줄도 아래에 있다. 고친 문서를 다시 열 때
+                // 그 자리를 따르면 화면에서 한 쪽에 놓인 내용이 넘친다. 한컴 12.30도 고친 뒤 첫 줄을 0에 적는다.
+                if saving
+                    && page_idx == 0
+                    && self.effective_layout_profile().session_edited()
+                    && starts_below_page_top(paragraphs, &column.items)
+                {
+                    starts.push((section_idx, (0, 0), true));
+                }
                 let at = column.items.first().and_then(|item| match item {
                     // 문단의 앞줄이 앞 쪽에 남았으면 이 쪽은 표가 놓인 줄에서 시작한다.
                     PageItem::Table {
@@ -898,7 +907,11 @@ fn write_page_edge(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Vec<usize> {
-    let edge = if page_start {
+    let edge = if at == (0, 0) {
+        (paragraphs.first())
+            .and_then(|para| para.line_segs.first())
+            .map(|line| (line.vertical_pos, line.vertical_pos))
+    } else if page_start {
         continues_previous(paragraphs, at)
     } else {
         restarts_flow(paragraphs, at)
@@ -921,6 +934,35 @@ fn write_page_edge(
         (previous_end.saturating_add(after + before), None)
     };
     shift_following(paragraphs, at, limit, top.saturating_sub(first), Flow::Body)
+}
+
+/// 구역 첫 쪽이 첫 문단으로 시작하고 첫 줄을 아래로 미는 개체가 없는데 그 줄이 쪽 맨 앞에 있지 않은가.
+fn starts_below_page_top(paragraphs: &[Paragraph], items: &[PageItem]) -> bool {
+    let Some(first) = paragraphs.first() else {
+        return false;
+    };
+    let pushes = |common: &CommonObjAttr| {
+        !common.treat_as_char
+            && !matches!(
+                common.text_wrap,
+                TextWrap::BehindText | TextWrap::InFrontOfText
+            )
+    };
+    items.first().map(item_start) == Some(Some((0, 0)))
+        && first.line_segs.first().is_some_and(|line| {
+            line.vertical_pos > 0 && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+        })
+        && !items.iter().any(|item| {
+            paragraphs.get(item.para_index()).is_some_and(|para| {
+                para.controls.iter().any(|control| {
+                    crate::document_core::queries::hwpctrl_sets::control_common(control)
+                        .is_some_and(|common| {
+                            pushes(common)
+                                && (item.para_index() == 0 || common.vert_rel_to != VertRelTo::Para)
+                        })
+                })
+            })
+        })
 }
 
 /// 저장 줄이 앞줄 흐름에 이어 있으면 (그 줄 vpos, 앞줄 끝).

@@ -161,3 +161,18 @@ fn deleting_an_inserted_row_gives_back_the_stored_height() {
     core.delete_table_row_native(0, 3, 0, 1).unwrap();
     assert_eq!(heights(&core), loaded, "바깥 표");
 }
+
+#[test]
+fn a_row_added_below_a_blank_top_stays_on_the_first_page() {
+    // 첫 줄이 쪽 맨 앞보다 아래로 적힌 문서. 한컴은 줄을 넣으면 첫 줄을 쪽 맨 앞에 두고 한 쪽을 지킨다.
+    for (para, control) in [(2, 0), (5, 0), (7, 0)] {
+        let mut core = open("tests/fixtures/pr7491_edited_indent/prefix-blank-break.hwp");
+        core.insert_table_row_native(0, para, control, 0, true)
+            .unwrap();
+        assert_eq!(
+            everywhere(&core, DocumentCore::page_count),
+            [1; 3],
+            "문단 {para}"
+        );
+    }
+}
