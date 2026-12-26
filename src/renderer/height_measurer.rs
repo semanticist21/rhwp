@@ -7654,6 +7654,10 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
         floor: bool,
         storage: &S,
     ) -> Result<(), S::Error> {
+        // 묶음 편집이 지운 표의 측정값은 그 자리에 남는다. 거기 새로 넣은 표는 잇지 않는다.
+        if prev.mark.get().is_some() && prev.mark.get() != mt.mark.get() {
+            return Ok(());
+        }
         // 하한 기준은 직전 측정이 아니라 **로드 시점 배분**이다 — 직전 측정을
         // 기준으로 삼으면 편집으로 커진 행이 undo/삭제 뒤에도 하한에 걸려
         // 되돌아오지 못한다(셀 끝 Enter 4회 → 역병합 4회: 표가 커진 채 잔존,
@@ -8415,7 +8419,7 @@ impl MeasuredSection {
             .unwrap_or(false)
     }
 
-    /// 잰 자리의 표가 가진 표지를 적는다. 그 뒤 표가 옮겨지거나 지워져도 제 측정값을 찾는다.
+    /// 잰 자리의 표가 가진 표지를 적는다(`floor_rows_to_prev`도 본다). 그 뒤 표가 옮겨지거나 지워져도 제 측정값을 찾는다.
     pub(crate) fn mark_tables(&mut self, paragraphs: &[Paragraph]) {
         for rows in &mut self.tables {
             let control = (paragraphs.get(rows.para_index))

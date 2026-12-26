@@ -374,8 +374,12 @@ fn a_snapshot_taken_inside_a_batch_keeps_each_tables_loaded_rows() {
             core.end_batch_native().unwrap();
             let (para, control) = find(&core);
             if recreated {
-                // 되돌리지 않고 묶음을 마친 새 표와 같은 높이다.
-                want = row_heights(&core, para, control);
+                // 새 표의 행은 모두 빈 행 높이다. 되돌리지 않고 묶음을 마쳐도 그렇다.
+                want = vec![want[0]; 3];
+                let live = row_heights(&core, para, control);
+                if (live.iter().zip(&want)).any(|(a, b)| (a - b).abs() >= 1.0) {
+                    failures.push(format!("{name} HWPX={hwpx} 묶음 뒤: {want:?} → {live:?}"));
+                }
             }
             core.restore_snapshot_native(id).unwrap();
             if !recreated {
