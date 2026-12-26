@@ -1829,6 +1829,15 @@ impl Table {
         self.row_height_sum(drawn_rows, false)
     }
 
+    /// 표 높이(sz)가 첫 쪽에 놓인 조각의 높이인가. 한/글은 여러 쪽에 걸친 표의 높이를 그렇게 적어 칸 높이의
+    /// 합보다 작다. 내용이 자라도 표 전체 높이로 바꾸지 않는다.
+    pub(crate) fn holds_first_page_height(&self) -> bool {
+        const ROUNDING_HU: u32 = 10;
+        !self.common.treat_as_char
+            && self.layout_page_break() != TablePageBreak::None
+            && self.edited_row_height_sum(&[]) > self.common.height.saturating_add(ROUNDING_HU)
+    }
+
     /// 행 점유 합. `occupied`면 편집 전의 실제 점유로, 저장 높이보다 내용으로 자란 행(새 표의
     /// 최소 셀 높이 등)도 그린 높이로 센다.
     fn row_height_sum(&self, drawn_rows: &[HwpUnit], occupied: bool) -> HwpUnit {

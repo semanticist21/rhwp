@@ -33,6 +33,7 @@ fn grown(table: &Table, content: u32) -> Option<u32> {
         .edited_row_height_sum(&[])
         .saturating_add(spacing.max(0) as u32);
     (declared > 0
+        && !table.holds_first_page_height()
         && content > declared.saturating_add(ROUNDING_HU)
         && content > rows.saturating_add(ROUNDING_HU))
     .then_some(content)

@@ -220,6 +220,9 @@ impl DocumentCore {
         if table.common.height == 0 || is_page_square(&table.common) {
             return None;
         }
+        if table.holds_first_page_height() {
+            return Some(0.0);
+        }
         let spacing = i64::from(table.outer_cell_spacing_hu());
         let rows_hu = |measured: &MeasuredTable| {
             let rows = measured.cumulative_heights.last().copied().unwrap_or(0.0);
