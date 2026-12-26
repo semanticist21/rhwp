@@ -11,6 +11,7 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
+use crate::model::table::Table;
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
@@ -202,7 +203,8 @@ impl DocumentCore {
         shrank: bool,
         command: Option<[bool; 2]>,
     ) -> Option<f64> {
-        let profile = self.effective_layout_profile();
+        let session_edited = self.effective_layout_profile().session_edited();
+        let measurer = self.table_content_measurer();
         let saved = command.and_then(|_| {
             self.table_grown_height_by_path(section_idx, para_idx, &[(control_idx, 0, 0)])
         });
@@ -229,6 +231,13 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
+        // 옛 표 높이로 늘리지도 불러온 행 배분으로 받치지도 않은, 내용만의 행.
+        let content_rows = |table: &mut Table| {
+            let stored = std::mem::take(&mut table.common.height);
+            let content = measurer.measure_table(table, para_idx, control_idx, &self.styles);
+            table.common.height = stored;
+            content
+        };
         if command.is_some() && !inline {
             // 새 표의 높이는 행 합이다. 저장할 높이는 1이 모자랄 수 있어 묶음 편집과 하나씩 한 편집이 갈리므로 행
             // 합을 바로 쓴다.
@@ -238,7 +247,12 @@ impl DocumentCore {
             } else {
                 saved.map(i64::from)
             };
-            if let Some(height) = rows.filter(|&height| height > 0 && height != declared) {
+            // 불러온 행 배분이 받친 행까지 더한 높이를 적으면 다음 측정이 그 높이로 행을 늘리고 배분이 다시
+            // 받쳐, 명령마다 표가 커진다. 그 표의 높이는 저장할 때만 적는다.
+            let height = rows
+                .filter(|&height| height > 0 && height != declared)
+                .filter(|_| new || rows_hu(&content_rows(table)) + ROUNDING_HU >= drawn);
+            if let Some(height) = height {
                 table.sync_ctrl_height(height as u32);
                 self.mark_paragraph_dirty(section_idx, para_idx);
                 self.mark_section_dirty(section_idx);
@@ -278,18 +292,8 @@ impl DocumentCore {
         if least == most {
             return Some(0.0);
         }
-        let stored = std::mem::take(&mut table.common.height);
-        let mut content = HeightMeasurer::new(self.dpi)
-            .with_hwp3_variant(profile.hwp3_layout())
-            .with_stored_geometry_policy(profile.stored_geometry_policy())
-            .with_native_hwp5(profile.hwp5_stored_pagination_layout())
-            .with_hwpx_stored_layout(profile.hwpx_stored_layout())
-            .with_hwp5_origin_hwpx(profile.hwp5_origin_hwpx())
-            .with_session_edited(profile.session_edited())
-            .with_render_normalization(std::sync::Arc::clone(&self.render_normalization.overlay))
-            .measure_table(table, para_idx, control_idx, &self.styles);
-        table.common.height = stored;
-        if profile.session_edited() {
+        let mut content = content_rows(table);
+        if session_edited {
             let cell_spacing = hwpunit_to_px(i32::from(table.cell_spacing), self.dpi);
             // 명령이 줄인 내용만큼 하한도 낮춘다. 옛 표 높이로 늘어난 측정값을 하한으로 두면 덜 줄어든다.
             if floors_shrank && !inline {
@@ -995,7 +999,6 @@ pub(crate) fn move_block_below(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::table::Table;
 
     fn lines(positions: &[i32]) -> Paragraph {
         Paragraph {

@@ -454,3 +454,19 @@ fn deleting_text_added_after_opening_keeps_the_rows_as_opened() {
     let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
     assert_eq!(sizes(&saved), opened, "다시 연 문서");
 }
+
+#[test]
+fn repeated_commands_after_typing_do_not_grow_a_stretched_table() {
+    // 행을 바꾸지 않는 명령은 몇 번을 실행해도 표를 키우지 않는다.
+    for extra in [600, 2000, 6000] {
+        let mut core = stretched(extra);
+        let (para, control) = first_table(&core);
+        core.insert_text_in_cell_native(0, para, control, 4, 0, 3, &"긴글".repeat(60))
+            .unwrap();
+        let typed = sizes(&core).1;
+        for time in 1..=3 {
+            name_first_cell(&mut core);
+            assert_eq!(sizes(&core).1, typed, "{extra}만큼 큰 표, 명령 {time}번");
+        }
+    }
+}
