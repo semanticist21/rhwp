@@ -13,7 +13,7 @@ use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
 use crate::model::table::Table;
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
-use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
+use crate::renderer::float_placement::{is_new_table, is_new_table_laid_out_by_rows};
 use crate::renderer::height_measurer::{
     declared_and_object_row_heights, CommandedRows, HeightMeasurer, MeasuredTable,
 };
@@ -284,11 +284,7 @@ impl DocumentCore {
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
         // 여러 쪽에 걸친 표의 높이는 첫 쪽에 놓인 조각이다. 행 합이 더 커도 바꾸지 않는다.
-        if split
-            && !inline
-            && !is_new_table_laid_out_by_rows(table)
-            && drawn > declared + ROUNDING_HU
-        {
+        if split && !inline && !is_new_table(table) && drawn > declared + ROUNDING_HU {
             return Some(0.0);
         }
         // 옛 표 높이로 늘리지도 불러온 행 배분으로 받치지도 않은, 내용만의 행.

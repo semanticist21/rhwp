@@ -10,7 +10,7 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::Paragraph;
 use crate::model::table::Table;
-use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
+use crate::renderer::float_placement::{is_new_table, is_new_table_laid_out_by_rows};
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
 use crate::renderer::pagination::PageItem;
 use crate::renderer::px_to_hwpunit;
@@ -174,7 +174,7 @@ impl DocumentCore {
         let height = content.and_then(|value| saved_height(table, value));
         Ok(height.filter(|_| {
             table.common.treat_as_char
-                || is_new_table_laid_out_by_rows(table)
+                || is_new_table(table)
                 || !self.body_table_is_split(section_idx, para_idx, control_idx)
         }))
     }
