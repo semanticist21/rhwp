@@ -103,3 +103,12 @@ fn a_merged_cell_ending_on_a_split_row_shows_all_its_text() {
         check(&core, &format!("글자 크기 {size}"));
     }
 }
+
+#[test]
+fn deleting_an_inserted_row_takes_back_the_page_it_added() {
+    let mut core = open("samples/issue6896/156564340-ip-dispute-mediation.hwpx");
+    let pages = core.page_count();
+    core.insert_table_row_native(0, 0, 3, 0, true).unwrap();
+    core.delete_table_row_native(0, 0, 3, 1).unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [pages; 3]);
+}

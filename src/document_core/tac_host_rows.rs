@@ -384,7 +384,22 @@ impl DocumentCore {
                 let [column] = page.column_contents.as_slice() else {
                     continue;
                 };
-                if let Some(at) = column.items.first().and_then(item_start) {
+                let at = column.items.first().and_then(|item| match item {
+                    // 문단의 앞줄이 앞 쪽에 남았으면 이 쪽은 표가 놓인 줄에서 시작한다.
+                    PageItem::Table {
+                        para_index,
+                        control_index,
+                    } if page_idx > 0
+                        && (result.pages[page_idx - 1].column_contents.last())
+                            .and_then(|column| column.items.last())
+                            .is_some_and(|last| last.para_index() == *para_index) =>
+                    {
+                        let para = paragraphs.get(*para_index)?;
+                        Some((*para_index, control_line_seg_index(para, *control_index)?))
+                    }
+                    item => item_start(item),
+                });
+                if let Some(at) = at {
                     let edited = saving
                         && at.1 == 0
                         && paragraphs.get(at.0).is_some_and(|p| {
