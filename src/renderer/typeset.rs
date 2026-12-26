@@ -7549,7 +7549,7 @@ impl TypesetEngine {
 
     /// 표 줄 다음 글줄이 같은 저장 프레임에서 끊김 없이 이어질 때의 저장 걸음(px).
     /// 앞 공백 줄이 따로 있으면 같은 구성에서 소비한 앞 전진도 포함한다.
-    /// 되감김·합성 줄·편집 세션은 `None` 이다.
+    /// 되감김·합성 줄은 `None` 이다. 편집 중에는 표가 커져 줄이 옛 높이로 남았을 때도 `None` 이다.
     fn stored_tac_line_step_to_post_text(
         &self,
         para: &Paragraph,
@@ -7558,13 +7558,19 @@ impl TypesetEngine {
         post_table_start: usize,
     ) -> Option<f64> {
         let owner = self.tac_table_line_index(para, table, fmt)?;
-        if post_table_start != owner + 1 || self.profile.get().session_edited() {
+        if post_table_start != owner + 1 {
             return None;
         }
         let (table_line, post_line) = para
             .line_segs
             .get(owner)
             .zip(para.line_segs.get(post_table_start))?;
+        let table_box = i64::from(table.common.height)
+            + i64::from(table.outer_margin_top)
+            + i64::from(table.outer_margin_bottom);
+        if self.profile.get().session_edited() && i64::from(table_line.line_height) < table_box {
+            return None;
+        }
         let prefix = if owner == 0 {
             0.0
         } else {
