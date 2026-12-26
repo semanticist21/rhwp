@@ -3157,9 +3157,8 @@ impl HeightCursor {
         }
         // [편집 세션] 전방 점프 목적지가 쪽 말미(하단 15%)면 낡은 저장 좌표다 —
         // fresh 흐름을 유지한다. 같은 쪽 소폭 재동기화(상단·중단)는 종전대로.
-        // 후방 보정과 같은 8px 안의 차이는 쪽 말미에서도 누적 오차다. 버리면 저장본과 쪽 경계가 갈린다.
         if self.session_edited
-            && result > y_offset + 8.0
+            && result > y_offset
             && result > self.col_area_y + self.col_area_height * 0.85
         {
             return y_offset;
