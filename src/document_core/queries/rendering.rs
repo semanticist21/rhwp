@@ -6114,11 +6114,9 @@ impl DocumentCore {
     pub(crate) fn loaded_rows(&self) -> Vec<MeasuredSection> {
         (self.document.sections.iter().enumerate())
             .map(|(index, section)| {
-                // 화면 폭으로 잰 행이나, 묶음 편집이 옮긴 뒤 아직 재지 않은 표의 자리는 이을 수 없다.
-                let stale = self.viewport_layout.is_some()
-                    || self.batch_mode && self.dirty_sections.get(index) != Some(&false);
                 (self.measured_sections.get(index))
-                    .filter(|_| !stale)
+                    // 화면 폭으로 잰 행은 이을 수 없다.
+                    .filter(|_| self.viewport_layout.is_none())
                     .map_or_else(Default::default, |rows| {
                         rows.loaded_rows(&section.paragraphs)
                     })

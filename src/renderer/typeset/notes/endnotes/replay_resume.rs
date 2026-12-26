@@ -130,6 +130,7 @@ impl Words {
 fn table_words(table: &MeasuredTable) -> Vec<u64> {
     // 필드를 더하면 여기서 컴파일이 멈춘다.
     let MeasuredTable {
+        mark: _,
         para_index,
         control_index,
         unwrapped_table_depth,

@@ -1169,6 +1169,8 @@ fn tac_host_font_trailing_spacing_px(
 /// 표의 측정된 높이 정보
 #[derive(Debug, Clone)]
 pub struct MeasuredTable {
+    /// 잰 표의 실행 중 표지. 묶음 편집이 표를 옮기거나 지운 뒤에도 같은 표를 찾는다.
+    pub mark: crate::model::marks::ObjectMark,
     /// 문단 인덱스
     pub para_index: usize,
     /// 컨트롤 인덱스
@@ -1266,7 +1268,7 @@ impl MeasuredTable {
             .any(|(now, before)| now + ROUNDING_PX < *before)
     }
 }
-crate::storage::clone_fields!(MeasuredTable, {para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
+crate::storage::clone_fields!(MeasuredTable, {mark, para_index, control_index, unwrapped_table_depth, total_height, row_heights, row_frame_heights, baseline_row_heights, baseline_declared_row_heights, fitted_object_height, commanded_content_rows, row_floor_released, fragment_block_frames, nested_row_trims, caption_height, cell_spacing, cumulative_heights, repeat_header, has_header_cells, cells, page_break, row_block_start, row_block_end});
 
 /// 측정된 행 높이가 문서의 **행별 선언 높이**와 이미 일치하는가.
 ///
@@ -4802,6 +4804,7 @@ let body_height=match nested_body_heights
                 row_heights: storage.filled(rc, 0.0)?,
                 baseline_row_heights: None,
                 commanded_content_rows: None,
+                mark: table.common.mark,
                 row_floor_released: false,
                 baseline_declared_row_heights: Vec::new(),
                 fitted_object_height: 0.0,
@@ -7599,6 +7602,7 @@ let mut tables=p.controls.iter().filter_map(|c| match c{Control::Table(t)=>Some(
             baseline_row_heights: None,
             fitted_object_height,
             commanded_content_rows: None,
+            mark: table.common.mark,
             row_floor_released: false,
             baseline_declared_row_heights,
             row_frame_heights,
@@ -8411,22 +8415,39 @@ impl MeasuredSection {
             .unwrap_or(false)
     }
 
-    /// `paragraphs`의 표마다 다음 측정이 이을 행 높이만 남긴 사본.
+    /// 잰 자리의 표가 가진 표지를 적는다. 그 뒤 표가 옮겨지거나 지워져도 제 측정값을 찾는다.
+    pub(crate) fn mark_tables(&mut self, paragraphs: &[Paragraph]) {
+        for rows in &mut self.tables {
+            let control = (paragraphs.get(rows.para_index))
+                .and_then(|para| para.controls.get(rows.control_index));
+            if let Some(Control::Table(table)) = control {
+                rows.mark = table.common.mark;
+            }
+        }
+    }
+
+    /// `paragraphs`의 표마다 다음 측정이 이을 행 높이만 남긴 사본. 표지를 적은 측정값은 자리가 달라도 그 표만 잇는다.
     pub(crate) fn loaded_rows(&self, paragraphs: &[Paragraph]) -> Self {
-        let tables = (self.tables.iter())
-            .filter(|table| {
-                (paragraphs.get(table.para_index))
-                    .and_then(|para| para.controls.get(table.control_index))
-                    .is_some_and(|control| matches!(control, Control::Table(_)))
-            })
-            .map(|table| MeasuredTable {
-                // 칸을 버리므로 표 명령이 견줄 내용 높이는 지금 적어 둔다.
-                commanded_content_rows: Some(table.commanded_content_rows()),
-                cells: Vec::new(),
-                row_floor_released: false,
-                ..table.clone()
-            })
-            .collect();
+        let mut tables = Vec::new();
+        for (para_index, para) in paragraphs.iter().enumerate() {
+            for (control_index, control) in para.controls.iter().enumerate() {
+                let Control::Table(table) = control else {
+                    continue;
+                };
+                let same = |rows: &&MeasuredTable| match rows.mark.get() {
+                    Some(mark) => table.common.mark.get() == Some(mark),
+                    None => (rows.para_index, rows.control_index) == (para_index, control_index),
+                };
+                tables.extend(self.tables.iter().find(same).map(|rows| MeasuredTable {
+                    para_index,
+                    control_index,
+                    // 칸을 버리므로 표 명령이 견줄 내용 높이는 지금 적어 둔다.
+                    commanded_content_rows: Some(rows.commanded_content_rows()),
+                    cells: Vec::new(),
+                    ..rows.clone()
+                }));
+            }
+        }
         Self {
             fallback_paragraphs: Vec::new(),
             tables,
@@ -8941,6 +8962,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -8972,6 +8994,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0, 40.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9010,6 +9033,7 @@ mod tests {
             row_heights: vec![50.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9040,6 +9064,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9081,6 +9106,7 @@ mod tests {
             row_heights: vec![50.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9117,6 +9143,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9147,6 +9174,7 @@ mod tests {
             row_heights: vec![50.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9279,6 +9307,7 @@ mod tests {
             row_heights: vec![20.0, 30.0, 25.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9320,6 +9349,7 @@ mod tests {
             row_heights: vec![20.0, 30.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9355,6 +9385,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9396,6 +9427,7 @@ mod tests {
             row_heights: vec![10.0, 10.0, 10.0, 10.0, 10.0],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,
@@ -9429,6 +9461,7 @@ mod tests {
             row_heights: vec![],
             baseline_row_heights: None,
             commanded_content_rows: None,
+            mark: Default::default(),
             row_floor_released: false,
             baseline_declared_row_heights: Vec::new(),
             fitted_object_height: 0.0,

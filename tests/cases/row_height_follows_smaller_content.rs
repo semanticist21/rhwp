@@ -307,6 +307,89 @@ fn a_restored_snapshot_keeps_the_loaded_row_heights() {
     }
 }
 
+/// 묶음 편집 가운데 뜬 스냅샷도 표마다 불러온 높이를 지킨다. 그 묶음에서 새로 넣은 표는 지운 표의 높이를 잇지 않는다.
+#[test]
+fn a_snapshot_taken_inside_a_batch_keeps_each_tables_loaded_rows() {
+    type Step = fn(&mut DocumentCore, usize, usize);
+    let cases: [(&str, Step, bool); 5] = [
+        (
+            "다른 칸 입력",
+            |core, para, control| {
+                core.insert_text_in_cell_native(0, para, control, 0, 0, 0, "가")
+                    .unwrap();
+            },
+            false,
+        ),
+        (
+            "앞 문단 나누기",
+            |core, para, _| {
+                core.split_paragraph_native(0, para, 0, None).unwrap();
+            },
+            false,
+        ),
+        (
+            "뒤에 새 표",
+            |core, _, _| {
+                let last = core.document().sections[0].paragraphs.len() - 1;
+                core.create_table_native(0, last, 0, 3, 3).unwrap();
+            },
+            false,
+        ),
+        (
+            "표 문단을 지우고 새 표",
+            |core, para, _| {
+                core.delete_paragraph_native(0, para).unwrap();
+                core.create_table_native(0, para, 0, 3, 3).unwrap();
+            },
+            true,
+        ),
+        (
+            "표만 지우고 새 표",
+            |core, para, control| {
+                core.delete_table_control_native(0, para, control).unwrap();
+                core.create_table_native(0, para, 0, 3, 3).unwrap();
+            },
+            true,
+        ),
+    ];
+    let find = |core: &DocumentCore| {
+        (core.document().sections[0].paragraphs.iter().enumerate())
+            .find_map(|(para, p)| {
+                let table = |control: &Control| matches!(control, Control::Table(_));
+                Some((para, p.controls.iter().position(table)?))
+            })
+            .unwrap()
+    };
+    let mut failures = Vec::new();
+    for (name, step, recreated) in cases {
+        for hwpx in [false, true] {
+            let (mut core, para, control) = reopened_as(false, hwpx);
+            let end = core.document().sections[0].paragraphs.len() - 1;
+            core.split_paragraph_native(0, end, 0, None).unwrap();
+            let mut want = row_heights(&core, para, control);
+            type_lines(&mut core, para, control, 3, true);
+            core.begin_batch_native().unwrap();
+            step(&mut core, para, control);
+            let id = core.save_snapshot_native();
+            core.end_batch_native().unwrap();
+            let (para, control) = find(&core);
+            if recreated {
+                // 되돌리지 않고 묶음을 마친 새 표와 같은 높이다.
+                want = row_heights(&core, para, control);
+            }
+            core.restore_snapshot_native(id).unwrap();
+            if !recreated {
+                type_lines(&mut core, para, control, 3, false);
+            }
+            let got = row_heights(&core, para, control);
+            if (got.iter().zip(&want)).any(|(a, b)| (a - b).abs() >= 1.0) {
+                failures.push(format!("{name} HWPX={hwpx}: {want:?} → {got:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// 스냅샷과 지금 문서의 표나 구역 수가 달라도 불러온 높이는 제 표만 따라간다.
 #[test]
 fn loaded_row_heights_follow_their_own_table_through_a_restore() {
