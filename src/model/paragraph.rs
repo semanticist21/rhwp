@@ -4375,9 +4375,11 @@ impl Paragraph {
             for at in &mut history.items {
                 at.pos = 0;
             }
-            // 이은 문단이면 이 문단이 그 첫 저장 문단의 자리를 잇고, 보이는 서식은 마지막 저장 문단의 것이다.
+            // 이은 문단이면 이 문단이 그 첫 저장 문단의 자리를 잇고, 보이는 서식은 마지막 저장 문단의 것이다. 글이 있는
+            // 문단은 제 서식을 첫 저장 문단에 남긴다.
             let joined = history.first_format.is_some();
             if joined
+                && self.text.is_empty()
                 && self
                     .tracking
                     .as_deref()

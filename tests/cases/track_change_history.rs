@@ -1171,6 +1171,70 @@ fn an_object_put_in_place_of_deleted_lines_keeps_their_formats() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// 지운 두 줄 자리에 붙인 글은 숨은 첫 저장 문단에 이어지므로, 거절하면 붙인 문단 모양을 되찾는다. 거절하기 전에는 살아남은
+/// 문단 끝의 모양으로 보이고, 저장하고 다시 열어도 그렇다.
+#[test]
+fn text_pasted_in_place_of_deleted_lines_gets_its_own_format_back() {
+    const TEXT: &str = r#"<p align="center" style="text-align:center">가운데</p>"#;
+    const TABLE: &str = "<table><tr><td>칸</td></tr></table>";
+    let mut failures = Vec::new();
+    for (name, html) in [
+        ("표와 글", format!("{TABLE}{TEXT}")),
+        ("글과 표와 글", format!("<p>앞글</p>{TABLE}{TEXT}")),
+        ("글 두 문단", format!("<p>앞글</p>{TEXT}")),
+    ] {
+        let (mut core, formats) =
+            spaced_lines(&[("가가", 110), ("나나", 130), ("다", 150), ("라라", 170)]);
+        for (para, len) in [(1, 2), (2, 1)] {
+            core.record_text_edit(
+                0,
+                para,
+                &[],
+                0,
+                len,
+                "",
+                "검토자",
+                "2026-12-26T00:00:00Z",
+                false,
+            )
+            .unwrap();
+        }
+        delete_paragraph_end(&mut core, 1);
+        core.paste_html_native(0, 1, 0, &html).unwrap();
+        let pasted = |core: &DocumentCore, text: &str| {
+            let para = (core.document().sections[0].paragraphs.iter())
+                .find(|p| p.text.starts_with(text))
+                .unwrap_or_else(|| panic!("{name}: {text} 없음"));
+            let shape = &core.document().doc_info.para_shapes[usize::from(para.para_shape_id)];
+            (para.para_shape_id, format!("{:?}", shape.alignment))
+        };
+        let shown = pasted(&core, "가운데").0;
+        for bytes in [
+            core.export_hwp_native().unwrap(),
+            core.export_hwpx_native().unwrap(),
+        ] {
+            let saved = DocumentCore::from_bytes(&bytes).unwrap();
+            let spacing = |core: &DocumentCore, id: u16| {
+                core.document().doc_info.para_shapes[usize::from(id)].line_spacing
+            };
+            let (reopened, _) = pasted(&saved, "가운데");
+            if spacing(&saved, reopened) != spacing(&core, shown) {
+                failures.push(format!("{name}: 다시 열면 모양이 다르다"));
+            }
+        }
+        reject_all(&mut core);
+        let (_, alignment) = pasted(&core, "가운데");
+        let last = pasted(&core, "다").0;
+        if alignment != "Center" || last != formats[2] {
+            failures.push(format!(
+                "{name}: 거절 뒤 {alignment}, 다 {last} != {}",
+                formats[2]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// 스타일을 지우거나 옮기면 지운 문단 끝 뒤에 숨은 저장 문단의 스타일 번호도 따라간다.
 #[test]
 fn deleting_a_style_renumbers_the_hidden_paragraphs_too() {
