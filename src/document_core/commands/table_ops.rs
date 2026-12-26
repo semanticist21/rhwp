@@ -276,6 +276,17 @@ impl DocumentCore {
                 .height,
         );
         let before = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
+        // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
+        let line_shared_with_object = {
+            use crate::renderer::layout::control_line_seg_index;
+            let host = &self.document.sections[section_idx].paragraphs[parent_para_idx];
+            let line = control_line_seg_index(host, control_idx);
+            host.controls.iter().enumerate().any(|(index, control)| {
+                control.is_logical_inline()
+                    && !matches!(control, Control::Table(_))
+                    && control_line_seg_index(host, index) == line
+            })
+        };
         let counts =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
         // 행 높이가 고르지 않은 표에서도 바뀐 행 내용만큼 선언 높이를 고친다.
@@ -294,9 +305,9 @@ impl DocumentCore {
                 if table.common.height != height {
                     table.sync_ctrl_height(height);
                 }
-                // 글자처럼 취급한 표의 저장 줄은 아래에서 표가 홀로 쓸 때만 옮긴다. 직전 측정도 새 높이로 적어 다음 쪽
-                // 나누기가 그대로 둔 줄을 옮기지 않게 한다.
-                if table.common.treat_as_char {
+                // 다음 쪽 나누기가 표가 커지거나 준 만큼 표의 줄을 옮긴다. 다시 정하지 못하는 줄은 직전 측정도 새 높이로
+                // 적어 그대로 둔다.
+                if table.common.treat_as_char && line_shared_with_object {
                     let grown = crate::renderer::hwpunit_to_px(
                         (i64::from(height) - declared) as i32,
                         self.dpi,

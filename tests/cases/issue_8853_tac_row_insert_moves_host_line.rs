@@ -173,3 +173,87 @@ fn line_shared_with_an_inline_equation_is_left_alone() {
         "수식과 함께 쓰는 저장 줄 보존"
     );
 }
+
+/// 첫 표를 품은 문단의 (표마다 쪽·위·아래, 다음 문단의 쪽·위).
+fn below_tables(doc: &HwpDocument) -> (Vec<(u64, f64, f64)>, (u64, f64)) {
+    let paragraphs = &doc.document().sections[0].paragraphs;
+    let is_table = |control: &Control| matches!(control, Control::Table(_));
+    let host = paragraphs
+        .iter()
+        .position(|para| para.controls.iter().any(is_table))
+        .unwrap();
+    let number = |value: &serde_json::Value| value.as_f64().unwrap();
+    let tables = (0..paragraphs[host].controls.len())
+        .filter(|&control| is_table(&paragraphs[host].controls[control]))
+        .map(|control| {
+            let path = format!(r#"[{{"controlIndex":{control},"cellIndex":0,"cellParaIndex":0}}]"#);
+            let json = doc
+                .get_table_cell_bboxes_by_path_native(0, host, &path)
+                .unwrap();
+            let cells: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+            let last = cells.last().unwrap();
+            (
+                last["pageIndex"].as_u64().unwrap(),
+                number(&cells[0]["y"]),
+                number(&last["y"]) + number(&last["h"]),
+            )
+        })
+        .collect();
+    let json = doc.get_cursor_rect_native(0, host + 1, 0).unwrap();
+    let next: serde_json::Value = serde_json::from_str(&json).unwrap();
+    (
+        tables,
+        (next["pageIndex"].as_u64().unwrap(), number(&next["y"])),
+    )
+}
+
+#[test]
+fn rows_added_beside_text_or_another_table_push_the_next_paragraph() {
+    // 표가 글이나 다른 표와 문단을 함께 써도, 표가 놓인 줄이 넣은 행만큼 커져 뒤 문단이 표 아래에서 시작한다.
+    let two_tables = || {
+        let mut made = HwpDocument::create_empty();
+        made.create_blank_document().unwrap();
+        made.insert_text(0, 0, 0, "뒤 문단").unwrap();
+        made.split_paragraph(0, 0, 0, None).unwrap();
+        for at in 0..2 {
+            made.create_table_ex_native(0, 0, at, 3, 2, true, Some(&[6000, 6000]), None)
+                .unwrap();
+        }
+        HwpDocument::new(&made.export_hwp().unwrap()).unwrap()
+    };
+    let sample = || {
+        let path = "samples/stored-nested-content-flow/pure-body--600.hwpx";
+        HwpDocument::new(&std::fs::read(path).unwrap()).unwrap()
+    };
+    for (name, mut doc) in [("글과 표", sample()), ("표 둘", two_tables())] {
+        let paragraphs = &doc.document().sections[0].paragraphs;
+        let (para, control) = paragraphs
+            .iter()
+            .enumerate()
+            .find_map(|(index, para)| {
+                let table = |control: &Control| matches!(control, Control::Table(_));
+                Some((index, para.controls.iter().position(table)?))
+            })
+            .unwrap();
+        let (before, _) = below_tables(&doc);
+        for _ in 0..2 {
+            doc.insert_table_row_native(0, para, control, 0, true)
+                .unwrap();
+        }
+        let hwp = HwpDocument::new(&doc.export_hwp().unwrap()).unwrap();
+        let hwpx = HwpDocument::new(&doc.export_hwpx().unwrap()).unwrap();
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            let (tables, next) = below_tables(doc);
+            assert!(
+                tables[0].2 - tables[0].1 > before[0].2 - before[0].1 + 20.0,
+                "{name} {case}: 행을 넣은 표가 커진다: {before:?} → {tables:?}"
+            );
+            for table in &tables {
+                assert!(
+                    next.0 > table.0 || next.1 >= table.2 - 1.0,
+                    "{name} {case}: 표 {tables:?}, 다음 문단 {next:?}"
+                );
+            }
+        }
+    }
+}
