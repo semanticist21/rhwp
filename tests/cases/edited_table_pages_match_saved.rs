@@ -216,3 +216,25 @@ fn a_table_before_a_blank_line_follows_its_page_when_rows_push_it_on() {
     let [live, hwp, hwpx] = everywhere(&core, |core| core.page_count());
     assert_eq!((live, live), (hwp, hwpx));
 }
+
+#[test]
+fn a_cell_no_longer_split_over_pages_is_not_split_again_on_reopening() {
+    // 한컴이 저장한 칸 줄에는 옛 쪽 경계가 있다. 고친 뒤 그 칸이 한 쪽에 놓이면 저장본도 그래야 한다.
+    let mut core = open("samples/issue6028/2307287_construction_machinery_spec.hwp");
+    core.insert_table_row_native(0, 3, 0, 0, true).unwrap();
+    assert_eq!(everywhere(&core, |core| core.page_count()), [4; 3]);
+
+    let mut core = open("samples/issue9479/cell_tac_negative_line_spacing.hwp");
+    let count = table(&core, (0, 4, 0)).cells[0].paragraphs.len();
+    for para in 0..count {
+        let end = table(&core, (0, 4, 0)).cells[0].paragraphs[para]
+            .text
+            .chars()
+            .count();
+        if end > 0 {
+            core.apply_char_format_in_cell_native(0, 4, 0, 0, para, 0, end, r#"{"fontSize":800}"#)
+                .unwrap();
+        }
+    }
+    assert_eq!(everywhere(&core, |core| core.page_count()), [2; 3]);
+}

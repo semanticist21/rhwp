@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use crate::model::{control::Control, paragraph::LineSeg, table::Cell};
+use crate::model::{
+    control::Control,
+    paragraph::{LineSeg, Paragraph},
+    table::Cell,
+};
 use crate::renderer::layout::table_layout::CellUnitLineAnchor;
 
 pub(super) struct CellFrameWriteback {
@@ -16,6 +20,23 @@ pub(super) struct CellFrameWriteback {
     pub(super) uncharged_hosts: BTreeSet<usize>,
     pub(super) generated_host_lines: Vec<(usize, usize)>,
     pub(super) preserved_frames: Vec<((usize, usize), (usize, usize))>,
+}
+
+/// 칸의 저장 줄이 중간에서 쪽 맨 앞으로 되감기는가. 문단마다 0에서 시작하는 생성 문서는 문단 사이가 모두
+/// 되감기므로 쪽 경계로 보지 않는다.
+pub(super) fn has_old_page_break(paragraphs: &[Paragraph]) -> bool {
+    let inside = |para: &Paragraph| {
+        (1..para.line_segs.len()).any(|line| {
+            para.line_segs[line].vertical_pos < para.line_segs[line - 1].vertical_pos
+                && !crate::renderer::has_declared_fragment_boundary(para, line)
+        })
+    };
+    let mut between = (paragraphs.windows(2)).filter_map(|pair| {
+        let (last, first) = (pair[0].line_segs.last()?, pair[1].line_segs.first()?);
+        Some(first.vertical_pos < last.vertical_pos)
+    });
+    let continues = between.clone().any(|restarts| !restarts);
+    paragraphs.iter().any(inside) || (continues && between.any(|restarts| restarts))
 }
 
 pub(super) fn write_reflowed_nested_source_frames(

@@ -3574,7 +3574,7 @@ impl DocumentCore {
         storage: &S,
     ) -> Result<(), S::Error> {
         use self::reflowed_table_frames::{
-            generated_block_host_lines_with_storage, mark_generated_host_lines,
+            generated_block_host_lines_with_storage, has_old_page_break, mark_generated_host_lines,
             write_reflowed_nested_source_frames, CellFrameWriteback,
         };
         use crate::model::control::Control;
@@ -3686,6 +3686,37 @@ impl DocumentCore {
                     }
                     if unmappable {
                         continue;
+                    }
+                    // 이제 나뉘지 않는 칸의 문단 안에 옛 쪽 경계가 남았으면 이어 적는다. 남기면 다시 연 문서가 그
+                    // 자리에서 쪽을 나눈다.
+                    for (cell_idx, cell) in table.cells.iter().enumerate() {
+                        if per_cell.contains_key(&cell_idx) {
+                            continue;
+                        }
+                        let keep_source_before = self
+                            .render_normalization
+                            .overlay
+                            .cell_text_reflow_start(table, cell)
+                            .unwrap_or(0);
+                        if has_old_page_break(
+                            &cell.paragraphs[keep_source_before.min(cell.paragraphs.len())..],
+                        ) {
+                            storage.push(
+                                &mut plans,
+                                CellFrameWriteback {
+                                    section_idx,
+                                    para_idx,
+                                    control_idx,
+                                    cell_idx,
+                                    keep_source_before,
+                                    nested_frames: Default::default(),
+                                    resets: Default::default(),
+                                    uncharged_hosts: Default::default(),
+                                    generated_host_lines: Default::default(),
+                                    preserved_frames: Default::default(),
+                                },
+                            )?;
+                        }
                     }
                     let Some(cut_engine) = cut_engine else {
                         continue;
@@ -3896,6 +3927,7 @@ impl DocumentCore {
             let session_edited = self.effective_layout_profile().session_edited();
             if (!write_parent_frames && !body_shift && !session_edited && !edited_table)
                 || (resets.is_empty()
+                    && !nested_frames.is_empty()
                     && !nested_frames
                         .iter()
                         .any(|frame| frame.continuation_height.is_some()))
