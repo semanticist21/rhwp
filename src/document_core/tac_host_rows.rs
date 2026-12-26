@@ -252,6 +252,7 @@ impl DocumentCore {
         command: Option<[bool; 2]>,
     ) -> Option<f64> {
         let session_edited = self.effective_layout_profile().session_edited();
+        let split = self.body_table_is_split(section_idx, para_idx, control_idx);
         let measurer = self.table_content_measurer();
         let saved = command.and_then(|_| {
             self.table_grown_height_by_path(section_idx, para_idx, &[(control_idx, 0, 0)])
@@ -282,6 +283,14 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽에 놓인 조각이다. 행 합이 더 커도 바꾸지 않는다.
+        if split
+            && !inline
+            && !is_new_table_laid_out_by_rows(table)
+            && drawn > declared + ROUNDING_HU
+        {
+            return Some(0.0);
+        }
         // 옛 표 높이로 늘리지도 불러온 행 배분으로 받치지도 않은, 내용만의 행.
         let content_rows = |table: &mut Table| {
             let stored = std::mem::take(&mut table.common.height);

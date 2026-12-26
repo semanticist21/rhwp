@@ -43,6 +43,17 @@ fn a_table_split_over_pages_keeps_the_height_of_its_first_page() {
             (0, 4, 0),
             61523,
         ),
+        // 칸 높이도 조각만큼만 적힌 표.
+        (
+            "samples/issue6854/70833-electrical-safety-rule-regulatory-analysis.hwp",
+            (0, 15, 0),
+            69863,
+        ),
+        (
+            "samples/issue9272/trade-remedy-decree-table-tail-empty-lines.hwpx",
+            (0, 31, 0),
+            65758,
+        ),
     ] {
         let heights = |core: &DocumentCore| everywhere(core, |core| table(core, at).common.height);
         let (section, para, control) = at;
@@ -54,6 +65,24 @@ fn a_table_split_over_pages_keeps_the_height_of_its_first_page() {
         core.insert_text_in_cell_native(section, para, control, 0, 0, 0, "가")
             .unwrap();
         assert_eq!(heights(&core), [height; 3], "{path} 글자 넣기");
+        core.apply_char_format_in_cell_native(
+            section,
+            para,
+            control,
+            0,
+            0,
+            0,
+            1,
+            r#"{"fontSize":800}"#,
+        )
+        .unwrap();
+        assert_eq!(heights(&core), [height; 3], "{path} 글자 크기");
+        let mut core = open(path);
+        core.insert_table_row_native(section, para, control, 0, true)
+            .unwrap();
+        core.delete_table_row_native(section, para, control, 1)
+            .unwrap();
+        assert_eq!(heights(&core), [height; 3], "{path} 줄 넣고 지우기");
     }
 }
 

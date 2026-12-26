@@ -12,6 +12,7 @@ use crate::model::paragraph::Paragraph;
 use crate::model::table::Table;
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
+use crate::renderer::pagination::PageItem;
 use crate::renderer::px_to_hwpunit;
 
 /// px 왕복 반올림 오차는 넘침으로 보지 않는다.
@@ -170,7 +171,30 @@ impl DocumentCore {
                 Ok::<u32, S::Error>(content_height(closed.as_ref().unwrap_or(measured), self.dpi))
             })
             .transpose()?;
-        Ok(content.and_then(|value| saved_height(table, value)))
+        let height = content.and_then(|value| saved_height(table, value));
+        Ok(height.filter(|_| {
+            table.common.treat_as_char
+                || is_new_table_laid_out_by_rows(table)
+                || !self.body_table_is_split(section_idx, para_idx, control_idx)
+        }))
+    }
+
+    /// 마지막 쪽 나누기에서 본문 표가 여러 쪽에 걸쳤는가. 한컴 12.30은 이런 표의 높이로 첫 쪽에 놓인 조각만
+    /// 적으므로 행 높이 합을 쓰지 않는다.
+    pub(crate) fn body_table_is_split(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) -> bool {
+        (self.pagination.get(section_idx).into_iter())
+            .flat_map(|result| &result.pages)
+            .flat_map(|page| &page.column_contents)
+            .flat_map(|column| &column.items)
+            .any(|item| {
+                matches!(item, PageItem::PartialTable { para_index, control_index, .. }
+                    if (*para_index, *control_index) == (para_idx, control_idx))
+            })
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를
