@@ -3574,8 +3574,8 @@ impl DocumentCore {
         storage: &S,
     ) -> Result<(), S::Error> {
         use self::reflowed_table_frames::{
-            generated_block_host_lines_with_storage, has_old_page_break, mark_generated_host_lines,
-            write_reflowed_nested_source_frames, CellFrameWriteback,
+            generated_block_host_lines_with_storage, has_old_page_break, is_unplaced_line,
+            mark_generated_host_lines, write_reflowed_nested_source_frames, CellFrameWriteback,
         };
         use crate::model::control::Control;
         use crate::renderer::layout::{table_layout::CellUnitLineAnchor, LayoutEngine};
@@ -3960,6 +3960,14 @@ impl DocumentCore {
                         previous = Some((stored, stored, occupied));
                         continue;
                     }
+                    // 만들어 준 줄은 앞줄 바로 아래에 있던 것으로 본다. 제 값으로 재면 뒤 저장 줄의 간격에 앞줄의
+                    // 자리가 한 번 더 들어간다.
+                    let stored = match previous {
+                        Some((above, _, height)) if is_unplaced_line(seg, above) => {
+                            above.saturating_add(height)
+                        }
+                        _ => stored,
+                    };
                     let next = match previous {
                         None => stored,
                         Some((previous_stored, previous_new, previous_occupied)) => {

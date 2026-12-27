@@ -22,21 +22,34 @@ pub(super) struct CellFrameWriteback {
     pub(super) preserved_frames: Vec<((usize, usize), (usize, usize))>,
 }
 
+/// 저장 줄이 없는 문단에 불러올 때 만들어 준 줄이 앞줄보다 위를 가리키는가. 그 자리는 0부터 매긴 것이라 쪽
+/// 맨 앞을 뜻하지 않는다.
+pub(super) fn is_unplaced_line(line: &LineSeg, previous: i32) -> bool {
+    line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0 && line.vertical_pos < previous
+}
+
 /// 칸의 저장 줄이 중간에서 쪽 맨 앞으로 되감기는가. 문단마다 0에서 시작하는 생성 문서는 문단 사이가 모두
 /// 되감기므로 쪽 경계로 보지 않는다.
 pub(super) fn has_old_page_break(paragraphs: &[Paragraph]) -> bool {
-    let inside = |para: &Paragraph| {
-        (1..para.line_segs.len()).any(|line| {
-            para.line_segs[line].vertical_pos < para.line_segs[line - 1].vertical_pos
-                && !crate::renderer::has_declared_fragment_boundary(para, line)
-        })
-    };
-    let mut between = (paragraphs.windows(2)).filter_map(|pair| {
-        let (last, first) = (pair[0].line_segs.last()?, pair[1].line_segs.first()?);
-        Some(first.vertical_pos < last.vertical_pos)
-    });
-    let continues = between.clone().any(|restarts| !restarts);
-    paragraphs.iter().any(inside) || (continues && between.any(|restarts| restarts))
+    let (mut previous, mut continues, mut restarts) = (None, false, false);
+    for para in paragraphs {
+        for (index, line) in para.line_segs.iter().enumerate() {
+            if let Some(previous) = previous {
+                if is_unplaced_line(line, previous) {
+                    continue;
+                }
+                let back = line.vertical_pos < previous;
+                if index == 0 {
+                    continues |= !back;
+                    restarts |= back;
+                } else if back && !crate::renderer::has_declared_fragment_boundary(para, index) {
+                    return true;
+                }
+            }
+            previous = Some(line.vertical_pos);
+        }
+    }
+    continues && restarts
 }
 
 pub(super) fn write_reflowed_nested_source_frames(

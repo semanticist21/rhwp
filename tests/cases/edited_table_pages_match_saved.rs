@@ -4,7 +4,8 @@
 
 use rhwp::document_core::DocumentCore;
 use rhwp::model::control::Control;
-use rhwp::model::table::Table;
+use rhwp::model::paragraph::LineSeg;
+use rhwp::model::table::{Cell, Table};
 
 type At = (usize, usize, usize);
 
@@ -262,6 +263,62 @@ fn deleting_a_row_made_tall_by_text_does_not_stretch_the_rest() {
     core.delete_table_row_native(at.0, at.1, at.2, 1).unwrap();
     let heights = everywhere(&core, |core| table(core, at).common.height);
     assert_eq!(heights, [4800; 3]);
+}
+
+#[test]
+fn a_cell_paragraph_without_stored_lines_is_not_a_page_break() {
+    // 저장 줄이 없는 문단에 만들어 준 0을 쪽 맨 앞으로 보면 뒤 줄이 그만큼 아래로 밀려 저장된다.
+    let path = "samples/issue8995/reflowed_cell_tac_after_spaces.hwpx";
+    let generated = |line: &LineSeg| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0;
+    let stored = |cell: &Cell| -> Vec<i32> {
+        let lines = cell.paragraphs.iter().flat_map(|para| &para.line_segs);
+        lines
+            .filter(|line| !generated(line))
+            .map(|line| line.vertical_pos)
+            .collect()
+    };
+    let at = (0, 0, 3);
+    let core = open(path);
+    let place = (table(&core, at).cells.iter())
+        .position(|cell| {
+            let paragraphs = &cell.paragraphs;
+            paragraphs.iter().any(|p| p.line_segs.iter().any(generated)) && stored(cell).len() > 4
+        })
+        .unwrap();
+    let loaded = stored(&table(&core, at).cells[place]);
+    let old_break = (table(&core, at).cells[place].paragraphs.iter())
+        .position(|para| para.line_segs.iter().any(generated))
+        .unwrap()
+        + 1;
+    // 첫 번째는 그대로, 두 번째는 만들어 준 줄 바로 뒤에 진짜 옛 쪽 경계가 있는 칸이다.
+    for broken in [false, true] {
+        let mut core = open(path);
+        if broken {
+            let host = &mut core.document_mut().sections[at.0].paragraphs[at.1];
+            let Control::Table(table) = &mut host.controls[at.2] else {
+                panic!("표가 아닙니다");
+            };
+            let paragraphs = &mut table.cells[place].paragraphs;
+            let top = paragraphs[old_break].line_segs[0].vertical_pos;
+            for line in (paragraphs[old_break..].iter_mut()).flat_map(|p| &mut p.line_segs) {
+                if !generated(line) {
+                    line.vertical_pos -= top;
+                }
+            }
+        }
+        core.insert_text_in_cell_native(at.0, at.1, at.2, 0, 0, 0, "가")
+            .unwrap();
+        let saved = DocumentCore::from_bytes(&core.export_hwp_native().unwrap()).unwrap();
+        let lines = stored(&table(&saved, at).cells[place]);
+        if broken {
+            // 줄 간격은 그대로이고, 옛 경계 자리만 앞 내용의 높이로 잇는다.
+            assert!(lines.windows(2).all(|pair| pair[0] < pair[1]), "{lines:?}");
+            let moved = lines.last().unwrap() - loaded.last().unwrap();
+            assert!(moved.abs() < 2000, "{lines:?}");
+        } else {
+            assert_eq!(lines, loaded);
+        }
+    }
 }
 
 #[test]
