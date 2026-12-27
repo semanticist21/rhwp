@@ -4790,9 +4790,7 @@ impl Paragraph {
         let inline_boundary = deleted == 0 && self.has_inline_field_boundary(at);
         // 빈 문단의 합성 개체 번호는 원시 글자 위치로는 모두 0이다. 셀 테두리는 항상 맨 앞이다.
         for (ci, at) in positions.iter_mut().enumerate() {
-            if (inline_boundary && len == 0)
-                || super::border_paint::is_cell_frame_paint(&self.controls[ci])
-            {
+            if len == 0 || super::border_paint::is_cell_frame_paint(&self.controls[ci]) {
                 *at = 0;
             }
         }
