@@ -144,6 +144,35 @@ fn deleting_an_inserted_row_takes_back_the_page_it_added() {
 }
 
 #[test]
+fn tables_sharing_a_line_stay_on_one_page_when_saved() {
+    // 한 줄에 글자처럼 놓은 표가 여럿인 문단에 쪽 맨 앞을 적으면 다시 열 때 표마다 새 쪽에서 시작했다.
+    // 표 셋이 첫 줄에, 하나가 둘째 줄에 놓인 문서.
+    let mut core = open("samples/issue6565/four-inline-tables.hwpx");
+    core.insert_table_row_native(0, 0, 2, 0, true).unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [2; 3]);
+
+    // 표가 두 줄에 둘씩 놓인 문서.
+    let mut made = DocumentCore::new_empty();
+    made.create_blank_document_native().unwrap();
+    made.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
+    made.split_paragraph_native(0, 0, 0, None).unwrap();
+    for _ in 0..4 {
+        made.create_table_ex_native(0, 0, 0, 12, 2, true, Some(&[9000, 9000]), None)
+            .unwrap();
+    }
+    for _ in 0..12 {
+        made.split_paragraph_native(0, 0, 0, None).unwrap();
+    }
+    let mut core = DocumentCore::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
+    let controls = &core.document().sections[0].paragraphs[12].controls;
+    let first = (controls.iter())
+        .position(|control| matches!(control, Control::Table(_)))
+        .unwrap();
+    core.insert_table_row_native(0, 12, first, 0, true).unwrap();
+    assert_eq!(everywhere(&core, DocumentCore::page_count), [2; 3]);
+}
+
+#[test]
 fn a_command_that_changes_no_content_keeps_a_row_split_over_pages() {
     // 불러온 문서와 편집한 문서는 저장 줄을 달리 재므로 같은 칸의 내용 높이가 다르다.
     let path = "samples/issue8472/cell_picture_row_split.hwp";

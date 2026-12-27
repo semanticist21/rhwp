@@ -529,7 +529,17 @@ impl DocumentCore {
                             .is_some_and(|last| last.para_index() == *para_index) =>
                     {
                         let para = paragraphs.get(*para_index)?;
-                        Some((*para_index, control_line_seg_index(para, *control_index)?))
+                        // 조판은 표와 저장 줄을 차례로 짝짓는다. 한 줄에 표가 여럿인 문단에 쪽 맨 앞(0)을 적으면
+                        // 다시 열 때 다른 표가 새 쪽에서 시작한다.
+                        let lines: Vec<_> = (para.controls.iter().enumerate())
+                            .filter(|(_, control)| {
+                                matches!(control, Control::Table(table) if table.common.treat_as_char)
+                            })
+                            .map(|(index, _)| control_line_seg_index(para, index))
+                            .collect();
+                        let line = control_line_seg_index(para, *control_index)?;
+                        (lines.windows(2).all(|pair| pair[0] != pair[1]))
+                            .then_some((*para_index, line))
                     }
                     item => item_start(item),
                 });
