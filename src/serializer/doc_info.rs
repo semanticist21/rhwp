@@ -368,8 +368,14 @@ fn write_serialize_id_mappings<W: std::io::Write>(
     w.write_u32(doc_info.para_shapes.len() as u32)?;
     // style_count
     w.write_u32(doc_info.styles.len() as u32)?;
-    // memo_shape_count (5.0.2.x 이후, 파싱 시 보존된 값 사용)
-    w.write_u32(doc_info.memo_shape_count)?;
+    // memo_shape_count (5.0.2.x 이후). 함께 쓰는 MEMO_SHAPE 레코드 수를 적는다. 읽어 둔 개수가
+    // 레코드와 어긋난 문서를 그대로 쓰면 한/글이 열지 못한다.
+    let memo_shape_count = doc_info
+        .extra_records
+        .iter()
+        .filter(|record| record.tag_id == tags::HWPTAG_MEMO_SHAPE)
+        .count();
+    w.write_u32(memo_shape_count as u32)?;
     // 최근 한컴 생성 HWP는 ID_MAPPINGS 뒤쪽 reserved count 2개까지 포함한
     // 18개 u32 테이블을 쓴다. HWPX에서 DocInfo를 새로 구성할 때도 이
     // 길이를 맞춰 한컴의 DocInfo contract와 동일한 형태로 직렬화한다.

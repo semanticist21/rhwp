@@ -12,7 +12,7 @@ use crate::model::{
 use crate::renderer::hwpunit_to_px;
 
 /// 같은 내용 컷의 수용 전진과 실제 마지막 상자를 재귀 부모까지 구분한다.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CutHeight {
     Capacity,
     Occupied,
@@ -742,6 +742,65 @@ impl LayoutEngine {
             consumed_height: (height - padding).max(0.0),
             physical_height: Some(height),
         })
+    }
+
+    /// 행 컷에서 나뉜 칸이 모두 한/글이 저장한 쪽 경계에서 이어지는가.
+    ///
+    /// 나뉜 칸이 없으면 저장된 분할과 같다고 볼 근거가 없으므로 `false`.
+    pub(crate) fn row_cut_closes_stored_page_frame(
+        &self,
+        table: &Table,
+        row: usize,
+        end_cut: &[usize],
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let mut split = false;
+        for (slot, cell) in self
+            .indexed_row_cut_cell_order(table, row)
+            .into_iter()
+            .filter_map(|index| table.cells.get(index))
+            .enumerate()
+        {
+            let Some(&end) = end_cut.get(slot) else {
+                return false;
+            };
+            if end >= self.cell_units(cell, table, styles).len() {
+                continue;
+            }
+            if !self.cell_unit_opens_stored_page_frame(cell, table, styles, end) {
+                return false;
+            }
+            split = true;
+        }
+        split
+    }
+
+    /// 한 칸 표의 첫 조각이 `available` 안에서 자리차지 중첩 표만 든 문단으로 끝나고
+    /// 뒤에 내용이 남는가. 이 유닛은 뒤 줄간격 없이 표 바깥 상자만 소유한다.
+    pub(crate) fn first_fragment_ends_with_nested_table_box(
+        &self,
+        table: &Table,
+        available: f64,
+        styles: &ResolvedStyleSet,
+    ) -> bool {
+        let [cell] = table.cells.as_slice() else {
+            return false;
+        };
+        let (cut, _) = self.advance_row_cut_for_physical_band(table, 0, &[], available, styles);
+        let end = cut.end_cut.first().copied().unwrap_or(0);
+        let units = self.cell_units(cell, table, styles);
+        if end >= units.len() {
+            return false;
+        }
+        end.checked_sub(1)
+            .and_then(|index| cell.paragraphs.get(units[index].para_idx))
+            .is_some_and(|para| {
+                para.text.is_empty()
+                    && matches!(para.controls.as_slice(), [Control::Table(child)]
+                        if !child.common.treat_as_char
+                            && child.common.text_wrap
+                                == crate::model::shape::TextWrap::TopAndBottom)
+            })
     }
 
     /// 실제 칸별 안여백과 같은 컷의 내용 점유로 물리 밴드 안의 유닛을 고른다.

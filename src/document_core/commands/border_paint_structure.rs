@@ -1,5 +1,6 @@
 //! Structural edits may inherit a native border only after proving the complete
 //! retained source ink has that native equivalent. Arbitrary paint is not a style.
+use super::table_ops::SplitBorderFills;
 use super::table_path_ops::Reflow;
 use crate::{
     document_core::DocumentCore,
@@ -87,10 +88,20 @@ impl StructureEdit {
             })
     }
 
+    /// 테두리를 그림으로 그린 표에 쓴다. 그림이 선을 정하므로 나눈 셀의 테두리 정의는 그대로 둔다.
     pub(super) fn apply(
         self,
         table: &mut Table,
         inherit: impl FnMut(&crate::model::table::Cell, &crate::model::table::Cell),
+    ) -> Result<(), String> {
+        self.apply_with_borders(table, inherit, &mut SplitBorderFills::new(&[]))
+    }
+
+    fn apply_with_borders(
+        self,
+        table: &mut Table,
+        inherit: impl FnMut(&crate::model::table::Cell, &crate::model::table::Cell),
+        borders: &mut SplitBorderFills,
     ) -> Result<(), String> {
         match self {
             Self::InsertRow(i, below) => table.insert_row_inheriting(i, below, inherit),
@@ -105,11 +116,14 @@ impl StructureEdit {
             }
             Self::Unmerge(r, c) => table.split_cell(r, c),
             Self::SplitInto(r, c, n, m, equal, mode) => {
-                table.split_cell_with_mode(r, c, n, m, equal, mode)
+                table.split_cell_into_with_borders(r, c, n, m, equal, mode, &mut |id, side| {
+                    borders.for_new_cell(id, side)
+                })
             }
-            Self::SplitRange(r0, c0, r1, c1, n, m, equal) => {
-                table.split_cells_in_range(r0, c0, r1, c1, n, m, equal)
-            }
+            Self::SplitRange(r0, c0, r1, c1, n, m, equal) => table
+                .split_cells_in_range_with_borders(r0, c0, r1, c1, n, m, equal, &mut |id, side| {
+                    borders.for_new_cell(id, side)
+                }),
         }
     }
     /// 합치기·나누기는 셀 좌표가 아니라 셀 상자의 자리로 원래 테두리를 잇는다.
@@ -1355,10 +1369,13 @@ impl DocumentCore {
             self.commit_prepared(si, pi, ti, prepared, reflow)?;
             Ok(counts)
         } else {
+            let mut borders = SplitBorderFills::new(&self.document.doc_info.border_fills);
             let table = self.get_table_mut(si, pi, ti)?;
-            edit.apply(table, |_, _| {})
+            edit.apply_with_borders(table, |_, _| {}, &mut borders)
                 .map_err(HwpError::RenderError)?;
-            Ok((table.row_count, table.col_count))
+            let counts = (table.row_count, table.col_count);
+            self.commit_split_border_fills(borders);
+            Ok(counts)
         }
     }
 

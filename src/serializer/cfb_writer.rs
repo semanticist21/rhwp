@@ -16,7 +16,6 @@ use crate::model::document::{Document, Preview};
 use crate::model::document_compatibility::DocumentCompatibility;
 use crate::password_crypto::{encrypt_hwp5_stream, HWP5_ENCRYPT_VERSION};
 
-use super::body_text::serialize_section_for_version;
 use super::content_loss::{
     ContentLoss, ContentLossCode, ContentLossReason, ContentLossReport, ContentLossSubject,
     SerializedDocument, SerializedFormat,
@@ -25,6 +24,8 @@ use super::doc_info::{serialize_doc_info, surgical_update_section_count};
 use super::header::serialize_file_header;
 use super::mini_cfb;
 use super::SerializeError;
+
+mod validate;
 
 #[derive(Clone, Copy)]
 enum ContentLossWarningMode {
@@ -291,13 +292,21 @@ where
     super::body_text::reset_generated_hyperlink_id(doc);
     let mut form_id_allocator = None;
     let mut content_loss = ContentLossReport::new(SerializedFormat::Hwp);
+    // 구역을 나누면 같은 출처가 복제되고, 합치면 한쪽 출처가 사라질 수 있다.
+    // 실제로 내보낸 원본 이력만 제외해야 편집 전 경로별로 한 번씩 보고할 수 있다.
+    let mut lost_viewtext: std::collections::BTreeSet<_> = doc
+        .doc_info
+        .source_viewtext_sections
+        .iter()
+        .copied()
+        .collect();
     let memos =
         crate::model::section_tail::collect(&doc.sections, storage).map_err(storage_error)?;
     for (section_idx, section) in doc.sections.iter().enumerate() {
         let source_viewtext = section
             .raw_provenance
             .as_ref()
-            .is_some_and(|seal| seal.from_viewtext);
+            .filter(|seal| seal.from_viewtext);
         let tail: &[_] = if section_idx + 1 == doc.sections.len() {
             &memos
         } else {
@@ -331,13 +340,7 @@ where
                 crate::renderer::cell_grid::stored_section(prepared, &doc.doc_info.para_shapes)
             };
             let shadow_capture = super::shadow_margin_metadata::Capture::start();
-            let bytes = super::body_text::try_serialize_section_for_version(
-                &prepared,
-                output_version,
-                tail,
-                storage,
-            )
-            .map_err(storage_error)?;
+            let bytes = validate::serialize_section(&prepared, output_version, tail, storage)?;
             // 변경 추적 이력은 편집한 구역도 이력 스트림으로 썼다(`track_history`).
             let reusable = prepared.raw_provenance_permits_reuse();
             if reusable || crate::model::track_change::section_has_history(&prepared) {
@@ -348,7 +351,7 @@ where
                         None
                     });
                 // 편집하지 않은 ViewText 구역은 이력이 없어도 ViewText로 되쓴다.
-                if (reusable && source_viewtext) || visible.is_some() {
+                if (reusable && source_viewtext.is_some()) || visible.is_some() {
                     // An unedited review stream belongs in ViewText. Reusing it
                     // as BodyText alone loses the distinction between current
                     // content and review history in a Hancom round trip.
@@ -364,12 +367,17 @@ where
                         Some(visible) => visible,
                         None => storage.copy_slice(&bytes).map_err(storage_error)?,
                     };
+                    if let Some(index) =
+                        source_viewtext.and_then(|seal| seal.viewtext_source_section)
+                    {
+                        lost_viewtext.remove(&index);
+                    }
                     viewtext_history.push((section_bytes_list.len(), bytes));
                     section_bytes_list.push(visible);
                     continue;
                 }
             }
-            if source_viewtext {
+            if source_viewtext.is_some_and(|seal| seal.viewtext_source_section.is_none()) {
                 record_viewtext_loss(&mut content_loss, section_idx, storage)?;
             }
             record_section_metadata(
@@ -382,7 +390,7 @@ where
             section_bytes_list.push(bytes);
             continue;
         }
-        if source_viewtext {
+        if source_viewtext.is_some_and(|seal| seal.viewtext_source_section.is_none()) {
             record_viewtext_loss(&mut content_loss, section_idx, storage)?;
         }
         let mut starts = Vec::with_capacity(split_starts.len() + 1);
@@ -424,13 +432,12 @@ where
                 crate::renderer::cell_grid::stored_section(prepared, &doc.doc_info.para_shapes)
             };
             let shadow_capture = super::shadow_margin_metadata::Capture::start();
-            let bytes = super::body_text::try_serialize_section_for_version(
+            let bytes = validate::serialize_section(
                 &prepared,
                 output_version,
                 if k + 1 == starts.len() { tail } else { &[] },
                 storage,
-            )
-            .map_err(storage_error)?;
+            )?;
             record_section_metadata(
                 &sub,
                 section_idx,
@@ -440,6 +447,10 @@ where
             );
             section_bytes_list.push(bytes);
         }
+    }
+
+    for index in lost_viewtext {
+        record_viewtext_loss(&mut content_loss, index as usize, storage)?;
     }
 
     // 2. DocInfo 직렬화 — DOCUMENT_PROPERTIES.section_count 는 **실제로 방출한

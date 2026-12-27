@@ -68,6 +68,34 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     styles.legacy_hft_symbol_point = document.provenance.format
         == crate::model::provenance::SourceFormat::Hwp5
         && matches!(document.provenance.hancom_save_major, Some(7..=9));
+    // 한글 5.x 저장본의 혼합 HFT에서 한컴 2020 Print는 기호 슬롯의 •만
+    // 한컴바탕으로 대체한다. 전각 원본 대신 이 프로그램 폭에 장평·자간을 적용한다.
+    // 원본 슬롯을 대조하여 설치된 대체 글꼴과 다른 기호(‧ 등)는 판정에서 제외한다.
+    if document.provenance.format == crate::model::provenance::SourceFormat::Hwp5
+        && document.provenance.hancom_save_major == Some(5)
+    {
+        for (style, shape) in styles
+            .char_styles
+            .iter_mut()
+            .zip(&document.doc_info.char_shapes)
+        {
+            style.early_batang_bullet = [(0, "휴먼명조"), (1, "HCI Poppy"), (5, "한양신명조")]
+                .into_iter()
+                .all(|(slot, name)| {
+                    document
+                        .doc_info
+                        .font_faces
+                        .get(slot)
+                        .and_then(|faces| faces.get(shape.font_ids[slot] as usize))
+                        .is_some_and(|face| {
+                            face.name == name
+                                && face.alt_type == 2
+                                && !face.is_embedded
+                                && face.subst_font.is_none()
+                        })
+                });
+        }
+    }
     styles.preserve_hwp2007_hft_round_marker = document.provenance.format
         == crate::model::provenance::SourceFormat::Hwp5
         && document.provenance.hancom_save_major == Some(7);
@@ -87,6 +115,8 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
     );
     styles.word_compat_target =
         compatibility.target == crate::model::document_compatibility::CompatibilityTarget::MsWord;
+    styles.word_cell_trailing_spacing =
+        styles.word_compat_target && compatibility.flags[1] & (1 << 7) != 0;
     styles.word_spacing =
         word_compat::WordSpacing::for_document(compatibility, profile.hangul2024_layout());
     styles.user_forbidden =
@@ -205,6 +235,42 @@ pub(crate) fn try_resolve_styles_for_document<S: storage::Storage>(
         }
     }
     Ok(styles)
+}
+
+/// 문서 최초 열기와 글꼴 환경 재해석 모두 최종 언어별 메트릭에 적용한다.
+pub(crate) fn apply_original_hft_spaces(document: &Document, styles: &mut ResolvedStyleSet) {
+    // 한컴 2018 이후 HWP5의 한글·영문 슬롯이 모두 원본 한양신명조 HFT일 때,
+    // useFontSpace의 공백은 표시용 한양신명조 일반 표의 518/1024em과 다르다.
+    // 한컴 2020 Print의 강황 표준화 8쪽에서 15pt의 첫 공백이 7.20px이고
+    // 자간 -1%인 줄의 여덟 공백은 1/1800인치 인쇄 격자에서 각각 7.147px다.
+    // 구형 저장본(#10032)과 한글 슬롯이 다른 시험지의 반각 공백은 유지한다.
+    if document.provenance.format == crate::model::provenance::SourceFormat::Hwp5
+        && document
+            .provenance
+            .hancom_save_major
+            .is_some_and(|major| major >= 10)
+        && !styles.hangul2024_layout
+        && !styles.word_compat_target
+    {
+        for (cs, shape) in styles
+            .char_styles
+            .iter_mut()
+            .zip(&document.doc_info.char_shapes)
+        {
+            if shape.use_font_space
+                && !cs.bold
+                && !cs.italic
+                && [0, 1].into_iter().all(|lang| {
+                    cs.source_hft_for_lang(lang)
+                        && cs.metric_face_for_lang(lang)
+                            == Some(super::legacy_font_advances::HANYANG_HFT_METRIC_FACE)
+                        && cs.original_glyph_metric_face_for_lang(lang) == Some("한양신명조")
+                })
+            {
+                cs.font_space_em = Some(0.36);
+            }
+        }
+    }
 }
 
 fn collect_paragraph_space_styles(
@@ -894,6 +960,7 @@ pub(crate) fn resolve_styles_with_environment(
         Ok(()) => (),
         Err(never) => match never {},
     }
+    apply_original_hft_spaces(document, &mut styles);
     // #1185·#1180의 한글 2010·2022 저장본도 인쇄 세대가 바뀌면
     // 굵기 전진이 달라진다. 문단 전체의 저장 경계를 재현해야만 갱신한다.
     if styles.hangul2024_layout
@@ -1009,6 +1076,7 @@ fn try_resolve_styles_with_variant<S: storage::Storage>(
         source_hwp3_native: false,
         legacy_body_symbols: false,
         word_compat_target: false,
+        word_cell_trailing_spacing: false,
         word_spacing: Default::default(),
         user_forbidden: None,
         source_program_projection_slots: Default::default(),
@@ -1468,6 +1536,7 @@ pub(crate) fn try_resolve_single_char_style<A: storage::Storage>(
     Ok(ResolvedCharStyle {
         font_family,
         font_families,
+        early_batang_bullet: false,
         hangul_declares_batang_substitute: doc_info
             .font_faces
             .first()

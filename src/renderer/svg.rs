@@ -31,6 +31,7 @@ mod char_overlap;
 mod image_uri;
 #[cfg(not(target_arch = "wasm32"))]
 mod italic_fonts;
+mod pdf_spaces;
 mod pua_glyph;
 mod stroke_pattern;
 
@@ -213,6 +214,10 @@ pub struct SvgRenderer {
     /// 추가 폰트 탐색 경로
     pub font_paths: Vec<std::path::PathBuf>,
     pub(crate) source_font_coverage: super::pua_glyph::FontCoverage,
+    /// WASM의 SVG는 화면의 FontFaceSet을 공유하지 않는 인쇄 창에서도 열린다.
+    /// 내장 글꼴의 CSS 이름과 실제 공급 범위를 함께 확인한다.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) embedded_equation_fonts: std::collections::BTreeSet<String>,
     #[cfg(not(target_arch = "wasm32"))]
     source_font_coverage_requests: std::collections::HashSet<(String, bool, bool)>,
     /// 사용된 폰트별 codepoint 수집 (font_family → codepoints)
@@ -255,6 +260,10 @@ pub struct SvgRenderer {
     /// 직교 장치 선에만 raster 힌트를 전달한다. 그룹 변환을 벗어나면 이전 상태로 복원한다.
     axis_stroke_hint_allowed: bool,
     axis_stroke_hint_stack: Vec<bool>,
+    /// 이 SVG를 PDF로 바꾼다. 낱말 사이 공백을 글자층에 남긴다.
+    pub(crate) pdf_text_layer: bool,
+    /// 공백을 앞 글자에 붙일 때 확인하는 현재 글줄.
+    pdf_text_line: Option<pdf_spaces::Line>,
 }
 
 /// 디버그 오버레이용 문단 경계 정보
@@ -312,6 +321,14 @@ pub(super) struct LayerDebugOverlayProjection {
 }
 
 impl SvgRenderer {
+    #[cfg(target_arch = "wasm32")]
+    fn embedded_equation_font_name(&self, family: &str) -> Option<&str> {
+        self.embedded_equation_fonts
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(family))
+            .map(String::as_str)
+    }
+
     /// 선 투명도를 뺀 직선 그리기(`draw_line`이 투명도 묶음으로 감싼다).
     fn draw_line_opaque(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, style: &LineStyle) {
         let color = color_to_svg(style.color);
@@ -431,6 +448,8 @@ impl SvgRenderer {
             font_embed_mode: FontEmbedMode::None,
             font_paths: Vec::new(),
             source_font_coverage: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            embedded_equation_fonts: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             source_font_coverage_requests: Default::default(),
             font_codepoints: std::collections::HashMap::new(),
@@ -445,6 +464,8 @@ impl SvgRenderer {
             active_decoration_width: None,
             axis_stroke_hint_allowed: true,
             axis_stroke_hint_stack: Vec::new(),
+            pdf_text_layer: false,
+            pdf_text_line: None,
         }
     }
 
@@ -1311,7 +1332,13 @@ impl SvgRenderer {
                     &eq.layout_box,
                     &eq.color_str,
                     eq.font_size,
-                    &|family, glyph| self.source_font_coverage.covers(family, glyph),
+                    &|family, glyph| {
+                        #[cfg(target_arch = "wasm32")]
+                        if self.embedded_equation_font_name(family).is_none() {
+                            return false;
+                        }
+                        self.source_font_coverage.covers(family, glyph)
+                    },
                 );
                 self.output.push_str(&equation_svg);
                 self.output.push_str("</g>\n");
@@ -1340,8 +1367,9 @@ impl SvgRenderer {
                                         "Latin Modern Math"
                                     }
                                 });
+                            let name = family.to_string();
                             self.font_codepoints
-                                .entry(family.to_string())
+                                .entry(name)
                                 .or_default()
                                 .extend(text.chars());
                         }
@@ -3782,6 +3810,7 @@ impl Renderer for SvgRenderer {
         self.width = width;
         self.height = height;
         self.output.clear();
+        self.pdf_text_line = None;
         self.image_uris.clear();
         self.defs.clear();
         self.defs_ids.clear();
@@ -3882,6 +3911,7 @@ impl Renderer for SvgRenderer {
 
         let color = color_to_svg(style.color);
         let base_font_size = style.effective_font_size();
+        self.begin_pdf_text_run(y);
         // 위첨자/아래첨자는 레이아웃 advance 는 원래 run 기준으로 유지하고,
         // 실제 SVG glyph 크기와 baseline 만 Canvas/HTML 출력과 동일하게 조정한다.
         let (font_size, y) = style.script_draw_metrics(base_font_size, y);
@@ -4090,10 +4120,16 @@ impl Renderer for SvgRenderer {
         // 원 글꼴의 획이 저장 간격보다 넓어 실선으로 겹치는 경우에만 아래에서
         // 낱글자별 짧은 획으로 그린다. 한 줄 전체를 밑줄로 대체하지 않는다.
 
-        // 그림자 렌더링 (원본 아래에 오프셋된 그림자색 텍스트)
-        if !self.suppress_text_glyphs && style.shadow_type > 0 {
-            let shadow_color = color_to_svg(style.shadow_color);
-            for [dx, dy] in crate::paint::text_shadow::offsets(style) {
+        // 그림자와 양각·음각 (원본 아래에 옮겨 그린 같은 글자)
+        if !self.suppress_text_glyphs {
+            let shadows = crate::paint::text_shadow::offsets(style)
+                .map(|offset| (offset, style.shadow_color));
+            let relief = crate::paint::text_relief::passes(style.emboss, style.engrave, font_size)
+                .into_iter()
+                .flatten()
+                .map(|(offset, color)| ([offset; 2], color));
+            for ([dx, dy], color) in shadows.chain(relief) {
+                let shadow_color = color_to_svg(color);
                 for (char_idx, cluster_str) in clusters.iter() {
                     let painted = visual_positions
                         .as_ref()
@@ -4191,6 +4227,7 @@ impl Renderer for SvgRenderer {
                 let cluster_str = painted.as_ref();
                 // 공백의 저장 전진폭·장식은 유지하되 글꼴의 잘못된 NBSP 윤곽선은 그리지 않는다.
                 if super::text_glyph_visibility::is_nonprinting_cluster(cluster_str) {
+                    self.keep_pdf_space(cluster_str);
                     continue;
                 }
                 if cluster_str == "-" {
@@ -4237,24 +4274,6 @@ impl Renderer for SvgRenderer {
                     super::implicit_symbol::ink(symbol_sources.as_deref(), *char_idx, style)
                 {
                     let char_x = x + cluster_x(*char_idx, cluster_str);
-                    if style.emboss || style.engrave {
-                        let offset = (font_size / 20.0).max(1.0);
-                        let (upper, lower) = if style.emboss {
-                            ("#ffffff", "#808080")
-                        } else {
-                            ("#808080", "#ffffff")
-                        };
-                        for (delta, fill) in [(-offset, upper), (offset, lower)] {
-                            self.output.push_str(&implicit_symbol_svg(
-                                shape,
-                                char_x + cx + delta,
-                                y + cy + delta,
-                                rx,
-                                ry,
-                                &format!("fill=\"{fill}\""),
-                            ));
-                        }
-                    }
                     let fill = if outline_attrs.is_some() {
                         "none"
                     } else {
@@ -5753,9 +5772,13 @@ fn font_style_requests(
     let mut requests = std::collections::BTreeMap::<String, FontStyleRequest>::new();
     for (chain, chars) in renderer.font_codepoints() {
         let members = super::internal_font_family_members(chain);
-        for face in &members {
+        for &face in &members {
+            // 본문과 수식이 서로 다른 대소문자로 같은 내장 face를 요청할 수 있다.
+            // 문자 수집과 CSS 임베딩 모두 글리프를 확인한 프로그램의 이름을 쓴다.
+            #[cfg(target_arch = "wasm32")]
+            let face = renderer.embedded_equation_font_name(face).unwrap_or(face);
             let request = requests
-                .entry((*face).to_string())
+                .entry(face.to_string())
                 .or_insert_with(|| FontStyleRequest {
                     chars: std::collections::HashSet::new(),
                     #[cfg(not(target_arch = "wasm32"))]

@@ -80,14 +80,17 @@ impl LayoutEngine {
         let owner_line = control_line_seg_index(para, control_index);
         // 저장 줄 없는 개체 전용 문단도 재조판으로 표와 그림의 독립 줄을 갖는다.
         // 앞 표 줄은 이미 흐름에서 소비했으므로 그림 줄의 원점에서 다시 더하지 않는다.
-        let composed_picture_line = owner_line.filter(|&line| {
-            line > 0
+        let composed_picture_line =
+            owner_line
+                .filter(|&line| {
+                    line > 0
                 && crate::renderer::para_has_composed_object_rows(para)
                 && para.controls.iter().take(control_index).enumerate().any(|(ci, control)| {
                     matches!(control, Control::Table(table) if table.common.treat_as_char)
                         && control_line_seg_index(para, ci).is_some_and(|owner| owner < line)
                 })
-        }).and_then(|line| para.line_segs.get(line));
+                })
+                .and_then(|line| para.line_segs.get(line));
         // 앞 쪽에서 끝난 같은 문단의 표 줄은 다음 쪽 그림의 원점과 전진량에 포함하지 않는다.
         let restarted_line = owner_line
             .and_then(|line| line.checked_sub(1))
@@ -471,27 +474,13 @@ impl LayoutEngine {
             let image_x = registered_inline_pos
                 .map(|(registered_x, _)| registered_x)
                 .unwrap_or(pic_x + margin_left);
-            let ext_left = hwpunit_to_px(
-                caption.margin_extension_left(&pic.common.margin) as i32,
-                self.dpi,
-            );
-            let ext_w = hwpunit_to_px(
-                caption.text_width(pic.common.width, &pic.common.margin) as i32
-                    - pic.common.width as i32,
-                self.dpi,
-            )
-            .max(0.0);
+            let (span_x, span_w) =
+                utils::picture_caption_span(pic, caption, image_x, pic_w, self.dpi);
             // 왼쪽·오른쪽 캡션은 줄 배치가 비워 둔 그림 옆 자리에 둔다.
             let image = BoundingBox::new(image_x, effective_pic_y, pic_w, effective_pic_h);
             let (cap_x, cap_w, cap_y, clip_top, clip_bottom) = self
                 .inline_side_caption_place(caption, pic, image, caption_h)
-                .unwrap_or((
-                    image_x - ext_left,
-                    pic_w + ext_w,
-                    cap_y,
-                    image.y,
-                    image.y + image.height,
-                ));
+                .unwrap_or((span_x, span_w, cap_y, image.y, image.y + image.height));
             let caption_first = col_node.children.len();
             self.layout_caption(
                 tree,

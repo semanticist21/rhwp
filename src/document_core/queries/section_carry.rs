@@ -124,9 +124,7 @@ pub(super) fn finish_section_pages<S: Storage>(
     // 번호를 더하되, 재시작이 발화한 쪽부터는 멈춘다. `새 번호로 시작` 값은 절대값이라 더하면 안 된다.
     let offset = page_number_offset(section, carry.last_page_number);
     let previous = std::mem::replace(&mut result.page_number_offset, offset);
-    for page in (result.pages.iter_mut()).take_while(|page| !page.page_number_restarted) {
-        page.page_number = page.page_number - previous + offset;
-    }
+    crate::renderer::page_number::continue_page_numbers(&mut result.pages, previous, offset);
     // 맞쪽 여백, 바탕쪽, 머리말·꼬리말은 모두 최종 쪽 번호로 고른다.
     apply_page_number_layouts_for_section(result, section);
     assign_master_pages_for_section(

@@ -90,18 +90,7 @@ impl DocumentCore {
         }
     }
 
-    /// 이번 세션에 다시 짠 칸 문단이 있는 표인가. 문서를 열 때 다시 짠 줄(변경 추적 칸의 보이는
-    /// 글 등)은 편집이 아니다 — 편집하지 않은 문서는 원본 표 높이를 쓴다(위 #8996 규칙). 그 줄을
-    /// 근거로 키우면 여러 쪽에 걸친 변경 추적 표가 행 높이 합으로 커져 다시 열 때 쪽이 늘었다.
-    /// 편집 여부는 그 표의 칸 편집 표시로도 판정한다 — 세션 편집 표시는 봉인한 원본 스트림을
-    /// 지운 HWP5에만 서므로, 그것만 보면 HWPX·HWP3·새 문서의 칸 서식·Enter·붙여넣기·누름틀
-    /// 채우기로 커진 행이 저장 표 높이에 실리지 않았다.
-    fn cell_text_reflowed(&self, table: &Table) -> bool {
-        (self.effective_layout_profile().session_edited() || table.has_edited_cell_lines())
-            && table.has_reflowed_cell_text()
-    }
-
-    /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`Self::cell_text_reflowed`]).
+    /// 이번 세션에 다시 짠 칸 문단이 있는 본문 표인가([`Table::has_edited_cell_text`]).
     fn body_table_reflowed(
         &self,
         section_idx: usize,
@@ -109,7 +98,7 @@ impl DocumentCore {
         control_idx: usize,
         table: &Table,
     ) -> bool {
-        self.cell_text_reflowed(table)
+        table.has_edited_cell_text()
             || self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx)
     }
 
@@ -286,7 +275,7 @@ impl DocumentCore {
                 return None;
             };
             table = child;
-            reflowed |= self.cell_text_reflowed(table);
+            reflowed |= table.has_edited_cell_text();
         }
         if !reflowed {
             return None;
@@ -353,7 +342,7 @@ impl DocumentCore {
                     storage.bytes(0)?;
                     // 한컴이 저장한 줄을 그대로 가진 중첩 표도 그 높이가 한컴 조판값이다.
                     // 바깥 표를 이번에 다시 짰거나 rhwp가 줄을 만든 표만 키운다.
-                    let reflowed = parent_reflowed || self.cell_text_reflowed(table);
+                    let reflowed = parent_reflowed || table.has_edited_cell_text();
                     let height = if reflowed {
                         let measured = measurer.measure_table_with_storage(
                             table,
@@ -378,6 +367,31 @@ impl DocumentCore {
             }
         }
         Ok(())
+    }
+}
+
+/// 문서를 열면서 다시 나눈 칸 줄에 그 출처를 남긴다. 이후 편집이 줄을 교체하면 지워진다.
+///
+/// `grown_table_heights`가 보는 표(본문 표와 그 칸 안의 표)만 표시한다.
+pub(super) fn mark_loaded_cell_lines(document: &mut Document) {
+    fn walk(paragraphs: &mut [Paragraph]) {
+        for paragraph in paragraphs {
+            for control in &mut paragraph.controls {
+                let Control::Table(table) = control else {
+                    continue;
+                };
+                for cell in &mut table.cells {
+                    for paragraph in &mut cell.paragraphs {
+                        paragraph.layout_lines_from_load =
+                            !paragraph.layout_space_metrics.is_empty();
+                    }
+                    walk(&mut cell.paragraphs);
+                }
+            }
+        }
+    }
+    for section in &mut document.sections {
+        walk(&mut section.paragraphs);
     }
 }
 

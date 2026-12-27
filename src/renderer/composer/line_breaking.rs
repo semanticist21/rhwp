@@ -5369,6 +5369,22 @@ pub(crate) fn word_compat_reframe(
     })
 }
 
+/// 워드 호환 문서의 저장된 칸 줄도 [`word_compat_reframe`] 처럼 줄 간격을 줄 상자에 담는다.
+///
+/// 한/글 문서의 칸 높이는 마지막 줄 뒤 간격을 부호와 관계없이 뺀다. 워드 호환 문서는 더한다.
+/// 한컴 2020 인쇄에서 줄 1561·간격 −312인 칸의 행은 1561 − 312 + 여백 282 = 1531 HU이고, 같은
+/// 문서의 호환 대상만 HWP201X로 바꾸면 1843 HU다. 간격 168인 칸도 그만큼 다르다. 기준선과
+/// 다음 줄까지의 전진은 바뀌지 않는다.
+pub(crate) fn word_compat_stored_cell_lines(lines: &mut [super::ComposedLine]) {
+    for line in lines {
+        let height = line.line_height + line.line_spacing;
+        if height > 0 {
+            line.line_height = height;
+            line.line_spacing = 0;
+        }
+    }
+}
+
 /// [#8582] 워드 호환 문서에서 글자처럼 취급한 개체가 높이를 정한 줄.
 ///
 /// 개체 아래끝이 기준선이고, 그 아래에 문단 끝 표지의 아래쪽(한 줄 높이의 1/4)이 붙는다
@@ -9384,6 +9400,10 @@ fn try_reflow_line_segs_impl<S: Storage>(
         available_width_px
     };
 
+    let has_valid_orig = para
+        .line_segs
+        .iter()
+        .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
     let inline_shape_host =
         super::inline_frame_admission::supports_inline_shape_frame_controls(para);
     if !split_stale_cell_reflow
@@ -9408,13 +9428,9 @@ fn try_reflow_line_segs_impl<S: Storage>(
             FramePurpose::Body,
             storage,
         )? {
-            // 도형 줄은 원래 줄의 표시를 잇는다. 채움이 붙인 구현 표시를 그대로 두면 저장되던
-            // 줄이 HWPX에서 빠져, 도형 캡션만큼 넓힌 자리를 다시 연 문서가 잃는다.
-            if inline_shape_host
-                && orig
-                    .as_ref()
-                    .is_some_and(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
-            {
+            // #10790. 새 줄의 위치는 프레임이 결정하되, 기존 저장 줄의 출처는 유지한다.
+            // 임시 입력의 줄을 비웠다는 이유로 HWPX에서 실제 편집 결과를 누락하지 않는다.
+            if inline_shape_host && orig.is_some() && has_valid_orig {
                 for line in &mut lines {
                     line.tag &= !LineSeg::TAG_IMPLEMENTATION_PROPERTY;
                 }
@@ -9855,9 +9871,6 @@ fn try_reflow_line_segs_impl<S: Storage>(
     // LINE_SEG가 가진 line-height와, 0에서 시작해 엄격히 증가하는 start가 모두
     // 있어야 prefix를 권위 경계로 채택한다. 범위 삭제는 삭제된 여러 줄을 같은
     // start로 접을 수 있으므로 duplicate/역행 경계는 full reflow가 안전하다.
-    let has_valid_orig = original_line_segs
-        .iter()
-        .all(|seg| seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0);
     let authoritative_line_seg_prefix = has_valid_orig
         && original_line_segs
             .first()
@@ -10047,22 +10060,32 @@ fn try_reflow_line_segs_impl<S: Storage>(
     // 위 채움은 표 폭을 모른다(#3211). 표 옆 글이 줄을 넘으면 저장 줄이 없는 표 문단과
     // 같은 채움(#7160)으로 다시 나눈다. 표 폭도 줄 폭에 들어가 남은 자리만큼만 담는다.
     // 저장 줄이 없는 문단은 그릴 때 그 채움으로 다시 나누므로 여기서 고칠 것이 없다.
+    // 폭을 채우는 표가 새 줄을 차지해도 그 뒤의 글은 같은 채움이 줄을 정해야 한다.
+    // 표 앞에서 한 번 자르기만 하면 표 뒤 공백이 모두 다음 줄로 밀리거나 모두
+    // 표에 붙어, 뒤 글줄의 시작 위치와 글자 모양이 입력 길이에 따라 바뀐다.
+    let full_row_with_tail = forced_inline_line.is_some_and(|(position, ..)| {
+        occupied_controls
+            .iter()
+            .any(|&(at, _, width, _)| at == position && width >= to_hwp(available_width_px))
+            && text_chars[position..].iter().any(|ch| !ch.is_whitespace())
+    });
     if edited_tac_table
         && !split_stale_cell_reflow
-        && forced_inline_line.is_none()
         && orig
             .as_ref()
             .is_some_and(|line| line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0)
-        && inline_table_row_overflows(
-            para,
-            &occupied_controls,
-            &text_chars,
-            &line_breaks,
-            available_width_px,
-            table_indent_px,
-            styles,
-            reflow_space_metric,
-        )
+        && (full_row_with_tail
+            || (forced_inline_line.is_none()
+                && inline_table_row_overflows(
+                    para,
+                    &occupied_controls,
+                    &text_chars,
+                    &line_breaks,
+                    available_width_px,
+                    table_indent_px,
+                    styles,
+                    reflow_space_metric,
+                )))
     {
         let mut input = storage.clone_record(para)?;
         input.line_segs.clear();

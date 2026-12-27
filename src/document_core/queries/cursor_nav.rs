@@ -3332,6 +3332,7 @@ impl DocumentCore {
             }
 
             // 본문 문단이 다른 페이지에 있을 수 있으므로 트리 캐시에 추가
+            let mut para_pages = None;
             if cell_target.is_none() {
                 if let Ok(pp) = self.find_pages_for_paragraph(section_idx, para_idx) {
                     for &pn in &pp {
@@ -3339,6 +3340,7 @@ impl DocumentCore {
                             tree_cache.push((pn, selection_tree(pn)?));
                         }
                     }
+                    para_pages = Some(pp);
                 }
             }
 
@@ -3426,14 +3428,19 @@ impl DocumentCore {
                         path,
                     } => self.cell_line_starts(section_idx, parent_para_idx, path, para),
                 };
-            } else if cell_target.is_some()
-                || only_generated_lines
-                || para.controls.iter().any(
-                    |control| matches!(control, Control::Form(form) if form.common.treat_as_char),
-                )
-            {
+            } else {
+                let rendered_lines_only = cell_target.is_some()
+                    || only_generated_lines
+                    || para.controls.iter().any(
+                        |control| matches!(control, Control::Form(form) if form.common.treat_as_char),
+                    );
                 let control_positions = find_logical_control_positions(para);
-                for (_, tree) in &tree_cache {
+                // 긴 선택에서 문단마다 모아 둔 쪽을 모두 훑지 않도록 그 문단이 놓인 쪽만 본다.
+                for (_, tree) in tree_cache.iter().filter(|(page, _)| {
+                    para_pages
+                        .as_ref()
+                        .is_none_or(|pages: &Vec<u32>| pages.contains(page))
+                }) {
                     collect_rendered_line_starts(
                         &tree.root,
                         section_idx,
@@ -3446,6 +3453,13 @@ impl DocumentCore {
                 }
                 rendered_starts.sort_unstable();
                 rendered_starts.dedup();
+                // 저장 줄이 하나뿐인 긴 문단처럼 저장 줄과 그려진 줄의 수가 다르면 그려진 줄로
+                // 나눈다. 수가 같으면 저장 줄을 그대로 쓴다.
+                if !rendered_lines_only
+                    && rendered_starts.len() == Self::build_line_char_starts(para).len().max(1)
+                {
+                    rendered_starts.clear();
+                }
             }
             let has_character_offsets = para
                 .char_shapes

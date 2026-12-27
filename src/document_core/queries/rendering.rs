@@ -1233,6 +1233,7 @@ fn insert_hwp3_title_filler_page(result: &mut PaginationResult, section_index: u
         page_index: 0,
         page_number: 1,
         page_number_restarted: false,
+        page_number_parity: None,
         section_index,
         layout: first_page.layout.clone(),
         column_contents: Vec::new(),
@@ -2084,7 +2085,16 @@ impl DocumentCore {
     }
 
     fn render_layer_tree_svg(&self, layer_tree: &PageLayerTree) -> Result<String, HwpError> {
-        self.render_layer_tree_svg_with_limit(layer_tree, None)
+        self.render_layer_tree_svg_with_limit(layer_tree, None, false)
+    }
+
+    /// 호환 PDF의 중간 SVG. 화면과 잉크는 같고 낱말 사이 공백을 글자층에 남긴다.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_layer_tree_svg_for_pdf(
+        &self,
+        layer_tree: &PageLayerTree,
+    ) -> Result<String, HwpError> {
+        self.render_layer_tree_svg_with_limit(layer_tree, None, true)
     }
 
     pub(crate) fn render_page_svg_bounded(
@@ -2094,13 +2104,14 @@ impl DocumentCore {
         reservation: std::sync::Arc<dyn crate::storage::Reservation>,
     ) -> Result<String, HwpError> {
         let tree = self.build_page_layer_tree_shared_with_profile(page, RenderProfile::Screen)?;
-        self.render_layer_tree_svg_with_limit(&tree, Some((maximum, reservation)))
+        self.render_layer_tree_svg_with_limit(&tree, Some((maximum, reservation)), false)
     }
 
     fn render_layer_tree_svg_with_limit(
         &self,
         layer_tree: &PageLayerTree,
         limit: Option<(usize, std::sync::Arc<dyn crate::storage::Reservation>)>,
+        pdf_text_layer: bool,
     ) -> Result<String, HwpError> {
         let profile = layer_tree.profile;
 
@@ -2108,10 +2119,14 @@ impl DocumentCore {
         renderer.inner_mut().source_font_coverage = self.legacy_font_outlines.pua_coverage.clone();
         let embedded_fonts = self.collect_embedded_font_bytes_by_name();
         for (family, bytes) in &embedded_fonts {
-            let _ = renderer
-                .inner_mut()
-                .source_font_coverage
-                .register(family, bytes, 0);
+            let svg = renderer.inner_mut();
+            let _registration = svg.source_font_coverage.register(family, bytes, 0);
+            #[cfg(target_arch = "wasm32")]
+            if _registration.is_ok()
+                && crate::renderer::equation::hancom_glyphs::source_family(family).is_some()
+            {
+                svg.embedded_equation_fonts.insert(family.clone());
+            }
         }
         if let Some((maximum, reservation)) = limit {
             renderer.inner_mut().bound_output(maximum, reservation);
@@ -2120,6 +2135,7 @@ impl DocumentCore {
         // embedded-only 경로가 담당하므로 시스템 font file I/O는 발생하지 않는다.
         renderer.inner_mut().font_embed_mode = crate::renderer::svg::FontEmbedMode::Style;
         renderer.inner_mut().annotate_metric_font = self.annotate_metric_font;
+        renderer.inner_mut().pdf_text_layer = pdf_text_layer;
         renderer.render_page(layer_tree)?;
 
         // [#2524/#3126] print/profile SVG도 브라우저가 문서 내장 폰트를 직접
@@ -2254,7 +2270,7 @@ impl DocumentCore {
         let mut destinations = Vec::with_capacity(page_nums.len());
         for &page in page_nums {
             let tree = self.build_page_layer_tree_shared_with_profile(page, profile)?;
-            svgs.push(self.render_layer_tree_svg(&tree)?);
+            svgs.push(self.render_layer_tree_svg_for_pdf(&tree)?);
             if !prepare {
                 links.push(self.pdf_links_in_layer_tree(&tree)?);
                 destinations.push(self.bookmarks_in_layer_tree(&tree)?);
@@ -2299,25 +2315,54 @@ impl DocumentCore {
             ));
         }
 
-        let mut svg_pages = Vec::with_capacity(page_nums.len());
+        use crate::renderer::pdf::{SvgPdfPages, PDF_FONT_SNAPSHOT_BYTES};
+
+        // Validate the entire selection before starting PDF conversion.
+        for &page in page_nums {
+            self.find_page(page)?;
+        }
+
+        let mut pages = SvgPdfPages::new(page_nums.len(), options, fontdb);
+        // Keep the working set of short or reordered selections available for reuse.
+        let one_pass =
+            page_nums.len() >= 64 && page_nums.windows(2).all(|pair| pair[0] + 1 == pair[1]);
+        // Avoid concurrent file-backed font copies until a font is cached.
+        if one_pass && !options.font_paths.is_empty() {
+            pages.enable_text_workers();
+        }
+        let mut released = 0usize;
         let mut page_links = Vec::with_capacity(page_nums.len());
         let mut destinations = Vec::with_capacity(page_nums.len());
         for &page_num in page_nums {
             let tree = self.build_page_layer_tree_shared_with_profile(page_num, profile)?;
-            svg_pages.push(self.render_layer_tree_svg(&tree)?);
+            // Print may consult the previous tree for paint order. Release it only
+            // after building its successor, without invalidating page generations.
+            let before = released;
+            if one_pass && page_num != page_nums[0] {
+                let previous = (page_num - 1) as usize;
+                released = released
+                    .saturating_add(self.page_tree_cache.borrow_mut().evict_bytes(previous));
+                released = released.saturating_add(
+                    self.page_layer_tree_cache
+                        .borrow_mut()
+                        .evict_bytes(previous),
+                );
+            }
+            // Offer a single snapshot only once the evictions cover its cost.
+            let snapshot_font =
+                before < PDF_FONT_SNAPSHOT_BYTES && released >= PDF_FONT_SNAPSHOT_BYTES;
+            let svg = self.render_layer_tree_svg_for_pdf(&tree)?;
             destinations.push(self.bookmarks_in_layer_tree(&tree)?);
             page_links.push(self.pdf_links_in_layer_tree(&tree)?);
+            drop(tree);
+            pages
+                .queue_document_page(svg, snapshot_font)
+                .map_err(HwpError::RenderError)?;
         }
         let outline = self.pdf_outline_for_pages(page_nums);
-        crate::renderer::pdf::svgs_to_pdf_with_document_navigation(
-            &svg_pages,
-            &page_links,
-            &destinations,
-            &outline,
-            options,
-            fontdb,
-        )
-        .map_err(HwpError::RenderError)
+        pages
+            .finish(&page_links, &destinations, &outline)
+            .map_err(HwpError::RenderError)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2569,8 +2614,18 @@ impl DocumentCore {
             MAX_EMBEDDED_FONT_BYTES_PER_PAGE,
         );
         let mut map = std::collections::HashMap::new();
+        // CSS와 글리프 검사 모두 수식 face 이름의 대소문자를 구별하지 않는다.
+        // 이름이 겹치면 문서 순서상 첫 프로그램을 두 경로에서 함께 사용한다.
+        #[cfg(target_arch = "wasm32")]
+        let mut equation_families = std::collections::HashSet::new();
         for (name, id) in name_id {
             if let Some(bytes) = bytes_by_id.get(&id) {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(key) = crate::renderer::equation::hancom_glyphs::source_family(&name) {
+                    if !equation_families.insert(key) {
+                        continue;
+                    }
+                }
                 map.entry(name).or_insert_with(|| bytes.clone());
             }
         }
@@ -7679,17 +7734,40 @@ impl DocumentCore {
                 .or(stored_equation_ladder.as_deref())
                 .or(cached_frames.as_deref())
                 .unwrap_or(relative_source);
-            let caption_spacing = if profile.hwp5_stored_pagination_layout()
+            let tac_spacing = if profile.hwp5_stored_pagination_layout()
                 && !profile.session_edited()
                 && matches!(self.document.provenance.hancom_save_major, Some(7..=9))
             {
                 crate::renderer::render_normalization::stored_tac_rows::normalize_caption_spacing_with_storage(
                     tac_source, &self.document.doc_info, storage,
                 )?
+            } else if profile.hwpx_container()
+                && profile.hwpx_stored_layout()
+                && !profile.session_edited()
+                && !profile.legacy_hwp3_stored_geometry()
+            {
+                crate::renderer::render_normalization::stored_tac_rows::normalize_spacing_with_storage(
+                    tac_source,
+                    |index, paragraph| {
+                        crate::renderer::height_measurer::omitted_inline_table_spacing_hu(
+                            paragraph,
+                            &self.styles,
+                            self.dpi,
+                        )
+                        .or_else(|| {
+                            crate::renderer::render_normalization::stored_tac_rows::excess_inline_shape_spacing_hu(
+                                tac_source,
+                                index,
+                                &self.document.doc_info,
+                            )
+                        })
+                    },
+                    storage,
+                )?
             } else {
                 None
             };
-            let source_paragraphs = caption_spacing.as_deref().unwrap_or(tac_source);
+            let source_paragraphs = tac_spacing.as_deref().unwrap_or(tac_source);
             let body_area = PageAreas::from_page_def(pd).body_area;
             let body_h_hu = body_area.height();
             let body_bottom_hu = body_area.bottom;
@@ -7819,7 +7897,7 @@ impl DocumentCore {
                 || cached_frames.is_some()
                 || stored_equation_ladder.is_some()
                 || stored_tac_rows.is_some()
-                || caption_spacing.is_some()
+                || tac_spacing.is_some()
                 || stored_word_tails.is_some()
                 || math_textboxes.is_some()
                 || math_tables.is_some();

@@ -7,6 +7,7 @@
 //! 깊이 1 경로는 평면 API에 그대로 맡긴다.
 
 use super::border_paint_structure::StructureEdit;
+use super::table_ops::SplitBorderFills;
 use crate::document_core::helpers::json_ok_with;
 use crate::document_core::tac_host_rows::{move_block_below, move_host_row};
 use crate::document_core::{DocumentCore, TableTransposeClipboard};
@@ -195,7 +196,7 @@ impl DocumentCore {
             path,
             true,
             Reflow::Stale,
-            |table| table.split_cell(row, col),
+            |table, _| table.split_cell(row, col),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!("\"cellCount\":{}", count)))
@@ -482,7 +483,7 @@ impl DocumentCore {
         path: &[(usize, usize, usize)],
         topology: bool,
         reflow: Reflow,
-        edit: impl FnOnce(&mut Table) -> Result<(), String>,
+        edit: impl FnOnce(&mut Table, &mut SplitBorderFills) -> Result<(), String>,
     ) -> Result<(u16, u16, usize), HwpError> {
         let painted = self.check_nested_border_paint(section_idx, parent_para_idx, path, None)?;
         // 표의 여유 높이는 유지하고 행 내용이 바뀐 만큼만 안쪽에서 바깥쪽으로 반영한다.
@@ -502,9 +503,14 @@ impl DocumentCore {
         let renumber_notes =
             body && matches!(reflow, Reflow::Lines(line) if line.affects_note_numbers(table));
         if painted && topology {
+            // 그림이 선을 정하므로 나눈 셀의 테두리 정의는 그대로 둔다.
+            let edit = |table: &mut Table| edit(table, &mut SplitBorderFills::new(&[]));
             self.edit_painted_table_by_path(section_idx, parent_para_idx, path, reflow, edit)?;
         } else {
-            edit(table).map_err(HwpError::RenderError)?;
+            let mut borders = SplitBorderFills::new(&self.document.doc_info.border_fills);
+            let table = self.resolve_table_mut_by_cell_path(section_idx, parent_para_idx, path)?;
+            edit(table, &mut borders).map_err(HwpError::RenderError)?;
+            self.commit_split_border_fills(borders);
         }
         // 안쪽 표가 바뀌면 바깥 표의 행 높이도 바뀌어 한컴이 저장한 바깥 표의 쪽 나눔 자리가
         // 낡는다(본문 표 구조 편집과 같다). 바깥이 본문 표일 때만 적는다 — 글상자·머리말·바탕쪽
@@ -886,7 +892,7 @@ impl DocumentCore {
             path,
             false,
             Reflow::Lines(edit),
-            |table| edit.apply(table, |_, _| {}),
+            |table, _| edit.apply(table, |_, _| {}),
         )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(json_ok_with(&format!(
@@ -930,7 +936,7 @@ impl DocumentCore {
             path,
             true,
             Reflow::Cell(start_row, start_col),
-            |table| {
+            |table, _| {
                 table.merge_cells(start_row, start_col, end_row, end_col)?;
                 super::table_ops::collapse_fully_merged_grid(table, range);
                 Ok(())
@@ -1041,15 +1047,17 @@ impl DocumentCore {
             path,
             n_rows != 1 || m_cols != 1,
             Reflow::Stale,
-            |table| {
+            |table, borders| {
+                let mut border_of = |id, side| borders.for_new_cell(id, side);
                 if single {
-                    table.split_cell_with_mode(
+                    table.split_cell_into_with_borders(
                         start_row,
                         start_col,
                         n_rows,
                         m_cols,
                         equal_row_height,
                         mode,
+                        &mut border_of,
                     )?;
                     if let Some(heights) = &split_heights {
                         super::table_ops::apply_row_split_heights(
@@ -1058,7 +1066,7 @@ impl DocumentCore {
                     }
                     Ok(())
                 } else {
-                    table.split_cells_in_range(
+                    table.split_cells_in_range_with_borders(
                         start_row,
                         start_col,
                         end_row,
@@ -1066,6 +1074,7 @@ impl DocumentCore {
                         n_rows,
                         m_cols,
                         equal_row_height,
+                        &mut border_of,
                     )
                 }
             },
@@ -1181,7 +1190,7 @@ impl DocumentCore {
             path,
             true,
             Reflow::All,
-            |table| {
+            |table, _| {
                 if painted {
                     table.equalize_cell_block_for_edit(axis, block, bounds.as_deref())?;
                 } else {
@@ -1812,7 +1821,14 @@ impl DocumentCore {
             return Err(HwpError::RenderError("칸 안 표의 경로가 아닙니다".into()));
         }
         self.document.sections[section_idx].raw_stream = None;
-        self.edit_table_by_path(section_idx, parent_para_idx, path, false, Reflow::All, edit)?;
+        self.edit_table_by_path(
+            section_idx,
+            parent_para_idx,
+            path,
+            false,
+            Reflow::All,
+            |table, _| edit(table),
+        )?;
         self.table_path_event(section_idx, parent_para_idx, path);
         Ok(())
     }

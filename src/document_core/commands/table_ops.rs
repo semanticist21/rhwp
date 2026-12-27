@@ -171,6 +171,63 @@ impl<'a> CellTable<'a> {
     }
 }
 
+/// 셀을 나눌 때 새 셀이 쓸 테두리 정의를 모은다. 나누기가 실패하면 문서에 더하지 않는다.
+pub(super) struct SplitBorderFills {
+    fills: Vec<crate::model::style::BorderFill>,
+    stored_len: usize,
+}
+
+impl SplitBorderFills {
+    pub(super) fn new(fills: &[crate::model::style::BorderFill]) -> Self {
+        Self {
+            fills: fills.to_vec(),
+            stored_len: fills.len(),
+        }
+    }
+
+    /// `id`에서 `side`의 맞은편 선을 `side`의 선으로 바꾼 정의의 번호. 같은 정의가 있으면 다시 쓴다.
+    pub(super) fn for_new_cell(
+        &mut self,
+        id: u16,
+        side: crate::model::table::SplitBorderSide,
+    ) -> u16 {
+        use super::super::helpers::border_fills_equal;
+        use crate::model::table::SplitBorderSide::{Bottom, Left, Right, Top};
+        let Some(source) = usize::from(id)
+            .checked_sub(1)
+            .and_then(|i| self.fills.get(i))
+        else {
+            return id;
+        };
+        // 테두리 배열 차례는 왼쪽·오른쪽·위·아래다.
+        let (from, to) = match side {
+            Left => (0, 1),
+            Right => (1, 0),
+            Top => (2, 3),
+            Bottom => (3, 2),
+        };
+        let mut fill = source.clone();
+        fill.borders[to] = fill.borders[from];
+        // 원본 레코드가 남으면 저장할 때 바꾼 선이 사라진다.
+        fill.raw_data = None;
+        if border_fills_equal(source, &fill) {
+            return id;
+        }
+        if let Some(index) = self.fills.iter().position(|f| border_fills_equal(f, &fill)) {
+            return u16::try_from(index + 1).unwrap_or(id);
+        }
+        let Ok(new_id) = u16::try_from(self.fills.len() + 1) else {
+            return id;
+        };
+        self.fills.push(fill);
+        new_id
+    }
+
+    fn into_added(mut self) -> Vec<crate::model::style::BorderFill> {
+        self.fills.split_off(self.stored_len)
+    }
+}
+
 impl DocumentCore {
     fn cell_table_mut(
         &mut self,
@@ -882,6 +939,17 @@ impl DocumentCore {
         self.document.doc_info.border_fills.push(merged);
         self.document.doc_info.raw_stream_dirty = true;
         Some(id)
+    }
+
+    /// 셀을 나누며 새로 만든 테두리 정의를 문서에 더한다.
+    pub(super) fn commit_split_border_fills(&mut self, borders: SplitBorderFills) {
+        let added = borders.into_added();
+        if added.is_empty() {
+            return;
+        }
+        self.document.doc_info.border_fills.extend(added);
+        self.document.doc_info.raw_stream_dirty = true;
+        self.rebuild_resolved_styles();
     }
 
     /// 합칠 범위의 첫 셀과 마지막 셀의 테두리/배경 ID. 테두리를 그림으로 그린 표는 그림이
