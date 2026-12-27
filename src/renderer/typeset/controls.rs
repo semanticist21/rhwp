@@ -719,6 +719,7 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
             )
             && st.layout.body_area.y + st.current_height + extra <= st.layout.page_height + 0.5
     });
+    let anchor_page = (st.pages.len(), st.current_column);
     while !spills_to_leaving_page
         && flow.needs_advance(
             shape_flow::TableHostShapePage {
@@ -751,8 +752,9 @@ pub(super) fn place_table_host_shape_with_storage<S: crate::storage::Storage>(
     }
     // [#8435] 앞 TAC 줄 뒤 줄을 밀어낸 개체의 원점은 저장 사다리의 앵커 줄 자리다.
     // TAC 줄의 흐름 전진은 마지막 줄 간격을 쓸 수 있어 그 자리와 다를 수 있다.
+    // 개체가 다음 쪽으로 넘어갔으면 문단이 시작한 쪽의 그 자리는 새 쪽의 원점이 아니다.
     let pushed_anchor_origin = match ctrl {
-        Control::Shape(shape) => {
+        Control::Shape(shape) if (st.pages.len(), st.current_column) == anchor_page => {
             let common = shape.common();
             crate::renderer::layout::stored_pushed_anchor_line_offset_hu(
                 para,
