@@ -11,7 +11,7 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
-use crate::model::table::Table;
+use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
 use crate::renderer::float_placement::is_new_table_laid_out_by_rows;
 use crate::renderer::height_measurer::{
@@ -41,12 +41,28 @@ pub(crate) type TacHostRowCandidate = (
     Option<CommandedRows>,
 );
 
+/// 표의 줄 수, 칸 수, 행 내용 높이의 합(`DocumentCore::structure_size`).
+pub(crate) type TableSize = (u16, u16, i64);
+
+/// 줄·칸을 넣고 지우는 표의 높이(`DocumentCore::follow_structure_height`).
+#[derive(Clone, Copy)]
+pub(crate) struct StructureHeight {
+    first: i64,
+    first_size: TableSize,
+    last: i64,
+    /// 이 명령 뒤 쪽 나누기가 높이를 아직 맞추지 않았다.
+    settling: bool,
+}
+
 impl DocumentCore {
     /// 이번 쪽 나누기에서 다시 잴, 바뀐 문단의 표와 직전 측정 높이.
     /// 구역 전체를 다시 재는 경우(불러오기 등)는 표 명령이 고쳤다고 표시한 표(`release_row_floor`)만 넣는다.
     /// 일괄 편집이나 각주 번호 갱신이 구역 전체를 다시 짜도 그 표의 높이는 하나씩 한 편집과 같아야 한다.
     pub(crate) fn tac_host_row_candidates(&mut self) -> Vec<TacHostRowCandidate> {
         let mut candidates = Vec::new();
+        let session_edited = self.effective_layout_profile().session_edited();
+        let measurers = [!session_edited, session_edited]
+            .map(|edited| self.table_content_measurer().with_session_edited(edited));
         for (section_idx, dirty) in self.dirty_paragraphs.iter().enumerate() {
             let (Some(section), Some(measured)) = (
                 self.document.sections.get(section_idx),
@@ -58,12 +74,13 @@ impl DocumentCore {
             if measured.fallback_paragraphs.len() != section.paragraphs.len() {
                 measured.follow_tables(&section.paragraphs);
             }
+            let released: Vec<usize> = (measured.tables.iter())
+                .filter(|table| table.row_floor_released)
+                .map(|table| table.para_index)
+                .collect();
             let edited = |para_idx: usize| match dirty.as_deref() {
                 Some(bits) => bits.get(para_idx).copied().unwrap_or(false),
-                None => measured
-                    .tables
-                    .iter()
-                    .any(|table| table.para_index == para_idx && table.row_floor_released),
+                None => released.contains(&para_idx),
             };
             for (para_idx, para) in section.paragraphs.iter().enumerate() {
                 if !edited(para_idx) {
@@ -73,7 +90,18 @@ impl DocumentCore {
                     let Control::Table(table) = control else {
                         continue;
                     };
-                    if let Some(previous) = measured.get_measured_table(para_idx, control_idx) {
+                    let previous = (measured.tables.iter_mut())
+                        .find(|t| (t.para_index, t.control_index) == (para_idx, control_idx));
+                    if let Some(previous) = previous {
+                        if previous.row_floor_released && previous.session_edited != session_edited
+                        {
+                            let [then, now] = measurers.each_ref().map(|measurer| {
+                                let table = measurer.measure_table(table, 0, 0, &self.styles);
+                                table.content_row_heights()
+                            });
+                            previous.rebase_commanded_rows(&then, &now);
+                            previous.session_edited = session_edited;
+                        }
                         let objects = |nested_tables| {
                             let Ok(heights) = declared_and_object_row_heights(
                                 table,
@@ -170,6 +198,7 @@ impl DocumentCore {
                 }
             }
             let fitted = fitted.unwrap_or(0.0);
+            self.settle_structure_height(section_idx, para_idx, control_idx);
             changed |= fitted != 0.0;
             current += fitted;
             if (current - previous).abs() <= rounding {
@@ -184,6 +213,22 @@ impl DocumentCore {
             );
         }
         changed || self.join_moved_page_starts()
+    }
+
+    /// 줄·칸을 넣거나 지운 명령 뒤에 맞춘 높이도 그 명령이 정한 높이로 적는다. 뒤의 다른 편집이 바꾼 높이는 잇지
+    /// 않는다.
+    fn settle_structure_height(&mut self, section_idx: usize, para_idx: usize, control_idx: usize) {
+        let control =
+            &self.document.sections[section_idx].paragraphs[para_idx].controls[control_idx];
+        let Control::Table(table) = control else {
+            return;
+        };
+        let known =
+            (table.common.mark.get()).and_then(|mark| self.structure_heights.get_mut(&mark));
+        if let Some(known) = known.filter(|known| known.settling) {
+            known.last = i64::from(table.common.height);
+            known.settling = false;
+        }
     }
 
     /// 칸을 고친 표의 높이(sz)를 행 내용으로 다시 정한다. 한컴 12.30은 칸 높이는 그대로 두고 표 높이만 행 높이
@@ -202,8 +247,15 @@ impl DocumentCore {
         command: Option<[bool; 2]>,
     ) -> Option<f64> {
         let session_edited = self.effective_layout_profile().session_edited();
+        let Some(Control::Table(table)) = self.document.sections[section_idx].paragraphs[para_idx]
+            .controls
+            .get(control_idx)
+        else {
+            return None;
+        };
+        let split = self.body_table_is_split(section_idx, para_idx, control_idx, table);
         let measurer = self.table_content_measurer();
-        let saved = command.and_then(|_| {
+        let saved = command.filter(|_| !split).and_then(|_| {
             self.table_grown_height_by_path(section_idx, para_idx, &[(control_idx, 0, 0)])
         });
         let current = self
@@ -220,6 +272,9 @@ impl DocumentCore {
         if table.common.height == 0 || is_page_square(&table.common) {
             return None;
         }
+        if table.holds_first_page_height() {
+            return Some(0.0);
+        }
         let spacing = i64::from(table.outer_cell_spacing_hu());
         let rows_hu = |measured: &MeasuredTable| {
             let rows = measured.cumulative_heights.last().copied().unwrap_or(0.0);
@@ -229,6 +284,10 @@ impl DocumentCore {
         let drawn = rows_hu(current);
         let fits = (drawn - declared).abs() <= ROUNDING_HU;
         let inline = table.common.treat_as_char;
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽에 놓인 조각이다. 행 합이 더 커도 저장할 때 조각만 적는다.
+        if split && drawn > declared + ROUNDING_HU {
+            return Some(0.0);
+        }
         // 옛 표 높이로 늘리지도 불러온 행 배분으로 받치지도 않은, 내용만의 행.
         let content_rows = |table: &mut Table| {
             let stored = std::mem::take(&mut table.common.height);
@@ -319,6 +378,82 @@ impl DocumentCore {
         Some(hwpunit_to_px((height - declared) as i32, self.dpi))
     }
 
+    /// 본문 표의 줄·칸 수와 행 내용 높이의 합. 칸에 적힌 높이보다 글이 큰 줄도 그 줄의 크기로 치고,
+    /// 편집 전후를 견줄 수 있게 언제나 편집한 문서의 규칙으로 잰다. 그 규칙으로 방금 잰 높이가 있으면 `measured`로 준다.
+    pub(crate) fn structure_size(
+        &mut self,
+        host: (usize, usize, usize),
+        measured: Option<i64>,
+    ) -> Option<TableSize> {
+        let content = measured.or_else(|| {
+            let measurer = self.table_content_measurer().with_session_edited(true);
+            self.path_table_content(host.0, host.1, &[(host.2, 0, 0)], 0, &measurer)
+        })?;
+        let section = self.document.sections.get(host.0)?;
+        match section.paragraphs.get(host.1)?.controls.get(host.2)? {
+            Control::Table(table) => Some((table.row_count, table.col_count, content)),
+            _ => None,
+        }
+    }
+
+    /// 줄·칸을 넣거나 지운 본문 표의 높이를 처음 높이와 잇는다. `before`는 편집 전 크기이고, 안쪽 표를 고쳐
+    /// 칸 내용만 바뀐 바깥 표면 None이다. 한컴 12.30은 넣은 줄을 지우면 처음 높이로 돌아간다. 편집한 문서의
+    /// 측정은 저장 줄을 쓰지 않아 한컴보다 작을 수 있으므로, 돌아온 표를 내용으로 다시 맞추면 처음보다 낮아진다.
+    /// 처음 있던 줄을 지우면 표 높이로 늘어난 몫이 사라지므로 붙들지 않는다.
+    pub(crate) fn follow_structure_height(
+        &mut self,
+        host: (usize, usize, usize),
+        declared: i64,
+        before: Option<TableSize>,
+        measured: Option<i64>,
+    ) {
+        let Some(size) = self.structure_size(host, measured) else {
+            return;
+        };
+        let table = (self.document.sections.get_mut(host.0))
+            .and_then(|section| section.paragraphs.get_mut(host.1))
+            .and_then(|para| para.controls.get_mut(host.2));
+        let Some(Control::Table(table)) = table else {
+            return;
+        };
+        let Some(mark) = table.common.mark.get() else {
+            return;
+        };
+        let mut height = i64::from(table.common.height);
+        let known = (self.structure_heights.get(&mark)).filter(|known| known.last == declared);
+        let first = known.map_or(declared, |known| known.first);
+        let first_size = known.map_or(before.unwrap_or(size), |known| known.first_size);
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 칸이 아직 그보다 길면 내용이 준 만큼 낮추지 않는다.
+        let holds_piece = !table.common.treat_as_char
+            && table.layout_page_break() != TablePageBreak::None
+            && i64::from(table.edited_row_height_sum(&[])) > first + ROUNDING_HU;
+        let held = if before.is_none() {
+            height > declared || (known.is_some() && (first..=declared).contains(&height))
+        } else {
+            known.is_some()
+                && height < declared
+                && size.0 >= first_size.0
+                && size.1 >= first_size.1
+                && (holds_piece || size.2 + ROUNDING_HU >= first_size.2)
+        };
+        if held && height < first {
+            height = first;
+            table.sync_ctrl_height(first as u32);
+        }
+        if held {
+            self.held_table_heights.insert(host);
+        }
+        self.structure_heights.insert(
+            mark,
+            StructureHeight {
+                first,
+                first_size,
+                last: height,
+                settling: true,
+            },
+        );
+    }
+
     /// 사용자가 표 높이를 `prior_height`에서 바꾼 만큼 표가 소유한 저장 줄과 뒤 문단을 옮긴다.
     pub(crate) fn sync_resized_tac_host_row(
         &mut self,
@@ -381,7 +516,41 @@ impl DocumentCore {
                 let [column] = page.column_contents.as_slice() else {
                     continue;
                 };
-                if let Some(at) = column.items.first().and_then(item_start) {
+                // 구역 첫 줄이 쪽 맨 앞보다 아래로 적혀 있으면 그만큼 뒤 줄도 아래에 있다. 고친 문서를 다시 열 때
+                // 그 자리를 따르면 화면에서 한 쪽에 놓인 내용이 넘친다. 한컴 12.30도 고친 뒤 첫 줄을 0에 적는다.
+                if saving
+                    && page_idx == 0
+                    && self.effective_layout_profile().session_edited()
+                    && starts_below_page_top(paragraphs, &column.items)
+                {
+                    starts.push((section_idx, (0, 0), true));
+                }
+                let at = column.items.first().and_then(|item| match item {
+                    // 문단의 앞줄이 앞 쪽에 남았으면 이 쪽은 표가 놓인 줄에서 시작한다.
+                    PageItem::Table {
+                        para_index,
+                        control_index,
+                    } if page_idx > 0
+                        && (result.pages[page_idx - 1].column_contents.last())
+                            .and_then(|column| column.items.last())
+                            .is_some_and(|last| last.para_index() == *para_index) =>
+                    {
+                        let para = paragraphs.get(*para_index)?;
+                        // 조판은 표와 저장 줄을 차례로 짝짓는다. 한 줄에 표가 여럿인 문단에 쪽 맨 앞(0)을 적으면
+                        // 다시 열 때 다른 표가 새 쪽에서 시작한다.
+                        let lines: Vec<_> = (para.controls.iter().enumerate())
+                            .filter(|(_, control)| {
+                                matches!(control, Control::Table(table) if table.common.treat_as_char)
+                            })
+                            .map(|(index, _)| control_line_seg_index(para, index))
+                            .collect();
+                        let line = control_line_seg_index(para, *control_index)?;
+                        (lines.windows(2).all(|pair| pair[0] != pair[1]))
+                            .then_some((*para_index, line))
+                    }
+                    item => item_start(item),
+                });
+                if let Some(at) = at {
                     let edited = saving
                         && at.1 == 0
                         && paragraphs.get(at.0).is_some_and(|p| {
@@ -779,7 +948,11 @@ fn write_page_edge(
     styles: &ResolvedStyleSet,
     dpi: f64,
 ) -> Vec<usize> {
-    let edge = if page_start {
+    let edge = if at == (0, 0) {
+        (paragraphs.first())
+            .and_then(|para| para.line_segs.first())
+            .map(|line| (line.vertical_pos, line.vertical_pos))
+    } else if page_start {
         continues_previous(paragraphs, at)
     } else {
         restarts_flow(paragraphs, at)
@@ -802,6 +975,35 @@ fn write_page_edge(
         (previous_end.saturating_add(after + before), None)
     };
     shift_following(paragraphs, at, limit, top.saturating_sub(first), Flow::Body)
+}
+
+/// 구역 첫 쪽이 첫 문단으로 시작하고 첫 줄을 아래로 미는 개체가 없는데 그 줄이 쪽 맨 앞에 있지 않은가.
+fn starts_below_page_top(paragraphs: &[Paragraph], items: &[PageItem]) -> bool {
+    let Some(first) = paragraphs.first() else {
+        return false;
+    };
+    let pushes = |common: &CommonObjAttr| {
+        !common.treat_as_char
+            && !matches!(
+                common.text_wrap,
+                TextWrap::BehindText | TextWrap::InFrontOfText
+            )
+    };
+    items.first().map(item_start) == Some(Some((0, 0)))
+        && first.line_segs.first().is_some_and(|line| {
+            line.vertical_pos > 0 && line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
+        })
+        && !items.iter().any(|item| {
+            paragraphs.get(item.para_index()).is_some_and(|para| {
+                para.controls.iter().any(|control| {
+                    crate::document_core::queries::hwpctrl_sets::control_common(control)
+                        .is_some_and(|common| {
+                            pushes(common)
+                                && (item.para_index() == 0 || common.vert_rel_to != VertRelTo::Para)
+                        })
+                })
+            })
+        })
 }
 
 /// 저장 줄이 앞줄 흐름에 이어 있으면 (그 줄 vpos, 앞줄 끝).
@@ -1076,5 +1278,50 @@ mod tests {
         let mut reset = [host(&[0, 100], false), lines(&[150])];
         assert_eq!(move_block_below(&mut reset, 0, 0, 100, 150), Some(vec![]));
         assert_positions(&reset[1], &[150]);
+    }
+
+    #[test]
+    fn each_table_finds_its_own_measurement_in_a_copy_at_swapped_addresses() {
+        // 스냅샷으로 바꿔 끼운 사본의 표는 방금 지운 문서의 다른 표가 쓰던 메모리에 놓일 수 있다.
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        for rows in [2, 3] {
+            core.create_table_native(0, 0, 0, rows, 1).unwrap();
+        }
+        let places = |core: &DocumentCore| {
+            let paragraphs = core.document.sections[0].paragraphs.iter().enumerate();
+            paragraphs
+                .flat_map(|(para, p)| (0..p.controls.len()).map(move |control| (para, control)))
+                .filter(|&(para, control)| {
+                    let control = &core.document.sections[0].paragraphs[para].controls[control];
+                    matches!(control, Control::Table(_))
+                })
+                .collect::<Vec<_>>()
+        };
+        let measured = |core: &DocumentCore| {
+            let rows = places(core).into_iter().map(|(para, control)| {
+                let table = core.measured_sections[0].get_measured_table(para, control);
+                table.map(|table| table.row_heights.len())
+            });
+            rows.collect::<Vec<_>>()
+        };
+        assert_eq!(measured(&core), [Some(2), Some(3)]);
+
+        let [first, second] = places(&core)[..] else {
+            panic!("표 둘");
+        };
+        let mut take = |(para, control): (usize, usize)| {
+            let controls = &mut core.document.sections[0].paragraphs[para].controls;
+            std::mem::replace(&mut controls[control], Control::Table(Box::default()))
+        };
+        let (Control::Table(mut a), Control::Table(mut b)) = (take(first), take(second)) else {
+            panic!("표 둘");
+        };
+        std::mem::swap(&mut *a, &mut *b);
+        for ((para, control), table) in [(first, b), (second, a)] {
+            core.document.sections[0].paragraphs[para].controls[control] = Control::Table(table);
+        }
+        core.measured_sections[0].follow_tables(&core.document.sections[0].paragraphs);
+        assert_eq!(measured(&core), [Some(2), Some(3)]);
     }
 }

@@ -250,6 +250,7 @@ impl DocumentCore {
                 &mut self.document,
             )
             .into();
+        self.split_when_loaded = self.split_body_tables();
         Ok(())
     }
 

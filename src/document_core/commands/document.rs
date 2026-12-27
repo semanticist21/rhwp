@@ -650,6 +650,8 @@ impl DocumentCore {
                 .map_err(storage_error)?,
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
+            structure_heights: Default::default(),
+            split_when_loaded: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
@@ -3720,8 +3722,8 @@ impl DocumentCore {
         storage: &S,
     ) -> Result<(), S::Error> {
         use self::reflowed_table_frames::{
-            generated_block_host_lines_with_storage, mark_generated_host_lines,
-            write_reflowed_nested_source_frames, CellFrameWriteback,
+            generated_block_host_lines_with_storage, has_old_page_break, is_unplaced_line,
+            mark_generated_host_lines, write_reflowed_nested_source_frames, CellFrameWriteback,
         };
         use crate::model::control::Control;
         use crate::renderer::layout::{table_layout::CellUnitLineAnchor, LayoutEngine};
@@ -3750,6 +3752,13 @@ impl DocumentCore {
                     if !self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx) {
                         continue;
                     }
+                    // 한컴은 칸 안에서 나누는 표에만 쪽마다 0부터 매기고 다른 표의 줄은 이어 적는다. 우리가 부득이 나눈
+                    // 자리를 적으면 다시 열 때 저장된 나눔으로 읽어 그 줄을 앞 쪽부터 채운다.
+                    let restarts_in_cells = table.layout_page_break()
+                        == crate::model::table::TablePageBreak::RowBreak
+                        || crate::renderer::typeset::rowbreak_table_has_internal_saved_vpos_reset(
+                            table,
+                        );
                     let mut per_cell: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
                     let mut unmappable = false;
                     let mut opening_layout = None;
@@ -3775,7 +3784,7 @@ impl DocumentCore {
                                 let layout = *opening_layout.get_or_insert(
                                     column.zone_layout.as_ref().unwrap_or(&page.layout),
                                 );
-                                if start_cut.is_empty() {
+                                if start_cut.is_empty() || !restarts_in_cells {
                                     continue;
                                 }
                                 if *start_cut_is_block || *row_cursor_is_nested {
@@ -3832,6 +3841,37 @@ impl DocumentCore {
                     }
                     if unmappable {
                         continue;
+                    }
+                    // 이제 나뉘지 않는 칸의 문단 안에 옛 쪽 경계가 남았으면 이어 적는다. 남기면 다시 연 문서가 그
+                    // 자리에서 쪽을 나눈다.
+                    for (cell_idx, cell) in table.cells.iter().enumerate() {
+                        if per_cell.contains_key(&cell_idx) {
+                            continue;
+                        }
+                        let keep_source_before = self
+                            .render_normalization
+                            .overlay
+                            .cell_text_reflow_start(table, cell)
+                            .unwrap_or(0);
+                        if has_old_page_break(
+                            &cell.paragraphs[keep_source_before.min(cell.paragraphs.len())..],
+                        ) {
+                            storage.push(
+                                &mut plans,
+                                CellFrameWriteback {
+                                    section_idx,
+                                    para_idx,
+                                    control_idx,
+                                    cell_idx,
+                                    keep_source_before,
+                                    nested_frames: Default::default(),
+                                    resets: Default::default(),
+                                    uncharged_hosts: Default::default(),
+                                    generated_host_lines: Default::default(),
+                                    preserved_frames: Default::default(),
+                                },
+                            )?;
+                        }
                     }
                     let Some(cut_engine) = cut_engine else {
                         continue;
@@ -4042,6 +4082,7 @@ impl DocumentCore {
             let session_edited = self.effective_layout_profile().session_edited();
             if (!write_parent_frames && !body_shift && !session_edited && !edited_table)
                 || (resets.is_empty()
+                    && !nested_frames.is_empty()
                     && !nested_frames
                         .iter()
                         .any(|frame| frame.continuation_height.is_some()))
@@ -4074,6 +4115,14 @@ impl DocumentCore {
                         previous = Some((stored, stored, occupied));
                         continue;
                     }
+                    // 만들어 준 줄은 앞줄 바로 아래에 있던 것으로 본다. 제 값으로 재면 뒤 저장 줄의 간격에 앞줄의
+                    // 자리가 한 번 더 들어간다.
+                    let stored = match previous {
+                        Some((above, _, height)) if is_unplaced_line(seg, above) => {
+                            above.saturating_add(height)
+                        }
+                        _ => stored,
+                    };
                     let next = match previous {
                         None => stored,
                         Some((previous_stored, previous_new, previous_occupied)) => {
@@ -4882,6 +4931,8 @@ impl DocumentCore {
             print_bmp_full_color: self.print_bmp_full_color,
             hidden_header_footer: self.hidden_header_footer.clone(),
             held_table_heights: self.held_table_heights.clone(),
+            structure_heights: self.structure_heights.clone(),
+            split_when_loaded: self.split_when_loaded.clone(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
             ..Self::new_empty()
         };

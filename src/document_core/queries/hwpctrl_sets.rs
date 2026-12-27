@@ -30,7 +30,7 @@ fn bit(value: bool) -> u8 {
 }
 
 /// 자리·크기·순서를 가진 개체의 공통 속성. 없는 갈래(누름틀·구역 정의 따위)는 `None` 이다.
-fn control_common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
+pub(crate) fn control_common(ctrl: &Control) -> Option<&crate::model::shape::CommonObjAttr> {
     match ctrl {
         Control::Table(t) => Some(&t.common),
         Control::Shape(s) => Some(s.common()),

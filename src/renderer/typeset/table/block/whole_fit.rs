@@ -546,6 +546,7 @@ impl TypesetEngine {
                         .para_styles
                         .get(next.para_shape_id as usize)
                         .map_or(0.0, |style| style.spacing_before),
+                    st.vpos_page_base.unwrap_or(0),
                     self.dpi,
                 )
             })
