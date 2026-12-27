@@ -42,7 +42,7 @@ pub(crate) fn logical_to_text_offset(para: &Paragraph, logical_offset: usize) ->
 /// 한 글자 자리에 개체가 여럿 맞붙으면 그 사이 논리 자리들은 같은 글자 자리를 갖는다.
 /// 지나온 개체 수로 사이 자리를 가린다.
 pub(crate) fn logical_to_text_slot(para: &Paragraph, logical_offset: usize) -> (usize, usize) {
-    let ctrl_positions = find_control_text_positions(para);
+    let ctrl_positions = para.control_scalar_positions();
     if ctrl_positions.is_empty() {
         return (logical_offset, 0);
     }
@@ -112,7 +112,7 @@ pub(crate) fn logical_objects_at(para: &Paragraph, text_offset: usize) -> usize 
 /// 텍스트 오프셋 → 논리적 오프셋 변환.
 /// text_offset 위치 앞에 있는 컨트롤 수만큼 논리적 위치가 밀림.
 pub(crate) fn text_to_logical_offset(para: &Paragraph, text_offset: usize) -> usize {
-    let ctrl_positions = find_control_text_positions(para);
+    let ctrl_positions = para.control_scalar_positions();
     if ctrl_positions.is_empty() {
         return text_offset;
     }

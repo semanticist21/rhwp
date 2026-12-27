@@ -720,13 +720,30 @@ impl LayoutEngine {
                             styles,
                         );
                     }
-                    // 인라인 문단은 글줄 자체가 다음 문단의 원점을 정한다.
-                    if !has_inline_controls {
+                    // 인라인 문단은 글줄 자체가 다음 문단의 원점을 정한다. 글 뒤로·글 앞으로 그림은
+                    // 흐름을 차지하지 않으므로(#10878) 문단은 아래에서 저장 줄만큼만 전진한다.
+                    if !has_inline_controls
+                        && (pic.common.treat_as_char
+                            || !matches!(
+                                pic.common.text_wrap,
+                                TextWrap::BehindText | TextWrap::InFrontOfText
+                            ))
+                    {
                         y_offset += hwpunit_to_px(pic.common.height as i32, self.dpi);
                     }
                 }
                 if !has_inline_controls {
                     let mut text_y = paragraph_origin_y;
+                    if let (Some(first), Some(last)) =
+                        (para.line_segs.first(), para.line_segs.last())
+                    {
+                        let advance = last
+                            .vertical_pos
+                            .saturating_sub(first.vertical_pos)
+                            .saturating_add(last.line_height)
+                            .saturating_add(last.line_spacing);
+                        y_offset = y_offset.max(text_y + hwpunit_to_px(advance, self.dpi));
+                    }
                     if let Some((band_hu, line_advance_hu)) = stored_band {
                         // 줄 상자는 글자가 없어도 띠 아래에서 저장 높이와 줄 간격을 차지한다.
                         text_y += hwpunit_to_px(band_hu, self.dpi);

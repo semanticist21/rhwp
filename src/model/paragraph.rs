@@ -5079,7 +5079,7 @@ impl Paragraph {
         let inline_boundary = deleted == 0 && self.has_inline_field_boundary(at);
         // 빈 문단의 합성 개체 번호는 원시 글자 위치로는 모두 0이다. 셀 테두리는 항상 맨 앞이다.
         for (ci, at) in positions.iter_mut().enumerate() {
-            if (inline_boundary && len == 0)
+            if ((inline_boundary || next_control.is_some()) && len == 0)
                 || super::border_paint::is_cell_frame_paint(&self.controls[ci])
             {
                 *at = 0;
@@ -5756,6 +5756,16 @@ impl Paragraph {
         ) {
             Ok(positions) => positions,
             Err(never) => match never {},
+        }
+    }
+
+    /// Scalar gaps in the editable text. Empty paragraphs can contain several
+    /// consecutive object slots, all at the sole scalar boundary zero.
+    pub(crate) fn control_scalar_positions(&self) -> Vec<usize> {
+        if self.text.is_empty() {
+            vec![0; self.controls.len()]
+        } else {
+            self.control_text_positions()
         }
     }
 
