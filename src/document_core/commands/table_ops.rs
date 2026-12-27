@@ -270,11 +270,15 @@ impl DocumentCore {
         // 표 아래 끝을 담는다. 높이가 바뀐 만큼 그 줄들을 옮겨야 재열기 조판이 표와 겹치지 않는다.
         let path = [(control_idx, 0, 0)];
         let measurer = self.table_content_measurer();
-        let size = self.structure_size((section_idx, parent_para_idx, control_idx));
+        let before = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
+        let edited = self.effective_layout_profile().session_edited();
+        let size = self.structure_size(
+            (section_idx, parent_para_idx, control_idx),
+            before.filter(|_| edited),
+        );
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
         let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
-        let before = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
             use crate::renderer::layout::control_line_seg_index;
@@ -289,10 +293,8 @@ impl DocumentCore {
         let counts =
             self.mutate_table_structure(section_idx, parent_para_idx, control_idx, edit)?;
         // 행 높이가 고르지 않은 표에서도 바뀐 행 내용만큼 선언 높이를 고친다.
-        if let (Some(before), Some(after)) = (
-            before,
-            self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer),
-        ) {
+        let after = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
+        if let (Some(before), Some(after)) = (before, after) {
             let delta = after - before;
             let height = if delta.abs() <= 10 {
                 declared
@@ -328,7 +330,12 @@ impl DocumentCore {
                 }
             }
         }
-        self.follow_structure_height((section_idx, parent_para_idx, control_idx), declared, size);
+        self.follow_structure_height(
+            (section_idx, parent_para_idx, control_idx),
+            declared,
+            size,
+            after.filter(|_| edited),
+        );
         if !self
             .get_table_mut(section_idx, parent_para_idx, control_idx)?
             .common

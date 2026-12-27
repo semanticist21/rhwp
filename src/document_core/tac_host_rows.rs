@@ -379,10 +379,16 @@ impl DocumentCore {
     }
 
     /// 본문 표의 줄·칸 수와 행 내용 높이의 합. 칸에 적힌 높이보다 글이 큰 줄도 그 줄의 크기로 치고,
-    /// 편집 전후를 견줄 수 있게 언제나 편집한 문서의 규칙으로 잰다.
-    pub(crate) fn structure_size(&mut self, host: (usize, usize, usize)) -> Option<TableSize> {
-        let measurer = self.table_content_measurer().with_session_edited(true);
-        let content = self.path_table_content(host.0, host.1, &[(host.2, 0, 0)], 0, &measurer)?;
+    /// 편집 전후를 견줄 수 있게 언제나 편집한 문서의 규칙으로 잰다. 그 규칙으로 방금 잰 높이가 있으면 `measured`로 준다.
+    pub(crate) fn structure_size(
+        &mut self,
+        host: (usize, usize, usize),
+        measured: Option<i64>,
+    ) -> Option<TableSize> {
+        let content = measured.or_else(|| {
+            let measurer = self.table_content_measurer().with_session_edited(true);
+            self.path_table_content(host.0, host.1, &[(host.2, 0, 0)], 0, &measurer)
+        })?;
         let section = self.document.sections.get(host.0)?;
         match section.paragraphs.get(host.1)?.controls.get(host.2)? {
             Control::Table(table) => Some((table.row_count, table.col_count, content)),
@@ -399,8 +405,9 @@ impl DocumentCore {
         host: (usize, usize, usize),
         declared: i64,
         before: Option<TableSize>,
+        measured: Option<i64>,
     ) {
-        let Some(size) = self.structure_size(host) else {
+        let Some(size) = self.structure_size(host, measured) else {
             return;
         };
         let table = (self.document.sections.get_mut(host.0))

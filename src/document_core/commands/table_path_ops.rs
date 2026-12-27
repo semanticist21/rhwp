@@ -536,7 +536,7 @@ impl DocumentCore {
         self.settle_path_heights(section_idx, parent_para_idx, path, &measurer, &before);
         if let Some(&Some((declared, _))) = before.first() {
             let host = (section_idx, parent_para_idx, path[0].0);
-            self.follow_structure_height(host, declared, None);
+            self.follow_structure_height(host, declared, None, None);
         }
         if renumber {
             self.refresh_object_numbers(None);
