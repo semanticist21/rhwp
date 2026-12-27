@@ -98,6 +98,11 @@ fn docs1271_edited_cell_still_grows_the_saved_height() {
             .unwrap();
         let saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
         let grown = first_table(&saved).2.common.height;
+        if name == "20618283" {
+            // 처음부터 두 쪽에 걸친 표다. 한컴이 적은 높이는 첫 쪽 조각이라 둘째 쪽 칸이 늘어도 그대로다.
+            assert_eq!(grown, height, "{name}");
+            continue;
+        }
         assert!(grown > height, "{name}: {height} -> {grown}");
     }
 }
