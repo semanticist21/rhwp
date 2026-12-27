@@ -4838,7 +4838,12 @@ impl TypesetEngine {
         let stored_tac_line = stored_control_only_reset_host(para, st.profile)
             .then(|| crate::renderer::layout::control_line_seg_index(para, ctrl_idx))
             .flatten();
-        let tac_seg_idx = if let Some(line) = stored_tac_line {
+        // 한 줄을 함께 쓰는 표가 있으면 표 차례가 아니라 표가 놓인 줄로 높이를 찾는다.
+        let shared_rows = (tac_count > 1)
+            .then(|| controls::stored_tac::shared_row::SharedRows::of(para))
+            .flatten();
+        let shared_line = shared_rows.as_ref().and_then(|rows| rows.line(ctrl_idx));
+        let tac_seg_idx = if let Some(line) = stored_tac_line.or(shared_line) {
             line
         } else if numbered_stack.is_some() {
             prior_tac
@@ -4912,7 +4917,10 @@ impl TypesetEngine {
                 .filter(|s| !is_synthetic_line_seg(s))
                 .map(|s| s.vertical_pos)
                 == Some(0);
-        let intra_para_reset = ctrl_reset || seg_reset;
+        let intra_para_reset = match shared_rows.as_ref() {
+            Some(rows) => seg_reset && rows.opens_line(ctrl_idx),
+            None => ctrl_reset || seg_reset,
+        };
         if intra_para_reset && !st.current_items.is_empty() {
             st.advance_column_or_new_page();
         }
@@ -4931,6 +4939,41 @@ impl TypesetEngine {
             .flatten();
         if let Some(prefix) = marker_prefix {
             st.advance_flow_by(prefix.advance);
+        }
+        if let Some(rows) = shared_rows
+            .as_ref()
+            .filter(|_| st.side_wrap_exclusions.is_empty())
+        {
+            let place =
+                |top: f64| rows.placement(para, ctrl_idx, top, fmt.spacing_after, styles, self.dpi);
+            if let Some(advance) = place(0.0).map(|row| row.end) {
+                // 줄을 여는 표만 쪽을 정하고 줄 높이를 쓴다. 뒤 표는 그 줄에 나란히 놓인다.
+                let top = if rows.opens_line(ctrl_idx) {
+                    let line_height =
+                        hwpunit_to_px(para.line_segs[tac_seg_idx].line_height, self.dpi);
+                    let before = |st: &TypesetState| {
+                        if is_first_placed && st.current_height >= 1.0 {
+                            fmt.spacing_before
+                        } else {
+                            0.0
+                        }
+                    };
+                    if st.current_height + before(st) + line_height > st.available_height()
+                        && !st.current_items.is_empty()
+                    {
+                        st.advance_column_or_new_page();
+                    }
+                    st.current_height + before(st)
+                } else {
+                    st.current_height - advance
+                };
+                if let Some(placement) = place(top) {
+                    let end = placement.end;
+                    st.commit_stored_tac_control(para_idx, placement);
+                    st.record_inline_flow_bottom(end);
+                    return;
+                }
+            }
         }
         // 저장 사다리에서 앞 줄과 표 줄의 점유가 정확히 이어지면 2024 인쇄에서도
         // 앞 줄을 소비한다(tac-img-02.hwpx 45·53쪽). HWP5의 공백 줄도 배치가 별도

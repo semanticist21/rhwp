@@ -2,6 +2,7 @@
 //! composer의 기존 줄 소속·점유 끝점을 재사용하며 새 줄 구성이나 상태 쓰기를 하지 않는다.
 
 pub(in crate::renderer::typeset) mod owned_row;
+pub(in crate::renderer::typeset) mod shared_row;
 
 use super::super::paragraph::metrics::FormattedParagraph;
 use crate::model::{
