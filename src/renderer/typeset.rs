@@ -4809,6 +4809,7 @@ impl TypesetEngine {
         // [#3837] 값이 있는 가장 가까운 앞 문단의 마지막 저장 vpos.
         prev_stored_line: Option<(usize, &LineSeg)>,
         paragraphs: &[Paragraph],
+        shared_rows: Option<&controls::stored_tac::shared_row::SharedRows>,
     ) {
         let prev_stored_vpos = prev_stored_line.map(|(_, seg)| seg.vertical_pos);
         // [Task #1152] 호스트 문단의 intra-paragraph vpos-reset 가드.
@@ -4839,10 +4840,7 @@ impl TypesetEngine {
             .then(|| crate::renderer::layout::control_line_seg_index(para, ctrl_idx))
             .flatten();
         // 한 줄을 함께 쓰는 표가 있으면 표 차례가 아니라 표가 놓인 줄로 높이를 찾는다.
-        let shared_rows = (tac_count > 1)
-            .then(|| controls::stored_tac::shared_row::SharedRows::of(para))
-            .flatten();
-        let shared_line = shared_rows.as_ref().and_then(|rows| rows.line(ctrl_idx));
+        let shared_line = shared_rows.and_then(|rows| rows.line(ctrl_idx));
         let tac_seg_idx = if let Some(line) = stored_tac_line.or(shared_line) {
             line
         } else if numbered_stack.is_some() {
@@ -4917,7 +4915,7 @@ impl TypesetEngine {
                 .filter(|s| !is_synthetic_line_seg(s))
                 .map(|s| s.vertical_pos)
                 == Some(0);
-        let intra_para_reset = match shared_rows.as_ref() {
+        let intra_para_reset = match shared_rows {
             Some(rows) => seg_reset && rows.opens_line(ctrl_idx),
             None => ctrl_reset || seg_reset,
         };
@@ -4940,10 +4938,7 @@ impl TypesetEngine {
         if let Some(prefix) = marker_prefix {
             st.advance_flow_by(prefix.advance);
         }
-        if let Some(rows) = shared_rows
-            .as_ref()
-            .filter(|_| st.side_wrap_exclusions.is_empty())
-        {
+        if let Some(rows) = shared_rows {
             let place =
                 |top: f64| rows.placement(para, ctrl_idx, top, fmt.spacing_after, styles, self.dpi);
             if let Some(advance) = place(0.0).map(|row| row.end) {
