@@ -4330,32 +4330,16 @@ impl DocumentCore {
             if !has_table(&tree.root, parent_para_idx, control_idx) {
                 break;
             }
-            let cell_bounds = table_cell_bounds(&tree.root);
-            if let Some(hit) = find_cursor_in_cell_node(
+            if let Some(hit) = body_cell_cursor_in_tree(
                 &tree.root,
-                self.get_cell_paragraph_ref(
-                    section_idx,
-                    parent_para_idx,
-                    control_idx,
-                    cell_idx,
-                    cell_para_idx,
-                ),
+                paragraph,
                 section_idx,
                 parent_para_idx,
-                control_idx,
-                cell_idx,
-                cell_para_idx,
+                (control_idx, cell_idx, cell_para_idx),
                 char_offset,
                 page_num,
             ) {
-                return Ok(format_cursor_rect_json(
-                    hit.page_index,
-                    hit.x,
-                    hit.y,
-                    hit.height,
-                    hit.char_offset_y,
-                    cell_bounds,
-                ));
+                return Ok(hit);
             }
             if let Some((cx, cy, cw, ch)) = find_table_cell_bbox(
                 &tree.root,
@@ -5314,6 +5298,7 @@ impl DocumentCore {
                             x: node.bbox.x + xr,
                             y: node.bbox.y,
                             height: node.bbox.height,
+                            bounds: None,
                             char_offset_y: node.char_offset_y,
                             at_run_end: offset > cs && offset == cs + cc,
                         };
@@ -5348,6 +5333,7 @@ impl DocumentCore {
                             x: child.bbox.x - left,
                             y: line.y,
                             height: line.height,
+                            bounds: None,
                             char_offset_y: 0.0,
                             at_run_end: false,
                         };
