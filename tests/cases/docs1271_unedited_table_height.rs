@@ -99,7 +99,8 @@ fn docs1271_edited_cell_still_grows_the_saved_height() {
         let saved = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
         let grown = first_table(&saved).2.common.height;
         if name == "20618283" {
-            // 처음부터 두 쪽에 걸친 표다. 한컴이 적은 높이는 첫 쪽 조각이라 둘째 쪽 칸이 늘어도 그대로다.
+            // 처음부터 두 쪽에 걸친 자리차지 표다. 원본의 행 높이 합은 104890인데 저장 높이는 62708이라
+            // 표 전체가 아니라 첫 쪽 조각의 높이다(한글 12.30도 그렇게 적는다). 행 합으로 덮지 않는다.
             assert_eq!(grown, height, "{name}");
             continue;
         }
