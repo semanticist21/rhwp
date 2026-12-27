@@ -9,8 +9,8 @@ use crate::document_core::DocumentCore;
 use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::Paragraph;
-use crate::model::table::Table;
-use crate::renderer::float_placement::{is_new_table, is_new_table_laid_out_by_rows};
+use crate::model::table::{Table, TablePageBreak};
+use crate::renderer::float_placement::{is_new_table_laid_out_by_rows, is_para_topbottom_float};
 use crate::renderer::height_measurer::{HeightMeasurer, MeasuredTable};
 use crate::renderer::pagination::PageItem;
 use crate::renderer::px_to_hwpunit;
@@ -80,6 +80,12 @@ fn has_reflowed_cell_text(table: &Table) -> bool {
                 .zip(&paragraph.line_segs)
                 .any(|((start, _), line)| *start == line.text_start)
         })
+}
+
+/// 여러 쪽에 걸치면 첫 쪽 조각의 높이를 적는 표인가. 한컴 12.30은 쪽 경계에서 나누지 않는 표를 다음 쪽에 통째로
+/// 두고 전체 높이를 적는다.
+fn splits_height(table: &Table) -> bool {
+    !table.common.treat_as_char && table.layout_page_break() != TablePageBreak::None
 }
 
 impl DocumentCore {
@@ -172,29 +178,90 @@ impl DocumentCore {
             })
             .transpose()?;
         let height = content.and_then(|value| saved_height(table, value));
-        Ok(height.filter(|_| {
-            table.common.treat_as_char
-                || is_new_table(table)
-                || !self.body_table_is_split(section_idx, para_idx, control_idx)
-        }))
+        if !self.body_table_is_split(section_idx, para_idx, control_idx, table) {
+            return Ok(height);
+        }
+        // 불러온 때부터 여러 쪽에 걸친 표에는 한컴이 적은 조각 높이가 있다. 한컴이 새로 나눈 표에 조각 높이를 적는
+        // 것은 자리차지 표에서만 재었으므로 어울림 표 등은 적힌 높이를 그대로 둔다.
+        let split_when_loaded =
+            (table.common.mark.get()).is_some_and(|mark| self.split_when_loaded.contains(&mark));
+        if height.is_none() || split_when_loaded || !is_para_topbottom_float(&table.common) {
+            return Ok(None);
+        }
+        Ok(self
+            .first_page_height(section_idx, para_idx, control_idx)
+            .or(height))
     }
 
-    /// 마지막 쪽 나누기에서 본문 표가 여러 쪽에 걸쳤는가. 한컴 12.30은 이런 표의 높이로 첫 쪽에 놓인 조각만
-    /// 적으므로 행 높이 합을 쓰지 않는다.
+    /// 마지막 쪽 나누기에서 여러 쪽에 걸친 본문 표의 표지.
+    pub(crate) fn split_body_tables(&self) -> std::collections::HashSet<u64> {
+        let mut marks = std::collections::HashSet::new();
+        for (section, result) in self.document.sections.iter().zip(&self.pagination) {
+            let columns = result.pages.iter().flat_map(|page| &page.column_contents);
+            for item in columns.flat_map(|column| &column.items) {
+                let PageItem::PartialTable {
+                    para_index,
+                    control_index,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                let control = (section.paragraphs.get(*para_index))
+                    .and_then(|para| para.controls.get(*control_index));
+                if let Some(Control::Table(table)) = control {
+                    marks.extend(table.common.mark.get());
+                }
+            }
+        }
+        marks
+    }
+
+    /// 표 높이가 첫 쪽에 놓인 조각의 높이인 본문 표인가. 마지막 쪽 나누기에서 여러 쪽에 걸친 표다.
     pub(crate) fn body_table_is_split(
         &self,
         section_idx: usize,
         para_idx: usize,
         control_idx: usize,
+        table: &Table,
     ) -> bool {
-        (self.pagination.get(section_idx).into_iter())
-            .flat_map(|result| &result.pages)
-            .flat_map(|page| &page.column_contents)
-            .flat_map(|column| &column.items)
-            .any(|item| {
+        splits_height(table)
+            && (self.first_split_page(section_idx, para_idx, control_idx)).is_some()
+    }
+
+    /// 여러 쪽에 걸친 본문 표가 시작하는 쪽(문서 전체 번호). 한 쪽에 놓였으면 None이다.
+    fn first_split_page(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) -> Option<usize> {
+        let before: usize = (self.pagination.iter().take(section_idx))
+            .map(|result| result.pages.len())
+            .sum();
+        let pages = &self.pagination.get(section_idx)?.pages;
+        let page = pages.iter().position(|page| {
+            let mut items = page.column_contents.iter().flat_map(|column| &column.items);
+            items.any(|item| {
                 matches!(item, PageItem::PartialTable { para_index, control_index, .. }
                     if (*para_index, *control_index) == (para_idx, control_idx))
             })
+        })?;
+        Some(before + page)
+    }
+
+    /// 첫 쪽에 그린 표 조각의 높이.
+    fn first_page_height(
+        &self,
+        section_idx: usize,
+        para_idx: usize,
+        control_idx: usize,
+    ) -> Option<u32> {
+        let page = self.first_split_page(section_idx, para_idx, control_idx)?;
+        let bounds = self
+            .find_top_level_table_bounds(section_idx, para_idx, control_idx, page as u32)
+            .ok()??;
+        u32::try_from(px_to_hwpunit(bounds.height, self.dpi)).ok()
     }
 
     /// 저장할 때 적을 표 하나의 넘친 높이(`grown_table_heights`와 같은 규칙). 세션은 표 높이(sz)를

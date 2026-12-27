@@ -2256,7 +2256,7 @@ pub(in crate::renderer) fn cell_unit_row_is_atomic_here(
 }
 
 /// RowBreak 표 셀 안에 저장된 vpos reset이 있는지 판별한다.
-pub(in crate::renderer) fn rowbreak_table_has_internal_saved_vpos_reset(
+pub(crate) fn rowbreak_table_has_internal_saved_vpos_reset(
     table: &crate::model::table::Table,
 ) -> bool {
     // [#7639] 행마다 전체 셀을 다시 거르지 않고 셀을 한 번만 훑는다(행×셀 → 셀).

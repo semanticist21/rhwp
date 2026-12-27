@@ -266,6 +266,84 @@ fn deleting_a_row_made_tall_by_text_does_not_stretch_the_rest() {
 }
 
 #[test]
+fn a_table_grown_over_pages_opens_split_again() {
+    // 한컴은 나누지 않는 표에는 전체 높이를, 나누는 표에는 첫 쪽에 놓인 조각의 높이를 적는다. 자라기 전 높이가
+    // 남으면 다시 열 때 한 쪽에 들어가는 표로 본다.
+    let text = "좁은 칸에 붙인 긴 글 ".repeat(60);
+    let mut core = open("samples/issue8560/21138757-agenda-cover-form.hwp");
+    let at = (0, 6, 0);
+    let narrow = (table(&core, at).cells.iter().enumerate())
+        .min_by_key(|(_, cell)| cell.width)
+        .unwrap()
+        .0;
+    core.insert_text_in_cell_native(at.0, at.1, at.2, narrow, 0, 0, &text)
+        .unwrap();
+    let pages = core.page_count();
+    assert!(pages > 1);
+    let read = everywhere(&core, |core| {
+        (core.page_count(), table(core, at).common.height)
+    });
+    println!("나누지 않음 {read:?}");
+    assert_eq!(read.map(|(pages, _)| pages), [pages; 3]);
+    assert!(read[1].1 > 100_000 && read[1] == read[2]);
+
+    let mut made = DocumentCore::new_empty();
+    made.create_blank_document_native().unwrap();
+    made.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
+    made.split_paragraph_native(0, 0, 0, None).unwrap();
+    made.create_table_ex_native(0, 0, 0, 3, 3, false, Some(&[18000, 4000, 18000]), None)
+        .unwrap();
+    let (para, control) = (made.document().sections[0].paragraphs.iter().enumerate())
+        .find_map(|(para, host)| {
+            let control = (host.controls.iter()).position(|c| matches!(c, Control::Table(_)))?;
+            Some((para, control))
+        })
+        .unwrap();
+    let at = (0, para, control);
+    for page_break in [1, 2] {
+        let mut made = DocumentCore::from_bytes(&made.export_hwp_native().unwrap()).unwrap();
+        made.set_table_properties_native(
+            0,
+            para,
+            control,
+            &format!(r#"{{"pageBreak":{page_break}}}"#),
+        )
+        .unwrap();
+        let mut core = DocumentCore::from_bytes(&made.export_hwp_native().unwrap()).unwrap();
+        core.insert_text_in_cell_native(0, para, control, 4, 0, 0, &text)
+            .unwrap();
+        let pages = core.page_count();
+        assert!(pages > 1);
+        let read = everywhere(&core, |core| {
+            (core.page_count(), table(core, at).common.height)
+        });
+        println!("나눔 {page_break} {read:?}");
+        assert_eq!(read.map(|(pages, _)| pages), [pages; 3], "{page_break}");
+        assert_eq!(read[1], read[2], "{page_break}");
+        if page_break == 2 {
+            assert!((40_000..76_000).contains(&read[1].1), "{read:?}");
+        }
+    }
+
+    // 열 때부터 나뉜 표에서 글이 넘쳐 길던 줄을 지워도 칸이 아직 조각보다 길면 조각의 높이가 남는다.
+    let swapped = |path, at: (usize, usize, usize), row| {
+        let mut core = open(path);
+        core.insert_table_row_native(at.0, at.1, at.2, row, true)
+            .unwrap();
+        core.delete_table_row_native(at.0, at.1, at.2, row).unwrap();
+        everywhere(&core, |core| {
+            (core.page_count(), table(core, at).common.height)
+        })
+    };
+    let read = swapped("samples/hwpx_sample2.hwpx", (0, 4, 0), 1);
+    assert_eq!(read, [(read[0].0, 55_190); 3]);
+    // 빈 줄의 칸 높이로 길어진 표에 조각 높이를 적으면 다시 열 때 그 칸이 낮아져 쪽이 준다.
+    let path = "samples/issue7206/press_release_split_cell_nested_table_no_scripts.hwp";
+    let read = swapped(path, (0, 5, 0), 1);
+    assert_eq!(read.map(|(pages, _)| pages), [read[0].0; 3]);
+}
+
+#[test]
 fn a_cell_paragraph_without_stored_lines_is_not_a_page_break() {
     // 저장 줄이 없는 문단에 만들어 준 0을 쪽 맨 앞으로 보면 뒤 줄이 그만큼 아래로 밀려 저장된다.
     let path = "samples/issue8995/reflowed_cell_tac_after_spaces.hwpx";

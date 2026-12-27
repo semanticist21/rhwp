@@ -649,6 +649,7 @@ impl DocumentCore {
             measured_sections: Vec::new(),
             held_table_heights: Default::default(),
             structure_heights: Default::default(),
+            split_when_loaded: Default::default(),
             paste_before_object: false,
             paste_keeps_header_footer: false,
             removed_changes: Vec::new(),
@@ -3604,6 +3605,13 @@ impl DocumentCore {
                     if !self.table_text_reflowed_path_exists(section_idx, para_idx, control_idx) {
                         continue;
                     }
+                    // 한컴은 칸 안에서 나누는 표에만 쪽마다 0부터 매기고 다른 표의 줄은 이어 적는다. 우리가 부득이 나눈
+                    // 자리를 적으면 다시 열 때 저장된 나눔으로 읽어 그 줄을 앞 쪽부터 채운다.
+                    let restarts_in_cells = table.layout_page_break()
+                        == crate::model::table::TablePageBreak::RowBreak
+                        || crate::renderer::typeset::rowbreak_table_has_internal_saved_vpos_reset(
+                            table,
+                        );
                     let mut per_cell: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
                     let mut unmappable = false;
                     let mut opening_layout = None;
@@ -3629,7 +3637,7 @@ impl DocumentCore {
                                 let layout = *opening_layout.get_or_insert(
                                     column.zone_layout.as_ref().unwrap_or(&page.layout),
                                 );
-                                if start_cut.is_empty() {
+                                if start_cut.is_empty() || !restarts_in_cells {
                                     continue;
                                 }
                                 if *start_cut_is_block || *row_cursor_is_nested {
@@ -4773,6 +4781,7 @@ impl DocumentCore {
             hidden_header_footer: self.hidden_header_footer.clone(),
             held_table_heights: self.held_table_heights.clone(),
             structure_heights: self.structure_heights.clone(),
+            split_when_loaded: self.split_when_loaded.clone(),
             loaded_unreferenced_bin_data: self.loaded_unreferenced_bin_data.clone(),
             ..Self::new_empty()
         };
