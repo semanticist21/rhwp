@@ -192,6 +192,79 @@ fn deleting_an_inserted_row_gives_back_the_stored_height() {
 }
 
 #[test]
+fn deleting_a_row_made_tall_by_text_does_not_stretch_the_rest() {
+    // 칸에 적힌 높이보다 글이 큰 줄을 지우면, 줄을 먼저 넣었어도 남은 줄은 제 높이를 지킨다.
+    let height = |core: &DocumentCore| {
+        let hosts = &core.document().sections[0].paragraphs;
+        let tables = hosts.iter().flat_map(|para| &para.controls);
+        tables
+            .filter_map(|control| match control {
+                Control::Table(table) => Some(table.common.height),
+                _ => None,
+            })
+            .next()
+            .unwrap()
+    };
+    let mut made = DocumentCore::new_empty();
+    made.create_blank_document_native().unwrap();
+    made.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
+    made.split_paragraph_native(0, 0, 0, None).unwrap();
+    made.create_table_ex_native(0, 0, 0, 3, 2, false, Some(&[18000, 18000]), None)
+        .unwrap();
+    let place = |core: &DocumentCore| {
+        let mut hosts = core.document().sections[0].paragraphs.iter().enumerate();
+        hosts
+            .find_map(|(para, host)| {
+                let control =
+                    (host.controls.iter()).position(|c| matches!(c, Control::Table(_)))?;
+                Some((para, control))
+            })
+            .unwrap()
+    };
+    let (para, control) = place(&made);
+    for line in 0..12 {
+        made.insert_text_in_cell_native(0, para, control, 2, line, 0, "글줄")
+            .unwrap();
+        if line < 11 {
+            made.split_paragraph_in_cell_native(0, para, control, 2, line, 2, None)
+                .unwrap();
+        }
+    }
+    let saved = made.export_hwp_native().unwrap();
+    let mut plain = DocumentCore::from_bytes(&saved).unwrap();
+    let (para, control) = place(&plain);
+    plain.delete_table_row_native(0, para, control, 1).unwrap();
+    plain
+        .insert_table_row_native(0, para, control, 0, true)
+        .unwrap();
+    let expected = height(&plain);
+    for (inserted, typed) in [(1, false), (1, true), (2, false)] {
+        let mut core = DocumentCore::from_bytes(&saved).unwrap();
+        core.insert_table_row_native(0, para, control, inserted, true)
+            .unwrap();
+        if typed {
+            core.insert_text_in_cell_native(0, para, control, 4, 0, 0, "새 줄")
+                .unwrap();
+        }
+        core.delete_table_row_native(0, para, control, 1).unwrap();
+        assert_eq!(
+            everywhere(&core, height),
+            [expected; 3],
+            "{inserted} {typed}"
+        );
+    }
+    // 칸 높이를 조금 넘친 줄. 넘친 몫이 표 높이에 아직 없어도 남은 칸 높이의 합보다 낮아지지 않는다.
+    let at = (0, 3, 0);
+    let mut core =
+        open("mydocs/pr/assets/pr8340-maintainer-20261101/inputs/nested-same-line-before-line.hwp");
+    core.insert_table_row_native(at.0, at.1, at.2, 1, true)
+        .unwrap();
+    core.delete_table_row_native(at.0, at.1, at.2, 1).unwrap();
+    let heights = everywhere(&core, |core| table(core, at).common.height);
+    assert_eq!(heights, [4800; 3]);
+}
+
+#[test]
 fn a_row_added_below_a_blank_top_stays_on_the_first_page() {
     // 첫 줄이 쪽 맨 앞보다 아래로 적힌 문서. 한컴은 줄을 넣으면 첫 줄을 쪽 맨 앞에 두고 한 쪽을 지킨다.
     for (para, control) in [(2, 0), (5, 0), (7, 0)] {

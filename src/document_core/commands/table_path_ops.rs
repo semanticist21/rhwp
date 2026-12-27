@@ -615,7 +615,7 @@ impl DocumentCore {
 
     /// 경로 `depth`번째 표의 행 내용 높이 합(HWPUNIT). 측정기는 행을 표 높이(sz)까지 늘려
     /// 재므로, 내용이 줄어든 것도 보이도록 표 높이를 잠시 0으로 두고 잰다.
-    pub(super) fn path_table_content(
+    pub(in crate::document_core) fn path_table_content(
         &mut self,
         section_idx: usize,
         parent_para_idx: usize,

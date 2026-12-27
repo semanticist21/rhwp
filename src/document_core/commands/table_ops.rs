@@ -270,9 +270,10 @@ impl DocumentCore {
         // 표 아래 끝을 담는다. 높이가 바뀐 만큼 그 줄들을 옮겨야 재열기 조판이 표와 겹치지 않는다.
         let path = [(control_idx, 0, 0)];
         let measurer = self.table_content_measurer();
+        let size = self.structure_size((section_idx, parent_para_idx, control_idx));
         let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
         let declared = i64::from(table.common.height);
-        let size = crate::document_core::tac_host_rows::table_size(table);
+        let held_rows = declared >= i64::from(table.edited_row_height_sum(&[]));
         let before = self.path_table_content(section_idx, parent_para_idx, &path, 0, &measurer);
         // 수식·각주처럼 표가 아닌 개체와 함께 쓰는 줄은 표 높이만으로 다시 정하지 못한다.
         let line_shared_with_object = {
@@ -298,8 +299,15 @@ impl DocumentCore {
             } else {
                 declared + delta
             };
+            let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
+            // 칸 높이를 넘친 글은 표 높이에 아직 없을 수 있다. 그 줄을 지워도 남은 칸 높이의 합보다 낮아지지 않는다.
+            let rows = i64::from(table.edited_row_height_sum(&[]));
+            let height = if held_rows && height + 10 < rows {
+                rows
+            } else {
+                height
+            };
             if let Ok(height) = u32::try_from(height) {
-                let table = self.get_table_mut(section_idx, parent_para_idx, control_idx)?;
                 if table.common.height != height {
                     table.sync_ctrl_height(height);
                 }
@@ -320,11 +328,7 @@ impl DocumentCore {
                 }
             }
         }
-        self.follow_structure_height(
-            (section_idx, parent_para_idx, control_idx),
-            declared,
-            Some(size),
-        );
+        self.follow_structure_height((section_idx, parent_para_idx, control_idx), declared, size);
         if !self
             .get_table_mut(section_idx, parent_para_idx, control_idx)?
             .common

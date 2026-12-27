@@ -11,7 +11,7 @@ use crate::model::control::Control;
 use crate::model::document::Document;
 use crate::model::paragraph::{ColumnBreakType, LineSeg, Paragraph};
 use crate::model::shape::{CaptionDirection, CommonObjAttr, TextWrap, VertRelTo};
-use crate::model::table::Table;
+use crate::model::table::{Table, TablePageBreak};
 use crate::renderer::composer::{line_flow_end, paragraph_flow_end};
 use crate::renderer::float_placement::{is_new_table, is_new_table_laid_out_by_rows};
 use crate::renderer::height_measurer::{
@@ -41,13 +41,8 @@ pub(crate) type TacHostRowCandidate = (
     Option<CommandedRows>,
 );
 
-/// 표의 줄 수, 칸 수, 칸 높이 합.
+/// 표의 줄 수, 칸 수, 행 내용 높이의 합(`DocumentCore::structure_size`).
 pub(crate) type TableSize = (u16, u16, i64);
-
-pub(crate) fn table_size(table: &Table) -> TableSize {
-    let rows = i64::from(table.edited_row_height_sum(&[]));
-    (table.row_count, table.col_count, rows)
-}
 
 /// 줄·칸을 넣고 지우는 표의 높이(`DocumentCore::follow_structure_height`).
 #[derive(Clone, Copy)]
@@ -377,6 +372,18 @@ impl DocumentCore {
         Some(hwpunit_to_px((height - declared) as i32, self.dpi))
     }
 
+    /// 본문 표의 줄·칸 수와 행 내용 높이의 합. 칸에 적힌 높이보다 글이 큰 줄도 그 줄의 크기로 치고,
+    /// 편집 전후를 견줄 수 있게 언제나 편집한 문서의 규칙으로 잰다.
+    pub(crate) fn structure_size(&mut self, host: (usize, usize, usize)) -> Option<TableSize> {
+        let measurer = self.table_content_measurer().with_session_edited(true);
+        let content = self.path_table_content(host.0, host.1, &[(host.2, 0, 0)], 0, &measurer)?;
+        let section = self.document.sections.get(host.0)?;
+        match section.paragraphs.get(host.1)?.controls.get(host.2)? {
+            Control::Table(table) => Some((table.row_count, table.col_count, content)),
+            _ => None,
+        }
+    }
+
     /// 줄·칸을 넣거나 지운 본문 표의 높이를 처음 높이와 잇는다. `before`는 편집 전 크기이고, 안쪽 표를 고쳐
     /// 칸 내용만 바뀐 바깥 표면 None이다. 한컴 12.30은 넣은 줄을 지우면 처음 높이로 돌아간다. 편집한 문서의
     /// 측정은 저장 줄을 쓰지 않아 한컴보다 작을 수 있으므로, 돌아온 표를 내용으로 다시 맞추면 처음보다 낮아진다.
@@ -387,6 +394,9 @@ impl DocumentCore {
         declared: i64,
         before: Option<TableSize>,
     ) {
+        let Some(size) = self.structure_size(host) else {
+            return;
+        };
         let table = (self.document.sections.get_mut(host.0))
             .and_then(|section| section.paragraphs.get_mut(host.1))
             .and_then(|para| para.controls.get_mut(host.2));
@@ -397,10 +407,13 @@ impl DocumentCore {
             return;
         };
         let mut height = i64::from(table.common.height);
-        let size = table_size(table);
         let known = (self.structure_heights.get(&mark)).filter(|known| known.last == declared);
         let first = known.map_or(declared, |known| known.first);
         let first_size = known.map_or(before.unwrap_or(size), |known| known.first_size);
+        // 여러 쪽에 걸친 표의 높이는 첫 쪽 조각이다. 칸이 아직 그보다 길면 내용이 준 만큼 낮추지 않는다.
+        let holds_piece = !table.common.treat_as_char
+            && table.layout_page_break() != TablePageBreak::None
+            && i64::from(table.edited_row_height_sum(&[])) > first + ROUNDING_HU;
         let held = if before.is_none() {
             height > declared || (known.is_some() && (first..=declared).contains(&height))
         } else {
@@ -408,7 +421,7 @@ impl DocumentCore {
                 && height < declared
                 && size.0 >= first_size.0
                 && size.1 >= first_size.1
-                && size.2 >= first_size.2
+                && (holds_piece || size.2 + ROUNDING_HU >= first_size.2)
         };
         if held && height < first {
             height = first;
