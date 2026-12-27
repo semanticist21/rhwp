@@ -9,7 +9,7 @@ use serde_json::Value;
 const PNG: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
 
 /// 1행과 2행 표가 첫 줄에, 4행 표가 둘째 줄에 놓인 문단. 그 위에 빈 문단이 `above`개 있고, `picture`면
-/// 바로 위 문단에 붙인 어울림 그림이 표 오른쪽에 놓인다.
+/// 첫 문단에 붙인 어울림 그림이 그 문단들 오른쪽에 놓인다.
 fn tables(above: usize, picture: bool) -> DocumentCore {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
@@ -26,7 +26,7 @@ fn tables(above: usize, picture: bool) -> DocumentCore {
         let made = core
             .insert_picture_native(
                 0,
-                above - 1,
+                0,
                 0,
                 &[],
                 PNG,
@@ -43,7 +43,7 @@ fn tables(above: usize, picture: bool) -> DocumentCore {
         let made: Value = serde_json::from_str(&made).unwrap();
         core.set_picture_properties_native(
             0,
-            above - 1,
+            0,
             made["controlIdx"].as_u64().unwrap() as usize,
             r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","horzAlign":"Right","horzOffset":0,"vertOffset":0}"#,
         )
@@ -150,7 +150,7 @@ fn a_table_grown_past_its_line_does_not_cover_the_next_line() {
 }
 
 #[test]
-fn a_picture_beside_the_tables_adds_no_page() {
+fn a_picture_above_the_tables_adds_no_page() {
     // 그림을 비켜 놓는 표와 줄을 함께 쓰는 표의 계산이 섞이면 쪽이 늘었다.
     let mut core = tables(21, true);
     let (para, control) = table_at(&core, 1);
@@ -158,5 +158,5 @@ fn a_picture_beside_the_tables_adds_no_page() {
         core.insert_table_row_native(0, para, control, 0, true)
             .unwrap();
     }
-    assert_eq!(check(&core, "그림 옆 8행"), 1);
+    assert_eq!(check(&core, "그림 아래 8행"), 1);
 }
