@@ -988,15 +988,7 @@ impl DocumentCore {
             .map(|r| cells.iter().filter(|c| c.row == r).count() as i16)
             .collect();
 
-        // 표 전체 기본 BorderFill: 정상 파일에서 모든 표가 border_fill_id=3 사용
-        // border_fill_id는 1-based (DocInfo.border_fills 인덱스 + 1)
-        let table_border_fill_id = if self.document.doc_info.border_fills.len() >= 3 {
-            3u16
-        } else if !self.document.doc_info.border_fills.is_empty() {
-            1u16
-        } else {
-            0u16
-        };
+        let table_border_fill_id = self.default_table_border_fill_id();
 
         // raw_table_record_attr: 정상 파일 패턴 기반 (DIFF-5 수정)
         // bit 1: 셀 분리 금지 (항상 설정), bit 2: repeat_header

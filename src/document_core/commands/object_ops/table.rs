@@ -702,6 +702,51 @@ impl DocumentCore {
         )
     }
 
+    /// 새 표의 표 단위 테두리/배경 id(1부터). 네 변이 실선이고 바탕을 칠하지 않는 정의를 찾아 쓰고
+    /// 없으면 한컴 기본 실선을 덧붙인다. 바탕이 있는 정의를 쓰면 배경 없는 칸까지 그 색으로 칠해진다.
+    pub(crate) fn default_table_border_fill_id(&mut self) -> u16 {
+        use crate::model::color::opaque_rgb;
+        use crate::model::style::{BorderFill, BorderLine, BorderLineType, DiagonalLine, FillType};
+
+        let existing = self.document.doc_info.border_fills.iter().position(|bf| {
+            let unpainted = match bf.fill.fill_type {
+                FillType::None => true,
+                // 한컴은 채우기 없음을 면 색 없는 단색으로도 적는다.
+                FillType::Solid => bf.fill.solid.is_none_or(|solid| {
+                    solid.hatch().is_none() && opaque_rgb(solid.background_color).is_none()
+                }),
+                FillType::Image | FillType::Gradient => false,
+            };
+            unpainted
+                && bf
+                    .borders
+                    .iter()
+                    .all(|b| b.line_type == BorderLineType::Solid && b.width >= 1)
+        });
+        if let Some(index) = existing {
+            return (index + 1) as u16;
+        }
+        let solid = BorderLine {
+            line_type: BorderLineType::Solid,
+            width: 1,
+            color: 0,
+        };
+        self.find_or_push_border_fill(BorderFill {
+            raw_data: None,
+            attr: 0,
+            borders: [solid; 4],
+            diagonal: DiagonalLine {
+                diagonal_type: 1,
+                width: 0,
+                color: 0,
+            },
+            center_line: Default::default(),
+            fill: Default::default(),
+            three_d: false,
+            break_cell_separate_line: false,
+        })
+    }
+
     /// 글자처럼 취급하지 않는 표를 만든다. `row_heights_hu` 는 글자처럼 취급하는 표와 같이
     /// 글 한 줄이 들어가는 높이보다 작으면 그 높이로 올린다.
     #[allow(clippy::too_many_arguments)]
@@ -716,9 +761,6 @@ impl DocumentCore {
         row_heights_hu: Option<&[u32]>,
     ) -> Result<String, HwpError> {
         use crate::model::paragraph::{CharShapeRef, LineSeg};
-        use crate::model::style::{
-            BorderFill, BorderLine, BorderLineType, CenterLine, DiagonalLine, Fill,
-        };
         use crate::model::table::{Cell, Table, TablePageBreak};
 
         // 유효성 검사
@@ -788,41 +830,7 @@ impl DocumentCore {
             None => rendered_row_height * row_count as u32,
         };
 
-        // BorderFill: 실선 테두리가 있는 기존 항목 재사용, 없으면 새로 생성
-        let cell_border_fill_id = {
-            let existing = self.document.doc_info.border_fills.iter().position(|bf| {
-                bf.borders
-                    .iter()
-                    .all(|b| b.line_type == BorderLineType::Solid && b.width >= 1)
-            });
-            if let Some(idx) = existing {
-                (idx + 1) as u16 // 1-based
-            } else {
-                // 실선 BorderFill이 없으면 새로 생성
-                let solid_border = BorderLine {
-                    line_type: BorderLineType::Solid,
-                    width: 1,
-                    color: 0,
-                };
-                let new_bf = BorderFill {
-                    raw_data: None,
-                    attr: 0,
-                    borders: [solid_border, solid_border, solid_border, solid_border],
-                    diagonal: DiagonalLine {
-                        diagonal_type: 1,
-                        width: 0,
-                        color: 0,
-                    },
-                    center_line: CenterLine::None,
-                    fill: Fill::default(),
-                    three_d: false,
-                    break_cell_separate_line: false,
-                };
-                self.document.doc_info.border_fills.push(new_bf);
-                self.document.doc_info.raw_stream = None;
-                self.document.doc_info.border_fills.len() as u16 // 1-based
-            }
-        };
+        let cell_border_fill_id = self.default_table_border_fill_id();
 
         // 커서 위치 문단의 속성을 기본값으로 상속 (한컴 동작 일치).
         // 혼합 글자모양 문단에서는 첫 엔트리가 아니라 커서 offset 의 글자모양이 기준이다.
@@ -1189,9 +1197,6 @@ impl DocumentCore {
         anchor: InlineTableAnchor,
     ) -> Result<(crate::model::table::Table, bool), HwpError> {
         use crate::model::paragraph::CharShapeRef;
-        use crate::model::style::{
-            BorderFill, BorderLine, BorderLineType, CenterLine, DiagonalLine, Fill,
-        };
         use crate::model::table::{Cell, Table, TablePageBreak};
 
         let border_fills_before = self.document.doc_info.border_fills.len();
@@ -1234,40 +1239,7 @@ impl DocumentCore {
         let row_heights = requested
             .unwrap_or_else(|| vec![(cell_pad.top + cell_pad.bottom) as u32; row_count as usize]);
 
-        // BorderFill
-        let cell_border_fill_id = {
-            let existing = self.document.doc_info.border_fills.iter().position(|bf| {
-                bf.borders
-                    .iter()
-                    .all(|b| b.line_type == BorderLineType::Solid && b.width >= 1)
-            });
-            if let Some(idx) = existing {
-                (idx + 1) as u16
-            } else {
-                let solid_border = BorderLine {
-                    line_type: BorderLineType::Solid,
-                    width: 1,
-                    color: 0,
-                };
-                let new_bf = BorderFill {
-                    raw_data: None,
-                    attr: 0,
-                    borders: [solid_border, solid_border, solid_border, solid_border],
-                    diagonal: DiagonalLine {
-                        diagonal_type: 1,
-                        width: 0,
-                        color: 0,
-                    },
-                    center_line: CenterLine::None,
-                    fill: Fill::default(),
-                    three_d: false,
-                    break_cell_separate_line: false,
-                };
-                self.document.doc_info.border_fills.push(new_bf);
-                self.document.doc_info.raw_stream = None;
-                self.document.doc_info.border_fills.len() as u16
-            }
-        };
+        let cell_border_fill_id = self.default_table_border_fill_id();
 
         // 셀 생성
         let mut cells = Vec::with_capacity((row_count as usize) * (col_count as usize));
