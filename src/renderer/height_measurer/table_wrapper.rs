@@ -53,6 +53,8 @@ pub(crate) fn wrapper_owns_paint_or_horizontal_frame(
 /// 나뉠 수 있는 부모 행의 외곽선은 자식 행 컷과 별개인 물리 프레임이다.
 /// 통째로 배치하는 글자 취급 래퍼의 외곽선은 기존 래퍼 배치가 직접 그리므로
 /// 그 외곽선만으로 자식 행 측정과 빈 호스트 줄을 다시 합산하지 않는다.
+/// 표 자신의 선은 칸 간격이 있을 때만 그려진다. 한컴은 선 없는 한 칸 표에도 실선 정의를 적으므로,
+/// 그리지 않는 선을 프레임으로 세면 안쪽 긴 표를 쪽에서 나누지 못한다.
 pub(super) fn wrapper_owns_row_fragment_frame(table: &Table, styles: &ResolvedStyleSet) -> bool {
     if table.common.treat_as_char || table.layout_page_break() != TablePageBreak::RowBreak {
         return false;
@@ -67,7 +69,7 @@ pub(super) fn wrapper_owns_row_fragment_frame(table: &Table, styles: &ResolvedSt
                     .any(|border| border.line_type != BorderLineType::None)
             })
     };
-    has_border(table.border_fill_id)
+    (table.cell_spacing != 0 && has_border(table.border_fill_id))
         || table
             .cells
             .first()

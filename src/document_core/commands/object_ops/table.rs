@@ -702,18 +702,14 @@ impl DocumentCore {
         )
     }
 
-    /// 표에 쓸 민무늬 테두리/배경 id(1부터). `lined` 면 한컴 새 표의 검정 0.12mm 실선이고 아니면 선이 없다.
-    /// 문서에 있는 다른 정의를 빌리면 그 바탕·선 색·대각선까지 표가 물려받으므로 꼭 같은 정의만 다시 쓴다.
-    pub(crate) fn plain_table_border_fill_id(&mut self, lined: bool) -> u16 {
+    /// 새로 만들거나 붙인 표의 테두리/배경 id(1부터). 한컴 2024처럼 늘 검정 0.12mm 실선에 바탕·대각선·중심선이
+    /// 없다. 문서에 있는 다른 정의를 빌리면 그 바탕·선·대각선까지 표가 물려받으므로 꼭 같은 정의만 다시 쓴다.
+    pub(crate) fn plain_table_border_fill_id(&mut self) -> u16 {
         use crate::model::style::{BorderFill, BorderLine, BorderLineType, DiagonalLine};
 
         let line = BorderLine {
-            line_type: if lined {
-                BorderLineType::Solid
-            } else {
-                BorderLineType::None
-            },
-            width: u8::from(lined),
+            line_type: BorderLineType::Solid,
+            width: 1,
             color: 0,
         };
         self.find_or_push_border_fill(BorderFill {
@@ -815,7 +811,7 @@ impl DocumentCore {
             None => rendered_row_height * row_count as u32,
         };
 
-        let cell_border_fill_id = self.plain_table_border_fill_id(true);
+        let cell_border_fill_id = self.plain_table_border_fill_id();
 
         // 커서 위치 문단의 속성을 기본값으로 상속 (한컴 동작 일치).
         // 혼합 글자모양 문단에서는 첫 엔트리가 아니라 커서 offset 의 글자모양이 기준이다.
@@ -1224,7 +1220,7 @@ impl DocumentCore {
         let row_heights = requested
             .unwrap_or_else(|| vec![(cell_pad.top + cell_pad.bottom) as u32; row_count as usize]);
 
-        let cell_border_fill_id = self.plain_table_border_fill_id(true);
+        let cell_border_fill_id = self.plain_table_border_fill_id();
 
         // 셀 생성
         let mut cells = Vec::with_capacity((row_count as usize) * (col_count as usize));
