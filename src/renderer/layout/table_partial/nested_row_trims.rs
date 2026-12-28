@@ -1,49 +1,80 @@
-//! 조각이 닫은 뒤 다음 조각으로 넘기는 중첩 표 끝 행의 줄인 몫.
+//! 조각이 닫은 뒤 다음 조각으로 넘기는 중첩 표 끝 행의 줄인 몫과 병합 칸 컷.
 
 use super::{cell_cut_window, rowspan_block_range, start_cut_covers_cell};
 use crate::model::{control::Control, table::Table};
 use crate::renderer::{
-    hwpunit_to_px, layout::LayoutEngine, pagination::NestedRowTrim,
+    float_placement::{nested_table_is_overlay, single_cell_page_fragment_bottom},
+    hwpunit_to_px,
+    layout::table_layout::NestedTableCut,
+    layout::LayoutEngine,
+    pagination::{NestedRowTrim, StraddleCellCarry},
     style_resolver::ResolvedStyleSet,
 };
 
+/// 바깥 표 조각의 컷.
+#[derive(Clone, Copy)]
+pub(crate) struct FragmentCut<'a> {
+    pub(crate) start_row: usize,
+    pub(crate) end_row: usize,
+    pub(crate) start_cut: &'a [usize],
+    pub(crate) start_cut_is_block: bool,
+    pub(crate) end_cut: &'a [usize],
+    pub(crate) is_block_split: bool,
+}
+
+/// 바깥 칸 컷이 지나는 중첩 표와 이번 조각이 가진 행 창.
+struct NestedChildWindow<'a> {
+    cell_index: usize,
+    para_index: usize,
+    child: &'a Table,
+    /// 바깥 칸의 유닛 창.
+    units: (usize, usize),
+    /// 바깥 칸이 다음 조각으로 이어진다.
+    continues: bool,
+    rows: (usize, usize),
+    /// 중첩 표 위끝에서 바깥 칸 안쪽 아래까지의 거리.
+    frame_bottom: f64,
+}
+
 impl LayoutEngine {
-    /// 수용한 조각의 컷에서 칸마다 중첩 표 행 창을 읽어 쪽 프레임이 줄인 몫을 낸다.
-    ///
-    /// `cell_box` 는 칸이 이번 조각에서 차지한 물리 상자 높이다. 배치와 같은
-    /// [`LayoutEngine::nested_row_page_band`] 를 써서 예약과 그리기가 한 값을 본다.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn nested_row_trims_after_fragment(
+    fn nested_child_windows<'a>(
         &self,
-        table: &Table,
-        start_row: usize,
-        end_row: usize,
-        start_cut: &[usize],
-        start_cut_is_block: bool,
-        end_cut: &[usize],
-        is_block_split: bool,
+        table: &'a Table,
+        cut: FragmentCut<'_>,
         cell_box: &dyn Fn(usize, usize) -> f64,
-        incoming: &[NestedRowTrim],
         styles: &ResolvedStyleSet,
-    ) -> Vec<NestedRowTrim> {
-        if end_cut.is_empty() || end_row <= start_row {
-            return Vec::new();
+    ) -> Vec<NestedChildWindow<'a>> {
+        let FragmentCut {
+            start_row,
+            end_row,
+            start_cut,
+            start_cut_is_block,
+            end_cut,
+            is_block_split,
+        } = cut;
+        let mut windows = Vec::new();
+        if end_row <= start_row || (start_cut.is_empty() && end_cut.is_empty()) {
+            return windows;
         }
         let split_start_block = (start_cut_is_block && !start_cut.is_empty())
             .then(|| rowspan_block_range(table, start_row));
-        let split_end_block = is_block_split.then(|| rowspan_block_range(table, end_row - 1));
-        let mut trims = Vec::new();
+        let split_end_block = (is_block_split && !end_cut.is_empty())
+            .then(|| rowspan_block_range(table, end_row - 1));
         for (cell_index, cell) in table.cells.iter().enumerate() {
+            let holds_child = cell
+                .paragraphs
+                .iter()
+                .any(|para| matches!(para.controls.as_slice(), [Control::Table(_)]));
+            if !holds_child {
+                continue;
+            }
             let cell_row = usize::from(cell.row);
             let cell_end_row = cell_row + usize::from(cell.row_span.max(1));
             let ends_here = if is_block_split {
                 split_end_block.is_some_and(|(s, e)| cell_row < e && cell_end_row > s)
             } else {
-                cell.row_span == 1 && cell_row + 1 == end_row
+                !end_cut.is_empty() && cell.row_span == 1 && cell_row + 1 == end_row
             };
-            if !ends_here {
-                continue;
-            }
             let starts_here = start_cut_covers_cell(
                 cell_row,
                 cell_end_row,
@@ -52,6 +83,9 @@ impl LayoutEngine {
                 start_cut_is_block,
                 split_start_block,
             );
+            if !ends_here && !starts_here {
+                continue;
+            }
             let units = self.cell_units(cell, table, styles);
             let (first, end) = cell_cut_window(
                 table,
@@ -60,7 +94,7 @@ impl LayoutEngine {
                 is_block_split,
                 starts_here,
                 split_start_block,
-                true,
+                ends_here,
                 split_end_block,
                 start_cut,
                 end_cut,
@@ -68,21 +102,19 @@ impl LayoutEngine {
                 start_row,
                 end_row - 1,
             );
-            if end <= first || end >= units.len() {
+            if end <= first {
                 continue;
             }
             for (para_index, para) in cell.paragraphs.iter().enumerate() {
                 let [Control::Table(child)] = para.controls.as_slice() else {
                     continue;
                 };
-                let Some((row_lo, row_hi)) = self
+                let Some(rows) = self
                     .nested_row_range_from_cut_units(cell, table, styles, first, end, para_index)
                 else {
                     continue;
                 };
-                if row_hi >= usize::from(child.row_count)
-                    || crate::renderer::float_placement::nested_table_is_overlay(child)
-                {
+                if nested_table_is_overlay(child) {
                     continue;
                 }
                 let lead: f64 = units[first..end]
@@ -97,30 +129,242 @@ impl LayoutEngine {
                     - pad_bottom
                     - lead
                     - hwpunit_to_px(i32::from(child.outer_margin_top), self.dpi);
-                let col_count = usize::from(child.col_count);
-                let row_count = usize::from(child.row_count);
-                let rows =
-                    self.resolve_row_heights(child, col_count, row_count, None, styles, true);
-                let band = self.nested_row_page_band(
+                windows.push(NestedChildWindow {
+                    cell_index,
+                    para_index,
                     child,
-                    &rows,
+                    units: (first, end),
+                    continues: end < units.len(),
+                    rows,
+                    frame_bottom,
+                });
+            }
+        }
+        windows
+    }
+
+    fn nested_child_row_heights(&self, child: &Table, styles: &ResolvedStyleSet) -> Vec<f64> {
+        self.resolve_row_heights(
+            child,
+            usize::from(child.col_count),
+            usize::from(child.row_count),
+            None,
+            styles,
+            true,
+        )
+    }
+
+    /// 수용한 조각의 컷에서 칸마다 중첩 표 행 창을 읽어 쪽 프레임이 줄인 몫을 낸다.
+    ///
+    /// `cell_box` 는 칸이 이번 조각에서 차지한 물리 상자 높이다. 배치와 같은
+    /// [`LayoutEngine::nested_row_page_band`] 를 써서 예약과 그리기가 한 값을 본다.
+    pub(crate) fn nested_row_trims_after_fragment(
+        &self,
+        table: &Table,
+        cut: FragmentCut<'_>,
+        cell_box: &dyn Fn(usize, usize) -> f64,
+        incoming: &[NestedRowTrim],
+        styles: &ResolvedStyleSet,
+    ) -> Vec<NestedRowTrim> {
+        if cut.end_cut.is_empty() {
+            return Vec::new();
+        }
+        let mut trims = Vec::new();
+        for window in self.nested_child_windows(table, cut, cell_box, styles) {
+            let (child, (row_lo, row_hi)) = (window.child, window.rows);
+            if !window.continues || row_hi >= usize::from(child.row_count) {
+                continue;
+            }
+            let band = self.nested_row_page_band(
+                child,
+                &self.nested_child_row_heights(child, styles),
+                row_lo,
+                row_hi,
+                self.resolved_nested_header_height(child, row_lo, styles),
+                Some(window.frame_bottom),
+                Self::incoming_nested_row_trim(
+                    incoming,
+                    window.cell_index,
+                    window.para_index,
                     row_lo,
-                    row_hi,
-                    self.resolved_nested_header_height(child, row_lo, styles),
-                    Some(frame_bottom),
-                    Self::incoming_nested_row_trim(incoming, cell_index, para_index, row_lo),
-                    styles,
-                );
-                if band.trim > 0.0 {
-                    trims.push(NestedRowTrim {
-                        cell_index,
-                        para_index,
-                        child_row: row_hi - 1,
-                        trim: band.trim,
-                    });
-                }
+                ),
+                styles,
+            );
+            if band.trim > 0.0 {
+                trims.push(NestedRowTrim {
+                    cell_index: window.cell_index,
+                    para_index: window.para_index,
+                    child_row: row_hi - 1,
+                    trim: band.trim,
+                    spans: Vec::new(),
+                });
             }
         }
         trims
+    }
+
+    /// 이번 조각의 중첩 표마다 쪽 경계에 걸친 병합 칸이 갖는 유닛 창.
+    ///
+    /// 앞 조각이 멈춘 유닛에서 시작하므로 병합 칸의 내용은 한 조각에만 놓인다. 조각마다 행
+    /// 높이로 다시 어림하면 앞 조각의 끝과 다음 조각의 시작이 어긋나 내용을 두 번 그리거나
+    /// 빠뜨린다. `room` 은 바깥 조각 아래에 남은 쪽 높이다.
+    pub(crate) fn nested_span_cuts_in_fragment(
+        &self,
+        table: &Table,
+        cut: FragmentCut<'_>,
+        cell_box: &dyn Fn(usize, usize) -> f64,
+        room: f64,
+        incoming: &[NestedRowTrim],
+        styles: &ResolvedStyleSet,
+    ) -> Vec<NestedRowTrim> {
+        let mut cuts = Vec::new();
+        for window in self.nested_child_windows(table, cut, cell_box, styles) {
+            let (child, (row_lo, row_hi)) = (window.child, window.rows);
+            if child.cells.iter().all(|cell| cell.row_span <= 1) {
+                continue;
+            }
+            let child_cut = self
+                .nested_table_split_from_cut_units(
+                    &table.cells[window.cell_index],
+                    table,
+                    styles,
+                    window.units.0,
+                    window.units.1,
+                    window.para_index,
+                )
+                .and_then(|split| split.recursive_cut);
+            let (start_cut, end_cut): (&[usize], &[usize]) = match &child_cut {
+                // 블록 컷은 병합 칸의 유닛도 자기 자리에 적는다.
+                Some(cut) if cut.is_block_split || cut.start_cut_is_block => continue,
+                Some(cut) => (&cut.start_cut, &cut.end_cut),
+                None => (&[], &[]),
+            };
+            let carried = incoming
+                .iter()
+                .find(|before| {
+                    before.cell_index == window.cell_index
+                        && before.para_index == window.para_index
+                        && (before.child_row == row_lo || before.child_row + 1 == row_lo)
+                        && !before.spans.is_empty()
+                })
+                .map(|before| {
+                    Self::straddle_page_bands_after_fragment(
+                        child,
+                        &before.spans,
+                        row_lo,
+                        0.0,
+                        false,
+                    )
+                })
+                .unwrap_or_default();
+            let rows = self.nested_child_row_heights(child, styles);
+            let mut spans = self.accepted_straddle_fragment_units(
+                child,
+                &rows,
+                row_lo,
+                row_hi,
+                start_cut,
+                end_cut,
+                row_lo > 0 || !start_cut.is_empty(),
+                None,
+                None,
+                &[],
+                &carried,
+                styles,
+            );
+            // 이번 조각에서 시작하고 끝나는 병합 칸은 나뉘지 않는다.
+            spans.retain(|span| {
+                let cell = &child.cells[span.cell_index];
+                let row = usize::from(cell.row);
+                let end = row + usize::from(cell.row_span);
+                row < row_lo
+                    || (row == row_lo && !start_cut.is_empty())
+                    || end > row_hi
+                    || (end == row_hi && !end_cut.is_empty())
+            });
+            let spacing = hwpunit_to_px(i32::from(child.cell_spacing), self.dpi);
+            let page_bottom =
+                single_cell_page_fragment_bottom(child, window.frame_bottom + room, self.dpi)
+                    - self.resolved_nested_header_height(child, row_lo, styles);
+            for span in &mut spans {
+                // 중첩 표의 행 높이는 이 원장을 쓰지 않는다. 유닛 창만 넘긴다.
+                span.accepted_physical_height = None;
+                span.accepted_before_fragment = None;
+                let cell = &child.cells[span.cell_index];
+                let row = usize::from(cell.row);
+                let Some((0, end)) = span.fragment_cut.filter(|_| row >= row_lo && row < row_hi)
+                else {
+                    continue;
+                };
+                let top: f64 = rows[row_lo..row]
+                    .iter()
+                    .map(|height| height + spacing)
+                    .sum();
+                if let Some(origin) = self
+                    .page_origin_within(cell, child, styles, page_bottom - top)
+                    .filter(|origin| end < *origin)
+                {
+                    span.fragment_cut = Some((0, origin));
+                }
+            }
+            if !spans.is_empty() {
+                cuts.push(NestedRowTrim {
+                    cell_index: window.cell_index,
+                    para_index: window.para_index,
+                    child_row: row_hi - 1,
+                    trim: 0.0,
+                    spans,
+                });
+            }
+        }
+        cuts
+    }
+
+    /// 이번 조각이 정한 중첩 표 병합 칸의 유닛 창.
+    pub(crate) fn nested_span_cuts(
+        cuts: &[NestedRowTrim],
+        cell_index: usize,
+        para_index: usize,
+        end_row: usize,
+    ) -> &[StraddleCellCarry] {
+        cuts.iter()
+            .rfind(|cut| {
+                cut.cell_index == cell_index
+                    && cut.para_index == para_index
+                    && cut.child_row + 1 == end_row
+                    && !cut.spans.is_empty()
+            })
+            .map_or(&[], |cut| cut.spans.as_slice())
+    }
+
+    /// 행 경계로만 나눈 중첩 표에서 병합 칸의 내용도 나뉘면 유닛 창대로 그리는 컷.
+    ///
+    /// 행 범위 배치(`layout_table`)는 병합 칸의 문단을 조각마다 따로 고른다.
+    pub(crate) fn nested_span_row_cut(
+        &self,
+        child: &Table,
+        rows: (usize, usize),
+        spans: &[StraddleCellCarry],
+        styles: &ResolvedStyleSet,
+    ) -> Option<NestedTableCut> {
+        spans
+            .iter()
+            .any(|span| {
+                let units = self.cell_units(&child.cells[span.cell_index], child, styles);
+                let (start, end) = span.fragment_cut.unwrap_or((0, units.len()));
+                (start < units.len() && (start > 0 || end < units.len()))
+                    || units
+                        .iter()
+                        .skip(1)
+                        .any(|unit| unit.page_frame_reset_before)
+            })
+            .then(|| NestedTableCut {
+                start_row: rows.0,
+                end_row: rows.1,
+                start_cut: Vec::new(),
+                end_cut: Vec::new(),
+                is_block_split: false,
+                start_cut_is_block: false,
+            })
     }
 }

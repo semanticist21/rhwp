@@ -1,6 +1,7 @@
 //! 페이지 분할 표 레이아웃 (layout_partial_table)
 
 mod nested_row_trims;
+pub(crate) use nested_row_trims::FragmentCut;
 mod row_band;
 mod tail_alignment;
 
@@ -5793,6 +5794,17 @@ cell_y + pad_top + match cell.vertical_align {
                                             available_h,
                                         )
                                     });
+                                    // 쪽 나눔이 정한 병합 칸의 유닛 창.
+                                    let nested_spans = |end_row: usize| {
+                                        measured_table.map_or(&[][..], |measured| {
+                                            Self::nested_span_cuts(
+                                                &measured.nested_row_trims,
+                                                cell_idx,
+                                                cp_idx,
+                                                end_row,
+                                            )
+                                        })
+                                    };
                                     // 중첩 표가 가용 공간을 초과하면 NestedTableSplit 적용
                                     let split_info = if whole_child.is_some() {
                                         None
@@ -5899,7 +5911,12 @@ cell_y + pad_top + match cell.vertical_align {
                                             // 부모 셀의 end_unit 센티널과 구분한다.
                                             terminal: end_row == nrow,
                                             offset_within_start: 0.0,
-                                            recursive_cut: None,
+                                            recursive_cut: self.nested_span_row_cut(
+                                                nested_table,
+                                                (start_row, end_row),
+                                                nested_spans(end_row),
+                                                styles,
+                                            ),
                                         })
                                     } else {
                                         // 자리가 모자란 표는 다음 조각이 처음부터 그리면 여기서 그리지 않는다.
@@ -6403,7 +6420,7 @@ cell_y + pad_top + match cell.vertical_align {
                                                     ))
                                                 }),
                                             &[],
-                                            &[],
+                                            nested_spans(recursive_cut.end_row),
                                             para_margin_left,
                                             para_margin_right,
                                             None,
