@@ -3316,8 +3316,14 @@ impl DocumentCore {
         );
 
         // 행별로 그룹화
-        let max_row = table.cells.iter().map(|c| c.row).max().unwrap_or(0);
-        for row in 0..=max_row {
+        // 끝 행이 위에서 내려온 병합뿐이어도 <tr> 을 적는다. 빠뜨리면 읽는 쪽이 rowspan 을 잘라 행이 사라진다.
+        let rows = table
+            .cells
+            .iter()
+            .map(|c| c.row.saturating_add(c.row_span.max(1)))
+            .max()
+            .unwrap_or(1);
+        for row in 0..rows {
             html.push_str("<tr>\n");
             let mut row_cells: Vec<_> = table
                 .cells
