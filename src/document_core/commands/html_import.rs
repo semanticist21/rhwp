@@ -1313,7 +1313,9 @@ impl DocumentCore {
                     let p_end = find_closing_tag_chars(&chars, pos, name);
                     let p_inner: String = chars[p_content_start..p_end.min(len)].iter().collect();
                     // </p> 태그 제거
-                    let p_inner = if let Some(idx) = p_inner.rfind(&format!("</{name}>")) {
+                    let close_tag = format!("</{name}>");
+                    let p_inner = if let Some(idx) = p_inner.to_ascii_lowercase().rfind(&close_tag)
+                    {
                         &p_inner[..idx]
                     } else {
                         &p_inner

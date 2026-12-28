@@ -324,11 +324,18 @@ impl DocumentCore {
                     let content_start = cell_abs + gt + 1;
                     let close_tag = format!("</{}>", tag_name);
                     let cell_close = find_closing_tag(tr_inner, cell_abs, tag_name);
-                    let content_end = cell_close
-                        .saturating_sub(close_tag.len())
-                        .max(content_start)
-                        .min(tr_inner.len());
-                    let content_html = tr_inner[content_start..content_end].to_string();
+                    // 닫는 태그 없이 끊긴 칸은 끝까지가 글이다. 태그가 있을 때만 그 길이를 뺀다.
+                    let body = &tr_inner[content_start..cell_close];
+                    let content_html = body
+                        .len()
+                        .checked_sub(close_tag.len())
+                        .filter(|&at| {
+                            let tail = &body.as_bytes()[at..];
+                            tail.eq_ignore_ascii_case(close_tag.as_bytes())
+                                || tail.eq_ignore_ascii_case(b"</tr>")
+                        })
+                        .map_or(body, |at| &body[..at])
+                        .to_string();
 
                     row_cells.push(ParsedCell {
                         col_span,
@@ -351,9 +358,7 @@ impl DocumentCore {
                         vertical_align,
                     });
 
-                    td_pos = content_end
-                        .saturating_add(close_tag.len())
-                        .min(tr_inner.len());
+                    td_pos = cell_close;
                 } else {
                     break;
                 }
@@ -443,6 +448,9 @@ impl DocumentCore {
         // 칸이 모자란 자리는 한컴처럼 빈 칸으로 채운다. 빈 자리가 남은 HWPX 는 한컴 2024 가 열다가 꺼진다.
         // 격자가 크면 이어진 자리를 한 칸으로 채워 칸 수가 불어나지 않게 한다.
         let single = usize::from(row_count) * usize::from(col_count) <= 2000;
+        // 큰 rowspan 사이의 자리는 행마다 따로 채워진다. 작은 HTML 이 칸 수십만 개로 불어나 멈추지 않게,
+        // 채우는 칸은 HTML 에 적힌 행과 칸의 수에 비례하는 만큼만 받는다.
+        let max_blanks = 2000 + usize::from(row_count) + cell_positions.len();
         let (blank_padding, blank_inner_margin) = html_padding("", [141; 4]);
         let mut covered_until = vec![0usize; usize::from(col_count)];
         let mut placed = 0;
@@ -463,6 +471,9 @@ impl DocumentCore {
                 let mut end = col + 1;
                 while !single && end < covered_until.len() && covered_until[end] <= ri {
                     end += 1;
+                }
+                if cell_positions.len() - placed_len >= max_blanks {
+                    return Err(invalid_grid());
                 }
                 let col_span = (end - col) as u16;
                 cell_positions.push(CellPos {
@@ -598,7 +609,8 @@ impl DocumentCore {
             true
         } else if exact_geometry {
             let mut row_widths = vec![0u64; usize::from(row_count)];
-            for (cp, &(_, _, own_width)) in cell_positions.iter().zip(&widths) {
+            // 채운 빈 칸은 원문에 없던 칸이라 선언 폭을 넘는지 볼 때 세지 않는다.
+            for (cp, &(_, _, own_width)) in cell_positions.iter().zip(&widths).take(placed_len) {
                 let cell_width = own_width.map_or_else(
                     || {
                         base_col_widths[usize::from(cp.col)..usize::from(cp.col + cp.col_span)]

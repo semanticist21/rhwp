@@ -1466,7 +1466,8 @@ pub(crate) fn find_closing_tag_chars(chars: &[char], start_pos: usize, tag_name:
 
 /// HTML 태그의 style 속성에서 인라인 스타일 문자열을 추출한다.
 pub(crate) fn parse_inline_style(tag: &str) -> String {
-    let tag_lower = tag.to_lowercase();
+    // 찾은 자리로 원문을 자르므로 바이트 길이가 바뀌지 않는 ASCII 소문자만 쓴다.
+    let tag_lower = tag.to_ascii_lowercase();
     if let Some(style_start) = tag_lower.find("style=\"") {
         let after = &tag[style_start + 7..];
         if let Some(end) = after.find('"') {

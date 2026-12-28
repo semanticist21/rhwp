@@ -225,3 +225,64 @@ fn copied_table_keeps_a_last_row_that_only_merged_cells_cover() {
         [cell(0, 0, 2, 1, &["a"]), cell(0, 1, 2, 1, &["b"])]
     );
 }
+
+#[test]
+fn a_blank_filled_into_a_short_row_keeps_the_copied_widths() {
+    let core = pasted("<table data-rhwp-geometry=\"exact\" style=\"width:200pt\"><tr><td style=\"width:60pt\">a</td><td style=\"width:140pt\">b</td></tr><tr><td style=\"width:200pt\">c</td></tr></table>");
+    let table = table_in(&core.document().sections[0].paragraphs).unwrap();
+    let widths: Vec<_> = table.cells.iter().map(|cell| cell.width).collect();
+    assert_eq!(widths[..3], [6000, 14000, 20000]);
+}
+
+/// 큰 rowspan 사이의 빈 자리가 행마다 칸이 되면 몇십 KB 로 칸 수십만 개가 생겨 멈춘다.
+#[test]
+fn blanks_between_tall_cells_do_not_multiply_a_small_table() {
+    let html = format!(
+        "<table><tr>{}</tr>{}</table>",
+        "<td rowspan=65535>a</td><td>b</td>".repeat(250),
+        "<tr></tr>".repeat(500)
+    );
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    assert!(core.paste_html_native(0, 0, 0, &html).is_err());
+    // 행마다 칸이 모자란 큰 표는 그대로 붙는다.
+    let ragged = format!(
+        "<table><tr><td>a</td><td>b</td><td>c</td></tr>{}</table>",
+        "<tr><td>d</td></tr>".repeat(1000)
+    );
+    let core = pasted(&ragged);
+    assert_whole(
+        table_in(&core.document().sections[0].paragraphs).unwrap(),
+        "ragged",
+    );
+}
+
+#[test]
+fn cut_off_cells_keep_their_text() {
+    for (html, text) in [
+        ("<table><tr><td>가", "가"),
+        ("<table><tr><td>가나다라", "가나다라"),
+        ("<table><tr><td>가나다라</tr></table>", "가나다라"),
+        ("<table><tr><TD>가나다라</TD></TR></table>", "가나다라"),
+    ] {
+        assert_eq!(cells(html), [cell(0, 0, 1, 1, &[text])], "{html}");
+    }
+}
+
+#[test]
+fn letters_that_change_length_in_lower_case_do_not_move_the_style() {
+    let html = format!(
+        "<p title=\"{}\" style=\"font-family:'함초롬바탕'\">글</p>",
+        "İ".repeat(20)
+    );
+    assert_eq!(
+        texts(&pasted(&html).document().sections[0].paragraphs),
+        ["글"]
+    );
+}
+
+#[test]
+fn an_upper_case_pre_drops_its_last_line_break() {
+    let core = pasted("<PRE>가\n나\n</PRE>");
+    assert_eq!(texts(&core.document().sections[0].paragraphs), ["가\n나"]);
+}
