@@ -6500,7 +6500,9 @@ impl DocumentCore {
         clean_prefix: usize,
         storage: &S,
     ) -> Result<(), S::Error> {
-        let state = viewport.as_mut().map(|(state, budget)| (&mut **state, *budget));
+        let state = viewport
+            .as_mut()
+            .map(|(state, budget)| (&mut **state, *budget));
         if !self.paginate_once_with_storage(force_breaks, state, clean_prefix, 0, storage)? {
             return Ok(());
         }
