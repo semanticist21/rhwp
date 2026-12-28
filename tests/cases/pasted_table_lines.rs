@@ -196,6 +196,10 @@ fn borderless_table_draws_no_line() {
             ROWS.replacen("<td>", r#"<td style="background-color:#ff0000">"#, 1),
         ),
         (
+            "중첩 병합",
+            format!("<tr><td><table>{spans}</table></td></tr>"),
+        ),
+        (
             "중첩",
             format!(r#"<tr><td>a</td><td><table style="{chrome}">{ROWS}</table></td></tr>"#),
         ),
@@ -219,7 +223,7 @@ fn borderless_table_draws_no_line() {
                 .export_control_html_native(0, para, &[], control)
                 .expect("copy as HTML");
             assert_no_lines(&paste(make(), &html), &format!("{case} / 다시 붙임"));
-            if name.contains("90행") {
+            if name.contains("90행") || *name == "중첩 병합" {
                 split_table(&mut core);
                 assert!(core.page_count() > 1, "{case}: 여러 쪽");
                 assert_no_lines(&core, &format!("{case} / 나눈 표"));
@@ -284,7 +288,7 @@ fn borderless_wrapper_still_splits_its_long_table() {
             assert_eq!(core.page_count(), 3, "{start} / rowspan {span}");
             for (page, drawn) in lines(&core).iter().enumerate() {
                 let bottom = drawn.iter().map(|line| line.1[3]).fold(0.0, f64::max);
-                eprintln!("{start} span {span} page {page} bottom {bottom:.2}");
+                eprintln!("DIAG {start} span {span} page {page} bottom {bottom:.2}");
                 assert!(
                     bottom < 1123.0,
                     "{start} / rowspan {span} / {page}쪽: {bottom}"
@@ -326,7 +330,7 @@ fn borderless_wrapper_does_not_move_the_cut_line() {
             .iter()
             .map(|drawn| drawn.iter().map(|line| line.1[3]).fold(0.0, f64::max))
             .collect();
-        eprintln!("{start} bottoms {bottoms:?}");
+        eprintln!("DIAG {start} bottoms {bottoms:?}");
         assert_eq!(bottoms.len(), 3, "{start}: {bottoms:?}");
         for bottom in &bottoms[..2] {
             assert!((bottom - 1003.99).abs() < 0.1, "{start}: {bottoms:?}");
@@ -369,6 +373,13 @@ fn row_cuts(core: &DocumentCore) -> Vec<(usize, usize)> {
 fn hancom_borderless_wrapper_splits_where_hancom_splits() {
     for name in ["p5.hwp", "p5.hwpx", "p5b.hwp", "p5b.hwpx"] {
         let core = fixture(name);
+        eprintln!(
+            "DIAG {name} {:?}",
+            lines(&core)
+                .iter()
+                .map(|d| d.iter().map(|l| l.1[3]).fold(0.0, f64::max))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(row_cuts(&core), [(0, 55), (56, 104), (105, 119)], "{name}");
         assert_eq!(
             lines(&core).concat().is_empty(),
