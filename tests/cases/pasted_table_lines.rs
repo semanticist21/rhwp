@@ -269,6 +269,7 @@ fn split_table(core: &mut DocumentCore) {
         .expect("split table");
 }
 
+/// 붙인 안쪽 표는 글자 취급이다. 표에 적은, 그리지 않는 실선 때문에 한 쪽에 몰리지 않아야 한다.
 #[test]
 fn borderless_wrapper_still_splits_its_long_table() {
     for (start, make) in STARTS {
@@ -288,7 +289,6 @@ fn borderless_wrapper_still_splits_its_long_table() {
             assert_eq!(core.page_count(), 3, "{start} / rowspan {span}");
             for (page, drawn) in lines(&core).iter().enumerate() {
                 let bottom = drawn.iter().map(|line| line.1[3]).fold(0.0, f64::max);
-                eprintln!("DIAG {start} span {span} page {page} bottom {bottom:.2}");
                 assert!(
                     bottom < 1123.0,
                     "{start} / rowspan {span} / {page}쪽: {bottom}"
@@ -412,33 +412,6 @@ fn created_table_is_plain_whatever_the_document_defines() {
             let drawn = lines(&core).concat();
             assert!(!drawn.is_empty());
             assert!(drawn.iter().all(|line| line.0 == 0), "{drawn:?}");
-        }
-    }
-}
-
-/// 진단: 붙인 긴 표가 속성을 바꾸지 않은 채 몇 쪽인지 본다.
-#[test]
-fn zz_long_paste_default_pages() {
-    for rows in [30, 50, 90, 120] {
-        let body: String = (0..rows)
-            .map(|row| format!("<tr><td>n{row}x</td><td>b</td></tr>"))
-            .collect();
-        for wrap in [false, true] {
-            let html = if wrap {
-                wrapped(&body, r#" border="1""#)
-            } else {
-                format!(r#"<table border="1">{body}</table>"#)
-            };
-            let core = paste(blank(), &html);
-            let bottoms: Vec<f64> = lines(&core)
-                .iter()
-                .map(|drawn| drawn.iter().map(|line| line.1[3]).fold(0.0, f64::max))
-                .collect();
-            eprintln!(
-                "DIAG rows {rows} wrap {wrap} pages {} bottoms {bottoms:?} cuts {:?}",
-                core.page_count(),
-                row_cuts(&core)
-            );
         }
     }
 }
