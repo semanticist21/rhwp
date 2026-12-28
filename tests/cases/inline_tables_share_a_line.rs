@@ -8,6 +8,35 @@ use serde_json::Value;
 
 const PNG: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
 
+/// `para` 문단에 붙어 단 오른쪽에 놓이는 어울림 그림을 넣는다.
+fn add_picture(core: &mut DocumentCore, para: usize, height: u32) {
+    let made = core
+        .insert_picture_native(
+            0,
+            para,
+            0,
+            &[],
+            PNG,
+            5000,
+            height,
+            16,
+            16,
+            "png",
+            "",
+            None,
+            None,
+        )
+        .unwrap();
+    let made: Value = serde_json::from_str(&made).unwrap();
+    core.set_picture_properties_native(
+        0,
+        para,
+        made["controlIdx"].as_u64().unwrap() as usize,
+        r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","horzAlign":"Right","horzOffset":0,"vertOffset":0}"#,
+    )
+    .unwrap();
+}
+
 /// 1행과 2행 표가 첫 줄에, 4행 표가 둘째 줄에 놓인 문단. 그 위에 빈 문단이 `above`개 있고, `picture`면
 /// 첫 문단에 붙인 어울림 그림이 그 문단들 오른쪽에 놓인다.
 fn tables(above: usize, picture: bool) -> DocumentCore {
@@ -23,31 +52,7 @@ fn tables(above: usize, picture: bool) -> DocumentCore {
         core.split_paragraph_native(0, 0, 0, None).unwrap();
     }
     if picture {
-        let made = core
-            .insert_picture_native(
-                0,
-                0,
-                0,
-                &[],
-                PNG,
-                5000,
-                20000,
-                16,
-                16,
-                "png",
-                "",
-                None,
-                None,
-            )
-            .unwrap();
-        let made: Value = serde_json::from_str(&made).unwrap();
-        core.set_picture_properties_native(
-            0,
-            0,
-            made["controlIdx"].as_u64().unwrap() as usize,
-            r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","horzAlign":"Right","horzOffset":0,"vertOffset":0}"#,
-        )
-        .unwrap();
+        add_picture(&mut core, 0, 20000);
     }
     DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
 }
@@ -262,5 +267,50 @@ fn tables_below_an_empty_paragraph_with_a_shape_keep_their_place() {
         boxes(&with_shape),
         boxes(&stacked(&[4, 2, 1], 2, false)),
         "사각형을 붙이면 표가 옮겨 간다"
+    );
+}
+
+#[test]
+fn tables_beside_a_picture_follow_their_lines() {
+    // 그림 옆 줄에서 시작한 표가 자라 쪽을 넘어도 뒤 문단의 표를 덮지 않고, 저장본과 같은 자리에 놓인다.
+    let text = "긴 글을 칸에 넣는다. ".repeat(15);
+    for rows in [&[4, 2, 1][..], &[1, 2, 4]] {
+        for nth in 0..rows.len() {
+            let mut core = stacked(rows, 2, false);
+            for _ in 0..14 {
+                core.split_paragraph_native(0, 0, 0, None).unwrap();
+            }
+            add_picture(&mut core, 14, 9000);
+            let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+            let (para, control) = table_at(&core, nth);
+            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
+                .unwrap();
+            check(&core, &format!("그림 옆 {rows:?} {nth}번째 표"));
+        }
+    }
+}
+
+#[test]
+fn a_line_pushed_past_the_page_end_moves_to_the_next_page() {
+    // 표가 자라 쪽 아래로 밀린 글 줄은 다음 쪽 맨 앞 표가 저장된 쪽 경계를 갖고 있어도 이 쪽에 남지 않는다.
+    let mut core = stacked(&[20, 5, 20, 5], 2, false);
+    core.split_paragraph_native(0, 2, 0, None).unwrap();
+    core.insert_text_native(0, 2, 0, "본문 글").unwrap();
+    let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let (para, control) = table_at(&core, 0);
+    for _ in 0..8 {
+        core.insert_table_row_native(0, para, control, 0, true)
+            .unwrap();
+    }
+    check(&core, "글 줄 앞의 표");
+    let layout: Value =
+        serde_json::from_str(&core.get_page_text_layout_native(0).unwrap()).unwrap();
+    assert!(
+        !layout["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|run| run["text"].as_str().unwrap().contains("본문 글")),
+        "{layout}"
     );
 }

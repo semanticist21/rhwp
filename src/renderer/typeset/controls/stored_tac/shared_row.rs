@@ -3,11 +3,11 @@
 //! 표를 차례대로 줄 하나씩에 짝지으면 한 줄의 둘째 표가 다음 줄에 있는 다른 표의 높이를 받는다.
 //! 줄 높이가 그 줄에서 가장 큰 표 상자와 같을 때만 저장 줄의 소속을 따른다. 표가 입력으로 자라 저장
 //! 줄보다 커졌으면 그 줄은 가장 큰 표만큼 높다. 한 문단에서 두 방식을 섞으면 표가 겹치거나 쪽이 늘므로
-//! 표가 하나인 줄도 여기서 놓는다. 옆에 어울림 개체가 있으면 문단의 모든 표를 종전 경로로 놓는다.
+//! 표가 하나인 줄도 여기서 놓는다. 어울림 개체를 비킨 줄은 저장 줄의 시작과 폭이 이미 그 옆을 가리킨다.
 
 use super::StoredTacControlPlacement;
 use crate::model::control::Control;
-use crate::model::paragraph::Paragraph;
+use crate::model::paragraph::{LineSeg, Paragraph};
 use crate::model::table::Table;
 use crate::renderer::composer::inline_picture_ascent_ratio;
 use crate::renderer::float_placement::InlineBoxPlacement;
@@ -36,6 +36,11 @@ fn table_at(para: &Paragraph, control: usize) -> Option<&Table> {
         Control::Table(table) => Some(table),
         _ => None,
     }
+}
+
+/// 문서를 열 때 우리가 만든 줄은 표가 자라도 높이를 따라 고치지 않으므로 높이를 믿지 않는다.
+fn stored_height(line: &LineSeg) -> Option<i32> {
+    (line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0).then_some(line.line_height)
 }
 
 impl SharedRows {
@@ -81,10 +86,8 @@ impl SharedRows {
             let line = para.line_segs.get(group[0].1)?;
             let tables = || group.iter().filter_map(|row| table_at(para, row.0));
             // 표 높이를 px로 재고 되돌리며 생긴 오차는 같은 높이로 본다.
-            if tables()
-                .map(outer_height)
-                .max()
-                .is_none_or(|height| (height - i64::from(line.line_height)).abs() > 10)
+            let tallest = tables().map(outer_height).max()?;
+            if stored_height(line).is_some_and(|height| (tallest - i64::from(height)).abs() > 10)
                 || (group.len() > 1
                     && tables().map(outer_width).sum::<i64>() > i64::from(line.segment_width))
             {
@@ -120,19 +123,10 @@ impl SharedRows {
             .filter(|row| row.1 == line)
             .map(|row| row.2)
             .fold(
-                hwpunit_to_px(para.line_segs[line].line_height, dpi),
+                stored_height(&para.line_segs[line])
+                    .map_or(0.0, |height| hwpunit_to_px(height, dpi)),
                 f64::max,
             )
-    }
-
-    /// 첫 줄과 그 아래 줄 간격의 높이(px).
-    pub(in crate::renderer::typeset) fn first_line_advance(
-        &self,
-        para: &Paragraph,
-        dpi: f64,
-    ) -> f64 {
-        let line = self.0[0].1;
-        self.line_height(para, line, dpi) + hwpunit_to_px(para.line_segs[line].line_spacing, dpi)
     }
 
     /// 표 하나의 자리. `top`은 줄의 위 끝이고 `origin`은 이 단에서 문단이 시작한 흐름 위치다.
