@@ -173,7 +173,7 @@ fn tables_sharing_a_line_stay_on_one_page_when_saved() {
     });
     assert_eq!(pages, [(); 3].map(|_| vec![vec![2, 3, 4], vec![5]]));
 
-    // 표가 두 줄에 둘씩 놓인 문서.
+    // 표가 두 줄에 둘씩 놓이고 둘째 줄은 첫 쪽에 들어가지 않는 문서.
     let mut made = DocumentCore::new_empty();
     made.create_blank_document_native().unwrap();
     made.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
@@ -182,15 +182,15 @@ fn tables_sharing_a_line_stay_on_one_page_when_saved() {
         made.create_table_ex_native(0, 0, 0, 12, 2, true, Some(&[9000, 9000]), None)
             .unwrap();
     }
-    for _ in 0..12 {
+    for _ in 0..24 {
         made.split_paragraph_native(0, 0, 0, None).unwrap();
     }
     let mut core = DocumentCore::from_bytes(&made.export_hwpx_native().unwrap()).unwrap();
-    let controls = &core.document().sections[0].paragraphs[12].controls;
+    let controls = &core.document().sections[0].paragraphs[24].controls;
     let first = (controls.iter())
         .position(|control| matches!(control, Control::Table(_)))
         .unwrap();
-    core.insert_table_row_native(0, 12, first, 0, true).unwrap();
+    core.insert_table_row_native(0, 24, first, 0, true).unwrap();
     assert_eq!(everywhere(&core, DocumentCore::page_count), [2; 3]);
 }
 
