@@ -29,6 +29,7 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 
 const TYPED: (usize, usize) = (39, 3);
@@ -531,6 +532,63 @@ fn a_grown_row_beside_a_row_span_cell_splits_at_its_lines() {
         for text in ["A0", "A1", "B0", "B1"] {
             assert_eq!(pages_drawing(doc, text), [2], "{case} {text}");
         }
+    }
+}
+
+/// 칸이나 종이의 아래쪽 밖에 놓여 보이지 않는 글.
+fn hidden_text(doc: &HwpDocument) -> Vec<(u32, String)> {
+    fn walk(node: &RenderNode, bottom: f64, page: u32, hidden: &mut Vec<(u32, String)>) {
+        let bbox = &node.bbox;
+        let bottom = match &node.node_type {
+            RenderNodeType::TableCell(cell) if cell.clip => bottom.min(bbox.y + bbox.height),
+            RenderNodeType::TextRun(run) => {
+                if !run.text.trim().is_empty() && bbox.y + bbox.height / 2.0 > bottom + 0.5 {
+                    hidden.push((page, run.text.to_string()));
+                }
+                bottom
+            }
+            _ => bottom,
+        };
+        for child in &node.children {
+            walk(child, bottom, page, hidden);
+        }
+    }
+    let mut hidden = Vec::new();
+    for page in 0..doc.page_count() {
+        let tree = doc.build_page_render_tree(page).expect("렌더 트리");
+        let paper = &tree.root.bbox;
+        walk(&tree.root, paper.y + paper.height, page, &mut hidden);
+    }
+    hidden
+}
+
+#[test]
+fn the_last_line_of_a_split_row_span_cell_stays_visible() {
+    // 저장한 한 줄이 이 글꼴에서 두 줄로 접히면 병합 칸의 첫 조각이 저장 높이보다 길어진다. 행
+    // 상자에서 자르면 마지막 줄이 어느 쪽에도 보이지 않는다.
+    for (cell, repeat) in [(40, 0), (56, 2)] {
+        let doc = wide_spacing_typed(cell, repeat);
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+            let hidden = hidden_text(doc);
+            assert!(hidden.is_empty(), "칸 {cell} ×{repeat} {case}: {hidden:?}");
+        }
+    }
+}
+
+#[test]
+fn a_row_taller_than_the_page_is_split_after_typing_and_after_reopening() {
+    // 병합 칸이 시작하는 행이 쪽보다 길게 자라면 종전에는 2588px 상자 하나로 그려 넘친 글이 종이
+    // 밖으로 나갔다. 편집 중에는 글줄에서 나누고, 저장본은 적어 둔 쪽 시작마다 나눈다.
+    let bytes = std::fs::read("samples/issue9040/1371000-policy-research-application.hwp");
+    let mut doc = HwpDocument::new(&bytes.expect("표본")).expect("열기");
+    doc.insert_text_in_cell_by_path(0, 107, &[(0, 11, 42), (0, 61, 0)], 0, &SENTENCE.repeat(9))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+        let hidden = hidden_text(doc);
+        assert!(hidden.is_empty(), "{case}: {hidden:?}");
     }
 }
 
