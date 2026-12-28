@@ -542,6 +542,11 @@ impl LayoutEngine {
         (su, eu)
     }
 
+    /// 칸 중간에서 저장 줄이 쪽 맨 위로 되감기는 첫 유닛.
+    pub(crate) fn stored_page_origin(units: &[CellUnit]) -> Option<usize> {
+        (1..units.len()).find(|&index| units[index].page_frame_reset_before)
+    }
+
     /// 저장 쪽 원점 앞의 내용이 `room` 에 들어가면 그 원점의 유닛 번호.
     ///
     /// 옆 칸이 자라 첫 조각의 행 상자가 낮아져도 쪽에 자리가 있으면 한/글은 원점 앞의 내용을 그
@@ -553,12 +558,7 @@ impl LayoutEngine {
         styles: &ResolvedStyleSet,
         room: f64,
     ) -> Option<usize> {
-        let origin = self
-            .cell_units(cell, table, styles)
-            .iter()
-            .skip(1)
-            .position(|unit| unit.page_frame_reset_before)?
-            + 1;
+        let origin = Self::stored_page_origin(&self.cell_units(cell, table, styles))?;
         let pad_top = hwpunit_to_px(
             i32::from(cell.effective_padding(&table.padding).top),
             self.dpi,

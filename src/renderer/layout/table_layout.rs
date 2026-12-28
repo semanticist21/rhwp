@@ -20085,23 +20085,31 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // 그 컷을 전달하고 걸침 칸은 기존 부분 표 배치가 소유한다.
                             // #10379: 이 행에서 시작한 병합도 옆 일반 칸의 문단 간
                             // 저장 경계를 지우지 않는다. 이전 병합과 겹치면 분할하지 않는다.
+                            // 편집으로 자란 행은 병합 칸이 시작해도 글줄에서 나누고, 다시 연
+                            // 저장본은 그 자리의 되감김에서 나눈다.
+                            let edited_line_cut = row_has_stored_in_paragraph_cut
+                                || (row_has_plain_line_cuts
+                                    && row_cells.iter().any(|cell| {
+                                        cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+                                    }));
                             let span_allows_cut = if starts_span {
                                 !prior_span
                                     // 개체의 첫 조각이 직전 행에서 닫히면 행 전체를 이월한다.
                                     && stored_object_frame_row != Some(ri)
-                                    && row_has_plain_source_boundary
-                                    && !self.profile.get().session_edited()
-                                    // 뒤 문단의 재시작으로 앞 문단 내부의 컷을 열지 않는다.
-                                    && driver.zip(plain_restart_cut.as_ref()).is_some_and(
-                                        |(index, cut)| {
-                                            let units = &row_units[index];
-                                            let end = cut[index];
-                                            end > 0 && units.get(end).is_some_and(|next| {
-                                                next.vis_start == 0
-                                                    && next.para_idx > units[end - 1].para_idx
-                                            })
-                                        },
-                                    )
+                                    && (edited_line_cut
+                                        || (row_has_plain_source_boundary
+                                            && !self.profile.get().session_edited()
+                                            // 뒤 문단의 재시작으로 앞 문단 내부의 컷을 열지 않는다.
+                                            && driver.zip(plain_restart_cut.as_ref()).is_some_and(
+                                                |(index, cut)| {
+                                                    let units = &row_units[index];
+                                                    let end = cut[index];
+                                                    end > 0 && units.get(end).is_some_and(|next| {
+                                                        next.vis_start == 0
+                                                            && next.para_idx > units[end - 1].para_idx
+                                                    })
+                                                },
+                                            )))
                             } else {
                                 !prior_span
                                     || row_has_stored_in_paragraph_cut

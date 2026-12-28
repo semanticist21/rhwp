@@ -491,6 +491,21 @@ fn child_table_moves_to_the_page_with_room_when_cell_spacing_grew() {
 }
 
 #[test]
+fn a_grown_row_beside_a_row_span_cell_splits_at_its_lines() {
+    // 병합 칸이 시작하는 행의 옆 칸(칸 40)이 네 줄 넘게 자라도 한/글 12.30은 3쪽이다. 종전에는 그 행을
+    // 통째로 3쪽에 넘겨 마지막 행이 4쪽으로 밀렸다.
+    let doc = wide_spacing_typed(40, 4);
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+        assert_eq!(doc.page_count(), 3, "{case}");
+        for text in ["A0", "A1", "B0", "B1"] {
+            assert_eq!(pages_drawing(doc, text), [2], "{case} {text}");
+        }
+    }
+}
+
+#[test]
 fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
     for (cell, repeat) in [(40, 0), (40, 1), (42, 1), (43, 4)] {
         let doc = wide_spacing_typed(cell, repeat);

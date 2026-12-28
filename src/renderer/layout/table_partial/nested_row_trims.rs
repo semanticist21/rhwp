@@ -353,10 +353,7 @@ impl LayoutEngine {
                 let units = self.cell_units(&child.cells[span.cell_index], child, styles);
                 let (start, end) = span.fragment_cut.unwrap_or((0, units.len()));
                 (start < units.len() && (start > 0 || end < units.len()))
-                    || units
-                        .iter()
-                        .skip(1)
-                        .any(|unit| unit.page_frame_reset_before)
+                    || Self::stored_page_origin(&units).is_some()
             })
             .then(|| NestedTableCut {
                 start_row: rows.0,
