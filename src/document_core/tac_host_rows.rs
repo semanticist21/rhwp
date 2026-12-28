@@ -792,23 +792,38 @@ impl DocumentCore {
         let previous = i64::from(px_to_hwpunit(previous_px, self.dpi)) - caption_hu;
         // 캡션 높이는 px 왕복 반올림만큼 저장값과 어긋날 수 있다.
         let tolerance = if caption_hu == 0 { 0 } else { ROUNDING_HU };
+        // 줄은 함께 놓인 표 가운데 가장 큰 표만큼 높다. 작은 표가 자라 그 표를 넘으면 줄도 자란다.
+        let neighbor = tallest_neighbor(para, control_idx, row).filter(|_| caption_hu == 0);
         if seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
             || ((row_table - declared).abs() > tolerance
-                && (row_table - previous).abs() > ROUNDING_HU)
+                && (row_table - previous).abs() > ROUNDING_HU
+                && neighbor != Some(old_band))
         {
             return false;
         }
-        let Some(shifted) = resize_owned_row(
-            &mut self.document.sections[section_idx].paragraphs,
+        let row_content = neighbor.map_or(content, |outer| content.max(outer - margins));
+        let paragraphs = &mut self.document.sections[section_idx].paragraphs;
+        let shifted = resize_owned_row(
+            paragraphs,
             para_idx,
             control_idx,
             row,
             row_table,
-            content,
+            row_content,
             Flow::Body,
-        ) else {
+        );
+        if neighbor.is_some() && (shifted.is_some() || (declared - content).abs() > ROUNDING_HU) {
+            // 줄 높이를 다른 표가 정해도 이 표의 높이는 자기 행 내용이다.
+            if let (Ok(content @ 1..), Some(Control::Table(table))) = (
+                u32::try_from(content),
+                paragraphs[para_idx].controls.get_mut(control_idx),
+            ) {
+                table.sync_ctrl_height(content);
+            }
+        } else if shifted.is_none() {
             return false;
-        };
+        }
+        let shifted = shifted.unwrap_or_default();
         self.recompose_paragraph(section_idx, para_idx);
         self.mark_paragraph_dirty(section_idx, para_idx);
         for index in shifted {
@@ -1040,6 +1055,23 @@ fn stored_line_pair(
         previous.vertical_pos,
         line_flow_end(previous, owner.controls.is_empty()),
     ))
+}
+
+/// 그 줄에 나란히 놓인 다른 글자처럼 취급 표 가운데 가장 큰 바깥 높이(HWPUNIT).
+fn tallest_neighbor(para: &Paragraph, control_idx: usize, row: usize) -> Option<i64> {
+    (para.controls.iter().enumerate())
+        .filter(|&(index, _)| {
+            index != control_idx && control_line_seg_index(para, index) == Some(row)
+        })
+        .filter_map(|(_, control)| match control {
+            Control::Table(table) if table.common.treat_as_char && table.caption.is_none() => Some(
+                i64::from(table.common.height)
+                    + i64::from(table.outer_margin_top)
+                    + i64::from(table.outer_margin_bottom),
+            ),
+            _ => None,
+        })
+        .max()
 }
 
 /// 한 문단 목록(본문·셀·글상자) 안에서 `paragraphs[para_idx]`의 글자처럼 취급 표가

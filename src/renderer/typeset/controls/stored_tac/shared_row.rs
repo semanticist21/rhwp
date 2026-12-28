@@ -80,7 +80,11 @@ impl SharedRows {
         for group in rows.chunk_by(|left, right| left.1 == right.1) {
             let line = para.line_segs.get(group[0].1)?;
             let tables = || group.iter().filter_map(|row| table_at(para, row.0));
-            if tables().map(outer_height).max() != Some(i64::from(line.line_height))
+            // 표 높이를 px로 재고 되돌리며 생긴 오차는 같은 높이로 본다.
+            if tables()
+                .map(outer_height)
+                .max()
+                .is_none_or(|height| (height - i64::from(line.line_height)).abs() > 10)
                 || (group.len() > 1
                     && tables().map(outer_width).sum::<i64>() > i64::from(line.segment_width))
             {
