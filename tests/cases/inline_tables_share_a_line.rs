@@ -220,6 +220,40 @@ fn a_grown_table_pushes_the_tables_of_the_next_paragraph() {
 }
 
 #[test]
+fn a_shape_paragraph_after_split_tables_does_not_open_an_empty_page() {
+    let mut core = stacked(&[20, 5, 20, 5], 2, false);
+    core.split_paragraph_native(0, 2, 0, None).unwrap();
+    core.create_shape_control_native(
+        0,
+        2,
+        0,
+        9000,
+        6000,
+        0,
+        0,
+        false,
+        "Square",
+        "rectangle",
+        false,
+        false,
+        &[],
+    )
+    .unwrap();
+    let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+    let text = "긴 글을 칸에 넣는다. ".repeat(24);
+    let (para, control) = table_at(&core, 0);
+    core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
+        .unwrap();
+    check(&core, "사각형 앞의 표");
+    let pages = boxes(&core);
+    assert_eq!(
+        pages.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 2, 4],
+        "{pages:?}"
+    );
+}
+
+#[test]
 fn tables_below_an_empty_paragraph_with_a_shape_keep_their_place() {
     // 어울림 개체만 든 빈 문단의 줄도 자리를 차지한다. 개체가 없는 빈 문단 아래와 같은 자리다.
     let with_shape = stacked(&[4, 2, 1], 2, true);
