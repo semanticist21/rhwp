@@ -725,3 +725,55 @@ fn editing_one_cell_keeps_an_untouched_nested_table_on_its_page() {
         assert_eq!(pages_drawing(doc, "행정처분 이력 없음"), [0, 4], "{case}");
     }
 }
+
+/// 문서의 첫 표를 가진 본문 문단.
+fn first_table_paragraph(doc: &HwpDocument) -> usize {
+    let is_table = |control: &Control| matches!(control, Control::Table(_));
+    doc.document().sections[0]
+        .paragraphs
+        .iter()
+        .position(|para| para.controls.iter().any(is_table))
+        .expect("표")
+}
+
+#[test]
+fn a_grown_row_that_starts_low_on_a_page_reopens_on_the_same_pages() {
+    // 무작위로 만든 두 문서다. 병합 칸이 시작하는 행이 쪽 아래쪽에서 자라면 첫 조각이 짧다. 종전에는
+    // 저장한 되감김을 쪽 경계로 읽지 않아, 다시 연 행이 통째로 다음 쪽에 놓이고 넘친 글이 가려졌다.
+    for (name, path, repeat) in [
+        ("grown-row-low-on-page", [(0, 0, 5), (0, 9, 0)], 9),
+        ("grown-row-over-three-pages", [(0, 0, 1), (0, 14, 0)], 30),
+    ] {
+        let file = std::fs::read(format!("tests/fixtures/nested-rowspan-edit/{name}.hwpx"));
+        let mut doc = HwpDocument::new(&file.expect("표본")).expect("열기");
+        let untouched = hidden_text(&doc).len();
+        let para = first_table_paragraph(&doc);
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, &SENTENCE.repeat(repeat))
+            .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, saved) in [("hwp", &hwp), ("hwpx", &hwpx)] {
+            assert_eq!(saved.page_count(), doc.page_count(), "{name} {case}");
+        }
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            assert_eq!(hidden_text(doc).len(), untouched, "{name} {case}");
+        }
+    }
+}
+
+#[test]
+fn a_merged_cell_that_runs_past_the_page_keeps_its_text_on_the_page() {
+    // 무작위로 만든 문서다. 이어진 병합 칸의 상자가 쪽 아래로 길게 넘친다. 그 상자의 아래쪽에 맞추면
+    // 쪽 안에 들어가는 글(글83~글99)까지 종이 밖에 놓인다.
+    let file =
+        std::fs::read("tests/fixtures/nested-rowspan-edit/merged-cell-past-page-bottom.hwpx");
+    let doc = HwpDocument::new(&file.expect("표본")).expect("열기");
+    let hidden = hidden_text(&doc);
+    for text in ["83 ", "85 ", "91 ", "97 ", "99"] {
+        assert!(
+            hidden.iter().all(|(page, run)| *page != 1 || run != text),
+            "{text}: {hidden:?}"
+        );
+    }
+}
