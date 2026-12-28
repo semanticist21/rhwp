@@ -20,4 +20,12 @@ co() {
   git -C "$src" worktree add -q -f --detach "$work" "$1"
   RUSTUP_TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$work/rust-toolchain.toml"); export RUSTUP_TOOLCHAIN
 }
-probe() { python3 -I ej_probe.rs.py "$work"; (cd "$work" && cargo build -q --release -p rhwp --example ej_probe); cp "$CARGO_TARGET_DIR/release/examples/ej_probe" "$1"; }
+# 만든 탐침은 target 캐시에 커밋·탐침 원본별로 두어 다음 작업이 다시 빌드하지 않는다.
+probe() {
+  keep="$top/target/ej-bin/$(git -C "$work" rev-parse HEAD)-$(sha256sum ej_probe.rs.py 2>/dev/null | cut -c1-12)"
+  if [ ! -x "$keep" ]; then
+    python3 -I ej_probe.rs.py "$work"; (cd "$work" && cargo build -q --release -p rhwp --example ej_probe)
+    mkdir -p "$top/target/ej-bin"; cp "$CARGO_TARGET_DIR/release/examples/ej_probe" "$keep"
+  fi
+  cp "$keep" "$1"
+}

@@ -88,6 +88,15 @@ fn main() {
         print!("{}", c.render_page_svg_native(a[4].parse().unwrap()).unwrap());
         return;
     }
+    if a[1] == "pages" {
+        // pages <문서> <폴더 앞머리> <쪽,쪽>: 고치지 않은 쪽의 SVG를 `앞머리-쪽.svg`로 쓴다(쪽은 1부터).
+        let c = DocumentCore::from_bytes(&bytes).expect("열기");
+        for p in a[4].split(',') {
+            let v = c.render_page_svg_native(p.parse::<u32>().unwrap() - 1).unwrap();
+            std::fs::write(format!("{}-{p}.svg", a[3]), v).unwrap();
+        }
+        return;
+    }
     if a[1] == "open" || a[1] == "text" {
         // open <문서>: 쪽마다 글과 그림의 해시. text <문서>: 쪽마다 글, 쪽 사이는 폼피드.
         let r = catch_unwind(AssertUnwindSafe(|| -> Result<String, E> {
