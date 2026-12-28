@@ -584,6 +584,18 @@ fn a_deletion_over_only_the_start_of_a_field_leaves_no_loose_end() {
     }
 }
 
+/// 문단 끝에 있는 필드의 글을 모두 지우고 HWPX로 저장해도 숨은 글은 필드 안에 남아야 한다.
+#[test]
+fn text_deleted_from_a_whole_field_returns_into_the_field() {
+    for field in FIELDS {
+        all_right(
+            "가나<(다)>\\라마/",
+            field,
+            &[&[(1, false), (0, false)], &[(1, true), (0, false)]],
+        );
+    }
+}
+
 /// 문단을 이을 때 글 변경은 앞쪽 시작 표지의 번호로 짝을 맞추고, 글자 모양 변경의 번호는 모양을 가리키므로 두어야 한다.
 #[test]
 fn joining_paragraphs_keeps_the_shape_number_of_a_format_change() {
@@ -700,31 +712,29 @@ fn random_case(dice: &mut Dice) -> Case {
     }
 }
 
-/// 끝 표지만 숨은 필드 뒤에 시작 표지만 숨은 다른 필드가 오는가. 파서는 보이는 시작과 보이는 끝을 한 필드로 잇는다.
-/// `two_half_hidden_fields_are_not_read_as_one`이 이 한계를 적어 둔다.
+/// 다른 필드의 표지가 숨어 보이는 시작과 끝이 엇갈리는가. 파서는 보이는 표지끼리 안쪽부터 잇는다.
+/// `a_half_hidden_field_is_not_joined_to_another`가 이 한계를 적어 둔다.
 fn joins_two_fields(case: &Case) -> bool {
+    let mut open = Vec::new();
     let state = case.state();
-    let shows = |mark: Cell| state.iter().any(|c| c.cell == mark && c.deletes.is_empty());
-    let mut open = false;
-    state.iter().filter(|c| c.deletes.is_empty()).any(|c| {
-        match c.cell {
-            Cell::Begin(f) if !shows(Cell::End(f)) => open = true,
-            Cell::End(f) if !shows(Cell::Begin(f)) => return open,
-            _ => {}
+    let mut shown = state.iter().filter(|c| c.deletes.is_empty());
+    shown.any(|c| match c.cell {
+        Cell::Begin(f) => {
+            open.push(f);
+            false
         }
-        false
+        Cell::End(f) => open.pop().is_some_and(|begin| begin != f),
+        _ => false,
     })
 }
 
-/// 아직 구별하지 못하는 사례. 앞 필드의 끝과 뒤 필드의 시작이 지운 글에 함께 들면 두 필드가 하나로 읽힌다.
+/// 아직 구별하지 못하는 사례. 한 필드의 끝만 숨으면 뒤나 바깥에 있는 다른 필드의 보이는 끝과 이어진다.
 #[test]
-#[ignore = "앞 필드의 끝과 뒤 필드의 시작이 함께 숨으면 파서가 두 필드를 하나로 읽는다"]
-fn two_half_hidden_fields_are_not_read_as_one() {
-    all_right(
-        "가<나(다>라<마)바>사",
-        FieldType::Bookmark,
-        &[&[(0, false)]],
-    );
+#[ignore = "한 필드의 끝만 숨으면 파서가 다른 필드의 보이는 끝과 잇는다"]
+fn a_half_hidden_field_is_not_joined_to_another() {
+    for text in ["가<나(다>라<마)바>사", "가<나<다(라>마)바>사"] {
+        all_right(text, FieldType::Bookmark, &[&[(0, false)]]);
+    }
 }
 
 /// 씨앗마다 무작위 사례를 무작위 차례로 결정한다. 처리하지 못해 거절하는 것은 괜찮지만 답과 다르면 안 된다.
