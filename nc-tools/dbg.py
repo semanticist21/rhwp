@@ -1,4 +1,12 @@
-exec(open('/private/tmp/claude-502/s/289937288073/scratchpad/nc/p1.py').read().split("sub('src/renderer/pagination.rs'")[0])
+import re
+R='/Users/kkomi/.cache/hannote-parity/sync-l566/nested-wt/'
+def sub(f,*prs):
+    t=open(R+f,encoding='utf-8').read()
+    for a,b,*n in prs:
+        n=n[0] if n else 1
+        assert t.count(a)==n,(f,t.count(a),a[:80])
+        t=t.replace(a,b)
+    open(R+f,'w',encoding='utf-8').write(t)
 sub('src/renderer/layout/table_partial/nested_row_trims.rs',('''            for span in &mut spans {
 ''','''            eprintln!("NCD child rows {row_lo}..{row_hi} units {:?} frame_bottom {:.2} page_bottom {page_bottom:.2} header {:.2} spans {:?} cuts {start_cut:?} {end_cut:?}", window.units, window.frame_bottom, self.resolved_nested_header_height(child, row_lo, styles), spans.iter().map(|s| (s.cell_index, s.fragment_cut)).collect::<Vec<_>>());
             for span in &mut spans {

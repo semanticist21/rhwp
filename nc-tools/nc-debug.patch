@@ -1,11 +1,11 @@
 diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
-index fbc7a9766..e2c71f418 100644
+index 14c4b8d5c..528917eef 100644
 --- a/src/renderer/layout/table_layout.rs
 +++ b/src/renderer/layout/table_layout.rs
-@@ -20117,6 +20117,9 @@ content_cell_y + pad_top + match cell.vertical_align {
-                                     && driver
-                                         .is_some_and(|index| restarts(&row_units[index]) == 1)
-                                     && row_units.iter().all(|units| restarts(units) <= 1));
+@@ -20138,6 +20138,9 @@ content_cell_y + pad_top + match cell.vertical_align {
+                                             .skip(1)
+                                             .any(|unit| unit.page_frame_reset_before)
+                                     }));
 +                            if starts_span && !prior_span {
 +                                eprintln!("NCD row {ri} edited {edited_line_cut} plainlines {row_has_plain_line_cuts} source {row_has_plain_source_boundary} keeps {parent_keeps_child_source_frame} restart {plain_restart_cut:?} inpara {row_has_stored_in_paragraph_cut} objframe {stored_object_frame_row:?} driver {driver:?} rh {rh:.1} decl {row_declared_px:.1} cells {:?} session {} reflow {reflow_child_frames}", row_cells.iter().zip(&row_units).map(|(c, u)| (c.col, c.row_span, u.len(), u.iter().map(|u| u.height).sum::<f64>() as i32)).collect::<Vec<_>>(), self.profile.get().session_edited());
 +                            }

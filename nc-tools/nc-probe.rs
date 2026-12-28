@@ -88,10 +88,10 @@ fn texts(d: &HwpDocument) -> (BTreeMap<Key, String>, Vec<Nest>) {
     (m, n)
 }
 struct Run { key: Key, at: usize, text: String, page: u32, b: [f64; 4], seen: bool }
-// shift: 칸 깊이마다 조각이 잘라 낸 앞 문단 수. 조각 칸의 런은 잘린 칸 안의 문단 번호를 적는다.
+// shift: 칸 깊이마다 조각이 잘라 낸 앞 문단 수. fba3b8d3e는 조각 안 번호를 적으므로 NC_LOCAL=1로 돌린다.
 fn runs(node: &RenderNode, page: u32, clip: [f64; 4], shift: &[usize], out: &mut Vec<Run>) {
     let mut own = shift.to_vec();
-    if let RenderNodeType::TableCell(c) = &node.node_type { own.push(c.model_para_range.map_or(0, |r| r.0)); }
+    if let RenderNodeType::TableCell(c) = &node.node_type { own.push(if std::env::var("NC_LOCAL").is_ok() { c.model_para_range.map_or(0, |r| r.0) } else { 0 }); }
     let shift = &own[..];
     let b = [node.bbox.x, node.bbox.y, node.bbox.x + node.bbox.width, node.bbox.y + node.bbox.height];
     let mut clip = clip;
