@@ -5737,9 +5737,6 @@ impl DocumentCore {
         if nested_row_break_height.is_some_and(|declared| content > declared) {
             for para in &mut paras[cell_para_idx..] {
                 para.cell_vpos_reset = Some(false);
-                for line in &mut para.line_segs {
-                    line.tag &= !LineSeg::TAG_FIRST_LINE_OF_PAGE;
-                }
             }
         }
         // 각주·미주 글은 그 안 문단 기준 어울림·자리차지 개체 둘레로 접는다(한컴 12.30).

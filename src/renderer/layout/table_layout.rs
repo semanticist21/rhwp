@@ -20197,10 +20197,17 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // 시작마다 줄을 되감아 적으므로(`nested_row_page_starts`), 선언 높이보다
                             // 자란 채 다시 연 행도 되감김 사이가 쪽을 채우면 몇 쪽이든 나눈다. 선언
                             // 높이에 맞는 행의 되감김은 그 자리에서만 나눈다.
+                            // 저장 줄이 없는 행은 한/글이 한 쪽에 둔 증거도 없다. 편집을 저장하고 다시 연 행이
+                            // 편집 중과 같은 쪽에서 나뉘도록 선언 높이보다 자랐으면 글줄에서 나눈다.
                             let edited_line_cut = (row_has_plain_line_cuts
-                                && row_cells.iter().any(|cell| {
+                                && (row_cells.iter().any(|cell| {
                                     cell.paragraphs.iter().any(|p| p.cell_lines_edited)
-                                }))
+                                }) || (rh > row_declared_px + 0.5
+                                    && row_cells.iter().all(|cell| {
+                                        cell.paragraphs
+                                            .iter()
+                                            .all(crate::renderer::para_has_no_stored_line_segs)
+                                    }))))
                                 || ((row_has_stored_in_paragraph_cut || row_has_plain_line_cuts)
                                     && rh > row_declared_px + 0.5
                                     && driver.is_some_and(|index| {
