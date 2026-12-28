@@ -348,8 +348,8 @@ impl LayoutEngine {
 
     /// 행 경계로만 나눈 중첩 표에서 병합 칸을 정해진 유닛 창대로 그리는 방법.
     ///
-    /// 창이 문단 사이에서 갈리면 칸마다 그 문단 범위를 넘긴다. 문단 안이나 저장 원점이 아닌
-    /// 문단에서 갈리면 행 범위 배치로는 그릴 수 없어 유닛 컷으로 그린다.
+    /// 창이 문단 사이에서 갈리면 칸마다 그 문단 범위를 넘긴다. 문단 안에서 갈리면 행 범위
+    /// 배치로는 그릴 수 없어 유닛 컷으로 그린다.
     pub(crate) fn nested_span_drawing(
         &self,
         child: &Table,
@@ -372,8 +372,7 @@ impl LayoutEngine {
             let between_paragraphs = |unit: usize| {
                 unit == 0 || unit >= units.len() || units[unit].para_idx != units[unit - 1].para_idx
             };
-            let opens = start == 0 || start >= units.len() || origin == Some(start);
-            if !opens || !between_paragraphs(start) || !between_paragraphs(end) {
+            if !between_paragraphs(start) || !between_paragraphs(end) {
                 let cut = NestedTableCut {
                     start_row: rows.0,
                     end_row: rows.1,

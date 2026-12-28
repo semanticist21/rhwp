@@ -2418,6 +2418,33 @@ pub(crate) struct ReflowedNestedSourceFrame {
     pub(crate) continuation_height: Option<i32>,
 }
 
+/// 쪽나눔이 고른 문단 조각의 저장 줄 위치를 그 조각의 맨 위 기준으로 옮긴다.
+///
+/// 저장 위치는 저장할 때의 쪽나눔을 따른다. 지금 조각이 다른 문단에서 시작하면 앞 문단만큼의
+/// 빈 띠가 남고, 조각 안에서 되감긴 줄은 앞 문단 위에 겹친다.
+fn rebase_stored_lines_to_fragment(paragraphs: &mut [Paragraph]) {
+    let mut shift = 0;
+    let mut previous: Option<(i32, i32)> = None;
+    for para in paragraphs {
+        let (Some(first), Some(last)) = (para.line_segs.first(), para.line_segs.last()) else {
+            continue;
+        };
+        let (first, last_top) = (first.vertical_pos, last.vertical_pos);
+        let next = last_top
+            .saturating_add(last.line_height)
+            .saturating_add(last.line_spacing);
+        match previous {
+            None => shift = -first,
+            Some((top, end)) if first < top => shift = end - first,
+            Some(_) => {}
+        }
+        for line in &mut para.line_segs {
+            line.vertical_pos = line.vertical_pos.saturating_add(shift);
+        }
+        previous = Some((last_top, next.saturating_add(shift)));
+    }
+}
+
 /// [#4698] 셀 안 문단을 한컴이 저장한 **조각(fragment)** 단위로 묶는다.
 ///
 /// 병합 셀이 쪽 경계에 걸리면 한컴은 그 셀의 문단을 쪽별로 나눠 놓고, 각 조각의
@@ -12766,6 +12793,9 @@ content_cell_y + pad_top + match cell.vertical_align {
             let fragment_cell = fragment_para_range.map(|(start, end)| {
                 let mut fragment = cell.clone();
                 fragment.paragraphs = cell.paragraphs[start..end].to_vec();
+                if decided_paragraphs.is_some() {
+                    rebase_stored_lines_to_fragment(&mut fragment.paragraphs);
+                }
                 fragment
             });
             let cell = fragment_cell.as_ref().unwrap_or(cell);
@@ -13515,7 +13545,10 @@ content_cell_y + pad_top + match cell.vertical_align {
                 let cell_end_row = (r + cell.row_span as usize).min(row_count);
                 // 이미 선택한 원본 문단 조각은 앞쪽 내용을 다시 그리지 않는다.
                 // 남은 조각이 이 상자에 온전히 들어가면 원래 정렬도 그 조각이 소유한다.
-                (r < sr && !selected_source_frame_owns_alignment)
+                // 쪽나눔이 정한 문단 범위도 앞쪽 내용을 뺀 조각이다.
+                (r < sr
+                    && !selected_source_frame_owns_alignment
+                    && !decided_paragraphs.is_some_and(|_| total_content_height <= inner_height))
                     || (cell_end_row > er && total_content_height > inner_height)
             });
             let effective_valign = if cell_clipped_by_row_filter
