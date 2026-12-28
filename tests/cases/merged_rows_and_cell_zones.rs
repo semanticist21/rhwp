@@ -126,10 +126,26 @@ fn assert_standard_rows(bytes: &[u8], label: &str) {
     }
 }
 
+/// 쪽 그림. 높이를 더하는 차례에 따라 끝자리가 1e-13쯤 달라지는 좌표는 소수 여섯 자리로 맞춘다.
+fn page_picture(core: &DocumentCore) -> String {
+    let svg = core.render_page_svg_native(0).unwrap();
+    svg.split_inclusive(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .map(|part| {
+            let digits = part.trim_end_matches(|c: char| !(c.is_ascii_digit() || c == '.'));
+            match digits.parse::<f64>() {
+                Ok(number) if digits.contains('.') => {
+                    format!("{number:.6}{}", &part[digits.len()..])
+                }
+                _ => part.to_string(),
+            }
+        })
+        .collect()
+}
+
 /// 저장하고 다시 여는 모든 경로에서 표가 같다.
 fn assert_saves(core: &DocumentCore, label: &str) {
     let before = shape(core);
-    let page = core.render_page_svg_native(0).unwrap();
+    let page = page_picture(core);
     let hwp = core
         .export_hwp_native()
         .unwrap_or_else(|e| panic!("{label}: HWP {e}"));
@@ -162,7 +178,7 @@ fn assert_saves(core: &DocumentCore, label: &str) {
         ("HWPX→HWP", DocumentCore::from_bytes(&hwp_of_hwpx).unwrap()),
     ] {
         assert_eq!(shape(&saved), before, "{label}: {name}");
-        let drawn = saved.render_page_svg_native(0).unwrap();
+        let drawn = page_picture(&saved);
         let changed: Vec<_> = (page.lines().zip(drawn.lines()))
             .filter(|(before, after)| before != after)
             .take(3)

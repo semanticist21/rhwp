@@ -4,6 +4,7 @@
 //! (#7998), HWP는 열 때마다 표 높이가 달라지거나 다시 저장한 HWPX가 열리지 않는다. 행을 지우면
 //! 덮고 있던 셀의 줄 수만 줄고 셀의 높이·내용은 그대로다.
 use super::{
+    border_paint::{rebind_outside, TableOwners},
     control::Control,
     document::{Document, Section},
     identity::walk::{walk, walk_ref, Node, RefNode},
@@ -120,13 +121,30 @@ fn unsettled(section: &Section) -> bool {
     })
 }
 
-fn settle(node: &mut Node<'_>) -> Result<(), crate::error::HwpError> {
-    if let Node::Control(Control::Table(table)) = node {
+fn settle(table: &mut Table, moved: &mut Vec<(TableOwners, TableOwners)>) {
+    if table.has_row_without_cells() {
+        let before = TableOwners::new(table);
         table.remove_rows_without_cells(0..table.row_count);
-        let areas = table.zone_areas();
-        table.place_zones(areas);
+        moved.push((before, TableOwners::new(table)));
     }
-    Ok(())
+    let areas = table.zone_areas();
+    table.place_zones(areas);
+}
+
+fn each_control(section: &mut Section, mut visit: impl FnMut(&mut Control)) {
+    let mut scan = |paragraphs: &mut [Paragraph]| {
+        walk(paragraphs, |node| {
+            if let Node::Control(control) = node {
+                visit(control);
+            }
+            Ok(())
+        })
+        .expect("표 정리는 실패하지 않는다");
+    };
+    scan(&mut section.paragraphs);
+    for master in &mut section.section_def.master_pages {
+        scan(&mut master.paragraphs);
+    }
 }
 
 /// 셀이 없는 행을 지우고 영역의 끝을 실제 셀로 맞춘, 저장할 문서. 고칠 표가 없으면 그대로 빌린다.
@@ -136,11 +154,18 @@ pub(crate) fn for_save(doc: &Document) -> Cow<'_, Document> {
         return Cow::Borrowed(doc);
     }
     let mut doc = doc.clone();
+    let mut moved = Vec::new();
     for section in doc.sections.iter_mut().filter(|section| unsettled(section)) {
         section.raw_stream = None;
-        walk(&mut section.paragraphs, settle).expect("표 정리는 실패하지 않는다");
-        for master in &mut section.section_def.master_pages {
-            walk(&mut master.paragraphs, settle).expect("표 정리는 실패하지 않는다");
+        each_control(section, |control| {
+            if let Control::Table(table) = control {
+                settle(table, &mut moved);
+            }
+        });
+    }
+    if !moved.is_empty() {
+        for section in &mut doc.sections {
+            each_control(section, |control| rebind_outside(control, &moved));
         }
     }
     Cow::Owned(doc)

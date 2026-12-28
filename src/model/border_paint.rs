@@ -443,6 +443,35 @@ pub(crate) fn outside_owner(
         tag.paint,
     ))
 }
+/// 표 밖에 그린 테두리가 표와 셀을 알아보는 값. 저장할 때 셀의 행 번호를 고치면 앞뒤 값으로 다시 잇는다.
+pub(crate) struct TableOwners {
+    table: [u8; 32],
+    cells: Vec<Owner>,
+}
+impl TableOwners {
+    pub(crate) fn new(t: &super::table::Table) -> Self {
+        let id = t.common.instance_id;
+        Self {
+            table: table_fingerprint(t),
+            cells: t.cells.iter().map(|c| Owner::new(id, c)).collect(),
+        }
+    }
+}
+/// `moved`의 앞 값에 이어진 바깥 테두리를 같은 번호 셀의 뒤 값에 잇는다.
+pub(crate) fn rebind_outside(c: &mut Control, moved: &[(TableOwners, TableOwners)]) {
+    let Some(tag) = common_mut(c).and_then(|a| a.outside_cell_border_paint.as_mut()) else {
+        return;
+    };
+    for (before, after) in moved {
+        if before.table == tag.table_fingerprint {
+            if let Some(cell) = before.cells.iter().position(|owner| *owner == tag.owner) {
+                tag.owner = after.cells[cell];
+                tag.table_fingerprint = after.table;
+            }
+            return;
+        }
+    }
+}
 pub(crate) fn outside_binding(p: PaintRef<'_>) -> Option<(u32, u16, u16, CellBorderPaint)> {
     p.common()
         .outside_cell_border_paint
