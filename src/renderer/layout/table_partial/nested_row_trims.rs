@@ -5,7 +5,7 @@ use crate::model::{control::Control, paragraph::Paragraph, table::Table};
 use crate::renderer::{
     float_placement::nested_table_is_overlay,
     hwpunit_to_px,
-    layout::table_layout::NestedTableCut,
+    layout::table_layout::{CellUnit, NestedTableCut},
     layout::LayoutEngine,
     pagination::{NestedRowTrim, StraddleCellCarry},
     style_resolver::ResolvedStyleSet,
@@ -346,6 +346,23 @@ impl LayoutEngine {
             .map_or(&[], |cut| cut.spans.as_slice())
     }
 
+    /// 유닛 창이 문단 사이에서 시작하고 끝나면 그 문단 범위.
+    pub(super) fn paragraphs_between(
+        units: &[CellUnit],
+        paragraph_count: usize,
+        start: usize,
+        end: usize,
+    ) -> Option<(usize, usize)> {
+        let paragraph = |unit: usize| match (unit.checked_sub(1), units.get(unit)) {
+            (None, _) => Some(0),
+            (_, None) => Some(paragraph_count),
+            (Some(before), Some(next)) => {
+                (units[before].para_idx != next.para_idx).then_some(next.para_idx)
+            }
+        };
+        Some((paragraph(start)?, paragraph(end)?))
+    }
+
     /// 행 경계로만 나눈 중첩 표에서 병합 칸을 정해진 유닛 창대로 그리는 방법.
     ///
     /// 창이 문단 사이에서 갈리면 칸마다 그 문단 범위를 넘긴다. 문단 안에서 갈리면 행 범위
@@ -369,10 +386,8 @@ impl LayoutEngine {
             {
                 continue;
             }
-            let between_paragraphs = |unit: usize| {
-                unit == 0 || unit >= units.len() || units[unit].para_idx != units[unit - 1].para_idx
-            };
-            if !between_paragraphs(start) || !between_paragraphs(end) {
+            let Some(range) = Self::paragraphs_between(&units, cell.paragraphs.len(), start, end)
+            else {
                 let cut = NestedTableCut {
                     start_row: rows.0,
                     end_row: rows.1,
@@ -382,14 +397,8 @@ impl LayoutEngine {
                     start_cut_is_block: false,
                 };
                 return (Vec::new(), Some(cut));
-            }
-            let paragraph = |unit: usize| match unit {
-                0 => 0,
-                unit => units
-                    .get(unit)
-                    .map_or(cell.paragraphs.len(), |unit| unit.para_idx),
             };
-            paragraphs.push((span.cell_index, (paragraph(start), paragraph(end))));
+            paragraphs.push((span.cell_index, range));
         }
         (paragraphs, None)
     }

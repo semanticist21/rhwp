@@ -29,6 +29,7 @@
 
 use rhwp::model::control::Control;
 use rhwp::model::paragraph::Paragraph;
+use rhwp::paint::{LayerNode, LayerNodeKind, PaintOp, RenderProfile};
 use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
 use rhwp::wasm_api::HwpDocument;
 
@@ -618,30 +619,41 @@ fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
     }
 }
 
-/// 3쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다.
+/// 인쇄한 3쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다. 화면 배치에는 인쇄하지
+/// 않는 누름틀 안내문 줄이 더 있어 한/글 인쇄와 견줄 수 없다.
 fn row_span_cell_tops(doc: &HwpDocument) -> [f64; 4] {
-    fn walk(node: &RenderNode, tops: &mut [Option<f64>; 4]) {
-        if let RenderNodeType::TextRun(run) = &node.node_type {
-            let path = run.cell_context.as_ref().map_or(&[][..], |ctx| &ctx.path);
-            if path.len() >= 2 && path[1].cell_index == TYPED.0 && !run.text.trim().is_empty() {
-                let slot = match (path.len(), path[1].cell_para_index, run.text.trim()) {
-                    (_, _, "A0") => Some(0),
-                    (2, 3, _) => Some(1),
-                    (_, _, "B0") => Some(2),
-                    (2, 4, _) => Some(3),
-                    _ => None,
-                };
-                if let Some(slot) = slot {
-                    tops[slot].get_or_insert(node.bbox.y);
-                }
+    fn walk(node: &LayerNode, tops: &mut [Option<f64>; 4]) {
+        let ops = match &node.kind {
+            LayerNodeKind::Group { children, .. } => {
+                children.iter().for_each(|child| walk(child, tops));
+                return;
             }
-        }
-        for child in &node.children {
-            walk(child, tops);
+            LayerNodeKind::ClipPath { child, .. } | LayerNodeKind::ClipRect { child, .. } => {
+                return walk(child, tops);
+            }
+            LayerNodeKind::Leaf { ops } => ops,
+        };
+        for op in ops {
+            let PaintOp::TextRun { bbox, run, .. } = op else {
+                continue;
+            };
+            let path = run.cell_context.as_ref().map_or(&[][..], |ctx| &ctx.path);
+            if path.len() < 2 || path[1].cell_index != TYPED.0 || run.text.trim().is_empty() {
+                continue;
+            }
+            let slot = match (path.len(), path[1].cell_para_index, run.text.trim()) {
+                (_, _, "A0") => 0,
+                (2, 3, _) => 1,
+                (_, _, "B0") => 2,
+                (2, 4, _) => 3,
+                _ => continue,
+            };
+            tops[slot].get_or_insert(bbox.y);
         }
     }
     let mut tops = [None; 4];
-    walk(&doc.build_page_render_tree(2).expect("3쪽").root, &mut tops);
+    let page = doc.build_page_layer_tree_with_profile(2, RenderProfile::Print);
+    walk(&page.expect("3쪽").root, &mut tops);
     tops.map(|top| top.expect("3쪽에 놓인 문단"))
 }
 

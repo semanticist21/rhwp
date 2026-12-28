@@ -5,6 +5,7 @@ mod cut_alignment;
 mod declared_first_frame;
 mod deferred_flow_units;
 mod empty_line_flow;
+mod fragment_block_flow;
 mod nested_empty_line_flow;
 mod nested_header_frame;
 mod nested_row_page_band;
@@ -8629,6 +8630,7 @@ impl LayoutEngine {
         row_filter: Option<(usize, usize)>,
         row_y: &[f64],
         effective_valign: VerticalAlign,
+        mut fragment_flow: Option<fragment_block_flow::FragmentBlockFlow>,
         v: HorizontalCellVars,
     ) {
         // 문단 테두리는 현재 셀 안에서만 연결한다. 중첩 셀도 별도 큐를 사용해
@@ -9105,6 +9107,18 @@ impl LayoutEngine {
                         }
                     }
                 }
+            }
+            if let Some(line_top) = fragment_flow
+                .as_mut()
+                .and_then(|flow| flow.line_top(cp_idx, incoming_flow, text_y_start))
+            {
+                // 글줄 배치가 앞 간격을 다시 더한다.
+                let before = styles
+                    .para_styles
+                    .get(para.para_shape_id as usize)
+                    .map_or(0.0, |style| style.spacing_before);
+                para_y = line_top - before;
+                snap_anchored_with_spacing_before = before > 0.0 && !has_block_table_ctrl;
             }
             // [#8686] 앞 문단의 자리차지 표 띠는 흐름을 전진시키지 않는다. 이 문단의
             // 첫 줄이 띠와 겹칠 때만 띠 끝으로 넘어간다.
@@ -11504,7 +11518,12 @@ content_cell_y + pad_top + match cell.vertical_align {
                             )
                         })
                         .flatten();
-                        let nested_origin = if let Some(origin) = pushed_line_origin {
+                        let nested_origin = if let Some(top) = fragment_flow
+                            .as_ref()
+                            .and_then(|flow| flow.table_paragraph_top(cp_idx, text_y_start))
+                        {
+                            NestedTableOrigin::Paragraph(top)
+                        } else if let Some(origin) = pushed_line_origin {
                             NestedTableOrigin::Paragraph(
                                 text_y_start + hwpunit_to_px(origin, self.dpi),
                             )
@@ -13011,7 +13030,12 @@ content_cell_y + pad_top + match cell.vertical_align {
 
             // 수직 정렬용 콘텐츠 높이
             // (A) composed 기반: LINE_SEG line_height 합산 + 비인라인 도형/그림
-            let total_content_height: f64 = {
+            let fragment_flow = decided_paragraphs.and_then(|_| {
+                self.fragment_block_flow(&cell.paragraphs, &composed_paras, 0, styles)
+            });
+            let total_content_height: f64 = if let Some(flow) = &fragment_flow {
+                flow.height()
+            } else {
                 let mut text_height: f64 = self.calc_composed_paras_content_height(
                     &composed_paras,
                     &cell.paragraphs,
@@ -13775,6 +13799,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     row_filter,
                     row_y,
                     effective_valign,
+                    fragment_flow,
                     HorizontalCellVars {
                         cell_idx,
                         first_para,

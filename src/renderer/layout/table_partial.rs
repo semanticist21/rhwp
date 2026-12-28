@@ -2831,6 +2831,30 @@ impl LayoutEngine {
             } else {
                 centered_content_height
             };
+            // 쪽 경계가 병합 칸의 문단 사이를 지나면 이 조각의 표와 글줄을 다시 쌓는다.
+            let mut fragment_flow = cut_units
+                .filter(|_| {
+                    cell.row_span > 1 && enclosing_cell_ctx.is_some() && !windowed_composition
+                })
+                .and_then(|(start, end)| {
+                    let units = self.cell_units(cell, table, styles);
+                    let (start, end) =
+                        Self::paragraphs_between(&units, cell.paragraphs.len(), start, end)?;
+                    if (start, end) == (0, cell.paragraphs.len()) {
+                        return None;
+                    }
+                    self.fragment_block_flow(
+                        &cell.paragraphs[start..end],
+                        composed_store.eager_slice().get(start..end)?,
+                        start,
+                        styles,
+                    )
+                });
+            let (total_content_height, centered_content_height) = fragment_flow
+                .as_ref()
+                .map_or((total_content_height, centered_content_height), |flow| {
+                    (flow.height(), flow.height())
+                });
             let first_source_band_owns_position = first_source_lead > 0.0
                 && matches!(effective_align, VerticalAlign::Top)
                 && !matches!(cell.vertical_align, VerticalAlign::Top);
@@ -3599,6 +3623,18 @@ impl LayoutEngine {
                             para_y += target_top - current_top;
                         }
                     }
+                }
+
+                if let Some(line_top) = fragment_flow
+                    .as_mut()
+                    .and_then(|flow| flow.line_top(cp_idx, unsnapped_flow_y, text_y_start))
+                {
+                    // 글줄 배치가 앞 간격을 다시 더한다.
+                    let before = styles
+                        .para_styles
+                        .get(para.para_shape_id as usize)
+                        .map_or(0.0, |style| style.spacing_before);
+                    para_y = line_top - before;
                 }
 
                 // 그림 아래로 민 글은 그림을 가진 조각에서만 그림 뒤에 온다. 그림이 다음 조각으로 넘어가면 글은
@@ -5538,7 +5574,12 @@ cell_y + pad_top + match cell.vertical_align {
                                             nested_table, para_y_before_lines, nested_h, self.dpi,
                                         ))
                                         .flatten();
-                                    let nested_origin = if stored_nested_block_frame
+                                    let nested_origin = if let Some(top) =
+                                        fragment_flow.as_ref().and_then(|flow| {
+                                            flow.table_paragraph_top(cp_idx, text_y_start)
+                                        }) {
+                                        NestedTableOrigin::Paragraph(top)
+                                    } else if stored_nested_block_frame
                                         .is_some_and(|(host, _)| host == cp_idx)
                                     {
                                         // 현재 행 조각이 자식 원점과 종료 줄을 함께 소유한다.
