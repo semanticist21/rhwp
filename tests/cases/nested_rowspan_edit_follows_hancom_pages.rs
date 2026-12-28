@@ -677,6 +677,7 @@ fn editing_one_cell_keeps_an_untouched_nested_table_on_its_page() {
     let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
     for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
         assert_eq!(doc.page_count(), 8, "{case}");
-        assert_eq!(pages_drawing(doc, "행정처분 이력 없음"), [0], "{case}");
+        // 다른 항목이 6쪽에서 같은 글을 쓴다.
+        assert_eq!(pages_drawing(doc, "행정처분 이력 없음"), [0, 5], "{case}");
     }
 }
