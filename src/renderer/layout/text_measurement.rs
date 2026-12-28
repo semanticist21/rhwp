@@ -2709,11 +2709,14 @@ fn measure_scalar_advance<'a>(
             }))
         .then(|| font_metrics_data::find_metric_decision("HCR Batang", false, false))
         .flatten();
-        // 아동정책 보고서(2018 저장) 28쪽은 2020·2024 Print 모두 첫 굵은
-        // en dash를 한컴바탕으로 인쇄했다. 원본 프로그램이 확인된 슬롯은 보존한다.
+        // 아동정책 보고서(2018 저장) 28쪽은 2024 Print에서 첫 굵은 en dash를
+        // 한컴바탕으로 인쇄했다. 원본 프로그램이 확인된 슬롯은 보존한다.
+        // 같은 문서의 한컴 2020 인쇄는 HFT 글꼴이 있으면 전각(2026-08 인쇄), 없으면
+        // 한컴바탕(2026-12 인쇄)이다. HFT로 인쇄한 관제사 훈련 보고서 47쪽(2020)과
+        // loading-fail-01 6쪽(2022)도 전각이므로 2024 이전 조판은 원본 전진을 쓴다.
         let dash_supplier = (c == '\u{2013}'
             && sinmyeongjo_symbol
-            && (style.hangul2024_layout || style.modern_hft_triangle_advance)
+            && style.hangul2024_layout
             && style.bold
             && !style.glyph_fallback_advance_explicit
             && !style
@@ -2842,8 +2845,11 @@ fn measure_scalar_advance<'a>(
                 // #10507: 혼합 한글·영문 슬롯의 한컴 2020 굵은 HCI Poppy 슬래시는
                 // 대체 글리프를 쓰면서 605/1000em 전진한다. 단일 원본 프로그램의
                 // 굵은 151/512em(#8160)과 명시 TTF·한컴 2024 규칙은 유지한다.
+                // 굴림으로 대체되지 않은 혼합 슬롯도 원본 전진이다(underline_run_fragments
+                // 2020 인쇄 5쪽 `일시/장소`, 20px에서 5.4px).
                 (!style.hangul2024_layout
                     && style.source_latin_slot_differs
+                    && matches!(css_primary_face(&style.font_family), "Gulim" | "굴림")
                     && source_hft
                     && !style.source_hwp3_hft_bold
                     && style.bold
