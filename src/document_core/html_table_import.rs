@@ -446,11 +446,12 @@ impl DocumentCore {
         }
 
         // 칸이 모자란 자리는 한컴처럼 빈 칸으로 채운다. 빈 자리가 남은 HWPX 는 한컴 2024 가 열다가 꺼진다.
-        // 격자가 크면 이어진 자리를 한 칸으로 채워 칸 수가 불어나지 않게 한다.
-        let single = usize::from(row_count) * usize::from(col_count) <= 2000;
-        // 큰 rowspan 사이의 자리는 행마다 따로 채워진다. 작은 HTML 이 칸 수십만 개로 불어나 멈추지 않게,
-        // 채우는 칸은 HTML 에 적힌 행과 칸의 수에 비례하는 만큼만 받는다.
-        let max_blanks = 2000 + usize::from(row_count) + cell_positions.len();
+        // 격자가 크거나 적힌 행과 칸보다 훨씬 넓으면 이어진 자리를 한 칸으로 채워 칸 수가 불어나지 않게 한다.
+        // 작은 표를 거듭 붙인 HTML 도 이 비례 안에 있다.
+        let written = usize::from(row_count) + cell_positions.len();
+        let single = usize::from(row_count) * usize::from(col_count) <= (written * 8).min(2000);
+        // 큰 rowspan 사이의 자리는 행마다 따로 채워진다. 작은 HTML 이 칸 수십만 개로 불어나 멈추지 않게 막는다.
+        let max_blanks = 2000 + written;
         let (blank_padding, blank_inner_margin) = html_padding("", [141; 4]);
         let mut covered_until = vec![0usize; usize::from(col_count)];
         let mut placed = 0;

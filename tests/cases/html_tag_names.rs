@@ -245,6 +245,9 @@ fn blanks_between_tall_cells_do_not_multiply_a_small_table() {
     let mut core = DocumentCore::new_empty();
     core.create_blank_document_native().unwrap();
     assert!(core.paste_html_native(0, 0, 0, &html).is_err());
+    // 표마다 칸이 천 개씩 불어나면 같은 표를 거듭 적은 HTML 이 멈춘다.
+    let wide = "<table><tr><td colspan=999>a</td></tr><tr></tr></table>";
+    assert_eq!(cells(wide).len(), 2);
     // 행마다 칸이 모자란 큰 표는 그대로 붙는다.
     let ragged = format!(
         "<table><tr><td>a</td><td>b</td><td>c</td></tr>{}</table>",
