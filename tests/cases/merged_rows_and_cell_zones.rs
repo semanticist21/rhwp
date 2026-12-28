@@ -508,3 +508,161 @@ fn transposing_does_not_leave_rows_without_cells() {
     assert_eq!((table.row_count, table.col_count), (2, 2));
     assert!(table.cells.iter().all(|cell| cell.row_span == 1));
 }
+
+/// 아무렇게나 겹친 범위와 합치기에서도 셀이 없는 행이 없고, 합친 칸을 품지 못한 범위만 사라지며,
+/// 되돌리기·다시 실행과 두 형식의 저장이 같은 표를 준다. 칸마다 다른 글이 칸의 원래 자리를 알려 준다.
+#[test]
+fn random_merges_keep_the_grid_and_the_zones() {
+    use std::collections::BTreeSet;
+    type Units = BTreeSet<String>;
+    fn table(core: &DocumentCore) -> &Table {
+        let mut found = Vec::new();
+        tables(&core.document().sections[0].paragraphs, &mut found);
+        found[0]
+    }
+    fn units(table: &Table, a: Area) -> Units {
+        (table.cells.iter())
+            .filter(|c| (a.0..=a.2).contains(&c.row) && (a.1..=a.3).contains(&c.col))
+            .flat_map(|c| c.paragraphs.iter().map(|p| p.text.clone()))
+            .collect()
+    }
+    let seeds = std::env::var("MERGE_SEEDS").map_or(40, |v| v.parse().unwrap());
+    for seed in 0..seeds {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64.wrapping_mul(seed + 1);
+        let mut below = |limit: u16| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) % u64::from(limit)) as u16
+        };
+        let (rows, cols) = (2 + below(5), 1 + below(5));
+        let (mut core, para, path) = new_table(rows, cols);
+        for (cell, text) in (0..rows)
+            .flat_map(|r| (0..cols).map(move |c| format!("r{r}c{c}")))
+            .enumerate()
+        {
+            core.insert_text_in_cell_native(0, para, path[0].0, cell, 0, 0, &text)
+                .unwrap();
+        }
+        let mut block = |table: &Table| -> Area {
+            let (a, b) = (below(table.row_count), below(table.row_count));
+            let (c, d) = (below(table.col_count), below(table.col_count));
+            (a.min(b), c.min(d), a.max(b), c.max(d))
+        };
+        let mut expected: Vec<Units> = Vec::new();
+        let mut areas: Vec<Area> = Vec::new();
+        for look in [RED, BLUE, LINE, RED].iter().take(seed as usize % 5) {
+            let area = block(table(&core));
+            if !areas.contains(&area) {
+                zone(&mut core, para, &path, area, look);
+                expected.push(units(table(&core), area));
+                areas.push(area);
+            }
+        }
+        let mut history = vec![(core.save_snapshot_native(), shape(&core))];
+        for step in 0..4 {
+            let mut area = block(table(&core));
+            // 걸친 칸을 모두 품을 때까지 넓힌다.
+            loop {
+                let grown = table(&core)
+                    .cells
+                    .iter()
+                    .filter(|c| {
+                        c.row <= area.2
+                            && c.row + c.row_span > area.0
+                            && c.col <= area.3
+                            && c.col + c.col_span > area.1
+                    })
+                    .fold(area, |a, c| {
+                        (
+                            a.0.min(c.row),
+                            a.1.min(c.col),
+                            a.2.max(c.row + c.row_span - 1),
+                            a.3.max(c.col + c.col_span - 1),
+                        )
+                    });
+                if grown == area {
+                    break;
+                }
+                area = grown;
+            }
+            let label = format!("표 {seed}, {step}번째 {area:?}");
+            let merged = units(table(&core), area);
+            let count = table(&core)
+                .cells
+                .iter()
+                .filter(|c| {
+                    (area.0..=area.2).contains(&c.row) && (area.1..=area.3).contains(&c.col)
+                })
+                .count();
+            if count < 2 {
+                continue;
+            }
+            merge(&mut core, para, &path, area);
+            expected.retain(|zone| zone.is_disjoint(&merged) || zone.is_superset(&merged));
+            let now = table(&core);
+            let all = (0, 0, now.row_count - 1, now.col_count - 1);
+            assert_eq!(
+                units(now, all).len(),
+                usize::from(rows) * usize::from(cols),
+                "{label}: 글"
+            );
+            assert!(
+                (0..now.row_count).all(|row| now.cells.iter().any(|c| c.row == row)),
+                "{label}: 셀이 없는 행"
+            );
+            let mut covered = BTreeSet::new();
+            for cell in &now.cells {
+                for row in cell.row..cell.row + cell.row_span {
+                    for col in cell.col..cell.col + cell.col_span {
+                        assert!(covered.insert((row, col)), "{label}: 겹친 칸");
+                    }
+                }
+            }
+            assert_eq!(
+                covered.len(),
+                usize::from(now.row_count) * usize::from(now.col_count),
+                "{label}: 빈 자리"
+            );
+            let zones: Vec<Units> = (now.zones.iter())
+                .map(|z| {
+                    let end = (now.cells.iter())
+                        .find(|c| (c.row, c.col) == (z.end_row, z.end_col))
+                        .unwrap_or_else(|| panic!("{label}: 끝 주소에 셀이 없다"));
+                    let (row, col) = (z.end_row + end.row_span, z.end_col + end.col_span);
+                    units(now, (z.start_row, z.start_col, row - 1, col - 1))
+                })
+                .collect();
+            assert_eq!(zones, expected, "{label}: 범위");
+            assert_saves(&core, &label);
+            history.push((core.save_snapshot_native(), shape(&core)));
+        }
+        for (snapshot, before) in history.iter().rev().chain(&history) {
+            core.restore_snapshot_native(*snapshot).unwrap();
+            assert_eq!(&shape(&core), before, "표 {seed}: 되돌리기와 다시 실행");
+        }
+    }
+}
+
+/// 표 밖의 범위는 쓰지 않고, 일부만 벗어난 범위는 표 안까지만 쓴다.
+#[test]
+fn zones_outside_the_table_are_clipped_on_save() {
+    let (mut core, para, path) = new_table(3, 2);
+    zone(&mut core, para, &path, (1, 0, 2, 1), RED);
+    let Control::Table(table) =
+        &mut core.document_mut().sections[0].paragraphs[para].controls[path[0].0]
+    else {
+        panic!()
+    };
+    let mut outside = table.zones[0].clone();
+    table.zones[0].end_row = 9;
+    (outside.start_row, outside.end_row) = (3, 4);
+    table.zones.push(outside);
+    for bytes in [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ] {
+        let saved = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(grid(&saved).2, [(1, 0, 2, 1)]);
+    }
+}
