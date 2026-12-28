@@ -10334,6 +10334,9 @@ pub struct InlineBoxPlacement {
     pub stored_horizontal_pen: Option<f64>,
     /// 수용한 저장 TAC 줄의 기준값과 단 앵커. 뒤 글줄도 같은 쌍을 소비한다.
     pub stored_column_frame: Option<StoredColumnFrame>,
+    /// y와 advance_end를 잰 문단 시작 위치(단 상대). 쪽 나누기의 흐름 높이는 앞 문단을 그린 끝과 다를 수
+    /// 있다. 값이 있으면 렌더는 그 차이만큼 옮겨 앞 문단 바로 뒤에 놓는다.
+    pub flow_origin: Option<f64>,
 }
 crate::storage::clone_copy!(InlineBoxPlacement);
 
@@ -10342,6 +10345,14 @@ impl InlineBoxPlacement {
     /// 저장 가로 펜만 인증한 결과는 원본 줄의 세로 배치에 관여하지 않는다.
     pub(crate) fn owns_vertical_frame(&self) -> bool {
         self.stored_horizontal_pen.is_none() || self.advance_end.is_some()
+    }
+
+    /// 문단을 `start`(단 상대)에서 그릴 때의 배치.
+    pub(crate) fn following_flow(mut self, start: f64) -> Self {
+        let shift = self.flow_origin.map_or(0.0, |origin| start - origin);
+        self.y += shift;
+        self.advance_end = self.advance_end.map(|end| end + shift);
+        self
     }
 }
 
@@ -10407,6 +10418,7 @@ pub(crate) fn place_inline_box(
         resolved_x: true,
         advance_end: None,
         stored_horizontal_pen: None,
+        flow_origin: None,
         stored_column_frame: None,
     })
 }

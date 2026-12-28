@@ -4939,35 +4939,51 @@ impl TypesetEngine {
             st.advance_flow_by(prefix.advance);
         }
         if let Some(rows) = shared_rows {
-            let place =
-                |top: f64| rows.placement(para, ctrl_idx, top, fmt.spacing_after, styles, self.dpi);
-            if let Some(advance) = place(0.0).map(|row| row.end) {
-                // 줄을 여는 표만 쪽을 정하고 줄 높이를 쓴다. 뒤 표는 그 줄에 나란히 놓인다.
-                let top = if rows.opens_line(ctrl_idx) {
-                    let line_height =
-                        hwpunit_to_px(para.line_segs[tac_seg_idx].line_height, self.dpi);
-                    let before = |st: &TypesetState| {
-                        if is_first_placed && st.current_height >= 1.0 {
-                            fmt.spacing_before
-                        } else {
-                            0.0
-                        }
-                    };
-                    if st.current_height + before(st) + line_height > st.available_height()
-                        && !st.current_items.is_empty()
-                    {
-                        st.advance_column_or_new_page();
-                    }
-                    st.current_height + before(st)
+            let opens = rows.opens_line(ctrl_idx);
+            let mut prefix_advance = marker_prefix.map_or(0.0, |prefix| prefix.advance);
+            let line_height = rows.line_height(para, tac_seg_idx, self.dpi);
+            // 이 단에 먼저 놓은 표가 없으면 문단이 여기서 시작한다.
+            let origin = |st: &TypesetState| {
+                (st.inline_placements.iter())
+                    .find(|((owner, _), _)| *owner == para_idx)
+                    .and_then(|(_, placement)| placement.flow_origin)
+            };
+            let before = |st: &TypesetState| {
+                if is_first_placed && st.current_height >= 1.0 {
+                    fmt.spacing_before
                 } else {
-                    st.current_height - advance
-                };
-                if let Some(placement) = place(top) {
-                    let end = placement.end;
-                    st.commit_stored_tac_control(para_idx, placement);
-                    st.record_inline_flow_bottom(end);
-                    return;
+                    0.0
                 }
+            };
+            // 줄을 여는 표만 쪽을 정하고 줄 높이를 쓴다. 뒤 표는 그 줄에 나란히 놓인다.
+            if opens
+                && st.current_height + before(st) + line_height > st.available_height()
+                && !st.current_items.is_empty()
+            {
+                st.advance_column_or_new_page();
+                prefix_advance = 0.0;
+            }
+            let start = origin(st).unwrap_or(st.current_height - prefix_advance);
+            let place = |top: f64| {
+                rows.placement(
+                    para,
+                    ctrl_idx,
+                    (start, top),
+                    fmt.spacing_after,
+                    styles,
+                    self.dpi,
+                )
+            };
+            let top = if opens {
+                Some(st.current_height + before(st))
+            } else {
+                place(0.0).map(|row| st.current_height - row.end)
+            };
+            if let Some(placement) = top.and_then(place) {
+                let end = placement.end;
+                st.commit_stored_tac_control(para_idx, placement);
+                st.record_inline_flow_bottom(end);
+                return;
             }
         }
         // 저장 사다리에서 앞 줄과 표 줄의 점유가 정확히 이어지면 2024 인쇄에서도
@@ -5415,6 +5431,7 @@ impl TypesetEngine {
                         y: column.y + origin,
                         clearance: 0.0,
                         resolved_x: false,
+                        flow_origin: None,
                         stored_column_frame: None,
                         stored_horizontal_pen: None,
                         advance_end: None,
@@ -5647,6 +5664,7 @@ impl TypesetEngine {
                     resolved_x: true,
                     advance_end: None,
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 }));
             }
@@ -5725,6 +5743,7 @@ impl TypesetEngine {
                     clearance: 0.0,
                     advance_end: owns_vertical_frame.then_some(st.current_height + table_height),
                     stored_horizontal_pen: Some(row.horizontal_pen),
+                    flow_origin: None,
                     stored_column_frame: reclaimed_frame,
                 },
             );
@@ -5740,6 +5759,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(st.current_height + table_height),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: reclaimed_frame,
                 },
             );
@@ -6131,6 +6151,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(end),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 },
             );
@@ -7493,6 +7514,7 @@ impl TypesetEngine {
                             resolved_x: false,
                             advance_end: None,
                             stored_horizontal_pen: None,
+                            flow_origin: None,
                             stored_column_frame: None,
                         });
                     placement.advance_end = Some(st.current_height);
@@ -7560,6 +7582,7 @@ impl TypesetEngine {
                     resolved_x: false,
                     advance_end: Some(st.current_height),
                     stored_horizontal_pen: None,
+                    flow_origin: None,
                     stored_column_frame: None,
                 },
             );

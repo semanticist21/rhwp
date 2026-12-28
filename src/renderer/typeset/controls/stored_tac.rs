@@ -341,6 +341,7 @@ pub(super) fn prepare_coanchored_first_line(
             resolved_x: false,
             advance_end: Some(end),
             stored_horizontal_pen: None,
+            flow_origin: None,
             stored_column_frame: source_frame,
         },
         end,
@@ -628,6 +629,7 @@ pub(super) fn prepare_computed(
             resolved_x: false,
             advance_end: Some(end),
             stored_horizontal_pen: None,
+            flow_origin: None,
             stored_column_frame: source_frame.filter(|frame| {
                 closed_stored_line && frame.accepts_line_origin(seg.vertical_pos, origin, dpi)
             }),
@@ -1280,6 +1282,7 @@ impl StoredTacPlan {
                     .iter()
                     .find(|(control, _)| *control == line.control)
                     .map(|(_, pen)| *pen),
+                flow_origin: None,
                 stored_column_frame: self.source_frame,
             },
             end,
