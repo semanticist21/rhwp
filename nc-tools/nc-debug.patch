@@ -1,0 +1,46 @@
+diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
+index 9f359d2f4..19b9639ec 100644
+--- a/src/renderer/layout/table_layout.rs
++++ b/src/renderer/layout/table_layout.rs
+@@ -20115,6 +20115,9 @@ content_cell_y + pad_top + match cell.vertical_align {
+                                     && row_cells.iter().any(|cell| {
+                                         cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+                                     }));
++                            if starts_span && !prior_span {
++                                eprintln!("NCD row {ri} edited {edited_line_cut} plainlines {row_has_plain_line_cuts} source {row_has_plain_source_boundary} keeps {parent_keeps_child_source_frame} restart {plain_restart_cut:?} inpara {row_has_stored_in_paragraph_cut} objframe {stored_object_frame_row:?} driver {driver:?} session {} reflow {reflow_child_frames}", self.profile.get().session_edited());
++                            }
+                             let span_allows_cut = if starts_span {
+                                 !prior_span
+                                     // 개체의 첫 조각이 직전 행에서 닫히면 행 전체를 이월한다.
+diff --git a/src/renderer/layout/table_partial/nested_row_trims.rs b/src/renderer/layout/table_partial/nested_row_trims.rs
+index 4524d43c2..e86ca17fd 100644
+--- a/src/renderer/layout/table_partial/nested_row_trims.rs
++++ b/src/renderer/layout/table_partial/nested_row_trims.rs
+@@ -294,6 +294,7 @@ impl LayoutEngine {
+             let page_bottom =
+                 single_cell_page_fragment_bottom(child, window.frame_bottom, self.dpi)
+                     - self.resolved_nested_header_height(child, row_lo, styles);
++            eprintln!("NCD child rows {row_lo}..{row_hi} units {:?} frame_bottom {:.2} page_bottom {page_bottom:.2} header {:.2} spans {:?} cuts {start_cut:?} {end_cut:?}", window.units, window.frame_bottom, self.resolved_nested_header_height(child, row_lo, styles), spans.iter().map(|s| (s.cell_index, s.fragment_cut)).collect::<Vec<_>>());
+             for span in &mut spans {
+                 // 중첩 표의 행 높이는 이 원장을 쓰지 않는다. 유닛 창만 넘긴다.
+                 span.accepted_physical_height = None;
+@@ -308,6 +309,7 @@ impl LayoutEngine {
+                     .iter()
+                     .map(|height| height + spacing)
+                     .sum();
++                eprintln!("NCD   cell {} top {top:.2} room {:.2} units {:?}", span.cell_index, page_bottom - top, self.cell_units(cell, child, styles).iter().map(|u| u.height).collect::<Vec<_>>());
+                 if let Some(origin) = self
+                     .page_origin_within(cell, child, styles, page_bottom - top)
+                     .filter(|origin| end < *origin)
+diff --git a/src/renderer/typeset/table/continuation/fragment/emit.rs b/src/renderer/typeset/table/continuation/fragment/emit.rs
+index f8aa29dcf..5fb03201f 100644
+--- a/src/renderer/typeset/table/continuation/fragment/emit.rs
++++ b/src/renderer/typeset/table/continuation/fragment/emit.rs
+@@ -2911,6 +2911,7 @@ impl TypesetEngine {
+                 Some(height) => cell_box(first, end - 1) + page_end_room(height),
+                 None => cell_box(first, end) + page_end_room(partial_height),
+             };
++            eprintln!("NCD emit rows {cursor_row}..{end_row} partial {partial_height:.2} limit {split_end_limit:.2} reserved {split_end_reserved:.2} before {height_before_cut_row:?} avail {avail_for_rows:.2} header {header_overhead:.2} room {:.2} blank {blank_frame_for_rows:?} drawn {drawn_end_row:?} block {split_block_start:?} body {:.2}", page_end_room(partial_height), st.base_available_height());
+             let cut = crate::renderer::layout::FragmentCut {
+                 start_row: cursor_row,
+                 end_row,
