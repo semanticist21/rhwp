@@ -125,6 +125,14 @@ impl SharedRows {
             )
     }
 
+    pub(in crate::renderer::typeset) fn first_line_height(
+        &self,
+        para: &Paragraph,
+        dpi: f64,
+    ) -> f64 {
+        self.line_height(para, self.0[0].1, dpi)
+    }
+
     /// 표 하나의 자리. `top`은 줄의 위 끝이고 `origin`은 이 단에서 문단이 시작한 흐름 위치다.
     pub(in crate::renderer::typeset) fn placement(
         &self,

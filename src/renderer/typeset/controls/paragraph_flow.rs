@@ -499,18 +499,24 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
     // 텍스트를 한 번 발행하도록 문단 단위로 추적한다.
     let mut decoration_host_text_pending = false;
     let mut flow_table_owns_host_text = false;
-    // 표마다 다시 정하면 한 문단에 두 방식이 섞이므로 첫 표 앞에서 한 번 정한다.
-    let shared_rows =
-        (tac_count > 1 && st.side_wrap_exclusions.is_empty() && st.next_page_side_wraps.is_empty())
-            .then(|| {
-                controls::stored_tac::shared_row::SharedRows::of(
-                    para,
-                    para_idx,
-                    measured_tables,
-                    engine.dpi,
-                )
-            })
-            .flatten();
+    // 표마다 다시 정하면 한 문단에 두 방식이 섞이므로 첫 표 앞에서 한 번 정한다. 이 쪽에 어울림 개체가
+    // 있어도 첫 줄부터 다음 쪽으로 넘어갈 문단은 그 개체를 비키지 않는다.
+    let shared_rows = (tac_count > 1 && st.next_page_side_wraps.is_empty())
+        .then(|| {
+            controls::stored_tac::shared_row::SharedRows::of(
+                para,
+                para_idx,
+                measured_tables,
+                engine.dpi,
+            )
+        })
+        .flatten()
+        .filter(|rows| {
+            st.side_wrap_exclusions.is_empty()
+                || (!st.current_items.is_empty()
+                    && st.current_height + rows.first_line_height(para, engine.dpi)
+                        > st.available_height())
+        });
     if shared_rows.is_some() {
         // 그리는 쪽은 표 문단도 저장 줄 위치에서 시작한다. 개체만 든 빈 줄처럼 쪽 나누기가 높이를 세지
         // 않는 줄이 앞에 있어도 같은 자리에서 쪽을 정한다.
