@@ -543,7 +543,7 @@ impl LayoutEngine {
     }
 
     /// 칸 중간에서 저장 줄이 쪽 맨 위로 되감기는 첫 유닛.
-    pub(crate) fn stored_page_origin(units: &[CellUnit]) -> Option<usize> {
+    pub(in crate::renderer::layout) fn stored_page_origin(units: &[CellUnit]) -> Option<usize> {
         (1..units.len()).find(|&index| units[index].page_frame_reset_before)
     }
 
