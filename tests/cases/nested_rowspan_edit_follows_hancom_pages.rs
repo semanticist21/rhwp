@@ -451,6 +451,35 @@ fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[test]
+fn every_child_row_is_drawn_once_after_typing_and_reopening() {
+    // 조각마다 병합 칸의 몫을 따로 어림해 다시 연 문서가 하위 표를 두 쪽에 그리거나 빠뜨렸다.
+    for (cell, repeat) in [(36, 12), (37, 1), (41, 1), (41, 4)] {
+        let mut doc = open("cell-spacing-0");
+        doc.insert_text_in_cell_by_path(
+            0,
+            1,
+            &[(0, 2, 0), (1, cell, 0)],
+            0,
+            &SENTENCE.repeat(repeat),
+        )
+        .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            for text in ["A0", "A1", "B0", "B1"] {
+                let pages = pages_drawing(doc, text);
+                assert_eq!(
+                    pages.len(),
+                    1,
+                    "칸 {cell} ×{repeat} {case} {text}: {pages:?}"
+                );
+            }
+        }
+    }
+}
+
 /// 칸 하나의 첫 문단 앞에 문장을 `repeat`번 넣은 칸 간격 150HU 문서.
 fn wide_spacing_typed(cell: usize, repeat: usize) -> HwpDocument {
     // 편집하지 않아도 글자가 겹쳐 그려지는 문서라 `samples`의 글자 겹침 검사에서 뺀다.
