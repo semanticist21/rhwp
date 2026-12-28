@@ -162,11 +162,12 @@ fn assert_saves(core: &DocumentCore, label: &str) {
         ("HWPX→HWP", DocumentCore::from_bytes(&hwp_of_hwpx).unwrap()),
     ] {
         assert_eq!(shape(&saved), before, "{label}: {name}");
-        assert_eq!(
-            saved.render_page_svg_native(0).unwrap(),
-            page,
-            "{label}: {name} 쪽 그림"
-        );
+        let drawn = saved.render_page_svg_native(0).unwrap();
+        let changed: Vec<_> = (page.lines().zip(drawn.lines()))
+            .filter(|(before, after)| before != after)
+            .take(3)
+            .collect();
+        assert!(drawn == page, "{label}: {name} 쪽 그림 {changed:#?}");
     }
 }
 
@@ -469,7 +470,10 @@ fn documents_that_already_have_empty_rows_are_saved_without_them() {
         assert_eq!(zones, [(1, 0, 1, 0), (0, 0, 1, 0), (1, 0, 2, 2)]);
         let mut found = Vec::new();
         tables(&saved.document().sections[0].paragraphs, &mut found);
-        assert_eq!(found[0].cells[3].paragraphs[0].text, "합친 칸");
+        let text: String = (found[0].cells[3].paragraphs.iter())
+            .map(|p| p.text.as_str())
+            .collect();
+        assert_eq!(text, "합친 칸");
         assert_saves(&saved, "정리한 문서");
     }
     assert_eq!(shape(&core), live, "저장은 문서를 바꾸지 않는다");

@@ -1665,9 +1665,10 @@ fn assert_native_merged_paragraphs(c: &DocumentCore, row: u16, col: u16, want: [
 fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_saves() {
     // The independent Hancom Print has two successive paragraphs, not two runs
     // at the same source-cell origin. No absolute glyph coordinate is pinned.
-    for (name, row, col, er, ec, want) in [
-        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"]),
-        ("rowspan", 0, 1, 1, 1, ["UPPER RIGHT", "LOWER RIGHT"]),
+    // 오른쪽 두 줄을 합치면 둘째 줄에서 시작하는 셀이 없어 그 줄은 사라진다.
+    for (name, row, col, er, ec, want, rows) in [
+        ("colspan", 1, 0, 1, 1, ["LOWER LEFT", "LOWER RIGHT"], 2),
+        ("rowspan", 0, 1, 1, 1, ["UPPER RIGHT", "LOWER RIGHT"], 1),
     ] {
         let mut c = load_native_topology(name);
         let ci = root(&c).0;
@@ -1684,7 +1685,7 @@ fn native_merges_rebase_separate_cell_line_origins_and_keep_text_after_both_save
             assert_eq!(text(&reopened.document().sections[0].paragraphs), all_text);
             assert_eq!(
                 (root(&reopened).1.row_count, root(&reopened).1.col_count),
-                (2, 2)
+                (rows, 2)
             );
             assert_native_merged_paragraphs(&reopened, row, col, want);
         }
@@ -2248,7 +2249,7 @@ fn merged_retained_unproven_grid_and_varying_side_reject_before_document_changes
 }
 
 /// 세로 병합 셀 옆 칸을 지우면 한컴처럼 줄 격자선은 남고(2×1) 병합 셀 하나만 남는다. 그 셀은 네
-/// 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다.
+/// 변의 원본 그림을 그대로 소유하고, 지운 칸의 글만 빠진다. 되돌리기와 HWP·HWPX 다시 열기도 같다(저장본은 1×1).
 #[test]
 fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
     let mut c = load_merged_retained("rowspan-retained");
@@ -2282,8 +2283,9 @@ fn rowspan_retained_column_delete_keeps_the_merged_cell_owned() {
     assert_merged_text_in_cells(&c);
     for n in reopened(&c) {
         let t = root(&n).1;
-        assert_eq!((t.row_count, t.col_count), (2, 1), "reopened");
-        assert_eq!(spans(t), vec![(0, 0, 2, 1)], "reopened");
+        // 한글 2024는 셀이 없는 줄이 든 HWP를 열 때마다 다르게 읽으므로 저장본에는 그 줄이 없다.
+        assert_eq!((t.row_count, t.col_count), (1, 1), "reopened");
+        assert_eq!(spans(t), vec![(0, 0, 1, 1)], "reopened");
         assert_eq!(text(&n.document().sections[0].paragraphs), want_text);
         assert_eq!(tagged(&n), tagged(&c), "reopened");
         assert_merged_owned_sides(&n);
