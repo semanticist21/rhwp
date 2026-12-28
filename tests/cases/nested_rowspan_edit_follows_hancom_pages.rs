@@ -579,16 +579,25 @@ fn the_last_line_of_a_split_row_span_cell_stays_visible() {
 #[test]
 fn a_row_taller_than_the_page_is_split_after_typing_and_after_reopening() {
     // 병합 칸이 시작하는 행이 쪽보다 길게 자라면 종전에는 2588px 상자 하나로 그려 넘친 글이 종이
-    // 밖으로 나갔다. 편집 중에는 글줄에서 나누고, 저장본은 적어 둔 쪽 시작마다 나눈다.
-    let bytes = std::fs::read("samples/issue9040/1371000-policy-research-application.hwp");
-    let mut doc = HwpDocument::new(&bytes.expect("표본")).expect("열기");
-    doc.insert_text_in_cell_by_path(0, 107, &[(0, 11, 42), (0, 61, 0)], 0, &SENTENCE.repeat(9))
-        .expect("입력");
-    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
-    let hwpx = HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
-    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
-        let hidden = hidden_text(doc);
-        assert!(hidden.is_empty(), "{case}: {hidden:?}");
+    // 밖으로 나갔다. 편집 중에는 글줄에서 나누고, 저장본은 적어 둔 쪽 시작마다 나눈다. 다시 연 행이
+    // 한 쪽에 들어가면(×2) 되감긴 줄까지 센 높이로 가운데 정렬해 끝 줄이 칸 밖으로 밀리지 않는다.
+    let policy = "samples/issue9040/1371000-policy-research-application.hwp";
+    let review = "samples/task2097/21217935_simsa_jipyo.hwp";
+    for (file, para, path, repeat) in [
+        (policy, 107, [(0, 11, 42), (0, 61, 0)], 9),
+        (review, 3, [(0, 24, 4), (0, 2, 0)], 2),
+        (review, 3, [(0, 24, 4), (0, 2, 0)], 9),
+    ] {
+        let mut doc = HwpDocument::new(&std::fs::read(file).expect("표본")).expect("열기");
+        doc.insert_text_in_cell_by_path(0, para, &path, 0, &SENTENCE.repeat(repeat))
+            .expect("입력");
+        let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+        let hwpx =
+            HwpDocument::new(&doc.export_hwpx_native().expect("HWPX 저장")).expect("다시 열기");
+        for (case, doc) in [("편집 중", &doc), ("hwp", &hwp), ("hwpx", &hwpx)] {
+            let hidden = hidden_text(doc);
+            assert!(hidden.is_empty(), "{file} ×{repeat} {case}: {hidden:?}");
+        }
     }
 }
 

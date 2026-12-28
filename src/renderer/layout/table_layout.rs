@@ -2571,6 +2571,8 @@ struct SequentialNestedCellLayout {
 #[derive(Clone, Copy)]
 struct HorizontalCellVars {
     cell_idx: usize,
+    /// 칸 조각이 담은 첫 문단의 원본 번호. 글과 개체의 문서 주소는 원본 번호로 적는다.
+    first_para: usize,
     r: usize,
     cell_y: f64,
     cell_h: f64,
@@ -8611,6 +8613,7 @@ impl LayoutEngine {
         let parent_border_override = self.border_box_override.replace(None);
         let HorizontalCellVars {
             cell_idx,
+            first_para,
             r,
             cell_y,
             cell_h,
@@ -8806,7 +8809,7 @@ impl LayoutEngine {
                 let mut new_ctx = ctx.clone();
                 if let Some(last) = new_ctx.path.last_mut() {
                     last.cell_index = cell_idx;
-                    last.cell_para_index = cp_idx;
+                    last.cell_para_index = first_para + cp_idx;
                     last.text_direction = cell.text_direction;
                 }
                 Some(new_ctx)
@@ -8817,7 +8820,7 @@ impl LayoutEngine {
                     path: vec![CellPathEntry {
                         control_index: ci,
                         cell_index: cell_idx,
-                        cell_para_index: cp_idx,
+                        cell_para_index: first_para + cp_idx,
                         text_direction: cell.text_direction,
                     }],
                 })
@@ -11123,7 +11126,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 content_cell_ctx,
                                 cell_context.as_ref(),
                                 table_meta,
-                                (section_index, cell_idx, cp_idx, ctrl_idx),
+                                (section_index, cell_idx, first_para + cp_idx, ctrl_idx),
                             );
                             self.layout_cell_shape_with_parent_path(
                                 tree,
@@ -11162,7 +11165,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 content_cell_ctx,
                                 cell_context.as_ref(),
                                 table_meta,
-                                (section_index, cell_idx, cp_idx, ctrl_idx),
+                                (section_index, cell_idx, first_para + cp_idx, ctrl_idx),
                             );
                             // HWP5가 셀 안의 번호 주석 앞에 남긴 음수 y offset은
                             // 다음 inline TopAndBottom 그림의 저장 줄을 거슬러 올라가는
@@ -11256,7 +11259,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                         if let Some(node) = cell_node.children.last_mut() {
                             if let RenderNodeType::Equation(eq_node) = &mut node.node_type {
                                 eq_node.cell_index = Some(cell_idx);
-                                eq_node.cell_para_index = Some(cp_idx);
+                                eq_node.cell_para_index = Some(first_para + cp_idx);
                             }
                             node.equation_owner = cell_context
                                 .as_ref()
@@ -11321,7 +11324,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     para_index: table_meta.map(|(pi, _)| pi),
                                     control_index: Some(ctrl_idx),
                                     cell_index: Some(cell_idx),
-                                    cell_para_index: Some(cp_idx),
+                                    cell_para_index: Some(first_para + cp_idx),
                                     note_ref: None,
                                 }),
                                 BoundingBox::new(
@@ -12766,6 +12769,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                 fragment
             });
             let cell = fragment_cell.as_ref().unwrap_or(cell);
+            let first_para = fragment_para_range.map_or(0, |(start, _)| start);
 
             let closed_reflow_frame = row_filter.is_none()
                 && !single_row_fragment
@@ -13352,6 +13356,13 @@ content_cell_y + pad_top + match cell.vertical_align {
             // 같은 규약을 측정에도 적용한다.
             let stored_flow_has_para_anchors = single_column_flow.is_some()
                 || crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs);
+            // 문단 안에서 다음 쪽으로 되감긴 줄까지 한 상자에 그리면 저장 끝은 앞 쪽 몫의
+            // 높이다. 그것으로 가운데 정렬하면 뒤 줄이 칸 아래로 밀려 잘린다.
+            let stored_flow_rewinds = cell.paragraphs.iter().any(|para| {
+                para.line_segs
+                    .windows(2)
+                    .any(|lines| lines[0].vertical_pos > 0 && lines[1].vertical_pos == 0)
+            });
             // 재정렬 요청의 저장 줄은 재구성한 셀 높이를 다시 축소할 근거가 아니다.
             // 같은 인증된 그림 프레임을 높이뿐 아니라 온전한 셀의 정렬도 소비한다.
             // 본문 직속 비-TAC라는 이유로 이 원본 점유를 재조판 스택으로 덮지 않는다.
@@ -13365,7 +13376,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                 && self.calc_non_inline_controls_flow_height(&cell.paragraphs)
                     <= stored_flow_extent + 0.5
                 && stored_flow_extent + 0.5 >= 0.5 * stored_flow_line_sum
-                && stored_flow_has_para_anchors;
+                && stored_flow_has_para_anchors
+                && !stored_flow_rewinds;
             // 일반 셀은 저장 extent가 자체 측정값보다 실제로 압축된 경우에만
             // anchor를 신뢰한다. 다만 위의 좁은 HWPX block-TAC nested-table 형상은
             // extent와 자체 측정값이 같아도 문단별 vpos가 하위 표의 실제 위치를
@@ -13690,6 +13702,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     section_index,
                     table_meta,
                     cell_idx,
+                    first_para,
                     table.cells.len(),
                     content_cell_ctx.clone(),
                     bin_data_content,
@@ -13705,6 +13718,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     section_index,
                     table_meta,
                     cell_idx,
+                    first_para,
                     content_cell_ctx.as_ref(),
                     styles,
                     bin_data_content,
@@ -13729,6 +13743,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                     effective_valign,
                     HorizontalCellVars {
                         cell_idx,
+                        first_para,
                         r,
                         cell_y,
                         cell_h,
@@ -20085,25 +20100,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                                 );
                             let row_has_plain_source_boundary =
                                 parent_keeps_child_source_frame && row_has_plain_restart_cut;
-                            // 편집이 지은 줄의 되감김은 저장할 때 화면의 쪽 나눔을 적은 것이다
-                            // (`nested_row_page_starts`). 다시 열어도 몇 쪽이든 그 줄에서 나눈다.
-                            let row_keeps_written_page_starts = driver.is_some_and(|index| {
-                                let mut starts = row_units[index]
-                                    .iter()
-                                    .skip(1)
-                                    .filter(|unit| unit.page_frame_reset_before)
-                                    .peekable();
-                                starts.peek().is_some()
-                                    && starts.all(|unit| {
-                                        row_cells[index]
-                                            .paragraphs
-                                            .get(unit.para_idx)
-                                            .and_then(|p| p.line_segs.get(unit.vis_start))
-                                            .is_some_and(|line| {
-                                                line.tag & crate::model::paragraph::LineSeg::TAG_IMPLEMENTATION_PROPERTY != 0
-                                            })
-                                    })
-                            });
                             let row_has_plain_line_cuts = driver.is_some_and(|index| {
                                 self.nested_plain_text_row_has_line_cuts(
                                     &row_cells,
@@ -20111,7 +20107,6 @@ content_cell_y + pad_top + match cell.vertical_align {
                                     // 저장 개체가 행 경계에서 닫히면 그 행의 소유권은
                                     // 원본 조각에 있다. 측정 높이 차이만으로 이를 다시 자르지 않는다.
                                     reflow_child_frames
-                                        || row_keeps_written_page_starts
                                         || (!row_has_plain_source_boundary
                                             && stored_object_frame_row.is_none()
                                             && rh > row_declared_px + 0.5),
@@ -20127,25 +20122,22 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // 그 컷을 전달하고 걸침 칸은 기존 부분 표 배치가 소유한다.
                             // #10379: 이 행에서 시작한 병합도 옆 일반 칸의 문단 간
                             // 저장 경계를 지우지 않는다. 이전 병합과 겹치면 분할하지 않는다.
-                            // 편집으로 자란 행은 병합 칸이 시작해도 글줄에서 나누고, 다시 연
-                            // 저장본은 그 자리의 되감김에서 나눈다. 되감김이 더 있으면 어느 줄이
-                            // 이 쪽의 경계인지 알 수 없어 나누지 않는다.
-                            let restarts = |units: &[CellUnit]| {
-                                units
-                                    .iter()
-                                    .skip(1)
-                                    .filter(|unit| unit.page_frame_reset_before)
-                                    .count()
-                            };
+                            // 편집으로 자란 행은 병합 칸이 시작해도 글줄에서 나눈다. 저장할 때 그 쪽
+                            // 시작마다 줄을 되감아 적으므로(`nested_row_page_starts`), 선언 높이보다
+                            // 자란 채 다시 연 행도 몇 쪽이든 나눈다. 선언 높이에 맞는 행의 되감김은
+                            // 그 자리에서만 나눈다.
                             let edited_line_cut = (row_has_plain_line_cuts
-                                && (row_keeps_written_page_starts
-                                    || row_cells.iter().any(|cell| {
-                                        cell.paragraphs.iter().any(|p| p.cell_lines_edited)
-                                    })))
+                                && row_cells.iter().any(|cell| {
+                                    cell.paragraphs.iter().any(|p| p.cell_lines_edited)
+                                }))
                                 || ((row_has_stored_in_paragraph_cut || row_has_plain_line_cuts)
-                                    && driver
-                                        .is_some_and(|index| restarts(&row_units[index]) == 1)
-                                    && row_units.iter().all(|units| restarts(units) <= 1));
+                                    && rh > row_declared_px + 0.5
+                                    && driver.is_some_and(|index| {
+                                        row_units[index]
+                                            .iter()
+                                            .skip(1)
+                                            .any(|unit| unit.page_frame_reset_before)
+                                    }));
                             let span_allows_cut = if starts_span {
                                 !prior_span
                                     // 개체의 첫 조각이 직전 행에서 닫히면 행 전체를 이월한다.
