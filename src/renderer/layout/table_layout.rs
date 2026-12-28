@@ -13030,9 +13030,13 @@ content_cell_y + pad_top + match cell.vertical_align {
 
             // 수직 정렬용 콘텐츠 높이
             // (A) composed 기반: LINE_SEG line_height 합산 + 비인라인 도형/그림
-            let fragment_flow = decided_paragraphs.and_then(|_| {
-                self.fragment_block_flow(&cell.paragraphs, &composed_paras, 0, styles)
-            });
+            let restacked = decided_paragraphs.is_some()
+                || (cell.row_span > 1
+                    && depth > 0
+                    && !crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs));
+            let fragment_flow = restacked
+                .then(|| self.fragment_block_flow(&cell.paragraphs, &composed_paras, 0, styles))
+                .flatten();
             let total_content_height: f64 = if let Some(flow) = &fragment_flow {
                 flow.height()
             } else {

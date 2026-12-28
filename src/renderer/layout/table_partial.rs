@@ -2831,25 +2831,25 @@ impl LayoutEngine {
             } else {
                 centered_content_height
             };
-            // 쪽 경계가 병합 칸의 문단 사이를 지나면 이 조각의 표와 글줄을 다시 쌓는다.
-            let mut fragment_flow = cut_units
-                .filter(|_| {
-                    cell.row_span > 1 && enclosing_cell_ctx.is_some() && !windowed_composition
-                })
-                .and_then(|(start, end)| {
-                    let units = self.cell_units(cell, table, styles);
-                    let (start, end) =
-                        Self::paragraphs_between(&units, cell.paragraphs.len(), start, end)?;
-                    if (start, end) == (0, cell.paragraphs.len()) {
-                        return None;
-                    }
-                    self.fragment_block_flow(
-                        &cell.paragraphs[start..end],
-                        composed_store.eager_slice().get(start..end)?,
-                        start,
-                        styles,
-                    )
-                });
+            let mut fragment_flow =
+                (cell.row_span > 1 && enclosing_cell_ctx.is_some() && !windowed_composition)
+                    .then(|| cut_units.unwrap_or((0, usize::MAX)))
+                    .and_then(|(start, end)| {
+                        let units = self.cell_units(cell, table, styles);
+                        let (start, end) =
+                            Self::paragraphs_between(&units, cell.paragraphs.len(), start, end)?;
+                        if (start, end) == (0, cell.paragraphs.len())
+                            && crate::renderer::cell_vpos_ladder_is_intact(&cell.paragraphs)
+                        {
+                            return None;
+                        }
+                        self.fragment_block_flow(
+                            cell.paragraphs.get(start..end)?,
+                            composed_store.eager_slice().get(start..end)?,
+                            start,
+                            styles,
+                        )
+                    });
             let (total_content_height, centered_content_height) = fragment_flow
                 .as_ref()
                 .map_or((total_content_height, centered_content_height), |flow| {
