@@ -513,6 +513,18 @@ impl LayoutEngine {
                         advance = next;
                         fit += 1;
                     }
+                    // 쪽을 가득 채운 상자에도 들지 않는 유닛(쪽보다 큰 그림)은 다음 쪽에도 들지 않는다.
+                    // 이 칸이 끝나는 행의 남은 띠가 상자보다 크면 상자는 쪽이 정한 것이므로, 일반 칸의
+                    // 행 컷처럼 한 유닛을 놓고 나아간다. 놓지 않으면 같은 행을 끝없이 다시 연다.
+                    if fit == su
+                        && fit < units.len()
+                        && straddles_start
+                        && cell_end == end_row
+                        && start_row_height_override
+                            .is_some_and(|band| band > accepted_height + 0.5)
+                    {
+                        fit += 1;
+                    }
                     // 저장 쪽 되감김 앞에서 한 유닛 모자라게 멈추면 다음 조각의 시작과 맞춘다.
                     // 다음 조각은 이 상자 높이에서 위 안여백만 빼고 채워 되감김에서 시작한다
                     // (`cell_units_fitting_height`). 여기서 아래 안여백까지 세어 한 유닛 앞에서
