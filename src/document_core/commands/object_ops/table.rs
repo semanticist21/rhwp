@@ -702,39 +702,24 @@ impl DocumentCore {
         )
     }
 
-    /// 새 표의 표 단위 테두리/배경 id(1부터). 네 변이 실선이고 바탕을 칠하지 않는 정의를 찾아 쓰고
-    /// 없으면 한컴 기본 실선을 덧붙인다. 바탕이 있는 정의를 쓰면 배경 없는 칸까지 그 색으로 칠해진다.
-    pub(crate) fn default_table_border_fill_id(&mut self) -> u16 {
-        use crate::model::color::opaque_rgb;
-        use crate::model::style::{BorderFill, BorderLine, BorderLineType, DiagonalLine, FillType};
+    /// 표에 쓸 민무늬 테두리/배경 id(1부터). `lined` 면 한컴 새 표의 검정 0.12mm 실선이고 아니면 선이 없다.
+    /// 문서에 있는 다른 정의를 빌리면 그 바탕·선 색·대각선까지 표가 물려받으므로 꼭 같은 정의만 다시 쓴다.
+    pub(crate) fn plain_table_border_fill_id(&mut self, lined: bool) -> u16 {
+        use crate::model::style::{BorderFill, BorderLine, BorderLineType, DiagonalLine};
 
-        let existing = self.document.doc_info.border_fills.iter().position(|bf| {
-            let unpainted = match bf.fill.fill_type {
-                FillType::None => true,
-                // 한컴은 채우기 없음을 면 색 없는 단색으로도 적는다.
-                FillType::Solid => bf.fill.solid.is_none_or(|solid| {
-                    solid.hatch().is_none() && opaque_rgb(solid.background_color).is_none()
-                }),
-                FillType::Image | FillType::Gradient => false,
-            };
-            unpainted
-                && bf
-                    .borders
-                    .iter()
-                    .all(|b| b.line_type == BorderLineType::Solid && b.width >= 1)
-        });
-        if let Some(index) = existing {
-            return (index + 1) as u16;
-        }
-        let solid = BorderLine {
-            line_type: BorderLineType::Solid,
-            width: 1,
+        let line = BorderLine {
+            line_type: if lined {
+                BorderLineType::Solid
+            } else {
+                BorderLineType::None
+            },
+            width: u8::from(lined),
             color: 0,
         };
         self.find_or_push_border_fill(BorderFill {
             raw_data: None,
             attr: 0,
-            borders: [solid; 4],
+            borders: [line; 4],
             diagonal: DiagonalLine {
                 diagonal_type: 1,
                 width: 0,
@@ -830,7 +815,7 @@ impl DocumentCore {
             None => rendered_row_height * row_count as u32,
         };
 
-        let cell_border_fill_id = self.default_table_border_fill_id();
+        let cell_border_fill_id = self.plain_table_border_fill_id(true);
 
         // 커서 위치 문단의 속성을 기본값으로 상속 (한컴 동작 일치).
         // 혼합 글자모양 문단에서는 첫 엔트리가 아니라 커서 offset 의 글자모양이 기준이다.
@@ -1239,7 +1224,7 @@ impl DocumentCore {
         let row_heights = requested
             .unwrap_or_else(|| vec![(cell_pad.top + cell_pad.bottom) as u32; row_count as usize]);
 
-        let cell_border_fill_id = self.default_table_border_fill_id();
+        let cell_border_fill_id = self.plain_table_border_fill_id(true);
 
         // 셀 생성
         let mut cells = Vec::with_capacity((row_count as usize) * (col_count as usize));

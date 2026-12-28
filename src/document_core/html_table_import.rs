@@ -988,7 +988,24 @@ impl DocumentCore {
             .map(|r| cells.iter().filter(|c| c.row == r).count() as i16)
             .collect();
 
-        let table_border_fill_id = self.default_table_border_fill_id();
+        // 표 자신의 선은 칸 간격이 있을 때 바깥 틀로, 쪽에서 잘린 변에, 감싼 표의 나눔 판정에 쓰인다.
+        // 선 없는 칸만 있으면 표도 선이 없어야 한다. 칸 간격이 있으면 틀이 늘 보이므로 모든 칸이 네 변을 다
+        // 그을 때만 선을 둔다.
+        let sides = |cell: &Cell| {
+            usize::from(cell.border_fill_id)
+                .checked_sub(1)
+                .and_then(|index| self.document.doc_info.border_fills.get(index))
+                .map_or([false; 4], |fill| {
+                    fill.borders
+                        .map(|line| line.line_type != crate::model::style::BorderLineType::None)
+                })
+        };
+        let lined = if cell_spacing > 0 {
+            cells.iter().all(|cell| sides(cell) == [true; 4])
+        } else {
+            cells.iter().any(|cell| sides(cell).contains(&true))
+        };
+        let table_border_fill_id = self.plain_table_border_fill_id(lined);
 
         // raw_table_record_attr: 정상 파일 패턴 기반 (DIFF-5 수정)
         // bit 1: 셀 분리 금지 (항상 설정), bit 2: repeat_header
