@@ -109,7 +109,9 @@ fn all_runs(d: &HwpDocument) -> Vec<Run> {
     let mut v = vec![];
     for p in 0..d.page_count() {
         let t = d.build_page_render_tree(p).unwrap();
-        runs(&t.root, p + 1, [-1e9, -1e9, 1e9, 1e9], &mut v);
+        // 종이 밖으로 나간 글자도 보이지 않는 글자다.
+        let q = &t.root.bbox;
+        runs(&t.root, p + 1, [q.x, q.y, q.x + q.width, q.y + q.height], &mut v);
     }
     v
 }

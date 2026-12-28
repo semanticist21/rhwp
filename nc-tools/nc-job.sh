@@ -29,7 +29,7 @@ for what in "$@"; do
   # 문서마다 결과 파일을 캐시에 남겨 끊겨도 이어 돈다.
   cat > nc-one.sh <<'EOS'
 o=$1/$(printf %s "$3" | md5sum | cut -c1-32); [ -e "$o" ] && exit 0
-timeout 900 "$2" sweep "$3" 2>/dev/null | grep '^@S' > "$o.t" || true
+timeout "${DOCT:-3600}" "$2" sweep "$3" 2>/dev/null > "$o.r"; [ $? = 124 ] && printf '@T\t%s\t시간 초과\n' "$3" >> "$o.r"; grep '^@[ST]' "$o.r" > "$o.t" || true
 mv "$o.t" "$o"
 EOS
   p=$(md5sum nc-probe.rs | cut -c1-8)
@@ -37,7 +37,7 @@ EOS
    echo "## [$k] sweep $sha $(ls "$d" | wc -l) $(nproc)코어 $(date +%T)"
    (while sleep 120; do echo "진행 $(ls "$d" | wc -l) $(date +%T)"; done) & w=$!
    (cd "nc-w$k" && git ls-files | grep -iE '\.hwpx?$' | grep -E "${ONLY:-^(samples|tests)/}" | tr '\n' '\0' | xargs -0 -P "${JOBS:-12}" -I{} bash "$top/nc-one.sh" "$d" "$top/nc-b$k" {})
-   kill $w; find "$d" -type f ! -name '*.t' -print0 | xargs -0 cat > "nc-s$k"; echo "=== B64 $sha"; gzip -9c "nc-s$k" | base64; echo "=== B64END"; done
+   kill $w; find "$d" -type f ! -name '*.[tr]' -print0 | xargs -0 cat > "nc-s$k"; echo "=== B64 $sha"; gzip -9c "nc-s$k" | base64; echo "=== B64END"; done
   continue
  fi
  for k in $(seq $i); do echo "## [$k] $what $(date +%T)"
