@@ -78,6 +78,10 @@ fn host_line_table_height(
     let content = content_rows_height(table, measurer, styles, dpi)?;
     // 측정은 px 로 이뤄지므로 1px 안의 차이는 같은 행 합이다.
     let tolerance = i64::from(px_to_hwpunit(1.0, dpi)).max(SAME_HEIGHT_HU);
+    // 선언도 그 행 합과 같으면 낡지 않았다. 고치면 칸을 편집했다 되돌린 표가 처음 높이로 못 돌아온다.
+    if (content - i64::from(table.common.height)).abs() <= tolerance {
+        return None;
+    }
     ((content - witnessed).abs() <= tolerance)
         .then(|| u32::try_from(witnessed).ok())
         .flatten()

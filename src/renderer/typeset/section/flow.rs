@@ -266,6 +266,22 @@ impl TypesetEngine {
                     )
                 })
                 .flatten()
+                // 구역 마지막 문단의 빈 줄은 뒤 문단을 밀지 않으므로 이 쪽에 담기지 않아 쪽을 넘길
+                // 때만 점유한다. 담기면 개체만 있는 문단의 기존 소유자(겹침 회피, 빈 줄 없는 그리기)에
+                // 둔다. 새 문서와 저장 후 다시 연 문서, HWP와 HWPX가 같은 결과를 낸다.
+                .filter(|plan| {
+                    para_idx + 1 < paragraphs.len()
+                        || plan
+                            .text_rows
+                            .as_ref()
+                            .and_then(|rows| rows.last())
+                            .is_some_and(|row| {
+                                st.current_height
+                                    + plan.text_spacing_before.unwrap_or(0.0)
+                                    + crate::renderer::hwpunit_to_px(row.line_height, self.dpi)
+                                    > st.available_height()
+                            })
+                })
             {
                 formatted.use_square_host_plan(plan, self.dpi);
             }

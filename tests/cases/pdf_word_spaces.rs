@@ -21,7 +21,16 @@ const SAMPLE: &str = "samples/issue9213/labor-survey-2022h1-caption-ladder.hwpx"
 #[test]
 fn pdf_text_layer_keeps_word_spaces_and_svg_does_not() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLE);
-    let core = DocumentCore::from_bytes(&std::fs::read(path).expect("시험 문서")).expect("열기");
+    let mut core =
+        DocumentCore::from_bytes(&std::fs::read(path).expect("시험 문서")).expect("열기");
+    // 문서 글꼴이 없는 Fedora 작업기는 가변 CFF2 `NotoSansCJK-VF.ttc`를 고르는데 subsetter 0.2.6이
+    // 이를 줄이지 못해 글자가 윤곽으로 바뀐다(병합 전 devel 459b81bd1도 같다). 어느 기계에서나 글자층을
+    // 검사하도록 저장소의 고정 글꼴(`ttfs/opensource`)을 문서 글꼴로 쓴다.
+    for font in core.document_mut().doc_info.font_faces.iter_mut().flatten() {
+        font.name = "Noto Sans KR".into();
+    }
+    let core =
+        DocumentCore::from_bytes(&core.export_hwpx_native().expect("저장")).expect("다시 열기");
     let pdf = core
         .render_pages_pdf_native_with_options(&[0], &Default::default())
         .expect("1쪽 PDF");
