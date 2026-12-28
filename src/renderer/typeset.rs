@@ -4967,7 +4967,6 @@ impl TypesetEngine {
             let area = st.inline_flow_column();
             let column = controls::stored_tac::shared_row::RowColumn {
                 width: area.width,
-                height: area.height,
                 spacing_after: fmt.spacing_after,
                 side_wraps: (st.side_wrap_exclusions.values())
                     .map(|wrap| {
