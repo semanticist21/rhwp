@@ -13809,6 +13809,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                 );
             }
 
+            // 쪽 나눔이 정한 문단만 담은 칸은 다음 쪽 내용을 드러내지 않는다. 글꼴 차이로 저장
+            // 줄보다 길어진 줄이 조각 끝에서 잘려 어느 쪽에도 보이지 않는 일을 막는다.
+            if decided_paragraphs.is_some() && cell_end_row > frame_end_row {
+                super::table_partial::expand_cell_clip_to_new_source_bounded_children(
+                    &mut cell_node,
+                    0,
+                );
+            }
             table_node.children.push(cell_node);
 
             // (c) 셀 대각선 렌더링 (셀 콘텐츠 위에 그림). 한컴 12.30처럼 범위 대각선이 시작하는 셀도

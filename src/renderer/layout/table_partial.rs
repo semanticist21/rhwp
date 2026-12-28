@@ -239,7 +239,7 @@ fn expand_terminal_cell_clip_to_nested_table_descendants(
 /// `recursive_cut` 경로는 현재 쪽의 source start/end를 이미 제한하므로, 해당 호출이
 /// 새로 추가한 table root bbox는 안전하게 현재 조각 소유로 볼 수 있다. child 내부를
 /// 다시 순회하지 않는 이유는 그 안의 별도 clipped scalar tail을 섞지 않기 위해서다.
-fn expand_cell_clip_to_new_source_bounded_children(
+pub(super) fn expand_cell_clip_to_new_source_bounded_children(
     cell_node: &mut RenderNode,
     first_new_child: usize,
 ) {
