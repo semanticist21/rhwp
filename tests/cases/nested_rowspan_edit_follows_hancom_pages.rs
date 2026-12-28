@@ -450,3 +450,63 @@ fn a_child_table_is_drawn_on_one_page_when_the_next_fragment_owns_it() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// 칸 하나의 첫 문단 앞에 문장을 `repeat`번 넣은 칸 간격 150HU 문서.
+fn wide_spacing_typed(cell: usize, repeat: usize) -> HwpDocument {
+    // 편집하지 않아도 글자가 겹쳐 그려지는 문서라 `samples`의 글자 겹침 검사에서 뺀다.
+    let bytes = std::fs::read("tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp");
+    let mut doc = HwpDocument::new(&bytes.expect("표본")).expect("열기");
+    if repeat > 0 {
+        doc.insert_text_in_cell_by_path(
+            0,
+            1,
+            &[(0, 2, 0), (1, cell, 0)],
+            0,
+            &SENTENCE.repeat(repeat),
+        )
+        .expect("입력");
+    }
+    doc
+}
+
+#[test]
+#[ignore = "병합 칸의 낡은 저장 쪽 원점을 가리지 못해 하위 표를 2쪽에 둔다"]
+fn child_table_moves_to_the_page_with_room_when_cell_spacing_grew() {
+    // 저장 뒤 칸 간격만 넓힌 문서라 병합 칸의 저장 쪽 원점이 낡았다. 한/글 12.30은 옆 칸에 글을
+    // 넣어도 하위 표 두 행(A0·A1)을 3쪽에 둔다. `kept_page_origin_beside_grown_cell`이 원점 앞의
+    // 내용을 2쪽에 남긴다. 칸 간격 0의 칸 40은 첫 조각 상자(68.3px)가 같은데도 2쪽이 맞아 상자
+    // 높이로는 가를 수 없다. 표 높이가 칸 간격을 담지 못한다는 저장 증거를 입력 뒤에 견주는 시도는
+    // 결과를 바꾸지 못했다. 그 쪽에 남은 높이를 조각 컷까지 넘겨야 한다.
+    for (cell, repeat) in [
+        (40, 1),
+        (40, 2),
+        (42, 1),
+        (42, 12),
+        (43, 4),
+        (44, 4),
+        (45, 12),
+    ] {
+        let doc = wide_spacing_typed(cell, repeat);
+        for text in ["A0", "A1", "B0", "B1"] {
+            assert_eq!(pages_drawing(&doc, text), [2], "칸 {cell} ×{repeat} {text}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "편집하지 않았거나 다시 연 문서는 다른 배치 경로가 하위 표를 2·3쪽에 겹쳐 그리거나 빠뜨린다"]
+fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
+    for (cell, repeat) in [(40, 0), (40, 1), (42, 1), (43, 4)] {
+        let doc = wide_spacing_typed(cell, repeat);
+        for saved in [doc.export_hwp_native(), doc.export_hwpx_native()] {
+            let reopened = HwpDocument::new(&saved.expect("저장")).expect("다시 열기");
+            for text in ["A0", "A1"] {
+                assert_eq!(
+                    pages_drawing(&reopened, text),
+                    [2],
+                    "칸 {cell} ×{repeat} {text}"
+                );
+            }
+        }
+    }
+}

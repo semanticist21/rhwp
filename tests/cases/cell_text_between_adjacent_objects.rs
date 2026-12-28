@@ -135,3 +135,99 @@ fn composing_between_rubies_keeps_the_following_ruby_after_each_edit() {
         }
     }
 }
+
+#[test]
+fn typing_beside_an_empty_click_here_keeps_every_object_when_undone() {
+    // 글자 없이 `수식(0) 수식(1) [누름틀](2)`만 든 문단. 종전에는 두 수식 사이에 친 글이 둘 뒤에 들어가,
+    // 앱이 캐럿 자리의 한 칸을 지워 되돌리면 둘째 수식이 사라졌다.
+    fn read(doc: &HwpDocument, (host, control): (usize, usize)) -> (String, Vec<String>) {
+        let para = match &doc.document().sections[0].paragraphs[host].controls[control] {
+            Control::Header(header) => &header.paragraphs[0],
+            Control::Table(table) => &table.cells[0].paragraphs[0],
+            _ => panic!("머리말·표가 아니다"),
+        };
+        let empty = para.text.is_empty();
+        let controls = (para.controls.iter().enumerate())
+            .zip(para.control_text_positions())
+            .filter_map(|((index, control), at)| match control {
+                Control::Equation(eq) => {
+                    Some(format!("{}@{}", eq.script, if empty { 0 } else { at }))
+                }
+                Control::Field(_) => {
+                    let range = para.field_ranges.iter().find(|r| r.control_idx == index)?;
+                    Some(format!(
+                        "[{}..{}]",
+                        range.start_char_idx, range.end_char_idx
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        (para.text.clone(), controls)
+    }
+    let number = |json: &str, key: &str| {
+        serde_json::from_str::<serde_json::Value>(json).unwrap()[key]
+            .as_u64()
+            .unwrap() as usize
+    };
+    let state =
+        |text: &str, controls: [&str; 3]| (text.to_string(), controls.map(String::from).to_vec());
+    for header in [true, false] {
+        let made = || {
+            let mut doc = HwpDocument::create_empty();
+            doc.create_blank_document_native().unwrap();
+            let at = if header {
+                let made = doc.create_header_footer_native(0, true, 0).unwrap();
+                (number(&made, "paraIndex"), number(&made, "controlIndex"))
+            } else {
+                let made = doc.create_table_native(0, 0, 0, 1, 1).unwrap();
+                (number(&made, "paraIdx"), number(&made, "controlIdx"))
+            };
+            let path = [(at.1, 0, 0)];
+            for script in ["a", "b"] {
+                doc.insert_equation_by_path_native(0, at.0, &path, 0, script, 1000, 0)
+                    .unwrap();
+            }
+            doc.insert_click_here_field_at_by_path(0, at.0, &path, 0, "안내", "", "", true)
+                .unwrap();
+            (doc, at)
+        };
+        let (doc, at) = made();
+        let before = read(&doc, at);
+        assert_eq!(before, state("", ["a@0", "b@0", "[0..0]"]));
+        for (caret, typed) in [
+            (1, state("Z", ["a@0", "b@1", "[1..1]"])),
+            (2, state("Z", ["a@0", "b@0", "[0..1]"])),
+        ] {
+            let (mut doc, at) = made();
+            let path = format!(
+                r#"[{{"controlIndex":{},"cellIndex":0,"cellParaIndex":0}}]"#,
+                at.1
+            );
+            doc.replace_text_at_cell_caret_by_path(0, at.0 as u32, &path, caret, 0, "Z")
+                .unwrap();
+            assert_eq!(read(&doc, at), typed, "머리말 {header} 캐럿 {caret}");
+            for bytes in [
+                doc.export_hwp_native().unwrap(),
+                doc.export_hwpx_native().unwrap(),
+            ] {
+                let reopened = HwpDocument::from_bytes(&bytes).unwrap();
+                assert_eq!(
+                    read(&reopened, at),
+                    typed,
+                    "머리말 {header} 캐럿 {caret} 저장본"
+                );
+            }
+            if caret == 1 {
+                if header {
+                    doc.replace_range_in_header_footer_native(0, true, 0, 0, 1, 0, 2, "")
+                        .unwrap();
+                } else {
+                    doc.delete_range_in_cell_logical_by_path(0, at.0, &[(at.1, 0, 0)], 0, 1, 0, 2)
+                        .unwrap();
+                }
+                assert_eq!(read(&doc, at), before, "머리말 {header} 되돌림");
+            }
+        }
+    }
+}

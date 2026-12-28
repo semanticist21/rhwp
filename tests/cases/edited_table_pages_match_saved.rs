@@ -475,3 +475,25 @@ fn a_cell_no_longer_split_over_pages_is_not_split_again_on_reopening() {
     }
     assert_eq!(everywhere(&core, |core| core.page_count()), [2; 3]);
 }
+
+#[test]
+fn a_text_box_pushed_to_the_next_page_leaves_no_page_without_text() {
+    // 줄을 넣어 표가 자라면 뒤따르는 글상자가 다음 쪽으로 간다. 앞쪽에서 잰 자리를 새 쪽에 쓰면 글 없는 쪽이 생겼다.
+    for rows in [2, 3] {
+        let mut core = open("samples/issue5756/156732409_superscript_advance.hwp");
+        for _ in 0..rows {
+            core.insert_table_row_native(0, 18, 0, 0, true).unwrap();
+        }
+        let letters = everywhere(&core, |core| {
+            (0..core.page_count())
+                .map(|page| {
+                    let layout = core.get_page_text_layout_native(page).unwrap();
+                    let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
+                    (layout["runs"].as_array().unwrap().iter())
+                        .any(|run| !run["text"].as_str().unwrap().trim().is_empty())
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(letters, [(); 3].map(|_| vec![true; 4]), "{rows}줄");
+    }
+}
