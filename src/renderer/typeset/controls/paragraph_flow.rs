@@ -511,6 +511,19 @@ pub(in crate::renderer::typeset) fn place_with_storage<S: crate::storage::Storag
                 )
             })
             .flatten();
+    if shared_rows.is_some() {
+        // 그리는 쪽은 표 문단도 저장 줄 위치에서 시작한다. 개체만 든 빈 줄처럼 쪽 나누기가 높이를 세지
+        // 않는 줄이 앞에 있어도 같은 자리에서 쪽을 정한다.
+        engine.vpos_snap_current_height_with_storage(
+            st,
+            para_idx,
+            paragraphs_all,
+            composed_all,
+            styles,
+            fmt.spacing_before,
+            storage,
+        )?;
+    }
     for (order_pos, ctrl_idx) in ctrl_order.iter().copied().enumerate() {
         let ctrl = &para.controls[ctrl_idx];
         match ctrl {
