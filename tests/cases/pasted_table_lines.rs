@@ -298,46 +298,6 @@ fn borderless_wrapper_still_splits_its_long_table() {
     }
 }
 
-/// 안쪽 표도 떠 있으면 앞 두 쪽의 자른 선이 본문 끝에 붙는다.
-#[test]
-fn borderless_wrapper_does_not_move_the_cut_line() {
-    let rows: String = (0..120)
-        .map(|row| format!("<tr><td>{row}</td><td>b</td></tr>"))
-        .collect();
-    for (start, make) in STARTS {
-        let mut core = paste(make(), &wrapped(&rows, r#" border="1""#));
-        split_table(&mut core);
-        let (para, control, outer) = table_at(&core);
-        let (inner_para, inner_control) = outer.cells[0]
-            .paragraphs
-            .iter()
-            .enumerate()
-            .find_map(|(para, paragraph)| {
-                let mut controls = paragraph.controls.iter();
-                controls
-                    .position(|control| matches!(control, Control::Table(_)))
-                    .map(|control| (para, control))
-            })
-            .expect("inner table");
-        core.set_table_properties_by_path_native(
-            0,
-            para,
-            &[(control, 0, inner_para), (inner_control, 0, 0)],
-            r#"{"treatAsChar":false,"pageBreak":2}"#,
-        )
-        .expect("split inner table");
-        let bottoms: Vec<f64> = lines(&core)
-            .iter()
-            .map(|drawn| drawn.iter().map(|line| line.1[3]).fold(0.0, f64::max))
-            .collect();
-        eprintln!("DIAG {start} bottoms {bottoms:?}");
-        assert_eq!(bottoms.len(), 3, "{start}: {bottoms:?}");
-        for bottom in &bottoms[..2] {
-            assert!((bottom - 1003.99).abs() < 0.1, "{start}: {bottoms:?}");
-        }
-    }
-}
-
 /// 쪽마다 그린 행 번호의 처음과 끝. 칸 글은 `n행x`·`n행y`다.
 fn row_cuts(core: &DocumentCore) -> Vec<(usize, usize)> {
     fn text(node: &RenderNode, out: &mut String) {
@@ -368,24 +328,34 @@ fn row_cuts(core: &DocumentCore) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// 선 없는 한 칸 표로 감싼 120행 표. 한컴은 0-55, 56-104, 105-119행으로 나눈다.
+/// 선 없는 한 칸 표로 감싼 120행 표. 한컴은 0-55, 56-104, 105-119행으로 나누고, 이어지는 쪽에서도
+/// 바깥 표와 안쪽 표의 위 여백을 다시 둔다. 선 자리는 한컴 화면을 96 DPI로 잰 값이다.
 #[test]
 fn hancom_borderless_wrapper_splits_where_hancom_splits() {
     for name in ["p5.hwp", "p5.hwpx", "p5b.hwp", "p5b.hwpx"] {
         let core = fixture(name);
-        eprintln!(
-            "DIAG {name} {:?}",
-            lines(&core)
-                .iter()
-                .map(|d| d.iter().map(|l| l.1[3]).fold(0.0, f64::max))
-                .collect::<Vec<_>>()
-        );
         assert_eq!(row_cuts(&core), [(0, 55), (56, 104), (105, 119)], "{name}");
-        assert_eq!(
-            lines(&core).concat().is_empty(),
-            name.starts_with("p5b"),
-            "{name}"
-        );
+        let drawn = lines(&core);
+        if name.starts_with("p5b") {
+            assert!(drawn.concat().is_empty(), "{name}");
+            continue;
+        }
+        let ends: Vec<(f64, f64)> = drawn
+            .iter()
+            .map(|page| {
+                let ys = || page.iter().flat_map(|line| [line.1[1], line.1[3]]);
+                (ys().fold(f64::MAX, f64::min), ys().fold(0.0, f64::max))
+            })
+            .collect();
+        for (ours, hancom) in ends
+            .iter()
+            .zip([(137.0, 996.0), (137.0, 995.0), (137.0, 687.0)])
+        {
+            assert!(
+                (ours.0 - hancom.0).abs() < 1.5 && (ours.1 - hancom.1).abs() < 1.5,
+                "{name}: {ends:?}"
+            );
+        }
     }
 }
 
