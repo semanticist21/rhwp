@@ -160,3 +160,73 @@ fn a_picture_above_the_tables_adds_no_page() {
     }
     assert_eq!(check(&core, "그림 아래 8행"), 1);
 }
+
+/// 표를 `rows`대로 나란히 넣은 문단이 `count`개 이어지고, `shape`면 그 위에 어울림 사각형을 붙인 빈
+/// 문단이 있는 문서.
+fn stacked(rows: &[u16], count: usize, shape: bool) -> DocumentCore {
+    let mut core = DocumentCore::new_empty();
+    core.create_blank_document_native().unwrap();
+    core.insert_text_native(0, 0, 0, "뒤 문단").unwrap();
+    for _ in 0..count {
+        core.split_paragraph_native(0, 0, 0, None).unwrap();
+        for &rows in rows {
+            core.create_table_ex_native(0, 0, 0, rows, 2, true, Some(&[8000, 8000]), None)
+                .unwrap();
+        }
+    }
+    core.split_paragraph_native(0, 0, 0, None).unwrap();
+    if shape {
+        core.create_shape_control_native(
+            0,
+            0,
+            0,
+            9000,
+            6000,
+            0,
+            0,
+            false,
+            "Square",
+            "rectangle",
+            false,
+            false,
+            &[],
+        )
+        .unwrap();
+    }
+    DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
+}
+
+#[test]
+fn a_grown_table_pushes_the_tables_of_the_next_paragraph() {
+    let text = "긴 글을 칸에 넣는다. ".repeat(12);
+    for rows in [&[4, 2, 1][..], &[1, 2, 4], &[2, 4]] {
+        for nth in 0..rows.len() * 2 {
+            let mut core = stacked(rows, 2, false);
+            let (para, control) = table_at(&core, nth);
+            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
+                .unwrap();
+            let case = format!("{rows:?} {nth}번째 표");
+            check(&core, &case);
+            // 뒤 문단의 표는 모두 앞 문단의 표 아래에서 시작한다.
+            let page = &boxes(&core)[0];
+            let (first, second) = page.split_at(rows.len());
+            let bottom = first.iter().map(|table| table[3]).fold(0.0, f64::max);
+            assert!(
+                second.iter().all(|table| table[1] > bottom),
+                "{case}: {page:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tables_below_an_empty_paragraph_with_a_shape_keep_their_place() {
+    // 어울림 개체만 든 빈 문단의 줄도 자리를 차지한다. 개체가 없는 빈 문단 아래와 같은 자리다.
+    let with_shape = stacked(&[4, 2, 1], 2, true);
+    check(&with_shape, "사각형 아래");
+    assert_eq!(
+        boxes(&with_shape),
+        boxes(&stacked(&[4, 2, 1], 2, false)),
+        "사각형을 붙이면 표가 옮겨 간다"
+    );
+}
