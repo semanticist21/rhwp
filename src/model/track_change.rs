@@ -787,7 +787,8 @@ pub fn section_has_history(section: &crate::model::document::Section) -> bool {
 }
 
 /// 문단의 변경 추적 영역 태그(HWP 0x10~0x13)를 이력 항목으로 옮긴다. 숨은 조각처럼 문단 전체가
-/// 저장 축 그대로인 경우에 쓴다. 같은 자리에서는 끝이 시작보다 앞선다.
+/// 저장 축 그대로인 경우에 쓴다. 같은 자리에서는 끝이 시작보다 앞선다. 문단 끝까지 덮은 영역은 글의 끝 자리로 당겨 적지만
+/// 그 자리에서 시작해 문단 끝만 덮은 영역보다 늦게 닫힌다.
 pub fn lift_tracking_tags(para: &mut Paragraph) {
     let text_end = para.char_count.saturating_sub(1);
     let mut events: Vec<(u32, u8, u64, TrackedItem)> = Vec::new();
@@ -809,7 +810,9 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
         ));
         events.push((
             tag.end.min(text_end),
-            if tag.start >= tag.end.min(text_end) {
+            if paraend {
+                3
+            } else if tag.start >= tag.end {
                 2
             } else {
                 0

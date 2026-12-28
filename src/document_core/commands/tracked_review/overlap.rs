@@ -372,8 +372,8 @@ struct OpenInsertion {
     mark: u32,
     /// 안쪽 삽입 앞에서 닫아 두었다.
     closed: bool,
-    /// 안쪽 삽입 뒤에서 다시 열었으면, 그 삽입이 문단 끝까지 덮었는가.
-    reopened: Option<bool>,
+    /// 안쪽 삽입 뒤에서 다시 열었다.
+    reopened: bool,
 }
 
 /// 결정한 삽입의 글과 그 안팎의 다른 삽입의 글을 한글처럼 겹치지 않는 조각으로 나눈다. 거절하면 그 삽입을 안쪽 삽입
@@ -399,6 +399,23 @@ fn separate_insertions(
             && matches!(entry.item, TrackedItem::Begin { kind: tc::INSERT, change, mark }
                 if (change, mark) == (own.change, own.mark))
     };
+    let resume = |open: &mut [OpenInsertion], pos: u32, out: &mut Vec<TrackedAt>| {
+        for at in 0..open.len() {
+            if !open[at].closed || yields(open, at) {
+                continue;
+            }
+            let outer = &mut open[at];
+            (outer.closed, outer.mark, outer.reopened) = (false, 0, true);
+            out.push(TrackedAt {
+                pos,
+                item: TrackedItem::Begin {
+                    kind: tc::INSERT,
+                    change: outer.change,
+                    mark: 0,
+                },
+            });
+        }
+    };
     let mut out: Vec<TrackedAt> = Vec::with_capacity(items.len());
     for mut entry in items.drain(..) {
         let pos = entry.pos;
@@ -418,7 +435,7 @@ fn separate_insertions(
                     stored: *mark,
                     mark: *mark,
                     closed: false,
-                    reopened: None,
+                    reopened: false,
                 });
                 for at in (0..open.len() - 1).rev() {
                     if open[at].closed || !yields(open, at) {
@@ -459,7 +476,8 @@ fn separate_insertions(
                 *mark = own.mark;
                 if !own.closed {
                     // 안쪽 삽입과 함께 끝나 글이 남지 않은 뒤쪽 조각은 두지 않는다. 문단 끝만 이 삽입의 것이면 남긴다.
-                    let empty = own.reopened.is_some_and(|ended| ended || !paraend)
+                    let empty = own.reopened
+                        && !paraend
                         && out.last().is_some_and(|last| begins(last, pos, &own));
                     if empty {
                         out.pop();
@@ -467,21 +485,15 @@ fn separate_insertions(
                         out.push(entry);
                     }
                 }
-                for at in 0..open.len() {
-                    if !open[at].closed || yields(open, at) {
-                        continue;
-                    }
-                    let outer = &mut open[at];
-                    (outer.closed, outer.mark, outer.reopened) = (false, 0, Some(paraend));
-                    out.push(TrackedAt {
-                        pos,
-                        item: TrackedItem::Begin {
-                            kind: tc::INSERT,
-                            change: outer.change,
-                            mark: 0,
-                        },
-                    });
+                // 안쪽 삽입이 문단 끝까지 덮었으면 바깥 삽입에 남은 것은 숨은 문단 경계 뒤의 글뿐이다.
+                if !paraend {
+                    resume(open, pos, &mut out);
                 }
+                continue;
+            }
+            TrackedItem::Break(_) => {
+                out.push(entry);
+                resume(open, pos, &mut out);
                 continue;
             }
             _ => {}
