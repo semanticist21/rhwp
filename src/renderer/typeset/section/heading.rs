@@ -112,7 +112,6 @@ impl TypesetEngine {
         styles: &ResolvedStyleSet,
         storage: &S,
     ) -> Result<(), S::Error> {
-        use crate::model::control::Control;
         if st.current_items.is_empty() || st.current_height <= 0.5 {
             return Ok(());
         }
