@@ -342,8 +342,11 @@ fn break_before_text_token(
     // 개체 뒤도 같은 LB20의 줄바꿈 기회다. 영문·숫자 낱말은 개체 옆에 다 들지 않으면
     // 통째로 다음 줄로 간다(한글 2024 인쇄, 본문 폭 93% 표와 도형). 이 후보가 없으면 낱말이
     // 글자 단위로 끊긴다. 한글 낱말은 한/글도 개체 옆에서 글자 단위로 끊으므로 넣지 않는다.
+    // 줄 끝에 둘 수 없는 여는 괄호도 개체 옆에 홀로 남기지 않는다(한/글이 저장한 줄도 `(`부터 시작한다).
     if previous == '\u{FFFC}'
-        && (is_latin(text_chars[start_idx]) || text_chars[start_idx].is_ascii_digit())
+        && (is_latin(text_chars[start_idx])
+            || text_chars[start_idx].is_ascii_digit()
+            || is_line_end_forbidden(text_chars[start_idx]))
     {
         return true;
     }

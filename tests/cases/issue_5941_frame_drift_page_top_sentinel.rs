@@ -27,3 +27,18 @@ fn issue_5941_page_top_sentinel_is_not_a_stored_frame() {
         "3240179 은 한글 2024 기준 18쪽이다 (top==0 오발동 시 13~15쪽으로 압축)"
     );
 }
+
+/// 18쪽 "54. 프린터" 표 뒤 글은 저장 줄처럼 `(주)`부터 다음 줄에서 시작한다.
+/// 표 옆 자리에 드는 `(`만 표 줄에 남기면 여는 괄호가 줄 끝에 온다.
+#[test]
+fn opening_bracket_does_not_stay_beside_the_inline_table() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLE);
+    let bytes = fs::read(path).expect("read #5941 fixture");
+    let core = DocumentCore::from_bytes(&bytes).expect("parse #5941 fixture");
+    let text = core.extract_page_text_native(17).expect("text of page 18");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("(주) 효율관리시험기관은")),
+        "{text}"
+    );
+}
