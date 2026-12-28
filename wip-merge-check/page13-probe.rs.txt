@@ -1,0 +1,21 @@
+use rhwp::DocumentCore;
+#[test]
+fn probe13() {
+    let b = std::fs::read("samples/hwpx/issue2019_floating_form_74312.hwpx").unwrap();
+    let core = DocumentCore::from_bytes(&b).unwrap();
+    println!("PAGES {}", core.page_count());
+    for p in [11u32, 12, 14] {
+        let svg = core.render_page_svg_native(p).unwrap();
+        let doc = roxmltree::Document::parse(&svg).unwrap();
+        println!("BOXES P{p} {}", svg.matches("<rect").count());
+        let mut lines: std::collections::BTreeMap<i64, String> = Default::default();
+        for n in doc.descendants().filter(|n| n.has_tag_name("text")) {
+            let (Some(y), Some(t)) = (n.attribute("y").and_then(|v| v.parse::<f64>().ok()), n.text()) else { continue };
+            lines.entry((y * 25.4 / 96.0 * 10.0) as i64).or_default().push_str(t);
+        }
+        for (y, t) in lines.iter().take(14) {
+            println!("P{p} y={:.1} {}", *y as f64 / 10.0, t.chars().take(40).collect::<String>());
+        }
+    }
+    panic!("probe");
+}
