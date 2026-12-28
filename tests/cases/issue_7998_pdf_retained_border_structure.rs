@@ -1830,7 +1830,6 @@ fn copies_with_the_same_id_save_and_broken_grids_are_refused() {
             cell.row_span = 2;
         }
         change(t);
-        t.rebuild_row_sizes();
         t.rebuild_grid();
         c
     }
