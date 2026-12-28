@@ -709,10 +709,11 @@ impl ParagraphTracking {
             }
             let begin = incoming.remove(0).item;
             let end = self.items.pop().map(|t| t.item);
+            // 글자 모양의 번호는 표지의 짝이 아니라 모양을 가리키므로 그대로 둔다.
             if let (
                 Some(TrackedItem::End { mark, .. }),
                 TrackedItem::Begin {
-                    kind,
+                    kind: kind @ (INSERT | DELETE),
                     change,
                     mark: old,
                 },
@@ -790,11 +791,12 @@ pub fn section_has_history(section: &crate::model::document::Section) -> bool {
 pub fn lift_tracking_tags(para: &mut Paragraph) {
     let text_end = para.char_count.saturating_sub(1);
     let mut events: Vec<(u32, u8, u64, TrackedItem)> = Vec::new();
-    for tag in para.range_tags.iter().filter(|t| is_tracking_tag(t.tag)) {
+    let tags = para.range_tags.iter().enumerate();
+    for (nth, tag) in tags.filter(|(_, t)| is_tracking_tag(t.tag)) {
         let kind = (tag.tag >> 24) as u8;
         let change = tag.tag & 0x00ff_ffff;
         let paraend = tag.end > text_end;
-        let order = nesting_order(tag.start, tag.end, kind);
+        let order = nesting_order(tag.start, tag.end, kind, nth);
         events.push((
             tag.start,
             1,
@@ -840,11 +842,18 @@ pub fn lift_tracking_tags(para: &mut Paragraph) {
 }
 
 /// 같은 자리 영역 표지의 순서 (시작, 끝). 바깥(긴) 영역이 먼저 열리고 안쪽이 먼저 닫힌다.
-/// 범위가 같으면 삭제가 바깥이다(한컴 2020 HWPX 대조군의 겹침 순서).
-pub(crate) fn nesting_order(start: u32, end: u32, kind: u8) -> (u64, u64) {
-    let begin = (u64::from(u32::MAX - end) << 8) | u64::from(u8::MAX - kind);
-    let finish = (u64::from(u32::MAX - start) << 8) | u64::from(kind);
-    (begin, finish)
+/// 범위가 같으면 삭제가 바깥이다(한컴 2020 HWPX 대조군의 겹침 순서). 범위가 같은 삽입끼리는 영역 태그의 순번 `nth`가
+/// 뒤인 것이 바깥이다. 저장기는 먼저 닫힌 안쪽 영역부터 적는다.
+pub(crate) fn nesting_order(start: u32, end: u32, kind: u8, nth: usize) -> (u64, u64) {
+    let nth = nth.min(usize::from(u16::MAX)) as u16;
+    let begin_nth = if kind == INSERT { !nth } else { nth };
+    let pack = |far: u32, kind: u8, nth: u16| {
+        (u64::from(far) << 24) | (u64::from(kind) << 16) | u64::from(nth)
+    };
+    (
+        pack(u32::MAX - end, u8::MAX - kind, begin_nth),
+        pack(u32::MAX - start, kind, nth),
+    )
 }
 
 #[cfg(test)]
