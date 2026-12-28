@@ -664,6 +664,14 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
         let para_index = match item {
             PageItem::FullParagraph { para_index }
             | PageItem::PartialParagraph { para_index, .. } => *para_index,
+            // 앞 표가 자라 옮겨진 표 문단은 글 문단처럼 옛 쪽 구성을 보장하지 않는다.
+            PageItem::Table { para_index, .. }
+                if paragraphs
+                    .get(*para_index)
+                    .is_some_and(|para| para.stored_flow_shifted) =>
+            {
+                *para_index
+            }
             // 개체 항목은 독립 배치 owner다. host의 합성 줄을 본문 재조판으로
             // 오인하지 않고, 이 owner 뒤의 저장 경계는 기존 개체 경로가 맡는다.
             _ => return false,

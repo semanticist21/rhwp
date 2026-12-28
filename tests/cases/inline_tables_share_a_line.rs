@@ -314,3 +314,18 @@ fn a_line_pushed_past_the_page_end_moves_to_the_next_page() {
         "{layout}"
     );
 }
+
+#[test]
+fn tables_moved_to_the_next_page_are_followed_by_the_text_after_them() {
+    // 표가 자라 뒤 문단의 표가 다음 쪽으로 가면, 그 쪽 맨 앞에 저장됐던 글도 표 뒤에 이어 놓인다.
+    for (rows, above) in [(&[1, 2, 4][..], 27), (&[4], 32)] {
+        let mut core = stacked(rows, 2, false);
+        for _ in 0..above {
+            core.split_paragraph_native(0, 0, 0, None).unwrap();
+        }
+        let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+        assert!(boxes(&core)[1].is_empty(), "{rows:?}: 글만 다음 쪽에 있다");
+        enter(&mut core, 0, 8);
+        assert_eq!(check(&core, &format!("쪽 아래의 표 {rows:?}")), 2);
+    }
+}
