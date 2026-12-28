@@ -125,12 +125,14 @@ impl SharedRows {
             )
     }
 
-    pub(in crate::renderer::typeset) fn first_line_height(
+    /// 첫 줄과 그 아래 줄 간격의 높이(px).
+    pub(in crate::renderer::typeset) fn first_line_advance(
         &self,
         para: &Paragraph,
         dpi: f64,
     ) -> f64 {
-        self.line_height(para, self.0[0].1, dpi)
+        let line = self.0[0].1;
+        self.line_height(para, line, dpi) + hwpunit_to_px(para.line_segs[line].line_spacing, dpi)
     }
 
     /// 표 하나의 자리. `top`은 줄의 위 끝이고 `origin`은 이 단에서 문단이 시작한 흐름 위치다.

@@ -240,7 +240,7 @@ fn a_shape_paragraph_after_split_tables_does_not_open_an_empty_page() {
     )
     .unwrap();
     let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-    let text = "긴 글을 칸에 넣는다. ".repeat(24);
+    let text = "긴 글을 칸에 넣는다. ".repeat(12);
     let (para, control) = table_at(&core, 0);
     core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
         .unwrap();
