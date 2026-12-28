@@ -136,7 +136,12 @@ impl DocumentCore {
 
     /// 쪽 나누기가 방금 잰 높이가 직전과 달라진 표의 저장 줄을 맞춘다. 바꾼 것이 있으면 true다.
     /// 쪽 나누기와 같은 측정값을 쓰므로, 다시 쪽을 나누면 저장 줄 경로가 표를 받아들인다.
-    pub(crate) fn sync_tac_host_rows(&mut self, candidates: &[TacHostRowCandidate]) -> bool {
+    /// `again`이면 앞서 맞춘 줄로 쪽을 다시 나눈 차례다.
+    pub(crate) fn sync_tac_host_rows(
+        &mut self,
+        candidates: &[TacHostRowCandidate],
+        again: bool,
+    ) -> bool {
         let rounding = hwpunit_to_px(ROUNDING_HU as i32, self.dpi);
         let held = std::mem::take(&mut self.held_table_heights);
         let mut changed = false;
@@ -187,6 +192,7 @@ impl DocumentCore {
                     object_growth,
                     current + rounding < previous || row_shrank,
                     content_shrank,
+                    again,
                 )
             };
             if fitted.is_some() {
@@ -236,6 +242,7 @@ impl DocumentCore {
     /// 눌리므로 커진 만큼까지만 키운다(저장할 때부터 눌린 행은 그대로 둔다).
     /// 표 명령이 고친 표면 `command`가 Some([앞 명령 뒤보다, 행별 하한을 정한 때보다] 내용이 줄었는가)이고,
     /// 저장할 높이를 열린 문서에도 바로 적는다.
+    /// 글자처럼 취급한 표를 맞추고 다시 잰 차례(`again`)에도 행이 표 높이를 넘으면 내용 높이로 정한다.
     /// 바꾼 높이(px)를 돌려준다. 커진 개체에 아직 맞추지 못했으면 None이다.
     fn fit_table_height(
         &mut self,
@@ -245,6 +252,7 @@ impl DocumentCore {
         [growth, growth_since_load]: [f64; 2],
         shrank: bool,
         command: Option<[bool; 2]>,
+        again: bool,
     ) -> Option<f64> {
         let session_edited = self.effective_layout_profile().session_edited();
         let Some(Control::Table(table)) = self.document.sections[section_idx].paragraphs[para_idx]
@@ -321,7 +329,13 @@ impl DocumentCore {
         }
         let [content_shrank, floors_shrank] = command.unwrap_or_default();
         let growth = px_to_rounded_hu(growth, self.dpi);
-        let most = if growth > ROUNDING_HU {
+        // 저장 조판의 측정은 표 높이를 넘는 행을 표 높이 쪽으로 누르고, 누를 수 없는 행(그림·세로 병합)만 남긴다.
+        // 그 합을 표 높이로 적으면 다음 측정이 덜 눌러 표가 쪽 나누기마다 조금씩 자란다. 누르지 않은 내용
+        // 높이는 다시 재도 그대로이고, 한컴이 고친 표에 적는 높이다.
+        let pressed = inline && again && drawn > declared + ROUNDING_HU;
+        let most = if pressed {
+            i64::MAX
+        } else if growth > ROUNDING_HU {
             drawn.max(declared + growth)
         } else {
             declared
@@ -343,7 +357,7 @@ impl DocumentCore {
             declared
         };
         // 글자처럼 취급한 표의 높이가 행과 다르면 `sync_tac_host_row`가 그 줄과 함께 정한다.
-        if inline && !fits {
+        if inline && !fits && !pressed {
             return (growth <= 0).then_some(0.0);
         }
         if least == most {
@@ -369,13 +383,18 @@ impl DocumentCore {
             HeightMeasurer::floor_rows_to_prev(&mut content, current, cell_spacing);
         }
         let height = rows_hu(&content).clamp(least, most);
+        // 눌리지 않은 행이 자란 것이면 `sync_tac_host_row`가 정한다.
+        if pressed && height <= drawn + ROUNDING_HU {
+            return (growth <= 0).then_some(0.0);
+        }
         if height <= 0 || (height - declared).abs() <= ROUNDING_HU {
             return Some(0.0);
         }
         table.sync_ctrl_height(height as u32);
         self.mark_paragraph_dirty(section_idx, para_idx);
         self.mark_section_dirty(section_idx);
-        Some(hwpunit_to_px((height - declared) as i32, self.dpi))
+        let from = if pressed { drawn } else { declared };
+        Some(hwpunit_to_px((height - from) as i32, self.dpi))
     }
 
     /// 본문 표의 줄·칸 수와 행 내용 높이의 합. 칸에 적힌 높이보다 글이 큰 줄도 그 줄의 크기로 치고,

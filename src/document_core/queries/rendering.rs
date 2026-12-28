@@ -53,6 +53,8 @@ const MAX_EMBEDDED_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EMBEDDED_FONT_BYTES_PER_PAGE: usize = 64 * 1024 * 1024;
 const FOCUSED_PAGE_REPAINT_PAD: f64 = 3.0;
 const LAYER_PROFILE_MASK: u16 = 0b11 << 5;
+/// 쪽을 나눈 결과로 표의 저장 줄을 고친 뒤 다시 나누는 횟수의 한도. 보통 세 번 안에 자리 잡는다.
+const MAX_RELAYOUT_PASSES: usize = 32;
 
 fn layer_profile_bits(profile: RenderProfile) -> u16 {
     let bits = match profile {
@@ -6296,7 +6298,7 @@ impl DocumentCore {
             vec![std::collections::HashSet::new(); self.document.sections.len().max(1)];
         self.settle_body_page_fields(&field_breaks);
         // 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        if self.sync_tac_host_rows(&tac_host_rows) || self.defer_split_cell_bands() {
+        if self.sync_tac_host_rows(&tac_host_rows, false) || self.defer_split_cell_bands() {
             self.paginate();
         }
         let completed_page_count = self.pagination[section_index].pages.len() as u32;
@@ -6484,6 +6486,10 @@ impl DocumentCore {
         self.settle_body_page_fields(force_breaks);
     }
 
+    /// 쪽을 나누고, 그 결과로 표의 저장 줄을 고쳤으면 그 줄로 다시 나눈다.
+    ///
+    /// 스스로를 다시 부르면 표 높이가 자리 잡지 않을 때 스택이 넘쳐 엔진이 멈춘다. 정한 횟수까지만 되풀이하고,
+    /// 마지막 차례에는 문서를 고치지 않아 쪽이 지금 문서와 맞은 채 끝난다.
     pub(crate) fn paginate_viewport_pass_with_storage<S: crate::storage::Storage>(
         &mut self,
         force_breaks: &[std::collections::HashSet<usize>],
@@ -6494,6 +6500,34 @@ impl DocumentCore {
         clean_prefix: usize,
         storage: &S,
     ) -> Result<(), S::Error> {
+        let state = viewport.as_mut().map(|(state, budget)| (&mut **state, *budget));
+        if !self.paginate_once_with_storage(force_breaks, state, clean_prefix, 0, storage)? {
+            return Ok(());
+        }
+        for pass in 1..=MAX_RELAYOUT_PASSES {
+            if !self.paginate_once_with_storage(force_breaks, None, 0, pass, storage)? {
+                if pass == MAX_RELAYOUT_PASSES {
+                    self.record_diagnostic(format!("table-relayout-unsettled passes={pass}"));
+                    debug_assert!(false, "쪽 나누기가 {pass}번 안에 자리 잡지 않았다");
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// 쪽을 한 번 나눈다. 그 결과로 표의 저장 줄을 고쳐 다시 나눠야 하면 true다. `pass`는 앞서 되풀이한 횟수다.
+    fn paginate_once_with_storage<S: crate::storage::Storage>(
+        &mut self,
+        force_breaks: &[std::collections::HashSet<usize>],
+        mut viewport: Option<(
+            &mut crate::document_core::ViewportLayout,
+            std::num::NonZeroUsize,
+        )>,
+        clean_prefix: usize,
+        pass: usize,
+        storage: &S,
+    ) -> Result<bool, S::Error> {
         // 앞 쪽 나눔이 남긴 칸 앵커 기록은 그 쪽 나눔의 칸 주소다. 이번 쪽 나눔 것만 읽는다.
         // 화면 단위로 이어 짜는 쪽 나눔은 처음 시작할 때만 비운다.
         if viewport.as_ref().is_none_or(|(state, _)| !state.started) {
@@ -6653,7 +6687,7 @@ impl DocumentCore {
                 crate::storage::try_clone(&measured.tables, storage)?,
             )?;
             storage.push(&mut self.measured_sections, measured)?;
-            return Ok(());
+            return Ok(false);
         }
 
         // 벡터 크기 동기화
@@ -7061,7 +7095,7 @@ impl DocumentCore {
                         self.measured_sections[idx] = measured;
                         self.measured_sections[idx]
                             .own_tables(&self.document.sections[idx].paragraphs);
-                        return Ok(());
+                        return Ok(false);
                     }
                     if section_done {
                         engine.finish_section_layout(cursor, &input, endnote_deferral, storage)?
@@ -7262,8 +7296,9 @@ impl DocumentCore {
         }
 
         // 편집으로 높이가 바뀐 글자처럼 취급 표의 저장 줄을 맞췄으면 그 줄로 다시 나눈다.
-        // 다시 나눌 때는 측정 높이가 그대로라 한 번만 반복한다.
-        if self.sync_tac_host_rows(&tac_host_rows) {
+        // 한도에 닿은 차례는 문서를 고치지 않고 지금 줄로 나눈 쪽을 그대로 쓴다.
+        let last = pass == MAX_RELAYOUT_PASSES;
+        if !last && self.sync_tac_host_rows(&tac_host_rows, pass > 0) {
             if let Some((state, _)) = viewport.as_mut() {
                 let first = tac_host_rows.iter().map(|c| c.0).min().unwrap_or(0);
                 state.section = state.section.min(first);
@@ -7277,15 +7312,15 @@ impl DocumentCore {
                 self.dirty_sections[state.section..].fill(true);
                 self.measured_sections.truncate(state.section);
             } else {
-                return self.paginate_pass_with_storage(force_breaks, storage);
+                return Ok(true);
             }
         }
         // 그림 띠와 함께 다음 쪽으로 넘어간 칸 앵커를 한컴 저장 꼴로 바꿨으면 그 줄로 다시 나눈다.
-        if self.defer_split_cell_bands() {
-            return self.paginate_pass_with_storage(force_breaks, storage);
+        if !last && self.defer_split_cell_bands() {
+            return Ok(true);
         }
         self.publish_planned_rows();
-        Ok(())
+        Ok(false)
     }
 
     /// 쪽을 짜면서 정한 줄을 문단에 남긴다. 캐럿의 줄 이동과 저장이 화면의 줄을 따른다.

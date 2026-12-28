@@ -1,0 +1,385 @@
+//! 글자처럼 취급한 표의 칸에 그림을 넣거나 키우면 표 높이가 한 번에 내용 높이로 정해진다. 고정 rhwp는 저장 조판의
+//! 측정이 행을 옛 표 높이 쪽으로 누르고 남은 높이를 표 높이로 적어, 쪽을 다시 나눌 때마다 표가 조금씩 자랐다.
+//! 스스로를 다시 부르는 쪽 나누기가 스택을 다 써 엔진이 멈췄다.
+//! 한컴은 칸 높이(cellSz)를 두고 표 높이(sz)를 행 내용으로 정한다(`samples/ta-pic-001-r*.hwp`).
+//! 주석 갱신: 2026-12-29 KST(+09:00).
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::model::paragraph::Paragraph;
+use rhwp::renderer::render_tree::{RenderNode, RenderNodeType};
+
+const PNG: [u8; 65] = [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60,
+    0x82,
+];
+
+type Path = Vec<(usize, usize, usize)>;
+
+fn open(bytes: &[u8]) -> DocumentCore {
+    DocumentCore::from_bytes(bytes).expect("열기")
+}
+
+fn json_path(path: &[(usize, usize, usize)]) -> String {
+    let steps: Vec<String> = path
+        .iter()
+        .map(|(control, cell, para)| {
+            format!("{{\"controlIndex\":{control},\"cellIndex\":{cell},\"cellParaIndex\":{para}}}")
+        })
+        .collect();
+    format!("[{}]", steps.join(","))
+}
+
+fn insert(doc: &mut DocumentCore, para: usize, path: &[(usize, usize, usize)], size: (u32, u32)) {
+    doc.insert_picture_in_cell_native(
+        0, para, 0, path, &PNG, size.0, size.1, 1, 1, "png", "", None, None,
+    )
+    .expect("칸 안 그림 넣기");
+}
+
+/// 본문에 그린 표 조각의 높이(HWPUNIT). 쪽마다 나눈 표는 조각마다 센다.
+fn drawn(doc: &DocumentCore) -> Vec<(u32, usize, i64)> {
+    fn walk(node: &RenderNode, page: u32, out: &mut Vec<(u32, usize, i64)>) {
+        if let RenderNodeType::Table(table) = &node.node_type {
+            if let (None, Some(para)) = (&table.cell_context, table.para_index) {
+                out.push((page, para, (node.bbox.height * 75.0).round() as i64));
+            }
+        }
+        for child in &node.children {
+            walk(child, page, out);
+        }
+    }
+    let mut out = Vec::new();
+    for page in 0..doc.page_count() {
+        walk(
+            &doc.build_page_render_tree(page).expect("쪽").root,
+            page,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// 표 높이(sz). 칸 안 표도 문서 순서로 센다.
+fn declared(doc: &DocumentCore) -> Vec<i64> {
+    fn walk(paragraphs: &[Paragraph], out: &mut Vec<i64>) {
+        for control in paragraphs.iter().flat_map(|para| &para.controls) {
+            if let Control::Table(table) = control {
+                out.push(i64::from(table.common.height));
+                for cell in &table.cells {
+                    walk(&cell.paragraphs, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&doc.document().sections[0].paragraphs, &mut out);
+    out
+}
+
+/// 세션과 다시 연 두 형식의 어긋난 곳. 같으면 빈 글이다.
+fn reopened_differences(doc: &DocumentCore) -> String {
+    let near = |a: i64, b: i64| (a - b).abs() <= 40;
+    let mut out = String::new();
+    for (name, bytes) in [
+        ("hwp", doc.export_hwp_native().expect("HWP 저장")),
+        ("hwpx", doc.export_hwpx_native().expect("HWPX 저장")),
+    ] {
+        let again = open(&bytes);
+        let (now, then) = (declared(doc), declared(&again));
+        if now.len() != then.len() || !now.iter().zip(&then).all(|(a, b)| near(*a, *b)) {
+            out += &format!("{name} 표 높이 {now:?} != {then:?}\n");
+        }
+        let (now, then) = (drawn(doc), drawn(&again));
+        let same = |a: &(u32, usize, i64), b: &(u32, usize, i64)| {
+            (a.0, a.1) == (b.0, b.1) && near(a.2, b.2)
+        };
+        if now.len() != then.len() || !now.iter().zip(&then).all(|(a, b)| same(a, b)) {
+            out += &format!("{name} 그린 표 {now:?} != {then:?}\n");
+        }
+    }
+    out
+}
+
+fn assert_settled(doc: &DocumentCore) {
+    let lines = doc.take_diagnostics();
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("table-relayout-unsettled")),
+        "{lines:?}"
+    );
+}
+
+/// 새 문서 첫 문단에 글자처럼 취급한 표를 만든다. 표의 (문단, 컨트롤)을 함께 돌려준다.
+fn inline_table(rows: &[u32], columns: u16) -> (DocumentCore, usize, usize) {
+    let mut doc = DocumentCore::new_empty();
+    doc.create_blank_document_native().expect("새 문서");
+    let made = doc
+        .create_table_ex_native(0, 0, 0, rows.len() as u16, columns, true, None, Some(rows))
+        .expect("표");
+    let made: serde_json::Value = serde_json::from_str(&made).expect("표 자리");
+    let at = |key: &str| made[key].as_u64().expect("번호") as usize;
+    let (para, control) = (at("paraIdx"), at("controlIdx"));
+    (doc, para, control)
+}
+
+/// 칸마다 그림을 넣은 표를 HWPX로 저장해 다시 연 문서. 저장 조판으로 재는 표가 된다.
+fn stored_pictures(
+    rows: &[u32],
+    columns: u16,
+    pictures: &[(usize, (u32, u32))],
+) -> (DocumentCore, usize, usize) {
+    let (mut doc, para, control) = inline_table(rows, columns);
+    for &(cell, size) in pictures {
+        insert(&mut doc, para, &[(control, cell, 0)], size);
+    }
+    (
+        open(&doc.export_hwpx_native().expect("HWPX 저장")),
+        para,
+        control,
+    )
+}
+
+#[test]
+fn a_picture_put_into_an_inline_table_cell_sets_the_height_of_its_content() {
+    for height in [3000u32, 4000, 5325, 8000, 20000] {
+        let (mut doc, para, control) = stored_pictures(
+            &[2882, 1282, 1282, 1282],
+            4,
+            &[(5, (9468, 12970)), (11, (9468, 11370))],
+        );
+        let before = declared(&doc)[0];
+        insert(&mut doc, para, &[(control, 14, 0)], (9468, height));
+        assert_settled(&doc);
+        // 넷째 줄만 그림과 위아래 안 여백 282의 높이로 자란다.
+        let content = before - 1282 + i64::from(height) + 282;
+        assert!(
+            (declared(&doc)[0] - content).abs() <= 10,
+            "{:?} != {content}",
+            declared(&doc)
+        );
+        assert!(
+            (drawn(&doc)[0].2 - content).abs() <= 40,
+            "{:?} != {content}",
+            drawn(&doc)
+        );
+        assert_eq!(reopened_differences(&doc), "", "그림 높이 {height}");
+    }
+}
+
+#[test]
+fn enlarging_a_picture_in_a_table_longer_than_a_page_keeps_every_row() {
+    let (mut doc, para, control) = stored_pictures(
+        &[282; 4],
+        2,
+        &[
+            (0, (19957, 24413)),
+            (3, (19957, 14967)),
+            (6, (19957, 566_929)),
+        ],
+    );
+    let before = declared(&doc)[0];
+    doc.set_cell_picture_properties_by_path_native(
+        0,
+        para,
+        &json_path(&[(control, 3, 0)]),
+        0,
+        "{\"height\":59528}",
+    )
+    .expect("그림 높이");
+    assert_settled(&doc);
+    // 둘째 줄만 그림이 자란 만큼 높아진다.
+    let content = before + 59528 - 14967;
+    assert!(
+        (declared(&doc)[0] - content).abs() <= 10,
+        "{:?} != {content}",
+        declared(&doc)
+    );
+    assert_eq!(reopened_differences(&doc), "");
+}
+
+struct Random(u32);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 as usize % end
+    }
+}
+
+/// 칸 문단의 경로와 그 문단의 그림 컨트롤 번호. 글자처럼 취급한 표와 그 안의 표만 본다.
+fn cells(doc: &DocumentCore) -> Vec<(usize, Path, Vec<usize>)> {
+    fn walk(
+        host: usize,
+        at: &Path,
+        paragraphs: &[Paragraph],
+        out: &mut Vec<(usize, Path, Vec<usize>)>,
+    ) {
+        for (para_idx, para) in paragraphs.iter().enumerate() {
+            let host = if at.is_empty() { para_idx } else { host };
+            let mut here = at.clone();
+            if let Some(last) = here.last_mut() {
+                last.2 = para_idx;
+                let pictures = (para.controls.iter().enumerate())
+                    .filter(|(_, control)| matches!(control, Control::Picture(_)))
+                    .map(|(index, _)| index)
+                    .collect();
+                out.push((host, here.clone(), pictures));
+            }
+            for (control_idx, control) in para.controls.iter().enumerate() {
+                if let Control::Table(table) = control {
+                    for (cell_idx, cell) in table.cells.iter().enumerate() {
+                        let mut next = here.clone();
+                        next.push((control_idx, cell_idx, 0));
+                        walk(host, &next, &cell.paragraphs, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(
+        0,
+        &Vec::new(),
+        &doc.document().sections[0].paragraphs,
+        &mut out,
+    );
+    out
+}
+
+/// 글자처럼 취급한 표가 있는 문서. `kind`마다 그림이 든 표, 빈 표, 칸 안 표, 한 쪽보다 긴 표다.
+fn start(kind: usize) -> DocumentCore {
+    let (mut doc, para, control) = match kind % 5 {
+        0 => {
+            return stored_pictures(
+                &[2882, 1282, 1282, 1282],
+                4,
+                &[(5, (9468, 12970)), (11, (9468, 11370))],
+            )
+            .0
+        }
+        1 => {
+            return stored_pictures(
+                &[282; 4],
+                2,
+                &[
+                    (0, (19957, 24413)),
+                    (3, (19957, 14967)),
+                    (6, (19957, 566_929)),
+                ],
+            )
+            .0
+        }
+        4 => inline_table(&[9000; 12], 3),
+        _ => inline_table(&[1200; 4], 3),
+    };
+    if kind % 5 == 3 {
+        doc.create_table_in_cell_by_path_native(
+            0,
+            para,
+            &[(control, 4, 0)],
+            0,
+            2,
+            2,
+            None,
+            None,
+            true,
+        )
+        .expect("칸 안 표");
+    }
+    match kind / 5 % 3 {
+        0 => open(&doc.export_hwpx_native().expect("HWPX 저장")),
+        1 => open(&doc.export_hwp_native().expect("HWP 저장")),
+        _ => doc,
+    }
+}
+
+/// 한 문서에 그림 편집을 무작위로 이어 하고 (한 일, 어긋난 곳)을 돌려준다.
+fn run(seed: usize, steps: usize) -> (Vec<String>, String) {
+    let mut random = Random((seed as u32 + 1).wrapping_mul(0x9E37_79B9));
+    let mut doc = start(seed);
+    let mut trail = Vec::new();
+    let (mut undo, mut redo) = (Vec::new(), Vec::new());
+    for _ in 0..steps {
+        let all = cells(&doc);
+        let with_picture: Vec<_> = all.iter().filter(|cell| !cell.2.is_empty()).collect();
+        let size = |random: &mut Random| {
+            let most = [3000, 9000, 60000][random.below(3)];
+            1000 + random.below(most) as u32
+        };
+        match random.below(10) {
+            kind @ (8 | 9) => {
+                let (from, to) = if kind == 8 {
+                    (&mut undo, &mut redo)
+                } else {
+                    (&mut redo, &mut undo)
+                };
+                if let Some(id) = from.pop() {
+                    to.push(doc.save_snapshot_native());
+                    doc.restore_snapshot_native(id).expect("되돌리기");
+                    trail.push(if kind == 8 { "undo" } else { "redo" }.to_string());
+                }
+            }
+            kind => {
+                undo.push(doc.save_snapshot_native());
+                redo.clear();
+                if kind < 3 || with_picture.is_empty() {
+                    let (para, path, _) = &all[random.below(all.len())];
+                    let size = (1000 + random.below(12000) as u32, size(&mut random));
+                    insert(&mut doc, *para, path, size);
+                    trail.push(format!("insert {para} {path:?} {size:?}"));
+                } else {
+                    let (para, path, pictures) = with_picture[random.below(with_picture.len())];
+                    let picture = pictures[random.below(pictures.len())];
+                    let json = json_path(path);
+                    if kind == 7 {
+                        doc.delete_cell_picture_control_by_path_native(0, *para, &json, picture)
+                            .expect("그림 지우기");
+                        trail.push(format!("delete {para} {path:?} {picture}"));
+                    } else {
+                        let props = match random.below(6) {
+                            0 => "{\"treatAsChar\":true}".to_string(),
+                            1 => "{\"treatAsChar\":false,\"textWrap\":\"TopAndBottom\"}".into(),
+                            _ => format!("{{\"height\":{}}}", size(&mut random)),
+                        };
+                        doc.set_cell_picture_properties_by_path_native(
+                            0, *para, &json, picture, &props,
+                        )
+                        .expect("그림 속성");
+                        trail.push(format!("set {para} {path:?} {picture} {props}"));
+                    }
+                }
+            }
+        }
+        assert_settled(&doc);
+    }
+    let different = reopened_differences(&doc);
+    (trail, different)
+}
+
+#[test]
+fn random_picture_edits_in_inline_table_cells_always_settle() {
+    let count = |name: &str, default| {
+        std::env::var(name).map_or(default, |value| value.parse::<usize>().unwrap())
+    };
+    let (first, seeds, steps) = (
+        count("PIC_SEED", 0),
+        count("PIC_SEEDS", 60),
+        count("PIC_STEPS", 12),
+    );
+    let mut bad = Vec::new();
+    for seed in first..first + seeds {
+        let (trail, different) = run(seed, steps);
+        if !different.is_empty() {
+            bad.push(format!("seed {seed}\n{}\n{different}", trail.join("\n")));
+        }
+    }
+    assert!(bad.is_empty(), "{}곳\n{}", bad.len(), bad.join("\n"));
+}
