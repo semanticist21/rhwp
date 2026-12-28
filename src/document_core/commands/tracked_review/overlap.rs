@@ -1301,7 +1301,7 @@ mod tests {
         let want = outline(&open(ACCEPTED).document);
         for source in reopened(&open(RECORDED).document) {
             let mut core = DocumentCore::new_empty();
-            core.set_document(source);
+            core.set_document(source.clone());
             let before = outline(&core.document);
             core.decide_text_change(1, true).unwrap();
             assert!(!tc::has_changes(&core.document.doc_info));
@@ -1312,9 +1312,12 @@ mod tests {
             for document in reopened(&core.document) {
                 assert_eq!(outline(&document), want);
             }
-            let mut core = open(RECORDED);
+            let mut core = DocumentCore::new_empty();
+            core.set_document(source);
             core.decide_text_change(1, false).unwrap();
-            assert_eq!(outline(&core.document), before);
+            for document in reopened(&core.document) {
+                assert_eq!(outline(&document), before);
+            }
         }
     }
 
@@ -1372,7 +1375,16 @@ mod tests {
                 begin_id_ref: id,
                 ..Default::default()
             });
+        // 앞선 문단까지 처리하다 거절해도 저장한 결과가 한 바이트도 바뀌지 않아야 한다.
+        let saved = |document: &Document| {
+            (
+                crate::serializer::serialize_document(document).unwrap(),
+                crate::serializer::hwpx::serialize_hwpx(document).unwrap(),
+            )
+        };
+        let before = saved(&core.document);
         assert!(core.decide_text_change(1, true).is_err());
+        assert!(saved(&core.document) == before);
     }
 
     #[test]
@@ -1443,5 +1455,142 @@ mod tests {
             core.decide_text_change(1, false).unwrap();
             assert_eq!(core.document.sections[0].paragraphs[0].text, "앞뒤");
         }
+    }
+
+    /// 본문과 표의 두 칸에 세 사람의 삽입을 세 겹으로 두고, 결정하는 순서와 수락·거절을 모두 바꿔 본다.
+    #[test]
+    fn three_nested_insertions_in_body_and_cells_keep_each_authors_text() {
+        const LETTERS: &str = "앞가나다라마뒤";
+        let when = "2026-12-28T01:00:00Z";
+        // 글자마다 그 글을 넣은 사람. 0은 원래 있던 글이다.
+        let owners = [0, 1, 2, 3, 2, 1, 0];
+        let mut core = DocumentCore::new_empty();
+        core.create_blank_document_native().unwrap();
+        core.create_table_native(0, 0, 0, 1, 2).unwrap();
+        for name in ["갑", "을", "병"] {
+            let info = &mut core.document.doc_info;
+            let author = author_record(info, name).unwrap();
+            record(info, tc::INSERT, author, when);
+        }
+        fn table(document: &mut Document) -> &mut crate::model::table::Table {
+            let paragraphs = &mut document.sections[0].paragraphs;
+            let mut controls = paragraphs.iter_mut().flat_map(|p| &mut p.controls);
+            let table = controls.find_map(|c| match c {
+                Control::Table(table) => Some(table),
+                _ => None,
+            });
+            table.unwrap()
+        }
+        fn texts(document: &mut Document) -> [String; 3] {
+            let body = document.sections[0].paragraphs.last().unwrap().text.clone();
+            let [left, right] = &table(document).cells[..] else {
+                panic!("두 칸이 아니다");
+            };
+            let cell = |c: &crate::model::table::Cell| c.paragraphs[0].text.clone();
+            [body, cell(left), cell(right)]
+        }
+        let nest = |p: &mut Paragraph| {
+            assert!(p.text.is_empty());
+            p.insert_text_at(0, LETTERS);
+            let at = |index: usize| p.char_offsets[index];
+            let [a, a_end] = markers(tc::INSERT, 1, at(1), at(6));
+            let [b, b_end] = markers(tc::INSERT, 2, at(2), at(5));
+            let [c, c_end] = markers(tc::INSERT, 3, at(3), at(4));
+            p.tracking = history(vec![a, b, c, c_end, b_end, a_end]);
+        };
+        nest(core.document.sections[0].paragraphs.last_mut().unwrap());
+        for cell in &mut table(&mut core.document).cells {
+            nest(&mut cell.paragraphs[0]);
+        }
+        let orders = [
+            [1, 2, 3],
+            [1, 3, 2],
+            [2, 1, 3],
+            [2, 3, 1],
+            [3, 1, 2],
+            [3, 2, 1],
+        ];
+        for source in reopened(&core.document) {
+            for order in orders {
+                for choice in 0..8 {
+                    let mut core = DocumentCore::new_empty();
+                    core.set_document(source.clone());
+                    let mut rejected = Vec::new();
+                    for (turn, &who) in order.iter().enumerate() {
+                        let accept = choice & (1 << who >> 1) != 0;
+                        let id = who - order[..turn].iter().filter(|&&o| o < who).count() as u32;
+                        core.decide_text_change(id, accept).unwrap();
+                        if !accept {
+                            rejected.push(who);
+                        }
+                        let want: String = (LETTERS.chars().zip(owners))
+                            .filter(|(_, owner)| !rejected.contains(owner))
+                            .map(|(c, _)| c)
+                            .collect();
+                        for mut document in reopened(&core.document) {
+                            let left = 2 - turn;
+                            assert_eq!(tc::change_records(&document.doc_info).count(), left);
+                            let case = format!("{order:?} {choice} {turn}");
+                            for text in texts(&mut document) {
+                                assert_eq!(text, want, "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 칸 안의 같은 삭제도 본문과 같게 처리하고, 칸 하나라도 처리할 수 없으면 문서를 그대로 둔다.
+    #[test]
+    fn a_deletion_across_fields_in_table_cells_is_decided_whole() {
+        fn cells(document: &mut Document) -> &mut Vec<crate::model::table::Cell> {
+            let paragraphs = &mut document.sections[0].paragraphs;
+            let Control::Table(table) = &mut paragraphs[13].controls[0] else {
+                panic!("표가 아니다");
+            };
+            &mut table.cells
+        }
+        let mut core = open(RECORDED);
+        let fields = core.document.sections[0].paragraphs[1..5].to_vec();
+        cells(&mut core.document)[0].paragraphs = fields[..2].to_vec();
+        cells(&mut core.document)[1].paragraphs = fields[2..].to_vec();
+        let texts = |document: &mut Document| -> Vec<String> {
+            let paragraphs = cells(document).iter().flat_map(|c| &c.paragraphs);
+            paragraphs.map(|p| p.text.clone()).collect()
+        };
+        let before = texts(&mut core.document);
+        let source = core.document.clone();
+        for (accept, want) in [
+            (
+                true,
+                vec![
+                    "일 앞글자 뒷글자".to_string(),
+                    "이 앞글자 뒷글자".into(),
+                    "삼 앞자들 뒷글자".into(),
+                    "사 앞글자 하이글자 뒷글자".into(),
+                ],
+            ),
+            (false, before),
+        ] {
+            let mut core = DocumentCore::new_empty();
+            core.set_document(source.clone());
+            core.decide_text_change(1, accept).unwrap();
+            for mut document in reopened(&core.document) {
+                assert_eq!(texts(&mut document), want);
+            }
+        }
+        let mut core = DocumentCore::new_empty();
+        core.set_document(source);
+        // 둘째 칸의 링크를 반만 지우는 범위로 바꾼다.
+        let p = &mut cells(&mut core.document)[1].paragraphs[1];
+        let begin = crate::serializer::body_text::control_stream_slots(p)[0]
+            .unwrap()
+            .0;
+        p.tracking = history(markers(tc::DELETE, 1, begin - 1, begin + 10).to_vec());
+        let before = crate::serializer::serialize_document(&core.document).unwrap();
+        assert!(core.decide_text_change(1, true).is_err());
+        let after = crate::serializer::serialize_document(&core.document).unwrap();
+        assert!(before == after);
     }
 }
