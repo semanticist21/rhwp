@@ -1,0 +1,163 @@
+//! 한컴 한글 2024(13.0.0.4132)는 셀 간격 s인 표의 크기를 칸 너비 합 + (칸 수 + 1) × s, 줄 높이 합 + (줄 수 + 1) × s로 적는다.
+//! 기준 파일은 9000 × 3000 셀 4줄 3칸 표를 한컴에서 만들고, 파일 이름의 편집을 한 뒤 HWP와 HWPX로 저장한 것이다.
+//! 같은 편집을 엔진에서 하고 HWP와 HWPX로 저장해 다시 연 표 크기를 한컴이 적은 크기와 견준다.
+#![cfg(not(target_arch = "wasm32"))]
+
+use rhwp::document_core::DocumentCore;
+use rhwp::model::control::Control;
+use rhwp::model::table::Table;
+
+type Edit = fn(&mut DocumentCore, usize, usize);
+
+fn sample(name: &str) -> DocumentCore {
+    let path = format!(
+        "{}/tests/fixtures/hancom_spaced_table/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    DocumentCore::from_bytes(&std::fs::read(&path).expect(&path)).expect(&path)
+}
+
+fn table(core: &DocumentCore) -> (usize, usize, &Table) {
+    core.document().sections[0]
+        .paragraphs
+        .iter()
+        .enumerate()
+        .find_map(|(para, paragraph)| {
+            paragraph
+                .controls
+                .iter()
+                .enumerate()
+                .find_map(|(index, control)| match control {
+                    Control::Table(table) => Some((para, index, &**table)),
+                    _ => None,
+                })
+        })
+        .expect("표")
+}
+
+fn size(core: &DocumentCore) -> (u32, u32) {
+    let common = &table(core).2.common;
+    (common.width, common.height)
+}
+
+fn cells(core: &DocumentCore) -> Vec<(u32, u32)> {
+    let table = table(core).2;
+    table.cells.iter().map(|c| (c.width, c.height)).collect()
+}
+
+fn saved(core: &DocumentCore) -> [DocumentCore; 2] {
+    [
+        core.export_hwp_native().unwrap(),
+        core.export_hwpx_native().unwrap(),
+    ]
+    .map(|bytes| DocumentCore::from_bytes(&bytes).unwrap())
+}
+
+fn spacing(core: &mut DocumentCore, para: usize, control: usize, spacing: i16) {
+    core.set_table_properties_native(0, para, control, &format!(r#"{{"cellSpacing":{spacing}}}"#))
+        .unwrap();
+}
+
+/// (편집 전 파일, 한컴이 같은 편집을 하고 저장한 파일, 편집)
+const EDITS: &[(&str, &str, Edit)] = &[
+    ("1-s0", "1-s850", |c, p, i| spacing(c, p, i, 850)),
+    ("1-s850", "1-s0", |c, p, i| spacing(c, p, i, 0)),
+    ("2-merge-s0", "2-merge-then-s850", |c, p, i| {
+        spacing(c, p, i, 850)
+    }),
+    ("2-merge-then-s850", "2-merge-s850-s0", |c, p, i| {
+        spacing(c, p, i, 0)
+    }),
+    ("1-s850", "2-s850-then-merge", |c, p, i| {
+        c.merge_table_cells_native(0, p, i, 0, 0, 1, 0).unwrap();
+        c.merge_table_cells_native(0, p, i, 3, 1, 3, 2).unwrap();
+    }),
+    ("2-s850-then-merge", "2-s850-merge-s0", |c, p, i| {
+        spacing(c, p, i, 0)
+    }),
+    ("1-s850", "4-row-added", |c, p, i| {
+        c.insert_table_row_native(0, p, i, 3, true).unwrap();
+    }),
+    ("4-row-added", "4-col-added", |c, p, i| {
+        c.insert_table_column_native(0, p, i, 2, true).unwrap();
+    }),
+    ("4-col-added", "4-row-deleted", |c, p, i| {
+        c.delete_table_row_native(0, p, i, 4).unwrap();
+    }),
+    ("4-row-deleted", "4-back-to-0", |c, p, i| {
+        spacing(c, p, i, 0)
+    }),
+    ("4-row-deleted", "1-s850", |c, p, i| {
+        c.delete_table_column_native(0, p, i, 3).unwrap();
+    }),
+    ("7-typed-s0", "7-typed-s850", |c, p, i| {
+        spacing(c, p, i, 850)
+    }),
+    ("7-typed-s850", "7-typed-s850-to-400", |c, p, i| {
+        spacing(c, p, i, 400)
+    }),
+];
+
+#[test]
+fn edited_spaced_table_is_saved_at_the_size_hancom_writes() {
+    let mut wrong = Vec::new();
+    for &(from, to, edit) in EDITS {
+        for ext in ["hwp", "hwpx"] {
+            let mut core = sample(&format!("{from}.{ext}"));
+            let (para, control, _) = table(&core);
+            edit(&mut core, para, control);
+            let hancom = sample(&format!("{to}.{ext}"));
+            for (kind, reopened) in ["hwp", "hwpx"].iter().zip(saved(&core)) {
+                if (size(&reopened), cells(&reopened)) != (size(&hancom), cells(&hancom)) {
+                    wrong.push(format!(
+                        "{from}.{ext} -> {to}, {kind}: {:?}, 한컴 {:?}\n  {:?}\n  {:?}",
+                        size(&reopened),
+                        size(&hancom),
+                        cells(&reopened),
+                        cells(&hancom)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn split_table_is_saved_at_the_height_of_its_first_page() {
+    // 여러 쪽에 걸친 표는 첫 쪽에 놓인 줄과 그 줄 수 + 1개의 간격만 적는다.
+    for ext in ["hwp", "hwpx"] {
+        for (from, to, value) in [
+            ("6-long-tac0-s0", "6-long-tac0-s850", 850),
+            ("6-long-tac0-s850", "6-long-tac0-s0", 0),
+        ] {
+            let mut core = sample(&format!("{from}.{ext}"));
+            let (para, control, _) = table(&core);
+            spacing(&mut core, para, control, value);
+            let hancom = size(&sample(&format!("{to}.{ext}")));
+            for reopened in saved(&core) {
+                assert_eq!(size(&reopened), hancom, "{from}.{ext} -> {to}");
+                assert_eq!(reopened.page_count(), core.page_count());
+            }
+        }
+        // 줄 수를 바꿔도 첫 쪽에 놓이는 줄 수는 그대로다.
+        for name in ["6-long-tac0-s0", "6-long-tac0-s850"] {
+            for edit in [
+                (|c, p, i| {
+                    c.insert_table_row_native(0, p, i, 0, true).unwrap();
+                }) as Edit,
+                |c, p, i| {
+                    c.delete_table_row_native(0, p, i, 0).unwrap();
+                },
+            ] {
+                let mut core = sample(&format!("{name}.{ext}"));
+                let before = size(&core);
+                let (para, control, _) = table(&core);
+                edit(&mut core, para, control);
+                for reopened in saved(&core) {
+                    assert_eq!(size(&reopened), before, "{name}.{ext}");
+                }
+            }
+        }
+    }
+}
