@@ -3,7 +3,7 @@
 use super::{cell_cut_window, rowspan_block_range, start_cut_covers_cell};
 use crate::model::{control::Control, paragraph::Paragraph, table::Table};
 use crate::renderer::{
-    float_placement::{nested_table_is_overlay, single_cell_page_fragment_bottom},
+    float_placement::nested_table_is_overlay,
     hwpunit_to_px,
     layout::table_layout::NestedTableCut,
     layout::LayoutEngine,
@@ -291,9 +291,10 @@ impl LayoutEngine {
                     || (end == row_hi && !end_cut.is_empty())
             });
             let spacing = hwpunit_to_px(i32::from(child.cell_spacing), self.dpi);
-            let page_bottom =
-                single_cell_page_fragment_bottom(child, window.frame_bottom, self.dpi)
-                    - self.resolved_nested_header_height(child, row_lo, styles);
+            // 조각 inset은 닫는 선의 자리다. 내용은 그 선이 아니라 칸 안쪽 아래까지 놓인다.
+            let page_bottom = window.frame_bottom
+                - hwpunit_to_px(i32::from(child.outer_margin_bottom), self.dpi)
+                - self.resolved_nested_header_height(child, row_lo, styles);
             for span in &mut spans {
                 // 중첩 표의 행 높이는 이 원장을 쓰지 않는다. 유닛 창만 넘긴다.
                 span.accepted_physical_height = None;
