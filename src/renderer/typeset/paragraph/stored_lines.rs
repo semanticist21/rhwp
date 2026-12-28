@@ -659,11 +659,17 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
     {
         return false;
     }
-    // 개체가 든 문단은 개체와 그 뒤 문단까지 저장된 쪽에 맞춰 적혀 있으므로, 옮겨진 앞 표가 그 경계를
-    // 지우지 않는다.
-    let text_boundary = paragraphs
-        .get(para_idx)
-        .is_some_and(|para| para.controls.is_empty());
+    // 줄에 놓인 내용만 든 문단은 앞 표가 옮겨진 만큼 함께 흐른다. 떠 있는 개체의 자리는 문단 줄에 없어
+    // 지금 흐름만으로 쪽을 다시 정할 수 없으므로 저장된 쪽에 둔다.
+    use crate::model::control::Control;
+    let flows_in_line = paragraphs.get(para_idx).is_some_and(|para| {
+        para.controls.iter().all(|control| match control {
+            Control::Table(table) => table.common.treat_as_char,
+            Control::Picture(picture) => picture.common.treat_as_char,
+            Control::Shape(shape) => shape.common().treat_as_char,
+            _ => true,
+        })
+    });
     for item in current_items.iter().rev() {
         use crate::renderer::pagination::PageItem;
         let para_index = match item {
@@ -671,7 +677,7 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
             | PageItem::PartialParagraph { para_index, .. } => *para_index,
             // 앞 표가 자라 옮겨진 표 문단은 글 문단처럼 옛 쪽 구성을 보장하지 않는다.
             PageItem::Table { para_index, .. }
-                if text_boundary
+                if flows_in_line
                     && paragraphs
                         .get(*para_index)
                         .is_some_and(|para| para.stored_flow_shifted) =>

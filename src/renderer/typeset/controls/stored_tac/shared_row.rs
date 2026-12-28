@@ -43,9 +43,10 @@ fn stored_height(line: &LineSeg) -> Option<i32> {
     (line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0).then_some(line.line_height)
 }
 
-/// 줄을 놓는 단의 폭과 문단 아래 간격, 이 쪽에서 글을 옆으로 비키게 하는 개체의 세로 구간(단 상대 px).
+/// 줄을 놓는 단의 폭·높이와 문단 아래 간격, 이 쪽에서 글을 옆으로 비키게 하는 개체의 세로 구간(단 상대 px).
 pub(in crate::renderer::typeset) struct RowColumn {
     pub width: f64,
+    pub height: f64,
     pub spacing_after: f64,
     pub side_wraps: Vec<std::ops::Range<f64>>,
 }
@@ -191,6 +192,8 @@ impl SharedRows {
                 inline_picture_ascent_ratio(style.vertical_alignment)
             });
         let height = self.0.iter().find(|row| row.0 == control)?.2;
+        // 표 하나가 쪽보다 커지면 줄 끝은 쪽 밖에 있다. 옆 표는 쪽에 보이는 만큼의 줄에 맞춘다.
+        let visible = line_height.min(column.height - top);
         let last = self.0.last().is_some_and(|row| row.1 == owner);
         let end = top
             + line_height
@@ -200,7 +203,7 @@ impl SharedRows {
             control_index: control,
             inline: InlineBoxPlacement {
                 x: 0.0,
-                y: top + (line_height - height) * ascent,
+                y: top + (visible - height).max(0.0) * ascent,
                 clearance: 0.0,
                 resolved_x: false,
                 advance_end: Some(end),
