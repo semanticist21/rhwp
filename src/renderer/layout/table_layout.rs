@@ -2422,7 +2422,7 @@ pub(crate) struct ReflowedNestedSourceFrame {
 ///
 /// 저장 위치는 저장할 때의 쪽나눔을 따른다. 지금 조각이 다른 문단에서 시작하면 앞 문단만큼의
 /// 빈 띠가 남고, 조각 안에서 되감긴 줄은 앞 문단 위에 겹친다.
-fn rebase_stored_lines_to_fragment(paragraphs: &mut [Paragraph]) {
+fn rebase_stored_lines_to_fragment(paragraphs: &mut [Paragraph], continued: bool) {
     let mut shift = 0;
     let mut previous: Option<(i32, i32)> = None;
     for para in paragraphs {
@@ -2434,7 +2434,8 @@ fn rebase_stored_lines_to_fragment(paragraphs: &mut [Paragraph]) {
             .saturating_add(last.line_height)
             .saturating_add(last.line_spacing);
         match previous {
-            None => shift = -first,
+            None if continued => shift = -first,
+            None => {}
             Some((top, end)) if first < top => shift = end - first,
             Some(_) => {}
         }
@@ -12794,7 +12795,7 @@ content_cell_y + pad_top + match cell.vertical_align {
                 let mut fragment = cell.clone();
                 fragment.paragraphs = cell.paragraphs[start..end].to_vec();
                 if decided_paragraphs.is_some() {
-                    rebase_stored_lines_to_fragment(&mut fragment.paragraphs);
+                    rebase_stored_lines_to_fragment(&mut fragment.paragraphs, start > 0);
                 }
                 fragment
             });

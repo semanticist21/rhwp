@@ -617,3 +617,66 @@ fn child_table_is_drawn_once_when_cell_spacing_grew_and_nothing_was_edited() {
         }
     }
 }
+
+/// 3쪽에서 칸 39 문단마다 첫 글자의 위끝. 하위 표는 첫 칸 글로 읽는다.
+fn row_span_cell_tops(doc: &HwpDocument) -> [f64; 4] {
+    fn walk(node: &RenderNode, tops: &mut [Option<f64>; 4]) {
+        if let RenderNodeType::TextRun(run) = &node.node_type {
+            let path = run.cell_context.as_ref().map_or(&[][..], |ctx| &ctx.path);
+            if path.len() >= 2 && path[1].cell_index == TYPED.0 && !run.text.trim().is_empty() {
+                let slot = match (path.len(), path[1].cell_para_index, run.text.trim()) {
+                    (_, _, "A0") => Some(0),
+                    (2, 3, _) => Some(1),
+                    (_, _, "B0") => Some(2),
+                    (2, 4, _) => Some(3),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    tops[slot].get_or_insert(node.bbox.y);
+                }
+            }
+        }
+        for child in &node.children {
+            walk(child, tops);
+        }
+    }
+    let mut tops = [None; 4];
+    walk(&doc.build_page_render_tree(2).expect("3쪽").root, &mut tops);
+    tops.map(|top| top.expect("3쪽에 놓인 문단"))
+}
+
+#[test]
+fn a_continued_row_span_cell_keeps_the_order_and_place_of_its_paragraphs() {
+    // 저장 뒤 칸 간격만 넓혀 병합 칸의 저장 줄 위치가 낡은 두 문서다. 한/글 12.30 인쇄에서 이어진
+    // 조각은 A0 표, "같음", B0 표, "가능성" 차례로 25.6px, 25.6px, 16px 간격이고 칸 가운데에 놓인다
+    // (칸 간격 150의 A0는 202px). 종전에는 표 B0을 "가능성" 아래에 그리고 조각을 칸 위끝에 붙였다.
+    let bytes = std::fs::read("tests/fixtures/nested-rowspan-edit/cell-spacing-150.hwp");
+    let wide = HwpDocument::new(&bytes.expect("표본")).expect("열기");
+    for (case, doc) in [("150", &wide), ("600", &open("cell-spacing-600"))] {
+        let [a, same, b, possible] = row_span_cell_tops(doc);
+        for (gap, hancom) in [(same - a, 25.6), (b - same, 25.6), (possible - b, 16.0)] {
+            assert!(
+                (gap - hancom).abs() < 1.0,
+                "{case}: {a} {same} {b} {possible}"
+            );
+        }
+    }
+    let [a, ..] = row_span_cell_tops(&wide);
+    assert!((a - 201.8).abs() < 4.0, "칸 간격 150 A0 {a}");
+}
+
+#[test]
+fn editing_one_cell_keeps_an_untouched_nested_table_on_its_page() {
+    // 칸 하나에만 글을 넣어도 문서 전체가 편집된 것으로 보아, 고치지 않은 다른 칸의 중첩 표를 저장
+    // 줄과 표 높이로 두 번 세었다. 1쪽에서 끝난 표가 2쪽에 높이 0으로 한 번 더 놓이고 한 쪽이 늘었다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 24, 4), (0, 0, 0)];
+    doc.insert_text_in_cell_by_path(0, 3, &path, 0, &SENTENCE.repeat(2))
+        .expect("입력");
+    let hwp = HwpDocument::new(&doc.export_hwp_native().expect("HWP 저장")).expect("다시 열기");
+    for (case, doc) in [("편집 중", &doc), ("hwp", &hwp)] {
+        assert_eq!(doc.page_count(), 8, "{case}");
+        assert_eq!(pages_drawing(doc, "행정처분 이력 없음"), [0], "{case}");
+    }
+}
