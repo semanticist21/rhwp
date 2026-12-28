@@ -1,30 +1,30 @@
 diff --git a/src/renderer/layout/table_layout.rs b/src/renderer/layout/table_layout.rs
-index 9f359d2f4..19b9639ec 100644
+index fbc7a9766..e2c71f418 100644
 --- a/src/renderer/layout/table_layout.rs
 +++ b/src/renderer/layout/table_layout.rs
-@@ -20115,6 +20115,9 @@ content_cell_y + pad_top + match cell.vertical_align {
-                                     && row_cells.iter().any(|cell| {
-                                         cell.paragraphs.iter().any(|p| p.cell_lines_edited)
-                                     }));
+@@ -20117,6 +20117,9 @@ content_cell_y + pad_top + match cell.vertical_align {
+                                     && driver
+                                         .is_some_and(|index| restarts(&row_units[index]) == 1)
+                                     && row_units.iter().all(|units| restarts(units) <= 1));
 +                            if starts_span && !prior_span {
-+                                eprintln!("NCD row {ri} edited {edited_line_cut} plainlines {row_has_plain_line_cuts} source {row_has_plain_source_boundary} keeps {parent_keeps_child_source_frame} restart {plain_restart_cut:?} inpara {row_has_stored_in_paragraph_cut} objframe {stored_object_frame_row:?} driver {driver:?} session {} reflow {reflow_child_frames}", self.profile.get().session_edited());
++                                eprintln!("NCD row {ri} edited {edited_line_cut} plainlines {row_has_plain_line_cuts} source {row_has_plain_source_boundary} keeps {parent_keeps_child_source_frame} restart {plain_restart_cut:?} inpara {row_has_stored_in_paragraph_cut} objframe {stored_object_frame_row:?} driver {driver:?} rh {rh:.1} decl {row_declared_px:.1} cells {:?} session {} reflow {reflow_child_frames}", row_cells.iter().zip(&row_units).map(|(c, u)| (c.col, c.row_span, u.len(), u.iter().map(|u| u.height).sum::<f64>() as i32)).collect::<Vec<_>>(), self.profile.get().session_edited());
 +                            }
                              let span_allows_cut = if starts_span {
                                  !prior_span
                                      // 개체의 첫 조각이 직전 행에서 닫히면 행 전체를 이월한다.
 diff --git a/src/renderer/layout/table_partial/nested_row_trims.rs b/src/renderer/layout/table_partial/nested_row_trims.rs
-index 4524d43c2..e86ca17fd 100644
+index 7f4b51117..15408884c 100644
 --- a/src/renderer/layout/table_partial/nested_row_trims.rs
 +++ b/src/renderer/layout/table_partial/nested_row_trims.rs
-@@ -294,6 +294,7 @@ impl LayoutEngine {
-             let page_bottom =
-                 single_cell_page_fragment_bottom(child, window.frame_bottom, self.dpi)
-                     - self.resolved_nested_header_height(child, row_lo, styles);
+@@ -295,6 +295,7 @@ impl LayoutEngine {
+             let page_bottom = window.frame_bottom
+                 - hwpunit_to_px(i32::from(child.outer_margin_bottom), self.dpi)
+                 - self.resolved_nested_header_height(child, row_lo, styles);
 +            eprintln!("NCD child rows {row_lo}..{row_hi} units {:?} frame_bottom {:.2} page_bottom {page_bottom:.2} header {:.2} spans {:?} cuts {start_cut:?} {end_cut:?}", window.units, window.frame_bottom, self.resolved_nested_header_height(child, row_lo, styles), spans.iter().map(|s| (s.cell_index, s.fragment_cut)).collect::<Vec<_>>());
              for span in &mut spans {
                  // 중첩 표의 행 높이는 이 원장을 쓰지 않는다. 유닛 창만 넘긴다.
                  span.accepted_physical_height = None;
-@@ -308,6 +309,7 @@ impl LayoutEngine {
+@@ -309,6 +310,7 @@ impl LayoutEngine {
                      .iter()
                      .map(|height| height + spacing)
                      .sum();

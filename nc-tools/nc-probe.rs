@@ -232,6 +232,18 @@ fn main() {
             let d = state(typed(&a[2], a[3].parse().unwrap(), 0, a[4].parse().unwrap()), &a[5]);
             for p in 0..d.page_count() { boxes(&d.build_page_render_tree(p).unwrap().root, p + 1, 0); }
         }
+        // one <파일> <구역> <문단> <경로 a.b.c/...> <개체> <칸> <반복> <상태> <첫 쪽> <끝 쪽>
+        "one" => {
+            let u = |i: usize| a[i].parse::<usize>().unwrap();
+            let mut d = open(&a[2]);
+            let mut p: Path = a[5].split('/').filter(|x| !x.is_empty()).map(|x| { let v: Vec<usize> = x.split('.').map(|y| y.parse().unwrap()).collect(); (v[0], v[1], v[2]) }).collect();
+            p.push((u(6), u(7), 0));
+            if u(8) > 0 { d.insert_text_in_cell_by_path(u(3), u(4), &p, 0, &S.repeat(u(8))).expect("입력"); }
+            let d = state(d, &a[9]);
+            println!("판정 {}", judge(&d));
+            for r in all_runs(&d).iter().filter(|r| !r.seen) { println!("안보임 쪽{} {:?} {:.1}..{:.1} {}", r.page, r.key.2, r.b[1], r.b[3], r.text); }
+            for q in u(10)..=u(11).min(d.page_count() as usize) { boxes(&d.build_page_render_tree(q as u32 - 1).unwrap().root, q as u32, 0); }
+        }
         "sweep" => sweep(&a[2]),
         "matrix" => {
             for f in &a[2..] {
