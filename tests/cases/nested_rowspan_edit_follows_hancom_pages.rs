@@ -726,6 +726,31 @@ fn editing_one_cell_keeps_an_untouched_nested_table_on_its_page() {
     }
 }
 
+#[test]
+fn a_row_added_to_a_nested_table_keeps_the_table_below_its_text() {
+    // 21217935: 표 높이만 바뀐 호스트 문단을 편집한 줄로 표시해, 표가 한 줄(14.7px) 아래에 그려지고
+    // 표의 끝 줄 "(지자체에서 미통보 및…"이 칸 밖으로 잘렸다.
+    let file = std::fs::read("samples/task2097/21217935_simsa_jipyo.hwp").expect("표본");
+    let mut doc = HwpDocument::new(&file).expect("열기");
+    let path = [(0, 5, 2), (0, 0, 2), (0, 0, 0)];
+    doc.insert_table_row_by_path_native(0, 3, &path, 0, true)
+        .expect("줄 추가");
+    let saved = HwpDocument::new(&doc.export_hwp_native().expect("저장")).expect("다시 열기");
+    fn last_line_top(node: &RenderNode) -> Option<f64> {
+        match &node.node_type {
+            RenderNodeType::TextRun(run) if run.text.contains("지자체에서 미통보") => {
+                Some(node.bbox.y)
+            }
+            _ => node.children.iter().find_map(last_line_top),
+        }
+    }
+    let top = |doc: &HwpDocument| {
+        last_line_top(&doc.build_page_render_tree(0).expect("렌더 트리").root).expect("끝 줄")
+    };
+    assert_eq!(doc.page_count(), saved.page_count());
+    assert!((top(&doc) - top(&saved)).abs() < 1.0);
+}
+
 /// 문서의 첫 표를 가진 본문 문단.
 fn first_table_paragraph(doc: &HwpDocument) -> usize {
     let is_table = |control: &Control| matches!(control, Control::Table(_));
@@ -738,8 +763,8 @@ fn first_table_paragraph(doc: &HwpDocument) -> usize {
 
 #[test]
 fn a_grown_row_that_starts_low_on_a_page_reopens_on_the_same_pages() {
-    // 무작위로 만든 두 문서다. 병합 칸이 시작하는 행이 쪽 아래쪽에서 자라면 첫 조각이 짧다. 종전에는
-    // 저장한 되감김을 쪽 경계로 읽지 않아, 다시 연 행이 통째로 다음 쪽에 놓이고 넘친 글이 가려졌다.
+    // 무작위로 만든 두 문서다. 저장 줄이 없어 되감김도 적을 수 없다. 종전에는 병합 칸이 시작하는 행을
+    // 편집 중에만 글줄에서 나눠, 다시 연 행이 통째로 다음 쪽에 놓이고 넘친 글이 가려졌다.
     for (name, path, repeat) in [
         ("grown-row-low-on-page", [(0, 0, 5), (0, 9, 0)], 9),
         ("grown-row-over-three-pages", [(0, 0, 1), (0, 14, 0)], 30),
