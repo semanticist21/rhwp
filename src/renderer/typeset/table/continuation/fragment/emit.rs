@@ -291,15 +291,13 @@ impl TypesetEngine {
         let mut partial_height: f64 =
             consumed + header_overhead + hwpunit_to_px(table.outer_cell_spacing_hu(), self.dpi);
         // 컷으로 끝난 행 앞까지의 높이. 그 행은 여기서 쪽 끝까지 자리를 쓴다.
-        let height_before_cut_row =
-            (split_end_limit > 0.0 && split_block_start.is_none()).then(|| {
-                partial_height
-                    - if split_end_reserved > 0.0 {
-                        split_end_reserved
-                    } else {
-                        split_end_limit
-                    }
-            });
+        let cut_row_height = if split_end_reserved > 0.0 {
+            split_end_reserved
+        } else {
+            split_end_limit
+        };
+        let height_before_cut_row = (split_end_limit > 0.0 && split_block_start.is_none())
+            .then_some(partial_height - cut_row_height);
         if let Some(accepted) = &block_acceptance {
             partial_height += accepted.height_delta;
         }
