@@ -2898,6 +2898,18 @@ impl TypesetEngine {
                     .unwrap_or(0.0)
             };
             let cell_box = |first: usize, end: usize| (first..end).map(row_box).sum::<f64>();
+            // 컷으로 끝난 행이 이 쪽에서 예약한 몫. 행 전체 높이에 남은 쪽 높이를 더하면 자리를 넘겨 잡는다.
+            let reserved_end_row = (split_end_limit > 0.0)
+                .then(|| drawn_end_row.unwrap_or(split_end_reserved.max(split_end_limit)));
+            let accepted_cell_box = |first: usize, end: usize| {
+                (first..end)
+                    .map(|row| {
+                        reserved_end_row
+                            .filter(|_| row + 1 == end_row)
+                            .unwrap_or_else(|| row_box(row))
+                    })
+                    .sum::<f64>()
+            };
             let cut = crate::renderer::layout::FragmentCut {
                 start_row: cursor_row,
                 end_row,
@@ -2917,7 +2929,7 @@ impl TypesetEngine {
                 layout_engine.nested_span_cuts_in_fragment(
                     row_geometry_table,
                     cut,
-                    &cell_box,
+                    &accepted_cell_box,
                     page_end_room(partial_height),
                     &nested_row_trims,
                     styles,
