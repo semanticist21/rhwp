@@ -4964,16 +4964,19 @@ impl TypesetEngine {
                 prefix_advance = 0.0;
             }
             let start = origin(st).unwrap_or(st.current_height - prefix_advance);
-            let place = |top: f64| {
-                rows.placement(
-                    para,
-                    ctrl_idx,
-                    (start, top),
-                    fmt.spacing_after,
-                    styles,
-                    self.dpi,
-                )
+            let area = st.inline_flow_column();
+            let column = controls::stored_tac::shared_row::RowColumn {
+                width: area.width,
+                spacing_after: fmt.spacing_after,
+                side_wraps: (st.side_wrap_exclusions.values())
+                    .map(|wrap| {
+                        let y = |hu| hwpunit_to_px(hu, self.dpi) - area.y;
+                        y(wrap.vertical.start)..y(wrap.vertical.end)
+                    })
+                    .collect(),
             };
+            let place =
+                |top: f64| rows.placement(para, ctrl_idx, (start, top), &column, styles, self.dpi);
             let top = if opens {
                 Some(st.current_height + before(st))
             } else {

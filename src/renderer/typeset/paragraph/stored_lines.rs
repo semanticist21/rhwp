@@ -659,6 +659,11 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
     {
         return false;
     }
+    // 표 문단은 자기 저장 줄로 쪽을 정하므로 옮겨진 앞 표가 그 경계를 지우지 않는다.
+    let text_boundary = paragraphs.get(para_idx).is_some_and(|para| {
+        !(para.controls.iter())
+            .any(|control| matches!(control, crate::model::control::Control::Table(_)))
+    });
     for item in current_items.iter().rev() {
         use crate::renderer::pagination::PageItem;
         let para_index = match item {
@@ -666,9 +671,10 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
             | PageItem::PartialParagraph { para_index, .. } => *para_index,
             // 앞 표가 자라 옮겨진 표 문단은 글 문단처럼 옛 쪽 구성을 보장하지 않는다.
             PageItem::Table { para_index, .. }
-                if paragraphs
-                    .get(*para_index)
-                    .is_some_and(|para| para.stored_flow_shifted) =>
+                if text_boundary
+                    && paragraphs
+                        .get(*para_index)
+                        .is_some_and(|para| para.stored_flow_shifted) =>
             {
                 *para_index
             }

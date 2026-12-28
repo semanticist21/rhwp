@@ -43,6 +43,13 @@ fn stored_height(line: &LineSeg) -> Option<i32> {
     (line.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0).then_some(line.line_height)
 }
 
+/// 줄을 놓는 단의 폭과 문단 아래 간격, 이 쪽에서 글을 옆으로 비키게 하는 개체의 세로 구간(단 상대 px).
+pub(in crate::renderer::typeset) struct RowColumn {
+    pub width: f64,
+    pub spacing_after: f64,
+    pub side_wraps: Vec<std::ops::Range<f64>>,
+}
+
 impl SharedRows {
     /// 표 둘 이상이 함께 쓰는 줄이 있고 모든 표 줄의 높이와 폭이 맞는 문단이면 표마다의 줄이다.
     /// `measured`는 이 문단의 표를 지금 내용으로 잰 높이다.
@@ -135,7 +142,7 @@ impl SharedRows {
         para: &Paragraph,
         control: usize,
         (origin, top): (f64, f64),
-        spacing_after: f64,
+        column: &RowColumn,
         styles: &ResolvedStyleSet,
         dpi: f64,
     ) -> Option<StoredTacControlPlacement> {
@@ -150,11 +157,29 @@ impl SharedRows {
                 .map(|table| px(outer_width(table)))
                 .sum()
         };
-        let pen = super::owned_row::stored_row_horizontal_pen(
+        let line_height = self.line_height(para, owner, dpi);
+        let style = styles.para_styles.get(para.para_shape_id as usize)?;
+        let mut lane = (
+            hwpunit_to_px(line.column_start, dpi),
+            hwpunit_to_px(line.segment_width, dpi),
+        );
+        // 우리가 만든 줄은 문서를 열 때의 자리에서 그림 옆으로 비켰다. 표가 자라 그림 아래나 다음 쪽으로
+        // 간 줄은 비킬 것이 없으므로 단의 처음부터 쓴다.
+        if stored_height(line).is_none()
+            && lane.0 > style.margin_left + 1.0
+            && !(column.side_wraps.iter())
+                .any(|wrap| wrap.start < top + line_height && top < wrap.end)
+        {
+            lane = (
+                style.margin_left,
+                column.width - style.margin_left - style.margin_right,
+            );
+        }
+        let pen = super::owned_row::row_horizontal_pen(
             para,
             owner,
-            width_until(usize::MAX),
-            width_until(control),
+            lane,
+            (width_until(usize::MAX), width_until(control)),
             styles,
             dpi,
         )?;
@@ -166,12 +191,11 @@ impl SharedRows {
                 inline_picture_ascent_ratio(style.vertical_alignment)
             });
         let height = self.0.iter().find(|row| row.0 == control)?.2;
-        let line_height = self.line_height(para, owner, dpi);
         let last = self.0.last().is_some_and(|row| row.1 == owner);
         let end = top
             + line_height
             + hwpunit_to_px(line.line_spacing, dpi)
-            + if last { spacing_after } else { 0.0 };
+            + if last { column.spacing_after } else { 0.0 };
         Some(StoredTacControlPlacement {
             control_index: control,
             inline: InlineBoxPlacement {

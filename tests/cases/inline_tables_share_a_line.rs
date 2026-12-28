@@ -8,8 +8,8 @@ use serde_json::Value;
 
 const PNG: &[u8] = include_bytes!("../../assets/logo/logo-16.png");
 
-/// `para` 문단에 붙어 단 오른쪽에 놓이는 어울림 그림을 넣는다.
-fn add_picture(core: &mut DocumentCore, para: usize, height: u32) {
+/// `para` 문단에 붙어 단의 `side`쪽에 놓이는 어울림 그림을 넣는다.
+fn add_picture(core: &mut DocumentCore, para: usize, side: &str, height: u32) {
     let made = core
         .insert_picture_native(
             0,
@@ -32,7 +32,9 @@ fn add_picture(core: &mut DocumentCore, para: usize, height: u32) {
         0,
         para,
         made["controlIdx"].as_u64().unwrap() as usize,
-        r#"{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","horzAlign":"Right","horzOffset":0,"vertOffset":0}"#,
+        &format!(
+            r#"{{"treatAsChar":false,"textWrap":"Square","vertRelTo":"Para","horzRelTo":"Column","horzAlign":"{side}","horzOffset":0,"vertOffset":0}}"#
+        ),
     )
     .unwrap();
 }
@@ -52,7 +54,7 @@ fn tables(above: usize, picture: bool) -> DocumentCore {
         core.split_paragraph_native(0, 0, 0, None).unwrap();
     }
     if picture {
-        add_picture(&mut core, 0, 20000);
+        add_picture(&mut core, 0, "Right", 20000);
     }
     DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap()
 }
@@ -273,19 +275,23 @@ fn tables_below_an_empty_paragraph_with_a_shape_keep_their_place() {
 #[test]
 fn tables_beside_a_picture_follow_their_lines() {
     // 그림 옆 줄에서 시작한 표가 자라 쪽을 넘어도 뒤 문단의 표를 덮지 않고, 저장본과 같은 자리에 놓인다.
+    // 다음 쪽으로 간 표는 그림이 비운 자리까지 쓴다.
     let text = "긴 글을 칸에 넣는다. ".repeat(15);
-    for rows in [&[4, 2, 1][..], &[1, 2, 4]] {
-        for nth in 0..rows.len() {
-            let mut core = stacked(rows, 2, false);
-            for _ in 0..14 {
-                core.split_paragraph_native(0, 0, 0, None).unwrap();
+    for side in ["Right", "Left"] {
+        for rows in [&[4, 2, 1][..], &[1, 2, 4]] {
+            for nth in 0..rows.len() {
+                let mut core = stacked(rows, 2, false);
+                for _ in 0..14 {
+                    core.split_paragraph_native(0, 0, 0, None).unwrap();
+                }
+                add_picture(&mut core, 14, side, 9000);
+                let mut core =
+                    DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
+                let (para, control) = table_at(&core, nth);
+                core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
+                    .unwrap();
+                check(&core, &format!("그림 {side} {rows:?} {nth}번째 표"));
             }
-            add_picture(&mut core, 14, 9000);
-            let mut core = DocumentCore::from_bytes(&core.export_hwpx_native().unwrap()).unwrap();
-            let (para, control) = table_at(&core, nth);
-            core.insert_text_in_cell_native(0, para, control, 0, 0, 0, &text)
-                .unwrap();
-            check(&core, &format!("그림 옆 {rows:?} {nth}번째 표"));
         }
     }
 }
