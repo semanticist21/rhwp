@@ -1,0 +1,3 @@
+samples/hwp3-sample11.hwp|117
+samples/86712_regulatory_analysis.hwp|25
+samples/mel-001.hwp|5
