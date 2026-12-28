@@ -1356,11 +1356,42 @@ pub(crate) fn ascii_starts_with_ci(haystack: &[u8], needle: &[u8]) -> bool {
         .all(|(h, n)| h.to_ascii_lowercase() == *n)
 }
 
+/// `rest` 가 `name`(소문자) 요소의 여는 태그로 시작하는지. 이름 끝까지 맞춰 `<p` 가
+/// `<pre>`·`<path>` 를, `<th` 가 `<thead>` 를, `<tr` 이 `<track>` 을 잡지 않게 한다.
+pub(crate) fn opens_tag(rest: &str, name: &str) -> bool {
+    opens_tag_bytes(rest.as_bytes(), name.as_bytes())
+}
+
+fn opens_tag_bytes(rest: &[u8], name: &[u8]) -> bool {
+    rest.first() == Some(&b'<')
+        && ascii_starts_with_ci(&rest[1..], name)
+        && rest
+            .get(1 + name.len())
+            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+}
+
+/// `from` 뒤에서 `names` 가운데 가장 먼저 나오는 여는 태그의 바이트 위치와 이름.
+pub(crate) fn find_open_tag<'a>(
+    html: &str,
+    from: usize,
+    names: &[&'a str],
+) -> Option<(usize, &'a str)> {
+    let bytes = html.as_bytes();
+    (from..bytes.len())
+        .filter(|&pos| bytes[pos] == b'<')
+        .find_map(|pos| {
+            names
+                .iter()
+                .find(|name| opens_tag_bytes(&bytes[pos..], name.as_bytes()))
+                .map(|&name| (pos, name))
+        })
+}
+
 /// 바이트 인덱스 기반으로 닫는 태그를 찾는다 (parse_table_html 등 바이트 기반 파서 용).
 /// start_pos는 바이트 인덱스이며, 반환값도 바이트 인덱스이다.
 pub(crate) fn find_closing_tag(html: &str, start_pos: usize, tag_name: &str) -> usize {
     let bytes = html.as_bytes();
-    let open_tag = format!("<{}", tag_name).to_lowercase().into_bytes();
+    let open_name = tag_name.to_lowercase();
     let close_tag = format!("</{}>", tag_name).to_lowercase().into_bytes();
     let len = bytes.len();
 
@@ -1379,9 +1410,9 @@ pub(crate) fn find_closing_tag(html: &str, start_pos: usize, tag_name: &str) -> 
                 continue;
             }
             // 여는 태그 확인
-            if ascii_starts_with_ci(&bytes[pos..], &open_tag) {
+            if opens_tag_bytes(&bytes[pos..], open_name.as_bytes()) {
                 depth += 1;
-                pos += open_tag.len();
+                pos += 1 + open_name.len();
                 continue;
             }
         }
@@ -1417,7 +1448,10 @@ pub(crate) fn find_closing_tag_chars(chars: &[char], start_pos: usize, tag_name:
             // 여는 태그 확인
             if pos + open_tag.len() <= len {
                 let slice: String = chars[pos..pos + open_tag.len()].iter().collect();
-                if slice.to_lowercase() == open_tag.iter().collect::<String>() {
+                let ends = chars
+                    .get(pos + open_tag.len())
+                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, '>' | '/'));
+                if ends && slice.to_lowercase() == open_tag.iter().collect::<String>() {
                     depth += 1;
                     pos += open_tag.len();
                     continue;
@@ -1432,7 +1466,8 @@ pub(crate) fn find_closing_tag_chars(chars: &[char], start_pos: usize, tag_name:
 
 /// HTML 태그의 style 속성에서 인라인 스타일 문자열을 추출한다.
 pub(crate) fn parse_inline_style(tag: &str) -> String {
-    let tag_lower = tag.to_lowercase();
+    // 찾은 자리로 원문을 자르므로 바이트 길이가 바뀌지 않는 ASCII 소문자만 쓴다.
+    let tag_lower = tag.to_ascii_lowercase();
     if let Some(style_start) = tag_lower.find("style=\"") {
         let after = &tag[style_start + 7..];
         if let Some(end) = after.find('"') {
@@ -1671,7 +1706,8 @@ fn html_attribute_value<'a>(
 
 /// HTML 태그에서 숫자 속성값을 추출한다.
 pub(crate) fn parse_html_attr_f64(tag: &str, attr: &str) -> Option<f64> {
-    let val_str = html_quoted_attribute(tag, attr)?.trim();
+    // 엑셀·워드는 colspan=4 처럼 따옴표 없이 적는다.
+    let val_str = html_attribute(tag, attr, false)?.trim();
     // 한글은 `width="97pt"` 로 낸다 — pt 를 px 로 읽으면 그림이 25% 작아진다.
     // "200px"·"200" → 200.0, "97pt" → 129.3(px), "2cm"·"20mm" 도 px 로 환산.
     let (num_str, factor) = if let Some(v) = val_str.strip_suffix("pt") {
