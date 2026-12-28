@@ -345,7 +345,15 @@ fn colspan_skips_an_occupied_cell_in_the_middle_of_its_range() {
             .iter()
             .map(|cell| (cell.0, cell.1, cell.2, cell.3))
             .collect::<Vec<_>>(),
-        [(0, 0, 1, 1), (0, 1, 2, 1), (1, 2, 1, 2)]
+        // 칸이 없는 자리는 빈 칸으로 채운다.
+        [
+            (0, 0, 1, 1),
+            (0, 1, 2, 1),
+            (0, 2, 1, 1),
+            (0, 3, 1, 1),
+            (1, 0, 1, 1),
+            (1, 2, 1, 2)
+        ]
     );
     assert_saved_geometry(target, &expected);
 }
@@ -370,10 +378,14 @@ fn invalid_or_zero_css_dimensions_fall_back_and_oversized_grids_or_heights_fail(
         };
         assert_saved_geometry_as(target, &shape, &laid_out);
     }
+    // 마지막 행을 넘는 rowspan 은 잘리므로 큰 격자는 행을 실제로 적는다.
+    let tall = format!(
+        r#"<table><tr><td rowspan="64" colspan="65535"></td></tr>{}</table>"#,
+        "<tr></tr>".repeat(63)
+    );
     for html in [
-        r#"<table><tr><td rowspan="65535"></td></tr><tr><td rowspan="65535"></td></tr></table>"#,
         r#"<table><tr><td colspan="65535"></td><td></td></tr></table>"#,
-        r#"<table><tr><td rowspan="64" colspan="65535"></td></tr></table>"#,
+        tall.as_str(),
         r#"<table><tr><td style="height:42949672.95pt"></td></tr><tr><td style="height:42949672.95pt"></td></tr></table>"#,
     ] {
         let mut target = blank();

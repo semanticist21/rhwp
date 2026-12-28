@@ -185,6 +185,14 @@ fn unquoted_spans_and_missing_cells_become_a_whole_grid() {
         cells("<table><tr></tr><tr><td>a</td><td>b</td></tr></table>").len(),
         4
     );
+    assert_eq!(
+        cells("<table><tr><td rowspan=65535>a</td></tr><tr><td rowspan=65535>b</td></tr></table>"),
+        [
+            cell(0, 0, 2, 1, &["a"]),
+            cell(0, 1, 1, 1, &[""]),
+            cell(1, 1, 1, 1, &["b"]),
+        ]
+    );
     // 빈 자리가 아주 많으면 이어진 자리를 한 칸으로 채운다.
     let wide = format!(
         "<table><tr><td colspan=900>a</td></tr>{}</table>",
@@ -196,12 +204,21 @@ fn unquoted_spans_and_missing_cells_become_a_whole_grid() {
 #[test]
 fn copied_table_keeps_a_last_row_that_only_merged_cells_cover() {
     let core = pasted("<table><tr><td rowspan=2>a</td><td rowspan=2>b</td></tr><tr></tr></table>");
-    let at = core.document().sections[0]
+    let (at, control) = core.document().sections[0]
         .paragraphs
         .iter()
-        .position(|p| !p.controls.is_empty())
+        .enumerate()
+        .find_map(|(at, p)| {
+            let control = p
+                .controls
+                .iter()
+                .position(|control| matches!(control, Control::Table(_)))?;
+            Some((at, control))
+        })
         .unwrap();
-    let html = core.export_control_html_native(0, at, &[], 0).unwrap();
+    let html = core
+        .export_control_html_native(0, at, &[], control)
+        .unwrap();
     assert_eq!(html.matches("<tr>").count(), 2, "{html}");
     assert_eq!(
         cells(&html),
