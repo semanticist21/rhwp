@@ -112,6 +112,28 @@ pub(super) fn inline_equations_explain_row(
                 .line_spacing
 }
 
+/// 저장 줄 높이가 줄에 놓인 표·그림·도형 하나의 높이(또는 바깥 여백까지)와 같은가.
+fn inline_object_explains_row(para: &Paragraph, seg: &crate::model::paragraph::LineSeg) -> bool {
+    para.controls.iter().any(|control| {
+        let (height, margin) = match control {
+            Control::Table(table) if table.common.treat_as_char => {
+                (table.common.height as i32, &table.common.margin)
+            }
+            Control::Picture(picture) if picture.common.treat_as_char => {
+                (picture.common.height as i32, &picture.common.margin)
+            }
+            Control::Shape(shape) if shape.common().treat_as_char => {
+                (shape.flow_height_hu(), &shape.common().margin)
+            }
+            _ => return false,
+        };
+        let occupied = height
+            .saturating_add(i32::from(margin.top))
+            .saturating_add(i32::from(margin.bottom));
+        seg.line_height == height || seg.line_height == occupied
+    })
+}
+
 /// 사다리를 읽는 규칙은 구역 전체에 한 번 정한다. 편집으로 다시 짠 문단(줄이 여럿이거나 다른 튜플)은
 /// 합성 사다리의 증거에서 빼되 사다리의 이음은 그대로 본다. 빼지 않으면 글자 모양을 같은 값으로 다시
 /// 적용하기만 해도 나머지 합성 문단 전부가 저장 줄을 믿는 쪽으로 넘어가 쪽 수가 바뀐다(hwpx-02 5 → 6쪽).
@@ -199,6 +221,7 @@ pub(crate) fn stored_line_ladder_is_uniform_filler(
         let stored_advance = hwpunit_to_px(step, DEFAULT_DPI);
         let font_contradiction = max_fs > 0.0
             && (font_lh + font_ls - stored_advance).abs() > 0.5
+            && !inline_object_explains_row(para, seg)
             && !inline_equations_explain_row(
                 para,
                 seg,
