@@ -207,6 +207,40 @@ impl TypesetEngine {
             }
             let rowbreak_rowspan_row_splittable =
                 mt.allows_row_break_split() && can_intra_split && row_units_splittable;
+            // 이어받은 병합 행의 남은 상자가 쪽보다 크면, 일반 칸의 글이 끝났어도 쪽 끝에서 자르고 나머지를 다음
+            // 쪽으로 잇는다. 통째로 놓으면 이 행에서 끝나는 병합 칸의 글이 종이 아래로 나가 보이지 않는다.
+            // 다시 조판한 행은 아래 빈 꼬리 컷이 같은 일을 한다.
+            let page_rest = (avail_for_rows - consumed - cs_before).max(0.0);
+            if rowspan_touched[r]
+                && r == cursor_row
+                && !start_cut_is_block
+                && start_row_height_override.is_some()
+                && page_rest > 0.5
+                && mt.allows_row_break_split()
+                && can_intra_split
+                && !layout_engine.row_uses_reflow_physical_frame(table, r)
+                && row_query.required_height(
+                    row_query.whole_row_height(start_cut, cut_row_h),
+                    consumed,
+                    cs_before,
+                ) > page_rest + 0.5
+            {
+                let table::scan::row::RowBandProbe {
+                    probe,
+                    visible_height,
+                } = row_query.probe_band(start_cut, page_rest);
+                if probe.fully_consumed
+                    && !probe.end_cut.is_empty()
+                    && visible_height <= page_rest + 0.5
+                {
+                    consumed += cs_before + page_rest;
+                    end_row = r + 1;
+                    split_end_cut = probe.end_cut;
+                    split_end_limit = page_rest;
+                    end_row_height_override = Some(page_rest);
+                    return false;
+                }
+            }
             if rowspan_touched[r] && !rowbreak_rowspan_row_splittable {
                 // 실제로 수용한 앞 행들의 높이(consumed)를 사용한다. 이전 행의
                 // 증분까지 포함하며, 늘린 높이가 안 맞으면 원래 높이로 되돌리지 않는다.

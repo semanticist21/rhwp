@@ -21,6 +21,20 @@ fn table(core: &DocumentCore, (section, para, control): At) -> &Table {
     }
 }
 
+/// 칸이 둘 이상인 첫 표.
+fn first_table(core: &DocumentCore) -> At {
+    for (section, body) in core.document().sections.iter().enumerate() {
+        for (para, host) in body.paragraphs.iter().enumerate() {
+            for (control, item) in host.controls.iter().enumerate() {
+                if matches!(item, Control::Table(table) if table.cells.len() > 1) {
+                    return (section, para, control);
+                }
+            }
+        }
+    }
+    panic!("표가 없습니다");
+}
+
 /// 화면, HWP 저장본, HWPX 저장본에서 읽은 값.
 fn everywhere<T>(core: &DocumentCore, read: impl Fn(&DocumentCore) -> T) -> [T; 3] {
     [
@@ -87,19 +101,32 @@ fn a_table_split_over_pages_keeps_the_height_of_its_first_page() {
     }
 }
 
-/// 표에 그린 글자 수와 문서에 든 글자 수. 빈칸은 세지 않는다.
+fn runs(core: &DocumentCore, page: u32) -> Vec<serde_json::Value> {
+    let layout = core.get_page_text_layout_native(page).unwrap();
+    let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
+    layout["runs"].as_array().unwrap().clone()
+}
+
+/// 표에 그린 글자 수와 문서에 든 글자 수. 칸 안의 표, 빈칸, 종이 아래로 나간 글은 세지 않고, 되풀이한 머리
+/// 행은 한 번 센다.
 fn drawn_and_written(core: &DocumentCore, at: At) -> (usize, usize) {
     let count = |text: &str| text.chars().filter(|c| !c.is_whitespace()).count();
-    let mut drawn = 0;
+    let mut drawn = std::collections::HashMap::new();
     for page in 0..core.page_count() {
-        let layout = core.get_page_text_layout_native(page).unwrap();
-        let layout: serde_json::Value = serde_json::from_str(&layout).unwrap();
-        for run in layout["runs"].as_array().unwrap() {
-            if run["parentParaIdx"] == at.1 && run["controlIdx"] == at.2 {
-                drawn += count(run["text"].as_str().unwrap());
+        let info: serde_json::Value =
+            serde_json::from_str(&core.get_page_info_native(page).unwrap()).unwrap();
+        for run in runs(core, page) {
+            if run["parentParaIdx"] == at.1
+                && run["controlIdx"] == at.2
+                && run["cellPath"].as_array().unwrap().len() == 1
+                && run["y"].as_f64() < info["height"].as_f64()
+            {
+                let place = (run["cellPath"].to_string(), run["charStart"].to_string());
+                drawn.insert(place, count(run["text"].as_str().unwrap()));
             }
         }
     }
+    let drawn = drawn.values().sum();
     let written = (table(core, at).cells.iter())
         .flat_map(|cell| &cell.paragraphs)
         .map(|para| count(&para.text))
@@ -132,6 +159,37 @@ fn a_merged_cell_ending_on_a_split_row_shows_all_its_text() {
         }
         check(&core, &format!("글자 크기 {size}"));
     }
+}
+
+#[test]
+fn a_picture_taller_than_the_page_does_not_stop_a_merged_cell() {
+    // 되풀이하는 머리 행을 뺀 자리보다 큰 그림이 여러 쪽에 걸친 병합 칸에 있다. 화면은 같은 줄을 끝없이
+    // 다시 열었고, 다시 연 문서는 남은 글을 한 쪽 아래로 밀어 냈다.
+    let mut core = open("samples/issue10187/pps_design_eval_guideline_comparison.hwp");
+    let at = first_table(&core);
+    let loaded = drawn_and_written(&core, at);
+    core.insert_table_row_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    assert_eq!(
+        everywhere(&core, |core| drawn_and_written(core, at)),
+        [loaded; 3]
+    );
+}
+
+#[test]
+fn a_paragraph_that_does_not_fit_after_a_pushed_page_moves_on() {
+    // 줄을 넣어 밀린 쪽의 끝에서 덜 센 줄간격이 쌓여, 제목이 본문 아래에 그려졌다.
+    let mut core = open("samples/hwp3-sample16-hwp5.hwp");
+    let at = first_table(&core);
+    core.insert_table_row_native(at.0, at.1, at.2, 0, true)
+        .unwrap();
+    let page = |core: &DocumentCore| {
+        (0..core.page_count()).find(|&page| {
+            (runs(core, page).iter())
+                .any(|run| run["paraIdx"] == 192 && run["parentParaIdx"].is_null())
+        })
+    };
+    assert_eq!(everywhere(&core, page), [Some(7); 3]);
 }
 
 #[test]
