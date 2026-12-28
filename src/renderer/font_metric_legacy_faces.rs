@@ -235,7 +235,36 @@ const fn single(code: u32, widths: &'static [u16]) -> LatinRange {
     }
 }
 
-pub(super) static METRICS: [FontMetric; 11] = [
+// 신명 태고딕. pdf/exam_kor-2022.pdf의 `학생 3 :`과 `[38～42]`에서 읽은 Type3 /Widths다.
+// 표시 대체(HY중고딕)의 좁은 숫자로 재면 14쪽 `담고` 뒤에 `있`이 더 들어간다.
+// 숫자는 1·2·3만 인쇄돼 있고, 나머지 숫자는 위 신명 표들처럼 같은 폭으로 둔다.
+static HEAVY_GOTHIC_DIGITS: [u16; 10] = [690; 10];
+static RANGES_HEAVY_GOTHIC: [LatinRange; 6] = [
+    LatinRange {
+        start: 0x0028,
+        end: 0x0029,
+        widths: &[500, 500],
+    },
+    single(0x002c, &[400]),
+    single(0x002e, &[400]),
+    LatinRange {
+        start: 0x0030,
+        end: 0x0039,
+        widths: &HEAVY_GOTHIC_DIGITS,
+    },
+    single(0x005b, &[500]),
+    single(0x005d, &[500]),
+];
+
+pub(super) static METRICS: [FontMetric; 12] = [
+    FontMetric {
+        name: "신명 태고딕 (HFT)",
+        bold: false,
+        italic: false,
+        em_size: 1000,
+        latin_ranges: &RANGES_HEAVY_GOTHIC,
+        hangul: None,
+    },
     FontMetric {
         name: "신명 디나루 (HFT)",
         bold: false,
@@ -325,6 +354,7 @@ pub(crate) fn metric_face_name(requested: &str) -> Option<&'static str> {
         "신명 중고딕" => Some("신명 중고딕 (HFT)"),
         "신명 순명조" => Some("신명 순명조 (HFT)"),
         "신명 중명조" => Some("신명 중명조 (HFT)"),
+        "신명 태고딕" => Some("신명 태고딕 (HFT)"),
         "중간공한" | "Konghan Normal" => Some("중간공한 (HFT)"),
         "시스템" => Some("시스템 (HFT)"),
         "HCI Hollyhock" => Some("HCI Hollyhock (HFT)"),

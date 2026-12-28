@@ -405,3 +405,19 @@ fn exam_square_rows_with_invalid_source_witness_reflow_in_the_current_frame() {
         }
     }
 }
+
+/// 14쪽 `학생 3 : 교훈은 …`. 한컴 2022 인쇄본과 저장 줄은 모두 `있어야`와 `그런데` 앞에서 줄을 바꾼다.
+/// 앞머리 숫자(신명 태고딕, 0.69em)를 좁게 재면 `있`과 `그`가 앞줄에 남는다.
+#[test]
+fn heavy_gothic_digit_keeps_the_printed_line_breaks() {
+    for input in INPUTS {
+        let text = exam(input).extract_page_text_native(13).unwrap();
+        for start in ["있어야 하는 거 아냐?", "그런데 우리 교훈은"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with(start)),
+                "{input}: `{start}` 줄이 없다"
+            );
+        }
+    }
+}
