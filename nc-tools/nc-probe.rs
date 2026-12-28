@@ -88,7 +88,11 @@ fn texts(d: &HwpDocument) -> (BTreeMap<Key, String>, Vec<Nest>) {
     (m, n)
 }
 struct Run { key: Key, at: usize, text: String, page: u32, b: [f64; 4], seen: bool }
-fn runs(node: &RenderNode, page: u32, clip: [f64; 4], out: &mut Vec<Run>) {
+// shift: 칸 깊이마다 조각이 잘라 낸 앞 문단 수. 조각 칸의 런은 잘린 칸 안의 문단 번호를 적는다.
+fn runs(node: &RenderNode, page: u32, clip: [f64; 4], shift: &[usize], out: &mut Vec<Run>) {
+    let mut own = shift.to_vec();
+    if let RenderNodeType::TableCell(c) = &node.node_type { own.push(c.model_para_range.map_or(0, |r| r.0)); }
+    let shift = &own[..];
     let b = [node.bbox.x, node.bbox.y, node.bbox.x + node.bbox.width, node.bbox.y + node.bbox.height];
     let mut clip = clip;
     match &node.node_type {
@@ -97,13 +101,13 @@ fn runs(node: &RenderNode, page: u32, clip: [f64; 4], out: &mut Vec<Run>) {
             if let (Some(c), Some(s), Some(at)) = (&r.cell_context, r.section_index, r.char_start) {
                 if c.path.len() > 1 && !r.text.trim().is_empty() {
                     let mid = (b[1] + b[3]) / 2.0;
-                    out.push(Run { key: (s, c.parent_para_index, c.path.iter().map(|e| (e.control_index, e.cell_index, e.cell_para_index)).collect()), at, text: r.text.clone(), page, b, seen: mid >= clip[1] - 0.5 && mid <= clip[3] + 0.5 });
+                    out.push(Run { key: (s, c.parent_para_index, c.path.iter().enumerate().map(|(i, e)| (e.control_index, e.cell_index, e.cell_para_index + if shift.len() == c.path.len() { shift[i] } else { 0 })).collect()), at, text: r.text.clone(), page, b, seen: mid >= clip[1] - 0.5 && mid <= clip[3] + 0.5 });
                 }
             }
         }
         _ => {}
     }
-    for n in &node.children { runs(n, page, clip, out); }
+    for n in &node.children { runs(n, page, clip, shift, out); }
 }
 fn all_runs(d: &HwpDocument) -> Vec<Run> {
     let mut v = vec![];
@@ -111,7 +115,7 @@ fn all_runs(d: &HwpDocument) -> Vec<Run> {
         let t = d.build_page_render_tree(p).unwrap();
         // 종이 밖으로 나간 글자도 보이지 않는 글자다.
         let q = &t.root.bbox;
-        runs(&t.root, p + 1, [q.x, q.y, q.x + q.width, q.y + q.height], &mut v);
+        runs(&t.root, p + 1, [q.x, q.y, q.x + q.width, q.y + q.height], &[], &mut v);
     }
     v
 }
