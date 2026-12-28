@@ -7914,6 +7914,9 @@ impl LayoutEngine {
                     seg.tag & LineSeg::TAG_IMPLEMENTATION_PROPERTY == 0
                         && seg.line_height > 0
                         && seg.baseline_distance > 0
+                        // 기준선이 줄 아래끝인 글자 줄은 한/글이 쓴 기준선이 아니다. 한컴 12.30은
+                        // 그 문서(issue2019 13쪽, 줄 1685·기준선 1685)도 글자 크기로 놓는다.
+                        && seg.baseline_distance < seg.line_height
                         && seg.line_height + seg.line_spacing > 0
                 });
             if let Some(paragraph) = para {
