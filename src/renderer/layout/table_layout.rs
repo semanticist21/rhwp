@@ -15854,8 +15854,14 @@ content_cell_y + pad_top + match cell.vertical_align {
                         i32::from(table.outer_margin_top) + i32::from(table.outer_margin_bottom),
                         self.dpi,
                     );
+            // 다른 칸을 고쳐도 이 칸의 저장 줄은 그대로다. 문서 편집 여부로 끊으면 고치지 않은
+            // 칸이 줄과 표를 두 번 세어, 다음 쪽에 빈 띠와 높이 0인 표가 한 번 더 생긴다.
             let stored_inline_child_frame = self.profile.get().hwp5_stored_pagination_layout()
-                && !self.profile.get().session_edited()
+                && (!self.profile.get().session_edited()
+                    || cell.paragraphs.iter().all(|paragraph| {
+                        !paragraph.stored_text_partition_is_dirty()
+                            && !paragraph.cell_format_vpos_dirty
+                    }))
                 && !has_authoritative_frame_boundary
                 && stored_page_frame_boundaries <= 1
                 && table.common.height > 0
