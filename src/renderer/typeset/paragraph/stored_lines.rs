@@ -659,11 +659,11 @@ pub(in crate::renderer::typeset) fn stored_page_boundary_invalidated_by_reflow(
     {
         return false;
     }
-    // 표 문단은 자기 저장 줄로 쪽을 정하므로 옮겨진 앞 표가 그 경계를 지우지 않는다.
-    let text_boundary = paragraphs.get(para_idx).is_some_and(|para| {
-        !(para.controls.iter())
-            .any(|control| matches!(control, crate::model::control::Control::Table(_)))
-    });
+    // 개체가 든 문단은 개체와 그 뒤 문단까지 저장된 쪽에 맞춰 적혀 있으므로, 옮겨진 앞 표가 그 경계를
+    // 지우지 않는다.
+    let text_boundary = paragraphs
+        .get(para_idx)
+        .is_some_and(|para| para.controls.is_empty());
     for item in current_items.iter().rev() {
         use crate::renderer::pagination::PageItem;
         let para_index = match item {
