@@ -1069,6 +1069,8 @@ impl DocumentCore {
             table.common = common;
         }
         table.rebuild_grid();
+        // 저장할 때 지울, 셀이 없는 행은 붙일 때부터 두지 않아 화면과 저장한 표가 같다.
+        table.remove_rows_without_cells(0..row_count);
         // 재조판의 공통 행 측정을 저장 크기로 확정한다. 중첩 표의 직접 paint와
         // 상위 표 측정이 같은 행 상자를 소비하도록 HWP/HWPX 크기도 함께 갱신한다.
         if !exact_geometry {
