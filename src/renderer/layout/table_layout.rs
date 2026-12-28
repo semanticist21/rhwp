@@ -18351,13 +18351,7 @@ content_cell_y + pad_top + match cell.vertical_align {
             // (#3637). HWP5 저장 계약 안에서도 작은 내부 표의 로컬 reset
             // (rowbreak-problem-pages.hwp: 9600→0HU)을 페이지 경계로 올리지
             // 않도록 직전 줄이 body 하단 절반에 도달한 경우만 인정한다.
-            let body_height = self.current_body_area.get().3;
-            let frame_floor = if body_height > 0.0 {
-                body_height * 0.5
-            } else {
-                450.0
-            };
-            hwpunit_to_px(prev_end, self.dpi) >= frame_floor
+            hwpunit_to_px(prev_end, self.dpi) >= self.stored_page_frame_floor()
         };
         let has_visible_text_with_nested_table =
             self.table_has_visible_text_with_nested_table(table);
@@ -20124,8 +20118,8 @@ content_cell_y + pad_top + match cell.vertical_align {
                             // 저장 경계를 지우지 않는다. 이전 병합과 겹치면 분할하지 않는다.
                             // 편집으로 자란 행은 병합 칸이 시작해도 글줄에서 나눈다. 저장할 때 그 쪽
                             // 시작마다 줄을 되감아 적으므로(`nested_row_page_starts`), 선언 높이보다
-                            // 자란 채 다시 연 행도 몇 쪽이든 나눈다. 선언 높이에 맞는 행의 되감김은
-                            // 그 자리에서만 나눈다.
+                            // 자란 채 다시 연 행도 되감김 사이가 쪽을 채우면 몇 쪽이든 나눈다. 선언
+                            // 높이에 맞는 행의 되감김은 그 자리에서만 나눈다.
                             let edited_line_cut = (row_has_plain_line_cuts
                                 && row_cells.iter().any(|cell| {
                                     cell.paragraphs.iter().any(|p| p.cell_lines_edited)
@@ -20137,6 +20131,11 @@ content_cell_y + pad_top + match cell.vertical_align {
                                             .iter()
                                             .skip(1)
                                             .any(|unit| unit.page_frame_reset_before)
+                                            && reflowed_nested_row::rewinds_fill_pages(
+                                                row_cells[index],
+                                                &row_units[index],
+                                                self.stored_page_frame_floor(),
+                                            )
                                     }));
                             let span_allows_cut = if starts_span {
                                 !prior_span
@@ -27277,6 +27276,16 @@ content_cell_y + pad_top + match cell.vertical_align {
                     && last.column_start == current.column_start
             }
             _ => false,
+        }
+    }
+
+    /// 저장 줄이 이만큼 내려간 뒤 되감기면 쪽이 바뀐 것으로 본다(본문 높이의 절반).
+    fn stored_page_frame_floor(&self) -> f64 {
+        let body_height = self.current_body_area.get().3;
+        if body_height > 0.0 {
+            body_height * 0.5
+        } else {
+            450.0
         }
     }
 
