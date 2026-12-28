@@ -135,7 +135,7 @@ fn source_text_in_picture_paragraph_does_not_shift_the_chart() {
 }
 
 #[test]
-fn bold_dash_keeps_the_same_advance_in_both_print_generations() {
+fn bold_dash_is_narrow_only_in_the_hancom_2024_print() {
     use rhwp::{renderer::render_tree::RenderNodeType, DocumentCore};
 
     let mut core = DocumentCore::from_bytes(&std::fs::read(sample()).unwrap()).unwrap();
@@ -153,10 +153,11 @@ fn bold_dash_keeps_the_same_advance_in_both_print_generations() {
             }
         }
     }
-    // 두 인쇄본에서 첫 en dash 뒤의 본문은 반각 안에서 시작한다.
+    // 첫 en dash 뒤의 본문은 2024 인쇄에서 반각 안에서, 그 이전 인쇄에서 한 글자 칸 뒤에서 시작한다.
+    // 이 문서의 2020 인쇄는 둘이 어긋난다: 2026-08 인쇄(pr_planet6897)는 15pt 글자에서 15.4pt이고,
+    // 2026-12 인쇄(issue10814)만 2024와 같이 좁다. loading-fail-01 6쪽(15.6pt)과 관제사 훈련 보고서
+    // 47쪽의 2020·2022 인쇄도 한 글자 칸이라 넓은 쪽을 따른다.
     assert_eq!(advances.len(), 2);
-    assert!(
-        advances[0] < 0.5 && (advances[0] - advances[1]).abs() < 0.001,
-        "{advances:?}"
-    );
+    assert!((advances[0] - 1.024).abs() < 0.01, "{advances:?}");
+    assert!(advances[1] < 0.5, "{advances:?}");
 }

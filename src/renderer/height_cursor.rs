@@ -3227,10 +3227,19 @@ impl HeightCursor {
         // fresh 흐름을 유지한다. 같은 쪽 소폭 재동기화(상단·중단)는 종전대로.
         // 후방 보정과 같은 8px 안의 차이는 쪽 말미에서도 누적 오차다. 버리면 저장본과 쪽 경계가 갈린다.
         // 앞 문단의 끝 줄간격만큼도 같다 — 쪽 나눔이 덜 센 간격을 이 자리에서 되돌린다. 버리면 쪽
-        // 말미까지 덜 센 채로 쌓여, 들어가지 않는 문단을 본문 아래에 그린다.
-        let trimmed_spacing = hwpunit_to_px(seg.line_spacing.max(0), self.dpi) + self.dpi / 7200.0;
+        // 말미까지 덜 센 채로 쌓여, 들어가지 않는 문단을 본문 아래에 그린다. 흐름이 그 간격을 이미
+        // 썼으면 되돌릴 것이 없다. 다시 더하면 표 조각 뒤 빈 문단들이 한 줄 간격만큼 밀린다.
+        let spacing = hwpunit_to_px(seg.line_spacing.max(0), self.dpi);
+        let spent = self
+            .prev_item_flow_line_bottom_y
+            .is_some_and(|bottom| (y_offset - bottom - spacing).abs() < 0.1);
+        let trimmed = if spent {
+            0.0
+        } else {
+            spacing + self.dpi / 7200.0
+        };
         if self.session_edited
-            && result > y_offset + trimmed_spacing.max(8.0)
+            && result > y_offset + trimmed.max(8.0)
             && result > self.col_area_y + self.col_area_height * 0.85
         {
             return y_offset;
